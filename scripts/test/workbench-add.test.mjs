@@ -29,7 +29,7 @@ function picker({ extensionGroup = "生活", persist = async () => {} } = {}) {
   const elements = { "#wb-extensions": dialog, "#wb-add-group": group, "#wb-extension-list": body };
   const location = { hash: settingsRoute };
   const context = vm.createContext({ window: {}, location, Event, URL });
-  for (const file of ["workbench.js", "workbench-add.js"]) {
+  for (const file of ["workbench-edit.js", "workbench.js", "workbench-add.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
   }
 

@@ -1,6 +1,7 @@
 // Row actions and touch gestures for the inbox list.
 (() => {
   const UNDO_MS = 5000;
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const SLOP = 10, HORIZONTAL_BIAS = 1.4, EDGE = 20;
   const SWIPE_MIN = 72, SWIPE_MAX = 96, SWIPE_FRACTION = .2;
   const position = (c) => ({ last_at: c.last_at, unread: c.unread || 0, app_unread: c.app_unread || 0 });
@@ -87,8 +88,8 @@
         const saved = await api("/api/inbox/pin", { body: { id: c.id, pinned } });
         await commit(c.id, (current) => ({ ...current, pinned: saved.pinned }));
         if (undo) {
-          toast(pinned ? "已置顶" : "已取消置顶", "", {
-            ms: UNDO_MS, action: { label: "撤销", onClick: () => pin(c, !pinned, false) },
+          toast(pinned ? tx("common.pinned", "已置顶") : tx("common.unpinned", "已取消置顶"), "", {
+            ms: UNDO_MS, action: { label: tx("common.undo", "撤销"), onClick: () => pin(c, !pinned, false) },
           });
         }
       } catch (err) {
@@ -116,9 +117,10 @@
           draw();
         }
       }, UNDO_MS);
-      const sync = readBackLabel ? readBackLabel(c) : (c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext]) && c.label;
-      const close = toast(sync ? `已标为已读 · 将同步${sync}` : "已标为已读", "", {
-        ms: UNDO_MS, action: { label: "撤销", onClick: () => {
+      const rawSync = readBackLabel ? readBackLabel(c) : (c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext]) && (globalThis.CollieI18n?.localizeExtLabel?.(c.ext, c.label) || c.label);
+      const sync = typeof rawSync === "string" ? rawSync.trim() : rawSync;
+      const close = toast(sync ? tx("inbox.markedReadSync", "已标为已读 · 将同步{ch}", { ch: rawSync }) : tx("inbox.markedRead", "已标为已读"), "", {
+        ms: UNDO_MS, action: { label: tx("common.undo", "撤销"), onClick: () => {
           if (reads.get(c.id) === pending) cancelRead(c.id);
           draw();
         } },

@@ -1,154 +1,17 @@
 // Lark inbox message actions and topic navigation.
 (() => {
   const { svg: ico } = window.collieIcons;
-  const LIKE = "THUMBSUP";
-  const RECALL_UNCERTAIN = "撤回结果不确定，请到飞书确认";
+  const R = window.collieInboxLarkRender;
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const { LIKE, rawID, availableMessage, canRecall, summary, emojiCatalog, emojiLabel, emojiIcon, button, isRoot, commentsIn } = R;
   const HOLD_MS = 470;
   const HOLD_SLOP = 10;
-  const EMOJI_FALLBACK = {
-    THUMBSUP: "👍", HEART: "❤️", LAUGH: "😂", THANKS: "🙏", EYES: "👀", PARTY: "🎉",
-    OK: "👌", SMILE: "🙂", OnIt: "👀", SOB: "😭", CLAP: "👏", FIRE: "🔥",
-  };
   let esc;
-  const rawID = (m) => m.source_id || m.id;
-  const availableMessage = (m) => m?.id && (!m.id.startsWith("out:") || m.source_id) && !["system", "recalled"].includes(m.view?.kind);
-  const canRecall = (m) => availableMessage(m) && m.mine && m.can_recall;
-  const summary = (m) => collieInboxMessage.legacyPreview(m?.text).replace(/\s+/g, " ").trim();
-  const title = (m) => m?.view?.title || (m?.view?.forward ? m.view.subtitle : [...summary(m)].slice(0, 48).join("")) || "话题";
-  const emojiCatalog = (lark) => new Map((lark?.emoji || []).map((e) => [e.key, e]));
-  const emojiLabel = (e, key) => e?.label || EMOJI_FALLBACK[key] || key;
-  const emojiIcon = (e, key) => {
-    const text = esc(EMOJI_FALLBACK[key] || e?.label || key);
-    const url = e?.url || "";
-    return `<span class="lark-inbox-emoji" aria-hidden="true">${url.startsWith("/api/inbox/avatar?") ? `<img src="${esc(url)}" alt=""><span>${text}</span>` : text}</span>`;
-  };
-  function reactionRenderer(lark) {
-    let emojis;
-    return (m, entries = m.reactions) => {
-      if (!entries?.length) return "";
-      emojis ??= emojiCatalog(lark);
-      return `<div class="lark-inbox-reactions">${entries.map((r) => {
-        const names = (r.names || []).filter(Boolean);
-        const count = Math.max(r.count || 0, names.length);
-        const label = names.length === count && count > 0 && count <= 2 ? names.join("、") : `${count} 人`;
-        const emoji = emojis.get(r.key);
-        const name = emojiLabel(emoji, r.key);
-        return `<button type="button" class="lark-inbox-reaction" data-lark-reaction="${esc(r.key)}"
-          aria-pressed="${!!r.mine}" aria-label="${r.mine ? "撤销" : "回应"}${esc(name)}，${esc(label)}" title="${esc(names.join("、") || name)}">
-          ${emojiIcon(emoji, r.key)}<span>${esc(label)}</span></button>`;
-      }).join("")}</div>`;
-    };
-  }
-  const messageAttrs = (m, lark) => lark && availableMessage(m) ? ' data-lark-message tabindex="0" aria-keyshortcuts="Shift+F10 ContextMenu"' : "";
-  const button = (attr, icon, text, attrs = "") => `<button type="button" ${attr} ${attrs}>${ico(icon)}<span>${esc(text)}</span></button>`;
-  const openButton = (m) => m.thread_id && (!m.root_id || m.root_id === rawID(m))
-    ? button("data-lark-open-topic", "message-square-text", `${m.reply_count || 0} 条评论`, 'class="conv-chip-btn lark-topic-link"')
-    : "";
-  const subscribeButton = (m, head = false) => button("data-lark-subscribe", m.subscribed ? "check" : "bookmark-plus", m.subscribed ? "已订阅" : "订阅",
-    `aria-pressed="${!!m.subscribed}"${head ? ` class="btn small lark-topic-follow" data-msg-id="${esc(m.id)}"` : ""}`);
-  const isRoot = (m) => availableMessage(m) && m.thread_id && (!m.root_id || m.root_id === rawID(m));
-  const commentsIn = (msgs, root) => msgs.filter((m) => rawID(m) !== rawID(root) && (m.thread_id === root.thread_id || m.root_id === rawID(root)));
-
-  function topicCard(m, c, lark, reactions, clock, detail = false, unreadAnchor = false) {
-    const like = m.reactions?.find((r) => r.key === LIKE);
-    const heading = m.view?.kind === "post" ? m.view.title : "";
-    let body;
-    if (detail || m.view?.forward) {
-      const view = heading ? { ...m.view, title: "" } : m.view;
-      body = view && (view.kind !== "forward" || view.forward)
-        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id, lark }) : window.collieInboxEmoji.text(m.text, lark, collieInboxMessage.plainText);
-    } else {
-      const text = collieInboxMessage.legacyPreview(m.text).trim();
-      const preview = heading && text.startsWith(heading) ? text.slice(heading.length).trim() : text;
-      body = window.collieInboxEmoji.text(preview.length > 240 ? preview.slice(0, 240).trimEnd() + "…" : preview, lark);
-    }
-    const headingHTML = window.collieInboxEmoji.text(heading, lark);
-    const boundary = m.comment_boundary;
-    const unreadComments = m.unread_comments && (!boundary || Math.max(boundary.badge, c.read_topics?.[boundary.stream]?.badge || 0) < boundary.last_badge);
-    return `<li class="lark-topic-card" data-msg-id="${esc(m.id)}"${unreadAnchor ? " data-unread-anchor" : ""}>
-      <div class="lark-topic-body${detail ? " im-rich" : ""}"${messageAttrs(m, lark)}>
-        <div class="lark-topic-meta"><span class="conv-ava" aria-hidden="true">${esc((m.sender_name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>
-          <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time>${unreadAnchor === "exact" ? '<span class="lark-topic-unread">第一条未读话题</span>' : ""}${unreadComments ? '<span class="lark-topic-unread">有未读评论</span>' : ""}</div>
-        ${heading ? `<h3>${detail ? headingHTML : `<button type="button" data-lark-open-topic>${headingHTML}</button>`}</h3>` : ""}
-        ${body ? `<div class="lark-topic-content">${body}</div>` : ""}
-        ${reactions(m, m.reactions?.filter((r) => r.key !== LIKE))}
-      </div>
-      <div class="lark-topic-acts">
-        ${button("data-lark-like", "thumbs-up", `${like?.mine ? "已赞" : "点赞"}${like?.count ? ` ${like.count}` : ""}`, `aria-pressed="${!!like?.mine}"`)}
-        ${button("data-lark-open-topic data-lark-comment", "message-square-text", `评论${m.reply_count ? ` ${m.reply_count}` : ""}`)}
-        ${button("data-lark-forward data-lark-topic-forward", "forward", "转发")}
-        ${subscribeButton(m)}
-      </div>
-    </li>`;
-  }
-  function topicFeed(msgs, c, lark, reactions, clock, renderMessage, filter, unreadID, unreadCount, history = "", unreadExact = false) {
-    const roots = msgs.filter(isRoot);
-    const rootIDs = new Set(roots.map(rawID));
-    const threadIDs = new Set(roots.map((m) => m.thread_id));
-    const orphan = (m) => !rootIDs.has(m.root_id) && !threadIDs.has(m.thread_id);
-    const records = filter === "subscribed" ? roots.filter((m) => m.subscribed) : msgs.filter((m) => isRoot(m) || orphan(m));
-    const tabs = [["all", "全部"], ["subscribed", "我订阅的"]].map(([key, text]) =>
-      `<button type="button" data-lark-filter="${key}" aria-pressed="${filter === key}">${text}</button>`).join("");
-    const unread = msgs.find((m) => m.id === unreadID);
-    const cards = records.map((m, i, list) => {
-      const anchor = unread && unreadCount > 0 && (m === unread ||
-        (isRoot(m) && (m.thread_id === unread.thread_id || rawID(m) === unread.root_id)));
-      return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor && (unreadExact ? "exact" : true)) : renderMessage(m, i, list, anchor);
-    }).join("");
-    return `<div class="lark-topic-tabs" aria-label="筛选话题">${tabs}</div>
-      <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="话题列表">${history}${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}</ul>`;
-  }
-  function topicDetail(root, msgs, c, lark, reactions, clock, renderMessage) {
-    const comments = commentsIn(msgs, root);
-    return `<ul class="conv-msgs lark-topic-list" aria-label="话题详情">
-      ${topicCard(root, c, lark, reactions, clock, true)}
-      <li class="lark-topic-comments">评论 <span>${root.reply_count ?? comments.length}</span></li>
-      ${comments.map(renderMessage).join("")}
-      ${comments.length ? "" : '<li class="empty-row">暂无评论</li>'}
-    </ul>`;
-  }
-
-  function messageIndex(messages) {
-    const index = new Map();
-    for (const message of messages) {
-      const id = rawID(message);
-      if (!index.has(id)) index.set(id, message);
-    }
-    return index;
-  }
-
-  function messageQuote(quote, messages, topicRoot, lark) {
-    if (!quote) return "";
-    const prefix = `回复 ${quote.sender_name}：`;
-    const label = esc(prefix + quote.summary);
-    const body = esc(prefix) + window.collieInboxEmoji.text(quote.summary, lark);
-    const original = rawID(topicRoot || {}) === quote.message_id ? topicRoot
-      : messages.get(quote.message_id);
-    return original
-      ? `<button type="button" class="lark-message-quote" data-conv-jump-quote="${esc(original.id)}" title="${label}">${body}</button>`
-      : `<div class="lark-message-quote" title="${label}">${body}</div>`;
-  }
-
-  function messageReceipt(c, m) {
-    if (c.kind === "group" && m.group_read && m.mine && !m.bot && (!m.ref || m.human) && availableMessage(m)) {
-      return window.collieInboxGroupReceipts.button(m.group_read);
-    }
-    if (c.kind !== "dm" || c.tags?.includes("bot") || !m.mine || typeof m.peer_read !== "boolean" ||
-        !availableMessage(m)) return "";
-    const label = m.peer_read ? "已读" : "未读";
-    return `<span class="lark-message-receipt${m.peer_read ? " read" : ""}" role="img" aria-label="${label}" title="${label}">${ico(m.peer_read ? "circle-check" : "circle")}</span>`;
-  }
-
-  function quoteHTML(reply, lark) {
-    return reply?.message ? `<div class="lark-inbox-quote"><div><b>${reply.mode === "create_topic" ? "创建话题" : "回复"}${reply.message.sender_name ? ` · ${esc(reply.message.mine ? "你" : reply.message.sender_name)}` : ""}</b>
-      <span>${window.collieInboxEmoji.text(collieInboxMessage.legacyPreview(reply.message.text).trim() || title(reply.message), lark)}</span></div>
-      <button type="button" class="icon-btn" data-lark-cancel-reply aria-label="取消引用" title="取消引用">${ico("x")}</button></div>` : "";
-  }
 
   function bind(root, hooks) {
     const dialog = document.createElement("dialog");
     dialog.className = "lark-inbox-menu";
-    dialog.setAttribute("aria-label", "消息操作");
+    dialog.setAttribute("aria-label", tx("lark.msgActionsAria", "消息操作"));
     document.body.append(dialog);
 
     let convID = "", target = null, trigger = null, down = null, heldTouch = false, ignoreClick = 0;
@@ -212,7 +75,7 @@
       dialog.classList.toggle("im-forward-dialog", detail);
       if (detail) {
         dialog.classList.toggle("forward", false);
-        dialog.setAttribute("aria-label", target.view.forward.type === "topic" ? "话题详情" : "合并转发详情");
+        dialog.setAttribute("aria-label", target.view.forward.type === "topic" ? tx("lark.topicDetailAria", "话题详情") : tx("lark.forwardDetailAria", "合并转发详情"));
         dialog.innerHTML = collieInboxMessage.forwardView(target.view, true, getDetail().lark);
         trigger = el;
         if (!dialog.open) dialog.showModal();
@@ -223,49 +86,50 @@
       const quick = [...new Set([...(d.lark.recent_emoji || []), ...emojis.keys()])].filter((key) => emojis.has(key)).slice(0, 6);
       const pick = (key) => `<button type="button" data-lark-emoji="${esc(key)}" aria-label="${esc(emojiLabel(emojis.get(key), key))}"
         title="${esc(emojiLabel(emojis.get(key), key))}" aria-pressed="${!!target.reactions?.some((r) => r.key === key && r.mine)}">${emojiIcon(emojis.get(key), key)}</button>`;
-      const heading = (text) => `<div class="lark-menu-head"><b>${text}</b><button type="button" class="icon-btn" data-lark-menu-close aria-label="关闭">${ico("x")}</button></div>`;
-      const forwardTitle = target.forwardThread ? "转发话题" : "转发消息";
+      const heading = (text) => `<div class="lark-menu-head"><b>${text}</b><button type="button" class="icon-btn" data-lark-menu-close aria-label="${esc(tx("common.close", "关闭"))}">${ico("x")}</button></div>`;
+      const forwardTitle = target.forwardThread ? tx("lark.forwardTopicTitle", "转发话题") : tx("lark.forwardMsgTitle", "转发消息");
       const recall = kind === "recall";
       dialog.classList.toggle("forward", kind === "forward" || recall);
-      dialog.setAttribute("aria-label", kind === "menu" ? "消息操作" : kind === "emoji" ? "表情回应" : recall ? "撤回消息" : forwardTitle);
+      dialog.setAttribute("aria-label", kind === "menu" ? tx("lark.msgActionsAria", "消息操作") : kind === "emoji" ? tx("lark.emojiTitle", "表情回应") : recall ? tx("lark.recallTitle", "撤回消息") : forwardTitle);
       if (kind === "menu") {
         const topicHome = d.lark.topic_mode && !topic;
         const actions = [
-          ["quote", "message-square-reply", "回复"],
-          ["forward", "forward", "转发"],
-          ["create_topic", "file-text", "创建话题"],
-          ["copy", "copy", "复制"],
-          ...(target.inbox_position?.proof ? [["read_through", "check-check", "读到这里"]] : []),
-          ...(canRecall(target) ? [["recall", "undo-2", "撤回"]] : []),
+          ["quote", "message-square-reply", tx("inbox.replyTitle", "回复")],
+          ["forward", "forward", tx("lark.forward", "转发")],
+          ["create_topic", "file-text", tx("lark.createTopic", "创建话题")],
+          ["copy", "copy", tx("common.copy", "复制")],
+          ...(target.inbox_position?.proof ? [["read_through", "check-check", tx("lark.readThrough", "读到这里")]] : []),
+          ...(canRecall(target) ? [["recall", "undo-2", tx("lark.recall", "撤回")]] : []),
         ].map(([action, icon, text]) => {
           const disabled = (action === "create_topic" && (d.conv.kind !== "group" || d.lark.topic_mode || target.thread_id)) ||
             (action === "quote" && topicHome && !isRoot(target));
           return button(`data-lark-menu-action="${action}"`, icon, text, disabled ? "disabled" : "");
         }).join("");
+        const moreLabel = esc(tx("lark.moreEmoji", "更多表情"));
         dialog.innerHTML = `<div class="lark-menu-quick">${quick.map(pick).join("")}
-          <button type="button" data-lark-more aria-label="更多表情" title="更多表情">${ico("ellipsis")}</button></div>
+          <button type="button" data-lark-more aria-label="${moreLabel}" title="${moreLabel}">${ico("ellipsis")}</button></div>
           <div class="lark-menu-actions">${actions}</div>`;
       } else if (kind === "emoji") {
-        dialog.innerHTML = `${heading("表情回应")}${quick.length ? `<h3>常用表情</h3><div class="lark-menu-grid">${quick.map(pick).join("")}</div>` : ""}
-          <h3>全部表情</h3><div class="lark-menu-grid">${[...emojis.keys()].map(pick).join("")}</div>
-          ${emojis.size ? "" : '<p class="muted">暂时无法读取表情</p>'}`;
+        dialog.innerHTML = `${heading(tx("lark.emojiTitle", "表情回应"))}${quick.length ? `<h3>${tx("lark.recentEmoji", "常用表情")}</h3><div class="lark-menu-grid">${quick.map(pick).join("")}</div>` : ""}
+          <h3>${tx("lark.allEmoji", "全部表情")}</h3><div class="lark-menu-grid">${[...emojis.keys()].map(pick).join("")}</div>
+          ${emojis.size ? "" : `<p class="muted">${tx("lark.emojiUnavail", "暂时无法读取表情")}</p>`}`;
       } else if (recall) {
         const excerpt = [...summary(target)];
         const preview = excerpt.slice(0, 100).join("") + (excerpt.length > 100 ? "…" : "");
-        dialog.innerHTML = `${heading("撤回消息")}
+        dialog.innerHTML = `${heading(tx("lark.recallTitle", "撤回消息"))}
           <p class="lark-recall-preview"><b>${esc(d.conv.name || d.conv.chat)}</b><br>${esc(preview)}</p>
           <p class="form-error" role="alert" data-lark-recall-error></p>
-          <div class="lark-forward-acts"><button type="button" class="btn ghost" data-lark-menu-close>取消</button>
-          <button type="button" class="btn danger" data-lark-recall-confirm>确认撤回</button></div>`;
+          <div class="lark-forward-acts"><button type="button" class="btn ghost" data-lark-menu-close>${tx("common.cancel", "取消")}</button>
+          <button type="button" class="btn danger" data-lark-recall-confirm>${tx("lark.confirmRecall", "确认撤回")}</button></div>`;
       } else {
         const items = hooks.convs().filter((c) => c.ext === "larkx" && c.kind !== "doc" && c.send_as !== "none");
         dialog.innerHTML = `${heading(forwardTitle)}
-          <label for="lark-forward-target">转发到</label>
-          <select id="lark-forward-target" data-lark-forward-target><option value="">选择飞书会话</option>
+          <label for="lark-forward-target">${tx("lark.forwardTo", "转发到")}</label>
+          <select id="lark-forward-target" data-lark-forward-target><option value="">${tx("lark.pickChat", "选择飞书会话")}</option>
           ${items.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.chat)}</option>`).join("")}</select>
           <p class="form-error" role="alert" data-lark-forward-error></p>
-          <div class="lark-forward-acts"><button type="button" class="btn ghost" data-lark-menu-close>取消</button>
-          <button type="button" class="btn primary" data-lark-forward-confirm disabled>确认转发</button></div>`;
+          <div class="lark-forward-acts"><button type="button" class="btn ghost" data-lark-menu-close>${tx("common.cancel", "取消")}</button>
+          <button type="button" class="btn primary" data-lark-forward-confirm disabled>${tx("lark.confirmForward", "确认转发")}</button></div>`;
       }
       trigger = el;
       if (!dialog.open) dialog.showModal();
@@ -308,13 +172,13 @@
     const openCard = (card, opener) => openTopic(getMessage(card.dataset.msgId), false, false, opener);
     let topicTap;
     root.addEventListener("click", (e) => {
-      const card = topicCardAt(e.target), title = e.target.closest("button");
+      const card = topicCardAt(e.target), headingBtn = e.target.closest("button");
       if (!isCurrent() || !card) return;
-      if (e.detail && (heldTouch || performance.now() < ignoreClick || topicTap?.moved || (!title && selectionIn(card)))) {
+      if (e.detail && (heldTouch || performance.now() < ignoreClick || topicTap?.moved || (!headingBtn && selectionIn(card)))) {
         e.stopImmediatePropagation();
         return;
       }
-      if (!title) openCard(card);
+      if (!headingBtn) openCard(card);
     });
     function findBubble(e) {
       if (!e.target.closest || !getDetail()?.lark ||
@@ -388,7 +252,7 @@
           write(b, msg, { action: "recall", message_id: rawID(msg) });
         } else {
           dismissMenu();
-          hooks.toast("这条消息暂不可撤回", "attn");
+          hooks.toast(tx("lark.cannotRecall", "这条消息暂不可撤回"), "attn");
         }
         return;
       }
@@ -416,9 +280,9 @@
       const msg = target, id = convID, back = dismissMenu();
       if (action === "copy") {
         const text = collieInboxMessage.legacyPreview(msg.text) || trigger?.textContent?.trim() || "";
-        if (!text) { hooks.toast("没有可以复制的文字", "attn"); return; }
+        if (!text) { hooks.toast(tx("lark.nothingToCopy", "没有可以复制的文字"), "attn"); return; }
         const ok = await hooks.copy(text);
-        hooks.toast(ok ? "已复制" : "复制失败", ok ? "" : "attn");
+        hooks.toast(ok ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
         return;
       }
       // A reply can push a topic entry. Wait for the menu step to be popped first.
@@ -505,7 +369,7 @@
         sent = true;
         if (forward) {
           forwardForms.delete(form);
-          hooks.toast("已转发");
+          hooks.toast(tx("lark.forwarded", "已转发"));
         }
         if (convID === id && isCurrent()) {
           if (formOpen()) await dismissMenu();
@@ -518,7 +382,9 @@
         const uncertain = !sent && (forward || recall) && (err.code === "uncertain" || transportFailure);
         if (uncertain && forward) forwardForms.delete(form);
         if (uncertain && formOpen()) dismissMenu();
-        const fallback = recall ? RECALL_UNCERTAIN : "没有收到转发回执，消息可能已经转发，请到飞书确认";
+        const fallback = recall
+          ? tx("lark.recallUncertain", "撤回结果不确定，请到飞书确认")
+          : tx("lark.forwardUncertain", "没有收到转发回执，消息可能已经转发，请到飞书确认");
         const message = uncertain && transportFailure ? fallback : err.message;
         if (!sent && !uncertain && formError && dialog.open && dialog.contains(b)) {
           formError.textContent = message;
@@ -612,5 +478,12 @@
     return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
   }
 
-  window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };
+  window.collieInboxLark = {
+    init: (escape) => { esc = escape; R.init(escape); },
+    bind,
+    reactionRenderer: R.reactionRenderer, messageAttrs: R.messageAttrs, openButton: R.openButton,
+    isRoot: R.isRoot, topicFeed: R.topicFeed, topicDetail: R.topicDetail, messageIndex: R.messageIndex,
+    messageQuote: R.messageQuote, messageReceipt: R.messageReceipt, quoteHTML: R.quoteHTML,
+    title: R.title, subscribeButton: R.subscribeButton,
+  };
 })();

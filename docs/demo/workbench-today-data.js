@@ -1,4 +1,5 @@
 (() => {
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const titleLine = (raw, max) => window.collieWorkbenchText.title(raw, max);
   const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
   const itemPath = (id) => "#/wb/_/item/" + encodeURIComponent(id);
@@ -7,14 +8,14 @@
     const id = pending.id;
     const terminal = !!entry?.ask;
     const task = pending.task || entry?.ref;
-    const title = titleLine(pending.summary || entry?.text) || "等待确认";
+    const title = titleLine(pending.summary || entry?.text) || tx("wb.waitConfirm", "等待确认");
     const quote = entry?.re?.text ? { who: entry.re.who, text: entry.re.text } : null;
-    const context = task ? [{ label: "任务", text: task }] : [];
+    const context = task ? [{ label: tx("wb.taskLabel", "任务"), text: task }] : [];
     return {
-      id, key: "decision:" + id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane,
-      source: terminal ? "Collie · 会话确认" : task ? "Collie · 任务确认" : "Collie · 待确认",
-      suggestion: pending.options?.length || entry?.ask?.choices?.length ? "需要你在原决策里选择" : "需要你查看原决策",
-      tag: "待你确认",
+      id, key: "decision:" + id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane, isWorker: terminal,
+      source: terminal ? tx("wb.srcSessionConfirm", "Collie · 会话确认") : task ? tx("wb.srcTaskConfirm", "Collie · 任务确认") : tx("wb.srcPending", "Collie · 待确认"),
+      suggestion: pending.options?.length || entry?.ask?.choices?.length ? tx("wb.sugChoose", "需要你在原决策里选择") : tx("wb.sugReview", "需要你查看原决策"),
+      tag: tx("wb.glancePending", "待你确认"),
       body: entry?.text?.trim() === title ? "" : entry?.text || "",
       quote,
       options: pending.options || entry?.ask?.choices || [],
@@ -36,7 +37,7 @@
         terminalPanes.add(entry.ask.pane);
         if (entry.ask.done?.at) {
           if (timeline) rows.push({
-            key: "decision:" + entry.id, at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
+            key: "decision:" + entry.id, at: entry.ask.done.at, title: titleLine(entry.text), source: tx("wb.srcSessionDone", "会话确认"), kind: "done",
             href: "#/d/" + encodeURIComponent(entry.id),
           });
         } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
@@ -49,20 +50,20 @@
         if ((original?.options?.length || original?.check) && !handled.has(original.id)) {
           handled.add(original.id);
           rows.push({
-            key: "decision:" + original.id, at: entry.at, title: titleLine(original.text), source: "Collie · 已回复", kind: "done",
+            key: "decision:" + original.id, at: entry.at, title: titleLine(original.text), source: tx("wb.srcReplied", "Collie · 已回复"), kind: "done",
             href: "#/d/" + encodeURIComponent(original.id),
           });
         }
       } else if (entry.role === "event" && entry.tone === "error") {
-        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || "Collie · 事件", kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: "从对话查看异常记录", action: "查看" });
+        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || tx("wb.srcEvent", "Collie · 事件"), kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
       }
     }
     for (const timer of timeline ? timers : []) {
       const base = { title: titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
-      if (timer.last_run) rows.push({ ...base, at: timer.last_run, source: "定时 · 已触发", kind: "done" });
+      if (timer.last_run) rows.push({ ...base, at: timer.last_run, sourceKind: "timer_done", source: tx("wb.srcTimerDone", "定时 · 已触发"), kind: "done" });
       if (timer.enabled && timer.next_run) {
-        rows.push({ ...base, at: timer.next_run, kind: "event", source: "定时",
-          suggestion: "在定时页查看执行安排", action: "查看", });
+        rows.push({ ...base, at: timer.next_run, kind: "event", sourceKind: "timer", source: tx("wb.srcTimer", "定时"),
+          suggestion: tx("wb.sugTimer", "在定时页查看执行安排"), action: tx("wb.view", "查看") });
       }
     }
     let active = 0;
@@ -70,16 +71,16 @@
       const review = snapshot.triageReview?.[item.id];
       if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
         item.review = review;
-        if (timeline) rows.push({ id: item.id, key: "decision:" + item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
+        if (timeline) rows.push({ id: item.id, key: "decision:" + item.id, title: item.title, at: review.at, kind: "done", source: tx("wb.srcTriaged", "{source} · 已整理", { source: item.source }), href: itemPath(item.id) });
       } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
         const later = review.at > now.getTime();
         if (later) item.review = review;
         else active++;
-        if (timeline) rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? "稍后" : item.tag,
-          href: itemPath(item.id), actionHref: item.href, action: "打开" });
+        if (timeline) rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? tx("wb.tagSnoozed", "稍后") : item.tag,
+          href: itemPath(item.id), actionHref: item.href, action: tx("common.open", "打开") });
       } else {
         active++;
-        if (timeline) rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: "打开" });
+        if (timeline) rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: tx("common.open", "打开") });
       }
     }
     if (!timeline) return { ordered: [], pending, active };
@@ -97,7 +98,7 @@
     })).filter((row) => row.title && includes(row));
     const keys = new Set(added.map((row) => row.key).filter(Boolean));
     const local = ordered.filter((row) => includes(row) && !keys.has(row.key) &&
-      !(isPlan && extra && row.kind === "event" && row.source === "定时"));
+      !(isPlan && extra && row.kind === "event" && (row.sourceKind === "timer" || row.source === "定时")));
     return [...local, ...added].sort((a, b) => a.date - b.date);
   }
 
@@ -106,8 +107,8 @@
     if (/测试环境|开发环境|预发|灰度|试运行|\bstaging\b/i.test(firstClause)) return "";
     const action = (/^(?:版本\s*)?v?\d+\.\d+[\w.-]*\s*已(?:正式)?(上线|发布|发版|部署)/.exec(firstClause)
       || /^已(?:正式)?(上线|发布|发版|部署)\s*(?:版本\s*)?v?\d+\.\d+/.exec(firstClause))?.[1];
-    if (action === "上线" || (action === "部署" && /生产/.test(firstClause))) return "已上线";
-    return action === "发布" || action === "发版" ? "已发布" : "";
+    if (action === "上线" || (action === "部署" && /生产/.test(firstClause))) return tx("wb.tagLive", "已上线");
+    return action === "发布" || action === "发版" ? tx("wb.tagReleased", "已发布") : "";
   }
 
   function outcomeItems(state, files, start, end) {
@@ -117,7 +118,7 @@
       const heading = lines.find((line) => /^#\s/.test(line));
       const task = file.name.split("/").at(-1).replace(/\.md$/, "");
       return { title: compact(heading || task, 72), detail: compact(file.detail || (lines.at(-1) === heading ? "" : lines.at(-1)), 135),
-        at: file.closed_at || file.mod, tag: "已结案", icon: "circle-check", href: "#/auto/memory?file=" + encodeURIComponent(file.name) };
+        at: file.closed_at || file.mod, outcomeKind: "closed", tag: tx("wb.tagClosed", "已结案"), icon: "circle-check", href: "#/auto/memory?file=" + encodeURIComponent(file.name) };
     });
     const pending = new Set(state.pending.map((item) => item.id));
     const workers = new Map(state.workers.map((worker) => [worker.name, worker]));
@@ -137,8 +138,9 @@
       const lastReport = worker?.status === "done" && reports.get(entry.ref) === entry.id &&
         new Date(entry.at) >= new Date(worker.created_at);
       if (!released && !concluded && !lastReport) continue;
-      const tag = released || (concluded ? "结论" : "任务回报");
-      items.push({ title: first, detail: compact(lines[1], 135), at: entry.at, tag,
+      const tag = released || (concluded ? tx("wb.tagConclusion", "结论") : tx("wb.tagReport", "任务回报"));
+      const outcomeKind = released ? "release" : concluded ? "conclusion" : "report";
+      items.push({ title: first, detail: compact(lines[1], 135), at: entry.at, outcomeKind, tag,
         icon: released ? "package" : concluded ? "list-checks" : "circle-check",
         href: "#/collie?entry=" + encodeURIComponent(entry.id) });
     }

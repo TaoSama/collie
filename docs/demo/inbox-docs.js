@@ -1,19 +1,20 @@
 (() => {
   "use strict";
   let states, refreshAI, accountRevision = 0;
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const drafts = new Map();
-  const modes = [
-    ["direct", "message-square-reply", "我直接回复", "回复此条文档评论…", "本人身份 · 发送前确认"],
-    ["ai", "sparkles", "AI 帮回", "给 AI 的回复要求（选填）", "使用当前评论和批注原文"],
-    ["collie", "bot", "发给 Collie", "交办要求（选填）", "附上你选择的评论和来源"],
+  const modes = () => [
+    ["direct", "message-square-reply", tx("inbox.modeReplySelf", "我直接回复"), tx("doc.phDirect", "回复此条文档评论…"), tx("doc.hintDirect", "本人身份 · 发送前确认")],
+    ["ai", "sparkles", tx("inbox.modeAi", "AI 帮回"), tx("doc.phAi", "给 AI 的回复要求（选填）"), tx("doc.hintAi", "使用当前评论和批注原文")],
+    ["collie", "bot", tx("inbox.modeCollie", "发给 Collie"), tx("doc.phCollie", "交办要求（选填）"), tx("doc.hintCollie", "附上你选择的评论和来源")],
   ];
-  const statusText = {
-    account_mismatch: "扫码账号已变更，请重新打开文档。",
-    permission: "当前账号无权读取完整评论", missing: "文档或评论已不可用", offline: "飞书暂未连接",
-    unavailable: "暂时无法读取完整评论", timeout: "读取飞书评论超时", web_unavailable: "暂时无法读取完整评论",
-    invalid_document_url: "文档链接不可用", unsupported: "在飞书中查看完整评论", rate_limited: "评论加载过于频繁，请稍后重试",
-    notifications_only: "在飞书中查看完整评论", partial: "部分评论暂未加载",
-  };
+  const statusText = (k) => ({
+    account_mismatch: tx("doc.stAccountMismatch", "扫码账号已变更，请重新打开文档。"),
+    permission: tx("doc.stPermission", "当前账号无权读取完整评论"), missing: tx("doc.stMissing", "文档或评论已不可用"), offline: tx("doc.stOffline", "飞书暂未连接"),
+    unavailable: tx("doc.stUnavailable", "暂时无法读取完整评论"), timeout: tx("doc.stTimeout", "读取飞书评论超时"), web_unavailable: tx("doc.stUnavailable", "暂时无法读取完整评论"),
+    invalid_document_url: tx("doc.stInvalidUrl", "文档链接不可用"), unsupported: tx("doc.stUnsupported", "在飞书中查看完整评论"), rate_limited: tx("doc.stRateLimited", "评论加载过于频繁，请稍后重试"),
+    notifications_only: tx("doc.stUnsupported", "在飞书中查看完整评论"), partial: tx("doc.stPartial", "部分评论暂未加载"),
+  })[k];
   const esc = (text) => window.collieMarkdown.esc(text);
   const ico = (name) => window.collieIcons.svg(name);
   const options = (id) => states?.peek(id);
@@ -46,7 +47,7 @@
   }
   const openLink = (url, label, className = "") => url
     ? `<a class="${className}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
-  const labels = { comment: "评论", reply: "回复", mention: "提及" };
+  const kindLabel = (k) => ({ comment: tx("doc.kindComment", "评论"), reply: tx("doc.kindReply", "回复"), mention: tx("doc.kindMention", "提及") })[k];
   const summary = (text) => (text || "").replace(/\s+/g, " ").trim();
   function mergeComments(state, list) {
     for (const thread of list || []) {
@@ -85,10 +86,10 @@
   }
   const currentNotice = (state) => state.notices.find((m) => m.id === state.notice);
   function timeline(rows, lark) {
-    return `<ol class="doc-messages" aria-label="评论与回复">${rows.map((m, i) => {
-      const author = m.mine ? "你" : m.author || m.sender_name || "文档成员";
+    return `<ol class="doc-messages" aria-label="${esc(tx("doc.timelineAria", "评论与回复"))}">${rows.map((m, i) => {
+      const author = m.mine ? tx("inbox.you", "你") : m.author || m.sender_name || tx("doc.memberFallback", "文档成员");
       const date = typeof m.at === "number" ? m.at * 1000 : m.at;
-      const label = labels[m.doc_notice?.kind] || (i ? labels.reply : labels.comment);
+      const label = kindLabel(m.doc_notice?.kind) || (i ? kindLabel("reply") : kindLabel("comment"));
       const parts = m.parts || m.doc_notice?.parts;
       const body = parts?.length ? parts.map((part) => {
         const label = esc(part.text);
@@ -106,14 +107,15 @@
       return `<li class="conv-msg head them doc-message${i ? " doc-reply" : ""}">
         <span class="conv-ava" aria-hidden="true">${esc(Array.from(author)[0])}${avatar}</span>
         <div class="conv-body"><div class="meta"><b>${esc(author)}</b>${date ? `<time>${esc(collieExt.shortTime(date))}</time>` : ""}
-          <span>${label}</span>${atMeBadge ? '<span class="inbox-at">@你</span>' : ""}</div>
+          <span>${label}</span>${atMeBadge ? `<span class="inbox-at">${tx("im.atYou", "@你")}</span>` : ""}</div>
           <p class="msg conv-bubble">${body}</p></div></li>`;
     }).join("")}</ol>`;
   }
   const canReplyTo = (state, thread, draft) => thread && !thread.solved &&
     (!thread.whole || state.result.can_reply_whole) && state.result.can_reply && !draft.uncertain;
   function dock(state, thread) {
-    const [mode, , , placeholder, hint] = modes.find(([id]) => id === state.mode);
+    const modeList = modes();
+    const [mode, , , placeholder, hint] = modeList.find(([id]) => id === state.mode);
     const draft = state.drafts.get(draftKey(state)) || {};
     const canReply = canReplyTo(state, thread, draft);
     const canDraft = !!(thread && !thread.solved && state.result.can_draft);
@@ -123,81 +125,82 @@
     let content;
     if (mode === "ai" && draft.generated) {
       content = `<div class="conv-draft">
-        <div class="conv-draft-head"><b class="conv-draft-title">${ico("sparkles")} 回复草稿</b><span class="muted">待你确认</span></div>
-        ${draft.context?.length ? `<details class="doc-context"><summary>查看起草所用上下文</summary>${draft.context.map((s) => `<p>${esc(s)}</p>`).join("")}</details>` : ""}
-        <div class="doc-editor cbox"><textarea class="conv-draft-text" aria-label="编辑回复草稿" data-doc-input>${esc(draft.text)}</textarea></div>
-        <div class="doc-controls conv-cbar">${editorEmoji()}${button("discard", "放弃草稿", waiting, "btn ghost")}${button("review", "预览回复", !canReply || !draft.text?.trim() || waiting)}</div>
+        <div class="conv-draft-head"><b class="conv-draft-title">${ico("sparkles")} ${tx("doc.draftTitle", "回复草稿")}</b><span class="muted">${tx("doc.draftPending", "待你确认")}</span></div>
+        ${draft.context?.length ? `<details class="doc-context"><summary>${tx("doc.draftContext", "查看起草所用上下文")}</summary>${draft.context.map((s) => `<p>${esc(s)}</p>`).join("")}</details>` : ""}
+        <div class="doc-editor cbox"><textarea class="conv-draft-text" aria-label="${esc(tx("doc.draftEditAria", "编辑回复草稿"))}" data-doc-input>${esc(draft.text)}</textarea></div>
+        <div class="doc-controls conv-cbar">${editorEmoji()}${button("discard", tx("inbox.discardDraft", "放弃草稿"), waiting, "btn ghost")}${button("review", tx("doc.previewReply", "预览回复"), !canReply || !draft.text?.trim() || waiting)}</div>
       </div>`;
     } else {
       const action = mode === "ai" ? "generate" : mode === "collie" ? "handoff" : "review";
-      const label = mode === "ai" ? "按当前评论起草" : mode === "collie" ? "预览交办" : "预览回复";
-      const disabledHint = thread?.solved ? "评论已解决" : thread?.whole && !state.result.can_reply_whole ? "全文评论请在飞书回复" : draft.uncertain ? "请到飞书确认回复是否发出" : "请在飞书中回复";
+      const label = mode === "ai" ? tx("doc.draftForComment", "按当前评论起草") : mode === "collie" ? tx("doc.previewHandoff", "预览交办") : tx("doc.previewReply", "预览回复");
+      const disabledHint = thread?.solved ? tx("doc.solvedHint", "评论已解决") : thread?.whole && !state.result.can_reply_whole ? tx("doc.wholeHint", "全文评论请在飞书回复") : draft.uncertain ? tx("doc.uncertainHint", "请到飞书确认回复是否发出") : tx("doc.replyInFeishu", "请在飞书中回复");
       content = `<div class="conv-dock-hint">${ico(mode === "ai" ? "file-text" : "info")}<span>${canAct ? hint : disabledHint}</span></div>
-        <div class="doc-editor cbox"><textarea aria-label="${placeholder}" placeholder="${placeholder}" data-doc-input${disabled(waiting || !canAct)}>${esc(draft.text || "")}</textarea>
-        <div class="doc-controls conv-cbar">${mode === "direct" ? editorEmoji() : ""}${waiting ? `${button("discard", "取消起草", false, "btn ghost")}<span role="status">正在起草…</span>`
+        <div class="doc-editor cbox"><textarea aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" data-doc-input${disabled(waiting || !canAct)}>${esc(draft.text || "")}</textarea>
+        <div class="doc-controls conv-cbar">${mode === "direct" ? editorEmoji() : ""}${waiting ? `${button("discard", tx("doc.cancelDraft", "取消起草"), false, "btn ghost")}<span role="status">${tx("doc.drafting", "正在起草…")}</span>`
           : button(action, label, !canAct || (mode === "direct" && !draft.text?.trim()))}</div></div>`;
     }
     return `<div class="conv-dock" data-mode="${mode}">
-      <div class="conv-modes" role="group" aria-label="处理方式">${modes.map(([id, icon, label]) =>
+      <div class="conv-modes" role="group" aria-label="${esc(tx("doc.modesAria", "处理方式"))}">${modeList.map(([id, icon, label]) =>
         `<button type="button" class="conv-mode${press(mode === id)}" aria-pressed="${mode === id}" data-doc-mode="${id}">${ico(icon)}${label}</button>`).join("")}</div>
       <div class="conv-dock-body">${draft.error ? `<p class="doc-status" role="status">${esc(draft.error)}</p>` : ""}${!thread && mode !== "collie" ? `<p class="doc-status">${hintForNotice(state)}</p>` : content}</div></div>`;
   }
 
-  const hintForNotice = (state) => state.threads.size ? "选择一条评论开始处理" : "完整评论可在飞书查看";
+  const hintForNotice = (state) => state.threads.size ? tx("doc.pickCommentHint", "选择一条评论开始处理") : tx("doc.viewInFeishuHint", "完整评论可在飞书查看");
   function render(detail) {
     const state = sync(detail), c = detail.conv, doc = detail.doc || {};
     const t = state.threads.get(state.thread), notice = currentNotice(state), n = notice?.doc_notice;
     const source = webLink(doc.url), anchor = positionLink(source, t), ai = window.collieInboxHistory;
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
     const status = state.result.status;
-    const statusMessage = statusText[status] || (status && status !== "ok" ? statusText.unavailable : "");
+    const statusMessage = statusText(status) || (status && status !== "ok" ? statusText("unavailable") : "");
     const readStatus = detail.read_error || (doc.read_back && !c.unread && c.app_unread > 0
-      ? "飞书仍有未读通知。重新打开文档可同步。" : "");
+      ? tx("doc.unreadSyncHint", "飞书仍有未读通知。重新打开文档可同步。") : "");
     const empty = state.linkError || statusMessage ||
-      (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
+      (!notice && (state.filter === "open" ? tx("doc.noOpenComments", "没有未解决的评论") : tx("doc.noReadableComments", "没有可读取的评论")));
     const choose = (kind, id, title, text, active) =>
       `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${window.collieInboxEmoji.text(text, detail.lark)}</span></button>`;
     const sourceTitle = openLink(source, esc(c.name), "doc-source-title") || esc(c.name);
     return `<article class="card conv-card doc-card" data-doc-card="${esc(c.id)}">
       <div class="card-h conv-head">
-        <button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表">${ico("chevron-left")}</button>
+        <button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(tx("inbox.backList", "返回会话列表"))}">${ico("chevron-left")}</button>
         <div class="conv-title"><span class="inbox-ava">${window.collieLarkDocIcons.svg(doc.result?.target_type || c.doc_type)}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
-        <div class="conv-title-sub">飞书 · 文档评论</div></div></div>
-        <div class="conv-head-acts">${ai.docAIHeader(state)}${openLink(source, ico("external-link") + "<span>打开文档</span>", "btn small ghost")}</div>
+        <div class="conv-title-sub">${tx("doc.subTitle", "飞书 · 文档评论")}</div></div></div>
+        <div class="conv-head-acts">${ai.docAIHeader(state)}${openLink(source, ico("external-link") + `<span>${tx("doc.openDoc", "打开文档")}</span>`, "btn small ghost")}</div>
       </div>
       <div data-doc-ai-settings>${ai.docAISettings(state)}</div>
       ${state.threads.size ? `<div class="doc-threadbar">
-        <div class="doc-threads" role="group" aria-label="评论和通知">
+        <div class="doc-threads" role="group" aria-label="${esc(tx("doc.threadsAria", "评论和通知"))}">
           ${tabs.map((row) => {
             const count = Math.max(0, (row.replies?.length || 0) - 1);
-            return choose("thread", row.id, `${row.solved ? "已解决 · " : ""}${count}${row.next ? "+" : ""} 条回复`,
-              summary(row.replies?.[0]?.text || row.title) || "文档评论", state.thread === row.id);
+            const replyTxt = tx("doc.repliesCount", "{n} 条回复", { n: `${count}${row.next ? "+" : ""}` });
+            return choose("thread", row.id, `${row.solved ? tx("doc.solvedPrefix", "已解决 · ") : ""}${replyTxt}`,
+              summary(row.replies?.[0]?.text || row.title) || tx("inbox.kindDoc", "文档评论"), state.thread === row.id);
           }).join("")}
-          ${state.notices.length ? choose("notice", notice?.id || state.notices[0].id, `${state.notices.length} 条通知`, "评论、回复和提及", !!notice) : ""}
+          ${state.notices.length ? choose("notice", notice?.id || state.notices[0].id, tx("doc.noticesCount", "{n} 条通知", { n: state.notices.length }), tx("doc.noticesSub", "评论、回复和提及"), !!notice) : ""}
         </div>
-        <select class="doc-thread-filter" aria-label="筛选评论" data-native data-doc-filter>
-          <option value="all">全部</option><option value="open"${state.filter === "open" ? " selected" : ""}>未解决</option></select>
+        <select class="doc-thread-filter" aria-label="${esc(tx("doc.filterAria", "筛选评论"))}" data-native data-doc-filter>
+          <option value="all">${tx("inbox.filterAll", "全部")}</option><option value="open"${state.filter === "open" ? " selected" : ""}>${tx("doc.filterOpen", "未解决")}</option></select>
       </div>` : ""}
       <div class="doc-scroll">
-        ${t && state.result.status === "partial" ? '<p class="doc-status" role="status">部分评论暂未加载</p>' : ""}
+        ${t && state.result.status === "partial" ? `<p class="doc-status" role="status">${tx("doc.stPartial", "部分评论暂未加载")}</p>` : ""}
         ${readStatus ? `<p class="doc-status" role="status">${esc(readStatus)}</p>` : ""}
         ${state.error ? `<p class="doc-status" role="status">${esc(state.error)}</p>` : ""}
-        ${t ? `<div class="doc-title"><h2>${esc(t.title || "文档评论")}</h2><span class="pill ${t.solved ? "ok" : "attn"}">${t.solved ? "已解决" : "待处理"}</span>
-          ${state.result.can_resolve ? button(t.solved ? "reopen" : "resolve", t.solved ? "重开" : "解决", !!state.busy, "btn ghost small doc-resolve") : ""}</div>
-          <section class="doc-quote" aria-label="被批注原文"><div class="doc-quote-meta">${ico("quote")}<b>${t.whole ? "全文评论" : t.quote ? "被批注原文" : "批注原文不可用"}</b>
-            ${anchor ? openLink(anchor, "定位到评论") : t.whole ? "" : openLink(source, "位置不可用，打开文档") || "<span>位置不可用</span>"}</div>
+        ${t ? `<div class="doc-title"><h2>${esc(t.title || tx("inbox.kindDoc", "文档评论"))}</h2><span class="pill ${t.solved ? "ok" : "attn"}">${t.solved ? tx("doc.pillSolved", "已解决") : tx("doc.pillOpen", "待处理")}</span>
+          ${state.result.can_resolve ? button(t.solved ? "reopen" : "resolve", t.solved ? tx("doc.reopen", "重开") : tx("doc.resolve", "解决"), !!state.busy, "btn ghost small doc-resolve") : ""}</div>
+          <section class="doc-quote" aria-label="${esc(tx("doc.quoteAria", "被批注原文"))}"><div class="doc-quote-meta">${ico("quote")}<b>${t.whole ? tx("doc.wholeDoc", "全文评论") : t.quote ? tx("doc.quoteAria", "被批注原文") : tx("doc.quoteUnavail", "批注原文不可用")}</b>
+            ${anchor ? openLink(anchor, tx("doc.locateComment", "定位到评论")) : t.whole ? "" : openLink(source, tx("doc.posUnavailOpen", "位置不可用，打开文档")) || `<span>${tx("doc.posUnavail", "位置不可用")}</span>`}</div>
             ${t.quote ? `<blockquote>${esc(t.quote)}</blockquote>` : ""}
           </section>
           <div data-doc-ai-status aria-live="polite">${ai.docAIStatus(state)}</div>
-          ${timeline(t.replies || [], detail.lark)}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
+          ${timeline(t.replies || [], detail.lark)}${t.next ? button("replies", tx("doc.loadMoreReplies", "加载更多回复"), !!state.busy, "btn ghost") : ""}`
         : `${empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
-          ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="文档通知">${state.notices.map((m) =>
-            choose("notice", m.id, [m.sender_name, labels[m.doc_notice?.kind]].filter(Boolean).join(" · ") || "飞书通知",
-              summary(m.text) || "查看通知", m.id === notice.id)).join("")}</div>` : ""}
+          ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="${esc(tx("doc.noticesAria", "文档通知"))}">${state.notices.map((m) =>
+            choose("notice", m.id, [m.sender_name, kindLabel(m.doc_notice?.kind)].filter(Boolean).join(" · ") || tx("doc.feishuNotice", "飞书通知"),
+              summary(m.text) || tx("doc.viewNotice", "查看通知"), m.id === notice.id)).join("")}</div>` : ""}
             ${timeline([notice], detail.lark)}<div class="doc-notice-actions">
-            ${n?.comment_id && ["ok", "partial"].includes(state.result.status) ? button("locate", "查看对应评论", !!state.busy, "btn ghost") : ""}
+            ${n?.comment_id && ["ok", "partial"].includes(state.result.status) ? button("locate", tx("doc.locateNotice", "查看对应评论"), !!state.busy, "btn ghost") : ""}
             </div>` : ""}`}
-        ${state.next ? button("list", "加载更早评论", !!state.busy, "btn ghost") : ""}
+        ${state.next ? button("list", tx("doc.loadOlder", "加载更早评论"), !!state.busy, "btn ghost") : ""}
       </div>
       ${dock(state, t)}
     </article>`;
@@ -236,11 +239,11 @@
     const cardOf = (target) => target.closest(".doc-card");
     const ask = (state, action, params = {}) => state.accountRevision === accountRevision
       ? request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } })
-      : Promise.reject(new Error("飞书账号已切换"));
+      : Promise.reject(new Error(tx("doc.accountSwitched", "飞书账号已切换")));
     refreshAI = window.collieInboxHistory.refreshDocAI(ask);
     const readThread = async (state, id) => {
       if (!state.threads.has(id)) mergeComments(state, (await ask(state, "comment", { comment: id })).comments);
-      if (!state.threads.has(id)) throw new Error("这条评论暂无法定位");
+      if (!state.threads.has(id)) throw new Error(tx("doc.commentUnlocatable", "这条评论暂无法定位"));
       state.notice = "";
       state.linkError = "";
       state.thread = id;
@@ -260,9 +263,9 @@
       dialog.className = "doc-review";
       dialog.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><p class="muted">${esc(target)}</p>
         <blockquote>${window.collieInboxEmoji.text(text, lark)}</blockquote>
-        ${parts.length ? `<fieldset class="doc-review-parts"><legend>交办内容</legend>${parts.map(([id, label, part]) =>
+        ${parts.length ? `<fieldset class="doc-review-parts"><legend>${tx("doc.handoffParts", "交办内容")}</legend>${parts.map(([id, label, part]) =>
           `<label><input type="checkbox" value="${id}" checked><b>${label}</b><span>${esc(part)}</span></label>`).join("")}</fieldset>` : ""}
-        <div class="doc-controls"><button class="btn" value="cancel" autofocus>取消</button>
+        <div class="doc-controls"><button class="btn" value="cancel" autofocus>${tx("common.cancel", "取消")}</button>
         <button class="btn primary" value="confirm">${esc(label)}</button></div></form>`;
       document.body.append(dialog);
       dialog.addEventListener("close", () => {
@@ -292,7 +295,7 @@
             draft.text = reply.draft;
             break;
           }
-          if (reply.status === "error") throw new Error(reply.error || "未能起草回复");
+          if (reply.status === "error") throw new Error(reply.error || tx("doc.draftFailed", "未能起草回复"));
           await new Promise((resolve) => setTimeout(resolve, 1000));
         }
       } catch (err) {
@@ -327,22 +330,22 @@
         mergeComments(state, [{ id: comment, replies: result.replies, next: result.next || "", repliesPaged: true }]);
       }
       if (action === "resolve" || action === "reopen") {
-        const label = action === "resolve" ? "解决评论" : "重开评论";
+        const label = action === "resolve" ? tx("doc.resolveComment", "解决评论") : tx("doc.reopenComment", "重开评论");
         if (await review(label, title, "", label)) {
           const result = await ask(state, action, { comment });
           thread.solved = result.solved;
           mergeComments(state, result.comments);
-          if (result.status === "refresh_failed") state.error = "评论状态已更新，暂时无法刷新。";
+          if (result.status === "refresh_failed") state.error = tx("doc.refreshFailed", "评论状态已更新，暂时无法刷新。");
         }
       }
       if (action === "review") {
         const text = draft.text.trim();
         const prepared = await ask(state, "prepare_reply", { comment, text });
-        if (await review("确认以本人身份回复", `${title} · ${prepared.account}`, text, "确认发送", [], state.detail.lark)) {
+        if (await review(tx("doc.confirmReplyTitle", "确认以本人身份回复"), `${title} · ${prepared.account}`, text, tx("doc.confirmSend", "确认发送"), [], state.detail.lark)) {
           try {
             const result = await ask(state, "reply", { comment, text, ref: prepared.ref, proof: prepared.proof });
             mergeComments(state, result.comments || (result.reply ? [{ id: comment, replies: [result.reply] }] : []));
-            if (result.status === "refresh_failed" || !result.reply) state.error = "回复已发送，请稍后刷新查看。";
+            if (result.status === "refresh_failed" || !result.reply) state.error = tx("doc.replyRefreshFailed", "回复已发送，请稍后刷新查看。");
             if (draft.reminder) reminderUsed(draft.reminder);
             discardDraft(state, key);
           } catch (err) {
@@ -355,11 +358,11 @@
         const text = draft.text || "";
         const threadText = thread ? (thread.replies || []).map((r) => r.text).join("\n") : currentNotice(state)?.text || "";
         const parts = [
-          ["quote", "被批注原文", thread?.quote],
-          ["thread", "评论与回复", threadText],
-          ["link", "飞书来源", state.detail.doc?.url],
+          ["quote", tx("doc.quoteAria", "被批注原文"), thread?.quote],
+          ["thread", tx("doc.timelineAria", "评论与回复"), threadText],
+          ["link", tx("doc.sourceFeishu", "飞书来源"), state.detail.doc?.url],
         ].filter(([, , text]) => text);
-        const confirmed = await review("确认交办给 Collie", title, text, "确认交办", parts);
+        const confirmed = await review(tx("doc.confirmHandoffTitle", "确认交办给 Collie"), title, text, tx("doc.confirmHandoff", "确认交办"), parts);
         if (confirmed) {
           const excerpts = parts.filter(([id]) => id !== "link" && !confirmed.omit.includes(id)).map(([, , text]) => text);
           const result = await ask(state, "handoff", { comment, notice: comment ? "" : notice?.id || "", text, excerpts,
@@ -367,8 +370,8 @@
           discardDraft(state, key);
           const href = result.href || "";
           const action = /^#\/collie(?:\?entry=e[0-9]+)?$/.test(href)
-            ? { label: "打开 Collie", onClick: () => { location.hash = href; } } : undefined;
-          toast("已交办给 Collie", "", { action });
+            ? { label: tx("doc.openCollie", "打开 Collie"), onClick: () => { location.hash = href; } } : undefined;
+          toast(tx("doc.handedOff", "已交办给 Collie"), "", { action });
         }
       }
     }
@@ -441,7 +444,7 @@
       try {
         if (notice?.doc_notice?.comment_id) await readThread(state, notice.doc_notice.comment_id);
         else if (notice) selectNotice(state, notice.id);
-        else if (isNotice) throw new Error("这条通知暂无法定位");
+        else if (isNotice) throw new Error(tx("doc.noticeUnlocatable", "这条通知暂无法定位"));
         else await readThread(state, target);
       } catch (err) {
         selectNotice(state, notice?.id || "");

@@ -105,10 +105,10 @@ collieApp.register(function* (shared) {
       return;
     }
     const sel = e.target.closest("[data-ext-machine]");
-    if (sel) { (0, shared.extConfigure)(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, "已换电脑"); return; }
+    if (sel) { (0, shared.extConfigure)(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, (globalThis.CollieI18n?.t("ext.machineChanged") ?? "已换电脑")); return; }
     const proxy = e.target.closest("[data-ext-proxy]");
     if (proxy) {
-      if (!proxy.hasAttribute("data-ext-proxy-manual")) (0, shared.extConfigure)(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, "已改网络代理");
+      if (!proxy.hasAttribute("data-ext-proxy-manual")) (0, shared.extConfigure)(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, (globalThis.CollieI18n?.t("ext.proxyChanged") ?? "已改网络代理"));
       return;
     }
     const signup = e.target.closest("[data-signup-avatar-input]");
@@ -116,7 +116,7 @@ collieApp.register(function* (shared) {
       const file = signup.files?.[0], id = signup.closest("[data-ext]").dataset.ext;
       signup.value = "";
       if (!file) return;
-      if (file.size > 25 * 1024 * 1024) { (0, shared.toast)("请选择不超过 25 MiB 的图片", "attn"); return; }
+      if (file.size > 25 * 1024 * 1024) { (0, shared.toast)((globalThis.CollieI18n?.t("ext.avatarSizeLimit") ?? "请选择不超过 25 MiB 的图片"), "attn"); return; }
       const src = URL.createObjectURL(file);
       try {
         const result = await window.collieImageEditor.openAvatar(src, (msg) => (0, shared.toast)(msg, "attn"));
@@ -132,14 +132,14 @@ collieApp.register(function* (shared) {
     const card = input.closest("[data-ext]"), id = card?.dataset.ext;
     if (!id) return;
     const btn = card.querySelector("[data-ext-avatar-pick]");
-    if (btn) (0, shared.busy)(btn, true, "上传中…");
+    if (btn) (0, shared.busy)(btn, true, (globalThis.CollieI18n?.t("ext.avatarUploading") ?? "上传中…"));
     try {
       const body = await (0, shared.shrinkImage)(file, file.name || "avatar.png");
       const res = await fetch(`/api/ext/${encodeURIComponent(id)}/avatar`, { method: "POST", body, credentials: "same-origin" });
       if (res.status === 401) { (0, shared.showLogin)(); throw new Error("unauthorized"); }
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || res.statusText);
-      (0, shared.toast)("已更新头像");
+      (0, shared.toast)((globalThis.CollieI18n?.t("ext.avatarUpdated") ?? "已更新头像"));
       await (0, shared.refreshExtAvatar)(id);
     } catch (err) { (0, shared.toast)(err.message, "attn"); }
     if (btn) (0, shared.busy)(btn, false);

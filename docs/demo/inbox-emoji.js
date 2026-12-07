@@ -1,6 +1,7 @@
 // Inline emoji shared by the Feishu chat and document reply composers.
 (() => {
   const esc = (value) => window.collieMarkdown.esc(value);
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const proxyURL = (url) => typeof url === "string" && url.startsWith("/api/inbox/avatar?");
   const labels = new WeakMap();
 
@@ -40,8 +41,10 @@
     return html + renderText(source.slice(at));
   }
 
-  const button = (lark, disabled = false) =>
-    `<button type="button" class="icon-btn" data-inline-emoji aria-label="插入表情" title="插入表情" aria-haspopup="dialog" aria-expanded="false"${disabled || !lark?.emoji?.length ? " disabled" : ""}>${window.collieIcons.svg("smile")}</button>`;
+  const button = (lark, disabled = false) => {
+    const label = esc(tx("lark.insertEmoji", "插入表情"));
+    return `<button type="button" class="icon-btn" data-inline-emoji aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false"${disabled || !lark?.emoji?.length ? " disabled" : ""}>${window.collieIcons.svg("smile")}</button>`;
+  };
 
   function panel(lark) {
     const items = byLabel(lark), keys = new Map([...items.values()].map((item) => [item.key, item]));
@@ -49,7 +52,7 @@
       .filter((key) => keys.has(key)).slice(0, 6).map((key) => keys.get(key));
     const group = (title, values) => `<h3>${title}</h3><div class="inline-emoji-grid">${[...values].map(({ label, url }) =>
       `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" title="${esc(label)}">${icon(label, url)}</button>`).join("")}</div>`;
-    return group("常用表情", recent) + group("全部表情", items.values());
+    return group(tx("lark.recentEmoji", "常用表情"), recent) + group(tx("lark.allEmoji", "全部表情"), items.values());
   }
 
   function place(picker, trigger, input, viewport) {
@@ -70,7 +73,7 @@
     picker.className = "inline-emoji-picker";
     picker.setAttribute("popover", "auto");
     picker.setAttribute("role", "dialog");
-    picker.setAttribute("aria-label", "插入表情");
+    picker.setAttribute("aria-label", tx("lark.insertEmoji", "插入表情"));
     picker.innerHTML = panel(lark);
     trigger.after(picker);
     trigger.popoverTargetElement = picker;

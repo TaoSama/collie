@@ -1,5 +1,6 @@
 (() => {
-  const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const formatTime = (ms) => new Intl.DateTimeFormat(globalThis.CollieI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
 
   function sync(target) {
     for (const details of target.querySelectorAll("[data-wb-triage-quote]")) {
@@ -9,24 +10,24 @@
   }
 
   function render({ esc, ico, item }) {
-    const back = `<a class="wb-triage-back" href="#/wb" data-wb-home>${ico("chevron-left")}今天</a>`;
+    const back = `<a class="wb-triage-back" href="#/wb" data-wb-home>${ico("chevron-left")}${tx("wb.pageToday", "今天")}</a>`;
     if (!item) return `<section class="wb-triage" tabindex="-1" aria-labelledby="wb-triage-title">
-      <div class="wb-triage-content">${back}<h2 id="wb-triage-title">这条待处理事项已不可用</h2></div>
+      <div class="wb-triage-content">${back}<h2 id="wb-triage-title">${tx("wb.triageGone", "这条待处理事项已不可用")}</h2></div>
     </section>`;
 
     const { id, title, source, at, body, quote, href } = item;
     const formatText = window.collieWorkbenchText;
     const url = /^#\/d\/(?:pane\/)?[\w~.@%-]+$/.test(href || "") ? esc(href) : "";
     const when = Date.parse(at);
-    const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${time.format(when)}</time>` : esc(at);
+    const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${formatTime(when)}</time>` : esc(at);
     const sourceName = source ? `${ico(source.startsWith("Collie") ? "wb-collie" : "message-square-text")}<span>${esc(source)}</span>` : "";
-    const review = item.review?.state === "done" ? "本机已标记完成" : item.review?.state === "snoozed" ? "本机已稍后" : "";
+    const review = item.review?.state === "done" ? tx("wb.triageLocalDone", "本机已标记完成") : item.review?.state === "snoozed" ? tx("wb.triageLocalSnoozed", "本机已稍后") : "";
     const sourceLine = [sourceName, stamp, review && `<span>${review}</span>`].filter(Boolean)
       .join('<span class="wb-triage-sep" aria-hidden="true">·</span>');
     const choices = (item.options || []).filter(Boolean);
-    const worker = /worker|会话确认/.test(source || "");
-    const sourceRole = worker ? "这是 worker 发起的确认。" : "这项确认正在等你处理。";
-    const nextStep = choices.length ? `有 ${choices.length} 个选项，请在原决策里选择。` : "打开原决策核对内容后再确认。";
+    const worker = item.isWorker || /worker|会话确认|Session prompt/i.test(source || "");
+    const sourceRole = worker ? tx("wb.triageWorker", "这是 worker 发起的确认。") : tx("wb.triageNormal", "这项确认正在等你处理。");
+    const nextStep = choices.length ? tx("wb.triageChoices", "有 {n} 个选项，请在原决策里选择。", { n: choices.length }) : tx("wb.triageNoChoices", "打开原决策核对内容后再确认。");
     const judgment = sourceRole + nextStep;
     const draft = choices.length
       ? `请帮我比较这 ${choices.length} 个选项，说明你的建议和依据，等我确认。`
@@ -37,7 +38,7 @@
     }
     const original = quoteParts.filter(Boolean).join("\n\n");
     const options = choices.map((choice) => `<li>${formatText.markup(choice, esc)}</li>`).join("");
-    const label = formatText.title(title) || "待确认";
+    const label = formatText.title(title) || tx("wb.briefSrcPending", "待确认");
     const context = item.context.map(({ label, text }) => `<div class="wb-triage-fact">
       <dt>${esc(label)}</dt><dd>${formatText.markup(text, esc)}</dd></div>`).join("");
     const action = (name, label) => `<button type="button" class="btn ghost" data-wb-triage-action="${name}" data-wb-item="${esc(id)}">${label}</button>`;
@@ -45,30 +46,30 @@
     return `<section class="wb-triage" tabindex="-1" aria-labelledby="wb-triage-title"><div class="wb-triage-content">
       ${back}
       ${sourceLine || url ? `<div class="wb-triage-source">${sourceLine}
-        ${url ? `<a class="wb-triage-original" href="${url}">在原处打开${ico("external-link")}</a>` : ""}
+        ${url ? `<a class="wb-triage-original" href="${url}">${tx("wb.triageOpenOrig", "在原处打开")}${ico("external-link")}</a>` : ""}
       </div>` : ""}
       <h2 id="wb-triage-title">${esc(label)}</h2>
       ${original ? `<blockquote class="wb-triage-quote">
         <p id="wb-triage-quote-text">${original}</p>
         <details data-wb-triage-quote="${esc(id)}" hidden><summary aria-controls="wb-triage-quote-text">
-          <span class="wb-triage-expand">展开</span><span class="wb-triage-collapse">收起</span>
+          <span class="wb-triage-expand">${tx("common.expand", "展开")}</span><span class="wb-triage-collapse">${tx("common.collapse", "收起")}</span>
         </summary></details>
       </blockquote>` : ""}
       <section class="wb-triage-judgment">
-        <h3>${ico("sparkles")}Collie 的判断</h3><p>${esc(judgment)}</p>
+        <h3>${ico("sparkles")}${tx("wb.triageJudgment", "Collie 的判断")}</h3><p>${esc(judgment)}</p>
       </section>
       <div class="wb-triage-draft">
-        <label for="wb-triage-draft">交给 Collie 的草稿</label>
+        <label for="wb-triage-draft">${tx("wb.triageDraftLabel", "交给 Collie 的草稿")}</label>
         <textarea id="wb-triage-draft" rows="2" data-item="${esc(id)}">${esc(draft)}</textarea>
       </div>
-      ${url ? `<div class="wb-triage-actions" role="group" aria-label="待处理操作">
-        <a class="btn primary" href="${url}">打开决策</a>
-        ${action("delegate", "交给 Collie")}
+      ${url ? `<div class="wb-triage-actions" role="group" aria-label="${esc(tx("wb.triageActsAria", "待处理操作"))}">
+        <a class="btn primary" href="${url}">${tx("wb.triageOpenDecision", "打开决策")}</a>
+        ${action("delegate", tx("inbox.handoffBtn", "交给 Collie"))}
         <span class="wb-triage-actions-spacer"></span>
-        ${action("snooze", "稍后")}${action("done", "完成")}
+        ${action("snooze", tx("wb.tagSnoozed", "稍后"))}${action("done", tx("common.done", "完成"))}
       </div>` : ""}
-      ${context || options ? `<section class="wb-triage-context"><h3>上下文</h3>
-        ${options ? `<div class="wb-triage-fact"><span>选项</span><ul class="wb-triage-options" aria-label="决策选项">${options}</ul></div>` : ""}
+      ${context || options ? `<section class="wb-triage-context"><h3>${tx("wb.triageContext", "上下文")}</h3>
+        ${options ? `<div class="wb-triage-fact"><span>${tx("wb.triageOptions", "选项")}</span><ul class="wb-triage-options" aria-label="${esc(tx("wb.triageOptionsAria", "决策选项"))}">${options}</ul></div>` : ""}
         ${context ? `<dl>${context}</dl>` : ""}</section>` : ""}
     </div></section>`;
   }

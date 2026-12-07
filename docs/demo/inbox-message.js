@@ -1,5 +1,7 @@
 (() => {
   const { esc, createRenderer } = window.collieMarkdown;
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const loc = () => globalThis.CollieI18n?.locale?.() || "zh-CN";
   const markdown = createRenderer({ externalContent: true, detectCodeLang: () => null });
   const marks = { bold: "strong", italic: "em", underline: "u", strike: "s" };
 
@@ -37,19 +39,19 @@
   function media(n) {
     const url = typeof n.url === "string" && n.url.startsWith("/api/inbox/media?") ? esc(n.url) : "";
     if (n.kind === "image") {
-      const alt = esc(n.text || "飞书图片");
+      const alt = esc(n.text || tx("im.imageAlt", "飞书图片"));
       const cls = n.tone === "sticker" ? "im-image im-sticker" : "im-image";
-      if (!url) return '<span class="im-note">图片暂不可用 · 飞书未提供图片资源</span>';
+      if (!url) return `<span class="im-note">${tx("im.imageMissing", "图片暂不可用 · 飞书未提供图片资源")}</span>`;
       return `<figure class="im-figure"><img class="${cls}" src="${url}" alt="${alt}" loading="lazy" decoding="async">
-        <figcaption class="im-note" hidden>图片暂不可用 · <a href="${url}" target="_blank" rel="noopener noreferrer">查看原因</a></figcaption></figure>`;
+        <figcaption class="im-note" hidden>${tx("im.imageFail", '图片暂不可用 · <a href="{url}" target="_blank" rel="noopener noreferrer">查看原因</a>', { url })}</figcaption></figure>`;
     }
-    const name = esc(n.text || "飞书文件");
+    const name = esc(n.text || tx("im.fileAlt", "飞书文件"));
     const bytes = Number(n.tone);
     const size = bytes > 0 && Number.isFinite(bytes)
       ? bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`
       : "";
     const icon = window.collieIcons.svg("file-text");
-    const inner = `${icon}<span><strong>${name}</strong><small>${size || (url ? "下载文件" : "文件暂不可用")}</small></span>`;
+    const inner = `${icon}<span><strong>${name}</strong><small>${size || (url ? tx("im.downloadFile", "下载文件") : tx("im.fileUnavail", "文件暂不可用"))}</small></span>`;
     return url ? `<a class="im-file" href="${url}" download>${inner}</a>` : `<span class="im-file">${inner}</span>`;
   }
 
@@ -84,7 +86,7 @@
     const opts = d.getFullYear() === now.getFullYear()
       ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }
       : { year: "numeric", month: "numeric", day: "numeric" };
-    return `更新于 ${new Intl.DateTimeFormat("zh-CN", opts).format(d)}`;
+    return tx("im.updatedAt", "更新于 {time}", { time: new Intl.DateTimeFormat(loc(), opts).format(d) });
   }
 
   function linkTags(options, inline = false) {
@@ -116,7 +118,7 @@
     const [icoName, accent] = spec;
     const ico = icoName ? window.collieIcons?.svg(icoName) || "" : window.collieLarkDocIcons.svg(n.tone);
     const extIco = window.collieIcons?.svg ? window.collieIcons.svg("external-link", "im-link-ext") : "";
-    const title = esc(n.text || n.name || url || "链接");
+    const title = esc(n.text || n.name || url || tx("im.link", "链接"));
     const metaParts = [n.name, n.meta, linkUpdated(n.updated_at)].filter(Boolean).map((s) => `<span class="im-link-seg">${esc(s)}</span>`);
     const tags = linkTags(n.options, false);
     const meta = metaParts.length || tags
@@ -154,12 +156,11 @@
       (layout ? ` data-im-layout="${layout}"` : "") + (style ? ` style="${style}"` : "");
   }
 
-  const useFeishu = "需在飞书中操作";
-  const controlNote = (control) => `<span class="im-disabled-control">${control}<small>${useFeishu}</small></span>`;
+  const controlNote = (control) => `<span class="im-disabled-control">${control}<small>${tx("im.useFeishu", "需在飞书中操作")}</small></span>`;
 
   function confirmAttrs(n) {
     return n.confirm_title || n.confirm_text
-      ? ` data-im-confirm-title="${esc(n.confirm_title || "确认操作")}" data-im-confirm-text="${esc(n.confirm_text)}"`
+      ? ` data-im-confirm-title="${esc(n.confirm_title || tx("im.confirmAction", "确认操作"))}" data-im-confirm-text="${esc(n.confirm_text)}"`
       : "";
   }
 
@@ -172,7 +173,7 @@
 
   function renderSelect(n) {
     const opts = Array.isArray(n.options) ? n.options : [];
-    const ph = esc(n.placeholder || (n.tone === "person" ? "选择成员" : "请选择"));
+    const ph = esc(n.placeholder || (n.tone === "person" ? tx("im.pickMember", "选择成员") : tx("im.pickOption", "请选择")));
     const act = actionAttrs(n);
     const disabled = n.disabled || (!act && !n.name) ? " disabled" : "";
     const nameAttr = n.name ? ` name="${esc(n.name)}"` : "";
@@ -185,7 +186,7 @@
         return `<option value="${esc(v)}"${v === cur && hasCur ? " selected" : ""}${o?.disabled ? " disabled" : ""}>${l}</option>`;
       }),
     ].join("");
-    const title = n.tone === "person" ? ' title="选人组件请在飞书中使用"' : "";
+    const title = n.tone === "person" ? ` title="${esc(tx("im.pickMemberFeishu", "选人组件请在飞书中使用"))}"` : "";
     const select = `<select class="im-select"${act}${nameAttr}${disabled}${title} aria-label="${ph}">${items}</select>`;
     return disabled ? controlNote(select) : select;
   }
@@ -195,7 +196,7 @@
     if (!opts.length) return "";
     const anyLive = !n.disabled && opts.some((o) => !o.disabled && (httpURL(o.url) || (o.action && o.sig)));
     const items = [
-      `<option value="" selected disabled>更多操作…</option>`,
+      `<option value="" selected disabled>${tx("im.moreActions", "更多操作…")}</option>`,
       ...opts.map((o, i) => {
         const u = httpURL(o.url);
         const label = esc(o.text || o.value);
@@ -206,7 +207,7 @@
         return `<option value="${i}" disabled>${label}</option>`;
       }),
     ].join("");
-    const menu = `<select class="im-select im-overflow"${anyLive ? confirmAttrs(n) : " disabled"} aria-label="更多操作">${items}</select>`;
+    const menu = `<select class="im-select im-overflow"${anyLive ? confirmAttrs(n) : " disabled"} aria-label="${esc(tx("im.moreActionsAria", "更多操作"))}">${items}</select>`;
     return anyLive ? menu : controlNote(menu);
   }
 
@@ -216,12 +217,12 @@
     const disabled = n.disabled || (!act && !n.name) ? " disabled" : "";
     const nameAttr = n.name ? ` name="${esc(n.name)}"` : "";
     const val = n.kind === "datetime" ? String(n.value || "").replace(" ", "T").slice(0, 16) : String(n.value || "");
-    const ph = esc(n.placeholder || (type === "time" ? "选择时间" : type === "datetime-local" ? "选择日期时间" : "选择日期"));
-    return `<input type="${type}" class="im-picker" value="${esc(val)}"${act}${nameAttr}${disabled} aria-label="${ph}"${disabled ? ' title="在飞书中使用此操作"' : ""}>`;
+    const ph = esc(n.placeholder || (type === "time" ? tx("im.pickTime", "选择时间") : type === "datetime-local" ? tx("im.pickDateTime", "选择日期时间") : tx("im.pickDate", "选择日期")));
+    return `<input type="${type}" class="im-picker" value="${esc(val)}"${act}${nameAttr}${disabled} aria-label="${ph}"${disabled ? ` title="${esc(tx("im.useInFeishu", "在飞书中使用此操作"))}"` : ""}>`;
   }
 
   function mention(label, self) {
-    const body = self ? "@你" : (label.startsWith("@") ? "" : "@") + label;
+    const body = self ? tx("im.atYou", "@你") : (label.startsWith("@") ? "" : "@") + label;
     return `<span class="im-mention"${self ? ' data-self' : ""}>${body}</span>`;
   }
 
@@ -244,7 +245,7 @@
           return String(n.tone || "").split(" ").reduce((body, mark) =>
             Object.hasOwn(marks, mark) ? `<${marks[mark]}>${body}</${marks[mark]}>` : body, inner);
         case "mention": return mention(inner, n.tone === "self");
-        case "emoji": return window.collieInboxEmoji.icon(value || "表情", n.url, lark);
+        case "emoji": return window.collieInboxEmoji.icon(value || tx("im.emoji", "表情"), n.url, lark);
         case "markdown": return `<div class="im-markdown">${markdown(n.text)}</div>`;
         case "field": return `<div class="im-field${n.tone === "short" ? " short" : ""}">${inner}</div>`;
         case "table": return `<div class="im-table"><table><tbody>${inner}</tbody></table></div>`;
@@ -254,7 +255,7 @@
         case "link-card": return renderLinkCard(n);
         case "disclosure": {
           const icon = window.collieIcons.svg("chevron-down");
-          const title = text || "详情";
+          const title = text || tx("im.details", "详情");
           const labels = n.expanded_title
             ? `<span class="im-collapsed-title">${title}</span><span class="im-expanded-title">${esc(n.expanded_title)}</span>`
             : `<span>${title}</span>`;
@@ -263,8 +264,8 @@
         }
         case "panel": {
           const url = httpURL(n.url), act = actionAttrs(n);
-          const link = url && !n.disabled ? external(url, "打开链接", "im-panel-link") : "";
-          const button = act ? `<button type="button" class="btn small im-action"${act}>执行操作</button>` : "";
+          const link = url && !n.disabled ? external(url, tx("im.openLink", "打开链接"), "im-panel-link") : "";
+          const button = act ? `<button type="button" class="btn small im-action"${act}>${tx("im.runAction", "执行操作")}</button>` : "";
           return `<div class="im-panel"${panelAttrs(n)}>${inner}${link || button}</div>`;
         }
         case "image-grid": {
@@ -272,7 +273,7 @@
           return `<div class="im-image-grid" data-columns="${cols}">${inner}</div>`;
         }
         case "button": {
-          const url = httpURL(n.url), label = inner || "打开";
+          const url = httpURL(n.url), label = inner || tx("common.open", "打开");
           const tone = /^primary(?:_|$)/.test(n.tone) ? " primary" : /^danger(?:_|$)/.test(n.tone) ? " danger" : "";
           const cls = `btn small im-action${tone}${n.layout === "fill" ? " im-action-fill" : ""}`;
           if (url && !n.disabled) return external(url, label, cls);
@@ -311,7 +312,7 @@
       const opts = withWeekday
         ? { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" }
         : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" };
-      return new Intl.DateTimeFormat("zh-CN", opts).format(date);
+      return new Intl.DateTimeFormat(loc(), opts).format(date);
     };
     const start = format(view.start, view.all_day, true);
     if (!start) return "";
@@ -320,43 +321,43 @@
       sDate.getFullYear() === eDate.getFullYear() && sDate.getMonth() === eDate.getMonth() && sDate.getDate() === eDate.getDate();
     const end = view.end
       ? (sameDay && !view.all_day
-        ? new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(eDate)
+        ? new Intl.DateTimeFormat(loc(), { hour: "2-digit", minute: "2-digit" }).format(eDate)
         : format(view.end, view.all_day, false))
       : "";
     const clock = window.collieIcons?.svg ? window.collieIcons.svg("clock") : "";
-    const conflict = view.conflict ? `<span class="im-conflict">与已有日程冲突</span>` : "";
+    const conflict = view.conflict ? `<span class="im-conflict">${tx("im.conflict", "与已有日程冲突")}</span>` : "";
     return `<div class="im-event-row"><span class="im-event-time">${clock}<time datetime="${esc(view.start)}">${esc(start)}</time>${end && end !== start
-      ? ` – <time datetime="${esc(view.end)}">${esc(end)}</time>` : ""}${view.all_day ? " · 全天" : ""}</span>${conflict}</div>`;
+      ? ` – <time datetime="${esc(view.end)}">${esc(end)}</time>` : ""}${view.all_day ? tx("im.allDay", " · 全天") : ""}</span>${conflict}</div>`;
   }
 
-  const RSVP_OPTS = [["accept", "接受"], ["decline", "拒绝"], ["tentative", "待定"]];
-  const RSVP_LABELS = Object.fromEntries(RSVP_OPTS);
+  const rsvpOpts = () => [["accept", tx("im.rsvpAccept", "接受")], ["decline", tx("im.rsvpDecline", "拒绝")], ["tentative", tx("im.rsvpTentative", "待定")]];
 
   function calendarFooter(view) {
     const st = String(view.status || "");
     if (st === "cancelled" || st === "removed") {
-      return `<div class="im-cal-foot"><span class="im-note">日程已取消</span></div>`;
+      return `<div class="im-cal-foot"><span class="im-note">${tx("im.eventCancelled", "日程已取消")}</span></div>`;
     }
     const interactive = !!(view.action && view.sig);
-    if (Object.hasOwn(RSVP_LABELS, st)) {
+    const optsList = rsvpOpts(), rsvpLabels = Object.fromEntries(optsList);
+    if (Object.hasOwn(rsvpLabels, st)) {
       if (!interactive) {
-        return `<div class="im-cal-foot"><span class="im-rsvp-lab">已回复</span><span class="im-rsvp-val">${RSVP_LABELS[st]}</span></div>`;
+        return `<div class="im-cal-foot"><span class="im-rsvp-lab">${tx("im.rsvpDone", "已回复")}</span><span class="im-rsvp-val">${rsvpLabels[st]}</span></div>`;
       }
-      const opts = RSVP_OPTS.map(([v, l]) => `<option value="${v}"${v === st ? " selected" : ""}>${l}</option>`).join("");
-      return `<div class="im-cal-foot"><span class="im-rsvp-lab">已回复</span><select class="im-select im-rsvp-select" data-pick="compact" data-im-act="calendar" data-im-id="${esc(view.action)}" data-im-sig="${esc(view.sig)}" aria-label="修改日程回复">${opts}</select></div>`;
+      const opts = optsList.map(([v, l]) => `<option value="${v}"${v === st ? " selected" : ""}>${l}</option>`).join("");
+      return `<div class="im-cal-foot"><span class="im-rsvp-lab">${tx("im.rsvpDone", "已回复")}</span><select class="im-select im-rsvp-select" data-pick="compact" data-im-act="calendar" data-im-id="${esc(view.action)}" data-im-sig="${esc(view.sig)}" aria-label="${esc(tx("im.rsvpChangeAria", "修改日程回复"))}">${opts}</select></div>`;
     }
     if (!interactive) return "";
-    const btns = RSVP_OPTS.map(([v, l]) =>
+    const btns = optsList.map(([v, l]) =>
       `<button type="button" class="btn small im-action${v === "accept" ? " primary" : ""}" data-im-act="calendar" data-im-id="${esc(view.action)}" data-im-sig="${esc(view.sig)}" data-im-val="${v}">${l}</button>`
     ).join("");
     return `<div class="im-cal-foot"><div class="im-actions">${btns}</div></div>`;
   }
 
-  function forwardOrigin(entry, prefix = "转发自 ") {
+  function forwardOrigin(entry, prefix = tx("im.forwardedFrom", "转发自 ")) {
     const name = entry?.sender_name || "";
     const url = typeof entry?.sender_avatar === "string" && entry.sender_avatar.startsWith("/api/inbox/avatar?") ? entry.sender_avatar : "";
     const avatar = esc([...name][0] || "") + (url ? `<img class="inbox-pic" src="${esc(url)}" alt="">` : "");
-    return name || url ? `<span class="im-forward-origin"><span class="im-forward-avatar" aria-hidden="true">${avatar}</span><span>${prefix}<b>${esc(name || "原作者")}</b></span></span>` : "";
+    return name || url ? `<span class="im-forward-origin"><span class="im-forward-avatar" aria-hidden="true">${avatar}</span><span>${prefix}<b>${esc(name || tx("im.origAuthor", "原作者"))}</b></span></span>` : "";
   }
 
   function forwardView(view, detail = false, lark) {
@@ -371,19 +372,19 @@
     const intro = [...introLine.replace(/^[，,：:]+\s*/, "")];
     const topicTitle = intro.length > 28 ? intro.slice(0, 28).join("") + "…" : intro.join("");
     const title = view.title || (topic ? topicTitle : view.subtitle);
-    const label = topic ? "话题" : records ? "消息记录" : "合并转发";
-    const action = topic ? "查看话题详情" : records ? "查看消息记录" : "查看转发详情";
+    const label = topic ? tx("lark.topicFallback", "话题") : records ? tx("im.fwdHistory", "消息记录") : tx("im.fwdMerged", "合并转发");
+    const action = topic ? tx("im.fwdViewTopic", "查看话题详情") : records ? tx("im.fwdViewHistory", "查看消息记录") : tx("im.fwdViewDetail", "查看转发详情");
     const total = Math.max(count || 0, items.length);
-    const amount = `${total} 条内容`;
+    const amount = tx("im.fwdCount", "{n} 条内容", { n: total });
     const origin = topic ? forwardOrigin(first) : "";
     const heading = title ? `<strong class="im-forward-title">${window.collieInboxEmoji.text(title, lark)}</strong>` : "";
     if (detail) {
-      return `<header class="im-forward-head"><h2>${topic ? "话题详情" : records ? "合并转发记录" : "合并转发详情"}</h2>
-        <button type="button" class="icon-btn" data-lark-forward-close aria-label="关闭详情">${window.collieIcons.svg("x")}</button></header>
+      return `<header class="im-forward-head"><h2>${topic ? tx("lark.topicDetailAria", "话题详情") : records ? tx("im.fwdHistoryTitle", "合并转发记录") : tx("lark.forwardDetailAria", "合并转发详情")}</h2>
+        <button type="button" class="icon-btn" data-lark-forward-close aria-label="${esc(tx("im.closeDetail", "关闭详情"))}">${window.collieIcons.svg("x")}</button></header>
         <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? window.collieInboxEmoji.text(view.subtitle, lark) + " · " : ""}${amount}</p>
           ${items.map((item, index) => `<article class="im-forward-entry">${topic && !index ? heading : forwardOrigin(item, "")}
-            <small>${topic && !index ? "话题首条" : `消息 ${index + 1}`}</small>${item.view ? render(item.view, { lark }) : `<p>${window.collieInboxEmoji.text(item.text, lark)}</p>`}</article>`).join("")}
-          ${total > items.length ? `<p class="im-forward-meta">已显示 ${items.length} 条内容</p>` : ""}</div>`;
+            <small>${topic && !index ? tx("im.topicFirst", "话题首条") : tx("im.msgIndex", "消息 {n}", { n: index + 1 })}</small>${item.view ? render(item.view, { lark }) : `<p>${window.collieInboxEmoji.text(item.text, lark)}</p>`}</article>`).join("")}
+          ${total > items.length ? `<p class="im-forward-meta">${tx("im.shownCount", "已显示 {n} 条内容", { n: items.length })}</p>` : ""}</div>`;
     }
     return `<button type="button" class="im-forward" data-lark-forward-view aria-haspopup="dialog">
       <span class="im-forward-body"><span class="im-forward-label"><strong>${label}</strong><span>${amount}</span></span>
@@ -400,7 +401,7 @@
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
     const isCard = view.kind === "card", isEvent = view.kind === "calendar";
     const tone = cardColor(view.tone) || "blue";
-    const title = window.collieInboxEmoji.text(view.title || (isEvent ? "日程" : isCard && !body ? "飞书卡片" : ""), ctx.lark);
+    const title = window.collieInboxEmoji.text(view.title || (isEvent ? tx("im.event", "日程") : isCard && !body ? tx("im.feishuCard", "飞书卡片") : ""), ctx.lark);
     const url = httpURL(view.url);
     const header = title || view.subtitle ? `<header class="im-heading"><strong>${url && title ? external(url, title) : title}</strong>${
       view.subtitle ? `<span>${esc(view.subtitle)}</span>` : ""}</header>` : "";

@@ -319,8 +319,8 @@ collieApp.register(function* (shared) {
       !image.test(file?.type || "") && !(extension.test(name) && (!file?.type || file.type === "application/octet-stream")));
     if (!unsupported) return "";
     return unsupported.file?.type?.startsWith("image/")
-      ? "飞书仅支持 PNG、JPEG、GIF 和 WebP 图片"
-      : "飞书扩展目前支持文字和图片，暂不支持发送其他文件";
+      ? (globalThis.CollieI18n?.t("inbox.larkImgOnly") ?? "飞书仅支持 PNG、JPEG、GIF 和 WebP 图片")
+      : (globalThis.CollieI18n?.t("inbox.larkNoOtherFiles") ?? "飞书扩展目前支持文字和图片，暂不支持发送其他文件");
   }
   function syncInboxMediaWarn() {
     const box = (0, shared.$)("#inbox-detail .conv-cbox");
@@ -332,10 +332,11 @@ collieApp.register(function* (shared) {
     const imageError = box.dataset.sendMedia === "images" ? inboxImageError(files) : "";
     warn.hidden = !unsupported && !reference && !imageError;
     if (reference) {
-      warn.textContent = "附件仅供 AI 起草参考，确认时只发送文字";
+      warn.textContent = (globalThis.CollieI18n?.t("inbox.filesRefOnly") ?? "附件仅供 AI 起草参考，确认时只发送文字");
     } else if (unsupported) {
-      const ch = inboxDetail?.conv?.label || "该扩展";
-      warn.textContent = `${ch}扩展目前只发文字，图片或文件暂不能直接发回${ch}（可切到「发给 Collie」携带附件分析）`;
+      const c = inboxDetail?.conv;
+      const ch = globalThis.CollieI18n?.localizeExtLabel?.(c?.ext, c?.label) || c?.label || (globalThis.CollieI18n?.t("inbox.thisExt") ?? "该扩展");
+      warn.textContent = (globalThis.CollieI18n?.t("inbox.filesUnsupported", { ch }) ?? "{ch}扩展目前只发文字，图片或文件暂不能直接发回{ch}（可切到「发给 Collie」携带附件分析）".replace(/\{(\w+)\}/g, (_, k) => ({ ch })[k] ?? ""));
     } else {
       warn.textContent = imageError;
     }

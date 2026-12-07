@@ -8,7 +8,7 @@ const manifest = JSON.parse(source("extensions/larkx/collie-extension.json"));
 
 test("document read-back defaults to checked and respects saved false", () => {
   const context = { window: {} };
-  for (const file of ["icons.js", "machines.js", "ext.js"]) {
+  for (const file of ["icons.js", "machines.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) {
     vm.runInNewContext(source("web/" + file), context);
   }
   const render = (config) => context.window.collieExt.extPage({

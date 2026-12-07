@@ -1,20 +1,21 @@
 // GitHub items use the inbox shell and keep their own filters and composer.
 (() => {
   const { svg: ico } = collieIcons;
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const KIND = {
-    review: ["请你 review", "info"], ci: ["CI 失败", "bad"], assign: ["指派给你", "attn"],
-    mention: ["@你", "attn"], team: ["@你的团队", "attn"], pr: ["PR 动态", ""],
-    new_issue: ["新 Issue", "attn"], release: ["Release", ""], merged: ["已合并", "ok"], comment: ["新动态", ""],
+    review: ["gh.kindReview", "请你 review", "info"], ci: ["gh.kindCi", "CI 失败", "bad"], assign: ["gh.kindAssign", "指派给你", "attn"],
+    mention: ["gh.kindMention", "@你", "attn"], team: ["gh.kindTeam", "@你的团队", "attn"], pr: ["gh.kindPr", "PR 动态", ""],
+    new_issue: ["gh.kindNewIssue", "新 Issue", "attn"], release: ["gh.kindRelease", "Release", ""], merged: ["gh.kindMerged", "已合并", "ok"], comment: ["gh.kindComment", "新动态", ""],
   };
-  const FILTERS = [
-    ["me", "需要我", "user", "需要你的都处理完了", "新的 Issue、Review 请求、指派和 CI 失败会出现在这里"],
-    ["fyi", "知道即可", "bell", "没有新动态", "关注的仓库有 PR 动态或 Release 时会出现在这里"],
-    ["done", "已处理", "check", "还没有处理过的", "在 Collie 标为已处理的事项会留在这里 30 天"],
+  const FILTERS = () => [
+    ["me", tx("gh.secMe", "需要我"), "user", tx("gh.secMeEmpty", "需要你的都处理完了"), tx("gh.secMeHint", "新的 Issue、Review 请求、指派和 CI 失败会出现在这里")],
+    ["fyi", tx("gh.secFyi", "知道即可"), "bell", tx("gh.secFyiEmpty", "没有新动态"), tx("gh.secFyiHint", "关注的仓库有 PR 动态或 Release 时会出现在这里")],
+    ["done", tx("gh.secDone", "已处理"), "check", tx("gh.secDoneEmpty", "还没有处理过的"), tx("gh.secDoneHint", "在 Collie 标为已处理的事项会留在这里 30 天")],
   ];
-  const OPTIONS = [
-    ["review", "请你 review 的 PR"], ["assign", "指派给你的 Issue / PR"],
-    ["ci", "你开的 PR 的 CI 失败"], ["mention", "评论里 @你"], ["team", "@了你所在的团队"],
-    ["new_issues", "这些仓库的新 Issue"],
+  const OPTIONS = () => [
+    ["review", tx("gh.optReview", "请你 review 的 PR")], ["assign", tx("gh.optAssign", "指派给你的 Issue / PR")],
+    ["ci", tx("gh.optCi", "你开的 PR 的 CI 失败")], ["mention", tx("gh.optMention", "评论里 @你")], ["team", tx("gh.optTeam", "@了你所在的团队")],
+    ["new_issues", tx("gh.optNewIssues", "这些仓库的新 Issue")],
   ];
   const API = "/api/inbox/channel/github";
   const ref = (it) => it.number ? `${it.repo}#${it.number}` : it.repo;
@@ -64,17 +65,17 @@
           picking = false;
         } else if (data.at && !linked.missing) {
           linked.missing = true;
-          toast("这条 GitHub 事项已不在收件箱", "attn");
+          toast(tx("gh.itemGone", "这条 GitHub 事项已不在收件箱"), "attn");
         }
       }
       const it = current();
       if (!linked.draft || !it) return;
       if (!it.number || it.done_at) {
-        toast("这条 GitHub 事项当前无法评论，草稿未填入。", "attn");
+        toast(tx("gh.cannotComment", "这条 GitHub 事项当前无法评论，草稿未填入。"), "attn");
       } else if (mode !== "comment") {
         return;
       } else if (linked.edited || comment) {
-        toast("评论框已有编辑，草稿未填入。可从聊天再次打开草稿。", "attn");
+        toast(tx("gh.commentEdited", "评论框已有编辑，草稿未填入。可从聊天再次打开草稿。"), "attn");
       } else {
         comment = linked.draft.text;
         linked.prefilled = linked.draft.id;
@@ -89,8 +90,8 @@
       return `<span class="inbox-ava gh-ava">${avatar}${collieExt.logo("github")}</span>`;
     };
     const kind = (it) => {
-      const [label, tone] = Object.hasOwn(KIND, it.kind) ? KIND[it.kind] : KIND.comment;
-      return `<span class="gh-kind ${tone}">${label}</span>`;
+      const [key, zh, tone] = Object.hasOwn(KIND, it.kind) ? KIND[it.kind] : KIND.comment;
+      return `<span class="gh-kind ${tone}">${tx(key, zh)}</span>`;
     };
     const link = (url, body, cls = "") => typeof url === "string" && url.startsWith("https://") ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : "";
     const button = (action, label, icon, cls = "btn small", iconOnly = false) => `<button type="button" class="${cls}" data-gh="${action}" aria-label="${label}" title="${label}">${ico(icon)}${iconOnly ? "" : `<span>${label}</span>`}</button>`;
@@ -102,8 +103,8 @@
 
     function rowsHTML() {
       const rows = matches();
-      const [, , icon, empty, hint] = FILTERS.find(([id]) => id === sec);
-      if (!rows.length) return `<li class="empty-row with-ico">${ico(icon)}<div><b>${query.trim() ? "没有匹配的 GitHub 事项" : empty}</b>${query.trim() ? "" : `<br><span class="muted">${hint}</span>`}</div></li>`;
+      const [, , icon, empty, hint] = FILTERS().find(([id]) => id === sec);
+      if (!rows.length) return `<li class="empty-row with-ico">${ico(icon)}<div><b>${query.trim() ? tx("gh.emptyQuery", "没有匹配的 GitHub 事项") : empty}</b>${query.trim() ? "" : `<br><span class="muted">${hint}</span>`}</div></li>`;
       const unreadIDs = new Set(unreadHere().map((it) => it.id));
       return rows.map((it) => {
         const unread = unreadIDs.has(it.id) && (data.canRead || seen.get(it.id) !== it.version);
@@ -117,74 +118,74 @@
 
     function columnHTML() {
       if (!data.on || (data.unlinked && !data.at)) {
-        return `<div class="card gh-empty"><div class="empty-big"><span class="ei">${collieExt.logo("github")}</span><h4>连上 GitHub，看哪些需要你</h4>
-          <p>同步请你 Review 的 PR、指派给你的事项、你开的 PR 的 CI 失败，以及 @你的动态。</p>
-          <a class="btn primary" href="${homeLink}">${ico("terminal")}前往接入</a></div></div>`;
+        return `<div class="card gh-empty"><div class="empty-big"><span class="ei">${collieExt.logo("github")}</span><h4>${tx("gh.connectTitle", "连上 GitHub，看哪些需要你")}</h4>
+          <p>${tx("gh.connectDesc", "同步请你 Review 的 PR、指派给你的事项、你开的 PR 的 CI 失败，以及 @你的动态。")}</p>
+          <a class="btn primary" href="${homeLink}">${ico("terminal")}${tx("gh.goIntegrations", "前往接入")}</a></div></div>`;
       }
-      if (data.starting) return '<div class="card"><div class="empty-row" role="status">正在连接 GitHub 扩展…</div></div>';
+      if (data.starting) return `<div class="card"><div class="empty-row" role="status">${tx("gh.connecting", "正在连接 GitHub 扩展…")}</div></div>`;
       const rows = rowsForRepo();
-      const chips = FILTERS.map(([id, label, icon]) => {
+      const chips = FILTERS().map(([id, label, icon]) => {
         const count = rows.filter((it) => section(it) === id).length;
         return `<button type="button" class="inbox-chip${sec === id ? " on" : ""}" data-gh-sec="${id}" aria-pressed="${sec === id}">${ico(icon)}<span>${label}</span><span class="inbox-nav-n${id === "me" && count ? " attn" : ""}">${count}</span></button>`;
       }).join("");
       const opts = [...new Set((data.items || []).map((it) => it.repo))].sort().map((r) =>
         `<option${r === repo ? " selected" : ""}>${esc(r)}</option>`).join("");
-      const syncLine = syncing || data.syncing ? "<span>正在同步…</span>" : data.error
-        ? `<span>${data.attempted ? `${esc(shortTime(data.attempted))} ` : ""}同步失败（${esc(data.error)}）${data.at ? `，显示 ${esc(shortTime(data.at))} 的结果` : ""}</span>${button("sync", "重试", "refresh-cw", "btn small ghost")}`
-        : `<span>${data.at ? `同步于 ${esc(shortTime(data.at))} · 每 5 分钟` : "等待首次同步"}</span>${button("sync", "立即同步", "refresh-cw", "icon-btn gh-mini", true)}`;
-      const search = `<div class="inbox-search">${ico("search")}<input type="search" value="${esc(query)}" placeholder="搜索标题、仓库、发起人…" aria-label="搜索 GitHub 事项" data-gh-search></div>`;
+      const syncLine = syncing || data.syncing ? `<span>${tx("gh.syncing", "正在同步…")}</span>` : data.error
+        ? `<span>${tx("gh.syncFail", "{at}同步失败（{err}）{last}", { at: data.attempted ? `${esc(shortTime(data.attempted))} ` : "", err: esc(data.error), last: data.at ? tx("gh.syncFailLast", "，显示 {time} 的结果", { time: esc(shortTime(data.at)) }) : "" })}</span>${button("sync", tx("common.retry", "重试"), "refresh-cw", "btn small ghost")}`
+        : `<span>${data.at ? tx("gh.syncedAt", "同步于 {time} · 每 5 分钟", { time: esc(shortTime(data.at)) }) : tx("gh.waitFirstSync", "等待首次同步")}</span>${button("sync", tx("gh.syncNow", "立即同步"), "refresh-cw", "icon-btn gh-mini", true)}`;
+      const search = `<div class="inbox-search">${ico("search")}<input type="search" value="${esc(query)}" placeholder="${esc(tx("gh.searchPh", "搜索标题、仓库、发起人…"))}" aria-label="${esc(tx("gh.searchAria", "搜索 GitHub 事项"))}" data-gh-search></div>`;
       return `${data.canRead ? '<div class="inbox-search-actions">' + search + collieExt.inboxFilters.readAll(unreadHere().length, true) + '</div>' : search}
-        <div class="inbox-head"><div class="inbox-chips" role="toolbar" aria-label="筛选 GitHub 事项">${chips}</div></div>
-        <div class="gh-bar"><label class="gh-repo">${ico("folder")}<select aria-label="按仓库筛选" data-native data-gh-repo><option value="">全部仓库</option>${opts}</select></label>
-        <div class="gh-sync${data.error && !syncing ? " bad" : ""}">${syncLine}${button("settings", "GitHub 设置", "sliders-horizontal", "icon-btn gh-mini", true)}</div></div>
+        <div class="inbox-head"><div class="inbox-chips" role="toolbar" aria-label="${esc(tx("gh.filterAria", "筛选 GitHub 事项"))}">${chips}</div></div>
+        <div class="gh-bar"><label class="gh-repo">${ico("folder")}<select aria-label="${esc(tx("gh.repoFilterAria", "按仓库筛选"))}" data-native data-gh-repo><option value="">${tx("gh.allRepos", "全部仓库")}</option>${opts}</select></label>
+        <div class="gh-sync${data.error && !syncing ? " bad" : ""}">${syncLine}${button("settings", tx("gh.settingsBtn", "GitHub 设置"), "sliders-horizontal", "icon-btn gh-mini", true)}</div></div>
         <div class="card inbox-list"><ul class="rows" data-gh-rows>${rowsHTML()}</ul></div>`;
     }
 
     function infoHTML(it) {
       const why = `<div class="gh-why">${kind(it)}<span>${esc(detail?.why || it.why)}</span></div>`;
       if (!detail) return why + (detailError
-        ? `<div class="gh-load muted">${esc(detailError)} ${button("detail-retry", "重试", "refresh-cw", "btn small ghost")}</div>`
-        : '<p class="gh-load muted" role="status">正在读取 GitHub 详情…</p>');
+        ? `<div class="gh-load muted">${esc(detailError)} ${button("detail-retry", tx("common.retry", "重试"), "refresh-cw", "btn small ghost")}</div>`
+        : `<p class="gh-load muted" role="status">${tx("gh.loadingDetail", "正在读取 GitHub 详情…")}</p>`);
       const { branch, diff, labels, checks, reviewers, activity } = detail;
-      const state = { open: ["开放中", "ok"], closed: ["已关闭", "off"], merged: ["已合并", "info"] }[detail.state];
+      const state = { open: [tx("gh.stateOpen", "开放中"), "ok"], closed: [tx("gh.stateClosed", "已关闭"), "off"], merged: [tx("gh.stateMerged", "已合并"), "info"] }[detail.state];
       const status = state ? `<span class="pill ${state[1]}">${state[0]}</span>` : "";
       const meta = `<div class="gh-meta">${status}${branch ? `<span class="mono">${ico("git-branch")}${esc(branch)}</span><span class="muted">${esc(diff)}</span>` : ""}</div>`;
       const tags = labels?.length ? `<div class="gh-labels">${labels.map((label) => `<span class="tag">${esc(label)}</span>`).join("")}</div>` : "";
       const body = markdown(detail.body);
-      const truncated = detail.body_truncated ? '<p class="gh-load muted">正文较长，其余内容请在 GitHub 查看。</p>' : "";
-      const description = body || truncated ? `<section class="gh-sec gh-body"><h5>正文</h5>${body ? `<div class="msg assistant" tabindex="0">${body}</div>` : ""}${truncated}</section>` : "";
+      const truncated = detail.body_truncated ? `<p class="gh-load muted">${tx("gh.bodyTruncated", "正文较长，其余内容请在 GitHub 查看。")}</p>` : "";
+      const description = body || truncated ? `<section class="gh-sec gh-body"><h5>${tx("gh.bodyHeading", "正文")}</h5>${body ? `<div class="msg assistant" tabindex="0">${body}</div>` : ""}${truncated}</section>` : "";
       const checked = checks?.length ? `<ul class="gh-checks">${checks.map((c) => {
         const name = c.url ? link(c.url, esc(c.name)) : esc(c.name);
         return `<li class="${esc(c.tone)}">${ico(c.tone === "ok" ? "check" : c.tone === "bad" ? "x" : "clock")}<span class="mono">${name}</span><span class="muted">${esc(c.text)}</span></li>`;
-      }).join("")}</ul>${checks.filter((c) => c.log).map((c) => `<pre class="gh-log mono" aria-label="${esc(c.name)} 日志尾部">${esc(c.log)}</pre>`).join("")}` : '<span class="muted">没有检查记录</span>';
-      const reviews = reviewers?.length ? `<div class="gh-revs">${reviewers.map((r) => `<span class="pill ${esc(r.tone)}">${esc(r.name)} · ${esc(r.state)}</span>`).join("")}</div>` : '<span class="muted">没有 Review 记录</span>';
-      const timeline = activity?.length ? `<section class="gh-sec"><h5>最近动态</h5><ol class="gh-tl">${activity.map((a) => `<li><b>${esc(a.actor)}</b><span>${esc(a.text)}</span><time>${a.at?.startsWith("0001-") ? "" : esc(shortTime(a.at))}</time></li>`).join("")}</ol></section>` : "";
-      const pr = it.type === "PullRequest" ? `<section class="gh-sec"><h5>检查${checks?.length ? `<span class="muted">${checks.filter((c) => c.tone === "ok").length}/${checks.length} 通过</span>` : ""}</h5>${checked}</section><section class="gh-sec"><h5>Review</h5>${reviews}</section>` : "";
+      }).join("")}</ul>${checks.filter((c) => c.log).map((c) => `<pre class="gh-log mono" aria-label="${esc(tx("gh.logTailAria", "{name} 日志尾部", { name: c.name }))}">${esc(c.log)}</pre>`).join("")}` : `<span class="muted">${tx("gh.noChecks", "没有检查记录")}</span>`;
+      const reviews = reviewers?.length ? `<div class="gh-revs">${reviewers.map((r) => `<span class="pill ${esc(r.tone)}">${esc(r.name)} · ${esc(r.state)}</span>`).join("")}</div>` : `<span class="muted">${tx("gh.noReviews", "没有 Review 记录")}</span>`;
+      const timeline = activity?.length ? `<section class="gh-sec"><h5>${tx("gh.recentActivity", "最近动态")}</h5><ol class="gh-tl">${activity.map((a) => `<li><b>${esc(a.actor)}</b><span>${esc(a.text)}</span><time>${a.at?.startsWith("0001-") ? "" : esc(shortTime(a.at))}</time></li>`).join("")}</ol></section>` : "";
+      const pr = it.type === "PullRequest" ? `<section class="gh-sec"><h5>${tx("gh.checksHeading", "检查")}${checks?.length ? `<span class="muted">${tx("gh.checksPassed", "{ok}/{total} 通过", { ok: checks.filter((c) => c.tone === "ok").length, total: checks.length })}</span>` : ""}</h5>${checked}</section><section class="gh-sec"><h5>Review</h5>${reviews}</section>` : "";
       return why + meta + tags + description + pr + timeline;
     }
 
     function dockHTML(it) {
       if (it.done_at) {
-        const restore = it.needs_me ? "移回需要我" : "移回知道即可";
-        return `<div class="gh-done-bar">${ico("check")}<span>已在 Collie 标为已处理，GitHub 状态保持原样</span><button class="btn small ghost" type="button" data-gh="undone">${restore}</button></div>`;
+        const restore = it.needs_me ? tx("gh.moveToMe", "移回需要我") : tx("gh.moveToFyi", "移回知道即可");
+        return `<div class="gh-done-bar">${ico("check")}<span>${tx("gh.doneBarText", "已在 Collie 标为已处理，GitHub 状态保持原样")}</span><button class="btn small ghost" type="button" data-gh="undone">${restore}</button></div>`;
       }
       const collie = mode === "collie";
-      const tabs = it.number ? `<div class="conv-modes two" role="tablist">${[["comment", "send", "评论"], ["collie", "bot", "发给 Collie"]].map(([k, i, l]) =>
+      const tabs = it.number ? `<div class="conv-modes two" role="tablist">${[["comment", "send", tx("doc.kindComment", "评论")], ["collie", "bot", tx("inbox.modeCollie", "发给 Collie")]].map(([k, i, l]) =>
         `<button type="button" role="tab" aria-selected="${mode === k}" class="conv-mode${mode === k ? " on" : ""}" data-gh-mode="${k}">${ico(i)}<span>${l}</span></button>`).join("")}</div>` : "";
-      const hint = collie ? "附带链接、状态和最近动态 · 只发给 Collie" : `以你本人身份评论到 ${ref(it)}，仓库可见的人都能看到`;
+      const hint = collie ? tx("gh.hintCollie", "附带链接、状态和最近动态 · 只发给 Collie") : tx("gh.hintComment", "以你本人身份评论到 {ref}，仓库可见的人都能看到", { ref: ref(it) });
       return `<div class="conv-dock">${tabs}<div class="conv-dock-body"><div class="conv-dock-hint">${ico(collie ? "bot" : "send")}<span>${esc(hint)}</span></div>
-        <div class="cbox conv-cbox"><textarea class="conv-input" data-gh-input rows="${collie ? 2 : 1}" aria-label="${collie ? "派活说明" : "写评论"}" placeholder="${collie ? "写派活说明…" : "写评论…"}">${esc(collie ? task : comment)}</textarea>
-        <div class="cbar conv-cbar"><span class="spacer"></span>${button("send", collie ? "发给 Collie" : "评论", collie ? "bot" : "send", "btn primary small conv-act-btn")}</div></div></div></div>`;
+        <div class="cbox conv-cbox"><textarea class="conv-input" data-gh-input rows="${collie ? 2 : 1}" aria-label="${esc(collie ? tx("gh.taskAria", "派活说明") : tx("gh.commentAria", "写评论"))}" placeholder="${esc(collie ? tx("gh.taskPh", "写派活说明…") : tx("inbox.phComment", "写评论…"))}">${esc(collie ? task : comment)}</textarea>
+        <div class="cbar conv-cbar"><span class="spacer"></span>${button("send", collie ? tx("inbox.modeCollie", "发给 Collie") : tx("doc.kindComment", "评论"), collie ? "bot" : "send", "btn primary small conv-act-btn")}</div></div></div></div>`;
     }
 
     function detailHTML() {
       const it = current();
-      if (!it) return `<div class="card conv-empty-card"><div class="empty-row with-ico">${collieExt.logo("github")}<div><b>选一条事项</b><br><span class="muted">查看为什么需要你、PR 和 CI 状态，或发给 Collie</span></div></div></div>`;
+      if (!it) return `<div class="card conv-empty-card"><div class="empty-row with-ico">${collieExt.logo("github")}<div><b>${tx("gh.pickItemTitle", "选一条事项")}</b><br><span class="muted">${tx("gh.pickItemSub", "查看为什么需要你、PR 和 CI 状态，或发给 Collie")}</span></div></div></div>`;
       const href = detail?.url || it.url;
-      return `<div class="card conv-card gh-card" data-gh-current="${esc(it.id)}"><div class="card-h conv-head">${button("back", "返回列表", "chevron-left", "icon-btn conv-back", true)}
+      return `<div class="card conv-card gh-card" data-gh-current="${esc(it.id)}"><div class="card-h conv-head">${button("back", tx("gh.backList", "返回列表"), "chevron-left", "icon-btn conv-back", true)}
         <div class="conv-title">${circle(it)}<div class="conv-title-meta"><div class="conv-title-name" title="${esc(it.title)}">${esc(it.title)}</div>
         <div class="conv-title-sub">${esc([ref(it), it.actor, shortTime(it.at)].filter(Boolean).join(" · "))}</div></div></div>
-        <div class="conv-head-acts">${link(href, `${ico("external-link")}<span>在 GitHub 打开</span>`, "btn small gh-open")}${it.done_at ? "" : button("done", "已处理", "check")}</div></div>
+        <div class="conv-head-acts">${link(href, `${ico("external-link")}<span>${tx("gh.openOnGh", "在 GitHub 打开")}</span>`, "btn small gh-open")}${it.done_at ? "" : button("done", tx("gh.secDone", "已处理"), "check")}</div></div>
         <div class="conv-stage gh-stage">${infoHTML(it)}</div>${dockHTML(it)}</div>`;
     }
 
@@ -208,7 +209,7 @@
         picking = false;
         if (!isSingleColumn() && !cur && matches().length) select(matches()[0].id, true);
       }
-      const drawKey = JSON.stringify([data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing, unreadHere().map((it) => it.id)]);
+      const drawKey = JSON.stringify([globalThis.CollieI18n?.getLang?.() || "zh", data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing, unreadHere().map((it) => it.id)]);
       if (root.querySelector(".github-split") && (sig === drawKey || fromPoll && (reads.tracking() || root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus")))) {
         return;
       }
@@ -303,50 +304,42 @@
       }
     }
 
+    let settingsRefresh = null;
     function showSettings() {
       const dialog = document.querySelector("#github-settings");
       const { settings = {}, login, source } = data;
       const repos = (settings.repos || "").split(/[\s,]+/).filter(Boolean);
       const initialRepos = repos.join(", ");
-      const list = dialog.querySelector("[data-gh-repositories]");
-      const renderRepos = () => {
-        list.innerHTML = repos.map((r, i) => `<button type="button" class="gh-chip" data-remove="${i}" aria-label="移除 ${esc(r)}">${esc(r)} ${ico("x")}</button>`).join("");
+      const list = dialog.querySelector("[data-gh-repositories]"), types = dialog.querySelector("[data-gh-options]");
+      const renderRepos = () => { list.innerHTML = repos.map((r, i) => `<button type="button" class="gh-chip" data-remove="${i}" aria-label="${esc(tx("gh.removeRepoAria", "移除 {repo}", { repo: r }))}">${esc(r)} ${ico("x")}</button>`).join(""); };
+      const renderAccount = () => {
+        dialog.querySelector("[data-gh-account]").innerHTML = login
+          ? `<span class="pill ok">${tx("bot.stConnected", "已连接")}</span><span>${esc(tx("gh.accountConnected", "{login} · hub 的 {source}", { login, source }))}</span>`
+          : `<span class="pill off">${tx("bot.stOffline", "未连接")}</span>`;
       };
-      renderRepos();
-      list.onclick = (e) => {
-        const b = e.target.closest("[data-remove]");
-        if (b) { repos.splice(Number(b.dataset.remove), 1); renderRepos(); }
+      const renderOptions = (keepState = false) => {
+        const curState = keepState ? Object.fromEntries([...types.querySelectorAll("input[name]")].map((el) => [el.name, el.checked])) : settings;
+        types.innerHTML = OPTIONS().map(([k, l]) => `<label class="gh-set-row"><input type="checkbox" role="switch" class="switch" name="${k}"${curState[k] ? " checked" : ""}><span>${l}</span></label>`).join("");
       };
-      dialog.querySelector("[data-gh-account]").innerHTML = login
-        ? `<span class="pill ok">已连接</span><span>${esc(login)} · hub 的 ${esc(source)}</span>`
-        : '<span class="pill off">未连接</span>';
-      const input = dialog.querySelector("[name=repo]");
-      input.value = "";
-      const add = () => {
-        const value = input.value.trim();
-        if (value && !repos.includes(value)) repos.push(value);
-        input.value = "";
-        renderRepos();
-      };
+      renderRepos(); renderAccount(); renderOptions(false);
+      settingsRefresh = () => { if (dialog.open) { renderRepos(); renderAccount(); renderOptions(true); } };
+      list.onclick = (e) => { const b = e.target.closest("[data-remove]"); if (b) { repos.splice(Number(b.dataset.remove), 1); renderRepos(); } };
+      const input = dialog.querySelector("[name=repo]"); input.value = "";
+      const add = () => { const value = input.value.trim(); if (value && !repos.includes(value)) repos.push(value); input.value = ""; renderRepos(); };
       dialog.querySelector("[data-gh-add]").onclick = () => { add(); input.focus(); };
       input.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); add(); } };
-      const types = dialog.querySelector("[data-gh-options]");
-      types.innerHTML = OPTIONS.map(([k, l]) => `<label class="gh-set-row"><input type="checkbox" role="switch" class="switch" name="${k}"${settings[k] ? " checked" : ""}><span>${l}</span></label>`).join("");
       dialog.querySelector("form").onsubmit = async (e) => {
         if (e.submitter?.value === "cancel") return;
         e.preventDefault();
         add();
-        const config = Object.fromEntries(OPTIONS.map(([k]) => [k, dialog.querySelector(`[name=${k}]`).checked])
+        const config = Object.fromEntries(OPTIONS().map(([k]) => [k, dialog.querySelector(`[name=${k}]`).checked])
           .filter(([k, checked]) => checked !== Boolean(settings[k])));
-        if (repos.some((r) => !/^[\w.-]+\/(?:[\w.-]+|\*)$/.test(r))) { toast("仓库格式应为 owner/name 或 owner/*", "attn"); return; }
+        if (repos.some((r) => !/^[\w.-]+\/(?:[\w.-]+|\*)$/.test(r))) { toast(tx("gh.repoFormatErr", "仓库格式应为 owner/name 或 owner/*"), "attn"); return; }
         const repoConfig = repos.join(", ");
         if (repoConfig !== initialRepos) config.repos = repoConfig;
         busy(e.submitter);
-        try {
-          await api("/api/ext/github", { body: { config, merge_config: true }, hub: false });
-          dialog.close();
-          await refresh();
-        } catch (err) { toast(err.message, "attn"); }
+        try { await api("/api/ext/github", { body: { config, merge_config: true }, hub: false }); dialog.close(); await refresh(); }
+        catch (err) { toast(err.message, "attn"); }
         finally { busy(e.submitter, false); }
       };
       dialog.querySelector("[data-gh-account-link]").onclick = () => dialog.close();
@@ -360,9 +353,9 @@
       try {
         const result = await api(`${API}/sync`, { body: {}, hub: false });
         await refresh();
-        if (result.error) toast(`同步失败（${result.error}）`, "attn");
+        if (result.error) toast(tx("gh.syncFailToast", "同步失败（{err}）", { err: result.error }), "attn");
         else if (!result.syncing) {
-          toast("已同步 GitHub");
+          toast(tx("gh.syncedToast", "已同步 GitHub"));
           await loadDetail(true);
         }
       } finally {
@@ -375,15 +368,15 @@
       await api(`${API}/mark`, { body: { id: it.id, login, version: it.version, done }, hub: false });
       if (current()?.id === it.id) select("");
       await refresh();
-      if (done) toast(`已标为已处理：${it.title}`, "", { ms: 5000, action: { label: "撤销", onClick: () => mark(it, login, false) } });
+      if (done) toast(tx("gh.markedDoneToast", "已标为已处理：{title}", { title: it.title }), "", { ms: 5000, action: { label: tx("common.undo", "撤销"), onClick: () => mark(it, login, false) } });
     }
 
     async function send(it, button) {
       const isComment = mode === "comment", login = data.login, context = detail;
       const reminder = isComment && linked?.prefilled;
       const note = (isComment ? comment : task).trim();
-      if (!note) { toast(isComment ? "先写下评论" : "先写下派活说明", "attn"); root.querySelector("[data-gh-input]")?.focus(); return; }
-      if (isComment && !(await ask({ title: `以 ${login} 的身份发表评论？`, text: `仓库可见的人都能在 ${ref(it)} 看到这条评论。`, ok: "发表评论" }))) return;
+      if (!note) { toast(isComment ? tx("gh.needComment", "先写下评论") : tx("gh.needTask", "先写下派活说明"), "attn"); root.querySelector("[data-gh-input]")?.focus(); return; }
+      if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
       busy(button);
       try {
         if (isComment) {
@@ -399,15 +392,15 @@
           if (isComment) { leaveLink(); comment = ""; await loadDetail(true); }
           else task = "";
         }
-        toast(isComment ? "评论已发布到 GitHub" : "已带上下文发给 Collie");
+        toast(isComment ? tx("gh.commentPosted", "评论已发布到 GitHub") : tx("inbox.sentToCollie", "已带上下文发给 Collie"));
         sig = "";
         redraw();
       } catch (err) {
         const unknown = err.code === "uncertain" || (!err.code && (err.name === "TypeError" || err.status >= 500));
         if (!isComment || !unknown) throw err;
-        toast("评论结果不明，请先到 GitHub 核对是否已发布。", "attn", {
+        toast(tx("gh.commentUncertain", "评论结果不明，请先到 GitHub 核对是否已发布。"), "attn", {
           ms: 10000,
-          action: { label: "在 GitHub 核对", onClick: () => {
+          action: { label: tx("gh.checkOnGh", "在 GitHub 核对"), onClick: () => {
             if (it.url?.startsWith("https://github.com/")) window.open(it.url, "_blank", "noopener,noreferrer");
           } },
         });
@@ -467,7 +460,7 @@
           try {
             if (b.dataset.enabled === "true") {
               const result = await api(`${API}/sync`, { body: {}, hub: false });
-              toast(result.error || "已连接 GitHub", result.error ? "attn" : "");
+              toast(result.error || tx("gh.connectedToast", "已连接 GitHub"), result.error ? "attn" : "");
             } else {
               await api("/api/ext/github", { body: { enabled: true }, hub: false });
             }
@@ -479,15 +472,15 @@
         if (action === "send") await send(it, b);
       } catch (err) { toast(err.message, "attn"); }
     });
-    return { draw, current, openLink, prefillLink, endLink: () => { linked = null; } };
+    return { draw, current, openLink, prefillLink, endLink: () => { linked = null; }, refreshSettingsLang: () => settingsRefresh?.() };
   }
 
   function connection(g, esc) {
     const view = g?.view;
-    const account = view?.login && !view.unlinked ? `<span class="pill ok">已连接</span> ${esc(view.login)}` : '<span class="pill off">未连接</span>';
-    return `<div class="card"><div class="card-h">${collieIcons.title("user", "账号")}</div><div class="form">
-      <div class="gh-set-row">${account}<span class="muted">同步在 hub 上运行</span><button type="button" class="btn small" data-gh="connect" data-enabled="${!!g?.on}">用 hub 上的 gh 登录</button></div>
-      <details><summary>改用设备码登录</summary><p class="muted">在 hub 的终端执行 <code>gh auth login --hostname github.com --web</code>，按终端提示输入设备码。完成后点上方按钮同步。</p></details>
+    const account = view?.login && !view.unlinked ? `<span class="pill ok">${tx("bot.stConnected", "已连接")}</span> ${esc(view.login)}` : `<span class="pill off">${tx("bot.stOffline", "未连接")}</span>`;
+    return `<div class="card"><div class="card-h">${collieIcons.title("user", tx("gh.accountHeading", "账号"))}</div><div class="form">
+      <div class="gh-set-row">${account}<span class="muted">${tx("gh.syncOnHub", "同步在 hub 上运行")}</span><button type="button" class="btn small" data-gh="connect" data-enabled="${!!g?.on}">${tx("gh.loginWithGh", "用 hub 上的 gh 登录")}</button></div>
+      <details><summary>${tx("gh.deviceCodeSummary", "改用设备码登录")}</summary><p class="muted">${tx("gh.deviceCodeHint", "在 hub 的终端执行 <code>gh auth login --hostname github.com --web</code>，按终端提示输入设备码。完成后点上方按钮同步。")}</p></details>
     </div></div>`;
   }
 

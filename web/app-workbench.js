@@ -83,9 +83,10 @@ collieApp.register(function* (shared) {
       const chat = encodeURIComponent(conv.chat).replace(/[!'()*]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
       const href = "#/inbox/" + conv.ext + "/" + chat;
       const reply = conv.at_me || (conv.kind === "dm" && !conv.owner && !conv.muted && !shared.wbMessages.alert(conv));
+      const label = globalThis.CollieI18n?.localizeExtLabel?.(conv.ext, conv.label) || conv.label;
       return {
-        id: conv.id, title: conv.name || conv.label, detail: conv.preview || conv.label,
-        tag: reply ? "待回" : "关注", at: conv.last_at,
+        id: conv.id, title: conv.name || label, detail: conv.preview || label,
+        tag: reply ? (globalThis.CollieI18n?.t("wb.tagReply") ?? "待回") : (globalThis.CollieI18n?.t("wb.tagWatch") ?? "关注"), at: conv.last_at,
         href: (0, shared.inboxLink)(href, { extension: true }) ? href : shared.legacyInboxPath,
       };
     });
@@ -103,7 +104,7 @@ collieApp.register(function* (shared) {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
       inboxState: shared.autoErr.inbox ? "error" : shared.autoData.inbox ? "ready" : "loading",
       sessionReplies: (0, shared.panePrompts)().map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
-        tag: "待你回复", href: (0, shared.replyHref)(p) })),
+        tag: (globalThis.CollieI18n?.t("wb.tagNeedReply") ?? "待你回复"), href: (0, shared.replyHref)(p) })),
     };
   }
 

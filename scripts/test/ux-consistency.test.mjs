@@ -177,6 +177,8 @@ for (const locale of ["en-US", "en-GB"]) {
       window: { collieIcons: { svg: () => "" } },
       collieInboxMessage: { render: (msg) => msg.text, legacyPreview: String, plainText: String },
     });
+    vm.runInContext(web("ext-conv"), ctx);
+    vm.runInContext(web("ext-inbox"), ctx);
     vm.runInContext(web("ext"), ctx);
     const format = vm.runInContext(section("  const HHMM", "  // ───────────────────────────── icons") + "({ hhmm, calendarDate, sepTime, fullTime });", ctx);
     const ext = ctx.window.collieExt;

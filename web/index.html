@@ -173,45 +173,45 @@
     <!-- ── workbench: pinned pages and Collie's own, and what agents may read (workbench.js) ── -->
     <section class="view" id="v-wb" hidden>
       <aside class="wb-sidebar">
-        <div class="wb-brand"><span class="wb-mark" aria-hidden="true">工</span><span>工作台</span><a href="#/collie" title="回到 Collie">Collie</a></div>
-        <nav class="wb-nav" id="wb-nav" aria-label="工作台"></nav>
-        <nav class="wb-side-foot" id="wb-side-foot" aria-label="工作台设置"></nav>
+        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/collie" data-i18n-title="wb.backCollie" title="回到 Collie">Collie</a></div>
+        <nav class="wb-nav" id="wb-nav" data-i18n-aria="wb.navAria" aria-label="工作台"></nav>
+        <nav class="wb-side-foot" id="wb-side-foot" data-i18n-aria="wb.settingsAria" aria-label="工作台设置"></nav>
       </aside>
       <header class="d-head wb-head">
-        <a class="icon-btn wb-module-back" href="#/wb/_/modules" data-wb-home data-wb-module-back aria-label="返回模块" title="返回模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
-        <div class="wb-path"><div id="wb-name">工作台</div><div id="wb-meta"></div></div>
+        <a class="icon-btn wb-module-back" href="#/wb/_/modules" data-wb-home data-wb-module-back data-i18n-aria="wb.backModules" data-i18n-title="wb.backModules" aria-label="返回模块" title="返回模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
+        <div class="wb-path"><div id="wb-name" data-i18n="wb.title">工作台</div><div id="wb-meta"></div></div>
         <div class="wb-acts" id="wb-acts"></div>
       </header>
       <div class="wb-main" id="wb-main"></div>
       <div class="wb-messages-page" id="wb-messages" hidden>
         <div class="wb-messages-overview" id="wb-messages-overview"></div>
       </div>
-      <nav class="wb-tabs" id="wb-tabs" aria-label="工作台页签"></nav>
+      <nav class="wb-tabs" id="wb-tabs" data-i18n-aria="wb.tabsAria" aria-label="工作台页签"></nav>
       <dialog class="wb-assistant" id="wb-assistant" aria-labelledby="wb-assistant-title">
         <form class="wb-assistant-form">
           <header class="wb-assistant-head">
-            <div class="wb-assistant-title"><h3 id="wb-assistant-title">本页助手</h3><button class="icon-btn" id="wb-assistant-close" type="button" aria-label="关闭本页助手"></button></div>
+            <div class="wb-assistant-title"><h3 id="wb-assistant-title" data-i18n="wb.pageAssistant">本页助手</h3><button class="icon-btn" id="wb-assistant-close" type="button" data-i18n-aria="wb.assistantCloseAria" aria-label="关闭本页助手"></button></div>
           </header>
           <div class="wb-assistant-context">
-            <p>上下文 · <b id="wb-assistant-source"></b><span id="wb-assistant-read-mark"> · workbench.read</span><span id="wb-assistant-time" hidden> · <time></time></span></p>
+            <p><span data-i18n="wb.assistantCtx">上下文 · </span><b id="wb-assistant-source"></b><span id="wb-assistant-read-mark"> · workbench.read</span><span id="wb-assistant-time" hidden> · <time></time></span></p>
             <p id="wb-assistant-sharing"></p>
           </div>
           <div class="wb-assistant-body">
             <p class="wb-assistant-preview" id="wb-assistant-preview" role="status"></p>
-            <button class="btn small ghost" id="wb-assistant-share" type="button">发送摘要</button>
+            <button class="btn small ghost" id="wb-assistant-share" type="button" data-i18n="wb.assistantShare">发送摘要</button>
             <div id="wb-assistant-sent" class="wb-assistant-sent" hidden>
               <div id="wb-assistant-turns"></div>
-              <a class="btn small ghost" href="#/collie" data-wb-exit>在 Collie 里继续</a>
+              <a class="btn small ghost" href="#/collie" data-wb-exit data-i18n="wb.assistantContinue">在 Collie 里继续</a>
             </div>
             <section class="wb-assistant-suggestions">
-              <h4>可以问</h4>
+              <h4 data-i18n="wb.assistantCanAsk">可以问</h4>
               <button id="wb-assistant-suggestion" type="button"></button>
             </section>
           </div>
           <footer class="wb-assistant-foot">
             <div class="wb-assistant-composer">
-              <textarea id="wb-assistant-question" rows="1" placeholder="问这个模块，或让 Collie 处理…" aria-label="问题" required></textarea>
-              <button class="icon-btn" id="wb-assistant-send" type="submit" aria-label="发给 Collie" title="发给 Collie"></button>
+              <textarea id="wb-assistant-question" rows="1" data-i18n-placeholder="wb.assistantPhMod" data-i18n-aria="wb.assistantQuestionAria" placeholder="问这个模块，或让 Collie 处理…" aria-label="问题" required></textarea>
+              <button class="icon-btn" id="wb-assistant-send" type="submit" data-i18n-aria="inbox.modeCollie" data-i18n-title="inbox.modeCollie" aria-label="发给 Collie" title="发给 Collie"></button>
             </div>
           </footer>
         </form>
@@ -221,39 +221,39 @@
   </main>
 </div>
 
-<dialog class="sheet wb-command-palette" id="wb-switcher" aria-label="搜索或执行">
+<dialog class="sheet wb-command-palette" id="wb-switcher" data-i18n-aria="wb.searchOrRun" aria-label="搜索或执行">
   <div class="wb-command-search">
-    <input type="search" id="wb-module-query" aria-label="搜模块、执行动作或问 Collie" placeholder="搜模块、执行动作或问 Collie" autocomplete="off" autofocus>
-    <button type="button" class="icon-btn wb-icon-btn" data-wb-close-switcher aria-label="关闭"></button>
+    <input type="search" id="wb-module-query" data-i18n-aria="wb.searchPh" data-i18n-placeholder="wb.searchPh" aria-label="搜模块、执行动作或问 Collie" placeholder="搜模块、执行动作或问 Collie" autocomplete="off" autofocus>
+    <button type="button" class="icon-btn wb-icon-btn" data-wb-close-switcher data-i18n-aria="common.close" aria-label="关闭"></button>
   </div>
-  <nav class="wb-command-results" id="wb-mobile-nav" aria-label="搜索结果"></nav>
+  <nav class="wb-command-results" id="wb-mobile-nav" data-i18n-aria="wb.searchResultsAria" aria-label="搜索结果"></nav>
 </dialog>
 <dialog class="sheet wb-picker" id="wb-extensions" aria-labelledby="wb-extension-title">
   <form method="dialog">
-    <div class="sheet-head"><h3 id="wb-extension-title">添加模块</h3>
-      <button class="btn small ghost" value="close">关闭</button>
+    <div class="sheet-head"><h3 id="wb-extension-title" data-i18n="wb.addModule">添加模块</h3>
+      <button class="btn small ghost" value="close" data-i18n="common.close">关闭</button>
     </div>
     <div class="sheet-body">
-      <div class="seg" role="group" aria-label="模块来源">
-        <button type="button" data-wb-add-source="web">网页</button>
-        <button type="button" data-wb-add-source="extension">扩展视图</button>
-        <button type="button" data-wb-add-source="link">Collie 页面</button>
+      <div class="seg" role="group" data-i18n-aria="wb.sourceAria" aria-label="模块来源">
+        <button type="button" data-wb-add-source="web" data-i18n="wb.srcWeb">网页</button>
+        <button type="button" data-wb-add-source="extension" data-i18n="wb.srcExt">扩展视图</button>
+        <button type="button" data-wb-add-source="link" data-i18n="wb.srcLink">Collie 页面</button>
       </div>
       <div id="wb-extension-list"></div>
-      <div class="field"><label for="wb-add-group">分组</label><select id="wb-add-group"></select></div>
+      <div class="field"><label for="wb-add-group" data-i18n="wb.group">分组</label><select id="wb-add-group"></select></div>
     </div>
   </form>
 </dialog>
 <dialog class="sheet" id="wb-confirm" aria-labelledby="wb-confirm-title" aria-describedby="wb-confirm-detail">
   <form method="dialog"><div class="sheet-head"><h3 id="wb-confirm-title"></h3></div>
     <div class="sheet-body wb-confirm-detail" id="wb-confirm-detail"></div>
-    <div class="sheet-foot"><button class="btn" value="cancel" autofocus>取消</button><button class="btn primary" value="ok">确认执行</button></div>
+    <div class="sheet-foot"><button class="btn" value="cancel" data-i18n="common.cancel" autofocus>取消</button><button class="btn primary" value="ok" data-i18n="wb.confirmExec">确认执行</button></div>
   </form>
 </dialog>
 
 <dialog class="sheet wb-snooze" id="wb-snooze" aria-labelledby="wb-snooze-title">
   <form method="dialog">
-    <div class="sheet-head"><h3 id="wb-snooze-title">稍后再提醒</h3><button class="btn small ghost" value="cancel">关闭</button></div>
+    <div class="sheet-head"><h3 id="wb-snooze-title" data-i18n="wb.snoozeTitle">稍后再提醒</h3><button class="btn small ghost" value="cancel" data-i18n="common.close">关闭</button></div>
     <div class="sheet-body" id="wb-snooze-options"></div>
   </form>
 </dialog>
@@ -262,69 +262,69 @@
 <dialog class="sheet" id="wb-edit" aria-labelledby="wb-edit-title">
   <form method="dialog">
     <header class="sheet-head">
-      <h3 id="wb-edit-title">添加模块</h3>
-      <button type="button" class="icon-btn" data-wb-cancel title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <h3 id="wb-edit-title" data-i18n="wb.addModule">添加模块</h3>
+      <button type="button" class="icon-btn" data-wb-cancel data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
       <div class="field" id="wb-web-source-tabs" hidden>
-        <div class="seg" role="group" aria-label="模块来源">
-          <button type="button" class="on" aria-pressed="true">网页</button>
-          <button type="button" data-wb-web-source="extension" aria-pressed="false">扩展视图</button>
-          <button type="button" data-wb-web-source="link" aria-pressed="false">Collie 页面</button>
+        <div class="seg" role="group" data-i18n-aria="wb.sourceAria" aria-label="模块来源">
+          <button type="button" class="on" aria-pressed="true" data-i18n="wb.srcWeb">网页</button>
+          <button type="button" data-wb-web-source="extension" aria-pressed="false" data-i18n="wb.srcExt">扩展视图</button>
+          <button type="button" data-wb-web-source="link" aria-pressed="false" data-i18n="wb.srcLink">Collie 页面</button>
         </div>
       </div>
       <div class="field wb-web">
-        <label for="wb-url">网址</label>
-        <div class="wb-url-row"><input id="wb-url" name="url" type="url" placeholder="https://example.com" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="btn small" id="wb-probe">检测</button></div>
+        <label for="wb-url" data-i18n="wb.url">网址</label>
+        <div class="wb-url-row"><input id="wb-url" name="url" type="url" placeholder="https://example.com" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="btn small" id="wb-probe" data-i18n="wb.probe">检测</button></div>
         <small class="muted" id="wb-probe-note"></small>
       </div>
       <div class="field wb-web">
-        <label>打开方式</label>
-        <div class="seg" data-seg="embed"><button type="button" data-v="iframe">嵌在工作台里</button><button type="button" data-v="tab">新标签打开</button></div>
-        <small class="muted">网站不允许被嵌入时会白屏，就改成新标签打开</small>
+        <label data-i18n="wb.openMode">打开方式</label>
+        <div class="seg" data-seg="embed"><button type="button" data-v="iframe" data-i18n="wb.embedIframe">嵌在工作台里</button><button type="button" data-v="tab" data-i18n="wb.embedTab">新标签打开</button></div>
+        <small class="muted" data-i18n="wb.embedHint">网站不允许被嵌入时会白屏，就改成新标签打开</small>
       </div>
       <div class="field wb-web" id="wb-hub-f">
-        <label class="wb-check"><input type="checkbox" name="hub-login"> 由 hub 保管登录：经 hub 打开，在任一设备登录一次，所有设备共用</label>
-        <small class="muted">网站的 cookie 存在 hub 上，Agent 拿不到。登录态存在浏览器本地、或要跳到第三方账号登录的网站用不了</small>
-        <label class="btn small danger" id="wb-logout-row"><input type="checkbox" name="logout"><span>清除 hub 保管的登录态（<span id="wb-cookies"></span> 个 cookie）</span></label>
+        <label class="wb-check"><input type="checkbox" name="hub-login"> <span data-i18n="wb.hubLogin">由 hub 保管登录：经 hub 打开，在任一设备登录一次，所有设备共用</span></label>
+        <small class="muted" data-i18n="wb.hubLoginHint">网站的 cookie 存在 hub 上，Agent 拿不到。登录态存在浏览器本地、或要跳到第三方账号登录的网站用不了</small>
+        <label class="btn small danger" id="wb-logout-row"><input type="checkbox" name="logout"><span><span data-i18n="wb.clearCookiesPre">清除 hub 保管的登录态（</span><span id="wb-cookies"></span><span data-i18n="wb.clearCookiesPost"> 个 cookie）</span></span></label>
       </div>
       <div class="field wb-two">
-        <div><label for="wb-title">名字</label><input id="wb-title" name="title" maxlength="40" autocomplete="off"></div>
-        <div class="wb-icon-f"><label for="wb-icon">图标</label><input id="wb-icon" name="icon" maxlength="4" placeholder="默认" autocomplete="off"></div>
+        <div><label for="wb-title" data-i18n="wb.name">名字</label><input id="wb-title" name="title" maxlength="40" autocomplete="off"></div>
+        <div class="wb-icon-f"><label for="wb-icon" data-i18n="wb.icon">图标</label><input id="wb-icon" name="icon" maxlength="4" data-i18n-placeholder="common.default" placeholder="默认" autocomplete="off"></div>
       </div>
       <div class="field">
-        <label for="wb-group">分组</label>
+        <label for="wb-group" data-i18n="wb.group">分组</label>
         <select id="wb-group" name="group"></select>
       </div>
       <div class="field wb-sharing">
-        <label>给 Agent</label>
-        <div class="seg" data-seg="share"><button type="button" data-v="off">不给</button><button type="button" data-v="read">按需读</button><button type="button" data-v="keep">沉淀</button></div>
+        <label data-i18n="wb.shareLabel">给 Agent</label>
+        <div class="seg" data-seg="share"><button type="button" data-v="off" data-i18n="wb.shareOff">不给</button><button type="button" data-v="read" data-i18n="wb.shareRead">按需读</button><button type="button" data-v="keep" data-i18n="wb.shareKeep">沉淀</button></div>
         <small class="muted" id="wb-share-hint"></small>
       </div>
       <div class="field wb-web">
-        <label for="wb-feed">数据地址 <span class="muted">给 Agent 时必填，返回 markdown、文本或 JSON</span></label>
+        <label for="wb-feed" data-i18n-html="wb.feedLabel">数据地址 <span class="muted">给 Agent 时必填，返回 markdown、文本或 JSON</span></label>
         <input id="wb-feed" name="feed" type="url" placeholder="https://example.com/agent.md" autocomplete="off" autocapitalize="off" spellcheck="false">
       </div>
       <div class="field wb-web">
-        <label for="wb-token">只读 token <span class="muted">只存在 hub 上，Agent 看不到</span></label>
+        <label for="wb-token" data-i18n-html="wb.tokenLabel">只读 token <span class="muted">只存在 hub 上，Agent 看不到</span></label>
         <input id="wb-token" name="token" type="password" autocomplete="new-password">
-        <label class="btn small danger" id="wb-clear-row"><input type="checkbox" name="clear-token"><span>清除已保存的 token</span></label>
+        <label class="btn small danger" id="wb-clear-row"><input type="checkbox" name="clear-token"><span data-i18n="wb.clearToken">清除已保存的 token</span></label>
       </div>
       <div class="field wb-sharing">
-        <label class="wb-check"><input type="checkbox" name="sensitive"> 敏感数据：不在和外部的会话里读取</label>
-        <div id="wb-keep-every"><label for="wb-every">快照间隔（小时，默认 24）</label><input id="wb-every" name="every" type="number" min="1" max="168" placeholder="24"></div>
+        <label class="wb-check"><input type="checkbox" name="sensitive"> <span data-i18n="wb.sensitive">敏感数据：不在和外部的会话里读取</span></label>
+        <div id="wb-keep-every"><label for="wb-every" data-i18n="wb.keepEvery">快照间隔（小时，默认 24）</label><input id="wb-every" name="every" type="number" min="1" max="168" placeholder="24"></div>
       </div>
     </div>
     <p class="form-error" id="wb-edit-error" role="alert"></p>
     <footer class="sheet-foot">
       <div class="wb-foot-l">
-        <button type="button" class="btn ghost danger" id="wb-del">移除</button>
-        <button type="button" class="btn ghost" id="wb-up" title="在分组里前移">前移</button>
-        <button type="button" class="btn ghost" id="wb-down" title="在分组里后移">后移</button>
+        <button type="button" class="btn ghost danger" id="wb-del" data-i18n="common.remove">移除</button>
+        <button type="button" class="btn ghost" id="wb-up" data-i18n="wb.moveUp" data-i18n-title="wb.moveUpTitle" title="在分组里前移">前移</button>
+        <button type="button" class="btn ghost" id="wb-down" data-i18n="wb.moveDown" data-i18n-title="wb.moveDownTitle" title="在分组里后移">后移</button>
       </div>
       <div class="wb-foot-r">
-        <button type="button" class="btn" data-wb-cancel>取消</button>
-        <button type="submit" class="btn primary" value="save">保存</button>
+        <button type="button" class="btn" data-wb-cancel data-i18n="common.cancel">取消</button>
+        <button type="submit" class="btn primary" value="save" data-i18n="common.save">保存</button>
       </div>
     </footer>
   </form>
@@ -332,18 +332,18 @@
 
 <dialog class="sheet" id="github-settings" aria-labelledby="github-settings-title">
   <form method="dialog">
-    <header class="sheet-head"><h3 id="github-settings-title" tabindex="-1" autofocus>GitHub 收件箱设置</h3></header>
+    <header class="sheet-head"><h3 id="github-settings-title" tabindex="-1" data-i18n="gh.settingsTitle" autofocus>GitHub 收件箱设置</h3></header>
     <div class="sheet-body">
-      <div class="gh-set"><b>账号</b><div class="gh-set-row"><span data-gh-account></span><a class="btn small ghost" href="#/auto/hooks/ext/github" data-gh-account-link>前往接入</a></div></div>
-      <div class="gh-set"><b>只收这些仓库</b><div class="gh-chips" data-gh-repositories></div>
-        <div class="gh-set-row"><input name="repo" type="text" aria-label="添加仓库" placeholder="owner/name 或 owner/*"><button type="button" class="btn small" data-gh-add>添加</button></div>
+      <div class="gh-set"><b data-i18n="gh.accountHeading">账号</b><div class="gh-set-row"><span data-gh-account></span><a class="btn small ghost" href="#/auto/hooks/ext/github" data-gh-account-link data-i18n="gh.goIntegrations">前往接入</a></div></div>
+      <div class="gh-set"><b data-i18n="gh.settingsRepos">只收这些仓库</b><div class="gh-chips" data-gh-repositories></div>
+        <div class="gh-set-row"><input name="repo" type="text" data-i18n-aria="gh.settingsAddRepoAria" data-i18n-placeholder="gh.settingsAddRepoPh" aria-label="添加仓库" placeholder="owner/name 或 owner/*"><button type="button" class="btn small" data-gh-add data-i18n="common.add">添加</button></div>
       </div>
-      <div class="gh-set"><b>算作「需要我」</b><div data-gh-options></div>
-        <small class="muted">其余订阅动态进「知道即可」。新 Issue 仅接收逐个填写的 <code>owner/name</code> 仓库。CI 只看你自己开的 PR，忽略 <code>train/*</code> 分支。</small>
+      <div class="gh-set"><b data-i18n="gh.settingsNeedsMe">算作「需要我」</b><div data-gh-options></div>
+        <small class="muted" data-i18n-html="gh.settingsNeedsMeHint">其余订阅动态进「知道即可」。新 Issue 仅接收逐个填写的 <code>owner/name</code> 仓库。CI 只看你自己开的 PR，忽略 <code>train/*</code> 分支。</small>
       </div>
-      <div class="gh-set"><b>同步</b><span>每 5 分钟在 hub 上拉取</span><small class="muted">「已读」可在接入里开启同步为 GitHub 已读。「已处理」只在 Collie 保留 30 天。</small></div>
+      <div class="gh-set"><b data-i18n="gh.settingsSync">同步</b><span data-i18n="gh.settingsSyncInterval">每 5 分钟在 hub 上拉取</span><small class="muted" data-i18n="gh.settingsSyncNote">「已读」可在接入里开启同步为 GitHub 已读。「已处理」只在 Collie 保留 30 天。</small></div>
     </div>
-    <footer class="sheet-foot"><button class="btn" value="cancel">取消</button><button class="btn primary" value="save">保存</button></footer>
+    <footer class="sheet-foot"><button class="btn" value="cancel" data-i18n="common.cancel">取消</button><button class="btn primary" value="save" data-i18n="common.save">保存</button></footer>
   </form>
 </dialog>
 <div class="toasts" id="toasts"></div>
@@ -355,6 +355,10 @@
 <script src="/i18n-settings.js"></script>
 <script src="/i18n-automation.js"></script>
 <script src="/i18n-reader.js"></script>
+<script src="/i18n-ext.js"></script>
+<script src="/i18n-inbox.js"></script>
+<script src="/i18n-inbox-ext.js"></script>
+<script src="/i18n-workbench.js"></script>
 <script src="/shell-views.js"></script>
 <script src="/shell-dialogs.js"></script>
 <script src="/i18n-server.js"></script>
@@ -371,6 +375,8 @@
 <script src="/lark-bot-settings.js"></script>
 <script src="/lark-doc-icons.js"></script>
 <script src="/inbox-docs.js"></script>
+<script src="/ext-conv.js"></script>
+<script src="/ext-inbox.js"></script>
 <script src="/ext.js"></script>
 <script src="/header_status.js"></script>
 <script src="/wheel.js"></script>
@@ -386,6 +392,7 @@
 <script src="/workbench-tools.js"></script>
 <script src="/workbench-add.js"></script>
 <script src="/workbench-messages.js"></script>
+<script src="/workbench-edit.js"></script>
 <script src="/workbench.js"></script>
 <script src="/markdown.js"></script>
 <script src="/rich-content.js"></script>
@@ -396,6 +403,7 @@
 <script src="/inbox-emoji.js"></script>
 <script src="/inbox-message.js"></script>
 <script src="/inbox-group-receipts.js"></script>
+<script src="/inbox-lark-render.js"></script>
 <script src="/inbox-lark.js"></script>
 <script src="/inbox-list.js"></script>
 <script src="/inbox-filters.js"></script>

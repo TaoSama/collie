@@ -14,6 +14,10 @@ const I18N_FILES = [
   "i18n-settings.js",
   "i18n-automation.js",
   "i18n-reader.js",
+  "i18n-ext.js",
+  "i18n-inbox.js",
+  "i18n-inbox-ext.js",
+  "i18n-workbench.js",
   "i18n-server.js",
 ];
 
@@ -152,8 +156,8 @@ test("dictionary integrity: parity, placeholders, no duplicates, no stray CJK in
   const placeholderMismatches = [];
   const strayCjk = [];
   for (const [k, [zh, en]] of Object.entries(dict)) {
-    const zp = [...zh.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort().join(",");
-    const ep = [...en.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort().join(",");
+    const zp = [...new Set([...zh.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort().join(",");
+    const ep = [...new Set([...en.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort().join(",");
     if (zp !== ep) placeholderMismatches.push({ k, zp, ep });
     if (/[\u4e00-\u9fff]/.test(en) && k !== "prefs.langZh" && k !== "login.langZh") {
       strayCjk.push({ k, en });

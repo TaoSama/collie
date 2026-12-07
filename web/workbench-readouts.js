@@ -1,6 +1,7 @@
 // Readouts come from existing Collie state and pinned extension Views. Today
 // loads the hub's module summaries separately.
 (() => {
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
   const running = new Set(["starting", "working", "waiting", "compacting"]);
@@ -59,11 +60,11 @@
         !entry.removed && entry.role === "event" && entry.tone === "error" && onDay(entry.at)).length;
       const due = timers?.filter((timer) => timer.enabled && onDay(timer.next_run)).length;
       const builtin = {
-        "auto:inbox": Number.isFinite(unread) ? metric("未读会话", unread, undefined, inboxPath) : null,
-        "auto:timers": due !== undefined ? metric("今日定时", due, undefined, "#/auto", "auto:timers") : null,
-        "auto:events": errors > 0 ? metric("今日错误", errors, "bad", "#/auto", "auto:events") : null,
+        "auto:inbox": Number.isFinite(unread) ? metric(tx("wb.readoutUnread", "未读会话"), unread, undefined, inboxPath) : null,
+        "auto:timers": due !== undefined ? metric(tx("wb.readoutTimers", "今日定时"), due, undefined, "#/auto", "auto:timers") : null,
+        "auto:events": errors > 0 ? metric(tx("wb.readoutErrors", "今日错误"), errors, "bad", "#/auto", "auto:events") : null,
         "devices:machines": fetchedMachines?.length
-          ? metric("电脑在线", online + "/" + fetchedMachines.length, online < fetchedMachines.length ? "warn" : undefined,
+          ? metric(tx("wb.readoutMachines", "电脑在线"), online + "/" + fetchedMachines.length, online < fetchedMachines.length ? "warn" : undefined,
             "#/devices", "devices:machines")
           : null,
       };

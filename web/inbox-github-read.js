@@ -1,5 +1,7 @@
 // GitHub issues, PRs and releases use the same row actions as inbox conversations.
 (() => {
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+
   function bind(root, { data, api, ask, toast, busy, redraw, refresh }) {
     const { svg: ico } = collieIcons;
     const pending = new Set();
@@ -53,14 +55,16 @@
       const { login } = data();
       const count = items.filter(canSync).length;
       if (count && !(await ask({
-        title: `把 ${items.length} 个 GitHub 事项标为已读？`,
-        text: (count === items.length ? "GitHub 里" : `其中 ${count} 个事项在 GitHub 里`) + "也会标为已读（接入里开着「同步为已读」）。",
-        ok: "全部已读",
+        title: tx("gh.readAllAskTitle", "把 {n} 个 GitHub 事项标为已读？", { n: items.length }),
+        text: count === items.length
+          ? tx("gh.readAllAskAll", "GitHub 里也会标为已读（接入里开着「同步为已读」）。")
+          : tx("gh.readAllAskSome", "其中 {n} 个事项在 GitHub 里也会标为已读（接入里开着「同步为已读」）。", { n: count }),
+        ok: tx("inbox.readAll", "全部已读"),
       }))) return;
       busy(button);
       try {
         const result = await save(items, login);
-        toast(`${result.read} 个 GitHub 事项已读`);
+        toast(tx("gh.readAllDone", "{n} 个 GitHub 事项已读", { n: result.read }));
       } finally {
         busy(button, false);
       }
@@ -81,10 +85,12 @@
       };
     }
 
-    const swipe = `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>标为已读</span></div>`;
-    const action = `<span class="inbox-acts"><button type="button" class="row-act" data-inbox-row-act="read" aria-label="标为已读" title="标为已读">${ico("check")}</button></span>`;
-    const badge = '<span class="inbox-unread" title="未读" role="img" aria-label="未读">1</span>';
-    return { swipe, action, badge, visible, opened, all, rowFocus, read: (id) => list.act(id, "read"), tracking: list.tracking };
+    return {
+      get swipe() { return `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>${tx("inbox.markRead", "标为已读")}</span></div>`; },
+      get action() { const l = tx("inbox.markRead", "标为已读"); return `<span class="inbox-acts"><button type="button" class="row-act" data-inbox-row-act="read" aria-label="${l}" title="${l}">${ico("check")}</button></span>`; },
+      get badge() { const l = tx("lark.unread", "未读"); return `<span class="inbox-unread" title="${l}" role="img" aria-label="${l}">1</span>`; },
+      visible, opened, all, rowFocus, read: (id) => list.act(id, "read"), tracking: list.tracking,
+    };
   }
 
   window.collieGitHubRead = { bind };

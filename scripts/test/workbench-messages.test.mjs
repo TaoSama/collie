@@ -11,7 +11,7 @@ const ctx = {
   document: { addEventListener() {} },
   collieInboxMessage: { legacyPreview: (s) => s || "" },
 };
-for (const file of ["markdown.js", "inbox-emoji.js", "ext.js", "workbench-messages.js"]) {
+for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
   vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
 }
 const ext = ctx.window.collieExt;

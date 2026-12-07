@@ -264,6 +264,8 @@ collieApp.register(function* (shared) {
     clearCache("#d-ctx", ["_html"]);
     clearCache("#receipt-banner", ["_html"]);
     clearCache("#topic-bar", ["_html"]);
+    clearCache("#wb-messages-overview", ["_markup"]);
+    clearCache("#wb-main", ["_key"]);
     $$("[data-hdr-slots]").forEach((el) => { el._html = ""; });
     $$("select").forEach((sel) => { sel._html = ""; shared.syncPick?.(sel); });
     const bar = document.getElementById("update-bar");
@@ -291,8 +293,15 @@ collieApp.register(function* (shared) {
       shared.renderChat?.();
     } else if (shared.view === "ext") {
       shared.refreshExtView?.();
+    } else if (shared.view === "wb") {
+      shared.workbench?.refreshForLang?.();
+      if (shared.workbenchInbox?.()) {
+        shared.updateWorkbenchInboxHeader?.(shared.inboxList?.present?.(shared.autoData.inbox));
+        if (shared.autoData.inbox) shared.drawAuto?.(shared.autoData.inbox, null, false);
+      }
     }
     shared.sharePicker?.refresh?.();
+    shared.githubInbox?.refreshSettingsLang?.();
   }
   globalThis.CollieI18n?.onChange?.(() => refreshAllForLang());
 });

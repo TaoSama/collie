@@ -27,7 +27,8 @@ collieApp.register(function* (shared) {
   // ───────────────────────────── extensions: 收件箱 and the 接入 cards
   const convName = (thread) => {
     const c = (shared.autoData.inbox?.convs || []).find((x) => "ext:" + x.id === thread);
-    return c ? `${c.label} · ${c.name || c.chat}` : thread.replace(/^ext:/, "");
+    const label = c ? (globalThis.CollieI18n?.localizeExtLabel?.(c.ext, c.label) || c.label) : "";
+    return c ? `${label} · ${c.name || c.chat}` : thread.replace(/^ext:/, "");
   };
   const wechatThreadName = (thread) => thread?.startsWith("ext:wechat:") ? convName(thread) : thread;
   function resolveInboxUnread(detail, entering = false) {
@@ -96,7 +97,7 @@ collieApp.register(function* (shared) {
       if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
     } catch (err) {
       if (shared.inboxOlder === history) {
-        history.error = err.message || "暂时无法加载更早的消息";
+        history.error = err.message || (globalThis.CollieI18n?.t("inbox.loadOlderFail") ?? "暂时无法加载更早的消息");
         if (err.code === "history_cursor" || err.status === 409) history.next = "";
       }
     } finally {
@@ -208,7 +209,7 @@ collieApp.register(function* (shared) {
     request.promise = fresh.then(async (d) => {
       if (id !== shared.inboxCur || inboxLoading !== request) return;
       if (d.conv?.id !== id) {
-        if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error("读取会话失败");
+        if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error((globalThis.CollieI18n?.t("inbox.loadConvFail") ?? "读取会话失败"));
         d.conv = { ...d.conv, id };
       }
       const prev = shared.inboxDetail;
@@ -271,7 +272,7 @@ collieApp.register(function* (shared) {
     try {
       const result = await (0, shared.api)("/api/ext/" + encodeURIComponent(id), { body });
       clearInboxDetails(id);
-      if (body.enabled === false && result.webhook_cleanup?.length) (0, shared.toast)("已关闭，部分 GitHub Webhook 待手动清理", "attn");
+      if (body.enabled === false && result.webhook_cleanup?.length) (0, shared.toast)((globalThis.CollieI18n?.t("ext.disabledGhCleanup") ?? "已关闭，部分 GitHub Webhook 待手动清理"), "attn");
       else if (done) (0, shared.toast)(done);
       await Promise.all([(0, shared.fetchAuto)("ext"), (0, shared.fetchAuto)("inbox").catch(() => {})]);
       if (shared.inboxDetail?.conv?.ext === id) { inboxLoading = null; loadConv().catch(() => {}); }
@@ -333,23 +334,23 @@ collieApp.register(function* (shared) {
   function botAgentHTML(bot, view) {
     const entry = shared.botAgents.get(bot.id);
     const data = entry?.binding === bot.binding?.id ? entry?.data : null;
-    const head = '<header><h4>专属 Agent</h4><p>启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。更改启动配置后，新请求会开始新会话。</p></header>';
+    const head = `<header><h4>${(globalThis.CollieI18n?.t("bot.agentTitle") ?? "专属 Agent")}</h4><p>${(globalThis.CollieI18n?.t("bot.agentDesc") ?? "启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。更改启动配置后，新请求会开始新会话。")}</p></header>`;
     if (!view.setting.enabled || view.proc?.state !== "running" || !bot.binding?.id || bot.state !== "ok") {
-      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">连接机器人后可配置。</p></section>`;
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">${(globalThis.CollieI18n?.t("bot.agentNeedConn") ?? "连接机器人后可配置。")}</p></section>`;
     }
     if (!data || data.error) {
-      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${(0, shared.esc)(data?.error || "正在读取配置…")}</p>
-        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${(0, shared.esc)(bot.id)}">重试</button></div>` : ""}</section>`;
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${(0, shared.esc)(data?.error || (globalThis.CollieI18n?.t("bot.agentLoading") ?? "正在读取配置…"))}</p>
+        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${(0, shared.esc)(bot.id)}">${(globalThis.CollieI18n?.t("common.retry") ?? "重试")}</button></div>` : ""}</section>`;
     }
     return `<form class="set-sec lark-bot-agent" data-bot-agent="${(0, shared.esc)(bot.id)}" data-binding="${(0, shared.esc)(data.binding)}">
       ${head}
-      <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>为此机器人配置专属 Agent</label>
-      ${(0, shared.workerAgentFields)(data, { showMachine: true, machineTitle: "Agent 在哪台电脑上运行" })}
-      <p class="ext-desc">目录和 Alias 用于本人私聊。群聊用独立目录和受限模式启动。</p>
-      <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>提示 Agent 只访问工作目录
-        <small>这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。</small></span></label>
-      <label>附加指令<textarea name="instructions" rows="2" maxlength="2000">${(0, shared.esc)(data.instructions || "")}</textarea></label>
-      <div class="form-actions"><button class="btn primary small">保存</button></div>
+      <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>${(globalThis.CollieI18n?.t("bot.agentEnable") ?? "为此机器人配置专属 Agent")}</label>
+      ${(0, shared.workerAgentFields)(data, { showMachine: true, machineTitle: (globalThis.CollieI18n?.t("bot.agentMachineTitle") ?? "Agent 在哪台电脑上运行") })}
+      <p class="ext-desc">${(globalThis.CollieI18n?.t("bot.agentDirNote") ?? "目录和 Alias 用于本人私聊。群聊用独立目录和受限模式启动。")}</p>
+      <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>${(globalThis.CollieI18n?.t("bot.agentLimitCwd") ?? "提示 Agent 只访问工作目录")}
+        <small>${(globalThis.CollieI18n?.t("bot.agentLimitCwdHint") ?? "这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。")}</small></span></label>
+      <label>${(globalThis.CollieI18n?.t("bot.agentExtraInstr") ?? "附加指令")}<textarea name="instructions" rows="2" maxlength="2000">${(0, shared.esc)(data.instructions || "")}</textarea></label>
+      <div class="form-actions"><button class="btn primary small">${(globalThis.CollieI18n?.t("common.save") ?? "保存")}</button></div>
     </form>`;
   }
   async function saveBotAgent(form) {
@@ -364,7 +365,7 @@ collieApp.register(function* (shared) {
     let editedWhileSaving = false;
     const markEdited = () => { editedWhileSaving = true; };
     form.addEventListener("input", markEdited);
-    (0, shared.busy)(button, true, "保存中…");
+    (0, shared.busy)(button, true, (globalThis.CollieI18n?.t("common.saving") ?? "保存中…"));
     try {
       const data = await (0, shared.api)(botAgentPath, { body });
       if (entry && shared.botAgents.get(id) === entry) entry.data = data;
@@ -372,10 +373,10 @@ collieApp.register(function* (shared) {
         form.classList.remove("dirty");
         if (form.isConnected && botSettingsOpen()) (0, shared.drawAuto)(shared.autoData.settings);
       }
-      (0, shared.toast)("已保存专属 Agent 配置");
+      (0, shared.toast)((globalThis.CollieI18n?.t("bot.agentSaved") ?? "已保存专属 Agent 配置"));
     } finally {
       form.removeEventListener("input", markEdited);
-      (0, shared.busy)(button, false, "保存");
+      (0, shared.busy)(button, false, (globalThis.CollieI18n?.t("common.save") ?? "保存"));
     }
   }
 });

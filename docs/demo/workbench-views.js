@@ -1,10 +1,20 @@
 (() => {
-  const states = {
-    offline: "扩展离线，暂时无法加载",
-    disabled: "扩展已停用，可在「接入」重新开启",
-    unavailable: "扩展视图当前不可用",
-    incompatible: "此视图需要更新 Collie 后查看",
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const loc = () => globalThis.CollieI18n?.locale?.() || "zh-CN";
+  const STATE_DEFS = {
+    offline: ["wb.extOffline", "扩展离线，暂时无法加载"],
+    disabled: ["wb.extDisabled", "扩展已停用，可在「接入」重新开启"],
+    unavailable: ["wb.extUnavail", "扩展视图当前不可用"],
+    incompatible: ["wb.extIncompat", "此视图需要更新 Collie 后查看"],
   };
+  const states = new Proxy(STATE_DEFS, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        return tx(target[prop][0], target[prop][1]);
+      }
+      return undefined;
+    },
+  });
   const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format;
   const canvasWidth = 960;
   const frameTimeoutMs = 12_000;
@@ -46,19 +56,19 @@
       const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-section">
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ""}
         ${(sec.rows || []).map((row) => rowHTML(row, ready)).join("")}</section>`).join("");
-      const source = [m.ext_view?.name || m.extension, m.ext_view?.machine && "运行在 " + m.ext_view.machine]
+      const source = [m.ext_view?.name || m.extension, m.ext_view?.machine && tx("wb.extRunOn", "运行在 {machine}", { machine: m.ext_view.machine })]
         .filter(Boolean).map(esc);
       if (view?.updated_at) {
         const at = new Date(view.updated_at);
         if (Number.isFinite(at.getTime())) {
-          const full = at.toLocaleString();
+          const full = at.toLocaleString(loc());
           const display = at.toDateString() === new Date().toDateString()
-            ? at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+            ? at.toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
             : full;
-          source.push(`数据时间 <time datetime="${esc(view.updated_at)}" title="${esc(full)}">${esc(display)}</time>`);
+          source.push(`${tx("wb.extDataTime", "数据时间 ")}<time datetime="${esc(view.updated_at)}" title="${esc(full)}">${esc(display)}</time>`);
         }
       }
-      if (ready && announce && announce !== "扩展在线") source.push(esc(announce));
+      if (ready && announce && announce !== tx("wb.extOnline", "扩展在线") && announce !== "扩展在线") source.push(esc(announce));
       return `<div class="wb-ext" data-state="${state}" tabindex="-1">
         <header class="wb-ext-head">
           ${m.title ? `<h1 class="wb-ext-title">${esc(m.title)}</h1>` : ""}
@@ -67,9 +77,9 @@
         ${ready ? "" : `<div class="wb-ext-status wb-module-notice" tabindex="-1">
           <div class="wb-module-notice-copy" role="status">
             ${state === "loading" ? '<span class="spinner small" aria-hidden="true"></span>' : ico("circle-alert")}
-            <div><strong>${esc(announce)}</strong>${view ? "<p>当前显示上次读取的数据。</p>" : ""}</div>
+            <div><strong>${esc(announce)}</strong>${view ? `<p>${tx("wb.extShowingCached", "当前显示上次读取的数据。")}</p>` : ""}</div>
           </div>
-          ${state === "error" ? `<button type="button" class="btn small" data-wb-reload>${ico("refresh-cw")}重试</button>` : ""}
+          ${state === "error" ? `<button type="button" class="btn small" data-wb-reload>${ico("refresh-cw")}${tx("common.retry", "重试")}</button>` : ""}
         </div>`}
         <p class="wb-action-result" role="status" ${report ? "" : "hidden"}>${esc(report)}</p>
         ${view?.summary ? `<p class="wb-ext-summary">${esc(view.summary)}</p>` : ""}
@@ -83,7 +93,7 @@
       const min = Math.min(...normalized), span = Math.max(...normalized) - min;
       const coords = normalized.map((n, i) => `${(i * 118 / Math.max(1, normalized.length - 1) + 1).toFixed(1)},${(31 - ((span ? (n - min) / span : 0.5) * 30)).toFixed(1)}`);
       return `<div class="wb-trend"><svg viewBox="0 0 120 32" aria-hidden="true"><polyline points="${coords.join(" ")}" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-        <details><summary>趋势数值</summary><p>${esc(points.map(number).join(" · "))}</p></details></div>`;
+        <details><summary>${tx("wb.extTrend", "趋势数值")}</summary><p>${esc(points.map(number).join(" · "))}</p></details></div>`;
     }
 
     const extensionPath = (id) => `/api/wb/${encodeURIComponent(id)}`;
@@ -113,7 +123,7 @@
         if (ready && !entry.m.sensitive) cache.set(entry.m.id, { view: got.view, until: Date.now() + viewCacheMs });
         else if (got.state !== "offline" || entry.m.sensitive) cache.delete(entry.m.id);
         const view = ready ? got.view : cachedView(entry.m.id);
-        const status = ready ? view?.status || "扩展在线" : states[got.state] || states.unavailable;
+        const status = ready ? view?.status || tx("wb.extOnline", "扩展在线") : states[got.state] || states.unavailable;
         draw(entry, view, ready ? "ready" : "error", status);
       } catch (err) {
         if (entry === current && entry.request === request) draw(entry, cachedView(entry.m.id), "error", err.message);
@@ -155,7 +165,7 @@
     function reloadView() {
       if (!current) return;
       setReport(current, "");
-      if (current.state === "error") draw(current, current.view, "loading", "正在重新加载扩展视图…");
+      if (current.state === "error") draw(current, current.view, "loading", tx("wb.extReloading", "正在重新加载扩展视图…"));
       return refresh(current, true);
     }
 
@@ -173,7 +183,7 @@
       button.setAttribute("aria-busy", "true");
       try {
         const preview = await api(entry.path + "/prepare", { body: { action } });
-        if (entry !== current || !(await confirm(preview.title, preview.detail, "确认执行")) || entry !== current) return;
+        if (entry !== current || !(await confirm(preview.title, preview.detail, tx("wb.confirmExec", "确认执行"))) || entry !== current) return;
         const result = await api(entry.path + "/execute", { body: { ticket: preview.ticket } });
         await actionResult(entry, result.message);
       } catch (err) {
@@ -197,7 +207,7 @@
       current = entry;
       if (m.sensitive || ["disabled", "unavailable"].includes(m.ext_view?.state)) cache.delete(m.id);
       const unavailable = states[m.ext_view?.state];
-      draw(entry, cachedView(m.id), unavailable ? "error" : "loading", unavailable || "正在加载扩展视图…");
+      draw(entry, cachedView(m.id), unavailable ? "error" : "loading", unavailable || tx("wb.extLoading", "正在加载扩展视图…"));
       refresh(entry, false, prefetched);
       entry.poll = setInterval(() => { if (!document.hidden && !actionPending && !dialog.open) refresh(entry); }, 15000);
     }
@@ -218,36 +228,37 @@
         address = url.host + (url.pathname === "/" ? "" : url.pathname);
       } catch (err) {
         if (!(err instanceof TypeError)) throw err;
-        address = "网页地址不可用";
+        address = tx("wb.frameBadUrl", "网页地址不可用");
       }
+      const helpLabel = tx("wb.frameHelp", "加载有问题");
       return `<div class="wb-frame-page" data-state="loading">
         <header class="wb-webbar">
           <div class="wb-web-source">
             ${ico("globe")}
             <span class="wb-web-title" title="${esc(m.title)}">${esc(m.title)}</span>
             <span class="wb-webbar-address" title="${esc(address)}">${esc(address)}</span>
-            <span class="wb-webbar-login">${m.hub_login ? "Hub 保管登录" : "浏览器登录"}</span>
+            <span class="wb-webbar-login">${m.hub_login ? tx("wb.frameHubLogin", "Hub 保管登录") : tx("wb.frameBrowserLogin", "浏览器登录")}</span>
           </div>
-          <div class="wb-frame-tools" role="group" aria-label="网页显示选项">
-            ${m.feed ? `<button type="button" class="btn small ghost wb-frame-send" data-wb-send>${ico("sparkles")}发给 Collie</button>` : ""}
-            <button type="button" class="btn small ghost" data-wb-fit aria-pressed="false">适应宽度</button>
-            <button type="button" class="btn small ghost" data-wb-full aria-pressed="false">${ico("maximize-2")}<span>全屏</span></button>
-            <button type="button" class="btn small ghost" data-wb-open>${ico("external-link")}新标签打开</button>
-            <button type="button" class="btn small ghost" data-wb-frame-help aria-label="加载有问题" title="加载有问题">${ico("help-circle")}<span>加载有问题</span></button>
+          <div class="wb-frame-tools" role="group" aria-label="${esc(tx("wb.frameToolsAria", "网页显示选项"))}">
+            ${m.feed ? `<button type="button" class="btn small ghost wb-frame-send" data-wb-send>${ico("sparkles")}${tx("inbox.modeCollie", "发给 Collie")}</button>` : ""}
+            <button type="button" class="btn small ghost" data-wb-fit aria-pressed="false">${tx("wb.frameFit", "适应宽度")}</button>
+            <button type="button" class="btn small ghost" data-wb-full aria-pressed="false">${ico("maximize-2")}<span>${tx("wb.frameFull", "全屏")}</span></button>
+            <button type="button" class="btn small ghost" data-wb-open>${ico("external-link")}${tx("wb.embedTab", "新标签打开")}</button>
+            <button type="button" class="btn small ghost" data-wb-frame-help aria-label="${esc(helpLabel)}" title="${esc(helpLabel)}">${ico("help-circle")}<span>${helpLabel}</span></button>
           </div>
         </header>
         <div class="wb-frame-area">
           <iframe class="wb-frame" sandbox="${sandbox}" allow="${allow}" referrerpolicy="no-referrer" title="${esc(m.title)}"></iframe>
           <div class="wb-link-card wb-frame-loading" role="status" tabindex="-1">
-            <span class="spinner" aria-hidden="true"></span><span>正在加载网页…</span>
+            <span class="spinner" aria-hidden="true"></span><span>${tx("wb.frameLoading", "正在加载网页…")}</span>
           </div>
           <div class="wb-link-card wb-frame-fallback" tabindex="-1" hidden>
-            <div class="wb-web-icon">${ico("circle-alert")}</div><h3>未能确认网页已加载</h3>
+            <div class="wb-web-icon">${ico("circle-alert")}</div><h3>${tx("wb.frameFallbackTitle", "未能确认网页已加载")}</h3>
             <p class="muted" role="status"></p>
-            <div class="wb-frame-links"><button type="button" class="btn primary" data-wb-reload>重新加载</button>
-              <button type="button" class="btn" data-wb-open>新标签打开</button>
-              <button type="button" class="btn" data-wb-show-frame hidden>仍然显示页面</button>
-              ${m.hub_login ? `<a class="btn" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">打开原站</a>` : ""}</div>
+            <div class="wb-frame-links"><button type="button" class="btn primary" data-wb-reload>${tx("wb.frameReload", "重新加载")}</button>
+              <button type="button" class="btn" data-wb-open>${tx("wb.embedTab", "新标签打开")}</button>
+              <button type="button" class="btn" data-wb-show-frame hidden>${tx("wb.frameShowAnyway", "仍然显示页面")}</button>
+              ${m.hub_login ? `<a class="btn" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${tx("wb.frameOpenOrigin", "打开原站")}</a>` : ""}</div>
           </div>
         </div>
       </div>`;
@@ -303,10 +314,10 @@
         try {
           const p = await api("/api/wb/probe", { body: { url: m.url }, signal: request.signal });
           if (diagnosis === request && p.embed === "tab" && /^(CSP|X-Frame-Options)/.test(p.reason)) {
-            fallback.querySelector("p").textContent = "Hub 匿名检测：" + p.reason;
+            fallback.querySelector("p").textContent = tx("wb.frameProbePrefix", "Hub 匿名检测：{reason}", { reason: p.reason });
           }
         } catch (err) {
-          if (diagnosis === request) fallback.querySelector("p").textContent = message + " Hub 暂时无法检测。";
+          if (diagnosis === request) fallback.querySelector("p").textContent = tx("wb.frameProbeFail", "{msg} Hub 暂时无法检测。", { msg: message });
         } finally {
           if (diagnosis === request) diagnosis = null;
         }
@@ -326,12 +337,12 @@
         loaded = false;
         try {
           if (!m.hub_login && location.protocol === "https:" && new URL(m.url).protocol === "http:") {
-            showFallback("此网页使用 HTTP，请在新标签打开。");
+            showFallback(tx("wb.frameHttpOnly", "此网页使用 HTTP，请在新标签打开。"));
             return;
           }
           const url = m.hub_login ? await enterURL(m) : m.url;
           if (!page.isConnected || mine !== attempt) return;
-          timer = setTimeout(() => diagnose("等待超时。可以重试或打开原网页检查连接。"), frameTimeoutMs);
+          timer = setTimeout(() => diagnose(tx("wb.frameTimeout", "等待超时。可以重试或打开原网页检查连接。")), frameTimeoutMs);
           navigated = true;
           frame.src = url;
         } catch (err) {
@@ -348,12 +359,12 @@
         }
       });
       frame.addEventListener("error", () => {
-        if (navigated) showFallback("可在新标签检查网站是否能打开。");
+        if (navigated) showFallback(tx("wb.frameError", "可在新标签检查网站是否能打开。"));
       });
       function fullscreen(on) {
         page.classList.toggle("wb-fullscreen", on);
         full.setAttribute("aria-pressed", String(on));
-        full.innerHTML = on ? `${ico("x")}<span>退出全屏</span>` : `${ico("maximize-2")}<span>全屏</span>`;
+        full.innerHTML = on ? `${ico("x")}<span>${tx("wb.frameExitFull", "退出全屏")}</span>` : `${ico("maximize-2")}<span>${tx("wb.frameFull", "全屏")}</span>`;
         resize();
       }
       page.addEventListener("click", (e) => {
@@ -363,7 +374,7 @@
           resize();
         }
         if (t === full) fullscreen(!page.classList.contains("wb-fullscreen"));
-        if (t?.hasAttribute("data-wb-frame-help")) diagnose(loaded ? "检查网络或登录状态，也可以在新标签打开。" : "正在等待网页响应，可以重试或在新标签打开。");
+        if (t?.hasAttribute("data-wb-frame-help")) diagnose(loaded ? tx("wb.frameHelpLoaded", "检查网络或登录状态，也可以在新标签打开。") : tx("wb.frameHelpPending", "正在等待网页响应，可以重试或在新标签打开。"));
         if (t === showFrame) {
           stopDiagnosis();
           setState("ready");
@@ -380,8 +391,15 @@
       return { reload, close() { attempt++; stopDiagnosis(); clearTimeout(timer); observer.disconnect(); document.removeEventListener("keydown", escape); } };
     }
 
+    function refreshLang() {
+      if (!current) return;
+      const st = current.state === "ready" ? (current.view?.status || tx("wb.extOnline", "扩展在线")) : (states[current.m.ext_view?.state] || tx("wb.extLoading", "正在加载扩展视图…"));
+      current.html = "";
+      draw(current, current.view, current.state, st);
+    }
+
     return { states, confirm, showExtension, hideExtension, prefetch, clearCache: () => cache.clear(), reload: reloadView,
-      action, paletteActions: () => actionPending ? [] : current?.actions || [], paletteAction, frameHTML, mountFrame };
+      action, paletteActions: () => actionPending ? [] : current?.actions || [], paletteAction, frameHTML, mountFrame, refreshLang };
   }
 
   window.collieWorkbenchViews = { mount };

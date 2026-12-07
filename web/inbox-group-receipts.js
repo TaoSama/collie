@@ -1,8 +1,9 @@
 // The reading status of one outgoing group message.
 (() => {
   const { svg: ico } = window.collieIcons;
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const avatarColors = ["#0f766e", "#7957a8", "#26769a", "#566f9d", "#a35872", "#a66c38"];
-  const title = (read, unread) => `已读 ${read} · 未读 ${unread}`;
+  const title = (read, unread) => tx("lark.receiptTitle", "已读 {read} · 未读 {unread}", { read, unread });
 
   function button(counts) {
     if (!counts) return "";
@@ -19,7 +20,7 @@
     panel.className = "lark-inbox-menu lark-receipt-panel";
     panel.setAttribute("aria-labelledby", "lark-receipt-title");
     panel.innerHTML = `<div class="lark-menu-head"><b id="lark-receipt-title"></b>
-      <button type="button" class="icon-btn" aria-label="关闭" data-receipt-close>${ico("x")}</button></div>
+      <button type="button" class="icon-btn" aria-label="${esc(tx("common.close", "关闭"))}" data-receipt-close>${ico("x")}</button></div>
       <div class="lark-receipt-content"></div>`;
     const heading = panel.querySelector("b"), content = panel.querySelector(".lark-receipt-content");
     document.body.append(panel);
@@ -33,7 +34,7 @@
         return `<li><span class="conv-ava" style="--avatar-bg:${color}" aria-hidden="true">${esc([...name][0])}${image}</span><span>${esc(name)}</span></li>`;
       }).join("");
       return `<section aria-labelledby="${id}"><h3 id="${id}">${label} <span>${members.length}</span></h3>
-        ${list ? `<ul>${list}</ul>` : "<p>暂无</p>"}</section>`;
+        ${list ? `<ul>${list}</ul>` : `<p>${tx("lark.receiptEmpty", "暂无")}</p>`}</section>`;
     }
 
     function place() {
@@ -74,8 +75,9 @@
       const request = { anchor, list, padding: list?.style.paddingBlockEnd };
       active = request;
       anchor.setAttribute("aria-expanded", "true");
+      panel.querySelector("[data-receipt-close]")?.setAttribute("aria-label", tx("common.close", "关闭"));
       heading.textContent = title(msg.group_read.read, msg.group_read.unread);
-      content.innerHTML = '<p class="lark-receipt-status" role="status">正在读取…</p>';
+      content.innerHTML = `<p class="lark-receipt-status" role="status">${tx("lark.receiptLoading", "正在读取…")}</p>`;
       panel.showModal();
       place();
       try {
@@ -85,13 +87,13 @@
         const read = readers.read || [], unread = readers.unread || [];
         heading.textContent = title(read.length, unread.length);
         content.innerHTML = `<div class="lark-receipt-columns">
-          ${column("已读", read, "lark-receipt-read")}
-          ${column("未读", unread, "lark-receipt-unread", read.length)}
+          ${column(tx("lark.read", "已读"), read, "lark-receipt-read")}
+          ${column(tx("lark.unread", "未读"), unread, "lark-receipt-unread", read.length)}
         </div>`;
       } catch (err) {
         if (active !== request) return;
         console.debug("Inbox group read receipts:", err.message);
-        content.innerHTML = '<p class="lark-receipt-status" role="status">暂时无法读取阅读状态</p>';
+        content.innerHTML = `<p class="lark-receipt-status" role="status">${tx("lark.receiptFail", "暂时无法读取阅读状态")}</p>`;
       }
       place();
       keepAnchorVisible(request);

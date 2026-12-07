@@ -69,7 +69,7 @@ collieApp.register(function* (shared) {
     const state = collieExt.stateOf(v), { id, until, retrying } = shared.extLogin;
     if (state.ok) shared.extLogin = null;
     else if (state.key === "error") shared.extLogin = { id, error: state.text };
-    else if (Date.now() >= until) shared.extLogin = { id, error: "等待扩展启动超时，请检查扩展状态后重试" };
+    else if (Date.now() >= until) shared.extLogin = { id, error: (globalThis.CollieI18n?.t("ext.loginTimeout") ?? "等待扩展启动超时，请检查扩展状态后重试") };
     else if (state.login && !retrying) { shared.extLogin = { id, until }; extLoginStep(id, ""); }
   }
   function setSignupAvatar(id, blob) {
@@ -81,7 +81,7 @@ collieApp.register(function* (shared) {
     preview.hidden = !blob;
     if (blob) preview.src = shared.signupAvatar.preview;
     else preview.removeAttribute("src");
-    field.querySelector("[data-signup-avatar-pick]").textContent = blob ? "更换" : "上传";
+    field.querySelector("[data-signup-avatar-pick]").textContent = blob ? (globalThis.CollieI18n?.t("ext.avatarChange") ?? "更换") : (globalThis.CollieI18n?.t("ext.avatarUpload") ?? "上传");
     field.querySelector("[data-signup-avatar-clear]").hidden = !blob;
   }
   function revokeSignupAvatar(id, step, botID) {
@@ -125,7 +125,7 @@ collieApp.register(function* (shared) {
         registrationComplete: !!st.registration_complete,
         uploadedAvatar: !st.registration_complete && !st.done && st.kind === "qr" && (!!upload || pending.uploadedAvatar) };
       if (st.done) {
-        (0, shared.toast)("已登录");
+        (0, shared.toast)((globalThis.CollieI18n?.t("ext.loggedIn") ?? "已登录"));
         if (botID) {
           closeBotWizard();
           await (0, shared.fetchAuto)("ext").catch(() => {});
@@ -172,7 +172,7 @@ collieApp.register(function* (shared) {
     const text = raw.trim();
     const fileDraft = (0, shared.selectInboxFiles)(), files = [...fileDraft.files], fileBox = shared.inboxFileBox;
     if (personal && files.length) {
-      (0, shared.toast)("以本人身份只发文字。请移除附件，或选择「以机器人发送」。", "attn");
+      (0, shared.toast)((globalThis.CollieI18n?.t("inbox.personalNoFiles") ?? "以本人身份只发文字。请移除附件，或选择「以机器人发送」。"), "attn");
       return;
     }
     let sendFiles = confirmDraft && (0, shared.inboxReferenceOnly)() ? [] : files;
@@ -182,7 +182,7 @@ collieApp.register(function* (shared) {
       return;
     }
     if (!text && !sendFiles.length) {
-      (0, shared.toast)(confirmDraft ? "回复内容不能为空" : "先输入回复内容或添加附件", "attn");
+      (0, shared.toast)(confirmDraft ? (globalThis.CollieI18n?.t("inbox.emptyDraftErr") ?? "回复内容不能为空") : (globalThis.CollieI18n?.t("inbox.emptyReplyErr") ?? "先输入回复内容或添加附件"), "attn");
       if (!confirmDraft) ta?.focus();
       return;
     }
@@ -193,8 +193,8 @@ collieApp.register(function* (shared) {
       if (sendFiles.length) {
         await fileBox.ready(sendFiles);
         sendFiles = sendFiles.filter((f) => fileDraft.files.includes(f));
-        if (sendFiles.some((f) => f.err)) throw new Error("有文件没传上去，点 ↻ 重传或移除后再发");
-        if (!text && !sendFiles.length) { (0, shared.toast)("回复内容和附件不能都为空", "attn"); return; }
+        if (sendFiles.some((f) => f.err)) throw new Error((globalThis.CollieI18n?.t("inbox.uploadFailErr") ?? "有文件没传上去，点 ↻ 重传或移除后再发"));
+        if (!text && !sendFiles.length) { (0, shared.toast)((globalThis.CollieI18n?.t("inbox.emptyBothErr") ?? "回复内容和附件不能都为空"), "attn"); return; }
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
       const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}) } });
@@ -219,11 +219,11 @@ collieApp.register(function* (shared) {
         }
         shared.inboxLoading = null;
       }
-      const label = conv?.label || "原会话";
+      const label = globalThis.CollieI18n?.localizeExtLabel?.(conv?.ext, conv?.label) || conv?.label || (globalThis.CollieI18n?.t("inbox.origChat") ?? "原会话");
       const pending = res.state === "pending" && (personal || (conv?.send_media === "images" && sendFiles.length));
-      if (res.state === "deferred" || res.state === "uncertain" || pending) (0, shared.toast)(res.reason || "已提交，稍后送达", "attn");
-      else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)(`已以机器人身份发送到${label}`);
-      else (0, shared.toast)(confirmDraft ? `已发送到${label}` : `已以你本人身份发送到${label}`);
+      if (res.state === "deferred" || res.state === "uncertain" || pending) (0, shared.toast)(res.reason || (globalThis.CollieI18n?.t("inbox.submittedLater") ?? "已提交，稍后送达"), "attn");
+      else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)((globalThis.CollieI18n?.t("inbox.sentAsBot", { ch: label }) ?? "已以机器人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
+      else (0, shared.toast)(confirmDraft ? (globalThis.CollieI18n?.t("inbox.sentTo", { ch: label }) ?? "已发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")) : (globalThis.CollieI18n?.t("inbox.sentAsSelf", { ch: label }) ?? "已以你本人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
       await Promise.all([id === shared.inboxCur && (0, shared.loadConv)(), (0, shared.fetchAuto)("inbox")]);
       if (res.state === "sent" && !topicContext) (0, shared.advanceAfterInboxAction)(id);
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);

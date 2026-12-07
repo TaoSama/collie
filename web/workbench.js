@@ -4,22 +4,45 @@
 // module says what it gives agents: nothing, a read on demand, or a daily
 // snapshot the dream turns into memory (workbench.go).
 (() => {
-  // Shortcut targets → [view, tab, label]; the hub keeps the same list (wbLinks).
-  const LINKS = {
-    "auto:inbox": ["auto", "inbox", "自动化 · 收件箱"],
-    "auto:events": ["auto", "events", "自动化 · 事件"],
-    "auto:timers": ["auto", "timers", "自动化 · 定时"],
-    "auto:memory": ["auto", "memory", "自动化 · 记忆"],
-    "auto:hooks": ["auto", "hooks", "自动化 · 接入"],
-    "devices:machines": ["devices", "machines", "设备 · 电脑"],
-    "devices:connect": ["devices", "connect", "设备 · 连接"],
+  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  // Shortcut targets → [view, tab, i18nKey, zhLabel]; the hub keeps the same list (wbLinks).
+  const LINK_DEFS = {
+    "auto:inbox": ["auto", "inbox", "wb.linkAutoInbox", "自动化 · 收件箱"],
+    "auto:events": ["auto", "events", "wb.linkAutoEvents", "自动化 · 事件"],
+    "auto:timers": ["auto", "timers", "wb.linkAutoTimers", "自动化 · 定时"],
+    "auto:memory": ["auto", "memory", "wb.linkAutoMemory", "自动化 · 记忆"],
+    "auto:hooks": ["auto", "hooks", "wb.linkAutoHooks", "自动化 · 接入"],
+    "devices:machines": ["devices", "machines", "wb.linkDevMachines", "设备 · 电脑"],
+    "devices:connect": ["devices", "connect", "wb.linkDevConnect", "设备 · 连接"],
   };
-  const SHARE = { off: "不给", read: "按需读", keep: "沉淀" };
-  const SHARE_HINT = {
-    off: "Agent 看不到这个模块",
-    read: "Collie 和它派出的 worker 可以用 collie wb read 现取",
-    keep: "另外每天存一份快照，做梦时提炼进 Collie 的记忆",
+  const LINKS = new Proxy(LINK_DEFS, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        const [view, tab, key, zh] = target[prop];
+        return [view, tab, tx(key, zh)];
+      }
+      return target[prop];
+    },
+  });
+  const SHARE_DEFS = {
+    off: ["wb.shareOff", "不给"],
+    read: ["wb.shareRead", "按需读"],
+    keep: ["wb.shareKeep", "沉淀"],
   };
+  const SHARE = new Proxy(SHARE_DEFS, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        return tx(target[prop][0], target[prop][1]);
+      }
+      return target[prop];
+    },
+  });
+  const SHARE_HINT_DEFS = {
+    off: ["wb.shareHintOff", "Agent 看不到这个模块"],
+    read: ["wb.shareHintRead", "Collie 和它派出的 worker 可以用 collie wb read 现取"],
+    keep: ["wb.shareHintKeep", "另外每天存一份快照，做梦时提炼进 Collie 的记忆"],
+  };
+  const shareHint = (k) => SHARE_HINT_DEFS[k] ? tx(SHARE_HINT_DEFS[k][0], SHARE_HINT_DEFS[k][1]) : "";
   const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
   const FRAME_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
   const FRAME_ALLOW = "geolocation; clipboard-write; fullscreen";
@@ -142,12 +165,13 @@
 
     function pageHTML(m) {
       if (m.embed === "iframe") return views.frameHTML(m, FRAME_SANDBOX, FRAME_ALLOW);
-      const snap = m.snap_at ? `最近一次快照 ${new Date(m.snap_at).toLocaleString()}` : "";
+      const loc = globalThis.CollieI18n?.locale?.() || undefined;
+      const snap = m.snap_at ? tx("wb.lastSnap", "最近一次快照 {time}", { time: new Date(m.snap_at).toLocaleString(loc) }) : "";
       return `<div class="wb-link-card">
         <div class="wb-web-icon">${icon(m)}</div><h1>${esc(m.title)}</h1>
-        <p class="muted">${esc(host(m.url))} 在新标签里打开（网站不允许被嵌入时用这种方式）。</p>
-        <button type="button" class="btn primary" data-wb-open>在新标签打开</button>
-        <p class="muted wb-share-line">给 Agent：${SHARE[m.share]}${snap ? " · " + esc(snap) : ""}${m.snap_err ? ` · <span class="wb-err">${esc(m.snap_err)}</span>` : ""}</p></div>`;
+        <p class="muted">${tx("wb.newTabCardDesc", "{host} 在新标签里打开（网站不允许被嵌入时用这种方式）。", { host: esc(host(m.url)) })}</p>
+        <button type="button" class="btn primary" data-wb-open>${tx("wb.openInNewTabBtn", "在新标签打开")}</button>
+        <p class="muted wb-share-line">${tx("wb.shareColon", "给 Agent：{share}", { share: SHARE[m.share] })}${snap ? " · " + esc(snap) : ""}${m.snap_err ? ` · <span class="wb-err">${esc(m.snap_err)}</span>` : ""}</p></div>`;
     }
 
     function render(prefetched = null) {
@@ -169,7 +193,8 @@
         agenda.show(main, cfg, detailID(), cur === completedTasksPage, prepared);
         return;
       }
-      const key = m ? JSON.stringify(m) : JSON.stringify([cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie]);
+      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const key = m ? JSON.stringify([lang, m]) : JSON.stringify([lang, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie]);
       if (main._key === key) return;
       const keepScroll = main._wbPage === cur;
       unmountView();
@@ -206,7 +231,7 @@
         unmountView();
         updateShell(null, agenda.prepare(agendaInputs(), false).items.active, inboxUnread());
         $("#wb-main")._key = "";
-        $("#wb-main").innerHTML = '<p class="panel-intro">正在加载工作台…</p>';
+        $("#wb-main").innerHTML = `<p class="panel-intro">${tx("wb.loading", "正在加载工作台…")}</p>`;
         // Extension routes carry a distinct ID, so the view can load while
         // the list still resolves its title, permissions and navigation.
         if (/^ext-[a-f0-9]{28}$/.test(cur)) prefetched = coldView = views.prefetch(cur);
@@ -243,7 +268,7 @@
     }
 
     async function save(next, purge = [], redraw = true) {
-      if (saving) throw new Error("工作台正在保存，请稍后再试");
+      if (saving) throw new Error(tx("wb.savingBusy", "工作台正在保存，请稍后再试"));
       saving = true;
       try {
         cfg = await api("/api/wb", { body: { groups: next.groups, modules: next.modules, purge } });
@@ -258,161 +283,27 @@
     });
     const add = window.collieWorkbenchAdd.mount({
       $, esc, ico, links: LINKS, config: () => cfg, clone, save, freeId, href, toast,
-      editWeb: (group, resume) => editModule(null, group, resume),
+      editWeb: (group, resume) => editor.editModule(null, group, resume),
     });
-    // ── the module sheet: add or edit one module
-    const dlg = $("#wb-edit");
-    let editing = null; // the module being edited, or null for a new one
-    let probeSeq = 0, embedTouched = false, submitting = false;
-    function field(name) { return dlg.querySelector(`[name="${name}"]`); }
-    function setSeg(name, v) { dlg.querySelectorAll(`[data-seg="${name}"] button`).forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }
-    const segVal = (name) => dlg.querySelector(`[data-seg="${name}"] button.on`)?.dataset.v;
-    function syncOrderBtns() {
-      if (!editing || !cfg) return;
-      const same = cfg.modules.filter((x) => x.group === editing.group);
-      const idx = same.findIndex((x) => x.id === editing.id);
-      $("#wb-up").disabled = idx <= 0;
-      $("#wb-down").disabled = idx < 0 || idx >= same.length - 1;
-    }
-    function syncForm() {
-      const web = (editing?.kind || "web") === "web";
-      dlg.querySelectorAll(".wb-web").forEach((el) => (el.hidden = !web));
-      dlg.querySelectorAll(".wb-sharing").forEach((el) => (el.hidden = !web && !canRead(editing)));
-      dlg.querySelector(".wb-icon-f").hidden = editing?.kind === "extension";
-      const share = segVal("share") || "off";
-      $("#wb-share-hint").textContent = SHARE_HINT[share];
-      $("#wb-keep-every").hidden = share !== "keep";
-      $("#wb-hub-f").hidden = !web || !cfg?.proxy;
-    }
-    function editModule(m, group = "", resume = false) {
-      if (resume && !editing) {
-        field("group").value = group;
-        field("group").dispatchEvent(new Event("change", { bubbles: true }));
-        dlg.showModal();
-        return;
-      }
-      editing = m || null;
-      probeSeq++;
-      embedTouched = false;
-      $("#wb-edit-title").textContent = m ? "设置 · " + m.title : "添加模块";
-      $("#wb-web-source-tabs").hidden = !!m;
-      field("title").value = m?.kind === "extension" ? m.title_override || "" : m?.title || "";
-      field("title").placeholder = m?.ext_view?.title || "";
-      field("icon").value = isLegacyLinkIcon(m) ? "" : (m?.icon || "");
-      field("icon").placeholder = (m?.kind || "web") === "link" ? "默认" : "🌐";
-      field("url").value = m?.url || "";
-      field("feed").value = m?.feed || "";
-      field("token").value = "";
-      field("token").placeholder = m?.has_token ? "已设置，留空不改" : "可选：网站给的只读 token";
-      field("clear-token").checked = false;
-      $("#wb-clear-row").hidden = !m?.has_token;
-      field("sensitive").checked = !!m?.sensitive;
-      field("sensitive").disabled = !!m?.ext_view?.sensitive;
-      field("hub-login").checked = !!m?.hub_login;
-      field("logout").checked = false;
-      $("#wb-logout-row").hidden = !m?.cookies;
-      $("#wb-cookies").textContent = m?.cookies || 0;
-      field("every").value = m?.every || "";
-      field("group").innerHTML = (m ? "" : '<option value="">默认分组</option>') + cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.title)}</option>`).join("");
-      field("group").value = m?.group || group;
-      field("group").dispatchEvent(new Event("change", { bubbles: true })); // the picker shows it
-      setSeg("embed", m?.embed || "tab");
-      setSeg("share", m?.share || "off");
-      $("#wb-probe-note").textContent = "";
-      $("#wb-edit-error").textContent = "";
-      $("#wb-del").hidden = $("#wb-up").hidden = $("#wb-down").hidden = !m;
-      syncOrderBtns();
-      syncForm();
-      dlg.showModal();
-    }
-    async function probe() {
-      const url = field("url").value.trim();
-      if (!url) return;
-      const mine = ++probeSeq;
-      const btn = $("#wb-probe");
-      busy(btn, true);
-      $("#wb-probe-note").textContent = "检测中…";
-      try {
-        const p = await api("/api/wb/probe", { body: { url } });
-        if (mine !== probeSeq || !dlg.open) return; // another URL or module since
-        if (!embedTouched) setSeg("embed", p.embed);
-        $("#wb-probe-note").textContent = p.embed === "iframe" ? "可以嵌入"
-          : `不能嵌入（${p.reason}），会在新标签打开` + (p.same ? "。这像是你自己的站点：让它的响应头带上 frame-ancestors " + location.origin + " 就能嵌进来" : "");
-      } catch (err) { if (mine === probeSeq) $("#wb-probe-note").textContent = err.message; }
-      finally { if (mine === probeSeq) busy(btn, false); }
-    }
-    async function submit() {
-      if (submitting) return;
-      const saveBtn = dlg.querySelector('button[value="save"]');
-      submitting = true;
-      busy(saveBtn, true);
-      try {
-        const next = clone();
-        const v = { title: field("title").value.trim(), icon: field("icon").value.trim(), group: field("group").value || next.groups[0]?.id || "" };
-        let id = editing?.id;
-        if (!editing || editing.kind === "web") {
-          Object.assign(v, {
-            kind: "web", url: field("url").value.trim(), embed: segVal("embed") || "tab", feed: field("feed").value.trim(),
-            share: segVal("share") || "off", sensitive: field("sensitive").checked, every: Number(field("every").value) || 0,
-            hub_login: !!cfg.proxy && field("hub-login").checked,
-          });
-          if (!v.title) v.title = host(v.url) || "网页";
-        } else if (editing.kind === "extension" && canRead(editing)) {
-          Object.assign(v, { share: segVal("share"), sensitive: field("sensitive").checked, every: Number(field("every").value) || 0 });
-        }
-        const purge = [];
-        if (editing) {
-          const i = next.modules.findIndex((m) => m.id === id);
-          if (editing.share !== "off" && v.share === "off" && await ask({ title: "同时删除它的快照和记忆？", text: "不删的话，已经沉淀的内容会留在 Collie 的记忆里", ok: "删除", warn: true })) purge.push(id);
-          next.modules[i] = { ...next.modules[i], ...v };
-        } else {
-          id = freeId(v.url || v.title, new Set(next.modules.map((m) => m.id)));
-          next.modules.push({ id, ...v });
-        }
-        const added = !editing;
-        const logout = field("logout").checked;
-        await save(next, purge, !logout);
-        editing = mod(id); // saved: trying again after a failed token edits it, not a copy
-        if (logout) {
-          await api("/api/wb/logout", { body: { id } });
-          await load();
-          render();
-        }
-        const token = field("token").value.trim(), clear = field("clear-token").checked;
-        if (token || clear) {
-          await api("/api/wb/token", { body: { id, token: clear ? "" : token } });
-          await load();
-          render();
-        }
-        dlg.close();
-        if (added) location.hash = "#/wb/" + encodeURIComponent(id);
-      } finally { submitting = false; busy(saveBtn, false); }
-    }
+    const editor = window.collieWorkbenchEdit.mount({
+      $, api, esc, ask, toast, busy, host, canRead, isLegacyLinkIcon,
+      config: () => cfg, mod, clone, save, load, render, goHome, freeId, shift,
+      openAdd: (group, tab) => add.open(group, tab), cur: () => cur, shareHint,
+    });
 
-    async function remove() {
-      if (!editing) return;
-      if (!(await ask({ title: `移除「${editing.title}」？`, ok: "移除", warn: true }))) return;
-      const purge = editing.share !== "off" && await ask({ title: "同时删除它的快照和记忆？", ok: "删除", warn: true }) ? [editing.id] : [];
-      const next = clone();
-      next.modules = next.modules.filter((m) => m.id !== editing.id);
-      const removingCurrent = cur === editing.id;
-      await save(next, purge, !removingCurrent);
-      dlg.close();
-      if (removingCurrent) goHome(false, true);
-    }
     async function groupMenu(gid) {
       const g = cfg.groups.find((x) => x.id === gid);
-      const name = await ask({ title: "分组名（清空则删除这个空分组）", value: g.title, ok: "保存" });
+      const name = await ask({ title: tx("wb.groupPrompt", "分组名（清空则删除这个空分组）"), value: g.title, ok: tx("common.save", "保存") });
       if (name === null) return;
       const next = clone();
       if (!name.trim()) {
-        if (next.modules.some((m) => m.group === gid)) { toast("分组里还有模块，先移走它们", "attn"); return; }
+        if (next.modules.some((m) => m.group === gid)) { toast(tx("wb.groupNotEmpty", "分组里还有模块，先移走它们"), "attn"); return; }
         next.groups = next.groups.filter((x) => x.id !== gid);
       } else next.groups.find((x) => x.id === gid).title = name.trim();
       await save(next);
     }
     async function newGroup() {
-      const name = await ask({ title: "新分组", value: "", ok: "创建" });
+      const name = await ask({ title: tx("wb.newGroupTitle", "新分组"), value: "", ok: tx("wb.create", "创建") });
       if (!name?.trim()) return;
       const next = clone();
       next.groups.push({ id: freeId(name, new Set(next.groups.map((g) => g.id)), "g"), title: name.trim() });
@@ -421,7 +312,6 @@
 
     const guard = (fn) => async (...a) => {
       try { await fn(...a); } catch (err) {
-        if (dlg.open) $("#wb-edit-error").textContent = err.message;
         toast(err.message, "attn");
       }
     };
@@ -434,7 +324,7 @@
         const { wbCommand, wbCommandAction } = button.dataset;
         if (wbCommand === "ask") askCollie(query);
         else if (wbCommand === "add") add.open();
-        else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast("该动作已不可用", "attn");
+        else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "该动作已不可用"), "attn");
       },
     });
     function handleClick(e) {
@@ -466,7 +356,7 @@
       e.preventDefault();
       if (t.dataset.wbLink) openLink(LINKS[t.dataset.wbLink]);
       else if (t.hasAttribute("data-wb-exit")) app.exit();
-      else if (t.dataset.wbEdit) editModule(mod(t.dataset.wbEdit));
+      else if (t.dataset.wbEdit) editor.editModule(mod(t.dataset.wbEdit));
       else if (t.dataset.wbGroup) guard(groupMenu)(t.dataset.wbGroup);
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
       else if (t.hasAttribute("data-wb-send")) guard(review.sendCurrent)();
@@ -478,38 +368,6 @@
     }
     $("#v-wb").addEventListener("click", handleClick);
     switcher.addEventListener("click", handleClick);
-    dlg.addEventListener("cancel", (e) => { if (submitting) e.preventDefault(); });
-    dlg.addEventListener("click", (e) => {
-      if (submitting) return;
-      if (e.target.closest("[data-wb-cancel]")) { dlg.close("cancel"); return; }
-      const source = e.target.closest("[data-wb-web-source]");
-      if (source && !editing) {
-        dlg.close();
-        add.open(field("group").value, source.dataset.wbWebSource);
-        return;
-      }
-      const b = e.target.closest("[data-seg] button");
-      if (b) {
-        if (b.parentElement.dataset.seg === "embed") embedTouched = true;
-        b.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-        syncForm(); return;
-      }
-      if (e.target.closest("#wb-probe")) probe();
-      else if (e.target.closest("#wb-del")) guard(remove)();
-      else if (e.target.closest("#wb-up, #wb-down")) {
-        const dir = e.target.closest("#wb-up") ? -1 : 1;
-        guard(async () => { await save(shift(clone(), editing.id, dir)); editing = mod(editing.id); syncOrderBtns(); })();
-      }
-      else if (e.target === dlg) dlg.close();
-    });
-    field("url").addEventListener("change", () => { embedTouched = false; probe(); });
-    // Through the hub any page can be embedded: its frame headers are Collie's.
-    field("hub-login").addEventListener("change", (e) => { embedTouched = true; if (e.target.checked) setSeg("embed", "iframe"); });
-    dlg.querySelector("form").addEventListener("submit", (e) => {
-      if (e.submitter && e.submitter.value !== "save") return;
-      e.preventDefault();
-      guard(submit)();
-    });
     function reset() {
       close();
       cfg = null;
@@ -527,7 +385,19 @@
       if (cur === messagesPage) layout.updateMessagesMeta(app.messageMeta());
       else if (onAgenda()) agenda.refresh();
     }
-    return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshInboxCount };
+    function refreshForLang() {
+      if (cfg) {
+        const main = $("#wb-main");
+        if (main) main._key = "";
+        render();
+        views.refreshLang?.();
+        palette.refreshLang?.(layout.pickerHTML(cfg, cur, views.paletteActions()));
+      }
+      editor.refreshLang?.();
+      add.refreshLang?.();
+      review.refreshLang?.();
+    }
+    return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshInboxCount, refreshForLang };
   }
 
   window.collieWorkbench = { arrange, freeId, shift, mount, LINKS, SHARE };

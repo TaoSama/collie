@@ -55,7 +55,7 @@ function fixture({ topicMode = false, menuHistory = false, forwardError, recallE
       forwardView: (view, detail) => detail ? view.title : "",
     },
   };
-  for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark.js"]) vm.runInNewContext(source(file), ctx);
+  for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark-render.js", "inbox-lark.js"]) vm.runInNewContext(source(file), ctx);
   const lark = window.collieInboxLark;
   lark.init((s) => String(s ?? ""));
   const conv = { id: "larkx:g", ext: "larkx", kind: "group" };
@@ -402,7 +402,7 @@ test("a missing or superseded linked root leaves the topic composer closed", asy
 test("conversation quotes read source IDs once and retain the first match", () => {
   const window = { collieIcons: { svg: () => "" }, addEventListener() {} };
   const ctx = { window, document: { addEventListener() {} }, collieInboxMessage: { legacyPreview: String, plainText: String } };
-  for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark.js", "ext.js"]) vm.runInNewContext(source(file), ctx);
+  for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark-render.js", "inbox-lark.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) vm.runInNewContext(source(file), ctx);
   ctx.collieInboxLark = window.collieInboxLark;
   ctx.collieInboxLark.init(String);
   const ext = window.collieExt;

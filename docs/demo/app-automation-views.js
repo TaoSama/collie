@@ -302,7 +302,8 @@ collieApp.register(function* (shared) {
       const links = new Map(shared.eventsSub === "threads" ? (r.threads || []).filter((th) => Object.hasOwn(lark, th.id)).map((th) => [
         th.id, (th.subscribers || []).map((name) => (0, shared.workerHref)(shared.sup.workers.find((w) => w.name === name) || { name, created_at: th.last_at })),
       ]) : []);
-      const sig = JSON.stringify([r, shared.eventsSub, shared.larkThreadOpen, [...links], (shared.autoData.inbox?.convs || []).filter((c) => c.ext === "wechat").map((c) => [c.id, c.name])]);
+      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const sig = JSON.stringify([lang, r, shared.eventsSub, shared.larkThreadOpen, [...links], (shared.autoData.inbox?.convs || []).filter((c) => c.ext === "wechat").map((c) => [c.id, c.name])]);
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
       const seg = `<div class="seg events-seg">${[["events", globalThis.CollieI18n?.t("auto.segEvents") ?? "事件"], ["threads", globalThis.CollieI18n?.t("auto.segThreads") ?? "线程"]].map(([k, l]) => `<button type="button" data-events-sub="${k}" class="${shared.eventsSub === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
@@ -354,8 +355,9 @@ collieApp.register(function* (shared) {
           busy.parentElement.outerHTML = collieExt.inboxHistoryHTML(dOpts.older, topicFeed);
         }
       }
-      const sig = JSON.stringify([r, channel, sub, shared.inboxQuery, shared.inboxHelpOpen]);
-      const dsig = JSON.stringify([shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts]);
+      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const sig = JSON.stringify([lang, r, channel, sub, shared.inboxQuery, shared.inboxHelpOpen]);
+      const dsig = JSON.stringify([lang, shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts]);
       if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !shared.inboxList.tracking()) {
         (0, shared.drawInboxSearchRows)(r, true);
         body._inboxSearchSig = sig;
@@ -439,7 +441,8 @@ collieApp.register(function* (shared) {
       }
       (0, shared.revealMem)(fromPoll);
     } else {
-      const sig = JSON.stringify(r);
+      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const sig = JSON.stringify([lang, r]);
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
       if (tab === "timers") {

@@ -354,7 +354,10 @@ function loadApp(expose, extra = {}, local = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/threads.js"), "utf8"), ctx, { filename: "web/threads.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/machines.js"), "utf8"), ctx, { filename: "web/machines.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/machine-disk.js"), "utf8"), ctx, { filename: "web/machine-disk.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/ext-conv.js"), "utf8"), ctx, { filename: "web/ext-conv.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/ext-inbox.js"), "utf8"), ctx, { filename: "web/ext-inbox.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/ext.js"), "utf8"), ctx, { filename: "web/ext.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-lark-render.js"), "utf8"), ctx, { filename: "web/inbox-lark-render.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-lark.js"), "utf8"), ctx, { filename: "web/inbox-lark.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-list.js"), "utf8"), ctx, { filename: "web/inbox-list.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-filters.js"), "utf8"), ctx, { filename: "web/inbox-filters.js" });
@@ -375,6 +378,7 @@ function loadApp(expose, extra = {}, local = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-tools.js"), "utf8"), ctx, { filename: "web/workbench-tools.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-add.js"), "utf8"), ctx, { filename: "web/workbench-add.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-messages.js"), "utf8"), ctx, { filename: "web/workbench-messages.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-edit.js"), "utf8"), ctx, { filename: "web/workbench-edit.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench.js"), "utf8"), ctx, { filename: "web/workbench.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/markdown.js"), "utf8"), ctx, { filename: "web/markdown.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/rich-content.js"), "utf8"), ctx, { filename: "web/rich-content.js" });

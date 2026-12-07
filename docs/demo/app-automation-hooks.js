@@ -135,6 +135,7 @@ collieApp.register(function* (shared) {
     for (const item of snap.fields) {
       const el = form[item.name] || form.querySelector(`[name="${item.name}"]`);
       if (!el) continue;
+      if (item.type === "file") continue;
       if (item.type === "checkbox") {
         el.checked = !!item.value;
       } else if (el.tagName === "SELECT") {
@@ -181,8 +182,123 @@ collieApp.register(function* (shared) {
     }
   }
 
+  function hooksFieldKey(el, idx) {
+    if (el.dataset.extConfig) return `cfg:${el.dataset.extConfig}`;
+    if (el.hasAttribute("data-ext-proxy")) return "ext-proxy";
+    if (el.hasAttribute("data-ext-machine")) return "ext-machine";
+    if (el.id) return `id:${el.id}`;
+    const form = el.closest("form, [data-bot-agent], [data-bot-profile], .ext-config");
+    const scope = form?.id || (form?.hasAttribute("data-bot-agent") ? "bot-agent" : form?.hasAttribute("data-bot-profile") ? "bot-profile" : "");
+    if (el.name) return `n:${scope}:${el.name}:${idx}`;
+    return `i:${idx}`;
+  }
+  function snapshotHooksBody(body) {
+    const controls = [...body.querySelectorAll("input, textarea, select")].filter((el) => !el.closest?.("#policies"));
+    const active = document.activeElement;
+    let focus = null;
+    const fields = controls.map((el, idx) => {
+      const key = hooksFieldKey(el, idx);
+      if (active === el) focus = { key, ...captureSelection(el) };
+      if (el.tagName === "INPUT" && el.type === "file") {
+        return { key, tag: el.tagName, type: "file", node: el };
+      }
+      return {
+        key,
+        tag: el.tagName,
+        type: el.type,
+        value: el.type === "checkbox" || el.type === "radio" ? !!el.checked : el.value,
+        dataValue: el.dataset.value,
+      };
+    });
+    const policiesEl = body.querySelector("#policies");
+    const policies = policiesEl ? [...policiesEl.querySelectorAll(".policy")].map((row, rowIdx) => {
+      const source = row.querySelector('[data-f="source"]');
+      const action = row.querySelector('[data-f="action"]');
+      const allow = row.querySelector('[data-f="allow"]');
+      if (active === source) focus = { policyRow: rowIdx, policyField: "source", ...captureSelection(source) };
+      else if (active === action) focus = { policyRow: rowIdx, policyField: "action", ...captureSelection(action) };
+      else if (active === allow) focus = { policyRow: rowIdx, policyField: "allow", ...captureSelection(allow) };
+      return {
+        source: source?.value ?? "",
+        action: action?.value ?? "candidate",
+        allow: allow?.value ?? "",
+      };
+    }) : null;
+    const dirtySelectors = [".ext-config", "[data-bot-profile]", "[data-bot-agent]", ".lark-bot-runtime"];
+    const dirty = dirtySelectors.filter((sel) => body.querySelector(`${sel}.dirty`));
+    const openDetails = [...body.querySelectorAll("details")]
+      .map((d, idx) => (d.open ? (d.dataset.botSection || `idx:${idx}`) : null))
+      .filter(Boolean);
+    return { fields, policies, dirty, openDetails, focus, scrollTop: body.scrollTop || 0 };
+  }
+  function restoreHooksBody(body, snap) {
+    if (!body || !snap) return;
+    const controls = [...body.querySelectorAll("input, textarea, select")].filter((el) => !el.closest?.("#policies"));
+    const byKey = new Map(controls.map((el, idx) => [hooksFieldKey(el, idx), el]));
+    for (const f of snap.fields) {
+      const el = byKey.get(f.key);
+      if (!el) continue;
+      if (f.type === "file") {
+        if (f.node && f.node !== el && f.node.files?.length) {
+          f.node.disabled = el.disabled;
+          el.replaceWith(f.node);
+          byKey.set(f.key, f.node);
+        }
+        continue;
+      }
+      if (f.type === "checkbox" || f.type === "radio") el.checked = !!f.value;
+      else if (el.tagName === "SELECT") {
+        el.value = String(f.value ?? "");
+        if (f.dataValue !== undefined) el.dataset.value = f.dataValue;
+        (0, shared.syncPick)?.(el);
+      } else el.value = String(f.value ?? "");
+    }
+    const policiesEl = body.querySelector("#policies");
+    if (policiesEl && Array.isArray(snap.policies)) {
+      policiesEl.innerHTML = snap.policies.map((p) => (0, shared.policyRow)({
+        source: p.source,
+        action: p.action,
+        allow: [],
+      })).join("");
+      const rows = [...policiesEl.querySelectorAll(".policy")];
+      rows.forEach((row, idx) => {
+        const p = snap.policies[idx];
+        const source = row.querySelector('[data-f="source"]');
+        const action = row.querySelector('[data-f="action"]');
+        const allow = row.querySelector('[data-f="allow"]');
+        if (source) source.value = p.source;
+        if (action) {
+          action.value = p.action;
+          (0, shared.syncPick)?.(action);
+        }
+        if (allow) allow.value = p.allow;
+      });
+    }
+    for (const sel of snap.dirty) body.querySelector(sel)?.classList.add("dirty");
+    for (const proxy of body.querySelectorAll("[data-ext-proxy-manual]")) {
+      const dirty = proxy.value !== proxy.defaultValue;
+      const section = proxy.closest(".lark-bot-runtime");
+      if (!section) continue;
+      section.classList.toggle("dirty", dirty);
+      const action = section.querySelector("[data-ext-proxy-action]");
+      if (action) action.hidden = !dirty;
+    }
+    const openSet = new Set(snap.openDetails);
+    [...body.querySelectorAll("details")].forEach((d, idx) => {
+      if (openSet.has(d.dataset.botSection || `idx:${idx}`)) d.open = true;
+    });
+    if (snap.focus) {
+      const target = typeof snap.focus.policyRow === "number"
+        ? body.querySelectorAll("#policies .policy")[snap.focus.policyRow]?.querySelector(`[data-f="${snap.focus.policyField}"]`)
+        : byKey.get(snap.focus.key);
+      restoreSelection(target, snap.focus, true);
+    }
+    (0, shared.markProgrammaticScroll)();
+    body.scrollTop = snap.scrollTop;
+  }
+
   // Re-render the active automation tab for a language change without
-  // dropping unsaved memory, timer, or settings drafts (including cross-tab).
+  // dropping unsaved memory, timer, settings, or hooks/extension drafts.
   function refreshAutoForLang() {
     const body = (0, shared.$)("#auto-body");
     const tab = (0, shared.shownAutoTab)();
@@ -236,7 +352,7 @@ collieApp.register(function* (shared) {
         const endedOpen = !!body.querySelector("details[data-ended-timers][open]");
         const bodyScroll = body.scrollTop;
         const r = shared.autoData.timers;
-        body._sig = JSON.stringify(r);
+        body._sig = JSON.stringify([globalThis.CollieI18n?.getLang?.() || "zh", r]);
         body.innerHTML = (0, shared.timersHTML)(r.timers || []);
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
         restoreTimerForm(body, body.querySelector("#timer-form"), snap);
@@ -251,7 +367,7 @@ collieApp.register(function* (shared) {
         const snap = snapshotSettingsForm(oldForm);
         const bodyScroll = body.scrollTop;
         const r = shared.autoData.settings;
-        body._sig = JSON.stringify(r);
+        body._sig = JSON.stringify([globalThis.CollieI18n?.getLang?.() || "zh", r]);
         body.innerHTML = (0, shared.settingsHTML)(r);
         const form = body.querySelector("#settings-form");
         if (form) (0, shared.bindSettings)(form, r.settings, (f2) => restoreSettingsDraft(f2, snap));
@@ -261,17 +377,24 @@ collieApp.register(function* (shared) {
         return;
       }
     }
+    if (tab === "hooks" && body) {
+      const snap = snapshotHooksBody(body);
+      body._sig = body._whSig = "";
+      drawAutoHooks(body, shared.autoData.settings, null, true);
+      restoreHooksBody(body, snap);
+      return;
+    }
     (0, shared.openAuto)(null, true);
   }
 
-  function drawAutoHooks(body, r, restore) {
+  function drawAutoHooks(body, r, restore, forceLang = false) {
     // 接入 is a list of extensions with the webhooks under it, as before;
     // each extension, the shared settings and the marketplaces have a page
     // of their own (#/auto/hooks/…). A page with something typed in, or a
     // picker open, is left alone.
     const sub = (0, shared.hooksSub)();
     const newPage = body._sub !== sub;
-    if (!newPage && (body.querySelector("input:focus, textarea:focus, select:focus, [data-bot-agent].dirty") || shared.botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
+    if (!newPage && !forceLang && (body.querySelector("input:focus, textarea:focus, select:focus, [data-bot-agent].dirty") || shared.botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
     const ext = shared.autoData.ext, match = /^ext\/lark-bot(?:\/([\w-]+))?$/.exec(sub);
     const id = match ? "lark-bot" : sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
     const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);
@@ -294,8 +417,9 @@ collieApp.register(function* (shared) {
       // The list redraws as extensions change; the webhook forms only
       // when their settings do, so rows added and not yet saved stay.
       if (newPage || !(0, shared.$)("#hooks-top")) { body.innerHTML = `<div id="hooks-top"></div><div id="hooks-wh"></div>`; body._sig = body._whSig = ""; }
-      const sig = JSON.stringify([shared.autoData.ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr]);
-      const whSig = JSON.stringify([r || null, hState.settingsErr]);
+      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const sig = JSON.stringify([lang, shared.autoData.ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr]);
+      const whSig = JSON.stringify([lang, r || null, hState.settingsErr]);
       if (sig !== body._sig) { body._sig = sig; (0, shared.$)("#hooks-top").innerHTML = collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState); }
       if (whSig !== body._whSig) {
         body._whSig = whSig;
@@ -314,7 +438,8 @@ collieApp.register(function* (shared) {
         : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
         : sub === "webhooks" ? [r || null, hState.settingsErr]
         : [ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr];
-      const sig = JSON.stringify([sub, data]);
+      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const sig = JSON.stringify([lang, sub, data]);
       if (sig === body._sig && !newPage) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
       const folds = match && !newPage ? new Set([...body.querySelectorAll("[data-bot-section][open]")].map((d) => d.dataset.botSection)) : null;

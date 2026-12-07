@@ -143,6 +143,8 @@ test("history completion updates the busy row while a card is focused", () => {
       bindings.next();
     } },
   });
+  vm.runInContext(readFileSync(new URL("../../web/ext-conv.js", import.meta.url), "utf8"), context);
+  vm.runInContext(readFileSync(new URL("../../web/ext-inbox.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../../web/ext.js", import.meta.url), "utf8"), context);
   context.collieExt = context.window.collieExt;
   vm.runInContext(readAppFiles().find(({ name }) => name === "app-automation-views.js").source, context);
