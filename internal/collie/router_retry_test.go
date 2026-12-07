@@ -158,7 +158,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 	t.Run("quick transient retries silently at 2s and 5s then surfaces once", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		cur := time.Date(2026, 12, 7, 17, 20, 0, 0, time.UTC)
+		cur := time.Now().UTC().Add(time.Minute)
 		sp.nowFn = func() time.Time { return cur }
 
 		pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
@@ -212,7 +212,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 	t.Run("region 400 fails immediately with zero retries and keeps proxy hint across reload", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		cur := time.Date(2026, 12, 7, 17, 30, 0, 0, time.UTC)
+		cur := time.Now().UTC().Add(time.Minute)
 		sp.nowFn = func() time.Time { return cur }
 
 		pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
@@ -250,7 +250,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 	t.Run("generic 429 retries silently and private turn redacts notices", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		cur := time.Date(2026, 12, 7, 17, 40, 0, 0, time.UTC)
+		cur := time.Now().UTC().Add(time.Minute)
 		sp.nowFn = func() time.Time { return cur }
 
 		pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
@@ -322,7 +322,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			t.Run("settled/"+tc.name, func(t *testing.T) {
 				f := newFakeHerdr(t)
 				sp := newRouterTestSuper(t, f)
-				cur := time.Date(2026, 12, 7, 18, 40, 0, 0, time.UTC)
+				cur := time.Now().UTC().Add(time.Minute)
 				sp.nowFn = func() time.Time { return cur }
 				pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 				p := f.panes[pane]
@@ -365,7 +365,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			t.Run("rejected/"+tc.name, func(t *testing.T) {
 				f := newFakeHerdr(t)
 				sp := newRouterTestSuper(t, f)
-				cur := time.Date(2026, 12, 7, 18, 45, 0, 0, time.UTC)
+				cur := time.Now().UTC().Add(time.Minute)
 				sp.nowFn = func() time.Time { return cur }
 				pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
 				_, tr, err := sp.sayLocked("work", "", "", "")
@@ -413,7 +413,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 				wait := promptConfirmWait
 				promptConfirmWait = 800 * time.Millisecond
 				t.Cleanup(func() { promptConfirmWait = wait })
-				cur := time.Date(2026, 12, 7, 19, 10, 0, 0, time.UTC)
+				cur := time.Now().UTC().Add(time.Minute)
 				sp.nowFn = func() time.Time { return cur }
 				pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
 				p := f.panes[pane]
@@ -444,7 +444,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		t.Run("long 413 FailClass persists across hub restart", func(t *testing.T) {
 			f := newFakeHerdr(t)
 			sp := newRouterTestSuper(t, f)
-			cur := time.Date(2026, 12, 7, 19, 0, 0, 0, time.UTC)
+			cur := time.Now().UTC().Add(time.Minute)
 			sp.nowFn = func() time.Time { return cur }
 			pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 			p := f.panes[pane]

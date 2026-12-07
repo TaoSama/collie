@@ -18,7 +18,7 @@ func TestRouterCoalescingWebHumanAndTypingHeartbeat(t *testing.T) {
 	defer sp.stopRouterDebounceTimer()
 
 	clockMu := sync.Mutex{}
-	cur := time.Date(2026, 12, 7, 17, 0, 0, 0, time.UTC)
+	cur := time.Now().UTC().Add(time.Minute)
 	sp.nowFn = func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()
@@ -146,7 +146,7 @@ func TestRouterCoalescingOptionPickAndExemptBatchesImmediate(t *testing.T) {
 	sp.routerDebounceDisabled = false
 	defer sp.stopRouterDebounceTimer()
 
-	cur := time.Date(2026, 12, 7, 17, 10, 0, 0, time.UTC)
+	cur := time.Now().UTC().Add(time.Minute)
 	sp.nowFn = func() time.Time { return cur }
 
 	paneID := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
@@ -283,7 +283,7 @@ func TestRouterCoalescingMultiTabUploadHeartbeatIsolation(t *testing.T) {
 	defer sp.stopRouterDebounceTimer()
 
 	var clockMu sync.Mutex
-	cur := time.Date(2026, 12, 7, 18, 30, 0, 0, time.UTC)
+	cur := time.Now().UTC().Add(time.Minute)
 	sp.nowFn = func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()
