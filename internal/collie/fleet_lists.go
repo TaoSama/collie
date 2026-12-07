@@ -126,14 +126,19 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			} else if seq == 0 {
 				seq = passSeq
 			}
-			var body map[string][]json.RawMessage
+			var body map[string]json.RawMessage
 			if err := json.Unmarshal(raw, &body); err != nil {
 				ch <- res{id: m.ID, err: err}
 				return
 			}
-			items, ok := body[key]
+			rawItems, ok := body[key]
 			if !ok {
 				ch <- res{id: m.ID, err: fmt.Errorf("missing %q in %s response", key, method)}
+				return
+			}
+			var items []json.RawMessage
+			if err := json.Unmarshal(rawItems, &items); err != nil {
+				ch <- res{id: m.ID, err: err}
 				return
 			}
 			if !fresh && (method == "agent.list" || method == "pane.list") {

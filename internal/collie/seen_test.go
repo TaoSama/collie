@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -191,5 +192,56 @@ func TestSeenPanesColdStartAndPruning(t *testing.T) {
 	sp = newSP()
 	if len(sp.entries) != 0 {
 		t.Fatalf("expected pruned pane_seen table, still have %d entries", len(sp.entries))
+	}
+}
+
+func TestFanOutAcceptsHerdrTypedListEnvelope(t *testing.T) {
+	codex := "codex"
+	h := newHerdr("", "hub", t.TempDir())
+	h.local.conn.dial = pipeHerdrDial(func(method string) (any, *HerdrError) {
+		switch method {
+		case "workspace.list":
+			return map[string]any{"type": "workspace_list", "workspaces": []Workspace{}}, nil
+		case "pane.list":
+			return map[string]any{
+				"type":  "pane_list",
+				"panes": []Pane{{ID: "w1:p1", WorkspaceID: "w1", Agent: &codex, AgentStatus: "done"}},
+			}, nil
+		case "agent.list":
+			return map[string]any{"type": "agent_list", "agents": []Agent{}}, nil
+		default:
+			return nil, &HerdrError{Code: "unknown", Message: method}
+		}
+	})
+
+	ctx := context.Background()
+	ws, err := h.Workspaces(ctx)
+	if err != nil {
+		t.Fatalf("Workspaces with type envelope failed: %v", err)
+	}
+	if len(ws) != 0 {
+		t.Fatalf("expected 0 workspaces, got %d", len(ws))
+	}
+	panes, answered, err := h.PanesListed(ctx)
+	if err != nil {
+		t.Fatalf("PanesListed with type envelope failed: %v", err)
+	}
+	if !answered[""] || len(panes) != 1 || panes[0].ID != "w1:p1" {
+		t.Fatalf("unexpected PanesListed result: answered=%v panes=%+v", answered, panes)
+	}
+	if ms := h.Machines(); len(ms) == 0 || !ms[0].Online {
+		t.Fatalf("expected local machine online after valid typed herdr responses: %+v", ms)
+	}
+	if _, err := h.Agents(ctx); err != nil {
+		t.Fatalf("Agents with type envelope failed: %v", err)
+	}
+
+	// Missing list key or non-array value must still be rejected as an error.
+	hBad := newHerdr("", "hub", t.TempDir())
+	hBad.local.conn.dial = pipeHerdrDial(func(method string) (any, *HerdrError) {
+		return map[string]any{"type": "pane_list", "panes": "not-an-array"}, nil
+	})
+	if _, _, err := hBad.PanesListed(ctx); err == nil {
+		t.Fatalf("expected error for non-array panes field")
 	}
 }
