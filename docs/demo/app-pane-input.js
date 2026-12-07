@@ -220,7 +220,7 @@ collieApp.register(function* (shared) {
   });
   document.addEventListener("pointerdown", (e) => { if (attachOpen && !attachPop.contains(e.target) && !attachOpen.btn.contains(e.target)) closeAttach(); });
   // Only close when an ancestor containing the button scrolls: blurring the
-  // textarea on a phone re-shows .crew / .d-head and auto-scrolls the sibling
+  // textarea on a landscape phone re-shows .d-head and auto-scrolls the sibling
   // message list, which must not dismiss the menu right after it opens.
   document.addEventListener("scroll", (e) => { if (attachOpen && e.target instanceof Element && e.target.contains(attachOpen.btn)) closeAttach(); }, true);
   // A photo from a computer's camera: its picture live, 拍照 keeps a frame.

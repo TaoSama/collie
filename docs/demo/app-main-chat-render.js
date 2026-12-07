@@ -2,6 +2,8 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get renderSuper() { return renderSuper; },
+    get toggleCrewStrip() { return toggleCrewStrip; },
+    get syncCrewStripVisibility() { return syncCrewStripVisibility; },
   };
 
   function replyOptsIn(allEntries, optWrite = null) {
@@ -73,13 +75,35 @@ collieApp.register(function* (shared) {
       <div>${(0, shared.esc)(problem)}${routerRecoveryActions(true)}</div></div>`;
   }
   const crewStrip = (0, shared.$)("#crew");
+  const crewStripBox = crewStrip?.closest?.(".crew-strip") || crewStrip?.parentElement || null;
+  const crewStripKey = () => "crewStrip." + ((0, shared.isMobileDevice)() ? "mobile" : "desktop");
+  const crewStripShown = () => shared.store.get(crewStripKey(), true) !== false;
   function syncCrewOverflow() {
+    if (!crewStrip || crewStripBox?.hidden || typeof crewStrip.toggleAttribute !== "function") return;
     const { clientWidth, scrollWidth, scrollLeft } = crewStrip;
     crewStrip.toggleAttribute("data-more", clientWidth > 0 && scrollWidth - clientWidth - scrollLeft > 1);
+  }
+  function syncCrewStripVisibility() {
+    const show = crewStripShown();
+    if (crewStripBox) crewStripBox.hidden = !show;
+    const btn = (0, shared.$)('#collie-menu [data-act="crew-strip"]');
+    if (btn?.setAttribute) btn.setAttribute("aria-checked", String(show));
+    if (show) syncCrewOverflow();
+  }
+  function toggleCrewStrip() {
+    shared.store.set(crewStripKey(), !crewStripShown());
+    syncCrewStripVisibility();
   }
   crewStrip.addEventListener("scroll", syncCrewOverflow, { passive: true });
   if (typeof ResizeObserver === "function") new ResizeObserver(syncCrewOverflow).observe(crewStrip);
   document.fonts?.ready.then(syncCrewOverflow);
+  shared.touchMQ?.addEventListener?.("change", syncCrewStripVisibility);
+  addEventListener("storage", (ev) => {
+    if (!ev.key || ev.key === "collie.crewStrip.desktop" || ev.key === "collie.crewStrip.mobile") {
+      syncCrewStripVisibility();
+    }
+  });
+  syncCrewStripVisibility();
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) return;
     const force = opts === true || !!opts?.force;
@@ -102,7 +126,7 @@ collieApp.register(function* (shared) {
         : (0, shared.captureCollieAnchor)(scroller, opts?.preserve))
       : null;
     const prevScrollTop = scroller.scrollTop;
-    const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
+    const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew._html || "";
     const r = shared.sup.router || {};
     (0, shared.$)("#router-kind").textContent = shared.KIND_LABEL[r.kind] || r.kind || "";
     (0, shared.$)('[data-router-picker="switch"]').disabled = !!r.handover;
@@ -152,10 +176,10 @@ collieApp.register(function* (shared) {
     const crewHTML = active.map((w) => {
       const pane = (0, shared.liveWorkerPane)(w)?.pane_id;
       const status = (0, shared.workerStatus)(w);
-      return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(shared.STATUS_LABEL[status] || "")}"></span>${(0, shared.esc)((0, shared.workerLabel)(w))}<span class="k">${(0, shared.esc)((0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : shared.KIND_LABEL[w.kind] || w.kind)}</span></a>`;
+      return `<a class="chip"${pane ? ` href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(shared.STATUS_LABEL[status] || "")}"></span>${(0, shared.esc)((0, shared.workerLabel)(w))}<span class="k">${(0, shared.esc)((0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : shared.KIND_LABEL[w.kind] || w.kind)}</span></a>`;
     }).join("");
     if (crewHTML !== prevCrew) {
-      crew.innerHTML = crewHTML;
+      crew.innerHTML = crew._html = crewHTML;
       syncCrewOverflow();
     }
     (0, shared.renderTaskPanel)();
@@ -312,7 +336,7 @@ collieApp.register(function* (shared) {
     }
     (0, shared.renderPendingBar)();
     html = (0, shared.historyPagingHTML)(html);
-    const busyChanged = (busy || "") !== prevBusy, crewChanged = crewHTML !== prevCrew;
+    const busyChanged = (busy || "") !== prevBusy, crewChanged = !crewStripBox?.hidden && crewHTML !== prevCrew;
     if (html !== shared.superSig || force) {
       shared.superSig = html;
       // Decision cards already on screen should not rise again on a redraw.

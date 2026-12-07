@@ -129,8 +129,6 @@
   }
   #update-bar { top: calc(env(safe-area-inset-top) + 64px); }
   .auto-body { scroll-padding-bottom: 96px; }
-  /* While typing, the strip of running workers gives its room to the chat. */
-  #v-collie:has(.composer textarea:focus) .crew-strip { display: none; }
 }
 @media (max-width: 400px) {
   /* The sidebar row and Collie's settings say where it runs; the context gauge stays. */

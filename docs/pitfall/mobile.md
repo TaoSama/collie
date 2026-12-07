@@ -12,7 +12,7 @@
 
 - Android 按 `interactive-widget=resizes-content` 缩小整个视口；iOS 不认它，只缩 `visualViewport`，`innerHeight` 和 `dvh` 都不变。所以高度一律用 `setVH` 维护的 `--vh` / `--vtop`，底部弹层用 `margin-bottom: calc(100dvh - var(--vh) - var(--vtop))` 抬到键盘上面。
 - 「键盘是否打开」只能在 iOS 上判断（`innerHeight - visualViewport.height > 120`，排除双指缩放），结果写成 `<html class="kb-open">`，用来去掉被键盘挡住的底部安全区留白。
-- 手机上要给对话腾地方，用 `:has(textarea:focus)` 收起运行中 agent 的条带（横屏再收起标题栏），不要用高度媒体查询：iOS 键盘不改变视口高度。
+- 手机横屏输入时用 `:has(textarea:focus)` 收起标题栏，不要用高度媒体查询：iOS 键盘不改变视口高度。顶部派出的 Agent 条带不再随输入聚焦或短屏自动隐藏，改为由主对话右上角菜单里的双端独立开关控制。
 - 输入框低于 16px 时 iOS 聚焦会放大页面。全局规则用了 `:where()`，任何自带 `font` 简写的输入框（登录、记忆编辑）都会把它盖掉，要在 `(pointer: coarse)` 里单独补上。
 
 ## 停在底部

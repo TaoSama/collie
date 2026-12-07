@@ -187,9 +187,15 @@
 
 .menu-wrap { position: relative; }
 .menu {
-  position: absolute; right: 0; top: 40px; z-index: 20; min-width: 190px; padding: 6px;
+  position: absolute; right: 0; top: 40px; z-index: 20; min-width: 190px; max-width: calc(100vw - 32px); padding: 6px;
   background: var(--bg); border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); box-shadow: var(--shadow);
 }
-.menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: calc(8px * var(--round)); }
+.menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: calc(8px * var(--round)); white-space: nowrap; }
 .menu button:hover { background: var(--bg-2); }
+.menu button.menu-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.menu button.menu-toggle > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu-switch { position: relative; width: 32px; height: 18px; border-radius: 999px; background: var(--line-2); flex: none; transition: background .15s; }
+.menu-switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); box-shadow: var(--shadow-sm); transition: transform .15s; }
+.menu button.menu-toggle[aria-checked="true"] .menu-switch { background: var(--accent); }
+.menu button.menu-toggle[aria-checked="true"] .menu-switch::after { transform: translateX(14px); background: var(--on-accent); }
 .menu hr { border: 0; border-top: var(--bw) solid var(--line); margin: 6px 4px; }
