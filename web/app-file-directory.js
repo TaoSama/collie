@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
   const ancestors = (0, shared.$)("#fv-ancestors"), directoryTitle = (0, shared.$)("#fv-name");
   const views = new Map();
   let active, request, pendingImage;
+  let imageSeq = 0;
   const statuses = {
     missing: ["找不到这个文件夹"],
     denied: ["没有权限打开这个文件夹", "请确认 Collie 在这台电脑上有读取权限。"],
@@ -145,8 +146,9 @@ collieApp.register(function* (shared) {
   async function openDirectoryImage(view, name, row) {
     const { signal } = request;
     if (pendingImage?.row === row && pendingImage.signal === signal) return;
-    const pending = pendingImage = { row, signal };
-    const isCurrent = () => pendingImage === pending && !signal.aborted && document.activeElement === row;
+    const seq = ++imageSeq;
+    pendingImage = { row, signal };
+    const isCurrent = () => seq === imageSeq && active === view && !signal.aborted;
     let images, current;
     try {
       if (!view.next) images = view.items.filter(isDirectoryImage);
@@ -160,12 +162,15 @@ collieApp.register(function* (shared) {
           images = await readDirectoryImages(view, signal, first.items, first.next || "");
         }
       }
-    } catch {
-      if (isCurrent()) (0, shared.toast)("无法读取目录图片，请重试", "attn", { nearFile: true });
+    } catch (err) {
+      if (isCurrent() && err.message !== "unauthorized") {
+        const message = err.status === 503 ? statuses.offline.join("。") : "无法读取目录图片，请重试";
+        (0, shared.toast)(message, "attn", { nearFile: true });
+      }
       return;
     } finally {
       current = isCurrent();
-      if (pendingImage === pending) pendingImage = null;
+      if (seq === imageSeq) pendingImage = null;
     }
     if (!current) return;
     const index = images.findIndex((image) => image.name === name);
@@ -282,7 +287,7 @@ collieApp.register(function* (shared) {
       renderList(view);
     } catch (err) {
       if (req.signal.aborted) return;
-      const code = err.code || (err.status === 503 ? "offline" : "unreadable");
+      const code = Object.hasOwn(statuses, err.code) ? err.code : err.status === 503 ? "offline" : "unreadable";
       const retry = ["unsupported", "limit"].includes(code) ? null : () => load(view);
       renderStatus(code, retry);
     }

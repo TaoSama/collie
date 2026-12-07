@@ -3,19 +3,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-function fileSearch(fetch, machines = []) {
+function fileFetch(fetch, options = {}) {
   let shared;
   const context = {
-    AbortController, fetch,
+    AbortController, AbortSignal, URLSearchParams, fetch,
     collieApp: { register(factory) {
-      const module = factory({ routeReq: (url) => ({ url }), hubOf: () => null, IMG_FIXED: /$^/, state: { machines } });
+      const module = factory({ routeReq: (url) => ({ url }), hubOf: () => null, IMG_FIXED: /$^/, state: { machines: [] }, ...options });
       shared = module.next().value;
       module.next();
     } },
   };
   vm.runInNewContext(readFileSync(new URL("../../web/app-file-fetch.js", import.meta.url), "utf8"), context);
-  return shared.findFile;
+  return shared;
 }
+
+const fileSearch = (fetch, machines = []) => fileFetch(fetch, { state: { machines } }).findFile;
 
 test("file lookup falls back to the hub when the first computer returns 502", async () => {
   const attempted = [];
@@ -92,4 +94,23 @@ test("file lookup checks known offline machines only after the normal candidates
   assert.equal(file.machine, "runner");
   assert.equal(file.cached, true);
   assert.equal(await file.blob.text(), "last successful read");
+});
+
+test("a directory gateway error stays retryable while missing endpoints remain unsupported", async () => {
+  for (const [status, code] of [[502, undefined], [404, "unsupported"], [405, "unsupported"]]) {
+    const { fetchDirectory } = fileFetch(async () => new Response("proxy response", { status }));
+    await assert.rejects(fetchDirectory("/shots", "", "", new AbortController().signal), { status, code });
+  }
+});
+
+test("only a local directory 401 opens the login dialog", async () => {
+  for (const remote of [false, true]) {
+    let logins = 0;
+    const hub = remote ? { url: "https://example.test" } : null;
+    const { fetchDirectory } = fileFetch(async () => new Response(null, { status: 401 }), {
+      hubOf: () => hub, untag: () => "", showLogin: () => { logins++; },
+    });
+    await assert.rejects(fetchDirectory("/shots", "", "", new AbortController().signal), { status: 401 });
+    assert.equal(logins, remote ? 0 : 1);
+  }
 });

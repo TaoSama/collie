@@ -110,10 +110,14 @@ collieApp.register(function* (shared) {
       signal: AbortSignal.any([signal, AbortSignal.timeout(DIRECTORY_TIMEOUT_MS)]), credentials: hub ? "omit" : "same-origin",
       headers: hub ? { Authorization: "Bearer " + hub.token } : {},
     });
+    if (res.status === 401 && !hub) {
+      (0, shared.showLogin)();
+      throw Object.assign(new Error("unauthorized"), { status: res.status });
+    }
     const json = res.headers.get("Content-Type")?.startsWith("application/json");
     const data = json ? await res.json() : {};
     if (!res.ok) {
-      const unsupported = data.code === "directory_unsupported" || (!json && [404, 405, 502].includes(res.status));
+      const unsupported = data.code === "directory_unsupported" || (!json && [404, 405].includes(res.status));
       throw Object.assign(new Error(data.error), {
         status: res.status, code: unsupported ? "unsupported" : data.code,
       });

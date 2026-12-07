@@ -17,27 +17,40 @@ const (
 	aliasStartWait  = 60 * time.Second
 	aliasPoll       = 500 * time.Millisecond
 	promptLines     = 5
+	zshUpdatePrompt = "[oh-my-zsh] Would you like to update? [Y/n]"
 )
 
 // waitPrompt waits, for shellPromptWait at most, until the pane's shell
-// shows its prompt: some output that has stopped changing. Typed while rc
+// shows its prompt: some output that has stopped changing. It returns that
+// output so launch can distinguish new diagnostics from shell startup text. Typed while rc
 // files still run ("Last login…", plugin managers), a line can be read or
 // flushed by them.
-func (s *Server) waitPrompt(ctx context.Context, paneID string) error {
+func (s *Server) waitPrompt(ctx context.Context, paneID string) (string, error) {
 	last := ""
+	declined := false
 	for until := time.Now().Add(shellPromptWait); time.Now().Before(until); {
 		if rr, err := s.herdr.Read(ctx, paneID, "recent", "text", promptLines); err == nil {
 			text := strings.TrimSpace(rr.Text)
-			if text != "" && text == last {
-				return nil
+			if strings.HasSuffix(text, zshUpdatePrompt) {
+				if !declined {
+					if err := s.herdr.SendKeys(ctx, paneID, "n"); err != nil {
+						return "", err
+					}
+					declined = true
+				}
+			} else if text != "" && text == last {
+				return text, nil
 			}
 			last = text
 		}
 		if err := sleepCtx(ctx, aliasPoll); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return nil // a slow rc file: the terminal keeps what we type until the shell reads it
+	if strings.HasSuffix(last, zshUpdatePrompt) {
+		return "", fmt.Errorf("shell startup is still waiting at %s", zshUpdatePrompt)
+	}
+	return last, nil // a slow rc file: the terminal keeps what we type until the shell reads it
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -56,7 +69,8 @@ func (s *Server) startThroughAlias(ctx context.Context, paneID, name, herdrKind 
 	if !aliasNameRe.MatchString(a.Name) {
 		return fmt.Errorf("bad alias name %q", a.Name)
 	}
-	if err := s.waitPrompt(ctx, paneID); err != nil {
+	before, err := s.waitPrompt(ctx, paneID)
+	if err != nil {
 		return err
 	}
 	line, err := shellLine(append([]string{a.Name}, aliasArgs(a, args)...))
@@ -84,6 +98,16 @@ func (s *Server) startThroughAlias(ctx context.Context, paneID, name, herdrKind 
 				return nil
 			case "blocked":
 				return &HerdrError{Code: "agent_not_ready", Message: "agent is waiting on a dialog"}
+			}
+		}
+		if err == nil && !named && p.Agent == nil {
+			if rr, err := s.herdr.Read(ctx, paneID, "recent", "text", promptLines); err == nil {
+				for raw := range strings.SplitSeq(rr.Text, "\n") {
+					diagnostic := strings.TrimSpace(raw)
+					if missingLaunchLine.MatchString(diagnostic) && !strings.Contains(before, diagnostic) {
+						return classifyLaunch(fmt.Errorf("alias %s 没有启动 %s", a.Name, herdrKind), paneID, strings.TrimSpace(rr.Text))
+					}
+				}
 			}
 		}
 		if time.Now().After(until) {

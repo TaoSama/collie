@@ -44,7 +44,7 @@ func (e *workerLaunchError) Unwrap() error { return e.cause }
 var (
 	loginLaunchLine   = regexp.MustCompile(`(?i)^(?:(?:not logged in|invalid api key) · please run /login|you are not logged into antigravity\.?|(?:error: )?(?:your refresh token (?:was already used|has expired)|your access token could not be refreshed(?: because (?:your refresh token (?:was already used|has expired|was revoked)|you have since logged out)|\. please log out and sign in again))\b)`)
 	configLaunchLine  = regexp.MustCompile(`(?i)^(?:error: (?:unknown option |unexpected argument |(?:failed to load|error loading) (?:the )?config(?:uration)?\b|model provider .+ not found|account/\S+/read failed: this chat uses model provider .+ no longer configured)|flags provided but not defined: |no conversation found with session ID: )`)
-	missingLaunchLine = regexp.MustCompile(`(?i)^(?:\S+: (?:line \d+: )?command not found: \S+|\S+: (?:line \d+: )?(?:\S+: )?\S+: command not found|error: missing optional dependency @openai/codex-)`)
+	missingLaunchLine = regexp.MustCompile(`(?i)^(?:\S+: (?:line \d+: )?command not found: \S+|\S+: (?:line \d+: )?(?:\S+: )?\S+: command not found|(?:\S+: )?未找到命令：[ \t]*\S+|error: missing optional dependency @openai/codex-)`)
 )
 
 func classifyLaunch(err error, pane, tail string) *workerLaunchError {

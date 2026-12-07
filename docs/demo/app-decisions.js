@@ -31,7 +31,7 @@ collieApp.register(function* (shared) {
     const key = decodeURIComponent(byPane ? spec.slice(5) : spec);
     const entryLink = !inPlace && !byPane && /^e\d+$/.test(key);
     // A hash navigation can raise both popstate and hashchange.
-    if (entryLink && pendingDecision?.hash === deep && pendingDecision.idx === shared.navCur) return;
+    if (!inPlace && pendingDecision?.hash === deep && pendingDecision.idx === shared.navCur) return;
     const paneHash = (id) => "#/p/" + encodeURIComponent(id);
     const go = (hash) => {
       if (location.hash === hash) return;
@@ -40,23 +40,33 @@ collieApp.register(function* (shared) {
       (0, shared.route)();
     };
     hideDecided();
-    if (!entryLink) go(byPane ? paneHash(key) : "#/collie");
     const request = pendingDecision = { hash: location.hash, idx: shared.navCur };
     const current = () => pendingDecision === request && request.hash === location.hash && request.idx === shared.navCur;
+    const lookupFailed = (err) => {
+      if (err.message === "unauthorized") {
+        if (location.hash !== deep) history.replaceState(history.state, "", deep);
+      } else (0, shared.toast)("暂时无法核对这个决策，请稍后重试", "attn");
+    };
     try {
       let d = null;
       try {
         d = await (0, shared.api)("/api/super/decision?" + new URLSearchParams(byPane ? { pane: key } : { id: key }));
       } catch (err) {
         if (!current()) return;
-        if (err.message === "unauthorized") { history.replaceState(history.state, "", deep); return; }
+        if (err.status !== 404) { lookupFailed(err); return; }
         if (!byPane) { go("#/collie"); (0, shared.toast)("找不到这个决策", "attn"); return; }
       }
       if (!current()) return;
       const pane = d?.pane || (byPane ? key : "");
       let asking = false;
       if (pane && (!d || d.status === "open")) {
-        try { asking = !!(await (0, shared.api)((0, shared.paneURL)(pane, "ask"))).asking; } catch (err) { console.warn("reading the dialog:", err); }
+        try {
+          asking = !!(await (0, shared.api)((0, shared.paneURL)(pane, "ask"))).asking;
+        } catch (err) {
+          if (!current()) return;
+          if (err.status !== 404) { lookupFailed(err); return; }
+          d = null;
+        }
       }
       if (!current()) return;
       if (asking) {
@@ -76,7 +86,7 @@ collieApp.register(function* (shared) {
       // A dialog no longer on screen: its session if still there, else the chat.
       if (pane && (0, shared.find)(pane)) go(paneHash(pane));
       else go("#/collie");
-      showDecided(d || { kind: "dialog", task: (0, shared.find)(pane) ? (0, shared.title)((0, shared.find)(pane)) : "", status: "done" });
+      if (d) showDecided(d);
     } finally {
       if (pendingDecision === request) pendingDecision = null;
     }

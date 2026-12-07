@@ -35,6 +35,8 @@ func TestClassifyLaunch(t *testing.T) {
 		{"Antigravity login", "You are not logged into Antigravity.", "login", timeout},
 		{"Codex token refresh", "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", "login", timeout},
 		{"missing command", "zsh: command not found: claude", "unavailable", timeout},
+		{"localized missing command", "未找到命令：example-cli", "unavailable", timeout},
+		{"prefixed localized missing command", "zsh: 未找到命令： example-cli", "unavailable", timeout},
 		{"missing package", "throw new Error(\nError: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex\n    at findCodexExecutable", "unavailable", timeout},
 		{"explicit disconnect", "", "retry", &HerdrError{Code: "machine_offline", Message: "offline"}},
 		{"timeout with explicit config error", "error: unknown option '--oops'", "configuration", context.DeadlineExceeded},

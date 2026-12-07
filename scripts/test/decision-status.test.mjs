@@ -5,14 +5,14 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/app-decisions.js", import.meta.url), "utf8");
 
-function decisionStatus({ previous = "", pane = "", current = null, waitForDecision } = {}) {
+function decisionStatus({ previous = "", pane = "", current = null, waitForDecision, decisionError, ask = async () => ({ asking: true }) } = {}) {
   const bar = { hidden: true };
   const message = { textContent: "" };
   const button = new EventTarget();
   const elements = { "#decided": bar, ".t": message, "#decided button": button, "#live": { hidden: true } };
   const location = { hash: "#/collie" };
   const timers = new Map();
-  const jumps = [], pushes = [], replacements = [], requests = [];
+  const jumps = [], pushes = [], replacements = [], requests = [], toasts = [];
   let now = 0, nextTimer = 0;
   const shared = {
     $: (selector) => elements[selector],
@@ -23,12 +23,16 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
     replaceHash(hash) { replacements.push(hash); location.hash = hash; },
     paneURL: () => "/pane/ask",
     route() {},
+    find: (id) => id === "w1:p1" ? { id } : null,
+    title: () => "session",
+    toast: (message) => toasts.push(message),
     jumpToEntry: (id) => jumps.push(id),
     async api(path) {
-      if (path === "/pane/ask") return { asking: true };
+      if (path === "/pane/ask") return ask();
       const id = new URL(path, "https://example.test").searchParams.get("id");
       requests.push(id);
       if (waitForDecision) await waitForDecision;
+      if (decisionError) throw decisionError;
       if (pane) return { pane, kind: "dialog", status: "open" };
       return { id, task: id, kind: "options", status: "done", answer: { dismissed: true } };
     },
@@ -51,7 +55,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
     clearTimeout: (timer) => timers.delete(timer),
   });
   return {
-    bar, message, timers, location, jumps, pushes, replacements, requests,
+    bar, message, timers, location, jumps, pushes, replacements, requests, toasts,
     follow: (id) => shared.followDecision(id),
     open(id) {
       location.hash = "#/d/" + id;
@@ -170,4 +174,56 @@ test("following a worker dialog from chat still adds its session as a separate h
   await status.follow("e21");
   assert.deepEqual(status.pushes, ["#/p/w1%3Ap1"]);
   assert.deepEqual(status.replacements, []);
+});
+
+const unavailable = "暂时无法核对这个决策，请稍后重试";
+const httpError = (status) => Object.assign(new Error(String(status)), { status });
+
+test("transient decision lookup failures retain either kind of deep link", async () => {
+  for (const id of ["e21", "pane/w1%3Ap1"]) {
+    for (const decisionError of [httpError(502), httpError(503), new TypeError("offline")]) {
+      const status = decisionStatus({ decisionError, ask: () => assert.fail("lookup failed before the pane probe") });
+      await status.open(id);
+      assert.equal(status.location.hash, "#/d/" + id);
+      assert.deepEqual(status.replacements, []);
+      assert.deepEqual(status.toasts, [unavailable]);
+      assert.equal(status.bar.hidden, true);
+    }
+  }
+});
+
+test("a 404 entry falls back to chat with the missing decision message", async () => {
+  const status = decisionStatus({ decisionError: httpError(404) });
+  await status.open("e21");
+  assert.deepEqual(status.replacements, ["#/collie"]);
+  assert.deepEqual(status.toasts, ["找不到这个决策"]);
+});
+
+test("a pane without a recorded decision checks its live dialog without inventing an answer", async () => {
+  for (const asking of [true, false]) {
+    const status = decisionStatus({ decisionError: httpError(404), ask: async () => ({ asking }) });
+    await status.open("pane/w1%3Ap1");
+    assert.deepEqual(status.replacements, ["#/p/w1%3Ap1"]);
+    assert.deepEqual(status.toasts, []);
+    assert.equal(status.bar.hidden, true);
+  }
+});
+
+test("a failed live dialog lookup keeps its link and leaves decision status unset", async () => {
+  for (const source of [{ decisionError: httpError(404) }, { pane: "w1:p1" }]) {
+    for (const error of [httpError(502), httpError(503), new TypeError("offline")]) {
+      const status = decisionStatus({ ...source, ask: async () => { throw error; } });
+      await status.open("pane/w1%3Ap1");
+      assert.equal(status.location.hash, "#/d/pane/w1%3Ap1");
+      assert.deepEqual(status.replacements, []);
+      assert.deepEqual(status.toasts, [unavailable]);
+      assert.equal(status.bar.hidden, true);
+    }
+  }
+});
+
+test("a missing live pane does not mark its recorded open dialog as handled", async () => {
+  const status = decisionStatus({ pane: "w1:p1", ask: async () => { throw httpError(404); } });
+  await status.open("e21");
+  assert.equal(status.bar.hidden, true);
 });
