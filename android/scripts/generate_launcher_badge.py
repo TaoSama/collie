@@ -1,199 +1,231 @@
 #!/usr/bin/env python3
-"""Generate the Collie launcher icon assets.
+"""Generate Collie Android launcher and notification icon PNG assets.
 
-The launcher icon must stay visually distinct from the Collie Chrome PWA
-installed on the same phone (both used the plain wolf mark). The badge is a
-white ringed brand-blue circle containing a white paw print.
+Both the Android native app and Chrome PWA share the dark base (#111317) with a
+white five-piece geometric paw and coral-red (#E35D42) upper-right toe. To keep
+the two icons visually distinct on the same home screen, the Android launcher
+adds a coral-red circular phone badge at the lower right separated by a #111317
+isolation gap, while the PWA and Android notification large icon remain plain.
 
-Two targets share the same badge geometry:
-
-- ``badge`` (default): the source wolf plate composited with the badge at the
-  full-bleed 192x192 geometry. This is the legacy ``mipmap-nodpi`` PNG kept as
-  the pre-API-26 fallback and referenced directly by older launchers.
-- ``foreground``: a transparent 432x432 adaptive-icon foreground. The wolf
-  line art is extracted from the white plate (plate and drop shadow removed)
-  and the wolf plus badge are re-laid inside the 108dp adaptive safe zone, so
-  launchers apply their own rounded-square mask instead of wrapping the legacy
-  bitmap in a circle (the OriginOS double-shape compatibility issue).
-
-``mipmap-anydpi-v26/ic_collie_badge.xml`` pairs the white background with this
-foreground; ``AndroidManifest.xml``'s ``android:icon`` stays
-``@mipmap/ic_collie_badge``. The SuperX island card and notification small
-icon keep using the plain ``ic_collie`` resource.
+Targets:
+- ``plain``: 192x192 rounded-square plain icon (``mipmap-nodpi/ic_collie.png``)
+  used for notification large icons and live cards.
+- ``badge`` (default): 192x192 rounded-square badged icon
+  (``mipmap-nodpi/ic_collie_badge.png``) kept as the pre-API-26 fallback.
+- ``foreground``: 432x432 transparent 108dp adaptive-icon foreground
+  (``mipmap-xxxhdpi/ic_collie_badge_foreground.png``) paired with
+  ``@color/ic_collie_badge_bg`` (#111317). All artwork stays within the 66dp
+  safe circle (outermost badge gap radius 31.9dp <= 33.0dp).
+- ``both``: generate ``badge`` and ``foreground``.
+- ``all``: generate ``plain``, ``badge``, and ``foreground``.
 
 Run with Pillow available, e.g.::
 
-    uv run --with Pillow python scripts/generate_launcher_badge.py --target both
-
-Geometry is authored in the 192x192 design space and scaled linearly for
-other output sizes.
+    uv run --with Pillow python scripts/generate_launcher_badge.py --target all
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-# Collie brand blue (#1D4ED8), matching VivoSuperX.CAPSULE_BACKGROUND / BUTTON_COLORS[0].
-BRAND = (29, 78, 216, 255)
-WHITE = (255, 255, 255, 255)
-INK = (17, 17, 17, 255)
-GRAY_LINE = (210, 210, 216, 255)
+BG_DARK = (17, 19, 23, 255)      # #111317
+FG_WHITE = (255, 255, 255, 255)  # #FFFFFF
+ACCENT = (227, 93, 66, 255)      # #E35D42
 
 BASE_SIZE = 192
-
-# Legacy full-bleed badge geometry in the 192x192 canvas.
-BADGE_CX = 156
-BADGE_CY = 156
-BADGE_R = 27
-RING_WIDTH = 3
-# The blue fill is inset by this many pixels inside the white disc.
-BLUE_INSET = 3
-
-# Paw main pad ellipse bounds relative to the badge centre: (x0, y0, x1, y1).
-PAW_PAD = (-11, 1, 11, 17)
-# Four toe ellipses: (offset_x, offset_y, radius), authored for BADGE_R.
-PAW_TOES = [(-13, -7, 5), (-5, -13, 5), (5, -13, 5), (13, -7, 5)]
-
-# Adaptive foreground layout in the 192 design space (one design px =
-# 108/192 dp = 0.5625dp). The foreground ships as a 432x432 PNG in
-# mipmap-xxxhdpi (108dp at 4x) so density mapping is exact. The badge's
-# outermost pixel must stay inside the 66dp-diameter safe circle (radius
-# 33dp = 58.7 design px from the canvas centre) guaranteed by every launcher
-# mask. The earlier (134,134) / r19 layout reached ~42.6dp at its farthest
-# point and its badge ring was clipped by both OriginOS and HyperOS circle
-# masks; (122,122) / r15 with a 3px ring puts the farthest point at ~30.8dp.
 ADAPTIVE_FOREGROUND_SIZE = 432  # 108dp at xxxhdpi (4x)
-WOLF_TARGET_HEIGHT = 92  # design px (~52dp), scaled down from the 112px ink bbox
-WOLF_CENTER = (84, 82)  # design-space centre, nudged up-left to free the badge corner
-ADAPT_BADGE_CX = 122
-ADAPT_BADGE_CY = 122
-ADAPT_BADGE_R = 15
-ADAPT_RING_WIDTH = 3
-ADAPT_BLUE_INSET = 3
+SUPERSAMPLE = 8
+BEZIER_STEPS = 48
 
-# Luminance window mapping source pixels to wolf-ink coverage.
-INK_LUM_SOLID = 35.0  # at/below this luminance the stroke is fully opaque
-INK_LUM_CLEAR = 245.0  # at/above this luminance the white plate is fully clear
+# Canonical 64x64 paw optical center.
+PAW_OPTICAL_CX = 32.0
+PAW_OPTICAL_CY = 31.46
+
+# Four tilted oval toes in 64x64 canonical space: (cx, cy, rx, ry, deg, is_accent).
+TOES = (
+    (14.4, 27.4, 4.7, 6.2, -22.0, False),
+    (25.6, 17.8, 4.9, 6.5, -8.0, False),
+    (38.4, 17.8, 4.9, 6.5, 8.0, True),
+    (49.6, 27.4, 4.7, 6.2, 22.0, False),
+)
+
+# Main pad cubic Bezier segments in 64x64 canonical space: (p0, p1, p2, p3).
+PAD_SEGMENTS = (
+    ((32.0, 30.8), (39.4, 30.8), (46.4, 36.8), (46.4, 43.8)),
+    ((46.4, 43.8), (46.4, 48.6), (42.8, 51.6), (38.4, 51.6)),
+    ((38.4, 51.6), (35.8, 51.6), (34.0, 50.2), (32.0, 50.2)),
+    ((32.0, 50.2), (30.0, 50.2), (28.2, 51.6), (25.6, 51.6)),
+    ((25.6, 51.6), (21.2, 51.6), (17.6, 48.6), (17.6, 43.8)),
+    ((17.6, 43.8), (17.6, 36.8), (24.6, 30.8), (32.0, 30.8)),
+)
 
 
-def draw_badge(
-    canvas: Image.Image,
+def _sample_cubic(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    steps: int = BEZIER_STEPS,
+) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for i in range(steps):
+        t = i / steps
+        mt = 1.0 - t
+        x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+        y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
+        pts.append((x, y))
+    return pts
+
+
+def _oval_polygon(
+    cx: float, cy: float, rx: float, ry: float, deg: float
+) -> list[tuple[float, float]]:
+    k = 0.55228475
+    segs = (
+        ((0.0, -ry), (rx * k, -ry), (rx, -ry * k), (rx, 0.0)),
+        ((rx, 0.0), (rx, ry * k), (rx * k, ry), (0.0, ry)),
+        ((0.0, ry), (-rx * k, ry), (-rx, ry * k), (-rx, 0.0)),
+        ((-rx, 0.0), (-rx, -ry * k), (-rx * k, -ry), (0.0, -ry)),
+    )
+    rad = math.radians(deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+
+    def xform(pt: tuple[float, float]) -> tuple[float, float]:
+        return (cx + pt[0] * ca - pt[1] * sa, cy + pt[0] * sa + pt[1] * ca)
+
+    pts: list[tuple[float, float]] = []
+    for p0, p1, p2, p3 in segs:
+        pts.extend(_sample_cubic(xform(p0), xform(p1), xform(p2), xform(p3)))
+    return pts
+
+
+def _draw_paw(
+    draw: ImageDraw.ImageDraw,
+    *,
+    scale: float,
+    ox: float,
+    oy: float,
+    unit: float,
+    fg: tuple[int, int, int, int] = FG_WHITE,
+    accent: tuple[int, int, int, int] = ACCENT,
+) -> None:
+    def map_pt(pt: tuple[float, float]) -> tuple[float, float]:
+        return ((ox + pt[0] * scale) * unit, (oy + pt[1] * scale) * unit)
+
+    for cx, cy, rx, ry, deg, is_accent in TOES:
+        poly = _oval_polygon(
+            (ox + cx * scale) * unit,
+            (oy + cy * scale) * unit,
+            rx * scale * unit,
+            ry * scale * unit,
+            deg,
+        )
+        draw.polygon(poly, fill=accent if is_accent else fg)
+
+    pad_pts: list[tuple[float, float]] = []
+    for p0, p1, p2, p3 in PAD_SEGMENTS:
+        pad_pts.extend(_sample_cubic(map_pt(p0), map_pt(p1), map_pt(p2), map_pt(p3)))
+    draw.polygon(pad_pts, fill=fg)
+
+
+def _draw_phone_badge(
+    draw: ImageDraw.ImageDraw,
     *,
     cx: float,
     cy: float,
-    r: float,
-    ring: float,
-    inset: float,
-) -> Image.Image:
-    """Draw the option-D badge at explicit canvas-pixel geometry.
-
-    Paw proportions scale with ``r / BADGE_R`` so the paw stays proportional
-    when the badge is shrunk into the adaptive safe zone.
-    """
-    draw = ImageDraw.Draw(canvas)
-    paw_scale = r / BADGE_R
-
-    def ellipse(box: tuple[float, float, float, float], fill: tuple[int, int, int, int]) -> None:
-        draw.ellipse(box, fill=fill)
-
-    # Outer gray rim, then the white disc (the ring is the annulus between them).
-    ellipse((cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring), GRAY_LINE)
-    ellipse((cx - r, cy - r, cx + r, cy + r), WHITE)
-    # Brand-blue inner disc.
-    ellipse((cx - r + inset, cy - r + inset, cx + r - inset, cy + r - inset), BRAND)
-
-    # White paw: one main pad plus four toes, positioned relative to the badge centre.
-    px0, py0, px1, py1 = PAW_PAD
-    ellipse(
-        (
-            cx + px0 * paw_scale,
-            cy + py0 * paw_scale,
-            cx + px1 * paw_scale,
-            cy + py1 * paw_scale,
-        ),
-        WHITE,
-    )
-    for tx, ty, tr in PAW_TOES:
-        toe_r = tr * paw_scale
-        ellipse(
-            (
-                cx + tx * paw_scale - toe_r,
-                cy + ty * paw_scale - toe_r,
-                cx + tx * paw_scale + toe_r,
-                cy + ty * paw_scale + toe_r,
-            ),
-            WHITE,
+    gap_r: float,
+    disc_r: float,
+    body: tuple[float, float, float, float, float],
+    screen: tuple[float, float, float, float, float],
+    unit: float,
+) -> None:
+    def circle(r: float, fill: tuple[int, int, int, int]) -> None:
+        draw.ellipse(
+            ((cx - r) * unit, (cy - r) * unit, (cx + r) * unit, (cy + r) * unit),
+            fill=fill,
         )
-    return canvas
+
+    def rrect(spec: tuple[float, float, float, float, float], fill: tuple[int, int, int, int]) -> None:
+        x, y, w, h, rx = spec
+        draw.rounded_rectangle(
+            (x * unit, y * unit, (x + w) * unit, (y + h) * unit),
+            radius=rx * unit,
+            fill=fill,
+        )
+
+    circle(gap_r, BG_DARK)
+    circle(disc_r, ACCENT)
+    rrect(body, FG_WHITE)
+    rrect(screen, ACCENT)
 
 
-def extract_wolf(source: Image.Image) -> Image.Image:
-    """Extract the dark wolf line art from the white rounded-plate source.
-
-    The shipped ``ic_collie.png`` paints black ink over an opaque white plate
-    with a soft drop shadow in the transparent margin outside the plate. Only
-    fully opaque plate pixels are considered (the shadow is dropped), and
-    luminance is mapped to ink alpha so anti-aliased stroke edges survive while
-    the white plate becomes transparent — the adaptive background supplies the
-    white field.
-    """
-    rgba = source.convert("RGBA")
-    width, height = rgba.size
-    src = rgba.load()
-    wolf = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    dst = wolf.load()
-
-    span = INK_LUM_CLEAR - INK_LUM_SOLID
-    for y in range(height):
-        for x in range(width):
-            red, green, blue, alpha = src[x, y]
-            if alpha < 250:
-                continue
-            luminance = 0.299 * red + 0.587 * green + 0.114 * blue
-            coverage = (INK_LUM_CLEAR - luminance) / span
-            coverage = max(0.0, min(1.0, coverage))
-            ink_alpha = round(coverage * 255)
-            if ink_alpha:
-                dst[x, y] = (INK[0], INK[1], INK[2], ink_alpha)
-    return wolf
+def build_plain_icon(size: int, *, rounded: bool = True) -> Image.Image:
+    """Render the plain dark-plate paw icon in 64x64 canonical space."""
+    hi = size * SUPERSAMPLE
+    unit = hi / 64.0
+    canvas = Image.new("RGBA", (hi, hi), (0, 0, 0, 0) if rounded else BG_DARK)
+    draw = ImageDraw.Draw(canvas)
+    if rounded:
+        draw.rounded_rectangle((0, 0, hi, hi), radius=14.0 * unit, fill=BG_DARK)
+    scale = 0.84
+    offset = 64.0 * (1.0 - scale) / 2.0
+    _draw_paw(draw, scale=scale, ox=offset, oy=offset, unit=unit)
+    out = canvas.resize((size, size), Image.LANCZOS)
+    return out if rounded else out.convert("RGB")
 
 
-def build_adaptive_foreground(source: Image.Image, size: int) -> Image.Image:
-    """Compose the transparent adaptive-icon foreground at ``size`` pixels."""
-    scale = size / BASE_SIZE
-    wolf = extract_wolf(source)
-    wolf_bbox = wolf.getchannel("A").getbbox()
-    if wolf_bbox is None:
-        raise ValueError("source icon contains no extractable wolf line art")
-    wolf_crop = wolf.crop(wolf_bbox)
-
-    target_height = round(WOLF_TARGET_HEIGHT * scale)
-    target_width = round(wolf_crop.width * target_height / wolf_crop.height)
-    wolf_scaled = wolf_crop.resize((target_width, target_height), Image.LANCZOS)
-
-    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    center_x = WOLF_CENTER[0] * scale
-    center_y = WOLF_CENTER[1] * scale
-    canvas.alpha_composite(
-        wolf_scaled,
-        (round(center_x - target_width / 2), round(center_y - target_height / 2)),
+def build_legacy_badge(size: int) -> Image.Image:
+    """Render the legacy 64x64 rounded-plate icon with the lower-right phone badge."""
+    hi = size * SUPERSAMPLE
+    unit = hi / 64.0
+    canvas = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((0, 0, hi, hi), radius=14.0 * unit, fill=BG_DARK)
+    scale = 0.78
+    ox = 29.2 - PAW_OPTICAL_CX * scale
+    oy = 28.8 - PAW_OPTICAL_CY * scale
+    _draw_paw(draw, scale=scale, ox=ox, oy=oy, unit=unit)
+    _draw_phone_badge(
+        draw,
+        cx=46.20,
+        cy=46.20,
+        gap_r=8.60,
+        disc_r=7.00,
+        body=(43.33, 41.79, 5.74, 8.82, 1.40),
+        screen=(44.59, 43.11, 3.21, 4.76, 0.56),
+        unit=unit,
     )
+    return canvas.resize((size, size), Image.LANCZOS)
 
-    draw_badge(
-        canvas,
-        cx=ADAPT_BADGE_CX * scale,
-        cy=ADAPT_BADGE_CY * scale,
-        r=ADAPT_BADGE_R * scale,
-        ring=ADAPT_RING_WIDTH * scale,
-        inset=ADAPT_BLUE_INSET * scale,
+
+def build_adaptive_foreground(size: int) -> Image.Image:
+    """Render the transparent 108dp adaptive foreground (all art <= 31.9dp from center)."""
+    hi = size * SUPERSAMPLE
+    unit = hi / 108.0
+    canvas = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    scale = 1.10
+    ox = 51.0 - PAW_OPTICAL_CX * scale
+    oy = 50.5 - PAW_OPTICAL_CY * scale
+    _draw_paw(draw, scale=scale, ox=ox, oy=oy, unit=unit)
+    _draw_phone_badge(
+        draw,
+        cx=70.00,
+        cy=70.00,
+        gap_r=9.30,
+        disc_r=7.50,
+        body=(66.92, 65.28, 6.15, 9.45, 1.50),
+        screen=(68.28, 66.69, 3.44, 5.10, 0.60),
+        unit=unit,
     )
-    return canvas
+    return canvas.resize((size, size), Image.LANCZOS)
 
 
-def default_source() -> Path:
+def default_plain_output() -> Path:
     return Path(__file__).resolve().parent.parent / "app/src/main/res/mipmap-nodpi/ic_collie.png"
 
 
@@ -210,13 +242,13 @@ def default_foreground_output() -> Path:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate the Collie launcher badge PNG and adaptive-icon foreground.",
+        description="Generate Collie Android plain, badged, and adaptive-foreground launcher PNGs.",
     )
     parser.add_argument(
-        "--source",
+        "--plain-output",
         type=Path,
-        default=default_source(),
-        help="Plain wolf icon PNG (default: app/src/main/res/mipmap-nodpi/ic_collie.png).",
+        default=default_plain_output(),
+        help="Plain notification/card icon PNG path (default: mipmap-nodpi/ic_collie.png).",
     )
     parser.add_argument(
         "--output",
@@ -234,7 +266,7 @@ def parse_args() -> argparse.Namespace:
         "--size",
         type=int,
         default=BASE_SIZE,
-        help=f"Legacy output canvas size in pixels; geometry scales from the {BASE_SIZE}px design (default: {BASE_SIZE}).",
+        help=f"Output size for plain and legacy badged PNGs (default: {BASE_SIZE}).",
     )
     parser.add_argument(
         "--foreground-size",
@@ -244,42 +276,33 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--target",
-        choices=("badge", "foreground", "both"),
+        choices=("plain", "badge", "foreground", "both", "all"),
         default="badge",
-        help="Which asset to generate (default: badge, preserving the original behaviour).",
+        help="Which asset(s) to generate (default: badge).",
     )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    source = Image.open(args.source).convert("RGBA")
 
-    if args.target in ("badge", "both"):
-        legacy_source = source
-        if args.size != BASE_SIZE and source.size != (args.size, args.size):
-            legacy_source = source.resize((args.size, args.size), Image.LANCZOS)
-        scale = args.size / BASE_SIZE
-        badged = draw_badge(
-            legacy_source,
-            cx=BADGE_CX * scale,
-            cy=BADGE_CY * scale,
-            r=BADGE_R * scale,
-            ring=RING_WIDTH * scale,
-            inset=BLUE_INSET * scale,
-        )
+    if args.target in ("plain", "all"):
+        plain = build_plain_icon(args.size, rounded=True)
+        args.plain_output.parent.mkdir(parents=True, exist_ok=True)
+        plain.save(args.plain_output)
+        print(f"wrote {args.plain_output} ({plain.size[0]}x{plain.size[1]})")
+
+    if args.target in ("badge", "both", "all"):
+        badged = build_legacy_badge(args.size)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         badged.save(args.output)
         print(f"wrote {args.output} ({badged.size[0]}x{badged.size[1]})")
 
-    if args.target in ("foreground", "both"):
-        foreground = build_adaptive_foreground(source, args.foreground_size)
+    if args.target in ("foreground", "both", "all"):
+        foreground = build_adaptive_foreground(args.foreground_size)
         args.foreground_output.parent.mkdir(parents=True, exist_ok=True)
         foreground.save(args.foreground_output)
-        print(
-            f"wrote {args.foreground_output} "
-            f"({foreground.size[0]}x{foreground.size[1]})"
-        )
+        print(f"wrote {args.foreground_output} ({foreground.size[0]}x{foreground.size[1]})")
 
 
 if __name__ == "__main__":

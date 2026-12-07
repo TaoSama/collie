@@ -41,6 +41,15 @@ collieApp.register(function* (shared) {
     ["linear", "Linear"],
     ["kami", "Kami"],
   ];
+  function syncBrandIcons() {
+    const dark = document.documentElement.dataset.theme === "dark";
+    (0, shared.$$)("img[src]").forEach((img) => {
+      const cur = img.getAttribute("src") || "";
+      if (!/^\/?icon(?:-dark)?\.svg$/.test(cur)) return;
+      const next = (cur.startsWith("/") ? "/" : "") + (dark ? "icon-dark.svg" : "icon.svg");
+      if (next !== cur) img.setAttribute("src", next);
+    });
+  }
   function applyLook() {
     const root = document.documentElement;
     const t = prefs.theme(), x = prefs.text(), sk = prefs.skin();
@@ -49,6 +58,7 @@ collieApp.register(function* (shared) {
     if (x === "normal") delete root.dataset.text; else root.dataset.text = x;
     const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
     (0, shared.$$)('meta[name="theme-color"]').forEach((m) => { m.removeAttribute("media"); m.content = bg; });
+    syncBrandIcons();
     dispatchEvent(new Event("collie:theme"));
   }
   darkMQ.addEventListener("change", applyLook);

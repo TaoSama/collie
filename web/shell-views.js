@@ -6,10 +6,11 @@
   const main = app?.querySelector("main.main");
   const wb = document.getElementById("v-wb");
   if (!app || !main || !wb) return;
+  const brandIcon = document.documentElement?.dataset?.theme === "dark" ? "/icon-dark.svg" : "/icon.svg";
   app.insertAdjacentHTML("afterbegin", `  <aside class="side" id="session-sidebar">
     <header class="side-head">
       <a class="brand" href="#/collie">
-        <img src="/icon.svg" alt="">
+        <img src="${brandIcon}" alt="">
         <span>Collie</span>
       </a>
       <button class="icon-btn" id="new-btn" data-i18n-title="side.newAgent" data-i18n-aria="side.newAgent" title="新建 Agent">
@@ -19,7 +20,7 @@
 
     <nav class="side-nav">
       <a class="nav-item" id="nav-collie" href="#/collie">
-        <span class="nav-ico"><img src="/icon.svg" alt=""></span>
+        <span class="nav-ico"><img src="${brandIcon}" alt=""></span>
         <span class="body"><div class="name" data-i18n="side.chatCollie">和 Collie 对话</div><div class="sub" id="nav-collie-sub" data-i18n="collie.asleep">休眠中</div></span>
         <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="dot" id="nav-collie-dot"></span></span>
       </a>

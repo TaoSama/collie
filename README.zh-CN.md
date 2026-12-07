@@ -1,4 +1,4 @@
-<p align="center"><img src="web/icon.svg" width="72" alt="Collie"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="web/icon-dark.svg"><img src="web/icon.svg" width="72" alt="Collie"></picture></p>
 
 <h1 align="center">Collie</h1>
 

@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Adaptive launcher icon for API 26+ (minSdk is 36). The white field is the
-  background layer; ic_collie_badge_foreground is the transparent wolf +
-  paw-badge artwork re-laid inside the 108dp safe zone. The launcher applies
-  its own mask (OriginOS rounded square / circle), so the legacy full-bleed
-  PNG in mipmap-nodpi stays only as the pre-26 fallback and is no longer
-  wrapped in an extra circle by the launcher's legacy normalization.
+  Adaptive launcher icon for API 26+ (minSdk is 36). The dark #111317 plate is
+  the background layer; ic_collie_badge_foreground holds the white paw with
+  coral accent toe and bottom-right phone badge inside the 66dp safe circle
+  (outermost radius 31.9dp <= 33dp).
 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@android:color/white" />
+    <background android:drawable="@color/ic_collie_badge_bg" />
     <foreground android:drawable="@mipmap/ic_collie_badge_foreground" />
 </adaptive-icon>

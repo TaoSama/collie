@@ -57,7 +57,7 @@ collieApp.register(function* (shared) {
     const reg = "serviceWorker" in navigator && isSecureContext ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
     const max = reg && answer ? Notification.maxActions || 0 : 0;
     const fit = choices.length && choices.length <= max;
-    const opts = { body, icon: "/icon.svg", tag, data: { url: location.origin + "/" + hash, answer: fit ? answer : null, choices: fit ? choices : [] } };
+    const opts = { body, icon: "/icon-512.png", tag, data: { url: location.origin + "/" + hash, answer: fit ? answer : null, choices: fit ? choices : [] } };
     if (reg) {
       try {
         await reg.showNotification("Collie", { ...opts, actions: fit ? choices.map((c, i) => ({ action: String(i), title: clipNote(c) })) : [] });

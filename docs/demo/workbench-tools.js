@@ -21,8 +21,10 @@
     sending: "正在交给 Collie…", delivered: "已交给 Collie，等待回答…",
     failed: "发送失败", unknown: "发送结果未确认",
   };
-  const assistantMessage = (html, { pending = false, cont = false } = {}) =>
-    `<div class="say${cont ? " cont" : ""}${pending ? " wb-ask-status" : ""}"${pending ? ' role="status"' : ""}><span class="avatar">${cont ? "" : '<img src="icon.svg" alt="">'}</span><div class="msg assistant">${html}</div></div>`;
+  const assistantMessage = (html, { pending = false, cont = false } = {}) => {
+    const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
+    return `<div class="say${cont ? " cont" : ""}${pending ? " wb-ask-status" : ""}"${pending ? ' role="status"' : ""}><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant">${html}</div></div>`;
+  };
 
   function mountAnswers({ api, $, esc }) {
     const section = () => $("#wb-assistant-sent");
