@@ -69,18 +69,29 @@ func parseHerdrPositiveUint(s string) (int, bool) {
 	return n, true
 }
 
-// parseHerdrWorkspaceIndex parses Herdr's 1-based positional workspace aliases:
-// "1", "+1", "01", "w_1", "w_+1", "w_01".
-func parseHerdrWorkspaceIndex(local string) (int, bool) {
-	return parseHerdrPositiveUint(strings.TrimPrefix(local, "w_"))
+// stableHyphenPaneID maps a pane alias with a canonical stable workspace prefix
+// and stable public pane number ("w2-2", "w2-+2", "w2-02") to "w2:p2". Neither
+// side is positional, so this mapping cannot shift under concurrent closes.
+func stableHyphenPaneID(local string) (string, bool) {
+	ws, numStr, ok := strings.Cut(local, "-")
+	if !ok || !isCanonicalWorkspaceID(ws) {
+		return "", false
+	}
+	paneNum, ok := parseHerdrPositiveUint(numStr)
+	if !ok {
+		return "", false
+	}
+	return ws + ":p" + strconv.Itoa(paneNum), true
 }
 
 // resolveCloseTarget resolves a non-canonical close ID on the target machine.
 // authoritative is true only when Herdr's own workspace.get / pane.get
 // resolved the ID (safe to rewrite the close request to eliminate get->close
-// TOCTOU). List fallback results set authoritative=false so Hub keeps the
-// caller's original close request for Herdr to execute and uses resolved only
-// for Hub close tracking.
+// TOCTOU). When get fails (e.g. EOF or older Herdr), positional aliases return
+// ok=false so Hub forwards the original alias untouched and falls back to
+// machine-scoped close invalidation instead of guessing from a potentially
+// stale list; only stable-workspace hyphen aliases ("w2-2" -> "w2:p2") retain
+// exact target tracking with authoritative=false.
 func (h *Herdr) resolveCloseTarget(ctx context.Context, mc *Machine, method, localID string) (resolved string, authoritative, ok bool) {
 	if mc == nil || mc.conn == nil || localID == "" || ctx.Err() != nil {
 		return "", false, false
@@ -97,11 +108,6 @@ func (h *Herdr) resolveCloseTarget(ctx context.Context, mc *Machine, method, loc
 			if json.Unmarshal(raw, &out) == nil && out.Workspace.ID != "" {
 				return out.Workspace.ID, true, true
 			}
-		} else if notFound(err) || ctx.Err() != nil {
-			return "", false, false
-		}
-		if id, ok := resolveWorkspaceAliasFromList(ctx, mc, localID); ok {
-			return id, false, true
 		}
 		return "", false, false
 	case "pane.close":
@@ -118,96 +124,13 @@ func (h *Herdr) resolveCloseTarget(ctx context.Context, mc *Machine, method, loc
 		} else if notFound(err) || ctx.Err() != nil {
 			return "", false, false
 		}
-		if id, ok := resolvePaneAliasFromLists(ctx, mc, localID); ok {
+		if id, ok := stableHyphenPaneID(localID); ok {
 			return id, false, true
 		}
 		return "", false, false
 	default:
 		return "", false, false
 	}
-}
-
-func resolveWorkspaceAliasFromList(ctx context.Context, mc *Machine, localID string) (string, bool) {
-	idx, ok := parseHerdrWorkspaceIndex(localID)
-	if !ok || ctx.Err() != nil {
-		return "", false
-	}
-	raw, err := mc.conn.call(ctx, "workspace.list", nil)
-	if err != nil {
-		return "", false
-	}
-	var out struct {
-		Workspaces []struct {
-			ID     string `json:"workspace_id"`
-			Number int    `json:"number"`
-		} `json:"workspaces"`
-	}
-	if json.Unmarshal(raw, &out) != nil || len(out.Workspaces) == 0 {
-		return "", false
-	}
-	hasNumber := false
-	for _, ws := range out.Workspaces {
-		if ws.Number > 0 {
-			hasNumber = true
-			if ws.Number == idx && ws.ID != "" {
-				return ws.ID, true
-			}
-		}
-	}
-	if !hasNumber && idx <= len(out.Workspaces) && out.Workspaces[idx-1].ID != "" {
-		return out.Workspaces[idx-1].ID, true
-	}
-	return "", false
-}
-
-func resolvePaneAliasFromLists(ctx context.Context, mc *Machine, localID string) (string, bool) {
-	if ctx.Err() != nil {
-		return "", false
-	}
-	// Herdr hyphen aliases ("w2-2", "1-2", "+1-2", "w_1-2") reference the
-	// stable public pane number ("p2"), never the pane's current list offset.
-	var wsPart, wantPaneSuffix string
-	if ws, pPart, ok := strings.Cut(localID, ":"); ok && ws != "" && pPart != "" {
-		if len(pPart) < 2 || pPart[0] != 'p' || !isCanonicalUint(pPart[1:]) {
-			return "", false
-		}
-		wsPart, wantPaneSuffix = ws, pPart
-	} else if ws, numStr, ok := strings.Cut(localID, "-"); ok && ws != "" {
-		paneNum, ok := parseHerdrPositiveUint(numStr)
-		if !ok {
-			return "", false
-		}
-		wsPart, wantPaneSuffix = ws, "p"+strconv.Itoa(paneNum)
-	} else {
-		return "", false
-	}
-	wsID := wsPart
-	if !isCanonicalWorkspaceID(wsPart) {
-		var ok bool
-		wsID, ok = resolveWorkspaceAliasFromList(ctx, mc, wsPart)
-		if !ok {
-			return "", false
-		}
-	}
-	raw, err := mc.conn.call(ctx, "pane.list", nil)
-	if err != nil {
-		return "", false
-	}
-	var out struct {
-		Panes []struct {
-			ID string `json:"pane_id"`
-		} `json:"panes"`
-	}
-	if json.Unmarshal(raw, &out) != nil {
-		return "", false
-	}
-	want := wsID + ":" + wantPaneSuffix
-	for _, p := range out.Panes {
-		if p.ID == want {
-			return p.ID, true
-		}
-	}
-	return "", false
 }
 
 func wsPrefixOfPane(pane string) string {
