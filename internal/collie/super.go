@@ -85,6 +85,7 @@ type Super struct {
 	heldCache        map[string]*Entry    // held pending entries, likewise
 	topicChatAt        map[string]time.Time // latest real chat time per topic, independent of memory trim
 	topicChatChecked   map[string]bool      // topics already checked in SQLite for historical chat time
+	topicChatRecompute map[string]bool      // topics invalidated after mutation that must recompute from SQLite + memory
 	topicChatDirty     bool
 	pendingTaskArchive map[string]time.Time // archived tasks whose ArchivedAt write failed and must retry even if moved back
 	taskIndexAt    time.Time            // last refresh of the generated task index
@@ -212,19 +213,23 @@ func (sp *Super) flush() {
 }
 
 func (sp *Super) flushLocked() error {
-	if !sp.dirty {
+	if !sp.dirty && !sp.topicChatNeedsFlushLocked() {
 		return nil
 	}
-	sp.holdPendingLocked(time.Now()) // what still waits on you outlives the trim
-	sp.preserveTopicChatBeforeTrimLocked()
-	if err := saveState(sp.db, sp.st, sp.deletedTimers); err != nil {
+	if sp.dirty {
+		sp.holdPendingLocked(time.Now()) // what still waits on you outlives the trim
+		sp.preserveTopicChatBeforeTrimLocked()
+		if err := saveState(sp.db, sp.st, sp.deletedTimers); err != nil {
+			return err
+		}
+	}
+	if err := sp.flushTopicChatAtLocked(); err != nil {
 		return err
 	}
-	if err := sp.saveTopicChatAtLocked(); err != nil {
-		return err
+	if sp.dirty {
+		sp.st.trim() // history beyond the working set stays in SQLite
+		sp.dirty, sp.deletedTimers = false, nil
 	}
-	sp.st.trim() // history beyond the working set stays in SQLite
-	sp.dirty, sp.deletedTimers = false, nil
 	return nil
 }
 

@@ -2,7 +2,9 @@ package collie
 
 import (
 	"cmp"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -20,7 +22,10 @@ func (sp *Super) loadTopicChatAt() error {
 	}
 	var raw string
 	if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, topicChatAtKVKey).Scan(&raw); err != nil {
-		return nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
 	}
 	var loaded map[string]time.Time
 	if err := json.Unmarshal([]byte(raw), &loaded); err != nil {
@@ -90,6 +95,9 @@ func (sp *Super) recordTopicChatEntryLocked(e *Entry) {
 	if e == nil || e.Topic == "" || e.Removed || !isMainThread(e.Thread) || !isTopicChatEntry(e) || e.At.IsZero() {
 		return
 	}
+	if sp.topicChatRecompute[e.Topic] {
+		return
+	}
 	if sp.topicChatAt == nil {
 		sp.topicChatAt = map[string]time.Time{}
 	}
@@ -138,16 +146,21 @@ func (sp *Super) lookupTopicChatInDBLocked(topic string) (time.Time, error) {
 	return best, err
 }
 
-func (sp *Super) recomputeTopicChatAtLocked(topic string) {
-	topic = strings.TrimSpace(topic)
-	if topic == "" {
-		return
+func (sp *Super) invalidateTopicChatAtLocked(topic string) {
+	if sp.topicChatAt != nil {
+		delete(sp.topicChatAt, topic)
 	}
-	best, err := sp.lookupTopicChatInDBLocked(topic)
-	if err != nil {
-		log.Printf("recompute topic chat time %q: %v", topic, err)
-		return
+	if sp.topicChatChecked != nil {
+		delete(sp.topicChatChecked, topic)
 	}
+	if sp.topicChatRecompute == nil {
+		sp.topicChatRecompute = map[string]bool{}
+	}
+	sp.topicChatRecompute[topic] = true
+	sp.topicChatDirty = true
+}
+
+func (sp *Super) applyTopicChatAtLocked(topic string, best time.Time) {
 	if sp.topicChatAt == nil {
 		sp.topicChatAt = map[string]time.Time{}
 	}
@@ -161,23 +174,86 @@ func (sp *Super) recomputeTopicChatAtLocked(topic string) {
 			sp.topicChatChecked = map[string]bool{}
 		}
 		sp.topicChatChecked[topic] = true
-	} else {
-		if !had || !prev.Equal(best) {
-			sp.topicChatAt[topic] = best
-			sp.topicChatDirty = true
-		}
-		if sp.topicChatChecked != nil {
-			delete(sp.topicChatChecked, topic)
-		}
+		return
 	}
-	if sp.topicChatDirty {
-		if err := sp.saveTopicChatAtLocked(); err != nil {
-			log.Printf("save topic chat times: %v", err)
-		}
+	if !had || !prev.Equal(best) {
+		sp.topicChatAt[topic] = best
+		sp.topicChatDirty = true
+	}
+	if sp.topicChatChecked != nil {
+		delete(sp.topicChatChecked, topic)
 	}
 }
 
+func (sp *Super) recomputeTopicChatAtLocked(topic string) error {
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return nil
+	}
+	sp.invalidateTopicChatAtLocked(topic)
+	best, err := sp.lookupTopicChatInDBLocked(topic)
+	if err != nil {
+		return err
+	}
+	delete(sp.topicChatRecompute, topic)
+	sp.applyTopicChatAtLocked(topic, best)
+	if sp.topicChatDirty && len(sp.topicChatRecompute) == 0 {
+		return sp.saveTopicChatAtLocked()
+	}
+	return nil
+}
+
+func (sp *Super) topicChatNeedsFlushLocked() bool {
+	return sp.topicChatDirty || len(sp.topicChatRecompute) > 0
+}
+
+func (sp *Super) flushTopicChatAtLocked() error {
+	if err := sp.recomputePendingTopicChatAtLocked(); err != nil {
+		return err
+	}
+	return sp.saveTopicChatAtLocked()
+}
+
+func (sp *Super) recomputePendingTopicChatAtLocked() error {
+	if len(sp.topicChatRecompute) == 0 {
+		return nil
+	}
+	topics := make([]string, 0, len(sp.topicChatRecompute))
+	for topic := range sp.topicChatRecompute {
+		topics = append(topics, topic)
+	}
+	slices.Sort(topics)
+	var firstErr error
+	for _, topic := range topics {
+		best, err := sp.lookupTopicChatInDBLocked(topic)
+		if err != nil {
+			log.Printf("recompute topic chat time %q: %v", topic, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		delete(sp.topicChatRecompute, topic)
+		sp.applyTopicChatAtLocked(topic, best)
+	}
+	return firstErr
+}
+
 func (sp *Super) topicChatAtLocked(topic string, memLatest time.Time) time.Time {
+	if sp.topicChatRecompute[topic] {
+		best := memLatest
+		found, err := sp.lookupTopicChatInDBLocked(topic)
+		if err != nil {
+			log.Printf("recompute topic chat time %q: %v", topic, err)
+			return best
+		}
+		if found.After(best) {
+			best = found
+		}
+		delete(sp.topicChatRecompute, topic)
+		sp.applyTopicChatAtLocked(topic, best)
+		return best
+	}
 	best := memLatest
 	if cached, ok := sp.topicChatAt[topic]; ok {
 		if cached.After(best) {
