@@ -79,6 +79,7 @@ internal suspend fun CompanionRuntime.observeForeground(
         }
         session?.let { ForegroundConnection(it, foreground, network) }
     }.distinctUntilChanged().collectLatest { connection ->
+        foregroundRefresh.cancelUnless(connection?.session)
         if (connection == null || !connection.visible) return@collectLatest
         api.rotateSyncTransport()
         cancelReadSync()

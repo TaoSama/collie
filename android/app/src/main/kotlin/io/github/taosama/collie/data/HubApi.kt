@@ -69,8 +69,11 @@ internal fun parsePairingLink(input: String): Pair<String, String> {
     return origin to code.uppercase(Locale.ROOT)
 }
 
-class HubApi internal constructor(private val baseClient: OkHttpClient) {
-    constructor() : this(OkHttpClient())
+class HubApi internal constructor(
+    private val baseClient: OkHttpClient,
+    private val streamIdleTimeoutMillis: (String?) -> Long = ::sseIdleTimeoutMillis,
+) {
+    constructor() : this(OkHttpClient(), ::sseIdleTimeoutMillis)
 
     private class SyncTransport(
         val pool: ConnectionPool,
@@ -103,7 +106,7 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
             .build()
         val streaming = rest.newBuilder()
             .callTimeout(0, TimeUnit.SECONDS)
-            .readTimeout(STREAM_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(STREAM_LEGACY_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
         return SyncTransport(pool, rest, streaming)
     }
@@ -214,7 +217,12 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
                         if (mediaType?.type != "text" || mediaType.subtype != "event-stream") {
                             throw IOException("The Hub did not respond with an event stream")
                         }
-                        readHubEvents(body.source()) { event -> trySendBlocking(event).isSuccess }
+                        val source = body.source()
+                        source.timeout().timeout(
+                            streamIdleTimeoutMillis(it.header(SSE_HEARTBEAT_HEADER)),
+                            TimeUnit.MILLISECONDS,
+                        )
+                        readHubEvents(source) { event -> trySendBlocking(event).isSuccess }
                     }
                     close()
                 } catch (error: IOException) {
@@ -279,9 +287,27 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
 
     private companion object {
         const val REST_TIMEOUT_SECONDS = 20L
-        const val STREAM_IDLE_TIMEOUT_SECONDS = 15L
         val DEVICE_ID = Regex("[a-z0-9-]+")
     }
+}
+
+internal const val SSE_HEARTBEAT_HEADER = "X-Collie-Heartbeat"
+internal const val STREAM_LEGACY_IDLE_TIMEOUT_SECONDS = 25L
+private const val STREAM_HEARTBEAT_MARGIN_SECONDS = 5L
+private const val MAX_NEGOTIATED_HEARTBEAT_SECONDS = 20L
+
+/**
+ * Tightens the SSE idle read timeout (e.g. 15s for a 10s heartbeat) only when the Hub explicitly
+ * advertises its heartbeat interval; older Hubs without the header retain the 25s margin.
+ */
+internal fun sseIdleTimeoutMillis(heartbeatHeader: String?): Long {
+    val seconds = heartbeatHeader?.trim()?.toLongOrNull()
+    if (seconds == null || seconds !in 1L..MAX_NEGOTIATED_HEARTBEAT_SECONDS) {
+        return TimeUnit.SECONDS.toMillis(STREAM_LEGACY_IDLE_TIMEOUT_SECONDS)
+    }
+    val timeoutSeconds = (seconds + STREAM_HEARTBEAT_MARGIN_SECONDS)
+        .coerceAtMost(STREAM_LEGACY_IDLE_TIMEOUT_SECONDS)
+    return TimeUnit.SECONDS.toMillis(timeoutSeconds)
 }
 
 private class HubWrite(body: JSONObject) : RequestBody() {

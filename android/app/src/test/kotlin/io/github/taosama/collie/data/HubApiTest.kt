@@ -4,20 +4,26 @@ import io.github.taosama.collie.sync.CheckProtocol
 import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.sync.DecisionResult
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.Pipe
+import okio.buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -328,6 +334,87 @@ class HubApiTest {
         val events = mutableListOf<HubEvent>()
         readHubEvents(source) { events.add(it) }
         assertTrue(events.isEmpty())
+    }
+
+    @Test
+    fun sseIdleTimeoutTightensOnlyWhenHubAdvertisesHeartbeat() = runBlocking {
+        assertEquals(25_000L, sseIdleTimeoutMillis(null))
+        assertEquals(25_000L, sseIdleTimeoutMillis(""))
+        assertEquals(25_000L, sseIdleTimeoutMillis("bad"))
+        assertEquals(25_000L, sseIdleTimeoutMillis("0"))
+        assertEquals(25_000L, sseIdleTimeoutMillis("30"))
+        assertEquals(15_000L, sseIdleTimeoutMillis("10"))
+        assertEquals(20_000L, sseIdleTimeoutMillis("15"))
+
+        // Verify the applied BufferedSource timeout for new Hub (X-Collie-Heartbeat: 10) vs old Hub (no header).
+        fun captureSourceTimeoutNanos(heartbeatHeader: String?): Long {
+            val captured = AtomicLong(-1L)
+            val pipe = Pipe(1 shl 14)
+            pipe.sink.buffer().use { sink ->
+                sink.writeUtf8("event: super\ndata: {\"pending\":[]}\n\n")
+                sink.flush()
+            }
+            val api = fakeHub { request ->
+                Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .apply { if (heartbeatHeader != null) header(SSE_HEARTBEAT_HEADER, heartbeatHeader) }
+                    .body(pipe.source.buffer().asResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            runBlocking {
+                val events = api.events(credentials).toList()
+                assertEquals(listOf("super"), events.map(HubEvent::type))
+            }
+            captured.set(pipe.source.timeout().timeoutNanos())
+            return captured.get()
+        }
+
+        assertEquals(TimeUnit.SECONDS.toNanos(15), captureSourceTimeoutNanos("10"))
+        assertEquals(TimeUnit.SECONDS.toNanos(25), captureSourceTimeoutNanos(null))
+
+        // Real Pipe timeout enforcement: old Hub (no header, wider timeout) survives a jittered
+        // delay that trips the tightened new-Hub timeout.
+        val scaledPolicy: (String?) -> Long = { header -> if (header == "10") 120L else 800L }
+
+        fun runDelayedStream(heartbeatHeader: String?): List<HubEvent> = runBlocking {
+            val pipe = Pipe(1 shl 14)
+            val writer = launch(Dispatchers.IO) {
+                pipe.sink.buffer().use { sink ->
+                    sink.writeUtf8("event: super\ndata: {\"pending\":[]}\n\n")
+                    sink.flush()
+                    Thread.sleep(250)
+                    sink.writeUtf8(": ping\n\nevent: super\ndata: {\"pending\":[]}\n\n")
+                    sink.flush()
+                }
+            }
+            val api = HubApi(
+                OkHttpClient.Builder().addInterceptor { chain ->
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .apply { if (heartbeatHeader != null) header(SSE_HEARTBEAT_HEADER, heartbeatHeader) }
+                        .body(pipe.source.buffer().asResponseBody("text/event-stream".toMediaType()))
+                        .build()
+                }.build(),
+                streamIdleTimeoutMillis = scaledPolicy,
+            )
+            try {
+                api.events(credentials).toList()
+            } finally {
+                writer.cancel()
+            }
+        }
+
+        // Legacy Hub (no header) receives all frames despite 250ms stall.
+        assertEquals(listOf("super", "ping", "super"), runDelayedStream(null).map(HubEvent::type))
+        // New Hub advertising 10s heartbeat trips the tightened timeout on the same 250ms stall.
+        assertThrows(InterruptedIOException::class.java) { runDelayedStream("10") }
+        Unit
     }
 
     private fun fakeHub(respond: (Request) -> Response): HubApi = HubApi(

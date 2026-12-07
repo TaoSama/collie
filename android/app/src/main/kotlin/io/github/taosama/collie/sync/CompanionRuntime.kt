@@ -9,7 +9,6 @@ import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.HubApi
 import io.github.taosama.collie.data.HubCredentials
 import io.github.taosama.collie.data.HubHttpException
-import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.activeBlocked
 import io.github.taosama.collie.data.observeStateDialogs
 import io.github.taosama.collie.notification.LiveNotifications
@@ -82,6 +81,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     private val work = SyncWork(context)
     private val refreshLock = Mutex()
     private val readSync = ReadSyncQueue(appScope) { runQueuedReadSync() }
+    internal val foregroundRefresh = ForegroundDecisionRefresh(appScope)
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
     internal val keepAliveRunning = keepAlive.running
@@ -385,11 +385,6 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         mutableState.value = state.copy(decisionPhases = phases)
     }
 
-    private suspend fun refreshPending(session: PairedSession, id: String): PendingDecision? {
-        refreshDecisions(session, DecisionSource.CHECK)
-        return state.value.takeIf { it.scopeKey == session.scope }?.dashboard?.pending?.find { it.id == id }
-    }
-
     private suspend fun settle(session: PairedSession, id: String) = lock.withLock {
         if (paired.value !== session) return@withLock
         session.settled.add(id)
@@ -407,6 +402,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     private suspend fun invalidate(session: PairedSession, text: String) = lock.withLock {
         if (paired.value !== session) return@withLock
         paired.value = null
+        foregroundRefresh.cancel(session)
         var message = text
         try {
             credentials.clear()
