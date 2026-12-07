@@ -358,3 +358,119 @@ test("P1-3: late loadAround response after manual scroll neither hijacks scrollT
   assert.equal(renderCalls, 1);
   assert.equal(scrollAsyncCalls, 1);
 });
+
+test("r2 P1: cold-boot historical deep link survives first SSE 503 replacement open, then subsequent reconnect clears jumpPin", async () => {
+  const streams = [];
+  const timers = [];
+  let resolveEarlier;
+  let inDom = false;
+  class FakeEventSource {
+    static CLOSED = 2;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.listeners = new Map();
+      streams.push(this);
+    }
+    addEventListener(type, fn) { this.listeners.set(type, fn); }
+  }
+
+  const connEl = { className: "" };
+  const sc = {
+    scrollTop: 6522, scrollHeight: 7200, clientHeight: 678,
+    getBoundingClientRect: () => ({ top: 68, bottom: 746, height: 678 }),
+  };
+  const targetEl = {
+    dataset: { id: "e85" },
+    classList: { add() {}, remove() {} },
+    getBoundingClientRect: () => ({ top: 68 + 1870 - sc.scrollTop, bottom: 68 + 1990 - sc.scrollTop, height: 120 }),
+  };
+  const box = {
+    parentElement: sc,
+    querySelector: (sel) => inDom && sel.includes("e85") ? targetEl : null,
+    querySelectorAll: () => inDom ? [targetEl] : [],
+  };
+  const dummy = { addEventListener() {}, textContent: "" };
+
+  const shared = {
+    $: (s) => s === "#conn" ? connEl : s === "#super-thread" ? box : dummy,
+    navCur: 0, AT_BOTTOM_PX: 36, jumpSeq: 0, flashEntry: { id: "", until: 0 },
+    activeCollieRestore: null, pendingOpen: false, quietChatReveal: "",
+    runs: { folded: new Set(), member: new Map() }, runOpen: null, pendingSays: [],
+    missingSince: new Map(), nextDraftPrune: 0, localShareStateReady: true,
+    lifecycleChanged() {}, applyWorkbench() {}, notifyPending() {}, renderSide() {},
+    renderTaskPanel() {}, renderPendingBar() {}, captureViewScroll() {}, updateSuperJump() {}, replayClass() {},
+    saveSuperRead() {}, openSuperRead() {}, superAtBottom: () => true,
+    normSup: (d) => ({ entries: [], workers: [], pending: [], pinned: [], router: { status: "idle" }, ...d }),
+    renderSuper() { inDom = true; },
+    scrollToAsync: async (el, top) => { el.scrollTop = top; },
+    api: (url) => {
+      if (url.includes("/api/super/earlier")) {
+        return new Promise((resolve) => { resolveEarlier = resolve; });
+      }
+      return Promise.resolve({});
+    },
+    toast: (m) => assert.fail(m),
+  };
+
+  const modules = [];
+  const win = {
+    CSS: { escape: String },
+    EventSource: FakeEventSource,
+    collieChatUnread: vm.runInNewContext(readWeb("chat-unread.js") + "; window.collieChatUnread;", { window: {} }),
+    collieApp: { register: (fn) => modules.push(fn) },
+    matchMedia: () => ({ matches: false }),
+    document: {
+      hidden: false,
+      querySelector: (sel) => inDom && sel.includes("e85") ? targetEl : null,
+      addEventListener() {},
+    },
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout() {},
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame() {},
+    performance: { now: () => 1000 },
+    AbortController,
+  };
+  win.window = win;
+
+  vm.runInNewContext(readWeb("app-auth-state.js"), win);
+  vm.runInNewContext(readWeb("app-navigation-scroll.js"), win);
+  vm.runInNewContext(readWeb("app-main-chat-pagination.js"), win);
+  const gens = modules.map((fn) => fn(shared));
+  for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
+  for (const g of gens) g.next();
+
+  shared.view = "collie";
+  shared.sup = { entries: [{ id: "e100" }, { id: "e159" }], quiet_chat: false };
+  shared.connect();
+  assert.equal(streams.length, 1);
+
+  // 1) Initial SSE #1 fails with 503 -> enters CLOSED before ever opening.
+  streams[0].readyState = FakeEventSource.CLOSED;
+  await streams[0].onerror();
+  assert.equal(connEl.className, "conn off");
+  assert.equal(timers.length, 1);
+
+  // 2) Cold-boot historical deep link e85 starts while history request is delayed.
+  const deepJump = shared.jumpToEntry("e85");
+  const placementBeforeOpen = shared.readPlacement;
+
+  // 3) Replacement SSE #2 is created and opens for the FIRST time -> must NOT bump readPlacement!
+  timers[0]();
+  assert.equal(streams.length, 2);
+  streams[1].onopen();
+  assert.equal(connEl.className, "conn on");
+  assert.equal(shared.readPlacement, placementBeforeOpen);
+
+  // 4) Delayed history response arrives -> deep link lands on e85 and pins it!
+  resolveEarlier({ entries: [{ id: "e85" }], before: "e80", after: "e90", more: true, newer: true });
+  await deepJump;
+  assert.equal(shared.readingHistory, true);
+  assert.equal(shared.jumpPinned, true);
+  assert.equal(shared.jumpPinId, "e85");
+
+  // 5) After a real connection has opened, a subsequent disconnect DOES clear jumpPin.
+  await streams[1].onerror();
+  assert.equal(shared.jumpPinned, false);
+});
