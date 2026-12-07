@@ -40,6 +40,9 @@ internal data class PhoneReadiness(
     fun focusNeedsAttention(liveEnabled: Boolean): Boolean =
         liveEnabled && rom.isXiaomi && notifications.focusAllowed == false
 
+    fun promotionNeedsAttention(liveEnabled: Boolean): Boolean =
+        liveEnabled && rom == PhoneRom.COLOR_OS && notifications.promotionAllowed == false
+
     fun hasIssues(remindersEnabled: Boolean, keepAliveEnabled: Boolean, liveEnabled: Boolean): Boolean =
         !notifications.notificationsEnabled ||
             (keepAliveEnabled && !notifications.keepAliveChannelVisible) ||
@@ -48,6 +51,9 @@ internal data class PhoneReadiness(
             superXChannelNeedsAttention(liveEnabled) ||
             focusNeedsAttention(liveEnabled) ||
             !batteryUnrestricted || backgroundRestricted || previousExit.needsAttention
+
+    fun hasSelfCheckIssues(remindersEnabled: Boolean, keepAliveEnabled: Boolean, liveEnabled: Boolean): Boolean =
+        hasIssues(remindersEnabled, keepAliveEnabled, liveEnabled) || promotionNeedsAttention(liveEnabled)
 }
 
 internal suspend fun phoneReadiness(

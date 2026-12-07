@@ -26,12 +26,18 @@ import org.json.JSONException
 internal object StandardLiveNotification {
     internal const val BRAND_ACCENT_COLOR = 0xFF111111.toInt()
 
-    fun canPromote(manager: NotificationManager): Boolean {
+    fun canPromote(manager: NotificationManager): Boolean =
+        canPromote(manager, NotificationManager::canPostPromotedNotifications)
+
+    internal fun canPromote(
+        manager: NotificationManager,
+        promotionAllowed: (NotificationManager) -> Boolean,
+    ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
         val channel = manager.getNotificationChannel(LIVE_CHANNEL)
         val groupBlocked = channel?.group?.let { manager.getNotificationChannelGroup(it)?.isBlocked } == true
         if (channel != null && (channel.importance <= NotificationManager.IMPORTANCE_MIN || groupBlocked)) return false
-        return manager.canPostPromotedNotifications()
+        return promotionAllowed(manager)
     }
 
     fun build(

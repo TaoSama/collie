@@ -8,6 +8,8 @@ import android.app.NotificationManager
 import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.TaskItem
+import io.github.taosama.collie.diagnostics.BackgroundExit
+import io.github.taosama.collie.diagnostics.PhoneReadiness
 import io.github.taosama.collie.diagnostics.PhoneRom
 import io.github.taosama.collie.notification.vivo.LEGACY_DECISION_FEEDBACK_CHANNEL
 import io.github.taosama.collie.notification.vivo.SuperXThrottle
@@ -256,5 +258,82 @@ class NotificationCleanupTest {
         notifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
         assertTrue(requireNotNull(activeLive()).extras.getBoolean("android.requestPromotedOngoing", false))
         assertTrue(activeKeepAlive()?.actions.isNullOrEmpty())
+    }
+
+    @Test
+    fun promotionSwitchIsReportedOnlyOnColorOs() {
+        var promotionAllowed = false
+        fun status(rom: PhoneRom) = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            promotionAllowedProvider = { promotionAllowed },
+            romProvider = { rom },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        ).permissionStatus()
+
+        assertEquals(false, status(PhoneRom.COLOR_OS).promotionAllowed)
+        promotionAllowed = true
+        assertEquals(true, status(PhoneRom.COLOR_OS).promotionAllowed)
+        PhoneRom.entries.filter { it != PhoneRom.COLOR_OS }.forEach { assertNull(status(it).promotionAllowed) }
+    }
+
+    @Test
+    fun colorOsPromotionSwitchIgnoresDisabledOrMinLiveChannelWhilePostingStillChecksEligibility() {
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { StandardLiveNotification.canPromote(it) { true } },
+            promotionAllowedProvider = { true },
+            romProvider = { PhoneRom.COLOR_OS },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val runningSnap = Dashboard(
+            tasks = listOf(TaskItem("tasks/coloros.md", title = "ColorOS channel check", status = "work", updatedAt = start)),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
+        // Ensure LIVE_CHANNEL is created first, then restrict it to IMPORTANCE_NONE and IMPORTANCE_MIN.
+        notifications.permissionStatus()
+
+        requireNotNull(manager.getNotificationChannel(LIVE_CHANNEL)).importance = NotificationManager.IMPORTANCE_NONE
+        val disabledStatus = notifications.permissionStatus()
+        assertEquals(true, disabledStatus.promotionAllowed)
+        assertEquals(false, disabledStatus.liveChannelVisible)
+        assertFalse(StandardLiveNotification.canPromote(manager) { true })
+        val disabledReadiness = PhoneReadiness(
+            notifications = disabledStatus,
+            batteryUnrestricted = true,
+            backgroundRestricted = false,
+            previousExit = BackgroundExit.NONE,
+            rom = PhoneRom.COLOR_OS,
+        )
+        assertFalse(disabledReadiness.promotionNeedsAttention(liveEnabled = true))
+        assertTrue(disabledReadiness.liveChannelNeedsAttention(liveEnabled = true))
+        notifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertNull(activeLive())
+
+        requireNotNull(manager.getNotificationChannel(LIVE_CHANNEL)).importance = NotificationManager.IMPORTANCE_MIN
+        val minStatus = notifications.permissionStatus()
+        assertEquals(true, minStatus.promotionAllowed)
+        assertEquals(true, minStatus.liveChannelVisible)
+        assertFalse(StandardLiveNotification.canPromote(manager) { true })
+        val minReadiness = disabledReadiness.copy(notifications = minStatus)
+        assertFalse(minReadiness.promotionNeedsAttention(liveEnabled = true))
+        assertFalse(minReadiness.hasSelfCheckIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+        notifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertNull(activeLive())
+
+        requireNotNull(manager.getNotificationChannel(LIVE_CHANNEL)).importance = NotificationManager.IMPORTANCE_LOW
+        assertTrue(StandardLiveNotification.canPromote(manager) { true })
+        notifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertTrue(requireNotNull(activeLive()).extras.getBoolean("android.requestPromotedOngoing", false))
     }
 }

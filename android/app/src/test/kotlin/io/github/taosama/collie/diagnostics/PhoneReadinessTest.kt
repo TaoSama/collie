@@ -119,6 +119,33 @@ class PhoneReadinessTest {
     }
 
     @Test
+    fun disabledColorOsPromotionWarnsOnlyInSettingsSelfCheckOnColorOsWhenLiveIsEnabled() {
+        for (rom in PhoneRom.entries) {
+            val report = healthy.copy(
+                rom = rom,
+                notifications = permission.copy(promotionAllowed = false),
+            )
+            val expected = rom == PhoneRom.COLOR_OS
+            assertEquals(expected, report.promotionNeedsAttention(liveEnabled = true))
+            // Keep the home-screen readiness banner scoped to pre-existing issues only.
+            assertFalse(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+            assertEquals(
+                expected,
+                report.hasSelfCheckIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true),
+            )
+            assertFalse(report.hasSelfCheckIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = false))
+        }
+        listOf(true, null).forEach { allowed ->
+            val report = healthy.copy(
+                rom = PhoneRom.COLOR_OS,
+                notifications = permission.copy(promotionAllowed = allowed),
+            )
+            assertFalse(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+            assertFalse(report.hasSelfCheckIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+        }
+    }
+
+    @Test
     fun mapsStandbyBucketThresholdsIncludingBatteryExemption() {
         val labels = mapOf(
             -1 to R.string.companion_diagnostics_unknown,

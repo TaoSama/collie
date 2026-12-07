@@ -35,6 +35,8 @@ data class NotificationPermissionStatus(
     val superXChannelVisible: Boolean? = null,
     val supportsVivoLive: Boolean = false,
     val focusAllowed: Boolean? = null,
+    /** ColorOS keeps promoted Live Updates behind a per-app switch that is off by default. */
+    val promotionAllowed: Boolean? = null,
 )
 
 private data class Publication(
@@ -77,6 +79,7 @@ class LiveNotifications internal constructor(
     private val nowProvider: () -> Instant = Instant::now,
     private val superxIsland: VivoSuperXNotifier = VivoSuperXNotifier(context.applicationContext),
     private val canPromoteProvider: (NotificationManager) -> Boolean = StandardLiveNotification::canPromote,
+    private val promotionAllowedProvider: (NotificationManager) -> Boolean = NotificationManager::canPostPromotedNotifications,
     private val focusAllowedProvider: (Context) -> Boolean? = ::queryXiaomiFocusAllowed,
     private val focusKeysProvider: (Context) -> Set<String>? = ::queryXiaomiFocusKeys,
     private val romProvider: () -> PhoneRom = ::deviceRom,
@@ -137,6 +140,7 @@ class LiveNotifications internal constructor(
         } else null,
         supportsVivoLive = supportsVivoLive,
         focusAllowed = if (romProvider().isXiaomi) focusAllowedProvider(app) else null,
+        promotionAllowed = if (romProvider() == PhoneRom.COLOR_OS) promotionAllowedProvider(manager) else null,
     )
 
     @Synchronized

@@ -225,11 +225,13 @@ private fun NotificationDetailRows(
         false -> R.string.companion_diagnostics_no_promotion
         null -> R.string.companion_diagnostics_unknown
     }
+    val promotionAllowed = report.notifications.promotionAllowed ?: details.promotionAllowed
     DiagnosticRow(
         R.string.companion_diagnostics_promotion,
-        toggleLabel(details.promotionAllowed),
+        toggleLabel(promotionAllowed),
         detail = stringResource(promotion),
-        healthy = details.promotionAllowed,
+        warning = report.promotionNeedsAttention(liveEnabled),
+        healthy = promotionAllowed,
     ) { open(PhoneSettingsPage.PROMOTION) }
     if (rom.isXiaomi) {
         val focusAllowed = details.focusAllowed ?: report.notifications.focusAllowed
