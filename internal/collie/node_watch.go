@@ -68,15 +68,17 @@ var (
 // invalidateWatch clears the cached lists, advances minGen, and cancels the
 // active watchOnce stream so watch() immediately establishes a post-close stream.
 type listSnap struct {
-	mu        sync.Mutex
-	at        time.Time
-	seq       uint64
-	nextSeq   uint64
-	lists     map[string]json.RawMessage
-	minGen    uint64
-	cancel    context.CancelFunc
-	cancelGen uint64
-	paneGate  chan struct{}
+	mu          sync.Mutex
+	at          time.Time
+	seq         uint64
+	nextSeq     uint64
+	maxNodeSeq  uint64
+	noNodeLists bool
+	lists       map[string]json.RawMessage
+	minGen      uint64
+	cancel      context.CancelFunc
+	cancelGen   uint64
+	paneGate    chan struct{}
 }
 
 func (s *listSnap) get(method string) (json.RawMessage, bool) {
@@ -259,24 +261,7 @@ func (s *listSnap) set(lists map[string]json.RawMessage) bool {
 // setFor stores a line from a watch stream opened at connGen. Frames from a stream
 // opened before invalidateWatch (connGen < minGen) are rejected regardless of delay or IDs.
 func (s *listSnap) setFor(connGen uint64, lists map[string]json.RawMessage) (changed, accepted bool) {
-	now := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if connGen < s.minGen {
-		return false, false
-	}
-	changed = len(lists) != len(s.lists)
-	for k, v := range lists {
-		changed = changed || !bytes.Equal(v, s.lists[k])
-	}
-	s.lists, s.at = lists, now
-	if lists != nil {
-		s.nextSeq++
-		s.seq = s.nextSeq
-	} else {
-		s.seq = 0
-	}
-	return changed, true
+	return s.setForSeq(connGen, lists, 0)
 }
 
 // watchLists (node): the three lists as one JSON line now, and again on each
@@ -288,6 +273,7 @@ func (s *Server) watchLists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set(nodeListSeqHeader, "1")
 	w.WriteHeader(200)
 	f.Flush()
 	var (
@@ -295,13 +281,13 @@ func (s *Server) watchLists(w http.ResponseWriter, r *http.Request) {
 		sent time.Time
 	)
 	for {
-		line := s.herdr.listsLine(r.Context())
-		if !bytes.Equal(line, last) || time.Since(sent) >= watchBeat {
+		key, line := s.herdr.listsFrame(r.Context())
+		if !bytes.Equal(key, last) || time.Since(sent) >= watchBeat {
 			if _, err := w.Write(line); err != nil {
 				return
 			}
 			f.Flush()
-			last, sent = line, time.Now()
+			last, sent = key, time.Now()
 		}
 		select {
 		case <-r.Context().Done():
@@ -311,21 +297,23 @@ func (s *Server) watchLists(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// listsLine reads the lists, keeping only what the hub shows: a pane's
+// listsFrame reads the lists, keeping only what the hub shows: a pane's
 // output revision, scrollback and focus change all the time and would make
-// every look a change to send.
-func (h *Herdr) listsLine(ctx context.Context) []byte {
+// every look a change to send. key excludes the monotonic sample seq so
+// unchanged polls do not resend every tick.
+func (h *Herdr) listsFrame(ctx context.Context) (key, line []byte) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	fail := func(err error) []byte {
+	fail := func(err error) ([]byte, []byte) {
 		b, _ := json.Marshal(map[string]string{"error": err.Error()})
-		return append(b, '\n')
+		b = append(b, '\n')
+		return b, b
 	}
 	ws, err := h.Workspaces(ctx)
 	if err != nil {
 		return fail(err)
 	}
-	panes, err := h.Panes(ctx)
+	panes, _, sampleVer, _, err := h.PanesSnapshot(ctx, "")
 	if err != nil {
 		return fail(err)
 	}
@@ -344,8 +332,12 @@ func (h *Herdr) listsLine(ctx context.Context) []byte {
 		"pane.list":      map[string]any{"panes": panes},
 		"agent.list":     map[string]any{"agents": agents},
 	}
-	b, _ := json.Marshal(out)
-	return append(b, '\n')
+	key, _ = json.Marshal(out)
+	if nodeSeq := sampleVer[""].Seq; nodeSeq > 0 {
+		out["seq"] = nodeSeq
+	}
+	line, _ = json.Marshal(out)
+	return key, append(line, '\n')
 }
 
 // watch follows a node's lists until ctx ends (it disconnects). A node from
@@ -406,12 +398,20 @@ func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
 			}
 			continue
 		}
+		var nodeSeq uint64
+		if rawSeq, ok := lists["seq"]; ok {
+			_ = json.Unmarshal(rawSeq, &nodeSeq)
+			delete(lists, "seq")
+		}
 		for k, v := range lists {
 			lists[k] = suffixIDs(v, m.ID)
 		}
-		changed, accepted := m.snap.setFor(connGen, lists)
+		changed, accepted := m.snap.setForSeq(connGen, lists, nodeSeq)
 		if !accepted {
-			return errWatchReset
+			if m.snap.wasReset(connGen) {
+				return errWatchReset
+			}
+			continue
 		}
 		if changed {
 			h.listsChanged()
