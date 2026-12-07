@@ -162,4 +162,19 @@ class KeepAliveNotificationViewsTest {
             ).extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
         )
     }
+
+    /** Review r1 P1-4: a sampled 0 that is the only known field is shown, not 待同步. */
+    @Test
+    fun onlySampledZeroIsShownInsteadOfStale() {
+        val onlyTasks = NotificationCounts(CompanionStatusCounts(0, 0, 0, 0, 0, 0), setOf(CountField.IN_PROGRESS))
+        assertEquals(
+            "进行中 0",
+            KeepAliveNotificationViews.build(context, onlyTasks).extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertEquals(
+            listOf("进行中 0"),
+            KeepAliveNotificationViews.build(context, onlyTasks, expandedFallback = true)
+                .extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map(CharSequence::toString),
+        )
+    }
 }

@@ -21,9 +21,10 @@ private const val FEEDBACK_ID = 3
  * Native feedback for SuperX option taps whose result is not confirmed (`操作未确认`) or whose
  * decision was already closed (`这条确认已处理`). Tapping it opens the original decision.
  *
- * Lifecycle per scope and decision: each tap takes a rising attempt number before it waits. A
- * success from any path ([settle]) withdraws the notice and covers every attempt taken so far,
- * so a slower earlier failure cannot bring it back; a later real tap can still report.
+ * Lifecycle per scope and decision: each tap takes a rising attempt number before it waits. Only
+ * an attempt newer than the last shown one may replace the notice, and a success from any path
+ * ([settle]) withdraws it and covers every attempt taken so far, so a slower earlier result can
+ * never bring back or overwrite a newer outcome.
  * The channel, tag and id are separate from reminders, so neither `remindersEnabled` nor the
  * render diff of `LiveNotifications` touches it.
  */
@@ -31,7 +32,7 @@ internal class SuperXDecisionFeedback(context: Context) {
     private val app = context.applicationContext
     private val manager by lazy { requireNotNull(app.getSystemService(NotificationManager::class.java)) }
     private var lastAttempt = 0L
-    private val settledAttempt = mutableMapOf<String, Long>()
+    private val lastAttempts = mutableMapOf<String, Long>()
 
     @Synchronized
     fun begin(): Long = ++lastAttempt
@@ -40,7 +41,7 @@ internal class SuperXDecisionFeedback(context: Context) {
     @Synchronized
     fun settle(scope: String, id: String) {
         val key = key(scope, id)
-        settledAttempt[key] = lastAttempt
+        lastAttempts[key] = lastAttempt
         manager.cancel(FEEDBACK_PREFIX + key, FEEDBACK_ID)
     }
 
@@ -55,7 +56,7 @@ internal class SuperXDecisionFeedback(context: Context) {
         }
         val key = key(scope, id)
         val route = Routes.decision(id)
-        if (scope != currentScope || route == null || attempt <= (settledAttempt[key] ?: 0L)) return
+        if (scope != currentScope || route == null || attempt <= (lastAttempts[key] ?: 0L)) return
         if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         ensureChannel()
         val body = app.getString(R.string.decision_feedback_review)
@@ -73,6 +74,7 @@ internal class SuperXDecisionFeedback(context: Context) {
             .build()
         try {
             manager.notify(FEEDBACK_PREFIX + key, FEEDBACK_ID, notification)
+            lastAttempts[key] = attempt
         } catch (error: SecurityException) {
             Log.w(VivoSuperX.LOG_TAG, "Decision feedback rejected by permission", error)
         }
@@ -81,7 +83,7 @@ internal class SuperXDecisionFeedback(context: Context) {
     /** Unpair or notification loss: withdraw every feedback notice. */
     @Synchronized
     fun clear() {
-        settledAttempt.clear()
+        lastAttempts.clear()
         manager.activeNotifications
             .filter { it.id == FEEDBACK_ID && it.tag?.startsWith(FEEDBACK_PREFIX) == true }
             .forEach { manager.cancel(it.tag, FEEDBACK_ID) }

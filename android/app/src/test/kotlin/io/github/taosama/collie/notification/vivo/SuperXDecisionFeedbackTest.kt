@@ -95,6 +95,19 @@ class SuperXDecisionFeedbackTest {
         assertEquals(listOf("这条确认已处理"), titles())
     }
 
+    /** Review r1 P1-2: an older failure cannot overwrite a newer 这条确认已处理. */
+    @Test
+    fun lateFailureCannotReplaceNewerAlreadyClosedFeedback() {
+        val older = feedback.begin()
+        feedback.report(scope, id, feedback.begin(), DecisionResult.ALREADY_CLOSED, scope)
+        feedback.report(scope, id, older, DecisionResult.STILL_OPEN, scope)
+        assertEquals(listOf("这条确认已处理"), titles())
+        // In-flight and session changes do not advance the order; a newer real failure still shows.
+        feedback.report(scope, id, feedback.begin(), DecisionResult.IN_FLIGHT, scope)
+        feedback.report(scope, id, feedback.begin(), DecisionResult.UNVERIFIED, scope)
+        assertEquals(listOf("操作未确认"), titles())
+    }
+
     @Test
     fun replacedOrStaleScopeCannotPostAndClearingRemovesOnlyFeedback() {
         val otherScope = "b".repeat(64)

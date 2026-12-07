@@ -152,7 +152,7 @@ class LiveNoticePolicyTest {
     fun `missing samples after restart cannot withdraw an existing activity`() {
         val unknown = fresh.copy(stateFetchedAt = null, tasksFetchedAt = null)
         assertFalse(noticePlan(unknown, settings, now).canWithdrawPrimary)
-        assertFalse(noticePlan(unknown, settings.copy(liveEnabled = false), now).canWithdrawPrimary)
+        assertTrue(noticePlan(unknown, settings.copy(liveEnabled = false), now).canWithdrawPrimary)
         assertTrue(noticePlan(fresh, settings, now).canWithdrawPrimary)
     }
 
@@ -338,6 +338,16 @@ class LiveNoticePolicyTest {
             blocked = listOf(BlockedPane(id = "fresh-pane", title = "当前会话")),
         )
         assertEquals(NoticeKind.Session, noticePlan(snapshot, settings, now).primary?.kind)
+    }
+
+    /** Review r1 pre-existing: an anomaly counted but not shown as the primary still expires on time. */
+    @Test
+    fun `non primary task anomaly expiry schedules the next render`() {
+        val expiry = now.plusSeconds(1)
+        val task = TaskItem("tasks/a.md", status = "offline", statusFetchedAt = expiry.minus(noticeFreshness))
+        val plan = noticePlan(fresh.copy(tasks = listOf(task)), settings.copy(liveEnabled = false), now)
+        assertEquals(1, plan.totalAnomalyCount)
+        assertEquals(expiry, plan.nextChangeAt)
     }
 
     /** R1 P1-4: an expired task anomaly must not hide a fresh leader anomaly on the same path. */

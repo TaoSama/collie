@@ -217,10 +217,14 @@ internal class VivoSuperXNotifier(
         }
     }
 
-    /** Withdraw the mirrored card on a transient boundary (offline/stale) without resetting 8h. */
+    /**
+     * Withdraw the mirrored card on a transient boundary (offline/stale) without resetting 8h. A
+     * card ended inside the 10s window waits for the window like any other withdrawal.
+     */
     fun withdrawTransient() {
         throttle.onTransientWithdraw()
         if (activeTag != null || lastCard != null) {
+            withdrawnTag = activeTag
             endCard()
             activeTag = null
             lastCard = null

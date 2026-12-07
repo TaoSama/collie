@@ -43,6 +43,7 @@ private data class Publication(
     val runningMeta: String? = null,
     /** Count fields this card shows; an island card may not stay up once one expires. */
     val shownFields: Set<CountField> = emptySet(),
+    val showsAnomaly: Boolean = false,
 ) {
     val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
 
@@ -170,14 +171,8 @@ class LiveNotifications internal constructor(
         val inFocusList = activeLive?.let { sbn -> focusKeys?.let { sbn.key in it } }
         if (inFocusList == true || focusAllowed == false) focusRecoveryAttempted = false
 
-        val capsule = statusCapsuleText(
-            app,
-            counts.values,
-            exclusiveAnomalyCount = plan.exclusiveAnomalies.size,
-            totalAnomalyCount = plan.totalAnomalyCount,
-            available = counts.available,
-        )
-        val capsuleField = selectStatusCapsule(counts.values, plan.exclusiveAnomalies.size, counts.available).field
+        val selected = selectStatusCapsule(counts.values, plan.exclusiveAnomalies.size, counts.available)
+        val capsule = selected.text(app, plan.totalAnomalyCount)
 
         // Step 1: Host island surface first so id=2 knows whether an island is active and reminders
         // know whether vivo 4101 is inside its 10s throttle window or handed off.
@@ -195,8 +190,9 @@ class LiveNotifications internal constructor(
                     stale = false,
                     capsule = capsule,
                     runningMeta = counts.join(app, RUNNING_META_FIELDS).takeIf { running },
-                    shownFields = setOfNotNull(capsuleField) +
+                    shownFields = setOfNotNull(selected.field) +
                         (if (running) RUNNING_META_FIELDS.filter(counts::has) else emptyList()),
+                    showsAnomaly = selected.showsAnomaly(plan.totalAnomalyCount),
                 )
             }
 
@@ -234,7 +230,7 @@ class LiveNotifications internal constructor(
                     primaryGroupName = plan.groupSummary.groups.firstOrNull()?.name,
                     hint = superxHint,
                     isNewActivityBoundary = isNewBoundary,
-                    hostable = previous?.canStayHosted(snapshot, counts, now) == true,
+                    hostable = previous?.canStayHosted(snapshot, counts, plan.totalAnomalyCount, now) == true,
                     now = now,
                 )
             }
@@ -413,11 +409,12 @@ class LiveNotifications internal constructor(
 
     /**
      * Whether the SuperX card on screen may stay through the 10s window: its notice is fresh, a
-     * decision is still open with the same actions, and every count it shows is still known.
+     * decision is still open with the same actions, and every count it shows (anomalies included)
+     * is still known.
      */
-    private fun Publication.canStayHosted(snapshot: Dashboard, counts: NotificationCounts, now: Instant): Boolean {
+    private fun Publication.canStayHosted(snapshot: Dashboard, counts: NotificationCounts, anomalies: Int, now: Instant): Boolean {
         val shown = notice.pending
-        return !notice.isStale(now) && shownFields.all(counts::has) && (
+        return !notice.isStale(now) && shownFields.all(counts::has) && (!showsAnomaly || anomalies > 0) && (
             shown == null || snapshot.pending.any { it.id == shown.id && it.notificationActions() == shown.notificationActions() }
         )
     }

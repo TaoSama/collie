@@ -153,10 +153,13 @@ internal fun noticePlan(
         val enteredAt = anomalyEnteredAt[anomaly.key] ?: now
         StateEnteredStore.nextTransitionAt(enteredAt, now)
     }
-    val nextChange = (listOfNotNull(primary?.freshUntil) + reminders.map(Notice::freshUntil) + anomalyTransitions)
+    // Shown anomaly counts drop when their own sample expires, even when no anomaly is the primary.
+    val nextChange = (listOfNotNull(primary?.freshUntil) + reminders.map(Notice::freshUntil) + anomalyTransitions +
+        anomalies.map(Notice::freshUntil))
         .filter { now.isBefore(it) }
         .minOrNull()
-    // Only fresh samples can confirm idle; expired or missing ones withdraw transiently.
+    // Turning the island off, or a fresh idle sample, ends the session; expired or missing samples
+    // only withdraw transiently.
     val hasActivitySamples = listOf(snapshot.pendingFetchedAt, snapshot.stateFetchedAt, snapshot.tasksFetchedAt)
         .all { isFresh(it, now) }
     return NoticePlan(
@@ -166,7 +169,7 @@ internal fun noticePlan(
         totalAnomalyCount = anomalies.size,
         groupSummary = groupSummary,
         nextChangeAt = nextChange,
-        canWithdrawPrimary = hasActivitySamples,
+        canWithdrawPrimary = !settings.liveEnabled || hasActivitySamples,
     )
 }
 

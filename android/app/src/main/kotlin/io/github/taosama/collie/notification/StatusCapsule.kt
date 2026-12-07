@@ -48,23 +48,21 @@ internal fun statusCapsuleText(
     exclusiveAnomalyCount: Int = 0,
     totalAnomalyCount: Int = exclusiveAnomalyCount,
     available: Set<CountField> = CountField.entries.toSet(),
-): String {
-    val capsule = selectStatusCapsule(counts, exclusiveAnomalyCount, available)
-    return when (capsule.tone) {
-        CapsuleTone.Pending -> context.getString(R.string.ka_capsule_pending, compactCount(capsule.count))
-        CapsuleTone.Reply -> context.getString(R.string.ka_capsule_reply, compactCount(capsule.count))
-        CapsuleTone.Anomaly -> context.getString(R.string.ka_capsule_anomaly, compactCount(capsule.count))
-        CapsuleTone.Running -> {
-            if (totalAnomalyCount > 0 && exclusiveAnomalyCount == 0) {
-                context.getString(
-                    R.string.ka_capsule_running_with_anomaly,
-                    compactCount(capsule.count),
-                    compactCount(totalAnomalyCount),
-                )
-            } else {
-                context.getString(R.string.ka_capsule_running, compactCount(capsule.count))
-            }
-        }
-        CapsuleTone.Idle -> context.getString(R.string.ka_capsule_idle)
+): String = selectStatusCapsule(counts, exclusiveAnomalyCount, available).text(context, totalAnomalyCount)
+
+/** Whether this capsule's copy shows an anomaly count (`异常 N` or `进行中 N（异常 M）`). */
+internal fun StatusCapsule.showsAnomaly(totalAnomalyCount: Int): Boolean =
+    tone == CapsuleTone.Anomaly || (tone == CapsuleTone.Running && totalAnomalyCount > 0)
+
+internal fun StatusCapsule.text(context: Context, totalAnomalyCount: Int): String = when (tone) {
+    CapsuleTone.Pending -> context.getString(R.string.ka_capsule_pending, compactCount(count))
+    CapsuleTone.Reply -> context.getString(R.string.ka_capsule_reply, compactCount(count))
+    CapsuleTone.Anomaly -> context.getString(R.string.ka_capsule_anomaly, compactCount(count))
+    // Running is only selected with no exclusive anomaly, so any anomaly here is non-exclusive.
+    CapsuleTone.Running -> if (totalAnomalyCount > 0) {
+        context.getString(R.string.ka_capsule_running_with_anomaly, compactCount(count), compactCount(totalAnomalyCount))
+    } else {
+        context.getString(R.string.ka_capsule_running, compactCount(count))
     }
+    CapsuleTone.Idle -> context.getString(R.string.ka_capsule_idle)
 }

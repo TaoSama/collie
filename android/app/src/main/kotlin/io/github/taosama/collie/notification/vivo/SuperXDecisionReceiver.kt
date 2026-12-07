@@ -7,6 +7,7 @@ import android.util.Log
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.notification.ScopedNotificationDecision
 import io.github.taosama.collie.sync.DecisionResult
+import io.github.taosama.collie.sync.reportDecisionFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -41,8 +42,7 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
         }
 
         val runtime = application.runtime
-        val feedback = runtime.notifications.decisionFeedback
-        val attempt = feedback.begin()
+        val attempt = runtime.notifications.decisionFeedback.begin()
         val pendingResult = goAsync()
         runtime.appScope.launch {
             try {
@@ -55,7 +55,7 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
                     "SuperX decision submitted id=$id choice=${choice ?: "<ack>"} result=${result ?: "TIMEOUT"} " +
                         "scope=${request.scope.take(SCOPE_PREFIX_LENGTH)}…",
                 )
-                feedback.report(request.scope, id, attempt, result, runtime.paired.value?.scope)
+                runtime.reportDecisionFeedback(request.scope, id, attempt, result)
             } finally {
                 pendingResult.finish()
             }

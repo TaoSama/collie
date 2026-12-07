@@ -184,7 +184,8 @@ internal object KeepAliveNotificationViews {
             }
             else -> counts.join(context, tail)
         }
-        return line.ifEmpty { context.getString(R.string.ka_body_stale) }
+        // A sampled 0 is still a value: show whatever is left before falling back to 待同步.
+        return line.ifEmpty { counts.join(context, CountField.entries) }.ifEmpty { context.getString(R.string.ka_body_stale) }
     }
 
     private fun launchIntent(context: Context): PendingIntent {

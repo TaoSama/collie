@@ -44,6 +44,7 @@ class LiveNotificationsHostedCardTest {
     private var now = start
     private val posts = mutableListOf<Notification>()
     private val throttle by lazy { SuperXThrottle(app) { now } }
+    private val store by lazy { StateEnteredStore(app) }
     private val notifications by lazy {
         LiveNotifications(
             context = app,
@@ -61,6 +62,7 @@ class LiveNotificationsHostedCardTest {
             ),
             canPromoteProvider = { true },
             romProvider = { PhoneRom.ORIGIN_OS },
+            stateEntered = store,
             scheduleFreshness = { _, _, _ -> },
             clearFreshness = {},
         )
@@ -245,10 +247,64 @@ class LiveNotificationsHostedCardTest {
         assertEquals("进行中 1 · 在线 1/1", lastSubText())
     }
 
+    /** Review r1 P1-3: an expired anomaly count must not stay on the running capsule in the window. */
+    @Test
+    fun throttleDoesNotKeepExpiredAnomalyCountOnRunningCapsule() {
+        val leaderKey = "anomaly:leader:lead"
+        // The leader anomaly entered long ago, so it is counted but no longer exclusive.
+        store.sync(scope, setOf(leaderKey), start.minusSeconds(3_600))
+        val superExpiry = start.plusSeconds(1)
+        val snapshot = running().copy(
+            leaders = listOf(LeaderItem("lead", state = "uncertain", updatedAt = start)),
+            pendingFetchedAt = superExpiry.minus(noticeFreshness),
+        )
+        assertEquals(superExpiry, render(snapshot))
+        assertEquals("进行中 1（异常 1）", posts.last().extras.getBundle(p + "shortInfos")?.getString(p + "shortInfos.coreInfoShort"))
+
+        now = superExpiry
+        assertEquals(flushAt, render(snapshot))
+        assertFalse(superXActive())
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+
+        now = flushAt
+        render(snapshot)
+        assertEquals("进行中 1", posts.last().extras.getBundle(p + "shortInfos")?.getString(p + "shortInfos.coreInfoShort"))
+    }
+
+    /** Review r1 pre-existing: a transient withdrawal must not let the next card skip the window. */
+    @Test
+    fun transientWithdrawalStillWaitsForTheWindow() {
+        val expiry = start.plusSeconds(3)
+        render(Dashboard(pending = listOf(decision("e42")), pendingFetchedAt = expiry.minus(noticeFreshness)))
+        now = expiry
+        render(Dashboard(pending = listOf(decision("e42")), pendingFetchedAt = expiry.minus(noticeFreshness)))
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+
+        now = start.plusSeconds(4)
+        val fresh = Dashboard(pending = listOf(decision("e43", "新决策")), pendingFetchedAt = now)
+        assertEquals(flushAt, render(fresh))
+        assertEquals(2, posts.size)
+        assertFalse(superXActive())
+
+        now = flushAt
+        render(fresh)
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+        assertEquals("新决策", lastTitle())
+    }
+
+    /** Review r1 pre-existing: turning the island off ends the 7h55m handoff even with partial data. */
+    @Test
+    fun turningIslandOffEndsHandoffWithPartialSamples() {
+        render(running())
+        throttle.forceExpire(scope)
+        notifications.setLiveEnabled(false)
+        render(running().copy(stateFetchedAt = null))
+        assertFalse(throttle.isExpired(scope))
+    }
+
     /** R2 P1-3: path dedup with a temporary task anomaly must not reset the leader anomaly age. */
     @Test
     fun temporaryTaskDedupPreservesLeaderAnomalyAge() {
-        val store = StateEnteredStore(app)
         val path = "tasks/a.md"
         val leaderKey = "anomaly:leader:lead"
         val original = running().copy(leaders = listOf(LeaderItem("lead", state = "uncertain", taskPath = path, updatedAt = start)))
