@@ -10,12 +10,19 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+)
+
+type subUsageCredState uint8
+
+const (
+	credMissing subUsageCredState = iota
+	credOK
+	credFailed
 )
 
 func isClaudeOrAgyProvider(prov string) bool {
@@ -182,42 +189,66 @@ func parseSubUsageJSON(data []byte, dst any) error {
 	return json.Unmarshal(data, dst)
 }
 
-func credPathExistsOrUnreadable(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil || !os.IsNotExist(err)
+func sameFuncPtr(a, b any) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
 }
 
-// localProviderReadError distinguishes a missing/signed-out credential from an
-// unreadable, corrupted, or Keychain-failed local credential so the hub never
-// treats a local read fault as a confirmed logout.
-func (c *subUsageCollector) localProviderReadError(ctx context.Context, prov string) string {
+func (c *subUsageCollector) readKeychainServiceWithStatus(ctx context.Context, fn func(context.Context, string) ([]byte, bool), service string) ([]byte, subUsageCredState) {
+	if fn == nil {
+		return nil, credMissing
+	}
 	if ctx != nil && ctx.Err() != nil {
-		return "本地凭据读取失败"
+		return nil, credFailed
 	}
-	switch prov {
-	case "claude":
-		if credPathExistsOrUnreadable(filepath.Join(claudeRoot(c.home), ".credentials.json")) {
-			return "本地凭据读取失败"
-		}
-	case "codex":
-		if credPathExistsOrUnreadable(filepath.Join(codexRoot(c.home), "auth.json")) {
-			return "本地凭据读取失败"
-		}
-	case "antigravity":
-		c.mu.Lock()
-		kcFailed := c.agyKeychain.set && c.agyKeychain.failed
-		c.mu.Unlock()
-		if kcFailed {
-			return "本地凭据读取失败"
-		}
-		for _, p := range []string{
-			filepath.Join(c.home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
-			filepath.Join(c.home, ".gemini", "oauth_creds.json"),
-		} {
-			if credPathExistsOrUnreadable(p) {
-				return "本地凭据读取失败"
-			}
-		}
+	if sameFuncPtr(fn, readLocalKeychainSecret) && c.readKeychainSecretStatusFn != nil {
+		return c.readKeychainSecretStatusFn(ctx, service, "")
 	}
-	return ""
+	if b, ok := fn(ctx, service); ok {
+		return b, credOK
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, credFailed
+	}
+	return nil, credMissing
+}
+
+func (c *subUsageCollector) readAgyKeychainMetaWithStatus(ctx context.Context, service, account string) (keychainMeta, subUsageCredState) {
+	if c.readKeychainMetaFn == nil {
+		return keychainMeta{}, credMissing
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return keychainMeta{}, credFailed
+	}
+	if sameFuncPtr(c.readKeychainMetaFn, readLocalKeychainMeta) && c.readKeychainMetaStatusFn != nil {
+		return c.readKeychainMetaStatusFn(ctx, service, account)
+	}
+	if m, ok := c.readKeychainMetaFn(ctx, service, account); ok {
+		return m, credOK
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return keychainMeta{}, credFailed
+	}
+	return keychainMeta{}, credMissing
+}
+
+func (c *subUsageCollector) readAgyKeychainSecretWithStatus(ctx context.Context, service, account string) ([]byte, subUsageCredState) {
+	if c.readKeychainSecretFn == nil {
+		return nil, credMissing
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, credFailed
+	}
+	if sameFuncPtr(c.readKeychainSecretFn, readLocalKeychainAccountSecret) && c.readKeychainSecretStatusFn != nil {
+		return c.readKeychainSecretStatusFn(ctx, service, account)
+	}
+	if b, ok := c.readKeychainSecretFn(ctx, service, account); ok {
+		return b, credOK
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, credFailed
+	}
+	return nil, credMissing
 }

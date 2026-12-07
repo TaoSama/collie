@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,13 +20,24 @@ func TestSubUsageHubLocalLogoutPrunesAndCorruptCredRetains(t *testing.T) {
 	t.Setenv("COLLIE_HOME", dir)
 	t.Setenv("HOME", home)
 
+	var nowMu sync.Mutex
 	curNow := time.Date(2026, 12, 8, 4, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+	advanceNow := func(d time.Duration) {
+		nowMu.Lock()
+		curNow = curNow.Add(d)
+		nowMu.Unlock()
+	}
 	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	credPath := filepath.Join(home, ".claude", ".credentials.json")
 	validCred := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-local-test-token","expiresAt":%d,"subscriptionType":"max","rateLimitTier":"default_claude_max_5x"}}`,
-		curNow.Add(4*time.Hour).UnixMilli())
+		getNow().Add(4*time.Hour).UnixMilli())
 	if err := os.WriteFile(credPath, []byte(validCred), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -34,9 +46,10 @@ func TestSubUsageHubLocalLogoutPrunesAndCorruptCredRetains(t *testing.T) {
 	}
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := getNow()
 		writeJSON(w, 200, map[string]any{
-			"five_hour": map[string]any{"utilization": 22.0, "resets_at": curNow.Add(3 * time.Hour).Format(time.RFC3339)},
-			"seven_day": map[string]any{"utilization": 34.0, "resets_at": curNow.Add(96 * time.Hour).Format(time.RFC3339)},
+			"five_hour": map[string]any{"utilization": 22.0, "resets_at": n.Add(3 * time.Hour).Format(time.RFC3339)},
+			"seven_day": map[string]any{"utilization": 34.0, "resets_at": n.Add(96 * time.Hour).Format(time.RFC3339)},
 		})
 	}))
 	defer upstream.Close()
@@ -45,9 +58,10 @@ func TestSubUsageHubLocalLogoutPrunesAndCorruptCredRetains(t *testing.T) {
 	h1, close1 := attachUsageHostWithDB(t, dir)
 	c1 := h1.s.localSubUsageCollector()
 	c1.home = home
-	c1.now = func() time.Time { return curNow }
+	c1.claudeEnvFn = nil
+	c1.now = getNow
 	c1.client = rewriteHTTPClient(upstream.URL, nil)
-	h1.s.usageHub().now = func() time.Time { return curNow }
+	h1.s.usageHub().now = getNow
 
 	slots1 := h1.headerStatuses(context.Background(), "claude-opus-4", true)
 	row1 := findQuotaRow(slots1[0].Status, "Claude")
@@ -59,7 +73,7 @@ func TestSubUsageHubLocalLogoutPrunesAndCorruptCredRetains(t *testing.T) {
 	}
 
 	// Corrupt local credential file (read error, NOT confirmed logout) -> must retain cached Claude 5H+7D.
-	curNow = curNow.Add(10 * time.Minute)
+	advanceNow(10 * time.Minute)
 	if err := os.WriteFile(credPath, []byte("{corrupted-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +85,7 @@ func TestSubUsageHubLocalLogoutPrunesAndCorruptCredRetains(t *testing.T) {
 	close1()
 
 	// Healthy logout: remove local credential file and restart Hub -> must prune memory AND herd.db KV.
-	curNow = curNow.Add(5 * time.Minute)
+	advanceNow(5 * time.Minute)
 	if err := os.Remove(credPath); err != nil {
 		t.Fatal(err)
 	}
@@ -79,9 +93,10 @@ func TestSubUsageHubLocalLogoutPrunesAndCorruptCredRetains(t *testing.T) {
 	defer close2()
 	c2 := h2.s.localSubUsageCollector()
 	c2.home = home
-	c2.now = func() time.Time { return curNow }
+	c2.claudeEnvFn = nil
+	c2.now = getNow
 	c2.client = rewriteHTTPClient(upstream.URL, nil)
-	h2.s.usageHub().now = func() time.Time { return curNow }
+	h2.s.usageHub().now = getNow
 
 	slotsOut := h2.headerStatuses(context.Background(), "claude-opus-4", false)
 	if row := findQuotaRow(slotsOut[0].Status, "Claude"); row != nil {

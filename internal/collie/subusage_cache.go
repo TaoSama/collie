@@ -2,7 +2,6 @@ package collie
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"sort"
 	"strings"
@@ -96,7 +95,10 @@ func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
 			cur = &acctCacheEntry{}
 			u.acctState[key] = cur
 		}
-		cp := cleanGoodSubAccount(item.Account, item.SavedAt)
+		cp, _ := pruneStaleSubWindows(cleanGoodSubAccount(item.Account, item.SavedAt), item.SavedAt, now, subUsageErrorStaleMax)
+		if !subAccountHasQuota(cp) {
+			continue
+		}
 		cur.lastGood = &cp
 		cur.lastGoodAt = item.SavedAt.UTC()
 		mid := subUsageMachineKey(item.MachineID, item.MachineID == "" && len(item.Machines) == 0)
@@ -139,10 +141,14 @@ func (u *subUsageHub) persistCache(now time.Time) bool {
 		if st == nil || st.lastGood == nil || !isValidPersistedSubAccount(*st.lastGood, st.lastGoodAt, now) {
 			continue
 		}
+		pruned, _ := pruneStaleSubWindows(cleanGoodSubAccount(*st.lastGood, st.lastGoodAt), st.lastGoodAt, now, subUsageErrorStaleMax)
+		if !subAccountHasQuota(pruned) {
+			continue
+		}
 		rows = append(rows, kvRow{
 			key: key,
 			item: persistedSubUsageItem{
-				Account:     cleanGoodSubAccount(*st.lastGood, st.lastGoodAt),
+				Account:     pruned,
 				SavedAt:     st.lastGoodAt.UTC(),
 				MachineID:   st.lastMachine,
 				MachineName: st.lastMachineName,
@@ -338,80 +344,54 @@ func mergeSubUsageAccountWindows(fresh subUsageAccount, prev *subUsageAccount, p
 	return out
 }
 
-func stripSubUsageCachePrefix(errMsg string) string {
-	s := strings.TrimSpace(errMsg)
-	for strings.HasPrefix(s, "使用缓存") {
-		rest := strings.TrimPrefix(s, "使用缓存")
-		if strings.HasPrefix(rest, "（") {
-			if idx := strings.Index(rest, "）"); idx >= 0 {
-				rest = rest[idx+len("）"):]
-			}
+// pruneStaleSubWindows drops any window whose original CheckedAt exceeds maxAge
+// so offline fallback, reload, and partial refreshes all share the same ceiling.
+func pruneStaleSubWindows(a subUsageAccount, fallbackAt, now time.Time, maxAge time.Duration) (subUsageAccount, bool) {
+	out := cloneSubAccount(a)
+	if len(out.Windows) == 0 {
+		return out, false
+	}
+	kept := make([]subUsageWindow, 0, len(out.Windows))
+	pruned := false
+	for _, w := range out.Windows {
+		wAt := fallbackAt
+		if t, ok := parseSubTime(w.CheckedAt); ok {
+			wAt = t
 		}
-		rest = strings.TrimSpace(rest)
-		if strings.HasPrefix(rest, "·") {
-			s = strings.TrimSpace(strings.TrimPrefix(rest, "·"))
+		if wAt.IsZero() || now.Sub(wAt) > maxAge {
+			pruned = true
 			continue
 		}
-		if strings.HasPrefix(rest, "：") {
-			s = strings.TrimSpace(strings.TrimPrefix(rest, "："))
-			continue
-		}
-		if strings.HasPrefix(rest, ":") {
-			s = strings.TrimSpace(strings.TrimPrefix(rest, ":"))
-			continue
-		}
-		return ""
+		w.CheckedAt = wAt.UTC().Format(time.RFC3339)
+		kept = append(kept, w)
 	}
-	return s
-}
-
-func formatSubUsageAge(at, now time.Time) string {
-	if at.IsZero() || !now.After(at) {
-		return ""
+	if len(kept) == 0 {
+		out.Windows = nil
+	} else {
+		out.Windows = kept
 	}
-	mins := int(now.Sub(at) / time.Minute)
-	if mins < 1 {
-		return ""
-	}
-	if mins < 60 {
-		return fmt.Sprintf("%dm", mins)
-	}
-	hours := mins / 60
-	remMin := mins % 60
-	if hours < 24 {
-		if remMin == 0 {
-			return fmt.Sprintf("%dh", hours)
-		}
-		return fmt.Sprintf("%dh%dm", hours, remMin)
-	}
-	days := hours / 24
-	remHr := hours % 24
-	if remHr == 0 {
-		return fmt.Sprintf("%dd", days)
-	}
-	return fmt.Sprintf("%dd%dh", days, remHr)
-}
-
-func formatSubUsageStaleError(savedAt, now time.Time, reason string) string {
-	clean := stripSubUsageCachePrefix(reason)
-	prefix := "使用缓存"
-	if age := formatSubUsageAge(savedAt, now); age != "" {
-		prefix = fmt.Sprintf("使用缓存（%s 前）", age)
-	}
-	if clean == "" {
-		return prefix
-	}
-	return prefix + " · " + clean
+	return out, pruned
 }
 
 func buildCachedSubAccount(lastGood subUsageAccount, savedAt, now time.Time, reason string) subUsageAccount {
-	cp := cloneSubAccount(lastGood)
+	cp, _ := pruneStaleSubWindows(lastGood, savedAt, now, subUsageErrorStaleMax)
 	cp.Stale = true
 	if !savedAt.IsZero() {
 		cp.CachedAt = savedAt.UTC().Format(time.RFC3339)
 	}
 	cp.Error = formatSubUsageStaleError(savedAt, now, reason)
 	return cp
+}
+
+func buildCachedSubAccountWithin(lastGood subUsageAccount, savedAt, now time.Time, maxAge time.Duration, reason string) (subUsageAccount, bool) {
+	if savedAt.IsZero() || now.Sub(savedAt) > maxAge {
+		return subUsageAccount{}, false
+	}
+	pruned, _ := pruneStaleSubWindows(lastGood, savedAt, now, subUsageErrorStaleMax)
+	if !subAccountHasQuota(pruned) {
+		return subUsageAccount{}, false
+	}
+	return buildCachedSubAccount(pruned, savedAt, now, reason), true
 }
 
 func (u *subUsageHub) collectOfflineCachedAccountsLocked(
@@ -434,16 +414,22 @@ func (u *subUsageHub) collectOfflineCachedAccountsLocked(
 		if st == nil || st.lastGood == nil {
 			continue
 		}
-		if now.Sub(st.lastGoodAt) > subUsageErrorStaleMax || !subAccountHasQuota(*st.lastGood) {
+		prunedAcct, prunedWins := pruneStaleSubWindows(*st.lastGood, st.lastGoodAt, now, subUsageErrorStaleMax)
+		if now.Sub(st.lastGoodAt) > subUsageErrorStaleMax || !subAccountHasQuota(prunedAcct) {
 			st.lastGood = nil
 			dirty = true
 			continue
+		}
+		if prunedWins {
+			cp := prunedAcct
+			st.lastGood = &cp
+			dirty = true
 		}
 		machines := normalizeMachineIDs(st.machines, st.lastMachine)
 		if len(machines) == 0 {
 			continue
 		}
-		prov := strings.ToLower(strings.TrimSpace(st.lastGood.Provider))
+		prov := strings.ToLower(strings.TrimSpace(prunedAcct.Provider))
 		healthy := healthyByProvider[prov]
 		failed := failedByProvider[prov]
 		allHealthy := true
@@ -466,7 +452,7 @@ func (u *subUsageHub) collectOfflineCachedAccountsLocked(
 		if reason == "" {
 			reason = "节点暂离线"
 		}
-		cached = append(cached, buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, reason))
+		cached = append(cached, buildCachedSubAccount(prunedAcct, st.lastGoodAt, now, reason))
 	}
 	return cached, dirty
 }
@@ -480,13 +466,16 @@ func (u *subUsageHub) fallbackSnapshotLocked(now time.Time) subUsageSnapshot {
 	var cached []subUsageAccount
 	for _, key := range keys {
 		st := u.acctState[key]
-		if st == nil || st.lastGood == nil || now.Sub(st.lastGoodAt) > subUsageErrorStaleMax || !subAccountHasQuota(*st.lastGood) {
+		if st == nil || st.lastGood == nil {
 			continue
 		}
-		cached = append(cached, buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, "采集超时"))
+		if cp, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, subUsageErrorStaleMax, "采集超时"); ok {
+			cached = append(cached, cp)
+		}
 	}
 	return subUsageSnapshot{
 		CollectedAt:    now,
 		CachedAccounts: cached,
+		TransientEmpty: true,
 	}
 }

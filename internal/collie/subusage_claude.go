@@ -71,9 +71,17 @@ type claudeResolvedLocal struct {
 }
 
 func (c *subUsageCollector) resolveClaudeLocal(ctx context.Context, now time.Time) (claudeResolvedLocal, bool) {
-	creds, fromKC, ok := c.readClaudeLocalCreds(ctx)
-	if !ok || creds.ClaudeAiOauth == nil || strings.TrimSpace(creds.ClaudeAiOauth.AccessToken) == "" {
-		return claudeResolvedLocal{}, false
+	loc, st := c.resolveClaudeLocalStatus(ctx, now)
+	return loc, st == credOK
+}
+
+func (c *subUsageCollector) resolveClaudeLocalStatus(ctx context.Context, now time.Time) (claudeResolvedLocal, subUsageCredState) {
+	creds, fromKC, st := c.readClaudeLocalCredsStatus(ctx)
+	if st != credOK || creds.ClaudeAiOauth == nil || strings.TrimSpace(creds.ClaudeAiOauth.AccessToken) == "" {
+		if st == credOK {
+			st = credFailed
+		}
+		return claudeResolvedLocal{}, st
 	}
 	oauth := creds.ClaudeAiOauth
 	email, acctUUID, orgUUID := readClaudeMeta(c.home)
@@ -106,13 +114,18 @@ func (c *subUsageCollector) resolveClaudeLocal(ctx context.Context, now time.Tim
 		planRaw:      planRaw,
 		planDisplay:  formatSubPlanDisplay("claude", plan, planRaw, ""),
 		fromKeychain: fromKC,
-	}, true
+	}, credOK
 }
 
 func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	loc, ok := c.resolveClaudeLocal(ctx, now)
-	if !ok {
-		return nil
+	it, _ := c.inventoryClaudeWithStatus(ctx, now)
+	return it
+}
+
+func (c *subUsageCollector) inventoryClaudeWithStatus(ctx context.Context, now time.Time) (*subUsageInventoryItem, subUsageCredState) {
+	loc, st := c.resolveClaudeLocalStatus(ctx, now)
+	if st != credOK {
+		return nil, st
 	}
 	var expStr string
 	if !loc.expiresAt.IsZero() {
@@ -128,7 +141,7 @@ func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) 
 		TokenValid:     loc.tokenValid,
 		TokenExpiresAt: expStr,
 		FromKeychain:   loc.fromKeychain,
-	}
+	}, credOK
 }
 
 func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expectedHash string) subUsageProbeResult {
@@ -249,15 +262,30 @@ func (c *subUsageCollector) claudeUserAgent() string {
 }
 
 func (c *subUsageCollector) readClaudeLocalCreds(ctx context.Context) (claudeLocalCreds, bool, bool) {
+	creds, fromKC, st := c.readClaudeLocalCredsStatus(ctx)
+	return creds, fromKC, st == credOK
+}
+
+func (c *subUsageCollector) readClaudeLocalCredsStatus(ctx context.Context) (claudeLocalCreds, bool, subUsageCredState) {
+	if ctx != nil && ctx.Err() != nil {
+		return claudeLocalCreds{}, false, credFailed
+	}
 	var out claudeLocalCreds
+	sawFailure := false
 	root := claudeRoot(c.home)
 	if b, err := os.ReadFile(filepath.Join(root, ".credentials.json")); err == nil {
 		if json.Unmarshal(b, &out) == nil && out.ClaudeAiOauth != nil && strings.TrimSpace(out.ClaudeAiOauth.AccessToken) != "" {
-			return out, false, true
+			return out, false, credOK
 		}
+		sawFailure = true
+	} else if !os.IsNotExist(err) {
+		sawFailure = true
 	}
 	if c.readClaudeKeychainFn == nil {
-		return claudeLocalCreds{}, false, false
+		if sawFailure {
+			return claudeLocalCreds{}, false, credFailed
+		}
+		return claudeLocalCreds{}, false, credMissing
 	}
 	services := []string{"Claude Code-credentials"}
 	if cfgDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); cfgDir != "" {
@@ -265,13 +293,21 @@ func (c *subUsageCollector) readClaudeLocalCreds(ctx context.Context) (claudeLoc
 		services = append([]string{"Claude Code-credentials-" + hex.EncodeToString(sum[:4])}, services...)
 	}
 	for _, svc := range services {
-		if b, ok := c.readClaudeKeychainFn(ctx, svc); ok {
-			if json.Unmarshal(b, &out) == nil && out.ClaudeAiOauth != nil && strings.TrimSpace(out.ClaudeAiOauth.AccessToken) != "" {
-				return out, true, true
+		b, st := c.readKeychainServiceWithStatus(ctx, c.readClaudeKeychainFn, svc)
+		if st == credOK {
+			var parsed claudeLocalCreds
+			if json.Unmarshal(b, &parsed) == nil && parsed.ClaudeAiOauth != nil && strings.TrimSpace(parsed.ClaudeAiOauth.AccessToken) != "" {
+				return parsed, true, credOK
 			}
+			sawFailure = true
+		} else if st == credFailed {
+			sawFailure = true
 		}
 	}
-	return claudeLocalCreds{}, false, false
+	if sawFailure {
+		return claudeLocalCreds{}, false, credFailed
+	}
+	return claudeLocalCreds{}, false, credMissing
 }
 
 func readClaudeMeta(home string) (email, accountUUID, orgUUID string) {

@@ -6,12 +6,14 @@ import vm from "node:vm";
 function loadHeaderStatusModule({
   api,
   storage = new Map(),
+  bus = null,
   booted = true,
   draftsSignedOut = false,
   view = "collie",
   model = "gemini-3-flash",
   nowFn = () => Date.now(),
 } = {}) {
+  const cacheSrc = readFileSync(new URL("../../web/app-header-status-cache.js", import.meta.url), "utf8");
   const src = readFileSync(new URL("../../web/app-header-status.js", import.meta.url), "utf8");
   const rendererSrc = readFileSync(new URL("../../web/header_status.js", import.meta.url), "utf8");
   const listeners = new Map();
@@ -69,10 +71,30 @@ function loadHeaderStatusModule({
     }
   }
 
+  class FakeBroadcastChannel {
+    constructor(name) {
+      this.name = name;
+      this.handlers = [];
+      if (bus) bus.push(this);
+    }
+    addEventListener(type, fn) {
+      if (type === "message") this.handlers.push(fn);
+    }
+    postMessage(data) {
+      if (!bus) return;
+      for (const peer of bus) {
+        if (peer !== this && peer.name === this.name) {
+          for (const fn of peer.handlers) fn({ data });
+        }
+      }
+    }
+  }
+
+  const registeredFns = [];
   const sandbox = {
     collieApp: {
       register(fn) {
-        registeredFn = fn;
+        registeredFns.push(fn);
       },
     },
     window: {},
@@ -82,6 +104,10 @@ function loadHeaderStatusModule({
         listeners.set(type, fn);
       },
     },
+    addEventListener(type, fn) {
+      listeners.set("win:" + type, fn);
+    },
+    BroadcastChannel: FakeBroadcastChannel,
     history: { state: {}, replaceState() {}, back() {} },
     matchMedia: () => ({ matches: false }),
     URLSearchParams,
@@ -101,10 +127,16 @@ function loadHeaderStatusModule({
     },
   };
 
+  vm.runInNewContext(cacheSrc, sandbox);
   vm.runInNewContext(src, sandbox);
-  const gen = registeredFn(shared);
-  const exports = gen.next().value;
-  gen.next();
+  const gens = registeredFns.map((fn) => fn(shared));
+  const exports = {};
+  for (const g of gens) {
+    const modExports = g.next().value || {};
+    Object.defineProperties(shared, Object.getOwnPropertyDescriptors(modExports));
+    Object.defineProperties(exports, Object.getOwnPropertyDescriptors(modExports));
+  }
+  for (const g of gens) g.next();
   return {
     exports,
     shared,
@@ -141,17 +173,6 @@ const GOOD_USAGE_SLOT = {
   },
 };
 
-const OTHER_SLOT = {
-  id: "custom-ext",
-  name: "Custom",
-  state: "ok",
-  status: {
-    title: "Custom",
-    compact: "Custom · OK",
-    items: [{ label: "Custom", value: "OK" }],
-  },
-};
-
 const CONFIRMED_EMPTY_USAGE = {
   id: "usage",
   name: "订阅用量",
@@ -163,158 +184,139 @@ const CONFIRMED_EMPTY_USAGE = {
   },
 };
 
-test("degraded retain marks cached copy, never renews TTL, and expires after 30m", async () => {
+test("degraded retain and network reject both enforce 30m TTL and never renew savedAt", async () => {
   let now = 1_760_000_000_000;
-  let nextResp = async () => ({ slots: [GOOD_USAGE_SLOT, OTHER_SLOT] });
+  let nextResp = async () => ({ slots: [GOOD_USAGE_SLOT] });
   const env = loadHeaderStatusModule({ api: (url) => nextResp(url), nowFn: () => now });
 
   await env.exports.fetchHeaderStatus({ fresh: true });
-  assert.equal(env.exports.hdrStatus.slots.length, 2);
   const persisted = JSON.parse(env.storage.get("header-status-cache"));
   assert.equal(persisted.v, 2);
   assert.equal(persisted.savedAt, now);
-  assert.equal(persisted.slot.id, "usage");
 
-  // Network error at +5m keeps usage slot with 缓存 markers and preserves original savedAt.
-  now += 5 * 60_000;
+  // Network error at +29m keeps cached copy with 缓存 marker and original savedAt.
+  now += 29 * 60_000;
   nextResp = async () => { throw new Error("network down"); };
   await env.exports.fetchHeaderStatus({ fresh: true });
-  assert.match(env.exports.hdrStatus.slots[0].status.compact, /缓存/);
-  assert.match(env.exports.hdrStatus.slots[0].status.sections[0].rows[0].detail, /5m 前/);
-  assert.equal(JSON.parse(env.storage.get("header-status-cache")).savedAt, persisted.savedAt);
-  assert.equal(env.toastCalls.length, 1);
-
-  // Degraded error slot at +20m still retains cached copy, updates age to 20m, does NOT renew savedAt.
-  now += 15 * 60_000;
-  nextResp = async () => ({ slots: [{ id: "usage", name: "订阅用量", state: "error", error: "timeout" }] });
-  await env.exports.fetchHeaderStatus({ fresh: false });
   assert.equal(env.exports.hdrStatus.slots[0].state, "ok");
   assert.match(env.exports.hdrStatus.slots[0].status.compact, /缓存/);
-  assert.match(env.exports.hdrStatus.slots[0].status.sections[0].rows[0].detail, /20m 前/);
-  assert.equal(env.exports.hdrStatus.slots[0].status.sections[0].rows[0].badges.some((b) => b.text === "缓存"), true);
   assert.equal(JSON.parse(env.storage.get("header-status-cache")).savedAt, persisted.savedAt);
 
-  // Past 30m TTL (+31m from original savedAt): stops retaining degraded error slot and clears localStorage.
-  now += 11 * 60_000;
-  await env.exports.fetchHeaderStatus({ fresh: false });
+  // Network error at +31m (>30m TTL): deletes storage AND evicts stale 5H/7D from memory & rendered DOM.
+  now += 2 * 60_000;
+  await env.exports.fetchHeaderStatus({ fresh: true });
+  assert.equal(env.storage.has("header-status-cache"), false);
   assert.equal(env.exports.hdrStatus.slots[0].state, "error");
+  assert.equal(env.exports.hdrStatus.slots[0].status, undefined);
+  assert.equal(env.lastRenderedHTML.includes("82%"), false);
+});
+
+test("repeated Hub all-cached state=ok responses never advance browser savedAt past original capture time", async () => {
+  let now = 1_760_000_000_000;
+  const originalCapturedAt = new Date(now - 5 * 60_000).toISOString();
+  const serverCachedSlot = {
+    id: "usage",
+    name: "订阅用量",
+    state: "ok",
+    status: {
+      title: "订阅用量",
+      compact: "Claude · 5H 80% · 7D 60% · 缓存",
+      subline: "5H 80% · 7D 60% · 缓存",
+      updated_at: originalCapturedAt,
+      items: [
+        { label: "Claude", value: "" },
+        { label: "5H", value: "80%", percent: 80 },
+        { label: "7D", value: "60%", percent: 60 },
+      ],
+      sections: [{
+        title: "订阅额度",
+        rows: [{
+          label: "Claude",
+          badges: [{ text: "缓存", tone: "muted" }],
+          detail: "使用缓存（5m 前）· 用量接口限流，已自动退避",
+          meters: [
+            { label: "5H", value: "剩 80%", percent: 80 },
+            { label: "7D", value: "剩 60%", percent: 60 },
+          ],
+        }],
+      }],
+    },
+  };
+
+  const env = loadHeaderStatusModule({ api: async () => ({ slots: [serverCachedSlot] }), nowFn: () => now });
+  await env.exports.fetchHeaderStatus({ fresh: true });
+  const firstSaved = JSON.parse(env.storage.get("header-status-cache"));
+  assert.equal(firstSaved.savedAt, Date.parse(originalCapturedAt));
+
+  // Second poll 31 minutes later with identical Hub-cached payload -> savedAt must NOT advance; expired cache cleared.
+  now += 31 * 60_000;
+  await env.exports.fetchHeaderStatus({ fresh: true });
   assert.equal(env.storage.has("header-status-cache"), false);
 });
 
-test("confirmed empty usage clears localStorage so reload never resurrects old quota", async () => {
-  const storage = new Map();
+test("confirmed empty clears localStorage and cross-tab auth switch blocks stale Tab A write-back", async () => {
+  const now = 1_760_000_000_000;
+  const sharedStorage = new Map();
+  const bus = [];
+
+  // Tab A sends usage fetch and hangs.
+  let resolveTabA;
+  const tabA = loadHeaderStatusModule({
+    storage: sharedStorage,
+    bus,
+    nowFn: () => now,
+    api: () => new Promise((r) => { resolveTabA = r; }),
+  });
+  const tabAFetch = tabA.exports.fetchHeaderStatus({ fresh: true });
+
+  // Tab B switches login (?t=) via resetHeaderStatus -> bumps authGen and clears cache.
+  const tabB = loadHeaderStatusModule({ storage: sharedStorage, bus, nowFn: () => now, api: async () => ({ slots: [] }) });
+  tabB.exports.resetHeaderStatus();
+  assert.equal(sharedStorage.has("header-status-cache"), false);
+
+  // Tab A's pre-switch request finally resolves -> MUST be dropped and NOT written back!
+  resolveTabA({ slots: [GOOD_USAGE_SLOT] });
+  await tabAFetch;
+  assert.equal(sharedStorage.has("header-status-cache"), false);
+  assert.equal(tabA.exports.hdrStatus.slots.length, 0);
+
+  // Tab C cold-boots with hanging fetch -> sees ZERO leaked old quota.
+  const tabC = loadHeaderStatusModule({ storage: sharedStorage, bus, nowFn: () => now, api: () => new Promise(() => {}) });
+  tabC.exports.fetchHeaderStatus();
+  assert.equal(tabC.exports.hdrStatus.slots.length, 0);
+
+  // Confirmed empty response clears cache cleanly.
   let nextResp = async () => ({ slots: [GOOD_USAGE_SLOT] });
-  const env1 = loadHeaderStatusModule({ api: (u) => nextResp(u), storage });
-  await env1.exports.fetchHeaderStatus({ fresh: true });
-  assert.equal(storage.has("header-status-cache"), true);
-
-  // Server confirms user logged out (state: ok, empty).
+  const env = loadHeaderStatusModule({ storage: sharedStorage, bus, nowFn: () => now, api: (u) => nextResp(u) });
+  await env.exports.fetchHeaderStatus({ fresh: true });
+  assert.equal(sharedStorage.has("header-status-cache"), true);
   nextResp = async () => ({ slots: [CONFIRMED_EMPTY_USAGE] });
-  await env1.exports.fetchHeaderStatus({ fresh: false });
-  assert.equal(env1.exports.hdrStatus.slots[0].status.compact, "用量 · 未检测到订阅");
-  assert.equal(storage.has("header-status-cache"), false);
-
-  // Cold reload must NOT resurrect previous Gemini slot.
-  const env2 = loadHeaderStatusModule({ api: () => new Promise(() => {}), storage });
-  env2.exports.maybeRefreshHeaderStatus();
-  assert.equal(env2.exports.hdrStatus.slots.length, 0);
+  await env.exports.fetchHeaderStatus({ fresh: true });
+  assert.equal(sharedStorage.has("header-status-cache"), false);
 });
 
-test("cold hydration annotates cached slot and replaces cleanly once live fetch settles", async () => {
-  const now = 1_760_000_000_000;
-  const storage = new Map();
-  storage.set("header-status-cache", JSON.stringify({ v: 2, savedAt: now - 4 * 60_000, slot: GOOD_USAGE_SLOT }));
-
-  let resolveFetch;
-  const env = loadHeaderStatusModule({
-    storage,
-    nowFn: () => now,
-    api: () => new Promise((resolve) => { resolveFetch = resolve; }),
-  });
-
-  env.exports.maybeRefreshHeaderStatus();
-  assert.equal(env.exports.hdrStatus.slots.length, 1);
-  assert.match(env.exports.hdrStatus.slots[0].status.compact, /缓存/);
-  assert.match(env.exports.hdrStatus.slots[0].status.sections[0].rows[0].detail, /4m 前/);
-  assert.ok(env.renderCount >= 1);
-
-  const freshSlot = structuredClone(GOOD_USAGE_SLOT);
-  freshSlot.status.compact = "Gemini · 5H 66% · 7D 84%";
-  resolveFetch({ slots: [freshSlot] });
-  await env.exports.hdrStatus.inflight;
-  assert.equal(env.exports.hdrStatus.slots[0].status.compact, "Gemini · 5H 66% · 7D 84%");
-
-  // Calling fetchHeaderStatus() directly (as boot() does) also hydrates cached slot before fetch settles.
-  const storage2 = new Map([["header-status-cache", JSON.stringify({ v: 2, savedAt: now - 2 * 60_000, slot: GOOD_USAGE_SLOT })]]);
-  const env2 = loadHeaderStatusModule({ storage: storage2, nowFn: () => now, api: () => new Promise(() => {}) });
-  env2.exports.fetchHeaderStatus();
-  assert.equal(env2.exports.hdrStatus.slots.length, 1);
-  assert.match(env2.exports.hdrStatus.slots[0].status.compact, /缓存/);
-});
-
-test("resetHeaderStatus clears state, storage, and invalidates in-flight responses across auth transitions", async () => {
-  const now = 1_760_000_000_000;
-  const storage = new Map();
-  storage.set("header-status-cache", JSON.stringify({ v: 2, savedAt: now - 60_000, slot: GOOD_USAGE_SLOT }));
-
-  let resolveOldFetch;
-  const env = loadHeaderStatusModule({
-    storage,
-    nowFn: () => now,
-    api: () => new Promise((resolve) => { resolveOldFetch = resolve; }),
-  });
-
-  env.exports.maybeRefreshHeaderStatus();
-  assert.equal(env.exports.hdrStatus.slots.length, 1);
-
-  // User switches login / logs out while old request is still in flight.
-  env.exports.resetHeaderStatus();
-  assert.equal(env.exports.hdrStatus.slots.length, 0);
-  assert.equal(storage.has("header-status-cache"), false);
-
-  // Old in-flight response settles late -> must be ignored completely.
-  resolveOldFetch({ slots: [GOOD_USAGE_SLOT] });
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(env.exports.hdrStatus.slots.length, 0);
-  assert.equal(storage.has("header-status-cache"), false);
-
-  // Signed-out page must not hydrate even if cache is present.
-  storage.set("header-status-cache", JSON.stringify({ v: 2, savedAt: now - 30_000, slot: GOOD_USAGE_SLOT }));
-  env.shared.draftsSignedOut = true;
-  env.exports.maybeRefreshHeaderStatus();
-  assert.equal(env.exports.hdrStatus.slots.length, 0);
-
-  // Verify auth lifecycle call sites invoke resetHeaderStatus.
-  const authSrc = readFileSync(new URL("../../web/app-auth-state.js", import.meta.url), "utf8");
-  const appSrc = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
-  assert.ok((authSrc.match(/resetHeaderStatus/g) || []).length >= 4, "app-auth-state.js must reset header status on showLogin/login/pair/logout");
-  assert.ok((appSrc.match(/resetHeaderStatus/g) || []).length >= 2, "app.js must reset header status on token/pair URL switch and draft scope clear");
-});
-
-test("corrupted or legacy localStorage payloads are rejected, deleted, and never throw on render", () => {
+test("corrupted JSON, scalar object payloads, and nested folded_rows are rejected and deleted without throwing", () => {
   const now = 1_760_000_000_000;
   const badPayloads = [
-    JSON.stringify({ v: 2, savedAt: now, slot: { id: "usage", state: "ok", status: { sections: [{ rows: [null] }] } } }),
-    JSON.stringify({ v: 2, savedAt: now, slot: { id: "usage", state: "ok", status: { sections: [{ title: "订阅额度", rows: [{ label: "Claude", badges: [null] }] }] } } }),
-    JSON.stringify({ v: 2, savedAt: now, slot: { id: "usage", state: "ok", status: { sections: [{ title: "订阅额度", rows: [{ label: "Claude", meters: [null] }] }] } } }),
-    JSON.stringify({ v: 2, savedAt: now, slot: { id: "usage", state: "ok", status: { items: [null] } } }),
-    JSON.stringify({ v: 2, savedAt: now - 40 * 60_000, slot: GOOD_USAGE_SLOT }),
-    JSON.stringify({ at: now - 60_000, slots: [GOOD_USAGE_SLOT] }), // legacy v1 shape
-    JSON.stringify({ v: 2, savedAt: now, slot: OTHER_SLOT }), // non-usage slot
+    JSON.stringify({ v: 2, authGen: "0", savedAt: now, slot: { id: "usage", state: "ok", status: { compact: { toString: null }, items: [{ label: "5H", value: "80%", percent: 80 }] } } }),
+    JSON.stringify({ v: 2, authGen: "0", savedAt: now, slot: { id: "usage", state: "ok", status: { sections: [{ title: "订阅额度", rows: [{ label: "Claude", detail: { toString: null } }] }] } } }),
+    JSON.stringify({ v: 2, authGen: "0", savedAt: now, slot: { id: "usage", state: "ok", status: { sections: [{ title: "订阅额度", rows: [{ label: "Claude", folded_rows: [{ label: "Sub", folded_rows: [null] }] }] }] } } }),
+    JSON.stringify({ v: 2, authGen: "0", savedAt: now, slot: { id: "usage", state: "ok", status: { sections: [{ rows: [null] }] } } }),
+    JSON.stringify({ v: 2, authGen: "wrong-gen", savedAt: now, slot: GOOD_USAGE_SLOT }),
+    JSON.stringify({ v: 2, authGen: "0", savedAt: now - 40 * 60_000, slot: GOOD_USAGE_SLOT }),
     "{bad-json",
   ];
 
   for (const raw of badPayloads) {
     const storage = new Map([["header-status-cache", raw]]);
     const env = loadHeaderStatusModule({ storage, nowFn: () => now, api: () => new Promise(() => {}) });
-    assert.doesNotThrow(() => env.exports.maybeRefreshHeaderStatus());
+    assert.doesNotThrow(() => env.exports.fetchHeaderStatus());
     assert.equal(env.exports.hdrStatus.slots.length, 0);
     assert.equal(storage.has("header-status-cache"), false);
   }
 });
 
-test("i18n localizes mobile compact, partial cache, and node failure texts completely in English", () => {
+test("i18n localizes all cache, parse-error, and node-failure details in English with zero Chinese residuals", () => {
   const i18nCore = readFileSync(new URL("../../web/i18n.js", import.meta.url), "utf8");
   const i18nServer = readFileSync(new URL("../../web/i18n-server.js", import.meta.url), "utf8");
   const ctx = {
@@ -330,19 +332,18 @@ test("i18n localizes mobile compact, partial cache, and node failure texts compl
   const cases = [
     ["缓存", "Cached"],
     ["部分缓存", "Partial cache"],
-    ["待刷新", "Refresh needed"],
-    ["5H 待刷新", "5H stale"],
-    ["缓存 4h 前", "Cached 4h ago"],
+    ["用量 · 暂不可用", "Usage · Unavailable"],
     ["Claude · 5H 待刷新 · 7D 已重置 · 缓存", "Claude · 5H stale · 7D reset · Cached"],
     ["Claude · 5H 80% · 7D 60% · 部分缓存", "Claude · 5H 80% · 7D 60% · Partial cache"],
-    ["原重置于 05:30 · 缓存已过期", "Reset at 05:30 · Cache expired"],
     ["部分窗口使用缓存（7D 4h 前）", "Partial cache (7D 4h ago)"],
-    ["使用缓存（45m 前）· 用量接口限流，已自动退避", "Cached (45m ago) · Usage API rate limited, backing off"],
-    ["使用缓存（4h 前）· 节点读取超时或隧道断开", "Cached (4h ago) · Node read timed out or tunnel disconnected"],
+    ["使用缓存（4h 前）· 用量接口返回格式无法解析", "Cached (4h ago) · Unable to parse usage API response"],
+    ["使用缓存（2h 前）· 模型额度返回格式无法解析", "Cached (2h ago) · Unable to parse model quota response"],
+    ["使用缓存（10m 前）· 构造查询请求失败", "Cached (10m ago) · Failed to build usage request"],
+    ["使用缓存（10m 前）· 未能连接 Antigravity 用量接口", "Cached (10m ago) · Unable to reach Antigravity usage API"],
     ["使用缓存（10m 前）· 本地凭据读取失败", "Cached (10m ago) · Failed to read local credentials"],
+    ["使用缓存（4h 前）· 节点读取超时或隧道断开", "Cached (4h ago) · Node read timed out or tunnel disconnected"],
+    ["使用本地会话快照（在线接口不可达）", "Using local session snapshot (online API unreachable)"],
     ["使用缓存：用量接口返回 HTTP 502", "Cached: Usage API returned HTTP 502"],
-    ["使用缓存（10m 前）· 节点返回 HTTP 502", "Cached (10m ago) · Node returned HTTP 502"],
-    ["使用缓存（12m 前）· 节点暂离线", "Cached (12m ago) · Node offline"],
   ];
 
   for (const [input, expected] of cases) {

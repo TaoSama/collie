@@ -4,6 +4,7 @@ package collie
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -83,15 +84,37 @@ func buildLocalProxyURL(host, port string) *url.URL {
 	return u
 }
 
+func keychainExitState(err error) subUsageCredState {
+	if err == nil {
+		return credOK
+	}
+	var exitErr *exec.ExitError
+	// macOS `security` exits 44 for errSecItemNotFound; any other exit code
+	// (locked keychain, denied interaction, timeout, exec failure) is a read fault.
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {
+		return credMissing
+	}
+	return credFailed
+}
+
 // readLocalKeychainSecret reads a generic password from macOS Keychain.
 // Never prints or logs the returned bytes.
 func readLocalKeychainSecret(ctx context.Context, service string) ([]byte, bool) {
-	return readLocalKeychainAccountSecret(ctx, service, "")
+	b, st := readLocalKeychainAccountSecretStatus(ctx, service, "")
+	return b, st == credOK
 }
 
 // readLocalKeychainAccountSecret reads a generic password from macOS Keychain,
 // optionally narrowed to a specific account (-a). Never prints or logs the returned bytes.
 func readLocalKeychainAccountSecret(ctx context.Context, service, account string) ([]byte, bool) {
+	b, st := readLocalKeychainAccountSecretStatus(ctx, service, account)
+	return b, st == credOK
+}
+
+func readLocalKeychainAccountSecretStatus(ctx context.Context, service, account string) ([]byte, subUsageCredState) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, credFailed
+	}
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	args := []string{"find-generic-password", "-s", service}
@@ -101,18 +124,26 @@ func readLocalKeychainAccountSecret(ctx context.Context, service, account string
 	args = append(args, "-w")
 	out, err := exec.CommandContext(cctx, "/usr/bin/security", args...).Output()
 	if err != nil {
-		return nil, false
+		return nil, keychainExitState(err)
 	}
 	trimmed := strings.TrimSpace(string(out))
 	if trimmed == "" {
-		return nil, false
+		return nil, credFailed
 	}
-	return []byte(trimmed), true
+	return []byte(trimmed), credOK
 }
 
 // readLocalKeychainMeta reads non-secret metadata (cdat/mdat) for a generic
 // password without -w, so macOS does not display an authorization prompt.
 func readLocalKeychainMeta(ctx context.Context, service, account string) (keychainMeta, bool) {
+	m, st := readLocalKeychainMetaStatus(ctx, service, account)
+	return m, st == credOK
+}
+
+func readLocalKeychainMetaStatus(ctx context.Context, service, account string) (keychainMeta, subUsageCredState) {
+	if ctx != nil && ctx.Err() != nil {
+		return keychainMeta{}, credFailed
+	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	args := []string{"find-generic-password", "-s", service}
@@ -121,7 +152,7 @@ func readLocalKeychainMeta(ctx context.Context, service, account string) (keycha
 	}
 	out, err := exec.CommandContext(cctx, "/usr/bin/security", args...).Output()
 	if err != nil {
-		return keychainMeta{}, false
+		return keychainMeta{}, keychainExitState(err)
 	}
-	return parseKeychainMetaOutput(string(out)), true
+	return parseKeychainMetaOutput(string(out)), credOK
 }

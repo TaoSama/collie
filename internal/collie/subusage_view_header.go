@@ -14,6 +14,7 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 		UpdatedAt: snap.CollectedAt.UTC().Format(time.RFC3339),
 	}
 	accounts := aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)
+	hs.UpdatedAt = headerStatusUpdatedAt(snap.CollectedAt, accounts)
 
 	var totalToday tokenDayStats
 	for _, m := range snap.Machines {
@@ -488,4 +489,3 @@ func expiredStaleMeter(w subPoolWindow, now time.Time) extproto.HeaderStatusItem
 		Tone:  "muted",
 	}
 }
-
