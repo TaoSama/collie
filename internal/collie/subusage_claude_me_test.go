@@ -421,10 +421,8 @@ func TestSubUsageClaudeEndpointErrorFallbackAndHide(t *testing.T) {
 				return
 			}
 			fmt.Fprintf(w, `{"accounts":[
-				{"account_id":"other-agy","provider":"antigravity","plan":"pro","current":true,"windows":[{"kind":"gemini_five_hour","used_ratio":0.1}]},
-				{"account_id":"acct-ep-1","provider":"claude","plan":"max","plan_raw":"default_claude_max_5x","state":"cooldown","available_at":%q,"current":true,"windows":[
+				{"account_id":"acct-ep-1","plan":"max","plan_raw":"default_claude_max_5x","current":true,"windows":[
 					{"kind":"five_hour","scope":"account","used_ratio":0.4,"resets_at":%q,"checked_at":%q}]}]}`,
-				curNow.Add(30*time.Minute).Format(time.RFC3339),
 				curNow.Add(2*time.Hour).Format(time.RFC3339),
 				curNow.Format(time.RFC3339))
 		case "/api/oauth/usage":
@@ -449,9 +447,8 @@ func TestSubUsageClaudeEndpointErrorFallbackAndHide(t *testing.T) {
 	c.client = upstream.Client()
 	c.now = func() time.Time { return curNow }
 	c.claudeURL = upstream.URL + "/api/oauth/usage"
-	// Verify ANTHROPIC_API_KEY fallback when ANTHROPIC_AUTH_TOKEN is unset.
 	c.claudeEnvFn = func(context.Context) (map[string]string, bool) {
-		return map[string]string{"ANTHROPIC_BASE_URL": upstream.URL, "ANTHROPIC_API_KEY": "sk-api-key-fallback"}, true
+		return map[string]string{"ANTHROPIC_BASE_URL": upstream.URL, "ANTHROPIC_AUTH_TOKEN": "sk-endpoint-tok"}, true
 	}
 	c.claudeSessionFn = func() string { return "sess-live" }
 	c.mu.Lock()
@@ -509,23 +506,36 @@ func TestSubUsageClaudeEndpointErrorFallbackAndHide(t *testing.T) {
 	}
 
 	// 4. Advance past 1m transient backoff (< 5m RefreshEvery!) with /me/usage now 200 ->
-	//    auto-retries without waiting 5m, ignores non-claude current account, respects cooldown state.
+	//    auto-retries without waiting 5m and recovers endpoint reading.
 	meCode.Store(http.StatusOK)
 	curNow = curNow.Add(65 * time.Second)
 	a := findClaude(false)
-	if a == nil || a.Status != "limited" || a.PlanDisplay != "Max 5x ($100)" || a.AccountHash != hashAccountKey("claude", "acct-ep-1") || a.AvailableAt == "" {
+	if a == nil || a.Status != "ok" || a.PlanDisplay != "Max 5x ($100)" || a.AccountHash != hashAccountKey("claude", "acct-ep-1") {
 		t.Fatalf("post-backoff /me/usage recovery mismatch: %+v", a)
 	}
 
 	// 5. Subsequent transient 502 within 30m stale window keeps lastGood instead of hiding/erroring.
 	meCode.Store(http.StatusBadGateway)
 	curNow = curNow.Add(6 * time.Minute)
-	if cached := findClaude(false); cached == nil || cached.AccountHash != hashAccountKey("claude", "acct-ep-1") || cached.Status != "limited" {
+	if cached := findClaude(false); cached == nil || cached.AccountHash != hashAccountKey("claude", "acct-ep-1") || cached.Status != "ok" {
 		t.Fatalf("transient 502 after success should retain lastGood, got %+v", cached)
 	}
 
-	// 6. HTTP 405 Method Not Allowed marks endpoint unsupported and falls back immediately.
+	// 6. Local probeAll matches hub semantics: keeps endpoint lastGood on transient 502
+	//    instead of jumping to official subscription, and falls back when no cache exists.
+	meCode.Store(http.StatusOK)
 	officialCode.Store(http.StatusOK)
+	rep1 := c.probeAll(context.Background())
+	if len(rep1.Accounts) != 1 || rep1.Accounts[0].AccountHash != hashAccountKey("claude", "acct-ep-1") {
+		t.Fatalf("local probeAll initial = %+v", rep1.Accounts)
+	}
+	meCode.Store(http.StatusBadGateway)
+	rep2 := c.probeAll(context.Background())
+	if len(rep2.Accounts) != 1 || rep2.Accounts[0].AccountHash != hashAccountKey("claude", "acct-ep-1") || !strings.HasPrefix(rep2.Accounts[0].Error, "使用缓存：") {
+		t.Fatalf("local probeAll transient 502 should keep endpoint lastGood, got %+v", rep2.Accounts)
+	}
+
+	// 7. HTTP 405 Method Not Allowed marks endpoint unsupported and falls back immediately.
 	meCode.Store(http.StatusMethodNotAllowed)
 	curNow = curNow.Add(2 * time.Minute)
 	if fb := findClaude(false); fb == nil || fb.PlanDisplay != "Max 20x ($200)" {

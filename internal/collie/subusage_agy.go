@@ -485,13 +485,6 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 	}()
 	wg.Wait()
 
-	if sumRes.code == http.StatusUnauthorized || sumRes.code == http.StatusForbidden ||
-		modRes.code == http.StatusUnauthorized || modRes.code == http.StatusForbidden {
-		acct.Status = "expired"
-		acct.Error = "等待本机 Agent 刷新"
-		return subUsageProbeResult{Account: acct, AuthFailed: true}
-	}
-
 	var sumWins, modWins []subUsageWindow
 	var anyOK bool
 	if sumRes.err == nil && sumRes.code >= 200 && sumRes.code < 300 {
@@ -517,6 +510,13 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 			acct.AvailableAt = availAt
 		}
 		return subUsageProbeResult{Account: acct}
+	}
+
+	if sumRes.code == http.StatusUnauthorized || sumRes.code == http.StatusForbidden ||
+		modRes.code == http.StatusUnauthorized || modRes.code == http.StatusForbidden {
+		acct.Status = "expired"
+		acct.Error = "等待本机 Agent 刷新"
+		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	}
 
 	if sumRes.code == http.StatusTooManyRequests || modRes.code == http.StatusTooManyRequests {

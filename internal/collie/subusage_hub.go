@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -444,6 +445,7 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 				k := accountGroupKey(prov, it.AccountHash, n.ID, cfg.DedupeAccounts)
 				if acct, ok := resolved[k]; ok && acct.Provider != "" {
 					if acct.Status == "error" && (prov == "claude" || prov == "antigravity") {
+						log.Printf("subusage: hide %s error on %s: %s", prov, subMachineDisplayName(n), sanitizeSubUsageText(acct.Error))
 						continue
 					}
 					cp := cloneSubAccount(acct)
@@ -553,6 +555,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 					u.mu.Lock()
 					st.acct = cloneSubAccount(*res.Account)
 					st.fetchedAt = now
+					st.backoffUntil = time.Time{}
 					u.mu.Unlock()
 					return *res.Account
 				}
@@ -565,11 +568,13 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			cp.Error = "使用缓存 · 等待本机 Agent 刷新"
 			st.acct = cp
 			st.fetchedAt = now
+			st.backoffUntil = time.Time{}
 			u.mu.Unlock()
 			return cp
 		}
 		st.acct = expiredAcct
 		st.fetchedAt = now
+		st.backoffUntil = time.Time{}
 		u.mu.Unlock()
 		return expiredAcct
 	}
@@ -647,6 +652,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		}
 		st.acct = out
 		st.fetchedAt = now
+		st.backoffUntil = time.Time{}
 		u.mu.Unlock()
 		return out
 	}

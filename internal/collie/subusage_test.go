@@ -1045,6 +1045,7 @@ func TestSubUsageAgyPartialSummaryMergesModelsAndBackfillsReset(t *testing.T) {
 	}
 
 	var includeGeminiSummary atomic.Bool
+	var modelsForbidden atomic.Bool
 	gemReset := now.Add(5 * time.Hour).Format(time.RFC3339)
 	gemWeekReset := now.Add(144 * time.Hour).Format(time.RFC3339)
 	partnerReset := now.Add(4*time.Hour + 50*time.Minute).Format(time.RFC3339)
@@ -1074,6 +1075,10 @@ func TestSubUsageAgyPartialSummaryMergesModelsAndBackfillsReset(t *testing.T) {
 				{"bucketId":"3p-5h","window":"5h","remainingFraction":1}
 			]}]}`)
 		case "/v1internal:fetchAvailableModels":
+			if modelsForbidden.Load() {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			fmt.Fprintf(w, `{"models":{
 				"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.83,"resetTime":%q}},
 				"claude-opus-5-5-high":{"quotaInfo":{"remainingFraction":1,"resetTime":%q}}
@@ -1113,6 +1118,13 @@ func TestSubUsageAgyPartialSummaryMergesModelsAndBackfillsReset(t *testing.T) {
 		w4[2].Label != "Partner 5H" || w4[2].ResetsAt != partnerReset ||
 		w4[3].Label != "Partner 7D" {
 		t.Fatalf("merged 4 windows mismatch: %+v", w4)
+	}
+
+	// 3. Single-sided 403 on fetchAvailableModels must NOT override a successful summary.
+	modelsForbidden.Store(true)
+	res403 := c.probeOne(context.Background(), "antigravity", "", "")
+	if res403.AuthFailed || res403.Account == nil || res403.Account.Status != "ok" || len(res403.Account.Windows) != 4 {
+		t.Fatalf("summary succeeded while fetchAvailableModels returned 403: got %+v", res403)
 	}
 }
 
@@ -1226,5 +1238,72 @@ func TestSubUsageHubHidesAgyErrorAndRunsParallelWithClaudeEndpoint(t *testing.T)
 	rows2 := slots2[0].Status.Sections[0].Rows
 	if len(rows2) != 2 || rows2[0].Label != "Codex" || rows2[1].Label != "Gemini" || len(rows2[1].Meters) != 3 {
 		t.Fatalf("expected Codex + recovered Gemini (3 meters), got %+v", rows2)
+	}
+}
+
+func TestSubUsageBackoffClearsWhenEnteringSnapshotBranch(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	curNow := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	var tokenValid atomic.Bool
+	tokenValid.Store(true)
+	var codexProbes atomic.Int32
+
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/sub-usage/inventory":
+			writeJSON(w, 200, subUsageInventory{
+				CollectedAt: curNow.Format(time.RFC3339),
+				Accounts: []subUsageInventoryItem{
+					{Provider: "codex", AccountHash: "hash-c1", PlanDisplay: "Pro 5x", TokenValid: tokenValid.Load(), HasSnapshot: true, TokenExpiresAt: curNow.Add(time.Hour).Format(time.RFC3339)},
+				},
+			})
+		case "/api/sub-usage/probe":
+			n := codexProbes.Add(1)
+			if n == 1 {
+				writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{Provider: "codex", AccountHash: "hash-c1", Status: "error", Error: "timeout"}})
+				return
+			}
+			writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{
+				Provider: "codex", AccountHash: "hash-c1", PlanDisplay: "Pro 5x", Status: "ok",
+				Windows: []subUsageWindow{{Kind: "weekly", Label: "7D", UsedPercent: 40, ResetsAt: curNow.Add(48 * time.Hour).Format(time.RFC3339), CheckedAt: curNow.Format(time.RFC3339)}},
+			}})
+		}
+	}))
+	defer nodeSrv.Close()
+
+	rw := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		u := *req.URL
+		u.Scheme = "http"
+		u.Host = strings.TrimPrefix(nodeSrv.URL, "http://")
+		r2 := req.Clone(req.Context())
+		r2.URL = &u
+		return http.DefaultTransport.RoundTrip(r2)
+	})}
+	h.s.herdr.attach(&Machine{ID: "node-b", Name: "node-b", Online: true, client: rw})
+	u := h.s.usageHub()
+	u.now = func() time.Time { return curNow }
+	h.s.localSubUsageCollector().home = t.TempDir()
+	cfg := parseSubUsageConfig(nil)
+
+	// 1. Initial probe fails and sets backoffUntil (1m).
+	_ = u.runTwoPhase(context.Background(), cfg, true)
+	if codexProbes.Load() != 1 {
+		t.Fatalf("probes after initial failure = %d, want 1", codexProbes.Load())
+	}
+
+	// 2. After backoff elapses, token becomes locally expired (eligible==0) with HasSnapshot=true.
+	curNow = curNow.Add(65 * time.Second)
+	tokenValid.Store(false)
+	_ = u.runTwoPhase(context.Background(), cfg, false)
+	if codexProbes.Load() != 2 {
+		t.Fatalf("probes after snapshot fallback = %d, want 2", codexProbes.Load())
+	}
+
+	// 3. Subsequent poll within RefreshEvery TTL must serve cache (backoffUntil was cleared) without re-probing!
+	curNow = curNow.Add(30 * time.Second)
+	_ = u.runTwoPhase(context.Background(), cfg, false)
+	if codexProbes.Load() != 2 {
+		t.Fatalf("snapshot result must be TTL-cached after backoff clears, got probes=%d", codexProbes.Load())
 	}
 }

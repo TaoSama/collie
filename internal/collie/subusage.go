@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -330,10 +331,21 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 			defer wg.Done()
 			cacheKeys[idx] = prov
 			if prov == "claude" {
-				if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip && res.Account != nil && res.Account.Status != "error" {
-					results[idx] = res.Account
-					cacheKeys[idx] = claudeEndpointProvider
-					return
+				if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip && res.Account != nil {
+					if res.Account.Status != "error" {
+						results[idx] = res.Account
+						cacheKeys[idx] = claudeEndpointProvider
+						return
+					}
+					c.mu.Lock()
+					prev, hasGood := c.lastGood[claudeEndpointProvider]
+					c.mu.Unlock()
+					if hasGood && now.Sub(prev.at) <= subUsageStaleKeep {
+						results[idx] = res.Account
+						cacheKeys[idx] = claudeEndpointProvider
+						return
+					}
+					log.Printf("subusage: hide claude-endpoint error (local): %s", sanitizeSubUsageText(res.Account.Error))
 				}
 			}
 			results[idx] = c.probeOne(ctx, prov, "", "").Account
@@ -362,6 +374,7 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 			}
 		}
 		if a.Status == "error" && (a.Provider == "claude" || a.Provider == "antigravity") {
+			log.Printf("subusage: hide %s error (local): %s", a.Provider, a.Error)
 			continue
 		}
 		accounts = append(accounts, *a)
