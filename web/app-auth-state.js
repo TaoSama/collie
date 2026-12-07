@@ -15,6 +15,9 @@ collieApp.register(function* (shared) {
     get readOpenPending() { return readOpenPending; }, set readOpenPending(value) { readOpenPending = value; },
     get readSending() { return readSending; }, set readSending(value) { readSending = value; },
     get sup() { return sup; }, set sup(value) { sup = value; },
+    get supFreshness() { return supFreshness; }, set supFreshness(value) { supFreshness = value; },
+    get nextFreshness() { return nextFreshness; },
+    get markSupFresh() { return markSupFresh; },
     get view() { return view; }, set view(value) { view = value; },
     get current() { return current; }, set current(value) { current = value; },
     get connect() { return connect; },
@@ -36,6 +39,8 @@ collieApp.register(function* (shared) {
       : (globalThis.CollieI18n?.t("login.badToken") ?? "令牌不对");
   }
   function showLogin() {
+    lastTasksVersion = undefined;
+    supFreshness = 0;
     const appEl = (0, shared.$)("#app");
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
@@ -192,19 +197,28 @@ collieApp.register(function* (shared) {
   const superRead = collieChatUnread.create();
   let readPlacement = 0, readOpenPending = false, readSending = false;
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
+  let freshnessSeq = 0, supFreshness = 0;
+  function nextFreshness() { return ++freshnessSeq; }
+  function markSupFresh() { supFreshness = nextFreshness(); return supFreshness; }
   let prevStatus = new Map();
   let view = null;     // "collie" | "auto" | "pane" | null
   let current = null;  // pane id when view === "pane"
 
+  let lastTasksVersion;
   function connect() {
     const ev = new EventSource("/api/events?workers=summary");
     let machineVersions;
     ev._opened = !!liveEv?._opened;
     ev.addEventListener("session-lifecycle", shared.lifecycleChanged);
+    ev.addEventListener("tasks-version", (e) => {
+      if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) shared.tasksVersionChanged?.();
+      lastTasksVersion = e.data;
+    });
     ev.addEventListener("super", (e) => {
       const previous = superRead.read;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
+      if (typeof markSupFresh === "function") markSupFresh();
       superRead.receive(sup.read);
       (0, shared.applyWorkbench)();
       (0, shared.notifyPending)();

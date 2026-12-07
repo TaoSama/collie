@@ -21,17 +21,27 @@ func TestTaskProjectsAggregateWorkersAndSurviveArchive(t *testing.T) {
 	source := writeTaskProjectFixture(t, sp, followupTestPath, "# Deploy both projects\n- panel-worker, extension-worker, panel-check\n")
 	start := changeTask(t, sp, now, TaskUpdate{Action: "start", Worker: "panel-worker"})
 
+	// While bound to panel-worker, another worker merely mentioned in Markdown does not hijack the project group.
 	res := call("GET", "/api/super/memory?area=tasks", nil)
 	var panel struct{ Files []memFile }
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &panel) != nil || len(panel.Files) != 1 || len(panel.Files[0].Projects) != 1 || panel.Files[0].Projects[0] != panelProject {
+		t.Fatalf("bound task panel: %d %s", res.Code, res.Body)
+	}
+	// Binding the second worker explicitly aggregates both projects and persists them through archive.
+	progress := changeTask(t, sp, now.Add(time.Minute), TaskUpdate{
+		Path: start.Path, Action: "progress", Worker: "extension-worker", Detail: "verify extension", Version: start.Version,
+	})
+	res = call("GET", "/api/super/memory?area=tasks", nil)
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &panel) != nil || len(panel.Files) != 1 || len(panel.Files[0].Projects) != 2 {
-		t.Fatalf("task panel: %d %s", res.Code, res.Body)
+		t.Fatalf("multi-project task panel: %d %s", res.Code, res.Body)
 	}
 	if got := panel.Files[0].Projects; got[0] != extensionProject || got[1] != panelProject {
 		t.Fatalf("projects = %+v", got)
 	}
 	sp.st.Workers["panel-worker"].Ended = true
+	sp.st.Workers["extension-worker"].Ended = true
 	res = call("POST", "/api/super/task", TaskUpdate{
-		Path: start.Path, Action: "close", Detail: "both verified", Version: start.Version, Outcome: taskOutcomeDone,
+		Path: start.Path, Action: "close", Detail: "both verified", Version: progress.Version, Outcome: taskOutcomeDone,
 	})
 	if res.Code != http.StatusOK {
 		t.Fatalf("close: %d %s", res.Code, res.Body)

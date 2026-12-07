@@ -29,6 +29,7 @@ type closedTaskFile struct {
 	memFile
 	ClosedAt time.Time `json:"closed_at,omitzero"`
 	Detail   string    `json:"detail,omitempty"`
+	archived bool
 }
 
 func (f closedTaskFile) date() time.Time {
@@ -148,8 +149,19 @@ func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFi
 		}
 	}
 	closed := sp.closedTaskDetails()
+	var newlyArchived []string
+	for name := range names {
+		if task, ok := closed[name]; ok && !task.archived {
+			if _, err := root.Lstat("tasks/" + name); errors.Is(err, fs.ErrNotExist) {
+				newlyArchived = append(newlyArchived, "tasks/"+name)
+			}
+		}
+	}
+	if len(newlyArchived) > 0 {
+		_ = sp.markTasksArchived(newlyArchived, time.Now())
+	}
 	for name, task := range closed {
-		if _, archived := names[name]; !archived && !task.ClosedAt.Before(since) {
+		if _, archived := names[name]; !archived && !task.archived && !task.ClosedAt.Before(since) {
 			// The user's task closes before the Router moves its Markdown file.
 			names[name] = "tasks/" + name
 		}
@@ -231,7 +243,7 @@ func (sp *Super) closedTaskDetails() map[string]closedTaskFile {
 	if sp.st != nil {
 		for path, task := range sp.st.TaskFollowups {
 			if !task.ClosedAt.IsZero() && validTaskPath(path) {
-				closed[filepath.Base(path)] = closedTaskFile{ClosedAt: task.ClosedAt, Detail: task.Detail}
+				closed[filepath.Base(path)] = closedTaskFile{ClosedAt: task.ClosedAt, Detail: task.Detail, archived: !task.ArchivedAt.IsZero()}
 			}
 		}
 	}

@@ -30,6 +30,7 @@ var (
 // the task's Markdown. Path is the stable name of that open task file.
 type TaskFollowup struct {
 	Path           string    `json:"path"`
+	CreatedAt      time.Time `json:"created_at,omitzero"`
 	Worker         string    `json:"worker,omitempty"`
 	WorkerCreated  time.Time `json:"worker_created,omitempty"`
 	Long           bool      `json:"long,omitempty"`
@@ -45,6 +46,7 @@ type TaskFollowup struct {
 	NextAt         time.Time `json:"next_at,omitzero"`
 	Manual         bool      `json:"manual,omitempty"`
 	ClosedAt       time.Time `json:"closed_at,omitempty"`
+	ArchivedAt     time.Time `json:"archived_at,omitzero"`
 	Version        uint64    `json:"version"`
 	OfflineAt      time.Time `json:"offline_at,omitempty"`
 	Missed         int       `json:"missed_reviews,omitempty"`
@@ -231,6 +233,7 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 		if current.Version != 0 {
 			return nil, errTaskConflict
 		}
+		next.CreatedAt = now
 		next.Long, next.NextAt = update.Long, now.Add(taskFirstReview)
 		if next.Long {
 			next.NextAt = now.Add(taskFirstLongCheck)
@@ -273,6 +276,9 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 			next.Projects = mergeTaskProjects(next.Projects, update.projects)
 		}
 		next.ClosedAt, next.NextAt, next.OfflineAt = now, time.Time{}, time.Time{}
+		if next.Outcome == taskOutcomeDone && taskArchivedOnDisk(sp.memDir(), next.Path) {
+			next.ArchivedAt = now
+		}
 		next.clearReview()
 	case "remind":
 		if update.At.IsZero() {

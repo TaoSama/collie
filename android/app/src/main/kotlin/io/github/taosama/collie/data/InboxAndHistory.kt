@@ -26,12 +26,13 @@ internal fun completedItems(payload: JSONObject?, now: Instant, zone: ZoneId): L
     return payload.objects("tasks").mapNotNull { entry ->
         val path = entry.string("path")
         val at = entry.instant("at") ?: return@mapNotNull null
-        if (!isTaskPath(path, archived = true) || !window.contains(at)) return@mapNotNull null
+        val validPath = isTaskPath(path, archived = true) || isTaskPath(path, archived = false)
+        if (!validPath || !window.contains(at)) return@mapNotNull null
         CompletedItem(
             path, entry.string("title").ifBlank { path.substringAfterLast('/').removeSuffix(".md") },
             at, projects(entry),
         )
-    }.distinctBy { it.path }.sortedByDescending { it.at }
+    }.distinctBy { it.path }.sortedWith(compareByDescending<CompletedItem> { it.at }.thenBy { it.path })
 }
 
 internal fun inboxItems(payload: JSONObject?): List<InboxItem> {

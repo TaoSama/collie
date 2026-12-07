@@ -105,7 +105,10 @@ collieApp.register(function* (shared) {
   });
   syncCrewStripVisibility();
   function renderSuperMain(opts) {
-    if (shared.holdChatQuoteRender(opts)) return;
+    if (shared.holdChatQuoteRender(opts)) {
+      if (shared.taskPanel && !shared.taskPanel.hidden) (0, shared.renderTaskPanel)();
+      return;
+    }
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     if (forceBottom) (0, shared.leaveHistory)();

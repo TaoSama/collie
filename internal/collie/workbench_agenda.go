@@ -250,15 +250,27 @@ func (sp *Super) wbAgendaHistory(ctx context.Context, day wbAgendaDay) ([]wbAgen
 	}
 	root := sp.wbAgendaTaskRoot()
 	defer closeWBAgendaTaskRoot(root)
+	var newlyArchived []string
 	for _, task := range closures {
 		path := taskArchivePath(task.Path)
 		body, found := wbAgendaTaskFile(root, path)
-		if !found {
+		if found {
+			if task.ArchivedAt.IsZero() && root != nil {
+				if _, err := root.Lstat(task.Path); os.IsNotExist(err) {
+					newlyArchived = append(newlyArchived, task.Path)
+				}
+			}
+		} else {
 			path = task.Path
 			body, _ = wbAgendaTaskFile(root, path)
 		}
 		rows = append(rows, wbAgendaRow{Title: completedTaskTitle(task.Path, body),
 			At: task.ClosedAt, Kind: "done", Source: "任务 · 已结案", Href: wbTaskMemoryLink(path)})
+	}
+	if len(newlyArchived) > 0 {
+		if err := sp.markTasksArchived(newlyArchived, time.Now()); err != nil {
+			log.Printf("persist archived task state: %v", err)
+		}
 	}
 	return rows, nil
 }

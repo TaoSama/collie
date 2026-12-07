@@ -232,8 +232,16 @@ func (sp *Super) taskDeliveryKeyLocked(path string) string {
 	if validTaskPath(path) {
 		task := sp.st.TaskFollowups[path]
 		info, err := os.Stat(filepath.Join(dir, path))
-		if err == nil && info.Mode().IsRegular() && (task == nil || task.ClosedAt.IsZero()) {
+		if err != nil || !info.Mode().IsRegular() {
+			return ""
+		}
+		if task == nil || task.ClosedAt.IsZero() {
 			return path
+		}
+		if task.Outcome == taskOutcomeDone && task.ArchivedAt.IsZero() {
+			if _, err := os.Lstat(filepath.Join(dir, taskArchivePath(path))); os.IsNotExist(err) {
+				return path
+			}
 		}
 		return ""
 	}
@@ -252,6 +260,11 @@ func (sp *Super) taskDeliveryKeyLocked(path string) string {
 	info, err := os.Lstat(filepath.Join(dir, path))
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
+	}
+	if task.ArchivedAt.IsZero() {
+		if err := sp.markTasksArchivedLocked([]string{key}, time.Now()); err != nil {
+			log.Printf("persist archived task state %s: %v", key, err)
+		}
 	}
 	return key
 }

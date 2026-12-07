@@ -61,6 +61,44 @@
 
   const donePath = (name) => /^tasks\/done\/[^/]+\.md$/.test(name);
   const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const compareLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const fallbackMs = (value) => { const ms = Date.parse(value || ""); return Number.isFinite(ms) && ms > 0 ? ms : 0; };
+  const parseExactTime = (value) => window.collieTime ? window.collieTime.parseExact(value) : (fallbackMs(value) || null);
+  const compareExactTime = (a, b) => window.collieTime ? window.collieTime.compareExact(a, b) : (fallbackMs(a) - fallbackMs(b));
+  function activeTaskDecision(followup, pendingIds, pendingAuthoritative) {
+    const raw = followup?.decision || "";
+    if (!raw) return "";
+    if (!pendingAuthoritative) return raw;
+    return pendingIds?.has(raw) ? raw : "";
+  }
+  function boundTaskWorkers(followup, allWorkers, textWorkers) {
+    const name = followup?.worker;
+    if (!name) return textWorkers || [];
+    const created = followup.worker_created;
+    const hasCreated = !!parseExactTime(created);
+    const pool = allWorkers || [];
+    if (hasCreated) {
+      return pool.filter((w) => !w.ended && w.name === name && compareExactTime(w.created_at, created) === 0);
+    }
+    let newest = null;
+    for (const w of pool) {
+      if (w.name !== name) continue;
+      if (!newest || compareExactTime(w.created_at, newest.created_at) > 0) newest = w;
+    }
+    return newest && !newest.ended ? [newest] : [];
+  }
+  function compareActiveTasks(a, b) {
+    const tier = (a.needsHuman ? 0 : 1) - (b.needsHuman ? 0 : 1);
+    if (tier !== 0) return tier;
+    const created = compareExactTime(b.followup?.created_at ?? b.created_at, a.followup?.created_at ?? a.created_at);
+    if (created !== 0) return created;
+    return compareLex(String(a.f?.name ?? a.path ?? ""), String(b.f?.name ?? b.path ?? ""));
+  }
+  function compareCompletedTasks(a, b) {
+    const closed = compareExactTime(b.at, a.at);
+    if (closed !== 0) return closed;
+    return compareLex(String(a.path || ""), String(b.path || ""));
+  }
 
   // A project ID, never the visible name, determines group membership.
   function projectLabels(tasks) {
@@ -135,10 +173,12 @@
       at = -Infinity;
       day = "";
     }
-    async function refresh() {
+    function invalidate() { at = -Infinity; }
+    async function refresh(force = false) {
       const now = new Date(), start = midnight(now).toISOString();
       if (day !== start) { clear(); day = start; }
-      if (request || now.getTime() - at < maxAge) return;
+      if (!force && (request || now.getTime() - at < maxAge)) return;
+      if (force) request?.abort();
       const controller = request = new AbortController();
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(maxAge)]);
       const params = new URLSearchParams({ from: start, to: midnight(now, 1).toISOString() });
@@ -155,8 +195,8 @@
       at = Date.now();
       onChange();
     }
-    return { clear, refresh, snapshot: () => midnight(new Date()).toISOString() === day ? snapshot : null };
+    return { clear, invalidate, refresh, snapshot: () => midnight(new Date()).toISOString() === day ? snapshot : null };
   }
 
-  window.collieTasks = { parse, parseCache, donePath, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, completionSource };
+  window.collieTasks = { parse, parseCache, donePath, activeTaskDecision, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, completionSource };
 })();

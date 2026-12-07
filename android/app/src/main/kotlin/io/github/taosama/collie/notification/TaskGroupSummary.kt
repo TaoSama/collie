@@ -123,7 +123,10 @@ internal fun summarizeTaskGroups(
         .map { (key, value) -> TaskGroup(key, value.first, value.second) }
 
     val recent = open
-        .sortedWith(compareByDescending<TaskItem> { it.updatedAt ?: Instant.EPOCH }.thenBy { it.title })
+        .sortedWith(
+            compareByDescending<TaskItem> { it.createdAt ?: Instant.EPOCH }
+                .thenBy { it.path },
+        )
         .take(3)
         .map { task ->
             TaskSummaryLine(

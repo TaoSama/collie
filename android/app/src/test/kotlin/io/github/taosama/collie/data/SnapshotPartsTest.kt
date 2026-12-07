@@ -260,14 +260,15 @@ class SnapshotPartsTest {
               {"path":"tasks/done/first.md","title":"提案","at":"2026-12-02T16:00:00Z"},
               {"path":"tasks/done/last.md","title":"交付","at":"2026-12-03T15:59:59Z"},
               {"path":"tasks/done/next.md","title":"核对","at":"2026-12-03T16:00:00Z"},
-              {"path":"tasks/active.md","title":"仍活跃","at":"2026-12-03T00:00:00Z"},
+              {"path":"tasks/just-closed.md","title":"刚关闭","at":"2026-12-03T00:00:00Z"},
+              {"path":"notes/other.md","title":"非任务","at":"2026-12-03T00:00:00Z"},
               {"path":"tasks/done/../escaped.md","title":"无效路径","at":"2026-12-03T00:00:00Z"}
             ]}
         """)
         val snapshot = SnapshotParts(completed = data)
         val zone = ZoneOffset.ofHours(8)
         assertEquals(
-            listOf("tasks/done/last.md", "tasks/done/first.md"),
+            listOf("tasks/done/last.md", "tasks/just-closed.md", "tasks/done/first.md"),
             snapshot.project(now, zone).completed.map { it.path },
         )
         assertEquals(

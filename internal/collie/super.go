@@ -147,6 +147,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if err := sp.loadTopicChatAt(); err != nil {
 		return nil, fmt.Errorf("load topic chat times: %w", err)
 	}
+	sp.syncArchivedTasksLocked(time.Now())
 	sp.recoverReceiptLaunches()
 	if sp.leaders, err = loadLeaderBook(db); err != nil {
 		return nil, err
@@ -176,6 +177,7 @@ func (sp *Super) notifySubscribersLocked() {
 }
 
 func (sp *Super) bumpTasksVersionLocked() {
+	sp.syncArchivedTasksLocked(time.Now())
 	if sp.s != nil {
 		sp.s.tasksVersion.Add(1)
 	}
@@ -187,6 +189,7 @@ func (sp *Super) bumpTasksVersion() {
 		sp.s.tasksVersion.Add(1)
 	}
 	sp.mu.Lock()
+	sp.syncArchivedTasksLocked(time.Now())
 	sp.notifySubscribersLocked()
 	sp.mu.Unlock()
 }

@@ -29,6 +29,7 @@ func (sp *Super) taskTriggerCurrentLocked(trigger *Trigger) bool {
 }
 
 func (sp *Super) tickTaskFollowupsLocked(now time.Time, answered map[string]bool) {
+	sp.syncArchivedTasksLocked(now)
 	for _, current := range sp.st.TaskFollowups {
 		if !current.ClosedAt.IsZero() {
 			continue

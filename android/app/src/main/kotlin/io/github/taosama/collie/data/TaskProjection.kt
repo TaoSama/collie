@@ -48,7 +48,6 @@ internal fun worker(
     )
 }
 
-private val taskStatusOrder = listOf("wait", "work", "ship", "review", "stalled", "offline", "idle")
 private val busyStates = setOf("working", "compacting", "starting", "waiting")
 
 internal fun taskItems(
@@ -86,8 +85,9 @@ internal fun taskItems(
         val decision = followup.string("decision").takeIf { !pendingAuthoritative || it in pendingIds }.orEmpty()
         val hasSettledDecision = followup.string("last_decision").isNotBlank() ||
             (followup.string("decision").isNotBlank() && decision.isBlank())
+        val needsHuman = decision.isNotBlank() || crew.any { it.status == "blocked" }
         val status = when {
-            decision.isNotBlank() || crew.any { it.status == "blocked" || it.name in pendingWorkerNames } -> "wait"
+            needsHuman || crew.any { it.name in pendingWorkerNames } -> "wait"
             working.isNotEmpty() -> "work"
             markdown.phase == "wait" && !hasSettledDecision -> "wait"
             markdown.phase == "ship" -> "ship"
@@ -105,6 +105,7 @@ internal fun taskItems(
             decision = decision,
             machineId = machineIds.singleOrNull().orEmpty(),
             long = followup?.optBoolean("long") == true,
+            createdAt = followup.instant("created_at"),
             updatedAt = followup.instant("last_progress_at") ?: file.instant("mod"),
             nextAt = followup.instant("next_at"),
             delivery = deliveries[path]?.let(::parseDelivery),
@@ -119,8 +120,14 @@ internal fun taskItems(
             statusFetchedAt = working.mapNotNull { it.statusFetchedAt }.maxOrNull()?.let {
                 if (tasksFetchedAt == null) it else minOf(it, tasksFetchedAt)
             },
+        ) to needsHuman
+    }.distinctBy { it.first.path }
+        .sortedWith(
+            compareBy<Pair<TaskItem, Boolean>> { if (it.second) 0 else 1 }
+                .thenByDescending { it.first.createdAt ?: Instant.EPOCH }
+                .thenBy { it.first.path },
         )
-    }.distinctBy { it.path }.sortedBy { taskStatusOrder.indexOf(it.status) }
+        .map { it.first }
 }
 
 internal fun projects(payload: JSONObject?): List<ProjectItem> =
