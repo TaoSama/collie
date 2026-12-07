@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -119,10 +120,24 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		fail(http.StatusConflict, "有已保存的启动设置尚未生效。请点「重启后生效」，或明确选择不同的启动配置。")
 		return
 	case target.awaitSource || alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
-		target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
-		sp.routerSwitch = &target
-		sp.changed()
+		if cur := sp.routerSwitch; cur != nil && cur.sameRequest(target) &&
+			cur.awaitSource == target.awaitSource && cur.pane == a.Pane &&
+			(cur.session == a.Session || cur.session == "") && sp.routerSwitchSourceLocked(*cur) {
+			if cur.session == "" && a.Session != "" {
+				cur.session = a.Session
+			}
+			cur.skipHandover = cur.skipHandover || target.skipHandover
+			target.skipHandover = cur.skipHandover
+		} else {
+			target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
+			sp.routerSwitch = &target
+			sp.changed()
+		}
 	default:
+		if err := sp.clearRouterRejectedLocked(); err != nil {
+			fail(http.StatusInternalServerError, err.Error())
+			return
+		}
 		sp.routerSwitch = nil
 		sp.selectAgentLocked(target)
 		sp.routerLaunchAt = time.Time{}
@@ -197,6 +212,32 @@ func (sp *Super) sameRouterSelectionLocked(target routerSelection) bool {
 	}
 	return target.source.Machine == target.Machine && target.source.Alias == target.Alias &&
 		*run == [2]string{target.Model, target.Effort}
+}
+
+func (sp *Super) clearRouterRejectedLocked() error {
+	turn := sp.routerTurn
+	if turn == nil || len(turn.Rejected) == 0 {
+		return nil
+	}
+	if !sp.saveRouterProgressLocked(turn.withoutRejected(), sp.routerFresh) {
+		return errors.New("无法清理原会话的退避状态，请重试")
+	}
+	return nil
+}
+
+func (target routerSelection) sameRequest(other routerSelection) bool {
+	if target.restart != other.restart || target.useSavedSettings != other.useSavedSettings {
+		return false
+	}
+	if target.useSavedSettings {
+		return true
+	}
+	return kinds[target.Kind] == kinds[other.Kind] &&
+		target.Machine == other.Machine &&
+		target.Alias == other.Alias &&
+		target.Model == other.Model &&
+		target.Effort == other.Effort &&
+		slices.Equal(target.Args, other.Args)
 }
 
 func (target routerSelection) matchesSaved() bool {

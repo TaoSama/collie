@@ -569,9 +569,12 @@ func TestRouterSwitchOverwritesQueuedTargetUntilHandoverStarts(t *testing.T) {
 	if w2.Code != http.StatusAccepted || sp.routerSwitch == nil || sp.routerSwitch.Model != "model-b" {
 		t.Fatalf("overwrite switch: %d %s switch=%+v", w2.Code, w2.Body, sp.routerSwitch)
 	}
+	queued := sp.routerSwitch
+	origAt := time.Now().Add(-(routerSwitchWait - time.Minute))
+	queued.requestedAt = origAt
 	w3 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-b","confirm":true}`)
-	if w3.Code != http.StatusAccepted || sp.routerSwitch == nil || sp.routerSwitch.Model != "model-b" {
-		t.Fatalf("idempotent switch: %d %s switch=%+v", w3.Code, w3.Body, sp.routerSwitch)
+	if w3.Code != http.StatusAccepted || sp.routerSwitch != queued || !sp.routerSwitch.requestedAt.Equal(origAt) {
+		t.Fatalf("idempotent switch should keep reservation and deadline: %d %s switch=%+v", w3.Code, w3.Body, sp.routerSwitch)
 	}
 
 	old.status = "idle"
@@ -693,6 +696,194 @@ func TestRouterSwitchSkipsHandoverDuringRejectedBackoff(t *testing.T) {
 			sp.tick(t.Context())
 			if rejected.Status != "delivered" || sp.routerTurn == nil || sp.routerTurn.Pane == pane {
 				t.Fatalf("queued rejected message did not deliver immediately to new Router: status=%s turn=%+v", rejected.Status, sp.routerTurn)
+			}
+		})
+	}
+}
+
+func TestRouterSwitchIdenticalRetryKeepsDeadline(t *testing.T) {
+	isolateHistory(t)
+	binCache.Store("agy", "/usr/bin/true")
+	t.Cleanup(func() { binCache.Delete("agy") })
+
+	for _, tc := range []struct {
+		name   string
+		first  func(*Super) *httptest.ResponseRecorder
+		second func(*Super) *httptest.ResponseRecorder
+		expect string // "keep" or "reset"
+	}{
+		{
+			name:   "identical model retry keeps original deadline",
+			first:  func(sp *Super) *httptest.ResponseRecorder { return requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-a","confirm":true}`) },
+			second: func(sp *Super) *httptest.ResponseRecorder { return requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-a","confirm":true}`) },
+			expect: "keep",
+		},
+		{
+			name:   "normalized kind alias retry keeps original deadline",
+			first:  func(sp *Super) *httptest.ResponseRecorder { return requestTestRouterSwitchBody(sp, `{"kind":"antigravity","machine":"","alias":"fast","confirm":true}`) },
+			second: func(sp *Super) *httptest.ResponseRecorder { return requestTestRouterSwitchBody(sp, `{"kind":"agy","machine":"","alias":"fast","model":"ignored","confirm":true}`) },
+			expect: "keep",
+		},
+		{
+			name:   "duplicate restart-with-handover keeps original deadline",
+			first:  requestSettingsRestart,
+			second: requestSettingsRestart,
+			expect: "keep",
+		},
+		{
+			name:   "different target replaces reservation and deadline",
+			first:  func(sp *Super) *httptest.ResponseRecorder { return requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-a","confirm":true}`) },
+			second: func(sp *Super) *httptest.ResponseRecorder { return requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-b","confirm":true}`) },
+			expect: "reset",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			sp.s.aliases.put("", aliasReport{RC: "~/.zshrc", Aliases: []LauncherAlias{{Name: "fast", Kind: "agy"}}}, nil)
+			pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+			f.panes[pane].status = "working"
+			f.panes[pane].log = "old-session.jsonl"
+
+			w1 := tc.first(sp)
+			if w1.Code != http.StatusAccepted || sp.routerSwitch == nil {
+				t.Fatalf("first request: %d %s", w1.Code, w1.Body)
+			}
+			first := sp.routerSwitch
+			origAt := time.Now().Add(-(routerSwitchWait - time.Minute))
+			first.requestedAt = origAt
+
+			w2 := tc.second(sp)
+			if w2.Code != http.StatusAccepted || sp.routerSwitch == nil {
+				t.Fatalf("second request: %d %s", w2.Code, w2.Body)
+			}
+			if tc.expect == "keep" {
+				if sp.routerSwitch != first || !sp.routerSwitch.requestedAt.Equal(origAt) {
+					t.Fatalf("identical retry reset reservation or deadline: got=%+v origAt=%v", sp.routerSwitch, origAt)
+				}
+				sp.mu.Lock()
+				sp.expireAgentSwitchLocked(origAt.Add(routerSwitchWait))
+				sp.mu.Unlock()
+				if sp.routerSwitch != nil || !strings.Contains(chatEvents(sp), "等待交接超时") {
+					t.Fatalf("switch did not expire at original deadline: switch=%+v events=%s", sp.routerSwitch, chatEvents(sp))
+				}
+				return
+			}
+			if sp.routerSwitch == first || !sp.routerSwitch.requestedAt.After(origAt) {
+				t.Fatalf("new target did not replace reservation and deadline: got=%+v origAt=%v", sp.routerSwitch, origAt)
+			}
+			sp.mu.Lock()
+			sp.expireAgentSwitchLocked(origAt.Add(routerSwitchWait))
+			sp.mu.Unlock()
+			if sp.routerSwitch == nil {
+				t.Fatal("replacement target expired at superseded deadline")
+			}
+		})
+	}
+}
+
+func TestRouterSwitchDirectLaunchAfterExitClearsRejectedBackoff(t *testing.T) {
+	isolateHistory(t)
+
+	for _, scenario := range []string{"rejected only", "rejected with unsettled triggers", "direct save failure", "move save failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			sp.st.Settings.DreamAt = "off"
+			sp.st.Settings.RouterModel = "initial-model"
+			pane := f.add("wOld", routerLabel, routerName, "agy", sp.routerDir())
+			old := f.panes[pane]
+			old.sim = true
+			old.log = filepath.Join(t.TempDir(), "old-session.jsonl")
+			if err := os.WriteFile(old.log, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.onCreate = func(p *fakePane) { p.sim = true }
+
+			var delivered *Trigger
+			if scenario == "rejected with unsettled triggers" {
+				delivered = sp.Ingest("chat", mainThread, "you", "earlier delivered work", "", routerName, "")
+				sp.tick(t.Context())
+				if delivered.Status != "delivered" || sp.routerTurn == nil {
+					t.Fatalf("setup delivered turn failed: status=%s turn=%+v", delivered.Status, sp.routerTurn)
+				}
+			}
+
+			rejected := sp.Ingest("chat", mainThread, "you", "rejected work", "", routerName, "")
+			batch := []*Trigger{rejected}
+			if !sp.beginDeliveryLocked(routerName, pane, batch, false) {
+				t.Fatal("journal rejected delivery")
+			}
+			sp.deliveryRejectedLocked(routerName, pane, batch, "Send Message Error: Failed to start a conversation")
+			if sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 1 || !sp.routerTurn.RetryAt.After(time.Now()) {
+				t.Fatalf("expected rejected backoff turn, got %+v", sp.routerTurn)
+			}
+
+			w1 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-a","confirm":true}`)
+			if w1.Code != http.StatusAccepted || sp.routerSwitch == nil {
+				t.Fatalf("first switch: %d %s", w1.Code, w1.Body)
+			}
+
+			if scenario == "move save failure" {
+				if _, err := sp.db.Exec(`CREATE TRIGGER reject_turn_update BEFORE UPDATE ON kv
+					WHEN NEW.k = 'router_turn' BEGIN SELECT RAISE(ABORT, 'fixture'); END`); err != nil {
+					t.Fatal(err)
+				}
+				sp.tick(t.Context())
+				if sp.st.Settings.RouterModel != "initial-model" || f.count("workspace.close") != 0 || f.count("agent.start") != 0 ||
+					sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 1 ||
+					!strings.Contains(chatEvents(sp), "无法清理原会话的退避状态") {
+					t.Fatalf("moveRouter save failure leaked state: model=%q closed=%d started=%d turn=%+v events=%s",
+						sp.st.Settings.RouterModel, f.count("workspace.close"), f.count("agent.start"), sp.routerTurn, chatEvents(sp))
+				}
+				return
+			}
+
+			if err := sp.s.herdr.Call(t.Context(), "workspace.close", map[string]any{"workspace_id": "wOld"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "direct save failure" {
+				if _, err := sp.db.Exec(`CREATE TRIGGER reject_turn_update BEFORE UPDATE ON kv
+					WHEN NEW.k = 'router_turn' BEGIN SELECT RAISE(ABORT, 'fixture'); END`); err != nil {
+					t.Fatal(err)
+				}
+				w2 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-b","confirm":true}`)
+				if w2.Code != http.StatusInternalServerError || sp.st.Settings.RouterModel != "initial-model" ||
+					f.count("agent.start") != 0 || sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 1 {
+					t.Fatalf("direct launch save failure leaked state: %d %s model=%q started=%d turn=%+v",
+						w2.Code, w2.Body, sp.st.Settings.RouterModel, f.count("agent.start"), sp.routerTurn)
+				}
+				return
+			}
+
+			w2 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-b","confirm":true}`)
+			if w2.Code != http.StatusAccepted || sp.routerSwitch != nil || sp.st.Settings.RouterModel != "model-b" {
+				t.Fatalf("direct launch after exit failed: %d %s switch=%+v model=%q", w2.Code, w2.Body, sp.routerSwitch, sp.st.Settings.RouterModel)
+			}
+			launchRouter(t, sp)
+			if f.count("agent.start") != 1 {
+				t.Fatalf("replacement did not start: %d", f.count("agent.start"))
+			}
+			if scenario == "rejected with unsettled triggers" {
+				if sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 0 || !slices.Equal(sp.routerTurn.Triggers, []string{delivered.ID}) {
+					t.Fatalf("direct launch did not preserve triggers while clearing backoff: %+v", sp.routerTurn)
+				}
+				sp.tick(t.Context())
+				if sp.routerTurn == nil || sp.routerTurn.Pane == pane ||
+					len(f.panes[sp.routerTurn.Pane].said) == 0 || !strings.Contains(f.panes[sp.routerTurn.Pane].said[0], delivered.ID) {
+					t.Fatalf("new Router did not immediately receive handoff: turn=%+v", sp.routerTurn)
+				}
+				if rejected.Status != "queued" {
+					t.Fatalf("rejected trigger should stay queued until handoff settles: %s", rejected.Status)
+				}
+				return
+			}
+			if sp.routerTurn != nil {
+				t.Fatalf("direct launch left stale rejected turn: %+v", sp.routerTurn)
+			}
+			sp.tick(t.Context())
+			if rejected.Status != "delivered" || sp.routerTurn == nil || sp.routerTurn.Pane == pane {
+				t.Fatalf("queued rejected message did not deliver immediately after direct launch: status=%s turn=%+v", rejected.Status, sp.routerTurn)
 			}
 		})
 	}
