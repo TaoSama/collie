@@ -58,7 +58,9 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
   let headRect = { height: 61, bottom: 61 }, chatTop = 100, composerTop = 740, inputBoxTop = 820;
   let ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 746, height: 28 }) };
   let pendingWrap = { hidden: false, getBoundingClientRect: () => ({ top: 782, height: 32 }) };
-  let updateBar = null, resizeCb = null, mutationCb = null;
+  let updateBar = null, decH = 0, resizeCb = null;
+  const decidedEl = { hidden: true, getBoundingClientRect: () => ({ height: decH }) };
+  const mutationCbs = [];
   const rootProps = new Map(), observed = new Set();
   const panel = element();
   panel.offsetTop = 40;
@@ -86,7 +88,7 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
     innerWidth: 1440,
     document: {
       body: {},
-      getElementById: (id) => id === "update-bar" ? updateBar : null,
+      getElementById: (id) => id === "update-bar" ? updateBar : id === "decided" ? decidedEl : null,
       documentElement: { style: { setProperty: (k, v) => rootProps.set(k, v), removeProperty: (k) => rootProps.delete(k) } },
     },
     ResizeObserver: class {
@@ -94,7 +96,7 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
       observe(el) { observed.add(el); }
       unobserve(el) { observed.delete(el); }
     },
-    MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
+    MutationObserver: class { constructor(cb) { mutationCbs.push(cb); } observe() {} },
   });
   const { value } = mod.next();
   mod.next();
@@ -130,18 +132,27 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
   assert.equal(layout.get("--pending-list-lift"), "0px");
   assert.equal(layout.get("--composer-overlay-max"), "127px");
 
-  // Dynamic #update-bar insertion, wrap growth, and removal keep --update-bar-h exact.
+  // Dynamic #update-bar insertion, wrap growth, removal, and #decided visibility sync.
   let ubH = 36;
   updateBar = { hidden: false, getBoundingClientRect: () => ({ height: ubH }) };
-  mutationCb();
+  mutationCbs[0]();
   assert.equal(rootProps.get("--update-bar-h"), "36px");
   assert.equal(observed.has(updateBar), true);
   ubH = 55.2;
   resizeCb();
   assert.equal(rootProps.get("--update-bar-h"), "56px");
+  decidedEl.hidden = false;
+  decH = 43.4;
+  mutationCbs[1]();
+  assert.equal(rootProps.get("--decided-h"), "44px");
+  assert.equal(observed.has(decidedEl), true);
+  decidedEl.hidden = true;
+  decH = 0;
+  mutationCbs[1]();
+  assert.equal(rootProps.has("--decided-h"), false);
   const prevUb = updateBar;
   updateBar = null;
-  mutationCb();
+  mutationCbs[0]();
   assert.equal(rootProps.has("--update-bar-h"), false);
   assert.equal(observed.has(prevUb), false);
 });
@@ -153,10 +164,13 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
   const compactCSS = readWeb("app-compact-layout.css");
   const composerCSS = readWeb("app-composer.css");
 
-  // #5 foldable 761-1000px #update-bar + dual-banner stagger with --update-bar-h.
+  // #5 foldable 761-1000px #update-bar + dual-banner stagger + header margin reservation above .crew-strip.
   const foldableBlock = devCSS.slice(devCSS.indexOf("@media (min-width: 761px) and (max-width: 1000px)"));
   assert.match(foldableBlock, /body:has\(#v-collie:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--collie-head-h,\s*64px\)\s*\+\s*8px/);
   assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#v-collie:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--update-bar-h,\s*48px\)\s*\+\s*16px/);
+  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*16px\)/);
+  assert.match(decCSS, /\.main:has\(>\s*#decided:not\(\[hidden\]\)\)\s*>\s*#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--decided-h,\s*48px\)\s*\+\s*16px\)/);
+  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#decided:not\(\[hidden\]\)\)\s*>\s*#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*var\(--decided-h,\s*48px\)\s*\+\s*24px\)/);
 
   // #6 & #9 overlays use dynamic --composer-overlay-max and --pending-list-lift.
   assert.match(topicsCSS, /\.ptx-bar\s*\{[^}]*position:\s*relative/);
@@ -257,47 +271,101 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
   for (const [w, h] of [[820, 900], [390, 844]]) {
     const { ctx, page } = await open(w, h);
     try {
+      const checkBanners = () => page.evaluate(() => {
+        const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
+        const ubEl = document.querySelector("#update-bar");
+        const dcEl = document.querySelector("#decided");
+        const ub = ubEl && !ubEl.hidden ? ubEl.getBoundingClientRect() : null;
+        const dc = dcEl && !dcEl.hidden ? dcEl.getBoundingClientRect() : null;
+        const crewStrip = document.querySelector("#v-collie .crew-strip").getBoundingClientRect();
+        const links = [...document.querySelectorAll("#v-collie .crew a.chip")].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth;
+        });
+        const hits = links.map((el) => {
+          const r = el.getBoundingClientRect();
+          const cx = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1);
+          const hit = document.elementFromPoint(cx, r.top + r.height / 2);
+          return !!hit && (hit === el || el.contains(hit));
+        });
+        const lowestBanner = Math.max(ub?.bottom ?? 0, dc?.bottom ?? 0);
+        return {
+          ubGap: ub ? ub.top - hd.bottom : null,
+          dcHeadGap: dc ? dc.top - hd.bottom : null,
+          dcUbGap: ub && dc ? dc.top - ub.bottom : null,
+          crewGap: crewStrip.top - lowestBanner,
+          linkCount: links.length,
+          allCrewLinksHit: links.length > 0 && hits.every(Boolean),
+        };
+      });
+      const settle = async () => {
+        await page.waitForTimeout(60);
+        await page.evaluate(() => Promise.all(
+          [...document.querySelectorAll("#update-bar, #decided")].flatMap((el) => el.getAnimations().map((a) => a.finished.catch(() => {}))),
+        ));
+        await page.waitForTimeout(40);
+      };
       await page.evaluate(() => {
-        const d = document.querySelector("#decided");
-        d.querySelector(".t").textContent = "Decision handled on another device";
-        d.hidden = false;
         const ub = document.createElement("button");
         ub.id = "update-bar"; ub.type = "button"; ub.textContent = "A new version of Collie is available. Click to reload";
         document.body.append(ub);
       });
-      await page.waitForTimeout(100);
-      const r = await page.evaluate(() => {
-        const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
-        const ub = document.querySelector("#update-bar").getBoundingClientRect();
-        const dc = document.querySelector("#decided").getBoundingClientRect();
-        return { ubGap: ub.top - hd.bottom, dcGap: dc.top - ub.bottom };
+      await settle();
+      const rUb = await checkBanners();
+      assert.ok(rUb.ubGap >= 6 && rUb.crewGap >= 4 && rUb.allCrewLinksHit, `${w}x${h} update-only: ${JSON.stringify(rUb)}`);
+      await page.evaluate(() => {
+        const d = document.querySelector("#decided");
+        d.querySelector(".t").textContent = "Decision handled on another device";
+        d.hidden = false;
       });
-      assert.ok(r.ubGap >= 6, `${w}x${h} update-bar gap: ${r.ubGap}`);
-      assert.ok(r.dcGap >= 6, `${w}x${h} decided vs update-bar gap: ${r.dcGap}`);
+      await settle();
+      const rBoth = await checkBanners();
+      assert.ok(rBoth.ubGap >= 6 && rBoth.dcUbGap >= 6 && rBoth.crewGap >= 4 && rBoth.allCrewLinksHit, `${w}x${h} dual: ${JSON.stringify(rBoth)}`);
+      await page.evaluate(() => document.querySelector("#update-bar")?.remove());
+      await settle();
+      const rDc = await checkBanners();
+      assert.ok(rDc.dcHeadGap >= 6 && rDc.crewGap >= 4 && rDc.allCrewLinksHit, `${w}x${h} decided-only: ${JSON.stringify(rDc)}`);
     } finally { await ctx.close(); }
   }
   const { ctx, page } = await open(844, 390);
   try {
+    const viewerH = () => page.evaluate(() => document.querySelector("#v-collie .viewer").getBoundingClientRect().height);
     const checkOverlay = async (sel) => page.evaluate((s) => {
       const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
       const hs = document.querySelector("#collie-hdr-slots .hs-trigger").getBoundingClientRect();
+      const ptx = document.querySelector("#ptx-bar").getBoundingClientRect();
       const ov = document.querySelector(s).getBoundingClientRect();
       const hit = document.elementFromPoint(hs.left + hs.width / 2, hs.top + hs.height / 2);
-      return { gap: ov.top - hd.bottom, hitsTrigger: !!hit?.closest?.(".hs-trigger") };
+      return {
+        headGap: ov.top - hd.bottom,
+        ptxGap: ptx.top - ov.bottom,
+        hitsTrigger: !!hit?.closest?.(".hs-trigger"),
+      };
     }, sel);
+    const vhBefore = await viewerH();
     await page.click("[data-ptx-bar-toggle]");
     await page.waitForSelector(".ptx-bar-panel");
-    const tp = await checkOverlay(".ptx-bar-panel");
-    assert.ok(tp.gap >= 4 && tp.hitsTrigger, JSON.stringify(tp));
+    const tp1 = await checkOverlay(".ptx-bar-panel");
+    const vhAfterTp1 = await viewerH();
+    assert.ok(tp1.headGap >= 4 && tp1.ptxGap >= 4 && tp1.hitsTrigger && Math.abs(vhAfterTp1 - vhBefore) <= 0.5, JSON.stringify({ tp1, vhBefore, vhAfterTp1 }));
+    await page.click("[data-ptx-bar-toggle]");
     await page.click("[data-toggle-pending]");
     await page.waitForSelector("#pending-list:not([hidden])");
     const pl1 = await checkOverlay("#pending-list");
-    assert.ok(pl1.gap >= 4 && pl1.hitsTrigger, JSON.stringify(pl1));
+    assert.ok(pl1.headGap >= 4 && pl1.ptxGap >= 4 && pl1.hitsTrigger, JSON.stringify(pl1));
+    await page.click("[data-toggle-pending]");
     await page.click(".ptx-chip[data-ptx-filter='Topic A']");
     await page.waitForSelector(".ptx-bar-note");
+    const vhFilteredBefore = await viewerH();
+    await page.click("[data-ptx-bar-toggle]");
+    await page.waitForSelector(".ptx-bar-panel");
+    const tp2 = await checkOverlay(".ptx-bar-panel");
+    const vhFilteredAfter = await viewerH();
+    assert.ok(tp2.headGap >= 4 && tp2.ptxGap >= 4 && tp2.hitsTrigger && Math.abs(vhFilteredAfter - vhFilteredBefore) <= 0.5, JSON.stringify({ tp2, vhFilteredBefore, vhFilteredAfter }));
+    await page.click("[data-ptx-bar-toggle]");
     await page.click("[data-toggle-pending]");
     await page.waitForSelector("#pending-list:not([hidden])");
     const pl2 = await checkOverlay("#pending-list");
-    assert.ok(pl2.gap >= 4 && pl2.hitsTrigger, JSON.stringify(pl2));
+    assert.ok(pl2.headGap >= 4 && pl2.ptxGap >= 4 && pl2.hitsTrigger, JSON.stringify(pl2));
   } finally { await ctx.close(); }
 });
