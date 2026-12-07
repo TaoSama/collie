@@ -93,16 +93,12 @@ func scanDescendantTopics(db *sql.DB, mem map[string]*Entry, rootID, otherThan s
 	return unique, false, len(frontier) == 0
 }
 
-type ancestorResult struct {
-	topic    string
-	resolved bool
-}
-
 // expandTopicQuoteChain fills in untagged (topic == "") main-chat entries
 // connected by explicit re.entry quotes (ancestors and replies) so option
-// picks and quoted replies never break a topic read. Cross-topic chains and
-// chains whose ancestor exceeds topicChainMaxHops edges stay strictly excluded.
-func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry) {
+// picks and quoted replies never break a topic read. Both upward and downward
+// adoption share resolveEntryTopic with the write path so cross-topic chains
+// and chains whose ancestor exceeds topicChainMaxHops edges stay strictly excluded.
+func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry, workerTopics map[string]string) {
 	if len(byID) == 0 {
 		return
 	}
@@ -112,7 +108,10 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry) 
 		}
 		return e
 	}
-	cache := make(map[string]*Entry, len(mem))
+	cache := make(map[string]*Entry, len(byID)+len(mem))
+	for id, e := range byID {
+		cache[id] = e
+	}
 	for id, m := range mem {
 		cache[id] = m
 	}
@@ -130,62 +129,31 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry) 
 		cache[id] = found
 		return found
 	}
-	ancCache := map[string]ancestorResult{}
-	ancestorTopic := func(start *Entry) ancestorResult {
-		if start == nil {
-			return ancestorResult{resolved: true}
-		}
-		if r, ok := ancCache[start.ID]; ok {
+	workerTopic := func(w string) string { return workerTopics[w] }
+	descCache := map[string]descTopicScan{}
+	scanDesc := func(id string) descTopicScan {
+		if r, ok := descCache[id]; ok {
 			return r
 		}
-		seen := map[string]bool{}
-		res := ancestorResult{resolved: true}
-		for cur, edges := start, 0; cur != nil; edges++ {
-			if !isTopicTalkEntry(cur) {
-				break
-			}
-			if cur.Topic != "" {
-				res.topic = cur.Topic
-				break
-			}
-			if seen[cur.ID] {
-				break
-			}
-			seen[cur.ID] = true
-			if cur.Re == nil || cur.Re.Entry == "" {
-				break
-			}
-			if edges == topicChainMaxHops {
-				res.resolved = false
-				break
-			}
-			cur = lookup(cur.Re.Entry)
-		}
-		ancCache[start.ID] = res
-		return res
+		u, conflict, complete := scanDescendantTopics(sp.db, mem, id, "")
+		r := descTopicScan{unique: u, conflict: conflict, complete: complete}
+		descCache[id] = r
+		return r
 	}
-	conflictCache := map[string]bool{}
-	canAdoptAncestor := func(e *Entry) bool {
+	topicCache := map[string]string{}
+	canAdopt := func(e *Entry) bool {
 		if !isTopicTalkEntry(e) {
 			return false
 		}
 		if e.Topic != "" {
 			return e.Topic == name
 		}
-		anc := ancestorTopic(e)
-		if !anc.resolved {
-			return false
-		}
-		if anc.topic != "" {
-			return anc.topic == name
-		}
-		v, ok := conflictCache[e.ID]
+		resolved, ok := topicCache[e.ID]
 		if !ok {
-			_, conflict, complete := scanDescendantTopics(sp.db, mem, e.ID, name)
-			v = conflict || !complete
-			conflictCache[e.ID] = v
+			resolved = resolveEntryTopic(e, lookup, workerTopic, scanDesc)
+			topicCache[e.ID] = resolved
 		}
-		return !v
+		return resolved == name
 	}
 	extra := 0
 	frontier := make([]*Entry, 0, len(byID))
@@ -209,7 +177,7 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry) 
 		var dbIDs []string
 		for _, id := range need {
 			if m, ok := cache[id]; ok {
-				if m != nil && byID[m.ID] == nil && canAdoptAncestor(m) && extra < topicReadLimit {
+				if m != nil && byID[m.ID] == nil && canAdopt(m) && extra < topicReadLimit {
 					byID[m.ID] = m
 					next = append(next, m)
 					extra++
@@ -232,7 +200,7 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry) 
 			}
 		}
 		for _, e := range loaded {
-			if byID[e.ID] == nil && canAdoptAncestor(e) && extra < topicReadLimit {
+			if byID[e.ID] == nil && canAdopt(e) && extra < topicReadLimit {
 				byID[e.ID] = e
 				next = append(next, e)
 				extra++
@@ -254,6 +222,9 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry) 
 			if byID[m.ID] != nil || !isTopicTalkEntry(m) || m.Topic != "" || m.Re == nil || !parentSet[m.Re.Entry] {
 				continue
 			}
+			if !canAdopt(m) {
+				continue
+			}
 			byID[m.ID] = m
 			next = append(next, m.ID)
 			extra++
@@ -261,18 +232,25 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry) 
 				break
 			}
 		}
-		queryByIDChunks(sp.db, childFrontier, func(ph string, chunk []string) (string, []any) {
-			return `SELECT data FROM entries WHERE data->>'$.re.entry' IN (` + ph +
-				`) AND (thread = ? OR thread = '') AND COALESCE(data->>'topic', '') = '' AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
-				idsToAny(chunk, mainThread, max(0, topicReadLimit-extra))
-		}, func(e *Entry) {
-			e = resolve(e)
-			if byID[e.ID] == nil && isTopicTalkEntry(e) && e.Topic == "" && extra < topicReadLimit {
-				byID[e.ID] = e
-				next = append(next, e.ID)
-				extra++
+		if extra < topicReadLimit {
+			var loaded []*Entry
+			queryByIDChunks(sp.db, childFrontier, func(ph string, chunk []string) (string, []any) {
+				return `SELECT data FROM entries WHERE data->>'$.re.entry' IN (` + ph +
+					`) AND (thread = ? OR thread = '') AND COALESCE(data->>'topic', '') = '' AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
+					idsToAny(chunk, mainThread, max(0, topicReadLimit-extra))
+			}, func(e *Entry) {
+				e = resolve(e)
+				cache[e.ID] = e
+				loaded = append(loaded, e)
+			})
+			for _, e := range loaded {
+				if byID[e.ID] == nil && isTopicTalkEntry(e) && e.Topic == "" && canAdopt(e) && extra < topicReadLimit {
+					byID[e.ID] = e
+					next = append(next, e.ID)
+					extra++
+				}
 			}
-		})
+		}
 		childFrontier = next
 	}
 }
