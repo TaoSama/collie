@@ -16,9 +16,10 @@ private val TRUSTED_DOWNLOAD_HOSTS = setOf(
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 )
-private val NEXT_LINK_REGEX = Regex("""<([^>]+)>\s*;\s*rel="next"""")
-private const val OFFICIAL_RELEASES_API_PATH = "/repos/$OFFICIAL_REPO_PATH/releases"
+private const val TAG_REF_PREFIX = "refs/tags/"
 private const val MAX_NOTE_LINES = 4
+
+internal data class OfficialAndroidTag(val tag: String, val version: SemVer)
 
 internal fun parseAndroidTag(tag: String): SemVer? {
     val match = ANDROID_TAG_REGEX.matchEntire(tag.trim()) ?: return null
@@ -41,38 +42,36 @@ internal fun isCandidateVersionNewer(installed: InstalledAppVersion, candidate: 
     return candidate > current
 }
 
-internal fun selectHighestOfficialRelease(releasesJson: String, rom: PhoneRom): OfficialRelease? =
-    selectHighestOfficialRelease(listOf(releasesJson), rom)
-
-internal fun selectHighestOfficialRelease(releasesPages: List<String>, rom: PhoneRom): OfficialRelease? {
-    var best: OfficialRelease? = null
-    for (releasesJson in releasesPages) {
-        val array = try {
-            JSONArray(releasesJson)
-        } catch (_: JSONException) {
-            throw IOException("Invalid GitHub Releases JSON")
-        }
-        for (index in 0 until array.length()) {
-            val entry = array.optJSONObject(index) ?: continue
-            val parsed = parseReleaseEntry(entry, rom) ?: continue
-            if (best == null || parsed.version > best.version) {
-                best = parsed
-            }
-        }
+internal fun parseOfficialAndroidTags(refsJson: String): List<OfficialAndroidTag> {
+    val array = try {
+        JSONArray(refsJson)
+    } catch (_: JSONException) {
+        throw IOException("Invalid GitHub matching-refs JSON")
     }
-    return best
+    val seen = linkedMapOf<SemVer, OfficialAndroidTag>()
+    for (index in 0 until array.length()) {
+        val entry = array.optJSONObject(index) ?: continue
+        val ref = entry.optString("ref").trim()
+        if (!ref.startsWith(TAG_REF_PREFIX)) continue
+        val tag = ref.removePrefix(TAG_REF_PREFIX)
+        val version = parseAndroidTag(tag) ?: continue
+        seen.putIfAbsent(version, OfficialAndroidTag(tag, version))
+    }
+    return seen.values.sortedByDescending { it.version }
 }
 
-internal fun parseNextReleasesPageUrl(linkHeader: String?): String? {
-    if (linkHeader.isNullOrBlank()) return null
-    val rawNext = NEXT_LINK_REGEX.find(linkHeader)?.groupValues?.get(1)?.trim() ?: return null
-    val parsed = rawNext.toHttpUrlOrNull() ?: return null
-    val valid = parsed.isHttps &&
-        parsed.host.equals("api.github.com", ignoreCase = true) &&
-        parsed.encodedPath.equals(OFFICIAL_RELEASES_API_PATH, ignoreCase = true) &&
-        parsed.username.isEmpty() &&
-        parsed.password.isEmpty()
-    return if (valid) parsed.toString() else null
+internal fun parseOfficialReleaseByTag(
+    releaseJson: String,
+    expectedTag: String,
+    rom: PhoneRom,
+): OfficialRelease? {
+    val entry = try {
+        JSONObject(releaseJson)
+    } catch (_: JSONException) {
+        throw IOException("Invalid GitHub Release JSON")
+    }
+    val parsed = parseReleaseEntry(entry, rom) ?: return null
+    return parsed.takeIf { it.tag == expectedTag }
 }
 
 private fun parseReleaseEntry(entry: JSONObject, rom: PhoneRom): OfficialRelease? {

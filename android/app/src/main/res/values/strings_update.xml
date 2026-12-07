@@ -4,17 +4,13 @@
     <string name="update_version_format">v%1$s (%2$d)</string>
     <string name="update_channel_official">正式版</string>
     <string name="update_channel_custom">自用包</string>
-    <string name="update_channel_local_dev">本地调试版</string>
     <string name="update_official_only">仅限官方发布版本</string>
-    <string name="update_local_dev_subtitle">仅查官方版本，不覆盖安装</string>
     <string name="update_check">检查更新</string>
     <string name="update_up_to_date">已是最新</string>
     <string name="update_available">有新版本</string>
     <string name="update_checking_detail">正在检查官方最新版本…</string>
     <string name="update_action_update_to">更新到 v%1$s</string>
     <string name="update_official_verify_hint">官方发布包 · 下载后核验完整性与签名再交系统安装</string>
-    <string name="update_local_dev_notice">本地调试包仅查看官方更新说明，不在包内覆盖安装。</string>
-    <string name="update_view_notes">查看说明</string>
     <string name="update_downloading_pill">下载中 %1$d%%</string>
     <string name="update_downloading_title">正在下载 v%1$s</string>
     <string name="update_downloading_bytes">%1$s / %2$s</string>
@@ -36,13 +32,9 @@
     <string name="update_fail_download_pill">下载失败</string>
     <string name="update_fail_download_detail">下载中断（网络连接异常），安装包未下载完成，请重试。</string>
     <string name="update_fail_verify_pill">校验失败</string>
-    <string name="update_fail_verify_missing_apk">此官方发布版本没有可用安装包，已停止更新。</string>
-    <string name="update_fail_verify_missing_checksum">此官方发布版本缺少校验清单或对应条目，已停止更新。</string>
-    <string name="update_fail_verify_version">安装包版本号未高于当前已安装版本，已拦截安装。</string>
-    <string name="update_fail_verify_mismatch">安装包核验未通过（摘要、包名或签名不匹配），已拦截安装并清除临时文件。</string>
+    <string name="update_fail_verify_mismatch">安装包核验未通过（缺官方校验条目或摘要/包名/签名不匹配），已拦截安装并清除临时文件。</string>
     <string name="update_fail_cancel_pill">已取消安装</string>
     <string name="update_fail_cancel_detail">已取消安装。已通过核验的 v%1$s 安装包仍保留，可再次发起安装确认。</string>
-    <string name="update_fail_cancel_detail_generic">已取消安装，请重新检查更新后重试。</string>
     <string name="update_fail_rejected_pill">系统拒绝安装</string>
     <string name="update_fail_rejected_detail">系统拒绝安装（可能因存储不足、策略限制或安装被中止），请检查系统提示后重试。</string>
 </resources>

@@ -2,9 +2,7 @@ package io.github.taosama.collie.update
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.util.Log
-import io.github.taosama.collie.R
 import io.github.taosama.collie.diagnostics.PhoneRom
 import io.github.taosama.collie.diagnostics.deviceRom
 import kotlinx.coroutines.CancellationException
@@ -22,6 +20,7 @@ import java.io.File
 import java.io.IOException
 
 private const val CONTROLLER_TAG = "CollieUpdate"
+private const val MAX_TAG_LOOKUPS = 5
 
 internal class AppUpdateController internal constructor(
     private val readInstalledVersion: () -> InstalledAppVersion,
@@ -46,6 +45,8 @@ internal class AppUpdateController internal constructor(
     private var awaitingPermissionReturn: Boolean = false
     private var isForeground: Boolean = initiallyForeground
     private var activeSessionId: Int? = null
+    private var committingSession: Boolean = false
+    private val abandonedSessionIds = mutableSetOf<Int>()
     private var pendingConfirmIntent: Intent? = null
     private var userActionPrompted: Boolean = false
 
@@ -80,30 +81,33 @@ internal class AppUpdateController internal constructor(
         _state.value = AppUpdateState.Checking
         activeJob = scope.launch {
             try {
-                val pages = client.fetchOfficialReleasesPages()
+                val tagsJson = client.fetchOfficialAndroidTagsJson()
                 if (downloadGeneration != attemptId) return@launch
-                val latest = selectHighestOfficialRelease(pages, readRom())
-                if (latest == null || !isCandidateVersionNewer(installedNow, latest.version)) {
+                val newerTags = parseOfficialAndroidTags(tagsJson)
+                    .filter { isCandidateVersionNewer(installedNow, it.version) }
+                val rom = readRom()
+                var latest: OfficialRelease? = null
+                for (candidate in newerTags.take(MAX_TAG_LOOKUPS)) {
+                    val releaseJson = client.fetchReleaseByTagJson(candidate.tag) ?: continue
+                    if (downloadGeneration != attemptId) return@launch
+                    val parsed = parseOfficialReleaseByTag(releaseJson, candidate.tag, rom)
+                    if (parsed != null) {
+                        latest = parsed
+                        break
+                    }
+                }
+                if (downloadGeneration != attemptId) return@launch
+                if (latest == null) {
                     _state.value = AppUpdateState.UpToDate(installedNow.versionName)
                     return@launch
                 }
-                if (installedNow.canInPlaceUpgradeOfficial) {
-                    if (latest.apkAsset == null) {
-                        _state.value = AppUpdateState.Failed(
-                            kind = UpdateFailureKind.VERIFY_FAILED,
-                            release = latest,
-                            verifyReason = VerifyFailureReason.MISSING_APK_ASSET,
-                        )
-                        return@launch
-                    }
-                    if (latest.checksumAsset == null) {
-                        _state.value = AppUpdateState.Failed(
-                            kind = UpdateFailureKind.VERIFY_FAILED,
-                            release = latest,
-                            verifyReason = VerifyFailureReason.MISSING_CHECKSUM_ASSET,
-                        )
-                        return@launch
-                    }
+                if (latest.apkAsset == null) {
+                    _state.value = verifyFailed(latest, VerifyFailureReason.MISSING_APK_ASSET)
+                    return@launch
+                }
+                if (latest.checksumAsset == null) {
+                    _state.value = verifyFailed(latest, VerifyFailureReason.MISSING_CHECKSUM_ASSET)
+                    return@launch
                 }
                 _state.value = AppUpdateState.Available(latest)
             } catch (cancelled: CancellationException) {
@@ -122,24 +126,13 @@ internal class AppUpdateController internal constructor(
 
     fun startDownloadAndInstall(release: OfficialRelease) {
         val installedNow = refreshInstalledVersion()
-        // Non-official builds never download or install an official APK in-place.
         if (!installedNow.canInPlaceUpgradeOfficial) return
-        val apkAsset = release.apkAsset
-        if (apkAsset == null) {
-            _state.value = AppUpdateState.Failed(
-                kind = UpdateFailureKind.VERIFY_FAILED,
-                release = release,
-                verifyReason = VerifyFailureReason.MISSING_APK_ASSET,
-            )
+        val apkAsset = release.apkAsset ?: run {
+            _state.value = verifyFailed(release, VerifyFailureReason.MISSING_APK_ASSET)
             return
         }
-        val checksumAsset = release.checksumAsset
-        if (checksumAsset == null) {
-            _state.value = AppUpdateState.Failed(
-                kind = UpdateFailureKind.VERIFY_FAILED,
-                release = release,
-                verifyReason = VerifyFailureReason.MISSING_CHECKSUM_ASSET,
-            )
+        val checksumAsset = release.checksumAsset ?: run {
+            _state.value = verifyFailed(release, VerifyFailureReason.MISSING_CHECKSUM_ASSET)
             return
         }
         awaitingPermissionReturn = false
@@ -162,17 +155,15 @@ internal class AppUpdateController internal constructor(
             }
             if (downloadGeneration != attemptId) return@launch
             if (expectedSha256 == null) {
-                _state.value = AppUpdateState.Failed(
-                    kind = UpdateFailureKind.VERIFY_FAILED,
-                    release = release,
-                    verifyReason = VerifyFailureReason.MISSING_CHECKSUM_ENTRY,
-                )
+                _state.value = verifyFailed(release, VerifyFailureReason.MISSING_CHECKSUM_ENTRY)
                 return@launch
             }
             try {
                 client.downloadApk(apkAsset.downloadUrl, destination, apkAsset.sizeBytes) { downloaded, total ->
-                    if (downloadGeneration == attemptId && _state.value is AppUpdateState.Downloading) {
-                        _state.value = AppUpdateState.Downloading(release, downloaded, total)
+                    scope.launch {
+                        if (downloadGeneration == attemptId && _state.value is AppUpdateState.Downloading) {
+                            _state.value = AppUpdateState.Downloading(release, downloaded, total)
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -201,11 +192,7 @@ internal class AppUpdateController internal constructor(
             when (verification) {
                 is ApkVerificationResult.Rejected -> {
                     destination.delete()
-                    _state.value = AppUpdateState.Failed(
-                        kind = UpdateFailureKind.VERIFY_FAILED,
-                        release = release,
-                        verifyReason = verification.reason,
-                    )
+                    _state.value = verifyFailed(release, verification.reason)
                 }
                 is ApkVerificationResult.Verified -> {
                     clearCachedApks(except = destination)
@@ -229,7 +216,10 @@ internal class AppUpdateController internal constructor(
                 _state.value = AppUpdateState.Available(current.release)
             }
             is AppUpdateState.WaitingSystemConfirm -> {
-                activeSessionId?.let(installer::abandonSession)
+                downloadGeneration++
+                activeJob?.cancel()
+                activeJob = null
+                abandonActiveSession()
                 clearPendingSessionState()
                 _state.value = AppUpdateState.Available(current.release)
             }
@@ -246,43 +236,31 @@ internal class AppUpdateController internal constructor(
         when (val current = _state.value) {
             is AppUpdateState.WaitingSystemConfirm -> {
                 if (flushPendingConfirmIfForeground()) return
-                val file = File(current.verifiedApkPath)
-                if (!file.isFile) {
-                    clearPendingSessionState()
-                    _state.value = AppUpdateState.Available(current.release)
-                    return
-                }
-                activeSessionId?.let(installer::abandonSession)
+                abandonActiveSession()
                 clearPendingSessionState()
-                val attemptId = ++downloadGeneration
-                activeJob?.cancel()
-                activeJob = scope.launch { proceedToInstall(current.release, file, attemptId) }
+                launchInstallIfPresent(current.release, File(current.verifiedApkPath))
             }
             is AppUpdateState.Failed -> {
                 if (current.kind != UpdateFailureKind.INSTALL_CANCELLED) return
                 val release = current.release ?: return
                 val path = current.verifiedApkPath ?: return
-                val file = File(path)
-                if (!file.isFile) {
-                    _state.value = AppUpdateState.Available(release)
-                    return
-                }
-                val attemptId = ++downloadGeneration
-                activeJob?.cancel()
-                activeJob = scope.launch { proceedToInstall(release, file, attemptId) }
+                launchInstallIfPresent(release, File(path))
             }
             is AppUpdateState.PermissionNeeded -> {
-                val file = File(current.verifiedApkPath)
-                if (!file.isFile) {
-                    _state.value = AppUpdateState.Available(current.release)
-                    return
-                }
-                val attemptId = ++downloadGeneration
-                activeJob?.cancel()
-                activeJob = scope.launch { proceedToInstall(current.release, file, attemptId) }
+                launchInstallIfPresent(current.release, File(current.verifiedApkPath))
             }
             else -> Unit
         }
+    }
+
+    private fun launchInstallIfPresent(release: OfficialRelease, file: File) {
+        if (!file.isFile) {
+            _state.value = AppUpdateState.Available(release)
+            return
+        }
+        val attemptId = ++downloadGeneration
+        activeJob?.cancel()
+        activeJob = scope.launch { proceedToInstall(release, file, attemptId) }
     }
 
     fun onHostResumed() {
@@ -292,7 +270,7 @@ internal class AppUpdateController internal constructor(
         if (currentInstalled.versionCode > previous.versionCode &&
             (_state.value is AppUpdateState.WaitingSystemConfirm || _state.value is AppUpdateState.PermissionNeeded)
         ) {
-            onInstallSucceeded(activeSessionId ?: INVALID_INSTALL_SESSION_ID)
+            markInstalled(currentInstalled)
             return
         }
         if (flushPendingConfirmIfForeground()) return
@@ -328,21 +306,24 @@ internal class AppUpdateController internal constructor(
 
     internal fun onInstallSucceeded(sessionId: Int = INVALID_INSTALL_SESSION_ID) {
         if (!matchesActiveSession(sessionId)) return
+        markInstalled(refreshInstalledVersion())
+    }
+
+    private fun markInstalled(updated: InstalledAppVersion) {
         awaitingPermissionReturn = false
         clearPendingSessionState()
         clearCachedApks()
-        val updated = refreshInstalledVersion()
         _state.value = AppUpdateState.Installed(updated.versionName, updated.versionCode)
     }
 
     internal fun onInstallAborted(sessionId: Int = INVALID_INSTALL_SESSION_ID, statusMessage: String? = null) {
         if (!matchesActiveSession(sessionId)) return
         awaitingPermissionReturn = false
-        val current = _state.value as? AppUpdateState.WaitingSystemConfirm
+        val current = _state.value as? AppUpdateState.WaitingSystemConfirm ?: return
         val wasPrompted = userActionPrompted
         val wasAbandoned = statusMessage?.contains("abandon", ignoreCase = true) == true
         clearPendingSessionState()
-        if (wasPrompted && !wasAbandoned && current != null) {
+        if (wasPrompted && !wasAbandoned) {
             _state.value = AppUpdateState.Failed(
                 kind = UpdateFailureKind.INSTALL_CANCELLED,
                 release = current.release,
@@ -352,7 +333,7 @@ internal class AppUpdateController internal constructor(
             clearCachedApks()
             _state.value = AppUpdateState.Failed(
                 kind = UpdateFailureKind.INSTALL_REJECTED,
-                release = current?.release,
+                release = current.release,
             )
         }
     }
@@ -385,12 +366,29 @@ internal class AppUpdateController internal constructor(
     }
 
     private fun matchesActiveSession(sessionId: Int): Boolean {
-        val active = activeSessionId ?: return true
-        return sessionId == INVALID_INSTALL_SESSION_ID || sessionId == active
+        if (sessionId != INVALID_INSTALL_SESSION_ID && abandonedSessionIds.remove(sessionId)) {
+            return false
+        }
+        if (_state.value !is AppUpdateState.WaitingSystemConfirm) return false
+        val active = activeSessionId
+        return when {
+            active != null -> sessionId == INVALID_INSTALL_SESSION_ID || sessionId == active
+            committingSession -> true
+            else -> false
+        }
+    }
+
+    private fun abandonActiveSession() {
+        val id = activeSessionId ?: return
+        if (id != INVALID_INSTALL_SESSION_ID) {
+            abandonedSessionIds.add(id)
+            installer.abandonSession(id)
+        }
     }
 
     private fun clearPendingSessionState() {
         activeSessionId = null
+        committingSession = false
         pendingConfirmIntent = null
         userActionPrompted = false
     }
@@ -406,19 +404,26 @@ internal class AppUpdateController internal constructor(
             return
         }
         clearPendingSessionState()
+        committingSession = true
         _state.value = AppUpdateState.WaitingSystemConfirm(release, verifiedApk.absolutePath)
         try {
             val sessionId = installer.commitInstall(verifiedApk)
+            committingSession = false
             if (downloadGeneration != attemptId) {
-                installer.abandonSession(sessionId)
+                if (sessionId != INVALID_INSTALL_SESSION_ID) {
+                    abandonedSessionIds.add(sessionId)
+                    installer.abandonSession(sessionId)
+                }
                 return
             }
             if (_state.value is AppUpdateState.WaitingSystemConfirm) {
                 activeSessionId = sessionId
             }
         } catch (cancelled: CancellationException) {
+            committingSession = false
             throw cancelled
         } catch (error: Throwable) {
+            committingSession = false
             if (downloadGeneration != attemptId) return
             logWarn("Failed to commit PackageInstaller session", error)
             verifiedApk.delete()
@@ -450,21 +455,8 @@ internal class AppUpdateController internal constructor(
     }
 }
 
-internal fun readInstalledAppVersion(context: Context): InstalledAppVersion {
-    val packageName = context.packageName
-    val info = try {
-        context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
-    } catch (_: PackageManager.NameNotFoundException) {
-        null
-    }
-    val isCustomBuild = runCatching { context.resources.getBoolean(R.bool.collie_custom_build) }.getOrDefault(false)
-    return InstalledAppVersion(
-        versionName = info?.versionName?.ifBlank { "0.0.0" } ?: "0.0.0",
-        versionCode = info?.longVersionCode ?: 0L,
-        packageName = packageName,
-        channel = detectBuildChannel(packageName, isCustomBuild),
-    )
-}
+private fun verifyFailed(release: OfficialRelease, reason: VerifyFailureReason) =
+    AppUpdateState.Failed(UpdateFailureKind.VERIFY_FAILED, release = release, verifyReason = reason)
 
 private fun logInfo(message: String, error: Throwable) {
     runCatching { Log.i(CONTROLLER_TAG, message, error) }

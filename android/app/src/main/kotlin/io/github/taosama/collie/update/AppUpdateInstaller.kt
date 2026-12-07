@@ -9,6 +9,9 @@ import android.net.Uri
 import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -63,8 +66,13 @@ internal class AndroidApkInstallerBridge(private val context: Context) : ApkInst
                     callbackIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
+                currentCoroutineContext().ensureActive()
                 session.commit(pendingIntent.intentSender)
                 committed = true
+            }
+            if (!currentCoroutineContext().isActive) {
+                runCatching { installer.abandonSession(sessionId) }
+                currentCoroutineContext().ensureActive()
             }
             sessionId
         } catch (error: Throwable) {

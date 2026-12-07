@@ -16,7 +16,6 @@ import java.util.concurrent.TimeUnit
 
 private const val MAX_CHECKSUM_BYTES = 64 * 1024L
 private const val MAX_APK_BYTES = 200L * 1024L * 1024L
-private const val MAX_RELEASE_PAGES = 10
 private const val MAX_REDIRECTS = 5
 private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 private val ALLOWED_HOSTS = setOf(
@@ -27,7 +26,8 @@ private val ALLOWED_HOSTS = setOf(
 )
 
 internal interface ReleaseDownloadClient {
-    suspend fun fetchOfficialReleasesPages(): List<String>
+    suspend fun fetchOfficialAndroidTagsJson(): String
+    suspend fun fetchReleaseByTagJson(tag: String): String?
     suspend fun fetchChecksumText(url: String): String
     suspend fun downloadApk(
         url: String,
@@ -48,27 +48,30 @@ internal class OfficialReleaseClient(
         .addInterceptor(Interceptor(::followTrustedGitHubRedirects))
         .build()
 
-    override suspend fun fetchOfficialReleasesPages(): List<String> = withContext(Dispatchers.IO) {
-        val pages = mutableListOf<String>()
-        var nextUrl: String? = OFFICIAL_RELEASES_API_URL
-        repeat(MAX_RELEASE_PAGES) {
-            currentCoroutineContext().ensureActive()
-            val url = nextUrl ?: return@withContext pages
-            val request = Request.Builder()
-                .url(url)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "CollieAndroid")
-                .build()
-            val (body, linkHeader) = client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("GitHub API HTTP ${response.code}")
-                val text = response.body?.string() ?: throw IOException("Empty GitHub API response")
-                text to response.header("Link")
-            }
-            pages.add(body)
-            nextUrl = parseNextReleasesPageUrl(linkHeader)
-            if (nextUrl == null) return@withContext pages
+    override suspend fun fetchOfficialAndroidTagsJson(): String = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(OFFICIAL_ANDROID_TAGS_API_URL)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "CollieAndroid")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("GitHub API HTTP ${response.code}")
+            response.body?.string() ?: throw IOException("Empty GitHub API response")
         }
-        throw IOException("Official release list exceeded $MAX_RELEASE_PAGES pages")
+    }
+
+    override suspend fun fetchReleaseByTagJson(tag: String): String? = withContext(Dispatchers.IO) {
+        require(parseAndroidTag(tag) != null) { "Invalid official Android tag" }
+        val request = Request.Builder()
+            .url(officialReleaseByTagUrl(tag))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "CollieAndroid")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 404) return@withContext null
+            if (!response.isSuccessful) throw IOException("GitHub Release HTTP ${response.code}")
+            response.body?.string() ?: throw IOException("Empty GitHub Release response")
+        }
     }
 
     override suspend fun fetchChecksumText(url: String): String = withContext(Dispatchers.IO) {

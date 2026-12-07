@@ -1,7 +1,6 @@
 package io.github.taosama.collie.ui
 
 import android.content.Intent
-import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +39,6 @@ import io.github.taosama.collie.update.BuildChannel
 import io.github.taosama.collie.update.InstalledAppVersion
 import io.github.taosama.collie.update.OfficialRelease
 import io.github.taosama.collie.update.UpdateFailureKind
-import io.github.taosama.collie.update.VerifyFailureReason
 import java.util.Locale
 
 @Composable
@@ -59,7 +57,6 @@ internal fun SettingsUpdateSection(
         onCancel = controller::cancelDownload,
         onOpenUnknownSources = { openIntent(controller.unknownSourcesIntent()) },
         onContinueInstall = controller::retrySystemInstall,
-        onOpenReleaseNotes = { url -> openIntent(Intent(Intent.ACTION_VIEW, url.toUri())) },
     )
 }
 
@@ -73,7 +70,6 @@ internal fun SettingsUpdateCard(
     onCancel: () -> Unit,
     onOpenUnknownSources: () -> Unit,
     onContinueInstall: () -> Unit,
-    onOpenReleaseNotes: (String) -> Unit,
 ) {
     val colors = collieColors
     val isCustomBuild = installed.channel == BuildChannel.CUSTOM
@@ -127,13 +123,7 @@ internal fun SettingsUpdateCard(
                         ChannelChip(installed.channel)
                     }
                     if (!isCustomBuild) {
-                        SettingsDetail(
-                            if (installed.canInPlaceUpgradeOfficial) {
-                                stringResource(R.string.update_official_only)
-                            } else {
-                                stringResource(R.string.update_local_dev_subtitle)
-                            },
-                        )
+                        SettingsDetail(stringResource(R.string.update_official_only))
                     }
                 }
                 if (showTopCheck) {
@@ -163,7 +153,6 @@ internal fun SettingsUpdateCard(
                         onCancel = onCancel,
                         onOpenUnknownSources = onOpenUnknownSources,
                         onContinueInstall = onContinueInstall,
-                        onOpenReleaseNotes = onOpenReleaseNotes,
                     )
                 }
             }
@@ -180,7 +169,6 @@ private fun ExpandedUpdateBody(
     onCancel: () -> Unit,
     onOpenUnknownSources: () -> Unit,
     onContinueInstall: () -> Unit,
-    onOpenReleaseNotes: (String) -> Unit,
 ) {
     val colors = collieColors
     when (state) {
@@ -203,27 +191,13 @@ private fun ExpandedUpdateBody(
                     color = colors.fg2,
                 )
             }
-            if (installed.canInPlaceUpgradeOfficial) {
-                SettingsDetail(stringResource(R.string.update_official_verify_hint))
-                UpdateActionRow {
-                    CompanionButton(
-                        text = stringResource(R.string.update_action_update_to, release.version.toString()),
-                        onClick = { onStartDownload(release) },
-                        primary = true,
-                    )
-                }
-            } else {
-                UpdateNoticeStrip(
-                    stringResource(R.string.update_local_dev_notice),
-                    colors.attn,
-                    colors.attnSoft,
+            SettingsDetail(stringResource(R.string.update_official_verify_hint))
+            UpdateActionRow {
+                CompanionButton(
+                    text = stringResource(R.string.update_action_update_to, release.version.toString()),
+                    onClick = { onStartDownload(release) },
+                    primary = true,
                 )
-                UpdateActionRow {
-                    CompanionButton(
-                        text = stringResource(R.string.update_view_notes),
-                        onClick = { onOpenReleaseNotes(release.htmlUrl) },
-                    )
-                }
             }
         }
         is AppUpdateState.Downloading -> {
@@ -303,11 +277,21 @@ private fun ExpandedUpdateBody(
             }
         }
         is AppUpdateState.Installed -> {
-            UpdateNoticeStrip(
-                stringResource(R.string.update_installed_notice, state.versionName, state.versionCode),
-                colors.ok,
-                colors.ok.copy(alpha = 0.11f),
-            )
+            Row(
+                Modifier.fillMaxWidth().clip(CompanionControlShape)
+                    .background(colors.ok.copy(alpha = 0.11f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("✓", style = MaterialTheme.typography.labelLarge, color = colors.ok)
+                Text(
+                    stringResource(R.string.update_installed_notice, state.versionName, state.versionCode),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.ok,
+                )
+            }
         }
         is AppUpdateState.Failed -> {
             FailedUpdateBody(
@@ -344,30 +328,31 @@ private fun FailedUpdateBody(
             }
         }
         UpdateFailureKind.VERIFY_FAILED -> {
-            val detail = when (state.verifyReason) {
-                VerifyFailureReason.MISSING_APK_ASSET -> stringResource(R.string.update_fail_verify_missing_apk)
-                VerifyFailureReason.MISSING_CHECKSUM_ASSET,
-                VerifyFailureReason.MISSING_CHECKSUM_ENTRY -> stringResource(R.string.update_fail_verify_missing_checksum)
-                VerifyFailureReason.VERSION_NOT_NEWER -> stringResource(R.string.update_fail_verify_version)
-                else -> stringResource(R.string.update_fail_verify_mismatch)
-            }
-            UpdateNoticeStrip(detail, colors.danger, colors.danger.copy(alpha = 0.11f))
+            UpdateNoticeStrip(
+                stringResource(R.string.update_fail_verify_mismatch),
+                colors.danger,
+                colors.danger.copy(alpha = 0.11f),
+            )
             UpdateActionRow { CompanionButton(stringResource(R.string.update_retry), onCheck) }
         }
         UpdateFailureKind.INSTALL_CANCELLED -> {
             val release = state.release
-            val detail = if (release != null) {
-                stringResource(R.string.update_fail_cancel_detail, release.version.toString())
-            } else {
-                stringResource(R.string.update_fail_cancel_detail_generic)
-            }
-            UpdateNoticeStrip(detail, colors.attn, colors.attnSoft)
-            UpdateActionRow {
-                if (state.verifiedApkPath != null && release != null) {
+            if (release != null && state.verifiedApkPath != null) {
+                UpdateNoticeStrip(
+                    stringResource(R.string.update_fail_cancel_detail, release.version.toString()),
+                    colors.attn,
+                    colors.attnSoft,
+                )
+                UpdateActionRow {
                     CompanionButton(stringResource(R.string.update_continue_install), onContinueInstall, primary = true)
-                } else {
-                    CompanionButton(stringResource(R.string.update_retry), onCheck)
                 }
+            } else {
+                UpdateNoticeStrip(
+                    stringResource(R.string.update_fail_rejected_detail),
+                    colors.attn,
+                    colors.attnSoft,
+                )
+                UpdateActionRow { CompanionButton(stringResource(R.string.update_retry), onCheck) }
             }
         }
         UpdateFailureKind.INSTALL_REJECTED -> {
@@ -387,7 +372,6 @@ private fun ChannelChip(channel: BuildChannel) {
     val label = when (channel) {
         BuildChannel.OFFICIAL -> R.string.update_channel_official
         BuildChannel.CUSTOM -> R.string.update_channel_custom
-        BuildChannel.LOCAL_DEV -> R.string.update_channel_local_dev
     }
     val shape = RoundedCornerShape(5.dp)
     Text(

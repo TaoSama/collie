@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.sync.SyncStatus
@@ -90,14 +93,26 @@ class UpdateUiRenderTest {
                 )
             }
         }
+        renderAndMaybeSave("impl-header-360-f13.png", widthDp = 360, fontScale = 1.3f) {
+            Column(Modifier.fillMaxWidth().background(collieColors.bg)) {
+                HomeHeader(
+                    state = CompanionState(status = SyncStatus.OFFLINE, lastSyncAt = now),
+                    now = now,
+                    syncing = false,
+                    onSync = {},
+                    onOpenWeb = {},
+                    onSettings = {},
+                )
+            }
+        }
         renderAndMaybeSave("impl-settings-unchecked.png") {
             Box(Modifier.fillMaxWidth().background(collieColors.bg).padding(16.dp)) {
-                SettingsUpdateCard(official, AppUpdateState.Unchecked, {}, {}, {}, {}, {}, {})
+                SettingsUpdateCard(official, AppUpdateState.Unchecked, {}, {}, {}, {}, {})
             }
         }
         renderAndMaybeSave("impl-settings-available.png") {
             Box(Modifier.fillMaxWidth().background(collieColors.bg).padding(16.dp)) {
-                SettingsUpdateCard(official, AppUpdateState.Available(sampleRelease), {}, {}, {}, {}, {}, {})
+                SettingsUpdateCard(official, AppUpdateState.Available(sampleRelease), {}, {}, {}, {}, {})
             }
         }
         renderAndMaybeSave("impl-settings-downloading.png") {
@@ -105,7 +120,7 @@ class UpdateUiRenderTest {
                 SettingsUpdateCard(
                     official,
                     AppUpdateState.Downloading(sampleRelease, 18_350_080L, 29_555_600L),
-                    {}, {}, {}, {}, {}, {},
+                    {}, {}, {}, {}, {},
                 )
             }
         }
@@ -114,8 +129,13 @@ class UpdateUiRenderTest {
                 SettingsUpdateCard(
                     official,
                     AppUpdateState.PermissionNeeded(sampleRelease, "/tmp/demo.apk", recheckFailed = true),
-                    {}, {}, {}, {}, {}, {},
+                    {}, {}, {}, {}, {},
                 )
+            }
+        }
+        renderAndMaybeSave("impl-settings-installed.png") {
+            Box(Modifier.fillMaxWidth().background(collieColors.bg).padding(16.dp)) {
+                SettingsUpdateCard(official, AppUpdateState.Installed("0.1.3", 4L), {}, {}, {}, {}, {})
             }
         }
         renderAndMaybeSave("impl-settings-failed.png") {
@@ -123,32 +143,39 @@ class UpdateUiRenderTest {
                 SettingsUpdateCard(
                     official,
                     AppUpdateState.Failed(UpdateFailureKind.CHECK_FAILED),
-                    {}, {}, {}, {}, {}, {},
+                    {}, {}, {}, {}, {},
                 )
             }
         }
         renderAndMaybeSave("impl-settings-custom.png") {
             Box(Modifier.fillMaxWidth().background(collieColors.bg).padding(16.dp)) {
-                SettingsUpdateCard(custom, AppUpdateState.Unchecked, {}, {}, {}, {}, {}, {})
+                SettingsUpdateCard(custom, AppUpdateState.Unchecked, {}, {}, {}, {}, {})
             }
         }
     }
 
     private fun renderAndMaybeSave(
         fileName: String,
+        widthDp: Int = 393,
+        fontScale: Float = 1f,
         content: @androidx.compose.runtime.Composable () -> Unit,
     ) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val composeView = ComposeView(activity).apply {
-            setContent { CompanionTheme(content) }
+            setContent {
+                val base = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = fontScale)) {
+                    CompanionTheme(content)
+                }
+            }
         }
         activity.setContentView(
             composeView,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
         )
         shadowOf(activity.mainLooper).idle()
-        val widthPx = (393 * activity.resources.displayMetrics.density).toInt()
+        val widthPx = (widthDp * activity.resources.displayMetrics.density).toInt()
         composeView.measure(
             View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),

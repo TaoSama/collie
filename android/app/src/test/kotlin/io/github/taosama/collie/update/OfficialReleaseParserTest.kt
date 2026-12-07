@@ -10,64 +10,78 @@ import org.junit.Test
 
 class OfficialReleaseParserTest {
     @Test
-    fun selectsHighestOfficialNonDraftNonPrereleaseAndroidTagNumerically() {
-        val json = """
+    fun parsesOfficialAndroidTagsNumericallyAndIgnoresOtherTags() {
+        val refsJson = """
             [
-              {
-                "tag_name": "v2026.1207.9",
-                "draft": false,
-                "prerelease": false,
-                "html_url": "https://github.com/TaoSama/collie/releases/tag/v2026.1207.9",
-                "body": "Hub release",
-                "assets": []
-              },
-              {
-                "tag_name": "android-v0.11.0",
-                "draft": true,
-                "prerelease": false,
-                "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.11.0",
-                "body": "Draft release",
-                "assets": []
-              },
-              {
-                "tag_name": "android-v0.12.0",
-                "draft": false,
-                "prerelease": true,
-                "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.12.0",
-                "body": "Prerelease",
-                "assets": []
-              },
-              {
-                "tag_name": "android-v0.2.9",
-                "draft": false,
-                "prerelease": false,
-                "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.2.9",
-                "body": "- Older",
-                "assets": []
-              },
-              {
-                "tag_name": "android-v0.10.0",
-                "draft": false,
-                "prerelease": false,
-                "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.10.0",
-                "body": "# Notes\n- First change\n* Second change",
-                "assets": [
-                  {
-                    "name": "collie-android.apk",
-                    "size": 29000000,
-                    "browser_download_url": "https://github.com/TaoSama/collie/releases/download/android-v0.10.0/collie-android.apk"
-                  },
-                  {
-                    "name": "SHA256SUMS",
-                    "size": 128,
-                    "browser_download_url": "https://github.com/TaoSama/collie/releases/download/android-v0.10.0/SHA256SUMS"
-                  }
-                ]
-              }
+              {"ref": "refs/tags/v2026.1207.9"},
+              {"ref": "refs/tags/android-v0.12.0-beta"},
+              {"ref": "refs/tags/android-v0.2.9"},
+              {"ref": "refs/tags/android-v0.10.0"},
+              {"ref": "refs/tags/android-v0.10.0"},
+              {"ref": "refs/tags/android-v0.1.4"}
             ]
         """.trimIndent()
 
-        val release = selectHighestOfficialRelease(json, PhoneRom.HYPER_OS)
+        val tags = parseOfficialAndroidTags(refsJson)
+        assertEquals(
+            listOf(
+                OfficialAndroidTag("android-v0.10.0", SemVer(0, 10, 0)),
+                OfficialAndroidTag("android-v0.2.9", SemVer(0, 2, 9)),
+                OfficialAndroidTag("android-v0.1.4", SemVer(0, 1, 4)),
+            ),
+            tags,
+        )
+    }
+
+    @Test
+    fun parsesPublishedReleaseByTagAndRejectsDraftPrereleaseOrMismatchedTag() {
+        val draftJson = """
+            {
+              "tag_name": "android-v0.11.0",
+              "draft": true,
+              "prerelease": false,
+              "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.11.0",
+              "body": "Draft release",
+              "assets": []
+            }
+        """.trimIndent()
+        val prereleaseJson = """
+            {
+              "tag_name": "android-v0.12.0",
+              "draft": false,
+              "prerelease": true,
+              "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.12.0",
+              "body": "Prerelease",
+              "assets": []
+            }
+        """.trimIndent()
+        val validJson = """
+            {
+              "tag_name": "android-v0.10.0",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.10.0",
+              "body": "# Notes\n- First change\n* Second change",
+              "assets": [
+                {
+                  "name": "collie-android.apk",
+                  "size": 29000000,
+                  "browser_download_url": "https://github.com/TaoSama/collie/releases/download/android-v0.10.0/collie-android.apk"
+                },
+                {
+                  "name": "SHA256SUMS",
+                  "size": 128,
+                  "browser_download_url": "https://github.com/TaoSama/collie/releases/download/android-v0.10.0/SHA256SUMS"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        assertNull(parseOfficialReleaseByTag(draftJson, "android-v0.11.0", PhoneRom.HYPER_OS))
+        assertNull(parseOfficialReleaseByTag(prereleaseJson, "android-v0.12.0", PhoneRom.HYPER_OS))
+        assertNull(parseOfficialReleaseByTag(validJson, "android-v0.10.1", PhoneRom.HYPER_OS))
+
+        val release = parseOfficialReleaseByTag(validJson, "android-v0.10.0", PhoneRom.HYPER_OS)
         assertNotNull(release)
         assertEquals("android-v0.10.0", release!!.tag)
         assertEquals(SemVer(0, 10, 0), release.version)
@@ -106,24 +120,6 @@ class OfficialReleaseParserTest {
         assertEquals(vivoLegacy, selectOfficialApkAsset(listOf(vivoLegacy), version, PhoneRom.HYPER_OS))
         assertEquals(xiaomiLegacy, selectOfficialApkAsset(listOf(xiaomiLegacy), version, PhoneRom.ORIGIN_OS))
         assertNull(selectOfficialApkAsset(listOf(unsigned), version, PhoneRom.HYPER_OS))
-    }
-
-    @Test
-    fun parsesTrustedNextPageLinkAndSelectsHighestAcrossMultiplePages() {
-        val nextHeader = """<https://api.github.com/repos/TaoSama/collie/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repos/TaoSama/collie/releases?per_page=100&page=3>; rel="last""""
-        assertEquals(
-            "https://api.github.com/repos/TaoSama/collie/releases?per_page=100&page=2",
-            parseNextReleasesPageUrl(nextHeader),
-        )
-        assertNull(parseNextReleasesPageUrl("""<https://evil.example.com/repos/TaoSama/collie/releases?page=2>; rel="next""""))
-        assertNull(parseNextReleasesPageUrl("""<https://api.github.com/repos/Other/collie/releases?page=2>; rel="next""""))
-        assertNull(parseNextReleasesPageUrl("""<http://api.github.com/repos/TaoSama/collie/releases?page=2>; rel="next""""))
-
-        val page1 = """[{"tag_name":"v2026.1207.9","draft":false,"prerelease":false,"html_url":"https://github.com/TaoSama/collie/releases/tag/v2026.1207.9","body":"Hub","assets":[]}]"""
-        val page2 = """[{"tag_name":"android-v0.1.3","draft":false,"prerelease":false,"html_url":"https://github.com/TaoSama/collie/releases/tag/android-v0.1.3","body":"- Page 2 release","assets":[{"name":"collie-android.apk","size":100,"browser_download_url":"https://github.com/TaoSama/collie/releases/download/android-v0.1.3/collie-android.apk"},{"name":"SHA256SUMS","size":64,"browser_download_url":"https://github.com/TaoSama/collie/releases/download/android-v0.1.3/SHA256SUMS"}]}]"""
-        val selected = selectHighestOfficialRelease(listOf(page1, page2), PhoneRom.HYPER_OS)
-        assertNotNull(selected)
-        assertEquals(SemVer(0, 1, 3), selected!!.version)
     }
 
     @Test

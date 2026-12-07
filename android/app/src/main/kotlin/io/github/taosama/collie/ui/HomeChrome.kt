@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -95,27 +97,30 @@ internal fun HomeHeader(
     onOpenWeb: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 20.dp, end = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compactOpenButton = maxWidth / LocalDensity.current.fontScale < 330.dp
         Row(
-            Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CollieMark(Modifier.size(25.dp))
-            Text(
-                stringResource(R.string.home_brand),
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        SyncPill(state, now, syncing, onSync)
-        HomeOpenCollieButton(onClick = onOpenWeb)
-        IconButton(onClick = onSettings) {
-            HomeIcon(R.drawable.ic_settings_gear, stringResource(R.string.companion_settings), 19)
+            Row(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CollieMark(Modifier.size(25.dp))
+                Text(
+                    stringResource(R.string.home_brand),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SyncPill(state, now, syncing, onSync)
+            HomeOpenCollieButton(onClick = onOpenWeb, iconOnly = compactOpenButton)
+            IconButton(onClick = onSettings) {
+                HomeIcon(R.drawable.ic_settings_gear, stringResource(R.string.companion_settings), 19)
+            }
         }
     }
     if (syncing) {
@@ -151,7 +156,7 @@ internal fun syncPillTone(
 }
 
 @Composable
-private fun HomeOpenCollieButton(onClick: () -> Unit) {
+private fun HomeOpenCollieButton(onClick: () -> Unit, iconOnly: Boolean = false) {
     val colors = collieColors
     val accessibilityLabel = stringResource(R.string.companion_open_web)
     Box(
@@ -166,17 +171,19 @@ private fun HomeOpenCollieButton(onClick: () -> Unit) {
             Modifier.heightIn(min = 31.dp)
                 .clip(CompanionControlShape)
                 .background(colors.info)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = if (iconOnly) 9.dp else 10.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HomeIcon(R.drawable.ic_open_web, null, 14, color = colors.bg)
-            Text(
-                stringResource(R.string.ka_action_open_collie),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.bg,
-                maxLines = 1,
-            )
+            HomeIcon(R.drawable.ic_open_web, null, if (iconOnly) 16 else 14, color = colors.bg)
+            if (!iconOnly) {
+                Text(
+                    stringResource(R.string.ka_action_open_collie),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.bg,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

@@ -1,10 +1,18 @@
 package io.github.taosama.collie.update
 
+import android.content.Context
+import android.content.pm.PackageManager
+import io.github.taosama.collie.R
+
 internal const val OFFICIAL_PACKAGE_NAME = "io.github.taosama.collie"
 internal const val OFFICIAL_REPO_PATH = "TaoSama/collie"
-internal const val OFFICIAL_RELEASES_API_URL = "https://api.github.com/repos/$OFFICIAL_REPO_PATH/releases?per_page=100"
+internal const val OFFICIAL_ANDROID_TAGS_API_URL =
+    "https://api.github.com/repos/$OFFICIAL_REPO_PATH/git/matching-refs/tags/android-v"
 internal const val UNIVERSAL_APK_NAME = "collie-android.apk"
 internal const val CHECKSUM_FILE_NAME = "SHA256SUMS"
+
+internal fun officialReleaseByTagUrl(tag: String): String =
+    "https://api.github.com/repos/$OFFICIAL_REPO_PATH/releases/tags/$tag"
 
 internal data class SemVer(val major: Int, val minor: Int, val patch: Int) : Comparable<SemVer> {
     override fun compareTo(other: SemVer): Int {
@@ -19,14 +27,10 @@ internal data class SemVer(val major: Int, val minor: Int, val patch: Int) : Com
 internal enum class BuildChannel {
     OFFICIAL,
     CUSTOM,
-    LOCAL_DEV,
 }
 
-internal fun detectBuildChannel(packageName: String, isCustomBuild: Boolean): BuildChannel = when {
-    isCustomBuild -> BuildChannel.CUSTOM
-    packageName == OFFICIAL_PACKAGE_NAME -> BuildChannel.OFFICIAL
-    else -> BuildChannel.LOCAL_DEV
-}
+internal fun detectBuildChannel(isCustomBuild: Boolean): BuildChannel =
+    if (isCustomBuild) BuildChannel.CUSTOM else BuildChannel.OFFICIAL
 
 internal data class InstalledAppVersion(
     val versionName: String,
@@ -35,10 +39,10 @@ internal data class InstalledAppVersion(
     val channel: BuildChannel,
 ) {
     val canCheckOfficialUpdates: Boolean
-        get() = channel != BuildChannel.CUSTOM
+        get() = channel == BuildChannel.OFFICIAL
 
     val canInPlaceUpgradeOfficial: Boolean
-        get() = channel == BuildChannel.OFFICIAL && packageName == OFFICIAL_PACKAGE_NAME
+        get() = channel == BuildChannel.OFFICIAL
 }
 
 internal data class ReleaseAsset(
@@ -117,4 +121,20 @@ internal sealed interface AppUpdateState {
         val verifyReason: VerifyFailureReason? = null,
         val verifiedApkPath: String? = null,
     ) : AppUpdateState
+}
+
+internal fun readInstalledAppVersion(context: Context): InstalledAppVersion {
+    val packageName = context.packageName
+    val info = try {
+        context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+    val isCustomBuild = runCatching { context.resources.getBoolean(R.bool.collie_custom_build) }.getOrDefault(false)
+    return InstalledAppVersion(
+        versionName = info?.versionName?.ifBlank { "0.0.0" } ?: "0.0.0",
+        versionCode = info?.longVersionCode ?: 0L,
+        packageName = packageName,
+        channel = detectBuildChannel(isCustomBuild),
+    )
 }
