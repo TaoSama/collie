@@ -242,12 +242,11 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
             }
             try {
                 if (state.value.status == SyncStatus.OFFLINE) api.rotateSyncTransport()
-                val core = nextVersion(session)
                 val overview = nextVersion(session)
                 val results = withTimeoutOrNull(36_000L) {
                     coroutineScope {
                         val overviewRead = async { fetch.readOverview(session.credentials) }
-                        apply(session, core, fetch.readCore(session.credentials) { readSuper(session) })
+                        applyCore(session)
                         apply(session, overview, overviewRead.await())
                         val details = nextVersion(session)
                         withTimeoutOrNull(6_000L) {
