@@ -16,6 +16,7 @@ description: |
 | `HUB_HOST`、`HUB_PORT`、`HUB_USER` | hub 的 SSH 地址、端口和登录用户 |
 | `HUB_VAULT`、`HUB_ITEM` | 保存 SSH 字段的 1Password 保险库和条目 |
 | `HUB_ADDR`、`HUB_ARGS` | hub 本机监听地址及当前部署需要的启动参数 |
+| `COLLIE_DARWIN_CODESIGN_OP_VAULT`、`COLLIE_DARWIN_CODESIGN_OP_ITEM` | 保存 macOS 代码签名 `.p12` 与口令的 1Password 保险库和条目（也可改用 `COLLIE_DARWIN_CODESIGN_P12` 和 `COLLIE_DARWIN_CODESIGN_P12_PASSWORD`） |
 | node 清单、执行机和目标 node 的网络配置 | 升级目标、Git 与 GitHub Release 的访问方式 |
 
 公开示例使用变量和占位符。实际主机、账号、代理地址和凭证留在本地配置或授权的凭证存储中。以下命令用 Bash 执行。用 `${TARGET}:web/…` 引用 Git 对象，避免 shell 把冒号后的内容解释成变量修饰符。
@@ -61,22 +62,25 @@ git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main �
   )
   ```
 
-检查通过后构建待发布产物。
+检查通过后在 macOS 上构建并签名待发布产物（`release.sh` 会从 1Password 导入临时钥匙串，给 `collie-darwin-*` 签上固定标识符和证书，校验证书后删除临时钥匙串，再算 `checksums.txt`）。
 
 ```bash
 # 版本号 vYYYY.MMDD.N：N 取当天已有标签的下一个
 git tag -l "v$(date +%Y.%m%d).*"
 V=v$(date +%Y.%m%d).1   # 按上一行结果递增
 
-sh scripts/release.sh "$V" --dry
+COLLIE_DARWIN_CODESIGN_OP_VAULT="$CODESIGN_VAULT" \
+  COLLIE_DARWIN_CODESIGN_OP_ITEM="$CODESIGN_ITEM" \
+  sh scripts/release.sh "$V" --dry
 go version -m dist/collie-linux-amd64 | grep -E 'vcs\.(revision|modified)'
+codesign -dvv dist/collie-darwin-arm64 2>&1 | grep -E '^(Identifier|Authority)='
 ```
 
-- `vcs.revision` 必须等于 `$TARGET`，`vcs.modified` 必须是 `false`，有一项不符或没有输出就停下。
+- `vcs.revision` 必须等于 `$TARGET`，`vcs.modified` 必须是 `false`，`collie-darwin-amd64` 与 `collie-darwin-arm64` 的 `codesign -dvv` 必须含固定 `Identifier` 与证书 `Authority`，有一项不符或没有输出就停下。
 - 不要在主工作区构建，那里可能有别人未提交的改动。也不要用 worktree 构建，Go 会把提交记错：
   - 在 `.claude/worktrees/` 下的 worktree 里，Go 认不出 worktree 的 `.git` 文件，会往上找到主仓库，把主工作区的 HEAD 记成 `vcs.revision`；
   - 放在 `/tmp` 下的 worktree 则完全不记录提交。
-- 确认后运行 `sh scripts/release.sh "$V" --publish`。脚本核对当前提交、标签、四平台产物和校验和，再推送标签并把同一批产物上传到 Release（需要 `gh` 已登录）。
+- 确认后运行 `sh scripts/release.sh "$V" --publish`。脚本核对当前提交、标签、四平台产物、darwin 代码签名和校验和，再推送标签并把同一批产物上传到 Release（需要 `gh` 已登录，发布阶段不再读取私钥）。
 - 资产上传遇到代理超时、长时间停滞或 HTTP 408/500，先终止仍在运行的发布命令。查询远端标签是否指向 `$TARGET`，附注标签以 `^{}` 解引用后的提交为准。再检查 Release 状态：
 
   ```bash
