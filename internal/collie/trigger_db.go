@@ -90,6 +90,11 @@ func (sp *Super) commitTriggerLocked(t *Trigger, th *Thread, entry *Entry, worke
 
 func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, replacements ...*Entry) error {
 	sp.tagEntryLocked(entry) // saved with its topic
+	doneTopic, doneAt, closesTopic, reopenTopic := sp.topicDoneTransitionLocked(entry, worker)
+	topicDoneJSON, hasTopicDoneKV, err := sp.prepareTopicDoneKVLocked(doneTopic, doneAt, closesTopic, reopenTopic)
+	if err != nil {
+		return err
+	}
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
@@ -118,8 +123,16 @@ func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entr
 			return err
 		}
 	}
+	if hasTopicDoneKV {
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicDoneAtKVKey, topicDoneJSON); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if hasTopicDoneKV {
+		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, closesTopic, reopenTopic)
 	}
 	if progress != nil {
 		progress.publish(sp)

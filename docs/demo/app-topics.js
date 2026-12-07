@@ -30,7 +30,10 @@ collieApp.register(function* (shared) {
   let laneSig = "", laneSegs = [], bar = null, washLayer = null, washRAF = 0;
 
   const chatEntries = () => shared.drawn?.allEntries?.length ? shared.drawn.allEntries : shared.sup.entries || [];
-  const refreshTopics = () => { topics = T.buildTopics(shared.sup.topics, chatEntries()); };
+  const refreshTopics = () => {
+    const opts = typeof shared.activePending === "function" ? { pending: shared.sup.pending, activePending: shared.activePending() } : {};
+    topics = T.buildTopics(shared.sup.topics, chatEntries(), opts);
+  };
 
   // ───────── switching on and off, as the hub's snapshot says
   function sync() {
@@ -175,40 +178,24 @@ collieApp.register(function* (shared) {
     const before = anchor?.getBoundingClientRect().top;
     return () => {
       if (shared.entryScrolling) return;
-      if (atBottom) {
-        shared.markProgrammaticScroll?.();
-        scroller.scrollTop = scroller.scrollHeight;
-      } else if (anchor?.isConnected) {
+      if (atBottom) { shared.markProgrammaticScroll?.(); scroller.scrollTop = scroller.scrollHeight; }
+      else if (anchor?.isConnected) {
         const delta = anchor.getBoundingClientRect().top - before;
-        if (delta) {
-          shared.markProgrammaticScroll?.();
-          scroller.scrollTop += delta;
-        }
+        if (delta) { shared.markProgrammaticScroll?.(); scroller.scrollTop += delta; }
       }
     };
   }
   const washObserved = new Set();
   let washRO = null, vCollieMO = null;
-  function clearWashObserver() {
-    if (!washObserved.size) return;
-    washRO?.disconnect();
-    washObserved.clear();
-  }
+  function clearWashObserver() { if (!washObserved.size) return; washRO?.disconnect(); washObserved.clear(); }
   function syncWashObserver(box, active) {
     if (!washRO) return;
     if (!enabled || !washes || !active || !box) { clearWashObserver(); return; }
     // Observe both the thread's border box (column padding changes) and its
     // direct children (row height changes in short threads clamped by min-height: 100%).
     const want = new Set([box, ...box.children]);
-    for (const el of washObserved) {
-      if (!want.has(el)) { washRO.unobserve(el); washObserved.delete(el); }
-    }
-    for (const el of want) {
-      if (!washObserved.has(el)) {
-        washRO.observe(el, el === box ? { box: "border-box" } : undefined);
-        washObserved.add(el);
-      }
-    }
+    for (const el of washObserved) if (!want.has(el)) { washRO.unobserve(el); washObserved.delete(el); }
+    for (const el of want) if (!washObserved.has(el)) { washRO.observe(el, el === box ? { box: "border-box" } : undefined); washObserved.add(el); }
   }
   function segEndBottom(end) {
     let bottom = end.offsetTop + end.offsetHeight;
@@ -221,10 +208,7 @@ collieApp.register(function* (shared) {
   }
   function scheduleWashes() {
     if (washRAF || !enabled) return;
-    washRAF = requestAnimationFrame(() => {
-      washRAF = 0;
-      placeWashes();
-    });
+    washRAF = requestAnimationFrame(() => { washRAF = 0; placeWashes(); });
   }
   function placeWashes() {
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
@@ -249,10 +233,7 @@ collieApp.register(function* (shared) {
     while (have.length > want.length) have[have.length - 1].remove();
     for (let i = 0; i < want.length; i++) {
       let w = have[i];
-      if (!w) {
-        w = Object.assign(document.createElement("div"), { className: "pt-wash" });
-        washLayer.append(w);
-      }
+      if (!w) { w = Object.assign(document.createElement("div"), { className: "pt-wash" }); washLayer.append(w); }
       if (w.getAttribute("style") !== want[i]) w.setAttribute("style", want[i]);
     }
   }
@@ -288,13 +269,13 @@ collieApp.register(function* (shared) {
     if (el.hasAttribute?.("data-ptx-bar-toggle")) return { kind: "toggle" };
     return el.hasAttribute?.("data-ptx-filter") ? { kind: "filter", val: el.dataset?.ptxFilter || "", prevFilter } : null;
   }
-  function renderBar({ reveal = false, prevFilter = filter } = {}) {
+  function renderBar({ reveal = false, prevFilter = filter, skipFocus = false } = {}) {
     if (!bar) return;
     bar.hidden = topics.size === 0;
     bar.classList.toggle("has-filter", !!filter);
-    const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0 }, esc);
+    const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0, formatTime: shared.sepTime }, esc);
     if (bar._html === html) return;
-    const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, prevPanelScroll = bar.querySelector?.(".ptx-bar-panel")?.scrollTop || 0, focusKey = captureBarFocus(prevFilter);
+    const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, prevPanelScroll = bar.querySelector?.(".ptx-bar-panel")?.scrollTop || 0, focusKey = skipFocus ? null : captureBarFocus(prevFilter);
     bar.innerHTML = bar._html = html;
     const panelEl = prevPanelScroll && bar.querySelector?.(".ptx-bar-panel"); if (panelEl) panelEl.scrollTop = prevPanelScroll;
     // Preserve horizontal scroll across redraws; only reveal when filter changed.
@@ -325,15 +306,47 @@ collieApp.register(function* (shared) {
     placeWashes();
   }
   const inWindow = (name) => $$("#super-thread > [data-pt-topic]").some((el) => el.dataset.ptTopic === name);
-  function setFilter(name) {
-    barOpen = false;
-    if (name && name === filter) name = "";
-    if (name && !inWindow(name)) { renderBar(); openTopic(name); return; }
+  const closePending = () => { if (shared.pendingOpen) { shared.pendingOpen = false; shared.renderPendingBar?.(); } };
+  function pendingEntryId(name) {
+    const t = name && topics.get(name);
+    if (!t || t.state !== "pending") return "";
+    if (t.pendingId) return t.pendingId;
+    const opts = $("#super-thread")?.querySelectorAll?.(`[data-pt-topic="${cssEsc(name)}"] .reply-opts[data-entry]`);
+    return opts?.length ? opts[opts.length - 1].dataset?.entry || "" : "";
+  }
+  function focusDecision(id, prevFilter = "") {
+    const placement = shared.readPlacement, topic = filter;
+    const finish = () => {
+      if (placement !== shared.readPlacement || filter !== topic || shared.view !== "collie") return;
+      const sel = `:is(.msg, .event)[data-id="${cssEsc(id)}"]`;
+      const inRun = !!shared.runOpen && !pane?.hidden;
+      const hit = (inRun && (document.querySelector?.(`#run-thread ${sel}`) || [...(runBox?.children || [])].find((el) => entryOf(el) === id)))
+        || document.querySelector?.(`#super-thread ${sel}`)
+        || [...($("#super-thread")?.children || [])].find((el) => entryOf(el) === id);
+      if (!hit || hit.classList?.contains("pt-hide")) {
+        if (!shared.runOpen && filter && !inWindow(filter)) { filter = prevFilter; renderBar(); applyFilter(); }
+        return;
+      }
+      if (typeof shared.jumpToEntry !== "function") {
+        hit.scrollIntoView?.({ block: "center" });
+        shared.replayClass ? shared.replayClass(hit, "flash") : hit.classList?.add("flash");
+      }
+      hit.querySelector?.(".reply-opt, .reply-ack")?.focus?.({ preventScroll: true });
+    };
+    if (typeof shared.jumpToEntry === "function") Promise.resolve(shared.jumpToEntry(id)).then(finish);
+    else finish();
+  }
+  function setFilter(name, fromPanel = false) {
+    barOpen = false; closePending();
+    const pendId = fromPanel && name ? pendingEntryId(name) : "";
+    if (!pendId && name && name === filter) name = "";
+    if (name && !pendId && !inWindow(name)) { renderBar(); openTopic(name); return; }
     shared.readPlacement = (shared.readPlacement || 0) + 1;
     const prev = filter; filter = name;
-    renderBar({ reveal: !!filter && filter !== prev, prevFilter: prev });
-    if (filter !== prev && typeof shared.renderSuper === "function") shared.renderSuper({ force: true, scrollBottom: true });
+    renderBar({ reveal: !!filter && filter !== prev, prevFilter: prev, skipFocus: !!pendId });
+    if (filter !== prev && typeof shared.renderSuper === "function") shared.renderSuper({ force: true, scrollBottom: !pendId });
     applyFilter();
+    if (pendId) { focusDecision(pendId, prev); return; }
     const scroller = $("#super-thread").parentElement;
     shared.markProgrammaticScroll?.(); scroller.scrollTop = scroller.scrollHeight;
   }
@@ -349,58 +362,42 @@ collieApp.register(function* (shared) {
   document.addEventListener("click", (ev) => {
     if (!enabled || !ev.target.closest?.("#ptx-bar")) return;
     const f = ev.target.closest("[data-ptx-filter]");
-    if (f) { setFilter(f.dataset.ptxFilter); return; }
+    if (f) { setFilter(f.dataset.ptxFilter, !!f.closest(".ptx-bar-panel")); return; }
     if (ev.target.closest("[data-ptx-eye]")) {
-      washes = !washes;
-      shared.store.set("topicWashes", washes);
-      document.body.classList.toggle("ptx-nowash", !washes);
-      renderBar();
-      placeWashes();
-      return;
+      washes = !washes; shared.store.set("topicWashes", washes);
+      document.body.classList.toggle("ptx-nowash", !washes); renderBar(); placeWashes(); return;
     }
-    if (ev.target.closest("[data-ptx-bar-toggle]")) { if (runCoversBar()) return; barOpen = !barOpen; renderBar(); }
+    if (ev.target.closest("[data-ptx-bar-toggle]")) { if (runCoversBar()) return; barOpen = !barOpen; if (barOpen) closePending(); renderBar(); }
   });
   document.addEventListener("keydown", (ev) => {
     if (!enabled || !barOpen || bar?.hidden || shared.view !== "collie" || ev.defaultPrevented || ev.key !== "Escape") return;
     if ((0, shared.composing)(ev) || $("#app")?.classList.contains("has-file") || runCoversBar() || document.querySelector?.("dialog[open]")) return;
     const taskPopoverOpen = shared.taskPanel && !shared.taskPanel.hidden && !shared.taskDock?.pinned;
     if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus?.openId) return;
-    ev.preventDefault();
-    ev.stopImmediatePropagation();
-    closeBar(true);
+    ev.preventDefault(); ev.stopImmediatePropagation(); closeBar(true);
   });
 
-  // ───────── reading a topic, or a goal file, beside the chat
-  // It borrows the pane a run of replies opens in, and works like one: a
-  // step in history (back closes it), the pane's swipe-down and Esc close it,
-  // and on a narrow desktop a file beside the chat makes room for it.
+  // ───────── reading a topic, or a goal file, beside the chat (borrows run pane)
   const pane = $("#run-view"), runBox = $("#run-thread"), runBody = $("#run-body");
-  // readerShut marks a reader step closed by hand while another layer was on
-  // top: coming back to that step does not open it again.
-  let readerIdx = -1, readerShut = -1, readerTimer = 0;
-  const lender = shared.lendRunPane({
-    isOpen: () => !!reading,
-    dismiss: dismissReader,
-    close: (handover) => closeReader(handover),
-    sync: syncReader,
-  });
+  let readerIdx = -1, readerShut = -1, readerTimer = 0, readerBackFocus = null;
+  const lender = shared.lendRunPane({ isOpen: () => !!reading, dismiss: dismissReader, close: (h) => closeReader(h), sync: syncReader });
   const sameReader = (a, b) => !!a && !!b && a.kind === b.kind && a.name === b.name && (a.line || 0) === (b.line || 0);
-  // r: { kind: "topic" | "file", name, line }. fromHistory: going back or
-  // forward to its step, so none is added.
   function openReader(r, fromHistory = false) {
     if (!enabled) return;
+    if (!reading) {
+      const ae = document.activeElement;
+      readerBackFocus = ae && ae !== document.body && !pane.contains?.(ae) ? ae : null;
+    }
     const yieldFile = !(0, shared.roomFor)("run");
     if (yieldFile) (0, shared.closeFilePane)();
     const taskPopover = !$("#task-panel").hidden && !shared.taskDock.pinned;
-    // The popover's own step in history (a phone's): the reader takes it over.
     const panelStep = taskPopover && !fromHistory && !!history.state?.taskPanel?.layer;
     if (taskPopover) shared.toggleTaskPanel(false);
+    closePending();
     if (barOpen) { barOpen = false; renderBar(); }
     if (!fromHistory) {
-      const st = history.state || {};
-      const fileGone = yieldFile ? { file: undefined } : {};
+      const st = history.state || {}, fileGone = yieldFile ? { file: undefined } : {};
       if ((shared.runOpen && st.run) || (reading && st.reader)) {
-        // Instead of what the pane had open: the same step, now this.
         history.replaceState({ ...st, ...fileGone, run: undefined, runStart: undefined, reader: r, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
       } else if (panelStep) {
         history.replaceState({ ...st, ...fileGone, reader: r, readerStart: shared.navCur }, "");
@@ -408,17 +405,14 @@ collieApp.register(function* (shared) {
       readerShut = -1;
     }
     readerIdx = history.state?.readerStart ?? shared.navCur;
-    lender.yieldRun(); // a run of replies open in the pane gives way
-    clearTimeout(readerTimer);
-    reading = r;
-    $("#run-composer").hidden = true; // its replies go to a run of replies; a topic has none
+    lender.yieldRun(); clearTimeout(readerTimer); reading = r;
+    $("#run-composer").hidden = true;
     (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
-    pane.hidden = false;
-    pane.classList.toggle("is-topic", r.kind === "topic");
-    $("#app").classList.add("has-run");
-    runBody.scrollTop = 0;
-    if (r.kind === "topic") drawTopic(r.name);
-    else drawFile(r.name, r.line);
+    pane.hidden = false; pane.classList.toggle("is-topic", r.kind === "topic");
+    $("#app").classList.add("has-run"); runBody.scrollTop = 0;
+    const closeBtn = [...(pane.querySelectorAll?.("[data-run-close]") || [])].find((b) => b.offsetParent !== null) || pane.querySelector?.("[data-run-close]");
+    closeBtn?.focus?.({ preventScroll: true });
+    if (r.kind === "topic") drawTopic(r.name); else drawFile(r.name, r.line);
   }
   // Closed by hand: take back its step in history.
   function dismissReader() {
@@ -451,11 +445,11 @@ collieApp.register(function* (shared) {
     $("#run-composer").hidden = false;
     if (handover) return;
     $("#app").classList.remove("has-run");
+    const back = readerBackFocus; readerBackFocus = null;
+    if (back?.isConnected && back.offsetParent !== null) back.focus?.({ preventScroll: true });
+    else if (back && bar && !bar.hidden) bar.querySelector?.("[data-ptx-bar-toggle]")?.focus?.({ preventScroll: true });
     clearTimeout(readerTimer);
-    readerTimer = setTimeout(() => {
-      if (reading || shared.runOpen) return;
-      pane.hidden = true; runBox.innerHTML = "";
-    }, PANE_CLOSE_MS);
+    readerTimer = setTimeout(() => { if (reading || shared.runOpen) return; pane.hidden = true; runBox.innerHTML = ""; }, PANE_CLOSE_MS);
   }
   const readingTopic = (name) => reading?.kind === "topic" && reading.name === name;
   async function drawTopic(name) {

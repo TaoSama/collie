@@ -218,6 +218,11 @@ func loadState(db *sql.DB) (*State, error) {
 
 // saveState upserts the in-memory working set in one transaction.
 func saveState(db *sql.DB, st *State, deletedTimers []string) error {
+	return saveStateWithKV(db, st, deletedTimers, nil)
+}
+
+// saveStateWithKV upserts state and any extra kv entries in one atomic transaction.
+func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[string]string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -262,6 +267,16 @@ func saveState(db *sql.DB, st *State, deletedTimers []string) error {
 	}
 	put(`INSERT INTO kv(k,v) VALUES('held',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(held))
 	put(`INSERT INTO kv(k,v) VALUES('reminded_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.RemindedAt))
+	if len(extraKV) > 0 {
+		keys := make([]string, 0, len(extraKV))
+		for k := range extraKV {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			put(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, extraKV[k])
+		}
+	}
 	for _, t := range st.Triggers {
 		if err == nil {
 			err = writeTrigger(tx, t)

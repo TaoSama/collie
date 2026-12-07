@@ -196,7 +196,8 @@ collieApp.register(function* (shared) {
       const chatTop = chat?.getBoundingClientRect?.().top || 0;
       const topLimit = Math.max(headRect.bottom || 0, chatTop);
       const ptxBar = $("#ptx-bar"), pendingWrap = $("#pending-wrap");
-      const ptxRect = ptxBar && !ptxBar.hidden ? ptxBar.getBoundingClientRect?.() : null;
+      const ptxAnchor = ptxBar && !ptxBar.hidden ? (ptxBar.querySelector?.(".ptx-bar-note, .ptx-bar-row") || ptxBar) : null;
+      const ptxRect = ptxAnchor ? ptxAnchor.getBoundingClientRect?.() : null;
       const pendingRect = pendingWrap && !pendingWrap.hidden ? pendingWrap.getBoundingClientRect?.() : null;
       const ptxVisible = !!(ptxRect && ptxRect.height > 0);
       const pendingVisible = !!(pendingRect && pendingRect.height > 0);

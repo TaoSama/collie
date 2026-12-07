@@ -83,7 +83,7 @@ test("topic chips show no dot and no permanent 全部 pill; the expanded list an
   const topics = T.buildTopics([
     { name: "任务浮层", color: 2, state: "pending", count: 3, latest: "2026-12-06T10:00:00Z" },
     { name: "真机验收", color: 4, state: "doing", count: 2, latest: "2026-12-06T09:00:00Z" },
-    { name: "方向评审", color: 1, state: "done", count: 5, latest: "2026-12-06T08:00:00Z" },
+    { name: "方向评审", color: 1, state: "done", count: 5, latest: "2026-12-06T08:00:00Z", done_at: "2026-12-06T08:00:00Z" },
   ], [{ id: "e1", topic: "任务浮层", text: "第一条", at: "2026-12-06T10:00:00Z" }]);
   const closed = T.barHTML(topics, {}, esc);
   const chips = [...closed.matchAll(/<button type="button" class="ptx-chip[^"]*"[\s\S]*?<\/button>/g)].map((m) => m[0]);
@@ -92,11 +92,18 @@ test("topic chips show no dot and no permanent 全部 pill; the expanded list an
   for (const chip of chips) assert.doesNotMatch(chip, /pt-dot/);
   assert.match(closed, /话题 3/);
   const open = T.barHTML(topics, { open: true, filter: "任务浮层", shown: 1 }, esc);
-  assert.match(open, /pt-row-all[\s\S]*全部对话[\s\S]*待拍板[\s\S]*进行中[\s\S]*已完成/);
-  assert.match(open, /class="pt-row is-active" data-ptx-filter="任务浮层"[\s\S]*pt-row-check/);
-  assert.match(open, /class="pt-row" data-pt-open="方向评审"/, "a finished topic opens in the reader");
+  assert.match(open, /pt-row-all[\s\S]*全部对话[\s\S]*进行中<\/span><small>2<\/small>[\s\S]*1 等你[\s\S]*1 在做[\s\S]*已完成/);
+  assert.doesNotMatch(open, /ptx-bar-sh"><span>待拍板/);
+  assert.match(open, /class="pt-row is-active" data-ptx-filter="任务浮层"[\s\S]*pt-row-tail"><span class="tp-st wait"><span class="dot blocked"><\/span>等你<\/span><span class="pt-row-check"/);
+  assert.match(open, /class="pt-row" data-ptx-filter="真机验收"[\s\S]*pt-row-tail"><span class="tp-st work"><span class="dot working"><\/span>在做<\/span><\/span>/);
+  const doneRow = open.match(/<button type="button" class="pt-row" data-pt-open="方向评审"[\s\S]*?<\/button>/)?.[0] || "";
+  assert.ok(doneRow, "a finished topic opens in the reader");
+  assert.match(doneRow, /<time class="tp-time pt-row-time" datetime="2026-12-06T08:00:00Z">[^<]+<\/time>/);
+  assert.doesNotMatch(doneRow, />已完成</, "done row omits redundant 已完成 status label");
   assert.match(open, /只看「任务浮层」· 1 条/);
   assert.match(open, /ptx-bar-note[^>]*><span class="ptx-bar-note-main"><span class="pt-dot"/);
+  assert.match(open, /ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="任务浮层">在面板里读<\/button><\/span>/);
+  assert.doesNotMatch(open, /看全部/);
 });
 
 function settingsFixture() {
@@ -122,17 +129,17 @@ test("settings: the switch is the second under 实验性功能, labelled only �
   assert.match(on, /id="topics-goals-switch"[^>]*\s+aria-checked="true"/);
 });
 
-test("wash toggle button uses eye/eye-off icons and clear 底色 labels", () => {
+test("wash toggle button uses droplet/droplet-off icons and clear 底色 labels", () => {
   const topics = T.buildTopics([
     { name: "新版话题排查", color: 1, state: "doing", count: 2, latest: "2026-12-07T10:00:00Z" },
   ], [{ id: "e1", topic: "新版话题排查", text: "测试", at: "2026-12-07T10:00:00Z" }]);
   const onHTML = T.barHTML(topics, { washes: true }, esc);
   const offHTML = T.barHTML(topics, { washes: false }, esc);
   assert.match(onHTML, /title="隐藏话题底色" aria-label="隐藏话题底色"/);
-  assert.match(onHTML, /M2\.062 12\.348/, "on state uses eye icon");
-  assert.doesNotMatch(onHTML, /M12 22a7 7 0 0 0 7-7/, "on state does not use droplet icon");
+  assert.match(onHTML, /M12 22a7 7 0 0 0 7-7/, "on state uses droplet icon");
+  assert.doesNotMatch(onHTML, /M2\.062 12\.348/, "on state does not use eye icon");
   assert.match(offHTML, /class="ptx-eye off"[^>]*aria-pressed="true"[^>]*title="显示话题底色" aria-label="显示话题底色"/);
-  assert.match(offHTML, /M10\.733 5\.076/, "off state uses eye-off icon");
+  assert.match(offHTML, /M18\.715 13\.186/, "off state uses droplet-off icon");
   assert.match(offHTML, /m2 2 20 20/, "off state includes diagonal slash");
 });
 

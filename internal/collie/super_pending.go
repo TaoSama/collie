@@ -217,7 +217,12 @@ func (sp *Super) dismissLocked(id string) bool {
 	if sp.st.Dismissed[id] {
 		return false
 	}
+	now := sp.now()
+	doneTopic, closesTopic := sp.dismissClosesTopicLocked(id, now)
 	sp.st.Dismissed[id] = true
+	if closesTopic {
+		sp.recordTopicDoneAtLocked(doneTopic, now)
+	}
 	sp.changed()
 	return true
 }

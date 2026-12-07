@@ -105,9 +105,9 @@ test("selected filter topic stays in bottom chips when its worker finishes, with
   assert.match(chipMatch[1], /class="ptx-chip on" data-ptx-filter="刚结束话题"/);
 
   // Inside the expanded panel, the finished topic remains under 已完成, not 进行中.
-  const doingSec = filteredHTML.match(/进行中 <small>(\d+)<\/small><\/div>([\s\S]*?)<\/div>/);
-  const doneSec = filteredHTML.match(/已完成 <small>(\d+)<\/small><\/div>([\s\S]*?)<\/div>/);
-  assert.equal(doingSec?.[1], "1");
+  const doingSec = filteredHTML.match(/进行中<\/span><small>(\d+)<\/small>[\s\S]*?<\/div>([\s\S]*?)<\/div>/);
+  const doneSec = filteredHTML.match(/已完成<\/span><small>(\d+)<\/small><\/div>([\s\S]*?)<\/div>/);
+  assert.equal(doingSec?.[1], "2");
   assert.doesNotMatch(doingSec?.[2] || "", /刚结束话题/);
   assert.equal(doneSec?.[1], "1");
   assert.match(doneSec?.[2] || "", /刚结束话题/);
