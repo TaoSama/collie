@@ -102,8 +102,8 @@ func TestInterruptedLaunchResumesExistingWorker(t *testing.T) {
 	tr := sp.Ingest("system", mainThread, routerName, "恢复这条任务", "", w.Name, w.Name)
 	tr.Receipt = &deliveryReceipt{Target: w.Name, State: "launching"}
 	sp.recoverReceiptLaunches()
-	if w.Ended || tr.Status != "queued" || tr.Receipt.State == "launching" {
-		t.Fatalf("startup recovery dropped the worker or brief: %+v %+v", w, tr)
+	if w.Ended || w.Status != "starting" || tr.Status != "queued" || tr.Receipt.State != "launching" {
+		t.Fatalf("startup recovery dropped starting/launching before reconciliation: %+v %+v", w, tr)
 	}
 	sp.tick(context.Background())
 	if w.Ended || tr.Status != "queued" {
@@ -111,8 +111,8 @@ func TestInterruptedLaunchResumesExistingWorker(t *testing.T) {
 	}
 	f.panes["wA:p1"] = pane
 	sp.tick(context.Background())
-	if w.Ended || w.PaneID != "wA:p1" || len(pane.said) != 1 || !strings.Contains(pane.said[0], tr.Text) {
-		t.Fatalf("existing worker did not receive its task: %+v, %q", w, pane.said)
+	if w.Ended || w.PaneID != "wA:p1" || tr.Receipt.State == "launching" || len(pane.said) != 1 || !strings.Contains(pane.said[0], tr.Text) {
+		t.Fatalf("existing worker did not receive its task: %+v, receipt=%+v, %q", w, tr.Receipt, pane.said)
 	}
 }
 

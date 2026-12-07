@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -31,13 +30,14 @@ func (sp *Super) hasStartingRecoveryPending() bool {
 
 // recoverStartingWorkers reconciles persisted workers left in "starting" across
 // a hub restart (with no active launch goroutine). For each candidate whose
-// machine answered, it looks up the surviving pane by PaneID, WorkspaceID,
-// workspace label, or live agent name:
-//   - Found: re-binds PaneID/WorkspaceID, renames/remembers the live agent if
-//     present, clears any lingering "launching" receipt state, and transitions
-//     the worker to its observed status (including blocked dialog handling).
-//   - Not found: preserves the workerLaunchWait window when no pane/workspace
-//     was bound yet, otherwise converges it to failed and notifies the Router.
+// machine answered all required lists (agents, workspaces, panes), it verifies
+// pane/workspace/kind/name/session/cwd ownership before adopting or retiring it:
+//   - Found & verified: re-binds PaneID/WorkspaceID, renames/remembers matching
+//     live agents, settles any "launching" receipt, and transitions status.
+//   - Conflicted or ambiguous: preserves the live pane/workspace untouched and
+//     fails the orphan worker without routing queued events into a foreign pane.
+//   - Confirmed absent: preserves workerLaunchWait when no pane/workspace was
+//     recorded yet, otherwise converges to failed and notifies the Router.
 func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil || sp.st == nil {
 		return
@@ -69,15 +69,15 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 
 	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	agents, answered, agentsErr := sp.s.herdr.AgentsListed(qctx)
+	agents, answeredAgents, agentsErr := sp.s.herdr.AgentsListed(qctx)
 	if agentsErr != nil {
 		sp.mu.Lock()
 		sp.startingRecoveryPending = true
 		sp.mu.Unlock()
 		return
 	}
-	wss, wsErr := sp.s.herdr.Workspaces(qctx)
-	panes, paneErr := sp.s.herdr.Panes(qctx)
+	wss, answeredWS, wsErr := sp.s.herdr.WorkspacesListed(qctx)
+	panes, answeredPanes, paneErr := sp.s.herdr.PanesListed(qctx)
 	if wsErr != nil && paneErr != nil {
 		sp.mu.Lock()
 		sp.startingRecoveryPending = true
@@ -85,31 +85,7 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 		return
 	}
 
-	agentByPane := make(map[string]Agent, len(agents))
-	agentByNameMachine := make(map[string]Agent, len(agents))
-	agentsByWS := make(map[string][]Agent, len(agents))
-	for _, a := range agents {
-		if a.PaneID != "" {
-			agentByPane[a.PaneID] = a
-		}
-		if a.WorkspaceID != "" {
-			agentsByWS[a.WorkspaceID] = append(agentsByWS[a.WorkspaceID], a)
-		}
-		if a.Name != nil && *a.Name != "" {
-			agentByNameMachine[*a.Name+"\x00"+machineOf(a.PaneID)] = a
-		}
-	}
-	paneByID := make(map[string]Pane, len(panes))
-	panesByWS := make(map[string][]Pane, len(panes))
-	for _, p := range panes {
-		if p.ID != "" {
-			paneByID[p.ID] = p
-		}
-		if p.WorkspaceID != "" {
-			panesByWS[p.WorkspaceID] = append(panesByWS[p.WorkspaceID], p)
-		}
-	}
-
+	snap := buildRecoverySnapshot(wss, panes, agents)
 	now := time.Now()
 	pending := false
 	anyChanged := false
@@ -121,201 +97,106 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			sp.mu.Unlock()
 			continue
 		}
-		wName := cur.Name
+		target := recoveryWorkerTarget{
+			name:     cur.Name,
+			machine:  cur.Machine,
+			paneID:   cur.PaneID,
+			wsID:     cur.WorkspaceID,
+			wantKind: kinds[cur.Kind],
+			session:  cur.Session,
+			cwd:      cur.Cwd,
+		}
+		if target.machine == "" {
+			target.home = sp.s.home
+		}
 		wCreatedAt := cur.CreatedAt
-		wPane := cur.PaneID
-		wWS := cur.WorkspaceID
-		wMachine := cur.Machine
 		sp.mu.Unlock()
 
-		if !answered[wMachine] {
+		// Confirm every required list answered on this candidate's machine; an
+		// aggregate list call can succeed solely because another machine replied.
+		if !answeredAgents[target.machine] || !answeredWS[target.machine] || !answeredPanes[target.machine] {
 			pending = true
 			continue
 		}
 
-		var foundPane, foundWS string
-		var foundAgent *Agent
-		var foundPaneObj *Pane
-
-		// 1. Direct PaneID lookup.
-		if wPane != "" {
-			if ag, ok := agentByPane[wPane]; ok {
-				cp := ag
-				foundAgent = &cp
-				foundPane = wPane
-				foundWS = cmp.Or(ag.WorkspaceID, wWS)
-			}
-			if p, ok := paneByID[wPane]; ok {
-				cp := p
-				foundPaneObj = &cp
-				foundPane = wPane
-				foundWS = cmp.Or(foundWS, p.WorkspaceID, wWS)
-			}
+		match := matchStartingWorker(snap, target, claimedPane, claimedWS)
+		if match.conflictReason != "" {
+			sp.failStartingOrphan(w, wCreatedAt, match.conflictReason, now, true)
+			anyChanged = true
+			continue
 		}
-
-		// 2. Direct WorkspaceID lookup.
-		if foundPane == "" && wWS != "" {
-			for _, p := range panesByWS[wWS] {
-				if owner := claimedPane[p.ID]; owner != "" && owner != wName {
-					continue
-				}
-				cp := p
-				foundPaneObj = &cp
-				foundPane = p.ID
-				foundWS = wWS
-				if ag, ok := agentByPane[p.ID]; ok {
-					acp := ag
-					foundAgent = &acp
-				}
-				break
-			}
-		}
-
-		// 3. Fallback workspace lookup by label + machine (never stealing another active worker's workspace).
-		var emptyMatchedWS string
-		if foundPane == "" && wName != routerName {
-			for _, ws := range wss {
-				if ws.ID == "" || ws.Label != wName || machineOf(ws.ID) != wMachine {
-					continue
-				}
-				if owner := claimedWS[ws.ID]; owner != "" && owner != wName {
-					continue
-				}
-				ownedByOther := false
-				for _, ag := range agentsByWS[ws.ID] {
-					if ag.Name != nil && *ag.Name != "" && *ag.Name != wName {
-						ownedByOther = true
-						break
-					}
-					if owner := claimedPane[ag.PaneID]; owner != "" && owner != wName {
-						ownedByOther = true
-						break
-					}
-				}
-				if ownedByOther {
-					continue
-				}
-				for _, p := range panesByWS[ws.ID] {
-					if owner := claimedPane[p.ID]; owner != "" && owner != wName {
-						ownedByOther = true
-						break
-					}
-				}
-				if ownedByOther {
-					continue
-				}
-				if ps := panesByWS[ws.ID]; len(ps) > 0 {
-					cp := ps[0]
-					foundPaneObj = &cp
-					foundPane = cp.ID
-					foundWS = ws.ID
-					if ag, ok := agentByPane[cp.ID]; ok {
-						acp := ag
-						foundAgent = &acp
-					}
-					break
-				}
-				if as := agentsByWS[ws.ID]; len(as) > 0 {
-					acp := as[0]
-					foundAgent = &acp
-					foundPane = acp.PaneID
-					foundWS = ws.ID
-					break
-				}
-				if emptyMatchedWS == "" {
-					emptyMatchedWS = ws.ID
-				}
-			}
-		}
-
-		// 4. Fallback live agent lookup by name + machine.
-		if foundPane == "" {
-			if ag, ok := agentByNameMachine[wName+"\x00"+wMachine]; ok && ag.PaneID != "" {
-				if (claimedPane[ag.PaneID] == "" || claimedPane[ag.PaneID] == wName) &&
-					(ag.WorkspaceID == "" || claimedWS[ag.WorkspaceID] == "" || claimedWS[ag.WorkspaceID] == wName) {
-					acp := ag
-					foundAgent = &acp
-					foundPane = ag.PaneID
-					foundWS = cmp.Or(ag.WorkspaceID, wWS)
-					if p, ok := paneByID[foundPane]; ok {
-						cp := p
-						foundPaneObj = &cp
-					}
-				}
-			}
-		}
-
-		if foundPane == "" {
+		if match.paneID == "" {
 			// A launch interrupted before its pane was recorded may still be naming
 			// its agent in herdr; wait until workerLaunchWait expires before failing.
-			if wPane == "" && wWS == "" && !wCreatedAt.IsZero() && now.Sub(wCreatedAt) < workerLaunchWait {
+			if target.paneID == "" && target.wsID == "" && !wCreatedAt.IsZero() && now.Sub(wCreatedAt) < workerLaunchWait {
 				pending = true
 				continue
 			}
-			if emptyMatchedWS != "" && sp.workerMatchesGeneration(wName, w, wCreatedAt) {
+			if match.emptyWS != "" && sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
 				closeCtx, closeCancel := context.WithTimeout(qctx, 5*time.Second)
-				_ = sp.s.herdr.closeWorkspace(closeCtx, emptyMatchedWS)
+				_ = sp.s.herdr.closeWorkspace(closeCtx, match.emptyWS)
 				closeCancel()
 			}
-			sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now)
+			sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false)
 			anyChanged = true
 			continue
 		}
 
-		claimedPane[foundPane] = wName
-		if foundWS != "" {
-			claimedWS[foundWS] = wName
+		claimedPane[match.paneID] = target.name
+		if match.wsID != "" {
+			claimedWS[match.wsID] = target.name
 		}
 
 		sp.mu.Lock()
-		cur, ok = sp.workerMatchesGenerationLocked(wName, w, wCreatedAt)
+		cur, ok = sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt)
 		if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
 			sp.mu.Unlock()
 			continue
 		}
-		cur.PaneID = foundPane
-		if foundWS != "" {
-			cur.WorkspaceID = foundWS
+		cur.PaneID = match.paneID
+		if match.wsID != "" {
+			cur.WorkspaceID = match.wsID
 		}
-		if foundAgent != nil {
-			if sid := workerAgentSession(*foundAgent); sid != "" && cur.Session == "" {
+		if match.agent != nil {
+			if sid := workerAgentSession(*match.agent); sid != "" && cur.Session == "" {
 				cur.setSession(sid)
 			}
 		}
-		sp.clearLaunchingReceiptLocked(wName)
+		sp.clearLaunchingReceiptLocked(target.name)
 		sp.changed()
 		sp.mu.Unlock()
 		anyChanged = true
 
 		liveKind, liveStatus := "", ""
-		if foundAgent != nil {
-			liveKind = deref(foundAgent.Agent)
-			liveStatus = foundAgent.AgentStatus
+		if match.agent != nil {
+			liveKind = deref(match.agent.Agent)
+			liveStatus = match.agent.AgentStatus
 		}
-		if foundPaneObj != nil {
+		if match.pane != nil {
 			if liveKind == "" {
-				liveKind = deref(foundPaneObj.Agent)
+				liveKind = deref(match.pane.Agent)
 			}
 			if liveStatus == "" {
-				liveStatus = foundPaneObj.AgentStatus
+				liveStatus = match.pane.AgentStatus
 			}
 		}
 
-		if liveKind != "" && sp.workerMatchesGeneration(wName, w, wCreatedAt) {
-			if foundAgent == nil || deref(foundAgent.Name) != wName {
-				if err := sp.s.herdr.Call(qctx, "agent.rename", map[string]any{"target": foundPane, "name": wName}, nil); err != nil {
-					log.Printf("recover starting worker %s: rename %s: %v", wName, foundPane, err)
+		kindMatches := liveKind != "" && (target.wantKind == "" || liveKind == target.wantKind)
+		if kindMatches && sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
+			if match.agent == nil || deref(match.agent.Name) == "" {
+				if err := sp.s.herdr.Call(qctx, "agent.rename", map[string]any{"target": match.paneID, "name": target.name}, nil); err != nil {
+					log.Printf("recover starting worker %s: rename %s: %v", target.name, match.paneID, err)
 				}
 			}
-			if sp.workerMatchesGeneration(wName, w, wCreatedAt) {
-				sp.s.herdr.Remember(foundPane, wName)
+			if sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
+				sp.s.herdr.Remember(match.paneID, target.name)
 			}
 		}
 
-		rr, rerr := sp.s.herdr.Read(qctx, foundPane, "detection", "text", 0)
+		rr, rerr := sp.s.herdr.Read(qctx, match.paneID, "detection", "text", 0)
 		if liveStatus == "blocked" || (rerr == nil && screenAsks(rr.Text)) {
 			sp.mu.Lock()
-			if cur, ok := sp.workerMatchesGenerationLocked(wName, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped {
+			if cur, ok := sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped {
 				cur.Status = "blocked"
 				sp.changed()
 			}
@@ -325,10 +206,10 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 		}
 
 		sp.mu.Lock()
-		if cur, ok := sp.workerMatchesGenerationLocked(wName, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped && cur.Status == "starting" {
+		if cur, ok := sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped && cur.Status == "starting" {
 			switch liveStatus {
 			case "working", "idle", "done":
-				if liveKind != "" {
+				if kindMatches {
 					cur.Status = liveStatus
 				} else {
 					cur.Status = "unknown"
@@ -360,7 +241,7 @@ func (sp *Super) clearLaunchingReceiptLocked(name string) {
 	}
 }
 
-func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason string, now time.Time) {
+func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason string, now time.Time, clearBinding bool) {
 	sp.mu.Lock()
 	cur, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt)
 	if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
@@ -368,6 +249,10 @@ func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason strin
 		return
 	}
 	name, thread, paneID := cur.Name, cur.Thread, cur.PaneID
+	if clearBinding {
+		cur.PaneID, cur.WorkspaceID = "", ""
+		paneID = ""
+	}
 	delete(sp.noAgent, name)
 	sp.failWorkerDocTurnLocked(cur, "专属助手启动失败，请在 Collie 查看会话")
 	failure := classifyLaunch(errors.New(reason), paneID, "")

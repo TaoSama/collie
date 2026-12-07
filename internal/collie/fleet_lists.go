@@ -46,6 +46,19 @@ func (h *Herdr) agentsListedDetailed(ctx context.Context, only ...string) ([]Age
 	return r.Agents, answered, timedOut, sampledAt, err
 }
 
+// WorkspacesListed is Workspaces with the machines that answered.
+func (h *Herdr) WorkspacesListed(ctx context.Context, only ...string) ([]Workspace, map[string]bool, error) {
+	raw, answered, err := h.fanOutFrom(ctx, "workspace.list", only...)
+	if err != nil {
+		return nil, nil, err
+	}
+	var r struct {
+		Workspaces []Workspace `json:"workspaces"`
+	}
+	err = json.Unmarshal(raw, &r)
+	return r.Workspaces, answered, err
+}
+
 // PanesListed is Panes with the machines that returned a valid pane list:
 // a pane missing from the list may still live on machines that failed or
 // were offline during this pass.

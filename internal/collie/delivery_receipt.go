@@ -198,12 +198,13 @@ func (sp *Super) recoverReceiptLaunches() {
 		if t.Receipt == nil || t.Receipt.State != "launching" {
 			continue
 		}
-		t.Receipt.State = ""
-		if w := sp.st.Workers[t.Receipt.Target]; w != nil && w.Status == "starting" && w.PaneID == "" && w.WorkspaceID == "" {
-			// There is no launch goroutine after a restart. Treat this worker
-			// like any other session whose liveness needs to be checked.
-			w.Status = "unknown"
+		if w := sp.st.Workers[t.Receipt.Target]; w != nil && !w.Ended && !w.Stopped && w.Status == "starting" {
+			// Keep starting/launching intact until recoverStartingWorkers
+			// confirms recovery or failure and settles the receipt.
+			sp.startingRecoveryPending = true
+			continue
 		}
+		t.Receipt.State = ""
 		sp.dirty = true
 	}
 }

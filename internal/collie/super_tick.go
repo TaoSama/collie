@@ -124,6 +124,7 @@ func (sp *Super) tick(parent context.Context) {
 	sp.mu.Lock()
 	// Retirements recorded after this snapshot need their own agent list.
 	retired := maps.Clone(sp.st.retiredRouters)
+	observed := maps.Clone(sp.st.Workers)
 	settled := map[string]*Worker{}
 	for name, w := range sp.st.Workers {
 		if w.Status != "starting" {
@@ -214,6 +215,25 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
+	// Drop live entries belonging to a previous generation of a same-name worker
+	// replaced while agent.list was in flight.
+	for name, a := range live {
+		if name == routerName {
+			continue
+		}
+		cur := sp.st.Workers[name]
+		if cur == nil {
+			continue
+		}
+		obs, existed := observed[name]
+		if (existed && obs != cur) || (!existed && cur.PaneID != "" && a.Pane != cur.PaneID) {
+			delete(live, name)
+			if unconfirmed == nil {
+				unconfirmed = map[string]bool{}
+			}
+			unconfirmed[name] = true
+		}
+	}
 	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)

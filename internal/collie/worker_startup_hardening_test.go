@@ -96,6 +96,8 @@ func TestStopWorkerAfterEarlyBindingCancelsLaunchAndCleansPane(t *testing.T) {
 	typed := make(chan struct{})
 	typedOnce := sync.OnceFunc(func() { close(typed) })
 	f.onCreate = func(p *fakePane) {
+		p.status = "unknown"
+		p.shellPID = 4242
 		p.screen = "$"
 		p.onKeys = func(keys []string) {
 			if slices.Equal(keys, []string{"enter"}) && strings.HasPrefix(p.box, alias+" ") {
@@ -253,7 +255,7 @@ func TestRecoverStartingOrphanCases(t *testing.T) {
 	t.Run("fails lost bound pane and notifies router", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		f.ws["w-empty"] = "orphan-lost"
+		f.ws["w-gone"] = "orphan-lost"
 
 		w := &Worker{
 			Name: "orphan-lost", Kind: "claude", Thread: mainThread, Cwd: sp.s.home,
@@ -275,7 +277,7 @@ func TestRecoverStartingOrphanCases(t *testing.T) {
 		if heard := workerTriggers(sp, w.Name); len(heard) == 0 || !strings.Contains(heard[0], "failed to start") {
 			t.Fatalf("router not notified of lost starting orphan: %q", heard)
 		}
-		if f.ws["w-empty"] != "" {
+		if f.ws["w-gone"] != "" {
 			t.Fatalf("empty matched workspace was not closed: %v", f.ws)
 		}
 	})

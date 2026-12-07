@@ -7,8 +7,10 @@ import (
 )
 
 type workerSpawnHandle struct {
-	w      *Worker
-	cancel context.CancelFunc
+	w                *Worker
+	cancel           context.CancelFunc
+	panePublished    bool
+	paneClosedByStop bool
 }
 
 func (sp *Super) registerWorkerSpawnLocked(w *Worker, cancel context.CancelFunc) {
@@ -35,11 +37,54 @@ func (sp *Super) cancelWorkerSpawnLocked(w *Worker) {
 		return
 	}
 	if cur, ok := sp.workerSpawnCancels[w.Name]; ok && cur.w == w {
-		delete(sp.workerSpawnCancels, w.Name)
-		if cur.cancel != nil {
-			cur.cancel()
+		cancel := cur.cancel
+		cur.cancel = nil
+		sp.workerSpawnCancels[w.Name] = cur
+		if cancel != nil {
+			cancel()
 		}
 	}
+}
+
+func (sp *Super) markWorkerPanePublishedLocked(w *Worker) {
+	if sp == nil || w == nil || w.Name == "" {
+		return
+	}
+	if cur, ok := sp.workerSpawnCancels[w.Name]; ok && cur.w == w {
+		cur.panePublished = true
+		sp.workerSpawnCancels[w.Name] = cur
+	}
+}
+
+func (sp *Super) workerPanePublishedLocked(w *Worker) bool {
+	if sp == nil || w == nil || w.Name == "" {
+		return false
+	}
+	cur, ok := sp.workerSpawnCancels[w.Name]
+	return ok && cur.w == w && cur.panePublished
+}
+
+func (sp *Super) markWorkerPaneClosedByStopLocked(w *Worker) {
+	if sp == nil || w == nil || w.Name == "" {
+		return
+	}
+	if cur, ok := sp.workerSpawnCancels[w.Name]; ok && cur.w == w {
+		cur.paneClosedByStop = true
+		cancel := cur.cancel
+		cur.cancel = nil
+		sp.workerSpawnCancels[w.Name] = cur
+		if cancel != nil {
+			cancel()
+		}
+	}
+}
+
+func (sp *Super) workerPaneClosedByStopLocked(w *Worker) bool {
+	if sp == nil || w == nil || w.Name == "" {
+		return false
+	}
+	cur, ok := sp.workerSpawnCancels[w.Name]
+	return ok && cur.w == w && cur.paneClosedByStop
 }
 
 // workerMatchesGenerationLocked checks whether name still maps to the exact

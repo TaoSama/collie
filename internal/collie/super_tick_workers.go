@@ -63,6 +63,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			continue
 		}
 		a, alive := live[w.Name]
+		if alive && settled[w.Name] != nil && settled[w.Name] != w {
+			continue // stale live snapshot from a previous generation of this name
+		}
 		if !alive && (unconfirmed[w.Name] || away[w.Machine] || sp.taskWorkerOfflineLocked(w, answered)) {
 			continue // its computer didn't answer: it may well be running
 		}
