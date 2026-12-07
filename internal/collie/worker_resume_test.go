@@ -282,7 +282,7 @@ func TestClaimedWorkerResumeAfterRejectedStop(t *testing.T) {
 }
 
 func TestWorkerResumeAfterHubRestart(t *testing.T) {
-	for _, stage := range []string{"claimed", "before submit", "typed", "after submit"} {
+	for _, stage := range []string{"claimed", "before submit", "typed", "typed logged", "after submit"} {
 		t.Run(stage, func(t *testing.T) {
 			f, sp, p := simAgent(t)
 			now := time.Now()
@@ -300,8 +300,18 @@ func TestWorkerResumeAfterHubRestart(t *testing.T) {
 				w.ResumeProbe = "resume-fixture"
 			}
 			sp.flush()
-			if stage == "typed" {
+			if strings.HasPrefix(stage, "typed") {
 				p.box = workerResumeText(w.ResumeProbe)
+			}
+			if stage == "typed logged" {
+				withLog(t, sp, p)
+				p.quiet, p.sim = true, false
+				p.screen = "────\n❯ " + p.box + "\n────"
+				p.onKeys = func(keys []string) {
+					if len(keys) == 1 && keys[0] == "enter" {
+						p.enter()
+					}
+				}
 			}
 			if stage == "after submit" {
 				p.quiet = true
@@ -319,10 +329,48 @@ func TestWorkerResumeAfterHubRestart(t *testing.T) {
 			if !got.ResumeAt.IsZero() || got.ResumeProbe != "" || len(p.said) != 1 {
 				t.Fatalf("restart did not settle exactly one resume: %v %q, %q", got.ResumeAt, got.ResumeProbe, p.said)
 			}
-			if stage == "typed" && f.count("agent.prompt") != 0 {
+			if strings.HasPrefix(stage, "typed") && f.count("agent.prompt") != 0 {
 				t.Fatal("restart pasted the text again")
 			}
 		})
+	}
+}
+
+func TestWorkerResumeSettlesBeforeCheckingPaneReadiness(t *testing.T) {
+	const probe = "resume-fixture"
+	const dialog = "Run this command?\n> 1. Yes, run command\n  2. No, cancel\n\n↑/↓ Navigate · enter Confirm"
+	for _, tc := range []struct{ name, status, tail string }{
+		{"working", "working", "❯"},
+		{"approval", "idle", dialog},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, sp, p := simAgent(t)
+			p.status, p.sim = tc.status, false
+			p.screen = "  " + workerResumeText(probe) + "\n" + tc.tail
+			if tc.name == "approval" && !screenAsks(p.screen) {
+				t.Fatal("fixture must show an approval")
+			}
+			if err := sp.sendWorkerResume(t.Context(), "wA:p1", probe, true); err != nil {
+				t.Fatal(err)
+			}
+			if f.count("agent.prompt") != 0 || f.count("pane.send_keys") != 0 {
+				t.Fatal("read-back sent terminal input again")
+			}
+		})
+	}
+}
+
+func TestWorkerResumeReportsTextStillInInputBox(t *testing.T) {
+	f, sp, p := simAgent(t)
+	const probe = "resume-fixture"
+	p.box, p.dropEnters = workerResumeText(probe), 1
+	err := sp.sendWorkerResume(t.Context(), "wA:p1", probe, true)
+	he, ok := err.(*HerdrError)
+	if !ok || he.Code != "prompt_unconfirmed" || he.Message != promptTyped.why() {
+		t.Fatalf("resume error = %v, want text still in the input box", err)
+	}
+	if f.count("agent.prompt") != 0 || f.count("pane.send_keys") != 1 {
+		t.Fatal("typed recovery should only press Enter once")
 	}
 }
 
@@ -353,7 +401,7 @@ func TestResumeSendFails(t *testing.T) {
 func TestWorkerReportClearsRecovery(t *testing.T) {
 	sp, db, _ := newPendingTestEnv(t)
 	w := &Worker{Name: "quick-report", Thread: mainThread, Status: "done",
-		ResumeAt: time.Now().Add(time.Minute), Resumed: 1, RuntimeError: true}
+		ResumeAt: time.Now().Add(time.Minute), Resumed: 1, RuntimeError: true, resumeSending: true}
 	sp.st.Workers[w.Name] = w
 	if err := sp.Report(t.Context(), w.Name, "Finished"); err != nil {
 		t.Fatal(err)
@@ -363,7 +411,7 @@ func TestWorkerReportClearsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, got := range []*Worker{w, persisted.Workers[w.Name]} {
-		if got.RuntimeError || !got.ResumeAt.IsZero() || got.Resumed != 0 || got.LastReport != "Finished" {
+		if got.recovery() != "" || got.RuntimeError || !got.ResumeAt.IsZero() || got.Resumed != 0 || got.LastReport != "Finished" {
 			t.Fatalf("report did not clear recovery: %+v", got)
 		}
 	}

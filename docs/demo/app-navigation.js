@@ -331,6 +331,8 @@ collieApp.register(function* (shared) {
     let h = location.hash;
     navHash = normHash(h);
     navTrail.set(navCur, navHash);
+    const inboxMenu = history.state?.inboxMenu;
+    if (inboxMenu && shared.inboxLark.consumedForward(inboxMenu) && (0, shared.skipConsumedStep)(prevIdx)) return;
     (0, shared.closeRouteOverlays)(history.state?.overlays);
     if (!history.state?.inboxMenu) shared.inboxLark.syncMenu?.();
     const sharing = collieShare.request(h);

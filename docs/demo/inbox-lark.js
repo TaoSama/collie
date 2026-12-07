@@ -272,8 +272,9 @@
       fixed(dialog, el.getBoundingClientRect());
       dialog.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
     }
+    const consumedForward = (snapshot) => snapshot?.kind === "forward" && !forwardForms.has(snapshot.form);
     function syncMenu(next) {
-      if (!next || next.conv !== convID || !isCurrent() || (next.kind === "forward" && !forwardForms.has(next.form))) {
+      if (!next || next.conv !== convID || !isCurrent() || consumedForward(next)) {
         if (dialog.open || menuClosing) close();
         return;
       }
@@ -608,7 +609,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
   }
 
   window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };

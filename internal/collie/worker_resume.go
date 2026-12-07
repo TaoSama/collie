@@ -145,7 +145,7 @@ func (w *Worker) recovery() string {
 	if w.Ended || (w.Status != "idle" && w.Status != "done" && w.Status != "unknown") {
 		return ""
 	}
-	if !w.ResumeAt.IsZero() || w.resumeSending {
+	if !w.ResumeAt.IsZero() {
 		return "retrying"
 	}
 	if w.RuntimeError {
@@ -259,16 +259,20 @@ func (sp *Super) sendWorkerResume(ctx context.Context, pane, probe string, recov
 		// A stop or restart can interrupt the write after the agent took it.
 		mark := promptMark{size: -promptLogTail}
 		if h.logged != nil {
-			if found, _ := h.inLog(ctx, pane, probe, &mark); found {
+			var found bool
+			if found, mark.ok = h.inLog(ctx, pane, probe, &mark); found {
 				return nil
 			}
 		}
 		look, screen, ok := h.lookPrompt(ctx, pane, probe)
-		if !ok || screenAsks(screen) || (look.status != "idle" && look.status != "done") {
+		if !ok {
 			return errors.New("pane not ready for carry-on")
 		}
 		if look.seen > 0 && !(look.awaitingSendError() && look.rejected) {
 			return nil
+		}
+		if screenAsks(screen) || (look.status != "idle" && look.status != "done") {
+			return errors.New("pane not ready for carry-on")
 		}
 		if look.probeTyped {
 			if err := h.SendKeys(ctx, pane, "enter"); err != nil {
@@ -281,6 +285,9 @@ func (sp *Super) sendWorkerResume(ctx context.Context, pane, probe string, recov
 			case promptRejected:
 				return &HerdrError{Code: promptRejectedCode, Message: readBack.sendError}
 			default:
+				if readBack.probeTyped {
+					verdict = promptTyped
+				}
 				return &HerdrError{Code: "prompt_unconfirmed", Message: verdict.why()}
 			}
 		}

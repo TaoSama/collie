@@ -6,6 +6,7 @@ collieApp.register(function* (shared) {
     get closeRouteOverlays() { return closeRouteOverlays; },
     get restoreRouteOverlays() { return restoreRouteOverlays; },
     get overlayHistory() { return overlayHistory; },
+    get skipConsumedStep() { return skipConsumedStep; },
     get skipClosedPane() { return skipClosedPane; },
   };
 
@@ -32,7 +33,12 @@ collieApp.register(function* (shared) {
       layers.delete(pendingBack.layer.id);
       pendingBack = null;
       history.replaceState({ ...history.state, overlays }, "");
-    } else (0, shared.layerStep)({ overlays });
+    } else {
+      const inboxMenu = history.state?.inboxMenu;
+      if (inboxMenu?.kind === "forward" && key.closest?.(".lark-inbox-menu")) {
+        (0, shared.layerStep)({ overlays, inboxMenu });
+      } else (0, shared.layerStep)({ overlays });
+    }
   }
 
   function untrackOverlay(key) {
@@ -72,15 +78,18 @@ collieApp.register(function* (shared) {
     }
   }
 
+  function skipConsumedStep(previous) {
+    if (shared.navCur === previous) return false;
+    // Skip a consumed step, or return to its parent if already at the end.
+    const forward = shared.navCur > previous &&
+      (window.navigation?.canGoForward ?? shared.navTrail.has(shared.navCur + 1));
+    history.go(forward ? 1 : -1);
+    return true;
+  }
+
   function restoreRouteOverlays(ids = [], previous) {
     const top = layers.get(ids.at(-1));
-    if (top && !top.show && !active.includes(top) && shared.navCur !== previous) {
-      // Skip a consumed step, or return to its parent if already at the end.
-      const forward = shared.navCur > previous &&
-        (window.navigation?.canGoForward ?? shared.navTrail.has(shared.navCur + 1));
-      history.go(forward ? 1 : -1);
-      return;
-    }
+    if (top && !top.show && !active.includes(top) && skipConsumedStep(previous)) return;
     for (const id of ids) {
       const layer = layers.get(id);
       if (!layer?.show || active.includes(layer)) continue;

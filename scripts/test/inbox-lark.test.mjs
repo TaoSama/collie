@@ -102,7 +102,14 @@ function fixture({ topicMode = false, menuHistory = false, forwardError, recallE
   const click = (b) => dialog.dispatch("click", { target: { closest: () => b } });
   return {
     root, document, dialog, msg, button, click, binding, calls, toasts, copies, lark, detail, draws,
-    navigate: (stepDelta) => binding.syncMenu(entries[step += stepDelta]),
+    navigate(stepDelta) {
+      step += stepDelta;
+      while (binding.consumedForward(entries[step])) {
+        step += stepDelta > 0 && step + 1 < entries.length ? 1 : -1;
+      }
+      binding.syncMenu(entries[step]);
+    },
+    pushPage() { entries.splice(++step, entries.length, null); binding.syncMenu(null); },
     menuStep: () => step,
     focusCount: () => focusCount,
     fireTimer: () => { timer?.(); timer = null; },
@@ -196,9 +203,25 @@ test("forward history only restores forms without a successful or uncertain rece
     f.navigate(1);
     const retryable = !!forwardError && forwardError.code !== "uncertain";
     assert.equal(f.dialog.open, retryable);
+    assert.equal(f.menuStep(), retryable ? 1 : 0);
     if (retryable) assert.match(f.dialog.innerHTML, /确认转发/);
     assert.equal(f.calls.length, 1);
   }
+});
+
+test("Back and Forward skip a consumed forward form between pages", async () => {
+  const f = fixture({ menuHistory: true });
+  f.root.dispatch("contextmenu", { target: f.msg });
+  f.click(f.button({ larkMenuAction: "forward" }));
+  f.click(f.button({}, ["data-lark-forward-confirm"]));
+  f.pushPage();
+  await nextTick();
+  f.navigate(-1);
+  assert.equal(f.menuStep(), 0);
+  f.navigate(1);
+  assert.equal(f.menuStep(), 2);
+  assert.equal(f.dialog.open, false);
+  assert.equal(f.calls.length, 1);
 });
 
 test("recall is hidden for other senders, sends awaiting readback, recalled rows and group announcements", () => {

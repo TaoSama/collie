@@ -119,6 +119,16 @@ test("Forward skips a prompt whose action has already ended", () => {
   assert.deepEqual([...shows], ["lightbox"]);
 });
 
+test("a picker opened in a forward form carries its history snapshot", () => {
+  const { history, open } = fixture();
+  const inboxMenu = { kind: "forward", form: "fixture" };
+  history.navigate("#/auto/inbox");
+  history.replaceState({ ...history.state, inboxMenu });
+  const picker = { closest: (selector) => selector === ".lark-inbox-menu" };
+  open(picker);
+  assert.equal(history.state.inboxMenu, inboxMenu);
+});
+
 test("a menu action that navigates consumes its history step in both directions", () => {
   for (const timerFirst of [false, true]) {
     const { shows, history, open, close, nextTick } = fixture();
