@@ -58,7 +58,21 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
-	if target != nil && target.awaitSource {
+	if target != nil && h == nil && target.sourceClosed {
+		if !answered[target.Machine] {
+			sp.mu.Unlock()
+			return
+		}
+		next := *target
+		next.pane, next.skipHandover = "", true
+		h = &handover{at: time.Now(), machine: target.source.Machine, target: &next}
+		sp.handover = h
+		sp.changed()
+		sp.mu.Unlock()
+		sp.finishHandover(ctx, h)
+		return
+	}
+	if target != nil && h == nil && (target.awaitSource || (!answered[target.source.Machine] && target.source.Machine != target.Machine)) {
 		machine := target.source.Machine
 		if !answered[machine] && sp.routerSourceOfflineLocked(machine) {
 			if !answered[target.Machine] {
@@ -67,7 +81,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 				return
 			}
 			next := *target
-			next.sourceOffline, next.skipHandover = true, true
+			next.pane, next.sourceOffline, next.skipHandover = "", true, true
 			h = &handover{at: time.Now(), machine: machine, target: &next}
 			sp.handover = h
 			sp.changed()
@@ -223,14 +237,14 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	}
 	if h.target != nil {
 		if err := sp.moveRouter(ctx, *h.target); err != nil {
-			if errors.Is(err, errRouterSourceReconnected) {
+			if errors.Is(err, errRouterSourceReconnected) || errors.Is(err, errRouterSwitchRetry) {
 				sp.mu.Lock()
 				if sp.handover == h {
 					sp.handover = nil
 					sp.changed()
 				}
 				sp.mu.Unlock()
-				return // the next tick can hand over normally
+				return // the next tick can hand over or finish the move
 			}
 			sp.mu.Lock()
 			sp.cancelAgentSwitchLocked(err.Error())
@@ -269,7 +283,10 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.mu.Unlock()
 }
 
-var errRouterSourceReconnected = errors.New("Router source reconnected")
+var (
+	errRouterSourceReconnected = errors.New("Router source reconnected")
+	errRouterSwitchRetry       = errors.New("Router switch retry after source close")
+)
 
 // moveRouter pulls the old session's memory before closing its pane. The
 // regular launch path syncs that memory to the selected computer.
@@ -283,12 +300,13 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 		// location is recorded, so a trailing sync cannot race the move.
 		sp.rsync.run.Lock()
 		defer sp.rsync.run.Unlock()
-		if !target.sourceOffline {
+		if !target.sourceOffline && !target.sourceClosed {
 			if err := sp.syncRouterWith(ctx, machine); err != nil {
 				return fmt.Errorf("无法同步原会话的记忆：%w", err)
 			}
 		}
 	}
+	closedPane := target.pane
 	if target.pane != "" {
 		pane, err := sp.s.herdr.Pane(ctx, target.pane)
 		if err != nil {
@@ -307,9 +325,13 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 		if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": workspace}, nil); err != nil {
 			return fmt.Errorf("无法关闭原会话：%w", err)
 		}
+		target.pane, target.session, target.sourceClosed = "", "", true
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if target.sourceClosed && sp.routerSwitch != nil {
+		sp.routerSwitch.pane, sp.routerSwitch.session, sp.routerSwitch.skipHandover, sp.routerSwitch.sourceClosed = "", "", true, true
+	}
 	if !sp.routerSwitchSourceLocked(target) {
 		return errors.New("启动设置已变更，请重试")
 	}
@@ -317,6 +339,10 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 		return errRouterSourceReconnected
 	}
 	if err := sp.clearRouterRejectedLocked(); err != nil {
+		if target.sourceClosed {
+			log.Printf("moveRouter retry backoff cleanup: %v", err)
+			return errRouterSwitchRetry
+		}
 		return err
 	}
 	settings, problem := sp.st.Settings, sp.routerProblem
@@ -327,7 +353,7 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 			return err
 		}
 	}
-	sp.resetRouterPaneLocked(target.pane)
+	sp.resetRouterPaneLocked(closedPane)
 	sp.routerSwitch = nil
 	sp.routerLaunchAt = time.Time{}
 	sp.ensureRouterLocked(true, target.sourceOffline)

@@ -854,11 +854,32 @@ func TestRouterSwitchDirectLaunchAfterExitClearsRejectedBackoff(t *testing.T) {
 					t.Fatal(err)
 				}
 				sp.tick(t.Context())
-				if sp.st.Settings.RouterModel != "initial-model" || f.count("agent.start") != 0 ||
+				if sp.st.Settings.RouterModel != "initial-model" || f.count("workspace.close") != 1 || f.count("agent.start") != 0 ||
 					sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 1 ||
-					!strings.Contains(chatEvents(sp), "无法清理原会话的退避状态") {
-					t.Fatalf("moveRouter save failure leaked state: model=%q started=%d turn=%+v events=%s",
-						sp.st.Settings.RouterModel, f.count("agent.start"), sp.routerTurn, chatEvents(sp))
+					sp.routerSwitch == nil || !sp.routerSwitch.sourceClosed || sp.routerSwitch.pane != "" || sp.handover != nil {
+					t.Fatalf("post-close save failure did not keep recoverable switch: model=%q closed=%d started=%d turn=%+v switch=%+v handover=%+v",
+						sp.st.Settings.RouterModel, f.count("workspace.close"), f.count("agent.start"), sp.routerTurn, sp.routerSwitch, sp.handover)
+				}
+				// A second tick while SQLite still fails keeps waiting without launching old or new Router.
+				sp.tick(t.Context())
+				if f.count("workspace.close") != 1 || f.count("agent.start") != 0 || sp.routerSwitch == nil || !sp.routerSwitch.sourceClosed {
+					t.Fatalf("repeated post-close save failure leaked launch or lost switch: closed=%d started=%d switch=%+v",
+						f.count("workspace.close"), f.count("agent.start"), sp.routerSwitch)
+				}
+				// Once SQLite recovers, the next tick commits backoff cleanup and launches the target.
+				if _, err := sp.db.Exec(`DROP TRIGGER reject_turn_update`); err != nil {
+					t.Fatal(err)
+				}
+				sp.tick(t.Context())
+				launchRouter(t, sp)
+				if sp.st.Settings.RouterModel != "model-a" || f.count("workspace.close") != 1 || f.count("agent.start") != 1 ||
+					sp.routerSwitch != nil || sp.handover != nil || sp.routerTurn != nil {
+					t.Fatalf("switch did not recover after SQLite recovered: model=%q closed=%d started=%d switch=%+v handover=%+v turn=%+v",
+						sp.st.Settings.RouterModel, f.count("workspace.close"), f.count("agent.start"), sp.routerSwitch, sp.handover, sp.routerTurn)
+				}
+				sp.tick(t.Context())
+				if rejected.Status != "delivered" || sp.routerTurn == nil || sp.routerTurn.Pane == pane {
+					t.Fatalf("queued rejected message did not deliver immediately after recovery: status=%s turn=%+v", rejected.Status, sp.routerTurn)
 				}
 				return
 			}
@@ -916,11 +937,12 @@ func TestRouterSwitchDirectLaunchAfterExitClearsRejectedBackoff(t *testing.T) {
 func TestRouterSwitchIdenticalCrossMachineRetryAcrossSourceOutage(t *testing.T) {
 	isolateHistory(t)
 
-	for _, scenario := range []string{"source misses retry", "source answers on retry"} {
+	for _, scenario := range []string{"source misses retry", "source answers on retry", "source stays offline migrates off", "source recovers with changed session cancels"} {
 		t.Run(scenario, func(t *testing.T) {
 			remote, _, nodeDir := remoteRig(t)
 			hubHerdr, sourceHerdr := newFakeHerdr(t), newFakeHerdr(t)
 			sp := newRouterTestSuper(t, hubHerdr)
+			sp.st.Settings.DreamAt = "off"
 			node := remote.s.herdr.remote["mac"]
 			node.conn = &herdrConn{dial: sourceHerdr.dial}
 			sp.s.herdr.attach(node)
@@ -949,10 +971,10 @@ func TestRouterSwitchIdenticalCrossMachineRetryAcrossSourceOutage(t *testing.T) 
 			origAt := time.Now().Add(-(routerSwitchWait - time.Minute))
 			first.requestedAt = origAt
 
-			if scenario == "source misses retry" {
-				node.conn = &herdrConn{dial: unansweredDial}
-			} else {
+			if scenario == "source answers on retry" {
 				node.conn = &herdrConn{dial: sourceHerdr.dial}
+			} else {
+				node.conn = &herdrConn{dial: unansweredDial}
 			}
 
 			w2 := requestTestRouterSwitchBody(sp, body)
@@ -967,11 +989,42 @@ func TestRouterSwitchIdenticalCrossMachineRetryAcrossSourceOutage(t *testing.T) 
 				t.Fatalf("retry response lost handover flag: %s", w2.Body)
 			}
 
-			sp.mu.Lock()
-			sp.expireAgentSwitchLocked(origAt.Add(routerSwitchWait))
-			sp.mu.Unlock()
-			if sp.routerSwitch != nil || !strings.Contains(chatEvents(sp), "等待交接超时") {
-				t.Fatalf("cross-machine retry did not expire at original deadline: switch=%+v events=%s", sp.routerSwitch, chatEvents(sp))
+			switch scenario {
+			case "source stays offline migrates off":
+				node.Since = time.Now().Add(-awayGrace - time.Second)
+				sp.mu.Lock()
+				sp.unanswered["mac"] = time.Now().Add(-awayGrace - time.Second)
+				offline := sp.routerSourceOfflineLocked("mac")
+				sp.mu.Unlock()
+				if !offline {
+					t.Fatal("expected source to be confirmed offline past awayGrace")
+				}
+				sp.tick(t.Context())
+				launchRouter(t, sp)
+				if sp.routerSwitch != nil || sp.handover != nil || sp.st.Settings.RouterMachine != "" ||
+					sp.st.Settings.RouterModel != "model-a" || hubHerdr.count("agent.start") != 1 ||
+					sourceHerdr.count("workspace.close") != 0 || sp.st.retiredRouters["mac"] == nil ||
+					!strings.Contains(chatEvents(sp), "原电脑离线或未响应，已跳过原电脑的记忆交接与同步") {
+					t.Fatalf("confirmed offline source did not migrate off: switch=%+v machine=%q model=%q started=%d closed=%d retired=%+v events=%s",
+						sp.routerSwitch, sp.st.Settings.RouterMachine, sp.st.Settings.RouterModel,
+						hubHerdr.count("agent.start"), sourceHerdr.count("workspace.close"), sp.st.retiredRouters, chatEvents(sp))
+				}
+			case "source recovers with changed session cancels":
+				sourceHerdr.panes[rawPane].log = "replaced-session.jsonl"
+				node.conn = &herdrConn{dial: sourceHerdr.dial}
+				sp.tick(t.Context())
+				if sp.routerSwitch != nil || sp.handover != nil || hubHerdr.count("agent.start") != 0 ||
+					!strings.Contains(chatEvents(sp), "原会话或启动设置已变更，请重试") {
+					t.Fatalf("recovered source with changed session did not cancel: switch=%+v started=%d events=%s",
+						sp.routerSwitch, hubHerdr.count("agent.start"), chatEvents(sp))
+				}
+			default:
+				sp.mu.Lock()
+				sp.expireAgentSwitchLocked(origAt.Add(routerSwitchWait))
+				sp.mu.Unlock()
+				if sp.routerSwitch != nil || !strings.Contains(chatEvents(sp), "等待交接超时") {
+					t.Fatalf("cross-machine retry did not expire at original deadline: switch=%+v events=%s", sp.routerSwitch, chatEvents(sp))
+				}
 			}
 		})
 	}

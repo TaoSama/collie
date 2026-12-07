@@ -16,8 +16,8 @@ type routerSelection struct {
 	configured                              routerSelectionSettings
 	requestedAt                             time.Time
 	pane, session                           string
-	awaitSource, sourceOffline              bool
-	restart, useSavedSettings, skipHandover bool
+	awaitSource, sourceOffline, sourceClosed bool
+	restart, useSavedSettings, skipHandover  bool
 }
 
 type routerSelectionSettings struct {
@@ -123,10 +123,15 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	case target.awaitSource || alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
 		if cur := sp.routerSwitch; cur != nil && cur.sameRequest(target) && sp.routerSwitchSourceLocked(*cur) {
 			switch {
+			case cur.sourceClosed:
+				sourceAlive = false
+				target.awaitSource = false
+				target.skipHandover = true
 			case target.awaitSource:
-				sourceAlive = !cur.awaitSource && cur.pane != ""
-				target.awaitSource = cur.awaitSource
-				target.skipHandover = cur.skipHandover
+				sourceOffline := sp.routerSourceOfflineLocked(cur.source.Machine)
+				sourceAlive = !cur.awaitSource && cur.pane != "" && !sourceOffline
+				target.awaitSource = cur.awaitSource || sourceOffline
+				target.skipHandover = cur.skipHandover || sourceOffline
 			case cur.awaitSource:
 				cur.awaitSource = false
 				cur.pane, cur.session = a.Pane, a.Session
@@ -146,6 +151,9 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 				sp.changed()
 			}
 		} else {
+			if cur := sp.routerSwitch; cur != nil && cur.sourceClosed {
+				target.sourceClosed = true
+			}
 			target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 			sp.routerSwitch = &target
 			sp.changed()
