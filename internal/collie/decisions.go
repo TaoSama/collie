@@ -41,15 +41,16 @@ type Answer struct {
 
 // Decision is what the page needs to open one.
 type Decision struct {
-	ID      string   `json:"id,omitempty"`
-	Kind    string   `json:"kind"` // kindDialog | kindOptions | kindCheck
-	Task    string   `json:"task"` // the worker it is about, or Collie
-	Pane    string   `json:"pane,omitempty"`
-	Summary string   `json:"summary,omitempty"`
-	Options []string `json:"options,omitempty"`
-	Sig     string   `json:"sig,omitempty"` // a dialog's fingerprint, to answer only that dialog
-	Status  string   `json:"status"`        // decisionOpen …
-	Answer  *Answer  `json:"answer,omitempty"`
+	ID            string   `json:"id,omitempty"`
+	Kind          string   `json:"kind"` // kindDialog | kindOptions | kindCheck
+	Task          string   `json:"task"` // the worker it is about, or Collie
+	Pane          string   `json:"pane,omitempty"`
+	Summary       string   `json:"summary,omitempty"`
+	Options       []string `json:"options,omitempty"`
+	RequireChoice bool     `json:"require_choice,omitempty"`
+	Sig           string   `json:"sig,omitempty"` // a dialog's fingerprint, to answer only that dialog
+	Status        string   `json:"status"`        // decisionOpen …
+	Answer        *Answer  `json:"answer,omitempty"`
 }
 
 const (
@@ -230,6 +231,7 @@ func (sp *Super) decisionLocked(id string) *Decision {
 		return d
 	}
 	d.Kind, d.Options, d.Summary = kindOptions, cleanOptions(e.Options), pendingSummary(e.Text, nil)
+	d.RequireChoice = e.Tone == "leader-decision"
 	if len(d.Options) == 0 {
 		d.Kind = kindCheck
 	}

@@ -308,6 +308,20 @@ class HubApiTest {
     }
 
     @Test
+    fun submitDecisionReplyPostsReplyWithoutChoice() = runBlocking {
+        val api = fakeHub { request ->
+            assertEquals("/api/super/decide", request.url.encodedPath)
+            val body = JSONObject(request.bodyText())
+            assertEquals("e1", body.getString("id"))
+            assertEquals("交给 Collie", body.getString("reply"))
+            assertFalse(body.has("choice"))
+            request.reply(200, """{"ok":true,"replied":"交给 Collie"}""")
+        }
+        api.submitDecision(credentials, "e1", choice = null, reply = "交给 Collie")
+        assertEquals(1, requests.size)
+    }
+
+    @Test
     fun incompleteFrameDoesNotReplaceTheLastSnapshot() {
         val source = Buffer().writeUtf8("event: state\ndata: {\"ok\":true}\n")
         val events = mutableListOf<HubEvent>()

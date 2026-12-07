@@ -12,6 +12,8 @@ collieApp.register(function* (shared) {
     get receiptHTML() { return receiptHTML; },
     get refreshReceiptDetail() { return refreshReceiptDetail; },
     get sendSuper() { return sendSuper; },
+    get optWrite() { return optWrite; }, set optWrite(value) { optWrite = value; },
+    get replaceThreadPreservingOptWrite() { return replaceThreadPreservingOptWrite; },
   };
 
   const QUOTE_MAX = 160;
@@ -74,7 +76,7 @@ collieApp.register(function* (shared) {
   const QUOTE_AGENT_NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
   function extractMsgText(msgEl) {
     const clone = msgEl.cloneNode(true);
-    clone.querySelectorAll(".re, .msg-acts, .reply-opts, .run-more, .pin-ind, .thumbs, .att, .md-code-bar, [data-code-preview], .md-code-fold, .md-table-tools, .md-table-scroll-hint").forEach((n) => n.remove());
+    clone.querySelectorAll(".re, .msg-acts, .reply-opts, .reply-write, .run-more, .pin-ind, .thumbs, .att, .md-code-bar, [data-code-preview], .md-code-fold, .md-table-tools, .md-table-scroll-hint").forEach((n) => n.remove());
     return (clone.innerText || clone.textContent || "").trim();
   }
   function quoteInfoFor(msgEl) {
@@ -112,7 +114,7 @@ collieApp.register(function* (shared) {
     return null;
   }
   const chatRowMessage = (target) => target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg");
-  const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";
+  const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-opt-write, .reply-write, .reply-ack, .re, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";
   const MSG_HOLD_MS = 480;
   let msgHold = null;
   const dropMsgHold = () => { if (msgHold?.t) clearTimeout(msgHold.t); if (msgHold) msgHold.t = 0; };
@@ -281,17 +283,19 @@ collieApp.register(function* (shared) {
     (0, shared.renderSuper)(renderOptions);
   }
 
-  async function sendSuper(text, re, ready = text, attachmentMachine, restore = null) {
+  async function sendSuper(text, re, ready = text, attachmentMachine, restore = null, { answer = false } = {}) {
     // The hub fills its defaults in, except files must follow the machine that has them.
     const t = (0, shared.targetNow)(), p = shared.target || {};
     const { model, effort } = (0, shared.modelNow)(t);
+    const asAnswer = !!(answer && re?.entry);
     const body = { re: re?.entry || "",
+      ...(asAnswer ? { answer: true } : {}),
       machine: attachmentMachine ?? ("machine" in p ? (t.machine || "local") : ""),
       kind: "kind" in p ? t.kind : "",
       model: "model" in p || "kind" in p ? model : "",
       effort: "effort" in p || "kind" in p ? effort : "",
       ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
-    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, body, receipt: { state: "sending" } };
+    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(asAnswer ? { answer: true } : {}), body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
       if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
@@ -315,34 +319,159 @@ collieApp.register(function* (shared) {
     if (!restore) (0, shared.markSuperRead)();
   }
 
+  let optWrite = null;
+  function replaceThreadPreservingOptWrite(box, html, scope) {
+    const liveWrite = box.querySelector(".reply-write[data-entry]");
+    const liveEntry = liveWrite?.dataset.entry || "";
+    const liveActive = liveWrite && liveWrite.contains(document.activeElement) ? document.activeElement : null;
+    const liveSel = liveActive?.tagName === "TEXTAREA" ? [liveActive.selectionStart, liveActive.selectionEnd] : null;
+    window.collieRichText.replaceThread(box, html);
+    const freshWrite = box.querySelector(".reply-write[data-entry]");
+    if (freshWrite && liveWrite && freshWrite.dataset.entry === liveEntry) {
+      freshWrite.replaceWith(liveWrite);
+      if (liveActive) {
+        liveActive.focus({ preventScroll: true });
+        if (liveSel) try { liveActive.setSelectionRange(liveSel[0], liveSel[1]); } catch {}
+      }
+      return;
+    }
+    if (freshWrite && optWrite?.scope === scope) {
+      const ta = freshWrite.querySelector("textarea");
+      const sendBtn = freshWrite.querySelector("[data-opt-send]");
+      if (ta && optWrite.draft) ta.value = optWrite.draft;
+      if (sendBtn && ta) sendBtn.disabled = !!optWrite.sending || !ta.value.trim();
+      if (optWrite.justOpened) {
+        optWrite.justOpened = false;
+        if (ta) {
+          ta.focus({ preventScroll: true });
+          try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch {}
+        }
+      }
+      return;
+    }
+    if (!freshWrite && optWrite?.scope === scope && !optWrite.sending) optWrite = null;
+  }
+
+  async function submitOptWrite(box, scope) {
+    const id = box?.dataset.entry || "";
+    const ta = box?.querySelector("textarea");
+    const text = ta?.value.trim() || "";
+    if (!id || !text || optWrite?.sending || box.dataset.busy) return;
+    box.dataset.busy = "1";
+    if (optWrite) optWrite.sending = true;
+    box.querySelectorAll("textarea, button").forEach((x) => { x.disabled = true; });
+    const grp = box.previousElementSibling?.matches(".reply-opts[data-entry]") ? box.previousElementSibling : null;
+    if (grp) {
+      grp.dataset.busy = "1";
+      grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+    }
+    const sc = (0, shared.viewScroller)("collie");
+    const restore = scope === "main" && shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
+      ...(0, shared.captureCollieAnchor)(sc), scrollTop: sc.scrollTop, atBottom: false,
+    } : null;
+    if (restore) shared.readPlacement++;
+    if (superDraft().reply?.entry === id) setReply(null);
+    const e = (0, shared.chatEntries)().find((x) => x.id === id);
+    optWrite = null;
+    try {
+      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: true });
+    } catch (err) {
+      optWrite = { entry: id, scope, draft: ta.value, sending: false, justOpened: false };
+      delete box.dataset.busy;
+      box.querySelectorAll("textarea, button").forEach((x) => { x.disabled = false; });
+      const sendBtn = box.querySelector("[data-opt-send]");
+      if (sendBtn) sendBtn.disabled = !ta.value.trim();
+      if (grp) {
+        delete grp.dataset.busy;
+        grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
+      }
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+
   async function onReplyOpt(ev) {
+    const scope = ev.currentTarget?.id === "run-thread" ? "run" : "main";
     const ack = ev.target.closest(".reply-ack[data-ack]");
     if (ack) { ev.preventDefault(); (0, shared.dismissPending)(ack.dataset.ack); return; }
+    const writeBtn = ev.target.closest("[data-opt-write]");
+    if (writeBtn) {
+      ev.preventDefault();
+      if (optWrite?.sending) return;
+      const id = writeBtn.dataset.optWrite;
+      optWrite = optWrite?.entry === id && optWrite?.scope === scope ? null : { entry: id, scope, draft: "", sending: false, justOpened: true };
+      (0, shared.renderSuper)({ force: true, preserve: true });
+      return;
+    }
+    const cancelBtn = ev.target.closest(".reply-write [data-opt-cancel]");
+    if (cancelBtn) {
+      ev.preventDefault();
+      if (optWrite?.sending) return;
+      optWrite = null;
+      (0, shared.renderSuper)({ force: true, preserve: true });
+      return;
+    }
+    const sendBtn = ev.target.closest(".reply-write [data-opt-send]");
+    if (sendBtn) {
+      ev.preventDefault();
+      await submitOptWrite(sendBtn.closest(".reply-write[data-entry]"), scope);
+      return;
+    }
     const b = ev.target.closest(".reply-opt[data-opt]");
     if (!b) return;
     const grp = b.closest(".reply-opts[data-entry]");
     if (!grp || grp.dataset.busy) return;
     grp.dataset.busy = "1";
     grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
-    const id = grp.dataset.entry, text = b.dataset.opt;
+    const id = grp.dataset.entry, text = b.dataset.opt, delegate = !!b.dataset.delegate;
+    if (optWrite?.entry === id) optWrite = null;
     const sc = (0, shared.viewScroller)("collie");
-    const restore = shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
+    const restore = scope === "main" && shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
       ...(0, shared.captureCollieAnchor)(sc), scrollTop: sc.scrollTop, atBottom: false,
     } : null;
     if (restore) shared.readPlacement++;
     if (superDraft().reply?.entry === id) setReply(null);
     const e = (0, shared.chatEntries)().find((x) => x.id === id);
     try {
-      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore);
+      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: delegate });
     } catch (err) {
-      // Not sent: the choices must work again even if the thread was not redrawn.
-      delete grp.dataset.busy;
-      grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
       (0, shared.toast)(err.message, "attn");
+    } finally {
+      if (grp.isConnected) {
+        delete grp.dataset.busy;
+        grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
+      }
     }
   }
   (0, shared.$)("#super-thread").addEventListener("click", onReplyOpt);
   (0, shared.$)("#run-thread").addEventListener("click", onReplyOpt);
+  function onReplyWriteInput(ev) {
+    const ta = ev.target.closest(".reply-write textarea");
+    if (!ta) return;
+    if (optWrite) optWrite.draft = ta.value;
+    const sendBtn = ta.closest(".reply-write")?.querySelector("[data-opt-send]");
+    if (sendBtn) sendBtn.disabled = !!optWrite?.sending || !ta.value.trim();
+  }
+  function onReplyWriteKeydown(ev) {
+    const ta = ev.target.closest(".reply-write textarea");
+    if (!ta || (0, shared.composing)(ev)) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (optWrite?.sending) return;
+      optWrite = null;
+      (0, shared.renderSuper)({ force: true, preserve: true });
+      return;
+    }
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      const scope = ev.currentTarget?.id === "run-thread" ? "run" : "main";
+      void submitOptWrite(ta.closest(".reply-write[data-entry]"), scope);
+    }
+  }
+  for (const thread of [(0, shared.$)("#super-thread"), (0, shared.$)("#run-thread")]) {
+    thread.addEventListener("input", onReplyWriteInput);
+    thread.addEventListener("keydown", onReplyWriteKeydown);
+  }
 
   (0, shared.$)("#pending-wrap").addEventListener("click", (ev) => {
     const dis = ev.target.closest("[data-dismiss]");

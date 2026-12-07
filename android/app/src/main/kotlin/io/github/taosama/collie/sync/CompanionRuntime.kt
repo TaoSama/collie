@@ -312,11 +312,10 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         return false
     }
 
-    suspend fun acknowledge(id: String, expectedScope: String): DecisionResult =
-        submit(DecisionAction(id), expectedScope)
-
-    suspend fun decide(id: String, choice: String, expectedScope: String): DecisionResult =
-        submit(DecisionAction(id, choice), expectedScope)
+    suspend fun acknowledge(id: String, expectedScope: String): DecisionResult = submit(DecisionAction(id), expectedScope)
+    suspend fun decide(id: String, choice: String, expectedScope: String): DecisionResult = submit(DecisionAction(id, choice), expectedScope)
+    suspend fun reply(id: String, text: String, expectedScope: String, delegated: Boolean = false): DecisionResult =
+        text.trim().takeIf { it.isNotEmpty() }?.let { submit(DecisionAction(id, reply = it, delegated = delegated), expectedScope) } ?: DecisionResult.STILL_OPEN
 
     private suspend fun submit(action: DecisionAction, expectedScope: String): DecisionResult {
         awaitReady()
@@ -348,7 +347,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
                                 if (valid) updateDecisionPhase(id, DecisionPhase.SUBMITTING)
                             }
                         }
-                        if (current) api.submitDecision(session.credentials, it.id, it.choice)
+                        if (current) api.submitDecision(session.credentials, it.id, it.choice, it.trimmedReply)
                         current
                     }
                 },
@@ -358,7 +357,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
                 protocol.run(action, SyncPolicy.checkIsFresh(Instant.now(), dashboard.pendingFetchedAt))
             } ?: DecisionResult.UNVERIFIED
             when (result) {
-                DecisionResult.ACKNOWLEDGED, DecisionResult.CHOSEN -> settle(session, id)
+                DecisionResult.ACKNOWLEDGED, DecisionResult.CHOSEN, DecisionResult.REPLIED, DecisionResult.DELEGATED -> settle(session, id)
                 DecisionResult.UNVERIFIED -> {
                     markOffline(session)
                     if (paired.value === session) work.queue(session.scope)
@@ -367,11 +366,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
             }
             return if (paired.value === session) result else DecisionResult.SESSION_CHANGED
         } catch (error: HubHttpException) {
-            return if (handleConnectionError(session, error)) {
-                DecisionResult.SESSION_CHANGED
-            } else {
-                DecisionResult.UNVERIFIED
-            }
+            return if (handleConnectionError(session, error)) DecisionResult.SESSION_CHANGED else DecisionResult.UNVERIFIED
         } finally {
             withContext(NonCancellable) {
                 lock.withLock {

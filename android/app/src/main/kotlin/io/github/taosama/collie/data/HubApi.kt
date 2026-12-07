@@ -161,9 +161,15 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
     internal suspend fun decision(credentials: HubCredentials, id: String): JSONObject =
         get(credentials, "/api/super/decision", mapOf("id" to id))
 
-    internal suspend fun submitDecision(credentials: HubCredentials, id: String, choice: String?) {
+    internal suspend fun submitDecision(
+        credentials: HubCredentials,
+        id: String,
+        choice: String?,
+        reply: String? = null,
+    ) {
         val body = JSONObject().put("id", id)
-        if (choice != null) body.put("choice", choice)
+        if (reply != null) body.put("reply", reply)
+        else if (choice != null) body.put("choice", choice)
         if (!post(credentials, "/api/super/decide", body).optBoolean("ok")) {
             throw IOException("Hub did not confirm the decision")
         }

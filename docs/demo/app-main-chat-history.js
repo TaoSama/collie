@@ -293,7 +293,7 @@ collieApp.register(function* (shared) {
 
   function answersPending(message, id, options) {
     return message.role === "user" && !message.removed && message.re?.entry === id &&
-      (!options?.length || options.includes(message.text.trim()));
+      (!options?.length || !!message.answer || options.includes(message.text.trim()));
   }
   function optimisticallyResolved({ id, options }) {
     return dismissedLocal.has(id) || pendingSays.some((m) => m.pending && answersPending(m, id, options));

@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.R
 import io.github.taosama.collie.sync.CompanionRuntime
+import io.github.taosama.collie.sync.DELEGATE_REPLY_TEXT
 import io.github.taosama.collie.update.AppUpdateController
 import kotlinx.coroutines.launch
 
@@ -156,6 +157,13 @@ class MainActivity : ComponentActivity() {
                                         onDecide = { id, choice ->
                                             screenScope.launch {
                                                 runtime.decide(id, choice, scopeKey).message?.let(showMessage)
+                                            }
+                                        },
+                                        onReply = { id, text -> runtime.reply(id, text, scopeKey) },
+                                        onDelegate = { id ->
+                                            screenScope.launch {
+                                                runtime.reply(id, DELEGATE_REPLY_TEXT, scopeKey, delegated = true)
+                                                    .message?.let(showMessage)
                                             }
                                         },
                                         onMessage = showMessage,

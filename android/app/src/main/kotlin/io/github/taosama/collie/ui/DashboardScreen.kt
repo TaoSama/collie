@@ -1,28 +1,18 @@
 package io.github.taosama.collie.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -31,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,25 +31,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.activeLeaders
 import io.github.taosama.collie.data.activeTasks
 import io.github.taosama.collie.data.statusCounts
 import io.github.taosama.collie.notification.decisionHeadline
 import io.github.taosama.collie.sync.CompanionState
+import io.github.taosama.collie.sync.DELEGATE_REPLY_TEXT
+import io.github.taosama.collie.sync.DecisionResult
 import io.github.taosama.collie.sync.SyncStatus
+import io.github.taosama.collie.sync.canDelegateToCollie
 import io.github.taosama.collie.sync.nativeChoices
+import kotlinx.coroutines.launch
 
 private const val COMPLETED_PREVIEW = 2
-
-private data class ChoiceConfirmation(val id: String, val title: String, val option: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,6 +61,8 @@ internal fun DashboardScreen(
     onDiagnostics: () -> Unit,
     onAcknowledge: (String) -> Unit,
     onDecide: (String, String) -> Unit,
+    onReply: suspend (String, String) -> DecisionResult,
+    onDelegate: (String) -> Unit,
     onMessage: (Int) -> Unit,
 ) {
     val data = state.dashboard
@@ -92,6 +84,11 @@ internal fun DashboardScreen(
     var completedExpanded by rememberSaveable { mutableStateOf(false) }
     var tasksExpanded by rememberSaveable { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<ChoiceConfirmation?>(null) }
+    var replyTarget by remember { mutableStateOf<ReplySheetTarget?>(null) }
+    var replyDraft by remember { mutableStateOf("") }
+    var replySubmitting by remember { mutableStateOf(false) }
+    var replyError by remember { mutableStateOf<Int?>(null) }
+    val sheetScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         HomeHeader(state, now, syncing, onSync, { onRoute(Routes.home()) }, onSettings)
         PullToRefreshBox(
@@ -143,15 +140,31 @@ internal fun DashboardScreen(
                                 if (index > 0) CompanionDivider()
                                 key("decision", item.id) {
                                     val fallback = stringResource(R.string.home_decision_source)
+                                    val summaryFallback = stringResource(R.string.companion_attention_fallback)
+                                    val headline = decisionHeadline(item.summary, item.taskTitle, item.task)
+                                        .ifBlank { fallback }
                                     DecisionRow(
                                         item, state.decisionPhases[item.id], now, onRoute,
                                         onAcknowledge = { onAcknowledge(item.id) },
                                         onChoose = { option ->
+                                            confirmation = ChoiceConfirmation(item.id, headline, option)
+                                        },
+                                        onWrite = {
+                                            if (!replySubmitting) {
+                                                replyTarget = ReplySheetTarget(
+                                                    item.id,
+                                                    item.summary.ifBlank { summaryFallback },
+                                                )
+                                                replyDraft = ""
+                                                replyError = null
+                                            }
+                                        },
+                                        onDelegate = {
                                             confirmation = ChoiceConfirmation(
                                                 item.id,
-                                                decisionHeadline(item.summary, item.taskTitle, item.task)
-                                                    .ifBlank { fallback },
-                                                option,
+                                                headline,
+                                                DELEGATE_REPLY_TEXT,
+                                                delegated = true,
                                             )
                                         },
                                     )
@@ -266,10 +279,65 @@ internal fun DashboardScreen(
             onConfirm = {
                 confirmation = null
                 val current = data.pending.firstOrNull { it.id == selected.id }
-                if (current != null && selected.option in current.nativeChoices) {
+                if (selected.delegated) {
+                    if (current != null && current.canDelegateToCollie) {
+                        onDelegate(selected.id)
+                    } else {
+                        onMessage(R.string.home_choice_unavailable)
+                    }
+                } else if (current != null && selected.option in current.nativeChoices) {
                     onDecide(selected.id, selected.option)
                 } else {
                     onMessage(R.string.home_choice_unavailable)
+                }
+            },
+        )
+    }
+    replyTarget?.let { target ->
+        val phase = state.decisionPhases[target.id]
+        val busy = replySubmitting || phase != null
+        WriteReplySheet(
+            summary = target.summary,
+            draft = replyDraft,
+            phase = phase,
+            busy = busy,
+            errorRes = replyError,
+            onDraftChange = { next ->
+                replyDraft = next
+                if (replyError != null) replyError = null
+            },
+            onDismiss = {
+                if (!busy) {
+                    replyTarget = null
+                    replyDraft = ""
+                    replyError = null
+                }
+            },
+            onSend = {
+                if (busy || replyDraft.isBlank()) return@WriteReplySheet
+                val text = replyDraft.trim()
+                if (text.isEmpty()) return@WriteReplySheet
+                replySubmitting = true
+                replyError = null
+                sheetScope.launch {
+                    try {
+                        val result = onReply(target.id, text)
+                        when (result) {
+                            DecisionResult.REPLIED, DecisionResult.ALREADY_CLOSED, DecisionResult.SESSION_CHANGED -> {
+                                replyTarget = null
+                                replyDraft = ""
+                                replyError = null
+                                result.message?.let(onMessage)
+                            }
+                            DecisionResult.IN_FLIGHT -> Unit
+                            else -> {
+                                replyError = result.message
+                                result.message?.let(onMessage)
+                            }
+                        }
+                    } finally {
+                        replySubmitting = false
+                    }
                 }
             },
         )
@@ -320,56 +388,4 @@ private fun HomeEmpty(text: String) {
         style = MaterialTheme.typography.bodySmall,
         color = collieColors.fg3,
     )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ChoiceConfirmationDialog(
-    selection: ChoiceConfirmation,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp, vertical = 20.dp),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Box(
-                Modifier.matchParentSize().clickable(
-                    interactionSource = null,
-                    indication = null,
-                    onClick = onDismiss,
-                ).clearAndSetSemantics {},
-            )
-            Surface(
-                modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-                shape = CompanionControlShape,
-                color = collieColors.bg,
-                border = BorderStroke(1.dp, collieColors.line2),
-            ) {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.home_confirm_choice),
-                        Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        stringResource(R.string.home_confirm_choice_description, selection.title, selection.option),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = collieColors.fg3,
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        CompanionButton(stringResource(R.string.companion_cancel), onDismiss)
-                        CompanionButton(stringResource(R.string.home_confirm_submit), onConfirm, primary = true)
-                    }
-                }
-            }
-        }
-    }
 }

@@ -214,7 +214,8 @@
         const next = all[j];
         if (next.role === "user") {
           const reId = next.re?.entry || "";
-          if (reId === e.id || (!reId && !otherCollie)) { resolved = true; break; }
+          if (reId === e.id && (!e.options?.length || next.answer || e.options.includes((next.text || "").trim()))) { resolved = true; break; }
+          if (!reId && !otherCollie && !e.options?.length) { resolved = true; break; }
         } else if (next.role === "collie") {
           otherCollie = true;
         }
@@ -510,9 +511,9 @@
 
   // ───────────────────────────── scripted replies
   let demoN = 0;
-  function collieSay(text, re, client_id) {
+  function collieSay(text, re, client_id, answer) {
     const q = re && entries.find((e) => e.id === re);
-    const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Collie", text: q.text } } : {}) });
+    const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Collie", text: q.text }, ...(answer ? { answer: true } : {}) } : {}) });
     mine.receipt = { state: "sending", received: mine.at };
     entries.push(mine);
     pushAll();
@@ -1326,7 +1327,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json(memory);
     }
-    if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id) });
+    if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });
     if (p === "/api/wb/asks" && method === "POST") {
       let ask = [...wbAsks.values()].find((item) => item.clientID === body.client_id);
       if (!ask) {

@@ -277,7 +277,7 @@ func chatQuote(e *Entry) string {
 func decisionReply(prompt *Entry, replies []*Entry) *Entry {
 	options := cleanOptions(prompt.Options)
 	for _, reply := range replies {
-		if chatQuote(reply) == prompt.ID && (len(options) == 0 || slices.Contains(options, strings.TrimSpace(reply.Text))) {
+		if chatQuote(reply) == prompt.ID && (len(options) == 0 || (reply.Answer && prompt.Tone != "leader-decision") || slices.Contains(options, strings.TrimSpace(reply.Text))) {
 			return reply
 		}
 	}

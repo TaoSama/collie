@@ -25,6 +25,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		Effort   string  `json:"effort"`
 		Alias    *string `json:"alias"` // absent: the default; "": none
 		Re       string  `json:"re"`    // a message of Collie's (or the human's own) this answers
+		Answer   bool    `json:"answer"`
 	}
 	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
 		if strings.TrimSpace(body.Text) == "" {
@@ -103,7 +104,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if len(hint) > 0 {
 		note = "[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
-	e, t, err := sp.sayLocked(body.Text, body.Re, note, clientID)
+	e, t, err := sp.sayAnswerLocked(body.Text, body.Re, note, clientID, body.Answer)
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
@@ -115,8 +116,12 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 // sayLocked is your message to Collie, answering its message reID if set;
 // note goes to Collie only.
 func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger, error) {
+	return sp.sayAnswerLocked(text, reID, note, clientID, false)
+}
+
+func (sp *Super) sayAnswerLocked(text, reID, note, clientID string, answer bool) (*Entry, *Trigger, error) {
 	re := sp.sayQuoteLocked(reID)
-	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: time.Now(), Re: re}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: time.Now(), Re: re, Answer: answer && re != nil}
 	if sp.topicsOnLocked() {
 		e.Topic = sp.topicOfLocked(reID)
 	}

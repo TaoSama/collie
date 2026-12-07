@@ -24,7 +24,11 @@ internal class CheckProtocol(
                 return refreshedResult(action)
             }
             if (!isCurrent() || !postDecision(action) || !isCurrent()) return DecisionResult.SESSION_CHANGED
-            return if (action.choice == null) DecisionResult.ACKNOWLEDGED else DecisionResult.CHOSEN
+            return when {
+                action.trimmedReply != null -> if (action.delegated) DecisionResult.DELEGATED else DecisionResult.REPLIED
+                action.choice != null -> DecisionResult.CHOSEN
+                else -> DecisionResult.ACKNOWLEDGED
+            }
         } catch (error: IOException) {
             error.throwIfUnauthorized()
             return reconcile(action, error)

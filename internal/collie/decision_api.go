@@ -40,11 +40,13 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 		Pane   string `json:"pane"`
 		Sig    string `json:"sig"` // the dialog the notification showed
 		Choice string `json:"choice"`
+		Reply  string `json:"reply"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	choice := oneLine(body.Choice)
+	reply := strings.TrimSpace(body.Reply)
 	sp := s.sup
 	pane, sig := body.Pane, body.Sig
 	if body.ID != "" {
@@ -69,6 +71,15 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 			sp.dismissLocked(d.ID)
 			code, out = 200, map[string]any{"ok": true}
 		case d.Kind == kindOptions:
+			if reply != "" {
+				if _, _, err := sp.sayAnswerLocked(reply, d.ID, "", "", true); err != nil {
+					sp.mu.Unlock()
+					queuedWriteError(w, err)
+					return
+				}
+				code, out = 200, map[string]any{"ok": true, "replied": reply}
+				break
+			}
 			index := slices.Index(d.Options, choice)
 			if index < 0 {
 				index = slices.IndexFunc(d.Options, func(o string) bool { return strings.EqualFold(o, choice) })

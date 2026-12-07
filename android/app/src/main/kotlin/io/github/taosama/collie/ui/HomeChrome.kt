@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -159,11 +160,11 @@ internal fun syncPillTone(
 }
 
 @Composable
-private fun HomeOpenCollieButton(onClick: () -> Unit, iconOnly: Boolean = false) {
+internal fun HomeOpenCollieButton(onClick: () -> Unit, iconOnly: Boolean = false) {
     val colors = collieColors
     val accessibilityLabel = stringResource(R.string.companion_open_web)
     Box(
-        Modifier.heightIn(min = 48.dp)
+        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CompanionControlShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 2.dp)
@@ -171,19 +172,19 @@ private fun HomeOpenCollieButton(onClick: () -> Unit, iconOnly: Boolean = false)
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            Modifier.heightIn(min = 31.dp)
+            Modifier.heightIn(min = 24.dp)
                 .clip(CompanionControlShape)
-                .background(colors.info)
-                .padding(horizontal = if (iconOnly) 9.dp else 10.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                .background(colors.info.copy(alpha = 0.11f).compositeOver(colors.bg))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HomeIcon(R.drawable.ic_open_web, null, if (iconOnly) 16 else 14, color = colors.bg)
+            HomeIcon(R.drawable.ic_open_web, null, if (iconOnly) 14 else 12, color = colors.info)
             if (!iconOnly) {
                 Text(
                     stringResource(R.string.ka_action_open_collie),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.bg,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.info,
                     maxLines = 1,
                 )
             }

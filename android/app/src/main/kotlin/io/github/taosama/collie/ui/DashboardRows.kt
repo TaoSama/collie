@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -41,6 +48,8 @@ import io.github.taosama.collie.notification.decisionHeadline
 import io.github.taosama.collie.notification.measuredProgress
 import io.github.taosama.collie.notification.shortChoiceLabel
 import io.github.taosama.collie.sync.DecisionPhase
+import io.github.taosama.collie.sync.canDelegateToCollie
+import io.github.taosama.collie.sync.canWriteReply
 import io.github.taosama.collie.sync.nativeChoices
 import java.time.Instant
 
@@ -53,6 +62,8 @@ internal fun DecisionRow(
     onRoute: (String) -> Unit,
     onAcknowledge: () -> Unit,
     onChoose: (String) -> Unit,
+    onWrite: () -> Unit = {},
+    onDelegate: () -> Unit = {},
 ) {
     val route = Routes.decision(item.id)
     val title = decisionHeadline(item.summary, item.taskTitle, item.task)
@@ -103,8 +114,81 @@ internal fun DecisionRow(
                             primary = index == 0,
                         )
                     }
+                    if (item.canWriteReply) {
+                        WriteReplyButton(onWrite)
+                    }
+                    if (item.canDelegateToCollie) {
+                        DelegateCollieButton(onDelegate)
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WriteReplyButton(onClick: () -> Unit) {
+    val colors = collieColors
+    val dashBorderColor = colors.line2
+    Box(
+        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CompanionControlShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.clip(CompanionControlShape)
+                .drawBehind {
+                    val strokeWidth = 1.dp.toPx()
+                    val radius = 8.dp.toPx()
+                    drawRoundRect(
+                        color = dashBorderColor,
+                        topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
+                        size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                        cornerRadius = CornerRadius(radius, radius),
+                        style = Stroke(
+                            width = strokeWidth,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f),
+                        ),
+                    )
+                }
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HomeIcon(R.drawable.ic_opt_write, null, 14, color = colors.fg3)
+            Text(
+                stringResource(R.string.home_reply_write),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.fg3,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DelegateCollieButton(onClick: () -> Unit) {
+    val colors = collieColors
+    Box(
+        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CompanionControlShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.clip(CompanionControlShape)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HomeIcon(R.drawable.ic_delegate_paw, null, 14, color = colors.fg3.copy(alpha = 0.84f))
+            Text(
+                stringResource(R.string.home_delegate_collie),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal),
+                color = colors.fg3,
+            )
         }
     }
 }

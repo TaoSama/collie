@@ -291,12 +291,83 @@
 .reply-opt:not(:first-child):hover { background: var(--bg-2); border-color: var(--fg-4); color: var(--fg); }
 .reply-opt:first-child:not(:disabled):hover { opacity: .9; }
 .reply-opt:active { transform: scale(.98); }
-.reply-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.reply-opt:disabled { opacity: .45; pointer-events: none; }
-@media (pointer: coarse) {
-  .reply-opt { min-block-size: 44px; min-inline-size: 44px; padding: 8px 16px; border-radius: calc(22px * var(--round)); font-size: var(--fs-body); }
+.reply-opt:focus-visible, .reply-opt-write:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reply-opt:disabled, .reply-opt-write:disabled { opacity: .45; pointer-events: none; }
+.reply-opt-write {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-block-size: 32px; min-inline-size: 32px;
+  padding: 5px 13px 5px 11px; border: var(--bw) dashed var(--line-2); border-radius: calc(16px * var(--round));
+  background: transparent; color: var(--t-meta); font-size: var(--fs-meta); line-height: calc(var(--lh-ui) - 0.1);
+  white-space: nowrap;
+  transition: background .14s, border-color .14s, color .14s, transform .1s, opacity .14s;
 }
-@media (prefers-reduced-motion: reduce) { .reply-opt { transition: none; } }
+.reply-opt-write svg {
+  width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: calc(1.8 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round;
+}
+.reply-opt-write:hover, .reply-opt-write[aria-expanded="true"] {
+  border-style: solid; border-color: var(--fg-4); background: var(--bg-2); color: var(--fg);
+}
+.reply-opt-write:active { transform: scale(.98); }
+.reply-opt.reply-opt-delegate {
+  gap: 5px; padding: 5px 10px;
+  border-color: transparent; background: transparent; color: var(--t-meta);
+  font-weight: var(--fw-normal); white-space: nowrap;
+}
+.reply-delegate-paw {
+  width: 13px; height: 13px; flex: none; fill: currentColor; stroke: none;
+  opacity: .84; transition: transform .16s ease-out, opacity .14s;
+}
+.reply-opt.reply-opt-delegate:not(:disabled):hover {
+  background: color-mix(in oklab, var(--fg) 5.5%, transparent);
+  border-color: color-mix(in oklab, var(--line-2) 72%, transparent);
+  color: var(--fg);
+}
+.reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw { transform: rotate(3deg); opacity: 1; }
+.reply-opt.reply-opt-delegate:not(:disabled):active { background: color-mix(in oklab, var(--fg) 9%, transparent); }
+.reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw { transform: rotate(-2deg) scale(.95); }
+.reply-write {
+  margin: 2px 0 8px;
+  border: var(--bw) solid var(--composer-focus);
+  border-radius: calc(14px * var(--round));
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.reply-write textarea {
+  display: block; width: 100%; min-height: 44px; resize: none;
+  border: 0; outline: 0; box-shadow: none; background: transparent;
+  padding: 10px 14px 2px;
+  font-size: var(--fs-body); line-height: var(--lh-ui); color: var(--fg);
+}
+.reply-write textarea:hover, .reply-write textarea:focus { border-color: transparent; outline: none; box-shadow: none; }
+.reply-write .rw-bar {
+  display: flex; justify-content: flex-end; align-items: center;
+  gap: 8px; padding: 6px 8px 8px 14px;
+}
+@media (prefers-contrast: more) {
+  .reply-opt.reply-opt-delegate { color: var(--fg-2); border-color: var(--line); }
+}
+@media (forced-colors: active) {
+  .reply-opt.reply-opt-delegate { border-color: ButtonBorder; color: ButtonText; }
+  .reply-delegate-paw { fill: ButtonText; opacity: 1; }
+  .reply-opt:focus-visible, .reply-opt-write:focus-visible { outline-color: Highlight; }
+}
+@media (pointer: coarse) {
+  .reply-opt, .reply-opt-write {
+    min-block-size: 44px; min-inline-size: 44px; padding: 8px 16px;
+    border-radius: calc(22px * var(--round)); font-size: var(--fs-body);
+  }
+  .reply-opt-write { padding: 8px 16px 8px 13px; }
+  .reply-opt.reply-opt-delegate { padding: 8px 12px; }
+  .reply-write textarea { font-size: max(16px, var(--fs-body)); }
+  .reply-write .btn { min-block-size: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reply-opt, .reply-opt-write, .reply-delegate-paw { transition: none; }
+  .reply-opt:active, .reply-opt-write:active,
+  .reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw,
+  .reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw { transform: none; }
+}
 /* Quiet acknowledgement pill under a --check message that has no options. */
 .reply-ack {
   display: inline-flex; align-items: center; gap: 4px;

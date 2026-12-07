@@ -5,20 +5,40 @@ collieApp.register(function* (shared) {
     get approvalMarkHTML() { return approvalMarkHTML; },
   };
 
-  function replyOptsIn(allEntries) {
-    const pendIds = new Set((0, shared.activePending)().map((p) => p.id));
+  function replyOptsIn(allEntries, optWrite = null) {
+    const DELEGATE_LABEL = "交给 Collie";
+    const DELEGATE_OPT_DUP_RE = /(?:交给\s*collie|就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\b(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))\b)/i;
+    const normalizeOpt = (raw) => String(raw || "")
+      .replace(/[*_`~]/g, "")
+      .trim()
+      .replace(/^[「『"'\[\(（【]+|[」』"'\])）】.。!！?？:：;；…~～]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+    const PAW_SVG = '<svg class="reply-delegate-paw" viewBox="0 0 24 24" aria-hidden="true"><g transform="rotate(-16 12 12)"><ellipse cx="4.1" cy="11.5" rx="2.1" ry="2.55" transform="rotate(-16 4.1 11.5)"/><ellipse cx="8.7" cy="6.2" rx="2.1" ry="2.65" transform="rotate(-6 8.7 6.2)"/><ellipse cx="15.3" cy="6.2" rx="2.1" ry="2.65" transform="rotate(6 15.3 6.2)"/><ellipse cx="19.9" cy="11.5" rx="2.1" ry="2.55" transform="rotate(16 19.9 11.5)"/><path d="M12 11.5c2.6 0 5.3 2.4 5.6 5.1.25 2.1-1.25 3.6-3.4 3.6h-4.4c-2.15 0-3.65-1.5-3.4-3.6.3-2.7 3-5.1 5.6-5.1Z"/></g></svg>';
+    const PEN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>';
+    const pendById = new Map((0, shared.activePending)().map((p) => [p.id, p]));
     const entryPending = (idx, id, options) => {
       if (!id) return false;
-      if (shared.sup.hasPending) return pendIds.has(id);
+      if (shared.sup.hasPending) return pendById.has(id);
       if (shared.dismissedLocal.has(id)) return false;
       return !allEntries.slice(idx + 1).some((next) => shared.answersPending(next, id, options));
     };
-    const replyOpts = (e, idx) => {
+    const replyOpts = (e, idx, scope = "main") => {
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
       if (opts.length) {
         if (!entryPending(idx, e.id, opts)) return "";
-        return `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}</div>`;
+        const requireChoice = e.tone === "leader-decision" || !!pendById.get(e.id)?.require_choice;
+        const open = !requireChoice && optWrite?.entry === e.id && optWrite?.scope === scope;
+        const writeBtn = requireChoice ? "" : `<button type="button" class="reply-opt-write" data-opt-write="${(0, shared.esc)(e.id)}" aria-expanded="${open}">${PEN_SVG}<span>自己写</span></button>`;
+        const delegateBtn = requireChoice || opts.length < 2 || opts.some((o) => DELEGATE_OPT_DUP_RE.test(normalizeOpt(o))) ? ""
+          : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${DELEGATE_LABEL}" data-delegate="1">${PAW_SVG}<span>${DELEGATE_LABEL}</span></button>`;
+        let out = `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
+          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}</div>`;
+        if (open) {
+          out += `<div class="reply-write" data-entry="${(0, shared.esc)(e.id)}"><textarea rows="2" placeholder="回复这条…" aria-label="自己写"></textarea><div class="rw-bar"><button type="button" class="btn small ghost" data-opt-cancel>取消</button><button type="button" class="btn small primary" data-opt-send disabled>发送</button></div></div>`;
+        }
+        return out;
       }
       if (e.check && entryPending(idx, e.id, opts)) {
         return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>已看</button></div>`;
@@ -159,7 +179,7 @@ collieApp.register(function* (shared) {
       if (holdRestore?.anchorId) shared.runs.folded.delete(holdRestore.anchorId);
       if (shared.superJumpBack?.anchorId) shared.runs.folded.delete(shared.superJumpBack.anchorId);
       const pinIds = new Set((0, shared.activePinned)().map((p) => p.id));
-      const replyOpts = replyOptsIn(allEntries);
+      const replyOpts = replyOptsIn(allEntries, shared.optWrite);
       const workerLinks = (0, shared.chatWorkerLinks)();
       shared.drawn = { allEntries, pinIds, replyOpts, workerLinks };
       const quote = (e) => {
@@ -277,7 +297,7 @@ collieApp.register(function* (shared) {
       shared.superSig = html;
       // Decision cards already on screen should not rise again on a redraw.
       const had = new Set([...box.querySelectorAll(".ask[data-pane]")].map((x) => x.dataset.pane));
-      window.collieRichText.replaceThread(box, html);
+      (0, shared.replaceThreadPreservingOptWrite)(box, html, "main");
       for (const x of box.querySelectorAll(".ask[data-pane]")) if (had.has(x.dataset.pane)) x.classList.add("still");
       const flashing = shared.flashEntry.until > Date.now() ? shared.flashEntry.id : "";
       for (const msg of box.querySelectorAll(":is(.msg, .event).flash")) {

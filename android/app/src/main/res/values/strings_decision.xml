@@ -3,6 +3,8 @@
     <string name="decision_acknowledged">已看</string>
     <string name="decision_open">打开决策</string>
     <string name="decision_chosen">已提交选项</string>
+    <string name="decision_replied">已提交回复</string>
+    <string name="decision_delegated">已交给 Collie</string>
     <string name="decision_already_closed">这条确认已处理</string>
     <string name="decision_changed">确认状态已更新，请重新查看</string>
     <string name="decision_still_open">这条确认仍待处理，请核对后再试</string>

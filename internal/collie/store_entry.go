@@ -16,6 +16,9 @@ type Entry struct {
 	// What a reply is about, when Collie said (collie reply --re): copied at
 	// the time, so it still reads right after the original is trimmed away.
 	Re *Quote `json:"re,omitempty"`
+	// Answer marks a quoted human reply as settling an --opt card, even when
+	// its text is not one of the preset options (free-text reply or delegate).
+	Answer bool `json:"answer,omitempty"`
 	// Quick-reply choices Collie offered with its question; tapped to answer.
 	Options []string `json:"options,omitempty"`
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
