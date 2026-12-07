@@ -136,6 +136,14 @@
   }
   .auto-body { scroll-padding-bottom: 96px; }
 }
+@media (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  body:has(#v-collie:not([hidden])) #update-bar {
+    top: calc(env(safe-area-inset-top) + var(--collie-head-h, 64px) + 8px);
+  }
+  body:has(#v-collie:not([hidden]) > .d-head .hdr-slots:not([hidden])) #update-bar {
+    top: calc(env(safe-area-inset-top) + var(--collie-head-h, 114px) + 8px);
+  }
+}
 @media (max-width: 400px) {
   /* The sidebar row and Collie's settings say where it runs; the context gauge stays. */
   #d-cwd, #v-collie .router-where, #d-ctx .ctx-l { display: none; }

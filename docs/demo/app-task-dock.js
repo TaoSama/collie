@@ -64,6 +64,7 @@ collieApp.register(function* (shared) {
   }
 
   function updateLayout() {
+    syncLayoutMetrics();
     const open = !panel.hidden;
     const frame = view.getBoundingClientRect();
     available = availableWidth(frame);
@@ -185,20 +186,50 @@ collieApp.register(function* (shared) {
   }
 
   const head = $(".d-head", view);
-  function syncHeadHeight() {
-    const h = Math.ceil(head?.getBoundingClientRect?.().height || 0);
-    if (h > 0) globalThis.document?.documentElement?.style?.setProperty?.("--collie-head-h", h + "px");
+  let observedUpdateBar = null;
+  function syncLayoutMetrics() {
+    const rootStyle = globalThis.document?.documentElement?.style;
+    const headRect = head?.getBoundingClientRect?.();
+    if (headRect && headRect.height > 0) {
+      rootStyle?.setProperty?.("--collie-head-h", Math.ceil(headRect.height) + "px");
+      const chatTop = chat?.getBoundingClientRect?.().top || 0;
+      const topLimit = Math.max(headRect.bottom || 0, chatTop);
+      const ptxBar = $("#ptx-bar"), pendingWrap = $("#pending-wrap");
+      const ptxRect = ptxBar && !ptxBar.hidden ? ptxBar.getBoundingClientRect?.() : null;
+      const pendingRect = pendingWrap && !pendingWrap.hidden ? pendingWrap.getBoundingClientRect?.() : null;
+      const ptxVisible = !!(ptxRect && ptxRect.height > 0);
+      const pendingVisible = !!(pendingRect && pendingRect.height > 0);
+      const anchorTop = ptxVisible ? ptxRect.top : pendingVisible ? pendingRect.top : (composer?.getBoundingClientRect?.().top || 0);
+      if (anchorTop > 0) {
+        const avail = Math.max(0, Math.floor((anchorTop - 6) - (topLimit + 6)));
+        view.style.setProperty("--composer-overlay-max", avail + "px");
+      }
+      const lift = ptxVisible && pendingVisible ? Math.max(0, Math.ceil(pendingRect.top - ptxRect.top)) : 0;
+      view.style.setProperty("--pending-list-lift", lift + "px");
+    }
+    const ub = globalThis.document?.getElementById?.("update-bar") || null;
+    if (ub !== observedUpdateBar) {
+      if (observedUpdateBar) observer.unobserve?.(observedUpdateBar);
+      observedUpdateBar = ub;
+      if (observedUpdateBar) observer.observe?.(observedUpdateBar);
+    }
+    const ubHeight = ub && !ub.hidden ? Math.ceil(ub.getBoundingClientRect?.().height || 0) : 0;
+    if (ubHeight > 0) rootStyle?.setProperty?.("--update-bar-h", ubHeight + "px");
+    else rootStyle?.removeProperty?.("--update-bar-h");
   }
 
   function syncSize() {
-    syncHeadHeight();
+    syncLayoutMetrics();
     if (panel.hidden) restoreSavedPin();
     else updateLayout();
   }
 
-  syncHeadHeight();
   const observer = new ResizeObserver(syncSize);
   for (const el of [view, head, $(".crew-strip", view), $("#super-search"), composer]) if (el) observer.observe(el);
+  if (typeof MutationObserver === "function" && globalThis.document?.body) {
+    new MutationObserver(syncLayoutMetrics).observe(globalThis.document.body, { childList: true });
+  }
+  syncLayoutMetrics();
   narrowMQ.addEventListener("change", syncSize);
 
   const taskDock = { get pinned() { return pinned; }, get pinHTML() { return pinMarkup(); }, canRestore, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
