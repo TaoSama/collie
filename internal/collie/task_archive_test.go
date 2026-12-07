@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -229,19 +230,18 @@ func TestTaskArchiveRetryAfterInterruptedStage1(t *testing.T) {
 		Path: path, Action: "close", Detail: "done", Outcome: taskOutcomeDone,
 	})
 
-	// Simulate crash right after Stage 1 persisted ArchivingAt, before os.Rename ran.
+	// Simulate crash right after Stage 1 persisted ArchivingAt, before move ran.
 	sp.mu.Lock()
 	staged := *sp.st.TaskFollowups[path]
 	staged.ArchivingAt = now.Add(2 * time.Minute)
-	staged.Version = closed.Version + 1
 	if err := sp.saveTaskLocked(&staged, nil, nil, nil); err != nil {
 		sp.mu.Unlock()
 		t.Fatal(err)
 	}
 	sp.mu.Unlock()
 
-	// Retrying archive finishes moving the file and persists ArchivedAt.
-	res := call(http.MethodPost, "/api/super/task", TaskUpdate{Path: path, Action: "archive"})
+	// Retrying archive with the closed version finishes moving the file and persists ArchivedAt.
+	res := call(http.MethodPost, "/api/super/task", TaskUpdate{Path: path, Action: "archive", Version: closed.Version})
 	if res.Code != http.StatusOK {
 		t.Fatalf("retry archive = %d %s", res.Code, res.Body)
 	}
@@ -252,7 +252,186 @@ func TestTaskArchiveRetryAfterInterruptedStage1(t *testing.T) {
 	if _, err := os.Stat(openDisk); !os.IsNotExist(err) {
 		t.Fatalf("open file still present after retry: err=%v", err)
 	}
-	if persisted := restoreTasks(t, sp.db).TaskFollowups[path]; persisted == nil || persisted.ArchivedAt.IsZero() || !persisted.ArchivingAt.IsZero() {
+	if persisted := restoreTasks(t, sp.db).TaskFollowups[path]; persisted == nil || persisted.ArchivedAt.IsZero() || !persisted.ArchivingAt.IsZero() || persisted.Version != closed.Version {
 		t.Fatalf("persisted task after retry = %+v", persisted)
+	}
+}
+
+func TestTaskArchiveDoesNotOverwriteConcurrentDestination(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	path := "tasks/concurrent.md"
+	const openBody = "# Task\n"
+	const existingArchiveBody = "# Existing archive from another writer\n"
+	openDisk := writeTaskProjectFixture(t, sp, path, openBody)
+	changeTask(t, sp, now, TaskUpdate{Path: path, Action: "start"})
+	closed := changeTask(t, sp, now.Add(time.Minute), TaskUpdate{
+		Path: path, Action: "close", Detail: "done", Outcome: taskOutcomeDone,
+	})
+
+	// Hold the sole SQLite connection so archive passes initial Lstat and blocks at Stage 1 DB write.
+	ctx := context.Background()
+	conn, err := sp.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	baseWaits := sp.db.Stats().WaitCount
+	doneCh := make(chan int, 1)
+	go func() {
+		res := call(http.MethodPost, "/api/super/task", TaskUpdate{Path: path, Action: "archive", Version: closed.Version})
+		doneCh <- res.Code
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for sp.db.Stats().WaitCount == baseWaits {
+		if time.Now().After(deadline) {
+			_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+			t.Fatal("archive request did not block waiting for SQLite connection")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Concurrent external writer creates the destination file before Stage 1 commits.
+	archiveDisk := writeTaskProjectFixture(t, sp, taskArchivePath(path), existingArchiveBody)
+	if _, err := conn.ExecContext(ctx, `ROLLBACK`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := <-doneCh; code != http.StatusConflict {
+		t.Fatalf("archive status = %d, want %d", code, http.StatusConflict)
+	}
+	gotArchive, err := os.ReadFile(archiveDisk)
+	if err != nil || string(gotArchive) != existingArchiveBody {
+		t.Fatalf("destination overwritten: body=%q err=%v", string(gotArchive), err)
+	}
+	gotOpen, err := os.ReadFile(openDisk)
+	if err != nil || string(gotOpen) != openBody {
+		t.Fatalf("source damaged: body=%q err=%v", string(gotOpen), err)
+	}
+	if persisted := restoreTasks(t, sp.db).TaskFollowups[path]; persisted == nil || !persisted.ArchivedAt.IsZero() || !persisted.ArchivingAt.IsZero() || persisted.Version != closed.Version {
+		t.Fatalf("persisted state after conflict = %+v, want unarchived version %d", persisted, closed.Version)
+	}
+}
+
+func TestExternalArchiveObservedWriteFailurePersistsAcrossRestart(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	tz := time.FixedZone("UTC+8", 8*3600)
+	from := time.Date(2026, 12, 8, 0, 0, 0, 0, tz)
+	to := from.AddDate(0, 0, 1)
+
+	path := "tasks/ext-restart.md"
+	openDisk := writeTaskProjectFixture(t, sp, path, "# External restart\n")
+	changeTask(t, sp, from.Add(time.Hour), TaskUpdate{Path: path, Action: "start"})
+	changeTask(t, sp, from.Add(2*time.Hour), TaskUpdate{
+		Path: path, Action: "close", Detail: "done", Outcome: taskOutcomeDone,
+	})
+
+	archiveDisk := filepath.Join(sp.memDir(), taskArchivePath(path))
+	if err := os.MkdirAll(filepath.Dir(archiveDisk), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(openDisk, archiveDisk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`CREATE TRIGGER deny_ext_archive BEFORE UPDATE ON task_followups
+		BEGIN SELECT RAISE(ABORT, 'ext archive denied'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real completedTasks observes the archived file while SQLite rejects UPDATE.
+	if got := sp.completedTasks(from, to); len(got) != 1 || got[0].Path != taskArchivePath(path) {
+		t.Fatalf("observed archived task = %+v", got)
+	}
+	if err := os.Rename(archiveDisk, openDisk); err != nil {
+		t.Fatal(err)
+	}
+	if got := sp.completedTasks(from, to); len(got) != 0 {
+		t.Fatalf("same-process moved-back task resurrected: %+v", got)
+	}
+
+	// Drop trigger and start a brand-new Super without letting old sp sync again.
+	if _, err := sp.db.Exec(`DROP TRIGGER deny_ext_archive`); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := newSuper(sp.s, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.db.Close()
+
+	if got := restarted.completedTasks(from, to); len(got) != 0 {
+		t.Fatalf("new Super resurrected moved-back task: %+v", got)
+	}
+	if persisted := restoreTasks(t, restarted.db).TaskFollowups[path]; persisted == nil || persisted.ArchivedAt.IsZero() {
+		t.Fatalf("new Super did not persist ArchivedAt: %+v", persisted)
+	}
+	if _, err := os.Stat(restarted.pendingTaskArchivesPath()); !os.IsNotExist(err) {
+		t.Fatalf("pending archive journal not cleaned up: err=%v", err)
+	}
+}
+
+func TestTaskArchiveRetryAfterFinalWriteAndRestart(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	tz := time.FixedZone("UTC+8", 8*3600)
+	from := time.Date(2026, 12, 8, 0, 0, 0, 0, tz)
+	to := from.AddDate(0, 0, 1)
+
+	path := "tasks/stage3-restart.md"
+	openDisk := writeTaskProjectFixture(t, sp, path, "# Stage3 restart\n")
+	started := changeTask(t, sp, from.Add(time.Hour), TaskUpdate{Path: path, Action: "start"})
+	closed := changeTask(t, sp, from.Add(2*time.Hour), TaskUpdate{
+		Path: path, Action: "close", Detail: "done", Outcome: taskOutcomeDone, Version: started.Version,
+	})
+
+	if _, err := sp.db.Exec(`CREATE TRIGGER deny_final_archived_at BEFORE UPDATE ON task_followups
+		WHEN NEW.data LIKE '%"archived_at"%'
+		BEGIN SELECT RAISE(ABORT, 'final stage denied'); END`); err != nil {
+		t.Fatal(err)
+	}
+	res := call(http.MethodPost, "/api/super/task", TaskUpdate{Path: path, Action: "archive", Version: closed.Version})
+	if res.Code < 500 {
+		t.Fatalf("expected 5xx on final stage failure, got %d %s", res.Code, res.Body)
+	}
+	archiveDisk := filepath.Join(sp.memDir(), taskArchivePath(path))
+	if err := os.Rename(archiveDisk, openDisk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`DROP TRIGGER deny_final_archived_at`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a brand-new Super: startup automatically converges ArchivingAt -> ArchivedAt.
+	restarted, err := newSuper(sp.s, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.db.Close()
+
+	if got := restarted.completedTasks(from, to); len(got) != 0 {
+		t.Fatalf("restarted completedTasks resurrected task: %+v", got)
+	}
+	persisted := restoreTasks(t, restarted.db).TaskFollowups[path]
+	if persisted == nil || persisted.ArchivedAt.IsZero() || !persisted.ArchivingAt.IsZero() || persisted.Version != closed.Version {
+		t.Fatalf("restarted SQLite state = %+v, want ArchivedAt set, ArchivingAt zero, version %d", persisted, closed.Version)
+	}
+
+	// Replaying the original archive request with closed.Version succeeds idempotently without re-moving openDisk.
+	replayed, err := restarted.updateTaskAt(TaskUpdate{Path: path, Action: "archive", Version: closed.Version}, from.Add(3*time.Hour))
+	if err != nil || replayed.ArchivedAt.IsZero() || replayed.Version != closed.Version {
+		t.Fatalf("replayed archive = %+v err=%v", replayed, err)
+	}
+	if _, err := os.Stat(openDisk); err != nil {
+		t.Fatalf("idempotent replay touched moved-back open file: %v", err)
+	}
+	if _, err := restarted.updateTaskAt(TaskUpdate{Path: path, Action: "archive", Version: started.Version}, from.Add(3*time.Hour)); err == nil {
+		t.Fatal("stale pre-close version unexpectedly succeeded")
 	}
 }

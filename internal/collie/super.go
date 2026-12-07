@@ -87,7 +87,7 @@ type Super struct {
 	topicChatChecked   map[string]bool      // topics already checked in SQLite for historical chat time
 	topicChatRecompute map[string]bool      // topics invalidated after mutation that must recompute from SQLite + memory
 	topicChatDirty     bool
-	pendingTaskArchive map[string]time.Time // archived tasks whose ArchivedAt write failed and must retry even if moved back
+	pendingTaskArchive pendingArchiveStore  // archived tasks whose ArchivedAt write failed and must retry across restarts
 	taskIndexAt    time.Time            // last refresh of the generated task index
 	remindLookAt   time.Time            // when to look again for the daily reminder
 	notifyBuf      []notice

@@ -32,7 +32,7 @@ func (s *Server) superCompletedTasks(w http.ResponseWriter, r *http.Request) {
 
 func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 	sp.mu.Lock()
-	if len(sp.pendingTaskArchive) > 0 {
+	if sp.hasPendingTaskArchivesLocked() {
 		if err := sp.flushPendingTaskArchivesLocked(); err != nil {
 			log.Printf("persist archived task state: %v", err)
 		}
