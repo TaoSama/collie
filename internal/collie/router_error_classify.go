@@ -31,20 +31,45 @@ func (c routerErrorClass) logLabel() string {
 }
 
 var (
-	// High-confidence explicitly labeled HTTP status codes take precedence over
-	// incidental parenthesized numbers in the error body.
-	routerStrictHTTPStatusRe = regexp.MustCompile(`(?i)(?:` +
+	// Tier 1: explicitly labeled HTTP statuses always take priority over status
+	// phrases or parenthesized numbers elsewhere in the error body.
+	routerLabeledHTTPStatusRe = regexp.MustCompile(`(?i)(?:` +
 		`\b(?:api error|send message error)\s*[:：]\s*(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
 		`\bunexpected status\s+([45]\d{2})\b|` +
 		`\bhttp(?:/\d(?:\.\d)?)?(?:\s+error)?[\s:]+([45]\d{2})\b|` +
 		`\bstatus(?:\s+code)?[\s:=]+([45]\d{2})\b|` +
-		`^(429)$|` +
-		`\b(400|401|403|404|408|413|422|429|500|501|502|503|504|529)\s+(?:bad request|unauthorized|forbidden|not found|request timeout|payload too large|request entity too large|content too large|unprocessable|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway timeout|overloaded)\b` +
+		`^(429)$` +
 		`)`)
 
-	// Parenthesized request/error statuses (e.g. "Request rejected (413)") are
-	// only consulted when no explicitly labeled HTTP status is present.
+	// Tier 2a: explicitly scoped parenthesized request/error statuses
+	// (e.g. "Request rejected (413)").
 	routerParenHTTPStatusRe = regexp.MustCompile(`(?i)\b(?:request\s+(?:failed|rejected)|api\s+error|http(?:\s+error)?|status(?:\s+code)?)\s*[:：]?\s*\(([45]\d{2})\)`)
+
+	// Tier 2b: standard HTTP status phrases paired with their matching code in
+	// either "<code> <phrase>" or "<phrase> (<code>)" order.
+	routerHTTPStatusPhrases = []struct {
+		code int
+		re   *regexp.Regexp
+	}{
+		{400, regexp.MustCompile(`(?i)(?:\b400\s+bad request\b|\bbad request\s*\(400\))`)},
+		{401, regexp.MustCompile(`(?i)(?:\b401\s+unauthorized\b|\bunauthorized\s*\(401\))`)},
+		{403, regexp.MustCompile(`(?i)(?:\b403\s+forbidden\b|\bforbidden\s*\(403\))`)},
+		{404, regexp.MustCompile(`(?i)(?:\b404\s+not found\b|\bnot found\s*\(404\))`)},
+		{405, regexp.MustCompile(`(?i)(?:\b405\s+method not allowed\b|\bmethod not allowed\s*\(405\))`)},
+		{408, regexp.MustCompile(`(?i)(?:\b408\s+request timeout\b|\brequest timeout\s*\(408\))`)},
+		{409, regexp.MustCompile(`(?i)(?:\b409\s+conflict\b|\bconflict\s*\(409\))`)},
+		{410, regexp.MustCompile(`(?i)(?:\b410\s+gone\b|\bgone\s*\(410\))`)},
+		{413, regexp.MustCompile(`(?i)(?:\b413\s+(?:payload|request entity|content) too large\b|\b(?:payload|request entity|content) too large\s*\(413\))`)},
+		{422, regexp.MustCompile(`(?i)(?:\b422\s+unprocessable(?: entity| content)?\b|\bunprocessable(?: entity| content)?\s*\(422\))`)},
+		{429, regexp.MustCompile(`(?i)(?:\b429\s+too many requests\b|\btoo many requests\s*\(429\))`)},
+		{451, regexp.MustCompile(`(?i)(?:\b451\s+unavailable for legal reasons\b|\bunavailable for legal reasons\s*\(451\))`)},
+		{500, regexp.MustCompile(`(?i)(?:\b500\s+internal server error\b|\binternal server error\s*\(500\))`)},
+		{501, regexp.MustCompile(`(?i)(?:\b501\s+not implemented\b|\bnot implemented\s*\(501\))`)},
+		{502, regexp.MustCompile(`(?i)(?:\b502\s+bad gateway\b|\bbad gateway\s*\(502\))`)},
+		{503, regexp.MustCompile(`(?i)(?:\b503\s+service unavailable\b|\bservice unavailable\s*\(503\))`)},
+		{504, regexp.MustCompile(`(?i)(?:\b504\s+gateway timeout\b|\bgateway timeout\s*\(504\))`)},
+		{529, regexp.MustCompile(`(?i)(?:\b529\s+overloaded\b|\boverloaded\s*\(529\))`)},
+	}
 
 	routerRegionErrRe = regexp.MustCompile(`(?i)(?:user\s+location\s+is\s+not\s+supported(?:\s+for\s+the\s+api\s+use)?|location\s+is\s+not\s+supported|region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported|location_not_supported|region_restricted|当前网络出口落在了该引擎不支持的地区|当前地区不支持|所在地区不支持)`)
 
@@ -125,10 +150,22 @@ func matchHTTPStatus(re *regexp.Regexp, s string) (int, bool) {
 }
 
 func extractExplicitHTTPStatus(s string) (int, bool) {
-	if code, ok := matchHTTPStatus(routerStrictHTTPStatusRe, s); ok {
+	if code, ok := matchHTTPStatus(routerLabeledHTTPStatusRe, s); ok {
 		return code, true
 	}
-	return matchHTTPStatus(routerParenHTTPStatusRe, s)
+	if code, ok := matchHTTPStatus(routerParenHTTPStatusRe, s); ok {
+		return code, true
+	}
+	bestIdx, bestCode := -1, 0
+	for _, entry := range routerHTTPStatusPhrases {
+		if loc := entry.re.FindStringIndex(s); loc != nil && (bestIdx < 0 || loc[0] < bestIdx) {
+			bestIdx, bestCode = loc[0], entry.code
+		}
+	}
+	if bestIdx >= 0 {
+		return bestCode, true
+	}
+	return 0, false
 }
 
 // classifyRouterFailure derives both the 4-tier retry class and the Router

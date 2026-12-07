@@ -48,7 +48,8 @@ func isExplicitStopLine(line string) bool {
 }
 
 func isRouterStopBody(s string) bool {
-	return workerStopRe.MatchString(s) ||
+	_, hasHTTP := extractExplicitHTTPStatus(s)
+	return hasHTTP || workerStopRe.MatchString(s) ||
 		routerRegionErrRe.MatchString(s) ||
 		routerPermanentErrRe.MatchString(s) ||
 		routerQuickTransientErrRe.MatchString(s)
