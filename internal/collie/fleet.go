@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -61,8 +60,8 @@ type Herdr struct {
 	names    map[string]string // agent name → its pane id, suffixed on remote machines
 	located  map[agentLocation]string
 	onChange func()
-	closeSeq atomic.Uint64 // incremented on every successful workspace.close or pane.close
-	closeAt  atomic.Int64  // UnixNano timestamp of the latest closeSeq increment
+	closeMu  sync.Mutex
+	closes   map[string]*machineCloses // per-machine recent workspace.close/pane.close records
 	// logged finds a prompt in the agent's own log (Server.promptLogged);
 	// nil leaves Prompt with the screen alone.
 	logged func(ctx context.Context, pane, probe string, since int64) (size int64, found, ok bool)
@@ -347,9 +346,14 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		}
 	}
 	if method == "workspace.close" || method == "pane.close" {
-		mc.snap.clear()
-		h.closeAt.Store(time.Now().UnixNano())
-		h.closeSeq.Add(1)
+		idKey := "workspace_id"
+		if method == "pane.close" {
+			idKey = "pane_id"
+		}
+		localID, _ := p[idKey].(string)
+		fullID := join(localID, target)
+		mc.snap.noteClose(method, fullID)
+		h.recordClose(target, method, fullID)
 	}
 	if target != "" {
 		raw = suffixIDs(raw, target)

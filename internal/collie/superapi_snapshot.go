@@ -166,9 +166,11 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	expectedMachine := sp.routerOnLocked()
 	var routerLive liveAgent
 	var routerAlive bool
-	if res.ok && sp.routerSampleValidLocked(res.identity, res.sampledAt[expectedMachine]) {
-		if a, ok := res.byName[routerName]; ok && machineOf(a.Pane) == expectedMachine {
-			routerLive, routerAlive = a, true
+	if res.ok && sp.routerIdentityCurrentLocked(res.identity, res.sampledAt[expectedMachine]) {
+		if a, ok := res.byName[routerName]; ok {
+			if sp.routerLiveSampleValidLocked(res.identity, a, res.sampledAt[expectedMachine]) {
+				routerLive, routerAlive = a, true
+			}
 		} else if !res.answered[expectedMachine] && budgetExceeded && res.timedOut[expectedMachine] {
 			routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 		}

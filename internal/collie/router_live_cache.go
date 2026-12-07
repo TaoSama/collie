@@ -6,7 +6,75 @@ const (
 	superLiveAgentsTimeout     = 2 * time.Second
 	superLiveAgentsColdTimeout = 5 * time.Second
 	routerLiveCacheTTL         = 15 * time.Second
+	closeRecordTTL             = 60 * time.Second
 )
+
+type closedTarget struct {
+	method string
+	id     string
+	seq    uint64
+	at     time.Time
+}
+
+type machineCloses struct {
+	seq   uint64
+	items []closedTarget
+}
+
+func (h *Herdr) recordClose(machine, method, fullID string) {
+	now := time.Now()
+	h.closeMu.Lock()
+	defer h.closeMu.Unlock()
+	if h.closes == nil {
+		h.closes = map[string]*machineCloses{}
+	}
+	mc := h.closes[machine]
+	if mc == nil {
+		mc = &machineCloses{}
+		h.closes[machine] = mc
+	}
+	mc.seq++
+	keep := mc.items[:0]
+	for _, it := range mc.items {
+		if now.Sub(it.at) <= closeRecordTTL {
+			keep = append(keep, it)
+		}
+	}
+	mc.items = append(keep, closedTarget{method: method, id: fullID, seq: mc.seq, at: now})
+}
+
+func (h *Herdr) machineCloseSeq(machine string) uint64 {
+	if h == nil {
+		return 0
+	}
+	h.closeMu.Lock()
+	defer h.closeMu.Unlock()
+	if mc := h.closes[machine]; mc != nil {
+		return mc.seq
+	}
+	return 0
+}
+
+func (h *Herdr) targetClosedSince(machine, pane, ws string, sinceSeq uint64, sampledAt time.Time) bool {
+	if h == nil {
+		return false
+	}
+	h.closeMu.Lock()
+	defer h.closeMu.Unlock()
+	mc := h.closes[machine]
+	if mc == nil {
+		return false
+	}
+	for _, it := range mc.items {
+		if !matchesClosedTarget(pane, ws, it.method, it.id) {
+			continue
+		}
+		if it.seq > sinceSeq || (!sampledAt.IsZero() && sampledAt.Before(it.at)) {
+			return true
+		}
+	}
+	return false
+}
 
 type routerLiveCache struct {
 	agent    liveAgent
@@ -24,21 +92,18 @@ type routerCacheIdentity struct {
 	closeSeq uint64
 }
 
-func (sp *Super) herdrCloseSeq() uint64 {
+func (sp *Super) herdrMachineCloseSeq(machine string) uint64 {
 	if sp.s == nil || sp.s.herdr == nil {
 		return 0
 	}
-	return sp.s.herdr.closeSeq.Load()
+	return sp.s.herdr.machineCloseSeq(machine)
 }
 
-func (sp *Super) herdrCloseAt() time.Time {
+func (sp *Super) routerClosedSince(machine, pane, ws string, sinceSeq uint64, sampledAt time.Time) bool {
 	if sp.s == nil || sp.s.herdr == nil {
-		return time.Time{}
+		return false
 	}
-	if ns := sp.s.herdr.closeAt.Load(); ns > 0 {
-		return time.Unix(0, ns)
-	}
-	return time.Time{}
+	return sp.s.herdr.targetClosedSince(machine, pane, ws, sinceSeq, sampledAt)
 }
 
 func (sp *Super) invalidateRouterLiveLocked() {
@@ -49,40 +114,43 @@ func (sp *Super) invalidateRouterLiveLocked() {
 }
 
 func (sp *Super) routerCacheIdentity() routerCacheIdentity {
-	closeSeq := sp.herdrCloseSeq()
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	gen, machine, name := sp.routerCacheGen, sp.routerOnLocked(), sp.routerAgentLocked()
+	sp.mu.Unlock()
 	return routerCacheIdentity{
-		gen: sp.routerCacheGen, machine: sp.routerOnLocked(),
-		name: sp.routerAgentLocked(), closeSeq: closeSeq,
+		gen: gen, machine: machine, name: name,
+		closeSeq: sp.herdrMachineCloseSeq(machine),
 	}
 }
 
-func (sp *Super) routerSampleValidLocked(id routerCacheIdentity, sampledAt time.Time) bool {
+func (sp *Super) routerIdentityCurrentLocked(id routerCacheIdentity, sampledAt time.Time) bool {
 	if sp.routerCacheGen != id.gen || sp.routerOnLocked() != id.machine ||
-		sp.routerAgentLocked() != id.name || sp.herdrCloseSeq() != id.closeSeq {
+		sp.routerAgentLocked() != id.name {
 		return false
 	}
-	if !sampledAt.IsZero() {
-		if !sp.routerInvalidatedAt.IsZero() && sampledAt.Before(sp.routerInvalidatedAt) {
-			return false
-		}
-		if closeAt := sp.herdrCloseAt(); !closeAt.IsZero() && sampledAt.Before(closeAt) {
-			return false
-		}
+	if !sampledAt.IsZero() && !sp.routerInvalidatedAt.IsZero() && sampledAt.Before(sp.routerInvalidatedAt) {
+		return false
 	}
 	return true
 }
 
+func (sp *Super) routerLiveSampleValidLocked(id routerCacheIdentity, a liveAgent, sampledAt time.Time) bool {
+	if !sp.routerIdentityCurrentLocked(id, sampledAt) || machineOf(a.Pane) != id.machine {
+		return false
+	}
+	return !sp.routerClosedSince(id.machine, a.Pane, a.WorkspaceID, id.closeSeq, sampledAt)
+}
+
 func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]liveAgent, answered map[string]bool, sampledAt map[string]time.Time) {
 	now := time.Now()
+	sampleAt := sampledAt[id.machine]
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if !sp.routerSampleValidLocked(id, sampledAt[id.machine]) {
+	if !sp.routerIdentityCurrentLocked(id, sampleAt) {
 		return
 	}
 	if a, ok := byName[routerName]; ok {
-		if machineOf(a.Pane) != id.machine {
+		if !sp.routerLiveSampleValidLocked(id, a, sampleAt) {
 			return
 		}
 		cp := a
@@ -104,10 +172,14 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 }
 
 func (sp *Super) hasFreshRouterCacheLocked(now time.Time) bool {
-	if !sp.routerLiveKnown || sp.routerLiveClose != sp.herdrCloseSeq() {
+	if !sp.routerLiveKnown || now.Sub(sp.routerLiveKnownAt) > routerLiveCacheTTL {
 		return false
 	}
-	return now.Sub(sp.routerLiveKnownAt) <= routerLiveCacheTTL
+	if c := sp.lastRouterLive; c != nil {
+		_, ok := sp.cachedRouterLiveLocked(now)
+		return ok
+	}
+	return true
 }
 
 func (sp *Super) cachedRouterLiveLocked(now time.Time) (liveAgent, bool) {
@@ -116,8 +188,10 @@ func (sp *Super) cachedRouterLiveLocked(now time.Time) (liveAgent, bool) {
 		return liveAgent{}, false
 	}
 	if c.gen != sp.routerCacheGen || c.machine != sp.routerOnLocked() ||
-		c.name != sp.routerAgentLocked() || c.closeSeq != sp.herdrCloseSeq() ||
-		now.Sub(c.at) > routerLiveCacheTTL {
+		c.name != sp.routerAgentLocked() || now.Sub(c.at) > routerLiveCacheTTL {
+		return liveAgent{}, false
+	}
+	if sp.routerClosedSince(c.machine, c.agent.Pane, c.agent.WorkspaceID, c.closeSeq, c.at) {
 		return liveAgent{}, false
 	}
 	return c.agent, true
