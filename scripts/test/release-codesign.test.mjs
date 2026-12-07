@@ -76,6 +76,61 @@ fi
 exec /usr/bin/uname "$@"
 `);
 
+  // Support macOS `ls -ldLeq` on Linux test hosts and allow injecting macOS ACL/xattr output shapes.
+  const lsAclMode = opts.lsAclMode ?? '';
+  const lsAclTarget = opts.lsAclTarget ?? '';
+  writeExec(path.join(binDir, 'ls'), `#!/bin/sh
+if [ "\${1:-}" = "-ldLeq" ]; then
+  shift
+  [ "\${1:-}" = "--" ] && shift
+  target=$1
+  if [ -n ${JSON.stringify(lsAclMode)} ] && { [ -z ${JSON.stringify(lsAclTarget)} ] || [ "$(basename "$target")" = ${JSON.stringify(lsAclTarget)} ]; }; then
+    case ${JSON.stringify(lsAclMode)} in
+      plus-acl)
+        printf '%s\\n' "-rw-------+ 1 owner group 12 Dec  7 17:00 $target"
+        printf '%s\\n' " 0: group:everyone allow read"
+        exit 0
+        ;;
+      xattr-and-acl)
+        printf '%s\\n' "-rw-------@ 1 owner group 12 Dec  7 17:00 $target"
+        printf '%s\\n' " 0: group:everyone allow read"
+        exit 0
+        ;;
+      xattr-only)
+        printf '%s\\n' "-rw-------@ 1 owner group 12 Dec  7 17:00 $target"
+        exit 0
+        ;;
+    esac
+  fi
+  if [ ${JSON.stringify(process.platform)} = "darwin" ]; then
+    exec /bin/ls -ldLeq -- "$target"
+  fi
+  exec /bin/ls -ldLq -- "$target"
+fi
+exec /bin/ls "$@"
+`);
+
+  if (opts.mkfifoMode) {
+    const failOn = opts.mkfifoFailOn ?? '';
+    writeExec(path.join(binDir, 'mkfifo'), `#!/bin/sh
+printf 'mkfifo %s\\n' "$*" >> ${JSON.stringify(logFile)}
+target=""
+for arg do target=$arg; done
+base=$(basename "$target")
+if [ -z ${JSON.stringify(failOn)} ] || [ "$base" = ${JSON.stringify(failOn)} ]; then
+  if [ ${JSON.stringify(opts.mkfifoMode)} = "fail" ]; then
+    echo "simulated mkfifo failure for $base" >&2
+    exit 1
+  fi
+  if [ ${JSON.stringify(opts.mkfifoMode)} = "regular-file" ]; then
+    : > "$target"
+    exit 0
+  fi
+fi
+exec /usr/bin/mkfifo "$@"
+`);
+  }
+
   writeExec(path.join(binDir, 'openssl'), `#!/bin/sh
 if [ "\${1:-}" = "rand" ]; then
   printf '0123456789abcdef0123456789abcdef\\n'
@@ -416,6 +471,81 @@ test('release.sh rejects group/world-readable local .p12 or password files (0644
     assert.notEqual(res.status, 0, `expected ${badTarget} mode ${mode.toString(8)} to fail`);
     assert.match(res.stderr, /chmod 600/);
     assert.equal(fs.existsSync(fx.logFile), false);
+  }
+});
+
+test('release.sh rejects macOS extended ACLs (including when @ hides +) and allows xattr-only 0600 files', (t) => {
+  for (const [aclMode, targetFile] of [
+    ['plus-acl', 'local.pass'],
+    ['plus-acl', 'local.p12'],
+    ['xattr-and-acl', 'local.pass'],
+    ['xattr-and-acl', 'local.p12'],
+  ]) {
+    const fx = setupFixture(t, { lsAclMode: aclMode, lsAclTarget: targetFile });
+    const p12File = path.join(fx.root, 'local.p12');
+    const passFile = path.join(fx.root, 'local.pass');
+    fs.writeFileSync(p12File, 'p12');
+    fs.writeFileSync(passFile, 'secret');
+    fs.chmodSync(p12File, 0o600);
+    fs.chmodSync(passFile, 0o600);
+
+    const res = fx.runRelease(['v2026.1207.1', '--dry'], {
+      COLLIE_DARWIN_CODESIGN_P12: p12File,
+      COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: passFile,
+    });
+    assert.notEqual(res.status, 0, `expected ${aclMode} on ${targetFile} to fail`);
+    assert.match(res.stderr, /extended ACL/);
+    assert.equal(fs.existsSync(fx.logFile), false);
+  }
+
+  // Extended attributes alone (no ACL lines) must still be accepted.
+  const fxOk = setupFixture(t, { lsAclMode: 'xattr-only' });
+  const p12Ok = path.join(fxOk.root, 'local.p12');
+  const passOk = path.join(fxOk.root, 'local.pass');
+  fs.writeFileSync(p12Ok, 'p12');
+  fs.writeFileSync(passOk, 'secret');
+  fs.chmodSync(p12Ok, 0o600);
+  fs.chmodSync(passOk, 0o600);
+  const okRes = fxOk.runRelease(['v2026.1207.1', '--dry'], {
+    COLLIE_DARWIN_CODESIGN_P12: p12Ok,
+    COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: passOk,
+  });
+  assert.equal(okRes.status, 0, okRes.stderr);
+});
+
+test('mkfifo failure or non-FIFO path aborts before any secret redirection under sh and bash --posix', (t) => {
+  for (const [shell, flags] of [
+    ['sh', []],
+    ['bash', ['--posix']],
+  ]) {
+    for (const [fifoName, mode] of [
+      ['op.fifo', 'fail'],
+      ['sec.fifo', 'fail'],
+      ['op.fifo', 'regular-file'],
+      ['sec.fifo', 'regular-file'],
+    ]) {
+      const fx = setupFixture(t, { mkfifoMode: mode, mkfifoFailOn: fifoName });
+      const res = fx.runRelease(
+        ['v2026.1207.1', '--dry'],
+        {
+          COLLIE_DARWIN_CODESIGN_OP_VAULT: 'TEST-VAULT',
+          COLLIE_DARWIN_CODESIGN_OP_ITEM: 'Collie macOS Code Signing',
+        },
+        shell,
+        flags,
+      );
+      assert.notEqual(res.status, 0, `${shell} ${fifoName} (${mode}) must fail`);
+      const calls = fs.readFileSync(fx.logFile, 'utf8');
+      if (fifoName === 'op.fifo') {
+        assert.equal(calls.includes('op read -n '), false, 'op read -n must not run when op.fifo creation fails');
+        assert.equal(calls.includes('security '), false, 'security must not run after op.fifo failure');
+      } else {
+        assert.equal(calls.includes('security '), false, 'security -i must not run when sec.fifo creation fails');
+      }
+      assert.equal(fs.existsSync(fx.secStdinLog), false, 'no security stdin should be written');
+      assert.equal(fs.existsSync(path.join(fx.repo, 'dist/checksums.txt')), false);
+      assert.deepEqual(fs.readdirSync(fx.tmpDir), []);
+    }
   }
 });
 
