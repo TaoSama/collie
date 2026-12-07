@@ -41,6 +41,7 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 	}) {
 		if late {
 			sp.rememberReceiptLocked(t)
+			sp.syncRouterProblemLocked(progress)
 		}
 		sp.changed()
 	}

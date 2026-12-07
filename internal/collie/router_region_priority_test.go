@@ -2,6 +2,10 @@ package collie
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -247,4 +251,204 @@ func TestExplicitHTTPStatusOverridesPrefixForward505(t *testing.T) {
 			t.Fatalf("did not resend at 20s deadline after reload: prompts=%d", f.count("agent.prompt"))
 		}
 	})
+}
+
+func setupFirstRegionRejection(t *testing.T) (*fakeHerdr, *Super, string, time.Time) {
+	t.Helper()
+	isolateHistory(t)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	wait := promptConfirmWait
+	promptConfirmWait = 800 * time.Millisecond
+	t.Cleanup(func() { promptConfirmWait = wait })
+
+	cur := time.Now().UTC().Add(time.Minute)
+	sp.nowFn = func() time.Time { return cur }
+
+	pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
+	p := f.panes[pane]
+	p.log = filepath.Join(t.TempDir(), "existing-session.jsonl")
+	if err := os.WriteFile(p.log, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.sim, p.status, p.screen = false, "idle", "╭────╮\n│ > \n╰────╯"
+	p.onPrompt = func(string) {
+		p.seq++
+		p.screen = "⚠ Send Message Error\n  ⎿  Failed to start a conversation: HTTP 400: User location is not supported\n╭────╮\n│ > \n╰────╯"
+	}
+
+	_, tr, err := sp.sayLocked("work", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.deliver(t.Context(), routerName, []*Trigger{tr})
+	if tr.Status != "failed" || sp.routerTurn == nil || sp.routerTurn.FailClass != "region" {
+		t.Fatalf("setup region rejection failed: status=%s turn=%+v", tr.Status, sp.routerTurn)
+	}
+	return f, sp, pane, cur
+}
+
+func TestRegionTerminalTurnPreservesManualSwitchHandover(t *testing.T) {
+	f, sp, pane, cur := setupFirstRegionRejection(t)
+	reopened := reopenRouterHub(t, sp)
+	reopened.nowFn = func() time.Time { return cur.Add(time.Minute) }
+	reopened.st.Settings.DreamAt = "off"
+
+	p := f.panes[pane]
+	p.sim, p.status, p.onPrompt = true, "idle", nil
+
+	rec := httptest.NewRecorder()
+	reopened.s.superSwitchAgent(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+		`{"kind":"claude","model":"replacement-model","machine":"","confirm":true}`)))
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"handover":true`) || !strings.Contains(rec.Body.String(), `"waiting":false`) {
+		t.Fatalf("switch should run memory handover on existing session: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	reopened.tick(t.Context())
+	if f.count("agent.prompt") != 2 || f.count("workspace.close") != 0 || f.count("agent.start") != 0 {
+		t.Fatalf("expected handover prompt without immediate close/start: prompts=%d close=%d start=%d",
+			f.count("agent.prompt"), f.count("workspace.close"), f.count("agent.start"))
+	}
+
+	// Control: an active failed turn with accepted triggers still skips handover.
+	f2 := newFakeHerdr(t)
+	sp2 := newRouterTestSuper(t, f2)
+	pane2 := f2.add("router", routerLabel, routerName, "agy", sp2.routerDir())
+	f2.panes[pane2].log = filepath.Join(t.TempDir(), "active-failed.jsonl")
+	if err := os.WriteFile(f2.panes[pane2].log, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp2.mu.Lock()
+	sp2.routerTurn = &routerTurn{Pane: pane2, Triggers: []string{"t1"}, Failed: true, Alerted: true, FailClass: "region"}
+	sp2.mu.Unlock()
+	rec2 := httptest.NewRecorder()
+	sp2.s.superSwitchAgent(rec2, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+		`{"kind":"claude","model":"replacement-model","machine":"","confirm":true}`)))
+	if rec2.Code != http.StatusAccepted || !strings.Contains(rec2.Body.String(), `"handover":false`) {
+		t.Fatalf("active failed turn should still skip handover: code=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestRegionTerminalTurnClearedOnLateReceiptConfirmation(t *testing.T) {
+	f, sp, pane, _ := setupFirstRegionRejection(t)
+	reopened := reopenRouterHub(t, sp)
+
+	// Deliver a follow-up whose read-back stays silent so receipt turns "unknown".
+	p := f.panes[pane]
+	p.sim, p.status, p.screen, p.onPrompt = false, "idle", "╭────╮\n│ > \n╰────╯", nil
+	p.dropPrompts = 1
+
+	if _, _, ok := reopened.agentsListed(t.Context()); !ok {
+		t.Fatal("agent list failed")
+	}
+	_, tr2, err := reopened.sayLocked("follow up", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.deliver(t.Context(), routerName, []*Trigger{tr2})
+	expireTestReceipt(t, reopened, tr2, routerName)
+	if tr2.Receipt == nil || tr2.Receipt.State != "unknown" {
+		t.Fatalf("expected unknown receipt after silent read-back: %+v", tr2.Receipt)
+	}
+	if !strings.Contains(reopened.routerProblem, "代理") {
+		t.Fatalf("expected region problem before late confirmation: %q", reopened.routerProblem)
+	}
+
+	// Late confirmation replaces the empty region turn and clears the stale problem.
+	reopened.mu.Lock()
+	reopened.confirmReceiptLocked(tr2, time.Now())
+	problem := reopened.routerProblem
+	reopened.mu.Unlock()
+
+	if tr2.Receipt.State != "delivered" || tr2.Status != "delivered" {
+		t.Fatalf("late confirmation did not mark delivered: status=%s receipt=%+v", tr2.Status, tr2.Receipt)
+	}
+	raw, saved := readPersistedRouterTurn(t, reopened)
+	if saved == nil || saved.Failed || saved.FailClass != "" || !slices.Contains(saved.Triggers, tr2.ID) {
+		t.Fatalf("late confirmation did not replace region turn: raw=%s parsed=%+v", raw, saved)
+	}
+	if problem != "" {
+		t.Fatalf("stale region routerProblem remained after late confirmation: %q", problem)
+	}
+}
+
+func TestRegionTerminalTurnDoesNotSuppressWatchdog(t *testing.T) {
+	f, sp, pane, cur := setupFirstRegionRejection(t)
+	reopened := reopenRouterHub(t, sp)
+	reopened.nowFn = func() time.Time { return cur.Add(time.Minute) }
+
+	p := f.panes[pane]
+	p.sim, p.status, p.screen, p.onPrompt = true, "working", "working on terminal task\n", nil
+
+	list, _, ok := reopened.agentsListed(t.Context())
+	if !ok {
+		t.Fatal("agent list failed")
+	}
+	live := reopened.byName(list)
+
+	// First stall triggers nudge (not suppressed by emptyTerminalRegion).
+	reopened.watchRouter(t.Context(), live, time.Minute)
+	reopened.mu.Lock()
+	reopened.routerScreen.since = time.Now().Add(-2 * time.Minute)
+	reopened.mu.Unlock()
+	reopened.watchRouter(t.Context(), live, time.Minute)
+
+	reopened.mu.Lock()
+	nudged := reopened.routerNudged
+	reopened.mu.Unlock()
+	if !nudged {
+		t.Fatal("first stall nudge was suppressed by empty region turn")
+	}
+	// Wait for the async nudge goroutine to finish cleanly (prevent race with cleanup).
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		reopened.mu.Lock()
+		sending := reopened.routerSending
+		reopened.mu.Unlock()
+		if !sending {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Second stall surfaces routerStalledProblem instead of retaining stale proxy hint.
+	f.mu.Lock()
+	p.status = "working"
+	f.mu.Unlock()
+	reopened.mu.Lock()
+	reopened.routerScreen = screenMark{}
+	reopened.mu.Unlock()
+	reopened.watchRouter(t.Context(), live, time.Minute)
+	reopened.mu.Lock()
+	reopened.routerScreen.since = time.Now().Add(-2 * time.Minute)
+	reopened.mu.Unlock()
+	reopened.watchRouter(t.Context(), live, time.Minute)
+
+	if got := reopened.s.superState(t.Context()).Router.Problem; got != routerStalledProblem {
+		t.Fatalf("second stall did not surface routerStalledProblem: got=%q want=%q", got, routerStalledProblem)
+	}
+
+	// Control: an active failed turn with triggers still suppresses watchdog.
+	f2 := newFakeHerdr(t)
+	sp2 := newRouterTestSuper(t, f2)
+	pane2 := f2.add("router", routerLabel, routerName, "claude", sp2.routerDir())
+	f2.panes[pane2].sim, f2.panes[pane2].status, f2.panes[pane2].screen = true, "working", "stuck output\n"
+	sp2.mu.Lock()
+	sp2.routerTurn = &routerTurn{Pane: pane2, Triggers: []string{"t1"}, Failed: true, Alerted: true, FailClass: "region"}
+	sp2.routerProblem = sp2.routerTurn.problem()
+	sp2.routerNudged = true
+	sp2.mu.Unlock()
+	list2, _, ok := sp2.agentsListed(t.Context())
+	if !ok {
+		t.Fatal("control agent list failed")
+	}
+	live2 := sp2.byName(list2)
+	sp2.watchRouter(t.Context(), live2, time.Minute)
+	sp2.mu.Lock()
+	sp2.routerScreen.since = time.Now().Add(-2 * time.Minute)
+	sp2.mu.Unlock()
+	sp2.watchRouter(t.Context(), live2, time.Minute)
+	if got := sp2.s.superState(t.Context()).Router.Problem; got == routerStalledProblem {
+		t.Fatalf("active failed turn should still suppress watchdog: got=%q", got)
+	}
 }

@@ -176,7 +176,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 }
 
 func (sp *Super) skipRouterHandoverLocked(a liveAgent) bool {
-	return (sp.routerTurn != nil && (sp.routerTurn.Failed || len(sp.routerTurn.Rejected) > 0)) || sp.routerProblem == routerStalledProblem ||
+	return (sp.hasActiveRouterTurnLocked() && (sp.routerTurn.Failed || len(sp.routerTurn.Rejected) > 0)) || sp.routerProblem == routerStalledProblem ||
 		((a.Status == "idle" || a.Status == "done") && a.Session == "")
 }
 

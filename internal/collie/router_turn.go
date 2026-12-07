@@ -246,6 +246,15 @@ func (sp *Super) hasActiveRouterTurnLocked() bool {
 	return sp.routerTurn != nil && !sp.routerTurn.emptyTerminalRegion()
 }
 
+func (sp *Super) syncRouterProblemLocked(progress *routerProgress) {
+	if progress == nil || progress.turn == nil {
+		return
+	}
+	if progress.turn.HandoffUnconfirmed || sp.routerProblem != "" {
+		sp.routerProblem = progress.turn.problem()
+	}
+}
+
 func (turn *routerTurn) withoutRejected() *routerTurn {
 	if len(turn.Triggers) == 0 {
 		return nil
