@@ -57,17 +57,27 @@ func (sp *Super) mainMemLocked() map[string]*Entry {
 	return mem
 }
 
-// entryTopicLocked resolves an entry's topic using the same bounded edge
-// budget as the topic reader: explicit topic wins; otherwise walk up up to
-// topicChainMaxHops edges; if confirmed unanchored (no tagged ancestor and
-// did not hit the hop limit), fall back to unambiguous downward attribution.
-func (sp *Super) entryTopicLocked(e *Entry) string {
+type topicAncestorWalk struct {
+	topic    string
+	resolved bool
+	untagged []*Entry
+}
+
+// walkTopicAncestors walks explicit re.entry quotes upward from start up to
+// topicChainMaxHops edges. It returns the first explicit or terminal worker
+// topic reached, whether the walk resolved within the edge budget, and the
+// untagged main-chat talk entries visited along the path. Read and write paths
+// share this exact edge budget and undetermined check.
+func walkTopicAncestors(start *Entry, lookup func(id string) *Entry, workerTopic func(name string) string) topicAncestorWalk {
+	if start == nil {
+		return topicAncestorWalk{resolved: true}
+	}
 	seen := map[string]bool{}
-	var untagged []*Entry
-	resolved := true
-	for cur, edges := e, 0; cur != nil; edges++ {
+	res := topicAncestorWalk{resolved: true}
+	for cur, edges := start, 0; cur != nil; edges++ {
 		if cur.Topic != "" {
-			return cur.Topic
+			res.topic = cur.Topic
+			return res
 		}
 		if cur.ID != "" {
 			if seen[cur.ID] {
@@ -76,44 +86,89 @@ func (sp *Super) entryTopicLocked(e *Entry) string {
 			seen[cur.ID] = true
 		}
 		if isTopicTalkEntry(cur) && cur.ID != "" {
-			untagged = append(untagged, cur)
+			res.untagged = append(res.untagged, cur)
 		}
 		if cur.Re != nil {
 			if cur.Re.Entry != "" {
 				if edges == topicChainMaxHops {
-					resolved = false
+					res.resolved = false
 					break
 				}
-				cur, _ = sp.entryLocked(cur.Re.Entry)
+				cur = lookup(cur.Re.Entry)
 				continue
 			}
-			if cur.Re.Worker != "" {
-				if w := sp.st.Workers[cur.Re.Worker]; w != nil && w.Topic != "" {
-					return w.Topic
+			if cur.Re.Worker != "" && workerTopic != nil {
+				if topic := workerTopic(cur.Re.Worker); topic != "" {
+					res.topic = topic
+					return res
 				}
 			}
 		}
-		if cur.Role == "event" && cur.Ref != "" {
-			if w := sp.st.Workers[cur.Ref]; w != nil && w.Topic != "" {
-				return w.Topic
+		if cur.Role == "event" && cur.Ref != "" && workerTopic != nil {
+			if topic := workerTopic(cur.Ref); topic != "" {
+				res.topic = topic
+				return res
 			}
 		}
 		break
 	}
-	if !resolved || len(untagged) == 0 {
+	return res
+}
+
+type descTopicScan struct {
+	unique   string
+	conflict bool
+	complete bool
+}
+
+// resolveEntryTopic returns e's effective topic using one bounded rule shared
+// by write-time inheritance and topic-reader expansion: explicit/worker
+// ancestor topic within topicChainMaxHops edges wins; exhausting the edge
+// budget leaves the entry undetermined (""); confirmed unanchored entries fall
+// back to unambiguous, complete downward attribution.
+func resolveEntryTopic(e *Entry, lookup func(id string) *Entry, workerTopic func(name string) string, scanDesc func(id string) descTopicScan) string {
+	walk := walkTopicAncestors(e, lookup, workerTopic)
+	if walk.topic != "" {
+		return walk.topic
+	}
+	if !walk.resolved || len(walk.untagged) == 0 {
 		return ""
 	}
-	mem := sp.mainMemLocked()
-	for _, u := range untagged {
-		unique, conflict, complete := scanDescendantTopics(sp.db, mem, u.ID, "")
-		if conflict || !complete {
+	for _, u := range walk.untagged {
+		d := scanDesc(u.ID)
+		if d.conflict || !d.complete {
 			return ""
 		}
-		if unique != "" {
-			return unique
+		if d.unique != "" {
+			return d.unique
 		}
 	}
 	return ""
+}
+
+func (sp *Super) workerTopicLocked(name string) string {
+	if w := sp.st.Workers[name]; w != nil {
+		return w.Topic
+	}
+	return ""
+}
+
+// entryTopicLocked resolves an entry's topic using the same bounded edge
+// budget as the topic reader: explicit topic wins; otherwise walk up up to
+// topicChainMaxHops edges; if confirmed unanchored (no tagged ancestor and
+// did not hit the hop limit), fall back to unambiguous downward attribution.
+func (sp *Super) entryTopicLocked(e *Entry) string {
+	var mem map[string]*Entry
+	return resolveEntryTopic(e, func(id string) *Entry {
+		found, _ := sp.entryLocked(id)
+		return found
+	}, sp.workerTopicLocked, func(id string) descTopicScan {
+		if mem == nil {
+			mem = sp.mainMemLocked()
+		}
+		u, conflict, complete := scanDescendantTopics(sp.db, mem, id, "")
+		return descTopicScan{unique: u, conflict: conflict, complete: complete}
+	})
 }
 
 // topicOfLocked is the topic of a chat entry, a worker or an event (trigger) id.
@@ -152,11 +207,6 @@ func (sp *Super) triggerTopicLocked(t *Trigger) string {
 	return ""
 }
 
-type quotedCandidate struct {
-	entry *Entry
-	inMem bool
-}
-
 // fileQuotedLocked files untagged messages in the quoted chain under named,
 // never crossing another topic's ancestor, never mutating when the edge
 // budget expires before confirming an anchor/root, and never claiming an
@@ -183,51 +233,37 @@ func (sp *Super) fileQuotedLocked(named string, re *Quote, reID ...string) {
 	if startID == "" {
 		return
 	}
-	seen := map[string]bool{}
-	var candidates []quotedCandidate
-	stopTopic, resolved := "", true
-	for curID, edges := startID, 0; curID != ""; edges++ {
-		if seen[curID] {
-			break
-		}
-		seen[curID] = true
-		q, idx := sp.entryLocked(curID)
-		if !isTopicTalkEntry(q) {
-			break
-		}
-		if q.Topic != "" {
-			stopTopic = q.Topic
-			break
-		}
-		candidates = append(candidates, quotedCandidate{entry: q, inMem: idx >= 0})
-		if q.Re == nil || q.Re.Entry == "" {
-			break
-		}
-		if edges == topicChainMaxHops {
-			resolved = false
-			break
-		}
-		curID = q.Re.Entry
-	}
-	if len(candidates) == 0 || !resolved || (stopTopic != "" && stopTopic != named) {
+	start, startIdx := sp.entryLocked(startID)
+	if !isTopicTalkEntry(start) || start.Topic != "" {
 		return
 	}
-	claim := len(candidates)
-	if stopTopic == "" {
+	inMem := map[string]bool{start.ID: startIdx >= 0}
+	walk := walkTopicAncestors(start, func(id string) *Entry {
+		q, idx := sp.entryLocked(id)
+		if q != nil {
+			inMem[q.ID] = idx >= 0
+		}
+		return q
+	}, sp.workerTopicLocked)
+	if len(walk.untagged) == 0 || !walk.resolved || (walk.topic != "" && walk.topic != named) {
+		return
+	}
+	claim := len(walk.untagged)
+	if walk.topic == "" {
 		mem := sp.mainMemLocked()
-		for i, c := range candidates {
-			if _, conflict, complete := scanDescendantTopics(sp.db, mem, c.entry.ID, named); conflict || !complete {
+		for i, c := range walk.untagged {
+			if _, conflict, complete := scanDescendantTopics(sp.db, mem, c.ID, named); conflict || !complete {
 				claim = i
 				break
 			}
 		}
 	}
 	var dbUpdated []*Entry
-	for _, c := range candidates[:claim] {
-		c.entry.Topic = named
-		sp.recordTopicChatEntryLocked(c.entry)
-		if !c.inMem {
-			dbUpdated = append(dbUpdated, c.entry)
+	for _, c := range walk.untagged[:claim] {
+		c.Topic = named
+		sp.recordTopicChatEntryLocked(c)
+		if !inMem[c.ID] {
+			dbUpdated = append(dbUpdated, c)
 		}
 	}
 	if len(dbUpdated) > 0 && sp.db != nil {

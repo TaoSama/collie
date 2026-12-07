@@ -268,6 +268,12 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 			mem[e.ID] = &c
 		}
 	}
+	workerTopics := map[string]string{}
+	for wName, w := range sp.st.Workers {
+		if w != nil && w.Topic != "" {
+			workerTopics[wName] = w.Topic
+		}
+	}
 	sp.mu.Unlock()
 	byID := map[string]*Entry{}
 	for _, e := range entries {
@@ -284,7 +290,7 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 			byID[m.ID] = m
 		}
 	}
-	expandTopicQuoteChain(sp, name, byID, mem)
+	expandTopicQuoteChain(sp, name, byID, mem, workerTopics)
 	entries = make([]*Entry, 0, len(byID))
 	for _, e := range byID {
 		entries = append(entries, e)
