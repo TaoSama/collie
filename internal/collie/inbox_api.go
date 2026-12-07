@@ -162,6 +162,9 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": outs, "history_unavailable": recent.unavailable}
+	if recent.connecting {
+		out["history_connecting"] = true
+	}
 	if recent.history != nil {
 		out["history"] = recent.history
 	}

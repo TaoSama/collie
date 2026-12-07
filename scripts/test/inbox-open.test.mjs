@@ -618,3 +618,50 @@ test("older link previews resolve before and after a peer receipt changes", asyn
   await resolvePreview(4, "两张链接卡片已补齐", false);
   assert.equal(row().peer_read, true);
 });
+
+test("connecting transitions to failure and recovers to full history on initial open", async () => {
+  const f = fixture();
+  const open = f.openInboxConv("one");
+  f.reads[0].resolve({ conv: { ...f.convs[0] }, msgs: [], history_unavailable: true, history_connecting: true });
+  await open;
+  assert.equal(f.draws.at(-1).detail.history_connecting, true);
+  assert.equal(f.draws.at(-1).detail.history_unavailable, true);
+  assert.deepEqual(f.seen, []);
+
+  const fail = f.loadConv();
+  f.reads[1].resolve({ conv: { ...f.convs[0] }, msgs: [], history_unavailable: true });
+  await fail;
+  f.openInboxConv("one");
+  assert.equal(f.draws.at(-1).detail.history_connecting, undefined);
+  assert.equal(f.draws.at(-1).detail.history_unavailable, true);
+
+  const recover = f.loaded();
+  f.reads[2].resolve(f.detail(0, "已恢复", true));
+  await recover;
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "已恢复");
+  assert.equal(f.draws.at(-1).detail.history_unavailable, undefined);
+  assert.equal(f.draws.at(-1).detail.history_connecting, undefined);
+});
+
+test("a failed or connecting poll does not overwrite already-loaded history", async () => {
+  const f = fixture();
+  const open = f.openInboxConv("one");
+  f.reads[0].resolve({ ...f.detail(0, "完整历史", true), history: { next: "m:10" } });
+  await open;
+
+  for (const poll of [
+    { conv: { ...f.convs[0] }, msgs: [{ id: "local", text: "本地" }], history_unavailable: true, history_connecting: true },
+    { conv: { ...f.convs[0] }, msgs: [], history_unavailable: true },
+  ]) {
+    const refresh = f.loadConv();
+    f.reads.at(-1).resolve(poll);
+    await refresh;
+  }
+
+  f.openInboxConv("two");
+  f.openInboxConv("one");
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "完整历史");
+  assert.equal(f.draws.at(-1).detail.lark.topic_mode, true);
+  assert.equal(f.draws.at(-1).detail.history_unavailable, undefined);
+  assert.equal(f.draws.at(-1).detail.history_connecting, undefined);
+});

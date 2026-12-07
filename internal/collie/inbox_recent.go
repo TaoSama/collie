@@ -32,11 +32,39 @@ const (
 type inboxRecentResult struct {
 	msgs          []InboxMsg
 	unavailable   bool
+	connecting    bool
 	cursorInvalid bool
 	lark          *extproto.LarkInbox
 	history       *extproto.InboxHistory
 	connector     time.Duration
 	extension     time.Duration
+}
+
+func (r *extRun) procState() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.proc.State
+}
+
+func (r *extRun) historyConnecting(err error, now time.Time) bool {
+	r.mu.Lock()
+	proc := r.proc
+	var status *extproto.Status
+	if !r.statusAt.Before(r.channelAttachedAt) && r.status.State != "" {
+		st := r.status
+		status = &st
+	}
+	r.mu.Unlock()
+	switch {
+	case extproto.IsCode(err, extproto.ErrNotReady):
+		return true
+	case extproto.IsCode(err, extproto.ErrHubUnavailable), extproto.IsCode(err, extproto.ErrClosed), extproto.IsCode(err, extproto.ErrNotRunning):
+		return proc.State != extFailed && proc.State != extStopped
+	case extproto.IsCode(err, extproto.ErrNotSignedIn):
+		return channelHealth(true, &proc, status, "", now) == channelPending
+	default:
+		return false
+	}
 }
 
 func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
@@ -49,8 +77,13 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		return result
 	}
 	run := s.ext.run(c.Ext)
-	if run == nil || !run.running() {
+	if run == nil {
 		result.unavailable = true
+		return result
+	}
+	if state := run.procState(); state != extRunning {
+		result.unavailable = true
+		result.connecting = state == extStarting || state == extInstalling
 		return result
 	}
 	ctx, cancel := context.WithTimeout(ctx, inboxRecentWait)
@@ -67,6 +100,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		}
 		log.Printf("ext %s: inbox history: %v", c.Ext, err)
 		result.unavailable = true
+		result.connecting = run.historyConnecting(err, time.Now())
 		return result
 	}
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {

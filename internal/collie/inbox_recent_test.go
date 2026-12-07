@@ -303,3 +303,119 @@ func TestInboxHistoryCursorDoesNotChangePreviewAndRejectsLegacyPages(t *testing.
 		t.Fatalf("invalid cursor: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestInboxConvDistinguishesConnectingFromFailure(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capInboxRecent)
+	const chat = "c_conn"
+	at := time.Now().Truncate(time.Second)
+	conv, _, err := h.fileIncoming(m, incomingMsg{Chat: chat, ID: "1", Text: "示例消息", At: at, Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.mu.Unlock()
+
+	var rpcErr atomic.Pointer[extproto.Error]
+	hubConn, extConn := net.Pipe()
+	defer hubConn.Close()
+	defer extConn.Close()
+	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+		if e := rpcErr.Load(); e != nil {
+			return nil, e
+		}
+		return extproto.InboxRecentResult{Messages: []extproto.Message{{
+			ID: "2", ChatID: chat, At: at.Add(time.Second).Format(time.RFC3339), Text: "恢复后的消息",
+		}}}, nil
+	}, nil)
+	go peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+
+	fetch := func(extra string) (int, struct {
+		Unavailable bool `json:"history_unavailable"`
+		Connecting  bool `json:"history_connecting"`
+		Msgs        []InboxMsg
+	}) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		sp.s.inboxConv(rec, httptest.NewRequest("GET", "/api/inbox/conv?id="+url.QueryEscape(conv.ID)+extra, nil))
+		var body struct {
+			Unavailable bool `json:"history_unavailable"`
+			Connecting  bool `json:"history_connecting"`
+			Msgs        []InboxMsg
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %d %s: %v", rec.Code, rec.Body.String(), err)
+		}
+		return rec.Code, body
+	}
+
+	now := time.Now()
+	cases := []struct {
+		name            string
+		run             *extRun
+		err             *extproto.Error
+		wantUnavailable bool
+		wantConnecting  bool
+	}{
+		{name: "extension disabled", run: nil, wantUnavailable: true, wantConnecting: false},
+		{name: "starting", run: &extRun{h: h, man: m, proc: extProcState{State: extStarting}}, wantUnavailable: true, wantConnecting: true},
+		{name: "installing", run: &extRun{h: h, man: m, proc: extProcState{State: extInstalling}}, wantUnavailable: true, wantConnecting: true},
+		{name: "process error", run: &extRun{h: h, man: m, proc: extProcState{State: extFailed}}, wantUnavailable: true, wantConnecting: false},
+		{name: "process stopped", run: &extRun{h: h, man: m, proc: extProcState{State: extStopped}}, wantUnavailable: true, wantConnecting: false},
+		{name: "peer disconnected", run: &extRun{h: h, man: m, proc: extProcState{State: extRunning}}, wantUnavailable: true, wantConnecting: true},
+		{name: "not ready", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}},
+			err: extproto.Errorf(extproto.ErrNotReady, "starting"), wantUnavailable: true, wantConnecting: true},
+		{name: "not signed in before fresh status", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning},
+			channelAttachedAt: now, statusAt: now.Add(-time.Second), status: extproto.Status{State: extproto.StateNotSignedIn}},
+			err: extproto.Errorf(extproto.ErrNotSignedIn, "restoring"), wantUnavailable: true, wantConnecting: true},
+		{name: "not signed in while restoring", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning},
+			channelAttachedAt: now, statusAt: now, status: extproto.Status{State: extproto.StateOK, SyncState: extproto.SyncPending}},
+			err: extproto.Errorf(extproto.ErrNotSignedIn, "restoring"), wantUnavailable: true, wantConnecting: true},
+		{name: "truly not signed in", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning},
+			channelAttachedAt: now, statusAt: now, status: extproto.Status{State: extproto.StateNotSignedIn}},
+			err: extproto.Errorf(extproto.ErrNotSignedIn, "logged out"), wantUnavailable: true, wantConnecting: false},
+		{name: "not signed in while sync disconnected", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning},
+			channelAttachedAt: now, statusAt: now, status: extproto.Status{State: extproto.StateOK, SyncState: extproto.SyncDisconnected}},
+			err: extproto.Errorf(extproto.ErrNotSignedIn, "offline"), wantUnavailable: true, wantConnecting: false},
+		{name: "not signed in when already synced", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning},
+			channelAttachedAt: now, statusAt: now, status: extproto.Status{State: extproto.StateOK}},
+			err: extproto.Errorf(extproto.ErrNotSignedIn, "session changed"), wantUnavailable: true, wantConnecting: false},
+		{name: "timeout", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning},
+			channelAttachedAt: now, statusAt: now, status: extproto.Status{State: extproto.StateOK}},
+			err: extproto.Errorf(extproto.ErrTimeout, "timed out"), wantUnavailable: true, wantConnecting: false},
+		{name: "internal error", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}},
+			err: extproto.Errorf(extproto.ErrInternal, "boom"), wantUnavailable: true, wantConnecting: false},
+		{name: "recovered", run: &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}},
+			wantUnavailable: false, wantConnecting: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rpcErr.Store(tc.err)
+			h.mu.Lock()
+			if tc.run == nil {
+				delete(h.runs, larkxID)
+			} else {
+				h.runs[larkxID] = tc.run
+			}
+			h.mu.Unlock()
+			code, body := fetch("")
+			if code != http.StatusOK || body.Unavailable != tc.wantUnavailable || body.Connecting != tc.wantConnecting {
+				t.Fatalf("code=%d unavailable=%t connecting=%t, want 200 unavailable=%t connecting=%t",
+					code, body.Unavailable, body.Connecting, tc.wantUnavailable, tc.wantConnecting)
+			}
+		})
+	}
+
+	// Older-page requests during connecting remain retryable (502, not 409).
+	h.mu.Lock()
+	h.runs[larkxID] = &extRun{h: h, man: m, proc: extProcState{State: extStarting}}
+	h.mu.Unlock()
+	if code, _ := fetch("&before=m%3A10"); code != http.StatusBadGateway {
+		t.Fatalf("before page while connecting = %d, want 502", code)
+	}
+}

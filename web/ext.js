@@ -915,7 +915,8 @@
           : msgs.length || history ? `<ul class="conv-msgs" aria-label="最近消息">${history}${msgs.map(msg).join("")}</ul>`
           : `<div class="conv-msgs conv-msgs-empty"><div class="empty-row">${esc(c.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c.preview || "")
             || (c.on ? "打开以后的消息会出现在这里" : "暂无消息")}</div></div>`}
-        ${d.history_unavailable ? `<div class="conv-banner warn">暂时无法从飞书读取最近消息</div>` : ""}
+        ${d.history_connecting ? `<div class="conv-banner info" role="status">正在连接飞书</div>`
+          : d.history_unavailable ? `<div class="conv-banner warn">暂时无法从飞书读取最近消息</div>` : ""}
         <div class="conv-jumps" aria-label="消息快速跳转">
           ${mentionJump ? `<button type="button" class="conv-jump conv-jump-unread" data-conv-jump-mention title="跳转到第一条未读 @ 消息" hidden${opts.mentionLoading ? ' aria-busy="true" disabled' : ""}>${ico("arrow-up")}<span>@ 你</span></button>` : ""}
           <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn && !mentionJump ? "" : " hidden"}>${ico("arrow-up")}<span>${unreadCount} ${topicFeed ? "个未读话题" : "条未读"}</span></button>

@@ -701,3 +701,18 @@ test("topic detail title and the Feishu AI reply editor share the emoji catalog"
   assert.match(html, /class="conv-title-name"[^>]*>发布 <img[^>]+alt="\[皱眉\]"/);
   assert.match(html, /data-conv-draft-text[^]*?class="icon-btn attach"[^]*?<\/button>\s*<button[^>]+data-inline-emoji/);
 });
+
+test("conversation banner distinguishes connecting from history failure", () => {
+  const conv = { id: "larkx:dm", ext: "larkx", kind: "dm" };
+  const connecting = ext.convHTML({ conv, msgs: [], history_unavailable: true, history_connecting: true }, "/ai");
+  assert.match(connecting, /<div class="conv-banner info" role="status">正在连接飞书<\/div>/);
+  assert.doesNotMatch(connecting, /暂时无法从飞书读取最近消息/);
+  assert.doesNotMatch(connecting, /class="conv-banner warn"/);
+
+  const failed = ext.convHTML({ conv, msgs: [], history_unavailable: true }, "/ai");
+  assert.match(failed, /<div class="conv-banner warn">暂时无法从飞书读取最近消息<\/div>/);
+  assert.doesNotMatch(failed, /正在连接飞书/);
+
+  const ok = ext.convHTML({ conv, msgs: [], history_unavailable: false }, "/ai");
+  assert.doesNotMatch(ok, /正在连接飞书|暂时无法从飞书读取最近消息/);
+});
