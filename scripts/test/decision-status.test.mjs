@@ -33,7 +33,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
       requests.push(id);
       if (waitForDecision) await waitForDecision;
       if (decisionError) throw decisionError;
-      if (pane) return { pane, kind: "dialog", status: "open" };
+      if (pane) return { pane, task: "worker", kind: "dialog", status: "open" };
       return { id, task: id, kind: "options", status: "done", answer: { dismissed: true } };
     },
   };
@@ -199,13 +199,14 @@ test("a 404 entry falls back to chat with the missing decision message", async (
   assert.deepEqual(status.toasts, ["找不到这个决策"]);
 });
 
-test("a pane without a recorded decision checks its live dialog without inventing an answer", async () => {
+test("an unrecorded pane shows the settled banner only after its live check confirms no dialog", async () => {
   for (const asking of [true, false]) {
     const status = decisionStatus({ decisionError: httpError(404), ask: async () => ({ asking }) });
     await status.open("pane/w1%3Ap1");
     assert.deepEqual(status.replacements, ["#/p/w1%3Ap1"]);
     assert.deepEqual(status.toasts, []);
-    assert.equal(status.bar.hidden, true);
+    assert.equal(status.bar.hidden, asking);
+    if (!asking) assert.equal(status.message.textContent, "session · 已处理：在终端里答过了");
   }
 });
 
@@ -222,8 +223,17 @@ test("a failed live dialog lookup keeps its link and leaves decision status unse
   }
 });
 
-test("a missing live pane does not mark its recorded open dialog as handled", async () => {
-  const status = decisionStatus({ pane: "w1:p1", ask: async () => { throw httpError(404); } });
-  await status.open("e21");
-  assert.equal(status.bar.hidden, true);
+test("a missing live pane shows an ended banner for recorded and unrecorded dialogs", async () => {
+  for (const [id, source, task] of [
+    ["e21", { pane: "w1:p1" }, "worker · "],
+    ["pane/w1%3Ap1", { decisionError: httpError(404) }, "session · "],
+    ["pane/w2%3Ap1", { decisionError: httpError(404) }, ""],
+  ]) {
+    const status = decisionStatus({ ...source, ask: async () => { throw httpError(404); } });
+    await status.open(id);
+    assert.deepEqual(status.replacements, ["#/collie"]);
+    assert.deepEqual(status.toasts, []);
+    assert.equal(status.bar.hidden, false);
+    assert.equal(status.message.textContent, task + "已处理：它已经结束了");
+  }
 });

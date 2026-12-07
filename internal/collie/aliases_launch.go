@@ -48,7 +48,7 @@ func (s *Server) waitPrompt(ctx context.Context, paneID string) (string, error) 
 		}
 	}
 	if strings.HasSuffix(last, zshUpdatePrompt) {
-		return "", fmt.Errorf("shell startup is still waiting at %s", zshUpdatePrompt)
+		return "", launchError("configuration", fmt.Errorf("shell startup is still waiting at %s", zshUpdatePrompt))
 	}
 	return last, nil // a slow rc file: the terminal keeps what we type until the shell reads it
 }

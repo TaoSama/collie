@@ -58,3 +58,26 @@ func TestAliasStopsOnNewMissingCommand(t *testing.T) {
 		t.Fatalf("launch error = %v, want unavailable before timeout", err)
 	}
 }
+
+func TestAliasReportsStuckShellUpdateAsConfiguration(t *testing.T) {
+	f := newFakeHerdr(t)
+	id := f.add("w", "work", "", "", "/example")
+	p := f.panes[id]
+	p.screen = zshUpdatePrompt
+	sp := newRouterTestSuper(t, f)
+	ctx, cancel := context.WithTimeout(t.Context(), shellPromptWait+5*time.Second)
+	defer cancel()
+
+	err := sp.s.startThroughAlias(ctx, id, "worker", "codex", &LauncherAlias{Name: "example-cli"}, nil)
+	if err == nil {
+		t.Fatal("launch succeeded with the shell still waiting for input")
+	}
+	if failure := classifyLaunch(err, id, p.screen); failure.Category != "configuration" {
+		t.Fatalf("launch error = %v, want configuration", failure)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Equal(p.sentKeys, []string{"n"}) || len(p.writes) != 0 {
+		t.Fatalf("launch sent keys %q and text %q, want only the update decline", p.sentKeys, p.writes)
+	}
+}

@@ -58,14 +58,14 @@ collieApp.register(function* (shared) {
       }
       if (!current()) return;
       const pane = d?.pane || (byPane ? key : "");
-      let asking = false;
+      let asking = false, paneMissing = false;
       if (pane && (!d || d.status === "open")) {
         try {
           asking = !!(await (0, shared.api)((0, shared.paneURL)(pane, "ask"))).asking;
         } catch (err) {
           if (!current()) return;
           if (err.status !== 404) { lookupFailed(err); return; }
-          d = null;
+          paneMissing = true;
         }
       }
       if (!current()) return;
@@ -84,9 +84,11 @@ collieApp.register(function* (shared) {
         return;
       }
       // A dialog no longer on screen: its session if still there, else the chat.
-      if (pane && (0, shared.find)(pane)) go(paneHash(pane));
+      const session = pane && (0, shared.find)(pane);
+      if (session && !paneMissing) go(paneHash(pane));
       else go("#/collie");
-      if (d) showDecided(d);
+      const dialog = d || { kind: "dialog", task: session ? (0, shared.title)(session) : "", status: "done" };
+      showDecided(paneMissing ? { ...dialog, status: "gone" } : dialog);
     } finally {
       if (pendingDecision === request) pendingDecision = null;
     }
