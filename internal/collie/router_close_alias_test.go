@@ -25,9 +25,9 @@ type shiftedHerdrMock struct {
 	workspaces     []*shiftedMockWorkspace
 	routerPane     string
 	supportGet     bool
-	omitNumber     bool
-	supportList    bool
+	eofNextWSGet   atomic.Bool
 	eofNextPaneGet atomic.Bool
+	beforeClose    func()
 	closedCalls    []string
 	delay          atomic.Int64
 	holdFirst      chan struct{}
@@ -37,9 +37,8 @@ type shiftedHerdrMock struct {
 
 func newShiftedHerdrMock(home string) *shiftedHerdrMock {
 	return &shiftedHerdrMock{
-		home:        home,
-		supportGet:  true,
-		supportList: true,
+		home:       home,
+		supportGet: true,
 		workspaces: []*shiftedMockWorkspace{
 			{id: "w2", panes: []string{"w2:p1"}},
 			{id: "w3", panes: []string{"w3:p1"}},
@@ -54,7 +53,7 @@ func (m *shiftedHerdrMock) resolveWSLocked(id string) (*shiftedMockWorkspace, in
 			return w, i
 		}
 	}
-	if n, ok := parseHerdrWorkspaceIndex(id); ok && n <= len(m.workspaces) {
+	if n, ok := parseHerdrPositiveUint(strings.TrimPrefix(id, "w_")); ok && n <= len(m.workspaces) {
 		return m.workspaces[n-1], n - 1
 	}
 	return nil, -1
@@ -123,6 +122,38 @@ func (m *shiftedHerdrMock) remainingPanes() []string {
 	return out
 }
 
+func (m *shiftedHerdrMock) runBeforeClose() {
+	m.mu.Lock()
+	hook := m.beforeClose
+	m.beforeClose = nil
+	m.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+func (m *shiftedHerdrMock) closedCallList() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.closedCalls...)
+}
+
+func (m *shiftedHerdrMock) startInFlightSuperState(t *testing.T, sp *Super) chan superView {
+	t.Helper()
+	m.mu.Lock()
+	m.holdFirst = make(chan struct{})
+	m.firstIn = make(chan struct{})
+	m.mu.Unlock()
+	ch := make(chan superView, 1)
+	go func() { ch <- sp.s.superState(t.Context()) }()
+	select {
+	case <-m.firstIn:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight agent.list did not start")
+	}
+	return ch
+}
+
 func (m *shiftedHerdrMock) dial(ctx context.Context) (net.Conn, error) {
 	c1, c2 := net.Pipe()
 	go func() {
@@ -147,6 +178,9 @@ func (m *shiftedHerdrMock) dial(ctx context.Context) (net.Conn, error) {
 		}
 		switch req.Method {
 		case "workspace.get":
+			if m.eofNextWSGet.CompareAndSwap(true, false) {
+				return // close c2 immediately to deliver io.EOF
+			}
 			m.mu.Lock()
 			if !m.supportGet {
 				m.mu.Unlock()
@@ -179,39 +213,8 @@ func (m *shiftedHerdrMock) dial(ctx context.Context) (net.Conn, error) {
 				return
 			}
 			writeOK(map[string]any{"pane": map[string]any{"pane_id": p, "workspace_id": w.id}})
-		case "workspace.list":
-			m.mu.Lock()
-			if !m.supportList {
-				m.mu.Unlock()
-				writeErr("unknown_method", "unsupported")
-				return
-			}
-			out := make([]map[string]any, 0, len(m.workspaces))
-			for i, w := range m.workspaces {
-				item := map[string]any{"workspace_id": w.id}
-				if !m.omitNumber {
-					item["number"] = i + 1
-				}
-				out = append(out, item)
-			}
-			m.mu.Unlock()
-			writeOK(map[string]any{"workspaces": out})
-		case "pane.list":
-			m.mu.Lock()
-			if !m.supportList {
-				m.mu.Unlock()
-				writeErr("unknown_method", "unsupported")
-				return
-			}
-			out := []map[string]any{}
-			for _, w := range m.workspaces {
-				for _, p := range w.panes {
-					out = append(out, map[string]any{"pane_id": p, "workspace_id": w.id})
-				}
-			}
-			m.mu.Unlock()
-			writeOK(map[string]any{"panes": out})
 		case "workspace.close":
+			m.runBeforeClose()
 			m.mu.Lock()
 			id, _ := req.Params["workspace_id"].(string)
 			closeGroup, _ := req.Params["close_group"].(bool)
@@ -230,6 +233,7 @@ func (m *shiftedHerdrMock) dial(ctx context.Context) (net.Conn, error) {
 			m.mu.Unlock()
 			writeOK(map[string]any{"type": "ok"})
 		case "pane.close":
+			m.runBeforeClose()
 			m.mu.Lock()
 			id, _ := req.Params["pane_id"].(string)
 			w, _, pi := m.resolvePaneLocked(id)
@@ -321,18 +325,7 @@ func TestSuperStateShiftedNumericWorkspaceCloseAfterDeletingW1(t *testing.T) {
 			mock := newShiftedHerdrMock(t.TempDir())
 			sp := setupShiftedAliasEnv(t, mock)
 
-			mock.mu.Lock()
-			mock.holdFirst = make(chan struct{})
-			mock.firstIn = make(chan struct{})
-			mock.mu.Unlock()
-			inflightDone := make(chan superView, 1)
-			go func() { inflightDone <- sp.s.superState(t.Context()) }()
-			select {
-			case <-mock.firstIn:
-			case <-time.After(2 * time.Second):
-				t.Fatal("in-flight agent.list did not start")
-			}
-
+			inflightDone := mock.startInFlightSuperState(t, sp)
 			if err := sp.s.herdr.Call(t.Context(), tc.method, tc.params, nil); err != nil {
 				t.Fatalf("%s(%v) failed: %v", tc.method, tc.params, err)
 			}
@@ -344,41 +337,109 @@ func TestSuperStateShiftedNumericWorkspaceCloseAfterDeletingW1(t *testing.T) {
 			}
 			close(mock.holdFirst)
 
-			inFlight := <-inflightDone
-			if inFlight.Router.Alive != tc.wantAlive {
+			if inFlight := <-inflightDone; inFlight.Router.Alive != tc.wantAlive {
 				t.Fatalf("in-flight router after %s(%v) = %+v, want alive=%v", tc.method, tc.params, inFlight.Router, tc.wantAlive)
 			}
 			mock.delay.Store(int64(2200 * time.Millisecond))
-			afterTimeout := sp.s.superState(t.Context())
-			if afterTimeout.Router.Alive != tc.wantAlive {
+			if afterTimeout := sp.s.superState(t.Context()); afterTimeout.Router.Alive != tc.wantAlive {
 				t.Fatalf("2.2s timeout router after %s(%v) = %+v, want alive=%v", tc.method, tc.params, afterTimeout.Router, tc.wantAlive)
 			}
-			mock.mu.Lock()
-			gotCalls := append([]string(nil), mock.closedCalls...)
-			mock.mu.Unlock()
-			if len(gotCalls) != 1 || gotCalls[0] != tc.wantCall {
+			if gotCalls := mock.closedCallList(); len(gotCalls) != 1 || gotCalls[0] != tc.wantCall {
 				t.Fatalf("closedCalls = %v, want [%s]", gotCalls, tc.wantCall)
 			}
 		})
 	}
 }
 
-func TestSuperStatePaneHoleEOFListFallbackNeverClosesWrongPane(t *testing.T) {
+func TestSuperStatePositionalAliasGetEOFConcurrentShiftInvalidatesSafely(t *testing.T) {
+	// w1 deleted; w2 and w3 exist; Router lives in w3:p1@node-a.
+	// get hits EOF, then another client deletes w2 before close runs so "+1"/"w_1"
+	// actually closes w3. Hub must forward the original alias and machine-invalidate
+	// node-a so pre-close in-flight replies and warm fallback never resurrect w3:p1.
+	for _, tc := range []struct {
+		name      string
+		method    string
+		params    map[string]any
+		wantCall  string
+		eofWSGet  bool
+		eofPGet   bool
+		noGetSupp bool
+	}{
+		{name: "ws_+1_eof_concurrent_w2_closed", method: "workspace.close", params: map[string]any{"workspace_id": "+1@node-a"}, wantCall: "workspace.close:+1", eofWSGet: true},
+		{name: "ws_w_1_eof_concurrent_w2_closed", method: "workspace.close", params: map[string]any{"workspace_id": "w_1@node-a"}, wantCall: "workspace.close:w_1", eofWSGet: true},
+		{name: "ws_1_unsupported_get_concurrent_w2_closed", method: "workspace.close", params: map[string]any{"workspace_id": "1@node-a"}, wantCall: "workspace.close:1", noGetSupp: true},
+		{name: "pane_+1:p1_eof_concurrent_w2_closed", method: "pane.close", params: map[string]any{"pane_id": "+1:p1@node-a"}, wantCall: "pane.close:+1:p1", eofPGet: true},
+		{name: "pane_w_1-1_eof_concurrent_w2_closed", method: "pane.close", params: map[string]any{"pane_id": "w_1-1@node-a"}, wantCall: "pane.close:w_1-1", eofPGet: true},
+		{name: "close_group_invalidates_target_machine", method: "workspace.close", params: map[string]any{"workspace_id": "w2@node-a", "close_group": true}, wantCall: "workspace.close:w2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mock := newShiftedHerdrMock(t.TempDir())
+			mock.routerPane = "w3:p1"
+			mock.supportGet = !tc.noGetSupp
+			sp := setupShiftedAliasEnv(t, mock)
+
+			if tc.wantCall != "workspace.close:w2" {
+				// Simulate another client closing w2 right before the forwarded alias close runs.
+				mock.mu.Lock()
+				mock.beforeClose = func() {
+					mock.mu.Lock()
+					if len(mock.workspaces) > 0 && mock.workspaces[0].id == "w2" {
+						mock.workspaces = mock.workspaces[1:]
+					}
+					mock.mu.Unlock()
+				}
+				mock.mu.Unlock()
+			}
+			inflightDone := mock.startInFlightSuperState(t, sp)
+
+			mock.eofNextWSGet.Store(tc.eofWSGet)
+			mock.eofNextPaneGet.Store(tc.eofPGet)
+			if err := sp.s.herdr.Call(t.Context(), tc.method, tc.params, nil); err != nil {
+				t.Fatalf("%s(%v) failed: %v", tc.method, tc.params, err)
+			}
+			sp.mu.Lock()
+			_, stillCached := sp.cachedRouterLiveLocked(time.Now())
+			sp.mu.Unlock()
+			if stillCached {
+				t.Fatalf("cachedRouterLive remained valid after %s(%v) with concurrent shift", tc.method, tc.params)
+			}
+			close(mock.holdFirst)
+
+			if inFlight := <-inflightDone; inFlight.Router.Alive || inFlight.Router.Status != "asleep" {
+				t.Fatalf("in-flight router after %s(%v) = %+v, want asleep", tc.method, tc.params, inFlight.Router)
+			}
+			mock.delay.Store(int64(2200 * time.Millisecond))
+			if afterTimeout := sp.s.superState(t.Context()); afterTimeout.Router.Alive || afterTimeout.Router.Status != "asleep" {
+				t.Fatalf("2.2s timeout router after %s(%v) = %+v, want asleep", tc.method, tc.params, afterTimeout.Router)
+			}
+			if gotCalls := mock.closedCallList(); len(gotCalls) != 1 || gotCalls[0] != tc.wantCall {
+				t.Fatalf("closedCalls = %v, want [%s]", gotCalls, tc.wantCall)
+			}
+			if rem := mock.remainingPanes(); len(rem) != 0 {
+				t.Fatalf("expected w3:p1 closed, remaining = %v", rem)
+			}
+		})
+	}
+}
+
+func TestSuperStatePaneHoleEOFNeverClosesWrongPane(t *testing.T) {
 	// w2 has [w2:p3, w2:p2] (p1 deleted, reverse list order as seen in Herdr 0.9.5).
 	for _, tc := range []struct {
-		name       string
-		paneArg    string
-		routerPane string
-		wantErr    bool
-		wantAlive  bool
-		wantKept   []string
-		wantGone   string
+		name        string
+		paneArg     string
+		routerPane  string
+		wantErr     bool
+		wantCached  bool
+		wantAlive   bool
+		wantKept    []string
+		wantGone    string
 	}{
-		{name: "w2-2_closes_p2_keeps_p3_router", paneArg: "w2-2@node-a", routerPane: "w2:p3", wantAlive: true, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
-		{name: "w2-2_closes_p2_router_keeps_p3", paneArg: "w2-2@node-a", routerPane: "w2:p2", wantAlive: false, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
-		{name: "w_1-2_closes_p2_keeps_p3_router", paneArg: "w_1-2@node-a", routerPane: "w2:p3", wantAlive: true, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
-		{name: "+1-2_closes_p2_router_keeps_p3", paneArg: "+1-2@node-a", routerPane: "w2:p2", wantAlive: false, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
-		{name: "w2-1_missing_p1_returns_not_found_keeps_both", paneArg: "w2-1@node-a", routerPane: "w2:p2", wantErr: true, wantAlive: true, wantKept: []string{"w2:p3", "w2:p2", "w3:p1"}},
+		{name: "w2-2_closes_p2_keeps_p3_router_warm", paneArg: "w2-2@node-a", routerPane: "w2:p3", wantCached: true, wantAlive: true, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
+		{name: "w2-2_closes_p2_router_keeps_p3", paneArg: "w2-2@node-a", routerPane: "w2:p2", wantCached: false, wantAlive: false, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
+		{name: "w_1-2_closes_p2_keeps_p3_in_herdr", paneArg: "w_1-2@node-a", routerPane: "w2:p3", wantCached: false, wantAlive: true, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
+		{name: "+1-2_closes_p2_router_keeps_p3", paneArg: "+1-2@node-a", routerPane: "w2:p2", wantCached: false, wantAlive: false, wantKept: []string{"w2:p3", "w3:p1"}, wantGone: "w2:p2"},
+		{name: "w2-1_missing_p1_returns_not_found_keeps_both", paneArg: "w2-1@node-a", routerPane: "w2:p2", wantErr: true, wantCached: true, wantAlive: true, wantKept: []string{"w2:p3", "w2:p2", "w3:p1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -406,65 +467,22 @@ func TestSuperStatePaneHoleEOFListFallbackNeverClosesWrongPane(t *testing.T) {
 			if tc.wantGone != "" && slices.Contains(remaining, tc.wantGone) {
 				t.Fatalf("pane %s was not closed; remaining = %v", tc.wantGone, remaining)
 			}
-			// List fallback is non-authoritative, so Hub must not rewrite pane_id on close.
 			if !tc.wantErr {
 				rawLocal, _ := split(tc.paneArg)
-				mock.mu.Lock()
-				gotCalls := append([]string(nil), mock.closedCalls...)
-				mock.mu.Unlock()
-				if len(gotCalls) != 1 || gotCalls[0] != "pane.close:"+rawLocal {
+				if gotCalls := mock.closedCallList(); len(gotCalls) != 1 || gotCalls[0] != "pane.close:"+rawLocal {
 					t.Fatalf("closedCalls = %v, want [pane.close:%s]", gotCalls, rawLocal)
 				}
-			}
-
-			mock.delay.Store(int64(2200 * time.Millisecond))
-			v := sp.s.superState(t.Context())
-			if v.Router.Alive != tc.wantAlive {
-				t.Fatalf("after pane.close(%s) router = %+v, want alive=%v", tc.paneArg, v.Router, tc.wantAlive)
-			}
-		})
-	}
-}
-
-func TestSuperStateNumericCloseListFallbackWithoutGet(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		method     string
-		params     map[string]any
-		omitNumber bool
-		noList     bool
-		wantAlive  bool
-	}{
-		{name: "ws_list_with_number_closes_w2", method: "workspace.close", params: map[string]any{"workspace_id": "1@node-a"}, wantAlive: false},
-		{name: "ws_list_with_number_closes_w3_preserves_w2", method: "workspace.close", params: map[string]any{"workspace_id": "2@node-a"}, wantAlive: true},
-		{name: "ws_list_w_1_closes_w2", method: "workspace.close", params: map[string]any{"workspace_id": "w_1@node-a"}, wantAlive: false},
-		{name: "ws_list_positional_without_number_preserves_w2", method: "workspace.close", params: map[string]any{"workspace_id": "+2@node-a"}, omitNumber: true, wantAlive: true},
-		{name: "pane_list_1-1_closes_w2_p1", method: "pane.close", params: map[string]any{"pane_id": "1-1@node-a"}, wantAlive: false},
-		{name: "pane_list_2:p1_preserves_w2_p1", method: "pane.close", params: map[string]any{"pane_id": "2:p1@node-a"}, wantAlive: true},
-		{name: "unresolvable_alias_without_get_or_list_invalidates_safely", method: "workspace.close", params: map[string]any{"workspace_id": "1@node-a"}, noList: true, wantAlive: false},
-		{name: "close_group_invalidates_target_machine_safely", method: "workspace.close", params: map[string]any{"workspace_id": "w3@node-a", "close_group": true}, wantAlive: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			mock := newShiftedHerdrMock(t.TempDir())
-			mock.supportGet = false
-			mock.omitNumber = tc.omitNumber
-			mock.supportList = !tc.noList
-			sp := setupShiftedAliasEnv(t, mock)
-
-			if err := sp.s.herdr.Call(t.Context(), tc.method, tc.params, nil); err != nil {
-				t.Fatalf("%s(%v) failed: %v", tc.method, tc.params, err)
 			}
 			sp.mu.Lock()
 			_, stillCached := sp.cachedRouterLiveLocked(time.Now())
 			sp.mu.Unlock()
-			if stillCached != tc.wantAlive {
-				t.Fatalf("after %s(%v) cachedRouterLive=%v, want %v", tc.method, tc.params, stillCached, tc.wantAlive)
+			if stillCached != tc.wantCached {
+				t.Fatalf("after pane.close(%s) cachedRouterLive=%v, want %v", tc.paneArg, stillCached, tc.wantCached)
 			}
 			mock.delay.Store(int64(2200 * time.Millisecond))
 			v := sp.s.superState(t.Context())
 			if v.Router.Alive != tc.wantAlive {
-				t.Fatalf("after %s(%v) router = %+v, want alive=%v", tc.method, tc.params, v.Router, tc.wantAlive)
+				t.Fatalf("after pane.close(%s) router = %+v, want alive=%v", tc.paneArg, v.Router, tc.wantAlive)
 			}
 		})
 	}
