@@ -67,7 +67,9 @@ const payloadStopNotice = "请求体超限（413）。继续重试会增大请�
 // one already handled.
 const workerResumeMark = "[collie] 继续"
 
-const workerResumeText = workerResumeMark + "：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。"
+func workerResumeText(probe string) string {
+	return workerResumeMark + " (" + probe + ")：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。"
+}
 
 const (
 	// resumeAfterReset: a limit's reset time is to the minute; give it one.
@@ -95,7 +97,7 @@ func (w *Worker) planStop(msg string, now time.Time) (n int, quota bool) {
 				at, quota = later(t, now).Add(resumeAfterReset), true
 			}
 		}
-		w.Resumed, w.ResumeAt, w.RuntimeError = n+1, at, false
+		w.Resumed, w.ResumeAt, w.RuntimeError, w.ResumeProbe = n+1, at, false, ""
 		return n, quota
 	}
 	w.clearResume()
@@ -135,7 +137,7 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 }
 
 func (w *Worker) clearResume() {
-	w.ResumeAt, w.Resumed, w.RuntimeError, w.RetryBrief = time.Time{}, 0, false, ""
+	w.ResumeAt, w.Resumed, w.RuntimeError, w.RetryBrief, w.ResumeProbe = time.Time{}, 0, false, "", ""
 }
 
 // recovery is for the UI. Scheduling still uses the herdr state in Status.
@@ -197,38 +199,93 @@ func (sp *Super) resumeDueLocked(w *Worker, status string, now time.Time) bool {
 // is tried again in a moment.
 func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
-	if w.Ended || w.stopping { // stopped since the tick looked
+	if !sp.resumeDueLocked(w, w.Status, time.Now()) || w.stopping {
 		w.resumeSending = false
 		sp.mu.Unlock()
 		return
 	}
-	pane := w.PaneID
-	sp.mu.Unlock()
-	h := sp.s.herdr
-	err := errors.New("no pane")
-	if pane != "" {
-		err = h.Prompt(ctx, pane, workerResumeText)
+	pane, at, probe := w.PaneID, w.ResumeAt, w.ResumeProbe
+	recovering := probe != ""
+	if !recovering {
+		probe = "resume-" + strconv.FormatInt(at.UnixNano(), 36)
+		w.ResumeProbe = probe
+		sp.dirty = true
 	}
+	if err := sp.flushLocked(); err != nil {
+		log.Printf("worker %s: save carry-on: %v", w.Name, err)
+		w.resumeSending = false
+		sp.mu.Unlock()
+		return
+	}
+	sp.mu.Unlock()
+
+	err := sp.sendWorkerResume(ctx, pane, probe, recovering)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w.resumeSending {
-		w.resumeSending = false
-		sp.notifySubscribersLocked()
+	w.resumeSending = false
+	if w.Ended || w.ResumeProbe != probe || !w.ResumeAt.Equal(at) || ctx.Err() != nil {
+		return
 	}
 	if err == nil {
+		w.ResumeAt, w.ResumeProbe = time.Time{}, ""
+		sp.changed()
 		log.Printf("worker %s: told it to carry on (%d/%d)", w.Name, w.Resumed, len(routerRetryWait))
 		return
 	}
 	log.Printf("worker %s: carry on: %v", w.Name, err)
-	switch {
-	case !w.ResumeAt.IsZero() || w.Ended || w.stopping:
-	case w.Resumed < len(routerRetryWait):
+	if w.stopping {
+		return
+	}
+	if w.Resumed < len(routerRetryWait) {
 		w.Resumed++
 		w.ResumeAt = time.Now().Add(routerRetryWait[0])
+		// A rejected prompt can still be echoed on screen.
+		var he *HerdrError
+		if errors.As(err, &he) && he.Code == promptRejectedCode {
+			w.ResumeProbe = ""
+		}
 		sp.changed()
-	default: // out of tries: the Router takes it from here
+	} else {
 		sp.workerStoppedLocked(w, "Collie could not tell it to carry on: "+err.Error(), "", time.Now())
 	}
+}
+
+func (sp *Super) sendWorkerResume(ctx context.Context, pane, probe string, recovering bool) error {
+	if pane == "" {
+		return errors.New("no pane")
+	}
+	h := sp.s.herdr
+	if recovering {
+		// A stop or restart can interrupt the write after the agent took it.
+		mark := promptMark{size: -promptLogTail}
+		if h.logged != nil {
+			if found, _ := h.inLog(ctx, pane, probe, &mark); found {
+				return nil
+			}
+		}
+		look, screen, ok := h.lookPrompt(ctx, pane, probe)
+		if !ok || screenAsks(screen) || (look.status != "idle" && look.status != "done") {
+			return errors.New("pane not ready for carry-on")
+		}
+		if look.seen > 0 && !(look.awaitingSendError() && look.rejected) {
+			return nil
+		}
+		if look.probeTyped {
+			if err := h.SendKeys(ctx, pane, "enter"); err != nil {
+				return err
+			}
+			verdict, readBack := h.awaitPrompt(ctx, pane, probe, look, mark)
+			switch verdict {
+			case promptIn:
+				return nil
+			case promptRejected:
+				return &HerdrError{Code: promptRejectedCode, Message: readBack.sendError}
+			default:
+				return &HerdrError{Code: "prompt_unconfirmed", Message: verdict.why()}
+			}
+		}
+	}
+	return h.prompt(ctx, pane, workerResumeText(probe), probe, nil)
 }
 
 // later is t, or now if t has passed: a reset read a little wrong still waits.

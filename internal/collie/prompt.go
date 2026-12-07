@@ -208,7 +208,7 @@ func (h *Herdr) lookPrompt(ctx context.Context, pane, probe string) (promptLook,
 // with is l counting probe on screen.
 func (l promptLook) with(screen, probe string) promptLook {
 	on := screenPrompt(screen, probe, l.kind)
-	l.seen, l.typed = on.seen, on.typed
+	l.seen, l.typed, l.probeTyped = on.seen, on.typed, on.probeTyped
 	if externalKinds[l.kind] == "agy" {
 		l.sendErrors, l.sendError, l.rejected, l.errorFrame = sendError(screen)
 	}

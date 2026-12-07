@@ -155,7 +155,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			case "working":
 				w.Background = nil
 				if w.RetryBrief == "" {
-					w.ResumeAt = time.Time{} // it got going again
+					w.ResumeAt, w.ResumeProbe = time.Time{}, "" // it got going again
 				}
 				w.RuntimeError = false
 			}
@@ -202,10 +202,8 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			}
 		}
 		if !paused && sp.resumeDueLocked(w, a.Status, now) {
-			w.ResumeAt = time.Time{}
 			w.resumeSending = true
 			resumes = append(resumes, w)
-			sp.changed()
 		}
 	}
 	return fin, dead, resumes

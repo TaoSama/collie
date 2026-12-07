@@ -181,7 +181,7 @@ func TestWorkerContinuesAfterMidTurnSendError(t *testing.T) {
 	}
 	w.ResumeAt = time.Now().Add(-time.Second)
 	sp.tick(t.Context())
-	if len(pane.said) != 1 || pane.said[0] != workerResumeText {
+	if len(pane.said) != 1 || !strings.HasPrefix(pane.said[0], workerResumeMark+" (resume-") {
 		t.Fatalf("mid-turn retry sent %q", pane.said)
 	}
 }

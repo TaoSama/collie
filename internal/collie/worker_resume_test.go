@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func TestResetTime(t *testing.T) {
 }
 
 func TestAgentStopLineAfterResume(t *testing.T) {
-	screen := "⎿  API Error: Connection dropped\n> " + workerResumeText + "\n⏺ 接着把测试补完了\n> "
+	screen := "⎿  API Error: Connection dropped\n> " + workerResumeText("resume-fixture") + "\n⏺ 接着把测试补完了\n> "
 	if got := agentStopLine(screen, "接着把测试补完了"); got != "" {
 		t.Errorf("the error before Collie's carry-on was handled already: %q", got)
 	}
@@ -223,10 +224,11 @@ func TestTickResumesWorkerOnce(t *testing.T) {
 		t.Fatalf("told to carry on before it was due: %q", p.said)
 	}
 	sp.mu.Lock()
-	w.ResumeAt = time.Now().Add(-time.Second)
+	due := time.Now().Add(-time.Second)
+	w.ResumeAt = due
 	sp.mu.Unlock()
 	sp.tick(ctx)
-	if len(p.said) != 2 || p.said[1] != workerResumeText {
+	if len(p.said) != 2 || p.said[1] != workerResumeText("resume-"+strconv.FormatInt(due.UnixNano(), 36)) {
 		t.Fatalf("said: %q", p.said)
 	}
 	sp.tick(ctx) // it works on: nothing more is sent
@@ -253,10 +255,81 @@ func TestTickResumesWorkerOnce(t *testing.T) {
 	}
 }
 
+func TestClaimedWorkerResumeAfterRejectedStop(t *testing.T) {
+	f, sp, p := simAgent(t)
+	now := time.Now()
+	w := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle",
+		PaneID: "wA:p1", ResumeAt: now.Add(-time.Second), Resumed: 1}
+	sp.st.Settings.Paused = false
+	sp.st.Workers[w.Name] = w
+	live := map[string]liveAgent{w.Name: {Pane: w.PaneID, Kind: w.Kind, Status: w.Status}}
+	_, _, resumes := sp.tickWorkersLocked(now, false, sp.st.Workers, live, nil, nil, nil)
+	if len(resumes) != 1 {
+		t.Fatalf("claimed resumes = %v, want one", resumes)
+	}
+	f.closeError = &HerdrError{Code: "close_failed"}
+	f.beforeClose = func() { sp.resumeWorker(t.Context(), resumes[0]) }
+	if err := sp.s.stopWorker(t.Context(), w.Name); err == nil {
+		t.Fatal("fixture should reject the close")
+	}
+	if w.ResumeAt.IsZero() || len(p.said) != 0 {
+		t.Fatalf("rejected stop lost or sent the plan: %v, %q", w.ResumeAt, p.said)
+	}
+	sp.tick(t.Context())
+	if !w.ResumeAt.IsZero() || len(p.said) != 1 {
+		t.Fatalf("next tick did not send the pending resume: %v, %q", w.ResumeAt, p.said)
+	}
+}
+
+func TestWorkerResumeAfterHubRestart(t *testing.T) {
+	for _, stage := range []string{"claimed", "before submit", "typed", "after submit"} {
+		t.Run(stage, func(t *testing.T) {
+			f, sp, p := simAgent(t)
+			now := time.Now()
+			w := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle",
+				PaneID: "wA:p1", ResumeAt: now.Add(-time.Second), Resumed: 1}
+			sp.st.Settings.Paused = false
+			sp.st.Workers[w.Name] = w
+			sp.changed()
+			live := map[string]liveAgent{w.Name: {Pane: w.PaneID, Kind: w.Kind, Status: w.Status}}
+			_, _, resumes := sp.tickWorkersLocked(now, false, sp.st.Workers, live, nil, nil, nil)
+			if len(resumes) != 1 {
+				t.Fatalf("claimed resumes = %v, want one", resumes)
+			}
+			if stage != "claimed" {
+				w.ResumeProbe = "resume-fixture"
+			}
+			sp.flush()
+			if stage == "typed" {
+				p.box = workerResumeText(w.ResumeProbe)
+			}
+			if stage == "after submit" {
+				p.quiet = true
+				if err := sp.s.herdr.Prompt(t.Context(), w.PaneID, workerResumeText(w.ResumeProbe)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved, err := loadState(sp.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.st = saved
+			sp.tick(t.Context())
+			got := sp.st.Workers[w.Name]
+			if !got.ResumeAt.IsZero() || got.ResumeProbe != "" || len(p.said) != 1 {
+				t.Fatalf("restart did not settle exactly one resume: %v %q, %q", got.ResumeAt, got.ResumeProbe, p.said)
+			}
+			if stage == "typed" && f.count("agent.prompt") != 0 {
+				t.Fatal("restart pasted the text again")
+			}
+		})
+	}
+}
+
 // A carry-on that can't be sent counts as a try; out of tries, the Router hears.
 func TestResumeSendFails(t *testing.T) {
 	_, sp, _ := simAgent(t)
-	w := &Worker{Name: "w1", Kind: "claude", Thread: mainThread, Status: "idle", Resumed: 1}
+	w := &Worker{Name: "w1", Kind: "claude", Thread: mainThread, Status: "idle", Resumed: 1, ResumeAt: time.Now().Add(-time.Second)}
 	sp.mu.Lock()
 	sp.st.Workers["w1"] = w
 	sp.mu.Unlock()
@@ -264,7 +337,7 @@ func TestResumeSendFails(t *testing.T) {
 	if w.Resumed != 2 || w.ResumeAt.IsZero() {
 		t.Fatalf("after a failed send: %d %v", w.Resumed, w.ResumeAt)
 	}
-	w.ResumeAt, w.Resumed = time.Time{}, len(routerRetryWait)
+	w.ResumeAt, w.Resumed = time.Now().Add(-time.Second), len(routerRetryWait)
 	sp.resumeWorker(context.Background(), w)
 	if got := routerHeard(sp); len(got) != 1 || !strings.Contains(got[0], "could not tell it to carry on") {
 		t.Fatalf("the Router hears: %q", got)
