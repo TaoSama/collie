@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,9 +18,10 @@ import (
 // computer for each list, and a change reaches the browser at once.
 
 const (
-	watchEvery = 150 * time.Millisecond // how often a node looks at its herdr
-	watchBeat  = 10 * time.Second       // resent unchanged this often, to show it is current
-	watchStale = 3 * watchBeat / 2      // a snapshot older than this is not used
+	watchEvery     = 150 * time.Millisecond // how often a node looks at its herdr
+	watchBeat      = 10 * time.Second       // resent unchanged this often, to show it is current
+	watchStale     = 3 * watchBeat / 2      // a snapshot older than this is not used
+	closedWatchTTL = 2 * watchStale         // reject delayed watch frames carrying recently closed IDs
 )
 
 // watchLists (node): the three lists as one JSON line now, and again on each
@@ -93,9 +95,34 @@ func (h *Herdr) listsLine(ctx context.Context) []byte {
 
 // listSnap is the latest lists a node sent, with its ids suffixed.
 type listSnap struct {
-	mu    sync.Mutex
-	at    time.Time
-	lists map[string]json.RawMessage
+	mu         sync.Mutex
+	at         time.Time
+	lists      map[string]json.RawMessage
+	closedPane map[string]time.Time
+	closedWS   map[string]time.Time
+}
+
+func wsPrefixOfPane(pane string) string {
+	local, machine := split(pane)
+	ws, _, ok := strings.Cut(local, ":")
+	if !ok || ws == "" {
+		return ""
+	}
+	return join(ws, machine)
+}
+
+func matchesClosedTarget(pane, workspaceID, method, closedID string) bool {
+	if closedID == "" {
+		return false
+	}
+	switch method {
+	case "pane.close":
+		return pane == closedID
+	case "workspace.close":
+		return workspaceID == closedID || wsPrefixOfPane(pane) == closedID
+	default:
+		return false
+	}
 }
 
 func (s *listSnap) get(method string) (json.RawMessage, bool) {
@@ -123,15 +150,124 @@ func (s *listSnap) clear() {
 	s.mu.Unlock()
 }
 
+func (s *listSnap) noteClose(method, fullID string) {
+	if s == nil {
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	s.lists = nil
+	s.at = time.Time{}
+	s.pruneClosedLocked(now)
+	if fullID != "" {
+		switch method {
+		case "pane.close":
+			if s.closedPane == nil {
+				s.closedPane = map[string]time.Time{}
+			}
+			s.closedPane[fullID] = now
+		case "workspace.close":
+			if s.closedWS == nil {
+				s.closedWS = map[string]time.Time{}
+			}
+			s.closedWS[fullID] = now
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *listSnap) pruneClosedLocked(now time.Time) {
+	for id, at := range s.closedPane {
+		if now.Sub(at) > closedWatchTTL {
+			delete(s.closedPane, id)
+		}
+	}
+	for id, at := range s.closedWS {
+		if now.Sub(at) > closedWatchTTL {
+			delete(s.closedWS, id)
+		}
+	}
+}
+
+func (s *listSnap) containsClosedLocked(lists map[string]json.RawMessage) bool {
+	if len(s.closedPane) == 0 && len(s.closedWS) == 0 {
+		return false
+	}
+	checkPane := func(paneID, wsID string) bool {
+		if paneID != "" && !s.closedPane[paneID].IsZero() {
+			return true
+		}
+		if wsID != "" && !s.closedWS[wsID].IsZero() {
+			return true
+		}
+		if pref := wsPrefixOfPane(paneID); pref != "" && !s.closedWS[pref].IsZero() {
+			return true
+		}
+		return false
+	}
+	if raw := lists["agent.list"]; len(raw) > 0 {
+		var r struct {
+			Agents []struct {
+				PaneID      string `json:"pane_id"`
+				WorkspaceID string `json:"workspace_id"`
+			} `json:"agents"`
+		}
+		if json.Unmarshal(raw, &r) == nil {
+			for _, a := range r.Agents {
+				if checkPane(a.PaneID, a.WorkspaceID) {
+					return true
+				}
+			}
+		}
+	}
+	if raw := lists["pane.list"]; len(raw) > 0 {
+		var r struct {
+			Panes []struct {
+				ID          string `json:"pane_id"`
+				WorkspaceID string `json:"workspace_id"`
+			} `json:"panes"`
+		}
+		if json.Unmarshal(raw, &r) == nil {
+			for _, p := range r.Panes {
+				if checkPane(p.ID, p.WorkspaceID) {
+					return true
+				}
+			}
+		}
+	}
+	if len(s.closedWS) > 0 {
+		if raw := lists["workspace.list"]; len(raw) > 0 {
+			var r struct {
+				Workspaces []struct {
+					ID string `json:"workspace_id"`
+				} `json:"workspaces"`
+			}
+			if json.Unmarshal(raw, &r) == nil {
+				for _, w := range r.Workspaces {
+					if !s.closedWS[w.ID].IsZero() {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 // set stores a line and reports whether the lists changed.
 func (s *listSnap) set(lists map[string]json.RawMessage) bool {
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneClosedLocked(now)
+	if len(lists) > 0 && s.containsClosedLocked(lists) {
+		return false
+	}
 	changed := len(lists) != len(s.lists)
 	for k, v := range lists {
 		changed = changed || !bytes.Equal(v, s.lists[k])
 	}
-	s.lists, s.at = lists, time.Now()
+	s.lists, s.at = lists, now
 	return changed
 }
 

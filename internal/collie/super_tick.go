@@ -14,6 +14,7 @@ import (
 
 type liveAgent struct {
 	Pane          string
+	WorkspaceID   string
 	Status        string
 	Ready         bool
 	LaunchPending bool
@@ -98,7 +99,7 @@ func (sp *Super) byName(list []Agent) map[string]liveAgent {
 		case routerName:
 			continue // another agent took the name the Router could not have
 		}
-		la := liveAgent{Pane: a.PaneID, Status: a.AgentStatus, Ready: a.Ready, LaunchPending: a.LaunchPending, Kind: deref(a.Agent), CompletionSeq: a.CompletionSeq}
+		la := liveAgent{Pane: a.PaneID, WorkspaceID: a.WorkspaceID, Status: a.AgentStatus, Ready: a.Ready, LaunchPending: a.LaunchPending, Kind: deref(a.Agent), CompletionSeq: a.CompletionSeq}
 		if a.Session != nil {
 			la.Session = sessionID(a.Session.Kind, a.Session.Value)
 		}

@@ -245,7 +245,7 @@ func TestSuperStateInvalidatesRouterCacheOnCloseSwitchAndStaleReply(t *testing.T
 	sp.lastRouterLive = &routerLiveCache{
 		agent: liveAgent{Pane: "old:p1@node-c", Status: "idle", Kind: "claude"},
 		machine: "node-c", name: routerName, gen: sp.routerCacheGen,
-		closeSeq: sp.herdrCloseSeq(), at: time.Now().Add(-routerLiveCacheTTL - time.Second),
+		closeSeq: sp.herdrMachineCloseSeq("node-c"), at: time.Now().Add(-routerLiveCacheTTL - time.Second),
 	}
 	_, fresh := sp.cachedRouterLiveLocked(time.Now())
 	sp.mu.Unlock()
