@@ -55,7 +55,7 @@ internal class HubSnapshotSync(private val api: HubApi) {
     }
 
     suspend fun read(credentials: HubCredentials, feed: Feed): JSONObject = when (feed) {
-        Feed.SUPER -> api.get(credentials, "/api/super", mapOf("workers" to "summary"))
+        Feed.SUPER -> api.get(credentials, "/api/super", mapOf("workers" to "summary", "entries" to "0"))
         Feed.STATE -> api.get(credentials, "/api/state")
         Feed.TASKS -> api.get(credentials, "/api/super/memory", mapOf("area" to "tasks"))
         Feed.COMPLETED -> localDayWindow(Instant.now()).let {

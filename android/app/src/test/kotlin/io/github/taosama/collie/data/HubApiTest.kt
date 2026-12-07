@@ -244,6 +244,7 @@ class HubApiTest {
         val request = requests.single()
         assertEquals("/api/events", request.url.encodedPath)
         assertEquals("summary", request.url.queryParameter("workers"))
+        assertEquals("0", request.url.queryParameter("entries"))
         assertEquals("text/event-stream", request.header("Accept"))
         assertEquals("Bearer ${credentials.token}", request.header("Authorization"))
         assertEquals(listOf("ping", "super", "session-lifecycle", "tasks-version", "state"), events.map(HubEvent::type))

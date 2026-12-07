@@ -64,6 +64,8 @@ class DecisionResyncTest {
     private val superReads = AtomicInteger()
     private val streamOpens = AtomicInteger()
     private val failingSuperReads = AtomicInteger()
+    @Volatile private var lastSuperEntriesParam: String? = null
+    @Volatile private var lastStreamEntriesParam: String? = null
     private val decisionsCreatedAt = Instant.now().minusSeconds(60)
     private val stream = Pipe(1 shl 16)
     private val streamSink = stream.sink.buffer()
@@ -97,12 +99,19 @@ class DecisionResyncTest {
             val request = chain.request()
             val ok = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
             when (request.url.encodedPath) {
-                "/api/events" -> ok.also { streamOpens.incrementAndGet() }.body(stream.source.buffer().asResponseBody("text/event-stream".toMediaType())).build()
-                "/api/super" -> if (failingSuperReads.getAndUpdate { maxOf(0, it - 1) } > 0) {
-                    ok.code(500).message("Unavailable").body("{}".toResponseBody("application/json".toMediaType())).build()
-                } else {
-                    ok.body(superPayload(hubPending).also { superReads.incrementAndGet() }.toString()
-                        .toResponseBody("application/json".toMediaType())).build()
+                "/api/events" -> {
+                    lastStreamEntriesParam = request.url.queryParameter("entries")
+                    ok.also { streamOpens.incrementAndGet() }
+                        .body(stream.source.buffer().asResponseBody("text/event-stream".toMediaType())).build()
+                }
+                "/api/super" -> {
+                    lastSuperEntriesParam = request.url.queryParameter("entries")
+                    if (failingSuperReads.getAndUpdate { maxOf(0, it - 1) } > 0) {
+                        ok.code(500).message("Unavailable").body("{}".toResponseBody("application/json".toMediaType())).build()
+                    } else {
+                        ok.body(superPayload(hubPending).also { superReads.incrementAndGet() }.toString()
+                            .toResponseBody("application/json".toMediaType())).build()
+                    }
                 }
                 else -> {
                     val body = when (request.url.encodedPath) {
@@ -134,7 +143,7 @@ class DecisionResyncTest {
     fun silentStreamStillWithdrawsADecisionClosedElsewhere() = runBlocking {
         val (runtime, session) = pairedRuntime()
         val connection = CoroutineScope(Dispatchers.IO).launch {
-            runtime.stayConnected(session, resyncIntervalMillis = 200)
+            runtime.stayConnected(session, resyncCadence = DecisionResyncCadence.fixed(200))
         }
         try {
             // The stream delivers A once, then stays open with no further frames.
@@ -148,6 +157,8 @@ class DecisionResyncTest {
             hubPending = listOf("e102", "e103")
             awaitShown(runtime, listOf("e102", "e103"))
             assertTrue("the re-read, not the stream, brought the change", superReads.get() > readsBefore)
+            assertEquals("0", lastStreamEntriesParam)
+            assertEquals("0", lastSuperEntriesParam)
             assertEquals(0, failingSuperReads.get())
             assertEquals("a failed re-read keeps the stream", 1, streamOpens.get())
             assertTrue(connection.isActive)
@@ -163,7 +174,7 @@ class DecisionResyncTest {
         val before = runtime.state.value.dashboard
 
         hubPending = listOf("e102", "e103")
-        val resync = launch(Dispatchers.IO) { runtime.resyncDecisions(session, intervalMillis = 50) }
+        val resync = launch(Dispatchers.IO) { runtime.resyncDecisions(session, cadence = DecisionResyncCadence.fixed(50)) }
         awaitShown(runtime, listOf("e102", "e103"))
         resync.cancel()
         val after = runtime.state.value.dashboard
@@ -189,6 +200,92 @@ class DecisionResyncTest {
         assertEquals(VivoSuperX.OPERATION_CREATE, surface.lastOperation())
         assertEquals("决策 e103", surface.lastTitle())
         assertEquals("待确认 2", surface.lastCapsule())
+    }
+
+    private suspend fun awaitKeepAliveConnected(runtime: CompanionRuntime, session: PairedSession) {
+        runtime.onKeepAliveForegroundChanged(true)
+        withTimeout(10_000) {
+            while (streamOpens.get() < 1 || superReads.get() < 1 || runtime.state.value.busy) delay(20)
+        }
+        runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(hubPending), DecisionSource.STREAM)
+    }
+
+    @Test
+    fun setForegroundTransitionRefreshesDecisionsWithoutInterruptingStream() = runBlocking {
+        hubPending = listOf("e101")
+        val (runtime, session) = pairedRuntime()
+        awaitKeepAliveConnected(runtime, session)
+        assertEquals(listOf("e101"), shownIds(runtime))
+        val opensBefore = streamOpens.get()
+
+        // Web dismisses e101 while the app is in background with keep-alive FGS running.
+        hubPending = emptyList()
+        val readsBefore = superReads.get()
+        runtime.setForeground(true)
+        awaitShown(runtime, emptyList())
+        assertEquals(readsBefore + 1, superReads.get())
+        assertEquals("0", lastSuperEntriesParam)
+        assertEquals("resume refresh must not reconnect the active SSE stream", opensBefore, streamOpens.get())
+        assertEquals(SyncStatus.SYNCED, runtime.state.value.status)
+
+        // Staying visible must not trigger duplicate resume refreshes.
+        val readsAfterResume = superReads.get()
+        runtime.setForeground(true)
+        delay(120)
+        assertEquals(readsAfterResume, superReads.get())
+    }
+
+    @Test
+    fun setForegroundFailureLogsSilentlyWithoutMarkingOffline() = runBlocking {
+        hubPending = listOf("e101")
+        val (runtime, session) = pairedRuntime()
+        awaitKeepAliveConnected(runtime, session)
+        assertEquals(SyncStatus.SYNCED, runtime.state.value.status)
+        val opensBefore = streamOpens.get()
+
+        failingSuperReads.set(1)
+        runtime.setForeground(true)
+        withTimeout(5_000) { while (failingSuperReads.get() > 0) delay(20) }
+        delay(100)
+        assertEquals("resume check failure must not flip status to OFFLINE", SyncStatus.SYNCED, runtime.state.value.status)
+        assertEquals("resume check failure must not reconnect SSE", opensBefore, streamOpens.get())
+        assertEquals(listOf("e101"), shownIds(runtime))
+    }
+
+    @Test
+    fun tieredResyncCadenceReschedulesImmediatelyOnPendingAndVisibilityChanges() = runBlocking {
+        val defaults = DecisionResyncCadence()
+        assertEquals(3_000L, defaults.intervalMillis(visible = true, hasPending = true))
+        assertEquals(8_000L, defaults.intervalMillis(visible = false, hasPending = true))
+        assertEquals(25_000L, defaults.intervalMillis(visible = true, hasPending = false))
+        assertEquals(25_000L, defaults.intervalMillis(visible = false, hasPending = false))
+
+        hubPending = emptyList()
+        val (runtime, session) = pairedRuntime()
+        awaitKeepAliveConnected(runtime, session)
+        runtime.visible.value = true
+        val baselineReads = superReads.get()
+
+        // Start in idle state (60s cadence): would never fire during this test unless rescheduled.
+        val cadence = DecisionResyncCadence(
+            foregroundPendingMillis = 80L,
+            backgroundPendingMillis = 500L,
+            idleMillis = 60_000L,
+        )
+        val resync = launch(Dispatchers.IO) { runtime.resyncDecisions(session, cadence) }
+        try {
+            delay(150)
+            assertEquals("idle cadence should not poll immediately", baselineReads, superReads.get())
+
+            // Pending appears while foreground -> must reschedule immediately to 80ms and pick up dismissal.
+            hubPending = emptyList()
+            runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(listOf("e201")), DecisionSource.STREAM)
+            assertEquals(listOf("e201"), shownIds(runtime))
+            awaitShown(runtime, emptyList())
+            assertTrue("rescheduled foreground cadence pulled the dismissal", superReads.get() > baselineReads)
+        } finally {
+            resync.cancel()
+        }
     }
 
     /** The vivo island and keep-alive bar rendered from a runtime dashboard, on a test clock. */

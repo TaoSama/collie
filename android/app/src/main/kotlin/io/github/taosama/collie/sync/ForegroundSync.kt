@@ -131,7 +131,7 @@ internal fun defaultNetwork(context: Context): Flow<ActiveNetwork?> = callbackFl
 
 internal suspend fun CompanionRuntime.stayConnected(
     session: PairedSession,
-    resyncIntervalMillis: Long = DECISION_RESYNC_INTERVAL_MILLIS,
+    resyncCadence: DecisionResyncCadence = DecisionResyncCadence(),
 ) {
     val backoff = ReconnectBackoff()
     while (paired.value === session) {
@@ -144,7 +144,7 @@ internal suspend fun CompanionRuntime.stayConnected(
                     var overviewJob: kotlinx.coroutines.Job? = null
                     val taskVersions = TaskVersionSync { feeds -> syncTasksAndCompleted(session, feeds) }
                     val taskJob = launch { taskVersions.run() }
-                    val resyncJob = launch { resyncDecisions(session, resyncIntervalMillis) }
+                    val resyncJob = launch { resyncDecisions(session, resyncCadence) }
                     try {
                         api.events(session.credentials).collect { event ->
                             hubStreamScope.value = session.scope
