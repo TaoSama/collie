@@ -405,7 +405,7 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 					tt := t
 					rst = &tt
 				}
-				winStale := p.staleCnt > 0 && p.staleCnt == p.totalCnt
+				winStale := p.staleCnt > 0
 				var winChecked *time.Time
 				if winStale && !p.oldestChecked.IsZero() {
 					tt := p.oldestChecked

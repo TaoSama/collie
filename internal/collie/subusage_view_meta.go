@@ -343,4 +343,3 @@ func subSlug(s string) string {
 	s = subNonAlnumRe.ReplaceAllString(s, "-")
 	return strings.Trim(s, "-")
 }
-

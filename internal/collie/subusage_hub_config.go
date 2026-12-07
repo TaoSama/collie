@@ -312,9 +312,14 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 	now := h.s.usageHub().now()
 	snap := h.s.usageHub().collect(ctx, cfg, fresh)
 	hs := buildSubUsageHeaderStatus(snap, cfg, model, now)
-	if snap.TransientEmpty && len(aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)) == 0 {
+	if snap.TransientEmpty && (len(aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)) == 0 || hs.Compact == "用量 · 未检测到订阅") {
 		slot.State = "error"
 		slot.Error = "暂不可达，稍后自动重试"
+		hs.Compact = "用量 · 暂不可用"
+		hs.Error = "暂不可达，稍后自动重试"
+		hs.Items = []extproto.HeaderStatusItem{
+			{Label: "订阅用量", Value: "暂不可用", Tone: "warn"},
+		}
 	}
 	slot.Status = &hs
 	return slot

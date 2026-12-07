@@ -40,7 +40,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		if !st.fetchedAt.IsZero() && st.backoffUntil.IsZero() {
 			age := now.Sub(st.fetchedAt)
 			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
-				out := cloneSubAccount(st.acct)
+				out, _ := pruneStaleSubWindows(st.acct, st.lastGoodAt, now, subUsageErrorStaleMax)
 				if out.Stale && st.lastGood != nil {
 					out.Error = formatSubUsageStaleError(st.lastGoodAt, now, st.lastErr)
 				}
@@ -52,7 +52,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		if !st.fetchedAt.IsZero() {
 			age := now.Sub(st.fetchedAt)
 			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
-				out := cloneSubAccount(st.acct)
+				out, _ := pruneStaleSubWindows(st.acct, st.lastGoodAt, now, subUsageErrorStaleMax)
 				if out.Stale && st.lastGood != nil {
 					out.Error = formatSubUsageStaleError(st.lastGoodAt, now, st.lastErr)
 				}
@@ -122,14 +122,15 @@ func (u *subUsageHub) resolveExpiredAccount(ctx context.Context, key string, st 
 	}
 	u.mu.Lock()
 	expiredAcct := buildInventoryFallbackAccount(cands, "expired", "等待本机 Agent 刷新")
-	if st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageHubStaleMax {
-		cp := buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, "等待本机 Agent 刷新")
-		st.acct = cp
-		st.lastErr = "等待本机 Agent 刷新"
-		st.fetchedAt = now
-		st.backoffUntil = time.Time{}
-		u.mu.Unlock()
-		return cp
+	if st.lastGood != nil {
+		if cp, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, subUsageHubStaleMax, "等待本机 Agent 刷新"); ok {
+			st.acct = cp
+			st.lastErr = "等待本机 Agent 刷新"
+			st.fetchedAt = now
+			st.backoffUntil = time.Time{}
+			u.mu.Unlock()
+			return cp
+		}
 	}
 	prevHidden := isHiddenSubAccount(st.acct) && st.acct.Status == expiredAcct.Status
 	st.acct = expiredAcct
@@ -153,9 +154,21 @@ func (u *subUsageHub) probeEligibleCandidates(ctx context.Context, key string, s
 		}
 		if res.Skip {
 			u.mu.Lock()
-			if !cand.claudeEndpoint && st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageErrorStaleMax && subAccountHasQuota(*st.lastGood) {
+			if !cand.claudeEndpoint {
+				if st.lastGood != nil {
+					if out, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, subUsageErrorStaleMax, "上游暂未返回额度窗口"); ok {
+						st.lastErr = "上游暂未返回额度窗口"
+						st.acct = out
+						st.fetchedAt = now
+						u.mu.Unlock()
+						return out
+					}
+				}
+				// Account exists in inventory but upstream returned no readable quota windows
+				// yet (e.g. Antigravity Skip on cold start): keep transient unreadable state
+				// rather than pretending the user logged out.
+				out := buildInventoryFallbackAccount(cands, "error", "上游暂未返回额度窗口")
 				st.lastErr = "上游暂未返回额度窗口"
-				out := buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, st.lastErr)
 				st.acct = out
 				st.fetchedAt = now
 				u.mu.Unlock()
@@ -204,12 +217,13 @@ func (u *subUsageHub) recordProbeSuccess(st *acctCacheEntry, cand probeCandidate
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if !subAccountHasQuota(raw) {
-		if st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageErrorStaleMax && subAccountHasQuota(*st.lastGood) {
-			st.lastErr = "上游暂未返回额度窗口"
-			out := buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, st.lastErr)
-			st.acct = out
-			st.fetchedAt = now
-			return out
+		if st.lastGood != nil {
+			if out, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, subUsageErrorStaleMax, "上游暂未返回额度窗口"); ok {
+				st.lastErr = "上游暂未返回额度窗口"
+				st.acct = out
+				st.fetchedAt = now
+				return out
+			}
 		}
 		acct := cloneSubAccount(raw)
 		st.acct = acct
@@ -245,8 +259,10 @@ func (u *subUsageHub) recordProbeFailure(key string, st *acctCacheEntry, cands, 
 	}
 	if allAuthBlocked {
 		out := buildInventoryFallbackAccount(cands, "expired", "等待本机 Agent 刷新")
-		if st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageHubStaleMax {
-			out = buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, "等待本机 Agent 刷新")
+		if st.lastGood != nil {
+			if cp, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, subUsageHubStaleMax, "等待本机 Agent 刷新"); ok {
+				out = cp
+			}
 		}
 		st.acct = out
 		st.lastErr = "等待本机 Agent 刷新"
@@ -275,8 +291,10 @@ func (u *subUsageHub) recordProbeFailure(key string, st *acctCacheEntry, cands, 
 }
 
 func (u *subUsageHub) cachedOrErrorLocked(st *acctCacheEntry, cands []probeCandidate, now time.Time, errMsg string, maxStale time.Duration) subUsageAccount {
-	if st.lastGood != nil && now.Sub(st.lastGoodAt) <= maxStale && subAccountHasQuota(*st.lastGood) {
-		return buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, errMsg)
+	if st.lastGood != nil {
+		if cp, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, maxStale, errMsg); ok {
+			return cp
+		}
 	}
 	return buildInventoryFallbackAccount(cands, "error", stripSubUsageCachePrefix(errMsg))
 }

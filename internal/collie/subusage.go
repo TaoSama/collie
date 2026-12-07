@@ -121,11 +121,14 @@ type subUsageCollector struct {
 	codexURL  string
 	agyURLs   []string
 
-	readClaudeKeychainFn func(ctx context.Context, service string) ([]byte, bool)
-	readKeychainMetaFn   func(ctx context.Context, service, account string) (keychainMeta, bool)
-	readKeychainSecretFn func(ctx context.Context, service, account string) ([]byte, bool)
-	claudeEnvFn          func(ctx context.Context) (map[string]string, bool) // Claude Code's environment, false when unread; nil: official usage only
-	claudeSessionFn      func() string                                       // latest live Claude Code session ID
+	readClaudeKeychainFn       func(ctx context.Context, service string) ([]byte, bool)
+	readCodexKeychainFn        func(ctx context.Context, service string) ([]byte, bool)
+	readKeychainMetaFn         func(ctx context.Context, service, account string) (keychainMeta, bool)
+	readKeychainSecretFn       func(ctx context.Context, service, account string) ([]byte, bool)
+	readKeychainMetaStatusFn   func(ctx context.Context, service, account string) (keychainMeta, subUsageCredState)
+	readKeychainSecretStatusFn func(ctx context.Context, service, account string) ([]byte, subUsageCredState)
+	claudeEnvFn                func(ctx context.Context) (map[string]string, bool) // Claude Code's environment, false when unread; nil: official usage only
+	claudeSessionFn            func() string                                       // latest live Claude Code session ID
 
 	mu           sync.Mutex
 	cached       *subUsageMachineReport
@@ -171,11 +174,14 @@ func newSubUsageCollector(home string, sysmon *sysMonitor) *subUsageCollector {
 		claudeURL:            defaultClaudeUsageURL,
 		codexURL:             defaultCodexUsageURL,
 		agyURLs:              append([]string(nil), defaultAgyBaseURLs...),
-		readClaudeKeychainFn: readLocalKeychainSecret,
-		readKeychainMetaFn:   readLocalKeychainMeta,
-		readKeychainSecretFn: readLocalKeychainAccountSecret,
-		lastGood:             map[string]cachedSubAccount{},
-		proxyClients:         map[string]*http.Client{},
+		readClaudeKeychainFn:       readLocalKeychainSecret,
+		readCodexKeychainFn:        readLocalKeychainSecret,
+		readKeychainMetaFn:         readLocalKeychainMeta,
+		readKeychainSecretFn:       readLocalKeychainAccountSecret,
+		readKeychainMetaStatusFn:   readLocalKeychainMetaStatus,
+		readKeychainSecretStatusFn: readLocalKeychainAccountSecretStatus,
+		lastGood:                   map[string]cachedSubAccount{},
+		proxyClients:               map[string]*http.Client{},
 	}
 }
 
@@ -230,28 +236,28 @@ func (c *subUsageCollector) inventory(ctx context.Context) subUsageInventory {
 	_, _, claudeEndpoint := c.claudeEndpointLive()
 	var items []subUsageInventoryItem
 	var provErrs map[string]string
-	recordReadErr := func(prov string) {
-		if msg := c.localProviderReadError(ctx, prov); msg != "" {
+	recordReadErr := func(prov string, st subUsageCredState) {
+		if st == credFailed {
 			if provErrs == nil {
 				provErrs = map[string]string{}
 			}
-			provErrs[prov] = msg
+			provErrs[prov] = "本地凭据读取失败"
 		}
 	}
-	if it := c.inventoryClaude(ctx, now); it != nil {
+	if it, st := c.inventoryClaudeWithStatus(ctx, now); it != nil {
 		items = append(items, *it)
 	} else {
-		recordReadErr("claude")
+		recordReadErr("claude", st)
 	}
-	if it := c.inventoryCodex(ctx, now); it != nil {
+	if it, st := c.inventoryCodexWithStatus(ctx, now); it != nil {
 		items = append(items, *it)
 	} else {
-		recordReadErr("codex")
+		recordReadErr("codex", st)
 	}
-	if it := c.inventoryAntigravity(ctx, now); it != nil {
+	if it, st := c.inventoryAntigravityWithStatus(ctx, now); it != nil {
 		items = append(items, *it)
 	} else {
-		recordReadErr("antigravity")
+		recordReadErr("antigravity", st)
 	}
 	if items == nil {
 		items = []subUsageInventoryItem{}

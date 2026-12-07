@@ -246,3 +246,88 @@ func subTierBadgeTone(tier string) string {
 	}
 }
 
+func stripSubUsageCachePrefix(errMsg string) string {
+	s := strings.TrimSpace(errMsg)
+	for strings.HasPrefix(s, "使用缓存") {
+		rest := strings.TrimPrefix(s, "使用缓存")
+		if strings.HasPrefix(rest, "（") {
+			if idx := strings.Index(rest, "）"); idx >= 0 {
+				rest = rest[idx+len("）"):]
+			}
+		}
+		rest = strings.TrimSpace(rest)
+		if strings.HasPrefix(rest, "·") {
+			s = strings.TrimSpace(strings.TrimPrefix(rest, "·"))
+			continue
+		}
+		if strings.HasPrefix(rest, "：") {
+			s = strings.TrimSpace(strings.TrimPrefix(rest, "："))
+			continue
+		}
+		if strings.HasPrefix(rest, ":") {
+			s = strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+			continue
+		}
+		return ""
+	}
+	return s
+}
+
+func formatSubUsageAge(at, now time.Time) string {
+	if at.IsZero() || !now.After(at) {
+		return ""
+	}
+	mins := int(now.Sub(at) / time.Minute)
+	if mins < 1 {
+		return ""
+	}
+	if mins < 60 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	hours := mins / 60
+	remMin := mins % 60
+	if hours < 24 {
+		if remMin == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh%dm", hours, remMin)
+	}
+	days := hours / 24
+	remHr := hours % 24
+	if remHr == 0 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return fmt.Sprintf("%dd%dh", days, remHr)
+}
+
+func formatSubUsageStaleError(savedAt, now time.Time, reason string) string {
+	clean := stripSubUsageCachePrefix(reason)
+	prefix := "使用缓存"
+	if age := formatSubUsageAge(savedAt, now); age != "" {
+		prefix = fmt.Sprintf("使用缓存（%s 前）", age)
+	}
+	if clean == "" {
+		return prefix
+	}
+	return prefix + " · " + clean
+}
+
+func headerStatusUpdatedAt(collectedAt time.Time, accounts []aggSubAccount) string {
+	if len(accounts) > 0 {
+		allStale := true
+		var latestCached time.Time
+		for _, a := range accounts {
+			if !a.Stale {
+				allStale = false
+				break
+			}
+			if !a.CachedAt.IsZero() && a.CachedAt.After(latestCached) {
+				latestCached = a.CachedAt
+			}
+		}
+		if allStale && !latestCached.IsZero() {
+			return latestCached.UTC().Format(time.RFC3339)
+		}
+	}
+	return collectedAt.UTC().Format(time.RFC3339)
+}

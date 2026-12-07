@@ -341,7 +341,9 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 			}
 			if acct := endpointAccounts[i]; acct.Provider != "" {
 				if isHiddenSubAccount(acct) {
-					transientFailure = true
+					if acct.Status == "error" {
+						transientFailure = true
+					}
 				} else {
 					n.Report.Accounts = append(n.Report.Accounts, acct)
 				}
@@ -353,20 +355,29 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 				}
 				k := accountGroupKey(prov, it.AccountHash, n.ID, cfg.DedupeAccounts)
 				resolvedKeys[k] = true
-				if acct, ok := resolved[k]; ok && acct.Provider != "" {
-					if isHiddenSubAccount(acct) {
-						transientFailure = true
-						continue
-					}
-					cp := cloneSubAccount(acct)
-					if cp.Email == "" && it.Email != "" {
-						cp.Email = it.Email
-					}
-					if cp.PlanDisplay == "" && it.PlanDisplay != "" {
-						cp.PlanDisplay = it.PlanDisplay
-					}
-					n.Report.Accounts = append(n.Report.Accounts, cp)
+				acct, ok := resolved[k]
+				if !ok || acct.Provider == "" {
+					transientFailure = true
+					continue
 				}
+				if isHiddenSubAccount(acct) {
+					if acct.Status == "error" {
+						transientFailure = true
+					}
+					continue
+				}
+				if acct.Status == "ok" && !subAccountHasQuota(acct) {
+					transientFailure = true
+					continue
+				}
+				cp := cloneSubAccount(acct)
+				if cp.Email == "" && it.Email != "" {
+					cp.Email = it.Email
+				}
+				if cp.PlanDisplay == "" && it.PlanDisplay != "" {
+					cp.PlanDisplay = it.PlanDisplay
+				}
+				n.Report.Accounts = append(n.Report.Accounts, cp)
 			}
 		} else if n.Error != "" {
 			transientFailure = true

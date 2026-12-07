@@ -20,6 +20,14 @@ func readLocalKeychainAccountSecret(_ context.Context, _, _ string) ([]byte, boo
 	return nil, false
 }
 
+func readLocalKeychainAccountSecretStatus(_ context.Context, _, _ string) ([]byte, subUsageCredState) {
+	return nil, credMissing
+}
+
 func readLocalKeychainMeta(_ context.Context, _, _ string) (keychainMeta, bool) {
 	return keychainMeta{}, false
+}
+
+func readLocalKeychainMetaStatus(_ context.Context, _, _ string) (keychainMeta, subUsageCredState) {
+	return keychainMeta{}, credMissing
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -72,9 +71,17 @@ type codexResolvedLocal struct {
 }
 
 func (c *subUsageCollector) resolveCodexLocal(ctx context.Context, now time.Time) (codexResolvedLocal, bool) {
-	auth, fromKC, ok := readCodexLocalAuth(ctx, c.home)
-	if !ok || auth.Tokens == nil || strings.TrimSpace(auth.Tokens.AccessToken) == "" {
-		return codexResolvedLocal{}, false
+	loc, st := c.resolveCodexLocalStatus(ctx, now)
+	return loc, st == credOK
+}
+
+func (c *subUsageCollector) resolveCodexLocalStatus(ctx context.Context, now time.Time) (codexResolvedLocal, subUsageCredState) {
+	auth, fromKC, st := c.readCodexLocalAuthStatus(ctx)
+	if st != credOK || auth.Tokens == nil || strings.TrimSpace(auth.Tokens.AccessToken) == "" {
+		if st == credOK {
+			st = credFailed
+		}
+		return codexResolvedLocal{}, st
 	}
 	toks := auth.Tokens
 	jwtEmail, jwtPlan, jwtAcctID := parseCodexIDTokenClaims(toks.IDToken)
@@ -108,12 +115,17 @@ func (c *subUsageCollector) resolveCodexLocal(ctx context.Context, now time.Time
 		plan:         plan,
 		planDisplay:  formatSubPlanDisplay("codex", plan, plan, ""),
 		fromKeychain: fromKC,
-	}, true
+	}, credOK
 }
 
 func (c *subUsageCollector) inventoryCodex(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	loc, ok := c.resolveCodexLocal(ctx, now)
-	if !ok {
+	it, _ := c.inventoryCodexWithStatus(ctx, now)
+	return it
+}
+
+func (c *subUsageCollector) inventoryCodexWithStatus(ctx context.Context, now time.Time) (*subUsageInventoryItem, subUsageCredState) {
+	loc, st := c.resolveCodexLocalStatus(ctx, now)
+	if st != credOK {
 		if snap := readCodexSessionRateLimits(c.home, now); snap != nil {
 			return &subUsageInventoryItem{
 				Provider:    "codex",
@@ -122,9 +134,9 @@ func (c *subUsageCollector) inventoryCodex(ctx context.Context, now time.Time) *
 				PlanDisplay: snap.PlanDisplay,
 				TokenValid:  false,
 				HasSnapshot: true,
-			}
+			}, credOK
 		}
-		return nil
+		return nil, st
 	}
 	var expStr string
 	if !loc.expiresAt.IsZero() {
@@ -140,7 +152,7 @@ func (c *subUsageCollector) inventoryCodex(ctx context.Context, now time.Time) *
 		TokenValid:     loc.tokenValid,
 		TokenExpiresAt: expStr,
 		FromKeychain:   loc.fromKeychain,
-	}
+	}, credOK
 }
 
 func (c *subUsageCollector) probeCodex(ctx context.Context, now time.Time, expectedHash string) subUsageProbeResult {
@@ -292,94 +304,6 @@ func (c *subUsageCollector) probeCodex(ctx context.Context, now time.Time, expec
 
 	markExhaustedAccount(acct, now)
 	return subUsageProbeResult{Account: acct}
-}
-
-func codexWindowKindLabel(secs int64) (kind, label string) {
-	switch {
-	case secs <= 0:
-		return "five_hour", "5H"
-	case secs <= 14400:
-		h := max(1, (secs+1800)/3600)
-		return "short_hour", fmt.Sprintf("%dH", h)
-	case secs <= 21600:
-		return "five_hour", "5H"
-	case secs <= 93600:
-		return "daily", "1D"
-	case secs <= 691200:
-		return "weekly", "7D"
-	default:
-		d := max(1, (secs+43200)/86400)
-		if d >= 28 && d <= 31 {
-			return "monthly", "月"
-		}
-		return "custom_days", fmt.Sprintf("%dD", d)
-	}
-}
-
-func readCodexLocalAuth(ctx context.Context, home string) (codexAuthFile, bool, bool) {
-	var out codexAuthFile
-	if b, err := os.ReadFile(filepath.Join(codexRoot(home), "auth.json")); err == nil {
-		if json.Unmarshal(b, &out) == nil && out.Tokens != nil && strings.TrimSpace(out.Tokens.AccessToken) != "" {
-			return out, false, true
-		}
-	}
-	if b, ok := readLocalKeychainSecret(ctx, "Codex Auth"); ok {
-		if json.Unmarshal(b, &out) == nil && out.Tokens != nil && strings.TrimSpace(out.Tokens.AccessToken) != "" {
-			return out, true, true
-		}
-	}
-	return codexAuthFile{}, false, false
-}
-
-// parseCodexIDTokenClaims decodes only the non-secret JWT payload claims
-// (email, plan type, account id) without retaining the token.
-func parseCodexIDTokenClaims(idToken string) (email, plan, accountID string) {
-	parts := strings.Split(strings.TrimSpace(idToken), ".")
-	if len(parts) < 2 {
-		return "", "", ""
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", "", ""
-	}
-	var claims struct {
-		Email string `json:"email"`
-		Auth  struct {
-			PlanType  string `json:"chatgpt_plan_type"`
-			AccountID string `json:"chatgpt_account_id"`
-		} `json:"https://api.openai.com/auth"`
-	}
-	if json.Unmarshal(raw, &claims) != nil {
-		return "", "", ""
-	}
-	return strings.TrimSpace(claims.Email), strings.TrimSpace(claims.Auth.PlanType), strings.TrimSpace(claims.Auth.AccountID)
-}
-
-// parseCodexAccessTokenClaims reads only the non-secret exp/plan/account_id
-// fields from the JWT payload so expiry can be checked offline before any call.
-func parseCodexAccessTokenClaims(accessToken string) (exp time.Time, plan, accountID string) {
-	parts := strings.Split(strings.TrimSpace(accessToken), ".")
-	if len(parts) < 2 {
-		return time.Time{}, "", ""
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return time.Time{}, "", ""
-	}
-	var claims struct {
-		Exp  int64 `json:"exp"`
-		Auth struct {
-			PlanType  string `json:"chatgpt_plan_type"`
-			AccountID string `json:"chatgpt_account_id"`
-		} `json:"https://api.openai.com/auth"`
-	}
-	if json.Unmarshal(raw, &claims) != nil {
-		return time.Time{}, "", ""
-	}
-	if claims.Exp > 0 {
-		exp = time.Unix(claims.Exp, 0).UTC()
-	}
-	return exp, strings.TrimSpace(claims.Auth.PlanType), strings.TrimSpace(claims.Auth.AccountID)
 }
 
 // readCodexSessionRateLimits scans the most recent Codex session rollout JSONL
