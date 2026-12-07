@@ -15,14 +15,21 @@
 #   COLLIE_DARWIN_CODESIGN_OP_P12_FIELD      attachment name (default: collie-codesign.p12)
 #   COLLIE_DARWIN_CODESIGN_OP_PASSWORD_FIELD password field (default: p12_password)
 # Or via local 0600 files (plaintext password env vars are rejected):
-#   COLLIE_DARWIN_CODESIGN_P12               path to .p12 file
-#   COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE path to file containing the .p12 password
+#   COLLIE_DARWIN_CODESIGN_P12               path to .p12 file (mode 0600/0400)
+#   COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE path to password file (mode 0600/0400)
 # Optional overrides:
 #   COLLIE_DARWIN_CODESIGN_ID                fixed identifier (default: io.github.taosama.collie)
 #   COLLIE_DARWIN_CODESIGN_CERT              signing identity / CN (default: Collie Code Signing)
 #   COLLIE_DARWIN_CODESIGN_CERT_SHA1         pinned leaf SHA-1 fingerprint (40 hex chars)
 #   COLLIE_DARWIN_CODESIGN_REQUIRED          set to 1 to require darwin signing during --dry
 set -eu
+# Disable shell tracing immediately so signing secrets can never be echoed
+# to stderr even when invoked as `sh -x` or `bash --posix -x`.
+{ set +x; } 2>/dev/null
+if [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:+x}" ]; then
+  echo 'COLLIE_DARWIN_CODESIGN_P12_PASSWORD is not supported; pass a 0600 file via COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE or use 1Password' >&2
+  exit 1
+fi
 
 usage() {
   echo 'usage: scripts/release.sh VERSION [--dry|--publish]'
@@ -88,38 +95,9 @@ sign_child_pid=''
 sign_feeder_pid=''
 sign_old_umask=''
 sign_active=0
+sign_deleting_kc=0
 
-cleanup_signing() {
-  strict=${1:-0}
-  [ "$sign_active" -eq 1 ] || return 0
-  sign_active=0
-  rc=0
-  if [ -n "$sign_kc" ] && [ -e "$sign_kc" ]; then
-    if ! HOME="$sign_iso_home" security delete-keychain "$sign_kc" >/dev/null 2>&1; then
-      rc=1
-    fi
-  fi
-  if [ -n "$sign_tmp" ] && [ -e "$sign_tmp" ]; then
-    if ! rm -rf -- "$sign_tmp"; then
-      rc=1
-    fi
-  fi
-  if [ -n "$sign_old_umask" ]; then
-    umask "$sign_old_umask"
-    sign_old_umask=''
-  fi
-  sign_tmp=''
-  sign_iso_home=''
-  sign_kc=''
-  if [ "$strict" -eq 1 ] && [ "$rc" -ne 0 ]; then
-    fail 'failed to clean up temporary signing keychain or directory'
-  fi
-  return "$rc"
-}
-
-on_signal() {
-  sig=$1
-  code=$2
+kill_signing_children() {
   if [ -n "$sign_child_pid" ]; then
     kill -TERM "$sign_child_pid" 2>/dev/null || true
     wait "$sign_child_pid" 2>/dev/null || true
@@ -130,14 +108,7 @@ on_signal() {
     wait "$sign_feeder_pid" 2>/dev/null || true
     sign_feeder_pid=''
   fi
-  cleanup_signing 0 || true
-  trap - "$sig" EXIT
-  exit "$code"
 }
-
-trap 'cleanup_signing 0 || true' EXIT
-trap 'on_signal INT 130' INT
-trap 'on_signal TERM 143' TERM
 
 run_signing_cmd() {
   "$@" &
@@ -150,17 +121,127 @@ run_signing_cmd() {
   return "$cmd_rc"
 }
 
+cleanup_signing() {
+  strict=${1:-0}
+  if [ "$strict" -eq 0 ]; then
+    kill_signing_children
+  fi
+  [ "$sign_active" -eq 1 ] || return 0
+  rc=0
+  if [ -n "$sign_kc" ] && [ -e "$sign_kc" ] && [ "$sign_deleting_kc" -eq 0 ]; then
+    sign_deleting_kc=1
+    if ! run_signing_cmd env HOME="$sign_iso_home" security delete-keychain "$sign_kc" >/dev/null 2>&1; then
+      rc=1
+    fi
+    sign_deleting_kc=0
+  fi
+  if [ -n "$sign_tmp" ] && [ -e "$sign_tmp" ]; then
+    if ! rm -rf -- "$sign_tmp"; then
+      rc=1
+    fi
+  fi
+  if [ -n "$sign_old_umask" ]; then
+    umask "$sign_old_umask"
+    sign_old_umask=''
+  fi
+  unset p12_pass kc_pass secret_val sec_line q_kc q_kc_pass q_p12 q_p12_pass
+  sign_deleting_kc=0
+  sign_active=0
+  sign_tmp=''
+  sign_iso_home=''
+  sign_kc=''
+  if [ "$strict" -eq 1 ] && [ "$rc" -ne 0 ]; then
+    fail 'failed to clean up temporary signing keychain or directory'
+  fi
+  return "$rc"
+}
+
+on_signal() {
+  sig=$1
+  code=$2
+  cleanup_signing 0 || true
+  trap - "$sig" EXIT
+  exit "$code"
+}
+
+trap 'cleanup_signing 0 || true' EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+
+sec_quote() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/"/'
+}
+
+# Run exactly one password-bearing command via `security -i` over a 0600 in-memory
+# FIFO so passwords never touch disk or process argv, and no later interactive
+# command can mask an earlier failure.
+run_security_one() {
+  sec_line=$1
+  sec_fifo="$sign_tmp/sec.fifo"
+  rm -f -- "$sec_fifo"
+  mkfifo -m 600 "$sec_fifo"
+  printf '%s\n' "$sec_line" > "$sec_fifo" &
+  sign_feeder_pid=$!
+  set +e
+  HOME="$sign_iso_home" security -i < "$sec_fifo" >/dev/null &
+  sign_child_pid=$!
+  wait "$sign_child_pid"
+  sec_rc=$?
+  sign_child_pid=''
+  if [ "$sec_rc" -ne 0 ]; then
+    kill -TERM "$sign_feeder_pid" 2>/dev/null || true
+  fi
+  wait "$sign_feeder_pid" 2>/dev/null
+  feeder_rc=$?
+  sign_feeder_pid=''
+  set -e
+  rm -f -- "$sec_fifo"
+  [ "$sec_rc" -eq 0 ] && [ "$feeder_rc" -eq 0 ]
+}
+
+# Read a secret from `op read -n` over a 0600 in-memory FIFO (no plaintext file
+# on disk) while tracking sign_child_pid for immediate SIGTERM cancellation.
+read_op_secret() {
+  op_ref=$1
+  op_fifo="$sign_tmp/op.fifo"
+  rm -f -- "$op_fifo"
+  mkfifo -m 600 "$op_fifo"
+  op read -n "$op_ref" > "$op_fifo" &
+  sign_child_pid=$!
+  set +e
+  IFS= read -r secret_val < "$op_fifo"
+  wait "$sign_child_pid"
+  op_rc=$?
+  sign_child_pid=''
+  set -e
+  rm -f -- "$op_fifo"
+  [ "$op_rc" -eq 0 ] || return 1
+  cr=$(printf '\r')
+  secret_val=${secret_val%"$cr"}
+  [ -n "$secret_val" ] || return 1
+}
+
 require_clean_tree() {
   status=$(git status --porcelain)
   [ -z "$status" ] || fail 'commit your changes first: a release is built from what is committed'
+}
+
+require_private_file() {
+  path=$1
+  label=$2
+  [ -f "$path" ] && [ -r "$path" ] || fail "set readable $label"
+  perm=$(ls -ldL "$path" | awk '{print substr($1, 1, 10)}')
+  case "$perm" in
+    -r--------|-rw-------|-r-x------|-rwx------) ;;
+    *) fail "$label must not be group- or world-accessible (chmod 600): $path ($perm)" ;;
+  esac
 }
 
 has_any_codesign_cred_env() {
   [ -n "${COLLIE_DARWIN_CODESIGN_OP_VAULT:-}" ] \
     || [ -n "${COLLIE_DARWIN_CODESIGN_OP_ITEM:-}" ] \
     || [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] \
-    || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] \
-    || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:-}" ]
+    || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]
 }
 
 should_sign_darwin() {
@@ -173,18 +254,15 @@ require_darwin_codesign_verify_tools() {
 }
 
 require_darwin_codesign_env() {
-  { set +x; } 2>/dev/null
-  [ -z "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:-}" ] \
-    || fail 'COLLIE_DARWIN_CODESIGN_P12_PASSWORD is not supported; pass a 0600 file via COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE or use 1Password'
   require_darwin_codesign_verify_tools
   command -v security >/dev/null 2>&1 || fail 'security not found'
   command -v openssl >/dev/null 2>&1 || fail 'openssl not found'
   command -v awk >/dev/null 2>&1 || fail 'awk not found'
   if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]; then
-    [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] && [ -r "$COLLIE_DARWIN_CODESIGN_P12" ] \
-      || fail 'set readable COLLIE_DARWIN_CODESIGN_P12'
-    [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] && [ -r "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE" ] \
-      || fail 'set readable COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
+    [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12'
+    [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
+    require_private_file "$COLLIE_DARWIN_CODESIGN_P12" 'COLLIE_DARWIN_CODESIGN_P12'
+    require_private_file "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE" 'COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
   elif [ -n "${COLLIE_DARWIN_CODESIGN_OP_VAULT:-}" ] && [ -n "${COLLIE_DARWIN_CODESIGN_OP_ITEM:-}" ]; then
     command -v op >/dev/null 2>&1 || fail '1Password CLI (op) not found'
   else
@@ -193,8 +271,6 @@ require_darwin_codesign_env() {
 }
 
 sign_darwin_assets() {
-  # Never trace secret-handling commands even if invoked with `sh -x`.
-  { set +x; } 2>/dev/null
   sign_old_umask=$(umask)
   umask 077
   sign_tmp=$(mktemp -d "${TMPDIR:-/tmp}/collie-codesign.XXXXXX")
@@ -206,61 +282,47 @@ sign_darwin_assets() {
 
   if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ]; then
     p12=$COLLIE_DARWIN_CODESIGN_P12
-    p12_pass_file=$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE
+    IFS= read -r p12_pass < "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE" || true
+    cr=$(printf '\r')
+    p12_pass=${p12_pass%"$cr"}
+    [ -n "$p12_pass" ] || fail 'empty COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
   else
     p12="$sign_tmp/cert.p12"
-    p12_pass_file="$sign_tmp/p12.pass"
     run_signing_cmd op read --out-file "$p12" --force \
       "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_p12_field}" >/dev/null \
       || fail 'failed to read .p12 from 1Password'
-    run_signing_cmd op read --out-file "$p12_pass_file" --force \
-      "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_password_field}" >/dev/null \
+    read_op_secret \
+      "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_password_field}" \
       || fail 'failed to read .p12 password from 1Password'
+    p12_pass=$secret_val
+    unset secret_val
   fi
 
-  kc_pass_file="$sign_tmp/kc.pass"
-  openssl rand -hex 16 > "$kc_pass_file"
+  kc_pass=$(openssl rand -hex 16)
+  [ -n "$kc_pass" ] || fail 'failed to generate temporary keychain password'
 
-  # Import into an isolated HOME keychain via `security -i` over a private FIFO:
-  # passwords never enter shell variables or process argv, and the real user's
-  # keychain search list is never modified.
-  sec_fifo="$sign_tmp/sec.fifo"
-  mkfifo -m 600 "$sec_fifo"
-  awk -v kc="$sign_kc" -v p12="$p12" '
-    function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }
-    NR == FNR { sub(/\r$/, ""); if (kc_pass == "") kc_pass = $0; next }
-    { sub(/\r$/, ""); if (p12_pass == "") p12_pass = $0 }
-    END {
-      if (kc_pass == "" || p12_pass == "") exit 2
-      printf "create-keychain -p %s %s\n", q(kc_pass), q(kc)
-      printf "set-keychain-settings -lut 300 %s\n", q(kc)
-      printf "unlock-keychain -p %s %s\n", q(kc_pass), q(kc)
-      printf "import %s -k %s -P %s -T /usr/bin/codesign -T /usr/bin/security\n", q(p12), q(kc), q(p12_pass)
-      printf "set-key-partition-list -S apple-tool:,apple:,codesign: -s -k %s %s\n", q(kc_pass), q(kc)
-      printf "list-keychains -d user -s %s\n", q(kc)
-    }
-  ' "$kc_pass_file" "$p12_pass_file" > "$sec_fifo" &
-  sign_feeder_pid=$!
+  q_kc=$(sec_quote "$sign_kc")
+  q_kc_pass=$(sec_quote "$kc_pass")
+  q_p12=$(sec_quote "$p12")
+  q_p12_pass=$(sec_quote "$p12_pass")
+  unset p12_pass kc_pass
 
-  set +e
-  HOME="$sign_iso_home" security -i < "$sec_fifo" >/dev/null &
-  sign_child_pid=$!
-  wait "$sign_child_pid"
-  sec_rc=$?
-  sign_child_pid=''
-  if [ "$sec_rc" -ne 0 ]; then
-    kill -TERM "$sign_feeder_pid" 2>/dev/null || true
-  fi
-  wait "$sign_feeder_pid"
-  feeder_rc=$?
-  sign_feeder_pid=''
-  set -e
-
-  if [ "$feeder_rc" -eq 2 ]; then
-    fail 'empty .p12 or keychain password'
-  fi
-  [ "$sec_rc" -eq 0 ] || fail 'failed to import signing certificate into temporary keychain'
-  [ "$feeder_rc" -eq 0 ] || fail 'failed to prepare temporary keychain commands'
+  # Execute each keychain setup step independently so no later step can mask
+  # an earlier failure; only password-bearing steps use single-command `security -i`.
+  run_security_one "create-keychain -p $q_kc_pass $q_kc" \
+    || fail 'failed to create temporary signing keychain'
+  run_signing_cmd env HOME="$sign_iso_home" security set-keychain-settings -lut 300 "$sign_kc" \
+    || fail 'failed to configure temporary signing keychain settings'
+  run_security_one "unlock-keychain -p $q_kc_pass $q_kc" \
+    || fail 'failed to unlock temporary signing keychain'
+  run_security_one "import $q_p12 -k $q_kc -P $q_p12_pass -T /usr/bin/codesign -T /usr/bin/security" \
+    || fail 'failed to import signing certificate into temporary keychain'
+  unset q_p12_pass
+  run_security_one "set-key-partition-list -S apple-tool:,apple:,codesign: -s -k $q_kc_pass $q_kc" \
+    || fail 'failed to set temporary signing keychain partition list'
+  unset q_kc_pass
+  run_signing_cmd env HOME="$sign_iso_home" security list-keychains -d user -s "$sign_kc" \
+    || fail 'failed to activate isolated temporary signing keychain'
 
   for asset do
     case "$asset" in

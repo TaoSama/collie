@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const releaseScriptSrc = path.join(repoRoot, 'scripts/release.sh');
+const deploySkillSrc = path.join(repoRoot, '.claude/skills/collie-deploy/SKILL.md');
 const DEFAULT_LEAF_SHA1 = '32e2de5b44691296a57169e4e94f319cc616c9cc';
 
 function writeExec(filePath, content) {
@@ -28,6 +29,16 @@ function cleanBaseEnv(extra) {
   return { ...env, ...extra };
 }
 
+function listAllFilesRecursive(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listAllFilesRecursive(p));
+    else out.push(p);
+  }
+  return out;
+}
+
 function setupFixture(t, opts = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-release-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -36,10 +47,11 @@ function setupFixture(t, opts = {}) {
   const binDir = path.join(root, 'bin');
   const logFile = path.join(root, 'calls.log');
   const secStdinLog = path.join(root, 'security-stdin.log');
+  const secCountsLog = path.join(root, 'security-cmd-counts.log');
   const tmpDir = path.join(root, 'tmp');
   const realHome = path.join(root, 'real-home');
-  const blockReady = path.join(root, 'codesign-blocked.ready');
-  const blockChildPid = path.join(root, 'codesign-blocked.pid');
+  const blockReady = path.join(root, 'blocked.ready');
+  const blockChildPid = path.join(root, 'blocked.pid');
   fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(tmpDir, { recursive: true });
@@ -123,42 +135,60 @@ if [ "\${1:-}" = "read" ]; then
       *) ref=$1; shift ;;
     esac
   done
-  [ -n "$out" ] || exit 2
-  case "$ref" in
-    *p12_password|*pass*)
-      printf '%s' ${JSON.stringify(opPassword)} > "$out"
-      ;;
-    *)
-      printf 'dummy-p12-bytes' > "$out"
-      ;;
-  esac
-  chmod 600 "$out"
-  printf '%s\\n' "$out"
+  if [ -n "$out" ]; then
+    printf 'dummy-p12-bytes' > "$out"
+    chmod 600 "$out"
+    printf '%s\\n' "$out"
+  else
+    printf '%s' ${JSON.stringify(opPassword)}
+  fi
   exit 0
 fi
 exit 1
 `);
 
-  const deleteFail = opts.deleteKeychainFail === true;
+  const deleteMode = opts.deleteKeychainMode ?? (opts.deleteKeychainFail ? 'fail' : 'ok');
+  const failPartitionList = opts.failPartitionList === true;
   writeExec(path.join(binDir, 'security'), `#!/bin/sh
 printf 'security HOME=%s ARGV=%s\\n' "$HOME" "$*" >> ${JSON.stringify(logFile)}
 if [ "\${1:-}" = "-i" ]; then
+  # Emulate Apple security.c: each command overwrites rc, returning the last command's status.
+  rc=0
+  count=0
   while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    count=$((count + 1))
     printf '%s\\n' "$line" >> ${JSON.stringify(secStdinLog)}
+    rc=0
     case "$line" in
       create-keychain*)
         kc=$(printf '%s' "$line" | sed 's/.* "\\([^"]*\\)"$/\\1/')
         mkdir -p "$(dirname "$kc")"
         : > "$kc"
         ;;
+      set-key-partition-list*)
+        if [ ${JSON.stringify(failPartitionList ? '1' : '0')} = "1" ]; then
+          echo "simulated set-key-partition-list failure" >&2
+          rc=1
+        fi
+        ;;
     esac
   done
+  printf '%s\\n' "$count" >> ${JSON.stringify(secCountsLog)}
+  exit "$rc"
+fi
+if [ "\${1:-}" = "set-keychain-settings" ] || [ "\${1:-}" = "list-keychains" ]; then
   exit 0
 fi
 if [ "\${1:-}" = "delete-keychain" ]; then
-  if [ ${JSON.stringify(deleteFail ? '1' : '0')} = "1" ]; then
+  if [ ${JSON.stringify(deleteMode)} = "fail" ]; then
     echo "simulated delete-keychain failure" >&2
     exit 1
+  fi
+  if [ ${JSON.stringify(deleteMode)} = "block" ]; then
+    printf '%s\\n' "$$" > ${JSON.stringify(blockChildPid)}
+    : > ${JSON.stringify(blockReady)}
+    exec sleep 30
   fi
   rm -f -- "$2"
   exit 0
@@ -264,8 +294,8 @@ exit 1
       ...extraEnv,
     });
 
-  const runRelease = (args, extraEnv = {}, shFlags = []) =>
-    spawnSync('sh', [...shFlags, 'scripts/release.sh', ...args], {
+  const runRelease = (args, extraEnv = {}, shBin = 'sh', shFlags = []) =>
+    spawnSync(shBin, [...shFlags, 'scripts/release.sh', ...args], {
       cwd: repo,
       encoding: 'utf8',
       env: buildEnv(extraEnv),
@@ -277,6 +307,7 @@ exit 1
     binDir,
     logFile,
     secStdinLog,
+    secCountsLog,
     tmpDir,
     realHome,
     blockReady,
@@ -287,7 +318,7 @@ exit 1
   };
 }
 
-test('release.sh --dry signs darwin assets in isolated HOME via security -i and cleans up', (t) => {
+test('release.sh --dry signs darwin assets in isolated HOME with single-command security -i and cleans up', (t) => {
   const fx = setupFixture(t);
   const res = fx.runRelease(['v2026.1207.1', '--dry'], {
     COLLIE_DARWIN_CODESIGN_OP_VAULT: 'TEST-VAULT',
@@ -297,14 +328,16 @@ test('release.sh --dry signs darwin assets in isolated HOME via security -i and 
 
   const calls = fs.readFileSync(fx.logFile, 'utf8').trim().split('\n');
   const secCalls = calls.filter((l) => l.startsWith('security '));
-  assert.equal(secCalls.length, 2);
-  // Real user's HOME is never touched by security or codesign signing.
+  // 4 single-command `security -i` + set-keychain-settings + list-keychains + delete-keychain = 7.
+  assert.equal(secCalls.length, 7);
   for (const line of secCalls) {
     assert.equal(line.includes(`HOME=${fx.realHome} `), false, `security touched real HOME: ${line}`);
     assert.equal(line.includes('SENTINEL_P12_SECRET_XYZ'), false, 'password leaked into security argv');
+    assert.equal(line.includes('0123456789abcdef'), false, 'kc password leaked into security argv');
   }
-  assert.match(secCalls[0], /ARGV=-i$/);
-  assert.match(secCalls[1], /ARGV=delete-keychain /);
+  // Every `security -i` invocation must execute exactly 1 command (never batching commands).
+  const counts = fs.readFileSync(fx.secCountsLog, 'utf8').trim().split('\n');
+  assert.deepEqual(counts, ['1', '1', '1', '1']);
 
   const signCalls = calls.filter((l) => l.startsWith('codesign ') && l.includes('--force '));
   assert.equal(signCalls.length, 2);
@@ -315,7 +348,6 @@ test('release.sh --dry signs darwin assets in isolated HOME via security -i and 
   const secStdin = fs.readFileSync(fx.secStdinLog, 'utf8');
   assert.match(secStdin, /^create-keychain -p "0123456789abcdef0123456789abcdef" /m);
   assert.match(secStdin, /^import ".*cert\.p12" -k ".*" -P "SENTINEL_P12_SECRET_XYZ"/m);
-  assert.match(secStdin, /^list-keychains -d user -s /m);
 
   assert.deepEqual(fs.readdirSync(fx.tmpDir), []);
 
@@ -325,7 +357,7 @@ test('release.sh --dry signs darwin assets in isolated HOME via security -i and 
   assert.match(checksums, new RegExp(`${sha256File(darwinArm)}  collie-darwin-arm64`));
 });
 
-test('sh -x never leaks signing passwords to stderr, stdout, or process argv', (t) => {
+test('sh -x and bash --posix -x never leak passwords (1Password or legacy env var)', (t) => {
   const sentinel = 'ULTRA_SECRET_P12_TRACE_CHECK_99';
   const fx = setupFixture(t, { opPassword: sentinel });
   const res = fx.runRelease(
@@ -334,25 +366,71 @@ test('sh -x never leaks signing passwords to stderr, stdout, or process argv', (
       COLLIE_DARWIN_CODESIGN_OP_VAULT: 'TEST-VAULT',
       COLLIE_DARWIN_CODESIGN_OP_ITEM: 'Collie macOS Code Signing',
     },
+    'sh',
     ['-x'],
   );
   assert.equal(res.status, 0, res.stderr);
   assert.equal(res.stdout.includes(sentinel), false, 'secret leaked to stdout');
   assert.equal(res.stderr.includes(sentinel), false, 'secret leaked to stderr under sh -x');
   assert.equal(fs.readFileSync(fx.logFile, 'utf8').includes(sentinel), false, 'secret leaked to argv');
+
+  // Legacy plaintext env var alone (without .p12) must be rejected without tracing its value.
+  for (const [shell, flags] of [
+    ['sh', ['-x']],
+    ['bash', ['--posix', '-x']],
+  ]) {
+    const legacySecret = 'LEGACY_ENV_PASSWORD_SENTINEL_77';
+    const fx2 = setupFixture(t);
+    const r = fx2.runRelease(
+      ['v2026.1207.1', '--dry'],
+      { COLLIE_DARWIN_CODESIGN_P12_PASSWORD: legacySecret },
+      shell,
+      flags,
+    );
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE/);
+    assert.equal(r.stdout.includes(legacySecret), false, `legacy secret leaked to stdout under ${shell}`);
+    assert.equal(r.stderr.includes(legacySecret), false, `legacy secret leaked to stderr under ${shell}`);
+    assert.equal(fs.existsSync(fx2.logFile), false);
+  }
 });
 
-test('release.sh rejects plaintext COLLIE_DARWIN_CODESIGN_P12_PASSWORD env var', (t) => {
-  const fx = setupFixture(t);
-  const p12File = path.join(fx.root, 'local.p12');
-  fs.writeFileSync(p12File, 'p12');
+test('release.sh rejects group/world-readable local .p12 or password files (0644/0640)', (t) => {
+  for (const [badTarget, mode] of [
+    ['pass', 0o644],
+    ['pass', 0o640],
+    ['p12', 0o644],
+  ]) {
+    const fx = setupFixture(t);
+    const p12File = path.join(fx.root, 'local.p12');
+    const passFile = path.join(fx.root, 'local.pass');
+    fs.writeFileSync(p12File, 'p12');
+    fs.writeFileSync(passFile, 'secret');
+    fs.chmodSync(p12File, badTarget === 'p12' ? mode : 0o600);
+    fs.chmodSync(passFile, badTarget === 'pass' ? mode : 0o600);
+
+    const res = fx.runRelease(['v2026.1207.1', '--dry'], {
+      COLLIE_DARWIN_CODESIGN_P12: p12File,
+      COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: passFile,
+    });
+    assert.notEqual(res.status, 0, `expected ${badTarget} mode ${mode.toString(8)} to fail`);
+    assert.match(res.stderr, /chmod 600/);
+    assert.equal(fs.existsSync(fx.logFile), false);
+  }
+});
+
+test('release.sh fails immediately when set-key-partition-list fails (cannot be masked by later commands)', (t) => {
+  const fx = setupFixture(t, { failPartitionList: true });
   const res = fx.runRelease(['v2026.1207.1', '--dry'], {
-    COLLIE_DARWIN_CODESIGN_P12: p12File,
-    COLLIE_DARWIN_CODESIGN_P12_PASSWORD: 'do-not-accept-env-password',
+    COLLIE_DARWIN_CODESIGN_OP_VAULT: 'TEST-VAULT',
+    COLLIE_DARWIN_CODESIGN_OP_ITEM: 'Collie macOS Code Signing',
   });
   assert.notEqual(res.status, 0);
-  assert.match(res.stderr, /COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE/);
-  assert.equal(fs.existsSync(fx.logFile), false);
+  assert.match(res.stderr, /partition list/);
+  const calls = fs.readFileSync(fx.logFile, 'utf8');
+  assert.equal(calls.includes('codesign '), false, 'codesign should not run after partition-list failure');
+  assert.equal(fs.existsSync(path.join(fx.repo, 'dist/checksums.txt')), false);
+  assert.deepEqual(fs.readdirSync(fx.tmpDir), []);
 });
 
 test('release.sh propagates temporary keychain cleanup failure', (t) => {
@@ -411,7 +489,7 @@ test('release.sh fails fast when signing is required or configured on Linux or w
   assert.equal(fs.existsSync(fxDefault.logFile), false);
 });
 
-test('release.sh respects explicit COLLIE_DARWIN_CODESIGN_* overrides and isolates from inherited env', (t) => {
+test('release.sh respects explicit COLLIE_DARWIN_CODESIGN_* overrides and SKILL.md snippet works with local files', (t) => {
   const customLeaf = '1111111111111111111111111111111111111111';
   const fx = setupFixture(t, {
     verifyId: 'io.example.custom',
@@ -420,59 +498,78 @@ test('release.sh respects explicit COLLIE_DARWIN_CODESIGN_* overrides and isolat
   });
   const p12File = path.join(fx.root, 'custom.p12');
   const passFile = path.join(fx.root, 'custom.pass');
-  fs.writeFileSync(p12File, 'p12', { mode: 0o600 });
-  fs.writeFileSync(passFile, 'custom-secret', { mode: 0o600 });
+  fs.writeFileSync(p12File, 'p12');
+  fs.writeFileSync(passFile, 'custom-secret');
+  fs.chmodSync(p12File, 0o600);
+  fs.chmodSync(passFile, 0o600);
 
-  const res = fx.runRelease(['v2026.1207.1', '--dry'], {
-    COLLIE_DARWIN_CODESIGN_P12: p12File,
-    COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: passFile,
-    COLLIE_DARWIN_CODESIGN_ID: 'io.example.custom',
-    COLLIE_DARWIN_CODESIGN_CERT: 'Custom Signer',
-    COLLIE_DARWIN_CODESIGN_CERT_SHA1: customLeaf.toUpperCase(),
+  const skillText = fs.readFileSync(deploySkillSrc, 'utf8');
+  const m = skillText.match(/^(COLLIE_DARWIN_CODESIGN_REQUIRED=1\s+sh scripts\/release\.sh "\$V" --dry)$/m);
+  assert.ok(m, 'SKILL.md must contain credential-agnostic COLLIE_DARWIN_CODESIGN_REQUIRED=1 release.sh --dry example');
+
+  const res = spawnSync('bash', ['-eu', '-c', `V=v2026.1207.1; ${m[1]}`], {
+    cwd: fx.repo,
+    encoding: 'utf8',
+    env: fx.buildEnv({
+      COLLIE_DARWIN_CODESIGN_P12: p12File,
+      COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: passFile,
+      COLLIE_DARWIN_CODESIGN_ID: 'io.example.custom',
+      COLLIE_DARWIN_CODESIGN_CERT: 'Custom Signer',
+      COLLIE_DARWIN_CODESIGN_CERT_SHA1: customLeaf.toUpperCase(),
+    }),
   });
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual(fs.readdirSync(fx.tmpDir), []);
 });
 
-for (const signalTarget of ['pid', 'pgid']) {
-  test(`SIGTERM to ${signalTarget} terminates blocked signing child and cleans temp files before exit`, async (t) => {
-    const fx = setupFixture(t, { signMode: 'block' });
-    const child = spawn('sh', ['scripts/release.sh', 'v2026.1207.1', '--dry'], {
-      cwd: fx.repo,
-      detached: signalTarget === 'pgid',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: fx.buildEnv({
-        COLLIE_DARWIN_CODESIGN_OP_VAULT: 'TEST-VAULT',
-        COLLIE_DARWIN_CODESIGN_OP_ITEM: 'Collie macOS Code Signing',
-      }),
-    });
+for (const phase of ['codesign', 'delete-keychain']) {
+  for (const signalTarget of ['pid', 'pgid']) {
+    test(`SIGTERM to ${signalTarget} during ${phase} writes no password files, kills child, and cleans temp dir before exit`, async (t) => {
+      const fx = setupFixture(
+        t,
+        phase === 'codesign' ? { signMode: 'block' } : { deleteKeychainMode: 'block' },
+      );
+      const child = spawn('sh', ['scripts/release.sh', 'v2026.1207.1', '--dry'], {
+        cwd: fx.repo,
+        detached: signalTarget === 'pgid',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: fx.buildEnv({
+          COLLIE_DARWIN_CODESIGN_OP_VAULT: 'TEST-VAULT',
+          COLLIE_DARWIN_CODESIGN_OP_ITEM: 'Collie macOS Code Signing',
+        }),
+      });
 
-    const deadline = Date.now() + 5000;
-    while (!fs.existsSync(fx.blockReady)) {
-      if (Date.now() > deadline) {
-        child.kill('SIGKILL');
-        assert.fail('timed out waiting for codesign stub to block');
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(fx.blockReady)) {
+        if (Date.now() > deadline) {
+          child.kill('SIGKILL');
+          assert.fail(`timed out waiting for ${phase} stub to block`);
+        }
+        await new Promise((r) => setTimeout(r, 25));
       }
-      await new Promise((r) => setTimeout(r, 25));
-    }
 
-    const blockedPid = Number(fs.readFileSync(fx.blockChildPid, 'utf8').trim());
-    assert.ok(blockedPid > 0);
-    // Confirm temp dir currently exists with staged secrets before TERM.
-    assert.equal(fs.readdirSync(fx.tmpDir).length, 1);
+      const blockedPid = Number(fs.readFileSync(fx.blockChildPid, 'utf8').trim());
+      assert.ok(blockedPid > 0);
+      // Confirm temp dir exists while active, and contains ZERO plaintext password files.
+      assert.equal(fs.readdirSync(fx.tmpDir).length, 1);
+      const activeFiles = listAllFilesRecursive(fx.tmpDir);
+      assert.equal(
+        activeFiles.some((f) => f.endsWith('.pass')),
+        false,
+        `unexpected plaintext password file on disk: ${activeFiles.join(', ')}`,
+      );
 
-    const exitPromise = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
-    process.kill(signalTarget === 'pgid' ? -child.pid : child.pid, 'SIGTERM');
+      const exitPromise = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+      process.kill(signalTarget === 'pgid' ? -child.pid : child.pid, 'SIGTERM');
 
-    const outcome = await Promise.race([
-      exitPromise,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('release.sh did not exit after SIGTERM')), 5000)),
-    ]);
+      const outcome = await Promise.race([
+        exitPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('release.sh did not exit after SIGTERM')), 5000)),
+      ]);
 
-    assert.notEqual(outcome.code, 0);
-    // Temp dir (including .p12 and password file) must already be gone on exit.
-    assert.deepEqual(fs.readdirSync(fx.tmpDir), []);
-    // Blocked child must no longer be alive.
-    assert.throws(() => process.kill(blockedPid, 0));
-  });
+      assert.notEqual(outcome.code, 0);
+      assert.deepEqual(fs.readdirSync(fx.tmpDir), []);
+      assert.throws(() => process.kill(blockedPid, 0));
+    });
+  }
 }
