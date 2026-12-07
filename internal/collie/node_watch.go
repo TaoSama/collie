@@ -12,10 +12,40 @@ import (
 	"time"
 )
 
-// paneListSeq orders list snapshots and seen acknowledgements across live RPCs
-// and cached node watch frames so stale snapshots cannot overwrite or prune
-// newer seen state.
-var paneListSeq atomic.Uint64
+// machineEpoch assigns a unique monotonic attachment generation to each Machine
+// instance so reconnecting the same machine ID gets a strictly newer epoch.
+var machineEpoch atomic.Uint64
+
+// listVersion orders pane.list snapshots per machine across live RPCs and
+// cached node watch frames. Epoch distinguishes machine attachments/reconnects;
+// Seq increases monotonically in source sampling order within that epoch.
+type listVersion struct {
+	Epoch uint64
+	Seq   uint64
+}
+
+func (v listVersion) zero() bool {
+	return v.Epoch == 0 && v.Seq == 0
+}
+
+func (v listVersion) before(other listVersion) bool {
+	if v.Epoch != other.Epoch {
+		return v.Epoch < other.Epoch
+	}
+	return v.Seq < other.Seq
+}
+
+func initMachineListStateLocked(m *Machine, freshEpoch bool) {
+	if m == nil {
+		return
+	}
+	if freshEpoch || m.epoch == 0 {
+		m.epoch = machineEpoch.Add(1)
+	}
+	if m.snap == nil {
+		m.snap = &listSnap{}
+	}
+}
 
 // Each node watches its own herdr, where asking costs nothing, and sends
 // its workspaces, panes and agents to the hub as they change. What the hub
@@ -41,10 +71,12 @@ type listSnap struct {
 	mu        sync.Mutex
 	at        time.Time
 	seq       uint64
+	nextSeq   uint64
 	lists     map[string]json.RawMessage
 	minGen    uint64
 	cancel    context.CancelFunc
 	cancelGen uint64
+	paneGate  chan struct{}
 }
 
 func (s *listSnap) get(method string) (json.RawMessage, bool) {
@@ -74,7 +106,53 @@ func (s *listSnap) clear() {
 	s.mu.Lock()
 	s.lists = nil
 	s.at = time.Time{}
+	s.seq = 0
 	s.mu.Unlock()
+}
+
+func (s *listSnap) acquirePaneGate(ctx context.Context) (func(), error) {
+	if s == nil {
+		return func() {}, nil
+	}
+	s.mu.Lock()
+	if s.paneGate == nil {
+		s.paneGate = make(chan struct{}, 1)
+	}
+	gate := s.paneGate
+	s.mu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		return func() { <-gate }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// completeLivePaneList stamps a completed live pane.list RPC in source sampling
+// order. When fenceWatch is true, it also invalidates any pre-RPC watch stream
+// under the same lock so delayed watch frames sampled before the live RPC are
+// rejected and subsequent watch streams open strictly after this sample.
+func (s *listSnap) completeLivePaneList(fenceWatch bool) uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	s.nextSeq++
+	seq := s.nextSeq
+	var cancel context.CancelFunc
+	if fenceWatch {
+		s.minGen++
+		s.lists = nil
+		s.at = time.Time{}
+		s.seq = 0
+		cancel = s.cancel
+		s.cancel = nil
+	}
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return seq
 }
 
 func (s *listSnap) beginWatch(cancel context.CancelFunc) uint64 {
@@ -117,6 +195,7 @@ func (s *listSnap) invalidateWatch() {
 	s.minGen++
 	s.lists = nil
 	s.at = time.Time{}
+	s.seq = 0
 	cancel := s.cancel
 	s.cancel = nil
 	s.mu.Unlock()
@@ -149,7 +228,8 @@ func (s *listSnap) setFor(connGen uint64, lists map[string]json.RawMessage) (cha
 	}
 	s.lists, s.at = lists, now
 	if lists != nil {
-		s.seq = paneListSeq.Add(1)
+		s.nextSeq++
+		s.seq = s.nextSeq
 	} else {
 		s.seq = 0
 	}
@@ -230,13 +310,13 @@ func (h *Herdr) listsLine(ctx context.Context) []byte {
 func (h *Herdr) watch(ctx context.Context, m *Machine) {
 	for {
 		err := h.watchOnce(ctx, m)
+		if errors.Is(err, errWatchReset) && ctx.Err() == nil && h.attached(m) {
+			continue
+		}
 		m.snap.clear()
 		h.listsChanged()
 		if errors.Is(err, errNoWatch) || !h.attached(m) {
 			return
-		}
-		if errors.Is(err, errWatchReset) && ctx.Err() == nil {
-			continue
 		}
 		select {
 		case <-ctx.Done():

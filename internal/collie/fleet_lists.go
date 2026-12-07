@@ -54,11 +54,12 @@ func (h *Herdr) PanesListed(ctx context.Context, only ...string) ([]Pane, map[st
 	return panes, answered, err
 }
 
-// PanesSnapshot is PanesListed plus each answering machine's monotonic sample
-// sequence and the pass-start sequence, so concurrent callers cannot let an
-// older snapshot overwrite or prune state observed by a newer one.
-func (h *Herdr) PanesSnapshot(ctx context.Context, only ...string) ([]Pane, map[string]bool, map[string]uint64, uint64, error) {
-	raw, answered, _, _, sampleSeq, passSeq, err := h.fanOutSnapshot(ctx, "pane.list", only...)
+// PanesSnapshot is PanesListed plus each answering machine's causal snapshot
+// version (attachment epoch + source-ordered sample sequence) and the pass-start
+// machine epoch, so concurrent or cross-path callers cannot let an older
+// snapshot overwrite or prune state observed by a newer one.
+func (h *Herdr) PanesSnapshot(ctx context.Context, only ...string) ([]Pane, map[string]bool, map[string]listVersion, uint64, error) {
+	raw, answered, _, _, sampleVer, passEpoch, err := h.fanOutSnapshot(ctx, "pane.list", only...)
 	if err != nil {
 		return nil, nil, nil, 0, err
 	}
@@ -66,7 +67,7 @@ func (h *Herdr) PanesSnapshot(ctx context.Context, only ...string) ([]Pane, map[
 		Panes []Pane `json:"panes"`
 	}
 	err = json.Unmarshal(raw, &r)
-	return r.Panes, answered, sampleSeq, passSeq, err
+	return r.Panes, answered, sampleVer, passEpoch, err
 }
 
 // skipListMachine omits the unavailable Router source during a recovery launch.
@@ -82,15 +83,31 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 	return raw, answered, timedOut, sampledAt, err
 }
 
-func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]time.Time, map[string]uint64, uint64, error) {
+func decodeListItems(raw json.RawMessage, key, method string) ([]json.RawMessage, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
+	}
+	rawItems, ok := body[key]
+	if !ok {
+		return nil, fmt.Errorf("missing %q in %s response", key, method)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(rawItems, &items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]time.Time, map[string]listVersion, uint64, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
-	passSeq := paneListSeq.Add(1)
+	passEpoch := machineEpoch.Load()
 	ms := h.Machines()
 	type res struct {
 		id        string
 		items     []json.RawMessage
 		sampledAt time.Time
-		seq       uint64
+		ver       listVersion
 		timedOut  bool
 		err       error
 	}
@@ -113,33 +130,45 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			if cachedLists(ctx) {
 				raw, sampledAt, seq, fresh = mc.snap.getWithMeta(method)
 			}
+			var items []json.RawMessage
 			if !fresh {
-				seq = paneListSeq.Add(1)
+				var release func()
+				if method == "pane.list" {
+					release, err = mc.snap.acquirePaneGate(ctx)
+					if err != nil {
+						ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
+						return
+					}
+				}
 				sampledAt = time.Now()
 				if raw, err = mc.conn.call(ctx, method, nil); err != nil {
+					if release != nil {
+						release()
+					}
 					ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
 					return
 				}
 				if m.ID != "" {
 					raw = suffixIDs(raw, m.ID)
 				}
-			} else if seq == 0 {
-				seq = passSeq
-			}
-			var body map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &body); err != nil {
-				ch <- res{id: m.ID, err: err}
-				return
-			}
-			rawItems, ok := body[key]
-			if !ok {
-				ch <- res{id: m.ID, err: fmt.Errorf("missing %q in %s response", key, method)}
-				return
-			}
-			var items []json.RawMessage
-			if err := json.Unmarshal(rawItems, &items); err != nil {
-				ch <- res{id: m.ID, err: err}
-				return
+				items, err = decodeListItems(raw, key, method)
+				if err != nil {
+					if release != nil {
+						release()
+					}
+					ch <- res{id: m.ID, err: err}
+					return
+				}
+				if method == "pane.list" {
+					seq = mc.snap.completeLivePaneList(cachedLists(ctx))
+					release()
+				}
+			} else {
+				items, err = decodeListItems(raw, key, method)
+				if err != nil {
+					ch <- res{id: m.ID, err: err}
+					return
+				}
 			}
 			if !fresh && (method == "agent.list" || method == "pane.list") {
 				for i, it := range items {
@@ -149,7 +178,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 					}
 				}
 			}
-			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, seq: seq}
+			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: listVersion{Epoch: mc.epoch, Seq: seq}}
 		}(m)
 	}
 	merged := []json.RawMessage{}
@@ -158,7 +187,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 	byMachine := map[string][]json.RawMessage{}
 	timedOut := map[string]bool{}
 	sampledAt := map[string]time.Time{}
-	sampleSeq := map[string]uint64{}
+	sampleVer := map[string]listVersion{}
 	for i := 0; i < n; i++ {
 		r := <-ch
 		if r.err != nil {
@@ -173,7 +202,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		ok++
 		byMachine[r.id] = r.items
 		sampledAt[r.id] = r.sampledAt
-		sampleSeq[r.id] = r.seq
+		sampleVer[r.id] = r.ver
 	}
 	if (len(only) == 0 || slices.Contains(only, "")) && (!skipping || skip != "") {
 		h.mu.Lock()
@@ -181,7 +210,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		h.mu.Unlock()
 	}
 	if ok == 0 && localErr != nil {
-		return nil, nil, timedOut, sampledAt, nil, passSeq, localErr
+		return nil, nil, timedOut, sampledAt, nil, passEpoch, localErr
 	}
 	for _, m := range ms { // stable order: hub machine first
 		merged = append(merged, byMachine[m.ID]...)
@@ -215,7 +244,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		h.mu.Unlock()
 	}
 	if method == "pane.list" {
-		// Forget names of panes that are gone, on machines that answered.
+		// Forget names of panes that are gone, on machines with a current snapshot.
 		live := map[string]bool{}
 		for _, it := range merged {
 			var p struct {
@@ -226,9 +255,23 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			}
 		}
 		h.mu.Lock()
+		if h.listVer == nil {
+			h.listVer = map[string]listVersion{}
+		}
+		freshNamed := make(map[string]bool, len(byMachine))
+		for id := range byMachine {
+			ver := sampleVer[id]
+			if !ver.zero() && ver.before(h.listVer[id]) {
+				continue
+			}
+			if h.listVer[id].before(ver) {
+				h.listVer[id] = ver
+			}
+			freshNamed[id] = true
+		}
 		changed := false
 		for pane := range h.named {
-			if _, ok := byMachine[machineOf(pane)]; ok && !live[pane] {
+			if freshNamed[machineOf(pane)] && !live[pane] {
 				delete(h.named, pane)
 				changed = true
 			}
@@ -243,5 +286,5 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		answered[id] = true
 	}
 	raw, err := json.Marshal(map[string]any{key: merged})
-	return raw, answered, timedOut, sampledAt, sampleSeq, passSeq, err
+	return raw, answered, timedOut, sampledAt, sampleVer, passEpoch, err
 }
