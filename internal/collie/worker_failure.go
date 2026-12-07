@@ -203,7 +203,8 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 	defer cancel()
 	for _, w := range pending {
 		sp.mu.Lock()
-		if sp.st.Workers[w.Name] != w || !w.launchCleanupPending() || w.stopping {
+		createdAt := w.CreatedAt
+		if _, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt); !ok || !w.launchCleanupPending() || w.stopping {
 			sp.mu.Unlock()
 			continue
 		}
@@ -211,13 +212,19 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 		snapshot := *w
 		sp.mu.Unlock()
 
+		if !sp.workerMatchesGeneration(snapshot.Name, w, createdAt) {
+			sp.mu.Lock()
+			w.stopping = false
+			sp.mu.Unlock()
+			continue
+		}
 		err := sp.s.herdr.closeUnpublishedWorkerPane(ctx, snapshot)
 		sp.mu.Lock()
 		w.stopping = false
 		if err != nil {
 			log.Printf("clean up worker launch %s: %v", w.Name, err)
-		} else {
-			w.WorkspaceID = ""
+		} else if cur, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, createdAt); ok {
+			cur.WorkspaceID = ""
 			sp.changed()
 		}
 		sp.mu.Unlock()

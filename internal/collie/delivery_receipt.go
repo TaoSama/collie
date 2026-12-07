@@ -61,16 +61,18 @@ func (s *Server) receiptMachines() map[string]receiptMachine {
 func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachine) *deliveryReceipt {
 	r := deliveryReceipt{Target: routerName}
 	if t.Receipt != nil {
-		r = *t.Receipt
+		r = *cloneDeliveryReceipt(t.Receipt)
 	}
-	r.Received, r.TriggerID = &t.At, t.ID
+	received := t.At
+	r.Received, r.TriggerID = &received, t.ID
 	if r.Target == routerName && t.Status == "queued" && len(t.Deliveries) == 0 {
 		r.Machine = sp.routerOnLocked()
 	}
 	if attempt, ok := t.Deliveries[r.Target]; ok {
-		r.Started, r.PaneID, r.Machine = &attempt.At, attempt.Pane, machineOf(attempt.Pane)
+		started := attempt.At
+		r.Started, r.PaneID, r.Machine = &started, attempt.Pane, machineOf(attempt.Pane)
 		if attempt.ReadBack != nil {
-			r.Submitted = attempt.ReadBack.Submitted
+			r.Submitted = cloneTimePtr(attempt.ReadBack.Submitted)
 		}
 	}
 	m, known := machines[r.Machine]
@@ -158,12 +160,11 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 		if t == nil {
 			t = stored[id]
 		}
+		row := cloneEntry(e)
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
-			row := *e
 			row.Receipt = sp.receiptViewLocked(t, machines)
-			e = &row
 		}
-		out = append(out, e)
+		out = append(out, row)
 	}
 	return out
 }
@@ -198,7 +199,7 @@ func (sp *Super) recoverReceiptLaunches() {
 			continue
 		}
 		t.Receipt.State = ""
-		if w := sp.st.Workers[t.Receipt.Target]; w != nil && w.Status == "starting" {
+		if w := sp.st.Workers[t.Receipt.Target]; w != nil && w.Status == "starting" && w.PaneID == "" && w.WorkspaceID == "" {
 			// There is no launch goroutine after a restart. Treat this worker
 			// like any other session whose liveness needs to be checked.
 			w.Status = "unknown"

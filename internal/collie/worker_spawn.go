@@ -244,6 +244,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	w.Run, w.Alias = &[2]string{runModel, effort}, &aliasName
 	ask := w.AskPermissions
+	createdAt := w.CreatedAt
+	delete(sp.lastScreen, name)
+	spawnCtx, spawnCancel := context.WithTimeout(context.Background(), workerLaunchWait)
+	sp.registerWorkerSpawnLocked(w, spawnCancel)
 	sp.mu.Unlock()
 	wargs := withBypass(modelArgs(kind, model, effort), kind, ask)
 	if spec.Restricted {
@@ -266,8 +270,42 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), workerLaunchWait)
-		defer cancel()
+		defer func() {
+			spawnCancel()
+			sp.mu.Lock()
+			sp.clearWorkerSpawnLocked(w)
+			sp.mu.Unlock()
+		}()
+		var createdPane, createdWS string
+		ctx := withWorkspaceCreatedCallback(spawnCtx, func(pID, wID string) {
+			if pID != "" {
+				createdPane = pID
+			}
+			if wID != "" {
+				createdWS = wID
+			}
+			sp.mu.Lock()
+			cur, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
+			bound := false
+			if sameGen && !cur.Stopped && !cur.Ended {
+				if pID != "" && cur.PaneID == "" {
+					cur.PaneID = pID
+					bound = true
+				}
+				if wID != "" && cur.WorkspaceID == "" {
+					cur.WorkspaceID = wID
+					bound = true
+				}
+				if bound {
+					sp.changed()
+				}
+			}
+			hasDB := sp.db != nil
+			sp.mu.Unlock()
+			if bound && hasDB {
+				sp.flush()
+			}
+		})
 		// codex's resume is a subcommand: it goes first, the flags after it.
 		args := append(resumeArgs(kinds[kind], resume), wargs...)
 		if kinds[kind] == "claude" && !spec.Restricted {
@@ -285,11 +323,17 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		if err == nil {
 			pane, ws, err = sp.s.startAgentAs(ctx, m.ID, kinds[kind], name, dir, name, alias, args)
 		}
-		if pane != "" {
-			sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
+		if pane == "" {
+			pane = createdPane
+		}
+		if ws == "" {
+			ws = createdWS
 		}
 		var he *HerdrError
 		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
+		if pane != "" && (err == nil || blocked) && sp.workerMatchesGeneration(name, w, createdAt) {
+			sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
+		}
 		var failure *workerLaunchError
 		announce := true
 		if err != nil && !blocked {
@@ -317,22 +361,30 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			failure = classifyLaunch(err, pane, tail)
 		}
 		sp.mu.Lock()
-		if w.Stopped {
-			w.WorkspaceID = ws
+		_, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
+		if !sameGen || w.Stopped || w.Ended {
 			stopped := *w
-			sp.changed()
+			stopped.WorkspaceID = ws
+			if sameGen && w.Stopped {
+				w.PaneID = ""
+				w.WorkspaceID = ws
+				sp.changed()
+			}
+			cur := sp.st.Workers[name]
+			ownsWS := !sameGen && cur != nil && ws != "" && cur.WorkspaceID == ws
 			sp.mu.Unlock()
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			var cleanupErr error
-			if ws != "" {
+			if ws != "" && !ownsWS {
 				cleanupErr = sp.s.herdr.closeUnpublishedWorkerPane(cleanupCtx, stopped)
 			}
 			cancel()
 			sp.mu.Lock()
 			w.launching = false
+			_, stillSame := sp.workerMatchesGenerationLocked(name, w, createdAt)
 			if cleanupErr != nil {
 				log.Printf("clean up stopped launch %s: %v", name, cleanupErr)
-			} else {
+			} else if stillSame && w.Stopped {
 				w.WorkspaceID = ""
 				sp.changed()
 			}

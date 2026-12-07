@@ -13,22 +13,32 @@ import (
 // watchdog is the external control loop: it restarts the router when work is
 // waiting and flags workers that look stuck (screen unchanged while working).
 func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, routerAlive bool) {
+	type watchTarget struct {
+		w         *Worker
+		name      string
+		thread    string
+		createdAt time.Time
+	}
 	sp.mu.Lock()
 	stall := time.Duration(sp.st.Settings.StallMinutes) * time.Minute
-	var watch []*Worker
+	var watch []watchTarget
 	for _, w := range sp.st.Workers {
 		if !w.Ended && w.Status == "working" {
-			watch = append(watch, w)
+			watch = append(watch, watchTarget{w: w, name: w.Name, thread: w.Thread, createdAt: w.CreatedAt})
 		}
 	}
 	sp.mu.Unlock()
-	for _, w := range watch {
-		a, ok := live[w.Name]
+	for _, t := range watch {
+		a, ok := live[t.name]
 		if !ok {
 			continue
 		}
 		if a.Status == compacting {
-			delete(sp.lastScreen, w.Name)
+			sp.mu.Lock()
+			if _, ok := sp.workerMatchesGenerationLocked(t.name, t.w, t.createdAt); ok {
+				delete(sp.lastScreen, t.name)
+			}
+			sp.mu.Unlock()
 			continue
 		}
 		res, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
@@ -36,16 +46,22 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 			continue
 		}
 		h := progressHash(res.Text)
-		m := sp.lastScreen[w.Name]
-		if m.hash != h {
-			sp.lastScreen[w.Name] = screenMark{hash: h, since: time.Now()}
-			continue
+		notify := false
+		sp.mu.Lock()
+		if _, ok := sp.workerMatchesGenerationLocked(t.name, t.w, t.createdAt); ok && !t.w.Ended && t.w.Status == "working" {
+			m := sp.lastScreen[t.name]
+			if m.hash != h {
+				sp.lastScreen[t.name] = screenMark{hash: h, since: time.Now()}
+			} else if !m.flag && stall > 0 && time.Since(m.since) > stall {
+				m.flag = true
+				sp.lastScreen[t.name] = m
+				notify = true
+			}
 		}
-		if !m.flag && stall > 0 && time.Since(m.since) > stall {
-			m.flag = true
-			sp.lastScreen[w.Name] = m
-			sp.Ingest("system", w.Thread, "watchdog",
-				fmt.Sprintf("watchdog: worker %s has shown no visible progress for %d min while 'working'. Inspect with `collie show %s`; send guidance, stop it, or tell the human.", w.Name, int(stall.Minutes()), w.Name), "", "", w.Name)
+		sp.mu.Unlock()
+		if notify {
+			sp.Ingest("system", t.thread, "watchdog",
+				fmt.Sprintf("watchdog: worker %s has shown no visible progress for %d min while 'working'. Inspect with `collie show %s`; send guidance, stop it, or tell the human.", t.name, int(stall.Minutes()), t.name), "", "", t.name)
 		}
 	}
 	sp.watchRouter(ctx, live, stall)

@@ -31,7 +31,7 @@ func TestNodeJSONCallerStatusErrors(t *testing.T) {
 			body:   `{"dir":"/tmp/project","kind":"agy"}`,
 			want:   "node: " + notFound,
 			call: func(ctx context.Context, s *Server) error {
-				return s.trustRemote(ctx, machine, "/tmp/project")
+				return s.trustRemote(ctx, machine, "agy", "/tmp/project")
 			},
 		},
 		{

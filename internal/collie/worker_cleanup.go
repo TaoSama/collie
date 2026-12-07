@@ -29,25 +29,42 @@ func workerPaneInUse(pane, reason string) error {
 }
 
 func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error) {
+	return s.stopWorkerSessionGuarded(ctx, w, nil)
+}
+
+func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCurrent func() bool) (string, error) {
+	superseded := func() bool { return stillCurrent != nil && !stillCurrent() }
 	root, pane := w.workerRootPane(), w.PaneID
 	if pane == "" {
 		pane = root
 	}
 	if pane == "" {
+		if superseded() {
+			return w.Session, nil
+		}
 		return w.Session, s.interruptWorkerTurn(ctx, w, pane)
 	}
 	if pane != root {
+		if superseded() {
+			return w.Session, nil
+		}
 		return w.Session, s.stopWorkerDetachedPane(ctx, w, pane, "窗格已变更")
 	}
 
 	agent, screen, err := s.workerStopView(ctx, w, pane)
 	if notFound(err) {
-		return w.Session, s.stopWorkerShell(ctx, w, pane, screen)
+		if superseded() {
+			return w.Session, nil
+		}
+		return w.Session, s.stopWorkerShell(ctx, w, pane, screen, stillCurrent)
 	}
 	if err != nil {
 		return w.Session, err
 	}
 	if agent.PaneID == "" {
+		if superseded() {
+			return w.Session, nil
+		}
 		return w.Session, s.interruptWorkerTurn(ctx, w, pane)
 	}
 	session := w.Session
@@ -78,9 +95,15 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 	if kind == "agy" && status == "blocked" {
 		approval, ok := visibleApproval(plain)
 		if ok && trustDialogDir(approval) != "" {
+			if superseded() {
+				return session, nil
+			}
 			return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
 		}
 		retryEsc = ok
+	}
+	if superseded() {
+		return session, nil
 	}
 	w.Session = session
 	if err := s.herdr.SendKeys(ctx, pane, "esc"); err != nil {
@@ -88,6 +111,9 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 			return session, s.stopWorkerDetachedPane(ctx, w, pane, "中断时会话已离开窗格")
 		}
 		return session, fmt.Errorf("interrupt pane %s: %w", pane, err)
+	}
+	if superseded() {
+		return session, nil
 	}
 	if err := s.interruptWorkerTurn(ctx, w, pane); err != nil {
 		return session, err
@@ -120,6 +146,9 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 				break
 			}
 			// Esc can skip an Agy question and start a turn. Interrupt that turn once.
+			if superseded() {
+				return session, nil
+			}
 			if err := s.herdr.SendKeys(ctx, pane, "esc"); err != nil {
 				if notFound(err) {
 					return session, s.workerPaneConflict(ctx, pane, "中断后窗格仅剩 shell")
@@ -151,6 +180,9 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 		return session, workerPaneInUse(pane, "会话正在等待确认")
 	case !settled && !waiting:
 		return session, workerPaneInUse(pane, "中断后会话状态为 "+agent.AgentStatus)
+	}
+	if superseded() {
+		return session, nil
 	}
 	return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
 }
@@ -221,9 +253,13 @@ func (s *Server) workerPaneConflict(ctx context.Context, pane, reason string) er
 // Recognize an empty prompt without accepting text following its marker.
 var restoredShellPrompt = regexp.MustCompile(`^(?:➜[ \t]+[^\s]+(?: git:\([^()\n]+\)(?: ✗)?)?|[^➜$%#❯\n]*[$%#❯])$`)
 
-func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen string) error {
+func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen string, stillCurrent func() bool) error {
+	superseded := func() bool { return stillCurrent != nil && !stillCurrent() }
 	p, err := s.herdr.Pane(ctx, pane)
 	if notFound(err) {
+		if superseded() {
+			return nil
+		}
 		return s.interruptWorkerTurn(ctx, w, pane)
 	}
 	if err != nil {
@@ -246,8 +282,14 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 			return workerPaneInUse(pane, "窗格存在前台进程")
 		}
 	}
+	if superseded() {
+		return nil
+	}
 	if err := s.interruptWorkerTurn(ctx, w, pane); err != nil {
 		return err
+	}
+	if superseded() {
+		return nil
 	}
 	return s.herdr.closeWorkerPane(ctx, pane, w.Name)
 }

@@ -114,6 +114,9 @@ func (sp *Super) tick(parent context.Context) {
 	if sp.s.workbenchOn() {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
 	}
+	if sp.hasStartingRecoveryPending() {
+		sp.recoverStartingWorkers(ctx)
+	}
 	// Listing every computer can take seconds. A worker spawned or done
 	// starting meanwhile is missing from a list taken before it was named:
 	// it isn't gone, and its brief must not go to the Router instead. Only

@@ -77,15 +77,17 @@ type Super struct {
 	wb             *workbench           // the workbench: modules the human pins, and what agents may read of them
 	lastTrust      map[string]string    // pane → most recently submitted trust dialog signature
 	lastAnswer     map[string]time.Time // pane → when a dialog there was just answered
-	lastScreen     map[string]screenMark
-	transcripts    map[string]*transcript
-	noAgent        map[string]time.Time // worker → since when its pane has had no agent in it
-	unanswered     map[string]time.Time // machine → since when it hasn't answered the tick's list
-	pinnedCache      map[string]*Entry    // older pinned entries resolved from SQLite
-	heldCache        map[string]*Entry    // held pending entries, likewise
-	topicChatAt      map[string]time.Time // latest real chat time per topic, independent of memory trim
-	topicChatChecked map[string]bool      // topics already checked in SQLite for historical chat time
-	topicChatDirty   bool
+	lastScreen              map[string]screenMark
+	transcripts             map[string]*transcript
+	noAgent                 map[string]time.Time // worker → since when its pane has had no agent in it
+	unanswered              map[string]time.Time // machine → since when it hasn't answered the tick's list
+	workerSpawnCancels      map[string]workerSpawnHandle
+	startingRecoveryPending bool
+	pinnedCache             map[string]*Entry    // older pinned entries resolved from SQLite
+	heldCache               map[string]*Entry    // held pending entries, likewise
+	topicChatAt             map[string]time.Time // latest real chat time per topic, independent of memory trim
+	topicChatChecked        map[string]bool      // topics already checked in SQLite for historical chat time
+	topicChatDirty          bool
 	taskIndexAt    time.Time            // last refresh of the generated task index
 	remindLookAt   time.Time            // when to look again for the daily reminder
 	notifyBuf      []notice
@@ -149,6 +151,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.recoverReceiptLaunches()
+	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
 	if sp.leaders, err = loadLeaderBook(db); err != nil {
 		return nil, err
 	}
@@ -405,6 +408,7 @@ func (sp *Super) Run(ctx context.Context) {
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router files: %v", err)
 	}
+	sp.recoverStartingWorkers(ctx)
 	tick := time.NewTicker(1500 * time.Millisecond)
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)

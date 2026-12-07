@@ -63,7 +63,8 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 	sp.mu.Unlock()
 	for _, w := range pending {
 		sp.mu.Lock()
-		if sp.st.Workers[w.Name] != w || !w.BotAgentRetiring || w.stopping || (!w.Ended &&
+		createdAt := w.CreatedAt
+		if _, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt); !ok || !w.BotAgentRetiring || w.stopping || (!w.Ended &&
 			(w.ConvTrigger != "" || w.DraftTrigger != "" || (w.Status != "idle" && w.Status != "done" && w.Status != "blocked"))) {
 			sp.mu.Unlock()
 			continue
@@ -72,12 +73,14 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 		snapshot := *w
 		sp.mu.Unlock()
 
-		session, err := sp.s.stopWorkerSession(ctx, snapshot)
+		session, err := sp.s.stopWorkerSessionGuarded(ctx, snapshot, func() bool {
+			return sp.workerMatchesGeneration(snapshot.Name, w, createdAt)
+		})
 		sp.mu.Lock()
 		w.stopping = false
 		if err != nil {
 			log.Printf("retire worker %s: %v", w.Name, err)
-		} else if sp.st.Workers[w.Name] == w && w.WorkspaceID == snapshot.WorkspaceID && w.PaneID == snapshot.PaneID {
+		} else if _, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, createdAt); ok && w.WorkspaceID == snapshot.WorkspaceID && w.PaneID == snapshot.PaneID {
 			if w.Session == "" && session != "" {
 				w.setSession(session)
 			}
@@ -93,12 +96,12 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 // workerDead records a vanished agent while its original terminal is still available.
 func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
-	pane := w.PaneID
+	name, pane, createdAt := w.Name, w.PaneID, w.CreatedAt
 	sp.mu.Unlock()
 	tail := sp.paneTail(ctx, pane)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w.Stopped || w.stopping {
+	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Stopped || w.stopping {
 		return
 	}
 	sp.failWorkerDocTurnLocked(w, docWorkerExited)
@@ -193,7 +196,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.st.Workers[snapshot.Name] != w || w.Ended || w.PaneID != snapshot.PaneID ||
+	if _, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt); !ok || w.Ended || w.PaneID != snapshot.PaneID ||
 		w.Session != snapshot.Session || w.Status != snapshot.Status ||
 		w.CompletionSeq != snapshot.CompletionSeq || w.Background != snapshot.Background {
 		return
@@ -362,7 +365,7 @@ const (
 // a stale UI cache can't let a just-finished turn through.
 func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 	sp.mu.Lock()
-	pending, pane := w.Background != nil, w.PaneID
+	name, createdAt, pending, pane := w.Name, w.CreatedAt, w.Background != nil, w.PaneID
 	sp.mu.Unlock()
 	if !pending {
 		return false
@@ -377,7 +380,7 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 	now := time.Now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w.Background == nil {
+	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Ended || w.Background == nil {
 		return true
 	}
 	m := *w.Background

@@ -85,8 +85,9 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		Text: body.Text, NextRun: next, Enabled: true, Owner: body.Owner}
 	sp.st.Timers = append(sp.st.Timers, t)
 	sp.changed()
+	out := *t
 	sp.mu.Unlock()
-	writeJSON(w, 200, t)
+	writeJSON(w, 200, &out)
 }
 
 func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {

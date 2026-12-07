@@ -84,12 +84,14 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 		dir = sp.routerDir() // that computer not synced with yet
 	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	st := sp.st.Settings
+	st := cloneSettings(sp.st.Settings)
 	st.WorkerTitle = normalizeWorkerTitle(st.WorkerTitle)
 	st.AutoArchiveHours = normalizeAutoArchiveHours(st.AutoArchiveHours)
+	pol := clonePolicies(sp.st.Policies)
+	leaders := sp.leaders.settings
+	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{
-		"settings": st, "policies": sp.st.Policies, "leader_mode": sp.leaders.settings,
+		"settings": st, "policies": pol, "leader_mode": leaders,
 		"hook_key": s.hookKey(), "router_dir": dir, "bin": bin,
 	})
 }
@@ -274,7 +276,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		sp.st.Policies = valid
 	}
 	sp.changed()
-	settings, policies := sp.st.Settings, sp.st.Policies
+	settings, policies := cloneSettings(sp.st.Settings), clonePolicies(sp.st.Policies)
 	unpaused := wasPaused && !settings.Paused
 	sp.mu.Unlock()
 	if unpaused {

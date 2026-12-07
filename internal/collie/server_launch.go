@@ -158,6 +158,27 @@ func (s *Server) openShell(w http.ResponseWriter, r *http.Request, cwd, label, f
 	writeJSON(w, 200, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID}, cwd, fallback))
 }
 
+type workspaceCreatedCtxKey struct{}
+
+// withWorkspaceCreatedCallback attaches a hook invoked immediately after
+// createWorkspace returns a pane and workspace ID, before readiness polling
+// begins, so callers can persist IDs and react to concurrent stops right away.
+func withWorkspaceCreatedCallback(ctx context.Context, fn func(paneID, wsID string)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, workspaceCreatedCtxKey{}, fn)
+}
+
+func notifyWorkspaceCreated(ctx context.Context, paneID, wsID string) {
+	if ctx == nil || (paneID == "" && wsID == "") {
+		return
+	}
+	if fn, ok := ctx.Value(workspaceCreatedCtxKey{}).(func(paneID, wsID string)); ok && fn != nil {
+		fn(paneID, wsID)
+	}
+}
+
 // startAgentAs creates a workspace in cwd and starts a herdr agent in its
 // pane, through a launcher alias in that computer's shell (nil: the agent's
 // own command). An "agent_not_ready" error means the agent is up but sitting
@@ -178,6 +199,10 @@ func (s *Server) startAgentWithEnv(ctx context.Context, machine, herdrKind, name
 	wsID, paneID, err = s.herdr.createWorkspace(ctx, machine, cwd, label, env)
 	if err != nil {
 		return "", "", err
+	}
+	notifyWorkspaceCreated(ctx, paneID, wsID)
+	if ctx.Err() != nil {
+		return paneID, wsID, ctx.Err()
 	}
 	if alias != nil {
 		err = s.startThroughAlias(ctx, paneID, name, herdrKind, alias, args)
@@ -213,7 +238,9 @@ func (s *Server) herdrStart(ctx context.Context, paneID, name, herdrKind string,
 			strings.Contains(he.Code, "name") {
 			break
 		}
-		time.Sleep(600 * time.Millisecond)
+		if err := sleepCtx(ctx, 600*time.Millisecond); err != nil {
+			return err
+		}
 	}
 	return err
 }

@@ -143,25 +143,31 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	// Most failures (the computer's herdr down, a bad directory) show in the
 	// first seconds: say them now, so nobody hears "started" first.
 	status := "starting"
+	var startErr error
 	select {
-	case err := <-started:
-		if err != nil {
-			writeJSON(w, 502, launchErrorResponse("worker "+wk.Name+" failed to start: "+err.Error(), err, wk.PaneID))
-			return
+	case startErr = <-started:
+		if startErr == nil {
+			status = "started"
 		}
-		status = "started"
 	case <-time.After(8 * time.Second):
 	}
-	res := map[string]any{"worker": wk.Name, "kind": wk.Kind, "status": status, "thread": wk.Thread, "cwd": wk.Cwd,
+	s.sup.mu.Lock()
+	snap := cloneWorker(wk)
+	s.sup.mu.Unlock()
+	if startErr != nil {
+		writeJSON(w, 502, launchErrorResponse("worker "+snap.Name+" failed to start: "+startErr.Error(), startErr, snap.PaneID))
+		return
+	}
+	res := map[string]any{"worker": snap.Name, "kind": snap.Kind, "status": status, "thread": snap.Thread, "cwd": snap.Cwd,
 		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
-	if wk.CwdFallback != "" {
-		res["cwd_fallback"] = wk.CwdFallback
+	if snap.CwdFallback != "" {
+		res["cwd_fallback"] = snap.CwdFallback
 	}
-	if body.Model != "" && wk.Alias != nil && *wk.Alias != "" {
-		res["model_ignored"] = fmt.Sprintf("alias %s starts it with the alias's own model, so --model %s was ignored; spawn with --no-alias to pick a model", *wk.Alias, body.Model)
+	if body.Model != "" && snap.Alias != nil && *snap.Alias != "" {
+		res["model_ignored"] = fmt.Sprintf("alias %s starts it with the alias's own model, so --model %s was ignored; spawn with --no-alias to pick a model", *snap.Alias, body.Model)
 	}
-	if body.Name != "" && wk.Name != cleanWorkerName(body.Name) {
-		res["renamed"] = fmt.Sprintf("%q was taken, so this worker is %s: use that name to send to it, stop it or resume it", body.Name, wk.Name)
+	if body.Name != "" && snap.Name != cleanWorkerName(body.Name) {
+		res["renamed"] = fmt.Sprintf("%q was taken, so this worker is %s: use that name to send to it, stop it or resume it", body.Name, snap.Name)
 	}
 	s.sup.triggerRouterSync()
 	writeJSON(w, 202, res)
@@ -310,37 +316,54 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		sp.mu.Unlock()
 		return errWorkerStopping
 	}
+	createdAt := wk.CreatedAt
 	if !wk.Stopped {
-		for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
-			// Keep the worker and its pane address intact while the node
-			// checks and, when possible, closes the pane.
-			wk.stopping = true
-			old := *wk
-			sp.mu.Unlock()
-			session, err := s.stopWorkerSession(ctx, old)
-			sp.mu.Lock()
-			if err != nil {
-				wk.stopping = false
+		if wk.launching {
+			// The launch goroutine owns closing any early-bound pane once cancelled.
+			sp.cancelWorkerSpawnLocked(wk)
+		} else {
+			for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
+				// Keep the worker and its pane address intact while the node
+				// checks and, when possible, closes the pane.
+				wk.stopping = true
+				old := *wk
 				sp.mu.Unlock()
-				return err
+				session, err := s.stopWorkerSessionGuarded(ctx, old, func() bool {
+					return sp.workerMatchesGeneration(name, wk, createdAt)
+				})
+				sp.mu.Lock()
+				if _, ok := sp.workerMatchesGenerationLocked(name, wk, createdAt); !ok {
+					wk.stopping = false
+					sp.mu.Unlock()
+					return nil
+				}
+				if err != nil {
+					wk.stopping = false
+					sp.mu.Unlock()
+					return err
+				}
+				if wk.Session == "" && session != "" {
+					wk.setSession(session)
+				}
+				// A concurrent launch can publish its pane while cleanup is in flight.
+				if wk.PaneID == old.PaneID && wk.WorkspaceID == old.WorkspaceID {
+					break
+				}
 			}
-			if wk.Session == "" && session != "" {
-				wk.setSession(session)
-			}
-			// A concurrent launch can publish its pane while cleanup is in flight.
-			if wk.PaneID == old.PaneID && wk.WorkspaceID == old.WorkspaceID {
-				break
-			}
+			wk.stopping = false
 		}
-		wk.stopping = false
 		sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Collie 查看会话")
 		wk.markEnded(time.Now())
 		wk.Stopped, wk.Status = true, "gone"
-		wk.PaneID, wk.WorkspaceID = "", ""
+		wk.PaneID = ""
+		if !wk.launching {
+			wk.WorkspaceID = ""
+		}
 		wk.Background, wk.BotAgentRetiring = nil, false
 		wk.clearResume()
 		wk.resumeSending = false
 		delete(sp.noAgent, name)
+		delete(sp.lastScreen, name)
 		for _, th := range sp.st.Threads {
 			th.Subscribers = remove(th.Subscribers, name)
 		}
@@ -385,11 +408,11 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]*Trigger, 0, len(ts))
 	for i := len(ts) - 1; i >= 0; i-- {
-		cp := *ts[i]
+		cp := cloneTrigger(ts[i])
 		cp.Status = sp.triggerStatusLocked(ts[i])
 		cp.Text = clip(cp.Text, 600)
 		cp.LarkText = ""
-		out = append(out, &cp)
+		out = append(out, cp)
 	}
 	ths := make([]Thread, 0, len(sp.st.Threads))
 	for _, th := range sp.st.Threads {
