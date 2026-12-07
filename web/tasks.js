@@ -107,11 +107,19 @@
     </div></div>`;
   }
 
+  function memoryAction(path, esc, title) {
+    const icon = window.collieIcons?.svg("file-text") || "";
+    const label = esc(tx("task.viewMemory", "查看记忆"));
+    const tip = title ? ` title="${esc(title)}"` : "";
+    return `<button type="button" class="tp-mem" data-task-memory="${esc(path)}"${tip}>${icon}<span>${label}</span></button>`;
+  }
+
   function doneRow({ path, title, at }, projectNames, esc, delivery) {
+    const memory = memoryAction(path, esc, tx("task.openArchive", "打开归档"));
     return `<div class="tp-item tp-result" data-task="${esc(path)}">
-      <div class="tp-top"><button type="button" class="tp-name" title="${esc(tx("task.openArchive", "打开归档"))}">${esc(title)}</button><time class="tp-time" datetime="${esc(at)}">${timeFormat.format(new Date(at))}</time></div>
+      <div class="tp-top"><div class="tp-name">${esc(title)}</div><time class="tp-time" datetime="${esc(at)}">${timeFormat.format(new Date(at))}</time></div>
       ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(esc).join(" / ")}</div>` : ""}
-      <div class="tp-actions">${delivery}</div>
+      <div class="tp-actions">${delivery}${memory}</div>
     </div>`;
   }
 
@@ -150,5 +158,5 @@
     return { clear, refresh, snapshot: () => midnight(new Date()).toISOString() === day ? snapshot : null };
   }
 
-  window.collieTasks = { parse, parseCache, donePath, projectLabels, groupsHTML, tabsHTML, doneRow, completionSource };
+  window.collieTasks = { parse, parseCache, donePath, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, completionSource };
 })();
