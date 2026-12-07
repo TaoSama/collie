@@ -29,7 +29,7 @@ func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, raw string) string
 		return c.status
 	}
 	status := raw
-	if raw == "idle" {
+	if raw != "blocked" {
 		if h.ScreenAsks(ctx, pane) {
 			status = "blocked"
 		}
@@ -52,12 +52,13 @@ func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, raw string) string
 }
 
 // fixStatus distinguishes real approvals from Claude's effort picker and
-// catches prompts that Herdr sees as idle.
+// catches prompts that Herdr sees as idle, unknown, or starting.
 func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 	pane, _ := item["pane_id"].(string)
 	status, _ := item["agent_status"].(string)
-	if pane == "" || item["agent"] == nil ||
-		(status != "idle" && (status != "blocked" || item["agent"] != "claude")) {
+	checkAsks := status == "idle" || status == "unknown" || status == "starting"
+	checkEffort := status == "blocked" && item["agent"] == "claude"
+	if pane == "" || item["agent"] == nil || (!checkAsks && !checkEffort) {
 		return false
 	}
 	if corrected := h.cachedDialogStatus(ctx, pane, status); corrected != status {

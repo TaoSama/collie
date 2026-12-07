@@ -279,9 +279,9 @@ func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
 	workers := []*Worker{}
 	for _, w := range sp.st.Workers {
 		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
-			cp := *w
+			cp := cloneWorker(w)
 			cp.quietAsk = !w.Ended && w.Status == "blocked" && sp.workerAskQuietLocked(w)
-			workers = append(workers, &cp)
+			workers = append(workers, cp)
 		}
 	}
 	sort.Slice(workers, func(i, j int) bool { return workers[i].CreatedAt.After(workers[j].CreatedAt) })

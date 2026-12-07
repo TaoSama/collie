@@ -199,7 +199,8 @@ func (sp *Super) resumeDueLocked(w *Worker, status string, now time.Time) bool {
 // is tried again in a moment.
 func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
-	if !sp.resumeDueLocked(w, w.Status, time.Now()) || w.stopping {
+	name, createdAt := w.Name, w.CreatedAt
+	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || !sp.resumeDueLocked(w, w.Status, time.Now()) || w.stopping {
 		w.resumeSending = false
 		sp.mu.Unlock()
 		return
@@ -219,11 +220,17 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	}
 	sp.mu.Unlock()
 
+	if !sp.workerMatchesGeneration(name, w, createdAt) {
+		sp.mu.Lock()
+		w.resumeSending = false
+		sp.mu.Unlock()
+		return
+	}
 	err := sp.sendWorkerResume(ctx, pane, probe, recovering)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w.resumeSending = false
-	if w.Ended || w.ResumeProbe != probe || !w.ResumeAt.Equal(at) || ctx.Err() != nil {
+	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Ended || w.ResumeProbe != probe || !w.ResumeAt.Equal(at) || ctx.Err() != nil {
 		return
 	}
 	if err == nil {
