@@ -512,14 +512,30 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 				if parseSubUsageJSON(sumRes.body, &sr) == nil {
 					anyOK = true
 					sumWins = parseAgyQuotaSummary(sr, checkedAt)
-					if agySummaryHasModelsData(sumWins) {
-						modCancel()
-						gotMod = true
-					} else if !gotMod && agySummaryHasQuota(sumWins) {
-						// Summary already has Gemini quota; only allow a short window
-						// for fetchAvailableModels to backfill omitted resetTime.
-						backfillTimer = time.NewTimer(agyResetBackfillWait)
-						backfillCh = backfillTimer.C
+					if !gotMod && agySummaryHasQuota(sumWins) {
+						// Check non-blockingly if models already finished so we merge
+						// reset times for free when fast, without stalling on slow models.
+						select {
+						case modRes = <-modCh:
+							gotMod = true
+							if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
+								var mr agyFetchModelsResp
+								if parseSubUsageJSON(modRes.body, &mr) == nil {
+									modWins = parseAgyFetchModels(mr, checkedAt)
+								}
+							}
+						default:
+						}
+					}
+					if !gotMod && agySummaryHasQuota(sumWins) {
+						wait := agyOptionalBackfillWait(fetchCtx, sumWins)
+						if wait <= 0 {
+							modCancel()
+							gotMod = true
+						} else {
+							backfillTimer = time.NewTimer(wait)
+							backfillCh = backfillTimer.C
+						}
 					}
 				}
 			}
@@ -589,6 +605,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 const (
 	agySupplementReturnMargin = 200 * time.Millisecond
 	agyResetBackfillWait      = 1500 * time.Millisecond
+	agyResetBackfillMinRemain = 2 * time.Second
 )
 
 func agySupplementContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -619,24 +636,28 @@ func agySummaryHasQuota(wins []subUsageWindow) bool {
 	return false
 }
 
-// agySummaryHasModelsData reports whether retrieveUserQuotaSummary already
-// provided everything fetchAvailableModels can contribute (Gemini 5H and
-// Partner 5H with reset times), so the sibling call can be cancelled immediately.
-func agySummaryHasModelsData(wins []subUsageWindow) bool {
-	var hasGem5H, hasPartner5H bool
+// agyOptionalBackfillWait returns how long to wait for fetchAvailableModels to
+// backfill missing reset times once summary already provided Gemini quota.
+// Returns 0 (cancel immediately) when Gemini 5H already carries a reset time or
+// when remaining budget cannot afford cross-node RTT overhead.
+func agyOptionalBackfillWait(ctx context.Context, wins []subUsageWindow) time.Duration {
 	for _, w := range wins {
-		switch w.Kind {
-		case "gemini_five_hour":
-			if w.ResetsAt != "" {
-				hasGem5H = true
-			}
-		case "partner_five_hour":
-			if w.ResetsAt != "" {
-				hasPartner5H = true
-			}
+		if w.Kind == "gemini_five_hour" && w.ResetsAt != "" {
+			return 0
 		}
 	}
-	return hasGem5H && hasPartner5H
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return agyResetBackfillWait
+	}
+	avail := time.Until(dl) - agyResetBackfillMinRemain
+	if avail <= 0 {
+		return 0
+	}
+	if avail < agyResetBackfillWait {
+		return avail
+	}
+	return agyResetBackfillWait
 }
 
 func parseAgyFetchModels(mr agyFetchModelsResp, checkedAt string) []subUsageWindow {

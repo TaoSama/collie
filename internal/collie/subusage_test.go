@@ -1627,6 +1627,8 @@ func TestSubUsageHubRemoteAgySlowModelsPreservesFourRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var summaryDelay atomic.Int64
+	var omitGemReset atomic.Bool
 	gemReset := curNow.Add(4 * time.Hour).Format(time.RFC3339)
 	weekReset := curNow.Add(120 * time.Hour).Format(time.RFC3339)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1634,17 +1636,28 @@ func TestSubUsageHubRemoteAgySlowModelsPreservesFourRows(t *testing.T) {
 		case "/v1internal:loadCodeAssist":
 			fmt.Fprint(w, `{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj-remote"}`)
 		case "/v1internal:retrieveUserQuotaSummary":
-			// 4 rows returned immediately, intentionally omitting Partner 5H resetTime.
+			if d := time.Duration(summaryDelay.Load()); d > 0 {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(d):
+				}
+			}
+			gResetField := fmt.Sprintf(`,"resetTime":%q`, gemReset)
+			if omitGemReset.Load() {
+				gResetField = ""
+			}
+			// 4 rows returned, intentionally omitting Partner 5H resetTime (and optionally Gemini 5H resetTime).
 			fmt.Fprintf(w, `{"groups":[
 				{"displayName":"Gemini Models","buckets":[
-					{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.82,"resetTime":%q},
+					{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.82%s},
 					{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.64,"resetTime":%q}
 				]},
 				{"displayName":"Claude and GPT models","buckets":[
 					{"bucketId":"3p-5h","window":"5h","remainingFraction":1},
 					{"bucketId":"3p-weekly","window":"weekly","remainingFraction":1}
 				]}
-			]}`, gemReset, weekReset)
+			]}`, gResetField, weekReset)
 		case "/v1internal:fetchAvailableModels":
 			select {
 			case <-r.Context().Done():
@@ -1667,6 +1680,7 @@ func TestSubUsageHubRemoteAgySlowModelsPreservesFourRows(t *testing.T) {
 	nodeCol.claudeEnvFn = nil
 
 	var sawTimeoutMS atomic.Int32
+	var probeTransitDelay atomic.Int64
 	nodeMux := http.NewServeMux()
 	nodeMux.HandleFunc("GET /api/sub-usage/inventory", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(150 * time.Millisecond)
@@ -1682,6 +1696,15 @@ func TestSubUsageHubRemoteAgySlowModelsPreservesFourRows(t *testing.T) {
 	defer nodeHTTP.Close()
 
 	rw := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/sub-usage/probe" {
+			if d := time.Duration(probeTransitDelay.Load()); d > 0 {
+				select {
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				case <-time.After(d):
+				}
+			}
+		}
 		u := *req.URL
 		u.Scheme = "http"
 		u.Host = strings.TrimPrefix(nodeHTTP.URL, "http://")
@@ -1718,12 +1741,18 @@ func TestSubUsageHubRemoteAgySlowModelsPreservesFourRows(t *testing.T) {
 		}
 	}
 
-	// 1. Short backfill timer (~1.5s) caps slow models well inside a 2.5s budget.
-	checkFourRows("backfill-cap-2500ms", 2500*time.Millisecond)
-	// 2. Even tighter 700ms budget (< 1.5s backfill timer) propagates timeout_ms over HTTP
-	//    so node's return margin still delivers all 4 rows before hub cancels the RPC.
+	// 1. Summary with Gemini 5H resetTime (missing Partner 5H resetTime) cancels slow models immediately.
+	checkFourRows("fast-summary-2500ms", 2500*time.Millisecond)
+	// 2. Tight 700ms budget with timeout_ms propagation still delivers all 4 rows.
 	checkFourRows("propagated-timeout-700ms", 700*time.Millisecond)
-	if sawTimeoutMS.Load() < 2 {
-		t.Fatalf("expected hub to propagate timeout_ms over HTTP on both probes, saw %d", sawTimeoutMS.Load())
+	// 3. 1.4s cross-node transit delay + late summary leaving < 600ms before hub deadline
+	//    must return all 4 rows immediately (both with and without Gemini 5H resetTime) instead of timing out.
+	probeTransitDelay.Store(int64(1400 * time.Millisecond))
+	summaryDelay.Store(int64(700 * time.Millisecond))
+	checkFourRows("rtt-1400ms-missing-partner-reset", 2800*time.Millisecond)
+	omitGemReset.Store(true)
+	checkFourRows("rtt-1400ms-missing-all-5h-resets", 2800*time.Millisecond)
+	if sawTimeoutMS.Load() < 4 {
+		t.Fatalf("expected hub to propagate timeout_ms over HTTP on all probes, saw %d", sawTimeoutMS.Load())
 	}
 }
