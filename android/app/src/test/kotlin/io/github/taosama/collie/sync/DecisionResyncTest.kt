@@ -365,6 +365,34 @@ class DecisionResyncTest {
         superReadHook = null
     }
 
+    @Test
+    fun foregroundResumeWithoutKeepAliveSharesInFlightSuperRead() = runBlocking {
+        hubPending = listOf("e101")
+        val (runtime, session) = pairedRuntime()
+        runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(listOf("e101")), DecisionSource.STREAM)
+        hubPending = emptyList()
+        // Keep-alive is OFF: setForeground(true) starts BOTH foreground refresh and cold SSE -> requestSync().
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val enteredCount = AtomicInteger()
+        superReadHook = { _ ->
+            if (enteredCount.incrementAndGet() == 1) {
+                firstEntered.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+            }
+        }
+        runtime.setForeground(true)
+        assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+        withTimeout(5_000) { while (streamOpens.get() < 1) delay(20) }
+        delay(120)
+        assertEquals("foreground check and cold requestSync must share one /api/super read", 1, enteredCount.get())
+        releaseFirst.countDown()
+        awaitShown(runtime, emptyList())
+        delay(100)
+        assertEquals(1, enteredCount.get())
+        superReadHook = null
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun tieredResyncVirtualClockCoversAllTransitionsAndCancelsInFlightRead() {
