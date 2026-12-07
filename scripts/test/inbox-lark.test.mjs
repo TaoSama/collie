@@ -46,7 +46,7 @@ function fixture({ topicMode = false, menuHistory = false, forwardError, recallE
   });
   const window = { collieIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null, addEventListener() {} };
   const ctx = {
-    window, document, TypeError, CSS: { escape: (value) => value }, performance: { now: () => now },
+    window, document, TypeError, crypto: globalThis.crypto, CSS: { escape: (value) => value }, performance: { now: () => now },
     setTimeout: (fn) => { timer = fn; return 1; },
     clearTimeout: () => { timer = null; },
     collieInboxMessage: {
@@ -181,6 +181,23 @@ test("forward closes the dialog on a structured uncertain result regardless of w
     assert.equal(f.calls[0].action, "forward");
     assert.equal(f.dialog.open, status !== "uncertain");
     assert.equal(f.toasts[0][0], err.message);
+  }
+});
+
+test("forward history only restores forms without a successful or uncertain receipt", async () => {
+  for (const forwardError of [undefined, Object.assign(new Error("请核对"), { code: "uncertain" }), new Error("发送失败")]) {
+    const f = fixture({ menuHistory: true, forwardError });
+    f.root.dispatch("contextmenu", { target: f.msg });
+    f.click(f.button({ larkMenuAction: "forward" }));
+    const confirm = f.button({}, ["data-lark-forward-confirm"]);
+    f.click(confirm);
+    f.navigate(-1); // The reply can arrive after the user has gone back.
+    await nextTick();
+    f.navigate(1);
+    const retryable = !!forwardError && forwardError.code !== "uncertain";
+    assert.equal(f.dialog.open, retryable);
+    if (retryable) assert.match(f.dialog.innerHTML, /确认转发/);
+    assert.equal(f.calls.length, 1);
   }
 });
 

@@ -156,6 +156,8 @@
     let menu = null, menuClosing = null;
     let groupReceipts;
     const pending = new Set();
+    // History can restore a forward form only until its submission is settled.
+    const forwardForms = new Set();
     const getDetail = () => hooks.detail();
     const isCurrent = () => !!convID && getDetail()?.conv?.id === convID;
     const allMessages = () => [...(topic?.msgs || []), ...(getDetail()?.msgs || [])];
@@ -196,10 +198,16 @@
       publish = false;
       ignoreClick = 0;
     }
-    function show(kind, el = trigger, fromHistory = false) {
+    function show(kind, el = trigger, snapshot) {
       if (menuClosing || !target || !el || !isCurrent()) return;
-      menu = { conv: convID, id: target.id, kind, forwardThread: target.forwardThread || "" };
-      if (!fromHistory) hooks.menuStep(menu, dialog.open);
+      menu = snapshot || { conv: convID, id: target.id, kind, forwardThread: target.forwardThread || "" };
+      if (!snapshot) {
+        if (kind === "forward") {
+          menu.form = crypto.getRandomValues(new Uint32Array(4)).join("-");
+          forwardForms.add(menu.form);
+        }
+        hooks.menuStep(menu, dialog.open);
+      }
       const detail = kind === "forward-detail";
       dialog.classList.toggle("im-forward-dialog", detail);
       if (detail) {
@@ -265,11 +273,11 @@
       dialog.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
     }
     function syncMenu(next) {
-      if (!next || next.conv !== convID || !isCurrent()) {
+      if (!next || next.conv !== convID || !isCurrent() || (next.kind === "forward" && !forwardForms.has(next.form))) {
         if (dialog.open || menuClosing) close();
         return;
       }
-      if (dialog.open && menu?.id === next.id && menu.kind === next.kind && menu.forwardThread === next.forwardThread) return;
+      if (dialog.open && menu?.id === next.id && menu.kind === next.kind && menu.forwardThread === next.forwardThread && menu.form === next.form) return;
       if (dialog.open || menuClosing) close();
       const msg = getMessage(next.id);
       const row = root.querySelector(`[data-msg-id="${CSS.escape(next.id)}"]`);
@@ -279,7 +287,7 @@
       if (!availableMessage(msg) || !el || (next.kind === "forward-detail" && !msg.view?.forward) ||
           (next.kind === "recall" && !canRecall(msg))) return;
       target = next.forwardThread ? { ...msg, forwardThread: next.forwardThread } : msg;
-      show(next.kind, el, true);
+      show(next.kind, el, next);
     }
     function openMessage(el) {
       const msg = getMessage(el.closest("[data-msg-id]")?.dataset.msgId);
@@ -485,6 +493,8 @@
       pending.add(key);
       const inMenu = dialog.open && dialog.contains(b);
       const recall = body.action === "recall", forward = body.action === "forward";
+      const form = forward ? menu.form : undefined;
+      const formOpen = () => dialog.open && (forward ? menu?.form === form : inMenu && dialog.contains(b));
       const formError = inMenu && (recall || forward) ? dialog.querySelector(`[data-lark-${body.action}-error]`) : null;
       if (formError) formError.textContent = "";
       hooks.busy(b);
@@ -492,9 +502,12 @@
       try {
         await hooks.action({ id, message_id: msg.id, ...body });
         sent = true;
-        if (forward) hooks.toast("已转发");
+        if (forward) {
+          forwardForms.delete(form);
+          hooks.toast("已转发");
+        }
         if (convID === id && isCurrent()) {
-          if (inMenu && dialog.contains(b)) await dismissMenu();
+          if (formOpen()) await dismissMenu();
           if (convID !== id || !isCurrent()) return;
           topicRequest = null;
           await hooks.reload();
@@ -502,7 +515,8 @@
       } catch (err) {
         const transportFailure = err instanceof TypeError && err.status == null;
         const uncertain = !sent && (forward || recall) && (err.code === "uncertain" || transportFailure);
-        if (uncertain && dialog.open && dialog.contains(b)) dismissMenu();
+        if (uncertain && forward) forwardForms.delete(form);
+        if (uncertain && formOpen()) dismissMenu();
         const fallback = recall ? RECALL_UNCERTAIN : "没有收到转发回执，消息可能已经转发，请到飞书确认";
         const message = uncertain && transportFailure ? fallback : err.message;
         if (!sent && !uncertain && formError && dialog.open && dialog.contains(b)) {
