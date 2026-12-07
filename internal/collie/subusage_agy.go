@@ -367,8 +367,8 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		baseUsed  string
 		projectID string
 		lastCode  int
-		lastHdr   http.Header
 		lastErr   error
+		rl        agyRateLimitTracker
 	)
 	loadBody, _ := json.Marshal(map[string]any{
 		"metadata": map[string]any{
@@ -383,30 +383,54 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		if base == "" {
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1internal:loadCodeAssist", bytes.NewReader(loadBody))
+		reqCtx := ctx
+		var reqCancel context.CancelFunc
+		if rl.hit {
+			var ok bool
+			reqCtx, reqCancel, ok = agyRateLimitFallbackContext(ctx)
+			if !ok {
+				break
+			}
+		}
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/v1internal:loadCodeAssist", bytes.NewReader(loadBody))
 		if err != nil {
+			if reqCancel != nil {
+				reqCancel()
+			}
 			lastErr = err
 			continue
 		}
 		req.Header.Set("Authorization", "Bearer "+loc.accessToken)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", ua)
-		code, hdr, body, err := c.doJSONWithHeaders(ctx, req)
+		code, hdr, body, err := c.doJSONWithHeaders(reqCtx, req)
+		reqCtxExpired := reqCtx.Err() != nil
+		if reqCancel != nil {
+			reqCancel()
+		}
+		// Extract 429 + Retry-After before checking body read errors so a
+		// stalled body on a fallback endpoint cannot discard a longer Retry-After.
+		if rl.record(code, hdr, now) {
+			if reqCtxExpired {
+				break
+			}
+			continue
+		}
 		if err != nil {
 			lastErr = err
+			if rl.hit && reqCtxExpired {
+				break
+			}
 			continue
 		}
 		lastCode = code
-		lastHdr = hdr
 		if code == http.StatusUnauthorized || code == http.StatusForbidden {
+			if rl.hit {
+				continue
+			}
 			acct.Status = "expired"
 			acct.Error = "等待本机 Agent 刷新"
 			return subUsageProbeResult{Account: acct, AuthFailed: true}
-		}
-		if code == http.StatusTooManyRequests {
-			acct.Status = "error"
-			acct.Error = "用量接口请求频率受限，稍后自动重试"
-			return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: parseRetryAfterSeconds(hdr, now)}
 		}
 		if code < 200 || code >= 300 {
 			continue
@@ -432,11 +456,10 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 	}
 
 	if baseUsed == "" {
-		acct.Status = "error"
-		if lastCode == http.StatusTooManyRequests {
-			acct.Error = "用量接口请求频率受限，稍后自动重试"
-			return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: parseRetryAfterSeconds(lastHdr, now)}
+		if res, ok := rl.result(acct); ok {
+			return res
 		}
+		acct.Status = "error"
 		if lastCode > 0 {
 			acct.Error = fmt.Sprintf("用量接口返回 HTTP %d", lastCode)
 		} else if lastErr != nil {
@@ -450,12 +473,6 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 	modelsBody, _ := json.Marshal(map[string]any{"project": projectID})
 	checkedAt := now.UTC().Format(time.RFC3339)
 
-	type agyCallRes struct {
-		code int
-		hdr  http.Header
-		body []byte
-		err  error
-	}
 	postAgy := func(reqCtx context.Context, path string) agyCallRes {
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, baseUsed+path, bytes.NewReader(modelsBody))
 		if err != nil {
@@ -468,9 +485,20 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		return agyCallRes{code: code, hdr: hdr, body: body, err: err}
 	}
 
-	// Reserve a small return margin before ctx expires so a slow sibling call
-	// cannot cause hub RPC cancellation after the faster call already succeeded.
-	fetchCtx, fetchCancel := agySupplementContext(ctx)
+	// Reserve return margin before ctx expires so slow quota calls cannot cause
+	// hub RPC cancellation; after a prior 429, use the stricter fallback budget.
+	var fetchCtx context.Context
+	var fetchCancel context.CancelFunc
+	if rl.hit {
+		var ok bool
+		fetchCtx, fetchCancel, ok = agyRateLimitFallbackContext(ctx)
+		if !ok {
+			res, _ := rl.result(acct)
+			return res
+		}
+	} else {
+		fetchCtx, fetchCancel = agySupplementContext(ctx)
+	}
 	defer fetchCancel()
 	sumCtx, sumCancel := context.WithCancel(fetchCtx)
 	defer sumCancel()
@@ -554,7 +582,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		case <-fetchCtx.Done():
 			sumCancel()
 			modCancel()
-			gotSum, gotMod = true, true
+			drainAgyCalls(ctx, &sumRes, &modRes, &gotSum, &gotMod, sumCh, modCh)
 		}
 	}
 
@@ -568,21 +596,17 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		return subUsageProbeResult{Account: acct}
 	}
 
+	rl.record(sumRes.code, sumRes.hdr, now)
+	rl.record(modRes.code, modRes.hdr, now)
+	if res, ok := rl.result(acct); ok {
+		return res
+	}
+
 	if sumRes.code == http.StatusUnauthorized || sumRes.code == http.StatusForbidden ||
 		modRes.code == http.StatusUnauthorized || modRes.code == http.StatusForbidden {
 		acct.Status = "expired"
 		acct.Error = "等待本机 Agent 刷新"
 		return subUsageProbeResult{Account: acct, AuthFailed: true}
-	}
-
-	if sumRes.code == http.StatusTooManyRequests || modRes.code == http.StatusTooManyRequests {
-		ra := parseRetryAfterSeconds(sumRes.hdr, now)
-		if ra2 := parseRetryAfterSeconds(modRes.hdr, now); ra2 > ra {
-			ra = ra2
-		}
-		acct.Status = "error"
-		acct.Error = "用量接口请求频率受限，稍后自动重试"
-		return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: ra}
 	}
 	if anyOK {
 		return subUsageProbeResult{Skip: true}

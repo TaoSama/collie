@@ -494,13 +494,20 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 
 	// For Claude/Antigravity, honor backoff first and retry as soon as backoff
 	// expires (instead of staying hidden for the full RefreshEvery TTL).
+	// When an account has no cached reading and would be hidden, an explicit
+	// manual refresh (fresh=true) past subUsageManualCool is allowed to retry
+	// through backoff so a cold-start 429 or transient burst cannot keep the
+	// subscription vanished for up to 30 minutes after upstream recovers.
 	// Other providers (e.g. Codex) keep the original TTL-before-backoff order.
 	earlyBackoffRetry := len(cands) > 0 && isClaudeOrAgyProvider(cands[0].item.Provider)
 	if earlyBackoffRetry {
 		if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
 			out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
-			u.mu.Unlock()
-			return out
+			canManualRetry := fresh && isHiddenSubAccount(out) && (st.fetchedAt.IsZero() || now.Sub(st.fetchedAt) >= subUsageManualCool)
+			if !canManualRetry {
+				u.mu.Unlock()
+				return out
+			}
 		}
 		if !st.fetchedAt.IsZero() && st.backoffUntil.IsZero() {
 			age := now.Sub(st.fetchedAt)
