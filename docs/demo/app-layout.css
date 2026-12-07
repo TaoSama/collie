@@ -12,7 +12,7 @@
 }
 .side-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 12px 10px 18px; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: var(--fw-strong); font-size: var(--fs-lead); letter-spacing: var(--ls-title); }
-.brand img { width: 28px; height: 28px; border-radius: calc(8px * var(--round)); border: var(--bw) solid var(--line); }
+.brand img { width: 28px; height: 28px; border-radius: calc(8px * var(--round)); }
 
 .side-nav { display: grid; gap: 2px; padding: 4px 8px 6px; }
 .nav-item, .item {

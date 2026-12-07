@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 out=docs/demo
 rm -rf "$out" && mkdir -p "$out"
-cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.js web/topics.js web/task-delivery.js web/machines.js web/ext.js web/lark-bot-settings.js web/header_status.js web/workbench.js web/workbench-views.js web/workbench-shell.js web/workbench-today-data.js web/workbench-today-status.js web/workbench-today.js web/workbench-triage.js web/workbench-add.js web/workbench-text.js web/workbench-readouts.js web/workbench-tools.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-viewer.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/skins.css web/icon.svg web/icon-512.png "$out/"
+cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.js web/topics.js web/task-delivery.js web/machines.js web/ext.js web/lark-bot-settings.js web/header_status.js web/workbench.js web/workbench-views.js web/workbench-shell.js web/workbench-today-data.js web/workbench-today-status.js web/workbench-today.js web/workbench-triage.js web/workbench-add.js web/workbench-text.js web/workbench-readouts.js web/workbench-tools.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-viewer.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/skins.css web/icon.svg web/icon-dark.svg web/icon-512.png "$out/"
 cp web/i18n.js web/i18n-*.js "$out/"
 cp web/app.css web/app-*.css "$out/"
 cp web/share.css web/share-storage.js web/share.js "$out/"
@@ -23,7 +23,7 @@ done
 cp scripts/demo/github.svg scripts/demo/github.LICENSE "$out/ext-icons/"
 # Use paths relative to the demo directory when serving it on GitHub Pages.
 for file in web/shell-*.js web/app.js web/app-*.js; do
-  sed -e 's#src="/icon.svg"#src="icon.svg"#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' "$file" > "$out/${file##*/}"
+  sed -e 's#src="/icon.svg"#src="icon.svg"#g' -e 's#"/icon.svg"#"icon.svg"#g' -e 's#"/icon-dark.svg"#"icon-dark.svg"#g' -e 's#"/icon-512.png"#"icon-512.png"#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' "$file" > "$out/${file##*/}"
 done
 # Install the date and summary fixtures after demo.js.
 cat scripts/demo/workbench-agenda-demo.js >> "$out/workbench-today-data.js"

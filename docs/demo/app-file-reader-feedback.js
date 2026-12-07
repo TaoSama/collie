@@ -158,7 +158,8 @@ collieApp.register(function* (shared) {
   const quoteTargetRow = document.createElement("div"), quoteTargetMenu = document.createElement("div");
   quoteTargetRow.className = "qt-row";
   quoteTargetRow.hidden = true;
-  quoteTargetRow.innerHTML = `<span data-i18n="qt.sendTo">${globalThis.CollieI18n?.t("qt.sendTo") ?? "意见发到"}</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="icon.svg" alt="" hidden><span></span>${(0, shared.ico)("chevron-down")}</button><span class="qt-n"></span>`;
+  const brandIcon = () => typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
+  quoteTargetRow.innerHTML = `<span data-i18n="qt.sendTo">${globalThis.CollieI18n?.t("qt.sendTo") ?? "意见发到"}</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="${brandIcon()}" alt="" hidden><span></span>${(0, shared.ico)("chevron-down")}</button><span class="qt-n"></span>`;
   (0, shared.$)("#fv-path").after(quoteTargetRow);
   quoteTargetMenu.className = "qt-menu";
   quoteTargetMenu.hidden = true;
@@ -200,7 +201,7 @@ collieApp.register(function* (shared) {
     const choices = [...ids].filter(Boolean).map(describeFeedback).filter(Boolean);
     quoteTargetMenu.innerHTML = `<h5>${globalThis.CollieI18n?.t("qt.menuAria") ?? "意见发到哪个会话"}</h5>` + choices.map((t) => `
       <button type="button" class="item" data-feedback="${(0, shared.esc)(t.id)}" aria-pressed="${t.id === feedbackTarget}">
-        <span class="glyph">${t.id === "collie" ? '<img src="icon.svg" alt="">' : t.glyph || (0, shared.ico)("message-square-text")}</span>
+        <span class="glyph">${t.id === "collie" ? `<img src="${brandIcon()}" alt="">` : t.glyph || (0, shared.ico)("message-square-text")}</span>
         <span class="body"><span class="name">${(0, shared.esc)(t.name)}</span><span class="sub">${(0, shared.esc)(t.sub)}</span></span>
         <span class="tick">${(0, shared.ico)("check")}</span>
       </button>`).join("") + `<p>${globalThis.CollieI18n?.t("qt.menuNote") ?? "已引用的段落会移到选中的会话。原有文字和附件留在各自的草稿里。"}</p>`;

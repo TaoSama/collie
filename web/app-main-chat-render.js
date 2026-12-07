@@ -135,7 +135,8 @@ collieApp.register(function* (shared) {
     if (busy) {
       // In Collie's own column, where its next message will appear.
       wk.className = "working-row say " + (r.status === "working" ? "working" : (0, shared.collieDot)(r.status));
-      if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="/icon.svg" alt=""></span><span class="wk-t">${(0, shared.esc)(busy)}</span>`;
+      const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "/icon-dark.svg" : "/icon.svg";
+      if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="${iconSrc}" alt=""></span><span class="wk-t">${(0, shared.esc)(busy)}</span>`;
     }
     wk.hidden = !busy;
     const active = shared.sup.workers.filter((w) => !w.ended);
@@ -172,7 +173,8 @@ collieApp.register(function* (shared) {
       const i1 = globalThis.CollieI18n?.t("chat.idea1Prompt") ?? "看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。";
       const i2 = globalThis.CollieI18n?.t("chat.idea2Prompt") ?? "每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。";
       const i3 = globalThis.CollieI18n?.t("chat.idea3Prompt") ?? "以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后再告诉我。";
-      html = `<div class="hello"><img src="/icon.svg" alt="">
+      const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "/icon-dark.svg" : "/icon.svg";
+      html = `<div class="hello"><img src="${iconSrc}" alt="">
         <h3>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.helloTitle") ?? "一个入口，管一群 agent")}</h3>
         <p>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.helloDesc") ?? "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。")}</p>
         ${renderRouterOnboarding(r)}<div class="ideas">

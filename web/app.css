@@ -235,7 +235,6 @@
   --mark-mix: 28%;
   color-scheme: dark;
 }
-:root[data-theme="dark"] .brand img, :root[data-theme="dark"] .blank img, :root[data-theme="dark"] .login-mark, :root[data-theme="dark"] .nav-ico img, :root[data-theme="dark"] .avatar img { filter: invert(1); }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }

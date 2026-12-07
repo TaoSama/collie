@@ -2,15 +2,21 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="64"
-    android:viewportHeight="64">
+    android:viewportWidth="24"
+    android:viewportHeight="24">
     <path
-        android:pathData="M9.5,31.5c6.5,-1.4 12,-3.2 17,-6.2c2.6,-3 5.2,-5 8.4,-5.9L38.4,10l6.4,10.4c4.6,3.2 7.2,8.4 7.4,14.6c0.2,3.6 1.4,6 2.8,8.2c-1.6,1.4 -2.4,3.4 -2.4,5.8c0,2.2 -0.6,4 -1.6,5.6 M9.5,31.5c1.2,2.6 4.6,4 10,4c3.4,0 6.4,1 8.8,3c-0.4,2.8 0.6,4.6 2.6,5.8c-0.8,2.2 -0.2,4.2 1.8,5.6c-0.2,1.8 0.4,3.2 1.6,4.4 M37,37c2,2.4 2.6,5.2 2,8.4 M44,35c2.2,2.6 3,5.6 2.4,9"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="3.6" />
+        android:pathData="M3.73,7.71C4.73,7.3 5.97,8.04 6.5,9.36C7.04,10.68 6.66,12.07 5.66,12.48C4.66,12.88 3.42,12.14 2.89,10.82C2.36,9.5 2.73,8.11 3.73,7.71Z"
+        android:fillColor="#FFFFFF" />
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M28.6,26.2a2,2 0,1 0,4 0a2,2 0,1 0,-4 0z" />
+        android:pathData="M8.97,3.44C10.08,3.28 11.15,4.35 11.36,5.82C11.57,7.3 10.83,8.62 9.72,8.78C8.61,8.93 7.54,7.87 7.33,6.39C7.12,4.91 7.86,3.59 8.97,3.44Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M15.03,3.44C16.14,3.59 16.88,4.91 16.67,6.39C16.46,7.87 15.39,8.93 14.28,8.78C13.17,8.62 12.43,7.3 12.64,5.82C12.85,4.35 13.92,3.28 15.03,3.44Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M20.27,7.71C21.27,8.11 21.64,9.5 21.11,10.82C20.58,12.14 19.34,12.88 18.34,12.48C17.34,12.07 16.96,10.68 17.5,9.36C18.03,8.04 19.27,7.3 20.27,7.71Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M12,11.5C15.07,11.5 17.98,13.99 17.98,16.9C17.98,18.89 16.48,20.13 14.66,20.13C13.58,20.13 12.83,19.55 12,19.55C11.17,19.55 10.42,20.13 9.34,20.13C7.52,20.13 6.02,18.89 6.02,16.9C6.02,13.99 8.93,11.5 12,11.5Z"
+        android:fillColor="#FFFFFF" />
 </vector>
