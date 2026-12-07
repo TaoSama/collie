@@ -149,7 +149,9 @@ func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFi
 			names[name] = doneDir + "/" + name
 		}
 	}
-	sp.flushPendingTaskArchives()
+	if err := sp.flushPendingTaskArchives(); errors.Is(err, errTaskArchivePersist) {
+		return nil, err
+	}
 	closed := sp.closedTaskDetails()
 	var newlyArchived []string
 	for name := range names {
@@ -162,6 +164,9 @@ func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFi
 	if len(newlyArchived) > 0 {
 		if err := sp.markTasksArchived(newlyArchived, time.Now()); err != nil {
 			log.Printf("persist archived task state: %v", err)
+			if errors.Is(err, errTaskArchivePersist) {
+				return nil, err
+			}
 		}
 	}
 	for name, task := range closed {

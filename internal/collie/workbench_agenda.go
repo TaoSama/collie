@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -194,6 +195,9 @@ func wbTaskMemoryLink(path string) string {
 }
 
 func (sp *Super) wbAgendaHistory(ctx context.Context, day wbAgendaDay) ([]wbAgendaRow, error) {
+	if err := sp.flushPendingTaskArchives(); errors.Is(err, errTaskArchivePersist) {
+		return nil, err
+	}
 	entries, err := sp.wbAgendaDecisionEntries(ctx, day)
 	if err != nil {
 		return nil, err
@@ -270,6 +274,9 @@ func (sp *Super) wbAgendaHistory(ctx context.Context, day wbAgendaDay) ([]wbAgen
 	if len(newlyArchived) > 0 {
 		if err := sp.markTasksArchived(newlyArchived, time.Now()); err != nil {
 			log.Printf("persist archived task state: %v", err)
+			if errors.Is(err, errTaskArchivePersist) {
+				return nil, err
+			}
 		}
 	}
 	return rows, nil

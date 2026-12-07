@@ -228,9 +228,17 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 
 // Archived tasks keep their delivery records under the original task path.
 func (sp *Super) taskDeliveryKeyLocked(path string) string {
+	key, _ := sp.resolveTaskDeliveryKeyLocked(path)
+	return key
+}
+
+func (sp *Super) resolveTaskDeliveryKeyLocked(path string) (string, error) {
 	if sp.hasPendingTaskArchivesLocked() {
 		if err := sp.flushPendingTaskArchivesLocked(); err != nil {
 			log.Printf("persist archived task state: %v", err)
+			if errors.Is(err, errTaskArchivePersist) {
+				return "", err
+			}
 		}
 	}
 	dir := sp.memDir()
@@ -238,40 +246,43 @@ func (sp *Super) taskDeliveryKeyLocked(path string) string {
 		task := sp.st.TaskFollowups[path]
 		info, err := os.Stat(filepath.Join(dir, path))
 		if err != nil || !info.Mode().IsRegular() {
-			return ""
+			return "", nil
 		}
 		if task == nil || task.ClosedAt.IsZero() {
-			return path
+			return path, nil
 		}
 		if task.Outcome == taskOutcomeDone && !sp.taskArchiveRecordedLocked(task) {
 			if _, err := os.Lstat(filepath.Join(dir, taskArchivePath(path))); os.IsNotExist(err) {
-				return path
+				return path, nil
 			}
 		}
-		return ""
+		return "", nil
 	}
 	name, archived := strings.CutPrefix(path, "tasks/done/")
 	key := "tasks/" + name
 	if !archived || !validTaskPath(key) {
-		return ""
+		return "", nil
 	}
 	task := sp.st.TaskFollowups[key]
 	if task == nil || task.ClosedAt.IsZero() || task.Outcome != taskOutcomeDone {
-		return ""
+		return "", nil
 	}
 	if _, err := os.Lstat(filepath.Join(dir, key)); !os.IsNotExist(err) {
-		return ""
+		return "", nil
 	}
 	info, err := os.Lstat(filepath.Join(dir, path))
 	if err != nil || !info.Mode().IsRegular() {
-		return ""
+		return "", nil
 	}
 	if task.ArchivedAt.IsZero() {
 		if err := sp.markTasksArchivedLocked([]string{key}, time.Now()); err != nil {
 			log.Printf("persist archived task state %s: %v", key, err)
+			if errors.Is(err, errTaskArchivePersist) {
+				return "", err
+			}
 		}
 	}
-	return key
+	return key, nil
 }
 
 type deliveryWorker struct {
@@ -336,7 +347,10 @@ func (sp *Super) taskDeliverySnapshot(path string) (TaskFollowup, *deliveryWorke
 }
 
 func (sp *Super) taskDeliverySnapshotLocked(path string) (TaskFollowup, *deliveryWorker, deliveryBinding, error) {
-	key := sp.taskDeliveryKeyLocked(path)
+	key, err := sp.resolveTaskDeliveryKeyLocked(path)
+	if err != nil {
+		return TaskFollowup{}, nil, deliveryBinding{}, err
+	}
 	if key == "" {
 		return TaskFollowup{}, nil, deliveryBinding{}, errTaskMissing
 	}
@@ -348,7 +362,7 @@ func (sp *Super) taskDeliverySnapshotLocked(path string) (TaskFollowup, *deliver
 	}
 	var raw string
 	var binding deliveryBinding
-	err := sp.db.QueryRow("SELECT v FROM kv WHERE k=?", "task-delivery:"+key).Scan(&raw)
+	err = sp.db.QueryRow("SELECT v FROM kv WHERE k=?", "task-delivery:"+key).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	} else if err == nil {
@@ -390,7 +404,10 @@ func (sp *Super) finishTaskDelivery(ctx context.Context, path string, task TaskF
 func (sp *Super) saveDeliveryBinding(path string, before, binding deliveryBinding) error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	key := sp.taskDeliveryKeyLocked(path)
+	key, err := sp.resolveTaskDeliveryKeyLocked(path)
+	if err != nil {
+		return err
+	}
 	if key == "" {
 		return errTaskMissing
 	}

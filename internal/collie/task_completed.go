@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -26,15 +27,32 @@ func (s *Server) superCompletedTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "provide one local day's from and to as RFC3339 timestamps"})
 		return
 	}
+	tasks, err := s.sup.completedTasksChecked(from, to)
+	if err != nil {
+		queuedWriteError(w, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.sup.completedTasks(from, to)})
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
 
 func (sp *Super) completedTasks(from, to time.Time) []completedTask {
+	tasks, err := sp.completedTasksChecked(from, to)
+	if err != nil {
+		log.Printf("persist archived task state: %v", err)
+	}
+	return tasks
+}
+
+func (sp *Super) completedTasksChecked(from, to time.Time) ([]completedTask, error) {
+	var persistErr error
 	sp.mu.Lock()
 	if sp.hasPendingTaskArchivesLocked() {
 		if err := sp.flushPendingTaskArchivesLocked(); err != nil {
 			log.Printf("persist archived task state: %v", err)
+			if errors.Is(err, errTaskArchivePersist) {
+				persistErr = err
+			}
 		}
 	}
 	var closures []TaskFollowup
@@ -84,6 +102,9 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 	if len(newlyArchived) > 0 {
 		if err := sp.markTasksArchived(newlyArchived, time.Now()); err != nil {
 			log.Printf("persist archived task state: %v", err)
+			if errors.Is(err, errTaskArchivePersist) && persistErr == nil {
+				persistErr = err
+			}
 		}
 	}
 	slices.SortFunc(tasks, func(a, b completedTask) int {
@@ -92,7 +113,7 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 		}
 		return strings.Compare(a.Path, b.Path)
 	})
-	return tasks
+	return tasks, persistErr
 }
 
 func taskArchivedOnDisk(memDir, path string) bool {

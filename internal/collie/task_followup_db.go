@@ -4,20 +4,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 )
 
 const pendingTaskArchivesFile = "pending-task-archives.json"
 
+var errTaskArchivePersist = errors.New("persist archived task state")
+
 type pendingArchiveStore struct {
 	loaded bool
+	dirty  bool
 	items  map[string]time.Time
 }
 
@@ -70,29 +71,37 @@ func (sp *Super) ensurePendingTaskArchivesLoadedLocked() {
 	}
 }
 
-func (sp *Super) savePendingTaskArchivesLocked() {
+func (sp *Super) savePendingTaskArchivesLocked() error {
 	path := sp.pendingTaskArchivesPath()
 	if path == "" {
-		return
+		sp.pendingTaskArchive.dirty = false
+		return nil
 	}
 	if len(sp.pendingTaskArchive.items) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			sp.pendingTaskArchive.dirty = true
 			log.Printf("remove pending task archives: %v", err)
+			return err
 		}
-		return
+		sp.pendingTaskArchive.dirty = false
+		return nil
 	}
 	b, err := json.Marshal(sp.pendingTaskArchive.items)
 	if err == nil {
 		err = replaceArchiveFile(path, b, 0o600)
 	}
 	if err != nil {
+		sp.pendingTaskArchive.dirty = true
 		log.Printf("save pending task archives: %v", err)
+		return err
 	}
+	sp.pendingTaskArchive.dirty = false
+	return nil
 }
 
 func (sp *Super) hasPendingTaskArchivesLocked() bool {
 	sp.ensurePendingTaskArchivesLoadedLocked()
-	return len(sp.pendingTaskArchive.items) > 0
+	return len(sp.pendingTaskArchive.items) > 0 || sp.pendingTaskArchive.dirty
 }
 
 func (sp *Super) taskArchiveRecordedLocked(task *TaskFollowup) bool {
@@ -107,9 +116,9 @@ func (sp *Super) taskArchiveRecordedLocked(task *TaskFollowup) bool {
 	return pending
 }
 
-func (sp *Super) recordPendingTaskArchiveLocked(path string, at time.Time) {
+func (sp *Super) recordPendingTaskArchiveLocked(path string, at time.Time) error {
 	if path == "" {
-		return
+		return nil
 	}
 	sp.ensurePendingTaskArchivesLoadedLocked()
 	if sp.pendingTaskArchive.items == nil {
@@ -117,8 +126,12 @@ func (sp *Super) recordPendingTaskArchiveLocked(path string, at time.Time) {
 	}
 	if prev, ok := sp.pendingTaskArchive.items[path]; !ok || prev.IsZero() {
 		sp.pendingTaskArchive.items[path] = at
-		sp.savePendingTaskArchivesLocked()
+		sp.pendingTaskArchive.dirty = true
 	}
+	if sp.pendingTaskArchive.dirty {
+		return sp.savePendingTaskArchivesLocked()
+	}
+	return nil
 }
 
 func (sp *Super) clearPendingTaskArchiveLocked(paths ...string) {
@@ -130,22 +143,27 @@ func (sp *Super) clearPendingTaskArchiveLocked(paths ...string) {
 			changed = true
 		}
 	}
-	if changed {
-		sp.savePendingTaskArchivesLocked()
+	if changed || sp.pendingTaskArchive.dirty {
+		_ = sp.savePendingTaskArchivesLocked()
 	}
 }
 
-func (sp *Super) flushPendingTaskArchives() {
+func (sp *Super) flushPendingTaskArchives() error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if err := sp.flushPendingTaskArchivesLocked(); err != nil {
+	err := sp.flushPendingTaskArchivesLocked()
+	if err != nil {
 		log.Printf("persist archived task state: %v", err)
 	}
+	return err
 }
 
 func (sp *Super) flushPendingTaskArchivesLocked() error {
 	sp.ensurePendingTaskArchivesLoadedLocked()
 	if len(sp.pendingTaskArchive.items) == 0 {
+		if sp.pendingTaskArchive.dirty {
+			return sp.savePendingTaskArchivesLocked()
+		}
 		return nil
 	}
 	paths := make([]string, 0, len(sp.pendingTaskArchive.items))
@@ -156,50 +174,12 @@ func (sp *Super) flushPendingTaskArchivesLocked() error {
 	return sp.markTasksArchivedLocked(paths, time.Now())
 }
 
-// moveFileNoReplace atomically moves src to dst without overwriting an existing dst.
-func moveFileNoReplace(src, dst string) error {
-	if err := os.Link(src, dst); err == nil {
-		if err := os.Remove(src); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			_ = os.Remove(dst)
-			return err
-		}
-		return nil
-	} else if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%w: archive file already exists", errTaskConflict)
-	} else if !errors.Is(err, syscall.EXDEV) && !errors.Is(err, syscall.EPERM) &&
-		!errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, errors.ErrUnsupported) {
-		return err
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: archive file already exists", errTaskConflict)
-		}
-		return err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(dst)
-		return errors.Join(copyErr, closeErr)
-	}
-	if err := os.Remove(src); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		_ = os.Remove(dst)
-		return err
-	}
-	return nil
-}
-
 // archiveTaskLocked archives a closed task in three recoverable stages:
 // persist ArchivingAt, atomically move the Markdown file into tasks/done/
-// without overwriting an existing destination, then persist ArchivedAt and
-// clear ArchivingAt. Version stays pinned to the closed version so retrying
-// the original archive request remains idempotent across failures and restarts.
+// without overwriting an existing destination or deleting a concurrently
+// replaced source, then persist ArchivedAt and clear ArchivingAt. Version stays
+// pinned to the closed version so retrying the original archive request remains
+// idempotent across failures and restarts.
 func (sp *Super) archiveTaskLocked(current *TaskFollowup, update TaskUpdate, now time.Time) (*TaskFollowup, error) {
 	if current.ClosedAt.IsZero() {
 		return nil, taskInvalid("close the task before archiving")
@@ -235,6 +215,11 @@ func (sp *Super) archiveTaskLocked(current *TaskFollowup, update TaskUpdate, now
 		// File was already moved earlier and only final ArchivedAt persistence failed.
 	case openMissing && archiveRegular:
 		// File is already in tasks/done/; finish persisting ArchivedAt.
+	case !current.ArchivingAt.IsZero() && openRegular && archiveRegular && os.SameFile(openInfo, archiveInfo):
+		// Interrupted same-FS hard-link move: both paths share one inode; remove redundant source name.
+		if err := os.Remove(openDisk); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 	case openRegular && archiveMissing:
 		stagedHere := false
 		if current.ArchivingAt.IsZero() {
@@ -274,7 +259,9 @@ func (sp *Super) archiveTaskLocked(current *TaskFollowup, update TaskUpdate, now
 	done.ArchivedAt = archivedAt
 	done.ArchivingAt = time.Time{}
 	if err := sp.saveTaskLocked(&done, nil, nil, nil); err != nil {
-		sp.recordPendingTaskArchiveLocked(current.Path, archivedAt)
+		if jErr := sp.recordPendingTaskArchiveLocked(current.Path, archivedAt); jErr != nil {
+			return nil, fmt.Errorf("%w: %w", errTaskArchivePersist, errors.Join(err, jErr))
+		}
 		return nil, err
 	}
 	sp.clearPendingTaskArchiveLocked(current.Path)
@@ -375,33 +362,36 @@ func (sp *Super) markTasksArchivedLocked(paths []string, now time.Time) error {
 	if len(updated) == 0 {
 		return nil
 	}
-	recordFailed := func() {
+	recordFailed := func(dbErr error) error {
+		var journalErr error
 		for _, task := range updated {
-			sp.recordPendingTaskArchiveLocked(task.Path, task.ArchivedAt)
+			if err := sp.recordPendingTaskArchiveLocked(task.Path, task.ArchivedAt); err != nil && journalErr == nil {
+				journalErr = err
+			}
 		}
+		if journalErr != nil {
+			return fmt.Errorf("%w: %w", errTaskArchivePersist, errors.Join(dbErr, journalErr))
+		}
+		return dbErr
 	}
 	if sp.db != nil {
 		tx, err := sp.db.Begin()
 		if err != nil {
-			recordFailed()
-			return err
+			return recordFailed(err)
 		}
 		defer tx.Rollback()
 		for _, task := range updated {
 			data, err := json.Marshal(task)
 			if err != nil {
-				recordFailed()
-				return err
+				return recordFailed(err)
 			}
 			if _, err := tx.Exec(`INSERT INTO task_followups(path,data) VALUES(?,?)
 				ON CONFLICT(path) DO UPDATE SET data=excluded.data`, task.Path, string(data)); err != nil {
-				recordFailed()
-				return err
+				return recordFailed(err)
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			recordFailed()
-			return err
+			return recordFailed(err)
 		}
 	}
 	cleared := make([]string, 0, len(updated))
@@ -413,8 +403,9 @@ func (sp *Super) markTasksArchivedLocked(paths []string, now time.Time) error {
 	return nil
 }
 
-// syncArchivedTasksLocked persists ArchivedAt for any pending archive retries
-// and any closed task whose Markdown file is exclusively in tasks/done/ on disk.
+// syncArchivedTasksLocked persists ArchivedAt for any pending archive retries,
+// completes any interrupted same-FS hard-link moves, and marks any closed task
+// whose Markdown file is exclusively in tasks/done/ on disk.
 func (sp *Super) syncArchivedTasksLocked(now time.Time) {
 	if sp.st == nil || len(sp.st.TaskFollowups) == 0 {
 		return
@@ -429,6 +420,9 @@ func (sp *Super) syncArchivedTasksLocked(now time.Time) {
 		if task.ClosedAt.IsZero() || !task.ArchivedAt.IsZero() {
 			continue
 		}
+		if !task.ArchivingAt.IsZero() {
+			finishInterruptedArchiveLink(dir, task.Path)
+		}
 		if taskArchivedOnDisk(dir, task.Path) {
 			paths = append(paths, task.Path)
 		}
@@ -438,6 +432,8 @@ func (sp *Super) syncArchivedTasksLocked(now time.Time) {
 		if err := sp.markTasksArchivedLocked(paths, now); err != nil {
 			log.Printf("persist archived task state: %v", err)
 		}
+	} else if sp.pendingTaskArchive.dirty {
+		_ = sp.savePendingTaskArchivesLocked()
 	}
 }
 
@@ -471,5 +467,7 @@ func (sp *Super) markArchivedFromDir(openNames, doneNames map[string]struct{}, n
 		if err := sp.markTasksArchivedLocked(paths, now); err != nil {
 			log.Printf("persist archived task state: %v", err)
 		}
+	} else if sp.pendingTaskArchive.dirty {
+		_ = sp.savePendingTaskArchivesLocked()
 	}
 }
