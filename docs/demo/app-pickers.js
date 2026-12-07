@@ -73,7 +73,7 @@ collieApp.register(function* (shared) {
     }
     if (sel._modelRetry) {
       html += `<button type="button" class="po" role="option" aria-selected="false" data-model-retry>
-        <span class="pl"><span>重试加载模型</span><small>${sel._modelRetry.hasModels ? "正显示上次可用的模型" : "没读到模型列表"}</small></span></button>`;
+        <span class="pl"><span>${globalThis.CollieI18n?.t("pick.retryModels") ?? "重试加载模型"}</span><small>${sel._modelRetry.hasModels ? (globalThis.CollieI18n?.t("pick.retryCached") ?? "正显示上次可用的模型") : (globalThis.CollieI18n?.t("pick.retryEmpty") ?? "没读到模型列表")}</small></span></button>`;
     }
     pickPop.innerHTML = html;
     const sheet = (0, shared.narrow)();
@@ -115,7 +115,7 @@ collieApp.register(function* (shared) {
     if (o.hasAttribute("data-model-retry")) {
       if (!sel._modelRetry) return;
       o.disabled = true;
-      o.querySelector(".pl > span").textContent = "正在加载模型…";
+      o.querySelector(".pl > span").textContent = globalThis.CollieI18n?.t("pick.loadingModels") ?? "正在加载模型…";
       await sel._modelRetry.load();
       if (pickOpen === sel) {
         if (sel.isConnected && !sel.hidden && !sel.disabled) openPick(sel);

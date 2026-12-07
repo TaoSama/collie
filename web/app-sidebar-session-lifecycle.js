@@ -26,10 +26,12 @@ collieApp.register(function* (shared) {
   if (!shared.SIDE_KINDS.some(([k]) => k === sideKind)) sideKind = "";
   // Folds of groupings that are gone are dropped.
   const sideFold = Object.fromEntries(Object.entries(shared.store.get("sideFold", {})).filter(([k]) => /^(status|p):/.test(k)));
-  const EXT_STATE = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
+  const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
+  const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.CollieI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.CollieI18n?.t("side.running") ?? "正在运行");
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
   const ENDED_RANK = 9; // ended and resting sessions sort after anything open
   const STATUS_GROUPS = [["attn", "需要你"], ["done", "完成未看"], ["going", "进行中"], ["idle", "空闲"], ["recent", "最近"], ["stopped", "已停止"], ["archived", "已归档"], ["term", "终端"]];
+  const groupLabel = (key, zh) => globalThis.CollieI18n?.t("side.grp." + key) ?? zh;
   // Worktrees live inside their repository: list them under it.
   const WORKTREE_RE = /^(.+?)\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/./;
   const repoOf = (cwd) => { const p = (cwd || "").replace(/\/+$/, ""); return p.match(WORKTREE_RE)?.[1] || p; };
@@ -86,11 +88,12 @@ collieApp.register(function* (shared) {
   function sideRows() {
     const many = (shared.state.machines || []).length > 1;
     const rowAttrs = (id, m) => ` data-row="${(0, shared.esc)(id)}"${m?.unread ? " data-unread" : ""}`;
-    const unreadDot = `<span class="dot done" title="未读"></span>`;
+    const unreadDot = `<span class="dot done" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.unread") ?? "未读")}"></span>`;
     const extPresentation = (e, m) => {
       const open = e.live && e.status === "idle";
-      const sub = [e.app || shared.KIND_LABEL[e.kind] || e.kind, many && e.machine ? (0, shared.machineName)(e.machine) : "", e.live && !open ? "" : (0, shared.ago)(e.updated || e.started)].filter(Boolean).join(" · ");
-      const dot = e.live ? `<span class="dot ${(0, shared.esc)(e.status || "unknown")}" title="${(0, shared.esc)(EXT_STATE[e.status] || "正在运行")}"></span>` : m?.unread ? unreadDot : "";
+      const appName = e.app ? (globalThis.CollieI18n?.localizeServerText?.(e.app) ?? e.app) : "";
+      const sub = [appName || shared.KIND_LABEL[e.kind] || e.kind, many && e.machine ? (0, shared.machineName)(e.machine) : "", e.live && !open ? "" : (0, shared.ago)(e.updated || e.started)].filter(Boolean).join(" · ");
+      const dot = e.live ? `<span class="dot ${(0, shared.esc)(e.status || "unknown")}" title="${(0, shared.esc)(extStateLabel(e.status))}"></span>` : m?.unread ? unreadDot : "";
       return { name: m?.title || (0, shared.extName)(e), sub, glyph: (0, shared.sessionGlyph)(e.kind, e.surface), dot, scheduled: e.scheduled, ended: !e.live };
     };
     const pane = (a, term) => {
@@ -163,9 +166,9 @@ collieApp.register(function* (shared) {
       const pinned = rows.filter((r) => r.pinned && r.bucket !== "attn");
       const rest = rows.filter((r) => !r.pinned || r.bucket === "attn");
       return [
-        { key: "attn", label: "需要你", rows: sortRows(rest.filter((r) => r.bucket === "attn")) },
-        { key: "pinned", label: "置顶", rows: sortRows([...pinned]) },
-        ...STATUS_GROUPS.filter(([k]) => k !== "attn").map(([key, label]) => ({ key, label, rows: sortRows(rest.filter((r) => r.bucket === key)) })),
+        { key: "attn", label: groupLabel("attn", "需要你"), rows: sortRows(rest.filter((r) => r.bucket === "attn")) },
+        { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortRows([...pinned]) },
+        ...STATUS_GROUPS.filter(([k]) => k !== "attn").map(([key, label]) => ({ key, label: groupLabel(key, label), rows: sortRows(rest.filter((r) => r.bucket === key)) })),
       ];
     }
     const pinned = rows.filter((r) => r.pinned && r.bucket !== "attn");
@@ -174,7 +177,7 @@ collieApp.register(function* (shared) {
     const by = new Map();
     for (const r of rows) {
       if (r.bucket === "attn" || r.pinned) continue;
-      const path = repoOf(r.projectDir || r.cwd), label = path ? (0, shared.base)(path) : "其他", key = r.machine + "\n" + label;
+      const path = repoOf(r.projectDir || r.cwd), label = path ? (0, shared.base)(path) : groupLabel("other", "其他"), key = r.machine + "\n" + label;
       if (!by.has(key)) by.set(key, { key, machine: r.machine, label, paths: new Set(), project: true, rows: [], last: 0 });
       const g = by.get(key);
       if (path) g.paths.add((0, shared.tilde)(path));
@@ -190,8 +193,8 @@ collieApp.register(function* (shared) {
       sortRows(g.rows);
     }
     return [
-      { key: "attn", label: "需要你", rows: sortRows(rows.filter((r) => r.bucket === "attn")) },
-      { key: "pinned", label: "置顶", rows: sortRows([...pinned]) },
+      { key: "attn", label: groupLabel("attn", "需要你"), rows: sortRows(rows.filter((r) => r.bucket === "attn")) },
+      { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortRows([...pinned]) },
       ...groups,
     ];
   }
@@ -236,7 +239,7 @@ collieApp.register(function* (shared) {
       if (!children.length) continue;
       const id = shared.esc(run.id), collapsed = foldedLeaders.has(run.id), tree = "leader-tree-" + id;
       row.html = render(row, {
-        toggle: `<button type="button" class="icon-btn leader-tree-toggle" data-leader-tree="${id}" aria-controls="${tree}" aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开子会话" : "收起子会话"}">${shared.ico("chevron-right")}</button>`,
+        toggle: `<button type="button" class="icon-btn leader-tree-toggle" data-leader-tree="${id}" aria-controls="${tree}" aria-expanded="${!collapsed}" aria-label="${shared.esc(collapsed ? (globalThis.CollieI18n?.t("side.expandChildren") ?? "展开子会话") : (globalThis.CollieI18n?.t("side.collapseChildren") ?? "收起子会话"))}">${shared.ico("chevron-right")}</button>`,
         list: `<ul class="list leader-tree" id="${tree}"${collapsed ? " hidden" : ""}>${children.join("")}</ul>`,
       });
     }
@@ -283,12 +286,14 @@ collieApp.register(function* (shared) {
     const rows = sideKind ? viewRows.filter((r) => kindOf(r) === sideKind || r.bucket === "attn") : viewRows;
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
-    const viewList = [["all", "全部"], ["status", "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, (0, shared.machineName)(id), online(id)]) : [])];
+    const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, (0, shared.machineName)(id), online(id)]) : [])];
     const viewHTML = viewList.map(([v, label, up]) =>
       `<button type="button" data-view="${(0, shared.esc)(v)}" class="${v === sideView ? "on" : ""}">${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
     const kinds = shared.SIDE_KINDS.filter(([v]) => nKind[v] || v === sideKind);
-    const chipsHTML = kinds.length < 2 && !sideKind ? "" : kinds.map(([v, label]) =>
-      `<button type="button" data-kind="${v}" class="${v === sideKind ? "on" : ""}">${label} <span class="k">${nKind[v] || 0}</span></button>`).join("");
+    const chipsHTML = kinds.length < 2 && !sideKind ? "" : kinds.map(([v, label]) => {
+      const text = v === "term" ? (globalThis.CollieI18n?.t("launch.shell") ?? label) : label;
+      return `<button type="button" data-kind="${v}" class="${v === sideKind ? "on" : ""}">${(0, shared.esc)(text)} <span class="k">${nKind[v] || 0}</span></button>`;
+    }).join("");
 
     const groupHTML = (g) => {
       const open = g.rows.filter((r) => r.rank < ENDED_RANK), ended = g.rows.filter((r) => r.rank >= ENDED_RANK);
@@ -301,21 +306,21 @@ collieApp.register(function* (shared) {
       const dflt = !!cold || (!g.project && g.key === "term" && sideKind !== "term");
       const folded = fk in sideFold ? sideFold[fk] : dflt;
       const busy = g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
-      const count = g.count ?? (busy ? `${busy} 个在跑` : g.rows.length || "");
+      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length || "");
       const archived = g.key === "archived";
       const chevron = archived
         ? `<svg class="archive-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="${folded ? "m4 2 4 4-4 4" : "m2 4 4 4 4-4"}"/></svg>` : "";
       const archiveAction = archived && (g.total || count)
-        ? '<button type="button" class="archive-delete-action" data-archive-delete>删除全部归档</button>' : "";
+        ? `<button type="button" class="archive-delete-action" data-archive-delete>${(0, shared.esc)(globalThis.CollieI18n?.t("side.deleteAllArchived") ?? "删除全部归档")}</button>` : "";
       const empty = g.key === "going" && !g.rows.length
-        ? `<li class="empty-hint">没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。</li>`
-        : archived && !archiveAction && cold.kind === sideKind ? '<li class="empty-hint">暂无已归档的会话</li>' : "";
+        ? `<li class="empty-hint">${(0, shared.esc)(globalThis.CollieI18n?.t("side.emptyGoing") ?? "没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。")}</li>`
+        : archived && !archiveAction && cold.kind === sideKind ? `<li class="empty-hint">${(0, shared.esc)(globalThis.CollieI18n?.t("side.emptyArchived") ?? "暂无已归档的会话")}</li>` : "";
       return `<details class="group ${g.project ? "proj" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
         <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(g, count, undefined, chevron)}</summary>${folded ? "" : archiveAction}
         <ul class="list ${g.key === "attn" ? "attn" : ""}">${[...open, ...shown].map((r) => r.html).join("")}${empty}${cold ? (cold.kind === sideKind && cold.next
-          ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">加载更多</button></li>` : "")
+          ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.CollieI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
           : g.key !== "pinned" && ended.length > shared.RECENT_N ?
-           `<li><button type="button" class="more-row" data-act="ext-more">${extAll ? "收起" : `还有 ${ended.length - shared.RECENT_N} 个`}</button></li>` : ""}</ul>
+           `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.CollieI18n?.t("side.showLess") ?? "收起") : (globalThis.CollieI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : ""}</ul>
       </details>`;
     };
     // 进行中 is always there when nothing runs, to say how to start one.
@@ -335,11 +340,11 @@ collieApp.register(function* (shared) {
         if (!count && !isOpen && !discoverable) continue;
         for (const row of cold) sideByRow.set(row.id, row);
         const terminal = groups.findIndex((g) => g.key === "term");
-        groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label, rows: cold, count, total: shared.lifecycleCounts.counts.archived_total });
+        groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label: groupLabel(key, label), rows: cold, count, total: shared.lifecycleCounts.counts.archived_total });
       }
     }
-    const html = labelLeaderSessions(groups, rows).map(groupHTML).join("") || `<p class="empty-hint">${sideKind === "term" ? "没有开着的终端。"
-      : sideKind ? "没有这个 agent 的会话。" : on !== null ? "这台电脑上没有会话。" : "没有会话。点右上角 + 新建，或让 Collie 派一个。"}</p>`;
+    const html = labelLeaderSessions(groups, rows).map(groupHTML).join("") || `<p class="empty-hint">${(0, shared.esc)(sideKind === "term" ? (globalThis.CollieI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
+      : sideKind ? (globalThis.CollieI18n?.t("side.emptyKind") ?? "没有这个 agent 的会话。") : on !== null ? (globalThis.CollieI18n?.t("side.emptyMachine") ?? "这台电脑上没有会话。") : (globalThis.CollieI18n?.t("side.emptyAll") ?? "没有会话。点右上角 + 新建，或让 Collie 派一个。"))}</p>`;
     const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
     if (box._html !== html) box.innerHTML = box._html = html;
     if (views._html !== viewHTML) views.innerHTML = views._html = viewHTML;

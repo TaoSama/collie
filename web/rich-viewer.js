@@ -1,13 +1,14 @@
 (() => {
   "use strict";
 
+  const tx = (k, zh) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, undefined, zh) : zh;
   const { svg: icon } = window.collieIcons;
   const { esc } = window.collieMarkdown;
   const zoomStep = 1.35;
   const narrow = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
 
   function updateSourceButton(button, showSource) {
-    const label = showSource ? "预览" : "源码";
+    const label = showSource ? tx("rich.preview", "预览") : tx("rich.source", "源码");
     button.setAttribute("aria-pressed", String(showSource));
     button.setAttribute("aria-label", label);
     button.title = label;
@@ -18,12 +19,12 @@
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const content = frame?.contentWindow;
-      if (!content) throw new Error("无法渲染图表");
+      if (!content) throw new Error(tx("rich.diagramFail", "无法渲染图表"));
       function receive(event) {
         if (event.source !== content || event.origin !== "null" || event.data?.type !== "collie-diagram-svg") return;
         window.removeEventListener("message", receive);
         if (typeof event.data.svg === "string" && event.data.svg) resolve(event.data.svg);
-        else reject(new Error("无法渲染图表"));
+        else reject(new Error(tx("rich.diagramFail", "无法渲染图表")));
       }
       window.addEventListener("message", receive, { signal });
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -54,20 +55,22 @@
     const dialog = document.createElement("dialog");
     dialog.className = "rich-dialog rich-viewer";
     dialog.setAttribute("aria-label", title);
+    const zoomOut = esc(tx("rich.zoomOut", "缩小")), zoomIn = esc(tx("rich.zoomIn", "放大"));
+    const dlSvg = esc(tx("rich.downloadSvg", "下载 SVG")), srcLbl = esc(tx("rich.source", "源码")), closeLbl = esc(tx("common.close", "关闭"));
     dialog.innerHTML = `
       <header class="rich-dialog-head"><strong title="${esc(title)}">${esc(title)}</strong>
         <span class="rich-actions">
-          <button type="button" data-zoom-out aria-label="缩小" title="缩小" disabled>−</button>
-          <output aria-label="缩放倍率">100%</output>
-          <button type="button" data-zoom-in aria-label="放大" title="放大" disabled>+</button>
-          <a data-download aria-label="下载 SVG" title="下载 SVG">${icon("arrow-down")}</a>
-          <button type="button" data-viewer-source aria-label="源码" title="源码" aria-pressed="false">${icon("file-code")}</button>
-          <button type="button" data-close aria-label="关闭" title="关闭" autofocus>${icon("x")}</button>
+          <button type="button" data-zoom-out aria-label="${zoomOut}" title="${zoomOut}" disabled>−</button>
+          <output aria-label="${esc(tx("rich.zoomScaleAria", "缩放倍率"))}">100%</output>
+          <button type="button" data-zoom-in aria-label="${zoomIn}" title="${zoomIn}" disabled>+</button>
+          <a data-download aria-label="${dlSvg}" title="${dlSvg}">${icon("arrow-down")}</a>
+          <button type="button" data-viewer-source aria-label="${srcLbl}" title="${srcLbl}" aria-pressed="false">${icon("file-code")}</button>
+          <button type="button" data-close aria-label="${closeLbl}" title="${closeLbl}" autofocus>${icon("x")}</button>
         </span>
       </header>
       <div class="rich-viewer-stage"><img class="is-svg" draggable="false" alt="${esc(title)}" hidden></div>
       <div class="rich-viewer-source" hidden>
-        <p class="rich-visual-note" role="status" hidden>无法预览图表</p>
+        <p class="rich-visual-note" role="status" hidden>${tx("rich.diagramPreviewFail", "无法预览图表")}</p>
         <pre></pre>
       </div>`;
 
@@ -138,7 +141,7 @@
         img.src = url;
         await img.decode();
         if (controller.signal.aborted) return;
-        if (!img.naturalWidth || !img.naturalHeight) throw new Error("图表没有可用尺寸");
+        if (!img.naturalWidth || !img.naturalHeight) throw new Error(tx("rich.noDiagramSize", "图表没有可用尺寸"));
         ready = true;
         img.hidden = false;
         fit();

@@ -48,7 +48,7 @@ collieApp.register(function* (shared) {
     launch(machine, entry, size) {
       (0, shared.openLauncher)({
         machine: machine.id,
-        prompt: `看一下 ${JSON.stringify(entry.path)}（${size}）能不能安全清理。先列出其中占用最大的内容、它们属于哪个项目以及清理建议，等我在会话里确认后再动手。路径仅作为文件名使用。`,
+        prompt: globalThis.CollieI18n?.t("mc.diskCleanPrompt", { path: JSON.stringify(entry.path), size }) ?? `看一下 ${JSON.stringify(entry.path)}（${size}）能不能安全清理。先列出其中占用最大的内容、它们属于哪个项目以及清理建议，等我在会话里确认后再动手。路径仅作为文件名使用。`,
       });
     },
   });
@@ -72,7 +72,7 @@ collieApp.register(function* (shared) {
       if (run.length) out.push(run);
       return out.filter((r) => r.length > 1);
     });
-    if (!runs.some((r) => r.length)) return `<div class="mc-wait">采样中…</div>`;
+    if (!runs.some((r) => r.length)) return `<div class="mc-wait">${globalThis.CollieI18n?.t("mc.sampling") ?? "采样中…"}</div>`;
     const max = Math.max(top, ...runs.flat(2).map((p) => p.v));
     const x = (t) => (((t - (end - SYS_SPAN)) / SYS_SPAN) * W).toFixed(1);
     const y = (v) => (H - 2 - (Math.max(0, v) / max) * (H - 4)).toFixed(1);
@@ -113,7 +113,7 @@ collieApp.register(function* (shared) {
   function metricsHTML(m) {
     const st = sysm.get(m.id), r = st?.r;
     if (!r) return "";
-    const key = `${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
+    const key = `${globalThis.CollieI18n?.getLang?.() || "zh"}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
     if (st.key !== key) st.key = key, st.html = drawMetrics(m.id, st, r);
     return st.html;
   }
@@ -128,16 +128,16 @@ collieApp.register(function* (shared) {
       <div class="mc-v ${cls}">${value}</div><div class="mc-d">${detail}</div>${chart}</div>`;
     const disks = (r.disks || []).map((d) => `${d.mount} ${ofText(d.used, d.total)}`).join("\n");
     return `<div class="mc-grid">
-      ${cell("CPU", pctText(last.cpu), last.load == null ? "" : "负载 " + num(last.load, 2), spark(pts, [{ color: "var(--c-cpu)", read: (p) => p.cpu }], 100, end, every), level(last.cpu, 75, 90))}
-      ${cell("内存", pctText(mem), ofText(last.mem_used, last.mem_total), spark(pts, [{ color: "var(--c-mem)", read: memPct }], 100, end, every), level(mem, 80, 90))}
-      ${cell("网络", `<span class="c-rx">↓</span> ${rateText(last.rx)}`, `<span class="c-tx">↑</span> ${rateText(last.tx)}`,
+      ${cell("CPU", pctText(last.cpu), last.load == null ? "" : (globalThis.CollieI18n?.t("mc.load", { val: num(last.load, 2) }) ?? ("负载 " + num(last.load, 2))), spark(pts, [{ color: "var(--c-cpu)", read: (p) => p.cpu }], 100, end, every), level(last.cpu, 75, 90))}
+      ${cell(globalThis.CollieI18n?.t("mc.mem") ?? "内存", pctText(mem), ofText(last.mem_used, last.mem_total), spark(pts, [{ color: "var(--c-mem)", read: memPct }], 100, end, every), level(mem, 80, 90))}
+      ${cell(globalThis.CollieI18n?.t("mc.net") ?? "网络", `<span class="c-rx">↓</span> ${rateText(last.rx)}`, `<span class="c-tx">↑</span> ${rateText(last.tx)}`,
         spark(pts, [{ color: "var(--c-rx)", read: (p) => p.rx }, { color: "var(--c-tx)", read: (p) => p.tx }], 1, end, every))}
-      ${cell("Token", `${tokText(tk.per_minute || 0)}/分`, `今天 ${tokText(tk.today || 0)}`, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, tk.minute + 60, 60))}
+      ${cell("Token", globalThis.CollieI18n?.t("mc.tokPerMin", { n: tokText(tk.per_minute || 0) }) ?? `${tokText(tk.per_minute || 0)}/分`, globalThis.CollieI18n?.t("mc.tokToday", { n: tokText(tk.today || 0) }) ?? `今天 ${tokText(tk.today || 0)}`, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, tk.minute + 60, 60))}
     </div>
-    ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="disk" title="${(0, shared.esc)(disks)}"><span class="mc-l">磁盘</span>
+    ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="disk" title="${(0, shared.esc)(disks)}"><span class="mc-l">${globalThis.CollieI18n?.t("mc.disk") ?? "磁盘"}</span>
       <span class="mc-bar"><i class="${level(disk, 80, 90)}" style="width:${disk.toFixed(1)}%"></i></span>
       <span class="mc-dv ${level(disk, 80, 90)}">${pctText(disk)}</span><span class="mc-d">${ofText(last.disk_used, last.disk_total)}</span>
-      <span class="mc-disk-link">去向${(0, shared.ico)("chevron-right")}</span></button>`}`;
+      <span class="mc-disk-link">${globalThis.CollieI18n?.t("mc.diskUsage") ?? "去向"}${(0, shared.ico)("chevron-right")}</span></button>`}`;
   }
 
   // What a computer is and has: the details under its card.
@@ -146,21 +146,21 @@ collieApp.register(function* (shared) {
     const row = (k, v) => v ? `<div class="mc-kv"><span>${k}</span><span>${v}</span></div>` : "";
     const up = sys.boot ? Math.floor((Date.now() / 1000 - sys.boot) / 86400) : null;
     const agents = shared.AGENT_KINDS.map(([k, label]) => !Array.isArray(m.agents) ? "" : m.agents.includes(k)
-      ? `<span>${(0, shared.esc)(label)} ${(0, shared.esc)(ver[k] || "")}</span>` : `<span class="tag attn" title="找不到 ${k} 命令：装一个，再重连这台电脑">没装 ${(0, shared.esc)(label)}</span>`).join("");
+      ? `<span>${(0, shared.esc)(label)} ${(0, shared.esc)(ver[k] || "")}</span>` : `<span class="tag attn" title="${(0, shared.esc)(globalThis.CollieI18n?.t("mc.missingAgentTitle", { cmd: k }) ?? `找不到 ${k} 命令：装一个，再重连这台电脑`)}">${(0, shared.esc)(globalThis.CollieI18n?.t("mc.missingAgent", { label }) ?? `没装 ${label}`)}</span>`).join("");
     const cmd = shared.INSTALL + (m.hub ? " hub" : " node");
     return `<div class="mc-more">
-      ${row("系统", (0, shared.esc)([sys.os || m.os, sys.kernel].filter(Boolean).join(" · ")))}
-      ${row("型号", (0, shared.esc)(sys.model || ""))}
-      ${row("CPU", (0, shared.esc)([sys.cpu, sys.cores ? sys.cores + " 核" : ""].filter(Boolean).join(" · ")))}
-      ${row("开机", up == null ? "" : `${(0, shared.when)(sys.boot * 1000)}（已运行 ${up} 天）`)}
-      ${row("磁盘", [...(r?.disks || []).map((d) => `<span class="mono">${(0, shared.esc)(d.mount)}</span> ${ofText(d.used, d.total)}`),
-        `<button type="button" class="mc-disk-link" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="disk">磁盘去向${(0, shared.ico)("chevron-right")}</button>`].join("<br>"))}
+      ${row(globalThis.CollieI18n?.t("mc.sys") ?? "系统", (0, shared.esc)([sys.os || m.os, sys.kernel].filter(Boolean).join(" · ")))}
+      ${row(globalThis.CollieI18n?.t("mc.model") ?? "型号", (0, shared.esc)(sys.model || ""))}
+      ${row("CPU", (0, shared.esc)([sys.cpu, sys.cores ? (globalThis.CollieI18n?.t("mc.cores", { n: sys.cores }) ?? (sys.cores + " 核")) : ""].filter(Boolean).join(" · ")))}
+      ${row(globalThis.CollieI18n?.t("mc.boot") ?? "开机", up == null ? "" : (globalThis.CollieI18n?.t("mc.uptime", { time: (0, shared.when)(sys.boot * 1000), days: up }) ?? `${(0, shared.when)(sys.boot * 1000)}（已运行 ${up} 天）`))}
+      ${row(globalThis.CollieI18n?.t("mc.disk") ?? "磁盘", [...(r?.disks || []).map((d) => `<span class="mono">${(0, shared.esc)(d.mount)}</span> ${ofText(d.used, d.total)}`),
+        `<button type="button" class="mc-disk-link" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="disk">${globalThis.CollieI18n?.t("mc.diskUsageFull") ?? "磁盘去向"}${(0, shared.ico)("chevron-right")}</button>`].join("<br>"))}
       ${row("Agent", `<span class="mc-tags">${agents}</span>`)}
-      ${row("herdr", m.online ? (0, shared.esc)(ver.herdr || "没检测到") : "")}
+      ${row("herdr", m.online ? (0, shared.esc)(ver.herdr || (globalThis.CollieI18n?.t("mc.herdrMissing") ?? "没检测到")) : "")}
       ${row("Collie", `<span class="mc-tags">${(0, shared.verTag)(m.version, latest, cmd)}</span>`)}
-      ${row("目录", m.home ? `<span class="mono">${(0, shared.esc)((0, shared.tilde)(m.home))}</span>` : "")}
-      ${(0, shared.updateRow)(m.version, latest, cmd, m.hub ? "装 hub 时加过 --url 等参数的话照样带上" : "", m.id, m.name)}
-      ${m.hub ? "" : `<div class="mc-acts"><button class="btn small danger" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">移除这台电脑</button></div>`}
+      ${row(globalThis.CollieI18n?.t("mc.dir") ?? "目录", m.home ? `<span class="mono">${(0, shared.esc)((0, shared.tilde)(m.home))}</span>` : "")}
+      ${(0, shared.updateRow)(m.version, latest, cmd, m.hub ? (globalThis.CollieI18n?.t("mc.hubArgsNote") ?? "装 hub 时加过 --url 等参数的话照样带上") : "", m.id, m.name)}
+      ${m.hub ? "" : `<div class="mc-acts"><button class="btn small danger" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">${globalThis.CollieI18n?.t("mc.removeMachine") ?? "移除这台电脑"}</button></div>`}
     </div>`;
   }
 
@@ -169,18 +169,19 @@ collieApp.register(function* (shared) {
     const sub = [sys.os || m.os, sys.cpu].filter(Boolean).join(" · ");
     const mine = shared.state.agents.filter((a) => (a.machine || "") === m.id && !(0, shared.isLocalRouter)(a));
     const busy = mine.filter((a) => (shared.RANK[a.status] ?? 3) <= 1).length;
-    const said = !m.online ? `离线 · 上次 ${(0, shared.when)(m.last_seen)}` : mine.length ? `${mine.length} 个 Agent${busy ? `，${busy} 个在工作` : ""}` : "没有 Agent";
+    const busyText = busy ? (globalThis.CollieI18n?.t("mc.agentBusy", { n: busy }) ?? `，${busy} 个在工作`) : "";
+    const said = !m.online ? (globalThis.CollieI18n?.t("mc.offlineLast", { time: (0, shared.when)(m.last_seen) }) ?? `离线 · 上次 ${(0, shared.when)(m.last_seen)}`) : mine.length ? (globalThis.CollieI18n?.t("mc.agentCount", { n: mine.length, busy: busyText }) ?? `${mine.length} 个 Agent${busyText}`) : (globalThis.CollieI18n?.t("mc.noAgents") ?? "没有 Agent");
     const shown = [...shared.AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);
     const open = mcOpen.has(m.id);
     return `<section class="mc ${m.online ? "" : "off"}">
       <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
-        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span>${(0, shared.isOld)(m.version, latest) ? '<span class="tag attn">可更新</span>' : ""}</div>
+        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.offline") ?? "离线")}</span>${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.CollieI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
         <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
       ${m.online ? metricsHTML(m) : ""}
       ${open ? detailsHTML(m, latest) : ""}
       <footer class="mc-f"><span>${said}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
-        <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}">${(0, shared.ico)("list-checks")}自检</button>
-        <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? "收起" : "详情"}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
+        <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}">${(0, shared.ico)("list-checks")}${globalThis.CollieI18n?.t("mc.diag") ?? "自检"}</button>
+        <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? (globalThis.CollieI18n?.t("mc.collapse") ?? "收起") : (globalThis.CollieI18n?.t("mc.details") ?? "详情")}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
     </section>`;
   }
 
@@ -198,15 +199,15 @@ collieApp.register(function* (shared) {
     const m = machineList(r).find((m) => m.id === machineDetail?.id);
     if (!m) return "";
     const st = sysm.get(m.id), sys = st?.r?.system || {}, sample = st?.samples.at(-1);
-    const sub = [sys.os || m.os, sys.cpu, sample?.mem_total && diskSize(sample.mem_total) + " 内存"].filter(Boolean).join(" · ");
+    const sub = [sys.os || m.os, sys.cpu, sample?.mem_total && (globalThis.CollieI18n?.t("mc.memSub", { size: diskSize(sample.mem_total) }) ?? (diskSize(sample.mem_total) + " 内存"))].filter(Boolean).join(" · ");
     const tab = machineDetail.tab, ds = diagnosticStates.get(m.id);
-    const tabs = [["disk", "磁盘"], ["diag", "自检"]].map(([key, label]) =>
+    const tabs = [["disk", globalThis.CollieI18n?.t("mc.disk") ?? "磁盘"], ["diag", globalThis.CollieI18n?.t("mc.diag") ?? "自检"]].map(([key, label]) =>
       `<button type="button" role="tab" id="mx-tab-${key}" aria-controls="mx-body" class="${key === tab ? "on" : ""}" aria-selected="${key === tab}" data-machine-tab="${key}">${label}</button>`).join("");
     return `<section id="mx" class="mx ${m.online ? "" : "off"}">
-      <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${(0, shared.ico)("chevron-left")}全部电脑</button></div>
+      <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${(0, shared.ico)("chevron-left")}${globalThis.CollieI18n?.t("mc.allMachines") ?? "全部电脑"}</button></div>
       <header class="mx-head"><span class="mc-ic">${(0, shared.ico)("laptop")}</span><div class="mx-t">
-        <div class="mx-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span></div>
-        <p class="mx-sub">${(0, shared.esc)(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="这台电脑">${tabs}</div></header>
+        <div class="mx-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.offline") ?? "离线")}</span></div>
+        <p class="mx-sub">${(0, shared.esc)(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="${globalThis.CollieI18n?.t("mc.thisMachine") ?? "这台电脑"}">${tabs}</div></header>
       <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
         ? ""
         : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: shared.INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
@@ -293,7 +294,7 @@ collieApp.register(function* (shared) {
     (0, shared.drawFleetUp)();
     try {
       ds.report = await (0, shared.api)(diagnosticsURL(id), {
-        method: "POST", signal, incomplete: "自检没有测完，请重试",
+        method: "POST", signal, incomplete: globalThis.CollieI18n?.t("mc.diagIncomplete") ?? "自检没有测完，请重试",
         progress(c) { ds.partial.push(c); (0, shared.drawFleetUp)(); },
       });
       ds.old = false;
@@ -316,27 +317,27 @@ collieApp.register(function* (shared) {
   function devBrowsers(r) {
       const browsers = r.devices.filter((d) => d.kind !== "machine");
       return `
-      <div class="card"><div class="card-h">${(0, shared.cardTitle)("smartphone", "手机和浏览器")}</div><ul class="rows">
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("smartphone", globalThis.CollieI18n?.t("dev.browsersTitle") ?? "手机和浏览器")}</div><ul class="rows">
         ${browsers.length ? browsers.map((d) => `<li class="row dev-row">
           <span class="dev-ico">${(0, shared.ico)(/iphone|ipad|android|手机|mobile/i.test(d.name) ? "smartphone" : "monitor")}</span>
-          <div><div class="meta"><b>${(0, shared.esc)(d.name)}</b>${d.current ? '<span class="tag">当前</span>' : ""}<span>最近 ${(0, shared.when)(d.last_seen)}</span></div></div>
-          <button class="btn small danger" data-del-dev="${(0, shared.esc)(d.id)}" data-name="${(0, shared.esc)(d.name)}">移除</button></li>`).join("")
-        : `<li class="empty-row with-ico">${(0, shared.ico)("smartphone")}<div>还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。</div></li>`}
+          <div><div class="meta"><b>${(0, shared.esc)(d.name)}</b>${d.current ? `<span class="tag">${globalThis.CollieI18n?.t("dev.current") ?? "当前"}</span>` : ""}<span>${globalThis.CollieI18n?.t("dev.lastSeen", { time: (0, shared.when)(d.last_seen) }) ?? `最近 ${(0, shared.when)(d.last_seen)}`}</span></div></div>
+          <button class="btn small danger" data-del-dev="${(0, shared.esc)(d.id)}" data-name="${(0, shared.esc)(d.name)}">${globalThis.CollieI18n?.t("dev.delDevOk") ?? "移除"}</button></li>`).join("")
+        : `<li class="empty-row with-ico">${(0, shared.ico)("smartphone")}<div>${globalThis.CollieI18n?.t("dev.noBrowsers") ?? "还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。"}</div></li>`}
       </ul></div>`;
   }
   const devHubs = () => `
-      <div class="card"><div class="card-h">${(0, shared.cardTitle)("server", "其他 hub")}</div><p class="pair-hint">别的网络里的 Collie hub（云电脑、家里的电脑）。和这台 hub 不通也没关系：只要这个浏览器能打开它，它的会话就会出现在侧栏里。</p>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("server", globalThis.CollieI18n?.t("dev.otherHubs") ?? "其他 hub")}</div><p class="pair-hint">${globalThis.CollieI18n?.t("dev.otherHubsHint") ?? "别的网络里的 Collie hub（云电脑、家里的电脑）。和这台 hub 不通也没关系：只要这个浏览器能打开它，它的会话就会出现在侧栏里。"}</p>
         <ul class="rows">${shared.hubs.map((h) => { const on = shared.remote.get(h.key)?.online; return `<li class="row dev-row">
           <span class="dot ${on ? "online" : "offline"}"></span>
-          <div><div class="meta"><b>${(0, shared.esc)(h.name)}</b><span>${on ? "在线" : "连不上"}</span></div><div class="text mono">${(0, shared.esc)(h.url)}</div></div>
-          <button class="btn small danger" data-del-hub="${(0, shared.esc)(h.key)}" data-name="${(0, shared.esc)(h.name)}">移除</button></li>`; }).join("")}
+          <div><div class="meta"><b>${(0, shared.esc)(h.name)}</b><span>${on ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.cantReach") ?? "连不上")}</span></div><div class="text mono">${(0, shared.esc)(h.url)}</div></div>
+          <button class="btn small danger" data-del-hub="${(0, shared.esc)(h.key)}" data-name="${(0, shared.esc)(h.name)}">${globalThis.CollieI18n?.t("dev.delDevOk") ?? "移除"}</button></li>`; }).join("")}
         </ul>
         <form id="add-hub" class="hub-add">
-          <input name="link" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="粘贴那个 hub「设备 → 连接」里手机的链接">
-          <input name="name" autocomplete="off" placeholder="叫它什么（可选）">
-          <button class="btn primary small">添加</button>
+          <input name="link" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("dev.addHubLinkPh") ?? "粘贴那个 hub「设备 → 连接」里手机的链接")}">
+          <input name="name" autocomplete="off" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("dev.addHubNamePh") ?? "叫它什么（可选）")}">
+          <button class="btn primary small">${globalThis.CollieI18n?.t("dev.add") ?? "添加"}</button>
         </form>
-        <p class="pair-hint muted">那个 hub 也要是 v0.2.4 以后的版本。</p>
+        <p class="pair-hint muted">${globalThis.CollieI18n?.t("dev.hubMinVer") ?? "那个 hub 也要是 v0.2.4 以后的版本。"}</p>
       </div>`;
   function devPairing(r) {
       const addrs = r.addresses || [];
@@ -349,29 +350,30 @@ collieApp.register(function* (shared) {
       const pm = fresh("machine") ? shared.pairing.machine : null;
       const nodeCmd = pm ? `collie node --hub ${nodeAddr} --code ${pm.code}` : "";
       const installCmd = pm ? `${shared.INSTALL} node --hub ${nodeAddr} --code ${pm.code}` : "";
-      const addrSel = addrs.length > 1 ? `<label class="addr-pick">用这个地址<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === phoneAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
+      const addrSel = addrs.length > 1 ? `<label class="addr-pick">${globalThis.CollieI18n?.t("dev.useAddr") ?? "用这个地址"}<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === phoneAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
+      const copyTitle = globalThis.CollieI18n?.t("common.copy") ?? "复制";
       return `
-      <p class="panel-intro">Collie 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。</p>
+      <p class="panel-intro">${globalThis.CollieI18n?.t("dev.pairIntro") ?? "Collie 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。"}</p>
 
       <div class="pair-grid">
         <div class="card pair-card">
-          <div class="card-h">${(0, shared.cardTitle)("smartphone", "连接手机或平板")}</div>
-          <div class="qr-wrap">${pb ? `<img class="qr" alt="配对二维码" src="demo-qr.png?text=${encodeURIComponent(phoneURL)}">`
-            : shared.browserCodeError ? '<button class="btn small" id="retry-browser-code">生成失败，重试</button>' : '<span role="status">正在生成二维码…</span>'}</div>
-          <p class="pair-hint">用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。${pb ? `<b>${(0, shared.left)(pb)}</b> 内有效，只能用一次。` : ""}</p>
-          <div class="code"><span>${(0, shared.esc)(phoneURL)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(phoneURL)}" title="复制"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+          <div class="card-h">${(0, shared.cardTitle)("smartphone", globalThis.CollieI18n?.t("dev.pairPhone") ?? "连接手机或平板")}</div>
+          <div class="qr-wrap">${pb ? `<img class="qr" alt="${globalThis.CollieI18n?.t("dev.qrAlt") ?? "配对二维码"}" src="demo-qr.png?text=${encodeURIComponent(phoneURL)}">`
+            : shared.browserCodeError ? `<button class="btn small" id="retry-browser-code">${globalThis.CollieI18n?.t("dev.qrRetry") ?? "生成失败，重试"}</button>` : `<span role="status">${globalThis.CollieI18n?.t("dev.qrLoading") ?? "正在生成二维码…"}</span>`}</div>
+          <p class="pair-hint">${globalThis.CollieI18n?.t("dev.qrHint") ?? "用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。"}${pb ? (globalThis.CollieI18n?.isEn?.() ? " " : "") + (globalThis.CollieI18n?.t("dev.validOnce", { left: (0, shared.left)(pb) }) ?? `<b>${(0, shared.left)(pb)}</b> 内有效，只能用一次。`) : ""}</p>
+          <div class="code"><span>${(0, shared.esc)(phoneURL)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(phoneURL)}" title="${copyTitle}"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
           ${addrSel}
         </div>
 
         <div class="card pair-card">
-          <div class="card-h">${(0, shared.cardTitle)("laptop", "连接一台电脑")}</div>
-          <p class="pair-hint">在要加入的电脑上运行以下命令。脚本会安装 Collie 发布版并启动后台服务。</p>
-          ${pm ? `<div class="code big"><span>${(0, shared.esc)(installCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(installCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
-               <p class="pair-hint">已经装了 collie 的话：</p>
-               <div class="code"><span>${(0, shared.esc)(nodeCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(nodeCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
-               <p class="pair-hint"><b>${(0, shared.left)(pm)}</b> 内有效，只能用一次。之后它会自动重连。</p>`
-             : `<button class="btn primary small" id="new-node-code">生成连接命令</button>`}
-          <p class="pair-hint muted">需要这台电脑能访问上面的地址（同一内网或 VPN）。</p>
+          <div class="card-h">${(0, shared.cardTitle)("laptop", globalThis.CollieI18n?.t("dev.pairMachine") ?? "连接一台电脑")}</div>
+          <p class="pair-hint">${globalThis.CollieI18n?.t("dev.pairMachineHint") ?? "在要加入的电脑上运行以下命令。脚本会安装 Collie 发布版并启动后台服务。"}</p>
+          ${pm ? `<div class="code big"><span>${(0, shared.esc)(installCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(installCmd)}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+               <p class="pair-hint">${globalThis.CollieI18n?.t("dev.alreadyInstalled") ?? "已经装了 collie 的话："}</p>
+               <div class="code"><span>${(0, shared.esc)(nodeCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(nodeCmd)}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+               <p class="pair-hint">${globalThis.CollieI18n?.t("dev.nodeValidOnce", { left: (0, shared.left)(pm) }) ?? `<b>${(0, shared.left)(pm)}</b> 内有效，只能用一次。之后它会自动重连。`}</p>`
+             : `<button class="btn primary small" id="new-node-code">${globalThis.CollieI18n?.t("dev.genNodeCmd") ?? "生成连接命令"}</button>`}
+          <p class="pair-hint muted">${globalThis.CollieI18n?.t("dev.nodeNetHint") ?? "需要这台电脑能访问上面的地址（同一内网或 VPN）。"}</p>
         </div>
       </div>`;
   }

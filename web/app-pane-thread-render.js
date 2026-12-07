@@ -30,19 +30,22 @@ collieApp.register(function* (shared) {
 
   function planHTML(steps) {
     const marks = {
-      pending: ["○", "待开始"], in_progress: ["◉", "进行中"], completed: ["✓", "已完成"],
-      skipped: ["–", "已跳过"], failed: ["!", "失败"],
+      pending: ["○", globalThis.CollieI18n?.t("pane.plan.pending") ?? "待开始"],
+      in_progress: ["◉", globalThis.CollieI18n?.t("pane.plan.in_progress") ?? "进行中"],
+      completed: ["✓", globalThis.CollieI18n?.t("pane.plan.completed") ?? "已完成"],
+      skipped: ["–", globalThis.CollieI18n?.t("pane.plan.skipped") ?? "已跳过"],
+      failed: ["!", globalThis.CollieI18n?.t("pane.plan.failed") ?? "失败"],
     };
     const done = steps.filter((step) => step.status === "completed").length;
     const active = steps.find((step) => step.status === "in_progress");
     const items = steps.map(({ text, status }) => {
       const [mark, label] = marks[status] || marks.pending;
-      return `<li class="${(0, shared.esc)(status)}"><span aria-label="${label}" role="img" title="${label}">${mark}</span>${(0, shared.esc)(text)}</li>`;
+      return `<li class="${(0, shared.esc)(status)}"><span aria-label="${(0, shared.esc)(label)}" role="img" title="${(0, shared.esc)(label)}">${mark}</span>${(0, shared.esc)(text)}</li>`;
     });
-    return `<summary>${ICON_MORE}<strong>计划</strong><span class="worker-plan-count">${done} / ${steps.length}</span>${active ? `<span class="worker-plan-current">${(0, shared.esc)(active.text)}</span>` : ""}</summary><ol>${items.join("")}</ol>`;
+    return `<summary>${ICON_MORE}<strong>${(0, shared.esc)(globalThis.CollieI18n?.t("pane.planTitle") ?? "计划")}</strong><span class="worker-plan-count">${done} / ${steps.length}</span>${active ? `<span class="worker-plan-current">${(0, shared.esc)(active.text)}</span>` : ""}</summary><ol>${items.join("")}</ol>`;
   }
 
-  function drawThread(msgs, el = (0, shared.$)("#thread"), empty = "还没有对话。发一条消息开始吧。") {
+  function drawThread(msgs, el = (0, shared.$)("#thread"), empty = globalThis.CollieI18n?.t("pane.emptyThread") ?? "还没有对话。发一条消息开始吧。") {
     el._anchored = false;
     const rest = el._restore;
     // Just opened: start at the latest message, unless restoring a scroll position.
@@ -106,10 +109,10 @@ collieApp.register(function* (shared) {
             if (group.active) {
               html += `<div class="worker-turn worker-turn-active"><div class="turn-body">${body}</div></div>`;
             } else {
-              const label = group.ms ? `已工作 ${(0, shared.took)(group.ms)}` : "已工作";
-              const count = group.steps ? ` · ${group.steps} 个步骤` : "";
-              const failures = group.failures.length ? ` · ${group.failures.length} 个失败` : "";
-              html += `<details class="turn worker-turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span>${label}${count}${failures}</span>${ICON_MORE}</summary><div class="turn-body">${body}</div></details>`;
+              const label = group.ms ? (globalThis.CollieI18n?.t("pane.workedFor", { dur: (0, shared.took)(group.ms) }) ?? `已工作 ${(0, shared.took)(group.ms)}`) : (globalThis.CollieI18n?.t("pane.worked") ?? "已工作");
+              const count = group.steps ? ` · ${globalThis.CollieI18n?.t("pane.stepsCount", { n: group.steps }) ?? `${group.steps} 个步骤`}` : "";
+              const failures = group.failures.length ? ` · ${globalThis.CollieI18n?.t("pane.failuresCount", { n: group.failures.length }) ?? `${group.failures.length} 个失败`}` : "";
+              html += `<details class="turn worker-turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span>${(0, shared.esc)(label + count + failures)}</span>${ICON_MORE}</summary><div class="turn-body">${body}</div></details>`;
             }
             cut();
           }
@@ -128,14 +131,14 @@ collieApp.register(function* (shared) {
         const turn = top && turns.get(i);
         if (turn) {
           const key = "turn" + i, body = walk(turn[0], false).join("");
-          html += `<details class="turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span class="n">已工作 ${(0, shared.took)(turn[1])}</span>${ICON_MORE}</summary>
+          html += `<details class="turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span class="n">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.workedFor", { dur: (0, shared.took)(turn[1]) }) ?? `已工作 ${(0, shared.took)(turn[1])}`)}</span>${ICON_MORE}</summary>
             <div class="turn-body">${body}</div></details>`;
           cut();
           continue;
         }
         if (m.kind === "compaction") {
           const key = "compact" + i;
-          html += `<details class="turn compaction" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>上下文已压缩 · 查看摘要${ICON_MORE}</summary>
+          html += `<details class="turn compaction" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${(0, shared.esc)(globalThis.CollieI18n?.t("pane.compacted") ?? "上下文已压缩 · 查看摘要")}${ICON_MORE}</summary>
             <div class="turn-body"><div class="msg assistant session-markdown">${(0, shared.md)(m.text, { session: true, rich: true })}</div></div></details>`;
           cut();
           i++;
@@ -152,7 +155,7 @@ collieApp.register(function* (shared) {
           const row = (t, k) => {
             const cls = t.error ? "err" : (pending(t) ? "pending" : "");
             return `<details class="tool ${cls}" data-i="${k}" ${open.has(String(k)) ? "open" : ""}>`
-              + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? '<span class="worker-tool-error">失败</span>' : ""}</summary>`
+              + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? `<span class="worker-tool-error">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.wstate.failed") ?? "失败")}</span>` : ""}</summary>`
               + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (worker ? worker.toolLinks(t, k) : "") + `</details>`;
           };
           // The adjacent running step already has its own visible live card.
@@ -164,7 +167,7 @@ collieApp.register(function* (shared) {
           }
           if (live) run.push(msgs[i]);
           const key = "run" + start;
-          const names = [...new Set(run.map((t) => t.name))].slice(0, 4).join("、");
+          const names = [...new Set(run.map((t) => t.name))].slice(0, 4).join(globalThis.CollieI18n?.isEn?.() ? ", " : "、");
           let runningIndex, failureIndex, errs = 0;
           run.forEach((t, k) => {
             if (pending(t)) runningIndex = k;
@@ -172,7 +175,7 @@ collieApp.register(function* (shared) {
           });
           const featured = runningIndex ?? failureIndex ?? run.length - 1;
           html += `<div class="tools"><details class="toolrun" data-i="${key}" ${open.has(key) ? "open" : ""}>
-            <summary><span class="n">${run.length} 个步骤</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${errs} 个出错</b>` : ""}</span></summary>
+            <summary><span class="n">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.stepsCount", { n: run.length }) ?? `${run.length} 个步骤`)}</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.errsCount", { n: errs }) ?? `${errs} 个出错`)}</b>` : ""}</span></summary>
             <div class="toolrun-body">${run.map((t, k) => k === featured ? "" : row(t, start + k)).join("")}</div>
           </details>${live ? "" : row(run[featured], start + featured)}</div>`;
           cut();
@@ -200,8 +203,8 @@ collieApp.register(function* (shared) {
             + (opts ? `<div class="opts">${opts}</div>` : "")
             + (m.output ? `<div class="answer">${(0, shared.esc)(m.output)}</div>`
               : open && !box ? (el.id === "x-thread" && /^cd-/.test(shared.extCur || "")
-                ? `<div class="where"><button type="button" class="btn small" data-act="ask-reveal">去 Claude 桌面版回答</button><span>这个对话框只能在电脑上答</span></div>`
-                : el.id === "thread" ? "" : `<div class="where">在电脑上的会话里回答</div>`) : "")
+                ? `<div class="where"><button type="button" class="btn small" data-act="ask-reveal">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.askRevealBtn") ?? "去 Claude 桌面版回答")}</button><span>${(0, shared.esc)(globalThis.CollieI18n?.t("pane.askRevealNote") ?? "这个对话框只能在电脑上答")}</span></div>`
+                : el.id === "thread" ? "" : `<div class="where">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.askOnComputer") ?? "在电脑上的会话里回答")}</div>`) : "")
             + `</div>`;
           cut();
           appendReceipt(i);
@@ -220,7 +223,7 @@ collieApp.register(function* (shared) {
     const blocks = walk(msgs.length, true);
     const earlier = el._earlier;
     if (earlier?.loading) {
-      blocks.unshift(`<div class="earlier-row">加载中…</div>`);
+      blocks.unshift(`<div class="earlier-row">${(0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`);
       blockMessages.unshift(null);
     }
     const sig = blocks.join("");
@@ -289,7 +292,7 @@ collieApp.register(function* (shared) {
     const el = (0, shared.$)("#thread");
     const was = (0, shared.nearBottom)(el) || !el.childElementCount;
     const v = (0, shared.find)(shared.current);
-    const note = v && v.is_agent ? `${(0, shared.esc)(shared.KIND_LABEL[v.kind] || v.kind)} 还没有可读取的会话记录，先显示终端输出` : "普通终端，这里显示终端输出";
+    const note = v && v.is_agent ? (0, shared.esc)(globalThis.CollieI18n?.t("pane.fallbackAgent", { kind: shared.KIND_LABEL[v.kind] || v.kind }) ?? `${shared.KIND_LABEL[v.kind] || v.kind} 还没有可读取的会话记录，先显示终端输出`) : (0, shared.esc)(globalThis.CollieI18n?.t("pane.fallbackShell") ?? "普通终端，这里显示终端输出");
     el.innerHTML = `<div class="fallback-note">${note}</div><pre class="termcard">${(0, shared.esc)((0, shared.cleanLog)(text))}</pre>`;
     (0, shared.stick)(el, was);
   }
@@ -401,7 +404,7 @@ collieApp.register(function* (shared) {
     }
     // No question: a dialog heads itself with its title ("Update available").
     const head = blocks.findIndex((b) => !b.code);
-    if (head < 0) return { q: "要继续吗？", blocks };
+    if (head < 0) return { q: globalThis.CollieI18n?.t("pane.askDefaultQ") ?? "要继续吗？", blocks };
     return { q: blocks[head].text, blocks: blocks.filter((_, k) => k !== head) };
   }
 
@@ -413,15 +416,15 @@ collieApp.register(function* (shared) {
     const needsSignature = !sig && a.choices?.length;
     const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${(0, shared.esc)(b.text)}</pre>` : `<p>${(0, shared.esc)(b.text)}</p>`).join("");
     return `<div class="ask" data-sig="${(0, shared.esc)(sig || "")}">
-      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>需要你确认</span><span class="spacer"></span>
-        <button data-raw>${shared.showRaw ? "收起终端" : "查看终端"}</button></div>
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
+        <button data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.CollieI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.CollieI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${(0, shared.approvalMarkHTML)(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${shared.showRaw ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
       ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${(0, shared.esc)(c.label)}">
           <span class="n">${(0, shared.esc)(c.text || i + 1)}</span><span class="l">${(0, shared.esc)(c.label)}${c.desc ? `<span class="d">${(0, shared.esc)(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
-        <div class="ask-keys"><button data-k="esc">Esc 取消</button></div>`
-      : needsSignature ? `<div class="ask-keys" role="status">正在核对选项…</div>`
-      : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">确认 ↵</button></div>`}
+        <div class="ask-keys"><button data-k="esc">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
+      : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
+      : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}
     </div>`;
   }
 

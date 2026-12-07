@@ -42,7 +42,7 @@ collieApp.register(function* (shared) {
   async function withFiles(fileBox, files, text, owner) {
     if (!files.length) return text;
     await fileBox.ready(files, owner);
-    if (files.some((f) => f.err)) throw new Error("有文件没传上去，点 ↻ 重传或移除后再发");
+    if (files.some((f) => f.err)) throw new Error(globalThis.CollieI18n?.t("pane.filesFailed") ?? "有文件没传上去，点 ↻ 重传或移除后再发");
     return attachText(text, files.map((f) => f.path));
   }
   // Bare image paths also get thumbnails. Markdown links keep their own
@@ -61,17 +61,17 @@ collieApp.register(function* (shared) {
     // Keep generated anchors out of file and image matching. Escaped text cannot contain HTML comments.
     const links = [];
     const escaped = (0, shared.replaceBareLinks)((0, shared.esc)(text), (html) => `<!--${links.push(html) - 1}-->`, true);
-    const files = escaped.replace(shared.FILE_RE, (_, pre, p) => `${pre}<a ${(0, shared.fileLinkAttrs)((0, shared.unesc)(p), p, "打开这个文件")}>${p}</a>`);
+    const files = escaped.replace(shared.FILE_RE, (_, pre, p) => `${pre}<a ${(0, shared.fileLinkAttrs)((0, shared.unesc)(p), p, globalThis.CollieI18n?.t("pane.openFileTitle") ?? "打开这个文件")}>${p}</a>`);
     return (0, shared.withImages)(files).replace(/<!--(\d+)-->/g, (_, i) => links[i]);
   }
   // A user message's attachments: images as thumbnails, other files by name
   // (not server paths).
-  const QUOTE_PREFIX_RE = /^> 引用 ([^：\n]{1,40})：([^\n]+)(?:\n\n|\n|$)/;
+  const QUOTE_PREFIX_RE = /^> (?:引用 ([^：\n]{1,40})：|Quoting ([^:\n]{1,40}): )([^\n]+)(?:\n\n|\n|$)/;
   function userText(t, selectable = false) {
     let quote = "";
     const qm = QUOTE_PREFIX_RE.exec(t);
     if (qm) {
-      quote = (0, shared.quoteLine)({ who: qm[1], text: qm[2] });
+      quote = (0, shared.quoteLine)({ who: qm[1] || qm[2], text: qm[3] });
       t = t.slice(qm[0].length);
     }
     const file = shared.fileQuotes.renderSent(t);
@@ -270,7 +270,7 @@ collieApp.register(function* (shared) {
     });
     const quoteBox = shared.fileQuotes.bindDraft(form, input, selectDraft, {
       narrowMQ: shared.narrowMQ,
-      name: () => (0, shared.describeFeedback)((0, shared.feedbackContext)(form))?.name || "当前会话",
+      name: () => (0, shared.describeFeedback)((0, shared.feedbackContext)(form))?.name || (globalThis.CollieI18n?.t("pane.currentSession") ?? "当前会话"),
       changed: shared.drawFeedback, save, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
     });
     form._quoteDrafts = () => drafts.values();
@@ -299,7 +299,7 @@ collieApp.register(function* (shared) {
       await draft.writing;
       const session = await draftSession;
       if (draft.revoked || draftsSignedOut || draft.machine !== node ||
-          (session != null && session !== await draftStorage.epoch())) throw new Error("分享会话已变更");
+          (session != null && session !== await draftStorage.epoch())) throw new Error(globalThis.CollieI18n?.t("pane.shareChanged") ?? "分享会话已变更");
       const before = draft.text, submits = draft.submits;
       const suffix = text ? (before ? "\n\n" : "") + text : "";
       const setText = (value) => { draft.text = value; draw(draft); };
@@ -386,7 +386,7 @@ collieApp.register(function* (shared) {
         if (active !== owner || draftsSignedOut || owner.revoked) return;
         if (text !== input.value || draftFilesDiffer(before.files, owner.files) ||
             !sameDraftReply(before.reply, owner.reply) || draftStorage.draftQuotesDiffer(before.quotes, owner.quotes)) {
-          (0, shared.toast)("草稿已更新，请确认后再发");
+          (0, shared.toast)(globalThis.CollieI18n?.t("pane.draftUpdated") ?? "草稿已更新，请确认后再发");
           return;
         }
       }
@@ -408,7 +408,7 @@ collieApp.register(function* (shared) {
 
   bindComposer((0, shared.$)("#composer"), (0, shared.$)("#input"), async (draft, ready, owner) => {
     const id = shared.current;
-    if (!id) throw new Error("没有选中会话");
+    if (!id) throw new Error(globalThis.CollieI18n?.t("pane.noSession") ?? "没有选中会话");
     const re = owner?.reply;
     if (re) { owner.reply = null; (0, shared.drawPaneReply)(owner); }
     const shown = re ? (0, shared.withQuotePrefix)(draft, re) : draft;
@@ -418,7 +418,7 @@ collieApp.register(function* (shared) {
         try {
           await (0, shared.api)((0, shared.paneURL)(id, "submit"), { body: { text } });
         } catch (err) {
-          throw new Error(err.message.includes("blocked") ? "agent 正在等你确认，先处理上面的确认卡片" : err.message);
+          throw new Error(err.message.includes("blocked") ? (globalThis.CollieI18n?.t("pane.agentBlocked") ?? "agent 正在等你确认，先处理上面的确认卡片") : err.message);
         }
       });
     } catch (err) {

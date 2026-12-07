@@ -129,6 +129,7 @@ collieApp.register(function* (shared) {
   document.addEventListener("visibilitychange", () => { if (document.hidden) saveSnap(); });
   addEventListener("pagehide", saveSnap);
   function showApp() {
+    (0, shared.setLoginError)?.(null);
     (0, shared.$)("#login").hidden = true;
     (0, shared.$)("#app").hidden = false;
     (0, shared.applySendShortcut)();
@@ -230,7 +231,7 @@ collieApp.register(function* (shared) {
   };
   const openShareTarget = async (row, text, files) => {
     if (row.src === "collie") await (0, shared.loadTargetDefault)();
-    else if (shareHostDown(row.machine) || !shareTargetLive(row)) throw new Error("分享会话已变更");
+    else if (shareHostDown(row.machine) || !shareTargetLive(row)) throw new Error(globalThis.CollieI18n?.t("share.targetChanged") ?? "分享会话已变更");
     (0, shared.replaceHash)(row.href);
     (0, shared.route)();
     if (row.src === "pane" && (0, shared.curMode)() !== "chat") (0, shared.setMode)("chat");
@@ -282,7 +283,7 @@ collieApp.register(function* (shared) {
     const t = q.get("t"), code = q.get("pair");
     if (t || code) {
       try { if (code) await (0, shared.pair)(code); else await (0, shared.login)(t); }
-      catch (err) { if (code) { (0, shared.$)("#login-error").textContent = err.message; } }
+      catch (err) { if (code) (0, shared.setLoginError)({ kind: "pair", raw: err.message }); }
       q.delete("t"); q.delete("pair");
       const rest = q.toString();
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);

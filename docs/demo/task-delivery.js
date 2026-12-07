@@ -1,5 +1,7 @@
 (() => {
   "use strict";
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const svg = window.collieIcons.svg;
   let markdown;
   const deliveryLink = /^#\/collie\?delivery=/;
@@ -14,7 +16,7 @@
 
 
   function action() {
-    return '<button type="button" class="chip tp-chip" data-task-delivery aria-haspopup="dialog" aria-controls="task-delivery">查看交付</button>';
+    return `<button type="button" class="chip tp-chip" data-task-delivery aria-haspopup="dialog" aria-controls="task-delivery">${tx("task.viewDelivery", "查看交付")}</button>`;
   }
 
   const diffEndpoint = (path) => "/api/super/task/delivery/diff?" + new URLSearchParams({ path });
@@ -62,20 +64,20 @@
           '<path class="task-delivery-slash-bg" d="m3 3 18 18"/><path d="m3 3 18 18"/></svg>') : icon}</span>`;
       };
       const bind = (off = false, unavailable = false) => {
-        const label = unavailable ? "重新绑定 GitHub PR" : off ? "当前分支无 PR，点击可手动绑定" : "暂无关联 PR，点击可手动绑定";
-        return `<button type="button" class="task-delivery-state" data-delivery-link aria-controls="task-delivery-link" aria-expanded="false">${glyph("git-pull-request", off)}<span>${label}</span></button>
+        const label = unavailable ? tx("deliv.rebindPR", "重新绑定 GitHub PR") : off ? tx("deliv.noBranchPR", "当前分支无 PR，点击可手动绑定") : tx("deliv.noPR", "暂无关联 PR，点击可手动绑定");
+        return `<button type="button" class="task-delivery-state" data-delivery-link aria-controls="task-delivery-link" aria-expanded="false">${glyph("git-pull-request", off)}<span>${esc(label)}</span></button>
           <form id="task-delivery-link" class="task-delivery-link" hidden>
-            <input type="url" id="task-delivery-url" aria-label="GitHub PR 链接" placeholder="PR 链接" value="${esc(result?.candidate || "")}" required>
-            <button class="btn small" type="submit">绑定</button>
+            <input type="url" id="task-delivery-url" aria-label="${esc(tx("deliv.prUrlAria", "GitHub PR 链接"))}" placeholder="${esc(tx("deliv.prUrlPlaceholder", "PR 链接"))}" value="${esc(result?.candidate || "")}" required>
+            <button class="btn small" type="submit">${esc(tx("deliv.bind", "绑定"))}</button>
             <p class="form-error" role="alert" hidden></p>
           </form>`;
       };
       if (!result) {
-        contents.innerHTML = '<p class="task-delivery-state muted" role="status">正在读取交付…</p>';
+        contents.innerHTML = `<p class="task-delivery-state muted" role="status">${esc(tx("deliv.loading", "正在读取交付…"))}</p>`;
         return;
       }
       if (result.status === "error") {
-        contents.innerHTML = '<p class="task-delivery-state" role="alert">无法读取交付，请重试。</p><button type="button" class="btn small" data-delivery-retry>重试</button>';
+        contents.innerHTML = `<p class="task-delivery-state" role="alert">${esc(tx("deliv.err", "无法读取交付，请重试。"))}</p><button type="button" class="btn small" data-delivery-retry>${esc(tx("common.retry", "重试"))}</button>`;
         return;
       }
       const { pr, branch, change, artifacts = [] } = result;
@@ -91,23 +93,23 @@
       } else {
         summary = branch ? `<div class="task-delivery-branch">
           ${glyph("git-branch")}<div><div class="task-delivery-branch-head"><strong>${esc(branch.name)}</strong>
-          <small class="task-delivery-branch-status">${branch.merged ? `已合入 ${esc(branch.merged)}` : "已推送"}</small></div>
+          <small class="task-delivery-branch-status">${esc(branch.merged ? tx("deliv.mergedInto", "已合入 {branch}", { branch: branch.merged }) : tx("deliv.pushed", "已推送"))}</small></div>
           <div class="task-delivery-commit"><code title="${esc(branch.sha)}">${esc(branch.sha.slice(0, 7))}</code><span>${esc(branch.title)}</span></div></div>
         </div>` : "";
         summary += bind(result.status === "none");
       }
       const kinds = {
-        html: ["交互稿", "presentation"], image: ["图片", "smartphone"],
-        document: ["文档", "file-text"], file: ["文件", "file"], change: ["改动", "file-text"],
-        report: ["验收报告", "list-checks"], screenshot: ["截图", "smartphone"],
+        html: [tx("deliv.kind.html", "交互稿"), "presentation"], image: [tx("deliv.kind.image", "图片"), "smartphone"],
+        document: [tx("deliv.kind.document", "文档"), "file-text"], file: [tx("deliv.kind.file", "文件"), "file"], change: [tx("deliv.kind.change", "改动"), "file-text"],
+        report: [tx("deliv.kind.report", "验收报告"), "list-checks"], screenshot: [tx("deliv.kind.screenshot", "截图"), "smartphone"],
       };
       function row(file, attr) {
         const [kind, icon] = kinds[file.kind] || kinds.file;
         const name = file.version ? file.name.replace(/\.[^.]+$/, "") : file.name;
         const version = file.version ? `<code title="${esc(file.version)}">${esc(file.version.slice(0, 7))}</code>` : "";
         return `<li><button type="button" class="task-delivery-row task-delivery-artifact" ${attr} title="${esc(file.path || file.name)}">
-          ${glyph(icon)}<span><small>${kind}</small><span class="task-delivery-artifact-title"><strong>${esc(name)}</strong>
-          ${version}${file.old ? '<span class="task-delivery-old">旧</span>' : ""}</span></span>${svg("chevron-right")}
+          ${glyph(icon)}<span><small>${esc(kind)}</small><span class="task-delivery-artifact-title"><strong>${esc(name)}</strong>
+          ${version}${file.old ? `<span class="task-delivery-old">${esc(tx("deliv.old", "旧"))}</span>` : ""}</span></span>${svg("chevron-right")}
         </button></li>`;
       }
       const current = [], evidence = [], previous = [];
@@ -115,14 +117,14 @@
         const group = file.old ? previous : file.version ? evidence : current;
         group.unshift(row(file, `data-delivery-file="${index}"`));
       });
-      if (change) current.unshift(row({ kind: "change", name: change.title || "代码改动" }, "data-delivery-diff"));
+      if (change) current.unshift(row({ kind: "change", name: change.title || tx("deliv.codeChanges", "代码改动") }, "data-delivery-diff"));
       const rows = [...current, ...evidence].join("");
-      const old = previous.length ? `<details class="task-delivery-history"><summary>旧版证据 <span class="muted">${previous.length} 项</span></summary>
+      const old = previous.length ? `<details class="task-delivery-history"><summary>${esc(tx("deliv.oldEvidence", "旧版证据"))} <span class="muted">${esc(tx("deliv.countItems", "{n} 项", { n: previous.length }))}</span></summary>
         <ul>${previous.join("")}</ul></details>` : "";
       contents.innerHTML = summary + (rows || old ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
-        <h4 id="task-delivery-files">最新成果</h4>${rows ? `<ul>${rows}</ul>` : ""}
+        <h4 id="task-delivery-files">${esc(tx("deliv.latestArtifacts", "最新成果"))}</h4>${rows ? `<ul>${rows}</ul>` : ""}
         ${old}
-      </section>` : '<p class="task-delivery-artifacts task-delivery-empty">本轮暂无可打开的成果</p>');
+      </section>` : `<p class="task-delivery-artifacts task-delivery-empty">${esc(tx("deliv.empty", "本轮暂无可打开的成果"))}</p>`);
     }
 
     async function open(path, title, panelState, onClose) {
@@ -235,11 +237,19 @@
   }
 
   function prHTML(pr, esc, dark) {
-    const status = { open: "开放中", closed: "已关闭", merged: "已合并", draft: "草稿" }[pr.status] || "";
+    const statusMap = {
+      open: tx("deliv.pr.open", "开放中"),
+      closed: tx("deliv.pr.closed", "已关闭"),
+      merged: tx("deliv.pr.merged", "已合并"),
+      draft: tx("deliv.pr.draft", "草稿"),
+    };
+    const status = statusMap[pr.status] || "";
+    const docLang = globalThis.CollieI18n?.isEn?.() ? "en" : "zh-CN";
+    const descLbl = esc(tx("deliv.pr.desc", "说明"));
     markdown ||= window.collieMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
     const body = pr.body && markdown(pr.body.replace(/<!--[^]*?-->/g, ""))
       .replace(/<li>\[([ xX])\]\s*/g, (_, mark) => `<li class="task"><input type="checkbox" disabled${mark.trim() ? " checked" : ""}> `);
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+    return `<!doctype html><html lang="${docLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
       :root { color-scheme: ${dark ? "dark" : "light"}; color: CanvasText; background: Canvas; font: 14px/1.6 system-ui, sans-serif; }
       body { padding: 16px; overflow-wrap: anywhere; }
       h1 { font-size: 1.35em; line-height: 1.3; margin: 0 0 10px; }
@@ -254,11 +264,11 @@
       table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
       td, th { padding: 4px 8px; border: 1px solid color-mix(in srgb, CanvasText 16%, Canvas); }
       </style></head><body><h1>${esc(pr.title || "GitHub PR")}</h1>
-      ${status ? `<span class="status">${status}</span>` : ""}
-      <p class="meta">分支 <code>${esc(pr.base)}</code> ← <code>${esc(pr.head_ref)}</code></p>
-      <p class="meta">提交 <code>${esc(pr.head?.slice(0, 7))}</code></p>
-      <p>${esc(pr.files)} 个文件 · +${esc(pr.additions)} −${esc(pr.deletions)}</p>
-      ${body ? `<hr><section class="description" aria-label="说明"><h2>说明</h2>${body}</section>` : ""}</body></html>`;
+      ${status ? `<span class="status">${esc(status)}</span>` : ""}
+      <p class="meta">${esc(tx("deliv.pr.branch", "分支"))} <code>${esc(pr.base)}</code> ← <code>${esc(pr.head_ref)}</code></p>
+      <p class="meta">${esc(tx("deliv.pr.commit", "提交"))} <code>${esc(pr.head?.slice(0, 7))}</code></p>
+      <p>${esc(tx("deliv.pr.files", "{n} 个文件", { n: pr.files }))} · +${esc(pr.additions)} −${esc(pr.deletions)}</p>
+      ${body ? `<hr><section class="description" aria-label="${descLbl}"><h2>${descLbl}</h2>${body}</section>` : ""}</body></html>`;
   }
 
   window.collieTaskDelivery = { action, create, deliveryLink, deliveryPath, diffEndpoint, prHTML };

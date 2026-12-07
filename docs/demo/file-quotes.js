@@ -1,13 +1,19 @@
 (() => {
   "use strict";
 
+  const tx = (k, zh, v) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const { esc } = collieMarkdown;
   const { headingOf, matchHTML, validSelection } = collieHTMLSelection;
   const CHANNEL = "collie-file-quotes";
 
-  const lineLabel = (a, b) => a === b ? `第 ${a} 行` : `第 ${a}–${b} 行`;
-  const where = (q) => q.a ? lineLabel(q.a, q.b) : `「${q.heading || "报告"}」一节`;
-  const versionLabel = (q) => q.partial ? `${q.version}（预览）` : q.version;
+  const lineLabel = (a, b) => a === b ? tx("qt.lineSingle", "第 {a} 行", { a }) : tx("qt.lineRange", "第 {a}–{b} 行", { a, b });
+  const where = (q) => q.a ? lineLabel(q.a, q.b) : tx("qt.section", "「{heading}」一节", { heading: q.heading || tx("qt.reportFallback", "报告") });
+  const versionLabel = (q) => q.partial ? tx("qt.previewTag", "{ver}（预览）", { ver: q.version }) : q.version;
+  // Wire format sent to agents and parsed back by renderSent stays canonical.
+  const wireWhere = (q) => q.a ? (q.a === q.b ? `第 ${q.a} 行` : `第 ${q.a}–${q.b} 行`) : `「${q.heading || "报告"}」一节`;
+  const wireVersionLabel = (q) => q.partial ? `${q.version}（预览）` : q.version;
   const timeLabel = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   const fileKey = (q) => JSON.stringify([q.machine, q.path]);
   const version = async (blob) => {
@@ -19,7 +25,7 @@
     if (!quotes.length) return extra;
     return quotes.map((q, i) =>
       (q.kind === "chat" ? `[引用 ${i + 1}] 聊天消息 ${q.entry} · ${q.who} · ${timeLabel(q.at)}\n` :
-      `[引用 ${i + 1}] ${q.node}:${q.path} · ${where(q)} · 版本 ${versionLabel(q)}（${timeLabel(q.at)} 读取）\n`) +
+      `[引用 ${i + 1}] ${q.node}:${q.path} · ${wireWhere(q)} · 版本 ${wireVersionLabel(q)}（${timeLabel(q.at)} 读取）\n`) +
       q.text.split("\n").map((l) => "> " + l).join("\n") + (q.note?.trim() ? "\n意见：" + q.note.trim() : "")
     ).concat(extra.trim() || []).join("\n\n");
   };
@@ -40,9 +46,17 @@
       const note = /^意见：([^\n]*)(?:\n|$)/.exec(text);
       if (note) text = text.slice(note[0].length);
       text = text.replace(/^\n/, "");
+      const locLabel = (raw) => {
+        if (!globalThis.CollieI18n?.isEn?.()) return raw;
+        const lm = /^第 (\d+)(?:–(\d+))? 行$/.exec(raw);
+        if (lm) return lm[2] ? lineLabel(lm[1], lm[2]) : lineLabel(lm[1], lm[1]);
+        const sm = /^「([^\n]+)」一节$/.exec(raw);
+        if (sm) return tx("qt.section", "「{heading}」一节", { heading: sm[1] });
+        return raw;
+      };
       const source = chat
-        ? `<a class="re-who" href="#" data-chat-source="${esc(h[1])}" aria-label="查看 ${esc(h[2])} ${esc(h[3])} 的原消息">${esc(h[2])} · ${esc(h[3])}</a>`
-        : `<span class="re-who">${esc(h[1].split("/").pop())} · ${esc(h[2])}</span>`;
+        ? `<a class="re-who" href="#" data-chat-source="${esc(h[1])}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: h[2], time: h[3] }))}">${esc(h[2])} · ${esc(h[3])}</a>`
+        : `<span class="re-who">${esc(h[1].split("/").pop())} · ${esc(locLabel(h[2]))}</span>`;
       const preview = `<span class="q-t">${source}<span class="q-excerpt">${esc(snippet.replace(/\s+/g, " "))}</span></span>`;
       quotes.push(`<div class="re${chat ? " chat-quote-sent" : ""}" title="${esc(snippet)}">${preview}${note ? `<span class="q-r">${esc(note[1])}</span>` : ""}</div>`);
     }
@@ -86,9 +100,10 @@
     bar.className = "qbar";
     bar.hidden = true;
     bar.setAttribute("role", "toolbar");
-    bar.setAttribute("aria-label", "选中的原文");
+    bar.setAttribute("data-i18n-aria", "qt.toolbarAria");
+    bar.setAttribute("aria-label", tx("qt.toolbarAria", "选中的原文"));
     bar.innerHTML = `<span class="q-where"></span><span class="q-sep"></span>
-      <button type="button" data-quote-copy>${icon("copy")}复制</button><button type="button" class="q-main">${icon("quote")}引用到输入框</button>`;
+      <button type="button" data-quote-copy>${icon("copy")}<span data-i18n="common.copy">${tx("common.copy", "复制")}</span></button><button type="button" class="q-main">${icon("quote")}<span data-i18n="qt.quoteToInput">${tx("qt.quoteToInput", "引用到输入框")}</span></button>`;
     document.body.append(bar);
     let pending = null, gutter = null, timer, committing = false;
     const hide = () => {
@@ -101,7 +116,7 @@
     function show(sel, cur, band) {
       pending?.band?.remove();
       pending = { ...sel, cur, band };
-      bar.querySelector(".q-where").textContent = where(sel) + (sel.html && sel.a ? "（按原文匹配）" : "");
+      bar.querySelector(".q-where").textContent = where(sel) + (sel.html && sel.a ? tx("qt.matchedSource", "（按原文匹配）") : "");
       bar.hidden = false;
       changed();
       move();
@@ -199,7 +214,7 @@
       committing = true;
       const { cur, text, a, b, heading, copyText } = pending;
       try {
-        if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, "已复制选中的文字");
+        if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, tx("qt.copiedSelected", "已复制选中的文字"));
         else await add({ a, b, heading, text, version: cur.version, partial: cur.partial, node: cur.node,
           path: cur.path, machine: cur.machine, at: cur.at, code: cur.code }, getView());
         if (pending?.cur === cur && pending.text === text) {
@@ -253,7 +268,7 @@
     box.hidden = true;
     form.querySelector(".cbox").prepend(box);
     const mainChat = form.id === "super-composer";
-    const quotePlaceholder = () => mainChat && narrowMQ.matches ? "整体还想说的（可不填）" : "整体还想说的（可不填），Enter 发送";
+    const quotePlaceholder = () => mainChat && narrowMQ.matches ? tx("qt.placeholderMobile", "整体还想说的（可不填）") : tx("qt.placeholderDesktop", "整体还想说的（可不填），Enter 发送");
     let placeholder = input.placeholder;
     let override = "";
     const syncPlaceholder = () => {
@@ -298,14 +313,16 @@
       const caret = focused?.tagName === "INPUT" ? [focused.selectionStart, focused.selectionEnd] : null;
       box.hidden = !list.length;
       if (!list.length) summaryOpen = false;
-      box.innerHTML = list.length ? `<div class="qd-head"><b class="qd-count">${list.length} 段引用</b>${mainChat ? `<button type="button" class="chat-quote-toggle" aria-controls="chat-quote-drafts">${list.length} 段引用 ${collieIcons.svg("chevron-down")}</button>` : ""}<span class="qd-destination">· 发到「${esc(name())}」</span><span class="spacer"></span><button type="button" data-q-remove>全部移除</button></div><div class="qd-rows"${mainChat ? ' id="chat-quote-drafts"' : ""}>` + list.map((q, i) => `
+      const countText = tx("qt.count", "{n} 段引用", { n: list.length });
+      const removeOneLabel = esc(tx("qt.removeOneAria", "移除这段引用"));
+      box.innerHTML = list.length ? `<div class="qd-head"><b class="qd-count">${countText}</b>${mainChat ? `<button type="button" class="chat-quote-toggle" aria-controls="chat-quote-drafts">${countText} ${collieIcons.svg("chevron-down")}</button>` : ""}<span class="qd-destination">${esc(tx("qt.dest", "· 发到「{name}」", { name: name() }))}</span><span class="spacer"></span><button type="button" data-q-remove>${tx("qt.removeAll", "全部移除")}</button></div><div class="qd-rows"${mainChat ? ' id="chat-quote-drafts"' : ""}>` + list.map((q, i) => `
         <div class="qd-it">
           <div class="qd-src"><span class="n">${i + 1}</span>${q.kind === "chat" ?
-            `<a class="f chat-quote-source" href="#" data-chat-source="${esc(q.entry)}" aria-label="查看 ${esc(q.who)} ${timeLabel(q.at)} 的原消息">${esc(q.who)} · ${timeLabel(q.at)}</a>` :
-            `<span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · 版本 " + versionLabel(q) + " · " + timeLabel(q.at) + " 读取")}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span>`}<span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="移除这段引用" title="移除这段引用">×</button></div>
+            `<a class="f chat-quote-source" href="#" data-chat-source="${esc(q.entry)}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: q.who, time: timeLabel(q.at) }))}">${esc(q.who)} · ${timeLabel(q.at)}</a>` :
+            `<span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · " + versionLabel(q) + " · " + timeLabel(q.at))}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span>`}<span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="${removeOneLabel}" title="${removeOneLabel}">×</button></div>
           <div class="qd-q${q.code ? " mono-q" : ""}${list.length > 1 ? " one" : ""}">${esc(q.text)}</div>
-          ${q.latest && q.latest !== q.version ? `<div class="qd-warn">文件在你引用后更新了（${esc(q.version)} → ${esc(q.latest)}）。发出去的仍是你看到的那版原文。<button type="button" data-q-open="${q.id}">看新版</button></div>` : ""}
-          <input class="qd-note" data-id="${q.id}" placeholder="${mainChat ? "写意见（可不填）" : "这段要改什么（可不填）"}" value="${esc(q.note || "")}" aria-label="对第 ${i + 1} 段的意见">
+          ${q.latest && q.latest !== q.version ? `<div class="qd-warn">${esc(tx("qt.staleWarn", "文件在你引用后更新了（{old} → {next}）。发出去的仍是你看到的那版原文。", { old: q.version, next: q.latest }))}<button type="button" data-q-open="${q.id}">${tx("qt.viewNewer", "看新版")}</button></div>` : ""}
+          <input class="qd-note" data-id="${q.id}" placeholder="${esc(mainChat ? tx("qt.notePhMain", "写意见（可不填）") : tx("qt.notePhOther", "这段要改什么（可不填）"))}" value="${esc(q.note || "")}" aria-label="${esc(tx("qt.noteAria", "对第 {n} 段的意见", { n: i + 1 }))}">
         </div>`).join("") + "</div>" : "";
       syncToggle();
       syncPlaceholder();
@@ -343,7 +360,7 @@
       save(owner);
       draw(owner);
       changed();
-      if (!id) toast(`已移除 ${old.length} 段引用`, "", { action: { label: "撤销", onClick: () => {
+      if (!id) toast(tx("qt.removedToast", "已移除 {n} 段引用", { n: old.length }), "", { action: { label: tx("qt.undo", "撤销"), onClick: () => {
         owner.quotes = old.concat(owner.quotes);
         save(owner);
         if (active() === owner) draw(owner);

@@ -3,6 +3,8 @@
 // line, a 下一步 line and timestamped "- HH:MM …" entries, newest last.
 // Only what a file says plainly is read out of it; the rest stays unsaid.
 (() => {
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   // A trigger or event id in brackets, or bare: (t2609), （#t4109 实际已送达）.
   const REF_RE = /[（(][^（）()]*#?\bt\d+\b[^（）()]*[）)]|#t\d+\b/g;
   const field = (lines, key) => {
@@ -79,7 +81,7 @@
       const projects = task.projects || [];
       const first = projects[0];
       const key = projects.length > 1 ? "multi" : first ? "project:" + first.id : "unknown";
-      if (!groups.has(key)) groups.set(key, { name: key === "multi" ? "跨项目" : first ? projectLabel(first) : "未识别项目", tasks: [] });
+      if (!groups.has(key)) groups.set(key, { name: key === "multi" ? tx("task.groupMulti", "跨项目") : first ? projectLabel(first) : tx("task.groupUnknown", "未识别项目"), tasks: [] });
       groups.get(key).tasks.push(task);
     }
     const order = (key) => key === "unknown" ? 2 : key === "multi" ? 1 : 0;
@@ -95,9 +97,9 @@
 
   // goals: the 目标 tab's count, first, while topics and goals are on.
   function tabsHTML(tab, activeCount, doneCount, goals) {
-    const tabs = [["active", "进行中", activeCount], ["done", "今日完成", doneCount]];
-    if (goals) tabs.unshift(["goals", "目标", goals.count]);
-    return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="任务视图">
+    const tabs = [["active", tx("task.tabActive", "进行中"), activeCount], ["done", tx("task.tabDone", "今日完成"), doneCount]];
+    if (goals) tabs.unshift(["goals", tx("task.tabGoals", "目标"), goals.count]);
+    return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="${tx("task.tabsAria", "任务视图")}">
       ${tabs.map(([key, label, count]) => {
         const selected = tab === key;
         return `<button type="button" id="tp-tab-${key}" data-task-tab="${key}" role="tab" aria-controls="tp-content" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"${selected ? ' class="on"' : ""}>${label}${count == null ? "" : " " + count}</button>`;
@@ -107,7 +109,7 @@
 
   function doneRow({ path, title, at }, projectNames, esc, delivery) {
     return `<div class="tp-item tp-result" data-task="${esc(path)}">
-      <div class="tp-top"><button type="button" class="tp-name" title="打开归档">${esc(title)}</button><time class="tp-time" datetime="${esc(at)}">${timeFormat.format(new Date(at))}</time></div>
+      <div class="tp-top"><button type="button" class="tp-name" title="${esc(tx("task.openArchive", "打开归档"))}">${esc(title)}</button><time class="tp-time" datetime="${esc(at)}">${timeFormat.format(new Date(at))}</time></div>
       ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(esc).join(" / ")}</div>` : ""}
       <div class="tp-actions">${delivery}</div>
     </div>`;

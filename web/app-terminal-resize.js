@@ -146,7 +146,7 @@ collieApp.register(function* (shared) {
       if (was && !shared.screenWheel) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; (0, shared.hideJump)(); });
       else if (shared.screenWheel) requestAnimationFrame(() => { if (el.scrollHeight <= el.clientHeight + 2) el.scrollTop = 0; (0, shared.updateScreenScrollbar)(); });
     }
-    (0, shared.$)("#term-fit").textContent = overview ? "放大" : "全览";
+    (0, shared.$)("#term-fit").textContent = overview ? (globalThis.CollieI18n?.t("pane.termZoom") ?? "放大") : (globalThis.CollieI18n?.t("pane.termFit") ?? "全览");
     (0, shared.$)("#term-fit").hidden = !shared.narrowScreen.matches || fitW >= 11;
   }
   addEventListener("resize", () => { if ((0, shared.curMode)() === "screen") { fitTerm(); scheduleScreenResize(); } });
@@ -160,7 +160,7 @@ collieApp.register(function* (shared) {
 
   const PANE_RETRY_START_MS = 1000, PANE_RETRY_MAX_MS = 5000;
   function setPaneRetry(retrying) {
-    const status = (0, shared.$)("#pane-reconnect"), label = retrying ? "重连中" : "";
+    const status = (0, shared.$)("#pane-reconnect"), label = retrying ? (globalThis.CollieI18n?.t("pane.reconnecting") ?? "重连中") : "";
     if (status.textContent !== label) status.textContent = label;
   }
   function openPaneStream(source, bind) {
@@ -244,7 +244,7 @@ collieApp.register(function* (shared) {
         const retry = document.createElement("button");
         retry.type = "button";
         retry.className = "btn small";
-        retry.textContent = "重新加载终端";
+        retry.textContent = globalThis.CollieI18n?.t("pane.reloadTerm") ?? "重新加载终端";
         retry.onclick = () => {
           retry.remove();
           termRetryButton = null;

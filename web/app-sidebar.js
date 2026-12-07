@@ -21,19 +21,22 @@ collieApp.register(function* (shared) {
 
   // ───────────────────────────── sidebar
   let lastSideRow = "";
-  const schedIco = (on) => on ? `<span class="row-slot sched-ico" title="有定时任务">${collieIcons.svg("clock")}</span>` : "";
+  const schedIco = (on) => on ? `<span class="row-slot sched-ico" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.hasTimer") ?? "有定时任务")}">${collieIcons.svg("clock")}</span>` : "";
   const itemEnd = (dot, scheduled) => {
     const slots = (dot ? `<span class="row-slot">${dot}</span>` : "") + schedIco(scheduled);
     return slots ? `<span class="item-end">${slots}</span>` : "";
   };
   const rowActsHTML = (id, key, pinned, archived, canPin = true) => {
     if (!key) return "";
-    const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${(0, shared.esc)(id)}" title="${pinned ? "取消置顶" : "置顶"}" aria-label="${pinned ? "取消置顶" : "置顶"}" aria-pressed="${pinned ? "true" : "false"}">${shared.ICON_PIN}</button>`;
-    const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${archived ? "取消归档" : "归档"}" aria-label="${archived ? "取消归档" : "归档"}">${shared.CTX_ICONS.archive}</button>`;
+    const pinLbl = pinned ? (globalThis.CollieI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.CollieI18n?.t("side.pin") ?? "置顶");
+    const archLbl = archived ? (globalThis.CollieI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.CollieI18n?.t("side.archive") ?? "归档");
+    const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(pinLbl)}" aria-label="${(0, shared.esc)(pinLbl)}" aria-pressed="${pinned ? "true" : "false"}">${shared.ICON_PIN}</button>`;
+    const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(archLbl)}" aria-label="${(0, shared.esc)(archLbl)}">${shared.CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${pinBtn}${archBtn}</span>`;
   };
   function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subAccessory = "", end = itemEnd(row.dot, row.scheduled) }) {
-    const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">Collie 派出</span>` : nameHTML;
+    const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
+    const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">${(0, shared.esc)(byCollie)}</span>` : nameHTML;
     const tag = href ? "a" : "button";
     const classes = `${row.navIcon ? "nav-item" : "item"}${row.ended ? " ended" : ""}${active ? " active" : ""}`;
     return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name)}">
@@ -43,8 +46,9 @@ collieApp.register(function* (shared) {
   }
   function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin, tree }) {
     const acts = rowActsHTML(id, key, pinned, archived, canPin);
+    const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
     const item = tree && row.owned
-      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, subAccessory: '<span class="leader-owner">Collie 派出</span>' })
+      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, subAccessory: `<span class="leader-owner">${(0, shared.esc)(byCollie)}</span>` })
       : sessionRowHTML(row, { href, attrs, active });
     const classes = `${acts ? "srow" : ""}${pinned ? " is-pinned" : ""}`;
     if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${acts}${tree.toggle}</div>${tree.list}</li>`;
@@ -53,7 +57,7 @@ collieApp.register(function* (shared) {
   function panePresentation(v) {
     const where = (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && !(0, shared.isLocalRouter)(v) && (!(0, shared.isWorker)(v.name) || (0, shared.byTopic)()) && v.name && !(0, shared.autoName)(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
-    const sub = (0, shared.isLocalRouter)(v) ? "Collie 停在一个对话框上"
+    const sub = (0, shared.isLocalRouter)(v) ? (globalThis.CollieI18n?.t("side.collieBlocked") ?? "Collie 停在一个对话框上")
       : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.cwd))}` : where + (0, shared.tilde)(v.cwd);
     const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
     const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
@@ -64,11 +68,12 @@ collieApp.register(function* (shared) {
     return { name, sub: (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, scheduled: v.scheduled };
   }
 
-  const machineName = (id) => (shared.state.machines || []).find((m) => m.id === (id || ""))?.name || id || "本机";
+  const localMachineLabel = () => globalThis.CollieI18n?.t("side.localMachine") ?? "本机";
+  const machineName = (id) => (shared.state.machines || []).find((m) => m.id === (id || ""))?.name || id || localMachineLabel();
   // Every computer picker offers and draws its list the same way (machines.js).
   collieMachines.init({ esc:shared.esc });
   const machineUp = (m) => m.local ? shared.state.ok !== false : !!m.online;
-  const machineChoices = (keep, others) => collieMachines.choices(shared.state.machines || [{ id: "", name: "本机", local: true }], { keep, others, isUp: machineUp });
+  const machineChoices = (keep, others) => collieMachines.choices(shared.state.machines || [{ id: "", name: localMachineLabel(), local: true }], { keep, others, isUp: machineUp });
   const machineOptions = (list, cur, def) => collieMachines.options(list, { cur, def, isUp: machineUp });
   const isCollieOwned = (v) => (0, shared.isLocalRouter)(v) || (0, shared.isWorker)(v.name);
 
@@ -76,17 +81,20 @@ collieApp.register(function* (shared) {
   function whenShort(at) {
     const d = new Date(at), hm = d.toTimeString().slice(0, 5);
     const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
-    return days === 0 ? hm : days === 1 ? "明天 " + hm : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+    if (days === 0) return hm;
+    if (days === 1) return globalThis.CollieI18n?.t("side.tomorrowTime", { hm }) ?? ("明天 " + hm);
+    if (globalThis.CollieI18n?.isEn?.()) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " + hm;
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
   function renderSide() {
     const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask);
-    const machines = (shared.state.machines || [{ id: "", name: "本机", local: true, online: shared.state.ok }]);
+    const machines = (shared.state.machines || [{ id: "", name: localMachineLabel(), local: true, online: shared.state.ok }]);
     const multi = machines.length > 1;
 
     const online = machines.filter((m) => m.local ? shared.state.ok : m.online).length;
     const waiting = shared.localState === shared.initialPaneState;
     (0, shared.$)("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
-    (0, shared.$)("#herdr-status").textContent = waiting ? "正在同步电脑…" : !online ? "herdr 不可用" : multi ? `${online}/${machines.length} 台电脑在线` : `${shared.state.agents.length} 个 agent`;
+    (0, shared.$)("#herdr-status").textContent = waiting ? (globalThis.CollieI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.CollieI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.CollieI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.CollieI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
     (0, shared.$)("#herdr-status").title = !shared.state.ok && shared.state.error ? shared.state.error : "";
     if (shared.view !== "file") document.title = blocked.length ? `(${blocked.length}) Collie` : "Collie";
 
@@ -96,8 +104,8 @@ collieApp.register(function* (shared) {
     // The next time Collie set itself to look again, under 自动化 where its
     // timers are: "明天 09:00 再看：复查 paper_df…".
     const f = shared.sup.follow;
-    (0, shared.$)("#nav-auto-sub").textContent = f?.next ? `${whenShort(f.next)} 再看：${f.next_text || ""}` : "收件箱 · 定时 · 接入";
-    (0, shared.$)("#nav-auto-sub").title = f?.next ? `Collie 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）` : "";
+    (0, shared.$)("#nav-auto-sub").textContent = f?.next ? (globalThis.CollieI18n?.t("side.followNext", { when: whenShort(f.next), text: f.next_text || "" }) ?? `${whenShort(f.next)} 再看：${f.next_text || ""}`) : (globalThis.CollieI18n?.t("side.autoSub") ?? "收件箱 · 定时 · 接入");
+    (0, shared.$)("#nav-auto-sub").title = f?.next ? (globalThis.CollieI18n?.t("side.followTitle", { text: f.next_text || "" }) ?? `Collie 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）`) : "";
     (0, shared.$)("#nav-auto-sub").classList.toggle("follow", !!f?.next);
     (0, shared.$)("#nav-collie-dot").className = "dot " + (0, shared.collieDot)(r.status);
     const pend = (0, shared.activePending)();
@@ -105,7 +113,7 @@ collieApp.register(function* (shared) {
     if (np) {
       np.hidden = pend.length === 0;
       np.textContent = pend.length || "";
-      np.title = pend.length ? `${pend.length} 条待你确认` : "";
+      np.title = pend.length ? (globalThis.CollieI18n?.t("side.pendingTitle", { n: pend.length }) ?? `${pend.length} 条待你确认`) : "";
     }
     (0, shared.$)("#nav-queue").hidden = !shared.sup.queued;
     (0, shared.$)("#nav-queue").textContent = shared.sup.queued;
@@ -200,11 +208,12 @@ collieApp.register(function* (shared) {
   function setSidebarCollapsed(collapsed) {
     appLayout.classList.toggle("sidebar-collapsed", collapsed);
     sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
-    sidebarToggle.title = collapsed ? "展开会话列表" : "收起会话列表";
+    sidebarToggle.title = collapsed ? (globalThis.CollieI18n?.t("side.expandList") ?? "展开会话列表") : (globalThis.CollieI18n?.t("side.collapseList") ?? "收起会话列表");
     sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
   }
   sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
   setSidebarCollapsed(shared.store.get("sidebarCollapsed", false) === true);
+  globalThis.CollieI18n?.onChange?.(() => setSidebarCollapsed(appLayout.classList.contains("sidebar-collapsed")));
   sidebarToggle.addEventListener("click", () => {
     const collapsed = !appLayout.classList.contains("sidebar-collapsed");
     appLayout.classList.add("sidebar-toggling");

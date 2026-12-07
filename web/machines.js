@@ -4,6 +4,8 @@
 // the name Collie knows it by (the hub is "hub", its host name on hover),
 // what kind of computer it is underneath, and which one is the default.
 (() => {
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   let esc = (s) => String(s ?? "");
   function init(h) { esc = h.esc; }
 
@@ -27,14 +29,14 @@
   function kind(os) {
     const [o, a] = String(os || "").split("/");
     if (!o) return "";
-    const arch = o === "darwin" ? { arm64: "Apple 芯片", amd64: "Intel" }[a] : ARCH[a];
+    const arch = o === "darwin" ? { arm64: tx("mach.appleSilicon", "Apple 芯片"), amd64: "Intel" }[a] : ARCH[a];
     return [OS[o] || o, arch || a].filter(Boolean).join(" · ");
   }
 
   function options(list, { cur, def, isUp = up } = {}) {
     return list.map((m) => {
       const on = isUp(m);
-      const sub = [kind(m.os), on ? "" : "离线", def !== undefined && m.id === def ? "默认" : ""].filter(Boolean).join(" · ");
+      const sub = [kind(m.os), on ? "" : tx("mach.offline", "离线"), def !== undefined && m.id === def ? tx("mach.default", "默认") : ""].filter(Boolean).join(" · ");
       const name = m.local ? "hub" : m.name;
       return `<option value="${esc(m.id)}" data-dot="${on ? "online" : "offline"}"${sub ? ` data-sub="${esc(sub)}"` : ""}${name !== m.name ? ` title="${esc(m.name)}"` : ""}${m.id === cur ? " selected" : ""}>${esc(name)}</option>`;
     }).join("");

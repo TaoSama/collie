@@ -6,6 +6,7 @@ collieApp.register(function* (shared) {
     get openAuto() { return openAuto; },
     get loadAuto() { return loadAuto; },
     get drawAuto() { return drawAuto; },
+    get showLarkWho() { return showLarkWho; },
     get leaderSettingsHTML() { return leaderSettingsHTML; },
     get focusLeaderSettings() { return focusLeaderSettings; },
     get leaderSettingsDraft() { return leaderSettingsDraft; },
@@ -19,25 +20,25 @@ collieApp.register(function* (shared) {
   function leaderSettingsHTML(settings = {}, topics = false) {
     const enabled = settings.experimental_leader_mode === true;
     return `<section class="card set-sec" id="leader-mode-settings" aria-labelledby="leader-settings-title">
-      <header><h4 id="leader-settings-title">${shared.ico("settings-2")}实验性功能</h4></header>
-      <div class="leader-set-switch"><span id="leader-switch-label">Leader 模式</span>
+      <header><h4 id="leader-settings-title">${shared.ico("settings-2")}${globalThis.CollieI18n?.t("leader.title") ?? "实验性功能"}</h4></header>
+      <div class="leader-set-switch"><span id="leader-switch-label">${globalThis.CollieI18n?.t("leader.mode") ?? "Leader 模式"}</span>
         <button type="button" id="leader-mode-switch" class="switch" role="switch"
           aria-checked="${enabled}" data-saved="${enabled}" data-version="${Number(settings.version) || 0}"
           aria-labelledby="leader-switch-label" aria-describedby="leader-syntax" aria-controls="leader-limit-row"></button></div>
       <div id="leader-limit-row" ${enabled ? "" : "hidden"}>
-        <label for="leader-max-children"><span id="leader-limit-label">单任务并发上限</span><small id="leader-limit-help">单个 Leader 同时运行的子会话数量，默认 ${leaderLimit.default}。新任务使用保存后的上限。</small></label>
+        <label for="leader-max-children"><span id="leader-limit-label">${globalThis.CollieI18n?.t("leader.maxChildren") ?? "单任务并发上限"}</span><small id="leader-limit-help">${globalThis.CollieI18n?.t("leader.maxHelp", { def: leaderLimit.default }) ?? `单个 Leader 同时运行的子会话数量，默认 ${leaderLimit.default}。新任务使用保存后的上限。`}</small></label>
         <input id="leader-max-children" type="number" min="${leaderLimit.min}" max="${leaderLimit.max}" step="1" inputmode="numeric"
           value="${Number(settings.experimental_leader_max_children) || leaderLimit.default}" ${enabled ? "" : "disabled"} aria-labelledby="leader-limit-label" aria-describedby="leader-limit-help">
       </div>
       <div id="leader-syntax">
-        <p><code>/goal 任务</code> · <code>/loop 任务</code> · <code>/ultracode 任务</code></p>
-        <p>可在命令后加 alias，例如 <code>/goal alias 任务</code>。省略时沿用「派活 Agent」，可在任务里指定电脑。</p>
-        <p><code>/goal ccx 去 macbook 执行发布验收</code></p>
-        <p><code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。</p>
-        <p><code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。</p>
-        <p><code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。</p>
+        <p>${globalThis.CollieI18n?.t("leader.syntax1") ?? "<code>/goal 任务</code> · <code>/loop 任务</code> · <code>/ultracode 任务</code>"}</p>
+        <p>${globalThis.CollieI18n?.t("leader.syntax2") ?? "可在命令后加 alias，例如 <code>/goal alias 任务</code>。省略时沿用「派活 Agent」，可在任务里指定电脑。"}</p>
+        <p>${globalThis.CollieI18n?.t("leader.syntax3") ?? "<code>/goal ccx 去 macbook 执行发布验收</code>"}</p>
+        <p>${globalThis.CollieI18n?.t("leader.syntaxGoal") ?? "<code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。"}</p>
+        <p>${globalThis.CollieI18n?.t("leader.syntaxLoop") ?? "<code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。"}</p>
+        <p>${globalThis.CollieI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。"}</p>
       </div>
-      <div class="leader-set-switch topics-set-switch"><span id="topics-switch-label">新版任务浮层与话题</span>
+      <div class="leader-set-switch topics-set-switch"><span id="topics-switch-label">${globalThis.CollieI18n?.t("leader.topicsSwitch") ?? "新版任务浮层与话题"}</span>
         <button type="button" id="topics-goals-switch" class="switch" role="switch"
           aria-checked="${topics === true}" aria-labelledby="topics-switch-label"></button></div></section>`;
   }
@@ -59,7 +60,7 @@ collieApp.register(function* (shared) {
     const savedLimit = Number(limit.defaultValue);
     const value = enabled ? limit.valueAsNumber : savedLimit;
     if (enabled && (!Number.isInteger(value) || value < leaderLimit.min || value > leaderLimit.max)) {
-      return { dirty: true, valid: false, error: `单任务并发上限须为 ${leaderLimit.min} 至 ${leaderLimit.max} 的整数`, button, limit };
+      return { dirty: true, valid: false, error: globalThis.CollieI18n?.t("leader.limitErr", { min: leaderLimit.min, max: leaderLimit.max }) ?? `单任务并发上限须为 ${leaderLimit.min} 至 ${leaderLimit.max} 的整数`, button, limit };
     }
     return { dirty: enabled !== savedEnabled || (enabled && value !== savedLimit), valid: true, enabled, value, button, limit };
   }
@@ -194,7 +195,7 @@ collieApp.register(function* (shared) {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       (0, shared.revealMem)();
     } else if (have || tab === "hooks") drawAuto(have, restore);
-    else body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取…</span></div></div>`;
+    else body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.CollieI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`;
     const loaded = loadAuto(have ? null : restore);
     if (all && tab !== "inbox") {
       for (const k of new Set(Object.values(shared.AUTO_API))) if (!sources.includes(k)) (0, shared.fetchAuto)(k).catch(() => {});
@@ -268,13 +269,15 @@ collieApp.register(function* (shared) {
         const body = (0, shared.$)("#auto-body");
         body._sig = body._dsig = body._whSig = body._memSig = "";
         window.collieInboxDocs?.release(body.querySelector(".doc-card"));
-        body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">重试</button></div></div>`;
+        body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.CollieI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
       }
     }
   }
   function showLarkWho() {
     const el = (0, shared.$)("#lark-who"), l = shared.autoData.lark;
-    if (el && l) el.textContent = l.ready ? `发给 ${l.who || "lark-cli 登录的人"}（以机器人身份）` : `${l.problem}，所以不会发`;
+    if (el && l) el.textContent = l.ready
+      ? (globalThis.CollieI18n?.t("auto.larkSendTo", { who: l.who || (globalThis.CollieI18n?.t("auto.larkFallbackWho") ?? "lark-cli 登录的人") }) ?? `发给 ${l.who || "lark-cli 登录的人"}（以机器人身份）`)
+      : (globalThis.CollieI18n?.t("auto.larkProblem", { problem: l.problem }) ?? `${l.problem}，所以不会发`);
   }
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
@@ -302,7 +305,7 @@ collieApp.register(function* (shared) {
       const sig = JSON.stringify([r, shared.eventsSub, shared.larkThreadOpen, [...links], (shared.autoData.inbox?.convs || []).filter((c) => c.ext === "wechat").map((c) => [c.id, c.name])]);
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
-      const seg = `<div class="seg events-seg">${[["events", "事件"], ["threads", "线程"]].map(([k, l]) => `<button type="button" data-events-sub="${k}" class="${shared.eventsSub === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
+      const seg = `<div class="seg events-seg">${[["events", globalThis.CollieI18n?.t("auto.segEvents") ?? "事件"], ["threads", globalThis.CollieI18n?.t("auto.segThreads") ?? "线程"]].map(([k, l]) => `<button type="button" data-events-sub="${k}" class="${shared.eventsSub === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
       const focused = document.activeElement;
       const thread = focused?.closest("[data-thread-row]")?.dataset.threadRow;
       const focusedLink = focused?.getAttribute("href");
@@ -421,72 +424,7 @@ collieApp.register(function* (shared) {
       (0, shared.syncInboxDraftProgress)();
       applyAfter();
     } else if (tab === "hooks") {
-      // 接入 is a list of extensions with the webhooks under it, as before;
-      // each extension, the shared settings and the marketplaces have a page
-      // of their own (#/auto/hooks/…). A page with something typed in, or a
-      // picker open, is left alone.
-      const sub = (0, shared.hooksSub)();
-      const newPage = body._sub !== sub;
-      if (!newPage && (body.querySelector("input:focus, textarea:focus, select:focus, [data-bot-agent].dirty") || shared.botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
-      const ext = shared.autoData.ext, match = /^ext\/lark-bot(?:\/([\w-]+))?$/.exec(sub);
-      const id = match ? "lark-bot" : sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
-      const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);
-      const bot = match && (v?.status?.bots?.find((b) => b.id === match[1]) || v?.status?.bots?.[0]);
-      const personalView = match && (ext?.extensions || []).find((entry) => entry.manifest.id === "larkx");
-      const hState = {
-        botID: match?.[1] || "",
-        botWizard: match ? shared.botWizard : null,
-        personal: bot ? { [bot.id]: shared.botPersonal.get(bot.id)?.data } : null,
-        botAgentHTML: bot ? () => (0, shared.botAgentHTML)(bot, v) : null,
-        personalAvailable: !!(personalView?.setting.enabled && personalView.proc?.state === "running" && personalView.status?.state === "ok"
-          && personalView.status.account_id && personalView.manifest.contributes?.connector?.capabilities?.includes("bot_dm_text")),
-        extLoading: !ext && !shared.autoErr.ext,
-        extErr: shared.autoErr.ext || "",
-        marketsLoading: !shared.autoData.markets && !shared.autoErr.markets,
-        marketsErr: shared.autoErr.markets || "",
-        settingsErr: shared.autoErr.settings || "",
-      };
-      if (!sub) {
-        // The list redraws as extensions change; the webhook forms only
-        // when their settings do, so rows added and not yet saved stay.
-        if (newPage || !(0, shared.$)("#hooks-top")) { body.innerHTML = `<div id="hooks-top"></div><div id="hooks-wh"></div>`; body._sig = body._whSig = ""; }
-        const sig = JSON.stringify([shared.autoData.ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr]);
-        const whSig = JSON.stringify([r || null, hState.settingsErr]);
-        if (sig !== body._sig) { body._sig = sig; (0, shared.$)("#hooks-top").innerHTML = collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState); }
-        if (whSig !== body._whSig) {
-          body._whSig = whSig;
-          (0, shared.$)("#hooks-wh").innerHTML = `<h3 class="hooks-h">Webhook 与来源策略</h3>` + (r
-            ? (0, shared.hooksHTML)(r)
-            : hState.settingsErr
-              ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">读取配置失败：${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">重试</button></div></div>`
-              : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取 Webhook 与策略…</span></div></div>`);
-        }
-      } else {
-        if (id && shared.signupAvatar?.id === id) hState.signupAvatarPreview = shared.signupAvatar.preview;
-        if (bot && (!(0, shared.narrow)() || match[1]) && v.setting.enabled && v.proc?.state === "running" && bot.state === "ok") (0, shared.refreshBotPersonal)(bot.id);
-        if (bot?.binding?.id && (!(0, shared.narrow)() || match[1]) && bot.state === "ok") (0, shared.refreshBotAgent)(bot);
-        const data = id ? [ext, shared.autoData.inbox, shared.extLogin, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data]
-          : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
-          : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
-          : sub === "webhooks" ? [r || null, hState.settingsErr]
-          : [ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr];
-        const sig = JSON.stringify([sub, data]);
-        if (sig === body._sig && !newPage) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
-        body._sig = sig;
-        const folds = match && !newPage ? new Set([...body.querySelectorAll("[data-bot-section][open]")].map((d) => d.dataset.botSection)) : null;
-        body.innerHTML = id ? collieExt.extPage(v, ext, shared.extLogin, shared.autoData.inbox, hState)
-          : sub === "reply" ? collieExt.replyPage(ext, hState)
-          : sub === "markets" ? collieExt.marketsHTML(shared.autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr })
-          : sub === "webhooks" ? collieExt.pageHead("Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">重试</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取…</span></div></div>`)
-          : collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
-        if (folds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
-        body.querySelector(".lark-bot-wizard")?.showModal();
-        const agentForm = body.querySelector("[data-bot-agent]");
-        if (agentForm) (0, shared.bindAgentSettings)(agentForm, "worker");
-        if (match && newPage && (0, shared.narrow)() && match[1]) body.querySelector(".lark-bot-back")?.focus({ preventScroll: true });
-      }
-      body._sub = sub;
-      if (newPage) { (0, shared.markProgrammaticScroll)(); body.scrollTop = 0; requestAnimationFrame(() => { body.scrollTop = 0; }); } else if (restore) (0, shared.restoreSimpleScroll)(body, restore);
+      (0, shared.drawAutoHooks)(body, r, restore);
     } else if (tab === "memory") {
       if (shared.memEditing) return;
       const sig = (0, shared.memSig)(r);

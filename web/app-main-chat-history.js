@@ -54,7 +54,7 @@ collieApp.register(function* (shared) {
     const apply = (0, shared.$)("#router-apply");
     apply.hidden = !r.pending;
     apply.disabled = !!(r.switch_to || r.handover);
-    const key = [r.kind, r.model, r.effort, r.machine, r.alias, shared.modelGen].join("|");
+    const key = [r.kind, r.model, r.effort, r.machine, r.alias, shared.modelGen, globalThis.CollieI18n?.getLang?.() || "zh"].join("|");
     if (el._key === key) return;
     el._key = key;
     let model = r.model, effort = r.effort;
@@ -73,10 +73,13 @@ collieApp.register(function* (shared) {
     if (el._key !== key) return;
     lastRouterModel = model || "";
     const parts = [];
-    if (model) parts.push((0, shared.esc)((0, shared.modelName)(model)) + (r.model || r.alias ? "" : "（默认）"));
-    if (effort) parts.push("思考 " + (0, shared.esc)(shared.EFFORT_LABEL[effort] || effort) + (r.effort || r.alias ? "" : "（默认）"));
+    const defSuf = globalThis.CollieI18n?.t("chat.defaultSuffix") ?? "（默认）";
+    if (model) parts.push((0, shared.esc)((0, shared.modelName)(model)) + (r.model || r.alias ? "" : (0, shared.esc)(defSuf)));
+    if (effort) parts.push((0, shared.esc)(globalThis.CollieI18n?.t("chat.effortPrefix") ?? "思考 ") + (0, shared.esc)(shared.EFFORT_LABEL[effort] || effort) + (r.effort || r.alias ? "" : (0, shared.esc)(defSuf)));
     el.innerHTML = parts.join(" · ");
-    el.title = `Collie 自己用的模型${model ? "：" + model : ""}${effort ? "，思考强度 " + effort : ""}（自动化 → 设置 → Collie 自己）`;
+    const mPart = model ? (globalThis.CollieI18n?.t("chat.modelTitleModel", { model }) ?? ("：" + model)) : "";
+    const ePart = effort ? (globalThis.CollieI18n?.t("chat.modelTitleEffort", { effort }) ?? ("，思考强度 " + effort)) : "";
+    el.title = globalThis.CollieI18n?.t("chat.modelTitle", { model: mPart, effort: ePart }) ?? `Collie 自己用的模型${mPart}${ePart}（自动化 → 设置 → Collie 自己）`;
     if (shared.view === "collie") (0, shared.maybeRefreshHeaderStatus)();
   }
   // A worker's comings and goings: its spawn line shows where it stands, and
@@ -96,7 +99,7 @@ collieApp.register(function* (shared) {
   const routerQueued = () => shared.sup.queued_router ?? shared.sup.queued;
   function routerQueueSummary(active) {
     const queued = routerQueued();
-    return shared.sup.paused ? "已暂停投递" : queued > 0 ? `${queued} 条事件排队中` : (0, shared.activeWorkerSummary)(active);
+    return shared.sup.paused ? (globalThis.CollieI18n?.t("chat.paused") ?? "已暂停投递") : queued > 0 ? (globalThis.CollieI18n?.t("chat.queuedCount", { n: queued }) ?? `${queued} 条事件排队中`) : (0, shared.activeWorkerSummary)(active);
   }
   // Messages you sent that the hub's stream hasn't shown yet.
   const pendingSays = [];
@@ -161,7 +164,7 @@ collieApp.register(function* (shared) {
       if (found === null || (found && !(0, shared.collieAnchorElement)(bookmark))) {
         superJumpBack = null;
         if (found) {
-          (0, shared.toast)("这条消息已经不在这里");
+          (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
           (0, shared.renderSuper)({ scrollBottom: true });
         }
         return;
@@ -198,11 +201,11 @@ collieApp.register(function* (shared) {
     const backTop = superJumpBackTop(sc);
     const stage = superJumping?.stage || superJumpStage(sc, backTop);
     const unread = shared.superRead.unread;
-    const label = stage === "unread" ? "跳到未读起点" : stage === "return" ? "返回上次阅读位置" : "跳到最新消息";
+    const label = stage === "unread" ? (globalThis.CollieI18n?.t("collie.jumpUnread") ?? "跳到未读起点") : stage === "return" ? (globalThis.CollieI18n?.t("collie.jumpReturn") ?? "返回上次阅读位置") : (globalThis.CollieI18n?.t("collie.jumpLatest") ?? "跳到最新消息");
     btn.dataset.stage = stage;
     btn.classList.toggle("points-up", superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
     btn.title = label;
-    btn.setAttribute("aria-label", unread ? `${label}，${unread} 条未读` : label);
+    btn.setAttribute("aria-label", unread ? (globalThis.CollieI18n?.t("collie.jumpUnreadAria", { label, n: unread }) ?? `${label}，${unread} 条未读`) : label);
     const badge = (0, shared.$)("#super-unread-count");
     badge.hidden = !unread;
     badge.textContent = unread > 99 ? "99+" : String(unread);
@@ -321,7 +324,14 @@ collieApp.register(function* (shared) {
     }
     return added.length ? [...base, ...added] : base;
   }
-  const pinDisplaySummary = (p) => (p.role === "user" && p.summary && !p.summary.startsWith("你：") ? "你：" + p.summary : p.summary || "");
+  const pinDisplaySummary = (p) => {
+    const s = p.summary || "";
+    if (p.role !== "user" || !s) return s;
+    const prefix = globalThis.CollieI18n?.t("chat.youPrefix") ?? "你：";
+    if (s.startsWith(prefix)) return s;
+    if (s.startsWith("你：")) return prefix + s.slice(2);
+    return prefix + s;
+  };
   async function togglePin(id, forceVal) {
     if (!id) return;
     const cur = activePinned().some((p) => p.id === id);
@@ -371,13 +381,23 @@ collieApp.register(function* (shared) {
     const lastPend = pend.at(-1), firstReply = replies[0], lastPin = pinsAll.at(-1);
     const sum = lastPend?.summary ?? firstReply?.summary ?? pinDisplaySummary(lastPin);
     const countLabel = (label, count) => count ? (total === 1 ? label : `${label} (${count})`) : "";
+    const buckets = (pend.length ? 1 : 0) + (replies.length ? 1 : 0) + (pinsAll.length ? 1 : 0);
+    const pendLabel = globalThis.CollieI18n?.t("chat.pendingConfirm") ?? "待你确认";
+    const replyLabel = globalThis.CollieI18n?.t("chat.pendingReply") ?? "待你回复";
+    const pinLabel = globalThis.CollieI18n?.t("chat.pendingPinned") ?? "已钉住";
+    const pendBarLabel = buckets > 1 ? (globalThis.CollieI18n?.t("chat.pendingConfirmShort") ?? pendLabel) : pendLabel;
+    const replyBarLabel = buckets > 1 ? (globalThis.CollieI18n?.t("chat.pendingReplyShort") ?? replyLabel) : replyLabel;
+    const pinBarLabel = buckets > 1 ? (globalThis.CollieI18n?.t("chat.pendingPinnedShort") ?? pinLabel) : pinLabel;
+    const dismissLabel = globalThis.CollieI18n?.t("chat.dismiss") ?? "忽略";
+    const unpinLabel = globalThis.CollieI18n?.t("chat.unpin") ?? "取消钉住";
+    const lang = globalThis.CollieI18n?.getLang?.() || "zh";
     const label = [
-      countLabel("待你确认", pend.length),
-      countLabel("待你回复", replies.length),
-      countLabel("已钉住", pinsAll.length),
+      countLabel(pendBarLabel, pend.length),
+      countLabel(replyBarLabel, replies.length),
+      countLabel(pinBarLabel, pinsAll.length),
     ].filter(Boolean).join(" · ");
-    const dismissButton = (p) => p.require_choice ? "" : `<button type="button" class="pending-x" data-dismiss="${shared.esc(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>`;
-    const barSig = JSON.stringify([total, label, lastPend?.id, firstReply?.pane, lastPin?.id, sum]);
+    const dismissButton = (p) => p.require_choice ? "" : `<button type="button" class="pending-x" data-dismiss="${shared.esc(p.id)}" title="${shared.esc(dismissLabel)}" aria-label="${shared.esc(dismissLabel)}">${ICON_X}</button>`;
+    const barSig = JSON.stringify([lang, total, label, lastPend?.id, firstReply?.pane, lastPin?.id, sum]);
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
       const lead = lastPend || firstReply ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
@@ -389,7 +409,7 @@ collieApp.register(function* (shared) {
         const onlyId = lastPend ? lastPend.id : lastPin.id;
         const xBtn = lastPend
           ? dismissButton(lastPend)
-          : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>`;
+          : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(unpinLabel)}" aria-label="${(0, shared.esc)(unpinLabel)}">${ICON_X}</button>`;
         bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
           </button>${xBtn}`;
@@ -404,6 +424,7 @@ collieApp.register(function* (shared) {
     }
     if (total >= 2 && pendingOpen) {
       const listSig = JSON.stringify([
+        lang,
         pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id), p.check, !!p.options?.length]),
         replies,
         pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
@@ -412,7 +433,7 @@ collieApp.register(function* (shared) {
         pendingListSig = listSig;
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
           <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(p.summary)}">
-            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.options?.length ? "请选择" : p.check ? "请查看" : "待确认"}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
+            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="${(0, shared.esc)(pinLabel)}">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${(0, shared.esc)(p.options?.length ? (globalThis.CollieI18n?.t("chat.pleaseChoose") ?? "请选择") : p.check ? (globalThis.CollieI18n?.t("chat.pleaseCheck") ?? "请查看") : (globalThis.CollieI18n?.t("chat.pendingShort") ?? "待确认"))}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
           </button>${dismissButton(p)}
         </div>`);
         const pinRows = [...pinsOnly].reverse().map((p) => {
@@ -420,7 +441,7 @@ collieApp.register(function* (shared) {
           return `<div class="pending-item is-pin">
           <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(ps)}">
             <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span><span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
-          </button><button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>
+          </button><button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(unpinLabel)}" aria-label="${(0, shared.esc)(unpinLabel)}">${ICON_X}</button>
         </div>`;
         });
         const replyRows = replies.map((p) => `<div class="pending-item">
@@ -428,9 +449,9 @@ collieApp.register(function* (shared) {
             <span class="pending-dot"></span><span class="pending-sum">${(0, shared.esc)(p.summary)}</span><span class="pending-time">${(0, shared.esc)(p.context)}</span>
           </a>
         </div>`);
-        const group = (label, rows) => rows.length ? `<section class="pending-group" aria-label="${label}">
-          <div class="pending-group-title">${label}<span>${rows.length}</span></div>${rows.join("")}</section>` : "";
-        const pending = replies.length ? group("待你确认", pendRows) + group("待你回复", replyRows) : pendRows.join("");
+        const group = (label, rows) => rows.length ? `<section class="pending-group" aria-label="${(0, shared.esc)(label)}">
+          <div class="pending-group-title">${(0, shared.esc)(label)}<span>${rows.length}</span></div>${rows.join("")}</section>` : "";
+        const pending = replies.length ? group(pendLabel, pendRows) + group(replyLabel, replyRows) : pendRows.join("");
         listEl.innerHTML = pending + pinRows.join("");
       }
       listEl.hidden = false;

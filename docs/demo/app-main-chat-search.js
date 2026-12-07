@@ -13,9 +13,14 @@ collieApp.register(function* (shared) {
     const metaEl = (0, shared.$)("#super-search-meta"), panel = (0, shared.$)("#super-search-panel");
     const headEl = (0, shared.$)("#super-search-head"), listEl = (0, shared.$)("#super-search-list");
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
-    if (btn && matchMedia("(pointer: fine)").matches) {
-      btn.title = `搜索对话或任务 (${isMac ? "⌘K" : "Ctrl+K"})`;
-    }
+    const syncSearchBtnTitle = () => {
+      if (btn && matchMedia("(pointer: fine)").matches) {
+        const key = isMac ? "⌘K" : "Ctrl+K";
+        btn.title = globalThis.CollieI18n?.t("collie.searchTitleShortcut", { key }) ?? `搜索对话或任务 (${key})`;
+      }
+    };
+    syncSearchBtnTitle();
+    globalThis.CollieI18n?.onChange?.(syncSearchBtnTitle);
     const highlightSnippet = (snippet, q) => {
       const text = String(snippet || "");
       const terms = [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
@@ -79,7 +84,7 @@ collieApp.register(function* (shared) {
         if (seen.has(href)) return [];
         seen.add(href);
         const worker = active.get(w.name), status = worker && (0, shared.workerStatus)(worker, live);
-        return [{ ...w, href, status: w.history_id ? "已结束" : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : "会话打开中" }];
+        return [{ ...w, href, status: w.history_id ? (globalThis.CollieI18n?.t("chat.wstate.ended") ?? "已结束") : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : (globalThis.CollieI18n?.t("search.taskOpen") ?? "会话打开中") }];
       });
     };
     const renderSearchResults = (q, messages, total, hasMore, { workers = [], loading = false, failed = false } = {}) => {
@@ -100,23 +105,30 @@ collieApp.register(function* (shared) {
       }
       metaEl.hidden = loading || failed;
       const count = tasks.length + total;
-      metaEl.textContent = hasMore ? `${hits.length}/${count} 条` : `${count} 条`;
+      metaEl.textContent = hasMore ? (globalThis.CollieI18n?.t("search.countMore", { shown: hits.length, total: count }) ?? `${hits.length}/${count} 条`) : (globalThis.CollieI18n?.t("search.count", { n: count }) ?? `${count} 条`);
       if (!hits.length) {
         headEl.hidden = true;
-        listEl.innerHTML = `<div class="ss-empty">${loading ? "正在搜索…" : failed ? "搜索失败，请重试" : `没有找到包含「${(0, shared.esc)(q)}」的对话或任务`}</div>`;
+        listEl.innerHTML = `<div class="ss-empty">${loading ? (0, shared.esc)(globalThis.CollieI18n?.t("search.loading") ?? "正在搜索…") : failed ? (0, shared.esc)(globalThis.CollieI18n?.t("search.failed") ?? "搜索失败，请重试") : (0, shared.esc)(globalThis.CollieI18n?.t("search.empty", { q }) ?? `没有找到包含「${q}」的对话或任务`)}</div>`;
         searchIdx = -1;
         showSearchPanel();
         input.removeAttribute("aria-activedescendant");
         return;
       }
       headEl.hidden = false;
-      headEl.innerHTML = `<span>${tasks.length ? `${tasks.length} 个任务${loading ? "" : failed ? " · 消息搜索失败" : ` · ${total} 条消息`}` : hasMore ? `找到 ${total} 条，显示最近 ${messages.length} 条` : `找到 ${total} 条相关消息`}</span><span class="ss-hint">↑↓ 选择 · ↵ 定位</span>`;
+      const headText = tasks.length
+        ? (globalThis.CollieI18n?.t("search.headTasks", {
+            tasks: tasks.length,
+            rest: loading ? "" : failed ? (globalThis.CollieI18n?.t("search.headTasksFail") ?? " · 消息搜索失败") : (globalThis.CollieI18n?.t("search.headTasksMsgs", { n: total }) ?? ` · ${total} 条消息`),
+          }) ?? `${tasks.length} 个任务${loading ? "" : failed ? " · 消息搜索失败" : ` · ${total} 条消息`}`)
+        : hasMore ? (globalThis.CollieI18n?.t("search.headMore", { total, shown: messages.length }) ?? `找到 ${total} 条，显示最近 ${messages.length} 条`)
+        : (globalThis.CollieI18n?.t("search.headFound", { total }) ?? `找到 ${total} 条相关消息`);
+      headEl.innerHTML = `<span>${(0, shared.esc)(headText)}</span><span class="ss-hint">${(0, shared.esc)(globalThis.CollieI18n?.t("search.hint") ?? "↑↓ 选择 · ↵ 定位")}</span>`;
       searchIdx = prior ? Math.max(0, hits.findIndex((hit) => prior.href ? hit.href === prior.href : hit.id === prior.id)) : 0;
       listEl.innerHTML = hits.map((h, i) => {
-        const who = h.role === "user" ? "你" : "Collie";
+        const who = h.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie";
         if (h.href) {
           return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
-            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, q)}</span><span class="ss-when">任务 · ${(0, shared.esc)(h.status)}</span></div>
+            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, q)}</span><span class="ss-when">${(0, shared.esc)(globalThis.CollieI18n?.t("search.taskPrefix", { status: h.status }) ?? `任务 · ${h.status}`)}</span></div>
             <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
           </button>`;
         }

@@ -15,15 +15,19 @@ collieApp.register(function* (shared) {
   let pinned = false, collapsed = false, drag = null;
   let available = 0, width = DEFAULT_WIDTH;
   const pinHintHTML = '<p class="tp-pin-hint" id="tp-pin-hint" role="status" hidden></p>';
-  restore.innerHTML = ico("pin") + "任务";
+  const syncRestore = () => { restore.innerHTML = ico("pin") + (globalThis.CollieI18n?.t("collie.tasksLabel") ?? "任务"); };
+  syncRestore();
+  globalThis.CollieI18n?.onChange?.(syncRestore);
 
-  const pinHTML = `<button type="button" class="btn small tp-pin" data-task-control="pin">${ico("pin")}<span>钉住</span></button>`;
+  const pinMarkup = () => `<button type="button" class="btn small tp-pin" data-task-control="pin">${ico("pin")}<span>${globalThis.CollieI18n?.t("task.dockPin") ?? "钉住"}</span></button>`;
 
   function controlsHTML(includePin = false) {
+    const collapse = globalThis.CollieI18n?.t("task.dockCollapse") ?? "收起到右侧";
+    const closeLbl = globalThis.CollieI18n?.t("task.dockClose") ?? "关闭任务";
     return `<div class="tp-controls">
-      ${includePin ? pinHTML : ""}
-      <button type="button" class="icon-btn tp-collapse" data-task-control="collapse" aria-label="收起到右侧" title="收起到右侧"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-      <button type="button" class="icon-btn" data-task-control="close" aria-label="关闭任务" title="关闭任务">${ico("x")}</button>
+      ${includePin ? pinMarkup() : ""}
+      <button type="button" class="icon-btn tp-collapse" data-task-control="collapse" aria-label="${collapse}" title="${collapse}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <button type="button" class="icon-btn" data-task-control="close" aria-label="${closeLbl}" title="${closeLbl}">${ico("x")}</button>
     </div>`;
   }
 
@@ -33,14 +37,18 @@ collieApp.register(function* (shared) {
     const canPin = available >= DEFAULT_WIDTH;
     const hint = $("#tp-pin-hint", panel);
     const narrowHint = app.classList.contains("sidebar-collapsed")
-      ? "窗口较窄，拉宽窗口后可钉住" : "窗口较窄，收起左侧列表或拉宽窗口后可钉住";
+      ? (globalThis.CollieI18n?.t("task.dockNarrowCollapsed") ?? "窗口较窄，拉宽窗口后可钉住")
+      : (globalThis.CollieI18n?.t("task.dockNarrow") ?? "窗口较窄，收起左侧列表或拉宽窗口后可钉住");
+    const unpinLbl = globalThis.CollieI18n?.t("task.dockUnpin") ?? "取消钉住";
+    const pinLbl = globalThis.CollieI18n?.t("task.dockPin") ?? "钉住";
     button.setAttribute("aria-pressed", String(pinned));
     button.setAttribute("aria-disabled", String(!pinned && !canPin));
-    button.title = pinned ? "取消钉住" : canPin ? "将任务钉到聊天右侧" : narrowHint;
-    const label = $("span", button), pinLabel = pinned ? "取消" : "钉住";
-    button.setAttribute("aria-label", pinned ? "取消钉住" : "钉住");
+    button.title = pinned ? unpinLbl : canPin ? (globalThis.CollieI18n?.t("task.dockPinTitle") ?? "将任务钉到聊天右侧") : narrowHint;
+    const label = $("span", button), pinLabel = pinned ? (globalThis.CollieI18n?.t("task.dockUnpinShort") ?? "取消") : pinLbl;
+    button.setAttribute("aria-label", pinned ? unpinLbl : pinLbl);
     if (label.textContent !== pinLabel) label.textContent = pinLabel;
-    if (hint.textContent !== narrowHint + "。") hint.textContent = narrowHint + "。";
+    const hintText = narrowHint + (globalThis.CollieI18n?.isEn?.() ? "." : "。");
+    if (hint.textContent !== hintText) hint.textContent = hintText;
     if (pinned || canPin || narrow()) {
       hint.hidden = true;
       button.removeAttribute("aria-describedby");
@@ -71,7 +79,7 @@ collieApp.register(function* (shared) {
       view.style.setProperty("--task-dock-reserve", (width + INSET * 2) + "px");
       handle.setAttribute("aria-valuemax", available);
       handle.setAttribute("aria-valuenow", width);
-      handle.setAttribute("aria-valuetext", width + " 像素");
+      handle.setAttribute("aria-valuetext", globalThis.CollieI18n?.t("task.dockPx", { n: width }) ?? (width + " 像素"));
     }
     if (open) {
       const bottom = inputBox.getBoundingClientRect().top - INSET;
@@ -185,5 +193,5 @@ collieApp.register(function* (shared) {
   for (const el of [view, $(".d-head", view), $(".crew-strip", view), $("#super-search"), composer]) observer.observe(el);
   narrowMQ.addEventListener("change", syncSize);
 
-  const taskDock = { get pinned() { return pinned; }, canRestore, restoreSavedPin, controlsHTML, pinHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
+  const taskDock = { get pinned() { return pinned; }, get pinHTML() { return pinMarkup(); }, canRestore, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
 });

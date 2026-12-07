@@ -2,6 +2,9 @@
 (() => {
   "use strict";
 
+  const tx = (k, zh, v) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" }[m]));
   const TABLE_NUMBER = /^[+−-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?[%％]?$/;
@@ -93,7 +96,8 @@
       const text = String(src || "");
       if ((sourceLines || fileImage) && !session) return mdRender(text, { rich, relativeFiles, sourceLines, fileImage, copyCode });
       const mdCache = relativeFiles ? fileCache : (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
-      const key = cwd || workers.length ? JSON.stringify([copyCode, cwd, workers, text]) : (copyCode ? "1" : "0") + text;
+      const langTag = globalThis.CollieI18n?.getLang?.() || "zh";
+      const key = cwd || workers.length ? JSON.stringify([langTag, copyCode, cwd, workers, text]) : langTag + (copyCode ? "1" : "0") + text;
       let out = mdCache.get(key);
       if (out === undefined) {
         out = mdRender(text, { session, rich, relativeFiles, copyCode, cwd, workers });
@@ -146,10 +150,10 @@
         const lang = detectCodeLang(info, false);
         const codePre = (text, attrs = "") => `<pre${attrs}><code${lang ? ` data-lang="${lang.id}"` : ""}>${lang ? highlightCode(text, lang.id) : esc(text)}</code></pre>`;
         if (copyCode) {
-          const label = lang?.label || info.trim().split(/\s+/, 1)[0] || "纯文本";
+          const label = lang?.label || info.trim().split(/\s+/, 1)[0] || tx("md.plainText", "纯文本");
           const icon = window.collieIcons?.svg("copy") || "";
           const { stats, body } = rich ? rich.codeBlock(raw, lang?.id, codePre) : { stats: "", body: codePre(raw) };
-          blocks.push(`<div class="md-code"><div class="md-code-bar"><span>${esc(label)}</span>${stats}<button type="button" class="md-code-copy" aria-label="复制代码">${icon}<span>复制</span></button></div>${body}</div>`);
+          blocks.push(`<div class="md-code"><div class="md-code-bar"><span>${esc(label)}</span>${stats}<button type="button" class="md-code-copy" aria-label="${esc(tx("md.copyCodeAria", "复制代码"))}">${icon}<span>${tx("common.copy", "复制")}</span></button></div>${body}</div>`);
         } else blocks.push(codePre(raw));
         return `\u0000${blocks.length - 1}\u0000`;
       };
@@ -164,13 +168,13 @@
       text = esc(text);
       function remoteImage(url, alt, size = "") {
         const eu = esc(url);
-        return `<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || "查看大图"}"><img class="md-img" src="${eu}" alt="${alt}"${size} loading="lazy"></button>`;
+        return `<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || esc(tx("reader.viewImagePlain", "查看大图"))}"><img class="md-img" src="${eu}" alt="${alt}"${size} loading="lazy"></button>`;
       }
       function localImage(path, alt, size = "") {
         const machine = fileImage?.machine;
         const scope = machine === undefined ? "" : ` data-img-machine="${esc(machine)}"`;
         const url = thumbnailURL(path, machine);
-        return `<button type="button" class="thumb md-thumb" data-img="${esc(path)}"${scope} data-img-alt="${alt}" aria-label="${alt || esc("查看大图 " + path.split("/").pop())}"><img class="md-img" alt="${alt}"${size}${url ? ` src="${url}"` : ""}></button>`;
+        return `<button type="button" class="thumb md-thumb" data-img="${esc(path)}"${scope} data-img-alt="${alt}" aria-label="${alt || esc(tx("reader.viewImage", "查看大图 {name}", { name: path.split("/").pop() }))}"><img class="md-img" alt="${alt}"${size}${url ? ` src="${url}"` : ""}></button>`;
       }
       function previewImage(raw, alt, size = "") {
         raw = raw.trim();
@@ -215,7 +219,7 @@
               const alt = esc(unesc(attrs.get("alt") ?? ""));
               const image = previewImage(unesc(attrs.get("src") ?? ""), alt, size);
               if (image) {
-                scanned += keepWithLabel(image, alt || "图片");
+                scanned += keepWithLabel(image, alt || tx("msg.imageFallback", "图片"));
                 i = end;
                 continue;
               }
@@ -253,7 +257,7 @@
                 scanned += keepWithLabel(link, `<code${chip}>${c}</code>`);
               } else if (cleanP && !externalContent) {
                 const ep = esc(cleanP);
-                scanned += keepWithLabel(`<a ${fileLinkAttrs(cleanP, ep, "打开这个文件")}><code class="code-link"${chip}>${c}</code></a>`, `<code${chip}>${c}</code>`);
+                scanned += keepWithLabel(`<a ${fileLinkAttrs(cleanP, ep, tx("reader.openFileTitle", "打开这个文件"))}><code class="code-link"${chip}>${c}</code></a>`, `<code${chip}>${c}</code>`);
               } else if (isPureHttpUrl(raw)) {
                 const eu = esc(raw);
                 scanned += keepWithLabel(`<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}"><code class="code-link"${chip}>${c}</code></a>`, `<code${chip}>${c}</code>`);
@@ -337,11 +341,11 @@
         }
         let r = (rich?.inline(scanned, keep) ?? scanned)
           .replace(/!\[([^\]\n\u0001]*)\]\((https?:\/\/(?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (_, alt, u) => {
-            if (externalContent) return alt || "图片";
+            if (externalContent) return alt || tx("msg.imageFallback", "图片");
             return keep(remoteImage(unesc(u), alt));
           })
           .replace(/!\[([^\]\n\u0001]*)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#\u0001]+)(?:#[^)\s"\u0001]*)?\)/g, (_, alt, p) => {
-            if (externalContent) return alt || "图片";
+            if (externalContent) return alt || tx("msg.imageFallback", "图片");
             p = unesc(p).replace(/:\d+(?:[-:]\d+)?$/, "");
             try { p = decodeURI(p); } catch {}
             const ep = esc(p);
@@ -385,7 +389,7 @@
         r = (references?.paths(r, keep) ?? r).replace(filePattern, (_, pre, p) => {
             if (externalContent) return pre + p;
             const rawP = unesc(p);
-            return `${pre}${keep(`<a ${fileLinkAttrs(rawP, p, "打开这个文件")}>${p}</a>`)}`;
+            return `${pre}${keep(`<a ${fileLinkAttrs(rawP, p, tx("reader.openFileTitle", "打开这个文件"))}>${p}</a>`)}`;
           });
         // Format only prose after protecting link destinations and labels.
         r = formatText(references?.workers(r, keep) ?? r);
@@ -444,7 +448,7 @@
           const body = rows.map((row, i) => `<tr${attrs(rowSources[i])}>${head.map((_, k) => td("td", row[k] || "", k)).join("")}</tr>`).join("");
           const table = `<table><thead><tr${attrs(n)}>${head.map((c, k) => td("th", c, k)).join("")}</tr></thead><tbody>${body}</tbody></table>`;
           out.push(rich ? rich.table(table, head.length, lines.slice(start, li + 1).map(unesc).join("\n"))
-            : `<div class="md-table" tabindex="0" role="region" aria-label="数据表格">${table}</div>`);
+            : `<div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.dataTable", "数据表格"))}">${table}</div>`);
           continue;
         }
         if (/^\u0000\d+\u0000$/.test(line.trim())) { flushPara(); flushList(); out.push(line.trim()); continue; }

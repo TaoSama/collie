@@ -18,8 +18,12 @@ collieApp.register(function* (shared) {
   bar.className = "qbar chat-quote-bar";
   bar.hidden = true;
   bar.setAttribute("role", "toolbar");
-  bar.setAttribute("aria-label", "选中的原文");
-  bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}复制</button><button type="button" class="q-main">${shared.ico("quote")}引用到输入框</button>`;
+  const syncQuoteBarText = () => {
+    bar.setAttribute("aria-label", globalThis.CollieI18n?.t("chat.quoteBarAria") ?? "选中的原文");
+    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>`;
+  };
+  syncQuoteBarText();
+  globalThis.CollieI18n?.onChange?.(syncQuoteBarText);
   document.body.append(bar);
   let pending = null;
   let timer;
@@ -184,7 +188,7 @@ collieApp.register(function* (shared) {
     if (!entry) return clear();
     pending = {
       body, range: range.cloneRange(),
-      quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? "你" : "Collie", at: entry.at, text, note: "" },
+      quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie", at: entry.at, text, note: "" },
     };
     if (reposition) position();
   }
@@ -194,7 +198,7 @@ collieApp.register(function* (shared) {
     clear();
     if (button.hasAttribute("data-copy-fragment")) {
       const ok = await shared.copyText(quote.text);
-      shared.toast(ok ? "已复制选中的文字" : "复制失败", ok ? "" : "attn");
+      shared.toast(ok ? (globalThis.CollieI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.CollieI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
       return;
     }
     const draft = form._selectDraft();

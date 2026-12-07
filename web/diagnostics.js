@@ -1,31 +1,40 @@
 // The machine self-check's fixed groups, summary and expandable evidence.
 (() => {
+  const tx = (k, zh, v) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const groups = [
-    ["连通", "globe", [["heartbeat", "Hub 心跳"], ["claude-api", "Claude 模型服务"], ["codex-api", "OpenAI 模型服务"], ["agy-api", "Antigravity 模型服务"]]],
-    ["代理", "shield-check", [["proxy", "HTTPS 代理"]]],
-    ["Agent 命令", "terminal", [["claude", "claude"], ["codex", "codex"], ["agy", "antigravity"]]],
-    ["版本与资源", "cpu", [["version", "Collie"], ["disk", "磁盘"], ["memory", "内存"]]],
+    ["diag.grp.connect", "连通", "globe", [["heartbeat", "diag.chk.heartbeat", "Hub 心跳"], ["claude-api", "diag.chk.claude-api", "Claude 模型服务"], ["codex-api", "diag.chk.codex-api", "OpenAI 模型服务"], ["agy-api", "diag.chk.agy-api", "Antigravity 模型服务"]]],
+    ["diag.grp.proxy", "代理", "shield-check", [["proxy", "diag.chk.proxy", "HTTPS 代理"]]],
+    ["diag.grp.cmd", "Agent 命令", "terminal", [["claude", null, "claude"], ["codex", null, "codex"], ["agy", null, "antigravity"]]],
+    ["diag.grp.res", "版本与资源", "cpu", [["version", null, "Collie"], ["disk", "diag.chk.disk", "磁盘"], ["memory", "diag.chk.memory", "内存"]]],
   ];
-  const titles = new Map(groups.flatMap(([, , rows]) => rows));
-  const progressTotal = titles.size;
+  const checkDefs = new Map(groups.flatMap(([, , , rows]) => rows.map(([id, key, zh]) => [id, { key, zh }])));
+  const checkTitle = (id) => {
+    const def = checkDefs.get(id);
+    return def ? (def.key ? tx(def.key, def.zh) : def.zh) : id;
+  };
+  const progressTotal = checkDefs.size;
   const statusIcon = { ok: "circle-check", bad: "circle-x", warn: "triangle-alert", skip: "circle-dot", run: "loader-circle", off: "wifi-off" };
   const checkStates = new Set(["ok", "bad", "warn", "skip"]);
   const icon = (name) => window.collieIcons.svg(name);
 
   function summary(checks) {
     const byID = new Map(checks.map((c) => [c.id, c]));
-    const ordered = [...titles.keys()].map((id) => byID.get(id)).filter(Boolean);
+    const ordered = [...checkDefs.keys()].map((id) => byID.get(id)).filter(Boolean);
     const bad = ordered.filter((c) => c.state === "bad"), warn = ordered.filter((c) => c.state === "warn");
     const models = bad.filter((c) => c.id.endsWith("-api"));
     const proxy = bad.find((c) => c.id === "proxy");
     const proxyModels = models.filter((c) => c.cause === "proxy-connect");
     const proxyIssue = proxyModels.length > 0;
     const first = bad[0] || warn[0];
-    const title = proxyIssue ? (proxy ? "Agent 连不上模型服务：代理没有响应" : "Agent 连不上模型服务：代理连接失败")
-      : first ? `${titles.get(first.id)}：${first.value}` : "一切正常";
+    const colon = globalThis.CollieI18n?.isEn?.() ? ": " : "：";
+    const title = proxyIssue ? (proxy ? tx("diag.proxyNoResp", "Agent 连不上模型服务：代理没有响应") : tx("diag.proxyFail", "Agent 连不上模型服务：代理连接失败"))
+      : first ? `${checkTitle(first.id)}${colon}${first.value}` : tx("diag.allOk", "一切正常");
     const status = bad.length ? "bad" : warn.length ? "warn" : "ok";
-    const count = [bad.length && `${bad.length} 项异常`, warn.length && `${warn.length} 项注意`].filter(Boolean).join("，")
-      || (ordered.some((c) => c.state !== "ok") ? `${ordered.filter((c) => c.state === "ok").length} 项通过` : `${ordered.length} 项都通过`);
+    const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "，";
+    const count = [bad.length && tx("diag.badCount", "{n} 项异常", { n: bad.length }), warn.length && tx("diag.warnCount", "{n} 项注意", { n: warn.length })].filter(Boolean).join(sep)
+      || (ordered.some((c) => c.state !== "ok") ? tx("diag.okPartial", "{n} 项通过", { n: ordered.filter((c) => c.state === "ok").length }) : tx("diag.okAll", "{n} 项都通过", { n: ordered.length }));
     const host = (proxy || checks.find((c) => c.id === "proxy"))?.evidence?.find(([k]) => k === "地址")?.[1] || "";
     return { status, title, count, host, proxyModels };
   }
@@ -33,10 +42,10 @@
   function copyReport(name, report) {
     const { title } = summary(report.checks);
     const checks = new Map(report.checks.map((c) => [c.id, c]));
-    return [name + " 自检", title, new Date(report.at).toLocaleString(), ...groups.flatMap(([group, , rows]) => [
-      "", group, ...rows.flatMap(([id, label]) => {
+    return [tx("diag.reportSuffix", "{name} 自检", { name }), title, new Date(report.at).toLocaleString(), ...groups.flatMap(([gKey, gZh, , rows]) => [
+      "", tx(gKey, gZh), ...rows.flatMap(([id, k, zh]) => {
         const c = checks.get(id);
-        return c ? [`${label} · ${c.value}`, ...(c.evidence || []).map(([k, v]) => `  ${k} · ${v}`)] : [];
+        return c ? [`${k ? tx(k, zh) : zh} · ${c.value}`, ...(c.evidence || []).map(([ek, v]) => `  ${ek} · ${v}`)] : [];
       }),
     ])].join("\n");
   }
@@ -44,60 +53,62 @@
   function render(m, state, { esc, bytesText, updateCmd }) {
     const { report, partial, run, open, old, loading } = state;
     const btn = (act, text, i = "", cls = "small") => `<button type="button" class="btn ${cls}" data-diag-act="${act}">${i ? icon(i) : ""}${text}</button>`;
-    const rerun = btn("run", "重新测", "refresh-cw");
+    const rerun = btn("run", tx("diag.rerun", "重新测"), "refresh-cw");
     const empty = (i, title, text, action = "") => `<section class="dg"><div class="dg-empty">${icon(i)}<h3>${title}</h3><p>${text}</p>${action}</div></section>`;
-    const clock = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    const clock = (at) => new Date(at).toLocaleTimeString(globalThis.CollieI18n?.isEn?.() ? "en-US" : "zh-CN", { hour: "2-digit", minute: "2-digit" });
     if (!run && !report) {
-      if (loading) return empty("loader-circle", "正在读取上次自检", "");
-      if (!m.online) return empty("wifi-off", `${esc(m.name)} 离线，现在测不了`, "这台电脑还没有自检结果。");
-      if (old) return empty("refresh-cw", "这台电脑的 Collie 还不会自检", `${esc(m.name)} 上是 ${esc(m.version || "旧版 Collie")}，请更新后重试。`,
-        `<button type="button" class="btn" data-copy="${esc(updateCmd)}">${icon("copy")}复制更新命令</button>`);
-      return empty("list-checks", "电脑在线，但 Agent 起不来？", "测一下这台电脑的 Agent 命令、代理、到模型服务的连通、Collie 版本和资源。只读，十几秒。",
-        btn("run", "测这台", "play", "primary"));
+      if (loading) return empty("loader-circle", tx("diag.loadingLast", "正在读取上次自检"), "");
+      if (!m.online) return empty("wifi-off", tx("diag.offlineTitle", "{name} 离线，现在测不了", { name: esc(m.name) }), tx("diag.offlineEmpty", "这台电脑还没有自检结果。"));
+      if (old) return empty("refresh-cw", tx("diag.oldTitle", "这台电脑的 Collie 还不会自检"), tx("diag.oldText", "{name} 上是 {ver}，请更新后重试。", { name: esc(m.name), ver: esc(m.version || tx("diag.oldVerFallback", "旧版 Collie")) }),
+        `<button type="button" class="btn" data-copy="${esc(updateCmd)}">${icon("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`);
+      return empty("list-checks", tx("diag.emptyTitle", "电脑在线，但 Agent 起不来？"), tx("diag.emptyText", "测一下这台电脑的 Agent 命令、代理、到模型服务的连通、Collie 版本和资源。只读，十几秒。"),
+        btn("run", tx("diag.runBtn", "测这台"), "play", "primary"));
     }
 
     const checks = run ? partial : report.checks;
     const { status, title, count, host, proxyModels } = summary(checks);
     let head = title, meta = "", actions = "", tone = status;
     if (run) {
-      head = `正在测 ${m.name}…`;
-      meta = `已完成 ${checks.length} / ${progressTotal} 项 · 只读检查`;
+      head = tx("diag.running", "正在测 {name}…", { name: m.name });
+      meta = tx("diag.runningMeta", "已完成 {done} / {total} 项 · 只读检查", { done: checks.length, total: progressTotal });
       tone = "run";
-      actions = btn("stop", "停止");
+      actions = btn("stop", tx("diag.stop", "停止"));
     } else if (!m.online) {
-      head = `${m.name} 离线，现在测不了`;
-      meta = `下面是 ${clock(report.at)} 那次的结果 · ${title}`;
+      head = tx("diag.offlineTitle", "{name} 离线，现在测不了", { name: m.name });
+      meta = tx("diag.lastResultMeta", "下面是 {time} 那次的结果 · {title}", { time: clock(report.at), title });
       tone = "off";
-      actions = `<button type="button" class="btn small" disabled>${icon("refresh-cw")}重新测</button>`;
+      actions = `<button type="button" class="btn small" disabled>${icon("refresh-cw")}${tx("diag.rerun", "重新测")}</button>`;
     } else if (old) {
-      head = "这台电脑的 Collie 还不会自检";
-      meta = `下面是 ${clock(report.at)} 那次的结果 · ${title}`;
+      head = tx("diag.oldTitle", "这台电脑的 Collie 还不会自检");
+      meta = tx("diag.lastResultMeta", "下面是 {time} 那次的结果 · {title}", { time: clock(report.at), title });
       tone = "warn";
-      actions = `<button type="button" class="btn small" data-copy="${esc(updateCmd)}">${icon("copy")}复制更新命令</button>`;
+      actions = `<button type="button" class="btn small" data-copy="${esc(updateCmd)}">${icon("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`;
     } else {
-      meta = `检查于 ${clock(report.at)} · 用时 ${(report.ms / 1000).toFixed(1)} 秒 · ${count}`;
-      actions = btn("copy", "复制结果", "copy") + rerun;
+      meta = tx("diag.checkedMeta", "检查于 {time} · 用时 {sec} 秒 · {count}", { time: clock(report.at), sec: (report.ms / 1000).toFixed(1), count });
+      actions = btn("copy", tx("diag.copyResult", "复制结果"), "copy") + rerun;
     }
+    const listSep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
     const proxyDetail = !run && m.online && !old && proxyModels.length ? `<div class="dg-next">
-      <div><b>为什么电脑在线却起不来：</b>${host ? `HTTPS 代理（${esc(host)}）连接失败，` : "HTTPS 代理连接失败，"}${esc(proxyModels.map((c) => titles.get(c.id)).join("、"))}不可达。Hub 隧道仍有回应，所以电脑显示在线。</div>
-      <div><b>可以先：</b>确认代理软件已启动，或核对代理设置并重开会话，然后点「重新测」。</div>
-      <div class="dg-acts">${btn("command", "复制核对命令", "terminal")}${btn("proxy", "查看代理检查", "", "small ghost")}</div></div>` : "";
+      <div><b>${tx("diag.whyTitle", "为什么电脑在线却起不来：")}</b>${host ? tx("diag.proxyHostFail", "HTTPS 代理（{host}）连接失败，", { host: esc(host) }) : tx("diag.proxyPlainFail", "HTTPS 代理连接失败，")}${tx("diag.unreachableTail", "{models}不可达。Hub 隧道仍有回应，所以电脑显示在线。", { models: esc(proxyModels.map((c) => checkTitle(c.id)).join(listSep)) })}</div>
+      <div><b>${tx("diag.nextTitle", "可以先：")}</b>${tx("diag.nextText", "确认代理软件已启动，或核对代理设置并重开会话，然后点「重新测」。")}</div>
+      <div class="dg-acts">${btn("command", tx("diag.copyVerify", "复制核对命令"), "terminal")}${btn("proxy", tx("diag.viewProxy", "查看代理检查"), "", "small ghost")}</div></div>` : "";
     const byID = new Map(checks.map((c) => [c.id, c]));
-    const rows = groups.map(([group, i, defs]) => `<div class="dg-group"><h4>${icon(i)}${group}</h4>${defs.map(([id, label]) => {
+    const rows = groups.map(([gKey, gZh, i, defs]) => `<div class="dg-group"><h4>${icon(i)}${tx(gKey, gZh)}</h4>${defs.map(([id, k, zh]) => {
+      const label = k ? tx(k, zh) : zh;
       const c = byID.get(id);
       if (!c && !run) return "";
       const s = !c ? "run" : checkStates.has(c.state) ? c.state : "skip";
-      const sub = c?.free != null ? "剩 " + bytesText(c.free) : c?.sub || (id === "heartbeat" ? "这台电脑和 hub 之间" : "");
+      const sub = c?.free != null ? tx("diag.freeSpace", "剩 {size}", { size: bytesText(c.free) }) : c?.sub || (id === "heartbeat" ? tx("diag.heartbeatSub", "这台电脑和 hub 之间") : "");
       const evidence = c?.evidence || [];
       const expanded = open.has(id) && !!c;
       return `<button type="button" class="dg-check" aria-expanded="${expanded}" aria-controls="dg-${id}" data-diag-check="${id}" ${c ? "" : "disabled"}>
         <span class="dg-status ${s}">${icon(statusIcon[s])}</span><span><span class="dg-title">${label}</span>${sub ? `<span class="dg-sub">${esc(sub)}</span>` : ""}</span>
-        <span class="dg-value ${s}">${esc(c?.value || "检查中")}</span><span class="dg-chevron">${icon("chevron-right")}</span>
+        <span class="dg-value ${s}">${esc(c?.value || tx("diag.checking", "检查中"))}</span><span class="dg-chevron">${icon("chevron-right")}</span>
       </button><div class="dg-evidence" id="dg-${id}" ${expanded ? "" : "hidden"}>
-        ${evidence.length ? `<dl>${evidence.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
-        ${id === "proxy" ? "<p>只显示代理地址和端口。自检不使用或上传代理账号、密码和令牌。</p>" : ""}
-        ${id === "disk" ? btn("disk", "看磁盘去向 ›") : ""}
-        ${id === "version" && c?.state === "warn" ? "<p>更新命令在电脑卡片的「详情」里。</p>" : ""}
+        ${evidence.length ? `<dl>${evidence.map(([ek, v]) => `<dt>${esc(ek)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+        ${id === "proxy" ? `<p>${tx("diag.proxyPrivacy", "只显示代理地址和端口。自检不使用或上传代理账号、密码和令牌。")}</p>` : ""}
+        ${id === "disk" ? btn("disk", tx("diag.seeDisk", "看磁盘去向 ›")) : ""}
+        ${id === "version" && c?.state === "warn" ? `<p>${tx("diag.verUpdateTip", "更新命令在电脑卡片的「详情」里。")}</p>` : ""}
       </div>`;
     }).join("")}</div>`).join("");
 

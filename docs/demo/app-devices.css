@@ -60,7 +60,7 @@
 /* The versions wrap whole, right-aligned; each one's " · " hangs past its end
    into the gap, so the one ending a line is cut off. A narrow card gives them
    a line of their own under the rest. */
-.mc-ver { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 1.5em; overflow: hidden; font-family: var(--mono); font-size: var(--fs-small); line-height: 18px; }
+.mc-ver { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: safe flex-end; column-gap: 1.5em; overflow: hidden; font-family: var(--mono); font-size: var(--fs-small); line-height: 18px; }
 .mc-ver:empty { display: none; }
 .mc-ver > span { white-space: nowrap; }
 .mc-ver > span::after { content: "·"; display: inline-block; width: 1.5em; margin-right: -1.5em; text-align: center; }

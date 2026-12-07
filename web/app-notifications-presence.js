@@ -49,8 +49,10 @@ collieApp.register(function* (shared) {
   const NOTE_CHOICE = 24; // a choice's length in a notification's text and buttons
   const clipNote = (s) => (s.length > NOTE_CHOICE ? s.slice(0, NOTE_CHOICE - 1) + "…" : s);
   // Whose decision it is and what it needs (notice.line on the hub).
-  const needLine = (who, choices, check) => choices.length ? `${who} 需要你选：${choices.map(clipNote).join(" / ")}`
-    : `${who} 需要你${check ? "看一下" : "确认"}`;
+  const needLine = (who, choices, check) => choices.length
+    ? (globalThis.CollieI18n?.t("notify.needChoice", { who, choices: choices.map(clipNote).join(" / ") }) ?? `${who} 需要你选：${choices.map(clipNote).join(" / ")}`)
+    : check ? (globalThis.CollieI18n?.t("notify.needCheck", { who }) ?? `${who} 需要你看一下`)
+      : (globalThis.CollieI18n?.t("notify.needApprove", { who }) ?? `${who} 需要你确认`);
   async function systemNotify({ body, tag, hash, choices = [], answer = null }) {
     const reg = "serviceWorker" in navigator && isSecureContext ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
     const max = reg && answer ? Notification.maxActions || 0 : 0;
@@ -90,7 +92,7 @@ collieApp.register(function* (shared) {
       if (fresh || !document.hidden || !canNotify() || pushSub) continue;
       const opts = p.options || [];
       const body = needLine(p.task || "Collie", opts, true) + (p.summary ? "\n" + p.summary : "");
-      systemNotify({ body, tag: "d:" + p.id, hash: "#/d/" + encodeURIComponent(p.id), choices: opts.length ? opts : ["已看"], answer: { id: p.id } });
+      systemNotify({ body, tag: "d:" + p.id, hash: "#/d/" + encodeURIComponent(p.id), choices: opts.length ? opts : [globalThis.CollieI18n?.t("notify.seen") ?? "已看"], answer: { id: p.id } });
     }
     if (changed) shared.store.set("notified", [...notified].slice(-NOTIFIED_KEEP));
   }
@@ -116,10 +118,10 @@ collieApp.register(function* (shared) {
   async function syncPush() {
     pushSub = null; pushWhy = "";
     if (!canNotify()) return;
-    if (!pushable()) { pushWhy = "这个浏览器不支持推送"; return; }
+    if (!pushable()) { pushWhy = globalThis.CollieI18n?.t("push.unsupported") ?? "这个浏览器不支持推送"; return; }
     try {
       const reg = await swReady();
-      if (!reg) { pushWhy = "后台脚本没有启动，刷新页面再试"; return; }
+      if (!reg) { pushWhy = globalThis.CollieI18n?.t("push.noSW") ?? "后台脚本没有启动，刷新页面再试"; return; }
       let sub = await reg.pushManager.getSubscription();
       const { key, subscribed, last } = await (0, shared.api)("/api/push?" + new URLSearchParams({ endpoint: sub?.endpoint || "" }));
       pushLast = last || null;
@@ -144,7 +146,9 @@ collieApp.register(function* (shared) {
   function pushLastLine() {
     if (!pushLast) return "";
     const at = new Date(pushLast.at).toTimeString().slice(0, 5);
-    return pushLast.error ? `。上次推送 ${at} 失败：${pushLast.error}` : `。上次推送 ${at}：推送服务已收下（${pushLast.status}）`;
+    return pushLast.error
+      ? (globalThis.CollieI18n?.t("push.lastFail", { at, err: pushLast.error }) ?? `。上次推送 ${at} 失败：${pushLast.error}`)
+      : (globalThis.CollieI18n?.t("push.lastOk", { at, status: pushLast.status }) ?? `。上次推送 ${at}：推送服务已收下（${pushLast.status}）`);
   }
   // Notifications turned off here, or signing out: the hub stops pushing.
   async function dropPush() {
@@ -250,7 +254,8 @@ collieApp.register(function* (shared) {
   const workerBusy = (w) => !w.ended && workingStatus(workerStatus(w));
   function activeWorkerSummary(active) {
     const running = active.filter(workerBusy).length;
-    return running ? `${running} 个 Agent 在跑` : active.length ? `派出 ${active.length} 个 Agent` : "";
+    return running ? (globalThis.CollieI18n?.t("collie.workersRunning", { n: running }) ?? `${running} 个 Agent 在跑`)
+      : active.length ? (globalThis.CollieI18n?.t("collie.workersActive", { n: active.length }) ?? `派出 ${active.length} 个 Agent`) : "";
   }
   const find = (id) => shared.state.agents.find((a) => a.pane_id === id) || shared.state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says

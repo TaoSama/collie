@@ -3,8 +3,17 @@
 // them. app-topics.js puts it on the page while the hub setting is on.
 (() => {
   "use strict";
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const COLORS = 6;
-  const STATE_LABEL = { pending: "待拍板", doing: "进行中", done: "已完成" };
+  const STATE_LABEL = new Proxy({ pending: "待拍板", doing: "进行中", done: "已完成" }, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        return tx("topic.st." + prop, target[prop]);
+      }
+      return target[prop];
+    },
+  });
   // How full an unfinished key result's ring is when it gives no number.
   const RING = { doing: 0.55, ready: 0.3 };
   const CUE_MAX = 8;
@@ -43,8 +52,12 @@
       const progress = state === "done" ? 1 : pct ? Math.min(1, +pct[1] / 100)
         : frac && +frac[2] > 0 ? Math.min(1, frac[1] / frac[2]) : RING[state] || 0;
       const shortTrig = trig.replace(/[（(].*$/, "");
-      const cue = { done: "已完成", doing: "推进中", ready: "条件已就绪", confirm: "待确认" }[state]
-        || (shortTrig.length > CUE_MAX ? shortTrig.slice(0, CUE_MAX) + "…" : shortTrig);
+      const cue = {
+        done: tx("topic.cue.done", "已完成"),
+        doing: tx("topic.cue.doing", "推进中"),
+        ready: tx("topic.cue.ready", "条件已就绪"),
+        confirm: tx("topic.cue.confirm", "待确认"),
+      }[state] || (shortTrig.length > CUE_MAX ? shortTrig.slice(0, CUE_MAX) + "…" : shortTrig);
       cur.items.push({ title, detail, status, state, progress, cue, line, topic });
     }
     const rank = { doing: 0, ready: 1, confirm: 2, waiting: 2, done: 3 };
@@ -94,16 +107,19 @@
   // The task panel's 目标 tab: an objective a group, its key results with a
   // ring; one linked to a topic opens the topic, the others their line in okr.md.
   function goalsHTML(okr, topics, esc) {
-    if (okr.error) return `<div class="tp-empty" role="status">读取失败：${esc(okr.error)}</div>`;
-    if (!okr.loaded) return `<div class="tp-empty" role="status">加载中…</div>`;
+    if (okr.error) return `<div class="tp-empty" role="status">${esc(tx("task.readErr", "读取失败：{err}", { err: okr.error }))}</div>`;
+    if (!okr.loaded) return `<div class="tp-empty" role="status">${esc(tx("common.loading", "加载中…"))}</div>`;
     const objs = okr.objs || [];
-    const groups = objs.map((o) => `<section class="ptg-obj"><div class="ptg-h"><button type="button" class="ptg-t" data-pt-okr="${o.line}" title="在 okr.md 中查看">${esc(o.title)}</button><small>${o.done}/${o.items.length}</small></div>${o.items.map((it) => {
+    const viewOkr = esc(tx("topic.viewOkr", "在 okr.md 中查看"));
+    const cueMap = { done: tx("topic.cue.done", "已完成"), doing: tx("topic.cue.doing", "推进中"), ready: tx("topic.cue.ready", "条件已就绪"), confirm: tx("topic.cue.confirm", "待确认") };
+    const groups = objs.map((o) => `<section class="ptg-obj"><div class="ptg-h"><button type="button" class="ptg-t" data-pt-okr="${o.line}" title="${viewOkr}">${esc(o.title)}</button><small>${o.done}/${o.items.length}</small></div>${o.items.map((it) => {
       const t = it.topic && topics.get(it.topic);
-      const act = t ? `data-pt-open="${esc(t.name)}" title="读话题「${esc(t.name)}」"` : `data-pt-okr="${it.line}" title="在 okr.md 中查看"`;
-      return `<button type="button" class="ptg-kr is-${it.state}" ${act}>${ring(it)}<span class="ptg-kr-t">${esc(it.title)}</span>${t ? dot(t) : ""}<span class="pt-cue${it.state === "confirm" ? " is-pending" : ""}">${esc(it.cue)}</span></button>`;
+      const act = t ? `data-pt-open="${esc(t.name)}" title="${esc(tx("topic.readTopic", "读话题「{name}」", { name: t.name }))}"` : `data-pt-okr="${it.line}" title="${viewOkr}"`;
+      const cueText = cueMap[it.state] || it.cue;
+      return `<button type="button" class="ptg-kr is-${it.state}" ${act}>${ring(it)}<span class="ptg-kr-t">${esc(it.title)}</span>${t ? dot(t) : ""}<span class="pt-cue${it.state === "confirm" ? " is-pending" : ""}">${esc(cueText)}</span></button>`;
     }).join("")}</section>`).join("");
-    const empty = groups ? "" : `<div class="tp-empty">还没有目标<span>Collie 会把你定的目标记在 memory/okr.md，一个目标一组。</span></div>`;
-    const foot = okr.exists ? `<div class="ptg-foot"><button type="button" data-pt-okr="1" class="mono">okr.md</button>${okr.doneExists ? `<span aria-hidden="true">·</span><button type="button" data-pt-okr-done class="pt-link">已归档 <span class="mono">okr-done.md</span></button>` : ""}</div>` : "";
+    const empty = groups ? "" : `<div class="tp-empty">${esc(tx("topic.empty", "还没有目标"))}<span>${esc(tx("topic.emptySub", "Collie 会把你定的目标记在 memory/okr.md，一个目标一组。"))}</span></div>`;
+    const foot = okr.exists ? `<div class="ptg-foot"><button type="button" data-pt-okr="1" class="mono">okr.md</button>${okr.doneExists ? `<span aria-hidden="true">·</span><button type="button" data-pt-okr-done class="pt-link">${esc(tx("topic.archived", "已归档"))} <span class="mono">okr-done.md</span></button>` : ""}</div>` : "";
     return `<div class="ptg">${groups}${empty}${foot}</div>`;
   }
 
@@ -115,16 +131,18 @@
     const chip = (t) => `<button type="button" class="ptx-chip${filter === t.name ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${filter === t.name}"><span>${esc(t.name)}</span></button>`;
     // A finished topic is mostly out of the chat window: read it in the panel.
     const row = (t) => `<button type="button" class="pt-row" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestEntry))}</span></span>${cue(t)}</button>`;
-    const sec = (label, list) => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh">${label} <small>${list.length}</small></div>${list.map(row).join("")}</div>` : "";
+    const sec = (label, list) => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh">${esc(label)} <small>${list.length}</small></div>${list.map(row).join("")}</div>` : "";
     const t = filter && topics.get(filter);
-    const note = t ? `<div class="ptx-bar-note" ${tone(t)}>${dot(t)}<span>只看「${esc(t.name)}」· ${shown} 条</span><span class="spacer"></span><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">在面板里读</button><button type="button" class="pt-link" data-ptx-filter="">看全部</button></div>` : "";
-    const panel = open ? `<div class="ptx-bar-panel">${sec("待拍板", act.filter((x) => x.state === "pending"))}${sec("进行中", act.filter((x) => x.state === "doing"))}${sec("已完成", hist)}</div>` : "";
-    return `${panel}${note}<div class="ptx-bar-row"><button type="button" class="ptx-chip ptx-all${filter ? "" : " on"}" data-ptx-filter="" aria-pressed="${!filter}">全部</button><div class="ptx-chips">${act.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${washes ? "隐藏" : "显示"}话题底色" aria-label="${washes ? "隐藏" : "显示"}话题底色">${icon(washes ? "droplet" : "droplet-off")}</button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}">话题 ${topics.size}${icon(open ? "chevron-down" : "chevron-up")}</button></div>`;
+    const note = t ? `<div class="ptx-bar-note" ${tone(t)}>${dot(t)}<span>${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span><span class="spacer"></span><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button><button type="button" class="pt-link" data-ptx-filter="">${esc(tx("topic.viewAll", "看全部"))}</button></div>` : "";
+    const panel = open ? `<div class="ptx-bar-panel">${sec(STATE_LABEL.pending, act.filter((x) => x.state === "pending"))}${sec(STATE_LABEL.doing, act.filter((x) => x.state === "doing"))}${sec(STATE_LABEL.done, hist)}</div>` : "";
+    const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
+    return `${panel}${note}<div class="ptx-bar-row"><button type="button" class="ptx-chip ptx-all${filter ? "" : " on"}" data-ptx-filter="" aria-pressed="${!filter}">${esc(tx("topic.all", "全部"))}</button><div class="ptx-chips">${act.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}">${icon(washes ? "droplet" : "droplet-off")}</button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}">${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}${icon(open ? "chevron-down" : "chevron-up")}</button></div>`;
   }
 
   // A file in memory as read-only source lines, the given one marked.
   function sourceHTML(name, text, line, esc) {
-    const note = `memory/${esc(name)} · Collie 维护，人可以直接改${name === "okr.md" ? " · 完成超过 3 天的条目由 Dream 归档" : ""}`;
+    const extra = name === "okr.md" ? tx("topic.sourceNoteOkr", " · 完成超过 3 天的条目由 Dream 归档") : "";
+    const note = esc(tx("topic.sourceNote", "memory/{name} · Collie 维护，人可以直接改{extra}", { name, extra }));
     const lines = String(text || "").split("\n").map((l, i) => `<span class="pt-src-l${i + 1 === line ? " on" : ""}" data-n="${i + 1}">${esc(l) || " "}</span>`).join("");
     return `<div class="pt-run-meta">${note}</div><pre class="pt-src">${lines}</pre>`;
   }

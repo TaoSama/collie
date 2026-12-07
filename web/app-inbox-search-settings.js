@@ -161,28 +161,32 @@ collieApp.register(function* (shared) {
     if (t.dataset.act === "mem-del") {
       const path = t.closest("[data-path]").dataset.path;
       const note = /^notes\/[^/]+\.md$/.test(path) && path !== "notes/index.md";
-      if (!(await (0, shared.ask)({ title: `删除「${path}」？`, text: note ? "notes/index.md 里对应的那一行也会删掉。" : "", ok: "删除", warn: true }))) return;
+      if (!(await (0, shared.ask)({
+        title: globalThis.CollieI18n?.t("mem.delAskTitle", { path }) ?? `删除「${path}」？`,
+        text: note ? (globalThis.CollieI18n?.t("mem.delNoteIndexHint") ?? "notes/index.md 里对应的那一行也会删掉。") : "",
+        ok: globalThis.CollieI18n?.t("mem.del") ?? "删除", warn: true,
+      }))) return;
       try {
         await (0, shared.api)("/api/super/memory/delete", { body: { path } });
         (0, shared.taskMemoryChanged)(path);
-        (0, shared.toast)("已删除");
+        (0, shared.toast)(globalThis.CollieI18n?.t("mem.deleted") ?? "已删除");
         (0, shared.loadAuto)();
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
       return;
     }
     if (t.dataset.act === "alias-refresh") {
-      t.disabled = true; t.textContent = "读取中…";
+      t.disabled = true; t.textContent = globalThis.CollieI18n?.t("set.aliasRefreshing") ?? "读取中…";
       await (0, shared.renderAliasList)(true);
       const f = (0, shared.$)("#settings-form");
       if (f) for (const who of ["router", "worker"]) {
         if (await (0, shared.fillAliases)(f, who)) await (0, shared.fillModels)(f, who);
       }
-      t.disabled = false; t.textContent = "重新读取";
+      t.disabled = false; t.textContent = globalThis.CollieI18n?.t("set.aliasRefresh") ?? "重新读取";
       return;
     }
     if (t.dataset.act === "dream-now") {
-      t.disabled = true; t.textContent = "开始中…";
-      try { await (0, shared.api)("/api/super/dream", { body: {} }); (0, shared.toast)("Collie 去做梦了"); }
+      t.disabled = true; t.textContent = globalThis.CollieI18n?.t("mem.dreamStarting") ?? "开始中…";
+      try { await (0, shared.api)("/api/super/dream", { body: {} }); (0, shared.toast)(globalThis.CollieI18n?.t("mem.dreamStarted") ?? "Collie 去做梦了"); }
       catch (err) { (0, shared.toast)(err.message, "attn"); }
       (0, shared.loadAuto)();
       return;
@@ -194,7 +198,7 @@ collieApp.register(function* (shared) {
       await (0, shared.api)(`/api/super/timers/${t.dataset.delTimer}/delete`, { method: "POST", body: {} }).catch((err) => (0, shared.toast)(err.message));
       (0, shared.loadAuto)();
     } else if (t.dataset.copy) {
-      await (0, shared.copy)(t.dataset.copy); (0, shared.toast)("已复制");
+      await (0, shared.copy)(t.dataset.copy); (0, shared.toast)(globalThis.CollieI18n?.t("common.copied") ?? "已复制");
     } else if (t.id === "add-policy") {
       (0, shared.$)("#policies").insertAdjacentHTML("beforeend", (0, shared.policyRow)());
     } else if (t.hasAttribute("data-del-policy")) {
@@ -207,7 +211,7 @@ collieApp.register(function* (shared) {
       try {
         await (0, shared.api)("/api/super/settings", { body: { policies } });
         (0, shared.invalidateSuperSettings)();
-        (0, shared.toast)("策略已保存");
+        (0, shared.toast)(globalThis.CollieI18n?.t("hook.policiesSaved") ?? "策略已保存");
         (0, shared.fetchAuto)("settings").catch(() => {});
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
     }

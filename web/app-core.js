@@ -3,6 +3,8 @@ collieApp.register(function* (shared) {
   yield {
     get $() { return $; },
     get $$() { return $$; },
+    get tx() { return tx; },
+    get refreshAllForLang() { return refreshAllForLang; },
     get store() { return store; },
     get onDraftChange() { return onDraftChange; },
     get notifyDraftChange() { return notifyDraftChange; },
@@ -54,6 +56,9 @@ collieApp.register(function* (shared) {
 
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const tx = (key, zh, vars) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(key, vars, zh)
+    : vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh;
   const store = {
     get(k, d) { try { const v = localStorage.getItem("collie." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
@@ -86,7 +91,7 @@ collieApp.register(function* (shared) {
   // "上下文 12% · 120k / 1000k": how full a session's context window is. A
   // phone header drops the token counts (.ctx-n), the narrowest the label too.
   const fmtTokens = (n) => Math.round(n / 1000) + "k";
-  const ctxHTML = (pct, used, window) => `<span class="ctx-l">上下文 </span>${+pct}%` + (used && window ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}</span>` : "");
+  const ctxHTML = (pct, used, window) => `<span class="ctx-l">${globalThis.CollieI18n?.t("ctx.label") ?? "上下文 "}</span>${+pct}%` + (used && window ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}</span>` : "");
   // An Enter or Escape that belongs to the input method, not the page.
   const composing = (e) => e.isComposing || e.keyCode === 229;
   const { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs } = window.collieMarkdown;
@@ -99,16 +104,23 @@ collieApp.register(function* (shared) {
   const HHMM = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
   const FULL_TIME = new Intl.DateTimeFormat([], { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const MONTH_DAY = new Intl.DateTimeFormat([], { month: "numeric", day: "numeric" });
+  const EN_SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+  const EN_SHORT_DATE_YEAR = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
   const hhmm = (t) => { const d = new Date(t); return isNaN(d) ? "" : HHMM.format(d); };
-  const calendarDate = (d, now) =>
-    (d.getFullYear() === now.getFullYear() ? "" : d.getFullYear() + "年") + `${d.getMonth() + 1}月${d.getDate()}日`;
-  // 21:52 today, 昨天 18:30, 11月18日 18:30 before that.
+  const calendarDate = (d, now) => {
+    if (globalThis.CollieI18n?.isEn?.()) {
+      return d.getFullYear() === now.getFullYear() ? EN_SHORT_DATE.format(d) : EN_SHORT_DATE_YEAR.format(d);
+    }
+    return (d.getFullYear() === now.getFullYear() ? "" : d.getFullYear() + "年") + `${d.getMonth() + 1}月${d.getDate()}日`;
+  };
+  // 21:52 today, 昨天 18:30 / Yesterday 18:30, 11月18日 18:30 / Nov 18 18:30 before that.
   const sepTime = (t) => {
     const d = new Date(t), now = new Date(), y = new Date(now);
     if (isNaN(d)) return "";
     y.setDate(y.getDate() - 1);
     if (d.toDateString() === now.toDateString()) return hhmm(t);
-    const label = d.getFullYear() === now.getFullYear() && d.toDateString() === y.toDateString() ? "昨天" : calendarDate(d, now);
+    const label = d.getFullYear() === now.getFullYear() && d.toDateString() === y.toDateString()
+      ? (globalThis.CollieI18n?.t("common.yesterday") ?? "昨天") : calendarDate(d, now);
     return label + " " + hhmm(t);
   };
   const fullTime = (t) => { const d = new Date(t); return isNaN(d) ? "" : FULL_TIME.format(d); };
@@ -139,17 +151,33 @@ collieApp.register(function* (shared) {
   const AGENT_KINDS = [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]];
   const shortKind = (k) => (k === "antigravity" ? "agy" : k || "");
   const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity" };
-  const STATUS_LABEL = {
+  const STATUS_ZH = {
     idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
     asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败", retrying: "重试中", error: "运行出错",
   };
+  const STATUS_LABEL = new Proxy(STATUS_ZH, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        return globalThis.CollieI18n?.t("status." + prop) ?? target[prop];
+      }
+      return target[prop];
+    },
+  });
   const ROUTER = "collie";
   const isLocalRouter = (a) => a.is_router && !a.hub;
   const isRouterHistory = (h) => h.is_router ?? (h.name === ROUTER);
   // Collie is one conversation to the human; the session behind it is an
   // implementation detail. "done" just means a turn ended: it is idle.
-  const COLLIE_STATUS = { asleep: "休眠中", starting: "正在唤醒", working: "在想…", compacting: STATUS_LABEL.compacting, blocked: "等你确认", failed: "出错了", dreaming: "在做梦…" };
-  const SOURCE_LABEL = { worker: "派出的 agent", chat: "对话", timer: "定时", system: "Collie" };
+  const COLLIE_STATUS_ZH = { asleep: "休眠中", starting: "正在唤醒", working: "在想…", compacting: "正在压缩上下文", blocked: "等你确认", failed: "出错了", dreaming: "在做梦…" };
+  const SOURCE_ZH = { worker: "派出的 agent", chat: "对话", timer: "定时", system: "Collie" };
+  const SOURCE_LABEL = new Proxy(SOURCE_ZH, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        return globalThis.CollieI18n?.t("source." + prop) ?? target[prop];
+      }
+      return target[prop];
+    },
+  });
   const SOURCE_ICON = { worker: "bot", chat: "message-circle", timer: "alarm-clock", system: "bot" };
   const { svg: ico, title: cardTitle } = collieIcons;
   const fileQuotes = window.collieFileQuotes;
@@ -157,7 +185,11 @@ collieApp.register(function* (shared) {
   const sourceMark = (s) => (s?.startsWith("ext:") && collieExt.logo(s.slice(4))) || ico(SOURCE_ICON[s] || "webhook");
   const quietRouterBackground = (r) => shared.sup.quiet_chat && !r.human_turn &&
     (r.status === "working" || r.status === "compacting");
-  const collieStatus = (s, background = false) => background ? "后台处理中" : COLLIE_STATUS[s] || "空闲";
+  const collieStatus = (s, background = false) => background
+    ? (globalThis.CollieI18n?.t("collie.background") ?? "后台处理中")
+    : Object.prototype.hasOwnProperty.call(COLLIE_STATUS_ZH, s)
+      ? (globalThis.CollieI18n?.t("collie." + s) ?? COLLIE_STATUS_ZH[s])
+      : (globalThis.CollieI18n?.t("status.idle") ?? "空闲");
   const collieDot = (s) => (s === "done" || s === "unknown" ? "idle" : s === "dreaming" ? "starting" : s || "asleep");
   // A session's Claude, Codex or Antigravity mark carries a </> badge when it
   // runs on the command line, none in the desktop app or when its record
@@ -190,9 +222,64 @@ collieApp.register(function* (shared) {
     if (document.getElementById("update-bar")) return;
     const bar = document.createElement("button");
     bar.id = "update-bar"; bar.type = "button";
-    bar.textContent = "Collie 有新版本，点这里刷新";
+    bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Collie 有新版本，点这里刷新";
     bar.onclick = () => location.reload();
     document.body.append(bar);
     document.body.classList.add("has-update");
   }
+
+  function refreshAllForLang() {
+    globalThis.CollieI18n?.applyDOM?.();
+    const clearCache = (sel, props) => {
+      const el = $(sel);
+      if (!el) return;
+      for (const p of props) el[p] = "";
+    };
+    clearCache("#auto-body", ["_sig", "_dsig", "_whSig", "_memSig", "_html"]);
+    clearCache("#devices-body", ["_html", "_sig"]);
+    clearCache("#side-groups", ["_html"]);
+    clearCache("#side-view", ["_html"]);
+    clearCache("#side-only", ["_html"]);
+    clearCache("#task-panel", ["_html"]);
+    clearCache("#super-thread", ["_sig", "_html"]);
+    clearCache("#thread", ["_sig", "_html"]);
+    clearCache("#x-thread", ["_sig", "_html"]);
+    clearCache("#live", ["_html"]);
+    clearCache("#pane-plan", ["_html"]);
+    clearCache("#x-plan", ["_html"]);
+    clearCache("#router-ctx", ["_html"]);
+    clearCache("#d-ctx", ["_html"]);
+    clearCache("#receipt-banner", ["_html"]);
+    clearCache("#topic-bar", ["_html"]);
+    $$("[data-hdr-slots]").forEach((el) => { el._html = ""; });
+    $$("select").forEach((sel) => { sel._html = ""; shared.syncPick?.(sel); });
+    const bar = document.getElementById("update-bar");
+    if (bar) bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Collie 有新版本，点这里刷新";
+    const toggle = shared.sidebarToggle;
+    if (toggle) {
+      const collapsed = $("#app")?.classList.contains("sidebar-collapsed");
+      toggle.title = collapsed ? (globalThis.CollieI18n?.t("side.expand") ?? "展开会话列表") : (globalThis.CollieI18n?.t("side.collapse") ?? "收起会话列表");
+      toggle.setAttribute("aria-label", toggle.title);
+    }
+    shared.applySendShortcut?.();
+    if ($("#app")?.hidden) return;
+    shared.renderSide?.();
+    shared.renderTaskPanel?.();
+    shared.renderHeaderStatus?.();
+    if (shared.view === "prefs") shared.renderPrefs?.();
+    else if (shared.view === "devices") shared.openDevices?.();
+    else if (shared.view === "auto") (shared.refreshAutoForLang || shared.openAuto)?.(null, true);
+    else if (shared.view === "collie") {
+      shared.renderSuper?.({ force: true });
+      shared.renderTarget?.(true);
+      shared.renderTopicBar?.();
+    } else if (shared.view === "pane") {
+      shared.renderHead?.();
+      shared.renderChat?.();
+    } else if (shared.view === "ext") {
+      shared.refreshExtView?.();
+    }
+    shared.sharePicker?.refresh?.();
+  }
+  globalThis.CollieI18n?.onChange?.(() => refreshAllForLang());
 });

@@ -3,6 +3,9 @@
 (() => {
   "use strict";
 
+  const tx = (k, zh, v) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const esc = (value) => window.collieMarkdown.esc(value ?? "");
   const icon = (name, css = "") => window.collieIcons.svg(name, css);
   const arrow = () => icon("chevron-right", "worker-turn-chevron");
@@ -94,27 +97,27 @@
   }
 
   function counts({ added, removed, unknown }) {
-    const title = unknown ? ' title="含行数未完整记录的编辑"' : "";
-    return `<span class="worker-turn-counts"${title}><span>+${added}</span><span>−${removed}</span>${unknown ? '<span aria-label="部分行数未知">…</span>' : ""}</span>`;
+    const title = unknown ? ` title="${esc(tx("wt.unknownLinesTitle", "含行数未完整记录的编辑"))}"` : "";
+    return `<span class="worker-turn-counts"${title}><span>+${added}</span><span>−${removed}</span>${unknown ? `<span aria-label="${esc(tx("wt.unknownLinesAria", "部分行数未知"))}">…</span>` : ""}</span>`;
   }
 
   function failureRows(turn) {
     return turn.failures.map(({ index, message: m, recovered }) => {
-      const summary = m.tool_failure || m.output?.split("\n", 1)[0] || "工具执行失败";
+      const summary = m.tool_failure || m.output?.split("\n", 1)[0] || tx("wt.toolFailedFallback", "工具执行失败");
       return `<button type="button" class="worker-turn-failure" data-turn-failure="${index}">
-        ${icon("circle-alert")}<span><strong>${esc(m.name)} 失败</strong> · ${esc(summary)}${recovered ? " → 重跑通过" : ""}</span>${arrow()}</button>`;
+        ${icon("circle-alert")}<span><strong>${esc(tx("wt.failedSuffix", "{name} 失败", { name: m.name }))}</strong> · ${esc(summary)}${recovered ? tx("wt.recovered", " → 重跑通过") : ""}</span>${arrow()}</button>`;
     });
   }
 
   function toolLinks(m, index) {
     const files = m.tool_files || [];
     return files.map((f, part) => `<button type="button" class="worker-turn-tool-link" aria-haspopup="dialog" data-turn-tool="${index}" data-turn-file="${part}">
-      ${icon("file-text")}工具 Diff${files.length > 1 ? ` · ${esc(f.path)}` : ""}</button>`).join("");
+      ${icon("file-text")}${tx("wt.toolDiff", "工具 Diff")}${files.length > 1 ? ` · ${esc(f.path)}` : ""}</button>`).join("");
   }
 
   function live(m, index, open) {
     return `<details class="worker-turn-live" data-i="${index}" ${open ? "open" : ""}>
-      <summary><i class="worker-turn-dot"></i><span><strong>正在运行 ${esc(m.name)}</strong>
+      <summary><i class="worker-turn-dot"></i><span><strong>${esc(tx("wt.runningTool", "正在运行 {name}", { name: m.name }))}</strong>
       ${m.input ? `<code>${esc(m.input)}</code>` : ""}</span><time data-turn-at="${Number(m.tool_at) || 0}" hidden></time>${arrow()}</summary>
       ${m.output ? `<pre>${esc(m.output)}</pre>` : '<pre data-turn-tail hidden></pre>'}</details>`;
   }
@@ -131,11 +134,11 @@
         ${icon("file-text")}<span class="worker-turn-path"><strong>${esc(f.path.slice(split))}</strong><small>${esc(f.path.slice(0, split))}</small></span>${counts(f)}${arrow()}</button>`;
     });
     const others = rows.slice(initialFiles);
-    return `<section class="worker-turn-receipt" aria-label="本轮改动文件">
-      <header>${icon("file-text")}<strong>本轮改动</strong><span>${rows.length} 个文件</span>${counts(total)}</header>
+    return `<section class="worker-turn-receipt" aria-label="${esc(tx("wt.receiptAria", "本轮改动文件"))}">
+      <header>${icon("file-text")}<strong>${tx("wt.receiptTitle", "本轮改动")}</strong><span>${tx("wt.fileCount", "{n} 个文件", { n: rows.length })}</span>${counts(total)}</header>
       ${rows.slice(0, initialFiles).join("")}
-      ${turn.partial ? '<p class="worker-diff-note">本轮改动节选</p>' : ""}
-      ${others.length ? `<details class="worker-turn-more" data-i="files${index}" ${open ? "open" : ""}><summary>${arrow()}其余 ${others.length} 个文件</summary>${others.join("")}</details>` : ""}
+      ${turn.partial ? `<p class="worker-diff-note">${tx("wt.excerptNote", "本轮改动节选")}</p>` : ""}
+      ${others.length ? `<details class="worker-turn-more" data-i="files${index}" ${open ? "open" : ""}><summary>${arrow()}${tx("wt.moreFiles", "其余 {n} 个文件", { n: others.length })}</summary>${others.join("")}</details>` : ""}
       </section>`;
   }
 
@@ -163,17 +166,17 @@
       `<button type="button" class="worker-diff-button" aria-label="${label}" title="${label}" data-diff-action="${action}" ${disabled ? "disabled" : ""}>${icon(glyph)}</button>`;
     const parts = f.parts?.length ? f.parts : [f];
     const code = parts.map((part) => `
-      ${parts.length > 1 ? `<div class="worker-diff-part">${esc(part.name)} · 步骤 ${part.step}</div>` : ""}
-      ${part.lines?.length ? diffLines(part.lines) : '<div class="worker-diff-note">没有记录可显示的补丁片段</div>'}
-      ${part.partial ? '<div class="worker-diff-note">补丁节选，后续行已省略</div>' : ""}`).join("");
-    return `<header class="worker-diff-title">${icon("file-text")}<strong id="worker-diff-title">${tool ? "工具 Diff" : "本轮文件 Diff"}</strong>
-      ${button("关闭 Diff", "x", "close")}</header>
-      ${!tool || files.length > 1 ? `<div class="worker-diff-toolbar"><select data-native aria-label="切换文件">
+      ${parts.length > 1 ? `<div class="worker-diff-part">${esc(tx("wt.stepPart", "{name} · 步骤 {step}", { name: part.name, step: part.step }))}</div>` : ""}
+      ${part.lines?.length ? diffLines(part.lines) : `<div class="worker-diff-note">${tx("wt.noPatch", "没有记录可显示的补丁片段")}</div>`}
+      ${part.partial ? `<div class="worker-diff-note">${tx("wt.patchExcerpt", "补丁节选，后续行已省略")}</div>` : ""}`).join("");
+    return `<header class="worker-diff-title">${icon("file-text")}<strong id="worker-diff-title">${tool ? tx("wt.toolDiff", "工具 Diff") : tx("wt.turnFileDiff", "本轮文件 Diff")}</strong>
+      ${button(tx("wt.closeDiff", "关闭 Diff"), "x", "close")}</header>
+      ${!tool || files.length > 1 ? `<div class="worker-diff-toolbar"><select data-native aria-label="${esc(tx("wt.switchFile", "切换文件"))}">
         ${files.map((file, i) => `<option value="${i}" ${i === index ? "selected" : ""}>${esc(file.path)}</option>`).join("")}</select>
-        ${button("上一个文件", "chevron-left", "previous", index === 0)}${button("下一个文件", "chevron-right", "next", index === files.length - 1)}</div>` : ""}
+        ${button(tx("wt.prevFile", "上一个文件"), "chevron-left", "previous", index === 0)}${button(tx("wt.nextFile", "下一个文件"), "chevron-right", "next", index === files.length - 1)}</div>` : ""}
       <div class="worker-diff-info"><code>${esc(f.path)}</code>${counts(f)}</div>
-      <div class="worker-diff-code" tabindex="0" role="region" aria-label="代码变更片段">${code}</div>
-      <p class="worker-diff-note">来自本轮工具记录${f.unknown ? " · 部分变更行数未知" : ""}</p>`;
+      <div class="worker-diff-code" tabindex="0" role="region" aria-label="${esc(tx("wt.codeRegionAria", "代码变更片段"))}">${code}</div>
+      <p class="worker-diff-note">${tx("wt.fromTurnLog", "来自本轮工具记录")}${f.unknown ? tx("wt.unknownSuffix", " · 部分变更行数未知") : ""}</p>`;
   }
 
   function openDiff(files, index, tool, trigger) {

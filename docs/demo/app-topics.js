@@ -420,24 +420,24 @@ collieApp.register(function* (shared) {
   function topicMeta(t, n) {
     const goal = okr.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => x.it.topic === t.name);
     const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
-    return `<div class="pt-run-meta">${T.cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${n} 条${link}</div>`;
+    return `<div class="pt-run-meta">${T.cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${esc(globalThis.CollieI18n?.t("topic.countItems", { n }) ?? `${n} 条`)}${link}</div>`;
   }
   const readingTopic = (name) => reading?.kind === "topic" && reading.name === name;
   async function drawTopic(name) {
     const t = topics.get(name) || { name, color: T.colorOf(name), state: "done", count: 0 };
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
-    runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">加载中…</div>`;
+    runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
     let entries;
     try {
       ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name)));
     } catch (err) {
-      if (readingTopic(name)) runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">读取失败：${esc(err.message || String(err))}</div>`;
+      if (readingTopic(name)) runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
       return;
     }
     if (!readingTopic(name)) return;
     const html = entries.map((e) => e.role === "event" ? eventHTML(e)
       : (0, shared.talkHTML)(e, { quote: e.re ? (0, shared.quoteLine)(e.re) : "" })).join("");
-    window.collieRichText.replaceThread(runBox, topicMeta(t, entries.length) + (html || `<div class="tp-empty">这个话题还没有消息</div>`));
+    window.collieRichText.replaceThread(runBox, topicMeta(t, entries.length) + (html || `<div class="tp-empty">${esc(globalThis.CollieI18n?.t("topic.noMessages") ?? "这个话题还没有消息")}</div>`));
   }
   function drawFile(name, line) {
     $("#run-title").innerHTML = `<span class="mono">${esc(name)}</span>`;

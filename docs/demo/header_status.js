@@ -7,6 +7,9 @@
   const TONES = new Set(["ok", "info", "warn", "hot", "danger", "muted"]);
   const ACCENTS = new Set(["claude", "codex", "agy", "gemini"]);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
+  const lq = (s) => globalThis.CollieI18n?.localizeQuotaText ? globalThis.CollieI18n.localizeQuotaText(s) : String(s ?? "");
   const toneCls = (t) => (TONES.has(t) ? " hs-" + t : "");
   const accentCls = (a) => (ACCENTS.has(a) ? " hs-brand-" + a : "");
   const clampPct = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
@@ -21,33 +24,34 @@
   function actionAttrs(slotId, action) {
     if (!action || !action.name) return "";
     const args = action.args ? JSON.stringify(action.args) : "{}";
-    const tip = action.label ? ` title="${esc(action.label)}" aria-label="${esc(action.label)}"` : "";
+    const lbl = action.label ? lq(action.label) : "";
+    const tip = lbl ? ` title="${esc(lbl)}" aria-label="${esc(lbl)}"` : "";
     return ` data-hs-action="${esc(action.name)}" data-hs-slot="${esc(slotId)}" data-hs-args="${esc(args)}"${tip}`;
   }
 
   function renderItem(it, showSub, opts) {
     const pct = clampPct(it.percent);
-    const tip = it.tooltip ? ` title="${esc(it.tooltip)}"` : "";
+    const tip = it.tooltip ? ` title="${esc(lq(it.tooltip))}"` : "";
     const bar = pct !== null ? `<span class="hs-bar" aria-hidden="true"><span class="hs-fill" style="width:${pct}%"></span></span>` : "";
     const ico = renderIcon(it.icon, opts, "hs-item-ico");
     return `<span class="hs-item${toneCls(it.tone)}${accentCls(it.accent)}"${tip}>`
       + ico
-      + (it.label ? `<span class="hs-lab">${esc(it.label)}</span>` : "")
+      + (it.label ? `<span class="hs-lab">${esc(lq(it.label))}</span>` : "")
       + bar
-      + (it.value ? `<span class="hs-val">${esc(it.value)}</span>` : "")
-      + (showSub && it.sub ? `<span class="hs-isub">${esc(it.sub)}</span>` : "")
+      + (it.value ? `<span class="hs-val">${esc(lq(it.value))}</span>` : "")
+      + (showSub && it.sub ? `<span class="hs-isub">${esc(lq(it.sub))}</span>` : "")
       + `</span>`;
   }
 
   function compactFallback(slot) {
     const st = slot.status;
-    const title = st?.title || slot.label || slot.name || slot.id;
-    if (slot.state === "starting" && !st) return `${title} · 启动中…`;
-    if (!st) return `${title} · ${slot.error || "暂不可用"}`;
-    if (st.compact) return st.compact;
-    const parts = (st.items || []).slice(0, 3).map((it) => [it.label, it.value].filter(Boolean).join(" ")).filter(Boolean);
+    const title = lq(st?.title || slot.label || slot.name || slot.id);
+    if (slot.state === "starting" && !st) return `${title} · ${tx("hs.starting", "启动中…")}`;
+    if (!st) return `${title} · ${lq(slot.error) || tx("hs.unavailable", "暂不可用")}`;
+    if (st.compact) return lq(st.compact);
+    const parts = (st.items || []).slice(0, 3).map((it) => [lq(it.label), lq(it.value)].filter(Boolean).join(" ")).filter(Boolean);
     if (parts.length) return parts.join(" · ");
-    if (st.error) return `${title} · ${st.error}`;
+    if (st.error) return `${title} · ${lq(st.error)}`;
     return title;
   }
 
@@ -56,7 +60,7 @@
       ? r.badges.filter((b) => b && b.text)
       : r.badge ? [{ text: r.badge, tone: "" }] : [];
     if (!list.length) return "";
-    return list.map((b) => `<span class="hs-badge${toneCls(b.tone)}">${esc(b.text)}</span>`).join("");
+    return list.map((b) => `<span class="hs-badge${toneCls(b.tone)}">${esc(lq(b.text))}</span>`).join("");
   }
 
   function renderRow(r, slotId, foldKey, opts) {
@@ -64,8 +68,8 @@
     if (folded) {
       const expanded = !!(opts.expandedFolds && opts.expandedFolds[foldKey]);
       const head = `<button type="button" class="hs-fold-row${expanded ? " is-expanded" : ""}" data-hs-fold-row="${esc(foldKey)}" aria-expanded="${expanded}">`
-        + `<span class="hs-fold-row-l">${CHEV_SVG}<span class="hs-healthy-dot" aria-hidden="true"></span><span class="hs-fold-row-t">${esc(r.label)}</span>${r.detail ? `<span class="hs-fold-row-d">${esc(r.detail)}</span>` : ""}</span>`
-        + `<span class="hs-fold-row-a">${expanded ? "收起" : "展开"}</span>`
+        + `<span class="hs-fold-row-l">${CHEV_SVG}<span class="hs-healthy-dot" aria-hidden="true"></span><span class="hs-fold-row-t">${esc(lq(r.label))}</span>${r.detail ? `<span class="hs-fold-row-d">${esc(lq(r.detail))}</span>` : ""}</span>`
+        + `<span class="hs-fold-row-a">${expanded ? tx("common.collapse", "收起") : tx("common.expand", "展开")}</span>`
         + `</button>`;
       const children = expanded
         ? `<div class="hs-fold-children">${folded.map((c, idx) => renderRow(c, slotId, `${foldKey}.${idx}`, opts)).join("")}</div>`
@@ -74,22 +78,24 @@
     }
     const right = r.metric
       ? `<span class="hs-row-metric">${renderItem(r.metric, false, opts)}</span>`
-      : r.value ? `<span class="hs-row-v${toneCls(r.tone)}">${esc(r.value)}</span>` : "";
+      : r.value ? `<span class="hs-row-v${toneCls(r.tone)}">${esc(lq(r.value))}</span>` : "";
     const clickable = !!(r.action && r.action.name);
     const selTag = r.selected
-      ? `<span class="hs-sel-tag">${CHECK_SVG}<span>顶栏</span></span>`
+      ? `<span class="hs-sel-tag">${CHECK_SVG}<span>${tx("hs.topbar", "顶栏")}</span></span>`
       : "";
     const badges = renderBadges(r);
     const ico = renderIcon(r.icon, opts, "hs-row-ico");
+    const rLabel = lq(r.label);
+    const rSub = r.sublabel ? lq(r.sublabel) : "";
     const titleBlock = `<span class="hs-row-id">`
-      + `<span class="hs-row-title-line">${r.current && !r.selected ? `<span class="hs-cur" aria-hidden="true">▸</span>` : ""}${ico}<span class="hs-row-name" title="${esc(r.label)}">${esc(r.label)}</span>${badges}${selTag}</span>`
-      + (r.sublabel ? `<span class="hs-row-sub" title="${esc(r.sublabel)}">${esc(r.sublabel)}</span>` : "")
+      + `<span class="hs-row-title-line">${r.current && !r.selected ? `<span class="hs-cur" aria-hidden="true">▸</span>` : ""}${ico}<span class="hs-row-name" title="${esc(rLabel)}">${esc(rLabel)}</span>${badges}${selTag}</span>`
+      + (rSub ? `<span class="hs-row-sub" title="${esc(rSub)}">${esc(rSub)}</span>` : "")
       + `</span>`;
     const top = `<div class="hs-row-top">${titleBlock}${right}</div>`;
     const meters = (r.meters || []).length
       ? `<div class="hs-meters">${r.meters.map((m) => renderItem(m, true, opts)).join("")}</div>`
       : "";
-    const det = r.detail ? `<div class="hs-row-d${toneCls(r.tone)}">${esc(r.detail)}</div>` : "";
+    const det = r.detail ? `<div class="hs-row-d${toneCls(r.tone)}">${esc(lq(r.detail))}</div>` : "";
     const cls = `hs-row${r.current ? " is-cur" : ""}${r.selected ? " is-selected" : ""}${clickable ? " is-action" : ""}${accentCls(r.accent)}`;
     if (clickable) {
       return `<div class="${cls}" data-hs-key="${esc(foldKey)}" role="button" tabindex="0" aria-pressed="${!!r.selected}"${actionAttrs(slotId, r.action)}>${top}${meters}${det}</div>`;
@@ -101,7 +107,7 @@
     if (!Array.isArray(chips) || !chips.length) return "";
     return `<span class="hs-chips seg" role="group">${chips.map((c) => {
       const attrs = c.action ? actionAttrs(slotId, c.action) : "";
-      return `<button type="button" class="hs-chip${c.selected ? " on is-selected" : ""}${toneCls(c.tone)}" aria-pressed="${!!c.selected}"${attrs}>${c.selected ? CHECK_SVG : ""}${esc(c.label)}</button>`;
+      return `<button type="button" class="hs-chip${c.selected ? " on is-selected" : ""}${toneCls(c.tone)}" aria-pressed="${!!c.selected}"${attrs}>${c.selected ? CHECK_SVG : ""}${esc(lq(c.label))}</button>`;
     }).join("")}</span>`;
   }
 
@@ -114,16 +120,18 @@
     const collapsed = collapsible ? (override !== null ? override : !!sec.collapsed) : false;
     const icoHtml = renderIcon(sec.icon, opts, "hs-sec-ico");
     const chipsHtml = renderChips(sec.chips, slotId);
+    const secTitle = lq(sec.title || "");
+    const secMeta = sec.meta ? lq(sec.meta) : "";
     let head = "";
     if (sec.title || sec.meta || chipsHtml) {
       if (collapsible) {
         head = `<button type="button" class="hs-sec-h is-toggle${collapsed ? " is-collapsed" : ""}${accentCls(sec.accent)}" data-hs-sec="${esc(secKey)}" data-hs-sec-default="${sec.collapsed ? "1" : "0"}" aria-expanded="${!collapsed}">`
-          + `<span class="hs-sec-l">${CHEV_SVG}${icoHtml}<span class="hs-sec-t">${esc(sec.title || "")}</span></span>`
-          + (sec.meta ? `<span class="hs-sec-m">${esc(sec.meta)}</span>` : "")
+          + `<span class="hs-sec-l">${CHEV_SVG}${icoHtml}<span class="hs-sec-t">${esc(secTitle)}</span></span>`
+          + (secMeta ? `<span class="hs-sec-m">${esc(secMeta)}</span>` : "")
           + `</button>`;
       } else {
-        const subMeta = chipsHtml && sec.meta ? `<div class="hs-sec-sub">${esc(sec.meta)}</div>` : "";
-        head = `<div class="hs-sec-h${accentCls(sec.accent)}"><span class="hs-sec-l">${icoHtml}<span class="hs-sec-t">${esc(sec.title || "")}</span></span>${chipsHtml || (sec.meta ? `<span class="hs-sec-m">${esc(sec.meta)}</span>` : "")}</div>${subMeta}`;
+        const subMeta = chipsHtml && secMeta ? `<div class="hs-sec-sub">${esc(secMeta)}</div>` : "";
+        head = `<div class="hs-sec-h${accentCls(sec.accent)}"><span class="hs-sec-l">${icoHtml}<span class="hs-sec-t">${esc(secTitle)}</span></span>${chipsHtml || (secMeta ? `<span class="hs-sec-m">${esc(secMeta)}</span>` : "")}</div>${subMeta}`;
       }
     }
     const rows = collapsed
@@ -134,29 +142,31 @@
 
   function renderPanelBodyInner(slot, opts) {
     const st = slot.status;
-    const errText = st?.error || slot.error || "";
+    const errText = lq(st?.error || slot.error || "");
     const secs = (st?.sections || []).map((sec, idx) => renderSection(sec, slot.id, idx, opts)).join("");
     const fallbackItems = !secs && (st?.items || []).length
       ? `<div class="hs-sec"><div class="hs-rows"><div class="hs-row"><div class="hs-meters">${st.items.map((m) => renderItem(m, true, opts)).join("")}</div></div></div></div>`
       : "";
     const empty = !secs && !fallbackItems && !errText
-      ? `<div class="hs-empty">${slot.state === "starting" ? "正在启动扩展…" : "暂无状态数据"}</div>`
+      ? `<div class="hs-empty">${slot.state === "starting" ? tx("hs.startingExt", "正在启动扩展…") : tx("hs.empty", "暂无状态数据")}</div>`
       : "";
     return `${errText ? `<div class="hs-err">${esc(errText)}</div>` : ""}${secs}${fallbackItems}${empty}`;
   }
 
   function renderPanel(slot, opts) {
     const st = slot.status;
-    const title = st?.title || slot.label || slot.name || slot.id;
+    const title = lq(st?.title || slot.label || slot.name || slot.id);
     const when = opts.when || ((t) => String(t || ""));
     const refreshIcon = opts.refreshIcon || '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>';
     const closeIcon = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
     const updated = st?.updated_at ? when(st.updated_at) : "";
+    const refLabel = tx("common.refresh", "刷新");
+    const closeLabel = tx("common.close", "关闭");
     return `<div class="hs-scrim" data-hs-close${opts.open ? "" : " hidden"}></div>`
       + `<div class="hs-panel${opts.pinned ? " is-pinned" : ""}" role="dialog" tabindex="-1" aria-label="${esc(title)}"${opts.open ? "" : " hidden"}>`
       + `<div class="hs-ph">`
-      + `<span class="hs-ph-t">${slot.icon_url ? `<img class="src-logo" src="${esc(slot.icon_url)}" alt="">` : ""}<b>${esc(title)}</b><span class="hs-pin-tag"${opts.pinned ? "" : " hidden"}>已固定</span></span>`
-      + `<span class="hs-ph-r"><span class="hs-ph-at"${updated ? "" : " hidden"}>${esc(updated)}</span><button type="button" class="icon-btn hs-ref${opts.loading ? " spinning" : ""}" data-hs-refresh="${esc(slot.id)}" aria-label="刷新" title="刷新">${refreshIcon}</button><button type="button" class="icon-btn hs-close" data-hs-close aria-label="关闭" title="关闭">${closeIcon}</button></span>`
+      + `<span class="hs-ph-t">${slot.icon_url ? `<img class="src-logo" src="${esc(slot.icon_url)}" alt="">` : ""}<b>${esc(title)}</b><span class="hs-pin-tag"${opts.pinned ? "" : " hidden"}>${tx("hs.pinned", "已固定")}</span></span>`
+      + `<span class="hs-ph-r"><span class="hs-ph-at"${updated ? "" : " hidden"}>${esc(updated)}</span><button type="button" class="icon-btn hs-ref${opts.loading ? " spinning" : ""}" data-hs-refresh="${esc(slot.id)}" aria-label="${esc(refLabel)}" title="${esc(refLabel)}">${refreshIcon}</button><button type="button" class="icon-btn hs-close" data-hs-close aria-label="${esc(closeLabel)}" title="${esc(closeLabel)}">${closeIcon}</button></span>`
       + `</div>`
       + `<div class="hs-body">${renderPanelBodyInner(slot, opts)}</div>`
       + `</div>`;
@@ -164,25 +174,25 @@
 
   function renderDesktopMain(slot, opts) {
     const st = slot.status;
-    const title = st?.title || slot.label || slot.name || slot.id;
+    const title = lq(st?.title || slot.label || slot.name || slot.id);
     const items = st?.items || [];
     if (items.length) {
       return `<span class="hs-line">${items.map((it) => renderItem(it, false, opts)).join(`<span class="hs-sep" aria-hidden="true">·</span>`)}</span>`
-        + (st.subline ? `<span class="hs-sub">${esc(st.subline)}</span>` : "");
+        + (st.subline ? `<span class="hs-sub">${esc(lq(st.subline))}</span>` : "");
     }
     if (st?.compact) {
-      return `<span class="hs-line"><span class="hs-lab">${esc(st.compact)}</span></span>`
-        + (st.subline ? `<span class="hs-sub">${esc(st.subline)}</span>` : "");
+      return `<span class="hs-line"><span class="hs-lab">${esc(lq(st.compact))}</span></span>`
+        + (st.subline ? `<span class="hs-sub">${esc(lq(st.subline))}</span>` : "");
     }
     if (slot.state === "starting" && !st) {
-      return `<span class="hs-line"><span class="dot starting"></span><span class="hs-lab">${esc(title)}</span><span class="hs-val hs-muted">启动中…</span></span>`;
+      return `<span class="hs-line"><span class="dot starting"></span><span class="hs-lab">${esc(title)}</span><span class="hs-val hs-muted">${tx("hs.starting", "启动中…")}</span></span>`;
     }
-    return `<span class="hs-line"><span class="hs-lab">${esc(title)}</span><span class="hs-val hs-warn">${esc(st?.error || slot.error || "暂不可用")}</span></span>`;
+    return `<span class="hs-line"><span class="hs-lab">${esc(title)}</span><span class="hs-val hs-warn">${esc(lq(st?.error || slot.error) || tx("hs.unavailable", "暂不可用"))}</span></span>`;
   }
 
   function renderSlot(slot, opts = {}) {
     const st = slot.status;
-    const title = st?.title || slot.label || slot.name || slot.id;
+    const title = lq(st?.title || slot.label || slot.name || slot.id);
     const items = st?.items || [];
     const hasErr = slot.state === "error" || (!!st?.error && !items.length);
     const tone = st?.tone || (hasErr ? "warn" : "");
@@ -316,7 +326,7 @@
       };
 
       const st = slot.status;
-      const title = st?.title || slot.label || slot.name || slot.id;
+      const title = lq(st?.title || slot.label || slot.name || slot.id);
       const items = st?.items || [];
       const hasErr = slot.state === "error" || (!!st?.error && !items.length);
       const tone = st?.tone || (hasErr ? "warn" : "");
@@ -396,7 +406,10 @@
       const phTitle = panel.querySelector(".hs-ph-t b");
       if (phTitle && phTitle.textContent !== title) phTitle.textContent = title;
       const pinTag = panel.querySelector(".hs-pin-tag");
-      if (pinTag && pinTag.hidden !== !pinned) pinTag.hidden = !pinned;
+      if (pinTag) {
+        pinTag.textContent = tx("hs.pinned", "已固定");
+        if (pinTag.hidden !== !pinned) pinTag.hidden = !pinned;
+      }
       const atEl = panel.querySelector(".hs-ph-at");
       if (atEl) {
         const updated = st?.updated_at ? when(st.updated_at) : "";
@@ -404,7 +417,18 @@
         if (atEl.hidden !== !updated) atEl.hidden = !updated;
       }
       const refBtn = panel.querySelector(".hs-ref");
-      if (refBtn) refBtn.classList.toggle("spinning", !!opts.loading);
+      if (refBtn) {
+        refBtn.classList.toggle("spinning", !!opts.loading);
+        const refLabel = tx("common.refresh", "刷新");
+        refBtn.setAttribute("aria-label", refLabel);
+        refBtn.title = refLabel;
+      }
+      const closeBtn = panel.querySelector(".hs-close");
+      if (closeBtn) {
+        const closeLabel = tx("common.close", "关闭");
+        closeBtn.setAttribute("aria-label", closeLabel);
+        closeBtn.title = closeLabel;
+      }
 
       // 4. Patch panel body in place while preserving scrollTop / clicked anchor.
       const body = panel.querySelector(".hs-body");

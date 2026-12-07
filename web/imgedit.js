@@ -13,6 +13,7 @@
   // Edits: { turns (quarter turns clockwise, 0–3), crop (fractions of the
   // turned picture), shape, marks }. A mark is { tool: "box" | "pen", ink,
   // width, points } in the source's pixels, before it was turned or cropped.
+  const tx = (k, zh) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, undefined, zh) : zh;
   const INKS = { red: "#ff3b30", yellow: "#ffcc00", green: "#34c759", blue: "#007aff", white: "#ffffff", black: "#000000" };
   const INK_NAME = { red: "红色", yellow: "黄色", green: "绿色", blue: "蓝色", white: "白色", black: "黑色" };
   const LINE_WIDTHS = [2, 3.5, 7]; // on screen; burned in as wide relative to the picture as seen
@@ -20,7 +21,7 @@
   const TURNED_SHAPE = { "4:3": "3:4", "3:4": "4:3", "16:9": "9:16", "9:16": "16:9" };
   const CROP = { inset: 28, corner: 20, grab: 22, minimum: 64, dim: 0.6 };
   const AVATAR_SIZE = 512, MAX_AVATAR = 2 << 20;
-  const SAVE_FAILED = "没存成：浏览器读不了这张图的像素";
+  const saveFailedMsg = () => tx("ie.saveFail", "没存成：浏览器读不了这张图的像素");
   const WHOLE = { x: 0, y: 0, width: 1, height: 1 };
 
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
@@ -194,7 +195,10 @@
   const $ = (s) => dlg.querySelector(s);
   const canvas = $(".ie-stage canvas"), stage = $(".ie-stage"), status = $(".ie-stage .lb-status");
   const widthSel = $('[data-ie="width"]'), shapeSel = $('[data-ie="shape"]');
-  $(".ie-inks").innerHTML = Object.keys(INKS).map((k) => `<button type="button" class="ie-ink" data-ink="${k}" style="background:${INKS[k]}" aria-label="${INK_NAME[k]}" title="${INK_NAME[k]}"></button>`).join("");
+  $(".ie-inks").innerHTML = Object.keys(INKS).map((k) => {
+    const label = tx("ie.ink." + k, INK_NAME[k]);
+    return `<button type="button" class="ie-ink" data-ink="${k}" style="background:${INKS[k]}" data-i18n-aria="ie.ink.${k}" data-i18n-title="ie.ink.${k}" aria-label="${label}" title="${label}"></button>`;
+  }).join("");
 
   let img = null, natural = { width: 0, height: 0 }, size = { width: 0, height: 0 };
   let edits = noEdits(), history = { past: [], future: [] };
@@ -349,12 +353,12 @@
     const mine = finish;
     try {
       const out = cropRect(edits, natural), t = turnMatrix(edits, natural);
-      if (out.width < 1 || out.height < 1) throw new Error(SAVE_FAILED);
+      if (out.width < 1 || out.height < 1) throw new Error(saveFailedMsg());
       const c = document.createElement("canvas");
       c.width = avatarCrop ? AVATAR_SIZE : out.width;
       c.height = avatarCrop ? AVATAR_SIZE : out.height;
       const ctx = c.getContext("2d");
-      if (!ctx) throw new Error(SAVE_FAILED);
+      if (!ctx) throw new Error(saveFailedMsg());
       if (avatarCrop) {
         ctx.fillStyle = INKS.white;
         ctx.fillRect(0, 0, c.width, c.height);
@@ -367,13 +371,13 @@
       for (const m of edits.marks) strokeMark(ctx, m);
       // Attachments keep an editable PNG here and are compressed at upload.
       const blob = avatarCrop ? await encode(c, "image/jpeg", 0.9) : await encode(c, "image/png");
-      if (!blob) throw new Error(SAVE_FAILED);
-      if (avatarCrop && blob.size > MAX_AVATAR) throw new Error("头像不能超过 2 MiB");
+      if (!blob) throw new Error(saveFailedMsg());
+      if (avatarCrop && blob.size > MAX_AVATAR) throw new Error(tx("ie.avatarTooBig", "头像不能超过 2 MiB"));
       if (finish === mine) close({ blob, state });
     } catch (err) {
       if (finish !== mine) return;
       busy = false; sync();
-      warn(avatarCrop ? "无法保存裁剪后的头像，请换一张图片" : SAVE_FAILED);
+      warn(avatarCrop ? tx("ie.avatarSaveFail", "无法保存裁剪后的头像，请换一张图片") : saveFailedMsg());
     }
   }
   function close(result) {
@@ -389,7 +393,7 @@
     close(null);
     avatarCrop = avatar;
     dlg.toggleAttribute("data-avatar-crop", avatar);
-    dlg.setAttribute("aria-label", avatar ? "裁剪头像" : "编辑图片");
+    dlg.setAttribute("aria-label", avatar ? tx("ie.cropAvatar", "裁剪头像") : tx("ie.aria", "编辑图片"));
     edits = state?.edits || noEdits();
     history = state?.history || { past: [], future: [] };
     tool = avatar ? "crop" : "pen"; ink = "red"; lineWidth = 1; busy = false;
@@ -409,7 +413,7 @@
       sync();
     }, () => {
       if (finish !== mine) return;
-      warn("图片读不出来，没法编辑");
+      warn(tx("ie.unreadable", "图片读不出来，没法编辑"));
       close(null);
     });
     sync();

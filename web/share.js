@@ -1,5 +1,7 @@
 (() => {
   "use strict";
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
 
   const path = "#/share?";
   const request = (hash) => hash.startsWith(path) ? new URLSearchParams(hash.slice(path.length)) : null;
@@ -20,19 +22,25 @@
 
     function drawItems() {
       const items = parcel.items;
-      $("note").innerHTML = items.length ? `分享了 ${items.length} 项。选一个会话，材料会<b>接在它的草稿后面</b>，不会自动发出。` : "分享的东西都移掉了。";
-      $("gate-note").textContent = items.length ? `分享的 ${items.length} 项先留在这台设备上。登录后回到这里选会话，30 分钟内不用重新分享。` : "";
+      $("note").innerHTML = items.length ? tx("share.note", "分享了 {n} 项。选一个会话，材料会<b>接在它的草稿后面</b>，不会自动发出。", { n: items.length }) : esc(tx("share.noteEmpty", "分享的东西都移掉了。"));
+      $("gate-note").textContent = items.length ? tx("share.gateNote", "分享的 {n} 项先留在这台设备上。登录后回到这里选会话，30 分钟内不用重新分享。", { n: items.length }) : "";
       dialog.querySelector('[data-share="login"]').disabled = !items.length;
       $("items").hidden = !items.length;
       $("items").innerHTML = items.map((it, i) => {
         if (it.kind === "image" && it.file && !images.has(it)) images.set(it, URL.createObjectURL(it.file));
         const thumb = images.has(it) ? `<img alt="" src="${images.get(it)}">` : it.kind === "pdf" ? "PDF" : it.kind === "link" ? link : ico("file-text");
         const label = it.name || (it.kind === "link" ? it.text.replace(/^https?:\/\//i, "") : it.text);
-        const type = { image: /^screenshot|^截屏|^截图/i.test(it.name) ? "截图" : "图片", pdf: "PDF", link: "链接", text: "文本", file: "文件" }[it.kind];
-        const meta = it.big ? `${fmtSize(it.size)} · 超过 ${storage.MAX_MB} MB` : [type, it.file && fmtSize(it.size)].filter(Boolean).join(" · ");
+        const type = {
+          image: /^screenshot|^截屏|^截图/i.test(it.name) ? tx("share.type.screenshot", "截图") : tx("share.type.image", "图片"),
+          pdf: "PDF",
+          link: tx("share.type.link", "链接"),
+          text: tx("share.type.text", "文本"),
+          file: tx("share.type.file", "文件"),
+        }[it.kind];
+        const meta = it.big ? tx("share.overLimit", "{size} · 超过 {max} MB", { size: fmtSize(it.size), max: storage.MAX_MB }) : [type, it.file && fmtSize(it.size)].filter(Boolean).join(" · ");
         return `<div class="sh-it${it.big ? " bad" : ""}" title="${esc(label)}">
           <span class="th ${it.kind}">${thumb}</span><span class="sh-item-label"><div class="nm">${esc(label)}</div><div class="mt">${esc(meta)}</div></span>
-          <button type="button" data-share-remove="${i}" aria-label="${esc("移除 " + label)}" title="不放这一项">×</button></div>`;
+          <button type="button" data-share-remove="${i}" aria-label="${esc(tx("share.removeItem", "移除 {label}", { label }))}" title="${esc(tx("share.removeTitle", "不放这一项"))}">×</button></div>`;
       }).join("");
     }
 
@@ -43,7 +51,7 @@
     };
     const reason = (row) => {
       if (!row.offline) return "";
-      return row.computer + " 离线" + (parcel.items.some((it) => it.file) ? " · 附件传不过去" : "");
+      return tx("share.computerOffline", "{name} 离线", { name: row.computer }) + (parcel.items.some((it) => it.file) ? tx("share.noAttachOffline", " · 附件传不过去") : "");
     };
     function drawList() {
       if (!dialog.open || !parcel || !authorized) return;
@@ -52,8 +60,8 @@
       const rowHTML = (row, same = false) => {
         const off = reason(row);
         const sub = off || (same ? [row.kind, row.computer, row.displayDir].filter(Boolean).join(" · ") : row.presentation?.sub ?? row.sub);
-        const choices = (row.draft.text ? '<span class="sh-tag draft">草稿里有字</span>' : "")
-          + (same ? '<span class="sh-tag same">同名</span>' : "") + (off ? "" : radio);
+        const choices = (row.draft.text ? `<span class="sh-tag draft">${esc(tx("share.hasDraft", "草稿里有字"))}</span>` : "")
+          + (same ? `<span class="sh-tag same">${esc(tx("share.sameName", "同名"))}</span>` : "") + (off ? "" : radio);
         const end = choices ? `<span class="item-end sh-choice">${choices}</span>` : "";
         return renderRow(row, { selected: row === found, unavailable: !!off, same, nameHTML: highlight(row.name, q), sub, end });
       };
@@ -66,19 +74,19 @@
         const hits = all.filter((r) => matching([r.name, r.kind, r.computer, r.cwd, r.project].join(" "), q));
         const counts = new Map();
         for (const r of hits) counts.set(r.name, (counts.get(r.name) || 0) + 1);
-        html = hits.length ? section({ label: hits.length + " 个结果" }, hits.map((r) => rowHTML(r, counts.get(r.name) > 1)))
-          : `<p class="empty">没有叫「${esc(q)}」的会话。换个词，或按电脑、项目名找。</p>`;
+        html = hits.length ? section({ label: tx("share.resultsCount", "{n} 个结果", { n: hits.length }) }, hits.map((r) => rowHTML(r, counts.get(r.name) > 1)))
+          : `<p class="empty">${esc(tx("share.noMatches", "没有叫「{q}」的会话。换个词，或按电脑、项目名找。", { q }))}</p>`;
       } else {
         const first = all.find((r) => r.href === defaultTarget);
         const recentHref = recent();
         const last = recentHref === defaultTarget ? null : all.find((r) => r.href === recentHref);
         if (first) html += rowHTML(first);
-        if (last) html += section({ label: "刚才打开" }, [rowHTML(last)], "", ico("clock", "gico"));
+        if (last) html += section({ label: tx("share.justOpened", "刚才打开") }, [rowHTML(last)], "", ico("clock", "gico"));
         for (const g of sections) {
           const rows = g.rows.filter((r) => r !== first && r !== last);
           if (rows.length) html += section(g, rows.map((r) => rowHTML(r)), rows.length);
         }
-        html ||= '<p class="empty">没有可放进草稿的会话。</p>';
+        html ||= `<p class="empty">${esc(tx("share.noTargets", "没有可放进草稿的会话。"))}</p>`;
       }
       if (list._shareHTML !== html) {
         const focused = document.activeElement?.dataset.shareTarget;
@@ -89,12 +97,12 @@
       const count = parcel.items.filter((it) => !it.big).length;
       const big = parcel.items.length - count;
       go.disabled = !!committing || !found || !!reason(found) || !count;
-      go.textContent = big && count ? `放进草稿（${count} 项）` : "放进草稿";
+      go.textContent = big && count ? tx("share.submitCount", "放进草稿（{n} 项）", { n: count }) : tx("share.submit", "放进草稿");
       const warn = (text) => `<span class="warn"> · ${esc(text)}</span>`;
       const unavailable = blocked && all.find((row) => row.href === blocked);
       dest.innerHTML = unavailable && reason(unavailable) ? esc(reason(unavailable)) : found
-        ? `<b>放进「${esc(found.name)}」</b><span class="mono">${esc([found.kind, found.computer, found.displayDir].filter(Boolean).join(" · "))}</span>${reason(found) ? esc(reason(found)) : found.draft.any ? "接在已有草稿后面" : "这个会话的草稿是空的"}${big ? warn(`跳过 ${big} 项`) : ""}`
-        : count ? "还没选会话" + (big ? warn(`${big} 项超过 ${storage.MAX_MB} MB`) : "") : "没有能放进草稿的内容";
+        ? `<b>${esc(tx("share.destInto", "放进「{name}」", { name: found.name }))}</b><span class="mono">${esc([found.kind, found.computer, found.displayDir].filter(Boolean).join(" · "))}</span>${reason(found) ? esc(reason(found)) : esc(found.draft.any ? tx("share.destAppend", "接在已有草稿后面") : tx("share.destEmpty", "这个会话的草稿是空的"))}${big ? warn(tx("share.destSkip", "跳过 {n} 项", { n: big })) : ""}`
+        : count ? esc(tx("share.destNone", "还没选会话")) + (big ? warn(tx("share.destOver", "{n} 项超过 {max} MB", { n: big, max: storage.MAX_MB })) : "") : esc(tx("share.destNothing", "没有能放进草稿的内容"));
     }
 
     function draw() {
@@ -125,8 +133,8 @@
       leave();
       if (message) toast(message, kind);
     }
-    const cancel = () => close("已取消，分享的东西没有放进任何草稿");
-    const expired = () => close("这次分享已过期，请重新分享", "attn");
+    const cancel = () => close(tx("share.cancelled", "已取消，分享的东西没有放进任何草稿"));
+    const expired = () => close(tx("share.expired", "这次分享已过期，请重新分享"), "attn");
 
     async function sync(hash) {
       const incoming = request(hash), key = incoming?.get("id");
@@ -135,12 +143,12 @@
           const previous = id;
           reset();
           void remove(previous);
-          toast("已取消，分享的东西没有放进任何草稿");
+          toast(tx("share.cancelled", "已取消，分享的东西没有放进任何草稿"));
         }
         return;
       }
       if (authorized == null) return;
-      if (!key) { close("没能接收分享，请重新分享", "attn"); return; }
+      if (!key) { close(tx("share.receiveErr", "没能接收分享，请重新分享"), "attn"); return; }
       if (key === id) { draw(); return; }
       if (id) void remove(id);
       reset();
@@ -155,7 +163,7 @@
         draw();
       } catch (err) {
         console.warn("reading pending share:", err);
-        if (key === id) close("没能读取分享，请重新分享", "attn");
+        if (key === id) close(tx("share.readErr", "没能读取分享，请重新分享"), "attn");
       }
     }
 
@@ -175,12 +183,12 @@
         reset();
         const { saved, undo } = await openTarget(target, text, files);
         await saved;
-        toast(`已放进「${target.name}」的草稿，点发送才会发出`, "", { action: { label: "撤销", onClick: async () => {
-          if (await undo()) toast("已撤销");
+        toast(tx("share.addedToast", "已放进「{name}」的草稿，点发送才会发出", { name: target.name }), "", { action: { label: tx("ctx.undo", "撤销"), onClick: async () => {
+          if (await undo()) toast(tx("share.undone", "已撤销"));
         } } });
       } catch (err) {
         console.warn("adding share to draft:", err);
-        close("没能放进草稿，请重新分享", "attn");
+        close(tx("share.addFailed", "没能放进草稿，请重新分享"), "attn");
       } finally {
         committing = false;
         drawList();

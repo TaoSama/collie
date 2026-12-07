@@ -134,7 +134,7 @@
           if (event.key === "Enter" || event.key === " ") raiseNote(event, node, detail);
         });
       }
-      note.textContent = host.querySelector('[role="button"]') ? "选择节点查看说明" : "";
+      note.textContent = host.querySelector('[role="button"]') ? (event.data.selectNodeHint || "选择节点查看说明") : "";
       new ResizeObserver(resize).observe(document.body);
       resize();
     } catch (error) {

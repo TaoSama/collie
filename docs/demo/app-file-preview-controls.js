@@ -23,12 +23,12 @@ collieApp.register(function* (shared) {
         const label = copy.querySelector("span");
         clearTimeout(codeCopyTimers.get(copy));
         copy.toggleAttribute("data-copied", ok);
-        label.textContent = ok ? "已复制" : "复制";
+        label.textContent = ok ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("common.copy") ?? "复制");
         if (ok) codeCopyTimers.set(copy, setTimeout(() => {
           copy.removeAttribute("data-copied");
-          label.textContent = "复制";
+          label.textContent = globalThis.CollieI18n?.t("common.copy") ?? "复制";
         }, 1500));
-        (0, shared.toast)(ok ? "已复制代码" : "复制失败", ok ? "" : "attn");
+        (0, shared.toast)(ok ? (globalThis.CollieI18n?.t("reader.copiedCode") ?? "已复制代码") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), ok ? "" : "attn");
       });
       return;
     }
@@ -41,7 +41,7 @@ collieApp.register(function* (shared) {
           const text = cell.innerText.trim();
           return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
         }).join("\t")).join("\n");
-      (0, shared.copyText)(text).then((ok) => (0, shared.toast)(ok ? "已复制表格" : "复制失败", ok ? "" : "attn"));
+      (0, shared.copyText)(text).then((ok) => (0, shared.toast)(ok ? (globalThis.CollieI18n?.t("reader.copiedTable") ?? "已复制表格") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), ok ? "" : "attn"));
       return;
     }
     const markdown = e.target.closest(".fv-md, .rv-md");
@@ -340,7 +340,7 @@ collieApp.register(function* (shared) {
   function showFileImage(url, alt, svg = false) {
     const body = (0, shared.$)("#fv-body");
     body.innerHTML = `<div class="fv-img">
-      <div class="fv-img-stage" tabindex="0" aria-label="图片预览"><img alt="${(0, shared.esc)(alt)}" draggable="false"></div>
+      <div class="fv-img-stage" tabindex="0" aria-label="${globalThis.CollieI18n?.t("lb.title") ?? "图片预览"}"><img alt="${(0, shared.esc)(alt)}" draggable="false"></div>
       <button type="button" class="btn small fv-zoom" aria-pressed="false"><span>1x</span></button>
     </div>`;
     const root = (0, shared.$)(".fv-img", body), stage = (0, shared.$)(".fv-img-stage", root), image = (0, shared.$)("img", stage), button = (0, shared.$)(".fv-zoom", root);

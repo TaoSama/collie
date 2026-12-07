@@ -358,9 +358,12 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 /* ─── login ─── */
 .login { position: fixed; inset: 0; display: grid; place-items: safe center; overflow-y: auto; padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); background: var(--bg-2); }
 .login-card {
+  position: relative;
   width: min(360px, 100%); padding: 36px 28px 28px; text-align: center; display: grid; gap: 12px;
   background: var(--bg); border: var(--bw) solid var(--line); border-radius: calc(18px * var(--round)); box-shadow: var(--shadow);
 }
+.login-lang { position: absolute; top: 14px; right: 14px; }
+.login-lang button { height: 24px; padding: 0 8px; font-size: var(--fs-small); }
 .login-card input, .login-card .btn { height: 38px; border-radius: calc(9px * var(--round)); font-size: var(--fs-body); }
 .login-card input { padding: 0 12px; }
 .login-mark { width: 64px; height: 64px; margin: 0 auto 4px; border-radius: calc(16px * var(--round)); border: var(--bw) solid var(--line); }

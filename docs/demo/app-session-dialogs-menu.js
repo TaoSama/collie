@@ -21,7 +21,7 @@ collieApp.register(function* (shared) {
     if (on) b.setAttribute("aria-busy", "true"); else b.removeAttribute("aria-busy");
     if (label) b.textContent = label;
   }
-  function ask({ title, text = "", value, ok = "确定", warn = false }) {
+  function ask({ title, text = "", value, ok = globalThis.CollieI18n?.t("common.ok") ?? "确定", warn = false }) {
     askEnd?.("");
     if (askDlg.open) askDlg.close("");
     (0, shared.$)("#ask-title").textContent = title;
@@ -109,16 +109,16 @@ collieApp.register(function* (shared) {
     ctxRow = row;
     const unread = !!row.mark?.unread;
     const archived = (0, shared.isCollieArchived)(row) || (0, shared.isArchivedHistory)(row.lifecycle);
-    const items = row.term ? [["close", "关闭", false]]
-      : row.lifecycle?.native_at && !row.lifecycle.archived_at ? [["copy", "复制对话 ID", false]]
+    const items = row.term ? [["close", globalThis.CollieI18n?.t("common.close") ?? "关闭", false]]
+      : row.lifecycle?.native_at && !row.lifecycle.archived_at ? [["copy", globalThis.CollieI18n?.t("ctx.copySessionId") ?? "复制对话 ID", false]]
       : [
-      ["rename", "重命名", !typesRename(row) && !row.session],
-      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? "标记为已读" : "标记为未读", !row.key]]),
-      ["copy", "复制对话 ID", !row.session],
-      ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? "取消置顶" : "置顶", !row.key]]),
-      ["archive", archived ? "取消归档" : "归档", !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
+      ["rename", globalThis.CollieI18n?.t("ctx.rename") ?? "重命名", !typesRename(row) && !row.session],
+      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? (globalThis.CollieI18n?.t("ctx.markRead") ?? "标记为已读") : (globalThis.CollieI18n?.t("ctx.markUnread") ?? "标记为未读"), !row.key]]),
+      ["copy", globalThis.CollieI18n?.t("ctx.copySessionId") ?? "复制对话 ID", !row.session],
+      ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? (globalThis.CollieI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.CollieI18n?.t("side.pin") ?? "置顶"), !row.key]]),
+      ["archive", archived ? (globalThis.CollieI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.CollieI18n?.t("side.archive") ?? "归档"), !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
     ];
-    if ((0, shared.isArchivedHistory)(row.lifecycle)) items.push(["delete", "删除", false]);
+    if ((0, shared.isArchivedHistory)(row.lifecycle)) items.push(["delete", globalThis.CollieI18n?.t("common.delete") ?? "删除", false]);
     ctxPop.innerHTML = `<div class="ph">${(0, shared.esc)(row.term || row.name)}</div>` + items.map(([act, label, off]) => {
       const danger = act === "close" || act === "delete" || (act === "archive" && !archived && archiveClosesPane(row));
       return `<button type="button" class="po${danger ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`;
@@ -216,7 +216,7 @@ collieApp.register(function* (shared) {
   async function ctxAct(r, act) {
     if (act === "delete") return deleteArchivedSession(r);
     if (act === "archive" && r.lifecycle?.archived_at) return (0, shared.unarchiveLifecycle)(r.lifecycle);
-    if (act === "copy") { await (0, shared.copy)(r.session); (0, shared.toast)("已复制 " + r.session); }
+    if (act === "copy") { await (0, shared.copy)(r.session); (0, shared.toast)(globalThis.CollieI18n?.t("ctx.copied", { id: r.session }) ?? ("已复制 " + r.session)); }
     else if (act === "unread" || act === "read") await (0, shared.setMark)(r.key, { unread: act === "unread" });
     else if (act === "rename") await renameRow(r);
     else if (act === "pin") await pinRow(r, !r.pinned);
@@ -224,18 +224,18 @@ collieApp.register(function* (shared) {
     else if (act === "close") await closeTerm(r);
   }
   async function renameRow(r) {
-    const name = (await ask({ title: "重命名", value: r.name, ok: "改名" }))?.replace(/\s+/g, " ").trim();
+    const name = (await ask({ title: globalThis.CollieI18n?.t("ctx.rename") ?? "重命名", value: r.name, ok: globalThis.CollieI18n?.t("ctx.renameOk") ?? "改名" }))?.replace(/\s+/g, " ").trim();
     if (!name || name === r.name) return;
     if (typesRename(r)) {
       // Typed into it: only while it waits for you, not mid-task or on a question.
-      if (!["idle", "done"].includes(r.status)) throw new Error("它正在干活或在等你确认：等它停下来再改名");
+      if (!["idle", "done"].includes(r.status)) throw new Error(globalThis.CollieI18n?.t("ctx.renameBusy") ?? "它正在干活或在等你确认：等它停下来再改名");
       await (0, shared.api)((0, shared.paneURL)(r.id, "text"), { body: { text: "/rename " + name, enter: true } });
     } else {
       await (0, shared.api)(`/api/sessions/${sessionPath(r)}/rename`, { body: { kind: r.kind, name } });
       if (r.src !== "pane") await (0, shared.setMark)(r.key, { title: name });
       if (r.src === "ext") (0, shared.loadExternal)();
     }
-    (0, shared.toast)("已改名为「" + name + "」");
+    (0, shared.toast)(globalThis.CollieI18n?.t("ctx.renamed", { name }) ?? ("已改名为「" + name + "」"));
   }
   const changingPin = new Set();
   async function pinRow(r, pinned) {
@@ -258,7 +258,7 @@ collieApp.register(function* (shared) {
         if (r.src === "ext") (0, shared.loadExternal)();
         if (r.src === "hist") (0, shared.loadHistory)();
       }
-      (0, shared.toast)(pinned ? "已置顶" : "已取消置顶");
+      (0, shared.toast)(pinned ? (globalThis.CollieI18n?.t("ctx.pinned") ?? "已置顶") : (globalThis.CollieI18n?.t("ctx.unpinned") ?? "已取消置顶"));
     } finally {
       changingPin.delete(r.key);
     }
@@ -270,17 +270,17 @@ collieApp.register(function* (shared) {
     const closePane = archived && archiveClosesPane(r);
     const busy = r.status === "working" || r.status === "blocked";
     if (archived && !await ask({
-      title: `归档「${r.name}」？`,
-      text: closePane ? (busy ? "这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。"
-        : "会先关闭这个 Codex 窗格，再同步归档。")
-        : "Collie 会尝试同步归档。",
-      ok: "归档",
+      title: globalThis.CollieI18n?.t("ctx.archiveTitle", { name: r.name }) ?? `归档「${r.name}」？`,
+      text: closePane ? (busy ? (globalThis.CollieI18n?.t("ctx.archiveCodexBusy") ?? "这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。")
+        : (globalThis.CollieI18n?.t("ctx.archiveCodex") ?? "会先关闭这个 Codex 窗格，再同步归档。"))
+        : (globalThis.CollieI18n?.t("ctx.archiveNormal") ?? "Collie 会尝试同步归档。"),
+      ok: globalThis.CollieI18n?.t("side.archive") ?? "归档",
     })) return;
     if (closePane && (0, shared.find)(r.id)?.session !== r.session) {
-      (0, shared.toast)("窗格里的会话已变化，请重新选择要归档的会话", "attn");
+      (0, shared.toast)(globalThis.CollieI18n?.t("ctx.paneChanged") ?? "窗格里的会话已变化，请重新选择要归档的会话", "attn");
       return;
     }
-    const undo = archived ? { action: { label: "撤销", onClick: () => archiveRow(r, false) } } : undefined;
+    const undo = archived ? { action: { label: globalThis.CollieI18n?.t("ctx.undo") ?? "撤销", onClick: () => archiveRow(r, false) } } : undefined;
     changingArchive.add(r.key);
     try {
       if (archived) await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
@@ -294,14 +294,13 @@ collieApp.register(function* (shared) {
         }
         result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closePane } });
       } catch (err) {
-        const action = archived ? "已在 Collie 归档，但" : "取消归档失败，";
-        const detail = [404, 405].includes(err.status) ? "这台电脑的 Collie 版本可能较旧" : err.status ? err.message : "连接不到这台电脑，请重试";
-        (0, shared.toast)(`${action} ${agent} 那边没改成：${detail}`, "attn", undo);
+        const detail = [404, 405].includes(err.status) ? (globalThis.CollieI18n?.t("ctx.oldVersion") ?? "这台电脑的 Collie 版本可能较旧") : err.status ? err.message : (globalThis.CollieI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试");
+        (0, shared.toast)(archived ? (globalThis.CollieI18n?.t("ctx.archivePartial", { agent, detail }) ?? `已在 Collie 归档，但 ${agent} 那边没改成：${detail}`) : (globalThis.CollieI18n?.t("ctx.unarchivePartial", { agent, detail }) ?? `取消归档失败， ${agent} 那边没改成：${detail}`), "attn", undo);
         return;
       }
       if (!archived) await (0, shared.setMark)(r.key, { collie_archived: false });
-      const done = archived ? "已归档" : "已取消归档";
-      if (result.note) (0, shared.toast)(`已在 Collie ${archived ? "归档" : "取消归档"}。${result.note}`, "attn", undo);
+      const done = archived ? (globalThis.CollieI18n?.t("ctx.archivedDone") ?? "已归档") : (globalThis.CollieI18n?.t("ctx.unarchivedDone") ?? "已取消归档");
+      if (result.note) (0, shared.toast)(archived ? (globalThis.CollieI18n?.t("ctx.archivedNote", { note: result.note }) ?? `已在 Collie 归档。${result.note}`) : (globalThis.CollieI18n?.t("ctx.unarchivedNote", { note: result.note }) ?? `已在 Collie 取消归档。${result.note}`), "attn", undo);
       else (0, shared.toast)(done, "", undo);
       (0, shared.loadExternal)();
       (0, shared.loadHistory)();
@@ -310,12 +309,12 @@ collieApp.register(function* (shared) {
     }
   }
   async function closeTerm(r) {
-    if (!await ask({ title: `关闭终端「${r.term}」？`, text: "里面在跑的进程会被结束。", ok: "关闭", warn: true })) return;
+    if (!await ask({ title: globalThis.CollieI18n?.t("ctx.closeTermTitle", { name: r.term }) ?? `关闭终端「${r.term}」？`, text: globalThis.CollieI18n?.t("ctx.closeTermText") ?? "里面在跑的进程会被结束。", ok: globalThis.CollieI18n?.t("common.close") ?? "关闭", warn: true })) return;
     await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: {} });
     shared.state = { ...shared.state, shells: shared.state.shells.filter((a) => a.pane_id !== r.id) };
     if (shared.store.get("last") === "#/p/" + encodeURIComponent(r.id)) shared.store.set("last", "#/collie");
     if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
     (0, shared.renderSessions)();
-    (0, shared.toast)("已关闭");
+    (0, shared.toast)(globalThis.CollieI18n?.t("ctx.closed") ?? "已关闭");
   }
 });

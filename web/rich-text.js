@@ -1,6 +1,9 @@
 // Hydrate rich cards only after Markdown has inserted their escaped source.
 (() => {
   "use strict";
+  const tx = (k, zh, v) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const { esc } = window.collieMarkdown;
   const { svg: icon } = window.collieIcons;
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -113,7 +116,7 @@
     return Object.fromEntries(paletteNames.map((name) => [`--${name}`, computed.getPropertyValue(`--${name}`).trim()]));
   }
   const bareCSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-  const frameHead = (csp) => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  const frameHead = (csp) => `<!doctype html><html lang="${globalThis.CollieI18n?.isEn?.() ? "en" : "zh-CN"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}">`;
   const cardStyle = `
     body{display:flow-root;margin:4px 0; color:var(--fg); font:var(--fs-body)/var(--lh-ui) var(--sans); overflow-wrap:anywhere}
     :is(h1,h2,h3,h4,p,ul,ol,dl,pre){margin:0 0 .55em}
@@ -202,7 +205,7 @@
 
   function cachedScript(path) {
     return fetch(new URL(path, base)).then(async (response) => {
-      if (!response.ok) throw new Error(`读取 ${path} 失败 (${response.status})`);
+      if (!response.ok) throw new Error(tx("rich.readFail", `读取 ${path} 失败 (${response.status})`, { path, status: response.status }));
       const script = await response.text();
       return "data:text/javascript," + encodeURIComponent(script);
     });
@@ -217,13 +220,13 @@
   const narrowDiagram = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
   function syncDiagram(frame) {
     const colors = { ...palette(), "--diagram-scheme": document.documentElement.dataset.theme === "dark" ? "dark" : "light" };
-    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: colors, narrow: narrowDiagram.matches }, "*");
+    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: colors, narrow: narrowDiagram.matches, selectNodeHint: tx("rich.selectNode", "选择节点查看说明") }, "*");
   }
   function showDiagramError(canvas, source) {
     canvas.replaceChildren();
     const note = document.createElement("p");
     note.className = "rich-visual-note";
-    note.textContent = "无法渲染图表";
+    note.textContent = tx("rich.diagramFail", "无法渲染图表");
     const code = document.createElement("pre");
     code.textContent = source;
     canvas.append(note, code);
@@ -293,7 +296,7 @@
     const note = document.createElement("p");
     note.className = "rich-visual-note";
     note.setAttribute("role", "status");
-    note.textContent = "选择图形查看说明";
+    note.textContent = tx("rich.selectGraphic", "选择图形查看说明");
     canvas.append(note);
     function select(event) {
       const point = event.target.closest("[data-note]");
@@ -430,7 +433,7 @@
     else code.setAttribute("hidden", "until-found");
     block.querySelector("[data-code-preview]").hidden = open;
     button.setAttribute("aria-expanded", String(open));
-    button.textContent = open ? "收起代码" : `展开代码（${button.dataset.lines} 行）`;
+    button.textContent = open ? tx("rich.collapseCode", "收起代码") : tx("rich.expandCode", "展开代码（{n} 行）", { n: button.dataset.lines });
   }
 
   document.addEventListener("beforematch", (event) => {
@@ -470,7 +473,7 @@
     const dialog = document.createElement("dialog");
     dialog.className = "rich-dialog";
     dialog.setAttribute("aria-label", title);
-    dialog.innerHTML = `<header class="rich-dialog-head"><strong>${esc(title)}</strong><button type="button" aria-label="关闭">${icon("x")}</button></header>`;
+    dialog.innerHTML = `<header class="rich-dialog-head"><strong>${esc(title)}</strong><button type="button" aria-label="${esc(tx("common.close", "关闭"))}">${icon("x")}</button></header>`;
     dialog.querySelector("button").addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => dialog.remove(), { once: true });
     const detail = document.createElement("p");

@@ -1,5 +1,8 @@
 (() => {
   "use strict";
+  const tx = (k, zh, v) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const { esc } = window.collieMarkdown;
   const icon = (name) => window.collieIcons?.svg(name) || "";
   const CALLOUT = {
@@ -26,7 +29,7 @@
       if (line.startsWith("-")) { removed++; before--; }
       if (line.startsWith(" ")) { before--; after--; }
     }
-    return `<span class="md-diff-counts"><span aria-label="新增 ${added} 行">+${added}</span><span aria-label="删除 ${removed} 行">−${removed}</span></span>`;
+    return `<span class="md-diff-counts"><span aria-label="${esc(tx("rich.diffAddedAria", "新增 {n} 行", { n: added }))}">+${added}</span><span aria-label="${esc(tx("rich.diffRemovedAria", "删除 {n} 行", { n: removed }))}">−${removed}</span></span>`;
   }
 
   function codeBlock(raw, language, codePre) {
@@ -35,7 +38,7 @@
     if (lines.length <= foldedCodeLines) return { stats, body: codePre(raw) };
     const full = codePre(raw, ' data-code-full hidden="until-found"');
     const preview = codePre(lines.slice(0, codePreviewLines).join("\n"), ' data-code-preview aria-hidden="true"');
-    const button = `<button type="button" class="md-code-fold" aria-expanded="false" data-lines="${lines.length}">展开代码（${lines.length} 行）</button>`;
+    const button = `<button type="button" class="md-code-fold" aria-expanded="false" data-lines="${lines.length}">${tx("rich.expandCode", "展开代码（{n} 行）", { n: lines.length })}</button>`;
     return { stats, body: full + preview + button };
   }
 
@@ -50,9 +53,11 @@
     const title = label.join(" ");
     if (kind === "mermaid" || kind === "svg" || kind === "html-card") {
       const card = kind === "html-card" ? "html" : kind;
-      const heading = title || { mermaid: "图表", svg: "矢量图", html: "HTML 卡片" }[card];
-      const sourceButton = card !== "mermaid" ? `<button type="button" data-rich-source aria-label="源码" title="源码" aria-pressed="false" disabled>${icon("file-code")}</button>` : "";
-      const expandLabel = card === "mermaid" ? "放大图表" : "放大矢量图";
+      const defaultTitle = { mermaid: tx("rich.diagram", "图表"), svg: tx("rich.svg", "矢量图"), html: tx("rich.htmlCard", "HTML 卡片") }[card];
+      const heading = title || defaultTitle;
+      const srcLabel = esc(tx("rich.source", "源码"));
+      const sourceButton = card !== "mermaid" ? `<button type="button" data-rich-source aria-label="${srcLabel}" title="${srcLabel}" aria-pressed="false" disabled>${icon("file-code")}</button>` : "";
+      const expandLabel = esc(card === "mermaid" ? tx("rich.expandDiagram", "放大图表") : tx("rich.expandSvg", "放大矢量图"));
       const expandButton = card !== "html" ? `<button type="button" data-rich-expand aria-label="${expandLabel}" title="${expandLabel}" disabled>${icon("maximize-2")}</button>` : "";
       return `<figure class="rich-card" data-rich-card="${card}">
         <figcaption><span>${esc(heading)}</span><span class="rich-actions">${sourceButton}${expandButton}</span></figcaption>
@@ -67,8 +72,9 @@
     }
     if (kind === "timeline" && rows.every(([state, line, extra]) => Object.hasOwn(STEPS, state) && line && extra === undefined)) {
       return `<ol class="rich-timeline">${rows.map(([state, line]) => {
-        const [label, glyph] = STEPS[state];
-        return `<li data-step="${state}"${state === "running" ? ' aria-current="step"' : ""}><span class="rich-step" aria-hidden="true">${icon(glyph)}</span><strong>${label}</strong><span>${esc(line)}</span></li>`;
+        const [zhLabel, glyph] = STEPS[state];
+        const stepLabel = tx("rich.step." + state, zhLabel);
+        return `<li data-step="${state}"${state === "running" ? ' aria-current="step"' : ""}><span class="rich-step" aria-hidden="true">${icon(glyph)}</span><strong>${stepLabel}</strong><span>${esc(line)}</span></li>`;
       }).join("")}</ol>`;
     }
     return "";
@@ -176,15 +182,15 @@
 
   function table(markup, columns, source) {
     const size = columns <= 3 ? "small" : "wide";
-    const button = (format, label) => `<button type="button" class="md-table-copy" data-table-format="${format}" aria-label="${label}" title="${label}">${format}</button>`;
-    return `<div class="rich-table" data-table-source="${esc(source)}"><div class="md-table-tools">${button("TSV", "复制为 Excel（TSV）")}${button("MD", "复制为 Markdown")}</div><div class="md-table md-table-${size}" tabindex="0" role="region" aria-label="数据表格">${markup}</div>${size === "wide" ? '<span class="md-table-scroll-hint">↔ 左右滑动</span>' : ""}</div>`;
+    const button = (format, label) => `<button type="button" class="md-table-copy" data-table-format="${format}" aria-label="${esc(label)}" title="${esc(label)}">${format}</button>`;
+    return `<div class="rich-table" data-table-source="${esc(source)}"><div class="md-table-tools">${button("TSV", tx("rich.copyTsv", "复制为 Excel（TSV）"))}${button("MD", tx("rich.copyMd", "复制为 Markdown"))}</div><div class="md-table md-table-${size}" tabindex="0" role="region" aria-label="${esc(tx("md.dataTable", "数据表格"))}">${markup}</div>${size === "wide" ? `<span class="md-table-scroll-hint">${tx("rich.scrollHint", "↔ 左右滑动")}</span>` : ""}</div>`;
   }
 
   function listItem(text, inlineText, indent) {
     const task = text.match(/^\[([ xX])\](?:\s+|$)(.*)/);
     if (!task) return `<li>${inlineText(text)}</li>`;
     const nested = indent ? ` style="--task-depth:${Math.min(8, Math.ceil(indent / 2))}"` : "";
-    return `<li class="rich-task"${nested}><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${task[1] !== " " ? "已完成" : "待完成"}"><span>${inlineText(task[2])}</span></li>`;
+    return `<li class="rich-task"${nested}><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${esc(task[1] !== " " ? tx("rich.taskDone", "已完成") : tx("rich.taskTodo", "待完成"))}"><span>${inlineText(task[2])}</span></li>`;
   }
 
   function calloutMarker(line) {
@@ -194,7 +200,8 @@
   }
 
   function callout({ tone, title }, inlineText, body) {
-    const [label, glyph] = CALLOUT[tone];
+    const [zhLabel, glyph] = CALLOUT[tone];
+    const label = tx("rich.callout." + tone, zhLabel);
     return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong>${icon(glyph)}<span>${title ? inlineText(title) : label}</span></strong>${body ? `<div>${body}</div>` : ""}</aside>`;
   }
 
@@ -204,7 +211,7 @@
     const summaryTag = /^ {0,3}&lt;summary&gt;(.*?)&lt;\/summary&gt;[ \t]*/i;
     const closeTag = /&lt;\/details&gt;\s*$/i;
     const closeBlock = "</div></details>";
-    const heading = ({ title, open }) => `<details class="rich-details"${open ? " open" : ""}><summary>${icon("chevron-right")}<span>${title ? inlineText(title) : "详情"}</span></summary><div class="rich-details-body">`;
+    const heading = ({ title, open }) => `<details class="rich-details"${open ? " open" : ""}><summary>${icon("chevron-right")}<span>${title ? inlineText(title) : tx("rich.details", "详情")}</span></summary><div class="rich-details-body">`;
     const stack = [], matches = [];
     for (let i = 0; i < lines.length; i++) {
       const open = openTag.exec(lines[i]);
@@ -289,9 +296,10 @@
           maxExpand: 1000,
         });
         if (displayMode) {
+          const mathAria = esc(tx("md.mathAria", "数学公式"));
           return inlineWrap
-            ? `<span class="md-math-block" role="region" aria-label="数学公式">${html}</span>`
-            : `<div class="md-math-block" tabindex="0" role="region" aria-label="数学公式">${html}</div>`;
+            ? `<span class="md-math-block" role="region" aria-label="${mathAria}">${html}</span>`
+            : `<div class="md-math-block" tabindex="0" role="region" aria-label="${mathAria}">${html}</div>`;
         }
         return `<span class="md-math">${html}</span>`;
       } catch {}

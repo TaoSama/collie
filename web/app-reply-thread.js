@@ -23,7 +23,7 @@ collieApp.register(function* (shared) {
     const t = r && shared.runs.threads.get(r);
     if (!t) return "";
     const on = shared.runOpen?.root === r;
-    return `<button type="button" class="run-more${on ? " on" : ""}" data-run="${(0, shared.esc)(r)}" aria-expanded="${on}">${ICON_RUN}<span>${t.items.length} 条回复</span>${shared.ICON_MORE}</button>`;
+    return `<button type="button" class="run-more${on ? " on" : ""}" data-run="${(0, shared.esc)(r)}" aria-expanded="${on}">${ICON_RUN}<span>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.replyCount", { n: t.items.length }) ?? `${t.items.length} 条回复`)}</span>${shared.ICON_MORE}</button>`;
   }
   // The chat's buttons follow which run is open, without redrawing the chat.
   const markRunMore = () => {
@@ -33,7 +33,7 @@ collieApp.register(function* (shared) {
       b.setAttribute("aria-expanded", String(on));
     }
   };
-  const runWho = (e) => e.stub ? e.who : e.role === "user" ? "你" : "Collie";
+  const runWho = (e) => e.stub ? e.who : e.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie";
   // Each entry carrying the run keeps its opening index, even when a file
   // adds more steps. runShut marks an opening whose run was closed by hand.
   let runTimer = 0, runSig = "", runIdx = -1, runShut = -1;
@@ -172,7 +172,7 @@ collieApp.register(function* (shared) {
   // Your reply goes on the chosen quote, or the run's latest message.
   (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles) => {
     const t = shared.runOpen && shared.runs.threads.get(shared.runOpen.root);
-    if (!t) throw new Error("这串回复已经关上了");
+    if (!t) throw new Error(globalThis.CollieI18n?.t("chat.runClosed") ?? "这串回复已经关上了");
     const picked = owner?.reply;
     if (picked) { owner.reply = null; (0, shared.drawRunReply)(owner); }
     const last = [...t.items].reverse().find((x) => x.id) || t.root;

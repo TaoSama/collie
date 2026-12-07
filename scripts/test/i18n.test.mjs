@@ -1,0 +1,371 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const ROOT = path.resolve(import.meta.dirname, "../..");
+const WEB_DIR = path.join(ROOT, "web");
+const I18N_FILES = [
+  "i18n.js",
+  "i18n-core.js",
+  "i18n-chat.js",
+  "i18n-sessions.js",
+  "i18n-settings.js",
+  "i18n-automation.js",
+  "i18n-reader.js",
+  "i18n-server.js",
+];
+
+function makeStorage(initial = {}) {
+  const store = new Map(Object.entries(initial));
+  return {
+    getItem(k) { return store.has(k) ? store.get(k) : null; },
+    setItem(k, v) { store.set(k, String(v)); },
+    removeItem(k) { store.delete(k); },
+    _map: store,
+  };
+}
+
+function makeFakeElement(tag = "div", attrs = {}) {
+  const map = new Map(Object.entries(attrs));
+  const cls = new Set();
+  const children = [];
+  const el = {
+    tagName: tag.toUpperCase(),
+    dataset: {},
+    textContent: "",
+    innerHTML: "",
+    title: "",
+    tabIndex: 0,
+    firstChild: null,
+    childNodes: children,
+    classList: {
+      add(...xs) { xs.forEach((x) => cls.add(x)); },
+      remove(...xs) { xs.forEach((x) => cls.delete(x)); },
+      toggle(x, on) { if (on === undefined) { cls.has(x) ? cls.delete(x) : cls.add(x); } else if (on) cls.add(x); else cls.delete(x); },
+      contains(x) { return cls.has(x); },
+    },
+    getAttribute(k) { return map.has(k) ? map.get(k) : null; },
+    setAttribute(k, v) { map.set(k, String(v)); },
+    insertBefore(node, ref) {
+      const idx = ref ? children.indexOf(ref) : children.length;
+      children.splice(idx < 0 ? 0 : idx, 0, node);
+      el.firstChild = children[0] || null;
+      return node;
+    },
+  };
+  return el;
+}
+
+function createI18nEnv({
+  language = "zh-CN",
+  languages = ["zh-CN"],
+  stored = {},
+  intlLocale = "zh-CN",
+  elementsBySelector = {},
+} = {}) {
+  const storage = makeStorage(stored);
+  const htmlEl = { lang: "zh-CN", dataset: {} };
+  const doc = {
+    documentElement: htmlEl,
+    body: {},
+    title: "Collie",
+    createTextNode(v) { return { nodeType: 3, nodeValue: v }; },
+    querySelectorAll(sel) { return elementsBySelector[sel] || []; },
+    querySelector(sel) {
+      const list = elementsBySelector[sel];
+      return Array.isArray(list) ? (list[0] || null) : (list || null);
+    },
+  };
+  const ctx = {
+    window: null,
+    globalThis: null,
+    document: doc,
+    navigator: { language, languages },
+    localStorage: storage,
+    Intl: {
+      DateTimeFormat: () => ({ resolvedOptions: () => ({ locale: intlLocale }) }),
+    },
+    console,
+    URL,
+    Date,
+    RegExp,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    JSON,
+    Math,
+    Promise,
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  for (const file of I18N_FILES) {
+    vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file });
+  }
+  return { ctx, I: ctx.CollieI18n, storage, doc, htmlEl };
+}
+
+test("dictionary integrity: parity, placeholders, no duplicates, no stray CJK in en, all referenced keys exist", () => {
+  const { ctx } = createI18nEnv();
+  const dict = {};
+  const dups = [];
+  const bad = [];
+  const probe = {
+    window: null,
+    globalThis: null,
+    document: { documentElement: { lang: "zh-CN", dataset: {} }, querySelectorAll: () => [], querySelector: () => null },
+    navigator: { language: "zh-CN", languages: ["zh-CN"] },
+    localStorage: makeStorage(),
+    Intl,
+    console,
+    CollieI18n: {
+      add(entries) {
+        for (const [k, v] of Object.entries(entries || {})) {
+          if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== "string" || typeof v[1] !== "string" || !v[0] || !v[1]) {
+            bad.push({ k, v });
+          }
+          if (Object.prototype.hasOwnProperty.call(dict, k)) dups.push(k);
+          dict[k] = v;
+        }
+      },
+      registerLocalizers() {},
+      applyDOM() {},
+    },
+  };
+  probe.window = probe;
+  probe.globalThis = probe;
+  vm.createContext(probe);
+  for (const file of I18N_FILES.slice(1)) {
+    vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), probe, { filename: file });
+  }
+
+  assert.ok(Object.keys(dict).length >= 1000, `expected >=1000 dictionary keys, got ${Object.keys(dict).length}`);
+  assert.deepEqual(bad, [], "every entry must be a non-empty [zh, en] tuple");
+  assert.deepEqual(dups, [], "dictionary keys must not be duplicated across i18n-*.js");
+
+  const placeholderMismatches = [];
+  const strayCjk = [];
+  for (const [k, [zh, en]] of Object.entries(dict)) {
+    const zp = [...zh.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort().join(",");
+    const ep = [...en.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort().join(",");
+    if (zp !== ep) placeholderMismatches.push({ k, zp, ep });
+    if (/[\u4e00-\u9fff]/.test(en) && k !== "prefs.langZh" && k !== "login.langZh") {
+      strayCjk.push({ k, en });
+    }
+  }
+  assert.deepEqual(placeholderMismatches, [], "zh and en must share identical {var} placeholders");
+  assert.deepEqual(strayCjk, [], "en strings must not contain stray CJK characters");
+
+  // Verify every static data-i18n* attribute in web/index.html and every literal t()/tx() key in web/*.js exists.
+  const usedKeys = new Map();
+  const addUse = (k, src) => {
+    if (!usedKeys.has(k)) usedKeys.set(k, new Set());
+    usedKeys.get(k).add(src);
+  };
+  for (const shellFile of ["index.html", "shell-views.js", "shell-dialogs.js"]) {
+    const html = fs.readFileSync(path.join(WEB_DIR, shellFile), "utf8");
+    for (const m of html.matchAll(/data-i18n(?:-[a-z]+)?="([^"]+)"/g)) addUse(m[1], `web/${shellFile}`);
+  }
+  for (const fname of fs.readdirSync(WEB_DIR).filter((f) => f.endsWith(".js") && !f.startsWith("i18n"))) {
+    const src = fs.readFileSync(path.join(WEB_DIR, fname), "utf8");
+    for (const m of src.matchAll(/(?:CollieI18n\??\.t|\btx)\(\s*"([a-zA-Z0-9_.-]+)"\s*[,)]/g)) {
+      if (!m[1].endsWith(".")) addUse(m[1], `web/${fname}`);
+    }
+  }
+  const missing = [];
+  for (const [k, locs] of usedKeys.entries()) {
+    if (!Object.prototype.hasOwnProperty.call(dict, k)) missing.push({ k, locs: [...locs] });
+  }
+  assert.deepEqual(missing, [], "every referenced i18n key must exist in the dictionary");
+  assert.equal(ctx.CollieI18n.getLang(), "zh");
+});
+
+test("language detection, auto/zh/en switching, persistence, interpolation, fallback and onChange", () => {
+  // English system locale in auto mode resolves to en
+  const enEnv = createI18nEnv({ language: "en-US", languages: ["en-US"], intlLocale: "en-US" });
+  assert.equal(enEnv.I.getPref(), "auto");
+  assert.equal(enEnv.I.getLang(), "en");
+  assert.equal(enEnv.I.isEn(), true);
+  assert.equal(enEnv.htmlEl.lang, "en");
+  assert.equal(enEnv.htmlEl.dataset.lang, "en");
+  assert.equal(enEnv.htmlEl.dataset.langPref, "auto");
+
+  // Non-Chinese locale (e.g. ja-JP) falls back to en per spec
+  const jaEnv = createI18nEnv({ language: "ja-JP", languages: ["ja-JP"], intlLocale: "ja-JP" });
+  assert.equal(jaEnv.I.getLang(), "en");
+
+  // Traditional Chinese resolves to zh
+  const twEnv = createI18nEnv({ language: "zh-TW", languages: ["zh-TW"], intlLocale: "zh-TW" });
+  assert.equal(twEnv.I.getLang(), "zh");
+  assert.equal(twEnv.htmlEl.lang, "zh-CN");
+
+  // Stored preference overrides system locale
+  const storedEnv = createI18nEnv({
+    language: "zh-CN",
+    stored: { "collie.lang": JSON.stringify("en") },
+  });
+  assert.equal(storedEnv.I.getPref(), "en");
+  assert.equal(storedEnv.I.getLang(), "en");
+
+  // setLang persists, fires onChange, and supports unsubscribe
+  const events = [];
+  const off = storedEnv.I.onChange((ev) => events.push([ev.lang, ev.pref]));
+  storedEnv.I.setLang("zh");
+  assert.equal(storedEnv.I.getLang(), "zh");
+  assert.equal(storedEnv.I.getPref(), "zh");
+  assert.equal(storedEnv.storage.getItem("collie.lang"), JSON.stringify("zh"));
+  assert.equal(storedEnv.htmlEl.lang, "zh-CN");
+  assert.deepEqual(events, [["zh", "zh"]]);
+
+  storedEnv.I.setLang("en");
+  assert.equal(storedEnv.I.t("side.onlineComputers", { online: 2, total: 3 }), "2/3 online");
+  assert.equal(storedEnv.I.t("nonexistent.key"), "nonexistent.key");
+
+  off();
+  storedEnv.I.setLang("auto");
+  assert.equal(events.length, 2, "unsubscribed listener must not be called");
+  assert.equal(storedEnv.I.getPref(), "auto");
+  assert.equal(storedEnv.I.getLang(), "zh");
+});
+
+test("applyDOM updates text, html, placeholder, title, aria, lead text, pick-title, router-restart and login-lang", () => {
+  const txtEl = makeFakeElement("span", { "data-i18n": "common.save" });
+  const htmlEl = makeFakeElement("p", { "data-i18n-html": "login.hint" });
+  const phEl = makeFakeElement("input", { "data-i18n-placeholder": "login.placeholder" });
+  const titleEl = makeFakeElement("button", { "data-i18n-title": "common.closeEsc" });
+  const ariaEl = makeFakeElement("button", { "data-i18n-aria": "side.collapse" });
+  const leadEl = makeFakeElement("button", { "data-i18n-lead": "common.send" });
+  leadEl.insertBefore({ nodeType: 3, nodeValue: "发送 " }, null);
+  const pickEl = makeFakeElement("select", { "data-i18n-pick-title": "ie.width" });
+  const restartEl = makeFakeElement("button", { "data-act": "router-restart" });
+  restartEl.textContent = "强制重启 Collie";
+  const zhRadio = makeFakeElement("button");
+  zhRadio.dataset.langOpt = "zh";
+  const enRadio = makeFakeElement("button");
+  enRadio.dataset.langOpt = "en";
+
+  const { I } = createI18nEnv({
+    elementsBySelector: {
+      "[data-i18n]": [txtEl],
+      "[data-i18n-html]": [htmlEl],
+      "[data-i18n-placeholder]": [phEl],
+      "[data-i18n-title]": [titleEl],
+      "[data-i18n-aria]": [ariaEl],
+      "[data-i18n-lead]": [leadEl],
+      "[data-i18n-pick-title]": [pickEl],
+      '#collie-menu [data-act="router-restart"]': [restartEl],
+      ".login-lang [data-lang-opt]": [zhRadio, enRadio],
+    },
+  });
+
+  I.setLang("en");
+  assert.equal(txtEl.textContent, "Save");
+  assert.match(htmlEl.innerHTML, /Phone:/);
+  assert.equal(phEl.getAttribute("placeholder"), "Pairing code or access token");
+  assert.equal(titleEl.title, "Close (Esc)");
+  assert.equal(ariaEl.getAttribute("aria-label"), "Collapse sidebar");
+  assert.equal(leadEl.firstChild.nodeValue, "Send ");
+  assert.equal(pickEl.dataset.title, "Stroke width");
+  assert.equal(restartEl.textContent, "Force restart Collie");
+  assert.equal(enRadio.classList.contains("on"), true);
+  assert.equal(enRadio.getAttribute("aria-checked"), "true");
+  assert.equal(zhRadio.getAttribute("aria-checked"), "false");
+});
+
+test("server localizers preserve zh and translate quota, event and server strings in en", () => {
+  const { I } = createI18nEnv();
+  assert.equal(I.localizeQuotaText("订阅用量"), "订阅用量");
+  assert.equal(I.localizeEventText("定时触发：早报"), "定时触发：早报");
+  assert.equal(I.localizeServerText("对话框已变化"), "对话框已变化");
+
+  I.setLang("en");
+  assert.equal(I.localizeQuotaText("订阅用量"), "Subscription usage");
+  assert.equal(I.localizeQuotaText("已扫描 3 台在线电脑"), "Scanned 3 online computers");
+  assert.equal(I.localizeQuotaText("剩余 82%（已用 18%）"), "82% left (18% used)");
+  assert.equal(I.localizeQuotaText("读 1.2M / 写 340K"), "Read 1.2M / Write 340K");
+  assert.equal(I.localizeEventText("Collie 正在重启…"), "Collie is restarting…");
+  assert.equal(I.localizeEventText("定时触发：早报"), "Timer triggered: 早报");
+  assert.equal(I.localizeServerText("对话框已变化"), "The dialog has changed");
+  assert.equal(I.localizeServerText("配对码无效或已过期"), "Pairing code is invalid or expired");
+});
+
+test("key modules render clean English copy without CJK residue when lang=en", () => {
+  const { ctx, I } = createI18nEnv({ language: "en-US", languages: ["en-US"], intlLocale: "en-US" });
+  I.setLang("en");
+
+  const run = (file) => vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file });
+  run("icons.js");
+  run("markdown.js");
+  run("rich-content.js");
+  run("machines.js");
+  run("topics.js");
+  run("diagnostics.js");
+  run("html-selection.js");
+  run("file-quotes.js");
+  run("worker-turn-files.js");
+
+  // machines.js
+  const machHtml = ctx.collieMachines.options(
+    [
+      { id: "", name: "hub", local: true, os: "darwin/arm64" },
+      { id: "m2", name: "mac", online: false, os: "linux/amd64" },
+    ],
+    { cur: "", def: "", isUp: (m) => m.local || !!m.online },
+  );
+  assert.match(machHtml, /Apple Silicon/);
+  assert.match(machHtml, /Default/);
+  assert.match(machHtml, /Offline/);
+  assert.doesNotMatch(machHtml, /离线|默认|芯片/);
+
+  // topics.js
+  assert.equal(ctx.collieTopics.STATE_LABEL.pending, "Needs decision");
+  assert.equal(ctx.collieTopics.STATE_LABEL.doing, "In progress");
+  assert.equal(ctx.collieTopics.STATE_LABEL.done, "Done");
+
+  // diagnostics.js
+  const diagHtml = ctx.collieDiagnostics.render(
+    { id: "mac", name: "macbook" },
+    {
+      open: new Set(),
+      report: {
+        at: new Date().toISOString(),
+        ms: 320,
+        checks: [
+          { id: "heartbeat", state: "ok", value: "38 ms", evidence: [["方式", "Hub"]] },
+          { id: "proxy", state: "bad", value: "timeout", cause: "proxy-connect", evidence: [["地址", "127.0.0.1:7890"]] },
+        ],
+      },
+    },
+    { esc: (s) => String(s ?? ""), bytesText: (n) => String(n), updateCmd: () => "collie update" },
+  );
+  assert.match(diagHtml, /Connectivity/);
+  assert.match(diagHtml, /HTTPS proxy/);
+  assert.doesNotMatch(diagHtml, /连通|端口可达|代理无响应/);
+
+  // file-quotes.js: wire format preserved, rendered badge localized
+  const formatted = ctx.collieFileQuotes.format([
+    { node: "devbox", path: "/a/b.go", a: 10, b: 12, version: "abcdef1", text: "line", at: Date.now() },
+  ]);
+  assert.match(formatted, /\[引用 1\]/);
+  const rendered = ctx.collieFileQuotes.renderSent(formatted);
+  assert.match(rendered.html, /Lines 10–12/);
+
+  // worker-turn-files.js
+  const receipt = ctx.collieWorkerTurns.receipt({
+    files: [{ path: "web/i18n.js", added: 10, removed: 2, tool: "Edit" }],
+  });
+  assert.match(receipt, /Changed this turn/);
+  assert.match(receipt, /1 file/);
+  assert.doesNotMatch(receipt, /本轮改动/);
+
+  // compact multi-bucket pending bar labels (P1-3)
+  assert.equal(I.t("chat.pendingConfirmShort"), "Confirm");
+  assert.equal(I.t("chat.pendingReplyShort"), "Reply");
+  assert.equal(I.t("chat.pendingPinnedShort"), "Pinned");
+});

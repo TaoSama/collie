@@ -29,7 +29,15 @@ collieApp.register(function* (shared) {
     get targetNow() { return targetNow; },
   };
 
-  const EFFORT_LABEL = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致" };
+  const EFFORT_LABEL_ZH = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致" };
+  const EFFORT_LABEL = new Proxy(EFFORT_LABEL_ZH, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        return globalThis.CollieI18n?.t("effort." + prop) ?? target[prop];
+      }
+      return target[prop];
+    },
+  });
   const modelInfo = new Map(), modelMachines = new Set();
   const MODEL_KEEP = 10 * 60e3, MODEL_RETRY = 15e3;
   function modelsFor(kind, machine = "", refresh = false) {
@@ -162,17 +170,18 @@ collieApp.register(function* (shared) {
     sel.disabled = !!a;
     if (!a) { sel.title = ""; return false; }
     const id = aliasRuns(a) || info?.default || "";
-    const name = id ? modelName(id) : "默认模型";
+    const name = id ? modelName(id) : (globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型");
     const html = `<option value="" data-short="${(0, shared.esc)(name)}" data-sub="${(0, shared.esc)(id)}" selected>${(0, shared.esc)(name)}</option>`;
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
     sel.value = "";
-    sel.title = `alias ${a.name} 用的模型${id ? "：" + id : ""}，在 alias 里改`;
+    const idPart = id ? (globalThis.CollieI18n?.isEn?.() ? ": " : "：") + id : "";
+    sel.title = globalThis.CollieI18n?.t("picker.aliasModelTitle", { name: a.name, id: idPart }) ?? `alias ${a.name} 用的模型${idPart}，在 alias 里改`;
     (0, shared.syncPick)(sel);
     return true;
   }
   // Options for an alias picker; want stays listed when that computer doesn't have it.
   const aliasOpts = (list, want) => `<option value="">-</option>`
-    + (want && !list.some((a) => a.name === want) ? `<option value="${(0, shared.esc)(want)}" data-sub="这台电脑上没读到" selected>${(0, shared.esc)(want)}</option>` : "")
+    + (want && !list.some((a) => a.name === want) ? `<option value="${(0, shared.esc)(want)}" data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到")}" selected>${(0, shared.esc)(want)}</option>` : "")
     + list.map((a) => `<option value="${(0, shared.esc)(a.name)}" data-glyph="${(0, shared.esc)(a.kind)}" data-sub="${(0, shared.esc)(aliasSub(a) || shared.KIND_LABEL[a.kind] || a.kind)}" ${a.name === want ? "selected" : ""}>${(0, shared.esc)(a.name)}</option>`).join("");
   // ───────────────────────────── slash commands
   // "/" at the start of a line or after a space lists what the agent at the
@@ -180,7 +189,15 @@ collieApp.register(function* (shared) {
   // computer it runs on has them (Codex skills go by "$name"). Each session's
   // list is fetched when it opens, so the menu shows from memory.
   const SLASH_FRESH = 60e3, SLASH_RETRY = 15e3, SLASH_MAX = 60, SLASH_WORD = 64;
-  const SLASH_SRC = { builtin: "内置", skill: "技能", command: "命令", prompt: "prompt", plugin: "插件", project: "项目" };
+  const SLASH_SRC_ZH = { builtin: "内置", skill: "技能", command: "命令", prompt: "prompt", plugin: "插件", project: "项目" };
+  const SLASH_SRC = new Proxy(SLASH_SRC_ZH, {
+    get(target, prop) {
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+        return globalThis.CollieI18n?.t("slash." + prop) ?? target[prop];
+      }
+      return target[prop];
+    },
+  });
   const slashLists = new Map(); // slashKey -> { at, list, p }
   const slashKey = (c) => [c.machine, c.kind, c.cwd].join("|");
   function slashList(c) {
@@ -350,8 +367,8 @@ collieApp.register(function* (shared) {
     const have = ms.find((m) => m.id === t.machine)?.agents;
     fill(kSel, shared.AGENT_KINDS.map(([k, l]) => {
       const missing = Array.isArray(have) && !have.includes(k);
-      const sub = [missing ? "这台电脑没装" : "", k === targetDefault.kind ? "默认" : ""].filter(Boolean).join(" · ");
-      return `<option value="${k}" data-glyph="${k}" data-short="${shared.KIND_LABEL[k]}" ${sub ? `data-sub="${sub}"` : ""} ${missing && k !== t.kind ? "disabled" : ""} ${k === t.kind ? "selected" : ""}>${l}</option>`;
+      const sub = [missing ? (globalThis.CollieI18n?.t("launch.notInstalledShort") ?? "这台电脑没装") : "", k === targetDefault.kind ? (globalThis.CollieI18n?.t("mach.default") ?? "默认") : ""].filter(Boolean).join(" · ");
+      return `<option value="${k}" data-glyph="${k}" data-short="${shared.KIND_LABEL[k]}" ${sub ? `data-sub="${(0, shared.esc)(sub)}"` : ""} ${missing && k !== t.kind ? "disabled" : ""} ${k === t.kind ? "selected" : ""}>${l}</option>`;
     }).join(""));
     mSel.value = t.machine; kSel.value = t.kind;
     mSel.hidden = ms.length < 2;
@@ -401,9 +418,12 @@ collieApp.register(function* (shared) {
     setModelRetry(mSel, info, () => renderModelChips(true));
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
-    const mark = (v, dv) => (v === dv ? " · 默认" : "");
+    const defLbl = globalThis.CollieI18n?.t("mach.default") ?? "默认";
+    const mark = (v, dv) => (v === dv ? " · " + defLbl : "");
     if (!followAlias(mSel, a, info)) {
-      let html = d.model ? "" : `<option value="" data-short="${(0, shared.esc)(info.default ? modelName(info.default) : "默认模型")}" data-sub="agent 自己的设置 · 默认">${(0, shared.esc)(info.default ? "默认（" + modelName(info.default) + "）" : "默认")}</option>`;
+      const defModelLbl = globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型";
+      const defModelText = info.default ? (globalThis.CollieI18n?.t("launch.defaultWith", { v: modelName(info.default) }) ?? ("默认（" + modelName(info.default) + "）")) : defLbl;
+      let html = d.model ? "" : `<option value="" data-short="${(0, shared.esc)(info.default ? modelName(info.default) : defModelLbl)}" data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("picker.agentOwnDefault") ?? "agent 自己的设置 · 默认")}">${(0, shared.esc)(defModelText)}</option>`;
       html += list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)(modelName(m.id))}" data-sub="${(0, shared.esc)((modelName(m.id) !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${(0, shared.esc)(modelName(m.id))}</option>`).join("");
       if (mSel._html !== html) { mSel._html = html; mSel.innerHTML = html; }
       mSel.value = model;
@@ -412,8 +432,11 @@ collieApp.register(function* (shared) {
     const effs = effortsOf(info, cur);
     const eff = effs.includes(effort) ? effort : "";
     const defE = d.effort || info.default_effort || "";
-    let ehtml = `<option value="" data-short="思考 · ${(0, shared.esc)(EFFORT_LABEL[defE] || defE || "默认")}" data-sub="${(0, shared.esc)(d.effort ? "派活默认" : "agent 自己的设置")}">默认（${(0, shared.esc)(EFFORT_LABEL[defE] || defE || "agent 自己定")}）</option>`;
-    ehtml += effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="思考 · ${(0, shared.esc)(EFFORT_LABEL[e] || e)}" data-sub="${(0, shared.esc)(e)}" ${e === eff ? "selected" : ""}>${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
+    const agentDecides = globalThis.CollieI18n?.t("pane.agentDecides") ?? "agent 自己定";
+    const defEShort = globalThis.CollieI18n?.t("pane.effortShort", { v: EFFORT_LABEL[defE] || defE || defLbl }) ?? `思考 · ${EFFORT_LABEL[defE] || defE || defLbl}`;
+    const defEText = globalThis.CollieI18n?.t("launch.defaultWith", { v: EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${EFFORT_LABEL[defE] || defE || agentDecides}）`;
+    let ehtml = `<option value="" data-short="${(0, shared.esc)(defEShort)}" data-sub="${(0, shared.esc)(d.effort ? (globalThis.CollieI18n?.t("picker.dispatchDefault") ?? "派活默认") : (globalThis.CollieI18n?.t("pane.agentOwn") ?? "agent 自己的设置"))}">${(0, shared.esc)(defEText)}</option>`;
+    ehtml += effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.effortShort", { v: EFFORT_LABEL[e] || e }) ?? `思考 · ${EFFORT_LABEL[e] || e}`)}" data-sub="${(0, shared.esc)(e)}" ${e === eff ? "selected" : ""}>${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
     if (eSel._html !== ehtml) { eSel._html = ehtml; eSel.innerHTML = ehtml; }
     eSel.value = eff === d.effort ? "" : eff;
     eSel.hidden = effs.length === 0;

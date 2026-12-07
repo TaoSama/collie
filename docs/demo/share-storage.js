@@ -68,7 +68,7 @@
     return new Promise((resolve, reject) => {
       let result;
       tx.oncomplete = () => resolve(result);
-      tx.onabort = () => reject(tx.error || new Error("本机存储操作中断"));
+      tx.onabort = () => reject(tx.error || new Error(globalThis.CollieI18n?.t("share.storageAborted") ?? "本机存储操作中断"));
       run((name) => tx.objectStore(name), (value) => { result = value; });
     });
   }

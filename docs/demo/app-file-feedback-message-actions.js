@@ -30,7 +30,7 @@ collieApp.register(function* (shared) {
         notify ||= draft.quotes.some((q) => shared.fileQuotes.fileKey(q) === key && q.version !== latest);
       }
     }
-    if (notify) (0, shared.toast)(`${file.path.split("/").pop()} 在你引用后更新了，引用里仍是你看到的那版`, "attn");
+    if (notify) (0, shared.toast)(globalThis.CollieI18n?.t("qt.fileUpdated", { name: file.path.split("/").pop() }) ?? `${file.path.split("/").pop()} 在你引用后更新了，引用里仍是你看到的那版`, "attn");
   }
   let feedbackChecking = false;
   async function refreshFeedback() {
@@ -70,7 +70,7 @@ collieApp.register(function* (shared) {
   const thumbs = new Map();    // key -> object URL, kept so redraws don't refetch
   const thumbMeta = new Map(); // key -> { size, machine, path, thumb }
   const IMG_RUN = /(?:\[image:~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg)\]\n?)+/gi;
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${(0, shared.esc)(p)}" aria-label="${(0, shared.esc)("查看大图 " + (p.split("/").pop() || "图片"))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${(0, shared.esc)(p)}" aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("reader.viewImage", { name: p.split("/").pop() || (globalThis.CollieI18n?.t("msg.imageFallback") ?? "图片") }) ?? ("查看大图 " + (p.split("/").pop() || "图片")))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
   const withImages = (html) => html.includes("[image:") ? html.replace(IMG_RUN, (run) => `<span class="thumbs">${run.replace(IMG_TOKEN, (_, p) => thumbBtn(p))}</span>`) : html;
   // Thumbnails are also kept in Cache Storage, so a reopened app shows them
   // without asking any computer. Files Collie names itself (pictures saved from
@@ -137,7 +137,7 @@ collieApp.register(function* (shared) {
       const f = machine === undefined
         ? await (0, shared.findFile)(p, (0, shared.fileTries)(), { thumb: true })
         : await (0, shared.fetchFile)(p, machine, { thumb: true, sameMachine: true });
-      if (!f || f.kind !== "image") throw new Error("图片读不到");
+      if (!f || f.kind !== "image") throw new Error(globalThis.CollieI18n?.t("msg.imageUnreadable") ?? "图片读不到");
       if (kept && await sameBlob(kept.blob, f.blob)) return;
       if (thumbMeta.get(key)?.thumb === false) return; // the lightbox brought the original meanwhile
       showThumb(p, f, machine);
@@ -158,17 +158,29 @@ collieApp.register(function* (shared) {
   // Under each Collie message, on hover: copy, quote, pin, and when it was said.
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
-  const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${pinned ? "取消钉住" : "钉住"}" aria-label="${pinned ? "取消钉住" : "钉住"}">${shared.ICON_PIN}</button>`;
-  const replyAct = (e) => `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="引用回复" aria-label="引用回复">${ICON_QUOTE}</button>`;
-  const msgActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">
-      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
+  const pinActBtn = (id, pinned) => {
+    const label = pinned ? (globalThis.CollieI18n?.t("msg.unpin") ?? "取消钉住") : (globalThis.CollieI18n?.t("msg.pin") ?? "钉住");
+    return `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${label}" aria-label="${label}">${shared.ICON_PIN}</button>`;
+  };
+  const replyAct = (e) => {
+    const label = globalThis.CollieI18n?.t("msg.quoteReply") ?? "引用回复";
+    return `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="${label}" aria-label="${label}">${ICON_QUOTE}</button>`;
+  };
+  const msgActs = (e, at, pinned = false) => {
+    const copyLabel = globalThis.CollieI18n?.t("common.copy") ?? "复制";
+    return e.id ? `<div class="msg-acts">
+      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="${copyLabel}" aria-label="${copyLabel}">${ICON_COPY}</button>
       ${replyAct(e)}
       ${pinActBtn(e.id, pinned)}
       ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "";
+  };
   // Under your own message, at its right edge.
-  const mineActs = (e, at, pinned = false, selectable = false) => e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
-      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
+  const mineActs = (e, at, pinned = false, selectable = false) => {
+    const copyLabel = globalThis.CollieI18n?.t("common.copy") ?? "复制";
+    return e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
+      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="${copyLabel}" aria-label="${copyLabel}">${ICON_COPY}</button>
       ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}</div>` : "";
+  };
   // What a message answers, as a quiet line above it; attr makes it a link.
   const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(q.who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
   // One of your messages or Collie's, in the chat or in a run beside it.
@@ -176,8 +188,9 @@ collieApp.register(function* (shared) {
     const reminder = entry.inbox_reminder;
     if (!reminder || !(0, shared.inboxLink)(reminder.href)) return "";
     const href = reminder.draft ? reminder.href + "?draft=" + entry.id : reminder.href;
-    const label = reminder.draft ? "打开收件箱草稿" : "打开收件箱";
-    if (!(0, shared.inboxLink)(href) || entry.text.endsWith(`[${label}](${href})`)) return "";
+    const rawLabel = reminder.draft ? "打开收件箱草稿" : "打开收件箱";
+    if (!(0, shared.inboxLink)(href) || entry.text.endsWith(`[${rawLabel}](${href})`)) return "";
+    const label = reminder.draft ? (globalThis.CollieI18n?.t("msg.openInboxDraft") ?? rawLabel) : (globalThis.CollieI18n?.t("msg.openInbox") ?? rawLabel);
     return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
   }
   const REPLY_CODE_EXT = /^(js|ts|go|py|rs|sh|css|json|yaml|toml)$/i;
@@ -200,7 +213,7 @@ collieApp.register(function* (shared) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : "";
     const fileCwd = e.cwd ? ` data-file-cwd="${(0, shared.esc)(e.cwd)}"` : "";
     const fileOrigin = e.machine ? ` data-file-origin="${(0, shared.esc)(e.machine)}"` : "";
-    const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>已钉住</span></div>` : "";
+    const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>${globalThis.CollieI18n?.t("msg.pinned") ?? "已钉住"}</span></div>` : "";
     if (e.role === "user") {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable)}</div>${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
     }
@@ -225,7 +238,7 @@ collieApp.register(function* (shared) {
     clearTimeout(copyTimers.get(button));
     button.removeAttribute("data-copied");
     button.removeAttribute("data-failed");
-    let msg = ok ? "已复制" : "复制失败";
+    let msg = ok ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败");
     if (msg === lastCopyMsg) msg += "\u00A0";
     lastCopyMsg = msg;
     if (tip) tip.textContent = "";
@@ -244,17 +257,17 @@ collieApp.register(function* (shared) {
       if (cur.truncated) {
         if (cur.size > shared.FILE_COPY_MAX) {
           reportCopy(button, false);
-          (0, shared.toast)("文件超过 20 MB，请点下载按钮获取完整原件", "attn");
+          (0, shared.toast)(globalThis.CollieI18n?.t("reader.copyTooLarge") ?? "文件超过 20 MB，请点下载按钮获取完整原件", "attn");
           return;
         }
         try {
           const full = await (0, shared.fetchFullTextForCopy)(cur);
           const ok = await copyText(full);
           reportCopy(button, ok);
-          if (!ok) (0, shared.toast)("完整全文已加载，再点一次即可复制");
+          if (!ok) (0, shared.toast)(globalThis.CollieI18n?.t("reader.copyRetry") ?? "完整全文已加载，再点一次即可复制");
         } catch (err) {
           reportCopy(button, false);
-          (0, shared.toast)(err.message || "复制失败", "attn");
+          (0, shared.toast)(err.message || (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "attn");
         }
         return;
       }
@@ -284,7 +297,7 @@ collieApp.register(function* (shared) {
     const b = ev.target.closest("[data-copy]");
     if (!b) return;
     const e = (0, shared.chatEntries)().find((x) => x.id === b.dataset.copy);
-    if (e) (0, shared.toast)(await copyText(e.text) ? "已复制" : "复制失败", "");
+    if (e) (0, shared.toast)(await copyText(e.text) ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "");
   });
   // A reply's quote of your message: take you to it.
   document.addEventListener("click", (e) => {

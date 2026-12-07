@@ -136,7 +136,7 @@ collieApp.register(function* (shared) {
       }
       if (!current()) return false;
       if (!r.entries.length || (!nearest && !r.entries.some((e) => e.id === id))) {
-        if (!nearest) (0, shared.toast)("这条消息已经不在这里");
+        if (!nearest) (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return null;
       }
       olderPrefetch.cancel();
@@ -209,13 +209,13 @@ collieApp.register(function* (shared) {
   // An edge can be reached without any scroll event when most rows are folded.
   function historyPagingHTML(html) {
     const rowClass = (direction) => direction === "newer" ? "earlier-row newer-row" : "earlier-row";
-    const loading = (direction) => `<div class="${rowClass(direction)}" role="status">加载中…</div>`;
+    const loading = (direction) => `<div class="${rowClass(direction)}" role="status">${globalThis.CollieI18n?.t("common.loading") ?? "加载中…"}</div>`;
     const button = (direction, label) => `<div class="${rowClass(direction)}"><button type="button" class="btn" data-load-${direction}>${label}</button></div>`;
     if (olderBusy) html = loading("older") + html;
-    else if (olderFailedBefore) html = button("older", "加载历史失败，重试") + html;
-    else if (historyWindow?.more) html = button("older", "加载更早消息") + html;
+    else if (olderFailedBefore) html = button("older", globalThis.CollieI18n?.t("chat.loadOlderFail") ?? "加载历史失败，重试") + html;
+    else if (historyWindow?.more) html = button("older", globalThis.CollieI18n?.t("chat.loadOlder") ?? "加载更早消息") + html;
     if (historyWindow?.newerBusy) return html + loading("newer");
-    if (historyWindow?.newer) return html + button("newer", historyWindow.newerFailed ? "加载更新消息失败，重试" : "加载更新消息");
+    if (historyWindow?.newer) return html + button("newer", historyWindow.newerFailed ? (globalThis.CollieI18n?.t("chat.loadNewerFail") ?? "加载更新消息失败，重试") : (globalThis.CollieI18n?.t("chat.loadNewer") ?? "加载更新消息"));
     return html;
   }
   // Where scroller sc puts element m in its middle.
@@ -246,7 +246,7 @@ collieApp.register(function* (shared) {
       if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
       m = document.querySelector(sel);
       if (!m) {
-        (0, shared.toast)("这条消息已经不在这里");
+        (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return;
       }
     }

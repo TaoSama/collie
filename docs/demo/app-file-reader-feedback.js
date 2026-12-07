@@ -34,17 +34,18 @@ collieApp.register(function* (shared) {
     body.classList.remove("is-code");
     (0, shared.syncFileBar)("rv", {});
     if (!path) {
-      (0, shared.$)("#rv-name").textContent = "文件阅读";
+      const wideTitle = globalThis.CollieI18n?.t("reader.wideTitle") ?? "文件阅读";
+      (0, shared.$)("#rv-name").textContent = wideTitle;
       (0, shared.$)("#rv-path").textContent = "";
-      document.title = "文件阅读 · Collie";
-      body.innerHTML = `<p class="fv-note muted">缺少文件路径参数。</p>`;
+      document.title = `${wideTitle} · Collie`;
+      body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.missingPath") ?? "缺少文件路径参数。"}</p>`;
       return;
     }
     const name = path.split("/").pop() || path;
     (0, shared.$)("#rv-name").textContent = name;
     (0, shared.$)("#rv-path").textContent = (machineHint ? (0, shared.machineName)(machineHint) + " · " : "") + path;
     document.title = `${name} · Collie`;
-    body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
+    body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
     const fixed = !fallback && (sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)));
     const tries = fallback ? (0, shared.fileTries)(machineHint) : fixed ? [machineHint] : [...new Set([machineHint, ...(0, shared.fileTries)()])];
     let f = null;
@@ -57,15 +58,15 @@ collieApp.register(function* (shared) {
       return;
     }
     if (seq !== shared.wideSeq || shared.view !== "file") return;
-    if (!f) { body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
+    if (!f) { body.innerHTML = `<p class="fv-note">${tries.length > 1 ? (globalThis.CollieI18n?.t("reader.notFoundMulti") ?? "在各台电脑上都没找到这个文件。") : (globalThis.CollieI18n?.t("reader.notFoundSingle") ?? "在这台电脑上都没找到这个文件。")}</p>`; return; }
     const where = (shared.state.machines || []).length > 1 || f.machine ? (0, shared.machineName)(f.machine) + " · " : "";
-    (0, shared.$)("#rv-path").textContent = (f.cached ? "缓存内容 · " : "") + where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
+    (0, shared.$)("#rv-path").textContent = (f.cached ? (globalThis.CollieI18n?.t("reader.cachedPrefix") ?? "缓存内容 · ") : "") + where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
     if (shared.wideFileUrl) URL.revokeObjectURL(shared.wideFileUrl), shared.wideFileUrl = "";
     const canDl = f.size == null || f.size <= shared.FILE_DL_MAX;
     shared.rvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
     if (f.oversized) {
       (0, shared.syncFileBar)("rv", { langLabel: "HTML", downloadable: canDl });
-      body.innerHTML = '<p class="fv-note">HTML 文件超过 5 MB，无法预览。</p>';
+      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 5 MB，无法预览。"}</p>`;
       return;
     }
     if (isHTML) {
@@ -87,7 +88,9 @@ collieApp.register(function* (shared) {
     }
     if (f.kind !== "text") {
       (0, shared.syncFileBar)("rv", { downloadable: canDl });
-      body.innerHTML = `<p class="fv-note">这个文件不是文本${f.size > 20 << 20 ? "，也太大了" : ""}，没法在这里预览${canDl ? "（可点右上角下载原件）" : ""}。</p>`;
+      const tooBig = f.size > 20 << 20 ? (globalThis.CollieI18n?.t("reader.tooBigPart") ?? "，也太大了") : "";
+      const canDlPart = canDl ? (globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
+      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.notText", { tooBig, canDl: canDlPart }) ?? `这个文件不是文本${tooBig}，没法在这里预览${canDlPart}。`}</p>`;
       return;
     }
     const cur = shared.rvCur, { text, version } = await readQuoteFile(f);
@@ -96,13 +99,13 @@ collieApp.register(function* (shared) {
     const truncated = f.size > f.blob.size;
     shared.rvCur.rawText = text;
     shared.rvCur.truncated = truncated;
-    const cut = truncated ? `<p class="fv-note muted">文件有 ${(0, shared.fmtSize)(f.size)}，这里只显示前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
+    const cut = truncated ? `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.wideTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只显示前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
     if (shared.MD_EXT.test(path)) {
-      (0, shared.syncFileBar)("rv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl });
+      (0, shared.syncFileBar)("rv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: canDl });
       body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${(0, shared.renderFileMarkdown)(text, cur)}</article>${cut}`;
     } else {
       const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true);
-      (0, shared.syncFileBar)("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl });
+      (0, shared.syncFileBar)("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl });
     }
     bindQuoteRoot(cur, "rv");
     if (restore) (0, shared.restoreSimpleScroll)(sc, restore);
@@ -126,7 +129,7 @@ collieApp.register(function* (shared) {
     return "collie";
   }
   const mainChatTarget = () => ({
-    id: "collie", name: "和 Collie 对话", sub: "Collie 主聊天", hash: "#/collie",
+    id: "collie", name: globalThis.CollieI18n?.t("qt.mainChatName") ?? "和 Collie 对话", sub: globalThis.CollieI18n?.t("qt.mainChatSub") ?? "Collie 主聊天", hash: "#/collie",
     form: (0, shared.$)("#super-composer"), scope: "", node: (0, shared.targetNow)().machine || "",
   });
   function describeFeedback(id) {
@@ -134,11 +137,11 @@ collieApp.register(function* (shared) {
     const key = id.slice(id.indexOf(":") + 1);
     if (id.startsWith("run:")) {
       const run = shared.runs.threads.get(key);
-      if (run) return { id, name: "这串回复", sub: "和 Collie 对话", hash: "#/collie", form: (0, shared.$)("#run-composer"), scope: key, node: (0, shared.targetNow)().machine || "" };
+      if (run) return { id, name: globalThis.CollieI18n?.t("qt.thisRun") ?? "这串回复", sub: globalThis.CollieI18n?.t("qt.mainChatName") ?? "和 Collie 对话", hash: "#/collie", form: (0, shared.$)("#run-composer"), scope: key, node: (0, shared.targetNow)().machine || "" };
     }
     if (id.startsWith("p:")) {
       const agent = (0, shared.find)(key);
-      if (agent?.is_agent || (agent && feedbackOrigin === id)) return { id, name: agent.is_agent ? (0, shared.title)(agent) : (0, shared.termName)(agent), sub: `${shared.KIND_LABEL[agent.kind] || agent.kind || "终端"} · ${(0, shared.machineName)(agent.machine)} · ${(0, shared.tilde)(agent.cwd)}`,
+      if (agent?.is_agent || (agent && feedbackOrigin === id)) return { id, name: agent.is_agent ? (0, shared.title)(agent) : (0, shared.termName)(agent), sub: `${shared.KIND_LABEL[agent.kind] || agent.kind || (globalThis.CollieI18n?.t("status.shell") ?? "终端")} · ${(0, shared.machineName)(agent.machine)} · ${(0, shared.tilde)(agent.cwd)}`,
         hash: "#/p/" + encodeURIComponent(key), form: (0, shared.$)("#composer"), scope: key, node: paneDraftMachine(key), glyph: (0, shared.glyph)(agent) };
     }
     if (id.startsWith("x:")) {
@@ -155,12 +158,13 @@ collieApp.register(function* (shared) {
   const quoteTargetRow = document.createElement("div"), quoteTargetMenu = document.createElement("div");
   quoteTargetRow.className = "qt-row";
   quoteTargetRow.hidden = true;
-  quoteTargetRow.innerHTML = `<span>意见发到</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="icon.svg" alt="" hidden><span></span>${(0, shared.ico)("chevron-down")}</button><span class="qt-n"></span>`;
+  quoteTargetRow.innerHTML = `<span data-i18n="qt.sendTo">${globalThis.CollieI18n?.t("qt.sendTo") ?? "意见发到"}</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="icon.svg" alt="" hidden><span></span>${(0, shared.ico)("chevron-down")}</button><span class="qt-n"></span>`;
   (0, shared.$)("#fv-path").after(quoteTargetRow);
   quoteTargetMenu.className = "qt-menu";
   quoteTargetMenu.hidden = true;
   quoteTargetMenu.setAttribute("role", "dialog");
-  quoteTargetMenu.setAttribute("aria-label", "意见发到哪个会话");
+  quoteTargetMenu.setAttribute("data-i18n-aria", "qt.menuAria");
+  quoteTargetMenu.setAttribute("aria-label", globalThis.CollieI18n?.t("qt.menuAria") ?? "意见发到哪个会话");
   document.body.append(quoteTargetMenu);
 
   function drawFeedback() {
@@ -173,8 +177,9 @@ collieApp.register(function* (shared) {
     if (!seen) return;
     const currentCount = list.filter((q) => shared.fileQuotes.fileKey(q) === shared.fileQuotes.fileKey(cur)).length;
     (0, shared.$)(".qt-to img", quoteTargetRow).hidden = t?.id !== "collie";
-    (0, shared.$)(".qt-to span", quoteTargetRow).textContent = t?.name || "选择会话";
-    (0, shared.$)(".qt-n", quoteTargetRow).innerHTML = list.length ? `已引用 <b>${currentCount}</b> 段${list.length > currentCount ? `（共 ${list.length} 段）` : ""}` : "";
+    (0, shared.$)(".qt-to span", quoteTargetRow).textContent = t?.name || (globalThis.CollieI18n?.t("qt.chooseSession") ?? "选择会话");
+    const totalPart = list.length > currentCount ? (globalThis.CollieI18n?.t("qt.quotedTotal", { n: list.length }) ?? `（共 ${list.length} 段）`) : "";
+    (0, shared.$)(".qt-n", quoteTargetRow).innerHTML = list.length ? (globalThis.CollieI18n?.t("qt.quotedCount", { cur: currentCount, total: totalPart }) ?? `已引用 <b>${currentCount}</b> 段${totalPart}`) : "";
     (0, shared.$)("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine);
     shared.fileQuotes.mark(cur, list);
   }
@@ -193,12 +198,12 @@ collieApp.register(function* (shared) {
     closeFeedbackToast?.();
     const ids = new Set([feedbackOrigin, "collie", ...shared.state.agents.filter((a) => !(0, shared.isLocalRouter)(a)).map((a) => "p:" + a.pane_id)]);
     const choices = [...ids].filter(Boolean).map(describeFeedback).filter(Boolean);
-    quoteTargetMenu.innerHTML = `<h5>意见发到哪个会话</h5>` + choices.map((t) => `
+    quoteTargetMenu.innerHTML = `<h5>${globalThis.CollieI18n?.t("qt.menuAria") ?? "意见发到哪个会话"}</h5>` + choices.map((t) => `
       <button type="button" class="item" data-feedback="${(0, shared.esc)(t.id)}" aria-pressed="${t.id === feedbackTarget}">
         <span class="glyph">${t.id === "collie" ? '<img src="icon.svg" alt="">' : t.glyph || (0, shared.ico)("message-square-text")}</span>
         <span class="body"><span class="name">${(0, shared.esc)(t.name)}</span><span class="sub">${(0, shared.esc)(t.sub)}</span></span>
         <span class="tick">${(0, shared.ico)("check")}</span>
-      </button>`).join("") + "<p>已引用的段落会移到选中的会话。原有文字和附件留在各自的草稿里。</p>";
+      </button>`).join("") + `<p>${globalThis.CollieI18n?.t("qt.menuNote") ?? "已引用的段落会移到选中的会话。原有文字和附件留在各自的草稿里。"}</p>`;
     quoteTargetMenu.hidden = false;
     const r = anchor.getBoundingClientRect();
     anchor.setAttribute("aria-expanded", "true");
@@ -238,8 +243,9 @@ collieApp.register(function* (shared) {
     if (!replaceMenu) closeFeedbackMenu(true);
     if (moved.length) {
       if (!narrow) focusFeedback(next, undefined, replaceMenu);
-      if (narrow) showFeedbackToast(`引用改发到「${next.name}」`, next, moved.at(-1).id);
-      else (0, shared.toast)(`引用改发到「${next.name}」`);
+      const movedMsg = globalThis.CollieI18n?.t("qt.movedTo", { name: next.name }) ?? `引用改发到「${next.name}」`;
+      if (narrow) showFeedbackToast(movedMsg, next, moved.at(-1).id);
+      else (0, shared.toast)(movedMsg);
     }
   });
   document.addEventListener("pointerdown", (e) => {
@@ -273,7 +279,7 @@ collieApp.register(function* (shared) {
   }
   function showFeedbackToast(message, t, id) {
     closeFeedbackToast?.();
-    closeFeedbackToast = (0, shared.toast)(message, "", { nearFile: true, action: { label: "回去写意见", onClick: () => focusFeedback(t, id) } });
+    closeFeedbackToast = (0, shared.toast)(message, "", { nearFile: true, action: { label: globalThis.CollieI18n?.t("qt.backToWrite") ?? "回去写意见", onClick: () => focusFeedback(t, id) } });
   }
 
   function addFeedback(q, t, fromWide = false) {
@@ -283,7 +289,7 @@ collieApp.register(function* (shared) {
     t.form._refreshQuotes(draft);
     if (t.form.id === "super-composer") t.form._revealQuote(q.id);
     drawFeedback();
-    if ((0, shared.narrow)() || fromWide) showFeedbackToast(`已引用${shared.fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
+    if ((0, shared.narrow)() || fromWide) showFeedbackToast(globalThis.CollieI18n?.t("qt.addedToast", { where: shared.fileQuotes.where(q), name: t.name }) ?? `已引用${shared.fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
     else focusFeedback(t, q.id);
   }
   const sendFeedback = shared.fileQuotes.relay(feedbackTab, async (q, id, until) => {
@@ -302,12 +308,13 @@ collieApp.register(function* (shared) {
     add: async (q, from) => {
       if (from === "file") {
         const delivered = await sendFeedback(wideFeedback.from, wideFeedback.target, q);
-        if (delivered) (0, shared.toast)("已引用到原标签页的输入框");
+        if (delivered) (0, shared.toast)(globalThis.CollieI18n?.t("qt.sentToOrigTab") ?? "已引用到原标签页的输入框");
         else {
           const text = shared.fileQuotes.format([q]);
-          try { await copySelection(text, "已复制带出处的引用"); }
+          const copiedMsg = globalThis.CollieI18n?.t("qt.copiedWithSource") ?? "已复制带出处的引用";
+          try { await copySelection(text, copiedMsg); }
           catch (err) {
-            (0, shared.toast)(err.message, "attn", { action: { label: "复制带出处的引用", onClick: () => copySelection(text, "已复制带出处的引用") } });
+            (0, shared.toast)(err.message, "attn", { action: { label: globalThis.CollieI18n?.t("qt.copyWithSource") ?? "复制带出处的引用", onClick: () => copySelection(text, copiedMsg) } });
           }
         }
         return;
@@ -316,7 +323,7 @@ collieApp.register(function* (shared) {
       await prepareFeedback(id);
       if (seq !== shared.fileSeq || feedbackTarget !== id) return;
       const t = describeFeedback(id);
-      if (!t) throw new Error("请选择意见发到哪个会话");
+      if (!t) throw new Error(globalThis.CollieI18n?.t("qt.chooseTargetErr") ?? "请选择意见发到哪个会话");
       addFeedback(q, t);
     },
   });

@@ -5,6 +5,7 @@ collieApp.register(function* (shared) {
     get closeHeaderStatus() { return closeHeaderStatus; },
     get syncHeaderStatus() { return syncHeaderStatus; },
     get fitHeaderStatus() { return fitHeaderStatus; },
+    get renderHeaderStatus() { return renderHeaderStatus; },
     get fetchHeaderStatus() { return fetchHeaderStatus; },
     get maybeRefreshHeaderStatus() { return maybeRefreshHeaderStatus; },
   };
@@ -181,7 +182,7 @@ collieApp.register(function* (shared) {
       }
     }).catch((err) => {
       if (seq !== hdrStatus.seq) return;
-      if (fresh && !silent) (0, shared.toast)(err?.message || "刷新失败", "attn");
+      if (fresh && !silent) (0, shared.toast)(err?.message || (globalThis.CollieI18n?.t("common.refreshFailed") ?? "刷新失败"), "attn");
     }).finally(() => {
       if (seq !== hdrStatus.seq) return;
       hdrStatus.loading = false;
@@ -206,7 +207,7 @@ collieApp.register(function* (shared) {
         body: { action, args },
       });
     } catch (err) {
-      (0, shared.toast)(err?.message || "操作失败", "attn");
+      (0, shared.toast)(err?.message || (globalThis.CollieI18n?.t("common.actionFailed") ?? "操作失败"), "attn");
     } finally {
       hdrStatus.acting = false;
     }

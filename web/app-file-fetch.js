@@ -23,7 +23,7 @@ collieApp.register(function* (shared) {
   const MD_EXT = /\.(md|markdown|mdx)$/i;
   const HTML_EXT = /\.html?$/i;
   const fileLinkAttrs = (rawPath, escapedPath, titleText) => IMG_EXT.test(rawPath)
-    ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${(0, shared.esc)("查看大图 " + (rawPath.split("/").pop() || rawPath))}"`
+    ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${(0, shared.esc)(globalThis.CollieI18n?.t("reader.viewImage", { name: rawPath.split("/").pop() || rawPath }) ?? ("查看大图 " + (rawPath.split("/").pop() || rawPath)))}"`
     : `class="fpath" href="#" data-path="${escapedPath}" title="${titleText}"`;
   function fileLinkTarget(link) {
     const { path, fileMachine, fileFallback } = link.dataset;
@@ -57,7 +57,7 @@ collieApp.register(function* (shared) {
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
   async function fetchHTMLPreview(path, machine, signal, reader, cacheReader) {
     const hub = (0, shared.hubOf)(machine || "");
-    if (machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
+    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Collie");
     const r = (0, shared.routeReq)("/api/file/preview", undefined, hub || false);
     const res = await fetch(r.url, {
       method: "POST", signal, redirect: "error",
@@ -78,11 +78,11 @@ collieApp.register(function* (shared) {
     }
     const data = json ? await res.json() : {};
     if (res.status === 413) return oversizedHTML(path, machine);
-    if (!res.ok) throw new Error(data.error || "打不开这个文件");
+    if (!res.ok) throw new Error(data.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
     const previewPath = /^\/preview\/[a-f0-9]{48}\/[^/\\?#]+\.html?$/i;
     if (typeof data.url !== "string" || !previewPath.test(data.url) || typeof data.path !== "string" ||
         !Number.isInteger(data.size) || data.size < 0 || data.size > FILE_HTML_MAX) {
-      throw new Error("HTML 预览链接无效");
+      throw new Error(globalThis.CollieI18n?.t("reader.badHtmlPreview") ?? "HTML 预览链接无效");
     }
     const previewURL = new URL(data.url, new URL(r.url, location.href)).href;
     return { kind: "html", path: data.path, size: data.size, machine, previewURL };
@@ -94,7 +94,7 @@ collieApp.register(function* (shared) {
   function fileReadRoute(query, machine, scoped) {
     if (!scoped) return (0, shared.routeReq)("/api/file?" + query + (machine ? "&machine=" + encodeURIComponent(machine) : ""));
     const hub = (0, shared.hubOf)(machine || "");
-    if (machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
+    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Collie");
     const target = hub ? (0, shared.untag)(machine, hub) : machine ?? "";
     return { url: (hub?.url || "") + "/api/file?machine=" + encodeURIComponent(target) + "&" + query, hub };
   }
@@ -147,7 +147,7 @@ collieApp.register(function* (shared) {
     if (!res.ok) {
       const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
       if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
-      throw new Error(e.error || "打不开这个文件");
+      throw new Error(e.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
     }
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
     // A computer on an older Collie doesn't know as=thumb: ask it for the original.
@@ -158,14 +158,14 @@ collieApp.register(function* (shared) {
     }
     if (isHTML && kind !== "html") {
       await res.body?.cancel();
-      throw new Error("文件所在的电脑暂不支持 HTML 预览");
+      throw new Error(globalThis.CollieI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
     }
     return readFileResponse(res, path, machine);
   }
   async function readFileResponse(res, path, machine) {
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
     const blob = await res.blob();
-    if (kind === "html" && (blob.size !== size || blob.size > FILE_HTML_MAX)) throw new Error("HTML 文件读取不完整");
+    if (kind === "html" && (blob.size !== size || blob.size > FILE_HTML_MAX)) throw new Error(globalThis.CollieI18n?.t("reader.htmlIncomplete") ?? "HTML 文件读取不完整");
     return { kind, size, version: res.headers.get("X-File-Version"), thumb: res.headers.get("X-File-Thumb") === "1",
       path: decodeURIComponent(res.headers.get("X-File-Path") || path), blob, machine,
       cached: res.headers.get("X-File-Cached") === "1" };

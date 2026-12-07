@@ -1,5 +1,7 @@
 // The archive controls use the app's confirmation dialog for all three states.
 window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, deleted, remaining, focus }) => {
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const dialog = document.querySelector("#ask");
   const details = dialog.querySelector("#archive-delete-details");
   const announcement = dialog.querySelector("#archive-delete-status");
@@ -47,11 +49,11 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
 
   function space(rows, bulk) {
     const known = rows.filter((row) => Number.isFinite(row.bytes));
-    if (!known.length) return bulk ? "预计释放空间未知" : "磁盘占用未知";
+    if (!known.length) return bulk ? tx("archdel.spaceUnknownBulk", "预计释放空间未知") : tx("archdel.spaceUnknown", "磁盘占用未知");
     const total = size(known.reduce((sum, row) => sum + row.bytes, 0));
-    const estimate = bulk ? `预计最多释放 ${total}` : `磁盘占用约 ${total}`;
+    const estimate = bulk ? tx("archdel.spaceBulk", "预计最多释放 {total}", { total }) : tx("archdel.spaceSingle", "磁盘占用约 {total}", { total });
     const unknown = rows.length - known.length;
-    return unknown ? `${estimate}，另有 ${unknown} 条占用未知` : estimate;
+    return unknown ? tx("archdel.spaceMoreUnknown", "{est}，另有 {n} 条占用未知", { est: estimate, n: unknown }) : estimate;
   }
 
   const summary = (left, right) => `<div class="delete-summary"><span>${left}</span><span>${right}</span></div>`;
@@ -60,41 +62,41 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
 
   function scope(rows, devices, row) {
     const bulk = !row;
+    const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
     return `
-      ${bulk ? '<p class="delete-sub">范围包含所有电脑、所有引擎的已归档会话。</p>' : `<p class="delete-name">${esc(row.name || rows[0].title || rows[0].id)}</p>`}
-      ${summary(`${rows.length} 条会话`, space(rows, bulk))}
+      ${bulk ? `<p class="delete-sub">${esc(tx("archdel.scopeBulk", "范围包含所有电脑、所有引擎的已归档会话。"))}</p>` : `<p class="delete-name">${esc(row.name || rows[0].title || rows[0].id)}</p>`}
+      ${summary(esc(tx("archdel.sessionCount", "{n} 条会话", { n: rows.length })), esc(space(rows, bulk)))}
       ${deviceList(devices, (items) => {
         const offline = items.every((item) => item.status === "offline");
-        const engines = [...new Set(items.map(engine))].join("、");
-        return `<dt>${esc(machine(items[0]))}${offline ? ' <span class="delete-attn">离线</span>' : ""}</dt><dd>${esc(engines)} · ${items.length} 条</dd>`;
+        const engines = [...new Set(items.map(engine))].join(sep);
+        return `<dt>${esc(machine(items[0]))}${offline ? ` <span class="delete-attn">${esc(tx("mach.offline", "离线"))}</span>` : ""}</dt><dd>${esc(engines)} · ${esc(tx("archdel.itemCount", "{n} 条", { n: items.length }))}</dd>`;
       })}
-      ${rows.some((item) => item.status === "offline") ? '<p class="delete-sub">离线电脑上的会话将保留，可在电脑上线后重试。</p>' : ""}
-      <p class="delete-warning">会话记录将从${bulk ? "各自" : "这台"}电脑的磁盘永久删除，无法恢复。</p>`;
+      ${rows.some((item) => item.status === "offline") ? `<p class="delete-sub">${esc(tx("archdel.offlineNote", "离线电脑上的会话将保留，可在电脑上线后重试。"))}</p>` : ""}
+      <p class="delete-warning">${esc(bulk ? tx("archdel.warningBulk", "会话记录将从各自电脑的磁盘永久删除，无法恢复。") : tx("archdel.warningSingle", "会话记录将从这台电脑的磁盘永久删除，无法恢复。"))}</p>`;
   }
 
   function progress(rows, devices, outcomes, successes) {
-    const counts = [`已处理 ${outcomes.size} / ${rows.length} 条`, `已删除 ${successes.length} 条`];
-    announcement.textContent = counts.join("，");
+    const counts = [tx("archdel.handled", "已处理 {done} / {total} 条", { done: outcomes.size, total: rows.length }), tx("archdel.deleted", "已删除 {n} 条", { n: successes.length })];
+    announcement.textContent = counts.join(globalThis.CollieI18n?.isEn?.() ? ", " : "，");
     show(`
-      ${summary(...counts)}
-      <progress aria-label="删除进度" max="${rows.length}" value="${outcomes.size}"></progress>
+      ${summary(esc(counts[0]), esc(counts[1]))}
+      <progress aria-label="${esc(tx("archdel.progressAria", "删除进度"))}" max="${rows.length}" value="${outcomes.size}"></progress>
       ${deviceList(devices, (items) => {
         const handled = items.filter((item) => outcomes.has(item.id));
         const failed = handled.filter((item) => outcomes.get(item.id).status !== "deleted").length;
-        const status = handled.length ? `${handled.length} / ${items.length} 条已处理${failed ? ` · ${failed} 条未删除` : ""}` : "等待处理";
-        return `<dt>${esc(machine(items[0]))}</dt><dd>${status}</dd>`;
+        const status = handled.length ? tx("archdel.deviceDone", "{done} / {total} 条已处理", { done: handled.length, total: items.length }) + (failed ? tx("archdel.deviceFailed", " · {n} 条未删除", { n: failed }) : "") : tx("archdel.waiting", "等待处理");
+        return `<dt>${esc(machine(items[0]))}</dt><dd>${esc(status)}</dd>`;
       })}`);
   }
 
   function failureReason(item, outcome) {
-    if (!outcome) return ["结果待核实", "刷新「已归档」查看当前状态。"];
-    if (outcome.status === "offline") return ["电脑离线", "电脑上线后，再从「已归档」重试。"];
+    if (!outcome) return [tx("archdel.failVerify", "结果待核实"), tx("archdel.failVerifyRemedy", "刷新「已归档」查看当前状态。")];
+    if (outcome.status === "offline") return [tx("menu.offline", "电脑离线"), tx("archdel.failOfflineRemedy", "电脑上线后，再从「已归档」重试。")];
     if (outcome.status === "occupied") {
-      if (item.kind === "agy") return ["会话被占用", "退出这台电脑上的 Antigravity 和 CLI 后重试。"];
-      const name = item.kind === "codex" ? "的 Codex" : "的";
-      return ["会话被占用", `关闭占用该会话${name}窗口或进程后重试。`];
+      if (item.kind === "agy") return [tx("archdel.failOccupied", "会话被占用"), tx("archdel.failOccupiedAgy", "退出这台电脑上的 Antigravity 和 CLI 后重试。")];
+      return [tx("archdel.failOccupied", "会话被占用"), item.kind === "codex" ? tx("archdel.failOccupiedCodex", "关闭占用该会话的 Codex 窗口或进程后重试。") : tx("archdel.failOccupiedOther", "关闭占用该会话的窗口或进程后重试。")];
     }
-    return ["删除失败", outcome.message || "请稍后重试。"];
+    return [tx("archdel.failGeneric", "删除失败"), outcome.message || tx("archdel.tryLater", "请稍后重试。")];
   }
 
   function result(rows, outcomes, successes) {
@@ -102,23 +104,24 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
     const unknown = failed.filter((item) => !outcomes.has(item.id)).length;
     const measured = successes.filter((item) => Number.isFinite(item.bytes));
     const total = size(measured.reduce((sum, item) => sum + item.bytes, 0));
-    const freed = measured.length === successes.length ? `释放约 ${total}`
-      : measured.length ? `已知释放约 ${total}` : "释放空间未知";
-    const released = measured.length === successes.length ? "已" + freed : freed;
-    title.textContent = unknown ? "删除结果待核实" : failed.length
-      ? successes.length ? "部分归档未能删除" : "归档未能删除"
-      : "归档已删除";
+    const freed = measured.length === successes.length ? tx("archdel.freed", "释放约 {total}", { total })
+      : measured.length ? tx("archdel.freedKnown", "已知释放约 {total}", { total }) : tx("archdel.freedUnknown", "释放空间未知");
+    const released = !globalThis.CollieI18n?.isEn?.() && measured.length === successes.length ? "已" + freed : freed;
+    title.textContent = unknown ? tx("archdel.titleVerify", "删除结果待核实") : failed.length
+      ? successes.length ? tx("archdel.titlePartial", "部分归档未能删除") : tx("archdel.titleFailed", "归档未能删除")
+      : tx("archdel.titleDone", "归档已删除");
     const failures = failed.length - unknown;
-    const notDeleted = [failures ? `未删除 ${failures} 条` : "", unknown ? `待核实 ${unknown} 条` : ""].filter(Boolean).join(" · ");
+    const notDeleted = [failures ? tx("archdel.notDeleted", "未删除 {n} 条", { n: failures }) : "", unknown ? tx("archdel.unverified", "待核实 {n} 条", { n: unknown }) : ""].filter(Boolean).join(" · ");
+    const endPunct = globalThis.CollieI18n?.isEn?.() ? ". " : "。 ";
     show(`
-      ${summary(`已删除 ${successes.length} 条`, failed.length ? notDeleted : freed)}
-      ${failed.length ? `<p class="delete-sub">${successes.length ? `${released}。 ` : ""}${unknown ? "请刷新归档列表核实结果。" : "未删除的会话仍在「已归档」。"}</p>
+      ${summary(esc(tx("archdel.deleted", "已删除 {n} 条", { n: successes.length })), esc(failed.length ? notDeleted : freed))}
+      ${failed.length ? `<p class="delete-sub">${successes.length ? `${esc(released)}${endPunct}` : ""}${esc(unknown ? tx("archdel.subVerify", "请刷新归档列表核实结果。") : tx("archdel.subStillArchived", "未删除的会话仍在「已归档」。"))}</p>
         <ul class="delete-errors">${failed.map((item) => {
           const [reason, remedy] = failureReason(item, outcomes.get(item.id));
           return `<li><strong>${esc(item.title || item.id)}</strong>
-            <div class="delete-meta">${esc(machine(item))} · ${esc(engine(item))} · <span class="delete-attn">${reason}</span></div>
+            <div class="delete-meta">${esc(machine(item))} · ${esc(engine(item))} · <span class="delete-attn">${esc(reason)}</span></div>
             <p>${esc(remedy)}</p></li>`;
-        }).join("")}</ul>` : '<p class="delete-sub">会话已从所在电脑的磁盘删除。</p>'}`);
+        }).join("")}</ul>` : `<p class="delete-sub">${esc(tx("archdel.subDone", "会话已从所在电脑的磁盘删除。"))}</p>`}`);
     announcement.textContent = title.textContent;
     return failed.length > 0;
   }
@@ -129,7 +132,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
     let rejection;
     running = true;
     progress(rows, devices, outcomes, successes);
-    const dismiss = ask({ title: "正在删除归档", ok: "删除中…" });
+    const dismiss = ask({ title: tx("archdel.deletingTitle", "正在删除归档"), ok: tx("archdel.deletingOk", "删除中…") });
     cancel.hidden = true;
     confirm.disabled = true;
     busy(confirm);
@@ -144,7 +147,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
           deleted(outcome);
         }
         progress(rows, devices, outcomes, successes);
-      }, incomplete: "删除进度连接已中断" });
+      }, incomplete: tx("archdel.streamLost", "删除进度连接已中断") });
     } catch (err) {
       if (err.status === 401) {
         dialog.close("");
@@ -152,22 +155,22 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
         throw err;
       }
       if (!outcomes.size && err.status >= 400 && err.status < 500) {
-        rejection = err.message || "请稍后重试。";
+        rejection = err.message || tx("archdel.tryLater", "请稍后重试。");
       } else {
         // A lost response can follow a completed deletion. Only acknowledge streamed successes.
-        console.warn("读取归档删除结果", err);
+        console.warn("reading archive delete outcome", err);
       }
     }
     running = false;
     let hasFailures = false;
     if (rejection) {
-      title.textContent = "未开始删除归档";
-      announcement.textContent = `${title.textContent}。${rejection}`;
+      title.textContent = tx("archdel.notStarted", "未开始删除归档");
+      announcement.textContent = `${title.textContent}${globalThis.CollieI18n?.isEn?.() ? ". " : "。"}${rejection}`;
       show(`<p class="delete-sub">${esc(rejection)}</p>`);
     } else {
       hasFailures = result(rows, outcomes, successes);
     }
-    busy(confirm, false, hasFailures ? "查看剩余归档" : "完成");
+    busy(confirm, false, hasFailures ? tx("archdel.viewRemaining", "查看剩余归档") : tx("archdel.done", "完成"));
     confirm.disabled = false;
     confirm.focus();
     return (await dismiss) && hasFailures;
@@ -178,7 +181,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
     const label = trigger?.textContent;
     if (trigger) {
       trigger.disabled = true;
-      busy(trigger, true, "正在读取…");
+      busy(trigger, true, tx("archdel.reading", "正在读取…"));
     }
     try {
       return await api("/api/session-lifecycle/deletion-plan" + query, { hub: false });
@@ -198,7 +201,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
       if (!rows.length) return;
       const devices = groups(rows);
       show(scope(rows, devices, row));
-      const accepted = ask({ title: row ? "删除归档会话？" : "删除全部归档？", ok: row ? "永久删除" : "确认删除", warn: true });
+      const accepted = ask({ title: row ? tx("archdel.confirmSingle", "删除归档会话？") : tx("archdel.confirmBulk", "删除全部归档？"), ok: row ? tx("archdel.okSingle", "永久删除") : tx("archdel.okBulk", "确认删除"), warn: true });
       cancel.focus();
       if (await accepted) {
         const showRemaining = await remove(rows, devices, token);

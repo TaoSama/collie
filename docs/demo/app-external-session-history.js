@@ -86,10 +86,16 @@ collieApp.register(function* (shared) {
   const lifecycleCounts = { kind: null, counts: {}, request: null };
   const lifecycleID = (id) => id.startsWith("s-");
   const isArchivedHistory = (h) => !!(h?.archived_at || h?.native_at);
-  const autoArchiveLabel = { task_closed: "任务完成", stopped: "自动归档" };
-  const archiveLabel = (h) => h.archived_at ? (autoArchiveLabel[h.auto_reason] || "手动归档")
-    : h.native_at ? (h.surface === "desktop" ? "原生归档" : "CLI 原生归档")
-    : h.stop_reason === "runtime_error" ? "异常退出" : h.owned ? "Collie 派出" : h.stopped_at ? "会话已退出" : "";
+  const autoArchiveLabel = new Proxy({ task_closed: "任务完成", stopped: "自动归档" }, {
+    get(target, prop) {
+      if (prop === "task_closed") return globalThis.CollieI18n?.t("hist.taskClosed") ?? target.task_closed;
+      if (prop === "stopped") return globalThis.CollieI18n?.t("hist.autoArchive") ?? target.stopped;
+      return target[prop];
+    },
+  });
+  const archiveLabel = (h) => h.archived_at ? (autoArchiveLabel[h.auto_reason] || (globalThis.CollieI18n?.t("hist.manualArchive") ?? "手动归档"))
+    : h.native_at ? (h.surface === "desktop" ? (globalThis.CollieI18n?.t("hist.nativeArchive") ?? "原生归档") : (globalThis.CollieI18n?.t("hist.cliArchive") ?? "CLI 原生归档"))
+    : h.stop_reason === "runtime_error" ? (globalThis.CollieI18n?.t("hist.runtimeErr") ?? "异常退出") : h.owned ? (globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出") : h.stopped_at ? (globalThis.CollieI18n?.t("hist.exited") ?? "会话已退出") : "";
   const historyEntry = (id) => lifecycleDetail?.id === id ? lifecycleDetail
     : lifecycle.stopped.rows.find((h) => h.id === id) || lifecycle.archived.rows.find((h) => h.id === id) || hist.find((h) => h.id === id);
   async function loadLifecycleDetails(id) {
@@ -141,7 +147,7 @@ collieApp.register(function* (shared) {
       lifecycleCounts.counts = counts;
       (0, shared.renderSessions)();
     } catch (err) {
-      if (err.name !== "AbortError") console.warn("读取会话分组计数", err);
+      if (err.name !== "AbortError") console.warn("reading session group counts", err);
     } finally {
       if (lifecycleCounts.request === request) lifecycleCounts.request = null;
     }
@@ -176,7 +182,7 @@ collieApp.register(function* (shared) {
       await (0, shared.setMark)((0, shared.markKey)(h.machine, h.kind, h.session), {
         collie_archived: false, expected_version: h.version,
       });
-      (0, shared.toast)("已取消归档");
+      (0, shared.toast)(globalThis.CollieI18n?.t("ctx.unarchivedDone") ?? "已取消归档");
       await lifecycleChanged();
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
@@ -218,7 +224,10 @@ collieApp.register(function* (shared) {
   }
   const ago = (t) => {
     const s = (Date.now() - new Date(t)) / 1000;
-    return s < 90 ? "刚刚" : s < 3600 ? Math.round(s / 60) + " 分钟前" : s < 86400 ? Math.round(s / 3600) + " 小时前" : Math.round(s / 86400) + " 天前";
+    return s < 90 ? (globalThis.CollieI18n?.t("hist.agoNow") ?? "刚刚")
+      : s < 3600 ? (globalThis.CollieI18n?.t("hist.agoMin", { n: Math.round(s / 60) }) ?? (Math.round(s / 60) + " 分钟前"))
+      : s < 86400 ? (globalThis.CollieI18n?.t("hist.agoHour", { n: Math.round(s / 3600) }) ?? (Math.round(s / 3600) + " 小时前"))
+      : (globalThis.CollieI18n?.t("hist.agoDay", { n: Math.round(s / 86400) }) ?? (Math.round(s / 86400) + " 天前"));
   };
   const histName = (h) => h.title || (h.name && !(0, shared.autoName)(h.name) ? h.name : h.cwd ? (0, shared.base)((0, shared.tilde)(h.cwd)) : h.session);
   const histOnline = (h) => !h.machine || (shared.state.machines || []).some((m) => m.id === h.machine && m.online);
@@ -227,21 +236,22 @@ collieApp.register(function* (shared) {
     const h = historyEntry(hid);
     const cold = lifecycleID(hid), archived = cold && isArchivedHistory(h);
     const on = h && histOnline(h);
-    (0, shared.$)("#x-name").textContent = h ? histName(h) : "已结束的会话";
+    (0, shared.$)("#x-name").textContent = h ? histName(h) : (globalThis.CollieI18n?.t("hist.endedTitle") ?? "已结束的会话");
     (0, shared.$)("#x-kind").textContent = h ? (cold ? shared.AGENT_LABEL[h.kind] : shared.KIND_LABEL[h.kind]) || h.kind : "";
-    (0, shared.$)("#x-tag").textContent = archived ? "已归档" : cold && h?.stopped_at ? "已停止" : "已结束";
+    (0, shared.$)("#x-tag").textContent = archived ? (globalThis.CollieI18n?.t("side.grp.archived") ?? "已归档") : cold && h?.stopped_at ? (globalThis.CollieI18n?.t("ext.stopped") ?? "已停止") : (globalThis.CollieI18n?.t("ext.ended") ?? "已结束");
     (0, shared.$)("#x-status").className = "status ended";
-    (0, shared.$)("#x-status").textContent = h ? cold && archiveLabel(h) || (h.ended ? "结束于 " + ago(h.ended) : "") : "";
+    (0, shared.$)("#x-status").textContent = h ? cold && archiveLabel(h) || (h.ended ? (globalThis.CollieI18n?.t("hist.endedAgo", { ago: ago(h.ended) }) ?? ("结束于 " + ago(h.ended))) : "") : "";
     const cwdText = h ? [h.machine ? (0, shared.machineName)(h.machine) : "", h.cwd ? (0, shared.tilde)(h.cwd) : ""].filter(Boolean).join(" · ") : "";
     (0, shared.renderSessionCwd)("x-cwd", cwdText, h?.cwd);
-    (0, shared.$)("#x-note").textContent = cold && h ? "" : !h ? "这条记录已经不在了。"
-      : on ? `继续会${h.machine ? "在 " + (0, shared.machineName)(h.machine) + " 上" : ""}用同一个会话重新打开 ${shared.KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`
-      : `${(0, shared.machineName)(h.machine)} 现在不在线，连上后才能继续。`;
+    const where = h?.machine ? (globalThis.CollieI18n?.t("hist.continueWhere", { name: (0, shared.machineName)(h.machine) }) ?? ("在 " + (0, shared.machineName)(h.machine) + " 上")) : "";
+    (0, shared.$)("#x-note").textContent = cold && h ? "" : !h ? (globalThis.CollieI18n?.t("hist.missing") ?? "这条记录已经不在了。")
+      : on ? (globalThis.CollieI18n?.t("hist.continueNote", { where, kind: shared.KIND_LABEL[h.kind] || h.kind }) ?? `继续会${where}用同一个会话重新打开 ${shared.KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`)
+      : (globalThis.CollieI18n?.t("hist.offlineNote", { name: (0, shared.machineName)(h.machine) }) ?? `${(0, shared.machineName)(h.machine)} 现在不在线，连上后才能继续。`);
     const b = (0, shared.$)("#x-takeover");
-    b.textContent = archived ? "取消归档" : "继续这个会话";
+    b.textContent = archived ? (globalThis.CollieI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.CollieI18n?.t("hist.continueBtn") ?? "继续这个会话");
     b.hidden = cold ? archived ? !h?.archived_at : !h?.stopped_at : false;
     b.disabled = cold && archived ? false : !on || (cold && !h?.cwd);
-    b.title = cold && !archived && b.disabled ? (on ? "找不到原工作目录" : "这台电脑不在线") : "";
+    b.title = cold && !archived && b.disabled ? (on ? (globalThis.CollieI18n?.t("hist.noCwd") ?? "找不到原工作目录") : (globalThis.CollieI18n?.t("hist.machineOffline") ?? "这台电脑不在线")) : "";
     (0, shared.$)("#x-forget").hidden = !h || cold;
   }
   async function openHist(hid, restore = null) {
@@ -296,7 +306,7 @@ collieApp.register(function* (shared) {
     (0, shared.resetEarlier)(el, (c) => `/api/transcript?${q}&before=${c}`);
     el._msgs = r.messages || []; el._plan = r.plan; el._generation = r.generation; el._liveEarlier = r.earlier || 0;
     (0, shared.keepThread)("h:" + hid, el._msgs, el._plan);
-    el._redraw = () => { if (mine()) (0, shared.drawThread)((0, shared.threadMsgs)(el), el, "这个会话没有消息。"); };
+    el._redraw = () => { if (mine()) (0, shared.drawThread)((0, shared.threadMsgs)(el), el, globalThis.CollieI18n?.t("hist.empty") ?? "这个会话没有消息。"); };
     el._redraw();
   }
   const RESUME = { claude: (s) => ["--resume", s], codex: (s) => ["resume", s], agy: (s) => ["--conversation", s] };
@@ -304,7 +314,7 @@ collieApp.register(function* (shared) {
     const h = historyEntry(hid);
     if (!h || !RESUME[h.kind] || (lifecycleID(hid) && (isArchivedHistory(h) || !h.stopped_at || !h.cwd))) return;
     const b = (0, shared.$)("#x-takeover");
-    b.disabled = true; b.textContent = "正在打开…";
+    b.disabled = true; b.textContent = globalThis.CollieI18n?.t("hist.opening") ?? "正在打开…";
     try {
       const r = await (0, shared.api)("/api/agents", { body: {
         kind: h.kind, cwd: h.cwd, machine: h.machine || "", name: "", label: histName(h).slice(0, 40), args: RESUME[h.kind](h.session),
