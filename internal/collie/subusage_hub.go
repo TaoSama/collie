@@ -21,7 +21,7 @@ const (
 	featureUsage          = "usage"
 	usageFocusKVKey       = "ext_usage_focus"
 	subUsageInventoryWait = 4 * time.Second
-	subUsageProbeWait     = 11 * time.Second
+	subUsageProbeWait     = 25 * time.Second
 	subUsageDefaultTTL    = 300 // 5 minutes default to avoid upstream 429s
 	subUsageMinTTL        = 60
 	subUsageMaxTTL        = 600
@@ -819,6 +819,11 @@ func (u *subUsageHub) probeMachine(ctx context.Context, cand probeCandidate, pro
 	}
 	if proxyURL != "" {
 		qs.Set("proxy", proxyURL)
+	}
+	if dl, ok := pctx.Deadline(); ok {
+		if ms := time.Until(dl).Milliseconds(); ms > 0 {
+			qs.Set("timeout_ms", strconv.FormatInt(ms, 10))
+		}
 	}
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://node/api/sub-usage/probe?"+qs.Encode(), nil)
 	if err != nil {

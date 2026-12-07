@@ -488,6 +488,13 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 	var sumRes, modRes agyCallRes
 	var sumWins, modWins []subUsageWindow
 	var anyOK, gotSum, gotMod bool
+	var backfillTimer *time.Timer
+	var backfillCh <-chan time.Time
+	defer func() {
+		if backfillTimer != nil {
+			backfillTimer.Stop()
+		}
+	}()
 	for !gotSum || !gotMod {
 		var sCh <-chan agyCallRes
 		if !gotSum {
@@ -508,6 +515,11 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 					if agySummaryHasModelsData(sumWins) {
 						modCancel()
 						gotMod = true
+					} else if !gotMod && agySummaryHasQuota(sumWins) {
+						// Summary already has Gemini quota; only allow a short window
+						// for fetchAvailableModels to backfill omitted resetTime.
+						backfillTimer = time.NewTimer(agyResetBackfillWait)
+						backfillCh = backfillTimer.C
 					}
 				}
 			}
@@ -520,6 +532,9 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 					modWins = parseAgyFetchModels(mr, checkedAt)
 				}
 			}
+		case <-backfillCh:
+			modCancel()
+			gotMod = true
 		case <-fetchCtx.Done():
 			sumCancel()
 			modCancel()
@@ -571,7 +586,10 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 	return subUsageProbeResult{Account: acct}
 }
 
-const agySupplementReturnMargin = 200 * time.Millisecond
+const (
+	agySupplementReturnMargin = 200 * time.Millisecond
+	agyResetBackfillWait      = 1500 * time.Millisecond
+)
 
 func agySupplementContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	dl, ok := ctx.Deadline()
@@ -587,6 +605,18 @@ func agySupplementContext(ctx context.Context) (context.Context, context.CancelF
 		margin = q
 	}
 	return context.WithDeadline(ctx, dl.Add(-margin))
+}
+
+// agySummaryHasQuota reports whether retrieveUserQuotaSummary already returned
+// Gemini quota (e.g. 5H/7D/Partner), making fetchAvailableModels only an
+// optional reset-time backfill that should not stall the probe.
+func agySummaryHasQuota(wins []subUsageWindow) bool {
+	for _, w := range wins {
+		if w.Kind == "gemini_five_hour" {
+			return true
+		}
+	}
+	return false
 }
 
 // agySummaryHasModelsData reports whether retrieveUserQuotaSummary already

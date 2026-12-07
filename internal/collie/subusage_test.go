@@ -1609,3 +1609,121 @@ func TestSubUsageGeminiExhaustedStillRendersFourRows(t *testing.T) {
 		}
 	}
 }
+
+func TestSubUsageHubRemoteAgySlowModelsPreservesFourRows(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	curNow := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	// Set up a real node Server with local Antigravity creds talking to a mock upstream
+	// where summary returns 4 rows immediately (missing Partner 5H resetTime) while
+	// fetchAvailableModels hangs longer than hub's remaining deadline.
+	nodeHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(nodeHome, ".gemini", "antigravity-cli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agyAuth := fmt.Sprintf(`{"token":{"access_token":"ya29.remote-test","expiry":%q},"auth_method":"consumer","id_token_email":"remote@example.com"}`,
+		curNow.Add(time.Hour).Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(nodeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), []byte(agyAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gemReset := curNow.Add(4 * time.Hour).Format(time.RFC3339)
+	weekReset := curNow.Add(120 * time.Hour).Format(time.RFC3339)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			fmt.Fprint(w, `{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj-remote"}`)
+		case "/v1internal:retrieveUserQuotaSummary":
+			// 4 rows returned immediately, intentionally omitting Partner 5H resetTime.
+			fmt.Fprintf(w, `{"groups":[
+				{"displayName":"Gemini Models","buckets":[
+					{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.82,"resetTime":%q},
+					{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.64,"resetTime":%q}
+				]},
+				{"displayName":"Claude and GPT models","buckets":[
+					{"bucketId":"3p-5h","window":"5h","remainingFraction":1},
+					{"bucketId":"3p-weekly","window":"weekly","remainingFraction":1}
+				]}
+			]}`, gemReset, weekReset)
+		case "/v1internal:fetchAvailableModels":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(4 * time.Second):
+				fmt.Fprint(w, `{"models":{}}`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	nodeSrv := &Server{home: nodeHome}
+	nodeCol := nodeSrv.localSubUsageCollector()
+	nodeCol.client = upstream.Client()
+	nodeCol.now = func() time.Time { return curNow }
+	nodeCol.agyURLs = []string{upstream.URL}
+	nodeCol.readClaudeKeychainFn = nil
+	nodeCol.readKeychainMetaFn = nil
+	nodeCol.claudeEnvFn = nil
+
+	var sawTimeoutMS atomic.Int32
+	nodeMux := http.NewServeMux()
+	nodeMux.HandleFunc("GET /api/sub-usage/inventory", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		nodeSrv.getSubUsageInventory(w, r)
+	})
+	nodeMux.HandleFunc("GET /api/sub-usage/probe", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("timeout_ms") != "" {
+			sawTimeoutMS.Add(1)
+		}
+		nodeSrv.getSubUsageProbe(w, r)
+	})
+	nodeHTTP := httptest.NewServer(nodeMux)
+	defer nodeHTTP.Close()
+
+	rw := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		u := *req.URL
+		u.Scheme = "http"
+		u.Host = strings.TrimPrefix(nodeHTTP.URL, "http://")
+		r2 := req.Clone(req.Context())
+		r2.URL = &u
+		return http.DefaultTransport.RoundTrip(r2)
+	})}
+	h.s.herdr.attach(&Machine{ID: "remote-1", Name: "remote-1", Online: true, client: rw})
+	u := h.s.usageHub()
+	u.now = func() time.Time { return curNow }
+	h.s.localSubUsageCollector().home = t.TempDir()
+	cfg := parseSubUsageConfig(nil)
+
+	checkFourRows := func(label string, budget time.Duration) {
+		t.Helper()
+		u.resetCache()
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		defer cancel()
+		snap := u.runTwoPhase(ctx, cfg, true)
+		if ctx.Err() != nil {
+			t.Fatalf("%s: hub context expired (%v) before node returned", label, ctx.Err())
+		}
+		var found *subUsageAccount
+		for _, m := range snap.Machines {
+			for _, a := range m.Report.Accounts {
+				if a.Provider == "antigravity" {
+					cp := a
+					found = &cp
+				}
+			}
+		}
+		if found == nil || found.Status != "ok" || len(found.Windows) != 4 {
+			t.Fatalf("%s: expected 4 Gemini rows over real HTTP, got %+v", label, found)
+		}
+	}
+
+	// 1. Short backfill timer (~1.5s) caps slow models well inside a 2.5s budget.
+	checkFourRows("backfill-cap-2500ms", 2500*time.Millisecond)
+	// 2. Even tighter 700ms budget (< 1.5s backfill timer) propagates timeout_ms over HTTP
+	//    so node's return margin still delivers all 4 rows before hub cancels the RPC.
+	checkFourRows("propagated-timeout-700ms", 700*time.Millisecond)
+	if sawTimeoutMS.Load() < 2 {
+		t.Fatalf("expected hub to propagate timeout_ms over HTTP on both probes, saw %d", sawTimeoutMS.Load())
+	}
+}

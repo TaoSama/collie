@@ -32,7 +32,7 @@ import (
 
 const (
 	subUsageLocalTTL     = 45 * time.Second
-	subUsageProviderWait = 10 * time.Second
+	subUsageProviderWait = 24 * time.Second
 	subUsageStaleKeep    = 30 * time.Minute
 	subUsageMaxRespBytes = 4 << 20
 	subUsageExpiryLeeway = time.Minute
@@ -212,7 +212,18 @@ func (s *Server) getSubUsageProbe(w http.ResponseWriter, r *http.Request) {
 	prov := strings.ToLower(strings.TrimSpace(q.Get("provider")))
 	hash := strings.ToLower(strings.TrimSpace(q.Get("account_hash")))
 	proxy := strings.TrimSpace(q.Get("proxy"))
-	res := s.localSubUsageCollector().probeOne(r.Context(), prov, hash, proxy)
+	ctx := r.Context()
+	if rawMS := strings.TrimSpace(q.Get("timeout_ms")); rawMS != "" {
+		if ms, err := strconv.Atoi(rawMS); err == nil && ms > 0 {
+			d := time.Duration(ms) * time.Millisecond
+			if d < subUsageProviderWait {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, d)
+				defer cancel()
+			}
+		}
+	}
+	res := s.localSubUsageCollector().probeOne(ctx, prov, hash, proxy)
 	writeJSON(w, 200, res)
 }
 
