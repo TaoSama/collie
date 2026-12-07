@@ -369,7 +369,7 @@ collieApp.register(function* (shared) {
     if (total < 2) pendingOpen = false;
     if (!total) {
       wrap.hidden = true;
-      wrap.classList.remove("open", "pin-only");
+      wrap.classList.remove("open", "pin-only", "multi-bucket");
       listEl.hidden = true;
       pendingBarSig = pendingListSig = "";
       updateSuperJump();
@@ -382,6 +382,7 @@ collieApp.register(function* (shared) {
     const sum = lastPend?.summary ?? firstReply?.summary ?? pinDisplaySummary(lastPin);
     const countLabel = (label, count) => count ? (total === 1 ? label : `${label} (${count})`) : "";
     const buckets = (pend.length ? 1 : 0) + (replies.length ? 1 : 0) + (pinsAll.length ? 1 : 0);
+    wrap.classList.toggle("multi-bucket", buckets >= 3);
     const pendLabel = globalThis.CollieI18n?.t("chat.pendingConfirm") ?? "待你确认";
     const replyLabel = globalThis.CollieI18n?.t("chat.pendingReply") ?? "待你回复";
     const pinLabel = globalThis.CollieI18n?.t("chat.pendingPinned") ?? "已钉住";

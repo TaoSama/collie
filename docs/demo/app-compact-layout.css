@@ -67,8 +67,6 @@
     padding-inline: max(var(--reader-gutter), var(--view-safe-left)) max(var(--reader-gutter), var(--view-safe-right));
   }
   #v-collie .d-name { white-space: nowrap; }
-  #v-collie .d-meta { flex-wrap: wrap; gap: 0 8px; }
-  #v-collie .d-meta > .muted { max-width: 100%; }
   #v-collie .d-meta .ctx-n { display: none; }
   #v-collie .crew { margin-inline: var(--view-safe-left) var(--view-safe-right); }
   .view > .composer {
@@ -101,7 +99,9 @@
     padding-inline: calc(var(--chat-gutter) + var(--view-safe-left, 0px))
                     calc(var(--chat-gutter) + var(--view-safe-right, 0px));
   }
-  #v-collie :is(.crew, #super-thread) { padding-inline: var(--chat-gutter); }
+  #v-collie :is(.crew, #super-thread, #super-working) { padding-inline: var(--chat-gutter); }
+  #v-collie .d-meta { flex-wrap: wrap; gap: 0 8px; }
+  #v-collie .d-meta > .muted { max-width: 100%; }
   #collie-hdr-slots .hs-trigger { margin-inline: 0; padding-inline: 0; }
 }
 @media (max-width: 410px) {

@@ -256,7 +256,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 #leader-limit-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
 #leader-syntax p { margin: 4px 0 0; }
 #leader-mode-settings.leader-settings-target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--sel-ring); }
-#auto-body:has(#leader-mode-settings) { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+#auto-body:has(#leader-mode-settings):not(:has(.set-actions)) { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .leader-detail-head { display: flex; align-items: center; padding-inline: 0; }
   .leader-detail-controls, .leader-detail-heading { display: contents; }

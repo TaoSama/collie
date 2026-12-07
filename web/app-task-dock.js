@@ -82,7 +82,7 @@ collieApp.register(function* (shared) {
       handle.setAttribute("aria-valuetext", globalThis.CollieI18n?.t("task.dockPx", { n: width }) ?? (width + " 像素"));
     }
     if (open) {
-      const bottom = inputBox.getBoundingClientRect().top - INSET;
+      const bottom = (pinned ? inputBox : composer).getBoundingClientRect().top - INSET;
       if (pinned) {
         const top = chat.getBoundingClientRect().top + INSET;
         view.style.setProperty("--task-dock-top", top + "px");
@@ -184,13 +184,21 @@ collieApp.register(function* (shared) {
     if (panel.hidden && canRestore()) shared.toggleTaskPanel(true);
   }
 
+  const head = $(".d-head", view);
+  function syncHeadHeight() {
+    const h = Math.ceil(head?.getBoundingClientRect?.().height || 0);
+    if (h > 0) globalThis.document?.documentElement?.style?.setProperty?.("--collie-head-h", h + "px");
+  }
+
   function syncSize() {
+    syncHeadHeight();
     if (panel.hidden) restoreSavedPin();
     else updateLayout();
   }
 
+  syncHeadHeight();
   const observer = new ResizeObserver(syncSize);
-  for (const el of [view, $(".d-head", view), $(".crew-strip", view), $("#super-search"), composer]) observer.observe(el);
+  for (const el of [view, head, $(".crew-strip", view), $("#super-search"), composer]) if (el) observer.observe(el);
   narrowMQ.addEventListener("change", syncSize);
 
   const taskDock = { get pinned() { return pinned; }, get pinHTML() { return pinMarkup(); }, canRestore, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
