@@ -112,6 +112,7 @@ class LiveNotificationsTest {
 
         // 4. Authoritative empty snapshot (idle): withdraws id=1; id=2 shows idle copy.
         val emptyFresh = Dashboard(
+            stateAvailable = true,
             pendingFetchedAt = now.plusSeconds(10),
             stateFetchedAt = now.plusSeconds(10),
             tasksFetchedAt = now.plusSeconds(10),
@@ -461,7 +462,7 @@ class LiveNotificationsTest {
     }
 
     @Test
-    fun missingCompletedFeedMarksId2StaleWhileKeepingFreshIslandCapsule() {
+    fun missingCompletedFeedOmitsOnlyItsCountWhileKeepingFreshIslandCapsule() {
         val notifications = LiveNotifications(
             context = app,
             nowProvider = { start },
@@ -478,7 +479,7 @@ class LiveNotificationsTest {
             completedFetchedAt = null,
         )
         notifications.render(missingCompleted, scope, keepAliveRunning = true, offline = false)
-        assertEquals(app.getString(R.string.ka_body_stale), activeKeepAlive()?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals("待确认 1 · 进行中 0", activeKeepAlive()?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
         assertEquals("待确认 1", requireNotNull(activeLive()).shortCriticalText)
     }
 }

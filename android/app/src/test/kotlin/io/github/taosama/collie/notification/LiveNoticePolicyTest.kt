@@ -107,13 +107,12 @@ class LiveNoticePolicyTest {
         val snapshot = fresh.copy(tasks = listOf(task), openTaskCount = 1)
         val later = now.plus(Duration.ofMinutes(46))
         val stale = noticePlan(snapshot, settings, later)
-        assertEquals("running:groups", stale.primary?.key)
-        assertEquals(true, stale.primary?.isStale(later))
+        assertNull("an expired candidate is not offered as the primary", stale.primary)
         assertNull(stale.nextChangeAt)
 
         val renewedSnapshot = snapshot.copy(tasksFetchedAt = later)
         val renewed = noticePlan(renewedSnapshot, settings, later)
-        assertEquals(stale.primary?.key, renewed.primary?.key)
+        assertEquals("running:groups", renewed.primary?.key)
         assertEquals(false, renewed.primary?.isStale(later))
         assertEquals(later.plus(noticeFreshness), renewed.nextChangeAt)
         assertNull(noticePlan(renewedSnapshot.copy(tasks = emptyList(), openTaskCount = 0), settings, later).primary)
@@ -125,8 +124,7 @@ class LiveNoticePolicyTest {
             "tasks/companion.md", status = "work", statusFetchedAt = now.minus(noticeFreshness),
         )
         val plan = noticePlan(fresh.copy(tasks = listOf(task)), settings, now)
-        assertEquals(NoticeKind.Running, plan.primary?.kind)
-        assertEquals(true, plan.primary?.isStale(now))
+        assertNull(plan.primary)
         assertNull(plan.nextChangeAt)
     }
 
@@ -139,7 +137,8 @@ class LiveNoticePolicyTest {
         assertEquals(false, plan.primary?.isStale(now.plusSeconds(61)))
         val staleAt = now.plus(Duration.ofMinutes(46))
         val stale = noticePlan(snapshot, settings, staleAt)
-        val notice = requireNotNull(stale.primary)
+        assertNull(stale.primary)
+        val notice = requireNotNull(plan.primary)
         assertEquals("decision:e12", notice.key)
         assertTrue(notice.isStale(staleAt))
         assertEquals(NoticeText.Resource(R.string.notification_stale_title), notice.visibleCopy(true).title)
@@ -153,7 +152,7 @@ class LiveNoticePolicyTest {
     fun `missing samples after restart cannot withdraw an existing activity`() {
         val unknown = fresh.copy(stateFetchedAt = null, tasksFetchedAt = null)
         assertFalse(noticePlan(unknown, settings, now).canWithdrawPrimary)
-        assertTrue(noticePlan(unknown, settings.copy(liveEnabled = false), now).canWithdrawPrimary)
+        assertFalse(noticePlan(unknown, settings.copy(liveEnabled = false), now).canWithdrawPrimary)
         assertTrue(noticePlan(fresh, settings, now).canWithdrawPrimary)
     }
 
@@ -329,6 +328,36 @@ class LiveNoticePolicyTest {
         )
         assertNull(completePlan.primary)
         assertTrue(completePlan.canWithdrawPrimary)
+    }
+
+    @Test
+    fun `expired higher priority decision does not displace a fresh session`() {
+        val snapshot = fresh.copy(
+            pending = listOf(PendingDecision("e42")),
+            pendingFetchedAt = now.minus(noticeFreshness),
+            blocked = listOf(BlockedPane(id = "fresh-pane", title = "当前会话")),
+        )
+        assertEquals(NoticeKind.Session, noticePlan(snapshot, settings, now).primary?.kind)
+    }
+
+    /** R1 P1-4: an expired task anomaly must not hide a fresh leader anomaly on the same path. */
+    @Test
+    fun staleTaskMustNotHideFreshLeaderAnomaly() {
+        val expired = now.minus(noticeFreshness)
+        val path = "tasks/a.md"
+        val leader = LeaderItem("lead", state = "uncertain", taskPath = path, updatedAt = now)
+        val task = TaskItem(path, title = "任务 A", status = "offline", updatedAt = expired)
+        val snapshot = fresh.copy(tasks = listOf(task), leaders = listOf(leader))
+
+        val staleFeed = snapshot.copy(tasksFetchedAt = expired)
+        val staleStatus = snapshot.copy(tasks = listOf(task.copy(statusFetchedAt = expired)))
+        for (partial in listOf(staleFeed, staleStatus)) {
+            val plan = noticePlan(partial, settings, now)
+            assertEquals("anomaly:leader:lead", plan.primary?.key)
+            assertEquals(1, plan.totalAnomalyCount)
+            assertTrue("anomaly:leader:lead" in partial.anomalyKeys())
+        }
+        assertEquals("anomaly:task:$path", noticePlan(snapshot, settings, now).primary?.key)
     }
 
     private fun workflow(id: String, completed: Int, total: Int, updatedAt: Instant = now) = LeaderItem(

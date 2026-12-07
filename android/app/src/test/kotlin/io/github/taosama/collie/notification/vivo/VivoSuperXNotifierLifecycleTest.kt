@@ -8,7 +8,6 @@ import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.os.Parcelable
 import io.github.taosama.collie.R
-import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.NoticeKind
@@ -327,7 +326,6 @@ class VivoSuperXNotifierLifecycleTest {
             summary = "任务浮层「钉住」到右侧",
             count = 6,
         )
-        val counts = CompanionStatusCounts(0, 0, 6, 50, 7, 7)
 
         assertEquals(
             SuperXPublishOutcome.POSTED,
@@ -336,7 +334,7 @@ class VivoSuperXNotifierLifecycleTest {
                 notice = running,
                 scope = scope,
                 capsule = "进行中 6",
-                counts = counts,
+                runningMeta = "进行中 6 · 今日完成 50 · 在线 7/7",
                 primaryGroupName = "app 2 · server",
                 hint = context.getString(R.string.live_summary_running),
                 now = now,
@@ -371,7 +369,6 @@ class VivoSuperXNotifierLifecycleTest {
                 notice = anomaly,
                 scope = scope,
                 capsule = "异常 1",
-                counts = counts,
                 primaryGroupName = "app 2 · server",
                 hint = context.getString(R.string.live_summary_anomaly),
                 now = now,

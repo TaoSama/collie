@@ -1,0 +1,279 @@
+package io.github.taosama.collie.notification
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import io.github.taosama.collie.data.Dashboard
+import io.github.taosama.collie.data.LeaderItem
+import io.github.taosama.collie.data.NodeItem
+import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.data.TaskItem
+import io.github.taosama.collie.diagnostics.PhoneRom
+import io.github.taosama.collie.notification.vivo.SUPERX_THROTTLE_WINDOW
+import io.github.taosama.collie.notification.vivo.SuperXThrottle
+import io.github.taosama.collie.notification.vivo.VivoSuperX
+import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import java.time.Instant
+
+/**
+ * The SuperX card hosted through the 10s update window must go as soon as it is no longer true:
+ * its notice expired, its decision closed, or a count it shows lost its sample. The replacement is
+ * still published only when the window flushes. Cases reproduce the implementation reviews.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class LiveNotificationsHostedCardTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val manager get() = app.getSystemService(NotificationManager::class.java)
+    private val scope = "h".repeat(64)
+    private val start = Instant.parse("2026-12-06T13:45:00Z")
+    private val flushAt = start.plus(SUPERX_THROTTLE_WINDOW)
+    private val p = VivoSuperX.PREFIX
+    private var now = start
+    private val posts = mutableListOf<Notification>()
+    private val throttle by lazy { SuperXThrottle(app) { now } }
+    private val notifications by lazy {
+        LiveNotifications(
+            context = app,
+            nowProvider = { now },
+            superxIsland = VivoSuperXNotifier(
+                context = app,
+                supportProbe = { true },
+                sceneRegistrar = { _, _ -> true },
+                cardPoster = { manager, notification ->
+                    posts += notification
+                    manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+                },
+                throttle = throttle,
+                nowProvider = { now },
+            ),
+            canPromoteProvider = { true },
+            romProvider = { PhoneRom.ORIGIN_OS },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+    }
+
+    @Before
+    fun grantNotifications() {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun running() = Dashboard(
+        tasks = listOf(TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = start)),
+        openTaskCount = 1,
+        nodes = listOf(NodeItem("n1", "linux", online = true)),
+        stateAvailable = true,
+        pendingFetchedAt = start,
+        stateFetchedAt = start,
+        tasksFetchedAt = start,
+        completedFetchedAt = start,
+    )
+
+    private fun decision(id: String, summary: String = "确认发版") =
+        PendingDecision(id, summary = summary, options = listOf("继续", "取消"))
+
+    private fun render(snapshot: Dashboard) = notifications.render(snapshot, scope, keepAliveRunning = true)
+    private fun superXActive() = manager.activeNotifications.any { it.tag == VivoSuperX.TAG && it.id == VivoSuperX.NOTIFICATION_ID }
+    private fun lastOperation() = posts.last().extras.getInt(p + "operation")
+    private fun lastTemplate() = posts.last().extras.getInt(p + "template")
+    private fun lastTitle() = posts.last().extras.getBundle(p + "baseInfos")?.getCharSequence(p + "baseInfos.title")?.toString()
+    private fun lastSubText() = posts.last().extras.getBundle(p + "infos")?.getString(p + "infos.dirSubText")
+    private fun keepAliveBar(): Notification = manager.activeNotifications.single {
+        it.tag == null && it.id == KeepAliveNotificationViews.NOTIFICATION_ID
+    }.notification
+    private fun inboxLines() = keepAliveBar().extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map(CharSequence::toString)
+
+    /** R1 P1-2: an expired decision must not stay actionable inside the SuperX window. */
+    @Test
+    fun expiredDecisionMustNotStayActionableDuringSuperXThrottle() {
+        val expiresAt = start.plusSeconds(5)
+        val snapshot = running().copy(pending = listOf(decision("e42")), pendingFetchedAt = expiresAt.minus(noticeFreshness))
+        assertEquals(expiresAt, render(snapshot))
+        assertEquals(VivoSuperX.TEMPLATE_BUTTONS, lastTemplate())
+
+        now = expiresAt
+        assertEquals(flushAt, render(snapshot))
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertEquals(2, posts.size)
+        assertFalse(superXActive())
+        assertEquals(listOf("打开 Collie", "看最新任务"), keepAliveBar().actions.map { it.title.toString() })
+        assertEquals("待回复 0 · 进行中 1 · 今日完成 0", inboxLines()?.first())
+
+        now = start.plusSeconds(7)
+        render(snapshot)
+        assertEquals("no early post inside the window", 2, posts.size)
+
+        now = flushAt
+        render(snapshot)
+        assertTrue(superXActive())
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+        assertEquals(VivoSuperX.TEMPLATE_FOCUS, lastTemplate())
+        assertTrue(keepAliveBar().actions.isNullOrEmpty())
+    }
+
+    /** R1 P1-3: expired samples withdraw transiently and keep the 7h55m handoff. */
+    @Test
+    fun staleSamplesMustPreserveSuperXHandoff() {
+        render(running())
+        throttle.forceExpire(scope)
+
+        now = start.plus(noticeFreshness)
+        render(running())
+        assertFalse(superXActive())
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertTrue(throttle.isExpired(scope))
+
+        val recovered = running().copy(pendingFetchedAt = now, stateFetchedAt = now, tasksFetchedAt = now, completedFetchedAt = now)
+        render(recovered)
+        assertTrue(throttle.isExpired(scope))
+        assertFalse(superXActive())
+        assertEquals(listOf("打开 Collie", "看最新任务"), keepAliveBar().actions.map { it.title.toString() })
+
+        render(recovered.copy(tasks = emptyList(), openTaskCount = 0))
+        assertFalse("only a fresh idle sample ends the handoff", throttle.isExpired(scope))
+        render(recovered)
+        assertTrue(superXActive())
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+    }
+
+    /**
+     * R2 P1-2: the card kept while the target changes still leaves at its own expiry. e42 stays
+     * open here; the variant where it closes is the R3 P1-1 case below.
+     */
+    @Test
+    fun throttleStillSchedulesDisplayedDecisionExpiry() {
+        notifications.setRemindersEnabled(false)
+        val oldExpiry = start.plusSeconds(5)
+        val old = running().copy(pending = listOf(decision("e42", "旧决策")), pendingFetchedAt = oldExpiry.minus(noticeFreshness))
+        assertEquals(oldExpiry, render(old))
+
+        now = start.plusSeconds(1)
+        val replacement = old.copy(
+            pending = listOf(decision("e42", "旧决策").copy(at = start), decision("e43", "新决策").copy(at = now)),
+            pendingFetchedAt = now,
+        )
+        assertEquals(oldExpiry, render(replacement))
+        assertTrue(superXActive())
+        assertEquals(1, posts.size)
+
+        now = oldExpiry
+        assertEquals(flushAt, render(replacement))
+        assertFalse(superXActive())
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+
+        now = flushAt
+        render(replacement)
+        assertTrue(superXActive())
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+        assertEquals("新决策", lastTitle())
+    }
+
+    /** R2 control: a card refreshed with the same content stays until the window flushes. */
+    @Test
+    fun refreshedDecisionRemainsHostedUntilThrottleFlush() {
+        notifications.setRemindersEnabled(false)
+        val old = running().copy(pending = listOf(decision("e42", "旧决策").copy(at = start)),
+            pendingFetchedAt = start.plusSeconds(5).minus(noticeFreshness))
+        render(old)
+        now = start.plusSeconds(1)
+        render(old.copy(pendingFetchedAt = now))
+
+        now = start.plusSeconds(2)
+        val replacement = old.copy(
+            pending = old.pending + decision("e43", "新决策").copy(at = now),
+            pendingFetchedAt = now,
+        )
+        assertEquals(flushAt, render(replacement))
+        now = start.plusSeconds(5)
+        assertEquals(flushAt, render(replacement))
+        assertTrue(superXActive())
+        assertEquals(1, posts.size)
+
+        now = flushAt
+        render(replacement)
+        assertEquals(VivoSuperX.OPERATION_UPDATE, lastOperation())
+        assertEquals("新决策", lastTitle())
+    }
+
+    /** R3 P1-1: once the decision is closed its options leave at once, not at the window flush. */
+    @Test
+    fun resolvedDecisionWithdrawsBeforeThrottledRunningReplacement() {
+        render(running().copy(pending = listOf(decision("e42"))))
+        assertEquals(VivoSuperX.TEMPLATE_BUTTONS, lastTemplate())
+
+        now = start.plusSeconds(1)
+        val resolved = running().copy(pendingFetchedAt = now)
+        assertEquals(flushAt, render(resolved))
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertFalse(superXActive())
+
+        now = flushAt
+        render(resolved)
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+        assertEquals(VivoSuperX.TEMPLATE_FOCUS, lastTemplate())
+    }
+
+    /** R3 P1-2: an expired 今日完成 must not stay on the vivo card through the window. */
+    @Test
+    fun vivoOmitsExpiredCompletedCountInsideThrottle() {
+        val completedExpiry = start.plusSeconds(1)
+        val snapshot = running().copy(completedFetchedAt = completedExpiry.minus(noticeFreshness))
+        assertEquals(completedExpiry, render(snapshot))
+        assertEquals("进行中 1 · 今日完成 0 · 在线 1/1", lastSubText())
+
+        now = completedExpiry
+        render(snapshot)
+        assertFalse(superXActive())
+        assertEquals(listOf("待确认 0 · 待回复 0 · 进行中 1"), inboxLines()?.take(1))
+
+        now = flushAt
+        render(snapshot)
+        assertTrue(superXActive())
+        assertEquals("进行中 1 · 在线 1/1", lastSubText())
+    }
+
+    /** R2 P1-3: path dedup with a temporary task anomaly must not reset the leader anomaly age. */
+    @Test
+    fun temporaryTaskDedupPreservesLeaderAnomalyAge() {
+        val store = StateEnteredStore(app)
+        val path = "tasks/a.md"
+        val leaderKey = "anomaly:leader:lead"
+        val original = running().copy(leaders = listOf(LeaderItem("lead", state = "uncertain", taskPath = path, updatedAt = start)))
+        fun plan(snapshot: Dashboard, at: Instant) =
+            noticePlan(snapshot, NotificationSettings(), at, store.sync(scope, snapshot.anomalyKeys(), at))
+        assertEquals(leaderKey, plan(original, start).primary?.key)
+
+        val recovery = start.plusSeconds(600)
+        val offline = original.tasks.single().copy(status = "offline", updatedAt = recovery, statusFetchedAt = recovery)
+        val overlap = original.copy(tasks = listOf(offline), pendingFetchedAt = recovery, tasksFetchedAt = recovery)
+        val during = plan(overlap, recovery)
+        assertEquals("anomaly:task:$path", during.primary?.key)
+        assertEquals(1, during.totalAnomalyCount)
+
+        val later = recovery.plus(noticeFreshness)
+        val afterExpiry = overlap.copy(
+            tasks = listOf(offline, TaskItem("tasks/b.md", title = "任务 B", status = "work", updatedAt = later)),
+            openTaskCount = 2,
+            pendingFetchedAt = later,
+            tasksFetchedAt = later,
+        )
+        val settled = plan(afterExpiry, later)
+        assertEquals(1, settled.totalAnomalyCount)
+        assertTrue("the leader keeps its age, so newer progress ends its exclusive window", settled.exclusiveAnomalies.isEmpty())
+        assertNotEquals(leaderKey, settled.primary?.key)
+        assertEquals(start, store.sync(scope, afterExpiry.anomalyKeys(), later)[leaderKey])
+    }
+}

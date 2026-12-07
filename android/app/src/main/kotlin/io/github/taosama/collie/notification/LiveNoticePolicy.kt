@@ -68,6 +68,9 @@ internal data class Notice(
     fun isStale(now: Instant): Boolean = !now.isBefore(freshUntil)
 }
 
+private fun isFresh(fetchedAt: Instant?, now: Instant): Boolean =
+    fetchedAt != null && now.isBefore(fetchedAt.plus(noticeFreshness))
+
 private val byUpdatedAt = compareBy(Notice::updatedAt)
 
 internal data class NoticePlan(
@@ -111,23 +114,26 @@ internal fun noticePlan(
     anomalyEnteredAt: Map<String, Instant> = emptyMap(),
     isReminderDismissed: (String) -> Boolean = { false },
 ): NoticePlan {
-    val decisions = snapshot.decisions()
-    val sessions = snapshot.sessions()
+    // Every candidate follows its own feed: an expired one yields to the next fresh one.
+    val decisions = snapshot.decisions().filterNot { it.isStale(now) }
+    val sessions = snapshot.sessions().filterNot { it.isStale(now) }
     val needs = (decisions + sessions).sortedWith(byUpdatedAt.reversed())
-    val anomalies = snapshot.anomalies().sortedWith(byUpdatedAt.reversed())
-    val latestTaskUpdatedAt = snapshot.tasks.mapNotNull { it.updatedAt }.maxOrNull()
+    val anomalies = snapshot.anomalies(now).sortedWith(byUpdatedAt.reversed())
+    val tasksFresh = isFresh(snapshot.tasksFetchedAt, now)
+    val freshTasks = if (tasksFresh) snapshot.tasks else emptyList()
+    val latestTaskUpdatedAt = freshTasks.mapNotNull { it.updatedAt }.maxOrNull()
     val exclusiveAnomalies = anomalies.filter { anomaly ->
         val enteredAt = anomalyEnteredAt[anomaly.key] ?: now
         StateEnteredStore.isExclusive(enteredAt, now, latestTaskUpdatedAt)
     }
-    val groupSummary = summarizeTaskGroups(snapshot.tasks, snapshot.openTaskCount)
+    val groupSummary = summarizeTaskGroups(freshTasks, if (tasksFresh) snapshot.openTaskCount else 0)
 
     val primary = if (settings.liveEnabled) {
         when {
             decisions.isNotEmpty() -> decisions.maxWithOrNull(byUpdatedAt)?.copy(count = decisions.size)
             sessions.isNotEmpty() -> sessions.maxWithOrNull(byUpdatedAt)?.copy(count = sessions.size)
             exclusiveAnomalies.isNotEmpty() -> exclusiveAnomalies.first().copy(count = exclusiveAnomalies.size)
-            settings.liveRunningEnabled -> snapshot.runningGroupNotice(groupSummary)
+            settings.liveRunningEnabled -> snapshot.runningGroupNotice(groupSummary)?.takeUnless { it.isStale(now) }
             else -> null
         }
     } else {
@@ -136,7 +142,7 @@ internal fun noticePlan(
 
     val reminders = if (settings.remindersEnabled) {
         needs.asSequence()
-            .filter { !it.isStale(now) && !isReminderDismissed(it.key) }
+            .filter { !isReminderDismissed(it.key) }
             .take(MAX_REMINDERS)
             .toList()
     } else {
@@ -150,8 +156,9 @@ internal fun noticePlan(
     val nextChange = (listOfNotNull(primary?.freshUntil) + reminders.map(Notice::freshUntil) + anomalyTransitions)
         .filter { now.isBefore(it) }
         .minOrNull()
-    val hasActivitySamples = snapshot.pendingFetchedAt != null && snapshot.stateFetchedAt != null &&
-        snapshot.tasksFetchedAt != null
+    // Only fresh samples can confirm idle; expired or missing ones withdraw transiently.
+    val hasActivitySamples = listOf(snapshot.pendingFetchedAt, snapshot.stateFetchedAt, snapshot.tasksFetchedAt)
+        .all { isFresh(it, now) }
     return NoticePlan(
         primary = primary,
         reminders = reminders,
@@ -159,10 +166,11 @@ internal fun noticePlan(
         totalAnomalyCount = anomalies.size,
         groupSummary = groupSummary,
         nextChangeAt = nextChange,
-        canWithdrawPrimary = !settings.liveEnabled || hasActivitySamples,
+        canWithdrawPrimary = hasActivitySamples,
     )
 }
 
+/** Every sampled anomaly, fresh or not and before task-path dedup, so entry timers persist. */
 internal fun Dashboard.anomalyKeys(): Set<String> = anomalies().mapTo(linkedSetOf(), Notice::key)
 
 private fun Dashboard.decisions(): List<Notice> {
@@ -198,24 +206,27 @@ private fun Dashboard.sessions(): List<Notice> {
     }
 }
 
-private fun Dashboard.anomalies(): List<Notice> {
+/**
+ * Task and leader anomalies. With [now], only fresh ones are returned and a leader is shown
+ * through a fresh task anomaly on the same task path instead of twice.
+ */
+private fun Dashboard.anomalies(now: Instant? = null): List<Notice> {
     val out = mutableListOf<Notice>()
     val seenTaskPaths = hashSetOf<String>()
     tasksFetchedAt?.let { fetched ->
         tasks.filter { it.followupStatus != "closed" && it.status in anomalyTaskStatuses }.forEach { task ->
-            seenTaskPaths.add(task.path)
-            out.add(
-                Notice(
-                    key = "anomaly:task:${task.path}",
-                    kind = NoticeKind.Anomaly,
-                    route = Routes.task(task.path) ?: Routes.pane(task.pane) ?: Routes.home(),
-                    fetchedAt = task.statusFetchedAt ?: fetched,
-                    updatedAt = task.updatedAt,
-                    title = task.title.ifBlank { task.path.substringAfterLast('/').removeSuffix(".md") },
-                    summary = task.summary,
-                    anomalyReason = task.status,
-                ),
+            val notice = Notice(
+                key = "anomaly:task:${task.path}",
+                kind = NoticeKind.Anomaly,
+                route = Routes.task(task.path) ?: Routes.pane(task.pane) ?: Routes.home(),
+                fetchedAt = listOfNotNull(task.statusFetchedAt, fetched).min(),
+                updatedAt = task.updatedAt,
+                title = task.title.ifBlank { task.path.substringAfterLast('/').removeSuffix(".md") },
+                summary = task.summary,
+                anomalyReason = task.status,
             )
+            if (now != null && !notice.isStale(now)) seenTaskPaths.add(task.path)
+            out.add(notice)
         }
     }
     pendingFetchedAt?.let { fetched ->
@@ -241,7 +252,7 @@ private fun Dashboard.anomalies(): List<Notice> {
             )
         }
     }
-    return out
+    return if (now == null) out else out.filterNot { it.isStale(now) }
 }
 
 /**
@@ -254,7 +265,7 @@ private fun Dashboard.runningGroupNotice(groupSummary: TaskGroupSummary): Notice
     if (groupSummary.groups.isNotEmpty() && tasksFetched != null) {
         val latest = groupSummary.latest
         val latestAt = latest?.updatedAt ?: tasks.mapNotNull { it.updatedAt }.maxOrNull()
-        val fetchedAt = tasks.mapNotNull { it.statusFetchedAt }.minOrNull() ?: tasksFetched
+        val fetchedAt = (tasks.mapNotNull { it.statusFetchedAt } + tasksFetched).min()
         val headline = groupSummary.formatHeadline(restLabel = { "其余 $it" })
         return Notice(
             key = "running:groups",

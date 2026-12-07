@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.Notification
 import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.notification.KeepAliveNotificationViews
+import io.github.taosama.collie.notification.NotificationCounts
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,7 +55,7 @@ class SyncKeepAliveServiceTest {
     }
 
     private fun barNotification(): Notification =
-        KeepAliveNotificationViews.build(app, CompanionStatusCounts(0, 0, 1, 0, 1, 1), stale = true)
+        KeepAliveNotificationViews.build(app, NotificationCounts(CompanionStatusCounts(0, 0, 1, 0, 1, 1)))
 
     @Test
     fun stickyRecreationWaitsForRestoreAndStaysRunningWhenPairedAndEnabled() {

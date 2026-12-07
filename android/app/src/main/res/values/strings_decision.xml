@@ -7,6 +7,8 @@
     <string name="decision_changed">确认状态已更新，请重新查看</string>
     <string name="decision_still_open">这条确认仍待处理，请核对后再试</string>
     <string name="decision_unverified">结果待核对，已保留上次同步</string>
+    <string name="decision_feedback_unconfirmed">操作未确认</string>
+    <string name="decision_feedback_review">打开 Collie 核对</string>
     <string name="runtime_pair_already_connected">请先解除当前配对</string>
     <string name="runtime_unpaired">已解除配对</string>
     <string name="runtime_unpaired_local">本机已解除配对，请在 Collie 网页的设备页撤销此设备</string>

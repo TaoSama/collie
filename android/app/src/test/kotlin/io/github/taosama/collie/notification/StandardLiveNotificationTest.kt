@@ -4,7 +4,6 @@ import android.app.Application
 import android.app.Notification
 import android.os.Bundle
 import io.github.taosama.collie.R
-import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.ui.RouteActivity
 import io.github.taosama.collie.ui.Routes
@@ -55,14 +54,12 @@ class StandardLiveNotificationTest {
             summary = "android-keepalive-island",
             count = 9,
         )
-        val counts = CompanionStatusCounts(0, 0, 9, 4, 7, 7)
-
         val notification = StandardLiveNotification.build(
             context = context,
             notice = notice,
             scope = scope,
             capsule = "进行中 9",
-            counts = counts,
+            runningMeta = "进行中 9 · 今日完成 4 · 在线 7/7",
             promoted = true,
         )
 

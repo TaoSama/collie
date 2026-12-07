@@ -9,11 +9,9 @@ import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.util.Log
 import io.github.taosama.collie.R
-import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.NoticeCopy
 import io.github.taosama.collie.notification.NoticeKind
-import io.github.taosama.collie.notification.compactCount
 import io.github.taosama.collie.notification.islandSubtitle
 import io.github.taosama.collie.notification.notificationButtons
 import io.github.taosama.collie.notification.publicCopy
@@ -82,6 +80,9 @@ internal class VivoSuperXNotifier(
     /** Recipe of the last posted card, reused to emit the protocol END post with the same body. */
     private var lastCard: LastCard? = null
 
+    /** Tag whose card was ended inside the 10s window; it falls back until the window flushes. */
+    private var withdrawnTag: String? = null
+
     private data class LastCard(
         val spec: SuperXCardSpec,
         val publicCopy: NoticeCopy,
@@ -95,17 +96,20 @@ internal class VivoSuperXNotifier(
      *
      * [capsule] is the compact island status text (e.g. `待确认 2`) produced from the same
      * web-aligned counters the home screen and keep-alive bar use. Respects the 10s throttle
-     * window and the 8h continuous-session ceiling via [SuperXThrottle].
+     * window and the 8h continuous-session ceiling via [SuperXThrottle]. Inside the window the
+     * card on screen stays only while [hostable]; otherwise it ends at once and the caller falls
+     * back until the window flushes the new card.
      */
     fun publishLive(
         tag: String,
         notice: Notice,
         scope: String,
         capsule: String,
-        counts: CompanionStatusCounts? = null,
+        runningMeta: String? = null,
         primaryGroupName: String? = null,
         hint: String? = null,
         isNewActivityBoundary: Boolean = false,
+        hostable: Boolean = true,
         now: Instant = nowProvider(),
     ): SuperXPublishOutcome {
         if (!supported) return SuperXPublishOutcome.UNSUPPORTED
@@ -120,8 +124,13 @@ internal class VivoSuperXNotifier(
             }
             SuperXThrottleDecision.THROTTLED -> {
                 if (activeTag == tag && lastCard != null) {
-                    return SuperXPublishOutcome.THROTTLED
+                    if (hostable) return SuperXPublishOutcome.THROTTLED
+                    endCard()
+                    activeTag = null
+                    lastCard = null
+                    withdrawnTag = tag
                 }
+                if (withdrawnTag == tag) return SuperXPublishOutcome.DEGRADED
                 // No active card on screen yet; proceed to post once rather than leaving blank.
             }
             SuperXThrottleDecision.POST_NOW -> Unit
@@ -153,17 +162,7 @@ internal class VivoSuperXNotifier(
             } else {
                 rawTitle
             }
-            val subText = if (notice.key == "running:groups" && counts != null) {
-                app.getString(
-                    R.string.live_running_meta,
-                    compactCount(counts.inProgress),
-                    counts.completedToday,
-                    counts.onlineComputers,
-                    counts.totalComputers,
-                )
-            } else {
-                capsule
-            }
+            val subText = runningMeta ?: capsule
             val spec = buildSuperXCardSpec(
                 title = rawTitle,
                 body = notice.islandSubtitle().resolve(app),
@@ -193,6 +192,7 @@ internal class VivoSuperXNotifier(
             cardPoster(manager, buildCardNotification(card, lifecycle))
             activeTag = tag
             lastCard = card
+            withdrawnTag = null
             throttle.recordPosted(scope, now)
             Log.i(
                 VivoSuperX.LOG_TAG,
@@ -270,6 +270,7 @@ internal class VivoSuperXNotifier(
         endCard()
         activeTag = null
         lastCard = null
+        withdrawnTag = null
     }
 
     private fun ensureChannel() {

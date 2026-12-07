@@ -32,6 +32,9 @@ class KeepAliveNotificationViewsTest {
     private val scope = "k".repeat(64)
     private val t0 = Instant.parse("2026-12-06T03:46:00Z")
 
+    private fun known(values: CompanionStatusCounts, missing: Set<CountField> = emptySet()) =
+        NotificationCounts(values, CountField.entries.toSet() - missing)
+
     private fun sampleSummary(): TaskGroupSummary {
         val collie = ProjectItem("p-collie", "collie")
         val other = ProjectItem("p-other", "other")
@@ -45,7 +48,7 @@ class KeepAliveNotificationViewsTest {
 
     @Test
     fun compactNativeKeepAliveUsesFixedTitleLabelFirstCountsAndNoRemoteViews() {
-        val counts = CompanionStatusCounts(0, 0, 9, 4, 7, 7)
+        val counts = known(CompanionStatusCounts(0, 0, 9, 4, 7, 7))
         val notification = KeepAliveNotificationViews.build(
             context = context,
             counts = counts,
@@ -73,7 +76,7 @@ class KeepAliveNotificationViewsTest {
 
     @Test
     fun fallbackInboxStyleIncludesFourCountsRecentTasksTwoActionsAndVivoBrandIcon() {
-        val counts = CompanionStatusCounts(0, 0, 9, 4, 7, 7)
+        val counts = known(CompanionStatusCounts(0, 0, 9, 4, 7, 7))
         val notification = KeepAliveNotificationViews.build(
             context = context,
             counts = counts,
@@ -96,7 +99,7 @@ class KeepAliveNotificationViewsTest {
     @Test
     fun offlineStaleAndIdleKeepFixedTitleAndRedactedPublicVersion() {
         val counts = CompanionStatusCounts(2, 1, 5, 4, 7, 7)
-        val offline = KeepAliveNotificationViews.build(context, counts, offline = true, stale = true)
+        val offline = KeepAliveNotificationViews.build(context, NotificationCounts(counts), offline = true)
         assertEquals("Collie 正在后台同步", offline.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(
             context.getString(R.string.ka_body_offline),
@@ -105,7 +108,7 @@ class KeepAliveNotificationViewsTest {
         assertTrue(offline.actions.isNullOrEmpty())
         assertEquals("等待重连", offline.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
 
-        val stale = KeepAliveNotificationViews.build(context, counts, offline = false, stale = true)
+        val stale = KeepAliveNotificationViews.build(context, NotificationCounts(counts), offline = false)
         assertEquals("Collie 正在后台同步", stale.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(
             context.getString(R.string.ka_body_stale),
@@ -113,9 +116,50 @@ class KeepAliveNotificationViewsTest {
         )
         assertEquals("待同步", stale.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
 
-        val idle = KeepAliveNotificationViews.build(context, CompanionStatusCounts(0, 0, 0, 4, 7, 7))
+        val idle = KeepAliveNotificationViews.build(context, known(CompanionStatusCounts(0, 0, 0, 4, 7, 7)))
         assertEquals("Collie 正在后台同步", idle.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals("空闲 · 在线 7/7 · 今日完成 4", idle.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
         assertEquals("空闲", idle.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+    }
+
+    @Test
+    fun missingFeedsOmitTheirCountsInsteadOfShowingZero() {
+        val values = CompanionStatusCounts(1, 0, 11, 28, 7, 7)
+        fun body(counts: NotificationCounts, expanded: Boolean = false) =
+            KeepAliveNotificationViews.build(context, counts, expandedFallback = expanded)
+
+        // 05-omit-tasks: fresh pending stays, 进行中 is dropped.
+        assertEquals(
+            "待确认 1 · 今日完成 28",
+            body(known(values, setOf(CountField.IN_PROGRESS))).extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        // 05-omit-completed: 今日完成 is dropped, never 0.
+        assertEquals(
+            "待确认 1 · 进行中 11",
+            body(known(values, setOf(CountField.COMPLETED))).extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        // 05-omit-state: InboxStyle drops 待回复, and idle is not inferred without STATE.
+        val noState = setOf(CountField.REPLY, CountField.ONLINE)
+        val inbox = body(known(values, noState), expanded = true)
+        assertEquals(
+            listOf("待确认 1 · 进行中 11 · 今日完成 28"),
+            inbox.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map(CharSequence::toString),
+        )
+        val idleWithoutState = body(known(CompanionStatusCounts(0, 0, 0, 28, 0, 0), noState))
+        assertEquals("今日完成 28", idleWithoutState.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals("运行中", idleWithoutState.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        // An ok STATE with stale replies-only sample still keeps the known fields; a sampled 0 stays 0.
+        assertEquals(
+            "空闲 · 在线 7/7",
+            body(known(CompanionStatusCounts(0, 0, 0, 0, 7, 7), setOf(CountField.COMPLETED)))
+                .extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertEquals(
+            "进行中 11（collie 2 · 跨项目 1）",
+            KeepAliveNotificationViews.build(
+                context, known(CompanionStatusCounts(0, 0, 11, 0, 7, 7), setOf(CountField.COMPLETED)),
+                groupSummary = sampleSummary(),
+            ).extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
     }
 }

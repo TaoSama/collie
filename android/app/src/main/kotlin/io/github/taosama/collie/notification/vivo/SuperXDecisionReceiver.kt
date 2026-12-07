@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Log
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.notification.ScopedNotificationDecision
+import io.github.taosama.collie.sync.DecisionResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,7 +23,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * A broadcast destination is used instead of an Activity so tapping an island option stays
  * silent (no activity flash, no vendor impersonation dialog) and the island card updates from
- * the resulting snapshot refresh.
+ * the resulting snapshot refresh. A result that is not confirmed within the wait, or a decision
+ * that was already closed, is surfaced through [SuperXDecisionFeedback].
  */
 internal class SuperXDecisionReceiver : BroadcastReceiver() {
 
@@ -38,31 +40,22 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
             return
         }
 
+        val runtime = application.runtime
+        val feedback = runtime.notifications.decisionFeedback
+        val attempt = feedback.begin()
         val pendingResult = goAsync()
-        application.runtime.appScope.launch {
+        runtime.appScope.launch {
             try {
-                // Stay inside the BroadcastReceiver goAsync budget (~10s). The runtime performs
-                // the write on its own appScope, so a timeout here only stops waiting; the
-                // decision still lands and the snapshot refresh re-renders the island.
-                val result = withTimeoutOrNull(DECISION_WAIT_MILLIS) {
-                    if (request.action.choice == null) {
-                        application.runtime.acknowledge(request.action.id, request.scope)
-                    } else {
-                        application.runtime.decide(request.action.id, request.action.choice, request.scope)
-                    }
+                val (id, choice) = request.action
+                val result = awaitSuperXDecision(DECISION_WAIT_MILLIS) {
+                    if (choice == null) runtime.acknowledge(id, request.scope) else runtime.decide(id, choice, request.scope)
                 }
                 Log.i(
                     VivoSuperX.LOG_TAG,
-                    "SuperX decision submitted id=${request.action.id} " +
-                        "choice=${request.action.choice ?: "<ack>"} result=${result ?: "TIMEOUT"} " +
+                    "SuperX decision submitted id=$id choice=${choice ?: "<ack>"} result=${result ?: "TIMEOUT"} " +
                         "scope=${request.scope.take(SCOPE_PREFIX_LENGTH)}…",
                 )
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                // The runtime already maps Hub/IO failures to DecisionResult; this guards the
-                // coroutine so the goAsync result is always finished.
-                Log.w(VivoSuperX.LOG_TAG, "SuperX decision processing failed", error)
+                feedback.report(request.scope, id, attempt, result, runtime.paired.value?.scope)
             } finally {
                 pendingResult.finish()
             }
@@ -89,3 +82,18 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
         private const val DECISION_WAIT_MILLIS = 9_000L
     }
 }
+
+/**
+ * Stay inside the BroadcastReceiver goAsync budget (~10s). The runtime performs an accepted
+ * write on its own appScope, so a timeout here only stops waiting; a later success still
+ * settles the feedback. Returns null on timeout or failure.
+ */
+internal suspend fun awaitSuperXDecision(waitMillis: Long, submit: suspend () -> DecisionResult): DecisionResult? =
+    try {
+        withTimeoutOrNull(waitMillis) { submit() }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.w(VivoSuperX.LOG_TAG, "SuperX decision processing failed", error)
+        null
+    }

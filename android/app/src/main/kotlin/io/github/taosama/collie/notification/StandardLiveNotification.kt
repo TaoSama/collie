@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import io.github.taosama.collie.R
-import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.ui.Routes
 import org.json.JSONArray
 import org.json.JSONException
@@ -39,7 +38,7 @@ internal object StandardLiveNotification {
         notice: Notice,
         scope: String,
         capsule: String,
-        counts: CompanionStatusCounts? = null,
+        runningMeta: String? = null,
         stale: Boolean = false,
         promoted: Boolean = canPromote(context.getSystemService(NotificationManager::class.java)),
         silent: Boolean = false,
@@ -51,18 +50,10 @@ internal object StandardLiveNotification {
         val title = visible.title.resolve(context)
         val subtitle = if (stale) {
             visible.body.resolve(context)
-        } else if (notice.key == "running:groups" && counts != null) {
-            context.getString(
-                R.string.live_running_meta,
-                compactCount(counts.inProgress),
-                counts.completedToday,
-                counts.onlineComputers,
-                counts.totalComputers,
-            )
-        } else {
+        } else runningMeta ?: run {
             notice.islandSubtitle().resolve(context)
         }
-        val expandedBody = buildExpandedBody(context, notice, counts, subtitle, stale)
+        val expandedBody = buildExpandedBody(context, notice, runningMeta, subtitle, stale)
         val summaryTag = context.getString(
             when {
                 stale -> R.string.notification_short_stale
@@ -131,14 +122,14 @@ internal object StandardLiveNotification {
     private fun buildExpandedBody(
         context: Context,
         notice: Notice,
-        counts: CompanionStatusCounts?,
+        runningMeta: String?,
         subtitle: String,
         stale: Boolean,
     ): String {
         if (stale) return subtitle
         if (notice.key == "running:groups") {
             val latest = notice.islandSubtitle().resolve(context)
-            return if (counts != null && latest.isNotBlank() && latest != subtitle) {
+            return if (runningMeta != null && latest.isNotBlank() && latest != subtitle) {
                 "$latest\n$subtitle"
             } else {
                 latest.ifBlank { subtitle }

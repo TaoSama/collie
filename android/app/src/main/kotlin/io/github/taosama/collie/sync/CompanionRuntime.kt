@@ -65,9 +65,8 @@ internal class PairedSession(val credentials: HubCredentials) {
     val settled = mutableSetOf<String>()
 }
 
-class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
+class CompanionRuntime(private val context: Context, internal val api: HubApi = HubApi()) : KeepAliveRuntimeBinding {
     internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    internal val api = HubApi()
     internal val fetch = HubSnapshotSync(api)
     private val credentials = CredentialStore(context)
     private val cache = SnapshotCache(context)
@@ -398,6 +397,7 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     private suspend fun settle(session: PairedSession, id: String) = lock.withLock {
         if (paired.value !== session) return@withLock
         session.settled.add(id)
+        notifications.decisionFeedback.settle(session.scope, id)
         session.versions.accepts(Feed.SUPER, session.versions.start())
         val feeds = session.snapshot.feeds.toMutableMap()
         feeds[Feed.SUPER]?.let { previous ->

@@ -7,21 +7,31 @@ import io.github.taosama.collie.data.CompanionStatusCounts
 /** Visual tone of the compact status capsule. */
 internal enum class CapsuleTone { Pending, Reply, Anomaly, Running, Idle }
 
-internal data class StatusCapsule(val tone: CapsuleTone, val count: Int)
+internal data class StatusCapsule(val tone: CapsuleTone, val count: Int) {
+    /** Count field the capsule shows, if any; the island must not keep it once it expires. */
+    val field: CountField? get() = when (tone) {
+        CapsuleTone.Pending -> CountField.PENDING
+        CapsuleTone.Reply -> CountField.REPLY
+        CapsuleTone.Running -> CountField.IN_PROGRESS
+        CapsuleTone.Anomaly, CapsuleTone.Idle -> null
+    }
+}
 
 /**
  * Single priority order for every compact count surface (Xiaomi island shortCriticalText and
  * vivo SuperX 4101 capsule):
  * pending decision -> active reply -> exclusive anomaly (15m window) -> open tasks -> idle.
+ * Counts whose feed sample is not [available] are skipped rather than read as 0.
  */
 internal fun selectStatusCapsule(
     counts: CompanionStatusCounts,
     exclusiveAnomalyCount: Int = 0,
+    available: Set<CountField> = CountField.entries.toSet(),
 ): StatusCapsule = when {
-    counts.pendingConfirm > 0 -> StatusCapsule(CapsuleTone.Pending, counts.pendingConfirm)
-    counts.awaitingReply > 0 -> StatusCapsule(CapsuleTone.Reply, counts.awaitingReply)
+    CountField.PENDING in available && counts.pendingConfirm > 0 -> StatusCapsule(CapsuleTone.Pending, counts.pendingConfirm)
+    CountField.REPLY in available && counts.awaitingReply > 0 -> StatusCapsule(CapsuleTone.Reply, counts.awaitingReply)
     exclusiveAnomalyCount > 0 -> StatusCapsule(CapsuleTone.Anomaly, exclusiveAnomalyCount)
-    counts.inProgress > 0 -> StatusCapsule(CapsuleTone.Running, counts.inProgress)
+    CountField.IN_PROGRESS in available && counts.inProgress > 0 -> StatusCapsule(CapsuleTone.Running, counts.inProgress)
     else -> StatusCapsule(CapsuleTone.Idle, 0)
 }
 
@@ -37,8 +47,9 @@ internal fun statusCapsuleText(
     counts: CompanionStatusCounts,
     exclusiveAnomalyCount: Int = 0,
     totalAnomalyCount: Int = exclusiveAnomalyCount,
+    available: Set<CountField> = CountField.entries.toSet(),
 ): String {
-    val capsule = selectStatusCapsule(counts, exclusiveAnomalyCount)
+    val capsule = selectStatusCapsule(counts, exclusiveAnomalyCount, available)
     return when (capsule.tone) {
         CapsuleTone.Pending -> context.getString(R.string.ka_capsule_pending, compactCount(capsule.count))
         CapsuleTone.Reply -> context.getString(R.string.ka_capsule_reply, compactCount(capsule.count))

@@ -9,11 +9,10 @@ import android.content.pm.PackageManager
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import io.github.taosama.collie.R
-import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.Dashboard
-import io.github.taosama.collie.data.statusCounts
 import io.github.taosama.collie.diagnostics.PhoneRom
 import io.github.taosama.collie.diagnostics.deviceRom
+import io.github.taosama.collie.notification.vivo.SuperXDecisionFeedback
 import io.github.taosama.collie.notification.vivo.SuperXPublishOutcome
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
 import java.time.Duration
@@ -41,6 +40,9 @@ private data class Publication(
     val focusAllowed: Boolean? = null,
     val stale: Boolean = false,
     val capsule: String = "",
+    val runningMeta: String? = null,
+    /** Count fields this card shows; an island card may not stay up once one expires. */
+    val shownFields: Set<CountField> = emptySet(),
 ) {
     val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
 
@@ -90,6 +92,7 @@ class LiveNotifications internal constructor(
         requireNotNull(app.getSystemService(NotificationManager::class.java)).also(::createChannels)
     }
     private val preferences = NotificationPreferences(app)
+    internal val decisionFeedback = SuperXDecisionFeedback(app)
     private val lastPublished = mutableMapOf<String, Publication>()
     private var lastPrimaryBoundaryKey: String? = null
 
@@ -140,11 +143,7 @@ class LiveNotifications internal constructor(
 
         val currentSettings = settings.value
         val now = nowProvider()
-        val counts = snapshot.statusCounts()
-        val capsuleFreshUntil = capsuleFreshUntil(snapshot)
-        val capsuleStale = offline || capsuleFreshUntil == null || !now.isBefore(capsuleFreshUntil)
-        val countsFreshUntil = countsFreshUntil(snapshot)
-        val countsStale = offline || countsFreshUntil == null || !now.isBefore(countsFreshUntil)
+        val counts = snapshot.notificationCounts(now, offline)
         val barActive = keepAliveRunning && currentSettings.keepAliveEnabled
         val anomalyEnteredAt = stateEntered.sync(scope, snapshot.anomalyKeys(), now)
         val remindersAllowed = currentSettings.remindersEnabled && permission.reminderChannelVisible
@@ -171,24 +170,23 @@ class LiveNotifications internal constructor(
         val inFocusList = activeLive?.let { sbn -> focusKeys?.let { sbn.key in it } }
         if (inFocusList == true || focusAllowed == false) focusRecoveryAttempted = false
 
-        val capsule = if (capsuleStale) {
-            app.getString(R.string.notification_short_stale)
-        } else {
-            statusCapsuleText(
-                app,
-                counts,
-                exclusiveAnomalyCount = plan.exclusiveAnomalies.size,
-                totalAnomalyCount = plan.totalAnomalyCount,
-            )
-        }
+        val capsule = statusCapsuleText(
+            app,
+            counts.values,
+            exclusiveAnomalyCount = plan.exclusiveAnomalies.size,
+            totalAnomalyCount = plan.totalAnomalyCount,
+            available = counts.available,
+        )
+        val capsuleField = selectStatusCapsule(counts.values, plan.exclusiveAnomalies.size, counts.available).field
 
         // Step 1: Host island surface first so id=2 knows whether an island is active and reminders
         // know whether vivo 4101 is inside its 10s throttle window or handed off.
         var islandHostingActive = false
         var vivoFallbackForAnomaly = false
         val desiredLive: Publication? = plan.primary
-            ?.takeIf { !offline && !capsuleStale && !it.isStale(now) }
+            ?.takeIf { !offline }
             ?.let { primary ->
+                val running = primary.key == "running:groups"
                 Publication(
                     notice = primary,
                     live = true,
@@ -196,6 +194,9 @@ class LiveNotifications internal constructor(
                     focusAllowed = focusAllowed,
                     stale = false,
                     capsule = capsule,
+                    runningMeta = counts.join(app, RUNNING_META_FIELDS).takeIf { running },
+                    shownFields = setOfNotNull(capsuleField) +
+                        (if (running) RUNNING_META_FIELDS.filter(counts::has) else emptyList()),
                 )
             }
 
@@ -204,11 +205,11 @@ class LiveNotifications internal constructor(
             lastPublished.remove(liveTag)
             observedPromotedLive = false
             focusRecoveryAttempted = false
-            if (offline || capsuleStale) {
-                superxIsland.withdrawTransient()
-            } else if (plan.canWithdrawPrimary) {
+            if (!offline && plan.canWithdrawPrimary) {
                 superxIsland.onIdleBoundary()
                 lastPrimaryBoundaryKey = null
+            } else {
+                superxIsland.withdrawTransient()
             }
         } else {
             val previous = lastPublished[liveTag]
@@ -229,10 +230,11 @@ class LiveNotifications internal constructor(
                     notice = primary,
                     scope = scope,
                     capsule = desiredLive.capsule,
-                    counts = counts,
+                    runningMeta = desiredLive.runningMeta,
                     primaryGroupName = plan.groupSummary.groups.firstOrNull()?.name,
                     hint = superxHint,
                     isNewActivityBoundary = isNewBoundary,
+                    hostable = previous?.canStayHosted(snapshot, counts, now) == true,
                     now = now,
                 )
             }
@@ -283,7 +285,7 @@ class LiveNotifications internal constructor(
                                 notice = primary,
                                 scope = scope,
                                 capsule = desiredLive.capsule,
-                                counts = counts,
+                                runningMeta = desiredLive.runningMeta,
                                 stale = false,
                                 promoted = allowPromoted,
                                 silent = focusRecovered || previous?.promoted == false,
@@ -320,9 +322,9 @@ class LiveNotifications internal constructor(
                 val tag = REMINDER_PREFIX + noticeDigest(scope + ":" + noticeDigest(notice.key))
                 put(tag, Publication(notice = notice, live = false))
             }
-            if (remindersAllowed && vivoFallbackForAnomaly && !offline && !capsuleStale) {
+            if (remindersAllowed && vivoFallbackForAnomaly && !offline) {
                 plan.exclusiveAnomalies
-                    .filter { !it.isStale(now) && noticeDigest(it.key) !in dismissed }
+                    .filter { noticeDigest(it.key) !in dismissed }
                     .forEach { anomaly ->
                         val tag = REMINDER_PREFIX + noticeDigest(scope + ":" + noticeDigest(anomaly.key))
                         put(tag, Publication(notice = anomaly, live = false))
@@ -357,7 +359,6 @@ class LiveNotifications internal constructor(
         // Step 3: Publish id=2 ongoing native sync notification LAST with exact islandHostingActive.
         val nextBar = KeepAliveBarState(
             counts = counts,
-            stale = countsStale,
             offline = offline,
             expandedFallback = !islandHostingActive,
             groupSummary = plan.groupSummary,
@@ -367,10 +368,13 @@ class LiveNotifications internal constructor(
         )
         publishKeepAliveBar(nextBar, barActive, permission.keepAliveChannelVisible, largeBrandIcon)
 
-        val capsuleDeadline = capsuleFreshUntil?.takeIf { desiredLive != null && !offline && now.isBefore(it) }
-        val keepAliveDeadline = countsFreshUntil?.takeIf { barActive && !offline && now.isBefore(it) }
+        // Each shown count drops when its feed expires; a card kept through the SuperX window
+        // must also be withdrawn when its own notice expires.
+        val countsDeadline = counts.expiresAt?.takeIf { desiredLive != null || barActive }
+        val hostedDeadline = lastPublished[liveTag]?.notice?.freshUntil
+            ?.takeIf { it != plan.primary?.freshUntil && now.isBefore(it) && superxIsland.isMirroring(liveTag) }
         val superxDeadline = superxIsland.nextScheduledAt(scope, now)
-        val nextChangeAt = listOfNotNull(plan.nextChangeAt, capsuleDeadline, keepAliveDeadline, superxDeadline)
+        val nextChangeAt = listOfNotNull(plan.nextChangeAt, countsDeadline, hostedDeadline, superxDeadline)
             .minOrNull()
         scheduleFreshness(scope, nextChangeAt, now)
         return nextChangeAt
@@ -389,6 +393,7 @@ class LiveNotifications internal constructor(
         clearFreshness()
         superxIsland.clear()
         stateEntered.clear()
+        decisionFeedback.clear()
     }
 
     @Synchronized
@@ -406,17 +411,15 @@ class LiveNotifications internal constructor(
         },
     )
 
-    private fun capsuleFreshUntil(snapshot: Dashboard): Instant? {
-        val pendingAt = snapshot.pendingFetchedAt ?: return null
-        val stateAt = snapshot.stateFetchedAt ?: return null
-        val tasksAt = snapshot.tasksFetchedAt ?: return null
-        return minOf(pendingAt, stateAt, tasksAt).plus(noticeFreshness)
-    }
-
-    private fun countsFreshUntil(snapshot: Dashboard): Instant? {
-        val activeAt = capsuleFreshUntil(snapshot) ?: return null
-        val completedAt = snapshot.completedFetchedAt ?: return null
-        return minOf(activeAt, completedAt.plus(noticeFreshness))
+    /**
+     * Whether the SuperX card on screen may stay through the 10s window: its notice is fresh, a
+     * decision is still open with the same actions, and every count it shows is still known.
+     */
+    private fun Publication.canStayHosted(snapshot: Dashboard, counts: NotificationCounts, now: Instant): Boolean {
+        val shown = notice.pending
+        return !notice.isStale(now) && shownFields.all(counts::has) && (
+            shown == null || snapshot.pending.any { it.id == shown.id && it.notificationActions() == shown.notificationActions() }
+        )
     }
 
     private fun publishKeepAliveBar(

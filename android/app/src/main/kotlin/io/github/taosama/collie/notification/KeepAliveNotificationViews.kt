@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.graphics.drawable.Icon
 import io.github.taosama.collie.R
-import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.ui.Routes
 
 /** Channel id of the ongoing status notification owned by [SyncKeepAliveService]. */
@@ -23,6 +22,8 @@ internal const val KEEPALIVE_CHANNEL = "collie_keepalive"
  * - When no island surface is active (Xiaomi probe failed or vivo 4101 unavailable / 8h handoff),
  *   upgrades to native [Notification.InboxStyle] with 4-counter summary, up to 3 recent tasks,
  *   and the two R4 actions (`打开 Collie` / `看最新任务`).
+ * - Each counter follows its own feed: fields without a fresh sample are omitted, idle is only
+ *   inferred from a complete sample, and `待同步` remains for when no field is available.
  * - Obeys `#t23425`: omits `setLargeIcon` on Xiaomi so HyperOS renders the fixed App icon
  *   (`ic_collie_badge`); attaches `setLargeIcon(ic_collie)` on vivo / other ROMs.
  */
@@ -47,26 +48,25 @@ internal object KeepAliveNotificationViews {
 
     fun build(
         context: Context,
-        counts: CompanionStatusCounts,
-        stale: Boolean = false,
+        counts: NotificationCounts,
         offline: Boolean = false,
         expandedFallback: Boolean = false,
-        groupSummary: TaskGroupSummary = TaskGroupSummary(emptyList(), counts.inProgress, emptyList()),
+        groupSummary: TaskGroupSummary = TaskGroupSummary(emptyList(), counts.values.inProgress, emptyList()),
         anomalyCount: Int = 0,
         exclusiveAnomalyCount: Int = 0,
         scope: String? = null,
         useLargeBrandIcon: Boolean = false,
     ): Notification {
         val title = context.getString(R.string.ka_title_syncing)
-        val isIdle = !offline && !stale && counts.pendingConfirm == 0 && counts.awaitingReply == 0 &&
-            counts.inProgress == 0 && anomalyCount == 0
+        val stale = counts.available.isEmpty()
+        val isIdle = !offline && counts.confirmsIdle(anomalyCount)
         val body = formatSummaryLine(
             context,
             counts,
-            stale = stale,
             offline = offline,
             isIdle = isIdle,
             groupSummary = groupSummary,
+            anomalyCount = anomalyCount,
             exclusiveAnomalyCount = exclusiveAnomalyCount,
         )
         val publicText = context.getString(
@@ -109,25 +109,13 @@ internal object KeepAliveNotificationViews {
             val inbox = Notification.InboxStyle()
                 .setBigContentTitle(title)
                 .setSummaryText(context.getString(R.string.live_summary_sync))
-            val countsLine = if (anomalyCount > 0) {
-                context.getString(
-                    R.string.ka_inbox_counts_with_anomaly,
-                    compactCount(counts.pendingConfirm),
-                    compactCount(counts.awaitingReply),
-                    compactCount(anomalyCount),
-                    compactCount(counts.inProgress),
-                    counts.completedToday,
-                )
-            } else {
-                context.getString(
-                    R.string.ka_inbox_counts,
-                    compactCount(counts.pendingConfirm),
-                    compactCount(counts.awaitingReply),
-                    compactCount(counts.inProgress),
-                    counts.completedToday,
-                )
-            }
-            inbox.addLine(countsLine)
+            val anomaly = context.getString(R.string.ka_capsule_anomaly, compactCount(anomalyCount))
+            val countsLine = listOfNotNull(
+                counts.join(context, listOf(CountField.PENDING, CountField.REPLY)),
+                anomaly.takeIf { anomalyCount > 0 },
+                counts.join(context, listOf(CountField.IN_PROGRESS, CountField.COMPLETED)),
+            ).filter(String::isNotEmpty).joinToString(COUNT_SEPARATOR)
+            if (countsLine.isNotEmpty()) inbox.addLine(countsLine)
             groupSummary.recent.take(3).forEach { item ->
                 inbox.addLine("· ${item.formatLine()}")
             }
@@ -156,58 +144,47 @@ internal object KeepAliveNotificationViews {
 
     private fun formatSummaryLine(
         context: Context,
-        counts: CompanionStatusCounts,
-        stale: Boolean,
+        counts: NotificationCounts,
         offline: Boolean,
         isIdle: Boolean,
         groupSummary: TaskGroupSummary,
+        anomalyCount: Int,
         exclusiveAnomalyCount: Int,
-    ): String = when {
-        offline -> context.getString(R.string.ka_body_offline)
-        stale -> context.getString(R.string.ka_body_stale)
-        isIdle -> context.getString(
-            R.string.ka_body_idle,
-            counts.onlineComputers,
-            counts.totalComputers,
-            counts.completedToday,
+    ): String {
+        val values = counts.values
+        val tail = listOf(CountField.IN_PROGRESS, CountField.COMPLETED)
+        fun lead(text: String) = listOf(text, counts.join(context, tail)).filter(String::isNotEmpty)
+            .joinToString(COUNT_SEPARATOR)
+        val headline = groupSummary.formatHeadline(
+            restLabel = { context.getString(R.string.ka_group_rest, it) },
         )
-        counts.pendingConfirm > 0 -> context.getString(
-            R.string.ka_body_pending,
-            compactCount(counts.pendingConfirm),
-            compactCount(counts.inProgress),
-            counts.completedToday,
-        )
-        counts.awaitingReply > 0 -> context.getString(
-            R.string.ka_body_reply,
-            compactCount(counts.awaitingReply),
-            compactCount(counts.inProgress),
-            counts.completedToday,
-        )
-        exclusiveAnomalyCount > 0 -> context.getString(
-            R.string.ka_body_anomaly,
-            compactCount(exclusiveAnomalyCount),
-            compactCount(counts.inProgress),
-            counts.completedToday,
-        )
-        else -> {
-            val headline = groupSummary.formatHeadline(
-                restLabel = { context.getString(R.string.ka_group_rest, it) },
+        val line = when {
+            offline -> context.getString(R.string.ka_body_offline)
+            isIdle -> listOf(
+                context.getString(R.string.ka_public_idle),
+                counts.join(context, listOf(CountField.ONLINE, CountField.COMPLETED)),
+            ).joinToString(COUNT_SEPARATOR)
+            counts.has(CountField.PENDING) && values.pendingConfirm > 0 -> lead(counts.text(context, CountField.PENDING))
+            counts.has(CountField.REPLY) && values.awaitingReply > 0 -> lead(counts.text(context, CountField.REPLY))
+            exclusiveAnomalyCount > 0 -> lead(
+                context.getString(R.string.ka_capsule_anomaly, compactCount(exclusiveAnomalyCount)),
             )
-            if (headline.isNotEmpty()) {
+            !counts.has(CountField.IN_PROGRESS) || (values.inProgress == 0 && anomalyCount == 0) ->
+                // Idle cannot be confirmed: keep the idle line's fields that are still known.
+                counts.join(context, listOf(CountField.ONLINE, CountField.COMPLETED))
+            headline.isNotEmpty() -> if (counts.has(CountField.COMPLETED)) {
                 context.getString(
                     R.string.ka_body_running_grouped,
-                    compactCount(counts.inProgress),
+                    compactCount(values.inProgress),
                     headline,
-                    counts.completedToday,
+                    values.completedToday,
                 )
             } else {
-                context.getString(
-                    R.string.ka_body_running_plain,
-                    compactCount(counts.inProgress),
-                    counts.completedToday,
-                )
+                context.getString(R.string.ka_count_running_grouped, compactCount(values.inProgress), headline)
             }
+            else -> counts.join(context, tail)
         }
+        return line.ifEmpty { context.getString(R.string.ka_body_stale) }
     }
 
     private fun launchIntent(context: Context): PendingIntent {
@@ -223,10 +200,10 @@ internal object KeepAliveNotificationViews {
 
 internal data class BarSignature(
     val counts: List<Int>,
+    val available: Set<CountField>,
     val online: Int,
     val totalNodes: Int,
     val offline: Boolean,
-    val stale: Boolean,
     val expandedFallback: Boolean,
     val groupHeadline: String,
     val recentTitles: List<String>,
@@ -235,8 +212,7 @@ internal data class BarSignature(
 )
 
 internal data class KeepAliveBarState(
-    val counts: CompanionStatusCounts = CompanionStatusCounts(0, 0, 0, 0, 0, 0),
-    val stale: Boolean = true,
+    val counts: NotificationCounts = NotificationCounts(),
     val offline: Boolean = false,
     val expandedFallback: Boolean = false,
     val groupSummary: TaskGroupSummary = TaskGroupSummary(emptyList(), 0, emptyList()),
@@ -245,11 +221,11 @@ internal data class KeepAliveBarState(
     val scope: String? = null,
 ) {
     fun signature(context: Context): BarSignature = BarSignature(
-        counts = listOf(counts.pendingConfirm, counts.awaitingReply, counts.inProgress, counts.completedToday),
-        online = counts.onlineComputers,
-        totalNodes = counts.totalComputers,
+        counts = counts.values.run { listOf(pendingConfirm, awaitingReply, inProgress, completedToday) },
+        available = counts.available,
+        online = counts.values.onlineComputers,
+        totalNodes = counts.values.totalComputers,
         offline = offline,
-        stale = stale,
         expandedFallback = expandedFallback,
         groupHeadline = groupSummary.formatHeadline(restLabel = { context.getString(R.string.ka_group_rest, it) }),
         recentTitles = groupSummary.recent.map { it.title },
@@ -261,7 +237,6 @@ internal data class KeepAliveBarState(
         KeepAliveNotificationViews.build(
             context = context,
             counts = counts,
-            stale = stale,
             offline = offline,
             expandedFallback = expandedFallback,
             groupSummary = groupSummary,

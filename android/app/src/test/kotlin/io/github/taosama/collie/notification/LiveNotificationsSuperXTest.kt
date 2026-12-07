@@ -92,6 +92,7 @@ class LiveNotificationsSuperXTest {
             ),
             openTaskCount = 4,
             nodes = nodes,
+            stateAvailable = true,
             completed = completed,
             pendingFetchedAt = start,
             stateFetchedAt = start,
