@@ -62,6 +62,7 @@ type Herdr struct {
 	located  map[agentLocation]string
 	onChange func()
 	closeSeq atomic.Uint64 // incremented on every successful workspace.close or pane.close
+	closeAt  atomic.Int64  // UnixNano timestamp of the latest closeSeq increment
 	// logged finds a prompt in the agent's own log (Server.promptLogged);
 	// nil leaves Prompt with the screen alone.
 	logged func(ctx context.Context, pane, probe string, since int64) (size int64, found, ok bool)
@@ -346,6 +347,8 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		}
 	}
 	if method == "workspace.close" || method == "pane.close" {
+		mc.snap.clear()
+		h.closeAt.Store(time.Now().UnixNano())
 		h.closeSeq.Add(1)
 	}
 	if target != "" {

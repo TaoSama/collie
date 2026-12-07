@@ -27,6 +27,13 @@ type routerLiveCache struct {
 	at       time.Time
 }
 
+type routerCacheIdentity struct {
+	gen      uint64
+	machine  string
+	name     string
+	closeSeq uint64
+}
+
 func (sp *Super) herdrCloseSeq() uint64 {
 	if sp.s == nil || sp.s.herdr == nil {
 		return 0
@@ -34,46 +41,75 @@ func (sp *Super) herdrCloseSeq() uint64 {
 	return sp.s.herdr.closeSeq.Load()
 }
 
+func (sp *Super) herdrCloseAt() time.Time {
+	if sp.s == nil || sp.s.herdr == nil {
+		return time.Time{}
+	}
+	if ns := sp.s.herdr.closeAt.Load(); ns > 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
+}
+
 func (sp *Super) invalidateRouterLiveLocked() {
 	sp.routerCacheGen++
+	sp.routerInvalidatedAt = time.Now()
 	sp.routerLiveKnown = false
 	sp.lastRouterLive = nil
 }
 
-func (sp *Super) routerCacheIdentity() (gen uint64, machine, name string, closeSeq uint64) {
-	closeSeq = sp.herdrCloseSeq()
+func (sp *Super) routerCacheIdentity() routerCacheIdentity {
+	closeSeq := sp.herdrCloseSeq()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	return sp.routerCacheGen, sp.routerOnLocked(), sp.routerAgentLocked(), closeSeq
+	return routerCacheIdentity{
+		gen: sp.routerCacheGen, machine: sp.routerOnLocked(),
+		name: sp.routerAgentLocked(), closeSeq: closeSeq,
+	}
 }
 
-func (sp *Super) recordRouterLive(gen uint64, expectedMachine, expectedName string, closeSeq uint64, byName map[string]liveAgent, answered map[string]bool) {
+func (sp *Super) routerSampleValidLocked(id routerCacheIdentity, sampledAt time.Time) bool {
+	if sp.routerCacheGen != id.gen || sp.routerOnLocked() != id.machine ||
+		sp.routerAgentLocked() != id.name || sp.herdrCloseSeq() != id.closeSeq {
+		return false
+	}
+	if !sampledAt.IsZero() {
+		if !sp.routerInvalidatedAt.IsZero() && sampledAt.Before(sp.routerInvalidatedAt) {
+			return false
+		}
+		if closeAt := sp.herdrCloseAt(); !closeAt.IsZero() && sampledAt.Before(closeAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]liveAgent, answered map[string]bool, sampledAt map[string]time.Time) {
 	now := time.Now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.routerCacheGen != gen || sp.routerOnLocked() != expectedMachine ||
-		sp.routerAgentLocked() != expectedName || sp.herdrCloseSeq() != closeSeq {
+	if !sp.routerSampleValidLocked(id, sampledAt[id.machine]) {
 		return
 	}
 	if a, ok := byName[routerName]; ok {
-		if machineOf(a.Pane) != expectedMachine {
+		if machineOf(a.Pane) != id.machine {
 			return
 		}
 		cp := a
 		sp.lastRouterLive = &routerLiveCache{
-			agent: cp, machine: expectedMachine, name: expectedName,
-			gen: gen, closeSeq: closeSeq, at: now,
+			agent: cp, machine: id.machine, name: id.name,
+			gen: id.gen, closeSeq: id.closeSeq, at: now,
 		}
 		sp.routerLiveKnown = true
 		sp.routerLiveKnownAt = now
-		sp.routerLiveClose = closeSeq
+		sp.routerLiveClose = id.closeSeq
 		return
 	}
-	if answered[expectedMachine] {
+	if answered[id.machine] {
 		sp.lastRouterLive = nil
 		sp.routerLiveKnown = true
 		sp.routerLiveKnownAt = now
-		sp.routerLiveClose = closeSeq
+		sp.routerLiveClose = id.closeSeq
 	}
 }
 
@@ -241,8 +277,8 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	}
 	sp.mu.Unlock()
 	liveCtx, cancel := context.WithTimeout(withCachedLists(ctx), timeout)
-	live, answered, liveOK := sp.liveAgentsListed(liveCtx)
-	timedOut := errors.Is(liveCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	res := sp.liveAgentsDetailed(liveCtx)
+	budgetExceeded := errors.Is(liveCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	sp.mu.Lock()
@@ -251,13 +287,13 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	expectedMachine := sp.routerOnLocked()
 	var routerLive liveAgent
 	var routerAlive bool
-	if liveOK {
-		if a, ok := live[routerName]; ok {
+	if res.ok && sp.routerSampleValidLocked(res.identity, res.sampledAt[expectedMachine]) {
+		if a, ok := res.byName[routerName]; ok && machineOf(a.Pane) == expectedMachine {
 			routerLive, routerAlive = a, true
-		} else if !answered[expectedMachine] && timedOut {
+		} else if !res.answered[expectedMachine] && budgetExceeded && res.timedOut[expectedMachine] {
 			routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 		}
-	} else if timedOut {
+	} else if !res.ok && budgetExceeded && res.timedOut[expectedMachine] {
 		routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 	}
 	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb}

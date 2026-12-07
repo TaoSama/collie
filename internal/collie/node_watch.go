@@ -99,13 +99,28 @@ type listSnap struct {
 }
 
 func (s *listSnap) get(method string) (json.RawMessage, bool) {
+	raw, _, ok := s.getWithAt(method)
+	return raw, ok
+}
+
+func (s *listSnap) getWithAt(method string) (json.RawMessage, time.Time, bool) {
 	if s == nil {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	raw, ok := s.lists[method]
-	return raw, ok && time.Since(s.at) < watchStale
+	return raw, s.at, ok && time.Since(s.at) < watchStale
+}
+
+func (s *listSnap) clear() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lists = nil
+	s.at = time.Time{}
+	s.mu.Unlock()
 }
 
 // set stores a line and reports whether the lists changed.

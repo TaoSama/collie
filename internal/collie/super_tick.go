@@ -43,22 +43,31 @@ func sessionID(kind, value string) string {
 }
 
 func (sp *Super) liveAgents(ctx context.Context) (map[string]liveAgent, bool) {
-	live, _, ok := sp.liveAgentsListed(ctx)
-	return live, ok
+	res := sp.liveAgentsDetailed(ctx)
+	return res.byName, res.ok
 }
 
-func (sp *Super) liveAgentsListed(ctx context.Context) (map[string]liveAgent, map[string]bool, bool) {
+type routerListResult struct {
+	identity  routerCacheIdentity
+	byName    map[string]liveAgent
+	answered  map[string]bool
+	timedOut  map[string]bool
+	sampledAt map[string]time.Time
+	ok        bool
+}
+
+func (sp *Super) liveAgentsDetailed(ctx context.Context) routerListResult {
 	if sp.s == nil || sp.s.herdr == nil {
-		return nil, nil, false
+		return routerListResult{}
 	}
-	gen, machine, name, closeSeq := sp.routerCacheIdentity()
-	list, answered, err := sp.s.herdr.AgentsListed(ctx)
+	id := sp.routerCacheIdentity()
+	list, answered, timedOut, sampledAt, err := sp.s.herdr.agentsListedDetailed(ctx)
 	if err != nil {
-		return nil, nil, false
+		return routerListResult{identity: id, timedOut: timedOut, sampledAt: sampledAt}
 	}
 	byName := sp.byName(list)
-	sp.recordRouterLive(gen, machine, name, closeSeq, byName, answered)
-	return byName, answered, true
+	sp.recordRouterLive(id, byName, answered, sampledAt)
+	return routerListResult{identity: id, byName: byName, answered: answered, timedOut: timedOut, sampledAt: sampledAt, ok: true}
 }
 
 func (sp *Super) agentList(ctx context.Context) ([]Agent, bool) {
