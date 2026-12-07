@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
+
+const sseHeartbeatInterval = 10 * time.Second
 
 type AgentView struct {
 	PaneID         string     `json:"pane_id"`
@@ -198,43 +201,115 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		defer done()
 		ch = c
 	}
+	ctx, cancel := context.WithCancel(r.Context())
 	workerSummary := r.URL.Query().Get("workers") == "summary"
+	omitEntries := r.URL.Query().Get("entries") == "0"
 	var lastState, lastSuper, lastLifecycle, lastTasks []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
 	defer stopLists()
 	tick := time.NewTicker(1 * time.Second)
 	defer tick.Stop()
-	beat := time.NewTicker(15 * time.Second)
+	beat := time.NewTicker(sseHeartbeatInterval)
 	defer beat.Stop()
-	for {
-		// Collie's chat first: it is quick, and a message just sent should
-		// show before the slower look across every computer's sessions.
-		if s.sup != nil {
-			if _, err := sse.sendChangedJSON("super", s.superState(r.Context()).wireView(workerSummary), &lastSuper); err != nil {
+
+	stateReq := make(chan struct{}, 1)
+	stateRes := make(chan PaneState, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
 				return
+			case <-stateReq:
+				st := s.state(ctx)
+				select {
+				case stateRes <- st:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
-		if _, err := sse.sendChangedJSON("session-lifecycle", s.lifecycleVersion.Load(), &lastLifecycle); err != nil {
-			return
-		}
-		if s.sup != nil {
-			if _, err := sse.sendChangedJSON("tasks-version", s.tasksDigest(), &lastTasks); err != nil {
-				return
-			}
-		}
-		if _, err := sse.sendChangedJSON("state", s.state(r.Context()), &lastState); err != nil {
-			return
-		}
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	requestState := func() {
 		select {
-		case <-r.Context().Done():
+		case stateReq <- struct{}{}:
+		default:
+		}
+	}
+	sendSuper := func() error {
+		if s.sup == nil {
+			return nil
+		}
+		var payload any
+		if omitEntries {
+			payload = s.superCompactState(workerSummary)
+		} else {
+			payload = s.superState(ctx).wireView(workerSummary)
+		}
+		if _, err := sse.sendChangedJSON("super", payload, &lastSuper); err != nil {
+			return err
+		}
+		if _, err := sse.sendChangedJSON("tasks-version", s.tasksDigest(), &lastTasks); err != nil {
+			return err
+		}
+		return nil
+	}
+	sendLifecycle := func() error {
+		_, err := sse.sendChangedJSON("session-lifecycle", s.lifecycleVersion.Load(), &lastLifecycle)
+		return err
+	}
+
+	// Collie's chat/decisions first: it is quick, and a message or dismiss
+	// should show before the slower look across every computer's sessions.
+	if err := sendSuper(); err != nil {
+		return
+	}
+	if err := sendLifecycle(); err != nil {
+		return
+	}
+	requestState()
+	for {
+		select {
+		case <-ctx.Done():
 			return
 		case <-beat.C:
 			if err := sse.comment(); err != nil {
 				return
 			}
 		case <-ch:
+			if err := sendSuper(); err != nil {
+				return
+			}
+		case st := <-stateRes:
+			if err := sendLifecycle(); err != nil {
+				return
+			}
+			if _, err := sse.sendChangedJSON("state", st, &lastState); err != nil {
+				return
+			}
 		case <-listsChanged:
+			if err := sendSuper(); err != nil {
+				return
+			}
+			if err := sendLifecycle(); err != nil {
+				return
+			}
+			requestState()
 		case <-tick.C:
+			if err := sendSuper(); err != nil {
+				return
+			}
+			if err := sendLifecycle(); err != nil {
+				return
+			}
+			requestState()
 		}
 	}
 }

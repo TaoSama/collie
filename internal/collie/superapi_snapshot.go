@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
+
+const superLiveAgentsTimeout = 2 * time.Second
 
 // ---------------------------------------------------------------- snapshot
 
@@ -91,23 +94,49 @@ type workerSummary struct {
 	Topic      string     `json:"topic,omitempty"`
 }
 
+func summarizeWorkers(list []*Worker) []workerSummary {
+	workers := make([]workerSummary, 0, len(list))
+	for _, w := range list {
+		workers = append(workers, workerSummary{
+			Name: w.Name, Kind: w.Kind, Status: w.Status, QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
+			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
+		})
+	}
+	return workers
+}
+
 // wireView keeps the existing complete worker records for API clients and
 // omits task prompts and reports from the browser's snapshots and events.
 func (v superView) wireView(summary bool) any {
 	if !summary {
 		return v
 	}
-	workers := make([]workerSummary, 0, len(v.Workers))
-	for _, w := range v.Workers {
-		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: w.Status, QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
-			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
-		})
-	}
 	return struct {
 		superView
 		Workers []workerSummary `json:"workers"`
-	}{superView: v, Workers: workers}
+	}{superView: v, Workers: summarizeWorkers(v.Workers)}
+}
+
+type dialogActivity struct {
+	At   time.Time `json:"at"`
+	Sig  string    `json:"sig,omitempty"`
+	Done bool      `json:"done"`
+}
+
+type superActivity struct {
+	Cards   map[string]time.Time      `json:"cards"`
+	Dialogs map[string]dialogActivity `json:"dialogs"`
+}
+
+// superCompactView is the companion snapshot returned when entries=0: it omits
+// chat entries and browser-only fields while preserving the fields and entry
+// activity timestamps consumed by mobile clients.
+type superCompactView struct {
+	Leaders   []leaderView  `json:"leaders,omitempty"`
+	Pending   []PendingItem `json:"pending"`
+	Workers   any           `json:"workers"`
+	Workbench bool          `json:"workbench"`
+	Activity  superActivity `json:"activity"`
 }
 
 type followView struct {
@@ -121,7 +150,9 @@ func (s *Server) superState(ctx context.Context) superView {
 
 func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	sp := s.sup
-	live, _ := sp.liveAgents(withCachedLists(ctx))
+	liveCtx, cancel := context.WithTimeout(withCachedLists(ctx), superLiveAgentsTimeout)
+	live, _ := sp.liveAgents(liveCtx)
+	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -210,15 +241,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 		v.Pinned = []PinnedItem{}
 	}
 	now := time.Now()
-	v.Workers = []*Worker{}
-	for _, w := range sp.st.Workers {
-		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
-			cp := *w
-			cp.quietAsk = !w.Ended && w.Status == "blocked" && sp.workerAskQuietLocked(w)
-			v.Workers = append(v.Workers, &cp)
-		}
-	}
-	sort.Slice(v.Workers, func(i, j int) bool { return v.Workers[i].CreatedAt.After(v.Workers[j].CreatedAt) })
+	v.Workers = sp.snapshotWorkersLocked(now)
 	v.Follow = sp.followLocked()
 	for _, t := range sp.st.Triggers {
 		if t.Status == "queued" {
@@ -229,6 +252,81 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 		}
 	}
 	return v
+}
+
+func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
+	workers := []*Worker{}
+	for _, w := range sp.st.Workers {
+		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
+			cp := *w
+			cp.quietAsk = !w.Ended && w.Status == "blocked" && sp.workerAskQuietLocked(w)
+			workers = append(workers, &cp)
+		}
+	}
+	sort.Slice(workers, func(i, j int) bool { return workers[i].CreatedAt.After(workers[j].CreatedAt) })
+	return workers
+}
+
+func buildSuperActivity(entries []*Entry, leaders []leaderView) superActivity {
+	if len(entries) > superSnapshotEntries {
+		entries = entries[len(entries)-superSnapshotEntries:]
+	}
+	cardIDs := make(map[string]bool, len(leaders))
+	for _, l := range leaders {
+		if l.Card != "" {
+			cardIDs[l.Card] = true
+		}
+	}
+	act := superActivity{
+		Cards:   map[string]time.Time{},
+		Dialogs: map[string]dialogActivity{},
+	}
+	for _, e := range entries {
+		if e == nil || e.Removed || e.At.IsZero() {
+			continue
+		}
+		at := e.At.UTC()
+		if cardIDs[e.ID] {
+			act.Cards[e.ID] = at
+		}
+		if e.Ask == nil || strings.TrimSpace(e.Ask.Pane) == "" {
+			continue
+		}
+		if prev, ok := act.Dialogs[e.Ask.Pane]; ok && at.Before(prev.At) {
+			continue
+		}
+		act.Dialogs[e.Ask.Pane] = dialogActivity{
+			At:   at,
+			Sig:  e.Ask.Sig,
+			Done: e.Ask.Done != nil,
+		}
+	}
+	return act
+}
+
+func (s *Server) superCompactState(workerSummary bool) superCompactView {
+	sp := s.sup
+	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	now := time.Now()
+	leaders := sp.leaderViewsLocked()
+	pending := sp.pendingLocked(now)
+	if pending == nil {
+		pending = []PendingItem{}
+	}
+	workers := sp.snapshotWorkersLocked(now)
+	var wireWorkers any = workers
+	if workerSummary {
+		wireWorkers = summarizeWorkers(workers)
+	}
+	return superCompactView{
+		Leaders:   leaders,
+		Pending:   pending,
+		Workers:   wireWorkers,
+		Workbench: wb,
+		Activity:  buildSuperActivity(sp.st.Entries, leaders),
+	}
 }
 
 // Start with a recent contiguous window and cap large entry bodies. Keep
@@ -258,6 +356,11 @@ func startupChatStart(entries []*Entry) int {
 
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
+	workerSummary := query.Get("workers") == "summary"
+	if query.Get("entries") == "0" {
+		writeJSON(w, 200, s.superCompactState(workerSummary))
+		return
+	}
 	view := s.superStateWindow(r.Context(), query.Get("startup") == "1")
-	writeJSON(w, 200, view.wireView(query.Get("workers") == "summary"))
+	writeJSON(w, 200, view.wireView(workerSummary))
 }
