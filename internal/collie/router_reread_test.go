@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -309,5 +310,90 @@ func writeTestFile(t *testing.T, dir, name string, b []byte) {
 	}
 	if err := os.WriteFile(p, b, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A rewrite asked about while the launch looks for the running Collie
+// stays recorded when that Collie is kept: the same text later is not asked
+// about again.
+func TestEnsureRouterKeptLeavesLaterReadRecord(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	f.add("wA", routerLabel, routerName, "claude", sp.routerCwd(""))
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh()
+	var editErr error
+	f.afterList = func() {
+		f.afterList = nil
+		sp.mu.Lock()
+		sp.st.Settings.ReplyChars++
+		sp.mu.Unlock()
+		editErr = sp.writeRouterFiles()
+	}
+	launchRouter(t, sp)
+	if editErr != nil {
+		t.Fatal(editErr)
+	}
+	if f.count("workspace.create") != 0 || !rereadQueued(sp) {
+		t.Fatal("the rig should keep Collie and ask about the rewrite")
+	}
+	latest := readTestFile(t, sp.routerDir(), "ROUTER.md")
+	if !bytes.Equal(readTestFile(t, sp.routerDir(), routerReadFile), latest) {
+		t.Fatal("the read record went back to before the rewrite")
+	}
+	sp.mu.Lock()
+	sp.rereadTrig.Status = "delivered"
+	sp.mu.Unlock()
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(readTestFile(t, sp.routerDir(), "ROUTER.md"), latest) {
+		t.Fatal("the rig should write the same text again")
+	}
+	if rereadQueued(sp) {
+		t.Fatal("asked again about the text Collie was already asked to read")
+	}
+}
+
+// A sync that took the pending re-read before a launch set it aside does
+// not lose it: when the running Collie is kept, it is asked once the text is
+// on its computer.
+func TestRemoteRouterKeptKeepsRereadTakenBySync(t *testing.T) {
+	inGet, release := make(chan struct{}), make(chan struct{})
+	var armed atomic.Bool
+	sp, hubDir, nodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" && armed.CompareAndSwap(true, false) {
+				close(inGet)
+				<-release
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	prepareRemoteReread(t, sp)
+	old := readTestFile(t, hubDir, routerReadFile)
+	sp.st.Settings.ReplyChars++
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	doc := readTestFile(t, hubDir, "ROUTER.md")
+	armed.Store(true)
+	done := make(chan error)
+	go func() { done <- sp.syncRouter(context.Background()) }()
+	<-inGet // the sync has taken the request
+	prev := sp.routerReadsFresh()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	sp.routerKept(prev) // the launch kept the running Collie
+	if !bytes.Equal(readTestFile(t, hubDir, routerReadFile), old) {
+		t.Fatal("the read record should go back to what Collie read")
+	}
+	mustSyncRouter(t, sp)
+	if !bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), doc) || !rereadQueued(sp) {
+		t.Fatalf("kept Collie was not asked about the rewrite: queued=%v", rereadQueued(sp))
 	}
 }

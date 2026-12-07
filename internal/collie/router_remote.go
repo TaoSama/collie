@@ -326,10 +326,8 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	base := rs.base
 	rs.mu.Unlock()
 	rs.rereadMu.Lock()
-	reread, gen := rs.reread, rs.rereadGen
-	if rs.rereadFor == machine {
-		rs.reread = nil
-	} else {
+	reread, gen := rs.reread, rs.rereadGen // stays pending until this sync is seen to send it
+	if rs.rereadFor != machine {
 		reread = nil // written for another computer: its own sync asks
 	}
 	rs.rereadMu.Unlock()
@@ -344,9 +342,9 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 			return // rewritten or freshly read meanwhile: that one counts
 		}
 		if err != nil || next["ROUTER.md"] != hashOf(routerFile{Data: reread}, true) {
-			rs.reread = reread // not on that computer yet: ask after a sync that sends it
-			return
+			return // not on that computer yet: ask after a sync that sends it
 		}
+		rs.reread = nil
 		if sp.routerOn() == machine {
 			sp.routerDocChanged(sp.routerDir(), reread)
 		}

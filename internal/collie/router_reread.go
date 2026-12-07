@@ -40,6 +40,7 @@ func (sp *Super) routerReadsFresh() (prev routerRead) {
 	prev.marker, _ = os.ReadFile(filepath.Join(dir, routerReadFile))
 	if b, err := os.ReadFile(filepath.Join(dir, "ROUTER.md")); err == nil {
 		os.WriteFile(filepath.Join(dir, routerReadFile), b, 0o600)
+		prev.wrote = b
 	}
 	sp.mu.Lock()
 	if t := sp.rereadTrig; t != nil && t.Status == "queued" {
@@ -54,6 +55,7 @@ func (sp *Super) routerReadsFresh() (prev routerRead) {
 // routerRead is what routerReadsFresh replaced.
 type routerRead struct {
 	marker    []byte   // routerReadFile as it was, nil if there was none
+	wrote     []byte   // what it put there instead
 	ignored   *Trigger // the queued re-read it set aside
 	reread    []byte   // the re-read that was waiting for a sync
 	rereadFor string
@@ -66,7 +68,8 @@ type routerRead struct {
 func (sp *Super) routerKept(prev routerRead) {
 	rs := &sp.rsync
 	rs.rereadMu.Lock()
-	if prev.marker != nil {
+	now, _ := os.ReadFile(filepath.Join(sp.routerDir(), routerReadFile))
+	if prev.marker != nil && bytes.Equal(now, prev.wrote) { // else a later ask moved it on
 		if err := os.WriteFile(filepath.Join(sp.routerDir(), routerReadFile), prev.marker, 0o600); err != nil {
 			log.Printf("router reread: %v", err)
 		}
