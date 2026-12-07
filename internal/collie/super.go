@@ -58,9 +58,12 @@ type Super struct {
 	routerProblem    string
 	routerFailTold   bool      // the human heard about this run of failures
 	dreamFailAt      time.Time // the last dream that failed; the next waits a while
-	routerUsage      ctxUsage
-	routerLiveKnown  bool       // whether lastRouterLive reflects a confirmed agent.list
-	lastRouterLive   *liveAgent // most recently confirmed live Router agent (nil when confirmed absent)
+	routerUsage       ctxUsage
+	routerCacheGen    uint64           // bumped on router close, restart, launch, or target change
+	routerLiveKnownAt time.Time        // when the target machine last confirmed router presence/absence
+	routerLiveKnown   bool             // whether routerLiveKnownAt applies to current gen/closeSeq
+	routerLiveClose   uint64           // Herdr.closeSeq at the time router presence was confirmed
+	lastRouterLive    *routerLiveCache // most recently confirmed live Router for current identity
 
 	closingRetiredRouters map[string]*retiredRouter
 

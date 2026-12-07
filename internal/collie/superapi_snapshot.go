@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"sort"
@@ -14,7 +15,87 @@ import (
 const (
 	superLiveAgentsTimeout     = 2 * time.Second
 	superLiveAgentsColdTimeout = 5 * time.Second
+	routerLiveCacheTTL         = 15 * time.Second
 )
+
+type routerLiveCache struct {
+	agent    liveAgent
+	machine  string
+	name     string
+	gen      uint64
+	closeSeq uint64
+	at       time.Time
+}
+
+func (sp *Super) herdrCloseSeq() uint64 {
+	if sp.s == nil || sp.s.herdr == nil {
+		return 0
+	}
+	return sp.s.herdr.closeSeq.Load()
+}
+
+func (sp *Super) invalidateRouterLiveLocked() {
+	sp.routerCacheGen++
+	sp.routerLiveKnown = false
+	sp.lastRouterLive = nil
+}
+
+func (sp *Super) routerCacheIdentity() (gen uint64, machine, name string, closeSeq uint64) {
+	closeSeq = sp.herdrCloseSeq()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.routerCacheGen, sp.routerOnLocked(), sp.routerAgentLocked(), closeSeq
+}
+
+func (sp *Super) recordRouterLive(gen uint64, expectedMachine, expectedName string, closeSeq uint64, byName map[string]liveAgent, answered map[string]bool) {
+	now := time.Now()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.routerCacheGen != gen || sp.routerOnLocked() != expectedMachine ||
+		sp.routerAgentLocked() != expectedName || sp.herdrCloseSeq() != closeSeq {
+		return
+	}
+	if a, ok := byName[routerName]; ok {
+		if machineOf(a.Pane) != expectedMachine {
+			return
+		}
+		cp := a
+		sp.lastRouterLive = &routerLiveCache{
+			agent: cp, machine: expectedMachine, name: expectedName,
+			gen: gen, closeSeq: closeSeq, at: now,
+		}
+		sp.routerLiveKnown = true
+		sp.routerLiveKnownAt = now
+		sp.routerLiveClose = closeSeq
+		return
+	}
+	if answered[expectedMachine] {
+		sp.lastRouterLive = nil
+		sp.routerLiveKnown = true
+		sp.routerLiveKnownAt = now
+		sp.routerLiveClose = closeSeq
+	}
+}
+
+func (sp *Super) hasFreshRouterCacheLocked(now time.Time) bool {
+	if !sp.routerLiveKnown || sp.routerLiveClose != sp.herdrCloseSeq() {
+		return false
+	}
+	return now.Sub(sp.routerLiveKnownAt) <= routerLiveCacheTTL
+}
+
+func (sp *Super) cachedRouterLiveLocked(now time.Time) (liveAgent, bool) {
+	c := sp.lastRouterLive
+	if c == nil {
+		return liveAgent{}, false
+	}
+	if c.gen != sp.routerCacheGen || c.machine != sp.routerOnLocked() ||
+		c.name != sp.routerAgentLocked() || c.closeSeq != sp.herdrCloseSeq() ||
+		now.Sub(c.at) > routerLiveCacheTTL {
+		return liveAgent{}, false
+	}
+	return c.agent, true
+}
 
 // ---------------------------------------------------------------- snapshot
 
@@ -155,22 +236,29 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	sp := s.sup
 	sp.mu.Lock()
 	timeout := superLiveAgentsColdTimeout
-	if sp.routerLiveKnown {
+	if sp.hasFreshRouterCacheLocked(time.Now()) {
 		timeout = superLiveAgentsTimeout
 	}
 	sp.mu.Unlock()
 	liveCtx, cancel := context.WithTimeout(withCachedLists(ctx), timeout)
-	live, liveOK := sp.liveAgents(liveCtx)
+	live, answered, liveOK := sp.liveAgentsListed(liveCtx)
+	timedOut := errors.Is(liveCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	now := time.Now()
+	expectedMachine := sp.routerOnLocked()
 	var routerLive liveAgent
 	var routerAlive bool
 	if liveOK {
-		routerLive, routerAlive = live[routerName]
-	} else if sp.lastRouterLive != nil {
-		routerLive, routerAlive = *sp.lastRouterLive, true
+		if a, ok := live[routerName]; ok {
+			routerLive, routerAlive = a, true
+		} else if !answered[expectedMachine] && timedOut {
+			routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
+		}
+	} else if timedOut {
+		routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 	}
 	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb}
 	if routerAlive {
@@ -256,7 +344,6 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}
 	}
-	now := time.Now()
 	v.Workers = sp.snapshotWorkersLocked(now)
 	v.Follow = sp.followLocked()
 	for _, t := range sp.st.Triggers {

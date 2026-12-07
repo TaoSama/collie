@@ -43,25 +43,22 @@ func sessionID(kind, value string) string {
 }
 
 func (sp *Super) liveAgents(ctx context.Context) (map[string]liveAgent, bool) {
-	list, ok := sp.agentList(ctx)
-	if !ok {
-		return nil, false
-	}
-	byName := sp.byName(list)
-	sp.recordRouterLive(byName)
-	return byName, true
+	live, _, ok := sp.liveAgentsListed(ctx)
+	return live, ok
 }
 
-func (sp *Super) recordRouterLive(byName map[string]liveAgent) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	sp.routerLiveKnown = true
-	if a, ok := byName[routerName]; ok {
-		cp := a
-		sp.lastRouterLive = &cp
-	} else {
-		sp.lastRouterLive = nil
+func (sp *Super) liveAgentsListed(ctx context.Context) (map[string]liveAgent, map[string]bool, bool) {
+	if sp.s == nil || sp.s.herdr == nil {
+		return nil, nil, false
 	}
+	gen, machine, name, closeSeq := sp.routerCacheIdentity()
+	list, answered, err := sp.s.herdr.AgentsListed(ctx)
+	if err != nil {
+		return nil, nil, false
+	}
+	byName := sp.byName(list)
+	sp.recordRouterLive(gen, machine, name, closeSeq, byName, answered)
+	return byName, answered, true
 }
 
 func (sp *Super) agentList(ctx context.Context) ([]Agent, bool) {

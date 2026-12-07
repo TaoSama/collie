@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -60,6 +61,7 @@ type Herdr struct {
 	names    map[string]string // agent name → its pane id, suffixed on remote machines
 	located  map[agentLocation]string
 	onChange func()
+	closeSeq atomic.Uint64 // incremented on every successful workspace.close or pane.close
 	// logged finds a prompt in the agent's own log (Server.promptLogged);
 	// nil leaves Prompt with the screen alone.
 	logged func(ctx context.Context, pane, probe string, since int64) (size int64, found, ok bool)
@@ -342,6 +344,9 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 			delete(h.asks, join(id, target))
 			h.mu.Unlock()
 		}
+	}
+	if method == "workspace.close" || method == "pane.close" {
+		h.closeSeq.Add(1)
 	}
 	if target != "" {
 		raw = suffixIDs(raw, target)
