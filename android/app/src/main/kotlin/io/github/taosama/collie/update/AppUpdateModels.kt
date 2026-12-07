@@ -2,7 +2,7 @@ package io.github.taosama.collie.update
 
 internal const val OFFICIAL_PACKAGE_NAME = "io.github.taosama.collie"
 internal const val OFFICIAL_REPO_PATH = "TaoSama/collie"
-internal const val OFFICIAL_RELEASES_API_URL = "https://api.github.com/repos/$OFFICIAL_REPO_PATH/releases?per_page=30"
+internal const val OFFICIAL_RELEASES_API_URL = "https://api.github.com/repos/$OFFICIAL_REPO_PATH/releases?per_page=100"
 internal const val UNIVERSAL_APK_NAME = "collie-android.apk"
 internal const val CHECKSUM_FILE_NAME = "SHA256SUMS"
 
@@ -103,6 +103,7 @@ internal sealed interface AppUpdateState {
     data class WaitingSystemConfirm(
         val release: OfficialRelease,
         val verifiedApkPath: String,
+        val hasPendingConfirm: Boolean = false,
     ) : AppUpdateState
 
     data class Installed(

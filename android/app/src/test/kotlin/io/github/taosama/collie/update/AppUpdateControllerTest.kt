@@ -2,6 +2,7 @@ package io.github.taosama.collie.update
 
 import android.content.Intent
 import io.github.taosama.collie.diagnostics.PhoneRom
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -45,12 +46,12 @@ class AppUpdateControllerTest {
     }
 
     private class FakeClient(
-        var releasesJson: () -> String,
+        var releasesPages: () -> List<String>,
         var checksumText: () -> String,
-        var downloadAction: (File, (Long, Long) -> Unit) -> Unit,
+        var downloadAction: suspend (File, (Long, Long) -> Unit) -> Unit,
     ) : ReleaseDownloadClient {
         var downloadCalls = 0
-        override suspend fun fetchOfficialReleasesJson(): String = releasesJson()
+        override suspend fun fetchOfficialReleasesPages(): List<String> = releasesPages()
         override suspend fun fetchChecksumText(url: String): String = checksumText()
         override suspend fun downloadApk(
             url: String,
@@ -66,13 +67,22 @@ class AppUpdateControllerTest {
 
     private class FakeInstaller(var granted: Boolean = false) : ApkInstallerBridge {
         var commitCount = 0
-        var failCommit = false
+        var launchCount = 0
+        val abandonedSessions = mutableListOf<Int>()
         override fun canRequestPackageInstalls(): Boolean = granted
         override fun unknownSourcesSettingsIntent(): Intent = Intent("test.UNKNOWN_SOURCES")
         override suspend fun commitInstall(apkFile: File): Int {
             commitCount++
-            if (failCommit) throw IOException("commit failed")
             return commitCount
+        }
+
+        override fun launchConfirmIntent(confirmIntent: Intent): Boolean {
+            launchCount++
+            return true
+        }
+
+        override fun abandonSession(sessionId: Int) {
+            abandonedSessions.add(sessionId)
         }
     }
 
@@ -92,19 +102,20 @@ class AppUpdateControllerTest {
     fun startsUncheckedAndReportsUpToDateOnlyAfterCheck() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val installed = InstalledAppVersion("0.1.2", 3L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
-        val client = FakeClient(
-            releasesJson = { releaseJson(tag = "android-v0.1.2") },
-            checksumText = { "$apkSha256  collie-android.apk" },
-            downloadAction = { _, _ -> },
-        )
         val controller = AppUpdateController(
             readInstalledVersion = { installed },
             readRom = { PhoneRom.HYPER_OS },
-            client = client,
+            client = FakeClient(
+                releasesPages = { listOf(releaseJson(tag = "android-v0.1.2")) },
+                checksumText = { "$apkSha256  collie-android.apk" },
+                downloadAction = { _, _ -> },
+            ),
             inspector = inspectorOf(),
             installer = FakeInstaller(true),
             cacheDirectory = tempFolder.newFolder("cache1"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
 
         assertEquals(AppUpdateState.Unchecked, controller.state.value)
@@ -129,9 +140,9 @@ class AppUpdateControllerTest {
 
         var checkCalls = 0
         val client = FakeClient(
-            releasesJson = {
+            releasesPages = {
                 checkCalls++
-                releaseJson(tag = "android-v0.1.3", includeApk = true, includeSums = true)
+                listOf(releaseJson(tag = "android-v0.1.3"))
             },
             checksumText = { "$apkSha256  collie-android.apk" },
             downloadAction = { _, _ -> },
@@ -145,6 +156,8 @@ class AppUpdateControllerTest {
             installer = installer,
             cacheDirectory = tempFolder.newFolder("cache-custom"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
 
         controller.checkForUpdates()
@@ -161,11 +174,11 @@ class AppUpdateControllerTest {
     }
 
     @Test
-    fun handlesPermissionRecheckCancelInstallAndNeverRevertsInstalledVersionOnRecheck() = runTest {
+    fun handlesPermissionRecheckBackgroundPendingConfirmAbortedDistinctionAndPostInstallRecheck() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         var liveInstalled = InstalledAppVersion("0.1.2", 3L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
         val client = FakeClient(
-            releasesJson = { releaseJson(tag = "android-v0.1.3") },
+            releasesPages = { listOf(releaseJson(tag = "android-v0.1.3")) },
             checksumText = { "$apkSha256  collie-android.apk" },
             downloadAction = { dest, onProgress ->
                 dest.writeText(apkPayload)
@@ -181,6 +194,8 @@ class AppUpdateControllerTest {
             installer = installer,
             cacheDirectory = tempFolder.newFolder("cache-flow"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
 
         controller.checkForUpdates()
@@ -192,15 +207,14 @@ class AppUpdateControllerTest {
         val needPerm = controller.state.value as AppUpdateState.PermissionNeeded
         assertFalse(needPerm.recheckFailed)
 
-        // User opens system settings, returns WITHOUT enabling permission -> stays PermissionNeeded with recheckFailed=true
+        // Returns without granting permission -> stays PermissionNeeded with recheckFailed=true
         controller.unknownSourcesIntent()
         controller.onHostResumed()
         advanceUntilIdle()
-        val recheckFailed = controller.state.value as AppUpdateState.PermissionNeeded
-        assertTrue(recheckFailed.recheckFailed)
+        assertTrue((controller.state.value as AppUpdateState.PermissionNeeded).recheckFailed)
         assertEquals(0, installer.commitCount)
 
-        // User opens system settings, enables permission, returns -> auto commits install!
+        // Enables permission and returns -> commits session 1
         controller.unknownSourcesIntent()
         installer.granted = true
         controller.onHostResumed()
@@ -208,26 +222,36 @@ class AppUpdateControllerTest {
         assertTrue(controller.state.value is AppUpdateState.WaitingSystemConfirm)
         assertEquals(1, installer.commitCount)
 
-        // User cancels in system confirm -> Failed(INSTALL_CANCELLED) with cached verified APK
-        controller.onInstallCancelled()
+        // User backgrounds app before STATUS_PENDING_USER_ACTION arrives -> confirm Intent is queued, NOT dropped!
+        controller.setForeground(false)
+        controller.onPendingUserAction(1, Intent("android.content.pm.action.CONFIRM_INSTALL"))
+        assertEquals(0, installer.launchCount)
+        assertTrue((controller.state.value as AppUpdateState.WaitingSystemConfirm).hasPendingConfirm)
+
+        // User returns to foreground -> queued confirm Intent launches immediately!
+        controller.setForeground(true)
+        assertEquals(1, installer.launchCount)
+        assertFalse((controller.state.value as AppUpdateState.WaitingSystemConfirm).hasPendingConfirm)
+
+        // User cancels after prompt -> INSTALL_CANCELLED with cached verified APK
+        controller.onInstallAborted(1, "User rejected")
         val cancelled = controller.state.value as AppUpdateState.Failed
         assertEquals(UpdateFailureKind.INSTALL_CANCELLED, cancelled.kind)
         assertTrue(cancelled.verifiedApkPath != null)
 
-        // User taps Continue Install -> commits again
+        // User taps Continue Install -> commits session 2
         controller.retrySystemInstall()
         advanceUntilIdle()
-        assertTrue(controller.state.value is AppUpdateState.WaitingSystemConfirm)
         assertEquals(2, installer.commitCount)
 
-        // Install completes -> PackageManager now reports 0.1.3 (4)
-        liveInstalled = InstalledAppVersion("0.1.3", 4L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
-        controller.onInstallSucceeded()
-        assertEquals(AppUpdateState.Installed("0.1.3", 4L), controller.state.value)
-        assertEquals("0.1.3", controller.installed.value.versionName)
-        assertEquals(4L, controller.installed.value.versionCode)
+        // Stale session 1 callback is ignored
+        controller.onInstallRejected(1)
+        assertTrue(controller.state.value is AppUpdateState.WaitingSystemConfirm)
 
-        // Re-checking after install keeps 0.1.3 (4) and reports UpToDate("0.1.3"), never reverts to 0.1.2!
+        // Install succeeds -> reads live installed version 0.1.3 (4) and re-check never reverts to 0.1.2!
+        liveInstalled = InstalledAppVersion("0.1.3", 4L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
+        controller.onInstallSucceeded(2)
+        assertEquals(AppUpdateState.Installed("0.1.3", 4L), controller.state.value)
         controller.checkForUpdates()
         advanceUntilIdle()
         assertEquals(AppUpdateState.UpToDate("0.1.3"), controller.state.value)
@@ -236,16 +260,113 @@ class AppUpdateControllerTest {
     }
 
     @Test
+    fun cancelAndImmediateRetryIsolatesFilesAndIgnoresStaleProgress() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val installed = InstalledAppVersion("0.1.2", 3L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
+        val releaseFirst = CompletableDeferred<Unit>()
+        val seenPaths = mutableListOf<String>()
+        var attempt = 0
+        val client = FakeClient(
+            releasesPages = { listOf(releaseJson(tag = "android-v0.1.3")) },
+            checksumText = { "$apkSha256  collie-android.apk" },
+            downloadAction = { dest, onProgress ->
+                val current = ++attempt
+                seenPaths.add(dest.absolutePath)
+                if (current == 1) {
+                    onProgress(10L, 100L)
+                    releaseFirst.await()
+                    // Late stale callback after cancellation must not overwrite new state or delete new file.
+                    onProgress(99L, 100L)
+                    throw IOException("late failure after cancel")
+                } else {
+                    dest.writeText(apkPayload)
+                    onProgress(apkPayload.length.toLong(), apkPayload.length.toLong())
+                }
+            },
+        )
+        val installer = FakeInstaller(granted = true)
+        val controller = AppUpdateController(
+            readInstalledVersion = { installed },
+            readRom = { PhoneRom.HYPER_OS },
+            client = client,
+            inspector = inspectorOf(versionCode = 4L),
+            installer = installer,
+            cacheDirectory = tempFolder.newFolder("cache-race"),
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
+        )
+
+        controller.checkForUpdates()
+        advanceUntilIdle()
+        val release = (controller.state.value as AppUpdateState.Available).release
+
+        controller.startDownloadAndInstall(release)
+        advanceUntilIdle()
+        assertTrue(controller.state.value is AppUpdateState.Downloading)
+
+        // Cancel and immediately retry while attempt 1 is still suspended
+        controller.cancelDownload()
+        assertTrue(controller.state.value is AppUpdateState.Available)
+        controller.startDownloadAndInstall(release)
+        releaseFirst.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(2, seenPaths.toSet().size)
+        assertTrue(controller.state.value is AppUpdateState.WaitingSystemConfirm)
+        assertEquals(1, installer.commitCount)
+    }
+
+    @Test
+    fun abortedBeforePromptOrAbandonedMapsToInstallRejectedAndCancelAbandonsSession() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val installed = InstalledAppVersion("0.1.2", 3L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
+        val installer = FakeInstaller(granted = true)
+        val controller = AppUpdateController(
+            readInstalledVersion = { installed },
+            readRom = { PhoneRom.HYPER_OS },
+            client = FakeClient(
+                releasesPages = { listOf(releaseJson(tag = "android-v0.1.3")) },
+                checksumText = { "$apkSha256  collie-android.apk" },
+                downloadAction = { dest, _ -> dest.writeText(apkPayload) },
+            ),
+            inspector = inspectorOf(versionCode = 4L),
+            installer = installer,
+            cacheDirectory = tempFolder.newFolder("cache-abort"),
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
+        )
+
+        controller.checkForUpdates()
+        advanceUntilIdle()
+        val release = (controller.state.value as AppUpdateState.Available).release
+
+        // Aborted BEFORE user confirmation was ever shown -> INSTALL_REJECTED (not INSTALL_CANCELLED!)
+        controller.startDownloadAndInstall(release)
+        advanceUntilIdle()
+        controller.onInstallAborted(1, "Session was abandoned")
+        assertEquals(UpdateFailureKind.INSTALL_REJECTED, (controller.state.value as AppUpdateState.Failed).kind)
+
+        // User cancels out of WaitingSystemConfirm -> abandons active session & returns to Available
+        controller.startDownloadAndInstall(release)
+        advanceUntilIdle()
+        controller.cancelDownload()
+        assertTrue(controller.state.value is AppUpdateState.Available)
+        assertTrue(2 in installer.abandonedSessions)
+    }
+
+    @Test
     fun separatesCheckDownloadVerifyAndSystemRejectedFailures() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val installed = InstalledAppVersion("0.1.2", 3L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
 
-        // 1. Check failure
+        // 1. Mid-pagination check failure -> CHECK_FAILED
         val checkFailController = AppUpdateController(
             readInstalledVersion = { installed },
             readRom = { PhoneRom.HYPER_OS },
             client = FakeClient(
-                releasesJson = { throw IOException("timeout") },
+                releasesPages = { throw IOException("page 2 timeout") },
                 checksumText = { "" },
                 downloadAction = { _, _ -> },
             ),
@@ -253,6 +374,8 @@ class AppUpdateControllerTest {
             installer = FakeInstaller(true),
             cacheDirectory = tempFolder.newFolder("cache-f1"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
         checkFailController.checkForUpdates()
         advanceUntilIdle()
@@ -263,7 +386,7 @@ class AppUpdateControllerTest {
             readInstalledVersion = { installed },
             readRom = { PhoneRom.HYPER_OS },
             client = FakeClient(
-                releasesJson = { releaseJson(includeApk = false) },
+                releasesPages = { listOf(releaseJson(includeApk = false)) },
                 checksumText = { "" },
                 downloadAction = { _, _ -> },
             ),
@@ -271,6 +394,8 @@ class AppUpdateControllerTest {
             installer = FakeInstaller(true),
             cacheDirectory = tempFolder.newFolder("cache-f2"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
         missingApkController.checkForUpdates()
         advanceUntilIdle()
@@ -283,7 +408,7 @@ class AppUpdateControllerTest {
             readInstalledVersion = { installed },
             readRom = { PhoneRom.HYPER_OS },
             client = FakeClient(
-                releasesJson = { releaseJson() },
+                releasesPages = { listOf(releaseJson()) },
                 checksumText = { "$apkSha256  collie-android.apk" },
                 downloadAction = { _, _ -> throw IOException("connection reset") },
             ),
@@ -291,6 +416,8 @@ class AppUpdateControllerTest {
             installer = FakeInstaller(true),
             cacheDirectory = tempFolder.newFolder("cache-f3"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
         dlFailController.checkForUpdates()
         advanceUntilIdle()
@@ -303,7 +430,7 @@ class AppUpdateControllerTest {
             readInstalledVersion = { installed },
             readRom = { PhoneRom.HYPER_OS },
             client = FakeClient(
-                releasesJson = { releaseJson() },
+                releasesPages = { listOf(releaseJson()) },
                 checksumText = { "$apkSha256  collie-android.apk" },
                 downloadAction = { dest, _ -> dest.writeText(apkPayload) },
             ),
@@ -311,6 +438,8 @@ class AppUpdateControllerTest {
             installer = FakeInstaller(true),
             cacheDirectory = tempFolder.newFolder("cache-f4"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
         versionFailController.checkForUpdates()
         advanceUntilIdle()
@@ -325,7 +454,7 @@ class AppUpdateControllerTest {
             readInstalledVersion = { installed },
             readRom = { PhoneRom.HYPER_OS },
             client = FakeClient(
-                releasesJson = { releaseJson() },
+                releasesPages = { listOf(releaseJson()) },
                 checksumText = { "$apkSha256  collie-android.apk" },
                 downloadAction = { dest, _ -> dest.writeText(apkPayload) },
             ),
@@ -333,12 +462,14 @@ class AppUpdateControllerTest {
             installer = FakeInstaller(true),
             cacheDirectory = tempFolder.newFolder("cache-f5"),
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            initiallyForeground = true,
         )
         rejectController.checkForUpdates()
         advanceUntilIdle()
         rejectController.startDownloadAndInstall((rejectController.state.value as AppUpdateState.Available).release)
         advanceUntilIdle()
-        rejectController.onInstallRejected()
+        rejectController.onInstallRejected(1)
         assertEquals(UpdateFailureKind.INSTALL_REJECTED, (rejectController.state.value as AppUpdateState.Failed).kind)
     }
 }

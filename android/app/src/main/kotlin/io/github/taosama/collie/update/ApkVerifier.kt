@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.security.MessageDigest
 
 internal data class InspectedApk(
@@ -62,12 +63,23 @@ internal fun verifyDownloadedApk(
     if (!apkFile.isFile || apkFile.length() <= 0L) {
         return ApkVerificationResult.Rejected(VerifyFailureReason.UNREADABLE_APK)
     }
-    val actualSha256 = sha256Hex(apkFile)
+    val actualSha256 = try {
+        sha256Hex(apkFile)
+    } catch (_: IOException) {
+        return ApkVerificationResult.Rejected(VerifyFailureReason.UNREADABLE_APK)
+    } catch (_: SecurityException) {
+        return ApkVerificationResult.Rejected(VerifyFailureReason.UNREADABLE_APK)
+    }
     if (!constantTimeHexEquals(actualSha256, expectedSha256)) {
         return ApkVerificationResult.Rejected(VerifyFailureReason.SHA256_MISMATCH)
     }
-    val candidate = inspector.inspectArchive(apkFile)
-        ?: return ApkVerificationResult.Rejected(VerifyFailureReason.UNREADABLE_APK)
+    val candidate = try {
+        inspector.inspectArchive(apkFile)
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } ?: return ApkVerificationResult.Rejected(VerifyFailureReason.UNREADABLE_APK)
     if (candidate.packageName != OFFICIAL_PACKAGE_NAME || candidate.packageName != installed.packageName) {
         return ApkVerificationResult.Rejected(VerifyFailureReason.PACKAGE_NAME_MISMATCH)
     }

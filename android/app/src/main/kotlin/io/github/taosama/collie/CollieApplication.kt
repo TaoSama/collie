@@ -20,6 +20,13 @@ class CollieApplication : Application(), DefaultLifecycleObserver {
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
     }
 
-    override fun onStart(owner: LifecycleOwner) = runtime.setForeground(true)
-    override fun onStop(owner: LifecycleOwner) = runtime.setForeground(false)
+    override fun onStart(owner: LifecycleOwner) {
+        runtime.setForeground(true)
+        updates.setForeground(true)
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        runtime.setForeground(false)
+        updates.setForeground(false)
+    }
 }

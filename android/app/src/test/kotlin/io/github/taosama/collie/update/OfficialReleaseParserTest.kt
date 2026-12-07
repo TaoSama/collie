@@ -103,7 +103,27 @@ class OfficialReleaseParserTest {
         assertEquals(universal, selectOfficialApkAsset(listOf(xiaomiLegacy, vivoLegacy, universal), version, PhoneRom.ORIGIN_OS))
         assertEquals(xiaomiLegacy, selectOfficialApkAsset(listOf(xiaomiLegacy, vivoLegacy), version, PhoneRom.HYPER_OS))
         assertEquals(vivoLegacy, selectOfficialApkAsset(listOf(xiaomiLegacy, vivoLegacy), version, PhoneRom.ORIGIN_OS))
+        assertEquals(vivoLegacy, selectOfficialApkAsset(listOf(vivoLegacy), version, PhoneRom.HYPER_OS))
+        assertEquals(xiaomiLegacy, selectOfficialApkAsset(listOf(xiaomiLegacy), version, PhoneRom.ORIGIN_OS))
         assertNull(selectOfficialApkAsset(listOf(unsigned), version, PhoneRom.HYPER_OS))
+    }
+
+    @Test
+    fun parsesTrustedNextPageLinkAndSelectsHighestAcrossMultiplePages() {
+        val nextHeader = """<https://api.github.com/repos/TaoSama/collie/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repos/TaoSama/collie/releases?per_page=100&page=3>; rel="last""""
+        assertEquals(
+            "https://api.github.com/repos/TaoSama/collie/releases?per_page=100&page=2",
+            parseNextReleasesPageUrl(nextHeader),
+        )
+        assertNull(parseNextReleasesPageUrl("""<https://evil.example.com/repos/TaoSama/collie/releases?page=2>; rel="next""""))
+        assertNull(parseNextReleasesPageUrl("""<https://api.github.com/repos/Other/collie/releases?page=2>; rel="next""""))
+        assertNull(parseNextReleasesPageUrl("""<http://api.github.com/repos/TaoSama/collie/releases?page=2>; rel="next""""))
+
+        val page1 = """[{"tag_name":"v2026.1207.9","draft":false,"prerelease":false,"html_url":"https://github.com/TaoSama/collie/releases/tag/v2026.1207.9","body":"Hub","assets":[]}]"""
+        val page2 = """[{"tag_name":"android-v0.1.3","draft":false,"prerelease":false,"html_url":"https://github.com/TaoSama/collie/releases/tag/android-v0.1.3","body":"- Page 2 release","assets":[{"name":"collie-android.apk","size":100,"browser_download_url":"https://github.com/TaoSama/collie/releases/download/android-v0.1.3/collie-android.apk"},{"name":"SHA256SUMS","size":64,"browser_download_url":"https://github.com/TaoSama/collie/releases/download/android-v0.1.3/SHA256SUMS"}]}]"""
+        val selected = selectHighestOfficialRelease(listOf(page1, page2), PhoneRom.HYPER_OS)
+        assertNotNull(selected)
+        assertEquals(SemVer(0, 1, 3), selected!!.version)
     }
 
     @Test

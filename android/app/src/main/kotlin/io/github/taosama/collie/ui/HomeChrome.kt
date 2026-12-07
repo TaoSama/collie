@@ -145,7 +145,8 @@ internal fun syncPillTone(
 ): SyncPillTone = when {
     syncing -> SyncPillTone.INFO
     status == SyncStatus.OFFLINE -> SyncPillTone.ATTN
-    lastSyncAt != null && Duration.between(lastSyncAt, now).toMinutes() < 1 -> SyncPillTone.OK
+    status == SyncStatus.SYNCED && lastSyncAt != null && Duration.between(lastSyncAt, now).toMinutes() < 1 ->
+        SyncPillTone.OK
     else -> SyncPillTone.MUTED
 }
 

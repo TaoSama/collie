@@ -1,11 +1,13 @@
 package io.github.taosama.collie.update
 
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.provider.Settings
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -13,11 +15,15 @@ import java.io.FileInputStream
 import java.io.IOException
 
 internal const val ACTION_UPDATE_INSTALL_RESULT = "io.github.taosama.collie.action.UPDATE_INSTALL_RESULT"
+internal const val INVALID_INSTALL_SESSION_ID = -1
+private const val INSTALLER_TAG = "CollieUpdate"
 
 internal interface ApkInstallerBridge {
     fun canRequestPackageInstalls(): Boolean
     fun unknownSourcesSettingsIntent(): Intent
     suspend fun commitInstall(apkFile: File): Int
+    fun launchConfirmIntent(confirmIntent: Intent): Boolean
+    fun abandonSession(sessionId: Int)
 }
 
 internal class AndroidApkInstallerBridge(private val context: Context) : ApkInstallerBridge {
@@ -67,5 +73,22 @@ internal class AndroidApkInstallerBridge(private val context: Context) : ApkInst
             }
             throw error
         }
+    }
+
+    override fun launchConfirmIntent(confirmIntent: Intent): Boolean = try {
+        val launchable = Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(launchable)
+        true
+    } catch (error: ActivityNotFoundException) {
+        Log.w(INSTALLER_TAG, "System install confirmation unavailable", error)
+        false
+    } catch (error: SecurityException) {
+        Log.w(INSTALLER_TAG, "System install confirmation inaccessible", error)
+        false
+    }
+
+    override fun abandonSession(sessionId: Int) {
+        if (sessionId == INVALID_INSTALL_SESSION_ID) return
+        runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
     }
 }

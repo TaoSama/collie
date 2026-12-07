@@ -1,7 +1,7 @@
 package io.github.taosama.collie.ui
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -59,7 +59,7 @@ internal fun SettingsUpdateSection(
         onCancel = controller::cancelDownload,
         onOpenUnknownSources = { openIntent(controller.unknownSourcesIntent()) },
         onContinueInstall = controller::retrySystemInstall,
-        onOpenReleaseNotes = { url -> openIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url))) },
+        onOpenReleaseNotes = { url -> openIntent(Intent(Intent.ACTION_VIEW, url.toUri())) },
     )
 }
 
@@ -291,6 +291,16 @@ private fun ExpandedUpdateBody(
         }
         is AppUpdateState.WaitingSystemConfirm -> {
             SettingsDetail(stringResource(R.string.update_waiting_confirm_detail))
+            UpdateActionRow {
+                CompanionButton(stringResource(R.string.companion_cancel), onCancel)
+                if (state.hasPendingConfirm) {
+                    CompanionButton(
+                        text = stringResource(R.string.update_continue_install),
+                        onClick = onContinueInstall,
+                        primary = true,
+                    )
+                }
+            }
         }
         is AppUpdateState.Installed -> {
             UpdateNoticeStrip(

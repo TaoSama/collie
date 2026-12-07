@@ -16,6 +16,8 @@ private val TRUSTED_DOWNLOAD_HOSTS = setOf(
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 )
+private val NEXT_LINK_REGEX = Regex("""<([^>]+)>\s*;\s*rel="next"""")
+private const val OFFICIAL_RELEASES_API_PATH = "/repos/$OFFICIAL_REPO_PATH/releases"
 private const val MAX_NOTE_LINES = 4
 
 internal fun parseAndroidTag(tag: String): SemVer? {
@@ -39,21 +41,38 @@ internal fun isCandidateVersionNewer(installed: InstalledAppVersion, candidate: 
     return candidate > current
 }
 
-internal fun selectHighestOfficialRelease(releasesJson: String, rom: PhoneRom): OfficialRelease? {
-    val array = try {
-        JSONArray(releasesJson)
-    } catch (_: JSONException) {
-        throw IOException("Invalid GitHub Releases JSON")
-    }
+internal fun selectHighestOfficialRelease(releasesJson: String, rom: PhoneRom): OfficialRelease? =
+    selectHighestOfficialRelease(listOf(releasesJson), rom)
+
+internal fun selectHighestOfficialRelease(releasesPages: List<String>, rom: PhoneRom): OfficialRelease? {
     var best: OfficialRelease? = null
-    for (index in 0 until array.length()) {
-        val entry = array.optJSONObject(index) ?: continue
-        val parsed = parseReleaseEntry(entry, rom) ?: continue
-        if (best == null || parsed.version > best.version) {
-            best = parsed
+    for (releasesJson in releasesPages) {
+        val array = try {
+            JSONArray(releasesJson)
+        } catch (_: JSONException) {
+            throw IOException("Invalid GitHub Releases JSON")
+        }
+        for (index in 0 until array.length()) {
+            val entry = array.optJSONObject(index) ?: continue
+            val parsed = parseReleaseEntry(entry, rom) ?: continue
+            if (best == null || parsed.version > best.version) {
+                best = parsed
+            }
         }
     }
     return best
+}
+
+internal fun parseNextReleasesPageUrl(linkHeader: String?): String? {
+    if (linkHeader.isNullOrBlank()) return null
+    val rawNext = NEXT_LINK_REGEX.find(linkHeader)?.groupValues?.get(1)?.trim() ?: return null
+    val parsed = rawNext.toHttpUrlOrNull() ?: return null
+    val valid = parsed.isHttps &&
+        parsed.host.equals("api.github.com", ignoreCase = true) &&
+        parsed.encodedPath.equals(OFFICIAL_RELEASES_API_PATH, ignoreCase = true) &&
+        parsed.username.isEmpty() &&
+        parsed.password.isEmpty()
+    return if (valid) parsed.toString() else null
 }
 
 private fun parseReleaseEntry(entry: JSONObject, rom: PhoneRom): OfficialRelease? {
@@ -98,8 +117,8 @@ internal fun selectOfficialApkAsset(
     val xiaomiLegacy = "collie-xiaomi-release-v$version.apk"
     val vivoLegacy = "collie-vivo-release-v$version.apk"
     val preferredOrder = when {
-        rom == PhoneRom.ORIGIN_OS -> listOf(vivoLegacy)
-        rom.isXiaomi -> listOf(xiaomiLegacy)
+        rom == PhoneRom.ORIGIN_OS -> listOf(vivoLegacy, xiaomiLegacy)
+        rom.isXiaomi -> listOf(xiaomiLegacy, vivoLegacy)
         else -> listOf(xiaomiLegacy, vivoLegacy)
     }
     for (allowedName in preferredOrder) {

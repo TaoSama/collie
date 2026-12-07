@@ -102,4 +102,15 @@ class ApkVerifierTest {
         val result = verifyDownloadedApk(apk, sha, installedOfficial, inspectorOf(archive))
         assertEquals(ApkVerificationResult.Rejected(VerifyFailureReason.SIGNATURE_MISMATCH), result)
     }
+
+    @Test
+    fun mapsInspectorSecurityExceptionToUnreadableApk() {
+        val (apk, sha) = fakeApk()
+        val throwingInspector = object : ApkInspector {
+            override fun inspectArchive(apkFile: File): InspectedApk? = throw SecurityException("denied")
+            override fun installedSigners(packageName: String): Set<String> = setOf(officialSigner)
+        }
+        val result = verifyDownloadedApk(apk, sha, installedOfficial, throwingInspector)
+        assertEquals(ApkVerificationResult.Rejected(VerifyFailureReason.UNREADABLE_APK), result)
+    }
 }
