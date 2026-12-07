@@ -8,12 +8,15 @@ import io.github.taosama.collie.data.HubApi
 import io.github.taosama.collie.data.HubCredentials
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -136,47 +139,47 @@ class SharedSuperReadTest {
             val newSession = PairedSession(HubCredentials("https://hub.example", "new", "tok2"))
 
             val oldEntered = CompletableDeferred<Unit>()
-            val oldGate = CompletableDeferred<Unit>()
-            val newReads = AtomicInteger()
-            val newGate = CompletableDeferred<Unit>()
-            val secondJoined = CompletableDeferred<Unit>()
+            val firstReads = AtomicInteger()
+            val secondReads = AtomicInteger()
+            val firstGate = CompletableDeferred<Unit>()
+            var secondNew: Deferred<VersionedSuper>? = null
 
-            // Start an active read on oldSession whose cancellation callback synchronously triggers
-            // a second caller on newSession right before the first newSession caller calls start().
-            val oldJob = async {
+            val oldJob = async(start = CoroutineStart.UNDISPATCHED) {
                 shared.await(oldSession) {
-                    oldEntered.complete(Unit)
-                    try {
-                        oldGate.await()
-                    } finally {
-                        // Fires inside stale.cancel(), after newSession entry is published but before start()!
-                        secondJoined.complete(Unit)
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        // Runs synchronously inside stale?.cancel() AFTER newSession's LAZY entry
+                        // is published and strictly BEFORE firstNew reaches entry.deferred.start().
+                        cont.invokeOnCancellation {
+                            secondNew = scope.async(start = CoroutineStart.UNDISPATCHED) {
+                                shared.await(newSession) {
+                                    secondReads.incrementAndGet()
+                                    VersionedSuper(3L, JSONObject().put("pending", JSONArray()))
+                                }
+                            }
+                        }
+                        oldEntered.complete(Unit)
                     }
                     VersionedSuper(1L, JSONObject())
                 }
             }
             oldEntered.await()
 
-            val firstNew = async {
+            val firstNew = async(start = CoroutineStart.UNDISPATCHED) {
                 shared.await(newSession) {
-                    newReads.incrementAndGet()
-                    newGate.await()
+                    firstReads.incrementAndGet()
+                    firstGate.await()
                     VersionedSuper(2L, JSONObject().put("pending", JSONArray()))
                 }
             }
-            secondJoined.await()
-            val secondNew = async {
-                shared.await(newSession) {
-                    newReads.incrementAndGet()
-                    VersionedSuper(3L, JSONObject().put("pending", JSONArray()))
-                }
+            val joined = requireNotNull(secondNew) {
+                "secondNew must launch synchronously inside stale.cancel() before LAZY start()"
             }
-            delay(80)
-            newGate.complete(Unit)
+            firstGate.complete(Unit)
 
             val r1 = firstNew.await()
-            val r2 = secondNew.await()
-            assertEquals("concurrent new-session callers must share one read", 1, newReads.get())
+            val r2 = joined.await()
+            assertEquals("first caller executes the shared read once", 1, firstReads.get())
+            assertEquals("second caller joining pre-start LAZY entry must not start a duplicate read", 0, secondReads.get())
             assertEquals(r1.version, r2.version)
             runCatching { oldJob.await() }
             Unit
