@@ -137,16 +137,21 @@
 
   // The topics the chat shows: the hub's list, plus older ones the loaded
   // history carries. Each knows the entries of it that are loaded.
-  function buildTopics(views, entries) {
+  function buildTopics(views, entries, { pending, activePending } = {}) {
     const topics = new Map();
     const eff = effectiveTopics(entries);
     for (const v of views || []) {
       const lastChatAt = v.last_chat_at || v.latest || "";
+      const vPending = Array.isArray(v.pending_ids) ? v.pending_ids.filter(Boolean)
+        : v.pending_id ? [v.pending_id] : [];
       topics.set(v.name, {
         ...v,
         color: colorOf(v.name),
         last_chat_at: lastChatAt,
         latest: lastChatAt,
+        done_at: v.done_at || "",
+        pendingIds: vPending,
+        pendingId: v.pending_id || vPending.at(-1) || "",
         ids: [],
         latestEntry: null,
         latestChatEntry: null,
@@ -166,6 +171,9 @@
           count: 0,
           latest: lastChatAt,
           last_chat_at: lastChatAt,
+          done_at: "",
+          pendingIds: [],
+          pendingId: "",
           ids: [],
           latestEntry: null,
           latestChatEntry: null,
@@ -183,6 +191,22 @@
         if (!t.latestChatEntry || compareExactTime(e.at, t.latestChatEntry.at) >= 0) t.latestChatEntry = e;
       }
       if (t.old) t.count = t.ids.length;
+    }
+    if (Array.isArray(pending) || Array.isArray(activePending)) {
+      const serverIds = new Set((pending || []).map((p) => p?.id).filter(Boolean));
+      const activeIds = new Set((activePending || []).map((p) => p?.id).filter(Boolean));
+      for (const t of topics.values()) {
+        const known = [];
+        const addKnown = (id) => { if (id && !known.includes(id)) known.push(id); };
+        for (const id of t.pendingIds || []) addKnown(id);
+        for (const id of t.ids) if (serverIds.has(id) || activeIds.has(id)) addKnown(id);
+        const live = known.filter((id) => activeIds.has(id));
+        t.pendingIds = live;
+        t.pendingId = live.at(-1) || "";
+        if (t.state === "pending" && !t.pendingId && known.some((id) => serverIds.has(id))) {
+          t.state = "doing";
+        }
+      }
     }
     return topics;
   }
@@ -225,10 +249,34 @@
     return `<div class="ptg">${groups}${empty}${foot}</div>`;
   }
 
+  const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const pad2 = (n) => String(n).padStart(2, "0");
+  function validTime(at) {
+    if (!at) return null;
+    const d = new Date(at);
+    return Number.isNaN(d.getTime()) || d.getFullYear() <= 2000 ? null : d;
+  }
+  function defaultDoneTime(at) {
+    const d = validTime(at);
+    if (!d) return "";
+    const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const now = new Date(), y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    if (d.toDateString() === now.toDateString()) return hm;
+    if (d.getFullYear() === now.getFullYear() && d.toDateString() === y.toDateString()) {
+      return `${tx("common.yesterday", "昨天")} ${hm}`;
+    }
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const day = globalThis.CollieI18n?.isEn?.()
+      ? `${EN_MONTHS[d.getMonth()]} ${d.getDate()}${sameYear ? "" : `, ${d.getFullYear()}`}`
+      : `${sameYear ? "" : d.getFullYear() + "年"}${d.getMonth() + 1}月${d.getDate()}日`;
+    return `${day} ${hm}`;
+  }
+
   // The bar above the composer: a chip per active topic (click selected again
   // to clear), the color toggle, and the full list folded under 话题 N.
   const icon = (name) => window.collieIcons.svg(name);
-  function barHTML(topics, { filter = "", open = false, washes = true, shown = 0 }, esc) {
+  function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null }, esc) {
     const chips = activeTopics(topics, filter), act = activeTopics(topics), hist = doneTopics(topics);
     const chip = (t) => {
       const on = filter === t.name;
@@ -236,20 +284,37 @@
       const aria = on ? tx("topic.chipClear", "{name}，再次点击返回全部", { name: t.name }) : t.name;
       return `<button type="button" class="ptx-chip${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span>${esc(t.name)}</span>${xMark}</span></button>`;
     };
+    const fmtTime = typeof formatTime === "function" ? formatTime : defaultDoneTime;
+    const statusPill = (t) => {
+      if (t.state === "pending") return `<span class="tp-st wait"><span class="dot blocked"></span>${esc(tx("task.st.wait", "等你"))}</span>`;
+      if (t.state === "doing") return `<span class="tp-st work"><span class="dot working"></span>${esc(tx("task.st.work", "在做"))}</span>`;
+      const at = t.done_at || "";
+      if (!validTime(at)) return "";
+      const label = fmtTime(at);
+      return label ? `<time class="tp-time pt-row-time" datetime="${esc(at)}">${esc(label)}</time>` : "";
+    };
     // A finished topic is mostly out of the chat window: read it in the panel.
     const row = (t) => {
       const isCur = filter === t.name;
-      const tail = isCur ? `<span class="pt-row-check" aria-hidden="true">${icon("check")}</span>` : cue(t);
-      return `<button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span></span>${tail}</button>`;
+      const check = isCur ? `<span class="pt-row-check" aria-hidden="true">${icon("check")}</span>` : "";
+      const tailBody = `${statusPill(t)}${check}`;
+      const tail = tailBody ? `<span class="pt-row-tail">${tailBody}</span>` : "";
+      return `<button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span></span>${tail}</button>`;
     };
-    const sec = (label, list) => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh">${esc(label)} <small>${list.length}</small></div>${list.map(row).join("")}</div>` : "";
+    const waitCount = act.filter((x) => x.state === "pending").length;
+    const workCount = act.filter((x) => x.state === "doing").length;
+    const tallyParts = [];
+    if (waitCount) tallyParts.push(`<span class="wait">${waitCount} ${esc(tx("task.st.wait", "等你"))}</span>`);
+    if (workCount) tallyParts.push(`<span>${workCount} ${esc(tx("task.st.work", "在做"))}</span>`);
+    const activeTally = tallyParts.length ? `<span class="ptx-bar-tally">${tallyParts.join("")}</span>` : "";
+    const sec = (label, list, tally = "") => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh"><span>${esc(label)}</span><small>${list.length}</small>${tally}</div>${list.map(row).join("")}</div>` : "";
     const t = filter && topics.get(filter);
-    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button><button type="button" class="pt-link" data-ptx-filter="">${esc(tx("topic.viewAll", "看全部"))}</button></span></div>` : "";
+    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button></span></div>` : "";
     const allTop = filter ? `<div class="pt-row-all"><button type="button" class="pt-row" data-ptx-filter=""><span class="pt-row-main"><span class="pt-row-title">${esc(tx("topic.allChats", "全部对话"))}</span><span class="pt-row-sub">${esc(tx("topic.allChatsSub", "显示主聊天里的全部消息与话题色卡"))}</span></span><span class="pt-cue">${esc(tx("topic.backToAll", "返回全量"))}</span></button></div>` : "";
-    const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${allTop}${sec(STATE_LABEL.pending, act.filter((x) => x.state === "pending"))}${sec(STATE_LABEL.doing, act.filter((x) => x.state === "doing"))}${sec(STATE_LABEL.done, hist)}</div>` : "";
+    const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${allTop}${sec(tx("task.tabActive", "进行中"), act, activeTally)}${sec(STATE_LABEL.done, hist)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
     const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));
-    return `${panel}${note}<div class="ptx-bar-row${filter ? " has-filter" : ""}"><div class="ptx-chips">${chips.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "eye" : "eye-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
+    return `${panel}${note}<div class="ptx-bar-row${filter ? " has-filter" : ""}"><div class="ptx-chips">${chips.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "droplet" : "droplet-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
   }
 
   // A file in memory as read-only source lines, the given one marked.
@@ -259,7 +324,6 @@
     const lines = String(text || "").split("\n").map((l, i) => `<span class="pt-src-l${i + 1 === line ? " on" : ""}" data-n="${i + 1}">${esc(l) || " "}</span>`).join("");
     return `<div class="pt-run-meta">${note}</div><pre class="pt-src">${lines}</pre>`;
   }
-
   // Topic reader header metadata and message rows (pure markup).
   function topicMetaHTML(t, n, okr, esc) {
     const goal = okr?.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => x.it.topic === t.name);

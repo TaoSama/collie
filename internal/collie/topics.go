@@ -114,6 +114,9 @@ type topicView struct {
 	Count      int       `json:"count"`
 	Latest     time.Time `json:"latest,omitzero"`
 	LastChatAt time.Time `json:"last_chat_at,omitzero"`
+	DoneAt     time.Time `json:"done_at,omitzero"`
+	PendingID  string    `json:"pending_id,omitempty"`
+	PendingIDs []string  `json:"pending_ids,omitempty"`
 	Worker     string    `json:"worker,omitempty"` // the latest worker on it
 }
 
@@ -174,8 +177,13 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			out[i].Latest = e.At
 		}
 		out[i].State = topicPending
+		if !slices.Contains(out[i].PendingIDs, p.ID) {
+			out[i].PendingIDs = append(out[i].PendingIDs, p.ID)
+		}
+		out[i].PendingID = p.ID
 	}
-	var latestWorker = map[string]*Worker{}
+	latestWorker := map[string]*Worker{}
+	workerDoneAt := map[string]time.Time{}
 	for _, w := range sp.st.Workers {
 		if w.Topic == "" {
 			continue
@@ -190,6 +198,9 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		if workerRunning(w) && out[i].State != topicPending { // any worker still on it, not only the latest
 			out[i].State = topicDoing
 		}
+		if !workerRunning(w) && !w.EndedAt.IsZero() && w.EndedAt.After(workerDoneAt[w.Topic]) {
+			workerDoneAt[w.Topic] = w.EndedAt
+		}
 		if l := latestWorker[w.Topic]; l == nil || w.CreatedAt.After(l.CreatedAt) || w.CreatedAt.Equal(l.CreatedAt) && w.Name > l.Name {
 			latestWorker[w.Topic] = w
 			out[i].Worker = w.Name
@@ -202,6 +213,18 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		if at := sp.topicChatAtLocked(out[i].Name, out[i].LastChatAt); !at.IsZero() {
 			out[i].LastChatAt = at
 			out[i].Latest = at
+		}
+		if out[i].State == topicDone {
+			doneAt := workerDoneAt[out[i].Name]
+			if cached := sp.topicDoneAt[out[i].Name]; cached.After(doneAt) {
+				doneAt = cached
+			}
+			if !doneAt.IsZero() {
+				out[i].DoneAt = doneAt
+				sp.recordTopicDoneAtLocked(out[i].Name, doneAt)
+			}
+		} else {
+			sp.clearTopicDoneAtLocked(out[i].Name)
 		}
 	}
 	slices.SortFunc(out, func(a, b topicView) int {

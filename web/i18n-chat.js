@@ -296,7 +296,6 @@
     "topic.archived": ["已归档", "Archived"],
     "topic.onlyViewing": ["只看「{name}」· {n} 条", "Showing \"{name}\" · {n}"],
     "topic.readInPanel": ["在面板里读", "Read in panel"],
-    "topic.viewAll": ["看全部", "Show all"],
     "topic.all": ["全部", "All"],
     "topic.allChats": ["全部对话", "All messages"],
     "topic.allChatsSub": ["显示主聊天里的全部消息与话题色卡", "Show all chat messages and topic cards"],

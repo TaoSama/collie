@@ -119,6 +119,13 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
   assert.equal(layout.get("--pending-list-lift"), "36px");
   assert.ok((208 - 6) - 91 >= headRect.bottom + 6);
 
+  // In-flow .ptx-bar-panel expands #ptx-bar upward, but metrics stay anchored to .ptx-bar-row (no collapse loop).
+  const anchorRow = { getBoundingClientRect: () => ({ top: 208, height: 28 }) };
+  ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 109, height: 127 }), querySelector: (s) => s.includes(".ptx-bar-row") ? anchorRow : null };
+  resizeCb();
+  assert.equal(layout.get("--composer-overlay-max"), "91px");
+  assert.equal(layout.get("--pending-list-lift"), "36px");
+
   // Landscape 844x390 filtered (.ptx-bar-note adds 24px): ptxTop=184 -> avail 67px, lift 60px.
   ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 184, height: 52 }) };
   resizeCb();
@@ -172,9 +179,10 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
   assert.match(decCSS, /\.main:has\(>\s*#decided:not\(\[hidden\]\)\)\s*>\s*#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--decided-h,\s*48px\)\s*\+\s*16px\)/);
   assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#decided:not\(\[hidden\]\)\)\s*>\s*#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*var\(--decided-h,\s*48px\)\s*\+\s*24px\)/);
 
-  // #6 & #9 overlays use dynamic --composer-overlay-max and --pending-list-lift.
+  // #6 & #9 topic panel expands in-flow with dynamic --composer-overlay-max; pending-list lifts over #ptx-bar.
   assert.match(topicsCSS, /\.ptx-bar\s*\{[^}]*position:\s*relative/);
-  assert.match(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*position:\s*absolute;[^}]*max-height:\s*min\(300px,\s*calc\(var\(--vh,\s*100vh\)\s*\*\s*\.46\),\s*var\(--composer-overlay-max,\s*46vh\)\)/);
+  assert.match(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*margin-bottom:\s*8px;[^}]*max-height:\s*min\(300px,\s*calc\(var\(--vh,\s*100vh\)\s*\*\s*\.46\),\s*var\(--composer-overlay-max,\s*46vh\)\)/);
+  assert.doesNotMatch(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*position:\s*absolute/);
   assert.match(composerCSS, /\.pending-list\s*\{[^}]*max-height:\s*min\(172px,\s*36vh,\s*var\(--composer-overlay-max,\s*36vh\)\)/);
   assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\)\s+\.pending-list\s*\{[^}]*var\(--pending-list-lift,\s*36px\)\s*\+\s*6px/);
 
@@ -333,7 +341,9 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
     const checkOverlay = async (sel) => page.evaluate((s) => {
       const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
       const hs = document.querySelector("#collie-hdr-slots .hs-trigger").getBoundingClientRect();
-      const ptx = document.querySelector("#ptx-bar").getBoundingClientRect();
+      const ptx = (s === ".ptx-bar-panel"
+        ? document.querySelector("#ptx-bar .ptx-bar-note, #ptx-bar .ptx-bar-row")
+        : document.querySelector("#ptx-bar")).getBoundingClientRect();
       const ov = document.querySelector(s).getBoundingClientRect();
       const hit = document.elementFromPoint(hs.left + hs.width / 2, hs.top + hs.height / 2);
       return {
@@ -347,7 +357,7 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
     await page.waitForSelector(".ptx-bar-panel");
     const tp1 = await checkOverlay(".ptx-bar-panel");
     const vhAfterTp1 = await viewerH();
-    assert.ok(tp1.headGap >= 4 && tp1.ptxGap >= 4 && tp1.hitsTrigger && Math.abs(vhAfterTp1 - vhBefore) <= 0.5, JSON.stringify({ tp1, vhBefore, vhAfterTp1 }));
+    assert.ok(tp1.headGap >= 4 && tp1.ptxGap >= 4 && tp1.hitsTrigger && vhAfterTp1 < vhBefore, JSON.stringify({ tp1, vhBefore, vhAfterTp1 }));
     await page.click("[data-ptx-bar-toggle]");
     await page.click("[data-toggle-pending]");
     await page.waitForSelector("#pending-list:not([hidden])");
@@ -361,7 +371,7 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
     await page.waitForSelector(".ptx-bar-panel");
     const tp2 = await checkOverlay(".ptx-bar-panel");
     const vhFilteredAfter = await viewerH();
-    assert.ok(tp2.headGap >= 4 && tp2.ptxGap >= 4 && tp2.hitsTrigger && Math.abs(vhFilteredAfter - vhFilteredBefore) <= 0.5, JSON.stringify({ tp2, vhFilteredBefore, vhFilteredAfter }));
+    assert.ok(tp2.headGap >= 4 && tp2.ptxGap >= 4 && tp2.hitsTrigger && vhFilteredAfter < vhFilteredBefore, JSON.stringify({ tp2, vhFilteredBefore, vhFilteredAfter }));
     await page.click("[data-ptx-bar-toggle]");
     await page.click("[data-toggle-pending]");
     await page.waitForSelector("#pending-list:not([hidden])");

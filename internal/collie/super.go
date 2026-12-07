@@ -88,6 +88,8 @@ type Super struct {
 	topicChatAt             map[string]time.Time // latest real chat time per topic, independent of memory trim
 	topicChatChecked        map[string]bool      // topics already checked in SQLite for historical chat time
 	topicChatDirty          bool
+	topicDoneAt             map[string]time.Time // authoritative completion time per topic when explicitly closed
+	topicDoneDirty          bool
 	taskIndexAt    time.Time            // last refresh of the generated task index
 	remindLookAt   time.Time            // when to look again for the daily reminder
 	notifyBuf      []notice
@@ -219,10 +221,7 @@ func (sp *Super) flushLocked() error {
 	}
 	sp.holdPendingLocked(time.Now()) // what still waits on you outlives the trim
 	sp.preserveTopicChatBeforeTrimLocked()
-	if err := saveState(sp.db, sp.st, sp.deletedTimers); err != nil {
-		return err
-	}
-	if err := sp.saveTopicChatAtLocked(); err != nil {
+	if err := sp.saveStateWithTopicMetaLocked(); err != nil {
 		return err
 	}
 	sp.st.trim() // history beyond the working set stays in SQLite
@@ -241,7 +240,9 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	sp.tagEntryLocked(e)
 	sp.recordTopicChatEntryLocked(e)
+	applyDone := sp.prepareEntryTopicDoneLocked(e)
 	sp.st.Entries = append(sp.st.Entries, e)
+	applyDone()
 	if isMainChatMessage(e) {
 		sp.mainRead.Latest = e.ID
 		if sp.mainRead.Unread == 0 {
