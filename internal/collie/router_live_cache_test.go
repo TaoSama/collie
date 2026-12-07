@@ -129,6 +129,11 @@ func TestSuperStateInvalidatesRouterCacheOnCloseSwitchAndStaleReply(t *testing.T
 				Method string `json:"method"`
 			}
 			_ = json.Unmarshal(sc.Bytes(), &req)
+			if req.Method == "workspace.get" {
+				resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"workspace": map[string]any{"workspace_id": "old"}}})
+				_, _ = c2.Write(append(resp, '\n'))
+				return
+			}
 			if req.Method == "workspace.close" {
 				resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{}})
 				_, _ = c2.Write(append(resp, '\n'))
@@ -283,6 +288,11 @@ func TestSuperStateCloseClearsWatchSnapAndRejectsPreCloseDirectReply(t *testing.
 				Method string `json:"method"`
 			}
 			_ = json.Unmarshal(sc.Bytes(), &req)
+			if req.Method == "workspace.get" {
+				resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"workspace": map[string]any{"workspace_id": "old"}}})
+				_, _ = c2.Write(append(resp, '\n'))
+				return
+			}
 			if req.Method == "workspace.close" {
 				resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{}})
 				_, _ = c2.Write(append(resp, '\n'))
@@ -375,6 +385,11 @@ func TestSuperStateTargetEOFWithSlowPeerAndInFlightCloseDirectReply(t *testing.T
 				Method string `json:"method"`
 			}
 			_ = json.Unmarshal(sc.Bytes(), &req)
+			if req.Method == "workspace.get" {
+				resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"workspace": map[string]any{"workspace_id": "old"}}})
+				_, _ = c2.Write(append(resp, '\n'))
+				return
+			}
 			if req.Method == "workspace.close" {
 				resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{}})
 				_, _ = c2.Write(append(resp, '\n'))

@@ -347,10 +347,12 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 				closeWildcard = true
 			}
 		}
-		if isLegacyCloseAlias(method, localID) {
-			if resolved, ok := h.resolveCloseTarget(ctx, mc, method, localID); ok {
+		if localID != "" && !isCanonicalCloseID(method, localID) {
+			if resolved, authoritative, ok := h.resolveCloseTarget(ctx, mc, method, localID); ok {
 				closeLocalID = resolved
-				p[idKey] = resolved
+				if authoritative {
+					p[idKey] = resolved
+				}
 			} else {
 				closeWildcard = true
 			}
