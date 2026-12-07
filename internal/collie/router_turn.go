@@ -214,7 +214,7 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 	turn := sp.routerTurn
 	switch {
 	case turn != nil && len(turn.Rejected) > 0:
-		return !time.Now().Before(turn.RetryAt) && slices.Contains(turn.Rejected, t.ID)
+		return !sp.now().Before(turn.RetryAt) && slices.Contains(turn.Rejected, t.ID)
 	case turn != nil && turn.Pane != pane:
 		return t.ID == turn.Handoff && pane == turn.HandoffPane
 	case isRouterHandoff(t):
@@ -256,7 +256,7 @@ func (turn *routerTurn) problem() string {
 	switch {
 	case kind == stopPayload:
 		return routerPayloadStopNotice
-	case class == routerErrRegionTransient:
+	case class == routerErrRegion:
 		return "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。"
 	default:
 		return "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。"

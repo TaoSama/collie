@@ -104,7 +104,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			log.Printf("router rejected delivery (%s %d/%d), retrying silently in %s: %s", class.logLabel(), next.Retries, len(waits), wait, reason)
 		} else {
 			attempts := next.Retries
-			if class == routerErrPermanent {
+			if class == routerErrPermanent || class == routerErrRegion {
 				attempts = 0
 			}
 			next.Rejected = nil

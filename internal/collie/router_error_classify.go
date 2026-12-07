@@ -11,18 +11,18 @@ import (
 type routerErrorClass int
 
 const (
-	routerErrServerTransient routerErrorClass = iota // upstream 5xx / 429 burst / overload / network / timeout
+	routerErrServerTransient routerErrorClass = iota // upstream 5xx (except 505) / 429 burst / overload / network / timeout
 	routerErrQuickTransient                          // local executor state glitch / canceled / aborted / empty conv id
-	routerErrRegionTransient                         // region-restricted 400 (proxy node drift): 1 short silent retry
-	routerErrPermanent                               // deterministic auth / 413 / model / bad-request / not-installed
+	routerErrRegion                                  // region-restricted 400 / proxy region mismatch: 0 retries with proxy hint
+	routerErrPermanent                               // deterministic auth / 413 / 505 / model / bad-request / not-installed
 )
 
 func (c routerErrorClass) logLabel() string {
 	switch c {
 	case routerErrQuickTransient:
 		return "transient-cancel"
-	case routerErrRegionTransient:
-		return "transient-region"
+	case routerErrRegion:
+		return "region-restricted"
 	case routerErrPermanent:
 		return "permanent"
 	default:
@@ -207,16 +207,18 @@ func classifyRouterFailure(msg string) (routerErrorClass, agentStop) {
 			return routerErrPermanent, stopPayload
 		case code == 400:
 			if isRegionRestrictedError(s) {
-				return routerErrRegionTransient, stopBlip
+				return routerErrRegion, stopBlip
 			}
 			if agentPayloadRe.MatchString(s) {
 				return routerErrPermanent, stopPayload
 			}
 			return routerErrPermanent, stopBlip
-		case code == 401 || code == 402 || code == 403 || code == 407:
+		case code == 401 || code == 403 || code == 407:
 			return routerErrPermanent, stopHandOff
 		case code == 429:
 			return routerErrServerTransient, stopQuota
+		case code == 505:
+			return routerErrPermanent, stopBlip
 		case code == 408 || (code >= 500 && code <= 599):
 			return routerErrServerTransient, stopBlip
 		case code >= 400 && code <= 499:
@@ -227,7 +229,7 @@ func classifyRouterFailure(msg string) (routerErrorClass, agentStop) {
 		return routerErrPermanent, stopPayload
 	}
 	if isRegionRestrictedError(s) {
-		return routerErrRegionTransient, stopBlip
+		return routerErrRegion, stopBlip
 	}
 	if routerPermanentErrRe.MatchString(s) {
 		if routerAuthErrRe.MatchString(s) {
@@ -263,7 +265,7 @@ func routerTurnFailClass(class routerErrorClass, kind agentStop, private bool) s
 		return "redacted"
 	}
 	switch class {
-	case routerErrRegionTransient:
+	case routerErrRegion:
 		return "region"
 	case routerErrPermanent:
 		return "permanent"
@@ -276,9 +278,7 @@ func routerRetrySchedule(class routerErrorClass) []time.Duration {
 	switch class {
 	case routerErrQuickTransient:
 		return routerQuickRetryWait
-	case routerErrRegionTransient:
-		return routerRegionRetryWait
-	case routerErrPermanent:
+	case routerErrRegion, routerErrPermanent:
 		return nil
 	default:
 		return routerRetryWait
@@ -292,7 +292,7 @@ func formatRouterErrorNotice(rawMsg, displayMsg string, kind agentStop, class ro
 	if private {
 		return "Collie 出错了：" + displayMsg + "。可以在终端里让它继续，或点「换 Agent 重试」。"
 	}
-	if class == routerErrRegionTransient {
+	if class == routerErrRegion {
 		if retries > 0 {
 			return fmt.Sprintf("Collie 当前网络出口落在了该引擎不支持的地区（常见为代理节点波动），自动重试 %d 次后仍未恢复；可切换代理后在终端重试，或点「换 Agent 重试」。", retries)
 		}

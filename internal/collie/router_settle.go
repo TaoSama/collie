@@ -245,7 +245,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	} else {
 		next.RetryAt = time.Time{}
 		attempts := turn.Retries
-		if class == routerErrPermanent {
+		if class == routerErrPermanent || class == routerErrRegion {
 			attempts = 0
 		}
 		log.Printf("router %s error surfaced (retries=%d): %s", class.logLabel(), attempts, msg)
@@ -282,9 +282,8 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 }
 
 var (
-	routerRetryWait       = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}
-	routerQuickRetryWait  = []time.Duration{2 * time.Second, 5 * time.Second}
-	routerRegionRetryWait = []time.Duration{2500 * time.Millisecond}
+	routerRetryWait      = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}
+	routerQuickRetryWait = []time.Duration{2 * time.Second, 5 * time.Second}
 )
 
 const routerRetryMark = "[collie] Your last turn stopped"

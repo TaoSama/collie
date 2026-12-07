@@ -40,7 +40,7 @@ func TestRouterScreenErrorWarningsAndExplicitStops(t *testing.T) {
 		screen string
 		want   routerErrorClass
 	}{
-		{"■ API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use\n❯", routerErrRegionTransient},
+		{"■ API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use\n❯", routerErrRegion},
 		{"■ Agent executor error: CORTEX_STEP_STATUS_CANCELLED\n❯", routerErrQuickTransient},
 		{"■ API Error: 404 model not found\n❯", routerErrPermanent},
 	} {
@@ -67,14 +67,14 @@ func TestClassifyRouterTurnErrorFourTiersAndPrecedence(t *testing.T) {
 		{"operation canceled", routerErrQuickTransient, stopBlip},
 		{"API Error: step at index 503 failed: operation canceled", routerErrQuickTransient, stopBlip},
 		{"executor error; stopped after 429 ms", routerErrQuickTransient, stopBlip},
-		// Region transient (2.5s x 1) — explicit 400 wins even when body mentions tenant 403
-		{"API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use", routerErrRegionTransient, stopBlip},
-		{"API Error: 400; region is not supported in tenant 403", routerErrRegionTransient, stopBlip},
-		{"API Error: 400; tenant (403 Forbidden); region is not supported", routerErrRegionTransient, stopBlip},
-		{"API Error: Bad Request (400); User location is not supported", routerErrRegionTransient, stopBlip},
-		{"API Error: tenant (403); region is not supported", routerErrRegionTransient, stopBlip},
-		{"Error: country, region, or territory not supported", routerErrRegionTransient, stopBlip},
-		{"当前网络出口落在了该引擎不支持的地区", routerErrRegionTransient, stopBlip},
+		// Region restricted (0 retries with dedicated proxy hint) — explicit 400 wins even when body mentions tenant 403
+		{"API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use", routerErrRegion, stopBlip},
+		{"API Error: 400; region is not supported in tenant 403", routerErrRegion, stopBlip},
+		{"API Error: 400; tenant (403 Forbidden); region is not supported", routerErrRegion, stopBlip},
+		{"API Error: Bad Request (400); User location is not supported", routerErrRegion, stopBlip},
+		{"API Error: tenant (403); region is not supported", routerErrRegion, stopBlip},
+		{"Error: country, region, or territory not supported", routerErrRegion, stopBlip},
+		{"当前网络出口落在了该引擎不支持的地区", routerErrRegion, stopBlip},
 		// Server transient (20s, 1m, 3m) — explicit labeled HTTP status wins over incidental parens/phrases/words
 		{"429", routerErrServerTransient, stopQuota},
 		{"API Error: 429 Too Many Requests", routerErrServerTransient, stopQuota},
@@ -87,12 +87,13 @@ func TestClassifyRouterTurnErrorFourTiersAndPrecedence(t *testing.T) {
 		{"API Error: 503; the upstream authentication service is unavailable", routerErrServerTransient, stopBlip},
 		{"Send Message Error: tenant (403); HTTP 503 Service Unavailable", routerErrServerTransient, stopBlip},
 		{"Send Message Error: tenant (403 Forbidden); HTTP 503 Service Unavailable", routerErrServerTransient, stopBlip},
+		{"API Error: HTTP Version Not Supported (505); HTTP 503 Service Unavailable", routerErrServerTransient, stopBlip},
 		{"API Error: tenant (403 Forbidden); status code 503", routerErrServerTransient, stopBlip},
 		{"API Error: tenant (403); status code 503", routerErrServerTransient, stopBlip},
 		{"API Error: 408 Request Timeout; region is not supported", routerErrServerTransient, stopBlip},
 		{"Send Message Error: Connection dropped", routerErrServerTransient, stopBlip},
 		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 可于 03:02 UTC 后重试", routerErrServerTransient, stopQuota},
-		// Permanent (0 retries) — 413 (including compact, text-prefixed & parenthesized) produces stopPayload; explicit 4xx wins over region
+		// Permanent (0 retries) — 413 produces stopPayload; 402/505 use non-auth generic rejection; explicit 4xx wins over region
 		{"Not logged in", routerErrPermanent, stopHandOff},
 		{"API Error: 401 Unauthorized", routerErrPermanent, stopHandOff},
 		{"API Error: 403 Forbidden; user location is not supported", routerErrPermanent, stopHandOff},
@@ -102,10 +103,12 @@ func TestClassifyRouterTurnErrorFourTiersAndPrecedence(t *testing.T) {
 		{"API Error: Not Found (404)", routerErrPermanent, stopBlip},
 		{"API Error: Unsupported Media Type (415)", routerErrPermanent, stopBlip},
 		{"Error: 415 Unsupported Media Type", routerErrPermanent, stopBlip},
-		{"API Error: Payment Required (402)", routerErrPermanent, stopHandOff},
+		{"API Error: Payment Required (402)", routerErrPermanent, stopBlip},
+		{"API Error: 402 Payment Required", routerErrPermanent, stopBlip},
 		{"API Error: 414 URI Too Long", routerErrPermanent, stopBlip},
 		{"API Error: Request Header Fields Too Large (431)", routerErrPermanent, stopBlip},
-		{"API Error: HTTP Version Not Supported (505)", routerErrServerTransient, stopBlip},
+		{"API Error: HTTP Version Not Supported (505)", routerErrPermanent, stopBlip},
+		{"API Error: 505 HTTP Version Not Supported", routerErrPermanent, stopBlip},
 		{"API Error: Request rejected (410); region is not supported", routerErrPermanent, stopBlip},
 		{"API Error: 451 Unavailable For Legal Reasons; region is not supported", routerErrPermanent, stopBlip},
 		{"API Error: 400 invalid_request_error", routerErrPermanent, stopBlip},
@@ -206,7 +209,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		}
 	})
 
-	t.Run("region 400 retries silently once at 2.5s then gives proxy hint", func(t *testing.T) {
+	t.Run("region 400 fails immediately with zero retries and keeps proxy hint across reload", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
 		cur := time.Date(2026, 12, 7, 17, 30, 0, 0, time.UTC)
@@ -225,24 +228,11 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		cur = cur.Add(5 * time.Second)
 		sp.routerSettled(t.Context(), pane)
 
-		if sp.routerTurn == nil || !sp.routerTurn.RetryAt.Equal(cur.Add(2500*time.Millisecond)) || sp.routerTurn.Alerted {
-			t.Fatalf("expected 2.5s silent region retry: %+v", sp.routerTurn)
-		}
-		if len(sp.st.Entries) != entriesBefore {
-			t.Fatalf("region silent retry should not post chat error: %+v", sp.st.Entries[entriesBefore:])
-		}
-
-		cur = cur.Add(2500 * time.Millisecond)
-		p.onPrompt = func(s string) { p.said = append(p.said, s); p.seq++ }
-		sp.routerSettled(t.Context(), pane)
-		cur = cur.Add(5 * time.Second)
-		sp.routerSettled(t.Context(), pane)
-
-		if !sp.routerTurn.Alerted || !sp.routerTurn.RetryAt.IsZero() {
-			t.Fatalf("region error should stop retrying after 1 attempt: %+v", sp.routerTurn)
+		if sp.routerTurn == nil || !sp.routerTurn.Alerted || !sp.routerTurn.RetryAt.IsZero() || sp.routerTurn.FailClass != "region" {
+			t.Fatalf("region 400 must fail immediately with 0 retries: %+v", sp.routerTurn)
 		}
 		if len(sp.st.Entries) != entriesBefore+1 {
-			t.Fatalf("expected 1 terminal region notice, got %d", len(sp.st.Entries)-entriesBefore)
+			t.Fatalf("expected 1 immediate region notice, got %d", len(sp.st.Entries)-entriesBefore)
 		}
 		last := sp.st.Entries[len(sp.st.Entries)-1]
 		if !strings.Contains(last.Text, "不支持的地区") || !strings.Contains(last.Text, "代理") || !strings.Contains(last.Text, "换 Agent 重试") {
@@ -250,6 +240,10 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		}
 		if !strings.Contains(sp.routerProblem, "代理") {
 			t.Fatalf("routerProblem missing proxy hint: %q", sp.routerProblem)
+		}
+		reopened := reopenRouterHub(t, sp)
+		if !strings.Contains(reopened.routerProblem, "代理") || reopened.routerTurn == nil || !reopened.routerTurn.RetryAt.IsZero() {
+			t.Fatalf("reopened region turn = %+v problem=%q", reopened.routerTurn, reopened.routerProblem)
 		}
 	})
 
@@ -275,7 +269,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			t.Fatalf("generic 429 should schedule 20s silent retry: turn=%+v entries=%d", sp.routerTurn, len(sp.st.Entries)-entriesBefore)
 		}
 
-		// Private turn redacts region/permanent errors while preserving classification.
+		// Private turn redacts region errors immediately with zero retries and no secret leak.
 		f2 := newFakeHerdr(t)
 		sp2 := newRouterTestSuper(t, f2)
 		sp2.nowFn = func() time.Time { return cur }
@@ -287,41 +281,43 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		p2.sim, p2.status, p2.screen = false, "idle", "■ API Error: 400 FAILED_PRECONDITION: User location is not supported (secret-proxy-token)\n❯"
 		cur = cur.Add(5 * time.Second)
 		sp2.routerSettled(t.Context(), pane2)
-		if sp2.routerTurn.RetryAt.IsZero() || sp2.routerTurn.FailReason != "Agent API error" {
+		if !sp2.routerTurn.Alerted || !sp2.routerTurn.RetryAt.IsZero() || sp2.routerTurn.FailReason != "Agent API error" || sp2.routerTurn.FailClass != "redacted" {
 			t.Fatalf("private region turn = %+v", sp2.routerTurn)
 		}
-		cur = cur.Add(2500 * time.Millisecond)
-		p2.onPrompt = func(s string) { p2.said = append(p2.said, s); p2.seq++ }
-		sp2.routerSettled(t.Context(), pane2)
-		cur = cur.Add(5 * time.Second)
-		sp2.routerSettled(t.Context(), pane2)
 		ev := chatEvents(sp2)
-		if strings.Contains(ev, "secret-proxy-token") || !strings.Contains(ev, "Agent API error") || !strings.Contains(ev, "换 Agent 重试") {
+		if strings.Contains(ev, "secret-proxy-token") || strings.Contains(ev, "代理") || !strings.Contains(ev, "Agent API error") {
 			t.Fatalf("private turn leaked details or lost redaction: %q", ev)
 		}
 	})
 
 	t.Run("explicit HTTP status drives both routerSettled and deliveryRejectedLocked", func(t *testing.T) {
 		for _, tc := range []struct {
-			name        string
-			errLine     string
-			wantWait    time.Duration
-			wantPayload bool
+			name         string
+			errLine      string
+			wantWait     time.Duration
+			wantPayload  bool
+			wantSubstr   string
+			forbidSubstr string
 		}{
-			{"400 region with tenant 403", "API Error: 400; region is not supported in tenant 403", 2500 * time.Millisecond, false},
-			{"503 with authentication wording", "API Error: 503; the upstream authentication service is unavailable", 20 * time.Second, false},
-			{"labeled HTTP 503 beats tenant (403)", "Send Message Error: tenant (403); HTTP 503 Service Unavailable", 20 * time.Second, false},
-			{"labeled HTTP 503 beats tenant (403 Forbidden)", "Send Message Error: tenant (403 Forbidden); HTTP 503 Service Unavailable", 20 * time.Second, false},
-			{"executor error with 429 ms", "executor error; stopped after 429 ms", 2 * time.Second, false},
-			{"compact API Error:(413) payload notice", "API Error:(413)", 0, true},
-			{"text-prefixed Content Too Large (413) payload notice", "API Error: Content Too Large (413)", 0, true},
-			{"text-prefixed Not Found (404) zero retry", "API Error: Not Found (404)", 0, false},
-			{"text-prefixed Unsupported Media Type (415) zero retry", "API Error: Unsupported Media Type (415)", 0, false},
-			{"forward Error: 415 Unsupported Media Type zero retry", "Error: 415 Unsupported Media Type", 0, false},
-			{"long >240B diagnostic with trailing HTTP 503 after Not Found (404)", "API Error: previous check Not Found (404); " + strings.Repeat("diag ", 52) + "; HTTP 503 Service Unavailable", 20 * time.Second, false},
-			{"long >240B diagnostic with trailing HTTP 413 Content Too Large", "API Error: upload staging " + strings.Repeat("detail ", 40) + "; HTTP 413 Content Too Large", 0, true},
-			{"long >240B 400 diagnostic with trailing region wording", "API Error: 400 " + strings.Repeat("context ", 36) + "; User location is not supported for the API use", 2500 * time.Millisecond, false},
-			{"parenthesized 413 payload notice", "API Error: Request rejected (413)", 0, true},
+			{"400 region with tenant 403", "API Error: 400; region is not supported in tenant 403", 0, false, "代理", "鉴权失效"},
+			{"503 with authentication wording", "API Error: 503; the upstream authentication service is unavailable", 20 * time.Second, false, "", ""},
+			{"labeled HTTP 503 beats tenant (403)", "Send Message Error: tenant (403); HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
+			{"labeled HTTP 503 beats tenant (403 Forbidden)", "Send Message Error: tenant (403 Forbidden); HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
+			{"labeled HTTP 503 beats 505 phrase", "API Error: HTTP Version Not Supported (505); HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
+			{"executor error with 429 ms", "executor error; stopped after 429 ms", 2 * time.Second, false, "", ""},
+			{"compact API Error:(413) payload notice", "API Error:(413)", 0, true, "", ""},
+			{"text-prefixed Content Too Large (413) payload notice", "API Error: Content Too Large (413)", 0, true, "", ""},
+			{"text-prefixed Not Found (404) zero retry", "API Error: Not Found (404)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
+			{"text-prefixed Unsupported Media Type (415) zero retry", "API Error: Unsupported Media Type (415)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
+			{"forward Error: 415 Unsupported Media Type zero retry", "Error: 415 Unsupported Media Type", 0, false, "请求被模型服务拒绝", "鉴权失效"},
+			{"forward 402 Payment Required non-auth notice", "API Error: 402 Payment Required", 0, false, "请求被模型服务拒绝", "鉴权失效"},
+			{"reverse Payment Required (402) non-auth notice", "API Error: Payment Required (402)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
+			{"forward 505 HTTP Version Not Supported zero retry", "API Error: 505 HTTP Version Not Supported", 0, false, "请求被模型服务拒绝", "鉴权失效"},
+			{"reverse HTTP Version Not Supported (505) zero retry", "API Error: HTTP Version Not Supported (505)", 0, false, "请求被模型服务拒绝", "鉴权失效"},
+			{"long >240B diagnostic with trailing HTTP 503 after Not Found (404)", "API Error: previous check Not Found (404); " + strings.Repeat("diag ", 52) + "; HTTP 503 Service Unavailable", 20 * time.Second, false, "", ""},
+			{"long >240B diagnostic with trailing HTTP 413 Content Too Large", "API Error: upload staging " + strings.Repeat("detail ", 40) + "; HTTP 413 Content Too Large", 0, true, "", ""},
+			{"long >240B 400 diagnostic with trailing region after 411", "API Error: Length Required (411); " + strings.Repeat("context ", 36) + "; HTTP 400 Bad Request; location_not_supported", 0, false, "代理", "鉴权失效"},
+			{"parenthesized 413 payload notice", "API Error: Request rejected (413)", 0, true, "", ""},
 		} {
 			t.Run("settled/"+tc.name, func(t *testing.T) {
 				f := newFakeHerdr(t)
@@ -349,10 +345,15 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 				}
 				if tc.wantWait == 0 {
 					if sp.routerTurn == nil || !sp.routerTurn.Alerted || !sp.routerTurn.RetryAt.IsZero() {
-						t.Fatalf("expected 0-retry permanent turn: %+v", sp.routerTurn)
+						t.Fatalf("expected 0-retry terminal turn: %+v", sp.routerTurn)
 					}
-					if sp.routerProblem == "" {
-						t.Fatalf("expected non-empty routerProblem for permanent error: %+v", sp.routerTurn)
+					ev := chatEvents(sp)
+					if sp.routerProblem == "" || (tc.wantSubstr != "" && !strings.Contains(ev, tc.wantSubstr)) || (tc.forbidSubstr != "" && strings.Contains(ev, tc.forbidSubstr)) {
+						t.Fatalf("unexpected terminal notice: problem=%q events=%q", sp.routerProblem, ev)
+					}
+					reopened := reopenRouterHub(t, sp)
+					if reopened.routerTurn == nil || !reopened.routerTurn.RetryAt.IsZero() || reopened.routerProblem != sp.routerProblem {
+						t.Fatalf("after reload: turn=%+v problem=%q, want %q", reopened.routerTurn, reopened.routerProblem, sp.routerProblem)
 					}
 					return
 				}
@@ -381,13 +382,60 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 					return
 				}
 				if tc.wantWait == 0 {
+					ev := chatEvents(sp)
 					if tr.Status != "failed" || (sp.routerTurn != nil && !sp.routerTurn.RetryAt.IsZero()) {
-						t.Fatalf("expected 0-retry permanent rejected delivery: status=%s turn=%+v", tr.Status, sp.routerTurn)
+						t.Fatalf("expected 0-retry rejected delivery: status=%s turn=%+v", tr.Status, sp.routerTurn)
+					}
+					if (tc.wantSubstr != "" && !strings.Contains(ev, tc.wantSubstr)) || (tc.forbidSubstr != "" && strings.Contains(ev, tc.forbidSubstr)) {
+						t.Fatalf("unexpected rejected notice: events=%q", ev)
 					}
 					return
 				}
 				if sp.routerTurn == nil || !sp.routerTurn.RetryAt.Equal(cur.Add(tc.wantWait)) || tr.Status != "queued" {
 					t.Fatalf("rejected %s: turn=%+v status=%s, want +%s queued", tc.name, sp.routerTurn, tr.Status, tc.wantWait)
+				}
+			})
+		}
+
+		// Real Prompt -> deliver -> deliveryRejectedLocked -> SQLite reload: 0 resends for long region 400, 505, and 402.
+		for _, tc := range []struct {
+			name, errText, wantSubstr, forbidSubstr string
+		}{
+			{"long_region_400", "Length Required (411); " + strings.Repeat("context ", 36) + "; HTTP 400 Bad Request; location_not_supported", "代理", "鉴权失效"},
+			{"505_forward", "505 HTTP Version Not Supported", "请求被模型服务拒绝", "鉴权失效"},
+			{"505_reverse", "HTTP Version Not Supported (505)", "请求被模型服务拒绝", "鉴权失效"},
+			{"402_forward", "402 Payment Required", "请求被模型服务拒绝", "鉴权失效"},
+			{"402_reverse", "Payment Required (402)", "请求被模型服务拒绝", "鉴权失效"},
+		} {
+			t.Run("deliver_rejected_reload/"+tc.name, func(t *testing.T) {
+				f := newFakeHerdr(t)
+				sp := newRouterTestSuper(t, f)
+				wait := promptConfirmWait
+				promptConfirmWait = 800 * time.Millisecond
+				t.Cleanup(func() { promptConfirmWait = wait })
+				cur := time.Date(2026, 12, 7, 19, 10, 0, 0, time.UTC)
+				sp.nowFn = func() time.Time { return cur }
+				pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
+				p := f.panes[pane]
+				p.sim, p.status, p.screen = false, "idle", "╭────╮\n│ > \n╰────╯"
+				p.onPrompt = func(string) {
+					p.seq++
+					p.screen = "⚠ Send Message Error\n  ⎿  Failed to start a conversation: " + tc.errText + "\n╭────╮\n│ > \n╰────╯"
+				}
+				_, tr, err := sp.sayLocked("work", "", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				sp.deliver(t.Context(), routerName, []*Trigger{tr})
+				ev := chatEvents(sp)
+				if tr.Status != "failed" || f.count("agent.prompt") != 1 || !strings.Contains(ev, tc.wantSubstr) || strings.Contains(ev, tc.forbidSubstr) {
+					t.Fatalf("status=%s prompts=%d events=%q", tr.Status, f.count("agent.prompt"), ev)
+				}
+				reopened := reopenRouterHub(t, sp)
+				reopened.nowFn = func() time.Time { return cur.Add(time.Minute) }
+				reopened.tick(t.Context())
+				if f.count("agent.prompt") != 1 {
+					t.Fatalf("reopened hub resent zero-retry error: prompts=%d", f.count("agent.prompt"))
 				}
 			})
 		}
