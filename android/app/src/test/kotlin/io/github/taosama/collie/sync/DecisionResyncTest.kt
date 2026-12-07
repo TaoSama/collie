@@ -1,0 +1,231 @@
+package io.github.taosama.collie.sync
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import io.github.taosama.collie.data.Dashboard
+import io.github.taosama.collie.data.HubApi
+import io.github.taosama.collie.data.HubCredentials
+import io.github.taosama.collie.diagnostics.PhoneRom
+import io.github.taosama.collie.notification.KeepAliveNotificationViews
+import io.github.taosama.collie.notification.LiveNotifications
+import io.github.taosama.collie.notification.StateEnteredStore
+import io.github.taosama.collie.notification.vivo.SUPERX_THROTTLE_WINDOW
+import io.github.taosama.collie.notification.vivo.SuperXThrottle
+import io.github.taosama.collie.notification.vivo.VivoSuperX
+import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Pipe
+import okio.buffer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Instant
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * A decision closed on another device must leave this phone even when the event stream stays
+ * connected but stops delivering frames: the periodic decision re-read withdraws it.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class DecisionResyncTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val manager get() = requireNotNull(app.getSystemService(NotificationManager::class.java))
+
+    /** What the fake Hub's REST decision snapshot currently returns. */
+    @Volatile private var hubPending: List<String> = listOf("e101")
+    private val superReads = AtomicInteger()
+    private val streamOpens = AtomicInteger()
+    private val failingSuperReads = AtomicInteger()
+    private val decisionsCreatedAt = Instant.now().minusSeconds(60)
+    private val stream = Pipe(1 shl 16)
+    private val streamSink = stream.sink.buffer()
+    private var runtime: CompanionRuntime? = null
+
+    @Before
+    fun setUp() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val idle = Executor { }
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(app, Configuration.Builder().setExecutor(idle).setTaskExecutor(idle).build())
+        }
+    }
+
+    @After
+    fun tearDown() {
+        streamSink.close()
+        runtime?.appScope?.cancel()
+    }
+
+    private fun superPayload(ids: List<String>) = JSONObject().put(
+        "pending",
+        JSONArray(ids.mapIndexed { index, id ->
+            JSONObject().put("id", id).put("summary", "决策 $id").put("options", JSONArray(listOf("继续", "取消")))
+                .put("at", decisionsCreatedAt.plusSeconds(index.toLong()).toString())
+        }),
+    )
+
+    private fun fakeHub() = HubApi(
+        OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val ok = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            when (request.url.encodedPath) {
+                "/api/events" -> ok.also { streamOpens.incrementAndGet() }.body(stream.source.buffer().asResponseBody("text/event-stream".toMediaType())).build()
+                "/api/super" -> if (failingSuperReads.getAndUpdate { maxOf(0, it - 1) } > 0) {
+                    ok.code(500).message("Unavailable").body("{}".toResponseBody("application/json".toMediaType())).build()
+                } else {
+                    ok.body(superPayload(hubPending).also { superReads.incrementAndGet() }.toString()
+                        .toResponseBody("application/json".toMediaType())).build()
+                }
+                else -> {
+                    val body = when (request.url.encodedPath) {
+                        "/api/session" -> JSONObject().put("ok", true)
+                        "/api/state" -> JSONObject().put("ok", true)
+                        else -> JSONObject()
+                    }
+                    ok.body(body.toString().toResponseBody("application/json".toMediaType())).build()
+                }
+            }
+        }.build(),
+    )
+
+    private fun shownIds(runtime: CompanionRuntime) = runtime.state.value.dashboard.pending.map { it.id }
+
+    private suspend fun awaitShown(runtime: CompanionRuntime, ids: List<String>) {
+        withTimeout(10_000) { while (shownIds(runtime) != ids) delay(20) }
+    }
+
+    private suspend fun pairedRuntime(): Pair<CompanionRuntime, PairedSession> {
+        val runtime = CompanionRuntime(app, fakeHub()).also { this.runtime = it }
+        withTimeout(10_000) { runtime.awaitReady() }
+        val session = PairedSession(HubCredentials("https://hub.example", "device", "token"))
+        runtime.paired.value = session
+        return runtime to session
+    }
+
+    @Test
+    fun silentStreamStillWithdrawsADecisionClosedElsewhere() = runBlocking {
+        val (runtime, session) = pairedRuntime()
+        val connection = CoroutineScope(Dispatchers.IO).launch {
+            runtime.stayConnected(session, resyncIntervalMillis = 200)
+        }
+        try {
+            // The stream delivers A once, then stays open with no further frames.
+            streamSink.writeUtf8("event: super\ndata: ${superPayload(listOf("e101"))}\n\n").flush()
+            awaitShown(runtime, listOf("e101"))
+
+            // Another device answers A; the Hub now has B and C, but the stream never says so. The
+            // first re-read fails, which must not reconnect the stream.
+            val readsBefore = superReads.get()
+            failingSuperReads.set(1)
+            hubPending = listOf("e102", "e103")
+            awaitShown(runtime, listOf("e102", "e103"))
+            assertTrue("the re-read, not the stream, brought the change", superReads.get() > readsBefore)
+            assertEquals(0, failingSuperReads.get())
+            assertEquals("a failed re-read keeps the stream", 1, streamOpens.get())
+            assertTrue(connection.isActive)
+        } finally {
+            connection.cancel()
+        }
+    }
+
+    @Test
+    fun resyncedSnapshotEndsTheStaleCardInsideTheUpdateWindowAndUpdatesTheCount() = runBlocking {
+        val (runtime, session) = pairedRuntime()
+        runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(listOf("e101")), DecisionSource.STREAM)
+        val before = runtime.state.value.dashboard
+
+        hubPending = listOf("e102", "e103")
+        val resync = launch(Dispatchers.IO) { runtime.resyncDecisions(session, intervalMillis = 50) }
+        awaitShown(runtime, listOf("e102", "e103"))
+        resync.cancel()
+        val after = runtime.state.value.dashboard
+
+        val surface = IslandSurface(before.pendingFetchedAt!!)
+        surface.render(before)
+        assertEquals("决策 e101", surface.lastTitle())
+        assertEquals(VivoSuperX.TEMPLATE_BUTTONS, surface.lastTemplate())
+
+        // Still inside the 10s window: A's buttons leave at once, the replacement waits.
+        surface.now = maxOf(after.pendingFetchedAt!!, surface.now.plusSeconds(1))
+        val flushAt = surface.start.plus(SUPERX_THROTTLE_WINDOW)
+        assertTrue(surface.now.isBefore(flushAt))
+        assertEquals(flushAt, surface.render(after))
+        assertEquals(VivoSuperX.OPERATION_END, surface.lastOperation())
+        assertFalse(surface.superXActive())
+        assertEquals(2, surface.posts.size)
+        assertTrue(surface.inboxLines().orEmpty().first().startsWith("待确认 2"))
+
+        surface.now = flushAt
+        surface.render(after)
+        assertTrue(surface.superXActive())
+        assertEquals(VivoSuperX.OPERATION_CREATE, surface.lastOperation())
+        assertEquals("决策 e103", surface.lastTitle())
+        assertEquals("待确认 2", surface.lastCapsule())
+    }
+
+    /** The vivo island and keep-alive bar rendered from a runtime dashboard, on a test clock. */
+    private inner class IslandSurface(val start: Instant) {
+        var now: Instant = start
+        val posts = mutableListOf<Notification>()
+        private val p = VivoSuperX.PREFIX
+        private val scope = "r".repeat(64)
+        private val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { now },
+            superxIsland = VivoSuperXNotifier(
+                context = app,
+                supportProbe = { true },
+                sceneRegistrar = { _, _ -> true },
+                cardPoster = { manager, notification ->
+                    posts += notification
+                    manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+                },
+                throttle = SuperXThrottle(app) { now },
+                nowProvider = { now },
+            ),
+            canPromoteProvider = { true },
+            romProvider = { PhoneRom.ORIGIN_OS },
+            stateEntered = StateEnteredStore(app),
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        ).also { it.setRemindersEnabled(false) }
+
+        fun render(snapshot: Dashboard) = notifications.render(snapshot, scope, keepAliveRunning = true)
+        fun superXActive() = manager.activeNotifications.any { it.tag == VivoSuperX.TAG && it.id == VivoSuperX.NOTIFICATION_ID }
+        fun lastOperation() = posts.last().extras.getInt(p + "operation")
+        fun lastTemplate() = posts.last().extras.getInt(p + "template")
+        fun lastTitle() = posts.last().extras.getBundle(p + "baseInfos")?.getCharSequence(p + "baseInfos.title")?.toString()
+        fun lastCapsule() = posts.last().extras.getBundle(p + "shortInfos")?.getString(p + "shortInfos.coreInfoShort")
+        fun inboxLines() = manager.activeNotifications.single {
+            it.tag == null && it.id == KeepAliveNotificationViews.NOTIFICATION_ID
+        }.notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map(CharSequence::toString)
+    }
+}

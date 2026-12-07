@@ -124,7 +124,10 @@ internal class VivoSuperXNotifier(
             }
             SuperXThrottleDecision.THROTTLED -> {
                 if (activeTag == tag && lastCard != null) {
-                    if (hostable) return SuperXPublishOutcome.THROTTLED
+                    if (hostable) {
+                        Log.i(VivoSuperX.LOG_TAG, "SuperX card kept until the update window flushes tag=$tag")
+                        return SuperXPublishOutcome.THROTTLED
+                    }
                     endCard()
                     activeTag = null
                     lastCard = null

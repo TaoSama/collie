@@ -267,10 +267,10 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         session: PairedSession,
         version: Long,
         payloads: Map<Feed, JSONObject>,
-    ) = lock.withLock {
-        if (paired.value !== session) return@withLock
+    ): Boolean = lock.withLock {
+        if (paired.value !== session) return@withLock false
         val changes = payloads.filterKeys { session.versions.accepts(it, version) }
-        if (changes.isEmpty()) return@withLock
+        if (changes.isEmpty()) return@withLock false
         val at = Instant.now()
         val feeds = session.snapshot.feeds.toMutableMap()
         changes.forEach { (feed, payload) ->
@@ -290,6 +290,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
             SyncStatus.SYNCED
         } else state.value.status
         publish(session, status)
+        true
     }
 
     internal suspend fun markOffline(session: PairedSession) = lock.withLock {
@@ -388,9 +389,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     }
 
     private suspend fun refreshPending(session: PairedSession, id: String): PendingDecision? {
-        val version = nextVersion(session)
-        val pending = fetch.read(session.credentials, Feed.SUPER)
-        apply(session, version, mapOf(Feed.SUPER to pending))
+        refreshDecisions(session, DecisionSource.CHECK)
         return state.value.takeIf { it.scopeKey == session.scope }?.dashboard?.pending?.find { it.id == id }
     }
 

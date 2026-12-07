@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.util.Log
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
@@ -128,7 +129,10 @@ internal fun defaultNetwork(context: Context): Flow<ActiveNetwork?> = callbackFl
     .drop(1)
     .distinctUntilChanged()
 
-private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
+internal suspend fun CompanionRuntime.stayConnected(
+    session: PairedSession,
+    resyncIntervalMillis: Long = DECISION_RESYNC_INTERVAL_MILLIS,
+) {
     val backoff = ReconnectBackoff()
     while (paired.value === session) {
         val window = TimeSource.Monotonic.markNow()
@@ -140,15 +144,22 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                     var overviewJob: kotlinx.coroutines.Job? = null
                     val taskVersions = TaskVersionSync { feeds -> syncTasksAndCompleted(session, feeds) }
                     val taskJob = launch { taskVersions.run() }
+                    val resyncJob = launch { resyncDecisions(session, resyncIntervalMillis) }
                     try {
                         api.events(session.credentials).collect { event ->
                             hubStreamScope.value = session.scope
                             when (event.type) {
-                                "super", "state" -> {
-                                    val feed = if (event.type == "super") Feed.SUPER else Feed.STATE
-                                    val version = nextVersion(session)
-                                    apply(session, version, mapOf(feed to projectPayload(feed, event.data)))
-                                }
+                                "super" -> applyDecisions(
+                                    session,
+                                    nextVersion(session),
+                                    projectPayload(Feed.SUPER, event.data),
+                                    DecisionSource.STREAM,
+                                )
+                                "state" -> apply(
+                                    session,
+                                    nextVersion(session),
+                                    mapOf(Feed.STATE to projectPayload(Feed.STATE, event.data)),
+                                )
                                 "tasks-version" -> {
                                     taskVersions.onVersion(event.data.optString("version"))
                                 }
@@ -165,6 +176,7 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                     } finally {
                         hubStreamScope.value = null
                         taskJob.cancel()
+                        resyncJob.cancel()
                         overviewJob?.cancel()
                     }
                 }
@@ -174,6 +186,7 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
             backoff.reset()
             continue
         } catch (error: IOException) {
+            Log.i(SYNC_LOG_TAG, "Hub event stream disconnected: ${error.message}")
             if (handleConnectionError(session, error)) return
         }
         delay(backoff.next(window.elapsedNow().inWholeMilliseconds, Random.nextDouble()))
