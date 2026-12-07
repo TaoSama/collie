@@ -38,6 +38,19 @@ func TestPayloadStopSpellings(t *testing.T) {
 
 func TestTickWorkerPayloadStop(t *testing.T) {
 	f, sp, p := simAgent(t)
+	t.Cleanup(func() {
+		// Wait for any async Router launch triggered by tick so it finishes
+		// touching the temp home directory before db.Close and TempDir removal.
+		for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
+			sp.mu.Lock()
+			busy := sp.routerLaunching
+			sp.mu.Unlock()
+			if !busy {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
 	w := &Worker{Name: "worker-1", Kind: "codex", Thread: mainThread, Status: "working", PaneID: "wA:p1", CreatedAt: time.Now().Add(-time.Hour)}
 	sp.st.Settings.Paused = false
 	sp.st.Workers[w.Name] = w

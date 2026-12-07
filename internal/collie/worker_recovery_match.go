@@ -30,8 +30,27 @@ type recoveryMatch struct {
 	agent          *Agent
 	pane           *Pane
 	fromLabel      bool
+	requireWS      string
+	requireName    string
+	requireSession string
 	conflictReason string
 	emptyWS        string
+}
+
+func newRecoveryMatch(c recoveryCandidate, w recoveryWorkerTarget, fromLabel, fromName bool) recoveryMatch {
+	m := recoveryMatch{
+		paneID:         c.paneID,
+		wsID:           c.wsID,
+		agent:          c.agent,
+		pane:           c.pane,
+		fromLabel:      fromLabel,
+		requireWS:      cmp.Or(w.wsID, c.wsID),
+		requireSession: cmp.Or(w.session, c.observedSession()),
+	}
+	if (fromName || c.observedName() == w.name) && w.name != "" {
+		m.requireName = w.name
+	}
+	return m
 }
 
 type recoverySnapshot struct {
@@ -300,7 +319,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 			if !ok || conflict {
 				return recoveryMatch{conflictReason: "worker pane was taken over by another session across hub restart"}
 			}
-			return recoveryMatch{paneID: c.paneID, wsID: c.wsID, agent: c.agent, pane: c.pane}
+			return newRecoveryMatch(c, w, false, false)
 		}
 	}
 
@@ -323,7 +342,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 			if anyConflict && !hasPositiveOwnership(valid[0], w) {
 				return recoveryMatch{conflictReason: "worker workspace is occupied by another session across hub restart"}
 			}
-			return recoveryMatch{paneID: valid[0].paneID, wsID: valid[0].wsID, agent: valid[0].agent, pane: valid[0].pane}
+			return newRecoveryMatch(valid[0], w, false, false)
 		default:
 			if len(valid) > 1 {
 				rootPane := joinRootPane(w.wsID)
@@ -334,7 +353,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 					}
 				}
 				if len(strong) == 1 && strong[0].paneID == rootPane {
-					return recoveryMatch{paneID: strong[0].paneID, wsID: strong[0].wsID, agent: strong[0].agent, pane: strong[0].pane}
+					return newRecoveryMatch(strong[0], w, false, false)
 				}
 				return recoveryMatch{conflictReason: "worker workspace has multiple candidate panes across hub restart"}
 			}
@@ -394,8 +413,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 			}
 		}
 		if len(labelMatches) == 1 && !ambiguous {
-			m := labelMatches[0]
-			return recoveryMatch{paneID: m.paneID, wsID: m.wsID, agent: m.agent, pane: m.pane, fromLabel: true}
+			return newRecoveryMatch(labelMatches[0], w, true, false)
 		}
 		if len(labelMatches) > 1 || ambiguous {
 			return recoveryMatch{conflictReason: "multiple candidate workspaces matched worker label across hub restart"}
@@ -429,8 +447,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 		nameMatches = append(nameMatches, c)
 	}
 	if len(nameMatches) == 1 {
-		m := nameMatches[0]
-		return recoveryMatch{paneID: m.paneID, wsID: m.wsID, agent: m.agent, pane: m.pane}
+		return newRecoveryMatch(nameMatches[0], w, false, true)
 	}
 	if len(nameMatches) > 1 {
 		return recoveryMatch{conflictReason: "multiple live agents matched worker name across hub restart"}

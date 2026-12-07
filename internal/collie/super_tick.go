@@ -160,7 +160,7 @@ func (sp *Super) tick(parent context.Context) {
 	now := sp.now()
 	away := sp.awayMachines(answered, now)
 	sp.recoverDeliveries(ctx, away, live)
-	sp.startReceiptReconcile(parent, now, live, away)
+	sp.startReceiptReconcile(parent, now, sp.filteredLiveSnapshot(observed, live), maps.Clone(away))
 	router := live[routerName]
 	routerIdle := router.Status == "done" || router.Status == "idle"
 	sp.mu.Lock()
@@ -215,7 +215,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
-	unconfirmed = sp.filterTickLiveLocked(observed, live, unconfirmed)
+	live, unconfirmed = sp.filterTickLiveLocked(observed, live, unconfirmed)
 	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)
@@ -282,7 +282,7 @@ func (sp *Super) tick(parent context.Context) {
 				if th := sp.st.Threads[t.Thread]; th != nil {
 					if slices.ContainsFunc(th.Subscribers, func(sub string) bool {
 						w := sp.st.Workers[sub]
-						return sub != t.From && w != nil && !w.Ended && (w.stopping || sp.isPendingStartingRecoveryLocked(w))
+						return sub != t.From && w != nil && !w.Ended && w.stopping
 					}) {
 						continue // wait before assigning any of this event's subscribers
 					}
@@ -361,6 +361,9 @@ func (sp *Super) tick(parent context.Context) {
 	// and a read back across the internet, with its own time.
 	var sending sync.WaitGroup
 	for target, list := range deliveries {
+		if target != routerName && sp.isPendingStartingRecovery(target) {
+			continue
+		}
 		if target == routerName && (sp.handingOver() || sp.dreaming()) {
 			continue // events wait for the fresh session
 		}
