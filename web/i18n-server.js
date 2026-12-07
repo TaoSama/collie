@@ -20,6 +20,7 @@
     "顶栏同时展示全部订阅": "Show all subscriptions in header",
     "可用": "Available",
     "缓存": "Cached",
+    "部分缓存": "Partial cache",
     "已重置": "Reset",
     "待刷新": "Refresh needed",
     "即将重置": "Resetting soon",
@@ -28,8 +29,16 @@
     "缓存已过期 · 等待刷新": "Cache expired · Waiting to refresh",
     "使用缓存": "Using cached data",
     "节点暂离线": "Node offline",
+    "节点读取超时或隧道断开": "Node read timed out or tunnel disconnected",
+    "节点版本较旧，升级后支持订阅用量": "Older node version; update to support subscription usage",
+    "节点采集超时": "Node collection timed out",
+    "暂不可达，稍后自动重试": "Temporarily unreachable, retrying soon",
+    "请求用量接口超时或网络不可达": "Usage API timed out or unreachable",
+    "用量接口请求频率受限，稍后自动重试": "Usage API rate limited, retrying soon",
     "用量接口限流，已自动退避": "Usage API rate limited, backing off",
     "上游暂未返回额度窗口": "Upstream returned no quota windows",
+    "本地凭据读取失败": "Failed to read local credentials",
+    "拉取模型额度超时": "Model quota request timed out",
     "采集超时": "Collection timed out",
     "已限流": "Rate limited",
     "读取失败": "Read failed",
@@ -43,18 +52,29 @@
     "日": "Day",
   };
 
-  function localizeQuotaText(text) {
-    if (I.getLang() !== "en" || !text) return String(text ?? "");
-    const raw = String(text);
+  function localizeQuotaSegment(raw) {
     if (Object.prototype.hasOwnProperty.call(QUOTA_EXACT, raw)) return QUOTA_EXACT[raw];
     let s = raw;
     s = s.replace(/^点击取消固定\s+(.+?)，恢复跟随当前会话模型$/, "Click to unpin $1 and follow the current session model");
     s = s.replace(/^点击在顶栏固定显示\s+(.+)$/, "Click to pin $1 in the header");
-    s = s.replace(/^已扫描\s+(\d+)\s*台在线电脑/, "Scanned $1 online computers");
+    s = s.replace(/^已扫描\s+(\d+)\s*台在线电脑$/, "Scanned $1 online computers");
     s = s.replace(/^(\d+)\s*台今日无用量$/, "$1 idle today");
     s = s.replace(/^(\d+)\s*台在线电脑$/, "$1 online computers");
-    s = s.replace(/^(\d+)\s*台电脑\s*·\s*(\d+)\s*个订阅$/, "$1 computers · $2 subscriptions");
+    s = s.replace(/^(\d+)\s*台电脑$/, "$1 computers");
     s = s.replace(/^(\d+)\s*个订阅$/, "$1 subscriptions");
+    s = s.replace(/^节点返回 HTTP (\d+)$/, "Node returned HTTP $1");
+    s = s.replace(/^用量接口返回 HTTP (\d+)$/, "Usage API returned HTTP $1");
+    s = s.replace(/^模型额度接口返回 HTTP (\d+)$/, "Model quota API returned HTTP $1");
+    s = s.replace(/^部分窗口使用缓存（([^）]+)）$/, (_, inner) => {
+      const parts = inner.split("、").map((p) => p.replace(/^(.+?)\s+([^\s]+)\s*前$/, "$1 $2 ago"));
+      return `Partial cache (${parts.join(", ")})`;
+    });
+    s = s.replace(/^使用缓存：(.+)$/, (_, rest) => `Cached: ${localizeQuotaSegment(rest)}`);
+    s = s.replace(/^使用缓存（([^）\s]+)\s*前）$/, "Cached ($1 ago)");
+    s = s.replace(/^缓存\s+([^\s]+)\s*前$/, "Cached $1 ago");
+    s = s.replace(/^原重置于\s+(.+)$/, "Reset at $1");
+    s = s.replace(/^缓存已过期$/, "Cache expired");
+    s = s.replace(/：缓存已过期，等待刷新$/, ": Cache expired, waiting to refresh");
     s = s.replace(/(\d+)\/(\d+)\s*可用/g, "$1/$2 available");
     s = s.replace(/剩余\s+(\d+%)\s*（已用\s*(\d+%)）/g, "$1 left ($2 used)");
     s = s.replace(/：\s*剩余\s+(\d+%)\s*（已用\s*(\d+%)）/g, ": $1 left ($2 used)");
@@ -65,8 +85,7 @@
     s = s.replace(/即将重置（([^）]+)）/g, "Resetting soon ($1)");
     s = s.replace(/(\S+)\s*后（([^）]+)）/g, "in $1 ($2)");
     s = s.replace(/(\S+)\s*后重置/g, "Resets in $1");
-    s = s.replace(/·\s*重置\s+/g, "· Resets ");
-    s = s.replace(/·\s*今日\s+/g, "· Today ");
+    s = s.replace(/^重置\s+/, "Resets ");
     s = s.replace(/^今日\s+/, "Today ");
     s = s.replace(/缓存\s*(\d+(?:\.\d+)?%)/g, "Cache $1");
     s = s.replace(/(\S+)\s*次请求/g, "$1 requests");
@@ -75,14 +94,18 @@
     s = s.replace(/^写\s*(\S+)$/, "Write $1");
     s = s.replace(/\s+已重置$/g, " reset");
     s = s.replace(/\s+待刷新$/g, " stale");
-    s = s.replace(/^原重置于\s+(.+?)\s*·\s*缓存已过期$/, "Reset at $1 · Cache expired");
-    s = s.replace(/：缓存已过期，等待刷新$/, ": Cache expired, waiting to refresh");
-    s = s.replace(/^使用缓存（([^）\s]+)\s*前）\s*·\s*(.+)$/, (_, age, reason) => `Cached (${age} ago) · ${localizeQuotaText(reason)}`);
-    s = s.replace(/^使用缓存（([^）\s]+)\s*前）$/, "Cached ($1 ago)");
-    s = s.replace(/^使用缓存\s*·\s*(.+)$/, (_, reason) => `Cached · ${localizeQuotaText(reason)}`);
-    s = s.replace(/·\s*缓存$/g, "· Cached");
     s = s.replace(/^订阅用量$/, "Subscription usage");
     return s;
+  }
+
+  function localizeQuotaText(text) {
+    if (I.getLang() !== "en" || !text) return String(text ?? "");
+    const raw = String(text);
+    if (Object.prototype.hasOwnProperty.call(QUOTA_EXACT, raw)) return QUOTA_EXACT[raw];
+    if (raw.includes("·")) {
+      return raw.split(/\s*·\s*/).map((part) => localizeQuotaSegment(part)).join(" · ");
+    }
+    return localizeQuotaSegment(raw);
   }
 
   function localizeEventText(text) {

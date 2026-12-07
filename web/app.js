@@ -282,6 +282,7 @@ collieApp.register(function* (shared) {
       knownShareTargets = [];
       (0, shared.$)("#app").hidden = true;
       sharePicker.clear();
+      (0, shared.resetHeaderStatus)?.();
       (0, shared.showLogin)();
     } else (0, shared.syncDraftIndex)().then(() => sharePicker.refresh());
   });
@@ -295,6 +296,7 @@ collieApp.register(function* (shared) {
     const q = new URLSearchParams(location.search);
     const t = q.get("t"), code = q.get("pair");
     if (t || code) {
+      (0, shared.resetHeaderStatus)?.();
       try { if (code) await (0, shared.pair)(code); else await (0, shared.login)(t); }
       catch (err) { if (code) (0, shared.setLoginError)({ kind: "pair", raw: err.message }); }
       q.delete("t"); q.delete("pair");

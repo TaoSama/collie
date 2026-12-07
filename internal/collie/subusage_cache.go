@@ -11,6 +11,7 @@ import (
 
 const (
 	usageCacheKVKey        = "subusage_cache_v1"
+	subUsageLocalMachineID = "__hub__"
 	subUsageErrorStaleMax  = 24 * time.Hour // stale-if-error / 429 / offline-node ceiling
 	subUsagePersistMaxKeys = 64
 )
@@ -28,11 +29,23 @@ type persistedSubUsageItem struct {
 	Machines    []string        `json:"machines,omitempty"`
 }
 
+func subUsageMachineKey(id string, local bool) string {
+	id = strings.TrimSpace(id)
+	if local || id == "" {
+		return subUsageLocalMachineID
+	}
+	return id
+}
+
 func (u *subUsageHub) extStore() *extStore {
 	if u == nil || u.s == nil || u.s.ext == nil || u.s.ext.store == nil || u.s.ext.store.db == nil {
 		return nil
 	}
 	return u.s.ext.store
+}
+
+func (u *subUsageHub) markCacheDirtyLocked() {
+	u.cacheGen++
 }
 
 func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
@@ -83,27 +96,31 @@ func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
 			cur = &acctCacheEntry{}
 			u.acctState[key] = cur
 		}
-		cp := cleanGoodSubAccount(item.Account)
+		cp := cleanGoodSubAccount(item.Account, item.SavedAt)
 		cur.lastGood = &cp
 		cur.lastGoodAt = item.SavedAt.UTC()
+		mid := subUsageMachineKey(item.MachineID, item.MachineID == "" && len(item.Machines) == 0)
 		if cur.lastMachine == "" {
-			cur.lastMachine = item.MachineID
+			cur.lastMachine = mid
 		}
 		if cur.lastMachineName == "" {
 			cur.lastMachineName = item.MachineName
 		}
-		cur.machines = normalizeMachineIDs(item.Machines, item.MachineID)
+		cur.machines = normalizeMachineIDs(item.Machines, mid)
 	}
 	u.mu.Unlock()
 }
 
-func (u *subUsageHub) persistCache(now time.Time) {
+func (u *subUsageHub) persistCache(now time.Time) bool {
 	u.storeMu.Lock()
 	defer u.storeMu.Unlock()
 
 	store := u.extStore()
 	if store == nil {
-		return
+		u.mu.Lock()
+		u.persistedGen = u.cacheGen
+		u.mu.Unlock()
+		return true
 	}
 
 	type kvRow struct {
@@ -112,6 +129,11 @@ func (u *subUsageHub) persistCache(now time.Time) {
 	}
 
 	u.mu.Lock()
+	gen := u.cacheGen
+	if gen == u.persistedGen {
+		u.mu.Unlock()
+		return true
+	}
 	rows := make([]kvRow, 0, len(u.acctState))
 	for key, st := range u.acctState {
 		if st == nil || st.lastGood == nil || !isValidPersistedSubAccount(*st.lastGood, st.lastGoodAt, now) {
@@ -120,7 +142,7 @@ func (u *subUsageHub) persistCache(now time.Time) {
 		rows = append(rows, kvRow{
 			key: key,
 			item: persistedSubUsageItem{
-				Account:     cleanGoodSubAccount(*st.lastGood),
+				Account:     cleanGoodSubAccount(*st.lastGood, st.lastGoodAt),
 				SavedAt:     st.lastGoodAt.UTC(),
 				MachineID:   st.lastMachine,
 				MachineName: st.lastMachineName,
@@ -140,38 +162,55 @@ func (u *subUsageHub) persistCache(now time.Time) {
 		rows = rows[:subUsagePersistMaxKeys]
 	}
 
+	var err error
 	if len(rows) == 0 {
-		if err := store.deleteKV(usageCacheKVKey); err != nil {
+		err = store.deleteKV(usageCacheKVKey)
+		if err != nil {
 			log.Printf("subusage: delete cache: %v", err)
+			return false
 		}
-		return
+	} else {
+		payload := persistedSubUsageCache{
+			Version: 1,
+			Entries: make(map[string]persistedSubUsageItem, len(rows)),
+		}
+		for _, r := range rows {
+			payload.Entries[r.key] = r.item
+		}
+		var raw []byte
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			log.Printf("subusage: encode cache: %v", err)
+			return false
+		}
+		if err = store.writeKV(usageCacheKVKey, string(raw)); err != nil {
+			log.Printf("subusage: save cache: %v", err)
+			return false
+		}
 	}
 
-	payload := persistedSubUsageCache{
-		Version: 1,
-		Entries: make(map[string]persistedSubUsageItem, len(rows)),
+	u.mu.Lock()
+	if gen > u.persistedGen {
+		u.persistedGen = gen
 	}
-	for _, r := range rows {
-		payload.Entries[r.key] = r.item
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		log.Printf("subusage: encode cache: %v", err)
-		return
-	}
-	if err := store.writeKV(usageCacheKVKey, string(raw)); err != nil {
-		log.Printf("subusage: save cache: %v", err)
-	}
+	u.mu.Unlock()
+	return true
 }
 
-func (u *subUsageHub) clearPersistedCache() {
+func (u *subUsageHub) clearPersistedCache(gen uint64) {
 	u.storeMu.Lock()
 	defer u.storeMu.Unlock()
 	if store := u.extStore(); store != nil {
 		if err := store.deleteKV(usageCacheKVKey); err != nil {
 			log.Printf("subusage: clear cache: %v", err)
+			return
 		}
 	}
+	u.mu.Lock()
+	if gen > u.persistedGen {
+		u.persistedGen = gen
+	}
+	u.mu.Unlock()
 }
 
 func subAccountHasQuota(a subUsageAccount) bool {
@@ -194,11 +233,19 @@ func isValidPersistedSubAccount(a subUsageAccount, savedAt, now time.Time) bool 
 	return !savedAt.After(now.Add(5 * time.Minute))
 }
 
-func cleanGoodSubAccount(a subUsageAccount) subUsageAccount {
+func cleanGoodSubAccount(a subUsageAccount, fallbackAt time.Time) subUsageAccount {
 	cp := cloneSubAccount(a)
 	cp.Stale = false
 	cp.CachedAt = ""
 	cp.Error = ""
+	if !fallbackAt.IsZero() {
+		stamp := fallbackAt.UTC().Format(time.RFC3339)
+		for i := range cp.Windows {
+			if strings.TrimSpace(cp.Windows[i].CheckedAt) == "" {
+				cp.Windows[i].CheckedAt = stamp
+			}
+		}
+	}
 	return cp
 }
 
@@ -224,21 +271,27 @@ func normalizeMachineIDs(list []string, extra string) []string {
 func candidateMachineIDs(cands []probeCandidate) []string {
 	ids := make([]string, 0, len(cands))
 	for _, c := range cands {
-		ids = append(ids, c.machineID)
+		ids = append(ids, subUsageMachineKey(c.machineID, c.local))
 	}
 	return normalizeMachineIDs(ids, "")
 }
 
 // mergeSubUsageAccountWindows preserves missing windows (such as 7D when an
 // upstream partial response only returns 5H) from a previous good snapshot of
-// the same account, keeping each preserved window's original CheckedAt so it
-// ages out cleanly once past subUsageErrorStaleMax.
+// the same confirmed account identity. Carried-over windows keep their original
+// CheckedAt frozen and are marked Stale=true so they never pose as live data or
+// extend their 24h eviction deadline.
 func mergeSubUsageAccountWindows(fresh subUsageAccount, prev *subUsageAccount, prevAt, now time.Time) subUsageAccount {
-	out := cleanGoodSubAccount(fresh)
+	out := cleanGoodSubAccount(fresh, now)
+	for i := range out.Windows {
+		out.Windows[i].Stale = false
+	}
 	if prev == nil {
 		return out
 	}
-	if prev.AccountHash != "" && out.AccountHash != "" && !strings.EqualFold(prev.AccountHash, out.AccountHash) {
+	prevHash := strings.TrimSpace(prev.AccountHash)
+	curHash := strings.TrimSpace(out.AccountHash)
+	if prevHash == "" || curHash == "" || !strings.EqualFold(prevHash, curHash) {
 		return out
 	}
 	if out.Email == "" {
@@ -272,6 +325,8 @@ func mergeSubUsageAccountWindows(fresh subUsageAccount, prev *subUsageAccount, p
 		if pwAt.IsZero() || now.Sub(pwAt) > subUsageErrorStaleMax {
 			continue
 		}
+		pw.CheckedAt = pwAt.UTC().Format(time.RFC3339)
+		pw.Stale = true
 		out.Windows = append(out.Windows, pw)
 		if k != "" {
 			seenKind[k] = true
@@ -362,8 +417,8 @@ func buildCachedSubAccount(lastGood subUsageAccount, savedAt, now time.Time, rea
 func (u *subUsageHub) collectOfflineCachedAccountsLocked(
 	now time.Time,
 	resolvedKeys map[string]bool,
-	healthyMachines map[string]bool,
-	failedMachineErr map[string]string,
+	healthyByProvider map[string]map[string]bool,
+	failedByProvider map[string]map[string]string,
 ) (cached []subUsageAccount, dirty bool) {
 	keys := make([]string, 0, len(u.acctState))
 	for k := range u.acctState {
@@ -388,19 +443,22 @@ func (u *subUsageHub) collectOfflineCachedAccountsLocked(
 		if len(machines) == 0 {
 			continue
 		}
+		prov := strings.ToLower(strings.TrimSpace(st.lastGood.Provider))
+		healthy := healthyByProvider[prov]
+		failed := failedByProvider[prov]
 		allHealthy := true
 		reason := ""
 		for _, mid := range machines {
-			if !healthyMachines[mid] {
+			if !healthy[mid] {
 				allHealthy = false
-				if reason == "" && failedMachineErr[mid] != "" {
-					reason = failedMachineErr[mid]
+				if reason == "" && failed[mid] != "" {
+					reason = failed[mid]
 				}
 			}
 		}
 		if allHealthy {
 			// Every machine known to host this account answered inventory cleanly
-			// without reporting it: treat as signed-out rather than offline.
+			// for this provider without reporting it: treat as confirmed logout.
 			delete(u.acctState, key)
 			dirty = true
 			continue
