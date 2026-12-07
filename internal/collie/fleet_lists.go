@@ -145,6 +145,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			}
 			var items []json.RawMessage
 			var release func()
+			var nodeFixed bool
 			if !fresh && method == "pane.list" {
 				release, err = mc.snap.acquirePaneGate(ctx)
 				if err != nil {
@@ -160,37 +161,81 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				}
 			}
 			if !fresh {
-				if method == "pane.list" {
-					seq = mc.snap.beginLivePaneList()
-				}
-				sampledAt = time.Now()
-				if raw, err = mc.conn.call(ctx, method, nil); err != nil {
-					if release != nil {
-						mc.snap.abortLivePaneList(seq)
+				usedNodeList := false
+				if method == "pane.list" && m.ID != "" && mc.client != nil && !mc.snap.noNodeList() {
+					sampledAt = time.Now()
+					var nodeSeq uint64
+					var notFound bool
+					raw, nodeSeq, notFound, err = callNodePaneList(ctx, mc.client)
+					if notFound {
+						mc.snap.markNoNodeList()
+					} else if err != nil {
 						release()
-					}
-					ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
-					return
-				}
-				if m.ID != "" {
-					raw = suffixIDs(raw, m.ID)
-				}
-				items, err = decodeListItems(raw, key, method)
-				if err != nil {
-					if release != nil {
-						mc.snap.abortLivePaneList(seq)
-						release()
-					}
-					ch <- res{id: m.ID, err: err}
-					return
-				}
-				if method == "pane.list" {
-					if newer, newerAt, newerSeq, superseded := mc.snap.finishLivePaneList(seq, method, cachedLists(ctx)); superseded {
-						if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
-							items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
+						ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
+						return
+					} else {
+						usedNodeList = true
+						raw = suffixIDs(raw, m.ID)
+						items, err = decodeListItems(raw, key, method)
+						if err != nil {
+							release()
+							ch <- res{id: m.ID, err: err}
+							return
 						}
+						seq = nodeSeq
+						nodeFixed = true
+						if nodeSeq > 0 {
+							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, cachedLists(ctx)); superseded {
+								if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
+									items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
+								}
+							}
+						}
+						release()
 					}
-					release()
+				}
+				if !usedNodeList {
+					if method == "pane.list" {
+						seq = mc.snap.beginLivePaneList()
+					}
+					sampledAt = time.Now()
+					if raw, err = mc.conn.call(ctx, method, nil); err != nil {
+						if release != nil {
+							mc.snap.abortLivePaneList(seq)
+							release()
+						}
+						ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
+						return
+					}
+					if m.ID != "" {
+						raw = suffixIDs(raw, m.ID)
+					}
+					var nodeSeq uint64
+					items, nodeSeq, err = decodeListItemsAndSeq(raw, key, method)
+					if err != nil {
+						if release != nil {
+							mc.snap.abortLivePaneList(seq)
+							release()
+						}
+						ch <- res{id: m.ID, err: err}
+						return
+					}
+					if method == "pane.list" {
+						if nodeSeq > 0 {
+							mc.snap.abortLivePaneList(seq)
+							seq = nodeSeq
+							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, cachedLists(ctx)); superseded {
+								if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
+									items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
+								}
+							}
+						} else if newer, newerAt, newerSeq, superseded := mc.snap.finishLivePaneList(seq, method, cachedLists(ctx)); superseded {
+							if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
+								items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
+							}
+						}
+						release()
+					}
 				}
 			} else {
 				items, err = decodeListItems(raw, key, method)
@@ -199,7 +244,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 					return
 				}
 			}
-			if !fresh && (method == "agent.list" || method == "pane.list") {
+			if !fresh && !nodeFixed && (method == "agent.list" || method == "pane.list") {
 				for i, it := range items {
 					var a map[string]any
 					if json.Unmarshal(it, &a) == nil && h.fixStatus(ctx, a) {

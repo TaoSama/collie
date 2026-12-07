@@ -68,7 +68,10 @@ func TestHubShowsListsNodeSends(t *testing.T) {
 
 	view := withCachedLists(context.Background())
 	deadline := time.Now().Add(3 * time.Second)
-	for paneIDs(t, hub, view) != "w1:p1@mac" {
+	for {
+		if _, ok := m.snap.get("pane.list"); ok && paneIDs(t, hub, view) == "w1:p1@mac" {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatalf("hub never got the node's lists: %q", paneIDs(t, hub, view))
 		}
