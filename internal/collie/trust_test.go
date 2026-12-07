@@ -3,6 +3,7 @@ package collie
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -138,6 +139,13 @@ func TestTrustClaudeFolderPreservesFieldsAndSymlink(t *testing.T) {
 	if err := os.Symlink(realDir, linkDir); err != nil {
 		t.Fatal(err)
 	}
+	realResolved, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Existing untrusted ~/.claude.json is left byte-for-byte untouched and
+	// defers to Claude Code's interactive trust confirmation.
 	file := claudeStateFile(home)
 	seed := `{
   "theme": "dark",
@@ -150,64 +158,77 @@ func TestTrustClaudeFolderPreservesFieldsAndSymlink(t *testing.T) {
 	if err := os.WriteFile(file, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	if err := trustClaudeFolder(home, linkDir); err != nil {
-		t.Fatal(err)
-	}
-	info1, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := info1.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("claude state file mode = %o, want 0600", perm)
-	}
 	past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
 	if err := os.Chtimes(file, past, past); err != nil {
 		t.Fatal(err)
 	}
-	if err := trustClaudeFolder(home, linkDir); err != nil {
-		t.Fatal(err)
+	if err := trustClaudeFolder(home, linkDir); !errors.Is(err, errClaudeTrustDeferToDialog) {
+		t.Fatalf("trustClaudeFolder existing untrusted = %v, want errClaudeTrustDeferToDialog", err)
 	}
-	info2, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != seed {
+		t.Fatalf("existing untrusted config was modified: %q (err=%v)", raw, err)
 	}
-	if !info2.ModTime().Equal(past) {
-		t.Fatalf("idempotent trustClaudeFolder rewrote file: mod=%v want=%v", info2.ModTime(), past)
+	if info, err := os.Stat(file); err != nil || !info.ModTime().Equal(past) {
+		t.Fatalf("existing untrusted file mtime changed: info=%v err=%v", info, err)
 	}
 
-	b, err := os.ReadFile(file)
+	// Already-trusted existing file succeeds read-only without rewriting.
+	trustedHome := t.TempDir()
+	trustedFile := claudeStateFile(trustedHome)
+	trustedSeed := `{
+  "theme": "dark",
+  "projects": {
+    "` + filepath.ToSlash(linkDir) + `": {"hasTrustDialogAccepted": true, "allowedTools": ["Bash"]},
+    "` + filepath.ToSlash(realResolved) + `": {"hasTrustDialogAccepted": true}
+  }
+}`
+	if err := os.WriteFile(trustedFile, []byte(trustedSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(trustedFile, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := trustClaudeFolder(trustedHome, linkDir); err != nil {
+		t.Fatalf("already-trusted file failed: %v", err)
+	}
+	if info, err := os.Stat(trustedFile); err != nil || !info.ModTime().Equal(past) {
+		t.Fatalf("idempotent trustClaudeFolder rewrote file: info=%v err=%v", info, err)
+	}
+
+	// Fresh home creates ~/.claude.json atomically with both link and target paths.
+	freshHome := t.TempDir()
+	if err := trustClaudeFolder(freshHome, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	freshFile := claudeStateFile(freshHome)
+	info1, err := os.Stat(freshFile)
+	if err != nil {
+		t.Fatalf("fresh claude state file not created: %v", err)
+	}
+	if perm := info1.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("claude state file mode = %o, want 0600", perm)
+	}
+	if err := os.Chtimes(freshFile, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := trustClaudeFolder(freshHome, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if info2, err := os.Stat(freshFile); err != nil || !info2.ModTime().Equal(past) {
+		t.Fatalf("second trustClaudeFolder rewrote file: info=%v err=%v", info2, err)
+	}
+	b, err := os.ReadFile(freshFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
-		Theme        string                    `json:"theme"`
-		OAuthAccount map[string]any            `json:"oauthAccount"`
-		Projects     map[string]map[string]any `json:"projects"`
+		Projects map[string]map[string]any `json:"projects"`
 	}
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	realResolved, _ := filepath.EvalSymlinks(realDir)
-	if got.Theme != "dark" || got.OAuthAccount["emailAddress"] != "dev@example.com" {
-		t.Fatalf("top-level fields lost: %s", b)
-	}
-	if got.Projects["/existing"]["hasTrustDialogAccepted"] != true {
-		t.Fatalf("existing project lost: %s", b)
-	}
-	if got.Projects[linkDir]["hasTrustDialogAccepted"] != true || got.Projects[linkDir]["allowedTools"] == nil || got.Projects[linkDir]["mcpServers"] == nil {
-		t.Fatalf("link project did not merge trust cleanly: %s", b)
-	}
-	if got.Projects[realResolved]["hasTrustDialogAccepted"] != true {
-		t.Fatalf("symlink target %q not trusted: %s", realResolved, b)
-	}
-
-	freshHome := t.TempDir()
-	if err := trustClaudeFolder(freshHome, realDir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(claudeStateFile(freshHome)); err != nil {
-		t.Fatalf("fresh claude state file not created: %v", err)
+	if got.Projects[linkDir]["hasTrustDialogAccepted"] != true || got.Projects[realResolved]["hasTrustDialogAccepted"] != true {
+		t.Fatalf("fresh state file missing link/real trust: %s", b)
 	}
 
 	badHome := t.TempDir()
@@ -215,8 +236,8 @@ func TestTrustClaudeFolderPreservesFieldsAndSymlink(t *testing.T) {
 	if err := os.WriteFile(badFile, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := trustClaudeFolder(badHome, realDir); err == nil {
-		t.Fatal("expected error for malformed ~/.claude.json")
+	if err := trustClaudeFolder(badHome, realDir); err == nil || errors.Is(err, errClaudeTrustDeferToDialog) {
+		t.Fatalf("expected parse error for malformed ~/.claude.json, got %v", err)
 	}
 	if raw, _ := os.ReadFile(badFile); string(raw) != "{broken" {
 		t.Fatalf("malformed file was modified: %q", raw)
@@ -235,10 +256,19 @@ func TestTrustClaudeFolderConcurrentWrites(t *testing.T) {
 		}()
 	}
 	close(start)
+	created := 0
 	for range launches {
-		if err := <-errs; err != nil {
-			t.Fatal(err)
+		err := <-errs
+		switch {
+		case err == nil:
+			created++
+		case errors.Is(err, errClaudeTrustDeferToDialog):
+		default:
+			t.Fatalf("unexpected concurrent error: %v", err)
 		}
+	}
+	if created != 1 {
+		t.Fatalf("concurrent creates succeeded = %d, want 1", created)
 	}
 	var got struct {
 		Projects map[string]struct {
@@ -249,14 +279,8 @@ func TestTrustClaudeFolderConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(b, &got); err != nil || len(got.Projects) != launches {
-		t.Fatalf("lost concurrent claude trust entries: count=%d err=%v body=%s", len(got.Projects), err, b)
-	}
-	for i := range launches {
-		dir := filepath.Join(home, fmt.Sprintf("proj-%d", i))
-		if !got.Projects[dir].HasTrustDialogAccepted {
-			t.Fatalf("missing trust for %s", dir)
-		}
+	if err := json.Unmarshal(b, &got); err != nil || len(got.Projects) != 1 {
+		t.Fatalf("concurrent claude trust state invalid: count=%d err=%v body=%s", len(got.Projects), err, b)
 	}
 }
 

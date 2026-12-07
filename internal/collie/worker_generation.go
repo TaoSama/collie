@@ -111,6 +111,41 @@ func (sp *Super) workerMatchesGeneration(name string, old *Worker, createdAt tim
 	return ok
 }
 
+// filterTickLiveLocked strips live entries belonging to a previous generation
+// of a same-name worker replaced while agent.list was in flight, or to workers
+// whose startup recovery is still pending, marking them unconfirmed so tick
+// neither transitions nor reroutes their triggers.
+func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[string]liveAgent, unconfirmed map[string]bool) map[string]bool {
+	for name, a := range live {
+		if name == routerName {
+			continue
+		}
+		cur := sp.st.Workers[name]
+		if cur == nil {
+			continue
+		}
+		obs, existed := observed[name]
+		if sp.isPendingStartingRecoveryLocked(cur) ||
+			(existed && obs != cur) ||
+			(!existed && cur.PaneID != "" && a.Pane != cur.PaneID) {
+			delete(live, name)
+			if unconfirmed == nil {
+				unconfirmed = map[string]bool{}
+			}
+			unconfirmed[name] = true
+		}
+	}
+	for name, cur := range sp.st.Workers {
+		if sp.isPendingStartingRecoveryLocked(cur) {
+			if unconfirmed == nil {
+				unconfirmed = map[string]bool{}
+			}
+			unconfirmed[name] = true
+		}
+	}
+	return unconfirmed
+}
+
 func cloneTimePtr(t *time.Time) *time.Time {
 	if t == nil {
 		return nil

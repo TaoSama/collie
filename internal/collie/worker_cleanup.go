@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -212,7 +213,9 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	}
 	agent := info.Agent
 	id := workerAgentSession(agent)
-	if agent.PaneID != pane || agent.WorkspaceID != w.WorkspaceID || deref(agent.Name) != w.Name ||
+	agentName := deref(agent.Name)
+	nameOK := agentName == w.Name || (w.Status == "starting" && agentName == "")
+	if agent.PaneID != pane || agent.WorkspaceID != w.WorkspaceID || !nameOK ||
 		deref(agent.Agent) != kinds[w.Kind] ||
 		(id != "" && ((w.Session != "" && id != w.Session) ||
 			(!w.needsSessionConfirmation() && w.FirstSession != "" && id != w.FirstSession))) {
@@ -312,6 +315,40 @@ func (h *Herdr) closeUnpublishedWorkerPane(ctx context.Context, w Worker) error 
 		return workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
 	return h.closeWorkerPane(ctx, pane, w.Name)
+}
+
+// cleanupFailedLaunchPane cleans up a failed non-announced launch (such as
+// agent_name_taken). Once a pane has been published to this generation, it
+// goes through full stopWorkerSessionGuarded (checking drafts, foreground
+// activity, and identity); unconfirmed panes keep their pane/workspace IDs.
+func (sp *Super) cleanupFailedLaunchPane(ctx context.Context, name, kind, resume, pane, ws string, w *Worker, createdAt time.Time) (string, string) {
+	sp.mu.Lock()
+	cur, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
+	published := sameGen && sp.workerPanePublishedLocked(cur)
+	var snap Worker
+	if published {
+		snap = *cur
+		snap.PaneID = cmp.Or(snap.PaneID, pane)
+		snap.WorkspaceID = cmp.Or(snap.WorkspaceID, ws)
+	}
+	sp.mu.Unlock()
+	if !sameGen {
+		return "", ""
+	}
+	if published {
+		if _, err := sp.s.stopWorkerSessionGuarded(ctx, snap, func() bool {
+			return sp.workerMatchesGeneration(name, w, createdAt)
+		}); err != nil {
+			log.Printf("preserve published pane on failed launch %s: %v", name, err)
+			return snap.PaneID, snap.WorkspaceID
+		}
+		return "", ""
+	}
+	if err := sp.s.herdr.closeUnpublishedWorkerPane(ctx, Worker{Name: name, Kind: kind, WorkspaceID: ws, Session: resume}); err != nil {
+		log.Printf("clean up failed launch %s: %v", name, err)
+		return "", ws
+	}
+	return "", ""
 }
 
 func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name string) error {

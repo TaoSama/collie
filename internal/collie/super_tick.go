@@ -215,25 +215,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
-	// Drop live entries belonging to a previous generation of a same-name worker
-	// replaced while agent.list was in flight.
-	for name, a := range live {
-		if name == routerName {
-			continue
-		}
-		cur := sp.st.Workers[name]
-		if cur == nil {
-			continue
-		}
-		obs, existed := observed[name]
-		if (existed && obs != cur) || (!existed && cur.PaneID != "" && a.Pane != cur.PaneID) {
-			delete(live, name)
-			if unconfirmed == nil {
-				unconfirmed = map[string]bool{}
-			}
-			unconfirmed[name] = true
-		}
-	}
+	unconfirmed = sp.filterTickLiveLocked(observed, live, unconfirmed)
 	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)
@@ -300,7 +282,7 @@ func (sp *Super) tick(parent context.Context) {
 				if th := sp.st.Threads[t.Thread]; th != nil {
 					if slices.ContainsFunc(th.Subscribers, func(sub string) bool {
 						w := sp.st.Workers[sub]
-						return sub != t.From && w != nil && !w.Ended && w.stopping
+						return sub != t.From && w != nil && !w.Ended && (w.stopping || sp.isPendingStartingRecoveryLocked(w))
 					}) {
 						continue // wait before assigning any of this event's subscribers
 					}
@@ -316,6 +298,9 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		}
 		for _, target := range t.Targets {
+			if target != routerName && sp.isPendingStartingRecoveryLocked(sp.st.Workers[target]) {
+				continue
+			}
 			if _, pending := t.Deliveries[target]; !pending {
 				deliveries[target] = append(deliveries[target], t)
 			}
