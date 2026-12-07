@@ -264,22 +264,41 @@ func (sp *Super) verifyLiveRecoveryCandidate(ctx context.Context, match recovery
 	}
 	cand := recoveryCandidate{
 		paneID: match.paneID,
-		wsID:   cmp.Or(p.WorkspaceID, match.wsID),
+		wsID:   p.WorkspaceID,
 		pane:   &p,
 	}
 	if agentErr == nil && info.Agent.PaneID != "" {
 		ag := info.Agent
 		cand.agent = &ag
-		cand.wsID = cmp.Or(ag.WorkspaceID, cand.wsID)
+		if cand.wsID == "" {
+			cand.wsID = ag.WorkspaceID
+		}
 	} else if deref(p.Agent) != "" {
 		// Pane reports an agent while agent.get returned not_found: transient state.
 		return recoveryMatch{}, true, false, ""
 	}
-	ok, isConflict := checkRecoveryCandidate(cand, target, claimedPane, claimedWS)
+	// Reconfirm the initial match's selection basis (original workspace, name,
+	// session) before renaming, binding, or settling receipts.
+	if match.requireWS != "" {
+		if cand.wsID == "" || cand.wsID != match.requireWS ||
+			(cand.agent != nil && cand.agent.WorkspaceID != "" && cand.agent.WorkspaceID != match.requireWS) {
+			return recoveryMatch{}, false, false, "worker pane moved workspace before recovery completed"
+		}
+	}
+	if match.requireName != "" && cand.observedName() != match.requireName {
+		return recoveryMatch{}, false, false, "worker pane lost agent name before recovery completed"
+	}
+	if match.requireSession != "" && cand.observedSession() != match.requireSession {
+		return recoveryMatch{}, false, false, "worker pane changed session before recovery completed"
+	}
+	checkTarget := target
+	checkTarget.wsID = cmp.Or(checkTarget.wsID, match.requireWS)
+	checkTarget.session = cmp.Or(checkTarget.session, match.requireSession)
+	ok, isConflict := checkRecoveryCandidate(cand, checkTarget, claimedPane, claimedWS)
 	if !ok || isConflict {
 		return recoveryMatch{}, false, false, "worker pane changed ownership before recovery completed"
 	}
-	if match.fromLabel && !hasLabelOwnershipEvidence(cand, target) {
+	if match.fromLabel && !hasLabelOwnershipEvidence(cand, checkTarget) {
 		return recoveryMatch{}, false, false, "worker pane ownership could not be reconfirmed before recovery completed"
 	}
 	verified = match

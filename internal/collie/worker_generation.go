@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 )
@@ -111,11 +112,12 @@ func (sp *Super) workerMatchesGeneration(name string, old *Worker, createdAt tim
 	return ok
 }
 
-// filterTickLiveLocked strips live entries belonging to a previous generation
-// of a same-name worker replaced while agent.list was in flight, or to workers
-// whose startup recovery is still pending, marking them unconfirmed so tick
-// neither transitions nor reroutes their triggers.
-func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[string]liveAgent, unconfirmed map[string]bool) map[string]bool {
+// filterTickLiveLocked returns a filtered live view (without mutating live in
+// place) and updated unconfirmed map, stripping entries from a previous
+// generation of a same-name worker or workers whose startup recovery is pending.
+func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[string]liveAgent, unconfirmed map[string]bool) (map[string]liveAgent, map[string]bool) {
+	filtered := live
+	cloned := false
 	for name, a := range live {
 		if name == routerName {
 			continue
@@ -128,7 +130,11 @@ func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[stri
 		if sp.isPendingStartingRecoveryLocked(cur) ||
 			(existed && obs != cur) ||
 			(!existed && cur.PaneID != "" && a.Pane != cur.PaneID) {
-			delete(live, name)
+			if !cloned {
+				filtered = maps.Clone(live)
+				cloned = true
+			}
+			delete(filtered, name)
 			if unconfirmed == nil {
 				unconfirmed = map[string]bool{}
 			}
@@ -143,7 +149,27 @@ func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[stri
 			unconfirmed[name] = true
 		}
 	}
-	return unconfirmed
+	return filtered, unconfirmed
+}
+
+// filteredLiveSnapshot returns an independent read-only copy of live with
+// pending-recovery and superseded same-name workers removed, safe to hand to
+// background reconciliation goroutines while tick continues.
+func (sp *Super) filteredLiveSnapshot(observed map[string]*Worker, live map[string]liveAgent) map[string]liveAgent {
+	snap := maps.Clone(live)
+	sp.mu.Lock()
+	filtered, _ := sp.filterTickLiveLocked(observed, snap, nil)
+	sp.mu.Unlock()
+	return filtered
+}
+
+func (sp *Super) isPendingStartingRecovery(name string) bool {
+	if sp == nil || name == "" || name == routerName {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.isPendingStartingRecoveryLocked(sp.st.Workers[name])
 }
 
 func cloneTimePtr(t *time.Time) *time.Time {
