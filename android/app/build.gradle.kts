@@ -53,8 +53,8 @@ android {
         applicationId = vivoSuperxApplicationId ?: "io.github.taosama.collie"
         minSdk = 36
         targetSdk = 36
-        versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toInt() ?: 9
-        versionName = providers.environmentVariable("ANDROID_VERSION_NAME").getOrElse("0.1.8")
+        versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toInt() ?: 10
+        versionName = providers.environmentVariable("ANDROID_VERSION_NAME").getOrElse("0.1.9")
         resValue("string", "app_name", "Collie")
         // Build-injected SuperX selfuse package list (comma-separated); empty for stock builds.
         resValue("string", "vivo_superx_selfuse_packages", vivoSuperxSelfusePackages)
