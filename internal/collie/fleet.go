@@ -333,6 +333,29 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
+	var closeLocalID string
+	var closeWildcard bool
+	if method == "workspace.close" || method == "pane.close" {
+		idKey := "workspace_id"
+		if method == "pane.close" {
+			idKey = "pane_id"
+		}
+		localID, _ := p[idKey].(string)
+		closeLocalID = localID
+		if method == "workspace.close" {
+			if cg, _ := p["close_group"].(bool); cg {
+				closeWildcard = true
+			}
+		}
+		if isLegacyCloseAlias(method, localID) {
+			if resolved, ok := h.resolveCloseTarget(ctx, mc, method, localID); ok {
+				closeLocalID = resolved
+				p[idKey] = resolved
+			} else {
+				closeWildcard = true
+			}
+		}
+	}
 	raw, err := mc.conn.call(ctx, method, p)
 	if err != nil {
 		return raw, err
@@ -346,12 +369,10 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		}
 	}
 	if method == "workspace.close" || method == "pane.close" {
-		idKey := "workspace_id"
-		if method == "pane.close" {
-			idKey = "pane_id"
+		fullID := ""
+		if !closeWildcard && closeLocalID != "" {
+			fullID = join(closeLocalID, target)
 		}
-		localID, _ := p[idKey].(string)
-		fullID := join(localID, target)
 		mc.snap.invalidateWatch()
 		h.recordClose(target, method, fullID)
 	}
