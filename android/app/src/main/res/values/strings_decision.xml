@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="decision_acknowledged">已看</string>
+    <string name="decision_open">打开决策</string>
     <string name="decision_chosen">已提交选项</string>
     <string name="decision_already_closed">这条确认已处理</string>
     <string name="decision_changed">确认状态已更新，请重新查看</string>

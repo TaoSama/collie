@@ -78,31 +78,9 @@ internal object DecisionNotificationViews {
         }
 
         if (notice.kind == NoticeKind.Decision) {
-            addDecisionActions(context, builder, notice, scope)
+            builder.addDecisionButtons(context, notice.pending, scope)
         }
         timeoutMillis?.let(builder::setTimeoutAfter)
         return builder.build()
-    }
-
-    private fun addDecisionActions(
-        context: Context,
-        builder: Notification.Builder,
-        notice: Notice,
-        scope: String,
-    ) {
-        val actions = notice.pending?.notificationActions().orEmpty()
-        val labels = distinctChoiceLabels(
-            actions.map { it.choice },
-            context.getString(R.string.decision_acknowledged),
-        ) ?: return
-        actions.forEachIndexed { index, action ->
-            builder.addAction(
-                Notification.Action.Builder(
-                    null,
-                    labels[index],
-                    decisionActionPendingIntent(context, scope, action),
-                ).setAuthenticationRequired(true).build(),
-            )
-        }
     }
 }

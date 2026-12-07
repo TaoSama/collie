@@ -123,7 +123,7 @@ internal object StandardLiveNotification {
         }
 
         if (!stale && notice.kind == NoticeKind.Decision) {
-            addDecisionActions(context, builder, notice, scope)
+            builder.addDecisionButtons(context, notice.pending, scope)
         }
         return builder.build()
     }
@@ -148,28 +148,6 @@ internal object StandardLiveNotification {
             return cleanDecisionSummary(notice.summary).ifBlank { subtitle }
         }
         return notice.visibleCopy(stale = false).body.resolve(context).ifBlank { subtitle }
-    }
-
-    private fun addDecisionActions(
-        context: Context,
-        builder: Notification.Builder,
-        notice: Notice,
-        scope: String,
-    ) {
-        val actions = notice.pending?.notificationActions().orEmpty()
-        val labels = distinctChoiceLabels(
-            actions.map { it.choice },
-            context.getString(R.string.decision_acknowledged),
-        ) ?: return
-        actions.forEachIndexed { index, action ->
-            builder.addAction(
-                Notification.Action.Builder(
-                    null,
-                    labels[index],
-                    decisionActionPendingIntent(context, scope, action),
-                ).setAuthenticationRequired(true).build(),
-            )
-        }
     }
 }
 

@@ -63,6 +63,53 @@ class DecisionNotificationActionsTest {
         assertTrue(PendingDecision("e15").notificationActions().isEmpty())
     }
 
+    @Test fun notificationButtonsKeepOneToThreeDistinctChoicesAndFallBackWhenOptionsDoNotFit() {
+        // Normal 1..3 distinct options and check-only keep direct-submit buttons.
+        val ack = PendingDecision("e12", check = true)
+        assertEquals(
+            listOf(DecisionNotificationButton.Submit("已看", DecisionAction("e12"))),
+            ack.notificationButtons("已看", "打开决策"),
+        )
+        val oneChoice = PendingDecision("e13", options = listOf("按图做（推荐）"))
+        assertEquals(
+            listOf(DecisionNotificationButton.Submit("按图做", DecisionAction("e13", "按图做（推荐）"))),
+            oneChoice.notificationButtons("已看", "打开决策"),
+        )
+        val threeChoices = listOf("同意", "稍后", "拒绝")
+        assertEquals(
+            threeChoices.map { DecisionNotificationButton.Submit(it, DecisionAction("e14", it)) },
+            PendingDecision("e14", options = threeChoices).notificationButtons("已看", "打开决策"),
+        )
+
+        // >3 options (4..6) fall back to a single deep-link button for this decision.
+        val fourChoices = listOf("#4 A + #5 A（推荐）", "#4 A + #5 B", "#4 B + #5 A", "#4 B + #5 B")
+        assertEquals(
+            listOf(DecisionNotificationButton.Open("打开决策", "#/d/e15")),
+            PendingDecision("e15", options = fourChoices).notificationButtons("已看", "打开决策"),
+        )
+        val sixChoices = (1..6).map { "方案 $it" }
+        assertEquals(
+            listOf(DecisionNotificationButton.Open("打开决策", "#/d/e16")),
+            PendingDecision("e16", options = sixChoices).notificationButtons("已看", "打开决策"),
+        )
+
+        // Same leading prefix (distinctChoiceLabels == null) falls back to a single open button.
+        val sharedPrefixThree = listOf("通过，提交并同步各机（推荐）", "通过，只提交不同步", "要改")
+        assertEquals(
+            listOf(DecisionNotificationButton.Open("打开决策", "#/d/e17")),
+            PendingDecision("e17", options = sharedPrefixThree).notificationButtons("已看", "打开决策"),
+        )
+        val sharedPrefixTwo = listOf("这是一个非常非常长的选项甲", "这是一个非常非常长的选项乙")
+        assertEquals(
+            listOf(DecisionNotificationButton.Open("打开决策", "#/d/e18")),
+            PendingDecision("e18", options = sharedPrefixTwo).notificationButtons("已看", "打开决策"),
+        )
+
+        // Malformed id or bare decision without options yields no buttons.
+        assertTrue(PendingDecision("bad-id", options = fourChoices).notificationButtons("已看", "打开决策").isEmpty())
+        assertTrue(PendingDecision("e19").notificationButtons("已看", "打开决策").isEmpty())
+    }
+
     @Test fun failuresOpenTheWebAndConfirmedOrInFlightWritesDoNot() {
         assertFalse(DecisionResult.ACKNOWLEDGED.shouldOpenWeb)
         assertFalse(DecisionResult.CHOSEN.shouldOpenWeb)

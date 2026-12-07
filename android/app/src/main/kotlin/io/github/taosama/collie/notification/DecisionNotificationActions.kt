@@ -1,5 +1,6 @@
 package io.github.taosama.collie.notification
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.taosama.collie.CollieApplication
+import io.github.taosama.collie.R
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.sync.DecisionResult
@@ -35,17 +37,91 @@ private const val CHOICE = "choice"
 private const val TAG = "CollieNotificationAction"
 private val scopeHash = Regex("[a-f0-9]{64}")
 
+internal sealed interface DecisionNotificationButton {
+    val label: String
+
+    fun pendingIntent(
+        onSubmit: (DecisionAction) -> PendingIntent,
+        onOpen: (String) -> PendingIntent,
+    ): PendingIntent = when (this) {
+        is Submit -> onSubmit(action)
+        is Open -> onOpen(route)
+    }
+
+    data class Submit(override val label: String, val action: DecisionAction) : DecisionNotificationButton
+    data class Open(override val label: String, val route: String) : DecisionNotificationButton
+}
+
 /**
  * The decision actions a notification should offer for [this] pending decision.
  * A check-only decision yields one acknowledge action; a choice decision yields one action per
  * native option (1..3 validated by [nativeChoices]). A malformed decision id yields no actions
- * so no dead deep link is ever attached. The custom RemoteViews card and the vivo SuperX mirror
- * both derive their buttons from this single policy.
+ * so no dead deep link is ever attached.
  */
 internal fun PendingDecision.notificationActions(): List<DecisionAction> = when {
     Routes.decision(id) == null -> emptyList()
     canAcknowledge -> listOf(DecisionAction(id))
     else -> nativeChoices.map { choice -> DecisionAction(id, choice) }
+}
+
+/**
+ * Resolves the notification buttons for [this] pending decision across all surfaces (ordinary
+ * reminders, Xiaomi live island, and vivo SuperX):
+ * - Valid check-only or 1..3 distinct-label options yield direct-submit [DecisionNotificationButton.Submit] buttons.
+ * - Option lists that cannot fit as direct buttons (>3 options, colliding leading prefixes, or
+ *   duplicate options) fall back to a single [DecisionNotificationButton.Open] button routed to
+ *   this decision's deep link so the notification never loses its action area.
+ * - Bare decisions with no options/check or malformed ids yield no buttons.
+ */
+internal fun PendingDecision.notificationButtons(
+    ackLabel: String,
+    openLabel: String,
+): List<DecisionNotificationButton> {
+    val route = Routes.decision(id) ?: return emptyList()
+    val actions = notificationActions()
+    if (actions.isNotEmpty()) {
+        val labels = distinctChoiceLabels(actions.map { it.choice }, ackLabel)
+        if (labels != null) {
+            return actions.mapIndexed { index, action ->
+                DecisionNotificationButton.Submit(labels[index], action)
+            }
+        }
+        return listOf(DecisionNotificationButton.Open(openLabel, route))
+    }
+    return if (options.any { it.isNotBlank() }) {
+        listOf(DecisionNotificationButton.Open(openLabel, route))
+    } else {
+        emptyList()
+    }
+}
+
+internal fun Notification.Builder.addDecisionButtons(
+    context: Context,
+    pending: PendingDecision?,
+    scope: String,
+) {
+    val buttons = pending?.notificationButtons(
+        ackLabel = context.getString(R.string.decision_acknowledged),
+        openLabel = context.getString(R.string.decision_open),
+    ).orEmpty()
+    buttons.forEach { button ->
+        when (button) {
+            is DecisionNotificationButton.Submit -> addAction(
+                Notification.Action.Builder(
+                    null,
+                    button.label,
+                    decisionActionPendingIntent(context, scope, button.action),
+                ).setAuthenticationRequired(true).build(),
+            )
+            is DecisionNotificationButton.Open -> addAction(
+                Notification.Action.Builder(
+                    null,
+                    button.label,
+                    Routes.pendingIntent(context, button.route, scope),
+                ).build(),
+            )
+        }
+    }
 }
 
 /**

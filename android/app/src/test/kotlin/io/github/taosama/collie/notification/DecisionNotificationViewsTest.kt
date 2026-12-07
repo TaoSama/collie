@@ -6,14 +6,17 @@ import android.app.PendingIntent
 import android.content.Intent
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.ui.RouteActivity
 import io.github.taosama.collie.ui.Routes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Instant
 
@@ -94,8 +97,10 @@ class DecisionNotificationViewsTest {
     }
 
     @Test
-    fun ambiguousChoiceLabelsHideNativeButtons() {
-        val notice = Notice(
+    fun ambiguousOrOversizedOptionsFallBackToSingleOpenDecisionButton() {
+        val openLabel = context.getString(R.string.decision_open)
+
+        val sharedPrefix = Notice(
             key = "decision:e99",
             kind = NoticeKind.Decision,
             route = Routes.decision("e99")!!,
@@ -105,7 +110,31 @@ class DecisionNotificationViewsTest {
             summary = "重复前缀选项",
             pending = PendingDecision("e99", options = listOf("继续执行当前计划然后补充第一段验证", "继续执行当前计划然后补充第二段验证")),
         )
-        val notif = DecisionNotificationViews.build(context, notice, scope, 60_000L, deletePi())
-        assertTrue("ambiguous shortened labels must omit inline buttons", notif.actions.isNullOrEmpty())
+        val sharedNotif = DecisionNotificationViews.build(context, sharedPrefix, scope, 60_000L, deletePi())
+        assertEquals(listOf(openLabel), sharedNotif.actions?.map { it.title.toString() })
+        val sharedShadow = shadowOf(sharedNotif.actions!!.single().actionIntent)
+        assertTrue(sharedShadow.isActivity)
+        assertFalse(sharedNotif.actions!!.single().isAuthenticationRequired)
+        assertEquals(RouteActivity::class.java.name, sharedShadow.savedIntent.component?.className)
+        assertEquals("#/d/e99", Routes.route(sharedShadow.savedIntent))
+        assertEquals(scope, Routes.expectedScope(sharedShadow.savedIntent))
+
+        val tooMany = Notice(
+            key = "decision:e100",
+            kind = NoticeKind.Decision,
+            route = Routes.decision("e100")!!,
+            fetchedAt = now,
+            updatedAt = now,
+            title = "四选一",
+            summary = "超过三个选项",
+            pending = PendingDecision("e100", options = listOf("方案 A", "方案 B", "方案 C", "方案 D")),
+        )
+        val tooManyNotif = DecisionNotificationViews.build(context, tooMany, scope, 60_000L, deletePi())
+        assertEquals(listOf(openLabel), tooManyNotif.actions?.map { it.title.toString() })
+        val tooManyShadow = shadowOf(tooManyNotif.actions!!.single().actionIntent)
+        assertTrue(tooManyShadow.isActivity)
+        assertEquals(RouteActivity::class.java.name, tooManyShadow.savedIntent.component?.className)
+        assertEquals("#/d/e100", Routes.route(tooManyShadow.savedIntent))
+        assertEquals(scope, Routes.expectedScope(tooManyShadow.savedIntent))
     }
 }

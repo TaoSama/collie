@@ -6,6 +6,7 @@ import android.os.Bundle
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.ui.RouteActivity
 import io.github.taosama.collie.ui.Routes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Instant
 
@@ -118,6 +120,40 @@ class StandardLiveNotificationTest {
         val sessionNotif = StandardLiveNotification.build(context, session, scope, "待回复 1", promoted = true)
         assertTrue("reply carrier must have zero terminal actions", sessionNotif.actions.isNullOrEmpty())
         assertEquals("待回复 1", sessionNotif.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+    }
+
+    @Test
+    fun decisionCarrierFallsBackToSingleOpenButtonWhenOptionsExceedLimitOrCollide() {
+        val openLabel = context.getString(R.string.decision_open)
+
+        val oversized = Notice(
+            key = "decision:e2",
+            kind = NoticeKind.Decision,
+            route = Routes.decision("e2")!!,
+            fetchedAt = now,
+            updatedAt = now,
+            title = "四选一",
+            summary = "超过三个选项",
+            pending = PendingDecision("e2", options = listOf("方案 A", "方案 B", "方案 C", "方案 D")),
+        )
+        val oversizedNotif = StandardLiveNotification.build(context, oversized, scope, "待确认 1", promoted = true)
+        assertEquals(listOf(openLabel), oversizedNotif.actions?.map { it.title.toString() })
+        val oversizedShadow = shadowOf(oversizedNotif.actions!!.single().actionIntent)
+        assertTrue(oversizedShadow.isActivity)
+        assertEquals(RouteActivity::class.java.name, oversizedShadow.savedIntent.component?.className)
+        assertEquals("#/d/e2", Routes.route(oversizedShadow.savedIntent))
+        assertEquals(scope, Routes.expectedScope(oversizedShadow.savedIntent))
+
+        val colliding = oversized.copy(
+            key = "decision:e3",
+            route = Routes.decision("e3")!!,
+            pending = PendingDecision("e3", options = listOf("修 C-05（推荐）", "修 C-05 并补测试", "先不修")),
+        )
+        val collidingNotif = StandardLiveNotification.build(context, colliding, scope, "待确认 1", promoted = true)
+        assertEquals(listOf(openLabel), collidingNotif.actions?.map { it.title.toString() })
+        val collidingShadow = shadowOf(collidingNotif.actions!!.single().actionIntent)
+        assertEquals("#/d/e3", Routes.route(collidingShadow.savedIntent))
+        assertEquals(scope, Routes.expectedScope(collidingShadow.savedIntent))
     }
 
     @Test

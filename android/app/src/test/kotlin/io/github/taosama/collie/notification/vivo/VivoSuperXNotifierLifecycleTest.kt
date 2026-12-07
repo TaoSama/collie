@@ -13,6 +13,7 @@ import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.NoticeKind
 import io.github.taosama.collie.notification.publicCopy
+import io.github.taosama.collie.ui.RouteActivity
 import io.github.taosama.collie.ui.Routes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Instant
 
@@ -217,26 +219,37 @@ class VivoSuperXNotifierLifecycleTest {
     }
 
     @Test
-    fun collidingOptionsFallBackToFocusCardInsteadOfAmbiguousDirectSubmitButtons() {
+    fun collidingAndOversizedOptionsUseSingleOpenDecisionButtonCard() {
         val posts = mutableListOf<Notification>()
         val notifier = recordingNotifier(posts)
-        val ambiguous = decisionNotice(count = 1).copy(
-            pending = PendingDecision(
-                id = "e99",
-                summary = "请选择保留策略",
-                options = listOf("这是一个非常非常长的选项甲", "这是一个非常非常长的选项乙"),
-            ),
-        )
+        val openLabel = context.getString(R.string.decision_open)
 
-        assertEquals(
-            SuperXPublishOutcome.POSTED,
-            notifier.publishLive(tag, ambiguous, scope, context.getString(R.string.ka_capsule_pending, "1")),
+        val cases = listOf(
+            "e99" to listOf("这是一个非常非常长的选项甲", "这是一个非常非常长的选项乙"),
+            "e102" to listOf("#4 A + #5 A（推荐）", "#4 A + #5 B", "#4 B + #5 A", "#4 B + #5 B"),
         )
-        assertEquals(1, posts.size)
-        val extras = posts[0].extras
-        assertEquals(VivoSuperX.TEMPLATE_FOCUS, extras.getInt(P + "template"))
-        val infos = requireNotNull(extras.getBundle(P + "infos"))
-        assertNull(infos.getStringArrayList(P + "infos.btnTextList"))
+        cases.forEachIndexed { index, (id, options) ->
+            if (index > 0) clockNow = clockNow.plusSeconds(11)
+            val notice = decisionNotice(count = 1).copy(
+                key = "decision-$id",
+                route = Routes.decision(id)!!,
+                pending = PendingDecision(id = id, summary = "请选择保留策略", options = options),
+            )
+            assertEquals(
+                SuperXPublishOutcome.POSTED,
+                notifier.publishLive(tag, notice, scope, context.getString(R.string.ka_capsule_pending, "1")),
+            )
+            val extras = posts.last().extras
+            assertEquals(VivoSuperX.TEMPLATE_BUTTONS, extras.getInt(P + "template"))
+            val infos = requireNotNull(extras.getBundle(P + "infos"))
+            assertEquals(listOf(openLabel), infos.getStringArrayList(P + "infos.btnTextList"))
+            val clicks = infos.getParcelableArrayList(P + "infos.btnClickRespList", PendingIntent::class.java)
+            val clickShadow = shadowOf(clicks!!.single())
+            assertTrue(clickShadow.isActivity)
+            assertEquals(RouteActivity::class.java.name, clickShadow.savedIntent.component?.className)
+            assertEquals("#/d/$id", Routes.route(clickShadow.savedIntent))
+            assertEquals(scope, Routes.expectedScope(clickShadow.savedIntent))
+        }
     }
 
     @Test

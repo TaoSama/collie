@@ -14,9 +14,8 @@ import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.NoticeCopy
 import io.github.taosama.collie.notification.NoticeKind
 import io.github.taosama.collie.notification.compactCount
-import io.github.taosama.collie.notification.distinctChoiceLabels
 import io.github.taosama.collie.notification.islandSubtitle
-import io.github.taosama.collie.notification.notificationActions
+import io.github.taosama.collie.notification.notificationButtons
 import io.github.taosama.collie.notification.publicCopy
 import io.github.taosama.collie.notification.visibleCopy
 import io.github.taosama.collie.ui.Routes
@@ -134,11 +133,11 @@ internal class VivoSuperXNotifier(
             return SuperXPublishOutcome.DEGRADED
         }
         return try {
-            val actions = notice.pending?.notificationActions().orEmpty()
-            val buttonLabels = distinctChoiceLabels(
-                actions.map { it.choice },
-                app.getString(R.string.decision_acknowledged),
+            val buttons = notice.pending?.notificationButtons(
+                ackLabel = app.getString(R.string.decision_acknowledged),
+                openLabel = app.getString(R.string.decision_open),
             ).orEmpty()
+            val buttonLabels = buttons.map { it.label }
             val copy = notice.visibleCopy(stale = false)
             val rawTitle = copy.title.resolve(app)
             val highlightTitle = if (notice.key == "running:groups") {
@@ -182,8 +181,11 @@ internal class VivoSuperXNotifier(
                 else -> VivoSuperX.CAPSULE_BACKGROUND
             }
             val cardClick = Routes.pendingIntent(app, notice.route, scope)
-            val buttonIntents = if (buttonLabels.isEmpty()) emptyList() else actions.mapIndexed { index, action ->
-                superXDecisionPendingIntent(app, scope, action, index)
+            val buttonIntents = buttons.mapIndexed { index, button ->
+                button.pendingIntent(
+                    onSubmit = { action -> superXDecisionPendingIntent(app, scope, action, index) },
+                    onOpen = { route -> Routes.pendingIntent(app, route, scope) },
+                )
             }
             val lifecycle = clock.forTag(activeTag, tag)
             ensureChannel()
