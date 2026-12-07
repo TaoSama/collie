@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -132,10 +133,14 @@ internal fun CompanionRuntime.refreshDecisionsOnForeground(session: PairedSessio
     }
 }
 
+internal data class VersionedSuper(val version: Long, val payload: JSONObject)
+
 /**
- * Shares an in-flight `Feed.SUPER` read across callers within the same [PairedSession] (for example,
- * foreground resume and cold-reconnect `requestSync()`). If one waiter cancels, the HTTP call stays
- * alive for remaining waiters; once the last waiter cancels or the session ends, it cancels at once.
+ * Shares an in-flight `Feed.SUPER` read (and the version assigned when that HTTP request started)
+ * across callers within the same [PairedSession]. Waiters that join mid-flight reuse the original
+ * read's version so a stale REST response can never overwrite a newer SSE snapshot. If one waiter
+ * cancels, the HTTP call stays alive for remaining waiters; once the last waiter cancels or the
+ * session ends, it cancels at once.
  */
 internal class SharedSuperRead(private val scope: CoroutineScope) {
     private val lock = Any()
@@ -143,14 +148,16 @@ internal class SharedSuperRead(private val scope: CoroutineScope) {
 
     private class Entry(
         val session: PairedSession,
-        val deferred: Deferred<JSONObject>,
+        val deferred: Deferred<VersionedSuper>,
         var waiters: Int = 0,
     )
 
-    suspend fun await(session: PairedSession, read: suspend () -> JSONObject): JSONObject {
-        var stale: Deferred<JSONObject>? = null
+    suspend fun await(session: PairedSession, read: suspend () -> VersionedSuper): VersionedSuper {
+        var stale: Deferred<VersionedSuper>? = null
         val entry = synchronized(lock) {
-            val current = active?.takeIf { it.session === session && it.deferred.isActive }
+            val current = active?.takeIf {
+                it.session === session && !it.deferred.isCompleted && !it.deferred.isCancelled
+            }
             if (current != null) {
                 current.waiters++
                 current
@@ -211,8 +218,21 @@ internal class SharedSuperRead(private val scope: CoroutineScope) {
     }
 }
 
-internal suspend fun CompanionRuntime.readSuper(session: PairedSession): JSONObject =
-    superRead.await(session) { fetch.read(session.credentials, Feed.SUPER) }
+internal suspend fun CompanionRuntime.readSuper(session: PairedSession): VersionedSuper =
+    superRead.await(session) {
+        val version = nextVersion(session)
+        VersionedSuper(version, fetch.read(session.credentials, Feed.SUPER))
+    }
+
+internal suspend fun CompanionRuntime.applyCore(session: PairedSession) = coroutineScope {
+    val stateVersion = nextVersion(session)
+    val superTask = async { readSuper(session) }
+    val stateTask = async { fetch.read(session.credentials, Feed.STATE) }
+    val superResult = superTask.await()
+    val statePayload = stateTask.await()
+    apply(session, superResult.version, mapOf(Feed.SUPER to superResult.payload))
+    apply(session, stateVersion, mapOf(Feed.STATE to statePayload))
+}
 
 internal suspend fun CompanionRuntime.refreshPending(session: PairedSession, id: String): PendingDecision? {
     refreshDecisions(session, DecisionSource.CHECK)
@@ -222,8 +242,8 @@ internal suspend fun CompanionRuntime.refreshPending(session: PairedSession, id:
 internal enum class DecisionSource { STREAM, RESYNC, CHECK }
 
 internal suspend fun CompanionRuntime.refreshDecisions(session: PairedSession, source: DecisionSource): Boolean {
-    val version = nextVersion(session)
-    return applyDecisions(session, version, readSuper(session), source)
+    val result = readSuper(session)
+    return applyDecisions(session, result.version, result.payload, source)
 }
 
 /**
