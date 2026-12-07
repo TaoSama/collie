@@ -76,7 +76,8 @@ fi
 exec /usr/bin/uname "$@"
 `);
 
-  // Support macOS `ls -ldLeq` on Linux test hosts and allow injecting macOS ACL/xattr output shapes.
+  // Support macOS `ls -ldLeq` on Linux test hosts and model Apple ls.c's acl_get_link_np:
+  // when invoked on a symlink path directly, ACL lines are only shown for non-symlink paths.
   const lsAclMode = opts.lsAclMode ?? '';
   const lsAclTarget = opts.lsAclTarget ?? '';
   writeExec(path.join(binDir, 'ls'), `#!/bin/sh
@@ -84,7 +85,7 @@ if [ "\${1:-}" = "-ldLeq" ]; then
   shift
   [ "\${1:-}" = "--" ] && shift
   target=$1
-  if [ -n ${JSON.stringify(lsAclMode)} ] && { [ -z ${JSON.stringify(lsAclTarget)} ] || [ "$(basename "$target")" = ${JSON.stringify(lsAclTarget)} ]; }; then
+  if [ -n ${JSON.stringify(lsAclMode)} ] && [ ! -L "$target" ] && { [ -z ${JSON.stringify(lsAclTarget)} ] || [ "$(basename "$target")" = ${JSON.stringify(lsAclTarget)} ]; }; then
     case ${JSON.stringify(lsAclMode)} in
       plus-acl)
         printf '%s\\n' "-rw-------+ 1 owner group 12 Dec  7 17:00 $target"
@@ -509,6 +510,62 @@ test('release.sh rejects macOS extended ACLs (including when @ hides +) and allo
   const okRes = fxOk.runRelease(['v2026.1207.1', '--dry'], {
     COLLIE_DARWIN_CODESIGN_P12: p12Ok,
     COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: passOk,
+  });
+  assert.equal(okRes.status, 0, okRes.stderr);
+});
+
+test('release.sh resolves symlinks before checking macOS ACLs while preserving clean symlink inputs', (t) => {
+  for (const [aclMode, targetFile] of [
+    ['plus-acl', 'real.pass'],
+    ['plus-acl', 'real.p12'],
+    ['xattr-and-acl', 'real.pass'],
+    ['xattr-and-acl', 'real.p12'],
+  ]) {
+    const fx = setupFixture(t, { lsAclMode: aclMode, lsAclTarget: targetFile });
+    const subDir = path.join(fx.root, 'targets');
+    fs.mkdirSync(subDir, { recursive: true });
+    const realP12 = path.join(subDir, 'real.p12');
+    const realPass = path.join(subDir, 'real.pass');
+    fs.writeFileSync(realP12, 'p12');
+    fs.writeFileSync(realPass, 'secret');
+    fs.chmodSync(realP12, 0o600);
+    fs.chmodSync(realPass, 0o600);
+
+    // Relative chained symlinks to verify full target resolution before ACL inspection.
+    const hopP12 = path.join(fx.root, 'hop.p12');
+    const linkP12 = path.join(fx.root, 'link.p12');
+    const hopPass = path.join(fx.root, 'hop.pass');
+    const linkPass = path.join(fx.root, 'link.pass');
+    fs.symlinkSync('targets/real.p12', hopP12);
+    fs.symlinkSync('hop.p12', linkP12);
+    fs.symlinkSync('targets/real.pass', hopPass);
+    fs.symlinkSync('hop.pass', linkPass);
+
+    const res = fx.runRelease(['v2026.1207.1', '--dry'], {
+      COLLIE_DARWIN_CODESIGN_P12: linkP12,
+      COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: linkPass,
+    });
+    assert.notEqual(res.status, 0, `expected symlink to ${aclMode} ${targetFile} to fail`);
+    assert.match(res.stderr, /extended ACL/);
+    assert.equal(fs.existsSync(fx.logFile), false);
+  }
+
+  // Symlinks to clean 0600 (and xattr-only) targets must remain accepted.
+  const fxClean = setupFixture(t, { lsAclMode: 'xattr-only' });
+  const realP12 = path.join(fxClean.root, 'clean.p12');
+  const realPass = path.join(fxClean.root, 'clean.pass');
+  fs.writeFileSync(realP12, 'p12');
+  fs.writeFileSync(realPass, 'secret');
+  fs.chmodSync(realP12, 0o600);
+  fs.chmodSync(realPass, 0o600);
+  const linkP12 = path.join(fxClean.root, 'clean-link.p12');
+  const linkPass = path.join(fxClean.root, 'clean-link.pass');
+  fs.symlinkSync('clean.p12', linkP12);
+  fs.symlinkSync('clean.pass', linkPass);
+
+  const okRes = fxClean.runRelease(['v2026.1207.1', '--dry'], {
+    COLLIE_DARWIN_CODESIGN_P12: linkP12,
+    COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE: linkPass,
   });
   assert.equal(okRes.status, 0, okRes.stderr);
 });
