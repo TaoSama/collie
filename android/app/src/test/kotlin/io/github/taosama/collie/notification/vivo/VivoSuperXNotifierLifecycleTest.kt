@@ -211,8 +211,8 @@ class VivoSuperXNotifierLifecycleTest {
 
     @Test
     fun stockUnitTestIdentityKeepsTheDefaultProbeDormant() {
-        // Plain unit-test/CI builds inject an empty SuperX allow-list (the machine-local vivo
-        // profile is never active here), so the production default probe must stay closed and
+        // Plain unit-test/CI builds inject an empty SuperX selfuse package list (the machine-local
+        // vivo profile is never active here), so the production default probe must stay closed and
         // publishLive reports that the island cannot be hosted.
         assertFalse(defaultSuperXSupportProbe(context))
     }

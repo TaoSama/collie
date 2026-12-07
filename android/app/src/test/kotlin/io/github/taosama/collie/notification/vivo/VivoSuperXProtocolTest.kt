@@ -26,28 +26,28 @@ class VivoSuperXProtocolTest {
     }
 
     @Test
-    fun superXRequiresConfiguredAllowListAndOriginOs6() {
+    fun superXRequiresConfiguredSelfusePackageAndOriginOs6() {
         val originOs6 = mapOf("ro.vivo.os.version" to "16")
         val originOs5 = mapOf("ro.vivo.os.version" to "15")
-        // Synthetic ids only: the real vendor allow-list is machine-local build configuration.
-        val allowed = listOf("com.example.vivo.superx.acceptance")
+        // Synthetic ids only: real selfuse package ids are machine-local build configuration.
+        val selfusePackages = listOf("com.example.vivo.superx.selfuse")
 
-        assertTrue(VivoSuperX.supportsSuperX(originOs6, "com.example.vivo.superx.acceptance", allowed))
-        assertFalse(VivoSuperX.supportsSuperX(originOs6, "io.github.taosama.collie", allowed))
-        assertFalse(VivoSuperX.supportsSuperX(originOs5, "com.example.vivo.superx.acceptance", allowed))
-        assertFalse(VivoSuperX.supportsSuperX(emptyMap(), "com.example.vivo.superx.acceptance", allowed))
+        assertTrue(VivoSuperX.supportsSuperX(originOs6, "com.example.vivo.superx.selfuse", selfusePackages))
+        assertFalse(VivoSuperX.supportsSuperX(originOs6, "io.github.taosama.collie", selfusePackages))
+        assertFalse(VivoSuperX.supportsSuperX(originOs5, "com.example.vivo.superx.selfuse", selfusePackages))
+        assertFalse(VivoSuperX.supportsSuperX(emptyMap(), "com.example.vivo.superx.selfuse", selfusePackages))
     }
 
     @Test
-    fun parseAllowedPackagesSplitsSeparatorsTrimsAndDeduplicates() {
+    fun parseSelfusePackagesSplitsSeparatorsTrimsAndDeduplicates() {
         assertEquals(
             listOf("com.example.one", "com.example.two", "com.example.three"),
-            VivoSuperX.parseAllowedPackages(
+            VivoSuperX.parseSelfusePackages(
                 " com.example.one,com.example.two\ncom.example.one;com.example.three ",
             ),
         )
-        assertEquals(emptyList<String>(), VivoSuperX.parseAllowedPackages("  , ; \n"))
-        assertEquals(emptyList<String>(), VivoSuperX.parseAllowedPackages(null))
+        assertEquals(emptyList<String>(), VivoSuperX.parseSelfusePackages("  , ; \n"))
+        assertEquals(emptyList<String>(), VivoSuperX.parseSelfusePackages(null))
     }
 
     @Test
@@ -161,7 +161,7 @@ class VivoSuperXProtocolTest {
     }
 
     @Test
-    fun whitelistAndSceneConstantsMatchTheVerifiedProtocol() {
+    fun superXProtocolAndSceneConstantsMatchTheVerifiedSpec() {
         assertEquals(3, VivoSuperX.MAX_BUTTONS)
         assertEquals(8, VivoSuperX.TEMPLATE_BUTTONS)
         assertEquals(9, VivoSuperX.TEMPLATE_FOCUS)

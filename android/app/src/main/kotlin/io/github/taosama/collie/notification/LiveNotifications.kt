@@ -61,7 +61,7 @@ private data class Publication(
 /**
  * Owns the Direction B Android notification surfaces (all existing channel IDs and importances
  * unchanged):
- * 1. Focus island carrier: vivo SuperX 4101 on whitelisted OriginOS 6, or Xiaomi `collie-live/<scope>`
+ * 1. Focus island carrier: vivo SuperX 4101 on selfuse OriginOS 6 builds, or Xiaomi `collie-live/<scope>`
  *    `BigTextStyle` when `canPromote` is true (withdrawn when probe fails, leaving no ordinary id=1).
  * 2. Independent native `BigTextStyle` reminders (`collie-pending/<digest>`) for pending decisions,
  *    active blocked replies, and vivo 10s-window / degraded new-anomaly fallbacks.
