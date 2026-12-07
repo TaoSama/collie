@@ -246,12 +246,18 @@ func (sp *Super) hasActiveRouterTurnLocked() bool {
 	return sp.routerTurn != nil && !sp.routerTurn.emptyTerminalRegion()
 }
 
-func (sp *Super) syncRouterProblemLocked(progress *routerProgress) {
-	if progress == nil || progress.turn == nil {
+func (sp *Super) replacingRegionProblemLocked(progress *routerProgress) bool {
+	return progress != nil && sp.routerTurn.emptyTerminalRegion() &&
+		!progress.turn.emptyTerminalRegion() && sp.routerProblem == sp.routerTurn.problem()
+}
+
+func (sp *Super) syncRouterProblemLocked(progress *routerProgress, clearRegion bool) {
+	if progress != nil && progress.turn != nil && progress.turn.HandoffUnconfirmed {
+		sp.routerProblem = progress.turn.problem()
 		return
 	}
-	if progress.turn.HandoffUnconfirmed || sp.routerProblem != "" {
-		sp.routerProblem = progress.turn.problem()
+	if clearRegion {
+		sp.routerProblem = ""
 	}
 }
 
