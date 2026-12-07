@@ -17,12 +17,17 @@ import io.github.taosama.collie.notification.vivo.SUPERX_THROTTLE_WINDOW
 import io.github.taosama.collie.notification.vivo.SuperXThrottle
 import io.github.taosama.collie.notification.vivo.VivoSuperX
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -46,7 +51,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -66,6 +74,7 @@ class DecisionResyncTest {
     private val failingSuperReads = AtomicInteger()
     @Volatile private var lastSuperEntriesParam: String? = null
     @Volatile private var lastStreamEntriesParam: String? = null
+    @Volatile private var superReadHook: ((okhttp3.Call) -> Unit)? = null
     private val decisionsCreatedAt = Instant.now().minusSeconds(60)
     private val stream = Pipe(1 shl 16)
     private val streamSink = stream.sink.buffer()
@@ -106,6 +115,7 @@ class DecisionResyncTest {
                 }
                 "/api/super" -> {
                     lastSuperEntriesParam = request.url.queryParameter("entries")
+                    superReadHook?.invoke(chain.call())
                     if (failingSuperReads.getAndUpdate { maxOf(0, it - 1) } > 0) {
                         ok.code(500).message("Unavailable").body("{}".toResponseBody("application/json".toMediaType())).build()
                     } else {
@@ -285,6 +295,139 @@ class DecisionResyncTest {
             assertTrue("rescheduled foreground cadence pulled the dismissal", superReads.get() > baselineReads)
         } finally {
             resync.cancel()
+        }
+    }
+
+    @Test
+    fun rapidForegroundReentryIsSingleFlightCoalescedAndCancelledOnUnpair() = runBlocking {
+        hubPending = listOf("e101")
+        val (runtime, session) = pairedRuntime()
+        awaitKeepAliveConnected(runtime, session)
+
+        // Hold the first foreground /api/super request in flight while rapidly toggling background/foreground.
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val inFlight = AtomicInteger()
+        val enteredCount = AtomicInteger()
+        superReadHook = { _ ->
+            val n = enteredCount.incrementAndGet()
+            inFlight.incrementAndGet()
+            try {
+                if (n == 1) {
+                    firstEntered.countDown()
+                    releaseFirst.await(5, TimeUnit.SECONDS)
+                }
+            } finally {
+                inFlight.decrementAndGet()
+            }
+        }
+
+        runtime.setForeground(true)
+        assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+        assertEquals("first foreground request should be the only one in flight", 1, enteredCount.get())
+
+        // Rapidly leave and re-enter foreground twice while the first read is still blocked.
+        runtime.setForeground(false)
+        delay(60)
+        runtime.setForeground(true)
+        runtime.setForeground(false)
+        delay(60)
+        runtime.setForeground(true)
+        delay(120)
+        assertEquals("concurrent foreground refreshes must not overlap", 1, enteredCount.get())
+
+        // Releasing the first request runs at most one coalesced follow-up read and clears e101.
+        hubPending = emptyList()
+        releaseFirst.countDown()
+        awaitShown(runtime, emptyList())
+        delay(120)
+        assertEquals("repeated foreground edges coalesce into at most one follow-up", 2, enteredCount.get())
+
+        // Unpairing immediately cancels an in-flight foreground refresh instead of waiting for timeout.
+        val unpairEntered = CountDownLatch(1)
+        val unpairCancelled = CountDownLatch(1)
+        superReadHook = { call ->
+            unpairEntered.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (System.nanoTime() < deadline) {
+                if (call.isCanceled()) {
+                    unpairCancelled.countDown()
+                    break
+                }
+                Thread.sleep(10)
+            }
+        }
+        runtime.setForeground(false)
+        runtime.setForeground(true)
+        assertTrue(unpairEntered.await(5, TimeUnit.SECONDS))
+        runtime.unpair(localOnly = true)
+        assertTrue("unpairing must cancel the in-flight foreground refresh", unpairCancelled.await(3, TimeUnit.SECONDS))
+        superReadHook = null
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun tieredResyncVirtualClockCoversAllTransitionsAndCancelsInFlightRead() {
+        hubPending = emptyList()
+        val (runtime, session) = runBlocking { pairedRuntime() }
+        runtime.appScope.cancel() // Isolate virtual-clock resync from background observeForeground I/O.
+        runBlocking {
+            runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(emptyList()), DecisionSource.STREAM)
+        }
+        runtime.visible.value = true
+        runTest {
+            val ticks = AtomicInteger()
+            var blockNextTick: CompletableDeferred<Unit>? = null
+            val tickStarted = AtomicBoolean(false)
+            val tickCancelled = AtomicBoolean(false)
+            val job = launch {
+                runtime.resyncDecisions(session) {
+                    ticks.incrementAndGet()
+                    val gate = blockNextTick
+                    if (gate != null) {
+                        blockNextTick = null
+                        tickStarted.set(true)
+                        try {
+                            gate.await()
+                        } finally {
+                            tickCancelled.set(true)
+                        }
+                    }
+                }
+            }
+            try {
+                runCurrent()
+                // 1. Foreground + idle -> 25s cadence.
+                advanceTimeBy(24_999); runCurrent(); assertEquals(0, ticks.get())
+                advanceTimeBy(1); runCurrent(); assertEquals(1, ticks.get())
+                // 2. Pending arrives while foreground -> immediately reschedules to 3s.
+                runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(listOf("e301")), DecisionSource.STREAM)
+                runCurrent()
+                advanceTimeBy(2_999); runCurrent(); assertEquals(1, ticks.get())
+                advanceTimeBy(1); runCurrent(); assertEquals(2, ticks.get())
+                // 3. Switch foreground -> background with pending open -> reschedules to 8s.
+                runtime.visible.value = false; runCurrent()
+                advanceTimeBy(7_999); runCurrent(); assertEquals(2, ticks.get())
+                advanceTimeBy(1); runCurrent(); assertEquals(3, ticks.get())
+                // 4. Switch background -> foreground with pending open -> reschedules back to 3s.
+                runtime.visible.value = true; runCurrent()
+                advanceTimeBy(2_999); runCurrent(); assertEquals(3, ticks.get())
+                advanceTimeBy(1); runCurrent(); assertEquals(4, ticks.get())
+                // 5. Interval switch cancels an in-flight read immediately (3s -> 25s on last pending cleared).
+                blockNextTick = CompletableDeferred()
+                advanceTimeBy(3_000); runCurrent()
+                assertTrue("expected in-flight resync tick to start", tickStarted.get())
+                assertFalse("in-flight tick should still be active before switch", tickCancelled.get())
+                runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(emptyList()), DecisionSource.STREAM)
+                runCurrent()
+                assertTrue("switching back to idle must cancel the in-flight read", tickCancelled.get())
+                // 6. Back in idle -> 25s cadence restored.
+                val ticksAtIdle = ticks.get()
+                advanceTimeBy(24_999); runCurrent(); assertEquals(ticksAtIdle, ticks.get())
+                advanceTimeBy(1); runCurrent(); assertEquals(ticksAtIdle + 1, ticks.get())
+            } finally {
+                job.cancel()
+            }
         }
     }
 

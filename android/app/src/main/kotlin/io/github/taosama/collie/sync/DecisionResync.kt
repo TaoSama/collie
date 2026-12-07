@@ -2,13 +2,14 @@ package io.github.taosama.collie.sync
 
 import android.util.Log
 import io.github.taosama.collie.data.HubHttpException
+import io.github.taosama.collie.data.PendingDecision
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.IOException
 
@@ -60,12 +61,13 @@ internal fun CompanionRuntime.decisionResyncIntervals(
 internal suspend fun CompanionRuntime.resyncDecisions(
     session: PairedSession,
     cadence: DecisionResyncCadence = DecisionResyncCadence(),
+    onTick: suspend () -> Unit = { refreshDecisions(session, DecisionSource.RESYNC) },
 ) {
     decisionResyncIntervals(session, cadence).collectLatest { intervalMillis ->
         while (true) {
             delay(intervalMillis)
             try {
-                refreshDecisions(session, DecisionSource.RESYNC)
+                onTick()
             } catch (error: IOException) {
                 if (error is HubHttpException && error.status == 401) throw error
                 Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
@@ -74,14 +76,61 @@ internal suspend fun CompanionRuntime.resyncDecisions(
     }
 }
 
+/**
+ * Single-flight, session-scoped queue for foreground-resume decision refreshes: rapid background
+ * and foreground toggles coalesce into at most one follow-up read, and unpairing cancels any
+ * in-flight call immediately.
+ */
+internal class ForegroundDecisionRefresh(private val scope: CoroutineScope) {
+    private val lock = Any()
+    private var session: PairedSession? = null
+    private var queue: ReadSyncQueue? = null
+
+    fun request(target: PairedSession, refresh: suspend (PairedSession) -> Unit) {
+        val active = synchronized(lock) {
+            if (session !== target) {
+                queue?.cancel()
+                session = target
+                queue = ReadSyncQueue(scope) { refresh(target) }
+            }
+            queue
+        }
+        active?.request()
+    }
+
+    fun cancel(target: PairedSession? = null) {
+        val toCancel = synchronized(lock) {
+            if (target != null && session !== target) return
+            session = null
+            queue.also { queue = null }
+        }
+        toCancel?.cancel()
+    }
+
+    fun cancelUnless(active: PairedSession?) {
+        val toCancel = synchronized(lock) {
+            if (active != null && session === active) return
+            session = null
+            queue.also { queue = null }
+        }
+        toCancel?.cancel()
+    }
+}
+
 internal fun CompanionRuntime.refreshDecisionsOnForeground(session: PairedSession) {
-    appScope.launch {
+    foregroundRefresh.request(session) { target ->
+        if (paired.value !== target) return@request
         try {
-            refreshDecisions(session, DecisionSource.CHECK)
+            refreshDecisions(target, DecisionSource.CHECK)
         } catch (error: IOException) {
             Log.w(SYNC_LOG_TAG, "Foreground decision refresh failed", error)
         }
     }
+}
+
+internal suspend fun CompanionRuntime.refreshPending(session: PairedSession, id: String): PendingDecision? {
+    refreshDecisions(session, DecisionSource.CHECK)
+    return state.value.takeIf { it.scopeKey == session.scope }?.dashboard?.pending?.find { it.id == id }
 }
 
 internal enum class DecisionSource { STREAM, RESYNC, CHECK }
