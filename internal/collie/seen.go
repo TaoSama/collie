@@ -225,6 +225,9 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 			}
 			return "done", e.DoneSince
 		}
+		if status == "done" {
+			return "idle", time.Time{}
+		}
 		return status, time.Time{}
 	}
 

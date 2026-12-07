@@ -291,3 +291,199 @@ func TestSeenPanesDelayedWatchFrameCannotRegressLiveSeenRound(t *testing.T) {
 		})
 	}
 }
+
+func TestSeenPanesDelayedLiveRPCCannotRegressNewerWatchSeenRound(t *testing.T) {
+	codex := "codex"
+	cases := []struct {
+		name       string
+		livePanes  []Pane
+		liveAgents []Agent
+	}{
+		{
+			name:       "delayed-live-empty-list",
+			livePanes:  []Pane{},
+			liveAgents: []Agent{},
+		},
+		{
+			name:       "delayed-live-working-list",
+			livePanes:  []Pane{{ID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "working"}},
+			liveAgents: []Agent{{PaneID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "working", CompletionSeq: 6}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := openDB(filepath.Join(dir, "herd.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+
+			var (
+				mu             sync.Mutex
+				now            = time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+				remotePaneRPCs atomic.Int32
+				liveSampled    = make(chan struct{})
+				releaseLive    = make(chan struct{})
+				watchOpened    = make(chan struct{}, 1)
+				watchFrames    = make(chan []byte, 4)
+			)
+
+			watchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/watch" {
+					http.NotFound(w, r)
+					return
+				}
+				fl, ok := w.(http.Flusher)
+				if !ok {
+					http.Error(w, "no flusher", 500)
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				w.WriteHeader(200)
+				fl.Flush()
+				select {
+				case watchOpened <- struct{}{}:
+				default:
+				}
+				for {
+					select {
+					case <-r.Context().Done():
+						return
+					case frame := <-watchFrames:
+						_, _ = w.Write(frame)
+						fl.Flush()
+					}
+				}
+			}))
+			t.Cleanup(watchSrv.Close)
+
+			localDial := pipeHerdrDial(func(method string) (any, *HerdrError) {
+				switch method {
+				case "workspace.list":
+					return map[string]any{"type": "workspace_list", "workspaces": []Workspace{}}, nil
+				case "pane.list":
+					return map[string]any{"type": "pane_list", "panes": []Pane{}}, nil
+				case "agent.list":
+					return map[string]any{"type": "agent_list", "agents": []Agent{}}, nil
+				default:
+					return nil, &HerdrError{Code: "unsupported", Message: method}
+				}
+			})
+			remoteDial := pipeHerdrDial(func(method string) (any, *HerdrError) {
+				switch method {
+				case "workspace.list":
+					return map[string]any{"type": "workspace_list", "workspaces": []Workspace{{ID: "w2", Label: "rem", Number: 2}}}, nil
+				case "pane.list":
+					if remotePaneRPCs.Add(1) == 1 {
+						close(liveSampled)
+						<-releaseLive
+						return map[string]any{"type": "pane_list", "panes": tc.livePanes}, nil
+					}
+					return map[string]any{"type": "pane_list", "panes": []Pane{{ID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "done"}}}, nil
+				case "agent.list":
+					return map[string]any{"type": "agent_list", "agents": tc.liveAgents}, nil
+				default:
+					return nil, &HerdrError{Code: "unsupported", Message: method}
+				}
+			})
+
+			herdr := newHerdr("", "hub", dir)
+			herdr.local.conn.dial = localDial
+			mc := &Machine{
+				ID: "node-a", Name: "node-a", Online: true,
+				conn: &herdrConn{dial: remoteDial},
+				snap: &listSnap{},
+				client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					r = r.Clone(r.Context())
+					r.URL.Scheme = "http"
+					r.URL.Host = watchSrv.Listener.Addr().String()
+					r.RequestURI = ""
+					return http.DefaultTransport.RoundTrip(r)
+				})},
+			}
+			herdr.attach(mc)
+			t.Cleanup(func() { herdr.detach("node-a", nil) })
+
+			watchCtx, stopWatch := context.WithCancel(context.Background())
+			watchDone := make(chan struct{})
+			go func() {
+				defer close(watchDone)
+				herdr.watch(watchCtx, mc)
+			}()
+			t.Cleanup(func() {
+				stopWatch()
+				<-watchDone
+			})
+
+			select {
+			case <-watchOpened:
+			case <-time.After(2 * time.Second):
+				t.Fatal("watch stream did not open")
+			}
+
+			s := &Server{
+				herdr: herdr,
+				home:  dir,
+				sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
+				seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
+			}
+
+			// 1. Request A misses watch cache, samples stale live pane.list, and pauses before replying.
+			reqADone := make(chan PaneState, 1)
+			go func() { reqADone <- s.state(context.Background()) }()
+			<-liveSampled
+
+			// 2. Newer watch frame with round 7 arrives on the same stream; Request B consumes it without another live RPC.
+			woke, stopUpdates := herdr.listsUpdates()
+			defer stopUpdates()
+			watchFrames <- watchFrameJSON(t,
+				[]Pane{{ID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "done"}},
+				[]Agent{{PaneID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "done", CompletionSeq: 7}},
+			)
+			select {
+			case <-woke:
+			case <-time.After(2 * time.Second):
+				t.Fatal("newer watch frame did not wake listsUpdates")
+			}
+
+			stB := s.state(context.Background())
+			if !stB.OK || len(stB.Agents) != 1 || stB.Agents[0].Status != "done" {
+				t.Fatalf("reqB state = %+v, want single done agent", stB)
+			}
+			if got := remotePaneRPCs.Load(); got != 1 {
+				t.Fatalf("reqB triggered extra remote pane.list RPCs: got %d, want 1", got)
+			}
+
+			// 3. Human marks pane seen -> HTTP 200, SQLite done=1,seen=1, and run metadata recorded.
+			rec := httptest.NewRecorder()
+			s.seenPane(rec, httptest.NewRequest(http.MethodPost, "/api/seen", bytes.NewBufferString(`{"pane":"w2:p1@node-a"}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/seen = %d: %s", rec.Code, rec.Body)
+			}
+			herdr.RememberRun("w2:p1@node-a", "gpt-5", "high")
+
+			// 4. Release A's earlier live response; it MUST NOT prune/overwrite SQLite or run metadata.
+			close(releaseLive)
+			<-reqADone
+
+			var doneFlag, seenFlag int
+			if err := db.QueryRow(`SELECT done, seen FROM pane_seen WHERE pane = 'w2:p1@node-a'`).Scan(&doneFlag, &seenFlag); err != nil {
+				t.Fatalf("delayed live response pruned/damaged pane_seen: %v", err)
+			}
+			if doneFlag != 1 || seenFlag != 1 {
+				t.Fatalf("pane_seen = (done=%d, seen=%d), want (1, 1)", doneFlag, seenFlag)
+			}
+			if run, ok := herdr.Run("w2:p1@node-a"); !ok || *run != [2]string{"gpt-5", "high"} {
+				t.Fatalf("delayed live response pruned/corrupted run metadata: ok=%v run=%v", ok, run)
+			}
+
+			// 5. Subsequent state poll seeing round 7 MUST stay idle.
+			stC := s.state(context.Background())
+			if !stC.OK || len(stC.Agents) != 1 || stC.Agents[0].Status != "idle" {
+				t.Fatalf("after delayed live response, round 7 resurrected: %+v", stC)
+			}
+		})
+	}
+}
