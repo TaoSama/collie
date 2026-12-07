@@ -52,6 +52,7 @@ collieApp.register(function* (shared) {
     bar = null;
     washLayer?.remove();
     washLayer = null;
+    clearWashObserver();
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
     filter = "";
     barOpen = false;
@@ -104,6 +105,7 @@ collieApp.register(function* (shared) {
       for (const el of $$(":scope > [data-pt-topic], :scope > .pt-hide", box)) { el.removeAttribute("data-pt-topic"); el.classList.remove("pt-hide"); }
     }
     washLayer?.replaceChildren();
+    clearWashObserver();
     laneSig = "";
     laneSegs = [];
   }
@@ -172,6 +174,28 @@ collieApp.register(function* (shared) {
       }
     };
   }
+  const washObserved = new Set();
+  let washRO = null;
+  function clearWashObserver() {
+    washRO?.disconnect();
+    washObserved.clear();
+  }
+  function syncWashObserver(box) {
+    if (!washRO) return;
+    if (!enabled || !washes || !box) { clearWashObserver(); return; }
+    // Observe both the thread's border box (column padding changes) and its
+    // direct children (row height changes in short threads clamped by min-height: 100%).
+    const want = new Set([box, ...box.children]);
+    for (const el of washObserved) {
+      if (!want.has(el)) { washRO.unobserve(el); washObserved.delete(el); }
+    }
+    for (const el of want) {
+      if (!washObserved.has(el)) {
+        washRO.observe(el, el === box ? { box: "border-box" } : undefined);
+        washObserved.add(el);
+      }
+    }
+  }
   function scheduleWashes() {
     if (washRAF || !enabled) return;
     washRAF = requestAnimationFrame(() => {
@@ -183,6 +207,7 @@ collieApp.register(function* (shared) {
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
     const box = $("#super-thread");
     if (!box || !enabled || !washLayer || box.offsetParent === null) return;
+    syncWashObserver(box);
     const cs = getComputedStyle(box);
     const insetL = Math.max(0, Math.round(parseFloat(cs.paddingLeft) - WASH_INSET));
     const insetR = Math.max(0, Math.round(parseFloat(cs.paddingRight) - WASH_INSET));
@@ -207,10 +232,8 @@ collieApp.register(function* (shared) {
       if (w.getAttribute("style") !== want[i]) w.setAttribute("style", want[i]);
     }
   }
-  // Border box: on a wide screen the chat's text column keeps its width and
-  // only its side padding changes (pinning tasks, folding the sidebar).
   const threadBox = $("#super-thread");
-  if (typeof ResizeObserver === "function" && threadBox) new ResizeObserver(scheduleWashes).observe(threadBox, { box: "border-box" });
+  if (typeof ResizeObserver === "function") washRO = new ResizeObserver(() => { if (enabled && washes) placeWashes(); });
   threadBox?.addEventListener("toggle", scheduleWashes, true);
   threadBox?.addEventListener("load", scheduleWashes, true);
   document.fonts?.ready.then(scheduleWashes);
@@ -265,7 +288,10 @@ collieApp.register(function* (shared) {
     if (ev.target.closest("[data-ptx-bar-toggle]")) { barOpen = !barOpen; renderBar(); }
   });
   document.addEventListener("keydown", (ev) => {
-    if (!enabled || !barOpen || ev.defaultPrevented || ev.key !== "Escape") return;
+    if (!enabled || !barOpen || bar?.hidden || ev.defaultPrevented || ev.key !== "Escape") return;
+    if ((0, shared.composing)(ev) || $("#app")?.classList.contains("has-file") || document.querySelector?.("dialog[open]")) return;
+    const taskPopoverOpen = shared.taskPanel && !shared.taskPanel.hidden && !shared.taskDock?.pinned;
+    if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus?.openId) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
     closeBar(true);
