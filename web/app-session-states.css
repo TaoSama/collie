@@ -150,10 +150,34 @@
 .srow:focus-within > .item { padding-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
 .srow:has(> .item.active) > .row-acts,
 .srow:focus-within > .row-acts { opacity: 1; pointer-events: auto; }
+/* status view merged unread & running stream: quiet 2px unread rail and inline status prefix */
+.item.status-unread {
+  position: relative;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+}
+.item.status-unread::before {
+  content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px;
+  border-radius: 1px; background: var(--fg); pointer-events: none;
+}
+.item.status-unread:hover,
+.srow:hover > .item.status-unread { background: var(--bg-3); }
+.item.status-unread.active,
+.srow:hover > .item.status-unread.active { background: var(--sel-bg); }
+.item.status-unread .name { font-weight: var(--fw-strong); }
+.sub-st { font-family: var(--sans); font-weight: var(--fw-medium); }
+.sub-st.st-done { color: var(--t-secondary); }
+.sub-st.st-run { color: var(--t-meta); }
+
 @media (pointer: coarse) {
   .srow, .item { --row-slot: 32px; --row-gap: 4px; }
   .item .sched-ico svg, .row-act svg { width: 16px; height: 16px; }
   .row-act::after { content: ""; position: absolute; inset: -6px -2px; }
+  .side[data-side-view="status"] .group summary { min-height: 44px; display: flex; align-items: center; padding: 0 10px; }
+  .side[data-side-view="status"] .group summary h2 { flex: 1; }
+  .side[data-side-view="status"] .side-views button { min-width: 44px; min-height: 44px; justify-content: center; }
+  .side[data-side-view="status"] .side-chips button { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; line-height: 1; }
+  .side[data-side-view="status"] .leader-parent-line > .leader-tree-toggle { min-width: 44px; min-height: 44px; margin-block-start: 0; }
+  body:has(.side[data-side-view="status"]) .ctx-menu .po { min-height: 44px; }
 }
 .list .empty-hint { list-style: none; padding: 4px 0; }
 

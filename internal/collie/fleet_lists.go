@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"slices"
@@ -45,6 +46,29 @@ func (h *Herdr) agentsListedDetailed(ctx context.Context, only ...string) ([]Age
 	return r.Agents, answered, timedOut, sampledAt, err
 }
 
+// PanesListed is Panes with the machines that returned a valid pane list:
+// a pane missing from the list may still live on machines that failed or
+// were offline during this pass.
+func (h *Herdr) PanesListed(ctx context.Context, only ...string) ([]Pane, map[string]bool, error) {
+	panes, answered, _, _, err := h.PanesSnapshot(ctx, only...)
+	return panes, answered, err
+}
+
+// PanesSnapshot is PanesListed plus each answering machine's monotonic sample
+// sequence and the pass-start sequence, so concurrent callers cannot let an
+// older snapshot overwrite or prune state observed by a newer one.
+func (h *Herdr) PanesSnapshot(ctx context.Context, only ...string) ([]Pane, map[string]bool, map[string]uint64, uint64, error) {
+	raw, answered, _, _, sampleSeq, passSeq, err := h.fanOutSnapshot(ctx, "pane.list", only...)
+	if err != nil {
+		return nil, nil, nil, 0, err
+	}
+	var r struct {
+		Panes []Pane `json:"panes"`
+	}
+	err = json.Unmarshal(raw, &r)
+	return r.Panes, answered, sampleSeq, passSeq, err
+}
+
 // skipListMachine omits the unavailable Router source during a recovery launch.
 type skipListMachine struct{}
 
@@ -54,12 +78,19 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string, only ...string) (
 }
 
 func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]time.Time, error) {
+	raw, answered, timedOut, sampledAt, _, _, err := h.fanOutSnapshot(ctx, method, only...)
+	return raw, answered, timedOut, sampledAt, err
+}
+
+func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]time.Time, map[string]uint64, uint64, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
+	passSeq := paneListSeq.Add(1)
 	ms := h.Machines()
 	type res struct {
 		id        string
 		items     []json.RawMessage
 		sampledAt time.Time
+		seq       uint64
 		timedOut  bool
 		err       error
 	}
@@ -78,11 +109,12 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 				return
 			}
 			// A node's own lists already carry the corrected statuses.
-			raw, sampledAt, fresh := json.RawMessage(nil), time.Time{}, false
+			raw, sampledAt, seq, fresh := json.RawMessage(nil), time.Time{}, uint64(0), false
 			if cachedLists(ctx) {
-				raw, sampledAt, fresh = mc.snap.getWithAt(method)
+				raw, sampledAt, seq, fresh = mc.snap.getWithMeta(method)
 			}
 			if !fresh {
+				seq = paneListSeq.Add(1)
 				sampledAt = time.Now()
 				if raw, err = mc.conn.call(ctx, method, nil); err != nil {
 					ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
@@ -91,10 +123,19 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 				if m.ID != "" {
 					raw = suffixIDs(raw, m.ID)
 				}
+			} else if seq == 0 {
+				seq = passSeq
 			}
 			var body map[string][]json.RawMessage
-			json.Unmarshal(raw, &body)
-			items := body[key]
+			if err := json.Unmarshal(raw, &body); err != nil {
+				ch <- res{id: m.ID, err: err}
+				return
+			}
+			items, ok := body[key]
+			if !ok {
+				ch <- res{id: m.ID, err: fmt.Errorf("missing %q in %s response", key, method)}
+				return
+			}
 			if !fresh && (method == "agent.list" || method == "pane.list") {
 				for i, it := range items {
 					var a map[string]any
@@ -103,7 +144,7 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 					}
 				}
 			}
-			ch <- res{id: m.ID, items: items, sampledAt: sampledAt}
+			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, seq: seq}
 		}(m)
 	}
 	merged := []json.RawMessage{}
@@ -112,6 +153,7 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 	byMachine := map[string][]json.RawMessage{}
 	timedOut := map[string]bool{}
 	sampledAt := map[string]time.Time{}
+	sampleSeq := map[string]uint64{}
 	for i := 0; i < n; i++ {
 		r := <-ch
 		if r.err != nil {
@@ -126,6 +168,7 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 		ok++
 		byMachine[r.id] = r.items
 		sampledAt[r.id] = r.sampledAt
+		sampleSeq[r.id] = r.seq
 	}
 	if (len(only) == 0 || slices.Contains(only, "")) && (!skipping || skip != "") {
 		h.mu.Lock()
@@ -133,7 +176,7 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 		h.mu.Unlock()
 	}
 	if ok == 0 && localErr != nil {
-		return nil, nil, timedOut, sampledAt, localErr
+		return nil, nil, timedOut, sampledAt, nil, passSeq, localErr
 	}
 	for _, m := range ms { // stable order: hub machine first
 		merged = append(merged, byMachine[m.ID]...)
@@ -195,5 +238,5 @@ func (h *Herdr) fanOutDetailed(ctx context.Context, method string, only ...strin
 		answered[id] = true
 	}
 	raw, err := json.Marshal(map[string]any{key: merged})
-	return raw, answered, timedOut, sampledAt, err
+	return raw, answered, timedOut, sampledAt, sampleSeq, passSeq, err
 }

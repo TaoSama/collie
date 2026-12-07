@@ -43,6 +43,7 @@
   color: var(--t-group); margin: 0; padding: 0 10px 6px; list-style: none;
 }
 .group summary { cursor: pointer; }
+.group summary:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; border-radius: calc(6px * var(--round)); }
 .group summary::-webkit-details-marker { display: none; }
 .group :is(summary, .group-label) h2 { padding: 0; display: inline; }
 .count { font-weight: var(--fw-medium); margin-left: 4px; }
@@ -78,6 +79,13 @@
 .group :is(summary, .group-label) h2 { display: flex; align-items: baseline; min-width: 0; }
 .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group :is(summary, .group-label) .count, .gon { flex: none; }
+.group :is(summary, .group-label) .count-dual {
+  display: inline-flex; align-items: baseline; gap: 5px; margin-left: 6px;
+  font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0;
+}
+.cd-unread { color: var(--fg); font-weight: var(--fw-strong); }
+.cd-sep { color: var(--fg-4); font-weight: var(--fw-normal); }
+.cd-run { color: var(--t-meta); font-weight: var(--fw-medium); }
 .gon { margin-left: 6px; font-weight: var(--fw-normal); }
 /* a project: its folder and name, like a list row */
 .group.proj :is(summary, .group-label) { padding-top: 4px; }

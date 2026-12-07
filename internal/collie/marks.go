@@ -23,6 +23,7 @@ type sessionArchive struct {
 
 type sessionMark struct {
 	Unread         bool            `json:"unread,omitempty"`
+	UnreadAt       time.Time       `json:"unread_at,omitzero"`
 	Archived       bool            `json:"archived,omitempty"` // legacy Claude archive
 	CollieArchived bool            `json:"collie_archived,omitempty"`
 	Archive        *sessionArchive `json:"archive,omitempty"`
@@ -41,6 +42,14 @@ type sessionMarks struct {
 	sync.Mutex
 	m      map[string]*sessionMark
 	loaded bool
+	now    func() time.Time
+}
+
+func (m *sessionMarks) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
 }
 
 func (s *Server) loadMarksLocked(ctx context.Context) error {
@@ -70,6 +79,9 @@ func (s *Server) loadMarksLocked(ctx context.Context) error {
 			continue
 		}
 		m.Archived, m.CollieArchived, m.Archive = false, false, nil
+		if !m.Unread {
+			m.UnreadAt = time.Time{}
+		}
 		if m.empty() {
 			delete(next, key)
 		}
@@ -231,8 +243,17 @@ func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
 	if old := s.marks.m[body.Key]; old != nil {
 		mark = *old
 	}
+	now := s.marks.clock()
 	if body.Unread != nil {
+		wasUnread := mark.Unread
 		mark.Unread = *body.Unread
+		if *body.Unread {
+			if !wasUnread {
+				mark.UnreadAt = now
+			}
+		} else {
+			mark.UnreadAt = time.Time{}
+		}
 	}
 	if body.Pinned != nil {
 		mark.Pinned = *body.Pinned
@@ -249,7 +270,7 @@ func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
 			mark.Archive = body.Archive
 		}
 	}
-	mark.At = time.Now()
+	mark.At = now
 	next := maps.Clone(s.marks.m)
 	if mark.empty() {
 		delete(next, body.Key)

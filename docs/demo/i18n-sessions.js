@@ -26,6 +26,7 @@
     "side.collapseList": ["收起会话列表", "Collapse session list"],
     "side.unread": ["未读", "Unread"],
     "side.running": ["正在运行", "Running"],
+    "side.state.waiting": ["等后台任务", "Waiting on background"],
     "side.ext.working": ["在干活", "Working"],
     "side.ext.waiting": ["在等后台任务", "Waiting for background task"],
     "side.ext.idle": ["开着，在等你", "Open, waiting for you"],
@@ -45,6 +46,8 @@
     "side.viewAll": ["全部", "All"],
     "side.viewStatus": ["状态", "Status"],
     "side.busyCount": ["{n} 个在跑", "{n} running"],
+    "side.dualUnread": ["{n} 未看", "{n} unread"],
+    "side.dualRunning": ["{n} 在跑", "{n} running"],
     "side.deleteAllArchived": ["删除全部归档", "Delete all archived"],
     "side.emptyGoing": ["没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。", "No running sessions. Click + to start one, or ask Collie to dispatch."],
     "side.emptyArchived": ["暂无已归档的会话", "No archived sessions"],
@@ -57,6 +60,7 @@
     "side.emptyAll": ["没有会话。点右上角 + 新建，或让 Collie 派一个。", "No sessions yet. Click + to start one, or ask Collie."],
 
     // Session context menu & dialogs
+    "ctx.menuLabel": ["会话操作菜单", "Session actions"],
     "ctx.copySessionId": ["复制对话 ID", "Copy session ID"],
     "ctx.rename": ["重命名", "Rename"],
     "ctx.markRead": ["标记为已读", "Mark as read"],

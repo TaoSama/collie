@@ -1,0 +1,460 @@
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+
+const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
+
+function makeI18n(lang = "zh") {
+  const dict = {};
+  const ctx = {
+    globalThis: {},
+  };
+  ctx.globalThis.CollieI18n = {
+    add(entries) { Object.assign(dict, entries); },
+    t(key, vars, fallback) {
+      const pair = dict[key];
+      let out = pair ? pair[lang === "en" ? 1 : 0] : (fallback ?? key);
+      if (vars) out = String(out).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ""));
+      return out;
+    },
+    localizeServerText: (s) => s,
+    isEn: () => lang === "en",
+  };
+  vm.runInNewContext(readWeb("i18n-core.js"), ctx);
+  vm.runInNewContext(readWeb("i18n-sessions.js"), ctx);
+  return ctx.globalThis.CollieI18n;
+}
+
+function createRuntime({
+  lang = "zh",
+  sideView = "status",
+  sideKind = "",
+  readOnly = false,
+  agents = [],
+  shells = [],
+  ext = [],
+  hist = [],
+  marks = {},
+  leaders = [],
+  workers = [],
+  machines = [{ id: "", name: "hub", local: true, online: true }, { id: "host-a", name: "host-a", online: true }],
+  view = "collie",
+  current = "",
+  extCur = "",
+} = {}) {
+  const i18n = makeI18n(lang);
+  const saved = { sideView, sideKind, sideFold: {} };
+  const elements = {
+    "#side-groups": { _html: "", innerHTML: "", addEventListener() {} },
+    "#side-view": { _html: "", innerHTML: "" },
+    "#side-only": { _html: "", innerHTML: "", hidden: false },
+  };
+  const shared = {
+    $: (sel) => elements[sel] || { addEventListener() {}, focus() {}, classList: { toggle() {}, add() {}, remove() {} }, style: {} },
+    esc: (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+    ico: (name) => `<svg data-ico="${name}"></svg>`,
+    store: {
+      get: (k, d) => (k in saved ? JSON.parse(JSON.stringify(saved[k])) : d),
+      set: (k, v) => { saved[k] = JSON.parse(JSON.stringify(v)); },
+    },
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    SIDE_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["term", "终端"]],
+    KIND_LABEL: { claude: "claude", codex: "codex", agy: "antigravity" },
+    STATUS_LABEL: {
+      idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务",
+      blocked: "等你确认", done: "已完成", unknown: "运行中", starting: "启动中",
+    },
+    RECENT_N: 8,
+    FOLDER_SVG: "<svg></svg>",
+    ICON_PIN: "<svg></svg>",
+    CTX_ICONS: { archive: "<svg></svg>" },
+    prefs: { readOnly: () => readOnly },
+    shortKind: (k) => (k === "antigravity" ? "agy" : k || ""),
+    isLocalRouter: (a) => !!a.is_router && !a.hub,
+    isRouterHistory: (h) => !!h.is_router,
+    isWorker: (name) => workers.some((w) => w.name === name),
+    workerOwnsPane: (w, v) => w.pane_id === v.pane_id,
+    workerStatus: (w, v) => w.status || v.status,
+    byTopic: () => false,
+    autoName: () => false,
+    recoveryStatus: () => false,
+    title: (v) => v.topic || v.name || v.pane_id,
+    termName: (v) => v.name || v.pane_id,
+    extName: (e) => e.title || e.id,
+    histName: (h) => h.title || h.topic || h.id,
+    sessionGlyph: (k) => `<i>${k}</i>`,
+    glyph: (v) => `<i>${v.kind || "shell"}</i>`,
+    machineName: (id) => machines.find((m) => m.id === (id || ""))?.name || id || "hub",
+    base: (p) => String(p || "").split("/").filter(Boolean).pop() || "",
+    tilde: (p) => String(p || ""),
+    ago: (t) => (t ? "1m" : ""),
+    isArchivedHistory: (h) => !!h?.archived_at,
+    archiveLabel: () => "",
+    rememberShareTargets() {},
+    draftSources: "",
+    missingSince: new Map(),
+    draftMissingFromLists: () => false,
+    scheduleDraftPrune() {},
+    sharePicker: { refresh() {} },
+    localState: { ok: true },
+    localShareStateReady: true,
+    localExtReady: true,
+    state: { ok: true, agents, shells, machines },
+    ext,
+    hist,
+    sup: { workers, leaders },
+    view,
+    current,
+    extCur,
+    lastSideRow: "",
+    api: async () => ({ marks }),
+    toast() {},
+    setMark: async () => {},
+  };
+
+  // Load sidebar row HTML helpers, status ordering helpers, and session lifecycle module.
+  const sidebarSrc = readWeb("app-sidebar.js");
+  const startHTML = sidebarSrc.indexOf("  const schedIco =");
+  const endHTML = sidebarSrc.indexOf("  const localMachineLabel =", startHTML);
+  const sidebarHelpers = vm.runInNewContext([
+    sidebarSrc.slice(startHTML, endHTML)
+      .replace(/\(0, shared\.([$\w]+)\)/g, "shared.$1"),
+    "({ sessionRowHTML, sideSessionHTML, panePresentation })",
+  ].join("\n"), {
+    shared,
+    collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` },
+    globalThis: { CollieI18n: i18n },
+    machineName: shared.machineName,
+    isCollieOwned: (v) => shared.isLocalRouter(v) || shared.isWorker(v.name),
+  });
+  Object.assign(shared, sidebarHelpers);
+
+  const registerModule = (filename) => {
+    let mod;
+    vm.runInNewContext(readWeb(filename), {
+      collieApp: { register: (fn) => { mod = fn; } },
+      globalThis: { CollieI18n: i18n },
+      CSS: { escape: (s) => s },
+    });
+    const gen = mod(shared);
+    Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
+    gen.next();
+  };
+  registerModule("app-sidebar-status.js");
+  registerModule("app-sidebar-session-lifecycle.js");
+  shared.marks = marks;
+
+  const extractGroupHTML = (foldKey) => {
+    const html = elements["#side-groups"].innerHTML;
+    const re = new RegExp(`<details[^>]+data-fold="${foldKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[\\s\\S]*?<\\/details>`);
+    return html.match(re)?.[0] || "";
+  };
+  const extractRowIds = (html) => [...html.matchAll(/<a\b[^>]*\bdata-row="([^"]+)"/g)].map((m) => m[1]);
+  const extractTopLevelRowIds = (groupHtml) => {
+    const stripped = groupHtml.replace(/<ul class="list leader-tree"[\s\S]*?<\/ul>/g, "");
+    return extractRowIds(stripped);
+  };
+
+  return {
+    shared, elements, extractGroupHTML, extractRowIds, extractTopLevelRowIds,
+    render() { shared.renderSessions(); return elements["#side-groups"].innerHTML; },
+  };
+}
+
+const iso = (min) => new Date(Date.UTC(2026, 11, 8, 10, min, 0)).toISOString();
+
+test("status view merges unread and running into one interleaved group without filter pills or sublabels", () => {
+  const rt = createRuntime({
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "a1", kind: "codex", status: "done", done_since: iso(50), human_at: iso(20), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+      { pane_id: "w2:p1", workspace_id: "w2", workspace_number: 2, name: "a2", kind: "claude", status: "working", human_at: iso(40), cwd: "/repo/a", is_agent: true, machine: "", session: "s2" },
+      { pane_id: "w3:p1", workspace_id: "w3", workspace_number: 3, name: "a3", kind: "agy", status: "waiting", human_at: iso(25), cwd: "/repo/b", is_agent: true, machine: "", session: "s3" },
+      { pane_id: "w4:p1", workspace_id: "w4", workspace_number: 4, name: "a4", kind: "codex", status: "idle", human_at: iso(10), cwd: "/repo/b", is_agent: true, machine: "", session: "s4" },
+    ],
+    ext: [
+      { id: "x-run", kind: "claude", live: true, status: "working", can_send: true, human_at: iso(35), started: iso(5), updated: iso(59), cwd: "/repo/a", machine: "", session: "sx1", app: "VS Code" },
+      { id: "x-unread", kind: "codex", live: false, status: "idle", can_send: true, human_at: iso(15), started: iso(5), updated: iso(59), cwd: "/repo/a", machine: "", session: "sx2", app: "Codex Desktop" },
+    ],
+    hist: [
+      { id: "h-unread", kind: "claude", ended: iso(30), human_at: iso(12), cwd: "/repo/a", machine: "", session: "sh1" },
+    ],
+    marks: {
+      "|codex|s4": { unread: true, unread_at: iso(45) },
+      "|codex|sx2": { unread: true, unread_at: iso(28) },
+      "|claude|sh1": { unread: true }, // legacy unread=true, unread_at=0 -> falls back to ended_at (iso 30)
+    },
+  });
+  const html = rt.render();
+  assert.doesNotMatch(html, /data-fold="status:done"/);
+  assert.doesNotMatch(html, /class="sublabel"/);
+  assert.doesNotMatch(html, /inline-filter|if-pill/);
+
+  const goingHtml = rt.extractGroupHTML("status:going");
+  assert.match(goingHtml, /<span class="gname">进行中<\/span>/);
+  assert.match(goingHtml, /<span class="cd-unread">4 未看<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-run">3 在跑<\/span>/);
+
+  // Interleaved by unified event time:
+  // w1:p1 (done_since 50) > w4:p1 (unread_at 45) > w2:p1 (human_at 40) > x-run (human_at 35, NOT updated 59)
+  // > h:h-unread (ended 30) > x-unread (unread_at 28, NOT updated 59) > w3:p1 (human_at 25)
+  assert.deepEqual(rt.extractRowIds(goingHtml), ["w1:p1", "w4:p1", "w2:p1", "x-run", "h:h-unread", "x-unread", "w3:p1"]);
+  assert.match(goingHtml, /class="item status-unread"[\s\S]*?<span class="sub-st st-done">完成未看<\/span>/);
+  assert.match(goingHtml, /<span class="sub-st st-run">正在运行<\/span>/);
+  assert.match(goingHtml, /<span class="sub-st st-run">在干活<\/span>/);
+  assert.match(goingHtml, /<span class="sub-st st-run">等后台任务<\/span>/);
+});
+
+test("single-segment counts and bilingual EN copy work when only unread or only running remain", () => {
+  const onlyUnread = createRuntime({
+    lang: "en",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", name: "a1", kind: "codex", status: "done", done_since: iso(20), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+    ],
+  });
+  const uHtml = onlyUnread.extractGroupHTML("status:going");
+  assert.match(onlyUnread.render() && onlyUnread.extractGroupHTML("status:going"), /<span class="gname">Running<\/span>/);
+  assert.equal(uHtml, ""); // before render
+  const renderedU = onlyUnread.extractGroupHTML("status:going");
+  assert.match(renderedU, /<span class="cd-unread">1 unread<\/span>/);
+  assert.doesNotMatch(renderedU, /cd-run|cd-sep/);
+  assert.match(renderedU, /<span class="sub-st st-done">Finished unread<\/span>/);
+
+  const onlyRunning = createRuntime({
+    lang: "en",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", name: "a1", kind: "claude", status: "working", human_at: iso(20), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+      { pane_id: "w2:p1", workspace_id: "w2", name: "a2", kind: "agy", status: "waiting", human_at: iso(15), cwd: "/repo/a", is_agent: true, machine: "", session: "s2" },
+    ],
+    ext: [
+      { id: "x1", kind: "codex", live: true, status: "working", can_send: true, human_at: iso(10), started: iso(5), cwd: "/repo/a", machine: "", session: "sx1" },
+    ],
+  });
+  onlyRunning.render();
+  const renderedR = onlyRunning.extractGroupHTML("status:going");
+  assert.match(renderedR, /<span class="cd-run">3 running<\/span>/);
+  assert.doesNotMatch(renderedR, /cd-unread|cd-sep/);
+  assert.match(renderedR, /<span class="sub-st st-run">Running<\/span>/);
+  assert.match(renderedR, /<span class="sub-st st-run">Waiting on background<\/span>/);
+  assert.match(renderedR, /<span class="sub-st st-run">Working<\/span>/);
+});
+
+test("status priority puts blocked > running (beats manual unread) > unread, with zero jitter on noise", () => {
+  const agents = [
+    { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "run-1", kind: "claude", status: "working", human_at: iso(40), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+    { pane_id: "w2:p1", workspace_id: "w2", workspace_number: 2, name: "run-2", kind: "codex", status: "waiting", human_at: iso(30), cwd: "/repo/a", is_agent: true, machine: "", session: "s2" },
+    { pane_id: "w3:p1", workspace_id: "w3", workspace_number: 3, name: "quiet", kind: "claude", status: "blocked", quiet_ask: true, human_at: iso(20), cwd: "/repo/a", is_agent: true, machine: "", session: "s3" },
+  ];
+  const ext = [
+    { id: "x1", kind: "codex", live: true, status: "working", can_send: true, human_at: iso(35), started: iso(5), updated: iso(36), cwd: "/repo/a", machine: "", session: "sx1" },
+  ];
+  const marks = {
+    "|claude|s1": { unread: true, unread_at: iso(55), at: iso(55) }, // running strictly beats manual unread!
+  };
+  const rt = createRuntime({ agents, ext, marks });
+  rt.render();
+  const baseline = rt.extractRowIds(rt.extractGroupHTML("status:going"));
+  assert.deepEqual(baseline, ["w1:p1", "x1", "w2:p1", "w3:p1"]);
+  // w1:p1 is running, NOT unread, so count is 4 running / 0 unread.
+  assert.match(rt.extractGroupHTML("status:going"), /<span class="cd-run">4 在跑<\/span>/);
+  assert.doesNotMatch(rt.extractGroupHTML("status:going"), /cd-unread/);
+
+  // Inject background noise: streaming updated, micro-state flips, quiet_ask, mark.at change, scheduled flag.
+  ext[0].updated = iso(59);
+  agents[0].status = "compacting";
+  agents[1].status = "starting";
+  agents[2].status = "working";
+  agents[2].quiet_ask = false;
+  agents[0].scheduled = true;
+  marks["|claude|s1"].title = "Renamed";
+  marks["|claude|s1"].at = iso(59);
+  rt.render();
+  assert.deepEqual(rt.extractRowIds(rt.extractGroupHTML("status:going")), baseline);
+});
+
+test("missing times sort after timed rows and tie-breakers are locale-independent with workspace 0 valid", () => {
+  const same = iso(20);
+  const rt = createRuntime({
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "ws1", kind: "codex", status: "working", human_at: same, cwd: "/r", is_agent: true, machine: "", session: "s1" },
+      { pane_id: "w0:p1", workspace_id: "w0", workspace_number: 0, name: "ws0", kind: "codex", status: "working", human_at: same, cwd: "/r", is_agent: true, machine: "", session: "s0" },
+      { pane_id: "w2:p1@host-a", workspace_id: "w2@host-a", workspace_number: 2, name: "rem", kind: "codex", status: "working", human_at: same, cwd: "/r", is_agent: true, machine: "host-a", session: "sr" },
+      { pane_id: "w9:p1", workspace_id: "w9", workspace_number: 9, name: "notime", kind: "codex", status: "working", cwd: "/r", is_agent: true, machine: "", session: "sn" },
+    ],
+    ext: [
+      { id: "x-same", kind: "codex", live: true, status: "working", can_send: true, human_at: same, cwd: "/r", machine: "", session: "sx" },
+    ],
+    hist: [
+      { id: "h-same", kind: "codex", ended: same, cwd: "/r", machine: "", session: "sh" },
+    ],
+    marks: {
+      "|codex|sh": { unread: true }, // unread_at=0 -> fallback ended=same
+    },
+  });
+  rt.render();
+  // Same timestamp order:
+  // machine "" < "host-a"; within "": pane (ws 0 < ws 1) < ext < hist; untimed w9:p1 last.
+  assert.deepEqual(rt.extractRowIds(rt.extractGroupHTML("status:going")), [
+    "w0:p1", "w1:p1", "x-same", "h:h-same", "w2:p1@host-a", "w9:p1",
+  ]);
+});
+
+test("cross-state leader children break out of leader-tree while same-state children stay nested", () => {
+  const agents = [
+    { pane_id: "p-root", workspace_id: "w1", workspace_number: 1, name: "root", kind: "claude", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-root" },
+    { pane_id: "p-run-kid", workspace_id: "w2", workspace_number: 2, name: "kid-run", kind: "codex", status: "working", human_at: iso(25), cwd: "/r", is_agent: true, machine: "", session: "s-k1" },
+    { pane_id: "p-done-kid", workspace_id: "w3", workspace_number: 3, name: "kid-done", kind: "codex", status: "done", done_since: iso(45), cwd: "/r", is_agent: true, machine: "", session: "s-k2" },
+    { pane_id: "p-blk-kid", workspace_id: "w4", workspace_number: 4, name: "kid-blk", kind: "codex", status: "blocked", human_at: iso(40), cwd: "/r", is_agent: true, machine: "", session: "s-k3" },
+  ];
+  const leaders = [
+    { id: "L1", pane: "p-root", title: "Goal Root", machine_name: "hub", alias: "cc" },
+    { id: "L2", parent: "L1", pane: "p-run-kid", title: "Running Child", machine_name: "hub", alias: "cx" },
+    { id: "L3", parent: "L1", pane: "p-done-kid", title: "Unread Child", machine_name: "hub", alias: "cx" },
+    { id: "L4", parent: "L1", pane: "p-blk-kid", title: "Blocked Child", machine_name: "hub", alias: "cx" },
+  ];
+  const rt = createRuntime({ agents, leaders });
+  rt.render();
+
+  const attnHtml = rt.extractGroupHTML("status:attn");
+  const goingHtml = rt.extractGroupHTML("status:going");
+  assert.deepEqual(rt.extractRowIds(attnHtml), ["p-blk-kid"]);
+  // Top-level rows in going: promoted unread child p-done-kid AND running parent p-root (p-run-kid stays nested inside .leader-tree).
+  assert.deepEqual(rt.extractTopLevelRowIds(goingHtml), ["p-done-kid", "p-root"]);
+  // Nested inside .leader-tree: only same-state running child p-run-kid.
+  const treeHtml = goingHtml.match(/<ul class="list leader-tree"[\s\S]*?<\/ul>/)?.[0] || "";
+  assert.deepEqual(rt.extractRowIds(treeHtml), ["p-run-kid"]);
+  // Counts include both top-level and nested rows: 1 unread, 2 running.
+  assert.match(goingHtml, /<span class="cd-unread">1 未看<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-run">2 在跑<\/span>/);
+});
+
+test("external blocked respects readOnlyHidden, promotes to attn in status view, and has zero leakage to project views", () => {
+  const agents = [
+    { pane_id: "p-root", workspace_id: "w1", workspace_number: 1, name: "root", kind: "claude", status: "working", human_at: iso(30), cwd: "/work/app", is_agent: true, machine: "", session: "s-root" },
+    { pane_id: "p-done-kid", workspace_id: "w2", workspace_number: 2, name: "kid-done", kind: "codex", status: "done", done_since: iso(45), cwd: "/work/app", is_agent: true, machine: "", session: "s-k2" },
+  ];
+  const leaders = [
+    { id: "L1", pane: "p-root", title: "Goal Root", machine_name: "hub", alias: "cc" },
+    { id: "L2", parent: "L1", pane: "p-done-kid", title: "Done Child", machine_name: "hub", alias: "cx" },
+  ];
+  const ext = [
+    { id: "x-blk-ro", kind: "codex", live: true, status: "blocked", can_send: false, human_at: iso(50), started: iso(10), updated: iso(50), cwd: "/work/infra", machine: "host-a", session: "s-ro" },
+    { id: "x-blk-rw", kind: "codex", live: true, status: "blocked", can_send: true, human_at: iso(48), started: iso(10), updated: iso(48), cwd: "/work/infra", project_dir: "/work/repo/.claude/worktrees/w1", machine: "host-a", session: "s-rw" },
+    { id: "x-live-idle", kind: "codex", live: true, status: "idle", can_send: true, started: iso(5), updated: iso(10), cwd: "/work/repo", machine: "", session: "s-li" },
+    { id: "x-ended", kind: "codex", live: false, status: "idle", can_send: true, started: iso(5), updated: iso(20), cwd: "/work/repo", machine: "", session: "s-end" },
+  ];
+
+  // 1. Status view with readOnly=false and sideKind="claude":
+  // x-blk-ro is filtered out by readOnlyHidden; x-blk-rw promotes to attn and bypasses kind filter.
+  const statusRt = createRuntime({ sideView: "status", sideKind: "claude", readOnly: false, agents, ext, leaders });
+  statusRt.render();
+  assert.deepEqual(statusRt.extractRowIds(statusRt.extractGroupHTML("status:attn")), ["x-blk-rw"]);
+  assert.doesNotMatch(statusRt.extractGroupHTML("status:going"), /x-blk-rw|x-blk-ro/);
+
+  // 2. Project ("all") view: zero leakage!
+  // - x-blk-rw stays in its project directory (repoOf(project_dir) -> "repo"), NOT in status:attn
+  // - x-live-idle (rank 9, t=10) and x-ended (rank 9, t=20) sort by baseline t desc (x-ended before x-live-idle)
+  // - Native leader tree nests p-done-kid under p-root even though states differ
+  // - No .status-unread class or .sub-st prefix anywhere
+  const allRt = createRuntime({ sideView: "all", readOnly: false, agents, ext, leaders });
+  const allHtml = allRt.render();
+  assert.equal(allRt.extractGroupHTML("status:attn"), "");
+  assert.doesNotMatch(allHtml, /status-unread|sub-st|count-dual/);
+  const repoLocal = allRt.extractGroupHTML("p:\nrepo");
+  assert.deepEqual(allRt.extractRowIds(repoLocal), ["x-ended", "x-live-idle"]);
+  const repoRemote = allRt.extractGroupHTML("p:host-a\nrepo");
+  assert.deepEqual(allRt.extractRowIds(repoRemote), ["x-blk-rw"]);
+  const appGroup = allRt.extractGroupHTML("p:\napp");
+  assert.deepEqual(allRt.extractTopLevelRowIds(appGroup), ["p-root"]);
+  const appTree = appGroup.match(/<ul class="list leader-tree"[\s\S]*?<\/ul>/)?.[0] || "";
+  assert.deepEqual(allRt.extractRowIds(appTree), ["p-done-kid"]);
+});
+
+test("live external session with omitted status is classified as running, counted, and prefixed", () => {
+  const agents = [
+    { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "done-1", kind: "codex", status: "done", done_since: iso(25), cwd: "/r", is_agent: true, machine: "", session: "s1" },
+  ];
+  const ext = [
+    { id: "codex-99", kind: "codex", live: true, can_send: true, human_at: iso(30), started: iso(20), cwd: "/r", machine: "", session: "sx-omit" },
+  ];
+  const rt = createRuntime({ sideView: "status", agents, ext });
+  rt.render();
+  const goingHtml = rt.extractGroupHTML("status:going");
+  assert.deepEqual(rt.extractRowIds(goingHtml), ["codex-99", "w1:p1"]);
+  assert.match(goingHtml, /<span class="cd-unread">1 未看<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-run">1 在跑<\/span>/);
+  const omitRow = goingHtml.match(/<li[^>]*><a[^>]*data-row="codex-99"[\s\S]*?<\/li>/)?.[0] || "";
+  assert.match(omitRow, /<span class="sub-st st-run">正在运行<\/span>/);
+});
+
+test("same-state blocked leader parent and child remain nested in attn while cross-state blocked child breaks tree", () => {
+  const agents = [
+    { pane_id: "p-blk-root", workspace_id: "w1", workspace_number: 1, name: "blk-root", kind: "claude", status: "blocked", human_at: iso(40), cwd: "/r", is_agent: true, machine: "", session: "s-br" },
+    { pane_id: "p-blk-kid", workspace_id: "w2", workspace_number: 2, name: "blk-kid", kind: "codex", status: "blocked", human_at: iso(35), cwd: "/r", is_agent: true, machine: "", session: "s-bk" },
+    { pane_id: "p-run-root", workspace_id: "w3", workspace_number: 3, name: "run-root", kind: "claude", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-rr" },
+    { pane_id: "p-cross-blk", workspace_id: "w4", workspace_number: 4, name: "cross-blk", kind: "codex", status: "blocked", human_at: iso(25), cwd: "/r", is_agent: true, machine: "", session: "s-cb" },
+  ];
+  const leaders = [
+    { id: "LB1", pane: "p-blk-root", title: "Blocked Root", machine_name: "hub", alias: "cc" },
+    { id: "LB2", parent: "LB1", pane: "p-blk-kid", title: "Blocked Child", machine_name: "hub", alias: "cx" },
+    { id: "LR1", pane: "p-run-root", title: "Running Root", machine_name: "hub", alias: "cc" },
+    { id: "LR2", parent: "LR1", pane: "p-cross-blk", title: "Cross Blocked Child", machine_name: "hub", alias: "cx" },
+  ];
+  const rt = createRuntime({ sideView: "status", agents, leaders });
+  rt.render();
+
+  const attnHtml = rt.extractGroupHTML("status:attn");
+  assert.deepEqual(rt.extractTopLevelRowIds(attnHtml), ["p-blk-root", "p-cross-blk"]);
+  const attnTree = attnHtml.match(/<ul class="list leader-tree"[\s\S]*?<\/ul>/)?.[0] || "";
+  assert.deepEqual(rt.extractRowIds(attnTree), ["p-blk-kid"]);
+});
+
+test("live idle external session marked unread keeps dot.idle in all and machine views, dot.done only in status merged group", () => {
+  const ext = [
+    { id: "x-idle-unread", kind: "claude", live: true, status: "idle", can_send: true, started: iso(10), updated: iso(20), cwd: "/work/repo", machine: "", session: "s-iu" },
+  ];
+  const marks = {
+    "|claude|s-iu": { unread: true, unread_at: iso(30), at: iso(30) },
+  };
+
+  for (const view of ["all", "m:"]) {
+    const rt = createRuntime({ sideView: view, ext, marks });
+    const html = rt.render();
+    assert.match(html, /<span class="dot idle"/, `${view} view must keep .dot.idle`);
+    assert.doesNotMatch(html, /<span class="dot done"/, `${view} view must not leak .dot.done`);
+    assert.doesNotMatch(html, /status-unread|sub-st/);
+  }
+
+  const statusRt = createRuntime({ sideView: "status", ext, marks });
+  statusRt.render();
+  const goingHtml = statusRt.extractGroupHTML("status:going");
+  assert.match(goingHtml, /<span class="dot done"/);
+  assert.match(goingHtml, /status-unread/);
+  assert.match(goingHtml, /<span class="sub-st st-done">完成未看<\/span>/);
+});
+
+test("unindexed external working session with zero started time stays at missing-time tail without jumping", () => {
+  const agents = [
+    { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "unread-1", kind: "codex", status: "done", done_since: iso(9), cwd: "/r", is_agent: true, machine: "", session: "s1" },
+  ];
+  const ext = [
+    { id: "claude-4242", kind: "claude", live: true, status: "working", can_send: true, started: "0001-01-01T00:00:00Z", cwd: "/r", machine: "", session: "cd-1" },
+  ];
+  const rt = createRuntime({ sideView: "status", agents, ext });
+  rt.render();
+  const goingHtml = rt.extractGroupHTML("status:going");
+  assert.deepEqual(rt.extractRowIds(goingHtml), ["w1:p1", "claude-4242"]);
+  assert.match(goingHtml, /<span class="cd-unread">1 未看<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-run">1 在跑<\/span>/);
+  assert.doesNotMatch(goingHtml, /NaN|739/);
+});
+
+test("sidebar status view scope attribute is applied only in status view and cleared in all and machine views", () => {
+  const agents = [
+    { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "a1", kind: "codex", status: "working", human_at: iso(10), cwd: "/work/r", is_agent: true, machine: "", session: "s1" },
+  ];
+  for (const [view, wantAttr] of [["status", "status"], ["all", undefined], ["m:", undefined]]) {
+    const sideEl = { dataset: {} };
+    const rt = createRuntime({ sideView: view, agents });
+    const origDollar = rt.shared.$;
+    rt.shared.$ = (sel) => (sel === "#session-sidebar" ? sideEl : origDollar(sel));
+    rt.render();
+    assert.equal(sideEl.dataset.sideView, wantAttr, `view=${view}`);
+  }
+});

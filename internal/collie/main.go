@@ -138,6 +138,9 @@ func serve() {
 
 func (s *Server) setSuper(sup *Super) {
 	s.sup = sup
+	if sup != nil {
+		s.seen.attachDB(sup.db)
+	}
 	s.herdr.onChange = func() {
 		sup.mu.Lock()
 		defer sup.mu.Unlock()

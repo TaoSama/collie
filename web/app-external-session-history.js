@@ -223,7 +223,9 @@ collieApp.register(function* (shared) {
     if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
   }
   const ago = (t) => {
-    const s = (Date.now() - new Date(t)) / 1000;
+    const ms = typeof t === "number" ? t : Date.parse(t);
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    const s = (Date.now() - ms) / 1000;
     return s < 90 ? (globalThis.CollieI18n?.t("hist.agoNow") ?? "刚刚")
       : s < 3600 ? (globalThis.CollieI18n?.t("hist.agoMin", { n: Math.round(s / 60) }) ?? (Math.round(s / 60) + " 分钟前"))
       : s < 86400 ? (globalThis.CollieI18n?.t("hist.agoHour", { n: Math.round(s / 3600) }) ?? (Math.round(s / 3600) + " 小时前"))
