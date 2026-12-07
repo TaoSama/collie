@@ -106,6 +106,21 @@ func TestTimerMultiClockSpecs(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy persisted extra token still advances without disabling", func(t *testing.T) {
+		// New input with trailing token is rejected by parseSpec, but an already
+		// persisted legacy timer must not be silently disabled by advance.
+		now := at(2026, 12, 7, 9, 0, sh)
+		if _, err := parseSpec("daily 09:00 extra", now); err == nil {
+			t.Fatal("parseSpec should still reject trailing extra token")
+		}
+		tm := &Timer{Spec: "daily 09:00 extra", NextRun: now, Enabled: true}
+		tm.advance(now)
+		want := at(2026, 12, 8, 9, 0, sh)
+		if !tm.Enabled || !tm.NextRun.Equal(want) {
+			t.Fatalf("legacy advance: enabled=%v next=%v, want enabled=true next=%v", tm.Enabled, tm.NextRun, want)
+		}
+	})
+
 	t.Run("rejects malformed multi clock specs", func(t *testing.T) {
 		now := at(2026, 12, 7, 10, 0, sh)
 		for _, bad := range []string{
@@ -178,6 +193,55 @@ func TestSuperUpdateTimerAPI(t *testing.T) {
 	}
 	if updated.NextRun.IsZero() || (updated.NextRun.Weekday() != time.Tuesday && updated.NextRun.Weekday() != time.Friday) {
 		t.Fatalf("unexpected NextRun after update: %v", updated.NextRun)
+	}
+
+	// Unchanged spec preserves NextRun anchor (e.g. every 2h firing in 10m);
+	// non-ext topic thread is also preserved when sent back.
+	anchor := time.Now().Add(10 * time.Minute).Truncate(time.Second)
+	sp.mu.Lock()
+	everyTimer := &Timer{
+		ID:      sp.st.nextID("m"),
+		Spec:    "every 2h",
+		Thread:  "chat:topic-x",
+		Text:    "periodic check",
+		NextRun: anchor,
+		Enabled: true,
+		Owner:   "you",
+	}
+	sp.st.Timers = append(sp.st.Timers, everyTimer)
+	sp.mu.Unlock()
+
+	w = call(http.MethodPost, "/api/super/timers/"+everyTimer.ID, map[string]any{
+		"spec":   "every 2h",
+		"text":   "periodic check (edited text only)",
+		"thread": "chat:topic-x",
+	})
+	if w.Code != 200 {
+		t.Fatalf("unchanged-spec update status=%d body=%s", w.Code, w.Body.String())
+	}
+	var kept Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &kept); err != nil {
+		t.Fatalf("decode kept: %v", err)
+	}
+	if !kept.NextRun.Equal(anchor) || kept.Thread != "chat:topic-x" || kept.Text != "periodic check (edited text only)" {
+		t.Fatalf("expected anchor %v and thread chat:topic-x preserved, got %+v", anchor, kept)
+	}
+
+	// Changing spec recomputes NextRun.
+	w = call(http.MethodPost, "/api/super/timers/"+everyTimer.ID, map[string]any{
+		"spec":   "every 3h",
+		"text":   "periodic check (3h)",
+		"thread": "chat:topic-x",
+	})
+	if w.Code != 200 {
+		t.Fatalf("changed-spec update status=%d body=%s", w.Code, w.Body.String())
+	}
+	var shifted Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &shifted); err != nil {
+		t.Fatalf("decode shifted: %v", err)
+	}
+	if shifted.NextRun.Sub(anchor) < 2*time.Hour {
+		t.Fatalf("expected NextRun recomputed for every 3h, got %v (anchor %v)", shifted.NextRun, anchor)
 	}
 
 	// Validation errors and 404.

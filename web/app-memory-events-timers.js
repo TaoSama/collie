@@ -16,6 +16,7 @@ collieApp.register(function* (shared) {
     get threadsHTML() { return threadsHTML; },
     get describeSpec() { return describeSpec; },
     get timerSpec() { return timerSpec; },
+    get timerSubmitThread() { return timerSubmitThread; },
     get timerEditing() { return timerEditing; }, set timerEditing(value) { timerEditing = value; },
     get editTimer() { return editTimer; },
     get updateTimerChannels() { return updateTimerChannels; },
@@ -407,9 +408,16 @@ collieApp.register(function* (shared) {
     sum.textContent = r.err ? r.err : `${describeSpec(r.spec)} · 交给 ${target.replace(/（.*）/, "")}`;
     sum.classList.toggle("err", !!r.err);
   }
+  function timerSubmitThread(f) {
+    const chosen = f.channel?.value || "";
+    if (chosen) return chosen;
+    const prev = f.dataset.editThread || "";
+    return prev && !prev.startsWith("ext:") ? prev : "";
+  }
   function resetTimerForm(f) {
     timerEditing = "";
     delete f.dataset.editId;
+    delete f.dataset.editThread;
     delete f.dataset.preservedSpec;
     delete f.dataset.scheduleTouched;
     f.dataset.mode = "weekdays";
@@ -442,6 +450,7 @@ collieApp.register(function* (shared) {
     if (!t || !f) return;
     timerEditing = t.id;
     f.dataset.editId = t.id;
+    f.dataset.editThread = t.thread || "";
     delete f.dataset.preservedSpec;
     f.dataset.scheduleTouched = "0";
     const parts = String(t.spec || "").trim().split(/\s+/);

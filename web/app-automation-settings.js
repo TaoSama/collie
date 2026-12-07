@@ -403,7 +403,8 @@ collieApp.register(function* (shared) {
         if (!text) { (0, shared.toast)("请填写「说什么」", "attn"); return; }
         const editId = f.dataset.editId || "";
         if (editId) {
-          await (0, shared.api)(`/api/super/timers/${encodeURIComponent(editId)}`, { body: { spec: r.spec, text: f.text.value, target: f.target.value, thread: f.channel?.value || "" } });
+          const thread = (0, shared.timerSubmitThread)(f);
+          await (0, shared.api)(`/api/super/timers/${encodeURIComponent(editId)}`, { body: { spec: r.spec, text: f.text.value, target: f.target.value, thread } });
           shared.timerEditing = "";
           (0, shared.toast)(`已保存：${(0, shared.describeSpec)(r.spec)}`);
         } else {

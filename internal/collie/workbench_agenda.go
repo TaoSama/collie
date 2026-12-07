@@ -153,7 +153,7 @@ func (d wbAgendaDay) timerRuns(timer Timer) []time.Time {
 			runs = append(runs, next)
 		}
 	case "daily", "weekdays", "weekly":
-		days, clocks, err := clockSpec(fields)
+		days, clocks, err := clockSpecFields(fields, false)
 		if err != nil {
 			return nil
 		}

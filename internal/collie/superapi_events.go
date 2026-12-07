@@ -112,15 +112,18 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	if body.Thread == "" {
 		body.Thread = mainThread
 	}
+	spec := strings.TrimSpace(body.Spec)
 	sp := s.sup
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
 		if t.ID == id {
-			t.Spec = strings.TrimSpace(body.Spec)
+			if spec != strings.TrimSpace(t.Spec) || !t.Enabled || t.NextRun.IsZero() {
+				t.NextRun = next
+			}
+			t.Spec = spec
 			t.Thread = body.Thread
 			t.Target = body.Target
 			t.Text = body.Text
-			t.NextRun = next
 			t.Enabled = true
 			sp.changed()
 			out := *t

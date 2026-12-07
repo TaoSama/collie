@@ -402,6 +402,10 @@ var weekdayNames = map[string]time.Weekday{"sun": time.Sunday, "mon": time.Monda
 // clockSpec reads the days and sorted, deduplicated times of day of a
 // daily / weekdays / weekly spec (single HH:MM or comma-separated HH:MM list).
 func clockSpec(f []string) (map[time.Weekday]bool, []time.Time, error) {
+	return clockSpecFields(f, true)
+}
+
+func clockSpecFields(f []string, strict bool) (map[time.Weekday]bool, []time.Time, error) {
 	days := map[time.Weekday]bool{}
 	clockAt := 1
 	switch f[0] {
@@ -426,7 +430,7 @@ func clockSpec(f []string) (map[time.Weekday]bool, []time.Time, error) {
 		}
 		clockAt = 2
 	}
-	if len(f) != clockAt+1 {
+	if len(f) < clockAt+1 || (strict && len(f) != clockAt+1) {
 		return nil, nil, fmt.Errorf("%s needs HH:MM", f[0])
 	}
 	seen := map[int]bool{}
@@ -486,7 +490,7 @@ func (t *Timer) advance(now time.Time) {
 		}
 		t.NextRun = next
 	case "daily", "weekdays", "weekly":
-		days, clocks, err := clockSpec(f)
+		days, clocks, err := clockSpecFields(f, false)
 		if err != nil {
 			t.Enabled = false
 			return
