@@ -1031,3 +1031,200 @@ func TestSubUsageGeminiHeaderShowsGeminiWindowsAndReset(t *testing.T) {
 		t.Fatalf("antigravity partner items = %+v", hsPartner.Items)
 	}
 }
+
+func TestSubUsageAgyPartialSummaryMergesModelsAndBackfillsReset(t *testing.T) {
+	home := t.TempDir()
+	now := time.Date(2026, 12, 7, 7, 30, 0, 0, time.UTC)
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agyAuth := fmt.Sprintf(`{"token":{"access_token":"ya29.test-agy-token","expiry":%q},"auth_method":"consumer","id_token_email":"user@example.com"}`,
+		now.Add(time.Hour).Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), []byte(agyAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var includeGeminiSummary atomic.Bool
+	gemReset := now.Add(5 * time.Hour).Format(time.RFC3339)
+	gemWeekReset := now.Add(144 * time.Hour).Format(time.RFC3339)
+	partnerReset := now.Add(4*time.Hour + 50*time.Minute).Format(time.RFC3339)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			fmt.Fprint(w, `{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj-ultra"}`)
+		case "/v1internal:retrieveUserQuotaSummary":
+			if includeGeminiSummary.Load() {
+				fmt.Fprintf(w, `{"groups":[
+					{"displayName":"Gemini Models","buckets":[
+						{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.85},
+						{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.62,"resetTime":%q},
+						{"bucketId":"gemini-disabled","window":"5h","remainingFraction":0,"disabled":true}
+					]},
+					{"displayName":"Claude and GPT models","buckets":[
+						{"bucketId":"3p-5h","window":"5h","remainingFraction":1},
+						{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.9}
+					]}
+				]}`, gemWeekReset)
+				return
+			}
+			// Partner-only summary (no Gemini group, no resetTime on 3p-5h): must keep Partner 7D and merge Gemini 5H + resetTimes from fetchAvailableModels.
+			fmt.Fprint(w, `{"groups":[{"displayName":"Claude and GPT models","buckets":[
+				{"bucketId":"3p-weekly","window":"weekly","remainingFraction":1},
+				{"bucketId":"3p-5h","window":"5h","remainingFraction":1}
+			]}]}`)
+		case "/v1internal:fetchAvailableModels":
+			fmt.Fprintf(w, `{"models":{
+				"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.83,"resetTime":%q}},
+				"claude-opus-5-5-high":{"quotaInfo":{"remainingFraction":1,"resetTime":%q}}
+			}}`, gemReset, partnerReset)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := newSubUsageCollector(home, nil)
+	c.client = srv.Client()
+	c.now = func() time.Time { return now }
+	c.agyURLs = []string{srv.URL}
+
+	// 1. Partner-only summary + models: emits 5H (from models), Partner 5H (reset backfilled from models), Partner 7D (kept from summary).
+	res := c.probeOne(context.Background(), "antigravity", "", "")
+	if res.Account == nil || res.Account.Status != "ok" || len(res.Account.Windows) != 3 {
+		t.Fatalf("partial summary merge = %+v", res.Account)
+	}
+	ws := res.Account.Windows
+	if ws[0].Kind != "gemini_five_hour" || ws[0].Label != "5H" || ws[0].ResetsAt != gemReset ||
+		ws[1].Kind != "partner_five_hour" || ws[1].Label != "Partner 5H" || ws[1].ResetsAt != partnerReset ||
+		ws[2].Kind != "partner_weekly" || ws[2].Label != "Partner 7D" {
+		t.Fatalf("merged 3 windows mismatch: %+v", ws)
+	}
+
+	// 2. Full 4-window summary + models: emits all 4 windows in order, backfills omitted resetTimes, ignores disabled bucket.
+	includeGeminiSummary.Store(true)
+	res4 := c.probeOne(context.Background(), "antigravity", "", "")
+	if res4.Account == nil || res4.Account.Status != "ok" || len(res4.Account.Windows) != 4 {
+		t.Fatalf("full 4-window merge = %+v", res4.Account)
+	}
+	w4 := res4.Account.Windows
+	if w4[0].Label != "5H" || w4[0].ResetsAt != gemReset || w4[0].UsedPercent > 20 ||
+		w4[1].Label != "7D" || w4[1].ResetsAt != gemWeekReset ||
+		w4[2].Label != "Partner 5H" || w4[2].ResetsAt != partnerReset ||
+		w4[3].Label != "Partner 7D" {
+		t.Fatalf("merged 4 windows mismatch: %+v", w4)
+	}
+}
+
+func TestSubUsageHubHidesAgyErrorAndRunsParallelWithClaudeEndpoint(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	curNow := time.Date(2026, 12, 7, 7, 30, 0, 0, time.UTC)
+
+	cat, err := extCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	for _, m := range cat {
+		if m.ID == featureUsage {
+			h.cat[m.ID] = m
+		}
+	}
+	h.mu.Unlock()
+
+	var agyErr atomic.Bool
+	agyErr.Store(true)
+	claudeGate := make(chan struct{})
+	agyDone := make(chan struct{})
+	var agySignaled atomic.Bool
+
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/sub-usage/inventory":
+			writeJSON(w, 200, subUsageInventory{
+				CollectedAt:    curNow.Format(time.RFC3339),
+				ClaudeEndpoint: true,
+				Accounts: []subUsageInventoryItem{
+					{Provider: "codex", AccountHash: "hash-codex-1", PlanDisplay: "Pro 5x", TokenValid: true, TokenExpiresAt: curNow.Add(3 * time.Hour).Format(time.RFC3339)},
+					{Provider: "antigravity", AccountHash: "hash-agy-1", Email: "user@example.com", TokenValid: true, TokenExpiresAt: curNow.Add(2 * time.Hour).Format(time.RFC3339)},
+				},
+			})
+		case "/api/sub-usage/probe":
+			switch r.URL.Query().Get("provider") {
+			case claudeEndpointProvider:
+				<-claudeGate
+				writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{Provider: "claude", Status: "error", Error: "请求用量接口超时或网络不可达"}})
+			case "codex":
+				writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{
+					Provider: "codex", AccountHash: "hash-codex-1", PlanDisplay: "Pro 5x", Status: "ok",
+					Windows: []subUsageWindow{{Kind: "weekly", Label: "7D", UsedPercent: 30, ResetsAt: curNow.Add(48 * time.Hour).Format(time.RFC3339), CheckedAt: curNow.Format(time.RFC3339)}},
+				}})
+			case "antigravity":
+				if agySignaled.CompareAndSwap(false, true) {
+					close(agyDone)
+				}
+				if agyErr.Load() {
+					writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{Provider: "antigravity", AccountHash: "hash-agy-1", Status: "error", Error: "拉取模型额度超时"}})
+					return
+				}
+				writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{
+					Provider: "antigravity", AccountHash: "hash-agy-1", PlanDisplay: "G1 Ultra", Status: "ok",
+					Windows: []subUsageWindow{
+						{Kind: "gemini_five_hour", Label: "5H", Scope: "model", ScopedModel: "gemini", UsedPercent: 10, ResetsAt: curNow.Add(4 * time.Hour).Format(time.RFC3339), CheckedAt: curNow.Format(time.RFC3339)},
+						{Kind: "partner_five_hour", Label: "Partner 5H", Scope: "model", ScopedModel: "partner", UsedPercent: 0, ResetsAt: curNow.Add(4 * time.Hour).Format(time.RFC3339), CheckedAt: curNow.Format(time.RFC3339)},
+						{Kind: "partner_weekly", Label: "Partner 7D", Scope: "model", ScopedModel: "partner", UsedPercent: 0, CheckedAt: curNow.Format(time.RFC3339)},
+					},
+				}})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer nodeSrv.Close()
+
+	rewriteClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u := *req.URL
+			u.Scheme = "http"
+			u.Host = strings.TrimPrefix(nodeSrv.URL, "http://")
+			r2 := req.Clone(req.Context())
+			r2.URL = &u
+			return http.DefaultTransport.RoundTrip(r2)
+		}),
+	}
+	h.s.herdr.attach(&Machine{ID: "node-a", Name: "node-a", Online: true, client: rewriteClient})
+	h.s.usageHub().now = func() time.Time { return curNow }
+	h.s.localSubUsageCollector().home = t.TempDir()
+
+	// Start header status fetch while claude-endpoint is blocked; antigravity MUST run in parallel.
+	done := make(chan []headerStatusSlot, 1)
+	go func() {
+		done <- h.headerStatuses(context.Background(), "", true)
+	}()
+	select {
+	case <-agyDone:
+	case <-time.After(3 * time.Second):
+		close(claudeGate)
+		t.Fatal("antigravity probe was blocked waiting for claude-endpoint")
+	}
+	close(claudeGate)
+	slots := <-done
+
+	// Both failed Claude endpoint and failed Antigravity must be hidden; only Codex remains.
+	if len(slots) != 1 || slots[0].Status == nil || len(slots[0].Status.Sections) == 0 {
+		t.Fatalf("unexpected slots: %+v", slots)
+	}
+	rows := slots[0].Status.Sections[0].Rows
+	if len(rows) != 1 || rows[0].Label != "Codex" {
+		t.Fatalf("failed Claude and Gemini must be omitted, want only Codex, got %+v", rows)
+	}
+
+	// After 1m transient backoff elapses (< 5m RefreshEvery), Antigravity retries and recovers.
+	agyErr.Store(false)
+	curNow = curNow.Add(65 * time.Second)
+	slots2 := h.headerStatuses(context.Background(), "", false)
+	rows2 := slots2[0].Status.Sections[0].Rows
+	if len(rows2) != 2 || rows2[0].Label != "Codex" || rows2[1].Label != "Gemini" || len(rows2[1].Meters) != 3 {
+		t.Fatalf("expected Codex + recovered Gemini (3 meters), got %+v", rows2)
+	}
+}

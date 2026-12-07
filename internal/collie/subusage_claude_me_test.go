@@ -402,3 +402,136 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	curNow = curNow.Add(subUsageManualCool)
 	wantExpired()
 }
+
+func TestSubUsageClaudeEndpointErrorFallbackAndHide(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	curNow := time.Date(2026, 12, 7, 7, 30, 0, 0, time.UTC)
+
+	var meCode atomic.Int32
+	var officialCode atomic.Int32
+	meCode.Store(http.StatusBadGateway)
+	officialCode.Store(http.StatusOK)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/me/usage":
+			code := int(meCode.Load())
+			if code != http.StatusOK {
+				http.Error(w, "upstream failure", code)
+				return
+			}
+			fmt.Fprintf(w, `{"accounts":[
+				{"account_id":"other-agy","provider":"antigravity","plan":"pro","current":true,"windows":[{"kind":"gemini_five_hour","used_ratio":0.1}]},
+				{"account_id":"acct-ep-1","provider":"claude","plan":"max","plan_raw":"default_claude_max_5x","state":"cooldown","available_at":%q,"current":true,"windows":[
+					{"kind":"five_hour","scope":"account","used_ratio":0.4,"resets_at":%q,"checked_at":%q}]}]}`,
+				curNow.Add(30*time.Minute).Format(time.RFC3339),
+				curNow.Add(2*time.Hour).Format(time.RFC3339),
+				curNow.Format(time.RFC3339))
+		case "/api/oauth/usage":
+			code := int(officialCode.Load())
+			if code != http.StatusOK {
+				http.Error(w, "official failure", code)
+				return
+			}
+			fmt.Fprintf(w, `{"five_hour":{"utilization":22,"resets_at":%q}}`, curNow.Add(2*time.Hour).Format(time.RFC3339))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	c := h.s.localSubUsageCollector()
+	c.readClaudeKeychainFn = nil
+	c.readKeychainMetaFn = nil
+	c.home = home
+	c.client = upstream.Client()
+	c.now = func() time.Time { return curNow }
+	c.claudeURL = upstream.URL + "/api/oauth/usage"
+	// Verify ANTHROPIC_API_KEY fallback when ANTHROPIC_AUTH_TOKEN is unset.
+	c.claudeEnvFn = func(context.Context) (map[string]string, bool) {
+		return map[string]string{"ANTHROPIC_BASE_URL": upstream.URL, "ANTHROPIC_API_KEY": "sk-api-key-fallback"}, true
+	}
+	c.claudeSessionFn = func() string { return "sess-live" }
+	c.mu.Lock()
+	c.claudeEPAt = time.Time{}
+	c.mu.Unlock()
+	c.claudeEndpoint()
+	waitClaudeEndpoint(t, c)
+
+	u := h.s.usageHub()
+	u.now = func() time.Time { return curNow }
+	cfg := parseSubUsageConfig(nil)
+	findClaude := func(fresh bool) *subUsageAccount {
+		t.Helper()
+		snap := u.runTwoPhase(context.Background(), cfg, fresh)
+		for _, m := range snap.Machines {
+			if !m.Local {
+				continue
+			}
+			for _, a := range m.Report.Accounts {
+				if a.Provider == "claude" {
+					cp := a
+					return &cp
+				}
+			}
+		}
+		return nil
+	}
+
+	// 1. /me/usage returns 502 and no official Claude login exists -> hide Claude (no error card).
+	if a := findClaude(true); a != nil {
+		t.Fatalf("failed /me/usage with no official login must hide Claude, got %+v", a)
+	}
+
+	// 2. Add a valid official Claude login: failed /me/usage falls back to official subscription.
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	creds := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"official-token","expiresAt":%d,"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}`,
+		curNow.Add(4*time.Hour).UnixMilli())
+	if err := os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"), []byte(creds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"alice@example.com","accountUuid":"official-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := findClaude(false); a == nil || a.Status != "ok" || a.PlanDisplay != "Max 20x ($200)" {
+		t.Fatalf("failed /me/usage must fall back to official Claude, got %+v", a)
+	}
+
+	// 3. When official Claude ALSO fails (502, no lastGood after reset) -> hide Claude (no error card).
+	u.resetCache()
+	officialCode.Store(http.StatusBadGateway)
+	if a := findClaude(true); a != nil {
+		t.Fatalf("both /me/usage and official failing must hide Claude, got %+v", a)
+	}
+
+	// 4. Advance past 1m transient backoff (< 5m RefreshEvery!) with /me/usage now 200 ->
+	//    auto-retries without waiting 5m, ignores non-claude current account, respects cooldown state.
+	meCode.Store(http.StatusOK)
+	curNow = curNow.Add(65 * time.Second)
+	a := findClaude(false)
+	if a == nil || a.Status != "limited" || a.PlanDisplay != "Max 5x ($100)" || a.AccountHash != hashAccountKey("claude", "acct-ep-1") || a.AvailableAt == "" {
+		t.Fatalf("post-backoff /me/usage recovery mismatch: %+v", a)
+	}
+
+	// 5. Subsequent transient 502 within 30m stale window keeps lastGood instead of hiding/erroring.
+	meCode.Store(http.StatusBadGateway)
+	curNow = curNow.Add(6 * time.Minute)
+	if cached := findClaude(false); cached == nil || cached.AccountHash != hashAccountKey("claude", "acct-ep-1") || cached.Status != "limited" {
+		t.Fatalf("transient 502 after success should retain lastGood, got %+v", cached)
+	}
+
+	// 6. HTTP 405 Method Not Allowed marks endpoint unsupported and falls back immediately.
+	officialCode.Store(http.StatusOK)
+	meCode.Store(http.StatusMethodNotAllowed)
+	curNow = curNow.Add(2 * time.Minute)
+	if fb := findClaude(false); fb == nil || fb.PlanDisplay != "Max 20x ($200)" {
+		t.Fatalf("405 on /me/usage must fall back to official Claude, got %+v", fb)
+	}
+	if inv := c.inventory(context.Background()); inv.ClaudeEndpoint {
+		t.Fatalf("405 on /me/usage should disable endpoint flag in inventory")
+	}
+}

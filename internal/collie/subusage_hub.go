@@ -336,45 +336,48 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 	}
 	wg.Wait()
 
-	// Resolve endpoint usage per machine before grouping official accounts.
-	// A skipped endpoint leaves the official inventory and cache keys intact.
-	endpointAccounts := u.resolveClaudeEndpoints(ctx, invResults, cfg, fresh, now)
+	// Phase 2: Run non-Claude probes (Codex, Antigravity) in parallel with Claude
+	// endpoint probes so slow endpoints never starve other providers' deadline.
+	// Only official Claude accounts wait on endpoint results for fallback.
+	addGroup := func(groups map[string][]probeCandidate, keys *[]string, r invTarget, it subUsageInventoryItem) {
+		k := accountGroupKey(it.Provider, it.AccountHash, r.node.ID, cfg.DedupeAccounts)
+		if _, exists := groups[k]; !exists {
+			*keys = append(*keys, k)
+		}
+		exp, _ := parseSubTime(it.TokenExpiresAt)
+		groups[k] = append(groups[k], probeCandidate{
+			machineID:   r.node.ID,
+			machineName: r.node.Name,
+			local:       r.node.Local,
+			item:        it,
+			expiresAt:   exp,
+		})
+	}
 
-	// Deduplicate accounts across machines BEFORE sending any upstream probe.
-	groups := map[string][]probeCandidate{}
-	var groupKeys []string
-	for i, r := range invResults {
+	otherGroups := map[string][]probeCandidate{}
+	var otherKeys []string
+	for _, r := range invResults {
 		if r.node.Error != "" || r.node.Unsupported {
 			continue
 		}
 		for _, it := range r.inv.Accounts {
 			prov := strings.ToLower(strings.TrimSpace(it.Provider))
-			if prov == "" || (prov == "claude" && endpointAccounts[i].Provider != "") {
+			if prov == "" || prov == "claude" {
 				continue
 			}
 			it.Provider = prov
-			k := accountGroupKey(prov, it.AccountHash, r.node.ID, cfg.DedupeAccounts)
-			if _, exists := groups[k]; !exists {
-				groupKeys = append(groupKeys, k)
-			}
-			exp, _ := parseSubTime(it.TokenExpiresAt)
-			groups[k] = append(groups[k], probeCandidate{
-				machineID:   r.node.ID,
-				machineName: r.node.Name,
-				local:       r.node.Local,
-				item:        it,
-				expiresAt:   exp,
-			})
+			addGroup(otherGroups, &otherKeys, r, it)
 		}
 	}
-	sort.Strings(groupKeys)
+	sort.Strings(otherKeys)
 
-	// Phase 2: For each unique account, serve fresh cache OR probe 1 selected machine.
-	resolved := make(map[string]subUsageAccount, len(groupKeys))
+	resolved := make(map[string]subUsageAccount, len(otherKeys))
 	var resMu sync.Mutex
+	var endpointAccounts []subUsageAccount
 	var pwg sync.WaitGroup
-	for _, key := range groupKeys {
-		cands := groups[key]
+
+	for _, key := range otherKeys {
+		cands := otherGroups[key]
 		pwg.Add(1)
 		go func(k string, cs []probeCandidate) {
 			defer pwg.Done()
@@ -384,6 +387,42 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 			resMu.Unlock()
 		}(key, cands)
 	}
+
+	pwg.Add(1)
+	go func() {
+		defer pwg.Done()
+		endpointAccounts = u.resolveClaudeEndpoints(ctx, invResults, cfg, fresh, now)
+
+		claudeGroups := map[string][]probeCandidate{}
+		var claudeKeys []string
+		for i, r := range invResults {
+			if r.node.Error != "" || r.node.Unsupported || endpointAccounts[i].Provider != "" {
+				continue
+			}
+			for _, it := range r.inv.Accounts {
+				if strings.ToLower(strings.TrimSpace(it.Provider)) != "claude" {
+					continue
+				}
+				it.Provider = "claude"
+				addGroup(claudeGroups, &claudeKeys, r, it)
+			}
+		}
+		sort.Strings(claudeKeys)
+
+		var cwg sync.WaitGroup
+		for _, key := range claudeKeys {
+			cands := claudeGroups[key]
+			cwg.Add(1)
+			go func(k string, cs []probeCandidate) {
+				defer cwg.Done()
+				acct := u.resolveUniqueAccount(ctx, k, cs, cfg, fresh, now)
+				resMu.Lock()
+				resolved[k] = acct
+				resMu.Unlock()
+			}(key, cands)
+		}
+		cwg.Wait()
+	}()
 	pwg.Wait()
 
 	// Map the single deduplicated probe result back to every machine that hosts it.
@@ -394,7 +433,7 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 		n.Report.Today = n.Today
 		n.Report.TodayTokens = n.Today.Tokens
 		if n.Error == "" && !n.Unsupported {
-			if acct := endpointAccounts[i]; acct.Provider != "" {
+			if acct := endpointAccounts[i]; acct.Provider != "" && acct.Status != "error" {
 				n.Report.Accounts = append(n.Report.Accounts, acct)
 			}
 			for _, it := range r.inv.Accounts {
@@ -404,6 +443,9 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 				}
 				k := accountGroupKey(prov, it.AccountHash, n.ID, cfg.DedupeAccounts)
 				if acct, ok := resolved[k]; ok && acct.Provider != "" {
+					if acct.Status == "error" && (prov == "claude" || prov == "antigravity") {
+						continue
+					}
 					cp := cloneSubAccount(acct)
 					if cp.Email == "" && it.Email != "" {
 						cp.Email = it.Email
@@ -449,21 +491,22 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		}
 	}
 
-	// 1. Serve cached result if within TTL (or manual refresh cooldown).
-	if !st.fetchedAt.IsZero() {
+	// 1. Respect account-level backoff (e.g. 429 or repeated transient failures).
+	if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
+		out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
+		u.mu.Unlock()
+		return out
+	}
+
+	// 2. Serve cached result if within TTL (or manual refresh cooldown),
+	//    unless a backoff window has just elapsed and is ready to retry.
+	if !st.fetchedAt.IsZero() && st.backoffUntil.IsZero() {
 		age := now.Sub(st.fetchedAt)
 		if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
 			out := cloneSubAccount(st.acct)
 			u.mu.Unlock()
 			return out
 		}
-	}
-
-	// 2. Respect account-level backoff (e.g. 429 or repeated transient failures).
-	if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
-		out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
-		u.mu.Unlock()
-		return out
 	}
 
 	// 3. Pick eligible machines (locally valid token & not 401-blocked), ordered by:

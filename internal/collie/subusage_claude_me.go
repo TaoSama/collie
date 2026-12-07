@@ -30,11 +30,14 @@ type claudeEndpoint struct {
 
 type claudeMeUsageResp struct {
 	Accounts []struct {
-		AccountID string `json:"account_id"`
-		Plan      string `json:"plan"`
-		PlanRaw   string `json:"plan_raw"`
-		Current   bool   `json:"current"`
-		Windows   []struct {
+		AccountID   string `json:"account_id"`
+		Provider    string `json:"provider"`
+		Plan        string `json:"plan"`
+		PlanRaw     string `json:"plan_raw"`
+		State       string `json:"state"`
+		AvailableAt string `json:"available_at"`
+		Current     bool   `json:"current"`
+		Windows     []struct {
 			Kind        string  `json:"kind"`
 			Scope       string  `json:"scope"`
 			ScopedModel string  `json:"scoped_model"`
@@ -69,9 +72,13 @@ func (c *subUsageCollector) readClaudeEndpoint() {
 	defer c.mu.Unlock()
 	c.claudeEPRead = false
 	if ok {
+		tok := strings.TrimSpace(env["ANTHROPIC_AUTH_TOKEN"])
+		if tok == "" {
+			tok = strings.TrimSpace(env["ANTHROPIC_API_KEY"])
+		}
 		c.claudeEP = claudeEndpoint{
 			baseURL: strings.TrimRight(strings.TrimSpace(env["ANTHROPIC_BASE_URL"]), "/"),
-			token:   strings.TrimSpace(env["ANTHROPIC_AUTH_TOKEN"]),
+			token:   tok,
 		}
 		c.claudeEPAt = c.now()
 	}
@@ -112,7 +119,7 @@ func (c *subUsageCollector) probeClaudeEndpoint(ctx context.Context) subUsagePro
 		return subUsageProbeResult{Account: acct}
 	}
 	switch {
-	case code == http.StatusNotFound:
+	case code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented:
 		c.mu.Lock()
 		c.claudeMeGone = ep.baseURL
 		c.mu.Unlock()
@@ -137,10 +144,17 @@ func (c *subUsageCollector) probeClaudeEndpoint(ctx context.Context) subUsagePro
 		if !a.Current {
 			continue
 		}
+		if prov := strings.ToLower(strings.TrimSpace(a.Provider)); prov != "" && prov != "claude" {
+			continue
+		}
 		acct.AccountHash = hashAccountKey("claude", a.AccountID)
 		acct.Plan = a.Plan
 		acct.PlanRaw = a.PlanRaw
 		acct.PlanDisplay = formatSubPlanDisplay("claude", a.Plan, a.PlanRaw, "")
+		if st := strings.ToLower(strings.TrimSpace(a.State)); st != "" && st != "available" {
+			acct.Status = "limited"
+			acct.AvailableAt = strings.TrimSpace(a.AvailableAt)
+		}
 		for _, w := range a.Windows {
 			win := subUsageWindow{UsedPercent: clampPct(w.UsedRatio * 100), ResetsAt: w.ResetsAt, CheckedAt: w.CheckedAt}
 			switch {
@@ -169,10 +183,11 @@ func readClaudeEnv(ctx context.Context, home string) (map[string]string, bool) {
 	env := map[string]string{
 		"ANTHROPIC_BASE_URL":   os.Getenv("ANTHROPIC_BASE_URL"),
 		"ANTHROPIC_AUTH_TOKEN": os.Getenv("ANTHROPIC_AUTH_TOKEN"),
+		"ANTHROPIC_API_KEY":    os.Getenv("ANTHROPIC_API_KEY"),
 	}
 	// The rc file the aliases live in exports them too; without one there is nothing to read.
 	if name, bin, _ := aliasShell(home, loginShell()); isFile(filepath.Join(home, "."+name+"rc")) {
-		script := `printf '\002collie-aliases\002%s\037%s' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN"; printf '\003collie-aliases\003'`
+		script := `printf '\002collie-aliases\002%s\037%s\037%s' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$ANTHROPIC_API_KEY"; printf '\003collie-aliases\003'`
 		out, err := runShell(ctx, home, bin, script)
 		if err != nil {
 			return nil, false
@@ -182,11 +197,14 @@ func readClaudeEnv(ctx context.Context, home string) (map[string]string, bool) {
 		if i < 0 || j < i+len(aliasBegin) {
 			return nil, false
 		}
-		base, token, ok := strings.Cut(s[i+len(aliasBegin):j], aliasField)
-		if !ok {
+		parts := strings.Split(s[i+len(aliasBegin):j], aliasField)
+		if len(parts) < 2 {
 			return nil, false
 		}
-		env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"] = base, token
+		env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"] = parts[0], parts[1]
+		if len(parts) >= 3 {
+			env["ANTHROPIC_API_KEY"] = parts[2]
+		}
 	}
 	if b, err := os.ReadFile(filepath.Join(claudeRoot(home), "settings.json")); err == nil {
 		var st struct {
@@ -235,7 +253,10 @@ func (u *subUsageHub) resolveClaudeEndpoints(ctx context.Context, inventories []
 				item:           subUsageInventoryItem{Provider: "claude", TokenValid: true},
 			}
 			key := accountGroupKey(claudeEndpointProvider, "", r.node.ID, false)
-			accounts[i] = u.resolveUniqueAccount(ctx, key, []probeCandidate{cand}, cfg, fresh, now)
+			acct := u.resolveUniqueAccount(ctx, key, []probeCandidate{cand}, cfg, fresh, now)
+			if acct.Provider != "" && acct.Status != "error" {
+				accounts[i] = acct
+			}
 		})
 	}
 	wg.Wait()

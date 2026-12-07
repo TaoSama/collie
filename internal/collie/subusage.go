@@ -330,7 +330,7 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 			defer wg.Done()
 			cacheKeys[idx] = prov
 			if prov == "claude" {
-				if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip {
+				if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip && res.Account != nil && res.Account.Status != "error" {
 					results[idx] = res.Account
 					cacheKeys[idx] = claudeEndpointProvider
 					return
@@ -360,6 +360,9 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 				}
 				a = &fallback
 			}
+		}
+		if a.Status == "error" && (a.Provider == "claude" || a.Provider == "antigravity") {
+			continue
 		}
 		accounts = append(accounts, *a)
 	}

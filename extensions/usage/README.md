@@ -15,9 +15,9 @@
 | --- | --- | --- | --- |
 | Claude Code | `~/.claude/.credentials.json`（或 `$CLAUDE_CONFIG_DIR`）、macOS Keychain `Claude Code-credentials`，以及 `~/.claude.json` 元信息 | `GET https://api.anthropic.com/api/oauth/usage` | 订阅档位（Pro / Max 5x / Max 20x / Team / Enterprise）、5H / 7D / 模型窗口剩余比例与重置时间 |
 | Codex | `~/.codex/auth.json`（或 `$CODEX_HOME`）、macOS Keychain `Codex Auth`，离线降级读取最近会话 `rate_limits` | `GET https://chatgpt.com/backend-api/wham/usage` | 订阅档位（Plus / ProLite 5x / Pro 20x / Team）、主/次窗口剩余比例与重置时间、额外余额 |
-| Antigravity | `~/.gemini/antigravity-cli/antigravity-oauth-token`、`~/.gemini/oauth_creds.json` | `POST /v1internal:loadCodeAssist` 与 `/v1internal:retrieveUserQuotaSummary`（回退 `/v1internal:fetchAvailableModels`） | 订阅档位（Free / Pro / G1 Ultra Lite / G1 Ultra）、Gemini 5H / 7D 与 Partner 5H / 7D 剩余比例与重置时间 |
+| Antigravity | `~/.gemini/antigravity-cli/antigravity-oauth-token`、`~/.gemini/oauth_creds.json` | `POST /v1internal:loadCodeAssist`，并行请求 `/v1internal:retrieveUserQuotaSummary` 与 `/v1internal:fetchAvailableModels` 合并窗口 | 订阅档位（Free / Pro / G1 Ultra Lite / G1 Ultra）、Gemini 5H / 7D 与 Partner 5H / 7D 剩余比例与重置时间（缺少的窗口或不可达时省略展示） |
 
-Claude Code 配置了 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 时，采集器会用本机最近活跃的存活会话 ID 作为 `X-Claude-Code-Session-Id` 请求头，向配置的端点读取 `GET /me/usage`，只展示响应中标记 `current: true` 的账号。缺少配置或存活会话、接口返回 404 或没有当前账号时，沿用上表的官方订阅采集流程。
+Claude Code 配置了 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN`（或 `ANTHROPIC_API_KEY`）时，采集器会用本机最近活跃的存活会话 ID 作为 `X-Claude-Code-Session-Id` 请求头，优先向配置的端点读取 `GET /me/usage`，只展示响应中标记 `current: true` 的 Claude 账号。缺少配置或存活会话、端点不支持（404/405/501）、无当前账号或请求失败且无可用缓存时，回退到上表的官方订阅采集流程；两者都不可用时隐藏 Claude 卡片，不展示报错。
 
 ## 配置项
 

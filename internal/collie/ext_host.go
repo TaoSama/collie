@@ -804,7 +804,7 @@ func (h *extHost) Call(ctx context.Context, id, method string, params any) (json
 	return out, nil
 }
 
-const extHeaderStatusWait = 12 * time.Second
+const extHeaderStatusWait = 15 * time.Second
 
 // headerStatusSlot is one enabled header_status extension's current reading
 // for the session header bar.

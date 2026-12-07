@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -73,6 +74,7 @@ type agyQuotaSummaryResp struct {
 			Window            string   `json:"window"` // "5h" | "weekly"
 			RemainingFraction *float64 `json:"remainingFraction"`
 			ResetTime         string   `json:"resetTime"`
+			Disabled          bool     `json:"disabled"`
 		} `json:"buckets"`
 	} `json:"groups"`
 }
@@ -449,76 +451,102 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 	modelsBody, _ := json.Marshal(map[string]any{"project": projectID})
 	checkedAt := now.UTC().Format(time.RFC3339)
 
-	// Prefer /v1internal:retrieveUserQuotaSummary which reports both 5H and 7D (weekly) windows.
-	if reqSum, err := http.NewRequestWithContext(ctx, http.MethodPost, baseUsed+"/v1internal:retrieveUserQuotaSummary", bytes.NewReader(modelsBody)); err == nil {
-		reqSum.Header.Set("Authorization", "Bearer "+loc.accessToken)
-		reqSum.Header.Set("Content-Type", "application/json")
-		reqSum.Header.Set("User-Agent", ua)
-		if sc, shdr, sbody, serr := c.doJSONWithHeaders(ctx, reqSum); serr == nil {
-			if sc == http.StatusUnauthorized || sc == http.StatusForbidden {
-				acct.Status = "expired"
-				acct.Error = "等待本机 Agent 刷新"
-				return subUsageProbeResult{Account: acct, AuthFailed: true}
-			}
-			if sc == http.StatusTooManyRequests {
-				acct.Status = "error"
-				acct.Error = "用量接口请求频率受限，稍后自动重试"
-				return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: parseRetryAfterSeconds(shdr, now)}
-			}
-			if sc >= 200 && sc < 300 {
-				var sr agyQuotaSummaryResp
-				if parseSubUsageJSON(sbody, &sr) == nil {
-					if wins, hasGemini, limited, availAt := parseAgyQuotaSummary(sr, checkedAt, now); hasGemini {
-						acct.Windows = wins
-						if limited {
-							acct.Status = "limited"
-							acct.AvailableAt = availAt
-						}
-						return subUsageProbeResult{Account: acct}
-					}
-				}
-			}
+	type agyCallRes struct {
+		code int
+		hdr  http.Header
+		body []byte
+		err  error
+	}
+	postAgy := func(path string) agyCallRes {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseUsed+path, bytes.NewReader(modelsBody))
+		if err != nil {
+			return agyCallRes{err: err}
 		}
+		req.Header.Set("Authorization", "Bearer "+loc.accessToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", ua)
+		code, hdr, body, err := c.doJSONWithHeaders(ctx, req)
+		return agyCallRes{code: code, hdr: hdr, body: body, err: err}
 	}
 
-	req2, err := http.NewRequestWithContext(ctx, http.MethodPost, baseUsed+"/v1internal:fetchAvailableModels", bytes.NewReader(modelsBody))
-	if err != nil {
-		acct.Status = "error"
-		acct.Error = "构造模型额度请求失败"
-		return subUsageProbeResult{Account: acct}
-	}
-	req2.Header.Set("Authorization", "Bearer "+loc.accessToken)
-	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("User-Agent", ua)
-	code2, hdr2, body2, err := c.doJSONWithHeaders(ctx, req2)
-	if err != nil {
-		acct.Status = "error"
-		acct.Error = "拉取模型额度超时"
-		return subUsageProbeResult{Account: acct}
-	}
-	if code2 == http.StatusUnauthorized || code2 == http.StatusForbidden {
+	// Query summary (5H + 7D for Gemini & Partner) and available models (per-model
+	// 5H + reset times) in parallel, then merge so partial summary responses (e.g.
+	// Partner-only groups or omitted resetTime) keep all available windows.
+	var sumRes, modRes agyCallRes
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sumRes = postAgy("/v1internal:retrieveUserQuotaSummary")
+	}()
+	go func() {
+		defer wg.Done()
+		modRes = postAgy("/v1internal:fetchAvailableModels")
+	}()
+	wg.Wait()
+
+	if sumRes.code == http.StatusUnauthorized || sumRes.code == http.StatusForbidden ||
+		modRes.code == http.StatusUnauthorized || modRes.code == http.StatusForbidden {
 		acct.Status = "expired"
 		acct.Error = "等待本机 Agent 刷新"
 		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	}
-	if code2 == http.StatusTooManyRequests {
+
+	var sumWins, modWins []subUsageWindow
+	var anyOK bool
+	if sumRes.err == nil && sumRes.code >= 200 && sumRes.code < 300 {
+		var sr agyQuotaSummaryResp
+		if parseSubUsageJSON(sumRes.body, &sr) == nil {
+			anyOK = true
+			sumWins = parseAgyQuotaSummary(sr, checkedAt)
+		}
+	}
+	if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
+		var mr agyFetchModelsResp
+		if parseSubUsageJSON(modRes.body, &mr) == nil {
+			anyOK = true
+			modWins = parseAgyFetchModels(mr, checkedAt)
+		}
+	}
+
+	wins, limited, availAt := mergeAgyWindows(sumWins, modWins, now)
+	if len(wins) > 0 {
+		acct.Windows = wins
+		if limited {
+			acct.Status = "limited"
+			acct.AvailableAt = availAt
+		}
+		return subUsageProbeResult{Account: acct}
+	}
+
+	if sumRes.code == http.StatusTooManyRequests || modRes.code == http.StatusTooManyRequests {
+		ra := parseRetryAfterSeconds(sumRes.hdr, now)
+		if ra2 := parseRetryAfterSeconds(modRes.hdr, now); ra2 > ra {
+			ra = ra2
+		}
 		acct.Status = "error"
 		acct.Error = "用量接口请求频率受限，稍后自动重试"
-		return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: parseRetryAfterSeconds(hdr2, now)}
+		return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: ra}
 	}
-	if code2 < 200 || code2 >= 300 {
-		acct.Status = "error"
-		acct.Error = fmt.Sprintf("模型额度接口返回 HTTP %d", code2)
-		return subUsageProbeResult{Account: acct}
+	if anyOK {
+		return subUsageProbeResult{Skip: true}
 	}
 
-	var mr agyFetchModelsResp
-	if err := parseSubUsageJSON(body2, &mr); err != nil {
-		acct.Status = "error"
+	acct.Status = "error"
+	switch {
+	case modRes.code > 0 && (modRes.code < 200 || modRes.code >= 300):
+		acct.Error = fmt.Sprintf("模型额度接口返回 HTTP %d", modRes.code)
+	case sumRes.code > 0 && (sumRes.code < 200 || sumRes.code >= 300):
+		acct.Error = fmt.Sprintf("模型额度接口返回 HTTP %d", sumRes.code)
+	case modRes.err != nil || sumRes.err != nil:
+		acct.Error = "拉取模型额度超时"
+	default:
 		acct.Error = "模型额度返回格式无法解析"
-		return subUsageProbeResult{Account: acct}
 	}
+	return subUsageProbeResult{Account: acct}
+}
 
+func parseAgyFetchModels(mr agyFetchModelsResp, checkedAt string) []subUsageWindow {
 	type bucket struct {
 		found    bool
 		maxUsed  float64
@@ -557,8 +585,9 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		}
 	}
 
+	var wins []subUsageWindow
 	if geminiB.found {
-		acct.Windows = append(acct.Windows, subUsageWindow{
+		wins = append(wins, subUsageWindow{
 			Kind:        "gemini_five_hour",
 			Label:       "5H",
 			Scope:       "model",
@@ -569,7 +598,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		})
 	}
 	if partnerB.found {
-		acct.Windows = append(acct.Windows, subUsageWindow{
+		wins = append(wins, subUsageWindow{
 			Kind:        "partner_five_hour",
 			Label:       "Partner 5H",
 			Scope:       "model",
@@ -579,17 +608,58 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 			CheckedAt:   checkedAt,
 		})
 	}
-
-	if geminiB.found && geminiB.maxUsed >= 99.9 && (!partnerB.found || partnerB.maxUsed >= 99.9) {
-		acct.Status = "limited"
-		if geminiB.resetRaw != "" {
-			acct.AvailableAt = geminiB.resetRaw
-		}
-	}
-	return subUsageProbeResult{Account: acct}
+	return wins
 }
 
-func parseAgyQuotaSummary(sr agyQuotaSummaryResp, checkedAt string, now time.Time) (wins []subUsageWindow, hasGemini bool, limited bool, availableAt string) {
+func mergeAgyWindows(summaryWins, modelWins []subUsageWindow, now time.Time) (wins []subUsageWindow, limited bool, availableAt string) {
+	byKind := make(map[string]subUsageWindow, len(summaryWins)+len(modelWins))
+	for _, w := range modelWins {
+		byKind[w.Kind] = w
+	}
+	for _, w := range summaryWins {
+		if prev, ok := byKind[w.Kind]; ok && w.ResetsAt == "" && prev.ResetsAt != "" {
+			w.ResetsAt = prev.ResetsAt
+		}
+		byKind[w.Kind] = w
+	}
+
+	order := []string{"gemini_five_hour", "gemini_weekly", "partner_five_hour", "partner_weekly"}
+	var hasGemini, geminiExhausted, hasPartner, partnerExhausted bool
+	var earliestReset time.Time
+	for _, kind := range order {
+		w, ok := byKind[kind]
+		if !ok {
+			continue
+		}
+		wins = append(wins, w)
+		t, hasReset := parseSubTime(w.ResetsAt)
+		activeExhausted := w.UsedPercent >= 99.9 && (!hasReset || t.After(now))
+		switch w.ScopedModel {
+		case "gemini":
+			hasGemini = true
+			if activeExhausted {
+				geminiExhausted = true
+				if hasReset && (earliestReset.IsZero() || t.Before(earliestReset)) {
+					earliestReset = t
+				}
+			}
+		case "partner":
+			hasPartner = true
+			if activeExhausted {
+				partnerExhausted = true
+			}
+		}
+	}
+	if hasGemini && geminiExhausted && (!hasPartner || partnerExhausted) {
+		limited = true
+		if !earliestReset.IsZero() {
+			availableAt = earliestReset.UTC().Format(time.RFC3339)
+		}
+	}
+	return wins, limited, availableAt
+}
+
+func parseAgyQuotaSummary(sr agyQuotaSummaryResp, checkedAt string) []subUsageWindow {
 	type winKey struct {
 		scopedModel string
 		window      string // "5h" | "weekly"
@@ -607,7 +677,7 @@ func parseAgyQuotaSummary(sr agyQuotaSummaryResp, checkedAt string, now time.Tim
 	for _, g := range sr.Groups {
 		gText := strings.ToLower(strings.TrimSpace(g.DisplayName + " " + g.Description))
 		for _, b := range g.Buckets {
-			if b.RemainingFraction == nil {
+			if b.Disabled || b.RemainingFraction == nil {
 				continue
 			}
 			bid := strings.ToLower(strings.TrimSpace(b.BucketID))
@@ -668,8 +738,7 @@ func parseAgyQuotaSummary(sr agyQuotaSummaryResp, checkedAt string, now time.Tim
 		{scopedModel: "partner", window: "5h"},
 		{scopedModel: "partner", window: "weekly"},
 	}
-	var geminiExhausted, partnerFound, partnerExhausted bool
-	var earliestReset time.Time
+	var wins []subUsageWindow
 	for _, k := range order {
 		cur := byKey[k]
 		if cur == nil {
@@ -684,28 +753,8 @@ func parseAgyQuotaSummary(sr agyQuotaSummaryResp, checkedAt string, now time.Tim
 			ResetsAt:    cur.resetRaw,
 			CheckedAt:   checkedAt,
 		})
-		if cur.scopedModel == "gemini" {
-			hasGemini = true
-			if cur.maxUsed >= 99.9 && (cur.earliest.IsZero() || cur.earliest.After(now)) {
-				geminiExhausted = true
-				if !cur.earliest.IsZero() && (earliestReset.IsZero() || cur.earliest.Before(earliestReset)) {
-					earliestReset = cur.earliest
-				}
-			}
-		} else if cur.scopedModel == "partner" {
-			partnerFound = true
-			if cur.maxUsed >= 99.9 && (cur.earliest.IsZero() || cur.earliest.After(now)) {
-				partnerExhausted = true
-			}
-		}
 	}
-	if geminiExhausted && (!partnerFound || partnerExhausted) {
-		limited = true
-		if !earliestReset.IsZero() {
-			availableAt = earliestReset.UTC().Format(time.RFC3339)
-		}
-	}
-	return wins, hasGemini, limited, availableAt
+	return wins
 }
 
 func readAgyLocalToken(home string) (token, email string, expiry time.Time, ok bool) {
