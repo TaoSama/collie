@@ -46,6 +46,7 @@ type TaskFollowup struct {
 	NextAt         time.Time `json:"next_at,omitzero"`
 	Manual         bool      `json:"manual,omitempty"`
 	ClosedAt       time.Time `json:"closed_at,omitempty"`
+	ArchivingAt    time.Time `json:"archiving_at,omitzero"`
 	ArchivedAt     time.Time `json:"archived_at,omitzero"`
 	Version        uint64    `json:"version"`
 	OfflineAt      time.Time `json:"offline_at,omitempty"`
@@ -185,6 +186,8 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 			return nil, errTaskMissing
 		}
 		current = &TaskFollowup{Path: update.Path}
+	} else if update.Action == "archive" {
+		return sp.archiveTaskLocked(current, update, now)
 	} else if !current.ClosedAt.IsZero() {
 		if update.Action == "start" {
 			return nil, fmt.Errorf("%w: this task is closed; choose a new slug", errTaskConflict)
@@ -276,7 +279,7 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 			next.Projects = mergeTaskProjects(next.Projects, update.projects)
 		}
 		next.ClosedAt, next.NextAt, next.OfflineAt = now, time.Time{}, time.Time{}
-		if next.Outcome == taskOutcomeDone && taskArchivedOnDisk(sp.memDir(), next.Path) {
+		if taskArchivedOnDisk(sp.memDir(), next.Path) {
 			next.ArchivedAt = now
 		}
 		next.clearReview()

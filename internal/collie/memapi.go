@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -148,6 +149,7 @@ func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFi
 			names[name] = doneDir + "/" + name
 		}
 	}
+	sp.flushPendingTaskArchives()
 	closed := sp.closedTaskDetails()
 	var newlyArchived []string
 	for name := range names {
@@ -158,7 +160,9 @@ func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFi
 		}
 	}
 	if len(newlyArchived) > 0 {
-		_ = sp.markTasksArchived(newlyArchived, time.Now())
+		if err := sp.markTasksArchived(newlyArchived, time.Now()); err != nil {
+			log.Printf("persist archived task state: %v", err)
+		}
 	}
 	for name, task := range closed {
 		if _, archived := names[name]; !archived && !task.archived && !task.ClosedAt.Before(since) {
@@ -243,7 +247,7 @@ func (sp *Super) closedTaskDetails() map[string]closedTaskFile {
 	if sp.st != nil {
 		for path, task := range sp.st.TaskFollowups {
 			if !task.ClosedAt.IsZero() && validTaskPath(path) {
-				closed[filepath.Base(path)] = closedTaskFile{ClosedAt: task.ClosedAt, Detail: task.Detail, archived: !task.ArchivedAt.IsZero()}
+				closed[filepath.Base(path)] = closedTaskFile{ClosedAt: task.ClosedAt, Detail: task.Detail, archived: sp.taskArchiveRecordedLocked(task)}
 			}
 		}
 	}

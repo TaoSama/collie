@@ -32,10 +32,22 @@ func (s *Server) superCompletedTasks(w http.ResponseWriter, r *http.Request) {
 
 func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 	sp.mu.Lock()
+	if len(sp.pendingTaskArchive) > 0 {
+		if err := sp.flushPendingTaskArchivesLocked(); err != nil {
+			log.Printf("persist archived task state: %v", err)
+		}
+	}
 	var closures []TaskFollowup
+	var archiveRecorded map[string]bool
 	for _, task := range sp.st.TaskFollowups {
 		if task.Outcome == taskOutcomeDone && !task.ClosedAt.Before(from) && task.ClosedAt.Before(to) {
 			closures = append(closures, *task)
+			if sp.taskArchiveRecordedLocked(task) {
+				if archiveRecorded == nil {
+					archiveRecorded = map[string]bool{}
+				}
+				archiveRecorded[task.Path] = true
+			}
 		}
 	}
 	sp.mu.Unlock()
@@ -57,8 +69,8 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 			if task.ArchivedAt.IsZero() {
 				newlyArchived = append(newlyArchived, task.Path)
 			}
-		case task.ArchivedAt.IsZero() && openExists && os.IsNotExist(archiveErr):
-			// Include immediately once ClosedAt commits, before the Router moves the file into done/.
+		case !archiveRecorded[task.Path] && openExists && os.IsNotExist(archiveErr):
+			// Include immediately once ClosedAt commits, before the file is archived into done/.
 			path, disk = task.Path, openDisk
 		default:
 			continue

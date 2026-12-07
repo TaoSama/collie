@@ -228,6 +228,11 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 
 // Archived tasks keep their delivery records under the original task path.
 func (sp *Super) taskDeliveryKeyLocked(path string) string {
+	if len(sp.pendingTaskArchive) > 0 {
+		if err := sp.flushPendingTaskArchivesLocked(); err != nil {
+			log.Printf("persist archived task state: %v", err)
+		}
+	}
 	dir := sp.memDir()
 	if validTaskPath(path) {
 		task := sp.st.TaskFollowups[path]
@@ -238,7 +243,7 @@ func (sp *Super) taskDeliveryKeyLocked(path string) string {
 		if task == nil || task.ClosedAt.IsZero() {
 			return path
 		}
-		if task.Outcome == taskOutcomeDone && task.ArchivedAt.IsZero() {
+		if task.Outcome == taskOutcomeDone && !sp.taskArchiveRecordedLocked(task) {
 			if _, err := os.Lstat(filepath.Join(dir, taskArchivePath(path))); os.IsNotExist(err) {
 				return path
 			}

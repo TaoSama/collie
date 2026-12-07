@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const taskCLIUsage = "usage: collie task list | <start|progress|review|wait|resolve|close> TASK [flags]"
+const taskCLIUsage = "usage: collie task list | <start|progress|review|wait|resolve|close|archive> TASK [flags]"
 
 func cliTask(args []string) error {
 	root := flag.NewFlagSet("task", flag.ContinueOnError)
@@ -31,7 +31,7 @@ func cliTask(args []string) error {
 			printResult(b)
 		}
 		return err
-	case "start", "progress", "review", "wait", "resolve", "close":
+	case "start", "progress", "review", "wait", "resolve", "close", "archive":
 	default:
 		return errors.New(taskCLIUsage)
 	}
@@ -43,11 +43,11 @@ func cliTask(args []string) error {
 		fs.PrintDefaults()
 	}
 	fs.Uint64Var(&update.Version, "version", 0, "task version to update")
-	if action != "start" {
+	if action != "start" && action != "archive" {
 		fs.StringVar(&update.Detail, "detail", "", "progress evidence, review finding, decision, or closure reason")
 	}
 	var at string
-	if action != "close" {
+	if action != "close" && action != "archive" {
 		fs.StringVar(&at, "at", "", "next check or reminder (e.g. 'in 45m' or an RFC3339 timestamp)")
 	}
 	switch action {

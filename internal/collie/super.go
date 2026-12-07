@@ -83,9 +83,10 @@ type Super struct {
 	unanswered     map[string]time.Time // machine → since when it hasn't answered the tick's list
 	pinnedCache      map[string]*Entry    // older pinned entries resolved from SQLite
 	heldCache        map[string]*Entry    // held pending entries, likewise
-	topicChatAt      map[string]time.Time // latest real chat time per topic, independent of memory trim
-	topicChatChecked map[string]bool      // topics already checked in SQLite for historical chat time
-	topicChatDirty   bool
+	topicChatAt        map[string]time.Time // latest real chat time per topic, independent of memory trim
+	topicChatChecked   map[string]bool      // topics already checked in SQLite for historical chat time
+	topicChatDirty     bool
+	pendingTaskArchive map[string]time.Time // archived tasks whose ArchivedAt write failed and must retry even if moved back
 	taskIndexAt    time.Time            // last refresh of the generated task index
 	remindLookAt   time.Time            // when to look again for the daily reminder
 	notifyBuf      []notice
