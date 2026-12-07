@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	topicChatAtKVKey = "topic_chat_at"
-	keepTopicChatAt  = 500
+	topicChatAtKVKey        = "topic_chat_at"
+	topicChatRecomputeKVKey = "topic_chat_recompute"
+	keepTopicChatAt         = 500
 )
 
 func (sp *Super) loadTopicChatAt() error {
@@ -21,24 +22,122 @@ func (sp *Super) loadTopicChatAt() error {
 		return nil
 	}
 	var raw string
-	if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, topicChatAtKVKey).Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+	err := sp.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, topicChatAtKVKey).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	var loaded map[string]time.Time
-	if err := json.Unmarshal([]byte(raw), &loaded); err != nil {
-		log.Printf("load topic chat times: %v", err)
-		return nil
+	if err == nil {
+		var loaded map[string]time.Time
+		if err := json.Unmarshal([]byte(raw), &loaded); err != nil {
+			log.Printf("load topic chat times: %v", err)
+		} else {
+			sp.topicChatAt = make(map[string]time.Time, len(loaded))
+			for name, at := range loaded {
+				if name != "" && !at.IsZero() {
+					sp.topicChatAt[name] = at
+				}
+			}
+		}
 	}
-	sp.topicChatAt = make(map[string]time.Time, len(loaded))
-	for name, at := range loaded {
-		if name != "" && !at.IsZero() {
-			sp.topicChatAt[name] = at
+	var pendingRaw string
+	err = sp.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, topicChatRecomputeKVKey).Scan(&pendingRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		var pending []string
+		if err := json.Unmarshal([]byte(pendingRaw), &pending); err != nil {
+			log.Printf("load pending topic chat recomputes: %v", err)
+		} else {
+			for _, topic := range pending {
+				if topic = strings.TrimSpace(topic); topic != "" {
+					sp.invalidateTopicChatAtLocked(topic)
+				}
+			}
+		}
+	}
+	if len(sp.topicChatRecompute) > 0 {
+		if err := sp.flushTopicChatAtLocked(); err != nil {
+			log.Printf("recover pending topic chat times: %v", err)
 		}
 	}
 	return nil
+}
+
+// invalidatePersistedTopicChatTx removes invalidated topics from kv['topic_chat_at']
+// and records them in kv['topic_chat_recompute'] inside the same SQLite transaction
+// that commits Removed=true, so a restart before recompute never serves stale cache.
+func invalidatePersistedTopicChatTx(tx *sql.Tx, topics []string) error {
+	if len(topics) == 0 {
+		return nil
+	}
+	clean := make([]string, 0, len(topics))
+	seen := make(map[string]bool, len(topics))
+	for _, topic := range topics {
+		if topic = strings.TrimSpace(topic); topic != "" && !seen[topic] {
+			seen[topic] = true
+			clean = append(clean, topic)
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	var raw string
+	err := tx.QueryRow(`SELECT v FROM kv WHERE k = ?`, topicChatAtKVKey).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		var cached map[string]time.Time
+		if json.Unmarshal([]byte(raw), &cached) == nil {
+			changed := false
+			for _, topic := range clean {
+				if _, ok := cached[topic]; ok {
+					delete(cached, topic)
+					changed = true
+				}
+			}
+			if changed {
+				b, err := json.Marshal(cached)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatAtKVKey, string(b)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	pendingSet := make(map[string]bool, len(clean))
+	for _, topic := range clean {
+		pendingSet[topic] = true
+	}
+	var pendingRaw string
+	err = tx.QueryRow(`SELECT v FROM kv WHERE k = ?`, topicChatRecomputeKVKey).Scan(&pendingRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		var existing []string
+		if json.Unmarshal([]byte(pendingRaw), &existing) == nil {
+			for _, topic := range existing {
+				if topic = strings.TrimSpace(topic); topic != "" {
+					pendingSet[topic] = true
+				}
+			}
+		}
+	}
+	merged := make([]string, 0, len(pendingSet))
+	for topic := range pendingSet {
+		merged = append(merged, topic)
+	}
+	slices.Sort(merged)
+	b, err := json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatRecomputeKVKey, string(b))
+	return err
 }
 
 func (sp *Super) saveTopicChatAtLocked() error {
@@ -50,7 +149,33 @@ func (sp *Super) saveTopicChatAtLocked() error {
 	if err != nil {
 		return err
 	}
-	if _, err := sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatAtKVKey, string(b)); err != nil {
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatAtKVKey, string(b)); err != nil {
+		return err
+	}
+	if len(sp.topicChatRecompute) == 0 {
+		if _, err := tx.Exec(`DELETE FROM kv WHERE k = ?`, topicChatRecomputeKVKey); err != nil {
+			return err
+		}
+	} else {
+		pending := make([]string, 0, len(sp.topicChatRecompute))
+		for topic := range sp.topicChatRecompute {
+			pending = append(pending, topic)
+		}
+		slices.Sort(pending)
+		pb, err := json.Marshal(pending)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatRecomputeKVKey, string(pb)); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	sp.topicChatDirty = false

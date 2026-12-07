@@ -265,3 +265,101 @@ func TestTopicRecomputeFailureWhenNoRemainingChatClearsPersistedCache(t *testing
 		t.Fatalf("restarted topicChatAt still retained withdrawn solo topic: %v", restarted.topicChatAt["solo"])
 	}
 }
+
+func TestTopicRestartBeforeCacheRecoveryUsesValidHistory(t *testing.T) {
+	for _, restoreBeforeRestart := range []bool{true, false} {
+		name := "restore-before-restart"
+		if !restoreBeforeRestart {
+			name = "restore-after-restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp := topicsGoldenSuper(t)
+			setTopics(sp, true)
+			base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+			prevAt := base.Add(10 * time.Second)
+			otherAt := base.Add(11 * time.Second)
+			removedAt := base.Add(12 * time.Second) // 2s newer than prevAt
+
+			sp.mu.Lock()
+			sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Topic: "a", Text: "older", At: prevAt})
+			sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Topic: "z", Text: "middle", At: otherAt})
+			removed := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Topic: "a", Text: "withdrawn", At: removedAt}
+			sp.appendEntryLocked(removed)
+			sp.st.Workers = map[string]*Worker{
+				"w-a": {Name: "w-a", Status: "working", CreatedAt: base, Topic: "a"},
+				"w-z": {Name: "w-z", Status: "working", CreatedAt: base, Topic: "z"},
+			}
+			sp.mu.Unlock()
+			sp.flush()
+
+			// Commit Removed=true via the withdrawal write function, then fail recompute before recovery.
+			sp.mu.Lock()
+			updated := *removed
+			updated.Removed = true
+			if err := sp.saveDeliveryStateLocked(nil, nil, nil, &updated); err != nil {
+				sp.mu.Unlock()
+				t.Fatal(err)
+			}
+			_, idx := sp.entryLocked(removed.ID)
+			sp.st.Entries[idx] = &updated
+			if _, err := sp.db.Exec(`ALTER TABLE entries RENAME TO entries_hidden`); err != nil {
+				sp.mu.Unlock()
+				t.Fatal(err)
+			}
+			if err := sp.recomputeTopicChatAtLocked("a"); err == nil {
+				sp.mu.Unlock()
+				t.Fatal("expected recompute error while entries table unavailable")
+			}
+			sameProc := sp.topicViewsLocked(nil)
+			if len(sameProc) != 2 || sameProc[0].Name != "z" || sameProc[1].Name != "a" || !sameProc[1].LastChatAt.Equal(prevAt) {
+				sp.mu.Unlock()
+				t.Fatalf("same-process fallback = %+v, want [z(%v), a(%v)]", sameProc, otherAt, prevAt)
+			}
+			if _, err := sp.db.Exec(`ALTER TABLE entries_hidden RENAME TO entries`); err != nil {
+				sp.mu.Unlock()
+				t.Fatal(err)
+			}
+			sp.mu.Unlock()
+
+			// Do NOT read or flush on old sp; initialize a fresh Super directly from the same DB.
+			var restarted *Super
+			var err error
+			if restoreBeforeRestart {
+				restarted, err = newSuper(sp.s, sp.dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer restarted.db.Close()
+			} else {
+				// Simulate a new Super whose startup loadTopicChatAt still hits a transient entries query error.
+				st, err := loadState(sp.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restarted = &Super{s: sp.s, dir: sp.dir, db: sp.db, st: st}
+				if _, err := restarted.db.Exec(`ALTER TABLE entries RENAME TO entries_hidden`); err != nil {
+					t.Fatal(err)
+				}
+				if err := restarted.loadTopicChatAt(); err != nil {
+					t.Fatalf("loadTopicChatAt should survive transient entries read error: %v", err)
+				}
+				if _, err := restarted.db.Exec(`ALTER TABLE entries_hidden RENAME TO entries`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setTopics(restarted, true)
+
+			restarted.mu.Lock()
+			views := restarted.topicViewsLocked(nil)
+			flushErr := restarted.flushLocked()
+			pendingLeft := len(restarted.topicChatRecompute)
+			restarted.mu.Unlock()
+			if flushErr != nil || pendingLeft != 0 {
+				t.Fatalf("after restart recovery: flushErr=%v pendingLeft=%d", flushErr, pendingLeft)
+			}
+			if len(views) != 2 || views[0].Name != "z" || views[1].Name != "a" || !views[1].LastChatAt.Equal(prevAt) {
+				t.Fatalf("restarted views = %+v, want [z(%v), a(%v)] (never withdrawn %v)", views, otherAt, prevAt, removedAt)
+			}
+		})
+	}
+}
