@@ -153,18 +153,33 @@ func (d wbAgendaDay) timerRuns(timer Timer) []time.Time {
 			runs = append(runs, next)
 		}
 	case "daily", "weekdays", "weekly":
-		days, _, err := clockSpec(fields)
+		days, clocks, err := clockSpec(fields)
 		if err != nil {
 			return nil
 		}
-		if next.Before(d.from) {
-			first := d.from.In(next.Location())
-			next = time.Date(first.Year(), first.Month(), first.Day(), next.Hour(), next.Minute(), next.Second(), next.Nanosecond(), next.Location())
+		loc := next.Location()
+		start := next
+		if start.Before(d.from) {
+			start = d.from.In(loc)
 		}
-		for ; next.Before(d.to); next = next.AddDate(0, 0, 1) {
-			if days[next.Weekday()] && d.includes(next) {
-				runs = append(runs, next)
+		day := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc)
+		end := d.to.In(loc)
+		for !day.After(end) && len(runs) < wbAgendaMaxRunsPerTimer {
+			if days[day.Weekday()] {
+				for _, c := range clocks {
+					cand := time.Date(day.Year(), day.Month(), day.Day(), c.Hour(), c.Minute(), 0, 0, loc)
+					if cand.Before(next) {
+						continue
+					}
+					if d.includes(cand) {
+						runs = append(runs, cand)
+						if len(runs) >= wbAgendaMaxRunsPerTimer {
+							break
+						}
+					}
+				}
 			}
+			day = day.AddDate(0, 0, 1)
 		}
 	case "in", "at":
 		if d.includes(next) {

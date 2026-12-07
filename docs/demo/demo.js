@@ -393,6 +393,7 @@
 
   const timers = [
     { id: "tm1", spec: "weekdays 09:00", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
+    { id: "tm4", spec: "weekly tue,fri 10:10,16:10", text: "核对周中与周末前的测试回归进展", target: "", enabled: true, next_run: later(60 * 6), owner: "you" },
     { id: "tm2", spec: "in 30m", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "collie" },
     { id: "tm3", spec: "once 15:30", text: "生成发布验收摘要", target: "", enabled: false, last_run: ago(50), owner: "you" },
   ];
@@ -1268,8 +1269,22 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ id: "d" + (++seq), status: "done", via: "Collie", draft });
     }
     if (p === "/api/super/timers") {
-      if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, text: body.text, target: body.target, enabled: true, next_run: later(60), owner: "you" });
+      if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, text: body.text, target: body.target || "", thread: body.thread || "", enabled: true, next_run: later(60), owner: "you" });
       return json({ timers });
+    }
+    if (p.startsWith("/api/super/timers/") && method === "POST") {
+      const rest = p.slice("/api/super/timers/".length);
+      if (rest.endsWith("/delete")) {
+        const id = decodeURIComponent(rest.slice(0, -"/delete".length));
+        const idx = timers.findIndex((x) => x.id === id);
+        if (idx >= 0) timers.splice(idx, 1);
+        return json({ ok: true });
+      }
+      const id = decodeURIComponent(rest);
+      const item = timers.find((x) => x.id === id);
+      if (!item) return json({ error: "no timer " + id }, 404);
+      item.spec = body.spec; item.text = body.text; item.target = body.target || ""; item.thread = body.thread || ""; item.enabled = true; item.next_run = later(60);
+      return json(item);
     }
     if (p === "/api/super/decision") {
       const id = q.get("id"), pane = q.get("pane");

@@ -47,6 +47,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST "+threadDeletePath, s.superDeleteThreads)
 	api("GET /api/super/timers", s.superTimers)
 	api("POST /api/super/timers", s.superAddTimer)
+	api("POST /api/super/timers/{id}", s.superUpdateTimer)
 	api("POST /api/super/timers/{id}/delete", s.superDeleteTimer)
 	api("GET /api/super/settings", s.superSettings)
 	api("POST /api/super/settings", s.superSaveSettings)

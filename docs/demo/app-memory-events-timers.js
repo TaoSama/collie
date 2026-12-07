@@ -16,6 +16,8 @@ collieApp.register(function* (shared) {
     get threadsHTML() { return threadsHTML; },
     get describeSpec() { return describeSpec; },
     get timerSpec() { return timerSpec; },
+    get timerEditing() { return timerEditing; }, set timerEditing(value) { timerEditing = value; },
+    get editTimer() { return editTimer; },
     get updateTimerChannels() { return updateTimerChannels; },
     get timersHTML() { return timersHTML; },
     get hooksHTML() { return hooksHTML; },
@@ -285,10 +287,16 @@ collieApp.register(function* (shared) {
 
   // ───────────────────────────── timers: picked, not typed
   const WEEK = [["mon", "一"], ["tue", "二"], ["wed", "三"], ["thu", "四"], ["fri", "五"], ["sat", "六"], ["sun", "日"]];
+  const ALL_DAYS = WEEK.map(([c]) => c);
+  const WEEKDAYS_LIST = ["mon", "tue", "wed", "thu", "fri"];
+  const sameDays = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   const UNIT = { m: "分钟", h: "小时" };
-  // describeSpec turns "weekly mon,thu 09:00" into "每周一、四 09:00".
+  let timerEditing = "";
+  let timerList = [];
+  // describeSpec turns "weekly mon,thu 09:00,18:00" into "每周一、四 09:00、18:00".
   function describeSpec(spec) {
     const f = String(spec || "").trim().split(/\s+/);
+    const fmtClocks = (s) => String(s || "").split(",").filter(Boolean).join("、");
     const dur = (d) => {
       const m = /^(\d+(?:\.\d+)?)([mhs])$/.exec(d || "");
       if (!m) return d;
@@ -298,9 +306,9 @@ collieApp.register(function* (shared) {
       return `${n} ${UNIT[m[2]] || "秒"}`;
     };
     switch (f[0]) {
-      case "daily": return `每天 ${f[1]}`;
-      case "weekdays": return `工作日 ${f[1]}`;
-      case "weekly": return `每周${(f[1] || "").split(",").map((d) => (WEEK.find((w) => w[0] === d) || [, d])[1]).join("、")} ${f[2] || ""}`;
+      case "daily": return `每天 ${fmtClocks(f[1])}`;
+      case "weekdays": return `工作日 ${fmtClocks(f[1])}`;
+      case "weekly": return `每周${(f[1] || "").split(",").map((d) => (WEEK.find((w) => w[0] === d) || [, d])[1]).join("、")} ${fmtClocks(f[2])}`;
       case "every": return `每隔 ${dur(f[1])}`;
       case "in": return `${dur(f[1])}后（一次）`;
       case "at": return `${f[1]} ${f[2] || ""}（一次）`;
@@ -309,15 +317,62 @@ collieApp.register(function* (shared) {
   }
   const pad2 = (n) => String(n).padStart(2, "0");
   const localStamp = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const defaultSoon = () => { const d = new Date(Date.now() + 60 * 60 * 1000); d.setMinutes(0); return d; };
+  const clockItemHTML = (val, idx, removable) => `<span class="tm-clock-item"><input type="time" data-custom-clock value="${(0, shared.esc)(val)}" aria-label="触发时间 ${idx + 1}"><button type="button" class="tm-clock-rm" data-rm-clock aria-label="移除时间"${removable ? "" : " hidden"}>${(0, shared.ico)("x")}</button></span>`;
+  function renderCustomClocks(f, clocks) {
+    const box = f.querySelector(".tm-clocks"), add = f.querySelector("[data-add-clock]");
+    if (!box || !add) return;
+    box.querySelectorAll(".tm-clock-item").forEach((el) => el.remove());
+    const list = clocks.length ? clocks : ["09:00"];
+    add.insertAdjacentHTML("beforebegin", list.map((v, i) => clockItemHTML(v, i, list.length > 1)).join(""));
+  }
+  function parseEveryDuration(dur) {
+    const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(String(dur || "").trim());
+    if (!m || (!m[1] && !m[2] && !m[3])) return null;
+    const h = +(m[1] || 0), min = +(m[2] || 0), s = +(m[3] || 0);
+    if (s !== 0) return null;
+    const totalMin = h * 60 + min;
+    if (totalMin < 1) return null;
+    if (totalMin % 1440 === 0) return { n: totalMin / 1440, u: "d", exact: !m[2] };
+    if (totalMin % 60 === 0) return { n: totalMin / 60, u: "h", exact: !m[2] };
+    return { n: totalMin, u: "m", exact: !m[1] };
+  }
+  function setDayButtons(f, scope, selected) {
+    const set = new Set(selected);
+    f.querySelectorAll(`.tm-days[data-days="${scope}"] button`).forEach((b) => b.classList.toggle("on", set.has(b.dataset.day)));
+  }
+  function setTimerSelect(sel, value, fallbackLabel) {
+    if (!sel) return;
+    sel.querySelectorAll("option[data-temp-opt]").forEach((o) => o.remove());
+    if (value && ![...sel.options].some((o) => o.value === value)) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = fallbackLabel || value;
+      opt.dataset.tempOpt = "1";
+      sel.appendChild(opt);
+    }
+    sel.value = value || "";
+    (0, shared.syncPick)(sel);
+  }
   // The spec the timer form describes, or an error to show.
   function timerSpec(f) {
+    if (f.dataset.preservedSpec && f.dataset.scheduleTouched !== "1") return { spec: f.dataset.preservedSpec };
     const mode = f.dataset.mode, clock = f.clock.value;
     if (["daily", "weekdays", "weekly"].includes(mode) && !/^\d\d:\d\d$/.test(clock)) return { err: "选一个时间" };
     if (mode === "daily") return { spec: `daily ${clock}` };
     if (mode === "weekdays") return { spec: `weekdays ${clock}` };
     if (mode === "weekly") {
-      const days = [...f.querySelectorAll(".tm-days button.on")].map((b) => b.dataset.day);
+      const days = [...f.querySelectorAll('.tm-days[data-days="weekly"] button.on')].map((b) => b.dataset.day);
       return days.length ? { spec: `weekly ${days.join(",")} ${clock}` } : { err: "选至少一天" };
+    }
+    if (mode === "custom") {
+      const days = [...f.querySelectorAll('.tm-days[data-days="custom"] button.on')].map((b) => b.dataset.day);
+      if (!days.length) return { err: "选至少一天" };
+      const valid = [...new Set([...f.querySelectorAll("[data-custom-clock]")].map((el) => el.value).filter((v) => /^\d\d:\d\d$/.test(v)))].sort();
+      if (!valid.length) return { err: "选至少一个时间" };
+      if (sameDays(days, ALL_DAYS)) return { spec: `daily ${valid.join(",")}` };
+      if (sameDays(days, WEEKDAYS_LIST)) return { spec: `weekdays ${valid.join(",")}` };
+      return { spec: `weekly ${days.join(",")} ${valid.join(",")}` };
     }
     if (mode === "every") {
       const n = Math.floor(+f.every_n.value);
@@ -334,10 +389,126 @@ collieApp.register(function* (shared) {
     const mode = f.dataset.mode;
     f.querySelectorAll(".tm-mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
     f.querySelectorAll("[data-show]").forEach((el) => { el.hidden = !el.dataset.show.split(" ").includes(mode); });
+    const customOn = f.querySelectorAll('.tm-days[data-days="custom"] button.on').length === 7;
+    const allBtn = f.querySelector("[data-all-days]");
+    if (allBtn) {
+      allBtn.classList.toggle("on", customOn);
+      allBtn.setAttribute("aria-pressed", String(customOn));
+    }
+    const items = f.querySelectorAll(".tm-clock-item");
+    items.forEach((item, idx) => {
+      const inp = item.querySelector("[data-custom-clock]");
+      if (inp) inp.setAttribute("aria-label", `触发时间 ${idx + 1}`);
+      const rm = item.querySelector("[data-rm-clock]");
+      if (rm) rm.hidden = items.length <= 1;
+    });
     const r = timerSpec(f), target = f.target.selectedOptions[0]?.textContent || "Collie";
     const sum = f.querySelector(".tm-sum");
     sum.textContent = r.err ? r.err : `${describeSpec(r.spec)} · 交给 ${target.replace(/（.*）/, "")}`;
     sum.classList.toggle("err", !!r.err);
+  }
+  function resetTimerForm(f) {
+    timerEditing = "";
+    delete f.dataset.editId;
+    delete f.dataset.preservedSpec;
+    delete f.dataset.scheduleTouched;
+    f.dataset.mode = "weekdays";
+    f.clock.value = "09:00";
+    setDayButtons(f, "weekly", ["mon"]);
+    setDayButtons(f, "custom", ["mon"]);
+    renderCustomClocks(f, ["09:00"]);
+    f.every_n.value = "2";
+    f.every_u.value = "h";
+    (0, shared.syncPick)(f.every_u);
+    f.at.value = localStamp(defaultSoon());
+    f.text.value = "";
+    setTimerSelect(f.target, "");
+    if (f.channel) {
+      setTimerSelect(f.channel, "");
+      f.channel.closest("label").hidden = !collieExt.timerChannels(shared.autoData.inbox);
+    }
+    const head = f.closest(".card")?.querySelector(".card-h");
+    if (head) head.innerHTML = (0, shared.cardTitle)("alarm-clock", "新建定时");
+    const cancel = f.querySelector("[data-cancel-edit]");
+    if (cancel) cancel.hidden = true;
+    const submit = f.querySelector('button[type="submit"]');
+    if (submit) submit.textContent = "添加";
+    (0, shared.$$)("#auto-body li.row.is-editing").forEach((el) => el.classList.remove("is-editing"));
+    syncTimerForm(f);
+  }
+  function editTimer(id) {
+    const t = timerList.find((x) => x.id === id);
+    const f = (0, shared.$)("#timer-form");
+    if (!t || !f) return;
+    timerEditing = t.id;
+    f.dataset.editId = t.id;
+    delete f.dataset.preservedSpec;
+    f.dataset.scheduleTouched = "0";
+    const parts = String(t.spec || "").trim().split(/\s+/);
+    if (parts[0] === "daily" || parts[0] === "weekdays") {
+      const clocks = (parts[1] || "09:00").split(",").filter(Boolean);
+      if (clocks.length > 1) {
+        f.dataset.mode = "custom";
+        setDayButtons(f, "custom", parts[0] === "daily" ? ALL_DAYS : WEEKDAYS_LIST);
+        renderCustomClocks(f, clocks);
+      } else {
+        f.dataset.mode = parts[0];
+        f.clock.value = clocks[0] || "09:00";
+      }
+    } else if (parts[0] === "weekly") {
+      const days = (parts[1] || "mon").split(",").filter(Boolean);
+      const clocks = (parts[2] || "09:00").split(",").filter(Boolean);
+      if (clocks.length > 1) {
+        f.dataset.mode = "custom";
+        setDayButtons(f, "custom", days);
+        renderCustomClocks(f, clocks);
+      } else {
+        f.dataset.mode = "weekly";
+        setDayButtons(f, "weekly", days);
+        f.clock.value = clocks[0] || "09:00";
+      }
+    } else if (parts[0] === "every") {
+      f.dataset.mode = "every";
+      const parsed = parseEveryDuration(parts[1]);
+      if (parsed) {
+        f.every_n.value = String(parsed.n);
+        f.every_u.value = parsed.u;
+        (0, shared.syncPick)(f.every_u);
+        if (!parsed.exact) f.dataset.preservedSpec = t.spec;
+      } else {
+        f.dataset.preservedSpec = t.spec;
+      }
+    } else if (parts[0] === "at" && parts[1]) {
+      f.dataset.mode = "once";
+      f.at.value = `${parts[1]}T${parts[2] || "09:00"}`;
+      if (new Date(f.at.value) <= new Date()) f.dataset.preservedSpec = t.spec;
+    } else if (parts[0] === "in") {
+      f.dataset.mode = "once";
+      const nextMs = t.next_run ? Date.parse(t.next_run) : NaN;
+      if (Number.isFinite(nextMs) && nextMs > Date.now()) {
+        f.at.value = localStamp(new Date(nextMs));
+      } else {
+        f.dataset.preservedSpec = t.spec;
+      }
+    } else {
+      f.dataset.preservedSpec = t.spec;
+    }
+    f.text.value = t.text || "";
+    setTimerSelect(f.target, t.target || "", t.target || "");
+    if (f.channel) {
+      const ch = t.thread?.startsWith("ext:") ? t.thread : "";
+      if (ch) f.channel.closest("label").hidden = false;
+      setTimerSelect(f.channel, ch, ch ? (0, shared.convName)(ch) : "");
+    }
+    const head = f.closest(".card")?.querySelector(".card-h");
+    if (head) head.innerHTML = (0, shared.cardTitle)("alarm-clock", "编辑定时");
+    const cancel = f.querySelector("[data-cancel-edit]");
+    if (cancel) cancel.hidden = false;
+    const submit = f.querySelector('button[type="submit"]');
+    if (submit) submit.textContent = "保存";
+    (0, shared.$$)("#auto-body li.row[data-timer-id]").forEach((el) => el.classList.toggle("is-editing", el.dataset.timerId === t.id));
+    syncTimerForm(f);
+    f.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function updateTimerChannels() {
@@ -360,7 +531,9 @@ collieApp.register(function* (shared) {
   }
 
   function timersHTML(ts = []) {
-    const soon = new Date(Date.now() + 60 * 60 * 1000); soon.setMinutes(0);
+    timerList = ts;
+    timerEditing = "";
+    const soon = defaultSoon();
     setTimeout(() => { const f = (0, shared.$)("#timer-form"); if (f) syncTimerForm(f); });
     const idN = (id) => +(/\d+$/.exec(id || "")?.[0] || 0);
     const ms = (s) => { const n = s ? Date.parse(s) : NaN; return n > 0 ? n : NaN; };
@@ -375,20 +548,28 @@ collieApp.register(function* (shared) {
       if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
       return (tb - ta) || (idN(b.id) - idN(a.id));
     });
-    const timerRow = (t) => `<li class="row">
+    const timerRow = (t) => `<li class="row" data-timer-id="${(0, shared.esc)(t.id)}">
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? "启用" : "已结束"}</span>
         <div><div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">发到 ${(0, shared.esc)((0, shared.convName)(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${(0, shared.sepTime)(t.next_run)}</span>` : t.last_run ? `<span>上次 ${(0, shared.sepTime)(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : (0, shared.esc)(t.owner) + " 设的"}</span>` : ""}</div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
-        <button class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">删除</button></li>`;
+        <div class="tm-row-acts">${t.enabled ? `<button type="button" class="btn small" data-edit-timer="${(0, shared.esc)(t.id)}">编辑</button>` : ""}<button type="button" class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">删除</button></div></li>`;
     return `<p class="panel-intro">到点会给 Collie（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Collie 自己也会设定时来跟进。</p>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
           <div class="tm-field">
             <span class="tm-lab">什么时候</span>
             <div class="tm-when">
-              <div class="seg tm-mode">${[["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["every", "每隔"], ["once", "一次"]].map(([m, l]) => `<button type="button" data-mode="${m}">${l}</button>`).join("")}</div>
-              <div class="tm-days" data-show="weekly">${WEEK.map(([d, l], i) => `<button type="button" data-day="${d}" class="${i === 0 ? "on" : ""}">${l}</button>`).join("")}</div>
+              <div class="seg tm-mode">${[["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["every", "每隔"], ["once", "一次"], ["custom", "自定义"]].map(([m, l]) => `<button type="button" data-mode="${m}">${l}</button>`).join("")}</div>
+              <div class="tm-days" data-days="weekly" data-show="weekly">${WEEK.map(([d, l], i) => `<button type="button" data-day="${d}" class="${i === 0 ? "on" : ""}">${l}</button>`).join("")}</div>
+              <div class="tm-days-wrap" data-show="custom">
+                <div class="tm-days" data-days="custom">${WEEK.map(([d, l], i) => `<button type="button" data-day="${d}" class="${i === 0 ? "on" : ""}">${l}</button>`).join("")}</div>
+                <button type="button" class="chip-btn" data-all-days aria-pressed="false">每天</button>
+              </div>
               <input type="time" name="clock" value="09:00" data-show="daily weekdays weekly">
+              <div class="tm-clocks" data-show="custom">
+                ${clockItemHTML("09:00", 0, false)}
+                <button type="button" class="btn small tm-add-clock" data-add-clock>${(0, shared.ico)("plus")}添加时间</button>
+              </div>
               <span class="tm-every" data-show="every"><input type="number" name="every_n" min="1" value="2"><select name="every_u" data-pick="compact" data-title="单位"><option value="m">分钟</option><option value="h" selected>小时</option><option value="d">天</option></select></span>
               <span class="tm-once" data-show="once"><input type="datetime-local" name="at" value="${localStamp(soon)}"><span class="tm-chips">${[["30 分钟后", 30], ["1 小时后", 60], ["明早 9 点", "am"]].map(([l, v]) => `<button type="button" class="chip-btn" data-at="${v}">${l}</button>`).join("")}</span></span>
             </div>
@@ -398,33 +579,71 @@ collieApp.register(function* (shared) {
             <label class="tm-target"${collieExt.timerChannels(shared.autoData.inbox) ? "" : " hidden"}><span class="tm-lab">发到</span><select name="channel" data-pick="compact" data-title="结果发到哪里"><option value="" data-sub="Collie 的对话">Collie</option>${collieExt.timerChannels(shared.autoData.inbox)}</select></label>
             <label class="tm-target"><span class="tm-lab">交给</span><select name="target" data-pick="compact" data-title="到点交给谁"><option value="" data-sub="由它决定怎么处理">Collie</option>${shared.sup.workers.filter((w) => !w.ended).map((w) => `<option value="${(0, shared.esc)(w.name)}" data-sub="${(0, shared.esc)(shared.KIND_LABEL[w.kind] || w.kind)}">${(0, shared.esc)(w.name)}</option>`).join("")}</select></label>
             <span class="tm-sum muted"></span>
-            <button class="btn primary small">添加</button>
+            <span class="tm-submit-group">
+              <button type="button" class="btn small" data-cancel-edit hidden>取消</button>
+              <button type="submit" class="btn primary small">添加</button>
+            </span>
           </div>
         </form></div>
       <div class="card"><ul class="rows">${active.length ? active.map(timerRow).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("alarm-clock")}<div>${ended.length ? "没有启用中的定时" : "还没有定时"}</div></li>`}</ul></div>
       ${ended.length ? `<details class="mem-done" data-ended-timers><summary class="mem-h">已结束<span class="muted">${ended.length} 个</span></summary>
         <div class="card"><ul class="rows">${ended.map(timerRow).join("")}</ul></div></details>` : ""}`;
   }
-  // Timer form: mode, days and quick times are buttons; everything re-describes the spec.
+  // Timer form: mode, days, multi-clocks and quick times are buttons; everything re-describes the spec.
   (0, shared.$)("#auto-body").addEventListener("click", (e) => {
     const f = e.target.closest("#timer-form");
     if (!f) return;
     const b = e.target.closest("button[type=button]");
     if (!b) return;
-    if (b.dataset.mode) f.dataset.mode = b.dataset.mode;
+    if (b.hasAttribute("data-cancel-edit")) {
+      resetTimerForm(f);
+      return;
+    }
+    if (b.dataset.mode) { f.dataset.mode = b.dataset.mode; f.dataset.scheduleTouched = "1"; }
     if (b.dataset.day) {
       b.classList.toggle("on");
+      f.dataset.scheduleTouched = "1";
+    }
+    if (b.hasAttribute("data-all-days")) {
+      setDayButtons(f, "custom", ALL_DAYS);
+      f.dataset.scheduleTouched = "1";
+    }
+    if (b.hasAttribute("data-add-clock")) {
+      const inputs = [...f.querySelectorAll("[data-custom-clock]")];
+      const last = inputs[inputs.length - 1]?.value || "09:00";
+      const [h, m] = last.split(":").map(Number);
+      const nextVal = `${pad2(((Number.isFinite(h) ? h : 9) + 3) % 24)}:${pad2(Number.isFinite(m) ? m : 0)}`;
+      b.insertAdjacentHTML("beforebegin", clockItemHTML(nextVal, inputs.length, true));
+      f.dataset.scheduleTouched = "1";
+    }
+    if (b.hasAttribute("data-rm-clock")) {
+      const items = f.querySelectorAll(".tm-clock-item");
+      if (items.length > 1) {
+        b.closest(".tm-clock-item")?.remove();
+        f.dataset.scheduleTouched = "1";
+      }
     }
     if (b.dataset.at) {
       let d = new Date();
       if (b.dataset.at === "am") { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); }
       else d = new Date(d.getTime() + +b.dataset.at * 60000);
       f.at.value = localStamp(d);
+      f.dataset.scheduleTouched = "1";
     }
     syncTimerForm(f);
   });
-  (0, shared.$)("#auto-body").addEventListener("input", (e) => { const f = e.target.closest("#timer-form"); if (f) syncTimerForm(f); });
-  (0, shared.$)("#auto-body").addEventListener("change", (e) => { const f = e.target.closest("#timer-form"); if (f) syncTimerForm(f); });
+  (0, shared.$)("#auto-body").addEventListener("input", (e) => {
+    const f = e.target.closest("#timer-form");
+    if (!f) return;
+    if (e.target.matches('input[name="clock"], [data-custom-clock], input[name="every_n"], input[name="at"]')) f.dataset.scheduleTouched = "1";
+    syncTimerForm(f);
+  });
+  (0, shared.$)("#auto-body").addEventListener("change", (e) => {
+    const f = e.target.closest("#timer-form");
+    if (!f) return;
+    if (e.target.matches('input[name="clock"], [data-custom-clock], input[name="every_n"], select[name="every_u"], input[name="at"]')) f.dataset.scheduleTouched = "1";
+    syncTimerForm(f);
+  });
 
   function hooksHTML(r) {
     const base = location.origin + "/hooks/";

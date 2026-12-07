@@ -214,6 +214,8 @@
   /* Below 16px, iOS zooms the page in on focus. */
   input:where(:not([type=checkbox], [type=radio])), .policy input[data-f=source], textarea, select, .composer textarea, .composer-link-preview { font-size: var(--fs-lead); }
   input:where(:not([type=checkbox], [type=radio])), select, .pick:not(.chip), .btn.small, .seg, .chip-btn, .tm-days button, .machine-pick button, .dir .icon-btn { height: 36px; }
+  .tm-clock-item input[type=time] { height: 34px; }
+  .tm-clock-rm { width: 28px; height: 28px; }
   .tm-days button, .dir .icon-btn { width: 36px; }
   .seg button { height: 32px; }
 }

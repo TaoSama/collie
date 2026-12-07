@@ -89,6 +89,50 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, t)
 }
 
+func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Spec   string `json:"spec"`
+		Text   string `json:"text"`
+		Thread string `json:"thread"`
+		Target string `json:"target"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	next, err := parseSpec(body.Spec, time.Now())
+	if err != nil || strings.TrimSpace(body.Text) == "" {
+		msg := "text is required"
+		if err != nil {
+			msg = err.Error()
+		}
+		writeJSON(w, 400, map[string]any{"error": msg})
+		return
+	}
+	if body.Thread == "" {
+		body.Thread = mainThread
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	for _, t := range sp.st.Timers {
+		if t.ID == id {
+			t.Spec = strings.TrimSpace(body.Spec)
+			t.Thread = body.Thread
+			t.Target = body.Target
+			t.Text = body.Text
+			t.NextRun = next
+			t.Enabled = true
+			sp.changed()
+			out := *t
+			sp.mu.Unlock()
+			writeJSON(w, 200, &out)
+			return
+		}
+	}
+	sp.mu.Unlock()
+	writeJSON(w, 404, map[string]any{"error": "no timer " + id})
+}
+
 func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sp := s.sup

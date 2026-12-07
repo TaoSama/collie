@@ -126,6 +126,10 @@ func TestWorkbenchAgendaTimerRuns(t *testing.T) {
 		{"weekend skipped", "weekdays 09:00", saturday, at(3, 9, 0), true, nil},
 		{"weekly accepted", "weekly thu,fri 09:00", friday, at(3, 9, 0), true, []time.Time{at(4, 9, 0)}},
 		{"weekly skipped", "weekly thu 09:00", friday, at(3, 9, 0), true, nil},
+		{"daily multi clock", "daily 10:35,13:30,16:30", friday, at(3, 10, 35), true, []time.Time{at(4, 10, 35), at(4, 13, 30), at(4, 16, 30)}},
+		{"daily multi clock after first slot", "daily 10:35,13:30,16:30", friday, at(4, 13, 30), true, []time.Time{at(4, 13, 30), at(4, 16, 30)}},
+		{"weekly multi clock accepted", "weekly tue,fri 10:10,16:10", friday, at(3, 10, 10), true, []time.Time{at(4, 10, 10), at(4, 16, 10)}},
+		{"weekdays multi clock weekend skipped", "weekdays 10:10,16:10", saturday, at(3, 10, 10), true, nil},
 		{"interval anchored", "every 8h30m", friday, at(3, 20, 45), true, []time.Time{at(4, 5, 15), at(4, 13, 45), at(4, 22, 15)}},
 		{"one shot inside", "at 2026-12-04 00:00", friday, at(4, 0, 0), true, []time.Time{at(4, 0, 0)}},
 		{"exclusive end", "in 1h", friday, at(5, 0, 0), true, nil},
@@ -145,6 +149,11 @@ func TestWorkbenchAgendaTimerRuns(t *testing.T) {
 	got := viewer.timerRuns(Timer{Spec: "daily 04:00", NextRun: at(3, 4, 0), Enabled: true})
 	if !slices.EqualFunc(got, []time.Time{at(5, 4, 0)}, time.Time.Equal) {
 		t.Fatalf("viewer day got %v", got)
+	}
+	gotMulti := viewer.timerRuns(Timer{Spec: "daily 04:00,10:00,20:00", NextRun: at(3, 4, 0), Enabled: true})
+	wantMulti := []time.Time{at(4, 10, 0), at(4, 20, 0), at(5, 4, 0)}
+	if !slices.EqualFunc(gotMulti, wantMulti, time.Time.Equal) {
+		t.Fatalf("viewer multi day got %v, want %v", gotMulti, wantMulti)
 	}
 }
 

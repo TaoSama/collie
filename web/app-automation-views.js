@@ -515,6 +515,7 @@ collieApp.register(function* (shared) {
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
       if (tab === "timers") {
+        if (fromPoll && shared.timerEditing) return;
         const endedOpen = !!body.querySelector("details[data-ended-timers][open]");
         body.innerHTML = (0, shared.timersHTML)(r.timers || []);
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }

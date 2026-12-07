@@ -399,8 +399,17 @@ collieApp.register(function* (shared) {
       } else if (f.id === "timer-form") {
         const r = (0, shared.timerSpec)(f);
         if (r.err) { (0, shared.toast)(r.err, "attn"); return; }
-        await (0, shared.api)("/api/super/timers", { body: { spec: r.spec, text: f.text.value, target: f.target.value, owner: "you", thread: f.channel?.value || "" } });
-        (0, shared.toast)(`已添加：${(0, shared.describeSpec)(r.spec)}`);
+        const text = f.text.value.trim();
+        if (!text) { (0, shared.toast)("请填写「说什么」", "attn"); return; }
+        const editId = f.dataset.editId || "";
+        if (editId) {
+          await (0, shared.api)(`/api/super/timers/${encodeURIComponent(editId)}`, { body: { spec: r.spec, text: f.text.value, target: f.target.value, thread: f.channel?.value || "" } });
+          shared.timerEditing = "";
+          (0, shared.toast)(`已保存：${(0, shared.describeSpec)(r.spec)}`);
+        } else {
+          await (0, shared.api)("/api/super/timers", { body: { spec: r.spec, text: f.text.value, target: f.target.value, owner: "you", thread: f.channel?.value || "" } });
+          (0, shared.toast)(`已添加：${(0, shared.describeSpec)(r.spec)}`);
+        }
         (0, shared.loadAuto)();
       } else if (f.id === "market-form") {
         const btn = f.querySelector("button.primary"); (0, shared.busy)(btn);

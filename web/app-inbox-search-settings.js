@@ -187,7 +187,10 @@ collieApp.register(function* (shared) {
       (0, shared.loadAuto)();
       return;
     }
-    if (t.dataset.delTimer) {
+    if (t.dataset.editTimer) {
+      (0, shared.editTimer)(t.dataset.editTimer);
+    } else if (t.dataset.delTimer) {
+      if (shared.timerEditing === t.dataset.delTimer) shared.timerEditing = "";
       await (0, shared.api)(`/api/super/timers/${t.dataset.delTimer}/delete`, { method: "POST", body: {} }).catch((err) => (0, shared.toast)(err.message));
       (0, shared.loadAuto)();
     } else if (t.dataset.copy) {
