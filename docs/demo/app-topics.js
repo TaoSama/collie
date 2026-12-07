@@ -167,11 +167,13 @@ collieApp.register(function* (shared) {
   // Drawing the topic names above the runs adds height: keep the reader where
   // they were, at the bottom or on the same message.
   function scrollKeeper(scroller, kids) {
-    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
+    const atBottom = !shared.jumpPinned && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
     const top = scroller.getBoundingClientRect().top;
-    const anchor = atBottom ? null : kids.find((el) => el.getBoundingClientRect().bottom > top);
+    const pin = shared.jumpPinned && shared.jumpPinId && kids.find((el) => entryOf(el) === shared.jumpPinId);
+    const anchor = atBottom ? null : pin || kids.find((el) => el.getBoundingClientRect().bottom > top);
     const before = anchor?.getBoundingClientRect().top;
     return () => {
+      if (shared.entryScrolling) return;
       if (atBottom) {
         shared.markProgrammaticScroll?.();
         scroller.scrollTop = scroller.scrollHeight;

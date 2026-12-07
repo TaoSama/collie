@@ -92,9 +92,14 @@ collieApp.register(function* (shared) {
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     const unread = shared.superRead.unread;
     const atBottom = forceBottom || (holdRestore ? !!holdRestore.atBottom :
-      !opts?.preserve && !shared.readingHistory && !unread && distBefore <= shared.AT_BOTTOM_PX);
+      !opts?.preserve && !shared.readingHistory && !shared.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX);
     const jumping = shared.flashEntry.until > Date.now();
-    const liveAnchor = !atBottom && !holdRestore && !jumping && !shared.olderBusy ? (0, shared.captureCollieAnchor)(scroller, opts?.preserve) : null;
+    const prevScTop = scroller.getBoundingClientRect().top;
+    const pinEl = shared.jumpPinned && shared.jumpPinId && scroller.clientHeight > 0 ? (0, shared.$)("#super-thread")?.querySelector((0, shared.chatEntrySelector)(shared.jumpPinId)) : null;
+    const liveAnchor = !atBottom && !holdRestore && !shared.entryScrolling && !shared.olderBusy
+      ? (pinEl ? { anchorId: shared.jumpPinId, anchorOffset: pinEl.getBoundingClientRect().top - prevScTop }
+        : (0, shared.captureCollieAnchor)(scroller, opts?.preserve))
+      : null;
     const prevScrollTop = scroller.scrollTop;
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = shared.sup.router || {};
@@ -190,6 +195,7 @@ collieApp.register(function* (shared) {
       }
       if (holdRestore?.anchorId) shared.runs.folded.delete(holdRestore.anchorId);
       if (shared.superJumpBack?.anchorId) shared.runs.folded.delete(shared.superJumpBack.anchorId);
+      if (shared.jumpPinId) shared.runs.folded.delete(shared.jumpPinId);
       const pinIds = new Set((0, shared.activePinned)().map((p) => p.id));
       const replyOpts = replyOptsIn(allEntries, shared.optWrite);
       const workerLinks = (0, shared.chatWorkerLinks)();
@@ -356,8 +362,11 @@ collieApp.register(function* (shared) {
       }
     } else {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
-      if (!jumping && !shared.olderBusy && liveAnchor) {
-        (0, shared.applyCollieAnchor)(scroller, { anchorId: liveAnchor.anchorId, anchorOffset: liveAnchor.anchorOffset, scrollTop: prevScrollTop });
+      if (!shared.entryScrolling && !shared.olderBusy && liveAnchor) {
+        const scTop = scroller.getBoundingClientRect().top;
+        const dScTop = scTop - prevScTop;
+        (0, shared.applyCollieAnchor)(scroller, { anchorId: liveAnchor.anchorId, anchorOffset: liveAnchor.anchorOffset - dScTop, scrollTop: prevScrollTop + dScTop });
+        scroller._pinTop = scTop;
       }
     }
     (0, shared.updateSuperJump)();

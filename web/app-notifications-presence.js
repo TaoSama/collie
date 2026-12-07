@@ -218,7 +218,7 @@ collieApp.register(function* (shared) {
     if (shared.sup.entries?.length && s.entries.length) {
       const sc = (0, shared.$)("#super-thread")?.parentElement;
       const keepSpilled = shared.older.length > 0 || shared.olderBusy || shared.olderFailedBefore || (shared.view === "collie"
-        ? !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX)
+        ? shared.jumpPinned || !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX)
         : shared.scrollByRoute.get("collie")?.atBottom === false);
       if (keepSpilled) {
         const nextIds = new Set(s.entries.map((e) => e?.id));

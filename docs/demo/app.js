@@ -40,11 +40,24 @@ collieApp.register(function* (shared) {
   // taller, the pending tray, attached files) and its scroller shrinks.
   const pinObs = new ResizeObserver((entries) => {
     for (const { target: el, contentRect: r } of entries) {
-      const was = el._pinH || 0;
+      const was = el._pinH || 0, wasTop = el._pinTop;
+      const top = r.height > 0 ? el.getBoundingClientRect().top : null;
       el._pinH = r.height;
+      el._pinTop = top;
+      const isCollie = el.matches("#v-collie > .viewer");
+      if (selectingIn(el) || !(was > 0 && r.height > 0)) continue;
       // Several shrinks can land in one frame, before the pin's scroll event:
       // judge "was at the bottom" against the old height too.
-      if (!selectingIn(el) && was > 0 && r.height > 0 && r.height < was && (el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX)) el.scrollTop = el.scrollHeight;
+      const atBottom = !(isCollie && shared.jumpPinned) && (el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX);
+      if (atBottom) {
+        if (r.height < was) el.scrollTop = el.scrollHeight;
+      } else if (wasTop != null && !(isCollie && shared.entryScrolling)) {
+        const dTop = top - wasTop;
+        if (dTop) {
+          if (isCollie) (0, shared.markProgrammaticScroll)();
+          el.scrollTop = Math.max(0, el.scrollTop + dTop);
+        }
+      }
     }
   });
   (0, shared.$$)(".viewer, #log, #screen").forEach((el) => {

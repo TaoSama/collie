@@ -84,7 +84,7 @@ collieApp.register(function* (shared) {
     return { anchorId, anchorOffset: pick.getBoundingClientRect().top - sr.top };
   }
   function collieAnchorElement(snap) {
-    return snap.anchorId && (0, shared.$)("#super-thread")?.querySelector(`.msg[data-id="${CSS.escape(snap.anchorId)}"]`);
+    return snap.anchorId && (0, shared.$)("#super-thread")?.querySelector(`:is(.msg, .event)[data-id="${CSS.escape(snap.anchorId)}"]`);
   }
   function collieAnchorTop(sc, snap, el = collieAnchorElement(snap)) {
     return el ? sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - snap.anchorOffset : snap.scrollTop;

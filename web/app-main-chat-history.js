@@ -234,7 +234,7 @@ collieApp.register(function* (shared) {
     try {
       const next = await (0, shared.api)("/api/super/read", { body: { id } });
       if (shared.superRead.receive(next) && shared.view === "collie") {
-        const bottom = superAtBottom();
+        const bottom = !shared.jumpPinned && superAtBottom();
         (0, shared.renderSuper)({ scrollBottom: bottom, preserve: !bottom, background: true });
       }
     } catch (err) {
