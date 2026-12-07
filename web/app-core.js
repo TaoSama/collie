@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
     get narrow() { return narrow; },
     get wideMQ() { return wideMQ; },
     get touchMQ() { return touchMQ; },
+    get isMobileDevice() { return isMobileDevice; },
     get AGENT_LABEL() { return AGENT_LABEL; },
     get ctxHTML() { return ctxHTML; },
     get composing() { return composing; },
@@ -87,6 +88,14 @@ collieApp.register(function* (shared) {
   // A touch screen with no hover: a phone or tablet, where Enter in a message
   // box makes a new line and the send button sends.
   const touchMQ = matchMedia("(hover: none) and (pointer: coarse)");
+  // Device class for per-endpoint UI preferences, independent of viewport size or zoom.
+  function isMobileDevice() {
+    if (navigator.userAgentData?.mobile === true) return true;
+    const ua = navigator.userAgent || "";
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+    if (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1) return true;
+    return touchMQ.matches;
+  }
   const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
   // "上下文 12% · 120k / 1000k": how full a session's context window is. A
   // phone header drops the token counts (.ctx-n), the narrowest the label too.
@@ -248,6 +257,7 @@ collieApp.register(function* (shared) {
     clearCache("#pane-plan", ["_html"]);
     clearCache("#x-plan", ["_html"]);
     clearCache("#router-ctx", ["_html"]);
+    clearCache("#crew", ["_html"]);
     clearCache("#d-ctx", ["_html"]);
     clearCache("#receipt-banner", ["_html"]);
     clearCache("#topic-bar", ["_html"]);

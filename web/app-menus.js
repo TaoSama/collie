@@ -182,6 +182,7 @@ collieApp.register(function* (shared) {
         (0, shared.toast)(cur.paused ? (globalThis.CollieI18n?.t("menu.resumedDelivery") ?? "已恢复投递") : (globalThis.CollieI18n?.t("chat.paused") ?? "已暂停投递"));
       }
       if (act === "auto") location.hash = "#/auto";
+      if (act === "crew-strip") (0, shared.toggleCrewStrip)();
     } catch (err) { (0, shared.toast)(err.message, "attn"); }
   });
 

@@ -24,6 +24,7 @@
     "collie.menuOpenTerm": ["查看 Collie 的终端", "Open Collie terminal"],
     "collie.menuSwitchAgent": ["切换 Agent", "Switch Agent"],
     "collie.menuForceRestart": ["强制重启 Collie", "Force restart Collie"],
+    "collie.menuCrewStrip": ["顶部显示派出的 Agent", "Show spawned agents at the top"],
     "collie.menuPause": ["暂停投递", "Pause delivery"],
     "collie.menuResume": ["恢复投递", "Resume delivery"],
     "collie.menuAuto": ["自动化与设置", "Automation & settings"],

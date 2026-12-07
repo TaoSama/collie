@@ -40,7 +40,7 @@
   .side-nav .sub, #launch-note { display: none; }
   .kinds { grid-template-columns: repeat(4, 1fr); }
   .side-nav .nav-item { padding-block: 6px; }
-  #v-collie .crew-strip, #router-model { display: none; }
+  #router-model { display: none; }
   .d-head { min-height: 0; padding-block: 6px; }
   .composer textarea { max-height: calc(var(--vh) * .25); }
   .detail:has(#input:focus) .d-head, #v-collie:has(.composer textarea:focus) .d-head { display: none; }
