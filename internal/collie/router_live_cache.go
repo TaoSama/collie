@@ -1,6 +1,9 @@
 package collie
 
 import (
+	"context"
+	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,32 +27,169 @@ func isASCIIUint(s string) bool {
 	return true
 }
 
-// normalizeHerdrWorkspace maps canonical "w1" and legacy numeric alias "1" -> "w1".
-func normalizeHerdrWorkspace(local string) (string, bool) {
-	if len(local) >= 2 && local[0] == 'w' && isASCIIUint(local[1:]) {
-		return local, true
+// isLegacyCloseAlias reports whether localID uses Herdr's positional/legacy
+// alias syntax (e.g. workspace "1" or pane "1-1", "1:p1", "w2-1") rather than
+// a canonical stable ID. Positional aliases shift whenever earlier workspaces
+// or panes close, so Hub must resolve them on the target machine's Herdr
+// instead of guessing "w<N>" statically.
+func isLegacyCloseAlias(method, localID string) bool {
+	if localID == "" {
+		return false
 	}
-	if isASCIIUint(local) {
-		return "w" + local, true
+	switch method {
+	case "workspace.close":
+		return isASCIIUint(localID)
+	case "pane.close":
+		ws, panePart, ok := strings.Cut(localID, ":")
+		if !ok || ws == "" || panePart == "" {
+			return true
+		}
+		return isASCIIUint(ws) || isASCIIUint(panePart)
+	default:
+		return false
+	}
+}
+
+func (h *Herdr) resolveCloseTarget(ctx context.Context, mc *Machine, method, localID string) (string, bool) {
+	if mc == nil || mc.conn == nil || localID == "" || ctx.Err() != nil {
+		return "", false
+	}
+	switch method {
+	case "workspace.close":
+		raw, err := mc.conn.call(ctx, "workspace.get", map[string]any{"workspace_id": localID})
+		if err == nil {
+			var out struct {
+				Workspace struct {
+					ID string `json:"workspace_id"`
+				} `json:"workspace"`
+			}
+			if json.Unmarshal(raw, &out) == nil && out.Workspace.ID != "" {
+				return out.Workspace.ID, true
+			}
+		} else if notFound(err) || ctx.Err() != nil {
+			return "", false
+		}
+		return resolveWorkspaceAliasFromList(ctx, mc, localID)
+	case "pane.close":
+		raw, err := mc.conn.call(ctx, "pane.get", map[string]any{"pane_id": localID})
+		if err == nil {
+			var out struct {
+				Pane struct {
+					ID string `json:"pane_id"`
+				} `json:"pane"`
+			}
+			if json.Unmarshal(raw, &out) == nil && out.Pane.ID != "" {
+				return out.Pane.ID, true
+			}
+		} else if notFound(err) || ctx.Err() != nil {
+			return "", false
+		}
+		return resolvePaneAliasFromLists(ctx, mc, localID)
+	default:
+		return "", false
+	}
+}
+
+func resolveWorkspaceAliasFromList(ctx context.Context, mc *Machine, localID string) (string, bool) {
+	idx, err := strconv.Atoi(localID)
+	if err != nil || idx <= 0 || ctx.Err() != nil {
+		return "", false
+	}
+	raw, err := mc.conn.call(ctx, "workspace.list", nil)
+	if err != nil {
+		return "", false
+	}
+	var out struct {
+		Workspaces []struct {
+			ID     string `json:"workspace_id"`
+			Number int    `json:"number"`
+		} `json:"workspaces"`
+	}
+	if json.Unmarshal(raw, &out) != nil || len(out.Workspaces) == 0 {
+		return "", false
+	}
+	hasNumber := false
+	for _, ws := range out.Workspaces {
+		if ws.Number > 0 {
+			hasNumber = true
+			if ws.Number == idx && ws.ID != "" {
+				return ws.ID, true
+			}
+		}
+	}
+	if !hasNumber && idx <= len(out.Workspaces) && out.Workspaces[idx-1].ID != "" {
+		return out.Workspaces[idx-1].ID, true
 	}
 	return "", false
 }
 
-// normalizeHerdrPane maps canonical "w1:p1" and legacy aliases ("w1-1", "1-1", "1:1", "1:p1") -> "w1:p1".
-func normalizeHerdrPane(local string) (string, bool) {
-	if ws, p, ok := strings.Cut(local, ":"); ok {
-		if nw, wok := normalizeHerdrWorkspace(ws); wok {
-			if len(p) >= 2 && p[0] == 'p' && isASCIIUint(p[1:]) {
-				return nw + ":" + p, true
-			}
-			if isASCIIUint(p) {
-				return nw + ":p" + p, true
+func resolvePaneAliasFromLists(ctx context.Context, mc *Machine, localID string) (string, bool) {
+	if ctx.Err() != nil {
+		return "", false
+	}
+	if wsPart, panePart, ok := strings.Cut(localID, ":"); ok && wsPart != "" && panePart != "" {
+		wsID := wsPart
+		if isASCIIUint(wsPart) {
+			var resolved bool
+			wsID, resolved = resolveWorkspaceAliasFromList(ctx, mc, wsPart)
+			if !resolved {
+				return "", false
 			}
 		}
+		raw, err := mc.conn.call(ctx, "pane.list", nil)
+		if err != nil {
+			return "", false
+		}
+		var out struct {
+			Panes []struct {
+				ID string `json:"pane_id"`
+			} `json:"panes"`
+		}
+		if json.Unmarshal(raw, &out) != nil {
+			return "", false
+		}
+		want := wsID + ":" + panePart
+		for _, p := range out.Panes {
+			if p.ID == want {
+				return p.ID, true
+			}
+		}
+		return "", false
 	}
-	if ws, p, ok := strings.Cut(local, "-"); ok {
-		if nw, wok := normalizeHerdrWorkspace(ws); wok && isASCIIUint(p) {
-			return nw + ":p" + p, true
+	if wsPart, paneIdxStr, ok := strings.Cut(localID, "-"); ok && wsPart != "" && isASCIIUint(paneIdxStr) {
+		paneIdx, err := strconv.Atoi(paneIdxStr)
+		if err != nil || paneIdx <= 0 {
+			return "", false
+		}
+		wsID := wsPart
+		if isASCIIUint(wsPart) {
+			var resolved bool
+			wsID, resolved = resolveWorkspaceAliasFromList(ctx, mc, wsPart)
+			if !resolved {
+				return "", false
+			}
+		}
+		raw, err := mc.conn.call(ctx, "pane.list", nil)
+		if err != nil {
+			return "", false
+		}
+		var out struct {
+			Panes []struct {
+				ID          string `json:"pane_id"`
+				WorkspaceID string `json:"workspace_id"`
+			} `json:"panes"`
+		}
+		if json.Unmarshal(raw, &out) != nil {
+			return "", false
+		}
+		seen := 0
+		for _, p := range out.Panes {
+			if p.WorkspaceID == wsID || wsPrefixOfPane(p.ID) == wsID {
+				seen++
+				if seen == paneIdx && p.ID != "" {
+					return p.ID, true
+				}
+			}
 		}
 	}
 	return "", false
@@ -68,37 +208,16 @@ func matchesClosedTarget(pane, workspaceID, method, closedID string) bool {
 	if closedID == "" {
 		return true
 	}
-	closedLocal, closedMachine := split(closedID)
-	paneLocal, paneMachine := split(pane)
+	_, closedMachine := split(closedID)
+	_, paneMachine := split(pane)
 	if closedMachine != paneMachine {
 		return false
 	}
 	switch method {
 	case "pane.close":
-		if pane == closedID {
-			return true
-		}
-		if nc, cok := normalizeHerdrPane(closedLocal); cok {
-			if np, pok := normalizeHerdrPane(paneLocal); pok {
-				return nc == np
-			}
-		}
-		return false
+		return pane == closedID
 	case "workspace.close":
-		if workspaceID == closedID || wsPrefixOfPane(pane) == closedID {
-			return true
-		}
-		if nc, cok := normalizeHerdrWorkspace(closedLocal); cok {
-			wsLocal, _ := split(workspaceID)
-			if nw, wok := normalizeHerdrWorkspace(wsLocal); wok && nw == nc {
-				return true
-			}
-			prefLocal, _ := split(wsPrefixOfPane(pane))
-			if np, pok := normalizeHerdrWorkspace(prefLocal); pok && np == nc {
-				return true
-			}
-		}
-		return false
+		return workspaceID == closedID || wsPrefixOfPane(pane) == closedID
 	default:
 		return false
 	}

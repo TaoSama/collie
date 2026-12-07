@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"sort"
@@ -157,13 +156,15 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	sp.mu.Unlock()
 	liveCtx, cancel := context.WithTimeout(withCachedLists(ctx), timeout)
 	res := sp.liveAgentsDetailed(liveCtx)
-	budgetExceeded := errors.Is(liveCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
 	expectedMachine := sp.routerOnLocked()
+	// conn.SetDeadline(dl) can wake just before context.WithTimeout flips
+	// liveCtx.Err(), so rely on the per-machine timeout signal directly.
+	targetTimedOut := ctx.Err() == nil && res.timedOut[expectedMachine]
 	var routerLive liveAgent
 	var routerAlive bool
 	if res.ok && sp.routerIdentityCurrentLocked(res.identity, res.sampledAt[expectedMachine]) {
@@ -171,10 +172,10 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 			if sp.routerLiveSampleValidLocked(res.identity, a, res.sampledAt[expectedMachine]) {
 				routerLive, routerAlive = a, true
 			}
-		} else if !res.answered[expectedMachine] && budgetExceeded && res.timedOut[expectedMachine] {
+		} else if !res.answered[expectedMachine] && targetTimedOut {
 			routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 		}
-	} else if !res.ok && budgetExceeded && res.timedOut[expectedMachine] {
+	} else if !res.ok && targetTimedOut {
 		routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 	}
 	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb}

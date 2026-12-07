@@ -100,7 +100,20 @@ func TestSuperStateLateWatchFrameAfterCloseNeverResurrectsRouter(t *testing.T) {
 						Method string `json:"method"`
 					}
 					_ = json.Unmarshal(sc.Bytes(), &req)
-					if req.Method == "workspace.close" || req.Method == "pane.close" {
+					switch req.Method {
+					case "workspace.get":
+						resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{
+							"workspace": map[string]any{"workspace_id": "w1", "number": 1},
+						}})
+						_, _ = c2.Write(append(resp, '\n'))
+						return
+					case "pane.get":
+						resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{
+							"pane": map[string]any{"pane_id": "w1:p1", "workspace_id": "w1"},
+						}})
+						_, _ = c2.Write(append(resp, '\n'))
+						return
+					case "workspace.close", "pane.close":
 						remoteHasRouter.Store(false)
 						resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{}})
 						_, _ = c2.Write(append(resp, '\n'))
