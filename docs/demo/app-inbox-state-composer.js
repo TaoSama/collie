@@ -228,9 +228,11 @@ collieApp.register(function* (shared) {
       }
       const inbox = shared.autoData.inbox, github = inbox?.channels?.github;
       if (items.length && github?.view?.login === login) {
-        const versions = new Map(items.map((it) => [it.id, it.version]));
-        const view = { ...github.view, items: github.view.items.map((it) =>
-          versions.get(it.id) === it.version ? { ...it, unread: false } : it) };
+        const reads = new Map(items.map((it) => [it.id, it]));
+        const view = { ...github.view, items: github.view.items.map((it) => {
+          const read = reads.get(it.id);
+          return read && read.version === it.version && read.read_generation === it.read_generation ? { ...it, unread: false } : it;
+        }) };
         shared.autoData.inbox = { ...inbox, channels: { ...inbox.channels, github: { ...github, view } } };
         if (showGitHubInbox()) (0, shared.drawAuto)(shared.autoData.inbox);
       }
