@@ -20,7 +20,12 @@ collieApp.register(function* (shared) {
   let decidedAt = null; // where the "已处理" bar was shown: { view, id }
   let decidedTimer = null;
   let pendingDecision;
+  let closeDecisionToast = null;
   const sameChatDecision = (spec) => location.hash === "#/collie" && !spec.startsWith("pane/");
+  function showDecisionError(msg) {
+    closeDecisionToast?.();
+    closeDecisionToast = (0, shared.toast)(msg, "attn");
+  }
   function followDecision(spec) {
     if (sameChatDecision(spec)) return openDecision(spec, true);
     location.hash = "#/d/" + spec;
@@ -45,7 +50,7 @@ collieApp.register(function* (shared) {
     const lookupFailed = (err) => {
       if (err.message === "unauthorized") {
         if (location.hash !== deep) history.replaceState(history.state, "", deep);
-      } else (0, shared.toast)("暂时无法核对这个决策，请稍后重试", "attn");
+      } else showDecisionError("暂时无法核对这个决策，请稍后重试");
     };
     try {
       let d = null;
@@ -54,7 +59,7 @@ collieApp.register(function* (shared) {
       } catch (err) {
         if (!current()) return;
         if (err.status !== 404) { lookupFailed(err); return; }
-        if (!byPane) { go("#/collie"); (0, shared.toast)("找不到这个决策", "attn"); return; }
+        if (!byPane) { go("#/collie"); showDecisionError("找不到这个决策"); return; }
       }
       if (!current()) return;
       const pane = d?.pane || (byPane ? key : "");

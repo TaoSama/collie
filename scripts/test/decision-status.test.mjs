@@ -12,7 +12,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
   const elements = { "#decided": bar, ".t": message, "#decided button": button, "#live": { hidden: true } };
   const location = { hash: "#/collie" };
   const timers = new Map();
-  const jumps = [], pushes = [], replacements = [], requests = [], toasts = [];
+  const jumps = [], pushes = [], replacements = [], requests = [], toasts = [], openToasts = [];
   let now = 0, nextTimer = 0;
   const shared = {
     $: (selector) => elements[selector],
@@ -25,14 +25,23 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
     route() {},
     find: (id) => id === "w1:p1" ? { id } : null,
     title: () => "session",
-    toast: (message) => toasts.push(message),
+    toast(message) {
+      toasts.push(message);
+      const entry = { message };
+      openToasts.push(entry);
+      return () => {
+        const index = openToasts.indexOf(entry);
+        if (index >= 0) openToasts.splice(index, 1);
+      };
+    },
     jumpToEntry: (id) => jumps.push(id),
     async api(path) {
       if (path === "/pane/ask") return ask();
       const id = new URL(path, "https://example.test").searchParams.get("id");
       requests.push(id);
       if (waitForDecision) await waitForDecision;
-      if (decisionError) throw decisionError;
+      const err = typeof decisionError === "function" ? decisionError(id) : decisionError;
+      if (err) throw err;
       if (pane) return { pane, task: "worker", kind: "dialog", status: "open" };
       return { id, task: id, kind: "options", status: "done", answer: { dismissed: true } };
     },
@@ -56,6 +65,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
   });
   return {
     bar, message, timers, location, jumps, pushes, replacements, requests, toasts,
+    get activeToasts() { return openToasts.map((entry) => entry.message); },
     follow: (id) => shared.followDecision(id),
     open(id) {
       location.hash = "#/d/" + id;
@@ -236,4 +246,40 @@ test("a missing live pane shows an ended banner for recorded and unrecorded dial
     assert.equal(status.bar.hidden, false);
     assert.equal(status.message.textContent, task + "已处理：它已经结束了");
   }
+});
+
+test("repeated decision lookup errors replace the previous error toast", async () => {
+  let decisionError = httpError(404);
+  let askError = null;
+  const status = decisionStatus({
+    decisionError: () => decisionError,
+    ask: async () => {
+      if (askError) throw askError;
+      return { asking: true };
+    },
+  });
+
+  await status.open("e21");
+  assert.deepEqual(status.activeToasts, ["找不到这个决策"]);
+
+  await status.open("e21");
+  assert.deepEqual(status.activeToasts, ["找不到这个决策"]);
+  assert.equal(status.toasts.length, 2);
+
+  decisionError = httpError(503);
+  await status.open("e21");
+  assert.deepEqual(status.activeToasts, [unavailable]);
+
+  await status.open("e21");
+  assert.deepEqual(status.activeToasts, [unavailable]);
+
+  decisionError = httpError(404);
+  askError = httpError(503);
+  await status.open("pane/w1%3Ap1");
+  assert.deepEqual(status.activeToasts, [unavailable]);
+
+  askError = null;
+  await status.open("e21");
+  assert.deepEqual(status.activeToasts, ["找不到这个决策"]);
+  assert.equal(status.toasts.length, 6);
 });
