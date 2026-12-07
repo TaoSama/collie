@@ -46,6 +46,7 @@ collieApp.register(function* (shared) {
     renderLoginError();
     if (view === "wb") shared.workbench.close();
     (0, shared.resetTaskPanel)();
+    (0, shared.resetHeaderStatus)?.();
     (0, shared.dropSnap)();
     if (appEl) appEl.hidden = true;
     (0, shared.$)("#login").hidden = false;
@@ -53,6 +54,7 @@ collieApp.register(function* (shared) {
     setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }
   async function login(token) {
+    (0, shared.resetHeaderStatus)?.();
     const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
     if (!res.ok) throw new Error("bad token");
   }
@@ -65,6 +67,7 @@ collieApp.register(function* (shared) {
     return `${dev} · ${br}`;
   }
   async function pair(code) {
+    (0, shared.resetHeaderStatus)?.();
     const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
@@ -110,7 +113,7 @@ collieApp.register(function* (shared) {
     } catch (err) { console.warn("clearing draft text:", err); }
     shared.store.del("share-targets");
     shared.store.del("share-recent");
-    shared.store.del("header-status-cache");
+    (0, shared.resetHeaderStatus)?.();
     await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
     (0, shared.notifyDraftChange)(null);
     location.reload();
