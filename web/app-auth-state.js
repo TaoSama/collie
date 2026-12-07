@@ -198,7 +198,7 @@ collieApp.register(function* (shared) {
 
   function connect() {
     const ev = new EventSource("/api/events?workers=summary");
-    let machineVersions;
+    let machineVersions, opened = !!liveEv;
     ev.addEventListener("session-lifecycle", shared.lifecycleChanged);
     ev.addEventListener("super", (e) => {
       const previous = superRead.read;
@@ -237,10 +237,13 @@ collieApp.register(function* (shared) {
     });
     ev.onopen = () => {
       machineVersions = undefined;
+      if (liveEv === ev && opened) readPlacement++;
+      opened = true;
       (0, shared.$)("#conn").className = "conn on";
     };
     ev.onerror = async () => {
       if (liveEv === ev) {
+        if (opened) readPlacement++;
         shared.localShareStateReady = false;
         shared.missingSince.clear();
         shared.nextDraftPrune = Infinity;

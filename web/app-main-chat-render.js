@@ -95,7 +95,8 @@ collieApp.register(function* (shared) {
       !opts?.preserve && !shared.readingHistory && !shared.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX);
     const jumping = shared.flashEntry.until > Date.now();
     const prevScTop = scroller.getBoundingClientRect().top;
-    const pinEl = shared.jumpPinned && shared.jumpPinId && scroller.clientHeight > 0 ? (0, shared.$)("#super-thread")?.querySelector((0, shared.chatEntrySelector)(shared.jumpPinId)) : null;
+    const rawPin = shared.jumpPinned && shared.jumpPinId && scroller.clientHeight > 0 ? (0, shared.$)("#super-thread")?.querySelector((0, shared.chatEntrySelector)(shared.jumpPinId)) : null;
+    const pinEl = rawPin && !rawPin.classList?.contains("pt-hide") ? rawPin : null;
     const liveAnchor = !atBottom && !holdRestore && !shared.entryScrolling && !shared.olderBusy
       ? (pinEl ? { anchorId: shared.jumpPinId, anchorOffset: pinEl.getBoundingClientRect().top - prevScTop }
         : (0, shared.captureCollieAnchor)(scroller, opts?.preserve))

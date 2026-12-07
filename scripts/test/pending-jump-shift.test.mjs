@@ -49,6 +49,7 @@ function makeJumpEnv({ scTop = 68, clientHeight = 600, totalHeight = 3600, targe
       classes: new Set(),
       add(c) { this.classes.add(c); },
       remove(c) { this.classes.delete(c); },
+      contains(c) { return this.classes.has(c); },
     },
     getBoundingClientRect: () => ({
       top: _scTop + _targetDocTop - _scrollTop,
