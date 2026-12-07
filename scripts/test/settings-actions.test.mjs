@@ -225,3 +225,93 @@ test("quiet chat defaults off and can be saved both ways without restarting", as
   }
   assert.deepEqual(f.calls, ["save", "save"]);
 });
+
+test("experimental settings save through the main settings form actions", async () => {
+  const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~", topics_goals: false };
+  const sup = { topics_goals: true };
+  const handlers = {}, actions = [{}, {}], calls = [], messages = [];
+  let topicsChecked = "false", leaderChecked = "false", painted = 0, renderedPanel = 0;
+  const limit = { defaultValue: "6", value: "6", get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); } };
+  const leaderButton = { dataset: { saved: "false", version: "0" }, getAttribute: () => leaderChecked, setAttribute: (_k, v) => { leaderChecked = v; } };
+  const topicsSwitch = { getAttribute: () => topicsChecked, setAttribute: (_k, v) => { topicsChecked = v; } };
+  const leaderSection = { querySelector: (sel) => ({ "#leader-mode-switch": leaderButton, "#leader-max-children": limit })[sel] || null };
+  const form = {
+    querySelector: (selector) => ({ "#leader-mode-settings": leaderSection, "#topics-goals-switch": topicsSwitch })[selector] || null,
+    querySelectorAll: () => actions,
+    addEventListener: (event, fn) => { handlers[event] = fn; },
+    reportValidity: () => true,
+  };
+  for (const [field, value] of Object.entries({
+    ...saved, router_machine: "", router_alias: "", router_args: "", router_model: "", router_effort: "",
+    worker_alias: "", worker_model: "", worker_effort: "", reply_chars: 200, stall_minutes: 20,
+    rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
+    auto_archive_hours: 24,
+  })) form[field] = { value: String(value) };
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat"]) {
+    form[field] = { checked: field === "bypass", addEventListener() {} };
+  }
+  actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };
+
+  vm.runInNewContext(source.slice(values, source.indexOf("  const routerMachineField", values)) +
+    source.slice(start, end) + "bindSettings(form, saved);", {
+    form, saved, sup, bindAgentSettings() {}, renderAliasList: async () => {},
+    invalidateSuperSettings() {}, renderTarget() {}, fetchAuto: async () => {},
+    paintTopics: () => { painted++; }, renderTaskPanel: () => { renderedPanel++; },
+    ask: async () => true,
+    toast: (message) => messages.push(message),
+    leaderSettingsDraft: () => {
+      const enabled = leaderChecked === "true";
+      const val = enabled ? limit.valueAsNumber : Number(limit.defaultValue);
+      if (enabled && (!Number.isInteger(val) || val < 1 || val > 20)) {
+        return { dirty: true, valid: false, error: "单任务并发上限须为 1 至 20 的整数", limit };
+      }
+      return { dirty: enabled !== (leaderButton.dataset.saved === "true") || (enabled && val !== Number(limit.defaultValue)), valid: true, enabled, value: val, limit };
+    },
+    saveLeaderSettings: async (_sec, d) => {
+      calls.push(["leader", d.enabled, d.value]);
+      leaderButton.dataset.saved = String(d.enabled);
+      limit.value = limit.defaultValue = String(d.value);
+    },
+    api: async (path, opts) => {
+      if (!opts) return { settings: { ...saved } };
+      calls.push(["settings", opts.body.settings.topics_goals]);
+      Object.assign(saved, opts.body.settings);
+      return { settings: { ...saved } };
+    },
+  });
+
+  const submit = async () => {
+    handlers.submit({ preventDefault() {} });
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  // Toggle Leader mode on with invalid limit -> rejected and restored, no API call
+  leaderChecked = "true";
+  limit.value = "0";
+  await submit();
+  assert.deepEqual(calls, []);
+  assert.equal(limit.value, "6");
+  assert.equal(messages.at(-1), "单任务并发上限须为 1 至 20 的整数");
+
+  // Save Leader mode only -> calls leader save only, toasts 已保存
+  limit.value = "4";
+  await submit();
+  assert.deepEqual(calls, [["leader", true, 4]]);
+  assert.equal(messages.at(-1), "已保存");
+
+  // Toggle topics_goals on -> saves via /api/super/settings without touching leader-mode
+  topicsChecked = "true";
+  await submit();
+  assert.deepEqual(calls.slice(1), [["settings", true]]);
+  assert.equal(saved.topics_goals, true);
+  assert.equal(painted, 0);
+
+  // Toggle topics_goals off -> clears local topic UI upon save
+  topicsChecked = "false";
+  await submit();
+  assert.deepEqual(calls.slice(2), [["settings", false]]);
+  assert.equal(saved.topics_goals, false);
+  assert.equal(sup.topics_goals, false);
+  assert.equal(painted, 1);
+  assert.equal(renderedPanel, 1);
+});

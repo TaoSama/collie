@@ -107,6 +107,7 @@ collieApp.register(function* (shared) {
   // An alias brings its own arguments: Collie's extra ones apply only without one.
   const showRouterArgs = (form) => { const adv = form.querySelector(".set-adv"); if (adv) adv.hidden = !!form.router_alias.value; };
   function settingsValues(f, cur) {
+    const topicsSwitch = f.querySelector?.("#topics-goals-switch");
     return {
       router_kind: f.router_kind.value, router_args: f.router_alias.value ? [] : f.router_args.value.split(/\s+/).filter(Boolean),
       router_machine: f.router_machine ? f.router_machine.value : (cur.router_machine || ""),
@@ -118,6 +119,7 @@ collieApp.register(function* (shared) {
       notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
       ask_permissions: !f.bypass.checked, worker_title: f.worker_title.value,
       auto_archive: f.auto_archive.checked, auto_archive_hours: +f.auto_archive_hours.value,
+      topics_goals: topicsSwitch ? topicsSwitch.getAttribute("aria-checked") === "true" : cur.topics_goals === true,
     };
   }
   function routerSettingsChanged(s, cur) {
@@ -143,8 +145,18 @@ collieApp.register(function* (shared) {
       const relaunch = routerSettingsChanged(draft, saved);
       const restart = submit ? relaunch : !relaunch;
       const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(baseline[key])));
-      const save = submit || relaunch || Object.keys(changes).length > 0;
-      if (save && !form.reportValidity()) return;
+      const leaderSection = form.querySelector("#leader-mode-settings");
+      const leader = leaderSection ? (0, shared.leaderSettingsDraft)(leaderSection) : { dirty: false, valid: true };
+      const saveMain = (submit && !leader.dirty) || relaunch || Object.keys(changes).length > 0;
+      const save = saveMain || leader.dirty;
+      if (save) {
+        if (!leader.valid) {
+          (0, shared.toast)(leader.error, "attn");
+          leader.limit.value = leader.limit.defaultValue;
+          return;
+        }
+        if (!form.reportValidity()) return;
+      }
       primary.disabled = secondary.disabled = true;
       try {
         if (restart && !(await (0, shared.ask)({
@@ -152,16 +164,22 @@ collieApp.register(function* (shared) {
           text: "当前会话会先整理记忆，重启后应用已保存的启动设置。",
           ok: relaunch ? "保存并重启" : "重启",
         }))) return;
-        if (save) {
+        if (leader.dirty) await (0, shared.saveLeaderSettings)(leaderSection, leader);
+        if (saveMain) {
           const cur = (await (0, shared.api)("/api/super/settings")).settings;
           const result = await (0, shared.api)("/api/super/settings", { body: { settings: { ...cur, ...changes } } });
           saved = result.settings;
           baseline = draft;
           (0, shared.invalidateSuperSettings)();
           (0, shared.renderTarget)(true);
+          if (Object.hasOwn(changes, "topics_goals") && saved.topics_goals !== true) {
+            shared.sup.topics_goals = false;
+            (0, shared.paintTopics)();
+            (0, shared.renderTaskPanel)();
+          }
           (0, shared.fetchAuto)("settings").catch(() => {});
-          if (!restart) (0, shared.toast)(relaunch ? "已保存。Collie 自己的启动设置在重启 Collie 后生效" : "已保存");
         }
+        if (save && !restart) (0, shared.toast)(relaunch ? "已保存。Collie 自己的启动设置在重启 Collie 后生效" : "已保存");
         if (restart) {
           const result = await (0, shared.api)("/api/super/router/restart-with-handover", { body: {} });
           (0, shared.toast)(result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
@@ -332,9 +350,10 @@ collieApp.register(function* (shared) {
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> 暂停投递：事件照收，先不交给 agent</label>
       </section>
 
+      ${shared.leaderSettingsHTML(r.leader_mode, s.topics_goals === true)}
+
       <div class="set-actions"><button type="button" class="btn small">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
     </form>
-      ${shared.leaderSettingsHTML(r.leader_mode, s.topics_goals === true)}
 
       <section class="card set-sec">
         <header class="set-head"><div><h4>启动 alias</h4><p>每台电脑 shell 配置里启动 claude、codex、agy 的 alias。上面选了 alias，就在那台电脑的 shell 里用它启动，带上它设的地址、密钥和模型。</p></div>

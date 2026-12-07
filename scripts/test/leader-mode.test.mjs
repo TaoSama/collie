@@ -47,7 +47,12 @@ function settingsFixture(shared = {}) {
   const views = module({ ico: () => "", ...shared });
   const exports = views.next().value;
   views.next();
-  return { render: exports.leaderSettingsHTML, events };
+  return {
+    render: exports.leaderSettingsHTML,
+    draft: exports.leaderSettingsDraft,
+    save: exports.saveLeaderSettings,
+    events,
+  };
 }
 
 test("Leader settings give runnable syntax and reveal the current concurrency limit when enabled", () => {
@@ -66,7 +71,7 @@ test("Leader settings give runnable syntax and reveal the current concurrency li
   assert.match(render({ experimental_leader_mode: true }), /value="6"/);
 });
 
-test("Leader settings and launcher aliases follow the main settings form in that order", () => {
+test("Experimental settings sit inside the settings form above actions and only launcher aliases stay at the bottom", () => {
   let module;
   vm.runInNewContext(readWeb("app-automation-settings.js"), {
     collieApp: { register: (fn) => { module = fn; } },
@@ -80,55 +85,76 @@ test("Leader settings and launcher aliases follow the main settings form in that
   const { settingsHTML } = settings.next().value;
   settings.next();
   const [form, afterForm] = settingsHTML({ settings: {} }).split("</form>");
-  assert.match(form, /id="settings-form"[\s\S]*class="set-actions"/);
-  assert.doesNotMatch(form, /id="(?:leader-mode-settings|alias-list)"/);
-  assert.match(afterForm, /id="leader-mode-settings"[\s\S]*id="alias-list"/);
+  assert.match(form, /id="settings-form"[\s\S]*id="leader-mode-settings"[\s\S]*class="set-actions"/);
+  assert.doesNotMatch(form, /id="alias-list"/);
+  assert.doesNotMatch(afterForm, /id="leader-mode-settings"/);
+  assert.match(afterForm, /id="alias-list"/);
 });
 
-test("Leader limit saves independently, keeps the revision and restores invalid edits", async () => {
-  const calls = [], toasts = [], autoData = { settings: {} };
-  const { events } = settingsFixture({
+test("Experimental switches stage changes locally and Leader settings save with revision and validation", async () => {
+  const calls = [], autoData = { settings: {} };
+  const { events, draft, save } = settingsFixture({
     autoData, invalidateSuperSettings() {},
     api: async (path, { body }) => {
       calls.push([path, { ...body }]);
       return { ...body, version: body.version + 1 };
     },
-    toast: (...args) => toasts.push(args),
   });
   const row = { hidden: true };
   const section = {
     querySelector: (selector) => ({ "#leader-mode-switch": button, "#leader-max-children": input, "#leader-limit-row": row })[selector],
     classList: { remove() {} },
   };
-  let checked = "false";
+  let checked = "false", topicsChecked = "false";
   const button = {
-    id: "leader-mode-switch", dataset: { version: "3" },
+    id: "leader-mode-switch", dataset: { saved: "false", version: "3" },
     closest: (selector) => selector === "section" ? section : button,
     getAttribute: () => checked, setAttribute: (_name, value) => { checked = value; },
   };
+  const topicsButton = {
+    id: "topics-goals-switch",
+    closest: () => topicsButton,
+    getAttribute: () => topicsChecked, setAttribute: (_name, value) => { topicsChecked = value; },
+  };
   const input = {
-    id: "leader-max-children", defaultValue: "6", value: "6", closest: () => section,
+    id: "leader-max-children", defaultValue: "6", value: "6", disabled: true, closest: () => section,
     get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); },
   };
-  await events.click({ target: button });
+
+  assert.equal(draft(section).dirty, false);
+  events.click({ target: button });
+  events.click({ target: topicsButton });
+  assert.equal(checked, "true");
+  assert.equal(topicsChecked, "true");
   assert.equal(row.hidden, false);
+  assert.equal(input.disabled, false);
+  assert.equal(calls.length, 0);
+
   input.value = "2";
-  await events.change({ target: input });
-  assert.deepEqual(calls[1], ["/api/super/leader-mode", {
-    experimental_leader_mode: true, experimental_leader_max_children: 2, version: 4,
+  await save(section);
+  assert.deepEqual(calls[0], ["/api/super/leader-mode", {
+    experimental_leader_mode: true, experimental_leader_max_children: 2, version: 3,
   }]);
-  assert.equal(autoData.settings.leader_mode.version, 5);
-  assert.deepEqual(toasts.at(-1), ["单任务并发上限已保存"]);
+  assert.equal(autoData.settings.leader_mode.version, 4);
+  assert.equal(button.dataset.saved, "true");
+  assert.equal(draft(section).dirty, false);
+
   for (const invalid of ["0", "21", "3.5", ""]) {
     input.value = invalid;
-    await events.change({ target: input });
-    assert.equal(input.value, "2");
-    assert.deepEqual(toasts.at(-1), ["单任务并发上限须为 1 至 20 的整数", "attn"]);
+    const state = draft(section);
+    assert.equal(state.valid, false);
+    assert.equal(state.error, "单任务并发上限须为 1 至 20 的整数");
   }
-  assert.equal(calls.length, 2);
-  await events.click({ target: button });
+  assert.equal(calls.length, 1);
+
+  input.value = "2";
+  events.click({ target: button });
   assert.equal(row.hidden, true);
-  assert.equal(calls[2][1].experimental_leader_max_children, 2);
+  assert.equal(input.disabled, true);
+  await save(section);
+  assert.deepEqual(calls[1], ["/api/super/leader-mode", {
+    experimental_leader_mode: false, experimental_leader_max_children: 2, version: 4,
+  }]);
 });
 
 test("Leader sidebar tree leaves row actions and the toggle inside the parent row", () => {
