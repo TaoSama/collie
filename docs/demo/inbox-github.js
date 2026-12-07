@@ -265,7 +265,7 @@
       task = it ? defaultTask(it) : "";
     }
 
-    const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version]);
+    const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version, current()?.read_generation]);
 
     async function loadDetail(force = false) {
       const it = current();

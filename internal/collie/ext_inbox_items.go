@@ -143,7 +143,7 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 502, map[string]string{"error": "未能读取已读结果"})
 			return
 		}
-		if len(result.ReadBack) > 0 && inboxItemReadBack(m, set) {
+		if len(result.ReadBack) > 0 && inboxItemReadBack(h.manifest(id), h.setting(id)) {
 			go h.readInboxItemsBack(context.Background(), id, read.Login, result.ReadBack)
 		}
 		result.ReadBack = nil

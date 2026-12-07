@@ -123,6 +123,44 @@ test("a GitHub detail completed in another channel is marked read once it is sho
   assert.equal(f.reads.length, 1);
 });
 
+test("engaging a GitHub preview after a new notice waits for the new detail", async () => {
+  const items = [item("pr", { read_generation: "old" })];
+  const f = fixture({ items });
+  f.detail(0, { body: "Old detail" });
+  await flush();
+  assert.match(f.root.querySelector(".gh-stage").innerHTML, /Old detail/);
+  items[0] = item("pr", { read_generation: "new" });
+  f.draw();
+  f.clicks.wheel({ target: { closest: (s) => s === "[data-gh-current]" } });
+  await flush();
+  assert.deepEqual(f.reads, []);
+  assert.equal(f.details.length, 2);
+  f.detail(1, { body: "New detail" });
+  await flush();
+  assert.match(f.root.querySelector(".gh-stage").innerHTML, /New detail/);
+  assert.deepEqual(f.reads, [{ login: "alice", items: [{ id: "pr", version: "v1", read_generation: "new" }] }]);
+});
+
+test("returning to GitHub after a new notice drops the old detail's pending read", async () => {
+  const items = [item("pr", { read_generation: "old" })];
+  const f = fixture({ mobile: true, items });
+  await f.rowClick("pr");
+  f.setActive(false);
+  f.detail(0, { body: "Old detail" });
+  await flush();
+  items[0] = item("pr", { read_generation: "new" });
+  f.root.innerHTML = "";
+  f.setActive(true);
+  f.draw();
+  await flush();
+  assert.deepEqual(f.reads, []);
+  assert.equal(f.details.length, 2);
+  f.detail(1, { body: "New detail" });
+  await flush();
+  assert.match(f.root.querySelector(".gh-stage").innerHTML, /New detail/);
+  assert.deepEqual(f.reads, []);
+});
+
 test("GitHub bulk read is limited by repository, section, search and unread state", async () => {
   const f = fixture({ mobile: true, readBack: true, items: [
     item("pr", { can_read_back: true }), item("issue", { kind: "new_issue", type: "Issue" }),

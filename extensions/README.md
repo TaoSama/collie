@@ -196,7 +196,7 @@ COLLIE_HOME/ext/<id>/
 
 | 方法 | 参数 | 应答 |
 | --- | --- | --- |
-| `connector.inbox.items` | 无 | `{login, source, at?, attempted?, error?, unlinked?, syncing?, count, settings, items}`。每条事项有 `id, repo, number?, type, title, actor, url, kind, why, at, version, unread?, needs_me?, done_at?, can_read_back?` |
+| `connector.inbox.items` | 无 | `{login, source, at?, attempted?, error?, unlinked?, syncing?, count, settings, items}`。每条事项有 `id, repo, number?, type, title, actor, url, kind, why, at, version, unread?, needs_me?, done_at?, can_read_back?, read_generation?` |
 | `connector.inbox.items.sync` | `{}` | 最新列表快照。同步失败时带错误和上一次成功结果 |
 | `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, body?, body_truncated?, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
 | `connector.inbox.items.read` | `{login, items:[{id, version, read_generation?}], allow_read_back?}` | `{read, stale?, read_back?:[{id, version, notice_at, read_generation?}]}`。保存通过账号和版本校验的已读状态，返回实际更新数、过期事项 ID 和可回写事项 |
