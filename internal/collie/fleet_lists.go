@@ -131,18 +131,29 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				raw, sampledAt, seq, fresh = mc.snap.getWithMeta(method)
 			}
 			var items []json.RawMessage
-			if !fresh {
-				var release func()
-				if method == "pane.list" {
-					release, err = mc.snap.acquirePaneGate(ctx)
-					if err != nil {
-						ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
-						return
+			var release func()
+			if !fresh && method == "pane.list" {
+				release, err = mc.snap.acquirePaneGate(ctx)
+				if err != nil {
+					ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
+					return
+				}
+				if cachedLists(ctx) {
+					raw, sampledAt, seq, fresh = mc.snap.getWithMeta(method)
+					if fresh {
+						release()
+						release = nil
 					}
+				}
+			}
+			if !fresh {
+				if method == "pane.list" {
+					seq = mc.snap.beginLivePaneList()
 				}
 				sampledAt = time.Now()
 				if raw, err = mc.conn.call(ctx, method, nil); err != nil {
 					if release != nil {
+						mc.snap.abortLivePaneList(seq)
 						release()
 					}
 					ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
@@ -154,13 +165,18 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				items, err = decodeListItems(raw, key, method)
 				if err != nil {
 					if release != nil {
+						mc.snap.abortLivePaneList(seq)
 						release()
 					}
 					ch <- res{id: m.ID, err: err}
 					return
 				}
 				if method == "pane.list" {
-					seq = mc.snap.completeLivePaneList(cachedLists(ctx))
+					if newer, newerAt, newerSeq, superseded := mc.snap.finishLivePaneList(seq, method, cachedLists(ctx)); superseded {
+						if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
+							items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
+						}
+					}
 					release()
 				}
 			} else {

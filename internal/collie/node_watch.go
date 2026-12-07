@@ -128,17 +128,60 @@ func (s *listSnap) acquirePaneGate(ctx context.Context) (func(), error) {
 	}
 }
 
-// completeLivePaneList stamps a completed live pane.list RPC in source sampling
-// order. When fenceWatch is true, it also invalidates any pre-RPC watch stream
-// under the same lock so delayed watch frames sampled before the live RPC are
-// rejected and subsequent watch streams open strictly after this sample.
-func (s *listSnap) completeLivePaneList(fenceWatch bool) uint64 {
+// beginLivePaneList reserves the next per-machine snapshot sequence before a
+// live pane.list RPC executes (while paneGate is held). Any watch frame
+// delivered while the RPC is in flight receives a strictly higher sequence.
+func (s *listSnap) beginLivePaneList() uint64 {
 	if s == nil {
 		return 0
 	}
 	s.mu.Lock()
 	s.nextSeq++
 	seq := s.nextSeq
+	s.mu.Unlock()
+	return seq
+}
+
+// abortLivePaneList rolls back an uncommitted live pane.list sequence when the
+// RPC fails before returning a valid list and no watch frame superseded it.
+func (s *listSnap) abortLivePaneList(startSeq uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.nextSeq == startSeq && startSeq > 0 {
+		s.nextSeq--
+	}
+	s.mu.Unlock()
+}
+
+// finishLivePaneList reconciles a completed live pane.list RPC stamped with
+// startSeq against any watch frames that arrived while the RPC was in flight.
+//
+//   - If a watch frame arrived during the RPC (s.nextSeq > startSeq), the
+//     active watch stream stays intact; when fenceWatch is true and that newer
+//     watch frame is still fresh, it is returned so the caller does not commit
+//     a superseded live sample.
+//   - Otherwise, when fenceWatch is true, it advances minGen and cancels any
+//     pre-RPC watch stream so delayed frames sampled before this live RPC are
+//     rejected and subsequent watch streams open strictly after it.
+func (s *listSnap) finishLivePaneList(startSeq uint64, method string, fenceWatch bool) (newer json.RawMessage, newerAt time.Time, newerSeq uint64, superseded bool) {
+	if s == nil {
+		return nil, time.Time{}, 0, false
+	}
+	s.mu.Lock()
+	if s.nextSeq > startSeq {
+		if fenceWatch {
+			raw, ok := s.lists[method]
+			if ok && time.Since(s.at) < watchStale {
+				at, seq := s.at, s.seq
+				s.mu.Unlock()
+				return raw, at, seq, true
+			}
+		}
+		s.mu.Unlock()
+		return nil, time.Time{}, 0, false
+	}
 	var cancel context.CancelFunc
 	if fenceWatch {
 		s.minGen++
@@ -152,7 +195,7 @@ func (s *listSnap) completeLivePaneList(fenceWatch bool) uint64 {
 	if cancel != nil {
 		cancel()
 	}
-	return seq
+	return nil, time.Time{}, 0, false
 }
 
 func (s *listSnap) beginWatch(cancel context.CancelFunc) uint64 {
