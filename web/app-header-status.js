@@ -12,6 +12,8 @@ collieApp.register(function* (shared) {
 
   // ───────────────────────────── generic header status slots (extensions)
   const HDR_STATUS_EVERY_MS = 60e3;
+  const HDR_STATUS_CACHE_KEY = "header-status-cache";
+  const HDR_STATUS_CACHE_TTL_MS = 30 * 60e3;
   const HDR_HOVER_OPEN_MS = 150;
   const HDR_HOVER_CLOSE_MS = 180;
   const hdrStatus = {
@@ -22,6 +24,7 @@ collieApp.register(function* (shared) {
     expandedFolds: {},
     loading: false,
     acting: false,
+    hydrated: false,
     model: "",
     at: 0,
     seq: 0,
@@ -32,6 +35,47 @@ collieApp.register(function* (shared) {
     suppressFocusOpen: false,
     pendingFocusId: "",
   };
+  function slotHasReadableStatus(slot) {
+    if (!slot || slot.state !== "ok" || !slot.status) return false;
+    const st = slot.status;
+    if (st.compact === "用量 · 未检测到订阅") return false;
+    const secs = Array.isArray(st.sections) ? st.sections : [];
+    if (secs.some((sec) => Array.isArray(sec?.rows) && sec.rows.length > 0)) return true;
+    const items = Array.isArray(st.items) ? st.items : [];
+    return items.some((it) => it && (it.value || it.percent != null) && it.value !== "未检测到登录");
+  }
+  function mergeHeaderStatusSlots(prevSlots, nextSlots) {
+    const next = Array.isArray(nextSlots) ? nextSlots : [];
+    const prevById = new Map((Array.isArray(prevSlots) ? prevSlots : []).map((s) => [s?.id, s]));
+    return next.map((slot) => {
+      if (!slot || !slot.id) return slot;
+      const prev = prevById.get(slot.id);
+      if (!prev || !slotHasReadableStatus(prev)) return slot;
+      if ((slot.state === "error" || slot.state === "starting") && !slotHasReadableStatus(slot)) {
+        return prev;
+      }
+      return slot;
+    });
+  }
+  function loadCachedHeaderSlots(now = Date.now()) {
+    const raw = shared.store?.get?.(HDR_STATUS_CACHE_KEY, null);
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.slots)) return [];
+    if (typeof raw.at !== "number" || now - raw.at > HDR_STATUS_CACHE_TTL_MS || raw.at > now + 60e3) {
+      shared.store?.del?.(HDR_STATUS_CACHE_KEY);
+      return [];
+    }
+    return raw.slots.filter((s) => s && s.id && slotHasReadableStatus(s));
+  }
+  function saveCachedHeaderSlots(slots, now = Date.now()) {
+    const list = Array.isArray(slots) ? slots : [];
+    if (!list.length) {
+      shared.store?.del?.(HDR_STATUS_CACHE_KEY);
+      return;
+    }
+    if (list.some(slotHasReadableStatus)) {
+      shared.store?.set?.(HDR_STATUS_CACHE_KEY, { at: now, slots: list });
+    }
+  }
   let hsIdx = -1, hsShut = -1;
   const HS_ICONS = {
     claude: shared.GLYPHS.claude,
@@ -175,8 +219,10 @@ collieApp.register(function* (shared) {
     const url = "/api/ext/header-status" + (qs.toString() ? "?" + qs.toString() : "");
     const p = (0, shared.api)(url).then((r) => {
       if (seq !== hdrStatus.seq) return;
-      hdrStatus.slots = Array.isArray(r?.slots) ? r.slots : [];
+      if (!Array.isArray(r?.slots)) return;
+      hdrStatus.slots = mergeHeaderStatusSlots(hdrStatus.slots, r.slots);
       hdrStatus.at = Date.now();
+      saveCachedHeaderSlots(hdrStatus.slots, hdrStatus.at);
       if (hdrStatus.openId && !hdrStatus.slots.some((s) => s.id === hdrStatus.openId)) {
         closeHeaderStatus();
       }
@@ -216,6 +262,16 @@ collieApp.register(function* (shared) {
   function maybeRefreshHeaderStatus(force = false) {
     if (!shared.booted) return;
     if (shared.view !== "collie" && shared.view !== "pane" && shared.view !== "ext") return;
+    if (!hdrStatus.hydrated) {
+      hdrStatus.hydrated = true;
+      if (!hdrStatus.slots.length) {
+        const cached = loadCachedHeaderSlots();
+        if (cached.length) {
+          hdrStatus.slots = cached;
+          renderHeaderStatus();
+        }
+      }
+    }
     const model = activeHeaderModel();
     if (force || !hdrStatus.at || model !== hdrStatus.model || Date.now() - hdrStatus.at >= HDR_STATUS_EVERY_MS) {
       fetchHeaderStatus({ fresh: force, silent: !force });
