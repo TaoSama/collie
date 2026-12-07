@@ -40,31 +40,28 @@ type inboxRecentResult struct {
 	extension     time.Duration
 }
 
-func (r *extRun) procState() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.proc.State
-}
-
 func (r *extRun) historyConnecting(err error, now time.Time) bool {
+	if err != nil && extproto.IsCode(err, extproto.ErrNotReady) {
+		return true
+	}
 	r.mu.Lock()
-	proc := r.proc
+	proc, dialErr := r.proc, r.dialErr
 	var status *extproto.Status
 	if !r.statusAt.Before(r.channelAttachedAt) && r.status.State != "" {
 		st := r.status
 		status = &st
 	}
 	r.mu.Unlock()
-	switch {
-	case extproto.IsCode(err, extproto.ErrNotReady):
-		return true
-	case extproto.IsCode(err, extproto.ErrHubUnavailable), extproto.IsCode(err, extproto.ErrClosed), extproto.IsCode(err, extproto.ErrNotRunning):
-		return proc.State != extFailed && proc.State != extStopped
-	case extproto.IsCode(err, extproto.ErrNotSignedIn):
-		return channelHealth(true, &proc, status, "", now) == channelPending
-	default:
+	if proc.State == extStopped || channelHealth(true, &proc, status, dialErr, now) != channelPending {
 		return false
 	}
+	if err == nil {
+		return true
+	}
+	return extproto.IsCode(err, extproto.ErrHubUnavailable) ||
+		extproto.IsCode(err, extproto.ErrClosed) ||
+		extproto.IsCode(err, extproto.ErrNotRunning) ||
+		extproto.IsCode(err, extproto.ErrNotSignedIn)
 }
 
 func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
@@ -77,13 +74,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		return result
 	}
 	run := s.ext.run(c.Ext)
-	if run == nil {
+	if run == nil || !run.running() {
 		result.unavailable = true
-		return result
-	}
-	if state := run.procState(); state != extRunning {
-		result.unavailable = true
-		result.connecting = state == extStarting || state == extInstalling
+		if run != nil {
+			result.connecting = run.historyConnecting(nil, time.Now())
+		}
 		return result
 	}
 	ctx, cancel := context.WithTimeout(ctx, inboxRecentWait)

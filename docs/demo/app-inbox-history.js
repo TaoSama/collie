@@ -211,9 +211,16 @@ collieApp.register(function* (shared) {
         if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error("读取会话失败");
         d.conv = { ...d.conv, id };
       }
-      if (d.history_unavailable && shared.inboxDetail?.conv?.id === id && !shared.inboxDetail.history_unavailable) {
-        shared.inboxDetail = { ...shared.inboxDetail, conv: d.conv, outbox: d.outbox ?? shared.inboxDetail.outbox };
-        return;
+      const prev = shared.inboxDetail;
+      if (d.history_unavailable && prev?.conv?.id === id && (!prev.history_unavailable || prev.history_loaded)) {
+        d = {
+          ...d,
+          msgs: collieInboxHistory.merge(prev.msgs || [], d.msgs || []),
+          history: prev.history,
+          lark: prev.lark,
+          outbox: d.outbox ?? prev.outbox,
+          history_loaded: true,
+        };
       }
       if (!!shared.inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
         shared.inboxNeedBottom = true;

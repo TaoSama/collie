@@ -88,7 +88,7 @@ function fixture(ids = ["one", "two"]) {
     section("  function closeWorkbenchInbox(", "  // Warm the other tabs"),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, detailNow: () => inboxDetail, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
@@ -643,25 +643,53 @@ test("connecting transitions to failure and recovers to full history on initial 
   assert.equal(f.draws.at(-1).detail.history_connecting, undefined);
 });
 
-test("a failed or connecting poll does not overwrite already-loaded history", async () => {
+test("failed and connecting polls keep loaded history, merge local messages, and surface real failures", async () => {
   const f = fixture();
   const open = f.openInboxConv("one");
-  f.reads[0].resolve({ ...f.detail(0, "完整历史", true), history: { next: "m:10" } });
+  f.reads[0].resolve({
+    conv: { ...f.convs[0] },
+    msgs: [{ id: "m1", text: "完整历史", at: "2026-12-07T10:00:00Z" }],
+    lark: { topic_mode: true },
+    history: { next: "m:10" },
+  });
   await open;
 
-  for (const poll of [
-    { conv: { ...f.convs[0] }, msgs: [{ id: "local", text: "本地" }], history_unavailable: true, history_connecting: true },
-    { conv: { ...f.convs[0] }, msgs: [], history_unavailable: true },
+  const connecting = f.loadConv();
+  f.reads.at(-1).resolve({ conv: { ...f.convs[0] }, msgs: [], history_unavailable: true, history_connecting: true });
+  await connecting;
+  assert.deepEqual(Array.from(f.detailNow().msgs, (m) => m.text), ["完整历史"]);
+  assert.equal(f.detailNow().lark.topic_mode, true);
+  assert.equal(f.detailNow().history_connecting, true);
+  assert.equal(f.detailNow().history_unavailable, true);
+
+  // Three consecutive real failures preserve history, merge new local messages, and keep showing the failure banner.
+  for (const msgs of [
+    [{ id: "m2", text: "新到的消息", at: "2026-12-07T10:01:00Z" }],
+    [{ id: "m2", text: "新到的消息", at: "2026-12-07T10:01:00Z" }],
+    [{ id: "m2", text: "新到的消息", at: "2026-12-07T10:01:00Z" }, { id: "m3", text: "第三轮新消息", at: "2026-12-07T10:02:00Z" }],
   ]) {
     const refresh = f.loadConv();
-    f.reads.at(-1).resolve(poll);
+    f.reads.at(-1).resolve({ conv: { ...f.convs[0] }, msgs, history_unavailable: true });
     await refresh;
   }
+  assert.deepEqual(Array.from(f.detailNow().msgs, (m) => m.text), ["完整历史", "新到的消息", "第三轮新消息"]);
+  assert.equal(f.detailNow().lark.topic_mode, true);
+  assert.equal(f.detailNow().history_unavailable, true);
+  assert.equal(f.detailNow().history_connecting, undefined);
 
+  // Switching away and back does not serve a stale cached success that hides the ongoing failure.
   f.openInboxConv("two");
   f.openInboxConv("one");
-  assert.equal(f.draws.at(-1).detail.msgs[0].text, "完整历史");
-  assert.equal(f.draws.at(-1).detail.lark.topic_mode, true);
-  assert.equal(f.draws.at(-1).detail.history_unavailable, undefined);
-  assert.equal(f.draws.at(-1).detail.history_connecting, undefined);
+  assert.equal(f.draws.at(-1).detail, null);
+  const recover = f.loaded();
+  f.reads.at(-1).resolve({
+    conv: { ...f.convs[0] },
+    msgs: [{ id: "m1", text: "完整历史", at: "2026-12-07T10:00:00Z" }, { id: "m3", text: "第三轮新消息", at: "2026-12-07T10:02:00Z" }],
+    lark: { topic_mode: true },
+    history_unavailable: false,
+  });
+  await recover;
+  assert.equal(f.detailNow().history_unavailable, false);
+  assert.equal(f.detailNow().history_connecting, undefined);
+  assert.equal(f.detailNow().history_loaded, undefined);
 });
