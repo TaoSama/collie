@@ -434,7 +434,7 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 		n.Report.Today = n.Today
 		n.Report.TodayTokens = n.Today.Tokens
 		if n.Error == "" && !n.Unsupported {
-			if acct := endpointAccounts[i]; acct.Provider != "" && acct.Status != "error" {
+			if acct := endpointAccounts[i]; acct.Provider != "" && !isHiddenSubAccount(acct) {
 				n.Report.Accounts = append(n.Report.Accounts, acct)
 			}
 			for _, it := range r.inv.Accounts {
@@ -444,8 +444,7 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 				}
 				k := accountGroupKey(prov, it.AccountHash, n.ID, cfg.DedupeAccounts)
 				if acct, ok := resolved[k]; ok && acct.Provider != "" {
-					if acct.Status == "error" && (prov == "claude" || prov == "antigravity") {
-						log.Printf("subusage: hide %s error on %s: %s", prov, subMachineDisplayName(n), sanitizeSubUsageText(acct.Error))
+					if isHiddenSubAccount(acct) {
 						continue
 					}
 					cp := cloneSubAccount(acct)
@@ -493,19 +492,35 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		}
 	}
 
-	// 1. Respect account-level backoff (e.g. 429 or repeated transient failures).
-	if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
-		out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
-		u.mu.Unlock()
-		return out
-	}
-
-	// 2. Serve cached result if within TTL (or manual refresh cooldown),
-	//    unless a backoff window has just elapsed and is ready to retry.
-	if !st.fetchedAt.IsZero() && st.backoffUntil.IsZero() {
-		age := now.Sub(st.fetchedAt)
-		if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
-			out := cloneSubAccount(st.acct)
+	// For Claude/Antigravity, honor backoff first and retry as soon as backoff
+	// expires (instead of staying hidden for the full RefreshEvery TTL).
+	// Other providers (e.g. Codex) keep the original TTL-before-backoff order.
+	earlyBackoffRetry := len(cands) > 0 && isClaudeOrAgyProvider(cands[0].item.Provider)
+	if earlyBackoffRetry {
+		if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
+			out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
+			u.mu.Unlock()
+			return out
+		}
+		if !st.fetchedAt.IsZero() && st.backoffUntil.IsZero() {
+			age := now.Sub(st.fetchedAt)
+			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
+				out := cloneSubAccount(st.acct)
+				u.mu.Unlock()
+				return out
+			}
+		}
+	} else {
+		if !st.fetchedAt.IsZero() {
+			age := now.Sub(st.fetchedAt)
+			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
+				out := cloneSubAccount(st.acct)
+				u.mu.Unlock()
+				return out
+			}
+		}
+		if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
+			out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
 			u.mu.Unlock()
 			return out
 		}
@@ -572,10 +587,14 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			u.mu.Unlock()
 			return cp
 		}
+		prevHidden := isHiddenSubAccount(st.acct) && st.acct.Status == expiredAcct.Status
 		st.acct = expiredAcct
 		st.fetchedAt = now
 		st.backoffUntil = time.Time{}
 		u.mu.Unlock()
+		if isHiddenSubAccount(expiredAcct) && !prevHidden {
+			log.Printf("subusage: hide %s (%s): %s", key, expiredAcct.Status, sanitizeSubUsageText(expiredAcct.Error))
+		}
 		return expiredAcct
 	}
 
@@ -613,6 +632,9 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			st.acct = out
 			st.fetchedAt = now
 			u.mu.Unlock()
+			if isHiddenSubAccount(out) {
+				log.Printf("subusage: hide %s (%s): %s", key, out.Status, sanitizeSubUsageText(out.Error))
+			}
 			return out
 		}
 		if res.Account != nil && (res.Account.Status == "ok" || res.Account.Status == "limited") {
@@ -654,6 +676,9 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		st.fetchedAt = now
 		st.backoffUntil = time.Time{}
 		u.mu.Unlock()
+		if isHiddenSubAccount(out) {
+			log.Printf("subusage: hide %s (%s): %s", key, out.Status, sanitizeSubUsageText(out.Error))
+		}
 		return out
 	}
 	st.failCount++
@@ -665,6 +690,9 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 	st.acct = out
 	st.fetchedAt = now
 	u.mu.Unlock()
+	if isHiddenSubAccount(out) {
+		log.Printf("subusage: hide %s (%s): %s", key, out.Status, sanitizeSubUsageText(out.Error))
+	}
 	return out
 }
 

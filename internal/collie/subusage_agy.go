@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -457,48 +456,74 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		body []byte
 		err  error
 	}
-	postAgy := func(path string) agyCallRes {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseUsed+path, bytes.NewReader(modelsBody))
+	postAgy := func(reqCtx context.Context, path string) agyCallRes {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, baseUsed+path, bytes.NewReader(modelsBody))
 		if err != nil {
 			return agyCallRes{err: err}
 		}
 		req.Header.Set("Authorization", "Bearer "+loc.accessToken)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", ua)
-		code, hdr, body, err := c.doJSONWithHeaders(ctx, req)
+		code, hdr, body, err := c.doJSONWithHeaders(reqCtx, req)
 		return agyCallRes{code: code, hdr: hdr, body: body, err: err}
 	}
+
+	// Reserve a small return margin before ctx expires so a slow sibling call
+	// cannot cause hub RPC cancellation after the faster call already succeeded.
+	fetchCtx, fetchCancel := agySupplementContext(ctx)
+	defer fetchCancel()
+	sumCtx, sumCancel := context.WithCancel(fetchCtx)
+	defer sumCancel()
+	modCtx, modCancel := context.WithCancel(fetchCtx)
+	defer modCancel()
 
 	// Query summary (5H + 7D for Gemini & Partner) and available models (per-model
 	// 5H + reset times) in parallel, then merge so partial summary responses (e.g.
 	// Partner-only groups or omitted resetTime) keep all available windows.
-	var sumRes, modRes agyCallRes
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		sumRes = postAgy("/v1internal:retrieveUserQuotaSummary")
-	}()
-	go func() {
-		defer wg.Done()
-		modRes = postAgy("/v1internal:fetchAvailableModels")
-	}()
-	wg.Wait()
+	sumCh := make(chan agyCallRes, 1)
+	modCh := make(chan agyCallRes, 1)
+	go func() { sumCh <- postAgy(sumCtx, "/v1internal:retrieveUserQuotaSummary") }()
+	go func() { modCh <- postAgy(modCtx, "/v1internal:fetchAvailableModels") }()
 
+	var sumRes, modRes agyCallRes
 	var sumWins, modWins []subUsageWindow
-	var anyOK bool
-	if sumRes.err == nil && sumRes.code >= 200 && sumRes.code < 300 {
-		var sr agyQuotaSummaryResp
-		if parseSubUsageJSON(sumRes.body, &sr) == nil {
-			anyOK = true
-			sumWins = parseAgyQuotaSummary(sr, checkedAt)
+	var anyOK, gotSum, gotMod bool
+	for !gotSum || !gotMod {
+		var sCh <-chan agyCallRes
+		if !gotSum {
+			sCh = sumCh
 		}
-	}
-	if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
-		var mr agyFetchModelsResp
-		if parseSubUsageJSON(modRes.body, &mr) == nil {
-			anyOK = true
-			modWins = parseAgyFetchModels(mr, checkedAt)
+		var mCh <-chan agyCallRes
+		if !gotMod {
+			mCh = modCh
+		}
+		select {
+		case sumRes = <-sCh:
+			gotSum = true
+			if sumRes.err == nil && sumRes.code >= 200 && sumRes.code < 300 {
+				var sr agyQuotaSummaryResp
+				if parseSubUsageJSON(sumRes.body, &sr) == nil {
+					anyOK = true
+					sumWins = parseAgyQuotaSummary(sr, checkedAt)
+					if agySummaryHasModelsData(sumWins) {
+						modCancel()
+						gotMod = true
+					}
+				}
+			}
+		case modRes = <-mCh:
+			gotMod = true
+			if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
+				var mr agyFetchModelsResp
+				if parseSubUsageJSON(modRes.body, &mr) == nil {
+					anyOK = true
+					modWins = parseAgyFetchModels(mr, checkedAt)
+				}
+			}
+		case <-fetchCtx.Done():
+			sumCancel()
+			modCancel()
+			gotSum, gotMod = true, true
 		}
 	}
 
@@ -538,12 +563,50 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		acct.Error = fmt.Sprintf("模型额度接口返回 HTTP %d", modRes.code)
 	case sumRes.code > 0 && (sumRes.code < 200 || sumRes.code >= 300):
 		acct.Error = fmt.Sprintf("模型额度接口返回 HTTP %d", sumRes.code)
-	case modRes.err != nil || sumRes.err != nil:
+	case modRes.err != nil || sumRes.err != nil || fetchCtx.Err() != nil:
 		acct.Error = "拉取模型额度超时"
 	default:
 		acct.Error = "模型额度返回格式无法解析"
 	}
 	return subUsageProbeResult{Account: acct}
+}
+
+const agySupplementReturnMargin = 200 * time.Millisecond
+
+func agySupplementContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	rem := time.Until(dl)
+	if rem <= 40*time.Millisecond {
+		return context.WithCancel(ctx)
+	}
+	margin := agySupplementReturnMargin
+	if q := rem / 4; q < margin {
+		margin = q
+	}
+	return context.WithDeadline(ctx, dl.Add(-margin))
+}
+
+// agySummaryHasModelsData reports whether retrieveUserQuotaSummary already
+// provided everything fetchAvailableModels can contribute (Gemini 5H and
+// Partner 5H with reset times), so the sibling call can be cancelled immediately.
+func agySummaryHasModelsData(wins []subUsageWindow) bool {
+	var hasGem5H, hasPartner5H bool
+	for _, w := range wins {
+		switch w.Kind {
+		case "gemini_five_hour":
+			if w.ResetsAt != "" {
+				hasGem5H = true
+			}
+		case "partner_five_hour":
+			if w.ResetsAt != "" {
+				hasPartner5H = true
+			}
+		}
+	}
+	return hasGem5H && hasPartner5H
 }
 
 func parseAgyFetchModels(mr agyFetchModelsResp, checkedAt string) []subUsageWindow {

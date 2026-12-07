@@ -653,6 +653,21 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 		availCount := 0
 		sawExpired5H := false
 
+		var creditLeft float64
+		var creditUnit string
+		for _, a := range members {
+			if subAccountAvailable(a, now) {
+				availCount++
+			}
+			if a.Credit != nil && a.Credit.Left > 0 && a.Credit.Limit <= 0 {
+				creditLeft += a.Credit.Left
+				if creditUnit == "" && a.Credit.Unit != "" {
+					creditUnit = a.Credit.Unit
+				}
+			}
+		}
+
+		includeLimitedDetail := includeAllScoped && prov == "antigravity" && availCount == 0
 		collectWins := func(useModel string) {
 			for _, a := range members {
 				avail := subAccountAvailable(a, now)
@@ -676,7 +691,7 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 							earliestAnyReset = &t
 						}
 					}
-					if !avail {
+					if !avail && !(includeLimitedDetail && a.Status == "limited") {
 						continue
 					}
 					p := acc[w.Label]
@@ -686,20 +701,6 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 					}
 					p.weightedUsed += w.PctUsed * wgt
 					p.weight += wgt
-				}
-			}
-		}
-
-		var creditLeft float64
-		var creditUnit string
-		for _, a := range members {
-			if subAccountAvailable(a, now) {
-				availCount++
-			}
-			if a.Credit != nil && a.Credit.Left > 0 && a.Credit.Limit <= 0 {
-				creditLeft += a.Credit.Left
-				if creditUnit == "" && a.Credit.Unit != "" {
-					creditUnit = a.Credit.Unit
 				}
 			}
 		}
@@ -1275,6 +1276,15 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 					dets = append(dets, "剩余 "+creditText)
 				}
 				row.Detail = strings.Join(dets, " · ")
+				if p.Provider == "antigravity" {
+					for _, w := range p.Windows {
+						if w.JustReset {
+							row.Meters = append(row.Meters, extproto.HeaderStatusItem{Label: w.Label, Value: "已重置", Sub: "等待刷新", Tone: "ok"})
+							continue
+						}
+						row.Meters = append(row.Meters, detailMeter(w.Label, w.AvgUsed, w.Remaining, w.NextResetAt))
+					}
+				}
 			} else {
 				if creditText != "" {
 					row.Metric = &extproto.HeaderStatusItem{

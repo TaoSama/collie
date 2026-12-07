@@ -373,8 +373,8 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 				a = &fallback
 			}
 		}
-		if a.Status == "error" && (a.Provider == "claude" || a.Provider == "antigravity") {
-			log.Printf("subusage: hide %s error (local): %s", a.Provider, a.Error)
+		if isHiddenSubAccount(*a) {
+			log.Printf("subusage: hide %s (%s, local): %s", a.Provider, a.Status, a.Error)
 			continue
 		}
 		accounts = append(accounts, *a)
@@ -391,6 +391,20 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 		Today:       today,
 		Accounts:    accounts,
 	}
+}
+
+func isClaudeOrAgyProvider(prov string) bool {
+	return prov == "claude" || prov == claudeEndpointProvider || prov == "antigravity"
+}
+
+// isHiddenSubAccount reports whether a Claude or Antigravity account has no
+// readable quota (error or expired with no windows/credit) and should be
+// omitted from output rather than rendered as a failure card.
+func isHiddenSubAccount(a subUsageAccount) bool {
+	if a.Provider != "claude" && a.Provider != "antigravity" {
+		return false
+	}
+	return (a.Status == "error" || a.Status == "expired") && len(a.Windows) == 0 && a.Credit == nil
 }
 
 func cloneMachineReport(r subUsageMachineReport) subUsageMachineReport {

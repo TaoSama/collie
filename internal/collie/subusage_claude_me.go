@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -237,10 +236,8 @@ func (u *subUsageHub) resolveClaudeEndpoints(ctx context.Context, inventories []
 			}
 			key := accountGroupKey(claudeEndpointProvider, "", r.node.ID, false)
 			acct := u.resolveUniqueAccount(ctx, key, []probeCandidate{cand}, cfg, fresh, now)
-			if acct.Provider != "" && acct.Status != "error" {
+			if acct.Provider != "" && !isHiddenSubAccount(acct) {
 				accounts[i] = acct
-			} else if acct.Status == "error" {
-				log.Printf("subusage: hide claude-endpoint error on %s: %s", subMachineDisplayName(r.node), sanitizeSubUsageText(acct.Error))
 			}
 		})
 	}

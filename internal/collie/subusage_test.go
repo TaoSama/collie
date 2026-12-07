@@ -1,11 +1,13 @@
 package collie
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1241,13 +1243,13 @@ func TestSubUsageHubHidesAgyErrorAndRunsParallelWithClaudeEndpoint(t *testing.T)
 	}
 }
 
-func TestSubUsageBackoffClearsWhenEnteringSnapshotBranch(t *testing.T) {
+func TestSubUsageBackoffIsolationAndClear(t *testing.T) {
 	_, h, _ := newExtTestHub(t)
 	curNow := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 
-	var tokenValid atomic.Bool
-	tokenValid.Store(true)
-	var codexProbes atomic.Int32
+	var agyTokenValid atomic.Bool
+	agyTokenValid.Store(true)
+	var codexProbes, agyProbes atomic.Int32
 
 	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1255,19 +1257,19 @@ func TestSubUsageBackoffClearsWhenEnteringSnapshotBranch(t *testing.T) {
 			writeJSON(w, 200, subUsageInventory{
 				CollectedAt: curNow.Format(time.RFC3339),
 				Accounts: []subUsageInventoryItem{
-					{Provider: "codex", AccountHash: "hash-c1", PlanDisplay: "Pro 5x", TokenValid: tokenValid.Load(), HasSnapshot: true, TokenExpiresAt: curNow.Add(time.Hour).Format(time.RFC3339)},
+					{Provider: "codex", AccountHash: "hash-c1", PlanDisplay: "Pro 5x", TokenValid: true, TokenExpiresAt: curNow.Add(time.Hour).Format(time.RFC3339)},
+					{Provider: "antigravity", AccountHash: "hash-a1", Email: "user@example.com", TokenValid: agyTokenValid.Load(), TokenExpiresAt: curNow.Add(time.Hour).Format(time.RFC3339)},
 				},
 			})
 		case "/api/sub-usage/probe":
-			n := codexProbes.Add(1)
-			if n == 1 {
+			switch r.URL.Query().Get("provider") {
+			case "codex":
+				codexProbes.Add(1)
 				writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{Provider: "codex", AccountHash: "hash-c1", Status: "error", Error: "timeout"}})
-				return
+			case "antigravity":
+				agyProbes.Add(1)
+				writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{Provider: "antigravity", AccountHash: "hash-a1", Status: "error", Error: "timeout"}})
 			}
-			writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{
-				Provider: "codex", AccountHash: "hash-c1", PlanDisplay: "Pro 5x", Status: "ok",
-				Windows: []subUsageWindow{{Kind: "weekly", Label: "7D", UsedPercent: 40, ResetsAt: curNow.Add(48 * time.Hour).Format(time.RFC3339), CheckedAt: curNow.Format(time.RFC3339)}},
-			}})
 		}
 	}))
 	defer nodeSrv.Close()
@@ -1286,24 +1288,324 @@ func TestSubUsageBackoffClearsWhenEnteringSnapshotBranch(t *testing.T) {
 	h.s.localSubUsageCollector().home = t.TempDir()
 	cfg := parseSubUsageConfig(nil)
 
-	// 1. Initial probe fails and sets backoffUntil (1m).
+	// 1. Initial probe fails for both Codex and Antigravity.
 	_ = u.runTwoPhase(context.Background(), cfg, true)
-	if codexProbes.Load() != 1 {
-		t.Fatalf("probes after initial failure = %d, want 1", codexProbes.Load())
+	if codexProbes.Load() != 1 || agyProbes.Load() != 1 {
+		t.Fatalf("initial probes: codex=%d agy=%d, want 1, 1", codexProbes.Load(), agyProbes.Load())
 	}
 
-	// 2. After backoff elapses, token becomes locally expired (eligible==0) with HasSnapshot=true.
+	// 2. At +65s (past 1m transient backoff, within 5m RefreshEvery TTL):
+	//    - Codex MUST stay on original 5m TTL cache (zero extra probe).
+	//    - Antigravity retries early when backoff expires; if token expired (eligible==0), backoff clears.
 	curNow = curNow.Add(65 * time.Second)
-	tokenValid.Store(false)
+	agyTokenValid.Store(false)
 	_ = u.runTwoPhase(context.Background(), cfg, false)
-	if codexProbes.Load() != 2 {
-		t.Fatalf("probes after snapshot fallback = %d, want 2", codexProbes.Load())
+	if codexProbes.Load() != 1 {
+		t.Fatalf("codex must preserve 5m RefreshEvery TTL without early retry, got probes=%d", codexProbes.Load())
+	}
+	if agyProbes.Load() != 1 {
+		t.Fatalf("expired antigravity should enter eligible==0 without probing, got probes=%d", agyProbes.Load())
 	}
 
-	// 3. Subsequent poll within RefreshEvery TTL must serve cache (backoffUntil was cleared) without re-probing!
+	// 3. Subsequent poll within TTL with token valid again must serve TTL cache (backoffUntil was cleared).
 	curNow = curNow.Add(30 * time.Second)
+	agyTokenValid.Store(true)
 	_ = u.runTwoPhase(context.Background(), cfg, false)
-	if codexProbes.Load() != 2 {
-		t.Fatalf("snapshot result must be TTL-cached after backoff clears, got probes=%d", codexProbes.Load())
+	if agyProbes.Load() != 1 || codexProbes.Load() != 1 {
+		t.Fatalf("cleared backoff must respect TTL cache, got codex=%d agy=%d", codexProbes.Load(), agyProbes.Load())
+	}
+}
+
+func TestSubUsageHidesAuthFailedClaudeAndGeminiAndLogsOnce(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	curNow := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	cat, err := extCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	for _, m := range cat {
+		if m.ID == featureUsage {
+			h.cat[m.ID] = m
+		}
+	}
+	h.mu.Unlock()
+
+	var authFail atomic.Bool
+	authFail.Store(true)
+	var claudeHits, agyHits atomic.Int32
+
+	makeSrv := func() *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/sub-usage/inventory":
+				writeJSON(w, 200, subUsageInventory{
+					CollectedAt: curNow.Format(time.RFC3339),
+					Accounts: []subUsageInventoryItem{
+						{Provider: "claude", AccountHash: "hash-cl-401", Email: "a@example.com", PlanDisplay: "Max 20x ($200)", TokenValid: true, TokenExpiresAt: curNow.Add(2 * time.Hour).Format(time.RFC3339)},
+						{Provider: "antigravity", AccountHash: "hash-agy-401", Email: "b@example.com", TokenValid: true, TokenExpiresAt: curNow.Add(2 * time.Hour).Format(time.RFC3339)},
+					},
+				})
+			case "/api/sub-usage/probe":
+				switch r.URL.Query().Get("provider") {
+				case "claude":
+					claudeHits.Add(1)
+					if authFail.Load() {
+						writeJSON(w, 200, subUsageProbeResult{AuthFailed: true, Account: &subUsageAccount{Provider: "claude", AccountHash: "hash-cl-401", Status: "expired", Error: "等待本机 Agent 刷新"}})
+						return
+					}
+					writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{
+						Provider: "claude", AccountHash: "hash-cl-401", PlanDisplay: "Max 20x ($200)", Status: "ok",
+						Windows: []subUsageWindow{{Kind: "five_hour", Label: "5H", UsedPercent: 20, ResetsAt: curNow.Add(2 * time.Hour).Format(time.RFC3339), CheckedAt: curNow.Format(time.RFC3339)}},
+					}})
+				case "antigravity":
+					agyHits.Add(1)
+					if authFail.Load() {
+						writeJSON(w, 200, subUsageProbeResult{AuthFailed: true, Account: &subUsageAccount{Provider: "antigravity", AccountHash: "hash-agy-401", Status: "expired", Error: "等待本机 Agent 刷新"}})
+						return
+					}
+					writeJSON(w, 200, subUsageProbeResult{Account: &subUsageAccount{
+						Provider: "antigravity", AccountHash: "hash-agy-401", PlanDisplay: "G1 Ultra", Status: "ok",
+						Windows: []subUsageWindow{{Kind: "gemini_five_hour", Label: "5H", Scope: "model", ScopedModel: "gemini", UsedPercent: 10, ResetsAt: curNow.Add(3 * time.Hour).Format(time.RFC3339), CheckedAt: curNow.Format(time.RFC3339)}},
+					}})
+				}
+			}
+		}))
+	}
+
+	s1 := makeSrv()
+	defer s1.Close()
+	s2 := makeSrv()
+	defer s2.Close()
+	rw := func(target string) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u := *req.URL
+			u.Scheme = "http"
+			u.Host = strings.TrimPrefix(target, "http://")
+			r2 := req.Clone(req.Context())
+			r2.URL = &u
+			return http.DefaultTransport.RoundTrip(r2)
+		})}
+	}
+	h.s.herdr.attach(&Machine{ID: "m1", Name: "m1", Online: true, client: rw(s1.URL)})
+	h.s.herdr.attach(&Machine{ID: "m2", Name: "m2", Online: true, client: rw(s2.URL)})
+	h.s.usageHub().now = func() time.Time { return curNow }
+	h.s.localSubUsageCollector().home = t.TempDir()
+
+	// Capture logs across 3 consecutive polls on 2 machines sharing the same 401 accounts.
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	slots1 := h.headerStatuses(context.Background(), "", true)
+	slots2 := h.headerStatuses(context.Background(), "", false)
+	slots3 := h.headerStatuses(context.Background(), "", false)
+	for i, sl := range [][]headerStatusSlot{slots1, slots2, slots3} {
+		if len(sl) != 1 || sl[0].Status == nil || !strings.Contains(sl[0].Status.Compact, "未检测到订阅") {
+			t.Fatalf("poll %d: cold 401 Claude & Gemini must be hidden, got %+v", i+1, sl)
+		}
+	}
+	// Each deduplicated account logs ONCE on state write, NOT per machine and NOT on cache hits.
+	if n := strings.Count(logBuf.String(), "subusage: hide "); n != 2 {
+		t.Fatalf("expected 2 hide logs total (1 claude + 1 antigravity), got %d:\n%s", n, logBuf.String())
+	}
+
+	// Local probeAll also hides 401 expired Claude & Antigravity when cold.
+	home := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o700)
+	_ = os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"),
+		[]byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"sk-ant-expired","expiresAt":%d,"subscriptionType":"max"}}`, curNow.Add(-time.Hour).UnixMilli())), 0o600)
+	_ = os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o700)
+	_ = os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		[]byte(fmt.Sprintf(`{"token":{"access_token":"ya29.expired","expiry":%q},"id_token_email":"u@example.com"}`, curNow.Add(-time.Hour).Format(time.RFC3339))), 0o600)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	locCol := newSubUsageCollector(home, nil)
+	locCol.now = func() time.Time { return curNow }
+	locCol.readClaudeKeychainFn = nil
+	locCol.readKeychainMetaFn = nil
+	if rep := locCol.probeAll(context.Background()); len(rep.Accounts) != 0 {
+		t.Fatalf("local probeAll must hide expired Claude & Antigravity with no cache, got %+v", rep.Accounts)
+	}
+
+	// Warm cache (prior good reading) + subsequent 401 retains lastGood (not hidden).
+	h.s.usageHub().resetCache()
+	authFail.Store(false)
+	slotsOK := h.headerStatuses(context.Background(), "", true)
+	if len(slotsOK[0].Status.Sections) == 0 || len(slotsOK[0].Status.Sections[0].Rows) != 2 {
+		t.Fatalf("warm ok expected 2 cards, got %+v", slotsOK[0].Status.Sections)
+	}
+	authFail.Store(true)
+	curNow = curNow.Add(6 * time.Minute)
+	slotsCached := h.headerStatuses(context.Background(), "", false)
+	if len(slotsCached[0].Status.Sections) == 0 || len(slotsCached[0].Status.Sections[0].Rows) != 2 {
+		t.Fatalf("401 with fresh lastGood must retain both cached cards, got %+v", slotsCached[0].Status.Sections)
+	}
+}
+
+func TestSubUsageAgySlowSupplementDoesNotDropCompleteSummary(t *testing.T) {
+	home := t.TempDir()
+	now := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	_ = os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o700)
+	_ = os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		[]byte(fmt.Sprintf(`{"token":{"access_token":"ya29.slow-test","expiry":%q},"id_token_email":"u@example.com"}`, now.Add(time.Hour).Format(time.RFC3339))), 0o600)
+
+	var omitPartnerReset atomic.Bool
+	gemReset := now.Add(4 * time.Hour).Format(time.RFC3339)
+	weekReset := now.Add(120 * time.Hour).Format(time.RFC3339)
+	partnerReset := now.Add(5 * time.Hour).Format(time.RFC3339)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			fmt.Fprint(w, `{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj"}`)
+		case "/v1internal:retrieveUserQuotaSummary":
+			pResetField := fmt.Sprintf(`,"resetTime":%q`, partnerReset)
+			if omitPartnerReset.Load() {
+				pResetField = ""
+			}
+			fmt.Fprintf(w, `{"groups":[
+				{"displayName":"Gemini Models","buckets":[
+					{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.8,"resetTime":%q},
+					{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.6,"resetTime":%q}
+				]},
+				{"displayName":"Claude and GPT models","buckets":[
+					{"bucketId":"3p-5h","window":"5h","remainingFraction":1%s},
+					{"bucketId":"3p-weekly","window":"weekly","remainingFraction":1}
+				]}
+			]}`, gemReset, weekReset, pResetField)
+		case "/v1internal:fetchAvailableModels":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(1200 * time.Millisecond):
+				fmt.Fprint(w, `{"models":{}}`)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	c := newSubUsageCollector(home, nil)
+	c.client = srv.Client()
+	c.now = func() time.Time { return now }
+	c.agyURLs = []string{srv.URL}
+
+	// Case A: complete summary with resetTimes cancels slow models call immediately.
+	ctxA, cancelA := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancelA()
+	t0 := time.Now()
+	resA := c.probeOne(ctxA, "antigravity", "", "")
+	if resA.Account == nil || resA.Account.Status != "ok" || len(resA.Account.Windows) != 4 {
+		t.Fatalf("case A (complete summary): got %+v", resA.Account)
+	}
+	if elapsed := time.Since(t0); elapsed > 400*time.Millisecond {
+		t.Fatalf("case A took %v, expected immediate cancel of slow models supplement", elapsed)
+	}
+
+	// Case B: summary missing Partner 5H resetTime still returns all 4 windows before 700ms deadline via return margin.
+	omitPartnerReset.Store(true)
+	ctxB, cancelB := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancelB()
+	resB := c.probeOne(ctxB, "antigravity", "", "")
+	if ctxB.Err() != nil {
+		t.Fatalf("case B exhausted outer 700ms deadline: %v", ctxB.Err())
+	}
+	if resB.Account == nil || resB.Account.Status != "ok" || len(resB.Account.Windows) != 4 {
+		t.Fatalf("case B (partial reset summary with slow models): got %+v", resB.Account)
+	}
+}
+
+func TestSubUsageGeminiExhaustedStillRendersFourRows(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 7, 16, 0, 0, 0, loc)
+	r5h := now.Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	r7d := now.Add(100 * time.Hour).UTC().Format(time.RFC3339)
+	rp5h := now.Add(4 * time.Hour).UTC().Format(time.RFC3339)
+	rp7d := now.Add(120 * time.Hour).UTC().Format(time.RFC3339)
+
+	// Run real mergeAgyWindows with all 4 windows at 0 remaining (100% used).
+	zero := 0.0
+	sr := agyQuotaSummaryResp{
+		Groups: []struct {
+			DisplayName string `json:"displayName"`
+			Description string `json:"description"`
+			Buckets     []struct {
+				BucketID          string   `json:"bucketId"`
+				DisplayName       string   `json:"displayName"`
+				Window            string   `json:"window"`
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+				Disabled          bool     `json:"disabled"`
+			} `json:"buckets"`
+		}{
+			{
+				DisplayName: "Gemini Models",
+				Buckets: []struct {
+					BucketID          string   `json:"bucketId"`
+					DisplayName       string   `json:"displayName"`
+					Window            string   `json:"window"`
+					RemainingFraction *float64 `json:"remainingFraction"`
+					ResetTime         string   `json:"resetTime"`
+					Disabled          bool     `json:"disabled"`
+				}{
+					{BucketID: "gemini-5h", Window: "5h", RemainingFraction: &zero, ResetTime: r5h},
+					{BucketID: "gemini-weekly", Window: "weekly", RemainingFraction: &zero, ResetTime: r7d},
+				},
+			},
+			{
+				DisplayName: "Claude and GPT models",
+				Buckets: []struct {
+					BucketID          string   `json:"bucketId"`
+					DisplayName       string   `json:"displayName"`
+					Window            string   `json:"window"`
+					RemainingFraction *float64 `json:"remainingFraction"`
+					ResetTime         string   `json:"resetTime"`
+					Disabled          bool     `json:"disabled"`
+				}{
+					{BucketID: "3p-5h", Window: "5h", RemainingFraction: &zero, ResetTime: rp5h},
+					{BucketID: "3p-weekly", Window: "weekly", RemainingFraction: &zero, ResetTime: rp7d},
+				},
+			},
+		},
+	}
+	wins, limited, availAt := mergeAgyWindows(parseAgyQuotaSummary(sr, now.UTC().Format(time.RFC3339)), nil, now)
+	if !limited || availAt != r5h || len(wins) != 4 {
+		t.Fatalf("mergeAgyWindows exhausted: limited=%v availAt=%q len=%d", limited, availAt, len(wins))
+	}
+
+	snap := subUsageSnapshot{
+		CollectedAt: now,
+		Machines: []subUsageMachineNode{{
+			ID: "node-1", Name: "node-1", Online: true,
+			Report: subUsageMachineReport{Accounts: []subUsageAccount{
+				{
+					Provider: "codex", AccountHash: "c1", PlanDisplay: "Pro 5x", Status: "limited", AvailableAt: r7d,
+					Windows: []subUsageWindow{{Kind: "weekly", Label: "7D", UsedPercent: 100, ResetsAt: r7d, CheckedAt: now.UTC().Format(time.RFC3339)}},
+				},
+				{
+					Provider: "antigravity", AccountHash: "a1", PlanDisplay: "G1 Ultra", Status: "limited", AvailableAt: availAt,
+					Windows: wins,
+				},
+			}},
+		}},
+	}
+	hs := buildSubUsageHeaderStatus(snap, subUsageConfig{PercentMode: "remaining", DedupeAccounts: true}, "gemini-3-flash", now)
+	if len(hs.Sections) == 0 || len(hs.Sections[0].Rows) != 2 {
+		t.Fatalf("expected Codex + Gemini drawer rows, got %+v", hs.Sections)
+	}
+	codexRow, gemRow := hs.Sections[0].Rows[0], hs.Sections[0].Rows[1]
+	// Codex behavior unchanged: limited without meters.
+	if codexRow.Label != "Codex" || codexRow.Value != "已限流" || len(codexRow.Meters) != 0 {
+		t.Fatalf("codex limited row changed unexpectedly: %+v", codexRow)
+	}
+	// Gemini retains limited status AND renders all 4 exhausted rows.
+	if gemRow.Label != "Gemini" || gemRow.Value != "已限流" || gemRow.Detail == "" || len(gemRow.Meters) != 4 {
+		t.Fatalf("gemini limited row must keep status and render 4 meters, got %+v", gemRow)
+	}
+	wantLabels := []string{"5H", "7D", "Partner 5H", "Partner 7D"}
+	for i, lbl := range wantLabels {
+		if gemRow.Meters[i].Label != lbl || gemRow.Meters[i].Value != "剩 0%" || gemRow.Meters[i].Sub == "" {
+			t.Fatalf("gemini meter %d = %+v, want %q 剩 0%% with reset", i, gemRow.Meters[i], lbl)
+		}
 	}
 }

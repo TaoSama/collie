@@ -360,15 +360,21 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"alice@example.com","accountUuid":"official-account"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantExpired := func() {
+	wantHiddenExpired := func() {
 		t.Helper()
-		if a := claudeCard(); a == nil || a.Status != "expired" || a.Email != "alice@example.com" ||
-			a.AccountHash != hashAccountKey("claude", "official-account") || a.Plan != "max" {
-			t.Fatalf("expired login: card %+v", a)
+		if a := claudeCard(); a != nil {
+			t.Fatalf("expired login with no readable quota must be hidden, got %+v", a)
+		}
+		k := accountGroupKey("claude", hashAccountKey("claude", "official-account"), "", cfg.DedupeAccounts)
+		u.mu.Lock()
+		st := u.acctState[k]
+		u.mu.Unlock()
+		if st == nil || st.acct.Status != "expired" || st.acct.Email != "alice@example.com" || st.acct.Plan != "max" {
+			t.Fatalf("internal expired state mismatch: %+v", st)
 		}
 	}
 	curNow = curNow.Add(time.Minute)
-	wantExpired()
+	wantHiddenExpired()
 	u.mu.Lock()
 	blocked := len(u.authBlocked)
 	u.mu.Unlock()
@@ -379,7 +385,7 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	// A 401 blocks only the official identity. The endpoint remains eligible.
 	writeCreds(curNow.Add(time.Hour))
 	curNow = curNow.Add(subUsageManualCool)
-	wantExpired()
+	wantHiddenExpired()
 	u.mu.Lock()
 	blocked = len(u.authBlocked)
 	u.mu.Unlock()
@@ -397,10 +403,10 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	// Both no-current and a first 404 discard the previous endpoint reading.
 	current.Store(false)
 	curNow = curNow.Add(subUsageManualCool)
-	wantExpired()
+	wantHiddenExpired()
 	missing.Store(true)
 	curNow = curNow.Add(subUsageManualCool)
-	wantExpired()
+	wantHiddenExpired()
 }
 
 func TestSubUsageClaudeEndpointErrorFallbackAndHide(t *testing.T) {
