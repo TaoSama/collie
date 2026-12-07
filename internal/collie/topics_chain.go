@@ -238,11 +238,14 @@ func (sp *Super) fileQuotedLocked(named string, re *Quote, reID ...string) {
 		return
 	}
 	inMem := map[string]bool{start.ID: startIdx >= 0}
+	// Stop backfilling at removed, non-main-thread, or non-talk ancestors so
+	// explicit replies never reach across a deleted message into earlier history.
 	walk := walkTopicAncestors(start, func(id string) *Entry {
 		q, idx := sp.entryLocked(id)
-		if q != nil {
-			inMem[q.ID] = idx >= 0
+		if !isTopicTalkEntry(q) {
+			return nil
 		}
+		inMem[q.ID] = idx >= 0
 		return q
 	}, sp.workerTopicLocked)
 	if len(walk.untagged) == 0 || !walk.resolved || (walk.topic != "" && walk.topic != named) {
