@@ -18,6 +18,7 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.sync.DecisionResult
+import io.github.taosama.collie.sync.MAX_NATIVE_CHOICES
 import io.github.taosama.collie.sync.nativeChoices
 import io.github.taosama.collie.ui.Routes
 import io.github.taosama.collie.ui.openHubRoute
@@ -68,9 +69,9 @@ internal fun PendingDecision.notificationActions(): List<DecisionAction> = when 
  * Resolves the notification buttons for [this] pending decision across all surfaces (ordinary
  * reminders, Xiaomi live island, and vivo SuperX):
  * - Valid check-only or 1..3 distinct-label options yield direct-submit [DecisionNotificationButton.Submit] buttons.
- * - Option lists that cannot fit as direct buttons (>3 options, colliding leading prefixes, or
- *   duplicate options) fall back to a single [DecisionNotificationButton.Open] button routed to
- *   this decision's deep link so the notification never loses its action area.
+ * - Option lists that cannot fit as direct buttons (>3 options or colliding leading prefixes) fall
+ *   back to a single [DecisionNotificationButton.Open] button routed to this decision's deep link
+ *   so the notification never loses its action area.
  * - Bare decisions with no options/check or malformed ids yield no buttons.
  */
 internal fun PendingDecision.notificationButtons(
@@ -88,7 +89,7 @@ internal fun PendingDecision.notificationButtons(
         }
         return listOf(DecisionNotificationButton.Open(openLabel, route))
     }
-    return if (options.any { it.isNotBlank() }) {
+    return if (options.size > MAX_NATIVE_CHOICES) {
         listOf(DecisionNotificationButton.Open(openLabel, route))
     } else {
         emptyList()

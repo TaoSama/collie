@@ -105,9 +105,10 @@ class DecisionNotificationActionsTest {
             PendingDecision("e18", options = sharedPrefixTwo).notificationButtons("已看", "打开决策"),
         )
 
-        // Malformed id or bare decision without options yields no buttons.
+        // Malformed id, duplicate 1..3 options, or bare decision without options yields no buttons.
         assertTrue(PendingDecision("bad-id", options = fourChoices).notificationButtons("已看", "打开决策").isEmpty())
-        assertTrue(PendingDecision("e19").notificationButtons("已看", "打开决策").isEmpty())
+        assertTrue(PendingDecision("e19", options = listOf("批准", "批准")).notificationButtons("已看", "打开决策").isEmpty())
+        assertTrue(PendingDecision("e20").notificationButtons("已看", "打开决策").isEmpty())
     }
 
     @Test fun failuresOpenTheWebAndConfirmedOrInFlightWritesDoNot() {
