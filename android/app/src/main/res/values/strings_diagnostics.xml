@@ -32,6 +32,7 @@
     <string name="companion_diagnostics_rom_android">Android</string>
     <string name="companion_diagnostics_battery_exempt">已豁免</string>
     <string name="companion_diagnostics_live_channel">实时动态通道</string>
+    <string name="companion_diagnostics_superx_channel">原子岛通道</string>
     <string name="companion_diagnostics_channel_missing">尚未建立</string>
     <string name="companion_diagnostics_service">保活前台服务</string>
     <string name="companion_diagnostics_running">运行中</string>

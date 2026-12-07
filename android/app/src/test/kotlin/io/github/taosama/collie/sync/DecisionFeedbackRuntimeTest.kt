@@ -123,4 +123,20 @@ class DecisionFeedbackRuntimeTest {
         assertTrue(manager.activeNotifications.none { it.tag?.startsWith("collie-decision-feedback/") == true })
         runtime.appScope.cancel()
     }
+
+    @Test
+    fun crossDeviceDecisionClosureWithdrawsUnconfirmedFeedbackThroughRender() = runBlocking {
+        val (runtime, session) = pairedRuntime()
+        val attempt = runtime.notifications.decisionFeedback.begin()
+        runtime.reportDecisionFeedback(session.scope, "e12", attempt, DecisionResult.UNVERIFIED)
+        assertEquals(1, feedbackCount())
+
+        // Decision answered on another device: fresh SUPER snapshot drops e12 from pending.
+        val closed = JSONObject().put("pending", JSONArray())
+        runtime.apply(session, runtime.nextVersion(session), mapOf(Feed.SUPER to closed))
+        runtime.renderSurfaces()
+
+        assertEquals(0, feedbackCount())
+        runtime.appScope.cancel()
+    }
 }

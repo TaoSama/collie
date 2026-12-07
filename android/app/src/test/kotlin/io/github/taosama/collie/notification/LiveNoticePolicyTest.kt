@@ -72,7 +72,16 @@ class LiveNoticePolicyTest {
         assertEquals("anomaly:task:tasks/lost.md", anomalyPlan.primary?.key)
         assertEquals(NoticeKind.Anomaly, anomalyPlan.primary?.kind)
         assertEquals(1, anomalyPlan.exclusiveAnomalies.size)
-        assertEquals(now.plus(Duration.ofMinutes(15)), anomalyPlan.nextChangeAt)
+        assertEquals(now.plus(noticeFreshness), anomalyPlan.nextChangeAt)
+
+        // When less than noticeFreshness remains in the 15m exclusive window, nextChangeAt hits that transition.
+        val nearDemotion = noticePlan(
+            withAnomaly,
+            settings,
+            now,
+            anomalyEnteredAt = mapOf("anomaly:task:tasks/lost.md" to now.minus(Duration.ofMinutes(12))),
+        )
+        assertEquals(now.plus(Duration.ofMinutes(3)), nearDemotion.nextChangeAt)
 
         // Past 15m with newer task progress: anomaly demotes and running group summary returns.
         val later = now.plus(Duration.ofMinutes(16))
@@ -368,6 +377,14 @@ class LiveNoticePolicyTest {
             assertTrue("anomaly:leader:lead" in partial.anomalyKeys())
         }
         assertEquals("anomaly:task:$path", noticePlan(snapshot, settings, now).primary?.key)
+    }
+
+    @Test
+    fun freshnessWindowTightenedToSevenMinutesToOutlastWorstCaseFullSync() {
+        assertEquals(Duration.ofMinutes(7), noticeFreshness)
+        val snapshot = fresh.copy(pending = listOf(PendingDecision("e42", check = true)))
+        assertEquals("decision:e42", noticePlan(snapshot, settings, now.plus(Duration.ofMinutes(6)).plusSeconds(59)).primary?.key)
+        assertNull(noticePlan(snapshot, settings, now.plus(Duration.ofMinutes(7))).primary)
     }
 
     private fun workflow(id: String, completed: Int, total: Int, updatedAt: Instant = now) = LeaderItem(

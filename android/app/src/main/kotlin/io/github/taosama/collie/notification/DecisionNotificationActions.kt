@@ -1,5 +1,6 @@
 package io.github.taosama.collie.notification
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
@@ -125,6 +126,18 @@ internal fun Notification.Builder.addDecisionButtons(
     }
 }
 
+internal fun isDeviceLocked(context: Context): Boolean =
+    context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
+
+internal fun decisionActionIntent(
+    context: Context,
+    scope: String,
+    action: DecisionAction,
+): Intent = Intent(context, DecisionNotificationActivity::class.java).setAction(ACTION)
+    .setData(decisionActionUri(scope, action))
+    .putExtra(CHOICE, action.choice)
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
 /**
  * PendingIntent that delivers one decision action to the translucent decision activity. The full
  * option text travels in the CHOICE extra so submission and the confirmation dialog keep the
@@ -135,13 +148,12 @@ internal fun decisionActionPendingIntent(
     context: Context,
     scope: String,
     action: DecisionAction,
-): PendingIntent {
-    val intent = Intent(context, DecisionNotificationActivity::class.java).setAction(ACTION)
-        .setData(decisionActionUri(scope, action))
-        .putExtra(CHOICE, action.choice)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-}
+): PendingIntent = PendingIntent.getActivity(
+    context,
+    0,
+    decisionActionIntent(context, scope, action),
+    PendingIntent.FLAG_IMMUTABLE,
+)
 
 internal data class ScopedNotificationDecision(val scope: String, val action: DecisionAction) {
     val route: String get() = requireNotNull(Routes.decision(action.id))
@@ -178,12 +190,82 @@ private fun requestFrom(intent: Intent): ScopedNotificationDecision? {
     return ScopedNotificationDecision.from(path[0], path[1], path[2], intent.getStringExtra(CHOICE))
 }
 
+internal class DecisionUnlockGate(
+    private val isLocked: () -> Boolean,
+    private val requestDismiss: (onSucceeded: () -> Unit, onAborted: () -> Unit) -> Boolean,
+    private val onSubmit: (ScopedNotificationDecision) -> Unit,
+    private val onAbort: () -> Unit,
+) {
+    private var pending: ScopedNotificationDecision? = null
+    var awaitingUnlock: Boolean = false
+        private set
+
+    fun handle(request: ScopedNotificationDecision) {
+        if (!isLocked()) {
+            pending = null
+            onSubmit(request)
+            return
+        }
+        pending = request
+        if (awaitingUnlock) return
+        awaitingUnlock = true
+        val started = requestDismiss(
+            {
+                awaitingUnlock = false
+                val ready = pending
+                pending = null
+                if (ready == null) return@requestDismiss
+                if (isLocked()) {
+                    onAbort()
+                } else {
+                    onSubmit(ready)
+                }
+            },
+            {
+                awaitingUnlock = false
+                pending = null
+                onAbort()
+            },
+        )
+        if (!started) {
+            awaitingUnlock = false
+            pending = null
+            onAbort()
+        }
+    }
+}
+
 class DecisionNotificationActivity : ComponentActivity() {
     private val dispatch: DecisionNotificationDispatch by viewModels()
+    private val unlockGate by lazy {
+        DecisionUnlockGate(
+            isLocked = { isDeviceLocked(this) },
+            requestDismiss = { onSucceeded, onAborted ->
+                val keyguard = getSystemService(KeyguardManager::class.java) ?: return@DecisionUnlockGate false
+                keyguard.requestDismissKeyguard(
+                    this,
+                    object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() {
+                            if (!isFinishing && !isDestroyed) onSucceeded()
+                        }
+
+                        override fun onDismissCancelled() = onAborted()
+
+                        override fun onDismissError() = onAborted()
+                    },
+                )
+                true
+            },
+            onSubmit = ::submit,
+            onAbort = {
+                if (dispatch.active.value == null && !isFinishing) finish()
+            },
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        submit(intent)
+        handleIntent(intent)
         val runtime = (application as CollieApplication).runtime
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -202,15 +284,19 @@ class DecisionNotificationActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        submit(intent)
+        handleIntent(intent)
     }
 
-    private fun submit(intent: Intent) {
+    private fun handleIntent(intent: Intent) {
         val request = requestFrom(intent)
         if (request == null) {
-            if (dispatch.active.value == null) finish()
+            if (dispatch.active.value == null && !unlockGate.awaitingUnlock) finish()
             return
         }
+        unlockGate.handle(request)
+    }
+
+    private fun submit(request: ScopedNotificationDecision) {
         val runtime = (application as CollieApplication).runtime
         dispatch.send(request, runtime.appScope, runtime::acknowledge, runtime::decide)
     }

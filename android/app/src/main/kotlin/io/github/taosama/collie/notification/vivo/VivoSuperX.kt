@@ -3,13 +3,11 @@ package io.github.taosama.collie.notification.vivo
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.util.Log
 import io.github.taosama.collie.R
 import io.github.taosama.collie.diagnostics.VIVO_OS_VERSION
 import io.github.taosama.collie.diagnostics.readRomProperties
-import io.github.taosama.collie.notification.actionKey
-import io.github.taosama.collie.notification.decisionActionUri
+import io.github.taosama.collie.notification.decisionActionIntent
 import io.github.taosama.collie.sync.DecisionAction
 import java.lang.reflect.InvocationTargetException
 
@@ -59,7 +57,7 @@ internal object VivoSuperX {
     // protocol limit; it happens to equal the product's native-choice cap (MAX_NATIVE_CHOICES).
     const val MAX_BUTTONS = 3
 
-    /** Base request code for the per-button decision broadcast PendingIntents (slot index added). */
+    /** Base request code for the per-button decision PendingIntents (slot index added). */
     const val BUTTON_REQUEST_BASE = 4200
 
     // Island layout ids.
@@ -310,22 +308,12 @@ internal fun superXDecisionPendingIntent(
     scope: String,
     action: DecisionAction,
     index: Int,
-): PendingIntent {
-    val intent = Intent(context, SuperXDecisionReceiver::class.java).apply {
-        setAction(SuperXDecisionReceiver.ACTION_SUPERX_DECISION)
-        data = decisionActionUri(scope, action)
-        putExtra(SuperXDecisionReceiver.EXTRA_SCOPE, scope)
-        putExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID, action.id)
-        putExtra(SuperXDecisionReceiver.EXTRA_ACTION_KEY, action.actionKey())
-        putExtra(SuperXDecisionReceiver.EXTRA_CHOICE, action.choice)
-    }
-    return PendingIntent.getBroadcast(
-        context,
-        VivoSuperX.BUTTON_REQUEST_BASE + index,
-        intent,
-        PendingIntent.FLAG_IMMUTABLE,
-    )
-}
+): PendingIntent = PendingIntent.getActivity(
+    context,
+    VivoSuperX.BUTTON_REQUEST_BASE + index,
+    decisionActionIntent(context, scope, action),
+    PendingIntent.FLAG_IMMUTABLE,
+)
 
 internal fun registerSuperXScenes(manager: NotificationManager, packageName: String): Boolean = try {
     val method = NotificationManager::class.java.getDeclaredMethod(

@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import io.github.taosama.collie.R
+import io.github.taosama.collie.notification.REMINDER_CHANNEL
 import io.github.taosama.collie.sync.DecisionResult
 import io.github.taosama.collie.ui.Routes
 import kotlinx.coroutines.CompletableDeferred
@@ -42,25 +43,52 @@ class SuperXDecisionFeedbackTest {
     private fun titles() = manager.activeNotifications.map { it.notification.extras.getString(Notification.EXTRA_TITLE) }
 
     @Test
-    fun unconfirmedTapPostsIndependentHighPriorityNoticeBackToTheDecision() {
-        feedback.report(scope, id, feedback.begin(), DecisionResult.STILL_OPEN, scope)
+    fun unconfirmedTapPostsRedactedReminderChannelNoticeWithTimeoutBackToTheDecision() {
+        feedback.report(scope, id, feedback.begin(), DecisionResult.STILL_OPEN, scope, decisionTitle = "确认发版")
 
         val posted = manager.activeNotifications.single()
         assertTrue(posted.tag.startsWith("collie-decision-feedback/"))
         assertTrue(posted.id !in setOf(1, 2, VivoSuperX.NOTIFICATION_ID))
         val notification = posted.notification
-        assertEquals(DECISION_FEEDBACK_CHANNEL, notification.channelId)
+        assertEquals(REMINDER_CHANNEL, notification.channelId)
         assertEquals(
-            NotificationManager.IMPORTANCE_HIGH,
-            manager.getNotificationChannel(DECISION_FEEDBACK_CHANNEL)?.importance,
+            NotificationManager.IMPORTANCE_DEFAULT,
+            manager.getNotificationChannel(REMINDER_CHANNEL)?.importance,
         )
+        assertEquals(null, manager.getNotificationChannel(LEGACY_DECISION_FEEDBACK_CHANNEL))
+        assertEquals(DECISION_FEEDBACK_TIMEOUT.toMillis(), notification.timeoutAfter)
+        assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
         assertEquals("操作未确认", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("打开 Collie 核对", notification.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("确认发版 · 打开 Collie 核对", notification.extras.getString(Notification.EXTRA_TEXT))
+        val publicVersion = requireNotNull(notification.publicVersion)
+        assertEquals(Notification.VISIBILITY_PUBLIC, publicVersion.visibility)
+        assertEquals("操作未确认", publicVersion.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("打开 Collie 核对", publicVersion.extras.getString(Notification.EXTRA_TEXT))
         assertTrue("no resubmission button", notification.actions.isNullOrEmpty())
         assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
         val intent = shadowOf(requireNotNull(notification.contentIntent)).savedIntent
         assertEquals("#/d/$id", Routes.route(intent))
         assertEquals(scope, Routes.expectedScope(intent))
+    }
+
+    @Test
+    fun reconcileWithdrawsUnconfirmedFeedbackWhenClosedElsewhereAndKeepsAlreadyClosed() {
+        val older = feedback.begin()
+        feedback.report(scope, id, older, DecisionResult.UNVERIFIED, scope, decisionTitle = "确认发版")
+        feedback.report(scope, "e13", feedback.begin(), DecisionResult.ALREADY_CLOSED, scope, decisionTitle = "旧确认")
+        feedback.report(scope, "e14", feedback.begin(), DecisionResult.STILL_OPEN, scope, decisionTitle = "仍在等待")
+
+        // e12 closed on another device; e14 stays open; e13 was explicit ALREADY_CLOSED feedback.
+        feedback.reconcile(scope, openDecisionIds = setOf("e14"))
+        assertEquals(listOf("这条确认已处理", "操作未确认"), titles())
+        assertEquals(
+            "仍在等待 · 打开 Collie 核对",
+            manager.activeNotifications.last().notification.extras.getString(Notification.EXTRA_TEXT),
+        )
+
+        // An older failure for the reconciled e12 cannot resurrect its notice.
+        feedback.report(scope, id, older, DecisionResult.STILL_OPEN, scope)
+        assertEquals(2, manager.activeNotifications.size)
     }
 
     @Test

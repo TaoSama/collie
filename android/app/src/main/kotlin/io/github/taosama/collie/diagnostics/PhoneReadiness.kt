@@ -33,11 +33,20 @@ internal data class PhoneReadiness(
     fun liveChannelNeedsAttention(liveEnabled: Boolean): Boolean =
         liveEnabled && rom != PhoneRom.ORIGIN_OS && notifications.liveChannelVisible == false
 
+    fun superXChannelNeedsAttention(liveEnabled: Boolean): Boolean =
+        liveEnabled && rom == PhoneRom.ORIGIN_OS && notifications.supportsVivoLive &&
+            notifications.superXChannelVisible == false
+
+    fun focusNeedsAttention(liveEnabled: Boolean): Boolean =
+        liveEnabled && rom.isXiaomi && notifications.focusAllowed == false
+
     fun hasIssues(remindersEnabled: Boolean, keepAliveEnabled: Boolean, liveEnabled: Boolean): Boolean =
         !notifications.notificationsEnabled ||
             (keepAliveEnabled && !notifications.keepAliveChannelVisible) ||
             (remindersEnabled && !notifications.reminderChannelVisible) ||
             liveChannelNeedsAttention(liveEnabled) ||
+            superXChannelNeedsAttention(liveEnabled) ||
+            focusNeedsAttention(liveEnabled) ||
             !batteryUnrestricted || backgroundRestricted || previousExit.needsAttention
 }
 

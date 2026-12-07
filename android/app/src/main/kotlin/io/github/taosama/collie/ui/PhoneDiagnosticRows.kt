@@ -80,6 +80,18 @@ internal fun PhoneDiagnosticRows(
         liveChannel,
         report.liveChannelNeedsAttention(settings.liveEnabled),
     ) { open(PhoneSettingsPage.LIVE_CHANNEL) }
+    if (report.rom == PhoneRom.ORIGIN_OS && report.notifications.supportsVivoLive) {
+        val superXChannel = when (report.notifications.superXChannelVisible) {
+            true -> DiagnosticChannel.ON
+            false -> DiagnosticChannel.OFF
+            null -> DiagnosticChannel.MISSING
+        }
+        ChannelRow(
+            R.string.companion_diagnostics_superx_channel,
+            superXChannel,
+            settings.liveEnabled,
+        ) { open(PhoneSettingsPage.SUPERX_CHANNEL) }
+    }
 
     val serviceStatus = when {
         running -> R.string.companion_diagnostics_running
@@ -128,7 +140,7 @@ internal fun PhoneDiagnosticRows(
     ) { open(PhoneSettingsPage.BACKGROUND_ACTIVITY) }
     details?.let {
         SystemDetailRows(it, network, now, open)
-        NotificationDetailRows(it, report.rom, open)
+        NotificationDetailRows(it, report, settings.liveEnabled, open)
     }
     ManualRows(report.rom, open)
     DiagnosticRow(
@@ -203,9 +215,11 @@ private fun SystemDetailRows(
 @Composable
 private fun NotificationDetailRows(
     details: PhoneDetails,
-    rom: PhoneRom,
+    report: PhoneReadiness,
+    liveEnabled: Boolean,
     open: (PhoneSettingsPage) -> Unit,
 ) {
+    val rom = report.rom
     val promotion = when (details.promoted) {
         true -> R.string.companion_diagnostics_promoted
         false -> R.string.companion_diagnostics_no_promotion
@@ -218,10 +232,12 @@ private fun NotificationDetailRows(
         healthy = details.promotionAllowed,
     ) { open(PhoneSettingsPage.PROMOTION) }
     if (rom.isXiaomi) {
+        val focusAllowed = details.focusAllowed ?: report.notifications.focusAllowed
         DiagnosticRow(
             R.string.companion_diagnostics_focus,
-            details.focusAllowed?.let(::toggleLabel) ?: R.string.companion_diagnostics_unknown,
-            healthy = details.focusAllowed == true,
+            focusAllowed?.let(::toggleLabel) ?: R.string.companion_diagnostics_unknown,
+            warning = liveEnabled && focusAllowed == false,
+            healthy = focusAllowed == true || (!liveEnabled && focusAllowed == false),
         ) { open(PhoneSettingsPage.NOTIFICATIONS) }
     } else if (rom == PhoneRom.ORIGIN_OS) {
         val detail = if (details.supportsVivoLive) R.string.companion_diagnostics_vivo_island_help

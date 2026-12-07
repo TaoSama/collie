@@ -19,7 +19,11 @@ data class NotificationSettings(
     val keepAliveEnabled: Boolean = true,
 )
 
-internal val noticeFreshness = Duration.ofMinutes(20)
+// Above the 5m SSE auth-recheck interval plus verifySession (20s REST timeout) and refresh (36s
+// budget) = 5m56s worst case, leaving ~64s margin so a quiet, healthy stream never expires
+// STATE/TASKS/COMPLETED, while catching stalled feeds ~3x faster alongside 20s decision resync
+// and 2m reminder renewal.
+internal val noticeFreshness: Duration = Duration.ofMinutes(7)
 private const val MAX_REMINDERS = 8
 
 private val terminalWorkflowStates = setOf("completed", "failed", "cancelled", "canceled")
@@ -68,7 +72,7 @@ internal data class Notice(
     fun isStale(now: Instant): Boolean = !now.isBefore(freshUntil)
 }
 
-private fun isFresh(fetchedAt: Instant?, now: Instant): Boolean =
+internal fun isFresh(fetchedAt: Instant?, now: Instant): Boolean =
     fetchedAt != null && now.isBefore(fetchedAt.plus(noticeFreshness))
 
 private val byUpdatedAt = compareBy(Notice::updatedAt)

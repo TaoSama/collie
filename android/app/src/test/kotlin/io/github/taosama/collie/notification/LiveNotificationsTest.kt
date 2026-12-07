@@ -102,13 +102,16 @@ class LiveNotificationsTest {
         assertEquals("Collie 正在后台同步", offlineBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(app.getString(R.string.ka_body_offline), offlineBar.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
 
-        // 3. Online but past 20m freshness: withdraws id=1; id=2 shows stale (>20m) copy.
+        // 3. Online but past freshness window: withdraws id=1; id=2 shows stale copy.
         now = start.plus(noticeFreshness).plusSeconds(1)
         notifications.render(freshSnapshot, scope, keepAliveRunning = true, offline = false)
-        assertNull("stale (>20m) must withdraw id=1", activeLive())
+        assertNull("stale notice must withdraw id=1", activeLive())
         val staleBar = requireNotNull(activeKeepAlive())
         assertEquals("Collie 正在后台同步", staleBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
-        assertEquals(app.getString(R.string.ka_body_stale), staleBar.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals(
+            app.getString(R.string.ka_body_stale, noticeFreshness.toMinutes()),
+            staleBar.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
 
         // 4. Authoritative empty snapshot (idle): withdraws id=1; id=2 shows idle copy.
         val emptyFresh = Dashboard(

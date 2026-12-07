@@ -391,7 +391,7 @@ class VivoSuperXNotifierLifecycleTest {
         assertEquals(record, extras.getInt(P + "changedRecord"))
         assertEquals(VivoSuperX.TEMPLATE_BUTTONS, extras.getInt(P + "template"))
         assertEquals(VivoSuperX.DISPLAY_BIT_STATUS_BAR, extras.getInt(P + "displays"))
-        assertTrue(extras.getBoolean(P + "showNotify"))
+        assertFalse(extras.getBoolean(P + "showNotify"))
         assertEquals(VivoSuperX.SCENE_NAVIGATION, extras.getString(P + "scene"))
 
         // Label-first capsule format ("待确认 %1$s").

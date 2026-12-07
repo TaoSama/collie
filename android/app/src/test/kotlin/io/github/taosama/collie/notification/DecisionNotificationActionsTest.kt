@@ -177,4 +177,55 @@ class DecisionNotificationActionsTest {
         assertEquals(DecisionResult.ACKNOWLEDGED, submission.result.await())
         assertTrue(dispatch.consume(submission))
     }
+
+    @Test fun unlockGateDefersSubmissionUntilKeyguardDismissSucceedsAndAbortsOnCancel() {
+        var locked = true
+        var dismissRequests = 0
+        var succeededCallback: (() -> Unit)? = null
+        var abortedCallback: (() -> Unit)? = null
+        val submitted = mutableListOf<ScopedNotificationDecision>()
+        var aborted = 0
+        val gate = DecisionUnlockGate(
+            isLocked = { locked },
+            requestDismiss = { onSucceeded, onAborted ->
+                dismissRequests++
+                succeededCallback = onSucceeded
+                abortedCallback = onAborted
+                true
+            },
+            onSubmit = { submitted += it },
+            onAbort = { aborted++ },
+        )
+
+        val first = ScopedNotificationDecision(scope, DecisionAction("e12", "同意"))
+        val latest = ScopedNotificationDecision(scope, DecisionAction("e12", "拒绝"))
+        gate.handle(first)
+        gate.handle(latest)
+        assertEquals(1, dismissRequests)
+        assertTrue("must not submit while locked", submitted.isEmpty())
+        assertTrue(gate.awaitingUnlock)
+
+        // Cancelled unlock aborts without submitting.
+        abortedCallback!!.invoke()
+        assertEquals(1, aborted)
+        assertTrue(submitted.isEmpty())
+        assertFalse(gate.awaitingUnlock)
+
+        // Unlock callback firing while still locked fails closed.
+        gate.handle(first)
+        succeededCallback!!.invoke()
+        assertEquals(2, aborted)
+        assertTrue(submitted.isEmpty())
+
+        // Genuine unlock submits the pending request.
+        gate.handle(latest)
+        locked = false
+        succeededCallback.invoke()
+        assertEquals(listOf(latest), submitted)
+
+        // Already unlocked submits immediately without asking keyguard.
+        gate.handle(first)
+        assertEquals(3, dismissRequests)
+        assertEquals(listOf(latest, first), submitted)
+    }
 }

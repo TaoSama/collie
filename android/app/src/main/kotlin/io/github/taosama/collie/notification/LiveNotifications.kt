@@ -2,7 +2,6 @@ package io.github.taosama.collie.notification
 
 import android.Manifest
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -12,8 +11,10 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.diagnostics.PhoneRom
 import io.github.taosama.collie.diagnostics.deviceRom
+import io.github.taosama.collie.notification.vivo.LEGACY_DECISION_FEEDBACK_CHANNEL
 import io.github.taosama.collie.notification.vivo.SuperXDecisionFeedback
 import io.github.taosama.collie.notification.vivo.SuperXPublishOutcome
+import io.github.taosama.collie.notification.vivo.VivoSuperX
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
 import java.time.Duration
 import java.time.Instant
@@ -31,6 +32,9 @@ data class NotificationPermissionStatus(
     val keepAliveChannelVisible: Boolean,
     val reminderChannelVisible: Boolean,
     val liveChannelVisible: Boolean?,
+    val superXChannelVisible: Boolean? = null,
+    val supportsVivoLive: Boolean = false,
+    val focusAllowed: Boolean? = null,
 )
 
 private data class Publication(
@@ -95,7 +99,7 @@ class LiveNotifications internal constructor(
         requireNotNull(app.getSystemService(NotificationManager::class.java)).also(::createChannels)
     }
     private val preferences = NotificationPreferences(app)
-    internal val decisionFeedback = SuperXDecisionFeedback(app)
+    internal val decisionFeedback = SuperXDecisionFeedback(app, romProvider)
     private val lastPublished = mutableMapOf<String, Publication>()
     private var lastPrimaryBoundaryKey: String? = null
 
@@ -128,6 +132,11 @@ class LiveNotifications internal constructor(
         keepAliveChannelVisible = notificationChannelEnabled(manager, KEEPALIVE_CHANNEL),
         reminderChannelVisible = notificationChannelEnabled(manager, REMINDER_CHANNEL),
         liveChannelVisible = notificationChannelVisibility(manager, LIVE_CHANNEL),
+        superXChannelVisible = if (supportsVivoLive) {
+            notificationChannelVisibility(manager, VivoSuperX.CHANNEL_ID)
+        } else null,
+        supportsVivoLive = supportsVivoLive,
+        focusAllowed = if (romProvider().isXiaomi) focusAllowedProvider(app) else null,
     )
 
     @Synchronized
@@ -146,6 +155,9 @@ class LiveNotifications internal constructor(
 
         val currentSettings = settings.value
         val now = nowProvider()
+        if (!offline && isFresh(snapshot.pendingFetchedAt, now)) {
+            decisionFeedback.reconcile(scope, snapshot.pending.mapTo(hashSetOf()) { it.id })
+        }
         val counts = snapshot.notificationCounts(now, offline)
         val barActive = keepAliveRunning && currentSettings.keepAliveEnabled
         val anomalyEnteredAt = stateEntered.sync(scope, snapshot.anomalyKeys(), now)
@@ -167,8 +179,8 @@ class LiveNotifications internal constructor(
         if (currentlyPromoted) observedPromotedLive = true
 
         val canPromote = canPromoteProvider(manager)
-        val promoteLive = canPromote && romProvider() != PhoneRom.ORIGIN_OS
         val focusAllowed = focusAllowedProvider(app)
+        val promoteLive = canPromote && romProvider() != PhoneRom.ORIGIN_OS && focusAllowed != false
         val focusKeys = if (focusAllowed == true) focusKeysProvider(app) else null
         val inFocusList = activeLive?.let { sbn -> focusKeys?.let { sbn.key in it } }
         if (inFocusList == true || focusAllowed == false) focusRecoveryAttempted = false
@@ -347,7 +359,7 @@ class LiveNotifications internal constructor(
                 notice = publication.notice,
                 scope = scope,
                 timeoutMillis = timeout,
-                deleteIntent = deleteIntent(app, scope, noticeDigest(publication.notice.key)),
+                deleteIntent = deleteIntent(app, scope, noticeDigest(publication.notice.key), publication.expiry),
                 useLargeBrandIcon = largeBrandIcon,
             )
             if (notify(tag, NOTICE_ID, notification)) {
@@ -472,24 +484,9 @@ class LiveNotifications internal constructor(
 
     private fun createChannels(manager: NotificationManager) {
         KeepAliveNotificationViews.ensureChannel(app)
-
-        val liveName = app.getString(R.string.notification_live_channel)
-        val live = manager.getNotificationChannel(LIVE_CHANNEL)
-            ?: NotificationChannel(LIVE_CHANNEL, liveName, NotificationManager.IMPORTANCE_LOW).apply {
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-                setShowBadge(false)
-            }
-        live.name = liveName
-        live.description = app.getString(R.string.notification_live_description)
-        manager.createNotificationChannel(live)
-
-        val reminderName = app.getString(R.string.notification_reminder_channel)
-        val reminders = manager.getNotificationChannel(REMINDER_CHANNEL)
-            ?: NotificationChannel(REMINDER_CHANNEL, reminderName, NotificationManager.IMPORTANCE_DEFAULT).apply {
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-            }
-        reminders.name = reminderName
-        reminders.description = app.getString(R.string.notification_reminder_description)
-        manager.createNotificationChannel(reminders)
+        ensureLiveChannel(app, manager)
+        ensureReminderChannel(app, manager)
+        manager.deleteNotificationChannel(LEGACY_DECISION_FEEDBACK_CHANNEL)
+        if (superxIsland.supported) superxIsland.ensureChannel()
     }
 }

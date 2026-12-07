@@ -9,6 +9,7 @@ import android.util.Log
 import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
 import io.github.taosama.collie.notification.LIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
+import io.github.taosama.collie.notification.vivo.VivoSuperX
 
 private const val ACTION_VIEW_ADVANCED_POWER_USAGE_DETAIL = "android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL"
 private const val ACTION_VIVO_AUTOSTART = "com.iqoo.secure.BGSTARTUPMANAGER"
@@ -17,7 +18,7 @@ private const val VIVO_PERMISSION_MANAGER = "com.vivo.permissionmanager"
 private const val ACTION_ZEN_MODE_SETTINGS = "android.settings.ZEN_MODE_SETTINGS"
 
 internal enum class PhoneSettingsPage {
-    NOTIFICATIONS, KEEPALIVE_CHANNEL, REMINDER_CHANNEL, LIVE_CHANNEL, PROMOTION,
+    NOTIFICATIONS, KEEPALIVE_CHANNEL, REMINDER_CHANNEL, LIVE_CHANNEL, SUPERX_CHANNEL, PROMOTION,
     BATTERY, BACKGROUND_ACTIVITY, POWER_SAVER, BACKGROUND_DATA, DND, AUTOSTART, RECENTS_LOCK, VENDOR_BATTERY, APP_DETAILS,
 }
 
@@ -43,7 +44,7 @@ internal fun openPhoneSettings(
 
 private val notificationPages = setOf(
     PhoneSettingsPage.KEEPALIVE_CHANNEL, PhoneSettingsPage.REMINDER_CHANNEL,
-    PhoneSettingsPage.LIVE_CHANNEL, PhoneSettingsPage.PROMOTION,
+    PhoneSettingsPage.LIVE_CHANNEL, PhoneSettingsPage.SUPERX_CHANNEL, PhoneSettingsPage.PROMOTION,
 )
 
 private fun launch(context: Context, page: PhoneSettingsPage, intent: Intent): Boolean = try {
@@ -63,6 +64,7 @@ private fun PhoneSettingsPage.intent(packageName: String, rom: PhoneRom): Intent
     PhoneSettingsPage.KEEPALIVE_CHANNEL -> channelIntent(packageName, KEEPALIVE_CHANNEL)
     PhoneSettingsPage.REMINDER_CHANNEL -> channelIntent(packageName, REMINDER_CHANNEL)
     PhoneSettingsPage.LIVE_CHANNEL -> channelIntent(packageName, LIVE_CHANNEL)
+    PhoneSettingsPage.SUPERX_CHANNEL -> channelIntent(packageName, VivoSuperX.CHANNEL_ID)
     PhoneSettingsPage.PROMOTION -> Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
     PhoneSettingsPage.BATTERY, PhoneSettingsPage.BACKGROUND_ACTIVITY ->

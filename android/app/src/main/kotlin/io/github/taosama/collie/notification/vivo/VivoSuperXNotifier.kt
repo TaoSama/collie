@@ -14,6 +14,7 @@ import io.github.taosama.collie.notification.NoticeCopy
 import io.github.taosama.collie.notification.NoticeKind
 import io.github.taosama.collie.notification.islandSubtitle
 import io.github.taosama.collie.notification.notificationButtons
+import io.github.taosama.collie.notification.notificationChannelEnabled
 import io.github.taosama.collie.notification.publicCopy
 import io.github.taosama.collie.notification.visibleCopy
 import io.github.taosama.collie.ui.Routes
@@ -113,13 +114,18 @@ internal class VivoSuperXNotifier(
         now: Instant = nowProvider(),
     ): SuperXPublishOutcome {
         if (!supported) return SuperXPublishOutcome.UNSUPPORTED
+        ensureChannel()
+        if (!notificationChannelEnabled(manager, VivoSuperX.CHANNEL_ID)) {
+            endCard()
+            activeTag = null
+            lastCard = null
+            return SuperXPublishOutcome.DEGRADED
+        }
         when (throttle.evaluate(scope, isNewActivityBoundary = isNewActivityBoundary, now = now)) {
             SuperXThrottleDecision.HANDOFF_EXPIRED -> {
-                if (activeTag != null || lastCard != null) {
-                    endCard()
-                    activeTag = null
-                    lastCard = null
-                }
+                endCard()
+                activeTag = null
+                lastCard = null
                 return SuperXPublishOutcome.DEGRADED
             }
             SuperXThrottleDecision.THROTTLED -> {
@@ -190,7 +196,6 @@ internal class VivoSuperXNotifier(
                 )
             }
             val lifecycle = clock.forTag(activeTag, tag)
-            ensureChannel()
             val card = LastCard(spec, notice.publicCopy(stale = false), cardClick, buttonIntents, capsuleBgColor)
             cardPoster(manager, buildCardNotification(card, lifecycle))
             activeTag = tag
@@ -231,6 +236,8 @@ internal class VivoSuperXNotifier(
             endCard()
             activeTag = null
             lastCard = null
+        } else if (supported) {
+            cancelCarrier()
         }
     }
 
@@ -241,6 +248,8 @@ internal class VivoSuperXNotifier(
             endCard()
             activeTag = null
             lastCard = null
+        } else if (supported) {
+            cancelCarrier()
         }
     }
 
@@ -260,7 +269,7 @@ internal class VivoSuperXNotifier(
     }
 
     fun isMirroring(tag: String): Boolean {
-        if (activeTag != tag) return false
+        if (activeTag != tag || !notificationChannelEnabled(manager, VivoSuperX.CHANNEL_ID)) return false
         return try {
             manager.activeNotifications.any { posted ->
                 posted.tag == VivoSuperX.TAG && posted.id == VivoSuperX.NOTIFICATION_ID
@@ -280,7 +289,7 @@ internal class VivoSuperXNotifier(
         withdrawnTag = null
     }
 
-    private fun ensureChannel() {
+    internal fun ensureChannel() {
         // Re-write name/description on every launch so localised labels stay current, matching
         // the ordinary notification channels; importance/visibility are fixed at creation.
         val channel = manager.getNotificationChannel(VivoSuperX.CHANNEL_ID)
@@ -448,7 +457,7 @@ internal class VivoSuperXNotifier(
 
         return Bundle().apply {
             putInt(p + "operation", lifecycle.operation)
-            putBoolean(p + "showNotify", true)
+            putBoolean(p + "showNotify", false)
             putInt(p + "template", template)
             putString(p + "scene", scene)
             putParcelable(p + "clickResp", cardClick)

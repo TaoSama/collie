@@ -52,6 +52,7 @@ internal fun phoneDetails(context: Context, rom: PhoneRom, supportsVivoLive: Boo
     val keepAlive = notifications.getNotificationChannel(KEEPALIVE_CHANNEL)
     val reminder = notifications.getNotificationChannel(REMINDER_CHANNEL)
     val live = notifications.getNotificationChannel(LIVE_CHANNEL)
+    val superX = if (supportsVivoLive) notifications.getNotificationChannel(VivoSuperX.CHANNEL_ID) else null
     val active = try {
         notifications.activeNotifications
     } catch (error: RuntimeException) {
@@ -79,7 +80,7 @@ internal fun phoneDetails(context: Context, rom: PhoneRom, supportsVivoLive: Boo
         metered = if (network.activeNetwork != null) network.isActiveNetworkMetered else null,
         interruptionFilter = notifications.currentInterruptionFilter,
         // An unspecified channel cannot establish the OEM package's lockscreen switch.
-        lockscreenHiddenChannels = listOfNotNull(keepAlive, reminder, live)
+        lockscreenHiddenChannels = listOfNotNull(keepAlive, reminder, live, superX)
             .count { it.lockscreenVisibility == Notification.VISIBILITY_SECRET },
         sampledAt = Instant.now(),
     )

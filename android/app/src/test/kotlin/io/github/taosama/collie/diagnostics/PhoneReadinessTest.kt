@@ -82,6 +82,43 @@ class PhoneReadinessTest {
     }
 
     @Test
+    fun disabledSuperXChannelWarnsOnlyWhenVivoLiveIsSupportedAndEnabled() {
+        val disabled = healthy.copy(
+            rom = PhoneRom.ORIGIN_OS,
+            notifications = permission.copy(supportsVivoLive = true, superXChannelVisible = false),
+        )
+        assertTrue(disabled.superXChannelNeedsAttention(liveEnabled = true))
+        assertTrue(disabled.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+        assertFalse(disabled.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = false))
+        assertFalse(
+            disabled.copy(notifications = disabled.notifications.copy(supportsVivoLive = false))
+                .hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true),
+        )
+        assertFalse(
+            disabled.copy(rom = PhoneRom.HYPER_OS)
+                .hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true),
+        )
+    }
+
+    @Test
+    fun disabledXiaomiFocusWarnsOnlyOnXiaomiWhenLiveIsEnabled() {
+        for (rom in PhoneRom.entries) {
+            val report = healthy.copy(
+                rom = rom,
+                notifications = permission.copy(focusAllowed = false),
+            )
+            val expected = rom.isXiaomi
+            assertEquals(expected, report.focusNeedsAttention(liveEnabled = true))
+            assertEquals(expected, report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+            assertFalse(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = false))
+        }
+        assertFalse(
+            healthy.copy(rom = PhoneRom.HYPER_OS, notifications = permission.copy(focusAllowed = null))
+                .hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true),
+        )
+    }
+
+    @Test
     fun mapsStandbyBucketThresholdsIncludingBatteryExemption() {
         val labels = mapOf(
             -1 to R.string.companion_diagnostics_unknown,

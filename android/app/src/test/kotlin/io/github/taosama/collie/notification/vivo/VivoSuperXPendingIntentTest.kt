@@ -1,9 +1,12 @@
 package io.github.taosama.collie.notification.vivo
 
 import android.app.Application
-import io.github.taosama.collie.notification.actionKey
+import android.content.Intent
+import io.github.taosama.collie.notification.DecisionNotificationActivity
+import io.github.taosama.collie.notification.decisionActionUri
 import io.github.taosama.collie.sync.DecisionAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -22,7 +25,7 @@ class VivoSuperXPendingIntentTest {
     private val context get() = RuntimeEnvironment.getApplication()
 
     @Test
-    fun eachSlotGetsItsOwnRequestCodeAndReceiverTarget() {
+    fun eachSlotGetsItsOwnRequestCodeAndDirectActivityTarget() {
         val action = DecisionAction("e12")
 
         listOf(0, 1, 2).forEach { index ->
@@ -30,37 +33,32 @@ class VivoSuperXPendingIntentTest {
             val shadow = shadowOf(pendingIntent)
 
             assertEquals(VivoSuperX.BUTTON_REQUEST_BASE + index, shadow.requestCode)
-            assertTrue("slot $index must be a broadcast", shadow.isBroadcast)
+            assertTrue("slot $index must launch activity directly without broadcast trampoline", shadow.isActivity)
+            assertFalse("slot $index must not be a broadcast", shadow.isBroadcast)
             assertTrue("slot $index must be immutable", shadow.isImmutable)
             val intent = shadow.savedIntent
             assertEquals(
-                SuperXDecisionReceiver::class.java.name,
+                DecisionNotificationActivity::class.java.name,
                 intent.component?.className,
             )
-            assertEquals(SuperXDecisionReceiver.ACTION_SUPERX_DECISION, intent.action)
-            assertEquals(scope, intent.getStringExtra(SuperXDecisionReceiver.EXTRA_SCOPE))
-            assertEquals("e12", intent.getStringExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID))
-            assertEquals(
-                action.actionKey(),
-                intent.getStringExtra(SuperXDecisionReceiver.EXTRA_ACTION_KEY),
-            )
-            assertNull(intent.getStringExtra(SuperXDecisionReceiver.EXTRA_CHOICE))
+            assertEquals("io.github.taosama.collie.action.DECIDE_NOTIFICATION", intent.action)
+            assertEquals(decisionActionUri(scope, action), intent.data)
+            assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+            assertNull(intent.getStringExtra("choice"))
         }
     }
 
     @Test
-    fun choiceButtonCarriesTheChoiceAndItsDigestKey() {
+    fun choiceButtonCarriesTheChoiceAndItsDigestUri() {
         val approve = DecisionAction("e13", "同意")
 
         val shadow = shadowOf(superXDecisionPendingIntent(context, scope, approve, 1))
 
         assertEquals(VivoSuperX.BUTTON_REQUEST_BASE + 1, shadow.requestCode)
+        assertTrue(shadow.isActivity)
         val intent = shadow.savedIntent
-        assertEquals("同意", intent.getStringExtra(SuperXDecisionReceiver.EXTRA_CHOICE))
-        assertEquals(
-            approve.actionKey(),
-            intent.getStringExtra(SuperXDecisionReceiver.EXTRA_ACTION_KEY),
-        )
+        assertEquals("同意", intent.getStringExtra("choice"))
+        assertEquals(decisionActionUri(scope, approve), intent.data)
     }
 
     @Test
@@ -78,13 +76,11 @@ class VivoSuperXPendingIntentTest {
             val next = superXDecisionPendingIntent(context, changedScope, changedAction, 0)
             assertNotEquals(first, next)
             val intent = shadowOf(next).savedIntent
-            assertEquals(changedScope, intent.getStringExtra(SuperXDecisionReceiver.EXTRA_SCOPE))
-            assertEquals(changedAction.id, intent.getStringExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID))
-            assertEquals(changedAction.choice, intent.getStringExtra(SuperXDecisionReceiver.EXTRA_CHOICE))
+            assertEquals(decisionActionUri(changedScope, changedAction), intent.data)
+            assertEquals(changedAction.choice, intent.getStringExtra("choice"))
         }
         val original = shadowOf(first).savedIntent
-        assertEquals(scope, original.getStringExtra(SuperXDecisionReceiver.EXTRA_SCOPE))
-        assertEquals(action.id, original.getStringExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID))
-        assertEquals(action.choice, original.getStringExtra(SuperXDecisionReceiver.EXTRA_CHOICE))
+        assertEquals(decisionActionUri(scope, action), original.data)
+        assertEquals(action.choice, original.getStringExtra("choice"))
     }
 }

@@ -6,7 +6,9 @@ import android.content.Intent
 import android.util.Log
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.notification.ScopedNotificationDecision
+import io.github.taosama.collie.notification.isDeviceLocked
 import io.github.taosama.collie.sync.DecisionResult
+import io.github.taosama.collie.sync.decisionTitle
 import io.github.taosama.collie.sync.reportDecisionFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -42,11 +44,23 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
         }
 
         val runtime = application.runtime
+        val (id, choice) = request.action
+        val title = runtime.decisionTitle(request.scope, id)
         val attempt = runtime.notifications.decisionFeedback.begin()
         val pendingResult = goAsync()
+        if (isDeviceLocked(context)) {
+            Log.i(VivoSuperX.LOG_TAG, "SuperX broadcast decision blocked while device locked id=$id")
+            runtime.appScope.launch {
+                try {
+                    runtime.reportDecisionFeedback(request.scope, id, attempt, DecisionResult.UNVERIFIED, title)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
         runtime.appScope.launch {
             try {
-                val (id, choice) = request.action
                 val result = awaitSuperXDecision(DECISION_WAIT_MILLIS) {
                     if (choice == null) runtime.acknowledge(id, request.scope) else runtime.decide(id, choice, request.scope)
                 }
@@ -55,7 +69,7 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
                     "SuperX decision submitted id=$id choice=${choice ?: "<ack>"} result=${result ?: "TIMEOUT"} " +
                         "scope=${request.scope.take(SCOPE_PREFIX_LENGTH)}…",
                 )
-                runtime.reportDecisionFeedback(request.scope, id, attempt, result)
+                runtime.reportDecisionFeedback(request.scope, id, attempt, result, title)
             } finally {
                 pendingResult.finish()
             }

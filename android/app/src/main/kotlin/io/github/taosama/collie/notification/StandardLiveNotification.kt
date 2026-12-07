@@ -29,7 +29,8 @@ internal object StandardLiveNotification {
     fun canPromote(manager: NotificationManager): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
         val channel = manager.getNotificationChannel(LIVE_CHANNEL)
-        if (channel != null && channel.importance <= NotificationManager.IMPORTANCE_MIN) return false
+        val groupBlocked = channel?.group?.let { manager.getNotificationChannelGroup(it)?.isBlocked } == true
+        if (channel != null && (channel.importance <= NotificationManager.IMPORTANCE_MIN || groupBlocked)) return false
         return manager.canPostPromotedNotifications()
     }
 

@@ -111,7 +111,7 @@ class KeepAliveNotificationViewsTest {
         val stale = KeepAliveNotificationViews.build(context, NotificationCounts(counts), offline = false)
         assertEquals("Collie 正在后台同步", stale.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(
-            context.getString(R.string.ka_body_stale),
+            context.getString(R.string.ka_body_stale, noticeFreshness.toMinutes()),
             stale.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
         )
         assertEquals("待同步", stale.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())

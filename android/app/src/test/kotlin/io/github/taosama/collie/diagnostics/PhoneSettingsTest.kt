@@ -8,6 +8,7 @@ import android.provider.Settings
 import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
 import io.github.taosama.collie.notification.LIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
+import io.github.taosama.collie.notification.vivo.VivoSuperX
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +31,7 @@ class PhoneSettingsTest {
             PhoneSettingsPage.KEEPALIVE_CHANNEL to KEEPALIVE_CHANNEL,
             PhoneSettingsPage.REMINDER_CHANNEL to REMINDER_CHANNEL,
             PhoneSettingsPage.LIVE_CHANNEL to LIVE_CHANNEL,
+            PhoneSettingsPage.SUPERX_CHANNEL to VivoSuperX.CHANNEL_ID,
         )
         channels.forEach { (page, channel) ->
             assertTrue(openPhoneSettings(context, page, PhoneRom.ANDROID))
@@ -165,7 +167,7 @@ class PhoneSettingsTest {
 
     @Test
     fun unavailableNotificationSubpageFallsBackToAppNotificationsFirst() {
-        for (page in listOf(PhoneSettingsPage.LIVE_CHANNEL, PhoneSettingsPage.PROMOTION)) {
+        for (page in listOf(PhoneSettingsPage.LIVE_CHANNEL, PhoneSettingsPage.SUPERX_CHANNEL, PhoneSettingsPage.PROMOTION)) {
             val context = SettingsContext { intent ->
                 if (intent.action != Settings.ACTION_APP_NOTIFICATION_SETTINGS) throw ActivityNotFoundException()
             }
