@@ -8,11 +8,13 @@
     const id = pending.id;
     const terminal = !!entry?.ask;
     const task = pending.task || entry?.ref;
-    const title = titleLine(pending.summary || entry?.text) || tx("wb.waitConfirm", "等待确认");
+    const rawTitle = titleLine(pending.summary || entry?.text);
+    const title = rawTitle || tx("wb.waitConfirm", "等待确认");
+    const canonicalTitle = rawTitle || "等待确认";
     const quote = entry?.re?.text ? { who: entry.re.who, text: entry.re.text } : null;
     const context = task ? [{ label: tx("wb.taskLabel", "任务"), text: task }] : [];
     return {
-      id, key: "decision:" + id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane, isWorker: terminal,
+      id, key: "decision:" + id, title, canonicalTitle, at: pending.at, kind: "need", pane: entry?.ask?.pane, isWorker: terminal,
       source: terminal ? tx("wb.srcSessionConfirm", "Collie · 会话确认") : task ? tx("wb.srcTaskConfirm", "Collie · 任务确认") : tx("wb.srcPending", "Collie · 待确认"),
       suggestion: pending.options?.length || entry?.ask?.choices?.length ? tx("wb.sugChoose", "需要你在原决策里选择") : tx("wb.sugReview", "需要你查看原决策"),
       tag: tx("wb.glancePending", "待你确认"),
