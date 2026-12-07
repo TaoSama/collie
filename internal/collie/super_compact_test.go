@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -53,12 +54,23 @@ func TestSuperSnapshotCompactEntriesZero(t *testing.T) {
 		At:  now.Add(-15 * time.Second),
 		Ask: &DialogAsk{Pane: "w2:p2", Sig: "sig-done", Done: &Answer{Choice: "允许", At: now.Add(-10 * time.Second)}},
 	}
+	// Answered quiet ask still carrying GraceUntil must stay private (matching receiptEntriesLocked).
+	quietAnsweredAsk := &Entry{
+		ID: st.nextID("e"), Role: "event", Thread: mainThread, Text: "private quiet dialog",
+		At: now.Add(-12 * time.Second),
+		Ask: &DialogAsk{
+			Pane:       "w3:p3",
+			Sig:        "sig-private-quiet",
+			GraceUntil: now.Add(15 * time.Second),
+			Done:       &Answer{Choice: "Continue", By: "byCollie", At: now.Add(-11 * time.Second)},
+		},
+	}
 	pendingEntry := &Entry{
 		ID: st.nextID("e"), Role: "collie", Thread: mainThread,
 		Text: "要继续发布吗？", At: now.Add(-5 * time.Second),
 		Options: []string{"继续", "取消"},
 	}
-	st.Entries = append(st.Entries, cardEntry, removedCard, oldAsk, newAsk, doneAsk, pendingEntry)
+	st.Entries = append(st.Entries, cardEntry, removedCard, oldAsk, newAsk, doneAsk, quietAnsweredAsk, pendingEntry)
 
 	s := &Server{}
 	sp := &Super{s: s, st: st}
@@ -149,10 +161,26 @@ func TestSuperSnapshotCompactEntriesZero(t *testing.T) {
 	if got := parsed.Activity.Dialogs["w2:p2"]; got.Sig != "sig-done" || !got.Done || !got.At.Equal(doneAsk.At) {
 		t.Fatalf("activity dialog w2:p2 = %+v, want sig-done done=true", got)
 	}
+	if _, leaked := parsed.Activity.Dialogs["w3:p3"]; leaked || strings.Contains(string(compactRaw), "sig-private-quiet") {
+		t.Fatalf("compact snapshot leaked answered quiet ask metadata: %s", compactRaw)
+	}
 }
 
 func TestStreamStateSuperNotBlockedBySlowState(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	sp.mu.Lock()
+	sp.st.Entries = append(sp.st.Entries, &Entry{
+		ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Text: "private quiet dialog",
+		At: now.Add(-10 * time.Second),
+		Ask: &DialogAsk{
+			Pane:       "w-quiet:p1",
+			Sig:        "sig-sse-quiet",
+			GraceUntil: now.Add(20 * time.Second),
+			Done:       &Answer{Choice: "Continue", By: "byCollie", At: now.Add(-9 * time.Second)},
+		},
+	})
+	sp.mu.Unlock()
 	e1, _ := sp.Reply(mainThread, "先确认这一条", "", []string{"继续", "取消"})
 
 	// Fake herdr whose workspace.list stalls until test cleanup, simulating a slow s.state().
@@ -206,6 +234,9 @@ func TestStreamStateSuperNotBlockedBySlowState(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = res.Body.Close() })
+	if got := res.Header.Get(sseHeartbeatHeader); got != "10" {
+		t.Fatalf("%s header = %q, want %q", sseHeartbeatHeader, got, "10")
+	}
 
 	superFrames := make(chan map[string]json.RawMessage, 8)
 	go func() {
@@ -240,6 +271,9 @@ func TestStreamStateSuperNotBlockedBySlowState(t *testing.T) {
 	case frame := <-superFrames:
 		if _, hasEntries := frame["entries"]; hasEntries {
 			t.Fatal("compact SSE super frame must omit entries")
+		}
+		if strings.Contains(string(frame["activity"]), "sig-sse-quiet") || strings.Contains(string(frame["activity"]), "w-quiet:p1") {
+			t.Fatalf("compact SSE super frame leaked answered quiet ask: %s", frame["activity"])
 		}
 		var pending []PendingItem
 		if err := json.Unmarshal(frame["pending"], &pending); err != nil {
@@ -279,32 +313,85 @@ func TestStreamStateSuperNotBlockedBySlowState(t *testing.T) {
 	}
 }
 
-func TestSuperStateBoundsLiveAgentsTimeout(t *testing.T) {
+func TestSuperStateSlowRouterAndWarmTimeoutFallback(t *testing.T) {
 	t.Parallel()
 	sp, _, _ := newPendingTestEnv(t)
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	routerDir := sp.routerDir()
+
+	// 1. Cold slow Herdr (2.2s, within 2–5s range) returning a working Router must NOT mark it asleep.
+	var delay atomic.Int64
+	delay.Store(int64(2200 * time.Millisecond))
+	var returnAgents atomic.Bool
+	returnAgents.Store(true)
+	releaseHung := make(chan struct{})
+	t.Cleanup(func() { close(releaseHung) })
 
 	sp.s.herdr = newHerdr("", "test", sp.dir)
 	sp.s.herdr.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go func() {
 			defer c2.Close()
-			select {
-			case <-release:
-			case <-ctx.Done():
+			sc := bufio.NewScanner(c2)
+			if !sc.Scan() {
+				return
 			}
+			var req struct {
+				ID     string `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(sc.Bytes(), &req)
+			d := time.Duration(delay.Load())
+			if d < 0 {
+				select {
+				case <-releaseHung:
+				case <-ctx.Done():
+				}
+				return
+			}
+			if d > 0 {
+				timer := time.NewTimer(d)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				}
+			}
+			agents := []map[string]any{}
+			if returnAgents.Load() {
+				agents = append(agents, map[string]any{
+					"pane_id": "w0:p1", "workspace_id": "w0", "cwd": routerDir,
+					"name": routerName, "agent": "claude", "agent_status": "working",
+				})
+			}
+			resp, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"agents": agents}})
+			_, _ = c2.Write(append(resp, '\n'))
 		}()
 		return c1, nil
 	}
 
+	viewSlow := sp.s.superState(t.Context())
+	if !viewSlow.Router.Alive || viewSlow.Router.Status != "working" || viewSlow.Router.PaneID != "w0:p1" {
+		t.Fatalf("2.2s slow response misreported Router: %+v", viewSlow.Router)
+	}
+
+	// 2. Once Router has been confirmed, a hung agent.list bounds at ~2s and preserves the confirmed Router view.
+	delay.Store(-1)
 	start := time.Now()
-	view := sp.s.superState(t.Context())
+	viewTimedOut := sp.s.superState(t.Context())
 	elapsed := time.Since(start)
 	if elapsed > superLiveAgentsTimeout+800*time.Millisecond {
-		t.Fatalf("superState took %s, expected <= ~%s", elapsed, superLiveAgentsTimeout)
+		t.Fatalf("warm superState took %s, expected <= ~%s", elapsed, superLiveAgentsTimeout)
 	}
-	if view.Router.Alive {
-		t.Fatalf("expected router asleep when liveAgents times out, got %+v", view.Router)
+	if !viewTimedOut.Router.Alive || viewTimedOut.Router.Status != "working" || viewTimedOut.Router.PaneID != "w0:p1" {
+		t.Fatalf("short timeout fabricated asleep Router instead of reusing last confirmed view: %+v", viewTimedOut.Router)
+	}
+
+	// 3. When Herdr confirms Router is gone, superState accurately reports asleep.
+	returnAgents.Store(false)
+	delay.Store(0)
+	viewAbsent := sp.s.superState(t.Context())
+	if viewAbsent.Router.Alive || viewAbsent.Router.Status != "asleep" {
+		t.Fatalf("confirmed absent Router = %+v, want alive=false status=asleep", viewAbsent.Router)
 	}
 }

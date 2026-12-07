@@ -59,6 +59,8 @@ type Super struct {
 	routerFailTold   bool      // the human heard about this run of failures
 	dreamFailAt      time.Time // the last dream that failed; the next waits a while
 	routerUsage      ctxUsage
+	routerLiveKnown  bool       // whether lastRouterLive reflects a confirmed agent.list
+	lastRouterLive   *liveAgent // most recently confirmed live Router agent (nil when confirmed absent)
 
 	closingRetiredRouters map[string]*retiredRouter
 

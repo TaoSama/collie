@@ -47,7 +47,21 @@ func (sp *Super) liveAgents(ctx context.Context) (map[string]liveAgent, bool) {
 	if !ok {
 		return nil, false
 	}
-	return sp.byName(list), true
+	byName := sp.byName(list)
+	sp.recordRouterLive(byName)
+	return byName, true
+}
+
+func (sp *Super) recordRouterLive(byName map[string]liveAgent) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.routerLiveKnown = true
+	if a, ok := byName[routerName]; ok {
+		cp := a
+		sp.lastRouterLive = &cp
+	} else {
+		sp.lastRouterLive = nil
+	}
 }
 
 func (sp *Super) agentList(ctx context.Context) ([]Agent, bool) {
