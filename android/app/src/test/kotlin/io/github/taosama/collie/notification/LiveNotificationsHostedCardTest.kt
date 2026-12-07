@@ -92,6 +92,7 @@ class LiveNotificationsHostedCardTest {
     private fun lastOperation() = posts.last().extras.getInt(p + "operation")
     private fun lastTemplate() = posts.last().extras.getInt(p + "template")
     private fun lastTitle() = posts.last().extras.getBundle(p + "baseInfos")?.getCharSequence(p + "baseInfos.title")?.toString()
+    private fun lastCapsule() = posts.last().extras.getBundle(p + "shortInfos")?.getString(p + "shortInfos.coreInfoShort")
     private fun lastSubText() = posts.last().extras.getBundle(p + "infos")?.getString(p + "infos.dirSubText")
     private fun keepAliveBar(): Notification = manager.activeNotifications.single {
         it.tag == null && it.id == KeepAliveNotificationViews.NOTIFICATION_ID
@@ -269,6 +270,38 @@ class LiveNotificationsHostedCardTest {
         now = flushAt
         render(snapshot)
         assertEquals("进行中 1", posts.last().extras.getBundle(p + "shortInfos")?.getString(p + "shortInfos.coreInfoShort"))
+    }
+
+    /** Review r2 P1: one of two shown anomalies expiring (2→1) ends the running capsule at once. */
+    @Test
+    fun anExpiredLeaderMustLeaveTheCapsuleEvenWhenATaskAnomalyRemains() =
+        assertPartialAnomalyExpiryEndsCard(start.minusSeconds(3_600), "进行中 1（异常 2）", "进行中 1（异常 1）")
+
+    /** Review r2 P1: the same 2→1 drop on an exclusive anomaly capsule. */
+    @Test
+    fun partiallyExpiredExclusiveAnomaliesEndTheCardAtOnce() =
+        assertPartialAnomalyExpiryEndsCard(start, "异常 2", "异常 1")
+
+    private fun assertPartialAnomalyExpiryEndsCard(enteredAt: Instant, before: String, after: String) {
+        store.sync(scope, setOf("anomaly:leader:lead", "anomaly:task:tasks/b.md"), enteredAt)
+        val superExpiry = start.plusSeconds(1)
+        val snapshot = running().copy(
+            tasks = running().tasks + TaskItem("tasks/b.md", title = "任务 B", status = "offline", updatedAt = start),
+            leaders = listOf(LeaderItem("lead", state = "uncertain", updatedAt = start)),
+            pendingFetchedAt = superExpiry.minus(noticeFreshness),
+        )
+        render(snapshot)
+        assertEquals(before, lastCapsule())
+
+        // SUPER expires (leader gone), TASKS and the running primary stay fresh.
+        now = superExpiry
+        assertEquals(flushAt, render(snapshot))
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertFalse(superXActive())
+
+        now = flushAt
+        render(snapshot)
+        assertEquals(after, lastCapsule())
     }
 
     /** Review r1 pre-existing: a transient withdrawal must not let the next card skip the window. */

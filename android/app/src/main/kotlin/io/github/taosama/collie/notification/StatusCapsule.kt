@@ -50,9 +50,15 @@ internal fun statusCapsuleText(
     available: Set<CountField> = CountField.entries.toSet(),
 ): String = selectStatusCapsule(counts, exclusiveAnomalyCount, available).text(context, totalAnomalyCount)
 
-/** Whether this capsule's copy shows an anomaly count (`异常 N` or `进行中 N（异常 M）`). */
-internal fun StatusCapsule.showsAnomaly(totalAnomalyCount: Int): Boolean =
-    tone == CapsuleTone.Anomaly || (tone == CapsuleTone.Running && totalAnomalyCount > 0)
+/**
+ * Anomaly count a capsule of this tone shows: exclusive ones for `异常 N`, all of them for
+ * `进行中 N（异常 M）`, otherwise 0.
+ */
+internal fun CapsuleTone.shownAnomalies(exclusiveAnomalyCount: Int, totalAnomalyCount: Int): Int = when (this) {
+    CapsuleTone.Anomaly -> exclusiveAnomalyCount
+    CapsuleTone.Running -> totalAnomalyCount
+    else -> 0
+}
 
 internal fun StatusCapsule.text(context: Context, totalAnomalyCount: Int): String = when (tone) {
     CapsuleTone.Pending -> context.getString(R.string.ka_capsule_pending, compactCount(count))

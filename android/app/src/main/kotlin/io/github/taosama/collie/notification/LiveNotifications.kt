@@ -43,7 +43,9 @@ private data class Publication(
     val runningMeta: String? = null,
     /** Count fields this card shows; an island card may not stay up once one expires. */
     val shownFields: Set<CountField> = emptySet(),
-    val showsAnomaly: Boolean = false,
+    /** Tone of the capsule shown, and the anomaly count it shows; a lower live count ends the card. */
+    val capsuleTone: CapsuleTone? = null,
+    val shownAnomalies: Int = 0,
 ) {
     val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
 
@@ -192,7 +194,8 @@ class LiveNotifications internal constructor(
                     runningMeta = counts.join(app, RUNNING_META_FIELDS).takeIf { running },
                     shownFields = setOfNotNull(selected.field) +
                         (if (running) RUNNING_META_FIELDS.filter(counts::has) else emptyList()),
-                    showsAnomaly = selected.showsAnomaly(plan.totalAnomalyCount),
+                    capsuleTone = selected.tone,
+                    shownAnomalies = selected.tone.shownAnomalies(plan.exclusiveAnomalies.size, plan.totalAnomalyCount),
                 )
             }
 
@@ -230,7 +233,7 @@ class LiveNotifications internal constructor(
                     primaryGroupName = plan.groupSummary.groups.firstOrNull()?.name,
                     hint = superxHint,
                     isNewActivityBoundary = isNewBoundary,
-                    hostable = previous?.canStayHosted(snapshot, counts, plan.totalAnomalyCount, now) == true,
+                    hostable = previous?.canStayHosted(snapshot, counts, plan, now) == true,
                     now = now,
                 )
             }
@@ -409,12 +412,13 @@ class LiveNotifications internal constructor(
 
     /**
      * Whether the SuperX card on screen may stay through the 10s window: its notice is fresh, a
-     * decision is still open with the same actions, and every count it shows (anomalies included)
-     * is still known.
+     * decision is still open with the same actions, and every count it shows is still known; an
+     * anomaly count may only stay while at least that many anomalies are still fresh.
      */
-    private fun Publication.canStayHosted(snapshot: Dashboard, counts: NotificationCounts, anomalies: Int, now: Instant): Boolean {
+    private fun Publication.canStayHosted(snapshot: Dashboard, counts: NotificationCounts, plan: NoticePlan, now: Instant): Boolean {
         val shown = notice.pending
-        return !notice.isStale(now) && shownFields.all(counts::has) && (!showsAnomaly || anomalies > 0) && (
+        val liveAnomalies = capsuleTone?.shownAnomalies(plan.exclusiveAnomalies.size, plan.totalAnomalyCount) ?: 0
+        return !notice.isStale(now) && shownFields.all(counts::has) && liveAnomalies >= shownAnomalies && (
             shown == null || snapshot.pending.any { it.id == shown.id && it.notificationActions() == shown.notificationActions() }
         )
     }
