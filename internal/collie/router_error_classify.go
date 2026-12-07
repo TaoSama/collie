@@ -30,6 +30,18 @@ func (c routerErrorClass) logLabel() string {
 	}
 }
 
+type httpPhraseEntry struct {
+	code int
+	re   *regexp.Regexp
+}
+
+func httpPhraseRule(code int, phrase string) httpPhraseEntry {
+	return httpPhraseEntry{
+		code: code,
+		re:   regexp.MustCompile(fmt.Sprintf(`(?i)(?:\b%d\s+(?:%s)\b|\b(?:%s)\s*\(%d\))`, code, phrase, phrase, code)),
+	}
+}
+
 var (
 	// Tier 1: explicitly labeled HTTP statuses always take priority over status
 	// phrases or parenthesized numbers elsewhere in the error body.
@@ -45,30 +57,42 @@ var (
 	// (e.g. "Request rejected (413)").
 	routerParenHTTPStatusRe = regexp.MustCompile(`(?i)\b(?:request\s+(?:failed|rejected)|api\s+error|http(?:\s+error)?|status(?:\s+code)?)\s*[:：]?\s*\(([45]\d{2})\)`)
 
-	// Tier 2b: standard HTTP status phrases paired with their matching code in
-	// either "<code> <phrase>" or "<phrase> (<code>)" order.
-	routerHTTPStatusPhrases = []struct {
-		code int
-		re   *regexp.Regexp
-	}{
-		{400, regexp.MustCompile(`(?i)(?:\b400\s+bad request\b|\bbad request\s*\(400\))`)},
-		{401, regexp.MustCompile(`(?i)(?:\b401\s+unauthorized\b|\bunauthorized\s*\(401\))`)},
-		{403, regexp.MustCompile(`(?i)(?:\b403\s+forbidden\b|\bforbidden\s*\(403\))`)},
-		{404, regexp.MustCompile(`(?i)(?:\b404\s+not found\b|\bnot found\s*\(404\))`)},
-		{405, regexp.MustCompile(`(?i)(?:\b405\s+method not allowed\b|\bmethod not allowed\s*\(405\))`)},
-		{408, regexp.MustCompile(`(?i)(?:\b408\s+request timeout\b|\brequest timeout\s*\(408\))`)},
-		{409, regexp.MustCompile(`(?i)(?:\b409\s+conflict\b|\bconflict\s*\(409\))`)},
-		{410, regexp.MustCompile(`(?i)(?:\b410\s+gone\b|\bgone\s*\(410\))`)},
-		{413, regexp.MustCompile(`(?i)(?:\b413\s+(?:payload|request entity|content) too large\b|\b(?:payload|request entity|content) too large\s*\(413\))`)},
-		{422, regexp.MustCompile(`(?i)(?:\b422\s+unprocessable(?: entity| content)?\b|\bunprocessable(?: entity| content)?\s*\(422\))`)},
-		{429, regexp.MustCompile(`(?i)(?:\b429\s+too many requests\b|\btoo many requests\s*\(429\))`)},
-		{451, regexp.MustCompile(`(?i)(?:\b451\s+unavailable for legal reasons\b|\bunavailable for legal reasons\s*\(451\))`)},
-		{500, regexp.MustCompile(`(?i)(?:\b500\s+internal server error\b|\binternal server error\s*\(500\))`)},
-		{501, regexp.MustCompile(`(?i)(?:\b501\s+not implemented\b|\bnot implemented\s*\(501\))`)},
-		{502, regexp.MustCompile(`(?i)(?:\b502\s+bad gateway\b|\bbad gateway\s*\(502\))`)},
-		{503, regexp.MustCompile(`(?i)(?:\b503\s+service unavailable\b|\bservice unavailable\s*\(503\))`)},
-		{504, regexp.MustCompile(`(?i)(?:\b504\s+gateway timeout\b|\bgateway timeout\s*\(504\))`)},
-		{529, regexp.MustCompile(`(?i)(?:\b529\s+overloaded\b|\boverloaded\s*\(529\))`)},
+	// Tier 2b: standard RFC 9110 (plus 429/431/451/529) HTTP status phrases
+	// paired with their matching code in either "<code> <phrase>" or
+	// "<phrase> (<code>)" order.
+	routerHTTPStatusPhrases = []httpPhraseEntry{
+		httpPhraseRule(400, `bad request`),
+		httpPhraseRule(401, `unauthorized`),
+		httpPhraseRule(402, `payment required`),
+		httpPhraseRule(403, `forbidden`),
+		httpPhraseRule(404, `not found`),
+		httpPhraseRule(405, `method not allowed`),
+		httpPhraseRule(406, `not acceptable`),
+		httpPhraseRule(407, `proxy authentication required`),
+		httpPhraseRule(408, `request timeout`),
+		httpPhraseRule(409, `conflict`),
+		httpPhraseRule(410, `gone`),
+		httpPhraseRule(411, `length required`),
+		httpPhraseRule(412, `precondition failed`),
+		httpPhraseRule(413, `(?:payload|request entity|content) too large`),
+		httpPhraseRule(414, `(?:uri|request-uri) too long`),
+		httpPhraseRule(415, `unsupported media type`),
+		httpPhraseRule(416, `(?:range|requested range) not satisfiable`),
+		httpPhraseRule(417, `expectation failed`),
+		httpPhraseRule(421, `misdirected request`),
+		httpPhraseRule(422, `unprocessable(?: entity| content)?`),
+		httpPhraseRule(426, `upgrade required`),
+		httpPhraseRule(428, `precondition required`),
+		httpPhraseRule(429, `too many requests`),
+		httpPhraseRule(431, `request header fields too large`),
+		httpPhraseRule(451, `unavailable for legal reasons`),
+		httpPhraseRule(500, `internal server error`),
+		httpPhraseRule(501, `not implemented`),
+		httpPhraseRule(502, `bad gateway`),
+		httpPhraseRule(503, `service unavailable`),
+		httpPhraseRule(504, `gateway timeout`),
+		httpPhraseRule(505, `http version not supported`),
+		httpPhraseRule(529, `overloaded`),
 	}
 
 	routerRegionErrRe = regexp.MustCompile(`(?i)(?:user\s+location\s+is\s+not\s+supported(?:\s+for\s+the\s+api\s+use)?|location\s+is\s+not\s+supported|region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported|location_not_supported|region_restricted|当前网络出口落在了该引擎不支持的地区|当前地区不支持|所在地区不支持)`)
@@ -189,7 +213,7 @@ func classifyRouterFailure(msg string) (routerErrorClass, agentStop) {
 				return routerErrPermanent, stopPayload
 			}
 			return routerErrPermanent, stopBlip
-		case code == 401 || code == 403:
+		case code == 401 || code == 402 || code == 403 || code == 407:
 			return routerErrPermanent, stopHandOff
 		case code == 429:
 			return routerErrServerTransient, stopQuota
@@ -226,6 +250,26 @@ func classifyRouterFailure(msg string) (routerErrorClass, agentStop) {
 func classifyRouterTurnError(msg string) routerErrorClass {
 	class, _ := classifyRouterFailure(msg)
 	return class
+}
+
+// routerTurnFailClass returns the compact persisted classification tag stored
+// on routerTurn so turn.problem() stays consistent with the unclipped diagnosis
+// while never revealing private turn details beyond 413 payload notices.
+func routerTurnFailClass(class routerErrorClass, kind agentStop, private bool) string {
+	if kind == stopPayload {
+		return "payload"
+	}
+	if private {
+		return "redacted"
+	}
+	switch class {
+	case routerErrRegionTransient:
+		return "region"
+	case routerErrPermanent:
+		return "permanent"
+	default:
+		return "transient"
+	}
 }
 
 func routerRetrySchedule(class routerErrorClass) []time.Duration {

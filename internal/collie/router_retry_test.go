@@ -100,6 +100,12 @@ func TestClassifyRouterTurnErrorFourTiersAndPrecedence(t *testing.T) {
 		{"API Error: (403 Forbidden)", routerErrPermanent, stopHandOff},
 		{"API Error: 404 model not found", routerErrPermanent, stopBlip},
 		{"API Error: Not Found (404)", routerErrPermanent, stopBlip},
+		{"API Error: Unsupported Media Type (415)", routerErrPermanent, stopBlip},
+		{"Error: 415 Unsupported Media Type", routerErrPermanent, stopBlip},
+		{"API Error: Payment Required (402)", routerErrPermanent, stopHandOff},
+		{"API Error: 414 URI Too Long", routerErrPermanent, stopBlip},
+		{"API Error: Request Header Fields Too Large (431)", routerErrPermanent, stopBlip},
+		{"API Error: HTTP Version Not Supported (505)", routerErrServerTransient, stopBlip},
 		{"API Error: Request rejected (410); region is not supported", routerErrPermanent, stopBlip},
 		{"API Error: 451 Unavailable For Legal Reasons; region is not supported", routerErrPermanent, stopBlip},
 		{"API Error: 400 invalid_request_error", routerErrPermanent, stopBlip},
@@ -310,6 +316,11 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			{"compact API Error:(413) payload notice", "API Error:(413)", 0, true},
 			{"text-prefixed Content Too Large (413) payload notice", "API Error: Content Too Large (413)", 0, true},
 			{"text-prefixed Not Found (404) zero retry", "API Error: Not Found (404)", 0, false},
+			{"text-prefixed Unsupported Media Type (415) zero retry", "API Error: Unsupported Media Type (415)", 0, false},
+			{"forward Error: 415 Unsupported Media Type zero retry", "Error: 415 Unsupported Media Type", 0, false},
+			{"long >240B diagnostic with trailing HTTP 503 after Not Found (404)", "API Error: previous check Not Found (404); " + strings.Repeat("diag ", 52) + "; HTTP 503 Service Unavailable", 20 * time.Second, false},
+			{"long >240B diagnostic with trailing HTTP 413 Content Too Large", "API Error: upload staging " + strings.Repeat("detail ", 40) + "; HTTP 413 Content Too Large", 0, true},
+			{"long >240B 400 diagnostic with trailing region wording", "API Error: 400 " + strings.Repeat("context ", 36) + "; User location is not supported for the API use", 2500 * time.Millisecond, false},
 			{"parenthesized 413 payload notice", "API Error: Request rejected (413)", 0, true},
 		} {
 			t.Run("settled/"+tc.name, func(t *testing.T) {
@@ -339,6 +350,9 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 				if tc.wantWait == 0 {
 					if sp.routerTurn == nil || !sp.routerTurn.Alerted || !sp.routerTurn.RetryAt.IsZero() {
 						t.Fatalf("expected 0-retry permanent turn: %+v", sp.routerTurn)
+					}
+					if sp.routerProblem == "" {
+						t.Fatalf("expected non-empty routerProblem for permanent error: %+v", sp.routerTurn)
 					}
 					return
 				}
@@ -377,5 +391,31 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 				}
 			})
 		}
+
+		// Verify persisted FailClass survives SQLite reload after clipping a >240B 413 diagnostic.
+		t.Run("long 413 FailClass persists across hub restart", func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			cur := time.Date(2026, 12, 7, 19, 0, 0, 0, time.UTC)
+			sp.nowFn = func() time.Time { return cur }
+			pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
+			p := f.panes[pane]
+			p.sim = true
+			if _, _, err := sp.sayLocked("work", "", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			sp.tick(t.Context())
+			long413 := "■ API Error: upload staging " + strings.Repeat("detail ", 40) + "; HTTP 413 Content Too Large\n❯"
+			p.sim, p.status, p.screen = false, "idle", long413
+			cur = cur.Add(5 * time.Second)
+			sp.routerSettled(t.Context(), pane)
+			if sp.routerProblem != routerPayloadStopNotice || sp.routerTurn.FailClass != "payload" {
+				t.Fatalf("before reload: problem=%q failClass=%q", sp.routerProblem, sp.routerTurn.FailClass)
+			}
+			reopened := reopenRouterHub(t, sp)
+			if reopened.routerProblem != routerPayloadStopNotice {
+				t.Fatalf("after reload: problem=%q, want %q", reopened.routerProblem, routerPayloadStopNotice)
+			}
+		})
 	})
 }

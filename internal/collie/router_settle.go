@@ -60,9 +60,20 @@ func isRouterStopBody(s string) bool {
 // an explicit CLI stop after the reply can still be a real failure.
 // Non-fatal CLI warnings and their tree-indented continuations are skipped.
 func routerScreenError(screen string, replied bool) (string, agentStop) {
+	fullMsg, _, kind := routerScreenErrorFull(screen, replied)
+	if fullMsg == "" {
+		return "", stopBlip
+	}
+	return clip(fullMsg, 240), kind
+}
+
+// routerScreenErrorFull returns the unclipped diagnostic line together with
+// its classification so trailing explicit HTTP statuses past 240 bytes are
+// never lost before retry/notice decisions.
+func routerScreenErrorFull(screen string, replied bool) (string, routerErrorClass, agentStop) {
 	if _, msg, _, _ := sendError(screen); msg != "" {
-		_, kind := classifyRouterFailure(msg)
-		return clip(msg, 240), kind
+		class, kind := classifyRouterFailure(msg)
+		return msg, class, kind
 	}
 	lines := strings.Split(screen, "\n")
 	top, bottom, framed := claudePromptRules(lines)
@@ -149,10 +160,10 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 		}
 	}
 	if msg != "" && last < tailLines {
-		_, kind := classifyRouterFailure(msg)
-		return clip(msg, 240), kind
+		class, kind := classifyRouterFailure(msg)
+		return msg, class, kind
 	}
-	return "", stopBlip
+	return "", routerErrServerTransient, stopBlip
 }
 
 // The idle state is sampled by tick before it sends any new prompts.
@@ -184,25 +195,25 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			break
 		}
 	}
-	rawMsg, _ := routerScreenError(rr.Text, replied)
-	if rawMsg == "" {
+	fullMsg, class, kind := routerScreenErrorFull(rr.Text, replied)
+	if fullMsg == "" {
 		if sp.finishRouterTurnLocked(turn) {
 			sp.routerProblem = ""
 		}
 		return
 	}
-	class, kind := classifyRouterFailure(rawMsg)
-	locked429 := isLockedAccount429(rawMsg)
+	locked429 := isLockedAccount429(fullMsg)
 	waits := routerRetrySchedule(class)
 	retryable := len(waits) > 0
 
-	msg := rawMsg
+	msg := clip(fullMsg, 240)
 	if private {
 		msg = "Agent API error"
 		if kind == stopPayload {
 			msg = "413 Payload Too Large"
 		}
 	}
+	failClass := routerTurnFailClass(class, kind, private)
 
 	now := sp.now()
 	if retryable && !turn.RetryAt.IsZero() {
@@ -212,11 +223,11 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 	canRetry := retryable && turn.Retries < len(waits)
-	if !canRetry && turn.Alerted && turn.FailReason == msg {
+	if !canRetry && turn.Alerted && turn.FailReason == msg && turn.FailClass == failClass {
 		return
 	}
 	next := *turn
-	next.Failed, next.FailReason = true, msg
+	next.Failed, next.FailReason, next.FailClass = true, msg, failClass
 	next.Alerted = !canRetry
 	var notice *Entry
 	if canRetry {
@@ -238,7 +249,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			attempts = 0
 		}
 		log.Printf("router %s error surfaced (retries=%d): %s", class.logLabel(), attempts, msg)
-		text := formatRouterErrorNotice(rawMsg, msg, kind, class, attempts, private)
+		text := formatRouterErrorNotice(fullMsg, msg, kind, class, attempts, private)
 		dup := false
 		for i := len(sp.st.Entries) - 1; i >= 0 && i >= len(sp.st.Entries)-6; i-- {
 			if e := sp.st.Entries[i]; e.Role == "event" && e.Ref == routerName && e.Tone == "error" && e.Text == text && now.Sub(e.At) < 10*time.Minute {

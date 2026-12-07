@@ -20,6 +20,7 @@ type routerTurn struct {
 	Rejected           []string  `json:"rejected,omitempty"` // queued batch explicitly rejected by the CLI
 	Failed             bool      `json:"failed,omitempty"`
 	FailReason         string    `json:"fail_reason,omitempty"`
+	FailClass          string    `json:"fail_class,omitempty"` // persisted classification from unclipped diagnostic
 	Retries            int       `json:"retries,omitempty"`
 	RetryAt            time.Time `json:"retry_at,omitzero"`
 	Handoff            string    `json:"handoff,omitempty"`
@@ -239,18 +240,26 @@ func (turn *routerTurn) withoutRejected() *routerTurn {
 }
 
 func (turn *routerTurn) problem() string {
-	class, kind := classifyRouterFailure(turn.FailReason)
 	switch {
 	case turn.HandoffUnconfirmed:
 		return "无法确认新会话收到了交接清单。可以换 Agent 重试。"
-	case turn.Alerted && kind == stopPayload:
-		return routerPayloadStopNotice
-	case turn.Alerted && class == routerErrRegionTransient:
-		return "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。"
-	case turn.Alerted:
-		return "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。"
-	default:
+	case !turn.Alerted:
 		return ""
+	case turn.FailClass == "payload":
+		return routerPayloadStopNotice
+	case turn.FailClass == "region":
+		return "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。"
+	case turn.FailClass != "":
+		return "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。"
+	}
+	class, kind := classifyRouterFailure(turn.FailReason)
+	switch {
+	case kind == stopPayload:
+		return routerPayloadStopNotice
+	case class == routerErrRegionTransient:
+		return "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。"
+	default:
+		return "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。"
 	}
 }
 

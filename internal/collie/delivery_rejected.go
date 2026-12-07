@@ -83,12 +83,14 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 		class, kind := classifyRouterFailure(rawReason)
 		waits := routerRetrySchedule(class)
 		private := next.RedactError || slices.ContainsFunc(list, privateRouterEvent)
+		reason = clip(rawReason, 240)
 		if private {
 			reason = "Agent API error"
 			if kind == stopPayload {
 				reason = "413 Payload Too Large"
 			}
 		}
+		failClass := routerTurnFailClass(class, kind, private)
 		if len(waits) > 0 && next.Retries < len(waits) {
 			wait := waits[next.Retries]
 			next.Retries++
@@ -107,7 +109,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			}
 			next.Rejected = nil
 			next.RetryAt = time.Time{}
-			next.Failed, next.Alerted, next.FailReason = true, true, reason
+			next.Failed, next.Alerted, next.FailReason, next.FailClass = true, true, reason, failClass
 			log.Printf("router rejected delivery surfaced (%s, retries=%d): %s", class.logLabel(), attempts, reason)
 			text := formatRouterErrorNotice(rawReason, reason, kind, class, attempts, private)
 			notice = &Entry{Role: "event", Thread: mainThread, At: now, Ref: routerName, Tone: "error", Text: text}
