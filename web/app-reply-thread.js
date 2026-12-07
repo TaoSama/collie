@@ -158,7 +158,7 @@ collieApp.register(function* (shared) {
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !(shared.runOpen || borrower?.isOpen()) || (0, shared.composing)(e) || (0, shared.$)("#app").classList.contains("has-file")) return;
     const taskPopoverOpen = !shared.taskPanel.hidden && !shared.taskDock.pinned;
-    if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus.openId || document.querySelector("dialog[open]")) return;
+    if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus.openId || document.querySelector("dialog[open], #ptx-bar:not([hidden]) .ptx-bar-panel")) return;
     dismissRun();
   });
   let runDragW = 0;
