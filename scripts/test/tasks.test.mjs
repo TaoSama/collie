@@ -36,7 +36,7 @@ test("the task dock restores the pin and width after navigation and reload, unti
       focus() { focused = this; },
     };
   }
-  let focused, narrow = false, composerTop = 850;
+  let focused, narrow = false, composerTop = 850, composerOuterTop = 782;
   const settings = new Map([["taskDockWidth", 399]]);
   const panel = element(), handle = element(), opener = element();
   panel.offsetTop = 40;
@@ -46,7 +46,8 @@ test("the task dock restores the pin and width after navigation and reload, unti
     "#v-collie > .chatbg": element({ top: 100 }),
     "#task-panel": panel, "#task-dock-handle": handle, "#task-btn": opener,
     "#task-dock-restore": element(),
-    "#super-composer": element(), ".cbox": { getBoundingClientRect: () => ({ top: composerTop }) },
+    "#super-composer": { ...element(), getBoundingClientRect: () => ({ top: composerOuterTop }) },
+    ".cbox": { getBoundingClientRect: () => ({ top: composerTop }) },
   };
   const layout = nodes["#v-collie"].style;
   layout.setProperty = (key, value) => layout.set(key, value);
@@ -73,7 +74,7 @@ test("the task dock restores the pin and width after navigation and reload, unti
   dock = loadDock();
   assert.equal(dock.canRestore(), false);
   dock.syncPanel();
-  assert.equal(layout.get("--task-panel-height"), "758px");
+  assert.equal(layout.get("--task-panel-height"), "690px");
   dock.activate("pin");
   assert.equal(layout.get("--task-dock-top"), "112px");
   assert.equal(layout.get("--task-panel-height"), "726px");

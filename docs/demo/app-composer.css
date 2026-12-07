@@ -122,6 +122,8 @@
   box-shadow: var(--shadow-lg); padding: 4px; animation: pending-up .14s ease-out;
 }
 .pending-list:has(.pending-group) { max-height: min(304px, calc(var(--vh) * .38)); }
+#super-composer:has(#ptx-bar:not([hidden])) .pending-list { bottom: calc(100% + 42px); }
+#super-composer:has(#ptx-bar:not([hidden]) .ptx-bar-note) .pending-list { bottom: calc(100% + 68px); }
 .pending-group + .pending-group, .pending-group + .is-pin { border-top: var(--bw) solid var(--line); }
 .pending-group-title {
   display: flex; gap: 6px; align-items: center; padding: 3px 10px 1px;
@@ -152,6 +154,13 @@ a.pending-jump { padding-right: 10px; }
   .pending-list { max-height: min(196px, 38vh); }
   .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
   .pending-item .pending-x { width: 32px; height: 32px; }
+}
+@media (max-height: 500px) and (pointer: coarse) {
+  .pending-list, .pending-list:has(.pending-group) { max-height: max(96px, calc(var(--vh) - 260px)); }
+}
+@media (max-width: 440px) {
+  .pending-wrap.multi-bucket :is(.pending-sep, .pending-sum) { display: none; }
+  .pending-wrap.multi-bucket .pending-label { flex: 1 1 auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pending-chev { transition: none; }

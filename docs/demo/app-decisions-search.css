@@ -21,6 +21,15 @@
 .decided button { flex: none; border: 0; background: none; color: var(--t-meta); font-size: var(--fs-lead); line-height: 1; padding: 4px 8px; cursor: pointer; }
 .decided button:hover { color: var(--fg); }
 @media (pointer: coarse) { .decided button { min-width: 44px; min-height: 44px; margin: -8px -4px -8px 0; } }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
+       (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  .main:has(> #v-collie:not([hidden])) > .decided {
+    top: calc(env(safe-area-inset-top) + var(--collie-head-h, 64px) + 8px);
+  }
+  .main:has(> #v-collie:not([hidden]) > .d-head .hdr-slots:not([hidden])) > .decided {
+    top: calc(env(safe-area-inset-top) + var(--collie-head-h, 114px) + 8px);
+  }
+}
 .ask-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 0; font-size: var(--fs-small); color: var(--t-meta); }
 .ask-head > * { white-space: nowrap; flex: none; }
 .ask-head > .who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
