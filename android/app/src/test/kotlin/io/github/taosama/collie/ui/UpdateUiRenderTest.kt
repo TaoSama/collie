@@ -93,6 +93,18 @@ class UpdateUiRenderTest {
                 )
             }
         }
+        renderAndMaybeSave("impl-header-393-f13.png", widthDp = 393, fontScale = 1.3f) {
+            Column(Modifier.fillMaxWidth().background(collieColors.bg)) {
+                HomeHeader(
+                    state = CompanionState(status = SyncStatus.OFFLINE, lastSyncAt = now),
+                    now = now,
+                    syncing = false,
+                    onSync = {},
+                    onOpenWeb = {},
+                    onSettings = {},
+                )
+            }
+        }
         renderAndMaybeSave("impl-header-360-f13.png", widthDp = 360, fontScale = 1.3f) {
             Column(Modifier.fillMaxWidth().background(collieColors.bg)) {
                 HomeHeader(

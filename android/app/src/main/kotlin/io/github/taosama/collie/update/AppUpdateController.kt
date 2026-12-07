@@ -294,7 +294,7 @@ internal class AppUpdateController internal constructor(
     }
 
     internal fun onPendingUserAction(sessionId: Int, confirmIntent: Intent) {
-        if (!matchesActiveSession(sessionId)) return
+        if (!matchesActiveSession(sessionId, terminal = false)) return
         val current = _state.value as? AppUpdateState.WaitingSystemConfirm ?: return
         pendingConfirmIntent = confirmIntent
         if (isForeground) {
@@ -305,7 +305,7 @@ internal class AppUpdateController internal constructor(
     }
 
     internal fun onInstallSucceeded(sessionId: Int = INVALID_INSTALL_SESSION_ID) {
-        if (!matchesActiveSession(sessionId)) return
+        if (!matchesActiveSession(sessionId, terminal = true)) return
         markInstalled(refreshInstalledVersion())
     }
 
@@ -317,7 +317,7 @@ internal class AppUpdateController internal constructor(
     }
 
     internal fun onInstallAborted(sessionId: Int = INVALID_INSTALL_SESSION_ID, statusMessage: String? = null) {
-        if (!matchesActiveSession(sessionId)) return
+        if (!matchesActiveSession(sessionId, terminal = true)) return
         awaitingPermissionReturn = false
         val current = _state.value as? AppUpdateState.WaitingSystemConfirm ?: return
         val wasPrompted = userActionPrompted
@@ -339,7 +339,7 @@ internal class AppUpdateController internal constructor(
     }
 
     internal fun onInstallRejected(sessionId: Int = INVALID_INSTALL_SESSION_ID) {
-        if (!matchesActiveSession(sessionId)) return
+        if (!matchesActiveSession(sessionId, terminal = true)) return
         awaitingPermissionReturn = false
         val release = (_state.value as? AppUpdateState.WaitingSystemConfirm)?.release
         clearPendingSessionState()
@@ -365,8 +365,9 @@ internal class AppUpdateController internal constructor(
         return true
     }
 
-    private fun matchesActiveSession(sessionId: Int): Boolean {
-        if (sessionId != INVALID_INSTALL_SESSION_ID && abandonedSessionIds.remove(sessionId)) {
+    private fun matchesActiveSession(sessionId: Int, terminal: Boolean): Boolean {
+        if (sessionId != INVALID_INSTALL_SESSION_ID && sessionId in abandonedSessionIds) {
+            if (terminal) abandonedSessionIds.remove(sessionId)
             return false
         }
         if (_state.value !is AppUpdateState.WaitingSystemConfirm) return false

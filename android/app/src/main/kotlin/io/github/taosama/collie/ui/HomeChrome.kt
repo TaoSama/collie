@@ -98,9 +98,12 @@ internal fun HomeHeader(
     onSettings: () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compactOpenButton = maxWidth / LocalDensity.current.fontScale < 330.dp
+        val compactOpenButton = maxWidth <= 365.dp && LocalDensity.current.fontScale >= 1.25f
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(
+                start = if (compactOpenButton) 16.dp else 20.dp,
+                end = if (compactOpenButton) 6.dp else 10.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(

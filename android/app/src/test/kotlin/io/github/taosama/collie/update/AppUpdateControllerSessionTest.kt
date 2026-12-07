@@ -138,13 +138,15 @@ class AppUpdateControllerSessionTest {
         assertEquals(AppUpdateState.Available(release), controller.state.value)
         assertTrue(verifiedApk.isFile)
 
-        // 2. Retry from WaitingSystemConfirm abandons session 2 and starts session 3 -> late abandon ignored.
+        // 2. Retry from WaitingSystemConfirm abandons session 2 and starts session 3 -> both pending-action and abort ignored.
         controller.startDownloadAndInstall(release)
         advanceUntilIdle()
         controller.retrySystemInstall()
         advanceUntilIdle()
         assertEquals(3, installer.commitCount)
         assertTrue(2 in installer.abandonedSessions)
+        controller.onPendingUserAction(2, Intent("android.content.pm.action.CONFIRM_INSTALL"))
+        assertEquals(0, installer.launchCount)
         controller.onInstallAborted(2, "Session was abandoned")
         assertTrue(controller.state.value is AppUpdateState.WaitingSystemConfirm)
 
@@ -154,13 +156,21 @@ class AppUpdateControllerSessionTest {
     }
 
     @Test
-    fun cancelDuringInFlightCommitAbandonsReturnedSessionAndIgnoresLateCallback() = runTest {
+    fun cancelDuringInFlightCommitHandlesCancellationAndLateSessionReturn() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val installed = InstalledAppVersion("0.1.2", 3L, OFFICIAL_PACKAGE_NAME, BuildChannel.OFFICIAL)
-        val commitGate = CompletableDeferred<Unit>()
+        val cancellableGate = CompletableDeferred<Unit>()
+        val nonCancellableGate = CompletableDeferred<Unit>()
+        var attempt = 0
         val installer = FakeInstallerBridge(
             granted = true,
-            onCommit = { withContext(NonCancellable) { commitGate.await() } },
+            onCommit = {
+                if (++attempt == 1) {
+                    cancellableGate.await()
+                } else {
+                    withContext(NonCancellable) { nonCancellableGate.await() }
+                }
+            },
         )
         val controller = AppUpdateController(
             readInstalledVersion = { installed },
@@ -183,18 +193,26 @@ class AppUpdateControllerSessionTest {
         advanceUntilIdle()
         val release = (controller.state.value as AppUpdateState.Available).release
 
+        // 1. Standard coroutine cancellation path (mirrors withContext(IO) throwing CancellationException).
         controller.startDownloadAndInstall(release)
         advanceUntilIdle()
         assertTrue(controller.state.value is AppUpdateState.WaitingSystemConfirm)
+        controller.cancelDownload()
+        advanceUntilIdle()
+        assertEquals(AppUpdateState.Available(release), controller.state.value)
+        controller.onInstallAborted(1, "Session was abandoned")
+        assertEquals(AppUpdateState.Available(release), controller.state.value)
 
-        // Cancel while commitInstall is completing in-flight -> returned session is abandoned and late callback ignored.
+        // 2. Defensive safeguard when a bridge completes committing after cancellation and returns a sessionId.
+        controller.startDownloadAndInstall(release)
+        advanceUntilIdle()
+        assertTrue(controller.state.value is AppUpdateState.WaitingSystemConfirm)
         controller.cancelDownload()
         assertEquals(AppUpdateState.Available(release), controller.state.value)
-        commitGate.complete(Unit)
+        nonCancellableGate.complete(Unit)
         advanceUntilIdle()
-        assertTrue(1 in installer.abandonedSessions)
-
-        controller.onInstallAborted(1, "Session was abandoned")
+        assertTrue(2 in installer.abandonedSessions)
+        controller.onInstallAborted(2, "Session was abandoned")
         assertEquals(AppUpdateState.Available(release), controller.state.value)
     }
 }
