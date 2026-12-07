@@ -194,3 +194,72 @@ func TestOptReplyDecideReplyAndRequireChoiceGuards(t *testing.T) {
 		t.Fatalf("leader decision should stay pending, got %v", got)
 	}
 }
+
+func TestOptReplySayAnswerStartingWithLeaderCommandSettlesOptionCard(t *testing.T) {
+	for _, leaderEnabled := range []bool{false, true} {
+		name := "leader_off"
+		if leaderEnabled {
+			name = "leader_on"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			h := newHerdr("", "test", sp.dir)
+			h.local.conn.dial = newFakeHerdr(t).dial
+			sp.s.herdr = h
+			reviewLeaderSetup(t, sp)
+			sp.mu.Lock()
+			sp.leaders.settings.Enabled = leaderEnabled
+			sp.mu.Unlock()
+
+			for _, replyText := range []string{
+				"/goal 这段作为回复",
+				"/loop 先按这个步骤查一下",
+				"/ultracode 保留在 archive 里",
+			} {
+				opt, _ := sp.Reply(mainThread, "旧回滚脚本怎么处理？", "", []string{"移到 archive 留档", "直接删掉"})
+				rec := call("POST", "/api/super/say", map[string]any{
+					"text":   replyText,
+					"re":     opt.ID,
+					"answer": true,
+				})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("say %q status = %d: %s", replyText, rec.Code, rec.Body.String())
+				}
+				if got := pendingIDs(t, call); len(got) != 0 {
+					t.Fatalf("pending after %q = %v, want empty", replyText, got)
+				}
+				sp.mu.Lock()
+				last := sp.st.Entries[len(sp.st.Entries)-1]
+				runs := len(sp.leaders.runs)
+				sp.mu.Unlock()
+				if last.Tone == "leader-off" || last.Tone == "leader" || !last.Answer || last.Text != replyText || last.Re == nil || last.Re.Entry != opt.ID {
+					t.Fatalf("unexpected entry for %q: %+v", replyText, last)
+				}
+				if runs != 0 {
+					t.Fatalf("answer=true unexpectedly created %d leader runs for %q", runs, replyText)
+				}
+			}
+
+			// Ordinary chat without answer=true still routes /goal to leader handling.
+			plain := call("POST", "/api/super/say", map[string]any{
+				"text": "/goal 普通聊天里的命令",
+			})
+			if plain.Code != http.StatusOK {
+				t.Fatalf("plain /goal status = %d: %s", plain.Code, plain.Body.String())
+			}
+			sp.mu.Lock()
+			sawLeader := false
+			for _, e := range sp.st.Entries {
+				if e.Tone == "leader-off" || e.Tone == "leader" {
+					sawLeader = true
+					break
+				}
+			}
+			runs := len(sp.leaders.runs)
+			sp.mu.Unlock()
+			if !sawLeader && runs == 0 {
+				t.Fatalf("ordinary /goal chat message did not route to leader handling")
+			}
+		})
+	}
+}

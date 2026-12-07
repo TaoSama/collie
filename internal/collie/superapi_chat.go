@@ -36,9 +36,11 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if s.leaderDecisionSay(w, r, body.Re, body.Text, clip(body.ClientID, 80)) {
 		return
 	}
-	if primitive, task := leaderPrimitive(body.Text); primitive != "" {
-		s.leaderSay(w, r, body.Text, body.Machine, body.Re, clip(body.ClientID, 80), primitive, task)
-		return
+	if !(body.Answer && strings.TrimSpace(body.Re) != "") {
+		if primitive, task := leaderPrimitive(body.Text); primitive != "" {
+			s.leaderSay(w, r, body.Text, body.Machine, body.Re, clip(body.ClientID, 80), primitive, task)
+			return
+		}
 	}
 	sp := s.sup
 	sp.mu.Lock()

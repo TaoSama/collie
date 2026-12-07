@@ -48,6 +48,7 @@ import io.github.taosama.collie.notification.decisionHeadline
 import io.github.taosama.collie.notification.measuredProgress
 import io.github.taosama.collie.notification.shortChoiceLabel
 import io.github.taosama.collie.sync.DecisionPhase
+import io.github.taosama.collie.sync.MAX_NATIVE_CHOICES
 import io.github.taosama.collie.sync.canDelegateToCollie
 import io.github.taosama.collie.sync.canWriteReply
 import io.github.taosama.collie.sync.nativeChoices
@@ -114,11 +115,21 @@ internal fun DecisionRow(
                             primary = index == 0,
                         )
                     }
-                    if (item.canWriteReply) {
-                        WriteReplyButton(onWrite)
-                    }
-                    if (item.canDelegateToCollie) {
-                        DelegateCollieButton(onDelegate)
+                    if (options.size == MAX_NATIVE_CHOICES && item.canWriteReply && item.canDelegateToCollie) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WriteReplyButton(onWrite)
+                            DelegateCollieButton(onDelegate)
+                        }
+                    } else {
+                        if (item.canWriteReply) {
+                            WriteReplyButton(onWrite)
+                        }
+                        if (item.canDelegateToCollie) {
+                            DelegateCollieButton(onDelegate)
+                        }
                     }
                 }
             }

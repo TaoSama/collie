@@ -12,13 +12,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.sync.SyncStatus
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,6 +36,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -125,6 +132,59 @@ class OptReplyUiRenderTest {
                 }
             }
         }
+        val threeOptBounds = mutableMapOf<String, Rect>()
+        val threeOptWidthPx = floatArrayOf(0f)
+        renderAndMeasure(
+            "impl-android-three-opt-row.png",
+            onMeasured = { view ->
+                threeOptWidthPx[0] = view.measuredWidth.toFloat()
+                collectTextBounds(view, threeOptBounds)
+            },
+        ) {
+            Column(Modifier.fillMaxWidth().background(collieColors.bg2).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                CompanionCard {
+                    DecisionRow(
+                        item = PendingDecision(
+                            id = "e2",
+                            summary = "发布说明写好了，要我直接开 PR 吗？",
+                            at = now.minusSeconds(180),
+                            options = listOf("直接开 PR", "我先看看", "先不发"),
+                        ),
+                        phase = null,
+                        now = now,
+                        onRoute = {},
+                        onAcknowledge = {},
+                        onChoose = {},
+                    )
+                }
+            }
+        }
+        val opt1 = assertNotNull("missing option 1", threeOptBounds["直接开 PR"]).let { threeOptBounds["直接开 PR"]!! }
+        val opt2 = assertNotNull("missing option 2", threeOptBounds["我先看看"]).let { threeOptBounds["我先看看"]!! }
+        val opt3 = assertNotNull("missing option 3", threeOptBounds["先不发"]).let { threeOptBounds["先不发"]!! }
+        val writeBtn = assertNotNull("missing write button", threeOptBounds["自己写"]).let { threeOptBounds["自己写"]!! }
+        val delegateBtn = assertNotNull("missing delegate button", threeOptBounds["交给 Collie"]).let { threeOptBounds["交给 Collie"]!! }
+        assertTrue("3 options should sit on row 1: $opt1 $opt2 $opt3", abs(opt1.top - opt2.top) < 4f && abs(opt1.top - opt3.top) < 4f)
+        assertTrue("自己写 should wrap to row 2 below options: write=$writeBtn opt1=$opt1", writeBtn.top > opt1.bottom)
+        assertTrue("自己写 and 交给 Collie should sit on the same row 2: write=$writeBtn delegate=$delegateBtn", abs(writeBtn.top - delegateBtn.top) < 4f)
+        assertTrue("交给 Collie should sit right of 自己写: write=$writeBtn delegate=$delegateBtn", delegateBtn.left > writeBtn.right)
+        assertTrue("交给 Collie must stay inside 390dp width: delegate=$delegateBtn width=${threeOptWidthPx[0]}", delegateBtn.right <= threeOptWidthPx[0])
+    }
+
+    private fun collectTextBounds(composeView: ComposeView, out: MutableMap<String, Rect>) {
+        val root = (0 until composeView.childCount)
+            .map { composeView.getChildAt(it) }
+            .filterIsInstance<RootForTest>()
+            .firstOrNull()
+            ?.semanticsOwner
+            ?.unmergedRootSemanticsNode ?: return
+        fun visit(node: SemanticsNode) {
+            node.config.getOrNull(SemanticsProperties.Text)?.forEach { annotated ->
+                out[annotated.text] = node.boundsInRoot
+            }
+            node.children.forEach(::visit)
+        }
+        visit(root)
     }
 
     private fun renderAndMeasure(
@@ -132,6 +192,7 @@ class OptReplyUiRenderTest {
         widthDp: Int = 390,
         fontScale: Float = 1f,
         densityOut: FloatArray? = null,
+        onMeasured: ((ComposeView) -> Unit)? = null,
         content: @androidx.compose.runtime.Composable () -> Unit,
     ): Int {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -158,6 +219,7 @@ class OptReplyUiRenderTest {
         )
         composeView.layout(0, 0, composeView.measuredWidth, composeView.measuredHeight)
         shadowOf(activity.mainLooper).idle()
+        onMeasured?.invoke(composeView)
         val height = composeView.measuredHeight
         assertTrue("Expected positive width for $fileName", composeView.measuredWidth > 0)
         assertTrue("Expected positive height for $fileName", height > 0)
