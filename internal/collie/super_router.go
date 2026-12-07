@@ -244,7 +244,7 @@ func (sp *Super) writeRouterFiles() error {
 	rs.rereadMu.Lock()
 	rs.rereadGen++
 	if machine == "" {
-		rs.reread, rs.rereadFor = nil, ""
+		rs.reread, rs.rereadFor, rs.asked = nil, "", []byte(doc)
 		sp.routerDocChanged(dir, []byte(doc))
 	} else { // Collie reads its computer's copy: ask once a sync has sent this one
 		rs.reread, rs.rereadFor = []byte(doc), machine

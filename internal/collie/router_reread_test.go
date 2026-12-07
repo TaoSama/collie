@@ -397,3 +397,78 @@ func TestRemoteRouterKeptKeepsRereadTakenBySync(t *testing.T) {
 		t.Fatalf("kept Collie was not asked about the rewrite: queued=%v", rereadQueued(sp))
 	}
 }
+
+// keptRemoteLaunch launches with Collie running on the node (it is kept)
+// and runs during() while the launch lists the node's agents, after
+// routerReadsFresh has set the read record aside.
+func keptRemoteLaunch(t *testing.T, during func(sp *Super) error) (sp *Super, hubDir, nodeDir string) {
+	t.Helper()
+	sp, f, hubDir, nodeDir := remoteLaunchRig(t)
+	prepareRemoteReread(t, sp)
+	f.add("wA", routerLabel, routerName, "claude", nodeDir)
+	sp.st.Settings.ReplyChars++ // the launch writes the new manual
+	var duringErr error
+	f.afterList = func() {
+		f.afterList = nil
+		duringErr = during(sp)
+	}
+	launchRouter(t, sp)
+	if duringErr != nil {
+		t.Fatal(duringErr)
+	}
+	if f.count("workspace.create") != 0 || sp.routerFresh {
+		t.Fatal("the rig should keep the running Collie")
+	}
+	return sp, hubDir, nodeDir
+}
+
+func rewriteAndSync(sp *Super, delta int) error {
+	sp.mu.Lock()
+	sp.st.Settings.ReplyChars += delta
+	sp.mu.Unlock()
+	if err := sp.writeRouterFiles(); err != nil {
+		return err
+	}
+	return sp.syncRouter(context.Background())
+}
+
+// The same text written and sent again while the launch waits is still
+// asked about once the running Collie is kept.
+func TestEnsureRemoteRouterKeptAsksAboutSameRewrite(t *testing.T) {
+	sp, hubDir, nodeDir := keptRemoteLaunch(t, func(sp *Super) error { return rewriteAndSync(sp, 0) })
+	mustSyncRouter(t, sp)
+	doc := readTestFile(t, hubDir, "ROUTER.md")
+	if !bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), doc) || !rereadQueued(sp) {
+		t.Fatalf("kept Collie was not asked about the new manual: queued=%v", rereadQueued(sp))
+	}
+	if !bytes.Equal(readTestFile(t, hubDir, routerReadFile), doc) {
+		t.Fatal("the read record does not hold the asked-about manual")
+	}
+}
+
+// Rewrites that go B → C → B while the launch waits leave the record at
+// the last ask: B again later is not asked about twice.
+func TestEnsureRemoteRouterKeptAfterRewriteBack(t *testing.T) {
+	sp, hubDir, nodeDir := keptRemoteLaunch(t, func(sp *Super) error {
+		if err := rewriteAndSync(sp, 1); err != nil {
+			return err
+		}
+		return rewriteAndSync(sp, -1)
+	})
+	doc := readTestFile(t, hubDir, "ROUTER.md")
+	if !bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), doc) || !rereadQueued(sp) {
+		t.Fatal("the rewrites were not asked about")
+	}
+	if !bytes.Equal(readTestFile(t, hubDir, routerReadFile), doc) {
+		t.Fatal("the read record went back to before the rewrites")
+	}
+	sp.mu.Lock()
+	sp.rereadTrig.Status = "delivered"
+	sp.mu.Unlock()
+	if err := rewriteAndSync(sp, 0); err != nil {
+		t.Fatal(err)
+	}
+	if rereadQueued(sp) {
+		t.Fatal("asked again about the text Collie was already asked to read")
+	}
+}

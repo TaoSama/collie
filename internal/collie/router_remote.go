@@ -79,6 +79,10 @@ type routerSync struct {
 	reread    []byte
 	rereadFor string // the computer it is for
 	rereadGen uint64
+	// markGen counts writes of routerReadFile; asked is the last request
+	// checked against it, once on Collie's computer.
+	markGen uint64
+	asked   []byte
 }
 
 func (rs *routerSync) minGapDuration() time.Duration {
@@ -346,6 +350,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 		}
 		rs.reread = nil
 		if sp.routerOn() == machine {
+			rs.asked = reread
 			sp.routerDocChanged(sp.routerDir(), reread)
 		}
 	}()

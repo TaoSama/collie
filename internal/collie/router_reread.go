@@ -12,13 +12,14 @@ const routerReadFile = ".router-read.md"
 
 // routerDocChanged: ROUTER.md was just written (a new build, new settings).
 // The running Collie read it when its session began; if it now says
-// something else, have it read it again.
+// something else, have it read it again. The caller holds rsync.rereadMu.
 func (sp *Super) routerDocChanged(dir string, doc []byte) {
 	read, err := os.ReadFile(filepath.Join(dir, routerReadFile))
 	if err != nil || bytes.Equal(read, doc) {
 		return // no session has read it yet, or nothing changed
 	}
 	os.WriteFile(filepath.Join(dir, routerReadFile), doc, 0o600)
+	sp.rsync.markGen++
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if t := sp.rereadTrig; t != nil && t.Status == "queued" {
@@ -40,8 +41,9 @@ func (sp *Super) routerReadsFresh() (prev routerRead) {
 	prev.marker, _ = os.ReadFile(filepath.Join(dir, routerReadFile))
 	if b, err := os.ReadFile(filepath.Join(dir, "ROUTER.md")); err == nil {
 		os.WriteFile(filepath.Join(dir, routerReadFile), b, 0o600)
-		prev.wrote = b
+		rs.markGen++
 	}
+	prev.markGen = rs.markGen
 	sp.mu.Lock()
 	if t := sp.rereadTrig; t != nil && t.Status == "queued" {
 		t.Status = "ignored" // it reads them anyway
@@ -55,7 +57,7 @@ func (sp *Super) routerReadsFresh() (prev routerRead) {
 // routerRead is what routerReadsFresh replaced.
 type routerRead struct {
 	marker    []byte   // routerReadFile as it was, nil if there was none
-	wrote     []byte   // what it put there instead
+	markGen   uint64   // rsync.markGen right after it
 	ignored   *Trigger // the queued re-read it set aside
 	reread    []byte   // the re-read that was waiting for a sync
 	rereadFor string
@@ -68,8 +70,8 @@ type routerRead struct {
 func (sp *Super) routerKept(prev routerRead) {
 	rs := &sp.rsync
 	rs.rereadMu.Lock()
-	now, _ := os.ReadFile(filepath.Join(sp.routerDir(), routerReadFile))
-	if prev.marker != nil && bytes.Equal(now, prev.wrote) { // else a later ask moved it on
+	rollback := prev.marker != nil && rs.markGen == prev.markGen // else a later ask moved it on
+	if rollback {
 		if err := os.WriteFile(filepath.Join(sp.routerDir(), routerReadFile), prev.marker, 0o600); err != nil {
 			log.Printf("router reread: %v", err)
 		}
@@ -77,6 +79,8 @@ func (sp *Super) routerKept(prev routerRead) {
 	restored := rs.rereadGen == prev.gen && prev.reread != nil // else a later rewrite set its own request
 	if restored {
 		rs.reread, rs.rereadFor = prev.reread, prev.rereadFor
+	} else if rollback && rs.rereadGen != prev.gen && rs.reread == nil && rs.asked != nil {
+		sp.routerDocChanged(sp.routerDir(), rs.asked) // that later request was checked against the set-aside record
 	}
 	sp.mu.Lock()
 	if t := prev.ignored; t != nil && t.Status == "ignored" && sp.rereadTrig == nil {
