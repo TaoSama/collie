@@ -63,6 +63,7 @@ import io.github.taosama.collie.notification.NotificationSettings
 import io.github.taosama.collie.sync.CompanionRuntime
 import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.sync.SyncStatus
+import io.github.taosama.collie.update.AppUpdateController
 import kotlin.math.abs
 
 private const val DIAGNOSTICS_SECTION_INDEX = 5
@@ -70,6 +71,7 @@ private const val DIAGNOSTICS_SECTION_INDEX = 5
 @Composable
 internal fun CompanionSettings(
     runtime: CompanionRuntime,
+    updates: AppUpdateController,
     state: CompanionState,
     permissions: NotificationPermissionStatus,
     readiness: PhoneReadiness?,
@@ -139,6 +141,9 @@ internal fun CompanionSettings(
                     showDiagnostics,
                     openSystemPage,
                 )
+            }
+            item("version_update") {
+                SettingsUpdateSection(updates, openIntent)
             }
         }
     }

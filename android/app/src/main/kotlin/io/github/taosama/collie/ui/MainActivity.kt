@@ -39,18 +39,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.R
 import io.github.taosama.collie.sync.CompanionRuntime
+import io.github.taosama.collie.update.AppUpdateController
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val runtime = (application as CollieApplication).runtime
-        setContent { CompanionTheme { CompanionScreen(runtime) } }
+        val app = application as CollieApplication
+        setContent { CompanionTheme { CompanionScreen(app.runtime, app.updates) } }
     }
 
     @Composable
-    private fun CompanionScreen(runtime: CompanionRuntime) {
+    private fun CompanionScreen(runtime: CompanionRuntime, updates: AppUpdateController) {
         val state by runtime.state.collectAsStateWithLifecycle()
         val notificationSettings by runtime.notifications.settings.collectAsStateWithLifecycle()
         var ready by remember { mutableStateOf(false) }
@@ -119,6 +120,7 @@ class MainActivity : ComponentActivity() {
                         if (settingsOpen) {
                             CompanionSettings(
                                 runtime = runtime,
+                                updates = updates,
                                 state = state,
                                 permissions = permissions,
                                 readiness = readiness,

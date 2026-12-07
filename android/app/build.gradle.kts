@@ -60,6 +60,8 @@ android {
         resValue("string", "vivo_superx_selfuse_packages", vivoSuperxSelfusePackages)
         // Optional build-injected SuperX scene code; empty falls back to NAVIGATION.
         resValue("string", "vivo_superx_scene", vivoSuperxScene)
+        // Build-injected flag marking a custom local build.
+        resValue("bool", "collie_custom_build", (vivoSuperxApplicationId != null).toString())
     }
 
     flavorDimensions += "environment"

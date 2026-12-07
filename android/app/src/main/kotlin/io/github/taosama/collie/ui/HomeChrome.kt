@@ -41,6 +41,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -112,9 +113,7 @@ internal fun HomeHeader(
             )
         }
         SyncPill(state, now, syncing, onSync)
-        IconButton(onClick = onOpenWeb) {
-            HomeIcon(R.drawable.ic_open_web, stringResource(R.string.companion_open_web), 19)
-        }
+        HomeOpenCollieButton(onClick = onOpenWeb)
         IconButton(onClick = onSettings) {
             HomeIcon(R.drawable.ic_settings_gear, stringResource(R.string.companion_settings), 19)
         }
@@ -136,13 +135,59 @@ internal fun HomeHeader(
     }
 }
 
+internal enum class SyncPillTone { OK, INFO, ATTN, MUTED }
+
+internal fun syncPillTone(
+    status: SyncStatus,
+    lastSyncAt: Instant?,
+    now: Instant,
+    syncing: Boolean,
+): SyncPillTone = when {
+    syncing -> SyncPillTone.INFO
+    status == SyncStatus.OFFLINE -> SyncPillTone.ATTN
+    lastSyncAt != null && Duration.between(lastSyncAt, now).toMinutes() < 1 -> SyncPillTone.OK
+    else -> SyncPillTone.MUTED
+}
+
+@Composable
+private fun HomeOpenCollieButton(onClick: () -> Unit) {
+    val colors = collieColors
+    val accessibilityLabel = stringResource(R.string.companion_open_web)
+    Box(
+        Modifier.heightIn(min = 48.dp)
+            .clip(CompanionControlShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp)
+            .semantics(mergeDescendants = true) { contentDescription = accessibilityLabel },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.heightIn(min = 31.dp)
+                .clip(CompanionControlShape)
+                .background(colors.info)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HomeIcon(R.drawable.ic_open_web, null, 14, color = colors.bg)
+            Text(
+                stringResource(R.string.ka_action_open_collie),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.bg,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 @Composable
 private fun SyncPill(state: CompanionState, now: Instant, syncing: Boolean, onSync: () -> Unit) {
     val colors = collieColors
-    val tint = when {
-        syncing -> colors.info
-        state.status == SyncStatus.OFFLINE -> colors.attn
-        else -> colors.fg2
+    val tint = when (syncPillTone(state.status, state.lastSyncAt, now, syncing)) {
+        SyncPillTone.OK -> colors.ok
+        SyncPillTone.INFO -> colors.info
+        SyncPillTone.ATTN -> colors.attn
+        SyncPillTone.MUTED -> colors.fg2
     }
     val text = when {
         syncing -> stringResource(R.string.home_syncing)
