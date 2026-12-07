@@ -7,26 +7,28 @@
 # install.sh downloads releases/latest/download/collie-<os>-<arch>, so the
 # asset names below are part of the contract.
 #
-# Darwin binaries are signed on macOS with a stable certificate and fixed
+# Darwin binaries are signed on macOS with a pinned certificate and fixed
 # identifier so macOS TCC keeps folder/privacy grants across self-updates.
 # Configure signing credentials via 1Password:
 #   COLLIE_DARWIN_CODESIGN_OP_VAULT          1Password vault name
 #   COLLIE_DARWIN_CODESIGN_OP_ITEM           1Password item name or ID
 #   COLLIE_DARWIN_CODESIGN_OP_P12_FIELD      attachment name (default: collie-codesign.p12)
 #   COLLIE_DARWIN_CODESIGN_OP_PASSWORD_FIELD password field (default: p12_password)
-# Or via a local .p12 file:
+# Or via local 0600 files (plaintext password env vars are rejected):
 #   COLLIE_DARWIN_CODESIGN_P12               path to .p12 file
-#   COLLIE_DARWIN_CODESIGN_P12_PASSWORD      .p12 password (or COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE)
+#   COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE path to file containing the .p12 password
 # Optional overrides:
 #   COLLIE_DARWIN_CODESIGN_ID                fixed identifier (default: io.github.taosama.collie)
 #   COLLIE_DARWIN_CODESIGN_CERT              signing identity / CN (default: Collie Code Signing)
+#   COLLIE_DARWIN_CODESIGN_CERT_SHA1         pinned leaf SHA-1 fingerprint (40 hex chars)
+#   COLLIE_DARWIN_CODESIGN_REQUIRED          set to 1 to require darwin signing during --dry
 set -eu
 
 usage() {
   echo 'usage: scripts/release.sh VERSION [--dry|--publish]'
-  echo '  --dry      build only (into dist/)'
-  echo '  --publish  publish the verified dist/ assets without rebuilding'
-  echo '  default    build and publish'
+  echo '  --dry      build only (into dist/); signs darwin binaries when signing env is set'
+  echo '  --publish  publish the verified, signed dist/ assets without rebuilding'
+  echo '  default    build, sign, and publish'
 }
 
 fail() {
@@ -70,12 +72,99 @@ revision=$(git rev-parse HEAD)
 
 codesign_id=${COLLIE_DARWIN_CODESIGN_ID:-io.github.taosama.collie}
 codesign_cert=${COLLIE_DARWIN_CODESIGN_CERT:-Collie Code Signing}
+codesign_leaf_sha1=$(printf '%s' "${COLLIE_DARWIN_CODESIGN_CERT_SHA1:-32e2de5b44691296a57169e4e94f319cc616c9cc}" | tr 'A-F' 'a-f')
 codesign_op_p12_field=${COLLIE_DARWIN_CODESIGN_OP_P12_FIELD:-collie-codesign.p12}
 codesign_op_password_field=${COLLIE_DARWIN_CODESIGN_OP_PASSWORD_FIELD:-p12_password}
+
+case "$codesign_leaf_sha1" in
+  [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+  *) fail "invalid COLLIE_DARWIN_CODESIGN_CERT_SHA1 (expected 40 hex chars): $codesign_leaf_sha1" ;;
+esac
+
+sign_tmp=''
+sign_iso_home=''
+sign_kc=''
+sign_child_pid=''
+sign_feeder_pid=''
+sign_old_umask=''
+sign_active=0
+
+cleanup_signing() {
+  strict=${1:-0}
+  [ "$sign_active" -eq 1 ] || return 0
+  sign_active=0
+  rc=0
+  if [ -n "$sign_kc" ] && [ -e "$sign_kc" ]; then
+    if ! HOME="$sign_iso_home" security delete-keychain "$sign_kc" >/dev/null 2>&1; then
+      rc=1
+    fi
+  fi
+  if [ -n "$sign_tmp" ] && [ -e "$sign_tmp" ]; then
+    if ! rm -rf -- "$sign_tmp"; then
+      rc=1
+    fi
+  fi
+  if [ -n "$sign_old_umask" ]; then
+    umask "$sign_old_umask"
+    sign_old_umask=''
+  fi
+  sign_tmp=''
+  sign_iso_home=''
+  sign_kc=''
+  if [ "$strict" -eq 1 ] && [ "$rc" -ne 0 ]; then
+    fail 'failed to clean up temporary signing keychain or directory'
+  fi
+  return "$rc"
+}
+
+on_signal() {
+  sig=$1
+  code=$2
+  if [ -n "$sign_child_pid" ]; then
+    kill -TERM "$sign_child_pid" 2>/dev/null || true
+    wait "$sign_child_pid" 2>/dev/null || true
+    sign_child_pid=''
+  fi
+  if [ -n "$sign_feeder_pid" ]; then
+    kill -TERM "$sign_feeder_pid" 2>/dev/null || true
+    wait "$sign_feeder_pid" 2>/dev/null || true
+    sign_feeder_pid=''
+  fi
+  cleanup_signing 0 || true
+  trap - "$sig" EXIT
+  exit "$code"
+}
+
+trap 'cleanup_signing 0 || true' EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+
+run_signing_cmd() {
+  "$@" &
+  sign_child_pid=$!
+  set +e
+  wait "$sign_child_pid"
+  cmd_rc=$?
+  set -e
+  sign_child_pid=''
+  return "$cmd_rc"
+}
 
 require_clean_tree() {
   status=$(git status --porcelain)
   [ -z "$status" ] || fail 'commit your changes first: a release is built from what is committed'
+}
+
+has_any_codesign_cred_env() {
+  [ -n "${COLLIE_DARWIN_CODESIGN_OP_VAULT:-}" ] \
+    || [ -n "${COLLIE_DARWIN_CODESIGN_OP_ITEM:-}" ] \
+    || [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] \
+    || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] \
+    || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:-}" ]
+}
+
+should_sign_darwin() {
+  [ "$mode" != dry ] || [ "${COLLIE_DARWIN_CODESIGN_REQUIRED:-0}" = 1 ] || has_any_codesign_cred_env
 }
 
 require_darwin_codesign_verify_tools() {
@@ -84,100 +173,115 @@ require_darwin_codesign_verify_tools() {
 }
 
 require_darwin_codesign_env() {
+  { set +x; } 2>/dev/null
+  [ -z "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:-}" ] \
+    || fail 'COLLIE_DARWIN_CODESIGN_P12_PASSWORD is not supported; pass a 0600 file via COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE or use 1Password'
   require_darwin_codesign_verify_tools
   command -v security >/dev/null 2>&1 || fail 'security not found'
   command -v openssl >/dev/null 2>&1 || fail 'openssl not found'
-  if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ]; then
-    [ -r "$COLLIE_DARWIN_CODESIGN_P12" ] || fail "cannot read COLLIE_DARWIN_CODESIGN_P12: $COLLIE_DARWIN_CODESIGN_P12"
-    if [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]; then
-      [ -r "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE" ] || fail 'cannot read COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
-    elif [ -z "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:-}" ]; then
-      fail 'set COLLIE_DARWIN_CODESIGN_P12_PASSWORD or COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
-    fi
+  command -v awk >/dev/null 2>&1 || fail 'awk not found'
+  if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]; then
+    [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] && [ -r "$COLLIE_DARWIN_CODESIGN_P12" ] \
+      || fail 'set readable COLLIE_DARWIN_CODESIGN_P12'
+    [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] && [ -r "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE" ] \
+      || fail 'set readable COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
   elif [ -n "${COLLIE_DARWIN_CODESIGN_OP_VAULT:-}" ] && [ -n "${COLLIE_DARWIN_CODESIGN_OP_ITEM:-}" ]; then
     command -v op >/dev/null 2>&1 || fail '1Password CLI (op) not found'
   else
-    fail 'darwin code signing credentials not configured: set COLLIE_DARWIN_CODESIGN_OP_VAULT and COLLIE_DARWIN_CODESIGN_OP_ITEM (or COLLIE_DARWIN_CODESIGN_P12 and COLLIE_DARWIN_CODESIGN_P12_PASSWORD)'
+    fail 'darwin code signing credentials not configured: set COLLIE_DARWIN_CODESIGN_OP_VAULT and COLLIE_DARWIN_CODESIGN_OP_ITEM (or COLLIE_DARWIN_CODESIGN_P12 and COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE)'
   fi
 }
 
 sign_darwin_assets() {
-  (
-    set -eu
-    umask 077
-    sign_tmp=$(mktemp -d "${TMPDIR:-/tmp}/collie-codesign.XXXXXX")
-    kc="$sign_tmp/sign.keychain-db"
-    orig_kcs="$sign_tmp/orig_keychains.txt"
-    kc_created=0
-    kc_added=0
-    cleaned=0
+  # Never trace secret-handling commands even if invoked with `sh -x`.
+  { set +x; } 2>/dev/null
+  sign_old_umask=$(umask)
+  umask 077
+  sign_tmp=$(mktemp -d "${TMPDIR:-/tmp}/collie-codesign.XXXXXX")
+  sign_iso_home="$sign_tmp/home"
+  sign_kc="$sign_iso_home/Library/Keychains/sign.keychain-db"
+  sign_active=1
 
-    cleanup_signing() {
-      [ "$cleaned" -eq 1 ] && return 0
-      cleaned=1
-      if [ "$kc_added" -eq 1 ] && [ -s "$orig_kcs" ]; then
-        tr '\n' '\0' < "$orig_kcs" | xargs -0 security list-keychains -d user -s >/dev/null 2>&1 || true
-      fi
-      if [ "$kc_created" -eq 1 ]; then
-        security delete-keychain "$kc" >/dev/null 2>&1 || true
-      fi
-      rm -rf -- "$sign_tmp"
+  mkdir -p "$sign_iso_home/Library/Keychains" "$sign_iso_home/Library/Preferences"
+
+  if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ]; then
+    p12=$COLLIE_DARWIN_CODESIGN_P12
+    p12_pass_file=$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE
+  else
+    p12="$sign_tmp/cert.p12"
+    p12_pass_file="$sign_tmp/p12.pass"
+    run_signing_cmd op read --out-file "$p12" --force \
+      "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_p12_field}" >/dev/null \
+      || fail 'failed to read .p12 from 1Password'
+    run_signing_cmd op read --out-file "$p12_pass_file" --force \
+      "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_password_field}" >/dev/null \
+      || fail 'failed to read .p12 password from 1Password'
+  fi
+
+  kc_pass_file="$sign_tmp/kc.pass"
+  openssl rand -hex 16 > "$kc_pass_file"
+
+  # Import into an isolated HOME keychain via `security -i` over a private FIFO:
+  # passwords never enter shell variables or process argv, and the real user's
+  # keychain search list is never modified.
+  sec_fifo="$sign_tmp/sec.fifo"
+  mkfifo -m 600 "$sec_fifo"
+  awk -v kc="$sign_kc" -v p12="$p12" '
+    function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }
+    NR == FNR { sub(/\r$/, ""); if (kc_pass == "") kc_pass = $0; next }
+    { sub(/\r$/, ""); if (p12_pass == "") p12_pass = $0 }
+    END {
+      if (kc_pass == "" || p12_pass == "") exit 2
+      printf "create-keychain -p %s %s\n", q(kc_pass), q(kc)
+      printf "set-keychain-settings -lut 300 %s\n", q(kc)
+      printf "unlock-keychain -p %s %s\n", q(kc_pass), q(kc)
+      printf "import %s -k %s -P %s -T /usr/bin/codesign -T /usr/bin/security\n", q(p12), q(kc), q(p12_pass)
+      printf "set-key-partition-list -S apple-tool:,apple:,codesign: -s -k %s %s\n", q(kc_pass), q(kc)
+      printf "list-keychains -d user -s %s\n", q(kc)
     }
-    trap cleanup_signing EXIT
-    trap 'cleanup_signing; exit 130' INT
-    trap 'cleanup_signing; exit 143' TERM
+  ' "$kc_pass_file" "$p12_pass_file" > "$sec_fifo" &
+  sign_feeder_pid=$!
 
-    if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ]; then
-      p12=$COLLIE_DARWIN_CODESIGN_P12
-      if [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]; then
-        p12_pass=$(tr -d '\r\n' < "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE")
-      else
-        p12_pass=$COLLIE_DARWIN_CODESIGN_P12_PASSWORD
-      fi
-    else
-      p12="$sign_tmp/cert.p12"
-      op read --out-file "$p12" --force \
-        "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_p12_field}" >/dev/null \
-        || fail 'failed to read .p12 from 1Password'
-      p12_pass=$(op read -n \
-        "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_password_field}") \
-        || fail 'failed to read .p12 password from 1Password'
-    fi
-    [ -n "$p12_pass" ] || fail 'empty .p12 password'
+  set +e
+  HOME="$sign_iso_home" security -i < "$sec_fifo" >/dev/null &
+  sign_child_pid=$!
+  wait "$sign_child_pid"
+  sec_rc=$?
+  sign_child_pid=''
+  if [ "$sec_rc" -ne 0 ]; then
+    kill -TERM "$sign_feeder_pid" 2>/dev/null || true
+  fi
+  wait "$sign_feeder_pid"
+  feeder_rc=$?
+  sign_feeder_pid=''
+  set -e
 
-    kc_pass=$(openssl rand -hex 16)
-    security list-keychains -d user | sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' > "$orig_kcs"
-    security create-keychain -p "$kc_pass" "$kc"
-    kc_created=1
-    security set-keychain-settings -lut 300 "$kc"
-    security unlock-keychain -p "$kc_pass" "$kc"
-    security import "$p12" -k "$kc" -P "$p12_pass" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
-    unset p12_pass
-    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$kc" >/dev/null
-    unset kc_pass
+  if [ "$feeder_rc" -eq 2 ]; then
+    fail 'empty .p12 or keychain password'
+  fi
+  [ "$sec_rc" -eq 0 ] || fail 'failed to import signing certificate into temporary keychain'
+  [ "$feeder_rc" -eq 0 ] || fail 'failed to prepare temporary keychain commands'
 
-    if [ -s "$orig_kcs" ]; then
-      { printf '%s\n' "$kc"; cat "$orig_kcs"; } | tr '\n' '\0' | xargs -0 security list-keychains -d user -s
-    else
-      security list-keychains -d user -s "$kc"
-    fi
-    kc_added=1
+  for asset do
+    case "$asset" in
+      collie-darwin-*)
+        echo "signing dist/$asset"
+        run_signing_cmd env HOME="$sign_iso_home" codesign --force --timestamp=none \
+          --keychain "$sign_kc" --sign "$codesign_leaf_sha1" --identifier "$codesign_id" "dist/$asset" \
+          || fail "codesign failed for dist/$asset"
+        ;;
+    esac
+  done
 
-    for asset do
-      case "$asset" in
-        collie-darwin-*)
-          echo "signing dist/$asset"
-          codesign --force --timestamp=none --keychain "$kc" --sign "$codesign_cert" --identifier "$codesign_id" "dist/$asset"
-          ;;
-      esac
-    done
-  )
+  cleanup_signing 1
 }
 
 verify_darwin_codesign() {
   bin=$1
   require_darwin_codesign_verify_tools
-  codesign --verify --strict "$bin" || fail "$bin failed codesign --verify"
+  expected_req="identifier \"$codesign_id\" and certificate leaf = H\"$codesign_leaf_sha1\""
+  codesign --verify --strict -R="$expected_req" "$bin" \
+    || fail "$bin failed codesign --verify against requirement: $expected_req"
   cs_info=$(codesign -dvv "$bin" 2>&1) || fail "$bin failed codesign -dvv"
   if ! printf '%s\n' "$cs_info" | awk -v id="$codesign_id" -v cert="$codesign_cert" '
     $0 == "Identifier=" id { id_ok = 1 }
@@ -189,17 +293,21 @@ verify_darwin_codesign() {
     fail "$bin signature must include Identifier=$codesign_id and Authority=$codesign_cert (non-adhoc)"
   fi
   cs_dr=$(codesign -dr - "$bin" 2>&1) || fail "$bin failed codesign -dr -"
-  if ! printf '%s\n' "$cs_dr" | awk -v id="$codesign_id" '
-    index($0, "designated => identifier \"" id "\" and certificate leaf = H\"") > 0 { ok = 1 }
+  if ! printf '%s\n' "$cs_dr" | awk -v want="designated => $expected_req" '
+    $0 == want { ok = 1 }
     END { exit !ok }
   '; then
     printf '%s\n' "$cs_dr" >&2
-    fail "$bin designated requirement does not pin identifier \"$codesign_id\" and certificate leaf"
+    fail "$bin designated requirement must exactly equal: designated => $expected_req"
   fi
 }
 
 build_assets() {
-  require_darwin_codesign_env
+  sign_darwin=0
+  if should_sign_darwin; then
+    require_darwin_codesign_env
+    sign_darwin=1
+  fi
   rm -rf dist
   mkdir -p dist
   for asset do
@@ -208,12 +316,16 @@ build_assets() {
     echo "building dist/$asset"
     GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$asset" .
   done
-  sign_darwin_assets "$@"
-  for asset do
-    case "$asset" in
-      collie-darwin-*) verify_darwin_codesign "dist/$asset" ;;
-    esac
-  done
+  if [ "$sign_darwin" -eq 1 ]; then
+    sign_darwin_assets "$@"
+    for asset do
+      case "$asset" in
+        collie-darwin-*) verify_darwin_codesign "dist/$asset" ;;
+      esac
+    done
+  else
+    echo 'note: darwin binaries were not signed (unsigned --dry build; cannot be published)' >&2
+  fi
   (cd dist && shasum -a 256 "$@" > checksums.txt)
   printf '%s\n%s\n' "$version" "$revision" > dist/release.txt
   cat dist/checksums.txt
