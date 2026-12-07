@@ -371,6 +371,10 @@ func (sp *Super) setRouterOn(machine, alias string) {
 }
 
 func (sp *Super) saveRouterLaunchLocked(l routerLaunch) {
+	prev := sp.routerLaunched
+	if prev == nil || prev.Machine != l.Machine || prev.Name != l.Name || prev.Alias != l.Alias {
+		sp.invalidateRouterLiveLocked()
+	}
 	sp.routerLaunched = &l
 	if sp.db == nil {
 		return
