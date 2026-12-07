@@ -187,7 +187,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			w.clearResume()
 		}
 	}
-	if progress != nil && progress.turn != nil && progress.turn.HandoffUnconfirmed {
+	if progress != nil && progress.turn != nil && (progress.turn.HandoffUnconfirmed || sp.routerProblem != "") {
 		sp.routerProblem = progress.turn.problem()
 	}
 	if notice != nil {

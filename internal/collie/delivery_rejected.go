@@ -60,6 +60,9 @@ func (turn *routerTurn) acceptsDelivery(pane string, idle bool) bool {
 	if len(turn.Rejected) > 0 {
 		return idle
 	}
+	if turn.emptyTerminalRegion() {
+		return true
+	}
 	return turn.Pane != pane || (!idle && !turn.Failed)
 }
 
@@ -75,7 +78,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 	switch {
 	case target == routerName && !isRouterHandoff(list[0]):
 		next := routerTurn{Pane: pane, StartedAt: now}
-		if sp.routerTurn != nil {
+		if sp.routerTurn != nil && !sp.routerTurn.emptyTerminalRegion() {
 			next = *sp.routerTurn
 		}
 		next.Pane = pane
@@ -116,7 +119,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 		}
 		next.LastAt = now
 		progress = &routerProgress{fresh: sp.routerFresh}
-		if retry || len(next.Triggers) > 0 {
+		if retry || len(next.Triggers) > 0 || failClass == "region" {
 			progress.turn = &next
 		}
 	case workerInitialBrief(list[0], target):

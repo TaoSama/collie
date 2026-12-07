@@ -149,7 +149,11 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 		}
 		sp.routerLaunchOKLocked()
 		sp.resetRouterPaneLocked("")
-		sp.saveRouterProgressLocked(sp.routerTurn, true)
+		turn := sp.routerTurn
+		if turn.emptyTerminalRegion() {
+			turn = nil
+		}
+		sp.saveRouterProgressLocked(turn, true)
 		sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
 	}()
 }
