@@ -24,6 +24,7 @@ collieApp.register(function* (shared) {
         signal: AbortSignal.timeout(60_000),
       });
       mine.id = r.entry;
+      if (r.topic) mine.topic = r.topic;
       mine.receipt = { state: "queued", received: new Date().toISOString() };
     } catch (err) {
       mine.pending = false;
@@ -55,7 +56,11 @@ collieApp.register(function* (shared) {
       model: "model" in p || "kind" in p ? model : "",
       effort: "effort" in p || "kind" in p ? effort : "",
       ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
-    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(asAnswer ? { answer: true } : {}), body, receipt: { state: "sending" } };
+    const topicsOn = typeof shared.sup !== "undefined" && shared.sup?.topics_goals;
+    const entries = topicsOn && re?.entry && !re?.topic && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
+    const reEntry = re?.entry ? entries.find((x) => x.id === re.entry) : null;
+    const topic = topicsOn ? (re?.topic || (reEntry ? (reEntry.topic || globalThis.collieTopics?.effectiveTopics?.(entries).get(reEntry) || "") : "")) : "";
+    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
       if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
@@ -135,10 +140,15 @@ collieApp.register(function* (shared) {
     } : null;
     if (restore) shared.readPlacement++;
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
-    const e = (0, shared.chatEntries)().find((x) => x.id === id);
+    const findOptQuote = (eid, sc) => {
+      const e = (0, shared.chatEntries)().find((x) => x.id === eid)
+        || (sc === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x.id === eid);
+      const topic = e?.topic || (sc === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
+      return { entry: e ? e.id : eid, who: "Collie", text: e ? e.text : "", ...(topic ? { topic } : {}) };
+    };
     optWrite = null;
     try {
-      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: true, pick: true });
+      await sendSuper(text, findOptQuote(id, scope), text, undefined, restore, { answer: true, pick: true });
     } catch (err) {
       optWrite = { entry: id, scope, draft: ta.value, sending: false, justOpened: false };
       delete box.dataset.busy;
@@ -194,9 +204,11 @@ collieApp.register(function* (shared) {
     } : null;
     if (restore) shared.readPlacement++;
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
-    const e = (0, shared.chatEntries)().find((x) => x.id === id);
+    const e = (0, shared.chatEntries)().find((x) => x.id === id)
+      || (scope === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x.id === id);
+    const optTopic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
     try {
-      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: delegate, pick: true });
+      await sendSuper(text, { entry: e ? e.id : id, who: "Collie", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, undefined, restore, { answer: delegate, pick: true });
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
     } finally {

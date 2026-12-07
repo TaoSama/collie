@@ -34,6 +34,8 @@ CREATE INDEX IF NOT EXISTS entries_topic ON entries(data->>'topic', n)
     WHERE data->>'topic' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_reply_at ON entries(at)
     WHERE data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_re_entry ON entries(data->>'$.re.entry', n)
+    WHERE data->>'$.re.entry' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_decision_done_at ON entries(unixepoch(data->>'$.ask.done.at'))
     WHERE unixepoch(data->>'$.ask.done.at') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);

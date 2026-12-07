@@ -55,40 +55,6 @@ func (sp *Super) topicsOn() bool {
 	return sp.topicsOnLocked()
 }
 
-// topicOfLocked is the topic of a chat entry, a worker or an event (trigger) id.
-func (sp *Super) topicOfLocked(id string) string {
-	id = strings.TrimPrefix(strings.TrimSpace(id), "#")
-	if id == "" {
-		return ""
-	}
-	if e := sp.memEntryLocked(id); e != nil {
-		return e.Topic
-	}
-	if w := sp.st.Workers[id]; w != nil {
-		return w.Topic
-	}
-	if t := sp.st.trigger(id); t != nil {
-		return sp.triggerTopicLocked(t)
-	}
-	return ""
-}
-
-// triggerTopicLocked: an event is about the message or the worker it refers to.
-func (sp *Super) triggerTopicLocked(t *Trigger) string {
-	for _, id := range []string{t.Ref, t.From} {
-		if id == "" {
-			continue
-		}
-		if e := sp.memEntryLocked(id); e != nil && e.Topic != "" {
-			return e.Topic
-		}
-		if w := sp.st.Workers[id]; w != nil && w.Topic != "" {
-			return w.Topic
-		}
-	}
-	return ""
-}
-
 // memEntryLocked finds an entry still in memory (no DB read: callers run
 // while the hub is busy and older entries keep the topic they were saved with).
 func (sp *Super) memEntryLocked(id string) *Entry {
@@ -123,20 +89,6 @@ func (sp *Super) replyTopicLocked(topic, reID string) string {
 		return topic
 	}
 	return sp.topicOfLocked(reID)
-}
-
-// fileQuotedLocked: a reply that named its topic files the human's quoted
-// message under it too, so the question and its answer read together. Call
-// it once the reply is going out.
-func (sp *Super) fileQuotedLocked(named string, re *Quote) {
-	topic := cleanTopic(named)
-	if !sp.topicsOnLocked() || topic == "" || re == nil || re.Entry == "" {
-		return
-	}
-	if q := sp.memEntryLocked(re.Entry); q != nil && q.Role == "user" && q.Topic == "" {
-		q.Topic = topic
-		sp.recordTopicChatEntryLocked(q)
-	}
 }
 
 // recentTopicsLocked lists the topics used since `since`, newest first.
@@ -312,35 +264,34 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 	mem := map[string]*Entry{}
 	for _, e := range sp.st.Entries {
 		if isMainThread(e.Thread) {
-			mem[e.ID] = e
-		}
-	}
-	out := entries[:0]
-	for _, e := range entries {
-		if m := mem[e.ID]; m != nil {
-			delete(mem, e.ID)
-			if m.Removed || m.Topic != name {
-				continue
-			}
-			c := *m
-			e = &c
-		}
-		out = append(out, e)
-	}
-	for _, m := range mem {
-		if m.Topic == name && !m.Removed {
-			c := *m
-			out = append(out, &c)
+			c := *e
+			mem[e.ID] = &c
 		}
 	}
 	sp.mu.Unlock()
-	entries = out
+	byID := map[string]*Entry{}
+	for _, e := range entries {
+		if m := mem[e.ID]; m != nil {
+			if m.Removed || m.Topic != name {
+				continue
+			}
+			e = m
+		}
+		byID[e.ID] = e
+	}
+	for _, m := range mem {
+		if m.Topic == name && !m.Removed {
+			byID[m.ID] = m
+		}
+	}
+	expandTopicQuoteChain(sp, name, byID, mem)
+	entries = make([]*Entry, 0, len(byID))
+	for _, e := range byID {
+		entries = append(entries, e)
+	}
 	slices.SortStableFunc(entries, func(a, b *Entry) int { return cmp.Compare(idNum(a.ID), idNum(b.ID)) })
 	if len(entries) > topicReadLimit {
 		entries = entries[len(entries)-topicReadLimit:]
-	}
-	if entries == nil {
-		entries = []*Entry{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "entries": entries})

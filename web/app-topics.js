@@ -8,6 +8,9 @@ collieApp.register(function* (shared) {
     get taskGoals() { return taskGoals; },
     get paintTopics() { return paintTopics; },
     get goalsChanged() { return goalsChanged; },
+    get topicFilter() { return enabled ? filter : ""; },
+    get topicReaderEntries() { return reading?.kind === "topic" ? readerEntries : []; },
+    get topicReaderName() { return reading?.kind === "topic" ? reading.name : ""; },
   };
 
   const T = window.collieTopics;
@@ -23,7 +26,7 @@ collieApp.register(function* (shared) {
   let enabled = false, topics = new Map();
   let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
   let okr = { loaded: false }, okrAt = 0, okrLoad = null, okrGen = 0;
-  let reading = null; // { kind: "topic" | "file", name, line }
+  let reading = null, readerEntries = []; // { kind: "topic" | "file", name, line }
   let laneSig = "", laneSegs = [], bar = null, washLayer = null, washRAF = 0;
 
   const chatEntries = () => shared.drawn?.allEntries?.length ? shared.drawn.allEntries : shared.sup.entries || [];
@@ -50,20 +53,13 @@ collieApp.register(function* (shared) {
       loadGoals(true);
       return;
     }
-    bar?.remove();
-    bar = null;
-    washLayer?.remove();
-    washLayer = null;
-    vCollieMO?.disconnect();
-    clearWashObserver();
+    bar?.remove(); bar = null;
+    washLayer?.remove(); washLayer = null;
+    vCollieMO?.disconnect(); clearWashObserver();
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
-    filter = "";
-    barOpen = false;
-    clearLanes();
-    closeReader();
-    okr = { loaded: false };
-    okrAt = 0;
-    okrLoad = null;
+    filter = ""; barOpen = false;
+    clearLanes(); closeReader();
+    okr = { loaded: false }; okrAt = 0; okrLoad = null;
     okrGen++; // a read still under way belongs to the time it was on
     shared.renderTaskPanel();
   }
@@ -124,16 +120,21 @@ collieApp.register(function* (shared) {
     const box = $("#super-thread");
     if (!box || shared.view !== "collie") { clearWashObserver(); return; }
     const kids = [...box.children].filter((el) => !own(el));
-    const byId = new Map(chatEntries().map((e) => [e.id, e]));
-    const sig = kids.map((el) => { const id = entryOf(el); return id + ":" + (byId.get(id)?.topic || ""); }).join("|");
+    const entries = chatEntries(), eff = T.effectiveTopics(entries);
+    const byId = new Map(entries.filter((e) => e?.id).map((e) => [e.id, e]));
+    const pending = entries.filter((e) => e && !e.id && !e.removed && e.role === "user");
+    let pi = 0;
+    const resolved = kids.map((el) => {
+      const id = entryOf(el), e = id ? byId.get(id) : (el.classList?.contains("mine") && pi < pending.length ? pending[pi++] : null);
+      return { el, id: id || (e ? (e._k || "p" + pi) : ""), e };
+    });
+    const sig = resolved.map(({ id, e }) => id + ":" + (e ? eff.get(e) || "" : "")).join("|");
     if (sig === laneSig && laneSegs.every((g) => g.badge.isConnected && g.end.isConnected)) { applyFilter(); return; }
-    const keep = scrollKeeper(box.parentElement, kids);
-    const keepSegs = new Set();
-    laneSig = sig;
-    laneSegs = [];
+    const keep = scrollKeeper(box.parentElement, kids), keepSegs = new Set();
+    laneSig = sig; laneSegs = [];
     let prev = "";
-    for (const el of kids) {
-      const id = entryOf(el), e = id && byId.get(id), t = e?.topic && topics.get(e.topic);
+    for (const { el, id, e } of resolved) {
+      const name = e && eff.get(e), t = name && topics.get(name);
       if (!t) {
         el.removeAttribute("data-pt-topic");
         // Untagged messages end a run; dates and paging between two of its messages do not.
@@ -331,6 +332,7 @@ collieApp.register(function* (shared) {
     shared.readPlacement = (shared.readPlacement || 0) + 1;
     const prev = filter; filter = name;
     renderBar({ reveal: !!filter && filter !== prev, prevFilter: prev });
+    if (filter !== prev && typeof shared.renderSuper === "function") shared.renderSuper({ force: true, scrollBottom: true });
     applyFilter();
     const scroller = $("#super-thread").parentElement;
     shared.markProgrammaticScroll?.(); scroller.scrollTop = scroller.scrollHeight;
@@ -412,6 +414,7 @@ collieApp.register(function* (shared) {
     $("#run-composer").hidden = true; // its replies go to a run of replies; a topic has none
     (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
     pane.hidden = false;
+    pane.classList.toggle("is-topic", r.kind === "topic");
     $("#app").classList.add("has-run");
     runBody.scrollTop = 0;
     if (r.kind === "topic") drawTopic(r.name);
@@ -443,42 +446,32 @@ collieApp.register(function* (shared) {
   // handover: a run of replies takes the pane at once; leave it showing.
   function closeReader(handover = false) {
     if (!reading) return;
-    reading = null;
+    reading = null; readerEntries = [];
+    pane.classList.remove("is-topic");
     $("#run-composer").hidden = false;
     if (handover) return;
     $("#app").classList.remove("has-run");
     clearTimeout(readerTimer);
     readerTimer = setTimeout(() => {
       if (reading || shared.runOpen) return;
-      pane.hidden = true;
-      runBox.innerHTML = "";
+      pane.hidden = true; runBox.innerHTML = "";
     }, PANE_CLOSE_MS);
-  }
-  function eventHTML(e) {
-    const tone = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
-    return `<div class="event" data-id="${esc(e.id)}"><span class="dot ${tone}"></span><span class="when">${(0, shared.hhmm)(e.at)}</span><span>${esc(e.text)}</span></div>`;
-  }
-  function topicMeta(t, n) {
-    const goal = okr.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => x.it.topic === t.name);
-    const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
-    return `<div class="pt-run-meta">${T.cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${esc(globalThis.CollieI18n?.t("topic.countItems", { n }) ?? `${n} 条`)}${link}</div>`;
   }
   const readingTopic = (name) => reading?.kind === "topic" && reading.name === name;
   async function drawTopic(name) {
     const t = topics.get(name) || { name, color: T.colorOf(name), state: "done", count: 0 };
+    const meta = (n) => T.topicMetaHTML(t, n, okr, esc);
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
-    runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
+    runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
     let entries;
-    try {
-      ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name)));
-    } catch (err) {
-      if (readingTopic(name)) runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
+    try { ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name))); }
+    catch (err) {
+      if (readingTopic(name)) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
       return;
     }
     if (!readingTopic(name)) return;
-    const html = entries.map((e) => e.role === "event" ? eventHTML(e)
-      : (0, shared.talkHTML)(e, { quote: e.re ? (0, shared.quoteLine)(e.re) : "" })).join("");
-    window.collieRichText.replaceThread(runBox, topicMeta(t, entries.length) + (html || `<div class="tp-empty">${esc(globalThis.CollieI18n?.t("topic.noMessages") ?? "这个话题还没有消息")}</div>`));
+    readerEntries = entries;
+    window.collieRichText.replaceThread(runBox, meta(entries.length) + T.topicEntriesHTML(entries, { esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML }));
   }
   function drawFile(name, line) {
     $("#run-title").innerHTML = `<span class="mono">${esc(name)}</span>`;
@@ -495,6 +488,9 @@ collieApp.register(function* (shared) {
     if (open) { ev.preventDefault(); ev.stopPropagation(); openTopic(open.dataset.ptOpen); return; }
     const line = t.closest?.("[data-pt-okr]");
     if (line) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr.md", Number(line.dataset.ptOkr)); return; }
-    if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); }
+    if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); return; }
+    const go = reading?.kind === "topic" && t.closest?.("#run-thread a.re[data-goto]");
+    const hit = go && runBox.querySelector?.(`.msg[data-id="${CSS.escape(go.dataset.goto)}"]`);
+    if (hit) { ev.preventDefault(); ev.stopPropagation(); runBody.scrollTop = (0, shared.centerTop)(runBody, hit); (0, shared.replayClass)(hit, "flash"); }
   }, true);
 });

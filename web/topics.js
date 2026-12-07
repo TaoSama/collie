@@ -76,10 +76,70 @@
   const topicTimeStr = (t) => t?.last_chat_at || t?.latest || "";
   const compareTopicName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
+  const CHAIN_MAX_HOPS = 12;
+  const isTalk = (e) => e && (e.role === "user" || e.role === "collie");
+
+  // Resolve each loaded entry's effective topic: explicit topic wins; an
+  // untagged talk entry inherits along unambiguous re.entry quote chains so
+  // option picks and quoted replies stay joined with their topic.
+  function effectiveTopics(entries) {
+    const list = entries || [];
+    const byId = new Map(), eff = new Map();
+    for (const e of list) {
+      if (!e || e.removed) continue;
+      if (e.id) byId.set(e.id, e);
+      eff.set(e, e.topic || "");
+    }
+    const inheritUp = () => {
+      for (const e of list) {
+        if (!isTalk(e) || e.removed || eff.get(e)) continue;
+        const seen = new Set(e.id ? [e.id] : []);
+        let cur = e.re?.entry || "";
+        for (let hop = 0; hop < CHAIN_MAX_HOPS && cur && !seen.has(cur); hop++) {
+          seen.add(cur);
+          const p = byId.get(cur);
+          if (!p || p.removed) break;
+          const t = eff.get(p);
+          if (t) { eff.set(e, t); break; }
+          cur = p.re?.entry || "";
+        }
+      }
+    };
+    inheritUp();
+    // Backfill untagged ancestors when all quoting replies share one topic.
+    const kidsOf = new Map();
+    for (const e of list) {
+      const pid = isTalk(e) && !e.removed ? e.re?.entry : "";
+      if (!pid) continue;
+      if (!kidsOf.has(pid)) kidsOf.set(pid, []);
+      kidsOf.get(pid).push(e);
+    }
+    for (let hop = 0; hop < CHAIN_MAX_HOPS; hop++) {
+      let changed = false;
+      for (const e of list) {
+        if (!isTalk(e) || e.removed || !e.id || eff.get(e)) continue;
+        const kids = kidsOf.get(e.id);
+        if (!kids?.length) continue;
+        let found = "";
+        for (const c of kids) {
+          const ct = eff.get(c);
+          if (!ct) continue;
+          if (!found) found = ct;
+          else if (found !== ct) { found = ""; break; }
+        }
+        if (found) { eff.set(e, found); changed = true; }
+      }
+      if (!changed) break;
+    }
+    inheritUp();
+    return eff;
+  }
+
   // The topics the chat shows: the hub's list, plus older ones the loaded
   // history carries. Each knows the entries of it that are loaded.
   function buildTopics(views, entries) {
     const topics = new Map();
+    const eff = effectiveTopics(entries);
     for (const v of views || []) {
       const lastChatAt = v.last_chat_at || v.latest || "";
       topics.set(v.name, {
@@ -93,14 +153,15 @@
       });
     }
     for (const e of entries || []) {
-      if (!e?.topic || e.removed) continue;
+      const name = eff.get(e);
+      if (!name || e.removed) continue;
       const chat = isChatEntry(e);
-      let t = topics.get(e.topic);
+      let t = topics.get(name);
       if (!t) {
         const lastChatAt = chat ? (e.at || "") : "";
         t = {
-          name: e.topic,
-          color: colorOf(e.topic),
+          name,
+          color: colorOf(name),
           state: "done",
           count: 0,
           latest: lastChatAt,
@@ -110,9 +171,10 @@
           latestChatEntry: null,
           old: true,
         };
-        topics.set(e.topic, t);
+        topics.set(name, t);
       }
-      if (!t.ids.includes(e.id)) t.ids.push(e.id);
+      const key = e.id || e._k || "";
+      if (key && !t.ids.includes(key)) t.ids.push(key);
       if (!t.latestEntry || compareExactTime(e.at, t.latestEntry.at) >= 0) t.latestEntry = e;
       if (chat) {
         const nextChatAt = maxTime(t.last_chat_at, e.at || "");
@@ -198,5 +260,29 @@
     return `<div class="pt-run-meta">${note}</div><pre class="pt-src">${lines}</pre>`;
   }
 
-  window.collieTopics = { COLORS, STATE_LABEL, colorOf, parseOKR, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, barHTML, sourceHTML };
+  // Topic reader header metadata and message rows (pure markup).
+  function topicMetaHTML(t, n, okr, esc) {
+    const goal = okr?.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => x.it.topic === t.name);
+    const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
+    return `<div class="pt-run-meta">${cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${esc(tx("topic.countItems", "{n} 条", { n }))}${link}</div>`;
+  }
+  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML }) {
+    let html = "", prevId = "";
+    for (const e of entries || []) {
+      if (e.role === "event") {
+        const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
+        html += `<div class="event" data-id="${esc(e.id)}"><span class="dot ${toneCls}"></span><span class="when">${hhmm(e.at)}</span><span>${esc(e.text)}</span></div>`;
+        prevId = e.id || "";
+        continue;
+      }
+      const pid = e.re?.entry || "";
+      const attr = pid ? `href="#" data-goto="${esc(pid)}"` : "";
+      const quote = e.re && (!pid || pid !== prevId) ? quoteLine(e.re, attr) : "";
+      html += talkHTML(e, { quote, selectable: true });
+      prevId = e.id || "";
+    }
+    return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;
+  }
+
+  window.collieTopics = { COLORS, STATE_LABEL, colorOf, parseOKR, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
 })();
