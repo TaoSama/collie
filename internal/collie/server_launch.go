@@ -195,7 +195,7 @@ func (s *Server) startAgentWithEnv(ctx context.Context, machine, herdrKind, name
 	if alias != nil {
 		trustArgs = append(append([]string{}, alias.launchArgs()...), args...)
 	}
-	s.trustForStart(ctx, machine, herdrKind, cwd, trustArgs)
+	s.trustForStart(ctx, machine, herdrKind, cwd, alias, env, trustArgs)
 	wsID, paneID, err = s.herdr.createWorkspace(ctx, machine, cwd, label, env)
 	if err != nil {
 		return "", "", err

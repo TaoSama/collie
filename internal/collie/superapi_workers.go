@@ -318,13 +318,14 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 	}
 	createdAt := wk.CreatedAt
 	if !wk.Stopped {
-		if wk.launching {
-			// The launch goroutine owns closing any early-bound pane once cancelled.
+		if wk.launching && wk.PaneID == "" && wk.WorkspaceID == "" {
+			// Nothing has been published yet: cancel launch and let the spawn
+			// goroutine close any workspace created concurrently.
 			sp.cancelWorkerSpawnLocked(wk)
 		} else {
 			for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
 				// Keep the worker and its pane address intact while the node
-				// checks and, when possible, closes the pane.
+				// checks drafts, foreground activity, and session identity.
 				wk.stopping = true
 				old := *wk
 				sp.mu.Unlock()
@@ -351,14 +352,14 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 				}
 			}
 			wk.stopping = false
+			if wk.launching {
+				sp.markWorkerPaneClosedByStopLocked(wk)
+			}
 		}
 		sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Collie 查看会话")
 		wk.markEnded(time.Now())
 		wk.Stopped, wk.Status = true, "gone"
-		wk.PaneID = ""
-		if !wk.launching {
-			wk.WorkspaceID = ""
-		}
+		wk.PaneID, wk.WorkspaceID = "", ""
 		wk.Background, wk.BotAgentRetiring = nil, false
 		wk.clearResume()
 		wk.resumeSending = false

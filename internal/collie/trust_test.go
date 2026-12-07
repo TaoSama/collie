@@ -261,6 +261,7 @@ func TestTrustClaudeFolderConcurrentWrites(t *testing.T) {
 }
 
 func TestTrustForStartGatesClaudeAndRemoteNode(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	localHome := t.TempDir()
 	remoteHome := t.TempDir()
 	projLocal := filepath.Join(localHome, "work")
@@ -277,17 +278,17 @@ func TestTrustForStartGatesClaudeAndRemoteNode(t *testing.T) {
 	m.Home, h.local.Home = remoteHome, localHome
 	srv := &Server{herdr: h, home: localHome}
 
-	srv.trustForStart(t.Context(), "", "claude", projLocal, []string{"--model", "sonnet"})
+	srv.trustForStart(t.Context(), "", "claude", projLocal, nil, nil, []string{"--model", "sonnet"})
 	if _, err := os.Stat(claudeStateFile(localHome)); !os.IsNotExist(err) {
 		t.Fatalf("non-bypass claude wrote ~/.claude.json: err=%v", err)
 	}
-	srv.trustForStart(t.Context(), "", "codex", projLocal, []string{"--dangerously-skip-permissions"})
+	srv.trustForStart(t.Context(), "", "codex", projLocal, nil, nil, []string{"--dangerously-skip-permissions"})
 	if _, err := os.Stat(claudeStateFile(localHome)); !os.IsNotExist(err) {
 		t.Fatalf("codex wrote ~/.claude.json: err=%v", err)
 	}
 
-	srv.trustForStart(t.Context(), "", "claude", projLocal, []string{"--dangerously-skip-permissions"})
-	srv.trustForStart(t.Context(), m.ID, "claude", projRemote, []string{"--dangerously-skip-permissions"})
+	srv.trustForStart(t.Context(), "", "claude", projLocal, nil, nil, []string{"--dangerously-skip-permissions"})
+	srv.trustForStart(t.Context(), m.ID, "claude", projRemote, nil, nil, []string{"--dangerously-skip-permissions"})
 	for label, pair := range map[string][2]string{
 		"local":  {localHome, projLocal},
 		"remote": {remoteHome, projRemote},

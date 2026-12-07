@@ -297,6 +297,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 					bound = true
 				}
 				if bound {
+					sp.markWorkerPanePublishedLocked(cur)
 					sp.changed()
 				}
 			}
@@ -363,6 +364,16 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		sp.mu.Lock()
 		_, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
 		if !sameGen || w.Stopped || w.Ended {
+			closedByStop := sp.workerPaneClosedByStopLocked(w)
+			published := sp.workerPanePublishedLocked(w)
+			if closedByStop || published {
+				// Published panes are closed only through stopWorkerSessionGuarded
+				// (checking drafts, foreground activity, and session identity).
+				w.launching = false
+				sp.mu.Unlock()
+				tell(errors.New("worker was stopped during launch"))
+				return
+			}
 			stopped := *w
 			stopped.WorkspaceID = ws
 			if sameGen && w.Stopped {

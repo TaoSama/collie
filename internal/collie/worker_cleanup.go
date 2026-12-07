@@ -48,7 +48,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 		if superseded() {
 			return w.Session, nil
 		}
-		return w.Session, s.stopWorkerDetachedPane(ctx, w, pane, "窗格已变更")
+		return w.Session, s.stopWorkerDetachedPane(ctx, w, pane, "窗格已变更", stillCurrent)
 	}
 
 	agent, screen, err := s.workerStopView(ctx, w, pane)
@@ -108,7 +108,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 	w.Session = session
 	if err := s.herdr.SendKeys(ctx, pane, "esc"); err != nil {
 		if notFound(err) {
-			return session, s.stopWorkerDetachedPane(ctx, w, pane, "中断时会话已离开窗格")
+			return session, s.stopWorkerDetachedPane(ctx, w, pane, "中断时会话已离开窗格", stillCurrent)
 		}
 		return session, fmt.Errorf("interrupt pane %s: %w", pane, err)
 	}
@@ -230,9 +230,12 @@ func (s *Server) interruptWorkerTurn(ctx context.Context, w Worker, pane string)
 	return nil
 }
 
-func (s *Server) stopWorkerDetachedPane(ctx context.Context, w Worker, pane, reason string) error {
+func (s *Server) stopWorkerDetachedPane(ctx context.Context, w Worker, pane, reason string, stillCurrent func() bool) error {
 	if err := s.workerPaneConflict(ctx, pane, reason); err != nil {
 		return err
+	}
+	if stillCurrent != nil && !stillCurrent() {
+		return nil
 	}
 	return s.interruptWorkerTurn(ctx, w, pane)
 }
@@ -265,10 +268,10 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 	if err != nil {
 		return fmt.Errorf("inspect pane %s: %w", pane, err)
 	}
-	if w.Status != "gone" || p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
+	if (w.Status != "gone" && w.Status != "starting") || p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
 		p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
 		!restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(screen))) {
-		return workerPaneInUse(pane, "窗格缺少原会话，无法确认是重启遗留的空 shell")
+		return workerPaneInUse(pane, "窗格缺少原会话，无法确认是空 shell")
 	}
 	info, err := s.herdr.PaneProcessInfo(ctx, pane)
 	if err != nil {
