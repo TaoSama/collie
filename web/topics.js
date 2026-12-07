@@ -69,29 +69,69 @@
     return { objs: kept, open: kept.reduce((s, o) => s + o.items.length - o.done, 0) };
   }
 
+  const isChatEntry = (e) => !!e && (!e.role || e.role === "user" || e.role === "collie");
+  const fallbackMs = (ts) => { const ms = Date.parse(ts || ""); return Number.isFinite(ms) && ms > 0 ? ms : 0; };
+  const compareExactTime = (a, b) => window.collieTime ? window.collieTime.compareExact(a, b) : (fallbackMs(a) - fallbackMs(b));
+  const maxTime = (a, b) => window.collieTime ? window.collieTime.maxExact(a, b) : (compareExactTime(b, a) > 0 ? b : a);
+  const topicTimeStr = (t) => t?.last_chat_at || t?.latest || "";
+  const compareTopicName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
   // The topics the chat shows: the hub's list, plus older ones the loaded
   // history carries. Each knows the entries of it that are loaded.
   function buildTopics(views, entries) {
     const topics = new Map();
-    for (const v of views || []) topics.set(v.name, { ...v, ids: [], latestEntry: null });
+    for (const v of views || []) {
+      const lastChatAt = v.last_chat_at || v.latest || "";
+      topics.set(v.name, {
+        ...v,
+        color: colorOf(v.name),
+        last_chat_at: lastChatAt,
+        latest: lastChatAt,
+        ids: [],
+        latestEntry: null,
+        latestChatEntry: null,
+      });
+    }
     for (const e of entries || []) {
       if (!e?.topic || e.removed) continue;
+      const chat = isChatEntry(e);
       let t = topics.get(e.topic);
       if (!t) {
-        t = { name: e.topic, color: colorOf(e.topic), state: "done", count: 0, latest: e.at, ids: [], latestEntry: null, old: true };
+        const lastChatAt = chat ? (e.at || "") : "";
+        t = {
+          name: e.topic,
+          color: colorOf(e.topic),
+          state: "done",
+          count: 0,
+          latest: lastChatAt,
+          last_chat_at: lastChatAt,
+          ids: [],
+          latestEntry: null,
+          latestChatEntry: null,
+          old: true,
+        };
         topics.set(e.topic, t);
       }
       if (!t.ids.includes(e.id)) t.ids.push(e.id);
-      t.latestEntry = e;
+      if (!t.latestEntry || compareExactTime(e.at, t.latestEntry.at) >= 0) t.latestEntry = e;
+      if (chat) {
+        const nextChatAt = maxTime(t.last_chat_at, e.at || "");
+        t.last_chat_at = nextChatAt;
+        t.latest = nextChatAt;
+        if (!t.latestChatEntry || compareExactTime(e.at, t.latestChatEntry.at) >= 0) t.latestChatEntry = e;
+      }
       if (t.old) t.count = t.ids.length;
     }
     return topics;
   }
-  // Waiting on the human first, then by latest activity.
-  const activeTopics = (topics) => [...topics.values()].filter((t) => t.state !== "done")
-    .sort((a, b) => (a.state === "pending" ? 0 : 1) - (b.state === "pending" ? 0 : 1) || Date.parse(b.latest) - Date.parse(a.latest));
+  // Waiting on the human first, then by latest real conversation time, then name.
+  const activeTopics = (topics, filter = "") => [...topics.values()]
+    .filter((t) => t.state !== "done" || (!!filter && t.name === filter))
+    .sort((a, b) => (a.state === "pending" ? 0 : 1) - (b.state === "pending" ? 0 : 1)
+      || compareExactTime(topicTimeStr(b), topicTimeStr(a))
+      || compareTopicName(a, b));
   const doneTopics = (topics) => [...topics.values()].filter((t) => t.state === "done")
-    .sort((a, b) => Date.parse(b.latest) - Date.parse(a.latest));
+    .sort((a, b) => compareExactTime(topicTimeStr(b), topicTimeStr(a)) || compareTopicName(a, b));
   const summary = (e) => String(e?.text || "").replace(/\*\*|`/g, "").split("\n")[0].slice(0, SUMMARY_MAX);
 
   // Markup. esc escapes text for HTML.
@@ -127,7 +167,7 @@
   // to clear), the color toggle, and the full list folded under 话题 N.
   const icon = (name) => window.collieIcons.svg(name);
   function barHTML(topics, { filter = "", open = false, washes = true, shown = 0 }, esc) {
-    const act = activeTopics(topics), hist = doneTopics(topics);
+    const chips = activeTopics(topics, filter), act = activeTopics(topics), hist = doneTopics(topics);
     const chip = (t) => {
       const on = filter === t.name;
       const xMark = on ? `<span class="ptx-chip-x" aria-hidden="true">${icon("x")}</span>` : "";
@@ -138,7 +178,7 @@
     const row = (t) => {
       const isCur = filter === t.name;
       const tail = isCur ? `<span class="pt-row-check" aria-hidden="true">${icon("check")}</span>` : cue(t);
-      return `<button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestEntry))}</span></span>${tail}</button>`;
+      return `<button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span></span>${tail}</button>`;
     };
     const sec = (label, list) => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh">${esc(label)} <small>${list.length}</small></div>${list.map(row).join("")}</div>` : "";
     const t = filter && topics.get(filter);
@@ -147,7 +187,7 @@
     const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${allTop}${sec(STATE_LABEL.pending, act.filter((x) => x.state === "pending"))}${sec(STATE_LABEL.doing, act.filter((x) => x.state === "doing"))}${sec(STATE_LABEL.done, hist)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
     const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));
-    return `${panel}${note}<div class="ptx-bar-row${filter ? " has-filter" : ""}"><div class="ptx-chips">${act.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "eye" : "eye-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
+    return `${panel}${note}<div class="ptx-bar-row${filter ? " has-filter" : ""}"><div class="ptx-chips">${chips.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "eye" : "eye-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
   }
 
   // A file in memory as read-only source lines, the given one marked.

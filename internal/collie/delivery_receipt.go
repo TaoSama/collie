@@ -302,6 +302,9 @@ func (sp *Super) removeReceiptsLocked(triggers []*Trigger) error {
 		if index := indexes[i]; index >= 0 {
 			sp.st.Entries[index] = rows[i]
 		}
+		if rows[i].Topic != "" && isMainThread(rows[i].Thread) && isTopicChatEntry(rows[i]) {
+			sp.recomputeTopicChatAtLocked(rows[i].Topic)
+		}
 		delete(sp.pinnedCache, rows[i].ID)
 		sp.st.Pinned = slices.DeleteFunc(sp.st.Pinned, func(id string) bool { return id == rows[i].ID })
 	}

@@ -293,8 +293,9 @@ collieApp.register(function* (shared) {
     bar.classList.toggle("has-filter", !!filter);
     const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0 }, esc);
     if (bar._html === html) return;
-    const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, focusKey = captureBarFocus(prevFilter);
+    const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, prevPanelScroll = bar.querySelector?.(".ptx-bar-panel")?.scrollTop || 0, focusKey = captureBarFocus(prevFilter);
     bar.innerHTML = bar._html = html;
+    const panelEl = prevPanelScroll && bar.querySelector?.(".ptx-bar-panel"); if (panelEl) panelEl.scrollTop = prevPanelScroll;
     // Preserve horizontal scroll across redraws; only reveal when filter changed.
     const chips = bar.querySelector?.(".ptx-chips");
     if (chips) {
