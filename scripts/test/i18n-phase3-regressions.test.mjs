@@ -279,3 +279,199 @@ test("Phase 3: hooks lang switch preserves avatar file input, proxy apply visibi
   assert.equal(ctx.document.activeElement.selectionStart, 8);
   assert.equal(ctx.document.activeElement.selectionEnd, 14);
 });
+
+test("Phase 3: image-only pending item keeps canonical fallback title in delegate POST under en", async () => {
+  const { ctx, run } = createEnv("en");
+  for (const f of ["icons.js", "workbench-text.js", "workbench-today-data.js", "workbench-triage.js", "workbench-tools.js"]) run(f);
+
+  const now = new Date("2026-12-08T03:00:00Z");
+  const snapshot = {
+    entries: [
+      { id: "p-img", text: "[image:review.png]", at: "2026-12-08T02:30:00Z" },
+      { id: "p-lit", text: "Awaiting confirmation", at: "2026-12-08T02:35:00Z" },
+    ],
+    workers: [],
+    pending: [
+      { id: "p-img", summary: "[image:review.png]", at: "2026-12-08T02:30:00Z", options: [] },
+      { id: "p-lit", summary: "Awaiting confirmation", at: "2026-12-08T02:35:00Z", options: [] },
+    ],
+  };
+  const { pending } = ctx.collieWorkbenchTodayData.agendaItems(snapshot, [], now, true);
+  const imgItem = pending.get("p-img");
+  assert.equal(imgItem.title, "Awaiting confirmation");
+  assert.equal(imgItem.canonicalTitle, "等待确认");
+  const litItem = pending.get("p-lit");
+  assert.equal(litItem.title, "Awaiting confirmation");
+  assert.equal(litItem.canonicalTitle, "Awaiting confirmation");
+
+  const triageHtml = ctx.collieWorkbenchTriage.render({ esc, ico: () => "", item: imgItem });
+  assert.match(triageHtml, /<h2 id="wb-triage-title">Awaiting confirmation<\/h2>/);
+  const draftMatch = triageHtml.match(/<textarea id="wb-triage-draft"[^>]*>([\s\S]*?)<\/textarea>/);
+  assert.ok(draftMatch);
+
+  const asked = [];
+  const posted = [];
+  const noopEl = () => ({ open: false, hidden: true, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], close() {} });
+  const draftEl = { value: draftMatch[1], focus() {} };
+  const els = {
+    "#wb-triage-draft": draftEl,
+    "#wb-snooze": noopEl(),
+    "#wb-assistant": noopEl(),
+    "#wb-assistant-close": noopEl(),
+    "#wb-assistant-question": noopEl(),
+    "#wb-assistant-suggestion": noopEl(),
+    "#wb-assistant-share": noopEl(),
+    "#v-wb": noopEl(),
+  };
+  const tools = ctx.collieWorkbenchTools.mount({
+    api: async (url, opts) => { posted.push({ url, body: opts.body }); return {}; },
+    $: (sel) => els[sel] || noopEl(),
+    esc, ico: () => "", toast() {},
+    ask: async (opts) => { asked.push(opts); return true; },
+    busy() {}, share: {},
+    viewport: { matches: false, addEventListener() {} },
+    storage: { read: () => ({}), write() {} },
+    item: (id) => pending.get(id),
+    module: () => null, readable: () => false, route: () => "_/item/p-img",
+    read: async () => ({}), send: async () => {}, confirm: async () => true,
+    active: () => true, goHome() {}, refresh() {},
+  });
+
+  await tools.handleReview({ dataset: { wbItem: "p-img", wbTriageAction: "delegate" } });
+  const expectedImg = "请接手工作台事项「等待确认」（待确认 p-img）。\n\n请帮我核对这项待确认的内容，整理关键信息，等我确认。";
+  assert.equal(asked[0].title, "Hand off to Collie?");
+  assert.equal(asked[0].text, expectedImg);
+  assert.equal(posted[0].url, "/api/super/say");
+  assert.equal(posted[0].body.text, expectedImg);
+
+  await tools.handleReview({ dataset: { wbItem: "p-lit", wbTriageAction: "delegate" } });
+  assert.equal(posted[1].body.text, "请接手工作台事项「Awaiting confirmation」（待确认 p-lit）。\n\n请帮我核对这项待确认的内容，整理关键信息，等我确认。");
+});
+
+test("Phase 3: GitHub settings lang refresh updates labels and aria-labels in-place without losing focus", () => {
+  const { ctx, I, run } = createEnv("zh");
+  ctx.matchMedia = () => ({ matches: false });
+  ctx.collieExt = { logo: () => "" };
+  for (const f of ["icons.js", "markdown.js", "rich-content.js", "inbox-list.js", "inbox-github-read.js", "inbox-github.js"]) run(f);
+
+  let repoRenders = 0;
+  let optionRenders = 0;
+  let repoButtons = [];
+  let optionRows = [];
+  const accountEl = { innerHTML: "" };
+  const repoInput = { name: "repo", value: "" };
+  const addBtn = { onclick: null };
+  const accountLink = { onclick: null };
+  const form = { onsubmit: null };
+
+  const listEl = {
+    onclick: null,
+    set innerHTML(html) {
+      repoRenders++;
+      repoButtons = [...html.matchAll(/<button[^>]*data-remove="(\d+)"[^>]*aria-label="([^"]*)"[^>]*>/g)].map(([, idx, aria]) => {
+        const attrs = new Map([["aria-label", aria]]);
+        return {
+          tagName: "BUTTON",
+          dataset: { remove: idx },
+          getAttribute: (k) => attrs.get(k) ?? null,
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          focus() { ctx.document.activeElement = this; },
+        };
+      });
+    },
+    querySelectorAll: (sel) => (sel === "button[data-remove]" ? repoButtons : []),
+  };
+  const typesEl = {
+    set innerHTML(html) {
+      optionRenders++;
+      optionRows = [...html.matchAll(/<label class="gh-set-row"><input[^>]*name="([^"]+)"([^>]*)><span>([^<]*)<\/span><\/label>/g)].map(([, name, rest, text]) => {
+        const input = {
+          tagName: "INPUT",
+          name,
+          checked: /\bchecked\b/.test(rest),
+          focus() { ctx.document.activeElement = this; },
+        };
+        const span = { tagName: "SPAN", textContent: text };
+        return {
+          querySelector: (sel) => (sel === "input[name]" ? input : sel === "span" ? span : null),
+          input,
+          span,
+        };
+      });
+    },
+    querySelectorAll: (sel) => (sel === "label.gh-set-row" ? optionRows : sel === "input[name]" ? optionRows.map((r) => r.input) : []),
+  };
+  const dialog = {
+    open: false,
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    querySelector: (sel) => ({
+      "[data-gh-repositories]": listEl,
+      "[data-gh-options]": typesEl,
+      "[data-gh-account]": accountEl,
+      "[name=repo]": repoInput,
+      "[data-gh-add]": addBtn,
+      "[data-gh-account-link]": accountLink,
+      form,
+    }[sel] || null),
+  };
+  ctx.document.querySelector = (sel) => (sel === "#github-settings" ? dialog : null);
+
+  let clickHandler = null;
+  const root = {
+    addEventListener(ev, fn) { if (ev === "click") clickHandler = fn; },
+    querySelector: () => null,
+    contains: () => false,
+  };
+  const inbox = ctx.collieGitHubInbox.bind(root, {
+    api: async () => ({}),
+    esc, shortTime: () => "", toast() {}, busy() {}, active: () => true,
+    redraw() {}, refresh: async () => {}, refreshRead: async () => {},
+    ask: async () => true, leaveLink() {}, useDraft() {},
+  });
+  inbox.draw({
+    on: true,
+    view: {
+      at: "2026-12-08T02:00:00Z", login: "octo", source: "gh",
+      settings: { repos: "octo/app, octo/docs", review: true, assign: true, ci: false, mention: true, team: false, new_issues: false },
+      items: [],
+    },
+  }, { help: "", nav: "" });
+
+  const settingsBtn = { dataset: { gh: "settings" }, closest: (sel) => (sel === "button" ? settingsBtn : null) };
+  clickHandler({ target: settingsBtn });
+  assert.equal(dialog.open, true);
+  assert.equal(repoRenders, 1);
+  assert.equal(optionRenders, 1);
+
+  const reviewRow = optionRows.find((r) => r.input.name === "review");
+  const reviewInput = reviewRow.input;
+  const firstRepoBtn = repoButtons[0];
+  reviewInput.focus();
+  reviewInput.checked = false;
+  repoInput.value = "octo/draft";
+
+  I.setLang("en");
+  inbox.refreshSettingsLang();
+
+  assert.equal(optionRenders, 1, "language refresh must update option labels in-place");
+  assert.equal(repoRenders, 1, "language refresh must update repo chips in-place");
+  assert.equal(ctx.document.activeElement, reviewInput, "focused switch must keep focus across lang switch");
+  assert.equal(reviewInput.checked, false, "toggled switch state must be preserved");
+  assert.equal(reviewRow.span.textContent, "PRs requesting your review");
+  assert.equal(firstRepoBtn.getAttribute("aria-label"), "Remove octo/app");
+  assert.match(accountEl.innerHTML, /Connected/);
+  assert.match(accountEl.innerHTML, /octo · hub gh/);
+  assert.equal(repoInput.value, "octo/draft");
+
+  firstRepoBtn.focus();
+  I.setLang("zh");
+  inbox.refreshSettingsLang();
+
+  assert.equal(repoRenders, 1);
+  assert.equal(optionRenders, 1);
+  assert.equal(ctx.document.activeElement, firstRepoBtn, "focused repo chip must keep focus across lang switch");
+  assert.equal(firstRepoBtn.getAttribute("aria-label"), "移除 octo/app");
+  assert.equal(reviewRow.span.textContent, "请你 review 的 PR");
+  assert.match(accountEl.innerHTML, /已连接/);
+});

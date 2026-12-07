@@ -215,7 +215,7 @@
             const draft = $("#wb-triage-draft");
             const request = window.collieWorkbenchText.preview(draft.value).trim();
             if (!request) { draft.focus(); toast(tx("wb.triageNeedDraft", "请填写要交给 Collie 的草稿"), "attn"); return; }
-            const text = `请接手工作台事项「${current.title}」（待确认 ${id}）。\n\n${request}`;
+            const text = `请接手工作台事项「${current.canonicalTitle || current.title}」（待确认 ${id}）。\n\n${request}`;
             if (!(await ask({ title: tx("wb.triageDelegateTitle", "交给 Collie？"), text, ok: tx("inbox.handoffBtn", "交给 Collie") })) || !active(id) || !item(id)) return;
             await api("/api/super/say", { body: { text } });
             if (active(id) && item(id)) setReview(id, { at: Date.now(), state: "done" }, tx("wb.triageDelegated", "已交给 Collie"));

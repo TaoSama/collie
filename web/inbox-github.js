@@ -317,12 +317,23 @@
           ? `<span class="pill ok">${tx("bot.stConnected", "已连接")}</span><span>${esc(tx("gh.accountConnected", "{login} · hub 的 {source}", { login, source }))}</span>`
           : `<span class="pill off">${tx("bot.stOffline", "未连接")}</span>`;
       };
-      const renderOptions = (keepState = false) => {
-        const curState = keepState ? Object.fromEntries([...types.querySelectorAll("input[name]")].map((el) => [el.name, el.checked])) : settings;
-        types.innerHTML = OPTIONS().map(([k, l]) => `<label class="gh-set-row"><input type="checkbox" role="switch" class="switch" name="${k}"${curState[k] ? " checked" : ""}><span>${l}</span></label>`).join("");
+      const renderOptions = () => {
+        types.innerHTML = OPTIONS().map(([k, l]) => `<label class="gh-set-row"><input type="checkbox" role="switch" class="switch" name="${k}"${settings[k] ? " checked" : ""}><span>${l}</span></label>`).join("");
       };
-      renderRepos(); renderAccount(); renderOptions(false);
-      settingsRefresh = () => { if (dialog.open) { renderRepos(); renderAccount(); renderOptions(true); } };
+      renderRepos(); renderAccount(); renderOptions();
+      settingsRefresh = () => {
+        if (!dialog.open) return;
+        for (const b of list.querySelectorAll("button[data-remove]")) {
+          const r = repos[Number(b.dataset.remove)];
+          if (r !== undefined) b.setAttribute("aria-label", tx("gh.removeRepoAria", "移除 {repo}", { repo: r }));
+        }
+        renderAccount();
+        const labels = new Map(OPTIONS());
+        for (const row of types.querySelectorAll("label.gh-set-row")) {
+          const input = row.querySelector("input[name]"), label = row.querySelector("span");
+          if (input && label && labels.has(input.name)) label.textContent = labels.get(input.name);
+        }
+      };
       list.onclick = (e) => { const b = e.target.closest("[data-remove]"); if (b) { repos.splice(Number(b.dataset.remove), 1); renderRepos(); } };
       const input = dialog.querySelector("[name=repo]"); input.value = "";
       const add = () => { const value = input.value.trim(); if (value && !repos.includes(value)) repos.push(value); input.value = ""; renderRepos(); };
