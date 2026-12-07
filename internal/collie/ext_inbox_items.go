@@ -107,6 +107,11 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 		for i := range read.Items {
 			read.Items[i].NoticeAt = nil
 		}
+		read.AllowBack = nil
+		if m.has(extproto.CapInboxItemsReadReplay) {
+			allow := inboxItemReadBack(h.manifest(id), h.setting(id))
+			read.AllowBack = &allow
+		}
 		raw, err := json.Marshal(read)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": "未能标为已读"})
@@ -139,7 +144,7 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(result.ReadBack) > 0 && inboxItemReadBack(m, set) {
-			go h.readInboxItemsBack(id, read.Login, result.ReadBack)
+			go h.readInboxItemsBack(context.Background(), id, read.Login, result.ReadBack)
 		}
 		result.ReadBack = nil
 		writeJSON(w, 200, result)
@@ -152,13 +157,29 @@ func inboxItemReadBack(m *ExtManifest, set ExtSetting) bool {
 	return m != nil && set.Enabled && !set.NoWrites && m.has(extproto.CapInboxItemsRead) && m.readBack(set.Config)
 }
 
-func (h *extHost) readInboxItemsBack(id, login string, items []extproto.InboxItemRead) {
+func (r *extRun) replayInboxItemReads(ctx context.Context) {
+	id := r.man.ID
+	if !r.man.has(extproto.CapInboxItemsReadReplay) || !r.running() ||
+		!inboxItemReadBack(r.h.manifest(id), r.h.setting(id)) {
+		return
+	}
+	var pending extproto.InboxItemsRead
+	if err := r.call(ctx, extproto.MInboxItemsReadPending, r.contribution(), &pending); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("ext %s: pending inbox item reads: %v", id, err)
+		}
+		return
+	}
+	r.h.readInboxItemsBack(ctx, id, pending.Login, pending.Items)
+}
+
+func (h *extHost) readInboxItemsBack(parent context.Context, id, login string, items []extproto.InboxItemRead) {
 	const batchSize = 4
 	for batch := range slices.Chunk(items, batchSize) {
 		if !inboxItemReadBack(h.manifest(id), h.setting(id)) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), extCallWait)
+		ctx, cancel := context.WithTimeout(parent, extCallWait)
 		out, err := h.Call(ctx, id, extproto.MReadMark, extproto.InboxItemsRead{Login: login, Items: batch})
 		cancel()
 		if err != nil {

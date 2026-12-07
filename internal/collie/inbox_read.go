@@ -106,8 +106,9 @@ const (
 	extReadBatch = 200             // chats a call
 )
 
-// syncRead asks the extension for its chats' unread counts.
+// syncRead replays inbox item reads and asks the extension for its chats' unread counts.
 func (r *extRun) syncRead(ctx context.Context) {
+	r.replayInboxItemReads(ctx)
 	if !r.man.has(capRead) || !r.running() || !r.signedIn() {
 		return
 	}

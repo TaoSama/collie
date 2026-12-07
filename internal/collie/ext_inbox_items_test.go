@@ -99,7 +99,7 @@ func TestGitHubInboxPatchPreservesExtensionSettings(t *testing.T) {
 func TestInboxItemsReadAndReadBack(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	m := fakeManifest("github", "archive")
-	m.Contributes.Connector.Capabilities = []string{capInboxItems, extproto.CapInboxItemsRead}
+	m.Contributes.Connector.Capabilities = []string{capInboxItems, extproto.CapInboxItemsRead, extproto.CapInboxItemsReadReplay}
 	m.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: false, ReadBack: true}
 	client, adapter := net.Pipe()
 	t.Cleanup(func() {
@@ -117,6 +117,7 @@ func TestInboxItemsReadAndReadBack(t *testing.T) {
 	h.mu.Unlock()
 
 	var read atomic.Bool
+	var allowBack atomic.Bool
 	writes := make(chan extproto.InboxItemsRead, 1)
 	remote := extproto.NewPeer(adapter, adapter, "ext", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
@@ -129,6 +130,9 @@ func TestInboxItemsReadAndReadBack(t *testing.T) {
 			}
 			if body.Items[0].NoticeAt != nil {
 				t.Error("browser-supplied notification time reached extension")
+			}
+			if body.Items[0].ReadGeneration != "thread@sample" || body.AllowBack == nil || *body.AllowBack != allowBack.Load() {
+				t.Errorf("unexpected read parameters: %+v", body)
 			}
 			read.Store(true)
 			at := time.Now()
@@ -168,10 +172,11 @@ func TestInboxItemsReadAndReadBack(t *testing.T) {
 			h.sets[m.ID] = set
 			h.mu.Unlock()
 			wantBack := tt.on && !tt.noWrites
+			allowBack.Store(wantBack)
 			if got := h.inboxItemChannels(t.Context())[m.ID]; !got.CanRead || got.ReadBack != wantBack {
 				t.Fatalf("channel options: %+v", got)
 			}
-			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"login":"owner","items":[{"id":"item","version":"v1","notice_at":"2026-01-01T00:00:00Z"}]}`))
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"login":"owner","allow_read_back":true,"items":[{"id":"item","version":"v1","read_generation":"thread@sample","notice_at":"2026-01-01T00:00:00Z"}]}`))
 			req.SetPathValue("ext", m.ID)
 			req.SetPathValue("op", "read")
 			rec := httptest.NewRecorder()
@@ -193,5 +198,84 @@ func TestInboxItemsReadAndReadBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInboxItemsReadReplayRechecksWritePermissionBetweenBatches(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	m := fakeManifest("github", "archive")
+	m.Contributes.Connector.Capabilities = []string{capInboxItems, extproto.CapInboxItemsRead, extproto.CapInboxItemsReadReplay}
+	m.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: true, ReadBack: true}
+	r := &extRun{h: h, man: m, proc: extProcState{State: extRunning}}
+	h.cat[m.ID], h.runs[m.ID] = m, r
+	setWrites := func(enabled bool) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.sets[m.ID] = ExtSetting{ID: m.ID, Enabled: true, NoWrites: !enabled}
+	}
+	client, adapter := net.Pipe()
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := adapter.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	r.peer = extproto.NewPeer(client, client, "hub", nil, nil)
+	at := time.Now().UTC()
+	var pending []extproto.InboxItemRead
+	for _, id := range []string{"first", "second", "third", "fourth", "tail"} {
+		pending = append(pending, extproto.InboxItemRead{ID: id, Version: "v1", ReadGeneration: id + "@sample", NoticeAt: &at})
+	}
+	var queries, writes atomic.Int32
+	remote := extproto.NewPeer(adapter, adapter, "ext", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MInboxItemsReadPending:
+			queries.Add(1)
+			return extproto.InboxItemsRead{Login: "owner", Items: pending}, nil
+		case extproto.MReadMark:
+			var body extproto.InboxItemsRead
+			if err := json.Unmarshal(raw, &body); err != nil {
+				return nil, err
+			}
+			if body.Login != "owner" || len(body.Items) == 0 || body.Items[0].ID != pending[0].ID ||
+				body.Items[0].ReadGeneration != pending[0].ReadGeneration {
+				t.Errorf("unexpected batch: %+v", body)
+			}
+			switch writes.Add(1) {
+			case 1:
+				return nil, extproto.Errorf(extproto.ErrInternal, "first batch unavailable")
+			case 2:
+				setWrites(false)
+			}
+			pending = pending[len(body.Items):]
+			return extproto.ReadMarked{}, nil
+		default:
+			t.Errorf("unexpected request %q", method)
+			return nil, nil
+		}
+	}, nil)
+	go r.peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+
+	setWrites(true)
+	r.syncRead(t.Context())
+	if writes.Load() != 1 {
+		t.Fatalf("replay did not stop at first batch failure: %d", writes.Load())
+	}
+	r.syncRead(t.Context())
+	if writes.Load() != 2 {
+		t.Fatalf("replay did not stop after NoWrites changed: %d", writes.Load())
+	}
+	r.syncRead(t.Context())
+	if queries.Load() != 2 || writes.Load() != 2 {
+		t.Fatalf("replayed with NoWrites enabled: queries %d, writes %d", queries.Load(), writes.Load())
+	}
+	setWrites(true)
+	r.syncRead(t.Context())
+	r.syncRead(t.Context())
+	if queries.Load() != 4 || writes.Load() != 3 {
+		t.Fatalf("tail was lost or completed reads were replayed: queries %d, writes %d", queries.Load(), writes.Load())
 	}
 }

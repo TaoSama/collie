@@ -111,6 +111,7 @@ COLLIE_HOME/ext/<id>/
 | `working` | `channel.working` | Collie 接下一条请求时告诉扩展，扩展在原应用里标出「在处理」（飞书：表情回复） |
 | `header_status` | `connector.header_status` | 在会话页顶部标题栏右侧槽位显示结构化状态与明细弹层 |
 | `inbox_items_read` | `connector.inbox.items.read`、`connector.read.mark` | 事项按版本保存已读，可选回写原应用 |
+| `inbox_items_read_replay` | `connector.inbox.items.read_pending` | 恢复尚未完成的事项已读回写 |
 | `read` | `connector.read.state`、`connector.read.mark` | 原应用自己的未读数，以及把在 Collie 里读过的会话在原应用里标为已读 |
 | `inbox_recent` | `connector.inbox.recent`、`connector.inbox.media` | 收件箱详情按需读取最近消息和附件 |
 | `lark_inbox` | `connector.inbox.lark_action` | 飞书本人身份的表情回应、转发与话题操作 |
@@ -198,11 +199,14 @@ COLLIE_HOME/ext/<id>/
 | `connector.inbox.items` | 无 | `{login, source, at?, attempted?, error?, unlinked?, syncing?, count, settings, items}`。每条事项有 `id, repo, number?, type, title, actor, url, kind, why, at, version, unread?, needs_me?, done_at?, can_read_back?` |
 | `connector.inbox.items.sync` | `{}` | 最新列表快照。同步失败时带错误和上一次成功结果 |
 | `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, body?, body_truncated?, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
-| `connector.inbox.items.read` | `{login, items:[{id, version}]}` | `{read, stale?, read_back?:[{id, version, notice_at}]}`。保存通过账号和版本校验的已读状态，返回实际更新数、过期事项 ID 和可回写事项 |
-| `connector.read.mark`（事项） | `{login, items:[{id, version, notice_at}]}` | `{marked:[…], failed?:{id: 原因}, stopped?}`。Hub 按有效的 `x-read-back` 配置异步分批回写。扩展核对账号、本地已读版本和来源通知的新旧及未读状态 |
+| `connector.inbox.items.read` | `{login, items:[{id, version, read_generation?}], allow_read_back?}` | `{read, stale?, read_back?:[{id, version, notice_at, read_generation?}]}`。保存通过账号和版本校验的已读状态，返回实际更新数、过期事项 ID 和可回写事项 |
+| `connector.inbox.items.read_pending` | 无 | `{login, items:[{id, version, notice_at, read_generation?}]}`。返回当前账号尚未完成的回写事项，由 Hub 定期拉取 |
+| `connector.read.mark`（事项） | `{login, items:[{id, version, notice_at, read_generation?}]}` | `{marked:[…], failed?:{id: 原因}, stopped?}`。Hub 按有效的 `x-read-back` 配置异步分批回写，每批都检查写入权限。扩展核对账号、本地已读版本和来源通知的新旧及未读状态 |
 | `connector.inbox.items.mark` | `{id, login, version?, done}` | 最新列表快照。只保存该版本的扩展本地状态 |
 | `connector.inbox.items.comment` | `{id, login, text}` | `{ok:true}`。只在用户确认时调用，结果不明时返回 `uncertain` |
 | `connector.inbox.github.import_issue` | `{repo, number}` | `{ok:true}`。GitHub 扩展声明 `github_issue_import` 时可用，从指定仓库读取并保存单条 Issue |
+
+声明 `inbox_items_read_replay` 的扩展在列表项的 `read_generation` 中提供来源通知代际，由客户端原样传回；收到 Hub 设置的 `allow_read_back` 后，扩展一并校验该代际。为 `true` 时，扩展将待回写事项与本地已读一同持久化。扩展以 `connector.read.mark` 为回写入口。
 
 扩展声明 `signup_avatar` 后，登录首步可额外收到 `signup_avatar_url`。这是本次扫码的临时 HTTPS 图片地址。二维码应答的 `registration_ttl` 用秒表示剩余有效时间。扩展确认应用已创建时可返回 `registration_complete: true`，即使机器人仍在绑定，宿主也会立即撤销地址。取消登录和二维码过期同样撤销地址。
 

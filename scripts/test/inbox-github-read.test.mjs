@@ -10,6 +10,7 @@ const item = (id, fields = {}) => ({
   id, title: "match " + id, repo: "example/one", actor: "alice", at: "today",
   kind: "review", type: "PullRequest", number: 1, version: "v1", needs_me: true, unread: true, ...fields,
 });
+const matchesRead = (row, ref) => row.id === ref.id && row.version === ref.version && row.read_generation === ref.read_generation;
 
 function fixture({ mobile = false, canRead = true, readBack = false, items = [item("pr")], confirm = true, failRefresh = false } = {}) {
   const clicks = [], details = [], reads = [], confirmations = [], notices = [], debug = [], timers = new Map();
@@ -43,9 +44,9 @@ function fixture({ mobile = false, canRead = true, readBack = false, items = [it
     api: async (path, { body }) => {
       if (path.endsWith("/detail")) return new Promise((resolve) => details.push({ body, resolve }));
       assert.equal(path, "/api/inbox/channel/github/read");
-      const request = structuredClone(body);
+      const request = JSON.parse(JSON.stringify(body));
       reads.push(request);
-      const stale = request.items.filter((ref) => !items.some((row) => row.id === ref.id && row.version === ref.version)).map((ref) => ref.id);
+      const stale = request.items.filter((ref) => !items.some((row) => matchesRead(row, ref))).map((ref) => ref.id);
       return { read: request.items.length - stale.length, stale };
     },
     active: () => active, redraw: draw, leaveLink() {}, esc: String, shortTime: String,
@@ -57,7 +58,7 @@ function fixture({ mobile = false, canRead = true, readBack = false, items = [it
     },
     refreshRead: async (_login, refs = reads.at(-1).items) => {
       for (const ref of refs) {
-        const row = items.find((it) => it.id === ref.id && it.version === ref.version);
+        const row = items.find((it) => matchesRead(it, ref));
         if (row) row.unread = false;
       }
       draw();
@@ -146,6 +147,21 @@ test("declining GitHub read-back leaves the items unread", async () => {
   assert.equal(f.confirmations[0].text, "GitHub 里也会标为已读（接入里开着「同步为已读」）。");
   assert.deepEqual(f.reads, []);
   assert.match(f.root.innerHTML, /gh-row unread/);
+});
+
+test("a new GitHub notice on the same item cancels the old row's optimistic read", async () => {
+  const items = [item("pr", { read_generation: "old" })];
+  const f = fixture({ mobile: true, items });
+  await f.rowClick("pr", true);
+  assert.equal(f.timers.size, 1);
+  assert.doesNotMatch(f.root.innerHTML, /gh-row unread/);
+  items[0] = item("pr", { read_generation: "new" });
+  f.draw();
+  assert.equal(f.timers.size, 0);
+  assert.match(f.root.innerHTML, /gh-row unread/);
+  await f.click(f.all);
+  assert.deepEqual(f.reads[0].items, [{ id: "pr", version: "v1", read_generation: "new" }]);
+  assert.doesNotMatch(f.root.innerHTML, /gh-row unread/);
 });
 
 test("successful local GitHub reads stay successful when refresh fails", async () => {

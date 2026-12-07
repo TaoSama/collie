@@ -4,7 +4,7 @@
     const { svg: ico } = collieIcons;
     const pending = new Set();
     const asConv = (it, login) => ({
-      ...it, login, unread: it.unread && !it.done_at ? 1 : 0, last_at: JSON.stringify([login, it.version]),
+      ...it, login, unread: it.unread && !it.done_at ? 1 : 0, last_at: JSON.stringify([login, it.version, it.read_generation]),
     });
     const conversations = () => ({
       convs: (data().items || []).map((it) => asConv(it, data().login)),
@@ -12,7 +12,7 @@
     const canSync = (item) => data().readBack && item.can_read_back;
     async function save(items, login) {
       const result = await api("/api/inbox/channel/github/read", {
-        body: { login, items: items.map(({ id, version }) => ({ id, version })) }, hub: false,
+        body: { login, items: items.map(({ id, version, read_generation }) => ({ id, version, read_generation })) }, hub: false,
       });
       const stale = new Set(result.stale);
       try { await refresh(login, items.filter((it) => !stale.has(it.id))); }
@@ -36,7 +36,7 @@
       const { login, canRead } = data();
       if (!it?.unread || it.done_at || !canRead) return;
       list.cancelRead(it.id);
-      const key = JSON.stringify([login, it.id, it.version]);
+      const key = JSON.stringify([login, it.id, it.version, it.read_generation]);
       if (pending.has(key)) return;
       pending.add(key);
       try {
