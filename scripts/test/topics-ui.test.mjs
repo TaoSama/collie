@@ -16,8 +16,8 @@ const T = pureCtx.window.collieTopics;
 
 function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 800, boxHeight = 900, withReplyThread = false } = {}) {
   const stats = { washCreated: 0, washRemoved: 0, washStyleSet: 0 };
-  const listeners = new Map(), roInstances = [];
-  let openDialog = null;
+  const listeners = new Map(), roInstances = [], moInstances = [], mqListeners = [];
+  let openDialog = null, narrowReader = false;
 
   const makeClassList = (el) => {
     const set = new Set(), sync = () => { el._cls = [...set].join(" "); };
@@ -46,7 +46,11 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     }
     get className() { return this._cls || ""; }
     get isConnected() { for (let c = this; c; c = c.parentElement) if (c === root) return true; return false; }
-    get offsetParent() { return this.isConnected && !this.hidden && !this.classList.contains("pt-hide") ? (this.parentElement || root) : null; }
+    get offsetParent() {
+      if (!this.isConnected) return null;
+      for (let c = this; c; c = c.parentElement) if (c.hidden || c.classList.contains("pt-hide")) return null;
+      return this.parentElement || root;
+    }
     get previousElementSibling() { const p = this.parentElement, i = p ? p.children.indexOf(this) : -1; return i > 0 ? p.children[i - 1] : null; }
     set innerHTML(v) { this._innerHTML = String(v); }
     get innerHTML() { return this._innerHTML; }
@@ -78,40 +82,50 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
         : /^\[data-(ptx-bar-toggle|ptx-eye|ptx-filter|pt-open)\]$/.test(sel) ? this.attrs.has(sel.slice(1, -1)) : false;
     }
     closest(sel) { for (let c = this; c; c = c.parentElement) if (c.matches(sel)) return c; return null; }
-    querySelector(sel) { return sel === "[data-ptx-bar-toggle]" ? toggleBtn : null; }
+    querySelector(sel) {
+      if (sel === "[data-ptx-bar-toggle]") return toggleBtn;
+      if (sel === ".msg-acts") return this.children.find((c) => c.classList.contains("msg-acts")) || null;
+      return null;
+    }
     querySelectorAll() { return []; }
   }
 
   class FakeResizeObserver {
-    constructor(cb) { this.cb = cb; this.targets = new Set(); roInstances.push(this); }
+    constructor(cb) { this.cb = cb; this.targets = new Set(); this.disconnects = 0; roInstances.push(this); }
     observe(el) { this.targets.add(el); }
     unobserve(el) { this.targets.delete(el); }
-    disconnect() { this.targets.clear(); }
+    disconnect() { this.disconnects++; this.targets.clear(); }
     trigger(el) { if (!el || this.targets.has(el)) this.cb(el ? [{ target: el }] : []); }
   }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.target = null; moInstances.push(this); }
+    observe(el) { this.target = el; }
+    disconnect() { this.target = null; }
+    trigger() { if (this.target) this.cb([]); }
+  }
 
-  const root = new El("body"), appEl = new El("div"), viewer = new El("div"), thread = new El("div");
+  const root = new El("body"), appEl = new El("div"), vCollie = new El("section"), viewer = new El("div"), thread = new El("div");
   const composer = new El("form"), pendingWrap = new El("div"), runView = new El("aside"), runThread = new El("div");
   const runBody = new El("div"), runTitle = new El("div"), runComposer = new El("form"), runInput = new El("textarea");
   const runGrip = new El("div"), taskPanel = new El("div"), blankOutside = new El("div");
-  appEl.id = "app"; viewer.className = "viewer chatbg"; thread.id = "super-thread";
+  appEl.id = "app"; vCollie.id = "v-collie"; viewer.className = "viewer chatbg"; thread.id = "super-thread";
   thread.offsetHeight = boxHeight; thread.clientWidth = boxWidth;
   pendingWrap.id = "pending-wrap"; runView.id = "run-view"; runView.hidden = true; taskPanel.hidden = true;
-  viewer.append(thread); composer.append(pendingWrap);
-  root.append(appEl, viewer, composer, runView, taskPanel, blankOutside);
+  viewer.append(thread); composer.append(pendingWrap); vCollie.append(viewer, composer);
+  root.append(appEl, vCollie, runView, taskPanel, blankOutside);
 
   const toggleBtn = new El("button"), eyeBtn = new El("button"), panelInner = new El("div");
   toggleBtn.setAttribute("data-ptx-bar-toggle", ""); eyeBtn.setAttribute("data-ptx-eye", ""); panelInner.className = "ptx-bar-panel";
 
   const idMap = {
-    "#super-thread": thread, "#pending-wrap": pendingWrap, "#run-view": runView, "#run-thread": runThread,
+    "#v-collie": vCollie, "#super-thread": thread, "#pending-wrap": pendingWrap, "#run-view": runView, "#run-thread": runThread,
     "#run-body": runBody, "#run-title": runTitle, "#run-composer": runComposer, "#run-input": runInput,
     "#run-grip": runGrip, "#app": appEl, "#task-panel": taskPanel,
   };
   const allSel = (s, el) => {
     const sc = el || root;
     if (s === ":scope > .pt-seg") return sc.children.filter((c) => c.classList.contains("pt-seg"));
-    if (s === ":scope > [data-pt-topic], :scope > .pt-hide") return sc.children.filter((c) => c.dataset.ptTopic || c.classList.contains("pt-hide"));
+    if (s.includes("[data-pt-topic]")) return sc.children.filter((c) => c.dataset.ptTopic || c.getAttribute("data-pt-end") !== null || c.classList.contains("pt-hide"));
     if (s === "#super-thread > [data-pt-topic]") return thread.children.filter((c) => c.dataset.ptTopic);
     return [];
   };
@@ -164,7 +178,12 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     collieTopics: T, collieIcons: pureCtx.window.collieIcons,
     collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
     collieApp: { register: (fn) => { modules.push(fn); } },
-    ResizeObserver: FakeResizeObserver, document: doc,
+    ResizeObserver: FakeResizeObserver, MutationObserver: FakeMutationObserver, document: doc,
+    matchMedia: (q) => ({
+      media: q,
+      get matches() { return q === "(max-width: 1000px)" && narrowReader; },
+      addEventListener(type, fn) { if (type === "change") mqListeners.push(fn); },
+    }),
     history: {
       state: {},
       replaceState(st) { this.state = st; },
@@ -187,6 +206,12 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     const el = new El("div");
     el.dataset.id = r.id; el.offsetTop = r.top; el.offsetHeight = r.h;
     el._rect = { top: r.top, bottom: r.top + r.h, left: 0, right: boxWidth, width: boxWidth, height: r.h };
+    if (r.actsOverflow) {
+      const acts = new El("div");
+      acts.className = "msg-acts";
+      acts._rect = { top: r.top + r.h + 2, bottom: r.top + r.h + r.actsOverflow, left: 0, right: boxWidth, width: boxWidth, height: 24 };
+      el.append(acts);
+    }
     return el;
   }));
   const syncBadgePositions = () => {
@@ -212,8 +237,9 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     return ev;
   };
   return {
-    El, shared, viewer, thread, composer, appEl, blankOutside, toggleBtn, eyeBtn, panelInner,
-    stats, roInstances, setOpenDialog: (v) => { openDialog = v; },
+    El, shared, vCollie, viewer, thread, composer, appEl, blankOutside, toggleBtn, eyeBtn, panelInner,
+    stats, roInstances, moInstances, setOpenDialog: (v) => { openDialog = v; },
+    setNarrowReader: (v, fire = true) => { narrowReader = !!v; if (fire) for (const fn of mqListeners) fn({ matches: narrowReader }); },
     populateThread, syncBadgePositions, dispatchClick, dispatchKey,
   };
 }
@@ -233,65 +259,41 @@ test("topic washes live outside #super-thread and reuse DOM nodes with zero chur
   assert.ok(washLayer);
   assert.equal(f.thread.children.filter((c) => c.classList.contains("pt-wash")).length, 0);
   assert.equal(washLayer.children.length, 3);
-  const initialNodes = [...washLayer.children];
-  const initialStyles = initialNodes.map((w) => w.getAttribute("style"));
-
+  const initialNodes = [...washLayer.children], initialStyles = initialNodes.map((w) => w.getAttribute("style"));
   f.stats.washCreated = f.stats.washRemoved = f.stats.washStyleSet = 0;
   for (let i = 0; i < 6; i++) f.shared.paintTopics();
-  assert.equal(f.stats.washCreated, 0);
-  assert.equal(f.stats.washRemoved, 0);
-  assert.equal(f.stats.washStyleSet, 0);
+  assert.deepEqual([f.stats.washCreated, f.stats.washRemoved, f.stats.washStyleSet], [0, 0, 0]);
   assert.deepEqual([...washLayer.children], initialNodes);
-
   f.shared.sup.entries.push({ id: "e5", role: "event", text: "tick", at: "2026-12-07T10:09:00Z" });
   f.populateThread([...rows, { id: "e5", top: 520, h: 24 }]);
   f.shared.paintTopics(); f.syncBadgePositions(); f.shared.paintTopics();
-  assert.equal(f.stats.washCreated, 0);
-  assert.equal(f.stats.washRemoved, 0);
+  assert.deepEqual([f.stats.washCreated, f.stats.washRemoved], [0, 0]);
   assert.deepEqual([...washLayer.children], initialNodes);
   assert.deepEqual(washLayer.children.map((w) => w.getAttribute("style")), initialStyles);
 });
 
 test("short 390px thread realigns all washes on child row expand/collapse with zero DOM churn", () => {
   const f = topicsRuntimeFixture({ paddingLeft: 16, paddingRight: 16, boxWidth: 390, boxHeight: 635 });
-  f.populateThread([
-    { id: "e1", top: 50, h: 70 }, { id: "e2", top: 150, h: 24 },
-    { id: "e3", top: 220, h: 70 }, { id: "e4", top: 340, h: 70 },
-  ]);
+  f.populateThread([{ id: "e1", top: 50, h: 70 }, { id: "e2", top: 150, h: 24 }, { id: "e3", top: 220, h: 70 }, { id: "e4", top: 340, h: 70 }]);
   f.shared.paintTopics(); f.syncBadgePositions(); f.shared.paintTopics();
-
-  const washLayer = f.viewer.children.find((c) => c.classList.contains("pt-washes"));
-  const ro = f.roInstances[0];
+  const washLayer = f.viewer.children.find((c) => c.classList.contains("pt-washes")), ro = f.roInstances[0];
   const [row1, row2, row3, row4] = f.thread.children.filter((c) => !c.classList.contains("pt-seg"));
   assert.ok(ro.targets.has(f.thread) && ro.targets.has(row1) && ro.targets.has(row3));
-
-  const initialTops = washLayer.children.map((w) => px(w, "top"));
-  const initialHeights = washLayer.children.map((w) => px(w, "height"));
-
+  const initialTops = washLayer.children.map((w) => px(w, "top")), initialHeights = washLayer.children.map((w) => px(w, "height"));
   // Expand row 1 by +28px while thread.offsetHeight stays 635px (min-height: 100%).
   f.stats.washCreated = f.stats.washRemoved = 0;
   row1.offsetHeight += 28; row2.offsetTop += 28; row3.offsetTop += 28; row4.offsetTop += 28;
-  f.syncBadgePositions();
-  ro.trigger(row1);
-
-  assert.equal(f.stats.washCreated, 0);
-  assert.equal(f.stats.washRemoved, 0);
+  f.syncBadgePositions(); ro.trigger(row1);
+  assert.deepEqual([f.stats.washCreated, f.stats.washRemoved], [0, 0]);
   assert.equal(px(washLayer.children[0], "height"), initialHeights[0] + 28);
-  assert.equal(px(washLayer.children[1], "top"), initialTops[1] + 28);
-  assert.equal(px(washLayer.children[2], "top"), initialTops[2] + 28);
-
+  assert.deepEqual([px(washLayer.children[1], "top"), px(washLayer.children[2], "top")], [initialTops[1] + 28, initialTops[2] + 28]);
   // Identical SSE frame while expanded causes zero style churn.
-  f.stats.washStyleSet = 0;
-  f.shared.paintTopics();
+  f.stats.washStyleSet = 0; f.shared.paintTopics();
   assert.equal(f.stats.washStyleSet, 0);
-
   // Collapse row 1 back by -28px: washes realign back to exact initial geometry.
   row1.offsetHeight -= 28; row2.offsetTop -= 28; row3.offsetTop -= 28; row4.offsetTop -= 28;
-  f.syncBadgePositions();
-  ro.trigger(row1);
-
-  assert.equal(f.stats.washCreated, 0);
-  assert.equal(f.stats.washRemoved, 0);
+  f.syncBadgePositions(); ro.trigger(row1);
+  assert.deepEqual([f.stats.washCreated, f.stats.washRemoved], [0, 0]);
   assert.deepEqual(washLayer.children.map((w) => px(w, "top")), initialTops);
   assert.deepEqual(washLayer.children.map((w) => px(w, "height")), initialHeights);
 
@@ -364,4 +366,114 @@ test("expanded topic panel closes on outside click and layers Escape with reader
   // 2nd Escape: closes the topic reader drawer.
   f.dispatchKey("Escape");
   assert.equal(f.appEl.classList.contains("has-run"), false);
+});
+
+test("segment end marks data-pt-end and wash bottom encloses overhanging desktop msg-acts", () => {
+  const f = topicsRuntimeFixture({ boxWidth: 800, boxHeight: 600 });
+  f.shared.sup.entries = [
+    { id: "e1", role: "collie", topic: "话题甲", text: "一", at: "2026-12-07T10:00:00Z" },
+    { id: "e1u", role: "user", topic: "话题甲", text: "回复", at: "2026-12-07T10:01:00Z" },
+    { id: "e3", role: "user", topic: "话题乙", text: "末条", at: "2026-12-07T10:05:00Z" },
+  ];
+  f.populateThread([
+    { id: "e1", top: 40, h: 60 },
+    { id: "e1u", top: 128, h: 50, actsOverflow: 26 },
+    { id: "e3", top: 530, h: 50, actsOverflow: 26 },
+  ]);
+  f.shared.paintTopics(); f.syncBadgePositions(); f.shared.paintTopics();
+
+  const rows = f.thread.children.filter((c) => !c.classList.contains("pt-seg"));
+  assert.equal(rows[0].getAttribute("data-pt-end"), null);
+  assert.equal(rows[1].getAttribute("data-pt-end"), "");
+  assert.equal(rows[2].getAttribute("data-pt-end"), "");
+
+  const washLayer = f.viewer.children.find((c) => c.classList.contains("pt-washes"));
+  const w0Bottom = px(washLayer.children[0], "top") + px(washLayer.children[0], "height");
+  const w1Bottom = px(washLayer.children[1], "top") + px(washLayer.children[1], "height");
+  // Wash 0 encloses acts bottom (128 + 50 + 26 = 204) + 12px bottom pad = 216.
+  assert.equal(w0Bottom, 216);
+  // Wash 1 clamps cleanly to container maxBottom (600) with zero overflow.
+  assert.equal(w1Bottom, 600);
+});
+
+test("narrow full-screen reader covers topic list: shrinking dismisses list, Esc closes drawer first, covered toggle is blocked", () => {
+  const f = topicsRuntimeFixture({ withReplyThread: true });
+  f.populateThread([{ id: "e1", top: 60, h: 80 }, { id: "e3", top: 200, h: 80 }]);
+  f.shared.paintTopics();
+  const bar = f.composer.children.find((c) => c.id === "ptx-bar");
+  bar.append(f.toggleBtn, f.panelInner);
+  const panelOpen = () => bar.innerHTML.includes("ptx-bar-panel");
+
+  const badge = f.thread.children.find((c) => c.classList.contains("pt-seg"));
+  const openBtn = new f.El("button");
+  openBtn.setAttribute("data-pt-open", "话题甲");
+  openBtn.dataset.ptOpen = "话题甲";
+  badge.append(openBtn);
+
+  // Open both layers at wide width, then shrink to <= 1000px.
+  f.dispatchClick(openBtn);
+  f.dispatchClick(f.toggleBtn);
+  assert.equal(f.appEl.classList.contains("has-run"), true);
+  assert.equal(panelOpen(), true);
+
+  f.toggleBtn.focused = false;
+  f.setNarrowReader(true, true);
+  assert.equal(panelOpen(), false);
+  assert.equal(f.toggleBtn.focused, false);
+
+  // Covered toggle cannot reopen the hidden list behind the full-screen drawer.
+  f.dispatchClick(f.toggleBtn);
+  assert.equal(panelOpen(), false);
+
+  // First Escape closes the visible full-screen drawer.
+  assert.equal(f.dispatchKey("Escape").defaultPrevented, true);
+  assert.equal(f.appEl.classList.contains("has-run"), false);
+
+  // Even if both layers were open on narrow without a media change event, 1st Esc closes drawer ONLY.
+  f.setNarrowReader(false, false);
+  f.dispatchClick(openBtn);
+  f.dispatchClick(f.toggleBtn);
+  f.setNarrowReader(true, false);
+  f.toggleBtn.focused = false;
+  assert.equal(f.dispatchKey("Escape").defaultPrevented, true);
+  assert.equal(f.appEl.classList.contains("has-run"), false);
+  assert.equal(panelOpen(), true);
+  assert.equal(f.toggleBtn.focused, false);
+  // 2nd Escape closes the now-visible list and restores focus.
+  assert.equal(f.dispatchKey("Escape").defaultPrevented, true);
+  assert.equal(panelOpen(), false);
+  assert.equal(f.toggleBtn.focused, true);
+});
+
+test("ResizeObserver releases all targets when leaving chat or when zero washes remain, reusing wash DOM on return", () => {
+  const f = topicsRuntimeFixture();
+  f.populateThread([{ id: "e1", top: 60, h: 70 }, { id: "e3", top: 200, h: 70 }]);
+  f.shared.paintTopics(); f.syncBadgePositions(); f.shared.paintTopics();
+  const ro = f.roInstances[0], mo = f.moInstances[0];
+  const washLayer = f.viewer.children.find((c) => c.classList.contains("pt-washes"));
+  assert.ok(ro.targets.size > 0);
+  assert.equal(washLayer.children.length, 2);
+
+  // Leaving chat view disconnects ResizeObserver while preserving wash DOM for reuse.
+  f.vCollie.hidden = true;
+  f.shared.view = "prefs";
+  mo.trigger();
+  assert.equal(ro.targets.size, 0);
+  assert.equal(washLayer.children.length, 2);
+
+  // Returning to chat re-attaches observer and reuses existing wash nodes with 0 churn.
+  f.stats.washCreated = f.stats.washRemoved = 0;
+  f.vCollie.hidden = false;
+  f.shared.view = "collie";
+  f.shared.paintTopics();
+  assert.ok(ro.targets.size > 0);
+  assert.equal(f.stats.washCreated, 0);
+  assert.equal(f.stats.washRemoved, 0);
+
+  // Empty-topics snapshot clears washes and drops observed targets to 0.
+  f.shared.sup.topics = [];
+  f.shared.sup.entries = [{ id: "e1", role: "collie", text: "无话题", at: "2026-12-07T10:00:00Z" }];
+  f.shared.paintTopics();
+  assert.equal(washLayer.children.length, 0);
+  assert.equal(ro.targets.size, 0);
 });

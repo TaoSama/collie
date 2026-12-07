@@ -45,6 +45,8 @@ collieApp.register(function* (shared) {
         washLayer.setAttribute("aria-hidden", "true");
         box.before(washLayer);
       }
+      const vCollie = $("#v-collie");
+      if (vCollieMO && vCollie) vCollieMO.observe(vCollie, { attributes: true, attributeFilter: ["hidden"] });
       loadGoals(true);
       return;
     }
@@ -52,6 +54,7 @@ collieApp.register(function* (shared) {
     bar = null;
     washLayer?.remove();
     washLayer = null;
+    vCollieMO?.disconnect();
     clearWashObserver();
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
     filter = "";
@@ -102,7 +105,9 @@ collieApp.register(function* (shared) {
     const box = $("#super-thread");
     if (box) {
       for (const el of $$(":scope > .pt-seg", box)) el.remove();
-      for (const el of $$(":scope > [data-pt-topic], :scope > .pt-hide", box)) { el.removeAttribute("data-pt-topic"); el.classList.remove("pt-hide"); }
+      for (const el of $$(":scope > [data-pt-topic], :scope > [data-pt-end], :scope > .pt-hide", box)) {
+        el.removeAttribute("data-pt-topic"); el.removeAttribute("data-pt-end"); el.classList.remove("pt-hide");
+      }
     }
     washLayer?.replaceChildren();
     clearWashObserver();
@@ -117,7 +122,7 @@ collieApp.register(function* (shared) {
     if (filter && !topics.has(filter)) filter = "";
     renderBar();
     const box = $("#super-thread");
-    if (!box || shared.view !== "collie") return;
+    if (!box || shared.view !== "collie") { clearWashObserver(); return; }
     const kids = [...box.children].filter((el) => !own(el));
     const byId = new Map(chatEntries().map((e) => [e.id, e]));
     const sig = kids.map((el) => { const id = entryOf(el); return id + ":" + (byId.get(id)?.topic || ""); }).join("|");
@@ -150,6 +155,11 @@ collieApp.register(function* (shared) {
       laneSegs.push({ t, badge, end: el });
       prev = t.name;
     }
+    const ends = new Set(laneSegs.map((g) => g.end));
+    for (const el of kids) {
+      if (ends.has(el)) { if (el.getAttribute("data-pt-end") === null) el.setAttribute("data-pt-end", ""); }
+      else if (el.getAttribute("data-pt-end") !== null) el.removeAttribute("data-pt-end");
+    }
     for (const el of $$(":scope > .pt-seg", box)) if (!keepSegs.has(el)) el.remove();
     applyFilter();
     keep();
@@ -175,14 +185,15 @@ collieApp.register(function* (shared) {
     };
   }
   const washObserved = new Set();
-  let washRO = null;
+  let washRO = null, vCollieMO = null;
   function clearWashObserver() {
+    if (!washObserved.size) return;
     washRO?.disconnect();
     washObserved.clear();
   }
-  function syncWashObserver(box) {
+  function syncWashObserver(box, active) {
     if (!washRO) return;
-    if (!enabled || !washes || !box) { clearWashObserver(); return; }
+    if (!enabled || !washes || !active || !box) { clearWashObserver(); return; }
     // Observe both the thread's border box (column padding changes) and its
     // direct children (row height changes in short threads clamped by min-height: 100%).
     const want = new Set([box, ...box.children]);
@@ -196,6 +207,15 @@ collieApp.register(function* (shared) {
       }
     }
   }
+  function segEndBottom(end) {
+    let bottom = end.offsetTop + end.offsetHeight;
+    const acts = end.querySelector?.(".msg-acts");
+    if (acts && acts.offsetParent) {
+      const extra = acts.getBoundingClientRect().bottom - end.getBoundingClientRect().bottom;
+      if (extra > 0.5) bottom += Math.ceil(extra);
+    }
+    return bottom;
+  }
   function scheduleWashes() {
     if (washRAF || !enabled) return;
     washRAF = requestAnimationFrame(() => {
@@ -206,8 +226,9 @@ collieApp.register(function* (shared) {
   function placeWashes() {
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
     const box = $("#super-thread");
-    if (!box || !enabled || !washLayer || box.offsetParent === null) return;
-    syncWashObserver(box);
+    if (!box || !enabled || !washLayer || shared.view !== "collie" || box.offsetParent === null) { clearWashObserver(); return; }
+    const segs = washes ? laneSegs.filter((g) => g.badge.isConnected && g.end.isConnected && g.badge.offsetParent && g.end.offsetParent) : [];
+    syncWashObserver(box, segs.length > 0);
     const cs = getComputedStyle(box);
     const insetL = Math.max(0, Math.round(parseFloat(cs.paddingLeft) - WASH_INSET));
     const insetR = Math.max(0, Math.round(parseFloat(cs.paddingRight) - WASH_INSET));
@@ -216,11 +237,11 @@ collieApp.register(function* (shared) {
     const left = baseLeft + insetL;
     const width = Math.max(0, Math.round(box.clientWidth - insetL - insetR));
     const minTop = baseTop, maxBottom = baseTop + box.offsetHeight;
-    const want = washes ? laneSegs.filter((g) => g.badge.isConnected && g.end.isConnected && g.badge.offsetParent && g.end.offsetParent).map((g) => {
+    const want = segs.map((g) => {
       const top = Math.max(minTop, Math.round(baseTop + g.badge.offsetTop - WASH_TOP));
-      const bottom = Math.min(maxBottom, Math.round(baseTop + g.end.offsetTop + g.end.offsetHeight + WASH_BOTTOM));
+      const bottom = Math.min(maxBottom, Math.round(baseTop + segEndBottom(g.end) + WASH_BOTTOM));
       return `--tc:var(--topic-${g.t.color});top:${top}px;height:${Math.max(0, bottom - top)}px;left:${left}px;width:${width}px`;
-    }) : [];
+    });
     const have = washLayer.children;
     while (have.length > want.length) have[have.length - 1].remove();
     for (let i = 0; i < want.length; i++) {
@@ -234,6 +255,12 @@ collieApp.register(function* (shared) {
   }
   const threadBox = $("#super-thread");
   if (typeof ResizeObserver === "function") washRO = new ResizeObserver(() => { if (enabled && washes) placeWashes(); });
+  if (typeof MutationObserver === "function") {
+    vCollieMO = new MutationObserver(() => {
+      if ($("#v-collie")?.hidden) { clearWashObserver(); closeBar(false); }
+      else if (enabled && washes) scheduleWashes();
+    });
+  }
   threadBox?.addEventListener("toggle", scheduleWashes, true);
   threadBox?.addEventListener("load", scheduleWashes, true);
   document.fonts?.ready.then(scheduleWashes);
@@ -267,11 +294,14 @@ collieApp.register(function* (shared) {
     shared.markProgrammaticScroll?.();
     scroller.scrollTop = scroller.scrollHeight;
   }
+  const readerOverlayMQ = typeof matchMedia === "function" ? matchMedia("(max-width: 1000px)") : null;
+  const runCoversBar = () => !!($("#app")?.classList.contains("has-run") && readerOverlayMQ?.matches);
+  readerOverlayMQ?.addEventListener?.("change", () => { if (runCoversBar()) closeBar(false); });
   function closeBar(restoreFocus = false) {
     if (!barOpen) return;
     barOpen = false;
     renderBar();
-    if (restoreFocus) bar?.querySelector("[data-ptx-bar-toggle]")?.focus();
+    if (restoreFocus && !runCoversBar()) bar?.querySelector("[data-ptx-bar-toggle]")?.focus();
   }
   document.addEventListener("click", (ev) => {
     if (!enabled || !ev.target.closest?.("#ptx-bar")) return;
@@ -285,11 +315,11 @@ collieApp.register(function* (shared) {
       placeWashes();
       return;
     }
-    if (ev.target.closest("[data-ptx-bar-toggle]")) { barOpen = !barOpen; renderBar(); }
+    if (ev.target.closest("[data-ptx-bar-toggle]")) { if (runCoversBar()) return; barOpen = !barOpen; renderBar(); }
   });
   document.addEventListener("keydown", (ev) => {
-    if (!enabled || !barOpen || bar?.hidden || ev.defaultPrevented || ev.key !== "Escape") return;
-    if ((0, shared.composing)(ev) || $("#app")?.classList.contains("has-file") || document.querySelector?.("dialog[open]")) return;
+    if (!enabled || !barOpen || bar?.hidden || shared.view !== "collie" || ev.defaultPrevented || ev.key !== "Escape") return;
+    if ((0, shared.composing)(ev) || $("#app")?.classList.contains("has-file") || runCoversBar() || document.querySelector?.("dialog[open]")) return;
     const taskPopoverOpen = shared.taskPanel && !shared.taskPanel.hidden && !shared.taskDock?.pinned;
     if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus?.openId) return;
     ev.preventDefault();
