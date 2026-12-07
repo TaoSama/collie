@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const superLiveAgentsTimeout = 2 * time.Second
+const (
+	superLiveAgentsTimeout     = 2 * time.Second
+	superLiveAgentsColdTimeout = 5 * time.Second
+)
 
 // ---------------------------------------------------------------- snapshot
 
@@ -150,16 +153,29 @@ func (s *Server) superState(ctx context.Context) superView {
 
 func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	sp := s.sup
-	liveCtx, cancel := context.WithTimeout(withCachedLists(ctx), superLiveAgentsTimeout)
-	live, _ := sp.liveAgents(liveCtx)
+	sp.mu.Lock()
+	timeout := superLiveAgentsColdTimeout
+	if sp.routerLiveKnown {
+		timeout = superLiveAgentsTimeout
+	}
+	sp.mu.Unlock()
+	liveCtx, cancel := context.WithTimeout(withCachedLists(ctx), timeout)
+	live, liveOK := sp.liveAgents(liveCtx)
 	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	var routerLive liveAgent
+	var routerAlive bool
+	if liveOK {
+		routerLive, routerAlive = live[routerName]
+	} else if sp.lastRouterLive != nil {
+		routerLive, routerAlive = *sp.lastRouterLive, true
+	}
 	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb}
-	if a, ok := live[routerName]; ok {
-		v.Router = routerView{Alive: true, Status: a.Status, PaneID: a.Pane, Kind: a.Kind}
-		if s.paneActivity(a.Pane, a.Kind, a.Status) == compacting {
+	if routerAlive {
+		v.Router = routerView{Alive: true, Status: routerLive.Status, PaneID: routerLive.Pane, Kind: routerLive.Kind}
+		if s.paneActivity(routerLive.Pane, routerLive.Kind, routerLive.Status) == compacting {
 			v.Router.Status = compacting
 		}
 		if asked := sp.routerStartedAtLocked(); v.Router.Status == "working" && !asked.IsZero() {
@@ -282,7 +298,7 @@ func buildSuperActivity(entries []*Entry, leaders []leaderView) superActivity {
 		Dialogs: map[string]dialogActivity{},
 	}
 	for _, e := range entries {
-		if e == nil || e.Removed || e.At.IsZero() {
+		if e == nil || e.Removed || e.At.IsZero() || e.quietAsk() {
 			continue
 		}
 		at := e.At.UTC()
