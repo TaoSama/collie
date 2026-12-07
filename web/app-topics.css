@@ -117,7 +117,7 @@
 .ptx-bar-panel {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 24;
   background: var(--bg); border: var(--bw) solid var(--line); border-radius: calc(14px * var(--round)); box-shadow: var(--shadow-lg);
-  padding: 6px 8px; max-height: min(300px, calc(var(--vh, 100vh) * .46)); overflow: auto; overscroll-behavior: contain;
+  padding: 6px 8px; max-height: min(300px, calc(var(--vh, 100vh) * .46), var(--composer-overlay-max, 46vh)); overflow: auto; overscroll-behavior: contain;
 }
 .ptx-bar-sec + .ptx-bar-sec { border-top: var(--bw) solid var(--line); margin-top: 4px; padding-top: 2px; }
 .ptx-bar-sh { font-size: var(--fs-small); color: var(--t-meta); padding: 7px 8px 4px; }

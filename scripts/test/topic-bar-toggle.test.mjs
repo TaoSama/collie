@@ -414,7 +414,7 @@ test("topic bar CSS: matches target tokens, caps panel height at 300px, and enfo
   const css = readWeb("app-topics.css");
   assert.doesNotMatch(css, /\.ptx-all\b/);
   assert.doesNotMatch(css, /\.ptx-eye:not\(\.off\) \.ico path/, "eye icon must stay a clean stroke icon without droplet fill");
-  assert.match(css, /\.ptx-bar-panel\s*\{[^}]*max-height:\s*min\(300px,\s*calc\(var\(--vh,\s*100vh\) \* \.46\)\)/);
+  assert.match(css, /\.ptx-bar-panel\s*\{[^}]*max-height:\s*min\(300px,\s*calc\(var\(--vh,\s*100vh\) \* \.46\)(?:,\s*var\(--composer-overlay-max,\s*46vh\))?\)/);
   assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip:not\(\.on\) \.ptx-pill\s*\{[^}]*6%[^}]*color:\s*var\(--t-meta\)/);
   assert.match(css, /\.ptx-chip\.on \.ptx-pill\s*\{[^}]*padding-right:\s*8px[^}]*16%[^}]*1\.5px/);
   assert.match(css, /\.ptx-chip-x\s*\{[^}]*width:\s*15px[^}]*height:\s*15px[^}]*border-radius:\s*50%/);

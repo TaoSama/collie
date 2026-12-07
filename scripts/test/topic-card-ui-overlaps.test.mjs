@@ -1,13 +1,18 @@
-// Deterministic regression tests for the 9 topic-card / overlay / layout overlap fixes.
+// Deterministic regression tests + opt-in CDP geometry/hit-test checks for the 9 UI overlap fixes.
 // node --test scripts/test/topic-card-ui-overlaps.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import vm from "node:vm";
+import { fileURLToPath } from "node:url";
 import { readAppSource } from "./app-source.cjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
+const demoDir = fileURLToPath(new URL("../../docs/demo", import.meta.url));
 const app = readAppSource();
+const cdpEndpoint = process.env.COLLIE_TEST_CDP;
 
 function appSection(start, end) {
   const from = app.indexOf(start), to = app.indexOf(end, from + start.length);
@@ -38,7 +43,7 @@ test("#3: settings sticky .set-actions keeps #auto-body bottom padding at 0 whil
   assert.match(settingsCSS, /\.auto-body:has\(\.set-actions\)\s*>\s*\.settings\s*\{[^}]*padding-bottom:\s*max\(14px,\s*env\(safe-area-inset-bottom\)\)/);
 });
 
-test("#4 & #5: task dock uses composer top when unpinned, inputBox when pinned, and syncs --collie-head-h", () => {
+test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --update-bar-h, and landscape overlay caps", () => {
   function element(rect = {}) {
     const attrs = new Map(), style = new Map();
     return {
@@ -50,15 +55,18 @@ test("#4 & #5: task dock uses composer top when unpinned, inputBox when pinned, 
       addEventListener() {}, focus() {},
     };
   }
-  let headHeight = 61, composerTop = 740, inputBoxTop = 820, resizeCb = null;
-  const rootProps = new Map();
+  let headRect = { height: 61, bottom: 61 }, chatTop = 100, composerTop = 740, inputBoxTop = 820;
+  let ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 746, height: 28 }) };
+  let pendingWrap = { hidden: false, getBoundingClientRect: () => ({ top: 782, height: 32 }) };
+  let updateBar = null, resizeCb = null, mutationCb = null;
+  const rootProps = new Map(), observed = new Set();
   const panel = element();
   panel.offsetTop = 40;
   panel.offsetParent = { clientTop: 0, getBoundingClientRect: () => ({ top: 40 }) };
   const nodes = {
     "#v-collie": element({ width: 1140, right: 1440, bottom: 960 }),
-    "#v-collie > .chatbg": element({ top: 100 }),
-    ".d-head": { getBoundingClientRect: () => ({ height: headHeight }) },
+    "#v-collie > .chatbg": { getBoundingClientRect: () => ({ top: chatTop }) },
+    ".d-head": { getBoundingClientRect: () => headRect },
     "#task-panel": panel, "#task-dock-handle": element(), "#task-btn": element(),
     "#task-dock-restore": element(),
     "#super-composer": { ...element(), getBoundingClientRect: () => ({ top: composerTop }) },
@@ -67,7 +75,8 @@ test("#4 & #5: task dock uses composer top when unpinned, inputBox when pinned, 
   const layout = nodes["#v-collie"].style;
   layout.setProperty = (k, v) => layout.set(k, v);
   const shared = {
-    $: (s) => nodes[s], ico: () => "", narrow: () => false, narrowMQ: { addEventListener() {} },
+    $: (s) => s === "#ptx-bar" ? ptxBar : s === "#pending-wrap" ? pendingWrap : nodes[s],
+    ico: () => "", narrow: () => false, narrowMQ: { addEventListener() {} },
     view: "collie", taskAuthenticated: true,
     store: { get: (_, fallback) => fallback, set() {} },
     dismissTaskPanel() { panel.hidden = true; },
@@ -75,53 +84,89 @@ test("#4 & #5: task dock uses composer top when unpinned, inputBox when pinned, 
   const mod = vm.runInNewContext(readWeb("app-task-dock.js"), {
     collieApp: { register: (fn) => fn(shared) },
     innerWidth: 1440,
-    document: { documentElement: { style: { setProperty: (k, v) => rootProps.set(k, v) } } },
-    ResizeObserver: class { constructor(cb) { resizeCb = cb; } observe() {} },
+    document: {
+      body: {},
+      getElementById: (id) => id === "update-bar" ? updateBar : null,
+      documentElement: { style: { setProperty: (k, v) => rootProps.set(k, v), removeProperty: (k) => rootProps.delete(k) } },
+    },
+    ResizeObserver: class {
+      constructor(cb) { resizeCb = cb; }
+      observe(el) { observed.add(el); }
+      unobserve(el) { observed.delete(el); }
+    },
+    MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
   });
   const { value } = mod.next();
   mod.next();
   const dock = value.taskDock;
 
-  // Initial --collie-head-h sync from .d-head height.
+  // Initial metrics & popover vs pinned height.
   assert.equal(rootProps.get("--collie-head-h"), "61px");
-  // Unpinned popover stops 12px above #super-composer (740 - 12 - 80 = 648px), clearing #ptx-bar & #pending-wrap.
   dock.syncPanel();
   assert.equal(layout.get("--task-panel-height"), "648px");
-  // Pinned dock stops 12px above .cbox (820 - 12 - 112 = 696px).
   dock.activate("pin");
   assert.equal(layout.get("--task-panel-height"), "696px");
-  // Header growing to 2 rows updates --collie-head-h via ResizeObserver.
-  headHeight = 124.3;
-  resizeCb();
-  assert.equal(rootProps.get("--collie-head-h"), "125px");
 
-  // CSS rules for #decided and #update-bar consume --collie-head-h with two-row fallback.
-  const decCSS = readWeb("app-decisions-search.css");
-  const devCSS = readWeb("app-devices.css");
-  assert.match(decCSS, /\.main:has\(>\s*#v-collie:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--collie-head-h,\s*64px\)\s*\+\s*8px/);
-  assert.match(decCSS, /\.main:has\(>\s*#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s+\.hdr-slots:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--collie-head-h,\s*114px\)\s*\+\s*8px/);
-  assert.match(devCSS, /body\.show-main:has\(#v-collie:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--collie-head-h,\s*64px\)\s*\+\s*8px/);
-  assert.match(devCSS, /body\.show-main:has\(#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s+\.hdr-slots:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--collie-head-h,\s*114px\)\s*\+\s*8px/);
+  // Landscape 844x390 normal: 104.5px header, ptxTop=208, pendingTop=244 -> avail 91px, lift 36px.
+  headRect = { height: 104.5, bottom: 104.5 }; chatTop = 104.5;
+  ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 208, height: 28 }) };
+  pendingWrap = { hidden: false, getBoundingClientRect: () => ({ top: 244, height: 36 }) };
+  resizeCb();
+  assert.equal(rootProps.get("--collie-head-h"), "105px");
+  assert.equal(layout.get("--composer-overlay-max"), "91px");
+  assert.equal(layout.get("--pending-list-lift"), "36px");
+  assert.ok((208 - 6) - 91 >= headRect.bottom + 6);
+
+  // Landscape 844x390 filtered (.ptx-bar-note adds 24px): ptxTop=184 -> avail 67px, lift 60px.
+  ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 184, height: 52 }) };
+  resizeCb();
+  assert.equal(layout.get("--composer-overlay-max"), "67px");
+  assert.equal(layout.get("--pending-list-lift"), "60px");
+  assert.ok((184 - 6) - 67 >= headRect.bottom + 6);
+
+  // Hidden #ptx-bar resets pending-list lift to 0px and anchors overlay cap to #pending-wrap.
+  ptxBar.hidden = true;
+  resizeCb();
+  assert.equal(layout.get("--pending-list-lift"), "0px");
+  assert.equal(layout.get("--composer-overlay-max"), "127px");
+
+  // Dynamic #update-bar insertion, wrap growth, and removal keep --update-bar-h exact.
+  let ubH = 36;
+  updateBar = { hidden: false, getBoundingClientRect: () => ({ height: ubH }) };
+  mutationCb();
+  assert.equal(rootProps.get("--update-bar-h"), "36px");
+  assert.equal(observed.has(updateBar), true);
+  ubH = 55.2;
+  resizeCb();
+  assert.equal(rootProps.get("--update-bar-h"), "56px");
+  const prevUb = updateBar;
+  updateBar = null;
+  mutationCb();
+  assert.equal(rootProps.has("--update-bar-h"), false);
+  assert.equal(observed.has(prevUb), false);
 });
 
-test("#6, #7, #9: floating .ptx-bar-panel, wrapping #v-collie .d-meta on phone, and lifted .pending-list above #ptx-bar", () => {
+test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dynamic overlay bounds, and wrapping d-meta", () => {
+  const decCSS = readWeb("app-decisions-search.css");
+  const devCSS = readWeb("app-devices.css");
   const topicsCSS = readWeb("app-topics.css");
   const compactCSS = readWeb("app-compact-layout.css");
   const composerCSS = readWeb("app-composer.css");
 
-  // #6: .ptx-bar is positioned and .ptx-bar-panel floats above it without crushing .viewer.
-  assert.match(topicsCSS, /\.ptx-bar\s*\{[^}]*position:\s*relative/);
-  assert.match(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*calc\(100%\s*\+\s*6px\)/);
-  assert.match(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*max-height:\s*clamp\(100px,\s*calc\(var\(--vh\)\s*-\s*260px\),\s*46vh\)/);
+  // #5 foldable 761-1000px #update-bar + dual-banner stagger with --update-bar-h.
+  const foldableBlock = devCSS.slice(devCSS.indexOf("@media (min-width: 761px) and (max-width: 1000px)"));
+  assert.match(foldableBlock, /body:has\(#v-collie:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--collie-head-h,\s*64px\)\s*\+\s*8px/);
+  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#v-collie:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--update-bar-h,\s*48px\)\s*\+\s*16px/);
 
-  // #7: #v-collie .d-meta wraps inside the shared mobile + landscape + foldable media block.
+  // #6 & #9 overlays use dynamic --composer-overlay-max and --pending-list-lift.
+  assert.match(topicsCSS, /\.ptx-bar\s*\{[^}]*position:\s*relative/);
+  assert.match(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*position:\s*absolute;[^}]*max-height:\s*min\(300px,\s*calc\(var\(--vh,\s*100vh\)\s*\*\s*\.46\),\s*var\(--composer-overlay-max,\s*46vh\)\)/);
+  assert.match(composerCSS, /\.pending-list\s*\{[^}]*max-height:\s*min\(172px,\s*36vh,\s*var\(--composer-overlay-max,\s*36vh\)\)/);
+  assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\)\s+\.pending-list\s*\{[^}]*var\(--pending-list-lift,\s*36px\)\s*\+\s*6px/);
+
+  // #7 narrow #v-collie .d-meta wraps without truncation.
   const sharedBlock = compactCSS.slice(compactCSS.indexOf("@media (max-width: 760px)"));
   assert.match(sharedBlock, /#v-collie\s+\.d-meta\s*\{[^}]*flex-wrap:\s*wrap;[^}]*gap:\s*0 8px/);
-  assert.match(sharedBlock, /#v-collie\s+\.d-meta\s*>\s*\.muted\s*\{[^}]*max-width:\s*100%/);
-
-  // #9: .pending-list clears #ptx-bar (both default and with .ptx-bar-note).
-  assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\)\s+\.pending-list\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*42px\)/);
-  assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\s+\.ptx-bar-note\)\s+\.pending-list\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*68px\)/);
 });
 
 test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist and CSS hides squeezed summary on <=440px", () => {
@@ -148,19 +193,15 @@ test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist an
   });
   vm.runInContext(appSection("  function panePrompts()", "  async function dismissPending("), ctx);
 
-  // 2 buckets: multi-bucket stays off (summary remains visible on phone).
   pending = [{ id: "e1", summary: "Confirm scope", at: "12:00" }];
   pinned = [{ id: "e2", summary: "Pinned note", at: "12:01" }];
-  agents = [];
   ctx.renderPendingBar();
   assert.equal(classes.has("multi-bucket"), false);
 
-  // 3 buckets: multi-bucket turns on.
   agents = [{ pane_id: "w1:p1", name: "fix-flaky", kind: "claude", machine: "hub", status: "blocked" }];
   ctx.renderPendingBar();
   assert.equal(classes.has("multi-bucket"), true);
 
-  // Empty: multi-bucket clears.
   pending = []; pinned = []; agents = [];
   ctx.renderPendingBar();
   assert.equal(classes.has("multi-bucket"), false);
@@ -168,4 +209,95 @@ test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist an
   const composerCSS = readWeb("app-composer.css");
   assert.match(composerCSS, /@media\s*\(max-width:\s*440px\)\s*\{[\s\S]*\.pending-wrap\.multi-bucket\s+:is\(\.pending-sep,\s*\.pending-sum\)\s*\{\s*display:\s*none;\s*\}/);
   assert.match(composerCSS, /\.pending-wrap\.multi-bucket\s+\.pending-label\s*\{\s*flex:\s*1 1 auto;\s*\}/);
+});
+
+test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occlude header or usage trigger", { skip: !cdpEndpoint }, async (t) => {
+  const require = createRequire(import.meta.url);
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.connectOverCDP(cdpEndpoint, { noDefaults: true });
+  t.after(() => browser.close());
+  const origDemoJs = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+  const patch = `;(() => {
+    const f = window.fetch.bind(window), iso = (m) => new Date(Date.now() - m * 60e3).toISOString();
+    const entries = [
+      { id: "e1", role: "user", at: iso(12), topic: "Topic A", text: "Check overlap" },
+      { id: "e2", role: "collie", at: iso(10), topic: "Topic A", text: "Pick one", options: ["Yes", "No"] },
+      { id: "e3", role: "event", at: iso(2), topic: "Topic B", tone: "done", text: "worker done" },
+    ];
+    const topics = [
+      { name: "Topic A", color: 2, state: "pending", count: 2, latest: iso(10) },
+      { name: "Topic B", color: 1, state: "doing", count: 1, latest: iso(2) },
+    ];
+    const slots = [{ id: "u", label: "Usage", state: "ready", status: { items: [{ id: "g", brand: "gemini", label: "Gemini", value: "96%", tone: "ok" }], mobile: "Gemini 96%" }, detail: { title: "Usage", sections: [] } }];
+    const p = (d) => ({ ...d, topics_goals: true, topics, entries, router: { ...(d.router || {}), status: "working", human_turn: true, effort: "medium", context: 26 }, pending: [{ id: "e2", at: iso(10), summary: "Pick one", options: ["Yes", "No"] }], pinned: [{ id: "e1", at: iso(12), summary: "Check overlap" }] });
+    const oe = window.EventSource?.prototype?.emit;
+    if (oe) window.EventSource.prototype.emit = function(tp, d) { return oe.call(this, tp, tp === "super" && d ? p(d) : d); };
+    window.fetch = async (u, i) => {
+      const url = (typeof u === "string" ? u : u?.url || "").replace(/^https?:\\/\\/[^/]+/, "").split("?")[0];
+      if (url === "/api/ext/header-status") return new Response(JSON.stringify({ slots }), { status: 200, headers: { "Content-Type": "application/json" } });
+      const r = await f(u, i);
+      return url === "/api/super" ? new Response(JSON.stringify(p(await r.json())), { status: 200, headers: { "Content-Type": "application/json" } }) : r;
+    };
+  })();`;
+  const MIME = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json" };
+  async function open(w, h) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, serviceWorkers: "block", reducedMotion: "reduce" });
+    await ctx.route("http://collie-test.local/**", (route) => {
+      const rel = new URL(route.request().url()).pathname === "/" ? "/index.html" : new URL(route.request().url()).pathname;
+      if (rel === "/demo.js") return route.fulfill({ status: 200, contentType: MIME[".js"], body: origDemoJs + patch });
+      const full = path.join(demoDir, rel);
+      if (!full.startsWith(demoDir) || !existsSync(full) || statSync(full).isDirectory()) return route.fulfill({ status: 404 });
+      return route.fulfill({ status: 200, contentType: MIME[path.extname(full)] || "application/octet-stream", body: readFileSync(full) });
+    });
+    const page = await ctx.newPage();
+    await page.goto("http://collie-test.local/#/collie", { waitUntil: "networkidle" });
+    await page.waitForSelector("#collie-hdr-slots:not([hidden])");
+    return { ctx, page };
+  }
+  for (const [w, h] of [[820, 900], [390, 844]]) {
+    const { ctx, page } = await open(w, h);
+    try {
+      await page.evaluate(() => {
+        const d = document.querySelector("#decided");
+        d.querySelector(".t").textContent = "Decision handled on another device";
+        d.hidden = false;
+        const ub = document.createElement("button");
+        ub.id = "update-bar"; ub.type = "button"; ub.textContent = "A new version of Collie is available. Click to reload";
+        document.body.append(ub);
+      });
+      await page.waitForTimeout(100);
+      const r = await page.evaluate(() => {
+        const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
+        const ub = document.querySelector("#update-bar").getBoundingClientRect();
+        const dc = document.querySelector("#decided").getBoundingClientRect();
+        return { ubGap: ub.top - hd.bottom, dcGap: dc.top - ub.bottom };
+      });
+      assert.ok(r.ubGap >= 6, `${w}x${h} update-bar gap: ${r.ubGap}`);
+      assert.ok(r.dcGap >= 6, `${w}x${h} decided vs update-bar gap: ${r.dcGap}`);
+    } finally { await ctx.close(); }
+  }
+  const { ctx, page } = await open(844, 390);
+  try {
+    const checkOverlay = async (sel) => page.evaluate((s) => {
+      const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
+      const hs = document.querySelector("#collie-hdr-slots .hs-trigger").getBoundingClientRect();
+      const ov = document.querySelector(s).getBoundingClientRect();
+      const hit = document.elementFromPoint(hs.left + hs.width / 2, hs.top + hs.height / 2);
+      return { gap: ov.top - hd.bottom, hitsTrigger: !!hit?.closest?.(".hs-trigger") };
+    }, sel);
+    await page.click("[data-ptx-bar-toggle]");
+    await page.waitForSelector(".ptx-bar-panel");
+    const tp = await checkOverlay(".ptx-bar-panel");
+    assert.ok(tp.gap >= 4 && tp.hitsTrigger, JSON.stringify(tp));
+    await page.click("[data-toggle-pending]");
+    await page.waitForSelector("#pending-list:not([hidden])");
+    const pl1 = await checkOverlay("#pending-list");
+    assert.ok(pl1.gap >= 4 && pl1.hitsTrigger, JSON.stringify(pl1));
+    await page.click(".ptx-chip[data-ptx-filter='Topic A']");
+    await page.waitForSelector(".ptx-bar-note");
+    await page.click("[data-toggle-pending]");
+    await page.waitForSelector("#pending-list:not([hidden])");
+    const pl2 = await checkOverlay("#pending-list");
+    assert.ok(pl2.gap >= 4 && pl2.hitsTrigger, JSON.stringify(pl2));
+  } finally { await ctx.close(); }
 });

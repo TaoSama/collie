@@ -117,13 +117,13 @@
 .pending-x:hover { background: color-mix(in srgb, var(--attn) 12%, var(--bg-2)); color: var(--fg); }
 .pending-list {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25;
-  max-height: min(172px, 36vh); overflow-y: auto; overscroll-behavior: contain;
+  max-height: min(172px, 36vh, var(--composer-overlay-max, 36vh)); overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg); border: var(--bw) solid var(--line-2); border-radius: calc(12px * var(--round));
   box-shadow: var(--shadow-lg); padding: 4px; animation: pending-up .14s ease-out;
 }
-.pending-list:has(.pending-group) { max-height: min(304px, calc(var(--vh) * .38)); }
-#super-composer:has(#ptx-bar:not([hidden])) .pending-list { bottom: calc(100% + 42px); }
-#super-composer:has(#ptx-bar:not([hidden]) .ptx-bar-note) .pending-list { bottom: calc(100% + 68px); }
+.pending-list:has(.pending-group) { max-height: min(304px, calc(var(--vh) * .38), var(--composer-overlay-max, calc(var(--vh) * .38))); }
+#super-composer:has(#ptx-bar:not([hidden])) .pending-list { bottom: calc(100% + var(--pending-list-lift, 36px) + 6px); }
+#super-composer:has(#ptx-bar:not([hidden]) .ptx-bar-note) .pending-list { bottom: calc(100% + var(--pending-list-lift, 62px) + 6px); }
 .pending-group + .pending-group, .pending-group + .is-pin { border-top: var(--bw) solid var(--line); }
 .pending-group-title {
   display: flex; gap: 6px; align-items: center; padding: 3px 10px 1px;
@@ -151,12 +151,9 @@ a.pending-jump { padding-right: 10px; }
   .pending-bar, .receipt-banner { --chat-banner-height: 36px; border-radius: calc(12px * var(--round)); }
   .pending-main, .receipt-banner { font-size: var(--fs-meta); padding: 0 10px 0 12px; }
   .pending-x { width: 36px; }
-  .pending-list { max-height: min(196px, 38vh); }
+  .pending-list { max-height: min(196px, 38vh, var(--composer-overlay-max, 38vh)); }
   .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
   .pending-item .pending-x { width: 32px; height: 32px; }
-}
-@media (max-height: 500px) and (pointer: coarse) {
-  .pending-list, .pending-list:has(.pending-group) { max-height: max(96px, calc(var(--vh) - 260px)); }
 }
 @media (max-width: 440px) {
   .pending-wrap.multi-bucket :is(.pending-sep, .pending-sum) { display: none; }
