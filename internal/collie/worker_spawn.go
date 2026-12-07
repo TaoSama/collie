@@ -349,12 +349,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			switch {
 			case !announce && ws != "":
-				if cleanupErr := sp.s.herdr.closeUnpublishedWorkerPane(cleanupCtx, Worker{Name: name, Kind: kind, WorkspaceID: ws, Session: resume}); cleanupErr != nil {
-					log.Printf("clean up failed launch %s: %v", name, cleanupErr)
-				} else {
-					ws = ""
-				}
-				pane = ""
+				pane, ws = sp.cleanupFailedLaunchPane(cleanupCtx, name, kind, resume, pane, ws, w, createdAt)
 			case pane != "":
 				tail = sp.paneTail(cleanupCtx, pane)
 			}

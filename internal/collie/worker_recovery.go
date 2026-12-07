@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -19,6 +20,10 @@ func (sp *Super) hasOrphanStartingWorkersLocked() bool {
 	return false
 }
 
+func (sp *Super) isPendingStartingRecoveryLocked(w *Worker) bool {
+	return sp != nil && sp.startingRecoveryPending && w != nil && !w.Ended && !w.Stopped && !w.launching && w.Status == "starting"
+}
+
 func (sp *Super) hasStartingRecoveryPending() bool {
 	if sp == nil {
 		return false
@@ -31,13 +36,8 @@ func (sp *Super) hasStartingRecoveryPending() bool {
 // recoverStartingWorkers reconciles persisted workers left in "starting" across
 // a hub restart (with no active launch goroutine). For each candidate whose
 // machine answered all required lists (agents, workspaces, panes), it verifies
-// pane/workspace/kind/name/session/cwd ownership before adopting or retiring it:
-//   - Found & verified: re-binds PaneID/WorkspaceID, renames/remembers matching
-//     live agents, settles any "launching" receipt, and transitions status.
-//   - Conflicted or ambiguous: preserves the live pane/workspace untouched and
-//     fails the orphan worker without routing queued events into a foreign pane.
-//   - Confirmed absent: preserves workerLaunchWait when no pane/workspace was
-//     recorded yet, otherwise converges to failed and notifies the Router.
+// pane/workspace/kind/name/session/cwd ownership — including a live re-probe
+// right before binding or renaming — before adopting or retiring it.
 func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil || sp.st == nil {
 		return
@@ -142,30 +142,28 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			continue
 		}
 
+		// Re-verify live pane & agent identity right before binding or renaming.
+		liveMatch, retry, lost, conflict := sp.verifyLiveRecoveryCandidate(qctx, match, target, claimedPane, claimedWS)
+		if retry {
+			pending = true
+			continue
+		}
+		if conflict != "" {
+			sp.failStartingOrphan(w, wCreatedAt, conflict, now, true)
+			anyChanged = true
+			continue
+		}
+		if lost {
+			sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false)
+			anyChanged = true
+			continue
+		}
+		match = liveMatch
+
 		claimedPane[match.paneID] = target.name
 		if match.wsID != "" {
 			claimedWS[match.wsID] = target.name
 		}
-
-		sp.mu.Lock()
-		cur, ok = sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt)
-		if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
-			sp.mu.Unlock()
-			continue
-		}
-		cur.PaneID = match.paneID
-		if match.wsID != "" {
-			cur.WorkspaceID = match.wsID
-		}
-		if match.agent != nil {
-			if sid := workerAgentSession(*match.agent); sid != "" && cur.Session == "" {
-				cur.setSession(sid)
-			}
-		}
-		sp.clearLaunchingReceiptLocked(target.name)
-		sp.changed()
-		sp.mu.Unlock()
-		anyChanged = true
 
 		liveKind, liveStatus := "", ""
 		if match.agent != nil {
@@ -192,6 +190,26 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 				sp.s.herdr.Remember(match.paneID, target.name)
 			}
 		}
+
+		sp.mu.Lock()
+		cur, ok = sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt)
+		if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
+			sp.mu.Unlock()
+			continue
+		}
+		cur.PaneID = match.paneID
+		if match.wsID != "" {
+			cur.WorkspaceID = match.wsID
+		}
+		if match.agent != nil {
+			if sid := workerAgentSession(*match.agent); sid != "" && cur.Session == "" {
+				cur.setSession(sid)
+			}
+		}
+		sp.clearLaunchingReceiptLocked(target.name)
+		sp.changed()
+		sp.mu.Unlock()
+		anyChanged = true
 
 		rr, rerr := sp.s.herdr.Read(qctx, match.paneID, "detection", "text", 0)
 		if liveStatus == "blocked" || (rerr == nil && screenAsks(rr.Text)) {
@@ -229,6 +247,46 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 	if anyChanged && hasDB {
 		sp.flush()
 	}
+}
+
+func (sp *Super) verifyLiveRecoveryCandidate(ctx context.Context, match recoveryMatch, target recoveryWorkerTarget, claimedPane, claimedWS map[string]string) (verified recoveryMatch, retry bool, lost bool, conflict string) {
+	p, paneErr := sp.s.herdr.Pane(ctx, match.paneID)
+	if notFound(paneErr) {
+		return recoveryMatch{}, false, true, ""
+	}
+	if paneErr != nil {
+		return recoveryMatch{}, true, false, ""
+	}
+	var info struct{ Agent Agent }
+	agentErr := sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": match.paneID}, &info)
+	if agentErr != nil && !notFound(agentErr) {
+		return recoveryMatch{}, true, false, ""
+	}
+	cand := recoveryCandidate{
+		paneID: match.paneID,
+		wsID:   cmp.Or(p.WorkspaceID, match.wsID),
+		pane:   &p,
+	}
+	if agentErr == nil && info.Agent.PaneID != "" {
+		ag := info.Agent
+		cand.agent = &ag
+		cand.wsID = cmp.Or(ag.WorkspaceID, cand.wsID)
+	} else if deref(p.Agent) != "" {
+		// Pane reports an agent while agent.get returned not_found: transient state.
+		return recoveryMatch{}, true, false, ""
+	}
+	ok, isConflict := checkRecoveryCandidate(cand, target, claimedPane, claimedWS)
+	if !ok || isConflict {
+		return recoveryMatch{}, false, false, "worker pane changed ownership before recovery completed"
+	}
+	if match.fromLabel && !hasLabelOwnershipEvidence(cand, target) {
+		return recoveryMatch{}, false, false, "worker pane ownership could not be reconfirmed before recovery completed"
+	}
+	verified = match
+	verified.wsID = cand.wsID
+	verified.pane = cand.pane
+	verified.agent = cand.agent
+	return verified, false, false, ""
 }
 
 func (sp *Super) clearLaunchingReceiptLocked(name string) {

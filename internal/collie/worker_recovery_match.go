@@ -29,6 +29,7 @@ type recoveryMatch struct {
 	wsID           string
 	agent          *Agent
 	pane           *Pane
+	fromLabel      bool
 	conflictReason string
 	emptyWS        string
 }
@@ -105,6 +106,13 @@ func (c recoveryCandidate) observedName() string {
 	return ""
 }
 
+func (c recoveryCandidate) observedSession() string {
+	if c.agent != nil {
+		return workerAgentSession(*c.agent)
+	}
+	return ""
+}
+
 func normalizeRecoveryCwd(home, dir string) string {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -141,22 +149,60 @@ func checkRecoveryCandidate(c recoveryCandidate, w recoveryWorkerTarget, claimed
 			return false, true
 		}
 	}
-	if w.wsID != "" && c.wsID != "" && c.wsID != w.wsID {
-		return false, true
+	// Cross-check agent and pane observations for internal consistency so a pane
+	// replaced between agent.list and pane.list is never trusted on stale fields.
+	if c.agent != nil && c.pane != nil {
+		if c.agent.WorkspaceID != "" && c.pane.WorkspaceID != "" && c.agent.WorkspaceID != c.pane.WorkspaceID {
+			return false, true
+		}
+		agKind, paneKind := deref(c.agent.Agent), deref(c.pane.Agent)
+		if (agKind != "" && paneKind != "" && agKind != paneKind) || (agKind != "" && paneKind == "") {
+			return false, true
+		}
+		if ca, cb, ok := recoveryCwdComparable(w.home, deref(c.agent.Cwd), deref(c.pane.Cwd)); ok && ca != cb {
+			return false, true
+		}
+	}
+	if w.wsID != "" {
+		if c.wsID != "" && c.wsID != w.wsID {
+			return false, true
+		}
+		if c.agent != nil && c.agent.WorkspaceID != "" && c.agent.WorkspaceID != w.wsID {
+			return false, true
+		}
+		if c.pane != nil && c.pane.WorkspaceID != "" && c.pane.WorkspaceID != w.wsID {
+			return false, true
+		}
 	}
 	if name := c.observedName(); name != "" && name != w.name {
 		return false, true
 	}
-	if obsKind := c.observedKind(); obsKind != "" && w.wantKind != "" && obsKind != w.wantKind {
-		return false, true
+	if w.wantKind != "" {
+		if c.agent != nil {
+			if k := deref(c.agent.Agent); k != "" && k != w.wantKind {
+				return false, true
+			}
+		}
+		if c.pane != nil {
+			if k := deref(c.pane.Agent); k != "" && k != w.wantKind {
+				return false, true
+			}
+		}
 	}
-	if w.session != "" && c.agent != nil {
-		if sid := workerAgentSession(*c.agent); sid != "" && sid != w.session {
+	if w.session != "" {
+		if sid := c.observedSession(); sid != "" && sid != w.session {
 			return false, true
 		}
 	}
-	if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, c.observedCwd()); ok && ca != cb {
-		return false, true
+	if c.agent != nil {
+		if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, deref(c.agent.Cwd)); ok && ca != cb {
+			return false, true
+		}
+	}
+	if c.pane != nil {
+		if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, deref(c.pane.Cwd)); ok && ca != cb {
+			return false, true
+		}
 	}
 	return true, false
 }
@@ -165,14 +211,37 @@ func hasPositiveOwnership(c recoveryCandidate, w recoveryWorkerTarget) bool {
 	if c.observedName() == w.name && w.name != "" {
 		return true
 	}
-	obsKind := c.observedKind()
-	if w.wantKind != "" && obsKind == w.wantKind {
+	if w.session != "" && c.observedSession() == w.session {
 		return true
 	}
-	if obsKind == "" {
-		if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, c.observedCwd()); ok && ca == cb {
-			return true
+	if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, c.observedCwd()); ok && ca == cb {
+		return true
+	}
+	return false
+}
+
+// hasLabelOwnershipEvidence requires concrete launch-attribution proof before
+// an unbound worker (no persisted PaneID/WorkspaceID) may claim a pane by
+// workspace label alone: matching kind without name, session, or cwd evidence
+// is insufficient.
+func hasLabelOwnershipEvidence(c recoveryCandidate, w recoveryWorkerTarget) bool {
+	obsKind := c.observedKind()
+	if w.wantKind != "" && obsKind != "" && obsKind != w.wantKind {
+		return false
+	}
+	if w.session != "" {
+		if sid := c.observedSession(); sid == "" || sid != w.session {
+			return false
 		}
+	}
+	if c.observedName() == w.name && w.name != "" {
+		return w.wantKind == "" || obsKind == w.wantKind
+	}
+	if w.session != "" && c.observedSession() == w.session {
+		return w.wantKind == "" || obsKind == w.wantKind
+	}
+	if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, c.observedCwd()); ok && ca == cb {
+		return obsKind == "" || w.wantKind == "" || obsKind == w.wantKind
 	}
 	return false
 }
@@ -260,7 +329,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 				rootPane := joinRootPane(w.wsID)
 				var strong []recoveryCandidate
 				for _, c := range valid {
-					if c.observedName() == w.name || (w.wantKind != "" && c.observedKind() == w.wantKind) {
+					if c.observedName() == w.name || (w.wantKind != "" && c.observedKind() == w.wantKind && hasPositiveOwnership(c, w)) {
 						strong = append(strong, c)
 					}
 				}
@@ -284,6 +353,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 	}
 
 	// 3. Fallback workspace lookup by label + machine (only when no bound IDs exist).
+	labelConflict := false
 	if w.paneID == "" && w.wsID == "" && w.name != routerName {
 		var labelMatches []recoveryCandidate
 		var emptyWSs []string
@@ -319,13 +389,13 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 				ambiguous = true
 				continue
 			}
-			if len(valid) == 1 && hasPositiveOwnership(valid[0], w) {
+			if len(valid) == 1 && hasLabelOwnershipEvidence(valid[0], w) {
 				labelMatches = append(labelMatches, valid[0])
 			}
 		}
 		if len(labelMatches) == 1 && !ambiguous {
 			m := labelMatches[0]
-			return recoveryMatch{paneID: m.paneID, wsID: m.wsID, agent: m.agent, pane: m.pane}
+			return recoveryMatch{paneID: m.paneID, wsID: m.wsID, agent: m.agent, pane: m.pane, fromLabel: true}
 		}
 		if len(labelMatches) > 1 || ambiguous {
 			return recoveryMatch{conflictReason: "multiple candidate workspaces matched worker label across hub restart"}
@@ -333,6 +403,7 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 		if len(emptyWSs) == 1 && !anyConflict {
 			emptyMatchedWS = emptyWSs[0]
 		}
+		labelConflict = anyConflict
 	}
 
 	// 4. Fallback live agent lookup by exact name + machine.
@@ -363,6 +434,9 @@ func matchStartingWorker(snap recoverySnapshot, w recoveryWorkerTarget, claimedP
 	}
 	if len(nameMatches) > 1 {
 		return recoveryMatch{conflictReason: "multiple live agents matched worker name across hub restart"}
+	}
+	if labelConflict {
+		return recoveryMatch{conflictReason: "worker workspace is occupied by another session across hub restart"}
 	}
 	return recoveryMatch{emptyWS: emptyMatchedWS}
 }

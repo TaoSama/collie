@@ -373,3 +373,88 @@ func TestDetachedCodexStopSkipsInterruptWhenSupersededDuringProbe(t *testing.T) 
 		t.Fatalf("superseded detached codex stop sent %d /api/codex/interrupt calls, want 0", interrupts.Load())
 	}
 }
+
+func TestAliasLaunchNameConflictPreservesPublishedPaneWithDraft(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	f.ws["r"] = routerName
+	f.panes["r:p1"] = &fakePane{ws: "r", name: routerName, kind: "claude", status: "working", cwd: sp.routerDir(), sim: true}
+
+	draftScreen := "────\n❯ unsent draft text\n────"
+	if !workerHasDraft(draftScreen, "claude", "idle") {
+		t.Fatal("test fixture screen did not trigger workerHasDraft")
+	}
+
+	alias, ok := parseLauncher("cc-draft", "claude")
+	if !ok {
+		t.Fatal("parseLauncher failed")
+	}
+	sp.s.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+
+	const workerName = "alias-conflict"
+	f.onCreate = func(p *fakePane) {
+		p.screen = "$ "
+	}
+	baseDial := sp.s.herdr.local.conn.dial
+	sp.s.herdr.local.conn.dial = interceptHerdrDial(baseDial, func(method string, params map[string]any) error {
+		if method == "pane.send_text" {
+			paneID, _ := params["pane_id"].(string)
+			f.mu.Lock()
+			if p := f.panes[paneID]; p != nil {
+				p.kind = "claude"
+				p.status = "idle"
+				p.screen = draftScreen
+			}
+			// Another pane takes the target name before agent.rename runs.
+			if f.panes["wOther:p1"] == nil {
+				f.ws["wOther"] = "other"
+				f.panes["wOther:p1"] = &fakePane{ws: "wOther", name: workerName, kind: "claude", status: "idle"}
+			}
+			f.mu.Unlock()
+		}
+		return nil
+	})
+
+	aliasName := alias.Name
+	w, started, err := sp.Spawn(SpawnSpec{
+		Name:  workerName,
+		Kind:  "claude",
+		Cwd:   sp.s.home,
+		Task:  "alias task",
+		Alias: &aliasName,
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	select {
+	case err := <-started:
+		if err == nil || !nameTaken(err) {
+			t.Fatalf("started err = %v, want agent_name_taken", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("alias spawn did not finish")
+	}
+
+	if f.count("pane.close") != 0 {
+		t.Fatalf("published pane with draft was closed on name conflict: pane.close=%d", f.count("pane.close"))
+	}
+	sp.mu.Lock()
+	gotPane, gotWS, gotStatus, gotEnded, gotPending := w.PaneID, w.WorkspaceID, w.Status, w.Ended, w.launchCleanupPending()
+	sp.mu.Unlock()
+	if gotPane == "" || gotWS == "" || gotStatus != "failed" || !gotEnded || gotPending {
+		t.Fatalf("published pane locators lost on name conflict: pane=%q ws=%q status=%q ended=%v cleanupPending=%v",
+			gotPane, gotWS, gotStatus, gotEnded, gotPending)
+	}
+	f.mu.Lock()
+	preserved := f.panes[gotPane]
+	f.mu.Unlock()
+	if preserved == nil {
+		t.Fatalf("published pane %q disappeared from herdr", gotPane)
+	}
+
+	// A subsequent tick must also keep the preserved pane open.
+	sp.tick(t.Context())
+	if f.count("pane.close") != 0 {
+		t.Fatalf("subsequent tick closed preserved draft pane: pane.close=%d", f.count("pane.close"))
+	}
+}
