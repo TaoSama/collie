@@ -3,32 +3,83 @@ package io.github.taosama.collie.sync
 import android.util.Log
 import io.github.taosama.collie.data.HubHttpException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.IOException
 
 /**
- * While the event stream is held open, the decision snapshot is also re-read on this cadence so a
- * missed or stalled stream frame cannot keep a closed decision on the island or the keep-alive bar.
+ * While the event stream is held open, the decision snapshot is also re-read on a tiered cadence so
+ * a missed or stalled stream frame cannot keep a closed decision on the screen, island, or bar.
  */
-internal const val DECISION_RESYNC_INTERVAL_MILLIS = 20_000L
+internal const val DECISION_RESYNC_FOREGROUND_PENDING_MILLIS = 3_000L
+internal const val DECISION_RESYNC_BACKGROUND_PENDING_MILLIS = 8_000L
+internal const val DECISION_RESYNC_IDLE_MILLIS = 25_000L
 
 internal const val SYNC_LOG_TAG = "CollieSync"
 
+internal data class DecisionResyncCadence(
+    val foregroundPendingMillis: Long = DECISION_RESYNC_FOREGROUND_PENDING_MILLIS,
+    val backgroundPendingMillis: Long = DECISION_RESYNC_BACKGROUND_PENDING_MILLIS,
+    val idleMillis: Long = DECISION_RESYNC_IDLE_MILLIS,
+) {
+    fun intervalMillis(visible: Boolean, hasPending: Boolean): Long = when {
+        !hasPending -> idleMillis
+        visible -> foregroundPendingMillis
+        else -> backgroundPendingMillis
+    }
+
+    companion object {
+        fun fixed(intervalMillis: Long) = DecisionResyncCadence(
+            foregroundPendingMillis = intervalMillis,
+            backgroundPendingMillis = intervalMillis,
+            idleMillis = intervalMillis,
+        )
+    }
+}
+
+internal fun CompanionRuntime.decisionResyncIntervals(
+    session: PairedSession,
+    cadence: DecisionResyncCadence = DecisionResyncCadence(),
+): Flow<Long> = combine(
+    visible,
+    state.map { it.scopeKey == session.scope && it.dashboard.pending.isNotEmpty() }.distinctUntilChanged(),
+) { isVisible, hasPending ->
+    cadence.intervalMillis(visible = isVisible, hasPending = hasPending)
+}.distinctUntilChanged()
+
 /**
- * Runs until cancelled with the stream session. A failed read waits for the next interval rather
- * than tearing down a stream that may still be healthy; only a revoked session ends the session.
+ * Runs until cancelled with the stream session and immediately reschedules whenever visibility or
+ * pending presence changes. A failed read waits for the next interval rather than tearing down a
+ * stream that may still be healthy; only a revoked session ends the session.
  */
 internal suspend fun CompanionRuntime.resyncDecisions(
     session: PairedSession,
-    intervalMillis: Long = DECISION_RESYNC_INTERVAL_MILLIS,
+    cadence: DecisionResyncCadence = DecisionResyncCadence(),
 ) {
-    while (true) {
-        delay(intervalMillis)
+    decisionResyncIntervals(session, cadence).collectLatest { intervalMillis ->
+        while (true) {
+            delay(intervalMillis)
+            try {
+                refreshDecisions(session, DecisionSource.RESYNC)
+            } catch (error: IOException) {
+                if (error is HubHttpException && error.status == 401) throw error
+                Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
+            }
+        }
+    }
+}
+
+internal fun CompanionRuntime.refreshDecisionsOnForeground(session: PairedSession) {
+    appScope.launch {
         try {
-            refreshDecisions(session, DecisionSource.RESYNC)
+            refreshDecisions(session, DecisionSource.CHECK)
         } catch (error: IOException) {
-            if (error is HubHttpException && error.status == 401) throw error
-            Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
+            Log.w(SYNC_LOG_TAG, "Foreground decision refresh failed", error)
         }
     }
 }

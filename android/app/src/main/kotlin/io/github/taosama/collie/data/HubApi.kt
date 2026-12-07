@@ -197,7 +197,7 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
             credentials.origin,
             "/api/events",
             credentials.token,
-            mapOf("workers" to "summary"),
+            mapOf("workers" to "summary", "entries" to "0"),
             accept = "text/event-stream",
         )
         val call = syncTransport.streaming.newCall(request)
@@ -279,7 +279,7 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
 
     private companion object {
         const val REST_TIMEOUT_SECONDS = 20L
-        const val STREAM_IDLE_TIMEOUT_SECONDS = 25L
+        const val STREAM_IDLE_TIMEOUT_SECONDS = 15L
         val DEVICE_ID = Regex("[a-z0-9-]+")
     }
 }

@@ -49,9 +49,10 @@ private data class Publication(
     val runningMeta: String? = null,
     /** Count fields this card shows; an island card may not stay up once one expires. */
     val shownFields: Set<CountField> = emptySet(),
-    /** Tone of the capsule shown, and the anomaly count it shows; a lower live count ends the card. */
+    /** Tone of the capsule shown, and counts it displays; a lower live count ends the card. */
     val capsuleTone: CapsuleTone? = null,
     val shownAnomalies: Int = 0,
+    val shownPending: Int = 0,
 ) {
     val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
 
@@ -212,6 +213,7 @@ class LiveNotifications internal constructor(
                         (if (running) RUNNING_META_FIELDS.filter(counts::has) else emptyList()),
                     capsuleTone = selected.tone,
                     shownAnomalies = selected.tone.shownAnomalies(plan.exclusiveAnomalies.size, plan.totalAnomalyCount),
+                    shownPending = if (selected.tone == CapsuleTone.Pending) counts.values.pendingConfirm else 0,
                 )
             }
 
@@ -428,15 +430,16 @@ class LiveNotifications internal constructor(
 
     /**
      * Whether the SuperX card on screen may stay through the 10s window: its notice is fresh, a
-     * decision is still open with the same actions, and every count it shows is still known; an
-     * anomaly count may only stay while at least that many anomalies are still fresh.
+     * decision is still open with the same actions, and every shown count is still valid; a lower
+     * live anomaly or pending count ends the card at once.
      */
     private fun Publication.canStayHosted(snapshot: Dashboard, counts: NotificationCounts, plan: NoticePlan, now: Instant): Boolean {
         val shown = notice.pending
         val liveAnomalies = capsuleTone?.shownAnomalies(plan.exclusiveAnomalies.size, plan.totalAnomalyCount) ?: 0
-        return !notice.isStale(now) && shownFields.all(counts::has) && liveAnomalies >= shownAnomalies && (
-            shown == null || snapshot.pending.any { it.id == shown.id && it.notificationActions() == shown.notificationActions() }
-        )
+        return !notice.isStale(now) && shownFields.all(counts::has) && liveAnomalies >= shownAnomalies &&
+            counts.values.pendingConfirm >= shownPending && (
+                shown == null || snapshot.pending.any { it.id == shown.id && it.notificationActions() == shown.notificationActions() }
+            )
     }
 
     private fun publishKeepAliveBar(

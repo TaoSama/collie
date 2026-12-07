@@ -76,7 +76,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     private val mutableState = MutableStateFlow(CompanionState())
     val state = mutableState.asStateFlow()
     internal val paired = MutableStateFlow<PairedSession?>(null)
-    private val visible = MutableStateFlow(false)
+    internal val visible = MutableStateFlow(false)
     private val surfaceChanges = MutableStateFlow(0L)
     private var surfaceTimer: Job? = null
     private val work = SyncWork(context)
@@ -203,8 +203,10 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     }
 
     fun setForeground(isVisible: Boolean) {
+        val becameVisible = isVisible && !visible.value
         visible.value = isVisible
         if (isVisible) refreshSurfaces()
+        if (becameVisible) paired.value?.let(::refreshDecisionsOnForeground)
         if (isReady) updateKeepAliveService()
     }
 

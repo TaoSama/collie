@@ -280,5 +280,60 @@ class SnapshotPartsTest {
         assertEquals(Duration.ofHours(23), Duration.between(Instant.parse(dst.from), Instant.parse(dst.to)))
     }
 
+    @Test
+    fun compactSuperPayloadPreservesServerActivityAndSanitizesFields() {
+        val compact = json("""
+            {
+              "pending": [{"id":"e10","at":"2026-12-03T08:50:00Z","summary":"确认发版","options":["继续","取消"]}],
+              "workers": [{"name":"w1","kind":"codex","status":"blocked","pane_id":"w1:p1","created_at":"2026-12-03T08:00:00Z"}],
+              "leaders": [{"id":"l1","state":"running","title":"发布","card":"e9","pane":"w1:p1"}],
+              "workbench": true,
+              "activity": {
+                "cards": {"e9":"2026-12-03T08:40:00Z","bad":"not-a-timestamp"},
+                "dialogs": {
+                  "w1:p1": {"at":"2026-12-03T08:45:00Z","sig":"sig-1","done":false,"secret":"drop-me"},
+                  "w2:p2": {"at":"2026-12-03T08:46:00Z","sig":"sig-2","done":true}
+                }
+              }
+            }
+        """)
+        val projected = io.github.taosama.collie.sync.projectPayload(io.github.taosama.collie.sync.Feed.SUPER, compact)
+        val activity = projected.getJSONObject("activity")
+        assertEquals("2026-12-03T08:40:00Z", activity.getJSONObject("cards").getString("e9"))
+        assertFalse(activity.getJSONObject("cards").has("bad"))
+        val dialog = activity.getJSONObject("dialogs").getJSONObject("w1:p1")
+        assertEquals("sig-1", dialog.getString("sig"))
+        assertFalse(dialog.has("secret"))
+
+        val state = json("""
+            {
+              "ok": true,
+              "agents": [{"pane_id":"w1:p1","status":"blocked","name":"w1","machine":""}],
+              "machines": [{"id":"","name":"Hub","local":true,"online":true}]
+            }
+        """)
+        val dashboard = SnapshotParts(superView = projected, state = state, pendingFetchedAt = now, stateFetchedAt = now)
+            .project(now)
+        assertEquals(listOf("e10"), dashboard.pending.map { it.id })
+        assertEquals(Instant.parse("2026-12-03T08:40:00Z"), dashboard.leaders.single().updatedAt)
+        assertEquals("sig-1", dashboard.blocked.single().sig)
+        assertEquals(Instant.parse("2026-12-03T08:45:00Z"), dashboard.blocked.single().at)
+        assertTrue(dashboard.workbenchEnabled)
+
+        // Legacy Hub payload with entries and no prebuilt activity still projects identically.
+        val legacy = json("""
+            {
+              "leaders": [{"id":"l1","state":"running","title":"发布","card":"e9","pane":"w1:p1"}],
+              "entries": [
+                {"id":"e9","at":"2026-12-03T08:40:00Z"},
+                {"id":"e12","at":"2026-12-03T08:45:00Z","ask":{"pane":"w1:p1","sig":"sig-1"}}
+              ]
+            }
+        """)
+        val legacyActivity = projectSuperActivity(legacy)
+        assertEquals("2026-12-03T08:40:00Z", legacyActivity.getJSONObject("cards").getString("e9"))
+        assertEquals("sig-1", legacyActivity.getJSONObject("dialogs").getJSONObject("w1:p1").getString("sig"))
+    }
+
     private fun json(source: String) = JSONObject(source.trimIndent())
 }

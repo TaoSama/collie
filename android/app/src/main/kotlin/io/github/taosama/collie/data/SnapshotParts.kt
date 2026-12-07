@@ -217,9 +217,28 @@ private fun leaderProgress(payload: JSONObject): LeaderProgress = LeaderProgress
 
 // Keep event times and fingerprints without writing the conversation or terminal text to disk.
 internal fun projectSuperActivity(payload: JSONObject?): JSONObject {
-    val cardIds = payload.objects("leaders").map { it.string("card") }.filter(String::isNotBlank).toSet()
     val cards = JSONObject()
     val dialogs = JSONObject()
+    payload?.optJSONObject("activity")?.let { serverActivity ->
+        val rawCards = serverActivity.optJSONObject("cards")
+        rawCards?.keys()?.forEach { id ->
+            val at = rawCards.instant(id) ?: return@forEach
+            if (id.isNotBlank()) cards.put(id, at.toString())
+        }
+        val rawDialogs = serverActivity.optJSONObject("dialogs")
+        rawDialogs?.keys()?.forEach { pane ->
+            if (pane.isBlank()) return@forEach
+            val dialog = rawDialogs.optJSONObject(pane) ?: return@forEach
+            val at = dialog.instant("at") ?: return@forEach
+            dialogs.put(
+                pane,
+                JSONObject().put("at", at.toString()).put("sig", dialog.string("sig"))
+                    .put("done", dialog.optBoolean("done")),
+            )
+        }
+        return JSONObject().put("cards", cards).put("dialogs", dialogs)
+    }
+    val cardIds = payload.objects("leaders").map { it.string("card") }.filter(String::isNotBlank).toSet()
     for (entry in payload.objects("entries")) {
         if (entry.optBoolean("removed")) continue
         val at = entry.instant("at") ?: continue

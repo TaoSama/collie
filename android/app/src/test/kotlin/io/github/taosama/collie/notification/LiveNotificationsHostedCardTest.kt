@@ -335,6 +335,43 @@ class LiveNotificationsHostedCardTest {
         assertFalse(throttle.isExpired(scope))
     }
 
+    /** P0-4: dismissing a non-top decision (待确认 2→1) ends the stale island capsule inside the 10s window. */
+    @Test
+    fun dismissingNonPrimaryDecisionEndsStalePendingCountDuringThrottle() {
+        notifications.setRemindersEnabled(false)
+        val older = decision("e42", "旧决策").copy(at = start)
+        val newer = decision("e43", "新决策").copy(at = start.plusSeconds(1))
+        val twoPending = running().copy(pending = listOf(older, newer), pendingFetchedAt = start)
+        render(twoPending)
+        assertEquals("新决策", lastTitle())
+        assertEquals("待确认 2", lastCapsule())
+        assertEquals(1, posts.size)
+
+        // Dismiss the non-top decision inside the 10s SuperX throttle window: the top card e43
+        // still exists, but the capsule count dropped (2→1), so the stale card must END at once.
+        now = start.plusSeconds(2)
+        val onePending = twoPending.copy(pending = listOf(newer), pendingFetchedAt = now)
+        assertEquals(flushAt, render(onePending))
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertFalse(superXActive())
+        assertEquals(2, posts.size)
+        assertTrue(inboxLines().orEmpty().first().startsWith("待确认 1"))
+
+        // Still inside the 10s window: must NOT post CREATE/UPDATE early.
+        now = start.plusSeconds(6)
+        assertEquals(flushAt, render(onePending))
+        assertEquals(2, posts.size)
+        assertFalse(superXActive())
+
+        // Once the 10s window flushes, re-host e43 with the accurate 待确认 1 capsule.
+        now = flushAt
+        render(onePending)
+        assertTrue(superXActive())
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+        assertEquals("新决策", lastTitle())
+        assertEquals("待确认 1", lastCapsule())
+    }
+
     /** R2 P1-3: path dedup with a temporary task anomaly must not reset the leader anomaly age. */
     @Test
     fun temporaryTaskDedupPreservesLeaderAnomalyAge() {
