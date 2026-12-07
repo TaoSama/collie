@@ -139,7 +139,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.finishHandover(ctx, h)
 		return
 	}
-	launched, unsettled := sp.routerLaunchAt, sp.routerTurn != nil
+	launched, unsettled := sp.routerLaunchAt, sp.hasActiveRouterTurnLocked()
 	typing := !sp.webTypingUntilLocked(sp.now()).IsZero()
 	sp.mu.Unlock()
 
@@ -190,7 +190,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	// Reserve the handover before prompting, in case a restart is requested
 	// while this tick is reading the session's context.
 	sp.mu.Lock()
-	if sp.routerSwitch != target || sp.st.Settings.Paused || sp.routerTurn != nil || sp.routerRestarting || sp.routerBusySendingLocked() {
+	if sp.routerSwitch != target || sp.st.Settings.Paused || sp.hasActiveRouterTurnLocked() || sp.routerRestarting || sp.routerBusySendingLocked() {
 		sp.mu.Unlock()
 		return
 	}

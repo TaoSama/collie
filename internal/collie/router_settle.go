@@ -170,7 +170,7 @@ func routerScreenErrorFull(screen string, replied bool) (string, routerErrorClas
 func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	turn := sp.routerTurn
-	if turn == nil || len(turn.Rejected) > 0 || turn.HandoffUnconfirmed || turn.Pane != pane || sp.privateAskPane == pane ||
+	if turn == nil || len(turn.Rejected) > 0 || turn.HandoffUnconfirmed || turn.emptyTerminalRegion() || turn.Pane != pane || sp.privateAskPane == pane ||
 		sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || sp.now().Sub(turn.LastAt) < 4*time.Second {
 		sp.mu.Unlock()
 		return

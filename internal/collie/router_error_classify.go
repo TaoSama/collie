@@ -43,15 +43,19 @@ func httpPhraseRule(code int, phrase string) httpPhraseEntry {
 }
 
 var (
-	// Tier 1: explicitly labeled HTTP statuses always take priority over status
-	// phrases or parenthesized numbers elsewhere in the error body.
+	// Tier 1a: explicitly labeled HTTP statuses always take highest priority
+	// over generic CLI error prefixes, status phrases, or prose.
 	routerLabeledHTTPStatusRe = regexp.MustCompile(`(?i)(?:` +
-		`\b(?:api error|send message error)\s*[:：]\s*(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
 		`\bunexpected status\s+([45]\d{2})\b|` +
-		`\bhttp(?:/\d(?:\.\d)?)?(?:\s+error)?[\s:]+([45]\d{2})\b|` +
-		`\bstatus(?:\s+code)?[\s:=]+([45]\d{2})\b|` +
+		`\bhttp(?:/\d(?:\.\d)?)?(?:\s+error)?[\s:]+(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
+		`\bstatus(?:\s+code)?[\s:=]+(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
 		`^(429)$` +
 		`)`)
+
+	// Tier 1b: generic CLI error prefixes followed directly by a bare or
+	// parenthesized status code (e.g. "API Error: 413", "API Error:(413)",
+	// "API Error: 505 HTTP Version Not Supported").
+	routerPrefixHTTPStatusRe = regexp.MustCompile(`(?i)\b(?:api error|send message error)\s*[:：]\s*(?:([45]\d{2})\b|\(([45]\d{2})\))`)
 
 	// Tier 2a: explicitly scoped parenthesized request/error statuses
 	// (e.g. "Request rejected (413)").
@@ -175,6 +179,9 @@ func matchHTTPStatus(re *regexp.Regexp, s string) (int, bool) {
 
 func extractExplicitHTTPStatus(s string) (int, bool) {
 	if code, ok := matchHTTPStatus(routerLabeledHTTPStatusRe, s); ok {
+		return code, true
+	}
+	if code, ok := matchHTTPStatus(routerPrefixHTTPStatusRe, s); ok {
 		return code, true
 	}
 	if code, ok := matchHTTPStatus(routerParenHTTPStatusRe, s); ok {

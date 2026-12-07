@@ -171,7 +171,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	handover := (sourceAlive && !target.skipHandover) || (target.awaitSource && !sp.routerSourceOfflineLocked(target.source.Machine))
 	writeJSON(w, http.StatusAccepted, map[string]bool{
 		"handover": handover,
-		"waiting":  handover && sourceAlive && (!idle || sp.routerTurn != nil),
+		"waiting":  handover && sourceAlive && (!idle || sp.hasActiveRouterTurnLocked()),
 	})
 }
 

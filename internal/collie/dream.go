@@ -120,7 +120,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 	}
 	a, alive := live[routerName]
 	sp.mu.Lock()
-	busy := sp.handover != nil || sp.st.Settings.Paused || now.Sub(sp.dreamFailAt) < dreamRetryAfter || queued || sp.routerTurn != nil ||
+	busy := sp.handover != nil || sp.st.Settings.Paused || now.Sub(sp.dreamFailAt) < dreamRetryAfter || queued || sp.hasActiveRouterTurnLocked() ||
 		(alive && a.Status != "idle" && a.Status != "done")
 	last := sp.lastDream()
 	happened := sp.somethingHappenedLocked(last)
@@ -139,7 +139,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 // StartDream puts Collie to sleep and starts the dream session.
 func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	sp.mu.Lock()
-	if sp.dream != nil || sp.handover != nil || sp.routerSwitch != nil || sp.routerRestarting || sp.routerTurn != nil || sp.routerBusySendingLocked() ||
+	if sp.dream != nil || sp.handover != nil || sp.routerSwitch != nil || sp.routerRestarting || sp.hasActiveRouterTurnLocked() || sp.routerBusySendingLocked() ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		sp.mu.Unlock()
 		return errors.New("Collie 正在整理记忆")

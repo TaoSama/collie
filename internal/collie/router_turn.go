@@ -95,7 +95,7 @@ func (sp *Super) loadRouterTurn() error {
 	}
 	if turn := sp.routerTurn; turn != nil {
 		// Older versions could save a terminal rejection without any work to recover.
-		if turn.Failed && len(turn.Triggers) == 0 && len(turn.Rejected) == 0 {
+		if turn.Failed && len(turn.Triggers) == 0 && len(turn.Rejected) == 0 && !turn.emptyTerminalRegion() {
 			progress := routerProgress{fresh: sp.routerFresh}
 			if err := sp.saveDeliveryProgressLocked(nil, nil, nil, &progress); err != nil {
 				return fmt.Errorf("clear empty failed Router turn: %w", err)
@@ -132,6 +132,9 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 		if t.Source == wbAskSource {
 			continue
 		}
+		if progress.turn.emptyTerminalRegion() {
+			progress.turn = nil
+		}
 		if turn := progress.turn; turn != nil && turn.Pane != attempt.Pane && turn.Handoff != t.ID && !slices.Contains(turn.Rejected, t.ID) {
 			continue // an old journal entry cannot replace an active turn on another pane
 		}
@@ -150,7 +153,7 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 			next.LastAt = attempt.At
 		}
 		next.RedactError = next.RedactError || privateRouterEvent(t)
-		if progress.turn == sp.routerTurn {
+		if seen == nil {
 			seen = make(map[string]struct{}, len(next.Triggers)+len(list))
 			if next.Triggers != nil {
 				triggers := make([]string, len(next.Triggers), len(next.Triggers)+len(list))
@@ -186,7 +189,7 @@ func (sp *Super) lateRouterProgressLocked(t *Trigger) *routerProgress {
 	}
 
 	next := routerTurn{Pane: r.PaneID, StartedAt: *r.Started, LastAt: *r.Started}
-	if turn := sp.routerTurn; turn != nil {
+	if turn := sp.routerTurn; turn != nil && !turn.emptyTerminalRegion() {
 		if turn.Pane != r.PaneID || slices.Contains(turn.Triggers, t.ID) {
 			return nil
 		}
@@ -215,6 +218,8 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 	switch {
 	case turn != nil && len(turn.Rejected) > 0:
 		return !sp.now().Before(turn.RetryAt) && slices.Contains(turn.Rejected, t.ID)
+	case turn.emptyTerminalRegion():
+		return !isRouterHandoff(t)
 	case turn != nil && turn.Pane != pane:
 		return t.ID == turn.Handoff && pane == turn.HandoffPane
 	case isRouterHandoff(t):
@@ -229,6 +234,17 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 const routerHandoffRef = "router-turn-handoff"
 
 const routerPayloadStopNotice = payloadStopNotice + "可点「换 Agent 重试」开启新会话。"
+
+// emptyTerminalRegion reports a persisted first-delivery region rejection
+// retained so SQLite kv.router_turn and routerProblem preserve FailClass="region"
+// across restarts without blocking subsequent deliveries.
+func (turn *routerTurn) emptyTerminalRegion() bool {
+	return turn != nil && turn.Failed && len(turn.Triggers) == 0 && len(turn.Rejected) == 0 && turn.FailClass == "region"
+}
+
+func (sp *Super) hasActiveRouterTurnLocked() bool {
+	return sp.routerTurn != nil && !sp.routerTurn.emptyTerminalRegion()
+}
 
 func (turn *routerTurn) withoutRejected() *routerTurn {
 	if len(turn.Triggers) == 0 {

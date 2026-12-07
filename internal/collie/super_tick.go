@@ -324,7 +324,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	resuming.Wait()
 
-	if !routerAlive && turn != nil && !away[machineOf(turn.Pane)] && !away[sp.targetMachine(routerName)] && !unconfirmed[routerName] && !sp.dreaming() {
+	if !routerAlive && turn != nil && !turn.emptyTerminalRegion() && !away[machineOf(turn.Pane)] && !away[sp.targetMachine(routerName)] && !unconfirmed[routerName] && !sp.dreaming() {
 		sp.ensureRouter(ctx) // the ledger itself is waiting work
 	}
 
