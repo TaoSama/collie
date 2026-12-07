@@ -105,6 +105,7 @@ collieApp.register(function* (shared) {
     } catch (err) { console.warn("clearing draft text:", err); }
     shared.store.del("share-targets");
     shared.store.del("share-recent");
+    shared.store.del("header-status-cache");
     await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
     (0, shared.notifyDraftChange)(null);
     location.reload();

@@ -90,6 +90,8 @@ type subUsageAccount struct {
 	PlanDisplay string           `json:"plan_display,omitempty"`
 	Status      string           `json:"status"` // ok | limited | expired | error
 	Error       string           `json:"error,omitempty"`
+	Stale       bool             `json:"stale,omitempty"`
+	CachedAt    string           `json:"cached_at,omitempty"`
 	AvailableAt string           `json:"available_at,omitempty"` // RFC3339 when limited/cooldown
 	Windows     []subUsageWindow `json:"windows,omitempty"`
 	Credit      *subUsageCredit  `json:"credit,omitempty"`
@@ -372,12 +374,20 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 		}
 		a.Error = sanitizeSubUsageText(a.Error)
 		if a.Status == "ok" || a.Status == "limited" {
-			if len(a.Windows) > 0 || a.Credit != nil {
-				c.lastGood[cacheKeys[i]] = cachedSubAccount{acct: cloneSubAccount(*a), at: now}
+			if subAccountHasQuota(*a) {
+				if prev, ok := c.lastGood[cacheKeys[i]]; ok {
+					merged := mergeSubUsageAccountWindows(*a, &prev.acct, prev.at, now)
+					a = &merged
+				}
+				c.lastGood[cacheKeys[i]] = cachedSubAccount{acct: cleanGoodSubAccount(*a), at: now}
+			} else if prev, ok := c.lastGood[cacheKeys[i]]; ok && now.Sub(prev.at) <= subUsageErrorStaleMax {
+				fallback := buildCachedSubAccount(prev.acct, prev.at, now, "上游暂未返回额度窗口")
+				fallback.Error = "使用缓存：上游暂未返回额度窗口"
+				a = &fallback
 			}
 		} else if a.Status == "error" && len(a.Windows) == 0 {
-			if prev, ok := c.lastGood[cacheKeys[i]]; ok && now.Sub(prev.at) <= subUsageStaleKeep {
-				fallback := cloneSubAccount(prev.acct)
+			if prev, ok := c.lastGood[cacheKeys[i]]; ok && now.Sub(prev.at) <= subUsageErrorStaleMax {
+				fallback := buildCachedSubAccount(prev.acct, prev.at, now, a.Error)
 				if a.Error != "" {
 					fallback.Error = "使用缓存：" + a.Error
 				}

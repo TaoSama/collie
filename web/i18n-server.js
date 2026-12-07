@@ -19,10 +19,18 @@
     "全部": "All",
     "顶栏同时展示全部订阅": "Show all subscriptions in header",
     "可用": "Available",
+    "缓存": "Cached",
     "已重置": "Reset",
+    "待刷新": "Refresh needed",
     "即将重置": "Resetting soon",
     "等待刷新": "Waiting to refresh",
     "等待本机 Agent 刷新": "Waiting for local agent refresh",
+    "缓存已过期 · 等待刷新": "Cache expired · Waiting to refresh",
+    "使用缓存": "Using cached data",
+    "节点暂离线": "Node offline",
+    "用量接口限流，已自动退避": "Usage API rate limited, backing off",
+    "上游暂未返回额度窗口": "Upstream returned no quota windows",
+    "采集超时": "Collection timed out",
     "已限流": "Rate limited",
     "读取失败": "Read failed",
     "暂不可用": "Unavailable",
@@ -66,6 +74,13 @@
     s = s.replace(/^读\s*(\S+)$/, "Read $1");
     s = s.replace(/^写\s*(\S+)$/, "Write $1");
     s = s.replace(/\s+已重置$/g, " reset");
+    s = s.replace(/\s+待刷新$/g, " stale");
+    s = s.replace(/^原重置于\s+(.+?)\s*·\s*缓存已过期$/, "Reset at $1 · Cache expired");
+    s = s.replace(/：缓存已过期，等待刷新$/, ": Cache expired, waiting to refresh");
+    s = s.replace(/^使用缓存（([^）\s]+)\s*前）\s*·\s*(.+)$/, (_, age, reason) => `Cached (${age} ago) · ${localizeQuotaText(reason)}`);
+    s = s.replace(/^使用缓存（([^）\s]+)\s*前）$/, "Cached ($1 ago)");
+    s = s.replace(/^使用缓存\s*·\s*(.+)$/, (_, reason) => `Cached · ${localizeQuotaText(reason)}`);
+    s = s.replace(/·\s*缓存$/g, "· Cached");
     s = s.replace(/^订阅用量$/, "Subscription usage");
     return s;
   }

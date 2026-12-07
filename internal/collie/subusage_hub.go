@@ -159,19 +159,23 @@ type subUsageMachineNode struct {
 }
 
 type subUsageSnapshot struct {
-	CollectedAt time.Time
-	Machines    []subUsageMachineNode
+	CollectedAt    time.Time
+	Machines       []subUsageMachineNode
+	CachedAccounts []subUsageAccount
 }
 
 type acctCacheEntry struct {
-	acct           subUsageAccount
-	fetchedAt      time.Time
-	lastGood       *subUsageAccount
-	lastGoodAt     time.Time
-	lastMachine    string
-	backoffUntil   time.Time
-	rateLimitCount int
-	failCount      int
+	acct            subUsageAccount
+	fetchedAt       time.Time
+	lastGood        *subUsageAccount
+	lastGoodAt      time.Time
+	lastMachine     string
+	lastMachineName string
+	machines        []string
+	lastErr         string
+	backoffUntil    time.Time
+	rateLimitCount  int
+	failCount       int
 }
 
 // subUsageHub orchestrates two-phase dedupe-before-probe collection across
@@ -185,11 +189,14 @@ type subUsageHub struct {
 	s   *Server
 	now func() time.Time
 
+	storeMu     sync.Mutex
 	mu          sync.Mutex
 	acctState   map[string]*acctCacheEntry // account key → cached probe state
 	authBlocked map[string]string          // key+"@"+machineID → blocked token_expires_at marker
 	inFlight    chan struct{}
 	lastSnap    *subUsageSnapshot
+	cacheLoaded bool
+	cacheDirty  bool
 }
 
 func (s *Server) usageHub() *subUsageHub {
@@ -211,10 +218,14 @@ func (u *subUsageHub) resetCache() {
 	clear(u.acctState)
 	clear(u.authBlocked)
 	u.lastSnap = nil
+	u.cacheLoaded = true
+	u.cacheDirty = false
 	u.mu.Unlock()
+	u.clearPersistedCache()
 }
 
 func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh bool) subUsageSnapshot {
+	u.ensureCacheLoaded(u.now())
 	for {
 		u.mu.Lock()
 		if u.inFlight != nil {
@@ -231,8 +242,9 @@ func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh boo
 					u.mu.Unlock()
 					return out
 				}
+				out := u.fallbackSnapshotLocked(u.now())
 				u.mu.Unlock()
-				return subUsageSnapshot{CollectedAt: u.now()}
+				return out
 			}
 		}
 		done := make(chan struct{})
@@ -243,10 +255,15 @@ func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh boo
 
 		u.mu.Lock()
 		u.lastSnap = &snap
+		dirty := u.cacheDirty
+		u.cacheDirty = false
 		u.inFlight = nil
 		close(done)
 		out := cloneUsageSnapshot(snap)
 		u.mu.Unlock()
+		if dirty {
+			u.persistCache(snap.CollectedAt)
+		}
 		return out
 	}
 }
@@ -427,6 +444,12 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 	pwg.Wait()
 
 	// Map the single deduplicated probe result back to every machine that hosts it.
+	healthyMachines := make(map[string]bool, len(invResults))
+	failedMachineErr := make(map[string]string)
+	resolvedKeys := make(map[string]bool, len(resolved))
+	for k := range resolved {
+		resolvedKeys[k] = true
+	}
 	nodes := make([]subUsageMachineNode, len(invResults))
 	for i, r := range invResults {
 		n := r.node
@@ -434,6 +457,10 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 		n.Report.Today = n.Today
 		n.Report.TodayTokens = n.Today.Tokens
 		if n.Error == "" && !n.Unsupported {
+			healthyMachines[n.ID] = true
+			if r.inv.ClaudeEndpoint {
+				resolvedKeys[accountGroupKey(claudeEndpointProvider, "", n.ID, false)] = true
+			}
 			if acct := endpointAccounts[i]; acct.Provider != "" && !isHiddenSubAccount(acct) {
 				n.Report.Accounts = append(n.Report.Accounts, acct)
 			}
@@ -443,6 +470,7 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 					continue
 				}
 				k := accountGroupKey(prov, it.AccountHash, n.ID, cfg.DedupeAccounts)
+				resolvedKeys[k] = true
 				if acct, ok := resolved[k]; ok && acct.Provider != "" {
 					if isHiddenSubAccount(acct) {
 						continue
@@ -457,9 +485,18 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 					n.Report.Accounts = append(n.Report.Accounts, cp)
 				}
 			}
+		} else if n.Error != "" {
+			failedMachineErr[n.ID] = n.Error
 		}
 		nodes[i] = n
 	}
+
+	u.mu.Lock()
+	cachedAccounts, pruned := u.collectOfflineCachedAccountsLocked(now, resolvedKeys, healthyMachines, failedMachineErr)
+	if pruned {
+		u.cacheDirty = true
+	}
+	u.mu.Unlock()
 
 	sort.Slice(nodes, func(i, j int) bool {
 		if nodes[i].Local != nodes[j].Local {
@@ -469,8 +506,9 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 	})
 
 	return subUsageSnapshot{
-		CollectedAt: now,
-		Machines:    nodes,
+		CollectedAt:    now,
+		Machines:       nodes,
+		CachedAccounts: cachedAccounts,
 	}
 }
 
@@ -482,6 +520,9 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 	if st == nil {
 		st = &acctCacheEntry{}
 		u.acctState[key] = st
+	}
+	if ids := candidateMachineIDs(cands); len(ids) > 0 {
+		st.machines = ids
 	}
 	for _, c := range cands {
 		bkey := key + "@" + c.machineID
@@ -502,7 +543,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 	earlyBackoffRetry := len(cands) > 0 && isClaudeOrAgyProvider(cands[0].item.Provider)
 	if earlyBackoffRetry {
 		if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
-			out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
+			out := u.cachedOrErrorLocked(st, cands, now, st.lastErr, subUsageErrorStaleMax)
 			canManualRetry := fresh && isHiddenSubAccount(out) && (st.fetchedAt.IsZero() || now.Sub(st.fetchedAt) >= subUsageManualCool)
 			if !canManualRetry {
 				u.mu.Unlock()
@@ -513,6 +554,9 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			age := now.Sub(st.fetchedAt)
 			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
 				out := cloneSubAccount(st.acct)
+				if out.Stale && st.lastGood != nil {
+					out.Error = formatSubUsageStaleError(st.lastGoodAt, now, st.lastErr)
+				}
 				u.mu.Unlock()
 				return out
 			}
@@ -522,12 +566,15 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			age := now.Sub(st.fetchedAt)
 			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
 				out := cloneSubAccount(st.acct)
+				if out.Stale && st.lastGood != nil {
+					out.Error = formatSubUsageStaleError(st.lastGoodAt, now, st.lastErr)
+				}
 				u.mu.Unlock()
 				return out
 			}
 		}
 		if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
-			out := u.cachedOrErrorLocked(st, cands, now, st.acct.Error)
+			out := u.cachedOrErrorLocked(st, cands, now, st.lastErr, subUsageErrorStaleMax)
 			u.mu.Unlock()
 			return out
 		}
@@ -586,9 +633,9 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		u.mu.Lock()
 		expiredAcct := buildInventoryFallbackAccount(cands, "expired", "等待本机 Agent 刷新")
 		if st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageHubStaleMax {
-			cp := cloneSubAccount(*st.lastGood)
-			cp.Error = "使用缓存 · 等待本机 Agent 刷新"
+			cp := buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, "等待本机 Agent 刷新")
 			st.acct = cp
+			st.lastErr = "等待本机 Agent 刷新"
 			st.fetchedAt = now
 			st.backoffUntil = time.Time{}
 			u.mu.Unlock()
@@ -615,9 +662,21 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			continue
 		}
 		if res.Skip {
-			// Nothing to show for this account this round, as on a machine without it.
 			u.mu.Lock()
-			*st = acctCacheEntry{fetchedAt: now}
+			if !cand.claudeEndpoint && st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageErrorStaleMax && subAccountHasQuota(*st.lastGood) {
+				st.lastErr = "上游暂未返回额度窗口"
+				out := buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, st.lastErr)
+				st.acct = out
+				st.fetchedAt = now
+				u.mu.Unlock()
+				return out
+			}
+			// Nothing to show for this account this round, as on a machine without it.
+			hadGood := st.lastGood != nil
+			*st = acctCacheEntry{fetchedAt: now, machines: st.machines}
+			if hadGood {
+				u.cacheDirty = true
+			}
 			u.mu.Unlock()
 			return subUsageAccount{}
 		}
@@ -635,7 +694,8 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			backoff := rateLimitBackoff(st.rateLimitCount, res.RetryAfter)
 			st.backoffUntil = now.Add(backoff)
 			errMsg := "用量接口限流，已自动退避"
-			out := u.cachedOrErrorLocked(st, cands, now, errMsg)
+			st.lastErr = errMsg
+			out := u.cachedOrErrorLocked(st, cands, now, errMsg, subUsageErrorStaleMax)
 			st.acct = out
 			st.fetchedAt = now
 			u.mu.Unlock()
@@ -645,17 +705,36 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			return out
 		}
 		if res.Account != nil && (res.Account.Status == "ok" || res.Account.Status == "limited") {
-			acct := cloneSubAccount(*res.Account)
 			u.mu.Lock()
+			if !subAccountHasQuota(*res.Account) {
+				if st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageErrorStaleMax && subAccountHasQuota(*st.lastGood) {
+					st.lastErr = "上游暂未返回额度窗口"
+					out := buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, st.lastErr)
+					st.acct = out
+					st.fetchedAt = now
+					u.mu.Unlock()
+					return out
+				}
+				acct := cloneSubAccount(*res.Account)
+				st.acct = acct
+				st.fetchedAt = now
+				u.mu.Unlock()
+				return acct
+			}
+			acct := mergeSubUsageAccountWindows(*res.Account, st.lastGood, st.lastGoodAt, now)
 			st.acct = acct
 			st.fetchedAt = now
-			cp := cloneSubAccount(acct)
+			cp := cleanGoodSubAccount(acct)
 			st.lastGood = &cp
 			st.lastGoodAt = now
 			st.lastMachine = cand.machineID
+			st.lastMachineName = cand.machineName
+			st.machines = normalizeMachineIDs(st.machines, cand.machineID)
+			st.lastErr = ""
 			st.backoffUntil = time.Time{}
 			st.rateLimitCount = 0
 			st.failCount = 0
+			u.cacheDirty = true
 			u.mu.Unlock()
 			return acct
 		}
@@ -676,10 +755,10 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 	if allAuthBlocked {
 		out := buildInventoryFallbackAccount(cands, "expired", "等待本机 Agent 刷新")
 		if st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageHubStaleMax {
-			out = cloneSubAccount(*st.lastGood)
-			out.Error = "使用缓存 · 等待本机 Agent 刷新"
+			out = buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, "等待本机 Agent 刷新")
 		}
 		st.acct = out
+		st.lastErr = "等待本机 Agent 刷新"
 		st.fetchedAt = now
 		st.backoffUntil = time.Time{}
 		u.mu.Unlock()
@@ -693,7 +772,8 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 	if lastErr == "" {
 		lastErr = "暂不可达，稍后自动重试"
 	}
-	out := u.cachedOrErrorLocked(st, cands, now, lastErr)
+	st.lastErr = stripSubUsageCachePrefix(lastErr)
+	out := u.cachedOrErrorLocked(st, cands, now, st.lastErr, subUsageErrorStaleMax)
 	st.acct = out
 	st.fetchedAt = now
 	u.mu.Unlock()
@@ -703,15 +783,11 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 	return out
 }
 
-func (u *subUsageHub) cachedOrErrorLocked(st *acctCacheEntry, cands []probeCandidate, now time.Time, errMsg string) subUsageAccount {
-	if st.lastGood != nil && now.Sub(st.lastGoodAt) <= subUsageHubStaleMax {
-		cp := cloneSubAccount(*st.lastGood)
-		if errMsg != "" {
-			cp.Error = "使用缓存 · " + errMsg
-		}
-		return cp
+func (u *subUsageHub) cachedOrErrorLocked(st *acctCacheEntry, cands []probeCandidate, now time.Time, errMsg string, maxStale time.Duration) subUsageAccount {
+	if st.lastGood != nil && now.Sub(st.lastGoodAt) <= maxStale && subAccountHasQuota(*st.lastGood) {
+		return buildCachedSubAccount(*st.lastGood, st.lastGoodAt, now, errMsg)
 	}
-	return buildInventoryFallbackAccount(cands, "error", errMsg)
+	return buildInventoryFallbackAccount(cands, "error", stripSubUsageCachePrefix(errMsg))
 }
 
 func buildInventoryFallbackAccount(cands []probeCandidate, status, errMsg string) subUsageAccount {
@@ -863,6 +939,12 @@ func cloneUsageSnapshot(s subUsageSnapshot) subUsageSnapshot {
 	for i, n := range s.Machines {
 		out.Machines[i] = cloneMachineNode(n)
 	}
+	if len(s.CachedAccounts) > 0 {
+		out.CachedAccounts = make([]subUsageAccount, len(s.CachedAccounts))
+		for i, a := range s.CachedAccounts {
+			out.CachedAccounts[i] = cloneSubAccount(a)
+		}
+	}
 	return out
 }
 
@@ -910,7 +992,7 @@ func (h *extHost) usageStatus(ctx context.Context) *extproto.Status {
 	cfg := h.usageConfigLocked()
 	h.mu.Unlock()
 	snap := h.s.usageHub().collect(ctx, cfg, false)
-	accts := aggregateSubAccounts(snap.Machines, cfg.DedupeAccounts, h.s.usageHub().now())
+	accts := aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, h.s.usageHub().now())
 	return &extproto.Status{
 		State:    extproto.StateOK,
 		Account:  fmt.Sprintf("%d 台在线电脑 · %d 个订阅", len(snap.Machines), len(accts)),

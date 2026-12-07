@@ -33,6 +33,8 @@ type aggSubAccount struct {
 	TierDisplay string // e.g. Max 20x ($200), Pro 20x, G1 Ultra Lite
 	Status      string // ok | limited | expired | error
 	Error       string
+	Stale       bool
+	CachedAt    time.Time
 	AvailableAt *time.Time
 	Windows     []parsedSubWindow
 	Credit      *subUsageCredit
@@ -48,11 +50,13 @@ type parsedSubWindow struct {
 }
 
 type subPoolWindow struct {
-	Label       string
-	AvgUsed     float64
-	Remaining   float64
-	NextResetAt *time.Time
-	JustReset   bool
+	Label          string
+	AvgUsed        float64
+	Remaining      float64
+	NextResetAt    *time.Time
+	JustReset      bool
+	ExpiredStale   bool
+	ExpiredResetAt *time.Time
 }
 
 type subPoolSummary struct {
@@ -66,68 +70,93 @@ type subPoolSummary struct {
 	CreditUnit      string
 	NextAvailableAt *time.Time
 	SingleStatus    string // ok | limited | expired | error when Total == 1
+	Stale           bool
+	StaleNote       string
+}
+
+func aggregateSubSnapshotAccounts(snap subUsageSnapshot, dedupe bool, now time.Time) []aggSubAccount {
+	return aggregateSubAccountsWithCached(snap.Machines, snap.CachedAccounts, dedupe, now)
 }
 
 func aggregateSubAccounts(nodes []subUsageMachineNode, dedupe bool, now time.Time) []aggSubAccount {
+	return aggregateSubAccountsWithCached(nodes, nil, dedupe, now)
+}
+
+func aggregateSubAccountsWithCached(nodes []subUsageMachineNode, cached []subUsageAccount, dedupe bool, now time.Time) []aggSubAccount {
 	var out []aggSubAccount
 	byKey := map[string]int{}
+
+	ingest := func(machineID, mName string, a subUsageAccount) {
+		prov := strings.ToLower(strings.TrimSpace(a.Provider))
+		if prov == "" {
+			return
+		}
+		key := accountGroupKey(prov, a.AccountHash, machineID, dedupe)
+
+		cand := aggSubAccount{
+			Provider:    prov,
+			AccountHash: a.AccountHash,
+			Email:       strings.TrimSpace(a.Email),
+			Tier:        resolveSubTier(prov, a.Plan, a.PlanRaw, a.PlanDisplay),
+			TierDisplay: formatSubPlanDisplay(prov, a.Plan, a.PlanRaw, a.PlanDisplay),
+			Status:      normalizeSubStatus(a.Status),
+			Error:       strings.TrimSpace(a.Error),
+			Stale:       a.Stale,
+			Windows:     parseSubWindows(a.Windows),
+			Credit:      a.Credit,
+		}
+		if mName != "" {
+			cand.Machines = []string{mName}
+		}
+		if t, ok := parseSubTime(a.CachedAt); ok {
+			cand.CachedAt = t
+		}
+		if t, ok := parseSubTime(a.AvailableAt); ok {
+			cand.AvailableAt = &t
+		}
+
+		if idx, exists := byKey[key]; exists {
+			existing := &out[idx]
+			if mName != "" {
+				existing.Machines = appendUniqueSorted(existing.Machines, mName)
+			}
+			if existing.Email == "" && cand.Email != "" {
+				existing.Email = cand.Email
+			}
+			if existing.TierDisplay == "" && cand.TierDisplay != "" {
+				existing.TierDisplay = cand.TierDisplay
+				existing.Tier = cand.Tier
+			}
+			if shouldPreferSubReading(cand, *existing, now) {
+				machines := existing.Machines
+				email := existing.Email
+				if cand.Email != "" {
+					email = cand.Email
+				}
+				tier, tierDisp := existing.Tier, existing.TierDisplay
+				if cand.TierDisplay != "" {
+					tier, tierDisp = cand.Tier, cand.TierDisplay
+				}
+				*existing = cand
+				existing.Machines = machines
+				existing.Email = email
+				existing.Tier = tier
+				existing.TierDisplay = tierDisp
+			}
+			return
+		}
+		byKey[key] = len(out)
+		out = append(out, cand)
+	}
 
 	for _, n := range nodes {
 		mName := subMachineDisplayName(n)
 		for _, a := range n.Report.Accounts {
-			prov := strings.ToLower(strings.TrimSpace(a.Provider))
-			if prov == "" {
-				continue
-			}
-			key := accountGroupKey(prov, a.AccountHash, n.ID, dedupe)
-
-			cand := aggSubAccount{
-				Provider:    prov,
-				AccountHash: a.AccountHash,
-				Machines:    []string{mName},
-				Email:       strings.TrimSpace(a.Email),
-				Tier:        resolveSubTier(prov, a.Plan, a.PlanRaw, a.PlanDisplay),
-				TierDisplay: formatSubPlanDisplay(prov, a.Plan, a.PlanRaw, a.PlanDisplay),
-				Status:      normalizeSubStatus(a.Status),
-				Error:       strings.TrimSpace(a.Error),
-				Windows:     parseSubWindows(a.Windows),
-				Credit:      a.Credit,
-			}
-			if t, ok := parseSubTime(a.AvailableAt); ok {
-				cand.AvailableAt = &t
-			}
-
-			if idx, exists := byKey[key]; exists {
-				existing := &out[idx]
-				existing.Machines = appendUniqueSorted(existing.Machines, mName)
-				if existing.Email == "" && cand.Email != "" {
-					existing.Email = cand.Email
-				}
-				if existing.TierDisplay == "" && cand.TierDisplay != "" {
-					existing.TierDisplay = cand.TierDisplay
-					existing.Tier = cand.Tier
-				}
-				if shouldPreferSubReading(cand, *existing, now) {
-					machines := existing.Machines
-					email := existing.Email
-					if cand.Email != "" {
-						email = cand.Email
-					}
-					tier, tierDisp := existing.Tier, existing.TierDisplay
-					if cand.TierDisplay != "" {
-						tier, tierDisp = cand.Tier, cand.TierDisplay
-					}
-					*existing = cand
-					existing.Machines = machines
-					existing.Email = email
-					existing.Tier = tier
-					existing.TierDisplay = tierDisp
-				}
-				continue
-			}
-			byKey[key] = len(out)
-			out = append(out, cand)
+			ingest(n.ID, mName, a)
 		}
+	}
+	for i, a := range cached {
+		ingest(fmt.Sprintf("cached:%d", i), "", a)
 	}
 	return out
 }
@@ -177,6 +206,9 @@ func subReadingQuality(a aggSubAccount) int {
 	}
 	if len(a.Windows) > 0 {
 		score += 20
+	}
+	if !a.Stale {
+		score += 10
 	}
 	if a.Error == "" {
 		score += 5
@@ -649,15 +681,28 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 		type accPair struct{ weightedUsed, weight float64 }
 		acc := map[string]*accPair{}
 		earliestReset := map[string]time.Time{}
+		expiredReset := map[string]time.Time{}
 		var earliestAnyReset *time.Time
 		availCount := 0
-		sawExpired5H := false
+		staleCount := 0
+		staleAvailCount := 0
+		staleNote := ""
 
 		var creditLeft float64
 		var creditUnit string
 		for _, a := range members {
-			if subAccountAvailable(a, now) {
+			avail := subAccountAvailable(a, now)
+			if avail {
 				availCount++
+			}
+			if a.Stale {
+				staleCount++
+				if avail {
+					staleAvailCount++
+				}
+				if staleNote == "" && a.Error != "" {
+					staleNote = a.Error
+				}
 			}
 			if a.Credit != nil && a.Credit.Left > 0 && a.Credit.Limit <= 0 {
 				creditLeft += a.Credit.Left
@@ -677,8 +722,10 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 						continue
 					}
 					if subWindowHasReset(w, now) {
-						if avail && w.Label == "5H" && w.ResetsAt != nil && now.Sub(*w.ResetsAt) < subRecentResetWindow {
-							sawExpired5H = true
+						if (avail || (includeLimitedDetail && a.Status == "limited")) && w.ResetsAt != nil {
+							if prev, ok := expiredReset[w.Label]; !ok || w.ResetsAt.After(prev) {
+								expiredReset[w.Label] = *w.ResetsAt
+							}
 						}
 						continue
 					}
@@ -705,7 +752,7 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 			}
 		}
 		collectWins(pm)
-		if !includeAllScoped && len(acc) == 0 && pm != "" {
+		if !includeAllScoped && len(acc) == 0 && len(expiredReset) == 0 && pm != "" {
 			collectWins("")
 		}
 
@@ -724,9 +771,17 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 			}
 		}
 
-		labels := make([]string, 0, len(acc))
+		labelSet := make(map[string]bool, len(acc)+len(expiredReset))
+		labels := make([]string, 0, len(acc)+len(expiredReset))
 		for l := range acc {
+			labelSet[l] = true
 			labels = append(labels, l)
+		}
+		for l := range expiredReset {
+			if !labelSet[l] {
+				labelSet[l] = true
+				labels = append(labels, l)
+			}
 		}
 		sort.Slice(labels, func(i, j int) bool {
 			ri, rj := subWindowRank(labels[i], ""), subWindowRank(labels[j], "")
@@ -736,29 +791,40 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 			return labels[i] < labels[j]
 		})
 
-		wins := make([]subPoolWindow, 0, len(labels)+1)
+		wins := make([]subPoolWindow, 0, len(labels))
 		for _, l := range labels {
-			p := acc[l]
-			avgUsed := 0.0
-			if p.weight > 0 {
-				avgUsed = clampPct(p.weightedUsed / p.weight)
+			if p, ok := acc[l]; ok {
+				avgUsed := 0.0
+				if p.weight > 0 {
+					avgUsed = clampPct(p.weightedUsed / p.weight)
+				}
+				var rst *time.Time
+				if t, ok := earliestReset[l]; ok {
+					tt := t
+					rst = &tt
+				}
+				wins = append(wins, subPoolWindow{
+					Label:       l,
+					AvgUsed:     avgUsed,
+					Remaining:   math.Max(0, 100-avgUsed),
+					NextResetAt: rst,
+				})
+				continue
 			}
-			var rst *time.Time
-			if t, ok := earliestReset[l]; ok {
-				tt := t
-				rst = &tt
+			if rst, ok := expiredReset[l]; ok {
+				if now.Sub(rst) < subRecentResetWindow {
+					wins = append(wins, subPoolWindow{Label: l, AvgUsed: 0, Remaining: 100, JustReset: true})
+				} else {
+					t := rst
+					wins = append(wins, subPoolWindow{Label: l, ExpiredStale: true, ExpiredResetAt: &t})
+				}
 			}
-			wins = append(wins, subPoolWindow{
-				Label:       l,
-				AvgUsed:     avgUsed,
-				Remaining:   math.Max(0, 100-avgUsed),
-				NextResetAt: rst,
-			})
-		}
-		if availCount > 0 && sawExpired5H && acc["5H"] == nil {
-			wins = append([]subPoolWindow{{Label: "5H", AvgUsed: 0, Remaining: 100, JustReset: true}}, wins...)
 		}
 
+		poolStale := staleCount > 0 && (staleCount == len(members) || (availCount > 0 && staleAvailCount == availCount))
+		if poolStale && staleNote == "" {
+			staleNote = "使用缓存"
+		}
 		ps := subPoolSummary{
 			Provider:        prov,
 			Available:       availCount,
@@ -767,6 +833,8 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 			CreditLeft:      creditLeft,
 			CreditUnit:      creditUnit,
 			NextAvailableAt: nextAvail,
+			Stale:           poolStale,
+			StaleNote:       staleNote,
 		}
 		if len(members) == 1 {
 			ps.SingleTier = members[0].TierDisplay
@@ -939,7 +1007,7 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 		Title:     "订阅用量",
 		UpdatedAt: snap.CollectedAt.UTC().Format(time.RFC3339),
 	}
-	accounts := aggregateSubAccounts(snap.Machines, cfg.DedupeAccounts, now)
+	accounts := aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)
 
 	var totalToday tokenDayStats
 	for _, m := range snap.Machines {
@@ -1029,14 +1097,30 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 				continue
 			}
 			var tight *subPoolWindow
+			var fallbackWin *subPoolWindow
 			for i := range p.Windows {
-				if tight == nil || p.Windows[i].AvgUsed >= tight.AvgUsed {
-					tight = &p.Windows[i]
+				w := &p.Windows[i]
+				if w.ExpiredStale || w.JustReset {
+					if fallbackWin == nil {
+						fallbackWin = w
+					}
+					continue
+				}
+				if tight == nil || w.AvgUsed >= tight.AvgUsed {
+					tight = w
 				}
 			}
 			if tight == nil {
 				val := "可用"
-				if p.Total > 1 {
+				tone := "muted"
+				if fallbackWin != nil {
+					if fallbackWin.JustReset {
+						val = "已重置"
+						tone = "ok"
+					} else {
+						val = "待刷新"
+					}
+				} else if p.Total > 1 {
 					val = fmt.Sprintf("%d/%d", p.Available, p.Total)
 				}
 				hs.Items = append(hs.Items, extproto.HeaderStatusItem{
@@ -1044,7 +1128,7 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 					Value:  val,
 					Icon:   ico,
 					Accent: acc,
-					Tone:   "muted",
+					Tone:   tone,
 				})
 				compactParts = append(compactParts, lbl+" "+val)
 				continue
@@ -1120,6 +1204,11 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 						compactParts = append(compactParts, w.Label+" 已重置")
 						continue
 					}
+					if w.ExpiredStale {
+						hs.Items = append(hs.Items, extproto.HeaderStatusItem{Label: w.Label, Value: "待刷新", Tone: "muted", Tooltip: fmt.Sprintf("%s %s：缓存已过期，等待刷新", lbl, w.Label)})
+						compactParts = append(compactParts, w.Label+" 待刷新")
+						continue
+					}
 					dp := displayPct(w.AvgUsed, w.Remaining)
 					tone := subToneForUsed(w.AvgUsed)
 					bumpTone(tone)
@@ -1138,6 +1227,9 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 				}
 				if rst := subEarliestResetText(primary.Windows, now); rst != "" {
 					subParts = append(subParts, rst)
+				}
+				if primary.Stale {
+					subParts = append(subParts, "缓存")
 				}
 			}
 		}
@@ -1243,6 +1335,9 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 				}
 				badges = append(badges, extproto.HeaderStatusBadge{Text: fmt.Sprintf("%d/%d 可用", p.Available, p.Total), Tone: availTone})
 			}
+			if p.Stale {
+				badges = append(badges, extproto.HeaderStatusBadge{Text: "缓存", Tone: "muted"})
+			}
 
 			row := extproto.HeaderStatusRow{
 				Label:    lbl,
@@ -1275,11 +1370,18 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 				if creditText != "" {
 					dets = append(dets, "剩余 "+creditText)
 				}
+				if p.Stale && p.StaleNote != "" {
+					dets = append(dets, p.StaleNote)
+				}
 				row.Detail = strings.Join(dets, " · ")
 				if p.Provider == "antigravity" {
 					for _, w := range p.Windows {
 						if w.JustReset {
 							row.Meters = append(row.Meters, extproto.HeaderStatusItem{Label: w.Label, Value: "已重置", Sub: "等待刷新", Tone: "ok"})
+							continue
+						}
+						if w.ExpiredStale {
+							row.Meters = append(row.Meters, expiredStaleMeter(w, now))
 							continue
 						}
 						row.Meters = append(row.Meters, detailMeter(w.Label, w.AvgUsed, w.Remaining, w.NextResetAt))
@@ -1300,7 +1402,14 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 						row.Meters = append(row.Meters, extproto.HeaderStatusItem{Label: w.Label, Value: "已重置", Sub: "等待刷新", Tone: "ok"})
 						continue
 					}
+					if w.ExpiredStale {
+						row.Meters = append(row.Meters, expiredStaleMeter(w, now))
+						continue
+					}
 					row.Meters = append(row.Meters, detailMeter(w.Label, w.AvgUsed, w.Remaining, w.NextResetAt))
+				}
+				if p.Stale && p.StaleNote != "" {
+					row.Detail = p.StaleNote
 				}
 			}
 			sec.Rows = append(sec.Rows, row)
@@ -1539,10 +1648,23 @@ func subTierBadgeTone(tier string) string {
 	}
 }
 
+func expiredStaleMeter(w subPoolWindow, now time.Time) extproto.HeaderStatusItem {
+	sub := "缓存已过期 · 等待刷新"
+	if w.ExpiredResetAt != nil {
+		sub = fmt.Sprintf("原重置于 %s · 缓存已过期", subFormatClock(*w.ExpiredResetAt, now))
+	}
+	return extproto.HeaderStatusItem{
+		Label: w.Label,
+		Value: "待刷新",
+		Sub:   sub,
+		Tone:  "muted",
+	}
+}
+
 func formatSubUsageText(snap subUsageSnapshot, cfg subUsageConfig, model string, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "订阅用量（%s，共 %d 台在线电脑）\n", snap.CollectedAt.In(now.Location()).Format("2006-01-02 15:04:05"), len(snap.Machines))
-	accounts := aggregateSubAccounts(snap.Machines, cfg.DedupeAccounts, now)
+	accounts := aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)
 	if len(accounts) == 0 {
 		b.WriteString("- 暂未检测到已登录的本地订阅\n")
 		return strings.TrimSpace(b.String())
@@ -1556,6 +1678,10 @@ func formatSubUsageText(snap subUsageSnapshot, cfg subUsageConfig, model string,
 				parts = append(parts, w.Label+" 已重置")
 				continue
 			}
+			if w.ExpiredStale {
+				parts = append(parts, w.Label+" 待刷新")
+				continue
+			}
 			seg := fmt.Sprintf("%s 剩 %d%%（已用 %d%%）", w.Label, subPctWhole(w.Remaining), subPctWhole(w.AvgUsed))
 			if w.NextResetAt != nil {
 				seg += " 重置 " + subFormatClock(*w.NextResetAt, now)
@@ -1567,6 +1693,9 @@ func formatSubUsageText(snap subUsageSnapshot, cfg subUsageConfig, model string,
 		}
 		if len(parts) == 0 {
 			parts = append(parts, subUnavailableShort(p.SingleStatus, p.Total))
+		}
+		if p.Stale {
+			parts = append(parts, "缓存")
 		}
 		fmt.Fprintf(&b, "- %s (%d/%d)：%s\n", lbl, p.Available, p.Total, strings.Join(parts, " · "))
 	}
