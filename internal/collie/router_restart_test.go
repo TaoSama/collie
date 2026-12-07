@@ -39,8 +39,9 @@ func TestSettingsRestartWithHandover(t *testing.T) {
 			sp.st.Settings.RouterModel = "new-model"
 			sp.st.Settings.RouterArgs = []string{"--permission-mode", "plan"}
 			sp.st.Settings.AskPermissions = true
+			var pane string
 			if status != "stopped" {
-				pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+				pane = f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
 				f.panes[pane].status, f.panes[pane].sim = status, true
 				f.panes[pane].log = filepath.Join(t.TempDir(), "old-session.jsonl")
 				if err := os.WriteFile(f.panes[pane].log, nil, 0o600); err != nil {
@@ -49,23 +50,41 @@ func TestSettingsRestartWithHandover(t *testing.T) {
 			}
 
 			w := requestSettingsRestart(sp)
-			if status == "working" {
-				if w.Code != http.StatusConflict || sp.routerSwitch != nil || f.count("workspace.close") != 0 {
-					t.Fatalf("busy session should stay open: %d %s", w.Code, w.Body)
-				}
-				return
-			}
-			if w.Code != http.StatusAccepted || strings.Contains(w.Body.String(), `"handover":true`) != (status == "idle") {
+			wantHandover := status != "stopped"
+			wantWaiting := status == "working"
+			if w.Code != http.StatusAccepted ||
+				strings.Contains(w.Body.String(), `"handover":true`) != wantHandover ||
+				strings.Contains(w.Body.String(), `"waiting":true`) != wantWaiting {
 				t.Fatalf("restart: %d %s", w.Code, w.Body)
 			}
-			if status == "idle" {
+			if status == "working" {
+				if f.count("workspace.close") != 0 || sp.routerSwitch == nil {
+					t.Fatalf("busy session should queue handover: %d %s", w.Code, w.Body)
+				}
+				sp.tick(t.Context())
+				if sp.handover != nil || f.count("workspace.close") != 0 {
+					t.Fatal("busy session should stay open until idle")
+				}
+				f.panes[pane].status = "idle"
+				completeSettingsHandover(t, sp)
+			} else if status == "idle" {
 				if f.count("workspace.close") != 0 || sp.routerSwitch == nil {
 					t.Fatal("restart should reserve handover before closing the old session")
 				}
-				if again := requestSettingsRestart(sp); again.Code != http.StatusConflict {
-					t.Fatalf("duplicate restart: %d %s", again.Code, again.Body)
+				if again := requestSettingsRestart(sp); again.Code != http.StatusAccepted {
+					t.Fatalf("idempotent restart while queued: %d %s", again.Code, again.Body)
 				}
-				completeSettingsHandover(t, sp)
+				sp.tick(t.Context())
+				if sp.handover == nil {
+					t.Fatal("handover did not start")
+				}
+				if again := requestSettingsRestart(sp); again.Code != http.StatusConflict {
+					t.Fatalf("duplicate restart during handover: %d %s", again.Code, again.Body)
+				}
+				sp.handover.at = time.Now().Add(-6 * time.Second)
+				f.panes[pane].status = "idle"
+				f.panes[pane].completionSeq++
+				sp.tick(t.Context())
 			}
 			launchRouter(t, sp)
 			if f.count("agent.start") != 1 || sp.routerRunLocked()[0] != "new-model" ||

@@ -68,8 +68,11 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 			}
 			next := *target
 			next.sourceOffline, next.skipHandover = true, true
+			h = &handover{at: time.Now(), machine: machine, target: &next}
+			sp.handover = h
+			sp.changed()
 			sp.mu.Unlock()
-			sp.finishHandover(ctx, &handover{at: time.Now(), machine: machine, target: &next})
+			sp.finishHandover(ctx, h)
 			return
 		}
 		if !answered[machine] || sp.routerCwd(machine) == "" {
@@ -85,8 +88,11 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	if target != nil && !alive && answered[target.source.Machine] {
 		next := *target
 		next.pane, next.skipHandover = "", true
+		h = &handover{at: time.Now(), machine: target.source.Machine, target: &next}
+		sp.handover = h
+		sp.changed()
 		sp.mu.Unlock()
-		sp.finishHandover(ctx, &handover{at: time.Now(), machine: target.source.Machine, target: &next})
+		sp.finishHandover(ctx, h)
 		return
 	}
 	if !alive || sp.dream != nil {
@@ -96,6 +102,9 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
+	if target != nil && target.pane == a.Pane && target.session == "" && a.Session != "" {
+		target.session = a.Session
+	}
 	if target != nil && (a.Pane != target.pane || a.Session != target.session || !sp.routerSwitchSourceLocked(*target)) {
 		sp.cancelAgentSwitchLocked("原会话或启动设置已变更，请重试。")
 		sp.mu.Unlock()
@@ -104,9 +113,16 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	machine := sp.routerOnLocked()
 	at := sp.rotateAtLocked()
 	paused := sp.st.Settings.Paused
-	if target != nil && target.skipHandover {
+	if target != nil && h == nil && sp.skipRouterHandoverLocked(a) {
+		target.skipHandover = true
+	}
+	if target != nil && h == nil && target.skipHandover {
+		next := *target
+		h = &handover{at: time.Now(), kind: a.Kind, session: a.Session, machine: target.source.Machine, target: &next}
+		sp.handover = h
+		sp.changed()
 		sp.mu.Unlock()
-		sp.finishHandover(ctx, &handover{at: time.Now(), kind: a.Kind, session: a.Session, machine: target.source.Machine, target: target})
+		sp.finishHandover(ctx, h)
 		return
 	}
 	launched, unsettled := sp.routerLaunchAt, sp.routerTurn != nil
@@ -208,6 +224,12 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	if h.target != nil {
 		if err := sp.moveRouter(ctx, *h.target); err != nil {
 			if errors.Is(err, errRouterSourceReconnected) {
+				sp.mu.Lock()
+				if sp.handover == h {
+					sp.handover = nil
+					sp.changed()
+				}
+				sp.mu.Unlock()
 				return // the next tick can hand over normally
 			}
 			sp.mu.Lock()
@@ -301,6 +323,9 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 			sp.st.Settings, sp.routerProblem = settings, problem
 			return err
 		}
+	}
+	if turn := sp.routerTurn; turn != nil && len(turn.Rejected) > 0 {
+		sp.saveRouterProgressLocked(turn.withoutRejected(), sp.routerFresh)
 	}
 	sp.resetRouterPaneLocked(target.pane)
 	sp.routerSwitch = nil

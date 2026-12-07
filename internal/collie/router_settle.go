@@ -107,7 +107,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	turn := sp.routerTurn
 	if turn == nil || len(turn.Rejected) > 0 || turn.HandoffUnconfirmed || turn.Pane != pane || sp.privateAskPane == pane ||
-		sp.routerRestarting || sp.routerSwitch != nil || sp.routerBusySendingLocked() || time.Since(turn.LastAt) < 4*time.Second {
+		sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || time.Since(turn.LastAt) < 4*time.Second {
 		sp.mu.Unlock()
 		return
 	}
@@ -121,7 +121,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.routerTurn != turn || sp.routerRestarting || sp.routerSwitch != nil || sp.routerBusySendingLocked() || sp.privateAskPane == pane {
+	if sp.routerTurn != turn || sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || sp.privateAskPane == pane {
 		return
 	}
 	replied := false
@@ -146,7 +146,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	}
 
 	if kind.retryable() && !turn.RetryAt.IsZero() {
-		if !time.Now().Before(turn.RetryAt) {
+		if sp.routerSwitch == nil && !time.Now().Before(turn.RetryAt) {
 			sp.retryRouterLocked(ctx, turn)
 		}
 		return

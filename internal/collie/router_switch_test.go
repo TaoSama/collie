@@ -439,3 +439,261 @@ func TestRouterDeliveryIgnoresSameNameOnAnotherComputer(t *testing.T) {
 		t.Fatalf("delivery did not use the current Router: status=%s turn=%+v", tr.Status, sp.routerTurn)
 	}
 }
+
+func requestTestRouterSwitchBody(sp *Super, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	sp.s.superSwitchAgent(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+	return w
+}
+
+func TestRouterSwitchQueuesWhileBusyOrUnsettledAndHandsOverAfterSettle(t *testing.T) {
+	isolateHistory(t)
+	binCache.Store("codex", "/usr/bin/true")
+	t.Cleanup(func() { binCache.Delete("codex") })
+
+	for _, scenario := range []string{"working", "idle unsettled", "settle error skips handover", "first turn acquires session"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			sp.st.Settings.DreamAt = "off"
+			pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+			old := f.panes[pane]
+			old.sim = true
+			sessionLog := filepath.Join(t.TempDir(), "old-session.jsonl")
+			if err := os.WriteFile(sessionLog, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "first turn acquires session" {
+				old.log = sessionLog
+			}
+
+			if scenario != "first turn acquires session" {
+				first := sp.Ingest("chat", mainThread, "you", "active work", "", routerName, "")
+				sp.tick(t.Context())
+				if first.Status != "delivered" || sp.routerTurn == nil {
+					t.Fatalf("setup turn failed: status=%s turn=%+v", first.Status, sp.routerTurn)
+				}
+			}
+			if scenario != "idle unsettled" {
+				old.status = "working"
+			}
+
+			w := requestTestRouterSwitchBody(sp, `{"kind":"codex","machine":"","confirm":true}`)
+			if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":true`) ||
+				!strings.Contains(w.Body.String(), `"waiting":true`) || sp.routerSwitch == nil {
+				t.Fatalf("switch should queue while busy/unsettled: %d %s", w.Code, w.Body)
+			}
+
+			queued := sp.Ingest("chat", mainThread, "you", "wait for new Router", "", routerName, "")
+			sp.tick(t.Context())
+			if sp.handover != nil || f.count("workspace.close") != 0 || queued.Status != "queued" {
+				t.Fatalf("queued switch started early or delivered new work: handover=%+v closed=%d queued=%s",
+					sp.handover, f.count("workspace.close"), queued.Status)
+			}
+
+			if scenario == "first turn acquires session" {
+				old.status = "idle"
+				old.log = sessionLog
+				sp.tick(t.Context())
+				if sp.handover == nil || sp.routerSwitch == nil || sp.routerSwitch.session != "old-session" {
+					t.Fatalf("first turn session was not bound for handover: handover=%+v switch=%+v events=%s",
+						sp.handover, sp.routerSwitch, chatEvents(sp))
+				}
+				sp.handover.at = time.Now().Add(-6 * time.Second)
+				old.status = "idle"
+				old.completionSeq++
+				sp.tick(t.Context())
+				launchRouter(t, sp)
+				if f.count("workspace.close") != 1 || f.count("agent.start") != 1 || sp.st.Settings.RouterKind != "codex" {
+					t.Fatalf("switch did not complete: closed=%d started=%d kind=%q",
+						f.count("workspace.close"), f.count("agent.start"), sp.st.Settings.RouterKind)
+				}
+				return
+			}
+
+			ageRouterTurn(t, sp, false)
+			old.status = "idle"
+			if scenario == "settle error skips handover" {
+				promptsBefore := f.count("agent.prompt")
+				old.sim = false
+				old.screen = "429\n❯"
+				sp.tick(t.Context())
+				launchRouter(t, sp)
+				if f.count("agent.prompt") != promptsBefore || f.count("workspace.close") != 1 ||
+					f.count("agent.start") != 1 || sp.st.Settings.RouterKind != "codex" ||
+					sp.routerSwitch != nil || sp.handover != nil {
+					t.Fatalf("failed turn during queued switch did not skip handover cleanly: prompts=%d->%d closed=%d started=%d kind=%q switch=%+v handover=%+v",
+						promptsBefore, f.count("agent.prompt"), f.count("workspace.close"), f.count("agent.start"), sp.st.Settings.RouterKind, sp.routerSwitch, sp.handover)
+				}
+				return
+			}
+
+			old.screen = "❯"
+			sp.tick(t.Context())
+			if sp.routerTurn != nil || sp.handover == nil || queued.Status != "queued" {
+				t.Fatalf("turn did not settle into handover: turn=%+v handover=%+v queued=%s", sp.routerTurn, sp.handover, queued.Status)
+			}
+			sp.handover.at = time.Now().Add(-6 * time.Second)
+			old.status = "idle"
+			old.completionSeq++
+			sp.tick(t.Context())
+			launchRouter(t, sp)
+			if f.count("workspace.close") != 1 || f.count("agent.start") != 1 ||
+				sp.st.Settings.RouterKind != "codex" || sp.routerSwitch != nil || sp.handover != nil {
+				t.Fatalf("queued switch did not complete: closed=%d started=%d kind=%q switch=%+v handover=%+v",
+					f.count("workspace.close"), f.count("agent.start"), sp.st.Settings.RouterKind, sp.routerSwitch, sp.handover)
+			}
+		})
+	}
+}
+
+func TestRouterSwitchOverwritesQueuedTargetUntilHandoverStarts(t *testing.T) {
+	isolateHistory(t)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.st.Settings.DreamAt = "off"
+	pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+	old := f.panes[pane]
+	old.sim = true
+	old.status = "working"
+	old.log = filepath.Join(t.TempDir(), "old-session.jsonl")
+	if err := os.WriteFile(old.log, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w1 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-a","confirm":true}`)
+	if w1.Code != http.StatusAccepted || sp.routerSwitch == nil || sp.routerSwitch.Model != "model-a" {
+		t.Fatalf("first switch: %d %s switch=%+v", w1.Code, w1.Body, sp.routerSwitch)
+	}
+	w2 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-b","confirm":true}`)
+	if w2.Code != http.StatusAccepted || sp.routerSwitch == nil || sp.routerSwitch.Model != "model-b" {
+		t.Fatalf("overwrite switch: %d %s switch=%+v", w2.Code, w2.Body, sp.routerSwitch)
+	}
+	w3 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-b","confirm":true}`)
+	if w3.Code != http.StatusAccepted || sp.routerSwitch == nil || sp.routerSwitch.Model != "model-b" {
+		t.Fatalf("idempotent switch: %d %s switch=%+v", w3.Code, w3.Body, sp.routerSwitch)
+	}
+
+	old.status = "idle"
+	sp.tick(t.Context())
+	if sp.handover == nil {
+		t.Fatal("handover did not start after becoming idle")
+	}
+	w4 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-c","confirm":true}`)
+	if w4.Code != http.StatusConflict || sp.routerSwitch == nil || sp.routerSwitch.Model != "model-b" {
+		t.Fatalf("switch during active handover should conflict: %d %s switch=%+v", w4.Code, w4.Body, sp.routerSwitch)
+	}
+
+	sp.handover.at = time.Now().Add(-6 * time.Second)
+	old.status = "idle"
+	old.completionSeq++
+	sp.tick(t.Context())
+	launchRouter(t, sp)
+	if f.count("workspace.close") != 1 || f.count("agent.start") != 1 || sp.st.Settings.RouterModel != "model-b" {
+		t.Fatalf("latest target did not win: closed=%d started=%d model=%q",
+			f.count("workspace.close"), f.count("agent.start"), sp.st.Settings.RouterModel)
+	}
+}
+
+func TestRouterSwitchOverwriteClearsStaleQueueWhenRouterExits(t *testing.T) {
+	isolateHistory(t)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+	f.panes[pane].status = "working"
+	f.panes[pane].log = "old-session.jsonl"
+
+	w1 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-a","confirm":true}`)
+	if w1.Code != http.StatusAccepted || sp.routerSwitch == nil {
+		t.Fatalf("first switch: %d %s", w1.Code, w1.Body)
+	}
+	if err := sp.s.herdr.Call(t.Context(), "workspace.close", map[string]any{"workspace_id": "wOld"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	w2 := requestTestRouterSwitchBody(sp, `{"kind":"claude","machine":"","model":"model-b","confirm":true}`)
+	if w2.Code != http.StatusAccepted || !strings.Contains(w2.Body.String(), `"handover":false`) || sp.routerSwitch != nil {
+		t.Fatalf("direct launch after exit should clear queued switch: %d %s switch=%+v", w2.Code, w2.Body, sp.routerSwitch)
+	}
+	launchRouter(t, sp)
+	if f.count("agent.start") != 1 || sp.st.Settings.RouterModel != "model-b" {
+		t.Fatalf("replacement did not launch latest target: started=%d model=%q", f.count("agent.start"), sp.st.Settings.RouterModel)
+	}
+}
+
+func TestRouterSwitchSkipsHandoverDuringRejectedBackoff(t *testing.T) {
+	isolateHistory(t)
+	binCache.Store("codex", "/usr/bin/true")
+	t.Cleanup(func() { binCache.Delete("codex") })
+
+	for _, withDelivered := range []bool{false, true} {
+		name := "rejected only"
+		if withDelivered {
+			name = "rejected with unsettled triggers"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			sp.st.Settings.DreamAt = "off"
+			pane := f.add("wOld", routerLabel, routerName, "agy", sp.routerDir())
+			old := f.panes[pane]
+			old.sim = true
+			old.log = filepath.Join(t.TempDir(), "old-session.jsonl")
+			if err := os.WriteFile(old.log, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.onCreate = func(p *fakePane) { p.sim = true }
+
+			var delivered *Trigger
+			if withDelivered {
+				delivered = sp.Ingest("chat", mainThread, "you", "earlier delivered work", "", routerName, "")
+				sp.tick(t.Context())
+				if delivered.Status != "delivered" || sp.routerTurn == nil {
+					t.Fatalf("setup delivered turn failed: status=%s turn=%+v", delivered.Status, sp.routerTurn)
+				}
+			}
+
+			rejected := sp.Ingest("chat", mainThread, "you", "rejected work", "", routerName, "")
+			batch := []*Trigger{rejected}
+			if !sp.beginDeliveryLocked(routerName, pane, batch, false) {
+				t.Fatal("journal rejected delivery")
+			}
+			sp.deliveryRejectedLocked(routerName, pane, batch, "Send Message Error: Failed to start a conversation")
+			if sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 1 || sp.routerTurn.Failed || !sp.routerTurn.RetryAt.After(time.Now()) {
+				t.Fatalf("expected active rejected backoff turn, got %+v", sp.routerTurn)
+			}
+
+			promptsBefore := f.count("agent.prompt")
+			w := requestTestRouterSwitchBody(sp, `{"kind":"codex","machine":"","confirm":true}`)
+			if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":false`) ||
+				!strings.Contains(w.Body.String(), `"waiting":false`) || sp.routerSwitch == nil {
+				t.Fatalf("switch during rejected backoff should skip handover: %d %s", w.Code, w.Body)
+			}
+
+			sp.tick(t.Context())
+			launchRouter(t, sp)
+			if f.count("agent.prompt") != promptsBefore || f.count("workspace.close") != 1 ||
+				f.count("agent.start") != 1 || sp.st.Settings.RouterKind != "codex" {
+				t.Fatalf("switch did not bypass handover: prompts=%d->%d closed=%d started=%d kind=%q",
+					promptsBefore, f.count("agent.prompt"), f.count("workspace.close"), f.count("agent.start"), sp.st.Settings.RouterKind)
+			}
+			if withDelivered {
+				if sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 0 || !slices.Equal(sp.routerTurn.Triggers, []string{delivered.ID}) {
+					t.Fatalf("switch should preserve unsettled triggers while clearing rejected backoff: %+v", sp.routerTurn)
+				}
+				sp.tick(t.Context())
+				if sp.routerTurn == nil || sp.routerTurn.Pane == pane ||
+					len(f.panes[sp.routerTurn.Pane].said) == 0 || !strings.Contains(f.panes[sp.routerTurn.Pane].said[0], delivered.ID) {
+					t.Fatalf("new Router did not immediately receive handoff for prior unsettled trigger: turn=%+v", sp.routerTurn)
+				}
+				return
+			}
+			if sp.routerTurn != nil {
+				t.Fatalf("rejected-only turn should clear after switching away: %+v", sp.routerTurn)
+			}
+			sp.tick(t.Context())
+			if rejected.Status != "delivered" || sp.routerTurn == nil || sp.routerTurn.Pane == pane {
+				t.Fatalf("queued rejected message did not deliver immediately to new Router: status=%s turn=%+v", rejected.Status, sp.routerTurn)
+			}
+		})
+	}
+}

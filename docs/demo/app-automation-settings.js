@@ -182,7 +182,7 @@ collieApp.register(function* (shared) {
         if (save && !restart) (0, shared.toast)(relaunch ? "已保存。Collie 自己的启动设置在重启 Collie 后生效" : "已保存");
         if (restart) {
           const result = await (0, shared.api)("/api/super/router/restart-with-handover", { body: {} });
-          (0, shared.toast)(result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
+          (0, shared.toast)(result.waiting ? "当前轮次完成后会自动交接并重启" : result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
         }
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
       finally {

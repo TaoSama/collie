@@ -118,7 +118,7 @@ collieApp.register(function* (shared) {
     try {
       const result = await (0, shared.api)("/api/super/router/switch-agent", { body });
       routerPicker.close();
-      (0, shared.toast)(result.handover ? "已请求交接，完成后切换" : "正在启动 Collie");
+      (0, shared.toast)(result.waiting ? "当前轮次完成后会自动交接并切换" : result.handover ? "已请求交接，完成后切换" : "正在启动 Collie");
     } catch (err) {
       const error = (0, shared.$)("#router-picker-error");
       error.hidden = false;
@@ -171,7 +171,7 @@ collieApp.register(function* (shared) {
         if (!(await (0, shared.ask)({ title: force ? "强制重启 Collie？" : "重启 Collie？", text, ok: force ? "强制重启" : "重启" }))) return;
         const path = handover ? "/api/super/router/restart-with-handover" : "/api/super/router/restart";
         const result = await (0, shared.api)(path, { method: "POST", body: {} });
-        (0, shared.toast)(result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
+        (0, shared.toast)(result.waiting ? "当前轮次完成后会自动交接并重启" : result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
       }
       if (act === "pause") {
         const cur = (await (0, shared.api)("/api/super/settings")).settings;

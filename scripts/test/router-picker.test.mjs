@@ -83,3 +83,63 @@ test("pending settings hide the fresh-session label and recovery describes its a
   assert.equal(routerPickerLabel({ ...router, problem: "unconfirmed" }, "recovery", selected), "换会话重试");
   assert.equal(routerPickerLabel({ ...router, problem: "" }, "recovery", selected), "交接并切换");
 });
+
+test("router switch submit shows queued toast, handles errors, and never leaves submit button stuck", async () => {
+  const submitStart = app.indexOf('  routerPickerForm.addEventListener("submit",');
+  const submitEnd = app.indexOf('  document.addEventListener("click",', submitStart);
+  const submitBlock = app.slice(submitStart, submitEnd);
+
+  let submitHandler;
+  const routerPickerGo = { disabled: false };
+  const errorEl = { hidden: true, textContent: "" };
+  let closed = 0;
+  let onchangeCalls = 0;
+  const toasts = [];
+  let nextApi = async () => ({ handover: true, waiting: true });
+  const routerPickerForm = {
+    addEventListener(event, fn) { if (event === "submit") submitHandler = fn; },
+    onchange() { onchangeCalls++; routerPickerGo.disabled = false; },
+  };
+  vm.runInNewContext(`let routerPickerSubmitting = false;\n${submitBlock}`, {
+    routerPickerForm,
+    routerPickerGo,
+    routerPicker: { close() { closed++; } },
+    routerPickerSelection: () => ({ kind: "codex", machine: "", alias: "", model: "", effort: "" }),
+    api: (path, opts) => nextApi(path, opts),
+    toast: (msg) => toasts.push(msg),
+    $: (sel) => sel === "#router-picker-error" ? errorEl : null,
+  });
+
+  for (const [resp, wantToast] of [
+    [{ handover: true, waiting: true }, "当前轮次完成后会自动交接并切换"],
+    [{ handover: true, waiting: false }, "已请求交接，完成后切换"],
+    [{ handover: false, waiting: false }, "正在启动 Collie"],
+  ]) {
+    nextApi = async () => resp;
+    await submitHandler({ preventDefault() {} });
+    assert.equal(toasts.at(-1), wantToast);
+    assert.equal(routerPickerGo.disabled, false);
+    assert.equal(errorEl.hidden, true);
+  }
+  assert.equal(closed, 3);
+  assert.equal(onchangeCalls, 3);
+
+  nextApi = async () => { throw new Error("Collie 正在启动、交接或已暂停，请恢复或稍后再试"); };
+  await submitHandler({ preventDefault() {} });
+  assert.equal(closed, 3);
+  assert.equal(errorEl.hidden, false);
+  assert.match(errorEl.textContent, /正在启动、交接或已暂停/);
+  assert.equal(routerPickerGo.disabled, false);
+});
+
+test("restart-with-handover shows waiting toast and switch menu only disables during active handover", async () => {
+  const start = app.indexOf('      if (act === "router-restart" ||');
+  const restart = vm.runInNewContext(`(async (act, e, ask, api, toast) => {${app.slice(start, app.indexOf('      if (act === "pause")', start))}})`);
+  const toasts = [];
+  await restart("router-restart-with-handover", { target: { closest: () => false } }, async () => true,
+    async () => ({ handover: true, waiting: true }), (msg) => toasts.push(msg));
+  assert.deepEqual(toasts, ["当前轮次完成后会自动交接并重启"]);
+
+  const renderSource = readFileSync(new URL("../../web/app-main-chat-render.js", import.meta.url), "utf8");
+  assert.match(renderSource, /\[data-router-picker="switch"\]'\)\.disabled = !!r\.handover;/);
+});

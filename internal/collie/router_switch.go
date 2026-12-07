@@ -106,7 +106,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		target.restart, target.useSavedSettings = true, true
 	}
 	switch {
-	case sp.routerBusySendingLocked() || sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
+	case sp.routerBusySendingLocked() || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
 		return
 	case sp.closingRetiredRouters[target.Machine] != nil:
@@ -118,25 +118,25 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	case same && !target.useSavedSettings:
 		fail(http.StatusConflict, "有已保存的启动设置尚未生效。请点「重启后生效」，或明确选择不同的启动配置。")
 		return
-	case alive && !target.skipHandover && (!idle || sp.routerTurn != nil):
-		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
-		return
 	case target.awaitSource || alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
 		target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 		sp.routerSwitch = &target
 		sp.changed()
 	default:
+		sp.routerSwitch = nil
 		sp.selectAgentLocked(target)
 		sp.routerLaunchAt = time.Time{}
 		sp.ensureRouterLocked(true, false)
 	}
+	handover := (alive && !target.skipHandover) || (target.awaitSource && !sp.routerSourceOfflineLocked(target.source.Machine))
 	writeJSON(w, http.StatusAccepted, map[string]bool{
-		"handover": (alive && !target.skipHandover) || (target.awaitSource && !sp.routerSourceOfflineLocked(target.source.Machine)),
+		"handover": handover,
+		"waiting":  handover && alive && (!idle || sp.routerTurn != nil),
 	})
 }
 
 func (sp *Super) skipRouterHandoverLocked(a liveAgent) bool {
-	return (sp.routerTurn != nil && sp.routerTurn.Failed) || sp.routerProblem == routerStalledProblem ||
+	return (sp.routerTurn != nil && (sp.routerTurn.Failed || len(sp.routerTurn.Rejected) > 0)) || sp.routerProblem == routerStalledProblem ||
 		((a.Status == "idle" || a.Status == "done") && a.Session == "")
 }
 
