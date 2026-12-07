@@ -62,7 +62,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	}
-	panes, answered, sampleSeq, passSeq, err := s.herdr.PanesSnapshot(ctx)
+	panes, answered, sampleVer, passEpoch, err := s.herdr.PanesSnapshot(ctx)
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	}
@@ -161,7 +161,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 			if round.Session == "" && ag.Session != nil && !strings.ContainsAny(ag.Session.Value, "/") {
 				round.Session = ag.Session.Value
 			}
-			v.Status, v.DoneSince = s.seen.observeAt(p.ID, v.Status, round, sampleSeq[v.Machine])
+			v.Status, v.DoneSince = s.seen.observeAt(p.ID, v.Status, round, sampleVer[v.Machine])
 			if activity := s.paneActivity(p.ID, v.Kind, v.Status); activity != "" {
 				v.Status = activity
 				v.DoneSince = time.Time{}
@@ -212,7 +212,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 	for _, m := range machines {
 		online[m.ID] = m.Local || m.Online
 	}
-	fresh := s.seen.finishSyncAt(alive, answered, sampleSeq, passSeq, online)
+	fresh := s.seen.finishSyncAt(alive, answered, sampleVer, passEpoch, online)
 	s.herdr.pruneRuns(alive, func(m string) bool { return fresh[m] })
 	sort.SliceStable(st.Agents, less(st.Agents))
 	sort.SliceStable(st.Shells, less(st.Shells))

@@ -38,7 +38,8 @@ type Machine struct {
 	socket string                                      // local only: herdr API socket path
 	ext    func(ctx context.Context) (net.Conn, error) // remote only: an extension's stream (ext_proc.go)
 	client *http.Client                                // remote only: the node's own API, through the tunnel
-	snap   *listSnap                                   // remote only: the lists the node last sent (node_watch.go)
+	snap   *listSnap                                   // cached watch lists & per-machine pane.list ordering (node_watch.go)
+	epoch  uint64                                      // attachment generation for cross-reconnect ordering
 	ip     string                                      // remote only: where it connects from
 	ui     string                                      // remote only: its local web UI (http://127.0.0.1:port), if any
 	close  func()
@@ -81,12 +82,13 @@ type Herdr struct {
 	asks     map[string]askCheck  // pane → recent status from a dialog screen
 	unfolded map[string]time.Time // pane → when Codex's queued question was last opened
 
-	listWake paneWake // the state streams, woken when a node's lists change
+	listWake paneWake               // the state streams, woken when a node's lists change
+	listVer  map[string]listVersion // machine -> newest pane.list version used for named pruning
 }
 
 func newHerdr(socket, hostname, home string) *Herdr {
 	return &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Local: true, socket: socket, conn: &herdrConn{dial: unixDialer(socket)}},
+		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Local: true, socket: socket, conn: &herdrConn{dial: unixDialer(socket)}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
 		remote:   map[string]*Machine{},
 		names:    map[string]string{},
 		named:    map[string]string{},
@@ -214,14 +216,29 @@ func join(id, machine string) string {
 
 func (h *Herdr) machine(id string) (*Machine, error) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if id == "" {
-		return h.local, nil
+	m := h.local
+	if id != "" {
+		m = h.remote[id]
+		if m == nil || !m.Online {
+			h.mu.RUnlock()
+			return nil, &HerdrError{Code: "machine_offline", Message: fmt.Sprintf("machine %q is not connected", id)}
+		}
 	}
-	m := h.remote[id]
-	if m == nil || !m.Online {
-		return nil, &HerdrError{Code: "machine_offline", Message: fmt.Sprintf("machine %q is not connected", id)}
+	ready := m.epoch != 0 && m.snap != nil
+	h.mu.RUnlock()
+	if ready {
+		return m, nil
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m = h.local
+	if id != "" {
+		m = h.remote[id]
+		if m == nil || !m.Online {
+			return nil, &HerdrError{Code: "machine_offline", Message: fmt.Sprintf("machine %q is not connected", id)}
+		}
+	}
+	initMachineListStateLocked(m, false)
 	return m, nil
 }
 
@@ -244,6 +261,7 @@ func (h *Herdr) attach(m *Machine) {
 	if old := h.remote[m.ID]; old != nil && old.close != nil {
 		old.close()
 	}
+	initMachineListStateLocked(m, true)
 	h.remote[m.ID] = m
 	cb := h.onChange
 	h.mu.Unlock()

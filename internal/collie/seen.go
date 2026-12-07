@@ -37,8 +37,8 @@ type seenPanes struct {
 	loaded  bool
 	now     func() time.Time
 	entries map[string]*seenPaneState
-	synced  map[string]bool   // machine -> completed initial snapshot after start/reconnect
-	lastSeq map[string]uint64 // machine -> highest committed list/mark sequence
+	synced  map[string]bool        // machine -> completed initial snapshot after start/reconnect
+	lastVer map[string]listVersion // machine -> highest committed snapshot version
 }
 
 func (sp *seenPanes) clock() time.Time {
@@ -69,8 +69,8 @@ func (sp *seenPanes) ensureLoadedLocked() {
 	if sp.synced == nil {
 		sp.synced = map[string]bool{}
 	}
-	if sp.lastSeq == nil {
-		sp.lastSeq = map[string]uint64{}
+	if sp.lastVer == nil {
+		sp.lastVer = map[string]listVersion{}
 	}
 	if sp.loaded || sp.db == nil {
 		return
@@ -186,33 +186,46 @@ func (sp *seenPanes) status(pane, status string) string {
 	return st
 }
 
+// acceptVersionLocked reports whether ver is current for machine (>= lastVer[machine])
+// and advances lastVer[machine] when accepted. Zero versions (direct/legacy
+// callers without a snapshot version) are always accepted.
+func (sp *seenPanes) acceptVersionLocked(machine string, ver listVersion) bool {
+	if ver.zero() {
+		return true
+	}
+	if ver.before(sp.lastVer[machine]) {
+		return false
+	}
+	if sp.lastVer[machine].before(ver) {
+		sp.lastVer[machine] = ver
+	}
+	return true
+}
+
 // observe updates the tracked completion round for pane and returns the
 // effective display status and the current round's done_since timestamp.
 func (sp *seenPanes) observe(pane, status string, round seenRound) (string, time.Time) {
-	return sp.observeAt(pane, status, round, 0)
+	return sp.observeAt(pane, status, round, listVersion{})
 }
 
-// observeAt applies an observation stamped with a per-machine list sequence.
-// Stale snapshots (seq < lastSeq[machine]) are evaluated read-only so they can
+// observeAt applies an observation stamped with a per-machine snapshot version.
+// Stale snapshots (ver < lastVer[machine]) are evaluated read-only so they can
 // never overwrite newer observations or seen acknowledgements.
-func (sp *seenPanes) observeAt(pane, status string, round seenRound, seq uint64) (string, time.Time) {
+func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVersion) (string, time.Time) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.ensureLoadedLocked()
 	now := sp.clock()
 	_, machine := split(pane)
 	e := sp.entries[pane]
-	if seq > 0 {
-		if seq < sp.lastSeq[machine] {
-			if status == "done" && sameSeenRound(e, round) {
-				if e.Seen {
-					return "idle", time.Time{}
-				}
-				return "done", e.DoneSince
+	if !sp.acceptVersionLocked(machine, ver) {
+		if status == "done" && sameSeenRound(e, round) {
+			if e.Seen {
+				return "idle", time.Time{}
 			}
-			return status, time.Time{}
+			return "done", e.DoneSince
 		}
-		sp.lastSeq[machine] = seq
+		return status, time.Time{}
 	}
 
 	if status != "done" {
@@ -311,10 +324,6 @@ func (sp *seenPanes) mark(pane string) error {
 		return err
 	}
 	*e = next
-	_, machine := split(pane)
-	if seq := paneListSeq.Add(1); seq > sp.lastSeq[machine] {
-		sp.lastSeq[machine] = seq
-	}
 	return nil
 }
 
@@ -325,9 +334,9 @@ func (sp *seenPanes) finishSync(alive map[string]bool, answered map[string]bool,
 }
 
 // finishSyncAt applies snapshot completion under sp.mu, ignoring machines whose
-// sample sequence is older than the newest sequence already committed for them.
+// snapshot version is older than the newest version already committed for them.
 // It returns the subset of machines whose snapshot was fresh and accepted.
-func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]bool, sampleSeq map[string]uint64, passSeq uint64, online map[string]bool) map[string]bool {
+func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]bool, sampleVer map[string]listVersion, passEpoch uint64, online map[string]bool) map[string]bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.ensureLoadedLocked()
@@ -336,23 +345,19 @@ func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]boo
 		if !ok {
 			continue
 		}
-		seq := sampleSeq[m]
-		if seq > 0 && seq < sp.lastSeq[m] {
+		if !sp.acceptVersionLocked(m, sampleVer[m]) {
 			continue
-		}
-		if seq > sp.lastSeq[m] {
-			sp.lastSeq[m] = seq
 		}
 		fresh[m] = true
 		sp.synced[m] = true
 	}
 	for m := range sp.synced {
-		if !online[m] && !answered[m] && (passSeq == 0 || passSeq >= sp.lastSeq[m]) {
+		if !online[m] && !answered[m] && (passEpoch == 0 || passEpoch >= sp.lastVer[m].Epoch) {
 			sp.synced[m] = false
 		}
 	}
 	for m, up := range online {
-		if !up && !answered[m] && (passSeq == 0 || passSeq >= sp.lastSeq[m]) {
+		if !up && !answered[m] && (passEpoch == 0 || passEpoch >= sp.lastVer[m].Epoch) {
 			sp.synced[m] = false
 		}
 	}

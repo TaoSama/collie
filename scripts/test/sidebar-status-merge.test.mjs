@@ -458,3 +458,9 @@ test("sidebar status view scope attribute is applied only in status view and cle
     assert.equal(sideEl.dataset.sideView, wantAttr, `view=${view}`);
   }
 });
+
+test("group summary focus-visible outline is scoped to status view only", () => {
+  const layoutCss = readWeb("app-layout.css");
+  assert.match(layoutCss, /\.side\[data-side-view="status"\]\s+\.group\s+summary:focus-visible\s*\{/);
+  assert.doesNotMatch(layoutCss, /(^|[},\n])\s*\.group\s+summary:focus-visible\b/);
+});
