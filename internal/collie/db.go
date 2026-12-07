@@ -61,6 +61,16 @@ CREATE TABLE IF NOT EXISTS wb_ask_replies (
     seq INTEGER PRIMARY KEY, ask_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS wb_ask_replies_ask_seq ON wb_ask_replies(ask_id, seq);
+CREATE TABLE IF NOT EXISTS pane_seen (
+    pane TEXT PRIMARY KEY,
+    session TEXT NOT NULL DEFAULT '',
+    completion_seq INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0,
+    done_since INTEGER NOT NULL DEFAULT 0,
+    seen INTEGER NOT NULL DEFAULT 0,
+    seen_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
 `
 
 func openDB(path string) (*sql.DB, error) {

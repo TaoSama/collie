@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,26 +21,29 @@ const (
 )
 
 type AgentView struct {
-	PaneID         string     `json:"pane_id"`
-	WorkspaceID    string     `json:"workspace_id"`
-	WorkspaceLabel string     `json:"workspace_label"`
-	Name           string     `json:"name"`
-	Kind           string     `json:"kind"`
-	Status         string     `json:"status"`
-	QuietAsk       bool       `json:"quiet_ask,omitempty"`
-	Cwd            string     `json:"cwd"`
-	Title          string     `json:"title"`
-	Topic          string     `json:"topic,omitempty"`   // the session's own title
-	Session        string     `json:"session,omitempty"` // id to resume it by
-	IsAgent        bool       `json:"is_agent"`
-	IsRouter       bool       `json:"is_router"`
-	Machine        string     `json:"machine"`
-	Run            *[2]string `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
-	Context        *ctxUsage  `json:"context,omitempty"`
-	HumanAt        time.Time  `json:"human_at,omitzero"`   // the human's last message in it, else its start
-	Archived       bool       `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
-	Scheduled      bool       `json:"scheduled,omitempty"` // has an active scheduled task / automation
-	Pinned         bool       `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
+	PaneID          string     `json:"pane_id"`
+	WorkspaceID     string     `json:"workspace_id"`
+	WorkspaceLabel  string     `json:"workspace_label"`
+	WorkspaceNumber *int       `json:"workspace_number,omitempty"`
+	Name            string     `json:"name"`
+	Kind            string     `json:"kind"`
+	Status          string     `json:"status"`
+	QuietAsk        bool       `json:"quiet_ask,omitempty"`
+	Cwd             string     `json:"cwd"`
+	Title           string     `json:"title"`
+	Topic           string     `json:"topic,omitempty"`   // the session's own title
+	Session         string     `json:"session,omitempty"` // id to resume it by
+	IsAgent         bool       `json:"is_agent"`
+	IsRouter        bool       `json:"is_router"`
+	Machine         string     `json:"machine"`
+	Run             *[2]string `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
+	Context         *ctxUsage  `json:"context,omitempty"`
+	DoneSince       time.Time  `json:"done_since,omitzero"` // when the current unread "done" round finished
+	HumanAt         time.Time  `json:"human_at,omitzero"`   // the human's last message in it, else its start
+	StartedAt       time.Time  `json:"started_at,omitzero"` // stable start time (e.g. worker creation)
+	Archived        bool       `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
+	Scheduled       bool       `json:"scheduled,omitempty"` // has an active scheduled task / automation
+	Pinned          bool       `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
 }
 
 type PaneState struct {
@@ -58,7 +62,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	}
-	panes, err := s.herdr.Panes(ctx)
+	panes, answered, sampleSeq, passSeq, err := s.herdr.PanesSnapshot(ctx)
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	}
@@ -71,6 +75,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		order[w.ID] = w.Number
 	}
 	names := map[string]string{}
+	agentsByPane := map[string]Agent{}
 	var routerPane string
 	var router, machine, routerDir string
 	if s.sup != nil {
@@ -79,6 +84,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		routerDir = s.sup.routerCwd(machine)
 	}
 	for _, a := range agents {
+		agentsByPane[a.PaneID] = a
 		names[a.PaneID] = deref(a.Name)
 		if s.sup != nil {
 			if isRouterAgent(a, router, machine, routerDir) {
@@ -96,6 +102,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 			topics[m.ID] = s.titlesFor(m.ID, ctx)
 		}
 	}
+	s.seen.attachDB(s.supDB())
 	for _, p := range panes {
 		cwd := deref(p.ForegroundCwd)
 		if cwd == "" {
@@ -105,6 +112,10 @@ func (s *Server) state(ctx context.Context) PaneState {
 			PaneID: p.ID, WorkspaceID: p.WorkspaceID, WorkspaceLabel: labels[p.WorkspaceID],
 			Kind: deref(p.Agent), Status: p.AgentStatus, Cwd: cwd, Title: deref(p.Title),
 			Name: names[p.ID], IsAgent: p.Agent != nil, IsRouter: p.ID == routerPane && p.Agent != nil,
+		}
+		if num, ok := order[p.WorkspaceID]; ok {
+			n := num
+			v.WorkspaceNumber = &n
 		}
 		var local string
 		local, v.Machine = split(p.ID)
@@ -141,9 +152,19 @@ func (s *Server) state(ctx context.Context) PaneState {
 			v.Name = v.WorkspaceLabel
 		}
 		if v.IsAgent {
-			v.Status = s.seen.status(p.ID, v.Status)
+			ag, hasAgent := agentsByPane[p.ID]
+			round := seenRound{
+				Session:       v.Session,
+				CompletionSeq: ag.CompletionSeq,
+				HasAgent:      hasAgent,
+			}
+			if round.Session == "" && ag.Session != nil && !strings.ContainsAny(ag.Session.Value, "/") {
+				round.Session = ag.Session.Value
+			}
+			v.Status, v.DoneSince = s.seen.observeAt(p.ID, v.Status, round, sampleSeq[v.Machine])
 			if activity := s.paneActivity(p.ID, v.Kind, v.Status); activity != "" {
 				v.Status = activity
+				v.DoneSince = time.Time{}
 			}
 			st.Agents = append(st.Agents, v)
 		} else {
@@ -164,9 +185,19 @@ func (s *Server) state(ctx context.Context) PaneState {
 	}
 	if sp := s.sup; sp != nil {
 		sp.mu.Lock()
+		workersByPane := make(map[string]*Worker, len(sp.st.Workers))
+		for _, w := range sp.st.Workers {
+			if w != nil && w.PaneID != "" && !w.Ended {
+				workersByPane[w.PaneID] = w
+			}
+		}
 		for i, a := range st.Agents {
-			if a.Status == "blocked" {
-				if w := sp.st.Workers[sp.workerByPaneLocked(a.PaneID)]; w != nil {
+			w := workersByPane[a.PaneID]
+			if w != nil {
+				if st.Agents[i].StartedAt.IsZero() && !w.CreatedAt.IsZero() {
+					st.Agents[i].StartedAt = w.CreatedAt
+				}
+				if a.Status == "blocked" {
 					st.Agents[i].QuietAsk = sp.workerAskQuietLocked(w)
 				}
 			}
@@ -181,7 +212,8 @@ func (s *Server) state(ctx context.Context) PaneState {
 	for _, m := range machines {
 		online[m.ID] = m.Local || m.Online
 	}
-	s.herdr.pruneRuns(alive, func(m string) bool { return online[m] })
+	fresh := s.seen.finishSyncAt(alive, answered, sampleSeq, passSeq, online)
+	s.herdr.pruneRuns(alive, func(m string) bool { return fresh[m] })
 	sort.SliceStable(st.Agents, less(st.Agents))
 	sort.SliceStable(st.Shells, less(st.Shells))
 	return st

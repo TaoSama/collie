@@ -134,29 +134,26 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
 test("status groups stay collapsible when a CLI kind filter is active", () => {
   const f = createSidebarFixture({ sideView: "status", sideKind: "" });
   f.renderSessions();
-  assert.equal(f.parseDetails()["status:done"].open, true);
+  assert.equal(f.parseDetails()["status:done"], undefined);
   assert.equal(f.parseDetails()["status:going"].open, true);
+  assert.match(f.elements["#side-groups"].innerHTML, /2 未看[\s\S]*1 在跑/);
 
   // Select Codex filter under 状态 view
   f.clickKind("codex");
   assert.equal(f.getState().sideView, "status");
   assert.equal(f.getState().sideKind, "codex");
-  assert.equal(f.parseDetails()["status:done"].open, true);
+  assert.equal(f.parseDetails()["status:going"].open, true);
+  assert.match(f.elements["#side-groups"].innerHTML, /1 未看[\s\S]*1 在跑/);
 
-  // Collapse 完成未看 while Codex filter is active
-  f.clickGroupSummary("status:done");
-  assert.equal(f.parseDetails()["status:done"].open, false);
-  assert.equal(f.saved.sideFold["status:done"], true);
-
-  // Collapse 进行中 as well
+  // Collapse merged 进行中 while Codex filter is active
   f.clickGroupSummary("status:going");
   assert.equal(f.parseDetails()["status:going"].open, false);
   assert.equal(f.saved.sideFold["status:going"], true);
 
-  // Expand 完成未看 back
-  f.clickGroupSummary("status:done");
-  assert.equal(f.parseDetails()["status:done"].open, true);
-  assert.equal("status:done" in f.saved.sideFold, false);
+  // Expand 进行中 back
+  f.clickGroupSummary("status:going");
+  assert.equal(f.parseDetails()["status:going"].open, true);
+  assert.equal("status:going" in f.saved.sideFold, false);
 });
 
 test("terminal status group defaults folded overall, opens when filtered to term, and still folds on click", () => {

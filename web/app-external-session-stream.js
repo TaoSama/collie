@@ -235,5 +235,8 @@ collieApp.register(function* (shared) {
     } else return;
     if (v || k) (0, shared.loadVisibleLifecycle)();
     (0, shared.renderSessions)();
+    if (fold && typeof CSS !== "undefined" && CSS.escape) {
+      (0, shared.$)(`[data-fold="${CSS.escape(fold)}"] > summary`)?.focus?.({ preventScroll: true });
+    }
   });
 });

@@ -8,8 +8,14 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// paneListSeq orders list snapshots and seen acknowledgements across live RPCs
+// and cached node watch frames so stale snapshots cannot overwrite or prune
+// newer seen state.
+var paneListSeq atomic.Uint64
 
 // Each node watches its own herdr, where asking costs nothing, and sends
 // its workspaces, panes and agents to the hub as they change. What the hub
@@ -34,6 +40,7 @@ var (
 type listSnap struct {
 	mu        sync.Mutex
 	at        time.Time
+	seq       uint64
 	lists     map[string]json.RawMessage
 	minGen    uint64
 	cancel    context.CancelFunc
@@ -41,18 +48,23 @@ type listSnap struct {
 }
 
 func (s *listSnap) get(method string) (json.RawMessage, bool) {
-	raw, _, ok := s.getWithAt(method)
+	raw, _, _, ok := s.getWithMeta(method)
 	return raw, ok
 }
 
 func (s *listSnap) getWithAt(method string) (json.RawMessage, time.Time, bool) {
+	raw, at, _, ok := s.getWithMeta(method)
+	return raw, at, ok
+}
+
+func (s *listSnap) getWithMeta(method string) (json.RawMessage, time.Time, uint64, bool) {
 	if s == nil {
-		return nil, time.Time{}, false
+		return nil, time.Time{}, 0, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	raw, ok := s.lists[method]
-	return raw, s.at, ok && time.Since(s.at) < watchStale
+	return raw, s.at, s.seq, ok && time.Since(s.at) < watchStale
 }
 
 func (s *listSnap) clear() {
@@ -136,6 +148,11 @@ func (s *listSnap) setFor(connGen uint64, lists map[string]json.RawMessage) (cha
 		changed = changed || !bytes.Equal(v, s.lists[k])
 	}
 	s.lists, s.at = lists, now
+	if lists != nil {
+		s.seq = paneListSeq.Add(1)
+	} else {
+		s.seq = 0
+	}
 	return changed, true
 }
 

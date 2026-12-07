@@ -107,13 +107,14 @@ collieApp.register(function* (shared) {
     (0, shared.closePick)();
     (0, shared.closeAttach)();
     ctxRow = row;
-    const unread = !!row.mark?.unread;
+    ctxPop.setAttribute("aria-label", globalThis.CollieI18n?.t("ctx.menuLabel") ?? "会话操作菜单");
+    const unread = !!row.mark?.unread || (row.src === "pane" && row.status === "done");
     const archived = (0, shared.isCollieArchived)(row) || (0, shared.isArchivedHistory)(row.lifecycle);
     const items = row.term ? [["close", globalThis.CollieI18n?.t("common.close") ?? "关闭", false]]
       : row.lifecycle?.native_at && !row.lifecycle.archived_at ? [["copy", globalThis.CollieI18n?.t("ctx.copySessionId") ?? "复制对话 ID", false]]
       : [
       ["rename", globalThis.CollieI18n?.t("ctx.rename") ?? "重命名", !typesRename(row) && !row.session],
-      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? (globalThis.CollieI18n?.t("ctx.markRead") ?? "标记为已读") : (globalThis.CollieI18n?.t("ctx.markUnread") ?? "标记为未读"), !row.key]]),
+      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? (globalThis.CollieI18n?.t("ctx.markRead") ?? "标记为已读") : (globalThis.CollieI18n?.t("ctx.markUnread") ?? "标记为未读"), unread ? (!row.key && !(row.src === "pane" && row.status === "done")) : !row.key]]),
       ["copy", globalThis.CollieI18n?.t("ctx.copySessionId") ?? "复制对话 ID", !row.session],
       ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? (globalThis.CollieI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.CollieI18n?.t("side.pin") ?? "置顶"), !row.key]]),
       ["archive", archived ? (globalThis.CollieI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.CollieI18n?.t("side.archive") ?? "归档"), !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
@@ -217,7 +218,16 @@ collieApp.register(function* (shared) {
     if (act === "delete") return deleteArchivedSession(r);
     if (act === "archive" && r.lifecycle?.archived_at) return (0, shared.unarchiveLifecycle)(r.lifecycle);
     if (act === "copy") { await (0, shared.copy)(r.session); (0, shared.toast)(globalThis.CollieI18n?.t("ctx.copied", { id: r.session }) ?? ("已复制 " + r.session)); }
-    else if (act === "unread" || act === "read") await (0, shared.setMark)(r.key, { unread: act === "unread" });
+    else if (act === "read") {
+      if (r.src === "pane" && r.status === "done") {
+        await (0, shared.api)("/api/seen", { body: { pane: r.id } });
+        const a = shared.state.agents.find((x) => x.pane_id === r.id);
+        if (a && a.status === "done") { a.status = "idle"; delete a.done_since; }
+      }
+      if (r.key && r.mark?.unread) await (0, shared.setMark)(r.key, { unread: false });
+      else (0, shared.renderSessions)();
+    }
+    else if (act === "unread") await (0, shared.setMark)(r.key, { unread: true });
     else if (act === "rename") await renameRow(r);
     else if (act === "pin") await pinRow(r, !r.pinned);
     else if (act === "archive") await archiveRow(r, !(0, shared.isCollieArchived)(r));

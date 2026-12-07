@@ -1,51 +1,376 @@
 package collie
 
 import (
+	"database/sql"
+	"log"
 	"net/http"
 	"sync"
 	"time"
 )
 
 // herdr says "done" (finished, not looked at yet) until its own TUI focuses
-// the pane. Opening it in Collie is looking at it too, so the hub keeps that
-// here: a pane that finished before you last opened it reads "idle". Asking
-// herdr to focus it instead would move your terminal's focus.
+// the pane. Opening it in Collie is looking at it too, so the hub keeps both
+// the completion timestamp and the seen acknowledgement for the current round
+// in herd.db: a restart or node reconnect preserves done_since, never revives
+// an already-seen round, and records a fresh done_since when a new round ends.
+
+type seenRound struct {
+	Session       string
+	CompletionSeq uint64
+	HasAgent      bool
+}
+
+type seenPaneState struct {
+	Pane          string
+	Session       string
+	CompletionSeq uint64
+	Done          bool
+	DoneSince     time.Time
+	Seen          bool
+	SeenAt        time.Time
+	UpdatedAt     time.Time
+}
 
 type seenPanes struct {
-	mu        sync.Mutex
-	at        map[string]time.Time // pane → when you last had it open in Collie
-	doneSince map[string]time.Time // pane → when it turned "done"
+	mu      sync.Mutex
+	db      *sql.DB
+	loaded  bool
+	now     func() time.Time
+	entries map[string]*seenPaneState
+	synced  map[string]bool   // machine -> completed initial snapshot after start/reconnect
+	lastSeq map[string]uint64 // machine -> highest committed list/mark sequence
+}
+
+func (sp *seenPanes) clock() time.Time {
+	if sp.now != nil {
+		return sp.now()
+	}
+	return time.Now()
+}
+
+func (sp *seenPanes) attachDB(db *sql.DB) {
+	if db == nil {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.db == db {
+		return
+	}
+	sp.db = db
+	sp.loaded = false
+	sp.ensureLoadedLocked()
+}
+
+func (sp *seenPanes) ensureLoadedLocked() {
+	if sp.entries == nil {
+		sp.entries = map[string]*seenPaneState{}
+	}
+	if sp.synced == nil {
+		sp.synced = map[string]bool{}
+	}
+	if sp.lastSeq == nil {
+		sp.lastSeq = map[string]uint64{}
+	}
+	if sp.loaded || sp.db == nil {
+		return
+	}
+	sp.loaded = true
+	rows, err := sp.db.Query(`SELECT pane, session, completion_seq, done, done_since, seen, seen_at, updated_at FROM pane_seen`)
+	if err != nil {
+		log.Printf("load pane_seen: %v", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			pane, session                            string
+			compSeq                                  int64
+			done, seen                               int
+			doneSinceNano, seenAtNano, updatedAtNano int64
+		)
+		if err := rows.Scan(&pane, &session, &compSeq, &done, &doneSinceNano, &seen, &seenAtNano, &updatedAtNano); err != nil {
+			log.Printf("scan pane_seen: %v", err)
+			continue
+		}
+		if pane == "" {
+			continue
+		}
+		e := &seenPaneState{
+			Pane:    pane,
+			Session: session,
+			Done:    done != 0,
+			Seen:    seen != 0,
+		}
+		if compSeq > 0 {
+			e.CompletionSeq = uint64(compSeq)
+		}
+		if doneSinceNano > 0 {
+			e.DoneSince = time.Unix(0, doneSinceNano)
+		}
+		if seenAtNano > 0 {
+			e.SeenAt = time.Unix(0, seenAtNano)
+		}
+		if updatedAtNano > 0 {
+			e.UpdatedAt = time.Unix(0, updatedAtNano)
+		}
+		sp.entries[pane] = e
+	}
+}
+
+func timeToNano(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func (sp *seenPanes) saveLocked(e *seenPaneState) error {
+	if sp.db == nil || e == nil || e.Pane == "" {
+		return nil
+	}
+	done, seen := 0, 0
+	if e.Done {
+		done = 1
+	}
+	if e.Seen {
+		seen = 1
+	}
+	if _, err := sp.db.Exec(
+		`INSERT INTO pane_seen(pane, session, completion_seq, done, done_since, seen, seen_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(pane) DO UPDATE SET
+		   session=excluded.session,
+		   completion_seq=excluded.completion_seq,
+		   done=excluded.done,
+		   done_since=excluded.done_since,
+		   seen=excluded.seen,
+		   seen_at=excluded.seen_at,
+		   updated_at=excluded.updated_at`,
+		e.Pane, e.Session, int64(e.CompletionSeq), done, timeToNano(e.DoneSince), seen, timeToNano(e.SeenAt), timeToNano(e.UpdatedAt),
+	); err != nil {
+		log.Printf("save pane_seen %s: %v", e.Pane, err)
+		return err
+	}
+	return nil
+}
+
+func (sp *seenPanes) deleteLocked(pane string) {
+	if sp.db == nil || pane == "" {
+		return
+	}
+	if _, err := sp.db.Exec(`DELETE FROM pane_seen WHERE pane = ?`, pane); err != nil {
+		log.Printf("delete pane_seen %s: %v", pane, err)
+	}
+}
+
+func sameSeenRound(e *seenPaneState, round seenRound) bool {
+	if e == nil || !e.Done {
+		return false
+	}
+	if !round.HasAgent {
+		return true
+	}
+	if e.Session != "" && round.Session != "" && e.Session != round.Session {
+		return false
+	}
+	if round.CompletionSeq > 0 && e.CompletionSeq > 0 && e.CompletionSeq != round.CompletionSeq {
+		return false
+	}
+	return true
 }
 
 // status is what to show for a pane herdr reports as status.
 func (sp *seenPanes) status(pane, status string) string {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.doneSince == nil {
-		sp.at, sp.doneSince = map[string]time.Time{}, map[string]time.Time{}
-	}
-	if status != "done" {
-		delete(sp.doneSince, pane)
-		return status
-	}
-	since, ok := sp.doneSince[pane]
-	if !ok {
-		since = time.Now()
-		sp.doneSince[pane] = since
-	}
-	if seen := sp.at[pane]; !seen.IsZero() && !seen.Before(since) {
-		return "idle"
-	}
-	return status
+	st, _ := sp.observe(pane, status, seenRound{})
+	return st
 }
 
-func (sp *seenPanes) mark(pane string) {
+// observe updates the tracked completion round for pane and returns the
+// effective display status and the current round's done_since timestamp.
+func (sp *seenPanes) observe(pane, status string, round seenRound) (string, time.Time) {
+	return sp.observeAt(pane, status, round, 0)
+}
+
+// observeAt applies an observation stamped with a per-machine list sequence.
+// Stale snapshots (seq < lastSeq[machine]) are evaluated read-only so they can
+// never overwrite newer observations or seen acknowledgements.
+func (sp *seenPanes) observeAt(pane, status string, round seenRound, seq uint64) (string, time.Time) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.at == nil {
-		sp.at, sp.doneSince = map[string]time.Time{}, map[string]time.Time{}
+	sp.ensureLoadedLocked()
+	now := sp.clock()
+	_, machine := split(pane)
+	e := sp.entries[pane]
+	if seq > 0 {
+		if seq < sp.lastSeq[machine] {
+			if status == "done" && sameSeenRound(e, round) {
+				if e.Seen {
+					return "idle", time.Time{}
+				}
+				return "done", e.DoneSince
+			}
+			return status, time.Time{}
+		}
+		sp.lastSeq[machine] = seq
 	}
-	sp.at[pane] = time.Now()
+
+	if status != "done" {
+		if e == nil {
+			e = &seenPaneState{
+				Pane:          pane,
+				Session:       round.Session,
+				CompletionSeq: round.CompletionSeq,
+				UpdatedAt:     now,
+			}
+			sp.entries[pane] = e
+			return status, time.Time{}
+		}
+		wasDone := e.Done
+		e.Done = false
+		e.DoneSince = time.Time{}
+		e.Seen = false
+		if round.Session != "" {
+			e.Session = round.Session
+		}
+		if round.HasAgent && round.CompletionSeq > 0 {
+			e.CompletionSeq = round.CompletionSeq
+		}
+		e.UpdatedAt = now
+		if wasDone {
+			sp.saveLocked(e)
+		}
+		return status, time.Time{}
+	}
+
+	if sameSeenRound(e, round) {
+		changed := false
+		if e.Session == "" && round.Session != "" {
+			e.Session = round.Session
+			changed = true
+		}
+		if e.CompletionSeq == 0 && round.HasAgent && round.CompletionSeq > 0 {
+			e.CompletionSeq = round.CompletionSeq
+			changed = true
+		}
+		if changed {
+			e.UpdatedAt = now
+			sp.saveLocked(e)
+		}
+		if e.Seen {
+			return "idle", time.Time{}
+		}
+		return "done", e.DoneSince
+	}
+
+	// New completion round: cold-start panes already in "done" with no prior
+	// persisted record leave done_since zero so callers use deterministic
+	// fallback timestamps instead of stamping startup/reconnect time.
+	coldStart := e == nil && sp.db != nil && !sp.synced[machine]
+	var doneSince time.Time
+	if !coldStart {
+		doneSince = now
+	}
+	next := &seenPaneState{
+		Pane:          pane,
+		Session:       round.Session,
+		CompletionSeq: round.CompletionSeq,
+		Done:          true,
+		DoneSince:     doneSince,
+		Seen:          false,
+		UpdatedAt:     now,
+	}
+	if e != nil {
+		next.SeenAt = e.SeenAt
+	}
+	sp.entries[pane] = next
+	sp.saveLocked(next)
+	return "done", doneSince
+}
+
+func (sp *seenPanes) mark(pane string) error {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.ensureLoadedLocked()
+	now := sp.clock()
+	e := sp.entries[pane]
+	if e == nil {
+		e = &seenPaneState{Pane: pane}
+		sp.entries[pane] = e
+	}
+	if !e.Done {
+		e.SeenAt = now
+		e.UpdatedAt = now
+		return nil
+	}
+	next := *e
+	next.Seen = true
+	next.SeenAt = now
+	next.UpdatedAt = now
+	if err := sp.saveLocked(&next); err != nil {
+		return err
+	}
+	*e = next
+	_, machine := split(pane)
+	if seq := paneListSeq.Add(1); seq > sp.lastSeq[machine] {
+		sp.lastSeq[machine] = seq
+	}
+	return nil
+}
+
+// finishSync updates per-machine sync state and prunes closed panes only on
+// machines that returned a complete valid pane list in this pass.
+func (sp *seenPanes) finishSync(alive map[string]bool, answered map[string]bool, online map[string]bool) {
+	sp.finishSyncAt(alive, answered, nil, 0, online)
+}
+
+// finishSyncAt applies snapshot completion under sp.mu, ignoring machines whose
+// sample sequence is older than the newest sequence already committed for them.
+// It returns the subset of machines whose snapshot was fresh and accepted.
+func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]bool, sampleSeq map[string]uint64, passSeq uint64, online map[string]bool) map[string]bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.ensureLoadedLocked()
+	fresh := make(map[string]bool, len(answered))
+	for m, ok := range answered {
+		if !ok {
+			continue
+		}
+		seq := sampleSeq[m]
+		if seq > 0 && seq < sp.lastSeq[m] {
+			continue
+		}
+		if seq > sp.lastSeq[m] {
+			sp.lastSeq[m] = seq
+		}
+		fresh[m] = true
+		sp.synced[m] = true
+	}
+	for m := range sp.synced {
+		if !online[m] && !answered[m] && (passSeq == 0 || passSeq >= sp.lastSeq[m]) {
+			sp.synced[m] = false
+		}
+	}
+	for m, up := range online {
+		if !up && !answered[m] && (passSeq == 0 || passSeq >= sp.lastSeq[m]) {
+			sp.synced[m] = false
+		}
+	}
+	for pane := range sp.entries {
+		_, machine := split(pane)
+		if fresh[machine] && !alive[pane] {
+			delete(sp.entries, pane)
+			sp.deleteLocked(pane)
+		}
+	}
+	return fresh
+}
+
+func (s *Server) supDB() *sql.DB {
+	if s.sup != nil {
+		return s.sup.db
+	}
+	return nil
 }
 
 // seenPane: the page has this pane open in front of you.
@@ -56,6 +381,10 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) || body.Pane == "" {
 		return
 	}
-	s.seen.mark(body.Pane)
+	s.seen.attachDB(s.supDB())
+	if err := s.seen.mark(body.Pane); err != nil {
+		writeJSON(w, 500, map[string]string{"error": "Collie 没能保存这次更改，请重试"})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

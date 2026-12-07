@@ -282,7 +282,7 @@ collieApp.register(function* (shared) {
   function markSeen(v) {
     if (v.status !== "done" || document.hidden || Date.now() - (seenAt.get(v.pane_id) || 0) < 3000) return;
     seenAt.set(v.pane_id, Date.now());
-    (0, shared.api)("/api/seen", { body: { pane: v.pane_id } }).catch(() => {});
+    (0, shared.api)("/api/seen", { body: { pane: v.pane_id } }).catch(() => { seenAt.delete(v.pane_id); });
   }
   document.addEventListener("visibilitychange", () => { if (view === "pane" && (0, shared.find)(current)) markSeen((0, shared.find)(current)); });
 
