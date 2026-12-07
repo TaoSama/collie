@@ -123,20 +123,31 @@
     return `<div class="ptg">${groups}${empty}${foot}</div>`;
   }
 
-  // The bar above the composer: 全部, a chip per active topic, the color
-  // toggle and the full list folded under 话题 N.
+  // The bar above the composer: a chip per active topic (click selected again
+  // to clear), the color toggle, and the full list folded under 话题 N.
   const icon = (name) => window.collieIcons.svg(name);
   function barHTML(topics, { filter = "", open = false, washes = true, shown = 0 }, esc) {
     const act = activeTopics(topics), hist = doneTopics(topics);
-    const chip = (t) => `<button type="button" class="ptx-chip${filter === t.name ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${filter === t.name}"><span>${esc(t.name)}</span></button>`;
+    const chip = (t) => {
+      const on = filter === t.name;
+      const xMark = on ? `<span class="ptx-chip-x" aria-hidden="true">${icon("x")}</span>` : "";
+      const aria = on ? tx("topic.chipClear", "{name}，再次点击返回全部", { name: t.name }) : t.name;
+      return `<button type="button" class="ptx-chip${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span>${esc(t.name)}</span>${xMark}</span></button>`;
+    };
     // A finished topic is mostly out of the chat window: read it in the panel.
-    const row = (t) => `<button type="button" class="pt-row" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestEntry))}</span></span>${cue(t)}</button>`;
+    const row = (t) => {
+      const isCur = filter === t.name;
+      const tail = isCur ? `<span class="pt-row-check" aria-hidden="true">${icon("check")}</span>` : cue(t);
+      return `<button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestEntry))}</span></span>${tail}</button>`;
+    };
     const sec = (label, list) => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh">${esc(label)} <small>${list.length}</small></div>${list.map(row).join("")}</div>` : "";
     const t = filter && topics.get(filter);
-    const note = t ? `<div class="ptx-bar-note" ${tone(t)}>${dot(t)}<span>${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span><span class="spacer"></span><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button><button type="button" class="pt-link" data-ptx-filter="">${esc(tx("topic.viewAll", "看全部"))}</button></div>` : "";
-    const panel = open ? `<div class="ptx-bar-panel">${sec(STATE_LABEL.pending, act.filter((x) => x.state === "pending"))}${sec(STATE_LABEL.doing, act.filter((x) => x.state === "doing"))}${sec(STATE_LABEL.done, hist)}</div>` : "";
+    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button><button type="button" class="pt-link" data-ptx-filter="">${esc(tx("topic.viewAll", "看全部"))}</button></span></div>` : "";
+    const allTop = filter ? `<div class="pt-row-all"><button type="button" class="pt-row" data-ptx-filter=""><span class="pt-row-main"><span class="pt-row-title">${esc(tx("topic.allChats", "全部对话"))}</span><span class="pt-row-sub">${esc(tx("topic.allChatsSub", "显示主聊天里的全部消息与话题色卡"))}</span></span><span class="pt-cue">${esc(tx("topic.backToAll", "返回全量"))}</span></button></div>` : "";
+    const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${allTop}${sec(STATE_LABEL.pending, act.filter((x) => x.state === "pending"))}${sec(STATE_LABEL.doing, act.filter((x) => x.state === "doing"))}${sec(STATE_LABEL.done, hist)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
-    return `${panel}${note}<div class="ptx-bar-row"><button type="button" class="ptx-chip ptx-all${filter ? "" : " on"}" data-ptx-filter="" aria-pressed="${!filter}">${esc(tx("topic.all", "全部"))}</button><div class="ptx-chips">${act.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}">${icon(washes ? "droplet" : "droplet-off")}</button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}">${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}${icon(open ? "chevron-down" : "chevron-up")}</button></div>`;
+    const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));
+    return `${panel}${note}<div class="ptx-bar-row${filter ? " has-filter" : ""}"><div class="ptx-chips">${act.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "eye" : "eye-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
   }
 
   // A file in memory as read-only source lines, the given one marked.

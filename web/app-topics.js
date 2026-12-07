@@ -266,33 +266,70 @@ collieApp.register(function* (shared) {
   document.fonts?.ready.then(scheduleWashes);
 
   // ───────── the bar: every topic, and one shown on its own in place
-  function renderBar() {
+  function syncChipsMask(chips) {
+    if (!chips) return;
+    const update = () => chips.classList.toggle("at-end", (chips.scrollWidth || 0) - (chips.clientWidth || 0) - (chips.scrollLeft || 0) <= 2);
+    update();
+    if (!chips._maskBound) { chips._maskBound = true; chips.addEventListener?.("scroll", update, { passive: true }); }
+  }
+  const cssEsc = (v) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"));
+  const chipVisible = (chips, el) => {
+    const c = el && chips?.getBoundingClientRect?.(), b = el?.getBoundingClientRect?.();
+    return !!el && (!c || !b || c.width <= 0 || (b.left >= c.left - 1 && b.right <= c.right + 1));
+  };
+  function captureBarFocus(prevFilter) {
+    const el = document.activeElement;
+    if (!el || !bar?.contains?.(el)) return null;
+    try { if (typeof el.matches === "function" && !el.matches(":focus-visible")) return null; } catch { return null; }
+    if (el.hasAttribute?.("data-ptx-eye")) return { kind: "eye" };
+    if (el.hasAttribute?.("data-ptx-bar-toggle")) return { kind: "toggle" };
+    return el.hasAttribute?.("data-ptx-filter") ? { kind: "filter", val: el.dataset?.ptxFilter || "", prevFilter } : null;
+  }
+  function renderBar({ reveal = false, prevFilter = filter } = {}) {
     if (!bar) return;
     bar.hidden = topics.size === 0;
-    const shown = filter ? topics.get(filter)?.ids.length || 0 : 0;
-    const html = T.barHTML(topics, { filter, open: barOpen, washes, shown }, esc);
+    bar.classList.toggle("has-filter", !!filter);
+    const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0 }, esc);
     if (bar._html === html) return;
+    const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, focusKey = captureBarFocus(prevFilter);
     bar.innerHTML = bar._html = html;
-    // Redrawn, the chips scroll back to the start: keep the chosen one in view.
-    bar.querySelector(".ptx-chips .ptx-chip.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // Preserve horizontal scroll across redraws; only reveal when filter changed.
+    const chips = bar.querySelector?.(".ptx-chips");
+    if (chips) {
+      if (prevScroll) chips.scrollLeft = prevScroll;
+      const onChip = reveal ? chips.querySelector?.(".ptx-chip.on") : null;
+      const c = onChip && chips.getBoundingClientRect?.(), b = onChip?.getBoundingClientRect?.();
+      if (c && b && c.width > 0) {
+        if (b.left < c.left) chips.scrollLeft -= (c.left - b.left) + 4;
+        else if (b.right > c.right) chips.scrollLeft += (b.right - c.right) + 8;
+      } else onChip?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      syncChipsMask(chips);
+    }
+    if (focusKey && !runCoversBar()) {
+      const name = focusKey.kind === "filter" ? (focusKey.val || focusKey.prevFilter) : "";
+      const chip = name && bar.querySelector?.(`.ptx-chip[data-ptx-filter="${cssEsc(name)}"]`);
+      const target = focusKey.kind === "eye" ? bar.querySelector?.("[data-ptx-eye]")
+        : focusKey.kind === "toggle" ? bar.querySelector?.("[data-ptx-bar-toggle]")
+        : chipVisible(chips, chip) ? chip : bar.querySelector?.("[data-ptx-bar-toggle]");
+      target?.focus?.({ preventScroll: true });
+    }
   }
+  window.addEventListener?.("resize", () => { if (enabled && bar && !bar.hidden) syncChipsMask(bar.querySelector?.(".ptx-chips")); });
   function applyFilter() {
     const box = $("#super-thread");
-    for (const el of box.children) {
-      el.classList.toggle("pt-hide", !!filter && (el.dataset.ptTopic || el.dataset.ptSeg || "") !== filter);
-    }
+    for (const el of box.children) el.classList.toggle("pt-hide", !!filter && (el.dataset.ptTopic || el.dataset.ptSeg || "") !== filter);
     placeWashes();
   }
   const inWindow = (name) => $$("#super-thread > [data-pt-topic]").some((el) => el.dataset.ptTopic === name);
   function setFilter(name) {
     barOpen = false;
+    if (name && name === filter) name = "";
     if (name && !inWindow(name)) { renderBar(); openTopic(name); return; }
-    filter = name;
-    renderBar();
+    const prev = filter; filter = name;
+    renderBar({ reveal: !!filter && filter !== prev, prevFilter: prev });
     applyFilter();
     const scroller = $("#super-thread").parentElement;
-    shared.markProgrammaticScroll?.();
-    scroller.scrollTop = scroller.scrollHeight;
+    shared.markProgrammaticScroll?.(); scroller.scrollTop = scroller.scrollHeight;
   }
   const readerOverlayMQ = typeof matchMedia === "function" ? matchMedia("(max-width: 1000px)") : null;
   const runCoversBar = () => !!($("#app")?.classList.contains("has-run") && readerOverlayMQ?.matches);
