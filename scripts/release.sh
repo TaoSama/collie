@@ -230,11 +230,36 @@ require_clean_tree() {
   [ -z "$status" ] || fail 'commit your changes first: a release is built from what is committed'
 }
 
+resolve_real_path() {
+  target=$1
+  hops=0
+  while [ -L "$target" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+    case "$target" in
+      -*) link=$(readlink "./$target") || return 1 ;;
+      *) link=$(readlink "$target") || return 1 ;;
+    esac
+    case "$link" in
+      /*) target=$link ;;
+      *)
+        dir=$(cd -P -- "$(dirname -- "$target")" 2>/dev/null && pwd -P) || return 1
+        target="${dir%/}/$link"
+        ;;
+    esac
+  done
+  dir=$(cd -P -- "$(dirname -- "$target")" 2>/dev/null && pwd -P) || return 1
+  base=$(basename -- "$target")
+  printf '%s/%s\n' "${dir%/}" "$base"
+}
+
 require_private_file() {
   path=$1
   label=$2
   [ -f "$path" ] && [ -r "$path" ] || fail "set readable $label"
-  ls_out=$(ls -ldLeq -- "$path") || fail "cannot inspect permissions of $label: $path"
+  real_path=$(resolve_real_path "$path") || fail "cannot resolve $label: $path"
+  [ -f "$real_path" ] && [ -r "$real_path" ] || fail "set readable $label"
+  ls_out=$(ls -ldLeq -- "$real_path") || fail "cannot inspect permissions of $label: $path"
   perm=$(printf '%s\n' "$ls_out" | awk 'NR == 1 { print $1 }')
   acl_lines=$(printf '%s\n' "$ls_out" | awk 'NR > 1 { c++ } END { print c + 0 }')
   case "$perm" in
@@ -272,6 +297,7 @@ require_darwin_codesign_env() {
   command -v openssl >/dev/null 2>&1 || fail 'openssl not found'
   command -v awk >/dev/null 2>&1 || fail 'awk not found'
   command -v mkfifo >/dev/null 2>&1 || fail 'mkfifo not found'
+  command -v readlink >/dev/null 2>&1 || fail 'readlink not found'
   if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]; then
     [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12'
     [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
