@@ -3,6 +3,7 @@ package collie
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +38,13 @@ func TestRemoteRouterRereadKeepsOversizedNodeFile(t *testing.T) {
 // remoteLaunchRig: remoteRig whose node also runs a herdr that can start Collie.
 func remoteLaunchRig(t *testing.T) (sp *Super, f *fakeHerdr, hubDir, nodeDir string) {
 	t.Helper()
-	sp, hubDir, nodeDir = remoteRig(t)
+	return remoteLaunchRigWith(t, nil)
+}
+
+// remoteLaunchRigWith wraps the node's router file endpoints (nil: as they are).
+func remoteLaunchRigWith(t *testing.T, wrap func(http.Handler) http.Handler) (sp *Super, f *fakeHerdr, hubDir, nodeDir string) {
+	t.Helper()
+	sp, hubDir, nodeDir = remoteRigWith(t, wrap)
 	f = newFakeHerdr(t)
 	h := newHerdr("", "hub", sp.dir)
 	m := sp.s.herdr.remote["mac"]

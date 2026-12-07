@@ -3,6 +3,7 @@ package collie
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,6 +84,48 @@ func TestEnsureRemoteRouterRereadWhenKept(t *testing.T) {
 	doc := readTestFile(t, hubDir, "ROUTER.md")
 	if !bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), doc) || !rereadQueued(sp) {
 		t.Fatalf("kept Collie was not asked to re-read: queued=%v", rereadQueued(sp))
+	}
+}
+
+// Collie kept running through a launch whose second sync pulled the node's
+// own ROUTER.md back: the generated one stays requested and the node's text
+// is not recorded as read.
+func TestEnsureRemoteRouterRereadWhenKeptAfterPull(t *testing.T) {
+	var gets int
+	var armed bool
+	var nodeDir string
+	sp, f, hubDir, nodeDir := remoteLaunchRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if armed && r.Method == "GET" {
+				if gets++; gets == 2 { // the launch's second sync
+					writeTestFile(t, nodeDir, "ROUTER.md", []byte("edited on the node\n"))
+					newer := time.Now().Add(time.Hour)
+					if err := os.Chtimes(filepath.Join(nodeDir, "ROUTER.md"), newer, newer); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	prepareRemoteReread(t, sp)
+	old := readTestFile(t, hubDir, routerReadFile)
+	f.add("wA", routerLabel, routerName, "claude", nodeDir)
+	sp.st.Settings.ReplyChars++ // the launch writes the new manual
+	armed = true
+	launchRouter(t, sp)
+	if gets < 2 || f.count("workspace.create") != 0 || sp.routerFresh {
+		t.Fatalf("the rig should pull during the launch and keep Collie: gets=%d", gets)
+	}
+	mustSyncRouter(t, sp)
+	if rereadQueued(sp) || !bytes.Equal(readTestFile(t, hubDir, routerReadFile), old) {
+		t.Fatalf("recorded the node's own ROUTER.md as the manual to re-read: queued=%v", rereadQueued(sp))
+	}
+	sp.rsync.rereadMu.Lock()
+	pending := sp.rsync.reread
+	sp.rsync.rereadMu.Unlock()
+	if len(pending) == 0 || bytes.Equal(pending, old) || bytes.Contains(pending, []byte("edited on the node")) {
+		t.Fatal("the generated manual's re-read request was lost")
 	}
 }
 

@@ -242,7 +242,13 @@ func (sp *Super) writeRouterFiles() error {
 	}
 	rs := &sp.rsync
 	rs.rereadMu.Lock()
-	sp.askRereadLocked(dir, []byte(doc), machine)
+	rs.rereadGen++
+	if machine == "" {
+		rs.reread, rs.rereadFor = nil, ""
+		sp.routerDocChanged(dir, []byte(doc))
+	} else { // Collie reads its computer's copy: ask once a sync has sent this one
+		rs.reread, rs.rereadFor = []byte(doc), machine
+	}
 	rs.rereadMu.Unlock()
 	// Claude Code asks before every shell command; the router's whole job is
 	// running the collie CLI and keeping memory/, so allow exactly that.
