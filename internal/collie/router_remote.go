@@ -327,11 +327,13 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	rs.mu.Unlock()
 	rs.rereadMu.Lock()
 	reread, gen := rs.reread, rs.rereadGen
-	if rs.rereadFor != machine {
-		reread = nil // written for another computer: Collie there is gone
+	if rs.rereadFor == machine {
+		rs.reread = nil
+	} else {
+		reread = nil // written for another computer: its own sync asks
 	}
-	rs.reread = nil
 	rs.rereadMu.Unlock()
+	var next map[string]string
 	defer func() {
 		if reread == nil {
 			return
@@ -341,8 +343,8 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 		if rs.rereadGen != gen {
 			return // rewritten or freshly read meanwhile: that one counts
 		}
-		if err != nil { // not sent: ask after the next sync
-			rs.reread = reread
+		if err != nil || next["ROUTER.md"] != hashOf(routerFile{Data: reread}, true) {
+			rs.reread = reread // not on that computer yet: ask after a sync that sends it
 			return
 		}
 		if sp.routerOn() == machine {
@@ -364,7 +366,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if err != nil {
 		return err
 	}
-	push, pull, next := planRouterSync(local, remote.Files, base)
+	push, pull, planned := planRouterSync(local, remote.Files, base)
 	if len(push.Put) > 0 || len(push.Del) > 0 {
 		if err := nodeJSON(ctx, client, "POST", "/api/router/files", push, nil); err != nil {
 			return err
@@ -385,6 +387,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if routerChangesTouchTasks(pull) {
 		sp.bumpTasksVersion()
 	}
+	next = planned
 	rs.mu.Lock()
 	rs.dir, rs.base = remote.Dir, next
 	rs.mu.Unlock()
@@ -443,6 +446,9 @@ func planRouterSync(local, remote map[string]routerFile, base map[string]string)
 		seen[p] = true
 	}
 	for p := range seen {
+		if p == routerReadFile { // the hub's own record of what Collie read
+			continue
+		}
 		l, lok := local[p]
 		r, rok := remote[p]
 		if l.Big || r.Big { // too big to mirror: leave both copies alone

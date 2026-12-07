@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -68,11 +67,13 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			}
 			log.Printf("handover memory audit: %s", sp.memoryBudgetAudit())
 		}
+		var readBefore routerRead // what routerReadsFresh replaced, if it ran
+		fresh := false
 		if err == nil {
 			if err = sp.writeRouterFiles(); err != nil {
 				log.Printf("router files: %v", err)
 			}
-			sp.routerReadsFresh()
+			readBefore, fresh = sp.routerReadsFresh(), true
 			err = sp.syncRouter(lctx)
 		}
 		// The tick that sent us here may have listed agents while the Router's
@@ -83,6 +84,7 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 				if a, alive := live[routerName]; alive {
 					log.Printf("router: %s is running after all; keeping it", a.Pane)
 					keep(prevLaunch.Name)
+					sp.routerKept(readBefore) // fresh: err is nil only after it ran
 					return
 				}
 			}
@@ -117,15 +119,20 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 		}
 		if kept {
 			keep("") // the Router that had the name all along carries on
+			sp.routerKept(readBefore)
 			return
+		}
+		var he *HerdrError
+		failed := err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready")
+		if failed && fresh {
+			sp.routerKept(readBefore) // no new session read it
 		}
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		if name != "" {
 			sp.setRouterNameLocked(name)
 		}
-		var he *HerdrError
-		if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
+		if failed {
 			if explicit {
 				sp.routerFailTold = true
 				sp.routerProblem = "Collie 启动失败，请检查运行它的电脑和 Agent。"
@@ -199,45 +206,6 @@ func (sp *Super) followLocked() *followView {
 	return f
 }
 
-// routerReadFile keeps a copy of the ROUTER.md the running Collie read.
-const routerReadFile = ".router-read.md"
-
-// routerDocChanged: ROUTER.md was just written (a new build, new settings).
-// The running Collie read it when its session began; if it now says
-// something else, have it read it again.
-func (sp *Super) routerDocChanged(dir string, doc []byte) {
-	read, err := os.ReadFile(filepath.Join(dir, routerReadFile))
-	if err != nil || bytes.Equal(read, doc) {
-		return // no session has read it yet, or nothing changed
-	}
-	os.WriteFile(filepath.Join(dir, routerReadFile), doc, 0o600)
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if t := sp.rereadTrig; t != nil && t.Status == "queued" {
-		return // already asked
-	}
-	sp.rereadTrig = sp.ingestLocked("system", mainThread, "collie", "ROUTER.md changed (a new Collie build or new settings). Re-read it now and work by it from here on. Nothing to tell the human.", "", "", "")
-}
-
-// routerReadsFresh: a new session is starting and reads ROUTER.md as it is.
-func (sp *Super) routerReadsFresh() {
-	rs := &sp.rsync
-	rs.rereadMu.Lock() // a sync finishing now must not ask about an older one
-	defer rs.rereadMu.Unlock()
-	rs.rereadGen++
-	rs.reread = nil // it reads them anyway
-	dir := sp.routerDir()
-	if b, err := os.ReadFile(filepath.Join(dir, "ROUTER.md")); err == nil {
-		os.WriteFile(filepath.Join(dir, routerReadFile), b, 0o600)
-	}
-	sp.mu.Lock()
-	if t := sp.rereadTrig; t != nil && t.Status == "queued" {
-		t.Status = "ignored" // it reads them anyway
-	}
-	sp.rereadTrig = nil
-	sp.mu.Unlock()
-}
-
 func (sp *Super) writeRouterFiles() error {
 	dir := sp.routerDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -274,13 +242,7 @@ func (sp *Super) writeRouterFiles() error {
 	}
 	rs := &sp.rsync
 	rs.rereadMu.Lock()
-	rs.rereadGen++
-	if machine == "" {
-		rs.reread, rs.rereadFor = nil, ""
-		sp.routerDocChanged(dir, []byte(doc))
-	} else { // Collie reads its computer's copy: ask once a sync has sent this one
-		rs.reread, rs.rereadFor = []byte(doc), machine
-	}
+	sp.askRereadLocked(dir, []byte(doc), machine)
 	rs.rereadMu.Unlock()
 	// Claude Code asks before every shell command; the router's whole job is
 	// running the collie CLI and keeping memory/, so allow exactly that.

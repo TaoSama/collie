@@ -1,0 +1,270 @@
+package collie
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// A launch that keeps the running Collie, or starts none, leaves a pending
+// re-read pending: only a session that actually started read the new manual.
+func TestEnsureRouterRereadFollowsLaunchResult(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		live   bool
+		hidden int
+		fail   bool
+	}{
+		{name: "keeps router back in sight", live: true},
+		{name: "keeps router holding the name", live: true, hidden: 2},
+		{name: "launch fails", fail: true},
+		{name: "starts new router"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			if tc.live {
+				f.add("wA", routerLabel, routerName, "claude", sp.routerCwd(""))
+				f.hidden = tc.hidden
+			}
+			if tc.fail {
+				f.startError = &HerdrError{Code: "agent_name_invalid"}
+			}
+			dir := sp.routerDir()
+			if err := sp.writeRouterFiles(); err != nil {
+				t.Fatal(err)
+			}
+			sp.routerReadsFresh() // the running Collie read this one
+			old := readTestFile(t, dir, "ROUTER.md")
+			sp.st.Settings.ReplyChars++
+			if err := sp.writeRouterFiles(); err != nil {
+				t.Fatal(err)
+			}
+			if !rereadQueued(sp) {
+				t.Fatal("rewriting ROUTER.md did not queue a re-read")
+			}
+
+			launchRouter(t, sp)
+
+			started := !tc.live && !tc.fail
+			if started {
+				if rereadQueued(sp) || !sp.routerFresh {
+					t.Fatalf("new session: queued=%v routerFresh=%v, want false/true", rereadQueued(sp), sp.routerFresh)
+				}
+			} else if !rereadQueued(sp) || sp.routerFresh {
+				t.Fatalf("no new session: queued=%v routerFresh=%v, want true/false", rereadQueued(sp), sp.routerFresh)
+			}
+			doc := readTestFile(t, dir, "ROUTER.md")
+			if bytes.Equal(doc, old) || !bytes.Equal(readTestFile(t, dir, routerReadFile), doc) {
+				t.Fatalf("%s should record the asked-about ROUTER.md", routerReadFile)
+			}
+		})
+	}
+}
+
+// Collie on another computer kept running through a launch: the rewrite
+// waiting for a sync is still asked about once the sync sends it.
+func TestEnsureRemoteRouterRereadWhenKept(t *testing.T) {
+	sp, f, hubDir, nodeDir := remoteLaunchRig(t)
+	prepareRemoteReread(t, sp)
+	f.add("wA", routerLabel, routerName, "claude", nodeDir)
+	sp.st.Settings.ReplyChars++
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	launchRouter(t, sp)
+	if f.count("workspace.create") != 0 || sp.routerFresh {
+		t.Fatal("the rig should keep the running Collie")
+	}
+	mustSyncRouter(t, sp)
+	doc := readTestFile(t, hubDir, "ROUTER.md")
+	if !bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), doc) || !rereadQueued(sp) {
+		t.Fatalf("kept Collie was not asked to re-read: queued=%v", rereadQueued(sp))
+	}
+}
+
+// A sync that chose the previous computer before taking rsync.run must not
+// drop the re-read waiting for Collie's new computer.
+func TestRemoteRouterRereadSurvivesPreviousMachineSync(t *testing.T) {
+	sp, hubDir, _ := remoteRig(t)
+	prepareRemoteReread(t, sp)
+
+	m := *sp.s.herdr.remote["mac"]
+	m.ID, m.Name = "mac2", "mac2"
+	sp.s.herdr.remote[m.ID] = &m
+	sp.setRouterOn(m.ID, "")
+	mustSyncRouter(t, sp) // learn the new computer's folder
+	sp.st.Settings.ReplyChars++
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+
+	sp.rsync.run.Lock()
+	err := sp.syncRouterWith(context.Background(), "mac")
+	sp.rsync.run.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rereadQueued(sp) {
+		t.Fatal("the previous computer's sync queued a re-read")
+	}
+
+	mustSyncRouter(t, sp)
+	if !rereadQueued(sp) || !bytes.Equal(readTestFile(t, hubDir, routerReadFile), readTestFile(t, hubDir, "ROUTER.md")) {
+		t.Fatal("the new computer's sync lost its pending re-read")
+	}
+}
+
+// A sync that ends without the node holding the new ROUTER.md neither marks
+// it read nor asks; the request waits for a sync that does send it.
+func TestRemoteRouterRereadWaitsForRouterMDOnNode(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		block func(t *testing.T, hubDir, nodeDir string, old []byte) // keeps the new ROUTER.md off the node
+		lift  func(t *testing.T, hubDir, nodeDir string, doc []byte)
+	}{
+		{
+			name: "node copy newer",
+			block: func(t *testing.T, _, nodeDir string, _ []byte) {
+				writeTestFile(t, nodeDir, "ROUTER.md", []byte("edited on the node\n"))
+				newer := time.Now().Add(time.Hour)
+				if err := os.Chtimes(filepath.Join(nodeDir, "ROUTER.md"), newer, newer); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "node copy oversized",
+			block: func(t *testing.T, _, nodeDir string, _ []byte) {
+				writeTestFile(t, nodeDir, "ROUTER.md", bytes.Repeat([]byte("x"), maxRouterFile+1))
+			},
+			lift: func(t *testing.T, _, nodeDir string, _ []byte) {
+				if err := os.Remove(filepath.Join(nodeDir, "ROUTER.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "hub copy back to base",
+			block: func(t *testing.T, hubDir, _ string, old []byte) {
+				writeTestFile(t, hubDir, "ROUTER.md", old)
+			},
+			lift: func(t *testing.T, hubDir, _ string, doc []byte) {
+				writeTestFile(t, hubDir, "ROUTER.md", doc)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, hubDir, nodeDir := remoteRig(t)
+			prepareRemoteReread(t, sp)
+			old := readTestFile(t, hubDir, routerReadFile)
+			sp.st.Settings.ReplyChars++
+			if err := sp.writeRouterFiles(); err != nil {
+				t.Fatal(err)
+			}
+			doc := readTestFile(t, hubDir, "ROUTER.md")
+			tc.block(t, hubDir, nodeDir, old)
+			mustSyncRouter(t, sp)
+			if bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), doc) {
+				t.Fatal("the rig let the new ROUTER.md reach the node")
+			}
+			if rereadQueued(sp) || !bytes.Equal(readTestFile(t, hubDir, routerReadFile), old) {
+				t.Fatal("recorded a re-read of a ROUTER.md the node does not have")
+			}
+			sp.rsync.rereadMu.Lock()
+			pending := bytes.Equal(sp.rsync.reread, doc)
+			sp.rsync.rereadMu.Unlock()
+			if !pending {
+				t.Fatal("the re-read request was dropped")
+			}
+			if tc.lift == nil {
+				return
+			}
+			tc.lift(t, hubDir, nodeDir, doc)
+			mustSyncRouter(t, sp)
+			if !bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), doc) || !rereadQueued(sp) {
+				t.Fatal("the sync that sent ROUTER.md did not ask for the re-read")
+			}
+		})
+	}
+}
+
+// The node's copy of routerReadFile, left by an older hub, never comes back
+// to stand in for what Collie read.
+func TestRemoteRouterRereadIgnoresNodeReadFile(t *testing.T) {
+	sp, hubDir, nodeDir := remoteRig(t)
+	prepareRemoteReread(t, sp)
+	old := readTestFile(t, hubDir, routerReadFile)
+	sp.rsync.base[routerReadFile] = hashOf(routerFile{Data: old}, true) // as an older hub saved it
+
+	sp.st.Settings.ReplyChars++
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, nodeDir, routerReadFile, readTestFile(t, hubDir, "ROUTER.md"))
+	mustSyncRouter(t, sp)
+	if !rereadQueued(sp) {
+		t.Error("the node's read record suppressed the re-read")
+	}
+	if _, ok := sp.rsync.base[routerReadFile]; ok {
+		t.Error("the read record stayed in the sync base")
+	}
+	if !bytes.Equal(readTestFile(t, hubDir, routerReadFile), readTestFile(t, hubDir, "ROUTER.md")) {
+		t.Error("the hub's read record does not hold the asked-about ROUTER.md")
+	}
+}
+
+// The hub's read record stays on the hub: a fresh node never gets it.
+func TestRemoteRouterReadFileStaysOnHub(t *testing.T) {
+	sp, hubDir, nodeDir := remoteRig(t)
+	prepareRemoteReread(t, sp)
+	mustSyncRouter(t, sp)
+	if _, err := os.Stat(filepath.Join(hubDir, routerReadFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, routerReadFile)); err == nil {
+		t.Fatal("the hub's read record reached the node")
+	}
+}
+
+// prepareRemoteReread: the node has the hub's files and Collie read them.
+func prepareRemoteReread(t *testing.T, sp *Super) {
+	t.Helper()
+	fullState(t, sp)
+	mustSyncRouter(t, sp)
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	mustSyncRouter(t, sp)
+	sp.routerReadsFresh()
+}
+
+func mustSyncRouter(t *testing.T, sp *Super) {
+	t.Helper()
+	if err := sp.syncRouter(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readTestFile(t *testing.T, dir, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func writeTestFile(t *testing.T, dir, name string, b []byte) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
