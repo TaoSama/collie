@@ -69,10 +69,8 @@ git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main �
 git tag -l "v$(date +%Y.%m%d).*"
 V=v$(date +%Y.%m%d).1   # 按上一行结果递增
 
-COLLIE_DARWIN_CODESIGN_REQUIRED=1 \
-  COLLIE_DARWIN_CODESIGN_OP_VAULT="${COLLIE_DARWIN_CODESIGN_OP_VAULT:?需要配置 1Password 保险库}" \
-  COLLIE_DARWIN_CODESIGN_OP_ITEM="${COLLIE_DARWIN_CODESIGN_OP_ITEM:?需要配置 1Password 条目}" \
-  sh scripts/release.sh "$V" --dry
+# 预先导出配置表中的 1Password 凭据变量，或本地 0600 的 .p12 与口令文件变量
+COLLIE_DARWIN_CODESIGN_REQUIRED=1 sh scripts/release.sh "$V" --dry
 go version -m dist/collie-linux-amd64 | grep -E 'vcs\.(revision|modified)'
 for b in dist/collie-darwin-amd64 dist/collie-darwin-arm64; do
   codesign -dvv "$b" 2>&1 | grep -E '^(Identifier|Authority)='
