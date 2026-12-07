@@ -318,6 +318,7 @@ func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) er
 	row := *e
 	next, th := sp.prepareTriggerLocked(t.Source, t.Thread, t.From, t.Text, "", r.Target, t.Ref)
 	next.PromptNote = t.PromptNote
+	next.Immediate = true
 	trackReceipt(&row, next, r.Target, r.Machine)
 	// A new ID keeps read-back from matching the earlier attempt.
 	if err := sp.commitTriggerLocked(next, th, nil, nil, &row); err != nil {
@@ -328,5 +329,8 @@ func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) er
 		sp.st.Entries[index] = &row
 	}
 	sp.rememberReceiptLocked(next)
+	if r.Target == routerName {
+		sp.wakeRouterLoop()
+	}
 	return nil
 }

@@ -7,13 +7,20 @@ collieApp.register(function* (shared) {
   };
 
   async function submitSuperSay(mine, renderOptions) {
+    const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
     mine.client_id ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     mine.pending = true;
     mine.receipt = { state: "sending" };
     (0, shared.renderSuper)(renderOptions);
     try {
       const r = await (0, shared.api)("/api/super/say", {
-        body: { ...mine.body, text: mine.text, client_id: mine.client_id },
+        body: {
+          ...mine.body,
+          text: mine.text,
+          client_id: mine.client_id,
+          ...(typing ? { tab_id: typing.tabId } : {}),
+          ...(typing && !mine.body.pick && typing.isUploading() ? { uploading: true } : {}),
+        },
         signal: AbortSignal.timeout(60_000),
       });
       mine.id = r.entry;
@@ -31,13 +38,18 @@ collieApp.register(function* (shared) {
     (0, shared.renderSuper)(renderOptions);
   }
 
-  async function sendSuper(text, re, ready = text, attachmentMachine, restore = null, { answer = false } = {}) {
+  async function sendSuper(text, re, ready = text, attachmentMachine, restore = null, opts = {}) {
+    const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
+    const isPick = typeof opts === "boolean" ? opts : !!opts?.pick;
+    const answer = typeof opts === "object" && opts !== null ? !!opts.answer : false;
+    typing?.beforeSend(isPick);
     // The hub fills its defaults in, except files must follow the machine that has them.
     const t = (0, shared.targetNow)(), p = shared.target || {};
     const { model, effort } = (0, shared.modelNow)(t);
     const asAnswer = !!(answer && re?.entry);
     const body = { re: re?.entry || "",
       ...(asAnswer ? { answer: true } : {}),
+      ...(isPick ? { pick: true } : {}),
       machine: attachmentMachine ?? ("machine" in p ? (t.machine || "local") : ""),
       kind: "kind" in p ? t.kind : "",
       model: "model" in p || "kind" in p ? model : "",
@@ -61,9 +73,12 @@ collieApp.register(function* (shared) {
       shared.pendingSays.splice(shared.pendingSays.indexOf(mine), 1);
       (0, shared.renderSide)();
       (0, shared.renderSuper)();
+      typing?.afterAbort(isPick);
       throw err;
     }
+    typing?.beforeSubmit(isPick);
     await submitSuperSay(mine, restore ? { restore } : undefined);
+    typing?.afterSend(isPick);
     if (!restore) (0, shared.markSuperRead)();
   }
 
@@ -122,7 +137,7 @@ collieApp.register(function* (shared) {
     const e = (0, shared.chatEntries)().find((x) => x.id === id);
     optWrite = null;
     try {
-      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: true });
+      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: true, pick: true });
     } catch (err) {
       optWrite = { entry: id, scope, draft: ta.value, sending: false, justOpened: false };
       delete box.dataset.busy;
@@ -180,7 +195,7 @@ collieApp.register(function* (shared) {
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
     const e = (0, shared.chatEntries)().find((x) => x.id === id);
     try {
-      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: delegate });
+      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore, { answer: delegate, pick: true });
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
     } finally {

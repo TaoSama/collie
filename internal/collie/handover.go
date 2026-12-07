@@ -140,6 +140,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		return
 	}
 	launched, unsettled := sp.routerLaunchAt, sp.routerTurn != nil
+	typing := !sp.webTypingUntilLocked(sp.now()).IsZero()
 	sp.mu.Unlock()
 
 	kind := a.Kind
@@ -170,9 +171,9 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		}
 		return
 	}
-	// Only between conversations: nothing queued, the last batch answered, and
-	// not right after a (re)start.
-	if paused || !idle || (queued && target == nil) || unsettled || a.Session == "" {
+	// Only between conversations: nothing queued, the last batch answered,
+	// not actively typing a follow-up, and not right after a (re)start.
+	if paused || !idle || ((queued || typing) && target == nil) || unsettled || a.Session == "" {
 		return
 	}
 	if target == nil && (at <= 0 || u.Pct() < at || time.Since(launched) < 5*time.Minute) {

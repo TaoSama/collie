@@ -25,9 +25,10 @@ type Trigger struct {
 	// WaitForConvWorker keeps a dedicated extension request queued until its worker is live.
 	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
 	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).
-	Alias string `json:"alias,omitempty"`
-	Key   string `json:"key,omitempty"` // idempotency key
-	Ref   string `json:"ref,omitempty"` // related object id (worker, timer…)
+	Alias     string `json:"alias,omitempty"`
+	Immediate bool   `json:"immediate,omitempty"` // bypass router coalescing debounce (option picks, manual retries)
+	Key       string `json:"key,omitempty"`       // idempotency key
+	Ref       string `json:"ref,omitempty"`       // related object id (worker, timer…)
 }
 
 type deliveryAttempt struct {
@@ -41,4 +42,5 @@ type deliveryReadBack struct {
 	Submitted *time.Time `json:"submitted,omitempty"`
 	Until     time.Time  `json:"until"`
 	Reason    string     `json:"reason"`
+	EnterSent bool       `json:"enter_sent,omitempty"`
 }

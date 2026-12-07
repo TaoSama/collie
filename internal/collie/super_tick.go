@@ -132,7 +132,7 @@ func (sp *Super) tick(parent context.Context) {
 	live := sp.byName(list)
 	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)
-	now := time.Now()
+	now := sp.now()
 	away := sp.awayMachines(answered, now)
 	sp.recoverDeliveries(ctx, away, live)
 	sp.startReceiptReconcile(parent, now, live, away)
@@ -166,6 +166,9 @@ func (sp *Super) tick(parent context.Context) {
 				delete(sp.lastTrust, pane)
 			}
 		}
+	}
+	if !sp.routerDebounceDueAt.IsZero() && !now.Before(sp.routerDebounceDueAt) {
+		sp.routerDebounceDueAt = time.Time{}
 	}
 	paused = sp.st.Settings.Paused
 	if paused {
@@ -375,6 +378,14 @@ func (sp *Super) tick(parent context.Context) {
 				list = withoutLarkRequests(list)
 			}
 			if len(list) == 0 {
+				continue
+			}
+		}
+		if target == routerName {
+			if wait := sp.routerDebounceRemaining(list, now); wait > 0 {
+				sp.mu.Lock()
+				sp.scheduleRouterDebounceWakeLocked(wait, now)
+				sp.mu.Unlock()
 				continue
 			}
 		}

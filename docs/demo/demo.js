@@ -951,6 +951,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/aliases") return json(aliases());
     if (p === "/api/super/seen") return json({ ok: true });
+    if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
     if (p === "/api/super/pin") {
       const idx = pinnedIds.indexOf(body.id);

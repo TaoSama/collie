@@ -115,7 +115,6 @@ func TestTransientStopsStillRetry(t *testing.T) {
 		"unexpected status 502 Bad Gateway",
 		"stream disconnected before completion",
 		"API Error: connect ETIMEDOUT",
-		"API Error: 400 context length exceeded",
 	} {
 		t.Run(line, func(t *testing.T) {
 			sp, w := resumeTestSuper()
@@ -153,4 +152,37 @@ func TestTransientStopsStillRetry(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("400 context length exceeded is not misclassified as 413", func(t *testing.T) {
+		const line = "API Error: 400 context length exceeded"
+		if classifyStop(line) == stopPayload {
+			t.Fatalf("context length exceeded misclassified as stopPayload")
+		}
+		sp, w := resumeTestSuper()
+		now := time.Now()
+		sp.workerStoppedLocked(w, line, "", now)
+		if w.Resumed != 1 || !w.ResumeAt.Equal(now.Add(routerRetryWait[0])) || len(routerHeard(sp)) != 0 {
+			t.Fatalf("worker recovery = %s, at %v, attempts %d", w.recovery(), w.ResumeAt, w.Resumed)
+		}
+		f := newFakeHerdr(t)
+		sp = newRouterTestSuper(t, f)
+		pane := f.add("old", routerLabel, routerName, "claude", sp.routerDir())
+		old := f.panes[pane]
+		old.sim = true
+		if _, _, err := sp.sayLocked("first request", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		sp.tick(t.Context())
+		old.sim, old.status, old.screen = false, "idle", old.simScreen()+"\n"+line+"\n❯"
+		ageRouterTurn(t, sp, false)
+		sp.tick(t.Context())
+		turn := sp.routerTurn
+		if turn == nil || !turn.Failed || !turn.Alerted || !turn.RetryAt.IsZero() || turn.Retries != 0 {
+			t.Fatalf("Router permanent context error = %+v", turn)
+		}
+		ev := chatEvents(sp)
+		if strings.Contains(ev, "413") || !strings.Contains(ev, "上下文超出模型限制") {
+			t.Fatalf("unexpected context-exceeded notice: %q", ev)
+		}
+	})
 }

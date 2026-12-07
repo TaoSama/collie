@@ -354,7 +354,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			until = time.Time{}
 		case until.IsZero():
 			until = now.Add(receiptReadBackWait)
-		case !now.Before(until) || !time.Now().Before(until):
+		case !now.Before(until) || !sp.now().Before(until):
 			reason = readBack.Reason
 		}
 		if evidence.Confirmed == nil && reason == "" && until.Equal(readBack.Until) {
@@ -379,6 +379,39 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				t.Deliveries[target] = attempt
 			})
 		}
+	}
+
+	claimEnter := func(target string, items []item) (time.Time, bool) {
+		readBack := items[0].readBack
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		at := sp.now()
+		if !readBack.Until.IsZero() && (!now.Before(readBack.Until) || !at.Before(readBack.Until)) {
+			return time.Time{}, false
+		}
+		var list []*Trigger
+		for _, c := range items {
+			rb := c.trigger.Deliveries[target].ReadBack
+			if rb == c.readBack && rb != nil && !rb.EnterSent {
+				list = append(list, c.trigger)
+			}
+		}
+		if len(list) == 0 {
+			return time.Time{}, false
+		}
+		next := *readBack
+		next.EnterSent = true
+		if next.Until.IsZero() {
+			next.Until = at.Add(receiptReadBackWait)
+		}
+		if !sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
+			attempt := t.Deliveries[target]
+			attempt.ReadBack = &next
+			t.Deliveries[target] = attempt
+		}) {
+			return time.Time{}, false
+		}
+		return next.Until, true
 	}
 
 	var checks sync.WaitGroup
@@ -408,6 +441,16 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					continue
 				}
 				readBack := items[0].readBack
+				checkAt := sp.now()
+				inGrace := readBack.Until.IsZero() || (now.Before(readBack.Until) && checkAt.Before(readBack.Until))
+				if !evidence.found[id] && evidence.screenOK && inGrace && !readBack.EnterSent &&
+					a.Status != "blocked" && !screenAsks(evidence.screen) &&
+					pendingReadBackUnsent(evidence.screen, kind, id) {
+					if until, claimed := claimEnter(key.target, items); claimed {
+						sp.sendRecoveryEnter(ctx, pane, kind, id, until)
+						continue
+					}
+				}
 				waiting := a.Status == "working" ||
 					readBack.Until.IsZero() && a.Status != "idle" && a.Status != "done"
 				if waiting && readBack.Submitted != nil && !evidence.found[id] {

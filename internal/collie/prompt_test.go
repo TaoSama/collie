@@ -32,6 +32,7 @@ func promptOnce(t *testing.T, sp *Super, text string) error {
 }
 
 const brief = "[collie] 1 new event\n\n#t7 · chat:main · system\n  You are worker \"worker-1\"\n  do the thing"
+const inlineBrief = "#t7 · chat:main · do the thing"
 
 func TestPromptTakenFirstTime(t *testing.T) {
 	f, sp, p := simAgent(t)
@@ -70,14 +71,14 @@ func TestPromptKeepsVisibleApprovalOpen(t *testing.T) {
 	}
 }
 
-// The paste arrived but its Enter was lost: Enter again, never the text.
+// The paste arrived with visible prompt identity, but its Enter was lost: Enter again, never the text.
 func TestPromptPressesEnterForTextLeftInTheBox(t *testing.T) {
 	f, sp, p := simAgent(t)
 	p.dropEnters = 1
-	if err := promptOnce(t, sp, brief); err != nil {
+	if err := promptOnce(t, sp, inlineBrief); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.said) != 1 || p.said[0] != brief || f.count("pane.send_text") != 0 {
+	if len(p.said) != 1 || p.said[0] != inlineBrief || f.count("pane.send_text") != 0 {
 		t.Errorf("said %q with %d pastes", p.said, f.count("pane.send_text"))
 	}
 }
@@ -228,12 +229,12 @@ func TestPromptConfirmedFromAgentLog(t *testing.T) {
 	}
 }
 
-// Without the log, the same screen gets Enter and, still showing it, an
-// error: the screen is all there is to go by.
+// Without the log, the same screen showing this prompt's identity gets Enter
+// and, still showing it, an error: the screen is all there is to go by.
 func TestPromptStaleBoxWithoutLogIsUnconfirmed(t *testing.T) {
 	f, sp, p := simAgent(t)
 	p.status, p.quiet, p.staleBox = "working", true, true
-	err := promptOnce(t, sp, brief)
+	err := promptOnce(t, sp, inlineBrief)
 	var he *HerdrError
 	if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || he.Message != promptTyped.why() {
 		t.Fatalf("err = %v, want it left in the box", err)
@@ -243,13 +244,13 @@ func TestPromptStaleBoxWithoutLogIsUnconfirmed(t *testing.T) {
 	}
 }
 
-// Not in the log and still in the box: one more Enter takes it, and only
-// once it's in the log is it done.
+// Not in the log and still in the box with visible identity: one more Enter
+// takes it, and only once it's in the log is it done.
 func TestPromptEnterWhenNotInLog(t *testing.T) {
 	f, sp, p := simAgent(t)
 	withLog(t, sp, p)
 	p.dropEnters = 1
-	if err := promptOnce(t, sp, brief); err != nil {
+	if err := promptOnce(t, sp, inlineBrief); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.said) != 1 || f.count("pane.send_keys") != 1 || f.count("pane.send_text") != 0 {
@@ -263,7 +264,9 @@ func TestPromptEnterWhenNotInLog(t *testing.T) {
 func TestPromptPressesEnterForPasteOnContinuation(t *testing.T) {
 	f, sp, p := simAgent(t)
 	withLog(t, sp, p)
-	p.boxOnContinuation, p.dropEnters = true, 1
+	p.sim, p.status, p.screen = false, "idle", "────\n❯\n────\n"
+	p.onPrompt = func(string) { p.screen = "────\n❯ [collie] 1 new event\n\n  #t7 · chat:main\n  [Pasted text #1 +4 lines]\n────\n" }
+	p.onKeys = func([]string) { p.box = brief; p.enter(); p.screen = "❯ #t7 · chat:main\n────\n❯\n────\n" }
 	var receipt deliveryReceipt
 	if err := sp.s.herdr.prompt(context.Background(), "worker-1", brief, "#t7 · ", &receipt); err != nil {
 		t.Fatal(err)

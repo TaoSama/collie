@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"fmt"
 	"log"
 	"slices"
 	"time"
@@ -13,11 +12,11 @@ func (sp *Super) pendingRejectedDeliveryLocked(target string, list []*Trigger) (
 	var ids []string
 	if target == routerName && sp.routerTurn != nil {
 		ids = sp.routerTurn.Rejected
-		if len(ids) > 0 && time.Now().Before(sp.routerTurn.RetryAt) {
+		if len(ids) > 0 && sp.now().Before(sp.routerTurn.RetryAt) {
 			return nil, false
 		}
 	} else if w := sp.st.Workers[target]; w != nil && w.RetryBrief != "" {
-		if time.Now().Before(w.ResumeAt) || (w.Status != "idle" && w.Status != "done") {
+		if sp.now().Before(w.ResumeAt) || (w.Status != "idle" && w.Status != "done") {
 			return nil, false
 		}
 		ids = []string{w.RetryBrief}
@@ -65,11 +64,12 @@ func (turn *routerTurn) acceptsDelivery(pane string, idle bool) bool {
 }
 
 func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, reason string) {
-	now := time.Now()
+	now := sp.now()
 	var worker *Worker
 	var progress *routerProgress
 	var notice *Entry
 	retry := false
+	var retryWait time.Duration
 	var workerAttempts int
 	var workerQuota bool
 	switch {
@@ -79,15 +79,18 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			next = *sp.routerTurn
 		}
 		next.Pane = pane
-		kind := classifyStop(reason)
-		if next.RedactError || slices.ContainsFunc(list, privateRouterEvent) {
+		rawReason := reason
+		class, kind := classifyRouterFailure(rawReason)
+		waits := routerRetrySchedule(class)
+		private := next.RedactError || slices.ContainsFunc(list, privateRouterEvent)
+		if private {
 			reason = "Agent API error"
 			if kind == stopPayload {
 				reason = "413 Payload Too Large"
 			}
 		}
-		if kind.retryable() && next.Retries < len(routerRetryWait) {
-			wait := routerRetryWait[next.Retries]
+		if len(waits) > 0 && next.Retries < len(waits) {
+			wait := waits[next.Retries]
 			next.Retries++
 			next.RetryAt = now.Add(wait)
 			next.Rejected = make([]string, 0, len(list))
@@ -95,16 +98,18 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 				next.Rejected = append(next.Rejected, t.ID)
 			}
 			retry = true
-			notice = &Entry{Role: "event", Thread: mainThread, At: now, Tone: "info",
-				Text: fmt.Sprintf("Collie 遇到 API 错误（%s），%s后自动重试", clip(reason, 80), waitText(wait))}
+			retryWait = wait
+			log.Printf("router rejected delivery (%s %d/%d), retrying silently in %s: %s", class.logLabel(), next.Retries, len(waits), wait, reason)
 		} else {
+			attempts := next.Retries
+			if class == routerErrPermanent {
+				attempts = 0
+			}
 			next.Rejected = nil
 			next.RetryAt = time.Time{}
 			next.Failed, next.Alerted, next.FailReason = true, true, reason
-			text := "Collie 出错了：" + reason
-			if kind == stopPayload {
-				text = "Collie " + routerPayloadStopNotice
-			}
+			log.Printf("router rejected delivery surfaced (%s, retries=%d): %s", class.logLabel(), attempts, reason)
+			text := formatRouterErrorNotice(rawReason, reason, kind, class, attempts, private)
 			notice = &Entry{Role: "event", Thread: mainThread, At: now, Ref: routerName, Tone: "error", Text: text}
 		}
 		next.LastAt = now
@@ -159,6 +164,9 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 	}
 	if notice != nil {
 		sp.appendEntryLocked(notice)
+	}
+	if retryWait > 0 {
+		sp.scheduleRouterDebounceWakeLocked(retryWait, now)
 	}
 	sp.changed()
 }

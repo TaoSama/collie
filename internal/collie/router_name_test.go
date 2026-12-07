@@ -430,6 +430,7 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 	srv := &Server{herdr: h, home: dir}
 	h.logged = srv.promptLogged
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{},
+		routerWakeCh: make(chan struct{}, 1), routerDebounceDisabled: true,
 		lastScreen: map[string]screenMark{}, transcripts: map[string]*transcript{}, noAgent: map[string]time.Time{},
 		unanswered: map[string]time.Time{}}
 	srv.sup = sp

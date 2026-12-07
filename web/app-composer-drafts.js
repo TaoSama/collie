@@ -321,8 +321,10 @@ collieApp.register(function* (shared) {
       };
       return { saved, undo };
     };
+    const inflightFiles = new Set();
     form._hasDraft = () => [...drafts.values()].some((draft) =>
       (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length);
+    form._activeFiles = () => [...(active?.files || []), ...inflightFiles];
     if (slashOf) input._slashPrefetch = (0, shared.bindSlash)(input, slashOf);
     input.addEventListener("input", () => { form._saveDraft(); (0, shared.grow)(input); });
     const hint = () => { input.enterKeyHint = shared.touchMQ.matches ? "enter" : "send"; };
@@ -333,6 +335,7 @@ collieApp.register(function* (shared) {
     // Show the message at once, then wait for earlier sends to this destination
     // and for these files. Only the same draft can take a failed message back.
     const queue = (owner, text, files, restore, quotes = []) => {
+      for (const f of files) inflightFiles.add(f);
       const message = shared.fileQuotes.format(quotes, text);
       const ready = owner.last.then(() => withFiles(fileBox, files, message, owner));
       const shown = withLocalFiles(message, files);
@@ -364,6 +367,7 @@ collieApp.register(function* (shared) {
         }
         (0, shared.toast)(err.message, "attn");
       }).finally(() => {
+        for (const f of files) inflightFiles.delete(f);
         owner.pending--;
         if (!owner.pending && owner.needsSync && !owner.revoked) {
           owner.needsSync = false;

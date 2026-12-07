@@ -239,11 +239,14 @@ func (turn *routerTurn) withoutRejected() *routerTurn {
 }
 
 func (turn *routerTurn) problem() string {
+	class, kind := classifyRouterFailure(turn.FailReason)
 	switch {
 	case turn.HandoffUnconfirmed:
 		return "无法确认新会话收到了交接清单。可以换 Agent 重试。"
-	case turn.Alerted && classifyStop(turn.FailReason) == stopPayload:
+	case turn.Alerted && kind == stopPayload:
 		return routerPayloadStopNotice
+	case turn.Alerted && class == routerErrRegionTransient:
+		return "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。"
 	case turn.Alerted:
 		return "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。"
 	default:

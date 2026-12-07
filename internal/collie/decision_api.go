@@ -89,7 +89,7 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			choice = d.Options[index]
-			if _, _, err := sp.sayLocked(choice, d.ID, "", ""); err != nil {
+			if _, _, err := sp.sayWithImmediateLocked(choice, d.ID, "", "", true); err != nil {
 				sp.mu.Unlock()
 				queuedWriteError(w, err)
 				return

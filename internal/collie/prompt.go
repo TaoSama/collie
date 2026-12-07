@@ -64,8 +64,24 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
 		case v == promptIn, v == promptUnknown && err == nil && allowResend:
 			return nil
-		case more && v == promptTyped:
-			err = h.SendKeys(ctx, pane, "enter")
+		case more && v == promptTyped && now.probeTyped && !before.probeTyped &&
+			(eventProbe != "" || !strings.HasPrefix(probe, "[collie] ")):
+			fresh, freshScreen, ok := h.lookPrompt(ctx, pane, probe)
+			if !ok || fresh.status == "blocked" || screenAsks(freshScreen) {
+				return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
+			}
+			switch judgePrompt(before, fresh) {
+			case promptRejected:
+				return &HerdrError{Code: promptRejectedCode, Message: fresh.sendError}
+			case promptIn:
+				return nil
+			case promptTyped:
+				if fresh.probeTyped && !before.probeTyped {
+					err = h.SendKeys(ctx, pane, "enter")
+					continue
+				}
+			}
+			return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 		case v == promptMissing && err != nil && allowResend:
 			return err
 		case more && v == promptMissing && !resent &&
@@ -102,7 +118,7 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 		if !baseline {
 			continue
 		}
-		now, _, ok := h.lookPrompt(ctx, pane, probe)
+		now, screen, ok := h.lookPrompt(ctx, pane, probe)
 		if !ok {
 			continue
 		}
@@ -113,9 +129,12 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 		case echo && !now.awaitingSendError():
 			r.Confirmed = receiptTime()
 			return nil
-		case now.typed > before.typed:
+		case now.typed > before.typed || (now.probeTyped && !before.probeTyped):
 			v = promptTyped
-			if enters < promptTries-1 && !time.Now().Before(nextEnter) && ctx.Err() == nil {
+			// Only press Enter when this delivery's own probe is visibly in
+			// the input box; anonymous collapsed pastes stay read-only.
+			if now.probeTyped && !before.probeTyped && now.status != "blocked" && !screenAsks(screen) &&
+				enters < promptTries-1 && !time.Now().Before(nextEnter) && ctx.Err() == nil {
 				if err := h.SendKeys(ctx, pane, "enter"); err == nil && r.Submitted == nil {
 					r.Submitted = receiptTime()
 				}
@@ -304,7 +323,7 @@ func judgePrompt(before, now promptLook) promptVerdict {
 		return promptRejected
 	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
 		return promptIn
-	case now.typed > before.typed:
+	case now.typed > before.typed || (now.probeTyped && !before.probeTyped):
 		return promptTyped
 	case now.seen > before.seen:
 		return promptIn
@@ -324,30 +343,14 @@ func isPromptLine(line string) bool {
 }
 
 // screenPrompt finds the input box and whether it, or the lines above it,
-// show probe. In Claude the event ID or paste badge can be on a continuation
-// line between the rules.
+// show probe. Event IDs and collapsed paste badges may wrap onto continuation
+// lines inside the active input box.
 func screenPrompt(screen, probe, kind string) promptLook {
-	lines := strings.Split(screen, "\n")
-	box := len(lines)
-	for i := len(lines) - 1; i >= 0; i-- {
-		if isPromptLine(lines[i]) {
-			box = i
-			break
-		}
+	in, above := screenInputBox(screen, kind)
+	lowIn := strings.ToLower(in)
+	l := promptLook{
+		typed: strings.Count(lowIn, "[pasted text") + strings.Count(lowIn, "[pasted content"),
 	}
-	above := lines
-	var in string
-	if box < len(lines) {
-		in, above = lines[box], lines[:box]
-	}
-	if kind == "claude" {
-		top, bottom, ruled := claudePromptRules(lines)
-		if ruled && top < box && box < bottom && isPromptLine(lines[top+1]) &&
-			strings.HasPrefix(strings.TrimSpace(lines[top+1]), "❯") {
-			in, above = strings.Join(lines[top+1:bottom], "\n"), lines[:top]
-		}
-	}
-	l := promptLook{typed: strings.Count(in, "[Pasted text") + strings.Count(in, "[Pasted Content")}
 	if probe != "" {
 		count := strings.Count(in, probe)
 		l.typed += count
@@ -383,11 +386,14 @@ func promptProbe(text, screen string) string {
 		if r := []rune(s); len(r) > promptProbeRunes {
 			s = string(r[:promptProbeRunes])
 		}
-		if !strings.Contains(screen, s) {
-			return s
-		}
 		if first == "" {
 			first = s
+		}
+		if strings.HasPrefix(s, "[collie] ") {
+			continue
+		}
+		if !strings.Contains(screen, s) {
+			return s
 		}
 	}
 	return first

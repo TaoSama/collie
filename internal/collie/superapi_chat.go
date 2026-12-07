@@ -8,7 +8,6 @@ import (
 	"path"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf16"
 )
@@ -17,15 +16,18 @@ import (
 
 func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text     string  `json:"text"`
-		ClientID string  `json:"client_id"`
-		Machine  string  `json:"machine"` // where to dispatch this time, "" = the default
-		Kind     string  `json:"kind"`
-		Model    string  `json:"model"`
-		Effort   string  `json:"effort"`
-		Alias    *string `json:"alias"` // absent: the default; "": none
-		Re       string  `json:"re"`    // a message of Collie's (or the human's own) this answers
-		Answer   bool    `json:"answer"`
+		Text      string  `json:"text"`
+		ClientID  string  `json:"client_id"`
+		TabID     string  `json:"tab_id"`    // browser tab/client scope for typing/upload heartbeat
+		Uploading bool    `json:"uploading"` // sender tab still has another attachment uploading
+		Machine   string  `json:"machine"`   // where to dispatch this time, "" = the default
+		Kind      string  `json:"kind"`
+		Model     string  `json:"model"`
+		Effort    string  `json:"effort"`
+		Alias     *string `json:"alias"` // absent: the default; "": none
+		Re        string  `json:"re"`    // a message of Collie's (or the human's own) this answers
+		Answer    bool    `json:"answer"`
+		Pick      bool    `json:"pick"` // option-button pick: dispatch immediately without coalescing delay
 	}
 	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
 		if strings.TrimSpace(body.Text) == "" {
@@ -106,7 +108,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if len(hint) > 0 {
 		note = "[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
-	e, t, err := sp.sayAnswerLocked(body.Text, body.Re, note, clientID, body.Answer)
+	e, t, err := sp.sayWithOptionsLocked(body.Text, body.Re, note, clientID, body.Answer, body.Pick, body.TabID, body.Uploading)
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
@@ -115,15 +117,45 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"entry": e.ID, "trigger": t.ID})
 }
 
+func (s *Server) superTyping(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TabID     string `json:"tab_id"`
+		ClientID  string `json:"client_id"`
+		Active    bool   `json:"active"`
+		Uploading bool   `json:"uploading"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := strings.TrimSpace(body.TabID)
+	if id == "" {
+		id = strings.TrimSpace(body.ClientID)
+	}
+	s.sup.SetWebTypingFor(id, body.Active || body.Uploading)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 // sayLocked is your message to Collie, answering its message reID if set;
 // note goes to Collie only.
 func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger, error) {
-	return sp.sayAnswerLocked(text, reID, note, clientID, false)
+	return sp.sayWithOptionsLocked(text, reID, note, clientID, false, false, "", false)
 }
 
 func (sp *Super) sayAnswerLocked(text, reID, note, clientID string, answer bool) (*Entry, *Trigger, error) {
+	return sp.sayWithOptionsLocked(text, reID, note, clientID, answer, false, "", false)
+}
+
+func (sp *Super) sayWithImmediateLocked(text, reID, note, clientID string, immediate bool) (*Entry, *Trigger, error) {
+	return sp.sayWithOptionsLocked(text, reID, note, clientID, false, immediate, "", false)
+}
+
+func (sp *Super) sayWithOptionsLocked(text, reID, note, clientID string, answer, immediate bool, tabID string, uploading bool) (*Entry, *Trigger, error) {
+	now := sp.now()
+	if !immediate && !uploading {
+		sp.clearWebTypingClientLocked(tabID, now)
+	}
 	re := sp.sayQuoteLocked(reID)
-	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: time.Now(), Re: re, Answer: answer && re != nil}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil}
 	if sp.topicsOnLocked() {
 		e.Topic = sp.topicOfLocked(reID)
 	}
@@ -137,10 +169,20 @@ func (sp *Super) sayAnswerLocked(text, reID, note, clientID string, answer bool)
 	}
 	t, th := sp.prepareTriggerLocked("chat", mainThread, "you", prompt, "", routerName, e.ID)
 	t.PromptNote = strings.TrimSpace(note)
+	t.Immediate = immediate
 	e.ClientID = clientID
 	trackReceipt(e, t, routerName, sp.routerOnLocked())
 	if err := sp.commitTriggerLocked(t, th, e, nil); err != nil {
 		return nil, nil, err
+	}
+	if immediate || routerTriggerTrack(t) == routerTrackImmediate {
+		sp.wakeRouterLoop()
+	} else {
+		wait := routerDebounceWebHuman
+		if until := sp.webTypingUntilLocked(now); until.After(now.Add(wait)) {
+			wait = min(until.Sub(now), routerDebounceWebHumanMax)
+		}
+		sp.scheduleRouterDebounceWakeLocked(wait, now)
 	}
 	return e, t, nil
 }

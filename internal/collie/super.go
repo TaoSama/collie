@@ -42,9 +42,15 @@ type Super struct {
 	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt   time.Time
 	routerFresh      bool
-	routerTurn       *routerTurn
-	routerSending    bool
-	privateAskPane   string // latest prompt in this Router pane belongs to a private Workbench turn
+	routerTurn             *routerTurn
+	routerSending          bool
+	routerWakeCh           chan struct{}
+	routerDebounceTimer    *time.Timer
+	routerDebounceDueAt    time.Time
+	routerDebounceDisabled bool
+	webTyping              map[string]time.Time
+	nowFn                  func() time.Time
+	privateAskPane         string // latest prompt in this Router pane belongs to a private Workbench turn
 	routerScreen     screenMark
 	routerNudged     bool // the watchdog interrupted this turn once already
 	routerFails      int  // Router launches in a row that failed, each retried by a later tick
@@ -104,11 +110,13 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	bin = stableBin(bin, dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
-		subs:        map[chan struct{}]bool{},
-		lastScreen:  map[string]screenMark{},
-		transcripts: map[string]*transcript{},
-		noAgent:     map[string]time.Time{},
-		unanswered:  map[string]time.Time{},
+		subs:         map[chan struct{}]bool{},
+		routerWakeCh: make(chan struct{}, 1),
+		webTyping:    map[string]time.Time{},
+		lastScreen:   map[string]screenMark{},
+		transcripts:  map[string]*transcript{},
+		noAgent:      map[string]time.Time{},
+		unanswered:   map[string]time.Time{},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {
@@ -333,7 +341,7 @@ func (sp *Super) prepareTriggerLocked(source, thread, from, text, key, target, r
 	}
 	t := &Trigger{
 		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Text: text,
-		At: time.Now(), Action: action, Status: "queued", Key: key, Ref: ref,
+		At: sp.now(), Action: action, Status: "queued", Key: key, Ref: ref,
 	}
 	if action == "ignore" {
 		t.Status = "ignored"
@@ -361,6 +369,13 @@ func (sp *Super) publishTriggerLocked(t *Trigger, th *Thread) {
 
 // ---------------------------------------------------------------- run loop
 
+func (sp *Super) now() time.Time {
+	if sp != nil && sp.nowFn != nil {
+		return sp.nowFn()
+	}
+	return time.Now()
+}
+
 func (sp *Super) Run(ctx context.Context) {
 	if sp.s != nil && sp.s.ext != nil {
 		go sp.s.ext.runDocAI(ctx)
@@ -374,25 +389,29 @@ func (sp *Super) Run(ctx context.Context) {
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)
 	defer save.Stop()
+	runTick := func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("super tick panic: %v", r)
+			}
+		}()
+		sp.tick(ctx)
+		sp.syncRouterDue()
+	}
 	for {
 		select {
 		case <-ctx.Done():
+			sp.stopRouterDebounceTimer()
 			sp.flush()
 			return
 		case <-save.C:
 			sp.tickLeaders(ctx)
 			sp.flush()
 			sp.sendNotifications()
+		case <-sp.routerWakeCh:
+			runTick()
 		case <-tick.C:
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						log.Printf("super tick panic: %v", r)
-					}
-				}()
-				sp.tick(ctx)
-				sp.syncRouterDue()
-			}()
+			runTick()
 		}
 	}
 }

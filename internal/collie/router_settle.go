@@ -13,14 +13,55 @@ import (
 // auth terms and generic tool errors require a CLI error prefix (except 429).
 var routerToolStart = regexp.MustCompile(`^(?:[⏺●] [[:alpha:]][[:alnum:]_]*\(|• (?:Ran|Explored|Called)\b)`)
 
-var routerProviderStart = regexp.MustCompile(`(?i)^(429$|(?:you(?:'ve| have)? )?(?:hit your|reached your) (?:\w+ )?limit\b|usage limit\b|limit reached\b|quota exceeded\b|exceeded your (?:current )?quota\b|resource.?exhausted\b|daily limit\b|rate.?limit(ed)?\b|too many requests\b|please run /login\b|not logged in\b|log ?in again\b|invalid api key\b|token (?:has )?expired\b|(?:your )?credit balance\b|out of credits\b|unexpected status \d{3}\b|stream (?:error|disconnected)\b|connection (?:dropped|reset|refused|closed|error)\b|overloaded\b|(?:econnreset|econnrefused|etimedout|socket hang up|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout)\b|` + payloadPat + `)`)
+var routerProviderStart = regexp.MustCompile(`(?i)^(429$|(?:you(?:'ve| have)? )?(?:hit your|reached your) (?:\w+ )?limit\b|usage limit\b|limit reached\b|quota exceeded\b|exceeded your (?:current )?quota\b|resource.?exhausted\b|daily limit\b|rate.?limit(ed)?\b|too many requests\b|please run /login\b|not logged in\b|log ?in again\b|invalid api key\b|token (?:has )?expired\b|(?:your )?credit balance\b|out of credits\b|unexpected status \d{3}\b|stream (?:error|disconnected)\b|connection (?:dropped|reset|refused|closed|error)\b|overloaded\b|(?:econnreset|econnrefused|etimedout|socket hang up|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout)\b|failed_precondition\b|user\s+location\s+is\s+not\s+supported\b|location\s+is\s+not\s+supported\b|region\s+is\s+not\s+supported\b|unsupported\s+region\b|cortex_step_status_cancell?ed\b|agent\s+executor\s+error\b|context\s+length\s+exceeded\b|invalid_request_error\b|` + payloadPat + `)`)
+
+// routerWarnRe matches non-fatal CLI warnings (such as "⚠ Warning" and
+// model-fallback notices) so a quiet router turn does not treat a soft warning
+// as a fatal API failure.
+var routerWarnRe = regexp.MustCompile(`(?i)^[\W]*⚠(?:[\s:：\-—–·•|│\[\(【（]*(?:warn(?:ing)?\b|警告)|.*(?:is no longer available\.?\s+using\b|falling back to\b))`)
+
+func isWarnContinuation(s string) bool {
+	for _, p := range []string{"└", "├", "│", "⎿", "╰", "┃"} {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isExplicitStopLine reports whether a line begins with an explicit CLI stop
+// marker after stripping leading box/tree glyphs, so soft warnings quoting an
+// earlier recovered error in prose are still filtered while standalone API
+// error continuations (such as "⎿ API Error: connection reset") are kept.
+func isExplicitStopLine(line string) bool {
+	body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●⏺∷└├│╰┃"))
+	if strings.HasPrefix(strings.ToLower(body), "api error:") {
+		return true
+	}
+	if strings.HasPrefix(line, "■") && isRouterStopBody(body) {
+		return true
+	}
+	if strings.HasPrefix(line, "● Please run /login") && strings.Contains(line, "API Error:") {
+		return true
+	}
+	return routerProviderStart.MatchString(body)
+}
+
+func isRouterStopBody(s string) bool {
+	return workerStopRe.MatchString(s) ||
+		routerRegionErrRe.MatchString(s) ||
+		routerPermanentErrRe.MatchString(s) ||
+		routerQuickTransientErrRe.MatchString(s)
+}
 
 // Scan the end of the current turn above the active input box, including
 // Codex's placeholder. A completed reply resolves ambiguous plain text;
 // an explicit CLI stop after the reply can still be a real failure.
+// Non-fatal CLI warnings and their tree-indented continuations are skipped.
 func routerScreenError(screen string, replied bool) (string, agentStop) {
 	if _, msg, _, _ := sendError(screen); msg != "" {
-		return clip(msg, 240), classifyStop(msg)
+		_, kind := classifyRouterFailure(msg)
+		return clip(msg, 240), kind
 	}
 	lines := strings.Split(screen, "\n")
 	top, bottom, framed := claudePromptRules(lines)
@@ -55,6 +96,16 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 		if line == "" {
 			continue
 		}
+		if routerWarnRe.MatchString(line) && !isExplicitStopLine(line) {
+			for i+1 < len(lines) {
+				next := strings.TrimSpace(lines[i+1])
+				if !isWarnContinuation(next) || isExplicitStopLine(next) {
+					break
+				}
+				i++
+			}
+			continue
+		}
 		last++
 		body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●⏺∷"))
 		api := strings.HasPrefix(strings.ToLower(body), "api error:")
@@ -62,7 +113,7 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 		topLevel := raw == line
 		switch {
 		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠"):
-			if (!output || topLevel) && workerStopRe.MatchString(body) {
+			if (!output || topLevel) && isRouterStopBody(body) {
 				msg = line
 				last = 0
 			}
@@ -91,13 +142,14 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 			output, tool = true, true
 			msg = ""
 		case (!output || topLevel) && (api || (!replied && (routerProviderStart.MatchString(line) ||
-			(strings.HasPrefix(strings.ToLower(line), "error:") && workerStopRe.MatchString(line))))):
+			(strings.HasPrefix(strings.ToLower(line), "error:") && isRouterStopBody(line))))):
 			msg = line
 			last = 0
 		}
 	}
 	if msg != "" && last < tailLines {
-		return clip(msg, 240), classifyStop(msg)
+		_, kind := classifyRouterFailure(msg)
+		return clip(msg, 240), kind
 	}
 	return "", stopBlip
 }
@@ -107,7 +159,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	turn := sp.routerTurn
 	if turn == nil || len(turn.Rejected) > 0 || turn.HandoffUnconfirmed || turn.Pane != pane || sp.privateAskPane == pane ||
-		sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || time.Since(turn.LastAt) < 4*time.Second {
+		sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || sp.now().Sub(turn.LastAt) < 4*time.Second {
 		sp.mu.Unlock()
 		return
 	}
@@ -131,48 +183,73 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			break
 		}
 	}
-	msg, kind := routerScreenError(rr.Text, replied)
-	if msg != "" && private {
-		msg = "Agent API error"
-		if kind == stopPayload {
-			msg = "413 Payload Too Large"
-		}
-	}
-	if msg == "" {
+	rawMsg, _ := routerScreenError(rr.Text, replied)
+	if rawMsg == "" {
 		if sp.finishRouterTurnLocked(turn) {
 			sp.routerProblem = ""
 		}
 		return
 	}
+	class, kind := classifyRouterFailure(rawMsg)
+	locked429 := isLockedAccount429(rawMsg)
+	waits := routerRetrySchedule(class)
+	retryable := len(waits) > 0
 
-	if kind.retryable() && !turn.RetryAt.IsZero() {
-		if sp.routerSwitch == nil && !time.Now().Before(turn.RetryAt) {
+	msg := rawMsg
+	if private {
+		msg = "Agent API error"
+		if kind == stopPayload {
+			msg = "413 Payload Too Large"
+		}
+	}
+
+	now := sp.now()
+	if retryable && !turn.RetryAt.IsZero() {
+		if sp.routerSwitch == nil && !now.Before(turn.RetryAt) {
 			sp.retryRouterLocked(ctx, turn)
 		}
 		return
 	}
-	canRetry := kind.retryable() && turn.Retries < len(routerRetryWait)
+	canRetry := retryable && turn.Retries < len(waits)
 	if !canRetry && turn.Alerted && turn.FailReason == msg {
 		return
 	}
 	next := *turn
 	next.Failed, next.FailReason = true, msg
 	next.Alerted = !canRetry
-	now := time.Now()
-	notice := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "error"}
+	var notice *Entry
 	if canRetry {
-		wait := routerRetryWait[turn.Retries]
+		wait := waits[turn.Retries]
 		next.RetryAt = now.Add(wait)
-		notice.Text = fmt.Sprintf("Collie 处理消息时遇到 API 错误（%s），%s后自动重试", msg, waitText(wait))
-		if turn.Retries > 0 {
-			notice.Tone = "info"
+		log.Printf("router %s error (%d/%d), retrying in %s: %s", class.logLabel(), turn.Retries+1, len(waits), wait, msg)
+		// Preserve immediate visibility for session-bound/locked account 429;
+		// keep ordinary transient retries silent so main chat is not spammed.
+		if locked429 && turn.Retries == 0 {
+			notice = &Entry{
+				ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "error",
+				Text: fmt.Sprintf("Collie 处理消息时遇到 API 错误（%s），%s后自动重试", msg, waitText(wait)),
+			}
 		}
 	} else {
 		next.RetryAt = time.Time{}
-		notice.Ref = routerName
-		notice.Text = "Collie 出错了：" + msg + "。可以在终端里让它继续，或点「换 Agent 重试」。"
-		if kind == stopPayload {
-			notice.Text = "Collie " + routerPayloadStopNotice
+		attempts := turn.Retries
+		if class == routerErrPermanent {
+			attempts = 0
+		}
+		log.Printf("router %s error surfaced (retries=%d): %s", class.logLabel(), attempts, msg)
+		text := formatRouterErrorNotice(rawMsg, msg, kind, class, attempts, private)
+		dup := false
+		for i := len(sp.st.Entries) - 1; i >= 0 && i >= len(sp.st.Entries)-6; i-- {
+			if e := sp.st.Entries[i]; e.Role == "event" && e.Ref == routerName && e.Tone == "error" && e.Text == text && now.Sub(e.At) < 10*time.Minute {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			notice = &Entry{
+				ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Ref: routerName, Tone: "error",
+				Text: text,
+			}
 		}
 	}
 	progress := routerProgress{turn: &next, fresh: sp.routerFresh}
@@ -182,10 +259,21 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	}
 	progress.publish(sp)
 	sp.routerProblem = next.problem()
-	sp.appendEntryLocked(notice)
+	if notice != nil {
+		sp.appendEntryLocked(notice)
+	} else {
+		sp.changed()
+	}
+	if canRetry {
+		sp.scheduleRouterDebounceWakeLocked(next.RetryAt.Sub(now), now)
+	}
 }
 
-var routerRetryWait = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}
+var (
+	routerRetryWait       = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}
+	routerQuickRetryWait  = []time.Duration{2 * time.Second, 5 * time.Second}
+	routerRegionRetryWait = []time.Duration{2500 * time.Millisecond}
+)
 
 const routerRetryMark = "[collie] Your last turn stopped"
 
@@ -201,7 +289,7 @@ func (sp *Super) retryRouterLocked(ctx context.Context, turn *routerTurn) {
 	next := *turn
 	next.Retries++
 	next.RetryAt = time.Time{}
-	next.LastAt = time.Now()
+	next.LastAt = sp.now()
 	if !sp.saveRouterProgressLocked(&next, sp.routerFresh) {
 		return
 	}

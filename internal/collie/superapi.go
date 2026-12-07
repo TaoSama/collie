@@ -20,6 +20,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/read", s.superRead)
 	api("POST /api/super/read", s.superRead)
 	api("POST /api/super/say", s.superSay)
+	api("POST /api/super/typing", s.superTyping)
 	api("POST /api/super/receipts", s.superReceiptAction)
 	api("POST /api/super/reply", s.superReply)
 	api("POST /api/super/reply-files", s.stageReplyFile)
@@ -202,6 +203,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
+	wasPaused := sp.st.Settings.Paused
 	if body.Settings != nil {
 		ns := *body.Settings
 		if _, ok := kinds[ns.RouterKind]; !ok {
@@ -273,7 +275,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	sp.changed()
 	settings, policies := sp.st.Settings, sp.st.Policies
+	unpaused := wasPaused && !settings.Paused
 	sp.mu.Unlock()
+	if unpaused {
+		sp.wakeRouterLoop()
+	}
 
 	if body.Policies != nil && s.ext != nil {
 		s.ext.pushSettings() // an ignored source has its requests no longer marked 在做了
