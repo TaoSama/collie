@@ -186,6 +186,7 @@ collieApp.register(function* (shared) {
   }
 
   const head = $(".d-head", view);
+  const decided = globalThis.document?.getElementById?.("decided") || null;
   let observedUpdateBar = null;
   function syncLayoutMetrics() {
     const rootStyle = globalThis.document?.documentElement?.style;
@@ -216,6 +217,10 @@ collieApp.register(function* (shared) {
     const ubHeight = ub && !ub.hidden ? Math.ceil(ub.getBoundingClientRect?.().height || 0) : 0;
     if (ubHeight > 0) rootStyle?.setProperty?.("--update-bar-h", ubHeight + "px");
     else rootStyle?.removeProperty?.("--update-bar-h");
+    const dec = decided || globalThis.document?.getElementById?.("decided") || null;
+    const decHeight = dec && !dec.hidden ? Math.ceil(dec.getBoundingClientRect?.().height || 0) : 0;
+    if (decHeight > 0) rootStyle?.setProperty?.("--decided-h", decHeight + "px");
+    else rootStyle?.removeProperty?.("--decided-h");
   }
 
   function syncSize() {
@@ -225,9 +230,10 @@ collieApp.register(function* (shared) {
   }
 
   const observer = new ResizeObserver(syncSize);
-  for (const el of [view, head, $(".crew-strip", view), $("#super-search"), composer]) if (el) observer.observe(el);
-  if (typeof MutationObserver === "function" && globalThis.document?.body) {
-    new MutationObserver(syncLayoutMetrics).observe(globalThis.document.body, { childList: true });
+  for (const el of [view, head, $(".crew-strip", view), $("#super-search"), composer, decided]) if (el) observer.observe(el);
+  if (typeof MutationObserver === "function") {
+    if (globalThis.document?.body) new MutationObserver(syncLayoutMetrics).observe(globalThis.document.body, { childList: true });
+    if (decided) new MutationObserver(syncLayoutMetrics).observe(decided, { attributes: true, attributeFilter: ["hidden"] });
   }
   syncLayoutMetrics();
   narrowMQ.addEventListener("change", syncSize);
