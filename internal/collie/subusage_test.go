@@ -1515,6 +1515,84 @@ func TestSubUsageAgySlowSupplementDoesNotDropCompleteSummary(t *testing.T) {
 	}
 }
 
+func TestSubUsageAgyPartialSummaryWaitsForMissingPartner5H(t *testing.T) {
+	home := t.TempDir()
+	now := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	_ = os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o700)
+	_ = os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		[]byte(fmt.Sprintf(`{"token":{"access_token":"ya29.partner-backfill","expiry":%q},"id_token_email":"u@example.com"}`, now.Add(time.Hour).Format(time.RFC3339))), 0o600)
+
+	gemReset := now.Add(4 * time.Hour).Format(time.RFC3339)
+	weekReset := now.Add(120 * time.Hour).Format(time.RFC3339)
+	partnerReset := now.Add(5 * time.Hour).Format(time.RFC3339)
+
+	var modelsDelay atomic.Int64
+	modelsDelay.Store(int64(100 * time.Millisecond))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			fmt.Fprint(w, `{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj"}`)
+		case "/v1internal:retrieveUserQuotaSummary":
+			// Summary carries Gemini 5H (with resetTime), Gemini 7D, and Partner 7D,
+			// intentionally omitting the entire Partner 5H window.
+			fmt.Fprintf(w, `{"groups":[
+				{"displayName":"Gemini Models","buckets":[
+					{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.8,"resetTime":%q},
+					{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.6,"resetTime":%q}
+				]},
+				{"displayName":"Claude and GPT models","buckets":[
+					{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.7,"resetTime":%q}
+				]}
+			]}`, gemReset, weekReset, weekReset)
+		case "/v1internal:fetchAvailableModels":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Duration(modelsDelay.Load())):
+				fmt.Fprintf(w, `{"models":{"claude-opus-4-6":{"quotaInfo":{"remainingFraction":0.9,"resetTime":%q}}}}`, partnerReset)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	c := newSubUsageCollector(home, nil)
+	c.client = srv.Client()
+	c.now = func() time.Time { return now }
+	c.agyURLs = []string{srv.URL}
+
+	// Production provider budget: waits for 100ms models to backfill missing Partner 5H and returns 4 rows.
+	ctxA, cancelA := context.WithTimeout(context.Background(), subUsageProviderWait)
+	defer cancelA()
+	resA := c.probeOne(ctxA, "antigravity", "", "")
+	if resA.Account == nil || resA.Account.Status != "ok" || len(resA.Account.Windows) != 4 {
+		t.Fatalf("missing Partner 5H with 100ms models should merge 4 rows, got %+v", resA.Account)
+	}
+	wantLabels := []string{"5H", "7D", "Partner 5H", "Partner 7D"}
+	for i, want := range wantLabels {
+		if resA.Account.Windows[i].Label != want {
+			t.Fatalf("window %d label = %q, want %q (all=%+v)", i, resA.Account.Windows[i].Label, want, resA.Account.Windows)
+		}
+	}
+	if resA.Account.Windows[2].ResetsAt != partnerReset {
+		t.Fatalf("Partner 5H ResetsAt = %q, want %q", resA.Account.Windows[2].ResetsAt, partnerReset)
+	}
+
+	// Tight budget (<= 2s remaining) with slow models cancels immediately and preserves the 3 summary rows.
+	modelsDelay.Store(int64(2 * time.Second))
+	ctxB, cancelB := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancelB()
+	t0 := time.Now()
+	resB := c.probeOne(ctxB, "antigravity", "", "")
+	if ctxB.Err() != nil {
+		t.Fatalf("tight budget case exhausted ctx: %v", ctxB.Err())
+	}
+	if resB.Account == nil || resB.Account.Status != "ok" || len(resB.Account.Windows) != 3 {
+		t.Fatalf("tight budget with slow models should preserve 3 summary rows, got %+v", resB.Account)
+	}
+	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
+		t.Fatalf("tight budget waited %v, expected immediate cancel when <=2s remains", elapsed)
+	}
+}
+
 func TestSubUsageGeminiExhaustedStillRendersFourRows(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	now := time.Date(2026, 12, 7, 16, 0, 0, 0, loc)

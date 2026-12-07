@@ -637,14 +637,22 @@ func agySummaryHasQuota(wins []subUsageWindow) bool {
 }
 
 // agyOptionalBackfillWait returns how long to wait for fetchAvailableModels to
-// backfill missing reset times once summary already provided Gemini quota.
-// Returns 0 (cancel immediately) when Gemini 5H already carries a reset time or
+// backfill a missing Partner 5H window or missing Gemini 5H reset time once
+// summary already provided Gemini quota. Returns 0 (cancel immediately) when
+// summary already carries both Gemini 5H (with reset time) and Partner 5H, or
 // when remaining budget cannot afford cross-node RTT overhead.
 func agyOptionalBackfillWait(ctx context.Context, wins []subUsageWindow) time.Duration {
+	var hasGemReset, hasPartner5H bool
 	for _, w := range wins {
 		if w.Kind == "gemini_five_hour" && w.ResetsAt != "" {
-			return 0
+			hasGemReset = true
 		}
+		if w.Kind == "partner_five_hour" {
+			hasPartner5H = true
+		}
+	}
+	if hasGemReset && hasPartner5H {
+		return 0
 	}
 	dl, ok := ctx.Deadline()
 	if !ok {
