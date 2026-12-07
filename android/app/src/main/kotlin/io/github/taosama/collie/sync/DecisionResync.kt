@@ -3,7 +3,11 @@ package io.github.taosama.collie.sync
 import android.util.Log
 import io.github.taosama.collie.data.HubHttpException
 import io.github.taosama.collie.data.PendingDecision
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -128,6 +132,88 @@ internal fun CompanionRuntime.refreshDecisionsOnForeground(session: PairedSessio
     }
 }
 
+/**
+ * Shares an in-flight `Feed.SUPER` read across callers within the same [PairedSession] (for example,
+ * foreground resume and cold-reconnect `requestSync()`). If one waiter cancels, the HTTP call stays
+ * alive for remaining waiters; once the last waiter cancels or the session ends, it cancels at once.
+ */
+internal class SharedSuperRead(private val scope: CoroutineScope) {
+    private val lock = Any()
+    private var active: Entry? = null
+
+    private class Entry(
+        val session: PairedSession,
+        val deferred: Deferred<JSONObject>,
+        var waiters: Int = 0,
+    )
+
+    suspend fun await(session: PairedSession, read: suspend () -> JSONObject): JSONObject {
+        var stale: Deferred<JSONObject>? = null
+        val entry = synchronized(lock) {
+            val current = active?.takeIf { it.session === session && it.deferred.isActive }
+            if (current != null) {
+                current.waiters++
+                current
+            } else {
+                stale = active?.takeIf { it.session !== session }?.deferred
+                lateinit var created: Entry
+                val deferred = scope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        read()
+                    } finally {
+                        synchronized(lock) {
+                            if (active === created) active = null
+                        }
+                    }
+                }
+                created = Entry(session, deferred, waiters = 1)
+                active = created
+                created
+            }
+        }
+        stale?.cancel()
+        entry.deferred.start()
+        return try {
+            entry.deferred.await()
+        } catch (error: CancellationException) {
+            val shouldCancel = synchronized(lock) {
+                entry.waiters--
+                if (entry.waiters <= 0) {
+                    if (active === entry) active = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldCancel) entry.deferred.cancel()
+            throw error
+        }
+    }
+
+    fun cancel(session: PairedSession? = null) {
+        val toCancel = synchronized(lock) {
+            val current = active ?: return
+            if (session != null && current.session !== session) return
+            active = null
+            current.deferred
+        }
+        toCancel.cancel()
+    }
+
+    fun cancelUnless(session: PairedSession?) {
+        val toCancel = synchronized(lock) {
+            val current = active ?: return
+            if (session != null && current.session === session) return
+            active = null
+            current.deferred
+        }
+        toCancel.cancel()
+    }
+}
+
+internal suspend fun CompanionRuntime.readSuper(session: PairedSession): JSONObject =
+    superRead.await(session) { fetch.read(session.credentials, Feed.SUPER) }
+
 internal suspend fun CompanionRuntime.refreshPending(session: PairedSession, id: String): PendingDecision? {
     refreshDecisions(session, DecisionSource.CHECK)
     return state.value.takeIf { it.scopeKey == session.scope }?.dashboard?.pending?.find { it.id == id }
@@ -137,7 +223,7 @@ internal enum class DecisionSource { STREAM, RESYNC, CHECK }
 
 internal suspend fun CompanionRuntime.refreshDecisions(session: PairedSession, source: DecisionSource): Boolean {
     val version = nextVersion(session)
-    return applyDecisions(session, version, fetch.read(session.credentials, Feed.SUPER), source)
+    return applyDecisions(session, version, readSuper(session), source)
 }
 
 /**

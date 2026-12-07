@@ -82,6 +82,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     private val refreshLock = Mutex()
     private val readSync = ReadSyncQueue(appScope) { runQueuedReadSync() }
     internal val foregroundRefresh = ForegroundDecisionRefresh(appScope)
+    internal val superRead = SharedSuperRead(appScope)
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
     internal val keepAliveRunning = keepAlive.running
@@ -246,7 +247,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
                 val results = withTimeoutOrNull(36_000L) {
                     coroutineScope {
                         val overviewRead = async { fetch.readOverview(session.credentials) }
-                        apply(session, core, fetch.readCore(session.credentials))
+                        apply(session, core, fetch.readCore(session.credentials) { readSuper(session) })
                         apply(session, overview, overviewRead.await())
                         val details = nextVersion(session)
                         withTimeoutOrNull(6_000L) {
@@ -403,6 +404,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         if (paired.value !== session) return@withLock
         paired.value = null
         foregroundRefresh.cancel(session)
+        superRead.cancel(session)
         var message = text
         try {
             credentials.clear()

@@ -16,8 +16,11 @@ import java.io.IOException
 import java.time.Instant
 
 internal class HubSnapshotSync(private val api: HubApi) {
-    suspend fun readCore(credentials: HubCredentials) = coroutineScope {
-        val superView = async { read(credentials, Feed.SUPER) }
+    suspend fun readCore(
+        credentials: HubCredentials,
+        readSuper: (suspend () -> JSONObject)? = null,
+    ) = coroutineScope {
+        val superView = async { readSuper?.invoke() ?: read(credentials, Feed.SUPER) }
         val state = async { read(credentials, Feed.STATE) }
         mapOf(Feed.SUPER to superView.await(), Feed.STATE to state.await())
     }
