@@ -139,6 +139,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			progress = &routerProgress{turn: turn.withoutRejected(), fresh: sp.routerFresh}
 		}
 	}
+	clearRegion := sp.replacingRegionProblemLocked(progress)
 	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
@@ -187,7 +188,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			w.clearResume()
 		}
 	}
-	sp.syncRouterProblemLocked(progress)
+	sp.syncRouterProblemLocked(progress, clearRegion)
 	if notice != nil {
 		sp.appendEntryLocked(notice)
 	} else {

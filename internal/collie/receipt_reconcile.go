@@ -27,6 +27,7 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 	if late {
 		progress = sp.lateRouterProgressLocked(t)
 	}
+	clearRegion := sp.replacingRegionProblemLocked(progress)
 	if sp.updateDeliveryStateLocked([]*Trigger{t}, nil, nil, progress, func(next *Trigger) {
 		r := *next.Receipt
 		r.Confirmed = &now
@@ -41,7 +42,7 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 	}) {
 		if late {
 			sp.rememberReceiptLocked(t)
-			sp.syncRouterProblemLocked(progress)
+			sp.syncRouterProblemLocked(progress, clearRegion)
 		}
 		sp.changed()
 	}
