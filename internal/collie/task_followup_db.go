@@ -2,6 +2,9 @@ package collie
 
 import (
 	"encoding/json"
+	"log"
+	"path/filepath"
+	"time"
 )
 
 func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Thread, decision *Entry) error {
@@ -45,4 +48,113 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 		sp.notifySubscribersLocked()
 	}
 	return nil
+}
+
+func (sp *Super) markTasksArchived(paths []string, now time.Time) error {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.markTasksArchivedLocked(paths, now)
+}
+
+func (sp *Super) markTasksArchivedLocked(paths []string, now time.Time) error {
+	if sp.st == nil || sp.st.TaskFollowups == nil || len(paths) == 0 {
+		return nil
+	}
+	updated := make([]*TaskFollowup, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		if _, dup := seen[path]; dup {
+			continue
+		}
+		seen[path] = struct{}{}
+		current := sp.st.TaskFollowups[path]
+		if current == nil || current.ClosedAt.IsZero() || current.Outcome != taskOutcomeDone || !current.ArchivedAt.IsZero() {
+			continue
+		}
+		next := *current
+		next.ArchivedAt = now
+		updated = append(updated, &next)
+	}
+	if len(updated) == 0 {
+		return nil
+	}
+	if sp.db != nil {
+		tx, err := sp.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, task := range updated {
+			data, err := json.Marshal(task)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO task_followups(path,data) VALUES(?,?)
+				ON CONFLICT(path) DO UPDATE SET data=excluded.data`, task.Path, string(data)); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	for _, task := range updated {
+		sp.st.TaskFollowups[task.Path] = task
+	}
+	return nil
+}
+
+// syncArchivedTasksLocked persists ArchivedAt for any closed done task whose
+// Markdown file has already moved exclusively into tasks/done/ on disk.
+func (sp *Super) syncArchivedTasksLocked(now time.Time) {
+	if sp.st == nil || len(sp.st.TaskFollowups) == 0 {
+		return
+	}
+	var paths []string
+	dir := sp.memDir()
+	for _, task := range sp.st.TaskFollowups {
+		if task.ClosedAt.IsZero() || task.Outcome != taskOutcomeDone || !task.ArchivedAt.IsZero() {
+			continue
+		}
+		if taskArchivedOnDisk(dir, task.Path) {
+			paths = append(paths, task.Path)
+		}
+	}
+	if len(paths) > 0 {
+		if err := sp.markTasksArchivedLocked(paths, now); err != nil {
+			log.Printf("persist archived task state: %v", err)
+		}
+	}
+}
+
+// markArchivedFromDir persists ArchivedAt using directory listings already
+// collected by callers such as tasksDigest, avoiding redundant filesystem stat calls.
+func (sp *Super) markArchivedFromDir(openNames, doneNames map[string]struct{}, now time.Time) {
+	if len(doneNames) == 0 {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil || len(sp.st.TaskFollowups) == 0 {
+		return
+	}
+	var paths []string
+	for _, task := range sp.st.TaskFollowups {
+		if task.ClosedAt.IsZero() || task.Outcome != taskOutcomeDone || !task.ArchivedAt.IsZero() {
+			continue
+		}
+		base := filepath.Base(task.Path)
+		if _, inDone := doneNames[base]; !inDone {
+			continue
+		}
+		if _, inOpen := openNames[base]; inOpen {
+			continue
+		}
+		paths = append(paths, task.Path)
+	}
+	if len(paths) > 0 {
+		if err := sp.markTasksArchivedLocked(paths, now); err != nil {
+			log.Printf("persist archived task state: %v", err)
+		}
+	}
 }

@@ -12,6 +12,7 @@ collieApp.register(function* (shared) {
     get prefetchTasks() { return prefetchTasks; },
     get findDeliveryTitle() { return findDeliveryTitle; },
     get taskMemoryChanged() { return taskMemoryChanged; },
+    get tasksVersionChanged() { return tasksVersionChanged; },
     get resetTaskPanel() { return resetTaskPanel; },
     get toggleTaskPanel() { return toggleTaskPanel; },
     get syncTaskPanel() { return syncTaskPanel; },
@@ -24,7 +25,7 @@ collieApp.register(function* (shared) {
   // memory/tasks/*.md, with the workers on each, floating beside the chat.
   // TASK_REFRESH_MS: how stale the task files may get while the panel is open.
   const TASK_REFRESH_MS = 10e3;
-  let taskFiles = null, taskAt = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
+  let taskFiles = null, taskAt = 0, taskFreshness = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
   let taskTab = "active", taskScrollRestore = 0, taskPanelLayer = 0;
   const foldedTaskGroups = new Set();
@@ -53,15 +54,26 @@ collieApp.register(function* (shared) {
     const { controlsHTML, pinHTML, pinHintHTML } = shared.taskDock;
     const detail = shared.leaderDetailHTML(controlsHTML(true), pinHintHTML);
     if (detail) return detail;
-    const pend = new Set((0, shared.activePending)().map((p) => p.task));
+    const pendingList = (0, shared.activePending)();
+    const pendingIds = new Set(pendingList.map((p) => p.id));
+    const pend = new Set(pendingList.map((p) => p.task));
+    const tasksFresh = typeof taskFreshness === "number" ? taskFreshness : 0;
+    const supFresh = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
+    const pendingAuthoritative = supFresh > 0 && (!tasksFresh || supFresh >= tasksFresh);
+    const allWorkers = typeof shared.sup !== "undefined" ? shared.sup?.workers : null;
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
       const t = taskParseCache.get(f.name, f.text), ws = (0, shared.taskWorkers)(f.text).filter((w) => !w.ended);
       const followup = taskFollowup[f.name];
-      const state = followup?.decision || ws.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(shared.workerBusy) ? "work"
-        : t.phase === "ask" && !(followup?.waiting && followup.last_decision) ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
-      return { f, t, ws, state, followup, projects: f.projects };
-    }).sort((a, b) => TASK_ORDER.indexOf(a.state) - TASK_ORDER.indexOf(b.state));
-    const row = ({ f, t, ws, state, followup }, projectNames) => {
+      const rawDecision = followup?.decision || "";
+      const activeDecision = window.collieTasks.activeTaskDecision(followup, pendingIds, pendingAuthoritative);
+      const hasSettledDecision = Boolean((followup?.waiting && followup.last_decision) || (rawDecision && !activeDecision));
+      const sortWorkers = window.collieTasks.boundTaskWorkers(followup, allWorkers ?? ws, ws);
+      const needsHuman = Boolean(activeDecision || sortWorkers.some((w) => (0, shared.workerStatus)(w) === "blocked"));
+      const state = needsHuman || ws.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(shared.workerBusy) ? "work"
+        : t.phase === "ask" && !hasSettledDecision ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
+      return { f, t, ws, state, needsHuman, activeDecision, followup, projects: f.projects };
+    }).sort(window.collieTasks.compareActiveTasks);
+    const row = ({ f, t, ws, state, activeDecision, followup }, projectNames) => {
       const st = TASK_STATE[state];
       const sum = t.next ? [globalThis.CollieI18n?.t("task.next") ?? "下一步", t.next] : t.goal ? [globalThis.CollieI18n?.t("task.goal") ?? "目标", t.goal] : null;
       const meta = t.title !== t.slug ? `<span class="tp-slug mono">${(0, shared.esc)(t.slug)}</span>` : "";
@@ -70,7 +82,7 @@ collieApp.register(function* (shared) {
         ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(shared.esc).join(" / ")}</div>` : ""}
         ${sum ? `<div class="tp-sum"><span class="tp-k">${(0, shared.esc)(sum[0])}</span>${(0, shared.esc)(sum[1])}</div>` : ""}
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}</div>
-        <div class="tp-follow">${taskFollowupHTML(followup, f.name)}</div></div>`;
+        <div class="tp-follow">${taskFollowupHTML(followup, f.name, activeDecision)}</div></div>`;
     };
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
     const goals = (0, shared.taskGoals)();
@@ -91,7 +103,8 @@ collieApp.register(function* (shared) {
     const doneHTML = () => {
       const link = shared.sup.workbench === true ? `<a class="tp-workbench" href="${window.collieWorkbenchShell.completedTasksPath}">${(0, shared.esc)(globalThis.CollieI18n?.t("task.viewWorkbench") ?? "在工作台「今天」查看")}${(0, shared.ico)("arrow-up-right")}</a>` : "";
       const delivery = collieTaskDelivery.action();
-      const groups = window.collieTasks.groupsHTML(done?.tasks || [], taskTab, foldedTaskGroups,
+      const doneTasks = [...(done?.tasks || [])].sort(window.collieTasks.compareCompletedTasks);
+      const groups = window.collieTasks.groupsHTML(doneTasks, taskTab, foldedTaskGroups,
         (item, projects) => window.collieTasks.doneRow(item, projects, shared.esc, delivery), shared.esc);
       const notice = done?.error ? (0, shared.esc)(globalThis.CollieI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.CollieI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…");
       return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
@@ -99,28 +112,29 @@ collieApp.register(function* (shared) {
     const content = taskTab === "goals" ? goals.html : isDone ? shared.leaderListHTML(true) + doneHTML() : shared.leaderListHTML() + activeHTML();
     return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
   }
-  function taskFollowupHTML(f, path) {
+  function taskFollowupHTML(f, path, activeDecision) {
     const delivery = collieTaskDelivery.action();
     const memory = window.collieTasks.memoryAction(path, shared.esc,
       globalThis.CollieI18n?.t("task.openInMem", { name: path }) ?? `在记忆里打开 ${path}`);
     if (!f) return `<div class="tp-followup">${(0, shared.esc)(globalThis.CollieI18n?.t("task.followupNone") ?? "待补跟进")}</div><div class="tp-actions">${delivery}${memory}</div>`;
     const owner = f.owner || "Collie";
+    const decision = activeDecision === undefined ? (f.decision || "") : activeDecision;
     const state = {
       review: globalThis.CollieI18n?.t("task.followupReview", { owner }) ?? `${owner} 核查中`,
       stalled: globalThis.CollieI18n?.t("task.followupStalled", { owner }) ?? `${owner} 核查中 · 疑似卡住`,
       offline: globalThis.CollieI18n?.t("task.followupOffline", { owner }) ?? `${owner} 跟进 · 离线待核`,
-      waiting: f.decision ? (globalThis.CollieI18n?.t("task.followupWait") ?? "等你处理") : (globalThis.CollieI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`),
+      waiting: decision ? (globalThis.CollieI18n?.t("task.followupWait") ?? "等你处理") : (globalThis.CollieI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`),
     };
-    const question = f.decision || (f.waiting && f.last_decision);
+    const question = decision || (f.waiting && f.last_decision) || f.decision;
     // The server encodes the time with the Hub's offset. Keep its wall time.
     const when = f.next_at?.slice(0, 16).replace("T", " ");
-    const whenText = when ? (f.status === "waiting" && f.decision
+    const whenText = when ? (f.status === "waiting" && decision
       ? (globalThis.CollieI18n?.t("task.remindAgain", { when }) ?? `${when} 再提醒`)
       : (globalThis.CollieI18n?.t("task.checkAgain", { when }) ?? `${when} 再查`)) : "";
     const line = [state[f.status] || (globalThis.CollieI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`), whenText, f.detail].filter(Boolean);
     return `<div class="tp-followup">${(0, shared.esc)(line.join(" · "))}</div>
       <div class="tp-actions">
-        ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${(0, shared.esc)(question)}">${(0, shared.esc)(f.decision ? (globalThis.CollieI18n?.t("task.openQuestion") ?? "打开原问题") : (globalThis.CollieI18n?.t("task.viewQuestion") ?? "查看原问题"))}</button>` : ""}
+        ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${(0, shared.esc)(question)}">${(0, shared.esc)(decision ? (globalThis.CollieI18n?.t("task.openQuestion") ?? "打开原问题") : (globalThis.CollieI18n?.t("task.viewQuestion") ?? "查看原问题"))}</button>` : ""}
         <button type="button" class="chip tp-chip" data-task-remind>${(0, shared.esc)(globalThis.CollieI18n?.t("task.changeRemind") ?? "改提醒时间")}</button>${delivery}${memory}
       </div>`;
   }
@@ -202,6 +216,7 @@ collieApp.register(function* (shared) {
     taskLoad = taskFiles = null;
     taskFollowup = {};
     taskAt = 0;
+    taskFreshness = 0;
     taskTimezone = taskErr = "";
   }
   function taskMemoryChanged(path) {
@@ -215,6 +230,18 @@ collieApp.register(function* (shared) {
     clearTaskSnapshot();
     prefetchTasks();
     renderTaskPanel();
+  }
+  function tasksVersionChanged() {
+    if (!taskAuthenticated) return;
+    if (!taskPanel.hidden || shared.view === "collie") {
+      loadTasks(true);
+      taskCompletions.refresh(true);
+      return;
+    }
+    taskAt = 0;
+    taskFreshness = 0;
+    if (shared.view === "wb" && shared.sup.workbench === true) taskCompletions.refresh(true);
+    else taskCompletions.invalidate?.();
   }
   function resetTaskPanel() {
     taskAuthenticated = false;
@@ -230,6 +257,7 @@ collieApp.register(function* (shared) {
   function loadTasks(force = false) {
     if (taskLoad && !force) return taskLoad;
     // A reminder write needs a fresh read even if an older refresh is in flight.
+    const reqFreshness = typeof shared.nextFreshness === "function" ? shared.nextFreshness() : Date.now();
     const signal = AbortSignal.timeout(TASK_REFRESH_MS);
     const request = (0, shared.api)("/api/super/memory?area=tasks", { signal }).then((data) => {
       if (taskLoad !== request) return;
@@ -238,6 +266,7 @@ collieApp.register(function* (shared) {
       taskParseCache.retain(taskFiles);
       taskFollowup = data.followup || {};
       taskTimezone = data.timezone || "";
+      taskFreshness = reqFreshness;
       taskErr = "";
     }).catch((err) => {
       if (taskLoad === request) taskErr = err.message;

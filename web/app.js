@@ -331,7 +331,7 @@ collieApp.register(function* (shared) {
     const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();
     if (ses.status === "rejected" && !fromSnap && !offlineSnap) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
-    if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); }
+    if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); if (typeof shared.markSupFresh === "function") shared.markSupFresh(); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); }
     if (ses.status === "fulfilled" && shared.draftsSignedOut) {
       shared.draftSession = (0, shared.openDraftSession)();
       shared.draftsSignedOut = false;

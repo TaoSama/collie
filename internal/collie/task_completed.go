@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,24 +40,39 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 	}
 	sp.mu.Unlock()
 	tasks := make([]completedTask, 0, len(closures))
+	var newlyArchived []string
 	dir := sp.memDir()
 	for _, task := range closures {
-		// An archive only counts once its source is gone. A task moved back
-		// into the open folder no longer belongs in the completed list.
-		if _, err := os.Lstat(filepath.Join(dir, task.Path)); !os.IsNotExist(err) {
+		openDisk := filepath.Join(dir, task.Path)
+		openInfo, openErr := os.Lstat(openDisk)
+		openExists := openErr == nil && openInfo.Mode().IsRegular()
+		archivePath := taskArchivePath(task.Path)
+		archiveDisk := filepath.Join(dir, archivePath)
+		archiveInfo, archiveErr := os.Lstat(archiveDisk)
+		archiveExists := archiveErr == nil && archiveInfo.Mode().IsRegular()
+		var path, disk string
+		switch {
+		case archiveExists && os.IsNotExist(openErr):
+			path, disk = archivePath, archiveDisk
+			if task.ArchivedAt.IsZero() {
+				newlyArchived = append(newlyArchived, task.Path)
+			}
+		case task.ArchivedAt.IsZero() && openExists && os.IsNotExist(archiveErr):
+			// Include immediately once ClosedAt commits, before the Router moves the file into done/.
+			path, disk = task.Path, openDisk
+		default:
 			continue
 		}
-		path := taskArchivePath(task.Path)
-		archive := filepath.Join(dir, path)
-		info, err := os.Lstat(archive)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		body, err := os.ReadFile(archive)
+		body, err := os.ReadFile(disk)
 		if err != nil {
 			continue
 		}
 		tasks = append(tasks, completedTask{Path: path, Title: completedTaskTitle(path, string(body)), At: task.ClosedAt, Projects: task.Projects})
+	}
+	if len(newlyArchived) > 0 {
+		if err := sp.markTasksArchived(newlyArchived, time.Now()); err != nil {
+			log.Printf("persist archived task state: %v", err)
+		}
 	}
 	slices.SortFunc(tasks, func(a, b completedTask) int {
 		if byTime := b.At.Compare(a.At); byTime != 0 {
@@ -65,6 +81,14 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 		return strings.Compare(a.Path, b.Path)
 	})
 	return tasks
+}
+
+func taskArchivedOnDisk(memDir, path string) bool {
+	if _, err := os.Lstat(filepath.Join(memDir, path)); !os.IsNotExist(err) {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(memDir, taskArchivePath(path)))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func taskArchivePath(path string) string { return "tasks/done/" + filepath.Base(path) }

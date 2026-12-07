@@ -335,6 +335,8 @@ func (s *Server) tasksDigest() string {
 	h := fnv.New64a()
 	base := filepath.Join(s.sup.memDir(), "tasks")
 	var buf [8]byte
+	openNames := map[string]struct{}{}
+	doneNames := map[string]struct{}{}
 	for _, sub := range []string{"", "done"} {
 		dir := base
 		if sub != "" {
@@ -352,6 +354,13 @@ func (s *Server) tasksDigest() string {
 			if err != nil {
 				continue
 			}
+			if info.Mode().IsRegular() {
+				if sub == "" {
+					openNames[e.Name()] = struct{}{}
+				} else {
+					doneNames[e.Name()] = struct{}{}
+				}
+			}
 			_, _ = h.Write([]byte(sub))
 			_, _ = h.Write([]byte{0})
 			_, _ = h.Write([]byte(e.Name()))
@@ -362,6 +371,7 @@ func (s *Server) tasksDigest() string {
 			_, _ = h.Write(buf[:])
 		}
 	}
+	s.sup.markArchivedFromDir(openNames, doneNames, now)
 	val := fmt.Sprintf("%d:%016x", ver, h.Sum64())
 	s.tasksDigestVer = ver
 	s.tasksDigestAt = now

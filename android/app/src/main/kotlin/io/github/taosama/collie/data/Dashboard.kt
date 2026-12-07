@@ -100,6 +100,7 @@ data class TaskItem(
     val decision: String = "",
     val machineId: String = "",
     val long: Boolean = false,
+    val createdAt: Instant? = null,
     val updatedAt: Instant? = null,
     val nextAt: Instant? = null,
     val delivery: DeliveryItem? = null,

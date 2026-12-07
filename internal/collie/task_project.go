@@ -74,19 +74,24 @@ func (sp *Super) taskProjectSnapshots(files []*memFile) []taskProjectSnapshot {
 		snapshot := taskProjectSnapshot{file: file}
 		task := sp.st.TaskFollowups[file.Name]
 		names := map[string]*Worker{}
-		for _, name := range taskWorkerWords.FindAllString(file.Text, -1) {
-			if worker := sp.st.Workers[name]; worker != nil {
-				names[name] = worker
-			}
-		}
 		var bound *Worker
 		if task != nil {
 			snapshot.version = task.Version
-			file.Projects = task.Projects
+			file.Projects = mergeTaskProjects(task.Projects)
 			bound = sp.taskWorkerLocked(task)
 			if bound != nil {
 				names[bound.Name] = bound
-			} else if task.Worker != "" {
+			}
+		}
+		// Prefer the bound worker and persisted projects so mentioning another
+		// worker in Markdown notes cannot move the task across project groups.
+		if bound == nil && len(file.Projects) == 0 {
+			for _, name := range taskWorkerWords.FindAllString(file.Text, -1) {
+				if worker := sp.st.Workers[name]; worker != nil {
+					names[name] = worker
+				}
+			}
+			if task != nil && task.Worker != "" {
 				delete(names, task.Worker) // the name now belongs to another launch
 			}
 		}
@@ -172,11 +177,16 @@ func (s *Server) enrichTaskPanelProjects(ctx context.Context, files []*memFile) 
 	defer sp.mu.Unlock()
 	for _, snapshot := range snapshots {
 		task := sp.st.TaskFollowups[snapshot.file.Name]
-		if task == nil || !task.ClosedAt.IsZero() || task.Version != snapshot.version || slices.Equal(task.Projects, snapshot.file.Projects) {
+		if task == nil || !task.ClosedAt.IsZero() {
+			continue
+		}
+		merged := mergeTaskProjects(task.Projects, snapshot.file.Projects)
+		snapshot.file.Projects = merged
+		if task.Version != snapshot.version || slices.Equal(task.Projects, merged) {
 			continue
 		}
 		next := *task
-		next.Projects = snapshot.file.Projects
+		next.Projects = merged
 		if err := sp.saveTaskLocked(&next, nil, nil, nil); err != nil {
 			log.Printf("persist task project metadata: %v", err)
 		}
