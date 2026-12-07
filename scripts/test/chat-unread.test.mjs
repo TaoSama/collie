@@ -19,6 +19,9 @@ function context(values = {}) {
   vm.runInContext(unread, ctx);
   ctx.readingHistory ??= false;
   ctx.entryScrolling ??= false;
+  ctx.readPlacement ??= 0;
+  ctx.jumpPinned ??= false;
+  ctx.jumpPinId ??= "";
   return ctx;
 }
 

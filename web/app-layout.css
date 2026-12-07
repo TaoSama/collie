@@ -158,7 +158,7 @@
 .router-where > .kind { min-width: 4.5em; overflow: hidden; text-overflow: ellipsis; }
 /* The meta line never pushes past the title column: on a phone the status
    keeps its width and the rest shrinks with an ellipsis. */
-.d-meta { display: flex; align-items: center; gap: 12px; margin-top: 2px; min-width: 0; font-size: var(--fs-small); overflow: hidden; }
+.d-meta { display: flex; align-items: center; gap: 12px; margin-top: 2px; min-width: 0; min-height: calc(var(--fs-small) * var(--lh-ui)); font-size: var(--fs-small); overflow: hidden; }
 .d-meta > * { white-space: nowrap; flex: none; }
 .d-meta > .muted { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .d-meta > .muted:empty { display: none; }

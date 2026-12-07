@@ -202,7 +202,7 @@ collieApp.register(function* (shared) {
     ev.addEventListener("session-lifecycle", shared.lifecycleChanged);
     ev.addEventListener("super", (e) => {
       const previous = superRead.read;
-      const follow = view === "collie" && (0, shared.superAtBottom)();
+      const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
       superRead.receive(sup.read);
       (0, shared.applyWorkbench)();

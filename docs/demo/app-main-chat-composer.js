@@ -60,6 +60,7 @@ collieApp.register(function* (shared) {
       const sc = (0, shared.viewScroller)("collie");
       if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
       shared.jumpSeq++;
+      shared.readPlacement++;
       shared.flashEntry = { id: "", until: 0 };
     }
     shared.pendingSays.push(mine);

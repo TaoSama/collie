@@ -22,11 +22,14 @@ collieApp.register(function* (shared) {
     get chatEntrySelector() { return chatEntrySelector; },
     get jumpToEntry() { return jumpToEntry; },
     get entryScrolling() { return entryScrolling(); },
+    get jumpPinned() { return isJumpPinned(); },
+    get jumpPinId() { return isJumpPinned() ? jumpPin.id : ""; },
   };
 
   let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
-  let historyWindow = null, entryScroll = null;
+  let historyWindow = null, entryScroll = null, jumpPin = null;
   const entryScrolling = () => entryScroll !== null && entryScroll.placement === shared.readPlacement;
+  const isJumpPinned = () => jumpPin !== null && jumpPin.placement === shared.readPlacement;
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -227,6 +230,7 @@ collieApp.register(function* (shared) {
   async function jumpToEntry(id) {
     if (!id) return;
     const seq = ++shared.jumpSeq;
+    jumpPin = null;
     shared.activeCollieRestore = null;
     shared.readOpenPending = false;
     shared.pendingOpen = false;
@@ -260,6 +264,7 @@ collieApp.register(function* (shared) {
       sc.scrollTop = want - Math.sign(dist) * sc.clientHeight * 0.9;
     }
     shared.flashEntry = { id, until: Date.now() + 2200 };
+    jumpPin = { id, placement: shared.readPlacement };
     const scroll = entryScroll = { placement: shared.readPlacement };
     try {
       await (0, shared.scrollToAsync)(sc, want, smooth ? "smooth" : "auto");
@@ -270,10 +275,17 @@ collieApp.register(function* (shared) {
       }
     }
     if (seq !== shared.jumpSeq) return;
+    const hit = document.querySelector(sel);
+    if (hit && isJumpPinned()) {
+      const target = centerTop(sc, hit);
+      if (Math.abs(sc.scrollTop - target) > 2) {
+        (0, shared.markProgrammaticScroll)();
+        sc.scrollTop = target;
+      }
+    }
     (0, shared.captureViewScroll)("collie", null, shared.navCur);
     (0, shared.updateSuperJump)();
     shared.flashEntry = { id, until: Date.now() + 1550 };
-    const hit = document.querySelector(sel);
     if (hit) {
       (0, shared.replayClass)(hit, "flash");
     }
