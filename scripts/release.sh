@@ -178,8 +178,10 @@ sec_quote() {
 run_security_one() {
   sec_line=$1
   sec_fifo="$sign_tmp/sec.fifo"
-  rm -f -- "$sec_fifo"
-  mkfifo -m 600 "$sec_fifo"
+  rm -f -- "$sec_fifo" || return 1
+  [ ! -e "$sec_fifo" ] || return 1
+  mkfifo -m 600 "$sec_fifo" || return 1
+  [ -p "$sec_fifo" ] || return 1
   printf '%s\n' "$sec_line" > "$sec_fifo" &
   sign_feeder_pid=$!
   set +e
@@ -195,7 +197,7 @@ run_security_one() {
   feeder_rc=$?
   sign_feeder_pid=''
   set -e
-  rm -f -- "$sec_fifo"
+  rm -f -- "$sec_fifo" || return 1
   [ "$sec_rc" -eq 0 ] && [ "$feeder_rc" -eq 0 ]
 }
 
@@ -204,8 +206,10 @@ run_security_one() {
 read_op_secret() {
   op_ref=$1
   op_fifo="$sign_tmp/op.fifo"
-  rm -f -- "$op_fifo"
-  mkfifo -m 600 "$op_fifo"
+  rm -f -- "$op_fifo" || return 1
+  [ ! -e "$op_fifo" ] || return 1
+  mkfifo -m 600 "$op_fifo" || return 1
+  [ -p "$op_fifo" ] || return 1
   op read -n "$op_ref" > "$op_fifo" &
   sign_child_pid=$!
   set +e
@@ -214,7 +218,7 @@ read_op_secret() {
   op_rc=$?
   sign_child_pid=''
   set -e
-  rm -f -- "$op_fifo"
+  rm -f -- "$op_fifo" || return 1
   [ "$op_rc" -eq 0 ] || return 1
   cr=$(printf '\r')
   secret_val=${secret_val%"$cr"}
@@ -230,8 +234,17 @@ require_private_file() {
   path=$1
   label=$2
   [ -f "$path" ] && [ -r "$path" ] || fail "set readable $label"
-  perm=$(ls -ldL "$path" | awk '{print substr($1, 1, 10)}')
+  ls_out=$(ls -ldLeq -- "$path") || fail "cannot inspect permissions of $label: $path"
+  perm=$(printf '%s\n' "$ls_out" | awk 'NR == 1 { print $1 }')
+  acl_lines=$(printf '%s\n' "$ls_out" | awk 'NR > 1 { c++ } END { print c + 0 }')
   case "$perm" in
+    *+*) fail "$label must not have an extended ACL (chmod -N): $path ($perm)" ;;
+  esac
+  if [ "$acl_lines" -gt 0 ]; then
+    fail "$label must not have an extended ACL (chmod -N): $path"
+  fi
+  mode10=$(printf '%s' "$perm" | awk '{ print substr($0, 1, 10) }')
+  case "$mode10" in
     -r--------|-rw-------|-r-x------|-rwx------) ;;
     *) fail "$label must not be group- or world-accessible (chmod 600): $path ($perm)" ;;
   esac
@@ -258,6 +271,7 @@ require_darwin_codesign_env() {
   command -v security >/dev/null 2>&1 || fail 'security not found'
   command -v openssl >/dev/null 2>&1 || fail 'openssl not found'
   command -v awk >/dev/null 2>&1 || fail 'awk not found'
+  command -v mkfifo >/dev/null 2>&1 || fail 'mkfifo not found'
   if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]; then
     [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12'
     [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
