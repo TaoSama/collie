@@ -26,9 +26,9 @@ internal enum class SuperXPublishOutcome {
     POSTED,
     /** 4101 is still actively hosted, but inside the 10s throttle window (deferred flush scheduled). */
     THROTTLED,
-    /** Supported vivo whitelist build degraded (8h ceiling handoff, scene rejected, or notify failed). */
+    /** Supported vivo selfuse build degraded (8h ceiling handoff, scene rejected, or notify failed). */
     DEGRADED,
-    /** Device/build does not support SuperX (Xiaomi, standard non-whitelist vivo, AOSP). */
+    /** Device/build does not support SuperX (Xiaomi, standard vivo build, AOSP). */
     UNSUPPORTED,
 }
 
@@ -38,7 +38,7 @@ internal enum class SuperXPublishOutcome {
  * This is a thin vendor adapter over the existing notification content and decision actions:
  * it never fetches data or talks to the Hub itself. [publishLive] is invoked from
  * `LiveNotifications`' render loop with the compact status capsule selected from the four web
- * aligned counters. When SuperX is unavailable (non-whitelisted applicationId, pre-OriginOS-6 ROM,
+ * aligned counters. When SuperX is unavailable (standard applicationId, pre-OriginOS-6 ROM,
  * or scene registration rejected) it returns false and the render loop skips the island surface;
  * the per-decision reminder cards and the four-counter keep-alive bar are published independently.
  * Card updates and withdrawal are driven by the same render diff that owns those notifications.
@@ -67,8 +67,8 @@ internal class VivoSuperXNotifier(
     private val brandIcon: Icon = Icon.createWithResource(app, R.mipmap.ic_collie)
 
     /**
-     * One-shot capability gate for this process: whitelisted package id + OriginOS generation.
-     * The default probe spawns `getprop` on a whitelisted device, so its result is cached for the
+     * One-shot capability gate for this process: configured selfuse package id + OriginOS generation.
+     * The default probe spawns `getprop` on a selfuse build, so its result is cached for the
      * notifier's lifetime instead of re-probing on every card render.
      */
     internal val supported: Boolean by lazy { supportProbe(app) }

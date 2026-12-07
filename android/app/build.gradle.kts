@@ -3,12 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// vivo SuperX activation is an explicit, machine-local profile: the vendor package ids never
-// enter the source tree. The real values live in android/vivo-local.properties (git-ignored)
-// and are applied only when the build is invoked with -Pcollie.vivo.local. Ordinary dev/prod,
-// Xiaomi and CI builds keep the official Collie application ids and an empty allow-list, so the
+// vivo SuperX activation is an explicit, machine-local selfuse profile: local package ids never
+// enter the source tree. The values live in android/vivo-local.properties (git-ignored) and are
+// applied only when the build is invoked with -Pcollie.vivo.local. Ordinary dev/prod, Xiaomi, and
+// CI builds keep the official Collie application ids and an empty selfuse package list, so the
 // SuperX adapter stays dormant. Command-line -Pcollie.vivo.applicationId /
-// -Pcollie.vivo.superxWhitelist / -Pcollie.vivo.superxScene override the local file.
+// -Pcollie.vivo.selfusePackages / -Pcollie.vivo.superxScene override the local file.
 val vivoLocalProfileEnabled = providers.gradleProperty("collie.vivo.local").isPresent
 
 // Machine-local profile values from the git-ignored vivo-local.properties (simple key=value).
@@ -40,8 +40,8 @@ fun vivoLocalConfig(key: String): String? {
 }
 
 val vivoSuperxApplicationId: String? = vivoLocalConfig("collie.vivo.applicationId")
-val vivoSuperxAllowedPackages: String =
-    vivoLocalConfig("collie.vivo.superxWhitelist")?.trim().orEmpty()
+val vivoSuperxSelfusePackages: String =
+    vivoLocalConfig("collie.vivo.selfusePackages")?.trim().orEmpty()
 val vivoSuperxScene: String =
     vivoLocalConfig("collie.vivo.superxScene")?.trim().orEmpty()
 
@@ -56,8 +56,8 @@ android {
         versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.environmentVariable("ANDROID_VERSION_NAME").getOrElse("0.1.0")
         resValue("string", "app_name", "Collie")
-        // Build-injected SuperX package allow-list (comma-separated); empty for stock builds.
-        resValue("string", "vivo_superx_allowed_packages", vivoSuperxAllowedPackages)
+        // Build-injected SuperX selfuse package list (comma-separated); empty for stock builds.
+        resValue("string", "vivo_superx_selfuse_packages", vivoSuperxSelfusePackages)
         // Optional build-injected SuperX scene code; empty falls back to NAVIGATION.
         resValue("string", "vivo_superx_scene", vivoSuperxScene)
     }
@@ -66,10 +66,10 @@ android {
     productFlavors {
         create("dev") {
             dimension = "environment"
-            // A whitelisted override must stay exact: the .dev suffix would leave the whitelist.
+            // A selfuse applicationId override must stay exact without appending the .dev suffix.
             if (vivoSuperxApplicationId == null) applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
-            // The overridden identity is a real device build, not the .dev test package.
+            // The overridden identity is a local selfuse build, not the .dev test package.
             resValue("string", "app_name", if (vivoSuperxApplicationId == null) "Collie Dev" else "Collie")
         }
         create("prod") {

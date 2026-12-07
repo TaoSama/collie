@@ -19,9 +19,9 @@ import java.lang.reflect.InvocationTargetException
  * The Collie notification pipeline is vendor-neutral: [io.github.taosama.collie.notification.LiveNotifications]
  * keeps posting its ordinary notifications and decision actions. This package only mirrors the
  * primary live [io.github.taosama.collie.notification.Notice] onto a SuperX card on OriginOS 6+
- * devices whose applicationId is in the build-configured SuperX allow-list. The vendor entry
- * authorizes by the sending applicationId rather than the signing certificate, so a debug build
- * signed with the standard debug key works under a configured whitelisted id.
+ * devices whose applicationId is in the build-configured SuperX selfuse package list. The adapter
+ * checks the configured sending applicationId, so a local selfuse debug build works without a
+ * custom signing certificate.
  */
 internal object VivoSuperX {
     /** Every SuperX notification must be posted under this tag. */
@@ -68,12 +68,13 @@ internal object VivoSuperX {
     const val ISLAND_CLICK_SHOW_CARD = 0
 
     /**
-     * Parse the build-injected SuperX allow-list (Gradle property -> string resource). Accepts
-     * comma/semicolon/newline separators, trims and de-duplicates. The list is machine-local
-     * build configuration and is intentionally absent from the open-source tree: stock builds
-     * inject an empty list, so the adapter gate stays closed and the ordinary path is used.
+     * Parse the build-injected SuperX selfuse package list (Gradle property -> string resource).
+     * Accepts comma/semicolon/newline separators, trims and de-duplicates. The list is
+     * machine-local build configuration and is intentionally absent from the open-source tree:
+     * stock builds inject an empty list, so the adapter gate stays closed and the ordinary path
+     * is used.
      */
-    fun parseAllowedPackages(raw: String?): List<String> =
+    fun parseSelfusePackages(raw: String?): List<String> =
         raw?.split(',', ';', '\n')
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
@@ -101,14 +102,13 @@ internal object VivoSuperX {
 
     /**
      * Resolve the configured SuperX scene code, falling back to [SCENE_NAVIGATION] when blank.
-     * Kept build-configurable so a local profile can match whichever scene its allow-listed
-     * applicationId is authorized for.
+     * Kept build-configurable so a local selfuse profile can select the matching SuperX scene.
      */
     fun resolveScene(raw: String?): String =
         raw?.trim()?.takeIf { it.isNotEmpty() } ?: SCENE_NAVIGATION
 
-    fun isWhitelistedPackage(packageName: String, allowedPackages: Collection<String>): Boolean =
-        packageName in allowedPackages
+    fun isSelfusePackage(packageName: String, selfusePackages: Collection<String>): Boolean =
+        packageName in selfusePackages
 
     /**
      * Numeric OriginOS generation from `ro.vivo.os.version` (the acceptance device reports
@@ -123,14 +123,14 @@ internal object VivoSuperX {
 
     /**
      * SuperX button rows (template 8) and the expandable island card require OriginOS 6 (gen 16)
-     * and a sending applicationId present in the build-configured [allowedPackages].
+     * and a sending applicationId present in the build-configured [selfusePackages].
      */
     fun supportsSuperX(
         properties: Map<String, String>,
         packageName: String,
-        allowedPackages: Collection<String>,
+        selfusePackages: Collection<String>,
     ): Boolean =
-        isWhitelistedPackage(packageName, allowedPackages) &&
+        isSelfusePackage(packageName, selfusePackages) &&
             (originOsMajorVersion(properties) ?: 0) >= 16
 }
 
@@ -278,29 +278,29 @@ internal class SuperXCardClock {
 }
 
 /**
- * Default capability probe for the SuperX mirror: whitelisted package id plus OriginOS
- * generation >= 16. Non-whitelisted identities (the default Collie package and every CI/release
- * build) short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
+ * Default capability probe for the SuperX mirror: configured selfuse package id plus OriginOS
+ * generation >= 16. Standard builds (the default Collie package and every CI/release build)
+ * short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
  */
 internal fun defaultSuperXScene(app: Context): String =
     VivoSuperX.resolveScene(app.getString(R.string.vivo_superx_scene))
 
 internal fun defaultSuperXSupportProbe(app: Context): Boolean {
     val pkg = app.packageName
-    val allowedPackages = VivoSuperX.parseAllowedPackages(
-        app.getString(R.string.vivo_superx_allowed_packages),
+    val selfusePackages = VivoSuperX.parseSelfusePackages(
+        app.getString(R.string.vivo_superx_selfuse_packages),
     )
-    if (!VivoSuperX.isWhitelistedPackage(pkg, allowedPackages)) {
-        Log.i(VivoSuperX.LOG_TAG, "SuperX support probe pkg=$pkg not in configured allow-list; adapter dormant")
+    if (!VivoSuperX.isSelfusePackage(pkg, selfusePackages)) {
+        Log.i(VivoSuperX.LOG_TAG, "SuperX support probe pkg=$pkg not in configured selfuse packages; adapter dormant")
         return false
     }
     val properties = readRomProperties()
     val major = VivoSuperX.originOsMajorVersion(properties)
-    val ok = VivoSuperX.supportsSuperX(properties, pkg, allowedPackages)
+    val ok = VivoSuperX.supportsSuperX(properties, pkg, selfusePackages)
     Log.i(
         VivoSuperX.LOG_TAG,
         "SuperX support probe pkg=$pkg originOsGeneration=$major " +
-            "allowedCount=${allowedPackages.size} supported=$ok",
+            "selfuseCount=${selfusePackages.size} supported=$ok",
     )
     return ok
 }

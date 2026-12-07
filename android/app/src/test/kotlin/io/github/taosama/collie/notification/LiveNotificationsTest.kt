@@ -378,7 +378,7 @@ class LiveNotificationsTest {
     }
 
     @Test
-    fun vivoStandardNonWhitelistBuildWithdrawsId1AndUpgradesId2ToInboxStyleEvenWhenCanPromoteIsTrue() {
+    fun vivoStandardBuildWithdrawsId1AndUpgradesId2ToInboxStyleEvenWhenCanPromoteIsTrue() {
         val notifications = LiveNotifications(
             context = app,
             nowProvider = { start },

@@ -48,16 +48,16 @@ Android 路径的变更触发单测、lint 和 Dev APK 构建，也可从 Action
 
 ## vivo OriginOS 原子岛（SuperX）适配
 
-在 vivo OriginOS 6（Android 16）上，主「实时动态」通知会额外镜像为原子岛/超级岛卡片：有 1～3 个可区分待决策选项或「已看」时渲染最多 3 个直接提交按钮（template=8），选项超过 3 个或前导文案碰撞时改为渲染 1 个「打开决策」兜底按钮（template=8），其余活动渲染焦点文本卡（template=9）。直接提交按钮经 `SuperXDecisionReceiver` 走与普通通知按钮完全相同的决策链路（核对 → 提交 Hub → 刷新快照 → 卡片更新/撤回）；「打开决策」按钮经 `RouteActivity` 直接跳转 Collie 网页原决策，点击时不会提交。App 的界面、配对、同步与产品流程不变；非 vivo、OriginOS 6 以下或不满足白名单条件时，适配层自动休眠，全部走原有普通通知。
+在 vivo OriginOS 6（Android 16）上，主「实时动态」通知会额外镜像为原子岛/超级岛卡片：有 1～3 个可区分待决策选项或「已看」时渲染最多 3 个直接提交按钮（template=8），选项超过 3 个或前导文案碰撞时改为渲染 1 个「打开决策」兜底按钮（template=8），其余活动渲染焦点文本卡（template=9）。直接提交按钮经 `SuperXDecisionReceiver` 走与普通通知按钮完全相同的决策链路（核对 → 提交 Hub → 刷新快照 → 卡片更新/撤回）；「打开决策」按钮经 `RouteActivity` 直接跳转 Collie 网页原决策，点击时不会提交。App 的界面、配对、同步与产品流程不变；非 vivo、OriginOS 6 以下或未启用自用包配置时，适配层自动休眠，全部走原有普通通知。
 
-SuperX 的场景授权与卡片入口按**发送方 applicationId** 校验，不校验签名。允许列表与场景码是**构建期本地配置**，不写在源码里：Gradle 属性 `collie.vivo.superxWhitelist` 提供逗号分隔的包名，构建时注入字符串资源供门控读取；`collie.vivo.applicationId` 可覆盖 applicationId（覆盖时 dev 变体不再追加 `.dev` 后缀，应用名显示为 Collie）；`collie.vivo.superxScene` 可选覆盖 SuperX 场景码（省略时默认 `NAVIGATION`）。仓库默认构建（含小米等正式包名与 CI）不带任何厂商白名单包名，适配层保持休眠，全部走原有普通通知。
+SuperX 的场景授权与卡片入口按**发送方 applicationId** 校验。自用包配置与场景码属于**构建期本地配置**，不写在源码里：Gradle 属性 `collie.vivo.selfusePackages` 提供逗号分隔的自用包名列表，构建时注入字符串资源供门控读取；`collie.vivo.applicationId` 可覆盖 applicationId（覆盖时 dev 变体不再追加 `.dev` 后缀，应用名显示为 Collie）；`collie.vivo.superxScene` 可选覆盖 SuperX 场景码（省略时默认 `NAVIGATION`）。仓库默认构建（含正式包与 CI）不带自用包配置，适配层保持休眠，全部走原有普通通知。
 
-在持有 SuperX 授权 applicationId 的设备上做验收时，在 `android/vivo-local.properties`（已被 `.gitignore` 忽略，不随提交传播）写入对应属性，并在构建时显式启用本地 profile：
+构建自用包做本地验收时，在 `android/vivo-local.properties`（已被 `.gitignore` 忽略，不随提交传播）写入对应属性，并在构建时显式启用本地 profile：
 
 ```properties
-collie.vivo.applicationId=<获得 SuperX 授权的 applicationId>
-collie.vivo.superxWhitelist=<获得 SuperX 授权的 applicationId>
-# 可选：与上述 applicationId 授权场景匹配；省略时默认 NAVIGATION
+collie.vivo.applicationId=<自用包 applicationId>
+collie.vivo.selfusePackages=<自用包 applicationId>
+# 可选：与上述自用包匹配的场景码；省略时默认 NAVIGATION
 collie.vivo.superxScene=<SuperX 场景码>
 ```
 
@@ -66,14 +66,14 @@ collie.vivo.superxScene=<SuperX 场景码>
 ./gradlew assembleDevDebug -Pcollie.vivo.local
 ```
 
-不加 `-Pcollie.vivo.local` 的普通构建（`assembleDevDebug`、`assembleProdRelease` 与 CI）始终使用 `io.github.taosama.collie(.dev)` 正式包名，与本地 profile 完全隔离。也可以直接用 `-Pcollie.vivo.applicationId=… -Pcollie.vivo.superxWhitelist=… -Pcollie.vivo.superxScene=…` 临时传入，无需本地文件。
+不加 `-Pcollie.vivo.local` 的普通构建（`assembleDevDebug`、`assembleProdRelease` 与 CI）始终使用 `io.github.taosama.collie(.dev)` 正式包名，与本地自用包 profile 完全隔离。也可以直接用 `-Pcollie.vivo.applicationId=… -Pcollie.vivo.selfusePackages=… -Pcollie.vivo.superxScene=…` 临时传入，无需本地文件。
 
 APK 仍在 `app/build/outputs/apk/dev/debug/app-dev-debug.apk`。debug 签名与普通 dev 包同为本机 debug keystore，同包名覆盖安装可保留配对数据。
 
 注意事项：
 
-- 这是厂商白名单能力：公开分发应向 vivo 申请 Collie 自有包名的 SuperX 合作授权，再把自有包名写入发布构建配置；借用其他应用的白名单包名仅限本机侧载验收，不能上架，且与对应正版应用同包名、不能共存。
-- 使用非 Collie 自有包名侧载时，vivo 安全中心可能弹仿冒/风险提示，按本机策略豁免即可；岛卡片内的图标与文案全部取自 Collie 资源，仍显示 Collie 品牌。
+- 公开分发使用 Collie 自有包名（`io.github.taosama.collie`）；本地自用包配置仅用于本机构建与验证，不随源码提交，不用于公开分发。
+- 岛卡片内的图标与文案全部取自 Collie 资源，始终显示 Collie 品牌。
 - 真机验收：`adb install -r` 后授予通知权限并配对 Hub；触发待决策事项，核对桌面原子岛胶囊、点胶囊展开的大卡与最多 3 个按钮、点直接提交按钮后 Hub 决策生效且岛卡随同步更新/撤回；另触发选项超过 3 个或同前缀待决策，核对显示单个「打开决策」按钮，点击后定位到原决策且在网页实际作答前保持待处理状态；`adb logcat -s CollieSuperX:I` 可见支持探测、场景授权与发卡日志（日志含运行时包名，公开分享日志或截图前注意脱敏）。
 
 ## HyperOS 真机验收

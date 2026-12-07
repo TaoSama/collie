@@ -21,7 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * DecisionNotificationActivity uses for the standard notification buttons.
  *
  * A broadcast destination is used instead of an Activity so tapping an island option stays
- * silent (no activity flash, no vendor impersonation dialog) and the island card updates from
+ * silent (no activity flash, no extra system prompt) and the island card updates from
  * the resulting snapshot refresh.
  */
 internal class SuperXDecisionReceiver : BroadcastReceiver() {
