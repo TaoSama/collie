@@ -249,3 +249,32 @@ test("editTimer backfills multi-clock, in, every 48h and preserves composite eve
   h.form.dataset.scheduleTouched = "1";
   assert.equal(h.api.timerSpec(h.form).spec, "every 90m");
 });
+
+test("editTimer normalizes single-digit CLI hours and never drops clocks on text-only save", () => {
+  const timers = [
+    { id: "c1", spec: "daily 9:00,13:30", text: "cli multi", thread: "chat:main", target: "", enabled: true },
+    { id: "c2", spec: "daily 9:00", text: "cli single", thread: "chat:main", target: "", enabled: true },
+    { id: "c3", spec: "weekly tue,fri 9:05,16:10", text: "cli weekly", thread: "chat:main", target: "", enabled: true },
+    { id: "c4", spec: "daily bad,13:30", text: "corrupt fallback", thread: "chat:main", target: "", enabled: true },
+  ];
+  const h = makeHarness(timers);
+
+  h.api.editTimer("c1");
+  assert.equal(h.form.dataset.mode, "custom");
+  assert.deepEqual(h.getClocks(), ["09:00", "13:30"]);
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00,13:30");
+
+  h.api.editTimer("c2");
+  assert.equal(h.form.dataset.mode, "daily");
+  assert.equal(h.form.clock.value, "09:00");
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00");
+
+  h.api.editTimer("c3");
+  assert.equal(h.form.dataset.mode, "custom");
+  assert.deepEqual(h.getClocks(), ["09:05", "16:10"]);
+  assert.equal(h.api.timerSpec(h.form).spec, "weekly tue,fri 09:05,16:10");
+
+  // Unnormalizable legacy clock preserves original spec instead of dropping silently.
+  h.api.editTimer("c4");
+  assert.equal(h.api.timerSpec(h.form).spec, "daily bad,13:30");
+});

@@ -104,7 +104,6 @@
 .tm-sum { flex: 1; min-width: 0; font-size: calc(var(--fs-small) + 0.5px); text-align: right; }
 .tm-sum.err { color: var(--attn); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .tm-mode button { padding: 0 9px; }
   .tm-days-wrap { gap: 4px; }
   .tm-days-wrap .tm-days { gap: 3px; }
   .tm-days-wrap .chip-btn { padding: 0 8px; }

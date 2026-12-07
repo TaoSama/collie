@@ -406,7 +406,7 @@ func cliTimer(args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] "<every 2h | daily 09:00 | weekdays 09:00 | weekly mon,thu 09:00 | in 30m | at 2026-11-18 09:00>" [<text> | -]`)
+			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
 		}
 		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 		if err != nil {

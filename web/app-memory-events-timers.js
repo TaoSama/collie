@@ -317,6 +317,12 @@ collieApp.register(function* (shared) {
     return spec;
   }
   const pad2 = (n) => String(n).padStart(2, "0");
+  const normalizeClock = (s) => {
+    const m = /^(\d{1,2}):(\d\d)$/.exec(String(s || "").trim());
+    if (!m) return "";
+    const h = +m[1], min = +m[2];
+    return h >= 0 && h <= 23 && min >= 0 && min <= 59 ? `${pad2(h)}:${m[2]}` : "";
+  };
   const localStamp = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   const defaultSoon = () => { const d = new Date(Date.now() + 60 * 60 * 1000); d.setMinutes(0); return d; };
   const clockItemHTML = (val, idx, removable) => `<span class="tm-clock-item"><input type="time" data-custom-clock value="${(0, shared.esc)(val)}" aria-label="触发时间 ${idx + 1}"><button type="button" class="tm-clock-rm" data-rm-clock aria-label="移除时间"${removable ? "" : " hidden"}>${(0, shared.ico)("x")}</button></span>`;
@@ -455,22 +461,30 @@ collieApp.register(function* (shared) {
     f.dataset.scheduleTouched = "0";
     const parts = String(t.spec || "").trim().split(/\s+/);
     if (parts[0] === "daily" || parts[0] === "weekdays") {
-      const clocks = (parts[1] || "09:00").split(",").filter(Boolean);
-      if (clocks.length > 1) {
+      const rawClocks = (parts[1] || "").split(",").filter(Boolean);
+      const normClocks = rawClocks.map(normalizeClock);
+      const allValid = normClocks.length > 0 && normClocks.every(Boolean);
+      const clocks = allValid ? normClocks : normClocks.filter(Boolean);
+      if (!allValid) f.dataset.preservedSpec = t.spec;
+      if (rawClocks.length > 1) {
         f.dataset.mode = "custom";
         setDayButtons(f, "custom", parts[0] === "daily" ? ALL_DAYS : WEEKDAYS_LIST);
-        renderCustomClocks(f, clocks);
+        renderCustomClocks(f, clocks.length ? clocks : ["09:00"]);
       } else {
         f.dataset.mode = parts[0];
         f.clock.value = clocks[0] || "09:00";
       }
     } else if (parts[0] === "weekly") {
       const days = (parts[1] || "mon").split(",").filter(Boolean);
-      const clocks = (parts[2] || "09:00").split(",").filter(Boolean);
-      if (clocks.length > 1) {
+      const rawClocks = (parts[2] || "").split(",").filter(Boolean);
+      const normClocks = rawClocks.map(normalizeClock);
+      const allValid = normClocks.length > 0 && normClocks.every(Boolean);
+      const clocks = allValid ? normClocks : normClocks.filter(Boolean);
+      if (!allValid) f.dataset.preservedSpec = t.spec;
+      if (rawClocks.length > 1) {
         f.dataset.mode = "custom";
         setDayButtons(f, "custom", days);
-        renderCustomClocks(f, clocks);
+        renderCustomClocks(f, clocks.length ? clocks : ["09:00"]);
       } else {
         f.dataset.mode = "weekly";
         setDayButtons(f, "weekly", days);

@@ -266,7 +266,7 @@ EOF
   Collie only allows read-only actions, except for the human's own Feishu
   requests.
 - `collie timer add "every 2h|daily 09:00|weekdays 09:00|weekly mon,thu 09:00|in 30m|at 2026-11-18 09:00" [--to WORKER]`
-  schedules the stdin body. Use `timer ls` to list and `timer rm ID` to remove.
+  schedules the stdin body (separate multiple `HH:MM` times with commas and no spaces, e.g. `daily 09:00,18:00`). Use `timer ls` to list and `timer rm ID` to remove.
 - Use `collie show WORKER` for the session location, latest report and terminal
   command. Run `herdr pane read` on the worker's computer. If it is here, you
   can also use `herdr agent read WORKER --source recent-unwrapped --lines 80`.
