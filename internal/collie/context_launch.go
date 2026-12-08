@@ -36,7 +36,7 @@ func (s *Server) claudeContext(u ctxUsage, launch *procLaunch, cwd string) ctxUs
 	if launch != nil {
 		args, env = launch.args, launch.env
 	}
-	root := cmp.Or(env["CLAUDE_CONFIG_DIR"], filepath.Join(cmp.Or(env["HOME"], s.home), ".claude"))
+	root := s.launchConfigRoot("claude", env)
 
 	settings := []claudeSettings{claudeSettingsAt(root)}
 	if cwd != "" {

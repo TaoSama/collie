@@ -1,7 +1,9 @@
 package collie
 
 import (
+	"cmp"
 	"context"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -9,6 +11,8 @@ import (
 // herdr's foreground lookup is more expensive than checking the same process
 // is still alive. A session change, process exit, or timeout rechecks the pane.
 const contextLaunchTTL = 20 * time.Second
+
+var readPaneLaunch = readLaunch
 
 type contextLaunch struct {
 	pid           int
@@ -42,12 +46,15 @@ func (s *Server) paneLaunch(ctx context.Context, pane, kind, session string) *pr
 	if p == nil {
 		return nil
 	}
-	launch := readLaunch(p.pid)
+	launch := readPaneLaunch(p.pid)
 	if launch == nil {
-		launch = &procLaunch{}
+		return &procLaunch{args: foregroundArgs(p.args)}
 	}
 	if len(launch.args) == 0 {
 		launch.args = foregroundArgs(p.args)
+	}
+	if launch.env == nil {
+		return launch
 	}
 	// The cache only needs context settings, not credentials inherited by the CLI.
 	for key := range launch.env {
@@ -57,6 +64,22 @@ func (s *Server) paneLaunch(ctx context.Context, pane, kind, session string) *pr
 	}
 	s.contextLaunches.Store(pane, contextLaunch{pid: p.pid, kind: kind, session: session, at: time.Now(), launch: launch})
 	return launch
+}
+
+func (s *Server) launchConfigRoot(kind string, env map[string]string) string {
+	switch kind {
+	case "claude":
+		if env == nil {
+			return claudeRoot(s.home)
+		}
+		return cmp.Or(env["CLAUDE_CONFIG_DIR"], filepath.Join(cmp.Or(env["HOME"], s.home), ".claude"))
+	case "codex":
+		if env == nil {
+			return codexRoot(s.home)
+		}
+		return cmp.Or(env["CODEX_HOME"], filepath.Join(cmp.Or(env["HOME"], s.home), ".codex"))
+	}
+	return ""
 }
 
 func outerForeground(matches []proc, processes map[int]*proc) *proc {

@@ -1,8 +1,12 @@
 package collie
 
 import (
+	"context"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -13,6 +17,7 @@ func TestClaudeSessionContextUsesLaunch(t *testing.T) {
 	writeFiles(t, dir, map[string]string{"session.jsonl": `{"type":"assistant","requestedModel":"claude-sonnet-4-6","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":2000,"cache_read_input_tokens":38000}}}
 `})
 	s := &Server{home: t.TempDir()}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1")
 	t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "100000")
 	t.Setenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "50")
@@ -41,6 +46,7 @@ func TestClaudeSessionContextUsesLaunch(t *testing.T) {
 }
 
 func TestClaudeNativeExtendedContext(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	s := &Server{home: t.TempDir()}
 	for _, model := range []string{"claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5", "claude-sonnet-5"} {
 		u := s.claudeContext(ctxUsage{Model: model}, &procLaunch{}, "")
@@ -149,5 +155,136 @@ func TestContextPrefersOuterCLIProcess(t *testing.T) {
 	tree[13].ppid = 2
 	if got := outerForeground(group, tree); got != nil {
 		t.Fatalf("chose one of two unrelated launches: %+v", got)
+	}
+}
+
+func TestPaneContextReadLaunchFailureUsesConfiguredRootAndDoesNotCache(t *testing.T) {
+	for _, kind := range []string{"claude", "codex"} {
+		t.Run(kind, func(t *testing.T) {
+			home := t.TempDir()
+			customDir := t.TempDir()
+			aliasDir := t.TempDir()
+			var key, defaultDir, relPath string
+			var customWindow, aliasWindow int
+			writeFixture := func(root string, tokens, compact int) {
+				switch kind {
+				case "claude":
+					writeFiles(t, root, map[string]string{
+						"settings.json": `{"autoCompactWindow":` + strconv.Itoa(compact) + `}`,
+						relPath:         `{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":` + strconv.Itoa(tokens) + `}}}` + "\n",
+					})
+				case "codex":
+					writeFiles(t, root, map[string]string{
+						"config.toml": "model_auto_compact_token_limit = " + strconv.Itoa(compact) + "\n",
+						relPath:       `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":` + strconv.Itoa(tokens) + `},"model_context_window":475000}}}` + "\n",
+					})
+				}
+			}
+			switch kind {
+			case "claude":
+				key, defaultDir, relPath = "CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"), "projects/sample/session.jsonl"
+				customWindow, aliasWindow = 350_000, 320_000
+			case "codex":
+				key, defaultDir, relPath = "CODEX_HOME", filepath.Join(home, ".codex"), "sessions/2026/12/08/rollout-fixture-session.jsonl"
+				customWindow, aliasWindow = 360_000, 310_000
+			}
+			writeFixture(defaultDir, 9999, 250_000)
+			writeFixture(customDir, 1234, customWindow)
+			writeFixture(aliasDir, 5678, aliasWindow)
+			t.Setenv(key, customDir)
+
+			h := newHerdr("", "test", t.TempDir())
+			h.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+				client, server := net.Pipe()
+				go func() {
+					defer server.Close()
+					var req struct {
+						ID     string `json:"id"`
+						Method string `json:"method"`
+					}
+					if err := json.NewDecoder(server).Decode(&req); err != nil {
+						t.Error(err)
+						return
+					}
+					reply := map[string]any{
+						"id": req.ID,
+						"result": map[string]any{
+							"process_info": map[string]any{
+								"foreground_processes": []map[string]any{{
+									"pid":  os.Getpid(),
+									"name": kind,
+									"argv": []string{kind},
+								}},
+							},
+						},
+					}
+					if err := json.NewEncoder(server).Encode(reply); err != nil {
+						t.Error(err)
+					}
+				}()
+				return client, nil
+			}
+			s := &Server{home: home, herdr: h}
+
+			// Empty pane falls back to claudeRoot / codexRoot rather than ~/.claude / ~/.codex.
+			if gotPath, u := s.paneContext(t.Context(), kind, "session", "", "", 0); gotPath != filepath.Join(customDir, relPath) || u.Used != 1234 || u.Window != customWindow {
+				t.Fatalf("pane=\"\": path=%q usage=%+v; want %q 1234/%d", gotPath, u, filepath.Join(customDir, relPath), customWindow)
+			}
+
+			// Explicit process env without the override still resolves relative to HOME.
+			if got := s.launchConfigRoot(kind, map[string]string{"HOME": home}); got != defaultDir {
+				t.Fatalf("launchConfigRoot with explicit env = %q, want %q", got, defaultDir)
+			}
+
+			origRead := readPaneLaunch
+			t.Cleanup(func() { readPaneLaunch = origRead })
+			var readCalls int
+			readPaneLaunch = func(pid int) *procLaunch {
+				readCalls++
+				switch readCalls {
+				case 1:
+					return nil
+				case 2:
+					return &procLaunch{}
+				default:
+					return &procLaunch{env: map[string]string{key: aliasDir, "UNRELATED_SECRET": "drop"}}
+				}
+			}
+
+			// Calls 1 & 2 fail to read env: must use customDir and must not cache for 20s.
+			for attempt := 1; attempt <= 2; attempt++ {
+				gotPath, u := s.paneContext(t.Context(), kind, "session", "pane-1", "", 0)
+				if wantPath := filepath.Join(customDir, relPath); gotPath != wantPath || u.Used != 1234 || u.Window != customWindow {
+					t.Fatalf("attempt %d: path=%q usage=%+v; want %q 1234/%d", attempt, gotPath, u, wantPath, customWindow)
+				}
+				if _, cached := s.contextLaunches.Load("pane-1"); cached {
+					t.Fatalf("attempt %d: failed launch read was cached", attempt)
+				}
+			}
+			if readCalls != 2 {
+				t.Fatalf("readCalls after two failures = %d, want 2", readCalls)
+			}
+
+			// Call 3 succeeds immediately without waiting 20s, switches to aliasDir, and caches.
+			gotPath, u := s.paneContext(t.Context(), kind, "session", "pane-1", "", 0)
+			if wantPath := filepath.Join(aliasDir, relPath); gotPath != wantPath || u.Used != 5678 || u.Window != aliasWindow {
+				t.Fatalf("recovered call: path=%q usage=%+v; want %q 5678/%d", gotPath, u, wantPath, aliasWindow)
+			}
+			cached, ok := s.contextLaunches.Load("pane-1")
+			if !ok {
+				t.Fatal("successful launch read was not cached")
+			}
+			if _, leaked := cached.(contextLaunch).launch.env["UNRELATED_SECRET"]; leaked {
+				t.Fatal("non-context env key remained in cache")
+			}
+
+			// Call 4 hits the cache and does not re-read process launch.
+			if gotPath, u := s.paneContext(t.Context(), kind, "session", "pane-1", "", 0); gotPath != filepath.Join(aliasDir, relPath) || u.Used != 5678 || u.Window != aliasWindow {
+				t.Fatalf("cached call: path=%q usage=%+v", gotPath, u)
+			}
+			if readCalls != 3 {
+				t.Fatalf("readCalls after cached call = %d, want 3", readCalls)
+			}
+		})
 	}
 }
