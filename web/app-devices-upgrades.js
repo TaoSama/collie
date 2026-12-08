@@ -24,6 +24,7 @@ collieApp.register(function* (shared) {
     if (shared.devTab !== "machines") {
       shared.machineDetail = null;
       shared.machineDisk.detach();
+      shared.machineMonitor?.detach?.();
     }
     (0, shared.markTab)("#dev-tabs", shared.devTab);
     clearInterval(shared.devTimer);

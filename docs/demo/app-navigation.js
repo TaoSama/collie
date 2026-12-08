@@ -291,6 +291,7 @@ collieApp.register(function* (shared) {
       clearInterval(shared.devTimer);
       shared.machineDetail = null;
       shared.machineDisk.detach();
+      shared.machineMonitor?.detach?.();
     }
     if ((0, shared.workbenchInbox)() && (next !== "wb" || id !== shared.wbMessagesPage)) (0, shared.closeWorkbenchInbox)();
     if (shared.view === "wb" && next !== "wb") shared.workbench.close();
