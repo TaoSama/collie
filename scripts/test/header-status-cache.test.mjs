@@ -37,6 +37,9 @@ function loadHeaderStatusModule({
     del(k) {
       storage.delete(k);
     },
+    keys(prefix = "") {
+      return [...storage.keys()].filter((k) => k.startsWith(prefix));
+    },
   };
 
   const shared = {
@@ -184,13 +187,19 @@ const CONFIRMED_EMPTY_USAGE = {
   },
 };
 
+const cacheValues = (storage) => [...storage.entries()]
+  .filter(([k]) => k === "header-status-cache" || k.startsWith("header-status-cache."))
+  .map(([, v]) => v);
+const hasCache = (storage) => cacheValues(storage).length > 0;
+const getCacheRaw = (storage) => cacheValues(storage)[0];
+
 test("degraded retain and network reject both enforce 30m TTL and never renew savedAt", async () => {
   let now = 1_760_000_000_000;
   let nextResp = async () => ({ slots: [GOOD_USAGE_SLOT] });
   const env = loadHeaderStatusModule({ api: (url) => nextResp(url), nowFn: () => now });
 
   await env.exports.fetchHeaderStatus({ fresh: true });
-  const persisted = JSON.parse(env.storage.get("header-status-cache"));
+  const persisted = JSON.parse(getCacheRaw(env.storage));
   assert.equal(persisted.v, 2);
   assert.equal(persisted.savedAt, now);
 
@@ -200,12 +209,12 @@ test("degraded retain and network reject both enforce 30m TTL and never renew sa
   await env.exports.fetchHeaderStatus({ fresh: true });
   assert.equal(env.exports.hdrStatus.slots[0].state, "ok");
   assert.match(env.exports.hdrStatus.slots[0].status.compact, /缓存/);
-  assert.equal(JSON.parse(env.storage.get("header-status-cache")).savedAt, persisted.savedAt);
+  assert.equal(JSON.parse(getCacheRaw(env.storage)).savedAt, persisted.savedAt);
 
   // Network error at +31m (>30m TTL): deletes storage AND evicts stale 5H/7D from memory & rendered DOM.
   now += 2 * 60_000;
   await env.exports.fetchHeaderStatus({ fresh: true });
-  assert.equal(env.storage.has("header-status-cache"), false);
+  assert.equal(hasCache(env.storage), false);
   assert.equal(env.exports.hdrStatus.slots[0].state, "error");
   assert.equal(env.exports.hdrStatus.slots[0].status, undefined);
   assert.equal(env.lastRenderedHTML.includes("82%"), false);
@@ -245,13 +254,13 @@ test("repeated Hub all-cached state=ok responses never advance browser savedAt p
 
   const env = loadHeaderStatusModule({ api: async () => ({ slots: [serverCachedSlot] }), nowFn: () => now });
   await env.exports.fetchHeaderStatus({ fresh: true });
-  const firstSaved = JSON.parse(env.storage.get("header-status-cache"));
+  const firstSaved = JSON.parse(getCacheRaw(env.storage));
   assert.equal(firstSaved.savedAt, Date.parse(originalCapturedAt));
 
   // Second poll 31 minutes later with identical Hub-cached payload -> savedAt must NOT advance; expired cache cleared.
   now += 31 * 60_000;
   await env.exports.fetchHeaderStatus({ fresh: true });
-  assert.equal(env.storage.has("header-status-cache"), false);
+  assert.equal(hasCache(env.storage), false);
 });
 
 test("confirmed empty clears localStorage and cross-tab auth switch blocks stale Tab A write-back", async () => {
@@ -272,12 +281,12 @@ test("confirmed empty clears localStorage and cross-tab auth switch blocks stale
   // Tab B switches login (?t=) via resetHeaderStatus -> bumps authGen and clears cache.
   const tabB = loadHeaderStatusModule({ storage: sharedStorage, bus, nowFn: () => now, api: async () => ({ slots: [] }) });
   tabB.exports.resetHeaderStatus();
-  assert.equal(sharedStorage.has("header-status-cache"), false);
+  assert.equal(hasCache(sharedStorage), false);
 
   // Tab A's pre-switch request finally resolves -> MUST be dropped and NOT written back!
   resolveTabA({ slots: [GOOD_USAGE_SLOT] });
   await tabAFetch;
-  assert.equal(sharedStorage.has("header-status-cache"), false);
+  assert.equal(hasCache(sharedStorage), false);
   assert.equal(tabA.exports.hdrStatus.slots.length, 0);
 
   // Tab C cold-boots with hanging fetch -> sees ZERO leaked old quota.
@@ -289,10 +298,10 @@ test("confirmed empty clears localStorage and cross-tab auth switch blocks stale
   let nextResp = async () => ({ slots: [GOOD_USAGE_SLOT] });
   const env = loadHeaderStatusModule({ storage: sharedStorage, bus, nowFn: () => now, api: (u) => nextResp(u) });
   await env.exports.fetchHeaderStatus({ fresh: true });
-  assert.equal(sharedStorage.has("header-status-cache"), true);
+  assert.equal(hasCache(sharedStorage), true);
   nextResp = async () => ({ slots: [CONFIRMED_EMPTY_USAGE] });
   await env.exports.fetchHeaderStatus({ fresh: true });
-  assert.equal(sharedStorage.has("header-status-cache"), false);
+  assert.equal(hasCache(sharedStorage), false);
 });
 
 test("corrupted JSON, scalar object payloads, and nested folded_rows are rejected and deleted without throwing", () => {
@@ -312,7 +321,7 @@ test("corrupted JSON, scalar object payloads, and nested folded_rows are rejecte
     const env = loadHeaderStatusModule({ storage, nowFn: () => now, api: () => new Promise(() => {}) });
     assert.doesNotThrow(() => env.exports.fetchHeaderStatus());
     assert.equal(env.exports.hdrStatus.slots.length, 0);
-    assert.equal(storage.has("header-status-cache"), false);
+    assert.equal(hasCache(storage), false);
   }
 });
 

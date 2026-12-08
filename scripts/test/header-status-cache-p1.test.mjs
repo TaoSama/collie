@@ -153,6 +153,10 @@ const SAMPLE_USAGE_SLOT = {
   },
 };
 
+const cacheVals = (s) => [...s.entries()].filter(([k]) => k === "header-status-cache" || k.startsWith("header-status-cache.")).map(([, v]) => v);
+const hasCache = (s) => cacheVals(s).length > 0;
+const getCacheRaw = (s) => cacheVals(s)[0];
+
 for (const enableBroadcast of [true, false]) {
   test(`P1#1 async login/pair blocks old-cookie write-back in ${enableBroadcast ? "BroadcastChannel" : "storage-only"} mode`, async () => {
     const now = 1_760_000_000_000;
@@ -172,7 +176,7 @@ for (const enableBroadcast of [true, false]) {
 
     // Tab B starts async login (before /api/login returns new Set-Cookie).
     const sw = tabB.exports.beginHeaderStatusAuthSwitch();
-    assert.equal(sharedStorage.has("header-status-cache"), false);
+    assert.equal(hasCache(sharedStorage), false);
 
     // While B's login is pending, Tab A launches a refresh carrying the OLD cookie.
     const tabAFetch = tabA.exports.fetchHeaderStatus({ fresh: true });
@@ -184,7 +188,7 @@ for (const enableBroadcast of [true, false]) {
     resolveTabA({ slots: [SAMPLE_USAGE_SLOT] });
     await tabAFetch;
 
-    assert.equal(sharedStorage.has("header-status-cache"), false);
+    assert.equal(hasCache(sharedStorage), false);
     assert.equal(tabA.exports.hdrStatus.slots.length, 0);
 
     // Tab C cold-boots with hanging fetch: must NOT hydrate any old quota.
@@ -202,14 +206,14 @@ for (const enableBroadcast of [true, false]) {
     const tabAFetch2 = tabA.exports.fetchHeaderStatus({ fresh: true });
     resolveTabA2({ slots: [SAMPLE_USAGE_SLOT] });
     await tabAFetch2;
-    assert.equal(sharedStorage.has("header-status-cache"), false);
+    assert.equal(hasCache(sharedStorage), false);
     assert.equal(tabA.exports.hdrStatus.slots.length, 0);
     tabB.exports.endHeaderStatusAuthSwitch(sw2);
 
     // After auth switch settles, fresh requests persist normally.
     tabB.shared.api = async () => ({ slots: [SAMPLE_USAGE_SLOT] });
     await tabB.exports.fetchHeaderStatus({ fresh: true });
-    assert.equal(sharedStorage.has("header-status-cache"), true);
+    assert.equal(hasCache(sharedStorage), true);
   });
 
   test(`R1#1 concurrent login+pair completing out of order still invalidates Tab 3 old-cookie fetch in ${enableBroadcast ? "BroadcastChannel" : "storage-only"} mode`, async () => {
@@ -244,7 +248,7 @@ for (const enableBroadcast of [true, false]) {
     // Tab 3's response resolves -> MUST be dropped and NOT persisted.
     resolveTab3({ slots: [SAMPLE_USAGE_SLOT] });
     await tab3Fetch;
-    assert.equal(sharedStorage.has("header-status-cache"), false);
+    assert.equal(hasCache(sharedStorage), false);
     assert.equal(tab3.exports.hdrStatus.slots.length, 0);
 
     // Tab 4 cold-boots with hanging fetch -> zero leaked old quota.
@@ -268,12 +272,12 @@ test("P1#4 hanging fetch past 30m TTL evicts localStorage, memory, and open draw
   envA.exports.fetchHeaderStatus();
   envA.exports.hdrStatus.openId = "usage";
   envA.exports.renderHeaderStatus();
-  assert.equal(storageA.has("header-status-cache"), true);
+  assert.equal(hasCache(storageA), true);
   assert.match(envA.lastRenderedHTML, /82%/);
 
   now = savedAt + 32 * 60_000;
   envA.triggerVisibility("visible");
-  assert.equal(storageA.has("header-status-cache"), false);
+  assert.equal(hasCache(storageA), false);
   assert.equal(envA.exports.hdrStatus.slotSavedAt.has("usage"), false);
   assert.equal(envA.exports.hdrStatus.slots[0].state, "error");
   assert.equal(envA.lastRenderedHTML.includes("82%"), false);
@@ -289,7 +293,7 @@ test("P1#4 hanging fetch past 30m TTL evicts localStorage, memory, and open draw
 
   now = savedAt + 30 * 60_000 + 1000;
   envB.timers.fireAll();
-  assert.equal(storageB.has("header-status-cache"), false);
+  assert.equal(hasCache(storageB), false);
   assert.equal(envB.exports.hdrStatus.slotSavedAt.has("usage"), false);
   assert.equal(envB.exports.hdrStatus.slots[0].state, "error");
   assert.equal(envB.lastRenderedHTML.includes("82%"), false);
@@ -322,15 +326,15 @@ test("R1#4 Tab A local TTL expiry evicts only Tab A and preserves Tab B freshly 
   now = savedAt + 29 * 60_000 + 30_000;
   const tabB = loadHeaderStatusTab({ storage: sharedStorage, nowFn: () => now, api: async () => ({ slots: [freshSlot] }) });
   await tabB.exports.fetchHeaderStatus({ fresh: true });
-  assert.equal(sharedStorage.get("header-status-cache").includes("86%"), true);
+  assert.equal(getCacheRaw(sharedStorage).includes("86%"), true);
 
   // Advance past Tab A's 30m TTL (+32m): Tab A evicts its own drawer, but shared 86% stays!
   now = savedAt + 32 * 60_000;
   tabA.triggerVisibility("visible");
   assert.equal(tabA.exports.hdrStatus.slots[0].state, "error");
   assert.equal(tabA.lastRenderedHTML.includes("82%"), false);
-  assert.equal(sharedStorage.has("header-status-cache"), true);
-  assert.equal(sharedStorage.get("header-status-cache").includes("86%"), true);
+  assert.equal(hasCache(sharedStorage), true);
+  assert.equal(getCacheRaw(sharedStorage).includes("86%"), true);
 
   // Tab C cold-boots with hanging fetch and hydrates Tab B's fresh 86%.
   const tabC = loadHeaderStatusTab({ storage: sharedStorage, nowFn: () => now, api: () => new Promise(() => {}) });
@@ -367,7 +371,7 @@ test("P1#5 browser cache strips account email sublabels while live view still re
   env.exports.renderHeaderStatus();
   assert.equal(env.lastRenderedHTML.includes(email), true);
 
-  const persistedRaw = storage.get("header-status-cache");
+  const persistedRaw = getCacheRaw(storage);
   assert.equal(typeof persistedRaw, "string");
   assert.equal(persistedRaw.includes(email), false);
   assert.equal(persistedRaw.includes("82%"), true);
@@ -379,7 +383,8 @@ test("P1#5 browser cache strips account email sublabels while live view still re
   envLegacy.exports.renderHeaderStatus();
   assert.equal(envLegacy.lastRenderedHTML.includes(email), false);
   assert.equal(envLegacy.lastRenderedHTML.includes("82%"), true);
-  const migratedRaw = legacyStorage.get("header-status-cache");
+  assert.equal(legacyStorage.has("header-status-cache"), false);
+  const migratedRaw = getCacheRaw(legacyStorage);
   assert.equal(typeof migratedRaw, "string");
   assert.equal(migratedRaw.includes(email), false);
   const migratedObj = JSON.parse(migratedRaw);
