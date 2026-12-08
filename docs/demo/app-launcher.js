@@ -214,7 +214,7 @@ collieApp.register(function* (shared) {
       const hub = (0, shared.hubOf)(machine);
       const checkedHub = hub && !["", "~", "~/"].includes(body.cwd);
       const r = await (0, shared.api)(checkedHub ? "/api/agents/launch" : "/api/agents", {
-        body, hub: hub || false, missingRouteMessage: checkedHub ? (globalThis.CollieI18n?.t("launch.updateTargetHub") ?? "目标 Collie 需要更新后才能核对启动目录") : "",
+        body, hub: hub || false, missingRouteMessage: checkedHub ? (globalThis.CollieI18n?.t("launch.updateTargetHub") ?? "目标 Duomu 需要更新后才能核对启动目录") : "",
       });
       shared.store.set("kind", body.kind);
       if (body.cwd) {

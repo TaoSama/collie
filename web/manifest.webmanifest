@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Collie",
-  "short_name": "Collie",
-  "description": "在手机上养边牧，放牧一群 Agent",
+  "name": "Duomu",
+  "short_name": "Duomu",
+  "description": "在手机和桌面放牧一群 Agent，内置 Collie 助手",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",

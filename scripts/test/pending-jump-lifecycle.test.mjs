@@ -65,7 +65,6 @@ test("P1-1: switching topic filter releases jumpPin, and hidden (.pt-hide) targe
     scrollToAsync: async (el, top) => { el.scrollTop = top; },
     api: async () => ({ files: [], entries: [] }),
     sup: {
-      topics_goals: true,
       topics: [{ name: "话题甲", color: 1, state: "doing", count: 1 }, { name: "话题乙", color: 2, state: "doing", count: 1 }],
       entries: [{ id: "e1", role: "collie", topic: "话题甲", text: "a" }, { id: "e2", role: "collie", topic: "话题乙", text: "b" }],
     },

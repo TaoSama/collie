@@ -20,7 +20,7 @@
         "type": "string",
         "title": "昵称",
         "default": "微信ClawBot",
-        "description": "显示在 Collie 的微信会话中。留空恢复默认。"
+        "description": "显示在 Duomu 的微信会话中。留空恢复默认。"
       }
     }
   },

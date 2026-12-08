@@ -129,7 +129,6 @@ func TestWorkerSummaryAndTopicViewBusySince(t *testing.T) {
 	tLegacy := t0.Add(15 * time.Minute)
 
 	sp.mu.Lock()
-	sp.st.Settings.TopicsGoals = true
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "多工人话题", Text: "执行中", At: t0},
 		{ID: "e2", Role: "collie", Thread: mainThread, Topic: "纯空闲话题", Text: "空闲", At: t0},
@@ -235,7 +234,6 @@ func TestIdleWorkerCompactingExposesBusySince(t *testing.T) {
 		Topic:     "压缩话题",
 	}
 	sp.mu.Lock()
-	sp.st.Settings.TopicsGoals = true
 	sp.st.Entries = []*Entry{{ID: "e1", Role: "collie", Thread: mainThread, Topic: "压缩话题", Text: "空闲", At: t0}}
 	sp.st.Workers[w.Name] = w
 	settled := map[string]*Worker{w.Name: w}
@@ -291,7 +289,6 @@ func TestLegacyWorkerCompactingAndStartingPreserveFallback(t *testing.T) {
 		Topic:     "旧工压缩",
 	}
 	sp.mu.Lock()
-	sp.st.Settings.TopicsGoals = true
 	sp.st.Entries = []*Entry{{ID: "e1", Role: "collie", Thread: mainThread, Topic: "旧工压缩", Text: "旧轮", At: t0}}
 	sp.st.Workers[w.Name] = w
 	settled := map[string]*Worker{w.Name: w}

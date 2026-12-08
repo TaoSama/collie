@@ -1,5 +1,5 @@
 #!/bin/sh
-# Collie installer — https://collie.taoai.site
+# Duomu (collie CLI) installer — https://collie.taoai.site
 #
 #   安装 collie 命令：
 #     curl -fsSL https://collie.taoai.site/install.sh | sh
@@ -15,7 +15,7 @@
 #     sh docs/install.sh [hub | node …]
 #
 # 环境变量：COLLIE_BIN_DIR（默认 ~/.local/bin）、COLLIE_BINARY（直接安装这个现成的文件）、
-# COLLIE_VERSION（下载时的版本，默认 latest）、COLLIE_NO_HERDR（设为 1 跳过自动装 herdr 和集成）、
+# COLLIE_VERSION（下载时的版本，默认 latest）、COLLIE_NO_HERDR（设为 1 跳过 herdr 检查、安装、启动和集成）、
 # COLLIE_NO_INTEGRATION（设为 1 跳过自动装 herdr 的 agent 集成）、
 # COLLIE_NO_OPEN（设为 1 不在 macOS 桌面自动打开浏览器）。
 set -eu
@@ -213,11 +213,12 @@ warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 # check_herdr: Collie drives agents through herdr. Install herdr, start its
 # server, and install missing agent integrations unless opted out.
 check_herdr() {
+  [ -z "${COLLIE_NO_HERDR:-}" ] || return 0
   hb=$(command -v herdr 2>/dev/null || true)
   [ -z "$hb" ] && [ -x "$HOME/.local/bin/herdr" ] && hb=$HOME/.local/bin/herdr
   # Collie talks to herdr (the CLI at herdr.dev/install.sh), not to the Herdr
   # app or herdr-core that releases.herdr.dev/app/install.sh puts in.
-  if [ -z "$hb" ] && [ -z "${COLLIE_NO_HERDR:-}" ]; then
+  if [ -z "$hb" ]; then
     step "安装 herdr（Collie 通过它看到和管理 agent；不想装就设 COLLIE_NO_HERDR=1）"
     if curl -fsSL https://herdr.dev/install.sh | HERDR_INSTALL_DIR="$HOME/.local/bin" sh >/dev/null; then
       hb=$HOME/.local/bin/herdr
@@ -252,7 +253,7 @@ check_herdr() {
     esac
   done
   if [ -n "$missing" ]; then
-    if [ -z "${COLLIE_NO_HERDR:-}" ] && [ -z "${COLLIE_NO_INTEGRATION:-}" ]; then
+    if [ -z "${COLLIE_NO_INTEGRATION:-}" ]; then
       list=${missing# }
       step "安装 herdr 的 agent 集成：${list}（不想自动改 agent 配置可设 COLLIE_NO_INTEGRATION=1）"
       failed=""

@@ -10,7 +10,7 @@
   const FILTERS = () => [
     ["me", tx("gh.secMe", "需要我"), "user", tx("gh.secMeEmpty", "需要你的都处理完了"), tx("gh.secMeHint", "新的 Issue、Review 请求、指派和 CI 失败会出现在这里")],
     ["fyi", tx("gh.secFyi", "知道即可"), "bell", tx("gh.secFyiEmpty", "没有新动态"), tx("gh.secFyiHint", "关注的仓库有 PR 动态或 Release 时会出现在这里")],
-    ["done", tx("gh.secDone", "已处理"), "check", tx("gh.secDoneEmpty", "还没有处理过的"), tx("gh.secDoneHint", "在 Collie 标为已处理的事项会留在这里 30 天")],
+    ["done", tx("gh.secDone", "已处理"), "check", tx("gh.secDoneEmpty", "还没有处理过的"), tx("gh.secDoneHint", "在 Duomu 标为已处理的事项会留在这里 30 天")],
   ];
   const OPTIONS = () => [
     ["review", tx("gh.optReview", "请你 review 的 PR")], ["assign", tx("gh.optAssign", "指派给你的 Issue / PR")],
@@ -167,7 +167,7 @@
     function dockHTML(it) {
       if (it.done_at) {
         const restore = it.needs_me ? tx("gh.moveToMe", "移回需要我") : tx("gh.moveToFyi", "移回知道即可");
-        return `<div class="gh-done-bar">${ico("check")}<span>${tx("gh.doneBarText", "已在 Collie 标为已处理，GitHub 状态保持原样")}</span><button class="btn small ghost" type="button" data-gh="undone">${restore}</button></div>`;
+        return `<div class="gh-done-bar">${ico("check")}<span>${tx("gh.doneBarText", "已在 Duomu 标为已处理，GitHub 状态保持原样")}</span><button class="btn small ghost" type="button" data-gh="undone">${restore}</button></div>`;
       }
       const collie = mode === "collie";
       const tabs = it.number ? `<div class="conv-modes two" role="tablist">${[["comment", "send", tx("doc.kindComment", "评论")], ["collie", "bot", tx("inbox.modeCollie", "发给 Collie")]].map(([k, i, l]) =>

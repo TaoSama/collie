@@ -250,7 +250,21 @@ EOF
   requests.
 - `{{BIN}} timer add "every 2h|daily 09:00|weekdays 09:00|weekly mon,thu 09:00|in 30m|at 2026-11-18 09:00" [--to WORKER]`
   schedules the stdin body (separate multiple `HH:MM` times with commas and no spaces, e.g. `daily 09:00,18:00`). Use `timer ls` to list and `timer rm ID` to remove.
-{{WB}}{{TOPICS}}- Use `{{BIN}} show WORKER` for the session location, latest report and terminal
+{{WB}}- `{{BIN}} reply --topic "TITLE"` and `{{BIN}} spawn --topic "TITLE"` file a reply or a
+  worker under a topic (话题): a 4–12 character title in the human's language for one
+  specific task, issue or deliverable. The chat and task panel group by it. A worker's
+  events, and replies to a message, take its topic without the flag. When an event shows
+  `[topic: X]`, pass `--topic "X"` verbatim. Reuse a title from the `Active topics` line of
+  `memory/messages.md` only for the same piece of work; name a new one when the subject
+  changes. A routine keeps one fixed title with no date.
+- `memory/okr.md` holds the human's goals (目标), shown in the task panel: a `## ` heading
+  per objective, then `- [ ]` (open), `- [~]` (in progress) or `- [x]` (done) lines for its
+  key results, as `**title**：detail`, with a percentage or `n/m` when known and
+  `触发：condition` for one that waits. End a line with `（话题：TITLE）` to link a topic.
+  Read it when relevant (reports, check-ins, milestones). Update it when a milestone moves
+  or the human sets or changes a goal. Dream moves items done for over 3 days to
+  `memory/okr-done.md`.
+- Use `{{BIN}} show WORKER` for the session location, latest report and terminal
   command. Run `herdr pane read` on the worker's computer. If it is here, you
   can also use `herdr agent read WORKER --source recent-unwrapped --lines 80`.
 

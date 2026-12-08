@@ -56,7 +56,6 @@ func pushFillers(sp *Super, nEntries, nTriggers int) {
 func TestTopicsOptionPickWriteAndQuoteInheritAcrossTrimmedDB(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 
 	ask, _, err := sp.reply("", "请选择方案", "", []string{"方案A", "方案B"}, false, nil, nil, "", "", "开关方案")
 	if err != nil {
@@ -154,7 +153,6 @@ func TestTopicsOptionPickWriteAndQuoteInheritAcrossTrimmedDB(t *testing.T) {
 func TestTopicsCrossTopicBoundaryAndBackfill(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 
 	// 1. Untagged Collie --opt prompt trimmed into SQLite, then human picks,
 	// then Collie names the topic: both pick (mem) and ask (SQLite) backfill.
@@ -313,7 +311,6 @@ func TestTopicsCrossTopicBoundaryAndBackfill(t *testing.T) {
 func TestTopicReadDeepHistoricalChainAndCycleSafety(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 
 	sp.mu.Lock()
 	sp.st.Entries = nil

@@ -78,7 +78,7 @@ class LiveNotificationsPartialFeedsTest {
             fallback.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map(CharSequence::toString),
         )
         // Recent tasks and 看最新任务 come only from a fresh TASKS sample.
-        assertEquals(listOf("打开 Collie"), fallback.actions?.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu"), fallback.actions?.map { it.title.toString() })
 
         notifications.render(snapshot.copy(pending = emptyList()), scope, keepAliveRunning = true)
         assertEquals("今日完成 1", text(keepAlive()))

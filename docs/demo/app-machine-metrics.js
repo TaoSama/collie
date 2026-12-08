@@ -157,7 +157,7 @@ collieApp.register(function* (shared) {
         `<button type="button" class="mc-disk-link" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="disk">${globalThis.CollieI18n?.t("mc.diskUsageFull") ?? "磁盘去向"}${(0, shared.ico)("chevron-right")}</button>`].join("<br>"))}
       ${row("Agent", `<span class="mc-tags">${agents}</span>`)}
       ${row("herdr", m.online ? (0, shared.esc)(ver.herdr || (globalThis.CollieI18n?.t("mc.herdrMissing") ?? "没检测到")) : "")}
-      ${row("Collie", `<span class="mc-tags">${(0, shared.verTag)(m.version, latest, cmd)}</span>`)}
+      ${row("Duomu", `<span class="mc-tags">${(0, shared.verTag)(m.version, latest, cmd)}</span>`)}
       ${row(globalThis.CollieI18n?.t("mc.dir") ?? "目录", m.home ? `<span class="mono">${(0, shared.esc)((0, shared.tilde)(m.home))}</span>` : "")}
       ${(0, shared.updateRow)(m.version, latest, cmd, m.hub ? (globalThis.CollieI18n?.t("mc.hubArgsNote") ?? "装 hub 时加过 --url 等参数的话照样带上") : "", m.id, m.name)}
       ${m.hub ? "" : `<div class="mc-acts"><button class="btn small danger" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">${globalThis.CollieI18n?.t("mc.removeMachine") ?? "移除这台电脑"}</button></div>`}
@@ -326,7 +326,7 @@ collieApp.register(function* (shared) {
       </ul></div>`;
   }
   const devHubs = () => `
-      <div class="card"><div class="card-h">${(0, shared.cardTitle)("server", globalThis.CollieI18n?.t("dev.otherHubs") ?? "其他 hub")}</div><p class="pair-hint">${globalThis.CollieI18n?.t("dev.otherHubsHint") ?? "别的网络里的 Collie hub（云电脑、家里的电脑）。和这台 hub 不通也没关系：只要这个浏览器能打开它，它的会话就会出现在侧栏里。"}</p>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("server", globalThis.CollieI18n?.t("dev.otherHubs") ?? "其他 hub")}</div><p class="pair-hint">${globalThis.CollieI18n?.t("dev.otherHubsHint") ?? "别的网络里的 Duomu hub（云电脑、家里的电脑）。和这台 hub 不通也没关系：只要这个浏览器能打开它，它的会话就会出现在侧栏里。"}</p>
         <ul class="rows">${shared.hubs.map((h) => { const on = shared.remote.get(h.key)?.online; return `<li class="row dev-row">
           <span class="dot ${on ? "online" : "offline"}"></span>
           <div><div class="meta"><b>${(0, shared.esc)(h.name)}</b><span>${on ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.cantReach") ?? "连不上")}</span></div><div class="text mono">${(0, shared.esc)(h.url)}</div></div>
@@ -353,7 +353,7 @@ collieApp.register(function* (shared) {
       const addrSel = addrs.length > 1 ? `<label class="addr-pick">${globalThis.CollieI18n?.t("dev.useAddr") ?? "用这个地址"}<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === phoneAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
       const copyTitle = globalThis.CollieI18n?.t("common.copy") ?? "复制";
       return `
-      <p class="panel-intro">${globalThis.CollieI18n?.t("dev.pairIntro") ?? "Collie 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。"}</p>
+      <p class="panel-intro">${globalThis.CollieI18n?.t("dev.pairIntro") ?? "Duomu 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。"}</p>
 
       <div class="pair-grid">
         <div class="card pair-card">
@@ -367,7 +367,7 @@ collieApp.register(function* (shared) {
 
         <div class="card pair-card">
           <div class="card-h">${(0, shared.cardTitle)("laptop", globalThis.CollieI18n?.t("dev.pairMachine") ?? "连接一台电脑")}</div>
-          <p class="pair-hint">${globalThis.CollieI18n?.t("dev.pairMachineHint") ?? "在要加入的电脑上运行以下命令。脚本会安装 Collie 发布版并启动后台服务。"}</p>
+          <p class="pair-hint">${globalThis.CollieI18n?.t("dev.pairMachineHint") ?? "在要加入的电脑上运行以下命令。脚本会安装 Duomu 发布版并启动后台服务。"}</p>
           ${pm ? `<div class="code big"><span>${(0, shared.esc)(installCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(installCmd)}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
                <p class="pair-hint">${globalThis.CollieI18n?.t("dev.alreadyInstalled") ?? "已经装了 collie 的话："}</p>
                <div class="code"><span>${(0, shared.esc)(nodeCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(nodeCmd)}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>

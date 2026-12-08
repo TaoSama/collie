@@ -7,7 +7,7 @@
     ["diag.grp.connect", "连通", "globe", [["heartbeat", "diag.chk.heartbeat", "Hub 心跳"], ["claude-api", "diag.chk.claude-api", "Claude 模型服务"], ["codex-api", "diag.chk.codex-api", "OpenAI 模型服务"], ["agy-api", "diag.chk.agy-api", "Antigravity 模型服务"]]],
     ["diag.grp.proxy", "代理", "shield-check", [["proxy", "diag.chk.proxy", "HTTPS 代理"]]],
     ["diag.grp.cmd", "Agent 命令", "terminal", [["claude", null, "claude"], ["codex", null, "codex"], ["agy", null, "antigravity"]]],
-    ["diag.grp.res", "版本与资源", "cpu", [["version", null, "Collie"], ["disk", "diag.chk.disk", "磁盘"], ["memory", "diag.chk.memory", "内存"]]],
+    ["diag.grp.res", "版本与资源", "cpu", [["version", null, "Duomu"], ["disk", "diag.chk.disk", "磁盘"], ["memory", "diag.chk.memory", "内存"]]],
   ];
   const checkDefs = new Map(groups.flatMap(([, , , rows]) => rows.map(([id, key, zh]) => [id, { key, zh }])));
   const checkTitle = (id) => {
@@ -18,6 +18,10 @@
   const statusIcon = { ok: "circle-check", bad: "circle-x", warn: "triangle-alert", skip: "circle-dot", run: "loader-circle", off: "wifi-off" };
   const checkStates = new Set(["ok", "bad", "warn", "skip"]);
   const icon = (name) => window.collieIcons.svg(name);
+  const normalizeSub = (id, sub) => (id === "proxy" && sub === "Collie 进程的代理环境") ? "Duomu 进程的代理环境" : sub;
+  const normalizeEvidence = (id, evidence) => (id === "heartbeat" && Array.isArray(evidence))
+    ? evidence.map(([ek, v]) => (ek === "方式" && v === "Collie 隧道往返") ? [ek, "Duomu 隧道往返"] : [ek, v])
+    : (evidence || []);
 
   function summary(checks) {
     const byID = new Map(checks.map((c) => [c.id, c]));
@@ -45,7 +49,7 @@
     return [tx("diag.reportSuffix", "{name} 自检", { name }), title, new Date(report.at).toLocaleString(), ...groups.flatMap(([gKey, gZh, , rows]) => [
       "", tx(gKey, gZh), ...rows.flatMap(([id, k, zh]) => {
         const c = checks.get(id);
-        return c ? [`${k ? tx(k, zh) : zh} · ${c.value}`, ...(c.evidence || []).map(([ek, v]) => `  ${ek} · ${v}`)] : [];
+        return c ? [`${k ? tx(k, zh) : zh} · ${c.value}`, ...normalizeEvidence(id, c.evidence).map(([ek, v]) => `  ${ek} · ${v}`)] : [];
       }),
     ])].join("\n");
   }
@@ -59,9 +63,9 @@
     if (!run && !report) {
       if (loading) return empty("loader-circle", tx("diag.loadingLast", "正在读取上次自检"), "");
       if (!m.online) return empty("wifi-off", tx("diag.offlineTitle", "{name} 离线，现在测不了", { name: esc(m.name) }), tx("diag.offlineEmpty", "这台电脑还没有自检结果。"));
-      if (old) return empty("refresh-cw", tx("diag.oldTitle", "这台电脑的 Collie 还不会自检"), tx("diag.oldText", "{name} 上是 {ver}，请更新后重试。", { name: esc(m.name), ver: esc(m.version || tx("diag.oldVerFallback", "旧版 Collie")) }),
+      if (old) return empty("refresh-cw", tx("diag.oldTitle", "这台电脑的 Duomu 还不会自检"), tx("diag.oldText", "{name} 上是 {ver}，请更新后重试。", { name: esc(m.name), ver: esc(m.version || tx("diag.oldVerFallback", "旧版 Duomu")) }),
         `<button type="button" class="btn" data-copy="${esc(updateCmd)}">${icon("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`);
-      return empty("list-checks", tx("diag.emptyTitle", "电脑在线，但 Agent 起不来？"), tx("diag.emptyText", "测一下这台电脑的 Agent 命令、代理、到模型服务的连通、Collie 版本和资源。只读，十几秒。"),
+      return empty("list-checks", tx("diag.emptyTitle", "电脑在线，但 Agent 起不来？"), tx("diag.emptyText", "测一下这台电脑的 Agent 命令、代理、到模型服务的连通、Duomu 版本和资源。只读，十几秒。"),
         btn("run", tx("diag.runBtn", "测这台"), "play", "primary"));
     }
 
@@ -79,7 +83,7 @@
       tone = "off";
       actions = `<button type="button" class="btn small" disabled>${icon("refresh-cw")}${tx("diag.rerun", "重新测")}</button>`;
     } else if (old) {
-      head = tx("diag.oldTitle", "这台电脑的 Collie 还不会自检");
+      head = tx("diag.oldTitle", "这台电脑的 Duomu 还不会自检");
       meta = tx("diag.lastResultMeta", "下面是 {time} 那次的结果 · {title}", { time: clock(report.at), title });
       tone = "warn";
       actions = `<button type="button" class="btn small" data-copy="${esc(updateCmd)}">${icon("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`;
@@ -98,8 +102,8 @@
       const c = byID.get(id);
       if (!c && !run) return "";
       const s = !c ? "run" : checkStates.has(c.state) ? c.state : "skip";
-      const sub = c?.free != null ? tx("diag.freeSpace", "剩 {size}", { size: bytesText(c.free) }) : c?.sub || (id === "heartbeat" ? tx("diag.heartbeatSub", "这台电脑和 hub 之间") : "");
-      const evidence = c?.evidence || [];
+      const sub = c?.free != null ? tx("diag.freeSpace", "剩 {size}", { size: bytesText(c.free) }) : normalizeSub(id, c?.sub) || (id === "heartbeat" ? tx("diag.heartbeatSub", "这台电脑和 hub 之间") : "");
+      const evidence = normalizeEvidence(id, c?.evidence);
       const expanded = open.has(id) && !!c;
       return `<button type="button" class="dg-check" aria-expanded="${expanded}" aria-controls="dg-${id}" data-diag-check="${id}" ${c ? "" : "disabled"}>
         <span class="dg-status ${s}">${icon(statusIcon[s])}</span><span><span class="dg-title">${label}</span>${sub ? `<span class="dg-sub">${esc(sub)}</span>` : ""}</span>

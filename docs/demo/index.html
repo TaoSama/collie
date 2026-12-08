@@ -8,8 +8,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Collie">
-  <title>Collie 演示</title>
+  <meta name="apple-mobile-web-app-title" content="Duomu">
+  <title>Duomu 演示</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
   <link rel="icon" href="icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="icon-512.png">
@@ -108,7 +108,7 @@
       <button type="button" role="radio" data-lang-opt="en" lang="en" aria-checked="false">EN</button>
     </div>
     <img src="icon.svg" alt="" class="login-mark">
-    <h1>Collie</h1>
+    <h1>Duomu</h1>
     <p class="muted" data-i18n-html="login.hint">手机：扫 hub 终端里的二维码，或在已登录的设备上打开「设备 → 连接」。<br>也可以输入配对码或访问令牌。</p>
     <input id="login-token" type="password" autocomplete="current-password" data-i18n-placeholder="login.placeholder" placeholder="配对码或访问令牌" required>
     <button class="btn primary block" type="submit" data-i18n="login.submit">进入</button>
@@ -173,7 +173,7 @@
     <!-- ── workbench: pinned pages and Collie's own, and what agents may read (workbench.js) ── -->
     <section class="view" id="v-wb" hidden>
       <aside class="wb-sidebar">
-        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/collie" data-i18n-title="wb.backCollie" title="回到 Collie">Collie</a></div>
+        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/collie" data-i18n-title="wb.backCollie" title="回到 Duomu">Duomu</a></div>
         <nav class="wb-nav" id="wb-nav" data-i18n-aria="wb.navAria" aria-label="工作台"></nav>
         <nav class="wb-side-foot" id="wb-side-foot" data-i18n-aria="wb.settingsAria" aria-label="工作台设置"></nav>
       </aside>
@@ -237,7 +237,7 @@
       <div class="seg" role="group" data-i18n-aria="wb.sourceAria" aria-label="模块来源">
         <button type="button" data-wb-add-source="web" data-i18n="wb.srcWeb">网页</button>
         <button type="button" data-wb-add-source="extension" data-i18n="wb.srcExt">扩展视图</button>
-        <button type="button" data-wb-add-source="link" data-i18n="wb.srcLink">Collie 页面</button>
+        <button type="button" data-wb-add-source="link" data-i18n="wb.srcLink">Duomu 页面</button>
       </div>
       <div id="wb-extension-list"></div>
       <div class="field"><label for="wb-add-group" data-i18n="wb.group">分组</label><select id="wb-add-group"></select></div>
@@ -270,7 +270,7 @@
         <div class="seg" role="group" data-i18n-aria="wb.sourceAria" aria-label="模块来源">
           <button type="button" class="on" aria-pressed="true" data-i18n="wb.srcWeb">网页</button>
           <button type="button" data-wb-web-source="extension" aria-pressed="false" data-i18n="wb.srcExt">扩展视图</button>
-          <button type="button" data-wb-web-source="link" aria-pressed="false" data-i18n="wb.srcLink">Collie 页面</button>
+          <button type="button" data-wb-web-source="link" aria-pressed="false" data-i18n="wb.srcLink">Duomu 页面</button>
         </div>
       </div>
       <div class="field wb-web">
@@ -341,7 +341,7 @@
       <div class="gh-set"><b data-i18n="gh.settingsNeedsMe">算作「需要我」</b><div data-gh-options></div>
         <small class="muted" data-i18n-html="gh.settingsNeedsMeHint">其余订阅动态进「知道即可」。新 Issue 仅接收逐个填写的 <code>owner/name</code> 仓库。CI 只看你自己开的 PR，忽略 <code>train/*</code> 分支。</small>
       </div>
-      <div class="gh-set"><b data-i18n="gh.settingsSync">同步</b><span data-i18n="gh.settingsSyncInterval">每 5 分钟在 hub 上拉取</span><small class="muted" data-i18n="gh.settingsSyncNote">「已读」可在接入里开启同步为 GitHub 已读。「已处理」只在 Collie 保留 30 天。</small></div>
+      <div class="gh-set"><b data-i18n="gh.settingsSync">同步</b><span data-i18n="gh.settingsSyncInterval">每 5 分钟在 hub 上拉取</span><small class="muted" data-i18n="gh.settingsSyncNote">「已读」可在接入里开启同步为 GitHub 已读。「已处理」只在 Duomu 保留 30 天。</small></div>
     </div>
     <footer class="sheet-foot"><button class="btn" value="cancel" data-i18n="common.cancel">取消</button><button class="btn primary" value="save" data-i18n="common.save">保存</button></footer>
   </form>

@@ -63,22 +63,18 @@ const recentMessages = 10
 // writeMessages records Collie's recent replies to the human.
 func (sp *Super) writeMessages() {
 	sp.mu.Lock()
-	topics := sp.topicsOnLocked()
 	var lines []string
 	for i := len(sp.st.Entries) - 1; i >= 0 && len(lines) < recentMessages; i-- {
 		e := sp.st.Entries[i]
 		if e.Role == "collie" {
 			tag := ""
-			if topics && e.Topic != "" {
+			if e.Topic != "" {
 				tag = " [topic: " + e.Topic + "]"
 			}
 			lines = append(lines, fmt.Sprintf("- %s [%s]%s %s", e.At.Format("01-02 15:04"), e.Thread, tag, clip(oneLine(e.Text), 240)))
 		}
 	}
-	var active []string
-	if topics {
-		active = sp.recentTopicsLocked(time.Now().Add(-activeTopicsWindow), activeTopicsMax)
-	}
+	active := sp.recentTopicsLocked(time.Now().Add(-activeTopicsWindow), activeTopicsMax)
 	sp.mu.Unlock()
 	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
 		lines[i], lines[j] = lines[j], lines[i]

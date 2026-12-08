@@ -36,7 +36,6 @@
     "leader.syntaxGoal": ["<code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。", "<code>/goal</code> drives toward a goal, spawning sub-tasks until verified."],
     "leader.syntaxLoop": ["<code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。", "<code>/loop</code> repeats on a schedule (maps to <code>/schedule</code> on Antigravity)."],
     "leader.syntaxUltra": ["<code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。", "<code>/ultracode</code> runs Claude native workflow orchestration in parallel with progress."],
-    "leader.topicsSwitch": ["新版任务浮层与话题", "New task overlay & topics"],
     "leader.limitErr": ["单任务并发上限须为 {min} 至 {max} 的整数", "Concurrency limit must be an integer between {min} and {max}"],
 
     // Automation Settings form
@@ -95,7 +94,7 @@
     "set.notifyQuietSub": ["卡住、要你确认、出错", "Blocked, needs confirmation, or errors"],
     "set.notifyNormal": ["也推送 Collie 的回复", "Also push Collie replies"],
     "set.notifyNormalSub": ["外加 Collie 的回复，比如做完事的汇报", "Includes Collie's replies such as task summaries"],
-    "set.notifyActiveHint": ["你正开着 Collie 的网页时不推", "Suppressed while Collie is open in front of you"],
+    "set.notifyActiveHint": ["你正开着 Duomu 的网页时不推", "Suppressed while Duomu is open in front of you"],
     "set.otherTitle": ["其他", "Other"],
     "set.replyChars": ["聊天回复长度", "Reply length"],
     "set.replyCharsHint": ["Collie 平时每条回复大约多少字（英文按词算）；你要详细时它会写长", "Approximate length per reply (words in English); writes longer when you ask for detail"],
@@ -175,7 +174,7 @@
     "evt.recordedHeader": ["已记录的消息", "Recorded messages"],
     "evt.lastDispatch": ["最近调度 {time}", "Last dispatched {time}"],
     "evt.delThreadDetail": ["将永久删除{scope}此线程及其 {n} 条事件记录。", "Permanently deletes this thread{scope} and its {n} event record(s)."],
-    "evt.delScopeCollie": [" Collie 中的", " in Collie"],
+    "evt.delScopeCollie": [" Duomu 中的", " in Duomu"],
     "evt.delIrreversible": ["删除后无法恢复。", "This cannot be undone."],
     "evt.delSubsNote": ["同时移除 {subs} 的订阅，不会停止 Agent 会话。", "Also removes subscriptions for {subs} without stopping their sessions."],
     "evt.delExtKeep": ["原渠道消息会保留。", "Original channel messages remain untouched."],

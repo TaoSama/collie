@@ -6,8 +6,8 @@
 
   I.add({
     // Brand & document titles
-    "app.title": ["Collie", "Collie"],
-    "demo.title": ["Collie 演示", "Collie Demo"],
+    "app.title": ["Duomu", "Duomu"],
+    "demo.title": ["Duomu 演示", "Duomu Demo"],
     "demo.badge": ["演示 · 数据是虚构的 · 返回主页", "Demo · sample data · Back to site"],
 
     // Common actions & labels
@@ -73,7 +73,7 @@
     "common.cancelQuote": ["取消引用", "Remove quote"],
     "common.dragResize": ["拖动调整宽度", "Drag to resize"],
     "common.dragResizeDbl": ["拖动调整宽度，双击还原", "Drag to resize, double-click to reset"],
-    "common.updateAvailableBar": ["Collie 有新版本，点这里刷新", "A new version of Collie is available. Click to reload"],
+    "common.updateAvailableBar": ["Duomu 有新版本，点这里刷新", "A new version of Duomu is available. Click to reload"],
 
     // Login
     "login.hint": [
@@ -93,7 +93,7 @@
     "side.autoSub": ["收件箱 · 定时 · 接入", "Inbox · Timers · Integrations"],
     "side.autoFollow": ["{when} 再看：{text}", "{when} follow-up: {text}"],
     "side.autoFollowTitle": ["Collie 设的下一次跟进：{text}（点开看进行中的任务）", "Next Collie follow-up: {text} (open active tasks)"],
-    "side.localAppOpen": ["在 Collie app 中打开", "Open in Collie app"],
+    "side.localAppOpen": ["在 Duomu app 中打开", "Open in Duomu app"],
     "side.localAppDismiss": ["不再提示", "Don't show again"],
     "side.updateNote": ["有新版", "Update"],
     "side.connecting": ["connecting…", "connecting…"],
@@ -160,14 +160,14 @@
     "ctx.copyId": ["复制对话 ID", "Copy session ID"],
     "ctx.archiveBusy": ["这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。", "This Codex pane has a running task. Closing will interrupt it before archiving."],
     "ctx.archiveClosePane": ["会先关闭这个 Codex 窗格，再同步归档。", "This Codex pane will be closed before archiving."],
-    "ctx.archiveSync": ["Collie 会尝试同步归档。", "Collie will try to sync the archive state."],
+    "ctx.archiveSync": ["Duomu 会尝试同步归档。", "Duomu will try to sync the archive state."],
     "ctx.archiveChanged": ["窗格里的会话已变化，请重新选择要归档的会话", "The session in this pane has changed. Please select it again."],
-    "ctx.archiveFailedPrefix": ["已在 Collie 归档，但", "Archived in Collie, but"],
+    "ctx.archiveFailedPrefix": ["已在 Duomu 归档，但", "Archived in Duomu, but"],
     "ctx.unarchiveFailedPrefix": ["取消归档失败，", "Failed to unarchive;"],
-    "ctx.archiveOldVer": ["这台电脑的 Collie 版本可能较旧", "Collie on this computer may be outdated"],
+    "ctx.archiveOldVer": ["这台电脑的 Duomu 版本可能较旧", "Duomu on this computer may be outdated"],
     "ctx.archiveOffline": ["连接不到这台电脑，请重试", "Could not reach this computer. Please retry"],
     "ctx.archiveRemoteErr": ["{action} {agent} 那边没改成：{detail}", "{action} {agent} did not update: {detail}"],
-    "ctx.archiveWithNote": ["已在 Collie {state}。{note}", "{state} in Collie. {note}"],
+    "ctx.archiveWithNote": ["已在 Duomu {state}。{note}", "{state} in Duomu. {note}"],
 
     // Header status & notifications & hubs & pickers
     "hs.starting": ["启动中…", "Starting…"],

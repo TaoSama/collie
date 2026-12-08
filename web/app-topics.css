@@ -1,6 +1,5 @@
-/* Topics and goals (话题与目标), drawn only while the hub setting is on
-   (body.topics-on; app-topics.js). Topic colors are their own category set,
-   apart from the status colors. */
+/* Topics and goals (话题与目标; body.topics-on; app-topics.js).
+   Topic colors are their own category set, apart from the status colors. */
 :root {
   --topic-1: #5d6f8f; --topic-2: #93705a; --topic-3: #5f7f6c;
   --topic-4: #7a6494; --topic-5: #4d7f84; --topic-6: #8a6274;
@@ -9,7 +8,6 @@
   --topic-1: #9fb0cf; --topic-2: #c9a58e; --topic-3: #9bbfa8;
   --topic-4: #b7a0d0; --topic-5: #8fc0c4; --topic-6: #c99fb1;
 }
-.topics-set-switch { margin-top: 14px; padding-top: 12px; border-top: var(--bw) solid var(--line); }
 
 /* The chat: a run of one topic washed in its color, its name on top. */
 .topics-on #v-collie > .viewer.chatbg { isolation: isolate; }

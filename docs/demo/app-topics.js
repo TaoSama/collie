@@ -1,14 +1,13 @@
-// Topics and goals (话题与目标) on the page, while the hub setting is on: the
-// topic bar above the composer, each topic's run of chat washed in its color
-// with its name on top, a topic or a goal file read beside the chat, and the
-// task panel's 目标 tab. Off, none of it is on the page.
+// Topics and goals (话题与目标) on the page: the topic bar above the
+// composer, each topic's run of chat washed in its color with its name on top,
+// a topic or a goal file read beside the chat, and the task panel's 目标 tab.
 collieApp.register(function* (shared) {
   "use strict";
   yield {
     get taskGoals() { return taskGoals; },
     get paintTopics() { return paintTopics; },
     get goalsChanged() { return goalsChanged; },
-    get topicFilter() { return enabled ? filter : ""; },
+    get topicFilter() { return filter; },
     get topicReaderEntries() { return reading?.kind === "topic" ? readerEntries : []; },
     get topicReaderName() { return reading?.kind === "topic" ? reading.name : ""; },
   };
@@ -20,10 +19,9 @@ collieApp.register(function* (shared) {
   const PANE_CLOSE_MS = 360; // the beside pane's slide-out
   const GOAL_FILE = /(^|\/)okr(-done)?\.md$/;
   const WASH_INSET = 14, WASH_TOP = 8, WASH_BOTTOM = 12;
-  const on = () => shared.sup?.topics_goals === true;
   const $ = (s, el) => (0, shared.$)(s, el), $$ = (s, el) => (0, shared.$$)(s, el);
 
-  let enabled = false, topics = new Map();
+  let ready = false, topics = new Map();
   let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
   let okr = { loaded: false }, okrAt = 0, okrLoad = null, okrGen = 0;
   let reading = null, readerEntries = []; // { kind: "topic" | "file", name, line }
@@ -39,37 +37,24 @@ collieApp.register(function* (shared) {
     topics = T.buildTopics(shared.sup.topics, chatEntries(), opts);
   };
 
-  // ───────── switching on and off, as the hub's snapshot says
-  function sync() {
-    if (on() === enabled) return;
-    enabled = on();
-    document.body.classList.toggle("topics-on", enabled);
-    document.body.classList.toggle("ptx-nowash", enabled && !washes);
-    if (enabled) {
-      bar = Object.assign(document.createElement("div"), { className: "ptx-bar", id: "ptx-bar", hidden: true });
-      const wrap = $("#pending-wrap");
-      wrap.parentElement.insertBefore(bar, wrap);
-      const box = $("#super-thread");
-      if (box?.parentElement) {
-        washLayer = Object.assign(document.createElement("div"), { className: "pt-washes" });
-        washLayer.setAttribute("aria-hidden", "true");
-        box.before(washLayer);
-      }
-      const vCollie = $("#v-collie");
-      if (vCollieMO && vCollie) vCollieMO.observe(vCollie, { attributes: true, attributeFilter: ["hidden"] });
-      loadGoals(true);
-      return;
+  // ───────── one-time setup for the topic bar, wash layer and goals
+  function ensureReady() {
+    if (ready) return;
+    ready = true;
+    document.body.classList.add("topics-on");
+    document.body.classList.toggle("ptx-nowash", !washes);
+    bar = Object.assign(document.createElement("div"), { className: "ptx-bar", id: "ptx-bar", hidden: true });
+    const wrap = $("#pending-wrap");
+    wrap.parentElement.insertBefore(bar, wrap);
+    const box = $("#super-thread");
+    if (box?.parentElement) {
+      washLayer = Object.assign(document.createElement("div"), { className: "pt-washes" });
+      washLayer.setAttribute("aria-hidden", "true");
+      box.before(washLayer);
     }
-    bar?.remove(); bar = null;
-    if (typeof window !== "undefined") window.collieTime?.syncTimers?.();
-    washLayer?.remove(); washLayer = null;
-    vCollieMO?.disconnect(); clearWashObserver();
-    if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
-    filter = ""; barOpen = false;
-    clearLanes(); closeReader();
-    okr = { loaded: false }; okrAt = 0; okrLoad = null;
-    okrGen++; // a read still under way belongs to the time it was on
-    shared.renderTaskPanel();
+    const vCollie = $("#v-collie");
+    if (vCollieMO && vCollie) vCollieMO.observe(vCollie, { attributes: true, attributeFilter: ["hidden"] });
+    loadGoals(true);
   }
 
   // ───────── goals: memory/okr.md, for the task panel's 目标 tab
@@ -86,17 +71,16 @@ collieApp.register(function* (shared) {
       if (okrLoad !== request) return;
       okrLoad = null;
       okrAt = Date.now();
-      if (enabled) shared.renderTaskPanel();
+      shared.renderTaskPanel();
     });
   }
   // A goal file saved in the memory page: read it again now.
   function goalsChanged(path) {
-    if (enabled && GOAL_FILE.test(String(path || ""))) loadGoals(true);
+    if (GOAL_FILE.test(String(path || ""))) loadGoals(true);
   }
-  // The 目标 tab's count and content, or null while it is off.
+  // The 目标 tab's count and content.
   function taskGoals() {
-    sync();
-    if (!enabled) return null;
+    ensureReady();
     loadGoals(false);
     refreshTopics();
     return { count: okr.loaded && !okr.error ? okr.open : null, html: T.goalsHTML(okr, topics, esc) };
@@ -105,23 +89,9 @@ collieApp.register(function* (shared) {
   // ───────── the chat: a run of one topic's messages, washed in its color
   const entryOf = (el) => el.dataset.id || el.querySelector(".msg[data-id]")?.dataset.id || "";
   const own = (el) => el.classList.contains("pt-seg");
-  function clearLanes() {
-    const box = $("#super-thread");
-    if (box) {
-      for (const el of $$(":scope > .pt-seg", box)) el.remove();
-      for (const el of $$(":scope > [data-pt-topic], :scope > [data-pt-end], :scope > .pt-hide", box)) {
-        el.removeAttribute("data-pt-topic"); el.removeAttribute("data-pt-end"); el.classList.remove("pt-hide");
-      }
-    }
-    washLayer?.replaceChildren();
-    clearWashObserver();
-    laneSig = "";
-    laneSegs = [];
-  }
   // Called after the chat is drawn.
   function paintTopics() {
-    sync();
-    if (!enabled) return;
+    ensureReady();
     refreshTopics();
     if (filter && !topics.has(filter)) filter = "";
     renderBar();
@@ -195,7 +165,7 @@ collieApp.register(function* (shared) {
   function clearWashObserver() { if (!washObserved.size) return; washRO?.disconnect(); washObserved.clear(); }
   function syncWashObserver(box, active) {
     if (!washRO) return;
-    if (!enabled || !washes || !active || !box) { clearWashObserver(); return; }
+    if (!washes || !active || !box) { clearWashObserver(); return; }
     // Observe both the thread's border box (column padding changes) and its
     // direct children (row height changes in short threads clamped by min-height: 100%).
     const want = new Set([box, ...box.children]);
@@ -212,13 +182,13 @@ collieApp.register(function* (shared) {
     return bottom;
   }
   function scheduleWashes() {
-    if (washRAF || !enabled) return;
+    if (washRAF || !ready) return;
     washRAF = requestAnimationFrame(() => { washRAF = 0; placeWashes(); });
   }
   function placeWashes() {
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
     const box = $("#super-thread");
-    if (!box || !enabled || !washLayer || shared.view !== "collie" || box.offsetParent === null) { clearWashObserver(); return; }
+    if (!box || !washLayer || shared.view !== "collie" || box.offsetParent === null) { clearWashObserver(); return; }
     const segs = washes ? laneSegs.filter((g) => g.badge.isConnected && g.end.isConnected && g.badge.offsetParent && g.end.offsetParent) : [];
     syncWashObserver(box, segs.length > 0);
     const cs = getComputedStyle(box);
@@ -243,11 +213,11 @@ collieApp.register(function* (shared) {
     }
   }
   const threadBox = $("#super-thread");
-  if (typeof ResizeObserver === "function") washRO = new ResizeObserver(() => { if (enabled && washes) placeWashes(); });
+  if (typeof ResizeObserver === "function") washRO = new ResizeObserver(() => { if (ready && washes) placeWashes(); });
   if (typeof MutationObserver === "function") {
     vCollieMO = new MutationObserver(() => {
       if ($("#v-collie")?.hidden) { clearWashObserver(); closeBar(false); }
-      else if (enabled && washes) scheduleWashes();
+      else if (ready && washes) scheduleWashes();
     });
   }
   threadBox?.addEventListener("toggle", scheduleWashes, true);
@@ -308,7 +278,7 @@ collieApp.register(function* (shared) {
       target?.focus?.({ preventScroll: true });
     }
   }
-  window.addEventListener?.("resize", () => { if (enabled && bar && !bar.hidden) syncChipsMask(bar.querySelector?.(".ptx-chips")); });
+  window.addEventListener?.("resize", () => { if (bar && !bar.hidden) syncChipsMask(bar.querySelector?.(".ptx-chips")); });
   function applyFilter() {
     const box = $("#super-thread");
     for (const el of box.children) el.classList.toggle("pt-hide", !!filter && (el.dataset.ptTopic || el.dataset.ptSeg || "") !== filter);
@@ -369,7 +339,7 @@ collieApp.register(function* (shared) {
     if (restoreFocus && !runCoversBar()) bar?.querySelector("[data-ptx-bar-toggle]")?.focus();
   }
   document.addEventListener("click", (ev) => {
-    if (!enabled || !ev.target.closest?.("#ptx-bar")) return;
+    if (!ev.target.closest?.("#ptx-bar")) return;
     const f = ev.target.closest("[data-ptx-filter]");
     if (f) { setFilter(f.dataset.ptxFilter, !!f.closest(".ptx-bar-panel")); return; }
     if (ev.target.closest("[data-ptx-eye]")) {
@@ -379,7 +349,7 @@ collieApp.register(function* (shared) {
     if (ev.target.closest("[data-ptx-bar-toggle]")) { if (runCoversBar()) return; barOpen = !barOpen; if (barOpen) closePending(); renderBar(); }
   });
   document.addEventListener("keydown", (ev) => {
-    if (!enabled || !barOpen || bar?.hidden || shared.view !== "collie" || ev.defaultPrevented || ev.key !== "Escape") return;
+    if (!barOpen || bar?.hidden || shared.view !== "collie" || ev.defaultPrevented || ev.key !== "Escape") return;
     if ((0, shared.composing)(ev) || $("#app")?.classList.contains("has-file") || runCoversBar() || document.querySelector?.("dialog[open]")) return;
     const taskPopoverOpen = shared.taskPanel && !shared.taskPanel.hidden && !shared.taskDock?.pinned;
     if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus?.openId) return;
@@ -392,7 +362,6 @@ collieApp.register(function* (shared) {
   const lender = shared.lendRunPane({ isOpen: () => !!reading, dismiss: dismissReader, close: (h) => closeReader(h), sync: syncReader });
   const sameReader = (a, b) => !!a && !!b && a.kind === b.kind && a.name === b.name && (a.line || 0) === (b.line || 0);
   function openReader(r, fromHistory = false) {
-    if (!enabled) return;
     if (!reading) {
       const ae = document.activeElement;
       readerBackFocus = ae && ae !== document.body && !pane.contains?.(ae) ? ae : null;
@@ -436,7 +405,7 @@ collieApp.register(function* (shared) {
   // True when the step is the reader's.
   function syncReader(st) {
     const r = st?.reader;
-    if (!r || !enabled) { closeReader(); return false; }
+    if (!r) { closeReader(); return false; }
     if ((st.readerStart ?? shared.navCur) === readerShut) { // closed by hand earlier
       history.replaceState({ ...st, reader: undefined, readerStart: undefined, closedPane: true }, "");
       closeReader();
@@ -484,7 +453,6 @@ collieApp.register(function* (shared) {
   const openTopic = (name) => topics.has(name) && openReader({ kind: "topic", name });
   const openGoalFile = (name, line) => openReader({ kind: "file", name, line });
   document.addEventListener("click", (ev) => {
-    if (!enabled) return;
     const t = ev.target;
     if (barOpen && !t.closest?.("#ptx-bar")) closeBar();
     const open = t.closest?.("[data-pt-open]");

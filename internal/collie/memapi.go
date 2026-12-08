@@ -57,10 +57,6 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"files": files, "followup": followup, "timezone": time.Local.String()})
 		return
 	case "goals":
-		if !sp.topicsOn() {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "topics are off"})
-			return
-		}
 		files, err := sp.goalFiles()
 		if err != nil {
 			fail(w, err)

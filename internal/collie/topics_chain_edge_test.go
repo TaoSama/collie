@@ -14,7 +14,6 @@ import (
 func TestTopicsTwelfthHopAndBeyondCrossTopicBoundary(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 
 	// Build e1[Alpha] <- e2[""] <- ... <- e13[""] <- e14[Beta] (e13 is 12 edges from e1).
 	sp.mu.Lock()
@@ -105,7 +104,6 @@ func TestTopicsTwelfthHopAndBeyondCrossTopicBoundary(t *testing.T) {
 // any subsequent flush).
 func TestTopicsQuietChatRetractPersistsQuoteAtomically(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
-	setTopics(sp, true)
 	sp.mu.Lock()
 	sp.st.Settings.QuietChat = true
 	sp.mu.Unlock()
@@ -176,7 +174,6 @@ func TestTopicsQuietChatRetractPersistsQuoteAtomically(t *testing.T) {
 func TestTopicsSayQuotingDownstreamAttributedHistoricalSource(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 
 	sp.mu.Lock()
 	sp.st.Entries = nil
@@ -271,7 +268,6 @@ func TestTopicsSayQuotingDownstreamAttributedHistoricalSource(t *testing.T) {
 func TestTopicsDualAnchorThirteenthHopSiblingBoundary(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 
 	sayJSON := func(reID, text string) (entryID, topic string) {
 		t.Helper()

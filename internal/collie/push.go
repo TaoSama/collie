@@ -73,7 +73,7 @@ type pushedAsk struct {
 }
 
 const (
-	pushTitle = "Collie"
+	pushTitle = "Duomu"
 	// pushSettle: a dialog waits this long before it is pushed, so one that
 	// Collie answers itself (a folder trust prompt) never reaches you.
 	pushSettle = 3 * time.Second

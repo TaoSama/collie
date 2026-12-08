@@ -256,7 +256,7 @@ collieApp.register(function* (shared) {
     deletingThreads.add(id);
     try {
       const snapshot = await (0, shared.api)(path, { body: { ids: [id], preview: true }, hub: false });
-      const scope = external ? (globalThis.CollieI18n?.t("evt.delScopeCollie") ?? " Collie 中的") : "";
+      const scope = external ? (globalThis.CollieI18n?.t("evt.delScopeCollie") ?? " Duomu 中的") : "";
       const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
       const details = [label, globalThis.CollieI18n?.t("evt.delThreadDetail", { scope, n: snapshot.count }) ?? `将永久删除${scope}此线程及其 ${snapshot.count} 条事件记录。`, globalThis.CollieI18n?.t("evt.delIrreversible") ?? "删除后无法恢复。"];
       if (thread.subscribers?.length) details.push(globalThis.CollieI18n?.t("evt.delSubsNote", { subs: thread.subscribers.join(sep) }) ?? `同时移除 ${thread.subscribers.join("、")} 的订阅，不会停止 Agent 会话。`);

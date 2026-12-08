@@ -198,7 +198,7 @@ class NotificationCleanupTest {
         notifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
         assertFalse(superx.isMirroring("collie-live/$scope"))
         assertNull(activeLive())
-        assertEquals(listOf("打开 Collie", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
 
         // With keep-alive off, falls back to non-promoted ordinary id=1 so running work stays visible.
         notifications.render(runningSnap, scope, keepAliveRunning = false, offline = false)
@@ -246,7 +246,7 @@ class NotificationCleanupTest {
         assertEquals(false, notifications.permissionStatus().focusAllowed)
         notifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
         assertNull(activeLive())
-        assertEquals(listOf("打开 Collie", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
 
         // Focus OFF with keep-alive OFF -> downgrades id=1 to non-promoted ordinary notification.
         notifications.render(runningSnap, scope, keepAliveRunning = false, offline = false)

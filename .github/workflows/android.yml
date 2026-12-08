@@ -94,8 +94,10 @@ jobs:
 
           mkdir -p "$RUNNER_TEMP/android-apk"
           cp app/build/outputs/apk/prod/release/*.apk "$RUNNER_TEMP/android-apk/$apk_name"
+          cp ../LICENSE "$RUNNER_TEMP/android-apk/LICENSE"
           cd "$RUNNER_TEMP/android-apk"
           unzip -tq "$apk_name"
+          unzip -p "$apk_name" assets/LICENSE.txt | cmp -s - LICENSE
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk_name"
           if [[ "$signed" == true ]]; then
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk_name"
@@ -124,7 +126,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" collie-android.apk SHA256SUMS \
+          test -s LICENSE
+          gh release create "$GITHUB_REF_NAME" collie-android.apk SHA256SUMS LICENSE \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
-            --title "Collie Android ${GITHUB_REF_NAME#android-v}" \
+            --title "Duomu Android ${GITHUB_REF_NAME#android-v}" \
             --notes "Signed Android APK for HyperOS 3.0 and Android 16. Verify its SHA-256 digest against SHA256SUMS."

@@ -92,14 +92,14 @@ class LiveNotificationsTest {
         val freshBar = requireNotNull(activeKeepAlive())
         assertNull(freshBar.contentView)
         assertNull("Xiaomi id=2 keeps fixed App icon", freshBar.getLargeIcon())
-        assertEquals("Collie 正在后台同步", freshBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", freshBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals("待确认 1 · 进行中 1 · 今日完成 0", freshBar.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
 
         // 2. Offline: withdraws id=1 completely; id=2 keeps fixed title & shows waiting-reconnect copy.
         notifications.render(freshSnapshot, scope, keepAliveRunning = true, offline = true)
         assertNull("offline must withdraw id=1", activeLive())
         val offlineBar = requireNotNull(activeKeepAlive())
-        assertEquals("Collie 正在后台同步", offlineBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", offlineBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(app.getString(R.string.ka_body_offline), offlineBar.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
 
         // 3. Online but past freshness window: withdraws id=1; id=2 shows stale copy.
@@ -107,7 +107,7 @@ class LiveNotificationsTest {
         notifications.render(freshSnapshot, scope, keepAliveRunning = true, offline = false)
         assertNull("stale notice must withdraw id=1", activeLive())
         val staleBar = requireNotNull(activeKeepAlive())
-        assertEquals("Collie 正在后台同步", staleBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", staleBar.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(
             app.getString(R.string.ka_body_stale, noticeFreshness.toMinutes()),
             staleBar.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
@@ -158,7 +158,7 @@ class LiveNotificationsTest {
         notifications.render(snapshot, scope, keepAliveRunning = true, offline = false)
         assertNull("probe fail must not leave an ordinary id=1", activeLive())
         val fallbackBar = requireNotNull(activeKeepAlive())
-        assertEquals(listOf("打开 Collie", "看最新任务"), fallbackBar.actions?.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), fallbackBar.actions?.map { it.title.toString() })
         val lines = fallbackBar.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }.orEmpty()
         assertEquals("待确认 0 · 待回复 0 · 进行中 1 · 今日完成 0", lines.first())
 
@@ -333,7 +333,7 @@ class LiveNotificationsTest {
         notifications.render(at8hSnap, scope, keepAliveRunning = true, offline = false)
         assertEquals(VivoSuperX.OPERATION_END, superxPosts.last().extras.getInt(VivoSuperX.PREFIX + "operation"))
         assertNull("vivo 8h handoff must not post ordinary id=1 even when canPromote=true", activeLive())
-        assertEquals(listOf("打开 Collie", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
 
         // 4. Turning keep-alive OFF after 8h handoff (DEGRADED, no id=2): fall back to a
         //    non-promoted native BigTextStyle id=1 so running tasks stay visible (ccx B-r3 P2).
@@ -347,7 +347,7 @@ class LiveNotificationsTest {
         // Re-enabling keep-alive withdraws id=1 again and hands back to id=2 InboxStyle.
         notifications.render(at8hSnap, scope, keepAliveRunning = true, offline = false)
         assertNull(activeLive())
-        assertEquals(listOf("打开 Collie", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
     }
 
     @Test
@@ -405,7 +405,7 @@ class LiveNotificationsTest {
         notifications.render(snapshot, scope, keepAliveRunning = true, offline = false)
         assertNull("vivo standard APK without 4101 must not leave an ordinary id=1 card", activeLive())
         assertEquals(
-            listOf("打开 Collie", "看最新任务"),
+            listOf("打开 Duomu", "看最新任务"),
             activeKeepAlive()?.actions?.map { it.title.toString() },
         )
         assertEquals(R.mipmap.ic_collie, activeKeepAlive()?.getLargeIcon()?.resId)
@@ -424,7 +424,7 @@ class LiveNotificationsTest {
         notifications.render(snapshot, scope, keepAliveRunning = true, offline = false)
         assertNull(activeLive())
         assertEquals(
-            listOf("打开 Collie", "看最新任务"),
+            listOf("打开 Duomu", "看最新任务"),
             activeKeepAlive()?.actions?.map { it.title.toString() },
         )
     }

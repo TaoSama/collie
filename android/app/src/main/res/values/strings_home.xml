@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="home_brand">Collie</string>
+    <string name="home_brand">Duomu</string>
     <string name="home_pull">下拉刷新</string>
     <string name="home_pull_release">松手刷新</string>
     <string name="home_syncing">同步中…</string>

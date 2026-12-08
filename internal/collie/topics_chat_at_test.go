@@ -7,8 +7,7 @@ import (
 )
 
 func TestTopicRecomputeFailureInvalidatesCacheAndRecoversAfterDBRestored(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	prevAt := base.Add(10 * time.Second)
 	otherAt := base.Add(10*time.Second + 500*time.Millisecond)
@@ -105,7 +104,6 @@ func TestTopicRecomputeFailureInvalidatesCacheAndRecoversAfterDBRestored(t *test
 		t.Fatal(err)
 	}
 	defer restarted.db.Close()
-	setTopics(restarted, true)
 	restarted.mu.Lock()
 	afterRestart := restarted.topicViewsLocked(nil)
 	restarted.mu.Unlock()
@@ -117,8 +115,7 @@ func TestTopicRecomputeFailureInvalidatesCacheAndRecoversAfterDBRestored(t *test
 func TestTopicRecomputeFailureMergesSQLiteHistoryEvenWithEarlierMemoryChat(t *testing.T) {
 	for _, recoverVia := range []string{"read", "flush"} {
 		t.Run(recoverVia, func(t *testing.T) {
-			sp := topicsGoldenSuper(t)
-			setTopics(sp, true)
+			sp := topicsTestSuper(t)
 			base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 			memEarlierAt := base.Add(1 * time.Minute)
 			dbHistoryAt := base.Add(5 * time.Minute)  // trimmed out of memory window, newer than memEarlierAt
@@ -215,8 +212,7 @@ func TestTopicRecomputeFailureMergesSQLiteHistoryEvenWithEarlierMemoryChat(t *te
 }
 
 func TestTopicRecomputeFailureWhenNoRemainingChatClearsPersistedCache(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	onlyAt := base.Add(time.Minute)
 
@@ -278,8 +274,7 @@ func TestTopicRestartBeforeCacheRecoveryUsesValidHistory(t *testing.T) {
 			name = "restore-after-restart"
 		}
 		t.Run(name, func(t *testing.T) {
-			sp := topicsGoldenSuper(t)
-			setTopics(sp, true)
+			sp := topicsTestSuper(t)
 			base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 			prevAt := base.Add(10 * time.Second)
 			otherAt := base.Add(11 * time.Second)
@@ -352,7 +347,6 @@ func TestTopicRestartBeforeCacheRecoveryUsesValidHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			setTopics(restarted, true)
 
 			restarted.mu.Lock()
 			views := restarted.topicViewsLocked(nil)

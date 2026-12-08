@@ -348,17 +348,16 @@ test("cross-tab storage language switch preserves unsaved automation settings dr
     const auto_archive_hours = { name: "auto_archive_hours", tagName: "SELECT", type: "select-one", value: "24", disabled: true, options: [{ value: "24" }] };
     const router_alias = { name: "router_alias", tagName: "SELECT", type: "select-one", value: "", dataset: {}, options: [{ value: "" }] };
     const adv = { open: false, hidden: false };
-    let leaderChecked = "false", topicsChecked = "false";
+    let leaderChecked = "false";
     const leaderBtn = { id: "leader-mode-switch", getAttribute: () => leaderChecked, setAttribute: (_k, v) => { leaderChecked = v; } };
     const leaderRow = { hidden: true }, leaderLimit = { id: "leader-max-children", value: "6", disabled: true };
-    const topicsBtn = { id: "topics-goals-switch", getAttribute: () => topicsChecked, setAttribute: (_k, v) => { topicsChecked = v; } };
     const all = [worker_cwd, paused, auto_archive, auto_archive_hours, router_alias];
     return {
       worker_cwd, paused, auto_archive, auto_archive_hours, router_alias,
       contains: (el) => all.includes(el) || el === leaderLimit,
       querySelectorAll: (s) => (s === "[name]" ? all : []),
-      querySelector: (s) => ({ ".set-adv": adv, "#leader-mode-switch": leaderBtn, "#leader-limit-row": leaderRow, "#leader-max-children": leaderLimit, "#topics-goals-switch": topicsBtn }[s] || null),
-      _adv: adv, _leaderBtn: leaderBtn, _leaderRow: leaderRow, _leaderLimit: leaderLimit, _topicsBtn: topicsBtn,
+      querySelector: (s) => ({ ".set-adv": adv, "#leader-mode-switch": leaderBtn, "#leader-limit-row": leaderRow, "#leader-max-children": leaderLimit }[s] || null),
+      _adv: adv, _leaderBtn: leaderBtn, _leaderRow: leaderRow, _leaderLimit: leaderLimit,
     };
   };
 
@@ -370,7 +369,6 @@ test("cross-tab storage language switch preserves unsaved automation settings dr
   curForm._adv.open = true;
   curForm._leaderBtn.setAttribute("aria-checked", "true");
   curForm._leaderLimit.value = "12";
-  curForm._topicsBtn.setAttribute("aria-checked", "true");
   st.focused = curForm.worker_cwd;
 
   let baselineCwdDuringBind = null, larkCalls = 0;
@@ -406,7 +404,6 @@ test("cross-tab storage language switch preserves unsaved automation settings dr
   assert.equal(curForm._leaderRow.hidden, false);
   assert.equal(curForm._leaderLimit.disabled, false);
   assert.equal(curForm._leaderLimit.value, "12");
-  assert.equal(curForm._topicsBtn.getAttribute("aria-checked"), "true");
   assert.equal(larkCalls, 1);
   assert.equal(st.focused, curForm.worker_cwd);
   assert.deepEqual(st.selection, [2, 10, "backward"]);

@@ -102,7 +102,7 @@ test("a bad payload still shows something (Chrome wants every push shown)", asyn
   const sw = loadSW();
   await sw.push({});
   assert.equal(sw.shown.length, 1);
-  assert.equal(sw.shown[0].title, "Collie");
+  assert.equal(sw.shown[0].title, "Duomu");
   assert.equal(sw.shown[0].renotify, false);
 });
 

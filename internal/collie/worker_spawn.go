@@ -53,7 +53,7 @@ type SpawnSpec struct {
 	Conv               string // extension conversation whose first request is already queued
 	Restricted         bool
 	BotAgentLaunch     string
-	Topic              string // used while topics are on
+	Topic              string
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
@@ -176,10 +176,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		name = n
 	}
 	now := time.Now()
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, BusySince: now, Status: "starting", Session: resume, launching: true}
-	if sp.topicsOnLocked() {
-		w.Topic = cleanTopic(spec.Topic)
-	}
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, BusySince: now, Status: "starting", Session: resume, Topic: cleanTopic(spec.Topic), launching: true}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted = spec.Conv, spec.Restricted

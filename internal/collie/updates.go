@@ -120,22 +120,35 @@ func refreshLatest() {
 }
 
 func fetchLatestTag() string {
+	tag := ""
 	c := &http.Client{
-		Timeout:       20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if i := strings.LastIndex(req.URL.Path, "/tag/"); i >= 0 {
+				if t := req.URL.Path[i+5:]; parseVersion(t) != nil {
+					tag = t
+					return http.ErrUseLastResponse
+				}
+			}
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
 	}
 	resp, err := c.Head(releaseRepoURL + "/releases/latest")
 	if err != nil {
-		return ""
+		return tag
 	}
 	resp.Body.Close()
-	loc := resp.Header.Get("Location")
-	i := strings.LastIndex(loc, "/tag/")
-	if i < 0 {
-		return ""
+	if tag != "" {
+		return tag
 	}
-	if t := loc[i+5:]; parseVersion(t) != nil {
-		return t
+	loc := resp.Header.Get("Location")
+	if i := strings.LastIndex(loc, "/tag/"); i >= 0 {
+		if t := loc[i+5:]; parseVersion(t) != nil {
+			return t
+		}
 	}
 	return ""
 }
@@ -237,7 +250,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The hub's tag may be up to an hour old: only take it when it is news here.
-	latest := r.URL.Query().Get("tag")
+	latest := strings.TrimSpace(r.URL.Query().Get("tag"))
 	if parseVersion(latest) == nil || !outdated(version, latest) {
 		latest = fetchLatestTag()
 	}

@@ -16,8 +16,7 @@ collieApp.register(function* (shared) {
   let guideDraft = "";
   const leaderLimit = { min: 1, max: 20, default: 6 };
 
-  // topics: whether topics and goals (话题与目标) are on, the group's second switch.
-  function leaderSettingsHTML(settings = {}, topics = false) {
+  function leaderSettingsHTML(settings = {}) {
     const enabled = settings.experimental_leader_mode === true;
     return `<section class="card set-sec" id="leader-mode-settings" aria-labelledby="leader-settings-title">
       <header><h4 id="leader-settings-title">${shared.ico("settings-2")}${globalThis.CollieI18n?.t("leader.title") ?? "实验性功能"}</h4></header>
@@ -37,10 +36,7 @@ collieApp.register(function* (shared) {
         <p>${globalThis.CollieI18n?.t("leader.syntaxGoal") ?? "<code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。"}</p>
         <p>${globalThis.CollieI18n?.t("leader.syntaxLoop") ?? "<code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。"}</p>
         <p>${globalThis.CollieI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。"}</p>
-      </div>
-      <div class="leader-set-switch topics-set-switch"><span id="topics-switch-label">${globalThis.CollieI18n?.t("leader.topicsSwitch") ?? "新版任务浮层与话题"}</span>
-        <button type="button" id="topics-goals-switch" class="switch" role="switch"
-          aria-checked="${topics === true}" aria-labelledby="topics-switch-label"></button></div></section>`;
+      </div></section>`;
   }
 
   function focusLeaderSettings() {
@@ -118,9 +114,6 @@ collieApp.register(function* (shared) {
       const limit = section?.querySelector("#leader-max-children");
       if (row) row.hidden = !next;
       if (limit) limit.disabled = !next;
-    } else if (button.id === "topics-goals-switch") {
-      if (button.disabled) return;
-      button.setAttribute("aria-checked", String(button.getAttribute("aria-checked") !== "true"));
     } else if (button.dataset.leaderGuide) {
       const entry = shared.chatEntries().find((entry) => entry.id === button.dataset.leaderGuide);
       if (!entry) return;

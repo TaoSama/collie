@@ -255,7 +255,6 @@ function barRuntimeFixture() {
     jumpToEntry: (id) => { jumpedId = id; },
     renderPendingBar() {},
     sup: {
-      topics_goals: true,
       pending: [{ id: "e1", summary: "待拍板" }],
       topics: [
         { name: "话题甲", color: 1, state: "pending", count: 1, latest: "2026-12-07T10:10:00Z" },

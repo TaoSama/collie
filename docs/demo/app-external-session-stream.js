@@ -144,7 +144,7 @@ collieApp.register(function* (shared) {
     const via = e.alias ? (globalThis.CollieI18n?.t("ext.viaAlias", { alias: e.alias }) ?? `用 alias ${e.alias} `) : "";
     (0, shared.$)("#x-note").textContent = gone ? (globalThis.CollieI18n?.t("ext.noteGone") ?? "这个进程已经退出了。")
       : !e.can_take_over ? (globalThis.CollieI18n?.t("ext.noteCantTakeover", { app }) ?? `它跑在 ${app} 里，无法确认这个进程对应的会话，只能查看。`)
-      : (globalThis.CollieI18n?.t("ext.noteTakeover", { app, via }) ?? `它跑在 ${app} 里，Collie 只能看，不能往里面打字。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里${via}接着同一个会话继续，之后就能在这里和它对话。`);
+      : (globalThis.CollieI18n?.t("ext.noteTakeover", { app, via }) ?? `它跑在 ${app} 里，Duomu 只能看，不能往里面打字。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里${via}接着同一个会话继续，之后就能在这里和它对话。`);
     (0, shared.$)("#x-takeover").disabled = !!gone || !e.can_take_over;
     if (e.status && !gone) {
       const liveStMap = {

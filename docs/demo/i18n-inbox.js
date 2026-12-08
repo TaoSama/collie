@@ -70,7 +70,7 @@
     "inbox.markedReadSync": ["已标为已读 · 将同步{ch}", "Marked as read · syncing to {ch}"],
     "inbox.searchPh": ["搜索会话或消息…", "Search chats or messages…"],
     "inbox.searchAria": ["搜索会话", "Search chats"],
-    "inbox.searchTitle": ["搜索会话名称、预览和 Collie 保留的消息正文", "Search chat names, previews, and locally cached messages"],
+    "inbox.searchTitle": ["搜索会话名称、预览和 Duomu 保留的消息正文", "Search chat names, previews, and locally cached messages"],
     "inbox.issueBanner": ["{channel}{status}，消息已停止同步", "{channel}: {status} — sync paused"],
     "inbox.issueLogin": ["去登录", "Sign in"],
     "inbox.issueCheck": ["查看接入", "Check integration"],

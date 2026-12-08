@@ -5,7 +5,7 @@
     offline: ["wb.extOffline", "扩展离线，暂时无法加载"],
     disabled: ["wb.extDisabled", "扩展已停用，可在「接入」重新开启"],
     unavailable: ["wb.extUnavail", "扩展视图当前不可用"],
-    incompatible: ["wb.extIncompat", "此视图需要更新 Collie 后查看"],
+    incompatible: ["wb.extIncompat", "此视图需要更新 Duomu 后查看"],
   };
   const states = new Proxy(STATE_DEFS, {
     get(target, prop) {

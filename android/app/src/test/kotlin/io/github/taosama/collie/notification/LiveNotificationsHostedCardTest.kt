@@ -112,7 +112,7 @@ class LiveNotificationsHostedCardTest {
         assertEquals(VivoSuperX.OPERATION_END, lastOperation())
         assertEquals(2, posts.size)
         assertFalse(superXActive())
-        assertEquals(listOf("打开 Collie", "看最新任务"), keepAliveBar().actions.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), keepAliveBar().actions.map { it.title.toString() })
         assertEquals("待回复 0 · 进行中 1 · 今日完成 0", inboxLines()?.first())
 
         now = start.plusSeconds(7)
@@ -143,7 +143,7 @@ class LiveNotificationsHostedCardTest {
         render(recovered)
         assertTrue(throttle.isExpired(scope))
         assertFalse(superXActive())
-        assertEquals(listOf("打开 Collie", "看最新任务"), keepAliveBar().actions.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), keepAliveBar().actions.map { it.title.toString() })
 
         render(recovered.copy(tasks = emptyList(), openTaskCount = 0))
         assertFalse("only a fresh idle sample ends the handoff", throttle.isExpired(scope))

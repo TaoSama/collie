@@ -223,10 +223,6 @@ func (sp *Super) writeRouterFiles() error {
 		mode = "ask-before-tool"
 	}
 	machine := sp.routerOnLocked()
-	topicsDoc := ""
-	if sp.topicsOnLocked() {
-		topicsDoc = routerTopicsDoc
-	}
 	sp.mu.Unlock()
 	tdir, tbin := sp.routerTarget(machine)
 	if tdir == "" { // that computer's folder is not known yet: the first sync writes these
@@ -238,7 +234,7 @@ func (sp *Super) writeRouterFiles() error {
 	if sp.s.workbenchOn() {
 		wbDoc = routerWBDoc
 	}
-	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode).Replace(strings.NewReplacer("{{WB}}", wbDoc, "{{TOPICS}}", topicsDoc).Replace(routerDoc))
+	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode).Replace(strings.ReplaceAll(routerDoc, "{{WB}}", wbDoc))
 	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err

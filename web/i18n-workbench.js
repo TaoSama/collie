@@ -8,7 +8,7 @@
     // Workbench shell, brand, navigation & dialogs
     "wb.mark": ["工", "W"],
     "wb.title": ["工作台", "Workbench"],
-    "wb.backCollie": ["回到 Collie", "Back to Collie"],
+    "wb.backCollie": ["回到 Duomu", "Back to Duomu"],
     "wb.navAria": ["工作台", "Workbench"],
     "wb.settingsAria": ["工作台设置", "Workbench settings"],
     "wb.backModules": ["返回模块", "Back to modules"],
@@ -28,7 +28,7 @@
     "wb.sourceAria": ["模块来源", "Module source"],
     "wb.srcWeb": ["网页", "Web page"],
     "wb.srcExt": ["扩展视图", "Extension view"],
-    "wb.srcLink": ["Collie 页面", "Collie page"],
+    "wb.srcLink": ["Duomu 页面", "Duomu page"],
     "wb.group": ["分组", "Group"],
     "wb.defaultGroup": ["默认分组", "Default group"],
     "wb.confirmExec": ["确认执行", "Confirm"],
@@ -148,7 +148,7 @@
     "wb.extOffline": ["扩展离线，暂时无法加载", "Extension offline—cannot load"],
     "wb.extDisabled": ["扩展已停用，可在「接入」重新开启", "Extension disabled—re-enable in Integrations"],
     "wb.extUnavail": ["扩展视图当前不可用", "Extension view currently unavailable"],
-    "wb.extIncompat": ["此视图需要更新 Collie 后查看", "Update Collie to view this extension"],
+    "wb.extIncompat": ["此视图需要更新 Duomu 后查看", "Update Duomu to view this extension"],
     "wb.extOnline": ["扩展在线", "Extension online"],
     "wb.extRunOn": ["运行在 {machine}", "Running on {machine}"],
     "wb.extDataTime": ["数据时间 ", "Data from "],
@@ -181,7 +181,7 @@
     "wb.addNeedGroup": ["请先新建分组。", "Create a group first."],
     "wb.addNeedGroupToast": ["请先新建分组", "Create a group first"],
     "wb.addNoExt": ["暂无可添加的视图。可以在「接入」启用支持工作台的扩展。", "No views available. Enable Workbench-capable extensions in Integrations."],
-    "wb.addNoLinks": ["已有这几项 Collie 页面。", "All Collie pages are already added."],
+    "wb.addNoLinks": ["已有这几项 Duomu 页面。", "All Duomu pages are already added."],
     "wb.offline": ["离线", "Offline"],
 
     // Workbench Today, Agenda, Triage, Readouts & Tools

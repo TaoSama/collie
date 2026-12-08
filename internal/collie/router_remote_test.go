@@ -553,16 +553,16 @@ func TestRemoteRouterRereadWaitsForSync(t *testing.T) {
 		defer sp.mu.Unlock()
 		return sp.rereadTrig != nil && sp.rereadTrig.Status == "queued"
 	}
-	nodeHasTopics := func() bool {
+	nodeAsksPerm := func() bool {
 		b, _ := os.ReadFile(filepath.Join(nodeDir, "ROUTER.md"))
-		return strings.Contains(string(b), "spawn --topic")
+		return strings.Contains(string(b), "is `ask-before-tool`.")
 	}
 
-	sp.st.Settings.TopicsGoals = true
+	sp.st.Settings.AskPermissions = true
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatal(err)
 	}
-	if rereadAsked() || nodeHasTopics() {
+	if rereadAsked() || nodeAsksPerm() {
 		t.Fatal("before a sync the node has the old manual: asking now would have Collie re-read it")
 	}
 
@@ -578,8 +578,8 @@ func TestRemoteRouterRereadWaitsForSync(t *testing.T) {
 	if err := sp.syncRouter(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !nodeHasTopics() || !rereadAsked() {
-		t.Fatalf("after the sync: node has it %v, re-read asked %v", nodeHasTopics(), rereadAsked())
+	if !nodeAsksPerm() || !rereadAsked() {
+		t.Fatalf("after the sync: node has it %v, re-read asked %v", nodeAsksPerm(), rereadAsked())
 	}
 }
 
@@ -627,12 +627,12 @@ func TestRemoteRouterRereadSkipsWhatAFreshSessionRead(t *testing.T) {
 	}
 	sp.routerReadsFresh()
 
-	sp.st.Settings.TopicsGoals = true
+	sp.st.Settings.AskPermissions = true
 	if err := sp.writeRouterFiles(); err != nil { // doc1, waiting for a sync
 		t.Fatal(err)
 	}
 	during = func() { // the sync carrying doc1 is under way
-		sp.st.Settings.TopicsGoals = false
+		sp.st.Settings.AskPermissions = false
 		if err := sp.writeRouterFiles(); err != nil { // doc2
 			t.Error(err)
 		}
@@ -642,7 +642,7 @@ func TestRemoteRouterRereadSkipsWhatAFreshSessionRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, _ := os.ReadFile(filepath.Join(hubDir, routerReadFile))
-	if strings.Contains(string(read), "spawn --topic") {
+	if strings.Contains(string(read), "is `ask-before-tool`.") {
 		t.Fatal("the read copy went back to the older manual")
 	}
 	if rereadQueued(sp) {
@@ -666,7 +666,7 @@ func TestRemoteRouterRereadDroppedOnMove(t *testing.T) {
 	}
 	sp.routerReadsFresh()
 	sp.s.herdr.remote["mac"].Online = false
-	sp.st.Settings.TopicsGoals = true
+	sp.st.Settings.AskPermissions = true
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatal(err)
 	}

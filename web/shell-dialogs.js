@@ -309,7 +309,7 @@
   </div>
   <div class="sh-gate" id="share-gate" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
-    <h4 data-i18n="share.gateTitle">先登录 Collie</h4>
+    <h4 data-i18n="share.gateTitle">先登录 Duomu</h4>
     <p id="share-gate-note"></p>
     <button type="button" class="btn primary" data-share="login" data-i18n="share.login">登录</button>
     <button type="button" class="btn ghost small" data-share="cancel" data-i18n="share.dismiss">不放了</button>

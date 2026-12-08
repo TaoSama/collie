@@ -178,9 +178,9 @@
     if (demoBadge) demoBadge.textContent = t("demo.badge", null, "演示 · 数据是虚构的 · 返回主页");
     syncLoginLang(doc);
     if (typeof document !== "undefined" && doc === document && typeof document.title === "string") {
-      if (typeof window !== "undefined" && window.__collieDemo) document.title = t("demo.title", null, "Collie 演示");
-      else if (!document.title || document.title === "Collie" || document.title === "Collie 演示" || document.title === "Collie Demo") {
-        document.title = t("app.title", null, "Collie");
+      if (typeof window !== "undefined" && window.__collieDemo) document.title = t("demo.title", null, "Duomu 演示");
+      else if (!document.title || document.title === "Duomu" || document.title === "Duomu 演示" || document.title === "Duomu Demo") {
+        document.title = t("app.title", null, "Duomu");
       }
     }
   }

@@ -19,9 +19,9 @@ import java.time.Instant
 /**
  * Locks the Direction B pure-native id=2 keep-alive notification:
  * - Zero custom RemoteViews (`contentView == null`, `bigContentView == null`);
- * - Title fixed to `Collie 正在后台同步` across every state;
+ * - Title fixed to `Duomu 正在后台同步` across every state;
  * - Compact single-line when an island is active vs full native [Notification.InboxStyle] with
- *   `打开 Collie` + `看最新任务` when falling back / handed off;
+ *   `打开 Duomu` + `看最新任务` when falling back / handed off;
  * - Xiaomi omits `largeIcon` (fixed App icon per `#t23425`), vivo sets `ic_collie`.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -61,7 +61,7 @@ class KeepAliveNotificationViewsTest {
         assertNull("id=2 must be pure native with no custom contentView", notification.contentView)
         assertNull("id=2 must be pure native with no custom bigContentView", notification.bigContentView)
         assertNull("Xiaomi id=2 must omit largeIcon to keep fixed App icon", notification.getLargeIcon())
-        assertEquals("Collie 正在后台同步", notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(
             "进行中 9（collie 2 · 跨项目 1）· 今日完成 4",
             notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
@@ -87,20 +87,20 @@ class KeepAliveNotificationViewsTest {
         )
 
         assertEquals(R.mipmap.ic_collie, notification.getLargeIcon()?.resId)
-        assertEquals("Collie 正在后台同步", notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         val lines = notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.map { it.toString() }.orEmpty()
         assertEquals(4, lines.size)
         assertEquals("待确认 0 · 待回复 0 · 进行中 9 · 今日完成 4", lines[0])
         assertTrue(lines[1].contains("android-keepalive-island"))
-        assertEquals(listOf("打开 Collie", "看最新任务"), notification.actions?.map { it.title.toString() })
+        assertEquals(listOf("打开 Duomu", "看最新任务"), notification.actions?.map { it.title.toString() })
     }
 
     @Test
     fun offlineStaleAndIdleKeepFixedTitleAndRedactedPublicVersion() {
         val counts = CompanionStatusCounts(2, 1, 5, 4, 7, 7)
         val offline = KeepAliveNotificationViews.build(context, NotificationCounts(counts), offline = true)
-        assertEquals("Collie 正在后台同步", offline.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", offline.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(
             context.getString(R.string.ka_body_offline),
             offline.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
@@ -109,7 +109,7 @@ class KeepAliveNotificationViewsTest {
         assertEquals("等待重连", offline.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
 
         val stale = KeepAliveNotificationViews.build(context, NotificationCounts(counts), offline = false)
-        assertEquals("Collie 正在后台同步", stale.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", stale.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals(
             context.getString(R.string.ka_body_stale, noticeFreshness.toMinutes()),
             stale.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
@@ -117,7 +117,7 @@ class KeepAliveNotificationViewsTest {
         assertEquals("待同步", stale.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
 
         val idle = KeepAliveNotificationViews.build(context, known(CompanionStatusCounts(0, 0, 0, 4, 7, 7)))
-        assertEquals("Collie 正在后台同步", idle.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("Duomu 正在后台同步", idle.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals("空闲 · 在线 7/7 · 今日完成 4", idle.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
         assertEquals("空闲", idle.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
     }

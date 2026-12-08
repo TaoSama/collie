@@ -151,7 +151,7 @@ collieApp.register(function* (shared) {
         const id = b.dataset.update;
         const hubNote = id ? "" : (globalThis.CollieI18n?.t("dev.updateHubNote") ?? "（这是 hub，页面会短暂断开）");
         if (!(await (0, shared.ask)({
-          title: globalThis.CollieI18n?.t("dev.updateAskTitle", { name: b.dataset.name }) ?? `更新「${b.dataset.name}」上的 Collie？`,
+          title: globalThis.CollieI18n?.t("dev.updateAskTitle", { name: b.dataset.name }) ?? `更新「${b.dataset.name}」上的 Duomu？`,
           ok: globalThis.CollieI18n?.t("dev.updateAskOk") ?? "更新",
           text: globalThis.CollieI18n?.t("dev.updateAskText", { hubNote }) ?? `它会下载新版并重启，大约十几秒连不上${hubNote}；里面的 agent 不受影响。`,
         }))) return;

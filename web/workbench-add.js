@@ -31,7 +31,7 @@
           const [, , label] = links[key];
           return row(label.split(" · ").at(-1), label, ico("layout-dashboard"), "data-wb-pin-link", key);
         }).join("") ||
-          `<p class="muted">${tx("wb.addNoLinks", "已有这几项 Collie 页面。")}</p>`;
+          `<p class="muted">${tx("wb.addNoLinks", "已有这几项 Duomu 页面。")}</p>`;
       }
     }
 

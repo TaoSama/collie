@@ -234,7 +234,7 @@ collieApp.register(function* (shared) {
     if (document.getElementById("update-bar")) return;
     const bar = document.createElement("button");
     bar.id = "update-bar"; bar.type = "button";
-    bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Collie 有新版本，点这里刷新";
+    bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
     bar.onclick = () => location.reload();
     document.body.append(bar);
     document.body.classList.add("has-update");
@@ -269,7 +269,7 @@ collieApp.register(function* (shared) {
     $$("[data-hdr-slots]").forEach((el) => { el._html = ""; });
     $$("select").forEach((sel) => { sel._html = ""; shared.syncPick?.(sel); });
     const bar = document.getElementById("update-bar");
-    if (bar) bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Collie 有新版本，点这里刷新";
+    if (bar) bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
     const toggle = shared.sidebarToggle;
     if (toggle) {
       const collapsed = $("#app")?.classList.contains("sidebar-collapsed");

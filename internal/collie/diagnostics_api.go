@@ -29,6 +29,43 @@ func diagnosticReportKey(d Device) string {
 	return machineReportKey(diagnosticsKey, d)
 }
 
+func normalizeDiagnosticCheck(check diagnosticCheck) diagnosticCheck {
+	switch check.ID {
+	case "proxy":
+		if check.Sub == "Collie 进程的代理环境" {
+			check.Sub = "Duomu 进程的代理环境"
+		}
+	case "heartbeat":
+		if len(check.Evidence) > 0 {
+			var cloned [][2]string
+			for i, pair := range check.Evidence {
+				if pair[0] == "方式" && pair[1] == "Collie 隧道往返" {
+					if cloned == nil {
+						cloned = slices.Clone(check.Evidence)
+					}
+					cloned[i][1] = "Duomu 隧道往返"
+				}
+			}
+			if cloned != nil {
+				check.Evidence = cloned
+			}
+		}
+	}
+	return check
+}
+
+func normalizeDiagnosticReport(report diagnosticReport) diagnosticReport {
+	if len(report.Checks) == 0 {
+		return report
+	}
+	checks := slices.Clone(report.Checks)
+	for i := range checks {
+		checks[i] = normalizeDiagnosticCheck(checks[i])
+	}
+	report.Checks = checks
+	return report
+}
+
 func (s *Server) getDiagnostics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	device, ok := s.machineReportDevice(r)
@@ -47,7 +84,7 @@ func (s *Server) getDiagnostics(w http.ResponseWriter, r *http.Request) {
 		machineReportError(w, 500, "读不到上次自检结果", "")
 		return
 	}
-	writeJSON(w, 200, report)
+	writeJSON(w, 200, normalizeDiagnosticReport(report))
 }
 
 func (s *Server) runDiagnostics(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +126,7 @@ func (s *Server) runDiagnostics(w http.ResponseWriter, r *http.Request) {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusNotFound {
-			machineReportError(w, 409, "这台电脑的 Collie 还不会自检", "old_node")
+			machineReportError(w, 409, "这台电脑的 Duomu 还不会自检", "old_node")
 			return
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -97,7 +134,7 @@ func (s *Server) runDiagnostics(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		heartbeat.Value = fmt.Sprintf("%d ms", time.Since(start).Milliseconds())
-		heartbeat.Evidence = [][2]string{{"方式", "Collie 隧道往返"}, {"最近一次", time.Now().Format(time.RFC3339)}}
+		heartbeat.Evidence = [][2]string{{"方式", "Duomu 隧道往返"}, {"最近一次", time.Now().Format(time.RFC3339)}}
 		remote = json.NewDecoder(resp.Body)
 	}
 
@@ -108,6 +145,7 @@ func (s *Server) runDiagnostics(w http.ResponseWriter, r *http.Request) {
 	}
 	report := diagnosticReport{At: start}
 	progress := func(check diagnosticCheck) bool {
+		check = normalizeDiagnosticCheck(check)
 		report.Checks = append(report.Checks, check)
 		return send(map[string]any{"progress": check}) == nil
 	}

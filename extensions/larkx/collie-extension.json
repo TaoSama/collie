@@ -96,15 +96,15 @@
       },
       "read_back": {
         "type": "boolean",
-        "title": "在 Collie 里读过的同步为飞书已读",
-        "description": "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Collie。",
+        "title": "在 Duomu 里读过的同步为飞书已读",
+        "description": "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。",
         "default": false,
         "x-read-back": true
       },
       "doc_read_back": {
         "type": "boolean",
         "title": "允许同步飞书文档通知已读",
-        "description": "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Collie。",
+        "description": "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Duomu。",
         "default": true
       },
       "hide_muted": {

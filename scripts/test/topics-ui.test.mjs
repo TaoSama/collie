@@ -157,7 +157,6 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     createRenderer: () => () => "",
     layerStep(st) { win.history.state = st; },
     sup: {
-      topics_goals: true,
       topics: [
         { name: "话题甲", color: 1, state: "doing", count: 1, latest: "2026-12-07T10:00:00Z" },
         { name: "话题乙", color: 2, state: "pending", count: 1, latest: "2026-12-07T10:05:00Z" },

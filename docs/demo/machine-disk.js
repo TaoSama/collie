@@ -308,7 +308,7 @@
           title = tx("disk.offlineTag", "电脑离线");
           description = tx("disk.offlineDesc", "电脑连接后可以扫描。"); button = "";
         } else if (old) {
-          title = tx("disk.oldTitle", "这台电脑的 Collie 还不会扫描目录");
+          title = tx("disk.oldTitle", "这台电脑的 Duomu 还不会扫描目录");
           const verPart = machine.version ? tx("disk.oldVer", " 上是 {ver}，", { ver: esc(machine.version) }) : (globalThis.CollieI18n?.isEn?.() ? ". " : "，");
           description = tx("disk.oldDesc", "{name}{ver}更新后回到这里就能看。", { name: esc(machine.name), ver: verPart });
           button = `<button class="btn" type="button" data-disk-act="update">${ico("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`;

@@ -428,6 +428,7 @@ build_assets() {
   else
     echo 'note: darwin binaries were not signed (unsigned --dry build; cannot be published)' >&2
   fi
+  [ -f LICENSE ] && cp LICENSE dist/LICENSE
   (cd dist && shasum -a 256 "$@" > checksums.txt)
   printf '%s\n%s\n' "$version" "$revision" > dist/release.txt
   cat dist/checksums.txt
@@ -458,6 +459,7 @@ verify_assets() {
       verify_darwin_codesign "dist/$asset"
     fi
   done
+  [ -f LICENSE ] && cmp -s LICENSE dist/LICENSE || fail 'dist/LICENSE is missing or does not match LICENSE'
 }
 
 if [ "$mode" != dry ]; then
@@ -474,9 +476,10 @@ verify_assets "$@"
 if git show-ref --verify --quiet "$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || fail "tag $version points to a different commit"
 else
-  git tag -a "$version" "$revision" -m "Collie $version"
+  git tag -a "$version" "$revision" -m "Duomu $version"
 fi
 git push origin "$tag"
-(cd dist && gh release create "$version" "$@" checksums.txt --repo TaoSama/collie \
-  --title "Collie $version" \
+release_repo=${COLLIE_RELEASE_REPO:-TaoSama/collie}
+(cd dist && gh release create "$version" "$@" LICENSE checksums.txt --repo "$release_repo" \
+  --title "Duomu $version" \
   --notes "安装：\`curl -fsSL https://collie.taoai.site/install.sh | sh\`（做 hub 加 \`-s -- hub\`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。")

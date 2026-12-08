@@ -1,21 +1,22 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="web/icon-dark.svg"><img src="web/icon.svg" width="72" alt="Collie"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="web/icon-dark.svg"><img src="web/icon.svg" width="72" alt="Duomu"></picture></p>
 
-<h1 align="center">Collie</h1>
+<h1 align="center">Duomu</h1>
 
-<p align="center"><b>在手机和桌面养一只边牧，放牧多台电脑上的一群 Agent</b><br>
-Claude Code · Codex · Antigravity</p>
+<p align="center"><b>在手机和桌面放牧多台电脑上的一群 Agent</b><br>
+Claude Code · Codex · Antigravity · 内置助手：Collie</p>
 
 <p align="center">
 <a href="#快速开始">快速开始</a> ·
 <a href="#android-伴侣">Android 伴侣</a> ·
 <a href="#自动化内置扩展与扩展市场">扩展</a> ·
 <a href="https://github.com/TaoSama/collie/releases">下载</a> ·
+<a href="#开源协议与上游署名">协议</a> ·
 <a href="README.md">English</a> | <b>中文</b>
 </p>
 
-电脑上开着的 Claude Code、Codex 和 Antigravity 会话，可以在手机或浏览器里接着聊、看进度、处理终端确认，不用一直守在电脑前。也可以直接把目标交给 Collie，让它挑选电脑和 Agent、并行派活、盯紧长任务，再把精炼结论和点选决策汇总到同一个对话里。
+在 Duomu 里，电脑上开着的 Claude Code、Codex 和 Antigravity 会话可以直接在手机或浏览器里接着聊、看进度、处理终端确认，不用一直守在电脑前。也可以直接把目标交给内置助手 **Collie**（Router），让它挑选电脑和 Agent、并行派活、盯紧长任务，再把精炼结论和点选决策汇总到同一个对话里。
 
-<p align="center"><img src="docs/img/demo.webp" alt="在 Collie 里选择派活电脑和思考强度，发送任务，查看 worker 回报并点选回复" width="900"></p>
+<p align="center"><img src="docs/img/demo.webp" alt="在 Duomu 里选择派活电脑和思考强度，向 Collie 发送任务，查看 worker 回报并点选回复" width="900"></p>
 
 ## 核心能力
 
@@ -44,14 +45,14 @@ Claude Code · Codex · Antigravity</p>
 
 ## 快速开始
 
-Collie 支持 **macOS** 和 **Linux**（`amd64` / `arm64`）。安装脚本会把二进制装到 `~/.local/bin/collie`（发布带校验和时自动校验 SHA-256），自动尝试安装并启动 `herdr`、为本机已有 Agent 补齐集成，并注册后台服务（macOS 用 `launchd`，Linux 用 `systemd --user`）。
+Duomu 支持 **macOS** 和 **Linux**（`amd64` / `arm64`）。为保证老用户无感升级，命令行二进制仍为 `collie`、数据目录仍为 `~/.collie`。安装脚本会把二进制装到 `~/.local/bin/collie`（发布带校验和时自动校验 SHA-256），自动尝试安装并启动 `herdr`、为本机已有 Agent 补齐集成，并注册后台服务（macOS 用 `launchd`，Linux 用 `systemd --user`）。
 
 ### 1. 启动 hub
 
 在一台常开的电脑上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh -s -- hub
+curl -fsSL https://collie.taoai.site/install.sh | sh -s -- hub
 ```
 
 用浏览器打开脚本打印的地址，首次登录使用 `~/.collie/token` 里的主令牌。如需指定二维码、配对链接和文件下载链接使用的地址，在命令末尾加上 `--url https://your-host.example.com`（或 `http://<内网 IP>:7788`）。Linux 上建议执行一次 `loginctl enable-linger`，让用户服务在退出登录后继续运行。
@@ -65,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh
 **首次安装（自动注册后台服务）：** 在「设备 → 连接」点「生成连接命令」，把安装脚本命令复制到目标电脑上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh -s -- node --hub http://192.168.1.20:7788 --code YOUR_CODE
+curl -fsSL https://collie.taoai.site/install.sh | sh -s -- node --hub http://192.168.1.20:7788 --code YOUR_CODE
 ```
 
 通过安装脚本配对后，node 会将连接信息保存在 `~/.collie/node.json` 并作为后台服务常驻（macOS 用 `launchd`，Linux 用 `systemd --user`）。
@@ -76,16 +77,16 @@ curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh
 
 ### 4. 安装桌面应用（可选）
 
-运行 `collie node` 的电脑默认同时在 `http://127.0.0.1:17788` 提供同一套 Web 界面。用 Chrome 打开并登录，点地址栏的「安装 Collie」即可装成独立桌面应用。可用 `--ui` 修改监听地址，或传 `--ui off` 关闭。
+运行 `collie node` 的电脑默认同时在 `http://127.0.0.1:17788` 提供同一套 Web 界面。用 Chrome 打开并登录，点地址栏的「安装 Duomu」即可装成独立桌面应用。可用 `--ui` 修改监听地址，或传 `--ui off` 关闭。
 
 ### 更新
 
 打开「设备 → 电脑」，展开目标电脑卡片的「详情」，有新版时点「更新到 vX」即可；也可以在对应电脑上重跑安装命令。更新 `node` 时只需传 `node`，无需重新配对；更新 `hub` 时保留原先传过的 `--url` 等参数。
 
-如果不注册 Collie 后台服务（脚本仍会检查 `herdr`，可能启动已安装的 `herdr`，并按需安装缺失的 `herdr` 与 Agent 集成；如需纯二进制文件，可直接从 [Releases](https://github.com/TaoSama/collie/releases) 下载对应平台产物）：
+如果不注册后台服务（脚本仍会检查 `herdr`，可能启动已安装的 `herdr`，并按需安装缺失的 `herdr` 与 Agent 集成；如需纯二进制文件，可直接从 [Releases](https://github.com/TaoSama/collie/releases) 下载对应平台产物）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh
+curl -fsSL https://collie.taoai.site/install.sh | sh
 ```
 
 可用 `COLLIE_VERSION` 指定版本，用 `COLLIE_BIN_DIR` 指定安装目录。
@@ -101,10 +102,10 @@ curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh
 
 ## Android 伴侣
 
-Collie 提供原生 Android 伴侣应用（**最低要求 Android 16+ / API 36**），通过 [GitHub Releases](https://github.com/TaoSama/collie/releases) 的独立 `android-v*` 标签发布（附签名 APK 与 `SHA256SUMS` 校验文件）。
+Duomu 提供原生 Android 伴侣应用（**最低要求 Android 16+ / API 36**），通过 [GitHub Releases](https://github.com/TaoSama/collie/releases) 的独立 `android-v*` 标签发布（附签名 APK 与 `SHA256SUMS` 校验文件）。
 
 - **前置条件与单链接配对** — 先为 hub 配置可访问的 **HTTPS** 地址（`--url https://…`），然后在已登录浏览器中打开「设备 → 连接」，复制「连接手机或平板」下的 HTTPS 配对链接并粘贴到 App，确认设备名称后点击「配对」。凭证由 Android Keystore 保护，也可随时在 hub 的「设备」页撤销。
-- **首页总览与快捷决策** — 首页汇总待处理决策、运行中任务、今日完成、收件箱、电脑和定时任务。已看和最多三个选项的决策可直接在 App 内提交，完整对话回复和任务交付可通过深链直达 Collie PWA（浏览器需保持同一个 hub 的登录会话）。
+- **首页总览与快捷决策** — 首页汇总待处理决策、运行中任务、今日完成、收件箱、电脑和定时任务。已看和最多三个选项的决策可直接在 App 内提交，完整对话回复和任务交付可通过深链直达 Duomu PWA（浏览器需保持同一个 hub 的登录会话）。
 - **桌面小组件、状态通知与自检** — 支持可调尺寸、分模块筛选的桌面「待答信箱」小组件、实时状态通知与后台 SSE 保活同步；内置「运行自检」检查通知通道和电池限制，并可在 App 内检查和安装官方签名版本更新。
 
 ## 自动化、内置扩展与扩展市场
@@ -135,7 +136,7 @@ Collie 提供原生 Android 伴侣应用（**最低要求 Android 16+ / API 36**
 
 ### 扩展市场
 
-扩展市场将 GitHub 仓库发布的扩展接入 Collie，方便浏览、安装与更新。Collie 默认内置公开市场 [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions)（`main` 分支，无需 Token）。
+扩展市场将 GitHub 仓库发布的扩展接入 Duomu，方便浏览、安装与更新。Duomu 默认内置公开市场 [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions)（`main` 分支，无需 Token）。
 
 1. 打开「自动化 → 接入 → 扩展市场」，挑选扩展并点击「安装」。
 2. 回到「接入」打开已安装的扩展，按提示完成配置或登录。市场发布新版后可在市场页点「刷新」检查更新。
@@ -267,3 +268,9 @@ docs/                设计文档、工作台与排坑指南、安装脚本、De
 本地开发约定、架构细节与常见问题见 [CLAUDE.md](CLAUDE.md) 和 [docs/README.md](docs/README.md)。
 
 </details>
+
+## 开源协议与上游署名
+
+Duomu fork 并基于 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)（MIT License，Copyright (c) 2026 lihuanyu0w0）开发。
+
+本项目采用 [MIT License](LICENSE) 开源。

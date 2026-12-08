@@ -114,6 +114,64 @@ fi
 	}
 }
 
+func TestInstallerNoHerdrSkipsStoppedHerdrAndPreservesUnit(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, "custom-bin")
+	localBin := filepath.Join(home, ".local", "bin")
+	unitDir := filepath.Join(home, "config", "systemd", "user")
+	for _, dir := range []string{bin, localBin, unitDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unitPath := filepath.Join(unitDir, "collie-hub.service")
+	wantUnit := "[Unit]\nDescription=Collie hub\n\n[Service]\nExecStart=\"" + filepath.Join(bin, "collie") + "\" \"serve\" \"-addr\" \"127.0.0.1:17789\" \"-socket\" \"/tmp/custom.sock\" \"-url\" \"https://hub.example.test\"\n"
+	if err := os.WriteFile(unitPath, []byte(wantUnit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeHerdrTestCommand(t, bin, "collie", "printf 'collie v2026.1208.15\\n'\n")
+	newBin := writeHerdrTestCommand(t, home, "collie-new", "printf 'collie v2026.1208.16\\n'\n")
+	wantBin, err := os.ReadFile(newBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	herdrStub := "printf '%s\\n' \"$*\" >> \"$HOME/herdr.log\"\nprintf 'status: stopped\\n'\nexit 1\n"
+	writeHerdrTestCommand(t, bin, "herdr", herdrStub)
+	writeHerdrTestCommand(t, localBin, "herdr", herdrStub)
+
+	script, err := os.ReadFile("../../docs/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh")
+	cmd.Stdin = strings.NewReader(string(script))
+	cmd.Env = append(os.Environ(),
+		"HOME="+home,
+		"PATH="+bin+":"+localBin+":/usr/bin:/bin",
+		"TMPDIR="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"COLLIE_BIN_DIR="+bin,
+		"COLLIE_BINARY="+newBin,
+		"COLLIE_NO_HERDR=1",
+		"COLLIE_NO_INTEGRATION=1",
+		"COLLIE_NO_OPEN=1",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install binary-only: %v\n%s", err, out)
+	}
+	gotBin, err := os.ReadFile(filepath.Join(bin, "collie"))
+	if err != nil || string(gotBin) != string(wantBin) {
+		t.Fatalf("binary not replaced: err=%v got=%q want=%q", err, gotBin, wantBin)
+	}
+	gotUnit, err := os.ReadFile(unitPath)
+	if err != nil || string(gotUnit) != wantUnit {
+		t.Fatalf("unit changed: err=%v got=%q want=%q", err, gotUnit, wantUnit)
+	}
+	if calls, err := os.ReadFile(filepath.Join(home, "herdr.log")); err == nil {
+		t.Fatalf("COLLIE_NO_HERDR=1 must not invoke stopped herdr, got calls:\n%s", calls)
+	}
+}
+
 func writeHerdrTestCommand(t *testing.T, dir, name, script string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

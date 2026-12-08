@@ -297,3 +297,162 @@ func TestDiagnosticResultsDoNotFillChecksOnCancel(t *testing.T) {
 		t.Fatalf("canceled run emitted a placeholder: %+v", check)
 	}
 }
+
+func TestDiagnosticShellCopyUsesDuomu(t *testing.T) {
+	proxyCheck := diagnosticProxyCheck(context.Background(), nil)
+	if proxyCheck.Sub != "Duomu 进程的代理环境" {
+		t.Fatalf("proxy check sub = %q, want Duomu 进程的代理环境", proxyCheck.Sub)
+	}
+
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{auths: newAuth(db, "test"), herdr: newHerdr("", "hub", t.TempDir())}
+	id := "duomu-copy-node"
+	s.auths.devices[id] = &Device{ID: id, Kind: "machine", Hash: id, CreatedAt: time.Now()}
+	path := diagnosticsPath + "?machine=" + id
+
+	var oldNode atomic.Bool
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if oldNode.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		send, err := machineReportFrames(w)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		for _, probeID := range diagnosticProbeIDs {
+			if err := send(diagnosticCheck{ID: probeID, State: "ok"}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}))
+	defer node.Close()
+	client := &http.Client{Transport: diagnosticTestTransport(func(r *http.Request) (*http.Response, error) {
+		r.URL.Host = strings.TrimPrefix(node.URL, "http://")
+		return node.Client().Transport.RoundTrip(r)
+	})}
+	s.herdr.attach(&Machine{ID: id, Version: "v2026.1208.17", Online: true, client: client})
+
+	w := httptest.NewRecorder()
+	s.runDiagnostics(w, httptest.NewRequest(http.MethodPost, path, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("runDiagnostics status = %d, body = %s", w.Code, w.Body)
+	}
+	var first struct{ Progress *diagnosticCheck }
+	if err := json.NewDecoder(w.Body).Decode(&first); err != nil || first.Progress == nil {
+		t.Fatalf("decode first progress: %+v, %v", first.Progress, err)
+	}
+	if first.Progress.ID != "heartbeat" || len(first.Progress.Evidence) == 0 || first.Progress.Evidence[0] != [2]string{"方式", "Duomu 隧道往返"} {
+		t.Fatalf("heartbeat check = %+v, want Duomu 隧道往返 evidence", first.Progress)
+	}
+
+	oldNode.Store(true)
+	w = httptest.NewRecorder()
+	s.runDiagnostics(w, httptest.NewRequest(http.MethodPost, path, nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("old node status = %d, want 409 (body=%s)", w.Code, w.Body)
+	}
+	if body := w.Body.String(); !strings.Contains(body, "这台电脑的 Duomu 还不会自检") || strings.Contains(body, "Collie") {
+		t.Fatalf("old node body = %s, want Duomu message without Collie", body)
+	}
+}
+
+func TestDiagnosticsNormalizesLegacySavedReportAndOldNodeFrames(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{auths: newAuth(db, "test"), herdr: newHerdr("", "hub", t.TempDir())}
+	id := "legacy-node"
+	dev := &Device{ID: id, Kind: "machine", Hash: id, CreatedAt: time.Now()}
+	s.auths.devices[id] = dev
+	path := diagnosticsPath + "?machine=" + id
+
+	legacy := diagnosticReport{
+		At: time.Now().UTC().Truncate(time.Second),
+		MS: 1200,
+		Checks: []diagnosticCheck{
+			{ID: "heartbeat", State: "ok", Value: "32 ms", Evidence: [][2]string{{"方式", "Collie 隧道往返"}, {"最近一次", "2026-12-08T00:00:00Z"}}},
+			{ID: "proxy", State: "skip", Value: "直连", Sub: "Collie 进程的代理环境"},
+			{ID: "claude", State: "ok", Value: "2.1.0", Evidence: [][2]string{{"路径", "/opt/Collie/bin/claude"}}},
+		},
+	}
+	if err := s.saveDiagnosticReport(context.Background(), *dev, legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.getDiagnostics(w, httptest.NewRequest(http.MethodGet, path, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("getDiagnostics status = %d, body = %s", w.Code, w.Body)
+	}
+	var got diagnosticReport
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatalf("decode saved report: %v", err)
+	}
+	byID := map[string]diagnosticCheck{}
+	for _, c := range got.Checks {
+		byID[c.ID] = c
+	}
+	if byID["heartbeat"].Evidence[0] != [2]string{"方式", "Duomu 隧道往返"} {
+		t.Fatalf("saved heartbeat evidence = %+v, want Duomu 隧道往返", byID["heartbeat"].Evidence)
+	}
+	if byID["proxy"].Sub != "Duomu 进程的代理环境" {
+		t.Fatalf("saved proxy sub = %q, want Duomu 进程的代理环境", byID["proxy"].Sub)
+	}
+	if byID["claude"].Evidence[0] != [2]string{"路径", "/opt/Collie/bin/claude"} {
+		t.Fatalf("unrelated claude path mutated: %+v", byID["claude"].Evidence)
+	}
+
+	// Simulate an older node that still supports diagnostics and streams the legacy proxy subtitle.
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		send, err := machineReportFrames(w)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		for _, probeID := range diagnosticProbeIDs {
+			check := diagnosticCheck{ID: probeID, State: "ok"}
+			if probeID == "proxy" {
+				check.Sub = "Collie 进程的代理环境"
+			}
+			if err := send(check); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}))
+	defer node.Close()
+	client := &http.Client{Transport: diagnosticTestTransport(func(r *http.Request) (*http.Response, error) {
+		r.URL.Host = strings.TrimPrefix(node.URL, "http://")
+		return node.Client().Transport.RoundTrip(r)
+	})}
+	s.herdr.attach(&Machine{ID: id, Version: "v2026.1208.16", Online: true, client: client})
+
+	w = httptest.NewRecorder()
+	s.runDiagnostics(w, httptest.NewRequest(http.MethodPost, path, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("runDiagnostics status = %d, body = %s", w.Code, w.Body)
+	}
+	raw := w.Body.String()
+	if strings.Contains(raw, "Collie 进程的代理环境") || strings.Contains(raw, "Collie 隧道往返") {
+		t.Fatalf("streamed response still contained legacy copy: %s", raw)
+	}
+	if !strings.Contains(raw, "Duomu 进程的代理环境") || !strings.Contains(raw, "Duomu 隧道往返") {
+		t.Fatalf("streamed response missing normalized Duomu copy: %s", raw)
+	}
+
+	// Confirm the newly persisted report from the mixed-version run is also normalized.
+	w = httptest.NewRecorder()
+	s.getDiagnostics(w, httptest.NewRequest(http.MethodGet, path, nil))
+	if body := w.Body.String(); strings.Contains(body, "Collie 进程的代理环境") || !strings.Contains(body, "Duomu 进程的代理环境") {
+		t.Fatalf("persisted mixed-version report = %s", body)
+	}
+}
