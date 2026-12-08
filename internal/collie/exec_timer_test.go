@@ -500,3 +500,124 @@ func TestHumanPausedResumeUnregisteredAskAndCompactingFirst(t *testing.T) {
 		t.Fatalf("compacting->explicit blocked kept BusySince = %v, want zero", gotC)
 	}
 }
+
+func TestQuietResumeCompactingBriefIdlePreservesBusySince(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	t0 := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+	tStart := t0.Add(time.Minute)
+	tAns := tStart.Add(2 * time.Minute)
+	tCompact := tAns.Add(100 * time.Millisecond)
+	tBriefIdle := tAns.Add(1600 * time.Millisecond)
+	tResume := tAns.Add(3100 * time.Millisecond)
+	tLateIdle := tAns.Add(dialogRedraw + 500*time.Millisecond)
+	tFreshWork := tLateIdle.Add(time.Second)
+	answered := map[string]bool{"": true}
+
+	// Subcase A: quiet auto-answer -> compacting (+100ms) -> brief idle (+1.6s, < dialogRedraw)
+	// -> working (+3.1s) must preserve the original round start tStart.
+	w := &Worker{Name: "w-quiet-compact", Kind: "claude", Thread: mainThread, PaneID: "w1:p1", CreatedAt: t0, Status: "working", BusySince: tStart}
+	sp.mu.Lock()
+	sp.st.Workers[w.Name] = w
+	sp.st.Entries = append(sp.st.Entries, &Entry{
+		ID: "e-q-compact", Role: "event", Thread: mainThread, At: tAns, Ref: w.Name,
+		Ask: &DialogAsk{Pane: "w1:p1", GraceUntil: tAns.Add(bypassDialogGrace)},
+	})
+	settledA := map[string]*Worker{w.Name: w}
+	sp.tickWorkersLocked(tAns, false, settledA, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "claude", Status: "blocked"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.noteAnsweredLocked(w, true)
+	sp.lastAnswer[w.PaneID] = tAns
+	sp.tickWorkersLocked(tCompact, false, settledA, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "claude", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !w.BusySince.Equal(tStart) {
+		sp.mu.Unlock()
+		t.Fatalf("during compacting after quiet answer: BusySince = %v, want %v", w.BusySince, tStart)
+	}
+	sp.tickWorkersLocked(tBriefIdle, false, settledA, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "claude", Status: "idle"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !w.BusySince.Equal(tStart) {
+		sp.mu.Unlock()
+		t.Fatalf("during brief idle redraw after compacting: BusySince = %v, want %v", w.BusySince, tStart)
+	}
+	sp.tickWorkersLocked(tResume, false, settledA, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "claude", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	gotA := w.BusySince
+	phaseA := w.busyPhase
+	sp.mu.Unlock()
+	if !gotA.Equal(tStart) || phaseA != busyPhaseNone {
+		t.Fatalf("after quiet->compacting->brief idle->working: BusySince=%v phase=%d, want %v %d", gotA, phaseA, tStart, busyPhaseNone)
+	}
+
+	// Subcase B: quiet auto-answer -> compacting -> idle past dialogRedraw clears BusySince
+	// so a later working turn starts fresh.
+	wLate := &Worker{Name: "w-quiet-late-idle", Kind: "claude", Thread: mainThread, PaneID: "w2:p1", CreatedAt: t0, Status: "working", BusySince: tStart}
+	sp.mu.Lock()
+	sp.st.Workers[wLate.Name] = wLate
+	sp.st.Entries = append(sp.st.Entries, &Entry{
+		ID: "e-q-late", Role: "event", Thread: mainThread, At: tAns, Ref: wLate.Name,
+		Ask: &DialogAsk{Pane: "w2:p1", GraceUntil: tAns.Add(bypassDialogGrace)},
+	})
+	settledB := map[string]*Worker{wLate.Name: wLate}
+	sp.tickWorkersLocked(tAns, false, settledB, map[string]liveAgent{
+		wLate.Name: {Pane: "w2:p1", Kind: "claude", Status: "blocked"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.noteAnsweredLocked(wLate, true)
+	sp.lastAnswer[wLate.PaneID] = tAns
+	sp.tickWorkersLocked(tCompact, false, settledB, map[string]liveAgent{
+		wLate.Name: {Pane: "w2:p1", Kind: "claude", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.tickWorkersLocked(tLateIdle, false, settledB, map[string]liveAgent{
+		wLate.Name: {Pane: "w2:p1", Kind: "claude", Status: "idle"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wLate.BusySince.IsZero() || wLate.busyPhase != busyPhaseNone {
+		sp.mu.Unlock()
+		t.Fatalf("idle past dialogRedraw kept BusySince=%v phase=%d, want zero %d", wLate.BusySince, wLate.busyPhase, busyPhaseNone)
+	}
+	sp.tickWorkersLocked(tFreshWork, false, settledB, map[string]liveAgent{
+		wLate.Name: {Pane: "w2:p1", Kind: "claude", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	gotB := wLate.BusySince
+	sp.mu.Unlock()
+	if !gotB.Equal(tFreshWork) {
+		t.Fatalf("working after genuine idle: BusySince=%v, want fresh %v", gotB, tFreshWork)
+	}
+
+	// Subcase C: explicit (human-paused) answer -> compacting -> brief idle must NOT keep
+	// BusySince across idle; humanPaused was consumed on compacting entry.
+	wExp := &Worker{Name: "w-explicit-compact-idle", Kind: "codex", Thread: mainThread, PaneID: "w3:p1", AskPermissions: true, CreatedAt: t0, Status: "working", BusySince: tStart}
+	sp.mu.Lock()
+	sp.st.Workers[wExp.Name] = wExp
+	settledC := map[string]*Worker{wExp.Name: wExp}
+	sp.tickWorkersLocked(tAns, false, settledC, map[string]liveAgent{
+		wExp.Name: {Pane: "w3:p1", Kind: "codex", Status: "blocked"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.noteAnsweredLocked(wExp, false)
+	sp.lastAnswer[wExp.PaneID] = tAns
+	sp.tickWorkersLocked(tCompact, false, settledC, map[string]liveAgent{
+		wExp.Name: {Pane: "w3:p1", Kind: "codex", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wExp.BusySince.Equal(tCompact) || wExp.busyPhase != busyPhaseNone {
+		sp.mu.Unlock()
+		t.Fatalf("explicit answer->compacting: BusySince=%v phase=%d, want %v %d", wExp.BusySince, wExp.busyPhase, tCompact, busyPhaseNone)
+	}
+	sp.tickWorkersLocked(tBriefIdle, false, settledC, map[string]liveAgent{
+		wExp.Name: {Pane: "w3:p1", Kind: "codex", Status: "idle"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wExp.BusySince.IsZero() {
+		sp.mu.Unlock()
+		t.Fatalf("explicit answer->compacting->idle kept BusySince=%v, want zero", wExp.BusySince)
+	}
+	sp.tickWorkersLocked(tResume, false, settledC, map[string]liveAgent{
+		wExp.Name: {Pane: "w3:p1", Kind: "codex", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	gotC := wExp.BusySince
+	sp.mu.Unlock()
+	if !gotC.Equal(tResume) {
+		t.Fatalf("explicit answer->compacting->idle->working: BusySince=%v, want fresh %v", gotC, tResume)
+	}
+}

@@ -142,7 +142,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.BusySince = now
 					changed = true
 				}
-				w.busyPhase = busyPhaseNone
+				if !(w.busyPhase == busyPhaseQuietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
+					w.busyPhase = busyPhaseNone
+				}
 			}
 			if changed {
 				sp.changed()
