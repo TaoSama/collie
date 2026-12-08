@@ -9,6 +9,8 @@ import ActivityKit
 /// - Continuously observes `Activity.activityUpdates` for the entire app lifecycle so remotely
 ///   started activities (including background wakeups) immediately register their `pushTokenUpdates`
 ///   and clear Hub registration when ended or dismissed via `activityStateUpdates`
+/// - Explicitly notifies `onConfirmedNoActiveActivity` when zero active/pending activities exist
+///   (on launch/restart, after terminal state, or after `endAll`) so Hub drops stale update tokens
 /// - Always supplies `ActivityContent(state:staleDate:)` with the 7-minute freshness window
 /// - In foreground: starts, updates, or recreates activities approaching Apple's 8-hour cap
 /// - In background refresh: updates existing activities or ends idle ones (never promises background start)
@@ -26,6 +28,7 @@ final class LiveActivityManager: ObservableObject {
 
     var onPushToStartToken: ((String) -> Void)?
     var onActivityUpdateToken: ((String?, String?) -> Void)?
+    var onConfirmedNoActiveActivity: (() -> Void)?
 
     init() {
         refreshAuthorizationStatus()
@@ -43,7 +46,7 @@ final class LiveActivityManager: ObservableObject {
     func refreshAuthorizationStatus() {
         #if canImport(ActivityKit) && os(iOS)
         areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
-        isActivityActive = Activity<DuomuActivityAttributes>.activities.contains(where: { $0.activityState == .active })
+        isActivityActive = Activity<DuomuActivityAttributes>.activities.contains(where: { Self.isAliveState($0.activityState) })
         #else
         areActivitiesEnabled = false
         isActivityActive = false
@@ -67,9 +70,15 @@ final class LiveActivityManager: ObservableObject {
             }
         }
 
-        // Observe all existing activities immediately.
-        for existing in Activity<DuomuActivityAttributes>.activities {
+        // Observe all existing activities immediately, or confirm none exist so Hub clears
+        // any stale update token left over from a previous app process.
+        let existingActivities = Activity<DuomuActivityAttributes>.activities
+        let aliveActivities = existingActivities.filter { Self.isAliveState($0.activityState) }
+        for existing in existingActivities {
             observeActivity(existing)
+        }
+        if aliveActivities.isEmpty {
+            onConfirmedNoActiveActivity?()
         }
 
         // Continuously observe newly created activities, including remote APNs push-to-start wakeups.
@@ -133,7 +142,7 @@ final class LiveActivityManager: ObservableObject {
             }
 
             let approachingCap = lastStartedAt.map { now.timeIntervalSince($0) >= maxLifetimeBeforeRefresh } ?? false
-            if allowStartingNew && (approachingCap || current.activityState != .active) {
+            if allowStartingNew && (approachingCap || !Self.isAliveState(current.activityState)) {
                 stopObservingActivity(id: current.id)
                 await current.end(content, dismissalPolicy: .immediate)
                 await startNewActivity(origin: origin, deviceId: deviceId, content: content)
@@ -158,11 +167,24 @@ final class LiveActivityManager: ObservableObject {
         }
         isActivityActive = false
         lastStartedAt = nil
-        onActivityUpdateToken?(nil, nil)
+        onConfirmedNoActiveActivity?()
         #endif
     }
 
     #if canImport(ActivityKit) && os(iOS)
+    private static func isAliveState(_ state: ActivityState) -> Bool {
+        switch state {
+        case .active, .stale:
+            return true
+        case .pending:
+            return true
+        case .ended, .dismissed:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
     private func startNewActivity(
         origin: String,
         deviceId: String,
@@ -230,19 +252,19 @@ final class LiveActivityManager: ObservableObject {
 
     private func handleActivityStateChange(activityId: String, state: ActivityState) {
         switch state {
-        case .active, .stale:
+        case .active, .stale, .pending:
             refreshAuthorizationStatus()
         case .ended, .dismissed:
             stopObservingActivity(id: activityId)
             refreshAuthorizationStatus()
-            if let remaining = Activity<DuomuActivityAttributes>.activities.first(where: { $0.activityState == .active }) {
+            if let remaining = Activity<DuomuActivityAttributes>.activities.first(where: { Self.isAliveState($0.activityState) }) {
                 observeActivity(remaining)
                 if let token = remaining.pushToken {
                     onActivityUpdateToken?(token.hexTokenString, remaining.id)
                 }
             } else {
                 lastStartedAt = nil
-                onActivityUpdateToken?(nil, nil)
+                onConfirmedNoActiveActivity?()
             }
         @unknown default:
             refreshAuthorizationStatus()
