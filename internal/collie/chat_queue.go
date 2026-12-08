@@ -1,9 +1,12 @@
 package collie
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
+
+var queuedOtherEventRe = regexp.MustCompile(`#t\d+\s*·\s*`)
 
 type claudeQueueItem struct {
 	id, text string
@@ -465,12 +468,11 @@ func screenQueuedRaw(kind, screen string) []string {
 	}
 }
 
+// queuedPromptCount counts only queue previews that can be attributed to probe.
+// Truncated anonymous "[collie] ..." previews never match a specific event ID.
 func queuedPromptCount(items []string, probe string) int {
-	if len(items) == 0 {
+	if len(items) == 0 || probe == "" {
 		return 0
-	}
-	if probe == "" {
-		return len(items)
 	}
 	isEvent := strings.HasPrefix(probe, "#t") && strings.HasSuffix(probe, " · ")
 	count := 0
@@ -484,9 +486,9 @@ func queuedPromptCount(items []string, probe string) int {
 			continue
 		}
 		if isEvent {
-			if strings.HasPrefix(item, "[collie] ") || strings.HasPrefix(item, "[collie]...") || strings.HasPrefix(item, "[collie]…") {
-				count++
-			}
+			continue
+		}
+		if queuedOtherEventRe.MatchString(item) {
 			continue
 		}
 		trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(item, "..."), "…"))

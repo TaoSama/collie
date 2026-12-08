@@ -367,7 +367,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		text = sp.deliveryPrompt(target, sp.promptBin(machineOf(pane)), list, lark, fresh, words)
 	}
 	if retrying && routerWorkerBatchHasRetry(list, target) {
-		if sp.checkDeliveredBeforeRetry(ctx, target, pane, list) {
+		if sp.checkBeforeRetry(ctx, target, pane, list) {
 			return
 		}
 	}

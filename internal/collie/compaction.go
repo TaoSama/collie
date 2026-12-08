@@ -103,18 +103,20 @@ func screenWorking(kind, screen string) bool {
 			continue
 		}
 		seen++
-		low := strings.ToLower(line)
 		switch k {
 		case "agy":
-			if isAgySendingLine(line) || agyWorkingSpinner.MatchString(line) || liveHint.MatchString(line) {
+			if seen == 1 && isAgySendingLine(line) {
+				return true
+			}
+			if agyWorkingSpinner.MatchString(line) && liveHint.MatchString(line) {
 				return true
 			}
 		case "claude":
-			if liveSpinner.MatchString(line) && strings.Contains(low, "esc to interrupt") || liveHint.MatchString(line) {
+			if liveSpinner.MatchString(line) && liveHint.MatchString(line) {
 				return true
 			}
 		case "codex":
-			if (strings.HasPrefix(line, "• ") || strings.HasPrefix(line, "◦ ")) && strings.Contains(low, "esc to interrupt") {
+			if (strings.HasPrefix(line, "• ") || strings.HasPrefix(line, "◦ ")) && liveHint.MatchString(line) {
 				return true
 			}
 		}

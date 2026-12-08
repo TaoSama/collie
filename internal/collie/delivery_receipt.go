@@ -18,9 +18,10 @@ type deliveryReceipt struct {
 	Target     string     `json:"target,omitempty"`
 	Machine    string     `json:"machine"`
 	Name       string     `json:"machine_name,omitempty"`
-	PaneID     string     `json:"pane_id,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
-	Received   *time.Time `json:"received,omitempty"`
+	PaneID         string     `json:"pane_id,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	SummaryEntryID string     `json:"summary_entry_id,omitempty"`
+	Received       *time.Time `json:"received,omitempty"`
 	Started    *time.Time `json:"started,omitempty"`
 	Submitted  *time.Time `json:"submitted,omitempty"`
 	Confirmed  *time.Time `json:"confirmed,omitempty"`
@@ -150,6 +151,12 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 	for _, t := range sp.st.Triggers {
 		ids[t.ID] = t
 	}
+	visibleSummaries := make(map[string]bool)
+	for _, e := range entries {
+		if e != nil && !e.Removed && e.Role == "event" && e.Tone == "error" {
+			visibleSummaries[e.ID] = true
+		}
+	}
 	out := make([]*Entry, 0, len(entries))
 	for _, e := range entries {
 		if e.quietAsk() {
@@ -164,7 +171,7 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
 			row.Receipt = sp.receiptViewLocked(t, machines)
 		}
-		if hideFailedRouterSendEntry(row, row.Receipt) {
+		if hideFailedRouterSendEntry(row, row.Receipt, visibleSummaries) {
 			continue
 		}
 		out = append(out, row)
@@ -345,6 +352,8 @@ func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) er
 	sp.rememberReceiptLocked(next)
 	if r.Target == routerName {
 		sp.wakeRouterLoop()
+	} else if e.Role == "event" && e.Tone == "error" {
+		sp.clearRouterSendFailSummaryLocked(r.Target)
 	}
 	return nil
 }

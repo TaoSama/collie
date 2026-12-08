@@ -84,6 +84,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}
 	var notice *Entry
 	var summaryUpdate *Entry
+	var summaryID string
 	var commitSummary func()
 	var staged []*Trigger
 	for _, t := range list {
@@ -93,7 +94,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}
 	if failure != "" {
 		if isRouterWorkerDelivery(list[0], target) {
-			notice, summaryUpdate, _, commitSummary = sp.routerSendFailSummaryLocked(target, list, failure)
+			summaryID, notice, summaryUpdate, commitSummary = sp.routerSendFailSummaryLocked(target, list, failure)
 		} else {
 			var ids []string
 			for _, t := range list {
@@ -163,14 +164,14 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 					r.Confirmed = evidence[0].Confirmed
 				}
 			}
-			r.Reason, r.Retry = "", false
+			r.Reason, r.SummaryEntryID, r.Retry = "", "", false
 			switch {
 			case r.Confirmed != nil && t.Source != "chat":
 				r.State = "in_session"
 			case r.Confirmed != nil || failure == "":
 				r.State = "delivered"
 			default:
-				r.State, r.Reason = "unknown", failure
+				r.State, r.Reason, r.SummaryEntryID = "unknown", failure, summaryID
 			}
 			t.Receipt = &r
 		}

@@ -238,7 +238,7 @@ func receiptProbe(id string) string { return "#" + id + " · " }
 
 func receiptOnScreen(text, kind, id string) bool {
 	look := screenPrompt(text, receiptProbe(id), kind)
-	return look.seen > 0 && look.typed == 0
+	return (look.seen > 0 || look.queued > 0) && look.typed == 0
 }
 
 // A pane which has closed can no longer give evidence for the receipt.
