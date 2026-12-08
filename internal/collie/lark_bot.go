@@ -240,14 +240,14 @@ func (h *extHost) currentLarkReply(o *OutboxItem, binding extproto.ChannelBindin
 	if t == nil {
 		return false
 	}
-	_, id, _ := channelOf(t.Thread)
+	_, id, _ := channelOf(t.effectiveExtThread())
 	if id != o.Conv {
 		return false
 	}
-	if t.Source == "timer" {
+	if t.Source == "timer" && t.WatchOriginSource == "" {
 		return o.Kind == extproto.KindResult || o.Kind == extproto.KindProgress
 	}
-	if t.Source != larkBotSource || t.LarkRequest == nil || t.LarkRequest.Sender != binding.Owner {
+	if t.effectiveExtSource() != larkBotSource || t.LarkRequest == nil || t.LarkRequest.Sender != binding.Owner {
 		return false
 	}
 	_, allowed := sp.larkDeliveryLocked(t)

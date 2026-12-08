@@ -25,7 +25,7 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	if !allowWatches {
 		filtered := make([]*Timer, 0, len(ts))
 		for _, t := range ts {
-			if t.WakeOn != nil || t.LinkedWatchID != "" {
+			if isWatchTimer(t) {
 				continue
 			}
 			filtered = append(filtered, t)

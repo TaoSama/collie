@@ -63,7 +63,7 @@ func (sp *Super) workerOnExternalLocked(w *Worker, extensionWrite bool) bool {
 		if w.ConvTrigger != "" {
 			request = sp.callerTriggerLocked(w.ConvTrigger)
 		}
-		if request == nil || request.Thread != w.Thread || !sp.ownerLarkRequestLocked(request) {
+		if request == nil || request.effectiveExtThread() != w.Thread || !sp.ownerLarkRequestLocked(request) {
 			return true
 		}
 		if w.ConvTrigger != "" {
@@ -104,7 +104,7 @@ func (sp *Super) callerTriggerLocked(id string) *Trigger {
 }
 
 func (sp *Super) ownerLarkRequestLocked(t *Trigger) bool {
-	if t == nil || !isLarkSource(t.Source) {
+	if t == nil || !isLarkSource(t.effectiveExtSource()) {
 		return false
 	}
 	delivery, ok := sp.larkDeliveryLocked(t)

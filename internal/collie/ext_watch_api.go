@@ -52,6 +52,10 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	return "", http.StatusForbidden
 }
 
+func isWatchTimer(t *Timer) bool {
+	return t != nil && (t.WakeOn != nil || t.LinkedWatchID != "")
+}
+
 func (s *Server) canAccessWatches(r *http.Request) bool {
 	_, status := s.watchCaller(r)
 	return status == http.StatusOK

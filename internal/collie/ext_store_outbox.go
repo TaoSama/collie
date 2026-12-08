@@ -79,7 +79,7 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 		if err != nil {
 			return err
 		}
-		if t == nil || t.Thread != thread {
+		if t == nil || t.effectiveExtThread() != thread {
 			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
@@ -100,7 +100,7 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		if err != nil {
 			return nil, err
 		}
-		if t == nil || t.Thread != thread {
+		if t == nil || t.effectiveExtThread() != thread {
 			return nil, fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}

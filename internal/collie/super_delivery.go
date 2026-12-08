@@ -97,7 +97,7 @@ func replace(list []string, from, to string) []string {
 }
 
 func withoutLarkRequests(list []*Trigger) []*Trigger {
-	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.Source) })
+	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.effectiveExtSource()) })
 }
 
 const maxDeliveryBatch = 20

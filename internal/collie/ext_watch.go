@@ -878,6 +878,12 @@ func attachWatchOrigin(trig *Trigger, ev IngressEvent) {
 	if ev.Channel != "" {
 		trig.WatchOriginSource = extThreadPrefix + ev.Channel
 		trig.WatchOriginThread = ev.Thread
+		trig.WatchOriginMsgID = ev.MsgID
+		if strings.TrimSpace(ev.SenderName) != "" {
+			trig.WatchOriginSender = ev.SenderName
+		} else {
+			trig.WatchOriginSender = ev.Sender
+		}
 	}
 	if ev.Channel == larkBotID && ev.BotDedicated {
 		trig.WaitForConvWorker = true

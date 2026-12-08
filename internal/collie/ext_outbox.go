@@ -136,22 +136,29 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 		switch {
 		case err != nil:
 			anchorErr = err
-		case t == nil || t.Thread != thread:
+		case t == nil || t.effectiveExtThread() != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
-		case isLarkExtension(conv.Ext) && t.Source == "timer":
+		case isLarkExtension(conv.Ext) && t.Source == "timer" && t.WatchOriginSource == "":
 			ask.AskMsg, ask.AskAt = "", t.At
 			if kind != extproto.KindProgress {
 				kind = extproto.KindResult
 			}
-		case t.Source != extThreadPrefix+conv.Ext:
+		case t.effectiveExtSource() != extThreadPrefix+conv.Ext:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		default:
 			if t.LarkRequest != nil {
 				docRoute = t.LarkRequest.Doc
 			}
-			ask.AskMsg, ask.AskAt = t.Ref, t.At
+			askMsg := t.Ref
+			if t.WatchOriginSource != "" {
+				askMsg = t.WatchOriginMsgID
+			}
+			ask.AskMsg, ask.AskAt = askMsg, t.At
 			if conv.Ext == larkxID {
 				ask.AskBy = t.From
+				if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
+					ask.AskBy = t.WatchOriginSender
+				}
 			}
 			workerRequest = report != nil
 			if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {

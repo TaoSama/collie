@@ -72,6 +72,7 @@ func TestExtWatchLarkBotAndLarkxRestrictedIsolation(t *testing.T) {
 		}
 		f.sp.mu.Lock()
 		f.sp.st.Workers[worker.Name] = worker
+		f.sp.st.Settings.ExtFooter = "AI · {by}"
 		f.sp.mu.Unlock()
 
 		if _, _, err := f.sp.addWatch(watchCreateSpec{
@@ -287,17 +288,39 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 			t.Fatalf("remote GET timers leaked wake/linked timers: %+v", out.Timers)
 		}
 	}
+	// GET /api/super/list for remote machine MUST ALSO hide wake-on & linked-watch timers.
+	if rec := req(http.MethodGet, "/api/super/list", remoteTok, "", nil); rec.Code != 200 {
+		t.Fatalf("remote GET list = %d", rec.Code)
+	} else {
+		body := rec.Body.String()
+		if !strings.Contains(body, "plain timer") {
+			t.Fatalf("remote GET list missing plain timer:\n%s", body)
+		}
+		if strings.Contains(body, "secret wake note") || strings.Contains(body, "sensitive memo") {
+			t.Fatalf("remote GET list leaked wake/linked timer text:\n%s", body)
+		}
+	}
 
-	// 3. Worker pane on Router's machine -> 403.
+	// 3. Worker pane on Router's machine -> 403 on watches, and GET /list hides wake timers.
 	if rec := req(http.MethodGet, "/api/super/watches", routerTok, "%8", nil); rec.Code != 403 {
 		t.Fatalf("worker pane on router machine = %d, want 403", rec.Code)
+	}
+	if rec := req(http.MethodGet, "/api/super/list", routerTok, "%8", nil); rec.Code != 200 {
+		t.Fatalf("worker pane GET list = %d", rec.Code)
+	} else if body := rec.Body.String(); strings.Contains(body, "secret wake note") || strings.Contains(body, "sensitive memo") {
+		t.Fatalf("worker pane GET list leaked wake/linked timer text:\n%s", body)
 	}
 	// Router machine without X-Collie-Pane -> 403.
 	if rec := req(http.MethodGet, "/api/super/watches", routerTok, "", nil); rec.Code != 403 {
 		t.Fatalf("router machine without pane header = %d, want 403", rec.Code)
 	}
 
-	// 4. Verified live Router pane on Router's machine -> 200, and Owner is derived server-side ("collie").
+	// 4. Verified live Router pane on Router's machine -> 200, Owner is server-derived ("collie"), and GET /list includes wake timers.
+	if rec := req(http.MethodGet, "/api/super/list", routerTok, "%7", nil); rec.Code != 200 {
+		t.Fatalf("verified router GET list = %d", rec.Code)
+	} else if body := rec.Body.String(); !strings.Contains(body, "secret wake note") || !strings.Contains(body, "sensitive memo") {
+		t.Fatalf("verified router GET list missing wake/linked timers:\n%s", body)
+	}
 	rec := req(http.MethodPost, "/api/super/watches", routerTok, "%7", map[string]any{
 		"filter": map[string]any{"thread": "ext:larkx:oc_auth_1"},
 		"action": "notify",
@@ -314,7 +337,7 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 		t.Fatalf("server-derived router owner = %+v, want %q", created.Watch, routerName)
 	}
 
-	// 5. Same Router pane during an external restricted turn -> 403!
+	// 5. Same Router pane during an external restricted turn -> 403 on watches, and GET /list hides wake timers!
 	sp.mu.Lock()
 	extTrig := &Trigger{
 		ID: "t-ext-auth", Source: watchSource, Thread: mainThread,
@@ -329,8 +352,19 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 	}); rec.Code != 403 {
 		t.Fatalf("router pane during external turn = %d, want 403", rec.Code)
 	}
+	if rec := req(http.MethodGet, "/api/super/list", routerTok, "%7", nil); rec.Code != 200 {
+		t.Fatalf("external-turn router GET list = %d", rec.Code)
+	} else if body := rec.Body.String(); strings.Contains(body, "secret wake note") || strings.Contains(body, "sensitive memo") {
+		t.Fatalf("external-turn router GET list leaked wake/linked timer text:\n%s", body)
+	}
 
-	// 6. Hub master & paired browser -> 200 with server-derived owners ignoring spoofed owner.
+	// 6. Hub master & paired browser -> 200 with server-derived owners ignoring spoofed owner, and GET /list shows wake timers.
+	if rec := req(http.MethodGet, "/api/super/list", s.token, "", nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "secret wake note") {
+		t.Fatalf("hub master GET list = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
+	if rec := req(http.MethodGet, "/api/super/list", browserTok, "", nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "secret wake note") {
+		t.Fatalf("browser GET list = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
 	rec = req(http.MethodPost, "/api/super/watches", s.token, "", map[string]any{
 		"filter": map[string]any{"thread": "ext:larkx:oc_auth_1"}, "action": "notify", "owner": "evil",
 	})
@@ -997,4 +1031,224 @@ func TestExtWatchMultiHitSameTxAccumulatesThreadIndex(t *testing.T) {
 
 	// Keep sync import used if needed in future parallel additions.
 	var _ sync.Mutex
+}
+
+// r2 P1-1: Watch and wake-on triggers routed to a dedicated worker must set
+// ConvTrigger on delivery, pass sendOutMessage + currentLarkReply authorization,
+// deliver the KindAnswer with the real originating message ID, and still reject
+// sends if authorization is revoked afterward.
+func TestExtWatchDedicatedWorkerAutoReplyLarkBotAndLarkx(t *testing.T) {
+	waitOutState := func(t *testing.T, h *extHost, ref, want string) *OutboxItem {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if o := h.store.out(ref); o != nil && o.State == want {
+				return o
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		o := h.store.out(ref)
+		t.Fatalf("outbox %s state = %+v, want %q", ref, o, want)
+		return nil
+	}
+
+	t.Run("lark-bot restricted worker watch and wake-on auto-reply plus revocation", func(t *testing.T) {
+		f := newBotTestFixture(t)
+		f.openGroup(t)
+		botThread := extThreadPrefix + convID(larkBotID, botGroup)
+
+		worker := &Worker{
+			Name: "bot-e2e", Machine: f.run.set.Machine, Thread: botThread,
+			Conv: convID(larkBotID, botGroup), PaneID: "pane@" + f.run.set.Machine,
+			Restricted: true, RestrictedLaunch: true,
+			Cwd: "/node/ext-sandbox/" + restrictedWorkerKey(convID(larkBotID, botGroup)),
+		}
+		f.sp.mu.Lock()
+		f.sp.st.Workers[worker.Name] = worker
+		f.sp.st.Settings.ExtFooter = "AI · {by}"
+		f.sp.mu.Unlock()
+
+		// 1. Watch rule targeting restricted worker.
+		if _, _, err := f.sp.addWatch(watchCreateSpec{
+			Name:         "Bot E2E Watch",
+			Filter:       WatchFilter{Thread: botThread, Keywords: []string{"status"}},
+			Action:       watchActionWake,
+			Target:       worker.Name,
+			TargetThread: botThread,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		botReceive(t, f.bot, extproto.Message{
+			ChatID: botGroup, ChatKind: chatGroup, ID: "om_watch_req_1",
+			Sender: botOwner, SenderName: "Owner", Text: "check status now",
+		})
+		f.sp.mu.Lock()
+		if len(f.sp.st.Triggers) != 1 {
+			t.Fatalf("want 1 watch trigger, got %d", len(f.sp.st.Triggers))
+		}
+		tg := f.sp.st.Triggers[0]
+		f.sp.mu.Unlock()
+
+		d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg})
+		if !ok || d.mode != larkRestricted {
+			t.Fatalf("prepareDelivery failed: d=%+v ok=%v", d, ok)
+		}
+		f.sp.mu.Lock()
+		convTrig := f.sp.st.Workers[worker.Name].ConvTrigger
+		f.sp.mu.Unlock()
+		if convTrig != tg.ID {
+			t.Fatalf("worker ConvTrigger = %q, want %q", convTrig, tg.ID)
+		}
+
+		// Automatic worker answer goes through sendOutMessage -> trySend -> currentLarkReply -> extproto.Peer.
+		out, err := f.h.sendOutMessage(worker.Thread, "Watch auto reply OK", extproto.KindAnswer, runInfo{Worker: worker.Name}, convTrig, nil, nil)
+		if err != nil {
+			t.Fatalf("sendOutMessage for lark-bot watch trigger: %v", err)
+		}
+		select {
+		case got := <-f.sends:
+			if got.Kind != extproto.KindAnswer || !strings.Contains(got.Text, "Watch auto reply OK") || got.ReplyTo != "om_watch_req_1" {
+				t.Fatalf("unexpected extproto.Send: %+v", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for lark-bot watch auto-reply send")
+		}
+		sentOut := waitOutState(t, f.h, out.Ref, extproto.DeliverySent)
+		if sentOut.ReplyTo != "om_watch_req_1" {
+			t.Fatalf("sent outbox ReplyTo = %q, want om_watch_req_1", sentOut.ReplyTo)
+		}
+
+		// 2. Wake-on timer targeting the same restricted worker also sets ConvTrigger and replies cleanly.
+		wf, re, err := normalizeWatchFilter(WatchFilter{Thread: botThread, Keywords: []string{"confirm"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.sp.addTimerDurable("in 1h", botThread, worker.Name, "wait confirm", "hub", "", time.Now().Add(time.Hour), &wf, re); err != nil {
+			t.Fatal(err)
+		}
+		botReceive(t, f.bot, extproto.Message{
+			ChatID: botGroup, ChatKind: chatGroup, ID: "om_timer_req_2",
+			Sender: botOwner, SenderName: "Owner", Text: "confirm deploy",
+		})
+		f.sp.mu.Lock()
+		if len(f.sp.st.Triggers) != 2 {
+			t.Fatalf("want 2 triggers, got %d", len(f.sp.st.Triggers))
+		}
+		tg2 := f.sp.st.Triggers[1]
+		f.sp.mu.Unlock()
+		if _, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg2}); !ok {
+			t.Fatal("prepareDelivery failed for lark-bot wake-on timer trigger")
+		}
+		f.sp.mu.Lock()
+		convTrig2 := f.sp.st.Workers[worker.Name].ConvTrigger
+		f.sp.mu.Unlock()
+		if convTrig2 != tg2.ID {
+			t.Fatalf("worker ConvTrigger for timer = %q, want %q", convTrig2, tg2.ID)
+		}
+		out2, err := f.h.sendOutMessage(worker.Thread, "Timer early-wake auto reply OK", extproto.KindAnswer, runInfo{Worker: worker.Name}, convTrig2, nil, nil)
+		if err != nil {
+			t.Fatalf("sendOutMessage for lark-bot wake-on timer trigger: %v", err)
+		}
+		select {
+		case got := <-f.sends:
+			if got.Kind != extproto.KindAnswer || !strings.Contains(got.Text, "Timer early-wake auto reply OK") || got.ReplyTo != "om_timer_req_2" {
+				t.Fatalf("unexpected timer extproto.Send: %+v", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for lark-bot timer auto-reply send")
+		}
+		waitOutState(t, f.h, out2.Ref, extproto.DeliverySent)
+
+		// 3. Revoke access (close the group) -> subsequent reply attempt for the watch trigger MUST fail authorization!
+		if _, _, err := f.h.store.changeConv(convID(larkBotID, botGroup), func(c *InboxConv) error {
+			c.On = false
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		outRevoked, err := f.h.sendOutMessage(worker.Thread, "Should be rejected", extproto.KindAnswer, runInfo{Worker: worker.Name}, tg.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("queue revoked outbox: %v", err)
+		}
+		failedOut := waitOutState(t, f.h, outRevoked.Ref, extproto.DeliveryFailed)
+		if !strings.Contains(failedOut.Reason, "授权已变更") {
+			t.Fatalf("revoked outbox reason = %q, want authorization-changed error", failedOut.Reason)
+		}
+	})
+
+	t.Run("larkx dedicated worker watch auto-reply end-to-end", func(t *testing.T) {
+		f := newBotTestFixture(t)
+		chatID := "oc_larkx_e2e"
+		conv := convID(larkxID, chatID)
+		larkThread := extThreadPrefix + conv
+
+		// Seed conversation with dedicated agent handler (off so legacy doesn't fire, watch wakes dedicated worker).
+		if _, _, err := f.h.fileIncoming(f.h.manifest(larkxID), incomingMsg{
+			Chat: chatID, ChatName: "Larkx Group", ChatKind: chatGroup,
+			ID: "seed-lx", Sender: "ou_a", SenderName: "Alice", Text: "seed", At: time.Now(), Live: false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		worker := &Worker{
+			Name: "lx-worker", Thread: larkThread, Conv: conv, PaneID: "pane@hub",
+		}
+		f.sp.mu.Lock()
+		f.sp.st.Workers[worker.Name] = worker
+		f.sp.st.Settings.ExtFooter = "AI · {by}"
+		f.sp.mu.Unlock()
+
+		if _, _, err := f.sp.addWatch(watchCreateSpec{
+			Name:         "Larkx Worker Watch",
+			Filter:       WatchFilter{Thread: larkThread, Keywords: []string{"report"}},
+			Action:       watchActionWake,
+			Target:       worker.Name,
+			TargetThread: larkThread,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, _, err := f.h.fileIncoming(f.h.manifest(larkxID), incomingMsg{
+			Chat: chatID, ChatName: "Larkx Group", ChatKind: chatGroup,
+			ID: "om_larkx_req_1", Sender: "ou_alice", SenderName: "Alice",
+			Text: "please send report", At: time.Now(), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		f.sp.mu.Lock()
+		if len(f.sp.st.Triggers) != 1 {
+			t.Fatalf("want 1 larkx watch trigger, got %d", len(f.sp.st.Triggers))
+		}
+		tg := f.sp.st.Triggers[0]
+		f.sp.mu.Unlock()
+
+		d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg})
+		if !ok || d.mode != larkRestricted {
+			t.Fatalf("larkx prepareDelivery failed: d=%+v ok=%v", d, ok)
+		}
+		f.sp.mu.Lock()
+		convTrig := f.sp.st.Workers[worker.Name].ConvTrigger
+		f.sp.mu.Unlock()
+		if convTrig != tg.ID {
+			t.Fatalf("larkx worker ConvTrigger = %q, want %q", convTrig, tg.ID)
+		}
+
+		out, err := f.h.sendOutMessage(worker.Thread, "Larkx watch answer OK", extproto.KindAnswer, runInfo{Worker: worker.Name}, convTrig, nil, nil)
+		if err != nil {
+			t.Fatalf("sendOutMessage for larkx watch trigger: %v", err)
+		}
+		select {
+		case got := <-f.sends:
+			if got.Kind != extproto.KindAnswer || !strings.Contains(got.Text, "Larkx watch answer OK") || got.ReplyTo != "om_larkx_req_1" {
+				t.Fatalf("unexpected larkx extproto.Send: %+v", got)
+			}
+			if !strings.Contains(got.Footer, "Alice") {
+				t.Fatalf("larkx watch footer missing originating sender Alice: %q", got.Footer)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for larkx watch auto-reply send")
+		}
+		waitOutState(t, f.h, out.Ref, extproto.DeliverySent)
+	})
 }
