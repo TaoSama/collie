@@ -361,6 +361,20 @@ test("shared 1s ticker updates textContent in place, toggles is-long, and stops 
   assert.equal(longNode.classList.contains("is-long"), false);
   assert.equal(waitNode.textContent, "已等 8m");
 
+  // Parent/child root overlap: passing parent #ptx-bar or child .ptx-bar-panel scans barPanel once, never parent
+  let barWrapScans = 0;
+  const barWrap = {
+    contains: (el) => el === barPanel,
+    querySelectorAll: () => { barWrapScans++; return [waitNode]; },
+  };
+  barScans = 0;
+  tm.syncTimers(barPanel);
+  assert.equal(barScans, 1, "syncTimers(barPanel) scans open topic panel once");
+  barScans = 0;
+  tm.syncTimers(barWrap);
+  assert.equal(barScans, 1, "syncTimers(barWrap) scans open topic panel once");
+  assert.equal(barWrapScans, 0, "syncTimers(barWrap) skips parent container when child root is already visible");
+
   // Advance 1 second: stopwatch ticks, longNode crosses 30:00, waitNode crosses 9m
   curNow += 1000;
   tickCb();
@@ -403,5 +417,8 @@ test("CSS defines Proposal B readout tokens, 390px stacking, and 44x44 desktop h
   assert.match(tpCss, /\.btn\.tp-pin::after\s*\{[^}]*height:\s*44px/);
   assert.match(topicCss, /\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
   assert.match(topicCss, /\.ptx-bar-note \.pt-link\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
+  assert.match(readerCss, /\.runpane \.fv-head\s*\{\s*padding-bottom:\s*10px;\s*border-bottom:/, "base .runpane .fv-head does not override narrow safe-area padding");
+  assert.match(readerCss, /@media \(min-width: 1001px\)[\s\S]*\.runpane \.fv-head\s*\{\s*padding:\s*6px 6px 6px 20px;\s*\}/, "compact reader header padding is desktop-only");
   assert.match(readerCss, /\.runpane \.fv-head \[data-run-close\]\s*\{[^}]*width:\s*44px;\s*height:\s*44px/);
+  assert.match(readWeb("app-topics.js"), /syncTimers\?\.\(barOpen \? \(bar\.querySelector\?\.\("\.ptx-bar-panel"\)/, "app-topics passes .ptx-bar-panel instead of parent #ptx-bar");
 });

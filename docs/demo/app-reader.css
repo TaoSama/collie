@@ -13,7 +13,10 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .filepane[hidden], .runpane[hidden] { display: none; }
 /* a run of replies: the same column, with the chat's own messages and composer */
 .run-inner { display: flex; flex-direction: column; flex: none; width: var(--run-w, 420px); height: 100%; }
-.runpane .fv-head { padding: 6px 6px 6px 20px; border-bottom: var(--bw) solid var(--line); }
+.runpane .fv-head { padding-bottom: 10px; border-bottom: var(--bw) solid var(--line); }
+@media (min-width: 1001px) {
+  .runpane .fv-head { padding: 6px 6px 6px 20px; }
+}
 .runpane .fv-head [data-run-close] { position: relative; width: 44px; height: 44px; }
 .runpane .fv-head [data-run-close]:hover { background: transparent; }
 .runpane .fv-head [data-run-close]::before {

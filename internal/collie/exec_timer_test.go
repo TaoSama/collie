@@ -406,3 +406,97 @@ func TestDialogQuietVsExplicitBusySinceBoundary(t *testing.T) {
 	}
 }
 
+func TestHumanPausedResumeUnregisteredAskAndCompactingFirst(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	t0 := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+	t1 := t0.Add(2 * time.Minute)
+	t2 := t0.Add(5 * time.Minute)
+	t3 := t0.Add(15 * time.Minute)
+	tCompact := t0.Add(16 * time.Minute)
+	tCompactMid := tCompact.Add(15 * time.Second)
+	tWorkAfterCompact := tCompact.Add(30 * time.Second)
+	answered := map[string]bool{"": true}
+
+	// Subcase A: ordinary-permission worker becomes blocked, menu read never registered an ask
+	// (lastAskLocked == nil), user confirms in terminal -> must start fresh at t3, not zero.
+	wUnreg := &Worker{Name: "w-unreg", Kind: "claude", Thread: mainThread, PaneID: "w1:p1", AskPermissions: true, CreatedAt: t0, Status: "working", BusySince: t1}
+	sp.mu.Lock()
+	sp.st.Workers[wUnreg.Name] = wUnreg
+	settledA := map[string]*Worker{wUnreg.Name: wUnreg}
+	sp.tickWorkersLocked(t2, false, settledA, map[string]liveAgent{
+		wUnreg.Name: {Pane: "w1:p1", Kind: "claude", Status: "blocked"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wUnreg.BusySince.IsZero() {
+		sp.mu.Unlock()
+		t.Fatalf("ask-permissions blocked worker kept BusySince = %v, want zero", wUnreg.BusySince)
+	}
+	if sp.lastAskLocked("w1:p1") != nil {
+		sp.mu.Unlock()
+		t.Fatal("precondition failed: expected unregistered ask")
+	}
+	sp.tickWorkersLocked(t3, false, settledA, map[string]liveAgent{
+		wUnreg.Name: {Pane: "w1:p1", Kind: "claude", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	gotA := wUnreg.BusySince
+	sp.mu.Unlock()
+	if !gotA.Equal(t3) {
+		t.Fatalf("unregistered-ask resume BusySince = %v, want fresh %v", gotA, t3)
+	}
+
+	// Subcase B: registered explicit ask -> user confirms -> enters compacting for 30s -> working.
+	// Compaction start tCompact must be preserved when transitioning to working (no 30s loss).
+	wComp := &Worker{Name: "w-comp-after-ask", Kind: "codex", Thread: mainThread, PaneID: "w2:p1", AskPermissions: true, CreatedAt: t0, Status: "blocked"}
+	sp.mu.Lock()
+	sp.st.Workers[wComp.Name] = wComp
+	sp.st.Entries = append(sp.st.Entries, &Entry{
+		ID: "e-exp", Role: "event", Thread: mainThread, At: t2, Ref: wComp.Name,
+		Ask: &DialogAsk{Pane: "w2:p1"},
+	})
+	settledB := map[string]*Worker{wComp.Name: wComp}
+	sp.tickWorkersLocked(tCompact, false, settledB, map[string]liveAgent{
+		wComp.Name: {Pane: "w2:p1", Kind: "codex", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wComp.BusySince.Equal(tCompact) {
+		sp.mu.Unlock()
+		t.Fatalf("first compacting tick after human pause BusySince = %v, want %v", wComp.BusySince, tCompact)
+	}
+	// Second compacting tick 15s later must not overwrite tCompact.
+	sp.tickWorkersLocked(tCompactMid, false, settledB, map[string]liveAgent{
+		wComp.Name: {Pane: "w2:p1", Kind: "codex", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wComp.BusySince.Equal(tCompact) {
+		sp.mu.Unlock()
+		t.Fatalf("second compacting tick overwrote BusySince = %v, want %v", wComp.BusySince, tCompact)
+	}
+	// Transition to working 30s after compacting began: keep tCompact, settle ask.
+	sp.tickWorkersLocked(tWorkAfterCompact, false, settledB, map[string]liveAgent{
+		wComp.Name: {Pane: "w2:p1", Kind: "codex", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	gotB := wComp.BusySince
+	sp.mu.Unlock()
+	if !gotB.Equal(tCompact) {
+		t.Fatalf("compacting->working after explicit ask reset BusySince = %v, want preserved %v", gotB, tCompact)
+	}
+
+	// Subcase C: explicit blocked -> compacting -> explicit blocked again clears BusySince.
+	wReblock := &Worker{Name: "w-reblock", Kind: "claude", Thread: mainThread, PaneID: "w3:p1", AskPermissions: true, CreatedAt: t0, Status: "blocked"}
+	sp.mu.Lock()
+	sp.st.Workers[wReblock.Name] = wReblock
+	settledC := map[string]*Worker{wReblock.Name: wReblock}
+	sp.tickWorkersLocked(tCompact, false, settledC, map[string]liveAgent{
+		wReblock.Name: {Pane: "w3:p1", Kind: "claude", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wReblock.BusySince.Equal(tCompact) {
+		sp.mu.Unlock()
+		t.Fatalf("reblock compacting start BusySince = %v, want %v", wReblock.BusySince, tCompact)
+	}
+	sp.tickWorkersLocked(tCompactMid, false, settledC, map[string]liveAgent{
+		wReblock.Name: {Pane: "w3:p1", Kind: "claude", Status: "blocked"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	gotC := wReblock.BusySince
+	sp.mu.Unlock()
+	if !gotC.IsZero() {
+		t.Fatalf("compacting->explicit blocked kept BusySince = %v, want zero", gotC)
+	}
+}

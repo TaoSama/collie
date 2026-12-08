@@ -19,6 +19,14 @@ type Thread struct {
 	Triggers    []string  `json:"triggers"`
 }
 
+type workerBusyPhase uint8
+
+const (
+	busyPhaseNone        workerBusyPhase = iota // default / idle / legacy active before restart
+	busyPhaseQuietResume                        // quiet auto-answer in flight; preserve round BusySince across brief idle redraw
+	busyPhaseHumanPaused                        // explicitly waiting on human; next active state must start a fresh round
+)
+
 type Worker struct {
 	Name        string       `json:"name"`
 	Kind        string       `json:"kind"`
@@ -76,7 +84,7 @@ type Worker struct {
 	dialogReadFailures int
 	quietAsk           bool // computed on the browser snapshot
 	compacting         bool // live compaction observed on the pane without changing persisted Status
-	quietResume        bool // quiet auto-answer in flight; preserve round BusySince across brief idle redraw
+	busyPhase          workerBusyPhase
 	// ResumeAt is when Collie tells it to carry on after its agent stopped
 	// on an error that passes (worker_resume.go); Resumed counts those in a row.
 	ResumeAt      time.Time `json:"resume_at,omitempty"`
@@ -96,7 +104,7 @@ func (w *Worker) markEnded(at time.Time) {
 	}
 	w.BusySince = time.Time{}
 	w.compacting = false
-	w.quietResume = false
+	w.busyPhase = busyPhaseNone
 }
 
 func (w *Worker) retentionStart() time.Time {

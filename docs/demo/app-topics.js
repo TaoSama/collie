@@ -255,7 +255,7 @@ collieApp.register(function* (shared) {
     }
     const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, prevPanelScroll = bar.querySelector?.(".ptx-bar-panel")?.scrollTop || 0, focusKey = skipFocus ? null : captureBarFocus(prevFilter);
     bar.innerHTML = bar._html = html;
-    if (typeof window !== "undefined") window.collieTime?.syncTimers?.(barOpen ? bar : null);
+    if (typeof window !== "undefined") window.collieTime?.syncTimers?.(barOpen ? (bar.querySelector?.(".ptx-bar-panel") || null) : null);
     const panelEl = prevPanelScroll && bar.querySelector?.(".ptx-bar-panel"); if (panelEl) panelEl.scrollTop = prevPanelScroll;
     // Preserve horizontal scroll across redraws; only reveal when filter changed.
     const chips = bar.querySelector?.(".ptx-chips");

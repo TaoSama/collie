@@ -47,7 +47,7 @@ func (sp *Super) surfaceWorkerAskLocked(w *Worker, e *Entry, now time.Time) {
 	e.Ask.GraceUntil = time.Time{}
 	if w != nil && w.Status == "blocked" {
 		w.BusySince = time.Time{}
-		w.quietResume = false
+		w.busyPhase = busyPhaseHumanPaused
 	}
 	sp.queueNotifyLocked(e)
 	sp.changed()

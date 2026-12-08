@@ -218,6 +218,7 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 				cur.Status = "blocked"
 				if !sp.workerAskQuietLocked(cur) {
 					cur.BusySince = time.Time{}
+					cur.busyPhase = busyPhaseHumanPaused
 				}
 				sp.changed()
 			}

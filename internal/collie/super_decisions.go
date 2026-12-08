@@ -59,10 +59,10 @@ func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
 		if w.Status == "blocked" {
 			w.Status = "idle"
 			if quiet {
-				w.quietResume = true
+				w.busyPhase = busyPhaseQuietResume
 			} else {
 				w.BusySince = time.Time{}
-				w.quietResume = false
+				w.busyPhase = busyPhaseHumanPaused
 			}
 		}
 	}

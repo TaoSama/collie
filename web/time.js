@@ -221,7 +221,12 @@
       stopTimers();
       return;
     }
-    if (root && !visibleRoots.some((r) => r === root || (typeof r.contains === "function" && r.contains(root)))) {
+    const coveredByVisible = (el) => visibleRoots.some((r) =>
+      r === el ||
+      (typeof r.contains === "function" && r.contains(el)) ||
+      (typeof el.contains === "function" && el.contains(r)),
+    );
+    if (root && !coveredByVisible(root)) {
       const seen = new Set(visible);
       for (const el of collectTimerNodes([root])) {
         if (!seen.has(el)) visible.push(el);

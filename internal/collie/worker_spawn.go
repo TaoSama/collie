@@ -415,6 +415,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		w.BusySince = time.Time{}
 		if blocked {
 			w.Status = "blocked"
+			if !sp.workerAskQuietLocked(w) {
+				w.busyPhase = busyPhaseHumanPaused
+			}
 		}
 		if initial != nil {
 			if !sp.updateDeliveryStateLocked([]*Trigger{initial}, nil, w, nil, func(t *Trigger) {

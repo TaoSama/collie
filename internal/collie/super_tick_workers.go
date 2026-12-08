@@ -40,11 +40,14 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
 				next.Ended, next.EndedAt, next.Status = false, time.Time{}, a.Status
-				next.compacting, next.quietResume = false, false
+				next.compacting, next.busyPhase = false, busyPhaseNone
 				if a.Status == "working" {
 					next.BusySince = now
 				} else {
 					next.BusySince = time.Time{}
+					if a.Status == "blocked" && !sp.workerAskQuietLocked(&next) {
+						next.busyPhase = busyPhaseHumanPaused
+					}
 				}
 				next.clearResume()
 				// A completion while the pane was gone belongs to the old turn.
@@ -129,19 +132,25 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		}
 		delete(sp.noAgent, w.Name)
 		if a.Status == compacting {
-			changed := !w.compacting
+			wasCompacting := w.compacting
+			changed := !wasCompacting
 			w.compacting = true
-			ongoingRound := w.quietResume || w.Status == "working" || w.Status == "starting" || (w.Status == "blocked" && sp.workerAskQuietLocked(w))
-			if w.BusySince.IsZero() && !ongoingRound {
-				w.BusySince = now
-				changed = true
+			if !wasCompacting {
+				humanPaused := w.busyPhase == busyPhaseHumanPaused || (w.Status == "blocked" && !sp.workerAskQuietLocked(w))
+				ongoingRound := !humanPaused && (w.busyPhase == busyPhaseQuietResume || w.Status == "working" || w.Status == "starting" || (w.Status == "blocked" && sp.workerAskQuietLocked(w)))
+				if humanPaused || (w.BusySince.IsZero() && !ongoingRound) {
+					w.BusySince = now
+					changed = true
+				}
+				w.busyPhase = busyPhaseNone
 			}
 			if changed {
 				sp.changed()
 			}
 			continue
 		}
-		if w.compacting {
+		wasCompacting := w.compacting
+		if wasCompacting {
 			w.compacting = false
 			sp.changed()
 		}
@@ -161,16 +170,17 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			// Start may already have recorded "blocked". The next dialog can
 			// also replace this one without changing herdr's status.
 			fin = append(fin, workerTickResult{w: w, blocked: true})
+			if wasCompacting && prev == "blocked" && !sp.workerAskQuietLocked(w) {
+				w.BusySince = time.Time{}
+				w.busyPhase = busyPhaseHumanPaused
+			}
 		}
 		if a.Status != "blocked" || w.PaneID != a.Pane {
 			w.dialogReadFailures = 0
 		}
 		if a.Status != prev || w.PaneID != a.Pane {
-			wasExplicitBlocked := false
+			wasHumanBlocked := prev == "blocked" && (w.busyPhase == busyPhaseHumanPaused || !sp.workerAskQuietLocked(w))
 			if prev == "blocked" {
-				if last := sp.lastAskLocked(w.PaneID); last != nil && !last.quietAsk() {
-					wasExplicitBlocked = true
-				}
 				sp.settleAskLocked(w.PaneID, "", "") // answered in its terminal, or it moved on
 			}
 			w.Status = a.Status
@@ -179,34 +189,42 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			switch a.Status {
 			case "blocked":
 				w.Background = nil
-				w.quietResume = false
 				if !sp.workerAskQuietLocked(w) {
 					w.BusySince = time.Time{}
+					w.busyPhase = busyPhaseHumanPaused
+				} else {
+					w.busyPhase = busyPhaseNone
 				}
 			case "working":
 				w.Background = nil
-				keepLegacy := prev == "starting" || w.quietResume || (prev == "blocked" && !wasExplicitBlocked)
-				if wasExplicitBlocked {
+				if wasCompacting {
+					if w.BusySince.IsZero() && w.busyPhase == busyPhaseHumanPaused {
+						w.BusySince = now
+					}
+				} else if wasHumanBlocked || w.busyPhase == busyPhaseHumanPaused {
 					w.BusySince = now
-				} else if w.BusySince.IsZero() && !keepLegacy {
-					w.BusySince = now
+				} else {
+					keepLegacy := prev == "starting" || w.busyPhase == busyPhaseQuietResume || prev == "blocked"
+					if w.BusySince.IsZero() && !keepLegacy {
+						w.BusySince = now
+					}
 				}
-				w.quietResume = false
+				w.busyPhase = busyPhaseNone
 				if w.RetryBrief == "" {
 					w.ResumeAt, w.ResumeProbe = time.Time{}, "" // it got going again
 				}
 				w.RuntimeError = false
 			default:
-				if !(a.Status == "idle" && w.quietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
+				if !(a.Status == "idle" && w.busyPhase == busyPhaseQuietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
 					w.BusySince = time.Time{}
-					w.quietResume = false
+					w.busyPhase = busyPhaseNone
 				}
 			}
 		}
 		if a.Status == "done" || a.Status == "idle" {
-			if (!w.BusySince.IsZero() || w.quietResume) && !(a.Status == "idle" && w.quietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
+			if (!w.BusySince.IsZero() || w.busyPhase != busyPhaseNone) && !(a.Status == "idle" && w.busyPhase == busyPhaseQuietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
 				w.BusySince = time.Time{}
-				w.quietResume = false
+				w.busyPhase = busyPhaseNone
 				sp.changed()
 			}
 			draft := w.DraftTrigger
