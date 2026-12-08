@@ -179,6 +179,16 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		body.Proxy = &proxy
 	}
 	id := r.PathValue("id")
+	if id == larkxID && body.Config != nil {
+		if raw, ok := body.Config[larkPersonalToneKey]; ok {
+			if _, ok := raw.(string); ok {
+				if _, err := validateLarkPersonalTone(raw); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+					return
+				}
+			}
+		}
+	}
 	secretsChanged := false
 	if m := s.ext.manifest(id); m != nil && (body.Config != nil || body.ClearSecrets != nil) {
 		var err error

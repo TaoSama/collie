@@ -9,6 +9,8 @@ collieApp.register(function* (shared) {
     get fetchHeaderStatus() { return fetchHeaderStatus; },
     get maybeRefreshHeaderStatus() { return maybeRefreshHeaderStatus; },
     get resetHeaderStatus() { return resetHeaderStatus; },
+    get beginHeaderStatusAuthSwitch() { return beginHeaderStatusAuthSwitch; },
+    get endHeaderStatusAuthSwitch() { return endHeaderStatusAuthSwitch; },
   };
 
   // ───────────────────────────── generic header status slots (extensions)
@@ -20,7 +22,7 @@ collieApp.register(function* (shared) {
     slots: [], slotSavedAt: new Map(), openId: "", pinnedId: "",
     secState: {}, expandedFolds: {}, loading: false, acting: false,
     hydrated: false, model: "", at: 0, seq: 0, inflight: null,
-    openTimer: 0, closeTimer: 0, lastPointerDownAt: 0,
+    openTimer: 0, closeTimer: 0, ttlTimer: 0, lastPointerDownAt: 0,
     suppressFocusOpen: false, pendingFocusId: "",
   };
   function mergeHeaderStatusSlots(prevSlots, nextSlots, now = Date.now()) {
@@ -54,6 +56,7 @@ collieApp.register(function* (shared) {
   }
   function clearHeaderStatusLocal() {
     clearHeaderStatusTimers();
+    clearTimeout(hdrStatus.ttlTimer); hdrStatus.ttlTimer = 0;
     hdrStatus.seq++;
     hdrStatus.inflight = null;
     hdrStatus.slots = [];
@@ -67,6 +70,35 @@ collieApp.register(function* (shared) {
     shared.hsCache.bumpAuthGen(shared.store, hdrStatusChannel);
     clearHeaderStatusLocal();
   }
+  function beginHeaderStatusAuthSwitch() {
+    const gen = shared.hsCache.beginAuthSwitch(shared.store, hdrStatusChannel);
+    clearHeaderStatusLocal();
+    return gen;
+  }
+  function endHeaderStatusAuthSwitch(gen) {
+    shared.hsCache.endAuthSwitch(shared.store, hdrStatusChannel, gen);
+    clearHeaderStatusLocal();
+  }
+  function evictExpiredUsageCache(now = Date.now()) {
+    const res = shared.hsCache.evictExpiredSlots(shared.store, hdrStatus.slots, hdrStatus.slotSavedAt, now);
+    if (!hdrStatus.slotSavedAt.has("usage") && hdrStatus.ttlTimer) {
+      clearTimeout(hdrStatus.ttlTimer); hdrStatus.ttlTimer = 0;
+    }
+    if (res.changed) {
+      hdrStatus.slots = res.slots;
+      renderHeaderStatus();
+    }
+    return res.changed;
+  }
+  function scheduleUsageCacheExpiry(now = Date.now()) {
+    clearTimeout(hdrStatus.ttlTimer); hdrStatus.ttlTimer = 0;
+    const savedAt = hdrStatus.slotSavedAt.get("usage");
+    if (typeof savedAt !== "number" || !Number.isFinite(savedAt)) return;
+    const remain = shared.hsCache.CACHE_TTL_MS - (now - savedAt);
+    if (remain <= 0) { evictExpiredUsageCache(now); return; }
+    hdrStatus.ttlTimer = setTimeout(() => { hdrStatus.ttlTimer = 0; evictExpiredUsageCache(); }, Math.min(remain + 50, 2147483647));
+    if (typeof hdrStatus.ttlTimer?.unref === "function") hdrStatus.ttlTimer.unref();
+  }
   if (hdrStatusChannel) {
     hdrStatusChannel.addEventListener("message", (ev) => {
       if (ev?.data?.type === "reset") clearHeaderStatusLocal();
@@ -74,7 +106,9 @@ collieApp.register(function* (shared) {
   }
   if (typeof addEventListener === "function") {
     addEventListener("storage", (ev) => {
-      if (!ev || ev.key === null || ev.key === "collie." + shared.hsCache.AUTH_GEN_KEY) clearHeaderStatusLocal();
+      if (!ev || ev.key === null
+        || ev.key === "collie." + shared.hsCache.AUTH_GEN_KEY
+        || ev.key.startsWith("collie." + shared.hsCache.AUTH_PENDING_PREFIX)) clearHeaderStatusLocal();
     });
   }
   let hsIdx = -1, hsShut = -1;
@@ -93,6 +127,7 @@ collieApp.register(function* (shared) {
   }
   function openHeaderStatus(id, { pin = false, fromHistory = false } = {}) {
     clearHeaderStatusTimers();
+    evictExpiredUsageCache();
     if (!shared.taskPanel.hidden && !shared.taskDock.pinned) (0, shared.toggleTaskPanel)(false);
     const mobile = (0, shared.narrow)();
     if (mobile && !fromHistory) {
@@ -207,21 +242,28 @@ collieApp.register(function* (shared) {
   }
   function hydrateHeaderStatus() {
     if (hdrStatus.hydrated || shared.draftsSignedOut) return;
+    if (shared.hsCache.isAuthSwitching(shared.store)) {
+      shared.hsCache.pruneExpiredStorage(shared.store);
+      return;
+    }
     hdrStatus.hydrated = true;
     if (!hdrStatus.slots.length) {
       const cached = shared.hsCache.loadCachedSlots(shared.store, hdrStatus.slotSavedAt);
       if (cached.length) {
         hdrStatus.slots = cached;
         renderHeaderStatus();
+        scheduleUsageCacheExpiry();
       }
     }
   }
   async function fetchHeaderStatus({ fresh = false, silent = false } = {}) {
     hydrateHeaderStatus();
+    evictExpiredUsageCache();
     const model = activeHeaderModel();
     if (hdrStatus.inflight && !fresh && model === hdrStatus.model) return hdrStatus.inflight;
     const seq = ++hdrStatus.seq;
     const reqAuthGen = shared.hsCache.readAuthGen(shared.store);
+    const reqSwitching = shared.hsCache.isAuthSwitching(shared.store);
     hdrStatus.model = model;
     if (!silent) {
       hdrStatus.loading = true;
@@ -232,19 +274,24 @@ collieApp.register(function* (shared) {
     if (fresh) qs.set("fresh", "1");
     const url = "/api/ext/header-status" + (qs.toString() ? "?" + qs.toString() : "");
     const p = (0, shared.api)(url).then((r) => {
-      if (seq !== hdrStatus.seq || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
-      if (!Array.isArray(r?.slots)) return;
       const now = Date.now();
+      if (seq !== hdrStatus.seq || reqSwitching
+        || shared.hsCache.isAuthSwitching(shared.store, now)
+        || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
+      if (!Array.isArray(r?.slots)) return;
       const { merged, persistIds } = mergeHeaderStatusSlots(hdrStatus.slots, r.slots, now);
       hdrStatus.slots = merged;
       hdrStatus.at = now;
-      shared.hsCache.saveCachedSlots(shared.store, hdrStatus.slots, hdrStatus.slotSavedAt, persistIds, reqAuthGen, now);
+      shared.hsCache.saveCachedSlots(shared.store, hdrStatus.slots, hdrStatus.slotSavedAt, persistIds, reqAuthGen, now, reqSwitching);
+      scheduleUsageCacheExpiry(now);
       if (hdrStatus.openId && !hdrStatus.slots.some((s) => s.id === hdrStatus.openId)) {
         closeHeaderStatus();
       }
     }).catch((err) => {
-      if (seq !== hdrStatus.seq || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
       const now = Date.now();
+      if (seq !== hdrStatus.seq || reqSwitching
+        || shared.hsCache.isAuthSwitching(shared.store, now)
+        || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
       hdrStatus.slots = hdrStatus.slots.map((s) => {
         if (s?.id !== "usage") return s;
         const savedAt = hdrStatus.slotSavedAt.get("usage");
@@ -252,9 +299,10 @@ collieApp.register(function* (shared) {
           return shared.hsCache.markCachedCopy(s, savedAt, now);
         }
         hdrStatus.slotSavedAt.delete("usage");
-        shared.store?.del?.(shared.hsCache.CACHE_KEY);
+        shared.hsCache.pruneExpiredStorage(shared.store, now);
         return shared.hsCache.expireUsageSlot(s, err?.message);
       });
+      scheduleUsageCacheExpiry(now);
       if (fresh && !silent) (0, shared.toast)(err?.message || (globalThis.CollieI18n?.t("common.refreshFailed") ?? "刷新失败"), "attn");
     }).finally(() => {
       if (seq !== hdrStatus.seq || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
@@ -287,9 +335,11 @@ collieApp.register(function* (shared) {
     await fetchHeaderStatus({ fresh: false });
   }
   function maybeRefreshHeaderStatus(force = false) {
+    evictExpiredUsageCache();
     if (!shared.booted || shared.draftsSignedOut) return;
     if (shared.view !== "collie" && shared.view !== "pane" && shared.view !== "ext") return;
     hydrateHeaderStatus();
+    evictExpiredUsageCache();
     const model = activeHeaderModel();
     if (force || !hdrStatus.at || model !== hdrStatus.model || Date.now() - hdrStatus.at >= HDR_STATUS_EVERY_MS) {
       fetchHeaderStatus({ fresh: force, silent: !force });
@@ -309,6 +359,7 @@ collieApp.register(function* (shared) {
     hdrStatus.openTimer = setTimeout(() => {
       hdrStatus.openTimer = 0;
       if (!canHoverHeaderStatus() || hdrStatus.pinnedId) return;
+      evictExpiredUsageCache();
       if (!shared.taskPanel.hidden && !shared.taskDock.pinned) (0, shared.toggleTaskPanel)(false);
       hdrStatus.openId = id;
       renderHeaderStatus();

@@ -314,8 +314,21 @@ collieApp.register(function* (shared) {
     } else if (b.hasAttribute("data-ext-save")) {
       const form = b.closest(".ext-config");
       form?.classList.remove("dirty");
+      const fields = [...card.querySelectorAll("[data-ext-config]")];
+      const hasDirtyFlag = fields.some((el) => el.dataset?.extDirty === "1");
+      const isChanged = (el) => {
+        if (el.dataset?.extDirty === "1") return true;
+        if (el.type === "checkbox") return typeof el.defaultChecked === "boolean" ? el.checked !== el.defaultChecked : true;
+        if (el.tagName === "SELECT" && el.options) {
+          const def = [...el.options].find((o) => o.defaultSelected)?.value;
+          return def === undefined ? true : el.value !== def;
+        }
+        if (typeof el.defaultValue === "string") return el.value !== el.defaultValue;
+        return true;
+      };
+      const changedFields = hasDirtyFlag ? fields.filter((el) => el.dataset?.extDirty === "1") : fields.filter(isChanged);
       const config = {};
-      card.querySelectorAll("[data-ext-config]").forEach((el) => {
+      changedFields.forEach((el) => {
         if (el.type === "checkbox") config[el.dataset.extConfig] = el.checked;
         else if (el.dataset.extType === "integer") {
           const n = Number(el.value);
@@ -323,7 +336,11 @@ collieApp.register(function* (shared) {
         } else config[el.dataset.extConfig] = el.value;
       });
       (0, shared.busy)(b);
-      if (!(await (0, shared.extConfigure)(id, { config }, (globalThis.CollieI18n?.t("common.saved") ?? "已保存")))) form?.classList.add("dirty");
+      if (await (0, shared.extConfigure)(id, { config, merge_config: true }, (globalThis.CollieI18n?.t("common.saved") ?? "已保存"))) {
+        changedFields.forEach((el) => { if (el.dataset) delete el.dataset.extDirty; });
+      } else {
+        form?.classList.add("dirty");
+      }
       (0, shared.busy)(b, false);
     }
   });

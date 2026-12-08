@@ -38,6 +38,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/attention-summary", s.superAttentionSummary)
 	api("GET /api/super/show/{id}", s.superShow)
 	api("GET /api/super/list", s.superList)
+	api("GET /api/super/worktrees", s.superWorktreesList)
+	api("POST /api/super/worktrees/prune", s.superWorktreesPrune)
 	api("GET /api/super/task", s.superTaskList)
 	api("GET /api/super/tasks/completed", s.superCompletedTasks)
 	api("POST /api/super/task", s.superTask)
@@ -169,8 +171,13 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	stored := sp.historicalReceiptTriggers(es)
 	sp.mu.Lock()
 	es = sp.receiptEntriesLocked(es, machines, stored)
+	topicColors := sp.persistedTopicColorsForEntriesLocked(es)
 	sp.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last})
+	resp := map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last}
+	if len(topicColors) > 0 {
+		resp["topic_colors"] = topicColors
+	}
+	writeJSON(w, 200, resp)
 }
 
 // superSearch searches conversation history and optionally matches main-chat workers.

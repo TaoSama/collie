@@ -49,6 +49,7 @@ type Server struct {
 
 	deliveryGitHubCache deliveryGitHubCache
 	taskProjectScan     sync.Mutex
+	worktreeMu          sync.Mutex
 
 	models           modelCache
 	aliases          aliasBook   // hub only: launcher aliases each computer has
@@ -190,6 +191,10 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST /api/direct/token", s.mintDirect)
 	mux.HandleFunc("POST "+restrictedWorkerPath, s.nodeRestrictedWorkerDir)
 	mux.HandleFunc("POST "+workerDirPath, s.nodeEnsureWorkerDir)
+	mux.HandleFunc("POST "+nodeWorktreeCreatePath, s.nodeWorktreeCreate)
+	mux.HandleFunc("POST "+nodeWorktreeReclaimPath, s.nodeWorktreeReclaim)
+	mux.HandleFunc("POST "+nodeWorktreeScanPath, s.nodeWorktreeScan)
+	mux.HandleFunc("POST "+nodeWorktreeResolveRepoPath, s.nodeWorktreeResolveRepo)
 	mux.HandleFunc("POST "+nodeTaskDeliveryPath, s.nodeTaskDelivery)
 	mux.HandleFunc("POST "+nodeTaskProjectsPath, s.nodeTaskProjects)
 	mux.HandleFunc("POST "+nodeTaskDeliveryDiffPath, s.nodeTaskDeliveryDiff)

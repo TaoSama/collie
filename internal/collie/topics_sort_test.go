@@ -107,13 +107,21 @@ func TestTopicColorFixedByNameAcrossWindowEviction(t *testing.T) {
 	sp.mu.Unlock()
 
 	colorBefore := map[string]int{}
+	seenColors := map[int]bool{}
 	for _, v := range before {
+		if v.Color < 1 || v.Color > topicColors {
+			t.Fatalf("topic %q color=%d out of 1..%d", v.Name, v.Color, topicColors)
+		}
+		if seenColors[v.Color] {
+			t.Fatalf("unexpected collision among %d topics: %+v", len(before), before)
+		}
+		seenColors[v.Color] = true
 		colorBefore[v.Name] = v.Color
 	}
 	for _, v := range after {
-		if v.Color != colorBefore[v.Name] || v.Color != topicColor(v.Name) {
-			t.Fatalf("topic %q color drifted after eviction: before=%d after=%d hash=%d",
-				v.Name, colorBefore[v.Name], v.Color, topicColor(v.Name))
+		if v.Color != colorBefore[v.Name] {
+			t.Fatalf("topic %q color drifted after eviction: before=%d after=%d",
+				v.Name, colorBefore[v.Name], v.Color)
 		}
 	}
 }

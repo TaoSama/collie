@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -194,6 +196,54 @@ func sameFuncPtr(a, b any) bool {
 		return false
 	}
 	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
+}
+
+const darwinErrSecItemNotFound = -25300
+
+func darwinSecurityStderrHasSearchFault(stderr []byte) bool {
+	s := strings.TrimSpace(string(stderr))
+	if s == "" {
+		return false
+	}
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "The specified item could not be found in the keychain") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// darwinKeychainExitState classifies errors from macOS `/usr/bin/security`.
+// Apple's `security find-generic-password` collapses search-creation and
+// iteration failures into errSecItemNotFound (exit 44), so exit 44 is only
+// classified as credMissing when stderr shows no secondary fault AND
+// verifyOSStatus (backed by per-keychain SecKeychainGetStatus +
+// SecKeychainFindGenericPassword raw OSStatus) confirms errSecItemNotFound
+// (-25300). Any other exit code, OSStatus, or probe failure stays credFailed.
+func darwinKeychainExitState(err error, verifyOSStatus func() (int, error)) subUsageCredState {
+	if err == nil {
+		return credOK
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 44 {
+		return credFailed
+	}
+	if darwinSecurityStderrHasSearchFault(exitErr.Stderr) || verifyOSStatus == nil {
+		return credFailed
+	}
+	status, verr := verifyOSStatus()
+	if verr != nil {
+		return credFailed
+	}
+	if status == darwinErrSecItemNotFound {
+		return credMissing
+	}
+	return credFailed
 }
 
 func (c *subUsageCollector) readKeychainServiceWithStatus(ctx context.Context, fn func(context.Context, string) ([]byte, bool), service string) ([]byte, subUsageCredState) {

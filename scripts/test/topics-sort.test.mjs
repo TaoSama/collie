@@ -77,17 +77,26 @@ test("active and done topics sort by state, last_chat_at desc, then deterministi
   );
 });
 
-test("topic colors stay fixed to topic name even when view order or window changes", () => {
+test("topic colors honor backend persisted color and fall back deterministically to hash when absent", () => {
   const setA = T.buildTopics([
     { name: "一", color: 5, state: "done", count: 1, last_chat_at: "2026-12-08T08:00:00Z" },
-    { name: "二", color: 6, state: "done", count: 1, last_chat_at: "2026-12-08T09:00:00Z" },
-    { name: "三", color: 1, state: "doing", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },
+    { name: "二", color: 11, state: "done", count: 1, last_chat_at: "2026-12-08T09:00:00Z" },
+    { name: "三", color: 9, state: "doing", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },
   ], []);
   const setB = T.buildTopics([
-    { name: "三", color: 4, state: "doing", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },
+    { name: "三", color: 9, state: "doing", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },
   ], []);
-  assert.equal(setA.get("三").color, T.colorOf("三"));
-  assert.equal(setB.get("三").color, setA.get("三").color);
+  assert.equal(setA.get("二").color, 11);
+  assert.equal(setA.get("三").color, 9);
+  assert.equal(setB.get("三").color, 9);
+
+  // Missing or invalid backend color falls back deterministically to FNV-1a mod COLORS + 1.
+  const fallback = T.buildTopics([
+    { name: "无色号", state: "doing", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },
+    { name: "越界色号", color: 99, state: "doing", count: 1, last_chat_at: "2026-12-08T10:01:00Z" },
+  ], []);
+  assert.equal(fallback.get("无色号").color, T.colorOf("无色号"));
+  assert.equal(fallback.get("越界色号").color, T.colorOf("越界色号"));
 });
 
 test("selected filter topic stays in bottom chips when its worker finishes, without moving into doing in the panel", () => {
