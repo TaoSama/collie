@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -258,5 +260,219 @@ func TestSubUsageAgy429FallbackQuotaFailurePreservesRateLimit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSubUsageAgyDualEndpointPartialFailureNotSkip(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 30, 0, 0, time.UTC)
+	home := t.TempDir()
+	writeTestAgyOAuthToken(t, home, now)
+
+	var mode atomic.Int32
+	// 0: summary 200 {} + models 500
+	// 1: summary 500 + models 200 {}
+	// 2: summary 200 {} + models timeout
+	// 3: summary 200 {} + models 200 invalid JSON
+	// 4: summary 200 {} + models 200 {} -> Skip:true
+	hangDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj-1"}`))
+		case "/v1internal:retrieveUserQuotaSummary":
+			if mode.Load() == 1 {
+				http.Error(w, "summary 500", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case "/v1internal:fetchAvailableModels":
+			switch mode.Load() {
+			case 0:
+				http.Error(w, "models 500", http.StatusInternalServerError)
+			case 2:
+				select {
+				case <-r.Context().Done():
+				case <-hangDone:
+				}
+			case 3:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{not-json`))
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	defer close(hangDone)
+
+	c := newSubUsageCollector(home, nil)
+	c.client = srv.Client()
+	c.now = func() time.Time { return now }
+	c.agyURLs = []string{srv.URL}
+
+	cases := []struct {
+		name      string
+		mode      int32
+		timeout   time.Duration
+		wantSkip  bool
+		wantError string
+	}{
+		{name: "summary_200_empty_models_500", mode: 0, wantSkip: false, wantError: "HTTP 500"},
+		{name: "summary_500_models_200_empty", mode: 1, wantSkip: false, wantError: "HTTP 500"},
+		{name: "summary_200_empty_models_timeout", mode: 2, timeout: 200 * time.Millisecond, wantSkip: false, wantError: "拉取模型额度超时"},
+		{name: "summary_200_empty_models_invalid_json", mode: 3, wantSkip: false, wantError: "无法解析"},
+		{name: "both_200_empty_skips", mode: 4, wantSkip: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mode.Store(tc.mode)
+			ctx := context.Background()
+			var cancel context.CancelFunc
+			if tc.timeout > 0 {
+				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+			res := c.probeOne(ctx, "antigravity", "", "")
+			if res.Skip != tc.wantSkip {
+				t.Fatalf("Skip = %v, want %v (res=%+v, acct=%+v)", res.Skip, tc.wantSkip, res, res.Account)
+			}
+			if tc.wantSkip {
+				if res.Account != nil {
+					t.Fatalf("expected nil Account on Skip, got %+v", res.Account)
+				}
+				return
+			}
+			if res.Account == nil || res.Account.Status != "error" || !strings.Contains(res.Account.Error, tc.wantError) {
+				t.Fatalf("expected status=error containing %q, got %+v", tc.wantError, res.Account)
+			}
+		})
+	}
+}
+
+func TestSubUsageAgyDualEndpointPartialFailureKeepsCacheAndFailover(t *testing.T) {
+	h := setupUsageTestHost(t)
+	var nowMu sync.Mutex
+	curNow := time.Date(2026, 12, 8, 12, 40, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+	advanceNow := func(d time.Duration) {
+		nowMu.Lock()
+		curNow = curNow.Add(d)
+		nowMu.Unlock()
+	}
+
+	var nodeAMode atomic.Int32 // 0=ok, 1=summary 200 {} + models 500
+	nodeAUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			_, _ = w.Write([]byte(`{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj-1"}`))
+		case "/v1internal:retrieveUserQuotaSummary":
+			if nodeAMode.Load() == 1 {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini models","buckets":[{"bucketId":"g-5h","window":"5h","remainingFraction":0.8},{"bucketId":"g-7d","window":"weekly","remainingFraction":0.9}]}]}`))
+		case "/v1internal:fetchAvailableModels":
+			if nodeAMode.Load() == 1 {
+				http.Error(w, "upstream 500", http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprintf(w, `{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, getNow().Add(3*time.Hour).Format(time.RFC3339))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer nodeAUpstream.Close()
+
+	nodeAHTTP := newTestAgyNodeHTTP(t, curNow, nodeAUpstream.Client(), []string{nodeAUpstream.URL})
+	h.s.herdr.attach(&Machine{ID: "node-a", Name: "node-a", Online: true, client: rewriteHTTPClient(nodeAHTTP.URL, nil)})
+	u := h.s.usageHub()
+	u.now = getNow
+	h.s.localSubUsageCollector().home = t.TempDir()
+	h.s.localSubUsageCollector().claudeEnvFn = nil
+	cfg := parseSubUsageConfig(nil)
+
+	findNode := func(snap subUsageSnapshot, id string) *subUsageMachineNode {
+		for i := range snap.Machines {
+			if snap.Machines[i].ID == id {
+				return &snap.Machines[i]
+			}
+		}
+		return nil
+	}
+
+	// 1. Warm cache on node-a.
+	snap1 := u.runTwoPhase(context.Background(), cfg, true)
+	n1 := findNode(snap1, "node-a")
+	if n1 == nil || len(n1.Report.Accounts) != 1 || n1.Report.Accounts[0].Stale {
+		t.Fatalf("warm collect failed: %+v", snap1.Machines)
+	}
+
+	// 2. Single-machine partial failure (summary 200 {} + models 500) must retain
+	// lastGood cache and enter error backoff (not Skip).
+	advanceNow(6 * time.Minute)
+	nodeAMode.Store(1)
+	snap2 := u.runTwoPhase(context.Background(), cfg, false)
+	n2 := findNode(snap2, "node-a")
+	if n2 == nil || len(n2.Report.Accounts) != 1 {
+		t.Fatalf("partial failure must keep cached account visible, got %+v", snap2.Machines)
+	}
+	acct2 := n2.Report.Accounts[0]
+	if !acct2.Stale || len(acct2.Windows) < 2 || !strings.Contains(acct2.Error, "HTTP 500") {
+		t.Fatalf("partial failure must retain cached windows with HTTP 500 reason, got %+v", acct2)
+	}
+	key := accountGroupKey("antigravity", hashAccountKey("antigravity", "u@example.com"), "node-a", true)
+	u.mu.Lock()
+	st := u.acctState[key]
+	hasGood := st != nil && st.lastGood != nil
+	hasBackoff := st != nil && !st.backoffUntil.IsZero()
+	u.mu.Unlock()
+	if !hasGood || !hasBackoff {
+		t.Fatalf("partial failure must keep lastGood and set transient backoff, hasGood=%v hasBackoff=%v", hasGood, hasBackoff)
+	}
+
+	// 3. Multi-machine failover: with healthy node-b hosting the same account,
+	// node-a's summary 200 {} + models 500 must fail over to node-b instead of Skip.
+	var nodeBProbes atomic.Int32
+	nodeBUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			nodeBProbes.Add(1)
+			_, _ = w.Write([]byte(`{"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},"cloudaicompanionProject":"proj-1"}`))
+		case "/v1internal:retrieveUserQuotaSummary":
+			_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini models","buckets":[{"bucketId":"g-5h","window":"5h","remainingFraction":0.65}]}]}`))
+		case "/v1internal:fetchAvailableModels":
+			fmt.Fprintf(w, `{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.65,"resetTime":%q}}}}`, getNow().Add(2*time.Hour).Format(time.RFC3339))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer nodeBUpstream.Close()
+
+	nodeBHTTP := newTestAgyNodeHTTP(t, curNow, nodeBUpstream.Client(), []string{nodeBUpstream.URL})
+	h.s.herdr.attach(&Machine{ID: "node-b", Name: "node-b", Online: true, client: rewriteHTTPClient(nodeBHTTP.URL, nil)})
+	advanceNow(2 * time.Minute) // past 1m transient backoff while node-a is still sticky
+	snap3 := u.runTwoPhase(context.Background(), cfg, false)
+	if nodeBProbes.Load() == 0 {
+		t.Fatalf("expected hub to fail over from node-a partial failure to node-b")
+	}
+	n3 := findNode(snap3, "node-a")
+	if n3 == nil || len(n3.Report.Accounts) != 1 {
+		t.Fatalf("unexpected failover snapshot: %+v", snap3.Machines)
+	}
+	acct3 := n3.Report.Accounts[0]
+	if acct3.Stale || acct3.Status != "ok" {
+		t.Fatalf("failover to node-b must return fresh live quota, got %+v", acct3)
 	}
 }

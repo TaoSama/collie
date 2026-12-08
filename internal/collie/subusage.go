@@ -130,17 +130,19 @@ type subUsageCollector struct {
 	claudeEnvFn                func(ctx context.Context) (map[string]string, bool) // Claude Code's environment, false when unread; nil: official usage only
 	claudeSessionFn            func() string                                       // latest live Claude Code session ID
 
-	mu           sync.Mutex
-	cached       *subUsageMachineReport
-	cachedAt     time.Time
-	lastGood     map[string]cachedSubAccount // provider → last good reading for transient fallback
-	proxyClients map[string]*http.Client     // normalized proxy spec → cached http.Client
-	agyKeychain  agyKeychainCacheEntry       // cached non-secret metadata for macOS Keychain Antigravity token
-	inFlight     chan struct{}
-	claudeEP     claudeEndpoint
-	claudeEPAt   time.Time
-	claudeEPRead bool   // a read of claudeEP is under way
-	claudeMeGone string // base URL whose /me/usage answered 404
+	mu                   sync.Mutex
+	cached               *subUsageMachineReport
+	cachedAt             time.Time
+	lastGood             map[string]cachedSubAccount // provider → last good reading for transient fallback
+	proxyClients         map[string]*http.Client     // normalized proxy spec → cached http.Client
+	agyKeychain          agyKeychainCacheEntry       // cached non-secret metadata for macOS Keychain Antigravity token
+	agyKeychainRetryMeta keychainMeta                // metadata of last transient Keychain -w read failure
+	agyKeychainRetryAt   time.Time                   // short cooldown before retrying failed Keychain -w read
+	inFlight             chan struct{}
+	claudeEP             claudeEndpoint
+	claudeEPAt           time.Time
+	claudeEPRead         bool   // a read of claudeEP is under way
+	claudeMeGone         string // base URL whose /me/usage answered 404
 }
 
 type keychainMeta struct {
@@ -167,13 +169,13 @@ type cachedSubAccount struct {
 
 func newSubUsageCollector(home string, sysmon *sysMonitor) *subUsageCollector {
 	return &subUsageCollector{
-		home:                 home,
-		sysmon:               sysmon,
-		client:               subUsageHTTPClient(subUsageProviderWait),
-		now:                  time.Now,
-		claudeURL:            defaultClaudeUsageURL,
-		codexURL:             defaultCodexUsageURL,
-		agyURLs:              append([]string(nil), defaultAgyBaseURLs...),
+		home:                       home,
+		sysmon:                     sysmon,
+		client:                     subUsageHTTPClient(subUsageProviderWait),
+		now:                        time.Now,
+		claudeURL:                  defaultClaudeUsageURL,
+		codexURL:                   defaultCodexUsageURL,
+		agyURLs:                    append([]string(nil), defaultAgyBaseURLs...),
 		readClaudeKeychainFn:       readLocalKeychainSecret,
 		readCodexKeychainFn:        readLocalKeychainSecret,
 		readKeychainMetaFn:         readLocalKeychainMeta,
