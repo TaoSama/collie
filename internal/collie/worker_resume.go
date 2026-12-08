@@ -41,29 +41,6 @@ var (
 	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + payloadPat + `|` + blipPat + `)`)
 )
 
-// isWorkerStopLine reports whether a terminal tail line is a provider stop
-// diagnostic. Explicit CLI error markers (■, ∷, non-warning ⚠) only apply on
-// unindented top-level lines so indented tool output cannot trigger a stop.
-func isWorkerStopLine(raw, line string) bool {
-	if workerStopRe.MatchString(line) {
-		return true
-	}
-	if raw != line {
-		return false
-	}
-	for _, p := range []string{"■", "∷", "⚠"} {
-		if strings.HasPrefix(line, p) {
-			if p == "⚠" && routerWarnRe.MatchString(line) {
-				return false
-			}
-			body := strings.TrimSpace(strings.TrimLeft(line, "■∷⚠ "))
-			_, hasHTTP := extractExplicitHTTPStatus(body)
-			return hasHTTP || isRegionRestrictedError(body) || routerPermanentErrRe.MatchString(body)
-		}
-	}
-	return false
-}
-
 // classifyStop sorts specific provider failures before generic API errors,
 // reusing the Router's non-retryable classification so deterministic 4xx / 505 /
 // region errors hand off immediately instead of retrying.
@@ -96,6 +73,10 @@ func workerResumeText(probe string) string {
 const (
 	// resumeAfterReset: a limit's reset time is to the minute; give it one.
 	resumeAfterReset = time.Minute
+	// resetPastGrace keeps a dateless reset clock on the same day when read
+	// during or shortly after the reset minute (including just past midnight),
+	// so planStop applies its 1-minute buffer instead of waiting a full day.
+	resetPastGrace = 5 * time.Minute
 	// maxQuotaWait: past a weekly limit's reset, waiting isn't the answer.
 	maxQuotaWait = 8 * 24 * time.Hour
 )
@@ -370,6 +351,19 @@ func parseResetDuration(s string) time.Duration {
 	return d
 }
 
+func resetRelativeDuration(line string) time.Duration {
+	for _, m := range resetInRe.FindAllStringSubmatch(line, -1) {
+		dur := m[1]
+		if dur == "" {
+			dur = m[2]
+		}
+		if d := parseResetDuration(dur); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
 // resetTime reads when a usage limit resets from the line an agent stopped
 // on: "resets 3:45pm (Asia/Shanghai)", "resets Mon 12:00am", "try again at
 // Apr 13th, 2026 12:46 AM", "try again at 20 Aug 2026, 16:29", "try again in
@@ -380,22 +374,17 @@ func resetTime(line string, now time.Time) (time.Time, bool) {
 		sec, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(sec, 0), true
 	}
-	if t, ok := parseResetAt(line, now); ok {
+	rel := resetRelativeDuration(line)
+	if t, ok := parseResetAt(line, now, rel); ok {
 		return t, true
 	}
-	for _, m := range resetInRe.FindAllStringSubmatch(line, -1) {
-		dur := m[1]
-		if dur == "" {
-			dur = m[2]
-		}
-		if d := parseResetDuration(dur); d > 0 {
-			return now.Add(d), true
-		}
+	if rel > 0 {
+		return now.Add(rel), true
 	}
 	return time.Time{}, false
 }
 
-func parseResetAt(line string, now time.Time) (time.Time, bool) {
+func parseResetAt(line string, now time.Time, relDur time.Duration) (time.Time, bool) {
 	m := resetAtRe.FindStringSubmatch(line)
 	if m == nil {
 		return time.Time{}, false
@@ -456,11 +445,29 @@ func parseResetAt(line string, now time.Time) (time.Time, bool) {
 	case resetDayRe.MatchString(date): // "Mon 12:00am": the next one
 		d := resetDayRe.FindStringSubmatch(date)
 		t = t.AddDate(0, 0, int(weekdayNames[strings.ToLower(d[1][:3])]-t.Weekday()+7)%7)
-		if !t.After(now) {
+		if t.Before(now.Add(-resetPastGrace)) {
 			t = t.AddDate(0, 0, 7)
 		}
-	case !t.After(now): // "3pm" said at 4pm: tomorrow's
-		t = t.AddDate(0, 0, 1)
+	case t.Before(now):
+		if relDur > 0 {
+			// Only roll to tomorrow when tomorrow's clock fits the reported
+			// wait duration (i.e. error occurred on/before now); otherwise the
+			// reset already happened today.
+			if tomorrow := t.AddDate(0, 0, 1); tomorrow.Sub(now) <= relDur+resetPastGrace {
+				t = tomorrow
+			}
+		} else if t.Before(now.Add(-resetPastGrace)) {
+			t = t.AddDate(0, 0, 1) // "3pm" said at 4pm: tomorrow's
+		}
+	case t.After(now):
+		yesterday := t.AddDate(0, 0, -1)
+		if relDur > 0 {
+			if t.Sub(now) > relDur+resetPastGrace && now.Sub(yesterday) <= relDur+resetPastGrace {
+				t = yesterday // reset passed across midnight
+			}
+		} else if !yesterday.Before(now.Add(-resetPastGrace)) {
+			t = yesterday // reset just passed across midnight
+		}
 	}
 	return t, true
 }

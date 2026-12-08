@@ -424,36 +424,11 @@ func (sp *Super) workerAgentError(ctx context.Context, w *Worker, summary string
 	if w.PaneID == "" {
 		return ""
 	}
-	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent", "text", 40)
+	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent_unwrapped", "text", 40)
 	if err != nil {
 		return ""
 	}
 	return agentStopLine(rr.Text, summary)
-}
-
-func agentStopLine(screen, summary string) string {
-	if _, msg, _, _ := sendError(screen); msg != "" {
-		return msg
-	}
-	var tail []string
-	for _, l := range strings.Split(screen, "\n") {
-		if strings.Contains(l, workerResumeMark) {
-			tail = nil // what is above was handled when Collie said to carry on
-		} else if strings.TrimSpace(l) != "" {
-			tail = append(tail, strings.TrimRight(l, " \t\r"))
-		}
-	}
-	if len(tail) > 12 {
-		tail = tail[len(tail)-12:]
-	}
-	for _, raw := range tail {
-		line := strings.TrimSpace(raw)
-		trimmed := strings.Trim(line, "⎿⏺●•✗✘⚠■│∷ ")
-		if isWorkerStopLine(raw, line) && !strings.Contains(summary, trimmed) {
-			return trimmed
-		}
-	}
-	return ""
 }
 
 // clearDraftTurnLocked commits the worker transition before another request can
