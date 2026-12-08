@@ -111,8 +111,19 @@ class DocFeed:
         if (request.status == 4 or not messages or not _has_source(feed) or
                 not _unread(feed) and (feed.get("newMessageCount") or 0) > 0):
             feed_id = feed.get("id") or next((m.get("docFeedId") for m in messages.values() if m.get("docFeedId")), "")
-            feed, refreshed = self.refresh(client, feed_id, _known(feed, messages))
-            messages.update(refreshed)
+            try:
+                feed, refreshed = self.refresh(client, feed_id, _known(feed, messages))
+            except peer.Error as exc:
+                if exc.code != "missing":
+                    raise
+                if not (_has_source(feed) and messages and feed_id):
+                    log.info("document feed disappeared during push")
+                    return
+                if not feed.get("id"):
+                    feed = {**feed, "id": str(feed_id)}
+                log.info("document feed disappeared during push; using push payload")
+            else:
+                messages.update(refreshed)
 
         def forward(event):
             key = (account, event["id"], event["doc"]["notice"]["unread"])

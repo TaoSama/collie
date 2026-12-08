@@ -1,6 +1,7 @@
 """Document protocol and action tests with fictional inputs and no network."""
 import copy
 import json
+import logging
 import pathlib
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import doc_comments
 import doc_feed
 import doc_inbox
 import doc_web_payload
+import lark_ws
 import main
 import peer
 from test_adapter import U
@@ -36,6 +38,7 @@ class MockFeed:
         self.client = types.SimpleNamespace(_gateway_post=self.gateway_post)
         self.U = U
         self.gateway_failure = None
+        self.feed_missing = False
         self.doc_feed = doc_feed.DocFeed(self)
 
     def emojis(self):
@@ -77,6 +80,8 @@ class MockFeed:
                     "nextCursor": 7000000000000000014 if not params.get("cursor") else 0, "userId": "1001"}
         if method == "docs.PullDocFeedsByIdsRequest":
             missed = {OTHER: {**msg, "id": OTHER, "type": 3}}
+            if self.feed_missing:
+                return {"docFeeds": {}, "missedDocMessages": missed}
             return {"docFeeds": {FEED: feed}, "missedDocMessages": missed}
         if method == "docs.PutReadDocMessagesRequest":
             self.unread = [mid for mid in self.unread if mid not in params["messageIds"] or mid in self.read_only]
@@ -199,6 +204,67 @@ class DocumentFeedTest(unittest.TestCase):
         self.assertEqual({item["doc"]["notice"]["id"]: item["doc"]["notice"]["unread"] for item in got},
                          {MID: False, OTHER: True})
         self.assertEqual([method for method, _ in backend.calls], ["docs.PullDocFeedsByIdsRequest"])
+
+    def test_read_push_missing_feed_falls_back_or_skips_at_info(self):
+        backend = MockFeed()
+        backend.feed_missing = True
+        stream = lark_ws.PushStream(U, threading.Lock(), lambda: backend.client, lambda *args: None,
+                                    backend.doc_feed.push)
+        self.addCleanup(stream._pool.shutdown, wait=False)
+
+        # status=4 (READ) with source + messages falls back to push payload without warning.
+        for feed_id_on_feed in (True, False):
+            with self.subTest(feed_id_on_feed=feed_id_on_feed):
+                backend.calls.clear()
+                request = U.L.docs.PushDocFeedRequest(status=4)
+                if feed_id_on_feed:
+                    request.docFeed.id = FEED
+                request.docFeed.type, request.docFeed.token, request.docFeed.title = 8, TOKEN, "示例文档"
+                msg = request.docMessages[MID]
+                msg.id, msg.type, msg.content = MID, 2, "示例正文"
+                if not feed_id_on_feed:
+                    msg.docFeedId = FEED
+                got = []
+                with self.assertLogs("larkx", level="INFO") as logs:
+                    stream._push(lark_ws.CMD_PUSH_DOC_FEED, request.SerializeToString(), None, got.append)
+                self.assertEqual([method for method, _ in backend.calls], ["docs.PullDocFeedsByIdsRequest"])
+                self.assertEqual(len(got), 1)
+                self.assertEqual(got[0]["id"], "doc:" + MID)
+                self.assertEqual(got[0]["chat_id"], doc_feed.document_chat(SOURCE))
+                self.assertIs(got[0]["doc"]["notice"]["unread"], False)
+                self.assertIs(got[0]["doc"]["live"], True)
+                self.assertTrue(all(rec.levelno == logging.INFO for rec in logs.records))
+
+        # status=4 (READ) missing messages or source skips cleanly at INFO level.
+        for case in ("no_messages", "no_source", "no_feed_id"):
+            with self.subTest(case=case):
+                backend.calls.clear()
+                request = U.L.docs.PushDocFeedRequest(status=4)
+                if case != "no_feed_id":
+                    request.docFeed.id = FEED
+                if case != "no_source":
+                    request.docFeed.type, request.docFeed.token = 8, TOKEN
+                if case != "no_messages":
+                    msg = request.docMessages[MID]
+                    msg.id, msg.type, msg.content = MID, 2, "示例正文"
+                got = []
+                with self.assertLogs("larkx", level="INFO") as logs:
+                    stream._push(lark_ws.CMD_PUSH_DOC_FEED, request.SerializeToString(), None, got.append)
+                self.assertEqual(got, [])
+                self.assertTrue(all(rec.levelno == logging.INFO for rec in logs.records))
+                self.assertEqual([method for method, _ in backend.calls],
+                                 [] if case == "no_feed_id" else ["docs.PullDocFeedsByIdsRequest"])
+
+        # Non-missing gateway errors still propagate rather than being swallowed.
+        backend.feed_missing = False
+        backend.gateway_failure = "docs.PullDocFeedsByIdsRequest"
+        request = U.L.docs.PushDocFeedRequest(status=4)
+        request.docFeed.id, request.docFeed.type, request.docFeed.token = FEED, 8, TOKEN
+        msg = request.docMessages[MID]
+        msg.id, msg.type, msg.content = MID, 2, "示例正文"
+        with self.assertRaises(peer.Error) as exc:
+            backend.doc_feed.push(request.SerializeToString(), lambda event: True)
+        self.assertEqual(exc.exception.code, "unavailable")
 
     def test_retryable_gateway_failure_does_not_abort_other_stream_or_checkpoint_failed_page(self):
         backend = MockFeed()
