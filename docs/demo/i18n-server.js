@@ -9,6 +9,8 @@
     "订阅用量": "Subscription usage",
     "订阅额度": "Subscription quota",
     "今日用量": "Today's usage",
+    "查看明细": "Details",
+    "历史不足": "Limited history",
     "今日": "Today",
     "其他在线电脑": "Other online computers",
     "用量 · 未检测到订阅": "Usage · No subscriptions detected",
@@ -94,6 +96,11 @@
     s = s.replace(/(\S+)\s*后重置/g, "Resets in $1");
     s = s.replace(/^重置\s+/, "Resets ");
     s = s.replace(/^今日\s+/, "Today ");
+    s = s.replace(/^预计全天\s*≈\s*(\S+)$/, "Est. full day ≈ $1");
+    s = s.replace(/^平时全天\s+(\S+)$/, "Usual day $1");
+    s = s.replace(/^部分覆盖\s+(\d+\/\d+)$/, "Partial coverage $1");
+    s = s.replace(/^比平时\s*([+-]\d+%)$/, "$1 vs usual");
+    s = s.replace(/^与平时持平$/, "On pace");
     s = s.replace(/缓存\s*(\d+(?:\.\d+)?%)/g, "Cache $1");
     s = s.replace(/(\S+)\s*次请求/g, "$1 requests");
     s = s.replace(/读\s*(\S+)\s*\/\s*写\s*(\S+)/g, "Read $1 / Write $2");

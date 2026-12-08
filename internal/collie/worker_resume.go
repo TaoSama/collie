@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -40,29 +39,6 @@ var (
 	// CLI's generic error prefixes. A worker's "error:" can be task output.
 	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + payloadPat + `|` + blipPat + `)`)
 )
-
-// isWorkerStopLine reports whether a terminal tail line is a provider stop
-// diagnostic. Explicit CLI error markers (■, ∷, non-warning ⚠) only apply on
-// unindented top-level lines so indented tool output cannot trigger a stop.
-func isWorkerStopLine(raw, line string) bool {
-	if workerStopRe.MatchString(line) {
-		return true
-	}
-	if raw != line {
-		return false
-	}
-	for _, p := range []string{"■", "∷", "⚠"} {
-		if strings.HasPrefix(line, p) {
-			if p == "⚠" && routerWarnRe.MatchString(line) {
-				return false
-			}
-			body := strings.TrimSpace(strings.TrimLeft(line, "■∷⚠ "))
-			_, hasHTTP := extractExplicitHTTPStatus(body)
-			return hasHTTP || isRegionRestrictedError(body) || routerPermanentErrRe.MatchString(body)
-		}
-	}
-	return false
-}
 
 // classifyStop sorts specific provider failures before generic API errors,
 // reusing the Router's non-retryable classification so deterministic 4xx / 505 /
@@ -96,6 +72,10 @@ func workerResumeText(probe string) string {
 const (
 	// resumeAfterReset: a limit's reset time is to the minute; give it one.
 	resumeAfterReset = time.Minute
+	// resetPastGrace keeps a dateless reset clock on the same day when read
+	// during or shortly after the reset minute (including just past midnight),
+	// so planStop applies its 1-minute buffer instead of waiting a full day.
+	resetPastGrace = 5 * time.Minute
 	// maxQuotaWait: past a weekly limit's reset, waiting isn't the answer.
 	maxQuotaWait = 8 * 24 * time.Hour
 )
@@ -104,18 +84,52 @@ const (
 // error: plan a "carry on" when it passes by itself, otherwise hand the job
 // to the Router as before.
 func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Time) {
-	n, quota := w.planStop(msg, now)
+	sp.workerStoppedAtLocked(w, msg, summary, time.Time{}, now)
+}
+
+func (sp *Super) workerStoppedAtLocked(w *Worker, msg, summary string, occurredAt, now time.Time) {
+	n, quota := w.planStopAt(msg, occurredAt, now)
 	sp.announceWorkerStopLocked(w, msg, summary, n, quota)
 }
 
 // planStop can update a copy so rejected delivery state is saved before publishing it.
 func (w *Worker) planStop(msg string, now time.Time) (n int, quota bool) {
+	return w.planStopAt(msg, time.Time{}, now)
+}
+
+// turnStartBound returns the latest known lower bound (<= limit) on when the
+// worker's current turn could have emitted a diagnostic.
+func (w *Worker) turnStartBound(limit time.Time) time.Time {
+	var best time.Time
+	for _, t := range []time.Time{w.CreatedAt, w.TurnAt, w.ReportAt} {
+		if !t.IsZero() && !t.After(limit) && t.After(best) {
+			best = t
+		}
+	}
+	return best
+}
+
+// planStopAt resolves dateless reset clocks within the turn's feasible time
+// window [minAt, maxAt], while keeping pure relative waits anchored to now.
+func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota bool) {
 	kind := classifyStop(msg)
 	n = w.Resumed
 	if kind.retryable() && n < len(routerRetryWait) {
 		at := now.Add(routerRetryWait[n])
 		if kind == stopQuota {
-			if t, ok := resetTime(msg, now); ok && t.Sub(now) < maxQuotaWait {
+			if occurredAt.IsZero() && w.Background != nil {
+				occurredAt = w.Background.StopAt
+			}
+			maxAt := now
+			var minAt time.Time
+			if !occurredAt.IsZero() && !occurredAt.After(now) {
+				maxAt = occurredAt
+				minAt = occurredAt.Add(-workerStopTrustWindow)
+			}
+			if bound := w.turnStartBound(maxAt); bound.After(minAt) {
+				minAt = bound
+			}
+			if t, ok := resetTimeWindow(msg, minAt, maxAt, now); ok && t.Sub(now) < maxQuotaWait {
 				at, quota = later(t, now).Add(resumeAfterReset), true
 			}
 		}
@@ -257,7 +271,7 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		return
 	}
 	if err == nil {
-		w.ResumeAt, w.ResumeProbe = time.Time{}, ""
+		w.ResumeAt, w.ResumeProbe, w.TurnAt = time.Time{}, "", time.Now()
 		sp.changed()
 		log.Printf("worker %s: told it to carry on (%d/%d)", w.Name, w.Resumed, len(routerRetryWait))
 		return
@@ -331,149 +345,4 @@ func later(t, now time.Time) time.Time {
 		return now
 	}
 	return t
-}
-
-var (
-	resetUnixRe  = regexp.MustCompile(`\|(\d{10})\b`)
-	resetInRe    = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
-	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
-	resetAtRe    = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
-	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
-	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
-	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
-	resetDMRe    = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4})\b)?`)
-	resetDayRe   = regexp.MustCompile(`(?i)\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b`)
-)
-
-var resetMonths = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
-
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func parseResetDuration(s string) time.Duration {
-	var d time.Duration
-	prevEnd := -1
-	for _, idx := range resetDurRe.FindAllStringSubmatchIndex(s, -1) {
-		start, end := idx[0], idx[1]
-		if start > 0 && start != prevEnd && isASCIIAlpha(s[start-1]) {
-			continue
-		}
-		if end < len(s) && isASCIIAlpha(s[end]) {
-			continue
-		}
-		v, _ := strconv.Atoi(s[idx[2]:idx[3]])
-		unit := map[byte]time.Duration{'d': 24 * time.Hour, 'h': time.Hour, 'm': time.Minute, 's': time.Second}[strings.ToLower(s[idx[4]:idx[5]])[0]]
-		d += time.Duration(v) * unit
-		prevEnd = end
-	}
-	return d
-}
-
-// resetTime reads when a usage limit resets from the line an agent stopped
-// on: "resets 3:45pm (Asia/Shanghai)", "resets Mon 12:00am", "try again at
-// Apr 13th, 2026 12:46 AM", "try again at 20 Aug 2026, 16:29", "try again in
-// 2 hours 15 minutes", "可于 11:02 UTC (in 3h15m)", "…limit reached|1749470400".
-// A time without a zone is the hub's local time.
-func resetTime(line string, now time.Time) (time.Time, bool) {
-	if m := resetUnixRe.FindStringSubmatch(line); m != nil {
-		sec, _ := strconv.ParseInt(m[1], 10, 64)
-		return time.Unix(sec, 0), true
-	}
-	if t, ok := parseResetAt(line, now); ok {
-		return t, true
-	}
-	for _, m := range resetInRe.FindAllStringSubmatch(line, -1) {
-		dur := m[1]
-		if dur == "" {
-			dur = m[2]
-		}
-		if d := parseResetDuration(dur); d > 0 {
-			return now.Add(d), true
-		}
-	}
-	return time.Time{}, false
-}
-
-func parseResetAt(line string, now time.Time) (time.Time, bool) {
-	m := resetAtRe.FindStringSubmatch(line)
-	if m == nil {
-		return time.Time{}, false
-	}
-	rest, loc := m[1], now.Location()
-	if z := resetZoneRe.FindStringSubmatch(rest); z != nil {
-		zone := z[1]
-		if zone == "" {
-			zone = z[2]
-		}
-		if l, err := time.LoadLocation(zone); err == nil {
-			loc = l
-		}
-		rest = strings.Replace(rest, z[0], " ", 1)
-	}
-	c := resetClockRe.FindStringSubmatchIndex(rest)
-	if c == nil {
-		return time.Time{}, false
-	}
-	group := func(i int) string {
-		if c[2*i] < 0 {
-			return ""
-		}
-		return rest[c[2*i]:c[2*i+1]]
-	}
-	hh, mm, ampm := group(1), group(2), strings.ToLower(group(3))
-	if hh == "" {
-		hh, mm = group(4), group(5)
-	}
-	hour, _ := strconv.Atoi(hh)
-	minute, _ := strconv.Atoi(mm)
-	if ampm != "" {
-		hour %= 12
-		if ampm == "pm" {
-			hour += 12
-		}
-	}
-	if hour > 23 || minute > 59 {
-		return time.Time{}, false
-	}
-	date := rest[:c[0]] + " " + rest[c[1]:] // the clock taken out
-	local := now.In(loc)
-	year, month, day := local.Date()
-	explicit, hasYear := false, false
-	if d := resetMDRe.FindStringSubmatch(date); d != nil {
-		month, day, explicit = time.Month(slices.Index(resetMonths, strings.ToLower(d[1][:3]))+1), atoi(d[2]), true
-		year, hasYear = cmpYear(d[3], year)
-	} else if d := resetDMRe.FindStringSubmatch(date); d != nil {
-		month, day, explicit = time.Month(slices.Index(resetMonths, strings.ToLower(d[2][:3]))+1), atoi(d[1]), true
-		year, hasYear = cmpYear(d[3], year)
-	}
-	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
-	switch {
-	case explicit:
-		if !hasYear && t.Before(now.Add(-24*time.Hour)) {
-			t = t.AddDate(1, 0, 0) // "Jan 2" read on Dec 31
-		}
-	case resetDayRe.MatchString(date): // "Mon 12:00am": the next one
-		d := resetDayRe.FindStringSubmatch(date)
-		t = t.AddDate(0, 0, int(weekdayNames[strings.ToLower(d[1][:3])]-t.Weekday()+7)%7)
-		if !t.After(now) {
-			t = t.AddDate(0, 0, 7)
-		}
-	case !t.After(now): // "3pm" said at 4pm: tomorrow's
-		t = t.AddDate(0, 0, 1)
-	}
-	return t, true
-}
-
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
-}
-
-// cmpYear is the year written, or this year when none is.
-func cmpYear(s string, this int) (int, bool) {
-	if s == "" {
-		return this, false
-	}
-	return atoi(s), true
 }

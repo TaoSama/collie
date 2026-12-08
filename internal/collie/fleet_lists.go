@@ -85,15 +85,20 @@ func (h *Herdr) PanesListed(ctx context.Context, only ...string) ([]Pane, map[st
 // machine epoch, so concurrent or cross-path callers cannot let an older
 // snapshot overwrite or prune state observed by a newer one.
 func (h *Herdr) PanesSnapshot(ctx context.Context, only ...string) ([]Pane, map[string]bool, map[string]listVersion, uint64, error) {
-	raw, answered, _, _, sampleVer, passEpoch, err := h.fanOutSnapshot(ctx, "pane.list", only...)
+	panes, answered, _, sampleVer, passEpoch, err := h.panesSnapshotTimed(ctx, only...)
+	return panes, answered, sampleVer, passEpoch, err
+}
+
+func (h *Herdr) panesSnapshotTimed(ctx context.Context, only ...string) ([]Pane, map[string]bool, map[string]time.Time, map[string]listVersion, uint64, error) {
+	raw, answered, _, sampledAt, sampleVer, passEpoch, err := h.fanOutSnapshot(ctx, "pane.list", only...)
 	if err != nil {
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, nil, 0, err
 	}
 	var r struct {
 		Panes []Pane `json:"panes"`
 	}
 	err = json.Unmarshal(raw, &r)
-	return r.Panes, answered, sampleVer, passEpoch, err
+	return r.Panes, answered, sampledAt, sampleVer, passEpoch, err
 }
 
 // skipListMachine omits the unavailable Router source during a recovery launch.

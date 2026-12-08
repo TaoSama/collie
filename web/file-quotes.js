@@ -21,13 +21,13 @@
     const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
     return Array.from(new Uint8Array(hash).subarray(0, 4), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 7);
   };
-  const format = (quotes, extra = "") => {
+  const format = (quotes, extra = "", { preserveExtra = false } = {}) => {
     if (!quotes.length) return extra;
     return quotes.map((q, i) =>
       (q.kind === "chat" ? `[引用 ${i + 1}] 聊天消息 ${q.entry} · ${q.who} · ${timeLabel(q.at)}\n` :
       `[引用 ${i + 1}] ${q.node}:${q.path} · ${wireWhere(q)} · 版本 ${wireVersionLabel(q)}（${timeLabel(q.at)} 读取）\n`) +
       q.text.split("\n").map((l) => "> " + l).join("\n") + (q.note?.trim() ? "\n意见：" + q.note.trim() : "")
-    ).concat(extra.trim() || []).join("\n\n");
+    ).concat(extra.trim() ? [preserveExtra ? extra : extra.trim()] : []).join("\n\n");
   };
 
   // Read the same plain text the agent sees, before the attachment renderer runs.

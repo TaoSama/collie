@@ -264,6 +264,95 @@ a.pending-jump { padding-right: 10px; }
 .file .fthumb { width: 26px; height: 26px; padding: 0; flex: none; cursor: zoom-in; }
 .file .fthumb:hover { background: none; }
 .file .fthumb:hover img { filter: brightness(.92); }
+/* long-paste collapse cards */
+.cbox.linked > .pastes { display: none; }
+.pastes {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 10px 0;
+  max-height: min(calc(var(--vh, 100vh) * .38), 280px); overflow-y: auto; scrollbar-width: thin;
+}
+.pastes[hidden] { display: none; }
+.paste-card {
+  flex: 0 1 calc(50% - 3px); max-width: 100%; min-width: 0;
+  display: flex; flex-direction: column;
+  border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round));
+  background: var(--bg-2); transition: border-color .15s, background .15s;
+}
+.paste-card:hover, .paste-card.expanded { border-color: var(--line-2); }
+.paste-card.expanded { flex: 1 0 100%; }
+.paste-head { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 3px 4px 3px 5px; }
+.paste-toggle {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px;
+  padding: 3px 5px; border: 0; border-radius: calc(7px * var(--round));
+  background: none; color: var(--fg); text-align: left; cursor: pointer;
+}
+.paste-toggle:hover { background: color-mix(in srgb, var(--bg-3) 70%, transparent); }
+.paste-ico {
+  flex: none; width: 24px; height: 24px; display: grid; place-items: center;
+  border: var(--bw) solid var(--line); border-radius: calc(6px * var(--round));
+  background: var(--bg); color: var(--t-icon);
+}
+.paste-ico svg { width: 14px; height: 14px; stroke-width: calc(1.7 * var(--stroke)); }
+.paste-summary { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.paste-meta {
+  font-size: var(--fs-tiny); line-height: 1.3; font-weight: var(--fw-medium); color: var(--t-meta);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.paste-preview {
+  font-family: var(--mono); font-size: var(--fs-small); line-height: 1.35; color: var(--t-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.paste-chev {
+  flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center;
+  color: var(--t-icon); transition: transform .15s ease;
+}
+.paste-chev svg { width: 13px; height: 13px; stroke-width: calc(1.9 * var(--stroke)); }
+.paste-card.expanded .paste-chev { transform: rotate(180deg); color: var(--t-secondary); }
+.paste-rm {
+  flex: none; width: 24px; height: 24px; display: inline-grid; place-items: center;
+  border: 0; border-radius: calc(6px * var(--round)); background: none; color: var(--t-icon);
+  font-size: calc(var(--fs-lead) - 1px); line-height: 1; cursor: pointer;
+}
+.paste-rm:hover { background: var(--bg-3); color: var(--fg); }
+.paste-body {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 2px; padding: 7px 8px 8px; border-top: var(--bw) solid var(--line);
+}
+.composer .paste-editor {
+  display: block; width: 100%; box-sizing: border-box;
+  min-height: 96px; max-height: min(200px, calc(var(--vh, 100vh) * .26));
+  padding: 8px 10px; border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round));
+  background: var(--bg); color: var(--fg);
+  font: var(--fw-normal) var(--fs-small)/var(--lh-code) var(--mono);
+  resize: vertical; overflow: auto; outline: none; box-shadow: none;
+}
+.composer .paste-editor:hover { border-color: var(--line-2); }
+.composer .paste-editor:focus { border-color: var(--composer-focus); box-shadow: none; }
+.paste-foot { display: flex; align-items: center; gap: 6px; }
+.paste-foot .spacer { flex: 1; }
+.paste-act {
+  border: var(--bw) solid var(--line); border-radius: calc(6px * var(--round));
+  background: var(--bg); color: var(--t-secondary);
+  font: var(--fw-medium) var(--fs-small)/1 var(--sans); padding: 5px 9px; cursor: pointer;
+}
+.paste-act:hover { background: var(--bg-3); border-color: var(--line-2); color: var(--fg); }
+.paste-toggle:focus-visible, .paste-rm:focus-visible, .paste-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .pastes { padding: 8px 8px 2px; max-height: min(calc(var(--vh, 100vh) * .36), 272px); }
+  .paste-card { flex: 1 1 100%; max-width: 100%; }
+  .composer .paste-editor { max-height: min(160px, calc(var(--vh, 100vh) * .22)); }
+}
+@media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .paste-head { gap: 6px; padding: 2px 2px 2px 4px; }
+  .paste-toggle { min-height: 44px; padding: 5px 6px; }
+  .paste-rm { width: 44px; height: 44px; }
+  .paste-act { min-height: 44px; padding: 8px 12px; font-size: var(--fs-meta); }
+}
+@media (pointer: coarse) {
+  .composer .paste-editor { font-size: var(--fs-lead); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .paste-card, .paste-chev { transition: none; }
+}
 .detail.shell .attach { display: none; }
 .msg.user .att { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .msg.user .att span, .msg.user .att a { font-size: calc(var(--fs-small) + 0.5px); padding: 2px 8px; border-radius: calc(8px * var(--round)); background: color-mix(in srgb, var(--user-fg) 14%, transparent); text-decoration: none; }

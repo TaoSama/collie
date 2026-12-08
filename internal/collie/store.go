@@ -94,7 +94,9 @@ type Worker struct {
 	RuntimeError  bool      `json:"runtime_error,omitempty"` // agent stopped and needs intervention
 	RetryBrief    string    `json:"retry_brief,omitempty"`   // rejected initial trigger waiting to be submitted again
 	ResumeProbe   string    `json:"resume_probe,omitempty"`  // read-back marker saved before sending
+	TurnAt        time.Time `json:"turn_at,omitempty"`       // latest known start of the current turn
 	resumeSending bool
+	workingSeenAt time.Time // last tick that saw this worker actively working
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
 }
@@ -120,6 +122,7 @@ func (w *Worker) retentionStart() time.Time {
 type workerBackgroundWait struct {
 	Hash    string    `json:"hash,omitempty"`
 	Since   time.Time `json:"since"`
+	StopAt  time.Time `json:"stop_at,omitempty"` // turn-stop time when live working was seen recently
 	Stalled bool      `json:"stalled,omitempty"`
 	clearAt time.Time // require a fresh confirmation after a restart
 }
@@ -223,6 +226,9 @@ type Settings struct {
 	// Collie and its workers run with the agent's permission checks off
 	// (--dangerously-skip-permissions and the like) unless this is set.
 	AskPermissions bool `json:"ask_permissions,omitempty"`
+	// Automatically pick option 2 ("always allow" / "don't ask again") on
+	// recognized command-execution approval dialogs; hot-reloaded without restart.
+	AutoApproveCommand bool `json:"auto_approve_command,omitempty"`
 	// What the UI calls the sessions Collie started: "" or "topic" the title
 	// the agent gave its session (default), "name" their worker name.
 	WorkerTitle      string `json:"worker_title,omitempty"`

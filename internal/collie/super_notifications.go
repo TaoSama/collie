@@ -11,7 +11,7 @@ import (
 )
 
 func (sp *Super) queueNotifyLocked(e *Entry) {
-	if e.quietAsk() || sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.push.has() {
+	if e.quietAsk() || sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.hasPushTargets() {
 		return
 	}
 	n := notice{tone: e.Tone, text: e.Text, re: e.Re, options: e.Options, check: e.Check}
@@ -185,7 +185,7 @@ func (sp *Super) sendNotificationsNow() {
 
 func (sp *Super) sendNotificationsForce(force bool) {
 	sp.mu.Lock()
-	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() || (!force && time.Since(sp.notifyAt) < notifyEvery) {
+	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() && !sp.apns.hasPendingAlerts() || (!force && time.Since(sp.notifyAt) < notifyEvery) {
 		sp.mu.Unlock()
 		return
 	}
@@ -223,10 +223,11 @@ func (sp *Super) sendNotificationsForce(force bool) {
 		}
 	}
 	dialogs := sp.push.takeDialogs()
+	apnsExtra := sp.apns.takePendingAlerts()
 	if looking {
 		var watchPushes []pushNote
 		var watchNotices []notice
-		suppressed := len(dialogs)
+		suppressed := len(dialogs) + len(apnsExtra)
 		for _, p := range pushes {
 			if p.Always {
 				watchPushes = append(watchPushes, p)
@@ -245,13 +246,26 @@ func (sp *Super) sendNotificationsForce(force bool) {
 		if len(watchPushes) == 0 && len(watchNotices) == 0 {
 			return
 		}
-		pushes, dialogs, notices = watchPushes, nil, watchNotices
+		pushes, dialogs, apnsExtra, notices = watchPushes, nil, nil, watchNotices
 	}
-	if sp.push.has() && (len(pushes) > 0 || len(dialogs) > 0) {
+	hasWeb := sp.push.has()
+	hasAPNS := sp.apns.hasAlert()
+	if (hasWeb && (len(pushes) > 0 || len(dialogs) > 0)) || (hasAPNS && (len(pushes) > 0 || len(dialogs) > 0 || len(apnsExtra) > 0)) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			sp.push.broadcast(ctx, subject, append(pushes, sp.dialogNotes(ctx, dialogs)...))
+			shared := append(pushes, sp.dialogNotes(ctx, dialogs)...)
+			if hasWeb && len(shared) > 0 {
+				sp.push.broadcast(ctx, subject, shared)
+			}
+			if hasAPNS {
+				apnsNotes := make([]pushNote, 0, len(shared)+len(apnsExtra))
+				apnsNotes = append(apnsNotes, shared...)
+				apnsNotes = append(apnsNotes, apnsExtra...)
+				if len(apnsNotes) > 0 {
+					sp.apns.broadcastAlerts(ctx, apnsNotes)
+				}
+			}
 		}()
 	}
 	if len(notices) == 0 || (url == "" && !toLark) {

@@ -240,9 +240,11 @@ EOF
 - Give workers a self-contained goal, context, constraints, success criteria and
   deliverables, including any requested output path. Leave the implementation
   and working files to them. Include any recent human-confirmed UI or format constraints that must be
-  preserved (such as icons, colors, links or existing table styles). For
-  reusable notes, give the full local path or quote the relevant lines if the
-  worker runs elsewhere.
+  preserved (such as icons, colors, links or existing table styles). Before
+  spawning work for a project or repo, scan `notes/index.md`; if a matching
+  note exists, read it and inline the ≤5 most relevant paths, build/test
+  commands, pitfalls or conventions into the brief (on the same computer you
+  may also include its absolute path; skip private or restricted context).
 - In a dispatch receipt, name the engine actually launched, such as Claude or
   Codex. Include the model when known.
 - Use the configured launch defaults. Change the agent or model only when the
@@ -261,9 +263,19 @@ EOF
   `{{BIN}} spawn --resume WORKER` with a task body reuses the computer,
   cwd and alias. A Feishu request is retained unless replaced with `--re ID`
   or cleared with `--re ""`. Start a fresh worker for unrelated work.
+  Idle managed workers may also be hibernated automatically with their
+  conversation intact; resume them with `spawn --resume WORKER`. Never
+  launch a second process for a session that is still live.
 - `{{BIN}} list` shows workers, threads, timers and computers. `{{BIN}} show ID`
   expands a trigger, thread or worker. Use `--before t123` for older thread
   events. Follow IDs in the output for context. Fetch spilled text by its ID.
+  Computer lines include `workers=N/M` when a concurrency limit is active,
+  plus `mem=` and `guard=ok|warning|critical` when a fresh host sample is
+  available (and `load=` when load is reported). When `spawn` rejects for
+  capacity (429, which may list idle candidates or spare computers) or
+  resource critical (503, general recovery guidance), stop finished/idle
+  workers, wait for hibernation or recovery, or pick another computer with
+  spare capacity; do not tight-loop retries.
 - `{{BIN}} ext list` and `{{BIN}} ext do <extension> <action> --arg k=v` use
   enabled extension actions. Run write actions when the human asks. Confirm
   unclear scope for actions tagged `destructive`, `possibly destructive` or
@@ -343,18 +355,20 @@ EOF
   waiting decision once the human has confirmed the outcome.
   Use `{{BIN}} task close SLUG --outcome done --detail "verified result"` or
   `{{BIN}} task close SLUG --outcome abandoned --detail "reason"` before moving
-  the file to `tasks/done/`. Deliver the result as usual. Keep the task open
-  while a decision, fix or follow-up remains.
+  the file to `tasks/done/`. On `--outcome done`, if verified work uncovered
+  reusable project build/test commands, key paths, pitfalls or confirmed
+  conventions (non-sensitive), distill 1–3 dated bullets into
+  `memory/notes/<project>.md`—replacing superseded lines rather than appending
+  a log—and keep one index line in `notes/index.md`. Deliver the result as
+  usual. Keep the task open while a decision, fix or follow-up remains.
 
 ## Worker and webhook events
 
 - Act on a `candidate` webhook only when the human's instructions or
   memory/instructions.md cover it.
 - For “finished a turn”, “report from …”, BLOCKED or exit, use `show` or read the
-  session to verify the outcome and choose the next step. Save reusable paths,
-  commands and pitfalls in the matching notes/ file, indexed in notes/index.md.
-  Keep notes/agents.md to availability, failure workarounds and explicit
-  user preferences.
+  session to verify the outcome and choose the next step. Keep notes/agents.md
+  to availability, failure workarounds and explicit user preferences.
   For a human-approved skill, have a worker write it in the chosen place and
   leave a pointer in the notes.
 - Collie retries transient errors and accounts for reported reset times.
@@ -366,6 +380,14 @@ EOF
   workers, verify via `{{BIN}} show WORKER`, the session or task files that
   their results are delivered with no pending follow-up, and stop only those
   first.
+- On a `resource-guard` system event, inspect `{{BIN}} list` and stop finished
+  or unneeded workers on that computer. `WARNING` is advisory (human warning
+  alerts are subject to cooldown; when idle GC is enabled and Collie is not
+  paused or in handover/dream, lossless idle hibernation runs on eligible
+  workers; prefer another computer when practical). `CRITICAL` alerts the human
+  immediately on entry (then subject to cooldown) and automatically rejects new
+  `spawn` on that computer until resources recover or the cached sample expires
+  (and runs emergency lossless idle hibernation under the same GC window).
 - A `BLOCKED:` report describes a blocker, attempts and a proposed way
   forward. Supply the missing answer or path, try another route or reassign
   when you can. For a BLOCKED dialog, use `answer` for an already specified

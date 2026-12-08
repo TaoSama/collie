@@ -68,18 +68,17 @@ type Super struct {
 	routerLiveKnown        bool             // whether routerLiveKnownAt applies to current gen/closeSeq
 	routerLiveClose        uint64           // Herdr.closeSeq at the time router presence was confirmed
 	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
-
 	closingRetiredRouters map[string]*retiredRouter
-
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun               *[2]string
-	routerLaunched          *routerLaunch        // where and how the running router was started
-	rsync                   routerSync           // the router folder's mirror on that computer
-	handover                *handover            // set while the router writes its memory before a fresh session
-	dream                   *dreamRun            // set while Collie sleeps and a dream session tidies its memory
-	wb                      *workbench           // the workbench: modules the human pins, and what agents may read of them
-	lastTrust               map[string]string    // pane → most recently submitted trust dialog signature
-	lastAnswer              map[string]time.Time // pane → when a dialog there was just answered
+	routerLaunched          *routerLaunch                 // where and how the running router was started
+	rsync                   routerSync                    // the router folder's mirror on that computer
+	handover                *handover                     // set while the router writes its memory before a fresh session
+	dream                   *dreamRun                     // set while Collie sleeps and a dream session tidies its memory
+	wb                      *workbench                    // the workbench: modules the human pins, and what agents may read of them
+	lastTrust               map[string]string             // pane → most recently submitted trust dialog signature
+	lastAutoApprove         map[string]autoApproveAttempt // pane → most recent command auto-approve attempt
+	lastAnswer              map[string]time.Time          // pane → when a dialog there was just answered
 	lastScreen              map[string]screenMark
 	transcripts             map[string]*transcript
 	noAgent                 map[string]time.Time // worker → since when its pane has had no agent in it
@@ -105,6 +104,7 @@ type Super struct {
 	seenPages               map[string]pageSeen // page → its last word, until it goes to the background
 	seenURL                 string              // where that page was, for the link in a notification
 	push                    *webPush            // the browsers notifications are pushed to
+	apns                    *apnsPush           // the iOS devices APNs alerts and Live Activities are pushed to
 	answering               map[string]bool     // pane submissions until their outcome is recorded
 	picked                  map[string]Answer   // pane → the choice a page clicked on its dialog card
 	watches                 []*ExtWatchRule     // persisted zero-token external watch / trigger rules
@@ -170,6 +170,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if sp.push, err = newWebPush(db); err != nil {
 		return nil, fmt.Errorf("web push: %w", err)
+	}
+	if sp.apns, err = newAPNSPush(db, apnsHubID(sp.push.key.publicKey())); err != nil {
+		return nil, fmt.Errorf("apns push: %w", err)
 	}
 	if err := sp.loadWatchRules(); err != nil {
 		return nil, fmt.Errorf("load watch rules: %w", err)
@@ -266,6 +269,9 @@ func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	}
 	if e.Role == "collie" || e.Tone == "blocked" || e.Tone == "error" || e.Tone == toneRemind {
 		sp.queueNotifyLocked(e)
+	}
+	if e.Tone == "done" || e.Tone == "error" {
+		sp.queueAPNSCompletionLocked(e)
 	}
 	sp.changed()
 	return e
@@ -452,6 +458,7 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.tickLeaders(ctx)
 			sp.flush()
 			sp.sendNotifications()
+			sp.syncAPNSLiveActivity()
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

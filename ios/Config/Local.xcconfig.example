@@ -1,0 +1,7 @@
+// Copy this file to Config/Local.xcconfig (git-ignored) and fill in your
+// Apple Developer Team ID and Bundle ID before archiving for TestFlight.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+DUOMU_BUNDLE_ID = site.taoai.duomu
+DUOMU_WIDGETS_BUNDLE_ID = $(DUOMU_BUNDLE_ID).widgets
+DUOMU_APP_GROUP_ID = group.$(DUOMU_BUNDLE_ID)

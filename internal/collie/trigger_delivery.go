@@ -149,7 +149,13 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
 			next.ConvTrigger = ""
 		}
-		if !retry && next.RetryBrief == list[0].ID {
+		if !retry && failure == "" {
+			next.clearResume()
+			if turnAt := deliveryTurnAt(list, target, sp.now()); turnAt.After(next.TurnAt) {
+				next.TurnAt = turnAt
+			}
+			worker = &next
+		} else if !retry && next.RetryBrief == list[0].ID {
 			next.clearResume()
 			worker = &next
 		} else if next.DraftTrigger != w.DraftTrigger || next.ConvTrigger != w.ConvTrigger {
@@ -251,6 +257,22 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	} else {
 		sp.changed()
 	}
+}
+
+// deliveryTurnAt returns the latest persisted delivery attempt timestamp for
+// target so delayed read-back recovery does not overwrite TurnAt with a much
+// later confirmation time.
+func deliveryTurnAt(list []*Trigger, target string, fallback time.Time) time.Time {
+	var best time.Time
+	for _, t := range list {
+		if at := t.Deliveries[target].At; !at.IsZero() && at.After(best) {
+			best = at
+		}
+	}
+	if !best.IsZero() {
+		return best
+	}
+	return fallback
 }
 
 // cancelWorkerDelivery drops this destination while preserving other recipients.
