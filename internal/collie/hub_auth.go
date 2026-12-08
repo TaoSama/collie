@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +29,21 @@ type Device struct {
 	Name      string    `json:"name"`
 	OS        string    `json:"os,omitempty"`
 	Hash      string    `json:"hash"`
+	Review    bool      `json:"review,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	LastSeen  time.Time `json:"last_seen"`
+}
+
+const (
+	reviewPairMinCodeLen   = 8
+	reviewPairDefaultCap   = 32
+	reviewPairMaxCap       = 256
+)
+
+type reviewPairing struct {
+	codeHash   [32]byte
+	expires    time.Time
+	maxDevices int
 }
 
 type pairCode struct {
@@ -39,15 +54,23 @@ type pairCode struct {
 type Auth struct {
 	db     *sql.DB
 	master string
+	nowFn  func() time.Time
 
-	mu      sync.Mutex
-	devices map[string]*Device // by hash
-	codes   map[string]pairCode
-	dirty   bool
+	mu         sync.Mutex
+	devices    map[string]*Device // by hash
+	codes      map[string]pairCode
+	reviewPair *reviewPairing // opt-in reusable browser-only code for isolated review Hubs; nil by default
+	dirty      bool
 }
 
 func newAuth(db *sql.DB, master string) *Auth {
-	a := &Auth{db: db, master: master, devices: map[string]*Device{}, codes: map[string]pairCode{}}
+	a := &Auth{
+		db:         db,
+		master:     master,
+		devices:    map[string]*Device{},
+		codes:      map[string]pairCode{},
+		reviewPair: reviewPairingFromEnv(),
+	}
 	var raw string
 	if db.QueryRow(`SELECT v FROM kv WHERE k='devices'`).Scan(&raw) == nil {
 		var list []*Device
@@ -57,6 +80,48 @@ func newAuth(db *sql.DB, master string) *Auth {
 		}
 	}
 	return a
+}
+
+func (a *Auth) now() time.Time {
+	if a != nil && a.nowFn != nil {
+		return a.nowFn()
+	}
+	return time.Now()
+}
+
+// reviewPairingFromEnv enables a reusable browser-only pairing credential ONLY
+// when COLLIE_REVIEW_PAIR_CODE is explicitly configured on an isolated review
+// Hub. By default (empty env var) it returns nil, leaving normal 10-minute
+// one-time pairing codes untouched.
+func reviewPairingFromEnv() *reviewPairing {
+	rawCode := strings.ToUpper(strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_CODE")))
+	if rawCode == "" {
+		return nil
+	}
+	if len(rawCode) < reviewPairMinCodeLen {
+		log.Printf("auth: ignoring COLLIE_REVIEW_PAIR_CODE shorter than %d chars", reviewPairMinCodeLen)
+		return nil
+	}
+	var exp time.Time
+	if rawExp := strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_EXPIRES")); rawExp != "" {
+		t, err := time.Parse(time.RFC3339, rawExp)
+		if err != nil {
+			log.Printf("auth: ignoring COLLIE_REVIEW_PAIR_CODE because COLLIE_REVIEW_PAIR_EXPIRES is invalid RFC3339: %v", err)
+			return nil
+		}
+		exp = t
+	}
+	capN := reviewPairDefaultCap
+	if rawCap := strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_MAX_DEVICES")); rawCap != "" {
+		if n, err := strconv.Atoi(rawCap); err == nil && n > 0 {
+			capN = min(n, reviewPairMaxCap)
+		}
+	}
+	return &reviewPairing{
+		codeHash:   sha256.Sum256([]byte(rawCode)),
+		expires:    exp,
+		maxDevices: capN,
+	}
 }
 
 func hashToken(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
@@ -97,11 +162,12 @@ func (a *Auth) newCode(kind string) (string, time.Time) {
 	b := make([]byte, 5)
 	rand.Read(b)
 	code := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b) // 8 chars
-	exp := time.Now().Add(10 * time.Minute)
+	now := a.now()
+	exp := now.Add(10 * time.Minute)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for c, p := range a.codes {
-		if time.Now().After(p.expires) {
+		if now.After(p.expires) {
 			delete(a.codes, c)
 		}
 	}
@@ -109,24 +175,68 @@ func (a *Auth) newCode(kind string) (string, time.Time) {
 	return code, exp
 }
 
-// redeem turns a one-time code into a device with its own token.
+// redeem turns a one-time code (or an explicitly configured review-Hub reusable
+// browser code) into a device with its own token.
 func (a *Auth) redeem(code, kind, name, osName string) (*Device, string, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
+	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	p, ok := a.codes[code]
-	if !ok || time.Now().After(p.expires) {
-		return nil, "", fmt.Errorf("配对码无效或已过期")
+	if p, ok := a.codes[code]; ok {
+		if now.After(p.expires) {
+			delete(a.codes, code)
+			return nil, "", fmt.Errorf("配对码无效或已过期")
+		}
+		if p.kind != kind {
+			return nil, "", fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+		}
+		delete(a.codes, code)
+		token := randomToken()
+		d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), CreatedAt: now, LastSeen: now}
+		a.devices[d.Hash] = d
+		a.dirty = true
+		return d, token, nil
 	}
-	if p.kind != kind {
-		return nil, "", fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+	if a.reviewPair != nil && code != "" {
+		got := sha256.Sum256([]byte(code))
+		if subtle.ConstantTimeCompare(got[:], a.reviewPair.codeHash[:]) == 1 {
+			if !a.reviewPair.expires.IsZero() && now.After(a.reviewPair.expires) {
+				return nil, "", fmt.Errorf("配对码无效或已过期")
+			}
+			if kind != "browser" {
+				return nil, "", fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+			}
+			a.evictReviewDevicesLocked(a.reviewPair.maxDevices)
+			token := randomToken()
+			d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), Review: true, CreatedAt: now, LastSeen: now}
+			a.devices[d.Hash] = d
+			a.dirty = true
+			return d, token, nil
+		}
 	}
-	delete(a.codes, code)
-	token := randomToken()
-	d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), CreatedAt: time.Now(), LastSeen: time.Now()}
-	a.devices[d.Hash] = d
-	a.dirty = true
-	return d, token, nil
+	return nil, "", fmt.Errorf("配对码无效或已过期")
+}
+
+func (a *Auth) evictReviewDevicesLocked(limit int) {
+	if limit <= 0 {
+		return
+	}
+	var reviewDevs []*Device
+	for _, d := range a.devices {
+		if d.Review && d.Kind == "browser" {
+			reviewDevs = append(reviewDevs, d)
+		}
+	}
+	if len(reviewDevs) < limit {
+		return
+	}
+	sort.Slice(reviewDevs, func(i, j int) bool {
+		return reviewDevs[i].CreatedAt.Before(reviewDevs[j].CreatedAt)
+	})
+	drop := len(reviewDevs) - limit + 1
+	for i := 0; i < drop; i++ {
+		delete(a.devices, reviewDevs[i].Hash)
+	}
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -215,9 +325,9 @@ func (a *Auth) save() {
 		a.mu.Unlock()
 		return
 	}
-	list := make([]*Device, 0, len(a.devices))
+	list := make([]Device, 0, len(a.devices))
 	for _, d := range a.devices {
-		list = append(list, d)
+		list = append(list, *d)
 	}
 	a.dirty = false
 	a.mu.Unlock()

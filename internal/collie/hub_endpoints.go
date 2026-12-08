@@ -250,6 +250,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.sup != nil {
 		s.sup.push.dropDevice(d.ID)
+		s.sup.apns.dropDevice(d.ID)
 	}
 	s.auths.save()
 	writeJSON(w, 200, map[string]any{"ok": true})

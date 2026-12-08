@@ -104,6 +104,7 @@ type Super struct {
 	seenPages               map[string]pageSeen // page → its last word, until it goes to the background
 	seenURL                 string              // where that page was, for the link in a notification
 	push                    *webPush            // the browsers notifications are pushed to
+	apns                    *apnsPush           // the iOS devices APNs alerts and Live Activities are pushed to
 	answering               map[string]bool     // pane submissions until their outcome is recorded
 	picked                  map[string]Answer   // pane → the choice a page clicked on its dialog card
 	superGuard
@@ -166,6 +167,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if sp.push, err = newWebPush(db); err != nil {
 		return nil, fmt.Errorf("web push: %w", err)
+	}
+	if sp.apns, err = newAPNSPush(db, apnsHubID(sp.push.key.publicKey())); err != nil {
+		return nil, fmt.Errorf("apns push: %w", err)
 	}
 	return sp, nil
 }
@@ -259,6 +263,9 @@ func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	}
 	if e.Role == "collie" || e.Tone == "blocked" || e.Tone == "error" || e.Tone == toneRemind {
 		sp.queueNotifyLocked(e)
+	}
+	if e.Tone == "done" || e.Tone == "error" {
+		sp.queueAPNSCompletionLocked(e)
 	}
 	sp.changed()
 	return e
@@ -445,6 +452,7 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.tickLeaders(ctx)
 			sp.flush()
 			sp.sendNotifications()
+			sp.syncAPNSLiveActivity()
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:
