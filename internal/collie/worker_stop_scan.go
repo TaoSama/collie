@@ -90,7 +90,7 @@ func agentStopLine(screen, summary string) string {
 					if headKind != stopQuota {
 						break
 					}
-					if !hasExplicitResetClause(detail) && (hasExplicitResetClause(full) || !hasExplicitResetClause(full+" "+detail)) {
+					if !completesQuotaReset(full, detail) {
 						if !resetPrefixOnlyRe.MatchString(detail) || i+2 >= len(lines) {
 							break
 						}
@@ -225,6 +225,19 @@ func hasExplicitResetClause(s string) bool {
 	return m != nil && resetClockRe.MatchString(m[1])
 }
 
+func completesQuotaReset(full, detail string) bool {
+	if hasExplicitResetClause(detail) {
+		return true
+	}
+	if !hasExplicitResetClause(full) {
+		return hasExplicitResetClause(full + " " + detail)
+	}
+	if resetZoneSuffixRe.MatchString(detail) {
+		return true
+	}
+	return resetDurSuffixRe.MatchString(detail) && resetRelativeDuration(full+" "+detail) > resetRelativeDuration(full)
+}
+
 // isWorkerStopLine reports whether a terminal tail line is a provider stop
 // diagnostic. Indented lines are rejected unless they are standalone Claude
 // "  ⎿" error lines, and explicit CLI error markers (■, ∷, non-warning ⚠)
@@ -258,6 +271,8 @@ var (
 	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
 	resetAtRe         = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
 	resetPrefixOnlyRe = regexp.MustCompile(`(?i)^(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
+	resetZoneSuffixRe = regexp.MustCompile(`(?i)^(?:[(（](?:[A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(?:UTC|GMT)\b)(?:\s*(?:后重试|[(（]\s*in\s+\d[^)）]*[)）]))?[.。!?]?$`)
+	resetDurSuffixRe  = regexp.MustCompile(`(?i)^(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+[.。!?]?$`)
 	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
 	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
 	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
@@ -385,54 +400,55 @@ func parseResetAt(line string, minAt, maxAt time.Time, relDur time.Duration) (ti
 		year, hasYear = cmpYear(d[3], year)
 	}
 	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
-	const resetClockSlack = 2 * time.Minute
 	switch {
 	case explicit:
 		if !hasYear && t.Before(maxAt.Add(-24*time.Hour)) {
 			t = t.AddDate(1, 0, 0) // "Jan 2" read on Dec 31
 		}
 		return t, true
-	case resetDayRe.MatchString(date): // "Mon 12:00am": the next one
+	case resetDayRe.MatchString(date): // "Mon 12:00am": straddling pair (prev <= maxAt < next)
 		d := resetDayRe.FindStringSubmatch(date)
 		t = t.AddDate(0, 0, int(weekdayNames[strings.ToLower(d[1][:3])]-t.Weekday()+7)%7)
-		pastTurn := !minAt.IsZero() && ((relDur > 0 && t.Add(-relDur).Before(minAt.Add(-resetClockSlack))) ||
-			(relDur == 0 && t.Before(minAt.Add(-time.Minute))))
-		if pastTurn || t.Before(maxAt.Add(-resetPastGrace)) {
-			t = t.AddDate(0, 0, 7)
+		prev, next := t, t.AddDate(0, 0, 7)
+		if t.After(maxAt) {
+			prev, next = t.AddDate(0, 0, -7), t
 		}
-		return t, true
+		return resolveBoundedReset(prev, next, minAt, maxAt, relDur, minAt.IsZero() && t.After(maxAt)), true
 	}
 	prev, next := t, t.AddDate(0, 0, 1)
 	if t.After(maxAt) {
 		prev, next = t.AddDate(0, 0, -1), t
 	}
+	return resolveBoundedReset(prev, next, minAt, maxAt, relDur, minAt.IsZero() && t.After(maxAt)), true
+}
+
+func resolveBoundedReset(prev, next, minAt, maxAt time.Time, relDur time.Duration, skipNextUpper bool) time.Time {
+	const resetClockSlack = 2 * time.Minute
 	if relDur > 0 {
-		// Candidate prev is only feasible if its implied error time (prev - relDur)
-		// falls on or after the turn's earliest possible start minAt (allowing
-		// 2 minutes of combined clock/duration rounding slack).
-		if !minAt.IsZero() && prev.Add(-relDur).Before(minAt.Add(-resetClockSlack)) {
-			return next, true
+		prevOK := minAt.IsZero() || !prev.Add(-relDur).Before(minAt.Add(-resetClockSlack))
+		nextLowerOK := minAt.IsZero() || !next.Add(-relDur).Before(minAt.Add(-resetClockSlack))
+		nextUpperOK := skipNextUpper || !next.Add(-relDur).After(maxAt.Add(resetPastGrace))
+		nextOK := nextLowerOK && nextUpperOK
+		switch {
+		case prevOK && !nextOK:
+			return prev
+		case !prevOK && nextOK:
+			return next
+		case !prevOK && !nextOK:
+			return prev // incompatible window/metadata: bounded 1m recheck
+		case maxAt.Sub(prev) <= next.Sub(maxAt):
+			return prev
+		default:
+			return next
 		}
-		// Candidate next is infeasible if its implied error time is in the future
-		// beyond maxAt (preserving anchorless synthetic future-today fixtures).
-		if (!minAt.IsZero() || !t.After(maxAt)) && next.Add(-relDur).After(maxAt.Add(resetPastGrace)) {
-			return prev, true
-		}
-		// When both candidates are feasible (genuinely ambiguous), prefer the one
-		// closer to maxAt so delayed daily reads fall back to a bounded 1m recheck.
-		if maxAt.Sub(prev) <= next.Sub(maxAt) {
-			return prev, true
-		}
-		return next, true
 	}
-	// Clock-only reset: exclude a reset that already passed before this turn began.
 	if !minAt.IsZero() && prev.Before(minAt.Add(-time.Minute)) {
-		return next, true
+		return next
 	}
 	if maxAt.Sub(prev) <= resetPastGrace {
-		return prev, true
+		return prev
 	}
-	return next, true
+	return next
 }
 
 func atoi(s string) int {

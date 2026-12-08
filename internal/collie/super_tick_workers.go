@@ -176,8 +176,8 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			// Fast turns can reach idle between ticks. The completion sequence
 			// still advances when herdr observed them.
 			agy := externalKinds[a.Kind] == "agy"
-			carryOn := w.Resumed > 0 && w.ResumeAt.IsZero()
-			if (docTurn || ((agy || carryOn || prevComp > 0) && prev != "blocked")) && a.CompletionSeq > prevComp {
+			fastTurn := prevComp > 0 || !w.TurnAt.IsZero() || (w.Resumed > 0 && w.ResumeAt.IsZero())
+			if (docTurn || ((agy || fastTurn) && prev != "blocked")) && a.CompletionSeq > prevComp {
 				completed = true
 			}
 			if completed {

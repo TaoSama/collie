@@ -15,6 +15,7 @@ func TestResetTimeTurnBoundAndDelayedNear24h(t *testing.T) {
 		clockOnly0002   = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC 后重试"
 		midday3h15m     = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)"
 		weekdayMon      = "You've hit your weekly limit · resets Mon 12:00am"
+		weekdayTue3h15m = "You've hit your weekly limit · resets Tue 11:02am UTC (in 3h15m)"
 	)
 	utc := func(d, h, m, s int) time.Time { return time.Date(2026, 12, d, h, m, s, 0, time.UTC) }
 
@@ -48,6 +49,11 @@ func TestResetTimeTurnBoundAndDelayedNear24h(t *testing.T) {
 		{"paired immediate read of midday 3h15m reset commits to today 11:03", midday3h15m, utc(8, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 7, 47, 0), utc(8, 11, 3, 0)},
 		{"paired late read 23:30 of midday 3h15m reset excludes tomorrow via upper bound", midday3h15m, utc(8, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 23, 30, 0), utc(8, 23, 31, 0)},
 		{"cross-midnight late read 00:30 of midday 3h15m reset excludes today via upper bound", midday3h15m, utc(7, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 30, 0), utc(8, 0, 31, 0)},
+		// r5 P1-2: when both prev and next violate [minAt, maxAt], fall back bounded instead of sleeping 14h+.
+		{"incompatible later TurnAt and future next emission falls back bounded", midday3h15m, utc(8, 7, 40, 0), utc(8, 20, 30, 0), time.Time{}, time.Time{}, utc(8, 20, 30, 0), utc(8, 20, 31, 0)},
+		// r5 Pre-existing #2: weekday reset with relative duration uses [minAt, maxAt] on same-day and same-week delayed reads.
+		{"weekday with relDur read late same day excludes next week", weekdayTue3h15m, utc(8, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 23, 30, 0), utc(8, 23, 31, 0)},
+		{"weekday with relDur read 2d later in same week excludes next week", weekdayTue3h15m, utc(8, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(10, 10, 0, 0), utc(10, 10, 1, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, w := resumeTestSuper()
@@ -171,6 +177,88 @@ func TestTickNear24hDelayed8mFastTurnDeliveryAndCarryOnIdleToIdle(t *testing.T) 
 			t.Fatalf("tick 3 replan got %v (in %v, resumed=%d), want tomorrow (~23h53m, resumed=2)", w.ResumeAt, wait, w.Resumed)
 		}
 	})
+
+	t.Run("first ordinary delivery 0->1 fast turn settles while historical 0->1 without TurnAt deduplicates", func(t *testing.T) {
+		_, sp, p := simAgent(t)
+		sp.st.Settings.Paused = false
+		clock := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute).Format("15:04")
+		w := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1", CreatedAt: time.Now().Add(-48 * time.Hour), CompletionSeq: 0}
+		sp.st.Workers[w.Name] = w
+		p.status, p.completionSeq, p.detection = "idle", 0, "working"
+		trig := sp.Ingest("system", w.Thread, routerName, "first delivery", "", w.Name, w.Name)
+
+		sp.tick(t.Context())
+		if trig.Status != "delivered" || w.TurnAt.IsZero() {
+			t.Fatalf("delivery status=%q turnAt=%v", trig.Status, w.TurnAt)
+		}
+		p.sim, p.status, p.completionSeq = false, "idle", 1
+		p.screen = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 " + clock + " UTC (in 23h57m)\n❯"
+		sp.tick(t.Context())
+		if w.Background == nil {
+			t.Fatalf("first delivery 0->1 fast turn missed settlement wait")
+		}
+		w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+		sp.tick(t.Context())
+		if wait := time.Until(w.ResumeAt); wait < 23*time.Hour || wait > 24*time.Hour+2*time.Minute || w.Resumed != 1 {
+			t.Fatalf("0->1 fast turn planned %v (in %v, resumed=%d), want tomorrow", w.ResumeAt, wait, w.Resumed)
+		}
+
+		// Control: historical CompletionSeq 0->1 with no TurnAt/Resumed deduplicates cleanly.
+		_, sp2, p2 := simAgent(t)
+		sp2.st.Settings.Paused = false
+		w2 := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1", CreatedAt: time.Now().Add(-48 * time.Hour), CompletionSeq: 0}
+		sp2.st.Workers[w2.Name] = w2
+		p2.sim, p2.status, p2.completionSeq, p2.detection = false, "idle", 1, "working"
+		p2.screen = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 " + clock + " UTC (in 23h57m)\n❯"
+		sp2.tick(t.Context())
+		if w2.CompletionSeq != 1 || w2.Background != nil || !w2.ResumeAt.IsZero() {
+			t.Fatalf("historical 0->1 without TurnAt should dedup: seq=%d bg=%v resumeAt=%v", w2.CompletionSeq, w2.Background, w2.ResumeAt)
+		}
+	})
+
+	t.Run("recoverDeliveries preserves persisted attempt timestamp instead of confirmation time", func(t *testing.T) {
+		_, sp, p := simAgent(t)
+		utc := func(d, h, m int) time.Time { return time.Date(2026, 12, d, h, m, 0, 0, time.UTC) }
+		attemptAt, confirmAt := utc(8, 7, 40), utc(8, 20, 30)
+		sp.nowFn = func() time.Time { return confirmAt }
+		w := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1", CreatedAt: utc(7, 10, 0)}
+		sp.st.Workers[w.Name] = w
+		trig := &Trigger{
+			ID: "t-rec", Source: "system", Thread: mainThread, Status: "queued",
+			Targets:    []string{w.Name},
+			Text:       "original task",
+			Deliveries: map[string]deliveryAttempt{w.Name: {Pane: w.PaneID, At: attemptAt}},
+		}
+		sp.st.Triggers = append(sp.st.Triggers, trig)
+		p.sim, p.status = false, "idle"
+		p.screen = "❯ [collie] 1 new event\n#t-rec · original task\n∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)\n❯"
+
+		sp.recoverDeliveries(t.Context(), nil, map[string]liveAgent{w.Name: {Pane: w.PaneID, Kind: "claude", Status: "idle"}})
+		if !w.TurnAt.Equal(attemptAt) {
+			t.Fatalf("recoverDeliveries set TurnAt=%v, want persisted attemptAt=%v", w.TurnAt, attemptAt)
+		}
+		msg := agentStopLine(p.screen, "")
+		sp.workerStoppedLocked(w, msg, "", confirmAt)
+		if want := utc(8, 20, 31); !w.ResumeAt.Equal(want) || w.Resumed != 1 {
+			t.Fatalf("post-recovery late read planned %v (resumed=%d), want %v", w.ResumeAt, w.Resumed, want)
+		}
+
+		// Control: recovering an older attempt does not rewind a newer trusted TurnAt.
+		newerTurn := utc(8, 8, 0)
+		w.TurnAt = newerTurn
+		older := &Trigger{
+			ID: "t-rec-old", Source: "system", Thread: mainThread, Status: "queued",
+			Targets:    []string{w.Name},
+			Text:       "older task",
+			Deliveries: map[string]deliveryAttempt{w.Name: {Pane: w.PaneID, At: attemptAt}},
+		}
+		sp.st.Triggers = append(sp.st.Triggers, older)
+		p.screen = "❯ [collie] 1 new event\n#t-rec-old · older task\n❯"
+		sp.recoverDeliveries(t.Context(), nil, map[string]liveAgent{w.Name: {Pane: w.PaneID, Kind: "claude", Status: "idle"}})
+		if !w.TurnAt.Equal(newerTurn) {
+			t.Fatalf("recoverDeliveries rewound TurnAt=%v, want %v", w.TurnAt, newerTurn)
+		}
+	})
 }
 
 func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
@@ -228,6 +316,15 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 			{"bare 429 with standalone 4-space prefix and clock line", "■ 429\n    可于\n    11:02 UTC 后重试\n❯", want1103},
 			{"claude bare 429 with standalone 5-space resets-at prefix and clock line", "  ⎿  429\n     resets at\n     11:02 UTC\n❯", want1103},
 			{"bare 429 with standalone 4-space try-again-in prefix and duration line", "■ 429\n    try again in\n    2 hours\n❯", now.Add(2*time.Hour + time.Minute)},
+			// r5 P1-1: paired single-line vs 5/4-space wrapped timezone and duration suffixes.
+			{"claude resets 7pm Asia/Shanghai single line", "  ⎿  You've hit your limit · resets 7pm (Asia/Shanghai)\n❯", time.Date(2026, 12, 8, 11, 1, 0, 0, time.UTC)},
+			{"claude resets 7pm with 5-space Asia/Shanghai suffix", "  ⎿  You've hit your limit · resets 7pm\n     (Asia/Shanghai)\n❯", time.Date(2026, 12, 8, 11, 1, 0, 0, time.UTC)},
+			{"claude try again 2h15m single line", "  ⎿  You've hit your usage limit. Try again in 2 hours 15 minutes\n❯", time.Date(2026, 12, 8, 10, 3, 0, 0, time.UTC)},
+			{"claude try again 2h with 5-space 15 minutes suffix", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     15 minutes\n❯", time.Date(2026, 12, 8, 10, 3, 0, 0, time.UTC)},
+			{"claude try again 2h with 5-space and 15 minutes suffix", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     and 15 minutes.\n❯", time.Date(2026, 12, 8, 10, 3, 0, 0, time.UTC)},
+			{"top-level 429 clock with 4-space UTC rel suffix", "■ API Error: Request rejected (429) · 可于 11:02\n    UTC (in 3h15m)\n❯", want1103},
+			// Adversarial prose controls: unrelated prose with minutes/UTC must NOT alter parsed wait.
+			{"claude try again 2h ignores 5-space unrelated prose mentioning 15 minutes", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     step failed after 15 minutes\n❯", time.Date(2026, 12, 8, 9, 48, 0, 0, time.UTC)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				msg := agentStopLine(tc.screen, "")
