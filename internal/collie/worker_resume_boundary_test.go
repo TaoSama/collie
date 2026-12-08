@@ -482,6 +482,80 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 		}
 	})
 
+	t.Run("r9 12-combo 429 continuations with split paren duration across 2/4/5 spaces and adversarial controls", func(t *testing.T) {
+		utc := func(d, h, m int) time.Time { return time.Date(2026, 12, d, h, m, 0, 0, time.UTC) }
+		turnAt, readAt, want1103 := utc(8, 7, 40), utc(8, 7, 47), utc(8, 11, 3)
+		indents := []struct {
+			label, pad string
+			claude     bool
+		}{
+			{"2sp", "  ", false},
+			{"4sp", "    ", false},
+			{"5sp-claude", "     ", true},
+		}
+		for _, layout := range []struct {
+			name   string
+			head   string
+			claude string
+			single string
+			lines  []string
+		}{
+			{"bare 429 CJK clause split paren", "■ 429", "  ⎿  429", "可于 11:02 UTC (in 3h 15m)", []string{"可于 11:02 UTC (in 3h", "15m)"}},
+			{"bare 429 English weekday clause split paren", "■ 429", "  ⎿  429", "resets Tue 11:02am UTC (in 3h 15m)", []string{"resets Tue 11:02am UTC (in 3h", "15m)"}},
+			{"explicit 429 CJK clause split paren", "■ API Error: Request rejected (429) · usage limit reached", "  ⎿  API Error: Request rejected (429) · usage limit reached", "可于 11:02 UTC (in 3h 15m)", []string{"可于 11:02 UTC (in 3h", "15m)"}},
+			{"bare 429 standalone prefix + clock + split paren", "■ 429", "  ⎿  429", "可于 11:02 UTC (in 3h 15m)", []string{"可于", "11:02 UTC (in 3h", "15m)"}},
+		} {
+			for _, ind := range indents {
+				head := layout.head
+				if ind.claude {
+					head = layout.claude
+				}
+				wrapped := head
+				for _, l := range layout.lines {
+					wrapped += "\n" + ind.pad + l
+				}
+				wrapped += "\n❯"
+				single := head + "\n" + ind.pad + layout.single + "\n❯"
+				t.Run(layout.name+"/"+ind.label, func(t *testing.T) {
+					for _, v := range []struct{ tag, scr string }{{"single", single}, {"wrapped", wrapped}} {
+						msg := agentStopLine(v.scr, "")
+						if got := classifyStop(msg); got != stopQuota {
+							t.Fatalf("%s: classifyStop(%q) = %v, want stopQuota", v.tag, msg, got)
+						}
+						sp, w := resumeTestSuper()
+						w.CreatedAt = turnAt
+						sp.workerStoppedLocked(w, msg, "", readAt)
+						if !w.ResumeAt.Equal(want1103) || w.Resumed != 1 {
+							t.Fatalf("%s: msg=%q plan=%v resumed=%d, want %v (1)", v.tag, msg, w.ResumeAt, w.Resumed, want1103)
+						}
+						if heard := routerHeard(sp); len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") {
+							t.Fatalf("%s: Router heard %q", v.tag, heard)
+						}
+					}
+				})
+			}
+		}
+		// Adversarial split-paren prose controls across 2/4/5 spaces must stay 20s backoff with 0 notices.
+		for _, ind := range indents {
+			head := "■ You've hit your usage limit, resets"
+			if ind.claude {
+				head = "  ⎿  You've hit your usage limit, resets"
+			}
+			for _, bad := range []string{
+				head + "\n" + ind.pad + "Monday deploy starts at 11:02 UTC (in 15\n" + ind.pad + "minutes).\n❯",
+				"■ 429\n" + ind.pad + "resets\n" + ind.pad + "Monday deploy starts at 11:02 UTC (in 15\n" + ind.pad + "minutes).\n❯",
+			} {
+				msg := agentStopLine(bad, "")
+				sp, w := resumeTestSuper()
+				w.CreatedAt = utc(7, 10, 40)
+				sp.workerStoppedLocked(w, msg, "", utc(7, 10, 47))
+				if want := utc(7, 10, 47).Add(routerRetryWait[0]); !w.ResumeAt.Equal(want) || w.Resumed != 1 || len(routerHeard(sp)) != 0 {
+					t.Fatalf("bad prose (%s) altered plan: msg=%q resumeAt=%v heard=%q", ind.label, msg, w.ResumeAt, routerHeard(sp))
+				}
+			}
+		}
+	})
+
 	t.Run("incidental 403/429 numbers still do not match bare status", func(t *testing.T) {
 		for _, msg := range []string{"403 ms elapsed", "429 items processed", "step failed after 403 ms"} {
 			if code, ok := extractExplicitHTTPStatus(msg); ok {
