@@ -125,16 +125,21 @@ collieApp.register(function* (shared) {
   };
   // The toolbar is a persistent node: keystrokes only refresh the results
   // region and this status line, never the <input>, so IME composition and
-  // focus survive every redraw.
+  // focus survive every redraw. This runs only on full mount/redraw, so it
+  // renders the current query state (value, clear button, status) without
+  // disturbing a focused input's in-flight composition.
   function memSearchToolbarHTML() {
+    const query = memSearch.query;
+    const meta = memSearchMetaText();
     return `<div class="mem-search-bar"><div class="mem-search">
         ${(0, shared.ico)("search")}
         <input type="search" data-mem-search autocomplete="off" spellcheck="false"
+          value="${(0, shared.esc)(query)}"
           placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchPh") ?? "搜索记忆和做梦日记…")}"
           aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchAria") ?? "搜索记忆")}">
-        <button type="button" class="mem-search-clr" data-mem-search-clear hidden
+        <button type="button" class="mem-search-clr" data-mem-search-clear${memSearchActive() ? "" : " hidden"}
           aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.clearSearch") ?? "清空搜索")}">${(0, shared.ico)("x")}</button>
-      </div><span class="mem-search-meta" hidden></span></div>`;
+      </div><span class="mem-search-meta"${meta ? "" : " hidden"}>${(0, shared.esc)(meta)}</span></div>`;
   }
   function memSearchHitHTML(f) {
     const sub = f.snippet || f.preview || "";
@@ -234,8 +239,17 @@ collieApp.register(function* (shared) {
       if (memSearch.req === req) memSearch.req = null;
     }
   }
+  // Keep the mounted <input> text in sync with programmatic query changes.
+  // Keystrokes arrive with input.value already equal to query, so the guard
+  // makes this a no-op while typing/composing; only clear/hit-click (where the
+  // node keeps stale text after setMemSearch("")) actually rewrites the value.
+  function syncMemSearchInput(query) {
+    const input = (0, shared.$)("#auto-body [data-mem-search]");
+    if (input && input.value !== query) input.value = query;
+  }
   function setMemSearch(query) {
     memSearch.query = query;
+    syncMemSearchInput(query);
     shared.memParked = null;
     memSearch.req?.abort();
     clearTimeout(memSearch.timer);
