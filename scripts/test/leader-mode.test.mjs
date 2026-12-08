@@ -37,6 +37,38 @@ test("Leader history stays out of the active task group and keeps aggregate coun
   assert.doesNotMatch(history, /active goal|child row/);
 });
 
+test("Leader chat cards render structured header, semantic status tones, and localized off notice", () => {
+  const shared = panelFixture([
+    { id: "r1", state: "ready", primitive: "/goal", machine_name: "devbox", alias: "codex62", title: "inspect leader syntax", pane: "w1:p1" },
+    { id: "r2", state: "failed", primitive: "/goal", machine_name: "mac-mini", title: "build archive" },
+    { id: "r3", state: "completed", primitive: "/ultracode", machine_name: "devbox", title: "audit alerts", child_counts: { completed: 2, total: 2 } },
+    { id: "r4", state: "waiting_human", primitive: "/loop", machine_name: "hub", title: "confirm restart", decision: "e-dec" },
+  ]);
+  const ready = shared.leaderCardHTML({ id: "e1", tone: "leader", ref: "r1" });
+  assert.match(ready, /data-state="ready"/);
+  assert.match(ready, /class="leader-cmd">\/goal<\/span>/);
+  assert.match(ready, /class="leader-target">devbox · codex62<\/span>/);
+  assert.match(ready, /class="leader-title">inspect leader syntax<\/strong>/);
+  assert.match(ready, /class="tp-st work"><span class="dot working"><\/span>等待会话就绪<\/span>/);
+  assert.match(ready, /href="#\/p\/w1%3Ap1"/);
+
+  const failed = shared.leaderCardHTML({ id: "e2", tone: "leader", ref: "r2" });
+  assert.match(failed, /data-state="failed"/);
+  assert.match(failed, /class="tp-st fail"><span class="dot error"><\/span>启动失败<\/span>/);
+
+  const done = shared.leaderCardHTML({ id: "e3", tone: "leader", ref: "r3" });
+  assert.match(done, /class="leader-count">2 \/ 2 个子会话已完成<\/small>/);
+  assert.match(done, /class="tp-st done"><span class="dot done"><\/span>已完成<\/span>/);
+
+  const wait = shared.leaderCardHTML({ id: "e4", tone: "leader", ref: "r4" });
+  assert.match(wait, /class="tp-st wait"><span class="dot blocked"><\/span>等你<\/span>/);
+  assert.match(wait, /class="btn small primary" href="#\/collie\?entry=e-dec">去对话确认<\/a>/);
+
+  const off = shared.leaderCardHTML({ id: "e5", tone: "leader-off", ref: "u5", text: "实验性「Leader 模式」未开启。" });
+  assert.match(off, /class="leader-off-card"/);
+  assert.match(off, /data-leader-guide="u5"/);
+});
+
 function settingsFixture(shared = {}) {
   let module;
   const events = {};

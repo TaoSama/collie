@@ -342,6 +342,7 @@
     "leader.goConfirm": ["去对话确认", "Confirm in chat"],
     "leader.viewChat": ["查看对话", "View chat"],
     "leader.enableSettings": ["前往设置开启", "Enable in Settings"],
+    "leader.offNotice": ["实验性「Leader 模式」未开启。", "Experimental Leader mode is off."],
     "leader.viewTask": ["查看任务", "View task"],
     "leader.modeTitle": ["Leader 模式", "Leader mode"],
     "leader.modeHistory": ["Leader 模式历史", "Leader history"],
