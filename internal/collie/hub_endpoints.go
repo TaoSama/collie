@@ -32,6 +32,10 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("POST "+diagnosticsPath, s.runDiagnostics)
 	api("GET "+diskScanPath, s.getDiskScan)
 	api("POST "+diskScanPath, s.startDiskScan)
+	api("GET "+metricsHistoryPath, s.getMetricsHistory)
+	api("GET "+metricsSummaryPath, s.getMetricsSummary)
+	api("GET "+metricsRetentionPath, s.getMetricsRetention)
+	api("PUT "+metricsRetentionPath, s.putMetricsRetention)
 	api("GET /api/history", s.listHistory)
 	api("GET "+sessionLifecyclePath, s.listLifecycle)
 	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
@@ -218,6 +222,9 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.herdr.detach(d.ID, nil)
 		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
 			log.Printf("computers: delete retired reports: %v", err)
+		}
+		if s.metrics != nil {
+			s.metrics.DeleteMachine(context.Background(), d.ID)
 		}
 	}
 	if d.Kind == "browser" {

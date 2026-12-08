@@ -128,6 +128,12 @@ func serve() {
 	go srv.watchEndings(ctx)
 	go srv.watchAutoArchive(ctx)
 	srv.sysmon = startSysmon(ctx, home)
+	if mh, err := startMetricsHub(ctx, srv, dir); err != nil {
+		log.Printf("metrics: open %s: %v", filepath.Join(dir, metricsDBFilename), err)
+	} else {
+		srv.metrics = mh
+		defer mh.Close()
+	}
 
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
