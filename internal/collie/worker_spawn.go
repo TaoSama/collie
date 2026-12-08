@@ -456,6 +456,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	delete(sp.lastScreen, name)
 	sp.clearWorkerCompactLocked(name)
 	delete(sp.workerReportState, name)
+	// Same-name re-dispatch must not inherit the previous generation's
+	// liveness debounce, bypass verification or relaunch counters.
+	sp.clearWorkerHardeningStateLocked(name)
 	spawnCtx, spawnCancel := context.WithTimeout(context.Background(), workerLaunchWait)
 	sp.registerWorkerSpawnLocked(w, spawnCancel)
 	sp.mu.Unlock()
@@ -565,11 +568,19 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 					}
 					taken = false
 					announce = true
+					// A re-bound or retried pane hosts a fresh agent process:
+					// give it the same model memory and OOM protection as a
+					// first launch.
+					if pane != "" && (err == nil || blocked) && sp.workerMatchesGeneration(name, w, createdAt) {
+						sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
+						go sp.s.raiseWorkerPaneOOMScoreAdj(context.Background(), pane, name)
+					}
 				}
 			}
 			// A successful re-bind/retry cleared the error: skip launch-failure
-			// cleanup and classification entirely.
-			if err != nil {
+			// cleanup and classification entirely. A worker parked on a dialog
+			// (agent_not_ready) is blocked, not failed.
+			if err != nil && !blocked {
 				if taken {
 					err = fmt.Errorf("%w (spawn again under another name such as %s)", err, sp.suggestTakenName(m.ID, name, takenLocked))
 				}
@@ -720,7 +731,6 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 	*w = updated
 	sp.trackWorkerReportLocked(w, updated.ReportAt)
 	sp.touchWorkerActivityLocked(name, updated.ReportAt)
-	sp.resetPostReportTrack(name, updated.ReportAt)
 	if ref == "" {
 		ref = w.LarkRequestTrigger
 	}

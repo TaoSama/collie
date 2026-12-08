@@ -49,14 +49,18 @@ func hasTriggerForWorkerAfterLocked(triggers []*Trigger, workerName string, afte
 
 // probePaneStopState queries the pane's live status so the drain can tell a
 // still-streaming final turn apart from an idle/done pane or a vanished one.
+// When the pane's machine does not answer the aggregated list, a point read
+// takes over; transient probe errors stay "unknown" so the drain never ends on
+// its first poll just because a remote node skipped one answer.
 func (s *Server) probePaneStopState(ctx context.Context, paneID string) (alive, working, blocked, known bool) {
 	if s == nil || s.herdr == nil || paneID == "" {
 		return false, false, false, false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	panes, err := s.herdr.panesOnMachine(probeCtx, machineOf(paneID))
-	if err == nil {
+	machine := machineOf(paneID)
+	panes, answered, err := s.herdr.PanesListed(probeCtx, machine)
+	if err == nil && answered[machine] {
 		for _, p := range panes {
 			if p.ID != paneID {
 				continue
@@ -83,8 +87,13 @@ func (s *Server) probePaneStopState(ctx context.Context, paneID string) (alive, 
 			}
 			return true, false, false, true
 		}
+		// The machine answered a full list and this pane is not in it: the pane
+		// is gone for real.
 		return false, false, false, true
 	}
+	// The aggregated list failed or the machine skipped this answer: the point
+	// read is authoritative enough for local panes, and inconclusive errors are
+	// reported as unknown instead of death.
 	if rr, rerr := s.herdr.Read(probeCtx, paneID, "detection", "text", 0); rerr == nil {
 		if screenAsks(rr.Text) {
 			return true, false, true, true
@@ -142,10 +151,10 @@ func (s *Server) waitForPostReportDrain(ctx context.Context, paneID string, cfg 
 				return false
 			}
 		} else {
+			// Still working, or the probes are momentarily inconclusive: keep
+			// polling instead of abandoning the drain on the first transient
+			// miss. The deadline below still bounds the total wait.
 			idleSince = time.Time{}
-			if !known {
-				return true
-			}
 		}
 		rem := time.Until(deadline)
 		if rem <= 0 {

@@ -52,6 +52,18 @@ func cliCall(method, path string, body any) ([]byte, error) {
 	return cliDo(method, path, rd, -1, "application/json", 30*time.Second)
 }
 
+// cliCallTimeout is cliCall with an explicit deadline. A graceful stop can
+// spend its full drain window server-side, so its client timeout must exceed
+// that window instead of cutting it off at the generic 30s CLI deadline.
+func cliCallTimeout(method, path string, body any, wait time.Duration) ([]byte, error) {
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	return cliDo(method, path, rd, -1, "application/json", wait)
+}
+
 func cliPostResult(path string, body any) error {
 	b, err := cliCall(http.MethodPost, path, body)
 	if err == nil {

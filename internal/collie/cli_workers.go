@@ -3,7 +3,9 @@ package collie
 import (
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"time"
 )
 
 func cliSpawn(args []string) error {
@@ -130,6 +132,11 @@ func cliSubscribe(args []string) error {
 	return cliPostResult("/api/super/subscribe", map[string]any{"worker": fs.Arg(0), "thread": fs.Arg(1), "off": *off})
 }
 
+// cliStopTimeout must outlast the server-side drain window (30s) plus the
+// guarded stop path (draft/foreground/identity checks), otherwise the CLI
+// disconnects and cancels the request before the worker is actually stopped.
+const cliStopTimeout = 65 * time.Second
+
 func cliStop(args []string) error {
 	fs := flag.NewFlagSet("stop", flag.ExitOnError)
 	request := fs.String("request-id", "", "request ID for a retried Leader operation")
@@ -140,5 +147,9 @@ func cliStop(args []string) error {
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: collie stop [--force] <worker>")
 	}
-	return cliPostResult("/api/super/stop", map[string]any{"worker": fs.Arg(0), "request_id": *request, "force": *force})
+	b, err := cliCallTimeout(http.MethodPost, "/api/super/stop", map[string]any{"worker": fs.Arg(0), "request_id": *request, "force": *force}, cliStopTimeout)
+	if err == nil {
+		printResult(b)
+	}
+	return err
 }

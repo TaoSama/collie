@@ -22,7 +22,29 @@ const (
 	bypassProcessInfoTimeout  = 3 * time.Second
 	bypassRelaunchTimeout     = 90 * time.Second
 	bypassCloseTimeout        = 8 * time.Second
+	// bypassVerifyTTL bounds how long a cached argv verification is trusted
+	// without a fresh process_info probe. It is the backstop for restarts that
+	// leave every connection-generation signal untouched (a node-local herdr
+	// restart while its tunnel stays up).
+	bypassVerifyTTL = 60 * time.Second
+	// bypassRelaunchMaxAttempts stops an endless close/relaunch loop when the
+	// live process keeps losing the bypass flag (e.g. a wrapper that never
+	// preserves it in process_info). The counter resets once a probe confirms
+	// the flags are intact or the worker generation changes.
+	bypassRelaunchMaxAttempts = 2
+	// bypassReconcileTimeout bounds the whole detached reconciliation pass so
+	// it can never grow into an unbounded background loop.
+	bypassReconcileTimeout = 2 * time.Minute
 )
+
+// bypassVerifyStamp records the connection generation and foreground agent
+// process identity for which a pane's argv was confirmed to carry the bypass
+// flags. A cache hit needs the same epoch, the same pid and a fresh probe.
+type bypassVerifyStamp struct {
+	epoch      uint64
+	procPID    int
+	verifiedAt time.Time
+}
 
 func nativeBypassKind(kind string) bool {
 	switch canonicalKind(kind) {
@@ -96,12 +118,28 @@ func (h *Herdr) paneEpochs() map[string]uint64 {
 	return out
 }
 
+// bypassVerificationCurrentLocked reports whether a pane's cached argv
+// verification is still trustworthy: the key must explicitly exist, the
+// machine epoch must be known and unchanged, the foreground agent process must
+// be the same one that was verified, and the TTL must not have elapsed.
+func (sp *Super) bypassVerificationCurrentLocked(pane string, epoch uint64, now time.Time) bool {
+	if epoch == 0 {
+		return false
+	}
+	stamp, ok := sp.bypassVerified[pane]
+	if !ok {
+		return false
+	}
+	return stamp.epoch == epoch && now.Sub(stamp.verifiedAt) < bypassVerifyTTL
+}
+
 // collectBypassChecks builds the worker pane list to verify this tick under
 // the Super lock.
 func (sp *Super) collectBypassChecksLocked(live map[string]liveAgent, epochs map[string]uint64) []bypassCheckTarget {
+	now := sp.now()
 	var out []bypassCheckTarget
 	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended || w.Stopped || w.PaneID == "" || sp.bypassRelaunching[w.Name] {
+		if w == nil || w.Ended || w.Stopped || w.stopping || w.PaneID == "" || sp.bypassRelaunching[w.Name] {
 			continue
 		}
 		a, alive := live[w.Name]
@@ -118,7 +156,7 @@ func (sp *Super) collectBypassChecksLocked(live map[string]liveAgent, epochs map
 		machine := firstNonEmpty(w.Machine, machineOf(a.Pane))
 		epoch := epochs[machine]
 		needs := sp.workerNeedsBypassRelaunch[w.Name]
-		if !needs && sp.bypassVerified[a.Pane] == epoch {
+		if !needs && sp.bypassVerificationCurrentLocked(a.Pane, epoch, now) {
 			continue
 		}
 		sess := strings.TrimSpace(firstNonEmpty(a.Session, w.Session))
@@ -140,54 +178,81 @@ func (sp *Super) collectBypassChecksLocked(live map[string]liveAgent, epochs map
 }
 
 // reconcileWorkerBypassFlags detects stripped launch flags on live worker
-// panes and either relaunches idle workers immediately or flags active ones
-// for healing once their turn settles.
-func (sp *Super) reconcileWorkerBypassFlags(ctx context.Context, live map[string]liveAgent) {
+// panes. The probe and any relaunch run on a detached pass: relaunching a
+// worker takes up to bypassRelaunchTimeout, which must never be cut short by
+// the tick's own deadline or block message delivery. A single-flight guard
+// keeps two ticks from reconciling the same panes concurrently.
+func (sp *Super) reconcileWorkerBypassFlags(parent context.Context, live map[string]liveAgent) {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil {
 		return
 	}
-	if sp.bypassVerified == nil {
-		sp.bypassVerified = map[string]uint64{}
-	}
-	if sp.workerNeedsBypassRelaunch == nil {
-		sp.workerNeedsBypassRelaunch = map[string]bool{}
-	}
 	epochs := sp.s.herdr.paneEpochs()
 	sp.mu.Lock()
-	targets := sp.collectBypassChecksLocked(live, epochs)
-	sp.mu.Unlock()
-
-	for _, c := range targets {
-		drifted := c.needsHeal
-		if !drifted {
-			procs, err := sp.s.paneForegroundWithTimeout(ctx, c.pane, c.kind)
-			if err != nil || len(procs) == 0 {
-				continue // transient: re-evaluate on a later tick
-			}
-			argv := procs[0].args
-			if len(argv) == 0 {
-				continue
-			}
-			drifted = liveArgvMissingBypass(c.kind, argv)
-			if !drifted {
-				sp.mu.Lock()
-				sp.bypassVerified[c.pane] = c.epoch
-				sp.mu.Unlock()
-				continue
-			}
-			log.Printf("bypass self-heal: stripped launch flags on worker %s (%s, pane=%s, status=%s, argv=%q)", c.name, c.kind, c.pane, c.status, strings.Join(argv, " "))
-		}
-		if c.idle && c.session != "" {
-			sp.relaunchWorkerWithBypass(ctx, c.name, c.pane, c.kind, c.session)
-		} else {
-			sp.mu.Lock()
-			if sp.workerNeedsBypassRelaunch == nil {
-				sp.workerNeedsBypassRelaunch = map[string]bool{}
-			}
-			sp.workerNeedsBypassRelaunch[c.name] = true
-			sp.mu.Unlock()
-		}
+	if sp.bypassReconcileRunning {
+		sp.mu.Unlock()
+		return
 	}
+	targets := sp.collectBypassChecksLocked(live, epochs)
+	if len(targets) == 0 {
+		sp.mu.Unlock()
+		return
+	}
+	sp.bypassReconcileRunning = true
+	sp.mu.Unlock()
+	go sp.runBypassReconcile(targets)
+}
+
+func (sp *Super) runBypassReconcile(targets []bypassCheckTarget) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), bypassReconcileTimeout)
+	defer cancel()
+	defer func() {
+		sp.mu.Lock()
+		sp.bypassReconcileRunning = false
+		sp.mu.Unlock()
+	}()
+	for _, c := range targets {
+		if ctx.Err() != nil {
+			return
+		}
+		sp.reconcileOneBypass(ctx, c)
+	}
+}
+
+func (sp *Super) reconcileOneBypass(ctx context.Context, c bypassCheckTarget) {
+	drifted := c.needsHeal
+	var livePID int
+	if !drifted {
+		procs, err := sp.s.paneForegroundWithTimeout(ctx, c.pane, c.kind)
+		if err != nil || len(procs) == 0 {
+			return // transient: re-evaluate on a later tick
+		}
+		argv := procs[0].args
+		livePID = procs[0].pid
+		if len(argv) == 0 {
+			return
+		}
+		drifted = liveArgvMissingBypass(c.kind, argv)
+		if !drifted {
+			now := sp.now()
+			sp.mu.Lock()
+			// Same process identity on a still-current generation: refresh the
+			// stamp and clear any failure/relaunch counters for this worker.
+			if sp.st.Workers[c.name] != nil && !sp.st.Workers[c.name].Ended {
+				sp.bypassVerified[c.pane] = bypassVerifyStamp{epoch: c.epoch, procPID: livePID, verifiedAt: now}
+				delete(sp.bypassRelaunchAttempts, c.name)
+			}
+			sp.mu.Unlock()
+			return
+		}
+		log.Printf("bypass self-heal: stripped launch flags on worker %s (%s, pane=%s, status=%s, pid=%d)", c.name, c.kind, c.pane, c.status, livePID)
+	}
+	if c.idle && c.session != "" {
+		sp.relaunchWorkerWithBypass(ctx, c.name, c.pane, c.kind, c.session)
+		return
+	}
+	sp.mu.Lock()
+	sp.workerNeedsBypassRelaunch[c.name] = true
+	sp.mu.Unlock()
 }
 
 func (s *Server) paneForegroundWithTimeout(ctx context.Context, pane, kind string) ([]proc, error) {
@@ -207,7 +272,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 	now := sp.now()
 	sp.mu.Lock()
 	w := sp.st.Workers[name]
-	if w == nil || w.Ended || w.Stopped || w.PaneID != oldPane || !sp.workerEligibleForBypassHealLocked(w) {
+	if w == nil || w.Ended || w.Stopped || w.stopping || w.PaneID != oldPane || !sp.workerEligibleForBypassHealLocked(w) {
 		sp.mu.Unlock()
 		return false
 	}
@@ -219,10 +284,13 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 		sp.mu.Unlock()
 		return false
 	}
-	if sp.bypassRelaunching == nil {
-		sp.bypassRelaunching = map[string]bool{}
+	if sp.bypassRelaunchAttempts[name] >= bypassRelaunchMaxAttempts {
+		log.Printf("bypass self-heal: worker %s reached %d relaunch attempts; giving up until flags verify intact", name, bypassRelaunchMaxAttempts)
+		sp.mu.Unlock()
+		return false
 	}
 	sp.bypassRelaunching[name] = true
+	sp.bypassRelaunchAttempts[name] = sp.bypassRelaunchAttempts[name] + 1
 	sp.bypassRelaunchAt[name] = now
 	delete(sp.workerNeedsBypassRelaunch, name)
 	wsID, cwd, machine := w.WorkspaceID, w.Cwd, w.Machine
@@ -253,6 +321,8 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 		args = appendClaudeAllowedTools(args, canon, sp.machineBin(m))
 	}
 
+	// The detached reconciliation context owns the full launch budget: never
+	// derive it from a tick deadline.
 	lctx, lcancel := context.WithTimeout(ctx, bypassRelaunchTimeout)
 	newPane, newWS, err := sp.s.startAgentAs(lctx, machine, canon, name, cwd, name, nil, args)
 	lcancel()
@@ -260,35 +330,55 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 	var he *HerdrError
 	if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
 		log.Printf("bypass self-heal: relaunch worker %s failed (kind=%s session=%s): %v", name, canon, sessionID, err)
-		sp.mu.Lock()
-		if sp.workerNeedsBypassRelaunch == nil {
-			sp.workerNeedsBypassRelaunch = map[string]bool{}
+		// The old workspace is already gone: do not leak the replacement when
+		// the agent start created one before failing.
+		if newWS != "" && newWS != wsID {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), bypassCloseTimeout)
+			if cerr := sp.s.herdr.Call(cleanupCtx, "workspace.close", map[string]any{"workspace_id": newWS}, nil); cerr != nil && !notFound(cerr) {
+				log.Printf("bypass self-heal: close failed-launch workspace %s for %s: %v", newWS, name, cerr)
+			}
+			cleanupCancel()
 		}
+		sp.mu.Lock()
 		sp.workerNeedsBypassRelaunch[name] = true
 		sp.mu.Unlock()
 		return false
 	}
 
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	cur := sp.st.Workers[name]
-	if cur == nil || cur.Ended {
+	workerGone := cur == nil || cur.Ended || cur.Stopped || cur.stopping
+	if !workerGone {
+		if newPane != "" {
+			delete(sp.bypassVerified, oldPane)
+			cur.PaneID = newPane
+			// The replacement pane starts untrusted until its argv is probed.
+			sp.s.herdr.RememberRun(newPane, wModel, wEffort)
+			go sp.s.raiseWorkerPaneOOMScoreAdj(context.WithoutCancel(ctx), newPane, name)
+		}
+		if newWS != "" {
+			cur.WorkspaceID = newWS
+		}
+		cur.Session = sessionID
+		cur.Status = "idle"
+		if he != nil && he.Code == "agent_not_ready" {
+			cur.Status = "blocked"
+		}
+		sp.changed()
+	}
+	sp.mu.Unlock()
+	if workerGone && newWS != "" && newWS != wsID {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), bypassCloseTimeout)
+		if cerr := sp.s.herdr.Call(cleanupCtx, "workspace.close", map[string]any{"workspace_id": newWS}, nil); cerr != nil && !notFound(cerr) {
+			log.Printf("bypass self-heal: close post-stop workspace %s for %s: %v", newWS, name, cerr)
+		}
+		cleanupCancel()
 		return false
 	}
-	if newPane != "" {
-		delete(sp.bypassVerified, oldPane)
-		cur.PaneID = newPane
+	if workerGone {
+		return false
 	}
-	if newWS != "" {
-		cur.WorkspaceID = newWS
-	}
-	cur.Session = sessionID
-	cur.Status = "idle"
-	if he != nil && he.Code == "agent_not_ready" {
-		cur.Status = "blocked"
-	}
-	sp.changed()
-	log.Printf("bypass self-heal: relaunched worker %s with full launch flags (pane=%s session=%s)", name, cur.PaneID, sessionID)
+	log.Printf("bypass self-heal: relaunched worker %s with full launch flags (pane=%s session=%s)", name, newPane, sessionID)
 	return true
 }
 

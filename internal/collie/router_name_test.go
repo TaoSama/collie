@@ -24,6 +24,7 @@ type fakeHerdr struct {
 	paneGetError     *HerdrError
 	agentGetError    *HerdrError
 	processInfoError *HerdrError
+	readError        *HerdrError
 	promptError      *HerdrError
 	createError      *HerdrError
 	startError       *HerdrError
@@ -51,8 +52,13 @@ type fakePane struct {
 	scrollback    uint64
 	shellPID      int
 	foregroundPID int
-	emptyName     bool
-	launchPending bool
+	// foregroundName/foregroundArgv customize the pane.process_info foreground
+	// agent; when empty, the response carries a pid-only process like older
+	// herdr versions.
+	foregroundName string
+	foregroundArgv []string
+	emptyName      bool
+	launchPending  bool
 	// sim makes the pane an agent with an input box: its screen shows what
 	// it took (said) above what is typed (box). drop counts make it lose
 	// prompts or Enters; quiet ones take a message without changing state.
@@ -280,11 +286,21 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p == nil {
 			return nil, &HerdrError{Code: "pane_not_found"}
 		}
+		proc := map[string]any{"pid": p.foregroundPID}
+		if p.foregroundName != "" {
+			proc["name"] = p.foregroundName
+		}
+		if p.foregroundArgv != nil {
+			proc["argv"] = p.foregroundArgv
+		}
 		return map[string]any{"process_info": map[string]any{
 			"pane_id": pane, "shell_pid": p.shellPID,
-			"foreground_processes": []map[string]int{{"pid": p.foregroundPID}},
+			"foreground_processes": []map[string]any{proc},
 		}}, nil
 	case "pane.read":
+		if f.readError != nil {
+			return nil, f.readError
+		}
 		p := f.panes[str("pane_id")]
 		if p == nil {
 			return nil, &HerdrError{Code: "pane_not_found"}
@@ -436,9 +452,9 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		lastScreen: map[string]screenMark{}, transcripts: map[string]*transcript{}, noAgent: map[string]time.Time{},
 		unanswered:   map[string]time.Time{},
 		workerMissed: map[string]int{}, workerMissingSince: map[string]time.Time{}, workerSeenLive: map[string]bool{},
-		bypassVerified: map[string]uint64{}, workerNeedsBypassRelaunch: map[string]bool{},
+		bypassVerified: map[string]bypassVerifyStamp{}, workerNeedsBypassRelaunch: map[string]bool{},
 		bypassRelaunching: map[string]bool{}, bypassRelaunchAt: map[string]time.Time{},
-		postReportScreen: map[string]postReportScreenTrack{}}
+		bypassRelaunchAttempts: map[string]int{}}
 	srv.sup = sp
 	t.Cleanup(func() { sp.routerFilesWG.Wait() })
 	return sp

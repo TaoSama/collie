@@ -2,36 +2,11 @@ package collie
 
 import (
 	"context"
-	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
-
-// nameTakenCandidate is one parsed entry from herdr's `agent_name_taken`
-// error message (e.g. "foo is already used; candidates: terminal_id=... pane_id=...").
-type nameTakenCandidate struct {
-	TerminalID  string `json:"terminal_id,omitempty"`
-	PaneID      string `json:"pane_id,omitempty"`
-	WorkspaceID string `json:"workspace_id,omitempty"`
-	TabID       string `json:"tab_id,omitempty"`
-	Cwd         string `json:"cwd,omitempty"`
-	Status      string `json:"status,omitempty"`
-}
-
-// startAgentAnchor carries a worker's prior pane/workspace/session anchor into
-// launch so `agent_name_taken` can distinguish a still-alive original pane
-// (safe to re-bind) from a dead binding or an unrelated live agent.
-type startAgentAnchor struct {
-	paneID    string
-	wsID      string
-	sessionID string
-	resume    bool
-}
-
-var nameTakenKeyRe = regexp.MustCompile(`(?i)\b(terminal_id|pane_id|workspace_id|tab_id|cwd|status)=`)
 
 func isActiveAgentStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
@@ -156,34 +131,9 @@ func (s *Server) workerTranscriptModTime(kind, session, paneID, cwd string) (tim
 	canon := canonicalKind(kind)
 	path, _ := s.findTranscript(canon, "id", session, "", cwd)
 	if path == "" {
-		localPane, _ := split(paneID)
-		if localPane != "" {
-			path, _ = s.findTranscript(canon, "", session, localPane, cwd)
-		}
-	}
-	if path == "" {
 		return time.Time{}, false
 	}
 	return fileModTimeWithFull(path)
-}
-
-// panesOnMachine lists panes on one machine. An empty machine means the
-// hub's local herdr.
-func (h *Herdr) panesOnMachine(ctx context.Context, machine string) ([]Pane, error) {
-	panes, err := h.Panes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if machine == "" {
-		return panes, nil
-	}
-	var out []Pane
-	for _, p := range panes {
-		if machineOf(p.ID) == machine {
-			out = append(out, p)
-		}
-	}
-	return out, nil
 }
 
 // checkPaneLiveness performs a lightweight cross-check before treating a
@@ -197,7 +147,10 @@ func (s *Server) checkPaneLiveness(ctx context.Context, paneID, kind, session, c
 	}
 	machine := machineOf(paneID)
 	title := strings.TrimSpace(fallbackTitle)
-	if panes, err := s.herdr.panesOnMachine(ctx, machine); err == nil {
+	// Only a list the machine actually answered can prove anything: an
+	// unanswered aggregated list (a restarting remote node) falls through to
+	// the point reads below instead of being treated as an empty machine.
+	if panes, answered, err := s.herdr.PanesListed(ctx, machine); err == nil && answered[machine] {
 		for _, p := range panes {
 			if p.ID != paneID {
 				continue
@@ -216,8 +169,6 @@ func (s *Server) checkPaneLiveness(ctx context.Context, paneID, kind, session, c
 			}
 			break
 		}
-		// An empty aggregated list (common for a restarting remote node) is
-		// not proof of death: fall through to point reads below.
 	}
 	var screen string
 	if rr, err := s.herdr.Read(ctx, paneID, "detection", "text", 0); err == nil {
@@ -227,6 +178,11 @@ func (s *Server) checkPaneLiveness(ctx context.Context, paneID, kind, session, c
 		}
 	} else if notFound(err) {
 		return false, ""
+	} else {
+		// A timeout or connection reset is not evidence of death: the pane may
+		// be alive behind a momentarily unreachable node. Keep the worker and
+		// let a later conclusive probe decide.
+		return true, "pane.read inconclusive"
 	}
 	if !transcriptSince.IsZero() {
 		if mtime, ok := s.workerTranscriptModTime(kind, session, paneID, cwd); ok && mtime.After(transcriptSince) {
@@ -241,292 +197,16 @@ func (s *Server) checkPaneLiveness(ctx context.Context, paneID, kind, session, c
 
 // parseNameTakenCandidates parses candidate metadata from herdr's
 // `agent_name_taken` error text. Remote IDs are suffixed with "@machine".
-func parseNameTakenCandidates(msg, machine string) []nameTakenCandidate {
-	if msg == "" {
-		return nil
-	}
-	sub := msg
-	if idx := strings.Index(strings.ToLower(sub), "candidates:"); idx >= 0 {
-		sub = sub[idx+len("candidates:"):]
-	}
-	locs := nameTakenKeyRe.FindAllStringSubmatchIndex(sub, -1)
-	if len(locs) == 0 {
-		return nil
-	}
-	var out []nameTakenCandidate
-	seenKeys := map[string]bool{}
-	var cur nameTakenCandidate
-	hasField := false
-	flush := func() {
-		if !hasField {
-			return
-		}
-		if cur.PaneID != "" && machine != "" && !strings.Contains(cur.PaneID, "@") {
-			cur.PaneID = join(cur.PaneID, machine)
-		}
-		if cur.WorkspaceID != "" && machine != "" && !strings.Contains(cur.WorkspaceID, "@") {
-			cur.WorkspaceID = join(cur.WorkspaceID, machine)
-		}
-		if cur.TabID != "" && machine != "" && !strings.Contains(cur.TabID, "@") {
-			cur.TabID = join(cur.TabID, machine)
-		}
-		dup := false
-		for _, prev := range out {
-			if prev.PaneID == cur.PaneID && prev.WorkspaceID == cur.WorkspaceID && prev.TerminalID == cur.TerminalID {
-				dup = true
-				break
-			}
-		}
-		if !dup && (cur.PaneID != "" || cur.WorkspaceID != "" || cur.TabID != "") {
-			out = append(out, cur)
-		}
-		cur = nameTakenCandidate{}
-		seenKeys = map[string]bool{}
-		hasField = false
-	}
-	for i, loc := range locs {
-		key := strings.ToLower(sub[loc[2]:loc[3]])
-		valStart := loc[1]
-		valEnd := len(sub)
-		if i+1 < len(locs) {
-			valEnd = locs[i+1][0]
-		}
-		val := strings.TrimSpace(sub[valStart:valEnd])
-		val = strings.TrimRight(val, ",;| \t\r\n")
-		val = strings.TrimSpace(val)
-		if seenKeys[key] {
-			flush()
-		}
-		seenKeys[key] = true
-		hasField = true
-		switch key {
-		case "terminal_id":
-			cur.TerminalID = val
-		case "pane_id":
-			cur.PaneID = val
-		case "workspace_id":
-			cur.WorkspaceID = val
-		case "tab_id":
-			cur.TabID = val
-		case "cwd":
-			cur.Cwd = val
-		case "status":
-			cur.Status = val
-		}
-	}
-	flush()
-	return out
-}
 
-func appendUniqueWorkspace(list []string, wsIDs ...string) []string {
-	out := append([]string(nil), list...)
-	for _, ws := range wsIDs {
-		ws = strings.TrimSpace(ws)
-		if ws == "" {
-			continue
-		}
-		exists := false
-		for _, prev := range out {
-			if prev == ws {
-				exists = true
-				break
-			}
-		}
-		if !exists {
-			out = append(out, ws)
-		}
+func (sp *Super) invalidateBypassVerificationLocked(pane string) {
+	if pane != "" {
+		delete(sp.bypassVerified, pane)
 	}
-	return out
-}
-
-func sameCleanPath(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return false
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
-}
-
-func candidateMatchesAnchor(cand nameTakenCandidate, candKind, candSession, wantKind, wantCwd string, anchor startAgentAnchor) bool {
-	if cand.PaneID == "" {
-		return false
-	}
-	if anchor.sessionID != "" && candSession != "" && anchor.sessionID != candSession {
-		return false
-	}
-	if candKind != "" && wantKind != "" && canonicalKind(candKind) != canonicalKind(wantKind) {
-		return false
-	}
-	if anchor.paneID != "" && cand.PaneID == anchor.paneID {
-		return true
-	}
-	if anchor.sessionID != "" && candSession != "" && candSession == anchor.sessionID {
-		return true
-	}
-	if anchor.resume && (cand.Cwd == "" || wantCwd == "" || sameCleanPath(cand.Cwd, wantCwd)) {
-		return true
-	}
-	return false
-}
-
-// resolveAgentNameTaken inspects `agent_name_taken` candidates returned by
-// herdr. If a candidate points to the still-alive original pane / same
-// session, it signals a lossless re-bind (skipping duplicate agent.start). If
-// all candidates are dead stale bindings (e.g. status=Unknown after process
-// exit), it closes those workspaces to release the name so the caller can
-// retry once. Unrelated live agents are never hijacked or killed.
-func (s *Server) resolveAgentNameTaken(ctx context.Context, machine, herdrKind, name, cwd, newPaneID, newWSID string, anchor startAgentAnchor, he *HerdrError) (rebindPane, rebindWS string, rebound bool, retryStart bool) {
-	if s == nil || s.herdr == nil || he == nil {
-		return "", "", false, false
-	}
-	candidates := parseNameTakenCandidates(he.Message, machine)
-	agents, _ := s.herdr.Agents(ctx)
-	agentByPane := make(map[string]Agent, len(agents))
-	for _, a := range agents {
-		if a.PaneID != "" {
-			agentByPane[a.PaneID] = a
-		}
-		if len(candidates) == 0 && a.Name != nil && *a.Name == name && machineOf(a.PaneID) == machine {
-			if a.PaneID == newPaneID || a.WorkspaceID == newWSID {
-				continue
-			}
-			candidates = append(candidates, nameTakenCandidate{
-				PaneID:      a.PaneID,
-				WorkspaceID: a.WorkspaceID,
-				Cwd:         deref(a.Cwd),
-				Status:      a.AgentStatus,
-			})
-		}
-	}
-	if len(candidates) == 0 {
-		return "", "", false, false
-	}
-
-	paneByID := map[string]Pane{}
-	panesListed := false
-	if panes, err := s.herdr.panesOnMachine(ctx, machine); err == nil {
-		panesListed = true
-		for _, p := range panes {
-			paneByID[p.ID] = p
-		}
-	}
-
-	now := time.Now()
-	var deadWS []string
-	var hasUnrelatedLive bool
-	for _, c := range candidates {
-		if (c.PaneID != "" && c.PaneID == newPaneID) || (c.WorkspaceID != "" && c.WorkspaceID == newWSID) {
-			continue
-		}
-		var candKind, candSession, candTitle string
-		if ag, ok := agentByPane[c.PaneID]; ok {
-			if c.WorkspaceID == "" {
-				c.WorkspaceID = ag.WorkspaceID
-			}
-			if c.Cwd == "" {
-				c.Cwd = deref(ag.Cwd)
-			}
-			candKind = deref(ag.Agent)
-			if ag.Session != nil {
-				candSession = sessionID(ag.Session.Kind, ag.Session.Value)
-			}
-			candTitle = ag.TerminalTitle
-		}
-		paneExists := true
-		_, knownAgent := agentByPane[c.PaneID]
-		// The authoritative agent list already proves a pane exists, even when
-		// a machine's aggregated pane list comes back empty (a remote-node
-		// topology where Panes omits that machine).
-		if !knownAgent && panesListed && c.PaneID == "" && c.WorkspaceID != "" {
-			for _, p := range paneByID {
-				if p.WorkspaceID == c.WorkspaceID {
-					c.PaneID = p.ID
-					break
-				}
-			}
-		}
-		if panesListed && c.PaneID != "" {
-			if p, ok := paneByID[c.PaneID]; ok {
-				if c.WorkspaceID == "" {
-					c.WorkspaceID = p.WorkspaceID
-				}
-				if c.Cwd == "" {
-					c.Cwd = deref(p.Cwd)
-				}
-				if candKind == "" {
-					candKind = deref(p.Agent)
-				}
-				if pt := strings.TrimSpace(deref(p.Title)); pt != "" {
-					candTitle = pt
-				}
-			} else if !knownAgent {
-				// The pane list omitted a pane the agent list did not mention
-				// either: confirm with a point lookup before declaring it gone,
-				// since aggregated lists can miss a restarting machine.
-				if _, perr := s.herdr.Pane(ctx, c.PaneID); perr != nil {
-					paneExists = false
-				}
-			}
-		}
-
-		alive := false
-		if paneExists && c.PaneID != "" {
-			// The agent list is authoritative: when it binds a recognized agent
-			// to this pane with an active status, the pane is alive even if the
-			// terminal has no distinctive TUI content yet (or the aggregated
-			// pane list is empty on a restarting remote node).
-			if ag, known := agentByPane[c.PaneID]; known && candKind != "" && isActiveAgentStatus(ag.AgentStatus) {
-				alive = true
-			} else if isActiveAgentStatus(c.Status) && candKind != "" {
-				alive = true
-			} else {
-				checkSess := candSession
-				if checkSess == "" && (anchor.paneID == "" || c.PaneID == anchor.paneID) {
-					checkSess = anchor.sessionID
-				}
-				alive, _ = s.checkPaneLiveness(ctx, c.PaneID, firstNonEmpty(candKind, herdrKind), checkSess, firstNonEmpty(c.Cwd, cwd), candTitle, now.Add(-60*time.Second))
-			}
-		}
-		if alive {
-			if candidateMatchesAnchor(c, candKind, candSession, herdrKind, cwd, anchor) {
-				return c.PaneID, c.WorkspaceID, true, false
-			}
-			hasUnrelatedLive = true
-			continue
-		}
-		if c.WorkspaceID != "" && c.WorkspaceID != newWSID {
-			deadWS = appendUniqueWorkspace(deadWS, c.WorkspaceID)
-		}
-	}
-	if hasUnrelatedLive || len(deadWS) == 0 {
-		return "", "", false, false
-	}
-
-	closedAny := false
-	for _, ws := range deadWS {
-		closeCtx, closeCancel := context.WithTimeout(ctx, 5*time.Second)
-		cerr := s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
-		closeCancel()
-		if cerr == nil || notFound(cerr) {
-			closedAny = true
-			log.Printf("startAgent %s: closed stale agent_name_taken workspace %s", name, ws)
-		} else {
-			log.Printf("startAgent %s: failed to close stale workspace %s: %v", name, ws, cerr)
-		}
-	}
-	if closedAny {
-		for _, c := range candidates {
-			if c.PaneID != "" {
-				s.herdr.forgetRememberedName(c.PaneID, name)
-			}
-		}
-	}
-	return "", "", false, closedAny
 }
 
 // clearWorkerHardeningStateLocked drops every per-worker runtime map owned by
-// the liveness/bypass/post-report hardening when a worker is stopped or
-// deleted, so stale keys never accumulate across worker generations.
+// the liveness/bypass hardening when a worker is stopped or deleted, so stale
+// keys never accumulate across worker generations.
 func (sp *Super) clearWorkerHardeningStateLocked(name string) {
 	if sp == nil || name == "" {
 		return
@@ -537,7 +217,10 @@ func (sp *Super) clearWorkerHardeningStateLocked(name string) {
 	delete(sp.workerNeedsBypassRelaunch, name)
 	delete(sp.bypassRelaunching, name)
 	delete(sp.bypassRelaunchAt, name)
-	delete(sp.postReportScreen, name)
+	delete(sp.bypassRelaunchAttempts, name)
+	if w := sp.st.Workers[name]; w != nil {
+		sp.invalidateBypassVerificationLocked(w.PaneID)
+	}
 }
 
 // reconcileNameTakenLaunch responds to an agent_name_taken launch failure.
@@ -546,26 +229,3 @@ func (sp *Super) clearWorkerHardeningStateLocked(name string) {
 // name is held by an unrelated live agent (the caller then suggests another
 // name). On a retry, a returned agent_not_ready error is a normal outcome:
 // the agent is up and sitting on a dialog.
-func (sp *Super) reconcileNameTakenLaunch(ctx context.Context, machine, kind, name, cwd string, alias *LauncherAlias, args []string, resume, failedPane, failedWS string, he *HerdrError) (paneID, wsID string, ok bool, err error) {
-	anchor := startAgentAnchor{paneID: failedPane, wsID: failedWS, sessionID: resume, resume: resume != ""}
-	rebindPane, rebindWS, rebound, retryStart := sp.s.resolveAgentNameTaken(ctx, machine, kinds[kind], name, cwd, failedPane, failedWS, anchor, he)
-	if rebound {
-		if failedWS != "" && failedWS != rebindWS {
-			closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = sp.closeWorkspace(closeCtx, failedWS)
-			cancel()
-		}
-		sp.s.herdr.Remember(rebindPane, name)
-		return rebindPane, rebindWS, true, nil
-	}
-	if !retryStart {
-		return failedPane, failedWS, false, he
-	}
-	if failedWS != "" {
-		closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_ = sp.closeWorkspace(closeCtx, failedWS)
-		cancel()
-	}
-	newPane, newWS, retryErr := sp.s.startAgentAs(ctx, machine, kinds[kind], name, cwd, name, alias, args)
-	return newPane, newWS, true, retryErr
-}

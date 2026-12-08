@@ -85,19 +85,19 @@ type Super struct {
 	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
 	closingRetiredRouters  map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
-	routerRun                *[2]string
-	routerLaunched           *routerLaunch                 // where and how the running router was started
-	rsync                    routerSync                    // the router folder's mirror on that computer
-	handover                 *handover                     // set while the router writes its memory before a fresh session
-	dream                    *dreamRun                     // set while Collie sleeps and a dream session tidies its memory
-	wb                       *workbench                    // the workbench: modules the human pins, and what agents may read of them
-	lastTrust                map[string]string             // pane → most recently submitted trust dialog signature
-	lastAutoApprove          map[string]autoApproveAttempt // pane → most recent command auto-approve attempt
-	lastAnswer               map[string]time.Time          // pane → when a dialog there was just answered
-	lastScreen               map[string]screenMark
-	transcripts              map[string]*transcript
-	workerReportState        map[string]workerReportTrack // worker → latest report and subsequent activity
-	noAgent                  map[string]time.Time         // worker → since when its pane has had no agent in it
+	routerRun         *[2]string
+	routerLaunched    *routerLaunch                 // where and how the running router was started
+	rsync             routerSync                    // the router folder's mirror on that computer
+	handover          *handover                     // set while the router writes its memory before a fresh session
+	dream             *dreamRun                     // set while Collie sleeps and a dream session tidies its memory
+	wb                *workbench                    // the workbench: modules the human pins, and what agents may read of them
+	lastTrust         map[string]string             // pane → most recently submitted trust dialog signature
+	lastAutoApprove   map[string]autoApproveAttempt // pane → most recent command auto-approve attempt
+	lastAnswer        map[string]time.Time          // pane → when a dialog there was just answered
+	lastScreen        map[string]screenMark
+	transcripts       map[string]*transcript
+	workerReportState map[string]workerReportTrack // worker → latest report and subsequent activity
+	noAgent           map[string]time.Time         // worker → since when its pane has had no agent in it
 
 	// workerMissed counts consecutive ticks where a settled worker was absent
 	// from the live agent list; it absorbs single-frame herdr/tunnel glitches.
@@ -119,10 +119,8 @@ type Super struct {
 	workerNeedsBypassRelaunch map[string]bool
 	bypassRelaunching         map[string]bool
 	bypassRelaunchAt          map[string]time.Time
-	// postReportScreen tracks terminal activity after each `collie report` so
-	// duplicate turn-closed notices are suppressed only when no real work
-	// happened after the report.
-	postReportScreen map[string]postReportScreenTrack
+	bypassRelaunchAttempts    map[string]int
+	bypassReconcileRunning    bool
 
 	unanswered              map[string]time.Time // machine → since when it hasn't answered the tick's list
 	workerSpawnCancels      map[string]workerSpawnHandle
@@ -209,7 +207,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		workerNeedsBypassRelaunch: map[string]bool{},
 		bypassRelaunching:         map[string]bool{},
 		bypassRelaunchAt:          map[string]time.Time{},
-		postReportScreen:          map[string]postReportScreenTrack{},
+		bypassRelaunchAttempts:    map[string]int{},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {

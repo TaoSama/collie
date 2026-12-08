@@ -249,6 +249,10 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 		sp.mu.Unlock()
 		return false
 	}
+	// Recovery binds a different live pane: any argv verification recorded for
+	// the pre-recovery pane must not follow the worker, and the replacement
+	// pane starts unverified until the next reconciliation probes it.
+	sp.invalidateBypassVerificationLocked(cur.PaneID)
 	cur.PaneID = match.paneID
 	if match.wsID != "" {
 		cur.WorkspaceID = match.wsID

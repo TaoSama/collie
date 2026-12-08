@@ -99,57 +99,6 @@ func TestRelaunchWorkerWithBypassGuards(t *testing.T) {
 	}
 }
 
-func TestInspectScreenPostReportTools(t *testing.T) {
-	reportOnly := "output\n⏺ Bash(collie report --worker worker)\n❯ "
-	saw, toolAfter, _ := inspectScreenPostReportTools(reportOnly)
-	if !saw || toolAfter {
-		t.Fatalf("a closing report screen: saw=%v toolAfter=%v, want true/false", saw, toolAfter)
-	}
-	continued := reportOnly + "\n⏺ Bash(go test ./...)"
-	saw, toolAfter, last := inspectScreenPostReportTools(continued)
-	if !saw || !toolAfter || last == "" {
-		t.Fatalf("a tool call below the report proves continued work: saw=%v toolAfter=%v last=%q", saw, toolAfter, last)
-	}
-}
-
-func TestWorkerCompletionMaySettle(t *testing.T) {
-	sp := newRouterTestSuper(t, newFakeHerdr(t))
-	now := time.Now()
-	w := &Worker{Name: "w", ReportAt: now.Add(-10 * time.Second)}
-
-	// No screen evidence yet: the legacy fixed grace window stays the fallback.
-	if sp.workerCompletionMaySettleLocked(w, now) {
-		t.Fatal("inside the fixed grace with no evidence, the completion must wait")
-	}
-	later := now.Add(workerReportGrace + time.Second)
-	if !sp.workerCompletionMaySettleLocked(w, later) {
-		t.Fatal("past the fixed grace with no evidence, the completion may settle")
-	}
-
-	// A screen showing only the closing report keeps holding the completion,
-	// but only inside the fixed grace window.
-	sp.resetPostReportTrack("w", now)
-	sp.observePostReportScreenLocked("w", "⏺ Bash(collie report --worker w)\n❯ ", now)
-	if sp.workerCompletionMaySettleLocked(w, now.Add(30*time.Second)) {
-		t.Fatal("a confirmed closing report must suppress duplicate completion within the grace window")
-	}
-	if !sp.workerCompletionMaySettleLocked(w, now.Add(200*time.Second)) {
-		t.Fatal("the fixed grace window is a hard safety cap on the hold")
-	}
-
-	// A new tool call after the report releases it regardless of elapsed time.
-	sp.observePostReportScreenLocked("w", "⏺ Bash(collie report --worker w)\n⏺ Bash(git status)", now)
-	if !sp.workerCompletionMaySettleLocked(w, now) {
-		t.Fatal("real work after the report must release the completion")
-	}
-
-	// A worker that never reported always settles.
-	w.ReportAt = time.Time{}
-	if !sp.workerCompletionMaySettleLocked(w, now) {
-		t.Fatal("workers without a report always settle")
-	}
-}
-
 func TestShouldDrainWorker(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	now := time.Now()
@@ -329,7 +278,8 @@ func TestBypassVerificationInvalidatesOnReconnectEpoch(t *testing.T) {
 	if epoch == 0 {
 		t.Fatal("the local herdr should have a nonzero attachment epoch")
 	}
-	sp.bypassVerified[pane] = epoch
+	now := sp.now()
+	sp.bypassVerified[pane] = bypassVerifyStamp{epoch: epoch, procPID: 41, verifiedAt: now}
 	if targets := sp.collectBypassChecksLocked(live, sp.s.herdr.paneEpochs()); len(targets) != 0 {
 		t.Fatalf("a pane verified at the current epoch must be skipped, got %+v", targets)
 	}
@@ -342,5 +292,71 @@ func TestBypassVerificationInvalidatesOnReconnectEpoch(t *testing.T) {
 	targets := sp.collectBypassChecksLocked(live, sp.s.herdr.paneEpochs())
 	if len(targets) != 1 || targets[0].pane != pane {
 		t.Fatalf("epoch bump must force re-verification, got %+v", targets)
+	}
+
+	// An unknown (zero) epoch never hits the cache, even with a stamp present.
+	zeroEpochs := map[string]uint64{"": 0}
+	if targets := sp.collectBypassChecksLocked(live, zeroEpochs); len(targets) != 1 {
+		t.Fatalf("a zero machine epoch must force re-verification, got %+v", targets)
+	}
+
+	// A stamp older than the TTL is stale even when the epoch never changed.
+	sp.bypassVerified[pane] = bypassVerifyStamp{epoch: sp.s.herdr.paneEpochs()[""], procPID: 41, verifiedAt: now.Add(-bypassVerifyTTL - time.Second)}
+	if targets := sp.collectBypassChecksLocked(live, sp.s.herdr.paneEpochs()); len(targets) != 1 {
+		t.Fatalf("an expired verification TTL must force re-verification, got %+v", targets)
+	}
+}
+
+func TestBypassVerificationRecordsStampAndCapsRelaunches(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("w1", "one", "worker", "claude", "/repo")
+	p := f.panes[pane]
+	p.status = "idle"
+	p.foregroundPID = 41
+	p.foregroundName = "claude"
+	p.foregroundArgv = []string{"claude", "--dangerously-skip-permissions", "--resume", "sess-1"}
+	w := &Worker{Name: "worker", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: pane, WorkspaceID: "w1", Cwd: "/repo", Session: "sess-1"}
+	sp.st.Workers[w.Name] = w
+	live := map[string]liveAgent{w.Name: {Pane: pane, Status: "idle", Kind: "claude", Session: "sess-1"}}
+	targets := sp.collectBypassChecksLocked(live, sp.s.herdr.paneEpochs())
+	if len(targets) != 1 {
+		t.Fatalf("an unverified pane must be checked, got %+v", targets)
+	}
+	sp.reconcileOneBypass(context.Background(), targets[0])
+	stamp, ok := sp.bypassVerified[pane]
+	if !ok || stamp.procPID != 41 || stamp.epoch == 0 {
+		t.Fatalf("intact argv must record a verification stamp, got %+v ok=%v", stamp, ok)
+	}
+	if sp.collectBypassChecksLocked(live, sp.s.herdr.paneEpochs()) != nil {
+		t.Fatal("a freshly verified pane must not be re-targeted")
+	}
+
+	// A herdr restart reuses the same pane id but restores a bare resume command
+	// under a new process: the epoch bump invalidates the stamp and drift is
+	// detected again. A relaunch attempt is consumed; the attempt cap prevents
+	// an endless close/relaunch loop.
+	sp.s.herdr.BumpLocalEpoch()
+	p.foregroundPID = 99
+	p.foregroundArgv = []string{"claude", "--resume", "sess-1"}
+	sp.bypassRelaunchAt[w.Name] = time.Time{} // do not fight the cooldown here
+	targets = sp.collectBypassChecksLocked(live, sp.s.herdr.paneEpochs())
+	if len(targets) != 1 {
+		t.Fatalf("drift must re-target the pane, got %+v", targets)
+	}
+	if !sp.relaunchWorkerWithBypass(context.Background(), w.Name, pane, "claude", "sess-1") {
+		t.Fatal("the first drift relaunch should proceed")
+	}
+	if got := sp.bypassRelaunchAttempts[w.Name]; got != 1 {
+		t.Fatalf("relaunch attempts = %d, want 1", got)
+	}
+	startsAfterRelaunch := f.count("agent.start")
+	sp.bypassRelaunchAt[w.Name] = time.Time{}
+	sp.bypassRelaunchAttempts[w.Name] = bypassRelaunchMaxAttempts
+	if sp.relaunchWorkerWithBypass(context.Background(), w.Name, w.PaneID, "claude", "sess-1") {
+		t.Fatal("relaunches past the attempt cap must be refused")
+	}
+	if f.count("agent.start") != startsAfterRelaunch {
+		t.Fatal("a capped relaunch must not touch herdr")
 	}
 }

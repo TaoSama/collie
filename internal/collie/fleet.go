@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,16 +11,18 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
 // A Machine is one computer whose herdr Collie can drive: the hub's own
 // machine, or a computer whose node has dialed in (see node.go).
 type Machine struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	OS               string `json:"os,omitempty"`
-	Cores            int    `json:"cores,omitempty"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	OS    string `json:"os,omitempty"`
+	Cores int    `json:"cores,omitempty"`
 	// Version of collie it runs; "" for nodes from before v0.2.5.
 	Version          string `json:"version,omitempty"`
 	diagnostics      bool
@@ -101,8 +104,8 @@ func (h *Herdr) now() time.Time {
 }
 
 func newHerdr(socket, hostname, home string) *Herdr {
-	return &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, Local: true, socket: socket, conn: &herdrConn{dial: unixDialer(socket)}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
+	h := &Herdr{
+		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, Local: true, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
 		remote:   map[string]*Machine{},
 		names:    map[string]string{},
 		named:    map[string]string{},
@@ -110,7 +113,42 @@ func newHerdr(socket, hostname, home string) *Herdr {
 		asks:     map[string]askCheck{},
 		unfolded: map[string]time.Time{},
 	}
+	h.local.conn.dial = h.localReconnectDialer(unixDialer(socket))
+	return h
 }
+
+// localReconnectDialer watches the local herdr socket lifecycle. A refused or
+// absent socket means the local herdr process is gone; the first successful
+// dial afterwards starts a fresh attachment generation, so cached per-pane
+// verification (e.g. permission-bypass flags) cannot survive a herdr restart
+// that reuses pane ids.
+func (h *Herdr) localReconnectDialer(dial func(ctx context.Context) (net.Conn, error)) func(ctx context.Context) (net.Conn, error) {
+	var down atomic.Bool
+	return func(ctx context.Context) (net.Conn, error) {
+		c, err := dial(ctx)
+		if err != nil {
+			if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+				down.Store(true)
+			}
+			return c, err
+		}
+		if down.Swap(false) {
+			h.bumpLocalEpoch()
+		}
+		return c, nil
+	}
+}
+
+// bumpLocalEpoch invalidates every state keyed by the local attachment
+// generation after the local herdr process comes back.
+func (h *Herdr) bumpLocalEpoch() {
+	h.mu.Lock()
+	h.local.epoch = machineEpoch.Add(1)
+	h.mu.Unlock()
+}
+
+// BumpLocalEpoch is the test seam for a local herdr restart.
+func (h *Herdr) BumpLocalEpoch() { h.bumpLocalEpoch() }
 
 // LoadNames restores remembered agent names and sets how to persist them.
 func (h *Herdr) LoadNames(m map[string]string, save func(map[string]string)) {

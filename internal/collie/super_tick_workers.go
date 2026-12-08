@@ -95,6 +95,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				}
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
+				// A restored pane may run a freshly spawned (bare) process under
+				// the same pane id: argv verification must start from scratch.
+				sp.invalidateBypassVerificationLocked(w.PaneID)
 				sp.workerSeenLive[w.Name] = true
 				delete(sp.workerMissed, w.Name)
 				delete(sp.workerMissingSince, w.Name)
@@ -133,6 +136,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				missingSince := sp.workerMissingSince[w.Name]
 				delete(sp.workerMissed, w.Name)
 				delete(sp.workerMissingSince, w.Name)
+				sp.invalidateBypassVerificationLocked(w.PaneID)
 				w.markEnded(missingSince)
 				w.Status = "gone"
 				w.Background = nil
@@ -317,24 +321,13 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.Background = newWorkerBackgroundWait(w, now)
 				}
 				fin = append(fin, workerTickResult{w: w})
-			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError) && (docTurn || sp.workerCompletionMaySettleLocked(w, now)):
+			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError):
 				if w.Conv == "" || sp.s.ext == nil {
 					// herdr can report completion before the agent paints its footer.
 					w.Background = newWorkerBackgroundWait(w, now)
 					sp.dirty = true
 				} else {
 					fin = append(fin, workerTickResult{w: w})
-				}
-			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError) && !(w.ConvTrigger != "" && isDocWorker(w)):
-				// The post-report gate is holding this completion. Arm the
-				// background wait so workerWaiting polls the terminal and feeds
-				// the post-report track; real post-report work then releases
-				// the notice early, otherwise the fixed grace window settles it.
-				// Document workers keep settling immediately: their answer goes
-				// back to the extension conversation, not a completion notice.
-				if w.Background == nil {
-					w.Background = newWorkerBackgroundWait(w, now)
-					sp.dirty = true
 				}
 			}
 		}

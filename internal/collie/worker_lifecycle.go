@@ -214,9 +214,6 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		// report suppresses the completion event.
 		w.Background = nil
 		sp.changed()
-		if !sp.workerCompletionMaySettleLocked(w, time.Now()) {
-			return
-		}
 	}
 	if stop != "" {
 		// Its agent stopped it (out of quota, logged out, the API down):
@@ -442,7 +439,6 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Ended || w.Background == nil {
 		return true
 	}
-	sp.observePostReportScreenLocked(name, r.Text, now)
 	m := *w.Background
 	if footer == "" {
 		if m.clearAt.IsZero() {

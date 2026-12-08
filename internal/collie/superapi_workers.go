@@ -364,9 +364,22 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 			sp.mu.Unlock()
 			return errUnknownWorker
 		}
-		if wk.stopping || wk.Stopped || wk.Ended {
+		// A same-name replacement spawned during the unlocked drain owns this
+		// name now: leave its generation untouched and report idempotent success.
+		if _, ok := sp.workerMatchesGenerationLocked(name, wk, createdAt); !ok {
+			sp.mu.Unlock()
+			return nil
+		}
+		// Only an in-flight stop is a conflict. A worker that exited on its own
+		// while the drain ran, or one a concurrent stop already finished, settles
+		// through the idempotent cleanup below instead of surfacing a 409.
+		if wk.stopping {
 			sp.mu.Unlock()
 			return errWorkerStopping
+		}
+		if wk.Stopped || wk.Ended {
+			sp.mu.Unlock()
+			return nil
 		}
 	}
 	if !wk.Stopped {
@@ -409,6 +422,7 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 			}
 		}
 		sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Collie 查看会话")
+		sp.invalidateBypassVerificationLocked(wk.PaneID)
 		wk.markEnded(time.Now())
 		wk.Stopped, wk.Status = true, "gone"
 		wk.PaneID, wk.WorkspaceID = "", ""
