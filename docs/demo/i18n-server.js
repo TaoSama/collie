@@ -59,6 +59,13 @@
     "日": "Day",
   };
 
+  const QUOTA_WINDOW_LABELS = {
+    "月": "Month",
+    "加量": "Boost",
+    "周": "Week",
+    "日": "Day",
+  };
+
   function localizeQuotaSegment(raw) {
     if (Object.prototype.hasOwnProperty.call(QUOTA_EXACT, raw)) return QUOTA_EXACT[raw];
     let s = raw;
@@ -73,7 +80,11 @@
     s = s.replace(/^用量接口返回 HTTP (\d+)$/, "Usage API returned HTTP $1");
     s = s.replace(/^模型额度接口返回 HTTP (\d+)$/, "Model quota API returned HTTP $1");
     s = s.replace(/^部分窗口使用缓存（([^）]+)）$/, (_, inner) => {
-      const parts = inner.split("、").map((p) => p.replace(/^(.+?)\s+([^\s]+)\s*前$/, "$1 $2 ago"));
+      const parts = inner.split("、").map((p) => {
+        const m = p.match(/^(.+?)\s+([^\s]+)\s*前$/);
+        if (m) return `${localizeQuotaSegment(m[1])} ${m[2]} ago`;
+        return localizeQuotaSegment(p);
+      });
       return `Partial cache (${parts.join(", ")})`;
     });
     s = s.replace(/^使用缓存：(.+)$/, (_, rest) => `Cached: ${localizeQuotaSegment(rest)}`);
@@ -83,8 +94,8 @@
     s = s.replace(/^缓存已过期$/, "Cache expired");
     s = s.replace(/：缓存已过期，等待刷新$/, ": Cache expired, waiting to refresh");
     s = s.replace(/(\d+)\/(\d+)\s*可用/g, "$1/$2 available");
-    s = s.replace(/剩余\s+(\d+%)\s*（已用\s*(\d+%)）/g, "$1 left ($2 used)");
     s = s.replace(/：\s*剩余\s+(\d+%)\s*（已用\s*(\d+%)）/g, ": $1 left ($2 used)");
+    s = s.replace(/剩余\s+(\d+%)\s*（已用\s*(\d+%)）/g, "$1 left ($2 used)");
     s = s.replace(/^剩\s*(\d+%)$/, "$1 left");
     s = s.replace(/^用\s*(\d+%)$/, "$1 used");
     s = s.replace(/^剩余\s+(.+)$/, "$1 left");
@@ -101,6 +112,7 @@
     s = s.replace(/^写\s*(\S+)$/, "Write $1");
     s = s.replace(/\s+已重置$/g, " reset");
     s = s.replace(/\s+待刷新$/g, " stale");
+    s = s.replace(/(?:^|\s)(月|加量|周|日)(?=$|\s|:)/g, (m, k) => m.slice(0, m.length - k.length) + QUOTA_WINDOW_LABELS[k]);
     s = s.replace(/^订阅用量$/, "Subscription usage");
     return s;
   }

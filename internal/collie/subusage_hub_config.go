@@ -309,8 +309,8 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 	cfg := h.usageConfigLocked()
 	h.mu.Unlock()
 
-	now := h.s.usageHub().now()
 	snap := h.s.usageHub().collect(ctx, cfg, fresh)
+	now := h.s.usageHub().now()
 	hs := buildSubUsageHeaderStatus(snap, cfg, model, now)
 	if snap.TransientEmpty && (len(aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)) == 0 || hs.Compact == "用量 · 未检测到订阅") {
 		slot.State = "error"

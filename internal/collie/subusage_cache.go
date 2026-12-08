@@ -96,6 +96,7 @@ func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
 			u.acctState[key] = cur
 		}
 		cp, _ := pruneStaleSubWindows(cleanGoodSubAccount(item.Account, item.SavedAt), item.SavedAt, now, subUsageErrorStaleMax)
+		cp.Email = ""
 		if !subAccountHasQuota(cp) {
 			continue
 		}
@@ -145,6 +146,7 @@ func (u *subUsageHub) persistCache(now time.Time) bool {
 		if !subAccountHasQuota(pruned) {
 			continue
 		}
+		pruned.Email = ""
 		rows = append(rows, kvRow{
 			key: key,
 			item: persistedSubUsageItem{

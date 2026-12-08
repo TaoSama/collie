@@ -4,7 +4,6 @@ package collie
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -85,16 +84,7 @@ func buildLocalProxyURL(host, port string) *url.URL {
 }
 
 func keychainExitState(err error) subUsageCredState {
-	if err == nil {
-		return credOK
-	}
-	var exitErr *exec.ExitError
-	// macOS `security` exits 44 for errSecItemNotFound; any other exit code
-	// (locked keychain, denied interaction, timeout, exec failure) is a read fault.
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {
-		return credMissing
-	}
-	return credFailed
+	return darwinKeychainExitState(err)
 }
 
 // readLocalKeychainSecret reads a generic password from macOS Keychain.

@@ -54,9 +54,13 @@ collieApp.register(function* (shared) {
     setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }
   async function login(token) {
-    (0, shared.resetHeaderStatus)?.();
-    const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
-    if (!res.ok) throw new Error("bad token");
+    const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
+    try {
+      const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+      if (!res.ok) throw new Error("bad token");
+    } finally {
+      (0, shared.endHeaderStatusAuthSwitch)?.(sw);
+    }
   }
   // A name the hub shows in its device list, e.g. "iPhone · Safari".
   function deviceName() {
@@ -67,10 +71,14 @@ collieApp.register(function* (shared) {
     return `${dev} · ${br}`;
   }
   async function pair(code) {
-    (0, shared.resetHeaderStatus)?.();
-    const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
+    const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
+    try {
+      const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
+    } finally {
+      (0, shared.endHeaderStatusAuthSwitch)?.(sw);
+    }
   }
   const loginLang = (0, shared.$)("#login .login-lang");
   loginLang?.addEventListener("click", (e) => {
@@ -101,8 +109,13 @@ collieApp.register(function* (shared) {
   });
   globalThis.CollieI18n?.onChange?.(() => renderLoginError());
   (0, shared.$)("#logout").addEventListener("click", async () => {
-    await (0, shared.dropPush)();
-    await fetch("/api/logout", { method: "POST" });
+    const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
+    try {
+      await (0, shared.dropPush)();
+      await fetch("/api/logout", { method: "POST" });
+    } finally {
+      (0, shared.endHeaderStatusAuthSwitch)?.(sw);
+    }
     shared.workbench.clearAnswers();
     shared.draftsSignedOut = true;
     shared.signOutVersion++;
@@ -113,7 +126,6 @@ collieApp.register(function* (shared) {
     } catch (err) { console.warn("clearing draft text:", err); }
     shared.store.del("share-targets");
     shared.store.del("share-recent");
-    (0, shared.resetHeaderStatus)?.();
     await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
     (0, shared.notifyDraftChange)(null);
     location.reload();

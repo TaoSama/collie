@@ -103,12 +103,16 @@ func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh boo
 				continue
 			case <-ctx.Done():
 				u.mu.Lock()
+				now := u.now()
 				if u.lastSnap != nil {
-					out := cloneUsageSnapshot(*u.lastSnap)
+					out := pruneUsageSnapshot(cloneUsageSnapshot(*u.lastSnap), now)
+					if !snapshotHasAccounts(out) {
+						out.TransientEmpty = true
+					}
 					u.mu.Unlock()
 					return out
 				}
-				out := u.fallbackSnapshotLocked(u.now())
+				out := u.fallbackSnapshotLocked(now)
 				u.mu.Unlock()
 				return out
 			}
@@ -408,4 +412,58 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 		CachedAccounts: cachedAccounts,
 		TransientEmpty: transientFailure,
 	}
+}
+
+func pruneUsageAccount(a subUsageAccount, snapAt, now time.Time) (subUsageAccount, bool) {
+	fallbackAt := snapAt
+	if t, ok := parseSubTime(a.CachedAt); ok {
+		fallbackAt = t
+	}
+	if a.Stale && (fallbackAt.IsZero() || now.Sub(fallbackAt) > subUsageErrorStaleMax) {
+		return subUsageAccount{}, false
+	}
+	hadWindows := len(a.Windows) > 0
+	pruned, prunedWins := pruneStaleSubWindows(a, fallbackAt, now, subUsageErrorStaleMax)
+	if (a.Stale || prunedWins || hadWindows) && !subAccountHasQuota(pruned) {
+		return subUsageAccount{}, false
+	}
+	return pruned, true
+}
+
+func pruneUsageSnapshot(snap subUsageSnapshot, now time.Time) subUsageSnapshot {
+	for i := range snap.Machines {
+		accs := snap.Machines[i].Report.Accounts
+		if len(accs) == 0 {
+			continue
+		}
+		kept := make([]subUsageAccount, 0, len(accs))
+		for _, a := range accs {
+			if p, ok := pruneUsageAccount(a, snap.CollectedAt, now); ok {
+				kept = append(kept, p)
+			}
+		}
+		snap.Machines[i].Report.Accounts = kept
+	}
+	if len(snap.CachedAccounts) > 0 {
+		kept := make([]subUsageAccount, 0, len(snap.CachedAccounts))
+		for _, a := range snap.CachedAccounts {
+			if p, ok := pruneUsageAccount(a, snap.CollectedAt, now); ok {
+				kept = append(kept, p)
+			}
+		}
+		snap.CachedAccounts = kept
+	}
+	return snap
+}
+
+func snapshotHasAccounts(snap subUsageSnapshot) bool {
+	if len(snap.CachedAccounts) > 0 {
+		return true
+	}
+	for _, m := range snap.Machines {
+		if len(m.Report.Accounts) > 0 {
+			return true
+		}
+	}
+	return false
 }
