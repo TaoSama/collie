@@ -52,6 +52,11 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		n += s.ext.readConvs(chats)
+		if n > 0 && s.sup != nil {
+			s.sup.mu.Lock()
+			s.sup.notifySubscribersLocked()
+			s.sup.mu.Unlock()
+		}
 		if failed > 0 {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"read": n, "error": "部分文档未能完成已读同步。重新打开文档可重试。"})
 			return
@@ -91,6 +96,11 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "没有这个会话"})
 	default:
 		s.ext.readBack(c.Ext, []string{c.Chat}, map[string]int{c.Chat: position.AppUnread})
+		if s.sup != nil {
+			s.sup.mu.Lock()
+			s.sup.notifySubscribersLocked()
+			s.sup.mu.Unlock()
+		}
 		writeJSON(w, 200, map[string]any{"read": 1})
 	}
 }
@@ -137,6 +147,12 @@ func (r *extRun) signedIn() bool {
 
 // appRead files the app's counts: only the chats that changed are written.
 func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for chat, cr := range counts {
@@ -144,6 +160,7 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 		if c == nil {
 			continue
 		}
+		before := *c
 		changed := c.observeInboxRead(cr.Boundary)
 		if cr.Boundary == nil {
 			changed = c.appRead(cr.Unread, cr.AtMe) || changed
@@ -163,6 +180,9 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 		}
 		if changed {
 			st.putConvLocked(c)
+			if inboxPendingDiffers(&before, c) {
+				notify = true
+			}
 		}
 	}
 }

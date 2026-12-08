@@ -215,7 +215,7 @@ collieApp.register(function* (shared) {
   function normSup(s, { live = true } = {}) {
     s.hasPending = Array.isArray(s.pending);
     s.livePending = live && s.hasPending;
-    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
+    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
     // Preserve entries sliding off the front of the hub's 200-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
     // anchored historical message never vanishes from the DOM on SSE updates.
@@ -235,6 +235,7 @@ collieApp.register(function* (shared) {
       if (s.pinned.some((p) => p?.id === id) === loc.pinned) pinnedLocal.delete(id);
     }
     if (s.livePending && typeof shared.optCompose !== "undefined") shared.optCompose?.reconcileServerPending?.(s.pending);
+    if (typeof shared.reconcileClearPendingLocal === "function") shared.reconcileClearPendingLocal(s, shared.state?.agents);
     return s;
   }
   const isWorker = (name) => shared.sup.workers.some((w) => w.name === name && !w.ended);
@@ -253,6 +254,7 @@ collieApp.register(function* (shared) {
   const workerStatus = (w, pane = liveWorkerPane(w)) => {
     const status = pane?.status || w.status;
     if (status === "blocked" && (pane ? pane.quiet_ask : w.quiet_ask)) return "working";
+    if (status === "blocked" && (pane ? (pane.ask_muted || shared.mutedAsksLocal?.has(pane.pane_id)) : w.ask_muted)) return "muted-wait";
     return w.recovery && ["idle", "done", "unknown"].includes(status) ? w.recovery : status;
   };
   const workingStatus = (status) => ["working", "compacting", "starting", "waiting"].includes(status);
@@ -290,9 +292,9 @@ collieApp.register(function* (shared) {
       const tierCls = status === "blocked" ? " tier-attn" : status === "error" ? " tier-error" : tier === 2 ? " tier-rest" : "";
       const gapCls = tierChanged ? " tier-gap" : "";
       const label = workerLabel(w);
-      const stTitle = shared.STATUS_LABEL[status] || "";
+      const stTitle = status === "muted-wait" ? (globalThis.CollieI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）") : (shared.STATUS_LABEL[status] || "");
       const chipTitle = stTitle ? `${label} · ${stTitle}` : label;
-      const tagText = recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
+      const tagText = status === "muted-wait" ? (globalThis.CollieI18n?.t("chat.askMutedChip") ?? "已收起提醒") : recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
       return `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
     }).join("");
   }

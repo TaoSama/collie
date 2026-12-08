@@ -62,12 +62,13 @@ collieApp.register(function* (shared) {
     const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
     const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
     const worker = v.is_agent && shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v));
-    const effectiveStatus = worker ? (0, shared.workerStatus)(worker, v) : v.status;
+    const effectiveStatus = worker ? (0, shared.workerStatus)(worker, v) : (v.status === "blocked" && !v.quiet_ask && (v.ask_muted || shared.mutedAsksLocal?.has(v.pane_id)) ? "muted-wait" : v.status);
     // Automatic retries stay quiet in the sidebar; terminal errors still surface.
     const status = effectiveStatus === "retrying" ? "working" : effectiveStatus;
-    const label = shared.STATUS_LABEL[status] || status;
+    const mutedSide = globalThis.CollieI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）";
+    const label = status === "muted-wait" ? mutedSide : (shared.STATUS_LABEL[status] || status);
     const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
-    return { name, sub: (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, scheduled: v.scheduled };
+    return { name, sub: status === "muted-wait" || (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, scheduled: v.scheduled };
   }
 
   const localMachineLabel = () => globalThis.CollieI18n?.t("side.localMachine") ?? "本机";
@@ -89,7 +90,7 @@ collieApp.register(function* (shared) {
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
   function renderSide() {
-    const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask);
+    const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !shared.mutedAsksLocal?.has(a.pane_id));
     const machines = (shared.state.machines || [{ id: "", name: localMachineLabel(), local: true, online: shared.state.ok }]);
     const multi = machines.length > 1;
 

@@ -55,6 +55,12 @@ func (st *extStore) receiveLegacyLarkDoc(m extproto.Message) error {
 }
 
 func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource, notice *extproto.LarkDocNotice) error {
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	id := convID(larkxID, m.ChatID)
@@ -64,8 +70,11 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 		}
 	}
 	c := InboxConv{ID: id, Ext: larkxID, Chat: m.ChatID, Kind: "doc", Handler: handlerCollie}
+	var before *InboxConv
 	if old := st.convs[id]; old != nil {
-		c = *old
+		cp := *old
+		before = &cp
+		c = cp
 	}
 	at := parseAt(m.At)
 	if at.IsZero() {
@@ -155,6 +164,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 	if alias != nil {
 		st.convs[alias.ID] = alias
 	}
+	notify = inboxPendingDiffers(before, &c)
 	return nil
 }
 
@@ -182,13 +192,20 @@ func (st *extStore) updateLarkDocRead(id, notice string, ifCurrent *inboxReadPos
 }
 
 func (st *extStore) changeLarkDocRead(id, notice string, ifCurrent *inboxReadPosition, confirmed []string, pending map[string][]string) error {
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	old := st.conversationLocked(id)
 	if old == nil {
 		return sql.ErrNoRows
 	}
-	c := *old
+	before := *old
+	c := before
 	id = c.ID
 	if ifCurrent != nil && (!c.LastAt.Equal(ifCurrent.LastAt) || c.Unread != ifCurrent.Unread || c.AppUnread != ifCurrent.AppUnread) {
 		return errInboxReadChanged
@@ -239,5 +256,6 @@ func (st *extStore) changeLarkDocRead(id, notice string, ifCurrent *inboxReadPos
 		return err
 	}
 	st.convs[id] = &c
+	notify = inboxPendingDiffers(&before, &c)
 	return nil
 }

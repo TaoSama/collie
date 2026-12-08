@@ -70,6 +70,8 @@ collieApp.register(function* (shared) {
     if (e.target.closest("[data-load-newer]")) return (0, shared.loadNewer)(true);
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
     if (idea) { (0, shared.$)("#super-input").value = idea; (0, shared.$)("#super-composer")._saveDraft(); (0, shared.grow)((0, shared.$)("#super-input")); (0, shared.$)("#super-input").focus(); }
+    const unmuteBtn = e.target.closest("[data-unmute-ask]");
+    if (unmuteBtn) { e.preventDefault(); if (typeof shared.unmuteAsk === "function") (0, shared.unmuteAsk)(unmuteBtn.dataset.unmuteAsk); return; }
     // Answering a stuck agent from here.
     const b = e.target.closest("button"), card = b?.closest(".ask[data-pane]");
     if (!card || card.dataset.busy) return;

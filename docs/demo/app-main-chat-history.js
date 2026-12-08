@@ -44,10 +44,22 @@ collieApp.register(function* (shared) {
     get clientPinSummary() { return clientPinSummary; },
     get activePinned() { return activePinned; },
     get togglePin() { return togglePin; },
+    get mutedAsksLocal() { return mutedAsksLocal; },
+    get inboxClearedLocal() { return inboxClearedLocal; },
+    get reconcileClearPendingLocal() { return reconcileClearPendingLocal; },
     get panePrompts() { return panePrompts; },
+    get inboxPendingItems() { return inboxPendingItems; },
+    get clearablePendingItems() { return clearablePendingItems; },
     get replyHref() { return replyHref; },
     get renderPendingBar() { return renderPendingBar; },
     get dismissPending() { return dismissPending; },
+    get openClearPendingSheet() { return openClearPendingSheet; },
+    get closeClearPendingSheet() { return closeClearPendingSheet; },
+    get renderClearPendingSheet() { return renderClearPendingSheet; },
+    get toggleClearSheetItem() { return toggleClearSheetItem; },
+    get toggleClearSheetGroup() { return toggleClearSheetGroup; },
+    get confirmClearPending() { return confirmClearPending; },
+    get unmuteAsk() { return unmuteAsk; },
   };
 
   // ───────────────────────────── Collie (super-agent) view
@@ -123,6 +135,33 @@ collieApp.register(function* (shared) {
   let drawn = { allEntries: [], pinIds: new Set(), replyOpts: () => "", workerLinks: () => [] };
   // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
+  const mutedAsksLocal = new Map();
+  const inboxClearedLocal = new Set();
+  const LOCAL_MUTE_TTL_MS = 5000;
+  function reconcileClearPendingLocal(supSnap, agents) {
+    if (supSnap?.livePending) {
+      const ids = new Set((supSnap.pending || []).map((p) => p?.id));
+      for (const id of dismissedLocal) {
+        if (!ids.has(id)) dismissedLocal.delete(id);
+      }
+    }
+    if (supSnap && Array.isArray(supSnap.inbox_pending)) {
+      const inboxIds = new Set(supSnap.inbox_pending.map((c) => c?.id));
+      for (const id of inboxClearedLocal) {
+        if (!inboxIds.has(id)) inboxClearedLocal.delete(id);
+      }
+    }
+    if (Array.isArray(agents)) {
+      const byPane = new Map(agents.map((a) => [a.pane_id, a]));
+      const nowMs = Date.now();
+      for (const [pane, rec] of mutedAsksLocal) {
+        const a = byPane.get(pane);
+        if (!a || a.status !== "blocked" || a.ask_muted || (a.ask_sig && rec?.sig && a.ask_sig !== rec.sig) || (rec?.until && nowMs > rec.until)) {
+          mutedAsksLocal.delete(pane);
+        }
+      }
+    }
+  }
   const DISMISSED_AT_KEY = "collie.settledAckAt.v1";
   const DISMISSED_AT_MAX = 200;
   const dismissedAt = new Map();
@@ -403,11 +442,42 @@ collieApp.register(function* (shared) {
     }
   }
   function panePrompts() {
-    return shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask).map((a) => ({
-      pane: a.pane_id, summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
+    const localMuted = typeof mutedAsksLocal !== "undefined" ? mutedAsksLocal : null;
+    return shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !localMuted?.has(a.pane_id)).map((a) => ({
+      pane: a.pane_id, sig: a.ask_sig || "", summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
     }));
   }
-  const replyHref = (item) => "#/d/pane/" + encodeURIComponent(item.pane);
+  function inboxPendingHref(item) {
+    if (!item?.ext || !item?.id) return "#/auto/inbox";
+    const prefix = item.ext + ":";
+    const rawChat = item.id.startsWith(prefix) ? item.id.slice(prefix.length) : "";
+    if (!rawChat) return "#/auto/inbox";
+    const chat = encodeURIComponent(rawChat).replace(/[!'()*]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
+    return "#/inbox/" + item.ext + "/" + chat;
+  }
+  function inboxPendingItems() {
+    const raw = typeof shared.sup !== "undefined" && Array.isArray(shared.sup?.inbox_pending) ? shared.sup.inbox_pending : [];
+    const localCleared = typeof inboxClearedLocal !== "undefined" ? inboxClearedLocal : null;
+    return raw.filter((c) => c?.id && c.unread > 0 && !localCleared?.has(c.id)).map((c) => {
+      const src = globalThis.CollieI18n?.localizeExtLabel?.(c.ext, c.source) || c.source || c.ext || "";
+      const name = c.name || src || c.id;
+      const preview = c.preview ? `${name}：${c.preview}` : name;
+      return {
+        inboxId: c.id,
+        ext: c.ext,
+        source: src,
+        kind: c.kind || "group",
+        name,
+        summary: preview,
+        at: c.at,
+        unread: c.unread,
+        atMe: !!c.at_me,
+        context: src,
+        href: inboxPendingHref(c),
+      };
+    });
+  }
+  const replyHref = (item) => item.inboxId ? item.href : "#/d/pane/" + encodeURIComponent(item.pane);
   function renderPendingBar() {
     const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if (!wrap) return;
@@ -423,7 +493,10 @@ collieApp.register(function* (shared) {
     const pendIds = new Set(pend.map((p) => p.id));
     const pinIds = new Set(pinsAll.map((p) => p.id));
     const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
-    const replies = panePrompts();
+    const paneReplies = panePrompts();
+    const inboxReplies = inboxPendingItems();
+    const replies = [...paneReplies, ...inboxReplies];
+    const clearableCount = pend.filter((p) => !p.require_choice).length + replies.length;
     const total = pend.length + replies.length + pinsOnly.length;
     if (total < 2) pendingOpen = false;
     if (!total) {
@@ -431,6 +504,7 @@ collieApp.register(function* (shared) {
       wrap.classList.remove("open", "pin-only", "multi-bucket");
       listEl.hidden = true;
       pendingBarSig = pendingListSig = "";
+      if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
       updateSuperJump();
       return;
     }
@@ -450,6 +524,8 @@ collieApp.register(function* (shared) {
     const pinBarLabel = buckets > 1 ? (globalThis.CollieI18n?.t("chat.pendingPinnedShort") ?? pinLabel) : pinLabel;
     const dismissLabel = globalThis.CollieI18n?.t("chat.dismiss") ?? "忽略";
     const unpinLabel = globalThis.CollieI18n?.t("chat.unpin") ?? "取消钉住";
+    const clearAllLabel = globalThis.CollieI18n?.t("chat.clearAll") ?? "一键清除";
+    const clearAllTitle = globalThis.CollieI18n?.t("chat.clearAllTitle") ?? "清除全部待确认与待回复提醒（不批准审批、不发送回复）";
     const lang = globalThis.CollieI18n?.getLang?.() || "zh";
     const label = [
       countLabel(pendBarLabel, pend.length),
@@ -457,27 +533,30 @@ collieApp.register(function* (shared) {
       countLabel(pinBarLabel, pinsAll.length),
     ].filter(Boolean).join(" · ");
     const dismissButton = (p) => p.require_choice ? "" : `<button type="button" class="pending-x" data-dismiss="${shared.esc(p.id)}" title="${shared.esc(dismissLabel)}" aria-label="${shared.esc(dismissLabel)}">${ICON_X}</button>`;
-    const barSig = JSON.stringify([lang, total, label, lastPend?.id, firstReply?.pane, lastPin?.id, sum]);
+    const clearAllButton = clearableCount > 0
+      ? `<button type="button" class="pending-clear-all" data-clear-all title="${(0, shared.esc)(clearAllTitle)}" aria-label="${(0, shared.esc)(clearAllLabel)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span>${(0, shared.esc)(clearAllLabel)}</span></button>`
+      : "";
+    const barSig = JSON.stringify([lang, total, clearableCount, label, lastPend?.id, firstReply?.pane || firstReply?.inboxId, lastPin?.id, sum]);
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
       const lead = lastPend || firstReply ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
       if (total === 1 && firstReply) {
         bar.innerHTML = `<a class="pending-main" data-goto-reply href="${replyHref(firstReply)}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
-          </a>`;
+          </a>${clearAllButton}`;
       } else if (total === 1) {
         const onlyId = lastPend ? lastPend.id : lastPin.id;
-        const xBtn = lastPend
-          ? dismissButton(lastPend)
+        const tailBtn = lastPend
+          ? clearAllButton
           : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(unpinLabel)}" aria-label="${(0, shared.esc)(unpinLabel)}">${ICON_X}</button>`;
         bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
-          </button>${xBtn}`;
+          </button>${tailBtn}`;
       } else {
         bar.innerHTML = `<button type="button" class="pending-main" data-toggle-pending aria-expanded="${pendingOpen}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
             <svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg>
-          </button>`;
+          </button>${clearAllButton}`;
       }
     } else {
       bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", String(pendingOpen));
@@ -520,6 +599,7 @@ collieApp.register(function* (shared) {
       listEl.innerHTML = "";
       pendingListSig = "";
     }
+    if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
     updateSuperJump();
   }
   async function dismissPending(id) {
@@ -553,6 +633,295 @@ collieApp.register(function* (shared) {
       }
       (0, shared.renderSide)();
       if (shared.view === "collie") (0, shared.renderSuper)();
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+
+  // ───────────────────────────── Selective Clear-Pending Sheet
+  const clearSheetExcluded = new Set();
+  let clearSheetBusy = false;
+
+  function inboxTagLabel(item) {
+    const src = item.source || item.ext || "";
+    if (item.atMe) return globalThis.CollieI18n?.t("chat.clearTagAtMe", { src }) ?? `${src} · @我`;
+    if (item.kind === "dm") return globalThis.CollieI18n?.t("chat.clearTagDm", { src }) ?? `${src} · 单聊`;
+    if (item.kind === "doc") return globalThis.CollieI18n?.t("chat.clearTagDoc", { src }) ?? `${src} · 文档`;
+    return globalThis.CollieI18n?.t("chat.clearTagGroup", { src }) ?? `${src} · 群聊`;
+  }
+
+  function clearablePendingItems() {
+    const pend = activePending();
+    let requiredCount = 0;
+    const confirms = [];
+    for (const p of [...pend].reverse()) {
+      if (p.require_choice) { requiredCount++; continue; }
+      const isOpt = !!p.options?.length;
+      confirms.push({
+        key: "p:" + p.id,
+        group: "confirm",
+        kind: "pending",
+        id: p.id,
+        summary: p.summary,
+        tag: isOpt
+          ? (globalThis.CollieI18n?.t("chat.clearTagOpt") ?? "选项确认")
+          : (globalThis.CollieI18n?.t("chat.clearTagCheck") ?? "待查看"),
+        actionHint: isOpt
+          ? (globalThis.CollieI18n?.t("chat.clearHintOpt") ?? "忽略提醒（不代做选择）")
+          : (globalThis.CollieI18n?.t("chat.clearHintCheck") ?? "标为已看"),
+        risk: false,
+      });
+    }
+    for (const a of panePrompts()) {
+      const askEntry = typeof shared.superAsks !== "undefined" ? shared.superAsks.get(a.pane) : null;
+      const sig = a.sig || askEntry?.sig || "";
+      confirms.push({
+        key: "a:" + a.pane,
+        group: "confirm",
+        kind: "ask",
+        pane: a.pane,
+        sig,
+        summary: a.summary,
+        tag: globalThis.CollieI18n?.t("chat.clearTagApproval") ?? "权限审批",
+        actionHint: globalThis.CollieI18n?.t("chat.clearHintApproval") ?? "仅收起提醒（绝不自动批准）",
+        risk: true,
+      });
+    }
+    const replies = inboxPendingItems().map((c) => ({
+      key: "i:" + c.inboxId,
+      group: "reply",
+      kind: "inbox",
+      id: c.inboxId,
+      summary: c.summary,
+      tag: inboxTagLabel(c),
+      actionHint: globalThis.CollieI18n?.t("chat.clearHintInbox") ?? "标为已读（不发送回复）",
+      risk: false,
+    }));
+    return { confirms, replies, requiredCount };
+  }
+
+  function renderClearPendingSheet() {
+    const dlg = (0, shared.$)("#clear-pending-sheet");
+    const body = (0, shared.$)("#clear-pending-body");
+    const btn = (0, shared.$)("#clear-pending-confirm");
+    if (!dlg || !body || !btn) return;
+    const { confirms, replies, requiredCount } = clearablePendingItems();
+    const all = [...confirms, ...replies];
+    const activeKeys = new Set(all.map((x) => x.key));
+    for (const k of clearSheetExcluded) {
+      if (!activeKeys.has(k)) clearSheetExcluded.delete(k);
+    }
+    if (!all.length) {
+      closeClearPendingSheet();
+      return;
+    }
+    const confirmTitle = globalThis.CollieI18n?.t("chat.clearGroupConfirm") ?? "待确认";
+    const replyTitle = globalThis.CollieI18n?.t("chat.clearGroupReply") ?? "待回复";
+    const renderGroup = (groupKey, title, items) => {
+      if (!items.length) return "";
+      const selCount = items.filter((x) => !clearSheetExcluded.has(x.key)).length;
+      const allOn = selCount === items.length;
+      const selText = globalThis.CollieI18n?.t("chat.clearGroupSel", { sel: selCount, total: items.length }) ?? `已选 ${selCount}/${items.length}`;
+      const rows = items.map((it) => {
+        const on = !clearSheetExcluded.has(it.key);
+        return `<label class="sheet-item${on ? "" : " unchecked"}">
+          <input type="checkbox" data-clear-item="${(0, shared.esc)(it.key)}"${on ? " checked" : ""}${clearSheetBusy ? " disabled" : ""}>
+          <span class="sheet-item-body">
+            <div class="sheet-item-title">${(0, shared.esc)(it.summary)}</div>
+            <div class="sheet-item-meta">
+              <span>${(0, shared.esc)(it.tag)}</span>
+              <span>·</span>
+              <span${it.risk ? ' class="risk-note"' : ""}>${(0, shared.esc)(it.actionHint)}</span>
+            </div>
+          </span>
+        </label>`;
+      }).join("");
+      return `<section class="sheet-group">
+        <label class="sheet-group-toggle">
+          <span class="sheet-group-left">
+            <input type="checkbox" data-clear-group="${(0, shared.esc)(groupKey)}"${allOn ? " checked" : ""}${clearSheetBusy ? " disabled" : ""}>
+            <span>${(0, shared.esc)(title)}</span>
+          </span>
+          <span class="sheet-group-sub">${(0, shared.esc)(selText)}</span>
+        </label>
+        ${rows}
+      </section>`;
+    };
+    const reqNote = requiredCount > 0
+      ? `<p class="sheet-required-note">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.clearRequiredNote", { n: requiredCount }) ?? `另有 ${requiredCount} 项关键决策需在卡片上直接选择，不参与一键清除`)}</p>`
+      : "";
+    body.innerHTML = renderGroup("confirm", confirmTitle, confirms) + renderGroup("reply", replyTitle, replies) + reqNote;
+    for (const [key, items] of [["confirm", confirms], ["reply", replies]]) {
+      const cb = body.querySelector(`input[data-clear-group="${key}"]`);
+      if (!cb) continue;
+      const selCount = items.filter((x) => !clearSheetExcluded.has(x.key)).length;
+      cb.indeterminate = selCount > 0 && selCount < items.length;
+    }
+    const totalSel = all.filter((x) => !clearSheetExcluded.has(x.key)).length;
+    btn.disabled = clearSheetBusy || totalSel === 0;
+    btn.textContent = clearSheetBusy
+      ? (globalThis.CollieI18n?.t("chat.clearClearing") ?? "正在清除…")
+      : totalSel > 0
+        ? (globalThis.CollieI18n?.t("chat.clearConfirmBtn", { n: totalSel }) ?? `确认清除 (${totalSel})`)
+        : (globalThis.CollieI18n?.t("chat.clearSelectHint") ?? "请选择要清除的项");
+  }
+
+  function openClearPendingSheet() {
+    const dlg = (0, shared.$)("#clear-pending-sheet");
+    if (!dlg) return;
+    const { confirms, replies } = clearablePendingItems();
+    if (!confirms.length && !replies.length) return;
+    clearSheetExcluded.clear();
+    clearSheetBusy = false;
+    if (pendingOpen) {
+      pendingOpen = false;
+      renderPendingBar();
+    }
+    renderClearPendingSheet();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function closeClearPendingSheet() {
+    const dlg = (0, shared.$)("#clear-pending-sheet");
+    if (dlg?.open) dlg.close();
+  }
+
+  function syncClearPendingSheet() {
+    const dlg = (0, shared.$)("#clear-pending-sheet");
+    if (dlg?.open) renderClearPendingSheet();
+  }
+
+  function toggleClearSheetItem(key, checked) {
+    if (!key) return;
+    if (checked) clearSheetExcluded.delete(key);
+    else clearSheetExcluded.add(key);
+    renderClearPendingSheet();
+  }
+
+  function toggleClearSheetGroup(groupKey, checked) {
+    const { confirms, replies } = clearablePendingItems();
+    const list = groupKey === "confirm" ? confirms : replies;
+    for (const it of list) {
+      if (checked) clearSheetExcluded.delete(it.key);
+      else clearSheetExcluded.add(it.key);
+    }
+    renderClearPendingSheet();
+  }
+
+  async function restoreClearedPending(undoData) {
+    if (!undoData) return;
+    const res = await (0, shared.api)("/api/super/restore-pending", {
+      body: {
+        pending_ids: undoData.pending_ids || [],
+        unmute_panes: undoData.unmute_panes || [],
+        inbox: undoData.inbox || [],
+      },
+    });
+    for (const id of undoData.pending_ids || []) dismissedLocal.delete(id);
+    for (const pane of undoData.unmute_panes || []) {
+      mutedAsksLocal.delete(pane);
+      const a = shared.state.agents.find((x) => x.pane_id === pane);
+      if (a) a.ask_muted = false;
+    }
+    for (const item of undoData.inbox || []) inboxClearedLocal.delete(item.id);
+    pendingBarSig = pendingListSig = "";
+    (0, shared.renderSide)();
+    if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
+    if (res?.restored > 0 && res?.skipped > 0) {
+      (0, shared.toast)(globalThis.CollieI18n?.t("chat.clearUndonePartial", { n: res.restored, skipped: res.skipped }) ?? `已恢复 ${res.restored} 项提醒（${res.skipped} 项已同步，无法撤销）`);
+    } else if (res?.restored > 0) {
+      (0, shared.toast)(globalThis.CollieI18n?.t("chat.clearUndone", { n: res.restored }) ?? `已恢复 ${res.restored} 项提醒`);
+    } else if (res?.skipped > 0) {
+      (0, shared.toast)(globalThis.CollieI18n?.t("chat.clearUndoSkipped") ?? "外部状态已同步，无法撤销");
+    }
+  }
+
+  async function confirmClearPending() {
+    if (clearSheetBusy) return;
+    const { confirms, replies } = clearablePendingItems();
+    const chosen = [...confirms, ...replies].filter((x) => !clearSheetExcluded.has(x.key));
+    if (!chosen.length) return;
+    const pending_ids = [];
+    const mute_asks = [];
+    const inbox_ids = [];
+    for (const it of chosen) {
+      if (it.kind === "pending") pending_ids.push(it.id);
+      else if (it.kind === "ask") mute_asks.push(it.sig ? { pane: it.pane, sig: it.sig } : { pane: it.pane });
+      else if (it.kind === "inbox") inbox_ids.push(it.id);
+    }
+    clearSheetBusy = true;
+    renderClearPendingSheet();
+    try {
+      const res = await (0, shared.api)("/api/super/clear-pending", {
+        body: { pending_ids, mute_asks, inbox_ids },
+      });
+      const nowIso = new Date().toISOString();
+      for (const id of res.dismissed_ids || []) {
+        dismissedLocal.add(id);
+        dismissedAt.set(id, nowIso);
+        if (typeof shared.optCompose !== "undefined") shared.optCompose?.unlinkIfEntry?.(id, "dismiss");
+        if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
+      }
+      if ((res.dismissed_ids || []).length) persistDismissedAt();
+      const muteSigByPane = new Map(mute_asks.map((m) => [m.pane, m.sig || ""]));
+      for (const pane of res.muted_panes || []) {
+        const a = shared.state.agents.find((x) => x.pane_id === pane);
+        mutedAsksLocal.set(pane, { sig: muteSigByPane.get(pane) || a?.ask_sig || "", until: Date.now() + LOCAL_MUTE_TTL_MS });
+        if (a) a.ask_muted = true;
+      }
+      if (res.inbox_read > 0) {
+        for (const id of inbox_ids) inboxClearedLocal.add(id);
+      }
+      clearSheetBusy = false;
+      closeClearPendingSheet();
+      pendingBarSig = pendingListSig = "";
+      (0, shared.renderSide)();
+      if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
+
+      const cleared = res.cleared || 0;
+      const gone = res.skipped_gone || 0;
+      const undoData = {
+        pending_ids: res.dismissed_ids || [],
+        unmute_panes: res.muted_panes || [],
+        inbox: res.inbox_restorable || [],
+      };
+      const canUndo = undoData.pending_ids.length + undoData.unmute_panes.length + undoData.inbox.length > 0;
+      if (cleared === 0) {
+        (0, shared.toast)(globalThis.CollieI18n?.t("chat.clearNothing") ?? "所选项已提前处理完毕");
+      } else {
+        const msg = gone > 0
+          ? (globalThis.CollieI18n?.t("chat.clearDonePartial", { n: cleared, gone }) ?? `已清除 ${cleared} 项（${gone} 项已先行处理，未批准审批、未发送回复）`)
+          : (globalThis.CollieI18n?.t("chat.clearDone", { n: cleared }) ?? `已清除 ${cleared} 项（未批准审批、未发送回复）`);
+        (0, shared.toast)(msg, "", canUndo ? {
+          ms: 5000,
+          action: {
+            label: globalThis.CollieI18n?.t("chat.clearUndo") ?? "撤销",
+            onClick: () => restoreClearedPending(undoData),
+          },
+        } : undefined);
+      }
+    } catch (err) {
+      clearSheetBusy = false;
+      renderClearPendingSheet();
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+
+  async function unmuteAsk(pane) {
+    if (!pane) return;
+    mutedAsksLocal.delete(pane);
+    const agent = shared.state.agents.find((x) => x.pane_id === pane);
+    if (agent) agent.ask_muted = false;
+    pendingBarSig = pendingListSig = "";
+    (0, shared.renderSide)();
+    if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
+    try {
+      await (0, shared.api)("/api/super/unmute-ask", { body: { pane } });
+      if (typeof shared.loadSuperAsk === "function") (0, shared.loadSuperAsk)(pane, true);
+    } catch (err) {
+      mutedAsksLocal.set(pane, { sig: agent?.ask_sig || "", until: Date.now() + LOCAL_MUTE_TTL_MS });
+      if (agent) agent.ask_muted = true;
+      (0, shared.renderSide)();
+      if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
       (0, shared.toast)(err.message, "attn");
     }
   }

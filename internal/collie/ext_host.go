@@ -98,7 +98,15 @@ type extRun struct {
 }
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {
-	h := &extHost{s: s, sp: sp, home: home, store: newExtStore(sp.db),
+	store := newExtStore(sp.db)
+	if sp != nil {
+		store.onPending = func() {
+			sp.mu.Lock()
+			sp.notifySubscribersLocked()
+			sp.mu.Unlock()
+		}
+	}
+	h := &extHost{s: s, sp: sp, home: home, store: store,
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
 		drafts: map[string]*inboxDraft{}}
 	cat, err := extCatalog()

@@ -87,6 +87,22 @@
         </div>
         <input type="file" multiple hidden>
       </form>`);
+  if (wbSw) wbSw.insertAdjacentHTML("beforebegin", `<dialog class="sheet clear-pending-sheet" id="clear-pending-sheet" aria-labelledby="clear-pending-title">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <header class="sheet-head">
+      <h3 id="clear-pending-title" data-i18n="chat.clearSheetTitle">清除待确认与待回复</h3>
+      <button type="button" class="icon-btn" id="clear-pending-close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="sheet-body" id="clear-pending-body"></div>
+    <div class="sheet-safety" id="clear-pending-safety">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/><path d="M9 12.2l2 2 4-4.2"/></svg>
+      <span data-i18n="chat.clearSafetyBanner">本操作仅清理待办与未读提醒，不会自动批准任何权限审批，也不会替你发送任何外部消息。</span>
+    </div>
+    <footer class="sheet-foot">
+      <button type="button" class="btn" id="clear-pending-cancel" data-i18n="common.cancel">取消</button>
+      <button type="button" class="btn primary" id="clear-pending-confirm"></button>
+    </footer>
+  </dialog>`);
   if (wbSw) wbSw.insertAdjacentHTML("beforebegin", `<dialog class="sheet receipt-dialog" id="receipt-dialog" aria-labelledby="receipt-title">
   <form method="dialog">
     <div class="sheet-head"><h3 id="receipt-title"></h3><button type="submit" class="icon-btn" data-i18n-aria="common.close" aria-label="关闭">×</button></div>

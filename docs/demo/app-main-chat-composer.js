@@ -182,6 +182,7 @@ collieApp.register(function* (shared) {
   (0, shared.$)("#run-thread").addEventListener("click", onReplyOpt);
 
   (0, shared.$)("#pending-wrap").addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-clear-all]")) { ev.preventDefault(); ev.stopPropagation(); if (typeof shared.openClearPendingSheet === "function") (0, shared.openClearPendingSheet)(); return; }
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); (0, shared.dismissPending)(dis.dataset.dismiss); return; }
     const unpin = ev.target.closest("[data-unpin]");
@@ -203,6 +204,25 @@ collieApp.register(function* (shared) {
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && shared.pendingOpen && !document.querySelector("dialog[open]")) { shared.pendingOpen = false; (0, shared.renderPendingBar)(); }
   });
+
+  const clearSheet = (0, shared.$)("#clear-pending-sheet");
+  if (clearSheet) {
+    clearSheet.addEventListener("click", (ev) => {
+      if (ev.target === clearSheet || ev.target.closest("#clear-pending-close") || ev.target.closest("#clear-pending-cancel")) {
+        (0, shared.closeClearPendingSheet)();
+        return;
+      }
+      if (ev.target.closest("#clear-pending-confirm")) {
+        (0, shared.confirmClearPending)();
+      }
+    });
+    clearSheet.addEventListener("change", (ev) => {
+      const itemCb = ev.target.closest("input[data-clear-item]");
+      if (itemCb) { (0, shared.toggleClearSheetItem)(itemCb.dataset.clearItem, itemCb.checked); return; }
+      const grpCb = ev.target.closest("input[data-clear-group]");
+      if (grpCb) { (0, shared.toggleClearSheetGroup)(grpCb.dataset.clearGroup, grpCb.checked); }
+    });
+  }
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
   (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes) => {

@@ -87,6 +87,7 @@ type Worker struct {
 	dialogReadFailures int
 	dialogGoneChecks   int
 	quietAsk           bool // computed on the browser snapshot
+	askMuted           bool // computed on the browser snapshot
 	compacting         bool // live compaction observed on the pane without changing persisted Status
 	busyPhase          workerBusyPhase
 	// ResumeAt is when Collie tells it to carry on after its agent stopped
@@ -283,6 +284,13 @@ func normalizeWorkerTitle(v string) string {
 	return workerTitleTopic
 }
 
+// MutedAsk records a blocked pane whose approval reminder the user folded
+// without answering or approving the underlying terminal prompt.
+type MutedAsk struct {
+	Sig     string    `json:"sig,omitempty"`
+	MutedAt time.Time `json:"muted_at"`
+}
+
 type State struct {
 	TaskFollowups    map[string]*TaskFollowup    `json:"-"`
 	ManagedWorktrees map[string]*ManagedWorktree `json:"-"`
@@ -292,6 +300,7 @@ type State struct {
 	Workers       map[string]*Worker       `json:"workers"`
 	Entries       []*Entry                 `json:"entries"`
 	Dismissed     map[string]bool          `json:"dismissed,omitempty"`
+	MutedAsks     map[string]MutedAsk      `json:"muted_asks,omitempty"`
 	Pinned        []string                 `json:"pinned,omitempty"`
 	// Held: --opt/--check messages still waiting on the human that fell out
 	// of Entries (pending_hold.go). RemindedAt: the last daily reminder.
@@ -310,6 +319,7 @@ func defaultState() *State {
 		Workers:          map[string]*Worker{},
 		ManagedWorktrees: map[string]*ManagedWorktree{},
 		Dismissed:        map[string]bool{},
+		MutedAsks:        map[string]MutedAsk{},
 		Policies: []Policy{
 			{Source: "webhook:github", Action: "candidate"},
 			{Source: "webhook:feishu", Action: "candidate"},

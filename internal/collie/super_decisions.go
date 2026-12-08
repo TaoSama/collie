@@ -63,6 +63,7 @@ func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
 		w.dialogReadFailures = 0
 		if w.PaneID != "" {
 			sp.lastAnswer[w.PaneID] = time.Now()
+			sp.clearMutedAskLocked(w.PaneID)
 		}
 		if w.Status == "blocked" {
 			w.Status = "idle"

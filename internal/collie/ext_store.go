@@ -203,6 +203,13 @@ type extStore struct {
 	convs       map[string]*InboxConv
 	botPersonal larkBotPersonalState
 	docWake     map[string]string
+	onPending   func() // invoked after st.mu unlocks when inbox_pending may have changed
+}
+
+func (st *extStore) notifyPending() {
+	if st != nil && st.onPending != nil {
+		st.onPending()
+	}
 }
 
 func newExtStore(db *sql.DB) *extStore {
@@ -271,20 +278,28 @@ func (st *extStore) update(id string, fn func(c *InboxConv)) (InboxConv, bool) {
 
 // changeConv publishes the new settings only after SQLite accepts them.
 func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv, bool, error) {
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	current := st.conversationLocked(id)
 	if current == nil {
 		return InboxConv{}, false, nil
 	}
-	c := *current
+	before := *current
+	c := before
 	if err := fn(&c); err != nil {
-		return *current, true, err
+		return before, true, err
 	}
 	if err := putInboxConv(st.db, &c); err != nil {
-		return *current, true, err
+		return before, true, err
 	}
 	st.convs[c.ID] = &c
+	notify = inboxPendingDiffers(&before, &c)
 	return c, true, nil
 }
 
@@ -332,14 +347,22 @@ func (st *extStore) noteLatest(id string, at time.Time, preview string) {
 	if preview == "" {
 		return
 	}
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	c := st.convs[id]
 	if c == nil || at.Before(c.LastAt) || c.LastAt.Equal(at) && c.Preview == preview {
 		return
 	}
+	before := *c
 	c.LastAt, c.Preview = at, preview
 	st.putConvLocked(c)
+	notify = inboxPendingDiffers(&before, c)
 }
 
 func (st *extStore) addMsg(m InboxMsg) {

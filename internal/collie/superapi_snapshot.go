@@ -52,6 +52,8 @@ type superView struct {
 	Earlier bool         `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
 	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
 	Pending []PendingItem `json:"pending"`
+	// InboxPending: unread, unmuted external conversations still awaiting review.
+	InboxPending []InboxPendingItem `json:"inbox_pending,omitempty"`
 	// Pinned: messages in chat:main manually pinned by the human until unpinned.
 	Pinned          []PinnedItem                `json:"pinned"`
 	Workers         []*Worker                   `json:"workers"`
@@ -83,6 +85,7 @@ type workerSummary struct {
 	Kind         string     `json:"kind"`
 	Status       string     `json:"status"`
 	QuietAsk     bool       `json:"quiet_ask,omitempty"`
+	AskMuted     bool       `json:"ask_muted,omitempty"`
 	Recovery     string     `json:"recovery,omitempty"`
 	ErrorRetries int        `json:"error_retries,omitempty"`
 	LastError    string     `json:"last_error,omitempty"`
@@ -101,7 +104,7 @@ func summarizeWorkers(list []*Worker) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, Recovery: w.recovery(), ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
 			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
 		})
 	}
@@ -135,11 +138,12 @@ type superActivity struct {
 // chat entries and browser-only fields while preserving the fields and entry
 // activity timestamps consumed by mobile clients.
 type superCompactView struct {
-	Leaders   []leaderView  `json:"leaders,omitempty"`
-	Pending   []PendingItem `json:"pending"`
-	Workers   any           `json:"workers"`
-	Workbench bool          `json:"workbench"`
-	Activity  superActivity `json:"activity"`
+	Leaders      []leaderView       `json:"leaders,omitempty"`
+	Pending      []PendingItem      `json:"pending"`
+	InboxPending []InboxPendingItem `json:"inbox_pending,omitempty"`
+	Workers      any                `json:"workers"`
+	Workbench    bool               `json:"workbench"`
+	Activity     superActivity      `json:"activity"`
 }
 
 type followView struct {
@@ -163,6 +167,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	res := sp.liveAgentsDetailed(liveCtx)
 	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	inboxPend := s.inboxPending()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
@@ -261,6 +266,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
 	}
+	v.InboxPending = inboxPend
 	v.TopicsGoals, v.Topics = true, sp.topicViewsLocked(v.Pending)
 	v.Pinned = sp.pinnedLocked()
 	if v.Pinned == nil {
@@ -305,6 +311,7 @@ func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
 				cp.Status = compacting
 			}
 			cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
+			cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
 			if !sp.workerActiveBusyLocked(w) {
 				cp.BusySince = time.Time{}
 			}
@@ -360,6 +367,7 @@ func buildSuperActivity(entries []*Entry, leaders []leaderView) superActivity {
 func (s *Server) superCompactState(workerSummary bool) superCompactView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	inboxPend := s.inboxPending()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
@@ -374,11 +382,12 @@ func (s *Server) superCompactState(workerSummary bool) superCompactView {
 		wireWorkers = summarizeWorkers(workers)
 	}
 	return superCompactView{
-		Leaders:   leaders,
-		Pending:   pending,
-		Workers:   wireWorkers,
-		Workbench: wb,
-		Activity:  buildSuperActivity(sp.st.Entries, leaders),
+		Leaders:      leaders,
+		Pending:      pending,
+		InboxPending: inboxPend,
+		Workers:      wireWorkers,
+		Workbench:    wb,
+		Activity:     buildSuperActivity(sp.st.Entries, leaders),
 	}
 }
 

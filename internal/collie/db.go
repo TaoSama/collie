@@ -520,6 +520,17 @@ func loadState(db *sql.DB) (*State, error) {
 			}
 		}
 	}
+	if v, ok := kv["muted_asks"]; ok {
+		var muted map[string]MutedAsk
+		if json.Unmarshal([]byte(v), &muted) == nil {
+			for pane, m := range muted {
+				pane = strings.TrimSpace(pane)
+				if pane != "" {
+					st.MutedAsks[pane] = m
+				}
+			}
+		}
+	}
 	if v, ok := kv["pinned"]; ok {
 		var ids []string
 		if json.Unmarshal([]byte(v), &ids) == nil {
@@ -660,6 +671,11 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		return dismissed[i] < dismissed[j]
 	})
 	put(`INSERT INTO kv(k,v) VALUES('dismissed',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(dismissed))
+	mutedAsks := st.MutedAsks
+	if mutedAsks == nil {
+		mutedAsks = map[string]MutedAsk{}
+	}
+	put(`INSERT INTO kv(k,v) VALUES('muted_asks',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(mutedAsks))
 	pinned := st.Pinned
 	if pinned == nil {
 		pinned = []string{}

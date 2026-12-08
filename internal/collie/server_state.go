@@ -29,6 +29,8 @@ type AgentView struct {
 	Kind            string     `json:"kind"`
 	Status          string     `json:"status"`
 	QuietAsk        bool       `json:"quiet_ask,omitempty"`
+	AskMuted        bool       `json:"ask_muted,omitempty"`
+	AskSig          string     `json:"ask_sig,omitempty"`
 	Cwd             string     `json:"cwd"`
 	Title           string     `json:"title"`
 	Topic           string     `json:"topic,omitempty"`   // the session's own title
@@ -184,7 +186,44 @@ func (s *Server) state(ctx context.Context) PaneState {
 			return list[i].PaneID < list[j].PaneID
 		}
 	}
+	alive := map[string]bool{}
+	for _, p := range panes { // shells too: an agent may not show as one yet
+		alive[p.ID] = true
+	}
+	online := map[string]bool{"": true}
+	for _, m := range machines {
+		online[m.ID] = m.Local || m.Online
+	}
+	fresh := s.seen.finishSyncSampled(alive, answered, sampledAt, sampleVer, passEpoch, online)
 	if sp := s.sup; sp != nil {
+		// Inspect live terminal approval fingerprints for currently muted
+		// blocked panes outside sp.mu so ordinary external sessions (which have
+		// no Entry.Ask) and workers whose screen changed before workerSettled
+		// both detect new approvals immediately and fail open if unreadable.
+		var mutedBlockedPanes []string
+		if s.herdr != nil {
+			sp.mu.Lock()
+			if len(sp.st.MutedAsks) > 0 {
+				for _, a := range st.Agents {
+					if a.Status == "blocked" {
+						if _, muted := sp.st.MutedAsks[a.PaneID]; muted {
+							mutedBlockedPanes = append(mutedBlockedPanes, a.PaneID)
+						}
+					}
+				}
+			}
+			sp.mu.Unlock()
+		}
+		var liveSigs map[string]string
+		var liveChecked map[string]bool
+		if len(mutedBlockedPanes) > 0 {
+			liveSigs = s.probeLiveApprovalSigs(ctx, mutedBlockedPanes, stateAskProbeBudget)
+			liveChecked = make(map[string]bool, len(mutedBlockedPanes))
+			for _, pane := range mutedBlockedPanes {
+				liveChecked[pane] = true
+			}
+		}
+
 		sp.mu.Lock()
 		workersByPane := make(map[string]*Worker, len(sp.st.Workers))
 		for _, w := range sp.st.Workers {
@@ -192,6 +231,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 				workersByPane[w.PaneID] = w
 			}
 		}
+		blockedSigs := make(map[string]string)
 		for i, a := range st.Agents {
 			w := workersByPane[a.PaneID]
 			if w != nil {
@@ -202,7 +242,21 @@ func (s *Server) state(ctx context.Context) PaneState {
 					st.Agents[i].QuietAsk = sp.workerAskQuietLocked(w)
 				}
 			}
+			if a.Status == "blocked" {
+				var sig string
+				if liveChecked[a.PaneID] {
+					sig = liveSigs[a.PaneID]
+				} else {
+					sig = sp.currentAskSigLocked(a.PaneID)
+				}
+				blockedSigs[a.PaneID] = sig
+				st.Agents[i].AskSig = sig
+				if !st.Agents[i].QuietAsk {
+					st.Agents[i].AskMuted = sp.isAskMutedLocked(a.PaneID, sig)
+				}
+			}
 		}
+		sp.pruneMutedAsksLocked(blockedSigs, fresh)
 		sp.mu.Unlock()
 	}
 	for i := range st.Agents {
@@ -210,15 +264,6 @@ func (s *Server) state(ctx context.Context) PaneState {
 			st.Agents[i].StartedAt = s.seen.firstSeen(st.Agents[i].PaneID)
 		}
 	}
-	alive := map[string]bool{}
-	for _, p := range panes { // shells too: an agent may not show as one yet
-		alive[p.ID] = true
-	}
-	online := map[string]bool{"": true}
-	for _, m := range machines {
-		online[m.ID] = m.Local || m.Online
-	}
-	fresh := s.seen.finishSyncSampled(alive, answered, sampledAt, sampleVer, passEpoch, online)
 	s.herdr.pruneRuns(alive, func(m string) bool { return fresh[m] })
 	sort.SliceStable(st.Agents, less(st.Agents))
 	sort.SliceStable(st.Shells, less(st.Shells))

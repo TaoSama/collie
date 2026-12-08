@@ -85,3 +85,98 @@ button.task-delivery-state {
   .task-delivery-link :is(input, .btn) { min-height: 44px; box-sizing: border-box; }
   .task-delivery-history > summary { min-height: 44px; padding-block: 13px; }
 }
+
+/* ─── clear pending sheet (selective modal / mobile bottom drawer) ─── */
+.clear-pending-sheet {
+  width: min(500px, calc(100vw - 32px));
+  max-height: min(620px, calc(var(--vh) - 48px));
+  border-radius: calc(16px * var(--round));
+}
+.clear-pending-sheet[open] { animation: clear-sheet-in .16s ease-out; }
+@keyframes clear-sheet-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+.clear-pending-sheet .sheet-handle {
+  display: none; width: 36px; height: 4px; border-radius: 99px;
+  background: var(--line-2); margin: 8px auto 0; flex: none;
+}
+.clear-pending-sheet .sheet-head {
+  gap: 10px; padding: 15px 16px 10px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.clear-pending-sheet .sheet-head h3 { font-size: calc(var(--fs-lead) + 1px); font-weight: var(--fw-strong); }
+.clear-pending-sheet .sheet-body { padding: 10px 14px 12px; }
+.clear-pending-sheet .sheet-group + .sheet-group {
+  margin-top: 12px; padding-top: 10px; border-top: var(--bw) solid var(--line);
+}
+.clear-pending-sheet .sheet-group-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 6px 6px; cursor: pointer; user-select: none;
+}
+.clear-pending-sheet .sheet-group-left {
+  display: inline-flex; align-items: center; gap: 9px;
+  font-size: var(--fs-meta); font-weight: var(--fw-strong); color: var(--fg);
+}
+.clear-pending-sheet .sheet-group-sub {
+  font-size: var(--fs-tiny); color: var(--t-meta); font-variant-numeric: tabular-nums;
+}
+.clear-pending-sheet .sheet-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 8px; border-radius: calc(10px * var(--round));
+  cursor: pointer; transition: background .12s;
+}
+.clear-pending-sheet .sheet-item:hover { background: var(--bg-2); }
+.clear-pending-sheet input[type="checkbox"] {
+  width: 16px; height: 16px; margin: 2px 0 0;
+  accent-color: var(--accent); flex: none; cursor: pointer;
+}
+.clear-pending-sheet .sheet-group-left input[type="checkbox"] { margin-top: 0; }
+.clear-pending-sheet .sheet-item-body { flex: 1; min-width: 0; }
+.clear-pending-sheet .sheet-item-title {
+  font-size: var(--fs-meta); color: var(--fg); line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.clear-pending-sheet .sheet-item.unchecked .sheet-item-title { color: var(--t-meta); }
+.clear-pending-sheet .sheet-item-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  margin-top: 3px; font-size: var(--fs-tiny); color: var(--t-meta);
+}
+.clear-pending-sheet .sheet-item-meta .risk-note { color: var(--attn); font-weight: var(--fw-medium); }
+.clear-pending-sheet .sheet-required-note {
+  margin: 10px 6px 2px; font-size: var(--fs-tiny); color: var(--t-meta); line-height: 1.45;
+}
+.clear-pending-sheet .sheet-safety {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 0 14px 10px; padding: 9px 11px;
+  border-radius: calc(10px * var(--round));
+  background: var(--bg-2); border: var(--bw) solid var(--line);
+  font-size: var(--fs-small); color: var(--t-secondary); line-height: 1.45;
+}
+.clear-pending-sheet .sheet-safety svg {
+  width: 15px; height: 15px; flex: none; color: var(--t-icon); margin-top: 2px;
+}
+.clear-pending-sheet .sheet-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  padding: 10px 14px 14px; border-top: var(--bw) solid var(--line);
+}
+.clear-pending-sheet .sheet-foot .btn:disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .clear-pending-sheet {
+    position: fixed; inset: auto 0 0 0; margin: 0;
+    width: 100%; max-width: 100%;
+    max-height: min(84vh, calc(var(--vh) * .84));
+    border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0;
+    border-bottom: 0; border-left: 0; border-right: 0;
+  }
+  .clear-pending-sheet[open] { animation: clear-drawer-up .18s ease-out; }
+  @keyframes clear-drawer-up { from { transform: translateY(28px); opacity: .6; } }
+  .clear-pending-sheet .sheet-handle { display: block; }
+  .clear-pending-sheet .sheet-head .icon-btn { width: 44px; height: 44px; }
+  .clear-pending-sheet .sheet-group-toggle { min-height: 44px; }
+  .clear-pending-sheet .sheet-item { min-height: 48px; padding: 9px 8px; }
+  .clear-pending-sheet .sheet-foot {
+    padding: 10px 14px max(16px, env(safe-area-inset-bottom));
+  }
+  .clear-pending-sheet .sheet-foot .btn { flex: 1; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clear-pending-sheet[open] { animation: none; }
+}
