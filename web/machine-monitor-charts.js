@@ -278,6 +278,87 @@
     ];
   }
 
+  // Lay out narrow gap marker buttons so adjacent gaps (and blackbox markers on
+  // the memory chart) never overlap hit targets on desktop (24x20) or mobile
+  // (44x44), while staying clamped inside the chart with zero horizontal overflow.
+  function layoutGapMarkers(candidates, obstacles, isNarrowScreen) {
+    const svgH = isNarrowScreen ? 126 : 148;
+    const btnW = isNarrowScreen ? 44 : 24;
+    const btnH = isNarrowScreen ? 44 : 20;
+    const halfW = btnW / 2;
+    const halfH = btnH / 2;
+    const padX = 4;
+    const padY = isNarrowScreen ? 2 : 4;
+    const minEstW = isNarrowScreen ? 260 : 280;
+    const startY = isNarrowScreen ? halfH : 12;
+
+    const placed = (obstacles || []).map((ob) => {
+      const ow = ob.halfW ?? halfW;
+      const oh = ob.halfH ?? halfH;
+      const ox = Math.max(ow, Math.min(minEstW - ow, (ob.leftPct / 100) * minEstW));
+      return { x1: ox - ow, x2: ox + ow, y1: ob.yPx - oh, y2: ob.yPx + oh };
+    });
+
+    const stepX = btnW + padX;
+    const shifts = [0];
+    for (let k = 1; k <= 6; k++) {
+      shifts.push(-k * stepX, k * stepX);
+    }
+
+    return (candidates || []).map((c) => {
+      const baseX = Math.max(halfW, Math.min(minEstW - halfW, (c.leftPct / 100) * minEstW));
+      let chosenX = baseX;
+      let chosenY = startY;
+      let chosenShift = 0;
+      let found = false;
+
+      for (const shiftPx of shifts) {
+        const cx = baseX + shiftPx;
+        if (shiftPx !== 0 && (cx < halfW || cx > minEstW - halfW)) continue;
+        let cy = startY;
+        let guard = 0;
+        while (guard++ < 32) {
+          let hit = null;
+          for (const r of placed) {
+            const xOverlap = !(cx + halfW + padX <= r.x1 || cx - halfW - padX >= r.x2);
+            const yOverlap = !(cy + halfH + padY <= r.y1 || cy - halfH - padY >= r.y2);
+            if (xOverlap && yOverlap) {
+              if (!hit || r.y2 > hit.y2) hit = r;
+            }
+          }
+          if (!hit) break;
+          cy = Math.ceil(hit.y2 + padY + halfH);
+          if (cy + halfH > svgH) break;
+        }
+        if (cy + halfH <= svgH) {
+          chosenX = cx;
+          chosenY = cy;
+          chosenShift = shiftPx;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        chosenY = Math.max(halfH, svgH - halfH);
+      }
+
+      placed.push({ x1: chosenX - halfW, x2: chosenX + halfW, y1: chosenY - halfH, y2: chosenY + halfH });
+      const baseClamp = `clamp(${halfW}px, ${c.leftPct.toFixed(2)}%, calc(100% - ${halfW}px))`;
+      const leftCss = chosenShift === 0
+        ? baseClamp
+        : `clamp(${halfW}px, calc(${baseClamp} ${chosenShift < 0 ? "-" : "+"} ${Math.abs(chosenShift)}px), calc(100% - ${halfW}px))`;
+      return {
+        ...c,
+        xEst: chosenX,
+        yPx: chosenY,
+        shiftPx: chosenShift,
+        leftCss,
+        topCss: `${chosenY}px`,
+        box: { x1: chosenX - halfW, x2: chosenX + halfW, y1: chosenY - halfH, y2: chosenY + halfH },
+      };
+    });
+  }
+
   function renderChartSVGAndMarkers(cfg, data, gaps, range, st, { esc, narrow, openClusterKey, renderedCharts }) {
     const pts = data.points || [];
     const snaps = data.blackbox || [];
@@ -323,7 +404,19 @@
       return `<text class="mon-axis-text" x="${xOf(t).toFixed(1)}" y="${H - 4}" text-anchor="${anchor}">${esc(fmtTime(t, xFmt))}</text>`;
     }).join("");
 
+    const isNarrowScreen = !!narrow();
+    const svgCssH = isNarrowScreen ? 126 : 148;
+    const bbClusters = (cfg.id === "mem" && snaps.length) ? clusterSnapshots(snaps, xOf, isNarrowScreen) : [];
+    const bbHalf = isNarrowScreen ? 22 : 14;
+    const gapObstacles = bbClusters.map((c) => ({
+      leftPct: (c.cx / W) * 100,
+      yPx: (yOf(c.peakPct) / H) * svgCssH,
+      halfW: bbHalf,
+      halfH: bbHalf,
+    }));
+
     let gapRects = "", gapButtons = "";
+    const narrowGapCandidates = [];
     gaps.forEach((g, gi) => {
       const rawX1 = xOf(g.visStart), rawX2 = xOf(g.visEnd);
       const drawW = Math.max(4, Math.max(0, rawX2 - rawX1));
@@ -336,15 +429,20 @@
         gapRects += `<text class="mon-gap-label" x="${(drawX + drawW / 2).toFixed(1)}" y="${(PT + ch / 2 + 3).toFixed(1)}" text-anchor="middle">${esc(g.label)}</text>`;
       } else {
         const mx = drawX + drawW / 2;
-        gapRects += `<polygon points="${mx.toFixed(1)},${PT + 5} ${(mx - 3).toFixed(1)},${PT} ${(mx + 3).toFixed(1)},${PT}" fill="var(--fg-3)"/>`;
         if ((rawX2 - rawX1) < 12) {
-          const leftPct = ((mx / W) * 100).toFixed(2);
-          const topPct = ((PT / H) * 100).toFixed(2);
           const gLabel = tx("mon.gapMarkerLabel", "{label}（{from}–{to}）", { label: g.label, from: fmtTime(g.start, "mdhm"), to: fmtTime(g.end, "mdhm") });
-          gapButtons += `<button type="button" class="mon-gap-marker" style="left:${leftPct}%;top:${topPct}%" data-gap-idx="${gi}" aria-label="${esc(gLabel)}" title="${esc(gLabel)}"></button>`;
+          narrowGapCandidates.push({ gi, g, mx, leftPct: (mx / W) * 100, gLabel });
+        } else {
+          gapRects += `<polygon points="${mx.toFixed(1)},${PT + 5} ${(mx - 3).toFixed(1)},${PT} ${(mx + 3).toFixed(1)},${PT}" fill="var(--fg-3)"/>`;
         }
       }
     });
+    if (narrowGapCandidates.length) {
+      const laidOut = layoutGapMarkers(narrowGapCandidates, gapObstacles, isNarrowScreen);
+      for (const m of laidOut) {
+        gapButtons += `<button type="button" class="mon-gap-marker" style="left:${m.leftCss};top:${m.topCss}" data-gap-idx="${m.gi}" data-gap-kind="${esc(m.g.kind)}" aria-label="${esc(m.gLabel)}" title="${esc(m.gLabel)}"><span class="mon-gap-marker-dot" aria-hidden="true"></span></button>`;
+      }
+    }
 
     let refs = "";
     if (cfg.refs) {
@@ -403,7 +501,7 @@
     if (cfg.id === "mem" && snaps.length) {
       const activeSnap = getSelectedSnap(st, snaps);
       const critPct = guardCritPct(wm);
-      const clusters = clusterSnapshots(snaps, xOf, narrow());
+      const clusters = bbClusters;
       if (spec.agg) {
         for (const c of clusters) {
           let near = null, nearD = Infinity;
@@ -419,16 +517,17 @@
       }
       const buttons = clusters.map((c) => {
         const leftPct = ((c.cx / W) * 100).toFixed(2);
+        const leftCss = `clamp(${bbHalf}px, ${leftPct}%, calc(100% - ${bbHalf}px))`;
         const topPct = ((yOf(c.peakPct) / H) * 100).toFixed(2);
         const isCrit = c.peakPct >= critPct;
         const isActive = activeSnap && c.items.some((s) => s.t === activeSnap.t);
         if (c.items.length === 1) {
           const sn = c.items[0];
           const label = tx("mon.bbDotLabel", "查看 {time} 黑匣子快照（内存 {pct}%）", { time: fmtTime(sn.t, "mdhms"), pct: c.peakPct.toFixed(1) });
-          return `<button type="button" class="mon-bb-marker ${isCrit ? "crit" : ""} ${isActive ? "on" : ""}" style="left:${leftPct}%;top:${topPct}%" data-bb-t="${sn.t}" aria-label="${esc(label)}" title="${esc(label)}"><span class="mon-bb-marker-dot"></span></button>`;
+          return `<button type="button" class="mon-bb-marker ${isCrit ? "crit" : ""} ${isActive ? "on" : ""}" style="left:${leftCss};top:${topPct}%" data-bb-t="${sn.t}" aria-label="${esc(label)}" title="${esc(label)}"><span class="mon-bb-marker-dot"></span></button>`;
         }
         const label = tx("mon.bbClusterLabel", "该区域有 {n} 份黑匣子快照（峰值 {pct}%），点击选择", { n: c.items.length, pct: c.peakPct.toFixed(1) });
-        return `<button type="button" class="mon-bb-marker is-cluster ${isCrit ? "crit" : ""} ${isActive ? "on" : ""}" style="left:${leftPct}%;top:${topPct}%" data-cluster-key="${esc(c.key)}" aria-expanded="${openClusterKey === c.key}" aria-label="${esc(label)}" title="${esc(label)}"><span class="mon-bb-marker-badge">${c.items.length}</span></button>`;
+        return `<button type="button" class="mon-bb-marker is-cluster ${isCrit ? "crit" : ""} ${isActive ? "on" : ""}" style="left:${leftCss};top:${topPct}%" data-cluster-key="${esc(c.key)}" aria-expanded="${openClusterKey === c.key}" aria-label="${esc(label)}" title="${esc(label)}"><span class="mon-bb-marker-badge">${c.items.length}</span></button>`;
       }).join("");
 
       let popover = "";
@@ -460,7 +559,7 @@
   globalThis.collieMachineMonitorCharts = {
     tx, RANGES, RANGE_KEYS, DEFAULT_WATERMARKS,
     fmtDurationShort, fmtTime, levelClass, guardCritPct,
-    extractGaps, clusterSnapshots, resolveHoverAt, getSelectedSnap,
+    extractGaps, clusterSnapshots, layoutGapMarkers, resolveHoverAt, getSelectedSnap,
     buildChartConfigs, renderChartSVGAndMarkers,
   };
 })();
