@@ -368,10 +368,8 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	var evidence deliveryReceipt
 	var err error
 	switch {
-	case tracked:
+	case tracked || retrying:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
-	case retrying:
-		err = h.promptReadBack(ctx, pane, text, "#"+list[0].ID+" · ", nil, false)
 	case !private:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", nil)
 	default:

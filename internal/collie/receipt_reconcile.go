@@ -255,9 +255,19 @@ func (sp *Super) receiptFound(ctx context.Context, pane, id string, evidence rec
 	return evidence.found[id] || evidence.legacy && ctx.Err() == nil && sp.inLog(ctx, pane, "\n"+receiptProbe(id))
 }
 
+func (sp *Super) retryingDeliveryLocked(target string, t *Trigger) bool {
+	if target == routerName {
+		return sp.routerTurn != nil && slices.Contains(sp.routerTurn.Rejected, t.ID)
+	}
+	w := sp.st.Workers[target]
+	return w != nil && w.RetryBrief == t.ID
+}
+
 func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, reason string, submitted *time.Time) bool {
 	if !slices.ContainsFunc(list, func(t *Trigger) bool {
-		return routerHandoffDelivery(t, target) || tracksDelivery(t, target) && t.Receipt.Confirmed == nil
+		return routerHandoffDelivery(t, target) ||
+			tracksDelivery(t, target) && t.Receipt.Confirmed == nil ||
+			sp.retryingDeliveryLocked(target, t)
 	}) {
 		return false
 	}

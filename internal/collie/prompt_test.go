@@ -458,10 +458,11 @@ func TestPromptRetryWithoutScreenBaselineIsUnconfirmed(t *testing.T) {
 		return f.dial(ctx)
 	}
 	h := sp.s.herdr
-	err := h.promptReadBack(t.Context(), "wA:p1", brief, "", nil, false)
+	var receipt deliveryReceipt
+	err := h.prompt(t.Context(), "wA:p1", brief, "#t7 · ", &receipt)
 	var he *HerdrError
-	if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || len(p.said) != 0 {
-		t.Fatalf("retry error=%v, submitted=%q", err, p.said)
+	if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || len(p.said) != 0 || receipt.Confirmed != nil || f.count("pane.send_text") != 0 {
+		t.Fatalf("retry error=%v, submitted=%q, receipt=%+v, pastes=%d", err, p.said, receipt, f.count("pane.send_text"))
 	}
 	if _, _, ok := h.lookPrompt(t.Context(), "wA:p1", ""); !ok {
 		t.Fatal("expected the pane to respond after the disconnect")
