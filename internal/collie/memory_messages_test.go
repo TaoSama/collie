@@ -328,3 +328,182 @@ func TestWriteMessagesConcurrentSafety(t *testing.T) {
 		t.Fatalf("unexpected concurrent output:\n%s", raw)
 	}
 }
+
+func turnSignature(turns []conversationTurn) string {
+	parts := make([]string, len(turns))
+	for i, t := range turns {
+		uids := make([]string, len(t.Users))
+		for j, u := range t.Users {
+			uids[j] = u.ID
+		}
+		cid := "-"
+		if t.Collie != nil {
+			cid = t.Collie.ID
+		}
+		parts[i] = fmt.Sprintf("[%s->%s]", strings.Join(uids, ","), cid)
+	}
+	return strings.Join(parts, " ")
+}
+
+func TestWriteMessagesSQLiteTrimAcrossDeliveredBatch(t *testing.T) {
+	cases := []struct {
+		name      string
+		quoteMode string // "none", "first", "second"
+		trimCount int    // how many leading entries flush() trims past keepEntries
+	}{
+		{name: "unquoted_reply_keeps_trimmed_first_bubble", quoteMode: "none", trimCount: 1},
+		{name: "explicit_quote_first_bubble_merges_batch_and_keeps_side_notice", quoteMode: "first", trimCount: 1},
+		{name: "explicit_quote_second_bubble_keeps_trimmed_first_bubble", quoteMode: "second", trimCount: 1},
+		{name: "explicit_quote_backfills_side_notice_when_both_a_and_notice_trimmed", quoteMode: "first", trimCount: 2},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp := newRouterTestSuper(t, newFakeHerdr(t))
+
+			// 1. Main-chat bubble A -> side-thread timer notice -> main-chat bubble B,
+			//    delivered to the router in a single real batch and finalized via finishDeliveryLocked.
+			sp.mu.Lock()
+			entryA, trigA, err := sp.sayLocked("同批首条消息A", "", "", "")
+			sp.mu.Unlock()
+			if err != nil {
+				t.Fatalf("sayLocked A: %v", err)
+			}
+
+			sideNotice, warn := sp.Reply("t-side", "侧线程定时通知", "", nil)
+			if warn != "" {
+				t.Fatalf("side Reply warn: %s", warn)
+			}
+			sp.mu.Lock()
+			sideNotice.Re = &Quote{Who: "定时", Text: "巡检"}
+			sp.dirty = true
+			entryB, trigB, err := sp.sayLocked("同批次条消息B", "", "", "")
+			if err != nil {
+				sp.mu.Unlock()
+				t.Fatalf("sayLocked B: %v", err)
+			}
+			batch, _ := deliveryBatch([]*Trigger{trigA, trigB}, routerName)
+			if len(batch) != 2 {
+				sp.mu.Unlock()
+				t.Fatalf("deliveryBatch returned %d of 2 triggers", len(batch))
+			}
+			if !sp.beginDeliveryLocked(routerName, "pane-1", batch, false) {
+				sp.mu.Unlock()
+				t.Fatalf("beginDeliveryLocked failed for A+B batch")
+			}
+			sp.finishDeliveryLocked(routerName, batch, false, "")
+			sp.mu.Unlock()
+
+			reID := ""
+			switch tc.quoteMode {
+			case "first":
+				reID = entryA.ID
+			case "second":
+				reID = entryB.ID
+			}
+			if _, warn := sp.Reply(mainThread, "同批统一答复", reID, nil); warn != "" {
+				t.Fatalf("batch Reply warn: %s", warn)
+			}
+
+			// 2. Append 8 complete Q&A turns so total is 10 turns:
+			//    [sideNotice], [A+B -> reply], and 8 Q&A turns.
+			for turn := 1; turn <= 8; turn++ {
+				time.Sleep(time.Millisecond)
+				es := deliverChatBatch(t, sp, "pane-1", []string{fmt.Sprintf("后续提问-%02d", turn)}, "")
+				if _, warn := sp.Reply(mainThread, fmt.Sprintf("后续回复-%02d", turn), es[0].ID, nil); warn != "" {
+					t.Fatalf("Reply turn %d warn: %s", turn, warn)
+				}
+			}
+
+			// Capture pre-trim turns and rendered messages.md baseline.
+			sp.flush()
+			sp.mu.Lock()
+			beforeSnap := sp.snapshotForMessagesLocked()
+			sp.mu.Unlock()
+			beforeTurns, err := collectConversationTurns(beforeSnap, recentMessages)
+			if err != nil {
+				t.Fatalf("before collectConversationTurns: %v", err)
+			}
+			sp.ensureMemory()
+			beforeRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeMD := string(beforeRaw)
+			if len(beforeTurns) != recentMessages {
+				t.Fatalf("expected %d turns before trim, got %d: %s", recentMessages, len(beforeTurns), turnSignature(beforeTurns))
+			}
+			if beforeTurns[0].Collie == nil || beforeTurns[0].Collie.ID != sideNotice.ID {
+				t.Fatalf("expected side notice as turn 0 before trim, got %s", turnSignature(beforeTurns))
+			}
+			if len(beforeTurns[1].Users) != 2 || beforeTurns[1].Users[0].ID != entryA.ID || beforeTurns[1].Users[1].ID != entryB.ID {
+				t.Fatalf("expected [A,B -> reply] as turn 1 before trim, got %s", turnSignature(beforeTurns))
+			}
+
+			// 3. Add filler events so flush() trims exactly tc.trimCount entries past keepEntries.
+			sp.mu.Lock()
+			needFillers := keepEntries + tc.trimCount - len(sp.st.Entries)
+			base := time.Now().Add(time.Minute)
+			for i := range needFillers {
+				sp.st.Entries = append(sp.st.Entries, &Entry{
+					ID:     sp.st.nextID("e"),
+					Role:   "event",
+					Thread: mainThread,
+					Text:   fmt.Sprintf("filler event %d", i),
+					At:     base.Add(time.Duration(i) * time.Second),
+				})
+			}
+			sp.dirty = true
+			sp.mu.Unlock()
+			sp.flush()
+
+			// Verify A was trimmed from memory, still exists in SQLite, and shares A/B batchKey.
+			sp.mu.Lock()
+			if len(sp.st.Entries) != keepEntries {
+				sp.mu.Unlock()
+				t.Fatalf("expected len(Entries)=%d after trim, got %d", keepEntries, len(sp.st.Entries))
+			}
+			for _, e := range sp.st.Entries {
+				if e.ID == entryA.ID {
+					sp.mu.Unlock()
+					t.Fatalf("expected entryA (%s) to be trimmed from memory", entryA.ID)
+				}
+			}
+			afterSnap := sp.snapshotForMessagesLocked()
+			sp.mu.Unlock()
+
+			gotA, err := lookupEntryByID(sp.db, entryA.ID)
+			if err != nil || gotA == nil {
+				t.Fatalf("expected entryA in SQLite after trim, got entry=%v err=%v", gotA, err)
+			}
+			metaA, metaB := afterSnap.byEntry[entryA.ID], afterSnap.byEntry[entryB.ID]
+			if metaA.state != userDeliveryDelivered || metaA.batchKey == "" || metaA.batchKey != metaB.batchKey {
+				t.Fatalf("expected A and B to keep identical delivered batchKey, got A=%+v B=%+v", metaA, metaB)
+			}
+
+			// 4. Verify post-trim turns and messages.md match pre-trim baseline identically.
+			afterTurns, err := collectConversationTurns(afterSnap, recentMessages)
+			if err != nil {
+				t.Fatalf("after collectConversationTurns: %v", err)
+			}
+			if turnSignature(afterTurns) != turnSignature(beforeTurns) {
+				t.Fatalf("turns drifted across SQLite trim boundary:\nbefore: %s\nafter:  %s", turnSignature(beforeTurns), turnSignature(afterTurns))
+			}
+
+			sp.writeMessages()
+			afterRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			afterMD := string(afterRaw)
+			if afterMD != beforeMD {
+				t.Fatalf("messages.md drifted across SQLite trim boundary:\nbefore:\n%s\nafter:\n%s", beforeMD, afterMD)
+			}
+			for _, want := range []string{"侧线程定时通知", "同批首条消息A", "同批次条消息B", "同批统一答复"} {
+				if !strings.Contains(afterMD, want) {
+					t.Fatalf("messages.md missing %q after trim:\n%s", want, afterMD)
+				}
+			}
+		})
+	}
+}

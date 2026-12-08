@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -153,19 +154,33 @@ func needsHistoryBackfill(candidates []*Entry, turns []conversationTurn, maxTurn
 	return false
 }
 
-func prependReversed(olderRev, newer []*Entry) []*Entry {
-	out := make([]*Entry, 0, len(olderRev)+len(newer))
-	for i := len(olderRev) - 1; i >= 0; i-- {
-		out = append(out, olderRev[i])
+func deliveredBatchEntries(byEntry map[string]userDeliveryMeta) map[string][]string {
+	if len(byEntry) == 0 {
+		return nil
 	}
-	out = append(out, newer...)
-	return out
+	var byBatch map[string][]string
+	for eid, meta := range byEntry {
+		if eid == "" || meta.state != userDeliveryDelivered || meta.batchKey == "" {
+			continue
+		}
+		if byBatch == nil {
+			byBatch = map[string][]string{}
+		}
+		byBatch[meta.batchKey] = append(byBatch[meta.batchKey], eid)
+	}
+	return byBatch
+}
+
+func sortCandidatesByID(entries []*Entry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		return idNum(entries[i].ID) < idNum(entries[j].ID)
+	})
 }
 
 // collectConversationTurns resolves up to maxTurns recent bidirectional turns
 // from the in-memory snapshot, backfilling older pages from SQLite via the
-// indexed cursor outside Super.mu whenever memory does not cover maxTurns or
-// any kept unquoted Collie reply's thread crosses the loaded history boundary.
+// indexed cursor outside Super.mu and completing any trimmed same-batch or
+// explicitly quoted Human entries before final grouping and turn selection.
 func collectConversationTurns(snap messagesSnapshot, maxTurns int) ([]conversationTurn, error) {
 	candidates := make([]*Entry, 0, len(snap.memEntries))
 	seen := make(map[string]struct{}, len(snap.shadowedIDs))
@@ -175,63 +190,115 @@ func collectConversationTurns(snap messagesSnapshot, maxTurns int) ([]conversati
 	candidates = append(candidates, snap.memEntries...)
 	turns := groupConversationTurns(candidates, snap.byEntry, snap.byTrigger)
 
-	if snap.db != nil && needsHistoryBackfill(candidates, turns, maxTurns) {
+	if snap.db != nil {
 		cursor := snap.minMemN
-		var olderRev []*Entry
-		for page := 0; page < recentMessagesMaxSQLPages && cursor > 1; page++ {
-			rows, nextCursor, fetched, err := fetchConversationPage(snap.db, cursor, recentMessagesSQLPage)
+		pagesUsed := 0
+		exhausted := cursor <= 1
+		byBatch := deliveredBatchEntries(snap.byEntry)
+		dbCache := map[string]*Entry{}
+
+		lookupCached := func(id string) (*Entry, error) {
+			if e, ok := dbCache[id]; ok {
+				return e, nil
+			}
+			e, err := lookupEntryByID(snap.db, id)
 			if err != nil {
 				return nil, err
 			}
-			for _, e := range rows {
-				if e.ID != "" {
-					if _, dup := seen[e.ID]; dup {
+			dbCache[id] = e
+			return e, nil
+		}
+
+		for {
+			for !exhausted && pagesUsed < recentMessagesMaxSQLPages && needsHistoryBackfill(candidates, turns, maxTurns) {
+				rows, nextCursor, fetched, err := fetchConversationPage(snap.db, cursor, recentMessagesSQLPage)
+				if err != nil {
+					return nil, err
+				}
+				pagesUsed++
+				added := false
+				for _, e := range rows {
+					if e.ID != "" {
+						if _, dup := seen[e.ID]; dup {
+							continue
+						}
+						seen[e.ID] = struct{}{}
+					}
+					if !isConversationEntryForMemory(e) {
 						continue
 					}
+					candidates = append(candidates, e)
+					added = true
+				}
+				if added {
+					sortCandidatesByID(candidates)
+					turns = groupConversationTurns(candidates, snap.byEntry, snap.byTrigger)
+				}
+				if fetched < recentMessagesSQLPage || nextCursor >= cursor {
+					exhausted = true
+					break
+				}
+				cursor = nextCursor
+			}
+
+			// Complete any trimmed entries from known delivered batches or
+			// explicit same-thread Re.Entry quotes referenced by kept turns
+			// before final grouping and turn selection.
+			kept := selectAndOrderTurns(turns, maxTurns)
+			added := false
+			addEntry := func(id string, e *Entry) {
+				if id != "" {
+					seen[id] = struct{}{}
+				}
+				if e.ID != "" {
 					seen[e.ID] = struct{}{}
 				}
-				if !isConversationEntryForMemory(e) {
-					continue
+				candidates = append(candidates, e)
+				added = true
+			}
+
+			for _, t := range kept {
+				for _, u := range t.Users {
+					m := lookupUserMeta(u, snap.byEntry, snap.byTrigger)
+					if m.state != userDeliveryDelivered || m.batchKey == "" {
+						continue
+					}
+					th := normalizeConversationThread(u.Thread)
+					for _, eid := range byBatch[m.batchKey] {
+						if _, ok := seen[eid]; ok {
+							continue
+						}
+						e, err := lookupCached(eid)
+						if err != nil {
+							return nil, err
+						}
+						if isConversationEntryForMemory(e) && e.Role == "user" && normalizeConversationThread(e.Thread) == th {
+							addEntry(eid, e)
+						}
+					}
 				}
-				olderRev = append(olderRev, e)
+				if t.Collie != nil && t.refUserID != "" && len(t.Users) == 0 {
+					if _, ok := seen[t.refUserID]; !ok {
+						e, err := lookupCached(t.refUserID)
+						if err != nil {
+							return nil, err
+						}
+						if canPairUserWithCollie(e, t.Collie) {
+							addEntry(t.refUserID, e)
+						}
+					}
+				}
 			}
-			if len(olderRev) > 0 {
-				candidates = prependReversed(olderRev, snap.memEntries)
-				turns = groupConversationTurns(candidates, snap.byEntry, snap.byTrigger)
-			}
-			if fetched < recentMessagesSQLPage || nextCursor >= cursor {
+
+			if !added {
 				break
 			}
-			cursor = nextCursor
-			if !needsHistoryBackfill(candidates, turns, maxTurns) {
-				break
-			}
+			sortCandidatesByID(candidates)
+			turns = groupConversationTurns(candidates, snap.byEntry, snap.byTrigger)
 		}
 	}
 
-	ordered := selectAndOrderTurns(turns, maxTurns)
-
-	// Resolve any explicit same-thread Re.Entry on a kept Collie reply that
-	// rolled older than the loaded window via an O(log N) primary-key lookup.
-	if snap.db != nil {
-		for i := range ordered {
-			t := &ordered[i]
-			if t.Collie == nil || t.refUserID == "" || len(t.Users) > 0 {
-				continue
-			}
-			if _, alreadySeen := seen[t.refUserID]; alreadySeen {
-				continue
-			}
-			e, err := lookupEntryByID(snap.db, t.refUserID)
-			if err != nil {
-				return nil, err
-			}
-			if canPairUserWithCollie(e, t.Collie) {
-				t.Users = []*Entry{e}
-			}
-		}
-	}
-	return ordered, nil
+	return selectAndOrderTurns(turns, maxTurns), nil
 }
 
 // writeMessages records recent Human + Collie conversation turns and appends a
