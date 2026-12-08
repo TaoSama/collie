@@ -145,6 +145,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		sp.mu.Lock()
 		sp.expireAgentSwitchLocked(now)
+		sp.housekeepWatchesLocked(now)
 		sp.tickTaskFollowupsLocked(now, nil)
 		sp.remindPendingLocked(now)
 		sp.refreshTaskIndexDueLocked(now)
@@ -207,12 +208,17 @@ func (sp *Super) tick(parent context.Context) {
 	// 1. Timers → triggers.
 	for _, t := range sp.st.Timers {
 		if t.Enabled && !t.NextRun.After(now) {
+			if t.WakeOn != nil || t.LinkedWatchID != "" {
+				sp.fireWatchTimerTimeoutLocked(t, now)
+				continue
+			}
 			at := now
 			t.LastRun = &at
 			t.advance(now)
 			sp.ingestLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
 		}
 	}
+	sp.housekeepWatchesLocked(now)
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
 	live, unconfirmed = sp.filterTickLiveLocked(observed, live, unconfirmed)

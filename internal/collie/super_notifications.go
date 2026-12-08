@@ -45,6 +45,9 @@ type notice struct {
 	remind          string // the daily reminder: the oldest thing it lists
 	channel         string // a disconnected inbox channel (browser push)
 	channelDetected time.Time
+	watchHash       string // direct inbox deep link for zero-token watch alerts
+	watchTag        string // dedup tag for Web Push watch alerts
+	watchTitle      string // custom title for zero-token watch alerts
 }
 
 func (n notice) needsYou() bool {
@@ -53,6 +56,8 @@ func (n notice) needsYou() bool {
 
 func (n notice) label() string {
 	switch {
+	case n.watchTitle != "":
+		return n.watchTitle
 	case n.needsYou():
 		return "Collie · 需要你"
 	case n.tone == "error":
@@ -82,6 +87,9 @@ func noticesText(ns []notice) string {
 		}
 		if len(n.options) > 0 {
 			p += "\n可选：" + strings.Join(n.options, " / ")
+		}
+		if n.watchTag != "" && n.link != "" {
+			p += "\n去查看：" + n.link
 		}
 		parts = append(parts, p)
 	}
@@ -147,8 +155,17 @@ const notifyEvery = 20 * time.Second
 // sent at most every 20 seconds, and not at all while you are using Collie
 // (you see them there).
 func (sp *Super) sendNotifications() {
+	sp.sendNotificationsForce(false)
+}
+
+// sendNotificationsNow flushes queued watch alerts without waiting for the 20s pacing window.
+func (sp *Super) sendNotificationsNow() {
+	sp.sendNotificationsForce(true)
+}
+
+func (sp *Super) sendNotificationsForce(force bool) {
 	sp.mu.Lock()
-	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() || time.Since(sp.notifyAt) < notifyEvery {
+	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() || (!force && time.Since(sp.notifyAt) < notifyEvery) {
 		sp.mu.Unlock()
 		return
 	}
@@ -170,6 +187,8 @@ func (sp *Super) sendNotifications() {
 				continue
 			}
 			n.link = decisionLink(base, n.decision)
+		} else if n.watchHash != "" && base != "" {
+			n.link = strings.TrimRight(base, "/") + "/" + n.watchHash
 		}
 		if p := noticeNote(n); p != nil {
 			pushes = append(pushes, *p)

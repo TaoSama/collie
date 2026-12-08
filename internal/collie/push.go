@@ -347,6 +347,17 @@ func noticeNote(n notice) *pushNote {
 	if n.channel != "" {
 		return &pushNote{Title: pushTitle, Body: n.text, Hash: "#/auto/hooks/ext/" + url.PathEscape(n.channel), Tag: "channel:" + n.channel}
 	}
+	if n.watchTag != "" {
+		title := pushTitle
+		if n.watchTitle != "" {
+			title = n.watchTitle
+		}
+		hash := n.watchHash
+		if hash == "" {
+			hash = "#/auto/inbox"
+		}
+		return &pushNote{Title: title, Body: clip(n.text, 300), Hash: hash, Tag: n.watchTag}
+	}
 	if n.remind != "" { // one a day, replacing yesterday's
 		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: "#/d/" + url.PathEscape(n.remind), Tag: toneRemind}
 	}

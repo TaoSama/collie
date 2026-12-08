@@ -194,19 +194,26 @@ func (sp *Super) sayWithOptionsLocked(text, reID, note, clientID string, answer,
 
 func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text     string     `json:"text"`
-		Thread   string     `json:"thread"`
-		Re       string     `json:"re"`
-		Options  []string   `json:"options"`
-		Check    bool       `json:"check"`
-		To       string     `json:"to"`
-		Progress bool       `json:"progress"`
-		Files    []sendFile `json:"files"`
-		Cwd      string     `json:"cwd"`
-		Paths    []string   `json:"file_paths"`
-		Inbox    string     `json:"inbox"`
-		Draft    string     `json:"draft"`
-		Topic    string     `json:"topic"`
+		Text         string     `json:"text"`
+		Thread       string     `json:"thread"`
+		Re           string     `json:"re"`
+		Options      []string   `json:"options"`
+		Check        bool       `json:"check"`
+		To           string     `json:"to"`
+		Progress     bool       `json:"progress"`
+		Files        []sendFile `json:"files"`
+		Cwd          string     `json:"cwd"`
+		Paths        []string   `json:"file_paths"`
+		Inbox        string     `json:"inbox"`
+		Draft        string     `json:"draft"`
+		Topic        string     `json:"topic"`
+		WakeTimeout  string     `json:"wake_timeout"`
+		WakeFrom     []string   `json:"wake_from"`
+		WakeKeywords []string   `json:"wake_keywords"`
+		WakeRegex    string     `json:"wake_regex"`
+		WakeNote     string     `json:"wake_note"`
+		WakeTarget   string     `json:"wake_target"`
+		WakeThread   string     `json:"wake_thread"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -263,6 +270,15 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
 		return
 	}
+	wakePlan, err := prepareReplyWakePlan(body.Thread, body.WakeTimeout, body.WakeFrom, body.WakeKeywords, body.WakeRegex, body.WakeNote, body.WakeTarget, body.WakeThread, s.sup.now())
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	if wakePlan != nil && s.ext == nil {
+		writeJSON(w, 400, map[string]any{"error": "extensions run on the hub"})
+		return
+	}
 	if ext, _, ok := channelOf(body.Thread); ok && s.ext != nil {
 		kind := s.ext.replyKind(body.Thread, body.To != "", body.Progress)
 		if ext == larkBotID && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && ref == "" {
@@ -276,8 +292,18 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
 		}
+		resp := map[string]any{"ok": true, "sent": sent.Ref}
+		if wakePlan != nil {
+			wo := wakePlan.wakeOn
+			tm, err := s.sup.addTimerDurable(wakePlan.spec, wakePlan.thread, wakePlan.target, wakePlan.text, "reply", wakePlan.zoneID, wakePlan.next, &wo, wakePlan.wakeOnRe)
+			if err != nil {
+				resp["warning"] = "message sent, but failed to register wake timer: " + err.Error()
+			} else {
+				resp["wake_timer"] = tm.ID
+			}
+		}
 		s.sup.triggerRouterSync()
-		writeJSON(w, 200, map[string]any{"ok": true, "sent": sent.Ref})
+		writeJSON(w, 200, resp)
 		return
 	}
 	if len(body.Files) > 0 {

@@ -67,20 +67,53 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 	if m.Doc != nil && m.Doc.Live {
 		st := h.store
 		st.mu.Lock()
-		defer st.mu.Unlock()
 		id := convID(larkxID, m.ChatID)
-		if c := st.convs[id]; c != nil && c.DocAI != nil {
-			if st.docWake == nil {
-				st.docWake = make(map[string]string)
-			}
-			hint := m.Doc.Notice.CommentID
-			if !larkInboxID.MatchString(hint) {
-				hint = larkDocPreview(m.Doc.Source.URL)
-			}
-			if hint != "" || st.docWake[id] == "" {
-				st.docWake[id] = hint
+		var chatName string
+		if c := st.convs[id]; c != nil {
+			chatName = c.Name
+			if c.DocAI != nil {
+				if st.docWake == nil {
+					st.docWake = make(map[string]string)
+				}
+				hint := m.Doc.Notice.CommentID
+				if !larkInboxID.MatchString(hint) {
+					hint = larkDocPreview(m.Doc.Source.URL)
+				}
+				if hint != "" || st.docWake[id] == "" {
+					st.docWake[id] = hint
+				}
 			}
 		}
+		st.mu.Unlock()
+
+		at := parseAt(m.At)
+		if at.IsZero() {
+			at = h.sp.now()
+		}
+		if chatName == "" {
+			chatName = m.Chat
+		}
+		ev := IngressEvent{
+			Channel:    larkxID,
+			ConvID:     id,
+			Chat:       m.ChatID,
+			ChatName:   chatName,
+			ChatKind:   "doc",
+			Topic:      m.Doc.Notice.CommentID,
+			Thread:     extThreadPrefix + id,
+			MsgID:      m.ID,
+			MsgKey:     id + ":" + m.ID,
+			Sender:     m.Sender,
+			SenderName: m.SenderName,
+			Text:       m.Text,
+			Preview:    m.Preview,
+			AtMe:       m.AtMe,
+			FromYou:    m.Owner != nil && *m.Owner,
+			Live:       true,
+			At:         at,
+		}
+		ev.InboxHref = inboxHrefForEvent(ev)
+		h.evalDocIngress(ev)
 	}
 	return nil
 }

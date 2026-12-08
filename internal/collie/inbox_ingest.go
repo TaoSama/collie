@@ -14,6 +14,14 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store
+	var (
+		watchWake, watchNotify bool
+		watchHook              IngressSemanticHook
+		watchSem               []watchSemanticDispatch
+	)
+	defer func() {
+		sp.dispatchIngressPostUnlock(watchWake, watchNotify, watchHook, watchSem)
+	}()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	store.mu.Lock()
@@ -70,13 +78,18 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if c.Kind == chatGroup {
 		topic = in.Topic // a group topic with its own agent; a direct chat is one conversation
 	}
+	now := sp.now()
 	keep := c.On || (in.fromYou() && triggered)
-	if keep && in.Mine {
-		ours, err := h.ours(id, in.ID, in.Text, h.footerLocked())
+	ours := false
+	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
+		var err error
+		ours, err = h.ours(id, in.ID, in.Text, h.footerLocked())
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
 		}
-		keep = !ours // Collie's own answer is already shown as sent.
+		if keep {
+			keep = !ours // Collie's own answer is already shown as sent.
+		}
 	}
 
 	var text, larkText string
@@ -145,10 +158,15 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			}
 		}
 	}
+	watchRes, err := sp.evalIngressInTxLocked(tx, buildIngressEvent(c, in, topic, ours), now)
+	if err != nil {
+		return InboxConv{}, nil, fmt.Errorf("evaluate ingress watches: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return InboxConv{}, nil, err
 	}
 	store.convs[id] = &c
 	sp.publishTriggerLocked(t, th)
+	watchWake, watchNotify, watchHook, watchSem = sp.applyIngressEvalLocked(watchRes)
 	return c, t, nil
 }

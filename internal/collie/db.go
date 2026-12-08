@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,7 +82,7 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + extWatchSchema); err != nil {
 		return nil, err
 	}
 	if err := migrateSessionLifecycle(db); err != nil {
@@ -206,7 +207,14 @@ func loadState(db *sql.DB) (*State, error) {
 		return nil, err
 	}
 	loadRows(db, `SELECT data FROM workers`, func(w *Worker) { st.Workers[w.Name] = w })
-	loadRows(db, `SELECT data FROM timers`, func(t *Timer) { st.Timers = append(st.Timers, t) })
+	loadRows(db, `SELECT data FROM timers`, func(t *Timer) {
+		if t.WakeOn != nil && t.WakeOn.Regex != "" {
+			if re, err := regexp.Compile(t.WakeOn.Regex); err == nil {
+				t.wakeOnRe = re
+			}
+		}
+		st.Timers = append(st.Timers, t)
+	})
 	st.TaskFollowups = map[string]*TaskFollowup{}
 	if err := loadRows(db, `SELECT data FROM task_followups`, func(task *TaskFollowup) {
 		st.TaskFollowups[task.Path] = task
