@@ -479,7 +479,7 @@ else
   git tag -a "$version" "$revision" -m "Duomu $version"
 fi
 git push origin "$tag"
-release_repo=${COLLIE_RELEASE_REPO:-TaoSama/collie}
+release_repo=${COLLIE_RELEASE_REPO:-TaoSama/duomu}
 (cd dist && gh release create "$version" "$@" LICENSE checksums.txt --repo "$release_repo" \
   --title "Duomu $version" \
   --notes "安装：\`curl -fsSL https://collie.taoai.site/install.sh | sh\`（做 hub 加 \`-s -- hub\`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。")

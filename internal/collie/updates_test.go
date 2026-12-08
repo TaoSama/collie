@@ -300,6 +300,15 @@ func TestGetVersionListsMachines(t *testing.T) {
 	}
 }
 
+func TestDefaultReleaseRepo(t *testing.T) {
+	if repo != "TaoSama/duomu" {
+		t.Fatalf("repo = %q, want TaoSama/duomu", repo)
+	}
+	if releaseRepoURL != "https://github.com/TaoSama/duomu" {
+		t.Fatalf("releaseRepoURL = %q, want https://github.com/TaoSama/duomu", releaseRepoURL)
+	}
+}
+
 func TestFetchLatestTagFollowsRepoRenameRedirect(t *testing.T) {
 	hits := 0
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
