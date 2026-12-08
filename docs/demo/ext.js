@@ -94,7 +94,7 @@
       if (p.type === "boolean") return `<label class="check"><input type="checkbox" class="switch" role="switch" data-ext-config="${esc(k)}" ${val ? "checked" : ""}><span>${esc(p.title)}${p.description ? `<small>${esc(p.description)}</small>` : ""}</span></label>`;
       if (p.enum) return `<label class="ext-field">${esc(p.title)}<select data-ext-config="${esc(k)}" data-pick="compact">${p.enum.map((e, i) => `<option value="${esc(e)}" ${e === val ? "selected" : ""}>${esc(p["x-labels"]?.[i] || e)}</option>`).join("")}</select>${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
       if (p.type === "integer") return `<label>${esc(p.title)}<input type="number" step="1" data-ext-config="${esc(k)}" data-ext-type="integer" value="${esc(val ?? "")}">${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
-      if (p["x-multiline"]) return `<label class="span2 ext-textarea">${esc(p.title)}<textarea data-ext-config="${esc(k)}" rows="3" maxlength="2000"${p["x-placeholder"] ? ` placeholder="${esc(p["x-placeholder"])}"` : ""}>${esc(val ?? "")}</textarea>${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
+      if (p["x-multiline"]) return `<label class="span2 ext-textarea">${esc(p.title)}<textarea data-ext-config="${esc(k)}" rows="3"${p["x-placeholder"] ? ` placeholder="${esc(p["x-placeholder"])}"` : ""}>${esc(val ?? "")}</textarea>${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
       return `<label>${esc(p.title)}<input data-ext-config="${esc(k)}" value="${esc(val ?? "")}"${p["x-placeholder"] ? ` placeholder="${esc(p["x-placeholder"])}"` : ""}>${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
     });
   }

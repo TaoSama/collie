@@ -1115,7 +1115,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if ((m = p.match(/^\/api\/ext\/([^/]+)$/)) && method === "POST") {
       const v = extData.extensions.find((x) => x.manifest.id === m[1]);
       if (v) Object.assign(v.setting, body.enabled != null ? { enabled: body.enabled } : {}, body.machine != null ? { machine: body.machine } : {}, body.proxy != null ? { proxy: body.proxy } : {});
-      if (v?.manifest.id === "wechat" && body.config) {
+      if (v?.manifest.id === "wechat" && body.config && Object.hasOwn(body.config, "conversation_name")) {
         const name = body.config.conversation_name?.trim() || v.manifest.configuration.properties.conversation_name.default;
         v.setting.config = { conversation_name: name };
         for (const c of inboxConvs) if (c.ext === "wechat") c.name = name;

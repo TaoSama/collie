@@ -401,6 +401,9 @@ func (r *extRun) session(ctx context.Context) error {
 	defer conn.Close()
 	cfg := map[string]any{}
 	for k, v := range r.set.Config {
+		if r.man.ID == larkxID && k == larkPersonalToneKey {
+			continue
+		}
 		cfg[k] = v
 	}
 	secrets := r.h.configSecrets(r.man.ID)
