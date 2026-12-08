@@ -181,6 +181,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		if a.Status != "blocked" || w.PaneID != a.Pane {
 			w.dialogReadFailures = 0
 		}
+		if a.Status == "working" {
+			w.workingSeenAt = now
+		}
 		if a.Status != prev || w.PaneID != a.Pane {
 			wasHumanBlocked := prev == "blocked" && (w.busyPhase == busyPhaseHumanPaused || !sp.workerAskQuietLocked(w))
 			if prev == "blocked" {
@@ -258,13 +261,13 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				sp.failWorkerDocTurnLocked(w, "专属助手处理已中断，请在 Collie 查看会话")
 			case draft == "" && w.Background != nil:
 				if prevComp > 0 && a.CompletionSeq > prevComp {
-					w.Background = &workerBackgroundWait{Since: now, clearAt: now}
+					w.Background = newWorkerBackgroundWait(w, now)
 				}
 				fin = append(fin, workerTickResult{w: w})
 			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError) && (docTurn || now.Sub(w.ReportAt) > workerReportGrace):
 				if w.Conv == "" || sp.s.ext == nil {
 					// herdr can report completion before the agent paints its footer.
-					w.Background = &workerBackgroundWait{Since: now, clearAt: now}
+					w.Background = newWorkerBackgroundWait(w, now)
 					sp.dirty = true
 				} else {
 					fin = append(fin, workerTickResult{w: w})
@@ -277,4 +280,15 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		}
 	}
 	return fin, dead, resumes
+}
+
+const workerStopTrustWindow = 2 * time.Minute
+
+func newWorkerBackgroundWait(w *Worker, now time.Time) *workerBackgroundWait {
+	var stopAt time.Time
+	if !w.workingSeenAt.IsZero() && !now.Before(w.workingSeenAt) && now.Sub(w.workingSeenAt) <= workerStopTrustWindow {
+		stopAt = now
+	}
+	w.workingSeenAt = time.Time{}
+	return &workerBackgroundWait{Since: now, StopAt: stopAt, clearAt: now}
 }

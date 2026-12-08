@@ -144,13 +144,6 @@ func isDiagContinuation(parentRaw, nextRaw string) bool {
 	if indent == 0 || indent != len(next)-len(detail) {
 		return false
 	}
-	if leadingSpaces(parentRaw) == 0 {
-		if indent < 2 || indent > 3 {
-			return false
-		}
-	} else if indent < 2 || indent > 6 {
-		return false
-	}
 	if isWarnContinuation(detail) || routerToolStart.MatchString(detail) {
 		return false
 	}
@@ -160,9 +153,23 @@ func isDiagContinuation(parentRaw, nextRaw string) bool {
 		}
 	}
 	lower := strings.ToLower(detail)
-	return !strings.HasPrefix(lower, "api error:") &&
-		!strings.HasPrefix(lower, "error:") &&
-		!strings.HasPrefix(lower, "send message error")
+	if strings.HasPrefix(lower, "api error:") ||
+		strings.HasPrefix(lower, "error:") ||
+		strings.HasPrefix(lower, "send message error") {
+		return false
+	}
+	if leadingSpaces(parentRaw) == 0 {
+		if indent >= 2 && indent <= 3 {
+			return true
+		}
+		_, hasHTTP := extractExplicitHTTPStatus(detail)
+		return indent >= 4 && !hasHTTP && hasExplicitResetClause(detail)
+	}
+	return indent >= 2 && indent <= 6
+}
+
+func hasExplicitResetClause(s string) bool {
+	return resetAtRe.MatchString(s) || resetRelativeDuration(s) > 0 || resetUnixRe.MatchString(s)
 }
 
 // isWorkerStopLine reports whether a terminal tail line is a provider stop
@@ -248,12 +255,23 @@ func resetRelativeDuration(line string) time.Duration {
 // 2 hours 15 minutes", "可于 11:02 UTC (in 3h15m)", "…limit reached|1749470400".
 // A time without a zone is the hub's local time.
 func resetTime(line string, now time.Time) (time.Time, bool) {
+	return resetTimeAt(line, time.Time{}, now)
+}
+
+// resetTimeAt resolves dateless clocks against a trusted diagnosis timestamp
+// occurredAt when present, while keeping pure relative waits anchored to now.
+func resetTimeAt(line string, occurredAt, now time.Time) (time.Time, bool) {
 	if m := resetUnixRe.FindStringSubmatch(line); m != nil {
 		sec, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(sec, 0), true
 	}
 	rel := resetRelativeDuration(line)
-	if t, ok := parseResetAt(line, now, rel); ok {
+	trustedAnchor := !occurredAt.IsZero() && !occurredAt.After(now)
+	anchor := now
+	if trustedAnchor {
+		anchor = occurredAt
+	}
+	if t, ok := parseResetAt(line, anchor, rel, trustedAnchor); ok {
 		return t, true
 	}
 	if rel > 0 {
@@ -262,12 +280,12 @@ func resetTime(line string, now time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func parseResetAt(line string, now time.Time, relDur time.Duration) (time.Time, bool) {
+func parseResetAt(line string, anchor time.Time, relDur time.Duration, trustedAnchor bool) (time.Time, bool) {
 	m := resetAtRe.FindStringSubmatch(line)
 	if m == nil {
 		return time.Time{}, false
 	}
-	rest, loc := m[1], now.Location()
+	rest, loc := m[1], anchor.Location()
 	if z := resetZoneRe.FindStringSubmatch(rest); z != nil {
 		zone := z[1]
 		if zone == "" {
@@ -304,7 +322,7 @@ func parseResetAt(line string, now time.Time, relDur time.Duration) (time.Time, 
 		return time.Time{}, false
 	}
 	date := rest[:c[0]] + " " + rest[c[1]:] // the clock taken out
-	local := now.In(loc)
+	local := anchor.In(loc)
 	year, month, day := local.Date()
 	explicit, hasYear := false, false
 	if d := resetMDRe.FindStringSubmatch(date); d != nil {
@@ -317,33 +335,37 @@ func parseResetAt(line string, now time.Time, relDur time.Duration) (time.Time, 
 	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
 	switch {
 	case explicit:
-		if !hasYear && t.Before(now.Add(-24*time.Hour)) {
+		if !hasYear && t.Before(anchor.Add(-24*time.Hour)) {
 			t = t.AddDate(1, 0, 0) // "Jan 2" read on Dec 31
 		}
 	case resetDayRe.MatchString(date): // "Mon 12:00am": the next one
 		d := resetDayRe.FindStringSubmatch(date)
 		t = t.AddDate(0, 0, int(weekdayNames[strings.ToLower(d[1][:3])]-t.Weekday()+7)%7)
-		if t.Before(now.Add(-resetPastGrace)) {
+		if t.Before(anchor.Add(-resetPastGrace)) {
 			t = t.AddDate(0, 0, 7)
 		}
-	case t.Before(now):
+	case t.Before(anchor):
 		if relDur > 0 {
-			// Only roll to tomorrow when tomorrow's clock fits the reported
-			// wait within sub-minute rounding (i.e. error occurred on/before
-			// now); otherwise the reset already happened today.
-			if tomorrow := t.AddDate(0, 0, 1); tomorrow.Sub(now) < relDur+time.Minute {
+			// Without a trusted diagnosis timestamp, a clock within
+			// resetPastGrace before now is ambiguous (could have just reset
+			// today vs be a ~24h wait): keep today for a bounded 1m retry.
+			if !trustedAnchor && !t.Before(anchor.Add(-resetPastGrace)) {
+				break
+			}
+			if tomorrow := t.AddDate(0, 0, 1); tomorrow.Sub(anchor) < relDur+time.Minute {
 				t = tomorrow
 			}
-		} else if t.Before(now.Add(-resetPastGrace)) {
+		} else if t.Before(anchor.Add(-resetPastGrace)) {
 			t = t.AddDate(0, 0, 1) // "3pm" said at 4pm: tomorrow's
 		}
-	case t.After(now):
+	case t.After(anchor):
 		yesterday := t.AddDate(0, 0, -1)
 		if relDur > 0 {
-			if t.Sub(now) >= relDur+time.Minute && now.Sub(yesterday) <= relDur+resetPastGrace {
-				t = yesterday // reset passed across midnight
+			if (!trustedAnchor && !yesterday.Before(anchor.Add(-resetPastGrace))) ||
+				(t.Sub(anchor) >= relDur+time.Minute && anchor.Sub(yesterday) <= relDur+resetPastGrace) {
+				t = yesterday // ambiguous just-past-midnight clock or reset passed across midnight
 			}
-		} else if !yesterday.Before(now.Add(-resetPastGrace)) {
+		} else if !yesterday.Before(anchor.Add(-resetPastGrace)) {
 			t = yesterday // reset just passed across midnight
 		}
 	}

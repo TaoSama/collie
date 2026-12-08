@@ -203,7 +203,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	}
 	var occurredAt time.Time
 	if w.Background != nil {
-		occurredAt = w.Background.Since
+		occurredAt = w.Background.StopAt
 		// Save the cleared wait with the resulting event or resume plan.
 		w.Background = nil
 		sp.dirty = true
@@ -405,6 +405,7 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		return now.Sub(m.clearAt) < backgroundFooterGrace
 	}
 	m.clearAt = time.Time{}
+	m.StopAt = time.Time{} // active background progress invalidates the earlier turn-stop anchor
 	if h := progressHash(r.Text); h != m.Hash {
 		m.Hash, m.Since = h, now
 	} else if !m.Stalled && now.Sub(m.Since) > backgroundStall {
