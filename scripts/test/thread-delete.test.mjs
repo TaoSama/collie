@@ -73,7 +73,7 @@ test("ordinary thread confirmation uses the total, defaults to cancel, and resto
 test("deletion names subscribed agents, explains external records, and redraws only current data", async () => {
   const f = fixture({ confirm: true });
   await f.remove(lark);
-  assert.match(f.asks[0].text, /项目群 · 你\n将永久删除 Collie 中的此线程及其 1 条事件记录。/);
+  assert.match(f.asks[0].text, /项目群 · 你\n将永久删除 Duomu 中的此线程及其 1 条事件记录。/);
   assert.match(f.asks[0].text, /移除 worker-1 的订阅，不会停止 Agent 会话。/);
   assert.match(f.asks[0].text, /原渠道消息会保留。\n收到新的触发事件后，此线程可重新出现。/);
   assert.deepEqual(f.calls, [

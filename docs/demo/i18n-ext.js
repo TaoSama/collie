@@ -78,7 +78,7 @@
     "ext.avatarUpdated": ["已更新头像", "Avatar updated"],
     "ext.avatarReset": ["恢复默认", "Reset default"],
     "ext.avatarResetDone": ["已恢复默认头像", "Default avatar restored"],
-    "ext.avatarWechatHint": ["显示在 Collie 的微信会话中。", "Shown in WeChat conversations inside Collie."],
+    "ext.avatarWechatHint": ["显示在 Duomu 的微信会话中。", "Shown in WeChat conversations inside Duomu."],
     "ext.avatarSizeLimit": ["请选择不超过 25 MiB 的图片", "Please choose an image under 25 MiB"],
     "ext.signupAvatar": ["创建时的头像", "Avatar on creation"],
     "ext.signupAvatarAlt": ["头像预览", "Avatar preview"],
@@ -94,7 +94,7 @@
     "ext.loginPrepSecret": ["扩展装好、启动后会自动出现密钥输入框。第一次大约要 1–2 分钟。", "The credential prompt will appear once the extension starts (~1–2 min first time)."],
     "ext.loginPrepQr": ["扩展装好、启动后会自动出现二维码。第一次大约要 1–2 分钟。", "The QR code will appear once the extension starts (~1–2 min first time)."],
     "ext.loginSecretLabel": ["密钥", "Secret"],
-    "ext.loginSecretNote": ["提交后由扩展自己保存，Collie 不显示也不记录。", "Saved by the extension itself; Collie never displays or logs it."],
+    "ext.loginSecretNote": ["提交后由扩展自己保存，Duomu 不显示也不记录。", "Saved by the extension itself; Duomu never displays or logs it."],
     "ext.loginSubmit": ["提交", "Submit"],
     "ext.loginAppCreated": ["应用已创建", "App created"],
     "ext.loginOpenHere": ["在此设备打开", "Open on this device"],
@@ -146,11 +146,11 @@
     "ext.proxyApply": ["应用网络代理", "Apply proxy"],
     "ext.notesTitle": ["说明", "About"],
     "ext.fromMarket": ["从市场 {repo}（{ref}）安装", "Installed from {repo} ({ref})"],
-    "ext.fromLocal": ["从本地目录（{id}/pkg/{ver}）加载，Collie 不检查它的内容，请确认来源可信。", "Loaded from local directory ({id}/pkg/{ver}). Collie does not verify local code—make sure you trust the source."],
+    "ext.fromLocal": ["从本地目录（{id}/pkg/{ver}）加载，Duomu 不检查它的内容，请确认来源可信。", "Loaded from local directory ({id}/pkg/{ver}). Duomu does not verify local code—make sure you trust the source."],
     "ext.networkHosts": ["会连接这些网站：{hosts}", "Connects to: {hosts}"],
     "ext.recentLogs": ["最近日志", "Recent logs"],
     "ext.ghCleanupSummary": ["GitHub 有 {n} 个仓库的 Webhook 待清理", "{n} GitHub repositories have webhooks to clean up"],
-    "ext.ghCleanupHint": ["请先列出仓库的 Hook，确认是 Collie 管理的地址，再用对应 ID 删除。", "List hooks first to confirm the Collie-managed URL, then delete by ID."],
+    "ext.ghCleanupHint": ["请先列出仓库的 Hook，确认是 Duomu 管理的地址，再用对应 ID 删除。", "List hooks first to confirm the Duomu-managed URL, then delete by ID."],
     "ext.ghCleanupUnconfirmed": ["未确认删除", "Deletion not confirmed"],
 
     // Reply settings & markets
@@ -293,7 +293,7 @@
         region: { title: "Region", description: "Changing region requires scanning again; sessions are region-specific.", labels: ["Feishu", "Lark (International)"] },
         self_mention: { title: "Trigger on @self", description: "Mentioning yourself in a message also triggers the agent." },
         group_topics: { title: "Separate thread per group topic", description: "Give each topic in a group its own conversation context." },
-        read_back: { title: "Sync read status to Feishu", description: "Syncs scroll progress, \"Read up to here\", swipe-to-read, and \"Mark all read\" back to Feishu (topic groups stay local to Collie)." },
+        read_back: { title: "Sync read status to Feishu", description: "Syncs scroll progress, \"Read up to here\", swipe-to-read, and \"Mark all read\" back to Feishu (topic groups stay local to Duomu)." },
         doc_read_back: { title: "Sync document comment read status", description: "Opening or marking a doc comment read also clears Feishu doc notifications." },
         hide_folded: { title: "Folded chats", description: "Hide chats folded in Feishu." },
         hide_muted: { title: "Muted chats", description: "Hide muted chats from Inbox." },
@@ -308,13 +308,13 @@
       description: "Chat with Collie on WeChat: scan to link a WeChat bot. Messages you send it go to Collie and replies return to WeChat via the official iLink API (only processes your own messages).",
       warning: "WeChat limit: for each message you send, Collie can send up to 10 replies within 23 hours (segments, images, and progress count). Later replies wait for your next message.",
       props: {
-        conversation_name: { title: "Nickname", description: "Shown in Collie's WeChat conversation. Leave blank for default." },
+        conversation_name: { title: "Nickname", description: "Shown in Duomu's WeChat conversation. Leave blank for default." },
       },
     },
     workbench: {
       label: "Workbench",
       name: "Workbench",
-      description: "Pin web pages and Collie pages in one place via the grid icon at the bottom of the sidebar. Choose per module what agents can read; \"Archive\" saves daily snapshots distilled into memory during dreams.",
+      description: "Pin web pages and Duomu pages in one place via the grid icon at the bottom of the sidebar. Choose per module what agents can read; \"Archive\" saves daily snapshots distilled into memory during dreams.",
     },
     "lark-bot": {
       label: "Feishu Bot",
@@ -326,7 +326,7 @@
       name: "GitHub",
       description: "Sync PR review requests, assignments, CI failures, mentions, and new issues into Inbox, with one-click commenting or delegation to Collie.",
       props: {
-        read_back: { title: "Sync read status to GitHub", description: "Marking items read in Collie also marks corresponding GitHub notifications as read." },
+        read_back: { title: "Sync read status to GitHub", description: "Marking items read in Duomu also marks corresponding GitHub notifications as read." },
       },
     },
   };

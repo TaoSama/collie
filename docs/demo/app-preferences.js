@@ -100,7 +100,7 @@ collieApp.register(function* (shared) {
         ${row(L("prefs.foldTools", "折叠连续的工具步骤"), L("prefs.foldToolsDesc", "超过 3 步时收成一行，只露出最后一步"), sw("fold", prefs.fold()))}
       </div>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("panel-left", L("prefs.sidebar", "侧边栏"))}</div>
-        ${row(L("prefs.showReadOnly", "显示其他终端里的只读会话"), L("prefs.showReadOnlyDesc", "在 iTerm、VS Code、tmux 或桌面版里开的会话，Collie 发不了消息、只能看的那些"), sw("showReadOnly", prefs.readOnly()))}
+        ${row(L("prefs.showReadOnly", "显示其他终端里的只读会话"), L("prefs.showReadOnlyDesc", "在 iTerm、VS Code、tmux 或桌面版里开的会话，Duomu 发不了消息、只能看的那些"), sw("showReadOnly", prefs.readOnly()))}
       </div>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("bell", L("prefs.notify", "通知"))}</div>
         ${row(L("prefs.browserNotify", "浏览器通知"), (0, shared.esc)(perm), sw("notify", prefs.notify() && (!("Notification" in window) || Notification.permission !== "denied")))}

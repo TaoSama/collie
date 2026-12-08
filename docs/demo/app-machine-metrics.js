@@ -157,7 +157,7 @@ collieApp.register(function* (shared) {
         `<button type="button" class="mc-disk-link" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="disk">${globalThis.CollieI18n?.t("mc.diskUsageFull") ?? "磁盘去向"}${(0, shared.ico)("chevron-right")}</button>`].join("<br>"))}
       ${row("Agent", `<span class="mc-tags">${agents}</span>`)}
       ${row("herdr", m.online ? (0, shared.esc)(ver.herdr || (globalThis.CollieI18n?.t("mc.herdrMissing") ?? "没检测到")) : "")}
-      ${row("Collie", `<span class="mc-tags">${(0, shared.verTag)(m.version, latest, cmd)}</span>`)}
+      ${row("Duomu", `<span class="mc-tags">${(0, shared.verTag)(m.version, latest, cmd)}</span>`)}
       ${row(globalThis.CollieI18n?.t("mc.dir") ?? "目录", m.home ? `<span class="mono">${(0, shared.esc)((0, shared.tilde)(m.home))}</span>` : "")}
       ${(0, shared.updateRow)(m.version, latest, cmd, m.hub ? (globalThis.CollieI18n?.t("mc.hubArgsNote") ?? "装 hub 时加过 --url 等参数的话照样带上") : "", m.id, m.name)}
       ${m.hub ? "" : `<div class="mc-acts"><button class="btn small danger" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">${globalThis.CollieI18n?.t("mc.removeMachine") ?? "移除这台电脑"}</button></div>`}

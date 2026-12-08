@@ -142,7 +142,7 @@
     }
 
     function moduleMeta(m) {
-      if (m.kind === "link") return links[m.url]?.[2] || tx("wb.srcLink", "Collie 页面");
+      if (m.kind === "link") return links[m.url]?.[2] || tx("wb.srcLink", "Duomu 页面");
       if (m.kind === "extension") return [tx("wb.srcExt", "扩展视图"), m.ext_view?.name || m.extension, m.ext_view?.machine].filter(Boolean).join(" · ");
       return `${tx("wb.srcWeb", "网页")} · ${host(m.url)}`;
     }

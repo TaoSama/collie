@@ -16,9 +16,9 @@ collieApp.register(function* (shared) {
   let imageSeq = 0;
   const statusText = (code) => ({
     missing: [globalThis.CollieI18n?.t("dir.missing") ?? "找不到这个文件夹"],
-    denied: [globalThis.CollieI18n?.t("dir.denied") ?? "没有权限打开这个文件夹", globalThis.CollieI18n?.t("dir.deniedDetail") ?? "请确认 Collie 在这台电脑上有读取权限。"],
+    denied: [globalThis.CollieI18n?.t("dir.denied") ?? "没有权限打开这个文件夹", globalThis.CollieI18n?.t("dir.deniedDetail") ?? "请确认 Duomu 在这台电脑上有读取权限。"],
     offline: [globalThis.CollieI18n?.t("dir.offline") ?? "这台电脑现在不在线", globalThis.CollieI18n?.t("dir.offlineDetail") ?? "电脑上线后可以重试。"],
-    unsupported: [globalThis.CollieI18n?.t("dir.unsupported") ?? "文件夹所在的 Collie 版本暂不支持目录预览"],
+    unsupported: [globalThis.CollieI18n?.t("dir.unsupported") ?? "文件夹所在的 Duomu 版本暂不支持目录预览"],
     limit: [globalThis.CollieI18n?.t("dir.limit") ?? "这个文件夹里的项目太多，请打开更具体的路径"],
     unreadable: [globalThis.CollieI18n?.t("dir.unreadable") ?? "打不开这个文件夹"],
     broken: [globalThis.CollieI18n?.t("dir.broken") ?? "链接目标不可用"],

@@ -118,7 +118,7 @@
     "gh.secFyiHint": ["关注的仓库有 PR 动态或 Release 时会出现在这里", "PR updates and releases in watched repos appear here"],
     "gh.secDone": ["已处理", "Done"],
     "gh.secDoneEmpty": ["还没有处理过的", "Nothing marked done yet"],
-    "gh.secDoneHint": ["在 Collie 标为已处理的事项会留在这里 30 天", "Items marked done in Collie stay here for 30 days"],
+    "gh.secDoneHint": ["在 Duomu 标为已处理的事项会留在这里 30 天", "Items marked done in Duomu stay here for 30 days"],
     "gh.optReview": ["请你 review 的 PR", "PRs requesting your review"],
     "gh.optAssign": ["指派给你的 Issue / PR", "Issues / PRs assigned to you"],
     "gh.optCi": ["你开的 PR 的 CI 失败", "CI failures on your PRs"],
@@ -159,7 +159,7 @@
     "gh.checksPassed": ["{ok}/{total} 通过", "{ok}/{total} passed"],
     "gh.moveToMe": ["移回需要我", "Move to Needs me"],
     "gh.moveToFyi": ["移回知道即可", "Move to FYI"],
-    "gh.doneBarText": ["已在 Collie 标为已处理，GitHub 状态保持原样", "Marked done in Collie; GitHub state unchanged"],
+    "gh.doneBarText": ["已在 Duomu 标为已处理，GitHub 状态保持原样", "Marked done in Duomu; GitHub state unchanged"],
     "gh.hintCollie": ["附带链接、状态和最近动态 · 只发给 Collie", "Includes link, status, and recent activity · sent only to Collie"],
     "gh.hintComment": ["以你本人身份评论到 {ref}，仓库可见的人都能看到", "Comments on {ref} as yourself—visible to anyone with repo access"],
     "gh.taskAria": ["派活说明", "Task instructions"],
@@ -200,6 +200,6 @@
     "gh.settingsNeedsMeHint": ["其余订阅动态进「知道即可」。新 Issue 仅接收逐个填写的 <code>owner/name</code> 仓库。CI 只看你自己开的 PR，忽略 <code>train/*</code> 分支。", "Other watched updates go to FYI. New issues require explicit <code>owner/name</code> entries. CI tracks your own PRs and ignores <code>train/*</code>."],
     "gh.settingsSync": ["同步", "Sync"],
     "gh.settingsSyncInterval": ["每 5 分钟在 hub 上拉取", "Polls on the hub every 5 minutes"],
-    "gh.settingsSyncNote": ["「已读」可在接入里开启同步为 GitHub 已读。「已处理」只在 Collie 保留 30 天。", "Read-sync to GitHub can be toggled in Integrations. Done items stay in Collie for 30 days."],
+    "gh.settingsSyncNote": ["「已读」可在接入里开启同步为 GitHub 已读。「已处理」只在 Duomu 保留 30 天。", "Read-sync to GitHub can be toggled in Integrations. Done items stay in Duomu for 30 days."],
   });
 })();

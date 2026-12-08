@@ -105,7 +105,7 @@
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden data-ext-avatar-input>
       <button type="button" class="btn small" data-ext-avatar-pick>${esc(v.avatar_url ? tx("ext.avatarChange", null, "更换") : tx("ext.avatarUpload", null, "上传"))}</button>
       ${v.avatar_url ? `<button type="button" class="btn small danger" data-ext-avatar-clear>${esc(tx("ext.avatarReset", null, "恢复默认"))}</button>` : ""}
-    </div><small>${esc(tx("ext.avatarWechatHint", null, "显示在 Collie 的微信会话中。"))}</small></div>`;
+    </div><small>${esc(tx("ext.avatarWechatHint", null, "显示在 Duomu 的微信会话中。"))}</small></div>`;
   }
   function signupAvatarField(link, { preview, scanning }) {
     return `<div class="ext-avatar" data-signup-avatar><span>${esc(tx("ext.signupAvatar", null, "创建时的头像"))}</span><div class="ext-avatar-row">
@@ -143,7 +143,7 @@
     const secretLogin = qr.botID ? qr.config?.login_method === "manual" || !!qr.config?.app_id : usesSecretLogin(v);
     if (qr.waiting) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>${esc(tx("ext.loginPrep", null, "正在准备登录"))}</b><p class="muted">${esc(secretLogin ? tx("ext.loginPrepSecret", null, "扩展装好、启动后会自动出现密钥输入框。第一次大约要 1–2 分钟。") : tx("ext.loginPrepQr", null, "扩展装好、启动后会自动出现二维码。第一次大约要 1–2 分钟。"))}</p></div><button type="button" class="btn small ghost" data-ext-login-cancel>${esc(tx("common.cancel", null, "取消"))}</button></div>`;
     if (qr.error && !qr.kind) return `<div class="ext-login"><p class="ext-warn" role="alert">${esc(qr.error)}</p><button type="button" class="btn small ghost" data-ext-login-cancel>${esc(tx("common.close", null, "关闭"))}</button></div>`;
-    if (qr.kind === "secret") return `<form class="ext-login ext-secret" data-ext-secret="${esc(qr.step || "")}"><label>${esc(qr.label || tx("ext.loginSecretLabel", null, "密钥"))}<input type="password" name="secret" autocomplete="off" required><small>${esc(qr.hint || "")} ${esc(tx("ext.loginSecretNote", null, "提交后由扩展自己保存，Collie 不显示也不记录。"))}</small></label>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}<div class="form-actions"><button type="button" class="btn small ghost" data-ext-login-cancel>${esc(tx("common.cancel", null, "取消"))}</button><button class="btn primary small">${esc(tx("ext.loginSubmit", null, "提交"))}</button></div></form>`;
+    if (qr.kind === "secret") return `<form class="ext-login ext-secret" data-ext-secret="${esc(qr.step || "")}"><label>${esc(qr.label || tx("ext.loginSecretLabel", null, "密钥"))}<input type="password" name="secret" autocomplete="off" required><small>${esc(qr.hint || "")} ${esc(tx("ext.loginSecretNote", null, "提交后由扩展自己保存，Duomu 不显示也不记录。"))}</small></label>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}<div class="form-actions"><button type="button" class="btn small ghost" data-ext-login-cancel>${esc(tx("common.cancel", null, "取消"))}</button><button class="btn primary small">${esc(tx("ext.loginSubmit", null, "提交"))}</button></div></form>`;
     if (qr.registrationComplete && !qr.done) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>${esc(tx("ext.loginAppCreated", null, "应用已创建"))}</b>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}</div><button type="button" class="btn small ghost" data-ext-login-cancel>${esc(tx("common.close", null, "关闭"))}</button></div>`;
     const open = !qr.done && /^https:\/\//i.test(qr.url || "") ? `<a class="btn small" href="${esc(qr.url)}" target="_blank" rel="noopener noreferrer">${esc(tx("ext.loginOpenHere", null, "在此设备打开"))}</a>` : "";
     const appName = m.id === "lark-bot" ? extLabel("larkx", "飞书") : m.label || tx("ext.loginPhone", null, "手机");
@@ -157,7 +157,7 @@
   function githubHookCleanup(failures) {
     if (!failures?.length) return "";
     return `<div class="card"><div class="form"><details><summary>${esc(tx("ext.ghCleanupSummary", { n: failures.length }, `GitHub 有 ${failures.length} 个仓库的 Webhook 待清理`))}</summary>
-      <p class="ext-warn">${esc(tx("ext.ghCleanupHint", null, "请先列出仓库的 Hook，确认是 Collie 管理的地址，再用对应 ID 删除。"))}</p>
+      <p class="ext-warn">${esc(tx("ext.ghCleanupHint", null, "请先列出仓库的 Hook，确认是 Duomu 管理的地址，再用对应 ID 删除。"))}</p>
       <ul class="ext-actions">${failures.map((entry) => `<li><b>${esc(entry.repo)}</b> ${esc(entry.reason || tx("ext.ghCleanupUnconfirmed", null, "未确认删除"))}
         <div><code>${esc(entry.list_command)}</code></div><div><code>${esc(entry.delete_command)}</code></div></li>`).join("")}</ul>
       </details></div></div>`;
@@ -237,7 +237,7 @@
         <p class="ext-desc">${esc(m.description)}</p>
         ${m.warning ? `<p class="ext-warn">${esc(m.warning)}</p>` : ""}
         ${m.market ? `<p class="ext-desc">${esc(tx("ext.fromMarket", { repo: m.market.repo, ref: m.market.package ? m.market.package.replace(/^release:/, "Release ") : (m.market.commit || "").slice(0, 7) }, `从市场 ${m.market.repo}（${m.market.package ? m.market.package.replace(/^release:/, "Release ") : (m.market.commit || "").slice(0, 7)}）安装`))}</p>` : ""}
-        ${m.local ? `<p class="ext-warn">${esc(tx("ext.fromLocal", { id: m.id, ver: m.version }, `从本地目录（${m.id}/pkg/${m.version}）加载，Collie 不检查它的内容，请确认来源可信。`))}</p>` : ""}
+        ${m.local ? `<p class="ext-warn">${esc(tx("ext.fromLocal", { id: m.id, ver: m.version }, `从本地目录（${m.id}/pkg/${m.version}）加载，Duomu 不检查它的内容，请确认来源可信。`))}</p>` : ""}
         ${(m.permissions?.network || []).length ? `<p class="ext-desc">${esc(tx("ext.networkHosts", { hosts: m.permissions.network.join(hostSep) }, `会连接这些网站：${m.permissions.network.join("、")}`))}</p>` : ""}
       </div></div>`;
     const logs = v.proc?.logs?.length ? `<div class="card"><details class="ext-logs"><summary class="card-h">${cardTitle("scroll-text", tx("ext.recentLogs", null, "最近日志"))}</summary><pre>${esc(v.proc.logs.join("\n"))}</pre></details></div>` : "";

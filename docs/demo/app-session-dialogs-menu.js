@@ -283,7 +283,7 @@ collieApp.register(function* (shared) {
       title: globalThis.CollieI18n?.t("ctx.archiveTitle", { name: r.name }) ?? `归档「${r.name}」？`,
       text: closePane ? (busy ? (globalThis.CollieI18n?.t("ctx.archiveCodexBusy") ?? "这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。")
         : (globalThis.CollieI18n?.t("ctx.archiveCodex") ?? "会先关闭这个 Codex 窗格，再同步归档。"))
-        : (globalThis.CollieI18n?.t("ctx.archiveNormal") ?? "Collie 会尝试同步归档。"),
+        : (globalThis.CollieI18n?.t("ctx.archiveNormal") ?? "Duomu 会尝试同步归档。"),
       ok: globalThis.CollieI18n?.t("side.archive") ?? "归档",
     })) return;
     if (closePane && (0, shared.find)(r.id)?.session !== r.session) {
@@ -304,13 +304,13 @@ collieApp.register(function* (shared) {
         }
         result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closePane } });
       } catch (err) {
-        const detail = [404, 405].includes(err.status) ? (globalThis.CollieI18n?.t("ctx.oldVersion") ?? "这台电脑的 Collie 版本可能较旧") : err.status ? err.message : (globalThis.CollieI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试");
-        (0, shared.toast)(archived ? (globalThis.CollieI18n?.t("ctx.archivePartial", { agent, detail }) ?? `已在 Collie 归档，但 ${agent} 那边没改成：${detail}`) : (globalThis.CollieI18n?.t("ctx.unarchivePartial", { agent, detail }) ?? `取消归档失败， ${agent} 那边没改成：${detail}`), "attn", undo);
+        const detail = [404, 405].includes(err.status) ? (globalThis.CollieI18n?.t("ctx.oldVersion") ?? "这台电脑的 Duomu 版本可能较旧") : err.status ? err.message : (globalThis.CollieI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试");
+        (0, shared.toast)(archived ? (globalThis.CollieI18n?.t("ctx.archivePartial", { agent, detail }) ?? `已在 Duomu 归档，但 ${agent} 那边没改成：${detail}`) : (globalThis.CollieI18n?.t("ctx.unarchivePartial", { agent, detail }) ?? `取消归档失败， ${agent} 那边没改成：${detail}`), "attn", undo);
         return;
       }
       if (!archived) await (0, shared.setMark)(r.key, { collie_archived: false });
       const done = archived ? (globalThis.CollieI18n?.t("ctx.archivedDone") ?? "已归档") : (globalThis.CollieI18n?.t("ctx.unarchivedDone") ?? "已取消归档");
-      if (result.note) (0, shared.toast)(archived ? (globalThis.CollieI18n?.t("ctx.archivedNote", { note: result.note }) ?? `已在 Collie 归档。${result.note}`) : (globalThis.CollieI18n?.t("ctx.unarchivedNote", { note: result.note }) ?? `已在 Collie 取消归档。${result.note}`), "attn", undo);
+      if (result.note) (0, shared.toast)(archived ? (globalThis.CollieI18n?.t("ctx.archivedNote", { note: result.note }) ?? `已在 Duomu 归档。${result.note}`) : (globalThis.CollieI18n?.t("ctx.unarchivedNote", { note: result.note }) ?? `已在 Duomu 取消归档。${result.note}`), "attn", undo);
       else (0, shared.toast)(done, "", undo);
       (0, shared.loadExternal)();
       (0, shared.loadHistory)();

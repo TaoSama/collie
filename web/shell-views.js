@@ -260,7 +260,7 @@
               </button>
               <span class="fv-copy-tip" role="status"></span>
             </span>
-            <a class="btn small rv-home-btn" id="rv-home" href="#/collie" data-i18n-title="reader.backHomeTitle" title="返回 Collie 主界面">
+            <a class="btn small rv-home-btn" id="rv-home" href="#/collie" data-i18n-title="reader.backHomeTitle" title="返回 Duomu 主界面">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
               <span data-i18n="reader.backHome">返回主界面</span>
             </a>

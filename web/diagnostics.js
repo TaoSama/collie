@@ -59,9 +59,9 @@
     if (!run && !report) {
       if (loading) return empty("loader-circle", tx("diag.loadingLast", "正在读取上次自检"), "");
       if (!m.online) return empty("wifi-off", tx("diag.offlineTitle", "{name} 离线，现在测不了", { name: esc(m.name) }), tx("diag.offlineEmpty", "这台电脑还没有自检结果。"));
-      if (old) return empty("refresh-cw", tx("diag.oldTitle", "这台电脑的 Collie 还不会自检"), tx("diag.oldText", "{name} 上是 {ver}，请更新后重试。", { name: esc(m.name), ver: esc(m.version || tx("diag.oldVerFallback", "旧版 Collie")) }),
+      if (old) return empty("refresh-cw", tx("diag.oldTitle", "这台电脑的 Duomu 还不会自检"), tx("diag.oldText", "{name} 上是 {ver}，请更新后重试。", { name: esc(m.name), ver: esc(m.version || tx("diag.oldVerFallback", "旧版 Duomu")) }),
         `<button type="button" class="btn" data-copy="${esc(updateCmd)}">${icon("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`);
-      return empty("list-checks", tx("diag.emptyTitle", "电脑在线，但 Agent 起不来？"), tx("diag.emptyText", "测一下这台电脑的 Agent 命令、代理、到模型服务的连通、Collie 版本和资源。只读，十几秒。"),
+      return empty("list-checks", tx("diag.emptyTitle", "电脑在线，但 Agent 起不来？"), tx("diag.emptyText", "测一下这台电脑的 Agent 命令、代理、到模型服务的连通、Duomu 版本和资源。只读，十几秒。"),
         btn("run", tx("diag.runBtn", "测这台"), "play", "primary"));
     }
 
@@ -79,7 +79,7 @@
       tone = "off";
       actions = `<button type="button" class="btn small" disabled>${icon("refresh-cw")}${tx("diag.rerun", "重新测")}</button>`;
     } else if (old) {
-      head = tx("diag.oldTitle", "这台电脑的 Collie 还不会自检");
+      head = tx("diag.oldTitle", "这台电脑的 Duomu 还不会自检");
       meta = tx("diag.lastResultMeta", "下面是 {time} 那次的结果 · {title}", { time: clock(report.at), title });
       tone = "warn";
       actions = `<button type="button" class="btn small" data-copy="${esc(updateCmd)}">${icon("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`;

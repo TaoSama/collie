@@ -246,7 +246,7 @@
     const inboxReadAllHTML = (unreadHere, items = false) => `<button type="button" class="btn small ghost inbox-read-all" ${items ? 'data-gh="read-all"' : "data-inbox-read-all"} aria-label="${esc(tx("inbox.readAll", null, "全部已读"))}" ${unreadHere ? "" : "disabled"} title="${esc(items ? tx("inbox.readAllItemsTitle", null, "把这个列表里的事项都标为已读") : tx("inbox.readAllChatsTitle", null, "把这个列表里的会话都标为已读"))}">${ico("check-check")}<span>${esc(tx("inbox.readAll", null, "全部已读"))}</span></button>`;
     const inboxSearchHTML = (query, count) => `<div class="inbox-search">
         ${ico("search")}
-        <input type="search" value="${esc(query)}" placeholder="${esc(tx("inbox.searchPh", null, "搜索会话或消息…"))}" aria-label="${esc(tx("inbox.searchAria", null, "搜索会话"))}" title="${esc(tx("inbox.searchTitle", null, "搜索会话名称、预览和 Collie 保留的消息正文"))}" data-inbox-search autocomplete="off" spellcheck="false">
+        <input type="search" value="${esc(query)}" placeholder="${esc(tx("inbox.searchPh", null, "搜索会话或消息…"))}" aria-label="${esc(tx("inbox.searchAria", null, "搜索会话"))}" title="${esc(tx("inbox.searchTitle", null, "搜索会话名称、预览和 Duomu 保留的消息正文"))}" data-inbox-search autocomplete="off" spellcheck="false">
         <span class="inbox-search-meta"${query.trim() ? "" : " hidden"}><span class="inbox-search-cnt">${count}</span><button type="button" class="inbox-search-clr" data-inbox-search-clear aria-label="${esc(tx("inbox.clearSearch", null, "清空搜索"))}" title="${esc(tx("inbox.clearSearch", null, "清空搜索"))}">${ico("x")}</button></span>
       </div>`;
 
