@@ -9,6 +9,10 @@ import (
 	"github.com/TaoSama/collie/internal/extproto"
 )
 func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model string, now time.Time) extproto.HeaderStatus {
+	return buildSubUsageHeaderStatusWithPace(snap, cfg, model, now, nil)
+}
+
+func buildSubUsageHeaderStatusWithPace(snap subUsageSnapshot, cfg subUsageConfig, model string, now time.Time, pace *usagePace) extproto.HeaderStatus {
 	hs := extproto.HeaderStatus{
 		Title:     "订阅用量",
 		UpdatedAt: snap.CollectedAt.UTC().Format(time.RFC3339),
@@ -34,9 +38,11 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 		}
 		if len(snap.Machines) > 0 {
 			hs.Subline = fmt.Sprintf("已扫描 %d 台在线电脑", len(snap.Machines))
-			if cfg.ShowTokens && totalToday.Tokens > 0 {
-				hs.Subline += " · 今日 " + subFormatCompactTokens(totalToday.Tokens)
-				hs.Sections = append(hs.Sections, buildSubTodaySection(snap.Machines, totalToday))
+			if cfg.ShowTokens && (totalToday.Tokens > 0 || pace != nil) {
+				if totalToday.Tokens > 0 {
+					hs.Subline += " · 今日 " + subFormatCompactTokens(totalToday.Tokens)
+				}
+				hs.Sections = append(hs.Sections, buildSubTodaySection(snap.Machines, totalToday, pace))
 			}
 			machineSecs, otherNodes := buildSubMachineSections(snap.Machines)
 			hs.Sections = append(hs.Sections, machineSecs...)
@@ -460,8 +466,8 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 	}
 
 	// 2. Today's token & cache stats (total + per-machine cards).
-	if cfg.ShowTokens && totalToday.Tokens > 0 {
-		hs.Sections = append(hs.Sections, buildSubTodaySection(snap.Machines, totalToday))
+	if cfg.ShowTokens && (totalToday.Tokens > 0 || pace != nil) {
+		hs.Sections = append(hs.Sections, buildSubTodaySection(snap.Machines, totalToday, pace))
 	}
 
 	// 3. Per-machine today token breakdown by model vendor (grouped by machine).

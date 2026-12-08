@@ -40,11 +40,11 @@ type Super struct {
 	routerSendFails       routerSendFailBook
 	leaders               leaderBook
 
-	routerLaunching  bool
-	routerRestarting bool
-	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
-	routerLaunchAt   time.Time
-	routerFresh      bool
+	routerLaunching        bool
+	routerRestarting       bool
+	rereadTrig             *Trigger // the pending "re-read ROUTER.md", if any
+	routerLaunchAt         time.Time
+	routerFresh            bool
 	routerTurn             *routerTurn
 	routerSending          bool
 	routerWakeCh           chan struct{}
@@ -54,32 +54,31 @@ type Super struct {
 	webTyping              map[string]time.Time
 	nowFn                  func() time.Time
 	privateAskPane         string // latest prompt in this Router pane belongs to a private Workbench turn
-	routerScreen     screenMark
-	routerNudged     bool // the watchdog interrupted this turn once already
-	routerFails      int  // Router launches in a row that failed, each retried by a later tick
-	routerSwitch     *routerSelection
-	routerProblem    string
-	routerFailTold   bool      // the human heard about this run of failures
-	dreamFailAt      time.Time // the last dream that failed; the next waits a while
-	routerUsage         ctxUsage
-	routerCacheGen      uint64           // bumped on router close, restart, launch, or target change
-	routerInvalidatedAt time.Time        // latest router identity invalidation timestamp
-	routerLiveKnownAt   time.Time        // when the target machine last confirmed router presence/absence
-	routerLiveKnown     bool             // whether routerLiveKnownAt applies to current gen/closeSeq
-	routerLiveClose     uint64           // Herdr.closeSeq at the time router presence was confirmed
-	lastRouterLive      *routerLiveCache // most recently confirmed live Router for current identity
-
-	closingRetiredRouters map[string]*retiredRouter
-
+	routerScreen           screenMark
+	routerNudged           bool // the watchdog interrupted this turn once already
+	routerFails            int  // Router launches in a row that failed, each retried by a later tick
+	routerSwitch           *routerSelection
+	routerProblem          string
+	routerFailTold         bool      // the human heard about this run of failures
+	dreamFailAt            time.Time // the last dream that failed; the next waits a while
+	routerUsage            ctxUsage
+	routerCacheGen         uint64           // bumped on router close, restart, launch, or target change
+	routerInvalidatedAt    time.Time        // latest router identity invalidation timestamp
+	routerLiveKnownAt      time.Time        // when the target machine last confirmed router presence/absence
+	routerLiveKnown        bool             // whether routerLiveKnownAt applies to current gen/closeSeq
+	routerLiveClose        uint64           // Herdr.closeSeq at the time router presence was confirmed
+	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
+	closingRetiredRouters  map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
-	routerRun      *[2]string
-	routerLaunched *routerLaunch        // where and how the running router was started
-	rsync          routerSync           // the router folder's mirror on that computer
-	handover       *handover            // set while the router writes its memory before a fresh session
-	dream          *dreamRun            // set while Collie sleeps and a dream session tidies its memory
-	wb             *workbench           // the workbench: modules the human pins, and what agents may read of them
-	lastTrust      map[string]string    // pane → most recently submitted trust dialog signature
-	lastAnswer     map[string]time.Time // pane → when a dialog there was just answered
+	routerRun               *[2]string
+	routerLaunched          *routerLaunch                 // where and how the running router was started
+	rsync                   routerSync                    // the router folder's mirror on that computer
+	handover                *handover                     // set while the router writes its memory before a fresh session
+	dream                   *dreamRun                     // set while Collie sleeps and a dream session tidies its memory
+	wb                      *workbench                    // the workbench: modules the human pins, and what agents may read of them
+	lastTrust               map[string]string             // pane → most recently submitted trust dialog signature
+	lastAutoApprove         map[string]autoApproveAttempt // pane → most recent command auto-approve attempt
+	lastAnswer              map[string]time.Time          // pane → when a dialog there was just answered
 	lastScreen              map[string]screenMark
 	transcripts             map[string]*transcript
 	noAgent                 map[string]time.Time // worker → since when its pane has had no agent in it
@@ -96,17 +95,18 @@ type Super struct {
 	topicChatDirty          bool
 	topicDoneAt             map[string]time.Time // authoritative completion time per topic when explicitly closed
 	topicDoneDirty          bool
-	taskIndexAt    time.Time            // last refresh of the generated task index
-	remindLookAt   time.Time            // when to look again for the daily reminder
-	notifyBuf      []notice
-	notifyAt       time.Time
-	seenAt         time.Time           // when a page of Collie was last open in front of you
-	activeAt       time.Time           // when you last typed, clicked or scrolled on a page in front of you
-	seenPages      map[string]pageSeen // page → its last word, until it goes to the background
-	seenURL        string              // where that page was, for the link in a notification
-	push           *webPush            // the browsers notifications are pushed to
-	answering      map[string]bool     // pane submissions until their outcome is recorded
-	picked         map[string]Answer   // pane → the choice a page clicked on its dialog card
+	taskIndexAt             time.Time // last refresh of the generated task index
+	remindLookAt            time.Time // when to look again for the daily reminder
+	notifyBuf               []notice
+	notifyAt                time.Time
+	seenAt                  time.Time           // when a page of Collie was last open in front of you
+	activeAt                time.Time           // when you last typed, clicked or scrolled on a page in front of you
+	seenPages               map[string]pageSeen // page → its last word, until it goes to the background
+	seenURL                 string              // where that page was, for the link in a notification
+	push                    *webPush            // the browsers notifications are pushed to
+	apns                    *apnsPush           // the iOS devices APNs alerts and Live Activities are pushed to
+	answering               map[string]bool     // pane submissions until their outcome is recorded
+	picked                  map[string]Answer   // pane → the choice a page clicked on its dialog card
 	superGuard
 }
 
@@ -167,6 +167,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if sp.push, err = newWebPush(db); err != nil {
 		return nil, fmt.Errorf("web push: %w", err)
+	}
+	if sp.apns, err = newAPNSPush(db, apnsHubID(sp.push.key.publicKey())); err != nil {
+		return nil, fmt.Errorf("apns push: %w", err)
 	}
 	return sp, nil
 }
@@ -260,6 +263,9 @@ func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	}
 	if e.Role == "collie" || e.Tone == "blocked" || e.Tone == "error" || e.Tone == toneRemind {
 		sp.queueNotifyLocked(e)
+	}
+	if e.Tone == "done" || e.Tone == "error" {
+		sp.queueAPNSCompletionLocked(e)
 	}
 	sp.changed()
 	return e
@@ -446,6 +452,7 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.tickLeaders(ctx)
 			sp.flush()
 			sp.sendNotifications()
+			sp.syncAPNSLiveActivity()
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

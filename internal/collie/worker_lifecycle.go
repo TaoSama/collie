@@ -201,7 +201,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		w.CompletionSeq != snapshot.CompletionSeq || w.Background != snapshot.Background {
 		return
 	}
+	var occurredAt time.Time
 	if w.Background != nil {
+		occurredAt = w.Background.StopAt
 		// Save the cleared wait with the resulting event or resume plan.
 		w.Background = nil
 		sp.dirty = true
@@ -212,7 +214,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	if stop != "" {
 		// Its agent stopped it (out of quota, logged out, the API down):
 		// the turn ended, the work did not.
-		sp.workerStoppedLocked(w, stop, summary, time.Now())
+		sp.workerStoppedAtLocked(w, stop, summary, occurredAt, time.Now())
 		return
 	}
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, w.Name,
@@ -264,6 +266,9 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		if visible {
 			dialog, sig = &a, askSig(a)
 		}
+	}
+	if dialog != nil && sp.handleWorkerAutoApprove(ctx, w, pane, *dialog, sig) {
+		return
 	}
 
 	sp.mu.Lock()
@@ -400,6 +405,7 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		return now.Sub(m.clearAt) < backgroundFooterGrace
 	}
 	m.clearAt = time.Time{}
+	m.StopAt = time.Time{} // active background progress invalidates the earlier turn-stop anchor
 	if h := progressHash(r.Text); h != m.Hash {
 		m.Hash, m.Since = h, now
 	} else if !m.Stalled && now.Sub(m.Since) > backgroundStall {
@@ -421,36 +427,11 @@ func (sp *Super) workerAgentError(ctx context.Context, w *Worker, summary string
 	if w.PaneID == "" {
 		return ""
 	}
-	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent", "text", 40)
+	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent_unwrapped", "text", 40)
 	if err != nil {
 		return ""
 	}
 	return agentStopLine(rr.Text, summary)
-}
-
-func agentStopLine(screen, summary string) string {
-	if _, msg, _, _ := sendError(screen); msg != "" {
-		return msg
-	}
-	var tail []string
-	for _, l := range strings.Split(screen, "\n") {
-		if strings.Contains(l, workerResumeMark) {
-			tail = nil // what is above was handled when Collie said to carry on
-		} else if strings.TrimSpace(l) != "" {
-			tail = append(tail, strings.TrimRight(l, " \t\r"))
-		}
-	}
-	if len(tail) > 12 {
-		tail = tail[len(tail)-12:]
-	}
-	for _, raw := range tail {
-		line := strings.TrimSpace(raw)
-		trimmed := strings.Trim(line, "⎿⏺●•✗✘⚠■│∷ ")
-		if isWorkerStopLine(raw, line) && !strings.Contains(summary, trimmed) {
-			return trimmed
-		}
-	}
-	return ""
 }
 
 // clearDraftTurnLocked commits the worker transition before another request can

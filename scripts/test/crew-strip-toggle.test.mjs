@@ -184,7 +184,23 @@ function createRenderHarness({ mobile = false, touch = false, stored = {}, worke
     liveWorkerPane: (w) => (w.pane_id ? { pane_id: w.pane_id } : null),
     workerStatus: (w) => w.status || "working",
     workerLabel: (w) => w.title || w.name,
-    recoveryStatus: () => false,
+    recoveryStatus: (s) => s === "retrying" || s === "error",
+    crewStripHTML(active) {
+      const tier = (st) => (st === "blocked" || st === "error" ? 0 : ["working", "compacting", "starting", "retrying", "waiting"].includes(st) ? 1 : 2);
+      const sorted = [...active].sort((a, b) => tier(shared.workerStatus(a)) - tier(shared.workerStatus(b)) || String(a.name || "").localeCompare(String(b.name || "")));
+      let prevTier = -1;
+      return sorted.map((w, i) => {
+        const pane = shared.liveWorkerPane(w)?.pane_id || "";
+        const st = shared.workerStatus(w);
+        const t = tier(st);
+        const gap = i > 0 && t !== prevTier ? " tier-gap" : "";
+        prevTier = t;
+        const cls = st === "blocked" ? " tier-attn" : st === "error" ? " tier-error" : t === 2 ? " tier-rest" : "";
+        const stTitle = shared.STATUS_LABEL[st] || "";
+        const tag = shared.recoveryStatus(st) || st === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
+        return `<a class="chip${cls}${gap}"${pane ? ` href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${esc(st)}" title="${esc(stTitle)}"></span>${esc(shared.workerLabel(w))}<span class="k">${esc(tag)}</span></a>`;
+      }).join("");
+    },
     renderTaskPanel() {},
     chatEntries: () => [],
     renderPendingBar() {},
@@ -367,7 +383,7 @@ test("repeated SSE renders with unchanged workers perform zero #crew DOM rebuild
   h.shared.renderSuper();
   assert.equal(h.crewSetCount, 1);
   assert.match(h.crewRaw, /<a class="chip"><span class="dot working"/, "no trailing space when pane is empty");
-  assert.match(h.crewRaw, /<a class="chip" href="#\/p\/p%3A2">/);
+  assert.match(h.crewRaw, /<a class="chip tier-rest tier-gap" href="#\/p\/p%3A2">/);
 
   // Subsequent unchanged renders must not rewrite crew.innerHTML despite decoded quotes
   h.shared.renderSuper();

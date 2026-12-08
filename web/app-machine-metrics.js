@@ -314,7 +314,8 @@ collieApp.register(function* (shared) {
   }
 
   function drawDevicesBody(body, html, r) {
-    if (body._html !== html) body.innerHTML = body._html = html;
+    const changed = body._html !== html;
+    if (changed) body.innerHTML = body._html = html;
     const diskPanel = body.querySelector('[data-machine-panel="disk"]');
     if (diskPanel) {
       const machine = machineList(r).find((m) => m.id === machineDetail.id);
@@ -325,6 +326,8 @@ collieApp.register(function* (shared) {
       const machine = machineList(r).find((m) => m.id === machineDetail.id);
       machineMonitor.attach(monPanel, machine);
     } else machineMonitor.detach();
+    const stPage = body.querySelector(".st-page");
+    if (stPage && (changed || !stPage._statsBound)) shared.bindStatsContainer?.(body);
   }
 
   const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });
@@ -417,8 +420,9 @@ collieApp.register(function* (shared) {
   // What each tab shows, from /api/devices (the hubs tab needs none: other
   // hubs are this browser's own list).
   const DEV_VIEW = {
-    machines: (r) => machineDetailHTML(r) || `${(0, shared.versionBar)(r)}${(0, shared.fleetUpBar)(r)}<div class="mc-list" id="dev-machines">${machineCards(r)}</div>`,
+    machines: (r) => machineDetailHTML(r) || `${(0, shared.versionBar)(r)}${(0, shared.fleetUpBar)(r)}${shared.todayTokenShortcutHTML ? (0, shared.todayTokenShortcutHTML)() : ""}<div class="mc-list" id="dev-machines">${machineCards(r)}</div>`,
     connect: (r) => devPairing(r) + devHubs() + devBrowsers(r),
+    stats: () => (shared.renderStatsPage ? (0, shared.renderStatsPage)() : ""),
   };
   function devBrowsers(r) {
       const browsers = r.devices.filter((d) => d.kind !== "machine");

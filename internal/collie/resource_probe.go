@@ -38,6 +38,7 @@ type HostResourceSample struct {
 	PSISomeAvg10   float64   `json:"psi_some_avg10,omitempty"`
 	PSIFullAvg10   float64   `json:"psi_full_avg10,omitempty"`
 	SampledAt      time.Time `json:"sampled_at,omitempty"`
+	SampleAgeMs    int64     `json:"sample_age_ms,omitempty"`
 	OS             string    `json:"os,omitempty"`
 }
 
@@ -208,12 +209,15 @@ func readHostResourcesAt(goos, procRoot string, numCPU int, sysmon *sysMonitor) 
 			if sm.MemUsed < sm.MemTotal {
 				avail = sm.MemTotal - sm.MemUsed
 			}
+			sampledAt := time.Unix(sm.T, 0).UTC()
+			ageMs := max(now.Sub(sampledAt).Milliseconds(), 0)
 			s := HostResourceSample{
 				TotalBytes:     sm.MemTotal,
 				AvailableBytes: avail,
 				Cores:          cores,
 				OS:             goos,
-				SampledAt:      time.Unix(sm.T, 0).UTC(),
+				SampledAt:      sampledAt,
+				SampleAgeMs:    ageMs,
 			}
 			if s.Cores <= 0 {
 				s.Cores = numCPU

@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +29,21 @@ type Device struct {
 	Name      string    `json:"name"`
 	OS        string    `json:"os,omitempty"`
 	Hash      string    `json:"hash"`
+	Review    bool      `json:"review,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	LastSeen  time.Time `json:"last_seen"`
+}
+
+const (
+	reviewPairMinCodeLen   = 8
+	reviewPairDefaultCap   = 32
+	reviewPairMaxCap       = 256
+)
+
+type reviewPairing struct {
+	codeHash   [32]byte
+	expires    time.Time
+	maxDevices int
 }
 
 type pairCode struct {
@@ -37,19 +52,28 @@ type pairCode struct {
 }
 
 type Auth struct {
-	db     *sql.DB
-	master string
+	db       *sql.DB
+	master   string
+	nowFn    func() time.Time
+	onRevoke func(*Device) // invoked outside mu when a device is automatically evicted
 
-	saveMu  sync.Mutex // serializes kv.devices SQLite writes (lock order: saveMu -> mu)
-	mu      sync.Mutex
-	devices map[string]*Device // by hash
-	codes   map[string]pairCode
-	dirty   bool
-	rev     uint64
+	saveMu     sync.Mutex // serializes kv.devices SQLite writes (lock order: saveMu -> mu)
+	mu         sync.Mutex
+	devices    map[string]*Device // by hash
+	codes      map[string]pairCode
+	reviewPair *reviewPairing // opt-in reusable browser-only code for isolated review Hubs; nil by default
+	dirty      bool
+	rev        uint64
 }
 
 func newAuth(db *sql.DB, master string) *Auth {
-	a := &Auth{db: db, master: master, devices: map[string]*Device{}, codes: map[string]pairCode{}}
+	a := &Auth{
+		db:         db,
+		master:     master,
+		devices:    map[string]*Device{},
+		codes:      map[string]pairCode{},
+		reviewPair: reviewPairingFromEnv(),
+	}
 	var raw string
 	if db.QueryRow(`SELECT v FROM kv WHERE k='devices'`).Scan(&raw) == nil {
 		var list []*Device
@@ -59,6 +83,48 @@ func newAuth(db *sql.DB, master string) *Auth {
 		}
 	}
 	return a
+}
+
+func (a *Auth) now() time.Time {
+	if a != nil && a.nowFn != nil {
+		return a.nowFn()
+	}
+	return time.Now()
+}
+
+// reviewPairingFromEnv enables a reusable browser-only pairing credential ONLY
+// when COLLIE_REVIEW_PAIR_CODE is explicitly configured on an isolated review
+// Hub. By default (empty env var) it returns nil, leaving normal 10-minute
+// one-time pairing codes untouched.
+func reviewPairingFromEnv() *reviewPairing {
+	rawCode := strings.ToUpper(strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_CODE")))
+	if rawCode == "" {
+		return nil
+	}
+	if len(rawCode) < reviewPairMinCodeLen {
+		log.Printf("auth: ignoring COLLIE_REVIEW_PAIR_CODE shorter than %d chars", reviewPairMinCodeLen)
+		return nil
+	}
+	var exp time.Time
+	if rawExp := strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_EXPIRES")); rawExp != "" {
+		t, err := time.Parse(time.RFC3339, rawExp)
+		if err != nil {
+			log.Printf("auth: ignoring COLLIE_REVIEW_PAIR_CODE because COLLIE_REVIEW_PAIR_EXPIRES is invalid RFC3339: %v", err)
+			return nil
+		}
+		exp = t
+	}
+	capN := reviewPairDefaultCap
+	if rawCap := strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_MAX_DEVICES")); rawCap != "" {
+		if n, err := strconv.Atoi(rawCap); err == nil && n > 0 {
+			capN = min(n, reviewPairMaxCap)
+		}
+	}
+	return &reviewPairing{
+		codeHash:   sha256.Sum256([]byte(rawCode)),
+		expires:    exp,
+		maxDevices: capN,
+	}
 }
 
 func hashToken(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
@@ -74,6 +140,27 @@ func (a *Auth) has(hash string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.devices[hash] != nil
+}
+
+// hasDevice reports whether the paired device is still active. When hash is
+// non-empty it verifies both the token hash and device ID so a recreated device
+// with the same ID cannot satisfy a revoked device's check.
+func (a *Auth) hasDevice(id, hash string) bool {
+	if a == nil || id == "" {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if hash != "" {
+		d := a.devices[hash]
+		return d != nil && d.ID == id
+	}
+	for _, d := range a.devices {
+		if d.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // who identifies a token: the master token, a device, or nothing.
@@ -100,11 +187,12 @@ func (a *Auth) newCode(kind string) (string, time.Time) {
 	b := make([]byte, 5)
 	rand.Read(b)
 	code := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b) // 8 chars
-	exp := time.Now().Add(10 * time.Minute)
+	now := a.now()
+	exp := now.Add(10 * time.Minute)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for c, p := range a.codes {
-		if time.Now().After(p.expires) {
+		if now.After(p.expires) {
 			delete(a.codes, c)
 		}
 	}
@@ -112,25 +200,108 @@ func (a *Auth) newCode(kind string) (string, time.Time) {
 	return code, exp
 }
 
-// redeem turns a one-time code into a device with its own token.
+// redeem turns a one-time code (or an explicitly configured review-Hub reusable
+// browser code) into a device with its own token.
 func (a *Auth) redeem(code, kind, name, osName string) (*Device, string, error) {
+	d, token, _, err := a.redeemWithEvicted(code, kind, name, osName)
+	return d, token, err
+}
+
+func (a *Auth) redeemWithEvicted(code, kind, name, osName string) (*Device, string, []*Device, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
+	now := a.now()
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	p, ok := a.codes[code]
-	if !ok || time.Now().After(p.expires) {
-		return nil, "", fmt.Errorf("配对码无效或已过期")
+	if p, ok := a.codes[code]; ok {
+		if now.After(p.expires) {
+			delete(a.codes, code)
+			a.mu.Unlock()
+			return nil, "", nil, fmt.Errorf("配对码无效或已过期")
+		}
+		if p.kind != kind {
+			a.mu.Unlock()
+			return nil, "", nil, fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+		}
+		delete(a.codes, code)
+		token := randomToken()
+		d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), CreatedAt: now, LastSeen: now}
+		a.devices[d.Hash] = d
+		a.dirty = true
+		a.rev++
+		a.mu.Unlock()
+		return d, token, nil, nil
 	}
-	if p.kind != kind {
-		return nil, "", fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+	if a.reviewPair != nil && code != "" {
+		got := sha256.Sum256([]byte(code))
+		if subtle.ConstantTimeCompare(got[:], a.reviewPair.codeHash[:]) == 1 {
+			if !a.reviewPair.expires.IsZero() && now.After(a.reviewPair.expires) {
+				a.mu.Unlock()
+				return nil, "", nil, fmt.Errorf("配对码无效或已过期")
+			}
+			if kind != "browser" {
+				a.mu.Unlock()
+				return nil, "", nil, fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+			}
+			evicted := a.evictReviewDevicesLocked(a.reviewPair.maxDevices)
+			token := randomToken()
+			d := &Device{ID: a.uniqueReviewIDLocked(), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), Review: true, CreatedAt: now, LastSeen: now}
+			a.devices[d.Hash] = d
+			a.dirty = true
+			a.rev++
+			onRevoke := a.onRevoke
+			a.mu.Unlock()
+			if onRevoke != nil {
+				for _, ev := range evicted {
+					onRevoke(ev)
+				}
+			}
+			return d, token, evicted, nil
+		}
 	}
-	delete(a.codes, code)
-	token := randomToken()
-	d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), CreatedAt: time.Now(), LastSeen: time.Now()}
-	a.devices[d.Hash] = d
-	a.dirty = true
-	a.rev++
-	return d, token, nil
+	a.mu.Unlock()
+	return nil, "", nil, fmt.Errorf("配对码无效或已过期")
+}
+
+// uniqueReviewIDLocked generates a non-reusable random ID for review-paired
+// devices so an evicted device's ID can never be reallocated to a new device.
+func (a *Auth) uniqueReviewIDLocked() string {
+	taken := map[string]bool{}
+	for _, d := range a.devices {
+		taken[d.ID] = true
+	}
+	for {
+		b := make([]byte, 6)
+		_, _ = rand.Read(b)
+		id := "review-" + hex.EncodeToString(b)
+		if !taken[id] {
+			return id
+		}
+	}
+}
+
+func (a *Auth) evictReviewDevicesLocked(limit int) []*Device {
+	if limit <= 0 {
+		return nil
+	}
+	var reviewDevs []*Device
+	for _, d := range a.devices {
+		if d.Review && d.Kind == "browser" {
+			reviewDevs = append(reviewDevs, d)
+		}
+	}
+	if len(reviewDevs) < limit {
+		return nil
+	}
+	sort.Slice(reviewDevs, func(i, j int) bool {
+		return reviewDevs[i].CreatedAt.Before(reviewDevs[j].CreatedAt)
+	})
+	drop := len(reviewDevs) - limit + 1
+	evicted := make([]*Device, 0, drop)
+	for i := 0; i < drop; i++ {
+		cp := *reviewDevs[i]
+		evicted = append(evicted, &cp)
+		delete(a.devices, reviewDevs[i].Hash)
+	}
+	return evicted
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -215,7 +386,7 @@ func (a *Auth) removeByHash(id, hash string) *Device {
 	return d
 }
 
-func (a *Auth) persistDevices(list []*Device) error {
+func (a *Auth) persistDevices(list []Device) error {
 	if a.db == nil {
 		return nil
 	}
@@ -238,10 +409,10 @@ func (a *Auth) removeByHashAndSave(id, hash string) (*Device, error) {
 	if !ok || d.ID != id {
 		return nil, nil
 	}
-	list := make([]*Device, 0, len(a.devices)-1)
+	list := make([]Device, 0, len(a.devices)-1)
 	for h, dev := range a.devices {
 		if h != hash {
-			list = append(list, dev)
+			list = append(list, *dev)
 		}
 	}
 	if err := a.persistDevices(list); err != nil {
@@ -263,16 +434,16 @@ func (a *Auth) restoreAndSave(d *Device) error {
 	defer a.saveMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	list := make([]*Device, 0, len(a.devices)+1)
+	list := make([]Device, 0, len(a.devices)+1)
 	exists := false
 	for h, dev := range a.devices {
 		if h == d.Hash {
 			exists = true
 		}
-		list = append(list, dev)
+		list = append(list, *dev)
 	}
 	if !exists {
-		list = append(list, d)
+		list = append(list, *d)
 	}
 	if err := a.persistDevices(list); err != nil {
 		return err
@@ -298,9 +469,9 @@ func (a *Auth) saveErr() error {
 		return nil
 	}
 	rev := a.rev
-	list := make([]*Device, 0, len(a.devices))
+	list := make([]Device, 0, len(a.devices))
 	for _, d := range a.devices {
-		list = append(list, d)
+		list = append(list, *d)
 	}
 	a.mu.Unlock()
 	if err := a.persistDevices(list); err != nil {

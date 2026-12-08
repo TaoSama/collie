@@ -1,0 +1,510 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		625657FDA221ECDC373E17AE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC52A43ED6F16E15A250ECF2 /* AppDelegate.swift */; };
+		F4EC6C9268AD964411EDAB12 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E5B10A3955DE530307221DD /* AppState.swift */; };
+		8356229BB617C1A4A7802A63 /* DuomuComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31334F0A72FCA6ED9EC6BA3F /* DuomuComponents.swift */; };
+		5D8EB2F7BC706A5E1491D8A4 /* DuomuApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F6A3D4C5BEB2E544AB9C6F2 /* DuomuApp.swift */; };
+		12EB43CA7E785258F2E76881 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84170EE7E57D9226A3DC526E /* DashboardView.swift */; };
+		AAD544AD83E9124783C7BEE9 /* DecisionCardRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D135215536CC869EAB50DAD2 /* DecisionCardRow.swift */; };
+		D858032E4D96B7A18CFB673E /* ReplySheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7834CF60E1E96E99ACC9165 /* ReplySheetView.swift */; };
+		A1FEDF006766DEE67ADF21D7 /* SessionDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E7F1DE919BC9E922CC80960 /* SessionDetailView.swift */; };
+		48C65E211F467CC809B85F90 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0222B369E7C1630FF251ACA2 /* TaskDetailView.swift */; };
+		3CD9125CE85901EA45E804EF /* APNsSyncManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEDA0E27DA4BEDB79A9E7DB5 /* APNsSyncManager.swift */; };
+		6741A5F22EFD082F835B8185 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5A46D33BBA3F2C3EE8F3611 /* LiveActivityManager.swift */; };
+		A49F58C6022E4BCC4AB8142F /* OverviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 192DDD59873E8567690CE739 /* OverviewViews.swift */; };
+		A429D8ED9B27E59AA2FF2A71 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1E159B964809954F898BE9 /* PairingView.swift */; };
+		673662830D7D4D1E0D5F72F1 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09090051229FD290C8ECC2E /* QRScannerView.swift */; };
+		6E413B8E33FED7E12C3D0A2E /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A5078E37BFE6B837B2C169D /* DiagnosticsView.swift */; };
+		20864C67E10A524699609358 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA49BDCC5D04F275E906F6A /* SettingsView.swift */; };
+		88CE3331E6988BA76B3E5C77 /* DuomuPawMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9779F4DCC9F3DACF1B5DCA1A /* DuomuPawMark.swift */; };
+		ABB2527BC8D953E293E06DA3 /* DuomuTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = C005DC4FAE2F12A5C9BE393A /* DuomuTokens.swift */; };
+		B5AAB8EB40294534951514DB /* LiveActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EA776B190CBCF4F3FBE3A4A /* LiveActivityIntents.swift */; };
+		5BD004E0CF8AC825025F905C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8D7FA28348D8D25AF6F3DFD6 /* Assets.xcassets */; };
+		29FCE8AEAA8F830888DBA9A9 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 3639D0E4ECE9B023774DEABE /* Localizable.xcstrings */; };
+		9F792B43458A5F44F3B67064 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 55B4A8EA8D217A09D04BD92B /* InfoPlist.xcstrings */; };
+		53488A19FCA1D2DA1B1D6376 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 38DE5256818DFAFC530CD694 /* PrivacyInfo.xcprivacy */; };
+		DE71D3900DCA21C53011B89A /* DuomuWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B43403246D3DF770180D0525 /* DuomuWidgetsBundle.swift */; };
+		47A44EDAB2E5BF6018A77135 /* DuomuLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBED145C420AAC9DB693CD48 /* DuomuLiveActivityWidget.swift */; };
+		A89E0C4EDCC05CACF2B0AA12 /* LiveActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EA776B190CBCF4F3FBE3A4A /* LiveActivityIntents.swift */; };
+		AA9D7DD8CA0CACB7474CC56B /* MailboxIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF46168EEF8E938155A9EA72 /* MailboxIntents.swift */; };
+		D3D0481B71A43BBCB683F457 /* MailboxWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABBFF1F6E3F84631DAB58938 /* MailboxWidget.swift */; };
+		A46856F7EA830C1961A436E5 /* WidgetPawMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97B1F14FF1CFB5458186EE85 /* WidgetPawMark.swift */; };
+		5F23D83ED058F143805F362C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C8723DEB0E903B40BDD43C41 /* PrivacyInfo.xcprivacy */; };
+		8CCAC5DFF2AC1F2AA7BBB01E /* DuomuCore in Frameworks */ = {isa = PBXBuildFile; productRef = 79CF158E60E9DDF47D8E0C00 /* DuomuCore */; };
+		EEFB9CF862C6689085D7C2D0 /* DuomuCore in Frameworks */ = {isa = PBXBuildFile; productRef = 19A8A776CB818A0368A98F7D /* DuomuCore */; };
+		43E30054E47055125C9D0BDB /* DuomuWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0FF10C9FEFCB6D18188CC27 /* DuomuWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C421C8041AE8075CF6685BAF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F04BED1DD5354A86D8625A7E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 034E6A3E9443B877732BBCF6;
+			remoteInfo = DuomuWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		BB7485CDEB83CAF4F36813D4 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				43E30054E47055125C9D0BDB /* DuomuWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		CC52A43ED6F16E15A250ECF2 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = Duomu/AppDelegate.swift; sourceTree = SOURCE_ROOT; };
+		5E5B10A3955DE530307221DD /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppState.swift; path = Duomu/AppState.swift; sourceTree = SOURCE_ROOT; };
+		31334F0A72FCA6ED9EC6BA3F /* DuomuComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuComponents.swift; path = Duomu/Components/DuomuComponents.swift; sourceTree = SOURCE_ROOT; };
+		5F6A3D4C5BEB2E544AB9C6F2 /* DuomuApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuApp.swift; path = Duomu/DuomuApp.swift; sourceTree = SOURCE_ROOT; };
+		84170EE7E57D9226A3DC526E /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DashboardView.swift; path = Duomu/Features/Dashboard/DashboardView.swift; sourceTree = SOURCE_ROOT; };
+		D135215536CC869EAB50DAD2 /* DecisionCardRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DecisionCardRow.swift; path = Duomu/Features/Dashboard/DecisionCardRow.swift; sourceTree = SOURCE_ROOT; };
+		B7834CF60E1E96E99ACC9165 /* ReplySheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReplySheetView.swift; path = Duomu/Features/Dashboard/ReplySheetView.swift; sourceTree = SOURCE_ROOT; };
+		1E7F1DE919BC9E922CC80960 /* SessionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SessionDetailView.swift; path = Duomu/Features/Dashboard/SessionDetailView.swift; sourceTree = SOURCE_ROOT; };
+		0222B369E7C1630FF251ACA2 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TaskDetailView.swift; path = Duomu/Features/Dashboard/TaskDetailView.swift; sourceTree = SOURCE_ROOT; };
+		EEDA0E27DA4BEDB79A9E7DB5 /* APNsSyncManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = APNsSyncManager.swift; path = Duomu/Features/LiveActivity/APNsSyncManager.swift; sourceTree = SOURCE_ROOT; };
+		A5A46D33BBA3F2C3EE8F3611 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LiveActivityManager.swift; path = Duomu/Features/LiveActivity/LiveActivityManager.swift; sourceTree = SOURCE_ROOT; };
+		192DDD59873E8567690CE739 /* OverviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OverviewViews.swift; path = Duomu/Features/Overview/OverviewViews.swift; sourceTree = SOURCE_ROOT; };
+		0A1E159B964809954F898BE9 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PairingView.swift; path = Duomu/Features/Pairing/PairingView.swift; sourceTree = SOURCE_ROOT; };
+		A09090051229FD290C8ECC2E /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = QRScannerView.swift; path = Duomu/Features/Pairing/QRScannerView.swift; sourceTree = SOURCE_ROOT; };
+		2A5078E37BFE6B837B2C169D /* DiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DiagnosticsView.swift; path = Duomu/Features/Settings/DiagnosticsView.swift; sourceTree = SOURCE_ROOT; };
+		5EA49BDCC5D04F275E906F6A /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsView.swift; path = Duomu/Features/Settings/SettingsView.swift; sourceTree = SOURCE_ROOT; };
+		9779F4DCC9F3DACF1B5DCA1A /* DuomuPawMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuPawMark.swift; path = Duomu/Theme/DuomuPawMark.swift; sourceTree = SOURCE_ROOT; };
+		C005DC4FAE2F12A5C9BE393A /* DuomuTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuTokens.swift; path = Duomu/Theme/DuomuTokens.swift; sourceTree = SOURCE_ROOT; };
+		0EA776B190CBCF4F3FBE3A4A /* LiveActivityIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LiveActivityIntents.swift; path = DuomuWidgets/LiveActivity/LiveActivityIntents.swift; sourceTree = SOURCE_ROOT; };
+		8D7FA28348D8D25AF6F3DFD6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Duomu/Resources/Assets.xcassets; sourceTree = SOURCE_ROOT; };
+		3639D0E4ECE9B023774DEABE /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; name = Localizable.xcstrings; path = Duomu/Resources/Localizable.xcstrings; sourceTree = SOURCE_ROOT; };
+		55B4A8EA8D217A09D04BD92B /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; name = InfoPlist.xcstrings; path = Duomu/Resources/InfoPlist.xcstrings; sourceTree = SOURCE_ROOT; };
+		38DE5256818DFAFC530CD694 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Duomu/Resources/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
+		B43403246D3DF770180D0525 /* DuomuWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuWidgetsBundle.swift; path = DuomuWidgets/DuomuWidgetsBundle.swift; sourceTree = SOURCE_ROOT; };
+		EBED145C420AAC9DB693CD48 /* DuomuLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuLiveActivityWidget.swift; path = DuomuWidgets/LiveActivity/DuomuLiveActivityWidget.swift; sourceTree = SOURCE_ROOT; };
+		FF46168EEF8E938155A9EA72 /* MailboxIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MailboxIntents.swift; path = DuomuWidgets/MailboxWidget/MailboxIntents.swift; sourceTree = SOURCE_ROOT; };
+		ABBFF1F6E3F84631DAB58938 /* MailboxWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MailboxWidget.swift; path = DuomuWidgets/MailboxWidget/MailboxWidget.swift; sourceTree = SOURCE_ROOT; };
+		97B1F14FF1CFB5458186EE85 /* WidgetPawMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WidgetPawMark.swift; path = DuomuWidgets/Shared/WidgetPawMark.swift; sourceTree = SOURCE_ROOT; };
+		C8723DEB0E903B40BDD43C41 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = DuomuWidgets/Resources/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
+		DC020FB9BD1BD91DE343E244 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Base.xcconfig; path = Config/Base.xcconfig; sourceTree = SOURCE_ROOT; };
+		EF8F023B4C04C8FF7D6E1415 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Config/Debug.xcconfig; sourceTree = SOURCE_ROOT; };
+		B578EFA9576617E5C3A92306 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Config/Release.xcconfig; sourceTree = SOURCE_ROOT; };
+		A34CD7A62C9240A592032227 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Duomu/Info.plist; sourceTree = SOURCE_ROOT; };
+		8B35BED4CA8DF8D2DA0A7814 /* Duomu.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = Duomu.entitlements; path = Duomu/Duomu.entitlements; sourceTree = SOURCE_ROOT; };
+		D180762EC8B63D04CE596EC3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = DuomuWidgets/Info.plist; sourceTree = SOURCE_ROOT; };
+		9D88DEA9FB04387A79F19918 /* DuomuWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = DuomuWidgets.entitlements; path = DuomuWidgets/DuomuWidgets.entitlements; sourceTree = SOURCE_ROOT; };
+		48034DC121501AF2A9A70A2A /* Duomu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Duomu.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B0FF10C9FEFCB6D18188CC27 /* DuomuWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DuomuWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		878FA0791740A4132C7DB5D5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8CCAC5DFF2AC1F2AA7BBB01E /* DuomuCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		68494424173F20293998C0B8 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EEFB9CF862C6689085D7C2D0 /* DuomuCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		C4E70E3F34729FEC9B9D06A0 = {
+			isa = PBXGroup;
+			children = (
+				DAC72C23744213007A3CFD2B /* Config */,
+				DCF9DDA064337941431310C2 /* Duomu */,
+				A6E8996F919C452D4E27B693 /* DuomuWidgets */,
+				EE0C3F23747D84ABF0B89A6D /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DAC72C23744213007A3CFD2B /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				DC020FB9BD1BD91DE343E244 /* Base.xcconfig */,
+				EF8F023B4C04C8FF7D6E1415 /* Debug.xcconfig */,
+				B578EFA9576617E5C3A92306 /* Release.xcconfig */,
+			);
+			name = Config;
+			sourceTree = "<group>";
+		};
+		DCF9DDA064337941431310C2 /* Duomu */ = {
+			isa = PBXGroup;
+			children = (
+				CC52A43ED6F16E15A250ECF2 /* AppDelegate.swift */,
+				5E5B10A3955DE530307221DD /* AppState.swift */,
+				31334F0A72FCA6ED9EC6BA3F /* DuomuComponents.swift */,
+				5F6A3D4C5BEB2E544AB9C6F2 /* DuomuApp.swift */,
+				84170EE7E57D9226A3DC526E /* DashboardView.swift */,
+				D135215536CC869EAB50DAD2 /* DecisionCardRow.swift */,
+				B7834CF60E1E96E99ACC9165 /* ReplySheetView.swift */,
+				1E7F1DE919BC9E922CC80960 /* SessionDetailView.swift */,
+				0222B369E7C1630FF251ACA2 /* TaskDetailView.swift */,
+				EEDA0E27DA4BEDB79A9E7DB5 /* APNsSyncManager.swift */,
+				A5A46D33BBA3F2C3EE8F3611 /* LiveActivityManager.swift */,
+				192DDD59873E8567690CE739 /* OverviewViews.swift */,
+				0A1E159B964809954F898BE9 /* PairingView.swift */,
+				A09090051229FD290C8ECC2E /* QRScannerView.swift */,
+				2A5078E37BFE6B837B2C169D /* DiagnosticsView.swift */,
+				5EA49BDCC5D04F275E906F6A /* SettingsView.swift */,
+				9779F4DCC9F3DACF1B5DCA1A /* DuomuPawMark.swift */,
+				C005DC4FAE2F12A5C9BE393A /* DuomuTokens.swift */,
+				8D7FA28348D8D25AF6F3DFD6 /* Assets.xcassets */,
+				3639D0E4ECE9B023774DEABE /* Localizable.xcstrings */,
+				55B4A8EA8D217A09D04BD92B /* InfoPlist.xcstrings */,
+				38DE5256818DFAFC530CD694 /* PrivacyInfo.xcprivacy */,
+				A34CD7A62C9240A592032227 /* Info.plist */,
+				8B35BED4CA8DF8D2DA0A7814 /* Duomu.entitlements */,
+			);
+			name = Duomu;
+			sourceTree = "<group>";
+		};
+		A6E8996F919C452D4E27B693 /* DuomuWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				B43403246D3DF770180D0525 /* DuomuWidgetsBundle.swift */,
+				EBED145C420AAC9DB693CD48 /* DuomuLiveActivityWidget.swift */,
+				0EA776B190CBCF4F3FBE3A4A /* LiveActivityIntents.swift */,
+				FF46168EEF8E938155A9EA72 /* MailboxIntents.swift */,
+				ABBFF1F6E3F84631DAB58938 /* MailboxWidget.swift */,
+				97B1F14FF1CFB5458186EE85 /* WidgetPawMark.swift */,
+				C8723DEB0E903B40BDD43C41 /* PrivacyInfo.xcprivacy */,
+				D180762EC8B63D04CE596EC3 /* Info.plist */,
+				9D88DEA9FB04387A79F19918 /* DuomuWidgets.entitlements */,
+			);
+			name = DuomuWidgets;
+			sourceTree = "<group>";
+		};
+		EE0C3F23747D84ABF0B89A6D /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				48034DC121501AF2A9A70A2A /* Duomu.app */,
+				B0FF10C9FEFCB6D18188CC27 /* DuomuWidgets.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		22671C32BAEB1A4C10E94B7E /* Duomu */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 760EB6D87D3C3FC3818746E9 /* Build configuration list for PBXNativeTarget "Duomu" */;
+			buildPhases = (
+				51085880A049DA5A413913EF /* Sources */,
+				878FA0791740A4132C7DB5D5 /* Frameworks */,
+				6796C57B72291DCEEB866486 /* Resources */,
+				BB7485CDEB83CAF4F36813D4 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0E647A8B10D7F70EEBDF11B6 /* PBXTargetDependency */,
+			);
+			name = Duomu;
+			packageProductDependencies = (
+				79CF158E60E9DDF47D8E0C00 /* DuomuCore */,
+			);
+			productName = Duomu;
+			productReference = 48034DC121501AF2A9A70A2A /* Duomu.app */;
+			productType = "com.apple.product-type.application";
+		};
+		034E6A3E9443B877732BBCF6 /* DuomuWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4C0D82245DC447582949E7FD /* Build configuration list for PBXNativeTarget "DuomuWidgets" */;
+			buildPhases = (
+				CA9C0FC472D6B16090363CBF /* Sources */,
+				68494424173F20293998C0B8 /* Frameworks */,
+				FFAAA8D1F164EDE65134FFF3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DuomuWidgets;
+			packageProductDependencies = (
+				19A8A776CB818A0368A98F7D /* DuomuCore */,
+			);
+			productName = DuomuWidgets;
+			productReference = B0FF10C9FEFCB6D18188CC27 /* DuomuWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F04BED1DD5354A86D8625A7E /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 970E8D46EB0CE1B03E7BDD48 /* Build configuration list for PBXProject "Duomu" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = C4E70E3F34729FEC9B9D06A0;
+			packageReferences = (
+				E49A993FB1C9B2854217792B /* XCLocalSwiftPackageReference "Packages/DuomuCore" */,
+			);
+			productRefGroup = EE0C3F23747D84ABF0B89A6D /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				22671C32BAEB1A4C10E94B7E /* Duomu */,
+				034E6A3E9443B877732BBCF6 /* DuomuWidgets */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		6796C57B72291DCEEB866486 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5BD004E0CF8AC825025F905C /* Assets.xcassets */,
+				29FCE8AEAA8F830888DBA9A9 /* Localizable.xcstrings */,
+				9F792B43458A5F44F3B67064 /* InfoPlist.xcstrings */,
+				53488A19FCA1D2DA1B1D6376 /* PrivacyInfo.xcprivacy */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FFAAA8D1F164EDE65134FFF3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5F23D83ED058F143805F362C /* PrivacyInfo.xcprivacy */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		51085880A049DA5A413913EF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				625657FDA221ECDC373E17AE /* AppDelegate.swift */,
+				F4EC6C9268AD964411EDAB12 /* AppState.swift */,
+				8356229BB617C1A4A7802A63 /* DuomuComponents.swift */,
+				5D8EB2F7BC706A5E1491D8A4 /* DuomuApp.swift */,
+				12EB43CA7E785258F2E76881 /* DashboardView.swift */,
+				AAD544AD83E9124783C7BEE9 /* DecisionCardRow.swift */,
+				D858032E4D96B7A18CFB673E /* ReplySheetView.swift */,
+				A1FEDF006766DEE67ADF21D7 /* SessionDetailView.swift */,
+				48C65E211F467CC809B85F90 /* TaskDetailView.swift */,
+				3CD9125CE85901EA45E804EF /* APNsSyncManager.swift */,
+				6741A5F22EFD082F835B8185 /* LiveActivityManager.swift */,
+				A49F58C6022E4BCC4AB8142F /* OverviewViews.swift */,
+				A429D8ED9B27E59AA2FF2A71 /* PairingView.swift */,
+				673662830D7D4D1E0D5F72F1 /* QRScannerView.swift */,
+				6E413B8E33FED7E12C3D0A2E /* DiagnosticsView.swift */,
+				20864C67E10A524699609358 /* SettingsView.swift */,
+				88CE3331E6988BA76B3E5C77 /* DuomuPawMark.swift */,
+				ABB2527BC8D953E293E06DA3 /* DuomuTokens.swift */,
+				B5AAB8EB40294534951514DB /* LiveActivityIntents.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CA9C0FC472D6B16090363CBF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DE71D3900DCA21C53011B89A /* DuomuWidgetsBundle.swift */,
+				47A44EDAB2E5BF6018A77135 /* DuomuLiveActivityWidget.swift */,
+				A89E0C4EDCC05CACF2B0AA12 /* LiveActivityIntents.swift */,
+				AA9D7DD8CA0CACB7474CC56B /* MailboxIntents.swift */,
+				D3D0481B71A43BBCB683F457 /* MailboxWidget.swift */,
+				A46856F7EA830C1961A436E5 /* WidgetPawMark.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0E647A8B10D7F70EEBDF11B6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 034E6A3E9443B877732BBCF6 /* DuomuWidgets */;
+			targetProxy = C421C8041AE8075CF6685BAF /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		7D7AFEC83F398AB9B4F89801 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = EF8F023B4C04C8FF7D6E1415 /* Debug.xcconfig */;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		45D54F11CB0264417791EDD5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B578EFA9576617E5C3A92306 /* Release.xcconfig */;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		FF23C06ABBC5312AC839A69F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = EF8F023B4C04C8FF7D6E1415 /* Debug.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Duomu/Duomu.entitlements;
+				INFOPLIST_FILE = Duomu/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_BUNDLE_ID)";
+				PRODUCT_NAME = Duomu;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_APP_PROVISIONING_PROFILE)";
+			};
+			name = Debug;
+		};
+		809C0CFF8E264F54907DCC3A /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B578EFA9576617E5C3A92306 /* Release.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Duomu/Duomu.entitlements;
+				INFOPLIST_FILE = Duomu/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_BUNDLE_ID)";
+				PRODUCT_NAME = Duomu;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_APP_PROVISIONING_PROFILE)";
+			};
+			name = Release;
+		};
+		F6F93BBB1F2238B50FA19EC6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = EF8F023B4C04C8FF7D6E1415 /* Debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = DuomuWidgets/DuomuWidgets.entitlements;
+				INFOPLIST_FILE = DuomuWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_WIDGETS_BUNDLE_ID)";
+				PRODUCT_NAME = DuomuWidgets;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_WIDGETS_PROVISIONING_PROFILE)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		C506B7111CF3804F2DFE0A0C /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B578EFA9576617E5C3A92306 /* Release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = DuomuWidgets/DuomuWidgets.entitlements;
+				INFOPLIST_FILE = DuomuWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_WIDGETS_BUNDLE_ID)";
+				PRODUCT_NAME = DuomuWidgets;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_WIDGETS_PROVISIONING_PROFILE)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		970E8D46EB0CE1B03E7BDD48 /* Build configuration list for PBXProject "Duomu" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7D7AFEC83F398AB9B4F89801 /* Debug */,
+				45D54F11CB0264417791EDD5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		760EB6D87D3C3FC3818746E9 /* Build configuration list for PBXNativeTarget "Duomu" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF23C06ABBC5312AC839A69F /* Debug */,
+				809C0CFF8E264F54907DCC3A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4C0D82245DC447582949E7FD /* Build configuration list for PBXNativeTarget "DuomuWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F6F93BBB1F2238B50FA19EC6 /* Debug */,
+				C506B7111CF3804F2DFE0A0C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		E49A993FB1C9B2854217792B /* XCLocalSwiftPackageReference "Packages/DuomuCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/DuomuCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		79CF158E60E9DDF47D8E0C00 /* DuomuCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E49A993FB1C9B2854217792B /* XCLocalSwiftPackageReference "Packages/DuomuCore" */;
+			productName = DuomuCore;
+		};
+		19A8A776CB818A0368A98F7D /* DuomuCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E49A993FB1C9B2854217792B /* XCLocalSwiftPackageReference "Packages/DuomuCore" */;
+			productName = DuomuCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = F04BED1DD5354A86D8625A7E /* Project object */;
+}
