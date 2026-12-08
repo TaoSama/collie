@@ -38,6 +38,12 @@ CREATE INDEX IF NOT EXISTS entries_re_entry ON entries(data->>'$.re.entry', n)
     WHERE data->>'$.re.entry' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_decision_done_at ON entries(unixepoch(data->>'$.ask.done.at'))
     WHERE unixepoch(data->>'$.ask.done.at') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_conv_n ON entries(n)
+    WHERE json_valid(data)
+      AND data->>'role' IN ('user', 'collie')
+      AND COALESCE(json_extract(data, '$.removed'), 0) = 0
+      AND thread != 'workbench:asks'
+      AND trim(COALESCE(data->>'text', '')) != '';
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);

@@ -115,7 +115,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
 	}
 	if sp.hasStartingRecoveryPending() {
-		sp.recoverStartingWorkers(ctx)
+		sp.startStartingRecovery(parent)
 	}
 	// Listing every computer can take seconds. A worker spawned or done
 	// starting meanwhile is missing from a list taken before it was named:
@@ -215,7 +215,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
-	live, unconfirmed = sp.filterTickLiveLocked(observed, live, unconfirmed)
+	live, unconfirmed = sp.filterTickLiveLocked(observed, settled, live, unconfirmed)
 	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)
@@ -435,8 +435,10 @@ func (sp *Super) tick(parent context.Context) {
 	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0)
 	sp.tickManagedWorktrees(parent, answered, now)
 
-	// 5. Watchdog.
+	// 5. Watchdog, resource guard and idle worker GC.
 	sp.watchdog(ctx, live, routerAlive)
+	sp.maybeRunResourceGuard(parent, live, answered, now)
+	sp.maybeRunWorkerGC(parent, live, answered, now)
 }
 
 const (

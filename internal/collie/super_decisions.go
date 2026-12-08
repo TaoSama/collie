@@ -47,7 +47,7 @@ func isTrustChoice(label string) bool {
 	return strings.EqualFold(label, "Yes, I trust this folder") || strings.EqualFold(label, "Trust and continue")
 }
 
-func (sp *Super) noteAnsweredLocked(w *Worker) {
+func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
 	if sp.lastAnswer == nil {
 		sp.lastAnswer = map[string]time.Time{}
 	}
@@ -58,6 +58,12 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 		}
 		if w.Status == "blocked" {
 			w.Status = "idle"
+			if quiet {
+				w.busyPhase = busyPhaseQuietResume
+			} else {
+				w.BusySince = time.Time{}
+				w.busyPhase = busyPhaseHumanPaused
+			}
 		}
 	}
 }

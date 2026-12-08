@@ -208,20 +208,21 @@ test("out-of-window pending row jumps to historical decision instead of opening 
     api: async (url) => { const m = /name=([^&]+)/.exec(url); if (m) openedTopic = decodeURIComponent(m[1]); return { files: [], entries: [] }; },
   };
 
-  let moduleFn = null;
+  const mods = [];
   const win = {
     collieTopics: T, collieIcons: { svg: () => "" },
     collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
-    collieApp: { register: (fn) => { moduleFn = fn; } },
+    collieApp: { register: (fn) => { mods.push(fn); } },
     document: doc, history: { state: {}, replaceState(st) { this.state = st; }, back() {} },
     getComputedStyle: () => ({ paddingLeft: "16px", paddingRight: "16px" }),
     requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {}, setTimeout, clearTimeout, AbortSignal,
   };
   win.window = win;
   vm.runInNewContext(readWeb("app-topics.js"), win);
-  const g = moduleFn(shared);
-  Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
-  g.next();
+  vm.runInNewContext(readWeb("app-topic-reader.js"), win);
+  const gens = mods.map((fn) => fn(shared));
+  for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
+  for (const g of gens) g.next();
 
   const curRow = new El("div"); curRow.dataset.id = "e-cur";
   thread.replaceChildren(curRow);

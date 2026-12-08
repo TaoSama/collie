@@ -59,7 +59,7 @@ type SpawnSpec struct {
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
-	kind, cwd, task, thread, name, by, machine, model, effort := spec.Kind, spec.Cwd, spec.Task, spec.Thread, spec.Name, spec.By, spec.Machine, spec.Model, spec.Effort
+	kind, cwd, task, thread, name, by, machine, model, effort := spec.Kind, spec.Cwd, spec.Task, spec.Thread, spec.Name, normalizeWorkerCreatedBy(spec.By), spec.Machine, spec.Model, spec.Effort
 	subscribe, resume := spec.Subscribe, spec.Resume
 	m, err := sp.s.herdr.machine(machine)
 	if err != nil {
@@ -76,6 +76,19 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		if spec.Restricted || spec.BotAgentLaunch != "" {
 			return nil, nil, launchError("configuration", errors.New("--worktree is not supported for restricted or bot-agent launches"))
 		}
+	}
+	if err := sp.checkMachineResourcesForSpawn(m); err != nil {
+		return nil, nil, err
+	}
+	cachedCores := sp.cachedAllMachineCores()
+	if err := sp.checkMachineCapacity(*m, cachedCores); err != nil {
+		return nil, nil, err
+	}
+	if kind == "" {
+		kind = sp.settings().WorkerKind
+	}
+	if _, ok := kinds[kind]; !ok {
+		return nil, nil, launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", kind))
 	}
 	var wtReserveKey string
 	releaseWTReserve := func() {
@@ -101,10 +114,26 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		defer releaseWTReserve()
 	}
+	releaseSession := func() {}
+	if resume != "" {
+		var ok bool
+		releaseSession, ok = sp.s.sessionLaunches.tryAcquire(m.ID, kind, resume)
+		if !ok {
+			return nil, nil, launchError("configuration", fmt.Errorf("session %s is already being resumed on %s", resume, machineDisplayLabel(*m)))
+		}
+		if live, reason, checkErr := sp.s.checkSessionLive(context.Background(), m.ID, kind, resume); checkErr != nil {
+			releaseSession()
+			return nil, nil, launchError("retry", fmt.Errorf("cannot verify whether session %s is idle: %w", resume, checkErr))
+		} else if live {
+			releaseSession()
+			return nil, nil, launchError("configuration", fmt.Errorf("cannot resume %s: %s", resume, reason))
+		}
+	}
 	var dir string
 	if spec.Restricted {
 		dir, err = sp.s.restrictedWorkerDir(m, spec.Conv)
 		if err != nil {
+			releaseSession()
 			if _, offline := sp.s.herdr.machine(machine); offline != nil {
 				return nil, nil, offline
 			}
@@ -120,6 +149,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			dir, err = sp.s.remoteDir(m, cwd)
 		}
 		if err != nil {
+			releaseSession()
 			if _, offline := sp.s.herdr.machine(machine); offline != nil {
 				return nil, nil, offline
 			}
@@ -128,6 +158,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			}
 		}
 		if err != nil || dir != expandIn(m.Home, cwd) {
+			releaseSession()
 			return nil, nil, launchError("configuration", fmt.Errorf("无法在 %s 上使用指定的工作目录 %q", m.Name, cwd))
 		}
 	} else {
@@ -138,6 +169,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		dir, err = sp.s.ensureWorkerDirOn(m, cwd)
 		if err != nil {
+			releaseSession()
 			if _, offline := sp.s.herdr.machine(machine); offline != nil {
 				err = offline
 			}
@@ -179,6 +211,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	defer func() {
 		if !committed {
+			releaseSession()
 			releaseWTReserve()
 			rollbackWT()
 			endWTCreate()
@@ -189,15 +222,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		// and hold a per-machine creation reservation until registration commits
 		// so concurrent unregistered prune cannot delete a freshly-created checkout.
 		sp.mu.Lock()
-		preKind := kind
-		if preKind == "" {
-			preKind = sp.st.Settings.WorkerKind
-		}
-		_, kindOK := kinds[preKind]
 		var preErr error
-		if !kindOK {
-			preErr = launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", preKind))
-		} else if name != "" {
+		if name != "" {
 			cleaned := cleanWorkerName(name)
 			if !nameRe.MatchString(cleaned) || cleaned == routerName {
 				preErr = launchError("configuration", fmt.Errorf("invalid worker name %q", cleaned))
@@ -216,7 +242,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		slug := name
 		if slug == "" {
-			slug = preKind
+			slug = kind
 			if slug == "antigravity" {
 				slug = "agy"
 			}
@@ -254,29 +280,23 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if !spec.Restricted && spec.Conv == "" {
 		project = sp.s.workerTaskProject(m.ID, dir)
 	}
+	liveNames := sp.spawnLiveTakenNames(m)
 	sp.mu.Lock()
-	// takenLocked: herdr wants each agent's name its own, so one another
-	// agent has (a session of the human's, an old worker's pane) goes to a
-	// spare name. Called with sp.mu held.
-	takenLocked := func(n string) bool {
-		w := sp.st.Workers[n]
-		return (w != nil && (!w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring)) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
-	}
-	if kind == "" {
-		kind = sp.st.Settings.WorkerKind
-	}
-	if _, ok := kinds[kind]; !ok {
-		sp.mu.Unlock()
-		return nil, nil, launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", kind))
-	}
+	takenLocked := func(n string) bool { return sp.nameTakenLocked(n, liveNames) }
 	if resume != "" {
 		for _, other := range sp.st.Workers {
 			if other.Session == resume && other.Machine == m.ID && kinds[other.Kind] == kinds[kind] &&
 				(!other.Ended || other.stopping || other.launching || other.launchCleanupPending() || other.BotAgentRetiring) {
 				sp.mu.Unlock()
+				releaseSession()
 				return nil, nil, launchError("configuration", fmt.Errorf("%s still owns this conversation", other.Name))
 			}
 		}
+	}
+	if err := sp.checkMachineCapacityLocked(*m, cachedCores); err != nil {
+		sp.mu.Unlock()
+		releaseSession()
+		return nil, nil, err
 	}
 	// Say so now, while the router can still pick another computer or kind.
 	have := m.Agents
@@ -285,6 +305,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	if have != nil && !slices.Contains(have, kinds[kind]) {
 		sp.mu.Unlock()
+		releaseSession()
 		return nil, nil, launchError("unavailable", fmt.Errorf("%s has no %s installed (it has: %s)", m.Name, kind, strings.Join(append(have, "none")[:max(len(have), 1)], ", ")))
 	}
 	if thread == "" {
@@ -305,10 +326,12 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	name = cleanWorkerName(name)
 	if !nameRe.MatchString(name) || name == routerName {
 		sp.mu.Unlock()
+		releaseSession()
 		return nil, nil, launchError("configuration", fmt.Errorf("invalid worker name %q", name))
 	}
 	if w := sp.st.Workers[name]; w != nil && !w.Ended && spec.Conv == "" {
 		sp.mu.Unlock()
+		releaseSession()
 		return nil, nil, launchError("configuration", fmt.Errorf("worker %s is still running: `collie send %s …` to give it more, or spawn under another name such as %s", name, name, spareName(name, takenLocked)))
 	}
 	if takenLocked(name) {
@@ -318,9 +341,11 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	if sp.isWorktreeReclaimingLocked(m.ID, dir) {
 		sp.mu.Unlock()
+		releaseSession()
 		return nil, nil, launchError("retry", fmt.Errorf("worktree %q is currently being reclaimed; retry shortly", dir))
 	}
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume, Topic: cleanTopic(spec.Topic), launching: true}
+	now := time.Now()
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, BusySince: now, Status: "starting", Session: resume, Topic: cleanTopic(spec.Topic), launching: true}
 	if createdWT != nil {
 		w.WorktreeRepo = createdWT.Repo
 		w.WorktreePath = createdWT.Path
@@ -329,6 +354,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	} else if resume != "" {
 		if err := sp.rebindResumedWorktreeLocked(w); err != nil {
 			sp.mu.Unlock()
+			releaseSession()
 			return nil, nil, err
 		}
 	}
@@ -357,6 +383,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		t.Receipt.State = "launching"
 		if err := sp.commitTriggerLocked(t, th, e, w); err != nil {
 			sp.mu.Unlock()
+			releaseSession()
 			return nil, nil, fmt.Errorf("save dispatch: %w", err)
 		}
 		initial = t
@@ -370,6 +397,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		sp.addEntryLocked("event", thread, label, name, "spawn").Topic = w.Topic
 	}
 	sp.st.Workers[name] = w
+	sp.touchWorkerActivityLocked(name, w.CreatedAt)
 	if createdWT != nil {
 		sp.registerManagedWorktreeLocked(&ManagedWorktree{
 			Machine:       m.ID,
@@ -448,6 +476,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	go func() {
 		defer func() {
+			releaseSession()
 			spawnCancel()
 			sp.mu.Lock()
 			sp.clearWorkerSpawnLocked(w)
@@ -511,6 +540,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
 		if pane != "" && (err == nil || blocked) && sp.workerMatchesGeneration(name, w, createdAt) {
 			sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
+			go sp.s.raiseWorkerPaneOOMScoreAdj(context.Background(), pane, name)
 		}
 		var failure *workerLaunchError
 		announce := true
@@ -518,9 +548,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			taken := nameTaken(err)
 			announce = !taken && !(spec.Conv != "" && he != nil && he.Code == "machine_offline")
 			if taken {
-				sp.mu.Lock()
-				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, spareName(name, takenLocked))
-				sp.mu.Unlock()
+				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, sp.suggestTakenName(m.ID, name, takenLocked))
 			}
 			tail := ""
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -591,8 +619,12 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		w.RestrictedLaunch = spec.Restricted
 		w.Status = "idle"
+		w.BusySince = time.Time{}
 		if blocked {
 			w.Status = "blocked"
+			if !sp.workerAskQuietLocked(w) {
+				w.busyPhase = busyPhaseHumanPaused
+			}
 		}
 		if initial != nil {
 			if !sp.updateDeliveryStateLocked([]*Trigger{initial}, nil, w, nil, func(t *Trigger) {
@@ -662,6 +694,7 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		return err
 	}
 	*w = updated
+	sp.touchWorkerActivityLocked(name, updated.ReportAt)
 	if ref == "" {
 		ref = w.LarkRequestTrigger
 	}
@@ -669,10 +702,4 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		sp.confirmReferencedReceiptLocked(ref, name, w.PaneID, e.At)
 	}
 	return nil
-}
-
-func (sp *Super) workerByPane(pane string) string {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.workerByPaneLocked(pane)
 }

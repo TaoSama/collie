@@ -357,7 +357,9 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 		(selection.decisionID == "" || last.ID == selection.decisionID)
 	if same || !wasOpen {
 		if name := sp.workerByPaneLocked(pane); name != "" {
-			sp.noteAnsweredLocked(sp.st.Workers[name])
+			w := sp.st.Workers[name]
+			quiet := by == byCollie && (same && wasOpen && last.quietAsk() || !wasOpen && w != nil && sp.workerCanDeferAskLocked(w))
+			sp.noteAnsweredLocked(w, quiet)
 		}
 	}
 	if same {

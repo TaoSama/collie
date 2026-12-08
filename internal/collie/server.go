@@ -34,9 +34,10 @@ type Server struct {
 	port       int      // hub only: listening port, for addresses
 	publicURLs []string // hub only: addresses given with -url, shown first
 
-	agy      agyBindings // Antigravity transcripts inferred for the local panes
-	dialogs  dialogSubmissions
-	headless headlessManager // exited CLI sessions running a native headless turn
+	agy             agyBindings // Antigravity transcripts inferred for the local panes
+	dialogs         dialogSubmissions
+	headless        headlessManager // exited CLI sessions running a native headless turn
+	sessionLaunches sessionLaunchLocks
 
 	leaderObservers leaderNodeProgress
 	contextLaunches sync.Map // local pane id → cached contextLaunch
@@ -205,6 +206,9 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeArchiveDeletePath, s.nodeArchiveDelete)
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
 	mux.HandleFunc("POST "+leaderProgressRoute+"{pane}", s.nodeLeaderProgress)
+	mux.HandleFunc("GET "+nodeResourcesPath, s.nodeResources)
+	mux.HandleFunc("POST "+nodeOOMAdjPath, s.nodeOOMAdj)
+	mux.HandleFunc("GET "+nodeSessionLivePath, s.nodeSessionLive)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	return mux
 }
