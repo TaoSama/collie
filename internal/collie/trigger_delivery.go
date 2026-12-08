@@ -19,8 +19,17 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	if sp.deliveryAwaitingReadBackLocked(target, pane) {
 		return false
 	}
-	if w := sp.st.Workers[target]; w != nil && (w.Stopped || w.stopping) {
-		return false
+	if w := sp.st.Workers[target]; w != nil {
+		if w.Stopped || w.stopping || w.Ended || sp.isPendingStartingRecoveryLocked(w) {
+			return false
+		}
+		if w.PaneID != "" {
+			if w.PaneID != pane {
+				return false
+			}
+		} else if machineOf(pane) != w.Machine {
+			return false
+		}
 	}
 	for _, t := range list {
 		if t.Status != "queued" || t.Deliveries[target].Pane != "" ||
@@ -208,7 +217,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			}
 			return
 		}
-		t.RetryAt = time.Time{}
+		t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
 		t.Targets = remove(t.Targets, target)
 		if len(t.Targets) == 0 {
 			t.Status = "delivered"
@@ -289,7 +298,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
-		t.RetryCount, t.RetryAt = updated[i].RetryCount, updated[i].RetryAt
+		t.RetryCount, t.RetryAt, t.RetryHoldUntil = updated[i].RetryCount, updated[i].RetryAt, updated[i].RetryHoldUntil
 	}
 	if progress != nil {
 		progress.publish(sp)

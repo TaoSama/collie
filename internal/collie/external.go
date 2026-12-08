@@ -669,6 +669,11 @@ func (s *Server) takeOverExternal(w http.ResponseWriter, r *http.Request) {
 // conversation in a new herdr pane on this machine, in the same directory.
 func (s *Server) resumeExternal(ctx context.Context, e *External, aliasName *string) (pane, ws, name, usedAlias string, status int, err error) {
 	herdrKind := kinds[e.Kind]
+	releaseSession, ok := s.sessionLaunches.tryAcquire("", herdrKind, e.Session)
+	if !ok {
+		return "", "", "", "", 409, errors.New("这个会话正在接管或启动中，请稍候")
+	}
+	defer releaseSession()
 	chosen := e.Alias
 	if aliasName != nil {
 		chosen = *aliasName
@@ -707,6 +712,11 @@ func (s *Server) resumeExternal(ctx context.Context, e *External, aliasName *str
 		if sameAlive() {
 			return "", "", "", "", 409, errors.New("原来的进程没有退出（PID " + strconv.Itoa(e.PID) + "），请先在那个终端里退出它")
 		}
+	}
+	if live, reason, checkErr := s.checkSessionLive(ctx, "", herdrKind, e.Session); checkErr != nil {
+		return "", "", "", "", 503, errors.New("无法确认该会话是否已退出，请稍后重试：" + checkErr.Error())
+	} else if live {
+		return "", "", "", "", 409, errors.New(reason + "，不能重复启动")
 	}
 	forgetExternal()
 	forgetDesktopRows()

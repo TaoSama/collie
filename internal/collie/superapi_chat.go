@@ -26,6 +26,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		Effort    string  `json:"effort"`
 		Alias     *string `json:"alias"` // absent: the default; "": none
 		Re        string  `json:"re"`    // a message of Collie's (or the human's own) this answers
+		Topic     string  `json:"topic"` // explicit topic from selected swatch or topic reader
 		Answer    bool    `json:"answer"`
 		Pick      bool    `json:"pick"` // option-button pick: dispatch immediately without coalescing delay
 	}
@@ -40,7 +41,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	}
 	if !(body.Answer && strings.TrimSpace(body.Re) != "") {
 		if primitive, task := leaderPrimitive(body.Text); primitive != "" {
-			s.leaderSay(w, r, body.Text, body.Machine, body.Re, clip(body.ClientID, 80), primitive, task)
+			s.leaderSay(w, r, body.Text, body.Machine, body.Re, body.Topic, clip(body.ClientID, 80), primitive, task)
 			return
 		}
 	}
@@ -108,7 +109,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if len(hint) > 0 {
 		note = "[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
-	e, t, err := sp.sayWithOptionsLocked(body.Text, body.Re, note, clientID, body.Answer, body.Pick, body.TabID, body.Uploading)
+	e, t, err := sp.sayWithOptionsLocked(body.Text, body.Re, body.Topic, note, clientID, body.Answer, body.Pick, body.TabID, body.Uploading)
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
@@ -146,24 +147,24 @@ func (s *Server) superTyping(w http.ResponseWriter, r *http.Request) {
 // sayLocked is your message to Collie, answering its message reID if set;
 // note goes to Collie only.
 func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger, error) {
-	return sp.sayWithOptionsLocked(text, reID, note, clientID, false, false, "", false)
+	return sp.sayWithOptionsLocked(text, reID, "", note, clientID, false, false, "", false)
 }
 
 func (sp *Super) sayAnswerLocked(text, reID, note, clientID string, answer bool) (*Entry, *Trigger, error) {
-	return sp.sayWithOptionsLocked(text, reID, note, clientID, answer, false, "", false)
+	return sp.sayWithOptionsLocked(text, reID, "", note, clientID, answer, false, "", false)
 }
 
 func (sp *Super) sayWithImmediateLocked(text, reID, note, clientID string, immediate bool) (*Entry, *Trigger, error) {
-	return sp.sayWithOptionsLocked(text, reID, note, clientID, false, immediate, "", false)
+	return sp.sayWithOptionsLocked(text, reID, "", note, clientID, false, immediate, "", false)
 }
 
-func (sp *Super) sayWithOptionsLocked(text, reID, note, clientID string, answer, immediate bool, tabID string, uploading bool) (*Entry, *Trigger, error) {
+func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, answer, immediate bool, tabID string, uploading bool) (*Entry, *Trigger, error) {
 	now := sp.now()
 	if !immediate && !uploading {
 		sp.clearWebTypingClientLocked(tabID, now)
 	}
 	re := sp.sayQuoteLocked(reID)
-	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil, Topic: sp.topicOfLocked(reID)}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil, Topic: sp.sayTopicLocked(topic, reID)}
 	prompt := text
 	if re != nil { // which message they mean: Collie need not guess
 		said := "you said"

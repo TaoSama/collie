@@ -40,7 +40,7 @@ class OfficialReleaseParserTest {
               "tag_name": "android-v0.11.0",
               "draft": true,
               "prerelease": false,
-              "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.11.0",
+              "html_url": "https://github.com/TaoSama/duomu/releases/tag/android-v0.11.0",
               "body": "Draft release",
               "assets": []
             }
@@ -50,7 +50,7 @@ class OfficialReleaseParserTest {
               "tag_name": "android-v0.12.0",
               "draft": false,
               "prerelease": true,
-              "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.12.0",
+              "html_url": "https://github.com/TaoSama/duomu/releases/tag/android-v0.12.0",
               "body": "Prerelease",
               "assets": []
             }
@@ -60,18 +60,18 @@ class OfficialReleaseParserTest {
               "tag_name": "android-v0.10.0",
               "draft": false,
               "prerelease": false,
-              "html_url": "https://github.com/TaoSama/collie/releases/tag/android-v0.10.0",
+              "html_url": "https://github.com/TaoSama/duomu/releases/tag/android-v0.10.0",
               "body": "# Notes\n- First change\n* Second change",
               "assets": [
                 {
                   "name": "collie-android.apk",
                   "size": 29000000,
-                  "browser_download_url": "https://github.com/TaoSama/collie/releases/download/android-v0.10.0/collie-android.apk"
+                  "browser_download_url": "https://github.com/TaoSama/duomu/releases/download/android-v0.10.0/collie-android.apk"
                 },
                 {
                   "name": "SHA256SUMS",
                   "size": 128,
-                  "browser_download_url": "https://github.com/TaoSama/collie/releases/download/android-v0.10.0/SHA256SUMS"
+                  "browser_download_url": "https://github.com/TaoSama/duomu/releases/download/android-v0.10.0/SHA256SUMS"
                 }
               ]
             }
@@ -85,6 +85,7 @@ class OfficialReleaseParserTest {
         assertNotNull(release)
         assertEquals("android-v0.10.0", release!!.tag)
         assertEquals(SemVer(0, 10, 0), release.version)
+        assertEquals("https://github.com/TaoSama/duomu/releases/tag/android-v0.10.0", release.htmlUrl)
         assertEquals("collie-android.apk", release.apkAsset?.name)
         assertEquals("SHA256SUMS", release.checksumAsset?.name)
         assertEquals(listOf("Notes", "First change", "Second change"), release.notes)
@@ -95,22 +96,22 @@ class OfficialReleaseParserTest {
         val version = SemVer(0, 1, 2)
         val xiaomiLegacy = ReleaseAsset(
             "collie-xiaomi-release-v0.1.2.apk",
-            "https://github.com/TaoSama/collie/releases/download/android-v0.1.2/collie-xiaomi-release-v0.1.2.apk",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-xiaomi-release-v0.1.2.apk",
             29_555_600L,
         )
         val vivoLegacy = ReleaseAsset(
             "collie-vivo-release-v0.1.2.apk",
-            "https://github.com/TaoSama/collie/releases/download/android-v0.1.2/collie-vivo-release-v0.1.2.apk",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-vivo-release-v0.1.2.apk",
             29_555_600L,
         )
         val universal = ReleaseAsset(
             "collie-android.apk",
-            "https://github.com/TaoSama/collie/releases/download/android-v0.1.2/collie-android.apk",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-android.apk",
             29_555_600L,
         )
         val unsigned = ReleaseAsset(
             "collie-android-unsigned.apk",
-            "https://github.com/TaoSama/collie/releases/download/android-v0.1.2/collie-android-unsigned.apk",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-android-unsigned.apk",
             29_000_000L,
         )
 
@@ -124,9 +125,14 @@ class OfficialReleaseParserTest {
 
     @Test
     fun rejectsUntrustedAssetUrlsAndParsesSha256Sums() {
-        assertFalse(isTrustedAssetUrl("http://github.com/TaoSama/collie/releases/download/android-v0.1.2/collie-android.apk"))
+        assertEquals("TaoSama/duomu", OFFICIAL_REPO_PATH)
+        assertEquals(
+            "https://github.com/TaoSama/duomu/releases/tag/android-v0.1.2",
+            trustedReleasePageUrl("https://github.com/TaoSama/collie/releases/tag/android-v0.1.2", "android-v0.1.2"),
+        )
+        assertFalse(isTrustedAssetUrl("http://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-android.apk"))
         assertFalse(isTrustedAssetUrl("https://evil.example.com/collie-android.apk"))
-        assertTrue(isTrustedAssetUrl("https://github.com/TaoSama/collie/releases/download/android-v0.1.2/collie-android.apk"))
+        assertTrue(isTrustedAssetUrl("https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-android.apk"))
         assertTrue(isTrustedAssetUrl("https://objects.githubusercontent.com/github-production-release-asset/123"))
 
         val digest = "bf9910d99d51f9851680d9adc9a221976e86add354962c625bc8a2327b4bf3b1"

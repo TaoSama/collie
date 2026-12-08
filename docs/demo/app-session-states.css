@@ -246,5 +246,6 @@
 
 .update-note { flex: none; font: var(--fw-medium) var(--fs-tiny)/1 var(--sans); padding: 3px 6px; border-radius: calc(6px * var(--round)); color: var(--attn); border: var(--bw) solid color-mix(in srgb, var(--attn) 40%, transparent); }
 .tag.attn { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 40%, transparent); }
+.tag.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 .update-cmd { margin-top: 6px; }
 .update-cmd .pair-hint { margin: 0 0 4px; }
