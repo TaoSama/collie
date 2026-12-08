@@ -55,6 +55,9 @@ collieApp.register(function* (shared) {
   }
   const FILE_HTML_MAX = 5 << 20; // fileHTMLMax in files.go
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
+  async function discardBody(res) {
+    try { await res?.body?.cancel(); } catch {}
+  }
   async function fetchHTMLPreview(path, machine, signal, reader, cacheReader) {
     const hub = (0, shared.hubOf)(machine || "");
     if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Collie");
@@ -70,7 +73,8 @@ collieApp.register(function* (shared) {
     // The original single-file viewer also works with hubs and nodes from
     // before this endpoint existed. It cannot request local resources.
     if ((!json && [404, 405].includes(res.status)) || res.status === 501) {
-      await res.body?.cancel();
+      await discardBody(res);
+      if (signal?.aborted) throw signal.reason;
       return fetchFile(path, machine, { signal, singleHTML: true, reader, cacheReader });
     }
     if (res.status === 404) {
@@ -144,8 +148,16 @@ collieApp.register(function* (shared) {
         const kind = res.headers.get("X-File-Kind"), version = res.headers.get("X-File-Version");
         return res.ok && (kind === "text" || kind === "html") && /^[0-9a-f]{7}$/.test(version) ? { version } : null;
       }
-      if (res.status === 404) { res.body?.cancel(); return null; }
-      if (isHTML && res.status === 413) { await res.body?.cancel(); return oversizedHTML(path, machine); }
+      if (res.status === 404) {
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
+        return null;
+      }
+      if (isHTML && res.status === 413) {
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
+        return oversizedHTML(path, machine);
+      }
       if (!res.ok) {
         const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
         if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
@@ -154,16 +166,19 @@ collieApp.register(function* (shared) {
       const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
       // A computer on an older Collie doesn't know as=thumb: ask it for the original.
       if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) {
-        res.body?.cancel();
+        await discardBody(res);
         direct?.release();
+        if (signal?.aborted) throw signal.reason;
         return await fetchFile(path, machine, { signal, sameMachine, reader });
       }
       if (isHTML && size > FILE_HTML_MAX) {
-        await res.body?.cancel();
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
         return oversizedHTML(path, machine, size);
       }
       if (isHTML && kind !== "html") {
-        await res.body?.cancel();
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
         throw new Error(globalThis.CollieI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
       }
       return await readFileResponse(res, path, machine);
@@ -197,7 +212,8 @@ collieApp.register(function* (shared) {
         keep = true;
         return { res, release };
       }
-      res.body?.cancel();
+      await discardBody(res);
+      if (signal?.aborted) throw signal.reason;
     } catch (err) {
       if (signal?.aborted) throw err;
     } finally {

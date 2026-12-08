@@ -384,7 +384,12 @@ test("cancelling a direct image read after headers aborts the underlying HTTP bo
   const sockets = new Set();
   const server = http.createServer((req, res) => {
     const path = new URL(req.url, "http://127.0.0.1").searchParams.get("path");
-    res.writeHead(200, {
+    if (path === "/missing-bad.png") {
+      res.socket.end("HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\nZZZ\r\n");
+      return;
+    }
+    const status = path === "/missing-abort.png" ? 404 : 200;
+    res.writeHead(status, {
       "Content-Type": "image/png",
       "X-File-Kind": "image",
       "X-File-Size": path === "/done.png" ? "4" : "4096",
@@ -406,12 +411,13 @@ test("cancelling a direct image read after headers aborts the underlying HTTP bo
 
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
-  let networkSignal = null, markBlobStarted;
+  let networkSignal = null, markBlobStarted, onHeaders = null;
   let blobStarted = new Promise((resolve) => { markBlobStarted = resolve; });
   const wrappedFetch = async (url, init) => {
     if (String(url).startsWith(baseUrl)) {
       networkSignal = init?.signal || null;
       const res = await fetch(url, init);
+      onHeaders?.();
       const origBlob = res.blob.bind(res);
       res.blob = () => { markBlobStarted(); return origBlob(); };
       return res;
@@ -464,4 +470,21 @@ test("cancelling a direct image read after headers aborts the underlying HTTP bo
   assert.equal(done.blob.size, 4);
   doneCtl.abort();
   assert.equal(networkSignal?.aborted, false);
+
+  // 4. Aborting right after 404 headers arrive discards body cleanly without unhandled rejection.
+  socketClosed = new Promise((resolve) => { markSocketClosed = resolve; });
+  networkSignal = null;
+  const ctl404 = new AbortController(), reason404 = new Error("closed on 404");
+  onHeaders = () => { onHeaders = null; ctl404.abort(reason404); };
+  await assert.rejects(
+    findFile("/missing-abort.png", ["direct-node"], { preferFirst: true, signal: ctl404.signal }),
+    (err) => err === reason404,
+  );
+  assert.equal(networkSignal?.aborted, true);
+  assert.equal(await waitClosed(), true);
+
+  // 5. A corrupted 404 body stream still falls back to hub without unhandled rejection.
+  const fallback = await findFile("/missing-bad.png", ["direct-node", ""], { preferFirst: true });
+  assert.equal(fallback.machine, "");
+  assert.equal(await fallback.blob.text(), "hub image");
 });
