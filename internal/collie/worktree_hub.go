@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	nodeWorktreeCreatePath  = "/api/node/worktree/create"
-	nodeWorktreeReclaimPath = "/api/node/worktree/reclaim"
-	nodeWorktreeScanPath    = "/api/node/worktree/scan"
+	nodeWorktreeCreatePath      = "/api/node/worktree/create"
+	nodeWorktreeReclaimPath     = "/api/node/worktree/reclaim"
+	nodeWorktreeScanPath        = "/api/node/worktree/scan"
+	nodeWorktreeResolveRepoPath = "/api/node/worktree/resolve-repo"
 
 	managedWorktreeSchema = `
 CREATE TABLE IF NOT EXISTS managed_worktrees (
@@ -134,6 +135,16 @@ func (s *Server) nodeWorktreeScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) nodeWorktreeResolveRepo(w http.ResponseWriter, r *http.Request) {
+	var req worktreeResolveRepoRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	writeJSON(w, http.StatusOK, worktreeResolveRepoResult{
+		Repo: resolveRepoRootLocal(r.Context(), s.home, req.Repo),
+	})
+}
+
 func (s *Server) worktreeProcCheck() func(string) ([]int, error) {
 	if s != nil && s.sup != nil && s.sup.worktreeProcCheck != nil {
 		return s.sup.worktreeProcCheck
@@ -232,6 +243,115 @@ func (s *Server) scanRepoWorktreesOn(ctx context.Context, machine, repo string) 
 	return out, err
 }
 
+func (s *Server) resolveRepoRootOn(ctx context.Context, machine, repo string) string {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return ""
+	}
+	if machine == "" {
+		return resolveRepoRootLocal(ctx, s.home, repo)
+	}
+	m, err := s.herdr.machine(machine)
+	if err != nil {
+		return filepath.Clean(repo)
+	}
+	client, err := s.herdr.Client(machine)
+	if err != nil {
+		return filepath.Clean(repo)
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var out worktreeResolveRepoResult
+	if err := nodeJSON(rctx, client, http.MethodPost, nodeWorktreeResolveRepoPath,
+		worktreeResolveRepoRequest{Repo: s.rehomeFromFleet(m, repo)}, &out); err == nil && out.Repo != "" {
+		return filepath.Clean(out.Repo)
+	}
+	return filepath.Clean(s.rehomeFromFleet(m, repo))
+}
+
+// ---------------------------------------------------------------- Hub reservation & concurrency guards
+
+func normalizeWorktreeMatchPath(machine, dir string) string {
+	if dir == "" {
+		return ""
+	}
+	clean := filepath.Clean(dir)
+	if machine == "" {
+		if real, err := filepath.EvalSymlinks(clean); err == nil {
+			return filepath.Clean(real)
+		}
+	}
+	return clean
+}
+
+// isWorktreeReclaimingLocked reports whether a non-dry-run reclamation is
+// currently in flight for any worktree containing dir on machine.
+func (sp *Super) isWorktreeReclaimingLocked(machine, dir string) bool {
+	if dir == "" || len(sp.worktreeReclaiming) == 0 {
+		return false
+	}
+	clean := normalizeWorktreeMatchPath(machine, dir)
+	prefix := machine + "\x00"
+	for key, active := range sp.worktreeReclaiming {
+		if !active || !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		wtPath := strings.TrimPrefix(key, prefix)
+		if pathWithinDir(clean, wtPath) || pathWithinDir(wtPath, clean) {
+			return true
+		}
+	}
+	return false
+}
+
+// reserveWorktreeDirLocked prevents a concurrent prune/reclaim from deleting a
+// directory while a spawn or resume targeting it is in progress, and fails fast
+// if a non-dry-run reclamation is already running for that directory.
+func (sp *Super) reserveWorktreeDirLocked(machine, dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	clean := normalizeWorktreeMatchPath(machine, dir)
+	if sp.isWorktreeReclaimingLocked(machine, clean) {
+		return "", launchError("retry", fmt.Errorf("worktree %q is currently being reclaimed; retry shortly", clean))
+	}
+	if sp.worktreePending == nil {
+		sp.worktreePending = map[string]int{}
+	}
+	key := worktreeKey(machine, clean)
+	sp.worktreePending[key]++
+	return key, nil
+}
+
+func (sp *Super) releaseWorktreeDirLocked(key string) {
+	if key == "" || sp.worktreePending == nil {
+		return
+	}
+	if n := sp.worktreePending[key]; n <= 1 {
+		delete(sp.worktreePending, key)
+	} else {
+		sp.worktreePending[key] = n - 1
+	}
+}
+
+func (sp *Super) hasPendingWorktreeReservationLocked(machine, wtPath string) bool {
+	if len(sp.worktreePending) == 0 {
+		return false
+	}
+	cleanWT := normalizeWorktreeMatchPath(machine, wtPath)
+	prefix := machine + "\x00"
+	for key, count := range sp.worktreePending {
+		if count <= 0 || !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		reserved := strings.TrimPrefix(key, prefix)
+		if pathWithinDir(reserved, cleanWT) || pathWithinDir(cleanWT, reserved) {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------------------------------------------------------------- Hub lifecycle & reclamation
 
 func (sp *Super) worktreeReclaimCooldown() time.Duration {
@@ -267,32 +387,62 @@ func (sp *Super) registerManagedWorktreeLocked(wt *ManagedWorktree) {
 	sp.changed()
 }
 
-func (sp *Super) rebindResumedWorktreeLocked(w *Worker) {
-	if w == nil || w.Cwd == "" || len(sp.st.ManagedWorktrees) == 0 {
-		return
+func (sp *Super) checkResumeWorktreeAvailableLocked(machine, cwd string) error {
+	if cwd == "" || len(sp.st.ManagedWorktrees) == 0 {
+		return nil
 	}
-	cleanCwd := filepath.Clean(w.Cwd)
+	cleanCwd := normalizeWorktreeMatchPath(machine, cwd)
 	for _, wt := range sp.st.ManagedWorktrees {
-		if wt == nil || !wt.Managed || !wt.ReclaimedAt.IsZero() || wt.Machine != w.Machine {
+		if wt == nil || !wt.Managed || wt.Machine != machine {
 			continue
 		}
-		if pathWithinDir(cleanCwd, wt.Path) {
-			w.WorktreeRepo = wt.Repo
-			w.WorktreePath = wt.Path
-			w.WorktreeBranch = wt.Branch
-			w.WorktreeManaged = true
-			w.WorktreeReclaimAfter = time.Time{}
-			w.WorktreeReclaimNote = ""
-			wt.Worker = w.Name
-			wt.WorkerCreated = w.CreatedAt
-			wt.ReclaimAfter = time.Time{}
-			wt.LastSkipGate = ""
-			wt.LastSkipReason = ""
-			persistManagedWorktree(sp.db, wt)
-			sp.changed()
-			return
+		if !pathWithinDir(cleanCwd, wt.Path) {
+			continue
+		}
+		if !wt.ReclaimedAt.IsZero() {
+			return launchError("configuration", fmt.Errorf("managed worktree %q has already been reclaimed", wt.Path))
+		}
+		if sp.isWorktreeReclaimingLocked(machine, wt.Path) {
+			return launchError("retry", fmt.Errorf("managed worktree %q is currently being reclaimed; retry shortly", wt.Path))
 		}
 	}
+	return nil
+}
+
+func (sp *Super) rebindResumedWorktreeLocked(w *Worker) error {
+	if w == nil || w.Cwd == "" || len(sp.st.ManagedWorktrees) == 0 {
+		return nil
+	}
+	cleanCwd := normalizeWorktreeMatchPath(w.Machine, w.Cwd)
+	for _, wt := range sp.st.ManagedWorktrees {
+		if wt == nil || !wt.Managed || wt.Machine != w.Machine {
+			continue
+		}
+		if !pathWithinDir(cleanCwd, wt.Path) {
+			continue
+		}
+		if !wt.ReclaimedAt.IsZero() {
+			return launchError("configuration", fmt.Errorf("managed worktree %q has already been reclaimed", wt.Path))
+		}
+		if sp.isWorktreeReclaimingLocked(w.Machine, wt.Path) {
+			return launchError("retry", fmt.Errorf("managed worktree %q is currently being reclaimed; retry shortly", wt.Path))
+		}
+		w.WorktreeRepo = wt.Repo
+		w.WorktreePath = wt.Path
+		w.WorktreeBranch = wt.Branch
+		w.WorktreeManaged = true
+		w.WorktreeReclaimAfter = time.Time{}
+		w.WorktreeReclaimNote = ""
+		wt.Worker = w.Name
+		wt.WorkerCreated = w.CreatedAt
+		wt.ReclaimAfter = time.Time{}
+		wt.LastSkipGate = ""
+		wt.LastSkipReason = ""
+		persistManagedWorktree(sp.db, wt)
+		sp.changed()
+		return nil
+	}
+	return nil
 }
 
 func (sp *Super) bindTaskWorktreeLocked(task *TaskFollowup, w *Worker) {
@@ -400,6 +550,7 @@ func (sp *Super) onWorkerEndedLocked(w *Worker, now time.Time) bool {
 		wt.LastSkipGate = worktreeGateActiveUse
 		wt.LastSkipReason = fmt.Sprintf("worker %s is still active (%s)", active.Name, workerDisplayStatus(active))
 		w.WorktreeReclaimNote = wt.LastSkipReason
+		persistManagedWorktree(sp.db, wt)
 		sp.changed()
 		return false
 	}
@@ -411,6 +562,7 @@ func (sp *Super) onWorkerEndedLocked(w *Worker, now time.Time) bool {
 		wt.LastSkipReason = fmt.Sprintf("bound to open task %s", openTask)
 		w.WorktreeReclaimAfter = time.Time{}
 		w.WorktreeReclaimNote = wt.LastSkipReason
+		persistManagedWorktree(sp.db, wt)
 		sp.changed()
 		return false
 	}
@@ -463,6 +615,7 @@ func (sp *Super) onTaskClosedLocked(task *TaskFollowup, now time.Time) bool {
 			wt.LastCheckAt = now
 			wt.LastSkipGate = worktreeGateActiveUse
 			wt.LastSkipReason = fmt.Sprintf("worker %s is still active (%s)", active.Name, workerDisplayStatus(active))
+			persistManagedWorktree(sp.db, wt)
 			sp.changed()
 			continue
 		}
@@ -470,6 +623,7 @@ func (sp *Super) onTaskClosedLocked(task *TaskFollowup, now time.Time) bool {
 			wt.LastCheckAt = now
 			wt.LastSkipGate = worktreeGateActiveUse
 			wt.LastSkipReason = fmt.Sprintf("still bound to open task %s", other)
+			persistManagedWorktree(sp.db, wt)
 			sp.changed()
 			continue
 		}
@@ -539,20 +693,79 @@ func (sp *Super) collectBusyWorktreePathsLocked(machine string) map[string]strin
 }
 
 func (sp *Super) evaluateAndReclaimRecord(ctx context.Context, wt ManagedWorktree, dryRun, allowUnregistered bool) worktreeReclaimResult {
+	key := worktreeKey(wt.Machine, wt.Path)
+	baseRes := worktreeReclaimResult{
+		Machine:  wt.Machine,
+		Repo:     wt.Repo,
+		Path:     wt.Path,
+		Branch:   wt.Branch,
+		Worker:   wt.Worker,
+		TaskPath: wt.TaskPath,
+		Managed:  wt.Managed,
+		DryRun:   dryRun,
+	}
+
 	sp.mu.Lock()
+	// Re-verify live registration & mutual exclusion atomically before leaving sp.mu.
+	if wt.Managed {
+		cur := sp.st.ManagedWorktrees[key]
+		if cur == nil || !cur.ReclaimedAt.IsZero() || !cur.CreatedAt.Equal(wt.CreatedAt) || cur.WorktreeID != wt.WorktreeID {
+			sp.mu.Unlock()
+			baseRes.Gate = worktreeGateOwnership
+			baseRes.Reason = "worktree registration changed or was already reclaimed"
+			return baseRes
+		}
+		wt = *cur
+	}
 	busy := sp.collectBusyWorktreePathsLocked(wt.Machine)
 	if wt.TaskPath != "" {
 		if task := sp.st.TaskFollowups[wt.TaskPath]; task != nil && task.ClosedAt.IsZero() {
 			busy[filepath.Clean(wt.Path)] = fmt.Sprintf("bound to open task %s", wt.TaskPath)
 		}
 	}
+	if sp.hasPendingWorktreeReservationLocked(wt.Machine, wt.Path) {
+		busy[filepath.Clean(wt.Path)] = "worker spawn or resume is in progress for this worktree"
+	}
+	if !dryRun {
+		if sp.worktreeReclaiming[key] {
+			sp.mu.Unlock()
+			baseRes.Gate = worktreeGateActiveUse
+			baseRes.Reason = "worktree reclamation is already in progress"
+			return baseRes
+		}
+		// If already known busy on Hub, return immediately without entering node reclaim.
+		cleanWT := normalizeWorktreeMatchPath(wt.Machine, wt.Path)
+		for bp, reason := range busy {
+			if pathWithinDir(normalizeWorktreeMatchPath(wt.Machine, bp), cleanWT) {
+				sp.mu.Unlock()
+				baseRes.Gate = worktreeGateActiveUse
+				baseRes.Reason = reason
+				sp.recordWorktreeSkip(wt, baseRes)
+				return baseRes
+			}
+		}
+		if sp.worktreeReclaiming == nil {
+			sp.worktreeReclaiming = map[string]bool{}
+		}
+		sp.worktreeReclaiming[key] = true
+	}
 	sp.mu.Unlock()
+
+	if !dryRun {
+		defer func() {
+			sp.mu.Lock()
+			delete(sp.worktreeReclaiming, key)
+			sp.mu.Unlock()
+		}()
+	}
 
 	req := worktreeReclaimRequest{
 		Repo:              wt.Repo,
 		Path:              wt.Path,
 		Branch:            wt.Branch,
 		BaseRef:           wt.BaseRef,
+		GitDir:            wt.GitDir,
+		WorktreeID:        wt.WorktreeID,
 		Managed:           wt.Managed,
 		AllowUnregistered: allowUnregistered,
 		DryRun:            dryRun,
@@ -560,52 +773,54 @@ func (sp *Super) evaluateAndReclaimRecord(ctx context.Context, wt ManagedWorktre
 	}
 	res, err := sp.s.reclaimManagedWorktreeOn(ctx, wt.Machine, req)
 	if err != nil {
-		res = worktreeReclaimResult{
-			Machine:  wt.Machine,
-			Repo:     wt.Repo,
-			Path:     wt.Path,
-			Branch:   wt.Branch,
-			Worker:   wt.Worker,
-			TaskPath: wt.TaskPath,
-			Managed:  wt.Managed,
-			DryRun:   dryRun,
-			Eligible: false,
-			Gate:     worktreeGateActiveUse,
-			Reason:   fmt.Sprintf("cannot reach machine %q to verify safety gates: %v", orStr(wt.Machine, "hub"), err),
-		}
-		return res
+		baseRes.Gate = worktreeGateActiveUse
+		baseRes.Reason = fmt.Sprintf("cannot reach machine %q to verify safety gates: %v", orStr(wt.Machine, "hub"), err)
+		return baseRes
 	}
 	res.Machine = wt.Machine
 	res.Worker = wt.Worker
 	res.TaskPath = wt.TaskPath
 
 	if !dryRun && wt.Managed {
-		now := sp.now()
-		sp.mu.Lock()
-		if cur := sp.st.ManagedWorktrees[worktreeKey(wt.Machine, wt.Path)]; cur != nil {
-			cur.LastCheckAt = now
-			if res.Reclaimed {
-				cur.ReclaimedAt = now
-				cur.LastSkipGate = ""
-				cur.LastSkipReason = ""
-			} else {
-				cur.LastSkipGate = res.Gate
-				cur.LastSkipReason = res.Reason
-			}
-			if w := sp.st.Workers[cur.Worker]; w != nil && w.CreatedAt.Equal(cur.WorkerCreated) {
-				if res.Reclaimed {
-					w.WorktreeReclaimedAt = now
-					w.WorktreeReclaimNote = ""
-				} else {
-					w.WorktreeReclaimNote = fmt.Sprintf("[%s] %s", res.Gate, res.Reason)
-				}
-			}
-			sp.changed()
-		}
-		sp.mu.Unlock()
-		sp.flush()
+		sp.recordWorktreeOutcome(wt, res)
 	}
 	return res
+}
+
+func (sp *Super) recordWorktreeSkip(wt ManagedWorktree, res worktreeReclaimResult) {
+	if !wt.Managed {
+		return
+	}
+	sp.recordWorktreeOutcome(wt, res)
+}
+
+func (sp *Super) recordWorktreeOutcome(wt ManagedWorktree, res worktreeReclaimResult) {
+	now := sp.now()
+	key := worktreeKey(wt.Machine, wt.Path)
+	sp.mu.Lock()
+	if cur := sp.st.ManagedWorktrees[key]; cur != nil && cur.CreatedAt.Equal(wt.CreatedAt) && cur.WorktreeID == wt.WorktreeID {
+		cur.LastCheckAt = now
+		if res.Reclaimed {
+			cur.ReclaimedAt = now
+			cur.LastSkipGate = ""
+			cur.LastSkipReason = ""
+		} else {
+			cur.LastSkipGate = res.Gate
+			cur.LastSkipReason = res.Reason
+		}
+		persistManagedWorktree(sp.db, cur)
+		if w := sp.st.Workers[cur.Worker]; w != nil && w.CreatedAt.Equal(cur.WorkerCreated) {
+			if res.Reclaimed {
+				w.WorktreeReclaimedAt = now
+				w.WorktreeReclaimNote = ""
+			} else {
+				w.WorktreeReclaimNote = fmt.Sprintf("[%s] %s", res.Gate, res.Reason)
+			}
+		}
+		sp.changed()
+	}
+	sp.mu.Unlock()
+	sp.flush()
 }
 
 // reclaimDueWorktrees evaluates every managed worktree whose ReclaimAfter has
@@ -627,6 +842,7 @@ func (sp *Super) reclaimDueWorktrees(ctx context.Context, online map[string]bool
 					}
 					wt.ReclaimAfter = base.Add(sp.worktreeReclaimCooldown())
 					w.WorktreeReclaimAfter = wt.ReclaimAfter
+					persistManagedWorktree(sp.db, wt)
 					sp.changed()
 				}
 			}
@@ -704,14 +920,63 @@ func (sp *Super) tickManagedWorktrees(parent context.Context, answered map[strin
 	}()
 }
 
+// resolveRepoFilters canonicalizes a --repo filter on every relevant machine
+// (local hub and any target remote node) so symlink aliases and subdirectories
+// match stored canonical ManagedWorktree.Repo values consistently.
+func (sp *Super) resolveRepoFilters(ctx context.Context, machineFilter string, hasMachineFilter bool, repoFilter string) map[string]string {
+	repoFilter = strings.TrimSpace(repoFilter)
+	if repoFilter == "" {
+		return nil
+	}
+	machines := map[string]bool{}
+	if hasMachineFilter {
+		machines[machineFilter] = true
+	} else {
+		machines[""] = true
+		sp.mu.Lock()
+		for _, wt := range sp.st.ManagedWorktrees {
+			if wt != nil {
+				machines[wt.Machine] = true
+			}
+		}
+		sp.mu.Unlock()
+	}
+	resolved := make(map[string]string, len(machines))
+	for m := range machines {
+		resolved[m] = sp.s.resolveRepoRootOn(ctx, m, repoFilter)
+	}
+	return resolved
+}
+
+func repoFilterMatches(wtRepo, rawFilter, resolvedForMachine string) bool {
+	if rawFilter == "" {
+		return true
+	}
+	cleanWT := filepath.Clean(wtRepo)
+	if cleanWT == filepath.Clean(rawFilter) {
+		return true
+	}
+	return resolvedForMachine != "" && cleanWT == filepath.Clean(resolvedForMachine)
+}
+
 // ListWorktrees returns a sorted snapshot of tracked managed worktrees.
 func (sp *Super) ListWorktrees(machine, repo string, includeReclaimed bool) []ManagedWorktree {
+	return sp.ListWorktreesCtx(context.Background(), machine, repo, includeReclaimed)
+}
+
+// ListWorktreesCtx resolves --repo on the target machine(s) before filtering
+// managed worktrees so symlink aliases and subdirectories match consistently.
+func (sp *Super) ListWorktreesCtx(ctx context.Context, machine, repo string, includeReclaimed bool) []ManagedWorktree {
+	hasMachine := strings.TrimSpace(machine) != ""
+	machineFilter := ""
+	if hasMachine {
+		machineFilter = sp.s.machineByName(machine)
+	}
+	repoFilter := strings.TrimSpace(repo)
+	resolved := sp.resolveRepoFilters(ctx, machineFilter, hasMachine, repoFilter)
+
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	cleanRepo := ""
-	if repo != "" {
-		cleanRepo = filepath.Clean(repo)
-	}
 	out := make([]ManagedWorktree, 0, len(sp.st.ManagedWorktrees))
 	for _, wt := range sp.st.ManagedWorktrees {
 		if wt == nil {
@@ -720,10 +985,10 @@ func (sp *Super) ListWorktrees(machine, repo string, includeReclaimed bool) []Ma
 		if !includeReclaimed && !wt.ReclaimedAt.IsZero() {
 			continue
 		}
-		if machine != "" && wt.Machine != machine {
+		if hasMachine && wt.Machine != machineFilter {
 			continue
 		}
-		if cleanRepo != "" && filepath.Clean(wt.Repo) != cleanRepo {
+		if repoFilter != "" && !repoFilterMatches(wt.Repo, repoFilter, resolved[wt.Machine]) {
 			continue
 		}
 		out = append(out, *wt)
@@ -745,27 +1010,13 @@ func (sp *Super) PruneWorktrees(ctx context.Context, req worktreePruneRequest) (
 	if req.IncludeUnregistered && strings.TrimSpace(req.Repo) == "" {
 		return worktreePruneResult{}, errors.New("--include-unregistered requires --repo <path>")
 	}
+	hasMachine := strings.TrimSpace(req.Machine) != ""
 	machineFilter := ""
-	if strings.TrimSpace(req.Machine) != "" {
+	if hasMachine {
 		machineFilter = sp.s.machineByName(req.Machine)
 	}
 	repoFilter := strings.TrimSpace(req.Repo)
-	resolvedRepo := ""
-	if repoFilter != "" && machineFilter == "" {
-		if d, err := resolveDir(sp.s.home, repoFilter); err == nil {
-			if realD, err := filepath.EvalSymlinks(d); err == nil {
-				if root, _, _, err := resolveGitRepoRoot(ctx, realD); err == nil {
-					resolvedRepo = root
-				} else {
-					resolvedRepo = filepath.Clean(realD)
-				}
-			} else {
-				resolvedRepo = filepath.Clean(d)
-			}
-		} else {
-			resolvedRepo = filepath.Clean(repoFilter)
-		}
-	}
+	resolved := sp.resolveRepoFilters(ctx, machineFilter, hasMachine, repoFilter)
 
 	sp.mu.Lock()
 	var candidates []ManagedWorktree
@@ -774,17 +1025,14 @@ func (sp *Super) PruneWorktrees(ctx context.Context, req worktreePruneRequest) (
 		if wt == nil || !wt.ReclaimedAt.IsZero() {
 			continue
 		}
-		if req.Machine != "" && wt.Machine != machineFilter {
+		if hasMachine && wt.Machine != machineFilter {
 			continue
 		}
 		if req.Worker != "" && wt.Worker != req.Worker {
 			continue
 		}
-		if repoFilter != "" {
-			cleanWT := filepath.Clean(wt.Repo)
-			if cleanWT != filepath.Clean(repoFilter) && (resolvedRepo == "" || cleanWT != resolvedRepo) {
-				continue
-			}
+		if repoFilter != "" && !repoFilterMatches(wt.Repo, repoFilter, resolved[wt.Machine]) {
+			continue
 		}
 		k := worktreeKey(wt.Machine, wt.Path)
 		seen[k] = true
@@ -840,11 +1088,7 @@ func (sp *Super) PruneWorktrees(ctx context.Context, req worktreePruneRequest) (
 
 func (s *Server) superWorktreesList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	machine := ""
-	if m := strings.TrimSpace(q.Get("machine")); m != "" {
-		machine = s.machineByName(m)
-	}
-	list := s.sup.ListWorktrees(machine, strings.TrimSpace(q.Get("repo")), q.Get("all") == "1")
+	list := s.sup.ListWorktreesCtx(r.Context(), strings.TrimSpace(q.Get("machine")), strings.TrimSpace(q.Get("repo")), q.Get("all") == "1")
 	writeJSON(w, http.StatusOK, map[string]any{"worktrees": list})
 }
 

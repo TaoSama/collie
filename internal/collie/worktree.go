@@ -18,14 +18,15 @@ import (
 
 const (
 	// Five fail-closed safety gates evaluated before reclaiming any worktree.
-	worktreeGateOwnership    = "ownership"     // Gate 1: managed registration & safe <repo>/.claude/worktrees/<slug> path
+	worktreeGateOwnership    = "ownership"     // Gate 1: managed registration, identity token, & safe <repo>/.claude/worktrees/<slug> path
 	worktreeGateActiveUse    = "active_use"    // Gate 2: no active worker/open task binding and no live process in dir
-	worktreeGateCleanTree    = "clean_tree"    // Gate 3: no staged, unstaged, or untracked files
-	worktreeGateNoUnpushed   = "no_unpushed"   // Gate 4: ahead == 0 (pushed to remote or merged into target branch)
+	worktreeGateCleanTree    = "clean_tree"    // Gate 3: no staged, unstaged, untracked, or git-ignored files
+	worktreeGateNoUnpushed   = "no_unpushed"   // Gate 4: ahead == 0 (pushed to real remote tracking ref or merged into target branch)
 	worktreeGateBranchSafety = "branch_safety" // Gate 5: not detached HEAD, no in-progress git op, not a protected branch
 
 	worktreeRelRoot         = ".claude/worktrees"
 	worktreeBranchPrefix    = "collie/"
+	worktreeIdentityFile    = "collie-managed-id"
 	defaultWorktreeCooldown = 24 * time.Hour
 	worktreeSweepInterval   = 10 * time.Minute
 	worktreeGitTimeout      = 15 * time.Second
@@ -39,6 +40,8 @@ type ManagedWorktree struct {
 	Path           string    `json:"path"`              // canonical worktree root (<repo>/.claude/worktrees/<slug>)
 	Branch         string    `json:"branch"`            // branch created for this worktree
 	BaseRef        string    `json:"base_ref,omitempty"`
+	GitDir         string    `json:"git_dir,omitempty"`     // canonical linked worktree admin dir (<repo>/.git/worktrees/<name>)
+	WorktreeID     string    `json:"worktree_id,omitempty"` // unique identity token stored in <git_dir>/collie-managed-id
 	Managed        bool      `json:"managed"`
 	Worker         string    `json:"worker,omitempty"`
 	WorkerCreated  time.Time `json:"worker_created,omitzero"`
@@ -67,11 +70,13 @@ type worktreeCreateRequest struct {
 }
 
 type worktreeCreateResult struct {
-	Repo    string `json:"repo"`
-	Path    string `json:"path"`
-	Cwd     string `json:"cwd"`
-	Branch  string `json:"branch"`
-	BaseRef string `json:"base_ref,omitempty"`
+	Repo       string `json:"repo"`
+	Path       string `json:"path"`
+	Cwd        string `json:"cwd"`
+	Branch     string `json:"branch"`
+	BaseRef    string `json:"base_ref,omitempty"`
+	GitDir     string `json:"git_dir,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
 }
 
 type worktreeReclaimRequest struct {
@@ -79,6 +84,8 @@ type worktreeReclaimRequest struct {
 	Path              string            `json:"path"`
 	Branch            string            `json:"branch,omitempty"`
 	BaseRef           string            `json:"base_ref,omitempty"`
+	GitDir            string            `json:"git_dir,omitempty"`
+	WorktreeID        string            `json:"worktree_id,omitempty"`
 	Managed           bool              `json:"managed"`
 	AllowUnregistered bool              `json:"allow_unregistered,omitempty"`
 	DryRun            bool              `json:"dry_run,omitempty"`
@@ -115,6 +122,14 @@ type worktreeScanEntry struct {
 type worktreeScanResult struct {
 	Repo    string              `json:"repo"`
 	Entries []worktreeScanEntry `json:"entries"`
+}
+
+type worktreeResolveRepoRequest struct {
+	Repo string `json:"repo"`
+}
+
+type worktreeResolveRepoResult struct {
+	Repo string `json:"repo"`
 }
 
 type worktreePruneRequest struct {
@@ -178,6 +193,14 @@ func randomWorktreeTag() string {
 	return hex.EncodeToString(b[:])
 }
 
+func newWorktreeIdentityToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate worktree identity token: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 func worktreeGitEnv() []string {
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, kv := range os.Environ() {
@@ -237,6 +260,98 @@ func resolveGitRepoRoot(ctx context.Context, dir string) (repoRoot, commonDir, t
 		repoRoot = filepath.Clean(real)
 	}
 	return repoRoot, commonDir, toplevel, nil
+}
+
+// resolveRepoRootLocal resolves an input path (including ~, symlinks, or
+// subdirectories/worktrees inside a repository) to the canonical main repo root.
+func resolveRepoRootLocal(ctx context.Context, home, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	dir := raw
+	if resolved, err := resolveDir(home, raw); err == nil {
+		dir = resolved
+	}
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = filepath.Clean(realDir)
+		if root, _, _, err := resolveGitRepoRoot(ctx, dir); err == nil {
+			return root
+		}
+		return dir
+	}
+	return filepath.Clean(dir)
+}
+
+// verifyManagedWorktreeParent verifies that <repoRoot>/.claude and
+// <repoRoot>/.claude/worktrees are real directories inside repoRoot (never
+// symlinks escaping outside repoRoot). When create is true, missing segments
+// are created through os.OpenRoot so symlinks can never be followed out.
+func verifyManagedWorktreeParent(repoRoot string, create bool) (string, error) {
+	realRepo, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve repository root %q: %w", repoRoot, err)
+	}
+	realRepo = filepath.Clean(realRepo)
+	claudeDir := filepath.Join(realRepo, ".claude")
+	parentDir := filepath.Join(claudeDir, "worktrees")
+
+	checkNoSymlinkDir := func(p string) (bool, error) {
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return false, fmt.Errorf("refusing symlink directory %q under repository root", p)
+		}
+		if !info.IsDir() {
+			return false, fmt.Errorf("path %q exists and is not a directory", p)
+		}
+		return true, nil
+	}
+
+	claudeExists, err := checkNoSymlinkDir(claudeDir)
+	if err != nil {
+		return "", err
+	}
+	parentExists := false
+	if claudeExists {
+		parentExists, err = checkNoSymlinkDir(parentDir)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !parentExists {
+		if !create {
+			return parentDir, nil
+		}
+		root, err := os.OpenRoot(realRepo)
+		if err != nil {
+			return "", fmt.Errorf("open repository root %q: %w", realRepo, err)
+		}
+		defer root.Close()
+		if err := root.MkdirAll(filepath.Join(".claude", "worktrees"), 0o755); err != nil {
+			return "", fmt.Errorf("create %s: %w", parentDir, err)
+		}
+	}
+	// Re-verify canonical resolution matches <realRepo>/.claude/worktrees.
+	if _, err := checkNoSymlinkDir(claudeDir); err != nil {
+		return "", err
+	}
+	if _, err := checkNoSymlinkDir(parentDir); err != nil {
+		return "", err
+	}
+	realParent, err := filepath.EvalSymlinks(parentDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", parentDir, err)
+	}
+	if filepath.Clean(realParent) != parentDir {
+		return "", fmt.Errorf("managed worktree root %q resolves outside repository (%q)", parentDir, realParent)
+	}
+	return parentDir, nil
 }
 
 func resolveWorktreeBaseRef(ctx context.Context, repoRoot string) (string, error) {
@@ -309,6 +424,14 @@ func gitRefExists(ctx context.Context, repoRoot, ref string) bool {
 	return err == nil
 }
 
+func readWorktreeIdentityToken(wtGitDir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(wtGitDir, worktreeIdentityFile))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
 // createManagedWorktreeLocal creates an isolated git worktree under
 // <repo>/.claude/worktrees/<slug> on this machine. Callers on the same Server
 // serialize calls via s.worktreeMu.
@@ -347,9 +470,9 @@ func createManagedWorktreeLocal(ctx context.Context, home string, req worktreeCr
 		}
 	}
 
-	parentDir := filepath.Join(repoRoot, ".claude", "worktrees")
-	if err := os.MkdirAll(parentDir, 0o755); err != nil {
-		return worktreeCreateResult{}, fmt.Errorf("create %s: %w", parentDir, err)
+	parentDir, err := verifyManagedWorktreeParent(repoRoot, true)
+	if err != nil {
+		return worktreeCreateResult{}, err
 	}
 	baseSlug := cleanWorktreeSlug(req.Slug)
 
@@ -380,17 +503,44 @@ func createManagedWorktreeLocal(ctx context.Context, home string, req worktreeCr
 		_, stderr, addErr := worktreeGit(ctx, repoRoot, "worktree", "add", "-b", branch, wtPath, baseRef)
 		if addErr != nil {
 			lastErr = fmt.Errorf("git worktree add: %s", firstNonEmpty(stderr, addErr.Error()))
-			// If another process raced on the same path/branch, retry unless branch was fixed.
 			if explicitBranch != "" && gitRefExists(ctx, repoRoot, "refs/heads/"+explicitBranch) {
 				return worktreeCreateResult{}, fmt.Errorf("branch %q already exists", explicitBranch)
 			}
 			continue
 		}
 
-		realWT := wtPath
-		if resolved, err := filepath.EvalSymlinks(wtPath); err == nil {
-			realWT = filepath.Clean(resolved)
+		realWT, err := filepath.EvalSymlinks(wtPath)
+		if err != nil {
+			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", wtPath)
+			return worktreeCreateResult{}, fmt.Errorf("resolve created worktree %s: %w", wtPath, err)
 		}
+		realWT = filepath.Clean(realWT)
+		if !isDirectChild(parentDir, realWT) {
+			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			return worktreeCreateResult{}, fmt.Errorf("created worktree %q escaped managed root %q", realWT, parentDir)
+		}
+
+		// Record unique identity token inside this linked worktree's private git admin dir.
+		wtGitDir, gitDirErr, err := worktreeGit(ctx, realWT, "rev-parse", "--path-format=absolute", "--git-dir")
+		if err != nil || wtGitDir == "" {
+			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			return worktreeCreateResult{}, fmt.Errorf("resolve created worktree git dir: %s", firstNonEmpty(gitDirErr, "missing git dir"))
+		}
+		if resolved, err := filepath.EvalSymlinks(wtGitDir); err == nil {
+			wtGitDir = filepath.Clean(resolved)
+		} else {
+			wtGitDir = filepath.Clean(wtGitDir)
+		}
+		token, err := newWorktreeIdentityToken()
+		if err != nil {
+			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			return worktreeCreateResult{}, err
+		}
+		if err := os.WriteFile(filepath.Join(wtGitDir, worktreeIdentityFile), []byte(token+"\n"), 0o600); err != nil {
+			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			return worktreeCreateResult{}, fmt.Errorf("persist worktree identity marker: %w", err)
+		}
+
 		startCwd := realWT
 		if rel, err := filepath.Rel(toplevel, realDir); err == nil && rel != "." && filepath.IsLocal(rel) {
 			sub := filepath.Join(realWT, rel)
@@ -399,11 +549,13 @@ func createManagedWorktreeLocal(ctx context.Context, home string, req worktreeCr
 			}
 		}
 		return worktreeCreateResult{
-			Repo:    repoRoot,
-			Path:    realWT,
-			Cwd:     startCwd,
-			Branch:  branch,
-			BaseRef: baseRef,
+			Repo:       repoRoot,
+			Path:       realWT,
+			Cwd:        startCwd,
+			Branch:     branch,
+			BaseRef:    baseRef,
+			GitDir:     wtGitDir,
+			WorktreeID: token,
 		}, nil
 	}
 	if lastErr != nil {
@@ -480,11 +632,14 @@ func scanRepoWorktreesLocal(ctx context.Context, home, repo string) (worktreeSca
 	if err != nil {
 		return worktreeScanResult{}, err
 	}
+	safeParent, err := verifyManagedWorktreeParent(repoRoot, false)
+	if err != nil {
+		return worktreeScanResult{}, err
+	}
 	wts, err := listWorktreesPorcelain(ctx, repoRoot)
 	if err != nil {
 		return worktreeScanResult{}, err
 	}
-	safeParent := filepath.Join(repoRoot, ".claude", "worktrees")
 	var entries []worktreeScanEntry
 	for i, wt := range wts {
 		if i == 0 {
@@ -520,6 +675,52 @@ func inProgressGitOperation(wtGitDir string) string {
 	return ""
 }
 
+// cleanMissingManagedAdminDir removes ONLY this specific worktree's verified
+// git admin directory when its working directory is already missing on disk.
+// It NEVER runs repo-wide `git worktree prune` so unrelated worktrees are untouched.
+func cleanMissingManagedAdminDir(repoCommonDir, cleanPath, gitDir, expectedID string, dryRun bool) error {
+	if gitDir == "" || expectedID == "" {
+		return nil
+	}
+	worktreesAdminRoot := filepath.Join(filepath.Clean(repoCommonDir), "worktrees")
+	cleanAdmin := filepath.Clean(gitDir)
+	info, err := os.Lstat(cleanAdmin)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect stale worktree admin dir: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("stale worktree admin dir %q is not a regular directory", cleanAdmin)
+	}
+	realAdmin, err := filepath.EvalSymlinks(cleanAdmin)
+	if err != nil {
+		return fmt.Errorf("resolve stale worktree admin dir: %w", err)
+	}
+	realAdmin = filepath.Clean(realAdmin)
+	if !isDirectChild(worktreesAdminRoot, realAdmin) {
+		return fmt.Errorf("stale worktree admin dir %q is outside %q", realAdmin, worktreesAdminRoot)
+	}
+	token, err := readWorktreeIdentityToken(realAdmin)
+	if err != nil || token != expectedID {
+		return errors.New("stale worktree admin dir identity does not match Collie registration")
+	}
+	rawGitDirPtr, err := os.ReadFile(filepath.Join(realAdmin, "gitdir"))
+	if err != nil {
+		return fmt.Errorf("read stale worktree gitdir pointer: %w", err)
+	}
+	ptr := filepath.Clean(strings.TrimSpace(string(rawGitDirPtr)))
+	wantPtr := filepath.Join(filepath.Clean(cleanPath), ".git")
+	if ptr != wantPtr {
+		return fmt.Errorf("stale worktree gitdir pointer %q does not match %q", ptr, wantPtr)
+	}
+	if dryRun {
+		return nil
+	}
+	return os.RemoveAll(realAdmin)
+}
+
 // evaluateAndReclaimWorktreeLocal evaluates all 5 fail-closed safety gates on
 // this host and, when all 5 pass and !req.DryRun, removes the linked worktree
 // via `git worktree remove` (never `--force`) and optionally safe-deletes a
@@ -540,7 +741,7 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 		return res
 	}
 
-	// ---- Gate 1: Path ownership & boundary verification ----
+	// ---- Gate 1: Path ownership, managed root, & linked-worktree identity verification ----
 	if !req.Managed && !req.AllowUnregistered {
 		return failGate(worktreeGateOwnership, "worktree is not registered as Collie-managed")
 	}
@@ -557,12 +758,14 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 		return failGate(worktreeGateOwnership, fmt.Sprintf("repository root check failed: %v", err))
 	}
 	res.Repo = repoRoot
-	safeParent := filepath.Join(repoRoot, ".claude", "worktrees")
+	safeParent, err := verifyManagedWorktreeParent(repoRoot, false)
+	if err != nil {
+		return failGate(worktreeGateOwnership, err.Error())
+	}
 
 	// Check if path exists on disk before EvalSymlinks.
 	linfo, lerr := os.Lstat(req.Path)
 	if errors.Is(lerr, os.ErrNotExist) {
-		// Still validate syntactic containment before reporting already-gone.
 		cleanPath := filepath.Clean(req.Path)
 		parentReal := filepath.Dir(cleanPath)
 		if resolvedParent, perr := filepath.EvalSymlinks(parentReal); perr == nil {
@@ -571,11 +774,17 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 		if !isDirectChild(safeParent, cleanPath) {
 			return failGate(worktreeGateOwnership, fmt.Sprintf("path %q is outside %s", req.Path, safeParent))
 		}
+		// Never run repo-wide `git worktree prune`; only verify/remove this
+		// exact worktree's admin dir if its identity token matches.
+		if req.Managed {
+			if err := cleanMissingManagedAdminDir(repoCommonDir, cleanPath, req.GitDir, req.WorktreeID, req.DryRun); err != nil {
+				return failGate(worktreeGateOwnership, err.Error())
+			}
+		}
 		res.Path = cleanPath
 		res.Eligible = true
 		res.AlreadyGone = true
 		if !req.DryRun {
-			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "prune")
 			res.Reclaimed = true
 		}
 		return res
@@ -630,6 +839,31 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 	if filepath.Clean(wtCommon) != repoCommonDir {
 		return failGate(worktreeGateOwnership, fmt.Sprintf("worktree common dir %q does not match repository %q", wtCommon, repoCommonDir))
 	}
+	wtGitDir, gitDirErr, err := worktreeGit(ctx, realPath, "rev-parse", "--path-format=absolute", "--git-dir")
+	if err != nil || wtGitDir == "" {
+		return failGate(worktreeGateOwnership, fmt.Sprintf("cannot resolve worktree git dir: %s", firstNonEmpty(gitDirErr, "missing git dir")))
+	}
+	if resolved, err := filepath.EvalSymlinks(wtGitDir); err == nil {
+		wtGitDir = filepath.Clean(resolved)
+	} else {
+		wtGitDir = filepath.Clean(wtGitDir)
+	}
+
+	// For Collie-managed records, verify the concrete linked-worktree identity
+	// token and admin dir match registration so a manually recreated worktree at
+	// the same path can never be mistaken for the original managed worktree.
+	if req.Managed {
+		if req.WorktreeID == "" {
+			return failGate(worktreeGateOwnership, "managed worktree registration lacks identity token")
+		}
+		if req.GitDir != "" && filepath.Clean(req.GitDir) != wtGitDir {
+			return failGate(worktreeGateOwnership, fmt.Sprintf("worktree git dir %q does not match registered %q", wtGitDir, req.GitDir))
+		}
+		actualToken, err := readWorktreeIdentityToken(wtGitDir)
+		if err != nil || actualToken != req.WorktreeID {
+			return failGate(worktreeGateOwnership, "worktree identity does not match Collie registration (path may have been recreated outside Collie)")
+		}
+	}
 
 	// ---- Gate 2: No active worker/task binding or live OS process ----
 	for busyPath, busyReason := range req.BusyPaths {
@@ -663,18 +897,27 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 		return failGate(worktreeGateActiveUse, fmt.Sprintf("active process(es) still using worktree directory (pid %s)", strings.Join(parts, ", ")))
 	}
 
-	// ---- Gate 3: Clean working tree (no uncommitted or untracked files) ----
-	statusOut, statusErr, err := worktreeGit(ctx, realPath, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=no")
+	// ---- Gate 3: Clean working tree (including git-ignored files) ----
+	statusOut, statusErr, err := worktreeGit(ctx, realPath, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching")
 	if err != nil {
 		return failGate(worktreeGateCleanTree, fmt.Sprintf("git status failed: %s", firstNonEmpty(statusErr, err.Error())))
 	}
 	if statusOut != "" {
 		lines := strings.Split(statusOut, "\n")
+		ignoredCount := 0
+		for _, l := range lines {
+			if strings.HasPrefix(l, "!! ") {
+				ignoredCount++
+			}
+		}
 		sample := strings.TrimSpace(lines[0])
+		if ignoredCount == len(lines) {
+			return failGate(worktreeGateCleanTree, fmt.Sprintf("working tree contains %d git-ignored local file(s) (e.g. %s); refusing to delete", ignoredCount, clip(sample, 80)))
+		}
 		return failGate(worktreeGateCleanTree, fmt.Sprintf("working tree is dirty (%d change(s), e.g. %s)", len(lines), clip(sample, 80)))
 	}
 
-	// ---- Gate 4: No unpushed commits (pushed or merged into target branch) ----
+	// ---- Gate 4: No unpushed commits (pushed to real remote or merged into target) ----
 	headSHA, headErr, err := worktreeGit(ctx, realPath, "rev-parse", "--verify", "HEAD")
 	if err != nil || headSHA == "" {
 		return failGate(worktreeGateNoUnpushed, fmt.Sprintf("cannot verify HEAD commit: %s", firstNonEmpty(headErr, "unborn or invalid HEAD")))
@@ -686,6 +929,12 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 	if curBranch != "" {
 		res.Branch = curBranch
 	}
+	// Verify registered branch matches current checkout for managed worktrees
+	// (checked before removal so a worktree switched to another branch is preserved).
+	if req.Managed && req.Branch != "" && curBranch != "" && curBranch != req.Branch {
+		return failGate(worktreeGateOwnership, fmt.Sprintf("worktree is on branch %q, expected registered branch %q", curBranch, req.Branch))
+	}
+
 	remoteTarget, localTarget, defaultShort := defaultBranchNames(ctx, repoRoot)
 
 	okPushed, unpushedReason := checkWorktreeCommitsSafe(ctx, repoRoot, realPath, curBranch, req.BaseRef, remoteTarget, localTarget)
@@ -694,10 +943,6 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 	}
 
 	// ---- Gate 5: Non-detached HEAD, no in-progress git op, not a protected branch ----
-	wtGitDir, gitDirErr, err := worktreeGit(ctx, realPath, "rev-parse", "--path-format=absolute", "--git-dir")
-	if err != nil {
-		return failGate(worktreeGateBranchSafety, fmt.Sprintf("cannot resolve worktree git dir: %s", firstNonEmpty(gitDirErr, err.Error())))
-	}
 	if op := inProgressGitOperation(wtGitDir); op != "" {
 		return failGate(worktreeGateBranchSafety, fmt.Sprintf("git %s is in progress", op))
 	}
@@ -749,6 +994,9 @@ func checkWorktreeCommitsSafe(ctx context.Context, repoRoot, wtPath, curBranch, 
 		if ref == "" {
 			return false
 		}
+		if !gitRefExists(ctx, repoRoot, ref) {
+			return false
+		}
 		_, _, err := worktreeGit(ctx, wtPath, "merge-base", "--is-ancestor", "HEAD", ref)
 		return err == nil
 	}
@@ -762,15 +1010,38 @@ func checkWorktreeCommitsSafe(ctx context.Context, repoRoot, wtPath, curBranch, 
 		return n, err == nil
 	}
 
+	// validRemoteUpstream returns the full remote-tracking ref (refs/remotes/<r>/...)
+	// for curBranch only when branch.<curBranch>.remote names a real configured
+	// remote (never "." / local branch upstream).
+	validRemoteUpstream := func() string {
+		if curBranch == "" {
+			return ""
+		}
+		branchRemote, _, err := worktreeGit(ctx, wtPath, "config", "--get", "branch."+curBranch+".remote")
+		branchRemote = strings.TrimSpace(branchRemote)
+		if err != nil || branchRemote == "" || branchRemote == "." || !slices.Contains(remotes, branchRemote) {
+			return ""
+		}
+		fullUpstream, _, err := worktreeGit(ctx, wtPath, "rev-parse", "--symbolic-full-name", "@{u}")
+		if err != nil {
+			return ""
+		}
+		prefix := "refs/remotes/" + branchRemote + "/"
+		if !strings.HasPrefix(fullUpstream, prefix) || !gitRefExists(ctx, repoRoot, fullUpstream) {
+			return ""
+		}
+		return fullUpstream
+	}
+
 	if len(remotes) > 0 {
-		// 1. Tracked upstream @{u}: safe if ahead == 0.
-		if curBranch != "" {
-			if upstream, _, err := worktreeGit(ctx, wtPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil && upstream != "" {
-				if n, ok := aheadCount(upstream); ok && n == 0 {
-					return true, ""
-				}
+		// 1. Valid remote tracking upstream @{u}: safe if ahead == 0.
+		if upstream := validRemoteUpstream(); upstream != "" {
+			if n, ok := aheadCount(upstream); ok && n == 0 {
+				return true, ""
 			}
-			// 2. Remote branch with the same name (e.g. pushed without -u).
+		}
+		// 2. Remote branch with the same name (e.g. pushed without -u).
+		if curBranch != "" {
 			if slices.Contains(remotes, "origin") {
 				if isAncestorOf("refs/remotes/origin/" + curBranch) {
 					return true, ""
@@ -798,11 +1069,9 @@ func checkWorktreeCommitsSafe(ctx context.Context, repoRoot, wtPath, curBranch, 
 			}
 		}
 		// Build a helpful ahead count message.
-		if curBranch != "" {
-			if upstream, _, err := worktreeGit(ctx, wtPath, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil && upstream != "" {
-				if n, ok := aheadCount(upstream); ok && n > 0 {
-					return false, fmt.Sprintf("branch %q has %d unpushed commit(s) ahead of %s", curBranch, n, upstream)
-				}
+		if upstream := validRemoteUpstream(); upstream != "" {
+			if n, ok := aheadCount(upstream); ok && n > 0 {
+				return false, fmt.Sprintf("branch %q has %d unpushed commit(s) ahead of %s", curBranch, n, strings.TrimPrefix(upstream, "refs/remotes/"))
 			}
 		}
 		if remoteTarget != "" {

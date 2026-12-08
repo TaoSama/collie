@@ -109,6 +109,8 @@ type Super struct {
 	worktreeCooldownSet bool
 	worktreeSweepAt     time.Time
 	worktreeSweeping    bool
+	worktreeReclaiming  map[string]bool // worktreeKey(machine, path) -> non-dry-run reclaim in flight
+	worktreePending     map[string]int  // worktreeKey(machine, path) -> in-flight spawn/resume reservations
 	worktreeProcCheck   func(string) ([]int, error)
 }
 

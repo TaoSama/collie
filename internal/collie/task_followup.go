@@ -222,6 +222,9 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 			next.Projects = mergeTaskProjects(next.Projects, []taskProject{*worker.Project})
 		}
 		if worker.WorktreeManaged && worker.WorktreePath != "" {
+			if sp.isWorktreeReclaimingLocked(worker.Machine, worker.WorktreePath) {
+				return nil, false, errTaskConflict
+			}
 			next.Worktrees = mergeTaskWorktrees(next.Worktrees, TaskWorktree{
 				Machine: worker.Machine,
 				Repo:    worker.WorktreeRepo,

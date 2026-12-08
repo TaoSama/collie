@@ -81,6 +81,19 @@ func newWorktreeTestSuper(t *testing.T) (*Super, *fakeHerdr) {
 	return sp, f
 }
 
+func managedReclaimReq(wt worktreeCreateResult, dryRun bool) worktreeReclaimRequest {
+	return worktreeReclaimRequest{
+		Repo:       wt.Repo,
+		Path:       wt.Path,
+		Branch:     wt.Branch,
+		BaseRef:    wt.BaseRef,
+		GitDir:     wt.GitDir,
+		WorktreeID: wt.WorktreeID,
+		Managed:    true,
+		DryRun:     dryRun,
+	}
+}
+
 func TestManagedWorktreeSpawnBindingAndPersistence(t *testing.T) {
 	sp, _ := newWorktreeTestSuper(t)
 	repoDir, _ := initTempGitRepo(t, true)
@@ -154,14 +167,15 @@ func TestManagedWorktreeSpawnBindingAndPersistence(t *testing.T) {
 		t.Fatalf("showWorker missing worktree info:\n%s", shown)
 	}
 
-	// Verify SQLite persistence across reload.
+	// Verify SQLite persistence across reload, including GitDir & WorktreeID.
 	sp.flush()
 	reloaded, err := loadState(sp.db)
 	if err != nil {
 		t.Fatalf("loadState failed: %v", err)
 	}
 	rec := reloaded.ManagedWorktrees[worktreeKey("", wantWT)]
-	if rec == nil || !rec.Managed || rec.Repo != repoDir || rec.Branch != "collie/wt-worker" || rec.TaskPath != "tasks/wt-demo.md" {
+	if rec == nil || !rec.Managed || rec.Repo != repoDir || rec.Branch != "collie/wt-worker" ||
+		rec.TaskPath != "tasks/wt-demo.md" || rec.GitDir == "" || rec.WorktreeID == "" {
 		t.Fatalf("reloaded managed_worktrees record mismatch: %+v", rec)
 	}
 	reloadedWorker := reloaded.Workers[w.Name]
@@ -206,7 +220,7 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 
 		// Main repo path itself must NEVER be deleted even if Managed=true.
 		resMain := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: repoDir, Managed: true,
+			Repo: repoDir, Path: repoDir, Managed: true, WorktreeID: "fake",
 		}, noProcs)
 		if resMain.Reclaimed || resMain.Gate != worktreeGateOwnership {
 			t.Fatalf("expected ownership gate block for main repo, got %+v", resMain)
@@ -216,7 +230,7 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		extDir := filepath.Join(t.TempDir(), "external-wt")
 		runTestGit(t, repoDir, "worktree", "add", "-b", "ext/branch", extDir, "origin/main")
 		resExt := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: extDir, Branch: "ext/branch", Managed: true,
+			Repo: repoDir, Path: extDir, Branch: "ext/branch", Managed: true, WorktreeID: "fake",
 		}, noProcs)
 		if resExt.Reclaimed || resExt.Gate != worktreeGateOwnership {
 			t.Fatalf("expected ownership gate block for external worktree, got %+v", resExt)
@@ -228,7 +242,7 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 			t.Fatal(err)
 		}
 		resSym := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: symPath, Managed: true,
+			Repo: repoDir, Path: symPath, Managed: true, WorktreeID: "fake",
 		}, noProcs)
 		if resSym.Reclaimed || resSym.Gate != worktreeGateOwnership {
 			t.Fatalf("expected ownership gate block for symlink path, got %+v", resSym)
@@ -241,13 +255,129 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 			t.Fatal(err)
 		}
 		runTestGit(t, repoDir, "worktree", "lock", lockedWT.Path)
-		resLocked := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: lockedWT.Path, Branch: lockedWT.Branch, Managed: true,
-		}, noProcs)
+		resLocked := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(lockedWT, false), noProcs)
 		if resLocked.Reclaimed || resLocked.Gate != worktreeGateOwnership {
 			t.Fatalf("expected ownership gate block for locked worktree, got %+v", resLocked)
 		}
 		runTestGit(t, repoDir, "worktree", "unlock", lockedWT.Path)
+	})
+
+	t.Run("gate1_ownership_blocks_impostor_worktree_and_branch_mismatch", func(t *testing.T) {
+		// Create a genuine managed worktree, then manually remove it and recreate
+		// a different linked worktree at the exact same path.
+		orig, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: repoDir, Slug: "impostor-wt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, repoDir, "worktree", "remove", orig.Path)
+		runTestGit(t, repoDir, "worktree", "add", "-b", "user/impostor-branch", orig.Path, "origin/main")
+
+		resImpostor := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(orig, false), noProcs)
+		if resImpostor.Reclaimed || resImpostor.Gate != worktreeGateOwnership {
+			t.Fatalf("expected ownership gate block for impostor worktree at same path, got %+v", resImpostor)
+		}
+		if _, err := os.Stat(orig.Path); err != nil {
+			t.Fatalf("impostor worktree directory must be preserved: %v", err)
+		}
+		if !gitRefExists(ctx, repoDir, "refs/heads/user/impostor-branch") {
+			t.Fatalf("impostor branch must be preserved")
+		}
+
+		// Even if recreated on the exact same branch name, the missing/mismatched
+		// collie-managed-id token must block reclamation.
+		runTestGit(t, repoDir, "worktree", "remove", orig.Path)
+		runTestGit(t, repoDir, "worktree", "add", orig.Path, orig.Branch)
+		resSameBranchImpostor := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(orig, false), noProcs)
+		if resSameBranchImpostor.Reclaimed || resSameBranchImpostor.Gate != worktreeGateOwnership {
+			t.Fatalf("expected ownership gate block for same-branch impostor, got %+v", resSameBranchImpostor)
+		}
+		if _, err := os.Stat(orig.Path); err != nil {
+			t.Fatalf("same-branch impostor worktree must be preserved: %v", err)
+		}
+		runTestGit(t, repoDir, "worktree", "remove", orig.Path)
+
+		// Switching an authentic managed worktree to another branch must also be preserved.
+		switched, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: repoDir, Slug: "switched-wt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, switched.Path, "checkout", "-b", "feat/manual-switch")
+		resSwitched := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(switched, false), noProcs)
+		if resSwitched.Reclaimed || resSwitched.Gate != worktreeGateOwnership {
+			t.Fatalf("expected ownership gate block when checked-out branch differs from registration, got %+v", resSwitched)
+		}
+		if _, err := os.Stat(switched.Path); err != nil {
+			t.Fatalf("branch-switched worktree must be preserved: %v", err)
+		}
+	})
+
+	t.Run("gate1_create_rejects_claude_symlink_escape", func(t *testing.T) {
+		symRepo, _ := initTempGitRepo(t, false)
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(symRepo, ".claude")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: symRepo, Slug: "escape-1"}); err == nil {
+			t.Fatal("expected createManagedWorktreeLocal to reject .claude symlink escaping repo")
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Fatalf("expected nothing created in symlink target %s, found %d entries", outside, len(entries))
+		}
+
+		// Also reject when .claude is real but .claude/worktrees is a symlink outside.
+		symRepo2, _ := initTempGitRepo(t, false)
+		outside2 := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(symRepo2, ".claude"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside2, filepath.Join(symRepo2, ".claude", "worktrees")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: symRepo2, Slug: "escape-2"}); err == nil {
+			t.Fatal("expected createManagedWorktreeLocal to reject .claude/worktrees symlink escaping repo")
+		}
+		if entries, _ := os.ReadDir(outside2); len(entries) != 0 {
+			t.Fatalf("expected nothing created in symlink target %s, found %d entries", outside2, len(entries))
+		}
+	})
+
+	t.Run("gate1_missing_target_does_not_prune_unrelated_worktrees", func(t *testing.T) {
+		isoRepo, _ := initTempGitRepo(t, true)
+		runTestGit(t, isoRepo, "config", "gc.worktreePruneExpire", "now")
+
+		// Create a managed worktree A and an unrelated external linked worktree B.
+		wtA, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: isoRepo, Slug: "missing-a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		extBase := t.TempDir()
+		extB := filepath.Join(extBase, "ext-b")
+		extBMoved := filepath.Join(extBase, "ext-b-away")
+		runTestGit(t, isoRepo, "worktree", "add", "-b", "feat/ext-b", extB, "origin/main")
+		extBGitDir := runTestGit(t, extB, "rev-parse", "--path-format=absolute", "--git-dir")
+
+		// Temporarily move B aside and remove A's directory directly (leaving stale admin dirs).
+		if err := os.Rename(extB, extBMoved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(wtA.Path); err != nil {
+			t.Fatal(err)
+		}
+
+		res := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wtA, false), noProcs)
+		if !res.Reclaimed || !res.AlreadyGone {
+			t.Fatalf("expected missing managed worktree A to be cleanly reconciled, got %+v", res)
+		}
+		// A's own admin dir was removed, while B's git metadata MUST remain untouched!
+		if _, err := os.Stat(wtA.GitDir); !os.IsNotExist(err) {
+			t.Fatalf("expected stale managed admin dir %s removed, stat err=%v", wtA.GitDir, err)
+		}
+		if _, err := os.Stat(extBGitDir); err != nil {
+			t.Fatalf("unrelated linked worktree metadata %s must NOT be pruned: %v", extBGitDir, err)
+		}
+		if err := os.Rename(extBMoved, extB); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("gate2_active_use_blocks_busy_worker_and_live_os_process", func(t *testing.T) {
@@ -255,11 +385,9 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Busy path from active worker / open task
-		resBusy := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-			BusyPaths: map[string]string{filepath.Join(wt.Path, "sub"): "active worker w1 (working)"},
-		}, noProcs)
+		reqBusy := managedReclaimReq(wt, false)
+		reqBusy.BusyPaths = map[string]string{filepath.Join(wt.Path, "sub"): "active worker w1 (working)"}
+		resBusy := evaluateAndReclaimWorktreeLocal(ctx, reqBusy, noProcs)
 		if resBusy.Reclaimed || resBusy.Gate != worktreeGateActiveUse {
 			t.Fatalf("expected active_use block for busy path, got %+v", resBusy)
 		}
@@ -277,49 +405,81 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 					_ = cmd.Wait()
 				}
 			})
-			resProc := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-				Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-			}, findProcessesInDir)
+			resProc := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), findProcessesInDir)
 			if resProc.Reclaimed || resProc.Gate != worktreeGateActiveUse {
 				t.Fatalf("expected active_use block for live process in dir, got %+v", resProc)
 			}
-			// Kill the helper process and confirm it now becomes eligible.
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			resAfter := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-				Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true, DryRun: true,
-			}, findProcessesInDir)
+			resAfter := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, true), findProcessesInDir)
 			if !resAfter.Eligible {
 				t.Fatalf("expected eligible after process exited, got %+v", resAfter)
 			}
 		}
 
 		// Fail-closed when process inspector returns an error
-		resErr := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, func(string) ([]int, error) { return nil, os.ErrPermission })
+		resErr := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), func(string) ([]int, error) {
+			return nil, os.ErrPermission
+		})
 		if resErr.Reclaimed || resErr.Gate != worktreeGateActiveUse {
 			t.Fatalf("expected fail-closed active_use on procCheck error, got %+v", resErr)
 		}
 	})
 
-	t.Run("gate3_clean_tree_blocks_dirty_staged_and_untracked", func(t *testing.T) {
-		wt, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: repoDir, Slug: "dirty-wt"})
+	t.Run("gate3_clean_tree_blocks_dirty_staged_untracked_and_git_ignored", func(t *testing.T) {
+		isoRepo, _ := initTempGitRepo(t, true)
+		// Configure repo .gitignore, .git/info/exclude, and core.excludesFile.
+		if err := os.WriteFile(filepath.Join(isoRepo, ".gitignore"), []byte(".env.local\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, isoRepo, "add", ".gitignore")
+		runTestGit(t, isoRepo, "commit", "-m", "add gitignore")
+		runTestGit(t, isoRepo, "push", "origin", "main")
+
+		if err := os.WriteFile(filepath.Join(isoRepo, ".git", "info", "exclude"), []byte("shared-exclude.txt\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		globalIgnore := filepath.Join(t.TempDir(), "global-excludes")
+		if err := os.WriteFile(globalIgnore, []byte("private-scratch\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, isoRepo, "config", "core.excludesFile", globalIgnore)
+
+		wt, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: isoRepo, Slug: "dirty-wt"})
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		// P0 regression: git-ignored local files from .gitignore, .git/info/exclude,
+		// and core.excludesFile must ALL block both dry-run and real reclamation.
+		for _, ignoredName := range []string{".env.local", "shared-exclude.txt", "private-scratch"} {
+			p := filepath.Join(wt.Path, ignoredName)
+			if err := os.WriteFile(p, []byte("unique local note\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			resDry := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, true), noProcs)
+			if resDry.Eligible || resDry.Gate != worktreeGateCleanTree || !strings.Contains(resDry.Reason, "ignored") {
+				t.Fatalf("dry-run must block ignored file %s with clean_tree reason, got %+v", ignoredName, resDry)
+			}
+			resReal := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
+			if resReal.Reclaimed || resReal.Gate != worktreeGateCleanTree {
+				t.Fatalf("reclaim must block ignored file %s, got %+v", ignoredName, resReal)
+			}
+			if _, err := os.Stat(p); err != nil {
+				t.Fatalf("ignored file %s must NOT be deleted: %v", ignoredName, err)
+			}
+			_ = os.Remove(p)
+		}
+
 		// Untracked file inside nested directory
 		nested := filepath.Join(wt.Path, "scratch")
 		if err := os.MkdirAll(nested, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		untrackedFile := filepath.Join(nested, "note.txt")
-		if err := os.WriteFile(untrackedFile, []byte("wip\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(nested, "note.txt"), []byte("wip\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		resUntracked := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, noProcs)
+		resUntracked := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
 		if resUntracked.Reclaimed || resUntracked.Gate != worktreeGateCleanTree {
 			t.Fatalf("expected clean_tree block for untracked file, got %+v", resUntracked)
 		}
@@ -329,24 +489,20 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(wt.Path, "README.md"), []byte("modified\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		resMod := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, noProcs)
+		resMod := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
 		if resMod.Reclaimed || resMod.Gate != worktreeGateCleanTree {
 			t.Fatalf("expected clean_tree block for unstaged edit, got %+v", resMod)
 		}
 
 		// Staged modification
 		runTestGit(t, wt.Path, "add", "README.md")
-		resStaged := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, noProcs)
+		resStaged := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
 		if resStaged.Reclaimed || resStaged.Gate != worktreeGateCleanTree {
 			t.Fatalf("expected clean_tree block for staged edit, got %+v", resStaged)
 		}
 	})
 
-	t.Run("gate4_no_unpushed_blocks_local_commits_allows_pushed_or_merged", func(t *testing.T) {
+	t.Run("gate4_no_unpushed_blocks_local_commits_and_local_upstream_allows_pushed_or_merged", func(t *testing.T) {
 		wt, err := createManagedWorktreeLocal(ctx, t.TempDir(), worktreeCreateRequest{Cwd: repoDir, Slug: "unpushed-wt"})
 		if err != nil {
 			t.Fatal(err)
@@ -358,18 +514,24 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		runTestGit(t, wt.Path, "commit", "-m", "feat: local only")
 
 		// Local-only commit must be blocked by Gate 4.
-		resBlocked := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, noProcs)
+		resBlocked := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
 		if resBlocked.Reclaimed || resBlocked.Gate != worktreeGateNoUnpushed {
 			t.Fatalf("expected no_unpushed block for unpushed commit, got %+v", resBlocked)
 		}
 
-		// Push branch to origin: now Gate 4 passes, worktree is reclaimed, unmerged local branch stays.
+		// P1 regression: pointing branch upstream to a local branch (remote = ".")
+		// must NOT fool Gate 4 when a real remote exists and commit is unpushed!
+		runTestGit(t, wt.Path, "branch", "local-mirror", "HEAD")
+		runTestGit(t, wt.Path, "branch", "--set-upstream-to=local-mirror")
+		resLocalUp := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
+		if resLocalUp.Reclaimed || resLocalUp.Gate != worktreeGateNoUnpushed {
+			t.Fatalf("expected no_unpushed block when upstream is a local branch (remote=.), got %+v", resLocalUp)
+		}
+		runTestGit(t, wt.Path, "branch", "--unset-upstream")
+
+		// Push branch to real origin: now Gate 4 passes, worktree is reclaimed, unmerged local branch stays.
 		runTestGit(t, wt.Path, "push", "-u", "origin", wt.Branch)
-		resDry := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true, DryRun: true,
-		}, noProcs)
+		resDry := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, true), noProcs)
 		if !resDry.Eligible || resDry.Reclaimed {
 			t.Fatalf("expected dry-run eligible without removal, got %+v", resDry)
 		}
@@ -377,9 +539,7 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 			t.Fatalf("dry-run must not delete worktree: %v", err)
 		}
 
-		resReclaimed := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, noProcs)
+		resReclaimed := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
 		if !resReclaimed.Reclaimed || resReclaimed.BranchDeleted {
 			t.Fatalf("expected pushed unmerged worktree reclaimed while keeping branch, got %+v", resReclaimed)
 		}
@@ -403,9 +563,7 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		runTestGit(t, repoDir, "merge", "--no-ff", wtMerged.Branch, "-m", "merge wt")
 		runTestGit(t, repoDir, "push", "origin", "main")
 
-		resMerged := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wtMerged.Path, Branch: wtMerged.Branch, BaseRef: wtMerged.BaseRef, Managed: true,
-		}, noProcs)
+		resMerged := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wtMerged, false), noProcs)
 		if !resMerged.Reclaimed || !resMerged.BranchDeleted {
 			t.Fatalf("expected merged worktree reclaimed and local branch deleted, got %+v", resMerged)
 		}
@@ -426,18 +584,14 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		runTestGit(t, wt.Path, "add", "local.txt")
 		runTestGit(t, wt.Path, "commit", "-m", "local commit")
 
-		resBlocked := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: localRepo, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, noProcs)
+		resBlocked := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
 		if resBlocked.Reclaimed || resBlocked.Gate != worktreeGateNoUnpushed {
 			t.Fatalf("expected no_unpushed block for unmerged local-only commit, got %+v", resBlocked)
 		}
 
 		// Merge into local main: now safe to reclaim.
 		runTestGit(t, localRepo, "merge", "--no-ff", wt.Branch, "-m", "merge local")
-		resOK := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: localRepo, Path: wt.Path, Branch: wt.Branch, BaseRef: wt.BaseRef, Managed: true,
-		}, noProcs)
+		resOK := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wt, false), noProcs)
 		if !resOK.Reclaimed || !resOK.BranchDeleted {
 			t.Fatalf("expected local merged worktree reclaimed, got %+v", resOK)
 		}
@@ -450,9 +604,7 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 			t.Fatal(err)
 		}
 		runTestGit(t, wtDet.Path, "checkout", "--detach", "origin/main")
-		resDet := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wtDet.Path, Branch: wtDet.Branch, BaseRef: wtDet.BaseRef, Managed: true,
-		}, noProcs)
+		resDet := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wtDet, false), noProcs)
 		if resDet.Reclaimed || resDet.Gate != worktreeGateBranchSafety {
 			t.Fatalf("expected branch_safety block for detached HEAD, got %+v", resDet)
 		}
@@ -464,9 +616,9 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		}
 		runTestGit(t, wtProt.Path, "checkout", "-b", "release/v1")
 		runTestGit(t, wtProt.Path, "push", "-u", "origin", "release/v1")
-		resProt := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wtProt.Path, Branch: "release/v1", BaseRef: wtProt.BaseRef, Managed: true,
-		}, noProcs)
+		reqProt := managedReclaimReq(wtProt, false)
+		reqProt.Branch = "release/v1"
+		resProt := evaluateAndReclaimWorktreeLocal(ctx, reqProt, noProcs)
 		if resProt.Reclaimed || resProt.Gate != worktreeGateBranchSafety {
 			t.Fatalf("expected branch_safety block for protected branch, got %+v", resProt)
 		}
@@ -476,18 +628,169 @@ func TestManagedWorktreeFiveSafetyGates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wtGitDir := runTestGit(t, wtOp.Path, "rev-parse", "--path-format=absolute", "--git-dir")
-		if err := os.WriteFile(filepath.Join(wtGitDir, "BISECT_LOG"), []byte("# bisect\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(wtOp.GitDir, "BISECT_LOG"), []byte("# bisect\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		resOp := evaluateAndReclaimWorktreeLocal(ctx, worktreeReclaimRequest{
-			Repo: repoDir, Path: wtOp.Path, Branch: wtOp.Branch, BaseRef: wtOp.BaseRef, Managed: true,
-		}, noProcs)
+		resOp := evaluateAndReclaimWorktreeLocal(ctx, managedReclaimReq(wtOp, false), noProcs)
 		if resOp.Reclaimed || resOp.Gate != worktreeGateBranchSafety {
 			t.Fatalf("expected branch_safety block for in-progress git op, got %+v", resOp)
 		}
-		_ = os.Remove(filepath.Join(wtGitDir, "BISECT_LOG"))
+		_ = os.Remove(filepath.Join(wtOp.GitDir, "BISECT_LOG"))
 	})
+}
+
+func TestManagedWorktreeConcurrentPruneAndResumeMutex(t *testing.T) {
+	sp, _ := newWorktreeTestSuper(t)
+	repoDir, _ := initTempGitRepo(t, true)
+	none := ""
+
+	w, started, err := sp.Spawn(SpawnSpec{
+		Kind: "claude", Name: "race-wt", Cwd: repoDir, Task: "initial", Alias: &none, Worktree: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	w.Session = "sess-race-1"
+	sp.mu.Unlock()
+	wtPath := w.WorktreePath
+	if err := sp.s.stopWorker(context.Background(), w.Name); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pause PruneWorktrees inside procCheck and attempt concurrent resume + ordinary spawn.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	sp.worktreeProcCheck = func(string) ([]int, error) {
+		once.Do(func() { close(entered) })
+		<-release
+		return nil, nil
+	}
+
+	pruneDone := make(chan worktreePruneResult, 1)
+	go func() {
+		res, _ := sp.PruneWorktrees(context.Background(), worktreePruneRequest{Worker: w.Name})
+		pruneDone <- res
+	}()
+
+	<-entered
+
+	// While prune is in-flight, resume MUST fail fast instead of binding to a doomed directory.
+	if _, _, err := sp.Spawn(SpawnSpec{
+		Kind: "claude", Name: w.Name, Cwd: wtPath, Task: "resume during prune", Alias: &none, Resume: "sess-race-1",
+	}); err == nil || !strings.Contains(err.Error(), "reclaimed") {
+		close(release)
+		t.Fatalf("expected retryable error on resume during in-flight prune, got %v", err)
+	}
+
+	// Ordinary spawn targeting the reclaiming worktree MUST also fail fast.
+	if _, _, err := sp.Spawn(SpawnSpec{
+		Kind: "claude", Name: "bystander", Cwd: wtPath, Task: "spawn during prune", Alias: &none,
+	}); err == nil || !strings.Contains(err.Error(), "reclaimed") {
+		close(release)
+		t.Fatalf("expected retryable error on ordinary spawn during in-flight prune, got %v", err)
+	}
+
+	close(release)
+	pruneRes := <-pruneDone
+	if pruneRes.Reclaimed != 1 {
+		t.Fatalf("expected prune to reclaim cleanly after blocking concurrent spawns, got %+v", pruneRes)
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s removed, stat err=%v", wtPath, err)
+	}
+
+	// After prune completes, resume MUST fail with already-reclaimed and NOT recreate the directory.
+	if _, _, err := sp.Spawn(SpawnSpec{
+		Kind: "claude", Name: w.Name, Cwd: wtPath, Task: "resume after prune", Alias: &none, Resume: "sess-race-1",
+	}); err == nil || !strings.Contains(err.Error(), "reclaimed") {
+		t.Fatalf("expected error on resume after prune, got %v", err)
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("resume after prune must NOT recreate empty directory %s", wtPath)
+	}
+
+	// Reverse order: an active spawn/resume reservation MUST block prune immediately.
+	sp.worktreeProcCheck = func(string) ([]int, error) { return nil, nil }
+	w2, started2, err := sp.Spawn(SpawnSpec{
+		Kind: "claude", Name: "reserve-wt", Cwd: repoDir, Task: "second", Alias: &none, Worktree: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started2; err != nil {
+		t.Fatal(err)
+	}
+	wt2Path := w2.WorktreePath
+	if err := sp.s.stopWorker(context.Background(), w2.Name); err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	rKey, err := sp.reserveWorktreeDirLocked("", wt2Path)
+	sp.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resBlocked, err := sp.PruneWorktrees(context.Background(), worktreePruneRequest{Worker: w2.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resBlocked.Reclaimed != 0 || len(resBlocked.Results) != 1 || resBlocked.Results[0].Gate != worktreeGateActiveUse {
+		t.Fatalf("expected active_use block while reservation held, got %+v", resBlocked)
+	}
+	if _, err := os.Stat(wt2Path); err != nil {
+		t.Fatalf("reserved worktree must remain intact: %v", err)
+	}
+	sp.mu.Lock()
+	sp.releaseWorktreeDirLocked(rKey)
+	sp.mu.Unlock()
+}
+
+func TestManagedWorktreeRepoFilterSymlinkCanonicalization(t *testing.T) {
+	sp, _ := newWorktreeTestSuper(t)
+	sp.worktreeProcCheck = func(string) ([]int, error) { return nil, nil }
+	repoDir, _ := initTempGitRepo(t, true)
+	none := ""
+
+	// Create a symlink alias to the repository (mirroring /home/<user> -> /data00/home/<user>).
+	aliasDir := filepath.Join(t.TempDir(), "repo-alias")
+	if err := os.Symlink(repoDir, aliasDir); err != nil {
+		t.Fatal(err)
+	}
+
+	w, started, err := sp.Spawn(SpawnSpec{
+		Kind: "claude", Name: "alias-wt", Cwd: aliasDir, Task: "via alias", Alias: &none, Worktree: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.s.stopWorker(context.Background(), w.Name); err != nil {
+		t.Fatal(err)
+	}
+
+	// List must find the worktree via canonical path, symlink alias, AND subdirectory.
+	for _, filter := range []string{repoDir, aliasDir, filepath.Join(aliasDir, "sub")} {
+		got := sp.ListWorktreesCtx(context.Background(), "", filter, false)
+		if len(got) != 1 || got[0].Path != w.WorktreePath {
+			t.Fatalf("ListWorktreesCtx(repo=%q) = %+v, want 1 match (%s)", filter, got, w.WorktreePath)
+		}
+	}
+
+	// Dry-run prune via symlink alias must also match and evaluate the worktree.
+	dry, err := sp.PruneWorktrees(context.Background(), worktreePruneRequest{DryRun: true, Repo: aliasDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.Checked != 1 || dry.Eligible != 1 {
+		t.Fatalf("PruneWorktrees(repo=%q) = %+v, want checked=1 eligible=1", aliasDir, dry)
+	}
 }
 
 func TestManagedWorktreeLifecycleStopTaskCloseCooldownAndResume(t *testing.T) {
@@ -743,9 +1046,14 @@ func TestManagedWorktreeConcurrentCreationConflictSafety(t *testing.T) {
 }
 
 func TestManagedWorktreeRemoteNodeRoundTrip(t *testing.T) {
-	nodeHome := t.TempDir()
-	nodeRepo := filepath.Join(nodeHome, "repo")
+	nodeBase := t.TempDir()
+	nodeRealHome := filepath.Join(nodeBase, "real-home")
+	nodeAliasHome := filepath.Join(nodeBase, "alias-home")
+	nodeRepo := filepath.Join(nodeRealHome, "repo")
 	if err := os.MkdirAll(nodeRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nodeRealHome, nodeAliasHome); err != nil {
 		t.Fatal(err)
 	}
 	runTestGit(t, nodeRepo, "init", "-b", "main")
@@ -758,14 +1066,14 @@ func TestManagedWorktreeRemoteNodeRoundTrip(t *testing.T) {
 		nodeRepo = real
 	}
 
-	nodeSrv := &Server{home: nodeHome, node: true, web: fstest.MapFS{}}
+	nodeSrv := &Server{home: nodeAliasHome, node: true, web: fstest.MapFS{}}
 	nodeHTTP := httptest.NewServer(nodeSrv.NodeRoutes())
 	defer nodeHTTP.Close()
 	nodeURL, _ := url.Parse(nodeHTTP.URL)
 
-	h := newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "hub", t.TempDir())
+	sp, _ := newWorktreeTestSuper(t)
 	box := &Machine{
-		ID: "remote-1", Name: "worker-box", Home: nodeHome, Online: true,
+		ID: "remote-1", Name: "worker-box", Home: nodeAliasHome, Online: true,
 		client: &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				cp := req.Clone(req.Context())
@@ -774,19 +1082,40 @@ func TestManagedWorktreeRemoteNodeRoundTrip(t *testing.T) {
 			}),
 		},
 	}
-	h.attach(box)
-	hubSrv := &Server{herdr: h, home: t.TempDir()}
+	sp.s.herdr.attach(box)
 
-	created, err := hubSrv.createManagedWorktreeOn(context.Background(), box, "~/repo", "node-wt", "")
+	created, err := sp.s.createManagedWorktreeOn(context.Background(), box, "~/repo", "node-wt", "")
 	if err != nil {
 		t.Fatalf("remote createManagedWorktreeOn failed: %v", err)
 	}
-	if created.Repo != nodeRepo || !strings.HasPrefix(created.Path, filepath.Join(nodeRepo, ".claude", "worktrees")) {
+	if created.Repo != nodeRepo || !strings.HasPrefix(created.Path, filepath.Join(nodeRepo, ".claude", "worktrees")) ||
+		created.GitDir == "" || created.WorktreeID == "" {
 		t.Fatalf("unexpected remote worktree result: %+v", created)
 	}
 
+	// Register on Hub and verify remote symlink alias filtering works for list & prune!
+	sp.mu.Lock()
+	sp.registerManagedWorktreeLocked(&ManagedWorktree{
+		Machine:    box.ID,
+		Repo:       created.Repo,
+		Path:       created.Path,
+		Branch:     created.Branch,
+		BaseRef:    created.BaseRef,
+		GitDir:     created.GitDir,
+		WorktreeID: created.WorktreeID,
+		Managed:    true,
+		CreatedAt:  time.Now(),
+	})
+	sp.mu.Unlock()
+
+	aliasFilter := filepath.Join(nodeAliasHome, "repo")
+	listed := sp.ListWorktreesCtx(context.Background(), box.Name, aliasFilter, false)
+	if len(listed) != 1 || listed[0].Path != created.Path {
+		t.Fatalf("remote ListWorktreesCtx(repo=%q) = %+v, want 1 match", aliasFilter, listed)
+	}
+
 	// Scan should find the created linked worktree.
-	scanned, err := hubSrv.scanRepoWorktreesOn(context.Background(), box.ID, "~/repo")
+	scanned, err := sp.s.scanRepoWorktreesOn(context.Background(), box.ID, "~/repo")
 	if err != nil {
 		t.Fatalf("remote scanRepoWorktreesOn failed: %v", err)
 	}
@@ -794,15 +1123,15 @@ func TestManagedWorktreeRemoteNodeRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected remote scan entries: %+v", scanned)
 	}
 
-	// Reclaim via remote node API should pass all 5 gates and remove the clean worktree.
-	reclaimed, err := hubSrv.reclaimManagedWorktreeOn(context.Background(), box.ID, worktreeReclaimRequest{
-		Repo: created.Repo, Path: created.Path, Branch: created.Branch, BaseRef: created.BaseRef, Managed: true,
+	// Prune via remote alias filter should pass all 5 gates and remove the clean worktree.
+	pruned, err := sp.PruneWorktrees(context.Background(), worktreePruneRequest{
+		Machine: box.Name, Repo: aliasFilter,
 	})
 	if err != nil {
-		t.Fatalf("remote reclaimManagedWorktreeOn failed: %v", err)
+		t.Fatalf("remote PruneWorktrees failed: %v", err)
 	}
-	if !reclaimed.Reclaimed || !reclaimed.BranchDeleted {
-		t.Fatalf("expected remote worktree reclaimed and branch deleted, got %+v", reclaimed)
+	if pruned.Reclaimed != 1 || len(pruned.Results) != 1 || !pruned.Results[0].BranchDeleted {
+		t.Fatalf("expected remote worktree reclaimed and branch deleted, got %+v", pruned)
 	}
 	if _, err := os.Stat(created.Path); !os.IsNotExist(err) {
 		t.Fatalf("remote worktree directory should be removed, stat err=%v", err)
@@ -880,4 +1209,3 @@ func TestManagedWorktreeSuperSpawnHTTPAndTickSweep(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
-
