@@ -67,7 +67,11 @@ collieApp.register(function* (shared) {
   });
   (0, shared.$)("#auto-body").addEventListener("input", (e) => {
     e.target.closest("[data-bot-profile], [data-bot-agent]")?.classList.add("dirty");
-    if (e.target.closest("[data-ext-config]")) e.target.closest(".ext-config")?.classList.add("dirty");
+    const cfgInput = e.target.closest("[data-ext-config]");
+    if (cfgInput) {
+      cfgInput.dataset.extDirty = "1";
+      cfgInput.closest(".ext-config")?.classList.add("dirty");
+    }
     if (shared.botWizard && e.target.closest("[data-bot-wizard-form]")) {
       const key = e.target.name || e.target.dataset.extConfig;
       if (key && Object.hasOwn(shared.botWizard.config, key)) shared.botWizard.config[key] = e.target.value;
@@ -102,6 +106,12 @@ collieApp.register(function* (shared) {
   (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
     if (e.target.matches("[data-conv-draft-footer]") && shared.inboxDraft) {
       shared.inboxDraft.footer = e.target.checked;
+      return;
+    }
+    const cfgChanged = e.target.closest("[data-ext-config]");
+    if (cfgChanged) {
+      cfgChanged.dataset.extDirty = "1";
+      cfgChanged.closest(".ext-config")?.classList.add("dirty");
       return;
     }
     const sel = e.target.closest("[data-ext-machine]");

@@ -9,11 +9,15 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         }
 
         private(set) var events: [Event] = []
+        private(set) var registeredOrigins: [String] = []
+        private(set) var unregisteredOrigins: [String] = []
         private(set) var maxConcurrentCalls: Int = 0
         private var currentConcurrentCalls: Int = 0
         private let delayNanoseconds: UInt64
         private let gateUnregister: Bool
         private let rejectTokenlessClearWith400: Bool
+        private var remainingUnregisterFailures: Int
+        private let unregisterFailureError: HubClientError
         private var unregisterEnteredContinuation: CheckedContinuation<Void, Never>?
         private var unregisterReleaseContinuation: CheckedContinuation<Void, Never>?
         private var hasEnteredUnregister: Bool = false
@@ -22,11 +26,15 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         init(
             delayNanoseconds: UInt64 = 0,
             gateUnregister: Bool = false,
-            rejectTokenlessClearWith400: Bool = false
+            rejectTokenlessClearWith400: Bool = false,
+            failUnregisterAttempts: Int = 0,
+            unregisterFailureError: HubClientError = .network("simulated unregister outage")
         ) {
             self.delayNanoseconds = delayNanoseconds
             self.gateUnregister = gateUnregister
             self.rejectTokenlessClearWith400 = rejectTokenlessClearWith400
+            self.remainingUnregisterFailures = failUnregisterAttempts
+            self.unregisterFailureError = unregisterFailureError
         }
 
         func waitUntilUnregisterEntered() async {
@@ -60,6 +68,7 @@ final class APNsSyncCoordinatorTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: delayNanoseconds)
             }
             events.append(.register(payload))
+            registeredOrigins.append(credentials.origin)
             if rejectTokenlessClearWith400 && !payload.hasAnyToken && payload.clearActivityUpdate {
                 throw HubClientError.httpStatus(400)
             }
@@ -82,6 +91,11 @@ final class APNsSyncCoordinatorTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: delayNanoseconds)
             }
             events.append(.unregister(deviceToken))
+            unregisteredOrigins.append(credentials.origin)
+            if remainingUnregisterFailures > 0 {
+                remainingUnregisterFailures -= 1
+                throw unregisterFailureError
+            }
         }
 
         func sendAPNsTest(_ credentials: HubCredentials, deviceToken: String?) async throws -> APNsTestResult {
@@ -525,5 +539,256 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         let finalAPNsState = await coordinator.currentState()
         XCTAssertEqual(finalAPNsState.activeActivityId, "act-hub-b")
         XCTAssertEqual(finalAPNsState.activityUpdateTokenHex, "bbbb3333cccc4444")
+    }
+
+    /// P1-1 (r4) regression: when Hub returns HTTP 400 to a tokenless `clear_activity_update=true`
+    /// and the fallback `unregisterAPNs(..., deviceToken: nil)` fails, the coordinator must NOT swallow
+    /// the error or record cleanup as complete; it must surface `.failed(...)` and retry on the next
+    /// zero-token sync until unregister succeeds, then deduplicate subsequent idle confirmations.
+    func testColdStart400FallbackUnregisterFailurePreservesClearFlagAndRetriesOnNextSync() async {
+        let transport = RecordingTransport(
+            rejectTokenlessClearWith400: true,
+            failUnregisterAttempts: 1,
+            unregisterFailureError: .httpStatus(503)
+        )
+        let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
+        await coordinator.activateSession(1)
+
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
+
+        // 1. First sync: register(clear=true) -> 400 -> fallback unregister fails with 503.
+        let firstState = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: false, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+        if case .failed(let msg) = firstState.status {
+            XCTAssertTrue(msg.contains("503"), "Expected failed status to expose fallback unregister error, got: \(msg)")
+        } else {
+            XCTFail("Expected `.failed` status when 400 fallback unregister fails, got \(firstState.status)")
+        }
+
+        // 2. Second zero-token sync (force: false, without re-calling markNoActiveLiveActivity):
+        // must retry because cleanup was NOT marked completed on the failed attempt.
+        let secondState = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: false, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+        XCTAssertEqual(secondState.status, .idle)
+
+        let eventsAfterRetry = await transport.events
+        XCTAssertEqual(eventsAfterRetry.count, 4, "Must retry both register(clear=true) and fallback unregister after failure")
+        XCTAssertEqual(eventsAfterRetry[1], .unregister(nil))
+        XCTAssertEqual(eventsAfterRetry[3], .unregister(nil))
+
+        // 3. After retry succeeded, repeated idle confirmation in the same session emits zero extra calls.
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
+        _ = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: false, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+        let eventsAfterDedupe = await transport.events
+        XCTAssertEqual(eventsAfterDedupe.count, 4, "Once fallback unregister succeeded, repeated idle polls must not resend")
+    }
+
+    /// P1-2 (r4) regression A: while Hub A's `endScopedActivities` (`activity.end`) is suspended,
+    /// user pairs Hub B, starts `act-hub-b`, and registers Hub B's activity update token.
+    /// When Hub A's `endScopedActivities` resumes and calls `unregisterAndEndSession(oldSessionID)`,
+    /// Hub B's Live Activity, `activityUpdateTokenHex`, `activeActivityId`, and `.registered` status
+    /// must ALL remain untouched, while Hub A still receives remote `unregisterAPNs`.
+    func testDelayedOldHubActivityEndDuringNewHubPairingPreservesNewHubActivityTokenAndStatus() async {
+        actor LiveActivityRegistry {
+            var activeIDs: Set<String> = ["act-hub-a"]
+            var endedBatches: [Set<String>] = []
+
+            func end(ids: Set<String>) {
+                endedBatches.append(ids)
+                activeIDs.subtract(ids)
+            }
+
+            func start(_ id: String) {
+                activeIDs.insert(id)
+            }
+        }
+
+        actor SessionGenBox {
+            var value: Int = 2
+            func set(_ v: Int) { value = v }
+        }
+
+        actor AsyncGate {
+            private var entered = false
+            private var released = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+
+            func enterAndWait() async {
+                entered = true
+                enterCont?.resume()
+                enterCont = nil
+                if !released {
+                    await withCheckedContinuation { cont in
+                        releaseCont = cont
+                    }
+                }
+            }
+
+            func waitUntilEntered() async {
+                if entered { return }
+                await withCheckedContinuation { cont in
+                    enterCont = cont
+                }
+            }
+
+            func release() {
+                released = true
+                releaseCont?.resume()
+                releaseCont = nil
+            }
+        }
+
+        let hubA = HubCredentials(origin: "https://hub-a.example.com", deviceId: "dev-a", token: "tok-a-12345678", deviceName: "iPhone")
+        let hubB = HubCredentials(origin: "https://hub-b.example.com", deviceId: "dev-b", token: "tok-b-12345678", deviceName: "iPhone")
+        let transport = RecordingTransport()
+        let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
+        let registry = LiveActivityRegistry()
+        let genBox = SessionGenBox()
+        let endActivityGate = AsyncGate()
+
+        await coordinator.activateSession(1)
+        _ = await coordinator.updateDeviceToken("aaaa1111bbbb2222")
+        _ = await coordinator.updateActivityUpdateToken("aaaa999988887777", activityId: "act-hub-a", forSessionID: 1)
+        _ = await coordinator.sync(
+            sessionID: 1,
+            credentials: hubA,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: true
+        )
+
+        let plan = ScopedUnpairPlan(
+            oldSessionID: 1,
+            unpairGeneration: 2,
+            oldCredentials: hubA,
+            wasDemoMode: false,
+            oldActivityIDs: ["act-hub-a"]
+        )
+
+        // Gate is placed inside `endScopedActivities` (BEFORE old Hub A calls unregisterAPNs).
+        let unpairTask = Task {
+            await plan.executeAsyncCleanup(
+                endScopedActivities: { ids in
+                    await endActivityGate.enterAndWait()
+                    await registry.end(ids: ids)
+                },
+                unregisterAPNs: { sid, creds in
+                    _ = await coordinator.unregisterAndEndSession(sessionID: sid, credentials: creds, transport: transport)
+                },
+                revokeDevice: { _ in },
+                currentGeneration: {
+                    await genBox.value
+                }
+            )
+        }
+
+        await endActivityGate.waitUntilEntered()
+
+        // While Hub A's `activity.end` is suspended, user pairs Hub B (session 3), starts `act-hub-b`,
+        // and registers Hub B's update token + activity ID.
+        await genBox.set(3)
+        await coordinator.activateSession(3)
+        await registry.start("act-hub-b")
+        _ = await coordinator.updateActivityUpdateToken("bbbb3333cccc4444", activityId: "act-hub-b", forSessionID: 3)
+        let hubBRegisteredState = await coordinator.sync(
+            sessionID: 3,
+            credentials: hubB,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: true
+        )
+        XCTAssertEqual(hubBRegisteredState.activeActivityId, "act-hub-b")
+        XCTAssertEqual(hubBRegisteredState.activityUpdateTokenHex, "bbbb3333cccc4444")
+
+        // Resume Hub A's `activity.end` -> triggers Hub A's `unregisterAndEndSession(sessionID: 1)`.
+        await endActivityGate.release()
+        let stillUnpaired = await unpairTask.value
+
+        XCTAssertFalse(stillUnpaired, "Old unpair must detect generation moved to Hub B")
+        let remainingActivities = await registry.activeIDs
+        XCTAssertEqual(remainingActivities, ["act-hub-b"], "Hub A teardown must only end act-hub-a and keep act-hub-b")
+
+        let finalState = await coordinator.currentState()
+        XCTAssertEqual(finalState.activeActivityId, "act-hub-b", "Old unpair must never clear Hub B's activeActivityId")
+        XCTAssertEqual(finalState.activityUpdateTokenHex, "bbbb3333cccc4444", "Old unpair must never clear Hub B's activityUpdateTokenHex")
+        if case .registered = finalState.status {
+            // Expected: Hub B remains registered.
+        } else {
+            XCTFail("Old unpair must never reset Hub B's registered status to \(finalState.status)")
+        }
+
+        let unregisteredOrigins = await transport.unregisteredOrigins
+        XCTAssertEqual(unregisteredOrigins, [hubA.origin], "Old Hub A must still be unregistered remotely without touching Hub B")
+    }
+
+    /// P1-2 (r4) regression B: even when Hub B activates with the immediately consecutive session ID
+    /// (`oldSessionID + 1`) while Hub A's remote `unregisterAPNs` is suspended in flight, Hub A's
+    /// unregister completion must never wipe Hub B's activity token, ID, or registered status.
+    func testNewHubPairingWithConsecutiveSessionIDDuringSuspendedUnregisterPreservesNewHubState() async {
+        let hubA = HubCredentials(origin: "https://hub-a.example.com", deviceId: "dev-a", token: "tok-a-12345678", deviceName: "iPhone")
+        let hubB = HubCredentials(origin: "https://hub-b.example.com", deviceId: "dev-b", token: "tok-b-12345678", deviceName: "iPhone")
+        let transport = RecordingTransport(gateUnregister: true)
+        let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
+
+        await coordinator.activateSession(1)
+        _ = await coordinator.updateDeviceToken("aaaa1111bbbb2222")
+        _ = await coordinator.updateActivityUpdateToken("aaaa999988887777", activityId: "act-hub-a", forSessionID: 1)
+
+        let unpairTask = Task {
+            await coordinator.unregisterAndEndSession(sessionID: 1, credentials: hubA, transport: transport)
+        }
+        await transport.waitUntilUnregisterEntered()
+
+        // Hub B pairs with sessionID = 2 (== oldSessionID + 1) while Hub A's unregister is suspended.
+        await coordinator.activateSession(2)
+        _ = await coordinator.updateActivityUpdateToken("dddd5555eeee6666", activityId: "act-hub-b2", forSessionID: 2)
+        let hubBSyncTask = Task {
+            await coordinator.sync(
+                sessionID: 2,
+                credentials: hubB,
+                transport: transport,
+                preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+                force: true
+            )
+        }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+
+        await transport.releaseUnregister()
+        _ = await unpairTask.value
+        let hubBState = await hubBSyncTask.value
+
+        XCTAssertEqual(hubBState.activeActivityId, "act-hub-b2")
+        XCTAssertEqual(hubBState.activityUpdateTokenHex, "dddd5555eeee6666")
+        if case .registered = hubBState.status {
+            // Expected: Hub B registered cleanly right after Hub A's serialized unregister finished.
+        } else {
+            XCTFail("Expected Hub B to end in `.registered`, got \(hubBState.status)")
+        }
+
+        let finalState = await coordinator.currentState()
+        XCTAssertEqual(finalState.activeActivityId, "act-hub-b2")
+        XCTAssertEqual(finalState.activityUpdateTokenHex, "dddd5555eeee6666")
+        if case .registered = finalState.status {
+            // Expected.
+        } else {
+            XCTFail("Expected coordinator to stay `.registered` for Hub B, got \(finalState.status)")
+        }
     }
 }

@@ -65,7 +65,7 @@ const serveUsageHeader = "usage: collie [serve] [flags]          run the hub\n" 
 	"       collie pair [--computer]              new pairing code\n" +
 	"       collie version|license                print version or MIT license\n" +
 	"       collie search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread ID] [--json] <query>  search history & memory\n" +
-	"       collie reply|say|spawn|send|report|subscribe|stop|show|list|search|task|timer|thread|hook|wb …\n\n"
+	"       collie reply|say|spawn|send|report|subscribe|stop|show|list|search|task|timer|thread|hook|wb|worktree …\n\n"
 
 func serve() {
 	home, _ := os.UserHomeDir()

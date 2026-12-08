@@ -14,6 +14,17 @@ final class APNsSyncManager: ObservableObject {
 
     private let coordinator = APNsSyncCoordinator()
     private var pendingNoActiveSessionID: Int?
+    private var minValidSessionID: Int = 0
+    private var sessionEpoch: Int = 0
+
+    func primeInitialSession(_ sessionID: Int) {
+        guard sessionID >= minValidSessionID else { return }
+        if sessionID > minValidSessionID {
+            minValidSessionID = sessionID
+            sessionEpoch += 1
+        }
+        Task { await coordinator.activateSession(sessionID) }
+    }
 
     func updateDeviceToken(_ tokenHex: String) {
         let normalized = tokenHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -29,7 +40,10 @@ final class APNsSyncManager: ObservableObject {
         Task { _ = await coordinator.updatePushToStartToken(normalized) }
     }
 
-    func updateActivityUpdateToken(_ tokenHex: String?, activityId: String?) {
+    func updateActivityUpdateToken(_ tokenHex: String?, activityId: String?, forSessionID sessionID: Int? = nil) {
+        if let sessionID, sessionID < minValidSessionID {
+            return
+        }
         let cleanToken = tokenHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalizedToken = (cleanToken?.isEmpty == true) ? nil : cleanToken
         let cleanId = activityId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -41,10 +55,17 @@ final class APNsSyncManager: ObservableObject {
         guard normalizedToken != activityUpdateTokenHex || normalizedId != activeActivityId else { return }
         activityUpdateTokenHex = normalizedToken
         activeActivityId = normalizedId
-        Task { _ = await coordinator.updateActivityUpdateToken(normalizedToken, activityId: normalizedId) }
+        Task {
+            _ = await coordinator.updateActivityUpdateToken(
+                normalizedToken,
+                activityId: normalizedId,
+                forSessionID: sessionID
+            )
+        }
     }
 
     func markNoActiveLiveActivity(forSessionID sessionID: Int) {
+        guard sessionID >= minValidSessionID else { return }
         activityUpdateTokenHex = nil
         activeActivityId = nil
         pendingNoActiveSessionID = sessionID
@@ -52,10 +73,42 @@ final class APNsSyncManager: ObservableObject {
     }
 
     func activateSession(_ sessionID: Int) async {
+        guard sessionID >= minValidSessionID else { return }
+        if sessionID > minValidSessionID {
+            minValidSessionID = sessionID
+            activityUpdateTokenHex = nil
+            activeActivityId = nil
+            status = .idle
+        }
+        sessionEpoch += 1
+        let epoch = sessionEpoch
         pendingNoActiveSessionID = nil
         await coordinator.activateSession(sessionID)
-        let state = await coordinator.currentState()
-        apply(state)
+        if sessionEpoch == epoch {
+            let state = await coordinator.currentState()
+            apply(state)
+        }
+    }
+
+    /// Synchronously clears local per-session APNs activity state BEFORE the first unpair `await`.
+    /// Generation-isolated: if a newer session has already activated, this is a strict no-op.
+    func endLocalSession(oldSessionID: Int, nextValidSessionID: Int) {
+        let targetValid = max(oldSessionID + 1, nextValidSessionID)
+        guard targetValid > minValidSessionID else { return }
+        minValidSessionID = targetValid
+        sessionEpoch += 1
+        activityUpdateTokenHex = nil
+        activeActivityId = nil
+        pendingNoActiveSessionID = nil
+        status = .idle
+    }
+
+    func endCoordinatorSessionLocally(sessionID: Int) async {
+        let epoch = sessionEpoch
+        let state = await coordinator.endSessionLocally(sessionID: sessionID)
+        if sessionEpoch == epoch && sessionID < minValidSessionID && minValidSessionID <= sessionID + 1 {
+            apply(state)
+        }
     }
 
     func syncIfNeeded(
@@ -67,6 +120,8 @@ final class APNsSyncManager: ObservableObject {
         privacyLockscreen: Bool,
         force: Bool = false
     ) async {
+        guard sessionID >= minValidSessionID else { return }
+        let epoch = sessionEpoch
         // Ensure latest local tokens & pending activity-absence state are applied in coordinator.
         if let deviceTokenHex {
             _ = await coordinator.updateDeviceToken(deviceTokenHex)
@@ -78,7 +133,11 @@ final class APNsSyncManager: ObservableObject {
             pendingNoActiveSessionID = nil
             await coordinator.markNoActiveLiveActivity(forSessionID: sessionID)
         } else if let activityUpdateTokenHex {
-            _ = await coordinator.updateActivityUpdateToken(activityUpdateTokenHex, activityId: activeActivityId)
+            _ = await coordinator.updateActivityUpdateToken(
+                activityUpdateTokenHex,
+                activityId: activeActivityId,
+                forSessionID: sessionID
+            )
         }
 
         let prefs = APNsSyncCoordinator.PreferencesSnapshot(
@@ -93,7 +152,9 @@ final class APNsSyncManager: ObservableObject {
             preferences: prefs,
             force: force
         )
-        apply(state)
+        if sessionID >= minValidSessionID && sessionEpoch == epoch {
+            apply(state)
+        }
     }
 
     func unregisterAndEndSession(
@@ -101,15 +162,38 @@ final class APNsSyncManager: ObservableObject {
         credentials: HubCredentials?,
         transport: HubTransportProtocol
     ) async {
-        activityUpdateTokenHex = nil
-        activeActivityId = nil
-        pendingNoActiveSessionID = nil
+        let wasCurrent = sessionID >= minValidSessionID
+        if wasCurrent {
+            minValidSessionID = sessionID + 1
+            sessionEpoch += 1
+            activityUpdateTokenHex = nil
+            activeActivityId = nil
+            pendingNoActiveSessionID = nil
+            status = .idle
+        }
+        let epoch = sessionEpoch
         let state = await coordinator.unregisterAndEndSession(
             sessionID: sessionID,
             credentials: credentials,
             transport: transport
         )
-        apply(state)
+        // Never overwrite `@Published` state if this session was already superseded before or
+        // during the network unregister await (e.g. user paired a new Hub mid-teardown).
+        if wasCurrent && sessionEpoch == epoch {
+            apply(state)
+        }
+    }
+
+    func unregisterOldHubAPNs(
+        sessionID: Int,
+        credentials: HubCredentials?,
+        transport: HubTransportProtocol
+    ) async {
+        await unregisterAndEndSession(
+            sessionID: sessionID,
+            credentials: credentials,
+            transport: transport
+        )
     }
 
     func sendTestPush(credentials: HubCredentials, transport: HubTransportProtocol) async -> APNsTestResult {

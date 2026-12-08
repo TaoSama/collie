@@ -1,5 +1,5 @@
 // Topics and goals (话题与目标): always on, adding the 目标 tab,
-// the topic bar and topic chips without dots.
+// the topic bar and topic chips with color dots.
 // node --test scripts/test/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -66,7 +66,7 @@ test("goals tab: linked key results open the topic, others their okr.md line", (
   assert.match(T.goalsHTML({ error: "boom" }, new Map(), esc), /读取失败：boom/);
 });
 
-test("topic chips show no dot and no permanent 全部 pill; the expanded list and filter note keep dots", () => {
+test("topic chips show color dots and no permanent 全部 pill; the expanded list and filter note keep dots", () => {
   const topics = T.buildTopics([
     { name: "任务浮层", color: 2, state: "pending", count: 3, latest: "2026-12-06T10:00:00Z" },
     { name: "真机验收", color: 4, state: "doing", count: 2, latest: "2026-12-06T09:00:00Z" },
@@ -76,7 +76,7 @@ test("topic chips show no dot and no permanent 全部 pill; the expanded list an
   const chips = [...closed.matchAll(/<button type="button" class="ptx-chip[^"]*"[\s\S]*?<\/button>/g)].map((m) => m[0]);
   assert.equal(chips.length, 2, "only the two unfinished topics, no permanent 全部 pill");
   assert.doesNotMatch(closed, /ptx-all/);
-  for (const chip of chips) assert.doesNotMatch(chip, /pt-dot/);
+  for (const chip of chips) assert.match(chip, /<span class="ptx-pill"><span class="pt-dot" aria-hidden="true"><\/span><span>/);
   assert.match(closed, /话题 3/);
   const open = T.barHTML(topics, { open: true, filter: "任务浮层", shown: 1 }, esc);
   assert.match(open, /pt-row-all[\s\S]*全部对话[\s\S]*进行中<\/span><small>2<\/small>[\s\S]*1 等你[\s\S]*1 在做[\s\S]*已完成/);

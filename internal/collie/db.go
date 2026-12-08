@@ -84,6 +84,11 @@ CREATE TABLE IF NOT EXISTS pane_seen (
     first_seen_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS topic_colors (
+    topic TEXT PRIMARY KEY,
+    color INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS search_docs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_id     TEXT NOT NULL UNIQUE,
@@ -123,7 +128,7 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -565,6 +570,9 @@ func loadState(db *sql.DB) (*State, error) {
 	}); err != nil {
 		return nil, err
 	}
+	if st.ManagedWorktrees, err = loadManagedWorktrees(db); err != nil {
+		return nil, err
+	}
 	return st, nil
 }
 
@@ -686,6 +694,11 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		if err == nil {
 			err = writeWorker(tx, w)
 			indexDoc(searchDocForWorker(w))
+		}
+	}
+	for _, wt := range st.ManagedWorktrees {
+		if err == nil {
+			err = writeManagedWorktree(tx, wt)
 		}
 	}
 	latestFiles := map[string]searchDoc{}

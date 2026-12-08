@@ -5,7 +5,7 @@
   "use strict";
   const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
-  const COLORS = 6;
+  const COLORS = 12;
   const STATE_LABEL = new Proxy({ pending: "待拍板", doing: "进行中", done: "已完成" }, {
     get(target, prop) {
       if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
@@ -19,12 +19,24 @@
   const CUE_MAX = 8;
   const SUMMARY_MAX = 64;
 
-  // The color a topic's name hashes to (the hub's FNV-1a), for a topic the
-  // hub no longer lists: older chat loaded from history.
+  // The color a topic's name hashes to (the hub's FNV-1a), used as fallback
+  // when no hub-persisted color is available.
   function colorOf(name) {
     let h = 0x811c9dc5;
     for (const b of new TextEncoder().encode(String(name))) h = Math.imul(h ^ b, 0x01000193) >>> 0;
     return (h % COLORS) + 1;
+  }
+  function validColor(c) {
+    const n = Number(c);
+    return Number.isInteger(n) && n >= 1 && n <= COLORS ? n : 0;
+  }
+  function savedColorOf(savedColors, name) {
+    if (!savedColors || !name) return 0;
+    const raw = typeof savedColors.get === "function" ? savedColors.get(name) : savedColors[name];
+    return validColor(raw);
+  }
+  function resolveColor(color, name, savedColors) {
+    return validColor(color) || savedColorOf(savedColors, name) || colorOf(name);
   }
 
   // memory/okr.md: a "## " heading per objective, "- [ ] / [~] / [x]" lines
@@ -137,7 +149,7 @@
 
   // The topics the chat shows: the hub's list, plus older ones the loaded
   // history carries. Each knows the entries of it that are loaded.
-  function buildTopics(views, entries, { pending, activePending, workers, workerStatus } = {}) {
+  function buildTopics(views, entries, { pending, activePending, workers, workerStatus, savedColors } = {}) {
     const topics = new Map();
     const eff = effectiveTopics(entries);
     for (const v of views || []) {
@@ -146,7 +158,7 @@
         : v.pending_id ? [v.pending_id] : [];
       topics.set(v.name, {
         ...v,
-        color: colorOf(v.name),
+        color: resolveColor(v.color, v.name, savedColors),
         last_chat_at: lastChatAt,
         latest: lastChatAt,
         done_at: v.done_at || "",
@@ -169,7 +181,7 @@
         const lastChatAt = chat ? (e.at || "") : "";
         t = {
           name,
-          color: colorOf(name),
+          color: resolveColor(0, name, savedColors),
           state: "done",
           count: 0,
           latest: lastChatAt,
@@ -249,7 +261,7 @@
   const summary = (e) => String(e?.text || "").replace(/\*\*|`/g, "").split("\n")[0].slice(0, SUMMARY_MAX);
 
   // Markup. esc escapes text for HTML.
-  const tone = (t) => `style="--tc:var(--topic-${Number(t.color) || 1})"`;
+  const tone = (t) => `style="--tc:var(--topic-${validColor(t?.color) || 1})"`;
   const dot = (t) => `<span class="pt-dot" ${tone(t)}></span>`;
   const cue = (t) => `<span class="pt-cue${t.state === "pending" ? " is-pending" : ""}">${STATE_LABEL[t.state] || ""}</span>`;
   function ring(it) {
@@ -310,7 +322,7 @@
       const on = filter === t.name;
       const xMark = on ? `<span class="ptx-chip-x" aria-hidden="true">${icon("x")}</span>` : "";
       const aria = on ? tx("topic.chipClear", "{name}，再次点击返回全部", { name: t.name }) : t.name;
-      return `<button type="button" class="ptx-chip${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span>${esc(t.name)}</span>${xMark}</span></button>`;
+      return `<button type="button" class="ptx-chip${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span class="pt-dot" aria-hidden="true"></span><span>${esc(t.name)}</span>${xMark}</span></button>`;
     };
     const fmtTime = typeof formatTime === "function" ? formatTime : defaultDoneTime;
     const statusPill = (t) => {
@@ -400,5 +412,5 @@
     return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;
   }
 
-  window.collieTopics = { COLORS, STATE_LABEL, colorOf, parseOKR, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
+  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
 })();

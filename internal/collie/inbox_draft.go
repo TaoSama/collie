@@ -252,6 +252,11 @@ func (s *Server) buildDraftPrompt(c InboxConv, msgs []InboxMsg, hint, tone, curr
 	default:
 		b.WriteString("风格要求：自然简洁，像本人日常在群里/私聊里说话\n")
 	}
+	if (c.Ext == larkxID || c.Ext == larkBotID) && s.ext != nil {
+		if personalTone := s.ext.larkPersonalTone(); personalTone != "" {
+			fmt.Fprintf(&b, "个人口吻参考（自然融入即可，不必生硬套用；若与本次风格要求或意图冲突，以本次要求为准）：\n%s\n", personalTone)
+		}
+	}
 	if cur := strings.TrimSpace(currentDraft); cur != "" {
 		fmt.Fprintf(&b, "现有草稿（请按上述风格要求改写）：\n%s\n", clip(cur, 1500))
 	}

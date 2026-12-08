@@ -659,8 +659,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const larkx = { manifest_version: 1, id: "larkx", name: "飞书（以你本人身份）", version: "0.4.69", icon_url: "ext-icons/larkx.png", engines: { collie_protocol: 1 }, runtime: { command: "bin/larkx" },
     description: "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
     warning: "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
-    contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions", "bot_dm_text", "send_images"] }, channel: { format: "markdown" } },
+    contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions", "bot_dm_text", "send_images"],
+      actions: [
+        { name: "get_personal_tone", description: "读取当前飞书个人口吻设置（只读）。", readonly: true },
+        { name: "set_personal_tone", description: "更新或增量补充飞书个人口吻设置；不重启飞书扩展。", readonly: false, destructive: false, open_world: false },
+      ] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
+      personal_tone: { type: "string", title: "个人口吻", description: "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。", default: "", "x-multiline": true, "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…" },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
       read_back: { type: "boolean", title: "在 Duomu 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。", default: false, "x-read-back": true },
@@ -1110,7 +1115,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if ((m = p.match(/^\/api\/ext\/([^/]+)$/)) && method === "POST") {
       const v = extData.extensions.find((x) => x.manifest.id === m[1]);
       if (v) Object.assign(v.setting, body.enabled != null ? { enabled: body.enabled } : {}, body.machine != null ? { machine: body.machine } : {}, body.proxy != null ? { proxy: body.proxy } : {});
-      if (v?.manifest.id === "wechat" && body.config) {
+      if (v?.manifest.id === "wechat" && body.config && Object.hasOwn(body.config, "conversation_name")) {
         const name = body.config.conversation_name?.trim() || v.manifest.configuration.properties.conversation_name.default;
         v.setting.config = { conversation_name: name };
         for (const c of inboxConvs) if (c.ext === "wechat") c.name = name;

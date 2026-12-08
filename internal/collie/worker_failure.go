@@ -114,6 +114,7 @@ func (sp *Super) recordLaunchFailureLocked(w *Worker, failure *workerLaunchError
 	now := time.Now()
 	w.markEnded(now)
 	w.Status, w.Note = "failed", failure.Error()
+	sp.onWorkerEndedLocked(w, now)
 	if announce {
 		text := fmt.Sprintf("%s · %s。 %s", w.Name, failure.Title, failure.Next)
 		sp.appendEntryLocked(&Entry{

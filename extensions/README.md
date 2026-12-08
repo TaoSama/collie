@@ -317,7 +317,7 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 
 ## 6. 配置
 
-`configuration` 是 JSON Schema 的子集：顶层 `type: object`，`properties` 里每项是 `string`（可带 `enum` 和 `x-labels`）、`boolean` 或 `integer`，带 `title`、`description`、`default`。Collie 按这个表单渲染，补齐默认值后放进 `initialize.config`。不支持嵌套、数组和 `required`。
+`configuration` 是 JSON Schema 的子集：顶层 `type: object`，`properties` 里每项是 `string`（可带 `enum`、`x-labels`、`x-placeholder`，非枚举非密钥字符串可加 `"x-multiline": true` 渲染为多行文本框）、`boolean` 或 `integer`，带 `title`、`description`、`default`。Collie 按这个表单渲染，补齐默认值后放进 `initialize.config`。不支持嵌套、数组和 `required`。
 
 字段加 `"x-secret": true` 是密钥（API Key、访问令牌）：接入页用密码框，填过的只显示「已设置」；值存在 hub 的 `COLLIE_HOME/ext/<id>/config-secrets.json`（0600），不进 hub 的数据库、不进日志，只在启动程序时放进 `initialize.config`。没有程序的声明式扩展，由 hub 里用到它的功能按 id 和字段名读取。
 
