@@ -175,6 +175,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			if now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw {
 				continue // give a just-answered dialog a moment to redraw
 			}
+			sp.markWorkerPostReportWorkLocked(w.Name)
 			// Start may already have recorded "blocked". The next dialog can
 			// also replace this one without changing herdr's status.
 			fin = append(fin, workerTickResult{w: w, blocked: true})
@@ -276,7 +277,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.Background = newWorkerBackgroundWait(w, now)
 				}
 				fin = append(fin, workerTickResult{w: w})
-			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError) && (docTurn || now.Sub(w.ReportAt) > workerReportGrace):
+			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError):
 				if w.Conv == "" || sp.s.ext == nil {
 					// herdr can report completion before the agent paints its footer.
 					w.Background = newWorkerBackgroundWait(w, now)

@@ -90,21 +90,27 @@ test("paged turns use the summary until their beginning is loaded", () => {
   }
 });
 
-function threadRenderer(id, worker = false) {
+function threadRenderer(id, worker = false, en = false) {
   const el = { id, children: [], _historyWorker: false, querySelector: () => null, openDetails: [], panel: {} };
   el.fold = true;
   const registration = { addEventListener() {} };
   const shared = {
     $: (selector) => selector.endsWith("-plan") ? el.panel : registration, $$: () => el.openDetails,
     find: () => ({ name: "sample" }), workerAtPane: () => worker, nearBottom: () => true, stick() {},
-    userText: (text) => text, md: (text) => text, esc: (text) => text,
+    userText: (text) => text, md: (text) => text, esc: (text) => window.collieMarkdown.esc(text),
     prefs: { fold: () => el.fold }, took: () => "1s",
   };
   const renderContext = vm.createContext({
     window: {
       collieWorkerTurns: { ...turns, bind() {} },
       collieHighlight: { createHighlighter: () => ({}) },
+      collieIcons: window.collieIcons,
     },
+    CollieI18n: en ? { t: (key) => ({
+      "pane.retryResume": "Auto-resumed after a temporary model interruption",
+      "pane.retryWatchdog": "Auto-resumed after an inactivity interrupt",
+    })[key] } : undefined,
+    collieIcons: window.collieIcons,
     collieApp: { register(init) {
       const generator = init(shared);
       const renderer = generator.next().value;
@@ -136,6 +142,48 @@ test("ordinary pane and read-only external conversations render the legacy block
     assert.match(el._blocks[2], /msg assistant.*Done/);
     assert.doesNotMatch(el.innerHTML, /worker-turn/);
   }
+});
+
+test("automatic retries render as quiet standalone notes in every transcript view", () => {
+  const text = "[collie] 继续 (resume-test)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。";
+  const watchdog = "[collie] Your last turn stopped: nothing on your screen changed for 12 min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.";
+  const history = threadRenderer("x-thread");
+  history._historyWorker = true;
+  for (const el of [threadRenderer("thread", true), history, threadRenderer("x-thread")]) {
+    el.draw([user, { kind: "retry", text }, answer], el);
+    assert.match(el._blocks[1], /^<div class="retry-note" role="note" title="\[collie\] 继续/);
+    assert.match(el._blocks[1], /模型临时中断，已自动续跑/);
+    assert.doesNotMatch(el._blocks[1], /msg user|<details/);
+    el.draw([user, { kind: "user", text }, answer], el);
+    assert.match(el._blocks[1], /retry-note/);
+    assert.doesNotMatch(el._blocks[1], /msg user/);
+    el.draw([user, { kind: "retry", text: watchdog }, answer], el);
+    assert.match(el._blocks[1], /长时间无响应，已自动打断并续跑/);
+  }
+  const classified = threadRenderer("thread", true);
+  classified.draw([user, { kind: "retry", text: "resumed without a stored prefix" }, answer], classified);
+  assert.match(classified._blocks[1], /retry-note/);
+  assert.match(classified._blocks[1], /模型临时中断，已自动续跑/);
+
+  const human = { kind: "user", text: "请解释：" + text };
+  const el = threadRenderer("thread", true);
+  el.draw([human, answer], el);
+  assert.match(el._blocks[0], /msg user/);
+  assert.doesNotMatch(el._blocks[0], /retry-note/);
+
+  const en = threadRenderer("thread", true, true);
+  en.draw([{ kind: "retry", text }, { kind: "retry", text: watchdog }], en);
+  assert.match(en.innerHTML, /Auto-resumed after a temporary model interruption/);
+  assert.match(en.innerHTML, /Auto-resumed after an inactivity interrupt/);
+});
+
+test("retry notice tooltips escape the original prompt", () => {
+  const text = "[collie] 继续 (resume-test)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。";
+  const el = threadRenderer("thread", true);
+  el.draw([{ kind: "retry", text: text + "\n<unsafe>" }], el);
+  // Backend classification is authoritative; even an unknown retry payload is escaped.
+  assert.match(el.innerHTML, /&lt;unsafe&gt;/);
+  assert.doesNotMatch(el.innerHTML, /<unsafe>/);
 });
 
 test("compaction stays in its own closed details row in ordinary and worker conversations", () => {

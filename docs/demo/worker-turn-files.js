@@ -13,6 +13,25 @@
 
   const pending = (m) => m.tool_running || (!m.tool_done && !m.error && !m.output);
 
+  const RETRY_WORKER_RE = /^\[collie\] 继续 \([^()\s]+\)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。$/i;
+  const RETRY_ROUTER_RE = /^\[collie\] your last turn stopped on an API error\. carry on with what you were doing; the events you had are still yours to handle\.?$/i;
+  const RETRY_WATCHDOG_RE = /^\[collie\] your last turn stopped: nothing on your screen changed for \d+ min, so collie interrupted it\. carry on with what you were doing; the events you had are still yours to handle\.(?: a command that hangs is a job for a worker: hand it over\.?)?$/i;
+  function retryKind(m) {
+    if (!m || (m.kind !== "retry" && m.kind !== "user")) return "";
+    const text = String(m.text || "").replace(/\s+/g, " ").trim();
+    if (m.kind === "retry") return RETRY_WATCHDOG_RE.test(text) ? "watchdog" : "model";
+    if (!/^\[collie\]/i.test(text)) return "";
+    if (RETRY_WATCHDOG_RE.test(text)) return "watchdog";
+    if (RETRY_WORKER_RE.test(text) || RETRY_ROUTER_RE.test(text)) return "model";
+    return "";
+  }
+  function isRealUserTurn(m) {
+    return !!m && m.kind === "user" && !retryKind(m);
+  }
+  function isTurnBoundary(m) {
+    return isRealUserTurn(m) || m?.kind === "compaction" || m?.kind === "retry";
+  }
+
   function collect(msgs, start, end) {
     const files = new Map(), failures = [];
     let steps = 0, current;
@@ -70,13 +89,13 @@
     };
     for (let i = 0; i < limit; i++) {
       const m = msgs[i];
-      if (m.kind === "user" || m.kind === "compaction") {
+      if (isTurnBoundary(m)) {
         if (i > start) finish(i - 1);
         start = i + 1;
         continue;
       }
       if (m.kind === "ask") {
-        const held = m.name !== "recap" && !m.output && waiting && !msgs.slice(i + 1, limit).some((next) => next.kind === "user");
+        const held = m.name !== "recap" && !m.output && waiting && !msgs.slice(i + 1, limit).some(isRealUserTurn);
         finish(i, held);
       } else if (m.turn_ms || m.turn_done) {
         finish(i);
@@ -253,5 +272,5 @@
     });
   }
 
-  window.collieWorkerTurns = { pending, plan, receipt, failureRows, toolLinks, live, tick, bind, diffLines, dialogHTML, reveal };
+  window.collieWorkerTurns = { pending, retryKind, isRealUserTurn, isTurnBoundary, plan, receipt, failureRows, toolLinks, live, tick, bind, diffLines, dialogHTML, reveal };
 })();

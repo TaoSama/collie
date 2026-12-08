@@ -17,6 +17,16 @@ collieApp.register(function* (shared) {
 
   const ICON_STEPS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5"/><path d="M3.5 16l8.5 4.5 8.5-4.5"/></svg>`;
   const ICON_MORE = `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
+  const retryNoticeKind = (m) => window.collieWorkerTurns.retryKind(m);
+  const isRealUserTurn = (m) => window.collieWorkerTurns.isRealUserTurn(m);
+  const isTurnBoundary = (m) => window.collieWorkerTurns.isTurnBoundary(m);
+  function retryNoticeHTML(m, kind) {
+    const full = String(m.text || "").replace(/\s+/g, " ").trim();
+    const label = kind === "watchdog"
+      ? (globalThis.CollieI18n?.t("pane.retryWatchdog") ?? "长时间无响应，已自动打断并续跑")
+      : (globalThis.CollieI18n?.t("pane.retryResume") ?? "模型临时中断，已自动续跑");
+    return `<div class="retry-note" role="note" title="${(0, shared.esc)(full)}"><span class="retry-note-icon" aria-hidden="true">${collieIcons.svg("refresh-cw")}</span><span class="retry-note-text">${(0, shared.esc)(label)}</span></div>`;
+  }
   function drawWorkerPlan(el, reset = false) {
     const panel = (0, shared.$)(el.id === "thread" ? "#pane-plan" : "#x-plan");
     const worker = el.id === "thread" ? (0, shared.workerAtPane)(shared.current) : el._historyWorker;
@@ -70,7 +80,7 @@ collieApp.register(function* (shared) {
     // time it took: first step → [end, ms].
     const turns = new Map();
     for (let j = 0, s = 0; !worker && j < msgs.length; j++) {
-      if (msgs[j].kind === "user" || msgs[j].kind === "compaction") s = j + 1;
+      if (isTurnBoundary(msgs[j])) s = j + 1;
       if (!msgs[j].turn_ms) continue;
       const kind = msgs[j].kind;
       let end = kind === "assistant" || kind === "ask" ? j : j + 1;
@@ -136,6 +146,13 @@ collieApp.register(function* (shared) {
           cut();
           continue;
         }
+        const retryKind = retryNoticeKind(m);
+        if (retryKind) {
+          html += retryNoticeHTML(m, retryKind);
+          cut();
+          i++;
+          continue;
+        }
         if (m.kind === "compaction") {
           const key = "compact" + i;
           html += `<details class="turn compaction" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${(0, shared.esc)(globalThis.CollieI18n?.t("pane.compacted") ?? "上下文已压缩 · 查看摘要")}${ICON_MORE}</summary>
@@ -191,7 +208,7 @@ collieApp.register(function* (shared) {
         if (m.kind === "ask") {
           // A question to you: AskUserQuestion is answered in the app it runs
           // in; the Claude app's end-of-turn buttons just send their label.
-          const later = msgs.slice(i + 1).some((x) => x.kind === "user");
+          const later = msgs.slice(i + 1).some(isRealUserTurn);
           const box = m.name === "wrap_up";
           const open = box ? !later : !m.output;
           const opts = (m.options || []).map((o) => box && open

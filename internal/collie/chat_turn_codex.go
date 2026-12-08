@@ -59,7 +59,8 @@ type codexToolFile struct {
 
 func (t *transcript) codexToolEvent(line []byte) bool {
 	var event struct {
-		Payload codexToolEvent `json:"payload"`
+		Timestamp string         `json:"timestamp"`
+		Payload   codexToolEvent `json:"payload"`
 	}
 	if json.Unmarshal(line, &event) != nil {
 		return false
@@ -97,6 +98,7 @@ func (t *transcript) codexToolEvent(line []byte) bool {
 	}
 	m.toolEvent = true
 	m.ToolRunning = false
+	m.ToolEndAt = timestampMillis(event.Timestamp)
 	m.finishTurnTool(output, false, summary)
 	return true
 }

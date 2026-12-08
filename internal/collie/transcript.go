@@ -238,6 +238,10 @@ func (t *transcript) openTailFile(f *os.File, size int64) {
 }
 
 func (t *transcript) add(m *Message) {
+	if m.Kind == "user" && isSystemRetryPrompt(m.Text) {
+		m.Kind = "retry"
+		m.Text = strings.TrimSpace(m.Text)
+	}
 	if m.Kind == "user" && !m.compact {
 		t.clearTurnTools()
 		t.wbTurn = isWBAskPrompt(m.Text)

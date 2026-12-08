@@ -29,9 +29,7 @@ type transcriptPlanState struct {
 }
 
 func (t *transcript) recordPlan(name string, raw json.RawMessage) {
-	switch strings.ToLower(name) {
-	case "update_plan", "todowrite", "todo_write", "update_steps":
-	default:
+	if !isPlanToolName(name) {
 		return
 	}
 	// Codex wraps its arguments in a JSON string. Some step tools similarly

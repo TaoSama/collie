@@ -187,8 +187,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		return
 	}
 	sp.mu.Unlock()
-	summary := sp.lastAssistant(ctx, &snapshot)
-	stop := sp.workerAgentError(ctx, &snapshot, summary)
+	reply := sp.lastAssistantForSettlement(ctx, &snapshot, snapshot.ReportAt)
+	summary := reply.text
+	stop, errorScreen, hasErrorScreen := sp.workerAgentErrorAndScreen(ctx, &snapshot, summary)
+	var screenEvidence screenReportEvidence
+	if hasErrorScreen && !snapshot.ReportAt.IsZero() {
+		screenEvidence.sawReport, screenEvidence.toolAfter, _ = inspectScreenPostReportTools(errorScreen)
+	}
 	var run *runInfo
 	if snapshot.LarkRequestTrigger != "" {
 		info := sp.workerRunInfo(ctx, &snapshot)
@@ -201,20 +206,22 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		w.CompletionSeq != snapshot.CompletionSeq || w.Background != snapshot.Background {
 		return
 	}
+	defer delete(sp.workerReportState, w.Name)
 	var occurredAt time.Time
 	if w.Background != nil {
 		occurredAt = w.Background.StopAt
-		// Save the cleared wait with the resulting event or resume plan.
+		// Save the cleared wait and wake browser views even when a closing
+		// report suppresses the completion event.
 		w.Background = nil
-		sp.dirty = true
-		if time.Since(w.ReportAt) <= workerReportGrace {
-			return
-		}
+		sp.changed()
 	}
 	if stop != "" {
 		// Its agent stopped it (out of quota, logged out, the API down):
 		// the turn ended, the work did not.
 		sp.workerStoppedAtLocked(w, stop, summary, occurredAt, time.Now())
+		return
+	}
+	if sp.shouldSuppressSettledByReportLocked(w, snapshot.ReportAt, reply, screenEvidence) {
 		return
 	}
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, w.Name,
@@ -405,7 +412,6 @@ func (sp *Super) clearConvTrigger(w *Worker, trigger string) {
 }
 
 const (
-	workerReportGrace     = 90 * time.Second
 	backgroundFooterGrace = 5 * time.Second // the input hint can cover the footer after a turn
 	backgroundStall       = 20 * time.Minute
 )
@@ -440,6 +446,7 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		}
 		return now.Sub(m.clearAt) < backgroundFooterGrace
 	}
+	sp.markWorkerPostReportWorkLocked(name)
 	m.clearAt = time.Time{}
 	m.StopAt = time.Time{} // active background progress invalidates the earlier turn-stop anchor
 	if h := progressHash(r.Text); h != m.Hash {
@@ -460,14 +467,19 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 // what its agent printed when it gave up, or "". A line that is also in its
 // last message is the work talking about such things, not the agent.
 func (sp *Super) workerAgentError(ctx context.Context, w *Worker, summary string) string {
+	msg, _, _ := sp.workerAgentErrorAndScreen(ctx, w, summary)
+	return msg
+}
+
+func (sp *Super) workerAgentErrorAndScreen(ctx context.Context, w *Worker, summary string) (string, string, bool) {
 	if w.PaneID == "" {
-		return ""
+		return "", "", false
 	}
 	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent_unwrapped", "text", 40)
 	if err != nil {
-		return ""
+		return "", "", false
 	}
-	return agentStopLine(rr.Text, summary)
+	return agentStopLine(rr.Text, summary), rr.Text, true
 }
 
 // clearDraftTurnLocked commits the worker transition before another request can

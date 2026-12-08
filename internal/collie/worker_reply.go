@@ -40,14 +40,24 @@ func (sp *Super) convLastReply(ctx context.Context, w *Worker, trigger string) s
 	}
 }
 
-func (sp *Super) lastAssistant(ctx context.Context, w *Worker) string {
-	return sp.lastReply(ctx, w, 1200, true, "")
+type workerReplyDetails struct {
+	text           string
+	hasTranscript  bool
+	postReportWork bool
+}
+
+func (sp *Super) lastAssistantForSettlement(ctx context.Context, w *Worker, reportAt time.Time) workerReplyDetails {
+	return sp.lastReplyDetails(ctx, w, 1200, true, "", reportAt)
 }
 
 // lastReply is w's last message, clipped to most runes (0: all of it). With
 // screen, the bottom of its screen stands in when its transcript can't be
 // found; without, that is "".
 func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool, trigger string) string {
+	return sp.lastReplyDetails(ctx, w, most, screen, trigger, time.Time{}).text
+}
+
+func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, screen bool, trigger string, reportAt time.Time) workerReplyDetails {
 	cut := func(s string) string {
 		if most > 0 {
 			return clip(s, most)
@@ -55,7 +65,8 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 		return s
 	}
 	if pane, machine := split(w.PaneID); machine != "" {
-		// Its transcript lives on that computer: ask its node.
+		// Its transcript lives on that computer: ask its node. Older nodes only
+		// return text, so settlement also observes the live screen for work.
 		if c, err := sp.s.herdr.Client(machine); err == nil {
 			q := url.Values{}
 			if !screen {
@@ -81,18 +92,18 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 				resp.Body.Close()
 				if resp.StatusCode == http.StatusOK && decodeErr == nil && out.Text != "" {
 					if trigger == "" {
-						return cut(out.Text)
+						return workerReplyDetails{text: cut(out.Text)}
 					}
 					if out.Trigger == nil {
 						if isDocWorker(w) {
-							return ""
+							return workerReplyDetails{}
 						}
 						log.Printf("worker %s: node %s returned a legacy reply without request verification", w.Name, machine)
-						return cut(out.Text)
+						return workerReplyDetails{text: cut(out.Text)}
 					}
 					var confirmed string
 					if err := json.Unmarshal(out.Trigger, &confirmed); err == nil && confirmed == trigger {
-						return cut(out.Text)
+						return workerReplyDetails{text: cut(out.Text)}
 					}
 				}
 			}
@@ -107,21 +118,28 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 			}
 			if tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts); tr != nil {
 				tr.update()
-				if trigger != "" {
-					return cut(tr.replyForTrigger(trigger))
+				msgs := tr.view()
+				details := workerReplyDetails{
+					hasTranscript:  true,
+					postReportWork: transcriptHasPostReportWork(msgs, reportAt),
 				}
-				return cut(latestAssistant(tr.view()))
+				if trigger != "" {
+					details.text = cut(tr.replyForTrigger(trigger))
+				} else {
+					details.text = cut(latestAssistant(msgs))
+				}
+				return details
 			}
 		}
 		if !screen {
-			return ""
+			return workerReplyDetails{}
 		}
 		if res, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0); err == nil {
-			return tailLines(res.Text, 14)
+			return workerReplyDetails{text: tailLines(res.Text, 14)}
 		}
 	}
 	if !screen {
-		return ""
+		return workerReplyDetails{}
 	}
-	return "(no output captured)"
+	return workerReplyDetails{text: "(no output captured)"}
 }

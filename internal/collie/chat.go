@@ -14,7 +14,7 @@ import (
 
 // Message is one entry of the conversation view that wraps an agent terminal.
 type Message struct {
-	Kind string `json:"kind"` // user | assistant | tool | ask | compaction
+	Kind string `json:"kind"` // user | assistant | tool | ask | compaction | retry
 	Text string `json:"text,omitempty"`
 	Name string `json:"name,omitempty"`
 	// ask: the agent's question to the human (Claude's AskUserQuestion, or
@@ -33,6 +33,7 @@ type Message struct {
 	ToolFiles   []*TurnFile  `json:"tool_files,omitempty"`
 	ToolFailure string       `json:"tool_failure,omitempty"`
 	ToolAt      int64        `json:"tool_at,omitempty"`
+	ToolEndAt   int64        `json:"tool_end_at,omitempty"`
 	ToolRunning bool         `json:"tool_running,omitempty"`
 	ToolStep    int          `json:"tool_step,omitempty"`
 	TurnFiles   *turnSummary `json:"turn_files,omitempty"`
@@ -241,6 +242,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 			switch b.Type {
 			case "tool_result":
 				if m := t.tools[b.ToolUseID]; m != nil {
+					m.ToolEndAt = timestampMillis(e.Timestamp)
 					m.finishClaudeTurnTool(textOf(b.Content), b.IsError, e.ToolUseResult, len(blocks) == 1)
 					changed = true
 				}
@@ -392,6 +394,9 @@ func (t *transcript) codexLine(line []byte) bool {
 	case "function_call_output", "custom_tool_call_output":
 		if m := t.tools[p.CallID]; m != nil {
 			output, failure, running := codexTurnOutput(m.Name, p.Output)
+			if !running && m.ToolEndAt == 0 {
+				m.ToolEndAt = timestampMillis(e.Timestamp)
+			}
 			if m.toolEvent {
 				if m.Output == "" && output != "" {
 					m.Output = clip(output, maxOutput)
@@ -415,7 +420,7 @@ func (t *transcript) codexLine(line []byte) bool {
 // endTurn marks the last message of a finished turn with how long it took.
 func (t *transcript) endTurn(ms int64) bool {
 	n := len(t.msgs)
-	if n == 0 || t.msgs[n-1].Kind == "user" || t.msgs[n-1].Kind == "compaction" {
+	if n == 0 || t.msgs[n-1].Kind == "user" || t.msgs[n-1].Kind == "compaction" || t.msgs[n-1].Kind == "retry" {
 		return false
 	}
 	if !t.msgs[n-1].TurnDone {
@@ -424,6 +429,14 @@ func (t *transcript) endTurn(ms int64) bool {
 	t.msgs[n-1].TurnDone = true
 	t.msgs[n-1].TurnMS = max(ms, t.msgs[n-1].TurnMS)
 	return true
+}
+
+func timestampMillis(s string) int64 {
+	at := agyTime(s)
+	if at.IsZero() {
+		return 0
+	}
+	return at.UnixMilli()
 }
 
 // agyTime reads a step's created_at; zero when it is missing or unreadable,
@@ -496,6 +509,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		}
 		m := t.pending[0]
 		t.pending = t.pending[1:]
+		m.ToolEndAt = timestampMillis(e.CreatedAt)
 		output := agyOutput(e.Content)
 		m.finishTurnTool(output, false, agyTurnFailure(m.Name, output))
 		return true
@@ -506,6 +520,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		if len(t.pending) > 0 {
 			m := t.pending[0]
 			t.pending = t.pending[1:]
+			m.ToolEndAt = timestampMillis(e.CreatedAt)
 			m.finishTurnTool(agyOutput(e.Content), true, "")
 		} else {
 			t.add(&Message{Kind: "assistant", Text: "⚠ " + e.Content})

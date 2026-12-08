@@ -18,20 +18,20 @@ import (
 
 // spawnBody is what `collie spawn` sends.
 type spawnBody struct {
-	Parent    string  `json:"parent"`
-	Kind      string  `json:"kind"`
-	Cwd       string  `json:"cwd"`
-	Task      string  `json:"task"`
-	Thread    string  `json:"thread"`
-	Name      string  `json:"name"`
-	By        string  `json:"by"`
-	Machine   *string `json:"machine"`
-	Model     string  `json:"model"`
-	Effort    string  `json:"effort"`
-	Alias     *string `json:"alias"` // absent: the default; "": none
-	Subscribe *bool   `json:"subscribe"`
-	Resume    string  `json:"resume"` // a stopped worker to carry on from
-	Re             *string `json:"re"` // absent on resume: keep the original Feishu request
+	Parent         string  `json:"parent"`
+	Kind           string  `json:"kind"`
+	Cwd            string  `json:"cwd"`
+	Task           string  `json:"task"`
+	Thread         string  `json:"thread"`
+	Name           string  `json:"name"`
+	By             string  `json:"by"`
+	Machine        *string `json:"machine"`
+	Model          string  `json:"model"`
+	Effort         string  `json:"effort"`
+	Alias          *string `json:"alias"` // absent: the default; "": none
+	Subscribe      *bool   `json:"subscribe"`
+	Resume         string  `json:"resume"` // a stopped worker to carry on from
+	Re             *string `json:"re"`     // absent on resume: keep the original Feishu request
 	Topic          string  `json:"topic"`
 	Worktree       bool    `json:"worktree,omitempty"`
 	WorktreeBranch string  `json:"worktree_branch,omitempty"`
@@ -389,6 +389,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		delete(sp.noAgent, name)
 		delete(sp.lastScreen, name)
 		sp.clearWorkerCompactLocked(name)
+		delete(sp.workerReportState, name)
 		sp.clearRouterSendFailSummaryLocked(name)
 		for _, th := range sp.st.Threads {
 			th.Subscribers = remove(th.Subscribers, name)

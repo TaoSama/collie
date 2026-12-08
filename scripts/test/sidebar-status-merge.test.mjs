@@ -479,3 +479,14 @@ test("group summary focus-visible outline is scoped to status view only", () => 
   assert.match(layoutCss, /\.side\[data-side-view="status"\]\s+\.group\s+summary:focus-visible\s*\{/);
   assert.doesNotMatch(layoutCss, /(^|[},\n])\s*\.group\s+summary:focus-visible\b/);
 });
+
+test("automatic retry keeps a calm working sidebar presentation", () => {
+  const agents = [{ pane_id: "w1:p1", workspace_id: "w1", name: "worker-1", kind: "claude", status: "idle", cwd: "/work/r", is_agent: true, machine: "" }];
+  const workers = [{ name: "worker-1", kind: "claude", pane_id: "w1:p1", status: "retrying", recovery: "retrying" }];
+  const rt = createRuntime({ agents, workers });
+  const row = rt.shared.panePresentation(agents[0]);
+  assert.match(row.dot, /class="dot working"/);
+  assert.doesNotMatch(row.dot, /retrying/);
+  assert.doesNotMatch(row.sub, /重试中|retrying/i);
+  assert.match(row.sub, /claude/);
+});

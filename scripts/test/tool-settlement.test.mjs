@@ -14,6 +14,9 @@ function render(messages) {
     esc: (value) => value ?? "", prefs: { fold: () => true },
     userText: (text) => text, md: (text) => text, took: () => "7m 0s",
     ICON_STEPS: "", ICON_MORE: "",
+    retryNoticeKind: (m) => m.kind === "retry" ? "model" : "",
+    isRealUserTurn: (m) => m.kind === "user",
+    isTurnBoundary: (m) => m.kind === "user" || m.kind === "compaction" || m.kind === "retry",
   };
   vm.runInNewContext(app.slice(drawThreadAt, drawFallbackAt), ctx);
   const el = {};

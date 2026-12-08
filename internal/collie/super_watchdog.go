@@ -46,12 +46,14 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 			continue
 		}
 		h := progressHash(res.Text)
+		now := time.Now()
 		notify := false
 		sp.mu.Lock()
 		if _, ok := sp.workerMatchesGenerationLocked(t.name, t.w, t.createdAt); ok && !t.w.Ended && t.w.Status == "working" {
+			sp.observeWorkerPostReportScreenLocked(t.name, res.Text, h, now)
 			m := sp.lastScreen[t.name]
 			if m.hash != h {
-				sp.lastScreen[t.name] = screenMark{hash: h, since: time.Now()}
+				sp.lastScreen[t.name] = screenMark{hash: h, since: now}
 			} else if !m.flag && stall > 0 && time.Since(m.since) > stall {
 				m.flag = true
 				sp.lastScreen[t.name] = m

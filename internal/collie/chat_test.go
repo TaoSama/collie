@@ -96,6 +96,26 @@ func TestCodexTranscript(t *testing.T) {
 	}
 }
 
+func TestCodexRunningOutputDoesNotSetToolEndAt(t *testing.T) {
+	msgs := parse(t, "codex", `{"timestamp":"2026-12-08T00:00:00Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"sleep 10\"}","call_id":"c1"}}
+{"timestamp":"2026-12-08T00:00:01Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":{"output":"still running","metadata":{"status":"running"}}}}
+`)
+	if len(msgs) != 1 || !msgs[0].ToolRunning || msgs[0].ToolEndAt != 0 {
+		t.Fatalf("running output must not finish the tool timestamp: %+v", msgs)
+	}
+}
+
+func TestCodexToolEventEndAtSurvivesOutputWithoutTimestamp(t *testing.T) {
+	const ended = "2026-12-08T00:00:02Z"
+	msgs := parse(t, "codex", `{"timestamp":"2026-12-08T00:00:00Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"true\"}","call_id":"c1"}}
+{"timestamp":"`+ended+`","type":"event_msg","payload":{"type":"exec_command_end","call_id":"c1","exit_code":0,"aggregated_output":"done"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"done"}}
+`)
+	if len(msgs) != 1 || msgs[0].ToolEndAt != timestampMillis(ended) {
+		t.Fatalf("timestamp-less duplicate output cleared the recorded end: %+v", msgs)
+	}
+}
+
 func TestCodexTurnDone(t *testing.T) {
 	msgs := parse(t, "codex", `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"list files"}]}}
 {"type":"event_msg","payload":{"type":"task_started","started_at":1795596689}}

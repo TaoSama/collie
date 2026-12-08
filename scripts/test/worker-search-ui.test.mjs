@@ -10,6 +10,15 @@ const origin = "https://worker-ui-test.example";
 const types = { html: "text/html", css: "text/css", js: "application/javascript",
   png: "image/png", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2" };
 
+test("worker diagnostic copy uses the shared feedback contract", async () => {
+  const [views, styles] = await Promise.all([
+    readFile("web/shell-views.js", "utf8"),
+    readFile("web/app-layout.css", "utf8"),
+  ]);
+  assert.match(views, /<span class="fv-copy">\s*<button[^>]+id="worker-error-copy"[^>]*>复制<\/button>\s*<span class="fv-copy-tip" role="status"><\/span>/);
+  assert.match(styles, /#worker-error-copy\[data-copied\] \+ \.fv-copy-tip,\s*#worker-error-copy\[data-failed\] \+ \.fv-copy-tip\s*\{\s*opacity:\s*1;\s*\}/);
+});
+
 test("worker recovery is visible and chat search opens live and historical tasks", { skip: !endpoint }, async () => {
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
@@ -20,7 +29,11 @@ test("worker recovery is visible and chat search opens live and historical tasks
       const hashIs = (hash) => (url) => url.hash === hash;
       const context = await browser.newContext({
         viewport: { width, height: 844 }, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce",
+        locale: "zh-CN", permissions: ["clipboard-read", "clipboard-write"],
       });
+      let page;
+      let errors = [];
+      let capture = async () => {};
       try {
         await context.route("**/*", async (route) => {
           const target = new URL(route.request().url());
@@ -36,11 +49,11 @@ test("worker recovery is visible and chat search opens live and historical tasks
             return route.fulfill({ status: 404 });
           }
         });
-        const page = await context.newPage();
-        const errors = [];
+        page = await context.newPage();
+        errors = [];
         page.on("pageerror", (err) => errors.push(err.message));
         await page.goto(origin + "/demo/?worker-preview&clean#/collie");
-        const capture = async (feature) => {
+        capture = async (feature) => {
           if (!screenshots) return;
           await mkdir(screenshots, { recursive: true });
           await page.screenshot({ path: join(screenshots, `worker-${feature}-${name}.png`), animations: "disabled" });
@@ -52,11 +65,12 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await capture("status");
         if (mobile) await page.locator("#v-collie .back").click();
         const statusRow = (status, label) => page.locator(".side .item").filter({ hasText: label }).locator(".dot." + status);
-        await statusRow("retrying", "重试中").waitFor();
+        await statusRow("working", "修复订单分页").waitFor();
         await statusRow("error", "运行出错").waitFor();
+        assert.equal(await page.locator(".side .item").filter({ hasText: "重试中" }).count(), 0);
+        if (mobile) await statusRow("working", "修复订单分页").scrollIntoViewIfNeeded();
+        await capture("sidebar");
         if (mobile) {
-          await statusRow("retrying", "重试中").scrollIntoViewIfNeeded();
-          await capture("sidebar");
           await page.locator("#nav-collie").click();
         }
         const input = page.locator("#super-search-input");
@@ -81,6 +95,10 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await live.click();
         await page.waitForURL(hashIs("#/p/w5%3Ap1"));
         await page.locator("#thread .msg.user").first().waitFor();
+        await page.locator("#thread .retry-note").filter({ hasText: "模型临时中断，已自动续跑" }).waitFor();
+        assert.equal(await page.locator("#thread .msg.user").filter({ hasText: "[collie] 继续" }).count(), 0);
+        assert.equal(await page.locator("#worker-error").isVisible(), false);
+        await capture("retry-note");
         await page.goBack();
         await page.waitForURL(hashIs("#/collie"));
         await open();
@@ -96,8 +114,26 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await page.locator("#super-search-list [data-hit-id]").first().waitFor();
         assert.match(await options.first().innerText(), /任务 ·/);
         await verifySearchRestarts(page);
+        await page.goto(origin + "/demo/?worker-preview&clean#/p/w6%3Ap1%40macbook");
+        const diagnostic = page.locator("#worker-error");
+        await diagnostic.waitFor();
+        await diagnostic.getByText("自动重试 3 次后仍失败").waitFor();
+        assert.match(await page.locator("#worker-error-text").innerText(), /API Error: 503 service unavailable/);
+        await page.locator("#worker-error-copy").click();
+        assert.match(await page.evaluate(() => navigator.clipboard.readText()), /The model endpoint did not complete the response/);
+        const copyFeedback = page.locator("#worker-error-copy + .fv-copy-tip");
+        await page.waitForFunction(() => {
+          const tip = document.querySelector("#worker-error-copy + .fv-copy-tip");
+          return tip?.textContent === "已复制" && getComputedStyle(tip).opacity === "1";
+        });
+        assert.equal(await copyFeedback.getAttribute("role"), "status");
+        await capture("diagnostic");
         assert.deepEqual(errors, []);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      } catch (err) {
+        await capture("failure");
+        console.error("worker UI failure", name, page?.url(), errors, await page.locator("#crew").innerHTML().catch(() => ""));
+        throw err;
       } finally {
         await context.close();
       }
