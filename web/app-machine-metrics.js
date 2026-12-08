@@ -6,7 +6,9 @@ collieApp.register(function* (shared) {
     get sysmAt() { return sysmAt; }, set sysmAt(value) { sysmAt = value; },
     get lastDevices() { return lastDevices; }, set lastDevices(value) { lastDevices = value; },
     get machineDisk() { return machineDisk; },
+    get machineMonitor() { return machineMonitor; },
     get pollSysmon() { return pollSysmon; },
+    get pollSummary() { return pollSummary; },
     get machineList() { return machineList; },
     get machineCards() { return machineCards; },
     get machineDetail() { return machineDetail; }, set machineDetail(value) { machineDetail = value; },
@@ -27,9 +29,10 @@ collieApp.register(function* (shared) {
   // Only the samples after the last one held are asked for again.
   const SYS_SPAN = 3600; // seconds a card draws
   const SYS_ASK_MS = 8000; // a computer slower than this keeps its last report
-  const sysm = new Map(); // machine id ("" for the hub's own) → { r, samples, key, html }
+  const SUMMARY_CACHE_KEY = "collie.metricsSummary.v1";
+  const sysm = new Map(); // machine id ("" for the hub's own) → { r, samples, key, html, blackboxCount, lastSampleAt }
   const mcOpen = new Set(); // cards with their details open
-  let sysmAt = 0, lastDevices = null;
+  let sysmAt = 0, lastDevices = null, summaryRequest = null, summarySupported = true;
   const MACHINE_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
   const num = (v, d) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(Math.min(d, 1)) : v.toFixed(d));
   const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -56,6 +59,76 @@ collieApp.register(function* (shared) {
   const pctText = (v) => v == null ? "—" : v.toFixed(1) + "%";
   const tokText = (n) => n < 1e3 ? String(Math.round(n)) : n < 1e6 ? num(n / 1e3, 1) + "K" : n < 1e9 ? num(n / 1e6, 1) + "M" : num(n / 1e9, 2) + "B";
   const level = (v, warn, bad) => v == null ? "" : v >= bad ? "bad" : v >= warn ? "warn" : "";
+  const machineMonitor = window.collieMachineMonitor?.mount({
+    api: shared.api, esc: shared.esc, ico: shared.ico, narrow: shared.narrow,
+    bytesText, rateText, pctText,
+  }) || { attach() {}, detach() {}, forget() {} };
+
+  function applySummaryEntry(entry) {
+    if (!entry || typeof entry !== "object") return;
+    const id = entry.id || "";
+    const pts = (Array.isArray(entry.spark) ? entry.spark : []).filter((p) => p && !p.gap);
+    if (entry.latest && (!pts.length || entry.latest.t > pts.at(-1).t)) pts.push(entry.latest);
+    const cur = sysm.get(id) || { samples: [] };
+    cur.samples = pts;
+    cur.lastSampleAt = entry.last_sample_at || pts.at(-1)?.t || 0;
+    cur.blackboxCount = entry.blackbox_count_24h || 0;
+    let every = 60;
+    if (pts.length >= 2) {
+      const dts = [];
+      for (let i = 1; i < pts.length; i++) {
+        const dt = pts[i].t - pts[i - 1].t;
+        if (dt > 0) dts.push(dt);
+      }
+      if (dts.length) {
+        dts.sort((a, b) => a - b);
+        every = Math.max(10, dts[Math.floor(dts.length / 2)]);
+      }
+    }
+    cur.r = {
+      system: entry.system || {},
+      disks: entry.disks || [],
+      versions: entry.versions || {},
+      tokens: entry.tokens || null,
+      every,
+    };
+    cur.key = null;
+    sysm.set(id, cur);
+  }
+
+  function hydrateSummaryCache() {
+    try {
+      const raw = localStorage.getItem(SUMMARY_CACHE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.machines)) return;
+      for (const m of parsed.machines) applySummaryEntry(m);
+    } catch {}
+  }
+
+  function persistSummaryCache(data) {
+    try {
+      if (!data || !Array.isArray(data.machines)) return;
+      const slim = {
+        at: data.at || Math.floor(Date.now() / 1000),
+        machines: data.machines.map((m) => ({
+          id: m.id || "",
+          online: !!m.online,
+          last_sample_at: m.last_sample_at || 0,
+          blackbox_count_24h: m.blackbox_count_24h || 0,
+          system: m.system || {},
+          latest: m.latest || null,
+          disks: m.disks || [],
+          versions: m.versions || {},
+          tokens: m.tokens || null,
+          spark: Array.isArray(m.spark) ? m.spark.slice(-60) : [],
+        })),
+      };
+      localStorage.setItem(SUMMARY_CACHE_KEY, JSON.stringify(slim));
+    } catch {}
+  }
+
+  hydrateSummaryCache();
 
   // A line per series over the last hour; a gap in the samples breaks it.
   let sparkSeq = 0;
@@ -86,6 +159,42 @@ collieApp.register(function* (shared) {
     return `<svg class="mc-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${defs}${body}</svg>`;
   }
 
+  async function pollSummary(fallbackIDs) {
+    if (!summarySupported) {
+      const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
+      if (ids?.length) return pollSysmon(ids);
+      return;
+    }
+    if (summaryRequest) return summaryRequest;
+    sysmAt = Date.now();
+    const req = (async () => {
+      try {
+        const data = await (0, shared.api)("/api/metrics/summary", { signal: AbortSignal.timeout(SYS_ASK_MS) });
+        if (!data || !Array.isArray(data.machines)) throw new Error("bad_summary");
+        const seen = new Set();
+        for (const m of data.machines) {
+          seen.add(m.id || "");
+          applySummaryEntry(m);
+        }
+        for (const id of [...sysm.keys()]) if (!seen.has(id)) sysm.delete(id);
+        persistSummaryCache(data);
+        const box = (0, shared.$)("#dev-machines");
+        if (box && lastDevices && shared.view === "devices" && !machineDetail) box.innerHTML = machineCards(lastDevices);
+        else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 503) {
+          summarySupported = false;
+          const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
+          if (ids?.length) return pollSysmon(ids);
+        }
+      } finally {
+        if (summaryRequest === req) summaryRequest = null;
+      }
+    })();
+    summaryRequest = req;
+    return req;
+  }
+
   // Asked at most every 9 s (each ask ends within SYS_ASK_MS, so they never
   // pile up); a computer that doesn't answer keeps what it said last, and one
   // whose collie is too old to say anything shows no figures.
@@ -112,28 +221,31 @@ collieApp.register(function* (shared) {
   // Drawn again only when a new sample or minute of tokens came.
   function metricsHTML(m) {
     const st = sysm.get(m.id), r = st?.r;
-    if (!r) return "";
-    const key = `${globalThis.CollieI18n?.getLang?.() || "zh"}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
-    if (st.key !== key) st.key = key, st.html = drawMetrics(m.id, st, r);
+    if (!r || !st.samples.length) return "";
+    const key = `${globalThis.CollieI18n?.getLang?.() || "zh"}:${m.online ? 1 : 0}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
+    if (st.key !== key) st.key = key, st.html = drawMetrics(m, st, r);
     return st.html;
   }
-  function drawMetrics(id, st, r) {
+  function drawMetrics(m, st, r) {
+    const id = m.id;
     const pts = st.samples, last = pts.at(-1) || {}, end = last.t || Date.now() / 1000, every = r.every || 10;
     const mem = last.mem_total ? (last.mem_used / last.mem_total) * 100 : null;
     const disk = last.disk_total ? (last.disk_used / last.disk_total) * 100 : null;
     const memPct = (p) => (p.mem_total ? (p.mem_used / p.mem_total) * 100 : null);
     const tk = r.tokens || { recent: [] };
     const tokPts = (tk.recent || []).map((v, i, a) => ({ t: tk.minute - (a.length - 1 - i) * 60, v }));
-    const cell = (label, value, detail, chart, cls = "") => `<div class="mc-cell"><div class="mc-l">${label}</div>
+    const preTag = !m.online ? `<span class="mc-l-tag">${globalThis.CollieI18n?.t("mc.preDeathTag") ?? "断联前"}</span>` : "";
+    const cell = (label, value, detail, chart, cls = "", tag = "") => `<div class="mc-cell"><div class="mc-l${tag ? " mc-l-row" : ""}"><span>${label}</span>${tag}</div>
       <div class="mc-v ${cls}">${value}</div><div class="mc-d">${detail}</div>${chart}</div>`;
     const disks = (r.disks || []).map((d) => `${d.mount} ${ofText(d.used, d.total)}`).join("\n");
-    return `<div class="mc-grid">
-      ${cell("CPU", pctText(last.cpu), last.load == null ? "" : (globalThis.CollieI18n?.t("mc.load", { val: num(last.load, 2) }) ?? ("负载 " + num(last.load, 2))), spark(pts, [{ color: "var(--c-cpu)", read: (p) => p.cpu }], 100, end, every), level(last.cpu, 75, 90))}
-      ${cell(globalThis.CollieI18n?.t("mc.mem") ?? "内存", pctText(mem), ofText(last.mem_used, last.mem_total), spark(pts, [{ color: "var(--c-mem)", read: memPct }], 100, end, every), level(mem, 80, 90))}
+    const openMonLabel = globalThis.CollieI18n?.t("mc.openMonitorAria", { name: m.name }) ?? `打开 ${m.name} 监控详情`;
+    return `<button type="button" class="mc-grid mc-grid-btn" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="monitor" aria-label="${(0, shared.esc)(openMonLabel)}">
+      ${cell("CPU", pctText(last.cpu), last.load == null ? "" : (globalThis.CollieI18n?.t("mc.load", { val: num(last.load, 2) }) ?? ("负载 " + num(last.load, 2))), spark(pts, [{ color: "var(--c-cpu)", read: (p) => p.cpu }], 100, end, every), level(last.cpu, 75, 90), preTag)}
+      ${cell(globalThis.CollieI18n?.t("mc.mem") ?? "内存", pctText(mem), ofText(last.mem_used, last.mem_total), spark(pts, [{ color: "var(--c-mem)", read: memPct }], 100, end, every), level(mem, 85, 92), preTag)}
       ${cell(globalThis.CollieI18n?.t("mc.net") ?? "网络", `<span class="c-rx">↓</span> ${rateText(last.rx)}`, `<span class="c-tx">↑</span> ${rateText(last.tx)}`,
         spark(pts, [{ color: "var(--c-rx)", read: (p) => p.rx }, { color: "var(--c-tx)", read: (p) => p.tx }], 1, end, every))}
       ${cell("Token", globalThis.CollieI18n?.t("mc.tokPerMin", { n: tokText(tk.per_minute || 0) }) ?? `${tokText(tk.per_minute || 0)}/分`, globalThis.CollieI18n?.t("mc.tokToday", { n: tokText(tk.today || 0) }) ?? `今天 ${tokText(tk.today || 0)}`, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, tk.minute + 60, 60))}
-    </div>
+    </button>
     ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="disk" title="${(0, shared.esc)(disks)}"><span class="mc-l">${globalThis.CollieI18n?.t("mc.disk") ?? "磁盘"}</span>
       <span class="mc-bar"><i class="${level(disk, 80, 90)}" style="width:${disk.toFixed(1)}%"></i></span>
       <span class="mc-dv ${level(disk, 80, 90)}">${pctText(disk)}</span><span class="mc-d">${ofText(last.disk_used, last.disk_total)}</span>
@@ -167,7 +279,7 @@ collieApp.register(function* (shared) {
   }
 
   function machineCard(m, latest) {
-    const r = sysm.get(m.id)?.r, sys = r?.system || {}, ver = r?.versions || {};
+    const st = sysm.get(m.id), r = st?.r, sys = r?.system || {}, ver = r?.versions || {};
     const sub = [sys.os || m.os, sys.cpu].filter(Boolean).join(" · ");
     const mine = shared.state.agents.filter((a) => (a.machine || "") === m.id && !(0, shared.isLocalRouter)(a));
     const busy = mine.filter((a) => (shared.RANK[a.status] ?? 3) <= 1).length;
@@ -178,14 +290,16 @@ collieApp.register(function* (shared) {
     const guardTag = !m.online ? "" : m.guard === "critical" ? `<span class="tag bad" title="${(0, shared.esc)(m.guard_reason || "")}">${globalThis.CollieI18n?.t("mc.guardCrit") ?? "已熔断"}</span>` : m.guard === "warning" ? `<span class="tag attn" title="${(0, shared.esc)(m.guard_reason || "")}">${globalThis.CollieI18n?.t("mc.guardWarn") ?? "资源预警"}</span>` : "";
     const shown = [...shared.AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);
     const open = mcOpen.has(m.id);
+    const bbTag = !m.online && st?.blackboxCount > 0 ? `<span class="tag bad">${globalThis.CollieI18n?.t("mc.preDeathTop5") ?? "死前 Top 5 已留存"}</span>` : "";
     return `<section class="mc ${m.online ? "" : "off"}">
       <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
-        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.offline") ?? "离线")}</span>${guardTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.CollieI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
+        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.offline") ?? "离线")}</span>${guardTag}${bbTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.CollieI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
         <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
-      ${m.online ? metricsHTML(m) : ""}
+      ${metricsHTML(m)}
       ${open ? detailsHTML(m, latest) : ""}
       <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
-        <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}">${(0, shared.ico)("list-checks")}${globalThis.CollieI18n?.t("mc.diag") ?? "自检"}</button>
+        <button type="button" class="mc-open-mon" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="monitor">${(0, shared.ico)("cpu")}${globalThis.CollieI18n?.t("mc.monitor") ?? "监控"}</button>
+        <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="diag">${(0, shared.ico)("list-checks")}${globalThis.CollieI18n?.t("mc.diag") ?? "自检"}</button>
         <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? (globalThis.CollieI18n?.t("mc.collapse") ?? "收起") : (globalThis.CollieI18n?.t("mc.details") ?? "详情")}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
     </section>`;
   }
@@ -208,25 +322,34 @@ collieApp.register(function* (shared) {
     const st = sysm.get(m.id), sys = st?.r?.system || {}, sample = st?.samples.at(-1);
     const sub = [sys.os || m.os, sys.cpu, sample?.mem_total && (globalThis.CollieI18n?.t("mc.memSub", { size: diskSize(sample.mem_total) }) ?? (diskSize(sample.mem_total) + " 内存"))].filter(Boolean).join(" · ");
     const tab = machineDetail.tab, ds = diagnosticStates.get(m.id);
-    const tabs = [["disk", globalThis.CollieI18n?.t("mc.disk") ?? "磁盘"], ["diag", globalThis.CollieI18n?.t("mc.diag") ?? "自检"]].map(([key, label]) =>
+    const tabs = [
+      ["monitor", globalThis.CollieI18n?.t("mc.monitor") ?? "监控"],
+      ["disk", globalThis.CollieI18n?.t("mc.disk") ?? "磁盘"],
+      ["diag", globalThis.CollieI18n?.t("mc.diag") ?? "自检"],
+    ].map(([key, label]) =>
       `<button type="button" role="tab" id="mx-tab-${key}" aria-controls="mx-body" class="${key === tab ? "on" : ""}" aria-selected="${key === tab}" data-machine-tab="${key}">${label}</button>`).join("");
     return `<section id="mx" class="mx ${m.online ? "" : "off"}">
       <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${(0, shared.ico)("chevron-left")}${globalThis.CollieI18n?.t("mc.allMachines") ?? "全部电脑"}</button></div>
       <header class="mx-head"><span class="mc-ic">${(0, shared.ico)("laptop")}</span><div class="mx-t">
         <div class="mx-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.offline") ?? "离线")}</span></div>
         <p class="mx-sub">${(0, shared.esc)(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="${globalThis.CollieI18n?.t("mc.thisMachine") ?? "这台电脑"}">${tabs}</div></header>
-      <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
+      <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk" || tab === "monitor"
         ? ""
         : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: shared.INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
   }
 
   function drawDevicesBody(body, html, r) {
     if (body._html !== html) body.innerHTML = body._html = html;
-    const panel = body.querySelector('[data-machine-panel="disk"]');
-    if (panel) {
+    const diskPanel = body.querySelector('[data-machine-panel="disk"]');
+    if (diskPanel) {
       const machine = machineList(r).find((m) => m.id === machineDetail.id);
-      machineDisk.attach(panel, machine, sysm.get(machine.id)?.samples.at(-1));
+      machineDisk.attach(diskPanel, machine, sysm.get(machine.id)?.samples.at(-1));
     } else machineDisk.detach();
+    const monPanel = body.querySelector('[data-machine-panel="monitor"]');
+    if (monPanel) {
+      const machine = machineList(r).find((m) => m.id === machineDetail.id);
+      machineMonitor.attach(monPanel, machine);
+    } else machineMonitor.detach();
   }
 
   const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });
@@ -256,8 +379,9 @@ collieApp.register(function* (shared) {
     if (history.state?.machine && history.state.machine.tab !== tab) {
       history.replaceState({ ...history.state, machine: { id: machineDetail.id, tab } }, "");
     }
-    if (tab === "disk") {
+    if (tab === "disk" || tab === "monitor") {
       (0, shared.drawFleetUp)();
+      document.getElementById(`mx-tab-${tab}`)?.focus?.({ preventScroll: true });
       return;
     }
     const { id } = machineDetail;
