@@ -362,3 +362,126 @@ func TestResourceGuardDelayedTickExpiresStaleConfirmationAtReceiveTime(t *testin
 		t.Fatalf("at t=87s after 2nd fresh sample: spawn check = (%v, status=%d), want 503", err, spawnErrorStatus(err))
 	}
 }
+
+func TestResourceGuardSlowTickDoesNotDelayNextPollInterval(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	var clockMu sync.Mutex
+	hubNow := base
+	sp.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return hubNow
+	}
+	setHubNow := func(at time.Time) {
+		clockMu.Lock()
+		hubNow = at
+		clockMu.Unlock()
+	}
+
+	// Avoid hitting local /proc when maybeRunResourceGuard also visits hub.
+	sp.resGuard.readHostFn = func() (HostResourceSample, bool) {
+		return HostResourceSample{TotalBytes: 64 * guardGiB, AvailableBytes: 40 * guardGiB, Cores: 16}, true
+	}
+
+	var okMu sync.Mutex
+	var okPolls int
+	okAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		okMu.Lock()
+		okPolls++
+		p := okPolls
+		okMu.Unlock()
+		recv := base.Add(7 * time.Second)
+		if p >= 2 {
+			recv = base.Add(15 * time.Second)
+		}
+		setHubNow(recv)
+		s := HostResourceSample{
+			TotalBytes:     64 * guardGiB,
+			AvailableBytes: 1 * guardGiB,
+			Cores:          16,
+			SampledAt:      recv,
+			SampleAgeMs:    0,
+		}
+		_ = json.NewEncoder(w).Encode(nodeResourcesResponse{HostResourceSample: s})
+	}))
+	defer okAPI.Close()
+
+	var failMu sync.Mutex
+	var failPolls int
+	failAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failMu.Lock()
+		failPolls++
+		p := failPolls
+		failMu.Unlock()
+		if p == 1 {
+			setHubNow(base.Add(7 * time.Second))
+		} else {
+			setHubNow(base.Add(15 * time.Second))
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failAPI.Close()
+
+	okNode := &Machine{
+		ID: "cadence-ok-node", Name: "cadence-ok-node", OS: "linux/amd64", Cores: 16, Online: true,
+		conn:   &herdrConn{dial: newFakeHerdr(t).dial},
+		client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(okAPI.URL, "http://")}},
+	}
+	failNode := &Machine{
+		ID: "cadence-fail-node", Name: "cadence-fail-node", OS: "linux/amd64", Cores: 16, Online: true,
+		conn:   &herdrConn{dial: newFakeHerdr(t).dial},
+		client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(failAPI.URL, "http://")}},
+	}
+	sp.s.herdr.attach(okNode)
+	sp.s.herdr.attach(failNode)
+
+	waitIdle := func(machineID string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			sp.resGuard.mu.Lock()
+			st := sp.resGuard.machines[machineID]
+			done := st != nil && !st.refreshing && !st.lastAttemptAt.IsZero()
+			sp.resGuard.mu.Unlock()
+			if done {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for machine %s guard refresh", machineID)
+	}
+
+	// Tick 1 at t=0s, delayed 6s before scheduling and received at t=7s.
+	setHubNow(base.Add(6 * time.Second))
+	sp.maybeRunResourceGuard(context.Background(), nil, map[string]bool{"": true, "cadence-ok-node": true, "cadence-fail-node": true}, base)
+	waitIdle("")
+	waitIdle("cadence-ok-node")
+	waitIdle("cadence-fail-node")
+
+	// Tick 2 at t=15s: MUST trigger immediately at t=15s (not delayed to t=22s) on both success & failure paths.
+	setHubNow(base.Add(15 * time.Second))
+	sp.maybeRunResourceGuard(context.Background(), nil, map[string]bool{"": true, "cadence-ok-node": true, "cadence-fail-node": true}, base.Add(15*time.Second))
+	waitIdle("")
+	waitIdle("cadence-ok-node")
+	waitIdle("cadence-fail-node")
+
+	okMu.Lock()
+	gotOKPolls := okPolls
+	okMu.Unlock()
+	if gotOKPolls != 2 {
+		t.Fatalf("success-path polls at t=15s = %d, want 2 (poll must not be delayed to t=22s)", gotOKPolls)
+	}
+	if err := sp.checkMachineResourcesForSpawn(okNode); err == nil || spawnErrorStatus(err) != http.StatusServiceUnavailable {
+		t.Fatalf("at t=15s after 2nd consecutive danger sample: spawn check = (%v, status=%d), want 503", err, spawnErrorStatus(err))
+	}
+
+	failMu.Lock()
+	gotFailPolls := failPolls
+	failMu.Unlock()
+	if gotFailPolls != 2 {
+		t.Fatalf("failure-path polls at t=15s = %d, want 2 (retry must not be delayed to t=22s)", gotFailPolls)
+	}
+}
