@@ -29,6 +29,11 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 
 	id := convID(m.ID, in.Chat)
 	prev := store.convs[id]
+	var prevSnapshot *InboxConv
+	if prev != nil {
+		cp := *prev
+		prevSnapshot = &cp
+	}
 	if m.ID == larkBotID && prev != nil && prev.Kind != "" && in.ChatKind != "" && in.ChatKind != prev.Kind {
 		return InboxConv{}, nil, nil
 	}
@@ -196,6 +201,8 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if t != nil {
 		sp.st.Triggers = append(sp.st.Triggers, t)
 		sp.changed()
+	} else if inboxPendingDiffers(prevSnapshot, &c) {
+		sp.notifySubscribersLocked()
 	}
 	watchWake, watchNotify, watchHook, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
 	return c, t, nil

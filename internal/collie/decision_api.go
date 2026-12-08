@@ -156,6 +156,7 @@ func (s *Server) superDecided(w http.ResponseWriter, r *http.Request) {
 	choice := clip(oneLine(body.Choice), 80)
 	sp.push.answered(body.Pane)
 	sp.mu.Lock()
+	sp.clearMutedAskLocked(body.Pane)
 	if e := sp.lastAskLocked(body.Pane); e != nil && e.Ask.Done != nil {
 		sp.settleAskLocked(body.Pane, choice, byYou)
 	} else if e != nil {

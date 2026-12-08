@@ -11,7 +11,7 @@ import (
 )
 
 func (sp *Super) queueNotifyLocked(e *Entry) {
-	if e.quietAsk() || sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.hasPushTargets() {
+	if e.quietAsk() || (e.Ask != nil && sp.suppressAskNotifyLocked(e.Ask.Pane, e.Ask.Sig)) || sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.hasPushTargets() {
 		return
 	}
 	n := notice{tone: e.Tone, text: e.Text, re: e.Re, options: e.Options, check: e.Check}
@@ -200,6 +200,9 @@ func (sp *Super) sendNotificationsForce(force bool) {
 	for _, n := range sp.notifyBuf {
 		if n.channel != "" {
 			channelNotices = append(channelNotices, n)
+			continue
+		}
+		if n.pane != "" && sp.suppressAskNotifyLocked(n.pane, n.sig) {
 			continue
 		}
 		if n.decision != "" {

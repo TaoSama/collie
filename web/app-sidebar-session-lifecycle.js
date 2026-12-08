@@ -108,10 +108,11 @@ collieApp.register(function* (shared) {
       const archived = isCollieArchived({ kind, mark: m });
       const pinned = !term && !(0, shared.isLocalRouter)(a) && isRowPinned(a.pinned, kind, "pane", "cli", m);
       // Marked unread, a resting agent reads as finished and not looked at.
-      const status = a.quiet_ask ? "working" : m?.unread && a.status === "idle" ? "done" : a.status;
+      const askMuted = a.status === "blocked" && !a.quiet_ask && (!!a.ask_muted || !!shared.mutedAsksLocal?.has(a.pane_id));
+      const status = a.quiet_ask ? "working" : askMuted ? "muted-wait" : m?.unread && a.status === "idle" ? "done" : a.status;
       const v = status === a.status ? a : { ...a, status };
       const rank = RANK[v.status] ?? 3;
-      const bucket = term ? "term" : v.status === "blocked" ? "attn" : v.status === "done" ? "done" : rank <= 1 ? "going" : "idle";
+      const bucket = term ? "term" : v.status === "blocked" ? "attn" : v.status === "done" ? "done" : v.status === "muted-wait" ? "idle" : rank <= 1 ? "going" : "idle";
       const presentation = (0, shared.panePresentation)(v);
       const active = (shared.view === "pane" && v.pane_id === shared.current) || (!shared.view && shared.lastSideRow === v.pane_id);
       const href = "#/p/" + encodeURIComponent(a.pane_id), attrs = rowAttrs(a.pane_id, m);

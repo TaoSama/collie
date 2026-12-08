@@ -126,7 +126,7 @@
   const shells = [
     { pane_id: "w7:p1", workspace_id: "w7", workspace_label: "logs", name: "logs", kind: "", status: "shell", cwd: "/home/alex/code/shop-api", title: "", is_agent: false, machine: "" },
   ];
-  const state = () => ({ ok: true, agents, shells, machines });
+  const state = () => ({ ok: true, agents: agents.map((a) => a.status === "blocked" && mutedAsks.has(a.pane_id) ? { ...a, ask_muted: true } : a), shells, machines });
   const marks = {};
 
   const workers = [
@@ -149,6 +149,7 @@
   for (const worker of workers) worker.searchable = true;
   let seq = 100;
   const dismissed = new Set();
+  const mutedAsks = new Set();
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
   const delivered = (at, machine_name, pane_id, dispatched = false) => ({
     state: dispatched ? "in_session" : "delivered", machine_name, pane_id,
@@ -231,9 +232,26 @@
     const unread = talk.slice(talk.findIndex((e) => e.id === readID) + 1);
     return { id: readID, latest: talk.at(-1)?.id || "", first_unread: unread[0]?.id || "", unread: unread.length };
   }
+  function computeInboxPending() {
+    if (typeof inboxConvs === "undefined") return [];
+    return inboxConvs
+      .filter((c) => c.unread > 0 && !c.muted && !c.hidden && !c.doc_alias)
+      .map((c) => ({
+        id: c.id,
+        ext: c.ext,
+        source: c.label || c.ext,
+        kind: c.kind || "group",
+        name: c.name,
+        preview: c.preview || "",
+        at: c.last_at,
+        unread: c.unread,
+        at_me: !!c.at_me,
+      }))
+      .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")) || a.id.localeCompare(b.id));
+  }
   const sup = () => ({
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5" },
-    entries, read: readPosition(), pending: computePending(), pinned: computePinned(), workers, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
+    entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
   });
@@ -1032,6 +1050,61 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
+    if (p === "/api/super/clear-pending") {
+      const pendingById = new Map(computePending().map((x) => [x.id, x]));
+      const dismissedIds = [], mutedPanes = [], inboxRestorable = [];
+      let skippedGone = 0, skippedRequired = 0, inboxRead = 0;
+      for (const id of body.pending_ids || []) {
+        const item = pendingById.get(id);
+        if (!item) { skippedGone++; continue; }
+        if (item.require_choice) { skippedRequired++; continue; }
+        dismissed.add(id);
+        dismissedIds.push(id);
+      }
+      for (const m of body.mute_asks || []) {
+        const pane = m?.pane;
+        const a = agents.find((x) => x.pane_id === pane && x.status === "blocked");
+        if (!a || mutedAsks.has(pane)) { skippedGone++; continue; }
+        mutedAsks.add(pane);
+        mutedPanes.push(pane);
+      }
+      for (const id of body.inbox_ids || []) {
+        const c = inboxConvs.find((x) => x.id === id);
+        if (!c || !c.unread || c.muted) { skippedGone++; continue; }
+        if (c.kind !== "doc") inboxRestorable.push({ id: c.id, unread: c.unread, at_me: !!c.at_me, read_base: 0 });
+        c.unread = 0; c.at_me = false;
+        inboxRead++;
+      }
+      pushAll();
+      return json({
+        ok: true,
+        cleared: dismissedIds.length + mutedPanes.length + inboxRead,
+        dismissed: dismissedIds.length,
+        muted: mutedPanes.length,
+        inbox_read: inboxRead,
+        skipped_gone: skippedGone,
+        skipped_required: skippedRequired,
+        dismissed_ids: dismissedIds,
+        muted_panes: mutedPanes,
+        inbox_restorable: inboxRestorable,
+      });
+    }
+    if (p === "/api/super/unmute-ask") {
+      const unmuted = !!body.pane && mutedAsks.delete(body.pane);
+      pushAll();
+      return json({ ok: true, unmuted });
+    }
+    if (p === "/api/super/restore-pending") {
+      let restored = 0;
+      for (const id of body.pending_ids || []) if (dismissed.delete(id)) restored++;
+      for (const pane of body.unmute_panes || []) if (mutedAsks.delete(pane)) restored++;
+      for (const it of body.inbox || []) {
+        const c = inboxConvs.find((x) => x.id === it.id);
+        if (c && !c.unread && it.unread > 0) { c.unread = it.unread; c.at_me = !!it.at_me; restored++; }
+      }
+      pushAll();
+      return json({ ok: true, restored });
+    }
     if (p === "/api/super/pin") {
       const idx = pinnedIds.indexOf(body.id);
       if (body.pinned && body.id && idx < 0) pinnedIds.push(body.id);

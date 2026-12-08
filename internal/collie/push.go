@@ -437,7 +437,10 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 		} else if a, ok := visibleApproval(screen); ok {
 			choices, sig = choiceLabels(a), askSig(a)
 		}
-		if sp.push.repeat(pane, sig) {
+		sp.mu.Lock()
+		muted := sp.suppressAskNotifyLocked(pane, sig)
+		sp.mu.Unlock()
+		if muted || sp.push.repeat(pane, sig) {
 			continue
 		}
 		n := notice{task: sp.s.sessionTitle(v), options: choices}

@@ -150,6 +150,7 @@ func (sp *Super) addAskLocked(w *Worker, a *Approval, grace time.Duration) *Entr
 	if grace > 0 {
 		ask.GraceUntil = now.Add(grace)
 	}
+	sp.clearMutedAskLocked(w.PaneID)
 	return sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: w.Name + " 等你确认",
 		At: now, Ref: w.Name, Tone: "blocked", Ask: ask})
 }
@@ -170,6 +171,7 @@ func (sp *Super) settleAskLocked(pane, choice, by string) {
 		choice, by = p.Choice, p.By
 	}
 	delete(sp.picked, pane)
+	sp.clearMutedAskLocked(pane)
 	switch d := e.Ask.Done; {
 	case d == nil:
 		e.Ask.Done = &Answer{Choice: choice, By: by, At: time.Now()}

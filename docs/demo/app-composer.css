@@ -118,6 +118,25 @@
 }
 .pending-x svg { width: 13px; height: 13px; stroke-width: calc(1.9 * var(--stroke)); }
 .pending-x:hover { background: color-mix(in srgb, var(--attn) 12%, var(--bg-2)); color: var(--fg); }
+.pending-clear-all {
+  flex: none; height: 100%; display: inline-flex; align-items: center; gap: 5px;
+  padding: 0 12px; border: 0; border-left: var(--bw) solid color-mix(in srgb, var(--attn) 20%, var(--line));
+  background: transparent; color: var(--attn); font-size: var(--fs-small); font-weight: var(--fw-medium);
+  white-space: nowrap; transition: background .12s, color .12s;
+}
+.pending-clear-all:hover { background: color-mix(in srgb, var(--attn) 13%, var(--bg)); color: var(--fg); }
+.pending-clear-all:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--attn) 40%, transparent); }
+.pending-clear-all svg { width: 13px; height: 13px; flex: none; stroke-width: calc(1.8 * var(--stroke)); }
+.dot.muted-wait { background: transparent; box-shadow: inset 0 0 0 1.6px var(--fg-3); }
+.ask-muted-bar {
+  display: flex; align-items: center; gap: 9px; padding: 10px 13px;
+  border-radius: calc(12px * var(--round)); border: var(--bw) dashed var(--line-2);
+  background: var(--bg-2); font-size: var(--fs-meta); color: var(--t-secondary);
+}
+.ask-muted-bar svg { width: 15px; height: 15px; flex: none; color: var(--t-icon); }
+.ask-muted-bar .muted-text { flex: 1; min-width: 0; line-height: 1.45; }
+.ask-muted-bar b { font-weight: var(--fw-medium); color: var(--fg); }
+.ask-muted-bar .btn { flex: none; }
 .pending-list {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25;
   max-height: min(172px, 36vh, var(--composer-overlay-max, 36vh)); overflow-y: auto; overscroll-behavior: contain;
@@ -154,9 +173,17 @@ a.pending-jump { padding-right: 10px; }
   .pending-bar, .receipt-banner { --chat-banner-height: 36px; border-radius: calc(12px * var(--round)); }
   .pending-main, .receipt-banner { font-size: var(--fs-meta); padding: 0 10px 0 12px; }
   .pending-x { width: 36px; }
+  .pending-clear-all { min-height: 44px; padding: 0 13px; font-size: var(--fs-meta); }
   .pending-list { max-height: min(196px, 38vh, var(--composer-overlay-max, 38vh)); }
   .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
   .pending-item .pending-x { width: 32px; height: 32px; }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .pending-bar { min-height: 44px; height: auto; }
+  .pending-main { min-height: 44px; }
+  .pending-clear-all { min-height: 44px; padding: 0 13px; font-size: var(--fs-meta); }
+  .ask-muted-bar { flex-wrap: wrap; }
+  .ask-muted-bar .btn { min-height: 36px; }
 }
 @media (max-width: 440px) {
   .pending-wrap.multi-bucket :is(.pending-sep, .pending-sum) { display: none; }

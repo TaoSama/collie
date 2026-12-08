@@ -164,7 +164,11 @@ collieApp.register(function* (shared) {
       machines: [...(base.machines && base.machines.length ? base.machines : [{ id: "", name: globalThis.CollieI18n?.t("common.localMachine") ?? "本机", local: true, online: base.ok }]),
         ...parts.flatMap((p) => p.machines || [])] };
   }
-  function setLocalState(next) { localState = normPaneState(next); state = mergedState(); }
+  function setLocalState(next) {
+    localState = normPaneState(next);
+    state = mergedState();
+    if (typeof shared.reconcileClearPendingLocal === "function") shared.reconcileClearPendingLocal(null, state.agents);
+  }
   function remoteChanged() {
     const m = mergedState();
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(m.agents);
@@ -307,7 +311,7 @@ collieApp.register(function* (shared) {
   function notifyTransitions(next) {
     for (const a of next.agents) {
       const before = prevStatus.get(a.pane_id);
-      const status = a.quiet_ask ? "working" : a.status;
+      const status = a.quiet_ask ? "working" : (a.status === "blocked" && (a.ask_muted || shared.mutedAsksLocal?.has(a.pane_id))) ? "muted-wait" : a.status;
       if (before && before !== status) {
         if (status === "blocked") ping(globalThis.CollieI18n?.t("notify.needsConfirm", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 需要你确认`, a, "attn");
         else if ((before === "working" || before === "compacting") && (a.status === "done" || a.status === "idle") && !(0, shared.isWorker)(a.name) && !(0, shared.isLocalRouter)(a)) {

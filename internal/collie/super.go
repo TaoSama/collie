@@ -108,6 +108,7 @@ type Super struct {
 	liveNameProbes          map[string]chan struct{}
 	pinnedCache             map[string]*Entry    // older pinned entries resolved from SQLite
 	heldCache               map[string]*Entry    // held pending entries, likewise
+	clearedHeld             map[string]*Entry    // recently cleared held entries for undo recovery
 	topicChatAt             map[string]time.Time // latest real chat time per topic, independent of memory trim
 	topicChatChecked        map[string]bool      // topics already checked in SQLite for historical chat time
 	topicChatRecompute      map[string]bool      // topics invalidated after mutation that must recompute from SQLite + memory

@@ -424,21 +424,27 @@ collieApp.register(function* (shared) {
     if (r.problem && !recoveryShown) html += renderRouterError(r.problem);
     // Everything waiting on the human, in one place, answerable right here.
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(shared.state.agents);
-    const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask);
-    if (needs.length) {
-      const items = needs.map((a) => {
-        const got = shared.superAsks.get(a.pane_id);
-        if (!got || Date.now() - got.at > 4000) (0, shared.loadSuperAsk)(a.pane_id);
-        if (got?.a) return (0, shared.superAskHTML)(got.a, a, got.sig);
-        // Its dialog is still being read: a stand-in now would be swapped for the card a moment later.
-        if (got?.a === undefined) return "";
-        return `<a class="need" href="#/p/${encodeURIComponent(a.pane_id)}">
-        <span class="dot blocked"></span>
-        <span class="body"><div class="name">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.needsTitle", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 等你确认`)}</div>${(0, shared.approvalMarkHTML)()}<div class="sub">${(0, shared.esc)((0, shared.isLocalRouter)(a) ? (globalThis.CollieI18n?.t("chat.needsLocalSub") ?? "它停在一个对话框上，处理后才能继续") : (shared.KIND_LABEL[a.kind] || a.kind) + " · " + (0, shared.tilde)(a.cwd))}</div></span>
-        <span class="go">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.needsGo") ?? "处理 →")}</span></a>`;
-      }).join("");
-      if (items) html += `<div class="needs">${items}</div>`;
-    }
+    const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !(typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id)));
+    const mutedNeeds = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && (a.ask_muted || (typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id))));
+    const needItems = needs.map((a) => {
+      const got = shared.superAsks.get(a.pane_id);
+      if (!got || Date.now() - got.at > 4000) (0, shared.loadSuperAsk)(a.pane_id);
+      if (got?.a) return (0, shared.superAskHTML)(got.a, a, got.sig);
+      // Its dialog is still being read: a stand-in now would be swapped for the card a moment later.
+      if (got?.a === undefined) return "";
+      return `<a class="need" href="#/p/${encodeURIComponent(a.pane_id)}">
+      <span class="dot blocked"></span>
+      <span class="body"><div class="name">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.needsTitle", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 等你确认`)}</div>${(0, shared.approvalMarkHTML)()}<div class="sub">${(0, shared.esc)((0, shared.isLocalRouter)(a) ? (globalThis.CollieI18n?.t("chat.needsLocalSub") ?? "它停在一个对话框上，处理后才能继续") : (shared.KIND_LABEL[a.kind] || a.kind) + " · " + (0, shared.tilde)(a.cwd))}</div></span>
+      <span class="go">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.needsGo") ?? "处理 →")}</span></a>`;
+    }).join("");
+    const mutedText = globalThis.CollieI18n?.t("chat.askMutedText") ?? "权限审批仍在终端等待 · 已收起提醒（未自动批准）";
+    const mutedExpand = globalThis.CollieI18n?.t("chat.askMutedExpand") ?? "展开处理";
+    const mutedItems = mutedNeeds.map((a) => `<div class="ask-muted-bar" data-muted-pane="${(0, shared.esc)(a.pane_id)}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-9.3-5M6 8c0 7-3 9-3 9h14M13.73 21a2 2 0 0 1-3.46 0M2 2l20 20"/></svg>
+      <span class="muted-text"><b>${(0, shared.esc)((0, shared.title)(a))}</b> ${(0, shared.esc)(mutedText)}</span>
+      <button type="button" class="btn small" data-unmute-ask="${(0, shared.esc)(a.pane_id)}">${(0, shared.esc)(mutedExpand)}</button>
+    </div>`).join("");
+    if (needItems || mutedItems) html += `<div class="needs">${needItems}${mutedItems}</div>`;
     (0, shared.renderPendingBar)();
     html = (0, shared.historyPagingHTML)(html);
     const busyChanged = (busy || "") !== prevBusy, crewChanged = !crewStripBox?.hidden && crewHTML !== prevCrew;
