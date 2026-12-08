@@ -80,13 +80,13 @@ func agentStopLine(screen, summary string) string {
 		full := head
 		if headKind.retryable() && canJoinDiagContinuation(raw, line) {
 			parentCode, _ := extractExplicitHTTPStatus(head)
-			bareCode := isBareHTTPCode(head)
+			bareCode := head == "401" || head == "403" || head == "429"
 			for i+1 < len(lines) {
 				detail, indent, ok := diagContinuationLine(lines[i+1], headKind, parentCode)
 				if !ok {
 					break
 				}
-				if indent >= 4 || (headKind == stopQuota && hasExplicitResetClause(full)) {
+				if indent >= 4 || headKind == stopQuota {
 					if headKind != stopQuota {
 						break
 					}
@@ -149,36 +149,15 @@ func isAssistantOutputLine(line string) bool {
 	return strings.HasPrefix(line, "⏺") || strings.HasPrefix(line, "●") || strings.HasPrefix(line, "•")
 }
 
-func isTopLevelAPIStop(line string) bool {
-	body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●⏺∷"))
-	return strings.HasPrefix(strings.ToLower(body), "api error:")
-}
-
-func leadingSpaces(s string) int {
-	n := 0
-	for n < len(s) && s[n] == ' ' {
-		n++
-	}
-	return n
-}
-
 func canJoinDiagContinuation(raw, line string) bool {
 	if raw != line {
 		return isClaudeIndentedStop(raw, line)
 	}
-	if isTopLevelAPIStop(line) {
+	body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●⏺∷"))
+	if strings.HasPrefix(strings.ToLower(body), "api error:") {
 		return true
 	}
-	for _, p := range []string{"■", "∷", "⚠", "⎿"} {
-		if strings.HasPrefix(line, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func isBareHTTPCode(s string) bool {
-	return s == "401" || s == "403" || s == "429"
+	return strings.HasPrefix(line, "■") || strings.HasPrefix(line, "∷") || strings.HasPrefix(line, "⚠") || strings.HasPrefix(line, "⎿")
 }
 
 func joinDiag(full, detail string, bareCode bool) string {
@@ -191,14 +170,8 @@ func joinDiag(full, detail string, bareCode bool) string {
 func diagContinuationLine(nextRaw string, headKind agentStop, parentCode int) (string, int, bool) {
 	next := strings.TrimRight(nextRaw, " \t\r")
 	detail := strings.TrimSpace(next)
-	if detail == "" {
-		return "", 0, false
-	}
-	indent := leadingSpaces(next)
-	if indent < 2 || indent != len(next)-len(detail) {
-		return "", 0, false
-	}
-	if isWarnContinuation(detail) || routerToolStart.MatchString(detail) {
+	indent := len(next) - len(strings.TrimLeft(next, " "))
+	if detail == "" || indent < 2 || indent != len(next)-len(detail) || isWarnContinuation(detail) || routerToolStart.MatchString(detail) {
 		return "", 0, false
 	}
 	for _, p := range []string{"■", "∷", "⚠", "⎿", "⏺", "●", "•", "✗", "✘", "✻", "✶", "─", "╭", "╮", "╯", "❯", "›", ">", "? ", "← "} {
@@ -207,9 +180,7 @@ func diagContinuationLine(nextRaw string, headKind agentStop, parentCode int) (s
 		}
 	}
 	lower := strings.ToLower(detail)
-	if strings.HasPrefix(lower, "api error:") ||
-		strings.HasPrefix(lower, "error:") ||
-		strings.HasPrefix(lower, "send message error") {
+	if strings.HasPrefix(lower, "api error:") || strings.HasPrefix(lower, "error:") || strings.HasPrefix(lower, "send message error") {
 		return "", 0, false
 	}
 	code, hasHTTP := extractExplicitHTTPStatus(detail)
@@ -227,24 +198,42 @@ func hasExplicitResetClause(s string) bool {
 	return m != nil && resetClockRe.MatchString(m[1])
 }
 
+func validResetAfterPrefix(prefix, rest string) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(prefix)), "try again in") {
+		return resetDurSuffixRe.MatchString(rest)
+	}
+	return resetAtValueStartRe.MatchString(rest) && resetClockRe.MatchString(rest)
+}
+
 func isAnchoredResetClause(s string) bool {
 	if resetUnixRe.MatchString(s) || resetParenInRe.MatchString(s) {
 		return true
 	}
-	return resetClauseStartRe.MatchString(s) && hasExplicitResetClause(s)
+	if m := resetClauseSplitRe.FindStringSubmatch(s); m != nil {
+		prefix := m[1]
+		if prefix == "" {
+			prefix = m[2]
+		}
+		return validResetAfterPrefix(prefix, m[3])
+	}
+	return false
 }
 
 func completesQuotaReset(full, detail string) bool {
 	if !hasExplicitResetClause(full) {
-		return isAnchoredResetClause(detail) || (resetTailPrefixRe.MatchString(full) && hasExplicitResetClause(full+" "+detail))
+		if isAnchoredResetClause(detail) {
+			return true
+		}
+		if m := resetTailPrefixRe.FindStringSubmatch(full); m != nil {
+			return validResetAfterPrefix(m[1], detail)
+		}
+		return false
 	}
 	if !resetZoneRe.MatchString(full) && resetZoneSuffixRe.MatchString(detail) {
 		return true
 	}
-	if resetRelativeDuration(full) == 0 {
-		if resetParenInRe.MatchString(detail) || (resetOpenParenTailRe.MatchString(full) && resetCloseParenRe.MatchString(detail)) {
-			return true
-		}
+	if resetRelativeDuration(full) == 0 && (resetParenInRe.MatchString(detail) || (resetOpenParenTailRe.MatchString(full) && resetCloseParenRe.MatchString(detail))) {
+		return true
 	}
 	return resetRelativeDuration(full) > 0 && resetDurSuffixRe.MatchString(detail) && resetRelativeDuration(full+" "+detail) > resetRelativeDuration(full)
 }
@@ -276,25 +265,31 @@ func isWorkerStopLine(raw, line string) bool {
 	return false
 }
 
+const (
+	resetZoneAtom    = `(?:[(（](?:[A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(?:UTC|GMT)\b)`
+	resetDurListAtom = `(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))`
+)
+
 var (
-	resetUnixRe  = regexp.MustCompile(`\|(\d{10})\b`)
-	resetInRe    = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
-	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
+	resetUnixRe           = regexp.MustCompile(`\|(\d{10})\b`)
+	resetInRe             = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
+	resetDurRe            = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
 	resetAtRe             = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
-	resetClauseStartRe    = regexp.MustCompile(`(?i)^(?:(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at)\b|可于)`)
-	resetTailPrefixRe     = regexp.MustCompile(`(?i)(?:(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at)\b|可于)\s*[:：]?$`)
+	resetClauseSplitRe    = regexp.MustCompile(`(?i)^(?:(resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at)\s*[:：]?\s+|(可于)\s*[:：]?\s*)(.+)$`)
+	resetTailPrefixRe     = regexp.MustCompile(`(?i)(resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
 	resetPrefixOnlyRe     = regexp.MustCompile(`(?i)^(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
-	resetZoneSuffixRe     = regexp.MustCompile(`(?i)^(?:[(（](?:[A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(?:UTC|GMT)\b)(?:\s*(?:后重试|[(（]\s*in\s+\d[^)）]*[)）]))?[.。!?]?$`)
-	resetDurSuffixRe      = regexp.MustCompile(`(?i)^(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+[.。!?]?$`)
-	resetParenInRe        = regexp.MustCompile(`(?i)^[(（]\s*in\s+(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+\s*[)）][.。!?]?$`)
-	resetOpenParenStartRe = regexp.MustCompile(`(?i)^(?:(?:UTC|GMT)\s+)?[(（]\s*in(?:\s+(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))*)?\s*$`)
-	resetOpenParenTailRe  = regexp.MustCompile(`(?i)[(（]\s*in(?:\s+(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))*)?\s*$`)
-	resetCloseParenRe     = regexp.MustCompile(`(?i)^(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+\s*[)）][.。!?]?$`)
-	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
-	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
-	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
-	resetDMRe    = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4})\b)?`)
-	resetDayRe   = regexp.MustCompile(`(?i)\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b`)
+	resetAtValueStartRe   = regexp.MustCompile(`(?i)^(?:\d{1,2}(?:(?::\d{2})|\s*(?:am|pm)|(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))|(?:sun|mon|tue|wed|thu|fri|sat|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s)`)
+	resetZoneSuffixRe     = regexp.MustCompile(`(?i)^` + resetZoneAtom + `(?:\s*(?:后重试|[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）]))?[.。!?]?$`)
+	resetDurSuffixRe      = regexp.MustCompile(`(?i)^` + resetDurListAtom + `+[.。!?]?$`)
+	resetParenInRe        = regexp.MustCompile(`(?i)^[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
+	resetOpenParenStartRe = regexp.MustCompile(`(?i)^(?:` + resetZoneAtom + `\s+)?[(（]\s*in(?:\s+` + resetDurListAtom + `*)?\s*$`)
+	resetOpenParenTailRe  = regexp.MustCompile(`(?i)[(（]\s*in(?:\s+` + resetDurListAtom + `*)?\s*$`)
+	resetCloseParenRe     = regexp.MustCompile(`(?i)^` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
+	resetZoneRe           = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
+	resetClockRe          = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
+	resetMDRe             = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
+	resetDMRe             = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4})\b)?`)
+	resetDayRe            = regexp.MustCompile(`(?i)\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b`)
 )
 
 var resetMonths = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}

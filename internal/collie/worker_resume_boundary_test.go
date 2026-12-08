@@ -323,6 +323,8 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 			{"claude try again 2h with 5-space 15 minutes suffix", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     15 minutes\n❯", time.Date(2026, 12, 8, 10, 3, 0, 0, time.UTC)},
 			{"claude try again 2h with 5-space and 15 minutes suffix", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     and 15 minutes.\n❯", time.Date(2026, 12, 8, 10, 3, 0, 0, time.UTC)},
 			{"top-level 429 clock with 4-space UTC rel suffix", "■ API Error: Request rejected (429) · 可于 11:02\n    UTC (in 3h15m)\n❯", want1103},
+			{"claude dangling resets prefix followed by 5-space clock", "  ⎿  You've hit your usage limit, resets\n     11:02 UTC (in 3h15m)\n❯", want1103},
+			{"top-level dangling resets prefix followed by 2-space clock", "■ You've hit your usage limit, resets\n  11:02 UTC (in 3h15m)\n❯", want1103},
 			// Adversarial prose controls: unrelated prose with minutes/parentheses must NOT alter parsed wait.
 			{"claude try again 2h ignores 5-space unrelated prose mentioning 15 minutes", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     step failed after 15 minutes\n❯", time.Date(2026, 12, 8, 9, 48, 0, 0, time.UTC)},
 			{"claude try again 2h ignores 5-space unrelated prose with parenthesized duration", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     The next build starts (in 15 minutes).\n❯", time.Date(2026, 12, 8, 9, 48, 0, 0, time.UTC)},
@@ -379,6 +381,30 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 				readAt:  utc(8, 23, 30),
 				wantAt:  utc(8, 23, 31),
 			},
+			{
+				name:    "late read of zone and split paren duration on 2-space wrap matches single line",
+				single:  "  ⎿  You've hit your limit · resets 7:02pm (Asia/Shanghai) (in 3h 15m)\n❯",
+				wrapped: "  ⎿  You've hit your limit · resets 7:02pm\n  (Asia/Shanghai) (in 3h\n  15m)\n❯",
+				turnAt:  utc(8, 7, 40),
+				readAt:  utc(8, 23, 30),
+				wantAt:  utc(8, 23, 31),
+			},
+			{
+				name:    "late read of zone and split paren duration on 4-space wrap matches single line",
+				single:  "■ You've hit your limit · resets 7:02pm (Asia/Shanghai) (in 3h 15m)\n❯",
+				wrapped: "■ You've hit your limit · resets 7:02pm\n    (Asia/Shanghai) (in 3h\n    15m)\n❯",
+				turnAt:  utc(8, 7, 40),
+				readAt:  utc(8, 23, 30),
+				wantAt:  utc(8, 23, 31),
+			},
+			{
+				name:    "late read of zone and split paren duration on 5-space wrap matches single line",
+				single:  "  ⎿  You've hit your limit · resets 7:02pm (Asia/Shanghai) (in 3h 15m)\n❯",
+				wrapped: "  ⎿  You've hit your limit · resets 7:02pm\n     (Asia/Shanghai) (in 3h\n     15m)\n❯",
+				turnAt:  utc(8, 7, 40),
+				readAt:  utc(8, 23, 30),
+				wantAt:  utc(8, 23, 31),
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				for _, variant := range []struct {
@@ -415,7 +441,14 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 			{"503 followed by 4-space Try again in 2 hours", "■ API Error: 503 Service Unavailable\n    Try again in 2 hours\n❯", stopBlip},
 			{"bare 429 followed by 4-space 409 marker", "■ 429\n    ■ API Error: 409 当前请求与会话绑定账号不一致\n❯", stopQuota},
 			{"bare 429 followed by 4-space HTTP 409 with clock", "■ 429\n    HTTP 409 Conflict; resets 11:02 UTC\n❯", stopQuota},
+			{"bare 429 followed by 2-space prose with parenthesized duration", "■ 429\n  The next build starts (in 15 minutes).\n❯", stopQuota},
 			{"bare 429 followed by 4-space prose with parenthesized duration", "■ 429\n    The next build starts (in 15 minutes).\n❯", stopQuota},
+			{"bare 429 followed by 5-space prose with parenthesized duration", "  ⎿  429\n     The next build starts (in 15 minutes).\n❯", stopQuota},
+			{"bare 429 followed by split resets and parenthesized prose", "■ 429\n  resets\n  The next build starts (in 15 minutes).\n❯", stopQuota},
+			{"bare 429 followed by resets-prose with parenthesized duration", "■ 429\n    resets the build cache (in 15 minutes).\n❯", stopQuota},
+			{"dangling resets followed by 2-space parenthesized prose", "■ You've hit your usage limit, resets\n  The next build starts (in 15 minutes).\n❯", stopQuota},
+			{"dangling resets followed by 4-space parenthesized prose", "■ You've hit your usage limit, resets\n    The next build starts (in 15 minutes).\n❯", stopQuota},
+			{"claude dangling resets followed by 5-space parenthesized prose", "  ⎿  You've hit your usage limit, resets\n     The next build starts (in 15 minutes).\n❯", stopQuota},
 			{"bare 429 followed by split prefix and HTTP 409", "■ 429\n    可于\n    HTTP 409 Conflict; 11:02 UTC\n❯", stopQuota},
 			{"429 followed by 2-space HTTP 409", "■ API Error: Request rejected (429) · rate limit\n  HTTP 409 Conflict\n❯", stopQuota},
 		} {
