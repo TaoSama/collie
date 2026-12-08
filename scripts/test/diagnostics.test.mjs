@@ -41,3 +41,28 @@ test("diagnostics version check labels the shell program Duomu in rows, warnings
   assert.match(copied, /Duomu 隧道往返/);
   assert.doesNotMatch(copied, /Collie：|Collie ·|Collie 隧道往返|Collie 进程的代理环境/);
 });
+
+test("legacy saved reports and old-node frames normalize old shell copy in render and copyReport without touching unrelated fields", () => {
+  const legacyChecks = [
+    { id: "heartbeat", state: "ok", value: "38 ms", evidence: [["方式", "Collie 隧道往返"], ["最近一次", "2026-12-08T08:00:00Z"]] },
+    { id: "proxy", state: "ok", value: "直连", sub: "Collie 进程的代理环境", evidence: [["来源", "HTTPS_PROXY"]] },
+    { id: "claude", state: "ok", value: "2.1.0", evidence: [["路径", "/opt/Collie/bin/claude"]] },
+  ];
+  const report = { at: "2026-12-08T08:00:00Z", ms: 1200, checks: legacyChecks };
+
+  const html = render({ name: "mac", online: true }, { report, open: new Set(["heartbeat", "proxy", "claude"]) }, { esc: String, bytesText: String, updateCmd: "" });
+  assert.match(html, /Duomu 隧道往返/);
+  assert.match(html, /Duomu 进程的代理环境/);
+  assert.match(html, /\/opt\/Collie\/bin\/claude/);
+  assert.doesNotMatch(html, /Collie 隧道往返|Collie 进程的代理环境/);
+
+  const liveHtml = render({ name: "mac", online: true }, { run: true, partial: legacyChecks, open: new Set(["heartbeat", "proxy"]) }, { esc: String, bytesText: String, updateCmd: "" });
+  assert.match(liveHtml, /Duomu 隧道往返/);
+  assert.match(liveHtml, /Duomu 进程的代理环境/);
+  assert.doesNotMatch(liveHtml, /Collie 隧道往返|Collie 进程的代理环境/);
+
+  const copied = copyReport("mac", report);
+  assert.match(copied, /方式 · Duomu 隧道往返/);
+  assert.match(copied, /\/opt\/Collie\/bin\/claude/);
+  assert.doesNotMatch(copied, /Collie 隧道往返|Collie 进程的代理环境/);
+});

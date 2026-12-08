@@ -18,6 +18,10 @@
   const statusIcon = { ok: "circle-check", bad: "circle-x", warn: "triangle-alert", skip: "circle-dot", run: "loader-circle", off: "wifi-off" };
   const checkStates = new Set(["ok", "bad", "warn", "skip"]);
   const icon = (name) => window.collieIcons.svg(name);
+  const normalizeSub = (id, sub) => (id === "proxy" && sub === "Collie 进程的代理环境") ? "Duomu 进程的代理环境" : sub;
+  const normalizeEvidence = (id, evidence) => (id === "heartbeat" && Array.isArray(evidence))
+    ? evidence.map(([ek, v]) => (ek === "方式" && v === "Collie 隧道往返") ? [ek, "Duomu 隧道往返"] : [ek, v])
+    : (evidence || []);
 
   function summary(checks) {
     const byID = new Map(checks.map((c) => [c.id, c]));
@@ -45,7 +49,7 @@
     return [tx("diag.reportSuffix", "{name} 自检", { name }), title, new Date(report.at).toLocaleString(), ...groups.flatMap(([gKey, gZh, , rows]) => [
       "", tx(gKey, gZh), ...rows.flatMap(([id, k, zh]) => {
         const c = checks.get(id);
-        return c ? [`${k ? tx(k, zh) : zh} · ${c.value}`, ...(c.evidence || []).map(([ek, v]) => `  ${ek} · ${v}`)] : [];
+        return c ? [`${k ? tx(k, zh) : zh} · ${c.value}`, ...normalizeEvidence(id, c.evidence).map(([ek, v]) => `  ${ek} · ${v}`)] : [];
       }),
     ])].join("\n");
   }
@@ -98,8 +102,8 @@
       const c = byID.get(id);
       if (!c && !run) return "";
       const s = !c ? "run" : checkStates.has(c.state) ? c.state : "skip";
-      const sub = c?.free != null ? tx("diag.freeSpace", "剩 {size}", { size: bytesText(c.free) }) : c?.sub || (id === "heartbeat" ? tx("diag.heartbeatSub", "这台电脑和 hub 之间") : "");
-      const evidence = c?.evidence || [];
+      const sub = c?.free != null ? tx("diag.freeSpace", "剩 {size}", { size: bytesText(c.free) }) : normalizeSub(id, c?.sub) || (id === "heartbeat" ? tx("diag.heartbeatSub", "这台电脑和 hub 之间") : "");
+      const evidence = normalizeEvidence(id, c?.evidence);
       const expanded = open.has(id) && !!c;
       return `<button type="button" class="dg-check" aria-expanded="${expanded}" aria-controls="dg-${id}" data-diag-check="${id}" ${c ? "" : "disabled"}>
         <span class="dg-status ${s}">${icon(statusIcon[s])}</span><span><span class="dg-title">${label}</span>${sub ? `<span class="dg-sub">${esc(sub)}</span>` : ""}</span>
