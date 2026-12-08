@@ -92,7 +92,7 @@ func streamDialer(open func() (net.Conn, error), kind string) func(ctx context.C
 				return nil, err
 			}
 			if _, err := c.Write(header); err != nil {
-				_ = c.Close()
+				abortStreamWrite(c)
 				return nil, err
 			}
 			return c, nil
@@ -105,12 +105,17 @@ func streamDialer(open func() (net.Conn, error), kind string) func(ctx context.C
 			activeMu   sync.Mutex
 			activeConn net.Conn
 			cancelled  bool
+			semOnce    sync.Once
 		)
+		releaseSem := func() {
+			semOnce.Do(func() { <-sem })
+		}
 		ch := make(chan result)
 		go func() {
-			defer func() { <-sem }()
+			defer releaseSem()
 			c, err := open()
 			if err != nil {
+				releaseSem()
 				select {
 				case ch <- result{err: err}:
 				case <-ctx.Done():
@@ -131,15 +136,12 @@ func streamDialer(open func() (net.Conn, error), kind string) func(ctx context.C
 			}
 			_, werr := c.Write(header)
 
-			activeMu.Lock()
-			stillOwned := !cancelled && activeConn == c
-			activeConn = nil
-			activeMu.Unlock()
-
-			if werr != nil || !stillOwned || ctx.Err() != nil {
-				if stillOwned {
-					_ = c.Close()
-				}
+			if werr != nil || ctx.Err() != nil {
+				abortStreamWrite(c)
+				activeMu.Lock()
+				activeConn = nil
+				activeMu.Unlock()
+				releaseSem()
 				if werr == nil {
 					werr = ctx.Err()
 				}
@@ -149,9 +151,24 @@ func streamDialer(open func() (net.Conn, error), kind string) func(ctx context.C
 				}
 				return
 			}
+
+			activeMu.Lock()
+			stillOwned := !cancelled && activeConn == c
+			activeConn = nil
+			activeMu.Unlock()
+
+			if !stillOwned {
+				releaseSem()
+				select {
+				case ch <- result{err: ctx.Err()}:
+				case <-ctx.Done():
+				}
+				return
+			}
 			if _, ok := ctx.Deadline(); ok {
 				_ = c.SetWriteDeadline(time.Time{})
 			}
+			releaseSem()
 			select {
 			case ch <- result{c: c}:
 			case <-ctx.Done():

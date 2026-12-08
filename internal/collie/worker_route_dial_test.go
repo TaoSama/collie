@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -243,6 +245,171 @@ func TestStreamDialerAbortsStalledHeaderWriteWithoutDeliveringHeader(t *testing.
 		got, _ := io.ReadAll(c2)
 		if len(got) != 0 {
 			t.Fatalf("peer read %q from late stream, want empty", got)
+		}
+	})
+}
+
+func TestStreamDialerHeaderWriteTimeoutAbortsAndReleasesSlots(t *testing.T) {
+	t.Run("single stream write timeout before cancel aborts yamux without delivering header", func(t *testing.T) {
+		clientConn, peerConn := net.Pipe()
+		t.Cleanup(func() {
+			_ = peerConn.Close()
+			_ = clientConn.Close()
+		})
+		cfg := nodeTunnelConfig()
+		cfg.ConnectionWriteTimeout = 150 * time.Millisecond
+		sess, err := yamux.Client(clientConn, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sess.Close() })
+
+		synRead := make(chan struct{})
+		resumeRead := make(chan struct{})
+		restCh := make(chan []byte, 1)
+		go func() {
+			syn := make([]byte, 12)
+			_, _ = io.ReadFull(peerConn, syn)
+			close(synRead)
+			<-resumeRead
+			rest, _ := io.ReadAll(peerConn)
+			restCh <- rest
+		}()
+
+		dial := streamDialer(func() (net.Conn, error) { return sess.Open() }, nodeStreamHerdr)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := dial(ctx)
+			done <- err
+		}()
+		<-synRead
+		time.Sleep(250 * time.Millisecond)
+		cancel()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("dial unexpectedly succeeded on stalled tunnel")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("dial did not return after write timeout and cancel")
+		}
+		if !sess.IsClosed() {
+			t.Fatal("yamux session stayed open after header write timeout")
+		}
+		close(resumeRead)
+		select {
+		case rest := <-restCh:
+			if bytes.Contains(rest, []byte(nodeStreamHerdr+"\n")) {
+				t.Fatalf("peer received late header after write timeout: %q", rest)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("peer read did not finish after session abort")
+		}
+	})
+
+	t.Run("four streams under production nodeTunnelConfig write timeout abort and free slots for 5th dial", func(t *testing.T) {
+		clientConn, peerConn := net.Pipe()
+		t.Cleanup(func() {
+			_ = peerConn.Close()
+			_ = clientConn.Close()
+		})
+		sess, err := yamux.Client(clientConn, nodeTunnelConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sess.Close() })
+
+		allSynRead := make(chan struct{})
+		resumeRead := make(chan struct{})
+		restCh := make(chan []byte, 1)
+		go func() {
+			syns := make([]byte, maxNodeStreamOpens*12)
+			_, _ = io.ReadFull(peerConn, syns)
+			close(allSynRead)
+			<-resumeRead
+			rest, _ := io.ReadAll(peerConn)
+			restCh <- rest
+		}()
+
+		var openCalls atomic.Int32
+		allOpened := make(chan struct{})
+		var openWG sync.WaitGroup
+		openWG.Add(maxNodeStreamOpens)
+		go func() {
+			openWG.Wait()
+			close(allOpened)
+		}()
+
+		dial := streamDialer(func() (net.Conn, error) {
+			n := openCalls.Add(1)
+			c, err := sess.Open()
+			if n <= maxNodeStreamOpens {
+				openWG.Done()
+				// Hold until all 4 streams have finished opening so all 4 enter header write together.
+				<-allOpened
+			}
+			return c, err
+		}, nodeStreamHerdr)
+
+		cancels := make([]context.CancelFunc, maxNodeStreamOpens)
+		errs := make(chan error, maxNodeStreamOpens)
+		for i := 0; i < maxNodeStreamOpens; i++ {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancels[i] = cancel
+			go func() {
+				_, derr := dial(ctx)
+				errs <- derr
+			}()
+		}
+		<-allSynRead
+
+		// Wait past yamux's 10s default ConnectionWriteTimeout, then cancel all 4.
+		cancelTimer := time.AfterFunc(11*time.Second, func() {
+			for _, cancel := range cancels {
+				cancel()
+			}
+		})
+		defer cancelTimer.Stop()
+
+		for i := 0; i < maxNodeStreamOpens; i++ {
+			select {
+			case err := <-errs:
+				if err == nil {
+					t.Fatalf("dial #%d unexpectedly succeeded on stalled tunnel", i+1)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatalf("dial #%d did not return after yamux write timeout", i+1)
+			}
+		}
+		for _, cancel := range cancels {
+			cancel()
+		}
+
+		// A 5th dial must acquire a freed slot and enter open() immediately.
+		ctx5, cancel5 := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		defer cancel5()
+		_, err5 := dial(ctx5)
+		if err5 == nil {
+			t.Fatal("5th dial unexpectedly succeeded on aborted session")
+		}
+		if got := openCalls.Load(); got != maxNodeStreamOpens+1 {
+			t.Fatalf("open calls after 5th dial = %d, want %d (slots leaked; err5=%v)", got, maxNodeStreamOpens+1, err5)
+		}
+		if !sess.IsClosed() {
+			t.Fatal("yamux session stayed open after four-stream write timeout")
+		}
+		close(resumeRead)
+		select {
+		case rest := <-restCh:
+			if bytes.Contains(rest, []byte(nodeStreamHerdr+"\n")) {
+				t.Fatalf("peer received late header(s) after four-stream write timeout: %q", rest)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("peer read did not finish after session abort")
 		}
 	})
 }
