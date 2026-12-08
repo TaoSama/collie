@@ -284,6 +284,15 @@ EOF
   requests.
 - `{{BIN}} timer add "every 2h|daily 09:00|weekdays 09:00|weekly mon,thu 09:00|in 30m|at 2026-11-18 09:00" [--to WORKER]`
   schedules the stdin body (separate multiple `HH:MM` times with commas and no spaces, e.g. `daily 09:00,18:00`). Use `timer ls` to list and `timer rm ID` to remove.
+  For one-shot follow-ups waiting on an external reply (`in`/`at`), add `--wake-on ext:EXT:CHAT[#TOPIC]`
+  (plus optional `--wake-from`, `--wake-keyword`, `--wake-regex`) so a matching reply wakes immediately
+  and cancels the fallback timer instead of polling.
+- `{{BIN}} watch add --thread ext:EXT:CHAT[#TOPIC] | --channel EXT [--chat ID] [--scope dm|group|doc] [--from SENDER] [--keyword KW] [--regex RE] [--at-me] [--action wake|notify|ignore] [--notify] [--once] [--expires DUR] [--timeout SPEC] [--to WORKER]`
+  registers a zero-token external ingress watcher. Use `--notify` for direct push alerts without waking
+  you, `--action wake` (default) to wake on a match, or `--timeout "in 2h"` for a one-shot reply watch
+  with a fallback deadline. Use `watch ls [--all]` to list and `watch rm ID` to remove.
+- `{{BIN}} reply --thread ext:EXT:CHAT[#TOPIC] --wake-timeout "in 2h" [--wake-from SENDER] [--wake-keyword KW] [--wake-note TEXT]`
+  sends an external message and atomically registers a one-shot early-wake timer on that thread.
 {{WB}}- `{{BIN}} reply --topic "TITLE"` and `{{BIN}} spawn --topic "TITLE"` file a reply or a
   worker under a topic (话题): a 4–12 character title in the human's language for one
   specific task, issue or deliverable. The chat and task panel group by it. A worker's
