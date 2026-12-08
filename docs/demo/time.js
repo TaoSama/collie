@@ -103,18 +103,27 @@
   // Earliest busy_since among actively executing workers (working/compacting/starting,
   // including quiet_ask). Idle/done/blocked/ended workers are excluded. Legacy workers
   // already active on the hub without busy_since fall back to created_at.
-  function earliestBusySince(workers, statusOf) {
-    let best = "";
+  function earliestBusyInfo(workers, statusOf) {
+    let since = "", fallback = false;
     for (const w of workers || []) {
       if (!w || w.ended) continue;
       const st = typeof statusOf === "function" ? statusOf(w) : serverWorkerStatus(w);
       if (!ACTIVE_BUSY_STATUSES.has(st)) continue;
-      let since = w.busy_since || "";
-      if (!since && ACTIVE_BUSY_STATUSES.has(serverWorkerStatus(w))) since = w.created_at || "";
-      if (!parseExact(since)) continue;
-      if (!best || compareExact(since, best) < 0) best = since;
+      let cand = w.busy_since || "", fb = false;
+      if (!cand && ACTIVE_BUSY_STATUSES.has(serverWorkerStatus(w))) {
+        cand = w.created_at || "";
+        fb = true;
+      }
+      if (!parseExact(cand)) continue;
+      const cmp = since ? compareExact(cand, since) : -1;
+      if (cmp < 0) { since = cand; fallback = fb; }
+      else if (cmp === 0 && !fb) fallback = false;
     }
-    return best;
+    return { since, fallback };
+  }
+
+  function earliestBusySince(workers, statusOf) {
+    return earliestBusyInfo(workers, statusOf).since;
   }
 
   function formatStartClock(since, withSeconds = true) {
@@ -126,11 +135,12 @@
       : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   }
 
-  function timerTitle(kind, since) {
+  function timerTitle(kind, since, fallback = false) {
     const at = formatStartClock(since, kind === "stopwatch");
     if (!at) return "";
-    return kind === "wait"
-      ? tx("task.timerWaitSince", "等待始于 {at}", { at })
+    if (kind === "wait") return tx("task.timerWaitSince", "等待始于 {at}", { at });
+    return fallback
+      ? tx("task.timerStartFallback", "存续始于 {at}（Worker 建于此时）", { at })
       : tx("task.timerStart", "开始于 {at}", { at });
   }
 
@@ -141,7 +151,7 @@
       : formatStopwatch(sec);
   }
 
-  function timerGroupHTML(pillHTML, { kind, since, nowMs = null, esc = String } = {}) {
+  function timerGroupHTML(pillHTML, { kind, since, fallback = false, nowMs = null, esc = String } = {}) {
     if (!since || !parseExact(since)) return pillHTML;
     const isWait = kind === "wait";
     let text = "", longCls = "";
@@ -152,7 +162,7 @@
         if (!isWait && sec >= LONG_TIMER_SEC) longCls = " is-long";
       }
     }
-    const tip = timerTitle(kind, since);
+    const tip = timerTitle(kind, since, fallback);
     const titleAttr = tip ? ` title="${esc(tip)}"` : "";
     const cls = `tm-num tm-b-readout${isWait ? " is-wait" : ""}${longCls}`;
     return `<span class="tm-b-group"${titleAttr}><time class="${cls}" datetime="${esc(since)}" data-timer-since="${esc(since)}" data-timer-kind="${isWait ? "wait" : "stopwatch"}">${esc(text)}</time>${pillHTML}</span>`;
@@ -160,35 +170,39 @@
 
   let timerInterval = 0;
 
-  function activeTimerNodes(root) {
-    if (root && typeof root.querySelectorAll === "function") {
-      return [...root.querySelectorAll("[data-timer-since]")];
-    }
+  function visibleTimerRoots() {
     if (typeof document === "undefined") return [];
+    const roots = [];
+    const taskPanel = document.getElementById("task-panel");
+    if (taskPanel && !taskPanel.hidden) roots.push(taskPanel);
+    const barPanel = document.querySelector("#ptx-bar:not([hidden]) .ptx-bar-panel");
+    if (barPanel) roots.push(barPanel);
+    return roots;
+  }
+
+  function collectTimerNodes(roots) {
     const nodes = [];
-    const taskPanel = document.getElementById?.("task-panel");
-    if (taskPanel && !taskPanel.hidden && typeof taskPanel.querySelectorAll === "function") {
-      nodes.push(...taskPanel.querySelectorAll("[data-timer-since]"));
-    }
-    const barPanel = document.querySelector?.("#ptx-bar:not([hidden]) .ptx-bar-panel");
-    if (barPanel && typeof barPanel.querySelectorAll === "function") {
-      nodes.push(...barPanel.querySelectorAll("[data-timer-since]"));
+    for (const r of roots) {
+      if (typeof r?.querySelectorAll === "function") nodes.push(...r.querySelectorAll("[data-timer-since]"));
     }
     return nodes;
   }
 
-  function tickTimers(root = null, nowMs = Date.now()) {
-    const nodes = activeTimerNodes(root);
+  function updateNodes(nodes, nowMs) {
     for (const el of nodes) {
-      const since = el.dataset?.timerSince || el.getAttribute?.("data-timer-since") || "";
-      const kind = el.dataset?.timerKind || el.getAttribute?.("data-timer-kind") || "stopwatch";
+      const since = el.dataset.timerSince || "";
+      const kind = el.dataset.timerKind || "stopwatch";
       const sec = elapsedSec(since, nowMs);
       if (sec < 0) continue;
       const next = formatTimerText(kind, sec);
       if (el.textContent !== next) el.textContent = next;
-      if (kind === "stopwatch") el.classList?.toggle?.("is-long", sec >= LONG_TIMER_SEC);
+      if (kind === "stopwatch") el.classList.toggle("is-long", sec >= LONG_TIMER_SEC);
     }
     return nodes.length;
+  }
+
+  function tickTimers(root = null, nowMs = Date.now()) {
+    return updateNodes(collectTimerNodes(root ? [root] : visibleTimerRoots()), nowMs);
   }
 
   function stopTimers() {
@@ -199,28 +213,29 @@
   }
 
   function syncTimers(root = null) {
-    const hidden = typeof document !== "undefined" && document.hidden;
-    const count = hidden ? 0 : activeTimerNodes(null).length;
-    if (!count) {
-      if (root) tickTimers(root);
+    const nowMs = Date.now();
+    const visibleRoots = typeof document !== "undefined" && !document.hidden ? visibleTimerRoots() : [];
+    const visible = collectTimerNodes(visibleRoots);
+    if (!visible.length) {
+      if (root && !visibleRoots.includes(root)) updateNodes(collectTimerNodes([root]), nowMs);
       stopTimers();
       return;
     }
-    const nowMs = Date.now();
-    tickTimers(null, nowMs);
-    if (root) tickTimers(root, nowMs);
-    if (!timerInterval && typeof setInterval === "function") {
+    if (root && !visibleRoots.some((r) => r === root || (typeof r.contains === "function" && r.contains(root)))) {
+      const seen = new Set(visible);
+      for (const el of collectTimerNodes([root])) {
+        if (!seen.has(el)) visible.push(el);
+      }
+    }
+    updateNodes(visible, nowMs);
+    if (!timerInterval) {
       timerInterval = setInterval(() => {
-        if (typeof document !== "undefined" && document.hidden) {
-          stopTimers();
-          return;
-        }
-        if (tickTimers(null) === 0) stopTimers();
+        if (document.hidden || tickTimers(null) === 0) stopTimers();
       }, 1000);
     }
   }
 
-  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) stopTimers();
       else syncTimers();
@@ -230,7 +245,7 @@
   window.collieTime = {
     parseExact, compareExact, maxExact,
     parseMs, formatStopwatch, formatCoarse, elapsedSec,
-    isActiveBusyStatus, hasActiveBusyWorker, earliestBusySince,
+    isActiveBusyStatus, hasActiveBusyWorker, earliestBusyInfo, earliestBusySince,
     formatTimerText, timerTitle, timerGroupHTML,
     tickTimers, syncTimers, stopTimers,
   };

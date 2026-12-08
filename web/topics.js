@@ -151,6 +151,7 @@
         latest: lastChatAt,
         done_at: v.done_at || "",
         busy_since: v.busy_since || "",
+        busy_since_fallback: Boolean(v.busy_since_fallback),
         pendingIds: vPending,
         pendingId: v.pending_id || vPending.at(-1) || "",
         pendingAt: "",
@@ -175,6 +176,7 @@
           last_chat_at: lastChatAt,
           done_at: "",
           busy_since: "",
+          busy_since_fallback: false,
           pendingIds: [],
           pendingId: "",
           pendingAt: "",
@@ -218,7 +220,7 @@
         }
       }
     }
-    if (Array.isArray(workers) && window.collieTime?.earliestBusySince) {
+    if (Array.isArray(workers) && window.collieTime?.earliestBusyInfo) {
       const byTopic = new Map();
       for (const w of workers) {
         if (!w || !w.topic || w.ended) continue;
@@ -229,7 +231,9 @@
         const list = byTopic.get(t.name);
         if (!list) continue;
         t.hasBusyWorker = window.collieTime.hasActiveBusyWorker(list, workerStatus);
-        t.busy_since = window.collieTime.earliestBusySince(list, workerStatus);
+        const busy = window.collieTime.earliestBusyInfo(list, workerStatus);
+        t.busy_since = busy.since;
+        t.busy_since_fallback = busy.fallback;
       }
     }
     return topics;
@@ -321,7 +325,7 @@
       if (t.state === "doing") {
         const pill = `<span class="tp-st work"><span class="dot working"></span>${esc(tx("task.st.work", "在做"))}</span>`;
         if (t.busy_since && window.collieTime?.timerGroupHTML) {
-          return window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: t.busy_since, nowMs, esc });
+          return window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: t.busy_since, fallback: Boolean(t.busy_since_fallback), nowMs, esc });
         }
         return pill;
       }

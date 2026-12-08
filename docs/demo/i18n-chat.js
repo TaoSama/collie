@@ -210,6 +210,7 @@
     "task.st.idle": ["空闲", "Idle"],
     "task.timerWaited": ["已等 {dur}", "Waited {dur}"],
     "task.timerStart": ["开始于 {at}", "Started at {at}"],
+    "task.timerStartFallback": ["存续始于 {at}（Worker 建于此时）", "Alive since {at} (worker created)"],
     "task.timerWaitSince": ["等待始于 {at}", "Waiting since {at}"],
     "task.next": ["下一步", "Next"],
     "task.goal": ["目标", "Goal"],

@@ -13,7 +13,15 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .filepane[hidden], .runpane[hidden] { display: none; }
 /* a run of replies: the same column, with the chat's own messages and composer */
 .run-inner { display: flex; flex-direction: column; flex: none; width: var(--run-w, 420px); height: 100%; }
-.runpane .fv-head { padding-bottom: 10px; border-bottom: var(--bw) solid var(--line); }
+.runpane .fv-head { padding: 6px 6px 6px 20px; border-bottom: var(--bw) solid var(--line); }
+.runpane .fv-head [data-run-close] { position: relative; width: 44px; height: 44px; }
+.runpane .fv-head [data-run-close]:hover { background: transparent; }
+.runpane .fv-head [data-run-close]::before {
+  content: ""; position: absolute; width: 28px; height: 28px; border-radius: calc(8px * var(--round));
+  background: transparent; transition: background .12s; pointer-events: none;
+}
+.runpane .fv-head [data-run-close]:hover::before { background: var(--bg-3); }
+.runpane .fv-head [data-run-close] > svg { position: relative; z-index: 1; }
 #run-body .thread { padding: 20px 20px 24px; }
 #run-thread > .re { margin: 0; white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 #run-view:not(.is-topic) .re-btn { display: none; } /* a reply-run always answers its latest; topic reader quotes into main chat */

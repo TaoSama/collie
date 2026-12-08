@@ -113,10 +113,11 @@ type topicView struct {
 	State      string    `json:"state"` // pending | doing | done
 	Count      int       `json:"count"`
 	Latest     time.Time `json:"latest,omitzero"`
-	LastChatAt time.Time `json:"last_chat_at,omitzero"`
-	DoneAt     time.Time `json:"done_at,omitzero"`
-	BusySince  time.Time `json:"busy_since,omitzero"`
-	PendingID  string    `json:"pending_id,omitempty"`
+	LastChatAt        time.Time `json:"last_chat_at,omitzero"`
+	DoneAt            time.Time `json:"done_at,omitzero"`
+	BusySince         time.Time `json:"busy_since,omitzero"`
+	BusySinceFallback bool      `json:"busy_since_fallback,omitempty"`
+	PendingID         string    `json:"pending_id,omitempty"`
 	PendingIDs []string  `json:"pending_ids,omitempty"`
 	Worker     string    `json:"worker,omitempty"` // the latest worker on it
 }
@@ -186,6 +187,7 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 	latestWorker := map[string]*Worker{}
 	workerDoneAt := map[string]time.Time{}
 	busySince := map[string]time.Time{}
+	busyFallback := map[string]bool{}
 	for _, w := range sp.st.Workers {
 		if w.Topic == "" {
 			continue
@@ -201,12 +203,18 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			out[i].State = topicDoing
 		}
 		if sp.workerActiveBusyLocked(w) {
-			since := w.BusySince
+			since, fb := w.BusySince, false
 			if since.IsZero() {
-				since = w.CreatedAt
+				since, fb = w.CreatedAt, true
 			}
-			if !since.IsZero() && (busySince[w.Topic].IsZero() || since.Before(busySince[w.Topic])) {
-				busySince[w.Topic] = since
+			if !since.IsZero() {
+				cur := busySince[w.Topic]
+				if cur.IsZero() || since.Before(cur) {
+					busySince[w.Topic] = since
+					busyFallback[w.Topic] = fb
+				} else if since.Equal(cur) && !fb {
+					busyFallback[w.Topic] = false
+				}
 			}
 		}
 		if !workerRunning(w) && !w.EndedAt.IsZero() && w.EndedAt.After(workerDoneAt[w.Topic]) {
@@ -237,6 +245,7 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		} else {
 			if since := busySince[out[i].Name]; !since.IsZero() {
 				out[i].BusySince = since
+				out[i].BusySinceFallback = busyFallback[out[i].Name]
 			}
 			sp.clearTopicDoneAtLocked(out[i].Name)
 		}
@@ -258,6 +267,9 @@ func isMainThread(thread string) bool { return thread == mainThread || thread ==
 func workerRunning(w *Worker) bool {
 	if w.Ended {
 		return false
+	}
+	if w.compacting {
+		return true
 	}
 	switch w.Status {
 	case "done", "gone", "failed":

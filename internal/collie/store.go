@@ -75,6 +75,8 @@ type Worker struct {
 	CwdFallback        string `json:"cwd_fallback,omitempty"`
 	dialogReadFailures int
 	quietAsk           bool // computed on the browser snapshot
+	compacting         bool // live compaction observed on the pane without changing persisted Status
+	quietResume        bool // quiet auto-answer in flight; preserve round BusySince across brief idle redraw
 	// ResumeAt is when Collie tells it to carry on after its agent stopped
 	// on an error that passes (worker_resume.go); Resumed counts those in a row.
 	ResumeAt      time.Time `json:"resume_at,omitempty"`
@@ -93,6 +95,8 @@ func (w *Worker) markEnded(at time.Time) {
 		w.Ended, w.EndedAt = true, at
 	}
 	w.BusySince = time.Time{}
+	w.compacting = false
+	w.quietResume = false
 }
 
 func (w *Worker) retentionStart() time.Time {

@@ -78,22 +78,23 @@ collieApp.register(function* (shared) {
       const needsHuman = Boolean(activeDecision || sortWorkers.some((w) => (0, shared.workerStatus)(w) === "blocked"));
       const state = needsHuman || ws.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(shared.workerBusy) ? "work"
         : t.phase === "ask" && !hasSettledDecision ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
-      const busySince = window.collieTime?.earliestBusySince?.(ws, shared.workerStatus) || "";
-      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(ws, shared.workerStatus));
+      const liveWorkers = sortWorkers.length ? [...ws, ...sortWorkers.filter((w) => !ws.includes(w))] : ws;
+      const busyInfo = window.collieTime?.earliestBusyInfo?.(liveWorkers, shared.workerStatus) || { since: "", fallback: false };
+      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(liveWorkers, shared.workerStatus));
       let pendingAt = activeDecision ? (pendingById.get(activeDecision)?.at || "") : "";
       if (!pendingAt) {
-        for (const w of ws) {
+        for (const w of liveWorkers) {
           const at = pendingByTask.get(w.name) || "";
           if (at && (!pendingAt || (window.collieTime ? window.collieTime.compareExact(at, pendingAt) < 0 : at < pendingAt))) pendingAt = at;
         }
       }
-      return { f, t, ws, state, needsHuman, activeDecision, busySince, hasBusyWorker, pendingAt, followup, projects: f.projects };
+      return { f, t, ws, state, needsHuman, activeDecision, busySince: busyInfo.since, busyFallback: busyInfo.fallback, hasBusyWorker, pendingAt, followup, projects: f.projects };
     }).sort(window.collieTasks.compareActiveTasks);
-    const row = ({ f, t, ws, state, activeDecision, busySince, hasBusyWorker, pendingAt, followup }, projectNames) => {
+    const row = ({ f, t, ws, state, activeDecision, busySince, busyFallback, hasBusyWorker, pendingAt, followup }, projectNames) => {
       const st = TASK_STATE[state];
       const pill = st ? `<span class="tp-st ${state}"><span class="dot ${st[2]}"></span>${(0, shared.esc)(taskStateLabel(state))}</span>` : "";
       const statusHTML = !pill || !window.collieTime?.timerGroupHTML ? pill
-        : state === "work" && busySince ? window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: busySince, esc: shared.esc })
+        : state === "work" && busySince ? window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: busySince, fallback: busyFallback, esc: shared.esc })
         : state === "wait" && !hasBusyWorker && pendingAt ? window.collieTime.timerGroupHTML(pill, { kind: "wait", since: pendingAt, esc: shared.esc })
         : pill;
       const sum = t.next ? [globalThis.CollieI18n?.t("task.next") ?? "下一步", t.next] : t.goal ? [globalThis.CollieI18n?.t("task.goal") ?? "目标", t.goal] : null;

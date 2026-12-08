@@ -232,11 +232,7 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			case "working", "idle", "done":
 				if kindMatches {
 					cur.Status = liveStatus
-					if liveStatus == "working" {
-						if cur.BusySince.IsZero() {
-							cur.BusySince = now
-						}
-					} else {
+					if liveStatus != "working" {
 						cur.BusySince = time.Time{}
 					}
 				} else {

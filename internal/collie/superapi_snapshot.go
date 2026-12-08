@@ -280,6 +280,9 @@ func (sp *Super) workerActiveBusyLocked(w *Worker) bool {
 	if w == nil || w.Ended {
 		return false
 	}
+	if w.compacting {
+		return true
+	}
 	switch w.Status {
 	case "working", compacting, "starting":
 		return true
@@ -295,7 +298,10 @@ func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
 	for _, w := range sp.st.Workers {
 		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
 			cp := cloneWorker(w)
-			cp.quietAsk = !w.Ended && w.Status == "blocked" && sp.workerAskQuietLocked(w)
+			if !w.Ended && w.compacting {
+				cp.Status = compacting
+			}
+			cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
 			if !sp.workerActiveBusyLocked(w) {
 				cp.BusySince = time.Time{}
 			}

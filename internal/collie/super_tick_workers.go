@@ -40,6 +40,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
 				next.Ended, next.EndedAt, next.Status = false, time.Time{}, a.Status
+				next.compacting, next.quietResume = false, false
 				if a.Status == "working" {
 					next.BusySince = now
 				} else {
@@ -128,11 +129,21 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		}
 		delete(sp.noAgent, w.Name)
 		if a.Status == compacting {
-			if w.BusySince.IsZero() {
+			changed := !w.compacting
+			w.compacting = true
+			ongoingRound := w.quietResume || w.Status == "working" || w.Status == "starting" || (w.Status == "blocked" && sp.workerAskQuietLocked(w))
+			if w.BusySince.IsZero() && !ongoingRound {
 				w.BusySince = now
+				changed = true
+			}
+			if changed {
 				sp.changed()
 			}
 			continue
+		}
+		if w.compacting {
+			w.compacting = false
+			sp.changed()
 		}
 		if a.Session != "" && (a.Session != w.Session || w.needsSessionConfirmation()) {
 			w.setSession(a.Session)
@@ -155,7 +166,11 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			w.dialogReadFailures = 0
 		}
 		if a.Status != prev || w.PaneID != a.Pane {
+			wasExplicitBlocked := false
 			if prev == "blocked" {
+				if last := sp.lastAskLocked(w.PaneID); last != nil && !last.quietAsk() {
+					wasExplicitBlocked = true
+				}
 				sp.settleAskLocked(w.PaneID, "", "") // answered in its terminal, or it moved on
 			}
 			w.Status = a.Status
@@ -164,25 +179,34 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			switch a.Status {
 			case "blocked":
 				w.Background = nil
+				w.quietResume = false
 				if !sp.workerAskQuietLocked(w) {
 					w.BusySince = time.Time{}
 				}
 			case "working":
 				w.Background = nil
-				if w.BusySince.IsZero() {
+				keepLegacy := prev == "starting" || w.quietResume || (prev == "blocked" && !wasExplicitBlocked)
+				if wasExplicitBlocked {
+					w.BusySince = now
+				} else if w.BusySince.IsZero() && !keepLegacy {
 					w.BusySince = now
 				}
+				w.quietResume = false
 				if w.RetryBrief == "" {
 					w.ResumeAt, w.ResumeProbe = time.Time{}, "" // it got going again
 				}
 				w.RuntimeError = false
 			default:
-				w.BusySince = time.Time{}
+				if !(a.Status == "idle" && w.quietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
+					w.BusySince = time.Time{}
+					w.quietResume = false
+				}
 			}
 		}
 		if a.Status == "done" || a.Status == "idle" {
-			if !w.BusySince.IsZero() {
+			if (!w.BusySince.IsZero() || w.quietResume) && !(a.Status == "idle" && w.quietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
 				w.BusySince = time.Time{}
+				w.quietResume = false
 				sp.changed()
 			}
 			draft := w.DraftTrigger

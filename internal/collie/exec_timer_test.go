@@ -211,4 +211,201 @@ func TestWorkerSummaryAndTopicViewBusySince(t *testing.T) {
 	if strings.Contains(string(rawIdleTopic), "busy_since") {
 		t.Fatalf("idle-only topic view should omit busy_since: %s", rawIdleTopic)
 	}
+	if byTopic["多工人话题"].BusySinceFallback {
+		t.Fatalf("多工人话题 BusySinceFallback = true, want false")
+	}
+	if !byTopic["旧工人话题"].BusySinceFallback {
+		t.Fatalf("旧工人话题 BusySinceFallback = false, want true")
+	}
 }
+
+func TestIdleWorkerCompactingExposesBusySince(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	t0 := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+	tCompact := t0.Add(10 * time.Minute)
+	tDone := t0.Add(12 * time.Minute)
+
+	w := &Worker{
+		Name:      "compact-w",
+		Kind:      "codex",
+		Thread:    mainThread,
+		PaneID:    "w1:p1",
+		CreatedAt: t0,
+		Status:    "idle",
+		Topic:     "压缩话题",
+	}
+	sp.mu.Lock()
+	sp.st.Settings.TopicsGoals = true
+	sp.st.Entries = []*Entry{{ID: "e1", Role: "collie", Thread: mainThread, Topic: "压缩话题", Text: "空闲", At: t0}}
+	sp.st.Workers[w.Name] = w
+	settled := map[string]*Worker{w.Name: w}
+	answered := map[string]bool{"": true}
+
+	// idle -> compacting keeps persisted w.Status == "idle", sets BusySince = tCompact,
+	// and exposes status="compacting" + busy_since in snapshot and topicView.
+	sp.tickWorkersLocked(tCompact, false, settled, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "codex", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if w.Status != "idle" {
+		t.Fatalf("persisted Status = %q, want idle", w.Status)
+	}
+	snaps := summarizeWorkers(sp.snapshotWorkersLocked(tCompact.Add(time.Second)))
+	if len(snaps) != 1 || snaps[0].Status != compacting || !snaps[0].BusySince.Equal(tCompact) {
+		t.Fatalf("compacting snapshot = %+v, want status=compacting busy_since=%v", snaps, tCompact)
+	}
+	views := sp.topicViewsLocked(nil)
+	if len(views) != 1 || !views[0].BusySince.Equal(tCompact) || views[0].BusySinceFallback {
+		t.Fatalf("compacting topicView = %+v, want busy_since=%v fallback=false", views, tCompact)
+	}
+
+	// compacting -> idle clears compacting flag and BusySince in snapshot and topicView.
+	sp.tickWorkersLocked(tDone, false, settled, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "codex", Status: "idle"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	snapsAfter := summarizeWorkers(sp.snapshotWorkersLocked(tDone.Add(time.Second)))
+	if len(snapsAfter) != 1 || snapsAfter[0].Status != "idle" || !snapsAfter[0].BusySince.IsZero() {
+		t.Fatalf("after compacting snapshot = %+v, want status=idle zero busy_since", snapsAfter)
+	}
+	viewsAfter := sp.topicViewsLocked(nil)
+	sp.mu.Unlock()
+	if len(viewsAfter) != 1 || !viewsAfter[0].BusySince.IsZero() {
+		t.Fatalf("after compacting topicView = %+v, want zero busy_since", viewsAfter)
+	}
+}
+
+func TestLegacyWorkerCompactingAndStartingPreserveFallback(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	t0 := time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC)
+	tCompact := t0.Add(time.Hour)
+	tResume := t0.Add(62 * time.Minute)
+	tIdle := t0.Add(65 * time.Minute)
+	tNext := t0.Add(70 * time.Minute)
+
+	w := &Worker{
+		Name:      "legacy-w",
+		Kind:      "codex",
+		Thread:    mainThread,
+		PaneID:    "w1:p1",
+		CreatedAt: t0,
+		Status:    "working", // pre-upgrade worker: BusySince is zero
+		Topic:     "旧工压缩",
+	}
+	sp.mu.Lock()
+	sp.st.Settings.TopicsGoals = true
+	sp.st.Entries = []*Entry{{ID: "e1", Role: "collie", Thread: mainThread, Topic: "旧工压缩", Text: "旧轮", At: t0}}
+	sp.st.Workers[w.Name] = w
+	settled := map[string]*Worker{w.Name: w}
+	answered := map[string]bool{"": true}
+
+	// Entering compacting mid-round must NOT jump BusySince to tCompact.
+	sp.tickWorkersLocked(tCompact, false, settled, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "codex", Status: compacting},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !w.BusySince.IsZero() {
+		t.Fatalf("legacy working->compacting set BusySince = %v, want zero (keep CreatedAt fallback)", w.BusySince)
+	}
+	views := sp.topicViewsLocked(nil)
+	if len(views) != 1 || !views[0].BusySince.Equal(t0) || !views[0].BusySinceFallback {
+		t.Fatalf("legacy compacting topicView = %+v, want CreatedAt %v with fallback=true", views, t0)
+	}
+
+	// Returning to working keeps fallback; ending and starting a new round switches to exact BusySince.
+	sp.tickWorkersLocked(tResume, false, settled, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "codex", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !w.BusySince.IsZero() {
+		t.Fatalf("legacy compacting->working set BusySince = %v, want zero", w.BusySince)
+	}
+	sp.tickWorkersLocked(tIdle, false, settled, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "codex", Status: "idle"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.tickWorkersLocked(tNext, false, settled, map[string]liveAgent{
+		w.Name: {Pane: "w1:p1", Kind: "codex", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	viewsNext := sp.topicViewsLocked(nil)
+	if len(viewsNext) != 1 || !viewsNext[0].BusySince.Equal(tNext) || viewsNext[0].BusySinceFallback {
+		t.Fatalf("new round topicView = %+v, want exact %v fallback=false", viewsNext, tNext)
+	}
+
+	// Legacy starting worker (zero BusySince) transitioning to working preserves zero (CreatedAt fallback).
+	wStart := &Worker{Name: "legacy-start", Kind: "codex", Thread: mainThread, PaneID: "w2:p1", CreatedAt: t0, Status: "starting"}
+	sp.st.Workers[wStart.Name] = wStart
+	sp.tickWorkersLocked(tNext, false, map[string]*Worker{wStart.Name: wStart}, map[string]liveAgent{
+		wStart.Name: {Pane: "w2:p1", Kind: "codex", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.mu.Unlock()
+	if !wStart.BusySince.IsZero() {
+		t.Fatalf("legacy starting->working set BusySince = %v, want zero", wStart.BusySince)
+	}
+}
+
+func TestDialogQuietVsExplicitBusySinceBoundary(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	t0 := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+	t1 := t0.Add(2 * time.Minute)
+	t2 := t0.Add(5 * time.Minute)
+	t3 := t0.Add(15 * time.Minute)
+
+	// Subcase A: quiet ask answered by Collie preserves original BusySince t1.
+	wQuiet := &Worker{Name: "w-quiet", Kind: "codex", Thread: mainThread, PaneID: "w1:p1", CreatedAt: t0, Status: "working", BusySince: t1}
+	sp.mu.Lock()
+	sp.st.Workers[wQuiet.Name] = wQuiet
+	sp.st.Entries = append(sp.st.Entries, &Entry{
+		ID: "e-q", Role: "event", Thread: mainThread, At: t2, Ref: wQuiet.Name,
+		Ask: &DialogAsk{Pane: "w1:p1", GraceUntil: t2.Add(bypassDialogGrace)},
+	})
+	settled := map[string]*Worker{wQuiet.Name: wQuiet}
+	answered := map[string]bool{"": true}
+	sp.tickWorkersLocked(t2, false, settled, map[string]liveAgent{
+		wQuiet.Name: {Pane: "w1:p1", Kind: "codex", Status: "blocked"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.noteAnsweredLocked(wQuiet, true)
+	// Next tick resumes working: BusySince must stay t1 (not reset to t3).
+	sp.tickWorkersLocked(t3, false, settled, map[string]liveAgent{
+		wQuiet.Name: {Pane: "w1:p1", Kind: "codex", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	sp.mu.Unlock()
+	if !wQuiet.BusySince.Equal(t1) {
+		t.Fatalf("quiet auto-answer reset BusySince to %v, want preserved %v", wQuiet.BusySince, t1)
+	}
+
+	// Subcase B: bypass-permission worker hits non-routine dialog (grace=0 in workerSettled),
+	// then human answers directly in terminal: human wait must NOT be counted in BusySince.
+	cwd := t.TempDir()
+	paneID := fh.add("w2", "work", "w-explicit", "claude", cwd)
+	fh.mu.Lock()
+	fh.panes[paneID].screen = "Allow running rm -rf /tmp/demo?\n❯ 1. Yes\n  2. No\nEnter to confirm, Esc to cancel"
+	fh.mu.Unlock()
+	wExplicit := &Worker{Name: "w-explicit", Kind: "claude", Thread: mainThread, PaneID: paneID, Cwd: cwd, CreatedAt: t0, Status: "working", BusySince: t1}
+	sp.mu.Lock()
+	sp.st.Workers[wExplicit.Name] = wExplicit
+	settledEx := map[string]*Worker{wExplicit.Name: wExplicit}
+	sp.tickWorkersLocked(t2, false, settledEx, map[string]liveAgent{
+		wExplicit.Name: {Pane: paneID, Kind: "claude", Status: "blocked"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	if !wExplicit.BusySince.Equal(t1) {
+		sp.mu.Unlock()
+		t.Fatalf("bypass worker entering blocked before dialog parse cleared BusySince = %v, want provisional %v", wExplicit.BusySince, t1)
+	}
+	sp.mu.Unlock()
+
+	// workerSettled reads the non-routine dialog and registers a zero-grace ask.
+	sp.workerSettled(t.Context(), wExplicit, true)
+
+	sp.mu.Lock()
+	if !wExplicit.BusySince.IsZero() {
+		sp.mu.Unlock()
+		t.Fatalf("non-routine dialog with grace=0 kept BusySince = %v, want zero", wExplicit.BusySince)
+	}
+	// Human answers directly in terminal; next tick sees working at t3 -> fresh round at t3.
+	sp.tickWorkersLocked(t3, false, settledEx, map[string]liveAgent{
+		wExplicit.Name: {Pane: paneID, Kind: "claude", Status: "working"},
+	}, answered, map[string]bool{}, map[string]bool{})
+	gotBusy := wExplicit.BusySince
+	sp.mu.Unlock()
+	if !gotBusy.Equal(t3) {
+		t.Fatalf("after terminal answer on explicit dialog, BusySince = %v, want fresh %v", gotBusy, t3)
+	}
+}
+

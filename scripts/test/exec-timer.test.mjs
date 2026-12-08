@@ -80,8 +80,18 @@ test("earliestBusySince aggregates earliest active worker, ignores idle/waiting/
   assert.equal(tm.earliestBusySince([{ name: "qa", status: "blocked", quiet_ask: true, busy_since: tLater }]), tLater);
   assert.equal(tm.earliestBusySince([{ name: "real-block", status: "blocked", quiet_ask: false, busy_since: tLater }]), "");
 
-  // Legacy active worker without busy_since falls back to created_at
-  assert.equal(tm.earliestBusySince([{ name: "legacy", status: "working", created_at: tLegacy }]), tLegacy);
+  // Legacy active worker without busy_since falls back to created_at with fallback=true
+  assert.deepEqual({ ...tm.earliestBusyInfo([{ name: "legacy", status: "working", created_at: tLegacy }]) }, { since: tLegacy, fallback: true });
+  // Exact busy_since wins tie over fallback created_at
+  assert.deepEqual(
+    {
+      ...tm.earliestBusyInfo([
+        { name: "legacy", status: "working", created_at: tEarly },
+        { name: "exact", status: "working", created_at: tIdle, busy_since: tEarly },
+      ]),
+    },
+    { since: tEarly, fallback: false },
+  );
 
   // Live pane just flipped to working while server status is still idle: do not flash old created_at
   const racing = [{ name: "racer", status: "idle", created_at: tIdle }];
@@ -99,6 +109,7 @@ test("topics barHTML renders Proposal B stopwatch for doing and coarse 已等 fo
     { name: "执行中话题", color: 4, state: "doing", count: 3, latest: agoSec(60), busy_since: agoSec(3 * 60 + 18) },
     { name: "长跑话题", color: 5, state: "doing", count: 1, latest: agoSec(120), busy_since: agoSec(38 * 60 + 15) },
     { name: "仅空闲工人", color: 6, state: "doing", count: 1, latest: agoSec(180) },
+    { name: "降级存续话题", color: 2, state: "doing", count: 1, latest: agoSec(180), busy_since: agoSec(20 * 60), busy_since_fallback: true },
     { name: "已完成话题", color: 1, state: "done", count: 1, latest: agoSec(600), done_at: agoSec(600) },
   ];
   const pending = [
@@ -142,24 +153,33 @@ test("topics barHTML renders Proposal B stopwatch for doing and coarse 已等 fo
   assert.doesNotMatch(idleRow, /tm-b-readout/);
   assert.match(idleRow, /<span class="tp-st work">/);
 
+  // Legacy fallback topic distinguishes tooltip as 存续始于
+  const fallbackRow = rowOf("降级存续话题");
+  assert.match(fallbackRow, /title="存续始于 \d{2}:\d{2}:\d{2}（Worker 建于此时）"/);
+  assert.match(fallbackRow, />20:00<\/time>/);
+
   // Done topic keeps pt-row-time
   const doneRow = rowOf("已完成话题");
   assert.match(doneRow, /pt-row-time/);
   assert.doesNotMatch(doneRow, /tm-b-readout/);
 });
 
-test("English i18n renders Waited Xm and English tooltip", () => {
+test("English i18n renders Waited Xm and English exact/fallback tooltips", () => {
   const env = loadEnv({ lang: "en" });
   const T = env.collieTopics;
   const pending = [{ id: "e1", at: agoSec(8 * 60 + 14) }];
   const topics = T.buildTopics(
-    [{ name: "Wait topic", color: 1, state: "pending", count: 1, latest: agoSec(480), pending_id: "e1", pending_ids: ["e1"] }],
+    [
+      { name: "Wait topic", color: 1, state: "pending", count: 1, latest: agoSec(480), pending_id: "e1", pending_ids: ["e1"] },
+      { name: "Legacy topic", color: 2, state: "doing", count: 1, latest: agoSec(120), busy_since: agoSec(600), busy_since_fallback: true },
+    ],
     [],
     { pending, activePending: pending },
   );
   const html = T.barHTML(topics, { open: true, nowMs: NOW_MS }, esc);
   assert.match(html, /title="Waiting since \d{2}:\d{2}"/);
   assert.match(html, />Waited 8m<\/time>/);
+  assert.match(html, /title="Alive since \d{2}:\d{2}:\d{2} \(worker created\)"/);
 });
 
 test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusion, and stable template HTML", () => {
@@ -179,8 +199,12 @@ test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusi
     { name: "tasks/wait-real.md", text: "# wait-real · 待拍板任务\n- 下一步：等你确认" },
     { name: "tasks/wait-md.md", text: "# wait-md · 仅词法问人\n- 14:20 已问人" },
     { name: "tasks/wait-busy.md", text: "# wait-busy · 待拍板且在跑\n- 下一步：并行中" },
+    { name: "tasks/wait-bound-busy.md", text: "# wait-bound-busy · 仅绑定在跑无正文提及\n- 下一步：等待窗口" },
+    { name: "tasks/wait-bound-idle.md", text: "# wait-bound-idle · 仅绑定空闲无正文提及\n- 下一步：等待窗口" },
+    { name: "tasks/legacy-work.md", text: "# legacy-work · 升级前在跑任务\n- 下一步：继续" },
     { name: "tasks/ship.md", text: "# ship · 待上线任务\n- 14:30 合 main 排队发版" },
   ];
+  const boundCreated = agoSec(40 * 60);
   const workersByTask = {
     "tasks/parallel.md": [
       { name: "w-idle", status: "idle", created_at: tIdle, busy_since: tIdle },
@@ -190,8 +214,16 @@ test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusi
     "tasks/wait-real.md": [],
     "tasks/wait-md.md": [],
     "tasks/wait-busy.md": [{ name: "w-run", status: "working", created_at: tLater, busy_since: tLater }],
+    "tasks/wait-bound-busy.md": [],
+    "tasks/wait-bound-idle.md": [],
+    "tasks/legacy-work.md": [{ name: "w-legacy", status: "working", created_at: boundCreated }],
     "tasks/ship.md": [],
   };
+  const allWorkers = [
+    ...Object.values(workersByTask).flat(),
+    { name: "bound-running", status: "working", created_at: boundCreated, busy_since: tLater },
+    { name: "bound-idle", status: "idle", created_at: boundCreated },
+  ];
   const panel = vm.createContext({
     leaderDetailHTML: () => "",
     leaderListHTML: () => "",
@@ -199,12 +231,15 @@ test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusi
     taskGoals: () => null,
     taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} },
     window: env,
+    sup: { workers: allWorkers },
     collieTaskDelivery: env.collieTaskDelivery,
     taskFiles: files,
     taskParseCache: env.collieTasks.parseCache(),
     taskFollowup: {
       "tasks/wait-real.md": { status: "waiting", decision: "e-p1", created_at: agoSec(36 * 60) },
       "tasks/wait-busy.md": { status: "waiting", decision: "e-p2", created_at: agoSec(30 * 60) },
+      "tasks/wait-bound-busy.md": { status: "waiting", decision: "e-p3", worker: "bound-running", worker_created: boundCreated, created_at: agoSec(28 * 60) },
+      "tasks/wait-bound-idle.md": { status: "waiting", decision: "e-p4", worker: "bound-idle", worker_created: boundCreated, created_at: agoSec(26 * 60) },
     },
     taskTab: "active",
     foldedTaskGroups: new Set(),
@@ -212,6 +247,8 @@ test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusi
     activePending: () => [
       { id: "e-p1", at: tPend },
       { id: "e-p2", at: tPend },
+      { id: "e-p3", at: tPend },
+      { id: "e-p4", at: tPend },
     ],
     isOpenTask: () => true,
     taskWorkers: (text) => {
@@ -249,6 +286,19 @@ test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusi
   assert.match(waitBusy, /tp-st wait/);
   assert.doesNotMatch(waitBusy, /tm-b-readout/);
 
+  // Wait task with generation-bound working worker (omitted in Markdown): no "已等" readout
+  const waitBoundBusy = itemOf("tasks/wait-bound-busy.md");
+  assert.match(waitBoundBusy, /tp-st wait/);
+  assert.doesNotMatch(waitBoundBusy, /tm-b-readout/);
+
+  // Wait task with generation-bound idle worker: DOES show "已等" readout
+  const waitBoundIdle = itemOf("tasks/wait-bound-idle.md");
+  assert.match(waitBoundIdle, /class="tm-num tm-b-readout is-wait"/);
+
+  // Legacy working task without busy_since uses fallback tooltip
+  const legacyWork = itemOf("tasks/legacy-work.md");
+  assert.match(legacyWork, /title="存续始于 \d{2}:\d{2}:\d{2}（Worker 建于此时）"/);
+
   // Ship task: no readout
   const ship = itemOf("tasks/ship.md");
   assert.match(ship, /tp-st ship/);
@@ -273,12 +323,13 @@ test("shared 1s ticker updates textContent in place, toggles is-long, and stops 
   const waitNode = makeNode(agoSec(8 * 60 + 59), "wait");
   let taskHidden = false, barOpen = true, docHidden = false;
 
+  let taskScans = 0, barScans = 0;
   const taskPanel = {
     get hidden() { return taskHidden; },
-    querySelectorAll: () => [swNode, longNode],
+    querySelectorAll: () => { taskScans++; return [swNode, longNode]; },
   };
   const barPanel = {
-    querySelectorAll: () => [waitNode],
+    querySelectorAll: () => { barScans++; return [waitNode]; },
   };
   class FakeDate extends Date {
     static now() { return curNow; }
@@ -301,8 +352,10 @@ test("shared 1s ticker updates textContent in place, toggles is-long, and stops 
   vm.runInNewContext(readWeb("time.js"), ctx);
   const tm = ctx.collieTime;
 
-  tm.syncTimers();
+  tm.syncTimers(taskPanel);
   assert.equal(intervals, 1);
+  assert.equal(taskScans, 1, "syncTimers(taskPanel) scans taskPanel once without duplicate root traversal");
+  assert.equal(barScans, 1, "syncTimers scans open topic panel once");
   assert.equal(swNode.textContent, "03:18");
   assert.equal(longNode.textContent, "29:59");
   assert.equal(longNode.classList.contains("is-long"), false);
@@ -336,12 +389,19 @@ test("shared 1s ticker updates textContent in place, toggles is-long, and stops 
   assert.equal(tickCb, null);
 });
 
-test("app-task-panel.css defines Proposal B readout tokens and 390px stacked right-aligned layout", () => {
-  const css = readWeb("app-task-panel.css");
-  assert.match(css, /\.tm-num\s*\{[^}]*font-family:\s*var\(--mono\)[^}]*tabular-nums/);
-  assert.match(css, /\.tm-b-group\s*\{[^}]*display:\s*inline-flex[^}]*gap:\s*7px/);
-  assert.match(css, /\.tm-b-readout\s*\{[^}]*color:\s*var\(--t-meta\)[^}]*text-align:\s*right/);
-  assert.match(css, /\.tm-b-readout\.is-long\s*\{[^}]*color:\s*var\(--t-secondary\)/);
-  assert.match(css, /\.tm-b-readout\.is-wait\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--attn\)/);
-  assert.match(css, /@media \(max-width: 760px\), \(max-height: 500px\) and \(pointer: coarse\)[\s\S]*\.tm-b-group\s*\{[^}]*flex-direction:\s*column-reverse;\s*align-items:\s*flex-end/);
+test("CSS defines Proposal B readout tokens, 390px stacking, and 44x44 desktop hit targets", () => {
+  const tpCss = readWeb("app-task-panel.css");
+  const topicCss = readWeb("app-topics.css");
+  const readerCss = readWeb("app-reader.css");
+  assert.match(tpCss, /\.tm-num\s*\{[^}]*font-family:\s*var\(--mono\)[^}]*tabular-nums/);
+  assert.match(tpCss, /\.tm-b-group\s*\{[^}]*display:\s*inline-flex[^}]*gap:\s*7px/);
+  assert.match(tpCss, /\.tm-b-readout\s*\{[^}]*color:\s*var\(--t-meta\)[^}]*text-align:\s*right/);
+  assert.match(tpCss, /\.tm-b-readout\.is-long\s*\{[^}]*color:\s*var\(--t-secondary\)/);
+  assert.match(tpCss, /\.tm-b-readout\.is-wait\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--attn\)/);
+  assert.match(tpCss, /@media \(max-width: 760px\), \(max-height: 500px\) and \(pointer: coarse\)[\s\S]*\.tm-b-group\s*\{[^}]*flex-direction:\s*column-reverse;\s*align-items:\s*flex-end/);
+  assert.match(tpCss, /\.tp-controls > \.icon-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px/);
+  assert.match(tpCss, /\.btn\.tp-pin::after\s*\{[^}]*height:\s*44px/);
+  assert.match(topicCss, /\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
+  assert.match(topicCss, /\.ptx-bar-note \.pt-link\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
+  assert.match(readerCss, /\.runpane \.fv-head \[data-run-close\]\s*\{[^}]*width:\s*44px;\s*height:\s*44px/);
 });

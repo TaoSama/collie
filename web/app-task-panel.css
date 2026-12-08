@@ -7,7 +7,7 @@
   animation: ss-bar-in .12s ease-out;
 }
 .tp-header { position: sticky; top: 0; z-index: 1; padding: 4px 0 6px; background: var(--bg); border-bottom: var(--bw) solid var(--line); }
-.tp-h { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px 6px; font-size: var(--fs-meta); color: var(--t-secondary); }
+.tp-h { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 8px 2px 16px; font-size: var(--fs-meta); color: var(--t-secondary); }
 .tp-tally { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; margin-left: auto; font-size: var(--fs-small); color: var(--t-meta); }
 .tp-tally > span { white-space: nowrap; }
 .tp-tally > span + span::before { content: "·"; margin-inline-end: 7px; color: var(--t-meta); }
@@ -86,15 +86,23 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .tp-columns, .tp-controls > .tp-collapse { display: none; }
 .tp-pin-hint { margin: 4px 16px; color: var(--t-meta); font-size: var(--fs-small); }
 
-.tp-controls { display: flex; align-items: center; flex: none; gap: 3px; margin-inline-start: auto; }
+.tp-controls { display: flex; align-items: center; flex: none; gap: 0; margin-inline-start: auto; }
 .tp-title { white-space: nowrap; font-weight: var(--fw-medium); }
 .tp-tally + .tp-controls { margin-inline-start: 0; }
-.tp-controls > .icon-btn { width: 28px; height: 28px; }
+.tp-controls > .icon-btn { position: relative; width: 44px; height: 44px; }
+.tp-controls > .icon-btn:hover, .tp-controls > .icon-btn.on { background: transparent; }
+.tp-controls > .icon-btn::before {
+  content: ""; position: absolute; width: 28px; height: 28px; border-radius: calc(8px * var(--round));
+  background: transparent; transition: background .12s; pointer-events: none;
+}
+.tp-controls > .icon-btn:is(:hover, .on)::before { background: var(--bg-3); }
+.tp-controls > .icon-btn > svg { position: relative; z-index: 1; }
 .btn.tp-pin {
-  gap: 4px; padding-inline: 8px; white-space: nowrap;
+  position: relative; gap: 4px; padding-inline: 8px; white-space: nowrap;
   color: var(--pin-accent); border-color: color-mix(in srgb, var(--pin-accent) 35%, var(--line));
   background: color-mix(in srgb, var(--pin-accent) 10%, var(--bg));
 }
+.btn.tp-pin::after { content: ""; position: absolute; inset: 50% 0 auto; min-width: 44px; height: 44px; transform: translateY(-50%); }
 .tp-pin svg, #task-dock-restore svg { width: 14px; height: 14px; }
 .tp-pin[aria-disabled="true"] { opacity: .65; }
 .tp-pin[aria-pressed="true"] .pin-body { fill: color-mix(in srgb, var(--pin-accent) 28%, transparent); }
@@ -114,7 +122,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   z-index: 17; right: var(--task-dock-right); width: var(--task-dock-width); max-height: none;
   overflow-x: hidden; overscroll-behavior: contain; animation: none;
 }
-.task-panel[data-pinned] .tp-h { gap: 5px; padding-inline: 12px; }
+.task-panel[data-pinned] .tp-h { gap: 5px; padding-inline: 12px 4px; }
 .task-panel[data-pinned] .tp-tally { order: 1; flex-basis: 100%; justify-content: flex-start; margin-inline: 0; padding: 1px 4px 4px; }
 .task-panel[data-pinned] .tp-controls { margin-inline-start: auto; }
 .task-panel[data-pinned] .btn.tp-pin { padding-inline: 6px; }
