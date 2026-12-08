@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
     public let dashboard: Dashboard
@@ -50,6 +55,63 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Dedicated App Group JSON store for lock-screen privacy preference.
+/// Written EXCLUSIVELY by the main app's Settings / AppState so background
+/// Widget or Live Activity quick-ack intents can NEVER overwrite a user's
+/// lock-screen privacy preference with a stale value.
+/// Avoids `UserDefaults(suiteName:)` so `DuomuWidgets` stays compliant with
+/// Apple Privacy Manifest Required Reason APIs.
+public final class SharedPrivacyStore: @unchecked Sendable {
+    private struct Payload: Codable {
+        let lockscreenPrivacyEnabled: Bool
+        let updatedAt: Date
+    }
+
+    private let fileURL: URL
+    private let lockURL: URL
+    private let inProcessLock = NSLock()
+
+    public init(appGroupID: String = DuomuRuntimeConfig.appGroupID, filename: String = "shared-privacy.json") {
+        let baseURL = SharedSnapshotStore.resolveContainerURL(appGroupID: appGroupID)
+        self.fileURL = baseURL.appendingPathComponent(filename)
+        self.lockURL = baseURL.appendingPathComponent("\(filename).lock")
+    }
+
+    public init(fileURL: URL) {
+        self.fileURL = fileURL
+        self.lockURL = fileURL.appendingPathExtension("lock")
+    }
+
+    /// Reads the authoritative lock-screen privacy preference.
+    /// Fails closed (`true`, hide sensitive text) if absent or unreadable.
+    public func loadLockscreenPrivacy() -> Bool {
+        withFileLock {
+            guard let data = try? Data(contentsOf: fileURL) else { return true }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return (try? decoder.decode(Payload.self, from: data).lockscreenPrivacyEnabled) ?? true
+        }
+    }
+
+    /// Exclusively called by the main app when initializing or changing Settings.
+    public func saveLockscreenPrivacy(_ enabled: Bool) {
+        withFileLock {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            guard let data = try? encoder.encode(Payload(lockscreenPrivacyEnabled: enabled, updatedAt: Date())) else {
+                return
+            }
+            let dir = fileURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    private func withFileLock<T>(_ body: () -> T) -> T {
+        SharedFileLock.withLock(inProcessLock: inProcessLock, lockURL: lockURL, body)
+    }
+}
+
 /// Lock-screen redaction and cross-Hub scope validation helpers shared by widgets,
 /// Live Activities, and main-app intents.
 public enum MailboxPrivacy {
@@ -83,8 +145,9 @@ public enum QuickAckScopeTarget: Equatable, Sendable {
 
 public enum QuickAckScopeGuard {
     /// Validates that a widget or Live Activity quick-ack intent still belongs to the
-    /// currently active Hub and paired device before submitting any network request.
-    /// Fails closed when scope metadata is absent or mismatched.
+    /// currently active Hub and paired device before submitting any network request
+    /// or committing any refreshed snapshot. Fails closed when scope metadata is absent
+    /// or mismatched.
     public static func resolve(
         expectedOrigin: String,
         expectedDeviceId: String,
@@ -114,34 +177,98 @@ public enum QuickAckScopeGuard {
     }
 }
 
-/// Persists dashboard snapshots as an atomic JSON file inside the App Group container directory.
+/// Persists dashboard snapshots as an atomic JSON file inside the App Group container directory,
+/// coordinated across App and Widget processes with an exclusive lock file.
 /// Avoids shared `UserDefaults(suiteName:)` in the Widget Extension so `DuomuWidgets` stays
 /// strictly compliant with Apple Privacy Manifest Required Reason APIs.
 public final class SharedSnapshotStore: @unchecked Sendable {
     private let fileURL: URL
+    private let lockURL: URL
+    private let inProcessLock = NSLock()
+
+    static func resolveContainerURL(appGroupID: String) -> URL {
+        if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+            return containerURL
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+    }
 
     public init(appGroupID: String = DuomuRuntimeConfig.appGroupID, filename: String = "shared-dashboard.json") {
-        if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
-            self.fileURL = containerURL.appendingPathComponent(filename)
-        } else {
-            let fallback = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            self.fileURL = fallback.appendingPathComponent(filename)
-        }
+        let baseURL = Self.resolveContainerURL(appGroupID: appGroupID)
+        self.fileURL = baseURL.appendingPathComponent(filename)
+        self.lockURL = baseURL.appendingPathComponent("\(filename).lock")
     }
 
     public init(fileURL: URL) {
         self.fileURL = fileURL
+        self.lockURL = fileURL.appendingPathExtension("lock")
     }
 
     public func load() -> SharedDashboardSnapshot? {
+        withFileLock {
+            loadUnlocked()
+        }
+    }
+
+    public func save(_ snapshot: SharedDashboardSnapshot) {
+        withFileLock {
+            saveUnlocked(snapshot)
+        }
+    }
+
+    /// Re-validates the active session scope inside the same exclusive lock boundary as the
+    /// snapshot write so a delayed background response from an old Hub or pre-unpair session
+    /// can never overwrite a new Hub's snapshot or resurrect a cleared snapshot.
+    @discardableResult
+    public func saveIfScopeMatches(
+        _ snapshot: SharedDashboardSnapshot,
+        expectedOrigin: String,
+        expectedDeviceId: String,
+        currentCredentials: () -> HubCredentials?
+    ) -> Bool {
+        withFileLock {
+            let target = QuickAckScopeGuard.resolve(
+                expectedOrigin: expectedOrigin,
+                expectedDeviceId: expectedDeviceId,
+                activeCredentials: currentCredentials(),
+                cachedSnapshot: loadUnlocked()
+            )
+            switch target {
+            case .hub(let creds):
+                guard !snapshot.isDemoMode,
+                      snapshot.origin == creds.origin,
+                      snapshot.deviceId == creds.deviceId else {
+                    return false
+                }
+                saveUnlocked(snapshot)
+                return true
+            case .demo:
+                guard snapshot.isDemoMode, snapshot.origin == DemoHubClient.demoOrigin else {
+                    return false
+                }
+                saveUnlocked(snapshot)
+                return true
+            case .rejected:
+                return false
+            }
+        }
+    }
+
+    public func clear() {
+        withFileLock {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    private func loadUnlocked() -> SharedDashboardSnapshot? {
         guard let data = try? Data(contentsOf: fileURL) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(SharedDashboardSnapshot.self, from: data)
     }
 
-    public func save(_ snapshot: SharedDashboardSnapshot) {
+    private func saveUnlocked(_ snapshot: SharedDashboardSnapshot) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(snapshot) else { return }
@@ -150,7 +277,28 @@ public final class SharedSnapshotStore: @unchecked Sendable {
         try? data.write(to: fileURL, options: .atomic)
     }
 
-    public func clear() {
-        try? FileManager.default.removeItem(at: fileURL)
+    private func withFileLock<T>(_ body: () -> T) -> T {
+        SharedFileLock.withLock(inProcessLock: inProcessLock, lockURL: lockURL, body)
+    }
+}
+
+private enum SharedFileLock {
+    static func withLock<T>(inProcessLock: NSLock, lockURL: URL, _ body: () -> T) -> T {
+        inProcessLock.lock()
+        defer { inProcessLock.unlock() }
+
+        let dir = lockURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        if fd >= 0 {
+            _ = flock(fd, LOCK_EX)
+            defer {
+                _ = flock(fd, LOCK_UN)
+                close(fd)
+            }
+            return body()
+        }
+        return body()
     }
 }

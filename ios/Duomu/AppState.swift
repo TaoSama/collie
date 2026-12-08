@@ -33,6 +33,7 @@ final class AppState: ObservableObject {
 
     private let keychainStore = KeychainCredentialStore()
     private let snapshotStore = SharedSnapshotStore()
+    private let privacyStore = SharedPrivacyStore()
     private let stateEnteredStore = StateEnteredStore()
     private let hubClient = HubClient()
     private let demoClient = DemoHubClient()
@@ -76,9 +77,11 @@ final class AppState: ObservableObject {
         } else {
             self.preferences = AppPreferences()
         }
+        self.privacyStore.saveLockscreenPrivacy(self.preferences.lockscreenPrivacyEnabled)
 
         if let stored = keychainStore.load() {
             self.credentials = stored
+            self.sessionGeneration = 1
             self.syncStatus = .connecting
             if let cached = snapshotStore.load(), cached.origin == stored.origin, !cached.isDemoMode {
                 self.dashboard = cached.dashboard
@@ -134,6 +137,11 @@ final class AppState: ObservableObject {
         liveActivityManager.onActivityUpdateToken = { [weak self] tokenHex, activityId in
             guard let self else { return }
             self.apnsSyncManager.updateActivityUpdateToken(tokenHex, activityId: activityId)
+            Task { await self.syncAPNsTokens() }
+        }
+        liveActivityManager.onConfirmedNoActiveActivity = { [weak self] in
+            guard let self else { return }
+            self.apnsSyncManager.markNoActiveLiveActivity()
             Task { await self.syncAPNsTokens() }
         }
         liveActivityManager.startObservingTokens()
@@ -224,7 +232,7 @@ final class AppState: ObservableObject {
         dashboard = Dashboard()
         lastSyncAt = nil
 
-        await apnsSyncManager.beginNewSession()
+        await apnsSyncManager.activateSession(sessionGeneration)
         await requestNotificationsIfNeededAfterPairing()
         await syncNow(allowStartingLiveActivity: true)
         restartForegroundSyncLoops()
@@ -272,27 +280,36 @@ final class AppState: ObservableObject {
 
     func unpair() async {
         stopForegroundSyncLoops()
+        // Capture old session metadata and invalidate local session synchronously BEFORE the
+        // first `await` so late APNs/ActivityKit callbacks and in-flight quick-ack intents
+        // immediately observe the invalidated session and cannot re-register or restore snapshots.
+        let oldCreds = credentials
+        let oldGen = sessionGeneration
+        let wasDemo = isDemoMode
+
         sessionGeneration += 1
+        credentials = nil
+        isDemoMode = false
         highlightedDecisionId = nil
         highlightedPaneId = nil
-        if let creds = credentials, !isDemoMode {
-            await apnsSyncManager.unregisterAndReset(credentials: creds, transport: hubClient)
-            try? await hubClient.revokeDevice(creds)
-        } else {
-            await apnsSyncManager.unregisterAndReset(credentials: nil, transport: hubClient)
-        }
         keychainStore.clear()
         snapshotStore.clear()
         stateEnteredStore.clear()
-        await liveActivityManager.endAll(immediate: true)
-
-        credentials = nil
-        isDemoMode = false
         dashboard = Dashboard()
         lastSyncAt = nil
         syncStatus = .unpaired
         showSettings = false
         WidgetCenter.shared.reloadAllTimelines()
+
+        await apnsSyncManager.unregisterAndEndSession(
+            sessionID: oldGen,
+            credentials: wasDemo ? nil : oldCreds,
+            transport: hubClient
+        )
+        if let oldCreds, !wasDemo {
+            try? await hubClient.revokeDevice(oldCreds)
+        }
+        await liveActivityManager.endAll(immediate: true)
         showToast(String(localized: "toast.unpaired", defaultValue: "已解除配对并清除本机凭证"))
     }
 
@@ -510,9 +527,11 @@ final class AppState: ObservableObject {
     }
 
     func syncAPNsTokens(force: Bool = false) async {
-        guard !isDemoMode else { return }
+        guard !isDemoMode, let creds = credentials else { return }
+        let gen = sessionGeneration
         await apnsSyncManager.syncIfNeeded(
-            credentials: credentials,
+            sessionID: gen,
+            credentials: creds,
             transport: hubClient,
             alertsEnabled: preferences.remotePushEnabled,
             liveActivityEnabled: preferences.liveActivityEnabled,
@@ -628,6 +647,7 @@ final class AppState: ObservableObject {
     }
 
     private func persistPreferences() {
+        privacyStore.saveLockscreenPrivacy(preferences.lockscreenPrivacyEnabled)
         if let data = try? JSONEncoder().encode(preferences) {
             UserDefaults.standard.set(data, forKey: Self.prefsStorageKey)
         }

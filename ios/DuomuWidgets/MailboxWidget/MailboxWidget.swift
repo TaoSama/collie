@@ -7,6 +7,7 @@ struct MailboxEntry: TimelineEntry {
     let date: Date
     let configuration: MailboxWidgetConfigIntent
     let snapshot: SharedDashboardSnapshot?
+    let privacyLockscreen: Bool
 }
 
 struct MailboxTimelineProvider: AppIntentTimelineProvider {
@@ -22,18 +23,31 @@ struct MailboxTimelineProvider: AppIntentTimelineProvider {
                 privacyLockscreen: true,
                 syncStatus: .synced,
                 savedAt: Date()
-            )
+            ),
+            privacyLockscreen: true
         )
     }
 
     func snapshot(for configuration: MailboxWidgetConfigIntent, in context: Context) async -> MailboxEntry {
         let store = SharedSnapshotStore()
-        return MailboxEntry(date: Date(), configuration: configuration, snapshot: store.load())
+        let privacyStore = SharedPrivacyStore()
+        return MailboxEntry(
+            date: Date(),
+            configuration: configuration,
+            snapshot: store.load(),
+            privacyLockscreen: privacyStore.loadLockscreenPrivacy()
+        )
     }
 
     func timeline(for configuration: MailboxWidgetConfigIntent, in context: Context) async -> Timeline<MailboxEntry> {
         let store = SharedSnapshotStore()
-        let entry = MailboxEntry(date: Date(), configuration: configuration, snapshot: store.load())
+        let privacyStore = SharedPrivacyStore()
+        let entry = MailboxEntry(
+            date: Date(),
+            configuration: configuration,
+            snapshot: store.load(),
+            privacyLockscreen: privacyStore.loadLockscreenPrivacy()
+        )
         let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
         return Timeline(entries: [entry], policy: .after(nextUpdate))
     }
@@ -105,7 +119,7 @@ private struct MailboxWidgetView: View {
     }
 
     private func accessoryRectangularView(dashboard: Dashboard, counts: CompanionStatusCounts) -> some View {
-        let privacyLocked = entry.snapshot?.privacyLockscreen ?? true
+        let privacyLocked = entry.privacyLockscreen
         let bodyText = MailboxPrivacy.accessoryBodyText(dashboard: dashboard, privacyLockscreen: privacyLocked)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
