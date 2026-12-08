@@ -213,7 +213,7 @@ func (sp *Super) triggerTopicLocked(t *Trigger) string {
 // untagged ancestor that branches into another topic.
 func (sp *Super) fileQuotedLocked(named string, re *Quote, reID ...string) {
 	named = cleanTopic(named)
-	if !sp.topicsOnLocked() || named == "" {
+	if named == "" {
 		return
 	}
 	rawRef := ""

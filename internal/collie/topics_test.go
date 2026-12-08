@@ -14,22 +14,70 @@ import (
 	"time"
 )
 
-func readTopicsGolden(t *testing.T, name string) string {
+func topicsTestSuper(t *testing.T) *Super {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(topicsGoldenDir, name))
-	if err != nil {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	at := time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC)
+	sp.st.Workers = map[string]*Worker{"okr-w": {Name: "okr-w", Kind: "claude", Thread: mainThread, Task: "整理目标", Status: "working", CreatedAt: at}}
+	sp.st.Entries = []*Entry{
+		{ID: "e1", Role: "user", Thread: mainThread, Text: "帮我把话题和目标做出来", At: at},
+		{ID: "e2", Role: "collie", Thread: mainThread, Text: "好的，派 okr-w 去做", At: at.Add(time.Minute), Re: &Quote{Entry: "e1", Who: "user", Text: "帮我把话题和目标做出来"}},
+		{ID: "e3", Role: "event", Thread: mainThread, Text: "派出 okr-w", At: at.Add(2 * time.Minute), Ref: "okr-w", Tone: "spawn"},
+		{ID: "e4", Role: "event", Thread: mainThread, Text: "okr-w 回报：完成", At: at.Add(3 * time.Minute), Ref: "okr-w", Tone: "done"},
+		{ID: "e5", Role: "collie", Thread: mainThread, Text: "做完了，\n请看", At: at.Add(4 * time.Minute), Options: []string{"好", "再改"}},
+		{ID: "e6", Role: "collie", Thread: "t-other", Text: "另一件事", At: at.Add(5 * time.Minute)},
+	}
+	return sp
+}
+
+func topicsTestTriggers() []*Trigger {
+	at := time.Date(2026, 12, 6, 9, 40, 0, 0, time.UTC)
+	return []*Trigger{
+		{ID: "t1", Source: "chat", Thread: mainThread, Text: "继续", At: at, Action: "respond", Ref: "e1"},
+		{ID: "t2", Source: "worker", Thread: mainThread, From: "okr-w", Text: "okr-w 回报：完成", At: at, Action: "respond", Ref: "okr-w"},
+		{ID: "t3", Source: "webhook:ci", Thread: "t-other", Text: "build ok", At: at, Action: "candidate"},
+	}
+}
+
+func topicsPromptOutputs(t *testing.T, sp *Super) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(sp.routerDir(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, wb := range []bool{false, true} {
+		sp.s.ext = &extHost{sets: map[string]ExtSetting{featureWorkbench: {Enabled: wb}}}
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		suffix := map[bool]string{false: "", true: "_wb"}[wb]
+		out["router"+suffix+".md"] = read("ROUTER.md")
+		out["messages"+suffix+".md"] = read(filepath.Join("memory", "messages.md"))
+		out["dream"+suffix+".txt"] = sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
+	}
+	sp.s.ext = nil
+	legacy := filepath.Join(sp.routerDir(), "memory.md")
+	if err := os.WriteFile(legacy, []byte("old memory\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	out["dream_legacy.txt"] = sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
+	list := topicsTestTriggers()
+	out["delivery_single.txt"] = sp.deliveryPrompt(routerName, "/opt/bin/collie", list[:1], larkDelivery{}, false, 120)
+	out["delivery_worker.txt"] = sp.deliveryPrompt(routerName, "/opt/bin/collie", list[1:2], larkDelivery{}, false, 120)
+	out["delivery_batch.txt"] = sp.deliveryPrompt(routerName, "/opt/bin/collie", list, larkDelivery{}, false, 120)
+	out["delivery_to_worker.txt"] = sp.deliveryPrompt("okr-w", "/opt/bin/collie", list[:1], larkDelivery{}, false, 120)
+	return out
 }
 
-func setTopics(sp *Super, on bool) {
-	sp.mu.Lock()
-	sp.st.Settings.TopicsGoals = on
-	sp.mu.Unlock()
-}
-
-// giveTopics puts saved topics on the fixture, as if the setting had been on.
+// giveTopics puts saved topics on the fixture.
 func giveTopics(sp *Super) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -41,46 +89,9 @@ func giveTopics(sp *Super) {
 	sp.st.Workers["okr-w"].Topic = "话题目标"
 }
 
-// Off, every prompt is byte for byte what the code before the setting wrote,
-// with or without topics saved while it was on.
-func TestTopicsOffPromptsMatchMain(t *testing.T) {
-	for _, saved := range []bool{false, true} {
-		sp := topicsGoldenSuper(t)
-		if saved {
-			giveTopics(sp)
-		}
-		got := topicsGoldenOutputs(t, sp)
-		if len(got) != 11 {
-			t.Fatalf("rendered %d outputs", len(got))
-		}
-		for name, body := range got {
-			if want := readTopicsGolden(t, name); body != want {
-				t.Errorf("saved topics %v: %s differs from main\n--- got\n%s\n--- want\n%s", saved, name, body, want)
-			}
-		}
-	}
-	// The fixture's dates age out of the 24h active topics window; recent
-	// topics saved while on must still stay out of messages.md while off.
-	sp := topicsGoldenSuper(t)
-	giveTopics(sp)
-	sp.mu.Lock()
-	for _, e := range sp.st.Entries {
-		e.At = time.Now().Add(-time.Minute)
-	}
-	sp.mu.Unlock()
-	sp.ensureMemory() // writes messages.md
-	b, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(b), "Active topics") || strings.Contains(string(b), "[topic:") {
-		t.Fatalf("off, recent saved topics reached messages.md:\n%s", b)
-	}
-}
-
-// On, the prompts are main's plus the topics pieces, and nothing else changes.
-func TestTopicsOnPromptsAddOnlyTheirPieces(t *testing.T) {
-	sp := topicsGoldenSuper(t)
+// Prompts always include the topics and goals pieces without any hub toggle.
+func TestTopicsPromptsAlwaysIncludeTopicsAndGoals(t *testing.T) {
+	sp := topicsTestSuper(t)
 	giveTopics(sp)
 	now := time.Now()
 	sp.mu.Lock()
@@ -90,16 +101,12 @@ func TestTopicsOnPromptsAddOnlyTheirPieces(t *testing.T) {
 	sp.st.Entries[5].Topic = "另一件事"
 	sp.st.Entries[5].Thread = mainThread
 	sp.mu.Unlock()
-	setTopics(sp, true)
-	got := topicsGoldenOutputs(t, sp)
+	got := topicsPromptOutputs(t, sp)
 
 	piece := strings.ReplaceAll(routerTopicsDoc, "{{BIN}}", "collie")
 	for _, name := range []string{"router.md", "router_wb.md"} {
 		if strings.Count(got[name], piece) != 1 || strings.Contains(got[name], "{{") {
 			t.Fatalf("%s lacks the topics manual or has a placeholder left", name)
-		}
-		if strings.Replace(got[name], piece, "", 1) != readTopicsGolden(t, name) {
-			t.Fatalf("%s changed beyond the topics manual", name)
 		}
 	}
 	mustInclude(t, got["router.md"], "reply --topic", "spawn --topic", "memory/okr.md", "（话题：TITLE）", "okr-done.md")
@@ -113,24 +120,19 @@ func TestTopicsOnPromptsAddOnlyTheirPieces(t *testing.T) {
 	if strings.Count(got["delivery_batch.txt"], "[topic: ") != 2 || strings.Contains(got["delivery_batch.txt"], "t-other · webhook:ci · [topic") {
 		t.Fatalf("batch topics:\n%s", got["delivery_batch.txt"])
 	}
-	for _, name := range []string{"delivery_single.txt", "delivery_worker.txt", "delivery_batch.txt"} {
-		if strings.ReplaceAll(got[name], " · [topic: 话题目标]", "") != readTopicsGolden(t, name) {
-			t.Fatalf("%s changed beyond the topic tag", name)
-		}
-	}
-	if got["delivery_to_worker.txt"] != readTopicsGolden(t, "delivery_to_worker.txt") {
+	if strings.Contains(got["delivery_to_worker.txt"], "[topic:") {
 		t.Fatal("a worker's delivery has no topics")
 	}
 
 	for name, n := range map[string]string{"dream.txt": "7", "dream_wb.txt": "8"} {
 		step := "\n" + strings.ReplaceAll(dreamParts["okr-step"], "{{N}}", n)
-		if !strings.Contains(got[name], step+"\n\nThen write") || strings.Replace(got[name], step, "", 1) != readTopicsGolden(t, name) {
-			t.Fatalf("%s: goals step %s missing or other text changed:\n%s", name, n, got[name])
+		if !strings.Contains(got[name], step+"\n\nThen write") {
+			t.Fatalf("%s: goals step %s missing:\n%s", name, n, got[name])
 		}
 	}
 	legacyStep := "\n" + strings.ReplaceAll(dreamParts["okr-step"], "{{N}}", "7")
-	if !strings.Contains(got["dream_legacy.txt"], legacyStep) || strings.Replace(got["dream_legacy.txt"], legacyStep, "", 1) != readTopicsGolden(t, "dream_legacy.txt") {
-		t.Fatalf("legacy dream: goals step missing or other text changed:\n%s", got["dream_legacy.txt"])
+	if !strings.Contains(got["dream_legacy.txt"], legacyStep) {
+		t.Fatalf("legacy dream: goals step missing:\n%s", got["dream_legacy.txt"])
 	}
 }
 
@@ -154,166 +156,103 @@ func topicsAPI(t *testing.T, sp *Super) func(method, path string, body any) *htt
 	}
 }
 
-// Switching in either direction from the settings page rewrites the manual and
-// asks a running Collie to read it again, without a restart.
-func TestTopicsToggleRewritesManualAndAsksReread(t *testing.T) {
-	sp := topicsGoldenSuper(t)
+// Old saved settings containing "topics_goals": false are ignored and topics/goals stay on.
+func TestTopicsLegacyFalseSettingStaysOn(t *testing.T) {
+	sp := topicsTestSuper(t)
 	call := topicsAPI(t, sp)
-	if err := sp.writeRouterFiles(); err != nil {
+	var st Settings
+	if err := json.Unmarshal([]byte(`{"router_kind":"claude","topics_goals":false}`), &st); err != nil {
 		t.Fatal(err)
 	}
-	sp.routerReadsFresh() // a session has read it
-	manual := filepath.Join(sp.routerDir(), "ROUTER.md")
-	messages := filepath.Join(sp.memDir(), "messages.md")
-	toggle := func(on bool) *Trigger {
-		t.Helper()
-		sp.mu.Lock()
-		ns := sp.st.Settings
-		sp.mu.Unlock()
-		ns.TopicsGoals = on
-		if res := call("POST", "/api/super/settings", map[string]any{"settings": ns}); res.Code != http.StatusOK {
-			t.Fatalf("settings: %d %s", res.Code, res.Body)
-		}
-		if !strings.Contains(call("GET", "/api/super/settings", nil).Body.String(), `"topics_goals":true`) == on {
-			t.Fatal("settings do not report the switch")
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			sp.mu.Lock()
-			trig := sp.rereadTrig
-			sp.mu.Unlock()
-			b, _ := os.ReadFile(manual)
-			if trig != nil && strings.Contains(string(b), "spawn --topic") == on {
-				return trig
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("on=%v: manual not rewritten or no reread asked", on)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+	if res := call("POST", "/api/super/settings", map[string]any{"settings": map[string]any{"router_kind": "claude", "topics_goals": false}}); res.Code != http.StatusOK {
+		t.Fatalf("settings: %d %s", res.Code, res.Body)
 	}
-	trig := toggle(true)
-	if trig.Status != "queued" || !strings.Contains(trig.Text, "ROUTER.md changed") {
-		t.Fatalf("reread trigger: %+v", trig)
+	if strings.Contains(call("GET", "/api/super/settings", nil).Body.String(), `"topics_goals"`) {
+		t.Fatal("settings still expose topics_goals")
 	}
-	snap := sp.s.superState(context.Background())
-	if !snap.TopicsGoals {
-		t.Fatal("snapshot does not show the switch")
-	}
-	sp.routerReadsFresh() // Collie read the new manual
 	giveTopics(sp)
-	sp.writeMessages()
-	if b, _ := os.ReadFile(messages); !strings.Contains(string(b), "[topic: 话题目标]") {
-		t.Fatalf("messages.md while on:\n%s", b)
+	if v := sp.s.superState(context.Background()); len(v.Topics) == 0 {
+		t.Fatal("snapshot dropped topics")
 	}
-
-	again := toggle(false)
-	if again == trig || again.Status != "queued" {
-		t.Fatal("switching off asks no fresh reread")
+	if res := call("GET", "/api/super/topic?name=话题目标", nil); res.Code != http.StatusOK {
+		t.Fatalf("topic read: %d %s", res.Code, res.Body)
 	}
-	if b, _ := os.ReadFile(manual); string(b) != readTopicsGolden(t, "router.md") {
-		t.Fatal("switched off, the manual is not main's")
-	}
-	if b, _ := os.ReadFile(messages); string(b) != readTopicsGolden(t, "messages.md") {
-		t.Fatalf("switched off, messages.md is not main's:\n%s", b)
-	}
-	snap = sp.s.superState(context.Background())
-	if snap.TopicsGoals || snap.Topics != nil {
-		t.Fatal("switched off, the snapshot still shows topics")
-	}
-	// The data stays for when it is on again.
-	sp.mu.Lock()
-	kept := sp.st.Entries[0].Topic == "话题目标" && sp.st.Workers["okr-w"].Topic == "话题目标"
-	sp.mu.Unlock()
-	if !kept {
-		t.Fatal("switching off dropped saved topics")
-	}
-	if res := call("GET", "/api/super/topic?name=话题目标", nil); res.Code != http.StatusNotFound {
-		t.Fatalf("topic read while off: %d", res.Code)
+	if res := call("GET", "/api/super/memory?area=goals", nil); res.Code != http.StatusOK {
+		t.Fatalf("goals read: %d %s", res.Code, res.Body)
 	}
 }
 
 func TestTopicsFollowRepliesWorkersAndQuotes(t *testing.T) {
-	for _, on := range []bool{true, false} {
-		sp := topicsGoldenSuper(t)
-		setTopics(sp, on)
-		want := func(s string) string {
-			if on {
-				return s
-			}
-			return ""
-		}
-		// Collie names a topic answering the human: both are filed under it.
-		e, _, err := sp.reply("", "收到", "e1", nil, false, nil, nil, "", "", "  话题\n目标 ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		sp.mu.Lock()
-		human := sp.memEntryLocked("e1").Topic
-		sp.mu.Unlock()
-		if e.Topic != want("话题 目标") || human != want("话题 目标") {
-			t.Fatalf("on=%v: reply %q human %q", on, e.Topic, human)
-		}
-		// A reply without --topic to a message takes its topic.
-		e2, _, _ := sp.reply("", "补充", e.ID, nil, false, nil, nil, "", "", "")
-		// The human answering that message too.
-		sp.mu.Lock()
-		said, _, err := sp.sayLocked("好", e2.ID, "", "")
-		sp.mu.Unlock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if e2.Topic != want("话题 目标") || said.Topic != want("话题 目标") {
-			t.Fatalf("on=%v: inherited %q / %q", on, e2.Topic, said.Topic)
-		}
+	sp := topicsTestSuper(t)
+	// Collie names a topic answering the human: both are filed under it.
+	e, _, err := sp.reply("", "收到", "e1", nil, false, nil, nil, "", "", "  话题\n目标 ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	human := sp.memEntryLocked("e1").Topic
+	sp.mu.Unlock()
+	if e.Topic != "话题 目标" || human != "话题 目标" {
+		t.Fatalf("reply %q human %q", e.Topic, human)
+	}
+	// A reply without --topic to a message takes its topic.
+	e2, _, _ := sp.reply("", "补充", e.ID, nil, false, nil, nil, "", "", "")
+	// The human answering that message too.
+	sp.mu.Lock()
+	said, _, err := sp.sayLocked("好", e2.ID, "", "")
+	sp.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2.Topic != "话题 目标" || said.Topic != "话题 目标" {
+		t.Fatalf("inherited %q / %q", e2.Topic, said.Topic)
+	}
 
-		// A worker spawned under a topic: its events carry it, and so does a
-		// reply to its report.
-		none := ""
-		w, started, err := sp.Spawn(SpawnSpec{Kind: "claude", Cwd: "/", Task: "做目标页", Name: "goal-w", Alias: &none, Topic: "目标页"})
-		if err != nil {
-			t.Fatal(err)
+	// A worker spawned under a topic: its events carry it, and so does a
+	// reply to its report.
+	none := ""
+	w, started, err := sp.Spawn(SpawnSpec{Kind: "claude", Cwd: "/", Task: "做目标页", Name: "goal-w", Alias: &none, Topic: "目标页"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := sp.Report(context.Background(), "goal-w", "做完了"); err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	var spawned, reported *Entry
+	for _, x := range sp.st.Entries {
+		if x.Ref == "goal-w" && x.Tone == "spawn" {
+			spawned = x
 		}
-		<-started
-		if err := sp.Report(context.Background(), "goal-w", "做完了"); err != nil {
-			t.Fatal(err)
+		if x.Ref == "goal-w" && x.Tone == "done" {
+			reported = x
 		}
-		sp.mu.Lock()
-		var spawned, reported *Entry
-		for _, x := range sp.st.Entries {
-			if x.Ref == "goal-w" && x.Tone == "spawn" {
-				spawned = x
-			}
-			if x.Ref == "goal-w" && x.Tone == "done" {
-				reported = x
-			}
-		}
-		report := sp.st.Triggers[len(sp.st.Triggers)-1]
-		wTopic := w.Topic
-		sp.mu.Unlock()
-		if wTopic != want("目标页") || spawned == nil || spawned.Topic != want("目标页") || reported == nil || reported.Topic != want("目标页") {
-			t.Fatalf("on=%v: worker %q spawn %+v report %+v", on, wTopic, spawned, reported)
-		}
-		e3, _, _ := sp.reply("", "看过了", report.ID, nil, false, nil, nil, "", "", "")
-		if e3.Topic != want("目标页") {
-			t.Fatalf("on=%v: reply to a report has topic %q", on, e3.Topic)
-		}
+	}
+	report := sp.st.Triggers[len(sp.st.Triggers)-1]
+	wTopic := w.Topic
+	sp.mu.Unlock()
+	if wTopic != "目标页" || spawned == nil || spawned.Topic != "目标页" || reported == nil || reported.Topic != "目标页" {
+		t.Fatalf("worker %q spawn %+v report %+v", wTopic, spawned, reported)
+	}
+	e3, _, _ := sp.reply("", "看过了", report.ID, nil, false, nil, nil, "", "", "")
+	if e3.Topic != "目标页" {
+		t.Fatalf("reply to a report has topic %q", e3.Topic)
 	}
 }
 
 func TestTopicsEmptyAndReadAPI(t *testing.T) {
-	sp := topicsGoldenSuper(t)
+	sp := topicsTestSuper(t)
 	call := topicsAPI(t, sp)
 	sp.mu.Lock()
 	sp.st.Entries, sp.st.Workers = nil, map[string]*Worker{}
 	sp.mu.Unlock()
-	setTopics(sp, true)
 	sp.ensureMemory()
 	if b, _ := os.ReadFile(filepath.Join(sp.memDir(), "messages.md")); strings.Contains(string(b), "Active topics") {
 		t.Fatal("no topics, yet an active topics line")
 	}
-	if v := sp.s.superState(context.Background()); !v.TopicsGoals || v.Topics != nil {
-		t.Fatalf("empty snapshot: %v %v", v.TopicsGoals, v.Topics)
+	if v := sp.s.superState(context.Background()); v.Topics != nil {
+		t.Fatalf("empty snapshot: %v", v.Topics)
 	}
 	res := call("GET", "/api/super/topic?name=无", nil)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"entries":[]`) {
@@ -342,8 +281,7 @@ func TestTopicsEmptyAndReadAPI(t *testing.T) {
 }
 
 func TestTopicViewsStateAndColors(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	at := time.Now()
 	sp.mu.Lock()
 	sp.st.Entries = nil
@@ -389,15 +327,11 @@ func TestReplyAndSpawnTopicFlags(t *testing.T) {
 	}
 }
 
-// The 目标 tab reads memory/okr.md and okr-done.md, only while on.
-func TestGoalsAPIFollowsSetting(t *testing.T) {
-	sp := topicsGoldenSuper(t)
+// The 目标 tab always reads memory/okr.md and okr-done.md.
+func TestGoalsAPIAlwaysEnabled(t *testing.T) {
+	sp := topicsTestSuper(t)
 	call := topicsAPI(t, sp)
 	sp.ensureMemory()
-	if res := call("GET", "/api/super/memory?area=goals", nil); res.Code != http.StatusNotFound {
-		t.Fatalf("goals while off: %d %s", res.Code, res.Body)
-	}
-	setTopics(sp, true)
 	var got struct{ Files []memFile }
 	res := call("GET", "/api/super/memory?area=goals", nil)
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil || len(got.Files) != 0 {
@@ -412,17 +346,12 @@ func TestGoalsAPIFollowsSetting(t *testing.T) {
 	if res.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("goal files must not be cached")
 	}
-	setTopics(sp, false)
-	if res := call("GET", "/api/super/memory?area=goals", nil); res.Code != http.StatusNotFound {
-		t.Fatalf("goals after switching off: %d", res.Code)
-	}
 }
 
 // A topic with an older worker still running and a newer one done is in
 // progress, whatever order the workers map gives.
 func TestTopicStateWithSeveralWorkers(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	at := time.Now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -442,9 +371,8 @@ func TestTopicStateWithSeveralWorkers(t *testing.T) {
 // A topic read shows memory's copy of an entry: one removed after it was
 // saved stays out. It is never cached.
 func TestTopicReadUsesMemoryOverSavedCopies(t *testing.T) {
-	sp := topicsGoldenSuper(t)
+	sp := topicsTestSuper(t)
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 	sp.reply("", "留着", "", nil, false, nil, nil, "", "", "撤回")
 	gone, _, _ := sp.reply("", "撤掉", "", nil, false, nil, nil, "", "", "撤回")
 	sp.flush()
@@ -464,9 +392,8 @@ func TestTopicReadUsesMemoryOverSavedCopies(t *testing.T) {
 // Goal files: regular files inside memory/ only, bounded, and a read error
 // is an error, not an empty file.
 func TestGoalFilesStayInsideMemory(t *testing.T) {
-	sp := topicsGoldenSuper(t)
+	sp := topicsTestSuper(t)
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 	sp.ensureMemory()
 	outside := filepath.Join(t.TempDir(), "secret")
 	os.WriteFile(outside, []byte("secret"), 0o600)

@@ -199,7 +199,6 @@ test("redrawing #ptx-bar preserves .ptx-chips scrollLeft and .ptx-bar-panel scro
     api: async () => ({ files: [], entries: [] }),
     renderTaskPanel() {}, markProgrammaticScroll() {},
     sup: {
-      topics_goals: true,
       topics: [
         { name: "话题甲", state: "doing", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },
         { name: "话题乙", state: "doing", count: 1, last_chat_at: "2026-12-08T10:05:00Z" },

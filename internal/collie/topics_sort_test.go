@@ -8,8 +8,7 @@ import (
 )
 
 func TestTopicViewsIgnoreBackgroundEventsForLastChatAtAndOrder(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 	sp.mu.Lock()
@@ -44,8 +43,7 @@ func TestTopicViewsIgnoreBackgroundEventsForLastChatAtAndOrder(t *testing.T) {
 }
 
 func TestTopicViewsDeterministicTieBreakerAndHeldPending(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 	heldEntry := &Entry{
@@ -89,8 +87,7 @@ func TestTopicViewsDeterministicTieBreakerAndHeldPending(t *testing.T) {
 }
 
 func TestTopicColorFixedByNameAcrossWindowEviction(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 	names := []string{"主题一", "主题二", "主题三", "主题四", "主题五", "主题六", "主题七", "主题八"}
@@ -122,8 +119,7 @@ func TestTopicColorFixedByNameAcrossWindowEviction(t *testing.T) {
 }
 
 func TestTopicLastChatAtSurvivesMemoryTrimRestartRetagAndDelete(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	zChatAt := base.Add(2 * time.Minute)
 	aChatAt := base.Add(1 * time.Minute)
@@ -172,7 +168,6 @@ func TestTopicLastChatAtSurvivesMemoryTrimRestartRetagAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restarted.db.Close()
-	setTopics(restarted, true)
 	restarted.mu.Lock()
 	afterRestart := restarted.topicViewsLocked(nil)
 	restarted.mu.Unlock()
@@ -224,8 +219,7 @@ func TestTopicLastChatAtSurvivesMemoryTrimRestartRetagAndDelete(t *testing.T) {
 }
 
 func TestTopicLastChatAtSurvivesRepeatedCacheEvictionAndDBError(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	aChatAt := base.Add(10 * time.Second)
 	zChatAt := aChatAt.Add(time.Nanosecond) // 1ns newer than a

@@ -123,7 +123,6 @@ collieApp.register(function* (shared) {
     const adv = form.querySelector(".set-adv");
     const leaderBtn = form.querySelector("#leader-mode-switch");
     const leaderLimit = form.querySelector("#leader-max-children");
-    const topicsBtn = form.querySelector("#topics-goals-switch");
     const active = document.activeElement;
     let focus = null;
     if (active && form.contains?.(active) && (active.id || active.name)) {
@@ -134,7 +133,6 @@ collieApp.register(function* (shared) {
       advOpen: !!adv?.open,
       leaderOn: leaderBtn ? leaderBtn.getAttribute("aria-checked") === "true" : null,
       leaderLimit: leaderLimit ? leaderLimit.value : null,
-      topicsOn: topicsBtn ? topicsBtn.getAttribute("aria-checked") === "true" : null,
       focus,
     };
   }
@@ -181,8 +179,6 @@ collieApp.register(function* (shared) {
         if (snap.leaderLimit !== null) leaderLimit.value = snap.leaderLimit;
       }
     }
-    const topicsBtn = form.querySelector("#topics-goals-switch");
-    if (topicsBtn && snap.topicsOn !== null) topicsBtn.setAttribute("aria-checked", String(snap.topicsOn));
     if (snap.focus) {
       const target = (snap.focus.id && form.querySelector(`#${snap.focus.id}`))
         || (snap.focus.name && (form[snap.focus.name] || form.querySelector(`[name="${snap.focus.name}"]`)));

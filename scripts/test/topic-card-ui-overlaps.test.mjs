@@ -251,7 +251,7 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
       { name: "Topic B", color: 1, state: "doing", count: 1, latest: iso(2) },
     ];
     const slots = [{ id: "u", label: "Usage", state: "ready", status: { items: [{ id: "g", brand: "gemini", label: "Gemini", value: "96%", tone: "ok" }], mobile: "Gemini 96%" }, detail: { title: "Usage", sections: [] } }];
-    const p = (d) => ({ ...d, topics_goals: true, topics, entries, router: { ...(d.router || {}), status: "working", human_turn: true, effort: "medium", context: 26 }, pending: [{ id: "e2", at: iso(10), summary: "Pick one", options: ["Yes", "No"] }], pinned: [{ id: "e1", at: iso(12), summary: "Check overlap" }] });
+    const p = (d) => ({ ...d, topics, entries, router: { ...(d.router || {}), status: "working", human_turn: true, effort: "medium", context: 26 }, pending: [{ id: "e2", at: iso(10), summary: "Pick one", options: ["Yes", "No"] }], pinned: [{ id: "e1", at: iso(12), summary: "Check overlap" }] });
     const oe = window.EventSource?.prototype?.emit;
     if (oe) window.EventSource.prototype.emit = function(tp, d) { return oe.call(this, tp, tp === "super" && d ? p(d) : d); };
     window.fetch = async (u, i) => {

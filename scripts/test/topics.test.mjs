@@ -1,5 +1,5 @@
-// Topics and goals (新版任务浮层与话题): off it changes nothing on the page,
-// on it adds the 目标 tab, the topic bar and topic chips without dots.
+// Topics and goals (话题与目标): always on, adding the 目标 tab,
+// the topic bar and topic chips without dots.
 // node --test scripts/test/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,24 +13,7 @@ const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchPa
 for (const file of ["icons.js", "tasks.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
 const { collieTasks: tasks, collieTopics: T } = ctx.window;
 
-// The task tabs as main drew them, before the setting existed.
-function mainTabsHTML(tab, activeCount, doneCount) {
-  return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="任务视图">
-      ${[["active", "进行中", activeCount], ["done", "今日完成", doneCount]].map(([key, label, count]) => {
-        const selected = tab === key;
-        return `<button type="button" id="tp-tab-${key}" data-task-tab="${key}" role="tab" aria-controls="tp-content" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"${selected ? ' class="on"' : ""}>${label}${count == null ? "" : " " + count}</button>`;
-      }).join("")}
-    </div></div>`;
-}
-
-test("off: the task tabs are exactly main's", () => {
-  for (const [tab, a, d] of [["active", 6, 2], ["done", null, undefined], ["active", 0, 0]]) {
-    assert.equal(tasks.tabsHTML(tab, a, d), mainTabsHTML(tab, a, d));
-    assert.equal(tasks.tabsHTML(tab, a, d, null), mainTabsHTML(tab, a, d));
-  }
-});
-
-test("on: 目标 comes before 进行中 and 今日完成", () => {
+test("task tabs: 目标 comes before 进行中 and 今日完成", () => {
   const html = tasks.tabsHTML("active", 6, 2, { count: 9, html: "" });
   const labels = [...html.matchAll(/data-task-tab="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(labels, [["goals", "目标 9"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
@@ -118,15 +101,13 @@ function settingsFixture() {
   return exports.leaderSettingsHTML;
 }
 
-test("settings: the switch is the second under 实验性功能, labelled only 新版任务浮层与话题, off by default", () => {
+test("settings: 实验性功能 only shows Leader 模式 (no topics-goals toggle)", () => {
   const render = settingsFixture();
-  const off = render({}), on = render({}, true);
-  const switches = [...off.matchAll(/role="switch"[^>]*/g)].map((m) => m[0]);
-  assert.equal(switches.length, 2);
-  assert.match(off, /实验性功能[\s\S]*id="leader-mode-switch"[\s\S]*id="topics-goals-switch"/);
-  assert.match(off, /<span id="topics-switch-label">新版任务浮层与话题<\/span>/);
-  assert.match(off, /id="topics-goals-switch"[^>]*\s+aria-checked="false"/);
-  assert.match(on, /id="topics-goals-switch"[^>]*\s+aria-checked="true"/);
+  const html = render({});
+  const switches = [...html.matchAll(/role="switch"[^>]*/g)].map((m) => m[0]);
+  assert.equal(switches.length, 1);
+  assert.match(html, /实验性功能[\s\S]*id="leader-mode-switch"/);
+  assert.doesNotMatch(html, /topics-goals-switch|topics-switch-label|新版任务浮层与话题/);
 });
 
 test("wash toggle button uses droplet/droplet-off icons and clear 底色 labels", () => {
