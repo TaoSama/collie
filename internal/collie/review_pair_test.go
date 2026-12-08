@@ -146,3 +146,79 @@ func TestReviewPairingReusableBrowserOnlyExpiryAndCap(t *testing.T) {
 		t.Fatalf("expired review pair = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestReviewPairingEvictionRevokesPushAndNeverReusesID(t *testing.T) {
+	now := time.Unix(1770000000, 0).UTC()
+	t.Setenv("COLLIE_REVIEW_PAIR_CODE", "REVIEW2026EVICT")
+	t.Setenv("COLLIE_REVIEW_PAIR_EXPIRES", now.Add(24*time.Hour).Format(time.RFC3339))
+	t.Setenv("COLLIE_REVIEW_PAIR_MAX_DEVICES", "2")
+
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	fr := withAPNSRelay(t, sp, "", "")
+	sp.s.auths = newAuth(sp.db, "master")
+	sp.s.auths.nowFn = func() time.Time { return now }
+	sp.s.auths.onRevoke = sp.s.revokeDevice
+	routes := sp.s.Routes()
+
+	pair := func(name string) (string, string) {
+		b, _ := json.Marshal(map[string]any{
+			"code": "REVIEW2026EVICT", "kind": "browser", "name": name, "os": "ios", "want_token": true,
+		})
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/pair", bytes.NewReader(b)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pair %s = %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out["id"].(string), out["token"].(string)
+	}
+
+	// Pair device 1 and register APNs alert + Live Activity tokens.
+	id1, tok1 := pair("Reviewer iPhone")
+	if !strings.HasPrefix(id1, "review-") {
+		t.Fatalf("review device ID should be non-reusable review-*, got %q", id1)
+	}
+	regBody, _ := json.Marshal(map[string]any{
+		"device_token":                 strings.Repeat("11", 32),
+		"activity_push_to_start_token": strings.Repeat("22", 64),
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(regBody))
+	req.Header.Set("Authorization", "Bearer "+tok1)
+	rec := httptest.NewRecorder()
+	routes.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || sp.apns.get(id1) == nil {
+		t.Fatalf("register device 1 APNs failed: %d", rec.Code)
+	}
+
+	// Pair device 2 and device 3 (same name as device 1) -> evicts device 1.
+	now = now.Add(time.Minute)
+	id2, _ := pair("Reviewer iPhone")
+	now = now.Add(time.Minute)
+	id3, _ := pair("Reviewer iPhone")
+	if id1 == id2 || id1 == id3 || id2 == id3 {
+		t.Fatalf("review device IDs were reused: %q %q %q", id1, id2, id3)
+	}
+
+	// Evicted device 1 MUST be removed from APNs memory and SQLite immediately.
+	if sp.apns.get(id1) != nil || sp.apns.hasAlert() || sp.apns.hasLiveActivity() {
+		t.Fatalf("evicted review device %q still has APNs registration", id1)
+	}
+	var dbCount int
+	_ = sp.db.QueryRow(`SELECT COUNT(*) FROM apns_tokens WHERE device=?`, id1).Scan(&dbCount)
+	if dbCount != 0 {
+		t.Fatalf("evicted review device %q left %d rows in apns_tokens", id1, dbCount)
+	}
+
+	// Broadcasting a decision sends 0 APNs pushes to the evicted device.
+	sp.mu.Lock()
+	sp.addEntryReplyLocked("collie", mainThread, "审批项", "", "", nil, nil, true)
+	sp.mu.Unlock()
+	sp.notifyAt = time.Time{}
+	sp.sendNotifications()
+	sp.syncAPNSLiveActivity()
+	time.Sleep(50 * time.Millisecond)
+	if got := fr.take(); len(got) != 0 {
+		t.Fatalf("evicted review device still received %d APNs pushes: %+v", len(got), got)
+	}
+}

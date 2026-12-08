@@ -14,6 +14,27 @@ import (
 	"github.com/TaoSama/collie/internal/apns"
 )
 
+// apnsSafeAlertBody constructs a privacy-safe APNs alert body.
+// Even when privacy_lockscreen is false, raw Entry.Text / screen contents are
+// never forwarded to third-party APNs or relays: only the concise task title
+// and status/choice line are sent.
+func apnsSafeAlertBody(n pushNote, privacy bool) string {
+	if privacy {
+		if strings.HasPrefix(n.Hash, "#/d/") {
+			return "有新的待确认事项 · 打开 Duomu 处理"
+		}
+		return "有新的任务状态更新 · 打开 Duomu 查看"
+	}
+	if n.Tag == toneRemind {
+		return "有待确认事项等待处理 · 打开 Duomu 查看"
+	}
+	line := clip(firstLine(n.Body), 140)
+	if line == "" {
+		return "打开 Duomu 查看最新状态"
+	}
+	return line
+}
+
 func (ap *apnsPush) deliverAlert(ctx context.Context, reg apnsReg, n pushNote) error {
 	if !ap.enabled() || reg.DeviceToken == "" {
 		return errors.New("apns device token unavailable")
@@ -22,14 +43,7 @@ func (ap *apnsPush) deliverAlert(ctx context.Context, reg apnsReg, n pushNote) e
 	if title == "" {
 		title = pushTitle
 	}
-	body := clip(n.Body, 240)
-	if reg.PrivacyLockscreen {
-		if strings.HasPrefix(n.Hash, "#/d/") {
-			body = "有新的待确认事项 · 打开 Duomu 处理"
-		} else {
-			body = "有新的任务状态更新 · 打开 Duomu 查看"
-		}
-	}
+	body := apnsSafeAlertBody(n, reg.PrivacyLockscreen)
 	collapseID := ""
 	if n.Tag != "" {
 		collapseID = pushTopic(n.Tag)
@@ -98,7 +112,7 @@ func (ap *apnsPush) broadcastAlerts(ctx context.Context, notes []pushNote) {
 				err := ap.deliverAlert(dctx, r, n)
 				cancel()
 				if err != nil {
-					log.Printf("apns alert to %s: %v", r.ID, err)
+					log.Printf("apns alert to %s: %v", r.ID, apns.RedactTokens(err.Error()))
 					cur := ap.get(r.ID)
 					if cur == nil || cur.DeviceToken == "" {
 						return
@@ -110,9 +124,9 @@ func (ap *apnsPush) broadcastAlerts(ctx context.Context, notes []pushNote) {
 	wg.Wait()
 }
 
-func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.LiveEvent, state apns.LiveState, startAlert *apns.AlertData) error {
+func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.LiveEvent, state apns.LiveState, startAlert *apns.AlertData) (apns.RelayResponse, error) {
 	if !ap.enabled() {
-		return errors.New("apns disabled")
+		return apns.RelayResponse{Status: 503, Error: "apns disabled"}, errors.New("apns disabled")
 	}
 	var tok, tokKind string
 	switch event {
@@ -121,10 +135,10 @@ func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.Liv
 	case apns.LiveEventUpdate, apns.LiveEventEnd:
 		tok, tokKind = reg.ActivityUpdateToken, "update"
 	default:
-		return fmt.Errorf("unknown live event %q", event)
+		return apns.RelayResponse{Status: 400, Error: "unknown live event"}, fmt.Errorf("unknown live event %q", event)
 	}
 	if tok == "" {
-		return errors.New("missing live activity token")
+		return apns.RelayResponse{Status: 400, Error: "missing live activity token"}, errors.New("missing live activity token")
 	}
 	now := ap.now()
 	payloadState := state
@@ -133,6 +147,8 @@ func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.Liv
 		payloadState.Title = ""
 		payloadState.Summary = ""
 		payloadState.Route = ""
+		payloadState.DecisionID = ""
+		payloadState.CanAcknowledge = false
 	}
 	live := &apns.LiveData{
 		Event:        event,
@@ -177,7 +193,7 @@ func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.Liv
 	} else if err == nil && event == apns.LiveEventEnd {
 		ap.clearInvalidToken(reg.ID, "update", tok)
 	}
-	return err
+	return res, err
 }
 
 func liveRelevanceScore(kind string) float64 {
@@ -196,37 +212,150 @@ func liveRelevanceScore(kind string) float64 {
 }
 
 func liveStateSignature(s apns.LiveState) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%d|%d|%d|%d|%d/%d",
+	return fmt.Sprintf("%s|%s|%s|%s|%d|%d|%d|%d|%d|%d/%d|%s|%t",
 		s.Kind, s.Title, s.Summary, s.Route,
-		s.Decisions, s.Sessions, s.Anomalies, s.Running,
-		s.ProgressCompleted, s.ProgressTotal)
+		s.Decisions, s.Sessions, s.Anomalies, s.Running, s.Completed,
+		s.ProgressCompleted, s.ProgressTotal, s.DecisionID, s.CanAcknowledge)
+}
+
+func liveDeviceSignature(s apns.LiveState, r apnsReg) string {
+	tok := r.ActivityUpdateToken
+	if tok == "" {
+		tok = r.ActivityPushToStartToken
+	}
+	return fmt.Sprintf("%s|priv=%t|tok=%s", liveStateSignature(s), r.PrivacyLockscreen, tok)
+}
+
+type workerLiveSnap struct {
+	name      string
+	status    string
+	paneID    string
+	updatedAt time.Time
+}
+
+type askLiveSnap struct {
+	id   string
+	task string
+	at   time.Time
+}
+
+type anomalyLiveSnap struct {
+	key       string
+	title     string
+	reason    string
+	route     string
+	updatedAt time.Time
+	progDone  int
+	progTotal int
+}
+
+type measuredLiveProgress struct {
+	completed int
+	total     int
+}
+
+func measureLeaderProgress(v leaderView) (measuredLiveProgress, bool) {
+	if v.Progress.State == "" || v.Progress.State == "observed" {
+		var cand *leaderWorkflowProgress
+		if len(v.Progress.Runs) == 1 {
+			cand = &v.Progress.Runs[0]
+		} else if len(v.Progress.Runs) > 1 {
+			var active []leaderWorkflowProgress
+			for _, run := range v.Progress.Runs {
+				switch run.State {
+				case "completed", "failed", "cancelled", "canceled":
+				default:
+					active = append(active, run)
+				}
+			}
+			if len(active) == 1 {
+				cand = &active[0]
+			}
+		}
+		if cand != nil && !cand.Partial && cand.Total != nil {
+			total := *cand.Total
+			if total > 0 && cand.Started >= 0 && cand.Started <= total &&
+				cand.Failed >= 0 && cand.Failed <= cand.Started &&
+				cand.Completed >= 0 && cand.Completed <= cand.Started-cand.Failed {
+				return measuredLiveProgress{completed: cand.Completed, total: total}, true
+			}
+		}
+	}
+	if v.Children.Total > 0 && v.Children.Completed >= 0 && v.Children.Completed <= v.Children.Total {
+		return measuredLiveProgress{completed: v.Children.Completed, total: v.Children.Total}, true
+	}
+	return measuredLiveProgress{}, false
+}
+
+func leaderHasFailedProgress(v leaderView) bool {
+	for _, run := range v.Progress.Runs {
+		if run.Failed > 0 || run.State == "failed" {
+			return true
+		}
+	}
+	return false
+}
+
+func sameLocalDay(t, now time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	lt, ln := t.In(now.Location()), now
+	return lt.Year() == ln.Year() && lt.YearDay() == ln.YearDay()
+}
+
+func isAnomalyExclusive(enteredAt, now, latestRunningAt time.Time) bool {
+	deadline := enteredAt.Add(apnsAnomalyExclusiveWindow)
+	if now.Before(deadline) {
+		return true
+	}
+	if latestRunningAt.IsZero() {
+		return true
+	}
+	return !latestRunningAt.After(deadline)
 }
 
 // buildAPNSLiveState computes the current privacy-safe Live Activity state
-// following the same priority as LiveNoticePolicy: decision > session > anomaly > running > idle.
+// matching Swift `DuomuLiveContentState` and `LiveNoticePolicy` 1:1.
+// All mutable Super/Worker fields are copied by value while holding sp.mu.
 func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 	blockedPanes := sp.push.blockedPanes()
 
 	sp.mu.Lock()
 	pending := sp.pendingLocked(now)
 	workerPanes := map[string]bool{}
-	var runningWorkers, anomalyWorkers []*Worker
+	var runningWorkers, anomalyWorkers []workerLiveSnap
+	completedToday := 0
+	var latestRunningAt time.Time
+
 	for _, w := range sp.st.Workers {
 		if w.Ended {
+			if !w.Stopped && sameLocalDay(w.EndedAt, now) {
+				completedToday++
+			}
 			continue
 		}
 		if w.PaneID != "" {
 			workerPanes[w.PaneID] = true
 		}
-		switch workerDisplayStatus(w) {
+		st := workerDisplayStatus(w)
+		upd := w.ReportAt
+		if upd.IsZero() {
+			upd = w.CreatedAt
+		}
+		snap := workerLiveSnap{name: w.Name, status: st, paneID: w.PaneID, updatedAt: upd}
+		switch st {
 		case "stalled", "offline", "error":
-			anomalyWorkers = append(anomalyWorkers, w)
+			anomalyWorkers = append(anomalyWorkers, snap)
 		case "working", "starting":
-			runningWorkers = append(runningWorkers, w)
+			runningWorkers = append(runningWorkers, snap)
+			if upd.After(latestRunningAt) {
+				latestRunningAt = upd
+			}
 		}
 	}
-	// Open worker dialog Ask entries (not already counted in pending --opt/--check).
-	var openAsks []*Entry
+
+	var openAsks []askLiveSnap
 	seenAskPane := map[string]bool{}
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		e := sp.st.Entries[i]
@@ -235,7 +364,33 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		}
 		if sp.decisionOpenLocked(e.ID) {
 			seenAskPane[e.Ask.Pane] = true
-			openAsks = append(openAsks, e)
+			openAsks = append(openAsks, askLiveSnap{
+				id:   e.ID,
+				task: entryTask(e),
+				at:   e.At,
+			})
+		}
+	}
+
+	leaders := sp.leaderViewsLocked()
+	var activeLeaders []leaderView
+	for _, run := range sp.leaders.runs {
+		if run.State == "completed" && sameLocalDay(run.FinishedAt, now) {
+			completedToday++
+		}
+		if !leaderTerminal(run.State) {
+			upd := run.Progress.Observed
+			if upd.IsZero() {
+				upd = run.Created
+			}
+			if upd.After(latestRunningAt) {
+				latestRunningAt = upd
+			}
+		}
+	}
+	for _, lv := range leaders {
+		if !leaderTerminal(lv.State) {
+			activeLeaders = append(activeLeaders, lv)
 		}
 	}
 	privatePane := sp.privateAskPane
@@ -248,34 +403,135 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		}
 	}
 	sort.Strings(nonWorkerBlocked)
-	sort.Slice(anomalyWorkers, func(i, j int) bool { return anomalyWorkers[i].Name < anomalyWorkers[j].Name })
-	sort.Slice(runningWorkers, func(i, j int) bool { return runningWorkers[i].Name < runningWorkers[j].Name })
+	sort.Slice(anomalyWorkers, func(i, j int) bool { return anomalyWorkers[i].name < anomalyWorkers[j].name })
+	sort.Slice(runningWorkers, func(i, j int) bool { return runningWorkers[i].name < runningWorkers[j].name })
+
+	// First available measured progress across active leaders (matching LiveNoticePolicy.makeContentState).
+	var activeProg measuredLiveProgress
+	var hasActiveProg bool
+	var runningLeaderCount int
+	var anomalies []anomalyLiveSnap
+
+	for _, w := range anomalyWorkers {
+		anomalies = append(anomalies, anomalyLiveSnap{
+			key:       "worker:" + w.name,
+			title:     clip(w.name, 48),
+			reason:    w.status,
+			route:     "#/collie",
+			updatedAt: w.updatedAt,
+		})
+	}
+	for _, lv := range activeLeaders {
+		prog, ok := measureLeaderProgress(lv)
+		if ok && !hasActiveProg {
+			activeProg, hasActiveProg = prog, true
+		}
+		if lv.State != "waiting_human" {
+			runningLeaderCount++
+		}
+		if lv.State == "uncertain" || leaderHasFailedProgress(lv) {
+			reason := "failed"
+			if lv.State == "uncertain" {
+				reason = "uncertain"
+			}
+			route := "#/collie"
+			if lv.Card != "" {
+				route = "#/d/" + url.PathEscape(lv.Card)
+			}
+			anomalies = append(anomalies, anomalyLiveSnap{
+				key:       "leader:" + lv.ID,
+				title:     clip(lv.Title, 48),
+				reason:    reason,
+				route:     route,
+				updatedAt: lv.Progress.Observed,
+				progDone:  prog.completed,
+				progTotal: prog.total,
+			})
+		}
+	}
+	sort.Slice(anomalies, func(i, j int) bool {
+		if !anomalies[i].updatedAt.Equal(anomalies[j].updatedAt) {
+			return anomalies[i].updatedAt.After(anomalies[j].updatedAt)
+		}
+		return anomalies[i].key < anomalies[j].key
+	})
+
+	// Evaluate 15-minute exclusive anomaly window (matching LiveNoticePolicy.isAnomalyExclusive).
+	var exclusiveAnomalies []anomalyLiveSnap
+	if sp.apns != nil {
+		sp.apns.mu.Lock()
+		activeKeys := make(map[string]bool, len(anomalies))
+		for _, a := range anomalies {
+			activeKeys[a.key] = true
+			enteredAt, ok := sp.apns.anomalyEnteredAt[a.key]
+			if !ok {
+				enteredAt = now
+				sp.apns.anomalyEnteredAt[a.key] = enteredAt
+			}
+			if isAnomalyExclusive(enteredAt, now, latestRunningAt) {
+				exclusiveAnomalies = append(exclusiveAnomalies, a)
+			}
+		}
+		for k := range sp.apns.anomalyEnteredAt {
+			if !activeKeys[k] {
+				delete(sp.apns.anomalyEnteredAt, k)
+			}
+		}
+		sp.apns.mu.Unlock()
+	} else {
+		exclusiveAnomalies = anomalies
+	}
 
 	state := apns.LiveState{
 		Kind:      "idle",
 		Decisions: len(pending) + len(openAsks),
 		Sessions:  len(nonWorkerBlocked),
-		Anomalies: len(anomalyWorkers),
-		Running:   len(runningWorkers),
+		Anomalies: len(anomalies),
+		Running:   len(runningWorkers) + runningLeaderCount,
+		Completed: completedToday,
 		UpdatedAt: now.Unix(),
+	}
+	if hasActiveProg {
+		state.ProgressCompleted = activeProg.completed
+		state.ProgressTotal = activeProg.total
 	}
 
 	switch {
 	case state.Decisions > 0:
 		state.Kind = "decision"
-		if len(openAsks) > 0 {
-			e := openAsks[0]
-			state.Title = clip(entryTask(e), 48)
-			state.Summary = "等待确认"
-			state.Route = "#/d/" + url.PathEscape(e.ID)
-		} else {
-			p := pending[len(pending)-1]
-			state.Title = clip(p.Task, 48)
-			if state.Title == "" {
-				state.Title = byCollie
+		// Pick the most recent open decision across pending items and worker asks.
+		var latestPending *PendingItem
+		for i := range pending {
+			if latestPending == nil || pending[i].At.After(latestPending.At) {
+				latestPending = &pending[i]
 			}
-			state.Summary = clip(p.Summary, 64)
-			state.Route = "#/d/" + url.PathEscape(p.ID)
+		}
+		var latestAsk *askLiveSnap
+		for i := range openAsks {
+			if latestAsk == nil || openAsks[i].at.After(latestAsk.at) {
+				latestAsk = &openAsks[i]
+			}
+		}
+		if latestAsk != nil && (latestPending == nil || latestAsk.at.After(latestPending.At)) {
+			state.Title = clip(latestAsk.task, 48)
+			state.Summary = "等待确认"
+			state.Route = "#/d/" + url.PathEscape(latestAsk.id)
+			state.DecisionID = latestAsk.id
+			state.CanAcknowledge = false
+		} else if latestPending != nil {
+			title := clip(latestPending.Task, 48)
+			if title == "" {
+				title = byCollie
+			}
+			state.Title = title
+			state.Route = "#/d/" + url.PathEscape(latestPending.ID)
+			state.DecisionID = latestPending.ID
+			state.CanAcknowledge = latestPending.Check && len(latestPending.Options) == 0 && !latestPending.RequireChoice
+			if state.CanAcknowledge {
+				state.Summary = "需要你看一下"
+			} else {
+				state.Summary = "等待选择方案"
+			}
 		}
 
 	case state.Sessions > 0:
@@ -285,17 +541,27 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		state.Summary = fmt.Sprintf("%d 个会话等待操作", state.Sessions)
 		state.Route = "#/d/pane/" + url.PathEscape(pane)
 
-	case state.Anomalies > 0:
+	case len(exclusiveAnomalies) > 0:
+		top := exclusiveAnomalies[0]
 		state.Kind = "anomaly"
-		w := anomalyWorkers[0]
-		state.Title = clip(w.Name, 48)
-		state.Summary = fmt.Sprintf("任务异常（%s）", workerDisplayStatus(w))
-		state.Route = "#/collie"
+		state.Title = top.title
+		state.Summary = fmt.Sprintf("任务异常（%s）", top.reason)
+		state.Route = top.route
+		if top.progTotal > 0 {
+			state.ProgressCompleted = top.progDone
+			state.ProgressTotal = top.progTotal
+		}
 
 	case state.Running > 0:
 		state.Kind = "running"
-		w := runningWorkers[0]
-		state.Title = clip(w.Name, 48)
+		if len(runningWorkers) > 0 {
+			state.Title = clip(runningWorkers[0].name, 48)
+		} else if len(activeLeaders) > 0 {
+			state.Title = clip(activeLeaders[0].Title, 48)
+		}
+		if state.Title == "" {
+			state.Title = byCollie
+		}
 		if state.Running == 1 {
 			state.Summary = "正在执行"
 		} else {
@@ -306,8 +572,29 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 	return state
 }
 
-// syncAPNSLiveActivity pushes ActivityKit start/update/end notifications when
-// Hub state transitions and at least one iOS device registered Live Activity tokens.
+type liveDeliveryPlan struct {
+	reg       apnsReg
+	event     apns.LiveEvent
+	deviceSig string
+}
+
+func apnsRetryBackoff(failCount int) time.Duration {
+	if failCount <= 0 {
+		return apnsLiveRetryBase
+	}
+	d := apnsLiveRetryBase
+	for i := 1; i < failCount && d < apnsLiveRetryMax; i++ {
+		d *= 2
+	}
+	if d > apnsLiveRetryMax {
+		return apnsLiveRetryMax
+	}
+	return d
+}
+
+// syncAPNSLiveActivity reconciles per-device ActivityKit Live Activities
+// (start / update / end), handling newly registered devices, transient retry
+// backoff, idle end recovery after restart, 5m freshness refresh, and 8h cap renewal.
 func (sp *Super) syncAPNSLiveActivity() {
 	if sp == nil || !sp.apns.hasLiveActivity() {
 		return
@@ -316,7 +603,6 @@ func (sp *Super) syncAPNSLiveActivity() {
 	now := ap.now()
 	state := sp.buildAPNSLiveState(now)
 	active := state.Kind != "idle"
-	sig := liveStateSignature(state)
 	urgent := state.Kind == "decision" || state.Kind == "session" || state.Kind == "anomaly"
 
 	ap.mu.Lock()
@@ -324,35 +610,59 @@ func (sp *Super) syncAPNSLiveActivity() {
 		ap.mu.Unlock()
 		return
 	}
-	if sig == ap.lastLiveSig {
-		ap.mu.Unlock()
-		return
-	}
-	// Nothing was active and nothing is active now: skip.
-	if !active && !ap.lastLiveActive {
-		ap.lastLiveSig = sig
-		ap.mu.Unlock()
-		return
-	}
-	// Throttle non-urgent running updates to avoid APNs chatter.
-	if active && !urgent && ap.lastLiveActive && now.Sub(ap.lastLiveAt) < apnsLiveMinInterval {
-		ap.mu.Unlock()
-		return
-	}
-	regs := make([]apnsReg, 0, len(ap.regs))
+	var plans []liveDeliveryPlan
 	for _, r := range ap.regs {
-		if r.LiveActivityEnabled && (r.ActivityUpdateToken != "" || r.ActivityPushToStartToken != "") {
-			regs = append(regs, *r)
+		if !r.LiveActivityEnabled || (r.ActivityUpdateToken == "" && r.ActivityPushToStartToken == "") {
+			continue
+		}
+		st := ap.deviceLive[r.ID]
+		if st != nil && !st.retryAfter.IsZero() && now.Before(st.retryAfter) {
+			continue
+		}
+		devSig := liveDeviceSignature(state, *r)
+
+		switch {
+		case !active:
+			// Always retire any registered active Live Activity when Hub is idle
+			// (including after a Hub restart where in-memory history was empty).
+			if r.ActivityUpdateToken != "" {
+				plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventEnd, deviceSig: devSig})
+			}
+
+		case r.ActivityUpdateToken != "":
+			// Before Apple's 8-hour hard limit, cleanly end and let push-to-start renew.
+			if r.ActivityPushToStartToken != "" && !r.ActivityStartedAt.IsZero() && now.Sub(r.ActivityStartedAt) >= apnsLiveMaxAge {
+				plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventEnd, deviceSig: devSig})
+				continue
+			}
+			sameSig := st != nil && st.lastSig == devSig && st.lastEvent == apns.LiveEventUpdate
+			needsRefresh := st == nil || st.lastDeliveredAt.IsZero() || now.Sub(st.lastDeliveredAt) >= apnsLiveRefreshInterval
+			if sameSig && !needsRefresh {
+				continue
+			}
+			// Throttle routine non-urgent changes to avoid APNs chatter.
+			if !sameSig && !urgent && st != nil && st.lastSig != "" && now.Sub(st.lastDeliveredAt) < apnsLiveMinInterval {
+				continue
+			}
+			plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventUpdate, deviceSig: devSig})
+
+		case r.ActivityPushToStartToken != "":
+			if st != nil && st.lastEvent == apns.LiveEventStart && st.lastSig == devSig {
+				if now.Sub(st.lastDeliveredAt) < apnsLiveRefreshInterval {
+					continue
+				}
+			}
+			if st != nil && st.lastEvent == apns.LiveEventStart && !st.lastStartAt.IsZero() && now.Sub(st.lastStartAt) < apnsLiveStartCooldown {
+				continue
+			}
+			plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventStart, deviceSig: devSig})
 		}
 	}
-	if len(regs) == 0 {
+	if len(plans) == 0 {
 		ap.mu.Unlock()
 		return
 	}
 	ap.liveSyncing = true
-	ap.lastLiveSig = sig
-	ap.lastLiveActive = active
-	ap.lastLiveAt = now
 	ap.mu.Unlock()
 
 	go func() {
@@ -364,52 +674,53 @@ func (sp *Super) syncAPNSLiveActivity() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		var wg sync.WaitGroup
-		for _, reg := range regs {
+		for _, plan := range plans {
 			wg.Add(1)
-			go func(r apnsReg) {
+			go func(p liveDeliveryPlan) {
 				defer wg.Done()
-				switch {
-				case !active:
-					if r.ActivityUpdateToken == "" {
-						return
-					}
-					dctx, dcancel := context.WithTimeout(ctx, apnsTimeout)
-					err := ap.deliverLive(dctx, r, apns.LiveEventEnd, state, nil)
-					dcancel()
-					if err != nil {
-						log.Printf("apns live end to %s: %v", r.ID, err)
-					}
-
-				case r.ActivityUpdateToken != "":
-					dctx, dcancel := context.WithTimeout(ctx, apnsTimeout)
-					err := ap.deliverLive(dctx, r, apns.LiveEventUpdate, state, nil)
-					dcancel()
-					if err != nil {
-						log.Printf("apns live update to %s: %v", r.ID, err)
-					}
-
-				case r.ActivityPushToStartToken != "":
-					ap.mu.Lock()
-					lastStart := ap.lastStartAt[r.ID]
-					if !lastStart.IsZero() && ap.now().Sub(lastStart) < apnsLiveStartCooldown {
-						ap.mu.Unlock()
-						return
-					}
-					ap.lastStartAt[r.ID] = ap.now()
-					ap.mu.Unlock()
-
-					startAlert := &apns.AlertData{
+				var startAlert *apns.AlertData
+				if p.event == apns.LiveEventStart {
+					startAlert = &apns.AlertData{
 						Title: pushTitle,
 						Body:  liveStartBody(state),
 					}
-					dctx, dcancel := context.WithTimeout(ctx, apnsTimeout)
-					err := ap.deliverLive(dctx, r, apns.LiveEventStart, state, startAlert)
-					dcancel()
-					if err != nil {
-						log.Printf("apns live start to %s: %v", r.ID, err)
+				}
+				dctx, dcancel := context.WithTimeout(ctx, apnsTimeout)
+				res, err := ap.deliverLive(dctx, p.reg, p.event, state, startAlert)
+				dcancel()
+
+				doneAt := ap.now()
+				ap.mu.Lock()
+				if _, exists := ap.regs[p.reg.ID]; exists {
+					st := ap.deviceLive[p.reg.ID]
+					if st == nil {
+						st = &apnsDeviceLiveState{}
+						ap.deviceLive[p.reg.ID] = st
+					}
+					if err == nil {
+						st.failCount = 0
+						st.retryAfter = time.Time{}
+						st.lastDeliveredAt = doneAt
+						st.lastEvent = p.event
+						if p.event == apns.LiveEventEnd {
+							st.lastSig = ""
+						} else {
+							st.lastSig = p.deviceSig
+						}
+						if p.event == apns.LiveEventStart {
+							st.lastStartAt = doneAt
+						}
+					} else if !res.Unregister {
+						// Transient failure: do not advance lastSig so recovery retries cleanly.
+						st.failCount++
+						st.retryAfter = doneAt.Add(apnsRetryBackoff(st.failCount))
 					}
 				}
-			}(reg)
+				ap.mu.Unlock()
+				if err != nil {
+					log.Printf("apns live %s to %s: %v", p.event, p.reg.ID, apns.RedactTokens(err.Error()))
+				}
+			}(plan)
 		}
 		wg.Wait()
 	}()
@@ -441,15 +752,31 @@ func (sp *Super) hasPushTargets() bool {
 	return sp.push.has() || sp.apns.hasAlert()
 }
 
+func apnsSafeTaskLabel(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	if ref := strings.TrimSpace(e.Ref); ref != "" {
+		return clip(ref, 48)
+	}
+	if t := strings.TrimSpace(entryTask(e)); t != "" && t != byCollie {
+		return clip(t, 48)
+	}
+	return ""
+}
+
+// queueAPNSCompletionLocked queues a privacy-safe completion or error alert for
+// APNs devices using only the short worker/task label — never raw Entry.Text.
 func (sp *Super) queueAPNSCompletionLocked(e *Entry) {
 	if sp.apns == nil || !sp.apns.hasAlert() || e == nil || e.quietAsk() || e.Ask != nil || isDecision(e) {
 		return
 	}
+	label := apnsSafeTaskLabel(e)
 	switch e.Tone {
 	case "done":
-		body := clip(oneLine(e.Text), 140)
-		if body == "" {
-			body = "任务已完成一轮"
+		body := "任务已完成一轮"
+		if label != "" {
+			body = label + " 已完成一轮"
 		}
 		tag := "done:" + e.ID
 		if e.Ref != "" {
@@ -462,9 +789,9 @@ func (sp *Super) queueAPNSCompletionLocked(e *Entry) {
 			Hash:  "#/collie",
 		})
 	case "error":
-		body := clip(oneLine(e.Text), 140)
-		if body == "" {
-			body = "任务运行出错，请查看"
+		body := "任务运行异常，请查看"
+		if label != "" {
+			body = label + " 运行异常，请查看"
 		}
 		tag := "error:" + e.ID
 		if e.Ref != "" {

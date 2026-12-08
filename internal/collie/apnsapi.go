@@ -155,17 +155,26 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 		reg.DeviceToken = devTok
 	}
 	if startTok != "" {
+		if reg.ActivityPushToStartToken != startTok {
+			ap.resetDeviceLiveLocked(id)
+		}
 		reg.ActivityPushToStartToken = startTok
 	}
 	if body.ClearActivityUpdate {
 		reg.ActivityUpdateToken = ""
 		reg.ActivityID = ""
+		reg.ActivityStartedAt = time.Time{}
+		ap.resetDeviceLiveLocked(id)
 	}
 	if updateTok != "" {
+		if reg.ActivityUpdateToken != updateTok || reg.ActivityStartedAt.IsZero() {
+			reg.ActivityStartedAt = now
+		}
 		reg.ActivityUpdateToken = updateTok
 		if aid := strings.TrimSpace(body.ActivityID); aid != "" {
 			reg.ActivityID = clip(aid, 80)
 		}
+		ap.resetDeviceLiveLocked(id)
 	} else if aid := strings.TrimSpace(body.ActivityID); aid != "" && !body.ClearActivityUpdate {
 		reg.ActivityID = clip(aid, 80)
 	}
@@ -176,9 +185,15 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 		reg.BundleID = bundleID
 	}
 	if body.PrivacyLockscreen != nil {
+		if reg.PrivacyLockscreen != *body.PrivacyLockscreen {
+			ap.resetDeviceLiveLocked(id)
+		}
 		reg.PrivacyLockscreen = *body.PrivacyLockscreen
 	}
 	if body.LiveActivityEnabled != nil {
+		if reg.LiveActivityEnabled != *body.LiveActivityEnabled {
+			ap.resetDeviceLiveLocked(id)
+		}
 		reg.LiveActivityEnabled = *body.LiveActivityEnabled
 	}
 	if body.AlertsEnabled != nil {
@@ -255,17 +270,29 @@ func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if body.ClearActivityUpdate {
 		reg.ActivityUpdateToken = ""
 		reg.ActivityID = ""
+		reg.ActivityStartedAt = time.Time{}
+		ap.resetDeviceLiveLocked(id)
 	}
 	if updateTok != "" {
+		if reg.ActivityUpdateToken != updateTok || reg.ActivityStartedAt.IsZero() {
+			reg.ActivityStartedAt = now
+		}
 		reg.ActivityUpdateToken = updateTok
 		if aid := strings.TrimSpace(body.ActivityID); aid != "" {
 			reg.ActivityID = clip(aid, 80)
 		}
+		ap.resetDeviceLiveLocked(id)
 	}
 	if body.PrivacyLockscreen != nil {
+		if reg.PrivacyLockscreen != *body.PrivacyLockscreen {
+			ap.resetDeviceLiveLocked(id)
+		}
 		reg.PrivacyLockscreen = *body.PrivacyLockscreen
 	}
 	if body.LiveActivityEnabled != nil {
+		if reg.LiveActivityEnabled != *body.LiveActivityEnabled {
+			ap.resetDeviceLiveLocked(id)
+		}
 		reg.LiveActivityEnabled = *body.LiveActivityEnabled
 	}
 	if body.AlertsEnabled != nil {
@@ -358,9 +385,9 @@ func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt: ap.now().Unix(),
 		}
 		if reg.ActivityUpdateToken != "" {
-			err = ap.deliverLive(ctx, *reg, apns.LiveEventUpdate, state, nil)
+			_, err = ap.deliverLive(ctx, *reg, apns.LiveEventUpdate, state, nil)
 		} else if reg.ActivityPushToStartToken != "" {
-			err = ap.deliverLive(ctx, *reg, apns.LiveEventStart, state, &apns.AlertData{
+			_, err = ap.deliverLive(ctx, *reg, apns.LiveEventStart, state, &apns.AlertData{
 				Title: pushTitle,
 				Body:  "灵动岛远程启动测试成功",
 			})
@@ -386,7 +413,7 @@ func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		cur := ap.get(id)
 		writeJSON(w, 502, map[string]any{
-			"error": err.Error(),
+			"error": apns.RedactTokens(err.Error()),
 			"gone":  cur == nil || !cur.hasAnyToken(),
 			"last":  ap.lastResult(id),
 		})

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -114,7 +116,8 @@ func (d *DirectSender) Send(ctx context.Context, req RelayRequest) (RelayRespons
 	endpoint := strings.TrimRight(base, "/") + "/3/device/" + token
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return RelayResponse{Status: http.StatusBadGateway, Error: err.Error()}, err
+		msg := SanitizeTransportError("apns gateway", err)
+		return RelayResponse{Status: http.StatusBadGateway, Error: msg}, errors.New(msg)
 	}
 	httpReq.Header.Set("authorization", "bearer "+jwtToken)
 	httpReq.Header.Set("apns-topic", bundleID+topicSuffix)
@@ -138,7 +141,8 @@ func (d *DirectSender) Send(ctx context.Context, req RelayRequest) (RelayRespons
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return RelayResponse{Status: http.StatusBadGateway, Error: err.Error()}, err
+		msg := SanitizeTransportError("apns gateway", err)
+		return RelayResponse{Status: http.StatusBadGateway, Error: msg}, errors.New(msg)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -153,18 +157,47 @@ func (d *DirectSender) Send(ctx context.Context, req RelayRequest) (RelayRespons
 	unreg := ShouldUnregister(resp.StatusCode, appleErr.Reason)
 	msg := appleErr.Reason
 	if msg == "" {
-		msg = strings.TrimSpace(string(body))
-	}
-	if msg == "" {
 		msg = resp.Status
 	}
+	msg = RedactTokens(msg)
 	out := RelayResponse{
 		OK:         false,
 		Status:     resp.StatusCode,
 		APNSID:     apnsID,
-		Reason:     appleErr.Reason,
+		Reason:     RedactTokens(appleErr.Reason),
 		Unregister: unreg,
 		Error:      msg,
 	}
 	return out, fmt.Errorf("apns %d: %s", resp.StatusCode, msg)
+}
+
+// SanitizeTransportError converts an HTTP transport error into a short,
+// URL-free and token-free error string safe for relay responses, diagnostics, and logs.
+func SanitizeTransportError(target string, err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		err = ue.Err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return target + " request timed out"
+	}
+	if errors.Is(err, context.Canceled) {
+		return target + " request canceled"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return target + " request timed out"
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return target + " dns lookup failed"
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return target + " connection failed"
+	}
+	return target + " request failed"
 }

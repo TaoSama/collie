@@ -52,9 +52,10 @@ type pairCode struct {
 }
 
 type Auth struct {
-	db     *sql.DB
-	master string
-	nowFn  func() time.Time
+	db       *sql.DB
+	master   string
+	nowFn    func() time.Time
+	onRevoke func(*Device) // invoked outside mu when a device is automatically evicted
 
 	mu         sync.Mutex
 	devices    map[string]*Device // by hash
@@ -178,48 +179,82 @@ func (a *Auth) newCode(kind string) (string, time.Time) {
 // redeem turns a one-time code (or an explicitly configured review-Hub reusable
 // browser code) into a device with its own token.
 func (a *Auth) redeem(code, kind, name, osName string) (*Device, string, error) {
+	d, token, _, err := a.redeemWithEvicted(code, kind, name, osName)
+	return d, token, err
+}
+
+func (a *Auth) redeemWithEvicted(code, kind, name, osName string) (*Device, string, []*Device, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	now := a.now()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if p, ok := a.codes[code]; ok {
 		if now.After(p.expires) {
 			delete(a.codes, code)
-			return nil, "", fmt.Errorf("配对码无效或已过期")
+			a.mu.Unlock()
+			return nil, "", nil, fmt.Errorf("配对码无效或已过期")
 		}
 		if p.kind != kind {
-			return nil, "", fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+			a.mu.Unlock()
+			return nil, "", nil, fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
 		}
 		delete(a.codes, code)
 		token := randomToken()
 		d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), CreatedAt: now, LastSeen: now}
 		a.devices[d.Hash] = d
 		a.dirty = true
-		return d, token, nil
+		a.mu.Unlock()
+		return d, token, nil, nil
 	}
 	if a.reviewPair != nil && code != "" {
 		got := sha256.Sum256([]byte(code))
 		if subtle.ConstantTimeCompare(got[:], a.reviewPair.codeHash[:]) == 1 {
 			if !a.reviewPair.expires.IsZero() && now.After(a.reviewPair.expires) {
-				return nil, "", fmt.Errorf("配对码无效或已过期")
+				a.mu.Unlock()
+				return nil, "", nil, fmt.Errorf("配对码无效或已过期")
 			}
 			if kind != "browser" {
-				return nil, "", fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
+				a.mu.Unlock()
+				return nil, "", nil, fmt.Errorf("这个配对码不是给%s用的", map[string]string{"browser": "手机或浏览器", "machine": "电脑"}[kind])
 			}
-			a.evictReviewDevicesLocked(a.reviewPair.maxDevices)
+			evicted := a.evictReviewDevicesLocked(a.reviewPair.maxDevices)
 			token := randomToken()
-			d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), Review: true, CreatedAt: now, LastSeen: now}
+			d := &Device{ID: a.uniqueReviewIDLocked(), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), Review: true, CreatedAt: now, LastSeen: now}
 			a.devices[d.Hash] = d
 			a.dirty = true
-			return d, token, nil
+			onRevoke := a.onRevoke
+			a.mu.Unlock()
+			if onRevoke != nil {
+				for _, ev := range evicted {
+					onRevoke(ev)
+				}
+			}
+			return d, token, evicted, nil
 		}
 	}
-	return nil, "", fmt.Errorf("配对码无效或已过期")
+	a.mu.Unlock()
+	return nil, "", nil, fmt.Errorf("配对码无效或已过期")
 }
 
-func (a *Auth) evictReviewDevicesLocked(limit int) {
+// uniqueReviewIDLocked generates a non-reusable random ID for review-paired
+// devices so an evicted device's ID can never be reallocated to a new device.
+func (a *Auth) uniqueReviewIDLocked() string {
+	taken := map[string]bool{}
+	for _, d := range a.devices {
+		taken[d.ID] = true
+	}
+	for {
+		b := make([]byte, 6)
+		_, _ = rand.Read(b)
+		id := "review-" + hex.EncodeToString(b)
+		if !taken[id] {
+			return id
+		}
+	}
+}
+
+func (a *Auth) evictReviewDevicesLocked(limit int) []*Device {
 	if limit <= 0 {
-		return
+		return nil
 	}
 	var reviewDevs []*Device
 	for _, d := range a.devices {
@@ -228,15 +263,19 @@ func (a *Auth) evictReviewDevicesLocked(limit int) {
 		}
 	}
 	if len(reviewDevs) < limit {
-		return
+		return nil
 	}
 	sort.Slice(reviewDevs, func(i, j int) bool {
 		return reviewDevs[i].CreatedAt.Before(reviewDevs[j].CreatedAt)
 	})
 	drop := len(reviewDevs) - limit + 1
+	evicted := make([]*Device, 0, drop)
 	for i := 0; i < drop; i++ {
+		cp := *reviewDevs[i]
+		evicted = append(evicted, &cp)
 		delete(a.devices, reviewDevs[i].Hash)
 	}
+	return evicted
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9-]+`)

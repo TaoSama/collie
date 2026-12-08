@@ -188,6 +188,8 @@ func (rs *relayServer) handlePush(w http.ResponseWriter, r *http.Request) {
 		}
 		res.Status = status
 	}
+	res.Error = apns.RedactTokens(res.Error)
+	res.Reason = apns.RedactTokens(res.Reason)
 	writeRelayJSON(w, status, res)
 }
 

@@ -250,3 +250,47 @@ func TestRelayAuthHMACRateLimitAndRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRelayRedactsTokenOnAppleConnectionFailure(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKCS8PrivateKey(priv)
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	signer, err := apns.NewTokenSigner(pemBytes, "KEY1234567", "TEAM123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedApple := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := closedApple.URL
+	closedClient := closedApple.Client()
+	closedApple.Close()
+
+	sender, err := apns.NewDirectSender(signer, "site.taoai.duomu", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender.Client = closedClient
+	sender.ProdEndpoint = closedURL
+
+	rs := newRelayServer(sender, []string{"site.taoai.duomu"}, relayConfig{RatePerMin: 60, Burst: 10})
+	h := rs.routes()
+
+	secretTok := "cafebabe0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+	body, _ := json.Marshal(apns.RelayRequest{
+		Token:    secretTok,
+		PushType: apns.PushTypeAlert,
+		Alert:    &apns.AlertData{Title: "Duomu", Body: "hi"},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/apns", bytes.NewReader(body))
+	req.RemoteAddr = "203.0.113.55:1234"
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), secretTok) || strings.Contains(rec.Body.String(), "/3/device/") {
+		t.Fatalf("relay response leaked APNs token: %s", rec.Body.String())
+	}
+}

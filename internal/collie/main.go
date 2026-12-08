@@ -106,6 +106,7 @@ func serve() {
 	sup.wb.ext = srv.ext
 	sup.wb.refreshIndex()
 	srv.auths = newAuth(sup.db, *token)
+	srv.auths.onRevoke = srv.revokeDevice
 	srv.wbDomain, srv.wbGate = strings.ToLower(strings.Trim(*wbDomain, ". ")), newWBGate()
 	loadAgentNames(sup.db, srv.herdr)
 	loadAgentRuns(sup.db, srv.herdr)

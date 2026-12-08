@@ -105,11 +105,16 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	if len([]rune(name)) > 40 {
 		name = string([]rune(name)[:40])
 	}
-	d, token, err := s.auths.redeem(body.Code, body.Kind, name, body.OS)
+	d, token, evicted, err := s.auths.redeemWithEvicted(body.Code, body.Kind, name, body.OS)
 	if err != nil {
 		time.Sleep(500 * time.Millisecond)
 		writeJSON(w, 401, map[string]any{"error": err.Error()})
 		return
+	}
+	if s.auths.onRevoke == nil {
+		for _, ev := range evicted {
+			s.revokeDevice(ev)
+		}
 	}
 	go s.auths.save()
 	if d.Kind == "browser" && !body.WantToken {
@@ -235,11 +240,26 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "not found"})
 		return
 	}
+	s.revokeDevice(d)
+	s.auths.save()
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// revokeDevice cleans up all Hub resources, browser/push subscriptions, and
+// APNs tokens belonging to a deleted or evicted device.
+func (s *Server) revokeDevice(d *Device) {
+	if s == nil || d == nil {
+		return
+	}
 	if d.Kind == "machine" {
 		s.readerFiles.discard("", d.ID)
-		s.herdr.detach(d.ID, nil)
-		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
-			log.Printf("computers: delete retired reports: %v", err)
+		if s.herdr != nil {
+			s.herdr.detach(d.ID, nil)
+		}
+		if s.auths != nil && s.auths.db != nil {
+			if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
+				log.Printf("computers: delete retired reports: %v", err)
+			}
 		}
 	}
 	if d.Kind == "browser" {
@@ -252,8 +272,6 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.sup.push.dropDevice(d.ID)
 		s.sup.apns.dropDevice(d.ID)
 	}
-	s.auths.save()
-	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // nodeConnect upgrades a computer's connection into a multiplexed tunnel.

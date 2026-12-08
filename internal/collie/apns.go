@@ -32,11 +32,19 @@ const (
 	apnsModeDirect   = "direct"
 	apnsModeDisabled = "disabled"
 
-	apnsTimeout           = 10 * time.Second
-	apnsLiveFreshness     = 7 * time.Minute
-	apnsLiveMinInterval   = 5 * time.Second
-	apnsLiveStartCooldown = 60 * time.Second
-	apnsMaxPendingAlerts  = 16
+	apnsTimeout                = 10 * time.Second
+	apnsLiveFreshness          = 7 * time.Minute
+	apnsLiveRefreshInterval    = 5 * time.Minute
+	apnsLiveMaxAge             = 7*time.Hour + 30*time.Minute
+	apnsLiveMinInterval        = 5 * time.Second
+	apnsLiveStartCooldown      = 60 * time.Second
+	apnsAnomalyExclusiveWindow = 15 * time.Minute
+	apnsMaxPendingAlerts       = 16
+)
+
+var (
+	apnsLiveRetryBase = 5 * time.Second
+	apnsLiveRetryMax  = 60 * time.Second
 )
 
 // apnsReg is one iOS device's APNs registration (alert token + optional
@@ -48,6 +56,7 @@ type apnsReg struct {
 	ActivityPushToStartToken string           `json:"activity_push_to_start_token,omitempty"`
 	ActivityUpdateToken      string           `json:"activity_update_token,omitempty"`
 	ActivityID               string           `json:"activity_id,omitempty"`
+	ActivityStartedAt        time.Time        `json:"activity_started_at,omitzero"`
 	Environment              apns.Environment `json:"environment"`
 	BundleID                 string           `json:"bundle_id,omitempty"`
 	PrivacyLockscreen        bool             `json:"privacy_lockscreen,omitempty"`
@@ -60,6 +69,16 @@ type apnsReg struct {
 
 func (r apnsReg) hasAnyToken() bool {
 	return r.DeviceToken != "" || r.ActivityPushToStartToken != "" || r.ActivityUpdateToken != ""
+}
+
+// apnsDeviceLiveState tracks confirmed Live Activity deliveries and backoff per device.
+type apnsDeviceLiveState struct {
+	lastSig         string
+	lastEvent       apns.LiveEvent
+	lastDeliveredAt time.Time
+	lastStartAt     time.Time
+	retryAfter      time.Time
+	failCount       int
 }
 
 // apnsPush manages iOS APNs registrations, alert delivery, and Live Activity syncing.
@@ -75,15 +94,13 @@ type apnsPush struct {
 	direct      *apns.DirectSender
 	nowFn       func() time.Time
 
-	mu             sync.Mutex
-	regs           map[string]*apnsReg
-	last           map[string]pushResult
-	pendingAlerts  []pushNote // APNs-only completion / error alerts
-	lastLiveSig    string
-	lastLiveActive bool
-	lastLiveAt     time.Time
-	lastStartAt    map[string]time.Time
-	liveSyncing    bool
+	mu               sync.Mutex
+	regs             map[string]*apnsReg
+	last             map[string]pushResult
+	pendingAlerts    []pushNote // APNs-only completion / error alerts
+	deviceLive       map[string]*apnsDeviceLiveState
+	anomalyEnteredAt map[string]time.Time
+	liveSyncing      bool
 }
 
 func apnsHubID(vapidPub string) string {
@@ -93,12 +110,13 @@ func apnsHubID(vapidPub string) string {
 
 func newAPNSPush(db *sql.DB, hubID string) (*apnsPush, error) {
 	ap := &apnsPush{
-		db:          db,
-		client:      &http.Client{Timeout: apnsTimeout},
-		hubID:       hubID,
-		regs:        map[string]*apnsReg{},
-		last:        map[string]pushResult{},
-		lastStartAt: map[string]time.Time{},
+		db:               db,
+		client:           &http.Client{Timeout: apnsTimeout},
+		hubID:            hubID,
+		regs:             map[string]*apnsReg{},
+		last:             map[string]pushResult{},
+		deviceLive:       map[string]*apnsDeviceLiveState{},
+		anomalyEnteredAt: map[string]time.Time{},
 	}
 	if err := ap.configureFromEnv(); err != nil {
 		log.Printf("apns: %v; falling back to disabled", err)
@@ -262,7 +280,15 @@ func (ap *apnsPush) deleteLocked(id string) {
 	}
 	delete(ap.regs, id)
 	delete(ap.last, id)
-	delete(ap.lastStartAt, id)
+	delete(ap.deviceLive, id)
+}
+
+func (ap *apnsPush) resetDeviceLiveLocked(id string) {
+	if st := ap.deviceLive[id]; st != nil {
+		st.lastSig = ""
+		st.retryAfter = time.Time{}
+		st.failCount = 0
+	}
 }
 
 func (ap *apnsPush) remove(id string) {
@@ -287,8 +313,9 @@ func (ap *apnsPush) clearActivity(id string) bool {
 	r.ActivityPushToStartToken = ""
 	r.ActivityUpdateToken = ""
 	r.ActivityID = ""
+	r.ActivityStartedAt = time.Time{}
 	r.UpdatedAt = ap.now()
-	delete(ap.lastStartAt, id)
+	delete(ap.deviceLive, id)
 	if !r.hasAnyToken() {
 		ap.deleteLocked(id)
 		return true
@@ -299,7 +326,7 @@ func (ap *apnsPush) clearActivity(id string) bool {
 	return true
 }
 
-// dropDevice removes all APNs registrations associated with a revoked paired device.
+// dropDevice removes all APNs registrations associated with a revoked or evicted device.
 func (ap *apnsPush) dropDevice(deviceID string) {
 	if ap == nil || deviceID == "" {
 		return
@@ -315,7 +342,7 @@ func (ap *apnsPush) dropDevice(deviceID string) {
 		if r.Device == deviceID {
 			delete(ap.regs, id)
 			delete(ap.last, id)
-			delete(ap.lastStartAt, id)
+			delete(ap.deviceLive, id)
 		}
 	}
 }
@@ -343,6 +370,8 @@ func (ap *apnsPush) clearInvalidToken(id string, kind string, badToken string) {
 		if r.ActivityUpdateToken == badToken {
 			r.ActivityUpdateToken = ""
 			r.ActivityID = ""
+			r.ActivityStartedAt = time.Time{}
+			ap.resetDeviceLiveLocked(id)
 			changed = true
 		}
 	}
@@ -397,16 +426,23 @@ func (ap *apnsPush) sendEnvelope(ctx context.Context, req apns.RelayRequest) (ap
 		if ap.direct == nil {
 			return apns.RelayResponse{Status: http.StatusServiceUnavailable, Error: "apns direct sender unavailable"}, errors.New("apns direct sender unavailable")
 		}
-		return ap.direct.Send(ctx, req)
+		res, err := ap.direct.Send(ctx, req)
+		res.Error = apns.RedactTokens(res.Error)
+		res.Reason = apns.RedactTokens(res.Reason)
+		if err != nil {
+			return res, errors.New(apns.RedactTokens(err.Error()))
+		}
+		return res, nil
 
 	case apnsModeRelay:
 		body, err := json.Marshal(req)
 		if err != nil {
-			return apns.RelayResponse{Status: http.StatusBadRequest, Error: err.Error()}, err
+			return apns.RelayResponse{Status: http.StatusBadRequest, Error: "encode apns request failed"}, errors.New("encode apns request failed")
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ap.relayURL, bytes.NewReader(body))
 		if err != nil {
-			return apns.RelayResponse{Status: http.StatusBadGateway, Error: err.Error()}, err
+			msg := apns.SanitizeTransportError("apns relay", err)
+			return apns.RelayResponse{Status: http.StatusBadGateway, Error: msg}, errors.New(msg)
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if ap.hubID != "" {
@@ -422,7 +458,8 @@ func (ap *apnsPush) sendEnvelope(ctx context.Context, req apns.RelayRequest) (ap
 		}
 		resp, err := ap.client.Do(httpReq)
 		if err != nil {
-			return apns.RelayResponse{Status: 0, Error: err.Error()}, err
+			msg := apns.SanitizeTransportError("apns relay", err)
+			return apns.RelayResponse{Status: 0, Error: msg}, errors.New(msg)
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -431,6 +468,8 @@ func (ap *apnsPush) sendEnvelope(ctx context.Context, req apns.RelayRequest) (ap
 		if out.Status == 0 {
 			out.Status = resp.StatusCode
 		}
+		out.Error = apns.RedactTokens(out.Error)
+		out.Reason = apns.RedactTokens(out.Reason)
 		if resp.StatusCode == http.StatusOK && out.OK {
 			return out, nil
 		}
@@ -442,11 +481,9 @@ func (ap *apnsPush) sendEnvelope(ctx context.Context, req apns.RelayRequest) (ap
 			msg = out.Reason
 		}
 		if msg == "" {
-			msg = strings.TrimSpace(string(raw))
-		}
-		if msg == "" {
 			msg = resp.Status
 		}
+		msg = apns.RedactTokens(msg)
 		out.Error = msg
 		return out, fmt.Errorf("apns relay %d: %s", out.Status, msg)
 
@@ -458,7 +495,7 @@ func (ap *apnsPush) sendEnvelope(ctx context.Context, req apns.RelayRequest) (ap
 func (ap *apnsPush) recordResult(id string, status int, err error) {
 	res := pushResult{At: ap.now(), Status: status}
 	if err != nil {
-		res.Error = clip(err.Error(), 200)
+		res.Error = clip(apns.RedactTokens(err.Error()), 200)
 	}
 	ap.mu.Lock()
 	ap.last[id] = res
