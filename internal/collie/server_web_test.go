@@ -12,6 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -144,6 +147,24 @@ func TestIndexVersionedIconLinks(t *testing.T) {
 		t.Error("stylesheet links must remain unversioned")
 	}
 
+	swRaw, err := fs.ReadFile(web.FS, "sw.js")
+	if err != nil {
+		t.Fatalf("read sw.js: %v", err)
+	}
+	m := regexp.MustCompile(`const VERSIONED_ICONS = (\[[^\]]*\]);`).FindSubmatch(swRaw)
+	if m == nil {
+		t.Fatal("sw.js missing VERSIONED_ICONS list")
+	}
+	var swIcons []string
+	if err := json.Unmarshal(m[1], &swIcons); err != nil {
+		t.Fatalf("unmarshal VERSIONED_ICONS: %v", err)
+	}
+	for _, p := range []string{"/icon.svg", "/icon-dark.svg", "/icon-512.png"} {
+		if !slices.Contains(swIcons, p) {
+			t.Errorf("sw.js VERSIONED_ICONS missing %s", p)
+		}
+	}
+
 	reval := httptest.NewRecorder()
 	revalReq := httptest.NewRequest(http.MethodGet, "/", nil)
 	revalReq.Header.Set("Accept-Encoding", "gzip")
@@ -151,6 +172,72 @@ func TestIndexVersionedIconLinks(t *testing.T) {
 	h.ServeHTTP(reval, revalReq)
 	if reval.Code != http.StatusNotModified {
 		t.Fatalf("GET / revalidate = %d, want 304", reval.Code)
+	}
+}
+
+func TestDynamicStaticConditionalAndRange(t *testing.T) {
+	h := (&Server{token: "tok", home: t.TempDir(), web: web.FS}).Routes()
+
+	for _, target := range []string{"/", "/manifest.webmanifest"} {
+		t.Run(target, func(t *testing.T) {
+			full := httptest.NewRecorder()
+			h.ServeHTTP(full, httptest.NewRequest(http.MethodGet, target, nil))
+			if full.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want 200", target, full.Code)
+			}
+			body := full.Body.Bytes()
+			tag := full.Header().Get("ETag")
+			if len(body) < 4 || tag == "" {
+				t.Fatalf("GET %s body len=%d tag=%q", target, len(body), tag)
+			}
+
+			// Range request (even with Accept-Encoding: gzip) returns 206 and exact 4 bytes.
+			rangeRec := httptest.NewRecorder()
+			rangeReq := httptest.NewRequest(http.MethodGet, target, nil)
+			rangeReq.Header.Set("Range", "bytes=0-3")
+			rangeReq.Header.Set("Accept-Encoding", "gzip")
+			h.ServeHTTP(rangeRec, rangeReq)
+			if rangeRec.Code != http.StatusPartialContent {
+				t.Fatalf("Range GET %s = %d, want 206", target, rangeRec.Code)
+			}
+			if got := rangeRec.Body.Bytes(); string(got) != string(body[:4]) {
+				t.Fatalf("Range body = %q, want %q", got, body[:4])
+			}
+			wantCR := "bytes 0-3/" + strconv.Itoa(len(body))
+			if got := rangeRec.Header().Get("Content-Range"); got != wantCR {
+				t.Fatalf("Content-Range = %q, want %q", got, wantCR)
+			}
+
+			// If-Match mismatch returns 412.
+			ifMatchRec := httptest.NewRecorder()
+			ifMatchReq := httptest.NewRequest(http.MethodGet, target, nil)
+			ifMatchReq.Header.Set("If-Match", `"wrong"`)
+			h.ServeHTTP(ifMatchRec, ifMatchReq)
+			if ifMatchRec.Code != http.StatusPreconditionFailed {
+				t.Fatalf("If-Match wrong GET %s = %d, want 412", target, ifMatchRec.Code)
+			}
+
+			// If-None-Match wildcard and multi-ETag list return 304.
+			for _, inm := range []string{"*", `"other", W/` + tag} {
+				inmRec := httptest.NewRecorder()
+				inmReq := httptest.NewRequest(http.MethodGet, target, nil)
+				inmReq.Header.Set("If-None-Match", inm)
+				h.ServeHTTP(inmRec, inmReq)
+				if inmRec.Code != http.StatusNotModified {
+					t.Fatalf("If-None-Match=%s GET %s = %d, want 304", inm, target, inmRec.Code)
+				}
+			}
+
+			// HEAD returns 200 with Content-Length and empty body.
+			headRec := httptest.NewRecorder()
+			h.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, target, nil))
+			if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
+				t.Fatalf("HEAD %s = %d len=%d, want 200 len=0", target, headRec.Code, headRec.Body.Len())
+			}
+			if got := headRec.Header().Get("Content-Length"); got != strconv.Itoa(len(body)) {
+				t.Fatalf("HEAD Content-Length = %q, want %d", got, len(body))
+			}
+		})
 	}
 }
 

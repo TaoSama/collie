@@ -12,6 +12,7 @@ const SHELL = ["__SHELL__"];
 const PREFIX = "collie-shell-";
 const CACHE = PREFIX + BUILD;
 const MANIFEST = "/manifest.webmanifest";
+const VERSIONED_ICONS = ["/icon.svg", "/icon-dark.svg", "/icon-512.png"];
 const isPreview = (url) => url.pathname.startsWith("/preview/");
 
 self.addEventListener("install", (e) => {
@@ -35,7 +36,7 @@ function shellKey(req) {
   if (req.mode === "navigate") return u.pathname === "/" || u.pathname === "/index.html" ? "/" : null;
   if (u.pathname === MANIFEST) return MANIFEST;
   if (!SHELL.includes(u.pathname) && !u.pathname.startsWith("/vendor/")) return null;
-  return u.searchParams.has("v") ? u.pathname + u.search : u.pathname;
+  return VERSIONED_ICONS.includes(u.pathname) && u.searchParams.has("v") ? u.pathname + u.search : u.pathname;
 }
 
 self.addEventListener("fetch", (e) => {
@@ -73,20 +74,36 @@ async function receiveShare(req) {
   }
 }
 
-async function networkFirst(key, req) {
-  const c = await caches.open(CACHE);
+async function openShellCache() {
   try {
-    const res = await fetch(req);
-    if (res.ok) {
-      await c.put(key, res.clone());
-      return res;
-    }
-    return (await c.match(key)) || res;
+    return await caches.open(CACHE);
   } catch (err) {
-    const hit = await c.match(key);
+    console.warn("opening cache:", err);
+    return null;
+  }
+}
+
+async function networkFirst(key, req) {
+  let res;
+  try {
+    res = await fetch(req);
+  } catch (err) {
+    const c = await openShellCache();
+    const hit = c && await c.match(key);
     if (hit) return hit;
     throw err;
   }
+  if (res.ok) {
+    try {
+      const c = await caches.open(CACHE);
+      await c.put(key, res.clone());
+    } catch (err) {
+      console.warn("updating manifest cache:", err);
+    }
+    return res;
+  }
+  const c = await openShellCache();
+  return (c && await c.match(key)) || res;
 }
 
 async function fromShell(key, req) {
@@ -94,12 +111,23 @@ async function fromShell(key, req) {
   const hit = await c.match(key);
   if (hit) return hit;
   // Not kept yet (KaTeX fonts, versioned icons, or the cache was cleared on sign-out).
+  const pathname = new URL(req.url).pathname;
   try {
     const res = await fetch(req);
-    if (res.ok) await c.put(key, res.clone());
+    if (res.ok) {
+      try {
+        await c.put(key, res.clone());
+      } catch (err) {
+        console.warn("updating shell cache:", err);
+      }
+      return res;
+    }
+    if (key !== pathname) {
+      const fallback = await c.match(pathname);
+      if (fallback) return fallback;
+    }
     return res;
   } catch (err) {
-    const pathname = new URL(req.url).pathname;
     if (key !== pathname) {
       const fallback = await c.match(pathname);
       if (fallback) return fallback;

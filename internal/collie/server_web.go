@@ -11,9 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Keep the policy for the embedded report aligned with the static demo's meta CSP.
@@ -206,7 +206,7 @@ type renderedStatic struct {
 	ok          bool
 }
 
-func (c *renderedStatic) serve(w http.ResponseWriter, r *http.Request, contentType string, build func() ([]byte, error)) bool {
+func (c *renderedStatic) serve(w http.ResponseWriter, r *http.Request, name, contentType string, build func() ([]byte, error)) bool {
 	c.once.Do(func() {
 		b, err := build()
 		if err != nil {
@@ -224,16 +224,7 @@ func (c *renderedStatic) serve(w http.ResponseWriter, r *http.Request, contentTy
 	w.Header().Set("Content-Type", c.contentType)
 	w.Header().Set("ETag", c.tag)
 	w.Header().Set("Cache-Control", "no-cache")
-	if strings.TrimPrefix(r.Header.Get("If-None-Match"), "W/") == c.tag {
-		w.WriteHeader(http.StatusNotModified)
-		return true
-	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(c.body)))
-	if r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusOK)
-		return true
-	}
-	_, _ = w.Write(c.body)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(c.body))
 	return true
 }
 
@@ -260,13 +251,13 @@ func (s *Server) static() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
-			if index.serve(w, r, "text/html; charset=utf-8", func() ([]byte, error) { return versionedIndex(s.web) }) {
+			if index.serve(w, r, "index.html", "text/html; charset=utf-8", func() ([]byte, error) { return versionedIndex(s.web) }) {
 				return
 			}
 			p = "index.html"
 		}
 		if p == "manifest.webmanifest" {
-			if manifest.serve(w, r, manifestContentType, func() ([]byte, error) { return versionedManifest(s.web) }) {
+			if manifest.serve(w, r, "manifest.webmanifest", manifestContentType, func() ([]byte, error) { return versionedManifest(s.web) }) {
 				return
 			}
 		}

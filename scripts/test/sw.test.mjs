@@ -5,12 +5,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-function loadSW({ windows = [], maxActions = 2, status = 200, shell, fetchImpl, cacheEntries = {} } = {}) {
+function loadSW({ windows = [], maxActions = 2, status = 200, shell, fetchImpl, cacheEntries = {}, putImpl } = {}) {
   const handlers = {}, shown = [], fetched = [], opened = [];
   const store = new Map(Object.entries(cacheEntries));
   const cacheObj = {
     match: async (key) => store.get(key),
-    put: async (key, value) => { store.set(key, value); },
+    put: async (key, value) => {
+      if (putImpl) return putImpl(key, value, store);
+      store.set(key, value);
+    },
   };
   const self = {
     addEventListener: (type, fn) => { handlers[type] = fn; },
@@ -254,4 +257,81 @@ test("versioned shell icons keep their query key and fall back to precached path
     respondWith: (pending) => { offlineResp = pending; },
   });
   assert.equal(await (await offlineResp).text(), "old-png");
+});
+
+test("manifest.webmanifest returns fresh 200 even when Cache.put rejects", async () => {
+  const stale = new Response(JSON.stringify({ icons: [{ src: "/app-icon-192.png?v=probe2" }] }), { status: 200 });
+  const freshWithCache = new Response(JSON.stringify({ icons: [{ src: "/app-icon-192.png?v=probe4" }] }), {
+    status: 200,
+    headers: { Vary: "*" },
+  });
+  const swWithCache = loadSW({
+    shell: ["/", "/manifest.webmanifest"],
+    cacheEntries: { "/manifest.webmanifest": stale },
+    putImpl: async () => { throw new TypeError("Vary header contains *"); },
+    fetchImpl: async () => freshWithCache,
+  });
+  let respWithCache;
+  swWithCache.handlers.fetch({
+    request: { method: "GET", mode: "cors", url: "https://c.example/manifest.webmanifest" },
+    respondWith: (pending) => { respWithCache = pending; },
+  });
+  assert.match(await (await respWithCache).text(), /v=probe4/);
+  assert.equal(swWithCache.store.get("/manifest.webmanifest"), stale);
+
+  const freshCold = new Response(JSON.stringify({ icons: [{ src: "/app-icon-192.png?v=probe5" }] }), {
+    status: 200,
+    headers: { Vary: "*" },
+  });
+  const swCold = loadSW({
+    shell: ["/", "/manifest.webmanifest"],
+    putImpl: async () => { throw new TypeError("Vary header contains *"); },
+    fetchImpl: async () => freshCold,
+  });
+  let respCold;
+  swCold.handlers.fetch({
+    request: { method: "GET", mode: "cors", url: "https://c.example/manifest.webmanifest" },
+    respondWith: (pending) => { respCold = pending; },
+  });
+  assert.match(await (await respCold).text(), /v=probe5/);
+});
+
+test("non-icon precached shell and vendor assets keep pathname key even with ?v=", async () => {
+  let networkCalls = 0;
+  const sw = loadSW({
+    shell: ["/", "/app.css", "/icon-512.png", "/manifest.webmanifest"],
+    cacheEntries: {
+      "/app.css": new Response("body{}", { status: 200 }),
+      "/vendor/xterm.js": new Response("xterm()", { status: 200 }),
+      "/icon-512.png": new Response("cached-icon", { status: 200 }),
+    },
+    fetchImpl: async () => { networkCalls++; return new Response("unavailable", { status: 503 }); },
+  });
+
+  for (const [url, wantKey, wantBody] of [
+    ["https://c.example/app.css?v=review", "/app.css", "body{}"],
+    ["https://c.example/vendor/xterm.js?v=review", "/vendor/xterm.js", "xterm()"],
+  ]) {
+    assert.equal(sw.ctx.shellKey({ method: "GET", mode: "no-cors", url }), wantKey);
+    let resp;
+    sw.handlers.fetch({
+      request: { method: "GET", mode: "no-cors", url },
+      respondWith: (pending) => { resp = pending; },
+    });
+    const got = await resp;
+    assert.equal(got.status, 200);
+    assert.equal(await got.text(), wantBody);
+  }
+  assert.equal(networkCalls, 0);
+
+  // A versioned index icon hitting 503 falls back to its precached pathname entry.
+  let iconResp;
+  sw.handlers.fetch({
+    request: { method: "GET", mode: "no-cors", url: "https://c.example/icon-512.png?v=restarting" },
+    respondWith: (pending) => { iconResp = pending; },
+  });
+  const gotIcon = await iconResp;
+  assert.equal(gotIcon.status, 200);
+  assert.equal(await gotIcon.text(), "cached-icon");
+  assert.equal(networkCalls, 1);
 });
