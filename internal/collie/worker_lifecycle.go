@@ -265,6 +265,9 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 			dialog, sig = &a, askSig(a)
 		}
 	}
+	if dialog != nil && sp.handleWorkerAutoApprove(ctx, w, pane, *dialog, sig) {
+		return
+	}
 
 	sp.mu.Lock()
 	if !sp.workerDialogCurrentLocked(w, pane) {
