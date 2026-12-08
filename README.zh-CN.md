@@ -136,7 +136,7 @@ Duomu 提供原生 Android 伴侣应用（**最低要求 Android 16+ / API 36**�
 
 ### 扩展市场
 
-扩展市场将 GitHub 仓库发布的扩展接入 Duomu，方便浏览、安装与更新。Duomu 默认内置公开市场 [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions)（`main` 分支，无需 Token）。
+扩展市场将 GitHub 仓库发布的扩展接入 Duomu，方便浏览、安装与更新。Duomu 默认内置公开市场 [TaoSama/duomu-extensions](https://github.com/TaoSama/duomu-extensions)（`main` 分支，无需 Token）。
 
 1. 打开「自动化 → 接入 → 扩展市场」，挑选扩展并点击「安装」。
 2. 回到「接入」打开已安装的扩展，按提示完成配置或登录。市场发布新版后可在市场页点「刷新」检查更新。

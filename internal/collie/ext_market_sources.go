@@ -14,7 +14,7 @@ import (
 const (
 	marketsKey           = "ext_markets"
 	defaultMarketSeedKey = "ext_default_market_seeded"
-	defaultMarketRepo    = "TaoSama/collie-extensions"
+	defaultMarketRepo    = "TaoSama/duomu-extensions"
 )
 
 func decodeMarkets(raw string) ([]ExtMarket, error) {
@@ -103,7 +103,7 @@ func (h *extHost) initDefaultMarket() error {
 		return err
 	}
 	if indexOfMarket(ms, defaultMarketRepo) < 0 {
-		ms = append(ms, ExtMarket{Repo: defaultMarketRepo, Ref: "main", Name: "Collie 扩展市场"})
+		ms = append(ms, ExtMarket{Repo: defaultMarketRepo, Ref: "main", Name: "Duomu 扩展市场"})
 		b, err := json.Marshal(ms)
 		if err != nil {
 			return err

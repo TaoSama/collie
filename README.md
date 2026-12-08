@@ -136,7 +136,7 @@ Built-in extensions are managed in *Automation → Integrations*. All messaging 
 
 ### Extension Marketplace
 
-The marketplace lists extensions published in GitHub repositories so you can browse, install, and update them inside Duomu. Duomu ships with the public marketplace [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions) (`main` branch, no token required).
+The marketplace lists extensions published in GitHub repositories so you can browse, install, and update them inside Duomu. Duomu ships with the public marketplace [TaoSama/duomu-extensions](https://github.com/TaoSama/duomu-extensions) (`main` branch, no token required).
 
 1. Open *Automation → Integrations → Marketplace*, pick an extension, and click **Install**.
 2. Return to *Integrations*, enable the extension, and finish its setup or sign-in. Click **Refresh** in the marketplace to check for new versions.
