@@ -310,8 +310,12 @@ func TestRecoverStartingOrphanCases(t *testing.T) {
 		node.Online = true
 		sp.s.herdr.mu.Unlock()
 		sp.tick(t.Context())
-		if w.Ended || w.Status != "idle" || sp.hasStartingRecoveryPending() {
-			t.Fatalf("remote orphan did not recover on reconnect: worker=%+v pending=%v", w, sp.hasStartingRecoveryPending())
+		sp.waitStartingRecovery(t.Context())
+		sp.mu.Lock()
+		ended, status := w.Ended, w.Status
+		sp.mu.Unlock()
+		if ended || status != "idle" || sp.hasStartingRecoveryPending() {
+			t.Fatalf("remote orphan did not recover on reconnect: ended=%v status=%q pending=%v", ended, status, sp.hasStartingRecoveryPending())
 		}
 	})
 }

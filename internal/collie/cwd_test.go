@@ -74,6 +74,7 @@ func TestResolveDirOnNode(t *testing.T) {
 	defer nodeHTTP.Close()
 	nodeURL, _ := url.Parse(nodeHTTP.URL)
 
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	h := newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "hub", "/root")
 	box := &Machine{ID: "box", Name: "devbox", Home: nodeHome, Online: true, client: &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {

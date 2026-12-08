@@ -33,16 +33,16 @@ internal fun testReleaseObjectJson(
     val assets = buildList {
         if (includeApk) {
             add(
-                """{"name":"collie-android.apk","size":${TEST_APK_PAYLOAD.length},"browser_download_url":"https://github.com/TaoSama/collie/releases/download/$tag/collie-android.apk"}""",
+                """{"name":"collie-android.apk","size":${TEST_APK_PAYLOAD.length},"browser_download_url":"https://github.com/TaoSama/duomu/releases/download/$tag/collie-android.apk"}""",
             )
         }
         if (includeSums) {
             add(
-                """{"name":"SHA256SUMS","size":128,"browser_download_url":"https://github.com/TaoSama/collie/releases/download/$tag/SHA256SUMS"}""",
+                """{"name":"SHA256SUMS","size":128,"browser_download_url":"https://github.com/TaoSama/duomu/releases/download/$tag/SHA256SUMS"}""",
             )
         }
     }.joinToString(",")
-    return """{"tag_name":"$tag","draft":$draft,"prerelease":$prerelease,"html_url":"https://github.com/TaoSama/collie/releases/tag/$tag","body":"- Update notes","assets":[$assets]}"""
+    return """{"tag_name":"$tag","draft":$draft,"prerelease":$prerelease,"html_url":"https://github.com/TaoSama/duomu/releases/tag/$tag","body":"- Update notes","assets":[$assets]}"""
 }
 
 internal class FakeReleaseClient(

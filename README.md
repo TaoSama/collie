@@ -9,7 +9,7 @@ Claude Code · Codex · Antigravity · Built-in assistant: Collie</p>
 <a href="#quick-start">Quick Start</a> ·
 <a href="#android-companion">Android Companion</a> ·
 <a href="#automation-extensions--marketplace">Extensions</a> ·
-<a href="https://github.com/TaoSama/collie/releases">Releases</a> ·
+<a href="https://github.com/TaoSama/duomu/releases">Releases</a> ·
 <a href="#license--attribution">License</a> ·
 <b>English</b> | <a href="README.zh-CN.md">中文</a>
 </p>
@@ -83,7 +83,7 @@ Any computer running `collie node` also serves the same web UI locally at `http:
 
 Expand **Details** on any computer card in *Devices → Computers* and click **Update to vX** when a newer version is available, or re-run the installer on that machine. Updating a `node` only requires passing `node` (no re-pairing needed); keep any custom flags such as `--url` when updating `hub`.
 
-To install `collie` without registering a background service (the script still checks `herdr`, may start an already-installed `herdr` server, and installs missing `herdr` or agent integrations unless opted out; for a standalone binary only, download the platform artifact directly from [Releases](https://github.com/TaoSama/collie/releases)):
+To install `collie` without registering a background service (the script still checks `herdr`, may start an already-installed `herdr` server, and installs missing `herdr` or agent integrations unless opted out; for a standalone binary only, download the platform artifact directly from [Releases](https://github.com/TaoSama/duomu/releases)):
 
 ```bash
 curl -fsSL https://collie.taoai.site/install.sh | sh
@@ -102,7 +102,7 @@ Use `COLLIE_VERSION` to pin a release version and `COLLIE_BIN_DIR` to override t
 
 ## Android Companion
 
-Duomu ships a native Android companion app (**requires Android 16+ / API 36**) published under independent `android-v*` tags on [GitHub Releases](https://github.com/TaoSama/collie/releases) (signed APK with `SHA256SUMS` verification).
+Duomu ships a native Android companion app (**requires Android 16+ / API 36**) published under independent `android-v*` tags on [GitHub Releases](https://github.com/TaoSama/duomu/releases) (signed APK with `SHA256SUMS` verification).
 
 - **Prerequisites & one-link pairing** — Configure a reachable **HTTPS** address on your hub first (`--url https://…`), then open *Devices → Connect* in a logged-in browser, copy the HTTPS pairing link under *Connect phone or tablet*, paste it into the app, confirm the device name, and tap **Pair**. Credentials are protected by Android Keystore and can be revoked anytime from the hub's *Devices* page.
 - **Home overview & quick decisions** — View pending decisions, running tasks, tasks completed today, inbox items, computers, and timers at a glance. Acknowledge items or choose from up to 3 options directly in the app, and jump via deep link into the Duomu PWA (with an active hub login session in your browser) for full thread replies or task deliveries.
@@ -241,8 +241,8 @@ Running `collie` (or `collie serve`) starts the hub with all web assets embedded
 Requires **Go 1.25+**:
 
 ```bash
-git clone https://github.com/TaoSama/collie.git
-cd collie
+git clone https://github.com/TaoSama/duomu.git
+cd duomu
 go build -o bin/collie .
 COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789
 ```

@@ -134,6 +134,23 @@ func (m *sysMonitor) tick(at time.Time) {
 	}
 }
 
+// latestSample returns the freshest sysmon sample if it is still within 2×sysEvery.
+func (m *sysMonitor) latestSample(now time.Time) (sysSample, int, bool) {
+	if m == nil {
+		return sysSample{}, 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.ring) == 0 {
+		return sysSample{}, m.sysinfo.Cores, false
+	}
+	s := m.ring[len(m.ring)-1]
+	if s.MemTotal == 0 || now.Sub(time.Unix(s.T, 0)) > 2*sysEvery {
+		return sysSample{}, m.sysinfo.Cores, false
+	}
+	return s, m.sysinfo.Cores, true
+}
+
 // report holds the samples after since (unix seconds; 0 for all).
 func (m *sysMonitor) report(since int64) sysReport {
 	m.mu.Lock()

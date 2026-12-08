@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
   let suppressPinUntil = 0;
   let composingIME = false;
   let downInfo = null;
+  const scopeEpoch = { main: 0, run: 0 };
 
   function loadDrafts() {
     try {
@@ -94,12 +95,13 @@ collieApp.register(function* (shared) {
       els.input.setAttribute("aria-label", tx("chat.writeOwn", "自己写"));
       if (els.send) els.send.disabled = !!cur.sending || !els.input.value.trim();
     } else {
-      els.input.placeholder = scope === "run"
-        ? tx("collie.replyPlaceholder", "回复…")
-        : tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
+      if (scope !== "run" || !(typeof shared.syncTopicReaderPlaceholder === "function" && shared.syncTopicReaderPlaceholder())) {
+        els.input.placeholder = scope === "run" ? tx("collie.replyPlaceholder", "回复…") : tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
+      }
       els.input.removeAttribute("aria-label");
       if (els.send) els.send.disabled = false;
     }
+    if (scope === "main" && typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
   }
 
   function saveLinkedDraft() {
@@ -177,6 +179,7 @@ collieApp.register(function* (shared) {
         if (snap) suspendedSearch = snap;
       }
     }
+    scopeEpoch[scope]++;
     const quote = entryQuote(entryId, scope);
     shared.optWrite = { ...quote, scope, sending: false };
     els.input.value = drafts.get(entryId) || "";
@@ -276,6 +279,13 @@ collieApp.register(function* (shared) {
     }
 
     const savedId = cur.entry;
+    const runCtx = () => (typeof shared.topicReaderName !== "undefined" && shared.topicReaderName ? "topic:" + shared.topicReaderName : (shared.runOpen?.root ? "run:" + shared.runOpen.root : ""));
+    const replyKey = (r) => (r ? `${r.entry || ""}\0${r.text || ""}` : "");
+    const draftRev = () => {
+      const d = els.form?._selectDraft?.();
+      return d ? `${d.submits ?? 0}\0${d.version ?? 0}\0${replyKey(d.reply)}\0${d.files?.length ?? 0}\0${d.quotes?.length ?? 0}` : "";
+    };
+    const originCtx = scope === "run" ? runCtx() : "main";
     const quote = { entry: cur.entry, who: "Collie", text: cur.text, ...(cur.topic ? { topic: cur.topic } : {}) };
     setCollapsePad(0);
     drafts.set(savedId, rawVal);
@@ -283,16 +293,26 @@ collieApp.register(function* (shared) {
     if (scope === "main" && (0, shared.superDraft)?.().reply?.entry === savedId) (0, shared.setReply)?.(null);
 
     unlink("send", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
+    const originEpoch = scopeEpoch[scope];
+    const originVal = els.input?.value ?? "";
+    const originDraft = draftRev();
+    const restoreFailed = () => {
+      drafts.set(savedId, rawVal);
+      persistDrafts();
+      const sameCtx = scopeEpoch[scope] === originEpoch
+        && (scope === "run" ? !!originCtx && runCtx() === originCtx && !els.form?.hidden : shared.view === undefined || shared.view === "collie")
+        && (els.input?.value ?? "") === originVal
+        && draftRev() === originDraft;
+      if (!shared.optWrite && sameCtx) link(savedId, scope);
+    };
 
     const prevUnsettled = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed" || m.receipt?.state === "unknown"));
     try {
-      const sent = await (0, shared.sendSuper)(text, quote, text, undefined, null, { answer: true, pick: true });
+      const sent = await (0, shared.sendSuper)(text, quote, text, undefined, null, { answer: true, pick: true, clearCrossTopic: scope === "main" });
       const tracked = sent || (shared.pendingSays || []).find((m) => !prevUnsettled.has(m) && m.re?.entry === savedId && m.answer && m.text === text);
       const state = tracked?.receipt?.state;
       if (state === "failed") {
-        drafts.set(savedId, rawVal);
-        persistDrafts();
-        if (!shared.optWrite) link(savedId, scope);
+        restoreFailed();
       } else if (state === "unknown") {
         const live = livePendingList();
         const settled = !!live && !live.some((p) => p?.id === savedId);
@@ -304,13 +324,11 @@ collieApp.register(function* (shared) {
         persistDrafts();
       }
     } catch (err) {
-      drafts.set(savedId, rawVal);
-      persistDrafts();
       if (grp?.isConnected) {
         delete grp.dataset.busy;
         grp.querySelectorAll("button").forEach((b) => { b.disabled = false; });
       }
-      if (!shared.optWrite) link(savedId, scope);
+      restoreFailed();
       (0, shared.toast)?.(err.message, "attn");
     }
     return true;
@@ -372,19 +390,25 @@ collieApp.register(function* (shared) {
   function bindScope(scope) {
     const els = scopeEls(scope);
     if (!els.form || !els.input) return;
+    let lastOptSubmitEv = null;
     els.form._isOptLinked = () => shared.optWrite?.scope === scope;
     els.form._onOptSubmit = (ev) => {
       if (shared.optWrite?.scope !== scope) return false;
       ev.preventDefault();
+      lastOptSubmitEv = ev;
       void submit(scope);
       return true;
     };
+    els.form.addEventListener("submit", (ev) => {
+      if (ev === lastOptSubmitEv) return;
+      if (shared.optWrite?.scope !== scope) scopeEpoch[scope]++;
+    });
     els.close?.addEventListener("click", (ev) => { ev.preventDefault(); unlink("close"); });
     els.target?.addEventListener("click", (ev) => { ev.preventDefault(); jumpToLinkedCard(scope); });
     els.input.addEventListener("compositionstart", () => { composingIME = true; });
     els.input.addEventListener("compositionend", () => { composingIME = false; });
     els.input.addEventListener("input", () => {
-      if (shared.optWrite?.scope !== scope) return;
+      if (shared.optWrite?.scope !== scope) { scopeEpoch[scope]++; return; }
       saveLinkedDraft();
       if (els.send) els.send.disabled = !!shared.optWrite.sending || !els.input.value.trim();
     });
@@ -448,6 +472,8 @@ collieApp.register(function* (shared) {
 
   (0, shared.onDraftChange)?.(({ key }) => {
     if (key != null) return;
+    scopeEpoch.main++;
+    scopeEpoch.run++;
     drafts.clear();
     cursors.clear();
     persistDrafts();
@@ -481,11 +507,13 @@ collieApp.register(function* (shared) {
       if (shared.optWrite) ensureCardVisible(shared.optWrite.entry, shared.optWrite.scope);
     },
     onLeaveCollie: () => {
+      scopeEpoch.main++;
       setCollapsePad(0);
       suspendedSearch = null;
       if (shared.optWrite) unlink("leave", { restoreSearch: false, rerender: false, preserveScroll: false });
     },
     onCloseRun: () => {
+      scopeEpoch.run++;
       if (shared.optWrite?.scope === "run") unlink("close", { restoreSearch: false, rerender: false, preserveScroll: false });
     },
   };
