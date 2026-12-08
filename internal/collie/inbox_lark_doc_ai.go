@@ -93,6 +93,13 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 		if chatName == "" {
 			chatName = m.Chat
 		}
+		fromYou := m.Owner != nil && *m.Owner
+		docActor := larkUnknown
+		if fromYou {
+			docActor = larkOwner
+		} else if m.Sender != "" {
+			docActor = larkMember
+		}
 		ev := IngressEvent{
 			Channel:    larkxID,
 			ConvID:     id,
@@ -108,9 +115,11 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 			Text:       m.Text,
 			Preview:    m.Preview,
 			AtMe:       m.AtMe,
-			FromYou:    m.Owner != nil && *m.Owner,
+			FromYou:    fromYou,
 			Live:       true,
 			At:         at,
+			BotAllowed: true,
+			LarkReq:    &larkRequest{Actor: docActor, Sender: m.Sender},
 		}
 		ev.InboxHref = inboxHrefForEvent(ev)
 		h.evalDocIngress(ev)

@@ -451,6 +451,9 @@ func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 		if strings.HasPrefix(t.Thread, extThreadPrefix) && (!extensionWrite || !sp.ownerLarkRequestLocked(t)) {
 			return true
 		}
+		if t.WatchOriginSource != "" && (t.LarkRequest == nil || t.LarkRequest.Actor != larkOwner) {
+			return true
+		}
 	}
 	return false
 }

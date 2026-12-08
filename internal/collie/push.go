@@ -356,7 +356,7 @@ func noticeNote(n notice) *pushNote {
 		if hash == "" {
 			hash = "#/auto/inbox"
 		}
-		return &pushNote{Title: title, Body: clip(n.text, 300), Hash: hash, Tag: n.watchTag}
+		return &pushNote{Title: title, Body: clip(n.text, 300), Hash: hash, Tag: n.watchTag, Always: true}
 	}
 	if n.remind != "" { // one a day, replacing yesterday's
 		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: "#/d/" + url.PathEscape(n.remind), Tag: toneRemind}

@@ -17,10 +17,22 @@ import (
 // ---------------------------------------------------------------- timers
 
 func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
+	allowWatches := s.canAccessWatches(r)
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"timers": sortedTimers(sp.st.Timers)})
+	ts := sp.st.Timers
+	if !allowWatches {
+		filtered := make([]*Timer, 0, len(ts))
+		for _, t := range ts {
+			if t.WakeOn != nil || t.LinkedWatchID != "" {
+				continue
+			}
+			filtered = append(filtered, t)
+		}
+		ts = filtered
+	}
+	writeJSON(w, 200, map[string]any{"timers": sortedTimers(ts)})
 }
 
 func sortedTimers(ts []*Timer) []*Timer {
@@ -154,7 +166,13 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	}
 	var wakeOn *WatchFilter
 	var wakeRe *regexp.Regexp
+	owner := body.Owner
 	if body.WakeOn != nil {
+		watchOwner, ok := s.authorizeWatch(w, r)
+		if !ok {
+			return
+		}
+		owner = watchOwner
 		if !isOneShotTimerSpec(spec) {
 			writeJSON(w, 400, map[string]any{"error": "wake_on is only supported for one-shot timers (in <duration> or at <time>)"})
 			return
@@ -166,7 +184,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		}
 		wakeOn, wakeRe = &norm, re
 	}
-	out, err := s.sup.addTimerDurable(spec, body.Thread, body.Target, body.Text, body.Owner, zoneID, next, wakeOn, wakeRe)
+	out, err := s.sup.addTimerDurable(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
@@ -210,6 +228,11 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "spec is required with at"})
 		return
 	}
+	watchOwner, watchStatus := s.watchCaller(r)
+	if body.WakeOn != nil && watchStatus != http.StatusOK {
+		writeWatchAuthError(w, watchStatus)
+		return
+	}
 	var normWake *WatchFilter
 	var wakeRe *regexp.Regexp
 	if body.WakeOn != nil {
@@ -221,6 +244,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 		normWake, wakeRe = &norm, re
 	}
 	sp := s.sup
+	now := sp.now()
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
 		if t.ID == id {
@@ -229,12 +253,22 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 				nextSpec = spec
 			}
 			hasWake := t.WakeOn != nil || normWake != nil || t.LinkedWatchID != ""
+			if hasWake && watchStatus != http.StatusOK {
+				sp.mu.Unlock()
+				writeWatchAuthError(w, watchStatus)
+				return
+			}
 			if hasWake && !isOneShotTimerSpec(nextSpec) {
 				sp.mu.Unlock()
 				writeJSON(w, 400, map[string]any{"error": "wake_on is only supported for one-shot timers (in <duration> or at <time>)"})
 				return
 			}
 			cp := *t
+			if hasWake && watchOwner != "" && normWake != nil {
+				cp.Owner = watchOwner
+			}
+			var linkedWatchIdx int = -1
+			var linkedWatchCopy *ExtWatchRule
 			if body.Spec != nil {
 				if shouldRecomputeTimerNext(&cp, spec, next, hasExplicitTZ, zoneID) {
 					cp.NextRun = next
@@ -242,6 +276,21 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 				}
 				cp.Spec = spec
 				cp.Enabled = true
+				if hasWake {
+					cp.WakeGen++
+					cp.CreatedAt = now
+					if cp.LinkedWatchID != "" {
+						if widx, wrule := sp.watchByIDLocked(cp.LinkedWatchID); widx >= 0 {
+							wcp := wrule.clone()
+							wcp.Enabled = true
+							wcp.CreatedAt = now
+							wcp.UpdatedAt = now
+							wcp.ExpiresAt = cp.NextRun
+							linkedWatchIdx = widx
+							linkedWatchCopy = wcp
+						}
+					}
+				}
 			}
 			if body.Thread != nil {
 				if *body.Thread == "" {
@@ -260,7 +309,33 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 				cp.WakeOn = normWake
 				cp.wakeOnRe = wakeRe
 			}
-			if err := writeTimerRow(sp.db, &cp); err != nil {
+			if linkedWatchCopy != nil {
+				tx, err := sp.db.Begin()
+				if err != nil {
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				if err := writeTimerRow(tx, &cp); err != nil {
+					_ = tx.Rollback()
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				if err := writeWatchRule(tx, linkedWatchCopy); err != nil {
+					_ = tx.Rollback()
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				if err := tx.Commit(); err != nil {
+					_ = tx.Rollback()
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				sp.watches[linkedWatchIdx] = linkedWatchCopy
+			} else if err := writeTimerRow(sp.db, &cp); err != nil {
 				sp.mu.Unlock()
 				writeJSON(w, 500, map[string]any{"error": err.Error()})
 				return
@@ -279,11 +354,16 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	_, watchStatus := s.watchCaller(r)
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for i, t := range sp.st.Timers {
 		if t.ID == id {
+			if (t.WakeOn != nil || t.LinkedWatchID != "") && watchStatus != http.StatusOK {
+				writeWatchAuthError(w, watchStatus)
+				return
+			}
 			linkedWatchID := t.LinkedWatchID
 			tx, err := sp.db.Begin()
 			if err != nil {

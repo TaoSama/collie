@@ -204,10 +204,28 @@ func (sp *Super) sendNotificationsForce(force bool) {
 	}
 	dialogs := sp.push.takeDialogs()
 	if looking {
-		if n := len(pushes) + len(dialogs); n > 0 {
-			log.Printf("push: %d not sent, a page of Collie is in front of you", n)
+		var watchPushes []pushNote
+		var watchNotices []notice
+		suppressed := len(dialogs)
+		for _, p := range pushes {
+			if p.Always {
+				watchPushes = append(watchPushes, p)
+			} else {
+				suppressed++
+			}
 		}
-		return
+		for _, n := range notices {
+			if n.watchTag != "" {
+				watchNotices = append(watchNotices, n)
+			}
+		}
+		if suppressed > 0 {
+			log.Printf("push: %d not sent, a page of Collie is in front of you", suppressed)
+		}
+		if len(watchPushes) == 0 && len(watchNotices) == 0 {
+			return
+		}
+		pushes, dialogs, notices = watchPushes, nil, watchNotices
 	}
 	if sp.push.has() && (len(pushes) > 0 || len(dialogs) > 0) {
 		go func() {

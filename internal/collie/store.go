@@ -148,6 +148,7 @@ type Timer struct {
 	CreatedAt     time.Time    `json:"created_at,omitzero"`
 	WakeOn        *WatchFilter `json:"wake_on,omitempty"`
 	LinkedWatchID string       `json:"linked_watch_id,omitempty"`
+	WakeGen       int          `json:"wake_gen,omitempty"`
 
 	wakeOnRe *regexp.Regexp
 }

@@ -271,8 +271,14 @@ func (sp *Super) tick(parent context.Context) {
 			sp.cancelLarkDeliveryLocked(t)
 			continue
 		}
-		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) == nil {
-			continue // reconnect first so queued requests can be rechecked against the owner
+		if (t.Source == larkBotSource || t.WatchOriginSource == larkBotSource) && sp.s.ext != nil {
+			botThread := t.Thread
+			if t.WatchOriginSource == larkBotSource && t.WatchOriginThread != "" {
+				botThread = t.WatchOriginThread
+			}
+			if sp.s.ext.larkBindingForThread(botThread) == nil {
+				continue // reconnect first so queued requests can be rechecked against the owner
+			}
 		}
 		if req := t.LarkRequest; t.WaitForConvWorker && req != nil && req.Doc != nil {
 			if docTurns[t.Thread] {

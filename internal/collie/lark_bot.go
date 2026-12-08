@@ -146,8 +146,12 @@ func larkBotGroupWorkerAllowed(c InboxConv, set ExtSetting, route larkBotRoute) 
 }
 
 func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
+	return sp.larkBotDeliveryForThreadLocked(t, t.Thread)
+}
+
+func (sp *Super) larkBotDeliveryForThreadLocked(t *Trigger, thread string) (larkDelivery, bool) {
 	d := larkDelivery{actor: larkOwner, mode: larkRestricted}
-	ext, id, ok := channelOf(t.Thread)
+	ext, id, ok := channelOf(thread)
 	req := t.LarkRequest
 	if !ok || ext != larkBotID || req == nil || req.Actor != larkOwner || req.Sender == "" || sp.s == nil || sp.s.ext == nil {
 		return d, false
@@ -181,8 +185,12 @@ func (sp *Super) larkBotTargetLocked(t *Trigger, target string) bool {
 }
 
 func (sp *Super) larkBotTargetProfileLocked(t *Trigger, target string) (larkBotAgentSettings, bool) {
+	return sp.larkBotTargetProfileForThreadLocked(t, t.Thread, target)
+}
+
+func (sp *Super) larkBotTargetProfileForThreadLocked(t *Trigger, thread, target string) (larkBotAgentSettings, bool) {
 	h := sp.s.ext
-	_, id, _ := channelOf(t.Thread)
+	_, id, _ := channelOf(thread)
 	c, ok := h.store.conv(id)
 	if !ok {
 		return larkBotAgentSettings{}, false
@@ -195,8 +203,8 @@ func (sp *Super) larkBotTargetProfileLocked(t *Trigger, target string) (larkBotA
 		return larkBotAgentSettings{}, target == routerName
 	}
 	w := sp.st.Workers[target]
-	return route.profile, w != nil && !w.Ended && !w.BotAgentRetiring && route.machine != "" && w.Conv == c.convKey(topicOf(t.Thread)) &&
-		w.Thread == t.Thread && route.matches(w, c)
+	return route.profile, w != nil && !w.Ended && !w.BotAgentRetiring && route.machine != "" && w.Conv == c.convKey(topicOf(thread)) &&
+		w.Thread == thread && route.matches(w, c)
 }
 
 func (m *ExtManifest) hostCapabilities() []string {

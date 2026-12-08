@@ -32,6 +32,12 @@ func newWatchTestServer(t *testing.T) (*Server, *Super, *extHost) {
 	} else {
 		s.ext = h
 	}
+	if s.token == "" {
+		s.token = "tok"
+	}
+	if s.auths == nil {
+		s.auths = newAuth(sp.db, s.token)
+	}
 	return s, sp, h
 }
 
@@ -161,11 +167,12 @@ func TestExtWatchIgnoreAndLayer1SemanticFunnel(t *testing.T) {
 	var semMu sync.Mutex
 	var semHits []string
 	semCh := make(chan string, 4)
-	sp.SetIngressSemanticHook(func(_ context.Context, rule ExtWatchRule, ev IngressEvent) {
+	sp.SetIngressSemanticHook(func(_ context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
 		semMu.Lock()
 		semHits = append(semHits, rule.ID+":"+ev.MsgID)
 		semMu.Unlock()
 		semCh <- rule.ID + ":" + ev.MsgID
+		return IngressSemanticResult{Verdict: watchActionIgnore}, nil
 	})
 
 	// Explicit noise-ignore rule for automated bot announcements.
@@ -672,6 +679,7 @@ func TestExtWatchHTTPAndCLIRoundTrip(t *testing.T) {
 			_ = json.NewEncoder(&buf).Encode(body)
 		}
 		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Authorization", "Bearer "+s.token)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		return rec
@@ -789,6 +797,7 @@ func TestReplyWakeTimeoutCreatesEarlyWakeTimer(t *testing.T) {
 		"wake_note":    "continue deployment after Bob replies",
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/super/reply", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+s.token)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -867,7 +876,9 @@ func TestExtWatchEchoSuppressionAndTimerRmCleansWatch(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/super/timers/{id}/delete", s.superDeleteTimer)
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/super/timers/"+tm.ID+"/delete", nil))
+	delReq := httptest.NewRequest(http.MethodPost, "/api/super/timers/"+tm.ID+"/delete", nil)
+	delReq.Header.Set("Authorization", "Bearer "+s.token)
+	mux.ServeHTTP(rec, delReq)
 	if rec.Code != 200 {
 		t.Fatalf("delete timer status = %d: %s", rec.Code, rec.Body.String())
 	}

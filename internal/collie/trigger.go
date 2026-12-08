@@ -18,7 +18,11 @@ type Trigger struct {
 	Deliveries  map[string]deliveryAttempt `json:"deliveries,omitempty"`
 	Receipt     *deliveryReceipt           `json:"delivery_receipt,omitempty"`
 	LarkText    string                     `json:"lark_text,omitempty"` // the request without the assembled prompt context
-	LarkRequest *larkRequest               `json:"lark_request,omitempty"`
+	LarkRequest *larkRequest `json:"lark_request,omitempty"`
+	// WatchOriginSource and WatchOriginThread record the originating external
+	// channel/thread when a watch or early-wake timer carries external content.
+	WatchOriginSource string `json:"watch_origin_source,omitempty"`
+	WatchOriginThread string `json:"watch_origin_thread,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`

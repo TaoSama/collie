@@ -88,6 +88,8 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 			req.Body = io.NopCloser(strings.NewReader("{}"))
 			req.ContentLength = 2
 		}
+	} else if pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID")); pane != "" {
+		req.Header.Set(watchPaneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := cliConnect(req, base, localNodeProxy(base))

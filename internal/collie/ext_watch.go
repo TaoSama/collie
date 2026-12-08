@@ -113,31 +113,43 @@ type ExtWatchRule struct {
 // IngressEvent is the normalized view of an incoming extension message or
 // document comment evaluated by the unified ingress pipeline.
 type IngressEvent struct {
-	Channel    string
-	ConvID     string
-	Chat       string
-	ChatName   string
-	ChatKind   string
-	Topic      string
-	Thread     string
-	MsgID      string
-	MsgKey     string
-	Sender     string
-	SenderName string
-	Text       string
-	Quote      string
-	Preview    string
-	AtMe       bool
-	FromYou    bool
-	Ours       bool
-	Live       bool
-	At         time.Time
-	InboxHref  string
+	Channel      string
+	ConvID       string
+	Chat         string
+	ChatName     string
+	ChatKind     string
+	Topic        string
+	Thread       string
+	MsgID        string
+	MsgKey       string
+	Sender       string
+	SenderName   string
+	Text         string
+	Quote        string
+	Preview      string
+	AtMe         bool
+	FromYou      bool
+	Ours         bool
+	Live         bool
+	At           time.Time
+	InboxHref    string
+	BotAllowed   bool
+	BotDedicated bool
+	LarkReq      *larkRequest
+}
+
+var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
+
+// IngressSemanticResult is the outcome returned by a Layer-1 semantic hook.
+type IngressSemanticResult struct {
+	Verdict string // "ignore" | "notify" | "wake"
+	Summary string
+	Note    string
 }
 
 // IngressSemanticHook is the extension seam for Layer-1 small-model semantic
 // classification on rules with Action == watchActionSemantic.
-type IngressSemanticHook func(ctx context.Context, rule ExtWatchRule, event IngressEvent)
+type IngressSemanticHook func(ctx context.Context, rule ExtWatchRule, event IngressEvent) (IngressSemanticResult, error)
 
 type watchSemanticDispatch struct {
 	rule  ExtWatchRule
@@ -145,14 +157,13 @@ type watchSemanticDispatch struct {
 }
 
 type ingressEvalResult struct {
-	ruleUpdates  map[string]*ExtWatchRule
-	timerUpdates map[string]*Timer
-	triggers     []struct {
-		t  *Trigger
-		th *Thread
-	}
-	notices  []notice
-	semantic []watchSemanticDispatch
+	suppressLegacy bool
+	ruleUpdates    map[string]*ExtWatchRule
+	timerUpdates   map[string]*Timer
+	triggers       []*Trigger
+	entries        []*Entry
+	notices        []notice
+	semantic       []watchSemanticDispatch
 }
 
 func (f WatchFilter) isEmpty() bool {
@@ -555,8 +566,49 @@ func setWatchHitTrigger(tx *sql.Tx, ruleID, msgKey, triggerID string) error {
 	return err
 }
 
-func timerConsumedKey(timerID string) string { return "timer_consumed:" + timerID }
-func timerMsgRuleKey(timerID string) string  { return "timer:" + timerID }
+func timerConsumedKey(timerID string, gen int) string {
+	if gen <= 0 {
+		return "timer_consumed:" + timerID
+	}
+	return fmt.Sprintf("timer_consumed:%s:g%d", timerID, gen)
+}
+
+func timerMsgRuleKey(timerID string, gen int) string {
+	if gen <= 0 {
+		return "timer:" + timerID
+	}
+	return fmt.Sprintf("timer:%s:g%d", timerID, gen)
+}
+
+func timerTriggerKey(prefix, timerID string, gen int) string {
+	if gen <= 0 {
+		return prefix + ":" + timerID
+	}
+	return fmt.Sprintf("%s:%s:g%d", prefix, timerID, gen)
+}
+
+func semanticCandidateKey(ruleID string) string { return "sem_cand:" + ruleID }
+
+func semanticFallback(sem map[string]any) (string, error) {
+	if sem == nil {
+		return "", nil
+	}
+	raw, ok := sem["fallback"]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("semantic.fallback must be a string")
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	switch s {
+	case "", watchActionNotify, watchActionIgnore:
+		return s, nil
+	default:
+		return "", fmt.Errorf("invalid semantic.fallback %q (want notify or ignore)", s)
+	}
+}
 
 func (sp *Super) loadWatchRules() error {
 	var rules []*ExtWatchRule
@@ -643,27 +695,34 @@ func inboxHrefForEvent(ev IngressEvent) string {
 	}
 }
 
-func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours bool) IngressEvent {
+func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllowed, botDedicated bool, larkReq *larkRequest) IngressEvent {
+	fromYou := in.fromYou()
+	if c.Ext == larkBotID {
+		fromYou = in.Mine
+	}
 	ev := IngressEvent{
-		Channel:    c.Ext,
-		ConvID:     c.ID,
-		Chat:       c.Chat,
-		ChatName:   c.Name,
-		ChatKind:   c.Kind,
-		Topic:      topic,
-		Thread:     c.threadOf(topic),
-		MsgID:      in.ID,
-		MsgKey:     c.ID + ":" + in.ID,
-		Sender:     in.Sender,
-		SenderName: in.SenderName,
-		Text:       in.Text,
-		Quote:      in.Quote,
-		Preview:    in.Preview,
-		AtMe:       in.AtMe,
-		FromYou:    in.fromYou(),
-		Ours:       ours,
-		Live:       in.Live,
-		At:         in.At,
+		Channel:      c.Ext,
+		ConvID:       c.ID,
+		Chat:         c.Chat,
+		ChatName:     c.Name,
+		ChatKind:     c.Kind,
+		Topic:        topic,
+		Thread:       c.threadOf(topic),
+		MsgID:        in.ID,
+		MsgKey:       c.ID + ":" + in.ID,
+		Sender:       in.Sender,
+		SenderName:   in.SenderName,
+		Text:         in.Text,
+		Quote:        in.Quote,
+		Preview:      in.Preview,
+		AtMe:         in.AtMe,
+		FromYou:      fromYou,
+		Ours:         ours,
+		Live:         in.Live,
+		At:           in.At,
+		BotAllowed:   botAllowed,
+		BotDedicated: botDedicated,
+		LarkReq:      larkReq,
 	}
 	ev.InboxHref = inboxHrefForEvent(ev)
 	return ev
@@ -786,10 +845,104 @@ func buildWatchNotice(rule ExtWatchRule, ev IngressEvent) notice {
 	}
 }
 
+func watchWakeTargetAllowed(ev IngressEvent, target string) bool {
+	if ev.Channel != larkBotID {
+		return true
+	}
+	if !ev.BotAllowed {
+		return false
+	}
+	if ev.BotDedicated && (target == "" || target == routerName) {
+		return false
+	}
+	return true
+}
+
+func watchRuleAllowed(ev IngressEvent, r *ExtWatchRule) bool {
+	if r.Action == watchActionIgnore {
+		return true
+	}
+	if ev.Channel == larkBotID && !ev.BotAllowed {
+		return false
+	}
+	if r.Action == watchActionWake || r.Action == watchActionSemantic {
+		return watchWakeTargetAllowed(ev, r.Target)
+	}
+	return true
+}
+
+func attachWatchOrigin(trig *Trigger, ev IngressEvent) {
+	if trig == nil {
+		return
+	}
+	if ev.Channel != "" {
+		trig.WatchOriginSource = extThreadPrefix + ev.Channel
+		trig.WatchOriginThread = ev.Thread
+	}
+	if ev.Channel == larkBotID && ev.BotDedicated {
+		trig.WaitForConvWorker = true
+	}
+	if ev.LarkReq != nil {
+		req := *ev.LarkReq
+		trig.LarkRequest = &req
+	}
+}
+
+func (sp *Super) buildWatchAlertEntryLocked(rule ExtWatchRule, ev IngressEvent, now time.Time) *Entry {
+	n := buildWatchNotice(rule, ev)
+	var rem *inboxReminder
+	if ev.InboxHref != "" && strings.HasPrefix(ev.InboxHref, inboxLinkPrefix) {
+		rem = &inboxReminder{Href: ev.InboxHref}
+	}
+	e := &Entry{
+		ID:            sp.st.nextID("e"),
+		Role:          "event",
+		Thread:        mainThread,
+		Text:          "[看守提醒] " + n.text,
+		At:            now,
+		Ref:           rule.ID,
+		Tone:          "info",
+		InboxReminder: rem,
+	}
+	sp.tagEntryLocked(e)
+	return e
+}
+
+func (sp *Super) stageTriggerThreadLocked(staged map[string]*Thread, t *Trigger, th *Thread) *Thread {
+	if staged == nil || t == nil || th == nil {
+		return th
+	}
+	if existing, ok := staged[th.ID]; ok {
+		existing.LastAt = t.At
+		existing.Triggers = append(existing.Triggers, t.ID)
+		return existing
+	}
+	staged[th.ID] = th
+	return th
+}
+
+func persistStagedThreads(tx *sql.Tx, staged map[string]*Thread) error {
+	if len(staged) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(staged))
+	for id := range staged {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := writeThread(tx, staged[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // evalIngressInTxLocked evaluates all active watch rules and wake-on timers
 // atomically inside the caller's SQLite transaction. Requires sp.mu held.
-// Callers must invoke applyIngressEvalLocked only after tx.Commit() succeeds.
-func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Time) (ingressEvalResult, error) {
+// Callers must persist stagedThreads before tx.Commit() and invoke
+// applyIngressEvalLocked only after tx.Commit() succeeds.
+func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Time, legacyCandidate bool, stagedThreads map[string]*Thread) (ingressEvalResult, error) {
 	var res ingressEvalResult
 	if !ev.Live || ev.MsgID == "" || now.Sub(ev.At) > extFresh {
 		return res, nil
@@ -803,13 +956,26 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 		if !r.Enabled {
 			continue
 		}
-		if !r.ExpiresAt.IsZero() && !now.Before(r.ExpiresAt) {
+		deadline := r.ExpiresAt
+		if r.LinkedTimerID != "" {
+			_, tm := sp.timerByIDLocked(r.LinkedTimerID)
+			if tm == nil || !tm.Enabled {
+				continue
+			}
+			if !tm.NextRun.IsZero() && (deadline.IsZero() || tm.NextRun.Before(deadline)) {
+				deadline = tm.NextRun
+			}
+		}
+		if !deadline.IsZero() && (!ev.At.Before(deadline) || !now.Before(deadline)) {
 			continue
 		}
 		if !r.CreatedAt.IsZero() && ev.At.Before(r.CreatedAt.Add(-watchCreatedSkew)) {
 			continue
 		}
 		if ev.Ours || (ev.FromYou && !r.IncludeSelf) {
+			continue
+		}
+		if !watchRuleAllowed(ev, r) {
 			continue
 		}
 		if !r.Filter.matches(ev, r.compiledRe) {
@@ -825,8 +991,9 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 		}
 	}
 
-	// Step 1: Explicit zero-token ignore rules suppress downstream watchers/semantic rules.
+	// Step 1: Explicit zero-token ignore rules suppress both legacy triggers and downstream watchers/semantic rules.
 	if len(ignoreMatches) > 0 {
+		res.suppressLegacy = true
 		for _, r := range ignoreMatches {
 			fresh, err := claimWatchHit(tx, r.ID, ev.MsgKey, watchActionIgnore, now)
 			if err != nil {
@@ -853,7 +1020,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 		return res, nil
 	}
 
-	deterministicHit := false
+	deterministicHit := legacyCandidate
 
 	// Step 2: Deterministic Layer-0 watch rules (notify / wake).
 	for _, r := range detMatches {
@@ -878,16 +1045,29 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if err := writeWatchRule(tx, cp); err != nil {
 				return ingressEvalResult{}, err
 			}
+			entry := sp.buildWatchAlertEntryLocked(*cp, ev, now)
+			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+				return ingressEvalResult{}, err
+			}
+			if err := writeEntry(tx, entry); err != nil {
+				return ingressEvalResult{}, err
+			}
 			if res.ruleUpdates == nil {
 				res.ruleUpdates = map[string]*ExtWatchRule{}
 			}
 			res.ruleUpdates[cp.ID] = cp
+			res.entries = append(res.entries, entry)
 			res.notices = append(res.notices, buildWatchNotice(*cp, ev))
 
 		case watchActionWake:
 			cancelledTimer := ""
+			cancelledGen := 0
 			if cp.LinkedTimerID != "" {
-				claimed, err := claimWatchHit(tx, timerConsumedKey(cp.LinkedTimerID), "once", "watch_wake", now)
+				_, tm := sp.timerByIDLocked(cp.LinkedTimerID)
+				if tm != nil {
+					cancelledGen = tm.WakeGen
+				}
+				claimed, err := claimWatchHit(tx, timerConsumedKey(cp.LinkedTimerID, cancelledGen), "once", "watch_wake", now)
 				if err != nil {
 					return ingressEvalResult{}, err
 				}
@@ -904,7 +1084,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					continue
 				}
 				cancelledTimer = cp.LinkedTimerID
-				if _, tm := sp.timerByIDLocked(cp.LinkedTimerID); tm != nil {
+				if tm != nil {
 					tmCopy := *tm
 					tmCopy.Enabled = false
 					at := now
@@ -928,6 +1108,13 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			}
 			res.ruleUpdates[cp.ID] = cp
 
+			// When a legacy trigger is already being emitted for this message,
+			// avoid emitting a duplicate wake trigger while still consuming any
+			// linked fallback timer and one-shot watch above.
+			if legacyCandidate {
+				continue
+			}
+
 			targetThread := cp.TargetThread
 			if targetThread == "" {
 				targetThread = mainThread
@@ -936,21 +1123,23 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			trig, th := sp.prepareTriggerLocked(watchSource, targetThread, cp.ID, text, "watch:"+cp.ID+":"+ev.MsgKey, cp.Target, cp.ID)
 			if trig != nil {
 				trig.Immediate = true
-				if err := sp.persistTriggerLocked(tx, trig, th); err != nil {
+				attachWatchOrigin(trig, ev)
+				sp.stageTriggerThreadLocked(stagedThreads, trig, th)
+				if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+					return ingressEvalResult{}, err
+				}
+				if err := writeTrigger(tx, trig); err != nil {
 					return ingressEvalResult{}, err
 				}
 				if err := setWatchHitTrigger(tx, cp.ID, ev.MsgKey, trig.ID); err != nil {
 					return ingressEvalResult{}, err
 				}
 				if cancelledTimer != "" {
-					if err := setWatchHitTrigger(tx, timerConsumedKey(cancelledTimer), "once", trig.ID); err != nil {
+					if err := setWatchHitTrigger(tx, timerConsumedKey(cancelledTimer, cancelledGen), "once", trig.ID); err != nil {
 						return ingressEvalResult{}, err
 					}
 				}
-				res.triggers = append(res.triggers, struct {
-					t  *Trigger
-					th *Thread
-				}{trig, th})
+				res.triggers = append(res.triggers, trig)
 			}
 		}
 	}
@@ -961,13 +1150,21 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if !tm.Enabled || tm.WakeOn == nil {
 				continue
 			}
+			if !tm.NextRun.IsZero() && (!ev.At.Before(tm.NextRun) || !now.Before(tm.NextRun)) {
+				continue
+			}
 			if !tm.CreatedAt.IsZero() && ev.At.Before(tm.CreatedAt.Add(-watchCreatedSkew)) {
+				continue
+			}
+			if !watchWakeTargetAllowed(ev, tm.Target) {
 				continue
 			}
 			if !tm.WakeOn.matches(ev, tm.wakeOnRe) {
 				continue
 			}
-			claimed, err := claimWatchHit(tx, timerConsumedKey(tm.ID), "once", "wake_timer", now)
+			consumedKey := timerConsumedKey(tm.ID, tm.WakeGen)
+			msgRuleKey := timerMsgRuleKey(tm.ID, tm.WakeGen)
+			claimed, err := claimWatchHit(tx, consumedKey, "once", "wake_timer", now)
 			if err != nil {
 				return ingressEvalResult{}, err
 			}
@@ -981,7 +1178,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 				res.timerUpdates[tmCopy.ID] = &tmCopy
 				continue
 			}
-			if _, err := claimWatchHit(tx, timerMsgRuleKey(tm.ID), ev.MsgKey, "wake_timer", now); err != nil {
+			if _, err := claimWatchHit(tx, msgRuleKey, ev.MsgKey, "wake_timer", now); err != nil {
 				return ingressEvalResult{}, err
 			}
 			deterministicHit = true
@@ -998,56 +1195,112 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			}
 			res.timerUpdates[tmCopy.ID] = &tmCopy
 
+			if legacyCandidate {
+				continue
+			}
+
 			targetThread := tmCopy.Thread
 			if targetThread == "" {
 				targetThread = mainThread
 			}
 			text := formatTimerEarlyWakeText(&tmCopy, ev)
-			trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, "timer-wake:"+tmCopy.ID, tmCopy.Target, tmCopy.ID)
+			trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, timerTriggerKey("timer-wake", tmCopy.ID, tmCopy.WakeGen), tmCopy.Target, tmCopy.ID)
 			if trig != nil {
 				trig.Immediate = true
-				if err := sp.persistTriggerLocked(tx, trig, th); err != nil {
+				attachWatchOrigin(trig, ev)
+				sp.stageTriggerThreadLocked(stagedThreads, trig, th)
+				if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 					return ingressEvalResult{}, err
 				}
-				if err := setWatchHitTrigger(tx, timerConsumedKey(tmCopy.ID), "once", trig.ID); err != nil {
+				if err := writeTrigger(tx, trig); err != nil {
 					return ingressEvalResult{}, err
 				}
-				if err := setWatchHitTrigger(tx, timerMsgRuleKey(tmCopy.ID), ev.MsgKey, trig.ID); err != nil {
+				if err := setWatchHitTrigger(tx, consumedKey, "once", trig.ID); err != nil {
 					return ingressEvalResult{}, err
 				}
-				res.triggers = append(res.triggers, struct {
-					t  *Trigger
-					th *Thread
-				}{trig, th})
+				if err := setWatchHitTrigger(tx, msgRuleKey, ev.MsgKey, trig.ID); err != nil {
+					return ingressEvalResult{}, err
+				}
+				res.triggers = append(res.triggers, trig)
 			}
 		}
 	}
 
-	// Step 4: Layer-1 semantic hook (skipped if a deterministic Layer-0 rule already handled the message).
+	// Step 4: Layer-1 semantic hook (skipped if a legacy or deterministic Layer-0 rule already handled the message).
 	if !deterministicHit && len(semMatches) > 0 {
 		for _, r := range semMatches {
-			fresh, err := claimWatchHit(tx, r.ID, ev.MsgKey, watchActionSemantic, now)
+			if sp.semanticHook == nil {
+				fb, _ := semanticFallback(r.Semantic)
+				switch fb {
+				case watchActionNotify:
+					fresh, err := claimWatchHit(tx, r.ID, ev.MsgKey, watchActionNotify, now)
+					if err != nil {
+						return ingressEvalResult{}, err
+					}
+					if !fresh {
+						continue
+					}
+					cp := r.clone()
+					cp.HitCount++
+					cp.LastHitAt = now
+					cp.UpdatedAt = now
+					if cp.Once {
+						cp.Enabled = false
+					}
+					if err := writeWatchRule(tx, cp); err != nil {
+						return ingressEvalResult{}, err
+					}
+					entry := sp.buildWatchAlertEntryLocked(*cp, ev, now)
+					if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+						return ingressEvalResult{}, err
+					}
+					if err := writeEntry(tx, entry); err != nil {
+						return ingressEvalResult{}, err
+					}
+					if res.ruleUpdates == nil {
+						res.ruleUpdates = map[string]*ExtWatchRule{}
+					}
+					res.ruleUpdates[cp.ID] = cp
+					res.entries = append(res.entries, entry)
+					res.notices = append(res.notices, buildWatchNotice(*cp, ev))
+				case watchActionIgnore:
+					fresh, err := claimWatchHit(tx, r.ID, ev.MsgKey, watchActionIgnore, now)
+					if err != nil {
+						return ingressEvalResult{}, err
+					}
+					if !fresh {
+						continue
+					}
+					cp := r.clone()
+					cp.HitCount++
+					cp.LastHitAt = now
+					cp.UpdatedAt = now
+					if cp.Once {
+						cp.Enabled = false
+					}
+					if err := writeWatchRule(tx, cp); err != nil {
+						return ingressEvalResult{}, err
+					}
+					if res.ruleUpdates == nil {
+						res.ruleUpdates = map[string]*ExtWatchRule{}
+					}
+					res.ruleUpdates[cp.ID] = cp
+				default:
+					// Semantic classifier unavailable without fallback: do not record a hit or consume once.
+					log.Printf("watch %s: semantic classifier unavailable, skipping msg %s without consuming rule", r.ID, ev.MsgKey)
+				}
+				continue
+			}
+			// Candidate dedup only: do not increment HitCount or disable Once until
+			// the semantic hook returns an actionable verdict.
+			fresh, err := claimWatchHit(tx, semanticCandidateKey(r.ID), ev.MsgKey, "semantic_candidate", now)
 			if err != nil {
 				return ingressEvalResult{}, err
 			}
 			if !fresh {
 				continue
 			}
-			cp := r.clone()
-			cp.HitCount++
-			cp.LastHitAt = now
-			cp.UpdatedAt = now
-			if cp.Once {
-				cp.Enabled = false
-			}
-			if err := writeWatchRule(tx, cp); err != nil {
-				return ingressEvalResult{}, err
-			}
-			if res.ruleUpdates == nil {
-				res.ruleUpdates = map[string]*ExtWatchRule{}
-			}
-			res.ruleUpdates[cp.ID] = cp
-			res.semantic = append(res.semantic, watchSemanticDispatch{rule: *cp, event: ev})
+			res.semantic = append(res.semantic, watchSemanticDispatch{rule: *r.clone(), event: ev})
 		}
 	}
 
@@ -1056,7 +1309,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 
 // applyIngressEvalLocked publishes committed watch/timer mutations into memory.
 // Must only be called after tx.Commit() succeeds, while still holding sp.mu.
-func (sp *Super) applyIngressEvalLocked(res ingressEvalResult) (wake bool, notify bool, hook IngressSemanticHook, sem []watchSemanticDispatch) {
+func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map[string]*Thread) (wake bool, notify bool, hook IngressSemanticHook, sem []watchSemanticDispatch) {
 	changed := false
 	for id, updated := range res.ruleUpdates {
 		if idx, _ := sp.watchByIDLocked(id); idx >= 0 {
@@ -1070,9 +1323,17 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult) (wake bool, notif
 			changed = true
 		}
 	}
-	for _, tr := range res.triggers {
-		sp.publishTriggerLocked(tr.t, tr.th)
+	for _, trig := range res.triggers {
+		sp.st.Triggers = append(sp.st.Triggers, trig)
 		wake = true
+		changed = true
+	}
+	for id, th := range stagedThreads {
+		*sp.threadLocked(id) = *th
+		changed = true
+	}
+	for _, entry := range res.entries {
+		sp.appendEntryLocked(entry)
 	}
 	if len(res.notices) > 0 {
 		sp.notifyBuf = append(sp.notifyBuf, res.notices...)
@@ -1100,16 +1361,177 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemant
 			go func(d watchSemanticDispatch) {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				hook(ctx, d.rule, d.event)
+				result, err := hook(ctx, d.rule, d.event)
+				sp.finishSemanticDecision(d.rule.ID, d.event, result, err)
 			}(item)
 		}
 	}
+}
+
+func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result IngressSemanticResult, hookErr error) {
+	sp.mu.Lock()
+	now := sp.now()
+	idx, cur := sp.watchByIDLocked(ruleID)
+	if idx < 0 || !cur.Enabled {
+		sp.mu.Unlock()
+		return
+	}
+	if !cur.ExpiresAt.IsZero() && (!ev.At.Before(cur.ExpiresAt) || !now.Before(cur.ExpiresAt)) {
+		sp.mu.Unlock()
+		return
+	}
+	verdict := strings.ToLower(strings.TrimSpace(result.Verdict))
+	if hookErr != nil {
+		fb, _ := semanticFallback(cur.Semantic)
+		if fb == watchActionNotify {
+			verdict = watchActionNotify
+		} else {
+			log.Printf("watch %s: semantic hook error (not consuming rule): %v", ruleID, hookErr)
+			sp.mu.Unlock()
+			return
+		}
+	}
+	if verdict == "" || verdict == watchActionIgnore {
+		sp.mu.Unlock()
+		return
+	}
+	if verdict != watchActionNotify && verdict != watchActionWake {
+		log.Printf("watch %s: unknown semantic verdict %q", ruleID, verdict)
+		sp.mu.Unlock()
+		return
+	}
+	if verdict == watchActionWake && !watchWakeTargetAllowed(ev, cur.Target) {
+		sp.mu.Unlock()
+		return
+	}
+	if ev.Channel == larkBotID && !ev.BotAllowed {
+		sp.mu.Unlock()
+		return
+	}
+
+	prevSeq := sp.st.Seq
+	tx, err := sp.db.Begin()
+	if err != nil {
+		sp.mu.Unlock()
+		log.Printf("watch %s semantic begin: %v", ruleID, err)
+		return
+	}
+	rollback := func() {
+		_ = tx.Rollback()
+		sp.st.Seq = prevSeq
+		sp.mu.Unlock()
+	}
+
+	fresh, err := claimWatchHit(tx, cur.ID, ev.MsgKey, verdict, now)
+	if err != nil {
+		log.Printf("watch %s semantic claim: %v", ruleID, err)
+		rollback()
+		return
+	}
+	if !fresh {
+		rollback()
+		return
+	}
+
+	cp := cur.clone()
+	cp.HitCount++
+	cp.LastHitAt = now
+	cp.UpdatedAt = now
+	if cp.Once {
+		cp.Enabled = false
+	}
+	if err := writeWatchRule(tx, cp); err != nil {
+		log.Printf("watch %s semantic save rule: %v", ruleID, err)
+		rollback()
+		return
+	}
+
+	viewRule := *cp
+	extraNote := strings.TrimSpace(result.Summary)
+	if extra := strings.TrimSpace(result.Note); extra != "" {
+		if extraNote != "" {
+			extraNote += " · " + extra
+		} else {
+			extraNote = extra
+		}
+	}
+	if extraNote != "" {
+		if viewRule.Note != "" {
+			viewRule.Note += " | 语义判定：" + extraNote
+		} else {
+			viewRule.Note = "语义判定：" + extraNote
+		}
+	}
+
+	var res ingressEvalResult
+	res.ruleUpdates = map[string]*ExtWatchRule{cp.ID: cp}
+	stagedThreads := map[string]*Thread{}
+
+	switch verdict {
+	case watchActionNotify:
+		entry := sp.buildWatchAlertEntryLocked(viewRule, ev, now)
+		if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+			log.Printf("watch %s semantic seq: %v", ruleID, err)
+			rollback()
+			return
+		}
+		if err := writeEntry(tx, entry); err != nil {
+			log.Printf("watch %s semantic entry: %v", ruleID, err)
+			rollback()
+			return
+		}
+		res.entries = append(res.entries, entry)
+		res.notices = append(res.notices, buildWatchNotice(viewRule, ev))
+	case watchActionWake:
+		targetThread := cp.TargetThread
+		if targetThread == "" {
+			targetThread = mainThread
+		}
+		text := formatWatchWakeText(viewRule, ev, "")
+		trig, th := sp.prepareTriggerLocked(watchSource, targetThread, cp.ID, text, "watch:"+cp.ID+":"+ev.MsgKey, cp.Target, cp.ID)
+		if trig != nil {
+			trig.Immediate = true
+			attachWatchOrigin(trig, ev)
+			sp.stageTriggerThreadLocked(stagedThreads, trig, th)
+			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+				log.Printf("watch %s semantic seq: %v", ruleID, err)
+				rollback()
+				return
+			}
+			if err := writeTrigger(tx, trig); err != nil {
+				log.Printf("watch %s semantic trigger: %v", ruleID, err)
+				rollback()
+				return
+			}
+			if err := setWatchHitTrigger(tx, cp.ID, ev.MsgKey, trig.ID); err != nil {
+				log.Printf("watch %s semantic hit trigger: %v", ruleID, err)
+				rollback()
+				return
+			}
+			res.triggers = append(res.triggers, trig)
+		}
+	}
+
+	if err := persistStagedThreads(tx, stagedThreads); err != nil {
+		log.Printf("watch %s semantic threads: %v", ruleID, err)
+		rollback()
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("watch %s semantic commit: %v", ruleID, err)
+		rollback()
+		return
+	}
+	wake, notify, _, _ := sp.applyIngressEvalLocked(res, stagedThreads)
+	sp.mu.Unlock()
+	sp.dispatchIngressPostUnlock(wake, notify, nil, nil)
 }
 
 // fireWatchTimerTimeoutLocked atomically consumes a one-shot wake-on or
 // watch-linked timer when its fallback deadline arrives without a reply.
 // Requires sp.mu held.
 func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
+	prevSeq := sp.st.Seq
 	tx, err := sp.db.Begin()
 	if err != nil {
 		log.Printf("watch timer %s timeout begin: %v", t.ID, err)
@@ -1121,7 +1543,8 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 		}
 	}()
 
-	claimed, err := claimWatchHit(tx, timerConsumedKey(t.ID), "once", "timeout", now)
+	consumedKey := timerConsumedKey(t.ID, t.WakeGen)
+	claimed, err := claimWatchHit(tx, consumedKey, "once", "timeout", now)
 	if err != nil {
 		log.Printf("watch timer %s claim: %v", t.ID, err)
 		return
@@ -1166,19 +1589,22 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 		targetThread = mainThread
 	}
 	text := formatTimerTimeoutText(&tmCopy)
-	trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, "timer-timeout:"+tmCopy.ID, tmCopy.Target, tmCopy.ID)
+	trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, timerTriggerKey("timer-timeout", tmCopy.ID, tmCopy.WakeGen), tmCopy.Target, tmCopy.ID)
 	if trig != nil {
 		if err := sp.persistTriggerLocked(tx, trig, th); err != nil {
+			sp.st.Seq = prevSeq
 			log.Printf("watch timer %s persist trigger: %v", t.ID, err)
 			return
 		}
-		if err := setWatchHitTrigger(tx, timerConsumedKey(tmCopy.ID), "once", trig.ID); err != nil {
+		if err := setWatchHitTrigger(tx, consumedKey, "once", trig.ID); err != nil {
+			sp.st.Seq = prevSeq
 			log.Printf("watch timer %s hit trigger: %v", t.ID, err)
 			return
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
+		sp.st.Seq = prevSeq
 		log.Printf("watch timer %s commit: %v", t.ID, err)
 		return
 	}
@@ -1237,348 +1663,6 @@ func (sp *Super) housekeepWatchesLocked(now time.Time) {
 	}
 }
 
-// ---------------------------------------------------------------- watch CRUD helpers
-
-type watchCreateSpec struct {
-	Kind         string         `json:"kind"`
-	Name         string         `json:"name"`
-	Filter       WatchFilter    `json:"filter"`
-	Action       string         `json:"action"`
-	Target       string         `json:"target"`
-	TargetThread string         `json:"target_thread"`
-	Note         string         `json:"note"`
-	Once         bool           `json:"once"`
-	IncludeSelf  bool           `json:"include_self"`
-	Expires      string         `json:"expires"`
-	Timeout      string         `json:"timeout"`
-	Timezone     string         `json:"timezone"`
-	TZOffset     *int           `json:"tz_offset"`
-	Owner        string         `json:"owner"`
-	Semantic     map[string]any `json:"semantic"`
-}
-
-func normalizeWatchAction(action string) (string, error) {
-	action = strings.ToLower(strings.TrimSpace(action))
-	if action == "" {
-		return watchActionWake, nil
-	}
-	switch action {
-	case watchActionNotify, watchActionWake, watchActionSemantic, watchActionIgnore:
-		return action, nil
-	default:
-		return "", fmt.Errorf("invalid watch action %q (want notify, wake, semantic, or ignore)", action)
-	}
-}
-
-func normalizeWatchKind(kind string) (string, error) {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	if kind == "" {
-		return watchKindWatch, nil
-	}
-	switch kind {
-	case watchKindWatch, watchKindRule:
-		return kind, nil
-	default:
-		return "", fmt.Errorf("invalid watch kind %q (want watch or rule)", kind)
-	}
-}
-
-func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
-	now := sp.now()
-	kind, err := normalizeWatchKind(spec.Kind)
-	if err != nil {
-		return nil, nil, err
-	}
-	action, err := normalizeWatchAction(spec.Action)
-	if err != nil {
-		return nil, nil, err
-	}
-	filter, re, err := normalizeWatchFilter(spec.Filter)
-	if err != nil {
-		return nil, nil, err
-	}
-	expiresAt, err := parseWatchExpiry(spec.Expires, spec.Timezone, spec.TZOffset, now)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var timeoutSpec, timeoutZone string
-	var timeoutNext time.Time
-	if strings.TrimSpace(spec.Timeout) != "" {
-		if action != watchActionWake {
-			return nil, nil, fmt.Errorf("timeout fallback requires action 'wake'")
-		}
-		norm, err := normalizeOneShotSchedule(spec.Timeout)
-		if err != nil {
-			return nil, nil, err
-		}
-		timeoutSpec, timeoutNext, timeoutZone, err = parseTimerSchedule(norm, "", spec.Timezone, spec.TZOffset, now)
-		if err != nil {
-			return nil, nil, err
-		}
-		spec.Once = true
-		if expiresAt.IsZero() || expiresAt.After(timeoutNext) {
-			expiresAt = timeoutNext
-		}
-	}
-
-	targetThread := strings.TrimSpace(spec.TargetThread)
-	if targetThread == "" {
-		targetThread = mainThread
-	}
-
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-
-	rule := &ExtWatchRule{
-		ID:           sp.st.nextID("w"),
-		Kind:         kind,
-		Name:         strings.TrimSpace(spec.Name),
-		Filter:       filter,
-		Action:       action,
-		Target:       strings.TrimSpace(spec.Target),
-		TargetThread: targetThread,
-		Note:         strings.TrimSpace(spec.Note),
-		Once:         spec.Once,
-		IncludeSelf:  spec.IncludeSelf,
-		Enabled:      true,
-		Owner:        strings.TrimSpace(spec.Owner),
-		CreatedAt:    now,
-		UpdatedAt:    now,
-		ExpiresAt:    expiresAt,
-		Semantic:     spec.Semantic,
-		compiledRe:   re,
-	}
-
-	var linkedTimer *Timer
-	if timeoutSpec != "" {
-		note := rule.Note
-		if note == "" {
-			if rule.Name != "" {
-				note = rule.Name
-			} else {
-				note = "等待外部回复超时（" + filter.summary() + "）"
-			}
-		}
-		linkedTimer = &Timer{
-			ID:            sp.st.nextID("m"),
-			Spec:          timeoutSpec,
-			Thread:        targetThread,
-			Target:        rule.Target,
-			Text:          note,
-			NextRun:       timeoutNext,
-			Enabled:       true,
-			Owner:         rule.Owner,
-			Timezone:      timeoutZone,
-			CreatedAt:     now,
-			LinkedWatchID: rule.ID,
-		}
-		rule.LinkedTimerID = linkedTimer.ID
-	}
-
-	tx, err := sp.db.Begin()
-	if err != nil {
-		return nil, nil, err
-	}
-	defer tx.Rollback()
-	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
-		return nil, nil, err
-	}
-	if err := writeWatchRule(tx, rule); err != nil {
-		return nil, nil, err
-	}
-	if linkedTimer != nil {
-		if err := writeTimerRow(tx, linkedTimer); err != nil {
-			return nil, nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, nil, err
-	}
-
-	sp.watches = append(sp.watches, rule)
-	if linkedTimer != nil {
-		sp.st.Timers = append(sp.st.Timers, linkedTimer)
-	}
-	sp.changed()
-	var timerOut *Timer
-	if linkedTimer != nil {
-		cp := *linkedTimer
-		timerOut = &cp
-	}
-	return rule.clone(), timerOut, nil
-}
-
-func (sp *Super) listWatches(includeAll bool, channel, kind string) ([]*ExtWatchRule, []*Timer) {
-	now := sp.now()
-	channel = strings.ToLower(strings.TrimSpace(channel))
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	var watches []*ExtWatchRule
-	for _, r := range sp.watches {
-		active := r.Enabled && (r.ExpiresAt.IsZero() || now.Before(r.ExpiresAt))
-		if !includeAll && !active {
-			continue
-		}
-		if channel != "" && !strings.EqualFold(r.Filter.Channel, channel) {
-			continue
-		}
-		if kind != "" && r.Kind != kind {
-			continue
-		}
-		watches = append(watches, r.clone())
-	}
-	sort.SliceStable(watches, func(i, j int) bool {
-		if watches[i].Enabled != watches[j].Enabled {
-			return watches[i].Enabled
-		}
-		return idNum(watches[i].ID) < idNum(watches[j].ID)
-	})
-	var wakeTimers []*Timer
-	for _, t := range sp.st.Timers {
-		if t.WakeOn == nil {
-			continue
-		}
-		if !includeAll && !t.Enabled {
-			continue
-		}
-		if channel != "" && !strings.EqualFold(t.WakeOn.Channel, channel) {
-			continue
-		}
-		cp := *t
-		wo := t.WakeOn.clone()
-		cp.WakeOn = &wo
-		wakeTimers = append(wakeTimers, &cp)
-	}
-	wakeTimers = sortedTimers(wakeTimers)
-	return watches, wakeTimers
-}
-
-func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err error) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	idx, r := sp.watchByIDLocked(id)
-	if idx < 0 {
-		return "", false, nil
-	}
-	linkedTimerID := r.LinkedTimerID
-	tx, err := sp.db.Begin()
-	if err != nil {
-		return "", true, err
-	}
-	defer tx.Rollback()
-	if err := deleteWatchRuleRow(tx, id); err != nil {
-		return "", true, err
-	}
-	if linkedTimerID != "" {
-		if err := deleteTimerRow(tx, linkedTimerID); err != nil {
-			return "", true, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return "", true, err
-	}
-	sp.watches = append(sp.watches[:idx], sp.watches[idx+1:]...)
-	if linkedTimerID != "" {
-		if tidx, _ := sp.timerByIDLocked(linkedTimerID); tidx >= 0 {
-			sp.st.Timers = append(sp.st.Timers[:tidx], sp.st.Timers[tidx+1:]...)
-			sp.deletedTimers = append(sp.deletedTimers, linkedTimerID)
-			deletedTimer = linkedTimerID
-		}
-	}
-	sp.changed()
-	return deletedTimer, true, nil
-}
-
-type watchUpdateSpec struct {
-	Name         *string        `json:"name"`
-	Filter       *WatchFilter   `json:"filter"`
-	Action       *string        `json:"action"`
-	Target       *string        `json:"target"`
-	TargetThread *string        `json:"target_thread"`
-	Note         *string        `json:"note"`
-	Once         *bool          `json:"once"`
-	IncludeSelf  *bool          `json:"include_self"`
-	Enabled      *bool          `json:"enabled"`
-	Expires      *string        `json:"expires"`
-	Timezone     string         `json:"timezone"`
-	TZOffset     *int           `json:"tz_offset"`
-	Semantic     map[string]any `json:"semantic"`
-}
-
-func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bool, error) {
-	now := sp.now()
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	idx, cur := sp.watchByIDLocked(id)
-	if idx < 0 {
-		return nil, false, nil
-	}
-	cp := cur.clone()
-	cp.compiledRe = cur.compiledRe
-	if spec.Name != nil {
-		cp.Name = strings.TrimSpace(*spec.Name)
-	}
-	if spec.Filter != nil {
-		f, re, err := normalizeWatchFilter(*spec.Filter)
-		if err != nil {
-			return nil, true, err
-		}
-		cp.Filter = f
-		cp.compiledRe = re
-	}
-	if spec.Action != nil {
-		act, err := normalizeWatchAction(*spec.Action)
-		if err != nil {
-			return nil, true, err
-		}
-		if cp.LinkedTimerID != "" && act != watchActionWake {
-			return nil, true, fmt.Errorf("cannot change action of a watch with a linked timeout timer")
-		}
-		cp.Action = act
-	}
-	if spec.Target != nil {
-		cp.Target = strings.TrimSpace(*spec.Target)
-	}
-	if spec.TargetThread != nil {
-		t := strings.TrimSpace(*spec.TargetThread)
-		if t == "" {
-			t = mainThread
-		}
-		cp.TargetThread = t
-	}
-	if spec.Note != nil {
-		cp.Note = strings.TrimSpace(*spec.Note)
-	}
-	if spec.Once != nil {
-		cp.Once = *spec.Once
-	}
-	if spec.IncludeSelf != nil {
-		cp.IncludeSelf = *spec.IncludeSelf
-	}
-	if spec.Enabled != nil {
-		cp.Enabled = *spec.Enabled
-	}
-	if spec.Expires != nil {
-		exp, err := parseWatchExpiry(*spec.Expires, spec.Timezone, spec.TZOffset, now)
-		if err != nil {
-			return nil, true, err
-		}
-		cp.ExpiresAt = exp
-	}
-	if spec.Semantic != nil {
-		cp.Semantic = spec.Semantic
-	}
-	cp.UpdatedAt = now
-	if err := writeWatchRule(sp.db, cp); err != nil {
-		return nil, true, err
-	}
-	sp.watches[idx] = cp
-	sp.changed()
-	return cp.clone(), true, nil
-}
-
 // evalDocIngress evaluates active watches and wake-on timers for a live
 // Feishu document comment notification outside extStore.mu.
 func (h *extHost) evalDocIngress(ev IngressEvent) {
@@ -1592,26 +1676,37 @@ func (h *extHost) evalDocIngress(ev IngressEvent) {
 		sp.mu.Unlock()
 		return
 	}
+	prevSeq := sp.st.Seq
 	tx, err := sp.db.Begin()
 	if err != nil {
 		sp.mu.Unlock()
 		log.Printf("watch doc ingress begin: %v", err)
 		return
 	}
-	res, err := sp.evalIngressInTxLocked(tx, ev, now)
+	stagedThreads := map[string]*Thread{}
+	res, err := sp.evalIngressInTxLocked(tx, ev, now, false, stagedThreads)
 	if err != nil {
 		_ = tx.Rollback()
+		sp.st.Seq = prevSeq
 		sp.mu.Unlock()
 		log.Printf("watch doc ingress eval: %v", err)
 		return
 	}
+	if err := persistStagedThreads(tx, stagedThreads); err != nil {
+		_ = tx.Rollback()
+		sp.st.Seq = prevSeq
+		sp.mu.Unlock()
+		log.Printf("watch doc ingress threads: %v", err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		_ = tx.Rollback()
+		sp.st.Seq = prevSeq
 		sp.mu.Unlock()
 		log.Printf("watch doc ingress commit: %v", err)
 		return
 	}
-	wake, notify, hook, sem := sp.applyIngressEvalLocked(res)
+	wake, notify, hook, sem := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
 	sp.dispatchIngressPostUnlock(wake, notify, hook, sem)
 }
