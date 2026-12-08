@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,6 +72,10 @@ func TestTranscriptPostReportTimingAndCommandPrecision(t *testing.T) {
 	if isCollieReportTool(grep) {
 		t.Fatal("a search mentioning the command is not a report invocation")
 	}
+	heredocProse := &Message{Kind: "tool", Name: "Bash", Input: "cat <<'EOF'\ncollie report \"quoted prose, not a command\"\nEOF"}
+	if isCollieReportTool(heredocProse) {
+		t.Fatal("a report command inside heredoc prose is not an invocation")
+	}
 	for _, input := range []string{
 		`collie report "done"`,
 		`COLLIE_HOME=/tmp/test /usr/local/bin/collie --host example report "done"`,
@@ -78,6 +83,19 @@ func TestTranscriptPostReportTimingAndCommandPrecision(t *testing.T) {
 	} {
 		if !isCollieReportTool(&Message{Kind: "tool", Name: "Bash", Input: input}) {
 			t.Errorf("real invocation not recognized: %s", input)
+		}
+	}
+}
+
+func TestReportCommandPreservesExecutableHeredocsAndQuotedOperators(t *testing.T) {
+	for _, input := range []string{
+		"bash <<'EOF'\ncollie report \"done\"\nEOF",
+		"sh -s <<-EOF\n\tcollie report \"done\"\n\tEOF",
+		"echo \"<<EOF\"\ncollie report \"done\"\nEOF",
+		"cat <<'EOF'\nquoted prose\nEOF\ncollie report \"after the heredoc\"",
+	} {
+		if !isCollieReportCommand(input) {
+			t.Errorf("real report invocation not recognized: %s", input)
 		}
 	}
 }
@@ -103,6 +121,45 @@ func TestInspectScreenPostReportTools(t *testing.T) {
 				t.Fatalf("got (%v, %v, %q), want (%v, %v, %q)", saw, worked, last, tc.sawReport, tc.worked, tc.lastTool)
 			}
 		})
+	}
+}
+
+func TestHeredocProgressReportStillSeesLaterQuestion(t *testing.T) {
+	now := time.Now()
+	report := &Message{Kind: "tool", Name: "Bash", ToolAt: now.UnixMilli(), Input: "collie report --worker worker <<'EOF'\nit's still progressing\nEOF"}
+	msgs := []*Message{reportTestMessage("user"), report, reportTestMessage("ask")}
+	if !transcriptHasPostReportWork(msgs, now) {
+		t.Fatal("a heredoc progress report followed by a question must not suppress settlement")
+	}
+}
+
+func TestLatestHeredocOrTruncatedClosingReportWins(t *testing.T) {
+	now := time.Now()
+	longTruncated := clip(`collie report "`+strings.Repeat("verified output ", 40), maxInput)
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{name: "heredoc apostrophe", input: "collie report --worker worker <<'EOF'\nAll done; it's verified.\nEOF"},
+		{name: "truncated quoted input", input: longTruncated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			progress := &Message{Kind: "tool", Name: "Bash", Input: `collie report "progress"`, ToolAt: now.UnixMilli()}
+			edit := &Message{Kind: "tool", Name: "Edit", Input: "worker.go", ToolAt: now.Add(time.Second).UnixMilli()}
+			closingAt := now.Add(2 * time.Second)
+			closing := &Message{Kind: "tool", Name: "Bash", Input: tc.input, ToolAt: closingAt.UnixMilli()}
+			msgs := []*Message{reportTestMessage("user"), progress, edit, closing, {Kind: "assistant", Text: "Done"}}
+			if transcriptHasPostReportWork(msgs, closingAt) {
+				t.Fatal("work before the latest closing report must not cause a duplicate settlement")
+			}
+		})
+	}
+}
+
+func TestInspectScreenRecognizesTruncatedReportQuote(t *testing.T) {
+	saw, worked, _ := inspectScreenPostReportTools("⏺ Bash(collie report \"Completed phase 1 and verified…)")
+	if !saw || worked {
+		t.Fatalf("truncated closing report: saw=%v worked=%v, want true/false", saw, worked)
 	}
 }
 

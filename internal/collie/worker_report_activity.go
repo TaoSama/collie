@@ -48,13 +48,14 @@ func isCollieReportTool(m *Message) bool {
 }
 
 // isCollieReportCommand matches an invocation rather than prose or a search
-// pattern containing the same words. The alias parser already handles quoting,
-// assignments, wrappers and compound shell commands.
+// pattern containing the same words. The alias parser handles quoting,
+// assignments, wrappers and compound shell commands after report-specific
+// handling for heredoc bodies and truncated display input.
 func isCollieReportCommand(input string) bool {
 	if !strings.Contains(strings.ToLower(input), "collie") {
 		return false
 	}
-	words, err := shellSplit(input)
+	words, err := shellSplitForReport(input)
 	if err != nil {
 		return false
 	}
@@ -66,21 +67,133 @@ func isCollieReportCommand(input string) bool {
 	return false
 }
 
+// shellSplitForReport ignores heredoc bodies, whose prose is not shell syntax.
+// Transcript summaries and terminal cells can cut off the final quote, so try
+// closing that one quote rather than discarding an otherwise complete command.
+func shellSplitForReport(input string) ([]shWord, error) {
+	input = withoutHeredocBodies(input)
+	words, err := shellSplit(input)
+	if err == nil {
+		return words, nil
+	}
+	for _, quote := range []string{"'", `"`} {
+		if words, closeErr := shellSplit(input + quote); closeErr == nil {
+			return words, nil
+		}
+	}
+	return nil, err
+}
+
+func withoutHeredocBodies(input string) string {
+	if !strings.Contains(input, "\n") {
+		return input
+	}
+	lines := strings.Split(input, "\n")
+	out := make([]string, 0, len(lines))
+	var delimiter string
+	stripTabs := false
+	for _, line := range lines {
+		if delimiter != "" {
+			end := line
+			if stripTabs {
+				end = strings.TrimLeft(end, "\t")
+			}
+			if end == delimiter {
+				delimiter = ""
+			}
+			continue
+		}
+		out = append(out, line)
+		delimiter, stripTabs = heredocDelimiter(line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func heredocDelimiter(line string) (delimiter string, stripTabs bool) {
+	if !hasUnquotedHeredoc(line) {
+		return "", false
+	}
+	words, err := shellSplit(line)
+	if err != nil {
+		return "", false
+	}
+	for _, seg := range segments(words) {
+		for i, token := range seg {
+			var found bool
+			switch {
+			case token == "<<" || token == "<<-":
+				if i+1 < len(seg) {
+					delimiter, stripTabs, found = seg[i+1], token == "<<-", true
+				}
+			case strings.HasPrefix(token, "<<-") && len(token) > 3:
+				delimiter, stripTabs, found = token[3:], true, true
+			case strings.HasPrefix(token, "<<") && len(token) > 2 && token[2] != '<':
+				delimiter, found = token[2:], true
+			}
+			if !found {
+				continue
+			}
+			if at := commandAt(seg, func(string) {}); at >= 0 && isShellInterpreterCommand(seg[at]) {
+				// A shell executes its heredoc as commands, not inert prose.
+				return "", false
+			}
+			return delimiter, stripTabs
+		}
+	}
+	return "", false
+}
+
+func hasUnquotedHeredoc(line string) bool {
+	var quote byte
+	for i := 0; i+1 < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' {
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '\\':
+			i++
+		case '<':
+			if line[i+1] == '<' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isShellInterpreterCommand(cmd string) bool {
+	switch strings.ToLower(path.Base(strings.ReplaceAll(cmd, `\`, "/"))) {
+	case "sh", "bash", "zsh", "dash", "ksh":
+		return true
+	}
+	return false
+}
+
 func isCollieReportSegment(seg []string) bool {
 	i := commandAt(seg, func(string) {})
 	if i < 0 {
 		return false
 	}
 	cmd := strings.ToLower(path.Base(strings.ReplaceAll(seg[i], `\`, "/")))
-	switch cmd {
-	case "collie", "collie.exe":
-		return isCollieReportArgs(seg[i+1:])
-	case "sh", "bash", "zsh", "dash", "ksh":
+	if isShellInterpreterCommand(cmd) {
 		for j := i + 1; j+1 < len(seg); j++ {
 			if strings.HasPrefix(seg[j], "-") && strings.Contains(seg[j][1:], "c") {
 				return isCollieReportCommand(seg[j+1])
 			}
 		}
+		return false
+	}
+	switch cmd {
+	case "collie", "collie.exe":
+		return isCollieReportArgs(seg[i+1:])
 	case "wsl", "wsl.exe":
 		for j := i + 1; j < len(seg); j++ {
 			nested := strings.ToLower(path.Base(strings.ReplaceAll(seg[j], `\`, "/")))

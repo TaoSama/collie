@@ -10,6 +10,15 @@ const origin = "https://worker-ui-test.example";
 const types = { html: "text/html", css: "text/css", js: "application/javascript",
   png: "image/png", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2" };
 
+test("worker diagnostic copy uses the shared feedback contract", async () => {
+  const [views, styles] = await Promise.all([
+    readFile("web/shell-views.js", "utf8"),
+    readFile("web/app-layout.css", "utf8"),
+  ]);
+  assert.match(views, /<span class="fv-copy">\s*<button[^>]+id="worker-error-copy"[^>]*>复制<\/button>\s*<span class="fv-copy-tip" role="status"><\/span>/);
+  assert.match(styles, /#worker-error-copy\[data-copied\] \+ \.fv-copy-tip,\s*#worker-error-copy\[data-failed\] \+ \.fv-copy-tip\s*\{\s*opacity:\s*1;\s*\}/);
+});
+
 test("worker recovery is visible and chat search opens live and historical tasks", { skip: !endpoint }, async () => {
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
@@ -112,6 +121,12 @@ test("worker recovery is visible and chat search opens live and historical tasks
         assert.match(await page.locator("#worker-error-text").innerText(), /API Error: 503 service unavailable/);
         await page.locator("#worker-error-copy").click();
         assert.match(await page.evaluate(() => navigator.clipboard.readText()), /The model endpoint did not complete the response/);
+        const copyFeedback = page.locator("#worker-error-copy + .fv-copy-tip");
+        await page.waitForFunction(() => {
+          const tip = document.querySelector("#worker-error-copy + .fv-copy-tip");
+          return tip?.textContent === "已复制" && getComputedStyle(tip).opacity === "1";
+        });
+        assert.equal(await copyFeedback.getAttribute("role"), "status");
         await capture("diagnostic");
         assert.deepEqual(errors, []);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

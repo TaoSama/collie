@@ -210,9 +210,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	var occurredAt time.Time
 	if w.Background != nil {
 		occurredAt = w.Background.StopAt
-		// Save the cleared wait with the resulting event or resume plan.
+		// Save the cleared wait and wake browser views even when a closing
+		// report suppresses the completion event.
 		w.Background = nil
-		sp.dirty = true
+		sp.changed()
 	}
 	if stop != "" {
 		// Its agent stopped it (out of quota, logged out, the API down):

@@ -18,11 +18,11 @@
   const RETRY_WATCHDOG_RE = /^\[collie\] your last turn stopped: nothing on your screen changed for \d+ min, so collie interrupted it\. carry on with what you were doing; the events you had are still yours to handle\.(?: a command that hangs is a job for a worker: hand it over\.?)?$/i;
   function retryKind(m) {
     if (!m || (m.kind !== "retry" && m.kind !== "user")) return "";
-    const raw = String(m.text || "").trim();
-    if (!/^\[collie\]/i.test(raw)) return "";
-    const text = raw.replace(/\s+/g, " ");
+    const text = String(m.text || "").replace(/\s+/g, " ").trim();
+    if (m.kind === "retry") return RETRY_WATCHDOG_RE.test(text) ? "watchdog" : "model";
+    if (!/^\[collie\]/i.test(text)) return "";
     if (RETRY_WATCHDOG_RE.test(text)) return "watchdog";
-    if (m.kind === "retry" || RETRY_WORKER_RE.test(text) || RETRY_ROUTER_RE.test(text)) return "model";
+    if (RETRY_WORKER_RE.test(text) || RETRY_ROUTER_RE.test(text)) return "model";
     return "";
   }
   function isRealUserTurn(m) {

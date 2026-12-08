@@ -160,6 +160,11 @@ test("automatic retries render as quiet standalone notes in every transcript vie
     el.draw([user, { kind: "retry", text: watchdog }, answer], el);
     assert.match(el._blocks[1], /长时间无响应，已自动打断并续跑/);
   }
+  const classified = threadRenderer("thread", true);
+  classified.draw([user, { kind: "retry", text: "resumed without a stored prefix" }, answer], classified);
+  assert.match(classified._blocks[1], /retry-note/);
+  assert.match(classified._blocks[1], /模型临时中断，已自动续跑/);
+
   const human = { kind: "user", text: "请解释：" + text };
   const el = threadRenderer("thread", true);
   el.draw([human, answer], el);

@@ -96,6 +96,41 @@ func TestClosingReportSuppressesOnlyDuplicateSettlement(t *testing.T) {
 	}
 }
 
+func TestClosingReportSettlementNotifiesBackgroundClear(t *testing.T) {
+	sp, w, p, path, now := reportWorkerFixture(t, true)
+	reportWriteJSONL(t, path, []string{
+		reportClaudeLine(t, now.Add(-time.Second), "user", "u1", "finish the task"),
+		reportClaudeLine(t, now, "tool", "report-1", `collie report "done"`),
+		reportClaudeLine(t, now.Add(100*time.Millisecond), "result", "report-1", `{"ok":true}`),
+		reportClaudeLine(t, now.Add(time.Second), "assistant", "a1", "Finished and verified."),
+	})
+	if err := sp.Report(t.Context(), w.Name, "Finished and verified"); err != nil {
+		t.Fatal(err)
+	}
+	p.status, p.screen, p.detection = "done", "● Finished and verified.\n❯", "● Finished and verified.\n❯"
+	p.completionSeq = 1
+	updates, unsubscribe := sp.subscribe()
+	defer unsubscribe()
+	sp.tick(t.Context())
+	sp.tick(t.Context())
+	if w.Background == nil || !workerRunning(w) {
+		t.Fatalf("completion grace should keep the worker active: %+v", w)
+	}
+	for len(updates) > 0 {
+		<-updates
+	}
+	w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+	sp.tick(t.Context())
+	if w.Background != nil || workerRunning(w) {
+		t.Fatalf("closing settlement did not clear the wait: %+v", w)
+	}
+	select {
+	case <-updates:
+	default:
+		t.Fatal("clearing the report wait must notify SSE subscribers")
+	}
+}
+
 func TestMidTurnReportStillSettlesAfterSubstantiveWork(t *testing.T) {
 	sp, w, p, path, now := reportWorkerFixture(t, true)
 	lines := []string{

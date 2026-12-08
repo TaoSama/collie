@@ -180,7 +180,7 @@
       </header>
 
       <div class="worker-error" id="worker-error" role="alert" hidden>
-        <div class="worker-error-head"><strong id="worker-error-title"></strong><button type="button" class="btn small ghost" id="worker-error-copy" command="--copy" commandfor="worker-error-text" data-i18n="common.copy">复制</button></div>
+        <div class="worker-error-head"><strong id="worker-error-title"></strong><span class="fv-copy"><button type="button" class="btn small ghost" id="worker-error-copy" command="--copy" commandfor="worker-error-text" data-i18n="common.copy">复制</button><span class="fv-copy-tip" role="status"></span></span></div>
         <pre id="worker-error-text" tabindex="0"></pre>
       </div>
       <details class="worker-plan" id="pane-plan" hidden></details>

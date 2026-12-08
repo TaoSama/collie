@@ -393,8 +393,10 @@ func (t *transcript) codexLine(line []byte) bool {
 		return true
 	case "function_call_output", "custom_tool_call_output":
 		if m := t.tools[p.CallID]; m != nil {
-			m.ToolEndAt = timestampMillis(e.Timestamp)
 			output, failure, running := codexTurnOutput(m.Name, p.Output)
+			if !running && m.ToolEndAt == 0 {
+				m.ToolEndAt = timestampMillis(e.Timestamp)
+			}
 			if m.toolEvent {
 				if m.Output == "" && output != "" {
 					m.Output = clip(output, maxOutput)
