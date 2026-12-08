@@ -272,17 +272,60 @@ func (h *usageHub) queryRecentPerMinute(ctx context.Context, now time.Time) int6
 	return total
 }
 
-// TodayPace returns the hub's 7-day baseline pace for the header status drawer.
+// fleetCoverage inspects paired machines so today's metrics can flag partial
+// coverage whenever one or more paired nodes are currently offline.
+func (h *usageHub) fleetCoverage() (online, total int, offlineNames []string) {
+	if h == nil || h.s == nil || h.s.herdr == nil {
+		return 1, 1, nil
+	}
+	machines := h.s.herdr.Machines()
+	if len(machines) == 0 {
+		return 1, 1, nil
+	}
+	for _, m := range machines {
+		total++
+		if m.Local || m.Online {
+			online++
+			continue
+		}
+		name := m.Name
+		if name == "" {
+			name = m.ID
+		}
+		if name != "" {
+			offlineNames = append(offlineNames, name)
+		}
+	}
+	if total == 0 {
+		return 1, 1, nil
+	}
+	return online, total, offlineNames
+}
+
+func (h *usageHub) applyCoverage(p *usagePace) {
+	if p == nil {
+		return
+	}
+	online, total, offlineNames := h.fleetCoverage()
+	p.OnlineMachines = online
+	p.TotalMachines = total
+	p.OfflineMachines = offlineNames
+	p.PartialCoverage = total > 0 && online < total
+	p.CanCompare = p.HasBaseline && !p.PartialCoverage
+}
+
+// TodayPace returns the hub's baseline pace and fleet coverage for the header status drawer.
 func (h *usageHub) TodayPace(ctx context.Context, now time.Time) *usagePace {
 	if h == nil || h.db == nil {
 		return nil
 	}
 	h.syncLocal(ctx, now)
 	resp, err := h.db.QueryToday(ctx, now)
-	if err != nil || !resp.Pace.HasBaseline {
+	if err != nil {
 		return nil
 	}
 	p := resp.Pace
+	h.applyCoverage(&p)
 	return &p
 }
 
@@ -298,6 +341,7 @@ func (s *Server) getUsageToday(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
+	s.usage.applyCoverage(&resp.Pace)
 	resp.PerMinute = s.usage.queryRecentPerMinute(r.Context(), now)
 	writeJSON(w, 200, resp)
 }

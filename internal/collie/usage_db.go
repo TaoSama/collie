@@ -339,13 +339,19 @@ func (u *usageDB) Maintain(ctx context.Context, now time.Time) error {
 // ---------------------------------------------------------------- query DTOs
 
 type usagePace struct {
-	Today       int64    `json:"today"`
-	UsualByNow  int64    `json:"usual_by_now"`
-	UsualDay    int64    `json:"usual_day"`
-	Projected   int64    `json:"projected"`
-	AheadPct    int      `json:"ahead_pct"`
-	HasBaseline bool     `json:"has_baseline"`
-	UsualHours  [24]int64 `json:"usual_hours"`
+	Today           int64     `json:"today"`
+	UsualByNow      int64     `json:"usual_by_now"`
+	UsualDay        int64     `json:"usual_day"`
+	Projected       int64     `json:"projected"`
+	AheadPct        int       `json:"ahead_pct"`
+	HasBaseline     bool      `json:"has_baseline"`
+	BaselineDays    int       `json:"baseline_days"`
+	CanCompare      bool      `json:"can_compare"`
+	PartialCoverage bool      `json:"partial_coverage"`
+	OnlineMachines  int       `json:"online_machines"`
+	TotalMachines   int       `json:"total_machines"`
+	OfflineMachines []string  `json:"offline_machines,omitempty"`
+	UsualHours      [24]int64 `json:"usual_hours"`
 }
 
 type usageTodayResponse struct {
@@ -363,9 +369,10 @@ type usageTodayResponse struct {
 }
 
 type usageHeatmapDay struct {
-	Date  string    `json:"date"`
-	Total int64     `json:"total"`
-	Hours [24]int64 `json:"hours"`
+	Date     string    `json:"date"`
+	Total    int64     `json:"total"`
+	Recorded bool      `json:"recorded"`
+	Hours    [24]int64 `json:"hours"`
 }
 
 type usageProjectItem struct {
@@ -443,6 +450,7 @@ func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResp
 	nowSecOfDay := float64(now.Hour()*3600 + now.Minute()*60 + now.Second())
 	var pastUsualHours [24]float64
 	var beforeSum, afterSum float64
+	var minPastTS int64
 
 	for rows.Next() {
 		var ts, step, inT, outT, cr, cw, req int64
@@ -464,6 +472,9 @@ func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResp
 			resp.Requests += req
 			continue
 		}
+		if minPastTS == 0 || ts < minPastTS {
+			minPastTS = ts
+		}
 		pastUsualHours[hr] += float64(tot)
 		// Split each historical bucket cleanly around nowSecOfDay.
 		startSec := float64(bt.Hour()*3600 + bt.Minute()*60 + bt.Second())
@@ -483,23 +494,69 @@ func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResp
 		return resp, err
 	}
 
-	todayTotal := resp.InTok + resp.OutTok + resp.CacheRead + resp.CacheWrite
-	usualByNow := beforeSum / float64(usagePaceDays)
-	usualDay := (beforeSum + afterSum) / float64(usagePaceDays)
-	projected := float64(todayTotal) + afterSum/float64(usagePaceDays)
-
-	pace := usagePace{
-		Today:       todayTotal,
-		UsualByNow:  int64(math.Round(usualByNow)),
-		UsualDay:    int64(math.Round(usualDay)),
-		Projected:   int64(math.Round(projected)),
-		HasBaseline: usualDay > 0,
+	// Count complete past days with available history (1..7). If data exists
+	// even earlier than pastStart, all 7 past days count toward the baseline.
+	baselineDays := 0
+	var earliestTS sql.NullInt64
+	if err := u.db.QueryRowContext(ctx, `SELECT MIN(ts) FROM usage_buckets WHERE ts < ?`, todayStart.Unix()).Scan(&earliestTS); err == nil && earliestTS.Valid && earliestTS.Int64 > 0 {
+		earliestDay := localMidnight(time.Unix(earliestTS.Int64, 0).In(loc))
+		if earliestDay.Before(pastStart) {
+			earliestDay = pastStart
+		}
+		if earliestDay.Before(todayStart) {
+			d := int(math.Round(todayStart.Sub(earliestDay).Hours() / 24.0))
+			if d < 1 {
+				d = 1
+			}
+			if d > usagePaceDays {
+				d = usagePaceDays
+			}
+			baselineDays = d
+		}
+	} else if minPastTS > 0 {
+		earliestDay := localMidnight(time.Unix(minPastTS, 0).In(loc))
+		if earliestDay.Before(pastStart) {
+			earliestDay = pastStart
+		}
+		d := int(math.Round(todayStart.Sub(earliestDay).Hours() / 24.0))
+		if d < 1 {
+			d = 1
+		}
+		if d > usagePaceDays {
+			d = usagePaceDays
+		}
+		baselineDays = d
 	}
-	if usualByNow > 0 {
+
+	todayTotal := resp.InTok + resp.OutTok + resp.CacheRead + resp.CacheWrite
+	var usualByNow, usualDay, projected float64
+	if baselineDays > 0 {
+		div := float64(baselineDays)
+		usualByNow = beforeSum / div
+		usualDay = (beforeSum + afterSum) / div
+		projected = float64(todayTotal) + afterSum/div
+	}
+
+	hasBaseline := baselineDays > 0 && usualDay > 0
+	pace := usagePace{
+		Today:          todayTotal,
+		UsualByNow:     int64(math.Round(usualByNow)),
+		UsualDay:       int64(math.Round(usualDay)),
+		Projected:      int64(math.Round(projected)),
+		HasBaseline:    hasBaseline,
+		BaselineDays:   baselineDays,
+		CanCompare:     hasBaseline,
+		OnlineMachines: 1,
+		TotalMachines:  1,
+	}
+	if hasBaseline && usualByNow > 0 {
 		pace.AheadPct = int(math.Round((float64(todayTotal)/usualByNow - 1.0) * 100.0))
 	}
-	for h := 0; h < 24; h++ {
-		pace.UsualHours[h] = int64(math.Round(pastUsualHours[h] / float64(usagePaceDays)))
+	if baselineDays > 0 {
+		div := float64(baselineDays)
+		for h := 0; h < 24; h++ {
+			pace.UsualHours[h] = int64(math.Round(pastUsualHours[h] / div))
+		}
 	}
 	resp.Pace = pace
 
@@ -553,12 +610,20 @@ func (u *usageDB) QuerySummary(ctx context.Context, now time.Time) (usageSummary
 	}
 	dRows.Close()
 
-	// 3. Prepare 7-day heatmap slots.
+	// 3. Prepare 7-day heatmap slots and mark which days have recorded history.
+	var earliestAny sql.NullInt64
+	_ = u.db.QueryRowContext(ctx, `SELECT MIN(ts) FROM usage_buckets`).Scan(&earliestAny)
+	var earliestDayStart time.Time
+	if earliestAny.Valid && earliestAny.Int64 > 0 {
+		earliestDayStart = localMidnight(time.Unix(earliestAny.Int64, 0).In(loc))
+	}
 	heatmap := make([]usageHeatmapDay, 7)
 	dateIndex := make(map[string]int, 7)
 	for i := 0; i < 7; i++ {
-		d := start7d.AddDate(0, 0, i).Format("2006-01-02")
-		heatmap[i] = usageHeatmapDay{Date: d}
+		dayT := start7d.AddDate(0, 0, i)
+		d := dayT.Format("2006-01-02")
+		rec := i == 6 || (!earliestDayStart.IsZero() && !dayT.Before(earliestDayStart))
+		heatmap[i] = usageHeatmapDay{Date: d, Recorded: rec}
 		dateIndex[d] = i
 	}
 

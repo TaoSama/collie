@@ -451,3 +451,139 @@ func TestUsageEndpointsAndHeaderPace(t *testing.T) {
 		t.Fatalf("expected pace badge on 今日 row, got sections: %+v", hs.Sections)
 	}
 }
+
+func TestUsageBaselineWindowRecordedDaysAndPartialCoverage(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
+	todayStart := localMidnight(now)
+
+	// 1. First day only (no past data): HasBaseline=false, BaselineDays=0, only today recorded.
+	db1, err := openUsageDB(filepath.Join(t.TempDir(), usageDBFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db1.Close()
+	if err := db1.UpsertLive(ctx, "", []usageBucket{
+		{TS: todayStart.Add(10 * time.Hour).Unix(), Step: 60, Agent: "codex", Model: "gpt-5-codex", Dir: "/work/a", InTok: 500, Req: 2},
+	}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	t1, err := db1.QueryToday(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t1.Pace.HasBaseline || t1.Pace.CanCompare || t1.Pace.BaselineDays != 0 {
+		t.Fatalf("first-day pace = %+v, want HasBaseline=false BaselineDays=0", t1.Pace)
+	}
+	s1, err := db1.QuerySummary(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		if s1.Heatmap7d[i].Recorded {
+			t.Fatalf("day %d should be unrecorded on first day: %+v", i, s1.Heatmap7d[i])
+		}
+	}
+	if !s1.Heatmap7d[6].Recorded {
+		t.Fatalf("today should be recorded: %+v", s1.Heatmap7d[6])
+	}
+
+	// 2. Partial history (2 complete past days): divides by 2, not 7.
+	db2, err := openUsageDB(filepath.Join(t.TempDir(), usageDBFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	for d := 1; d <= 2; d++ {
+		day := todayStart.AddDate(0, 0, -d)
+		if err := db2.UpsertBackfill(ctx, "", []usageBucket{
+			{TS: day.Add(9 * time.Hour).Unix(), Step: 3600, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 400, Req: 1},
+			{TS: day.Add(18 * time.Hour).Unix(), Step: 3600, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 600, Req: 1},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db2.UpsertLive(ctx, "", []usageBucket{
+		{TS: todayStart.Add(10 * time.Hour).Unix(), Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 600, Req: 1},
+	}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	t2, err := db2.QueryToday(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !t2.Pace.HasBaseline || !t2.Pace.CanCompare || t2.Pace.BaselineDays != 2 {
+		t.Fatalf("2-day pace = %+v, want BaselineDays=2 HasBaseline=true", t2.Pace)
+	}
+	if t2.Pace.UsualByNow != 400 || t2.Pace.UsualDay != 1000 || t2.Pace.Projected != 1200 || t2.Pace.AheadPct != 50 {
+		t.Fatalf("2-day pace numbers = %+v, want usualByNow=400 usualDay=1000 projected=1200 aheadPct=50", t2.Pace)
+	}
+	s2, err := db2.QuerySummary(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 7-day heatmap indices 0..3 are before earliest data (unrecorded), 4..6 are recorded.
+	for i := 0; i < 4; i++ {
+		if s2.Heatmap7d[i].Recorded {
+			t.Fatalf("heatmap[%d] should be unrecorded: %+v", i, s2.Heatmap7d[i])
+		}
+	}
+	for i := 4; i < 7; i++ {
+		if !s2.Heatmap7d[i].Recorded {
+			t.Fatalf("heatmap[%d] should be recorded: %+v", i, s2.Heatmap7d[i])
+		}
+	}
+
+	// 3. Drawer link + partial coverage & first-day badges.
+	snap := subUsageSnapshot{
+		CollectedAt: now,
+		Machines: []subUsageMachineNode{{
+			ID: "", Name: "hub", Local: true, Online: true,
+			Today: tokenDayStats{Tokens: 600, Requests: 1},
+		}},
+	}
+	cfg := subUsageConfig{ShowTokens: true, DedupeAccounts: true}
+	partialPace := t2.Pace
+	partialPace.PartialCoverage = true
+	partialPace.CanCompare = false
+	partialPace.OnlineMachines = 1
+	partialPace.TotalMachines = 2
+	partialPace.OfflineMachines = []string{"node-off"}
+
+	hsPartial := buildSubUsageHeaderStatusWithPace(snap, cfg, "", now, &partialPace)
+	var gotLink, gotPartialBadge bool
+	for _, sec := range hsPartial.Sections {
+		if sec.Title != "今日用量" {
+			continue
+		}
+		if sec.Link != nil && sec.Link.Href == "#/devices/stats" && sec.Link.Label == "查看明细" {
+			gotLink = true
+		}
+		for _, b := range sec.Rows[0].Badges {
+			if b.Text == "部分覆盖 1/2" && b.Tone == "warn" {
+				gotPartialBadge = true
+			}
+		}
+		if strings.Contains(sec.Rows[0].Detail, "预计全天") {
+			t.Fatalf("partial coverage drawer row must hide forecast, got %q", sec.Rows[0].Detail)
+		}
+	}
+	if !gotLink || !gotPartialBadge {
+		t.Fatalf("expected link=%v and partialBadge=%v in sections: %+v", gotLink, gotPartialBadge, hsPartial.Sections)
+	}
+
+	hsFirstDay := buildSubUsageHeaderStatusWithPace(snap, cfg, "", now, &t1.Pace)
+	var gotNoBase bool
+	for _, sec := range hsFirstDay.Sections {
+		if sec.Title == "今日用量" {
+			for _, b := range sec.Rows[0].Badges {
+				if b.Text == "历史不足" {
+					gotNoBase = true
+				}
+			}
+		}
+	}
+	if !gotNoBase {
+		t.Fatalf("expected 历史不足 badge on first-day drawer, got %+v", hsFirstDay.Sections)
+	}
+}

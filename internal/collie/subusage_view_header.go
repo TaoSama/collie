@@ -38,8 +38,10 @@ func buildSubUsageHeaderStatusWithPace(snap subUsageSnapshot, cfg subUsageConfig
 		}
 		if len(snap.Machines) > 0 {
 			hs.Subline = fmt.Sprintf("已扫描 %d 台在线电脑", len(snap.Machines))
-			if cfg.ShowTokens && totalToday.Tokens > 0 {
-				hs.Subline += " · 今日 " + subFormatCompactTokens(totalToday.Tokens)
+			if cfg.ShowTokens && (totalToday.Tokens > 0 || pace != nil) {
+				if totalToday.Tokens > 0 {
+					hs.Subline += " · 今日 " + subFormatCompactTokens(totalToday.Tokens)
+				}
 				hs.Sections = append(hs.Sections, buildSubTodaySection(snap.Machines, totalToday, pace))
 			}
 			machineSecs, otherNodes := buildSubMachineSections(snap.Machines)
@@ -464,7 +466,7 @@ func buildSubUsageHeaderStatusWithPace(snap subUsageSnapshot, cfg subUsageConfig
 	}
 
 	// 2. Today's token & cache stats (total + per-machine cards).
-	if cfg.ShowTokens && totalToday.Tokens > 0 {
+	if cfg.ShowTokens && (totalToday.Tokens > 0 || pace != nil) {
 		hs.Sections = append(hs.Sections, buildSubTodaySection(snap.Machines, totalToday, pace))
 	}
 

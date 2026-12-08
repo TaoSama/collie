@@ -494,9 +494,16 @@ type HeaderStatusChip struct {
 }
 
 // HeaderStatusSection is one group of detail rows inside the header status popover.
+// HeaderStatusLink is an optional navigation link shown in a section header.
+type HeaderStatusLink struct {
+	Label string `json:"label"`
+	Href  string `json:"href"`
+}
+
 type HeaderStatusSection struct {
 	Title       string             `json:"title,omitempty"`
 	Meta        string             `json:"meta,omitempty"`
+	Link        *HeaderStatusLink  `json:"link,omitempty"`        // optional right-aligned navigation link (e.g. 查看明细)
 	Icon        string             `json:"icon,omitempty"`        // optional built-in icon key (e.g. claude, codex, agy, gemini)
 	Accent      string             `json:"accent,omitempty"`      // optional brand accent
 	Collapsible bool               `json:"collapsible,omitempty"` // allow collapsing/expanding this group
