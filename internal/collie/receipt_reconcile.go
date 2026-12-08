@@ -187,9 +187,22 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 			if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
 				sp.confirmReceiptLocked(c.trigger, time.Now())
 			}
+		} else if evidence.broken[id] {
+			delete(marks, id)
+			delete(sp.receiptEventMarks, id)
+			if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt &&
+				c.receipt.Baseline != nil && c.receipt.Baseline.LogOK && sp.currentReceiptLocked(c.trigger) {
+				sp.updateDeliveryLocked([]*Trigger{c.trigger}, nil, func(t *Trigger) {
+					r := *t.Receipt
+					cp := *r.Baseline
+					cp.LogOK = false
+					r.Baseline = &cp
+					t.Receipt = &r
+				})
+			}
 		} else if cur := evidence.idMarks[id]; cur.Generation != "" {
 			marks[id] = cur
-		} else if evidence.mark.Generation != "" && (c.receipt.Baseline == nil || (c.receipt.Baseline.LogOK && c.receipt.Baseline.Log.Generation == "")) {
+		} else if evidence.mark.Generation != "" && c.receipt.Baseline == nil {
 			marks[id] = evidence.mark
 		}
 		sp.mu.Unlock()
@@ -398,6 +411,15 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					continue
 				}
 				readBack := items[0].readBack
+				if evidence.broken[id] && !evidence.found[id] {
+					list := make([]*Trigger, len(items))
+					for i, c := range items {
+						list[i] = c.trigger
+					}
+					sp.invalidateAttemptLogBaseline(key.target, list, func(a deliveryAttempt) bool {
+						return a.ReadBack == readBack
+					})
+				}
 				checkAt := sp.now()
 				inGrace := readBack.Until.IsZero() || (now.Before(readBack.Until) && checkAt.Before(readBack.Until))
 				if !evidence.found[id] && evidence.screenOK && inGrace && !readBack.EnterSent &&

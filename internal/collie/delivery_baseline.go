@@ -11,9 +11,14 @@ type receiptEvidence struct {
 	screen   string
 	screenOK bool
 	found    map[string]bool
+	broken   map[string]bool
 	mark     promptEventCursor
 	idMarks  map[string]promptEventCursor
 	legacy   bool
+}
+
+func (b *deliveryBaseline) canCheckLog() bool {
+	return b != nil && b.LogOK && b.Log.Generation != "" && b.Log.Anchor != ""
 }
 
 func (sp *Super) retryingDeliveryLocked(target string, t *Trigger) bool {
@@ -52,7 +57,7 @@ func (sp *Super) captureRetryBaseline(ctx context.Context, pane, id string) *del
 	}
 	cancel()
 	logCursor, logOK := sp.s.promptEventBaseline(ctx, pane, id)
-	if !screenOK && logCursor.Generation == "" {
+	if logCursor.Generation == "" || logCursor.Anchor == "" {
 		logOK = false
 	}
 	return &deliveryBaseline{
@@ -96,33 +101,69 @@ func (sp *Super) receiptScreen(ctx context.Context, pane string) (text string, s
 	return "", false, !errors.As(err, &he) || he.Code != "pane_not_found"
 }
 
-func (sp *Super) checkBaselineLog(ctx context.Context, pane, id string, baseline *deliveryBaseline, prev promptEventCursor) (bool, promptEventCursor) {
+func (sp *Super) checkBaselineLog(ctx context.Context, pane, id string, baseline *deliveryBaseline, prev promptEventCursor) (bool, promptEventCursor, bool) {
+	if !baseline.canCheckLog() {
+		return false, promptEventCursor{}, false
+	}
 	mark := baseline.Log
-	if prev.Generation == mark.Generation && prev.Offset > mark.Offset {
+	if prev.Generation == mark.Generation && prev.Offset > mark.Offset && prev.Anchor != "" {
 		mark = prev
 	}
 	result := sp.s.promptEventsWithMode(ctx, pane, []string{id}, mark, true)
-	return slices.Contains(result.Found, id), result.Cursor
+	return slices.Contains(result.Found, id), result.Cursor, result.Broken
 }
 
-func (sp *Super) retryLogCheck(pane, id string, baseline *deliveryBaseline) func(context.Context) bool {
-	if baseline == nil || !baseline.LogOK {
+func (sp *Super) invalidateAttemptLogBaseline(target string, list []*Trigger, match func(deliveryAttempt) bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.invalidateAttemptLogBaselineLocked(target, list, match)
+}
+
+func (sp *Super) invalidateAttemptLogBaselineLocked(target string, list []*Trigger, match func(deliveryAttempt) bool) {
+	var targets []*Trigger
+	for _, t := range list {
+		a, ok := t.Deliveries[target]
+		if ok && a.Baseline != nil && a.Baseline.LogOK && (match == nil || match(a)) {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	sp.updateDeliveryLocked(targets, nil, func(t *Trigger) {
+		a := t.Deliveries[target]
+		if a.Baseline != nil {
+			cp := *a.Baseline
+			cp.LogOK = false
+			a.Baseline = &cp
+			t.Deliveries[target] = a
+		}
+	})
+}
+
+func (sp *Super) retryLogCheck(target, pane string, list []*Trigger, baseline *deliveryBaseline) func(context.Context) bool {
+	if !baseline.canCheckLog() {
 		return func(context.Context) bool { return false }
 	}
+	id := list[0].ID
 	var prev promptEventCursor
-	strict := baseline.Log.Generation != ""
+	broken := false
 	return func(ctx context.Context) bool {
+		if broken {
+			return false
+		}
 		logCtx, cancel := context.WithTimeout(ctx, promptLogWait)
 		defer cancel()
-		if !strict {
-			result := sp.s.promptEventsWithMode(logCtx, pane, []string{id}, prev, false)
-			if result.Cursor.Generation != "" {
-				prev = result.Cursor
-			}
-			return slices.Contains(result.Found, id)
+		ok, cursor, isBroken := sp.checkBaselineLog(logCtx, pane, id, baseline, prev)
+		if isBroken {
+			broken = true
+			baseline.LogOK = false
+			sp.invalidateAttemptLogBaseline(target, list, func(a deliveryAttempt) bool {
+				return a.Pane == pane && a.Baseline != nil && a.Baseline.Log == baseline.Log
+			})
+			return false
 		}
-		ok, cursor := sp.checkBaselineLog(logCtx, pane, id, baseline, prev)
-		if cursor.Generation == baseline.Log.Generation && cursor.Offset > prev.Offset {
+		if cursor.Generation == baseline.Log.Generation && cursor.Offset > prev.Offset && cursor.Anchor != "" {
 			prev = cursor
 		}
 		return ok
@@ -139,9 +180,9 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 			found[id] = true
 			continue
 		}
-		if b == nil || (b.LogOK && b.Log.Generation == "") {
+		if b == nil {
 			plainMissing = append(plainMissing, id)
-		} else if b.LogOK {
+		} else if b.canCheckLog() {
 			anchoredMissing = append(anchoredMissing, id)
 		}
 	}
@@ -172,9 +213,15 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 	if len(anchoredMissing) > 0 {
 		ev.idMarks = make(map[string]promptEventCursor, len(anchoredMissing))
 		for _, id := range anchoredMissing {
-			ok, cursor := sp.checkBaselineLog(logCtx, pane, id, baselines[id], marks[id])
+			ok, cursor, broken := sp.checkBaselineLog(logCtx, pane, id, baselines[id], marks[id])
 			if ok {
 				found[id] = true
+			}
+			if broken {
+				if ev.broken == nil {
+					ev.broken = map[string]bool{}
+				}
+				ev.broken[id] = true
 			}
 			if cursor.Generation != "" {
 				ev.idMarks[id] = cursor

@@ -374,7 +374,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	switch {
 	case retrying:
 		evidence.Baseline = baseline
-		err = h.promptWithLog(ctx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(pane, list[0].ID, baseline))
+		err = h.promptWithLog(ctx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
 	case tracked:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
 	case !private:
@@ -397,6 +397,11 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			reason := he.Message
 			if private {
 				reason = "未能确认 Collie 收到了问题"
+			}
+			if baseline != nil && !baseline.LogOK {
+				sp.invalidateAttemptLogBaselineLocked(target, list, func(a deliveryAttempt) bool {
+					return a.Pane == pane && a.Baseline != nil && a.Baseline.Log == baseline.Log
+				})
 			}
 			if sp.needsDeliveryReadBackLocked(target, list) {
 				sp.deferDeliveryReadBackLocked(target, list, reason, evidence.Submitted)
