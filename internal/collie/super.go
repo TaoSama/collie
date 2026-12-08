@@ -26,6 +26,18 @@ type Super struct {
 
 	mu                    sync.Mutex
 	msgWriteMu            sync.Mutex
+	searchSyncMu          sync.Mutex
+	walCheckpointMu       sync.Mutex
+	lastWALPassive        time.Time
+	lastWALTruncate       time.Time
+	searchBackfillOnce    sync.Once
+	searchBackfillDone    chan struct{}
+	searchStop            chan struct{}
+	searchStopOnce        sync.Once
+	searchHashes          map[string]string
+	searchHashesInit      bool
+	searchDeleteGen       uint64
+	searchSyncBeforeWrite func() // test hook invoked between snapshot and DB write
 	st                    *State
 	dirty                 bool
 	deletedTimers         []string
@@ -155,12 +167,15 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		transcripts:  map[string]*transcript{},
 		noAgent:      map[string]time.Time{},
 		unanswered:   map[string]time.Time{},
+		searchStop:   make(chan struct{}),
+		searchHashes: map[string]string{},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {
 		return nil, err
 	}
 	sp.db = db
+	sp.searchDeleteGen = readSearchDeleteGen(db)
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
 	}
@@ -195,6 +210,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if err := sp.loadWatchRules(); err != nil {
 		return nil, fmt.Errorf("load watch rules: %w", err)
 	}
+	sp.startSearchBackfill()
 	return sp, nil
 }
 
@@ -261,6 +277,7 @@ func (sp *Super) flushLocked() error {
 		return err
 	}
 	sp.st.trim() // history beyond the working set stays in SQLite
+	sp.pruneSearchHashesLocked()
 	sp.dirty, sp.deletedTimers = false, nil
 	return nil
 }
@@ -462,6 +479,8 @@ func (sp *Super) Run(ctx context.Context) {
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)
 	defer save.Stop()
+	walTick := time.NewTicker(walPassiveInterval)
+	defer walTick.Stop()
 	runTick := func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -475,13 +494,19 @@ func (sp *Super) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			sp.stopRouterDebounceTimer()
+			sp.stopSearchBackfill()
 			sp.flush()
+			if sp.db != nil {
+				_, _ = walCheckpoint(sp.db, "TRUNCATE")
+			}
 			return
 		case <-save.C:
 			sp.tickLeaders(ctx)
 			sp.flush()
 			sp.sendNotifications()
 			sp.syncAPNSLiveActivity()
+		case <-walTick.C:
+			sp.maybeCheckpointWAL(sp.now())
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

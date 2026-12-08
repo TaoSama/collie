@@ -18,12 +18,13 @@ import (
 )
 
 // The same binary doubles as the tool surface for router and worker sessions:
-// `collie reply|spawn|send|report|show|list|task|timer|…` talk to the local server.
+// `collie reply|spawn|send|report|show|list|search|task|timer|…` talk to the local server.
 
 var cliCommands = map[string]func([]string) error{
 	"reply": cliReply, "spawn": cliSpawn, "send": cliSend, "report": cliReport,
 	"subscribe": cliSubscribe, "stop": cliStop, "answer": cliAnswer, "show": cliShow, "list": cliList,
-	"task": cliTask, "timer": cliTimer, "watch": cliWatch, "thread": cliThread, "say": cliSay, "hook": cliHook, "pair": cliPair, "wb": cliWB,
+	"search": cliSearch,
+	"task":   cliTask, "timer": cliTimer, "watch": cliWatch, "thread": cliThread, "say": cliSay, "hook": cliHook, "pair": cliPair, "wb": cliWB,
 	"worktree": cliWorktree,
 }
 

@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
@@ -136,21 +137,29 @@ type workerBackgroundWait struct {
 	clearAt time.Time // require a fresh confirmation after a restart
 }
 
-// SearchHit is one matched user/collie message in a conversation search.
+// SearchHit is one matched item across chat, worker, topic, memory, or file search.
 type SearchHit struct {
-	ID      string    `json:"id"`
-	Role    string    `json:"role"`
-	At      time.Time `json:"at"`
-	Snippet string    `json:"snippet"`
+	ID      string          `json:"id"`
+	Role    string          `json:"role"`
+	At      time.Time       `json:"at"`
+	Snippet string          `json:"snippet"`
+	Topic   string          `json:"topic,omitempty"`
+	Kind    string          `json:"kind,omitempty"`
+	Title   string          `json:"title,omitempty"`
+	Thread  string          `json:"thread,omitempty"`
+	Route   json.RawMessage `json:"route,omitempty"`
+	Score   float64         `json:"score,omitempty"`
 }
 
 // SearchResult is the response payload of GET /api/super/search.
 type SearchResult struct {
-	Query   string            `json:"query"`
-	Results []SearchHit       `json:"results"`
-	Total   int               `json:"total"`
-	HasMore bool              `json:"has_more"`
-	Workers []WorkerSearchHit `json:"workers,omitempty"`
+	Query      string            `json:"query"`
+	Results    []SearchHit       `json:"results"`
+	Total      int               `json:"total"`
+	HasMore    bool              `json:"has_more"`
+	Scope      string            `json:"scope,omitempty"`
+	NextCursor string            `json:"next_cursor,omitempty"`
+	Workers    []WorkerSearchHit `json:"workers,omitempty"`
 }
 
 // A Quote is what a reply answers: a message of yours, a worker's work, a timer.

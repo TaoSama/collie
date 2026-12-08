@@ -207,6 +207,8 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	}
 
 	entryIDs := map[string]bool{}
+	affectedTopics := map[string]bool{}
+	affectedFiles := map[string]bool{}
 	var removedOutbox []OutboxItem
 	for _, id := range result.Deleted {
 		if store != nil {
@@ -218,7 +220,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 				}
 			}
 		}
-		entries, outbox, err := deleteThreadRows(tx, id)
+		entries, outbox, err := deleteThreadRows(tx, id, affectedTopics, affectedFiles)
 		if err != nil {
 			return result, err
 		}
@@ -227,7 +229,15 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 			entryIDs[entryID] = true
 		}
 	}
-	if err := removeDeletedWorkerLinks(tx, workers); err != nil {
+	if err := removeDeletedWorkerLinks(tx, workers, affectedTopics); err != nil {
+		return result, err
+	}
+	reconciledSearch, err := reconcileDeletedSearchDocsTx(tx, affectedTopics, affectedFiles)
+	if err != nil {
+		return result, err
+	}
+	nextSearchDeleteGen, err := bumpSearchDeleteGenTx(tx)
+	if err != nil {
 		return result, err
 	}
 	if err := sp.deleteEntryMarkers(tx, entryIDs); err != nil {
@@ -240,6 +250,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}
+	sp.searchDeleteGen = nextSearchDeleteGen
 
 	for _, conv := range conversations {
 		store.convs[conv.ID] = conv
@@ -264,6 +275,10 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	for name := range workers {
 		delete(sp.st.Workers, name)
 		delete(sp.noAgent, name)
+		delete(sp.searchHashes, "worker:"+name)
+	}
+	for id := range threads {
+		delete(sp.searchHashes, "topic:thread:"+id)
 	}
 	for _, task := range sp.st.TaskFollowups {
 		if workers[task.Worker] {
@@ -274,6 +289,14 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		delete(sp.st.Dismissed, id)
 		delete(sp.heldCache, id)
 		delete(sp.pinnedCache, id)
+		delete(sp.searchHashes, "entry:"+id)
+	}
+	for docID, h := range reconciledSearch {
+		if h == "" {
+			delete(sp.searchHashes, docID)
+		} else {
+			sp.searchHashes[docID] = h
+		}
 	}
 	isRemoved := func(id string) bool { return entryIDs[id] }
 	sp.st.Held = slices.DeleteFunc(sp.st.Held, isRemoved)

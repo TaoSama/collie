@@ -1,9 +1,14 @@
 package collie
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"log"
+	"net/http"
 	"regexp"
-	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -12,6 +17,16 @@ const (
 	maxSearchLimit     = 50
 	searchSnippetRunes = 140
 	searchLeadRunes    = 36
+
+	searchScopeChat   = "chat"
+	searchScopeAll    = "all"
+	searchScopeWorker = "worker"
+	searchScopeTopic  = "topic"
+	searchScopeMemory = "memory"
+	searchScopeFile   = "file"
+
+	searchRecencyWeight   = 0.35
+	searchRecencyWindowMS = int64(180 * 24 * 60 * 60 * 1000)
 )
 
 var (
@@ -20,16 +35,6 @@ var (
 	searchQuoteLeadRe   = regexp.MustCompile(`^\s*[#>*•]+\s+`)
 	searchBulletRe      = regexp.MustCompile(`^\s*-\s+`)
 )
-
-func searchableEntry(e *Entry, thread string) bool {
-	if e == nil || e.Removed || e.ID == "" || (e.Role != "user" && e.Role != "collie") {
-		return false
-	}
-	if thread == mainThread {
-		return e.Thread == "" || e.Thread == mainThread
-	}
-	return e.Thread == thread
-}
 
 func toLowerRunes(s string) []rune {
 	rs := []rune(s)
@@ -160,11 +165,131 @@ func matchTermsSnippet(text string, terms [][]rune) (string, bool) {
 	return out, true
 }
 
-// Search queries full conversation history across in-memory and SQLite entries
-// for case-insensitive multi-term AND matches on user/collie messages.
+func normalizeSearchScope(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", searchScopeChat:
+		return searchScopeChat
+	case searchScopeAll, searchScopeWorker, searchScopeTopic, searchScopeMemory, searchScopeFile:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+	return searchScopeChat
+}
+
+func encodeSearchCursor(offset int) string {
+	if offset <= 0 {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset)))
+}
+
+func decodeSearchCursor(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
+		if s := strings.TrimPrefix(string(b), "o:"); s != string(b) {
+			if n, err := strconv.Atoi(s); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		return n
+	}
+	return 0
+}
+
+// searchRankExpr combines weighted BM25 (title=3, meta=2, body=1) with a
+// bounded recency decay and the document's boost.
+func searchRankExpr() string {
+	return `(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0) + ` +
+		strconv.FormatFloat(searchRecencyWeight, 'f', 2, 64) +
+		` * (1.0 - MIN(1.0, MAX(0.0, (? - d.ts) / ` + strconv.FormatInt(searchRecencyWindowMS, 10) + `.0))) + d.boost)`
+}
+
+func searchQueryTerms(q string) [][]rune {
+	terms := make([][]rune, 0, 4)
+	seen := map[string]bool{}
+	for _, f := range strings.Fields(q) {
+		f = strings.TrimRight(f, "*")
+		lr := toLowerRunes(f)
+		key := string(lr)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		terms = append(terms, lr)
+	}
+	return terms
+}
+
+// Search is the default chat-scope entry point.
 func (sp *Super) Search(thread, query string, limit int) SearchResult {
-	if thread = strings.TrimSpace(thread); thread == "" {
-		thread = mainThread
+	return sp.SearchScoped(thread, query, limit, searchScopeChat, "")
+}
+
+type searchRawRow struct {
+	docID     string
+	kind      string
+	title     string
+	body      string
+	meta      string
+	routeJSON string
+	ts        int64
+	boost     float64
+	rank      float64
+}
+
+func substringSearchTerms(q string) []string {
+	terms := searchQueryTerms(q)
+	if len(terms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(terms))
+	for _, lr := range terms {
+		var b strings.Builder
+		for _, r := range lr {
+			b.WriteRune(unicode.ToLower(asciiFold(r)))
+		}
+		if s := b.String(); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func substringRankExpr(termCount int) string {
+	parts := make([]string, 0, termCount+2)
+	for i := 0; i < termCount; i++ {
+		parts = append(parts, `(CASE WHEN instr(lower(d.title), ?) > 0 THEN 2.0 ELSE 0.0 END + CASE WHEN instr(lower(d.meta), ?) > 0 THEN 1.0 ELSE 0.0 END)`)
+	}
+	parts = append(parts,
+		strconv.FormatFloat(searchRecencyWeight, 'f', 2, 64)+
+			` * (1.0 - MIN(1.0, MAX(0.0, (? - d.ts) / `+strconv.FormatInt(searchRecencyWindowMS, 10)+`.0)))`,
+		`d.boost`,
+	)
+	return `(` + strings.Join(parts, ` + `) + `)`
+}
+
+type searchQueryPlan struct {
+	fromWhere string
+	args      []any
+	rankExpr  string
+	orderSQL  string
+	orderArgs []any
+	loose     bool
+}
+
+// SearchScoped runs one FTS5 query over search_docs. scope=chat (or empty)
+// queries one conversation thread newest-first; scope=all/worker/topic/memory/file
+// rank by BM25 + recency + boost. An explicit non-empty thread under scope=all
+// restricts entry hits to that thread.
+func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor string) SearchResult {
+	scope = normalizeSearchScope(scope)
+	rawThread := strings.TrimSpace(thread)
+	if scope == searchScopeChat && rawThread == "" {
+		rawThread = mainThread
 	}
 	if limit <= 0 {
 		limit = defaultSearchLimit
@@ -172,104 +297,600 @@ func (sp *Super) Search(thread, query string, limit int) SearchResult {
 		limit = maxSearchLimit
 	}
 	q := strings.TrimSpace(query)
-	if q == "" {
-		return SearchResult{Query: "", Results: []SearchHit{}}
+	out := SearchResult{Query: q, Results: []SearchHit{}, Scope: scope}
+	if q == "" || sp == nil || sp.db == nil {
+		return out
 	}
-	fields := strings.Fields(q)
-	terms := make([][]rune, 0, len(fields))
-	seenTerms := map[string]bool{}
-	for _, f := range fields {
-		lr := toLowerRunes(f)
-		key := string(lr)
-		if key != "" && !seenTerms[key] {
-			seenTerms[key] = true
-			terms = append(terms, lr)
+	match, groups := buildFTSQuery(q)
+	subTerms := substringSearchTerms(q)
+	if match == "" && len(subTerms) == 0 {
+		return out
+	}
+	terms := searchQueryTerms(q)
+	sp.waitForSearchBackfill()
+
+	if scope == searchScopeAll || scope == searchScopeMemory {
+		sp.syncMemorySearchDocs()
+	}
+	sp.syncPendingSearchDocs()
+
+	var where []string
+	var filterArgs []any
+	switch scope {
+	case searchScopeChat:
+		where = append(where, "d.kind = 'entry'")
+		where = append(where, "json_extract(d.route_json,'$.role') IN ('user','collie')")
+		if rawThread == mainThread {
+			where = append(where, "(COALESCE(json_extract(d.route_json,'$.thread'),'') = ? OR COALESCE(json_extract(d.route_json,'$.thread'),'') = '')")
+			filterArgs = append(filterArgs, mainThread)
+		} else {
+			where = append(where, "COALESCE(json_extract(d.route_json,'$.thread'),'') = ?")
+			filterArgs = append(filterArgs, rawThread)
 		}
+	case searchScopeAll:
+		where = append(where, "(d.kind != 'entry' OR json_extract(d.route_json,'$.role') IN ('user','collie'))")
+		if rawThread != "" {
+			if rawThread == mainThread {
+				where = append(where, "(d.kind != 'entry' OR COALESCE(json_extract(d.route_json,'$.thread'),'') = ? OR COALESCE(json_extract(d.route_json,'$.thread'),'') = '')")
+				filterArgs = append(filterArgs, mainThread)
+			} else {
+				where = append(where, "(d.kind != 'entry' OR COALESCE(json_extract(d.route_json,'$.thread'),'') = ?)")
+				filterArgs = append(filterArgs, rawThread)
+			}
+		}
+	case searchScopeWorker:
+		where = append(where, "d.kind = 'worker'")
+	case searchScopeTopic:
+		where = append(where, "d.kind = 'topic'")
+	case searchScopeMemory:
+		where = append(where, "d.kind IN ('memory','dream')")
+	case searchScopeFile:
+		where = append(where, "d.kind = 'file'")
 	}
-	if len(terms) == 0 {
-		return SearchResult{Query: "", Results: []SearchHit{}}
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " AND " + strings.Join(where, " AND ")
 	}
 
-	if sp.db != nil {
-		sp.flush()
-	}
-	sp.mu.Lock()
-	mem := make([]*Entry, len(sp.st.Entries))
-	for i, e := range sp.st.Entries {
-		if e != nil {
-			cp := *e
-			mem[i] = &cp
+	nowMS := time.Now().UnixMilli()
+	chatOrderSQL := "d.ts DESC, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER) DESC, d.id DESC"
+	makeFTSPlan := func(m string, loose bool) searchQueryPlan {
+		p := searchQueryPlan{
+			fromWhere: `FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid WHERE search_fts MATCH ?` + whereSQL,
+			args:      append([]any{m}, filterArgs...),
+			rankExpr:  `(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0))`,
+			orderSQL:  chatOrderSQL,
+			loose:     loose,
 		}
+		if scope != searchScopeChat || loose {
+			p.orderSQL = searchRankExpr() + " DESC, d.ts DESC, d.id DESC"
+			p.orderArgs = []any{nowMS}
+		}
+		return p
 	}
-	sp.mu.Unlock()
+	makeSubstringPlan := func() searchQueryPlan {
+		conds := make([]string, len(subTerms))
+		args := make([]any, 0, len(filterArgs)+len(subTerms))
+		args = append(args, filterArgs...)
+		for i, t := range subTerms {
+			conds[i] = `instr(lower(d.title || char(10) || d.meta || char(10) || d.body), ?) > 0`
+			args = append(args, t)
+		}
+		p := searchQueryPlan{
+			fromWhere: `FROM search_docs d WHERE 1=1` + whereSQL + ` AND ` + strings.Join(conds, ` AND `),
+			args:      args,
+			rankExpr:  `1.0`,
+			orderSQL:  chatOrderSQL,
+		}
+		if scope != searchScopeChat {
+			orderArgs := make([]any, 0, len(subTerms)*2+1)
+			for _, t := range subTerms {
+				orderArgs = append(orderArgs, t, t)
+			}
+			orderArgs = append(orderArgs, nowMS)
+			p.orderSQL = substringRankExpr(len(subTerms)) + " DESC, d.ts DESC, d.id DESC"
+			p.orderArgs = orderArgs
+		}
+		return p
+	}
 
-	seenID := make(map[string]bool, len(mem))
-	var candidates []*Entry
-	for i := len(mem) - 1; i >= 0; i-- {
-		e := mem[i]
-		if e == nil || e.ID == "" || seenID[e.ID] {
-			continue
+	var plan searchQueryPlan
+	count := 0
+	tryPlan := func(p searchQueryPlan) bool {
+		n := sp.searchCount(`SELECT COUNT(*) `+p.fromWhere, p.args)
+		if n > 0 {
+			plan, count = p, n
+			return true
 		}
-		seenID[e.ID] = true
-		if searchableEntry(e, thread) {
-			candidates = append(candidates, e)
+		return false
+	}
+
+	// Tier 1: strict FTS5 match.
+	if match != "" {
+		tryPlan(makeFTSPlan(match, false))
+	}
+	// Tier 2: FTS5 prefix fallback for partial Latin/camel queries (e.g. "coll", "getUs").
+	if count == 0 && len(groups) > 0 {
+		if pm := ftsPrefixQuery(groups); pm != "" && pm != match {
+			tryPlan(makeFTSPlan(pm, false))
 		}
 	}
-	if sp.db != nil {
-		for _, e := range threadEntries(sp.db, thread) {
-			if e == nil || e.ID == "" || seenID[e.ID] {
+	// Tier 3: non-loose CJK bigram AND fallback.
+	var looseFallbacks []ftsFallback
+	if count == 0 && len(groups) > 0 {
+		for _, fb := range ftsFallbackQueries(groups) {
+			if fb.query == "" || fb.query == match {
 				continue
 			}
-			seenID[e.ID] = true
-			if searchableEntry(e, thread) {
-				candidates = append(candidates, e)
+			if fb.loose {
+				looseFallbacks = append(looseFallbacks, fb)
+				continue
+			}
+			if tryPlan(makeFTSPlan(fb.query, false)) {
+				break
+			}
+		}
+	}
+	// Tier 4: case-insensitive substring AND fallback (e.g. infix "ollie").
+	if count == 0 && len(subTerms) > 0 {
+		tryPlan(makeSubstringPlan())
+	}
+	// Tier 5: loose CJK bigram OR fallback.
+	if count == 0 {
+		for _, fb := range looseFallbacks {
+			if tryPlan(makeFTSPlan(fb.query, true)) {
+				break
+			}
+		}
+	}
+	if count == 0 {
+		return out
+	}
+
+	offset := decodeSearchCursor(cursor)
+	baseArgs := append(append([]any{}, plan.args...), plan.orderArgs...)
+	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,` +
+		plan.rankExpr + ` AS rank ` + plan.fromWhere + ` ORDER BY ` + plan.orderSQL + ` LIMIT ? OFFSET ?`
+
+	memByID := map[string]*Entry{}
+	var suppressed map[string]bool
+	if scope == searchScopeChat || scope == searchScopeAll {
+		memByID = sp.searchMemEntries()
+		suppressed = sp.suppressedQuoteEntryDocs(plan, terms, memByID)
+	}
+	effectiveTotal := count - len(suppressed)
+	if effectiveTotal <= 0 {
+		return out
+	}
+
+	var hits []SearchHit
+	var hitOffsets []int
+	cur := offset
+	target := limit + 1
+	fetchSize := limit + 1
+	if fetchSize < 8 {
+		fetchSize = 8
+	}
+	const maxSearchFetchBatch = 256
+	for len(hits) < target && cur < count {
+		args := append(append([]any{}, baseArgs...), fetchSize, cur)
+		rows, err := sp.searchRows(pageSQL, args)
+		if err != nil {
+			log.Printf("search: query: %v", err)
+			return out
+		}
+		if len(rows) == 0 {
+			break
+		}
+		batch, srcRows := sp.hydrateSearchRows(rows, terms, memByID, suppressed)
+		for i, h := range batch {
+			hits = append(hits, h)
+			hitOffsets = append(hitOffsets, cur+srcRows[i])
+			if len(hits) >= target {
+				break
+			}
+		}
+		cur += len(rows)
+		if len(rows) < fetchSize {
+			break
+		}
+		if len(batch) == 0 && fetchSize < maxSearchFetchBatch {
+			fetchSize *= 2
+			if fetchSize > maxSearchFetchBatch {
+				fetchSize = maxSearchFetchBatch
 			}
 		}
 	}
 
-	type hitPair struct {
-		e       *Entry
-		snippet string
-	}
-	var hits []hitPair
-	for _, e := range candidates {
-		clean := cleanSearchText(e, false)
-		snip, ok := matchTermsSnippet(clean, terms)
-		if !ok {
-			full := cleanSearchText(e, true)
-			if full != clean {
-				snip, ok = matchTermsSnippet(full, terms)
-			}
-		}
-		if ok {
-			hits = append(hits, hitPair{e: e, snippet: snip})
-		}
-	}
-	sort.Slice(hits, func(i, j int) bool {
-		ai, aj := hits[i].e.At, hits[j].e.At
-		if !ai.Equal(aj) {
-			return ai.After(aj)
-		}
-		return idNum(hits[i].e.ID) > idNum(hits[j].e.ID)
-	})
-	total := len(hits)
-	hasMore := total > limit
-	if hasMore {
+	hasMore := false
+	nextOffset := cur
+	if len(hits) > limit {
+		hasMore = true
+		nextOffset = hitOffsets[limit-1] + 1
 		hits = hits[:limit]
 	}
-	res := make([]SearchHit, len(hits))
-	for i, h := range hits {
-		res[i] = SearchHit{
-			ID:      h.e.ID,
-			Role:    h.e.Role,
-			At:      h.e.At,
-			Snippet: h.snippet,
+	total := effectiveTotal
+	if offset == 0 && !hasMore {
+		total = len(hits)
+	}
+	out.Results = hits
+	out.Total = total
+	out.HasMore = hasMore
+	if hasMore {
+		out.NextCursor = encodeSearchCursor(nextOffset)
+	}
+	return out
+}
+
+func (sp *Super) searchDocMatches(plan searchQueryPlan, docID string) bool {
+	var one int
+	qSQL := `SELECT 1 ` + plan.fromWhere + ` AND d.doc_id = ? LIMIT 1`
+	args := make([]any, 0, len(plan.args)+1)
+	args = append(args, plan.args...)
+	args = append(args, docID)
+	return sp.db.QueryRow(qSQL, args...).Scan(&one) == nil
+}
+
+// suppressedQuoteEntryDocs identifies matched entry docs that only matched via
+// quoted text (Re.Text) while their quoted parent entry also matches the same
+// query and filter. Computing this globally before pagination keeps hit sets,
+// totals, and cursors consistent across all page sizes.
+func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, mem map[string]*Entry) map[string]bool {
+	candidates := map[string]bool{}
+	qSQL := `SELECT d.doc_id ` + plan.fromWhere + `
+		AND d.kind = 'entry'
+		AND EXISTS (
+			SELECT 1 FROM entries en
+			WHERE en.id = substr(d.doc_id, 7)
+				AND CASE WHEN json_valid(en.data) THEN en.data->>'$.re.entry' IS NOT NULL ELSE 0 END
+		)`
+	if rows, err := sp.db.Query(qSQL, plan.args...); err == nil {
+		for rows.Next() {
+			var docID string
+			if rows.Scan(&docID) == nil && strings.HasPrefix(docID, "entry:") {
+				candidates[docID] = true
+			}
+		}
+		rows.Close()
+	}
+	for id, e := range mem {
+		if e == nil || e.Re == nil || e.Re.Entry == "" {
+			continue
+		}
+		docID := "entry:" + id
+		if candidates[docID] {
+			continue
+		}
+		if sp.searchDocMatches(plan, docID) {
+			candidates[docID] = true
 		}
 	}
-	return SearchResult{
-		Query:   q,
-		Results: res,
-		Total:   total,
-		HasMore: hasMore,
+	if len(candidates) == 0 {
+		return nil
 	}
+	parentMatched := map[string]bool{}
+	var suppressed map[string]bool
+	for docID := range candidates {
+		id := strings.TrimPrefix(docID, "entry:")
+		e := sp.searchLoadEntry(id, mem)
+		if !searchEntryIndexable(e) || e.Re == nil || e.Re.Entry == "" || entrySelfMatches(e, terms) {
+			continue
+		}
+		parentID := e.Re.Entry
+		ok, checked := parentMatched[parentID]
+		if !checked {
+			parent := sp.searchLoadEntry(parentID, mem)
+			ok = searchEntryIndexable(parent) && entrySelfMatches(parent, terms) &&
+				sp.searchDocMatches(plan, "entry:"+parentID)
+			parentMatched[parentID] = ok
+		}
+		if ok {
+			if suppressed == nil {
+				suppressed = map[string]bool{}
+			}
+			suppressed[docID] = true
+		}
+	}
+	return suppressed
+}
+
+func (sp *Super) searchCount(query string, args []any) int {
+	var n int
+	if err := sp.db.QueryRow(query, args...).Scan(&n); err != nil {
+		log.Printf("search: count: %v", err)
+		return 0
+	}
+	return n
+}
+
+func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
+	rows, err := sp.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []searchRawRow
+	for rows.Next() {
+		var r searchRawRow
+		if err := rows.Scan(&r.docID, &r.kind, &r.title, &r.body, &r.meta, &r.routeJSON, &r.ts, &r.boost, &r.rank); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (sp *Super) searchMemEntries() map[string]*Entry {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return map[string]*Entry{}
+	}
+	out := make(map[string]*Entry, len(sp.st.Entries))
+	for _, e := range sp.st.Entries {
+		if e == nil || e.ID == "" {
+			continue
+		}
+		cp := *e
+		out[e.ID] = &cp
+	}
+	return out
+}
+
+func (sp *Super) searchLoadEntry(id string, mem map[string]*Entry) *Entry {
+	if e := mem[id]; e != nil {
+		return e
+	}
+	return loadEntryByID(sp.db, id)
+}
+
+func entrySearchSnippet(e *Entry, terms [][]rune) string {
+	clean := cleanSearchText(e, false)
+	if snip, ok := matchTermsSnippet(clean, terms); ok {
+		return snip
+	}
+	full := cleanSearchText(e, true)
+	if full != clean {
+		if snip, ok := matchTermsSnippet(full, terms); ok {
+			return snip
+		}
+	}
+	if snip, ok := matchTermsSnippet(oneLine(e.Text), terms); ok {
+		return snip
+	}
+	return clipSearchRunes(oneLine(clean), searchSnippetRunes)
+}
+
+func entrySelfMatches(e *Entry, terms [][]rune) bool {
+	candidates := []string{cleanSearchText(e, false), cleanSearchText(e, true), oneLine(e.Text), e.Topic}
+	for _, f := range e.Files {
+		if f.Path != "" {
+			candidates = append(candidates, f.Path)
+		}
+		if f.Name != "" {
+			candidates = append(candidates, f.Name)
+		}
+	}
+	for _, s := range candidates {
+		if s == "" {
+			continue
+		}
+		if _, ok := matchTermsSnippet(s, terms); ok {
+			return true
+		}
+		if termsBigramMatch(s, terms) {
+			return true
+		}
+	}
+	return false
+}
+
+func cjkRuns(rs []rune) [][]rune {
+	var out [][]rune
+	for i := 0; i < len(rs); {
+		if !isCJKRune(rs[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(rs) && isCJKRune(rs[j]) {
+			j++
+		}
+		out = append(out, rs[i:j])
+		i = j
+	}
+	return out
+}
+
+func termsBigramMatch(text string, terms [][]rune) bool {
+	low := toLowerRunes(text)
+	sawCJK := false
+	for _, term := range terms {
+		runs := cjkRuns(term)
+		if len(runs) == 0 {
+			continue
+		}
+		sawCJK = true
+		matched := false
+		for _, run := range runs {
+			if len(run) == 1 {
+				if runesIndexFold(low, run) >= 0 {
+					matched = true
+					break
+				}
+				continue
+			}
+			for i := 0; i+1 < len(run); i++ {
+				if runesIndexFold(low, run[i:i+2]) >= 0 {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return sawCJK
+}
+
+func bodySearchSnippet(body string, terms [][]rune) string {
+	clean := oneLine(body)
+	if snip, ok := matchTermsSnippet(clean, terms); ok {
+		return snip
+	}
+	return clipSearchRunes(clean, searchSnippetRunes)
+}
+
+func (sp *Super) hydrateSearchRows(rows []searchRawRow, terms [][]rune, mem map[string]*Entry, suppressed map[string]bool) ([]SearchHit, []int) {
+	out := make([]SearchHit, 0, len(rows))
+	srcRows := make([]int, 0, len(rows))
+	for rowIdx, r := range rows {
+		if suppressed[r.docID] {
+			continue
+		}
+		var route map[string]any
+		_ = json.Unmarshal([]byte(r.routeJSON), &route)
+		at := time.UnixMilli(r.ts)
+		switch r.kind {
+		case searchKindEntry:
+			id := strings.TrimPrefix(r.docID, "entry:")
+			e := sp.searchLoadEntry(id, mem)
+			if !searchEntryIndexable(e) {
+				continue
+			}
+			hit := SearchHit{
+				ID:      e.ID,
+				Role:    e.Role,
+				At:      e.At,
+				Snippet: entrySearchSnippet(e, terms),
+				Topic:   strings.TrimSpace(e.Topic),
+				Kind:    searchKindEntry,
+				Title:   strings.TrimSpace(e.Topic),
+				Thread:  e.Thread,
+				Score:   r.rank + r.boost,
+			}
+			if r.routeJSON != "" && json.Valid([]byte(r.routeJSON)) {
+				hit.Route = json.RawMessage(r.routeJSON)
+			}
+			out = append(out, hit)
+			srcRows = append(srcRows, rowIdx)
+		case searchKindWorker, searchKindTopic, searchKindMemory, searchKindDream, searchKindFile:
+			hit := SearchHit{
+				ID:      r.docID,
+				At:      at,
+				Snippet: bodySearchSnippet(r.body, terms),
+				Kind:    r.kind,
+				Title:   r.title,
+				Score:   r.rank + r.boost,
+			}
+			if route != nil {
+				if v, ok := route["worker"].(string); ok && v != "" {
+					hit.ID = v
+				}
+				if v, ok := route["thread"].(string); ok {
+					hit.Thread = v
+				}
+				if r.kind == searchKindTopic {
+					if v, ok := route["topic"].(string); ok && v != "" {
+						hit.ID = v
+					} else if v, ok := route["thread"].(string); ok && v != "" {
+						hit.ID = v
+					}
+				}
+				if v, ok := route["path"].(string); ok && (r.kind == searchKindMemory || r.kind == searchKindDream || r.kind == searchKindFile) {
+					hit.ID = v
+					if r.kind == searchKindFile {
+						hit.Snippet = bodySearchSnippet(v, terms)
+					}
+				}
+			}
+			if r.routeJSON != "" && json.Valid([]byte(r.routeJSON)) {
+				hit.Route = json.RawMessage(r.routeJSON)
+			}
+			out = append(out, hit)
+			srcRows = append(srcRows, rowIdx)
+		}
+	}
+	return out, srcRows
+}
+
+// ---------------------------------------------------------------- access isolation
+
+// authorizeSuperSearch enforces caller isolation on GET /api/super/search:
+// browsers and local hub sessions are allowed; paired nodes must identify a
+// live Router or trusted main-chat worker pane; external, restricted, ended,
+// or unrecognized panes are rejected with 403.
+func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bool {
+	pane := strings.TrimSpace(r.URL.Query().Get("pane"))
+	if pane == "" {
+		pane = strings.TrimSpace(r.Header.Get("X-Collie-Pane"))
+	}
+	master, device := s.identity(r)
+	if pane == "" {
+		if master || (device != nil && device.Kind == "browser") {
+			return true
+		}
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "需要受信任的会话上下文才能检索历史与记忆"})
+		return false
+	}
+	who, external, isWorker := s.classifyPaneCaller(r, pane, false)
+	if who == "" || external {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权检索历史与记忆"})
+		return false
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if isWorker {
+		if sp.workerSearchBlockedLocked(sp.st.Workers[who]) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "受限或外部会话无权检索历史与记忆"})
+			return false
+		}
+		return true
+	}
+	if who == routerName && sp.routerSearchBlockedLocked() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前外部会话回合无权检索私人历史与记忆"})
+		return false
+	}
+	return true
+}
+
+func (sp *Super) workerSearchBlockedLocked(w *Worker) bool {
+	if w == nil || w.Ended {
+		return true
+	}
+	if w.Restricted || w.Conv != "" || w.LarkRequestTrigger != "" || w.DraftTrigger != "" {
+		return true
+	}
+	if strings.HasPrefix(w.Thread, extThreadPrefix) || strings.HasPrefix(w.Thread, draftThreadPrefix) {
+		return true
+	}
+	return sp.workerOnExternalLocked(w, false)
+}
+
+func (sp *Super) routerSearchBlockedLocked() bool {
+	if sp.routerOnExternalLocked(false) {
+		return true
+	}
+	triggers := sp.routerUnsettledTriggersLocked()
+	if len(triggers) == 0 {
+		return false
+	}
+	for _, id := range triggers {
+		t, err := sp.deliveryTriggerLocked(id)
+		if err != nil {
+			return true
+		}
+		if t == nil {
+			continue
+		}
+		if strings.HasPrefix(t.Thread, draftThreadPrefix) || isLarkSource(t.Source) || t.LarkRequestTrigger != "" {
+			return true
+		}
+	}
+	return false
 }

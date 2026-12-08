@@ -191,6 +191,7 @@ collie subscribe [--off] <worker> <thread>                                 # rou
 collie stop <worker>                                                       # stop a worker
 collie show <id>                                                           # retrieve spilled trigger/thread content
 collie list                                                                # list workers, computers, threads, timers
+collie search [--scope S] [--limit 10] [--thread T] [--json] <query>       # search chat, workers, topics, memory, files
 collie task list | start|progress|review|wait|resolve|close <slug> [flags] # evidence-backed task follow-up
 collie timer add [--thread T] [--to WORKER] "<spec>" "text"                # schedule recurring or one-shot triggers
 collie timer ls | rm <id>                                                  # list or remove timers

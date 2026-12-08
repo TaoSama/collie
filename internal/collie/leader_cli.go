@@ -39,6 +39,30 @@ func (sp *Super) leaderActorLocked(r *http.Request) (leaderRun, bool) {
 		time.Now().Before(root.Deadline.Add(24*time.Hour)) && !leaderRevoked(actor) && !leaderRevoked(root)
 }
 
+// isLeaderCapabilityLocked reports whether r carries a valid active leader
+// capability token, even when sent to a non-leader endpoint without
+// X-Collie-Leader-Pane.
+func (sp *Super) isLeaderCapabilityLocked(r *http.Request) bool {
+	if _, ok := sp.leaderActorLocked(r); ok {
+		return true
+	}
+	auth, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(auth) > 160 {
+		return false
+	}
+	id, token, ok := strings.Cut(auth, ".")
+	if !ok || token == "" {
+		return false
+	}
+	actor, found := sp.leaders.runs[id]
+	if !found {
+		return false
+	}
+	root := sp.leaders.runs[actor.RootID]
+	return subtle.ConstantTimeCompare([]byte(actor.CapabilityHash), []byte(hashToken(token))) == 1 &&
+		time.Now().Before(root.Deadline.Add(24*time.Hour)) && !leaderRevoked(actor) && !leaderRevoked(root)
+}
+
 func leaderRevoked(run leaderRun) bool {
 	switch run.State {
 	case "", "stopping", "stopped", "failed", "cleanup":
