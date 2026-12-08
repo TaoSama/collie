@@ -106,6 +106,8 @@ func (sp *Super) wbAgendaPlan(day wbAgendaDay, now time.Time) []wbAgendaRow {
 		if len(rows) == wbAgendaMaxPlanRows {
 			break
 		}
+		// Timers without a persisted timezone fall back to the hub's current timezone.
+		timer.NextRun = timer.NextRun.In(time.Local)
 		for i, at := range day.timerRuns(timer) {
 			row := wbAgendaRow{Title: timer.Text, At: at, Kind: "event", Source: "定时", Href: "#/auto", Link: "auto:timers"}
 			if i == 0 {
@@ -120,7 +122,8 @@ func (sp *Super) wbAgendaPlan(day wbAgendaDay, now time.Time) []wbAgendaRow {
 }
 
 // The persisted next run is the earliest possible occurrence and anchors
-// interval timers. Calendar timers follow their own timezone, even when
+// interval timers. Calendar timers follow their saved timezone (or the
+// location of NextRun, which wbAgendaPlan normalizes to time.Local), even when
 // the viewer uses a different time zone for the day boundaries.
 func (d wbAgendaDay) timerRuns(timer Timer) []time.Time {
 	next := timer.NextRun

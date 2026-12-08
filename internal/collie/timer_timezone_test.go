@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -156,6 +159,119 @@ func TestWorkbenchAgendaUsesTimerTimezoneAcrossDST(t *testing.T) {
 	if !rows[0].At.Equal(want) {
 		t.Fatalf("wbAgendaPlan At=%v (UTC %v), want %v (UTC %v)",
 			rows[0].At, rows[0].At.UTC(), want, want.UTC())
+	}
+}
+
+func TestWorkbenchAgendaLegacyTimerFallsBackToHubTimezone(t *testing.T) {
+	if _, err := time.LoadLocation("America/New_York"); err != nil {
+		t.Skipf("America/New_York tzdata unavailable: %v", err)
+	}
+	if _, err := time.LoadLocation("America/Chicago"); err != nil {
+		t.Skipf("America/Chicago tzdata unavailable: %v", err)
+	}
+
+	// In-process check with two distinct historical offsets so at least one
+	// differs from whatever time.Local the host uses, plus an unparseable timezone.
+	sp, _, _ := newExtTestHub(t)
+	rawTimers := []string{
+		`{"id":"m1","spec":"daily 09:00","thread":"chat:main","text":"legacy-minus6","next_run":"2027-03-13T09:00:00-06:00","enabled":true}`,
+		`{"id":"m2","spec":"daily 09:00","thread":"chat:main","text":"legacy-plus545","next_run":"2027-03-13T09:00:00+05:45","enabled":true}`,
+		`{"id":"m3","spec":"daily 09:00","thread":"chat:main","text":"invalid-tz","next_run":"2027-03-13T09:00:00-06:00","enabled":true,"timezone":"Invalid/Zone"}`,
+	}
+	sp.mu.Lock()
+	for _, raw := range rawTimers {
+		var tm Timer
+		if err := json.Unmarshal([]byte(raw), &tm); err != nil {
+			sp.mu.Unlock()
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		sp.st.Timers = append(sp.st.Timers, &tm)
+	}
+	sp.mu.Unlock()
+
+	wantLocal := time.Date(2027, 3, 14, 9, 0, 0, 0, time.Local)
+	day := wbAgendaDay{
+		from: time.Date(2027, 3, 14, 0, 0, 0, 0, time.Local).UTC(),
+		to:   time.Date(2027, 3, 15, 0, 0, 0, 0, time.Local).UTC(),
+	}
+	rows := sp.wbAgendaPlan(day, day.from)
+	got := map[string]time.Time{}
+	for _, row := range rows {
+		got[row.Title] = row.At
+	}
+	for _, title := range []string{"legacy-minus6", "legacy-plus545", "invalid-tz"} {
+		at, ok := got[title]
+		if !ok || !at.Equal(wantLocal) {
+			t.Fatalf("%s At=%v (present=%v, UTC %v), want %v (UTC %v)",
+				title, at, ok, at.UTC(), wantLocal, wantLocal.UTC())
+		}
+	}
+
+	// Subprocess check with TZ=America/New_York simulating a Hub timezone change
+	// across US DST spring-forward (2027-03-14): legacy -06:00 timer must preview
+	// at 09:00 EDT (13:00Z), while persisted IANA/fixed zones keep their own zone.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkbenchAgendaLegacyTimerHubTZSwitchHelper$")
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TZ=") && !strings.HasPrefix(kv, "COLLIE_TEST_WB_HUB_TZ=") {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = append(env, "TZ=America/New_York", "COLLIE_TEST_WB_HUB_TZ=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("TZ=America/New_York helper failed: %v\n%s", err, out)
+	}
+}
+
+func TestWorkbenchAgendaLegacyTimerHubTZSwitchHelper(t *testing.T) {
+	if os.Getenv("COLLIE_TEST_WB_HUB_TZ") != "1" {
+		return
+	}
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("America/New_York unavailable: %v", err)
+	}
+	chicago, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatalf("America/Chicago unavailable: %v", err)
+	}
+	sp, _, _ := newExtTestHub(t)
+	rawTimers := []string{
+		`{"id":"m1","spec":"daily 09:00","thread":"chat:main","text":"legacy-chicago","next_run":"2027-03-13T09:00:00-06:00","enabled":true}`,
+		`{"id":"m2","spec":"daily 09:00","thread":"chat:main","text":"saved-chicago","next_run":"2027-03-13T09:00:00-06:00","enabled":true,"timezone":"America/Chicago"}`,
+		`{"id":"m3","spec":"daily 09:00","thread":"chat:main","text":"saved-fixed","next_run":"2027-03-13T09:00:00-06:00","enabled":true,"timezone":"-06:00"}`,
+	}
+	sp.mu.Lock()
+	for _, raw := range rawTimers {
+		var tm Timer
+		if err := json.Unmarshal([]byte(raw), &tm); err != nil {
+			sp.mu.Unlock()
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		sp.st.Timers = append(sp.st.Timers, &tm)
+	}
+	sp.mu.Unlock()
+
+	day := wbAgendaDay{
+		from: time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC),
+		to:   time.Date(2027, 3, 15, 0, 0, 0, 0, time.UTC),
+	}
+	rows := sp.wbAgendaPlan(day, day.from)
+	got := map[string]time.Time{}
+	for _, row := range rows {
+		got[row.Title] = row.At
+	}
+	want := map[string]time.Time{
+		"legacy-chicago": time.Date(2027, 3, 14, 9, 0, 0, 0, ny),                        // 13:00Z (Hub local EDT)
+		"saved-chicago":  time.Date(2027, 3, 14, 9, 0, 0, 0, chicago),                   // 14:00Z (saved IANA CDT)
+		"saved-fixed":    time.Date(2027, 3, 14, 9, 0, 0, 0, fixedOffsetLocation(-360)), // 15:00Z (saved -06:00)
+	}
+	for title, wantAt := range want {
+		at, ok := got[title]
+		if !ok || !at.Equal(wantAt) {
+			t.Fatalf("%s At=%v (present=%v, UTC %v), want %v (UTC %v)",
+				title, at, ok, at.UTC(), wantAt, wantAt.UTC())
+		}
 	}
 }
 
