@@ -10,10 +10,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -44,90 +42,6 @@ func unixDialer(socket string) func(ctx context.Context) (net.Conn, error) {
 }
 
 var startHerdrServerFn = startHerdrServer
-
-func defaultHerdrSocket(home string) string {
-	return filepath.Join(home, ".config/herdr/herdr.sock")
-}
-
-func canAutoStartHerdr(socket string) bool {
-	if socket == "" || os.Getenv("COLLIE_NO_AUTO_HERDR") == "1" {
-		return false
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return false
-	}
-	got, ok := resolveHerdrSocketPath(socket)
-	if !ok {
-		return false
-	}
-	want, ok := resolveHerdrSocketPath(defaultHerdrSocket(home))
-	if !ok {
-		return false
-	}
-	return got == want
-}
-
-// resolveHerdrSocketPath resolves existing symlinks component-by-component
-// before handling "..", so symlink aliases match the default socket while
-// paths like "<home>/link/../.config/herdr/herdr.sock" are not lexically
-// collapsed onto the default socket.
-func resolveHerdrSocketPath(path string) (string, bool) {
-	if path == "" || strings.HasSuffix(path, string(filepath.Separator)) {
-		return "", false
-	}
-	var cur, rest string
-	if filepath.IsAbs(path) {
-		vol := filepath.VolumeName(path)
-		cur = vol + string(filepath.Separator)
-		rest = strings.TrimPrefix(path[len(vol):], string(filepath.Separator))
-	} else {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", false
-		}
-		if resolved, err := filepath.EvalSymlinks(wd); err == nil {
-			wd = resolved
-		}
-		cur = wd
-		rest = path
-	}
-
-	missing := false
-	for _, seg := range strings.Split(rest, string(filepath.Separator)) {
-		switch seg {
-		case "", ".":
-			continue
-		case "..":
-			if missing {
-				return "", false
-			}
-			fi, err := os.Stat(cur)
-			if err != nil || !fi.IsDir() {
-				return "", false
-			}
-			cur = filepath.Dir(cur)
-		default:
-			next := filepath.Join(cur, seg)
-			if missing {
-				cur = next
-				continue
-			}
-			if resolved, err := filepath.EvalSymlinks(next); err == nil {
-				cur = resolved
-			} else if errors.Is(err, os.ErrNotExist) {
-				if _, lerr := os.Lstat(next); lerr == nil {
-					return "", false
-				}
-				missing = true
-				cur = next
-			} else {
-				return "", false
-			}
-		}
-	}
-	return filepath.Clean(cur), true
-}
 
 // dialHerdr connects to this computer's herdr. When the default socket has
 // nothing listening (e.g. after a restart or logout), start herdr's server in
