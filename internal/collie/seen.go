@@ -29,10 +29,11 @@ type seenPaneState struct {
 	DoneSince     time.Time
 	Seen          bool
 	SeenAt        time.Time
-	FirstSeenAt   time.Time
-	UpdatedAt     time.Time
-	startPending  bool        // created by RecordStart, not yet observed in any pane.list snapshot
-	startVer      listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
+	FirstSeenAt     time.Time
+	UpdatedAt       time.Time
+	startPending    bool        // created by RecordStart, not yet observed in any pane.list snapshot
+	startVer        listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
+	startRecordedAt time.Time   // host monotonic time.Now() when RecordStart ran; pre-launch samples cannot prune it
 }
 
 type seenPanes struct {
@@ -292,6 +293,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		e.Seen = false
 		e.startPending = false
 		e.startVer = listVersion{}
+		e.startRecordedAt = time.Time{}
 		if round.Session != "" {
 			e.Session = round.Session
 		}
@@ -308,6 +310,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	if sameSeenRound(e, round) {
 		e.startPending = false
 		e.startVer = listVersion{}
+		e.startRecordedAt = time.Time{}
 		changed := false
 		if e.Session == "" && round.Session != "" {
 			e.Session = round.Session
@@ -371,11 +374,12 @@ func (sp *seenPanes) RecordStart(pane string, at time.Time) {
 	e := sp.entries[pane]
 	if e == nil {
 		e = &seenPaneState{
-			Pane:         pane,
-			FirstSeenAt:  at,
-			UpdatedAt:    at,
-			startPending: true,
-			startVer:     sp.lastVer[machine],
+			Pane:            pane,
+			FirstSeenAt:     at,
+			UpdatedAt:       at,
+			startPending:    true,
+			startVer:        sp.lastVer[machine],
+			startRecordedAt: time.Now(),
 		}
 		sp.entries[pane] = e
 		sp.saveLocked(e)
@@ -435,6 +439,10 @@ func (sp *seenPanes) finishSync(alive map[string]bool, answered map[string]bool,
 // snapshot version is older than the newest version already committed for them.
 // It returns the subset of machines whose snapshot was fresh and accepted.
 func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]bool, sampleVer map[string]listVersion, passEpoch uint64, online map[string]bool) map[string]bool {
+	return sp.finishSyncSampled(alive, answered, nil, sampleVer, passEpoch, online)
+}
+
+func (sp *seenPanes) finishSyncSampled(alive map[string]bool, answered map[string]bool, sampledAt map[string]time.Time, sampleVer map[string]listVersion, passEpoch uint64, online map[string]bool) map[string]bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.ensureLoadedLocked()
@@ -469,7 +477,11 @@ func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]boo
 		}
 		if e.startPending {
 			ver := sampleVer[machine]
+			sampleAt := sampledAt[machine]
 			if ver.zero() || !e.startVer.before(ver) {
+				continue
+			}
+			if !sampleAt.IsZero() && !sampleAt.After(e.startRecordedAt) {
 				continue
 			}
 		}

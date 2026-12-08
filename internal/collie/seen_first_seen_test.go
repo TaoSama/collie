@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -447,5 +448,195 @@ func TestSeenRecordStartSurvivesSameVersionCachedReplayAndPrunesOnNewerSnapshot(
 	}
 	if count != 0 {
 		t.Fatalf("pane_seen rows for pruned w3:p1 = %d, want 0", count)
+	}
+}
+
+func TestServerStateSampledBeforeLaunchDoesNotPruneRecordStart(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "herd.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Pin local title cache so Server.state does not spend time scanning disk.
+	titles.Lock()
+	prevTitle := titles.by[""]
+	titles.by[""] = &titleCache{at: time.Now(), m: map[string]paneSession{}}
+	titles.Unlock()
+	t.Cleanup(func() {
+		titles.Lock()
+		if prevTitle == nil {
+			delete(titles.by, "")
+		} else {
+			titles.by[""] = prevTitle
+		}
+		titles.Unlock()
+	})
+
+	t0 := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	codex := "codex"
+	var (
+		mu             sync.Mutex
+		now            = t0
+		panes          = []Pane{}
+		agents         = []Agent{}
+		pauseNextAgent bool
+		createdCount   int
+	)
+	agentPaused := make(chan struct{})
+	releaseAgent := make(chan struct{})
+
+	h := newHerdr("", "hub", dir)
+	h.local.conn.dial = pipeHerdrDial(func(method string) (any, *HerdrError) {
+		switch method {
+		case "workspace.list":
+			return map[string]any{"type": "workspace_list", "workspaces": []Workspace{{ID: "w2", Label: "demo", Number: 2}}}, nil
+		case "pane.list":
+			mu.Lock()
+			out := append([]Pane(nil), panes...)
+			mu.Unlock()
+			return map[string]any{"type": "pane_list", "panes": out}, nil
+		case "agent.list":
+			mu.Lock()
+			pause := pauseNextAgent
+			pauseNextAgent = false
+			out := append([]Agent(nil), agents...)
+			mu.Unlock()
+			if pause {
+				close(agentPaused)
+				<-releaseAgent
+			}
+			return map[string]any{"type": "agent_list", "agents": out}, nil
+		case "workspace.create":
+			mu.Lock()
+			createdCount++
+			n := createdCount
+			mu.Unlock()
+			if n == 1 {
+				return map[string]any{
+					"workspace": map[string]any{"workspace_id": "w2"},
+					"root_pane": map[string]any{"pane_id": "w2:p1"},
+				}, nil
+			}
+			return map[string]any{
+				"workspace": map[string]any{"workspace_id": "w3"},
+				"root_pane": map[string]any{"pane_id": "w3:p1"},
+			}, nil
+		case "agent.start":
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	})
+	h.local.Agents = []string{"codex"}
+	s := &Server{herdr: h, home: dir, sup: &Super{db: db, st: &State{}}}
+	s.seen.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+
+	// 1. Commit baseline empty snapshot (1,1).
+	if st := s.state(context.Background()); !st.OK {
+		t.Fatalf("baseline state failed: %+v", st)
+	}
+
+	// 2. Start pass 2: pane.list returns empty (sampled BEFORE launch), then pauses in agent.list.
+	mu.Lock()
+	pauseNextAgent = true
+	mu.Unlock()
+	pass2Done := make(chan PaneState, 1)
+	go func() {
+		pass2Done <- s.state(context.Background())
+	}()
+	select {
+	case <-agentPaused:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pass 2 did not reach agent.list pause")
+	}
+
+	// 3. While pass 2 holds its pre-launch pane.list sample, launchAgent creates w2:p1 at 11:00:00Z.
+	req := httptest.NewRequest(http.MethodPost, "/api/agents", bytes.NewBufferString(`{"kind":"codex","name":"ui-race","cwd":"~"}`))
+	rec := httptest.NewRecorder()
+	s.launchAgent(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("launchAgent w2:p1 = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := s.seen.firstSeen("w2:p1"); !got.Equal(t0) {
+		t.Fatalf("right after launchAgent, firstSeen = %v, want %v", got, t0)
+	}
+
+	// Release pass 2 and wait for it to commit its pre-launch empty pane.list.
+	close(releaseAgent)
+	select {
+	case st := <-pass2Done:
+		if !st.OK {
+			t.Fatalf("pass 2 state failed: %+v", st)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pass 2 state did not finish")
+	}
+
+	// Pre-launch pane.list MUST NOT have deleted w2:p1's RecordStart row.
+	if got := s.seen.firstSeen("w2:p1"); !got.Equal(t0) {
+		t.Fatalf("after pre-launch state applied, firstSeen = %v, want %v", got, t0)
+	}
+	_, _, _, _, fsNano := queryPaneSeenRow(t, db, "w2:p1")
+	if fsNano != t0.UnixNano() {
+		t.Fatalf("after pre-launch state applied, db first_seen_at = %d, want %d", fsNano, t0.UnixNano())
+	}
+
+	// 4. Pass 3 at 11:00:04Z observes w2:p1 for the first time -> StartedAt must stay 11:00:00Z.
+	mu.Lock()
+	now = t0.Add(4 * time.Second)
+	panes = []Pane{{ID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "working"}}
+	agents = []Agent{{PaneID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "working"}}
+	mu.Unlock()
+
+	st := s.state(context.Background())
+	if !st.OK || len(st.Agents) != 1 {
+		t.Fatalf("pass 3 state = %+v, want 1 agent", st)
+	}
+	if !st.Agents[0].StartedAt.Equal(t0) {
+		t.Fatalf("pass 3 StartedAt = %v, want %v (must not drift by 4s)", st.Agents[0].StartedAt, t0)
+	}
+
+	// Reopen DB to verify persistence.
+	db2, err := openDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	_, _, _, _, fsNano = queryPaneSeenRow(t, db2, "w2:p1")
+	if fsNano != t0.UnixNano() {
+		t.Fatalf("reopened db first_seen_at = %d, want %d", fsNano, t0.UnixNano())
+	}
+
+	// 5. Launch w3:p1 that never appears; a subsequent state sampled AFTER launch MUST prune it.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/agents", bytes.NewBufferString(`{"kind":"codex","name":"ui-vanish","cwd":"~"}`))
+	rec2 := httptest.NewRecorder()
+	s.launchAgent(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("launchAgent w3:p1 = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if s.seen.firstSeen("w3:p1").IsZero() {
+		t.Fatal("expected w3:p1 RecordStart to be stored before post-launch state")
+	}
+	// Ensure post-launch sample has strictly later monotonic timestamp than RecordStart.
+	time.Sleep(time.Millisecond)
+	if st := s.state(context.Background()); !st.OK {
+		t.Fatalf("post-launch prune state failed: %+v", st)
+	}
+	if got := s.seen.firstSeen("w3:p1"); !got.IsZero() {
+		t.Fatalf("post-launch snapshot missing w3:p1 did not prune it: firstSeen = %v", got)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pane_seen WHERE pane = 'w3:p1'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("pane_seen rows for genuinely absent w3:p1 = %d, want 0", count)
 	}
 }
