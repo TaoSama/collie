@@ -22,6 +22,7 @@ final class LiveActivityManager: ObservableObject {
     private var pushToStartTask: Task<Void, Never>?
     private var activityUpdatesTask: Task<Void, Never>?
     private var activityObservationTasks: [String: (tokenTask: Task<Void, Never>, stateTask: Task<Void, Never>)] = [:]
+    private var endingActivityIDs: Set<String> = []
     private var lastStartedAt: Date?
 
     private let maxLifetimeBeforeRefresh: TimeInterval = 7.5 * 60 * 60
@@ -132,7 +133,14 @@ final class LiveActivityManager: ObservableObject {
         }
 
         let content = ActivityContent(state: contentState, staleDate: contentState.staleDate)
-        let existingActivities = Activity<DuomuActivityAttributes>.activities
+        let existingActivities = Activity<DuomuActivityAttributes>.activities.filter { activity in
+            guard !endingActivityIDs.contains(activity.id) else { return false }
+            let attrs = activity.attributes
+            if attrs.hubOrigin == nil && attrs.deviceId == nil {
+                return true
+            }
+            return attrs.hubOrigin == origin && attrs.deviceId == deviceId
+        }
 
         if let current = existingActivities.first {
             // End duplicate activities if any exist.
@@ -173,6 +181,8 @@ final class LiveActivityManager: ObservableObject {
     func endActivities(ids: Set<String>, immediate: Bool = true, notifyIfEmpty: Bool = false) async {
         #if canImport(ActivityKit) && os(iOS)
         guard !ids.isEmpty else { return }
+        endingActivityIDs.formUnion(ids)
+        defer { endingActivityIDs.subtract(ids) }
         for id in ids {
             stopObservingActivity(id: id)
         }

@@ -45,6 +45,7 @@ final class AppState: ObservableObject {
     private var toastClearTask: Task<Void, Never>?
     private var sessionGeneration: Int = 0
     private var isInForeground: Bool = true
+    private var suppressPrivacyStoreWriteInDidSet: Bool = false
     private var notificationObservers: [NSObjectProtocol] = []
 
     private static let prefsStorageKey = "duomu.app.preferences.v1"
@@ -77,11 +78,15 @@ final class AppState: ObservableObject {
         } else {
             self.preferences = AppPreferences()
         }
-        self.privacyStore.saveLockscreenPrivacy(self.preferences.lockscreenPrivacyEnabled)
+        let initOutcome = self.privacyStore.saveLockscreenPrivacyWithOutcome(self.preferences.lockscreenPrivacyEnabled)
+        if initOutcome.effectivePrivacyEnabled != self.preferences.lockscreenPrivacyEnabled {
+            self.preferences.lockscreenPrivacyEnabled = initOutcome.effectivePrivacyEnabled
+        }
 
         if let stored = keychainStore.load() {
             self.credentials = stored
             self.sessionGeneration = 1
+            self.apnsSyncManager.primeInitialSession(1)
             self.syncStatus = .connecting
             if let cached = snapshotStore.load(), cached.origin == stored.origin, !cached.isDemoMode {
                 self.dashboard = cached.dashboard
@@ -135,8 +140,9 @@ final class AppState: ObservableObject {
             Task { await self.syncAPNsTokens() }
         }
         liveActivityManager.onActivityUpdateToken = { [weak self] tokenHex, activityId in
-            guard let self else { return }
-            self.apnsSyncManager.updateActivityUpdateToken(tokenHex, activityId: activityId)
+            guard let self, !self.isDemoMode, self.credentials != nil else { return }
+            let gen = self.sessionGeneration
+            self.apnsSyncManager.updateActivityUpdateToken(tokenHex, activityId: activityId, forSessionID: gen)
             Task { await self.syncAPNsTokens() }
         }
         liveActivityManager.onConfirmedNoActiveActivity = { [weak self] in
@@ -280,23 +286,35 @@ final class AppState: ObservableObject {
     }
 
     func setLockscreenPrivacyEnabled(_ enabled: Bool) async {
-        let saved = privacyStore.saveLockscreenPrivacy(enabled)
-        if !enabled && !saved {
-            preferences.lockscreenPrivacyEnabled = true
-            WidgetCenter.shared.reloadAllTimelines()
+        let outcome = privacyStore.saveLockscreenPrivacyWithOutcome(enabled)
+        let decision = LockscreenPrivacyToggleDecision.resolve(requested: enabled, outcome: outcome)
+
+        if decision.didRollback {
+            // Total write/invalidation/fallback failure: roll back UI toggle to the real effective
+            // state widgets read instead of optimistically displaying an unpersisted switch state.
+            objectWillChange.send()
+        }
+        setLockscreenPrivacyPreferenceWithoutStoreRewrite(decision.appliedPreference)
+        await refreshLiveActivityAndWidgets(allowStartingNew: false)
+        await syncAPNsTokens(force: true)
+
+        switch decision.feedback {
+        case .none:
+            break
+        case .enforcedFailClosedWarning:
+            showToast(String(
+                localized: "toast.privacy_enabled_disk_warn",
+                defaultValue: "已隐藏锁屏敏感正文（存储空间不足，已通过安全兜底保持隐藏）"
+            ))
+        case .enableFailedRolledBack:
+            showToast(String(
+                localized: "toast.privacy_enable_failed",
+                defaultValue: "锁屏隐藏设置保存失败，请检查存储空间或权限后重试"
+            ))
+        case .disableFailedKeptHidden:
             showToast(String(
                 localized: "toast.privacy_save_failed_hidden",
                 defaultValue: "锁屏隐私设置保存失败，已保持隐藏正文以保障隐私"
-            ))
-            return
-        }
-        preferences.lockscreenPrivacyEnabled = enabled
-        await refreshLiveActivityAndWidgets(allowStartingNew: false)
-        await syncAPNsTokens(force: true)
-        if enabled && !saved {
-            showToast(String(
-                localized: "toast.privacy_enabled_disk_warn",
-                defaultValue: "已隐藏锁屏敏感正文（存储空间不足，已失效旧公开设置并默认隐藏）"
             ))
         }
     }
@@ -331,15 +349,19 @@ final class AppState: ObservableObject {
         lastSyncAt = nil
         syncStatus = .unpaired
         showSettings = false
+        apnsSyncManager.endLocalSession(oldSessionID: oldGen, nextValidSessionID: sessionGeneration)
         WidgetCenter.shared.reloadAllTimelines()
 
         let stillUnpaired = await plan.executeAsyncCleanup(
+            endLocalAPNsSession: { [weak self] sid in
+                await self?.apnsSyncManager.endCoordinatorSessionLocally(sessionID: sid)
+            },
             endScopedActivities: { [weak self] ids in
                 await self?.liveActivityManager.endActivities(ids: ids, immediate: true, notifyIfEmpty: false)
             },
             unregisterAPNs: { [weak self] sid, creds in
                 guard let self else { return }
-                await self.apnsSyncManager.unregisterAndEndSession(
+                await self.apnsSyncManager.unregisterOldHubAPNs(
                     sessionID: sid,
                     credentials: creds,
                     transport: self.hubClient
@@ -695,8 +717,16 @@ final class AppState: ObservableObject {
         sessionGeneration
     }
 
+    private func setLockscreenPrivacyPreferenceWithoutStoreRewrite(_ value: Bool) {
+        suppressPrivacyStoreWriteInDidSet = true
+        defer { suppressPrivacyStoreWriteInDidSet = false }
+        preferences.lockscreenPrivacyEnabled = value
+    }
+
     private func persistPreferences() {
-        _ = privacyStore.saveLockscreenPrivacy(preferences.lockscreenPrivacyEnabled)
+        if !suppressPrivacyStoreWriteInDidSet {
+            _ = privacyStore.saveLockscreenPrivacyWithOutcome(preferences.lockscreenPrivacyEnabled)
+        }
         if let data = try? JSONEncoder().encode(preferences) {
             UserDefaults.standard.set(data, forKey: Self.prefsStorageKey)
         }
