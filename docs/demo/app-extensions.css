@@ -49,6 +49,7 @@
 .signup-avatar-advanced label { margin-top: 8px; }
 #imgedit[data-avatar-crop] :is([data-tool], [data-ie="shape"], .ie-crop .pick, .ie-crop + .ie-row) { display: none; }
 .ext-switches { display: grid; gap: 14px; }
+.ext-config textarea { width: 100%; min-width: 0; min-height: 76px; resize: vertical; }
 .ext-actions { margin: 0; padding-left: 18px; font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.3); }
 /* Stop or remove: one button a row, what it does beside it. */
 .ext-danger { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 10px 14px; }

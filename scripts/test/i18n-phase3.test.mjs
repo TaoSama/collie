@@ -82,6 +82,12 @@ test("Phase 3: extension manifest & label localizers switch live without mutatin
   assert.doesNotMatch(enManifest.warning, /[\u4e00-\u9fff]/);
   assert.equal(enManifest.configuration.properties.region.title, "Region");
   assert.deepEqual([...enManifest.configuration.properties.region["x-labels"]], ["Feishu", "Lark (International)"]);
+  assert.equal(enManifest.configuration.properties.personal_tone.title, "Personal tone");
+  assert.match(enManifest.configuration.properties.personal_tone["x-placeholder"], /Brief and direct/);
+  assert.doesNotMatch(enManifest.configuration.properties.personal_tone.description, /[\u4e00-\u9fff]/);
+  for (const act of enManifest.contributes.connector.actions) {
+    assert.doesNotMatch(act.description, /[\u4e00-\u9fff]/);
+  }
   assert.equal(I.localizeExtLabel("larkx", "飞书"), "Feishu");
   assert.equal(I.localizeExtLabel("wechat", "微信"), "WeChat");
   assert.equal(I.localizeExtLabel("workbench", "工作台"), "Workbench");

@@ -151,7 +151,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.mu.Unlock()
 		return
 	}
-	sp.push.watch(list)
+	sp.push.watchFor(list, sp.hasPushTargets())
 	sp.finishLaunchCleanup(ctx, answered)
 	sp.closeRetiredRouters(ctx, retired, list, answered)
 	live := sp.byName(list)
@@ -422,6 +422,7 @@ func (sp *Super) tick(parent context.Context) {
 
 	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)
 	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0)
+	sp.tickManagedWorktrees(parent, answered, now)
 
 	// 5. Watchdog, resource guard and idle worker GC.
 	sp.watchdog(ctx, live, routerAlive)

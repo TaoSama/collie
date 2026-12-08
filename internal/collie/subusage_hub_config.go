@@ -309,9 +309,13 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 	cfg := h.usageConfigLocked()
 	h.mu.Unlock()
 
-	now := h.s.usageHub().now()
 	snap := h.s.usageHub().collect(ctx, cfg, fresh)
-	hs := buildSubUsageHeaderStatus(snap, cfg, model, now)
+	now := h.s.usageHub().now()
+	var pace *usagePace
+	if h.s != nil && h.s.usage != nil {
+		pace = h.s.usage.TodayPace(ctx, now)
+	}
+	hs := buildSubUsageHeaderStatusWithPace(snap, cfg, model, now, pace)
 	if snap.TransientEmpty && (len(aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)) == 0 || hs.Compact == "用量 · 未检测到订阅") {
 		slot.State = "error"
 		slot.Error = "暂不可达，稍后自动重试"

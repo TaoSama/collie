@@ -49,10 +49,13 @@ type Server struct {
 
 	deliveryGitHubCache deliveryGitHubCache
 	taskProjectScan     sync.Mutex
+	worktreeMu          sync.Mutex
 
 	models           modelCache
 	aliases          aliasBook   // hub only: launcher aliases each computer has
 	sysmon           *sysMonitor // this computer's load and tokens; nil in tests
+	metrics          *metricsHub // hub only: persisted metrics.db collector; nil in tests
+	usage            *usageHub   // hub only: persisted token usage collector in metrics.db; nil in tests
 	wakes            paneWake    // streams to nudge when input reaches a pane
 	screens          screenMetaCache
 	resizer          paneResizer  // temporary PTY resizes for narrow screen-mode viewers
@@ -88,6 +91,7 @@ type Server struct {
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", s.static())
+	s.publicPageRoutes(mux)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 
@@ -154,6 +158,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/commands", wrap(s.listCommands))
 	mux.Handle("GET /api/aliases", wrap(s.getAliases))
 	mux.Handle("GET /api/sysmon", wrap(s.getSysmon))
+	mux.Handle("GET "+tokenBucketsPath, wrap(s.getTokenBuckets))
 	mux.Handle("GET /api/sub-usage", wrap(s.getSubUsage))
 	mux.Handle("GET /api/sub-usage/inventory", wrap(s.getSubUsageInventory))
 	mux.Handle("GET /api/sub-usage/probe", wrap(s.getSubUsageProbe))
@@ -186,6 +191,10 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST /api/direct/token", s.mintDirect)
 	mux.HandleFunc("POST "+restrictedWorkerPath, s.nodeRestrictedWorkerDir)
 	mux.HandleFunc("POST "+workerDirPath, s.nodeEnsureWorkerDir)
+	mux.HandleFunc("POST "+nodeWorktreeCreatePath, s.nodeWorktreeCreate)
+	mux.HandleFunc("POST "+nodeWorktreeReclaimPath, s.nodeWorktreeReclaim)
+	mux.HandleFunc("POST "+nodeWorktreeScanPath, s.nodeWorktreeScan)
+	mux.HandleFunc("POST "+nodeWorktreeResolveRepoPath, s.nodeWorktreeResolveRepo)
 	mux.HandleFunc("POST "+nodeTaskDeliveryPath, s.nodeTaskDelivery)
 	mux.HandleFunc("POST "+nodeTaskProjectsPath, s.nodeTaskProjects)
 	mux.HandleFunc("POST "+nodeTaskDeliveryDiffPath, s.nodeTaskDeliveryDiff)

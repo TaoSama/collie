@@ -69,7 +69,7 @@ func serve() {
 	publicURL := flag.String("url", os.Getenv("COLLIE_URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
 	wbDomain := flag.String("wb-domain", os.Getenv("COLLIE_WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Collie; default: off)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: collie [serve] [flags]          run the hub\n       collie node --hub <addr> --code <c>   join this computer to a hub\n       collie pair [--computer]              new pairing code\n       collie version|license                print version or MIT license\n       collie reply|say|spawn|send|report|subscribe|stop|show|list|task|timer|thread|hook|wb …\n\n")
+		fmt.Fprintf(os.Stderr, "usage: collie [serve] [flags]          run the hub\n       collie node --hub <addr> --code <c>   join this computer to a hub\n       collie pair [--computer]              new pairing code\n       collie version|license                print version or MIT license\n       collie reply|say|spawn|send|report|subscribe|stop|show|list|task|timer|thread|hook|wb|worktree …\n\n")
 		fmt.Fprintf(os.Stderr, "collie say <<'EOF'\nYour message\nEOF\n\n%s\n\n", cliTextUsage)
 		flag.PrintDefaults()
 	}
@@ -106,6 +106,7 @@ func serve() {
 	sup.wb.ext = srv.ext
 	sup.wb.refreshIndex()
 	srv.auths = newAuth(sup.db, *token)
+	srv.auths.onRevoke = srv.revokeDevice
 	srv.wbDomain, srv.wbGate = strings.ToLower(strings.Trim(*wbDomain, ". ")), newWBGate()
 	loadAgentNames(sup.db, srv.herdr)
 	loadAgentRuns(sup.db, srv.herdr)
@@ -128,6 +129,18 @@ func serve() {
 	go srv.watchEndings(ctx)
 	go srv.watchAutoArchive(ctx)
 	srv.sysmon = startSysmon(ctx, home)
+	if mh, err := startMetricsHub(ctx, srv, dir); err != nil {
+		log.Printf("metrics: open %s: %v", filepath.Join(dir, metricsDBFilename), err)
+	} else {
+		srv.metrics = mh
+		defer mh.Close()
+	}
+	if uh, err := startUsageHub(ctx, srv, dir); err != nil {
+		log.Printf("usage: open %s: %v", filepath.Join(dir, usageDBFilename), err)
+	} else {
+		srv.usage = uh
+		defer uh.Close()
+	}
 
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -149,10 +162,20 @@ func (s *Server) setSuper(sup *Super) {
 	s.sup = sup
 	if sup != nil {
 		s.seen.attachDB(sup.db)
+		if sup.apns != nil {
+			sup.apns.authCheck = s.deviceActive
+		}
 	}
 	s.herdr.onChange = func() {
 		sup.noteRecoveryTopologyChange()
 	}
+}
+
+func (s *Server) deviceActive(id, hash string) bool {
+	if s == nil || s.auths == nil || id == "" {
+		return true
+	}
+	return s.auths.hasDevice(id, hash)
 }
 
 func envOr(k, def string) string {

@@ -95,8 +95,10 @@ type Super struct {
 	topicChatDirty          bool
 	topicDoneAt             map[string]time.Time // authoritative completion time per topic when explicitly closed
 	topicDoneDirty          bool
-	taskIndexAt             time.Time // last refresh of the generated task index
-	remindLookAt            time.Time // when to look again for the daily reminder
+	topicColors             map[string]int       // topic -> persisted palette slot (1..topicColors)
+	topicColorsPending      map[string]int       // topic -> color awaiting retry after transient SQLite error
+	taskIndexAt             time.Time            // last refresh of the generated task index
+	remindLookAt            time.Time            // when to look again for the daily reminder
 	notifyBuf               []notice
 	notifyAt                time.Time
 	seenAt                  time.Time           // when a page of Collie was last open in front of you
@@ -104,9 +106,20 @@ type Super struct {
 	seenPages               map[string]pageSeen // page → its last word, until it goes to the background
 	seenURL                 string              // where that page was, for the link in a notification
 	push                    *webPush            // the browsers notifications are pushed to
+	apns                    *apnsPush           // the iOS devices APNs alerts and Live Activities are pushed to
 	answering               map[string]bool     // pane submissions until their outcome is recorded
 	picked                  map[string]Answer   // pane → the choice a page clicked on its dialog card
 	superGuard
+
+	worktreeCooldown        time.Duration
+	worktreeCooldownSet     bool
+	worktreeSweepAt         time.Time
+	worktreeSweeping        bool
+	worktreeReclaiming      map[string]bool // worktreeKey(machine, path) -> non-dry-run reclaim in flight
+	worktreePending         map[string]int  // worktreeKey(machine, path) -> in-flight spawn/resume reservations
+	worktreeCreating        map[string]int  // machine -> in-flight --worktree creations not yet registered
+	worktreeProcCheck       func(string) ([]int, error)
+	worktreeAfterCreateHook func(worktreeCreateResult) // test hook between node create and Hub registration
 }
 
 type screenMark struct {
@@ -157,6 +170,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if err := sp.loadTopicChatAt(); err != nil {
 		return nil, fmt.Errorf("load topic chat times: %w", err)
 	}
+	if err := sp.loadTopicColors(); err != nil {
+		return nil, fmt.Errorf("load topic colors: %w", err)
+	}
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.recoverReceiptLaunches()
 	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
@@ -166,6 +182,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if sp.push, err = newWebPush(db); err != nil {
 		return nil, fmt.Errorf("web push: %w", err)
+	}
+	if sp.apns, err = newAPNSPush(db, apnsHubID(sp.push.key.publicKey())); err != nil {
+		return nil, fmt.Errorf("apns push: %w", err)
 	}
 	return sp, nil
 }
@@ -222,6 +241,7 @@ func (sp *Super) flush() {
 }
 
 func (sp *Super) flushLocked() error {
+	sp.flushPendingTopicColorsLocked()
 	if !sp.dirty {
 		return sp.flushTopicChatIfNeededLocked()
 	}
@@ -246,6 +266,10 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	sp.tagEntryLocked(e)
+	if e != nil && e.Topic != "" && !e.Removed && isMainThread(e.Thread) {
+		active := len(cleanOptions(e.Options)) > 0 || e.Check || sp.topicHasRunningWorkerLocked(e.Topic)
+		sp.ensureTopicColorLocked(e.Topic, active)
+	}
 	sp.recordTopicChatEntryLocked(e)
 	applyDone := sp.prepareEntryTopicDoneLocked(e)
 	sp.st.Entries = append(sp.st.Entries, e)
@@ -259,6 +283,9 @@ func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	}
 	if e.Role == "collie" || e.Tone == "blocked" || e.Tone == "error" || e.Tone == toneRemind {
 		sp.queueNotifyLocked(e)
+	}
+	if e.Tone == "done" || e.Tone == "error" {
+		sp.queueAPNSCompletionLocked(e)
 	}
 	sp.changed()
 	return e
@@ -445,6 +472,7 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.tickLeaders(ctx)
 			sp.flush()
 			sp.sendNotifications()
+			sp.syncAPNSLiveActivity()
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

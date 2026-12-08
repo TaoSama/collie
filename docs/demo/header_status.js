@@ -120,18 +120,22 @@
     const collapsed = collapsible ? (override !== null ? override : !!sec.collapsed) : false;
     const icoHtml = renderIcon(sec.icon, opts, "hs-sec-ico");
     const chipsHtml = renderChips(sec.chips, slotId);
+    const linkHtml = sec.link && sec.link.href && sec.link.label
+      ? `<button type="button" class="hs-sec-link" data-hs-href="${esc(sec.link.href)}">${esc(lq(sec.link.label))}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>`
+      : "";
     const secTitle = lq(sec.title || "");
     const secMeta = sec.meta ? lq(sec.meta) : "";
     let head = "";
-    if (sec.title || sec.meta || chipsHtml) {
+    if (sec.title || sec.meta || chipsHtml || linkHtml) {
       if (collapsible) {
         head = `<button type="button" class="hs-sec-h is-toggle${collapsed ? " is-collapsed" : ""}${accentCls(sec.accent)}" data-hs-sec="${esc(secKey)}" data-hs-sec-default="${sec.collapsed ? "1" : "0"}" aria-expanded="${!collapsed}">`
           + `<span class="hs-sec-l">${CHEV_SVG}${icoHtml}<span class="hs-sec-t">${esc(secTitle)}</span></span>`
           + (secMeta ? `<span class="hs-sec-m">${esc(secMeta)}</span>` : "")
           + `</button>`;
       } else {
-        const subMeta = chipsHtml && secMeta ? `<div class="hs-sec-sub">${esc(secMeta)}</div>` : "";
-        head = `<div class="hs-sec-h${accentCls(sec.accent)}"><span class="hs-sec-l">${icoHtml}<span class="hs-sec-t">${esc(secTitle)}</span></span>${chipsHtml || (secMeta ? `<span class="hs-sec-m">${esc(secMeta)}</span>` : "")}</div>${subMeta}`;
+        const rightCtrl = chipsHtml || linkHtml;
+        const subMeta = rightCtrl && secMeta ? `<div class="hs-sec-sub">${esc(secMeta)}</div>` : "";
+        head = `<div class="hs-sec-h${accentCls(sec.accent)}"><span class="hs-sec-l">${icoHtml}<span class="hs-sec-t">${esc(secTitle)}</span></span>${rightCtrl || (secMeta ? `<span class="hs-sec-m">${esc(secMeta)}</span>` : "")}</div>${subMeta}`;
       }
     }
     const rows = collapsed

@@ -23,6 +23,8 @@ func cliSpawn(args []string) error {
 	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory, alias and conversation")
 	re := fs.String("re", "", "the original Feishu request event (#t123); defaults to the saved request on --resume")
 	topic := fs.String("topic", "", "file the worker under this topic")
+	worktree := fs.Bool("worktree", false, "create an isolated managed git worktree under <repo>/.claude/worktrees/<slug>")
+	worktreeBranch := fs.String("worktree-branch", "", "branch name for the managed git worktree (implies --worktree)")
 	force := cliTextFlags(fs, "spawn")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -55,6 +57,15 @@ func cliSpawn(args []string) error {
 		}
 		if f.Name == "topic" {
 			body["topic"] = *topic
+		}
+		if f.Name == "worktree" {
+			body["worktree"] = *worktree
+		}
+		if f.Name == "worktree-branch" {
+			body["worktree_branch"] = *worktreeBranch
+			if *worktreeBranch != "" {
+				body["worktree"] = true
+			}
 		}
 	})
 	if *noAlias {

@@ -93,9 +93,20 @@ type Worker struct {
 	RuntimeError  bool      `json:"runtime_error,omitempty"` // agent stopped and needs intervention
 	RetryBrief    string    `json:"retry_brief,omitempty"`   // rejected initial trigger waiting to be submitted again
 	ResumeProbe   string    `json:"resume_probe,omitempty"`  // read-back marker saved before sending
+	TurnAt        time.Time `json:"turn_at,omitempty"`       // latest known start of the current turn
 	resumeSending bool
+	workingSeenAt time.Time // last tick that saw this worker actively working
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
+
+	// Managed git worktree metadata (worktree.go, worktree_hub.go).
+	WorktreeRepo         string    `json:"worktree_repo,omitempty"`
+	WorktreePath         string    `json:"worktree_path,omitempty"`
+	WorktreeBranch       string    `json:"worktree_branch,omitempty"`
+	WorktreeManaged      bool      `json:"worktree_managed,omitempty"`
+	WorktreeReclaimAfter time.Time `json:"worktree_reclaim_after,omitzero"`
+	WorktreeReclaimedAt  time.Time `json:"worktree_reclaimed_at,omitzero"`
+	WorktreeReclaimNote  string    `json:"worktree_reclaim_note,omitempty"`
 }
 
 // markEnded preserves the first end time if cleanup revisits an ended worker.
@@ -119,6 +130,7 @@ func (w *Worker) retentionStart() time.Time {
 type workerBackgroundWait struct {
 	Hash    string    `json:"hash,omitempty"`
 	Since   time.Time `json:"since"`
+	StopAt  time.Time `json:"stop_at,omitempty"` // turn-stop time when live working was seen recently
 	Stalled bool      `json:"stalled,omitempty"`
 	clearAt time.Time // require a fresh confirmation after a restart
 }
@@ -250,8 +262,9 @@ func normalizeWorkerTitle(v string) string {
 }
 
 type State struct {
-	TaskFollowups map[string]*TaskFollowup `json:"-"`
-	Seq           int                      `json:"seq"`
+	TaskFollowups    map[string]*TaskFollowup    `json:"-"`
+	ManagedWorktrees map[string]*ManagedWorktree `json:"-"`
+	Seq              int                         `json:"seq"`
 	Triggers      []*Trigger               `json:"triggers"`
 	Threads       map[string]*Thread       `json:"threads"`
 	Workers       map[string]*Worker       `json:"workers"`
@@ -271,9 +284,10 @@ type State struct {
 
 func defaultState() *State {
 	return &State{
-		Threads:   map[string]*Thread{},
-		Workers:   map[string]*Worker{},
-		Dismissed: map[string]bool{},
+		Threads:          map[string]*Thread{},
+		Workers:          map[string]*Worker{},
+		ManagedWorktrees: map[string]*ManagedWorktree{},
+		Dismissed:        map[string]bool{},
 		Policies: []Policy{
 			{Source: "webhook:github", Action: "candidate"},
 			{Source: "webhook:feishu", Action: "candidate"},

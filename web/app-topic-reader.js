@@ -48,7 +48,7 @@ collieApp.register(function* (shared) {
     const input = $("#super-input");
     const filter = shared.topicFilter || "";
     const dest = mainSendTarget(draft);
-    const reT = dest.reTopic ? (r.topics.get(dest.reTopic) || { name: dest.reTopic, color: T.colorOf(dest.reTopic) }) : null;
+    const reT = dest.reTopic ? (r.topics.get(dest.reTopic) || { name: dest.reTopic, color: r.savedColors?.get(dest.reTopic) || T.colorOf(dest.reTopic) }) : null;
     if (reTopicEl) {
       if (dest.reply && reT) {
         reTopicEl.hidden = false;
@@ -61,7 +61,7 @@ collieApp.register(function* (shared) {
         reTopicEl.removeAttribute?.("title");
       }
     }
-    const destT = dest.topic ? (r.topics.get(dest.topic) || { name: dest.topic, color: T.colorOf(dest.topic) }) : null;
+    const destT = dest.topic ? (r.topics.get(dest.topic) || { name: dest.topic, color: r.savedColors?.get(dest.topic) || T.colorOf(dest.topic) }) : null;
     const quoteOverrides = (dest.source === "quote" || dest.source === "opt") && (dest.crossFilter || !filter);
     if (strip) {
       if (destT) {
@@ -206,7 +206,7 @@ collieApp.register(function* (shared) {
       record(e);
     }
     readerEntries = merged;
-    const t = r.topics.get(name) || { name, color: T.colorOf(name), state: "done", count: merged.length };
+    const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: merged.length };
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
     const drawn = shared.drawn || {};
     const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + T.topicEntriesHTML(merged, {
@@ -227,17 +227,23 @@ collieApp.register(function* (shared) {
   async function drawTopic(name) {
     const r = rt();
     readerBase = []; readerEntries = []; readerLoaded = ""; readerSig = "";
-    const t = r.topics.get(name) || { name, color: T.colorOf(name), state: "done", count: 0 };
+    const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: 0 };
     const meta = (n) => T.topicMetaHTML(t, n, r.okr, esc);
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
     runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
-    let entries;
-    try { ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name))); }
+    let entries, color;
+    try { ({ entries, color } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name))); }
     catch (err) {
       if (readingTopic(name)) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
       return;
     }
     if (!readingTopic(name)) return;
+    const valid = T.validColor ? T.validColor(color) : 0;
+    if (valid && valid !== t.color) {
+      r.savedColors?.set(name, valid);
+      t.color = valid;
+      $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    }
     readerBase = Array.isArray(entries) ? entries : [];
     readerLoaded = name;
     renderTopicReader({ scrollBottom: true });
