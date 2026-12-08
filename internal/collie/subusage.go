@@ -130,19 +130,18 @@ type subUsageCollector struct {
 	claudeEnvFn                func(ctx context.Context) (map[string]string, bool) // Claude Code's environment, false when unread; nil: official usage only
 	claudeSessionFn            func() string                                       // latest live Claude Code session ID
 
-	mu                   sync.Mutex
-	cached               *subUsageMachineReport
-	cachedAt             time.Time
-	lastGood             map[string]cachedSubAccount // provider → last good reading for transient fallback
-	proxyClients         map[string]*http.Client     // normalized proxy spec → cached http.Client
-	agyKeychain          agyKeychainCacheEntry       // cached non-secret metadata for macOS Keychain Antigravity token
-	agyKeychainRetryMeta keychainMeta                // metadata of last transient Keychain -w read failure
-	agyKeychainRetryAt   time.Time                   // short cooldown before retrying failed Keychain -w read
-	inFlight             chan struct{}
-	claudeEP             claudeEndpoint
-	claudeEPAt           time.Time
-	claudeEPRead         bool   // a read of claudeEP is under way
-	claudeMeGone         string // base URL whose /me/usage answered 404
+	mu               sync.Mutex
+	cached           *subUsageMachineReport
+	cachedAt         time.Time
+	lastGood         map[string]cachedSubAccount // provider → last good reading for transient fallback
+	proxyClients     map[string]*http.Client     // normalized proxy spec → cached http.Client
+	agyKeychain      agyKeychainCacheEntry       // cached non-secret metadata for macOS Keychain Antigravity token
+	agyKeychainRetry map[keychainMeta]time.Time  // per-(cdat,mdat) short cooldown after transient Keychain -w read failure
+	inFlight         chan struct{}
+	claudeEP         claudeEndpoint
+	claudeEPAt       time.Time
+	claudeEPRead     bool   // a read of claudeEP is under way
+	claudeMeGone     string // base URL whose /me/usage answered 404
 }
 
 type keychainMeta struct {
@@ -158,6 +157,33 @@ type agyKeychainCacheEntry struct {
 	accountHash string
 	expiresAt   time.Time
 	failed      bool
+}
+
+const agyKeychainReadFailTTL = time.Minute
+
+func (c *subUsageCollector) pruneAgyKeychainRetryLocked(now time.Time) {
+	for k, until := range c.agyKeychainRetry {
+		if !now.Before(until) {
+			delete(c.agyKeychainRetry, k)
+		}
+	}
+}
+
+func (c *subUsageCollector) agyKeychainReadCoolingLocked(meta keychainMeta, now time.Time) bool {
+	c.pruneAgyKeychainRetryLocked(now)
+	return now.Before(c.agyKeychainRetry[meta])
+}
+
+func (c *subUsageCollector) recordAgyKeychainReadFailure(meta keychainMeta, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.agyKeychainRetry == nil {
+		c.agyKeychainRetry = map[keychainMeta]time.Time{}
+	}
+	c.pruneAgyKeychainRetryLocked(now)
+	if until := now.Add(agyKeychainReadFailTTL); until.After(c.agyKeychainRetry[meta]) {
+		c.agyKeychainRetry[meta] = until
+	}
 }
 
 type subUsageProxyCtxKey struct{}

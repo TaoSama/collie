@@ -177,3 +177,132 @@ func TestSubUsageAgyKeychainTransientFailureNotPermanent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSubUsageAgyKeychainOutOfOrderCooldownIsolation(t *testing.T) {
+	var stateMu sync.Mutex
+	curNow := time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return curNow
+	}
+	advanceNow := func(d time.Duration) {
+		stateMu.Lock()
+		curNow = curNow.Add(d)
+		stateMu.Unlock()
+	}
+
+	oldMeta := keychainMeta{cdat: "20261208010000Z", mdat: "20261208010000Z"}
+	newMeta := keychainMeta{cdat: "20261208010000Z", mdat: "20261208010500Z"}
+	otherMeta := keychainMeta{cdat: "20261208020000Z", mdat: "20261208020000Z"}
+	curMeta := oldMeta
+
+	oldStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	oldDone := make(chan struct{})
+
+	var newReads atomic.Int32
+	var oldResultOK atomic.Bool
+
+	c := newSubUsageCollector(t.TempDir(), nil)
+	c.now = getNow
+	c.readKeychainMetaFn = func(_ context.Context, _, _ string) (keychainMeta, bool) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return curMeta, true
+	}
+
+	var callIdx atomic.Int32
+	c.readKeychainSecretFn = func(_ context.Context, _, _ string) ([]byte, bool) {
+		n := callIdx.Add(1)
+		if n == 1 {
+			// Slow old-mdat read: block until new-mdat has already failed and entered cooldown.
+			stateMu.Lock()
+			startedCh, releaseCh := oldStarted, releaseOld
+			stateMu.Unlock()
+			close(startedCh)
+			<-releaseCh
+			if oldResultOK.Load() {
+				raw := fmt.Sprintf(`{"token":{"access_token":"ya29.old","expiry":%q},"id_token_email":"old@example.com"}`,
+					getNow().Add(4*time.Hour).Format(time.RFC3339))
+				return []byte(raw), true
+			}
+			return nil, false
+		}
+		newReads.Add(1)
+		return nil, false
+	}
+
+	// 1. Start slow read for oldMeta, switch to newMeta, fail newMeta first,
+	//    then let oldMeta fail late.
+	go func() {
+		defer close(oldDone)
+		_, _ = c.resolveAgyForProbe(context.Background(), getNow(), "")
+	}()
+	<-oldStarted
+
+	stateMu.Lock()
+	curMeta = newMeta
+	stateMu.Unlock()
+	advanceNow(time.Second)
+	if _, ok := c.resolveAgyForProbe(context.Background(), getNow(), ""); ok {
+		t.Fatalf("expected newMeta probe to fail")
+	}
+	if newReads.Load() != 1 {
+		t.Fatalf("expected 1 read for newMeta, got %d", newReads.Load())
+	}
+
+	close(releaseOld)
+	<-oldDone
+
+	// 2s later, newMeta is still inside its 60s cooldown and must NOT re-read -w.
+	advanceNow(2 * time.Second)
+	if _, ok := c.resolveAgyForProbe(context.Background(), getNow(), ""); ok {
+		t.Fatalf("expected newMeta probe to stay blocked by cooldown")
+	}
+	if newReads.Load() != 1 {
+		t.Fatalf("current Keychain version was read %d times during its cooldown, want 1", newReads.Load())
+	}
+
+	// 2. Late success on an unrelated older version must only clear its own
+	//    cooldown key and must NOT erase newMeta's active cooldown.
+	oldStarted2 := make(chan struct{})
+	releaseOld2 := make(chan struct{})
+	oldDone2 := make(chan struct{})
+	oldResultOK.Store(true)
+	stateMu.Lock()
+	oldStarted = oldStarted2
+	releaseOld = releaseOld2
+	curMeta = otherMeta
+	stateMu.Unlock()
+	callIdx.Store(0)
+	go func() {
+		defer close(oldDone2)
+		_ = c.inventory(context.Background())
+	}()
+	<-oldStarted2
+
+	stateMu.Lock()
+	curMeta = newMeta
+	stateMu.Unlock()
+	close(releaseOld2)
+	<-oldDone2
+
+	advanceNow(2 * time.Second)
+	if _, ok := c.resolveAgyForProbe(context.Background(), getNow(), ""); ok {
+		t.Fatalf("expected newMeta probe to remain in cooldown after otherMeta succeeded")
+	}
+	if newReads.Load() != 1 {
+		t.Fatalf("otherMeta success erased newMeta cooldown: newReads=%d want 1", newReads.Load())
+	}
+
+	// 3. Advancing past TTL prunes expired entries from agyKeychainRetry.
+	advanceNow(agyKeychainReadFailTTL)
+	c.mu.Lock()
+	cooling := c.agyKeychainReadCoolingLocked(newMeta, getNow())
+	remaining := len(c.agyKeychainRetry)
+	c.mu.Unlock()
+	if cooling || remaining != 0 {
+		t.Fatalf("expired cooldown entries must be pruned: cooling=%v remaining=%d", cooling, remaining)
+	}
+}

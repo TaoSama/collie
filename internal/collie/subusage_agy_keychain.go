@@ -12,10 +12,9 @@ import (
 )
 
 const (
-	agyKeychainService     = "gemini"
-	agyKeychainAccount     = "antigravity"
-	agyKeychainCacheFile   = "subusage-agy-keychain.json"
-	agyKeychainReadFailTTL = time.Minute
+	agyKeychainService   = "gemini"
+	agyKeychainAccount   = "antigravity"
+	agyKeychainCacheFile = "subusage-agy-keychain.json"
 )
 
 type agyKeychainDiskCache struct {
@@ -134,8 +133,11 @@ func (c *subUsageCollector) loadAgyKeychainCacheLocked() agyKeychainCacheEntry {
 func (c *subUsageCollector) saveAgyKeychainCache(entry agyKeychainCacheEntry) {
 	c.mu.Lock()
 	c.agyKeychain = entry
-	c.agyKeychainRetryMeta = keychainMeta{}
-	c.agyKeychainRetryAt = time.Time{}
+	if !entry.set {
+		clear(c.agyKeychainRetry)
+	} else {
+		delete(c.agyKeychainRetry, keychainMeta{cdat: entry.cdat, mdat: entry.mdat})
+	}
 	dir := c.cacheDir
 	c.mu.Unlock()
 	if dir == "" {
@@ -162,19 +164,6 @@ func (c *subUsageCollector) saveAgyKeychainCache(entry agyKeychainCacheEntry) {
 		_ = os.MkdirAll(dir, 0o700)
 		_ = os.WriteFile(p, b, 0o600)
 	}
-}
-
-func (c *subUsageCollector) agyKeychainReadCoolingLocked(meta keychainMeta, now time.Time) bool {
-	return !c.agyKeychainRetryAt.IsZero() &&
-		c.agyKeychainRetryMeta == meta &&
-		now.Before(c.agyKeychainRetryAt)
-}
-
-func (c *subUsageCollector) recordAgyKeychainReadFailure(meta keychainMeta, now time.Time) {
-	c.mu.Lock()
-	c.agyKeychainRetryMeta = meta
-	c.agyKeychainRetryAt = now.Add(agyKeychainReadFailTTL)
-	c.mu.Unlock()
 }
 
 func (c *subUsageCollector) inventoryAgyKeychain(ctx context.Context, now time.Time) *subUsageInventoryItem {
