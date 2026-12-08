@@ -106,7 +106,9 @@ collieApp.register(function* (shared) {
   }
   if (typeof addEventListener === "function") {
     addEventListener("storage", (ev) => {
-      if (!ev || ev.key === null || ev.key === "collie." + shared.hsCache.AUTH_GEN_KEY) clearHeaderStatusLocal();
+      if (!ev || ev.key === null
+        || ev.key === "collie." + shared.hsCache.AUTH_GEN_KEY
+        || ev.key === "collie." + shared.hsCache.AUTH_PENDING_KEY) clearHeaderStatusLocal();
     });
   }
   let hsIdx = -1, hsShut = -1;
@@ -261,6 +263,7 @@ collieApp.register(function* (shared) {
     if (hdrStatus.inflight && !fresh && model === hdrStatus.model) return hdrStatus.inflight;
     const seq = ++hdrStatus.seq;
     const reqAuthGen = shared.hsCache.readAuthGen(shared.store);
+    const reqSwitching = shared.hsCache.isAuthSwitching(shared.store);
     hdrStatus.model = model;
     if (!silent) {
       hdrStatus.loading = true;
@@ -272,21 +275,21 @@ collieApp.register(function* (shared) {
     const url = "/api/ext/header-status" + (qs.toString() ? "?" + qs.toString() : "");
     const p = (0, shared.api)(url).then((r) => {
       const now = Date.now();
-      if (seq !== hdrStatus.seq || shared.hsCache.isPendingGen(reqAuthGen)
+      if (seq !== hdrStatus.seq || reqSwitching
         || shared.hsCache.isAuthSwitching(shared.store, now)
         || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
       if (!Array.isArray(r?.slots)) return;
       const { merged, persistIds } = mergeHeaderStatusSlots(hdrStatus.slots, r.slots, now);
       hdrStatus.slots = merged;
       hdrStatus.at = now;
-      shared.hsCache.saveCachedSlots(shared.store, hdrStatus.slots, hdrStatus.slotSavedAt, persistIds, reqAuthGen, now);
+      shared.hsCache.saveCachedSlots(shared.store, hdrStatus.slots, hdrStatus.slotSavedAt, persistIds, reqAuthGen, now, reqSwitching);
       scheduleUsageCacheExpiry(now);
       if (hdrStatus.openId && !hdrStatus.slots.some((s) => s.id === hdrStatus.openId)) {
         closeHeaderStatus();
       }
     }).catch((err) => {
       const now = Date.now();
-      if (seq !== hdrStatus.seq || shared.hsCache.isPendingGen(reqAuthGen)
+      if (seq !== hdrStatus.seq || reqSwitching
         || shared.hsCache.isAuthSwitching(shared.store, now)
         || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
       hdrStatus.slots = hdrStatus.slots.map((s) => {
@@ -296,7 +299,7 @@ collieApp.register(function* (shared) {
           return shared.hsCache.markCachedCopy(s, savedAt, now);
         }
         hdrStatus.slotSavedAt.delete("usage");
-        shared.store?.del?.(shared.hsCache.CACHE_KEY);
+        shared.hsCache.pruneExpiredStorage(shared.store, now);
         return shared.hsCache.expireUsageSlot(s, err?.message);
       });
       scheduleUsageCacheExpiry(now);

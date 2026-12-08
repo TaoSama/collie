@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
   // Validation, TTL, and cross-tab auth-generation helpers for header status cache.
   const HS_CACHE_KEY = "header-status-cache";
   const HS_AUTH_GEN_KEY = "header-status-auth-gen";
+  const HS_AUTH_PENDING_KEY = "header-status-auth-pending";
   const HS_CACHE_TTL_MS = 30 * 60e3;
   const HS_AUTH_SWITCH_TTL_MS = 5 * 60e3;
   const HS_MAX_FOLD_DEPTH = 4;
@@ -126,16 +127,32 @@ collieApp.register(function* (shared) {
     return typeof v === "string" && v ? v : "0";
   }
 
-  function hsIsPendingGen(gen) {
-    return typeof gen === "string" && gen.startsWith("pending:");
+  function hsPrunePendingSwitches(raw, now) {
+    const active = {};
+    let dirty = false;
+    if (!hsIsObj(raw)) return { active, dirty: raw !== null && raw !== undefined };
+    for (const [id, ts] of Object.entries(raw)) {
+      if (id && typeof ts === "number" && Number.isFinite(ts)
+        && ts <= now + 60e3 && now - ts < HS_AUTH_SWITCH_TTL_MS) {
+        active[id] = ts;
+      } else {
+        dirty = true;
+      }
+    }
+    return { active, dirty };
+  }
+
+  function hsSavePendingSwitches(store, active) {
+    if (Object.keys(active).length > 0) store?.set?.(HS_AUTH_PENDING_KEY, active);
+    else store?.del?.(HS_AUTH_PENDING_KEY);
   }
 
   function hsIsAuthSwitching(store, now = Date.now()) {
-    const gen = hsReadAuthGen(store);
-    if (!hsIsPendingGen(gen)) return false;
-    const dash = gen.indexOf("-", 8);
-    const ts = dash > 8 ? Number(gen.slice(8, dash)) : NaN;
-    return Number.isFinite(ts) && ts <= now + 60e3 && now - ts < HS_AUTH_SWITCH_TTL_MS;
+    const raw = store?.get?.(HS_AUTH_PENDING_KEY, null);
+    if (raw === null) return false;
+    const { active, dirty } = hsPrunePendingSwitches(raw, now);
+    if (dirty) hsSavePendingSwitches(store, active);
+    return Object.keys(active).length > 0;
   }
 
   function hsBumpAuthGen(store, channel) {
@@ -147,18 +164,30 @@ collieApp.register(function* (shared) {
   }
 
   function hsBeginAuthSwitch(store, channel, now = Date.now()) {
-    const gen = `pending:${now}-${Math.random().toString(36).slice(2, 10)}`;
-    store?.set?.(HS_AUTH_GEN_KEY, gen);
-    store?.del?.(HS_CACHE_KEY);
-    try { channel?.postMessage?.({ type: "reset", authGen: gen }); } catch {}
-    return gen;
+    const id = `${now}-${Math.random().toString(36).slice(2, 10)}`;
+    const { active } = hsPrunePendingSwitches(store?.get?.(HS_AUTH_PENDING_KEY, null), now);
+    active[id] = now;
+    hsSavePendingSwitches(store, active);
+    hsBumpAuthGen(store, channel);
+    return id;
   }
 
-  function hsEndAuthSwitch(store, channel, switchGen) {
-    if (!switchGen || hsReadAuthGen(store) === switchGen) {
-      return hsBumpAuthGen(store, channel);
-    }
-    return hsReadAuthGen(store);
+  function hsEndAuthSwitch(store, channel, switchId, now = Date.now()) {
+    const { active } = hsPrunePendingSwitches(store?.get?.(HS_AUTH_PENDING_KEY, null), now);
+    if (switchId) delete active[switchId];
+    hsSavePendingSwitches(store, active);
+    return hsBumpAuthGen(store, channel);
+  }
+
+  function hsRowHasSublabel(r) {
+    if (!hsIsObj(r)) return false;
+    if (Object.prototype.hasOwnProperty.call(r, "sublabel") && r.sublabel !== undefined) return true;
+    return Array.isArray(r.folded_rows) && r.folded_rows.some(hsRowHasSublabel);
+  }
+
+  function hsSlotHasSublabel(slot) {
+    const secs = slot?.status?.sections;
+    return Array.isArray(secs) && secs.some((sec) => Array.isArray(sec?.rows) && sec.rows.some(hsRowHasSublabel));
   }
 
   function hsSanitizeRowForCache(r) {
@@ -208,21 +237,29 @@ collieApp.register(function* (shared) {
       store?.del?.(HS_CACHE_KEY);
       return [];
     }
+    const cleanSlot = hsSanitizeSlotForCache(raw.slot);
+    if (hsSlotHasSublabel(raw.slot)) {
+      store?.set?.(HS_CACHE_KEY, { v: 2, authGen: raw.authGen, savedAt: raw.savedAt, slot: cleanSlot });
+    }
     slotSavedAt.set("usage", raw.savedAt);
-    return [hsMarkCachedCopy(hsSanitizeSlotForCache(raw.slot), raw.savedAt, now)];
+    return [hsMarkCachedCopy(cleanSlot, raw.savedAt, now)];
   }
 
-  function hsSaveCachedSlots(store, slots, slotSavedAt, persistIds, reqAuthGen, now = Date.now()) {
-    if (hsIsPendingGen(reqAuthGen) || hsIsAuthSwitching(store, now)) {
+  function hsSaveCachedSlots(store, slots, slotSavedAt, persistIds, reqAuthGen, now = Date.now(), reqSwitching = false) {
+    if (reqSwitching || hsIsAuthSwitching(store, now)) {
       store?.del?.(HS_CACHE_KEY);
       return;
     }
     if (hsReadAuthGen(store) !== reqAuthGen) return;
     const usage = (Array.isArray(slots) ? slots : []).find((s) => s?.id === "usage");
     const savedAt = slotSavedAt.get("usage");
+    if (usage && usage.state === "ok" && !hsHasReadableStatus(usage)) {
+      store?.del?.(HS_CACHE_KEY);
+      return;
+    }
     if (!usage || !hsHasReadableStatus(usage) || typeof savedAt !== "number"
       || !Number.isFinite(savedAt) || now - savedAt > HS_CACHE_TTL_MS || savedAt > now + 60e3) {
-      store?.del?.(HS_CACHE_KEY);
+      hsPruneExpiredStorage(store, now);
       return;
     }
     if (persistIds.has("usage")) {
@@ -236,7 +273,6 @@ collieApp.register(function* (shared) {
     if (typeof savedAt !== "number" || !Number.isFinite(savedAt)) return { changed: false, slots };
     if (now - savedAt <= HS_CACHE_TTL_MS && savedAt <= now + 60e3) return { changed: false, slots };
     slotSavedAt.delete("usage");
-    store?.del?.(HS_CACHE_KEY);
     let changed = false;
     const next = (Array.isArray(slots) ? slots : []).map((s) => {
       if (s?.id !== "usage" || !hsHasReadableStatus(s)) return s;
@@ -260,6 +296,7 @@ collieApp.register(function* (shared) {
   const hsCache = {
     CACHE_KEY: HS_CACHE_KEY,
     AUTH_GEN_KEY: HS_AUTH_GEN_KEY,
+    AUTH_PENDING_KEY: HS_AUTH_PENDING_KEY,
     CACHE_TTL_MS: HS_CACHE_TTL_MS,
     isValidSlot: hsIsValidSlot,
     hasReadableStatus: hsHasReadableStatus,
@@ -267,7 +304,6 @@ collieApp.register(function* (shared) {
     resolveObservedAt: hsResolveObservedAt,
     markCachedCopy: hsMarkCachedCopy,
     readAuthGen: hsReadAuthGen,
-    isPendingGen: hsIsPendingGen,
     isAuthSwitching: hsIsAuthSwitching,
     bumpAuthGen: hsBumpAuthGen,
     beginAuthSwitch: hsBeginAuthSwitch,
