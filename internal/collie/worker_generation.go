@@ -177,18 +177,6 @@ func (sp *Super) isPendingStartingRecovery(name string) bool {
 	return sp.isPendingStartingRecoveryLocked(sp.st.Workers[name])
 }
 
-func (h *Herdr) hasCachedAgentList(machine string) bool {
-	if h == nil || machine == "" {
-		return false
-	}
-	mc, err := h.machine(machine)
-	if err != nil {
-		return false
-	}
-	_, ok := mc.snap.get("agent.list")
-	return ok
-}
-
 // liveTakenNames queries live raw herdr agent names on machine with an independent
 // timeout outside sp.mu so spawn name selection never depends on watch-cached lists.
 func (sp *Super) liveTakenNames(machine string) map[string]bool {
@@ -210,8 +198,10 @@ func (sp *Super) liveTakenNames(machine string) map[string]bool {
 	return taken
 }
 
+// spawnLiveTakenNames queries live raw herdr agent names for remote machines
+// outside sp.mu, independent of whether the remote watch cache is currently warm.
 func (sp *Super) spawnLiveTakenNames(m *Machine) map[string]bool {
-	if m == nil || m.Local || !sp.s.herdr.hasCachedAgentList(m.ID) {
+	if m == nil || m.Local {
 		return nil
 	}
 	return sp.liveTakenNames(m.ID)

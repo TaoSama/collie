@@ -107,80 +107,6 @@ func withRawAgentNames(ctx context.Context) context.Context {
 	return context.WithValue(ctx, rawAgentNamesKey{}, true)
 }
 
-func rawAgentNames(ctx context.Context) bool {
-	v, _ := ctx.Value(rawAgentNamesKey{}).(bool)
-	return v
-}
-
-func (h *Herdr) bumpNameRevLocked(name string) {
-	if name == "" {
-		return
-	}
-	h.nameSeq++
-	if h.nameRev == nil {
-		h.nameRev = map[string]uint64{}
-	}
-	h.nameRev[name] = h.nameSeq
-}
-
-func (h *Herdr) forgetRememberedName(pane, name string) {
-	if h == nil || name == "" {
-		return
-	}
-	h.mu.Lock()
-	changed := false
-	if pane != "" && h.named[pane] == name {
-		delete(h.named, pane)
-		changed = true
-	}
-	if pane == "" || h.names[name] == pane {
-		delete(h.names, name)
-	}
-	for loc, lp := range h.located {
-		if loc.name == name && (pane == "" || lp == pane) {
-			delete(h.located, loc)
-		}
-	}
-	h.bumpNameRevLocked(name)
-	if changed {
-		h.persistNamesLocked()
-	}
-	h.mu.Unlock()
-}
-
-// forgetRememberedNameOnMachine revokes remembered and cached route entries for
-// name on machine unless backed by a raw-named pane in rawNamed, and advances
-// nameRev so in-flight agent.list responses sampled earlier cannot restore them.
-func (h *Herdr) forgetRememberedNameOnMachine(machine, name string, rawNamed map[string]bool) {
-	if h == nil || name == "" {
-		return
-	}
-	h.mu.Lock()
-	changed := false
-	for pane, remembered := range h.named {
-		if remembered == name && machineOf(pane) == machine && !rawNamed[pane] {
-			delete(h.named, pane)
-			if h.names[name] == pane {
-				delete(h.names, name)
-			}
-			changed = true
-		}
-	}
-	if pane, ok := h.names[name]; ok && machineOf(pane) == machine && !rawNamed[pane] {
-		delete(h.names, name)
-	}
-	for loc, lp := range h.located {
-		if loc.name == name && loc.machine == machine && !rawNamed[lp] {
-			delete(h.located, loc)
-		}
-	}
-	h.bumpNameRevLocked(name)
-	if changed {
-		h.persistNamesLocked()
-	}
-	h.mu.Unlock()
-}
-
 func (h *Herdr) fanOutFrom(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, error) {
 	raw, answered, _, _, err := h.fanOutDetailed(ctx, method, only...)
 	return raw, answered, err
@@ -406,59 +332,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		rawNames := rawAgentNames(ctx)
 		fullLive := !rawNames && !cachedLists(ctx) && len(only) == 0
 		partialLive := !rawNames && cachedLists(ctx) && len(only) == 0 && len(liveMachines) > 0
-		h.mu.Lock()
-		var names map[string]string
-		var located map[agentLocation]string
-		if fullLive {
-			names = map[string]string{}
-			located = map[agentLocation]string{}
-		} else if partialLive {
-			names = make(map[string]string, len(h.names))
-			for name, pane := range h.names {
-				if !liveMachines[machineOf(pane)] || h.nameRev[name] > startNameSeq {
-					names[name] = pane
-				}
-			}
-			located = make(map[agentLocation]string, len(h.located))
-			for loc, pane := range h.located {
-				if !liveMachines[loc.machine] || h.nameRev[loc.name] > startNameSeq {
-					located[loc] = pane
-				}
-			}
-		}
-		for i, it := range merged {
-			var a map[string]any
-			if json.Unmarshal(it, &a) != nil {
-				continue
-			}
-			pane, _ := a["pane_id"].(string)
-			name, _ := a["name"].(string)
-			if !rawNames && name == "" && h.named[pane] != "" {
-				name = h.named[pane]
-				a["name"] = name
-				merged[i], _ = json.Marshal(a)
-			}
-			if (fullLive || (partialLive && liveMachines[machineOf(pane)])) &&
-				name != "" && pane != "" && h.nameRev[name] <= startNameSeq {
-				names[name] = pane
-				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
-					located[agentLocation{name, machineOf(pane), cwd}] = pane
-				}
-			}
-		}
-		if fullLive {
-			for name, rev := range h.nameRev {
-				if rev > startNameSeq {
-					if pane := h.names[name]; pane != "" {
-						names[name] = pane
-					}
-				}
-			}
-			h.names, h.located = names, located
-		} else if partialLive {
-			h.names, h.located = names, located
-		}
-		h.mu.Unlock()
+		h.applyAgentListRoutes(merged, rawNames, fullLive, partialLive, liveMachines, startNameSeq)
 	}
 	if method == "pane.list" {
 		// Forget names of panes that are gone, on machines with a current snapshot.
