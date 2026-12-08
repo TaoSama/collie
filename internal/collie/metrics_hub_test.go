@@ -1,0 +1,288 @@
+package collie
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMetricsHubCollectOffline26hAndPersistedTokens(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	auths := newAuth(db, "master-tok")
+	code, _ := auths.newCode("machine")
+	nodeDev, _, err := auths.redeem(code, "machine", "worker-a", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeOld, _ := auths.newCode("machine")
+	oldDev, _, err := auths.redeem(codeOld, "machine", "legacy-box", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(1_700_200_000, 0).Truncate(time.Minute)
+	ptr := func(v float64) *float64 { return &v }
+	sampleT := now.Add(-20 * time.Second).Unix()
+	tokMinute := now.Add(-time.Minute).Unix()
+
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, sysReport{
+			System: sysInfo{OS: "Linux 5.15", Cores: 32},
+			Disks:  []sysDisk{{Mount: "/", Used: 40 << 30, Total: 200 << 30}},
+			Tokens: tokenReport{PerMinute: 12000, Today: 5_400_000, Minute: tokMinute, Recent: []int64{9000, 11000, 12000}},
+			Samples: []sysSample{{
+				T: sampleT, CPU: ptr(88.5), Load: ptr(48.0),
+				MemUsed: 112 << 30, MemTotal: 124 << 30, RX: ptr(1024), TX: ptr(2048),
+				TopMem: []sysProc{{PID: 500, Name: "agy", RSS: 52 << 30}, {PID: 501, Name: "chromium", RSS: 18 << 30}},
+			}},
+			Every: 10,
+		})
+	}))
+	defer nodeSrv.Close()
+
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"system":{"os":"Old Linux","cores":4},"samples":[{"t":` +
+			strconv.FormatInt(now.Add(-10*time.Second).Unix(), 10) + `,"cpu":12.5,"mem_used":1073741824,"mem_total":8589934592}],"every":10}`))
+	}))
+	defer oldSrv.Close()
+
+	h := newHerdr("", "hub-host", dir)
+	h.remote[nodeDev.ID] = &Machine{ID: nodeDev.ID, Name: "worker-a", Online: true, client: rewriteClient(nodeSrv)}
+	h.remote[oldDev.ID] = &Machine{ID: oldDev.ID, Name: "legacy-box", Online: true, client: rewriteClient(oldSrv)}
+
+	localProbe := &fakeBlackboxProbe{memUsed: 4 << 30, memTotal: 32 << 30, cpu: 15, load: 2}
+	localMon := &sysMonitor{probe: localProbe}
+	localMon.sysinfo = localProbe.info()
+	localMon.tick(now.Add(-10 * time.Second))
+
+	srv := &Server{herdr: h, auths: auths, token: "master-tok", sysmon: localMon}
+	mdb, err := openMetricsDB(filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mdb.Close()
+
+	mh := newMetricsHub(srv, mdb, nil)
+	mh.now = func() time.Time { return now }
+	srv.metrics = mh
+	mh.collectOnce(ctx, now)
+
+	// Re-hydrate a fresh metricsHub (simulating Hub restart) and advance 26 hours while worker-a is offline.
+	delete(h.remote, nodeDev.ID)
+	later26h := now.Add(26 * time.Hour)
+	mh2 := newMetricsHub(srv, mdb, nil)
+	mh2.now = func() time.Time { return later26h }
+	mh2.hydrate(ctx)
+	srv.metrics = mh2
+	if err := mh2.maintainOnce(ctx, later26h); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unanchored 24h at +26h has 0 points in [now+2h, now+26h], but latest_blackbox is returned.
+	recPlain := httptest.NewRecorder()
+	srv.getMetricsHistory(recPlain, httptest.NewRequest(http.MethodGet, metricsHistoryPath+"?machine="+nodeDev.ID+"&range=24h", nil))
+	var histPlain metricsHistoryResp
+	_ = json.Unmarshal(recPlain.Body.Bytes(), &histPlain)
+	if len(histPlain.Points) != 0 || histPlain.LatestBlackbox == nil || histPlain.LatestBlackbox.Procs[0].Name != "agy" {
+		t.Fatalf("expected empty unanchored 24h + latest_blackbox, got pts=%d latest=%+v", len(histPlain.Points), histPlain.LatestBlackbox)
+	}
+
+	// Anchored pre-death 24h playback (?anchor=last) MUST return pre-death points & blackbox even 26h after disconnect!
+	recAnchor := httptest.NewRecorder()
+	srv.getMetricsHistory(recAnchor, httptest.NewRequest(http.MethodGet, metricsHistoryPath+"?machine="+nodeDev.ID+"&range=24h&anchor=last", nil))
+	if recAnchor.Code != 200 {
+		t.Fatalf("anchored history status=%d body=%s", recAnchor.Code, recAnchor.Body.String())
+	}
+	var histAnchor metricsHistoryResp
+	_ = json.Unmarshal(recAnchor.Body.Bytes(), &histAnchor)
+	if !histAnchor.Anchored || histAnchor.To != sampleT || len(histAnchor.Points) == 0 || len(histAnchor.Blackbox) != 1 {
+		t.Fatalf("expected anchored 26h pre-death playback with curve+blackbox, got %+v", histAnchor)
+	}
+	if histAnchor.Points[0].CPUMax == nil || *histAnchor.Points[0].CPUMax < 88.4 || histAnchor.Points[0].MemMax < 112<<30 {
+		t.Fatalf("expected true peaks in anchored 24h playback, got %+v", histAnchor.Points[0])
+	}
+
+	// Summary after restart & 26h offline MUST include pre-death spark, persisted offline tokens (per_minute=0), and blackbox count.
+	recSum := httptest.NewRecorder()
+	srv.getMetricsSummary(recSum, httptest.NewRequest(http.MethodGet, metricsSummaryPath, nil))
+	var sum metricsSummaryResp
+	_ = json.Unmarshal(recSum.Body.Bytes(), &sum)
+	var found bool
+	for _, m := range sum.Machines {
+		if m.ID != nodeDev.ID {
+			continue
+		}
+		found = true
+		if m.Online || len(m.Spark) == 0 || m.BlackboxCount != 1 {
+			t.Fatalf("offline summary missing spark or blackbox: %+v", m)
+		}
+		if m.Tokens == nil || m.Tokens.PerMinute != 0 || len(m.Tokens.Recent) != 3 || m.Tokens.Today != 5_400_000 {
+			t.Fatalf("offline summary missing persisted pre-death tokens: %+v", m.Tokens)
+		}
+	}
+	if !found {
+		t.Fatalf("worker-a missing from summary")
+	}
+}
+
+func TestMetricsGuardWatermarksMatchResourceGuard(t *testing.T) {
+	// Default 8 GiB host: warnEnter=2 GiB, minBand=400 MiB -> critEnter=1648 MiB -> used 79.9%.
+	wm8 := metricsWatermarksFor(8<<30, "")
+	if wm8.BlackboxMemPct != 85.0 {
+		t.Fatalf("blackbox_mem_pct = %v, want 85", wm8.BlackboxMemPct)
+	}
+	if math.Abs(wm8.GuardMemCritPct-79.9) > 0.05 || wm8.MemCritPct != wm8.GuardMemCritPct {
+		t.Fatalf("8 GiB guard_mem_crit_pct = %v, want 79.9", wm8.GuardMemCritPct)
+	}
+
+	// Default 124 GiB host: critEnter = 8% -> used 92.0%.
+	wm124 := metricsWatermarksFor(124<<30, "")
+	if math.Abs(wm124.GuardMemCritPct-92.0) > 0.05 {
+		t.Fatalf("124 GiB guard_mem_crit_pct = %v, want 92.0", wm124.GuardMemCritPct)
+	}
+
+	// Custom COLLIE_MEM_WARN_PCT="10" -> critPct = 6% on 124 GiB -> used 94.0%.
+	wmCustom := metricsWatermarksFor(124<<30, "10")
+	if math.Abs(wmCustom.GuardMemCritPct-94.0) > 0.05 {
+		t.Fatalf("124 GiB warn=10%% guard_mem_crit_pct = %v, want 94.0", wmCustom.GuardMemCritPct)
+	}
+}
+
+func TestMetricsDeleteCanceledCtxAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	auths := newAuth(db, "master-tok")
+	code, _ := auths.newCode("machine")
+	dev, _, err := auths.redeem(code, "machine", "node-race", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(1_728_000_000, 0)
+	ptr := func(v float64) *float64 { return &v }
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(inFlight) })
+		<-release
+		writeJSON(w, 200, sysReport{
+			System:  sysInfo{OS: "Linux", Cores: 4},
+			Samples: []sysSample{{T: now.Unix() - 60, CPU: ptr(40), MemUsed: 4 << 30, MemTotal: 16 << 30}},
+			Every:   10,
+		})
+	}))
+	defer slowSrv.Close()
+
+	h := newHerdr("", "hub-host", dir)
+	h.remote[dev.ID] = &Machine{ID: dev.ID, Name: "node-race", Online: true, client: rewriteClient(slowSrv)}
+	srv := &Server{herdr: h, auths: auths, token: "master-tok"}
+	mdb, err := openMetricsDB(filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mdb.Close()
+	mh := newMetricsHub(srv, mdb, nil)
+	mh.now = func() time.Time { return now }
+	srv.metrics = mh
+
+	// Seed an initial sample so DeleteMachine has real DB rows to wipe.
+	if err := mdb.WriteBatch(ctx, []metricsMachineBatch{{
+		MachineID: dev.ID,
+		System:    &sysInfo{OS: "Linux", Cores: 4},
+		UpdatedAt: now.Unix(),
+		Samples:   []sysSample{{T: now.Unix() - 120, CPU: ptr(10), MemUsed: 2 << 30, MemTotal: 16 << 30}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	mh.hydrate(ctx)
+
+	// Start a slow collectOnce, then delete the machine using an ALREADY-CANCELED context while collect is in flight!
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		mh.collectOnce(ctx, now)
+	}()
+	<-inFlight
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := mh.DeleteMachine(canceledCtx, dev.ID); err != nil {
+		t.Fatalf("DeleteMachine with canceled ctx should still succeed, got %v", err)
+	}
+	close(release)
+	wg.Wait()
+
+	// Both DB and in-memory cache MUST remain empty (stale in-flight collect discarded by generation guard).
+	if lastAt, err := mdb.LastSampleAt(ctx, dev.ID); err != nil || lastAt != 0 {
+		t.Fatalf("expected wiped DB after canceled-ctx DeleteMachine, got lastAt=%d err=%v", lastAt, err)
+	}
+	if _, ok := mh.Latest(dev.ID); ok {
+		t.Fatalf("expected empty RAM cache after racing collectOnce + DeleteMachine")
+	}
+
+	// Parallel SetRetention calls must converge to the exact same value in memory and SQLite.
+	retA := metricsRetention{RawSeconds: 1800, OneMinSeconds: 3 * 86400, TenMinSeconds: 14 * 86400}
+	retB := metricsRetention{RawSeconds: 3600, OneMinSeconds: 7 * 86400, TenMinSeconds: 30 * 86400}
+	var rwg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		rwg.Add(1)
+		target := retA
+		if i%2 == 1 {
+			target = retB
+		}
+		go func(r metricsRetention) {
+			defer rwg.Done()
+			body, _ := json.Marshal(r)
+			req := httptest.NewRequest(http.MethodPut, metricsRetentionPath, bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			srv.setMetricsRetention(rec, req)
+			if rec.Code != 200 {
+				t.Errorf("setMetricsRetention status=%d", rec.Code)
+			}
+		}(target)
+	}
+	rwg.Wait()
+	dbRet, ok, err := mdb.LoadRetention(ctx)
+	if err != nil || !ok || dbRet != mh.Retention() {
+		t.Fatalf("memory retention %+v diverged from SQLite %+v (ok=%v err=%v)", mh.Retention(), dbRet, ok, err)
+	}
+}
+
+func rewriteClient(ts *httptest.Server) *http.Client {
+	u, _ := url.Parse(ts.URL)
+	base := ts.Client().Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			clone := req.Clone(req.Context())
+			clone.URL.Scheme = u.Scheme
+			clone.URL.Host = u.Host
+			return base.RoundTrip(clone)
+		}),
+	}
+}

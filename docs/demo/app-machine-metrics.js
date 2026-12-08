@@ -73,58 +73,31 @@ collieApp.register(function* (shared) {
     cur.samples = pts;
     cur.lastSampleAt = entry.last_sample_at || pts.at(-1)?.t || 0;
     cur.blackboxCount = entry.blackbox_count_24h || 0;
-    let every = 60;
-    if (pts.length >= 2) {
-      const dts = [];
-      for (let i = 1; i < pts.length; i++) {
-        const dt = pts[i].t - pts[i - 1].t;
-        if (dt > 0) dts.push(dt);
-      }
-      if (dts.length) {
-        dts.sort((a, b) => a - b);
-        every = Math.max(10, dts[Math.floor(dts.length / 2)]);
-      }
-    }
-    cur.r = {
-      system: entry.system || {},
-      disks: entry.disks || [],
-      versions: entry.versions || {},
-      tokens: entry.tokens || null,
-      every,
-    };
+    const dts = [];
+    for (let i = 1; i < pts.length; i++) { const dt = pts[i].t - pts[i - 1].t; if (dt > 0) dts.push(dt); }
+    dts.sort((a, b) => a - b);
+    const every = dts.length ? Math.max(10, dts[Math.floor(dts.length / 2)]) : 60;
+    cur.r = { system: entry.system || {}, disks: entry.disks || [], versions: entry.versions || {}, tokens: entry.tokens || null, every };
     cur.key = null;
     sysm.set(id, cur);
   }
 
   function hydrateSummaryCache() {
     try {
-      const raw = localStorage.getItem(SUMMARY_CACHE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!parsed || !Array.isArray(parsed.machines)) return;
-      for (const m of parsed.machines) applySummaryEntry(m);
+      const parsed = JSON.parse(localStorage.getItem(SUMMARY_CACHE_KEY) || "null");
+      if (Array.isArray(parsed?.machines)) parsed.machines.forEach(applySummaryEntry);
     } catch {}
   }
 
   function persistSummaryCache(data) {
     try {
-      if (!data || !Array.isArray(data.machines)) return;
-      const slim = {
-        at: data.at || Math.floor(Date.now() / 1000),
-        machines: data.machines.map((m) => ({
-          id: m.id || "",
-          online: !!m.online,
-          last_sample_at: m.last_sample_at || 0,
-          blackbox_count_24h: m.blackbox_count_24h || 0,
-          system: m.system || {},
-          latest: m.latest || null,
-          disks: m.disks || [],
-          versions: m.versions || {},
-          tokens: m.tokens || null,
-          spark: Array.isArray(m.spark) ? m.spark.slice(-60) : [],
-        })),
-      };
-      localStorage.setItem(SUMMARY_CACHE_KEY, JSON.stringify(slim));
+      if (!Array.isArray(data?.machines)) return;
+      const machines = data.machines.map((m) => ({
+        id: m.id || "", online: !!m.online, last_sample_at: m.last_sample_at || 0, blackbox_count_24h: m.blackbox_count_24h || 0,
+        system: m.system || {}, latest: m.latest || null, disks: m.disks || [], versions: m.versions || {},
+        tokens: m.tokens || null, spark: Array.isArray(m.spark) ? m.spark.slice(-60) : [],
+      }));
+      localStorage.setItem(SUMMARY_CACHE_KEY, JSON.stringify({ at: data.at || Math.floor(Date.now() / 1000), machines }));
     } catch {}
   }
 
@@ -132,7 +105,7 @@ collieApp.register(function* (shared) {
 
   // A line per series over the last hour; a gap in the samples breaks it.
   let sparkSeq = 0;
-  function spark(points, series, top, end, every) {
+  function spark(points, series, top, end, every, emptyText) {
     const W = 160, H = 40;
     const runs = series.map((sr) => {
       const out = []; let run = [], prev = null;
@@ -145,7 +118,7 @@ collieApp.register(function* (shared) {
       if (run.length) out.push(run);
       return out.filter((r) => r.length > 1);
     });
-    if (!runs.some((r) => r.length)) return `<div class="mc-wait">${globalThis.CollieI18n?.t("mc.sampling") ?? "采样中…"}</div>`;
+    if (!runs.some((r) => r.length)) return `<div class="mc-wait">${emptyText || (globalThis.CollieI18n?.t("mc.sampling") ?? "采样中…")}</div>`;
     const max = Math.max(top, ...runs.flat(2).map((p) => p.v));
     const x = (t) => (((t - (end - SYS_SPAN)) / SYS_SPAN) * W).toFixed(1);
     const y = (v) => (H - 2 - (Math.max(0, v) / max) * (H - 4)).toFixed(1);
@@ -232,19 +205,21 @@ collieApp.register(function* (shared) {
     const mem = last.mem_total ? (last.mem_used / last.mem_total) * 100 : null;
     const disk = last.disk_total ? (last.disk_used / last.disk_total) * 100 : null;
     const memPct = (p) => (p.mem_total ? (p.mem_used / p.mem_total) * 100 : null);
-    const tk = r.tokens || { recent: [] };
-    const tokPts = (tk.recent || []).map((v, i, a) => ({ t: tk.minute - (a.length - 1 - i) * 60, v }));
+    const tk = r.tokens || null;
+    const tokPts = (tk?.recent || []).map((v, i, a) => ({ t: (tk.minute || end) - (a.length - 1 - i) * 60, v }));
+    const tokEmpty = !m.online ? (globalThis.CollieI18n?.t("mc.noRecord") ?? "无记录") : undefined;
     const preTag = !m.online ? `<span class="mc-l-tag">${globalThis.CollieI18n?.t("mc.preDeathTag") ?? "断联前"}</span>` : "";
     const cell = (label, value, detail, chart, cls = "", tag = "") => `<div class="mc-cell"><div class="mc-l${tag ? " mc-l-row" : ""}"><span>${label}</span>${tag}</div>
       <div class="mc-v ${cls}">${value}</div><div class="mc-d">${detail}</div>${chart}</div>`;
     const disks = (r.disks || []).map((d) => `${d.mount} ${ofText(d.used, d.total)}`).join("\n");
     const openMonLabel = globalThis.CollieI18n?.t("mc.openMonitorAria", { name: m.name }) ?? `打开 ${m.name} 监控详情`;
+    const tokDetail = tk ? (globalThis.CollieI18n?.t("mc.tokToday", { n: tokText(tk.today || 0) }) ?? `今天 ${tokText(tk.today || 0)}`) : (m.online ? "" : (globalThis.CollieI18n?.t("mc.noRecord") ?? "无记录"));
     return `<button type="button" class="mc-grid mc-grid-btn" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="monitor" aria-label="${(0, shared.esc)(openMonLabel)}">
       ${cell("CPU", pctText(last.cpu), last.load == null ? "" : (globalThis.CollieI18n?.t("mc.load", { val: num(last.load, 2) }) ?? ("负载 " + num(last.load, 2))), spark(pts, [{ color: "var(--c-cpu)", read: (p) => p.cpu }], 100, end, every), level(last.cpu, 75, 90), preTag)}
       ${cell(globalThis.CollieI18n?.t("mc.mem") ?? "内存", pctText(mem), ofText(last.mem_used, last.mem_total), spark(pts, [{ color: "var(--c-mem)", read: memPct }], 100, end, every), level(mem, 85, 92), preTag)}
       ${cell(globalThis.CollieI18n?.t("mc.net") ?? "网络", `<span class="c-rx">↓</span> ${rateText(last.rx)}`, `<span class="c-tx">↑</span> ${rateText(last.tx)}`,
         spark(pts, [{ color: "var(--c-rx)", read: (p) => p.rx }, { color: "var(--c-tx)", read: (p) => p.tx }], 1, end, every))}
-      ${cell("Token", globalThis.CollieI18n?.t("mc.tokPerMin", { n: tokText(tk.per_minute || 0) }) ?? `${tokText(tk.per_minute || 0)}/分`, globalThis.CollieI18n?.t("mc.tokToday", { n: tokText(tk.today || 0) }) ?? `今天 ${tokText(tk.today || 0)}`, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, tk.minute + 60, 60))}
+      ${cell("Token", tk ? (globalThis.CollieI18n?.t("mc.tokPerMin", { n: tokText(tk.per_minute || 0) }) ?? `${tokText(tk.per_minute || 0)}/分`) : "—", tokDetail, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, (tk?.minute || end) + 60, 60, tokEmpty), "", tokPts.length ? preTag : "")}
     </button>
     ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="disk" title="${(0, shared.esc)(disks)}"><span class="mc-l">${globalThis.CollieI18n?.t("mc.disk") ?? "磁盘"}</span>
       <span class="mc-bar"><i class="${level(disk, 80, 90)}" style="width:${disk.toFixed(1)}%"></i></span>

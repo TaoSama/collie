@@ -24,26 +24,8 @@ const (
 	metricsMaintainEvery = time.Minute
 	metricsCollectOffset = time.Second // wait 1s past whole 10s ticks so nodes finish sampling first
 	metricsMaxBodyBytes  = 4 << 20
+	metricsDeleteTimeout = 5 * time.Second
 )
-
-// metricsWatermarks holds read-only curve reference levels aligned with the
-// node resource guard's thresholds. Alerting and spawn circuit-breaking are
-// owned by the resource guard; metricsHub never sends notifications.
-type metricsWatermarks struct {
-	MemWarnPct  float64 `json:"mem_warn_pct"`
-	MemCritPct  float64 `json:"mem_crit_pct"`
-	LoadWarnPer float64 `json:"load_warn_per_core"`
-	LoadCritPer float64 `json:"load_crit_per_core"`
-}
-
-func defaultMetricsWatermarks() metricsWatermarks {
-	return metricsWatermarks{
-		MemWarnPct:  blackboxMemPct,
-		MemCritPct:  blackboxCritPct,
-		LoadWarnPer: 1.5,
-		LoadCritPer: 3.0,
-	}
-}
 
 type metricsLatest struct {
 	Sample metricsPoint
@@ -60,7 +42,9 @@ type metricsHub struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	writeMu sync.Mutex // serializes DB writes with DeleteMachine
+	// writeMu serializes all SQLite mutations and their corresponding in-memory
+	// cache publication (lock order: always writeMu -> mu, never reverse).
+	writeMu sync.Mutex
 
 	mu        sync.RWMutex
 	retention metricsRetention
@@ -68,6 +52,7 @@ type metricsHub struct {
 	latest    map[string]metricsPoint
 	lastT     map[string]int64
 	tokens    map[string]tokenReport
+	gen       map[string]uint64
 	lastMain  time.Time
 }
 
@@ -95,6 +80,7 @@ func newMetricsHub(srv *Server, db *metricsDB, cancel context.CancelFunc) *metri
 		latest:    map[string]metricsPoint{},
 		lastT:     map[string]int64{},
 		tokens:    map[string]tokenReport{},
+		gen:       map[string]uint64{},
 	}
 }
 
@@ -118,14 +104,15 @@ func (h *metricsHub) Retention() metricsRetention {
 	return h.retention
 }
 
+// SetRetention persists the retention policy and publishes it in memory under
+// the same writeMu critical section so concurrent updates never invert DB vs RAM.
 func (h *metricsHub) SetRetention(ctx context.Context, ret metricsRetention) error {
 	if err := ret.validate(); err != nil {
 		return err
 	}
 	h.writeMu.Lock()
-	err := h.db.SaveRetention(ctx, ret)
-	h.writeMu.Unlock()
-	if err != nil {
+	defer h.writeMu.Unlock()
+	if err := h.db.SaveRetention(ctx, ret); err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -184,6 +171,9 @@ func (h *metricsHub) hydrate(ctx context.Context) {
 		if st.LastSampleAt > h.lastT[id] {
 			h.lastT[id] = st.LastSampleAt
 		}
+		if st.Tokens != nil {
+			h.tokens[id] = *st.Tokens
+		}
 	}
 	for id, pt := range latest {
 		h.latest[id] = pt
@@ -195,7 +185,6 @@ func (h *metricsHub) hydrate(ctx context.Context) {
 
 func (h *metricsHub) run(ctx context.Context) {
 	defer close(h.done)
-	// Initial quick pull after startup so hub populates promptly.
 	select {
 	case <-ctx.Done():
 		return
@@ -225,9 +214,11 @@ func (h *metricsHub) run(ctx context.Context) {
 }
 
 func (h *metricsHub) maintainOnce(ctx context.Context, now time.Time) error {
-	ret := h.Retention()
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
+	h.mu.RLock()
+	ret := h.retention
+	h.mu.RUnlock()
 	return h.db.Maintain(ctx, now, ret)
 }
 
@@ -237,9 +228,11 @@ func (h *metricsHub) collectOnce(ctx context.Context, now time.Time) {
 	}
 	machines := h.srv.herdr.Machines()
 	type fetched struct {
-		id  string
-		rep sysReport
-		ok  bool
+		id       string
+		gen      uint64
+		pairHash string
+		rep      sysReport
+		ok       bool
 	}
 	results := make([]fetched, len(machines))
 	sem := make(chan struct{}, metricsFetchParallel)
@@ -257,10 +250,14 @@ func (h *metricsHub) collectOnce(ctx context.Context, now time.Time) {
 			case <-ctx.Done():
 				return
 			}
-			since := h.lastTimestamp(machine.ID)
+			startGen, since := h.cursorState(machine.ID)
+			pairHash, paired := h.pairedMachineHash(machine.ID)
+			if !paired {
+				return
+			}
 			rep, ok := h.fetchReport(ctx, machine, since)
 			if ok {
-				results[idx] = fetched{id: machine.ID, rep: rep, ok: true}
+				results[idx] = fetched{id: machine.ID, gen: startGen, pairHash: pairHash, rep: rep, ok: true}
 			}
 		}(i, m)
 	}
@@ -270,68 +267,61 @@ func (h *metricsHub) collectOnce(ctx context.Context, now time.Time) {
 	}
 
 	nowUnix := now.Unix()
+	h.writeMu.Lock()
+	defer h.writeMu.Unlock()
+
 	var batches []metricsMachineBatch
+	tokensByID := map[string]*tokenReport{}
 	for _, r := range results {
 		if !r.ok {
 			continue
 		}
-		// Guard against races with device deletion for remote machines.
-		if r.id != "" && !h.isPairedMachine(r.id) {
+		curGen, prevT := h.cursorState(r.id)
+		if curGen != r.gen {
 			continue
 		}
-		prevT := h.lastTimestamp(r.id)
+		curHash, paired := h.pairedMachineHash(r.id)
+		if !paired || curHash != r.pairHash {
+			continue
+		}
 		var freshSamples []sysSample
 		for _, s := range r.rep.Samples {
-			if s.T <= prevT || s.T <= 0 {
-				continue
-			}
-			// Ignore wildly skewed future timestamps (>60s ahead of hub clock).
-			if s.T > nowUnix+60 {
+			if s.T <= prevT || s.T <= 0 || s.T > nowUnix+60 {
 				continue
 			}
 			freshSamples = append(freshSamples, s)
 		}
 		sysCopy := r.rep.System
-		b := metricsMachineBatch{
+		var tokPtr *tokenReport
+		if len(r.rep.Tokens.Recent) > 0 || r.rep.Tokens.Today > 0 || r.rep.Tokens.Minute > 0 {
+			tk := r.rep.Tokens
+			tokPtr = &tk
+			tokensByID[r.id] = &tk
+		}
+		batches = append(batches, metricsMachineBatch{
 			MachineID: r.id,
 			System:    &sysCopy,
 			Disks:     r.rep.Disks,
 			Versions:  r.rep.Versions,
+			Tokens:    tokPtr,
 			UpdatedAt: nowUnix,
 			Samples:   freshSamples,
-		}
-		batches = append(batches, b)
+		})
 	}
 	if len(batches) == 0 {
 		return
 	}
-
-	h.writeMu.Lock()
-	// Re-check paired status under writeMu so a concurrent DeleteMachine cannot be resurrected.
-	filtered := batches[:0]
-	for _, b := range batches {
-		if b.MachineID == "" || h.isPairedMachine(b.MachineID) {
-			filtered = append(filtered, b)
-		}
-	}
-	err := h.db.WriteBatch(ctx, filtered)
-	h.writeMu.Unlock()
-	if err != nil {
+	if err := h.db.WriteBatch(ctx, batches); err != nil {
 		if ctx.Err() == nil {
 			log.Printf("metrics: write batch: %v", err)
 		}
 		return
 	}
 
-	// Update in-memory cache after successful commit.
-	tokensByID := map[string]tokenReport{}
-	for _, r := range results {
-		if r.ok {
-			tokensByID[r.id] = r.rep.Tokens
-		}
-	}
+	// Publish to in-memory cache while still holding writeMu so DeleteMachine
+	// cannot interleave between DB commit and RAM update.
 	h.mu.Lock()
-	for _, b := range filtered {
+	for _, b := range batches {
 		maxT := h.lastT[b.MachineID]
 		for _, s := range b.Samples {
 			if s.T > maxT {
@@ -350,38 +340,45 @@ func (h *metricsHub) collectOnce(ctx context.Context, now time.Time) {
 			}
 		}
 		h.lastT[b.MachineID] = maxT
+		tk := tokensByID[b.MachineID]
+		if tk == nil {
+			if prev, ok := h.tokens[b.MachineID]; ok {
+				cp := prev
+				tk = &cp
+			}
+		} else {
+			h.tokens[b.MachineID] = *tk
+		}
 		if b.System != nil {
 			h.systems[b.MachineID] = metricsStoredSystem{
 				System:       *b.System,
 				Disks:        b.Disks,
 				Versions:     b.Versions,
+				Tokens:       tk,
 				UpdatedAt:    b.UpdatedAt,
 				LastSampleAt: maxT,
 			}
-		}
-		if tk, ok := tokensByID[b.MachineID]; ok {
-			h.tokens[b.MachineID] = tk
 		}
 	}
 	h.mu.Unlock()
 }
 
-func (h *metricsHub) isPairedMachine(id string) bool {
+func (h *metricsHub) pairedMachineHash(id string) (string, bool) {
 	if id == "" || h.srv == nil || h.srv.auths == nil {
-		return true
+		return "", true
 	}
 	for _, d := range h.srv.auths.list() {
 		if d.ID == id && d.Kind == "machine" {
-			return true
+			return d.Hash, true
 		}
 	}
-	return false
+	return "", false
 }
 
-func (h *metricsHub) lastTimestamp(id string) int64 {
+func (h *metricsHub) cursorState(id string) (uint64, int64) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.lastT[id]
+	return h.gen[id], h.lastT[id]
 }
 
 func (h *metricsHub) fetchReport(ctx context.Context, m Machine, since int64) (sysReport, bool) {
@@ -418,22 +415,35 @@ func (h *metricsHub) fetchReport(ctx context.Context, m Machine, since int64) (s
 	return rep, true
 }
 
-func (h *metricsHub) DeleteMachine(ctx context.Context, id string) {
+// DeleteMachine bumps the pairing generation, wipes all persisted rows for id
+// using an independent bounded context (so caller cancellation cannot leave
+// stale data), and clears in-memory caches atomically under writeMu.
+func (h *metricsHub) DeleteMachine(ctx context.Context, id string) error {
 	if h == nil || id == "" {
-		return
+		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), metricsDeleteTimeout)
+	defer cancel()
+
 	h.writeMu.Lock()
-	if err := h.db.DeleteMachine(ctx, id); err != nil {
-		log.Printf("metrics: delete machine %s: %v", id, err)
-	}
-	h.writeMu.Unlock()
+	defer h.writeMu.Unlock()
 
 	h.mu.Lock()
+	h.gen[id]++
 	delete(h.systems, id)
 	delete(h.latest, id)
 	delete(h.lastT, id)
 	delete(h.tokens, id)
 	h.mu.Unlock()
+
+	if err := h.db.DeleteMachine(delCtx, id); err != nil {
+		log.Printf("metrics: delete machine %s: %v", id, err)
+		return err
+	}
+	return nil
 }
 
 // Latest returns the most recently persisted sample for machineID and whether
@@ -458,236 +468,4 @@ func (h *metricsHub) Latest(machineID string) (metricsLatest, bool) {
 		LastAt: lastAt,
 		Fresh:  h.now().Sub(lastAt) <= metricsFreshWindow,
 	}, true
-}
-
-// ---------------------------------------------------------------- HTTP APIs
-
-type metricsHistoryResp struct {
-	Machine      string            `json:"machine"`
-	Online       bool              `json:"online"`
-	Range        string            `json:"range"`
-	Step         int64             `json:"step"`
-	From         int64             `json:"from"`
-	To           int64             `json:"to"`
-	LastSampleAt int64             `json:"last_sample_at,omitempty"`
-	System       sysInfo           `json:"system"`
-	Disks        []sysDisk         `json:"disks"`
-	Versions     map[string]string `json:"versions"`
-	Points         []metricsPoint    `json:"points"`
-	Blackbox       []metricsBlackbox `json:"blackbox"`
-	LatestBlackbox *metricsBlackbox  `json:"latest_blackbox,omitempty"`
-	Watermarks     metricsWatermarks `json:"watermarks"`
-	Retention      metricsRetention  `json:"retention"`
-}
-
-func (s *Server) getMetricsHistory(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if s.metrics == nil {
-		writeJSON(w, 503, map[string]any{"error": "监控持久化未启用"})
-		return
-	}
-	device, ok := s.machineReportDevice(r)
-	if !ok {
-		machineReportError(w, 404, "找不到这台电脑", "unknown_machine")
-		return
-	}
-	rng := r.URL.Query().Get("range")
-	if rng == "" {
-		rng = "1h"
-	}
-	span, step, err := metricsRangeSpec(rng)
-	if err != nil {
-		writeJSON(w, 400, map[string]any{"error": err.Error()})
-		return
-	}
-	id := device.ID
-	now := s.metrics.now()
-	to := now.Unix()
-	from := now.Add(-span).Unix()
-
-	pts, err := s.metrics.db.QuerySeries(r.Context(), id, from, to, step)
-	if err != nil {
-		log.Printf("metrics: query history %q: %v", id, err)
-		writeJSON(w, 500, map[string]any{"error": "读取监控历史失败"})
-		return
-	}
-	bb, err := s.metrics.db.QueryBlackbox(r.Context(), id, from, to, 20)
-	if err != nil {
-		log.Printf("metrics: query blackbox %q: %v", id, err)
-		bb = []metricsBlackbox{}
-	}
-	var latestBB *metricsBlackbox
-	if len(bb) == 0 {
-		if recent, err := s.metrics.db.QueryBlackbox(r.Context(), id, 0, to, 1); err == nil && len(recent) > 0 {
-			snap := recent[len(recent)-1]
-			latestBB = &snap
-		}
-	}
-	lastAt, _ := s.metrics.db.LastSampleAt(r.Context(), id)
-
-	s.metrics.mu.RLock()
-	st := s.metrics.systems[id]
-	ret := s.metrics.retention
-	s.metrics.mu.RUnlock()
-
-	online := id == ""
-	if id != "" && s.herdr != nil {
-		if m, err := s.herdr.machine(id); err == nil && m.Online {
-			online = true
-		}
-	}
-	disks := st.Disks
-	if disks == nil {
-		disks = []sysDisk{}
-	}
-	vers := st.Versions
-	if vers == nil {
-		vers = map[string]string{}
-	}
-	writeJSON(w, 200, metricsHistoryResp{
-		Machine:      id,
-		Online:       online,
-		Range:        rng,
-		Step:         step,
-		From:         from,
-		To:           to,
-		LastSampleAt: lastAt,
-		System:       st.System,
-		Disks:        disks,
-		Versions:     vers,
-		Points:         pts,
-		Blackbox:       bb,
-		LatestBlackbox: latestBB,
-		Watermarks:     defaultMetricsWatermarks(),
-		Retention:      ret,
-	})
-}
-
-type metricsSummaryMachine struct {
-	ID            string            `json:"id"`
-	Online        bool              `json:"online"`
-	Stale         bool              `json:"stale"`
-	LastSampleAt  int64             `json:"last_sample_at,omitempty"`
-	System        sysInfo           `json:"system"`
-	Latest        *metricsPoint     `json:"latest,omitempty"`
-	Disks         []sysDisk         `json:"disks"`
-	Versions      map[string]string `json:"versions"`
-	Tokens        *tokenReport      `json:"tokens,omitempty"`
-	Spark         []metricsPoint    `json:"spark"`
-	BlackboxCount int               `json:"blackbox_count_24h"`
-}
-
-type metricsSummaryResp struct {
-	At         int64                   `json:"at"`
-	Watermarks metricsWatermarks       `json:"watermarks"`
-	Retention  metricsRetention        `json:"retention"`
-	Machines   []metricsSummaryMachine `json:"machines"`
-}
-
-func (s *Server) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if s.metrics == nil {
-		writeJSON(w, 503, map[string]any{"error": "监控持久化未启用"})
-		return
-	}
-	now := s.metrics.now()
-	to := now.Unix()
-	from1h := now.Add(-time.Hour).Unix()
-	from24h := now.Add(-24 * time.Hour).Unix()
-
-	onlineMap := map[string]bool{"": true}
-	if s.herdr != nil {
-		for _, m := range s.herdr.Machines() {
-			onlineMap[m.ID] = m.Local || m.Online
-		}
-	}
-	ids := []string{""}
-	if s.auths != nil {
-		for _, d := range s.auths.list() {
-			if d.Kind == "machine" {
-				ids = append(ids, d.ID)
-			}
-		}
-	}
-
-	bbCounts, _ := s.metrics.db.BlackboxCounts(r.Context(), from24h)
-	out := make([]metricsSummaryMachine, 0, len(ids))
-	for _, id := range ids {
-		s.metrics.mu.RLock()
-		st := s.metrics.systems[id]
-		pt, hasPt := s.metrics.latest[id]
-		lastT := s.metrics.lastT[id]
-		tk, hasTk := s.metrics.tokens[id]
-		s.metrics.mu.RUnlock()
-
-		sparkFrom, sparkTo := from1h, to
-		if !onlineMap[id] && lastT > 0 && lastT < from1h {
-			sparkFrom, sparkTo = lastT-3600, lastT
-		}
-		spark, err := s.metrics.db.QuerySeries(r.Context(), id, sparkFrom, sparkTo, metricsOneMinStep)
-		if err != nil {
-			spark = []metricsPoint{}
-		}
-		disks := st.Disks
-		if disks == nil {
-			disks = []sysDisk{}
-		}
-		vers := st.Versions
-		if vers == nil {
-			vers = map[string]string{}
-		}
-		item := metricsSummaryMachine{
-			ID:            id,
-			Online:        onlineMap[id],
-			Stale:         true,
-			System:        st.System,
-			Disks:         disks,
-			Versions:      vers,
-			Spark:         spark,
-			BlackboxCount: bbCounts[id],
-		}
-		if hasPt && lastT > 0 {
-			cp := pt
-			item.Latest = &cp
-			item.LastSampleAt = lastT
-			item.Stale = now.Sub(time.Unix(lastT, 0)) > metricsFreshWindow
-		}
-		if hasTk && onlineMap[id] {
-			tkCopy := tk
-			item.Tokens = &tkCopy
-		}
-		out = append(out, item)
-	}
-	writeJSON(w, 200, metricsSummaryResp{
-		At:         to,
-		Watermarks: defaultMetricsWatermarks(),
-		Retention:  s.metrics.Retention(),
-		Machines:   out,
-	})
-}
-
-func (s *Server) getMetricsRetention(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if s.metrics == nil {
-		writeJSON(w, 503, map[string]any{"error": "监控持久化未启用"})
-		return
-	}
-	writeJSON(w, 200, s.metrics.Retention())
-}
-
-func (s *Server) setMetricsRetention(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if s.metrics == nil {
-		writeJSON(w, 503, map[string]any{"error": "监控持久化未启用"})
-		return
-	}
-	var ret metricsRetention
-	if !decode(w, r, &ret) {
-		return
-	}
-	if err := s.metrics.SetRetention(r.Context(), ret); err != nil {
-		writeJSON(w, 400, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, 200, s.metrics.Retention())
 }

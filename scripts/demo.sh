@@ -11,11 +11,11 @@ cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/time.j
 cp web/i18n.js web/i18n-*.js "$out/"
 cp web/app.css web/app-*.css "$out/"
 cp web/share.css web/share-storage.js web/share.js "$out/"
-cp web/diagnostics.js web/diagnostics.css web/machine-disk.js web/machine-disk.css web/machine-monitor.js web/machine-monitor.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/image-zoom.js web/file-quotes.js web/file-quotes.css web/html-viewer.html web/media.css web/inbox-message.css web/inbox-emoji.js web/inbox-message.js web/inbox-lark-render.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github-read.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-today-status.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
+cp web/diagnostics.js web/diagnostics.css web/machine-disk.js web/machine-disk.css web/machine-monitor-charts.js web/machine-monitor-blackbox.js web/machine-monitor.js web/machine-monitor.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/image-zoom.js web/file-quotes.js web/file-quotes.css web/html-viewer.html web/media.css web/inbox-message.css web/inbox-emoji.js web/inbox-message.js web/inbox-lark-render.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github-read.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-today-status.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
 cp web/inbox-docs.js web/lark-doc-icons.js "$out/"
 cp web/inbox-group-receipts.js web/inbox-group-receipts.css web/workbench-messages.js web/workbench-messages.css "$out/"
 cp web/worker-turn-files.js web/worker-turn-files.css web/archive-delete.js web/archive-delete.css "$out/"
-cp scripts/demo/demo.js scripts/demo/inbox-docs-demo.js scripts/demo/leader-settings-demo.js scripts/demo/timers-demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
+cp scripts/demo/demo.js scripts/demo/inbox-docs-demo.js scripts/demo/leader-settings-demo.js scripts/demo/timers-demo.js scripts/demo/machine-monitor-demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
 # Extension icons with their licenses, which the hub hands out from the manifests (extensions/*/icon.*).
 mkdir "$out/ext-icons" && for f in extensions/*/icon.png extensions/*/icon.svg; do
   id=$(basename "$(dirname "$f")"); cp "$f" "$out/ext-icons/$id.${f##*.}"; cp "extensions/$id/icon.LICENSE" "$out/ext-icons/$id.LICENSE"
@@ -29,7 +29,7 @@ done
 cat scripts/demo/workbench-agenda-demo.js >> "$out/workbench-today-data.js"
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="inbox-docs-demo.js"></script>\n<script src="demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
-    -e 's#<script src="app-automation-settings.js"></script>#<script src="app-automation-settings.js"></script>\n<script src="leader-settings-demo.js"></script>\n<script src="timers-demo.js"></script>#' \
+    -e 's#<script src="app-automation-settings.js"></script>#<script src="app-automation-settings.js"></script>\n<script src="leader-settings-demo.js"></script>\n<script src="timers-demo.js"></script><script src="machine-monitor-demo.js"></script>#' \
     -e 's#<title>Duomu</title>#<title>Duomu 演示</title>#' \
     -e '/rel="manifest"/d' web/index.html > "$out/index.html"
 cat >> "$out/app-router.css" <<'CSS'
