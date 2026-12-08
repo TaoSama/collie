@@ -1,14 +1,19 @@
 package collie
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 func loadBuiltinLarkxManifest(t *testing.T, h *extHost) *ExtManifest {
@@ -339,5 +344,170 @@ func TestLarkPersonalToneActionsAndPermissions(t *testing.T) {
 	}
 	if got := h.larkPersonalTone(); got != "" {
 		t.Fatalf("cleared tone = %q, want empty", got)
+	}
+}
+
+func TestLarkPersonalToneMergeSaveAndEmojiLimitParity(t *testing.T) {
+	sp, h, _ := newExtActionCLITest(t)
+	loadBuiltinLarkxManifest(t, h)
+	if _, err := h.configure(larkxID, func(x *ExtSetting) {
+		x.Enabled = true
+		x.Config = map[string]any{"region": "feishu", "self_mention": true, larkPersonalToneKey: ""}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate CLI appending personal_tone while the web settings page is open with an edited switch.
+	if err := cliExt([]string{"do", larkxID, larkActionSetTone, "--arg", "mode=append", "--arg", "tone=并发写入口吻"}); err != nil {
+		t.Fatalf("CLI append tone: %v", err)
+	}
+
+	// Web saves only the changed switch with merge_config=true.
+	body, _ := json.Marshal(map[string]any{
+		"merge_config": true,
+		"config":       map[string]any{"self_mention": false},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/ext/larkx", bytes.NewReader(body))
+	req.SetPathValue("id", larkxID)
+	rec := httptest.NewRecorder()
+	sp.s.extConfigure(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("merge save unrelated switch: %d %s", rec.Code, rec.Body)
+	}
+	if got := h.setting(larkxID).Config["self_mention"]; got != false {
+		t.Fatalf("self_mention = %v, want false", got)
+	}
+	if got := h.larkPersonalTone(); got != "并发写入口吻" {
+		t.Fatalf("personal_tone overwritten by unrelated save: got %q, want 并发写入口吻", got)
+	}
+
+	// Unicode rune limit parity: 1500 supplementary-plane emoji (3000 UTF-16 units) are accepted
+	// by both Web API and CLI; 2001 emoji are rejected by both.
+	emoji1500 := strings.Repeat("🙂", 1500)
+	emoji2001 := strings.Repeat("🙂", larkPersonalToneMax+1)
+
+	webOK, _ := json.Marshal(map[string]any{"merge_config": true, "config": map[string]any{larkPersonalToneKey: emoji1500}})
+	req = httptest.NewRequest(http.MethodPost, "/api/ext/larkx", bytes.NewReader(webOK))
+	req.SetPathValue("id", larkxID)
+	rec = httptest.NewRecorder()
+	sp.s.extConfigure(rec, req)
+	if rec.Code != http.StatusOK || h.larkPersonalTone() != emoji1500 {
+		t.Fatalf("web save 1500 emoji failed: %d len=%d", rec.Code, len([]rune(h.larkPersonalTone())))
+	}
+
+	webTooLong, _ := json.Marshal(map[string]any{"merge_config": true, "config": map[string]any{larkPersonalToneKey: emoji2001}})
+	req = httptest.NewRequest(http.MethodPost, "/api/ext/larkx", bytes.NewReader(webTooLong))
+	req.SetPathValue("id", larkxID)
+	rec = httptest.NewRecorder()
+	sp.s.extConfigure(rec, req)
+	if rec.Code != http.StatusBadRequest || h.larkPersonalTone() != emoji1500 {
+		t.Fatalf("web 2001 emoji: code=%d, preserved=%v", rec.Code, h.larkPersonalTone() == emoji1500)
+	}
+
+	if err := cliExt([]string{"do", larkxID, larkActionSetTone, "--arg", "tone=" + emoji1500}); err != nil {
+		t.Fatalf("CLI save 1500 emoji: %v", err)
+	}
+	if err := cliExt([]string{"do", larkxID, larkActionSetTone, "--arg", "tone=" + emoji2001}); err == nil {
+		t.Fatal("CLI 2001 emoji should fail")
+	}
+}
+
+func TestLarkPersonalToneStartHeaderAndReconnectReuse(t *testing.T) {
+	sp, h, f := newExtActionCLITest(t)
+	m := loadBuiltinLarkxManifest(t, h)
+
+	const remoteID = "node-lark"
+	headers := make(chan extStartHeader, 4)
+	sp.s.herdr.mu.Lock()
+	sp.s.herdr.remote[remoteID] = &Machine{
+		ID:     remoteID,
+		Name:   "mac-node",
+		Online: true,
+		conn:   &herdrConn{dial: f.dial},
+		ext: func(ctx context.Context) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				line, err := bufio.NewReader(server).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var hdr extStartHeader
+				if json.Unmarshal(line, &hdr) == nil {
+					headers <- hdr
+				}
+			}()
+			return client, nil
+		},
+	}
+	sp.s.herdr.mu.Unlock()
+
+	if _, err := h.configure(larkxID, func(x *ExtSetting) {
+		x.Enabled = true
+		x.Machine = remoteID
+		x.Chosen = true
+		x.Config = map[string]any{"region": "feishu", larkPersonalToneKey: ""}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	captureHeader := func(host *extHost) extStartHeader {
+		t.Helper()
+		r := &extRun{h: host, man: m, set: host.setting(larkxID)}
+		_ = r.session(t.Context())
+		select {
+		case hdr := <-headers:
+			return hdr
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for extStartHeader")
+			return extStartHeader{}
+		}
+	}
+
+	h1 := captureHeader(h)
+	if _, leaked := h1.Config[larkPersonalToneKey]; leaked {
+		t.Fatalf("initial extStartHeader.Config leaked personal_tone: %+v", h1.Config)
+	}
+	key1 := extKey(h1)
+
+	// Update personal_tone via CLI and simulate Hub restart reloading settings from SQLite.
+	if err := cliExt([]string{"do", larkxID, larkActionSetTone, "--arg", "tone=简短直接、少用感叹号"}); err != nil {
+		t.Fatalf("CLI set tone: %v", err)
+	}
+	reloaded := newExtHost(sp.s, sp, h.home)
+	loadBuiltinLarkxManifest(t, reloaded)
+	if got := reloaded.larkPersonalTone(); got != "简短直接、少用感叹号" {
+		t.Fatalf("reloaded tone = %q", got)
+	}
+
+	h2 := captureHeader(reloaded)
+	if _, leaked := h2.Config[larkPersonalToneKey]; leaked {
+		t.Fatalf("reconnected extStartHeader.Config leaked personal_tone: %+v", h2.Config)
+	}
+	key2 := extKey(h2)
+	if key2 != key1 {
+		t.Fatalf("extKey changed across Hub reconnect after personal_tone update: %s != %s", key2, key1)
+	}
+
+	// Verify node-side extProcs.attach reuses the existing running process without shutting it down.
+	ps := &extProcs{byID: map[string]*extProc{}}
+	existing := &extProc{
+		id:       larkxID,
+		key:      key1,
+		hdr:      h1,
+		inflight: map[string]struct{}{},
+		own:      map[string]chan extproto.Frame{},
+		quit:     make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	ps.byID[larkxID] = existing
+	got := ps.attach(t.TempDir(), h2, &lineWriter{w: &bytes.Buffer{}})
+	if got != existing {
+		t.Fatal("extProcs.attach replaced existing larkx process after personal_tone update")
+	}
+	select {
+	case <-existing.quit:
+		t.Fatal("existing larkx process was shut down on reconnect")
+	default:
 	}
 }
