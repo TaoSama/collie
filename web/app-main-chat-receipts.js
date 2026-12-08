@@ -232,7 +232,7 @@ collieApp.register(function* (shared) {
   function receiptDetailSignature(entry) {
     const r = collieDeliveryReceipts.active?.(entry)?.r || entry.receipt;
     const items = (entry.failed_items || []).map((it) => `${it.trigger_id}:${it.receipt?.state || ""}:${!!it.receipt?.retry}`).join(",");
-    return `${r?.state}:${!!r?.submitted}:${!!r?.confirmed}:${!!r?.retry}:${silentAck(entry)}:${items}`;
+    return `${!!entry.removed}:${entry.trigger_id || ""}:${entry.text || ""}:${r?.state}:${!!r?.submitted}:${!!r?.confirmed}:${!!r?.retry}:${silentAck(entry)}:${items}`;
   }
   function showReceiptDetail(entry) {
     receiptDialog.dataset.entry = entry.id || entry.client_id;
@@ -243,6 +243,10 @@ collieApp.register(function* (shared) {
     if (!receiptDialog.open) return;
     const id = receiptDialog.dataset.entry;
     const entry = entries.find((e) => e.id === id || e.client_id === id);
+    if (entry && (entry.removed || entry.receipt?.state === "removed")) {
+      receiptDialog.close?.();
+      return;
+    }
     if (entry?.receipt && receiptDetailSignature(entry) !== receiptDialog.dataset.signature) showReceiptDetail(entry);
   }
   async function onReceiptAction(ev) {

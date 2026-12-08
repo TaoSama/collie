@@ -388,7 +388,7 @@ func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) er
 	if r.Target == routerName {
 		sp.wakeRouterLoop()
 	} else if e.Role == "event" && e.Tone == "error" {
-		sp.clearRouterSendFailSummaryLocked(r.Target)
+		sp.clearRouterSendFailSummaryForLocked(r.Target, e.ID)
 	}
 	return nil
 }

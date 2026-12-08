@@ -57,6 +57,7 @@ type superView struct {
 	Workers         []*Worker                   `json:"workers"`
 	OfflineReceipts []deliveryReceipt           `json:"offline_receipts,omitempty"`
 	LateReceipts    map[string]*deliveryReceipt `json:"late_receipts,omitempty"`
+	LateSummaries   map[string]*Entry           `json:"late_summaries,omitempty"`
 	Queued          int                         `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int    `json:"queued_router"`
@@ -251,6 +252,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	v.Entries = sp.receiptEntriesLocked(es, machines, nil)
 	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
 	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
+	v.LateSummaries = sp.lateSummaryViewsLocked(time.Now(), machines)
 	v.Read = sp.mainRead
 	v.Pending = sp.pendingLocked(time.Now())
 	if v.Pending == nil {

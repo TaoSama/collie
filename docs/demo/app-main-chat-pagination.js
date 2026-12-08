@@ -88,15 +88,43 @@ collieApp.register(function* (shared) {
       const mine = shared.pendingSays[i];
       if (have.has(mine.id) || clients.has(mine.client_id)) shared.pendingSays.splice(i, 1);
     }
+    const lateSummaries = shared.sup.late_summaries;
+    if (lateSummaries) {
+      updateHistoricalEntries((e) => {
+        const updated = lateSummaries[e.id];
+        return updated && updated !== e ? updated : e;
+      });
+    }
     const late = shared.sup.late_receipts;
     if (late) {
+      const lateValues = Object.values(late);
       updateHistoricalEntries((e) => {
         const receipt = late[e.id];
-        if (!receipt?.trigger_id || receipt.entry_id !== e.id || receipt === e.receipt) return e;
-        const state = e.receipt?.state;
-        const pending = state === "unknown" || state === "sending" || state === "queued" || state === "offline";
-        return receiptAttemptIsNewer(receipt, e) || (receipt.trigger_id === e.trigger_id && pending)
-          ? { ...e, trigger_id: receipt.trigger_id, receipt } : e;
+        if (receipt?.trigger_id && receipt.entry_id === e.id && receipt !== e.receipt) {
+          const state = e.receipt?.state;
+          const pending = state === "unknown" || state === "sending" || state === "queued" || state === "offline";
+          if (receiptAttemptIsNewer(receipt, e) || (receipt.trigger_id === e.trigger_id && pending)) {
+            return { ...e, trigger_id: receipt.trigger_id, receipt };
+          }
+        }
+        if (Array.isArray(e.failed_items) && e.failed_items.length) {
+          let changed = false;
+          const items = e.failed_items.map((it) => {
+            const lr = (it.entry_id && late[it.entry_id]) || lateValues.find((r) => r?.trigger_id && r.trigger_id === it.trigger_id);
+            if (!lr || lr === it.receipt || (lr.trigger_id !== it.trigger_id && !receiptAttemptIsNewer(lr, it))) return it;
+            if (lr.trigger_id === it.receipt?.trigger_id && lr.state === it.receipt?.state && !!lr.retry === !!it.receipt?.retry && lr.confirmed === it.receipt?.confirmed) return it;
+            changed = true;
+            return { ...it, receipt: lr };
+          });
+          if (changed) {
+            const active = items.filter((it) => it.receipt?.state === "unknown" || it.receipt?.state === "failed");
+            const next = active[active.length - 1];
+            return next
+              ? { ...e, trigger_id: next.trigger_id, receipt: next.receipt, failed_items: items }
+              : { ...e, failed_items: items, receipt: items[items.length - 1]?.receipt || e.receipt };
+          }
+        }
+        return e;
       });
     }
     if (older.some((e) => e.silent_ack) || historyWindow?.entries.some((e) => e.silent_ack)) {
