@@ -41,7 +41,7 @@ function makePanelRenderCtx(ctx, overrides = {}) {
     leaderDetailHTML: () => "",
     leaderListHTML: () => "",
     setLeaderDetail: () => false,
-    taskGoals: () => null,
+    taskGoals: () => ({ count: null, html: "" }),
     taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} },
     window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
     globalThis: ctx,

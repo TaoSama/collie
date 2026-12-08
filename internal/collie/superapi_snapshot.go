@@ -65,8 +65,11 @@ type superView struct {
 	WorkerTitle  string `json:"worker_title,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
 	Workbench bool `json:"workbench"`
-	// Topics lists the main chat's topics (topics.go).
-	Topics []topicView `json:"topics,omitempty"`
+	// TopicsGoals is always true in snapshots so already-open pre-upgrade
+	// browser tabs keep topics and goals visible until refreshed; Topics lists
+	// the main chat's topics (topics.go).
+	TopicsGoals bool        `json:"topics_goals,omitempty"`
+	Topics      []topicView `json:"topics,omitempty"`
 	// Follow: the next time Collie set itself to look at something again.
 	Follow *followView `json:"follow,omitempty"`
 }
@@ -253,7 +256,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
 	}
-	v.Topics = sp.topicViewsLocked(v.Pending)
+	v.TopicsGoals, v.Topics = true, sp.topicViewsLocked(v.Pending)
 	v.Pinned = sp.pinnedLocked()
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}

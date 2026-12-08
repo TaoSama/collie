@@ -133,10 +133,13 @@
       }).join("");
   }
 
-  // goals: the 目标 tab's count, first, while topics and goals are on.
+  // goals: the 目标 tab's count, always shown first.
   function tabsHTML(tab, activeCount, doneCount, goals) {
-    const tabs = [["active", tx("task.tabActive", "进行中"), activeCount], ["done", tx("task.tabDone", "今日完成"), doneCount]];
-    if (goals) tabs.unshift(["goals", tx("task.tabGoals", "目标"), goals.count]);
+    const tabs = [
+      ["goals", tx("task.tabGoals", "目标"), goals?.count ?? null],
+      ["active", tx("task.tabActive", "进行中"), activeCount],
+      ["done", tx("task.tabDone", "今日完成"), doneCount],
+    ];
     return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="${tx("task.tabsAria", "任务视图")}">
       ${tabs.map(([key, label, count]) => {
         const selected = tab === key;

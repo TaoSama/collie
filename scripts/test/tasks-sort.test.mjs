@@ -35,7 +35,7 @@ function panelContext({
     leaderDetailHTML: () => "",
     leaderListHTML: () => "",
     setLeaderDetail: () => false,
-    taskGoals: () => null,
+    taskGoals: () => ({ count: null, html: "" }),
     taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} },
     window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
     collieTaskDelivery: ctx.window.collieTaskDelivery,
@@ -382,7 +382,7 @@ test("decision freshness reconciles add, resolve, in-flight race, and worker dia
   const nextFreshness = () => ++seq;
   const racePanel = vm.createContext({
     leaderDetailHTML: () => "", leaderListHTML: () => "", setLeaderDetail: () => false,
-    taskGoals: () => null, taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", syncControls() {} },
+    taskGoals: () => ({ count: null, html: "" }), taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", syncControls() {} },
     window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
     collieTaskDelivery: ctx.window.collieTaskDelivery, ico: ctx.window.collieIcons.svg,
     document: {}, setInterval: () => {}, AbortSignal, TASK_REFRESH_MS: 10000,
