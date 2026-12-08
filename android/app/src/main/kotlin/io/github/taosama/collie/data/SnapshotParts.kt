@@ -56,10 +56,14 @@ data class SnapshotParts(
                 taskTitle = task?.title ?: leader?.title.orEmpty(),
             )
         }
+        val workerStatusByPane = workers
+            .filter { it.matchedPane && it.pane.isNotBlank() && it.status.isNotBlank() }
+            .sortedBy { it.createdAt ?: Instant.MIN }
+            .associateBy({ it.pane }, { it.status })
         return Dashboard(
             pending = pendingWithTask,
             blocked = blockedPanes(
-                panes, nodes, tasks, asks, asksFetchedAt, activity.optJSONObject("dialogs"),
+                panes, workerStatusByPane, nodes, tasks, asks, asksFetchedAt, activity.optJSONObject("dialogs"),
                 (lastGoodState ?: paneState)?.optJSONObject("observed_dialogs"),
             ),
             tasks = tasks,
@@ -104,15 +108,18 @@ private fun pendingDecisions(payload: JSONObject?): List<PendingDecision> =
 
 private fun blockedPanes(
     panes: List<JSONObject>,
+    workerStatusByPane: Map<String, String>,
     nodes: List<NodeItem>,
     tasks: List<TaskItem>,
     asks: Map<String, JSONObject>,
     asksFetchedAt: Instant?,
     dialogActivity: JSONObject?,
     observedDialogs: JSONObject?,
-): List<BlockedPane> = panes.filter {
+): List<BlockedPane> = panes.filter { pane ->
     // Mirrors web panePrompts(): blocked agents that are not quiet asks; archived panes still count.
-    it.string("status") == "blocked" && !it.optBoolean("quiet_ask")
+    // Reuse the matched worker's unified projection so a newer super frame overrides a stale pane status.
+    val status = workerStatusByPane[pane.string("pane_id")]
+    if (status != null) status == "blocked" else isBlockingAgent(pane)
 }.map { pane ->
     val id = pane.string("pane_id")
     val dialog = dialogActivity?.optJSONObject(id)?.takeUnless { it.optBoolean("done") }
@@ -267,7 +274,7 @@ internal fun observeStateDialogs(
     val previous = previousState?.optJSONObject("observed_dialogs")
     val observed = JSONObject()
     for (pane in state.objects("agents")) {
-        if (pane.string("status") != "blocked" || pane.optBoolean("archived") || pane.optBoolean("quiet_ask")) continue
+        if (!isBlockingAgent(pane) || pane.optBoolean("archived")) continue
         val id = pane.string("pane_id")
         if (id.isBlank()) continue
         val prior = previous?.optJSONObject(id)

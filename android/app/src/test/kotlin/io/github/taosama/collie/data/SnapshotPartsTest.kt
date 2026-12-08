@@ -143,6 +143,98 @@ class SnapshotPartsTest {
     }
 
     @Test
+    fun statusAndQuietAskPairByFresherFrameAndPreserveUnmatchedPanes() {
+        val t1 = now.minusSeconds(10)
+        val t2 = now
+        val memory = json("""
+            {
+              "files": [{"name": "tasks/check.md", "text": "# Check"}],
+              "followup": {"tasks/check.md": {"worker": "reviewer", "worker_created": "2026-12-03T08:00:00Z"}}
+            }
+        """)
+        val staleBlockedState = json("""
+            {
+              "ok": true,
+              "agents": [
+                {"name": "reviewer", "pane_id": "worker:1", "session": "s1", "status": "blocked", "quiet_ask": false},
+                {"name": "external", "pane_id": "other:2", "status": "blocked", "quiet_ask": false}
+              ]
+            }
+        """)
+        // Newer super with quiet_ask=true clears stale non-quiet blocked worker without hiding unrelated panes.
+        val quietSuper = json("""
+            {"workers": [
+              {"name": "reviewer", "pane_id": "worker:1", "session": "s1", "status": "blocked", "quiet_ask": true, "created_at": "2026-12-03T08:00:00Z"}
+            ]}
+        """)
+        val quietProjection = SnapshotParts(
+            state = staleBlockedState,
+            memory = memory,
+            superView = quietSuper,
+            pendingFetchedAt = t2,
+            stateFetchedAt = t1,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals("work", quietProjection.tasks.single().status)
+        assertEquals(listOf("other:2"), quietProjection.blocked.map { it.id })
+
+        // Newer super escalating from quiet_ask=true to real blocked (quiet_ask=false) uses super's pair.
+        val staleQuietState = json("""
+            {"ok": true, "agents": [
+              {"name": "reviewer", "pane_id": "worker:1", "session": "s1", "status": "blocked", "quiet_ask": true}
+            ]}
+        """)
+        val escalatedSuper = json("""
+            {"workers": [
+              {"name": "reviewer", "pane_id": "worker:1", "session": "s1", "status": "blocked", "quiet_ask": false, "created_at": "2026-12-03T08:00:00Z"}
+            ]}
+        """)
+        val escalated = SnapshotParts(
+            state = staleQuietState,
+            memory = memory,
+            superView = escalatedSuper,
+            pendingFetchedAt = t2,
+            stateFetchedAt = t1,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals("wait", escalated.tasks.single().status)
+        assertEquals(listOf("worker:1"), escalated.blocked.map { it.id })
+
+        // Blank pane status falls back to super's (status, quiet_ask) pair instead of mixing pane.quiet_ask.
+        val blankPaneState = json("""
+            {"ok": true, "agents": [
+              {"name": "reviewer", "pane_id": "worker:1", "session": "s1", "status": "", "quiet_ask": false}
+            ]}
+        """)
+        val blankPaneFallback = SnapshotParts(
+            state = blankPaneState,
+            memory = memory,
+            superView = quietSuper,
+            pendingFetchedAt = t1,
+            stateFetchedAt = t2,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals("work", blankPaneFallback.tasks.single().status)
+        assertTrue(blankPaneFallback.blocked.isEmpty())
+
+        // Session mismatch on the same pane_id does not let a worker override an unrelated pane.
+        val mismatchedSessionSuper = json("""
+            {"workers": [
+              {"name": "reviewer", "pane_id": "worker:1", "session": "s2", "status": "working", "created_at": "2026-12-03T08:00:00Z"}
+            ]}
+        """)
+        val mismatched = SnapshotParts(
+            state = staleBlockedState,
+            memory = memory,
+            superView = mismatchedSessionSuper,
+            pendingFetchedAt = t2,
+            stateFetchedAt = t1,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals(listOf("worker:1", "other:2"), mismatched.blocked.map { it.id })
+    }
+
+    @Test
     fun tasksMatchCurrentWorkersByGenerationAndDeliveriesByExactPath() {
         val taskData = json("""
             {

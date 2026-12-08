@@ -218,4 +218,120 @@ class TaskSortTest {
         ).project(now)
         assertEquals(listOf("tasks/z.md", "tasks/a.md", "tasks/m.md"), quiet.tasks.map { it.path })
     }
+
+    @Test
+    fun fresherSuperWorkingOverridesStaleBlockedStateWithoutMisreportingWaitOrPinning() {
+        val memory = JSONObject(
+            """
+            {
+              "files": [
+                {"name": "tasks/old-work.md", "text": "# Old Work\n- w-run"},
+                {"name": "tasks/newer-idle.md", "text": "# Newer Idle"}
+              ],
+              "followup": {
+                "tasks/old-work.md": {"status": "active", "worker": "w-run", "worker_created": "2026-12-08T09:00:00Z", "created_at": "2026-12-08T09:00:00Z"},
+                "tasks/newer-idle.md": {"status": "active", "created_at": "2026-12-08T10:00:00Z"}
+              }
+            }
+            """.trimIndent(),
+        )
+        val staleBlockedState = JSONObject(
+            """
+            {
+              "ok": true,
+              "agents": [
+                {"pane_id": "p:1", "name": "w-run", "status": "blocked", "quiet_ask": false, "machine": ""}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val freshWorkingSuper = JSONObject(
+            """
+            {
+              "pending": [],
+              "workers": [
+                {"name": "w-run", "pane_id": "p:1", "status": "working", "quiet_ask": false, "created_at": "2026-12-08T09:00:00Z", "ended": false}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val t1 = Instant.parse("2026-12-08T11:00:01Z")
+        val t2 = Instant.parse("2026-12-08T11:00:02Z")
+        val t3 = Instant.parse("2026-12-08T11:00:03Z")
+
+        // New super (t2) + stale state (t1): worker is running, not wait, not pinned, 0 blocked.
+        val superNewer = SnapshotParts(
+            memory = memory,
+            superView = freshWorkingSuper,
+            state = staleBlockedState,
+            pendingFetchedAt = t2,
+            stateFetchedAt = t1,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals(listOf("tasks/newer-idle.md", "tasks/old-work.md"), superNewer.tasks.map { it.path })
+        assertEquals("work", superNewer.tasks.first { it.path == "tasks/old-work.md" }.status)
+        assertEquals(t2, superNewer.tasks.first { it.path == "tasks/old-work.md" }.statusFetchedAt)
+        assertEquals(emptyList<String>(), superNewer.blocked.map { it.id })
+        assertEquals(0, superNewer.statusCounts().awaitingReply)
+
+        // Failed state falling back to stale lastGoodState (t1) with newer super (t2): same result.
+        val failedState = SnapshotParts(
+            memory = memory,
+            superView = freshWorkingSuper,
+            state = JSONObject("""{"ok": false, "agents": []}"""),
+            lastGoodState = staleBlockedState,
+            pendingFetchedAt = t2,
+            stateFetchedAt = t1,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals(listOf("tasks/newer-idle.md", "tasks/old-work.md"), failedState.tasks.map { it.path })
+        assertEquals("work", failedState.tasks.first { it.path == "tasks/old-work.md" }.status)
+        assertEquals(emptyList<String>(), failedState.blocked.map { it.id })
+
+        // New state (t3) reporting blocked overrides older super (t2) reporting working: wait & pinned.
+        val stateNewerBlocked = SnapshotParts(
+            memory = memory,
+            superView = freshWorkingSuper,
+            state = staleBlockedState,
+            pendingFetchedAt = t2,
+            stateFetchedAt = t3,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals(listOf("tasks/old-work.md", "tasks/newer-idle.md"), stateNewerBlocked.tasks.map { it.path })
+        assertEquals("wait", stateNewerBlocked.tasks.first { it.path == "tasks/old-work.md" }.status)
+        assertEquals(listOf("p:1"), stateNewerBlocked.blocked.map { it.id })
+
+        // New state (t3) reporting working overrides older super (t2) reporting blocked: work & unpinned.
+        val staleBlockedSuper = JSONObject(
+            """
+            {
+              "pending": [],
+              "workers": [
+                {"name": "w-run", "pane_id": "p:1", "status": "blocked", "quiet_ask": false, "created_at": "2026-12-08T09:00:00Z", "ended": false}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val freshWorkingState = JSONObject(
+            """
+            {
+              "ok": true,
+              "agents": [
+                {"pane_id": "p:1", "name": "w-run", "status": "working", "quiet_ask": false, "machine": ""}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val stateNewerWorking = SnapshotParts(
+            memory = memory,
+            superView = staleBlockedSuper,
+            state = freshWorkingState,
+            pendingFetchedAt = t2,
+            stateFetchedAt = t3,
+            tasksFetchedAt = t2,
+        ).project(now)
+        assertEquals(listOf("tasks/newer-idle.md", "tasks/old-work.md"), stateNewerWorking.tasks.map { it.path })
+        assertEquals("work", stateNewerWorking.tasks.first { it.path == "tasks/old-work.md" }.status)
+        assertEquals(emptyList<String>(), stateNewerWorking.blocked.map { it.id })
+    }
 }

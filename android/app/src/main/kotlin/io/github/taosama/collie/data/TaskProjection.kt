@@ -11,7 +11,17 @@ internal data class WorkerSnapshot(
     val status: String,
     val ended: Boolean,
     val statusFetchedAt: Instant?,
+    val matchedPane: Boolean = false,
 )
+
+internal fun effectiveAgentStatus(status: String, quietAsk: Boolean): String =
+    if (status == "blocked" && quietAsk) "working" else status
+
+internal fun isBlockingAgent(payload: JSONObject): Boolean =
+    effectiveAgentStatus(payload.string("status"), payload.optBoolean("quiet_ask")) == "blocked"
+
+private fun preferWorkerStatus(workerFetchedAt: Instant?, paneFetchedAt: Instant?): Boolean =
+    workerFetchedAt != null && (paneFetchedAt == null || workerFetchedAt.isAfter(paneFetchedAt))
 
 internal fun worker(
     payload: JSONObject,
@@ -35,16 +45,23 @@ internal fun worker(
         else -> ""
     }
     val paneStatus = pane.string("status")
-    val status = paneStatus.ifBlank { payload.string("status") }
-    val quietAsk = (pane ?: payload).optBoolean("quiet_ask")
+    val workerStatus = payload.string("status")
+    val usePane = paneStatus.isNotBlank() &&
+        (workerStatus.isBlank() || !preferWorkerStatus(workerFetchedAt, paneFetchedAt))
+    val status = if (usePane) {
+        effectiveAgentStatus(paneStatus, pane?.optBoolean("quiet_ask") == true)
+    } else {
+        effectiveAgentStatus(workerStatus, payload.optBoolean("quiet_ask"))
+    }
     return WorkerSnapshot(
         name = name,
         pane = pane.string("pane_id").ifBlank { id },
         createdAt = payload.instant("created_at"),
         machineId = machineId,
-        status = if (status == "blocked" && quietAsk) "working" else status,
+        status = status,
         ended = ended,
-        statusFetchedAt = if (paneStatus.isNotBlank()) paneFetchedAt else workerFetchedAt,
+        statusFetchedAt = if (usePane) paneFetchedAt else workerFetchedAt,
+        matchedPane = pane != null,
     )
 }
 
