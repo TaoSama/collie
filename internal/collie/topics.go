@@ -77,6 +77,15 @@ func (sp *Super) replyTopicLocked(topic, reID string) string {
 	return sp.topicOfLocked(reID)
 }
 
+// sayTopicLocked is the topic of the human's message: the quoted message's
+// topic wins over an explicit topic so cross-topic quotes stay on their chain.
+func (sp *Super) sayTopicLocked(topic, reID string) string {
+	if reTopic := sp.topicOfLocked(reID); reTopic != "" {
+		return reTopic
+	}
+	return cleanTopic(topic)
+}
+
 // recentTopicsLocked lists the topics used since `since`, newest first.
 func (sp *Super) recentTopicsLocked(since time.Time, max int) []string {
 	var out []string

@@ -26,6 +26,10 @@ collieApp.register(function* (shared) {
       mine.id = r.entry;
       if (r.topic) mine.topic = r.topic;
       mine.receipt = { state: "queued", received: new Date().toISOString() };
+      if (mine._flashOnAck && mine.id) {
+        mine._flashOnAck = false;
+        if (typeof shared.flashEntry !== "undefined") shared.flashEntry = { id: mine.id, until: Date.now() + 1600 };
+      }
     } catch (err) {
       mine.pending = false;
       const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
@@ -37,18 +41,29 @@ collieApp.register(function* (shared) {
     }
     (0, shared.renderSide)();
     (0, shared.renderSuper)(renderOptions);
+    if (mine.id && typeof shared.flashEntry !== "undefined" && shared.flashEntry?.id === mine.id && shared.flashEntry.until > Date.now()) {
+      const hit = document.querySelector?.(`#super-thread .msg[data-id="${CSS.escape(mine.id)}"]`);
+      if (hit && typeof shared.replayClass === "function") (0, shared.replayClass)(hit, "flash");
+    }
   }
 
   async function sendSuper(text, re, ready = text, attachmentMachine, restore = null, opts = {}) {
     const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
     const isPick = typeof opts === "boolean" ? opts : !!opts?.pick;
     const answer = typeof opts === "object" && opts !== null ? !!opts.answer : false;
+    const explicitTopic = typeof opts === "object" && opts !== null ? (opts.topic || "") : "";
+    const clearCrossTopic = typeof opts === "object" && opts !== null ? !!opts.clearCrossTopic : false;
     typing?.beforeSend(isPick);
     // The hub fills its defaults in, except files must follow the machine that has them.
     const t = (0, shared.targetNow)(), p = shared.target || {};
     const { model, effort } = (0, shared.modelNow)(t);
     const asAnswer = !!(answer && re?.entry);
+    const entries = re?.entry && !re?.topic && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
+    const reEntry = re?.entry ? entries.find((x) => x.id === re.entry) : null;
+    const reTopic = re?.topic || (reEntry ? (reEntry.topic || globalThis.collieTopics?.effectiveTopics?.(entries).get(reEntry) || "") : "");
+    const topic = reTopic || explicitTopic || "";
     const body = { re: re?.entry || "",
+      ...(topic ? { topic } : {}),
       ...(asAnswer ? { answer: true } : {}),
       ...(isPick ? { pick: true } : {}),
       machine: attachmentMachine ?? ("machine" in p ? (t.machine || "local") : ""),
@@ -56,10 +71,10 @@ collieApp.register(function* (shared) {
       model: "model" in p || "kind" in p ? model : "",
       effort: "effort" in p || "kind" in p ? effort : "",
       ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
-    const entries = re?.entry && !re?.topic && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
-    const reEntry = re?.entry ? entries.find((x) => x.id === re.entry) : null;
-    const topic = re?.topic || (reEntry ? (reEntry.topic || globalThis.collieTopics?.effectiveTopics?.(entries).get(reEntry) || "") : "");
-    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), body, receipt: { state: "sending" } };
+    const curFilter = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
+    const crossCleared = !!(clearCrossTopic && curFilter && topic !== curFilter);
+    if (crossCleared && typeof shared.clearTopicFilter === "function") shared.clearTopicFilter({ render: false });
+    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), ...(crossCleared ? { _flashOnAck: true } : {}), body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
       if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
@@ -175,7 +190,8 @@ collieApp.register(function* (shared) {
     owner.reply = null;
     shared.drawReply(owner);
     try {
-      await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined);
+      const activeTopic = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
+      await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: activeTopic, clearCrossTopic: true });
     } catch (err) {
       owner.reply ||= re;
       if ((0, shared.superDraft)() === owner) shared.drawReply(owner);

@@ -70,7 +70,7 @@ func (s *Server) saveLeaderSetting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, next)
 }
 
-func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine, re, clientID, primitive, body string) {
+func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine, re, topic, clientID, primitive, body string) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
@@ -87,9 +87,13 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if clientID != "" {
-		var prior string
-		if err := sp.db.QueryRow(`SELECT id FROM entries WHERE data->>'client_id'=? AND thread=? ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&prior); err == nil {
-			writeJSON(w, http.StatusOK, map[string]string{"entry": prior})
+		var prior, priorTopic string
+		if err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'topic', '') FROM entries WHERE data->>'client_id'=? AND thread=? AND data->>'role'='user' ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&prior, &priorTopic); err == nil {
+			resp := map[string]string{"entry": prior}
+			if priorTopic != "" {
+				resp["topic"] = priorTopic
+			}
+			writeJSON(w, http.StatusOK, resp)
 			return
 		} else if err != sql.ErrNoRows {
 			queuedWriteError(w, err)
@@ -97,8 +101,9 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 		}
 	}
 	now := time.Now()
-	mine := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: sp.sayQuoteLocked(re), ClientID: clientID}
-	card := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, At: now}
+	mineTopic := sp.sayTopicLocked(topic, re)
+	mine := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: sp.sayQuoteLocked(re), ClientID: clientID, Topic: mineTopic}
+	card := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, At: now, Topic: mineTopic}
 	var err error
 	switch {
 	case !sp.leaders.settings.Enabled:
@@ -123,7 +128,11 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 		queuedWriteError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"entry": mine.ID})
+	resp := map[string]string{"entry": mine.ID}
+	if mine.Topic != "" {
+		resp["topic"] = mine.Topic
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) stopLeader(w http.ResponseWriter, r *http.Request) {

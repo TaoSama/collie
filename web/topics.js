@@ -371,8 +371,9 @@
     const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
     return `<div class="pt-run-meta">${cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${esc(tx("topic.countItems", "{n} 条", { n }))}${link}</div>`;
   }
-  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML }) {
+  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML, pinIds, replyOpts, workerLinks, receiptHTML, allEntries }) {
     let html = "", prevId = "";
+    const optList = allEntries || entries || [];
     for (const e of entries || []) {
       if (e.role === "event") {
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
@@ -383,7 +384,17 @@
       const pid = e.re?.entry || "";
       const attr = pid ? `href="#" data-goto="${esc(pid)}"` : "";
       const quote = e.re && (!pid || pid !== prevId) ? quoteLine(e.re, attr) : "";
-      html += talkHTML(e, { quote, selectable: true });
+      const pinned = !!(pinIds && e.id && pinIds.has(e.id));
+      const optIdx = optList.indexOf(e);
+      const opts = replyOpts && e.role === "collie" && (e.options?.length || e.check) ? replyOpts(e, optIdx >= 0 ? optIdx : (entries || []).indexOf(e), "run") : "";
+      const workers = workerLinks && e.role === "collie" ? workerLinks(e) : [];
+      const receipt = receiptHTML && e.role === "user" ? receiptHTML(e) : "";
+      const extra = {};
+      if (pinned) extra.pinned = true;
+      if (opts) extra.opts = opts;
+      if (workers.length) extra.workers = workers;
+      if (receipt) extra.receipt = receipt;
+      html += talkHTML(e, { quote, selectable: true, ...extra });
       prevId = e.id || "";
     }
     return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;

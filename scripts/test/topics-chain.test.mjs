@@ -150,12 +150,14 @@ test("topic reader quote button persists topic across close, dismisses on narrow
   const thread = new El("div"), composer = new El("form"), pendingWrap = new El("div"), superInput = new El("textarea");
   const reDraft = new El("div"), paneReDraft = new El("div"), xReDraft = new El("div"), runReDraft = new El("div");
   const receiptDialog = new El("dialog"), receiptBanner = new El("div");
-  const runView = new El("aside"), runThread = new El("div"), runBody = new El("div"), runTitle = new El("div"), runComposer = new El("form"), taskPanel = new El("div");
+  const runView = new El("aside"), runThread = new El("div"), runBody = new El("div"), runTitle = new El("div"), runComposer = new El("form"), runInput = new El("textarea"), taskPanel = new El("div");
   app.id = "app"; vCollie.id = "v-collie"; thread.id = "super-thread"; pendingWrap.id = "pending-wrap";
   composer.id = "super-composer"; runView.id = "run-view"; runView.hidden = true; runThread.id = "run-thread"; taskPanel.hidden = true;
-  const draftState = { reply: null };
+  const draftState = { reply: null }, runDraftState = { reply: null };
   composer._selectDraft = () => draftState;
   composer._saveDraft = () => {};
+  runComposer._selectDraft = () => runDraftState;
+  runComposer._saveDraft = () => {};
   viewer.append(thread); composer.append(pendingWrap); vCollie.append(viewer, composer);
   body.append(app, vCollie, runView, taskPanel);
 
@@ -164,7 +166,7 @@ test("topic reader quote button persists topic across close, dismisses on narrow
     "#super-composer": composer, "#super-input": superInput, "#re-draft": reDraft,
     "#pane-re-draft": paneReDraft, "#x-re-draft": xReDraft, "#run-re-draft": runReDraft,
     "#receipt-dialog": receiptDialog, "#receipt-banner": receiptBanner,
-    "#run-view": runView, "#run-thread": runThread, "#run-body": runBody, "#run-title": runTitle, "#run-composer": runComposer, "#task-panel": taskPanel,
+    "#run-view": runView, "#run-thread": runThread, "#run-body": runBody, "#run-title": runTitle, "#run-composer": runComposer, "#run-input": runInput, "#task-panel": taskPanel,
   };
   const allEntries = [
     { id: "e1", role: "collie", text: "选哪项？", options: ["方案A", "方案B"], topic: "开关方案", at: "2026-12-08T01:00:00Z" },
@@ -273,6 +275,7 @@ test("topic reader quote button persists topic across close, dismisses on narrow
   };
   win.window = win;
   vm.runInNewContext(readWeb("app-topics.js"), win);
+  vm.runInNewContext(readWeb("app-topic-reader.js"), win);
   vm.runInNewContext(readWeb("app-main-chat-receipts.js"), win);
   const gens = mods.map((fn) => fn(shared));
   for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
@@ -316,28 +319,32 @@ test("topic reader quote button persists topic across close, dismisses on narrow
   assert.equal(runBody.scrollTop, 123);
   assert.deepEqual(flashed, ["e2", "flash"]);
 
-  // 4. On narrow screen, clicking .re-btn for history-only e0 dismisses reader and keeps draft.reply.topic!
+  // 4. On narrow screen, clicking .re-btn for history-only e0 stays inside topic reader (#run-composer visible) and keeps runDraft.reply.topic!
   narrow = true;
+  assert.equal(runComposer.hidden, false, "topic reader keeps #run-composer visible for direct replies");
   const reBtn = {
     dataset: { re: "e0" },
     closest: (s) => s === ".re-btn[data-re]" ? reBtn : s === "#run-thread" ? runThread : null,
   };
   fireClick(reBtn, false);
-  assert.equal(dismissed, 1, "narrow viewport dismisses full-screen topic reader to reveal composer");
-  assert.equal(runView.classList.contains("is-topic"), false);
-  assert.equal(shared.topicReaderEntries.length, 0);
-  assert.equal(draftState.reply?.entry, "e0");
-  assert.equal(draftState.reply?.topic, "开关方案");
+  assert.equal(dismissed, 0, "clicking quote inside topic reader stays in panel without dismissing");
+  assert.equal(runView.classList.contains("is-topic"), true);
+  assert.equal(shared.topicReaderEntries.length, 5);
+  assert.equal(runDraftState.reply?.entry, "e0");
+  assert.equal(runDraftState.reply?.topic, "开关方案");
+  assert.equal(runReDraft.hidden, false);
 
-  // 5. Sending with that draft.reply AFTER reader is closed keeps optimistic .mine visible under topic filter,
-  // AND replacing it with the confirmed server entry (same client_id, topic from Hub) stays visible too.
-  shared.pendingSays.push({ id: "", _k: "l9", client_id: "cid-1", role: "user", text: "追问历史", re: draftState.reply, topic: draftState.reply.topic, pending: true });
+  // 5. Sending with that reply keeps optimistic .mine visible under topic filter AND live-syncs into #run-thread,
+  // and replacing it with the confirmed server entry (same client_id, topic from Hub) stays visible in both.
+  shared.pendingSays.push({ id: "", _k: "l9", client_id: "cid-1", role: "user", text: "追问历史", re: runDraftState.reply, topic: runDraftState.reply.topic, pending: true });
   shared.renderSuper();
   assert.deepEqual(visibleIds(), ["e1", "e2", "e3", "e4", "(pending)"], "optimistic bubble quoting historical e0 stays visible under single-topic filter");
+  assert.match(runThread.innerHTML, /追问历史/, "topic reader live-syncs optimistic reply");
 
   // Simulate SSE confirmation frame removing pendingSays entry and inserting Hub-persisted e99.
   shared.pendingSays.length = 0;
   allEntries.push({ id: "e99", client_id: "cid-1", role: "user", text: "追问历史", re: { entry: "e0", who: "Collie", text: "历史原问" }, topic: "开关方案", at: "2026-12-08T01:06:00Z" });
   shared.renderSuper();
   assert.deepEqual(visibleIds(), ["e1", "e2", "e3", "e4", "e99"], "confirmed server entry stays visible under single-topic filter after replacing optimistic bubble");
+  assert.match(runThread.innerHTML, /data-id="e99"/, "topic reader replaces optimistic bubble with confirmed entry");
 });

@@ -31,6 +31,28 @@
 .pt-hide { display: none !important; }
 .ptx-nowash .pt-washes, .ptx-nowash .pt-wash, .ptx-nowash #super-thread > .pt-seg { display: none !important; }
 
+/* Plan A: box-top topic destination strip inside #super-composer .cbox, plus quote-row topic tag. */
+.topic-draft {
+  display: flex; align-items: center; gap: 7px; padding: 6px 14px;
+  border-radius: calc(18px * var(--round) - var(--bw)) calc(18px * var(--round) - var(--bw)) 0 0;
+  background: color-mix(in srgb, var(--tc) 10%, var(--bg));
+  border-bottom: var(--bw) solid color-mix(in srgb, var(--tc) 20%, var(--line));
+  font-size: var(--fs-small); color: color-mix(in srgb, var(--tc) 82%, var(--fg)); min-width: 0;
+}
+.topic-draft[hidden] { display: none; }
+.topic-draft-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); }
+.topic-draft-sub { flex: none; font-size: var(--fs-tiny); color: var(--t-meta); white-space: nowrap; }
+.re-draft .re-topic {
+  flex: 0 1 auto; min-width: 0; max-width: min(44%, 148px);
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--tc) 13%, var(--bg));
+  color: color-mix(in srgb, var(--tc) 84%, var(--fg));
+  font-size: var(--fs-tiny); font-weight: var(--fw-medium); white-space: nowrap;
+}
+.re-draft .re-topic-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.re-draft .re-topic[hidden] { display: none; }
+
 /* A topic or a goal file read beside the chat (the run pane). */
 .topics-on #run-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pt-run-meta { font-size: var(--fs-small); line-height: 1.6; color: var(--t-meta); padding: 2px 0 14px; }
