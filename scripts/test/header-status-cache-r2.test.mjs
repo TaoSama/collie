@@ -22,7 +22,7 @@ function createAsyncLocks() {
   };
 }
 
-function loadTab({ storage, locks = null, nowFn = () => Date.now(), api = async () => ({ slots: [] }), onStorageOp = null } = {}) {
+function loadTab({ storage, locks = null, nowFn = () => Date.now(), randFn = () => Math.random(), api = async () => ({ slots: [] }), onStorageOp = null } = {}) {
   const cacheSrc = readFileSync(new URL("../../web/app-header-status-cache.js", import.meta.url), "utf8");
   const src = readFileSync(new URL("../../web/app-header-status.js", import.meta.url), "utf8");
   const rendererSrc = readFileSync(new URL("../../web/header_status.js", import.meta.url), "utf8");
@@ -66,6 +66,7 @@ function loadTab({ storage, locks = null, nowFn = () => Date.now(), api = async 
     addEventListener() {}, BroadcastChannel: undefined,
     history: { state: {}, replaceState() {}, back() {} }, matchMedia: () => ({ matches: false }),
     CSS: { escape: (s) => String(s) }, URLSearchParams, Date: FakeDate,
+    Math: Object.assign(Object.create(Math), { random: () => randFn() }),
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0,
   };
   sandbox.globalThis = sandbox;
@@ -302,4 +303,114 @@ test("R3 non-secure HTTP (no navigator.locks) preserves Tab B fresh 86% across e
   assert.equal(tabC3.lastHTML.includes("86%"), true);
   assert.equal(cacheVals(storage3).length, 1);
   assert.equal(getCacheRaw(storage3).includes("86%"), true);
+});
+
+test("R4 P1-1 quota-full write failure preserves existing valid cache and frees only expired entries to retry", async () => {
+  const savedAt = 1_760_000_000_000;
+  const now = savedAt + 60_000;
+
+  // Subcase A: valid 82% stored; store.set fails (both explicit false and silent-drop undefined) -> 82% stays!
+  for (const returnFalse of [true, false]) {
+    const storage = new Map([
+      ["header-status-auth-gen", JSON.stringify("g-quota")],
+      ["header-status-cache.old-82", JSON.stringify({ v: 2, authGen: "g-quota", savedAt, slot: slotWith(82) })],
+    ]);
+    const tabA = loadTab({ storage, locks: null, nowFn: () => now, api: async () => ({ slots: [slotWith(86)] }) });
+    tabA.shared.store.set = () => (returnFalse ? false : undefined);
+
+    await tabA.exports.fetchHeaderStatus({ fresh: true });
+    assert.equal(tabA.lastHTML.includes("86%"), true, "current tab still renders live 86%");
+    assert.equal(cacheVals(storage).length, 1, "must NOT delete valid 82% when new write fails");
+    assert.equal(getCacheRaw(storage).includes("82%"), true);
+
+    const tabB = loadTab({ storage, locks: null, nowFn: () => now, api: () => new Promise(() => {}) });
+    tabB.exports.fetchHeaderStatus();
+    assert.equal(tabB.lastHTML.includes("82%"), true, "cold tab still hydrates 82%");
+  }
+
+  // Subcase B: expired 82% fills quota -> deleting expired frees space -> retry persists 86%.
+  const expNow = savedAt + 35 * 60_000;
+  const storageExp = new Map([
+    ["header-status-auth-gen", JSON.stringify("g-quota-exp")],
+    ["header-status-cache.exp-82", JSON.stringify({ v: 2, authGen: "g-quota-exp", savedAt, slot: slotWith(82) })],
+  ]);
+  const tabExp = loadTab({ storage: storageExp, locks: null, nowFn: () => expNow, api: async () => ({ slots: [slotWith(86)] }) });
+  const origSetExp = tabExp.shared.store.set;
+  tabExp.shared.store.set = (k, v) => {
+    if (k.startsWith("header-status-cache.") && storageExp.has("header-status-cache.exp-82")) return false;
+    return origSetExp(k, v);
+  };
+  await tabExp.exports.fetchHeaderStatus({ fresh: true });
+  assert.equal(cacheVals(storageExp).length, 1);
+  assert.equal(getCacheRaw(storageExp).includes("86%"), true);
+
+  // Subcase C: legacy migration quota failure does not delete legacy key into 0 entries.
+  const storageMig = new Map([
+    ["header-status-auth-gen", JSON.stringify("g-quota-mig")],
+    ["header-status-cache", JSON.stringify({ v: 2, authGen: "g-quota-mig", savedAt, slot: slotWith(82, "old@example.com") })],
+  ]);
+  const tabMig = loadTab({ storage: storageMig, locks: null, nowFn: () => now, api: () => new Promise(() => {}) });
+  tabMig.shared.store.set = () => false;
+  tabMig.exports.fetchHeaderStatus();
+  assert.equal(tabMig.lastHTML.includes("82%"), true);
+  assert.equal(tabMig.lastHTML.includes("old@example.com"), false);
+  assert.equal(cacheVals(storageMig).length, 1);
+});
+
+test("R4 P1-2 cold load re-enumerates when enumerated key vanishes during concurrent replacement", () => {
+  const savedAt = 1_760_000_000_000;
+  const now = savedAt + 60_000;
+  const storage = new Map([
+    ["header-status-auth-gen", JSON.stringify("g-replace")],
+    ["header-status-cache.old-82", JSON.stringify({ v: 2, authGen: "g-replace", savedAt, slot: slotWith(82) })],
+  ]);
+  const tabA = loadTab({ storage, locks: null, nowFn: () => now, api: () => new Promise(() => {}) });
+  const tabB = loadTab({ storage, locks: null, nowFn: () => now });
+
+  // Interleave right after Tab A enumerates old-82 and before Tab A calls store.get(old-82):
+  // Tab B writes fresh 86% and deletes old-82.
+  let replaced = false;
+  const origGet = tabA.shared.store.get;
+  tabA.shared.store.get = (k, d) => {
+    if (!replaced && k === "header-status-cache.old-82") {
+      replaced = true;
+      tabB.shared.hsCache.saveCachedSlots(
+        tabB.shared.store, [slotWith(86)], new Map([["usage", now]]), new Set(["usage"]), "g-replace", now, false,
+      );
+    }
+    return origGet(k, d);
+  };
+
+  tabA.exports.fetchHeaderStatus();
+  assert.equal(replaced, true);
+  assert.equal(tabA.exports.hdrStatus.slots.length, 1, "Tab A must not miss valid replacement on first hydration");
+  assert.equal(tabA.lastHTML.includes("86%"), true, "Tab A must hydrate Tab B's 86%");
+});
+
+test("R4 P2 equal-savedAt writes and cold reads follow the exact same total-order comparator", () => {
+  const now = 1_760_000_000_000;
+  let nextRand = 0.999;
+  const storage = new Map([["header-status-auth-gen", JSON.stringify("g-tie")]]);
+  const tab = loadTab({ storage, locks: null, nowFn: () => now, randFn: () => nextRand });
+
+  // High-order key written first (0.999 -> z...), then low-order key written second (0.001 -> 0...) at identical savedAt.
+  nextRand = 0.999;
+  tab.shared.hsCache.saveCachedSlots(tab.shared.store, [slotWith(82)], new Map([["usage", now]]), new Set(["usage"]), "g-tie", now, false);
+  const highKey = [...storage.keys()].find((k) => k.startsWith("header-status-cache."));
+  assert.equal(typeof highKey, "string");
+
+  nextRand = 0.001;
+  tab.shared.hsCache.saveCachedSlots(tab.shared.store, [slotWith(86)], new Map([["usage", now]]), new Set(["usage"]), "g-tie", now, false);
+  const keysAfter = [...storage.keys()].filter((k) => k.startsWith("header-status-cache."));
+  assert.deepEqual(keysAfter, [highKey], "lower-order key at equal savedAt must NOT replace higher-order key");
+  assert.equal(storage.get(highKey).includes("82%"), true);
+
+  // Reverse order: low-order key first, then high-order key -> high-order key replaces low-order key.
+  storage.delete(highKey);
+  nextRand = 0.001;
+  tab.shared.hsCache.saveCachedSlots(tab.shared.store, [slotWith(86)], new Map([["usage", now]]), new Set(["usage"]), "g-tie", now, false);
+  nextRand = 0.999;
+  tab.shared.hsCache.saveCachedSlots(tab.shared.store, [slotWith(82)], new Map([["usage", now]]), new Set(["usage"]), "g-tie", now, false);
+  assert.equal(cacheVals(storage).length, 1);
+  assert.equal(getCacheRaw(storage).includes("82%"), true);
 });
