@@ -1,6 +1,12 @@
 package collie
 
-import "strings"
+import (
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // agentStopLine scans a worker's terminal output after the last carry-on mark
 // for an explicit CLI stop diagnostic, skipping indented tool output and
@@ -21,22 +27,24 @@ func agentStopLine(screen, summary string) string {
 		msg string
 	}
 	var cands []candidate
-	inTool, nonEmpty := false, 0
+	inTool, sawToolBody, afterBlank, nonEmpty := false, false, false, 0
 	for i := start; i < len(lines); i++ {
 		raw := strings.TrimRight(lines[i], " \t\r")
 		line := strings.TrimSpace(raw)
 		if line == "" {
+			afterBlank = true
 			continue
 		}
 		nonEmpty++
 		topLevel := raw == line
 		if topLevel {
+			afterBlank = false
 			if routerToolStart.MatchString(line) {
-				inTool = true
+				inTool, sawToolBody = true, false
 				cands = nil
 				continue
 			}
-			inTool = false
+			inTool, sawToolBody = false, false
 			if routerWarnRe.MatchString(line) && !isExplicitStopLine(line) {
 				for i+1 < len(lines) {
 					next := strings.TrimSpace(lines[i+1])
@@ -48,9 +56,15 @@ func agentStopLine(screen, summary string) string {
 				}
 				continue
 			}
-		} else if inTool || !isClaudeIndentedStop(raw, line) {
-			inTool = true
-			continue
+		} else {
+			if inTool && afterBlank && sawToolBody && isClaudeIndentedStop(raw, line) {
+				inTool, sawToolBody = false, false
+			}
+			afterBlank = false
+			if inTool || !isClaudeIndentedStop(raw, line) {
+				inTool, sawToolBody = true, true
+				continue
+			}
 		}
 		if !isWorkerStopLine(raw, line) {
 			if topLevel && isAssistantOutputLine(line) {
@@ -59,13 +73,9 @@ func agentStopLine(screen, summary string) string {
 			continue
 		}
 		full := line
-		if topLevel && isTopLevelAPIStop(line) {
-			for i+1 < len(lines) && strings.HasPrefix(lines[i+1], "  ") {
-				detail := strings.TrimSpace(lines[i+1])
-				if detail == "" || isWarnContinuation(detail) || strings.HasPrefix(detail, "─") || strings.HasPrefix(detail, "╭") {
-					break
-				}
-				full += " " + detail
+		if canJoinDiagContinuation(raw, line) {
+			for i+1 < len(lines) && isDiagContinuation(raw, lines[i+1]) {
+				full += " " + strings.TrimSpace(lines[i+1])
 				i++
 				nonEmpty++
 			}
@@ -101,6 +111,60 @@ func isTopLevelAPIStop(line string) bool {
 	return strings.HasPrefix(strings.ToLower(body), "api error:")
 }
 
+func leadingSpaces(s string) int {
+	n := 0
+	for n < len(s) && s[n] == ' ' {
+		n++
+	}
+	return n
+}
+
+func canJoinDiagContinuation(raw, line string) bool {
+	if raw != line {
+		return isClaudeIndentedStop(raw, line)
+	}
+	if isTopLevelAPIStop(line) {
+		return true
+	}
+	for _, p := range []string{"■", "∷", "⚠", "⎿"} {
+		if strings.HasPrefix(line, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDiagContinuation(parentRaw, nextRaw string) bool {
+	next := strings.TrimRight(nextRaw, " \t\r")
+	detail := strings.TrimSpace(next)
+	if detail == "" {
+		return false
+	}
+	indent := leadingSpaces(next)
+	if indent == 0 || indent != len(next)-len(detail) {
+		return false
+	}
+	if leadingSpaces(parentRaw) == 0 {
+		if indent < 2 || indent > 3 {
+			return false
+		}
+	} else if indent < 2 || indent > 6 {
+		return false
+	}
+	if isWarnContinuation(detail) || routerToolStart.MatchString(detail) {
+		return false
+	}
+	for _, p := range []string{"■", "∷", "⚠", "⏺", "●", "•", "✗", "✘", "✻", "✶", "─", "╭", "╮", "╯", "❯", "›", ">", "? ", "← "} {
+		if strings.HasPrefix(detail, p) {
+			return false
+		}
+	}
+	lower := strings.ToLower(detail)
+	return !strings.HasPrefix(lower, "api error:") &&
+		!strings.HasPrefix(lower, "error:") &&
+		!strings.HasPrefix(lower, "send message error")
+}
+
 // isWorkerStopLine reports whether a terminal tail line is a provider stop
 // diagnostic. Indented lines are rejected unless they are standalone Claude
 // "  ⎿" error lines, and explicit CLI error markers (■, ∷, non-warning ⚠)
@@ -126,4 +190,175 @@ func isWorkerStopLine(raw, line string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	resetUnixRe  = regexp.MustCompile(`\|(\d{10})\b`)
+	resetInRe    = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
+	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
+	resetAtRe    = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
+	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
+	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
+	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
+	resetDMRe    = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4})\b)?`)
+	resetDayRe   = regexp.MustCompile(`(?i)\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b`)
+)
+
+var resetMonths = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func parseResetDuration(s string) time.Duration {
+	var d time.Duration
+	prevEnd := -1
+	for _, idx := range resetDurRe.FindAllStringSubmatchIndex(s, -1) {
+		start, end := idx[0], idx[1]
+		if start > 0 && start != prevEnd && isASCIIAlpha(s[start-1]) {
+			continue
+		}
+		if end < len(s) && isASCIIAlpha(s[end]) {
+			continue
+		}
+		v, _ := strconv.Atoi(s[idx[2]:idx[3]])
+		unit := map[byte]time.Duration{'d': 24 * time.Hour, 'h': time.Hour, 'm': time.Minute, 's': time.Second}[strings.ToLower(s[idx[4]:idx[5]])[0]]
+		d += time.Duration(v) * unit
+		prevEnd = end
+	}
+	return d
+}
+
+func resetRelativeDuration(line string) time.Duration {
+	for _, m := range resetInRe.FindAllStringSubmatch(line, -1) {
+		dur := m[1]
+		if dur == "" {
+			dur = m[2]
+		}
+		if d := parseResetDuration(dur); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// resetTime reads when a usage limit resets from the line an agent stopped
+// on: "resets 3:45pm (Asia/Shanghai)", "resets Mon 12:00am", "try again at
+// Apr 13th, 2026 12:46 AM", "try again at 20 Aug 2026, 16:29", "try again in
+// 2 hours 15 minutes", "可于 11:02 UTC (in 3h15m)", "…limit reached|1749470400".
+// A time without a zone is the hub's local time.
+func resetTime(line string, now time.Time) (time.Time, bool) {
+	if m := resetUnixRe.FindStringSubmatch(line); m != nil {
+		sec, _ := strconv.ParseInt(m[1], 10, 64)
+		return time.Unix(sec, 0), true
+	}
+	rel := resetRelativeDuration(line)
+	if t, ok := parseResetAt(line, now, rel); ok {
+		return t, true
+	}
+	if rel > 0 {
+		return now.Add(rel), true
+	}
+	return time.Time{}, false
+}
+
+func parseResetAt(line string, now time.Time, relDur time.Duration) (time.Time, bool) {
+	m := resetAtRe.FindStringSubmatch(line)
+	if m == nil {
+		return time.Time{}, false
+	}
+	rest, loc := m[1], now.Location()
+	if z := resetZoneRe.FindStringSubmatch(rest); z != nil {
+		zone := z[1]
+		if zone == "" {
+			zone = z[2]
+		}
+		if l, err := time.LoadLocation(zone); err == nil {
+			loc = l
+		}
+		rest = strings.Replace(rest, z[0], " ", 1)
+	}
+	c := resetClockRe.FindStringSubmatchIndex(rest)
+	if c == nil {
+		return time.Time{}, false
+	}
+	group := func(i int) string {
+		if c[2*i] < 0 {
+			return ""
+		}
+		return rest[c[2*i]:c[2*i+1]]
+	}
+	hh, mm, ampm := group(1), group(2), strings.ToLower(group(3))
+	if hh == "" {
+		hh, mm = group(4), group(5)
+	}
+	hour, _ := strconv.Atoi(hh)
+	minute, _ := strconv.Atoi(mm)
+	if ampm != "" {
+		hour %= 12
+		if ampm == "pm" {
+			hour += 12
+		}
+	}
+	if hour > 23 || minute > 59 {
+		return time.Time{}, false
+	}
+	date := rest[:c[0]] + " " + rest[c[1]:] // the clock taken out
+	local := now.In(loc)
+	year, month, day := local.Date()
+	explicit, hasYear := false, false
+	if d := resetMDRe.FindStringSubmatch(date); d != nil {
+		month, day, explicit = time.Month(slices.Index(resetMonths, strings.ToLower(d[1][:3]))+1), atoi(d[2]), true
+		year, hasYear = cmpYear(d[3], year)
+	} else if d := resetDMRe.FindStringSubmatch(date); d != nil {
+		month, day, explicit = time.Month(slices.Index(resetMonths, strings.ToLower(d[2][:3]))+1), atoi(d[1]), true
+		year, hasYear = cmpYear(d[3], year)
+	}
+	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
+	switch {
+	case explicit:
+		if !hasYear && t.Before(now.Add(-24*time.Hour)) {
+			t = t.AddDate(1, 0, 0) // "Jan 2" read on Dec 31
+		}
+	case resetDayRe.MatchString(date): // "Mon 12:00am": the next one
+		d := resetDayRe.FindStringSubmatch(date)
+		t = t.AddDate(0, 0, int(weekdayNames[strings.ToLower(d[1][:3])]-t.Weekday()+7)%7)
+		if t.Before(now.Add(-resetPastGrace)) {
+			t = t.AddDate(0, 0, 7)
+		}
+	case t.Before(now):
+		if relDur > 0 {
+			// Only roll to tomorrow when tomorrow's clock fits the reported
+			// wait within sub-minute rounding (i.e. error occurred on/before
+			// now); otherwise the reset already happened today.
+			if tomorrow := t.AddDate(0, 0, 1); tomorrow.Sub(now) < relDur+time.Minute {
+				t = tomorrow
+			}
+		} else if t.Before(now.Add(-resetPastGrace)) {
+			t = t.AddDate(0, 0, 1) // "3pm" said at 4pm: tomorrow's
+		}
+	case t.After(now):
+		yesterday := t.AddDate(0, 0, -1)
+		if relDur > 0 {
+			if t.Sub(now) >= relDur+time.Minute && now.Sub(yesterday) <= relDur+resetPastGrace {
+				t = yesterday // reset passed across midnight
+			}
+		} else if !yesterday.Before(now.Add(-resetPastGrace)) {
+			t = yesterday // reset just passed across midnight
+		}
+	}
+	return t, true
+}
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
+}
+
+// cmpYear is the year written, or this year when none is.
+func cmpYear(s string, this int) (int, bool) {
+	if s == "" {
+		return this, false
+	}
+	return atoi(s), true
 }

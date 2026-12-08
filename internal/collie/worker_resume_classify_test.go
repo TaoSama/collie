@@ -149,6 +149,8 @@ func TestWorkerScreenStopToRecoveryDecisions(t *testing.T) {
 			{"orphaned indented 403 ms", "    ■ step failed after 403 ms\n›", ""},
 			{"orphaned indented tree before claude marker", "  └ upstream fixture\n  ⎿  API Error: 409 当前请求与会话绑定账号不一致\n›", ""},
 			{"claude tool block 409 and 429", "⏺ Bash(smoke)\n  ⎿  API Error: 409 当前请求与会话绑定账号不一致\n     API Error: 429 Too Many Requests\n❯", ""},
+			{"claude tool block with blank line before indented 409", "⏺ Bash(smoke)\n  ⎿  check finished\n\n     ■ API Error: 409 当前请求与会话绑定账号不一致\n❯", ""},
+			{"codex tool block with blank line before indented 409", "• Ran smoke\n  └ upstream fixture\n\n    ■ API Error: 409 当前请求与会话绑定账号不一致\n›", ""},
 			{"long codex tool block over 12 lines", "• Ran smoke\n  └ header\n" + strings.Repeat("    ok line\n", 15) + "    ■ API Error: 409 当前请求与会话绑定账号不一致\n›", ""},
 			{"indented prose quoting 409 and 429", "⏺ 排查结论：\n  ■ API Error: 409 当前请求与会话绑定账号不一致\n  API Error: 429 Too Many Requests\n❯", ""},
 			{"older stop superseded by assistant reply", "■ API Error: 429 Too Many Requests\n• 已恢复并完成任务。\n›", ""},
@@ -168,9 +170,12 @@ func TestWorkerScreenStopToRecoveryDecisions(t *testing.T) {
 		}{
 			{"codex 409 after tool block", "• Ran smoke\n  └ ok\n■ API Error: 409 当前请求与会话绑定账号不一致\n›", "API Error: 409 当前请求与会话绑定账号不一致", stopHandOff},
 			{"claude unindented 529 after tool block", "⏺ Read(notes.md)\n  ⎿  Read 24 lines\n⎿  API Error: 529 overloaded\n❯", "API Error: 529 overloaded", stopBlip},
+			{"claude standalone 503 after blank-separated tool block", "⏺ Bash(smoke)\n  ⎿  check finished\n\n  ⎿  API Error: 503 authentication service is unavailable\n❯", "API Error: 503 authentication service is unavailable", stopBlip},
 			{"claude indented overload after soft warning", "⚠ Warning: model fallback\n  ⎿  API Error: Overloaded\n❯", "API Error: Overloaded", stopBlip},
 			{"non-warning alert 409", "⚠ API Error: 409 当前请求与会话绑定账号不一致\n›", "API Error: 409 当前请求与会话绑定账号不一致", stopHandOff},
 			{"hard-wrapped claude 429 with reset on continuation", "⏺ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足\n  可于 11:02 UTC (in 3h15m)\n❯", "API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 可于 11:02 UTC (in 3h15m)", stopQuota},
+			{"hard-wrapped standalone claude 429 with reset continuation", "  ⎿  API Error: Request rejected (429) · 该会话绑定的账号当前额度不足\n     可于 11:02 UTC (in 3h15m)\n❯", "API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 可于 11:02 UTC (in 3h15m)", stopQuota},
+			{"hard-wrapped standalone claude 429 after tool block", "⏺ Bash(smoke)\n  ⎿  check finished\n\n  ⎿  API Error: Request rejected (429) · 该会话绑定的账号当前额度不足\n     可于 11:02 UTC (in 3h15m)\n❯", "API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 可于 11:02 UTC (in 3h15m)", stopQuota},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				got := agentStopLine(tc.screen, "")
@@ -181,6 +186,36 @@ func TestWorkerScreenStopToRecoveryDecisions(t *testing.T) {
 					t.Fatalf("classifyStop(%q) = %d, want %d", got, kind, tc.stop)
 				}
 			})
+		}
+	})
+
+	t.Run("long 429 stops before adjacent indented 409 and standalone 503 after tool retries 20s", func(t *testing.T) {
+		long429 := "∷ API Error: Request rejected (429) · " + strings.Repeat("该会话绑定的账号当前额度不足请等待额度恢复，", 9) + "可于 11:02 UTC (in 3h15m)"
+		screen := long429 + "\n    ■ API Error: 409 当前请求与会话绑定账号不一致\n❯"
+		msg := agentStopLine(screen, "")
+		if strings.Contains(msg, "409") || !strings.Contains(msg, "可于 11:02 UTC (in 3h15m)") {
+			t.Fatalf("long 429 swallowed adjacent indented 409: %q", msg)
+		}
+		sp, w := resumeTestSuper()
+		sp.workerStoppedLocked(w, msg, "", base)
+		wantAt := time.Date(2026, 12, 7, 11, 3, 0, 0, time.UTC)
+		if !w.ResumeAt.Equal(wantAt) || w.Resumed != 1 || w.RuntimeError {
+			t.Fatalf("plan %v resumed %d err=%v, want %v (1)", w.ResumeAt, w.Resumed, w.RuntimeError, wantAt)
+		}
+		if heard := routerHeard(sp); len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") {
+			t.Fatalf("Router heard %q", heard)
+		}
+
+		// Standalone 503 after a blank-separated tool block keeps its 20s retry.
+		screen503 := "⏺ Bash(smoke)\n  ⎿  check finished\n\n  ⎿  API Error: 503 authentication service is unavailable\n❯"
+		msg503 := agentStopLine(screen503, "")
+		if msg503 != "API Error: 503 authentication service is unavailable" {
+			t.Fatalf("503 after tool block = %q", msg503)
+		}
+		sp2, w2 := resumeTestSuper()
+		sp2.workerStoppedLocked(w2, msg503, "", base)
+		if !w2.ResumeAt.Equal(base.Add(routerRetryWait[0])) || w2.Resumed != 1 || len(routerHeard(sp2)) != 0 {
+			t.Fatalf("503 after tool block: plan %v resumed %d heard %q", w2.ResumeAt, w2.Resumed, routerHeard(sp2))
 		}
 	})
 }
@@ -276,7 +311,11 @@ func TestResetTimeSameDayAtAndAfterResetMinute(t *testing.T) {
 		{"midnight crossing at reset minute", midnightWithRel, utc(8, 1, 2, 0), utc(8, 1, 3, 0)},
 		{"midnight crossing after reset minute", midnightWithRel, utc(8, 1, 3, 0), utc(8, 1, 4, 0)},
 		{"pre-midnight reset read just after midnight", preMidnightWithRel, utc(9, 0, 1, 0), utc(9, 0, 2, 0)},
+		{"near-24h reset read immediately at 00:05", "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h57m)", utc(7, 0, 5, 0), utc(8, 0, 3, 0)},
+		{"near-24h reset read 1m after actual reset", "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h57m)", utc(8, 0, 3, 0), utc(8, 0, 4, 0)},
+		{"near-24h reset read at exact reset minute", "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h57m)", utc(8, 0, 2, 0), utc(8, 0, 3, 0)},
 		{"full-day reset near midnight stays today", "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 23:59 UTC (in 23h57m)", utc(9, 0, 2, 0), utc(10, 0, 0, 0)},
+		{"full-day reset near midnight read 1m after reset", "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 23:59 UTC (in 23h57m)", utc(9, 0, 0, 0), utc(9, 0, 1, 0)},
 		{"clock-only at exact reset minute", clockOnly, utc(8, 11, 2, 0), utc(8, 11, 3, 0)},
 		{"clock-only 1m after reset minute", clockOnly, utc(8, 11, 3, 0), utc(8, 11, 4, 0)},
 		{"clock-only hours past rolls to tomorrow", clockOnly, utc(8, 14, 0, 0), utc(9, 11, 3, 0)},
@@ -285,6 +324,32 @@ func TestResetTimeSameDayAtAndAfterResetMinute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, w := resumeTestSuper()
 			sp.workerStoppedLocked(w, tc.line, "", tc.readAt)
+			if !w.ResumeAt.Equal(tc.wantAt) || w.Resumed != 1 {
+				t.Fatalf("plan %v resumed %d, want %v (1)", w.ResumeAt, w.Resumed, tc.wantAt)
+			}
+			if heard := routerHeard(sp); len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") {
+				t.Fatalf("Router heard %q", heard)
+			}
+		})
+	}
+
+	// Paired immediate vs arbitrarily delayed post-reset reads anchored to the
+	// worker's recorded turn-stop time (workerBackgroundWait.Since).
+	const near24h = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h57m)"
+	occurredAt := utc(7, 0, 5, 0)
+	for _, tc := range []struct {
+		name   string
+		readAt time.Time
+		wantAt time.Time
+	}{
+		{"anchored immediate read", utc(7, 0, 5, 0), utc(8, 0, 3, 0)},
+		{"anchored 1m after reset", utc(8, 0, 3, 0), utc(8, 0, 4, 0)},
+		{"anchored 8m after reset (past ambiguous clock)", utc(8, 0, 10, 0), utc(8, 0, 11, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, w := resumeTestSuper()
+			w.Background = &workerBackgroundWait{Since: occurredAt}
+			sp.workerStoppedLocked(w, near24h, "", tc.readAt)
 			if !w.ResumeAt.Equal(tc.wantAt) || w.Resumed != 1 {
 				t.Fatalf("plan %v resumed %d, want %v (1)", w.ResumeAt, w.Resumed, tc.wantAt)
 			}
