@@ -217,10 +217,12 @@ test("crew strip fuses live pane status, enforces 3-tier B2 order, nanosecond ti
     "Done Worker", "w-remote-hub",
   ]);
   assert.equal(chips[0].cls, "chip tier-error");
-  assert.equal(chips[0].attrs, "", "detached worker must omit href");
+  assert.doesNotMatch(chips[0].attrs, /\bhref=/, "detached worker must omit href");
+  assert.match(chips[0].attrs, /title="w-err-det · 运行出错"/);
   assert.equal(chips[0].tag, "运行出错");
   assert.equal(chips[1].cls, "chip tier-attn");
   assert.match(chips[1].attrs, /href="#\/p\/w7%3Ap1"/);
+  assert.match(chips[1].attrs, /title="Live Blocked · 等你确认"/);
   assert.equal(chips[1].tag, "等你确认");
   assert.equal(chips[2].cls, "chip tier-gap", "first tier-1 chip gets B2 tier-gap");
   assert.equal(chips[2].dot, "working", "blocked + quiet_ask folds to working");
@@ -229,7 +231,8 @@ test("crew strip fuses live pane status, enforces 3-tier B2 order, nanosecond ti
   assert.equal(chips[6].tag, "重试中");
   assert.equal(chips[7].cls, "chip tier-rest tier-gap", "first tier-2 chip gets tier-rest + tier-gap");
   assert.equal(chips[8].cls, "chip tier-rest");
-  assert.equal(chips[8].attrs, "", "cross-hub pane must not be owned or linked");
+  assert.doesNotMatch(chips[8].attrs, /\bhref=/, "cross-hub pane must not be owned or linked");
+  assert.match(chips[8].attrs, /title="w-remote-hub · 空闲"/);
 });
 
 test("crew strip preserves scrollLeft at left, mid, and right edge across shrink -> grow redraws", () => {
@@ -291,15 +294,43 @@ test("status view attn sorts by pinned then nanosecond humanAt/startedAt without
   assert.deepEqual(rows.map((r) => r.id), ["w3:p1", "w4:p1", "w2:p1", "w1:p1", "w5:p1"]);
 });
 
-test("Plan B2 CSS tokens cover sidebar status-sublabel and crew 3-tier styling with 44px mobile touch targets", () => {
+test("Plan B2 CSS tokens cover sidebar status-sublabel, crew-scoped 3-tier hover styling, task-panel chip cursor preservation, and 44px mobile touch targets", () => {
   const statesCss = readWeb("app-session-states.css");
   const decisionsCss = readWeb("app-decisions-search.css");
+  const devicesCss = readWeb("app-devices.css");
   assert.match(statesCss, /\.list \.status-sublabel\s*\{[^}]*border-top:\s*var\(--bw\) solid var\(--line\)/);
-  assert.match(decisionsCss, /\.chip\.tier-gap\s*\{\s*margin-inline-start:\s*8px;/);
-  assert.match(decisionsCss, /\.chip\.tier-attn\s*\{[^}]*48%[^}]*font-weight:\s*var\(--fw-medium\)/);
-  assert.match(decisionsCss, /\.chip\.tier-error\s*\{[^}]*48%[^}]*font-weight:\s*var\(--fw-medium\)/);
-  assert.match(decisionsCss, /\.chip\.tier-rest\s*\{[^}]*border-style:\s*dashed/);
+  assert.match(decisionsCss, /^\.chip:hover\s*\{\s*border-color:\s*var\(--line-2\);\s*\}$/m);
+  assert.doesNotMatch(decisionsCss, /^\.chip:not\(\[href\]\)/m, "non-href cursor rule must be scoped to .crew so task-panel buttons keep pointer cursor");
+  assert.match(decisionsCss, /^\.crew \.chip:not\(\[href\]\)\s*\{\s*cursor:\s*default;\s*\}$/m);
+  assert.match(decisionsCss, /\.crew \.chip\.tier-gap\s*\{\s*margin-inline-start:\s*8px;/);
+  assert.match(decisionsCss, /\.crew \.chip\.tier-attn,\s*\.crew \.chip\.tier-attn:hover\s*\{[^}]*48%[^}]*font-weight:\s*var\(--fw-medium\)/);
+  assert.match(decisionsCss, /\.crew \.chip\.tier-error,\s*\.crew \.chip\.tier-error:hover\s*\{[^}]*48%[^}]*font-weight:\s*var\(--fw-medium\)/);
+  assert.match(decisionsCss, /\.crew \.chip\.tier-rest,\s*\.crew \.chip\.tier-rest:not\(\[href\]\):hover\s*\{[^}]*border-style:\s*dashed/);
+  assert.match(decisionsCss, /\.crew \.chip\.tier-rest\[href\]:hover\s*\{[^}]*border-color:\s*var\(--fg-4\)/);
   assert.match(decisionsCss, /@media \(pointer: coarse\)[\s\S]*\.crew \.chip\s*\{[^}]*min-height:\s*44px/);
+  assert.match(devicesCss, /\.crew \.chip\s*\{\s*min-height:\s*44px;\s*\}/);
+});
+
+test("crew strip chips expose full 'label · status' title tooltip on the anchor as well as dot", () => {
+  const agents = [
+    { pane_id: "w1:p1", name: "w-ask", topic: "Approve \"deploy\"", kind: "codex", status: "blocked" },
+    { pane_id: "w2:p1", name: "w-err", topic: "Sync job", kind: "claude", status: "error" },
+    { pane_id: "w3:p1", name: "w-run", topic: "Build cache", kind: "codex", status: "working" },
+  ];
+  const workers = [
+    { name: "w-ask", kind: "codex", status: "blocked", pane_id: "w1:p1", created_at: "2026-12-08T10:01:00Z" },
+    { name: "w-err", kind: "claude", status: "error", pane_id: "w2:p1", created_at: "2026-12-08T10:02:00Z" },
+    { name: "w-run", kind: "codex", status: "working", pane_id: "w3:p1", created_at: "2026-12-08T10:03:00Z" },
+    { name: "w-unk", kind: "codex", status: "weird-unmapped", pane_id: "", created_at: "2026-12-08T10:00:00Z" },
+  ];
+  const h = createCrewHarness({ agents, workers });
+  const html = h.shared.crewStripHTML(workers);
+  const chips = [...html.matchAll(/<a [^>]*>[\s\S]*?<\/a>/g)].map((m) => m[0]);
+  assert.equal(chips.length, 4);
+  assert.match(chips[0], /<a class="chip tier-error" href="#\/p\/w2%3Ap1" title="Sync job · 运行出错">/);
+  assert.match(chips[1], /<a class="chip tier-attn" href="#\/p\/w1%3Ap1" title="Approve &quot;deploy&quot; · 等你确认">/);
+  assert.match(chips[2], /<a class="chip tier-gap" href="#\/p\/w3%3Ap1" title="Build cache · 工作中">/);
+  assert.match(chips[3], /<a class="chip tier-rest tier-gap" title="w-unk">/);
 });
 
 test("topic chips (.ptx-chip) never show 在做 or Working while preserving name, color, and active toggle", () => {
