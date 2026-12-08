@@ -317,4 +317,199 @@ func TestDialHerdrAutoStartPolicy(t *testing.T) {
 			t.Fatalf("auto-start calls = %d; want 0", got)
 		}
 	})
+
+	t.Run("default socket via symlinked HOME alias auto-starts", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			homeIsLink  bool
+			premakeConf bool
+		}{
+			{name: "HOME is symlink, dial real path", homeIsLink: true, premakeConf: true},
+			{name: "HOME is real, dial symlink path", homeIsLink: false, premakeConf: true},
+			{name: "HOME is symlink, config dir not created yet", homeIsLink: true, premakeConf: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := newShortHerdrHome(t)
+				realHome := filepath.Join(root, "real")
+				linkHome := filepath.Join(root, "link")
+				if err := os.Mkdir(realHome, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if tc.premakeConf {
+					if err := os.MkdirAll(filepath.Join(realHome, ".config/herdr"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(realHome, linkHome); err != nil {
+					t.Fatal(err)
+				}
+
+				var homeEnv, dialSock string
+				if tc.homeIsLink {
+					homeEnv = linkHome
+					dialSock = defaultHerdrSocket(realHome)
+				} else {
+					homeEnv = realHome
+					dialSock = defaultHerdrSocket(linkHome)
+				}
+				t.Setenv("HOME", homeEnv)
+				t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+
+				var starts atomic.Int32
+				startHerdrServerFn = func() bool {
+					starts.Add(1)
+					listenFakeHerdrSocket(t, defaultHerdrSocket(realHome))
+					return true
+				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				conn, err := dialHerdr(ctx, dialSock)
+				if err != nil {
+					t.Fatalf("dialHerdr(%q) with HOME=%q: %v", dialSock, homeEnv, err)
+				}
+				conn.Close()
+				if got := starts.Load(); got != 1 {
+					t.Fatalf("auto-start calls = %d; want 1", got)
+				}
+			})
+		}
+	})
+
+	t.Run("non-default symlink plus dotdot does not auto-start", func(t *testing.T) {
+		root := newShortHerdrHome(t)
+		home := filepath.Join(root, "home")
+		otherSub := filepath.Join(root, "other", "sub")
+		for _, dir := range []string{filepath.Join(home, ".config/herdr"), otherSub} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(otherSub, filepath.Join(home, "link")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			return true
+		}
+
+		// Lexically cleans to <home>/.config/herdr/herdr.sock, but resolves to
+		// <root>/other/.config/herdr/herdr.sock or <root>/other/herdr.sock through the symlink.
+		if err := os.Symlink(otherSub, filepath.Join(home, ".config/herdr/link")); err != nil {
+			t.Fatal(err)
+		}
+		for _, tricky := range []string{
+			filepath.Join(home, "link") + "/../.config/herdr/herdr.sock",
+			filepath.Join(home, ".config/herdr/link") + "/../herdr.sock",
+		} {
+			conn, err := dialHerdr(context.Background(), tricky)
+			if conn != nil {
+				conn.Close()
+				t.Fatalf("expected nil conn for symlink+dotdot non-default socket %q", tricky)
+			}
+			if !errors.Is(err, syscall.ENOENT) {
+				t.Fatalf("dial(%q) err = %v; want ENOENT", tricky, err)
+			}
+		}
+		if got := starts.Load(); got != 0 {
+			t.Fatalf("auto-start calls = %d; want 0", got)
+		}
+	})
+
+	t.Run("default socket via parent dir symlink alias auto-starts", func(t *testing.T) {
+		root := newShortHerdrHome(t)
+		home := filepath.Join(root, "home")
+		confDir := filepath.Join(home, ".config/herdr")
+		if err := os.MkdirAll(confDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		aliasDir := filepath.Join(root, "herdr-alias")
+		if err := os.Symlink(confDir, aliasDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			listenFakeHerdrSocket(t, defaultHerdrSocket(home))
+			return true
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		conn, err := dialHerdr(ctx, filepath.Join(aliasDir, "herdr.sock"))
+		if err != nil {
+			t.Fatalf("dialHerdr via parent dir symlink alias: %v", err)
+		}
+		conn.Close()
+		if got := starts.Load(); got != 1 {
+			t.Fatalf("auto-start calls = %d; want 1", got)
+		}
+	})
+
+	t.Run("non-default missing dir plus dotdot does not auto-start", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			return true
+		}
+
+		tricky := filepath.Join(home, "nope") + "/../.config/herdr/herdr.sock"
+		conn, err := dialHerdr(context.Background(), tricky)
+		if conn != nil {
+			conn.Close()
+			t.Fatal("expected nil conn for missing-dir+dotdot socket")
+		}
+		if !errors.Is(err, syscall.ENOENT) {
+			t.Fatalf("err = %v; want ENOENT", err)
+		}
+		if got := starts.Load(); got != 0 {
+			t.Fatalf("auto-start calls = %d; want 0", got)
+		}
+	})
+
+	t.Run("default socket stale refused socket auto-starts", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+		sock := defaultHerdrSocket(home)
+		if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		ln.Close()
+
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			os.Remove(sock)
+			listenFakeHerdrSocket(t, sock)
+			return true
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		conn, err := dialHerdr(ctx, sock)
+		if err != nil {
+			t.Fatalf("dialHerdr stale default socket: %v", err)
+		}
+		conn.Close()
+		if got := starts.Load(); got != 1 {
+			t.Fatalf("auto-start calls = %d; want 1", got)
+		}
+	})
 }
