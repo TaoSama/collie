@@ -170,7 +170,7 @@ func marketRepoName(repo string) string {
 }
 
 func sameMarketRepo(a, b string) bool {
-	return strings.EqualFold(marketRepoName(a), marketRepoName(b))
+	return strings.EqualFold(canonicalMarketRepo(a), canonicalMarketRepo(b))
 }
 
 func indexOfMarket(ms []ExtMarket, repo string) int {
