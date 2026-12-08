@@ -218,6 +218,10 @@ func (s *Server) resolveAgentNameTaken(ctx context.Context, machine, herdrKind, 
 	now := time.Now()
 	var deadWS []string
 	var hasUnrelatedLive bool
+	// inconclusive marks a candidate whose pane could not be conclusively
+	// probed (a read timeout or offline node). Such a pane is neither rebound
+	// nor closed: the whole resolution bails conservatively.
+	var inconclusive bool
 	for _, c := range candidates {
 		if (c.PaneID != "" && c.PaneID == newPaneID) || (c.WorkspaceID != "" && c.WorkspaceID == newWSID) {
 			continue
@@ -292,7 +296,14 @@ func (s *Server) resolveAgentNameTaken(ctx context.Context, machine, herdrKind, 
 				if checkSess == "" && (anchor.paneID == "" || c.PaneID == anchor.paneID) {
 					checkSess = anchor.sessionID
 				}
-				alive, _ = s.checkPaneLiveness(ctx, c.PaneID, firstNonEmpty(candKind, herdrKind), checkSess, firstNonEmpty(c.Cwd, cwd), candTitle, now.Add(-60*time.Second))
+				alive, why := s.checkPaneLiveness(ctx, c.PaneID, firstNonEmpty(candKind, herdrKind), checkSess, firstNonEmpty(c.Cwd, cwd), candTitle, now.Add(-60*time.Second))
+				if alive && why == livenessInconclusive {
+					// A read timeout must never be read as a live pane we can
+					// rebind to (especially on --resume), nor as a dead one to
+					// close. Skip it and make the whole resolution bail out.
+					inconclusive = true
+					continue
+				}
 			}
 		}
 		if alive {
@@ -306,7 +317,7 @@ func (s *Server) resolveAgentNameTaken(ctx context.Context, machine, herdrKind, 
 			deadWS = appendUniqueWorkspace(deadWS, c.WorkspaceID)
 		}
 	}
-	if hasUnrelatedLive || len(deadWS) == 0 {
+	if inconclusive || hasUnrelatedLive || len(deadWS) == 0 {
 		return "", "", false, false
 	}
 

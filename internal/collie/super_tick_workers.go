@@ -60,7 +60,10 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		sp.workerSeenLive = map[string]bool{}
 	}
 	for _, w := range sp.st.Workers {
-		if w.Stopped || w.stopping || w.launching || sp.isPendingStartingRecoveryLocked(w) {
+		// A bypass relaunch closes the old workspace and re-launches the agent,
+		// which can outlast the gone-debounce window: hold all tick transitions
+		// (including absent-pane detection) until the relaunch settles.
+		if w.Stopped || w.stopping || w.launching || sp.bypassRelaunching[w.Name] || sp.isPendingStartingRecoveryLocked(w) {
 			continue
 		}
 		if w.Ended {

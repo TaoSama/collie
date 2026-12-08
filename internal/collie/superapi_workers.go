@@ -370,14 +370,16 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 			sp.mu.Unlock()
 			return nil
 		}
-		// Only an in-flight stop is a conflict. A worker that exited on its own
-		// while the drain ran, or one a concurrent stop already finished, settles
-		// through the idempotent cleanup below instead of surfacing a 409.
+		// Only an in-flight stop is a conflict. A worker a concurrent stop
+		// already finished (Stopped) is idempotent. A worker that exited on its
+		// own while the drain ran (Ended but not yet Stopped) must still fall
+		// through to the cleanup below: otherwise its Stopped flag, pane fields,
+		// subscriptions and queued triggers would never be persisted.
 		if wk.stopping {
 			sp.mu.Unlock()
 			return errWorkerStopping
 		}
-		if wk.Stopped || wk.Ended {
+		if wk.Stopped {
 			sp.mu.Unlock()
 			return nil
 		}

@@ -8,6 +8,12 @@ import (
 	"time"
 )
 
+// livenessInconclusive is the checkPaneLiveness reason for a probe that could
+// neither prove the pane dead nor confirm a live agent (a read timeout or an
+// unreachable node). Callers must treat it as "do not act", never as proof of
+// either a rebindable live pane or a closable dead one.
+const livenessInconclusive = "pane.read inconclusive"
+
 func isActiveAgentStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "working", "idle", "done", "blocked", "waiting":
@@ -182,7 +188,7 @@ func (s *Server) checkPaneLiveness(ctx context.Context, paneID, kind, session, c
 		// A timeout or connection reset is not evidence of death: the pane may
 		// be alive behind a momentarily unreachable node. Keep the worker and
 		// let a later conclusive probe decide.
-		return true, "pane.read inconclusive"
+		return true, livenessInconclusive
 	}
 	if !transcriptSince.IsZero() {
 		if mtime, ok := s.workerTranscriptModTime(kind, session, paneID, cwd); ok && mtime.After(transcriptSince) {

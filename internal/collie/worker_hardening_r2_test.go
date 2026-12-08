@@ -40,16 +40,19 @@ func TestSameCleanPathResolvesSymlinks(t *testing.T) {
 func TestResolveAgentNameTakenTransientErrorKeepsWorkspace(t *testing.T) {
 	f := newFakeHerdr(t)
 	pane := f.add("w1", "one", "worker", "claude", t.TempDir())
-	// Both list answers come back empty while the node is restarting, and the
+	// Every list answer stays empty while the node is restarting (a count
+	// larger than the number of list probes this resolution makes), and the
 	// fallback point lookups time out rather than proving the pane gone.
-	f.hidden = 2
+	f.hidden = 20
 	f.paneGetError = &HerdrError{Code: "timeout", Message: "node unreachable"}
 	f.readError = f.paneGetError
 	sp := newRouterTestSuper(t, f)
 	he := &HerdrError{Code: "agent_name_taken", Message: "candidates: pane_id=" + pane + ", workspace_id=w1, status=Unknown"}
 
+	// resume:true is the exact shape that used to misread an inconclusive read
+	// as a rebound live pane: it must still bail without binding or closing.
 	_, _, rebound, retry := sp.s.resolveAgentNameTaken(context.Background(), "", "claude", "worker", "/repo", "w1:p9", "w1:ws9",
-		startAgentAnchor{sessionID: "sess-1"}, he)
+		startAgentAnchor{sessionID: "sess-1", resume: true}, he)
 	if rebound || retry {
 		t.Fatalf("a transient lookup error must never close a workspace or retry, got rebound=%v retry=%v", rebound, retry)
 	}
@@ -59,6 +62,7 @@ func TestResolveAgentNameTakenTransientErrorKeepsWorkspace(t *testing.T) {
 
 	// Once the node is back, a conclusive not-found point lookup still releases
 	// the stale workspace.
+	f.hidden = 0
 	delete(f.panes, pane)
 	f.paneGetError = &HerdrError{Code: "pane_not_found", Message: "no such pane"}
 	f.readError = f.paneGetError

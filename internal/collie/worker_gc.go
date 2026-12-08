@@ -381,6 +381,9 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 	} else {
 		w.Status = "idle"
 	}
+	// Invalidate the bypass stamp while the old pane id is still known; the
+	// hardening-map cleanup below runs after PaneID is cleared.
+	sp.invalidateBypassVerificationLocked(w.PaneID)
 	w.PaneID, w.WorkspaceID = "", ""
 	w.Background = nil
 	w.clearResume()

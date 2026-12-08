@@ -396,6 +396,11 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		sp.addEntryLocked("event", thread, label, name, "spawn").Topic = w.Topic
 	}
+	// A same-name re-dispatch replaces the previous generation: drop its bypass
+	// stamp before the new worker (with an empty pane) overwrites the map entry.
+	if old := sp.st.Workers[name]; old != nil {
+		sp.invalidateBypassVerificationLocked(old.PaneID)
+	}
 	sp.st.Workers[name] = w
 	sp.touchWorkerActivityLocked(name, w.CreatedAt)
 	if w.Topic != "" && isMainThread(thread) {

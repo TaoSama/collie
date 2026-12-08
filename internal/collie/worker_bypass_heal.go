@@ -255,6 +255,18 @@ func (sp *Super) reconcileOneBypass(ctx context.Context, c bypassCheckTarget) {
 	sp.mu.Unlock()
 }
 
+// isBypassRelaunching reports whether a worker is inside its lossless
+// relaunch window. Delivery and gone-detection pause for it so closing the
+// old workspace is never mistaken for the worker exiting.
+func (sp *Super) isBypassRelaunching(name string) bool {
+	if sp == nil || name == "" {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.bypassRelaunching[name]
+}
+
 func (s *Server) paneForegroundWithTimeout(ctx context.Context, pane, kind string) ([]proc, error) {
 	pctx, cancel := context.WithTimeout(ctx, bypassProcessInfoTimeout)
 	defer cancel()
@@ -293,6 +305,10 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 	sp.bypassRelaunchAttempts[name] = sp.bypassRelaunchAttempts[name] + 1
 	sp.bypassRelaunchAt[name] = now
 	delete(sp.workerNeedsBypassRelaunch, name)
+	// The old workspace is about to be closed and the agent re-launched: drop
+	// any absence debounce so the relaunch window cannot accumulate gone ticks.
+	delete(sp.workerMissed, name)
+	delete(sp.workerMissingSince, name)
 	wsID, cwd, machine := w.WorkspaceID, w.Cwd, w.Machine
 	wKind, wModel, wEffort := w.Kind, w.Model, w.Effort
 	if wModel == "" && wEffort == "" && w.Run != nil {
@@ -348,7 +364,11 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 	sp.mu.Lock()
 	cur := sp.st.Workers[name]
 	workerGone := cur == nil || cur.Ended || cur.Stopped || cur.stopping
-	if !workerGone {
+	// A same-name replacement or a pane rebound by another path owns the worker
+	// now: never overwrite it, and the workspace this stale relaunch just
+	// created is an orphan that must be closed below.
+	generationChanged := cur != w || (cur != nil && cur.PaneID != oldPane)
+	if !workerGone && !generationChanged {
 		if newPane != "" {
 			delete(sp.bypassVerified, oldPane)
 			cur.PaneID = newPane
@@ -367,7 +387,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 		sp.changed()
 	}
 	sp.mu.Unlock()
-	if workerGone && newWS != "" && newWS != wsID {
+	if (workerGone || generationChanged) && newWS != "" && newWS != wsID {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), bypassCloseTimeout)
 		if cerr := sp.s.herdr.Call(cleanupCtx, "workspace.close", map[string]any{"workspace_id": newWS}, nil); cerr != nil && !notFound(cerr) {
 			log.Printf("bypass self-heal: close post-stop workspace %s for %s: %v", newWS, name, cerr)
@@ -375,7 +395,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 		cleanupCancel()
 		return false
 	}
-	if workerGone {
+	if workerGone || generationChanged {
 		return false
 	}
 	log.Printf("bypass self-heal: relaunched worker %s with full launch flags (pane=%s session=%s)", name, newPane, sessionID)

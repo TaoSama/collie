@@ -29,11 +29,15 @@ type fakeHerdr struct {
 	createError      *HerdrError
 	startError       *HerdrError
 	closeError       *HerdrError
+	startDelay       time.Duration // agent.start blocks this long, simulating a slow resume
 	beforeClose      func()
 	calls            []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
 	onCreate  func(*fakePane)
+	// onStart runs inside agent.start (while f.mu is held), letting a test
+	// deterministically interleave work before the launching caller resumes.
+	onStart func()
 }
 
 type fakePane struct {
@@ -366,6 +370,12 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		return map[string]any{}, nil
 	case "agent.start":
+		if f.startDelay > 0 {
+			time.Sleep(f.startDelay)
+		}
+		if f.onStart != nil {
+			f.onStart()
+		}
 		if f.startError != nil {
 			return nil, f.startError
 		}

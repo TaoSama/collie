@@ -373,8 +373,8 @@ func (sp *Super) tick(parent context.Context) {
 	var probing []workerCompactTickPending
 	routerDialogChecked := false
 	for target, list := range deliveries {
-		if target != routerName && (sp.isPendingStartingRecovery(target) || sp.workerCompactInFlight(target)) {
-			continue
+		if target != routerName && (sp.isPendingStartingRecovery(target) || sp.workerCompactInFlight(target) || sp.isBypassRelaunching(target)) {
+			continue // hold the batch; the relaunch restores the pane shortly
 		}
 		if target == routerName && (sp.handingOver() || sp.dreaming()) {
 			continue // events wait for the fresh session

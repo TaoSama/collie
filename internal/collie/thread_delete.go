@@ -273,6 +273,11 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	sp.st.Entries = slices.DeleteFunc(sp.st.Entries, func(e *Entry) bool { return threads[e.Thread] })
 	sp.st.Timers = slices.DeleteFunc(sp.st.Timers, func(timer *Timer) bool { return threads[timer.Thread] })
 	for name := range workers {
+		// Drop the bypass stamp while the worker (and its pane id) is still in
+		// the map, before the delete below makes it unresolvable.
+		if old := sp.st.Workers[name]; old != nil {
+			sp.invalidateBypassVerificationLocked(old.PaneID)
+		}
 		delete(sp.st.Workers, name)
 		delete(sp.noAgent, name)
 		delete(sp.searchHashes, "worker:"+name)
