@@ -123,7 +123,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			continue
 		}
 		delete(sp.noAgent, w.Name)
-		if a.Status == compacting {
+		if a.Status == compacting || sp.workerCompactBlocksTickLocked(w, a.Pane, now) {
 			continue
 		}
 		if a.Session != "" && (a.Session != w.Session || w.needsSessionConfirmation()) {

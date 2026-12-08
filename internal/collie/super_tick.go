@@ -122,6 +122,7 @@ func (sp *Super) tick(parent context.Context) {
 	// it isn't gone, and its brief must not go to the Router instead. Only
 	// the workers already up before the list can be missing from it.
 	sp.mu.Lock()
+	sp.tickListStartedAt = sp.now()
 	// Retirements recorded after this snapshot need their own agent list.
 	retired := maps.Clone(sp.st.retiredRouters)
 	observed := maps.Clone(sp.st.Workers)
@@ -361,7 +362,7 @@ func (sp *Super) tick(parent context.Context) {
 	// and a read back across the internet, with its own time.
 	var sending sync.WaitGroup
 	for target, list := range deliveries {
-		if target != routerName && sp.isPendingStartingRecovery(target) {
+		if target != routerName && (sp.isPendingStartingRecovery(target) || sp.workerCompactInFlight(target)) {
 			continue
 		}
 		if target == routerName && (sp.handingOver() || sp.dreaming()) {
@@ -424,9 +425,12 @@ func (sp *Super) tick(parent context.Context) {
 		sending.Add(1)
 		go func() {
 			defer sending.Done()
+			if target != routerName && sp.startWorkerAutoCompactAsync(parent, target, a, list) {
+				return
+			}
 			dctx, cancel := context.WithTimeout(parent, deliverWait)
 			defer cancel()
-			sp.deliver(dctx, target, list)
+			sp.deliverWithoutCompact(dctx, target, list)
 		}()
 	}
 	sending.Wait()

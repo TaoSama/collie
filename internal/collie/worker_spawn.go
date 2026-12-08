@@ -243,6 +243,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	ask := w.AskPermissions
 	createdAt := w.CreatedAt
 	delete(sp.lastScreen, name)
+	sp.clearWorkerCompactLocked(name)
 	spawnCtx, spawnCancel := context.WithTimeout(context.Background(), workerLaunchWait)
 	sp.registerWorkerSpawnLocked(w, spawnCancel)
 	sp.mu.Unlock()

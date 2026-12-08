@@ -245,6 +245,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		} else if ns.RotatePct < 0 {
 			ns.RotatePct = -1
 		}
+		if ns.WorkerCompactPct > 95 || (ns.WorkerCompactPct > 0 && ns.WorkerCompactPct < 20) {
+			ns.WorkerCompactPct = 0
+		} else if ns.WorkerCompactPct < 0 {
+			ns.WorkerCompactPct = -1
+		}
 		ns.WorkerMachine = s.machineByName(ns.WorkerMachine)
 		// Kept as written, "~" unless given: it is resolved on the computer
 		// the work runs on, against that computer's home, so it still fits

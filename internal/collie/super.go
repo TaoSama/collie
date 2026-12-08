@@ -84,6 +84,9 @@ type Super struct {
 	noAgent                 map[string]time.Time // worker → since when its pane has had no agent in it
 	unanswered              map[string]time.Time // machine → since when it hasn't answered the tick's list
 	workerSpawnCancels      map[string]workerSpawnHandle
+	workerCompacts          map[string]*workerCompactState
+	tickListStartedAt       time.Time
+	workerUsageFn           func(ctx context.Context, kind, pane, session, cwd string) ctxUsage
 	startingRecoveryPending bool
 	pinnedCache             map[string]*Entry    // older pinned entries resolved from SQLite
 	heldCache               map[string]*Entry    // held pending entries, likewise

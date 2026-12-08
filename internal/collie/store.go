@@ -195,6 +195,9 @@ type Settings struct {
 	// Collie starts itself in a fresh session (memory.md carries over) once its
 	// context is this full: 0 means the default (60), -1 never.
 	RotatePct int `json:"rotate_pct,omitempty"`
+	// WorkerCompactPct triggers `/compact` before delivering to a worker whose
+	// context usage reaches this percent: 0 means the default (80), -1 never.
+	WorkerCompactPct int `json:"worker_compact_pct,omitempty"`
 	// When Collie dreams (reviews recent sessions and tidies its memory):
 	// "HH:MM" each night, "" for 04:00, "off" never.
 	DreamAt string `json:"dream_at,omitempty"`
