@@ -883,6 +883,10 @@ func watchWakeTargetAllowed(ev IngressEvent, target string) bool {
 	return true
 }
 
+func larkDMApprovalAllowed(chatKind, replyMode string) bool {
+	return chatKind == watchScopeDM && replyMode == watchReplyModeApproval
+}
+
 func watchRuleAllowed(ev IngressEvent, r *ExtWatchRule) bool {
 	if r.Action == watchActionIgnore {
 		return true
@@ -891,7 +895,9 @@ func watchRuleAllowed(ev IngressEvent, r *ExtWatchRule) bool {
 		return false
 	}
 	if ev.Channel == larkxID && isV7SemanticRule(r) && !ev.FromYou && !ev.LarkAuthorized {
-		return false
+		if !larkDMApprovalAllowed(ev.ChatKind, parseWatchSemanticConfig(r.Semantic).ReplyMode) {
+			return false
+		}
 	}
 	if r.Action == watchActionWake || r.Action == watchActionSemantic {
 		return watchWakeTargetAllowed(ev, r.Target)
