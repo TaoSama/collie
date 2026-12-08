@@ -363,6 +363,7 @@ func (sp *Super) tick(parent context.Context) {
 	// and a read back across the internet, with its own time.
 	var sending sync.WaitGroup
 	var probing []workerCompactTickPending
+	routerDialogChecked := false
 	for target, list := range deliveries {
 		if target != routerName && (sp.isPendingStartingRecovery(target) || sp.workerCompactInFlight(target)) {
 			continue
@@ -387,6 +388,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		if target == routerName && a.Status == "blocked" {
 			sp.trustOwnDir(ctx, a.Pane)
+			routerDialogChecked = true
 		}
 		if target != routerName && a.Status != compacting {
 			sp.clearWorkerCompactBypass(target, a.Pane)
@@ -444,6 +446,9 @@ func (sp *Super) tick(parent context.Context) {
 		}()
 	}
 	sp.joinFastWorkerCompactProbes(parent, probing, &sending)
+	if r, alive := live[routerName]; !routerDialogChecked && alive && r.Pane != "" && r.Status == "blocked" {
+		sending.Go(func() { sp.autoSkipRouterUpdate(ctx, r.Pane) })
+	}
 	sending.Wait()
 
 	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)

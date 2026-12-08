@@ -39,7 +39,15 @@ func (sp *Super) trustOwnDir(ctx context.Context, pane string) {
 		return
 	}
 	if a, ok := visibleApproval(rr.Text); ok {
-		sp.answerTrust(ctx, pane, dir, a)
+		if sp.answerTrust(ctx, pane, dir, a) {
+			return
+		}
+		if choice, ok := matchAutoSkipCLIUpdate(a); ok {
+			sp.tryAutoDialog(ctx, pane, routerName, mainThread, nil, a, autoDialogMatch{
+				Action: autoDialogSkipUpdate,
+				Choice: choice,
+			})
+		}
 	}
 }
 

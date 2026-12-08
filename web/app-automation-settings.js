@@ -110,7 +110,7 @@ collieApp.register(function* (shared) {
   const permState = (bypass, autoCmd, paused) => ({
     pillCls: autoCmd ? (paused ? "attn" : "ok") : "off",
     pillText: autoCmd ? (paused ? setT("set.autoApprovePaused", "已暂停") : setT("set.autoApproveOn", "已开启")) : setT("set.autoApproveOff", "已关闭"),
-    note: !autoCmd ? "" : paused ? setT("set.autoApproveNotePaused", "「暂停投递」开启时，自动放行也会一并暂停。") : bypass ? setT("set.autoApproveNoteBypass", "已开启：新派活仍按「跳过权限确认」启动；对未带跳过参数的非受限会话，弹出常见命令审批且第 2 项为本会话始终允许时会自动选择并安静记录到「事件」。") : setT("set.autoApproveNoteStrict", "已开启：弹出常见命令审批且第 2 项为允许/本会话始终允许时会自动选择并安静记录到「事件」；写入全局配置的选项、目录信任、改文件、MCP、提问等非命令弹窗与外部受限会话仍停下来等你确认。"),
+    note: !autoCmd ? "" : paused ? setT("set.autoApproveNotePaused", "「暂停投递」开启时，自动放行也会一并暂停。") : bypass ? setT("set.autoApproveNoteBypass", "已开启：新派活仍按「跳过权限确认」启动；对未带跳过参数的非受限会话，弹出常见命令审批且第 2 项为本会话始终允许时会自动选择，并自动跳过 CLI 升级弹窗，安静记录到「事件」。") : setT("set.autoApproveNoteStrict", "已开启：弹出常见命令审批且第 2 项为本会话始终允许时会自动选择，并自动跳过 CLI 升级弹窗，安静记录到「事件」；写入配置文件的选项、目录信任、改文件、MCP、提问等非命令弹窗与外部受限会话仍停下来等你确认。"),
   });
   function syncPermCard(form) {
     const pill = form.querySelector("#pill-auto-cmd"), note = form.querySelector("#perm-note");
@@ -330,7 +330,7 @@ collieApp.register(function* (shared) {
       <section class="card set-sec perm-card" id="sec-permissions" aria-labelledby="perm-card-title">
         <header><h4 id="perm-card-title">${(0, shared.ico)("shield-check")}${setT("set.permTitle", "权限与确认")}</h4><p>${setT("set.permDesc", "控制 agent 跑命令、改文件时要不要停下来等你点确认。外部聊天的受限会话始终保留确认。")}</p></header>
         <div class="perm-rows"><label class="perm-row" for="sw-bypass"><span class="pl"><span class="pt"><b>${setT("set.bypassTitle", "跳过权限确认")}</b></span><small>${setT("set.bypassDesc", "Collie 和它派出的 agent 启动时直接跳过确认，跑命令、改文件都不停下来问你（重启 Collie、新派的 agent 生效）")}</small></span><input type="checkbox" class="switch" id="sw-bypass" name="bypass" ${s.ask_permissions ? "" : "checked"}></label>
-          <label class="perm-row" for="sw-auto-cmd"><span class="pl"><span class="pt"><b>${setT("set.autoApproveCmdTitle", "命令审批自动选第 2 项")}</b><span class="pill ${perm.pillCls}" id="pill-auto-cmd">${perm.pillText}</span></span><small>${setT("set.autoApproveCmdDesc", "弹出命令审批且第 2 项为允许/本会话始终允许时，自动选择并安静记录到「事件」；写入全局配置的选项、目录信任、改文件、MCP、提问等非命令弹窗和外部受限会话仍停下来等你确认（保存后立即生效，不用重启）")}</small></span><input type="checkbox" class="switch" id="sw-auto-cmd" name="auto_approve_command" ${s.auto_approve_command ? "checked" : ""}></label></div>
+          <label class="perm-row" for="sw-auto-cmd"><span class="pl"><span class="pt"><b>${setT("set.autoApproveCmdTitle", "命令审批自动选第 2 项")}</b><span class="pill ${perm.pillCls}" id="pill-auto-cmd">${perm.pillText}</span></span><small>${setT("set.autoApproveCmdDesc", "弹出命令审批且第 2 项为本会话始终允许时，自动选择并安静记录到「事件」（含自动跳过 CLI 升级弹窗）；写入配置文件的选项、目录信任、改文件、MCP、提问等非命令弹窗和外部受限会话仍停下来等你确认（保存后立即生效，不用重启）")}</small></span><input type="checkbox" class="switch" id="sw-auto-cmd" name="auto_approve_command" ${s.auto_approve_command ? "checked" : ""}></label></div>
         <div class="perm-note" id="perm-note" ${perm.note ? "" : "hidden"}>${perm.note}</div>
       </section>
 
