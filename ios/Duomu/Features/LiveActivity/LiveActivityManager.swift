@@ -152,7 +152,19 @@ final class LiveActivityManager: ObservableObject {
             isActivityActive = true
             observeUpdateToken(for: activity)
         } catch {
-            isActivityActive = !Activity<DuomuActivityAttributes>.activities.isEmpty
+            // Fall back to local-only Live Activity when APNs push entitlement is unavailable
+            // (for example on iOS Simulator or unsigned local builds).
+            do {
+                _ = try Activity.request(
+                    attributes: attributes,
+                    content: content,
+                    pushType: nil
+                )
+                lastStartedAt = Date()
+                isActivityActive = true
+            } catch {
+                isActivityActive = !Activity<DuomuActivityAttributes>.activities.isEmpty
+            }
         }
     }
 

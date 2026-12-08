@@ -7,13 +7,13 @@ public struct CheckProtocol: Sendable {
     private let readDecision: @Sendable (String) async throws -> [String: Any]
     private let refreshPending: @Sendable (String) async throws -> PendingDecision?
     private let postDecision: @Sendable (DecisionAction) async throws -> Bool
-    private let isCurrent: @Sendable () -> Bool
+    private let isCurrent: @Sendable () async -> Bool
 
     public init(
         readDecision: @escaping @Sendable (String) async throws -> [String: Any],
         refreshPending: @escaping @Sendable (String) async throws -> PendingDecision?,
         postDecision: @escaping @Sendable (DecisionAction) async throws -> Bool,
-        isCurrent: @escaping @Sendable () -> Bool
+        isCurrent: @escaping @Sendable () async -> Bool
     ) {
         self.readDecision = readDecision
         self.refreshPending = refreshPending
@@ -22,11 +22,11 @@ public struct CheckProtocol: Sendable {
     }
 
     public func run(action: DecisionAction, fresh: Bool) async throws -> DecisionResult {
-        guard isCurrent() else { return .sessionChanged }
+        guard await isCurrent() else { return .sessionChanged }
         do {
             if !fresh {
                 let pending = try await refreshPending(action.id)
-                guard isCurrent() else { return .sessionChanged }
+                guard await isCurrent() else { return .sessionChanged }
                 guard let pending else { return .alreadyClosed }
                 guard action.matches(pending) else { return .changed }
             }
@@ -34,9 +34,9 @@ public struct CheckProtocol: Sendable {
             guard action.matchesOpen(detail: detail) else {
                 return try await refreshedResult(action: action)
             }
-            guard isCurrent() else { return .sessionChanged }
+            guard await isCurrent() else { return .sessionChanged }
             let posted = try await postDecision(action)
-            guard posted, isCurrent() else { return .sessionChanged }
+            guard posted, await isCurrent() else { return .sessionChanged }
 
             if action.trimmedReply != nil {
                 return action.delegated ? .delegated : .replied
@@ -55,12 +55,12 @@ public struct CheckProtocol: Sendable {
 
     private func refreshedResult(action: DecisionAction) async throws -> DecisionResult {
         let pending = try await refreshPending(action.id)
-        guard isCurrent() else { return .sessionChanged }
+        guard await isCurrent() else { return .sessionChanged }
         return pending == nil ? .alreadyClosed : .changed
     }
 
     private func reconcile(action: DecisionAction, error: HubClientError?) async throws -> DecisionResult {
-        guard isCurrent() else { return .sessionChanged }
+        guard await isCurrent() else { return .sessionChanged }
         let open: Bool?
         do {
             let detail = try await readDecision(action.id)
@@ -81,12 +81,12 @@ public struct CheckProtocol: Sendable {
             pending = try await refreshPending(action.id)
         } catch let failure as HubClientError {
             if failure.isUnauthorized { throw failure }
-            return isCurrent() ? .unverified : .sessionChanged
+            return (await isCurrent()) ? .unverified : .sessionChanged
         } catch {
-            return isCurrent() ? .unverified : .sessionChanged
+            return (await isCurrent()) ? .unverified : .sessionChanged
         }
 
-        guard isCurrent() else { return .sessionChanged }
+        guard await isCurrent() else { return .sessionChanged }
         guard let pending else { return .alreadyClosed }
         let settledStatus: Bool
         if case .httpStatus(let code) = error {

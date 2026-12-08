@@ -34,14 +34,18 @@ final class DecisionActionsTests: XCTestCase {
     }
 
     func testCheckProtocolFreshAndReconcile() async throws {
-        var submittedChoice: String?
+        actor ChoiceBox {
+            var value: String?
+            func set(_ v: String?) { value = v }
+        }
+        let submitted = ChoiceBox()
         let protocolRunner = CheckProtocol(
             readDecision: { id in
                 ["id": id, "status": "open", "kind": "options", "options": ["先升主库", "仅做预演"]]
             },
             refreshPending: { _ in nil },
             postDecision: { action in
-                submittedChoice = action.choice
+                await submitted.set(action.choice)
                 return true
             },
             isCurrent: { true }
@@ -49,7 +53,8 @@ final class DecisionActionsTests: XCTestCase {
 
         let result = try await protocolRunner.run(action: .choose(id: "e10", option: "先升主库"), fresh: true)
         XCTAssertEqual(result, .chosen)
-        XCTAssertEqual(submittedChoice, "先升主库")
+        let capturedChoice = await submitted.value
+        XCTAssertEqual(capturedChoice, "先升主库")
 
         let closedRunner = CheckProtocol(
             readDecision: { id in ["id": id, "status": "closed"] },

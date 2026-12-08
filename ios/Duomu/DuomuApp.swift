@@ -8,7 +8,7 @@ struct DuomuApp: App {
     @StateObject private var appState = AppState()
     @Environment(\.scenePhase) private var scenePhase
 
-    static var bgRefreshTaskIdentifier: String {
+    nonisolated static var bgRefreshTaskIdentifier: String {
         "\(DuomuRuntimeConfig.mainBundleID).refresh"
     }
 
@@ -41,7 +41,7 @@ struct DuomuApp: App {
         }
     }
 
-    private static func scheduleBackgroundRefresh() {
+    nonisolated private static func scheduleBackgroundRefresh() {
         let request = BGAppRefreshTaskRequest(identifier: bgRefreshTaskIdentifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         try? BGTaskScheduler.shared.submit(request)
