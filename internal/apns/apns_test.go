@@ -271,3 +271,68 @@ func TestDirectSenderRedactsTokenOnUpstreamFailure(t *testing.T) {
 		t.Fatalf("APNs token leaked in error: res.Error=%q err=%q", res.Error, sendErr.Error())
 	}
 }
+
+func TestBuildApplePayloadLiveStateZeroProgressPreservedAndUnknownOmitted(t *testing.T) {
+	now := time.Unix(1770000100, 0)
+	tok := strings.Repeat("ab", 32)
+
+	// 1. Measured 0/5 progress MUST keep "progress_completed":0 and "progress_total":5.
+	stZero := LiveState{
+		Kind:      "running",
+		Title:     "流水线",
+		Running:   1,
+		UpdatedAt: now.Unix(),
+	}
+	stZero.SetProgress(0, 5)
+	_, payload, err := BuildApplePayload(RelayRequest{
+		Token:    tok,
+		PushType: PushTypeLiveActivity,
+		Live: &LiveData{
+			Event:        LiveEventUpdate,
+			ContentState: stZero,
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("BuildApplePayload(0/5): %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(payload, &root); err != nil {
+		t.Fatal(err)
+	}
+	cs := root["aps"].(map[string]any)["content-state"].(map[string]any)
+	pc, okPC := cs["progress_completed"]
+	pt, okPT := cs["progress_total"]
+	if !okPC || !okPT || pc.(float64) != 0 || pt.(float64) != 5 {
+		t.Fatalf("0/5 progress must preserve progress_completed=0 and progress_total=5, got %s", string(payload))
+	}
+
+	// 2. Unknown progress omits both fields.
+	stUnknown := LiveState{
+		Kind:      "running",
+		Title:     "无进度",
+		Running:   1,
+		UpdatedAt: now.Unix(),
+	}
+	_, payload2, err := BuildApplePayload(RelayRequest{
+		Token:    tok,
+		PushType: PushTypeLiveActivity,
+		Live: &LiveData{
+			Event:        LiveEventUpdate,
+			ContentState: stUnknown,
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("BuildApplePayload(unknown): %v", err)
+	}
+	var root2 map[string]any
+	if err := json.Unmarshal(payload2, &root2); err != nil {
+		t.Fatal(err)
+	}
+	cs2 := root2["aps"].(map[string]any)["content-state"].(map[string]any)
+	if _, ok := cs2["progress_completed"]; ok {
+		t.Fatalf("unknown progress must omit progress_completed, got %s", string(payload2))
+	}
+	if _, ok := cs2["progress_total"]; ok {
+		t.Fatalf("unknown progress must omit progress_total, got %s", string(payload2))
+	}
+}

@@ -139,12 +139,25 @@ type LiveState struct {
 	Anomalies         int    `json:"anomalies"`
 	Running           int    `json:"running"`
 	Completed         int    `json:"completed"`
-	ProgressCompleted int    `json:"progress_completed,omitempty"`
-	ProgressTotal     int    `json:"progress_total,omitempty"`
+	ProgressCompleted *int   `json:"progress_completed,omitempty"`
+	ProgressTotal     *int   `json:"progress_total,omitempty"`
 	UpdatedAt         int64  `json:"updated_at"`
 	Privacy           bool   `json:"privacy,omitempty"`
 	DecisionID        string `json:"decision_id,omitempty"`
 	CanAcknowledge    bool   `json:"can_acknowledge,omitempty"`
+}
+
+// SetProgress sets measured progress counts when total > 0 (preserving 0/N in JSON)
+// and clears both fields when progress is unknown.
+func (s *LiveState) SetProgress(completed, total int) {
+	if total <= 0 {
+		s.ProgressCompleted = nil
+		s.ProgressTotal = nil
+		return
+	}
+	c, t := completed, total
+	s.ProgressCompleted = &c
+	s.ProgressTotal = &t
 }
 
 // RelayResponse is the stateless response returned by the APNs relay and DirectSender.

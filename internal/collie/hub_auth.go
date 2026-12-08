@@ -140,6 +140,27 @@ func (a *Auth) has(hash string) bool {
 	return a.devices[hash] != nil
 }
 
+// hasDevice reports whether the paired device is still active. When hash is
+// non-empty it verifies both the token hash and device ID so a recreated device
+// with the same ID cannot satisfy a revoked device's check.
+func (a *Auth) hasDevice(id, hash string) bool {
+	if a == nil || id == "" {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if hash != "" {
+		d := a.devices[hash]
+		return d != nil && d.ID == id
+	}
+	for _, d := range a.devices {
+		if d.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // who identifies a token: the master token, a device, or nothing.
 func (a *Auth) who(token string) (master bool, d *Device) {
 	if token == "" {

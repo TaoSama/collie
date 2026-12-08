@@ -2,7 +2,11 @@ package collie
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,15 +25,123 @@ func (s *Server) apnsRoutes(mux *http.ServeMux) {
 	api("POST /api/push/apns/test", s.apnsTest)
 }
 
-func (s *Server) apnsRegID(r *http.Request, fallbackToken string) (id, device string) {
-	device = s.pushDevice(r)
-	if device != "" {
-		return device, device
+// apnsIdentity resolves the caller's APNs registration identity.
+// Paired devices always bind to their Device.ID and Device.Hash.
+// Master-token mode is ONLY permitted when explicitly authenticated as the
+// master token (never as a fallback for a revoked device), and uses an opaque
+// hashed ID so raw APNs tokens never appear in registration IDs or logs.
+func (s *Server) apnsIdentity(r *http.Request, fallbackToken string) (id, device, deviceHash string, master, ok bool) {
+	master, d := s.identity(r)
+	if d != nil {
+		return d.ID, d.ID, d.Hash, false, true
 	}
-	if fallbackToken != "" {
-		return "master:" + fallbackToken, ""
+	if master {
+		if fallbackToken != "" {
+			return apnsMasterRegID(fallbackToken), "", "", true, true
+		}
+		return "", "", "", true, true
 	}
-	return "", ""
+	return "", "", "", false, false
+}
+
+// canonicalHTTPSOrigin validates and normalizes a Hub HTTPS origin matching
+// Swift `HubOrigin.canonicalOrigin` 1:1.
+func canonicalHTTPSOrigin(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") {
+		return "", fmt.Errorf("invalid hub_origin %q: must be canonical https://host[:port]", raw)
+	}
+	host := strings.ToLower(u.Hostname())
+	portPart := ""
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("invalid hub_origin port %q", p)
+		}
+		if n != 443 {
+			portPart = ":" + strconv.Itoa(n)
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return "https://" + host + portPart, nil
+}
+
+func firstForwardedToken(v string) string {
+	if i := strings.IndexByte(v, ','); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
+
+// resolveAPNSHubOrigin determines the canonical HTTPS origin for quick-ack
+// Live Activity scope checks. Explicit client hub_origin wins (validated),
+// followed by HTTPS request host/forwarded host, then Hub's configured public
+// HTTPS URLs.
+func (s *Server) resolveAPNSHubOrigin(r *http.Request, explicit string) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		return canonicalHTTPSOrigin(explicit)
+	}
+	if r != nil && (r.TLS != nil || strings.EqualFold(firstForwardedToken(r.Header.Get("X-Forwarded-Proto")), "https")) {
+		host := firstForwardedToken(r.Header.Get("X-Forwarded-Host"))
+		if host == "" {
+			host = strings.TrimSpace(r.Host)
+		}
+		if host != "" {
+			if origin, err := canonicalHTTPSOrigin("https://" + host); err == nil {
+				return origin, nil
+			}
+		}
+	}
+	if addr := s.pairingHTTPSAddress(); addr != "" {
+		if origin, err := canonicalHTTPSOrigin(addr); err == nil {
+			return origin, nil
+		}
+	}
+	for _, raw := range s.publicURLs {
+		if origin, err := canonicalHTTPSOrigin(raw); err == nil {
+			return origin, nil
+		}
+	}
+	return "", nil
+}
+
+// applyAPNSActivityUpdateLocked updates a registration's active Live Activity
+// fields while preserving ActivityStartedAt across update-token rotations for
+// the same ActivityID (resetting the 7.5h renewal clock only when a genuinely
+// new activity starts or after an explicit clear).
+func applyAPNSActivityUpdateLocked(ap *apnsPush, id string, reg *apnsReg, updateTok, rawActivityID string, clear bool, now time.Time) {
+	if clear {
+		reg.ActivityUpdateToken = ""
+		reg.ActivityID = ""
+		reg.ActivityStartedAt = time.Time{}
+		ap.resetDeviceLiveLocked(id)
+	}
+	aid := clip(strings.TrimSpace(rawActivityID), 80)
+	if updateTok != "" {
+		changed := reg.ActivityUpdateToken != updateTok || (aid != "" && reg.ActivityID != aid)
+		if reg.ActivityStartedAt.IsZero() || (aid != "" && reg.ActivityID != "" && aid != reg.ActivityID) {
+			reg.ActivityStartedAt = now
+		}
+		reg.ActivityUpdateToken = updateTok
+		if aid != "" {
+			reg.ActivityID = aid
+		}
+		if changed {
+			ap.resetDeviceLiveLocked(id)
+		} else if st := ap.deviceLive[id]; st != nil {
+			st.startPending = false
+		}
+	} else if aid != "" && !clear {
+		if reg.ActivityID != "" && reg.ActivityID != aid && !reg.ActivityStartedAt.IsZero() {
+			reg.ActivityStartedAt = now
+		}
+		reg.ActivityID = aid
+	}
 }
 
 func (s *Server) apnsStatus(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +150,11 @@ func (s *Server) apnsStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"configured": false, "mode": apnsModeDisabled, "registered": false})
 		return
 	}
-	id, _ := s.apnsRegID(r, strings.ToLower(strings.TrimSpace(r.URL.Query().Get("device_token"))))
+	id, _, _, _, ok := s.apnsIdentity(r, strings.ToLower(strings.TrimSpace(r.URL.Query().Get("device_token"))))
+	if !ok {
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
 	reg := ap.get(id)
 	out := map[string]any{
 		"configured": ap.enabled(),
@@ -54,8 +170,12 @@ func (s *Server) apnsStatus(w http.ResponseWriter, r *http.Request) {
 		out["has_activity_update_token"] = reg.ActivityUpdateToken != ""
 		out["environment"] = reg.Environment
 		out["bundle_id"] = reg.BundleID
+		if reg.HubOrigin != "" {
+			out["hub_origin"] = reg.HubOrigin
+		}
 		out["privacy_lockscreen"] = reg.PrivacyLockscreen
 		out["live_activity_enabled"] = reg.LiveActivityEnabled
+		out["live_running_enabled"] = reg.liveRunningEnabled()
 		out["alerts_enabled"] = reg.AlertsEnabled
 		out["activity_id"] = reg.ActivityID
 		out["last_seen"] = reg.LastHeartbeatAt
@@ -73,8 +193,10 @@ type apnsRegisterBody struct {
 	ActivityID               string `json:"activity_id"`
 	Environment              string `json:"environment"`
 	BundleID                 string `json:"bundle_id"`
+	HubOrigin                string `json:"hub_origin"`
 	PrivacyLockscreen        *bool  `json:"privacy_lockscreen"`
 	LiveActivityEnabled      *bool  `json:"live_activity_enabled"`
+	LiveRunningEnabled       *bool  `json:"live_running_enabled"`
 	AlertsEnabled            *bool  `json:"alerts_enabled"`
 	ClearActivityUpdate      bool   `json:"clear_activity_update"`
 }
@@ -122,6 +244,11 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	hubOrigin, err := s.resolveAPNSHubOrigin(r, body.HubOrigin)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
 
 	firstTok := devTok
 	if firstTok == "" {
@@ -130,7 +257,11 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 	if firstTok == "" {
 		firstTok = updateTok
 	}
-	id, device := s.apnsRegID(r, firstTok)
+	id, device, deviceHash, master, ok := s.apnsIdentity(r, firstTok)
+	if !ok {
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
 	if id == "" {
 		writeJSON(w, 400, map[string]any{"error": "at least one apns token is required"})
 		return
@@ -138,6 +269,12 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 
 	now := ap.now()
 	ap.mu.Lock()
+	if !master && !s.deviceActive(device, deviceHash) {
+		ap.deleteLocked(id)
+		ap.mu.Unlock()
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
 	var reg apnsReg
 	if cur := ap.regs[id]; cur != nil {
 		reg = *cur
@@ -145,11 +282,15 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 		reg = apnsReg{
 			ID:                  id,
 			Device:              device,
+			DeviceHash:          deviceHash,
 			Environment:         apns.EnvProduction,
 			LiveActivityEnabled: true,
 			AlertsEnabled:       true,
 			CreatedAt:           now,
 		}
+	}
+	if deviceHash != "" {
+		reg.DeviceHash = deviceHash
 	}
 	if devTok != "" {
 		reg.DeviceToken = devTok
@@ -160,29 +301,18 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		reg.ActivityPushToStartToken = startTok
 	}
-	if body.ClearActivityUpdate {
-		reg.ActivityUpdateToken = ""
-		reg.ActivityID = ""
-		reg.ActivityStartedAt = time.Time{}
-		ap.resetDeviceLiveLocked(id)
-	}
-	if updateTok != "" {
-		if reg.ActivityUpdateToken != updateTok || reg.ActivityStartedAt.IsZero() {
-			reg.ActivityStartedAt = now
-		}
-		reg.ActivityUpdateToken = updateTok
-		if aid := strings.TrimSpace(body.ActivityID); aid != "" {
-			reg.ActivityID = clip(aid, 80)
-		}
-		ap.resetDeviceLiveLocked(id)
-	} else if aid := strings.TrimSpace(body.ActivityID); aid != "" && !body.ClearActivityUpdate {
-		reg.ActivityID = clip(aid, 80)
-	}
+	applyAPNSActivityUpdateLocked(ap, id, &reg, updateTok, body.ActivityID, body.ClearActivityUpdate, now)
 	if strings.TrimSpace(body.Environment) != "" {
 		reg.Environment = env
 	}
 	if bundleID != "" {
 		reg.BundleID = bundleID
+	}
+	if hubOrigin != "" {
+		if reg.HubOrigin != hubOrigin {
+			ap.resetDeviceLiveLocked(id)
+		}
+		reg.HubOrigin = hubOrigin
 	}
 	if body.PrivacyLockscreen != nil {
 		if reg.PrivacyLockscreen != *body.PrivacyLockscreen {
@@ -195,6 +325,13 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 			ap.resetDeviceLiveLocked(id)
 		}
 		reg.LiveActivityEnabled = *body.LiveActivityEnabled
+	}
+	if body.LiveRunningEnabled != nil {
+		if reg.liveRunningEnabled() != *body.LiveRunningEnabled {
+			ap.resetDeviceLiveLocked(id)
+		}
+		v := *body.LiveRunningEnabled
+		reg.LiveRunningEnabled = &v
 	}
 	if body.AlertsEnabled != nil {
 		reg.AlertsEnabled = *body.AlertsEnabled
@@ -233,9 +370,11 @@ func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
 		DeviceToken         string `json:"device_token"`
 		ActivityUpdateToken string `json:"activity_update_token"`
 		ActivityID          string `json:"activity_id"`
+		HubOrigin           string `json:"hub_origin"`
 		ClearActivityUpdate bool   `json:"clear_activity_update"`
 		PrivacyLockscreen   *bool  `json:"privacy_lockscreen"`
 		LiveActivityEnabled *bool  `json:"live_activity_enabled"`
+		LiveRunningEnabled  *bool  `json:"live_running_enabled"`
 		AlertsEnabled       *bool  `json:"alerts_enabled"`
 	}
 	if r.ContentLength != 0 {
@@ -251,8 +390,17 @@ func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	hubOrigin, err := s.resolveAPNSHubOrigin(r, body.HubOrigin)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
 	fallback := strings.ToLower(strings.TrimSpace(body.DeviceToken))
-	id, _ := s.apnsRegID(r, fallback)
+	id, device, deviceHash, master, ok := s.apnsIdentity(r, fallback)
+	if !ok {
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
 	if id == "" {
 		writeJSON(w, 404, map[string]any{"error": "apns registration not found"})
 		return
@@ -260,6 +408,12 @@ func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 	now := ap.now()
 	ap.mu.Lock()
+	if !master && !s.deviceActive(device, deviceHash) {
+		ap.deleteLocked(id)
+		ap.mu.Unlock()
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
 	cur := ap.regs[id]
 	if cur == nil {
 		ap.mu.Unlock()
@@ -267,21 +421,15 @@ func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reg := *cur
-	if body.ClearActivityUpdate {
-		reg.ActivityUpdateToken = ""
-		reg.ActivityID = ""
-		reg.ActivityStartedAt = time.Time{}
-		ap.resetDeviceLiveLocked(id)
+	if deviceHash != "" {
+		reg.DeviceHash = deviceHash
 	}
-	if updateTok != "" {
-		if reg.ActivityUpdateToken != updateTok || reg.ActivityStartedAt.IsZero() {
-			reg.ActivityStartedAt = now
+	applyAPNSActivityUpdateLocked(ap, id, &reg, updateTok, body.ActivityID, body.ClearActivityUpdate, now)
+	if hubOrigin != "" {
+		if reg.HubOrigin != hubOrigin {
+			ap.resetDeviceLiveLocked(id)
 		}
-		reg.ActivityUpdateToken = updateTok
-		if aid := strings.TrimSpace(body.ActivityID); aid != "" {
-			reg.ActivityID = clip(aid, 80)
-		}
-		ap.resetDeviceLiveLocked(id)
+		reg.HubOrigin = hubOrigin
 	}
 	if body.PrivacyLockscreen != nil {
 		if reg.PrivacyLockscreen != *body.PrivacyLockscreen {
@@ -294,6 +442,13 @@ func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
 			ap.resetDeviceLiveLocked(id)
 		}
 		reg.LiveActivityEnabled = *body.LiveActivityEnabled
+	}
+	if body.LiveRunningEnabled != nil {
+		if reg.liveRunningEnabled() != *body.LiveRunningEnabled {
+			ap.resetDeviceLiveLocked(id)
+		}
+		v := *body.LiveRunningEnabled
+		reg.LiveRunningEnabled = &v
 	}
 	if body.AlertsEnabled != nil {
 		reg.AlertsEnabled = *body.AlertsEnabled
@@ -330,7 +485,11 @@ func (s *Server) apnsUnregister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, _ := s.apnsRegID(r, strings.ToLower(strings.TrimSpace(body.DeviceToken)))
+	id, _, _, _, ok := s.apnsIdentity(r, strings.ToLower(strings.TrimSpace(body.DeviceToken)))
+	if !ok {
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
 	if id != "" {
 		if body.ActivityOnly {
 			ap.clearActivity(id)
@@ -357,7 +516,11 @@ func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, _ := s.apnsRegID(r, strings.ToLower(strings.TrimSpace(body.DeviceToken)))
+	id, device, deviceHash, master, ok := s.apnsIdentity(r, strings.ToLower(strings.TrimSpace(body.DeviceToken)))
+	if !ok {
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
 	reg := ap.get(id)
 	if reg == nil || !reg.hasAnyToken() {
 		writeJSON(w, 404, map[string]any{"error": "hub 上没有这台设备的 APNs 登记，请重新开启通知权限"})
@@ -368,9 +531,41 @@ func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 		delay = apnsTestMaxDelay
 	}
 	if delay > 0 {
-		time.Sleep(delay)
+		wctx, done, ok := ap.registerWaiter(r.Context(), id)
+		if !ok {
+			if !master && !s.deviceActive(device, deviceHash) {
+				writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+				return
+			}
+			writeJSON(w, 404, map[string]any{"error": "hub 上没有这台设备的 APNs 登记，请重新开启通知权限"})
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+			done()
+		case <-wctx.Done():
+			timer.Stop()
+			done()
+			if !master && !s.deviceActive(device, deviceHash) {
+				writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+				return
+			}
+			writeJSON(w, 404, map[string]any{"error": "hub 上没有这台设备的 APNs 登记，请重新开启通知权限"})
+			return
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), apnsTimeout)
+	if !master && !s.deviceActive(device, deviceHash) {
+		ap.remove(id)
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
+	reg = ap.get(id)
+	if reg == nil || !reg.hasAnyToken() {
+		writeJSON(w, 404, map[string]any{"error": "hub 上没有这台设备的 APNs 登记，请重新开启通知权限"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), apnsTimeout)
 	defer cancel()
 
 	var err error
@@ -385,12 +580,12 @@ func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt: ap.now().Unix(),
 		}
 		if reg.ActivityUpdateToken != "" {
-			_, err = ap.deliverLive(ctx, *reg, apns.LiveEventUpdate, state, nil)
+			_, err = ap.deliverLiveWithForce(ctx, *reg, apns.LiveEventUpdate, state, nil, true)
 		} else if reg.ActivityPushToStartToken != "" {
-			_, err = ap.deliverLive(ctx, *reg, apns.LiveEventStart, state, &apns.AlertData{
+			_, err = ap.deliverLiveWithForce(ctx, *reg, apns.LiveEventStart, state, &apns.AlertData{
 				Title: pushTitle,
 				Body:  "灵动岛远程启动测试成功",
-			})
+			}, true)
 		} else {
 			writeJSON(w, 404, map[string]any{"error": "设备尚未登记 Live Activity 令牌"})
 			return
@@ -407,10 +602,18 @@ func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 			Hash:   "#/prefs",
 			Always: true,
 		}
-		err = ap.deliverAlert(ctx, *reg, n)
+		err = ap.deliverAlertWithForce(ctx, *reg, n, true)
 	}
 
 	if err != nil {
+		if errors.Is(err, errAPNSRevoked) {
+			if !master && !s.deviceActive(device, deviceHash) {
+				writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+				return
+			}
+			writeJSON(w, 404, map[string]any{"error": "hub 上没有这台设备的 APNs 登记，请重新开启通知权限"})
+			return
+		}
 		cur := ap.get(id)
 		writeJSON(w, 502, map[string]any{
 			"error": apns.RedactTokens(err.Error()),
