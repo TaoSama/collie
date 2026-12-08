@@ -68,6 +68,18 @@
 .receipt-steps time { color: var(--t-meta); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
 .receipt-note { margin: 12px 0 0; color: var(--t-secondary); }
 .receipt-note b { color: var(--fg); }
+.receipt-failed-items {
+  list-style: none; margin: 10px 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.receipt-failed-items li {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border: var(--bw) solid var(--line);
+  border-radius: calc(8px * var(--round)); background: var(--bg-2);
+  font-size: var(--fs-meta); color: var(--t-secondary);
+}
+.receipt-failed-items .receipt-failed-text { min-width: 0; overflow-wrap: anywhere; }
+.receipt-failed-items .btn { flex: none; }
 .receipt-dialog .sheet-foot { flex-wrap: wrap; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .delivery-receipt { font-size: calc(var(--fs-small) + .5px); }

@@ -138,6 +138,11 @@ func (sp *Super) historicalReceiptTriggers(entries []*Entry) map[string]*Trigger
 		if id := receiptTriggerID(e); id != "" {
 			wanted = append(wanted, id)
 		}
+		for _, item := range e.FailedItems {
+			if item.TriggerID != "" {
+				wanted = append(wanted, item.TriggerID)
+			}
+		}
 	}
 	if len(wanted) > 0 {
 		query := "SELECT data FROM triggers WHERE id IN (?" + strings.Repeat(",?", len(wanted)-1) + ")"

@@ -13,22 +13,41 @@
   };
   const { svg } = collieIcons;
 
-  function button(esc, action, label, id = "", attrs = "") {
-    return `<button type="button" data-receipt-action="${action}" data-receipt-id="${esc(id)}" ${attrs}>${label}</button>`;
+  function button(esc, action, label, id = "", attrs = "", trigger = "") {
+    const trig = trigger ? ` data-receipt-trigger="${esc(trigger)}"` : "";
+    return `<button type="button" data-receipt-action="${action}" data-receipt-id="${esc(id)}"${trig}${attrs ? " " + attrs : ""}>${label}</button>`;
+  }
+
+  function actionableFailedItems(e) {
+    return (Array.isArray(e?.failed_items) ? e.failed_items : []).filter((it) => {
+      const s = it?.receipt?.state;
+      return s === "unknown" || s === "failed";
+    });
+  }
+
+  function activeReceipt(e) {
+    const items = actionableFailedItems(e);
+    const r = e?.receipt;
+    if (r && (r.state === "unknown" || r.state === "failed" || !items.length)) {
+      return { r, items, trigger: r.trigger_id || e?.trigger_id || "" };
+    }
+    if (!items.length) return { r, items, trigger: e?.trigger_id || "" };
+    const last = items[items.length - 1];
+    return { r: last.receipt, items, trigger: last.trigger_id || last.receipt.trigger_id || "" };
   }
 
   function line(e, esc, time, href, silentAck) {
-    const r = e.receipt;
+    const { r, trigger } = activeReceipt(e);
     if (!r || !states[r.state]) return "";
     const id = e.id || e.client_id;
-    const act = (action, text, attrs) => button(esc, action, text, id, attrs);
+    const act = (action, text, attrs = "", trig = "") => button(esc, action, text, id, attrs, trig);
     const at = r.finished || r.started || r.received || e.at;
     let extra = act("detail", time(at), `class="receipt-time" aria-label="${esc(tx("rcpt.detailAria", "投递详情"))}"`);
     const reason = r.reason ? `<span class="receipt-reason">${esc(r.reason)}</span>` : "";
     if (r.state === "unknown") {
       extra = (href ? act("check", esc(tx("rcpt.checkSession", "去会话核对"))) : "") + act("detail", esc(tx("rcpt.detail", "详情")));
     } else if (r.state === "failed") {
-      extra = reason + (r.retry ? act("retry", esc(tx("common.retry", "重试"))) : "") + act("delete", esc(tx("common.delete", "删除"))) + extra;
+      extra = reason + (r.retry ? act("retry", esc(tx("common.retry", "重试")), "", trigger) : "") + act("delete", esc(tx("common.delete", "删除"))) + extra;
     } else if (r.state === "offline") {
       extra = reason + act("cancel", esc(tx("common.cancel", "取消"))) + extra;
     }
@@ -48,7 +67,7 @@
   }
 
   function detail(dialog, e, esc, time, href, silentAck) {
-    const r = e.receipt, id = e.id || e.client_id;
+    const { r, items, trigger } = activeReceipt(e), id = e.id || e.client_id;
     const unknown = r.state === "unknown", failed = r.state === "failed";
     const step = (label, at) => [at ? "ok" : "skip", label, at];
     const reached = r.submitted || r.confirmed;
@@ -68,18 +87,27 @@
       readBack,
     ];
     if (r.state === "interrupted") steps.push(["bad", tx("rcpt.stepInterrupted", "Collie 处理消息时出错")]);
+    const itemList = items.length > 1 ? `<ul class="receipt-failed-items">${items.map((it) => {
+      const ir = it.receipt;
+      const label = it.preview ? `#${it.trigger_id}「${it.preview}」` : `#${it.trigger_id}`;
+      const action = ir.state === "failed" ? "retry" : "resend";
+      const btnText = ir.state === "failed" ? esc(tx("common.retry", "重试")) : esc(tx("rcpt.confirmResend", "确认没送到，重发"));
+      const btn = ir.retry ? button(esc, action, btnText, id, 'class="btn small"', it.trigger_id) : "";
+      return `<li><span class="receipt-failed-text">${esc(label)}</span>${btn}</li>`;
+    }).join("")}</ul>` : "";
     const stepIcons = { ok: "circle-check", warn: "circle-alert", bad: "circle-x", skip: "circle-dot" };
     dialog.querySelector("h3").innerHTML = `${svg(unknown ? "circle-alert" : "check")} ${esc(unknown ? tx("rcpt.unknown", "不确定送进去没有") : tx("rcpt.title", "送达回执"))}`;
     dialog.querySelector(".sheet-body").innerHTML = `<div class="receipt-quote">${esc(e.text)}</div>
       <ol class="receipt-steps">${steps.map(([tone, text, at]) => `<li class="${tone}">${svg(stepIcons[tone])}<span>${esc(text)}</span><time>${at ? esc(time(at)) : "—"}</time></li>`).join("")}</ol>
+      ${itemList}
       ${silentAck ? `<p class="receipt-note">${esc(tx("rcpt.silentNote", "Collie 已记下这条消息。"))}</p>` : ""}
       <p class="receipt-note">${unknown ? tx("rcpt.unknownNote", "可能已经送进去了，只是确认没回来。Collie <b>不会自动重发</b>。请先去会话里核对，确实没有再重发。") : esc(tx("rcpt.normalNote", "回执只说明消息到了哪一步，任务进展请看会话和任务卡。"))}</p>`;
     dialog.querySelector(".sheet-foot").innerHTML = unknown
       ? (href ? button(esc, "check", svg("terminal") + esc(tx("rcpt.openCheck", "打开会话核对")), id, 'class="btn"') : "") +
-        (r.retry ? button(esc, "resend", esc(tx("rcpt.confirmResend", "确认没送到，重发")), id, 'class="btn"') : "")
+        (r.retry ? button(esc, "resend", esc(tx("rcpt.confirmResend", "确认没送到，重发")), id, 'class="btn"', trigger) : "")
       : `<button class="btn" type="submit">${esc(tx("rcpt.gotIt", "知道了"))}</button>`;
     if (!dialog.open) dialog.showModal();
   }
 
-  window.collieDeliveryReceipts = { line, banner, detail, status };
+  window.collieDeliveryReceipts = { line, banner, detail, status, active: activeReceipt };
 })();
