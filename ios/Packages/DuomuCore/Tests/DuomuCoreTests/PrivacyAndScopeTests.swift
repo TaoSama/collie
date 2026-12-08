@@ -76,14 +76,14 @@ final class PrivacyAndScopeTests: XCTestCase {
     func testQuickAckScopeGuardRejectsCrossHubAndCrossDevice() {
         let hubA = HubCredentials(
             origin: "https://hub-a.example.com",
-            token: "tok-a-12345678",
             deviceId: "dev-a",
+            token: "tok-a-12345678",
             deviceName: "iPhone A"
         )
         let hubB = HubCredentials(
             origin: "https://hub-b.example.com",
-            token: "tok-b-12345678",
             deviceId: "dev-b",
+            token: "tok-b-12345678",
             deviceName: "iPhone B"
         )
         let demoSnap = SharedDashboardSnapshot(
@@ -120,8 +120,8 @@ final class PrivacyAndScopeTests: XCTestCase {
         // Re-paired on same Hub with a new deviceId must be rejected.
         let hubARepaired = HubCredentials(
             origin: hubA.origin,
-            token: "tok-a2-12345678",
             deviceId: "dev-a2",
+            token: "tok-a2-12345678",
             deviceName: "iPhone A"
         )
         XCTAssertEqual(

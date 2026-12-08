@@ -108,8 +108,8 @@ final class DecisionActionsTests: XCTestCase {
         let results: [DecisionResult] = try await Task.detached {
             let r1 = try await runner.run(action: .acknowledge(id: "e-ack"), fresh: true)
             let r2 = try await runner.run(action: .choose(id: "e-opt", option: "先升主库"), fresh: true)
-            let r3 = try await runner.run(action: .reply(id: "e-rep", text: "延迟到明天窗口"), fresh: true)
-            let r4 = try await runner.run(action: .delegate(id: "e-del"), fresh: true)
+            let r3 = try await runner.run(action: .writeReply(id: "e-rep", text: "延迟到明天窗口"), fresh: true)
+            let r4 = try await runner.run(action: .delegateToCollie(id: "e-del"), fresh: true)
             return [r1, r2, r3, r4]
         }.value
 
