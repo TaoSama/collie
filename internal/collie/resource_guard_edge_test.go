@@ -1,0 +1,206 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestResourceGuardRemoteClockSkewDoesNotExpireFreshSample(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	hubNow := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return hubNow }
+
+	// Remote node clock lags Hub by 90s (> 60s staleTTL); each fresh sample is 4s old on the node.
+	var mu sync.Mutex
+	curSample := HostResourceSample{
+		TotalBytes:     64 * guardGiB,
+		AvailableBytes: 1 * guardGiB,
+		Cores:          16,
+		SampledAt:      hubNow.Add(-94 * time.Second),
+		SampleAgeMs:    4000,
+	}
+	remoteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		s := curSample
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(nodeResourcesResponse{HostResourceSample: s})
+	}))
+	defer remoteAPI.Close()
+
+	node := &Machine{
+		ID: "skew-node", Name: "skew-node", OS: "linux/amd64", Cores: 16, Online: true,
+		conn:   &herdrConn{dial: newFakeHerdr(t).dial},
+		client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(remoteAPI.URL, "http://")}},
+	}
+	sp.s.herdr.attach(node)
+
+	// Poll 1: fresh danger sample on 90s-slow node must stay valid (not expired) and pending confirmation.
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"skew-node": true}, hubNow)
+	snap := sp.machineCapacitySnapshot([]Machine{*node})["skew-node"]
+	if !snap.SampleValid || snap.GuardLevel != "ok" {
+		t.Fatalf("after poll 1: sample_valid=%v guard=%s, want true/ok", snap.SampleValid, snap.GuardLevel)
+	}
+
+	// Poll 2 (10s later) with identical SampledAt: must dedup and NOT double-confirm or extend fetchedAt.
+	hubNow = hubNow.Add(10 * time.Second)
+	mu.Lock()
+	curSample.SampleAgeMs = 14000
+	mu.Unlock()
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"skew-node": true}, hubNow)
+	snap = sp.machineCapacitySnapshot([]Machine{*node})["skew-node"]
+	if !snap.SampleValid || snap.GuardLevel != "ok" {
+		t.Fatalf("duplicate sample on skewed node should not confirm: sample_valid=%v guard=%s", snap.SampleValid, snap.GuardLevel)
+	}
+
+	// Poll 3 (15s after poll 1) with newer node SampledAt: must confirm Critical and trip 503 breaker.
+	hubNow = hubNow.Add(5 * time.Second)
+	mu.Lock()
+	curSample.SampledAt = curSample.SampledAt.Add(15 * time.Second)
+	curSample.SampleAgeMs = 4000
+	mu.Unlock()
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"skew-node": true}, hubNow)
+
+	snap = sp.machineCapacitySnapshot([]Machine{*node})["skew-node"]
+	if !snap.SampleValid || snap.GuardLevel != "critical" {
+		t.Fatalf("after 2nd fresh sample on skewed node: sample_valid=%v guard=%s, want true/critical", snap.SampleValid, snap.GuardLevel)
+	}
+	err := sp.checkMachineResourcesForSpawn(node)
+	if err == nil || spawnErrorStatus(err) != http.StatusServiceUnavailable {
+		t.Fatalf("spawn check on skewed critical node = (%v, status=%d), want 503", err, spawnErrorStatus(err))
+	}
+
+	// Verify node-side readHostResourcesAt computes SampleAgeMs from sysmon sample age.
+	sm := &sysMonitor{
+		sysinfo: sysInfo{Cores: 16},
+		ring: []sysSample{{
+			T:        time.Now().Add(-7 * time.Second).Unix(),
+			MemTotal: 64 * guardGiB,
+			MemUsed:  63 * guardGiB,
+		}},
+	}
+	got, ok := readHostResourcesAt("linux", defaultProcRoot, 16, sm)
+	if !ok {
+		t.Fatal("readHostResourcesAt with fresh sysmon sample failed")
+	}
+	if got.SampleAgeMs < 5000 || got.SampleAgeMs > 12000 {
+		t.Fatalf("SampleAgeMs = %d, want roughly 7000ms", got.SampleAgeMs)
+	}
+}
+
+func TestResourceGuardOfflineGapResetsStaleConfirmation(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+
+	critSample := func(at time.Time) HostResourceSample {
+		return HostResourceSample{
+			TotalBytes:     64 * guardGiB,
+			AvailableBytes: 1 * guardGiB,
+			Cores:          16,
+			SampledAt:      at,
+			SampleAgeMs:    2000,
+		}
+	}
+
+	// 1. Record 1 danger sample before going offline.
+	sp.resGuard.mu.Lock()
+	st := sp.resGuard.entryLocked("offline-node")
+	_, lvl, changed := st.recordSample(critSample(now), now, "", guardStaleTTL)
+	sp.resGuard.mu.Unlock()
+	if lvl != guardLevelNormal || changed {
+		t.Fatalf("first sample before offline: lvl=%v changed=%v", lvl, changed)
+	}
+
+	// 2. Simulate 120s offline gap (no sampling, no failure callback), then reconnect with 1 danger sample.
+	now = now.Add(120 * time.Second)
+	sp.resGuard.mu.Lock()
+	_, lvl, changed = st.recordSample(critSample(now), now, "", guardStaleTTL)
+	sp.resGuard.mu.Unlock()
+	if lvl != guardLevelNormal || changed {
+		t.Fatalf("P1 regression: first sample after 120s offline gap inherited stale streak: lvl=%v changed=%v", lvl, changed)
+	}
+	node := &Machine{ID: "offline-node", Name: "offline-node", Online: true}
+	if err := sp.checkMachineResourcesForSpawn(node); err != nil {
+		t.Fatalf("first sample after offline gap must not trip 503: %v", err)
+	}
+
+	// 3. A second consecutive fresh danger sample after reconnect DOES confirm Critical and trip 503.
+	now = now.Add(15 * time.Second)
+	sp.resGuard.mu.Lock()
+	_, lvl, changed = st.recordSample(critSample(now), now, "", guardStaleTTL)
+	sp.resGuard.mu.Unlock()
+	if lvl != guardLevelCritical || !changed {
+		t.Fatalf("second fresh sample after reconnect: lvl=%v changed=%v, want critical/true", lvl, changed)
+	}
+	if err := sp.checkMachineResourcesForSpawn(node); err == nil || spawnErrorStatus(err) != http.StatusServiceUnavailable {
+		t.Fatalf("second fresh sample after reconnect should trip 503, got err=%v", err)
+	}
+
+	// 4. Another 120s offline gap after confirmed Critical also clears stale Critical on reconnect.
+	now = now.Add(120 * time.Second)
+	sp.resGuard.mu.Lock()
+	_, lvl, changed = st.recordSample(critSample(now), now, "", guardStaleTTL)
+	sp.resGuard.mu.Unlock()
+	if lvl != guardLevelNormal || changed {
+		t.Fatalf("first sample after 120s offline from confirmed critical: lvl=%v changed=%v, want ok/false", lvl, changed)
+	}
+}
+
+func TestResourceGuardRouterEventWording(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+	sp.resGuard.goosOverride = "darwin"
+
+	avail := 8 * guardGiB // Warning on 64 GiB (< 9.6 GiB)
+	var seq int
+	sp.resGuard.readHostFn = func() (HostResourceSample, bool) {
+		seq++
+		return HostResourceSample{
+			TotalBytes:     64 * guardGiB,
+			AvailableBytes: avail,
+			Cores:          16,
+			SampledAt:      now.Add(time.Duration(seq) * time.Second),
+		}, true
+	}
+
+	m := Machine{ID: "", Name: "hub", Local: true, Online: true, Cores: 16}
+	// Two Warning samples trigger WARNING Router event.
+	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
+	now = now.Add(15 * time.Second)
+	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
+
+	// Two Critical samples trigger CRITICAL Router event.
+	avail = 2 * guardGiB
+	now = now.Add(15 * time.Second)
+	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
+	now = now.Add(15 * time.Second)
+	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
+
+	sp.mu.Lock()
+	var msgs []string
+	for _, tr := range sp.st.Triggers {
+		if tr.Ref == resourceGuardRef {
+			msgs = append(msgs, tr.Text)
+		}
+	}
+	sp.mu.Unlock()
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 resource-guard router triggers, got %d: %v", len(msgs), msgs)
+	}
+	if strings.Contains(msgs[0], "Triggering lossless idle worker hibernation") || !strings.Contains(msgs[0], "if idle GC is enabled") {
+		t.Fatalf("WARNING message should qualify idle GC condition: %q", msgs[0])
+	}
+	if !strings.Contains(msgs[1], "cached sample expires") || !strings.Contains(msgs[1], "if idle GC is enabled") {
+		t.Fatalf("CRITICAL message should mention cached sample expiry and GC condition: %q", msgs[1])
+	}
+}
