@@ -252,6 +252,9 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 	if m.Runtime.Builtin == "wechat" {
 		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
 	}
+	if m.ID == larkxID {
+		x.Config[larkPersonalToneKey] = normalizeLarkPersonalTone(x.Config[larkPersonalToneKey])
+	}
 	if id == larkBotID && (x.Enabled != before.Enabled || x.Machine != before.Machine || restart ||
 		!sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
 		x.BindingEpoch++

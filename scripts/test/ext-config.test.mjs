@@ -49,3 +49,52 @@ test("saving the unchecked document read-back switch submits false", async () =>
   assert.equal(saved.id, manifest.id);
   assert.equal(saved.body.config.doc_read_back, false);
 });
+
+test("personal_tone renders as multiline textarea with placeholder and saves empty/non-empty values", async () => {
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const context = { window: {} };
+  for (const file of ["icons.js", "machines.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) {
+    vm.runInNewContext(source("web/" + file), context);
+  }
+  context.window.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  const render = (config) => context.window.collieExt.extPage({
+    manifest,
+    setting: { id: manifest.id, enabled: false, config },
+  }, { machines: [] });
+
+  const emptyHTML = render({});
+  assert.match(emptyHTML, /个人口吻/);
+  assert.match(emptyHTML, /<textarea data-ext-config="personal_tone" rows="3" maxlength="2000" placeholder="例如：简短直接、少用感叹号、熟人偏口语…"><\/textarea>/);
+
+  const filledHTML = render({ personal_tone: "简短直接\n少用感叹号 <test>" });
+  assert.match(filledHTML, /<textarea data-ext-config="personal_tone"[^>]*>简短直接\n少用感叹号 &lt;test&gt;<\/textarea>/);
+
+  let click;
+  let saved;
+  const textarea = { type: "textarea", dataset: { extConfig: "personal_tone" }, value: "简短直接\n熟人偏口语" };
+  const card = { dataset: { ext: manifest.id }, querySelectorAll: () => [textarea] };
+  const button = {
+    dataset: {},
+    closest: (selector) => selector === "[data-ext]" ? card : null,
+    hasAttribute: (name) => name === "data-ext-save",
+    matches: () => false,
+  };
+  const shared = {
+    $: () => ({ addEventListener: (_, handler) => { click = handler; } }),
+    autoData: {},
+    handleInboxToolbar: () => false,
+    inboxLark: { click: () => false },
+    busy: () => {},
+    extConfigure: (id, body) => { saved = { id, body }; return true; },
+  };
+  vm.runInNewContext(source("web/app-automation-actions.js"), {
+    collieApp: { register: (module) => { const run = module(shared); run.next(); run.next(); } },
+  });
+  await click({ target: { closest: (selector) => selector === "button" ? button : null } });
+  assert.equal(saved.id, manifest.id);
+  assert.equal(saved.body.config.personal_tone, "简短直接\n熟人偏口语");
+
+  textarea.value = "";
+  await click({ target: { closest: (selector) => selector === "button" ? button : null } });
+  assert.equal(saved.body.config.personal_tone, "");
+});
