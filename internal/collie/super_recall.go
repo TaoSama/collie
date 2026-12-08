@@ -59,11 +59,13 @@ func (sp *Super) Show(ctx context.Context, id string, before int64) (string, boo
 }
 
 func (sp *Super) List() string {
+	machines := sp.s.herdr.Machines()
+	capMap := sp.machineCapacitySnapshot(machines)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var b strings.Builder
 	b.WriteString("machines (pass the name to `collie spawn -machine`):\n")
-	for _, m := range sp.s.herdr.Machines() {
+	for _, m := range machines {
 		state := "online"
 		if !m.Local && !m.Online {
 			state = "offline"
@@ -72,7 +74,26 @@ func (sp *Super) List() string {
 		if m.Local {
 			id = "hub"
 		}
-		fmt.Fprintf(&b, "  %-14s %-8s %s  home=%s\n", id, state, m.Name, m.Home)
+		ci := capMap[m.ID]
+		extra := ""
+		if ci.Limit > 0 {
+			extra += fmt.Sprintf("  workers=%d/%d", ci.Running, ci.Limit)
+		} else if ci.Running > 0 {
+			extra += fmt.Sprintf("  workers=%d", ci.Running)
+		}
+		if ci.SampleValid && ci.Sample.TotalBytes > 0 {
+			used := ci.Sample.TotalBytes - ci.Sample.AvailableBytes
+			extra += fmt.Sprintf("  mem=%s/%s(%.0f%% free)", formatBytesIEC(used), formatBytesIEC(ci.Sample.TotalBytes), memAvailPct(ci.Sample))
+			if ci.Sample.HasLoad {
+				if ci.Cores > 0 {
+					extra += fmt.Sprintf("  load=%.2f/%d", ci.Sample.Load1, ci.Cores)
+				} else {
+					extra += fmt.Sprintf("  load=%.2f", ci.Sample.Load1)
+				}
+			}
+			extra += "  guard=" + ci.GuardLevel
+		}
+		fmt.Fprintf(&b, "  %-14s %-8s %s  home=%s%s\n", id, state, m.Name, m.Home, extra)
 	}
 	b.WriteString("workers:\n")
 	names := make([]string, 0, len(sp.st.Workers))

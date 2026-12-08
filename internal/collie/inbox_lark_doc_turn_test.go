@@ -58,6 +58,7 @@ func docTurnNode(t *testing.T, sp *Super, h *extHost) *fakeAliasNode {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/dirs", (&Server{home: h.home}).listDirs)
 	api.HandleFunc("POST "+restrictedWorkerPath, sp.s.nodeRestrictedWorkerDir)
+	api.HandleFunc("GET "+nodeSessionLivePath, (&Server{home: h.home}).nodeSessionLive)
 	api.HandleFunc("GET /api/panes/{id}/last", func(w http.ResponseWriter, r *http.Request) {
 		trigger := r.URL.Query().Get("trigger")
 		writeJSON(w, http.StatusOK, map[string]string{"trigger": trigger, "text": "答复 " + trigger})
@@ -266,4 +267,28 @@ func TestLarkDocAIRouterReplyAndLegacyReceipt(t *testing.T) {
 		}
 		return true
 	})
+}
+
+func (n *fakeAliasNode) agentList() map[string]any {
+	agents := make([]map[string]any, 0, len(n.panes))
+	for id, p := range n.panes {
+		if p.kind == "" {
+			continue
+		}
+		v := map[string]any{"pane_id": id, "workspace_id": p.ws, "cwd": p.cwd, "agent": p.kind, "agent_status": p.status, "interactive_ready": true}
+		if p.name != "" {
+			v["name"] = p.name
+		}
+		agents = append(agents, v)
+	}
+	return map[string]any{"agents": agents}
+}
+
+func (n *fakeAliasNode) lastTyped() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.typed) == 0 {
+		return ""
+	}
+	return n.typed[len(n.typed)-1]
 }

@@ -99,6 +99,8 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.By == "" {
 		body.By = routerName
+	} else {
+		body.By = normalizeWorkerCreatedBy(body.By)
 	}
 	if body.Thread == "" {
 		body.Thread = mainThread
@@ -137,7 +139,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
 		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic})
 	if err != nil {
-		writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
+		writeJSON(w, spawnErrorStatus(err), launchErrorResponse(err.Error(), err, ""))
 		return
 	}
 	// Most failures (the computer's herdr down, a bad directory) show in the
@@ -190,6 +192,11 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
 		return
 	}
+	if wk.stopping {
+		sp.mu.Unlock()
+		writeJSON(w, 409, map[string]any{"error": "worker " + body.To + " is stopping or hibernating; retry or resume once stopped"})
+		return
+	}
 	if body.Thread == "" {
 		body.Thread = wk.Thread
 	}
@@ -201,6 +208,9 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		trackReceipt(e, t, wk.Name, wk.Machine)
 	}
 	err := sp.commitTriggerLocked(t, th, e, nil)
+	if err == nil {
+		sp.touchWorkerActivityLocked(wk.Name, t.At)
+	}
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
