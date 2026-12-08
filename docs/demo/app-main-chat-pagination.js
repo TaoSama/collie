@@ -63,6 +63,10 @@ collieApp.register(function* (shared) {
     return { prime, get, cancel };
   }
   const olderPrefetch = historyPrefetch(), inboxOlderPrefetch = historyPrefetch({ keepTimeout: true });
+  const mergeTopicColors = (colors) => {
+    if (!colors || typeof colors !== "object") return;
+    shared.sup.topic_colors = { ...(shared.sup.topic_colors || {}), ...colors };
+  };
   const historyURL = (edge, id) => "/api/super/earlier?" + edge + "=" + encodeURIComponent(id);
   const olderCursor = () => historyWindow?.before || olderBefore || liveEntries()[0]?.id;
   function prefetchOlder() {
@@ -172,6 +176,7 @@ collieApp.register(function* (shared) {
       }
       olderPrefetch.cancel();
       olderFailedBefore = "";
+      mergeTopicColors(r.topic_colors);
       historyWindow = r;
       joinLive();
     }
@@ -192,6 +197,7 @@ collieApp.register(function* (shared) {
       const primed = olderPrefetch.get(url);
       const r = (primed && await primed) || await (0, shared.api)(url);
       if (history !== historyWindow || before !== (olderFailedBefore || olderCursor())) return false;
+      mergeTopicColors(r.topic_colors);
       anchor = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
       if (history) {
         history.entries = [...r.entries, ...history.entries];
@@ -221,6 +227,7 @@ collieApp.register(function* (shared) {
     try {
       const r = await (0, shared.api)(historyURL("after", history.after));
       if (history !== historyWindow) return;
+      mergeTopicColors(r.topic_colors);
       const scroller = (0, shared.$)("#super-thread").parentElement;
       restore = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
       history.entries = [...history.entries, ...r.entries];

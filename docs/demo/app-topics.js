@@ -27,13 +27,28 @@ collieApp.register(function* (shared) {
   const $ = (s, el) => (0, shared.$)(s, el), $$ = (s, el) => (0, shared.$$)(s, el);
 
   let ready = false, topics = new Map();
+  const savedColors = new Map();
   let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
   let okr = { loaded: false }, okrAt = 0, okrLoad = null, okrGen = 0;
   let laneSig = "", laneSegs = [], bar = null, washLayer = null, washRAF = 0;
 
+  const rememberTopicColors = (map) => {
+    if (!map || typeof map !== "object") return;
+    for (const [name, raw] of Object.entries(map)) {
+      const c = T.validColor ? T.validColor(raw) : (Number.isInteger(Number(raw)) ? Number(raw) : 0);
+      if (name && c) savedColors.set(name, c);
+    }
+  };
   const chatEntries = () => shared.drawn?.allEntries?.length ? shared.drawn.allEntries : shared.sup.entries || [];
   const refreshTopics = () => {
-    const opts = typeof shared.activePending === "function" ? { pending: shared.sup.pending, activePending: shared.activePending() } : {};
+    for (const v of shared.sup.topics || []) {
+      const c = T.validColor ? T.validColor(v?.color) : 0;
+      if (v?.name && c) savedColors.set(v.name, c);
+    }
+    rememberTopicColors(shared.sup.topic_colors);
+    const opts = typeof shared.activePending === "function"
+      ? { pending: shared.sup.pending, activePending: shared.activePending(), savedColors }
+      : { savedColors };
     if (Array.isArray(shared.sup?.workers)) {
       opts.workers = shared.sup.workers;
       opts.workerStatus = shared.workerStatus;
@@ -422,6 +437,7 @@ collieApp.register(function* (shared) {
     get topics() { return topics; },
     get okr() { return okr; },
     get bar() { return bar; },
+    savedColors,
     chatEntries,
     effectiveTopicForEntry,
     closePending,

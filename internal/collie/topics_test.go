@@ -321,10 +321,15 @@ func TestTopicViewsStateAndColors(t *testing.T) {
 		t.Fatalf("views: %+v", views)
 	}
 	byName := map[string]topicView{}
+	seenColors := map[int]string{}
 	for _, v := range views {
-		if v.Color < 1 || v.Color > topicColors || v.Color != topicColor(v.Name) {
-			t.Fatalf("topic %q color=%d want=%d", v.Name, v.Color, topicColor(v.Name))
+		if v.Color < 1 || v.Color > topicColors {
+			t.Fatalf("topic %q color=%d out of 1..%d", v.Name, v.Color, topicColors)
 		}
+		if prev, dup := seenColors[v.Color]; dup {
+			t.Fatalf("topics %q and %q collided on color %d", prev, v.Name, v.Color)
+		}
+		seenColors[v.Color] = v.Name
 		byName[v.Name] = v
 	}
 	if byName["甲"].Count != 2 {

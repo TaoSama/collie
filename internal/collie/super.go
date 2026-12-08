@@ -95,8 +95,10 @@ type Super struct {
 	topicChatDirty          bool
 	topicDoneAt             map[string]time.Time // authoritative completion time per topic when explicitly closed
 	topicDoneDirty          bool
-	taskIndexAt             time.Time // last refresh of the generated task index
-	remindLookAt            time.Time // when to look again for the daily reminder
+	topicColors             map[string]int       // topic -> persisted palette slot (1..topicColors)
+	topicColorsPending      map[string]int       // topic -> color awaiting retry after transient SQLite error
+	taskIndexAt             time.Time            // last refresh of the generated task index
+	remindLookAt            time.Time            // when to look again for the daily reminder
 	notifyBuf               []notice
 	notifyAt                time.Time
 	seenAt                  time.Time           // when a page of Collie was last open in front of you
@@ -157,6 +159,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if err := sp.loadTopicChatAt(); err != nil {
 		return nil, fmt.Errorf("load topic chat times: %w", err)
+	}
+	if err := sp.loadTopicColors(); err != nil {
+		return nil, fmt.Errorf("load topic colors: %w", err)
 	}
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.recoverReceiptLaunches()
@@ -226,6 +231,7 @@ func (sp *Super) flush() {
 }
 
 func (sp *Super) flushLocked() error {
+	sp.flushPendingTopicColorsLocked()
 	if !sp.dirty {
 		return sp.flushTopicChatIfNeededLocked()
 	}
@@ -250,6 +256,9 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	sp.tagEntryLocked(e)
+	if e != nil && e.Topic != "" && !e.Removed && isMainThread(e.Thread) {
+		sp.ensureTopicColorLocked(e.Topic)
+	}
 	sp.recordTopicChatEntryLocked(e)
 	applyDone := sp.prepareEntryTopicDoneLocked(e)
 	sp.st.Entries = append(sp.st.Entries, e)
