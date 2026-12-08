@@ -206,6 +206,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	wasPaused := sp.st.Settings.Paused
+	wasAutoApprove := sp.st.Settings.AutoApproveCommand
 	if body.Settings != nil {
 		ns := *body.Settings
 		if _, ok := kinds[ns.RouterKind]; !ok {
@@ -299,8 +300,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	sp.changed()
 	settings, policies := cloneSettings(sp.st.Settings), clonePolicies(sp.st.Policies)
 	unpaused := wasPaused && !settings.Paused
+	autoApproveOn := !wasAutoApprove && settings.AutoApproveCommand && !settings.Paused
 	sp.mu.Unlock()
-	if unpaused {
+	if unpaused || autoApproveOn {
 		sp.wakeRouterLoop()
 	}
 

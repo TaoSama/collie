@@ -216,6 +216,9 @@ type Settings struct {
 	// Collie and its workers run with the agent's permission checks off
 	// (--dangerously-skip-permissions and the like) unless this is set.
 	AskPermissions bool `json:"ask_permissions,omitempty"`
+	// Automatically pick option 2 ("always allow" / "don't ask again") on
+	// recognized command-execution approval dialogs; hot-reloaded without restart.
+	AutoApproveCommand bool `json:"auto_approve_command,omitempty"`
 	// What the UI calls the sessions Collie started: "" or "topic" the title
 	// the agent gave its session (default), "name" their worker name.
 	WorkerTitle      string `json:"worker_title,omitempty"`

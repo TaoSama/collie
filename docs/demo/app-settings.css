@@ -13,6 +13,16 @@
 @supports not (field-sizing: content) { .set-sec input[type=number] { width: 88px; } }
 .set-sec .check { display: flex; align-items: flex-start; gap: 8px; font-weight: var(--fw-medium); font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--fg); }
 .set-sec .check input[type=checkbox] { margin-top: 2.5px; }
+.set-sec.perm-card { gap: 0; padding-bottom: 6px; }
+.set-sec.perm-card > header { padding-bottom: 12px; }
+.perm-rows { display: grid; }
+.set-sec .perm-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 13px 0; border-top: var(--bw) solid var(--line); cursor: pointer; min-height: 44px; font-size: var(--fs-body); font-weight: var(--fw-normal); color: var(--fg); }
+.set-sec .perm-row .pl { min-width: 0; flex: 1; }
+.set-sec .perm-row .pt { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.set-sec .perm-row .pl b { font-weight: var(--fw-medium); font-size: var(--fs-row-title); color: var(--fg); }
+.set-sec .perm-row .pl small { display: block; color: var(--t-desc); font-size: var(--fs-row-desc); margin-top: 3px; line-height: var(--lh-ui); font-weight: var(--fw-normal); }
+.set-sec .perm-row .switch { flex: none; margin-top: 2px; }
+.perm-note { margin: 0 0 12px; padding: 9px 12px; border-radius: calc(9px * var(--round)); background: var(--bg-2); border: var(--bw) solid var(--line); font-size: var(--fs-small); line-height: var(--lh-ui); color: var(--t-secondary); }
 #lark-who { margin-left: 4px; }
 .set-adv > summary { cursor: pointer; font-size: var(--fs-small); color: var(--t-meta); list-style: none; }
 .set-adv > summary::-webkit-details-marker { display: none; }
@@ -105,6 +115,8 @@
 .tm-sum { flex: 1; min-width: 0; font-size: calc(var(--fs-small) + 0.5px); text-align: right; }
 .tm-sum.err { color: var(--attn); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .set-sec .perm-row { gap: 12px; padding: 14px 0; }
+  .set-sec .perm-row .switch::before { content: ""; position: absolute; inset: -11px -3px; }
   .tm-days-wrap { gap: 4px; }
   .tm-days-wrap .tm-days { gap: 3px; }
   .tm-days-wrap .chip-btn { padding: 0 8px; }

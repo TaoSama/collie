@@ -179,19 +179,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 
 	sp.mu.Lock()
-	if len(sp.lastTrust) != 0 {
-		blocked := map[string]bool{}
-		for _, a := range list {
-			if a.AgentStatus == "blocked" {
-				blocked[a.PaneID] = true
-			}
-		}
-		for pane := range sp.lastTrust {
-			if answered[machineOf(pane)] && !blocked[pane] {
-				delete(sp.lastTrust, pane)
-			}
-		}
-	}
+	sp.cleanupBlockedDialogsLocked(list, answered)
 	if !sp.routerDebounceDueAt.IsZero() && !now.Before(sp.routerDebounceDueAt) {
 		sp.routerDebounceDueAt = time.Time{}
 	}
@@ -336,6 +324,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 	}
 	dialogs.Wait()
+	sp.autoApproveOtherPanes(ctx, list, router.Pane)
 	for _, w := range dead {
 		sp.workerDead(ctx, w)
 	}
