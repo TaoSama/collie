@@ -232,6 +232,8 @@ func (sp *Super) dismissLocked(id string) error {
 }
 
 func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, closesTopic bool) error {
+	sp.preserveTopicChatBeforeTrimLocked()
+	_ = sp.recomputePendingTopicChatAtLocked()
 	extraKV, err := sp.topicMetaKVLocked()
 	if err != nil {
 		return err
@@ -253,22 +255,24 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 		}
 	}
 	nextDismissed[id] = true
+	nextHeld, dropHeld := sp.nextHeldLocked(doneAt, nextDismissed)
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
-	if idx := slices.Index(nextState.Held, id); idx >= 0 {
-		nextState.Held = slices.Delete(slices.Clone(nextState.Held), idx, idx+1)
-	}
+	nextState.Held = nextHeld
 	if err := saveStateWithKV(sp.db, &nextState, sp.deletedTimers, extraKV); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
-	sp.st.Held = nextState.Held
-	delete(sp.heldCache, id)
+	sp.st.Held = nextHeld
+	for _, dropID := range dropHeld {
+		delete(sp.heldCache, dropID)
+	}
 	if hasTopicDoneKV {
 		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, true, "")
 	}
 	sp.markTopicMetaSavedLocked(extraKV)
-	sp.deletedTimers = nil
+	sp.st.trim()
+	sp.dirty, sp.deletedTimers = false, nil
 	return nil
 }
 
