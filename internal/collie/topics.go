@@ -245,11 +245,26 @@ func workerRunning(w *Worker) bool {
 	if w.Ended {
 		return false
 	}
+	if w.Background != nil {
+		return true
+	}
 	switch w.Status {
 	case "done", "gone", "failed":
 		return false
 	}
 	return true
+}
+
+// workerDisplayStatus reflects active background waits as "waiting" without
+// altering persisted Worker.Status state transitions.
+func workerDisplayStatus(w *Worker) string {
+	if w == nil {
+		return ""
+	}
+	if !w.Ended && (w.Status == "done" || w.Status == "idle") && w.Background != nil && w.Background.clearAt.IsZero() {
+		return "waiting"
+	}
+	return w.Status
 }
 
 // topicColor maps a topic name directly to one of the 1…topicColors slots so

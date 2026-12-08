@@ -101,7 +101,7 @@ func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachin
 		r.State, r.Reason = "failed", "来源策略未投递这条消息"
 	case "queued":
 		switch {
-		case r.Started != nil:
+		case r.Started != nil || t.RetryCount > 0:
 			r.State = "sending"
 		case !known || m.offline:
 			r.State, r.Reason = "offline", r.Name+" 离线"
@@ -163,6 +163,9 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 		row := cloneEntry(e)
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
 			row.Receipt = sp.receiptViewLocked(t, machines)
+		}
+		if hideFailedRouterSendEntry(row, row.Receipt) {
+			continue
 		}
 		out = append(out, row)
 	}

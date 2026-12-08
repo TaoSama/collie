@@ -88,7 +88,7 @@ func (sp *Super) List() string {
 			continue
 		}
 		any = true
-		fmt.Fprintf(&b, "  %-14s %-8s %-8s thread=%s  %s\n", w.Name, w.Kind, w.Status, w.Thread, clip(firstLine(w.Task), 70))
+		fmt.Fprintf(&b, "  %-14s %-8s %-8s thread=%s  %s\n", w.Name, w.Kind, workerDisplayStatus(w), w.Thread, clip(firstLine(w.Task), 70))
 	}
 	if !any {
 		b.WriteString("  (none)\n")

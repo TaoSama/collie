@@ -81,7 +81,9 @@ func (sp *Super) lateReceiptViewsLocked(now time.Time, machines map[string]recei
 	}
 	views := make(map[string]*deliveryReceipt, len(sp.lateReceipts))
 	for _, t := range sp.lateReceipts {
-		views[t.Receipt.EntryID] = sp.receiptViewLocked(t, machines)
+		v := sp.receiptViewLocked(t, machines)
+		sp.suppressFailedRouterSendLateReceipt(t, v)
+		views[t.Receipt.EntryID] = v
 	}
 	return views
 }
@@ -340,7 +342,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 	}
 	sp.mu.Unlock()
 
-	settle := func(target string, items []item, found, waiting bool) {
+	settle := func(target string, items []item, found, waiting, canAutoRetry bool) {
 		readBack := items[0].readBack
 		evidence := deliveryReceipt{Submitted: readBack.Submitted}
 		var reason string
@@ -371,6 +373,10 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			}
 		}
 		if until.Equal(readBack.Until) {
+			if reason != "" && canAutoRetry && len(list) != 0 && isRouterWorkerDelivery(list[0], target) &&
+				sp.retryRouterWorkerDeliveryLocked(target, list, reason, true) {
+				return
+			}
 			sp.finishDeliveryLocked(target, list, false, reason, evidence)
 		} else if len(list) != 0 {
 			next := *readBack
@@ -439,7 +445,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				id := items[0].trigger.ID
 				a := live[key.target]
 				if a.Pane != pane {
-					settle(key.target, items, false, false)
+					settle(key.target, items, false, false, false)
 					continue
 				}
 				readBack := items[0].readBack
@@ -454,21 +460,26 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					}
 				}
 				waiting := a.Status == "working" ||
+					(evidence.screenOK && screenWorking(kind, evidence.screen)) ||
 					readBack.Until.IsZero() && a.Status != "idle" && a.Status != "done"
-				if waiting && readBack.Submitted != nil && !evidence.found[id] {
+				stillTyped := false
+				if readBack.Submitted != nil && !evidence.found[id] {
 					look := screenPrompt(evidence.screen, receiptProbe(id), kind)
-					// A successful read can clear earlier evidence of a draft.
-					// A collapsed paste without an ID keeps that evidence.
-					waiting = !look.probeTyped &&
-						(readBack.Reason != promptTyped.why() || evidence.screenOK && look.typed == 0)
+					stillTyped = look.probeTyped || (readBack.Reason == promptTyped.why() && (!evidence.screenOK || look.typed > 0))
+					if waiting {
+						// A successful read can clear earlier evidence of a draft.
+						// A collapsed paste without an ID keeps that evidence.
+						waiting = !stillTyped
+					}
 				}
+				canAutoRetry := readBack.Submitted != nil && readBack.Reason != promptTyped.why() && !stillTyped
 				if evidence.legacy && !evidence.found[id] {
 					// Older nodes still look up each payload independently.
 					checks.Go(func() {
-						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence), waiting)
+						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence), waiting, canAutoRetry)
 					})
 				} else {
-					settle(key.target, items, evidence.found[id], waiting)
+					settle(key.target, items, evidence.found[id], waiting, canAutoRetry)
 				}
 			}
 		})
