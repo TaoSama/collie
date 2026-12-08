@@ -323,8 +323,10 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 			{"claude try again 2h with 5-space 15 minutes suffix", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     15 minutes\n❯", time.Date(2026, 12, 8, 10, 3, 0, 0, time.UTC)},
 			{"claude try again 2h with 5-space and 15 minutes suffix", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     and 15 minutes.\n❯", time.Date(2026, 12, 8, 10, 3, 0, 0, time.UTC)},
 			{"top-level 429 clock with 4-space UTC rel suffix", "■ API Error: Request rejected (429) · 可于 11:02\n    UTC (in 3h15m)\n❯", want1103},
-			// Adversarial prose controls: unrelated prose with minutes/UTC must NOT alter parsed wait.
+			// Adversarial prose controls: unrelated prose with minutes/parentheses must NOT alter parsed wait.
 			{"claude try again 2h ignores 5-space unrelated prose mentioning 15 minutes", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     step failed after 15 minutes\n❯", time.Date(2026, 12, 8, 9, 48, 0, 0, time.UTC)},
+			{"claude try again 2h ignores 5-space unrelated prose with parenthesized duration", "  ⎿  You've hit your usage limit. Try again in 2 hours\n     The next build starts (in 15 minutes).\n❯", time.Date(2026, 12, 8, 9, 48, 0, 0, time.UTC)},
+			{"top-level try again 2h ignores 2-space unrelated prose with parenthesized duration", "■ You've hit your usage limit. Try again in 2 hours\n  The next build starts (in 15 minutes).\n❯", time.Date(2026, 12, 8, 9, 48, 0, 0, time.UTC)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				msg := agentStopLine(tc.screen, "")
@@ -343,6 +345,63 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 		}
 	})
 
+	t.Run("split parenthesized relative duration across 5-space lines matches single-line date resolution", func(t *testing.T) {
+		utc := func(d, h, m int) time.Time { return time.Date(2026, 12, d, h, m, 0, 0, time.UTC) }
+		for _, tc := range []struct {
+			name    string
+			single  string
+			wrapped string
+			turnAt  time.Time
+			readAt  time.Time
+			wantAt  time.Time
+		}{
+			{
+				name:    "near-24h reset split into two 5-space paren lines commits to tomorrow",
+				single:  "  ⎿  You've hit your limit · resets 00:02 UTC (in 23h 59m)\n❯",
+				wrapped: "  ⎿  You've hit your limit · resets 00:02 UTC\n     (in 23h\n     59m)\n❯",
+				turnAt:  utc(8, 0, 3),
+				readAt:  utc(8, 0, 4),
+				wantAt:  utc(9, 0, 3),
+			},
+			{
+				name:    "near-24h reset with opener on line 1 and close on 5-space line 2 commits to tomorrow",
+				single:  "  ⎿  You've hit your limit · resets 00:02 UTC (in 23h 59m)\n❯",
+				wrapped: "  ⎿  You've hit your limit · resets 00:02 UTC (in 23h\n     59m)\n❯",
+				turnAt:  utc(8, 0, 3),
+				readAt:  utc(8, 0, 4),
+				wantAt:  utc(9, 0, 3),
+			},
+			{
+				name:    "late read of midday reset split into two 5-space paren lines falls back bounded",
+				single:  "  ⎿  You've hit your limit · resets 11:02am UTC (in 3h 15m)\n❯",
+				wrapped: "  ⎿  You've hit your limit · resets 11:02am UTC\n     (in 3h\n     15m)\n❯",
+				turnAt:  utc(8, 7, 40),
+				readAt:  utc(8, 23, 30),
+				wantAt:  utc(8, 23, 31),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, variant := range []struct {
+					label, screen string
+				}{{"single", tc.single}, {"wrapped", tc.wrapped}} {
+					msg := agentStopLine(variant.screen, "")
+					if got := classifyStop(msg); got != stopQuota {
+						t.Fatalf("%s: classifyStop(%q) = %v, want stopQuota", variant.label, msg, got)
+					}
+					sp, w := resumeTestSuper()
+					w.CreatedAt = tc.turnAt
+					sp.workerStoppedLocked(w, msg, "", tc.readAt)
+					if !w.ResumeAt.Equal(tc.wantAt) || w.Resumed != 1 {
+						t.Fatalf("%s: msg=%q plan=%v resumed=%d, want %v (1)", variant.label, msg, w.ResumeAt, w.Resumed, tc.wantAt)
+					}
+					if heard := routerHeard(sp); len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") {
+						t.Fatalf("%s: Router heard %q", variant.label, heard)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("continuations never reclassify transient blips or hijack 429 with foreign HTTP status", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
@@ -356,6 +415,7 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 			{"503 followed by 4-space Try again in 2 hours", "■ API Error: 503 Service Unavailable\n    Try again in 2 hours\n❯", stopBlip},
 			{"bare 429 followed by 4-space 409 marker", "■ 429\n    ■ API Error: 409 当前请求与会话绑定账号不一致\n❯", stopQuota},
 			{"bare 429 followed by 4-space HTTP 409 with clock", "■ 429\n    HTTP 409 Conflict; resets 11:02 UTC\n❯", stopQuota},
+			{"bare 429 followed by 4-space prose with parenthesized duration", "■ 429\n    The next build starts (in 15 minutes).\n❯", stopQuota},
 			{"bare 429 followed by split prefix and HTTP 409", "■ 429\n    可于\n    HTTP 409 Conflict; 11:02 UTC\n❯", stopQuota},
 			{"429 followed by 2-space HTTP 409", "■ API Error: Request rejected (429) · rate limit\n  HTTP 409 Conflict\n❯", stopQuota},
 		} {
