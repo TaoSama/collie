@@ -178,6 +178,7 @@ public actor APNsSyncCoordinator {
         shouldClearActivityUpdate = false
         lastSubmittedPayload = nil
         lastSubmittedSessionID = nil
+        status = .idle
 
         if let credentials {
             pendingUnregister = PendingUnregister(
