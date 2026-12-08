@@ -41,6 +41,7 @@ type Worker struct {
 	// applied; "" is the agent's own default. Nil for workers from before.
 	Run        *[2]string `json:"run,omitempty"`
 	Status     string     `json:"status"` // starting | working | idle | done | blocked | unknown | gone | failed
+	BusySince  time.Time  `json:"busy_since,omitzero"`
 	Note       string     `json:"note,omitempty"`
 	LastReport string     `json:"last_report,omitempty"`
 	ReportAt   time.Time  `json:"report_at,omitempty"`
@@ -91,6 +92,7 @@ func (w *Worker) markEnded(at time.Time) {
 	if !w.Ended {
 		w.Ended, w.EndedAt = true, at
 	}
+	w.BusySince = time.Time{}
 }
 
 func (w *Worker) retentionStart() time.Time {

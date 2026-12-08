@@ -58,6 +58,7 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 		}
 		if w.Status == "blocked" {
 			w.Status = "idle"
+			w.BusySince = time.Time{}
 		}
 	}
 }

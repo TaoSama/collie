@@ -32,6 +32,10 @@ collieApp.register(function* (shared) {
   const chatEntries = () => shared.drawn?.allEntries?.length ? shared.drawn.allEntries : shared.sup.entries || [];
   const refreshTopics = () => {
     const opts = typeof shared.activePending === "function" ? { pending: shared.sup.pending, activePending: shared.activePending() } : {};
+    if (Array.isArray(shared.sup?.workers)) {
+      opts.workers = shared.sup.workers;
+      opts.workerStatus = shared.workerStatus;
+    }
     topics = T.buildTopics(shared.sup.topics, chatEntries(), opts);
   };
 
@@ -57,6 +61,7 @@ collieApp.register(function* (shared) {
       return;
     }
     bar?.remove(); bar = null;
+    if (typeof window !== "undefined") window.collieTime?.syncTimers?.();
     washLayer?.remove(); washLayer = null;
     vCollieMO?.disconnect(); clearWashObserver();
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
@@ -274,9 +279,13 @@ collieApp.register(function* (shared) {
     bar.hidden = topics.size === 0;
     bar.classList.toggle("has-filter", !!filter);
     const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0, formatTime: shared.sepTime }, esc);
-    if (bar._html === html) return;
+    if (bar._html === html) {
+      if (typeof window !== "undefined") window.collieTime?.syncTimers?.();
+      return;
+    }
     const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, prevPanelScroll = bar.querySelector?.(".ptx-bar-panel")?.scrollTop || 0, focusKey = skipFocus ? null : captureBarFocus(prevFilter);
     bar.innerHTML = bar._html = html;
+    if (typeof window !== "undefined") window.collieTime?.syncTimers?.(barOpen ? bar : null);
     const panelEl = prevPanelScroll && bar.querySelector?.(".ptx-bar-panel"); if (panelEl) panelEl.scrollTop = prevPanelScroll;
     // Preserve horizontal scroll across redraws; only reveal when filter changed.
     const chips = bar.querySelector?.(".ptx-chips");

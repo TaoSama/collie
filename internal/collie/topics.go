@@ -115,6 +115,7 @@ type topicView struct {
 	Latest     time.Time `json:"latest,omitzero"`
 	LastChatAt time.Time `json:"last_chat_at,omitzero"`
 	DoneAt     time.Time `json:"done_at,omitzero"`
+	BusySince  time.Time `json:"busy_since,omitzero"`
 	PendingID  string    `json:"pending_id,omitempty"`
 	PendingIDs []string  `json:"pending_ids,omitempty"`
 	Worker     string    `json:"worker,omitempty"` // the latest worker on it
@@ -184,6 +185,7 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 	}
 	latestWorker := map[string]*Worker{}
 	workerDoneAt := map[string]time.Time{}
+	busySince := map[string]time.Time{}
 	for _, w := range sp.st.Workers {
 		if w.Topic == "" {
 			continue
@@ -197,6 +199,15 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		}
 		if workerRunning(w) && out[i].State != topicPending { // any worker still on it, not only the latest
 			out[i].State = topicDoing
+		}
+		if sp.workerActiveBusyLocked(w) {
+			since := w.BusySince
+			if since.IsZero() {
+				since = w.CreatedAt
+			}
+			if !since.IsZero() && (busySince[w.Topic].IsZero() || since.Before(busySince[w.Topic])) {
+				busySince[w.Topic] = since
+			}
 		}
 		if !workerRunning(w) && !w.EndedAt.IsZero() && w.EndedAt.After(workerDoneAt[w.Topic]) {
 			workerDoneAt[w.Topic] = w.EndedAt
@@ -224,6 +235,9 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 				sp.recordTopicDoneAtLocked(out[i].Name, doneAt)
 			}
 		} else {
+			if since := busySince[out[i].Name]; !since.IsZero() {
+				out[i].BusySince = since
+			}
 			sp.clearTopicDoneAtLocked(out[i].Name)
 		}
 	}

@@ -216,6 +216,9 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			sp.mu.Lock()
 			if cur, ok := sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped {
 				cur.Status = "blocked"
+				if !sp.workerAskQuietLocked(cur) {
+					cur.BusySince = time.Time{}
+				}
 				sp.changed()
 			}
 			sp.mu.Unlock()
@@ -229,11 +232,20 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			case "working", "idle", "done":
 				if kindMatches {
 					cur.Status = liveStatus
+					if liveStatus == "working" {
+						if cur.BusySince.IsZero() {
+							cur.BusySince = now
+						}
+					} else {
+						cur.BusySince = time.Time{}
+					}
 				} else {
 					cur.Status = "unknown"
+					cur.BusySince = time.Time{}
 				}
 			default:
 				cur.Status = "unknown"
+				cur.BusySince = time.Time{}
 			}
 			sp.changed()
 		}

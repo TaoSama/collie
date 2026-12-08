@@ -40,6 +40,11 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
 				next.Ended, next.EndedAt, next.Status = false, time.Time{}, a.Status
+				if a.Status == "working" {
+					next.BusySince = now
+				} else {
+					next.BusySince = time.Time{}
+				}
 				next.clearResume()
 				// A completion while the pane was gone belongs to the old turn.
 				if a.CompletionSeq > 0 {
@@ -123,6 +128,10 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		}
 		delete(sp.noAgent, w.Name)
 		if a.Status == compacting {
+			if w.BusySince.IsZero() {
+				w.BusySince = now
+				sp.changed()
+			}
 			continue
 		}
 		if a.Session != "" && (a.Session != w.Session || w.needsSessionConfirmation()) {
@@ -155,15 +164,27 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			switch a.Status {
 			case "blocked":
 				w.Background = nil
+				if !sp.workerAskQuietLocked(w) {
+					w.BusySince = time.Time{}
+				}
 			case "working":
 				w.Background = nil
+				if w.BusySince.IsZero() {
+					w.BusySince = now
+				}
 				if w.RetryBrief == "" {
 					w.ResumeAt, w.ResumeProbe = time.Time{}, "" // it got going again
 				}
 				w.RuntimeError = false
+			default:
+				w.BusySince = time.Time{}
 			}
 		}
 		if a.Status == "done" || a.Status == "idle" {
+			if !w.BusySince.IsZero() {
+				w.BusySince = time.Time{}
+				sp.changed()
+			}
 			draft := w.DraftTrigger
 			docTurn := w.ConvTrigger != "" && isDocWorker(w)
 			completed := prev == "working" || (a.Status == "done" && prev != "blocked" &&

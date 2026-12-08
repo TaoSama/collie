@@ -45,5 +45,193 @@
     return compareExact(b, a) > 0 ? b : a;
   }
 
-  window.collieTime = { parseExact, compareExact, maxExact };
+  const LONG_TIMER_SEC = 30 * 60;
+  const ACTIVE_BUSY_STATUSES = new Set(["working", "compacting", "starting"]);
+  const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, "0");
+  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+    : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
+
+  function parseMs(value) {
+    const exact = parseExact(value);
+    return exact ? exact[0] * 1000 + Math.floor(exact[1] / 1_000_000) : 0;
+  }
+
+  function formatStopwatch(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    if (h >= 24) return `${Math.floor(h / 24)}d ${pad2(h % 24)}h`;
+    return h > 0 ? `${h}:${pad2(m)}:${pad2(sec)}` : `${pad2(m)}:${pad2(sec)}`;
+  }
+
+  function formatCoarse(totalSec) {
+    const m = Math.floor(Math.max(0, totalSec) / 60);
+    if (m < 60) return `${Math.max(1, m)}m`;
+    const h = Math.floor(m / 60);
+    const remM = m % 60;
+    if (h >= 24) {
+      const d = Math.floor(h / 24);
+      const remH = h % 24;
+      return remH ? `${d}d ${remH}h` : `${d}d`;
+    }
+    return remM ? `${h}h ${remM}m` : `${h}h`;
+  }
+
+  function elapsedSec(since, nowMs = Date.now()) {
+    const ms = parseMs(since);
+    return ms > 0 ? Math.max(0, Math.floor((nowMs - ms) / 1000)) : -1;
+  }
+
+  function isActiveBusyStatus(status) {
+    return ACTIVE_BUSY_STATUSES.has(status);
+  }
+
+  function serverWorkerStatus(w) {
+    return w.status === "blocked" && w.quiet_ask ? "working" : w.status;
+  }
+
+  function hasActiveBusyWorker(workers, statusOf) {
+    for (const w of workers || []) {
+      if (!w || w.ended) continue;
+      const st = typeof statusOf === "function" ? statusOf(w) : serverWorkerStatus(w);
+      if (ACTIVE_BUSY_STATUSES.has(st)) return true;
+    }
+    return false;
+  }
+
+  // Earliest busy_since among actively executing workers (working/compacting/starting,
+  // including quiet_ask). Idle/done/blocked/ended workers are excluded. Legacy workers
+  // already active on the hub without busy_since fall back to created_at.
+  function earliestBusySince(workers, statusOf) {
+    let best = "";
+    for (const w of workers || []) {
+      if (!w || w.ended) continue;
+      const st = typeof statusOf === "function" ? statusOf(w) : serverWorkerStatus(w);
+      if (!ACTIVE_BUSY_STATUSES.has(st)) continue;
+      let since = w.busy_since || "";
+      if (!since && ACTIVE_BUSY_STATUSES.has(serverWorkerStatus(w))) since = w.created_at || "";
+      if (!parseExact(since)) continue;
+      if (!best || compareExact(since, best) < 0) best = since;
+    }
+    return best;
+  }
+
+  function formatStartClock(since, withSeconds = true) {
+    const ms = parseMs(since);
+    if (!ms) return "";
+    const d = new Date(ms);
+    return withSeconds
+      ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+      : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function timerTitle(kind, since) {
+    const at = formatStartClock(since, kind === "stopwatch");
+    if (!at) return "";
+    return kind === "wait"
+      ? tx("task.timerWaitSince", "等待始于 {at}", { at })
+      : tx("task.timerStart", "开始于 {at}", { at });
+  }
+
+  function formatTimerText(kind, sec) {
+    if (sec < 0) return "";
+    return kind === "wait"
+      ? tx("task.timerWaited", "已等 {dur}", { dur: formatCoarse(sec) })
+      : formatStopwatch(sec);
+  }
+
+  function timerGroupHTML(pillHTML, { kind, since, nowMs = null, esc = String } = {}) {
+    if (!since || !parseExact(since)) return pillHTML;
+    const isWait = kind === "wait";
+    let text = "", longCls = "";
+    if (typeof nowMs === "number") {
+      const sec = elapsedSec(since, nowMs);
+      if (sec >= 0) {
+        text = formatTimerText(kind, sec);
+        if (!isWait && sec >= LONG_TIMER_SEC) longCls = " is-long";
+      }
+    }
+    const tip = timerTitle(kind, since);
+    const titleAttr = tip ? ` title="${esc(tip)}"` : "";
+    const cls = `tm-num tm-b-readout${isWait ? " is-wait" : ""}${longCls}`;
+    return `<span class="tm-b-group"${titleAttr}><time class="${cls}" datetime="${esc(since)}" data-timer-since="${esc(since)}" data-timer-kind="${isWait ? "wait" : "stopwatch"}">${esc(text)}</time>${pillHTML}</span>`;
+  }
+
+  let timerInterval = 0;
+
+  function activeTimerNodes(root) {
+    if (root && typeof root.querySelectorAll === "function") {
+      return [...root.querySelectorAll("[data-timer-since]")];
+    }
+    if (typeof document === "undefined") return [];
+    const nodes = [];
+    const taskPanel = document.getElementById?.("task-panel");
+    if (taskPanel && !taskPanel.hidden && typeof taskPanel.querySelectorAll === "function") {
+      nodes.push(...taskPanel.querySelectorAll("[data-timer-since]"));
+    }
+    const barPanel = document.querySelector?.("#ptx-bar:not([hidden]) .ptx-bar-panel");
+    if (barPanel && typeof barPanel.querySelectorAll === "function") {
+      nodes.push(...barPanel.querySelectorAll("[data-timer-since]"));
+    }
+    return nodes;
+  }
+
+  function tickTimers(root = null, nowMs = Date.now()) {
+    const nodes = activeTimerNodes(root);
+    for (const el of nodes) {
+      const since = el.dataset?.timerSince || el.getAttribute?.("data-timer-since") || "";
+      const kind = el.dataset?.timerKind || el.getAttribute?.("data-timer-kind") || "stopwatch";
+      const sec = elapsedSec(since, nowMs);
+      if (sec < 0) continue;
+      const next = formatTimerText(kind, sec);
+      if (el.textContent !== next) el.textContent = next;
+      if (kind === "stopwatch") el.classList?.toggle?.("is-long", sec >= LONG_TIMER_SEC);
+    }
+    return nodes.length;
+  }
+
+  function stopTimers() {
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = 0;
+    }
+  }
+
+  function syncTimers(root = null) {
+    const hidden = typeof document !== "undefined" && document.hidden;
+    const count = hidden ? 0 : activeTimerNodes(null).length;
+    if (!count) {
+      if (root) tickTimers(root);
+      stopTimers();
+      return;
+    }
+    const nowMs = Date.now();
+    tickTimers(null, nowMs);
+    if (root) tickTimers(root, nowMs);
+    if (!timerInterval && typeof setInterval === "function") {
+      timerInterval = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) {
+          stopTimers();
+          return;
+        }
+        if (tickTimers(null) === 0) stopTimers();
+      }, 1000);
+    }
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopTimers();
+      else syncTimers();
+    });
+  }
+
+  window.collieTime = {
+    parseExact, compareExact, maxExact,
+    parseMs, formatStopwatch, formatCoarse, elapsedSec,
+    isActiveBusyStatus, hasActiveBusyWorker, earliestBusySince,
+    formatTimerText, timerTitle, timerGroupHTML,
+    tickTimers, syncTimers, stopTimers,
+  };
 })();
