@@ -110,6 +110,16 @@ type Super struct {
 	answering               map[string]bool     // pane submissions until their outcome is recorded
 	picked                  map[string]Answer   // pane → the choice a page clicked on its dialog card
 	superGuard
+
+	worktreeCooldown        time.Duration
+	worktreeCooldownSet     bool
+	worktreeSweepAt         time.Time
+	worktreeSweeping        bool
+	worktreeReclaiming      map[string]bool // worktreeKey(machine, path) -> non-dry-run reclaim in flight
+	worktreePending         map[string]int  // worktreeKey(machine, path) -> in-flight spawn/resume reservations
+	worktreeCreating        map[string]int  // machine -> in-flight --worktree creations not yet registered
+	worktreeProcCheck       func(string) ([]int, error)
+	worktreeAfterCreateHook func(worktreeCreateResult) // test hook between node create and Hub registration
 }
 
 type screenMark struct {

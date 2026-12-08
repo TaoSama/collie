@@ -94,7 +94,7 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema); err != nil {
 		return nil, err
 	}
 	if err := migrateSessionLifecycle(db); err != nil {
@@ -243,6 +243,9 @@ func loadState(db *sql.DB) (*State, error) {
 	}); err != nil {
 		return nil, err
 	}
+	if st.ManagedWorktrees, err = loadManagedWorktrees(db); err != nil {
+		return nil, err
+	}
 	return st, nil
 }
 
@@ -324,6 +327,11 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 	for _, w := range st.Workers {
 		if err == nil {
 			err = writeWorker(tx, w)
+		}
+	}
+	for _, wt := range st.ManagedWorktrees {
+		if err == nil {
+			err = writeManagedWorktree(tx, wt)
 		}
 	}
 	for _, e := range st.Entries {

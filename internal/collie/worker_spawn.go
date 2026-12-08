@@ -54,6 +54,8 @@ type SpawnSpec struct {
 	Restricted         bool
 	BotAgentLaunch     string
 	Topic              string
+	Worktree           bool
+	WorktreeBranch     string
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
@@ -65,6 +67,15 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			return nil, nil, err
 		}
 		return nil, nil, launchError("retry", fmt.Errorf("machine %q is not connected", machine))
+	}
+	wantWorktree := spec.Worktree || strings.TrimSpace(spec.WorktreeBranch) != ""
+	if wantWorktree {
+		if resume != "" {
+			return nil, nil, launchError("configuration", errors.New("--worktree cannot be combined with --resume"))
+		}
+		if spec.Restricted || spec.BotAgentLaunch != "" {
+			return nil, nil, launchError("configuration", errors.New("--worktree is not supported for restricted or bot-agent launches"))
+		}
 	}
 	if err := sp.checkMachineResourcesForSpawn(m); err != nil {
 		return nil, nil, err
@@ -78,6 +89,30 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	if _, ok := kinds[kind]; !ok {
 		return nil, nil, launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", kind))
+	}
+	var wtReserveKey string
+	releaseWTReserve := func() {
+		if wtReserveKey == "" {
+			return
+		}
+		sp.mu.Lock()
+		sp.releaseWorktreeDirLocked(wtReserveKey)
+		wtReserveKey = ""
+		sp.mu.Unlock()
+	}
+	if resume != "" && cwd != "" {
+		sp.mu.Lock()
+		if err := sp.checkResumeWorktreeAvailableLocked(m.ID, cwd); err != nil {
+			sp.mu.Unlock()
+			return nil, nil, err
+		}
+		var rerr error
+		wtReserveKey, rerr = sp.reserveWorktreeDirLocked(m.ID, cwd)
+		sp.mu.Unlock()
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		defer releaseWTReserve()
 	}
 	releaseSession := func() {}
 	if resume != "" {
@@ -140,6 +175,106 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			}
 			return nil, nil, classifyLaunch(err, "", "")
 		}
+	}
+	var createdWT *worktreeCreateResult
+	var wtCreating bool
+	endWTCreate := func() {
+		if !wtCreating {
+			return
+		}
+		sp.mu.Lock()
+		sp.endWorktreeCreateLocked(m.ID)
+		wtCreating = false
+		sp.mu.Unlock()
+	}
+	committed := false
+	rollbackWT := func() {
+		if createdWT == nil {
+			return
+		}
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer rbCancel()
+		res, err := sp.s.reclaimManagedWorktreeOn(rbCtx, m.ID, worktreeReclaimRequest{
+			Repo:       createdWT.Repo,
+			Path:       createdWT.Path,
+			Branch:     createdWT.Branch,
+			BaseRef:    createdWT.BaseRef,
+			GitDir:     createdWT.GitDir,
+			WorktreeID: createdWT.WorktreeID,
+			Managed:    true,
+		})
+		if err != nil {
+			log.Printf("worktree: rollback %s (branch %s): %v", createdWT.Path, createdWT.Branch, err)
+		} else if !res.Reclaimed {
+			log.Printf("worktree: rollback kept %s (branch %s, gate=%s): %s", createdWT.Path, createdWT.Branch, res.Gate, res.Reason)
+		}
+	}
+	defer func() {
+		if !committed {
+			releaseSession()
+			releaseWTReserve()
+			rollbackWT()
+			endWTCreate()
+		}
+	}()
+	if wantWorktree {
+		// Validate basic launch constraints before creating a worktree on disk,
+		// and hold a per-machine creation reservation until registration commits
+		// so concurrent unregistered prune cannot delete a freshly-created checkout.
+		sp.mu.Lock()
+		var preErr error
+		if name != "" {
+			cleaned := cleanWorkerName(name)
+			if !nameRe.MatchString(cleaned) || cleaned == routerName {
+				preErr = launchError("configuration", fmt.Errorf("invalid worker name %q", cleaned))
+			} else if existing := sp.st.Workers[cleaned]; existing != nil && !existing.Ended && spec.Conv == "" {
+				preErr = launchError("configuration", fmt.Errorf("worker %s is still running", cleaned))
+			}
+		}
+		if preErr == nil {
+			sp.beginWorktreeCreateLocked(m.ID)
+			wtCreating = true
+		}
+		afterHook := sp.worktreeAfterCreateHook
+		sp.mu.Unlock()
+		if preErr != nil {
+			return nil, nil, preErr
+		}
+		slug := name
+		if slug == "" {
+			slug = kind
+			if slug == "antigravity" {
+				slug = "agy"
+			}
+		}
+		wtCtx, wtCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		wtRes, wtErr := sp.s.createManagedWorktreeOn(wtCtx, m, dir, slug, spec.WorktreeBranch)
+		wtCancel()
+		if wtErr != nil {
+			if _, offline := sp.s.herdr.machine(machine); offline != nil {
+				wtErr = offline
+			}
+			return nil, nil, classifyLaunch(wtErr, "", "")
+		}
+		dir = wtRes.Cwd
+		createdWT = &wtRes
+		if afterHook != nil {
+			afterHook(wtRes)
+		}
+	}
+	if wtReserveKey == "" && dir != "" {
+		reserveTarget := dir
+		if createdWT != nil {
+			reserveTarget = createdWT.Path
+		}
+		sp.mu.Lock()
+		var rerr error
+		wtReserveKey, rerr = sp.reserveWorktreeDirLocked(m.ID, reserveTarget)
+		sp.mu.Unlock()
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		defer releaseWTReserve()
 	}
 	var project *taskProject
 	if !spec.Restricted && spec.Conv == "" {
@@ -204,8 +339,25 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		log.Printf("spawn: %q is taken in herdr; the worker is %q", name, n)
 		name = n
 	}
+	if sp.isWorktreeReclaimingLocked(m.ID, dir) {
+		sp.mu.Unlock()
+		releaseSession()
+		return nil, nil, launchError("retry", fmt.Errorf("worktree %q is currently being reclaimed; retry shortly", dir))
+	}
 	now := time.Now()
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, BusySince: now, Status: "starting", Session: resume, Topic: cleanTopic(spec.Topic), launching: true}
+	if createdWT != nil {
+		w.WorktreeRepo = createdWT.Repo
+		w.WorktreePath = createdWT.Path
+		w.WorktreeBranch = createdWT.Branch
+		w.WorktreeManaged = true
+	} else if resume != "" {
+		if err := sp.rebindResumedWorktreeLocked(w); err != nil {
+			sp.mu.Unlock()
+			releaseSession()
+			return nil, nil, err
+		}
+	}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted = spec.Conv, spec.Restricted
@@ -248,6 +400,30 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	sp.touchWorkerActivityLocked(name, w.CreatedAt)
 	if w.Topic != "" && isMainThread(thread) {
 		sp.ensureTopicColorLocked(w.Topic, workerRunning(w))
+	}
+	if createdWT != nil {
+		sp.registerManagedWorktreeLocked(&ManagedWorktree{
+			Machine:       m.ID,
+			Repo:          createdWT.Repo,
+			Path:          createdWT.Path,
+			Branch:        createdWT.Branch,
+			BaseRef:       createdWT.BaseRef,
+			GitDir:        createdWT.GitDir,
+			WorktreeID:    createdWT.WorktreeID,
+			Managed:       true,
+			Worker:        name,
+			WorkerCreated: w.CreatedAt,
+			CreatedAt:     w.CreatedAt,
+		})
+	}
+	committed = true
+	if wtReserveKey != "" {
+		sp.releaseWorktreeDirLocked(wtReserveKey)
+		wtReserveKey = ""
+	}
+	if wtCreating {
+		sp.endWorktreeCreateLocked(m.ID)
+		wtCreating = false
 	}
 
 	// The default alias, model and effort go with the default kind. The
