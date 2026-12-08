@@ -160,6 +160,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				w.Background = nil
 			case "working":
 				w.Background = nil
+				w.TurnAt = now
 				if w.RetryBrief == "" {
 					w.ResumeAt, w.ResumeProbe = time.Time{}, "" // it got going again
 				}

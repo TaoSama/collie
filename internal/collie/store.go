@@ -81,6 +81,7 @@ type Worker struct {
 	RuntimeError  bool      `json:"runtime_error,omitempty"` // agent stopped and needs intervention
 	RetryBrief    string    `json:"retry_brief,omitempty"`   // rejected initial trigger waiting to be submitted again
 	ResumeProbe   string    `json:"resume_probe,omitempty"`  // read-back marker saved before sending
+	TurnAt        time.Time `json:"turn_at,omitempty"`       // latest known start of the current turn
 	resumeSending bool
 	workingSeenAt time.Time // last tick that saw this worker actively working
 

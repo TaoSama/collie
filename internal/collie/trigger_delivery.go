@@ -186,6 +186,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	if failure == "" && len(staged) > 0 {
 		if w := sp.st.Workers[target]; w != nil {
 			w.clearResume()
+			w.TurnAt = sp.now()
 		}
 	}
 	sp.syncRouterProblemLocked(progress, clearRegion)

@@ -97,8 +97,20 @@ func (w *Worker) planStop(msg string, now time.Time) (n int, quota bool) {
 	return w.planStopAt(msg, time.Time{}, now)
 }
 
-// planStopAt anchors dateless reset clocks to occurredAt (when known and not
-// after now) while keeping pure relative waits anchored to the read time now.
+// turnStartBound returns the latest known lower bound (<= limit) on when the
+// worker's current turn could have emitted a diagnostic.
+func (w *Worker) turnStartBound(limit time.Time) time.Time {
+	var best time.Time
+	for _, t := range []time.Time{w.CreatedAt, w.TurnAt, w.ReportAt} {
+		if !t.IsZero() && !t.After(limit) && t.After(best) {
+			best = t
+		}
+	}
+	return best
+}
+
+// planStopAt resolves dateless reset clocks within the turn's feasible time
+// window [minAt, maxAt], while keeping pure relative waits anchored to now.
 func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota bool) {
 	kind := classifyStop(msg)
 	n = w.Resumed
@@ -108,7 +120,16 @@ func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota
 			if occurredAt.IsZero() && w.Background != nil {
 				occurredAt = w.Background.StopAt
 			}
-			if t, ok := resetTimeAt(msg, occurredAt, now); ok && t.Sub(now) < maxQuotaWait {
+			maxAt := now
+			var minAt time.Time
+			if !occurredAt.IsZero() && !occurredAt.After(now) {
+				maxAt = occurredAt
+				minAt = occurredAt.Add(-workerStopTrustWindow)
+			}
+			if bound := w.turnStartBound(maxAt); bound.After(minAt) {
+				minAt = bound
+			}
+			if t, ok := resetTimeWindow(msg, minAt, maxAt, now); ok && t.Sub(now) < maxQuotaWait {
 				at, quota = later(t, now).Add(resumeAfterReset), true
 			}
 		}
@@ -250,7 +271,7 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		return
 	}
 	if err == nil {
-		w.ResumeAt, w.ResumeProbe = time.Time{}, ""
+		w.ResumeAt, w.ResumeProbe, w.TurnAt = time.Time{}, "", time.Now()
 		sp.changed()
 		log.Printf("worker %s: told it to carry on (%d/%d)", w.Name, w.Resumed, len(routerRetryWait))
 		return
