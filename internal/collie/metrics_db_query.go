@@ -102,12 +102,28 @@ func metricsRangeSpec(rng string) (span time.Duration, step int64, err error) {
 }
 
 // QuerySeries returns exact sample-weighted aggregated points and true peaks in
-// [from, to], merging recorded outage gaps from machine_gaps so short outages
-// (such as a 40m disconnect) remain visible even in 7d/30d windows.
+// [from, to]. Buckets are split across recorded outage gaps and stamped with
+// sample-weighted effective timestamps so aggregated points stay strictly on
+// their real side of every gap even in 7d/30d windows.
 func (m *metricsDB) QuerySeries(ctx context.Context, machineID string, from, to, bucketStep int64) ([]metricsPoint, error) {
 	rows, err := m.db.QueryContext(ctx, `
+		WITH g AS (
+			SELECT start_ts, MIN(end_ts, ?) AS end_ts
+			FROM machine_gaps
+			WHERE machine_id = ? AND end_ts > ? AND start_ts < ?
+		),
+		norm AS (
+			SELECT
+				COALESCE((SELECT MAX(end_ts) FROM g WHERE start_ts < m.ts AND end_ts > m.ts), m.ts) AS eff_ts,
+				(SELECT COUNT(*) FROM g WHERE start_ts < m.ts) AS seg,
+				m.samples, m.cpu_sum, m.cpu_cnt, m.load_sum, m.load_cnt,
+				m.mem_used_sum, m.mem_total, m.rx_sum, m.rx_cnt, m.tx_sum, m.tx_cnt,
+				m.disk_used_sum, m.disk_total, m.cpu_max, m.load_max, m.mem_used_max
+			FROM machine_metrics m
+			WHERE m.machine_id = ? AND m.ts >= ? AND m.ts <= ?
+		)
 		SELECT
-			(ts / ?) * ? AS bucket,
+			CAST(ROUND(SUM(eff_ts * samples) * 1.0 / MAX(1, SUM(samples))) AS INTEGER) AS point_ts,
 			CASE WHEN SUM(cpu_cnt) > 0 THEN SUM(cpu_sum) * 1.0 / SUM(cpu_cnt) END AS cpu,
 			CASE WHEN SUM(load_cnt) > 0 THEN SUM(load_sum) * 1.0 / SUM(load_cnt) END AS load,
 			CAST(ROUND(SUM(mem_used_sum) / MAX(1, SUM(samples))) AS INTEGER) AS mem_used,
@@ -119,10 +135,9 @@ func (m *metricsDB) QuerySeries(ctx context.Context, machineID string, from, to,
 			MAX(cpu_max) AS cpu_max,
 			MAX(load_max) AS load_max,
 			MAX(mem_used_max) AS mem_max
-		FROM machine_metrics
-		WHERE machine_id = ? AND ts >= ? AND ts <= ?
-		GROUP BY bucket
-		ORDER BY bucket ASC`, bucketStep, bucketStep, machineID, from, to)
+		FROM norm
+		GROUP BY seg, (eff_ts / ?) * ?
+		ORDER BY point_ts ASC`, to, machineID, from, to, machineID, from, to, bucketStep, bucketStep)
 	if err != nil {
 		return nil, err
 	}

@@ -181,10 +181,12 @@ func TestMetricsDBLongWindowPreserves40MinGap(t *testing.T) {
 	}
 	defer mdb.Close()
 
-	base := time.Unix(1_700_100_000, 0).Truncate(2 * time.Hour)
+	// Place the 40m outage straddling a 2h (30d) and 30m (7d) bucket boundary
+	// (base+1h40m .. base+2h20m straddles base+2h00m, matching [1727998800, 1728001200]).
+	base := time.Unix(1_728_000_000, 0).Add(-2 * time.Hour)
 	ptr := func(v float64) *float64 { return &v }
-	gapStart := base.Add(2*time.Hour + 10*time.Minute)
-	gapEnd := gapStart.Add(40 * time.Minute)
+	gapStart := base.Add(1*time.Hour + 40*time.Minute) // 1727998800
+	gapEnd := gapStart.Add(40 * time.Minute)           // 1728001200
 	end := base.Add(6 * time.Hour)
 
 	var samples []sysSample
@@ -211,7 +213,8 @@ func TestMetricsDBLongWindowPreserves40MinGap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify 40m gap survives in QueryGaps and QuerySeries across ALL steps including 7d (1800s) and 30d (7200s).
+	// Verify 40m gap survives in QueryGaps and QuerySeries across ALL steps including 7d (1800s) and 30d (7200s),
+	// AND zero valid points ever fall strictly inside (gapStart, gapEnd).
 	for _, step := range []int64{10, 60, 240, 1800, 7200} {
 		gaps, err := mdb.QueryGaps(ctx, "gap-box", base.Unix(), end.Unix(), end.Unix(), true)
 		if err != nil {
@@ -224,15 +227,24 @@ func TestMetricsDBLongWindowPreserves40MinGap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		hasGap := false
+		hasGap, hasBefore, hasAfter := false, false, false
 		for _, p := range pts {
 			if p.Gap {
 				hasGap = true
-				break
+				continue
+			}
+			if p.T > gapStart.Unix() && p.T < gapEnd.Unix() {
+				t.Fatalf("step=%d: valid point t=%d fell inside 40m gap (%d,%d): %+v", step, p.T, gapStart.Unix(), gapEnd.Unix(), p)
+			}
+			if p.T <= gapStart.Unix() {
+				hasBefore = true
+			}
+			if p.T >= gapEnd.Unix() {
+				hasAfter = true
 			}
 		}
-		if !hasGap {
-			t.Fatalf("step=%d: expected gap marker in QuerySeries for 40m outage", step)
+		if !hasGap || !hasBefore || !hasAfter {
+			t.Fatalf("step=%d: expected before+gap+after points, got before=%v gap=%v after=%v", step, hasBefore, hasGap, hasAfter)
 		}
 	}
 

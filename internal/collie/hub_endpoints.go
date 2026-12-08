@@ -212,7 +212,25 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
-	d := s.auths.remove(r.PathValue("id"))
+	id := r.PathValue("id")
+	target := s.auths.find(id)
+	if target == nil {
+		writeJSON(w, 404, map[string]any{"error": "not found"})
+		return
+	}
+	var d *Device
+	if target.Kind == "machine" && s.metrics != nil {
+		var err error
+		d, err = s.metrics.DeleteMachineWith(r.Context(), target.ID, target.Hash, func() *Device {
+			return s.auths.removeByHash(target.ID, target.Hash)
+		})
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"error": "清理监控数据失败"})
+			return
+		}
+	} else {
+		d = s.auths.removeByHash(target.ID, target.Hash)
+	}
 	if d == nil {
 		writeJSON(w, 404, map[string]any{"error": "not found"})
 		return
@@ -222,12 +240,6 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.herdr.detach(d.ID, nil)
 		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
 			log.Printf("computers: delete retired reports: %v", err)
-		}
-		if s.metrics != nil {
-			if err := s.metrics.DeleteMachine(r.Context(), d.ID); err != nil {
-				writeJSON(w, 500, map[string]any{"error": "清理监控数据失败"})
-				return
-			}
 		}
 	}
 	if d.Kind == "browser" {
@@ -239,7 +251,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 	if s.sup != nil {
 		s.sup.push.dropDevice(d.ID)
 	}
-	go s.auths.save()
+	s.auths.save()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

@@ -154,7 +154,6 @@
   function resolveHoverAt(points, gaps, from, to, frac) {
     const tSpan = Math.max(1, to - from);
     const hoverT = Math.round(from + frac * tSpan);
-    const minHitSec = Math.max(10, Math.round(tSpan * (4 / 388)));
 
     for (const g of (gaps || [])) {
       const inExact = g.kind === "offline"
@@ -162,23 +161,11 @@
         : (hoverT > g.visStart && hoverT < g.visEnd);
       if (inExact) return { t: hoverT, gap: true, gapInfo: g, point: { t: hoverT, gap: true } };
     }
-    let nearGap = null, nearGapD = Infinity;
-    for (const g of (gaps || [])) {
-      const mid = (g.visStart + g.visEnd) / 2;
-      const d = Math.abs(hoverT - mid);
-      if ((g.visEnd - g.visStart) < minHitSec * 2 && d <= minHitSec && d < nearGapD) {
-        nearGap = g;
-        nearGapD = d;
-      }
-    }
-    if (nearGap) {
-      const midT = Math.round((nearGap.visStart + nearGap.visEnd) / 2);
-      return { t: midT, gap: true, gapInfo: nearGap, point: { t: midT, gap: true } };
-    }
 
+    const inGap = (t) => (gaps || []).some((g) => t > g.start && t < g.end);
     let best = null, bestD = Infinity;
     for (const p of (points || [])) {
-      if (p.gap) continue;
+      if (p.gap || inGap(p.t)) continue;
       const d = Math.abs(p.t - hoverT);
       if (d < bestD) { bestD = d; best = p; }
     }
@@ -240,9 +227,18 @@
             ? `<span class="mon-chart-peak">${tx("mon.peak", "峰")} ${pctText(maxPct)}</span>` : "";
           return { html: `<span class="mon-chart-val ${levelClass(maxPct, Math.min(bbPct, critPct), critPct)}">${(agg ? tx("mon.avgPrefix", "均 ") : "") + pctText(pct)}</span>${extra}` };
         },
-        footLeft: memTotal
-          ? tx("mon.memFoot", "总内存 {total} · 护栏熔断按有效可用内存或 PSI≥{psi} 连 {n} 次确认（只读不告警）", { total: bytesText(memTotal), psi: wm.guard_psi_crit || 15, n: wm.guard_confirm_samples || 2 })
-          : tx("mon.memFootShort", "护栏熔断按有效可用内存或 PSI≥15 连 2 次确认（只读不告警）"),
+        footLeft: (() => {
+          const availBytes = Number(wm.guard_mem_crit_avail_bytes) || 0;
+          const psi = wm.guard_psi_crit || 15;
+          const n = wm.guard_confirm_samples || 2;
+          if (memTotal && availBytes > 0) {
+            return tx("mon.memFoot", "总内存 {total} · 护栏按可用 <{avail} 或 PSI≥{psi} 连 {n} 次确认（只读不告警）", { total: bytesText(memTotal), avail: bytesText(availBytes), psi, n });
+          }
+          if (memTotal) {
+            return tx("mon.memFootPct", "总内存 {total} · 护栏按已用 ≥{pct}% 或 PSI≥{psi} 连 {n} 次确认（只读不告警）", { total: bytesText(memTotal), pct: fmtPctLabel(critPct), psi, n });
+          }
+          return tx("mon.memFootShort", "护栏按有效可用内存或 PSI≥{psi} 连 {n} 次确认（只读不告警）", { psi, n });
+        })(),
         footRight: snaps.length
           ? tx("mon.bbCountFoot", "窗内 {n} 份 10s 原值快照", { n: snaps.length })
           : tx("mon.bbIdleFoot", "内存 ≥85% 自动采 Top 5"),
@@ -327,8 +323,8 @@
       return `<text class="mon-axis-text" x="${xOf(t).toFixed(1)}" y="${H - 4}" text-anchor="${anchor}">${esc(fmtTime(t, xFmt))}</text>`;
     }).join("");
 
-    let gapRects = "";
-    for (const g of gaps) {
+    let gapRects = "", gapButtons = "";
+    gaps.forEach((g, gi) => {
       const rawX1 = xOf(g.visStart), rawX2 = xOf(g.visEnd);
       const drawW = Math.max(4, Math.max(0, rawX2 - rawX1));
       const drawX = g.kind === "offline" || g.kind === "trailing"
@@ -339,10 +335,16 @@
       if (drawW >= 46) {
         gapRects += `<text class="mon-gap-label" x="${(drawX + drawW / 2).toFixed(1)}" y="${(PT + ch / 2 + 3).toFixed(1)}" text-anchor="middle">${esc(g.label)}</text>`;
       } else {
-        const mx = (drawX + drawW / 2).toFixed(1);
-        gapRects += `<polygon points="${mx},${PT + 5} ${(+mx - 3).toFixed(1)},${PT} ${(+mx + 3).toFixed(1)},${PT}" fill="var(--fg-3)"/>`;
+        const mx = drawX + drawW / 2;
+        gapRects += `<polygon points="${mx.toFixed(1)},${PT + 5} ${(mx - 3).toFixed(1)},${PT} ${(mx + 3).toFixed(1)},${PT}" fill="var(--fg-3)"/>`;
+        if ((rawX2 - rawX1) < 12) {
+          const leftPct = ((mx / W) * 100).toFixed(2);
+          const topPct = ((PT / H) * 100).toFixed(2);
+          const gLabel = tx("mon.gapMarkerLabel", "{label}（{from}–{to}）", { label: g.label, from: fmtTime(g.start, "mdhm"), to: fmtTime(g.end, "mdhm") });
+          gapButtons += `<button type="button" class="mon-gap-marker" style="left:${leftPct}%;top:${topPct}%" data-gap-idx="${gi}" aria-label="${esc(gLabel)}" title="${esc(gLabel)}"></button>`;
+        }
       }
-    }
+    });
 
     let refs = "";
     if (cfg.refs) {
@@ -357,6 +359,7 @@
       }
     }
 
+    const inGap = (t) => gaps.some((g) => t > g.start && t < g.end);
     const crossesGap = (tPrev, tCur) => gaps.some((g) => tPrev < g.end && tCur > g.start);
     let defs = "", lines = "";
     cfg.series.forEach((s, si) => {
@@ -367,7 +370,7 @@
       const segs = [];
       let run = [], prevT = null;
       for (const p of pts) {
-        const v = p.gap ? null : s.read(p);
+        const v = (p.gap || inGap(p.t)) ? null : s.read(p);
         if (v == null) {
           if (run.length) segs.push(run);
           run = [];
@@ -442,7 +445,9 @@
           </div>`;
         }
       }
-      markersHTML = `<div class="mon-markers">${buttons}</div>${popover}`;
+      markersHTML = `<div class="mon-markers">${gapButtons}${buttons}</div>${popover}`;
+    } else if (gapButtons) {
+      markersHTML = `<div class="mon-markers">${gapButtons}</div>`;
     }
 
     const svg = `<svg class="mon-svg" data-chart-svg="${cfg.id}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(cfg.title)}">
