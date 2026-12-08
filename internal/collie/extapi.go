@@ -158,16 +158,21 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Enabled     *bool          `json:"enabled"`
-		Machine     *string        `json:"machine"`
-		Config      map[string]any `json:"config"`
-		MergeConfig bool           `json:"merge_config"`
-		NoWrites    *bool          `json:"no_writes"`
-		Proxy       *string        `json:"proxy"`
+		Enabled       *bool          `json:"enabled"`
+		Machine       *string        `json:"machine"`
+		Config        map[string]any `json:"config"`
+		MergeConfig   bool           `json:"merge_config"`
+		NoWrites      *bool          `json:"no_writes"`
+		Proxy         *string        `json:"proxy"`
+		MemoryLimitMB *int           `json:"memory_limit_mb"`
 		// ClearSecrets: x-secret fields to forget (an empty value keeps one).
 		ClearSecrets []string `json:"clear_secrets"`
 	}
 	if !decode(w, r, &body) {
+		return
+	}
+	if body.MemoryLimitMB != nil && (*body.MemoryLimitMB < -1 || *body.MemoryLimitMB > extMaxMemLimitMB) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "memory_limit_mb must be between -1 and 65536"})
 		return
 	}
 	if body.Proxy != nil {
@@ -210,6 +215,9 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.Proxy != nil {
 			x.Proxy = *body.Proxy
+		}
+		if body.MemoryLimitMB != nil {
+			x.MemoryLimitMB = *body.MemoryLimitMB
 		}
 		if body.Config != nil {
 			if body.MergeConfig && x.Config != nil {

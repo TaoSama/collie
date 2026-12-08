@@ -82,6 +82,7 @@ COLLIE_HOME/ext/<id>/
 | `runtime.command` | 是（二选一） | 包内相对路径，或 `{"<GOOS>-<GOARCH>": 路径}`。不能是绝对路径，不能用 `..` 逃出包目录 |
 | `runtime.builtin` | 是（二选一） | 内置扩展的名字：Collie 用自己的二进制运行 `collie ext-<builtin>` |
 | `runtime.args` | 否 | 追加的参数 |
+| `runtime.memory_limit_mb` | 否 | 可选，覆盖该扩展默认的 Go 内存软上限（单位 MiB，范围 `-1` 到 `65536`；`0` 沿用默认 `512`，`-1` 关闭）。也可通过 `POST /api/ext/<id>` 的 `memory_limit_mb` 覆盖 |
 | `source` | 下载包必需 | 见第 9 节 |
 | `requires` | 否 | 运行前要在 PATH 里找到的命令，找不到就不启动，并在界面上说缺什么 |
 | `icon` | 否 | 包内的 PNG（建议 512×512）或 SVG 文件，相对路径，不超过 256 KB。用这个服务的官方标志，不要自己画。hub 读出文件后在 `/api/ext/<id>/icon` 提供，地址里带内容哈希，可以长期缓存。界面用 `<img>` 原样显示在浅色底块上，不改颜色。旁边放一份 `icon.LICENSE`，写明上游原始出处（钉到 commit 的地址）、sha256、许可证和对原文件做过的修改，许可证要求附全文的就附上。省略时显示 `name` 的第一个字 |
@@ -310,6 +311,13 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 
 - **打开**：在「接入」里打开扩展，选好运行的电脑，然后扫码。只有你打开并登录之后，扩展才会收发消息。
 - **启动**：用 `Setpgid` 起进程；环境变量只传白名单（第 7 节）；stderr 每行加 `ext <id>:` 前缀写进 Collie 日志（每行截到 4 KB）。
+- **内存与 OOM 隔离**：
+  - Linux 上默认给扩展进程及其进程组/子进程写入 `oom_score_adj=+500`（`COLLIE_EXT_OOM_SCORE_ADJ` 可覆写，填 `off` 关闭），内存紧张时优先回收单个异常扩展，不拖垮 hub/node；macOS 等非 Linux 平台安全降级，不影响启动。
+  - 默认向子进程环境注入 `GOMEMLIMIT=512MiB`（仅作用于 Go 运行时软限制，不影响 Python/Node 扩展；优先级：扩展设置 `memory_limit_mb` > 清单 `runtime.memory_limit_mb` > 环境变量 `COLLIE_EXT_MEM_LIMIT_MB` > 默认 `512`，设为 `-1`/`off` 关闭；若已通过 `COLLIE_EXT_PASS_ENV` 显式传入 `GOMEMLIMIT` 则保留原值）。
+- **异常留现场与 OOM 熔断**：
+  - 扩展非预期退出（崩溃、SIGKILL、初始化失败或 ping 超时）时，自动在所在机器的 `COLLIE_HOME/diagnostics/ext-crashes/`（目录 `0700`、文件 `0600`）写入结构化白名单快照（退出码、信号、固定错误类别、OOM 判定依据、RSS 观测、协议帧元数据，**不落盘**原始 stderr/stdout 文本或凭据），并在扩展状态 `error` 与 `last_crash` 中引用路径；正常主动停止不写快照。滚动保留仅清理匹配受控命名格式的快照（每扩展最多 10 份、全局最多 30 份），不碰无关文件。
+  - 15 分钟滑动窗口内累计 3 次疑似 OOM 退出（非监督 SIGKILL/137 或命中固定 OOM 日志签名；共享 cgroup `oom_kill` 增量仅作辅助证据）自动暂停重启（`paused: true`），不受「运行满 1 分钟清零退避」影响。恢复方式：在「接入」关闭扩展再重新开启，或调整 `memory_limit_mb` 触发重建进程。
+  - 主服务（hub 与 node）宿主机内存达到 75%（`COLLIE_MEM_SNAP_THRESHOLD_PCT` 可调，`off` 关闭）时，按 10 分钟冷却自动在 `COLLIE_HOME/diagnostics/mem-snapshots/`（`0700`/`0600`）保存最近 5 份有界内存与协程快照（≥90% 严重压力下仅写轻量摘要）。
 - **健康**：每 30 秒 `ping` 一次，超时 10 秒，连续 3 次失败就重启。进程退出后退避重启，从 2 秒开始翻倍，最长 5 分钟；连续运行满 1 分钟算恢复。
 - **停止**：先关 stdin，5 秒后对进程组发 SIGTERM，再过 5 秒发 SIGKILL。扩展读到 stdin EOF 时应收尾退出。Collie 被 `kill -9` 时，扩展靠 stdin EOF 退出（Linux 上另有 `Pdeathsig`）。
 - **改配置、换电脑**：先停旧进程，再启动新进程。同一个扩展**全局只跑一份**，两份同时轮询会互相抢消息。

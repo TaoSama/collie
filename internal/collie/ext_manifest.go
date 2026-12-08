@@ -38,6 +38,9 @@ type ExtManifest struct {
 		Command json.RawMessage `json:"command,omitempty"` // "path" or {"GOOS-GOARCH": "path"}
 		Builtin string          `json:"builtin,omitempty"`
 		Args    []string        `json:"args,omitempty"`
+		// MemoryLimitMB optionally overrides the default soft memory limit
+		// (512 MiB) for this extension; -1 disables the soft limit.
+		MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
 		// Feature: a part of Collie itself that 接入 turns on and off; no
 		// program runs (built-in catalog only, its id the feature's name).
 		Feature string `json:"feature,omitempty"`
@@ -317,6 +320,9 @@ func (m *ExtManifest) validate() error {
 	}
 	if m.Defaults.Enabled && m.Runtime.Feature == "" {
 		return fmt.Errorf("defaults.enabled is only allowed for built-in feature extensions")
+	}
+	if m.Runtime.MemoryLimitMB < -1 || m.Runtime.MemoryLimitMB > extMaxMemLimitMB {
+		return fmt.Errorf("runtime.memory_limit_mb must be between -1 and %d", extMaxMemLimitMB)
 	}
 	switch {
 	case m.ManifestVersion != 1:
