@@ -16,7 +16,7 @@ import (
 func TestExtWatchTimeWindowAggregationAndSWPrecache(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
 
-	rule, err := sp.addWatch(WatchCreateSpec{
+	rule, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Window Test", Enabled: boolPtr(true), Action: "semantic",
 		Filter:   WatchFilter{Channel: "larkx", Scopes: []string{"dm"}},
 		Semantic: map[string]any{"provider_id": "sm_1", "model": "m1", "filter_prompt": "x", "llm_prompt": "y", "reply_mode": "approval"},

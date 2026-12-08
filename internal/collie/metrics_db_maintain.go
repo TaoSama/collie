@@ -12,7 +12,11 @@ import (
 // gap if late-arriving samples backfill into it.
 func recordBatchGaps(ctx context.Context, tx *sql.Tx, machineID string, sorted []sysSample) error {
 	var prevTS sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(ts) FROM machine_metrics WHERE machine_id = ? AND step = 10 AND ts < ?`, machineID, sorted[0].T).Scan(&prevTS); err != nil {
+	if err := tx.QueryRowContext(ctx, `
+		SELECT MAX(CASE WHEN max_ts > 0 THEN max_ts ELSE ts END)
+		FROM machine_metrics
+		WHERE machine_id = ? AND (CASE WHEN max_ts > 0 THEN max_ts ELSE ts END) < ?`,
+		machineID, sorted[0].T).Scan(&prevTS); err != nil {
 		return err
 	}
 	prev := int64(0)
@@ -127,15 +131,43 @@ func (m *metricsDB) Maintain(ctx context.Context, now time.Time, ret metricsRete
 	return tx.Commit()
 }
 
+// compactMetricsTier downsamples fromStep rows into toStep rows while
+// preserving recorded gap boundaries and exact sample time bounds (min_ts,
+// max_ts, ts_sum). Each row's bucket key is MAX((min_ts/toStep)*toStep, latest
+// gap end_ts <= min_ts) so samples on opposite sides of any gap never merge
+// into the same archive bucket and recovery rows never shift before their gap.
 func compactMetricsTier(ctx context.Context, tx *sql.Tx, fromStep, toStep, cutoff int64) error {
 	_, err := tx.ExecContext(ctx, `
+		WITH src AS (
+			SELECT
+				m.*,
+				CASE WHEN m.min_ts > 0 THEN m.min_ts ELSE m.ts END AS r_min_ts,
+				CASE WHEN m.max_ts > 0 THEN m.max_ts ELSE m.ts END AS r_max_ts,
+				CASE WHEN m.ts_sum > 0 THEN m.ts_sum ELSE CAST(m.ts AS REAL) * MAX(1, m.samples) END AS r_ts_sum
+			FROM machine_metrics m
+			WHERE m.step = ? AND m.ts < ?
+		),
+		keyed AS (
+			SELECT
+				src.*,
+				MAX(
+					(src.r_min_ts / ?) * ?,
+					COALESCE((
+						SELECT MAX(g.end_ts)
+						FROM machine_gaps g
+						WHERE g.machine_id = src.machine_id AND g.end_ts <= src.r_min_ts
+					), 0)
+				) AS bucket
+			FROM src
+		)
 		INSERT INTO machine_metrics (
 			machine_id, ts, step, cpu, load, mem_used, mem_total, net_rx, net_tx, disk_used, disk_total,
 			samples, cpu_sum, cpu_cnt, cpu_max, load_sum, load_cnt, load_max,
-			mem_used_sum, mem_used_max, rx_sum, rx_cnt, tx_sum, tx_cnt, disk_used_sum
+			mem_used_sum, mem_used_max, rx_sum, rx_cnt, tx_sum, tx_cnt, disk_used_sum,
+			min_ts, max_ts, ts_sum
 		)
 		SELECT
-			machine_id, (ts / ?) * ? AS bucket, ?,
+			machine_id, bucket, ?,
 			CASE WHEN SUM(cpu_cnt) > 0 THEN SUM(cpu_sum) / SUM(cpu_cnt) END,
 			CASE WHEN SUM(load_cnt) > 0 THEN SUM(load_sum) / SUM(load_cnt) END,
 			CAST(ROUND(SUM(mem_used_sum) / MAX(1, SUM(samples))) AS INTEGER),
@@ -149,10 +181,10 @@ func compactMetricsTier(ctx context.Context, tx *sql.Tx, fromStep, toStep, cutof
 			SUM(load_sum), SUM(load_cnt), MAX(load_max),
 			SUM(mem_used_sum), MAX(mem_used_max),
 			SUM(rx_sum), SUM(rx_cnt), SUM(tx_sum), SUM(tx_cnt),
-			SUM(disk_used_sum)
-		FROM machine_metrics
-		WHERE step = ? AND ts < ?
-		GROUP BY machine_id, (ts / ?) * ?
+			SUM(disk_used_sum),
+			MIN(r_min_ts), MAX(r_max_ts), SUM(r_ts_sum)
+		FROM keyed
+		GROUP BY machine_id, bucket
 		ON CONFLICT(machine_id, ts, step) DO UPDATE SET
 			samples = machine_metrics.samples + excluded.samples,
 			cpu_sum = machine_metrics.cpu_sum + excluded.cpu_sum,
@@ -187,7 +219,13 @@ func compactMetricsTier(ctx context.Context, tx *sql.Tx, fromStep, toStep, cutof
 				THEN (machine_metrics.tx_sum + excluded.tx_sum) / (machine_metrics.tx_cnt + excluded.tx_cnt) END,
 			disk_used_sum = machine_metrics.disk_used_sum + excluded.disk_used_sum,
 			disk_used = CAST(ROUND((machine_metrics.disk_used_sum + excluded.disk_used_sum) / MAX(1, machine_metrics.samples + excluded.samples)) AS INTEGER),
-			disk_total = MAX(machine_metrics.disk_total, excluded.disk_total)`,
-		toStep, toStep, toStep, fromStep, cutoff, toStep, toStep)
+			disk_total = MAX(machine_metrics.disk_total, excluded.disk_total),
+			min_ts = CASE
+				WHEN machine_metrics.min_ts > 0 AND excluded.min_ts > 0 THEN MIN(machine_metrics.min_ts, excluded.min_ts)
+				ELSE MAX(machine_metrics.min_ts, excluded.min_ts)
+			END,
+			max_ts = MAX(machine_metrics.max_ts, excluded.max_ts),
+			ts_sum = machine_metrics.ts_sum + excluded.ts_sum`,
+		fromStep, cutoff, toStep, toStep, toStep)
 	return err
 }

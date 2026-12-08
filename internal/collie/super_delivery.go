@@ -97,7 +97,7 @@ func replace(list []string, from, to string) []string {
 }
 
 func withoutLarkRequests(list []*Trigger) []*Trigger {
-	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkTrigger(t) })
+	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.effectiveExtSource()) })
 }
 
 const maxDeliveryBatch = 20
@@ -138,7 +138,7 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 		if workerInitialBrief(t, target) {
 			return list[:max(1, i)], tracked
 		}
-		if isLarkTrigger(t) || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
+		if isLarkSource(t.Source) || t.WatchOriginSource != "" || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
 			if i == 0 {
 				if t.Source == wbAskSource && target != routerName {
 					return nil, false
@@ -299,9 +299,13 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 			return larkDelivery{}, false, 0, false
 		}
 	}
-	if t := list[0]; t.Source == larkBotSource {
-		profile, accepted := sp.larkBotTargetProfileLocked(t, target)
-		if !accepted || sp.s.ext.larkBindingForThread(t.Thread) == nil ||
+	if t := list[0]; t.Source == larkBotSource || t.WatchOriginSource == larkBotSource {
+		botThread := t.Thread
+		if t.WatchOriginSource == larkBotSource && t.WatchOriginThread != "" {
+			botThread = t.WatchOriginThread
+		}
+		profile, accepted := sp.larkBotTargetProfileForThreadLocked(t, botThread, target)
+		if !accepted || sp.s.ext.larkBindingForThread(botThread) == nil ||
 			(t.WaitForConvWorker && sp.st.Workers[target].PaneID != pane) {
 			return larkDelivery{}, false, 0, false
 		}

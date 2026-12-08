@@ -260,3 +260,50 @@ test("8 GiB memory footer uses backend guard_mem_crit_avail_bytes in both zh and
     assert.ok(!memCfg.footLeft.includes("max(8%,2G)"), `${lang}: footer must not contain stale <max(8%,2G), got: ${memCfg.footLeft}`);
   }
 });
+
+test("layoutGapMarkers prevents hit-target overlap between adjacent 30d historical and offline gaps on desktop and mobile", () => {
+  const ctx = {
+    URLSearchParams, AbortController, Date, Math, Number, String, Array, Map, Set,
+    setInterval: () => 1, clearInterval: () => {},
+    document: { visibilityState: "visible", activeElement: null, addEventListener() {}, removeEventListener() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(chartsSrc, ctx);
+  const C = ctx.collieMachineMonitorCharts;
+
+  // Match demo 30d geometry: historical 40m gap 18h ago + offline tail 3.17h ago + high-mem blackbox cluster near right edge.
+  const candidates = [
+    { gi: 0, g: { kind: "historical" }, mx: 420.48, leftPct: (420.48 / 440) * 100, gLabel: "hist" },
+    { gi: 1, g: { kind: "offline" }, mx: 428.0, leftPct: (428.0 / 440) * 100, gLabel: "offline" },
+  ];
+  const overlaps = (a, b) => !(a.x2 <= b.x1 || a.x1 >= b.x2 || a.y2 <= b.y1 || a.y1 >= b.y2);
+
+  for (const isNarrow of [false, true]) {
+    const svgH = isNarrow ? 126 : 148;
+    const bbHalf = isNarrow ? 22 : 14;
+    const bbY = isNarrow ? 10.3 : 12.1;
+    const bbObs = [{ leftPct: 97.25, yPx: bbY, halfW: bbHalf, halfH: bbHalf }];
+
+    for (const obstacles of [[], bbObs]) {
+      const placed = C.layoutGapMarkers(candidates, obstacles, isNarrow);
+      assert.equal(placed.length, 2);
+      assert.ok(!overlaps(placed[0].box, placed[1].box),
+        `narrow=${isNarrow} obs=${obstacles.length}: gap buttons overlap ${JSON.stringify(placed[0].box)} vs ${JSON.stringify(placed[1].box)}`);
+      for (const m of placed) {
+        assert.ok(m.box.y1 >= 0 && m.box.y2 <= svgH,
+          `narrow=${isNarrow}: marker out of vertical chart bounds [0,${svgH}]: ${JSON.stringify(m.box)}`);
+        assert.match(m.leftCss, /^clamp\(/, "left CSS must stay clamped inside chart bounds");
+      }
+      if (obstacles.length) {
+        const minEstW = isNarrow ? 260 : 280;
+        const ox = Math.max(bbHalf, Math.min(minEstW - bbHalf, (bbObs[0].leftPct / 100) * minEstW));
+        const obBox = { x1: ox - bbHalf, x2: ox + bbHalf, y1: bbY - bbHalf, y2: bbY + bbHalf };
+        for (const m of placed) {
+          assert.ok(!overlaps(m.box, obBox),
+            `narrow=${isNarrow}: gap marker overlaps blackbox marker ${JSON.stringify(m.box)} vs ${JSON.stringify(obBox)}`);
+        }
+      }
+    }
+  }
+});

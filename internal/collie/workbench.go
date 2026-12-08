@@ -431,12 +431,14 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 	return who, external, nil
 }
 
-// routerOnExternalLocked checks only events delivered to the Router's active turn.
+// routerOnExternalLocked checks only events delivered to the Router's unsettled turn
+// (including Failed/retrying turns on the same pane).
 func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
-	if sp.routerStartedAtLocked().IsZero() {
+	triggers := sp.routerUnsettledTriggersLocked()
+	if len(triggers) == 0 {
 		return false
 	}
-	for _, id := range sp.routerTurn.Triggers {
+	for _, id := range triggers {
 		t, err := sp.deliveryTriggerLocked(id)
 		if err != nil {
 			log.Printf("check Router turn trigger %s: %v", id, err)
@@ -448,7 +450,10 @@ func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 		if extensionWrite && t.LarkRequestTrigger != "" && !sp.ownerLarkRequestLocked(sp.callerTriggerLocked(t.LarkRequestTrigger)) {
 			return true
 		}
-		if (strings.HasPrefix(t.Thread, extThreadPrefix) || isLarkWatchTrigger(t)) && (!extensionWrite || !sp.ownerLarkRequestLocked(t)) {
+		if strings.HasPrefix(t.Thread, extThreadPrefix) && (!extensionWrite || !sp.ownerLarkRequestLocked(t)) {
+			return true
+		}
+		if t.WatchOriginSource != "" && (t.LarkRequest == nil || t.LarkRequest.Actor != larkOwner) {
 			return true
 		}
 	}

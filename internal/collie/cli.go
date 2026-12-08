@@ -18,12 +18,13 @@ import (
 )
 
 // The same binary doubles as the tool surface for router and worker sessions:
-// `collie reply|spawn|send|report|show|list|task|timer|…` talk to the local server.
+// `collie reply|spawn|send|report|show|list|search|task|timer|…` talk to the local server.
 
 var cliCommands = map[string]func([]string) error{
 	"reply": cliReply, "spawn": cliSpawn, "send": cliSend, "report": cliReport,
 	"subscribe": cliSubscribe, "stop": cliStop, "answer": cliAnswer, "show": cliShow, "list": cliList,
-	"task": cliTask, "timer": cliTimer, "thread": cliThread, "say": cliSay, "hook": cliHook, "pair": cliPair, "wb": cliWB,
+	"search": cliSearch,
+	"task":   cliTask, "timer": cliTimer, "watch": cliWatch, "thread": cliThread, "say": cliSay, "hook": cliHook, "pair": cliPair, "wb": cliWB,
 	"worktree": cliWorktree,
 }
 
@@ -89,6 +90,8 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 			req.Body = io.NopCloser(strings.NewReader("{}"))
 			req.ContentLength = 2
 		}
+	} else if pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID")); pane != "" {
+		req.Header.Set(watchPaneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := cliConnect(req, base, localNodeProxy(base))
@@ -251,6 +254,14 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	var files flagList
 	fs.Var(&files, "file", "attach a file (repeatable); in chat use /absolute/path or machine:/absolute/path")
 	topic := fs.String("topic", "", "file the reply under this topic")
+	wakeTimeout := fs.String("wake-timeout", "", "register a one-shot early-wake timer on this extension thread (e.g. 2h, in 2h, at 2026-12-09 12:00)")
+	var wakeFrom flagList
+	fs.Var(&wakeFrom, "wake-from", "sender id or name for --wake-timeout (repeatable)")
+	var wakeKeywords flagList
+	fs.Var(&wakeKeywords, "wake-keyword", "keyword filter for --wake-timeout (repeatable)")
+	wakeRegex := fs.String("wake-regex", "", "regex filter for --wake-timeout")
+	wakeNote := fs.String("wake-note", "", "follow-up note when woken early or on timeout")
+	wakeTo := fs.String("wake-to", "", "worker to wake for --wake-timeout (default: router)")
 	force := cliTextFlags(fs, "reply")
 	if err := parseArgs(fs, args); err != nil {
 		return nil, err
@@ -280,6 +291,24 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	}
 	if *topic != "" {
 		body["topic"] = *topic
+	}
+	if strings.TrimSpace(*wakeTimeout) != "" {
+		body["wake_timeout"] = strings.TrimSpace(*wakeTimeout)
+	}
+	if len(wakeFrom) > 0 {
+		body["wake_from"] = []string(wakeFrom)
+	}
+	if len(wakeKeywords) > 0 {
+		body["wake_keywords"] = []string(wakeKeywords)
+	}
+	if strings.TrimSpace(*wakeRegex) != "" {
+		body["wake_regex"] = strings.TrimSpace(*wakeRegex)
+	}
+	if strings.TrimSpace(*wakeNote) != "" {
+		body["wake_note"] = strings.TrimSpace(*wakeNote)
+	}
+	if strings.TrimSpace(*wakeTo) != "" {
+		body["wake_target"] = strings.TrimSpace(*wakeTo)
 	}
 	if len(files) > 0 {
 		if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(*re), "#"), wbAskReplyPrefix) {
@@ -390,7 +419,13 @@ func cliTimer(args []string) error {
 			if t.Enabled {
 				state = "next " + t.NextRun.Format("01-02 15:04")
 			}
-			fmt.Printf("%-5s %-18s %-18s → %s  %s\n", t.ID, t.Spec, state, orStr(t.Target, "router"), clip(t.Text, 70))
+			extra := ""
+			if t.WakeOn != nil {
+				extra = " [wake-on " + t.WakeOn.summary() + "]"
+			} else if t.LinkedWatchID != "" {
+				extra = " [watch:" + t.LinkedWatchID + "]"
+			}
+			fmt.Printf("%-5s %-18s %-18s → %s%s  %s\n", t.ID, t.Spec, state, orStr(t.Target, "router"), extra, clip(t.Text, 70))
 		}
 		return nil
 	case "rm", "delete":
@@ -402,18 +437,52 @@ func cliTimer(args []string) error {
 		fs := flag.NewFlagSet("timer add", flag.ExitOnError)
 		thread := fs.String("thread", mainThread, "thread the timer fires into")
 		to := fs.String("to", "", "worker to wake (default: router)")
+		wakeOn := fs.String("wake-on", "", "wake early on matching external reply (ext:<ext>:<chat>[#<topic>], <ext>:<chat>, or channel)")
+		var wakeChats flagList
+		fs.Var(&wakeChats, "wake-chat", "chat id/conv id for --wake-on (repeatable)")
+		wakeTopic := fs.String("wake-topic", "", "group topic for --wake-on")
+		wakeScope := fs.String("wake-scope", "", "scope for --wake-on (all | dm | group | doc)")
+		var wakeFrom flagList
+		fs.Var(&wakeFrom, "wake-from", "sender id or name for --wake-on (repeatable)")
+		var wakeKeywords flagList
+		fs.Var(&wakeKeywords, "wake-keyword", "keyword for --wake-on (repeatable)")
+		wakeRegex := fs.String("wake-regex", "", "regex pattern for --wake-on")
+		wakeAtMe := fs.Bool("wake-at-me", false, "require @-mention for --wake-on")
 		force := cliTextFlags(fs, "timer add SCHEDULE")
 		if err := parseArgs(fs, args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
+			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] [--wake-on TARGET] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
 		}
 		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 		if err != nil {
 			return err
 		}
-		return cliPostResult("/api/super/timers", map[string]any{"spec": fs.Arg(0), "text": t, "thread": *thread, "target": *to, "owner": by()})
+		body := map[string]any{"spec": fs.Arg(0), "text": t, "thread": *thread, "target": *to, "owner": by()}
+		hasWake := strings.TrimSpace(*wakeOn) != "" || len(wakeChats) > 0 || strings.TrimSpace(*wakeTopic) != "" ||
+			strings.TrimSpace(*wakeScope) != "" || len(wakeFrom) > 0 || len(wakeKeywords) > 0 ||
+			strings.TrimSpace(*wakeRegex) != "" || *wakeAtMe
+		if hasWake {
+			wf := WatchFilter{
+				Scope:    strings.TrimSpace(*wakeScope),
+				Chats:    []string(wakeChats),
+				Topic:    strings.TrimSpace(*wakeTopic),
+				Senders:  []string(wakeFrom),
+				AtMe:     *wakeAtMe,
+				Keywords: []string(wakeKeywords),
+				Regex:    strings.TrimSpace(*wakeRegex),
+			}
+			if err := applyWatchTarget(&wf, *wakeOn); err != nil {
+				return err
+			}
+			norm, _, err := normalizeWatchFilter(wf)
+			if err != nil {
+				return err
+			}
+			body["wake_on"] = norm
+		}
+		return cliPostResult("/api/super/timers", body)
 	}
 	return fmt.Errorf("unknown timer command %q", args[0])
 }

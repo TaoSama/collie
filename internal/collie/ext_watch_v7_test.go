@@ -96,7 +96,7 @@ func TestExtWatchSemanticHitSkipAndTimeoutFailClosed(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	rule, err := sp.addWatch(WatchCreateSpec{
+	rule, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Duty Filter", Enabled: boolPtr(true), Action: "semantic",
 		Filter: WatchFilter{Channel: "larkx", Scopes: []string{"group"}, Chats: []string{"oc_duty"}},
 		Semantic: map[string]any{
@@ -174,7 +174,7 @@ func TestExtWatchScopeIsolationAndIdempotency(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	rule, err := sp.addWatch(WatchCreateSpec{
+	rule, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Scoped Rule", Enabled: boolPtr(true), Action: "semantic",
 		Filter: WatchFilter{Channel: "larkx", Scopes: []string{"group"}, Chats: []string{"oc_selected"}, AtMe: true},
 		Semantic: map[string]any{
@@ -228,7 +228,7 @@ func TestExtWatchReplyAttributionAndSafetyBoundaries(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	autoRule, err := sp.addWatch(WatchCreateSpec{
+	autoRule, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Auto Rule", Enabled: boolPtr(true), Action: "semantic",
 		Filter:   WatchFilter{Channel: "fake", Scopes: []string{"dm"}},
 		Semantic: map[string]any{"provider_id": pid, "model": "m1", "filter_prompt": "yes", "llm_prompt": "auto reply", "reply_mode": "auto"},
@@ -236,7 +236,7 @@ func TestExtWatchReplyAttributionAndSafetyBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvalRule, err := sp.addWatch(WatchCreateSpec{
+	approvalRule, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Approval Rule", Enabled: boolPtr(true), Action: "semantic",
 		Filter:   WatchFilter{Channel: "fake", Scopes: []string{"dm"}},
 		Semantic: map[string]any{"provider_id": pid, "model": "m1", "filter_prompt": "yes", "llm_prompt": "draft reply", "reply_mode": "approval"},
@@ -347,7 +347,7 @@ func TestExtWatchIncludeAIFooterSwitchAutoAndApproval(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	autoNoFooter, err := sp.addWatch(WatchCreateSpec{
+	autoNoFooter, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Auto No Footer", Enabled: boolPtr(true), Action: "semantic",
 		Filter:   WatchFilter{Channel: "fake", Scopes: []string{"dm"}},
 		Semantic: map[string]any{"provider_id": pid, "model": "m1", "filter_prompt": "yes", "llm_prompt": "reply", "reply_mode": "auto", "include_ai_footer": false},
@@ -355,7 +355,7 @@ func TestExtWatchIncludeAIFooterSwitchAutoAndApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apprNoFooter, err := sp.addWatch(WatchCreateSpec{
+	apprNoFooter, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Approval No Footer", Enabled: boolPtr(true), Action: "semantic",
 		Filter:   WatchFilter{Channel: "fake", Scopes: []string{"dm"}},
 		Semantic: map[string]any{"provider_id": pid, "model": "m1", "filter_prompt": "yes", "llm_prompt": "draft", "reply_mode": "approval", "include_ai_footer": false},
@@ -363,7 +363,7 @@ func TestExtWatchIncludeAIFooterSwitchAutoAndApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apprWithFooter, err := sp.addWatch(WatchCreateSpec{
+	apprWithFooter, _, err := sp.addWatch(watchCreateSpec{
 		Kind: "rule", Name: "Approval With Footer", Enabled: boolPtr(true), Action: "semantic",
 		Filter:   WatchFilter{Channel: "fake", Scopes: []string{"dm"}},
 		Semantic: map[string]any{"provider_id": pid, "model": "m1", "filter_prompt": "yes", "llm_prompt": "draft", "reply_mode": "approval", "include_ai_footer": true},

@@ -47,6 +47,16 @@ func (sp *Super) routerStartedAtLocked() time.Time {
 	return time.Time{}
 }
 
+// routerUnsettledTriggersLocked returns trigger IDs still owned by the Router's
+// unsettled turn (including Failed/retrying turns on the same pane), unless the
+// pane has been taken over by a private Workbench ask.
+func (sp *Super) routerUnsettledTriggersLocked() []string {
+	if sp.routerTurn == nil || sp.privateAskPane == sp.routerTurn.Pane {
+		return nil
+	}
+	return sp.routerTurn.Triggers
+}
+
 type routerProgress struct {
 	turn         *routerTurn
 	fresh        bool
@@ -207,7 +217,7 @@ func (sp *Super) lateRouterProgressLocked(t *Trigger) *routerProgress {
 }
 
 func privateRouterEvent(t *Trigger) bool {
-	return isLarkTrigger(t) || t.LarkRequestTrigger != "" || strings.HasPrefix(t.Thread, extThreadPrefix) || strings.HasPrefix(t.Thread, draftThreadPrefix)
+	return isLarkSource(t.Source) || t.WatchOriginSource != "" || t.LarkRequestTrigger != "" || strings.HasPrefix(t.Thread, extThreadPrefix) || strings.HasPrefix(t.Thread, draftThreadPrefix)
 }
 
 func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {

@@ -1,6 +1,8 @@
 package collie
 
 import (
+	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -135,21 +137,29 @@ type workerBackgroundWait struct {
 	clearAt time.Time // require a fresh confirmation after a restart
 }
 
-// SearchHit is one matched user/collie message in a conversation search.
+// SearchHit is one matched item across chat, worker, topic, memory, or file search.
 type SearchHit struct {
-	ID      string    `json:"id"`
-	Role    string    `json:"role"`
-	At      time.Time `json:"at"`
-	Snippet string    `json:"snippet"`
+	ID      string          `json:"id"`
+	Role    string          `json:"role"`
+	At      time.Time       `json:"at"`
+	Snippet string          `json:"snippet"`
+	Topic   string          `json:"topic,omitempty"`
+	Kind    string          `json:"kind,omitempty"`
+	Title   string          `json:"title,omitempty"`
+	Thread  string          `json:"thread,omitempty"`
+	Route   json.RawMessage `json:"route,omitempty"`
+	Score   float64         `json:"score,omitempty"`
 }
 
 // SearchResult is the response payload of GET /api/super/search.
 type SearchResult struct {
-	Query   string            `json:"query"`
-	Results []SearchHit       `json:"results"`
-	Total   int               `json:"total"`
-	HasMore bool              `json:"has_more"`
-	Workers []WorkerSearchHit `json:"workers,omitempty"`
+	Query      string            `json:"query"`
+	Results    []SearchHit       `json:"results"`
+	Total      int               `json:"total"`
+	HasMore    bool              `json:"has_more"`
+	Scope      string            `json:"scope,omitempty"`
+	NextCursor string            `json:"next_cursor,omitempty"`
+	Workers    []WorkerSearchHit `json:"workers,omitempty"`
 }
 
 // A Quote is what a reply answers: a message of yours, a worker's work, a timer.
@@ -161,16 +171,22 @@ type Quote struct {
 }
 
 type Timer struct {
-	ID       string     `json:"id"`
-	Spec     string     `json:"spec"` // "in 30m" | "every 2h" | "daily 09:00[,18:00]" | "weekdays 09:00[,18:00]" | "weekly mon,thu 09:00[,18:00]" | "at 2026-11-18 09:00"
-	Thread   string     `json:"thread"`
-	Target   string     `json:"target,omitempty"` // worker name; empty = router
-	Text     string     `json:"text"`
-	NextRun  time.Time  `json:"next_run"`
-	LastRun  *time.Time `json:"last_run,omitempty"`
-	Enabled  bool       `json:"enabled"`
-	Owner    string     `json:"owner,omitempty"`
-	Timezone string     `json:"timezone,omitempty"`
+	ID            string       `json:"id"`
+	Spec          string       `json:"spec"` // "in 30m" | "every 2h" | "daily 09:00[,18:00]" | "weekdays 09:00[,18:00]" | "weekly mon,thu 09:00[,18:00]" | "at 2026-11-18 09:00"
+	Thread        string       `json:"thread"`
+	Target        string       `json:"target,omitempty"` // worker name; empty = router
+	Text          string       `json:"text"`
+	NextRun       time.Time    `json:"next_run"`
+	LastRun       *time.Time   `json:"last_run,omitempty"`
+	Enabled       bool         `json:"enabled"`
+	Owner         string       `json:"owner,omitempty"`
+	Timezone      string       `json:"timezone,omitempty"`
+	CreatedAt     time.Time    `json:"created_at,omitzero"`
+	WakeOn        *WatchFilter `json:"wake_on,omitempty"`
+	LinkedWatchID string       `json:"linked_watch_id,omitempty"`
+	WakeGen       int          `json:"wake_gen,omitempty"`
+
+	wakeOnRe *regexp.Regexp
 }
 
 // Policy is the deterministic fast-path filter for one trigger source.
@@ -376,7 +392,7 @@ func (st *State) trigger(id string) *Trigger {
 }
 
 func (st *State) policyFor(source string) Policy {
-	if source == "chat" || source == "worker" || source == "timer" || source == "system" || source == "router" || source == taskFollowupSource || source == watchSource {
+	if source == "chat" || source == "worker" || source == "timer" || source == watchSource || source == "system" || source == "router" || source == taskFollowupSource {
 		return Policy{Source: source, Action: "respond"}
 	}
 	var wildcard *Policy

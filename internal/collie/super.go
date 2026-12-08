@@ -26,6 +26,18 @@ type Super struct {
 
 	mu                    sync.Mutex
 	msgWriteMu            sync.Mutex
+	searchSyncMu          sync.Mutex
+	walCheckpointMu       sync.Mutex
+	lastWALPassive        time.Time
+	lastWALTruncate       time.Time
+	searchBackfillOnce    sync.Once
+	searchBackfillDone    chan struct{}
+	searchStop            chan struct{}
+	searchStopOnce        sync.Once
+	searchHashes          map[string]string
+	searchHashesInit      bool
+	searchDeleteGen       uint64
+	searchSyncBeforeWrite func() // test hook invoked between snapshot and DB write
 	st                    *State
 	dirty                 bool
 	deletedTimers         []string
@@ -39,8 +51,6 @@ type Super struct {
 	lateReceipts          []*Trigger
 	routerSendFails       routerSendFailBook
 	leaders               leaderBook
-	watches               []*ExtWatchRule
-	semanticHook          IngressSemanticHook
 	semanticSem           chan struct{}
 	semanticWg            sync.WaitGroup
 
@@ -72,7 +82,7 @@ type Super struct {
 	routerLiveKnown        bool             // whether routerLiveKnownAt applies to current gen/closeSeq
 	routerLiveClose        uint64           // Herdr.closeSeq at the time router presence was confirmed
 	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
-	closingRetiredRouters  map[string]*retiredRouter
+	closingRetiredRouters map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun               *[2]string
 	routerLaunched          *routerLaunch                 // where and how the running router was started
@@ -116,6 +126,9 @@ type Super struct {
 	apns                    *apnsPush           // the iOS devices APNs alerts and Live Activities are pushed to
 	answering               map[string]bool     // pane submissions until their outcome is recorded
 	picked                  map[string]Answer   // pane → the choice a page clicked on its dialog card
+	watches                 []*ExtWatchRule     // persisted zero-token external watch / trigger rules
+	watchPruneAt            time.Time
+	semanticHook            IngressSemanticHook // optional Layer-1 small-model classifier hook
 	superGuard
 
 	worktreeCooldown        time.Duration
@@ -156,12 +169,15 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		transcripts:  map[string]*transcript{},
 		noAgent:      map[string]time.Time{},
 		unanswered:   map[string]time.Time{},
+		searchStop:   make(chan struct{}),
+		searchHashes: map[string]string{},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {
 		return nil, err
 	}
 	sp.db = db
+	sp.searchDeleteGen = readSearchDeleteGen(db)
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
 	}
@@ -186,9 +202,6 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if sp.leaders, err = loadLeaderBook(db); err != nil {
 		return nil, err
 	}
-	if err := sp.loadWatches(); err != nil {
-		return nil, fmt.Errorf("load watches: %w", err)
-	}
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if sp.push, err = newWebPush(db); err != nil {
 		return nil, fmt.Errorf("web push: %w", err)
@@ -196,6 +209,10 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if sp.apns, err = newAPNSPush(db, apnsHubID(sp.push.key.publicKey())); err != nil {
 		return nil, fmt.Errorf("apns push: %w", err)
 	}
+	if err := sp.loadWatchRules(); err != nil {
+		return nil, fmt.Errorf("load watch rules: %w", err)
+	}
+	sp.startSearchBackfill()
 	return sp, nil
 }
 
@@ -262,6 +279,7 @@ func (sp *Super) flushLocked() error {
 		return err
 	}
 	sp.st.trim() // history beyond the working set stays in SQLite
+	sp.pruneSearchHashesLocked()
 	sp.dirty, sp.deletedTimers = false, nil
 	return nil
 }
@@ -463,6 +481,8 @@ func (sp *Super) Run(ctx context.Context) {
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)
 	defer save.Stop()
+	walTick := time.NewTicker(walPassiveInterval)
+	defer walTick.Stop()
 	runTick := func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -476,13 +496,19 @@ func (sp *Super) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			sp.stopRouterDebounceTimer()
+			sp.stopSearchBackfill()
 			sp.flush()
+			if sp.db != nil {
+				_, _ = walCheckpoint(sp.db, "TRUNCATE")
+			}
 			return
 		case <-save.C:
 			sp.tickLeaders(ctx)
 			sp.flush()
 			sp.sendNotifications()
 			sp.syncAPNSLiveActivity()
+		case <-walTick.C:
+			sp.maybeCheckpointWAL(sp.now())
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

@@ -29,6 +29,29 @@ const (
 	cmdApprovalCodex
 )
 
+type autoDialogAction int
+
+const (
+	autoDialogNone autoDialogAction = iota
+	autoDialogApproveCommand
+	autoDialogSkipUpdate
+)
+
+type autoDialogMatch struct {
+	Action autoDialogAction
+	Choice Choice
+}
+
+func matchAutoDialog(a Approval) (autoDialogMatch, bool) {
+	if c, ok := matchAutoApproveCommand(a); ok {
+		return autoDialogMatch{Action: autoDialogApproveCommand, Choice: c}, true
+	}
+	if c, ok := matchAutoSkipCLIUpdate(a); ok {
+		return autoDialogMatch{Action: autoDialogSkipUpdate, Choice: c}, true
+	}
+	return autoDialogMatch{}, false
+}
+
 var (
 	errAutoApproveStopped = errors.New("auto-approve stopped before send")
 	quotedCommandSpanRe   = regexp.MustCompile(`(?:^|\s)(?:'[^']*'|"[^"]*"|` + "`[^`]*`" + `)`)
@@ -105,7 +128,7 @@ func isNonCommandHeading(h string) bool {
 		"do you want to make this edit?", "permission request pending":
 		return true
 	}
-	return strings.HasPrefix(h, "update available ·") ||
+	return isCLIUpdateHeading(normalizeUpdateHeading(h)) ||
 		strings.HasPrefix(h, "allow this tool") ||
 		strings.HasPrefix(h, "allow calling this tool") ||
 		strings.HasPrefix(h, "allow access to")
@@ -207,7 +230,8 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 	if sig == "" {
 		return false
 	}
-	if _, ok := matchAutoApproveCommand(a); !ok {
+	match, ok := matchAutoDialog(a)
+	if !ok {
 		return false
 	}
 	sp.mu.Lock()
@@ -226,12 +250,19 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 	w.dialogReadFailures = 0
 	name, thread := w.Name, w.Thread
 	sp.mu.Unlock()
-	return sp.tryAutoApproveCommand(ctx, pane, name, thread, w, a)
+	return sp.tryAutoDialog(ctx, pane, name, thread, w, a, match)
 }
 
 func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread string, w *Worker, a Approval) bool {
-	choice, ok := matchAutoApproveCommand(a)
+	match, ok := matchAutoDialog(a)
 	if !ok {
+		return false
+	}
+	return sp.tryAutoDialog(ctx, pane, label, thread, w, a, match)
+}
+
+func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, w *Worker, a Approval, match autoDialogMatch) bool {
+	if match.Action == autoDialogNone {
 		return false
 	}
 	sig := askSig(a)
@@ -272,7 +303,7 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 
 	picked, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{
 		Sig:        sig,
-		Choice:     oneLine(choice.Label),
+		Choice:     oneLine(match.Choice.Label),
 		NoUnfold:   true,
 		beforeSend: beforeSend,
 	})
@@ -299,7 +330,11 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 			return true
 		}
 		if !errors.Is(err, errAutoApproveStopped) {
-			log.Printf("auto-approve command in pane %s (%s): %v", pane, label, err)
+			if match.Action == autoDialogSkipUpdate {
+				log.Printf("auto-skip CLI update in pane %s (%s): %v", pane, label, err)
+			} else {
+				log.Printf("auto-approve command in pane %s (%s): %v", pane, label, err)
+			}
 		}
 		return false
 	}
@@ -308,10 +343,20 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 	if thread == "" {
 		thread = mainThread
 	}
-	cmd := commandApprovalSummary(a)
-	text := fmt.Sprintf("自动选第 2 项（%s）：%s", label, clip(picked, 120))
-	if cmd != "" {
-		text = fmt.Sprintf("自动选第 2 项（%s · %s）：%s", label, cmd, clip(picked, 120))
+	var text string
+	switch match.Action {
+	case autoDialogSkipUpdate:
+		summary := cliUpdateSummary(a)
+		text = fmt.Sprintf("自动跳过 CLI 升级（%s）：%s", label, clip(picked, 120))
+		if summary != "" {
+			text = fmt.Sprintf("自动跳过 CLI 升级（%s · %s）：%s", label, summary, clip(picked, 120))
+		}
+	default:
+		cmd := commandApprovalSummary(a)
+		text = fmt.Sprintf("自动选第 2 项（%s）：%s", label, clip(picked, 120))
+		if cmd != "" {
+			text = fmt.Sprintf("自动选第 2 项（%s · %s）：%s", label, cmd, clip(picked, 120))
+		}
 	}
 	sp.mu.Lock()
 	if sp.lastAutoApprove == nil {
@@ -337,7 +382,11 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 	})
 	sp.changed()
 	sp.mu.Unlock()
-	log.Printf("pane %s (%s): auto-approved command option 2: %s", pane, label, picked)
+	if match.Action == autoDialogSkipUpdate {
+		log.Printf("pane %s (%s): auto-skipped CLI update: %s", pane, label, picked)
+	} else {
+		log.Printf("pane %s (%s): auto-approved command option 2: %s", pane, label, picked)
+	}
 	return true
 }
 

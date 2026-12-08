@@ -266,7 +266,7 @@ func TestSmallModelDeleteMarksRulesUnboundAndAuth(t *testing.T) {
 	}
 
 	en := true
-	rule, err := sp.addWatch(WatchCreateSpec{
+	rule, _, err := sp.addWatch(watchCreateSpec{
 		Kind:    "rule",
 		Name:    "Watch P1",
 		Enabled: &en,
@@ -338,7 +338,7 @@ func TestSmallModelDeleteMarksRulesUnboundAndAuth(t *testing.T) {
 	}
 
 	// Rule keeps its deleted provider_id (explicit unbound) and classify fails closed.
-	got := sp.listWatches(true, "larkx", "rule")
+	got, _ := sp.listWatches(true, "larkx", "rule")
 	if len(got) != 1 || got[0].ID != rule.ID || parseWatchSemanticConfig(got[0].Semantic).ProviderID != p1.ID {
 		t.Fatalf("rule provider_id unexpectedly changed: %+v", got)
 	}

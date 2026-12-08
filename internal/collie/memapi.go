@@ -306,6 +306,7 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.sup.invalidateMemorySearchFile(rel)
 	if isTaskMemRel(rel) {
 		if heldLock {
 			s.sup.bumpTasksVersionLocked()
@@ -355,11 +356,13 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.sup.deleteMemorySearchFile(rel)
 	if index := filepath.Join("notes", "index.md"); filepath.Dir(rel) == "notes" && rel != index {
 		if err := dropIndexLine(filepath.Join(dir, index), filepath.Base(rel)); err != nil {
 			fail(w, err)
 			return
 		}
+		s.sup.invalidateMemorySearchFile(index)
 	}
 	if isTaskMemRel(rel) {
 		if heldLock {

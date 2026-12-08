@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Generate 1024x1024 opaque sRGB PNG App Icons for Duomu iOS (B1 Paw Mark).
+"""Generate 1024x1024 opaque sRGB PNG App Icons for Duomu iOS.
 
-Uses only the Python standard library (zero external dependencies) with exact
-cubic Bezier geometry from `web/icon.svg` and 4x scanline supersampling.
-Outputs pure 8-bit RGB PNGs (IHDR color_type=2, no Alpha channel) as required
-by Apple App Store / TestFlight validation.
+Uses only the Python standard library (zero external dependencies) with 4x
+scanline supersampling. Aligns geometry and palette with the Android adaptive
+launcher icon's 72dp visible viewport (108dp canvas cropped by 18dp on each
+side): dark plate (#111317), white five-piece geometric paw with coral-red
+(#E35D42) upper-right toe, and a lower-right coral-red circular phone badge
+separated by a dark isolation gap.
+
+Outputs pure 8-bit RGB PNGs (IHDR color_type=2, no Alpha channel) for Light,
+Dark, and Tinted variants as required by Apple App Store / TestFlight checks.
 """
 
 from __future__ import annotations
 
+import math
 import struct
 import zlib
 from pathlib import Path
@@ -18,73 +24,81 @@ SUPERSAMPLE = 4
 HI = SIZE * SUPERSAMPLE
 BEZIER_STEPS = 48
 
-# Exact 5 cubic Bezier paths from web/icon.svg (64x64 canonical space).
-# Format: list of (segments, is_accent) where each segment is (p0, p1, p2, p3).
-PAW_SHAPES = [
-    # Toe 1 (far left)
-    (
-        [
-            ((11.28, 21.24), (13.78, 20.23), (16.89, 22.08), (18.23, 25.38)),
-            ((18.23, 25.38), (19.56, 28.69), (18.61, 32.18), (16.11, 33.19)),
-            ((16.11, 33.19), (13.61, 34.21), (10.50, 32.35), (9.16, 29.05)),
-            ((9.16, 29.05), (7.83, 25.75), (8.78, 22.25), (11.28, 21.24)),
-        ],
-        False,
-    ),
-    # Toe 2 (upper left)
-    (
-        [
-            ((24.40, 10.54), (27.19, 10.15), (29.87, 12.83), (30.39, 16.52)),
-            ((30.39, 16.52), (30.91, 20.22), (29.07, 23.53), (26.28, 23.93)),
-            ((26.28, 23.93), (23.50, 24.32), (20.82, 21.64), (20.30, 17.94)),
-            ((20.30, 17.94), (19.78, 14.24), (21.62, 10.93), (24.40, 10.54)),
-        ],
-        False,
-    ),
-    # Toe 3 (upper right - coral accent #E35D42)
-    (
-        [
-            ((39.60, 10.54), (42.38, 10.93), (44.22, 14.24), (43.70, 17.94)),
-            ((43.70, 17.94), (43.18, 21.64), (40.50, 24.32), (37.72, 23.93)),
-            ((37.72, 23.93), (34.93, 23.53), (33.09, 20.22), (33.61, 16.52)),
-            ((33.61, 16.52), (34.13, 12.83), (36.81, 10.15), (39.60, 10.54)),
-        ],
-        True,
-    ),
-    # Toe 4 (far right)
-    (
-        [
-            ((52.72, 21.24), (55.22, 22.25), (56.17, 25.75), (54.84, 29.05)),
-            ((54.84, 29.05), (53.50, 32.35), (50.39, 34.21), (47.89, 33.19)),
-            ((47.89, 33.19), (45.39, 32.18), (44.44, 28.69), (45.77, 25.38)),
-            ((45.77, 25.38), (47.11, 22.08), (50.22, 20.23), (52.72, 21.24)),
-        ],
-        False,
-    ),
-    # Main pad
-    (
-        [
-            ((32.00, 30.75), (39.70, 30.75), (46.98, 36.99), (46.98, 44.27)),
-            ((46.98, 44.27), (46.98, 49.26), (43.23, 52.38), (38.66, 52.38)),
-            ((38.66, 52.38), (35.95, 52.38), (34.08, 50.93), (32.00, 50.93)),
-            ((32.00, 50.93), (29.92, 50.93), (28.05, 52.38), (25.34, 52.38)),
-            ((25.34, 52.38), (20.77, 52.38), (17.02, 49.26), (17.02, 44.27)),
-            ((17.02, 44.27), (17.02, 36.99), (24.30, 30.75), (32.00, 30.75)),
-        ],
-        False,
-    ),
-]
+# Visible 72dp viewport mapped from Android's 108dp adaptive icon (center [18, 90]).
+VIEWPORT_DP = 72.0
+ADAPTIVE_INSET_DP = 18.0
+
+# Canonical 64x64 paw optical center and scale inside the 108dp adaptive grid.
+PAW_OPTICAL_CX = 32.0
+PAW_OPTICAL_CY = 31.46
+PAW_SCALE = 1.10
+PAW_OX = (51.0 - ADAPTIVE_INSET_DP) - PAW_OPTICAL_CX * PAW_SCALE
+PAW_OY = (50.5 - ADAPTIVE_INSET_DP) - PAW_OPTICAL_CY * PAW_SCALE
+
+# Four tilted oval toes in 64x64 canonical space: (cx, cy, rx, ry, deg, is_accent).
+TOES = (
+    (14.4, 27.4, 4.7, 6.2, -22.0, False),
+    (25.6, 17.8, 4.9, 6.5, -8.0, False),
+    (38.4, 17.8, 4.9, 6.5, 8.0, True),
+    (49.6, 27.4, 4.7, 6.2, 22.0, False),
+)
+
+# Main pad cubic Bezier segments in 64x64 canonical space: (p0, p1, p2, p3).
+PAD_SEGMENTS = (
+    ((32.0, 30.8), (39.4, 30.8), (46.4, 36.8), (46.4, 43.8)),
+    ((46.4, 43.8), (46.4, 48.6), (42.8, 51.6), (38.4, 51.6)),
+    ((38.4, 51.6), (35.8, 51.6), (34.0, 50.2), (32.0, 50.2)),
+    ((32.0, 50.2), (30.0, 50.2), (28.2, 51.6), (25.6, 51.6)),
+    ((25.6, 51.6), (21.2, 51.6), (17.6, 48.6), (17.6, 43.8)),
+    ((17.6, 43.8), (17.6, 36.8), (24.6, 30.8), (32.0, 30.8)),
+)
+
+# Lower-right circular phone badge in 72dp viewport space (108dp coordinates minus 18dp).
+# Stays well inside iOS superellipse mask (disc clearance > 160px at 1024px).
+BADGE_CX = 70.00 - ADAPTIVE_INSET_DP
+BADGE_CY = 70.00 - ADAPTIVE_INSET_DP
+BADGE_GAP_R = 9.30
+BADGE_DISC_R = 7.50
+PHONE_BODY = (66.92 - ADAPTIVE_INSET_DP, 65.28 - ADAPTIVE_INSET_DP, 6.15, 9.45, 1.50)
+PHONE_SCREEN = (68.28 - ADAPTIVE_INSET_DP, 66.69 - ADAPTIVE_INSET_DP, 3.44, 5.10, 0.60)
 
 
-def sample_polygon(segments: list, scale: float, offset: float, unit: float) -> list[tuple[float, float]]:
+def sample_cubic(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    steps: int = BEZIER_STEPS,
+) -> list[tuple[float, float]]:
     pts: list[tuple[float, float]] = []
-    for p0, p1, p2, p3 in segments:
-        for i in range(BEZIER_STEPS):
-            t = i / BEZIER_STEPS
-            mt = 1.0 - t
-            x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
-            y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
-            pts.append(((offset + x * scale) * unit, (offset + y * scale) * unit))
+    for i in range(steps):
+        t = i / steps
+        mt = 1.0 - t
+        x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+        y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
+        pts.append((x, y))
+    return pts
+
+
+def oval_polygon(
+    cx: float, cy: float, rx: float, ry: float, deg: float
+) -> list[tuple[float, float]]:
+    k = 0.55228475
+    segs = (
+        ((0.0, -ry), (rx * k, -ry), (rx, -ry * k), (rx, 0.0)),
+        ((rx, 0.0), (rx, ry * k), (rx * k, ry), (0.0, ry)),
+        ((0.0, ry), (-rx * k, ry), (-rx, ry * k), (-rx, 0.0)),
+        ((-rx, 0.0), (-rx, -ry * k), (-rx * k, -ry), (0.0, -ry)),
+    )
+    rad = math.radians(deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+
+    def xform(pt: tuple[float, float]) -> tuple[float, float]:
+        return (cx + pt[0] * ca - pt[1] * sa, cy + pt[0] * sa + pt[1] * ca)
+
+    pts: list[tuple[float, float]] = []
+    for p0, p1, p2, p3 in segs:
+        pts.extend(sample_cubic(xform(p0), xform(p1), xform(p2), xform(p3)))
     return pts
 
 
@@ -128,6 +142,67 @@ def rasterize_polygon_mask(poly: list[tuple[float, float]], width: int, height: 
     return spans
 
 
+def fill_polygon(hi_buf: bytearray, poly: list[tuple[float, float]], fill_id: int) -> None:
+    spans = rasterize_polygon_mask(poly, HI, HI)
+    for y, row_spans in enumerate(spans):
+        if not row_spans:
+            continue
+        row_off = y * HI
+        for xa, xb in row_spans:
+            hi_buf[row_off + xa : row_off + xb] = bytes([fill_id]) * (xb - xa)
+
+
+def fill_circle(hi_buf: bytearray, cx: float, cy: float, radius: float, fill_id: int) -> None:
+    y_start = max(0, int(cy - radius))
+    y_end = min(HI - 1, int(cy + radius) + 1)
+    r2 = radius * radius
+    for y in range(y_start, y_end + 1):
+        dy = (y + 0.5) - cy
+        rem = r2 - dy * dy
+        if rem <= 0.0:
+            continue
+        dx = math.sqrt(rem)
+        xa = max(0, int(cx - dx + 0.5))
+        xb = min(HI, int(cx + dx + 0.5))
+        if xb > xa:
+            row_off = y * HI
+            hi_buf[row_off + xa : row_off + xb] = bytes([fill_id]) * (xb - xa)
+
+
+def fill_rounded_rect(
+    hi_buf: bytearray,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    radius: float,
+    fill_id: int,
+) -> None:
+    r = min(radius, w * 0.5, h * 0.5)
+    r2 = r * r
+    y_start = max(0, int(y))
+    y_end = min(HI - 1, int(y + h) + 1)
+    top_inner = y + r
+    bot_inner = y + h - r
+    for row in range(y_start, y_end + 1):
+        yc = row + 0.5
+        if yc < y or yc > y + h:
+            continue
+        if yc < top_inner:
+            dy = top_inner - yc
+            inset = r - math.sqrt(max(0.0, r2 - dy * dy))
+        elif yc > bot_inner:
+            dy = yc - bot_inner
+            inset = r - math.sqrt(max(0.0, r2 - dy * dy))
+        else:
+            inset = 0.0
+        xa = max(0, int(x + inset + 0.5))
+        xb = min(HI, int(x + w - inset + 0.5))
+        if xb > xa:
+            row_off = row * HI
+            hi_buf[row_off + xa : row_off + xb] = bytes([fill_id]) * (xb - xa)
+
+
 def render_icon(
     bg: tuple[int, int, int],
     main_fg: tuple[int, int, int],
@@ -136,20 +211,34 @@ def render_icon(
     """Render a 1024x1024 opaque 8-bit RGB PNG (color_type=2, no alpha)."""
     # 0 = bg, 1 = main_fg, 2 = accent_fg
     hi_buf = bytearray(HI * HI)
-    unit = HI / 64.0
-    scale = 0.78
-    offset = 64.0 * (1.0 - scale) / 2.0
+    unit = HI / VIEWPORT_DP
 
-    for segments, is_accent in PAW_SHAPES:
-        poly = sample_polygon(segments, scale=scale, offset=offset, unit=unit)
-        spans = rasterize_polygon_mask(poly, HI, HI)
-        fill_id = 2 if is_accent else 1
-        for y, row_spans in enumerate(spans):
-            if not row_spans:
-                continue
-            row_off = y * HI
-            for xa, xb in row_spans:
-                hi_buf[row_off + xa : row_off + xb] = bytes([fill_id]) * (xb - xa)
+    def map_pt(pt: tuple[float, float]) -> tuple[float, float]:
+        return ((PAW_OX + pt[0] * PAW_SCALE) * unit, (PAW_OY + pt[1] * PAW_SCALE) * unit)
+
+    # 1. Five-piece geometric paw (four tilted toes + main pad)
+    for cx, cy, rx, ry, deg, is_accent in TOES:
+        poly = oval_polygon(
+            (PAW_OX + cx * PAW_SCALE) * unit,
+            (PAW_OY + cy * PAW_SCALE) * unit,
+            rx * PAW_SCALE * unit,
+            ry * PAW_SCALE * unit,
+            deg,
+        )
+        fill_polygon(hi_buf, poly, 2 if is_accent else 1)
+
+    pad_pts: list[tuple[float, float]] = []
+    for p0, p1, p2, p3 in PAD_SEGMENTS:
+        pad_pts.extend(sample_cubic(map_pt(p0), map_pt(p1), map_pt(p2), map_pt(p3)))
+    fill_polygon(hi_buf, pad_pts, 1)
+
+    # 2. Lower-right circular phone badge (dark isolation gap -> accent disc -> phone body -> screen)
+    fill_circle(hi_buf, BADGE_CX * unit, BADGE_CY * unit, BADGE_GAP_R * unit, 0)
+    fill_circle(hi_buf, BADGE_CX * unit, BADGE_CY * unit, BADGE_DISC_R * unit, 2)
+    bx, by, bw, bh, br = PHONE_BODY
+    fill_rounded_rect(hi_buf, bx * unit, by * unit, bw * unit, bh * unit, br * unit, 1)
+    sx, sy, sw, sh, sr = PHONE_SCREEN
+    fill_rounded_rect(hi_buf, sx * unit, sy * unit, sw * unit, sh * unit, sr * unit, 2)
 
     # Box-filter downsample HI x HI -> SIZE x SIZE into PNG scanlines (filter byte 0 + RGB).
     bg_r, bg_g, bg_b = bg
@@ -187,16 +276,16 @@ def render_icon(
                 raw_rows[p + 1] = palette_g[first]
                 raw_rows[p + 2] = palette_b[first]
             else:
-                sr = sg = sb = 0
+                sr_acc = sg_acc = sb_acc = 0
                 for row in (r0, r1, r2, r3):
                     for idx in range(x0, x4):
                         cid = row[idx]
-                        sr += palette_r[cid]
-                        sg += palette_g[cid]
-                        sb += palette_b[cid]
-                raw_rows[p] = (sr + ss2 // 2) // ss2
-                raw_rows[p + 1] = (sg + ss2 // 2) // ss2
-                raw_rows[p + 2] = (sb + ss2 // 2) // ss2
+                        sr_acc += palette_r[cid]
+                        sg_acc += palette_g[cid]
+                        sb_acc += palette_b[cid]
+                raw_rows[p] = (sr_acc + ss2 // 2) // ss2
+                raw_rows[p + 1] = (sg_acc + ss2 // 2) // ss2
+                raw_rows[p + 2] = (sb_acc + ss2 // 2) // ss2
             p += 3
 
     return encode_png_rgb(SIZE, SIZE, bytes(raw_rows))
@@ -228,12 +317,12 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     variants = [
-        # Universal / Light icon: aligned with Web PWA & Android dark plate (#111317) + white paw + coral #E35D42 toe
+        # Universal / Light icon: #111317 plate + white paw + coral #E35D42 accent toe & phone badge
         ("AppIcon.png", (17, 19, 23), (255, 255, 255), (227, 93, 66)),
-        # iOS 18 Dark icon: deep #0B0B0C surface + white paw + coral #E35D42 toe
+        # iOS 18 Dark icon: deep #0B0B0C surface + white paw + coral #E35D42 accent toe & phone badge
         ("AppIcon-Dark.png", (11, 11, 12), (255, 255, 255), (227, 93, 66)),
-        # iOS 18 Tinted icon: dark plate + crisp monochrome paw for system tinting
-        ("AppIcon-Tinted.png", (17, 19, 23), (242, 242, 240), (205, 205, 205)),
+        # iOS 18 Tinted icon: dark plate + crisp luminance hierarchy for paw and phone badge under tinting
+        ("AppIcon-Tinted.png", (17, 19, 23), (245, 245, 245), (148, 148, 148)),
     ]
 
     for filename, bg, main_fg, accent_fg in variants:

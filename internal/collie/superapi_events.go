@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,10 +17,22 @@ import (
 // ---------------------------------------------------------------- timers
 
 func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
+	allowWatches := s.canAccessWatches(r)
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"timers": sortedTimers(sp.st.Timers)})
+	ts := sp.st.Timers
+	if !allowWatches {
+		filtered := make([]*Timer, 0, len(ts))
+		for _, t := range ts {
+			if isWatchTimer(t) {
+				continue
+			}
+			filtered = append(filtered, t)
+		}
+		ts = filtered
+	}
+	writeJSON(w, 200, map[string]any{"timers": sortedTimers(ts)})
 }
 
 func sortedTimers(ts []*Timer) []*Timer {
@@ -129,19 +142,20 @@ func shouldRecomputeTimerNext(t *Timer, spec string, next time.Time, hasExplicit
 
 func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Spec     string `json:"spec"`
-		At       string `json:"at"`
-		Text     string `json:"text"`
-		Thread   string `json:"thread"`
-		Target   string `json:"target"`
-		Owner    string `json:"owner"`
-		Timezone string `json:"timezone"`
-		TZOffset *int   `json:"tz_offset"`
+		Spec     string       `json:"spec"`
+		At       string       `json:"at"`
+		Text     string       `json:"text"`
+		Thread   string       `json:"thread"`
+		Target   string       `json:"target"`
+		Owner    string       `json:"owner"`
+		Timezone string       `json:"timezone"`
+		TZOffset *int         `json:"tz_offset"`
+		WakeOn   *WatchFilter `json:"wake_on"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, time.Now())
+	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
 	if err != nil || strings.TrimSpace(body.Text) == "" {
 		msg := "text is required"
 		if err != nil {
@@ -150,30 +164,45 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": msg})
 		return
 	}
-	if body.Thread == "" {
-		body.Thread = mainThread
+	var wakeOn *WatchFilter
+	var wakeRe *regexp.Regexp
+	owner := body.Owner
+	if body.WakeOn != nil {
+		watchOwner, ok := s.authorizeWatch(w, r)
+		if !ok {
+			return
+		}
+		owner = watchOwner
+		if !isOneShotTimerSpec(spec) {
+			writeJSON(w, 400, map[string]any{"error": "wake_on is only supported for one-shot timers (in <duration> or at <time>)"})
+			return
+		}
+		norm, re, err := normalizeWatchFilter(*body.WakeOn)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		wakeOn, wakeRe = &norm, re
 	}
-	sp := s.sup
-	sp.mu.Lock()
-	t := &Timer{ID: sp.st.nextID("m"), Spec: spec, Thread: body.Thread, Target: body.Target,
-		Text: body.Text, NextRun: next, Enabled: true, Owner: body.Owner, Timezone: zoneID}
-	sp.st.Timers = append(sp.st.Timers, t)
-	sp.changed()
-	out := *t
-	sp.mu.Unlock()
-	writeJSON(w, 200, &out)
+	out, err := s.sup.addTimerDurable(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Spec     *string `json:"spec"`
-		At       string  `json:"at"`
-		Text     *string `json:"text"`
-		Thread   *string `json:"thread"`
-		Target   *string `json:"target"`
-		Timezone string  `json:"timezone"`
-		TZOffset *int    `json:"tz_offset"`
+		Spec     *string      `json:"spec"`
+		At       string       `json:"at"`
+		Text     *string      `json:"text"`
+		Thread   *string      `json:"thread"`
+		Target   *string      `json:"target"`
+		Timezone string       `json:"timezone"`
+		TZOffset *int         `json:"tz_offset"`
+		WakeOn   *WatchFilter `json:"wake_on"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -190,7 +219,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	)
 	if body.Spec != nil {
 		var err error
-		spec, next, zoneID, err = parseTimerSchedule(*body.Spec, body.At, body.Timezone, body.TZOffset, time.Now())
+		spec, next, zoneID, err = parseTimerSchedule(*body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
@@ -199,31 +228,119 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "spec is required with at"})
 		return
 	}
+	watchOwner, watchStatus := s.watchCaller(r)
+	if body.WakeOn != nil && watchStatus != http.StatusOK {
+		writeWatchAuthError(w, watchStatus)
+		return
+	}
+	var normWake *WatchFilter
+	var wakeRe *regexp.Regexp
+	if body.WakeOn != nil {
+		norm, re, err := normalizeWatchFilter(*body.WakeOn)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		normWake, wakeRe = &norm, re
+	}
 	sp := s.sup
+	now := sp.now()
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
 		if t.ID == id {
+			nextSpec := t.Spec
 			if body.Spec != nil {
-				if shouldRecomputeTimerNext(t, spec, next, hasExplicitTZ, zoneID) {
-					t.NextRun = next
-					t.Timezone = zoneID
+				nextSpec = spec
+			}
+			hasWake := t.WakeOn != nil || normWake != nil || t.LinkedWatchID != ""
+			if hasWake && watchStatus != http.StatusOK {
+				sp.mu.Unlock()
+				writeWatchAuthError(w, watchStatus)
+				return
+			}
+			if hasWake && !isOneShotTimerSpec(nextSpec) {
+				sp.mu.Unlock()
+				writeJSON(w, 400, map[string]any{"error": "wake_on is only supported for one-shot timers (in <duration> or at <time>)"})
+				return
+			}
+			cp := *t
+			if hasWake && watchOwner != "" && normWake != nil {
+				cp.Owner = watchOwner
+			}
+			var linkedWatchIdx int = -1
+			var linkedWatchCopy *ExtWatchRule
+			if body.Spec != nil {
+				if shouldRecomputeTimerNext(&cp, spec, next, hasExplicitTZ, zoneID) {
+					cp.NextRun = next
+					cp.Timezone = zoneID
 				}
-				t.Spec = spec
-				t.Enabled = true
+				cp.Spec = spec
+				cp.Enabled = true
+				if hasWake {
+					cp.WakeGen++
+					cp.CreatedAt = now
+					if cp.LinkedWatchID != "" {
+						if widx, wrule := sp.watchByIDLocked(cp.LinkedWatchID); widx >= 0 {
+							wcp := wrule.clone()
+							wcp.Enabled = true
+							wcp.CreatedAt = now
+							wcp.UpdatedAt = now
+							wcp.ExpiresAt = cp.NextRun
+							linkedWatchIdx = widx
+							linkedWatchCopy = wcp
+						}
+					}
+				}
 			}
 			if body.Thread != nil {
 				if *body.Thread == "" {
-					t.Thread = mainThread
+					cp.Thread = mainThread
 				} else {
-					t.Thread = *body.Thread
+					cp.Thread = *body.Thread
 				}
 			}
 			if body.Target != nil {
-				t.Target = *body.Target
+				cp.Target = *body.Target
 			}
 			if body.Text != nil {
-				t.Text = *body.Text
+				cp.Text = *body.Text
 			}
+			if normWake != nil {
+				cp.WakeOn = normWake
+				cp.wakeOnRe = wakeRe
+			}
+			if linkedWatchCopy != nil {
+				tx, err := sp.db.Begin()
+				if err != nil {
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				if err := writeTimerRow(tx, &cp); err != nil {
+					_ = tx.Rollback()
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				if err := writeWatchRule(tx, linkedWatchCopy); err != nil {
+					_ = tx.Rollback()
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				if err := tx.Commit(); err != nil {
+					_ = tx.Rollback()
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+				sp.watches[linkedWatchIdx] = linkedWatchCopy
+			} else if err := writeTimerRow(sp.db, &cp); err != nil {
+				sp.mu.Unlock()
+				writeJSON(w, 500, map[string]any{"error": err.Error()})
+				return
+			}
+			*t = cp
 			sp.changed()
 			out := *t
 			sp.mu.Unlock()
@@ -237,13 +354,46 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	_, watchStatus := s.watchCaller(r)
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for i, t := range sp.st.Timers {
 		if t.ID == id {
+			if (t.WakeOn != nil || t.LinkedWatchID != "") && watchStatus != http.StatusOK {
+				writeWatchAuthError(w, watchStatus)
+				return
+			}
+			linkedWatchID := t.LinkedWatchID
+			tx, err := sp.db.Begin()
+			if err != nil {
+				writeJSON(w, 500, map[string]any{"error": err.Error()})
+				return
+			}
+			if err := deleteTimerRow(tx, id); err != nil {
+				_ = tx.Rollback()
+				writeJSON(w, 500, map[string]any{"error": err.Error()})
+				return
+			}
+			if linkedWatchID != "" {
+				if err := deleteWatchRuleRow(tx, linkedWatchID); err != nil {
+					_ = tx.Rollback()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				_ = tx.Rollback()
+				writeJSON(w, 500, map[string]any{"error": err.Error()})
+				return
+			}
 			sp.st.Timers = append(sp.st.Timers[:i], sp.st.Timers[i+1:]...)
 			sp.deletedTimers = append(sp.deletedTimers, id)
+			if linkedWatchID != "" {
+				if widx, _ := sp.watchByIDLocked(linkedWatchID); widx >= 0 {
+					sp.watches = append(sp.watches[:widx], sp.watches[widx+1:]...)
+				}
+			}
 			sp.changed()
 			writeJSON(w, 200, map[string]any{"ok": true})
 			return

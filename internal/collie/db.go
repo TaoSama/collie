@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -86,6 +90,37 @@ CREATE TABLE IF NOT EXISTS topic_colors (
     color INTEGER NOT NULL,
     created_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS search_docs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id     TEXT NOT NULL UNIQUE,
+    kind       TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL DEFAULT '',
+    meta       TEXT NOT NULL DEFAULT '',
+    route_json TEXT NOT NULL DEFAULT '{}',
+    ts         INTEGER NOT NULL DEFAULT 0,
+    boost      REAL NOT NULL DEFAULT 0,
+    hash       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS search_docs_kind ON search_docs(kind);
+CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs(ts);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+    doc_id UNINDEXED,
+    kind UNINDEXED,
+    title,
+    meta,
+    body,
+    content='',
+    contentless_delete=1,
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS search_files (
+    rel      TEXT PRIMARY KEY,
+    size     INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    hash     TEXT NOT NULL DEFAULT '',
+    doc_id   TEXT NOT NULL DEFAULT ''
+);
 `
 
 func openDB(path string) (*sql.DB, error) {
@@ -95,6 +130,7 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema); err != nil {
+		db.Close()
 		return nil, err
 	}
 	if err := migrateSessionLifecycle(db); err != nil {
@@ -102,6 +138,14 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	if err := migratePaneSeen(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateSearchDocsRowID(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateSearchFTSContentless(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -123,6 +167,290 @@ func migratePaneSeen(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func tableHasColumn(db *sql.DB, table, col string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == col {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// migrateSearchDocsRowID upgrades legacy search_docs tables lacking an explicit
+// INTEGER PRIMARY KEY so rowids stay stable across VACUUM.
+func migrateSearchDocsRowID(db *sql.DB) error {
+	hasID, err := tableHasColumn(db, "search_docs", "id")
+	if err != nil || hasID {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`ALTER TABLE search_docs RENAME TO search_docs_legacy`,
+		`CREATE TABLE search_docs (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			doc_id     TEXT NOT NULL UNIQUE,
+			kind       TEXT NOT NULL,
+			title      TEXT NOT NULL DEFAULT '',
+			body       TEXT NOT NULL DEFAULT '',
+			meta       TEXT NOT NULL DEFAULT '',
+			route_json TEXT NOT NULL DEFAULT '{}',
+			ts         INTEGER NOT NULL DEFAULT 0,
+			boost      REAL NOT NULL DEFAULT 0,
+			hash       TEXT NOT NULL DEFAULT ''
+		)`,
+		`INSERT INTO search_docs(id,doc_id,kind,title,body,meta,route_json,ts,boost,hash)
+			SELECT rowid,doc_id,kind,title,body,meta,route_json,ts,boost,hash FROM search_docs_legacy`,
+		`DROP TABLE search_docs_legacy`,
+		`CREATE INDEX IF NOT EXISTS search_docs_kind ON search_docs(kind)`,
+		`CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs(ts)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func isContentlessSearchFTS(createSQL string) bool {
+	low := strings.ToLower(strings.ReplaceAll(createSQL, " ", ""))
+	hasContentless := strings.Contains(low, "content=''") || strings.Contains(low, `content=""`)
+	return hasContentless && strings.Contains(low, "contentless_delete=1")
+}
+
+// migrateSearchFTSContentless upgrades legacy content-storing search_fts tables
+// to a contentless FTS5 index and repopulates the inverted index from
+// search_docs while keeping rowids aligned and trimming oversized gone-worker
+// bodies to the 4 KB cap.
+func migrateSearchFTSContentless(db *sql.DB) error {
+	var createSQL string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='search_fts'`).Scan(&createSQL)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil && isContentlessSearchFTS(createSQL) {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS search_fts`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE VIRTUAL TABLE search_fts USING fts5(
+		doc_id UNINDEXED,
+		kind UNINDEXED,
+		title,
+		meta,
+		body,
+		content='',
+		contentless_delete=1,
+		tokenize='unicode61 remove_diacritics 2'
+	)`); err != nil {
+		return err
+	}
+
+	insStmt, err := tx.Prepare(`INSERT INTO search_fts(rowid,doc_id,kind,title,meta,body) VALUES(?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer insStmt.Close()
+
+	updStmt, err := tx.Prepare(`UPDATE search_docs SET body=?, hash=? WHERE id=?`)
+	if err != nil {
+		return err
+	}
+	defer updStmt.Close()
+
+	type docRow struct {
+		id        int64
+		docID     string
+		kind      string
+		title     string
+		meta      string
+		body      string
+		routeJSON string
+		ts        int64
+		boost     float64
+	}
+	var lastID int64
+	for {
+		rows, err := tx.Query(`SELECT id, doc_id, kind, title, meta, body, route_json, ts, boost
+			FROM search_docs WHERE id > ? ORDER BY id ASC LIMIT 500`, lastID)
+		if err != nil {
+			return err
+		}
+		batch := make([]docRow, 0, 500)
+		for rows.Next() {
+			var r docRow
+			if err := rows.Scan(&r.id, &r.docID, &r.kind, &r.title, &r.meta, &r.body, &r.routeJSON, &r.ts, &r.boost); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, r)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if len(batch) == 0 {
+			break
+		}
+		for _, r := range batch {
+			lastID = r.id
+			body := r.body
+			if r.kind == searchKindWorker && len(body) > searchGoneWorkerMaxBodyBytes && isGoneWorkerStatus(searchRouteStatus(r.routeJSON)) {
+				body = truncateUTF8Bytes(body, searchGoneWorkerMaxBodyBytes)
+				updated := searchDoc{
+					DocID:     r.docID,
+					Kind:      r.kind,
+					Title:     r.title,
+					Body:      body,
+					Meta:      r.meta,
+					RouteJSON: r.routeJSON,
+					TS:        r.ts,
+					Boost:     r.boost,
+				}.withHash()
+				if _, err := updStmt.Exec(body, updated.Hash, r.id); err != nil {
+					return err
+				}
+			}
+			if _, err := insStmt.Exec(r.id, r.docID, r.kind, searchIndexText(r.title), searchIndexText(r.meta), searchIndexText(body)); err != nil {
+				return err
+			}
+		}
+	}
+	_ = insStmt.Close()
+	_ = updStmt.Close()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, _ = walCheckpoint(db, "TRUNCATE")
+	return nil
+}
+
+type walCheckpointResult struct {
+	Busy         int
+	Log          int
+	Checkpointed int
+}
+
+const (
+	walPassiveInterval     = 5 * time.Minute
+	walTruncateInterval    = 30 * time.Minute
+	walTruncateMinBytes    = 4 << 20
+	walTruncateUrgentBytes = 16 << 20
+)
+
+func walCheckpoint(db *sql.DB, mode string) (walCheckpointResult, error) {
+	if db == nil {
+		return walCheckpointResult{}, nil
+	}
+	switch mode {
+	case "PASSIVE", "FULL", "RESTART", "TRUNCATE":
+	default:
+		return walCheckpointResult{}, fmt.Errorf("invalid wal_checkpoint mode: %q", mode)
+	}
+	var res walCheckpointResult
+	if err := db.QueryRow(`PRAGMA wal_checkpoint(`+mode+`)`).Scan(&res.Busy, &res.Log, &res.Checkpointed); err != nil {
+		return walCheckpointResult{}, err
+	}
+	return res, nil
+}
+
+func walFileSize(dbPath string) int64 {
+	if dbPath == "" {
+		return 0
+	}
+	fi, err := os.Stat(dbPath + "-wal")
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+func (sp *Super) searchBackfillIdle() bool {
+	if sp == nil || sp.searchBackfillDone == nil {
+		return true
+	}
+	select {
+	case <-sp.searchBackfillDone:
+		return true
+	default:
+		return false
+	}
+}
+
+func (sp *Super) maybeCheckpointWAL(now time.Time) (string, walCheckpointResult, bool) {
+	return sp.maybeCheckpointWALWith(now, walTruncateMinBytes, walTruncateUrgentBytes)
+}
+
+func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentTruncateBytes int64) (string, walCheckpointResult, bool) {
+	if sp == nil || sp.db == nil {
+		return "", walCheckpointResult{}, false
+	}
+	sp.walCheckpointMu.Lock()
+	defer sp.walCheckpointMu.Unlock()
+
+	dbPath := ""
+	if sp.dir != "" {
+		dbPath = filepath.Join(sp.dir, "herd.db")
+	}
+	walBytes := walFileSize(dbPath)
+
+	sp.mu.Lock()
+	idle := !sp.dirty && !sp.routerLaunching && sp.handover == nil && sp.dream == nil && sp.searchBackfillIdle()
+	lastPassive := sp.lastWALPassive
+	lastTruncate := sp.lastWALTruncate
+	sp.mu.Unlock()
+
+	mode := ""
+	switch {
+	case idle && now.Sub(lastTruncate) >= walTruncateInterval && (walBytes >= minTruncateBytes || dbPath == ""):
+		mode = "TRUNCATE"
+	case idle && walBytes >= urgentTruncateBytes && now.Sub(lastTruncate) >= walPassiveInterval:
+		mode = "TRUNCATE"
+	case now.Sub(lastPassive) >= walPassiveInterval && (walBytes > 0 || dbPath == ""):
+		mode = "PASSIVE"
+	default:
+		return "", walCheckpointResult{}, false
+	}
+
+	res, err := walCheckpoint(sp.db, mode)
+	if err != nil {
+		log.Printf("db: wal_checkpoint(%s): %v", mode, err)
+		return mode, res, false
+	}
+
+	sp.mu.Lock()
+	sp.lastWALPassive = now
+	if mode == "TRUNCATE" && res.Busy == 0 {
+		sp.lastWALTruncate = now
+	}
+	sp.mu.Unlock()
+	return mode, res, true
 }
 
 func idNum(id string) int64 {
@@ -240,7 +568,14 @@ func loadState(db *sql.DB) (*State, error) {
 		return nil, err
 	}
 	loadRows(db, `SELECT data FROM workers`, func(w *Worker) { st.Workers[w.Name] = w })
-	loadRows(db, `SELECT data FROM timers`, func(t *Timer) { st.Timers = append(st.Timers, t) })
+	loadRows(db, `SELECT data FROM timers`, func(t *Timer) {
+		if t.WakeOn != nil && t.WakeOn.Regex != "" {
+			if re, err := regexp.Compile(t.WakeOn.Regex); err == nil {
+				t.wakeOnRe = re
+			}
+		}
+		st.Timers = append(st.Timers, t)
+	})
 	st.TaskFollowups = map[string]*TaskFollowup{}
 	if err := loadRows(db, `SELECT data FROM task_followups`, func(task *TaskFollowup) {
 		st.TaskFollowups[task.Path] = task
@@ -260,6 +595,10 @@ func saveState(db *sql.DB, st *State, deletedTimers []string) error {
 
 // saveStateWithKV upserts state and any extra kv entries in one atomic transaction.
 func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[string]string) error {
+	return saveStateWithKVAndSearchCache(db, st, deletedTimers, extraKV, nil)
+}
+
+func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string, extraKV map[string]string, searchHashes map[string]string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -271,6 +610,37 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 		}
 	}
 	js := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+	pinnedSet := make(map[string]bool, len(st.Pinned))
+	for _, id := range st.Pinned {
+		if id != "" {
+			pinnedSet[id] = true
+		}
+	}
+	var nextSearch map[string]string
+	var deletedSearch []string
+	if searchHashes != nil {
+		nextSearch = map[string]string{}
+	}
+	indexDoc := func(d searchDoc) {
+		if err != nil || d.DocID == "" {
+			return
+		}
+		if searchHashes != nil && searchHashes[d.DocID] == d.Hash {
+			return
+		}
+		if err = upsertSearchDoc(tx, d); err == nil && nextSearch != nil {
+			nextSearch[d.DocID] = d.Hash
+		}
+	}
+	dropDoc := func(docID string) {
+		if err != nil || docID == "" {
+			return
+		}
+		if err = deleteSearchDoc(tx, docID); err == nil && searchHashes != nil {
+			deletedSearch = append(deletedSearch, docID)
+		}
+	}
 
 	err = writeStateSeq(tx, st.Seq)
 	put(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.Settings))
@@ -318,6 +688,9 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 			}
 		}
 	}
+	for _, d := range searchDocsForTopics(st) {
+		indexDoc(d)
+	}
 	for _, t := range st.Triggers {
 		if err == nil {
 			err = writeTrigger(tx, t)
@@ -326,11 +699,13 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 	for _, th := range st.Threads {
 		if err == nil {
 			err = writeThread(tx, th)
+			indexDoc(searchDocForThread(th))
 		}
 	}
 	for _, w := range st.Workers {
 		if err == nil {
 			err = writeWorker(tx, w)
+			indexDoc(searchDocForWorker(w))
 		}
 	}
 	for _, wt := range st.ManagedWorktrees {
@@ -338,9 +713,47 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 			err = writeManagedWorktree(tx, wt)
 		}
 	}
+	latestFiles := map[string]searchDoc{}
+	reconcileTopics := map[string]bool{}
+	reconcileFiles := map[string]bool{}
 	for _, e := range st.Entries {
 		if err == nil {
 			err = writeEntry(tx, e)
+			if err == nil && e != nil && e.ID != "" {
+				if searchEntryIndexable(e) {
+					indexDoc(searchDocForEntry(e, pinnedSet))
+					for _, fd := range searchDocsForEntryFiles(e) {
+						if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
+							latestFiles[fd.DocID] = fd
+						}
+					}
+				} else if e.Removed {
+					dropDoc("entry:" + e.ID)
+					if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
+						reconcileTopics[key] = true
+					}
+					for _, p := range entryFilePaths(e) {
+						reconcileFiles[p] = true
+					}
+				}
+			}
+		}
+	}
+	for _, fd := range latestFiles {
+		indexDoc(fd)
+	}
+	if err == nil && (len(reconcileTopics) > 0 || len(reconcileFiles) > 0) {
+		var reconciled map[string]string
+		reconciled, err = reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles)
+		if err == nil && searchHashes != nil {
+			for id, h := range reconciled {
+				if h == "" {
+					deletedSearch = append(deletedSearch, id)
+					delete(nextSearch, id)
+				} else {
+					nextSearch[id] = h
+				}
+			}
 		}
 	}
 	for _, t := range st.Timers {
@@ -352,7 +765,33 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if searchHashes != nil {
+		for _, id := range deletedSearch {
+			delete(searchHashes, id)
+		}
+		for k, v := range nextSearch {
+			searchHashes[k] = v
+		}
+	}
+	return nil
+}
+
+func loadEntryByID(db *sql.DB, id string) *Entry {
+	if db == nil || id == "" {
+		return nil
+	}
+	var raw string
+	if err := db.QueryRow(`SELECT data FROM entries WHERE id = ?`, id).Scan(&raw); err != nil {
+		return nil
+	}
+	var e Entry
+	if json.Unmarshal([]byte(raw), &e) != nil {
+		return nil
+	}
+	return &e
 }
 
 // threadHistory reads older triggers of a thread straight from the DB, for

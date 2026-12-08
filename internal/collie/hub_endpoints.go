@@ -228,22 +228,32 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 	var d *Device
 	if target.Kind == "machine" && s.metrics != nil {
 		var err error
-		d, err = s.metrics.DeleteMachineWith(r.Context(), target.ID, target.Hash, func() *Device {
-			return s.auths.removeByHash(target.ID, target.Hash)
-		})
+		d, err = s.metrics.DeleteMachineWith(r.Context(), target.ID, target.Hash,
+			func() (*Device, error) {
+				return s.auths.removeByHashAndSave(target.ID, target.Hash)
+			},
+			func(dev *Device) error {
+				return s.auths.restoreAndSave(dev)
+			},
+		)
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"error": "清理监控数据失败"})
+			writeJSON(w, 500, map[string]any{"error": "清理监控数据或保存配对状态失败"})
 			return
 		}
 	} else {
-		d = s.auths.removeByHash(target.ID, target.Hash)
+		var err error
+		d, err = s.auths.removeByHashAndSave(target.ID, target.Hash)
+		if err != nil {
+			log.Printf("devices: persist unpair %s: %v", target.ID, err)
+			writeJSON(w, 500, map[string]any{"error": "保存配对状态失败"})
+			return
+		}
 	}
 	if d == nil {
 		writeJSON(w, 404, map[string]any{"error": "not found"})
 		return
 	}
 	s.revokeDevice(d)
-	s.auths.save()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

@@ -100,13 +100,18 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 }
 
 func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo) (*OutboxItem, error) {
+	o, _, err := h.sendOutMessageWithWake(thread, text, kind, ri, trig, files, resolveRun, nil, "")
+	return o, err
+}
+
+func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo, wakePlan *replyWakePlan, wakeOwner string) (*OutboxItem, *Timer, error) {
 	_, convID, ok := channelOf(thread)
 	if !ok {
-		return nil, fmt.Errorf("%s is not an extension conversation", thread)
+		return nil, nil, fmt.Errorf("%s is not an extension conversation", thread)
 	}
 	conv, ok := h.store.conv(convID)
 	if !ok {
-		return nil, fmt.Errorf("no conversation %s", convID)
+		return nil, nil, fmt.Errorf("no conversation %s", convID)
 	}
 	topic := topicOf(thread)
 	ask := conv.askOf(topic)
@@ -133,15 +138,30 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		switch {
 		case err != nil:
 			anchorErr = err
-		case t == nil:
+		case t == nil || t.effectiveExtThread() != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
-		case t.Source == watchSource && t.WatchRuleID != "":
-			if t.WatchOriginThread != thread {
-				anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
-			} else if t.WatchReplyMode != watchReplyModeAuto || h.setting(conv.Ext).NoWrites {
+		case isLarkExtension(conv.Ext) && t.Source == "timer" && t.WatchOriginSource == "":
+			ask.AskMsg, ask.AskAt = "", t.At
+			if kind != extproto.KindProgress {
+				kind = extproto.KindResult
+			}
+		case t.effectiveExtSource() != extThreadPrefix+conv.Ext:
+			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
+		case t.Source == watchSource && t.WatchRuleID != "" && t.WatchReplyMode != "":
+			if t.WatchReplyMode != watchReplyModeAuto || h.setting(conv.Ext).NoWrites {
 				anchorErr = fmt.Errorf("该触发规则当前为人工审批模式（或扩展写入已关闭），请使用 --inbox --draft 起草回复待确认")
 			} else {
-				ask.AskMsg, ask.AskAt = t.Ref, t.At
+				askMsg := t.Ref
+				if t.WatchOriginSource != "" && t.WatchOriginMsgID != "" {
+					askMsg = t.WatchOriginMsgID
+				}
+				ask.AskMsg, ask.AskAt = askMsg, t.At
+				if conv.Ext == larkxID {
+					ask.AskBy = t.From
+					if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
+						ask.AskBy = t.WatchOriginSender
+					}
+				}
 				watchRuleID, watchMsgKey, watchReplyKind = t.WatchRuleID, t.WatchMsgKey, watchReplyKindAuto
 				watchNoAIFooter = t.WatchNoAIFooter
 				if inc, found := h.sp.watchRuleIncludeAIFooter(t.WatchRuleID); found {
@@ -151,22 +171,20 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 					kind = extproto.KindAnswer
 				}
 			}
-		case t.Thread != thread:
-			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
-		case isLarkExtension(conv.Ext) && t.Source == "timer":
-			ask.AskMsg, ask.AskAt = "", t.At
-			if kind != extproto.KindProgress {
-				kind = extproto.KindResult
-			}
-		case t.Source != extThreadPrefix+conv.Ext:
-			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		default:
 			if t.LarkRequest != nil {
 				docRoute = t.LarkRequest.Doc
 			}
-			ask.AskMsg, ask.AskAt = t.Ref, t.At
+			askMsg := t.Ref
+			if t.WatchOriginSource != "" {
+				askMsg = t.WatchOriginMsgID
+			}
+			ask.AskMsg, ask.AskAt = askMsg, t.At
 			if conv.Ext == larkxID {
 				ask.AskBy = t.From
+				if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
+					ask.AskBy = t.WatchOriginSender
+				}
 			}
 			workerRequest = report != nil
 			if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
@@ -218,7 +236,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	ref, err := newRef()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	o := &OutboxItem{
 		Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now(),
@@ -229,38 +247,42 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		footer = renderFooter(h.footer(), vars)
 	}
 	if conv.Kind == "doc" {
+		if wakePlan != nil {
+			return nil, nil, fmt.Errorf("文档评论暂不支持 wake_timeout")
+		}
 		if anchorErr != nil {
-			return nil, anchorErr
+			return nil, nil, anchorErr
 		}
 		if docRoute == nil || (topic != "" && docRoute.Comment != topic) || kind != extproto.KindAnswer || len(files) != 0 {
-			return nil, fmt.Errorf("文档评论只接受原请求的纯文字回答")
+			return nil, nil, fmt.Errorf("文档评论只接受原请求的纯文字回答")
 		}
-		return h.queueDocReply(conv, o, docRoute, text, footer)
+		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, footer)
+		return docOut, nil, docErr
 	}
 	if err := h.checkLarkSend(conv, o, true, text, footer); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, f := range files {
 		if err := h.checkLarkSend(conv, o, true, f.Name); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if anchorErr != nil {
-		return nil, anchorErr
+		return nil, nil, anchorErr
 	}
 	if len(files) > 0 {
 		if conv.Ext == larkBotID && conv.Kind == chatGroup {
-			return nil, fmt.Errorf("飞书机器人群聊只允许发送文字")
+			return nil, nil, fmt.Errorf("飞书机器人群聊只允许发送文字")
 		}
 		if m == nil || !m.has(capSend) {
-			return nil, fmt.Errorf("%s 只能发文字", conv.Ext)
+			return nil, nil, fmt.Errorf("%s 只能发文字", conv.Ext)
 		}
 		if conv.Ext == larkxID {
 			if !m.has(capSendImages) {
-				return nil, fmt.Errorf("当前飞书扩展版本只支持文字，请更新后发送图片")
+				return nil, nil, fmt.Errorf("当前飞书扩展版本只支持文字，请更新后发送图片")
 			}
 			if err := h.validateLarkImages(files); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		var links []string
@@ -268,7 +290,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			of, err := h.keepFile(o, i, f)
 			if err != nil {
 				h.dropUnsentOutboxFiles(ref)
-				return nil, fmt.Errorf("file %d: %v", i+1, err)
+				return nil, nil, fmt.Errorf("file %d: %v", i+1, err)
 			}
 			if of.Link != "" {
 				links = append(links, of.Name+"："+of.Link)
@@ -298,11 +320,12 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			o.ReplyMode = "quote"
 		}
 	}
-	if err := h.saveThreadReply(o, thread, anchored); err != nil {
+	wakeTimer, err := h.saveThreadReplyWithWake(o, thread, anchored, wakePlan, wakeOwner)
+	if err != nil {
 		if len(o.Files) > 0 {
 			h.dropUnsentOutboxFiles(ref)
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	display := full
 	if imageOnly {
@@ -319,7 +342,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if r := h.run(conv.Ext); r != nil {
 		go h.trySend(r, o)
 	}
-	return o, nil
+	return o, wakeTimer, nil
 }
 
 func (h *extHost) dropUnsentOutboxFiles(ref string) {

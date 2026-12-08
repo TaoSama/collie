@@ -167,6 +167,7 @@ func (sp *Super) Pin(id string, pinned bool) error {
 	sp.mu.Unlock()
 	if changed && hasDB {
 		sp.flush()
+		sp.refreshEntrySearchDoc(id)
 	}
 	return nil
 }
@@ -257,7 +258,7 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
-	if err := saveStateWithKV(sp.db, &nextState, sp.deletedTimers, extraKV); err != nil {
+	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
@@ -271,6 +272,7 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 	}
 	sp.markTopicMetaSavedLocked(extraKV)
 	sp.st.trim()
+	sp.pruneSearchHashesLocked()
 	sp.dirty, sp.deletedTimers = false, nil
 	return nil
 }

@@ -1,16 +1,18 @@
 package collie
 
 import (
-	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
-	"strconv"
+	"regexp"
+	"sort"
 	"strings"
+	"time"
 )
 
 const watchPaneHeader = "X-Collie-Pane"
 
-// watchCaller resolves the trusted watch/trigger-rule authority for a request.
+// watchCaller resolves the trusted watch/wake-on authority for a request.
 // Allowed callers:
 //   - Hub master token (local CLI / hub operator / hub-hosted Router), except
 //     when X-Collie-Pane identifies a worker pane or an external turn.
@@ -18,6 +20,8 @@ const watchPaneHeader = "X-Collie-Pane"
 //   - Paired machine ONLY when X-Collie-Pane resolves to the live Router pane
 //     on the Router's assigned machine and the Router is NOT handling an
 //     external/restricted turn.
+// Any other paired machine or worker receives 403 Forbidden; unauthenticated
+// callers receive 401 Unauthorized.
 func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	master, d := s.identity(r)
 	pane := strings.TrimSpace(r.Header.Get(watchPaneHeader))
@@ -48,51 +52,61 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	return "", http.StatusForbidden
 }
 
+func isWatchTimer(t *Timer) bool {
+	return t != nil && (t.WakeOn != nil || t.LinkedWatchID != "")
+}
+
+func (s *Server) canAccessWatches(r *http.Request) bool {
+	_, status := s.watchCaller(r)
+	return status == http.StatusOK
+}
+
+func writeWatchAuthError(w http.ResponseWriter, status int) {
+	if status == http.StatusUnauthorized {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: watch access requires hub, browser, or router authority"})
+}
+
 func (s *Server) authorizeWatch(w http.ResponseWriter, r *http.Request) (string, bool) {
 	owner, status := s.watchCaller(r)
 	if status == http.StatusOK {
 		return owner, true
 	}
-	if status == http.StatusUnauthorized {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-	} else {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: watch access requires hub, browser, or router authority"})
-	}
+	writeWatchAuthError(w, status)
 	return "", false
-}
-
-func (s *Server) superWatchRoutes(api func(string, http.HandlerFunc)) {
-	api("GET /api/super/watches", s.superWatches)
-	api("POST /api/super/watches", s.superAddWatch)
-	api("POST /api/super/watches/{id}", s.superUpdateWatch)
-	api("POST /api/super/watches/{id}/delete", s.superDeleteWatch)
-	api("GET /api/super/watches/{id}/hits", s.superWatchHits)
 }
 
 func (s *Server) superWatches(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorizeWatch(w, r); !ok {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
 	includeAll := q.Get("all") == "1" || q.Get("all") == "true"
 	win := normalizeStatsWindow(q.Get("window"))
-	watches := s.sup.listWatches(includeAll, strings.TrimSpace(q.Get("channel")), strings.TrimSpace(q.Get("kind")))
-	ids := make([]string, 0, len(watches))
-	for _, rw := range watches {
-		ids = append(ids, rw.ID)
+	watches, wakeTimers := s.sup.listWatches(includeAll, q.Get("channel"), q.Get("kind"))
+	if watches == nil {
+		watches = []*ExtWatchRule{}
 	}
-	perRule, total, err := s.sup.watchStatsByWindow(ids, win)
+	if wakeTimers == nil {
+		wakeTimers = []*Timer{}
+	}
+	ruleIDs := make([]string, 0, len(watches))
+	for _, item := range watches {
+		ruleIDs = append(ruleIDs, item.ID)
+	}
+	perRule, totalStats, err := s.sup.watchStatsByWindow(ruleIDs, win)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSON(w, 200, map[string]any{
 		"watches":     watches,
-		"wake_timers": []*Timer{},
+		"wake_timers": wakeTimers,
 		"window":      win,
 		"stats":       perRule,
-		"total_stats": total,
+		"total_stats": totalStats,
 	})
 }
 
@@ -101,81 +115,566 @@ func (s *Server) superAddWatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body WatchCreateSpec
+	var body watchCreateSpec
 	if !decode(w, r, &body) {
 		return
 	}
 	body.Owner = owner
-	rule, err := s.sup.addWatch(body)
+	rule, timer, err := s.sup.addWatch(body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		status := 400
+		if errors.Is(err, errSemanticUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"watch": rule})
+	resp := map[string]any{"watch": rule}
+	if timer != nil {
+		resp["timer"] = timer
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) superUpdateWatch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorizeWatch(w, r); !ok {
 		return
 	}
-	id := strings.TrimSpace(r.PathValue("id"))
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "watch id is required"})
-		return
-	}
-	var body WatchUpdateSpec
+	id := r.PathValue("id")
+	var body watchUpdateSpec
 	if !decode(w, r, &body) {
 		return
 	}
-	rule, err := s.sup.updateWatch(id, body)
+	rule, found, err := s.sup.updateWatch(id, body)
+	if !found {
+		writeJSON(w, 404, map[string]any{"error": "no watch " + id})
+		return
+	}
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, sql.ErrNoRows) {
-			status = http.StatusNotFound
+		status := 400
+		if errors.Is(err, errSemanticUnavailable) {
+			status = http.StatusServiceUnavailable
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"watch": rule})
+	writeJSON(w, 200, map[string]any{"watch": rule})
 }
 
 func (s *Server) superDeleteWatch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorizeWatch(w, r); !ok {
 		return
 	}
-	id := strings.TrimSpace(r.PathValue("id"))
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "watch id is required"})
+	id := r.PathValue("id")
+	deletedTimer, found, err := s.sup.deleteWatch(id)
+	if !found {
+		writeJSON(w, 404, map[string]any{"error": "no watch " + id})
 		return
 	}
-	deleted, err := s.sup.deleteWatch(id)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
-	if !deleted {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "找不到这条规则"})
-		return
+	resp := map[string]any{"ok": true}
+	if deletedTimer != "" {
+		resp["deleted_timer"] = deletedTimer
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	writeJSON(w, 200, resp)
 }
 
-func (s *Server) superWatchHits(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authorizeWatch(w, r); !ok {
-		return
+// ---------------------------------------------------------------- watch CRUD helpers
+
+type watchCreateSpec struct {
+	Kind         string         `json:"kind"`
+	Name         string         `json:"name"`
+	Filter       WatchFilter    `json:"filter"`
+	Action       string         `json:"action"`
+	Target       string         `json:"target"`
+	TargetThread string         `json:"target_thread"`
+	Note         string         `json:"note"`
+	Once         bool           `json:"once"`
+	IncludeSelf  bool           `json:"include_self"`
+	Enabled      *bool          `json:"enabled,omitempty"`
+	Expires      string         `json:"expires"`
+	Timeout      string         `json:"timeout"`
+	Timezone     string         `json:"timezone"`
+	TZOffset     *int           `json:"tz_offset"`
+	Owner        string         `json:"owner"`
+	Semantic     map[string]any `json:"semantic"`
+}
+
+func normalizeWatchAction(action string) (string, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action == "" {
+		return watchActionWake, nil
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	id := strings.TrimSpace(r.PathValue("id"))
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "watch id is required"})
-		return
+	switch action {
+	case watchActionNotify, watchActionWake, watchActionSemantic, watchActionIgnore:
+		return action, nil
+	default:
+		return "", fmt.Errorf("invalid watch action %q (want notify, wake, semantic, or ignore)", action)
 	}
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	hits, err := s.sup.listWatchHits(id, q.Get("verdict"), limit)
+}
+
+func normalizeWatchKind(kind string) (string, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind == "" {
+		return watchKindWatch, nil
+	}
+	switch kind {
+	case watchKindWatch, watchKindRule:
+		return kind, nil
+	default:
+		return "", fmt.Errorf("invalid watch kind %q (want watch or rule)", kind)
+	}
+}
+
+func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
+	now := sp.now()
+	kind, err := normalizeWatchKind(spec.Kind)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+		return nil, nil, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rule_id": id, "hits": hits})
+	action, err := normalizeWatchAction(spec.Action)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateV7SemanticRule(kind, spec.Name, action, &spec.Filter, &spec.Semantic); err != nil {
+		return nil, nil, err
+	}
+	filter, re, err := normalizeWatchFilter(spec.Filter)
+	if err != nil {
+		return nil, nil, err
+	}
+	expiresAt, err := parseWatchExpiry(spec.Expires, spec.Timezone, spec.TZOffset, now)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var timeoutSpec, timeoutZone string
+	var timeoutNext time.Time
+	if strings.TrimSpace(spec.Timeout) != "" {
+		if action != watchActionWake {
+			return nil, nil, fmt.Errorf("timeout fallback requires action 'wake'")
+		}
+		norm, err := normalizeOneShotSchedule(spec.Timeout)
+		if err != nil {
+			return nil, nil, err
+		}
+		timeoutSpec, timeoutNext, timeoutZone, err = parseTimerSchedule(norm, "", spec.Timezone, spec.TZOffset, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		spec.Once = true
+		if expiresAt.IsZero() || expiresAt.After(timeoutNext) {
+			expiresAt = timeoutNext
+		}
+	}
+
+	fallback, err := semanticFallback(spec.Semantic)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	targetThread := strings.TrimSpace(spec.TargetThread)
+	if targetThread == "" {
+		targetThread = mainThread
+	}
+
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+
+	if action == watchActionSemantic && kind != watchKindRule && sp.resolveSemanticHookLocked(nil) == nil && fallback == "" {
+		return nil, nil, errSemanticUnavailable
+	}
+
+	enabled := true
+	if spec.Enabled != nil {
+		enabled = *spec.Enabled
+	}
+	prevSeq := sp.st.Seq
+	rule := &ExtWatchRule{
+		ID:           sp.st.nextID("w"),
+		Kind:         kind,
+		Name:         strings.TrimSpace(spec.Name),
+		Filter:       filter,
+		Action:       action,
+		Target:       strings.TrimSpace(spec.Target),
+		TargetThread: targetThread,
+		Note:         strings.TrimSpace(spec.Note),
+		Once:         spec.Once,
+		IncludeSelf:  spec.IncludeSelf,
+		Enabled:      enabled,
+		Owner:        strings.TrimSpace(spec.Owner),
+		CreatedAt:    now,
+		UpdatedAt:    now,
+		ExpiresAt:    expiresAt,
+		Semantic:     spec.Semantic,
+		compiledRe:   re,
+	}
+
+	var linkedTimer *Timer
+	if timeoutSpec != "" {
+		note := rule.Note
+		if note == "" {
+			if rule.Name != "" {
+				note = rule.Name
+			} else {
+				note = "等待外部回复超时（" + filter.summary() + "）"
+			}
+		}
+		linkedTimer = &Timer{
+			ID:            sp.st.nextID("m"),
+			Spec:          timeoutSpec,
+			Thread:        targetThread,
+			Target:        rule.Target,
+			Text:          note,
+			NextRun:       timeoutNext,
+			Enabled:       true,
+			Owner:         rule.Owner,
+			Timezone:      timeoutZone,
+			CreatedAt:     now,
+			LinkedWatchID: rule.ID,
+		}
+		rule.LinkedTimerID = linkedTimer.ID
+	}
+
+	tx, err := sp.db.Begin()
+	if err != nil {
+		sp.st.Seq = prevSeq
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, nil, err
+	}
+	if err := writeWatchRule(tx, rule); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, nil, err
+	}
+	if linkedTimer != nil {
+		if err := writeTimerRow(tx, linkedTimer); err != nil {
+			sp.st.Seq = prevSeq
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, nil, err
+	}
+
+	sp.watches = append(sp.watches, rule)
+	if linkedTimer != nil {
+		sp.st.Timers = append(sp.st.Timers, linkedTimer)
+	}
+	sp.changed()
+	var timerOut *Timer
+	if linkedTimer != nil {
+		cp := *linkedTimer
+		timerOut = &cp
+	}
+	return rule.clone(), timerOut, nil
+}
+
+func (sp *Super) listWatches(includeAll bool, channel, kind string) ([]*ExtWatchRule, []*Timer) {
+	now := sp.now()
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	var watches []*ExtWatchRule
+	for _, r := range sp.watches {
+		active := r.Enabled && (r.ExpiresAt.IsZero() || now.Before(r.ExpiresAt))
+		if !includeAll && !active {
+			continue
+		}
+		if channel != "" && !strings.EqualFold(r.Filter.Channel, channel) {
+			continue
+		}
+		if kind != "" && r.Kind != kind {
+			continue
+		}
+		watches = append(watches, r.clone())
+	}
+	sort.SliceStable(watches, func(i, j int) bool {
+		if watches[i].Enabled != watches[j].Enabled {
+			return watches[i].Enabled
+		}
+		return idNum(watches[i].ID) < idNum(watches[j].ID)
+	})
+	var wakeTimers []*Timer
+	for _, t := range sp.st.Timers {
+		if t.WakeOn == nil {
+			continue
+		}
+		if !includeAll && !t.Enabled {
+			continue
+		}
+		if channel != "" && !strings.EqualFold(t.WakeOn.Channel, channel) {
+			continue
+		}
+		cp := *t
+		wo := t.WakeOn.clone()
+		cp.WakeOn = &wo
+		wakeTimers = append(wakeTimers, &cp)
+	}
+	wakeTimers = sortedTimers(wakeTimers)
+	return watches, wakeTimers
+}
+
+func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err error) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	idx, r := sp.watchByIDLocked(id)
+	if idx < 0 {
+		return "", false, nil
+	}
+	linkedTimerID := r.LinkedTimerID
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return "", true, err
+	}
+	defer tx.Rollback()
+	if err := deleteWatchRuleRow(tx, id); err != nil {
+		return "", true, err
+	}
+	if _, err := tx.Exec(`DELETE FROM ext_watch_hits WHERE rule_id = ?`, id); err != nil {
+		return "", true, err
+	}
+	if linkedTimerID != "" {
+		if err := deleteTimerRow(tx, linkedTimerID); err != nil {
+			return "", true, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", true, err
+	}
+	sp.watches = append(sp.watches[:idx], sp.watches[idx+1:]...)
+	if linkedTimerID != "" {
+		if tidx, _ := sp.timerByIDLocked(linkedTimerID); tidx >= 0 {
+			sp.st.Timers = append(sp.st.Timers[:tidx], sp.st.Timers[tidx+1:]...)
+			sp.deletedTimers = append(sp.deletedTimers, linkedTimerID)
+			deletedTimer = linkedTimerID
+		}
+	}
+	sp.changed()
+	return deletedTimer, true, nil
+}
+
+type watchUpdateSpec struct {
+	Name         *string        `json:"name"`
+	Filter       *WatchFilter   `json:"filter"`
+	Action       *string        `json:"action"`
+	Target       *string        `json:"target"`
+	TargetThread *string        `json:"target_thread"`
+	Note         *string        `json:"note"`
+	Once         *bool          `json:"once"`
+	IncludeSelf  *bool          `json:"include_self"`
+	Enabled      *bool          `json:"enabled"`
+	Expires      *string        `json:"expires"`
+	Timezone     string         `json:"timezone"`
+	TZOffset     *int           `json:"tz_offset"`
+	Semantic     map[string]any `json:"semantic"`
+}
+
+func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bool, error) {
+	now := sp.now()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	idx, cur := sp.watchByIDLocked(id)
+	if idx < 0 {
+		return nil, false, nil
+	}
+	cp := cur.clone()
+	cp.compiledRe = cur.compiledRe
+	if spec.Name != nil {
+		cp.Name = strings.TrimSpace(*spec.Name)
+	}
+	if spec.Filter != nil {
+		f, re, err := normalizeWatchFilter(*spec.Filter)
+		if err != nil {
+			return nil, true, err
+		}
+		cp.Filter = f
+		cp.compiledRe = re
+	}
+	if spec.Action != nil {
+		act, err := normalizeWatchAction(*spec.Action)
+		if err != nil {
+			return nil, true, err
+		}
+		if cp.LinkedTimerID != "" && act != watchActionWake {
+			return nil, true, fmt.Errorf("cannot change action of a watch with a linked timeout timer")
+		}
+		cp.Action = act
+	}
+	if spec.Target != nil {
+		cp.Target = strings.TrimSpace(*spec.Target)
+	}
+	if spec.TargetThread != nil {
+		t := strings.TrimSpace(*spec.TargetThread)
+		if t == "" {
+			t = mainThread
+		}
+		cp.TargetThread = t
+	}
+	if spec.Note != nil {
+		cp.Note = strings.TrimSpace(*spec.Note)
+	}
+	if spec.Once != nil {
+		cp.Once = *spec.Once
+	}
+	if spec.IncludeSelf != nil {
+		cp.IncludeSelf = *spec.IncludeSelf
+	}
+	if spec.Enabled != nil {
+		if *spec.Enabled && cp.LinkedTimerID != "" {
+			_, tm := sp.timerByIDLocked(cp.LinkedTimerID)
+			if tm == nil || !tm.Enabled {
+				return nil, true, fmt.Errorf("cannot re-enable watch %s while linked timer %s is disabled; reschedule the timer instead", cp.ID, cp.LinkedTimerID)
+			}
+		}
+		cp.Enabled = *spec.Enabled
+	}
+	if spec.Expires != nil {
+		exp, err := parseWatchExpiry(*spec.Expires, spec.Timezone, spec.TZOffset, now)
+		if err != nil {
+			return nil, true, err
+		}
+		cp.ExpiresAt = exp
+	}
+	if spec.Semantic != nil {
+		cp.Semantic = spec.Semantic
+	}
+	if err := validateV7SemanticRule(cp.Kind, cp.Name, cp.Action, &cp.Filter, &cp.Semantic); err != nil {
+		return nil, true, err
+	}
+	fb, err := semanticFallback(cp.Semantic)
+	if err != nil {
+		return nil, true, err
+	}
+	if cp.Action == watchActionSemantic && cp.Kind != watchKindRule && cp.Enabled && sp.resolveSemanticHookLocked(nil) == nil && fb == "" {
+		return nil, true, errSemanticUnavailable
+	}
+	cp.UpdatedAt = now
+	if err := writeWatchRule(sp.db, cp); err != nil {
+		return nil, true, err
+	}
+	sp.watches[idx] = cp
+	sp.changed()
+	return cp.clone(), true, nil
+}
+
+// addTimerDurable persists a timer atomically to SQLite and appends it to sp.st.Timers.
+func (sp *Super) addTimerDurable(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp) (*Timer, error) {
+	now := sp.now()
+	if thread == "" {
+		thread = mainThread
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	prevSeq := sp.st.Seq
+	t := &Timer{
+		ID:        sp.st.nextID("m"),
+		Spec:      spec,
+		Thread:    thread,
+		Target:    target,
+		Text:      text,
+		NextRun:   next,
+		Enabled:   true,
+		Owner:     owner,
+		Timezone:  zoneID,
+		CreatedAt: now,
+		WakeOn:    wakeOn,
+		wakeOnRe:  wakeRe,
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		sp.st.Seq = prevSeq
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, err
+	}
+	if err := writeTimerRow(tx, t); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, err
+	}
+	sp.st.Timers = append(sp.st.Timers, t)
+	sp.changed()
+	out := *t
+	if t.WakeOn != nil {
+		wo := t.WakeOn.clone()
+		out.WakeOn = &wo
+	}
+	return &out, nil
+}
+
+type replyWakePlan struct {
+	spec     string
+	next     time.Time
+	zoneID   string
+	thread   string
+	target   string
+	text     string
+	wakeOn   WatchFilter
+	wakeOnRe *regexp.Regexp
+}
+
+func prepareReplyWakePlan(extThread, timeoutRaw string, senders, keywords []string, regex, note, target, targetThread string, now time.Time) (*replyWakePlan, error) {
+	hasExtra := len(senders) > 0 || len(keywords) > 0 || strings.TrimSpace(regex) != "" ||
+		strings.TrimSpace(note) != "" || strings.TrimSpace(target) != "" || strings.TrimSpace(targetThread) != ""
+	timeoutRaw = strings.TrimSpace(timeoutRaw)
+	if timeoutRaw == "" {
+		if hasExtra {
+			return nil, fmt.Errorf("wake_timeout is required with wake_* options")
+		}
+		return nil, nil
+	}
+	if _, _, ok := channelOf(extThread); !ok {
+		return nil, fmt.Errorf("wake_timeout only applies to extension conversations")
+	}
+	normSpec, err := normalizeOneShotSchedule(timeoutRaw)
+	if err != nil {
+		return nil, err
+	}
+	spec, next, zoneID, err := parseTimerSchedule(normSpec, "", "", nil, now)
+	if err != nil {
+		return nil, err
+	}
+	f := WatchFilter{
+		Thread:   extThread,
+		Senders:  senders,
+		Keywords: keywords,
+		Regex:    regex,
+	}
+	normFilter, re, err := normalizeWatchFilter(f)
+	if err != nil {
+		return nil, err
+	}
+	text := strings.TrimSpace(note)
+	if text == "" {
+		text = "等待外部回复超时（" + extThread + "）"
+	}
+	wakeThread := strings.TrimSpace(targetThread)
+	if wakeThread == "" {
+		wakeThread = mainThread
+	}
+	return &replyWakePlan{
+		spec:     spec,
+		next:     next,
+		zoneID:   zoneID,
+		thread:   wakeThread,
+		target:   strings.TrimSpace(target),
+		text:     text,
+		wakeOn:   normFilter,
+		wakeOnRe: re,
+	}, nil
 }

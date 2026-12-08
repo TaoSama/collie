@@ -127,6 +127,9 @@ CREATE TABLE IF NOT EXISTS machine_metrics (
 	tx_sum        REAL NOT NULL DEFAULT 0,
 	tx_cnt        INTEGER NOT NULL DEFAULT 0,
 	disk_used_sum REAL NOT NULL DEFAULT 0,
+	min_ts        INTEGER NOT NULL DEFAULT 0,
+	max_ts        INTEGER NOT NULL DEFAULT 0,
+	ts_sum        REAL NOT NULL DEFAULT 0,
 	PRIMARY KEY (machine_id, ts, step)
 );
 CREATE INDEX IF NOT EXISTS machine_metrics_raw ON machine_metrics(ts) WHERE step = 10;
@@ -149,6 +152,7 @@ CREATE TABLE IF NOT EXISTS machine_gaps (
 	PRIMARY KEY (machine_id, start_ts)
 );
 CREATE INDEX IF NOT EXISTS machine_gaps_end ON machine_gaps(end_ts);
+CREATE INDEX IF NOT EXISTS machine_gaps_machine_end ON machine_gaps(machine_id, end_ts);
 `
 
 type metricsDB struct {
@@ -247,6 +251,25 @@ func migrateMetricsDB(db *sql.DB) error {
 				tx_sum = CASE WHEN net_tx IS NOT NULL THEN net_tx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
 				tx_cnt = CASE WHEN net_tx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
 				disk_used_sum = CAST(disk_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END)`)
+		if err != nil {
+			return err
+		}
+	}
+	addedTimeBounds, err := ensureCols("machine_metrics", []struct{ name, def string }{
+		{"min_ts", "INTEGER NOT NULL DEFAULT 0"},
+		{"max_ts", "INTEGER NOT NULL DEFAULT 0"},
+		{"ts_sum", "REAL NOT NULL DEFAULT 0"},
+	})
+	if err != nil {
+		return err
+	}
+	if addedTimeBounds {
+		_, err = db.Exec(`
+			UPDATE machine_metrics SET
+				min_ts = CASE WHEN min_ts = 0 THEN ts ELSE min_ts END,
+				max_ts = CASE WHEN max_ts = 0 THEN ts ELSE max_ts END,
+				ts_sum = CASE WHEN ts_sum = 0 THEN CAST(ts AS REAL) * MAX(1, samples) ELSE ts_sum END
+			WHERE min_ts = 0 OR max_ts = 0 OR ts_sum = 0`)
 		if err != nil {
 			return err
 		}
@@ -375,8 +398,9 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 		INSERT OR REPLACE INTO machine_metrics (
 			machine_id, ts, step, cpu, load, mem_used, mem_total, net_rx, net_tx, disk_used, disk_total,
 			samples, cpu_sum, cpu_cnt, cpu_max, load_sum, load_cnt, load_max,
-			mem_used_sum, mem_used_max, rx_sum, rx_cnt, tx_sum, tx_cnt, disk_used_sum
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			mem_used_sum, mem_used_max, rx_sum, rx_cnt, tx_sum, tx_cnt, disk_used_sum,
+			min_ts, max_ts, ts_sum
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -442,6 +466,7 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 				loadSum, loadCnt, nullableFloat(s.Load),
 				float64(s.MemUsed), int64(s.MemUsed),
 				rxSum, rxCnt, txSum, txCnt, float64(s.DiskUsed),
+				s.T, s.T, float64(s.T),
 			); err != nil {
 				return err
 			}
@@ -459,23 +484,85 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 	return tx.Commit()
 }
 
-func (m *metricsDB) DeleteMachine(ctx context.Context, machineID string) error {
-	tx, err := m.db.BeginTx(ctx, nil)
+// metricsDeleteTx manages a machine deletion transaction directly on a pinned
+// *sql.Conn so a COMMIT failure (e.g. a deferred SQLite constraint error)
+// always executes an explicit ROLLBACK on the exact same connection before
+// returning it to the pool.
+type metricsDeleteTx struct {
+	conn   *sql.Conn
+	ctx    context.Context
+	active bool
+}
+
+func (m *metricsDB) beginDeleteMachine(ctx context.Context, machineID string) (*metricsDeleteTx, error) {
+	conn, err := m.db.Conn(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer tx.Rollback()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	tx := &metricsDeleteTx{conn: conn, ctx: ctx, active: true}
 	for _, q := range []string{
 		`DELETE FROM machine_systems WHERE machine_id = ?`,
 		`DELETE FROM machine_metrics WHERE machine_id = ?`,
 		`DELETE FROM machine_blackbox WHERE machine_id = ?`,
 		`DELETE FROM machine_gaps WHERE machine_id = ?`,
 	} {
-		if _, err := tx.ExecContext(ctx, q, machineID); err != nil {
-			return err
+		if _, err := conn.ExecContext(ctx, q, machineID); err != nil {
+			_ = tx.Rollback()
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	return tx, nil
+}
+
+func (t *metricsDeleteTx) Commit() error {
+	if t == nil || t.conn == nil || !t.active {
+		return nil
+	}
+	if _, err := t.conn.ExecContext(t.ctx, `COMMIT`); err != nil {
+		return err
+	}
+	t.active = false
+	closeErr := t.conn.Close()
+	t.conn = nil
+	return closeErr
+}
+
+func (t *metricsDeleteTx) Rollback() error {
+	if t == nil || t.conn == nil {
+		return nil
+	}
+	var rbErr error
+	if t.active {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(t.ctx), metricsDeleteTimeout)
+		_, err := t.conn.ExecContext(rbCtx, `ROLLBACK`)
+		cancel()
+		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "no transaction is active") {
+			rbErr = err
+		}
+		t.active = false
+	}
+	closeErr := t.conn.Close()
+	t.conn = nil
+	if rbErr != nil {
+		return rbErr
+	}
+	return closeErr
+}
+
+func (m *metricsDB) DeleteMachine(ctx context.Context, machineID string) error {
+	tx, err := m.beginDeleteMachine(ctx, machineID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return nil
 }
 
 func floatStat(p *float64) (float64, int) {

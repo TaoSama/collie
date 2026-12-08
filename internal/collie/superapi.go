@@ -53,7 +53,11 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/timers", s.superAddTimer)
 	api("POST /api/super/timers/{id}", s.superUpdateTimer)
 	api("POST /api/super/timers/{id}/delete", s.superDeleteTimer)
-	s.superWatchRoutes(api)
+	api("GET /api/super/watches", s.superWatches)
+	api("GET /api/super/watches/{id}/hits", s.superWatchHits)
+	api("POST /api/super/watches", s.superAddWatch)
+	api("POST /api/super/watches/{id}", s.superUpdateWatch)
+	api("POST /api/super/watches/{id}/delete", s.superDeleteWatch)
 	api("GET /api/super/settings", s.superSettings)
 	api("POST /api/super/settings", s.superSaveSettings)
 	api("GET /api/super/aliases", s.superAliases)
@@ -61,7 +65,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/lark", s.superLark)
 	api("GET /api/super/earlier", s.superEarlier)
 	api("GET /api/super/topic", s.superTopic)
-	api("GET /api/super/search", s.superSearch)
+	mux.HandleFunc("GET /api/super/search", s.superSearchAuth)
 	api("GET /api/super/memory", s.superMemory)
 	api("POST /api/super/memory", s.superSaveMemory)
 	api("POST /api/super/memory/delete", s.superDeleteMemory)
@@ -181,18 +185,47 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-// superSearch searches conversation history and optionally matches main-chat workers.
+// superSearchAuth enforces hub auth and explicitly rejects valid leader
+// capability tokens with 403 Forbidden rather than 401 Unauthorized.
+func (s *Server) superSearchAuth(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		if s.sup != nil {
+			s.sup.mu.Lock()
+			isLeader := s.sup.isLeaderCapabilityLocked(r)
+			s.sup.mu.Unlock()
+			if isLeader {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "此命令超出当前任务的范围"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	if !s.node {
+		w.Header().Set("X-Collie-Web", s.webBuild())
+	}
+	s.superSearch(w, r)
+}
+
+// superSearch searches the unified FTS5 index and preserves legacy workers=1
+// task matching for main-chat search.
 func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
-	thread := r.URL.Query().Get("thread")
+	if !s.authorizeSuperSearch(w, r) {
+		return
+	}
+	query := r.URL.Query()
+	q := query.Get("q")
+	thread := query.Get("thread")
+	scope := query.Get("scope")
+	cursor := query.Get("cursor")
 	limit := defaultSearchLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	result := s.sup.Search(thread, q, limit)
-	if r.URL.Query().Get("workers") == "1" && (thread == "" || thread == mainThread) && result.Query != "" {
+	result := s.sup.SearchScoped(thread, q, limit, scope, cursor)
+	if query.Get("workers") == "1" && normalizeSearchScope(scope) == searchScopeChat && (thread == "" || thread == mainThread) && result.Query != "" {
 		result.Workers = s.searchWorkerTasks(result.Query)
 	}
 	writeJSON(w, 200, result)

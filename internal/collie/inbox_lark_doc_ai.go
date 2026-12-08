@@ -2,8 +2,6 @@ package collie
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -70,95 +68,61 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 		st := h.store
 		st.mu.Lock()
 		id := convID(larkxID, m.ChatID)
-		c := st.convs[id]
-		var docConv InboxConv
-		hasConv := c != nil
-		if hasConv {
-			docConv = *c
-		}
-		if c != nil && c.DocAI != nil {
-			if st.docWake == nil {
-				st.docWake = make(map[string]string)
-			}
-			hint := m.Doc.Notice.CommentID
-			if !larkInboxID.MatchString(hint) {
-				hint = larkDocPreview(m.Doc.Source.URL)
-			}
-			if hint != "" || st.docWake[id] == "" {
-				st.docWake[id] = hint
+		var chatName string
+		if c := st.convs[id]; c != nil {
+			chatName = c.Name
+			if c.DocAI != nil {
+				if st.docWake == nil {
+					st.docWake = make(map[string]string)
+				}
+				hint := m.Doc.Notice.CommentID
+				if !larkInboxID.MatchString(hint) {
+					hint = larkDocPreview(m.Doc.Source.URL)
+				}
+				if hint != "" || st.docWake[id] == "" {
+					st.docWake[id] = hint
+				}
 			}
 		}
 		st.mu.Unlock()
 
-		// Evaluate live document comment notices through the unified ingress funnel.
-		if h.sp != nil && m.ID != "" {
-			at := parseAt(m.At)
-			if at.IsZero() {
-				at = time.Now()
-			}
-			chatName := m.Chat
-			if chatName == "" && hasConv {
-				chatName = docConv.Name
-			}
-			fromYou := m.Owner != nil && *m.Owner
-			var larkReq *larkRequest
-			if hasConv {
-				larkReq = newLarkRequest(docConv, incomingMsg{Sender: m.Sender, Owner: fromYou})
-			} else {
-				actor := larkUnknown
-				if fromYou {
-					actor = larkOwner
-				} else if m.Sender != "" {
-					actor = larkMember
-				}
-				larkReq = &larkRequest{Actor: actor}
-			}
-			ev := IngressEvent{
-				Channel:        larkxID,
-				ConvID:         id,
-				Chat:           m.ChatID,
-				ChatName:       chatName,
-				ChatKind:       "doc",
-				Topic:          m.Doc.Notice.CommentID,
-				Thread:         extThreadPrefix + id,
-				MsgID:          m.ID,
-				MsgKey:         id + ":" + m.ID,
-				Sender:         m.Sender,
-				SenderName:     m.SenderName,
-				Text:           m.Text,
-				Quote:          m.Quote,
-				Preview:        m.Preview,
-				AtMe:           m.AtMe,
-				FromYou:        fromYou,
-				Live:           true,
-				At:             at,
-				InboxHref:      buildInboxHrefForEvent(larkxID, m.ChatID, ""),
-				LarkReq:        larkReq,
-				LarkAuthorized: fromYou || (hasConv && docConv.larkPublic()),
-			}
-			h.sp.mu.Lock()
-			tx, err := h.sp.db.Begin()
-			if err != nil {
-				log.Printf("lark doc watch: begin tx for %s: %v", ev.MsgKey, err)
-			} else {
-				staged := map[string]*Thread{}
-				evalRes, evalErr := h.sp.evalIngressInTxLocked(tx, ev, h.sp.now(), false, staged)
-				if evalErr == nil {
-					evalErr = persistStagedWatchThreads(tx, staged)
-				}
-				if evalErr != nil {
-					log.Printf("lark doc watch: evaluate %s: %v", ev.MsgKey, evalErr)
-					if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
-						log.Printf("lark doc watch: rollback %s: %v", ev.MsgKey, rerr)
-					}
-				} else if cerr := tx.Commit(); cerr != nil {
-					log.Printf("lark doc watch: commit %s: %v", ev.MsgKey, cerr)
-				} else {
-					h.sp.applyIngressEvalLocked(evalRes)
-				}
-			}
-			h.sp.mu.Unlock()
+		at := parseAt(m.At)
+		if at.IsZero() {
+			at = h.sp.now()
 		}
+		if chatName == "" {
+			chatName = m.Chat
+		}
+		fromYou := m.Owner != nil && *m.Owner
+		docActor := larkUnknown
+		if fromYou {
+			docActor = larkOwner
+		} else if m.Sender != "" {
+			docActor = larkMember
+		}
+		ev := IngressEvent{
+			Channel:    larkxID,
+			ConvID:     id,
+			Chat:       m.ChatID,
+			ChatName:   chatName,
+			ChatKind:   "doc",
+			Topic:      m.Doc.Notice.CommentID,
+			Thread:     extThreadPrefix + id,
+			MsgID:      m.ID,
+			MsgKey:     id + ":" + m.ID,
+			Sender:     m.Sender,
+			SenderName: m.SenderName,
+			Text:       m.Text,
+			Preview:    m.Preview,
+			AtMe:       m.AtMe,
+			FromYou:    fromYou,
+			Live:       true,
+			At:         at,
+			BotAllowed: true,
+			LarkReq:    &larkRequest{Actor: docActor, Sender: m.Sender},
+		}
+		ev.InboxHref = inboxHrefForEvent(ev)
+		h.evalDocIngress(ev)
 	}
 	return nil
 }

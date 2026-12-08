@@ -419,18 +419,24 @@ func (h *metricsHub) fetchReport(ctx context.Context, m Machine, since int64) (s
 // context (so caller cancellation cannot leave stale data), then bumps the
 // pairing generation and clears in-memory caches atomically under writeMu.
 func (h *metricsHub) DeleteMachine(ctx context.Context, id string) error {
-	_, err := h.DeleteMachineWith(ctx, id, "", nil)
+	_, err := h.DeleteMachineWith(ctx, id, "", nil, nil)
 	return err
 }
 
-// DeleteMachineWith coordinates metrics DB deletion with auth removal under
-// writeMu. When expectedHash is non-empty, it verifies that exact paired device
-// generation is still present before touching metrics.db; if SQLite deletion
-// fails, auths and in-memory caches remain intact so the caller can safely retry.
-func (h *metricsHub) DeleteMachineWith(ctx context.Context, id, expectedHash string, onDeleted func() *Device) (*Device, error) {
+// DeleteMachineWith coordinates metrics.db deletion with herd.db auth removal
+// under writeMu: it stages metrics.db DELETEs in an uncommitted transaction,
+// persists auth removal via onPersist, and only commits metrics.db once auth
+// persistence succeeds. If either store fails, the other rolls back so both DBs
+// and in-memory caches remain intact and safely retryable.
+func (h *metricsHub) DeleteMachineWith(
+	ctx context.Context,
+	id, expectedHash string,
+	onPersist func() (*Device, error),
+	onRollback func(*Device) error,
+) (*Device, error) {
 	if h == nil || id == "" {
-		if onDeleted != nil {
-			return onDeleted(), nil
+		if onPersist != nil {
+			return onPersist()
 		}
 		return nil, nil
 	}
@@ -450,17 +456,49 @@ func (h *metricsHub) DeleteMachineWith(ctx context.Context, id, expectedHash str
 		}
 	}
 
-	if err := h.db.DeleteMachine(delCtx, id); err != nil {
+	metricsTx, err := h.db.beginDeleteMachine(delCtx, id)
+	if err != nil {
 		log.Printf("metrics: delete machine %s: %v", id, err)
 		return nil, err
 	}
+	defer func() {
+		if rbErr := metricsTx.Rollback(); rbErr != nil {
+			log.Printf("metrics: rollback delete machine %s: %v", id, rbErr)
+		}
+	}()
 
 	var removed *Device
-	if onDeleted != nil {
-		removed = onDeleted()
+	if onPersist != nil {
+		removed, err = onPersist()
+		if err != nil {
+			log.Printf("metrics: persist unpair %s: %v", id, err)
+			return nil, err
+		}
 		if removed == nil {
 			return nil, nil
 		}
+	}
+
+	if err := metricsTx.Commit(); err != nil {
+		log.Printf("metrics: commit delete machine %s: %v", id, err)
+		rbErr := metricsTx.Rollback()
+		if rbErr != nil {
+			log.Printf("metrics: rollback delete machine %s: %v", id, rbErr)
+		}
+		restored := false
+		if rbErr == nil && removed != nil && onRollback != nil {
+			if rerr := onRollback(removed); rerr != nil {
+				log.Printf("metrics: rollback unpair %s: %v", id, rerr)
+			} else {
+				restored = true
+			}
+		}
+		if !restored {
+			h.mu.Lock()
+			h.gen[id]++
+			h.mu.Unlock()
+		}
+		return nil, err
 	}
 
 	h.mu.Lock()

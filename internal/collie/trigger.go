@@ -18,7 +18,14 @@ type Trigger struct {
 	Deliveries  map[string]deliveryAttempt `json:"deliveries,omitempty"`
 	Receipt     *deliveryReceipt           `json:"delivery_receipt,omitempty"`
 	LarkText    string                     `json:"lark_text,omitempty"` // the request without the assembled prompt context
-	LarkRequest *larkRequest               `json:"lark_request,omitempty"`
+	LarkRequest *larkRequest `json:"lark_request,omitempty"`
+	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender
+	// record the originating external channel/thread/message when a watch or
+	// early-wake timer carries external content.
+	WatchOriginSource string `json:"watch_origin_source,omitempty"`
+	WatchOriginThread string `json:"watch_origin_thread,omitempty"`
+	WatchOriginMsgID  string `json:"watch_origin_msg_id,omitempty"`
+	WatchOriginSender string `json:"watch_origin_sender,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`
@@ -33,12 +40,30 @@ type Trigger struct {
 	Key        string    `json:"key,omitempty"` // idempotency key
 	Ref        string    `json:"ref,omitempty"` // related object id (worker, timer…)
 	// Watch / message trigger attribution metadata.
-	WatchRuleID       string `json:"watch_rule_id,omitempty"`
-	WatchMsgKey       string `json:"watch_msg_key,omitempty"`
-	WatchReplyMode    string `json:"watch_reply_mode,omitempty"`
-	WatchNoAIFooter   bool   `json:"watch_no_ai_footer,omitempty"`
-	WatchOriginSource string `json:"watch_origin_source,omitempty"`
-	WatchOriginThread string `json:"watch_origin_thread,omitempty"`
+	WatchRuleID     string `json:"watch_rule_id,omitempty"`
+	WatchMsgKey     string `json:"watch_msg_key,omitempty"`
+	WatchReplyMode  string `json:"watch_reply_mode,omitempty"`
+	WatchNoAIFooter bool   `json:"watch_no_ai_footer,omitempty"`
+}
+
+func (t *Trigger) effectiveExtSource() string {
+	if t == nil {
+		return ""
+	}
+	if t.WatchOriginSource != "" {
+		return t.WatchOriginSource
+	}
+	return t.Source
+}
+
+func (t *Trigger) effectiveExtThread() string {
+	if t == nil {
+		return ""
+	}
+	if t.WatchOriginSource != "" && t.WatchOriginThread != "" {
+		return t.WatchOriginThread
+	}
+	return t.Thread
 }
 
 type deliveryAttempt struct {
