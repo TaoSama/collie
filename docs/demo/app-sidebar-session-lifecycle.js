@@ -240,7 +240,6 @@ collieApp.register(function* (shared) {
     if (!row.presentation) return row.html;
     const subKind = inMergedStatus ? (0, shared.statusSubKind)(row) : "";
     const statusUnread = inMergedStatus && subKind === "unread";
-    const subPrefixHTML = inMergedStatus ? (0, shared.statusSubtitlePrefixHTML)(row) : "";
     const presentation = statusUnread && row.src === "ext"
       ? { ...row.presentation, dot: `<span class="dot done" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.unread") ?? "未读")}"></span>` }
       : row.presentation;
@@ -249,7 +248,7 @@ collieApp.register(function* (shared) {
       href: row.href || "#/p/" + encodeURIComponent(row.id),
       attrs: row.attrs || ` data-row="${(0, shared.esc)(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
       active: row.active ?? (shared.view === "pane" && shared.current === row.id),
-      statusUnread, subPrefixHTML,
+      statusUnread,
     });
   }
   function labelLeaderSessions(groups, rows, grouping = sideView) {

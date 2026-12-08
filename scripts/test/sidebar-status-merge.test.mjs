@@ -198,10 +198,14 @@ test("status view merges unread and running into one interleaved group without f
   // w1:p1 (done_since 50) > w4:p1 (unread_at 45) > w2:p1 (human_at 40) > x-run (human_at 35, NOT updated 59)
   // > h:h-unread (ended 30) > x-unread (unread_at 28, NOT updated 59) > w3:p1 (human_at 25)
   assert.deepEqual(rt.extractRowIds(goingHtml), ["w1:p1", "w4:p1", "w2:p1", "x-run", "h:h-unread", "x-unread", "w3:p1"]);
-  assert.match(goingHtml, /class="item status-unread"[\s\S]*?<span class="sub-st st-done">完成未看<\/span>/);
-  assert.match(goingHtml, /<span class="sub-st st-run">正在运行<\/span>/);
-  assert.match(goingHtml, /<span class="sub-st st-run">在干活<\/span>/);
-  assert.match(goingHtml, /<span class="sub-st st-run">等后台任务<\/span>/);
+  assert.match(goingHtml, /class="item status-unread"[^>]*data-row="w1:p1"[\s\S]*?<div class="sub">codex · hub · a<\/div>/);
+  assert.match(goingHtml, /data-row="w2:p1"[\s\S]*?<div class="sub">claude · hub · a<\/div>/);
+  assert.match(goingHtml, /data-row="x-run"[\s\S]*?<div class="sub">VS Code<\/div>/);
+  assert.match(goingHtml, /data-row="w3:p1"[\s\S]*?<div class="sub">antigravity · hub · b<\/div>/);
+  assert.doesNotMatch(goingHtml, /sub-st|st-done|st-run|完成未看/);
+  for (const [, subText] of goingHtml.matchAll(/<div class="sub">([\s\S]*?)<\/div>/g)) {
+    assert.doesNotMatch(subText, /^\s*·|完成未看|正在运行|等后台任务|在干活/);
+  }
 });
 
 test("single-segment counts and bilingual EN copy work when only unread or only running remain", () => {
@@ -217,7 +221,8 @@ test("single-segment counts and bilingual EN copy work when only unread or only 
   const renderedU = onlyUnread.extractGroupHTML("status:going");
   assert.match(renderedU, /<span class="cd-unread">1 unread<\/span>/);
   assert.doesNotMatch(renderedU, /cd-run|cd-sep/);
-  assert.match(renderedU, /<span class="sub-st st-done">Finished unread<\/span>/);
+  assert.match(renderedU, /class="item status-unread"[\s\S]*?<div class="sub">codex · hub · a<\/div>/);
+  assert.doesNotMatch(renderedU, /sub-st|Finished unread/);
 
   const onlyRunning = createRuntime({
     lang: "en",
@@ -233,9 +238,10 @@ test("single-segment counts and bilingual EN copy work when only unread or only 
   const renderedR = onlyRunning.extractGroupHTML("status:going");
   assert.match(renderedR, /<span class="cd-run">3 running<\/span>/);
   assert.doesNotMatch(renderedR, /cd-unread|cd-sep/);
-  assert.match(renderedR, /<span class="sub-st st-run">Running<\/span>/);
-  assert.match(renderedR, /<span class="sub-st st-run">Waiting on background<\/span>/);
-  assert.match(renderedR, /<span class="sub-st st-run">Working<\/span>/);
+  assert.match(renderedR, /<div class="sub">claude · hub · a<\/div>/);
+  assert.match(renderedR, /<div class="sub">antigravity · hub · a<\/div>/);
+  assert.match(renderedR, /<div class="sub">codex<\/div>/);
+  assert.doesNotMatch(renderedR, /sub-st|Waiting on background/);
 });
 
 test("status priority puts blocked > running (beats manual unread) > unread, with zero jitter on noise", () => {
@@ -368,7 +374,7 @@ test("external blocked respects readOnlyHidden, promotes to attn in status view,
   assert.deepEqual(allRt.extractRowIds(appTree), ["p-done-kid"]);
 });
 
-test("live external session with omitted status is classified as running, counted, and prefixed", () => {
+test("live external session with omitted status is classified as running and counted without subtitle prefix", () => {
   const agents = [
     { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "done-1", kind: "codex", status: "done", done_since: iso(25), cwd: "/r", is_agent: true, machine: "", session: "s1" },
   ];
@@ -381,7 +387,9 @@ test("live external session with omitted status is classified as running, counte
   assert.deepEqual(rt.extractRowIds(goingHtml), ["codex-99", "w1:p1"]);
   assert.match(goingHtml, /<span class="cd-unread">1 未看<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-run">1 在跑<\/span>/);
   const omitRow = goingHtml.match(/<li[^>]*><a[^>]*data-row="codex-99"[\s\S]*?<\/li>/)?.[0] || "";
-  assert.match(omitRow, /<span class="sub-st st-run">正在运行<\/span>/);
+  assert.match(omitRow, /<div class="sub">codex<\/div>/);
+  assert.match(omitRow, /<span class="dot unknown" title="正在运行"><\/span>/);
+  assert.doesNotMatch(omitRow, /sub-st/);
 });
 
 test("same-state blocked leader parent and child remain nested in attn while cross-state blocked child breaks tree", () => {
@@ -427,7 +435,7 @@ test("live idle external session marked unread keeps dot.idle in all and machine
   const goingHtml = statusRt.extractGroupHTML("status:going");
   assert.match(goingHtml, /<span class="dot done"/);
   assert.match(goingHtml, /status-unread/);
-  assert.match(goingHtml, /<span class="sub-st st-done">完成未看<\/span>/);
+  assert.doesNotMatch(goingHtml, /sub-st|完成未看/);
 });
 
 test("unindexed external working session with zero started time stays at missing-time tail without jumping", () => {
