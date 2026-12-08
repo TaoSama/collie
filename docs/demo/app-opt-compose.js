@@ -307,6 +307,7 @@ collieApp.register(function* (shared) {
     };
 
     const prevUnsettled = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed" || m.receipt?.state === "unknown"));
+    if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(savedId);
     try {
       const sent = await (0, shared.sendSuper)(text, quote, text, undefined, null, { answer: true, pick: true, clearCrossTopic: scope === "main" });
       const tracked = sent || (shared.pendingSays || []).find((m) => !prevUnsettled.has(m) && m.re?.entry === savedId && m.answer && m.text === text);
@@ -433,7 +434,7 @@ collieApp.register(function* (shared) {
     if (mainScroller.scrollTop <= naturalMax) setCollapsePad(0);
   }, { passive: true });
 
-  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #collie-menu, #ptx-bar, dialog";
+  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #collie-menu, #ptx-bar, dialog";
 
   document.addEventListener("pointerdown", (ev) => {
     if (!shared.optWrite) { downInfo = null; return; }

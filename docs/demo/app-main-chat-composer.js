@@ -111,6 +111,26 @@ collieApp.register(function* (shared) {
 
   async function onReplyOpt(ev) {
     const scope = ev.currentTarget?.id === "run-thread" ? "run" : "main";
+    const toggle = ev.target.closest(".settled-opts-toggle[data-settled-toggle]");
+    if (toggle) {
+      ev.preventDefault();
+      const id = toggle.dataset.settledToggle;
+      const open = typeof shared.toggleSettledTray === "function" ? (0, shared.toggleSettledTray)(id, scope) : !toggle.closest(".settled-block")?.classList.contains("is-open");
+      const block = toggle.closest(".settled-block");
+      if (block) {
+        block.classList.toggle("is-open", open);
+        const wrap = block.querySelector(".settled-tray-wrap");
+        if (wrap) wrap.setAttribute("aria-hidden", String(!open));
+      }
+      toggle.setAttribute("aria-expanded", String(open));
+      const label = toggle.querySelector("span");
+      if (label) {
+        label.textContent = open
+          ? (globalThis.CollieI18n?.t("chat.settledHideOpts") ?? "收起备选")
+          : (globalThis.CollieI18n?.t("chat.settledShowOpts") ?? "查看全部选项");
+      }
+      return;
+    }
     const ack = ev.target.closest(".reply-ack[data-ack]");
     if (ack) { ev.preventDefault(); (0, shared.dismissPending)(ack.dataset.ack); return; }
     const writeBtn = ev.target.closest("[data-opt-write]");
@@ -143,6 +163,7 @@ collieApp.register(function* (shared) {
     const e = (0, shared.chatEntries)().find((x) => x.id === id)
       || (scope === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x.id === id);
     const optTopic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
+    if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(id);
     try {
       const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Collie", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, undefined, restore, { answer: delegate, pick: true });
       if (sent?.receipt?.state === "queued" && typeof shared.optCompose !== "undefined") {

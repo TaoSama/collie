@@ -25,13 +25,18 @@ for (const hasPending of [true, false]) {
     pendingSays.push(question, ack);
     assert.deepEqual(Array.from(activePending(), (p) => p.id), ["opt"]);
     assert.match(replyOptsIn(entries)(option, 0), /data-opt="方案 A"/);
-    assert.equal(replyOptsIn(entries)(check, 1), "");
+    const settledCheck = replyOptsIn(entries)(check, 1);
+    assert.doesNotMatch(settledCheck, /data-ack=/);
+    assert.match(settledCheck, /data-settled-record="check"/);
 
     const answer = reply(option.id, "  方案 B  ");
     entries.push(answer);
     pendingSays.push(answer);
     assert.equal(activePending().length, 0);
-    assert.equal(replyOptsIn(entries)(option, 0), "");
+    const settledOpt = replyOptsIn(entries)(option, 0);
+    assert.doesNotMatch(settledOpt, /data-opt=/);
+    assert.match(settledOpt, /data-settled-record="opt" data-settled-kind="opt"/);
+    assert.match(settledOpt, /<span class="settled-pill-txt">方案 B<\/span>/);
 
     // A fresh server snapshot keeps the buttons closed after explicit resolve.
     entries.pop();

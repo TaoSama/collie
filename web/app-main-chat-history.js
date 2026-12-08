@@ -15,6 +15,11 @@ collieApp.register(function* (shared) {
     get runOpen() { return runOpen; }, set runOpen(value) { runOpen = value; },
     get drawn() { return drawn; }, set drawn(value) { drawn = value; },
     get dismissedLocal() { return dismissedLocal; },
+    get dismissedAt() { return dismissedAt; },
+    get settledTrayOpen() { return settledTrayOpen; },
+    get toggleSettledTray() { return toggleSettledTray; },
+    get justSettled() { return justSettled; },
+    get markJustSettled() { return markJustSettled; },
     get ICON_PIN() { return ICON_PIN; },
     get pendingOpen() { return pendingOpen; }, set pendingOpen(value) { pendingOpen = value; },
     get flashEntry() { return flashEntry; }, set flashEntry(value) { flashEntry = value; },
@@ -118,6 +123,46 @@ collieApp.register(function* (shared) {
   let drawn = { allEntries: [], pinIds: new Set(), replyOpts: () => "", workerLinks: () => [] };
   // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
+  const DISMISSED_AT_KEY = "collie.settledAckAt.v1";
+  const DISMISSED_AT_MAX = 200;
+  const dismissedAt = new Map();
+  try {
+    const raw = globalThis.localStorage?.getItem(DISMISSED_AT_KEY);
+    if (raw) {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object") {
+        for (const [k, v] of Object.entries(obj)) {
+          if (typeof v === "string" && v) dismissedAt.set(k, v);
+        }
+      }
+    }
+  } catch {}
+  function persistDismissedAt() {
+    try {
+      while (dismissedAt.size > DISMISSED_AT_MAX) {
+        const oldest = dismissedAt.keys().next().value;
+        if (oldest === undefined) break;
+        dismissedAt.delete(oldest);
+      }
+      if (dismissedAt.size) globalThis.localStorage?.setItem(DISMISSED_AT_KEY, JSON.stringify(Object.fromEntries(dismissedAt)));
+      else globalThis.localStorage?.removeItem(DISMISSED_AT_KEY);
+    } catch {}
+  }
+  const settledTrayOpen = new Set();
+  function toggleSettledTray(id, scope = "main") {
+    if (!id) return false;
+    const key = `${scope}:${id}`;
+    if (settledTrayOpen.has(key)) { settledTrayOpen.delete(key); return false; }
+    settledTrayOpen.add(key);
+    return true;
+  }
+  const justSettled = new Map();
+  function markJustSettled(id) {
+    if (!id) return;
+    const prev = justSettled.get(id);
+    if (prev) clearTimeout(prev);
+    justSettled.set(id, setTimeout(() => { justSettled.delete(id); }, 600));
+  }
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   const ICON_PIN = collieIcons.svg("pin");
   let pendingOpen = false, pendingBarSig = "", pendingListSig = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0;
@@ -479,7 +524,14 @@ collieApp.register(function* (shared) {
   }
   async function dismissPending(id) {
     if (!id || dismissedLocal.has(id)) return;
+    const hasAckAt = typeof dismissedAt !== "undefined";
+    const prevAt = hasAckAt ? dismissedAt.get(id) : undefined;
     dismissedLocal.add(id);
+    if (hasAckAt) {
+      dismissedAt.set(id, new Date().toISOString());
+      if (typeof persistDismissedAt === "function") persistDismissedAt();
+    }
+    if (typeof markJustSettled === "function") markJustSettled(id);
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.unlinkIfEntry?.(id, "dismiss");
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
     (0, shared.renderSide)();
@@ -489,6 +541,16 @@ collieApp.register(function* (shared) {
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
     } catch (err) {
       dismissedLocal.delete(id);
+      if (hasAckAt) {
+        if (prevAt) dismissedAt.set(id, prevAt);
+        else dismissedAt.delete(id);
+        if (typeof persistDismissedAt === "function") persistDismissedAt();
+      }
+      if (typeof justSettled !== "undefined") {
+        const t = justSettled.get(id);
+        if (t) clearTimeout(t);
+        justSettled.delete(id);
+      }
       (0, shared.renderSide)();
       if (shared.view === "collie") (0, shared.renderSuper)();
       (0, shared.toast)(err.message, "attn");
