@@ -151,9 +151,20 @@ func (s *Server) setSuper(sup *Super) {
 		s.seen.attachDB(sup.db)
 	}
 	s.herdr.onChange = func() {
+		if sup == nil {
+			return
+		}
 		sup.mu.Lock()
-		defer sup.mu.Unlock()
+		wake := sup.startingRecoveryPending
+		if wake {
+			sup.startingRecovery.retryAt = time.Time{}
+			sup.startingRecovery.failures = 0
+		}
 		sup.notifySubscribersLocked()
+		sup.mu.Unlock()
+		if wake {
+			sup.wakeRouterLoop()
+		}
 	}
 }
 

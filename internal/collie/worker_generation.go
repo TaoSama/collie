@@ -115,7 +115,7 @@ func (sp *Super) workerMatchesGeneration(name string, old *Worker, createdAt tim
 // filterTickLiveLocked returns a filtered live view (without mutating live in
 // place) and updated unconfirmed map, stripping entries from a previous
 // generation of a same-name worker or workers whose startup recovery is pending.
-func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[string]liveAgent, unconfirmed map[string]bool) (map[string]liveAgent, map[string]bool) {
+func (sp *Super) filterTickLiveLocked(observed, settled map[string]*Worker, live map[string]liveAgent, unconfirmed map[string]bool) (map[string]liveAgent, map[string]bool) {
 	filtered := live
 	cloned := false
 	for name, a := range live {
@@ -142,7 +142,8 @@ func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[stri
 		}
 	}
 	for name, cur := range sp.st.Workers {
-		if sp.isPendingStartingRecoveryLocked(cur) {
+		if sp.isPendingStartingRecoveryLocked(cur) ||
+			(settled != nil && !cur.Ended && !cur.Stopped && cur.Status != "failed" && settled[name] != cur && filtered[name].Pane == "") {
 			if unconfirmed == nil {
 				unconfirmed = map[string]bool{}
 			}
@@ -158,7 +159,7 @@ func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[stri
 func (sp *Super) filteredLiveSnapshot(observed map[string]*Worker, live map[string]liveAgent) map[string]liveAgent {
 	snap := maps.Clone(live)
 	sp.mu.Lock()
-	filtered, _ := sp.filterTickLiveLocked(observed, snap, nil)
+	filtered, _ := sp.filterTickLiveLocked(observed, nil, snap, nil)
 	sp.mu.Unlock()
 	return filtered
 }

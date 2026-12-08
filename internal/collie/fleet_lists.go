@@ -99,6 +99,38 @@ func (h *Herdr) PanesSnapshot(ctx context.Context, only ...string) ([]Pane, map[
 // skipListMachine omits the unavailable Router source during a recovery launch.
 type skipListMachine struct{}
 
+// rawAgentNamesKey skips Herdr.named fallback so ownership verification sees
+// only the raw name returned by herdr on this call.
+type rawAgentNamesKey struct{}
+
+func withRawAgentNames(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rawAgentNamesKey{}, true)
+}
+
+func rawAgentNames(ctx context.Context) bool {
+	v, _ := ctx.Value(rawAgentNamesKey{}).(bool)
+	return v
+}
+
+func (h *Herdr) forgetRememberedName(pane, name string) {
+	if h == nil || pane == "" || name == "" {
+		return
+	}
+	h.mu.Lock()
+	changed := false
+	if h.named[pane] == name {
+		delete(h.named, pane)
+		changed = true
+	}
+	if h.names[name] == pane {
+		delete(h.names, name)
+	}
+	if changed {
+		h.persistNamesLocked()
+	}
+	h.mu.Unlock()
+}
+
 func (h *Herdr) fanOutFrom(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, error) {
 	raw, answered, _, _, err := h.fanOutDetailed(ctx, method, only...)
 	return raw, answered, err
@@ -310,6 +342,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		merged = append(merged, byMachine[m.ID]...)
 	}
 	if method == "agent.list" {
+		rawNames := rawAgentNames(ctx)
 		names := map[string]string{}
 		located := map[agentLocation]string{}
 		h.mu.Lock()
@@ -320,19 +353,19 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			}
 			pane, _ := a["pane_id"].(string)
 			name, _ := a["name"].(string)
-			if name == "" && h.named[pane] != "" {
+			if !rawNames && name == "" && h.named[pane] != "" {
 				name = h.named[pane]
 				a["name"] = name
 				merged[i], _ = json.Marshal(a)
 			}
-			if len(only) == 0 && name != "" && pane != "" {
+			if !rawNames && len(only) == 0 && name != "" && pane != "" {
 				names[name] = pane
 				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 					located[agentLocation{name, machineOf(pane), cwd}] = pane
 				}
 			}
 		}
-		if len(only) == 0 {
+		if !rawNames && len(only) == 0 {
 			h.names, h.located = names, located
 		}
 		h.mu.Unlock()

@@ -405,10 +405,12 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		var item map[string]any
 		if json.Unmarshal(raw, &body) == nil && json.Unmarshal(body[key], &item) == nil && item != nil {
 			changed := h.fixStatus(ctx, item)
-			pane, _ := item["pane_id"].(string)
-			current, _ := item["name"].(string)
-			if name := h.namedFor(pane); current == "" && name != "" {
-				item["name"], changed = name, true
+			if !rawAgentNames(ctx) {
+				pane, _ := item["pane_id"].(string)
+				current, _ := item["name"].(string)
+				if name := h.namedFor(pane); current == "" && name != "" {
+					item["name"], changed = name, true
+				}
 			}
 			if changed {
 				body[key], err = json.Marshal(item)
