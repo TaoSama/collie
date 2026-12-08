@@ -238,6 +238,43 @@ func TestOneShotAtTimerDSTGapAndOverlap(t *testing.T) {
 		t.Fatalf("berlin second NextRun=%v (UTC %v), want %v", second.NextRun, second.NextRun.UTC(), wantSecond)
 	}
 
+	// Legacy single-digit hour ('at 2027-03-15 9:00') must still be accepted while real DST gaps remain rejected.
+	legacyParsed, err := parseSpec("at 2027-03-15 9:00", time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC))
+	wantLegacy := time.Date(2027, 3, 15, 9, 0, 0, 0, time.UTC)
+	if err != nil || !legacyParsed.Equal(wantLegacy) {
+		t.Fatalf("parseSpec single-digit hour = (%v, %v), want (%v, nil)", legacyParsed, err, wantLegacy)
+	}
+	w = call("/api/super/timers", map[string]any{
+		"spec":     "at 2027-03-15 9:00",
+		"text":     "legacy single-digit hour",
+		"timezone": "UTC",
+	})
+	if w.Code != 200 {
+		t.Fatalf("legacy single-digit hour API status=%d body=%s", w.Code, w.Body.String())
+	}
+	var legacyTimer Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &legacyTimer); err != nil {
+		t.Fatalf("decode legacyTimer: %v", err)
+	}
+	if !legacyTimer.NextRun.Equal(wantLegacy) {
+		t.Fatalf("legacyTimer NextRun=%v, want %v", legacyTimer.NextRun, wantLegacy)
+	}
+	if w := call("/api/super/timers", map[string]any{
+		"spec":     "at 2027-03-15 9:00",
+		"at":       "2027-03-15T09:00:00Z",
+		"text":     "legacy single-digit hour with at",
+		"timezone": "UTC",
+	}); w.Code != 200 {
+		t.Fatalf("legacy single-digit hour with at status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := call("/api/super/timers", map[string]any{
+		"spec":     "at 2027-03-14 2:30",
+		"text":     "single-digit dst gap",
+		"timezone": "America/New_York",
+	}); w.Code != 400 {
+		t.Fatalf("single-digit dst gap status=%d body=%s, want 400", w.Code, w.Body.String())
+	}
+
 	// Mismatched 'at' wall clock vs 'spec' must be rejected.
 	if w := call("/api/super/timers", map[string]any{
 		"spec":     "at 2027-10-31 02:30",

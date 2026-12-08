@@ -250,8 +250,6 @@ collieApp.register(function* (shared) {
     timerEditing = t.id;
     f.dataset.editId = t.id;
     f.dataset.editThread = t.thread || "";
-    f.dataset.editText = t.text || "";
-    f.dataset.editTarget = t.target || "";
     f.dataset.preservedSpec = t.spec || "";
     delete f.dataset.scheduleTouched;
     const parts = String(t.spec || "").trim().split(/\s+/);
@@ -303,7 +301,9 @@ collieApp.register(function* (shared) {
       }
     }
     f.text.value = t.text || "";
+    f.dataset.editText = f.text.value;
     setTimerSelect(f.target, t.target || "", t.target || "");
+    f.dataset.editTarget = f.target?.value || "";
     if (f.channel) {
       const ch = t.thread?.startsWith("ext:") ? t.thread : "";
       if (ch) f.channel.closest("label").hidden = false;

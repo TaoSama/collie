@@ -35,13 +35,17 @@ function loadTimersModule(initialTimers = []) {
     hasAttribute: () => false,
     closest(q) { return q === "#timer-form" ? form : q === "button[type=button]" ? this : null; },
   }));
+  let rawText = "";
   const form = {
     dataset: { mode: "weekdays" },
     clock: { value: "09:00" },
     every_n: { value: "2" },
     every_u: makeSelect([["m", "m"], ["h", "h"], ["d", "d"]], "h"),
     at: { value: "2099-01-01T09:00" },
-    text: { value: "" },
+    text: {
+      get value() { return rawText; },
+      set value(v) { rawText = String(v ?? "").replace(/\r\n?/g, "\n"); },
+    },
     target: makeSelect([["", "Collie"], ["worker-a", "worker-a"]], ""),
     channel: makeSelect([["", "Collie"], ["ext:chat:1", "Chat 1"]], ""),
     closest: () => null,
@@ -102,6 +106,19 @@ test("clicking already-selected mode button or toggling back does not emit sched
   click(modeButtons.find((b) => b.dataset.mode === "weekdays"));
   const r2 = api.timerSpec(form);
   assert.deepEqual({ ...api.timerUpdatePayload(form, r2) }, { text: "edited text" });
+});
+
+test("opening a legacy timer with CRLF text and saving unchanged produces an empty patch", () => {
+  const { api, form } = loadTimersModule([
+    { id: "tm-crlf", spec: "daily 09:00", text: "Review line one\r\nReview line two", thread: "chat:main", target: "", enabled: true },
+  ]);
+  api.editTimer("tm-crlf");
+  assert.equal(form.text.value, "Review line one\nReview line two");
+  assert.deepEqual({ ...api.timerUpdatePayload(form, api.timerSpec(form)) }, {});
+
+  // Changing only channel must not rewrite the untouched CRLF text.
+  form.channel.value = "ext:chat:1";
+  assert.deepEqual({ ...api.timerUpdatePayload(form, api.timerSpec(form)) }, { thread: "ext:chat:1" });
 });
 
 test("once timer UI rejects nonexistent DST gap time and sends exact RFC3339 instant on overlap", () => {
@@ -224,6 +241,34 @@ test("public demo timers-demo.js preserves omitted spec, next_run, target and th
   assert.equal(extUpd.thread, "ext:larkx:oc_1");
   assert.equal(extUpd.next_run, extTimer.next_run);
   assert.equal(extUpd.text, "ext timer edited");
+
+  // Ended timer without next_run (tm3): text-only update must keep enabled=false and no next_run.
+  const tm3 = initial.timers.find((t) => t.id === "tm3");
+  assert.ok(tm3 && tm3.enabled === false && !("next_run" in tm3), "expected ended tm3 without next_run");
+  const tm3Upd = await (await win.fetch("/api/super/timers/tm3", {
+    method: "POST",
+    body: JSON.stringify({ text: "ended timer note" }),
+  })).json();
+  assert.equal(tm3Upd.enabled, false);
+  assert.equal("next_run" in tm3Upd, false);
+  assert.equal(tm3Upd.spec, tm3.spec);
+  assert.equal(tm3Upd.text, "ended timer note");
+
+  const afterTm3 = await (await win.fetch("/api/super/timers")).json();
+  const tm3Reloaded = afterTm3.timers.find((t) => t.id === "tm3");
+  assert.equal(tm3Reloaded.enabled, false);
+  assert.equal("next_run" in tm3Reloaded, false);
+  assert.equal(tm3Reloaded.text, "ended timer note");
+
+  // Explicitly providing a new spec re-enables tm3 and computes next_run while keeping updated text.
+  const tm3Reenabled = await (await win.fetch("/api/super/timers/tm3", {
+    method: "POST",
+    body: JSON.stringify({ spec: "in 30m" }),
+  })).json();
+  assert.equal(tm3Reenabled.enabled, true);
+  assert.ok(tm3Reenabled.next_run);
+  assert.equal(tm3Reenabled.spec, "in 30m");
+  assert.equal(tm3Reenabled.text, "ended timer note");
 
   // Updating schedule explicitly updates spec while preserving text.
   const schedRes = await win.fetch("/api/super/timers/tm4", {

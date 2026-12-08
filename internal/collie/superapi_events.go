@@ -79,11 +79,12 @@ func parseTimerSchedule(spec, atRaw, tz string, offsetMin *int, now time.Time) (
 			}
 			return normSpec, parsedAt, zoneID, nil
 		}
-		if parsedAt.Format("2006-01-02 15:04") != specRaw {
+		specWall, err := time.Parse("2006-01-02 15:04", specRaw)
+		if err != nil || !sameWallClockMinute(parsedAt, specWall) {
 			return "", time.Time{}, "", fmt.Errorf("at timestamp does not match spec %q", normSpec)
 		}
 		if strings.TrimSpace(tz) != "" || offsetMin != nil {
-			if parsedAt.In(loc).Format("2006-01-02 15:04") != specRaw {
+			if !sameWallClockMinute(parsedAt.In(loc), specWall) {
 				return "", time.Time{}, "", fmt.Errorf("at time %q does not exist in %s", specRaw, loc)
 			}
 			parsedAt = parsedAt.In(loc)

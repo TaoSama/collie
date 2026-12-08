@@ -110,17 +110,26 @@ func parseSpec(spec string, now time.Time) (time.Time, error) {
 				return t, nil
 			}
 		}
+		wall, err := time.Parse("2006-01-02 15:04", raw)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("at needs 'YYYY-MM-DD HH:MM'")
+		}
 		loc := now.Location()
 		t, err := time.ParseInLocation("2006-01-02 15:04", raw, loc)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("at needs 'YYYY-MM-DD HH:MM'")
 		}
-		if time.Unix(t.Unix(), 0).In(loc).Format("2006-01-02 15:04") != raw {
+		if !sameWallClockMinute(t, wall) {
 			return time.Time{}, fmt.Errorf("at time %q does not exist in %s", raw, loc)
 		}
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("unknown spec %q", f[0])
+}
+
+func sameWallClockMinute(a, b time.Time) bool {
+	return a.Year() == b.Year() && a.Month() == b.Month() && a.Day() == b.Day() &&
+		a.Hour() == b.Hour() && a.Minute() == b.Minute()
 }
 
 var weekdayNames = map[string]time.Weekday{"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday, "thu": time.Thursday, "fri": time.Friday, "sat": time.Saturday}
