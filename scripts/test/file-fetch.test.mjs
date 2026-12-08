@@ -6,7 +6,7 @@ import vm from "node:vm";
 function fileFetch(fetch, options = {}) {
   let shared;
   const context = {
-    AbortController, AbortSignal, URLSearchParams, fetch,
+    AbortController, AbortSignal, URLSearchParams, fetch, setTimeout, clearTimeout,
     collieApp: { register(factory) {
       const module = factory({ routeReq: (url) => ({ url }), hubOf: () => null, IMG_FIXED: /$^/, state: { machines: [] }, ...options });
       shared = module.next().value;
@@ -113,4 +113,266 @@ test("only a local directory 401 opens the login dialog", async () => {
     await assert.rejects(fetchDirectory("/shots", "", "", new AbortController().signal), { status: 401 });
     assert.equal(logins, remote ? 0 : 1);
   }
+});
+
+function abortablePending(signals, key, signal) {
+  signals.set(key, signal);
+  return new Promise((_, reject) => {
+    if (signal?.aborted) reject(signal.reason);
+    else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+test("file lookup returns cached content after budget expires instead of waiting on hanging backups", async () => {
+  for (const [preferFirst, tries] of [
+    [true, ["runner", "", "slow"]],
+    [false, ["slow", "runner", ""]],
+  ]) {
+    const signals = new Map();
+    const findFile = fileSearch(async (url, { signal }) => {
+      const machine = new URL(url, "https://hub.example").searchParams.get("machine") || "";
+      if (machine === "runner") {
+        return new Response("cached copy", { headers: { "X-File-Kind": "text", "X-File-Cached": "1" } });
+      }
+      if (machine === "slow") return abortablePending(signals, machine, signal);
+      return new Response(null, { status: 404 });
+    });
+    const file = await findFile("/notes.md", tries, { preferFirst, cacheReader: true, fallbackBudgetMs: 25 });
+    assert.equal(file.machine, "runner");
+    assert.equal(file.cached, true);
+    assert.equal(await file.blob.text(), "cached copy");
+    assert.equal(signals.get("slow")?.aborted, true);
+  }
+});
+
+test("file lookup falls back when the preferred origin or an earlier backup hangs", async () => {
+  const originSignals = new Map();
+  const findOriginFallback = fileSearch(async (url, { signal }) => {
+    const machine = new URL(url, "https://hub.example").searchParams.get("machine") || "";
+    if (machine === "slow-origin") return abortablePending(originSignals, machine, signal);
+    return new Response("live backup", { headers: { "X-File-Kind": "text" } });
+  });
+  const live = await findOriginFallback("/notes.md", ["slow-origin", ""], {
+    preferFirst: true, cacheReader: true, fallbackBudgetMs: 25,
+  });
+  assert.equal(live.machine, "");
+  assert.equal(live.cached, false);
+  assert.equal(await live.blob.text(), "live backup");
+  assert.equal(originSignals.get("slow-origin")?.aborted, true);
+
+  const onlineSignals = new Map();
+  const findOfflineFallback = fileSearch(async (url, { signal }) => {
+    const machine = new URL(url, "https://hub.example").searchParams.get("machine") || "";
+    if (machine === "slow-online") return abortablePending(onlineSignals, machine, signal);
+    if (machine === "offline-node") {
+      return new Response("offline cache", { headers: { "X-File-Kind": "text", "X-File-Cached": "1" } });
+    }
+    return new Response(null, { status: 404 });
+  }, [
+    { id: "slow-online", online: true },
+    { id: "offline-node", online: false },
+  ]);
+  const offline = await findOfflineFallback("/notes.md", ["slow-online", ""], {
+    cacheReader: true, searchOffline: true, fallbackBudgetMs: 25,
+  });
+  assert.equal(offline.machine, "offline-node");
+  assert.equal(offline.cached, true);
+  assert.equal(await offline.blob.text(), "offline cache");
+  assert.equal(onlineSignals.get("slow-online")?.aborted, true);
+
+  const parallelSignals = new Map();
+  const findParallelLive = fileSearch(async (url, { signal }) => {
+    const machine = new URL(url, "https://hub.example").searchParams.get("machine") || "";
+    if (machine === "slow") return abortablePending(parallelSignals, machine, signal);
+    return new Response("fast live", { headers: { "X-File-Kind": "text" } });
+  });
+  const parallelLive = await findParallelLive("/notes.md", ["slow", ""], {
+    cacheReader: true, fallbackBudgetMs: 25,
+  });
+  assert.equal(parallelLive.machine, "");
+  assert.equal(parallelLive.cached, false);
+  assert.equal(await parallelLive.blob.text(), "fast live");
+  assert.equal(parallelSignals.get("slow")?.aborted, true);
+});
+
+test("single-machine lookup waits past the fallback budget unless cancelled", async () => {
+  const findSlow = fileSearch(async (url, { signal }) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(new Response("slow ok", { headers: { "X-File-Kind": "text" } })), 40);
+    signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  }));
+  const file = await findSlow("/notes.md", ["slow"], { cacheReader: true, fallbackBudgetMs: 10 });
+  assert.equal(file.machine, "slow");
+  assert.equal(await file.blob.text(), "slow ok");
+});
+
+test("caller cancellation aborts hanging fallback and offline file requests immediately", async () => {
+  const signals = new Map();
+  let backupStarted;
+  const backupReady = new Promise((resolve) => { backupStarted = resolve; });
+  const findFile = fileSearch(async (url, { signal }) => {
+    const machine = new URL(url, "https://hub.example").searchParams.get("machine") || "";
+    if (machine === "runner") {
+      return new Response("cached copy", { headers: { "X-File-Kind": "text", "X-File-Cached": "1" } });
+    }
+    backupStarted();
+    return abortablePending(signals, machine, signal);
+  });
+  const ctl = new AbortController();
+  const reason = new Error("preview closed");
+  const lookup = findFile("/notes.md", ["runner", "slow"], {
+    preferFirst: true, cacheReader: true, fallbackBudgetMs: 5000, signal: ctl.signal,
+  });
+  await backupReady;
+  ctl.abort(reason);
+  await assert.rejects(lookup, (err) => err === reason);
+  assert.equal(signals.get("slow")?.aborted, true);
+
+  const offSignals = new Map();
+  let offlineStarted;
+  const offlineReady = new Promise((resolve) => { offlineStarted = resolve; });
+  const findOffline = fileSearch(async (url, { signal }) => {
+    const machine = new URL(url, "https://hub.example").searchParams.get("machine") || "";
+    if (machine === "offline-node") {
+      offlineStarted();
+      return abortablePending(offSignals, machine, signal);
+    }
+    return new Response(null, { status: 404 });
+  }, [{ id: "offline-node", online: false }]);
+  const offCtl = new AbortController();
+  const offReason = new Error("wide reader left");
+  const offLookup = findOffline("/notes.md", [""], {
+    cacheReader: true, searchOffline: true, fallbackBudgetMs: 5000, signal: offCtl.signal,
+  });
+  await offlineReady;
+  offCtl.abort(offReason);
+  await assert.rejects(offLookup, (err) => err === offReason);
+  assert.equal(offSignals.get("offline-node")?.aborted, true);
+});
+
+test("closing or replacing the file preview aborts in-flight lookup requests", async () => {
+  const signals = new Map();
+  let slowStarted;
+  const slowReady = new Promise((resolve) => { slowStarted = resolve; });
+  const nodes = new Map();
+  const node = (sel) => {
+    if (!nodes.has(sel)) {
+      nodes.set(sel, {
+        hidden: false, textContent: "", innerHTML: "", scrollTop: 0, scrollLeft: 0,
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+        addEventListener() {}, setAttribute() {}, removeAttribute() {}, after() {}, append() {}, remove() {},
+        _draftFor: () => ({ quotes: [] }),
+      });
+    }
+    return nodes.get(sel);
+  };
+  const shared = {
+    $: node,
+    routeReq: (url) => ({ url }),
+    hubOf: () => null,
+    IMG_FIXED: /$^/,
+    state: { machines: [{ id: "runner", online: true }, { id: "slow", online: true }] },
+    view: "collie",
+    navCur: 1,
+    fileHistory: new Map(),
+    directOfMachine: () => false,
+    machineName: String,
+    fmtSize: String,
+    esc: String,
+    ico: () => "",
+    targetNow: () => ({ machine: "" }),
+    untrackOverlay() {},
+    updateFeedbackVersion() {},
+    fileQuotes: {
+      relay: () => () => false,
+      bindSelection: () => ({ clear() {}, pending: () => null }),
+      version: () => "",
+      versionLabel: () => "",
+      fileKey: () => "",
+      mark() {},
+    },
+    quoteSelection: { clear() {} },
+    closeFeedbackMenu() {},
+    clearDirectoryView() {},
+    feedbackContext: () => "collie",
+    loadTargetDefault() {},
+    feedbackFileLink: (p) => "#/file?path=" + encodeURIComponent(p),
+    readQuoteFile: async (f) => ({ text: await f.blob.text(), version: "" }),
+    initQuoteFile() {},
+    bindQuoteRoot() {},
+    detectCodeLang: () => null,
+    md: (t) => t,
+    dragGrip() {},
+    store: { get: (_, d) => d, set() {} },
+    narrow: () => false,
+    roomFor: () => true,
+    setBesideW() {},
+    layerStep() {},
+  };
+  const fetchImpl = async (url, { signal }) => {
+    const q = new URL(url, "https://hub.example").searchParams;
+    const machine = q.get("machine") || "";
+    const path = q.get("path") || "";
+    if (path === "/second.md") {
+      return new Response("second body", { headers: { "X-File-Kind": "text" } });
+    }
+    if (machine === "runner") {
+      return new Response("cached body", { headers: { "X-File-Kind": "text", "X-File-Cached": "1" } });
+    }
+    if (machine === "slow") {
+      slowStarted?.();
+      return abortablePending(signals, path + "@" + machine, signal);
+    }
+    return new Response(null, { status: 404 });
+  };
+  const context = vm.createContext({
+    AbortController, AbortSignal, URLSearchParams, URL, Blob, crypto, fetch: fetchImpl,
+    setTimeout, clearTimeout, innerWidth: 1200,
+    window: {}, location: { href: "https://hub.example/" },
+    history: { state: {}, replaceState() {} },
+    document: {
+      title: "",
+      body: { append() {} },
+      addEventListener() {},
+      querySelector: () => null,
+      createElement: () => ({ className: "", hidden: false, setAttribute() {}, addEventListener() {}, append() {} }),
+    },
+    addEventListener() {},
+    navigator: {},
+    collieHTMLSelection: { bindSwipe() {} },
+    collieApp: { register(factory) {
+      const mod = factory(shared);
+      Object.defineProperties(shared, Object.getOwnPropertyDescriptors(mod.next().value));
+      mod.next();
+    } },
+  });
+  for (const name of ["app-file-fetch.js", "app-file-preview-rendering.js", "app-file-preview-controls.js", "app-file-reader-feedback.js"]) {
+    vm.runInContext(readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"), context);
+  }
+
+  const opening = shared.openFile("/first.md", false, { machine: "runner", fallback: true });
+  await slowReady;
+  shared.closeFilePane();
+  await opening;
+  assert.equal(signals.get("/first.md@slow")?.aborted, true);
+  assert.match(node("#fv-body").innerHTML, /读取中/);
+
+  let wideStarted;
+  const wideReady = new Promise((resolve) => { wideStarted = resolve; });
+  slowStarted = wideStarted;
+  shared.view = "file";
+  const wideOpening = shared.openWideFile("path=%2Fwide.md&machine=runner&fallback=1");
+  await wideReady;
+  shared.abortWideFileLoad();
+  await wideOpening;
+  assert.equal(signals.get("/wide.md@slow")?.aborted, true);
+
+  let replaceStarted;
+  const replaceReady = new Promise((resolve) => { replaceStarted = resolve; });
+  slowStarted = replaceStarted;
+  const first = shared.openFile("/replace.md", false, { machine: "runner", fallback: true });
+  await replaceReady;
+  await shared.openFile("/second.md", false, { machine: "runner" });
+  await first;
+  assert.equal(signals.get("/replace.md@slow")?.aborted, true);
+  assert.match(node("#fv-body").innerHTML, /second body/);
 });

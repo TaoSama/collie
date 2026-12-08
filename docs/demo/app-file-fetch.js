@@ -174,17 +174,21 @@ collieApp.register(function* (shared) {
   // local port (direct.go), not round the hub, once findFile has found out
   // the computer that had one can be reached that way.
   async function directFile(machine, q, signal) {
+    if (signal?.aborted) throw signal.reason;
     const d = machine && !(0, shared.hubOf)(machine) && (0, shared.directOfMachine)(machine);
     if (!d) return null;
     const ctl = new AbortController(), stop = () => ctl.abort();
-    signal?.addEventListener("abort", stop);
+    signal?.addEventListener("abort", stop, { once: true });
     const timer = setTimeout(stop, shared.DIRECT_TIMEOUT_MS); // till it answers; reading the picture may take longer
     try {
       const res = await fetch((0, shared.directAt)(d, q), { signal: ctl.signal });
       if (res.ok || res.status === 404) return res;
     } catch (err) {
       if (signal?.aborted) throw err;
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    }
     (0, shared.dropDirectMachine)(machine);
     return null;
   }
@@ -209,41 +213,192 @@ collieApp.register(function* (shared) {
     if (f.machine && !(0, shared.hubOf)(f.machine)) lanAllowed().then((ok) => ok && (0, shared.probeDirectMachine)(f.machine));
     return f;
   };
-  async function findFile(path, tries = fileTries(), { preferFirst = false, searchOffline = false, ...opts } = {}) {
-    let err = null, cached = null;
-    const requested = tries;
-    if (preferFirst && tries.length) {
-      const [first, ...rest] = tries;
-      try {
-        const file = await fetchFile(path, first, opts);
-        if (file?.cached) cached = file;
-        else if (file) return found(file);
-      } catch (e) {
-        if (opts.signal?.aborted) throw e;
-        err = e;
+  const FILE_FALLBACK_BUDGET_MS = 1500;
+  function waitFileAsk(ask, ctl, external, budgetMs) {
+    return new Promise((resolve, reject) => {
+      let done = false, timer;
+      const finish = (fn, value) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        ctl.signal.removeEventListener("abort", onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        if (external?.aborted) finish(reject, external.reason);
+      };
+      if (external?.aborted) return finish(reject, external.reason);
+      ctl.signal.addEventListener("abort", onAbort, { once: true });
+      ask.then((value) => finish(resolve, { settled: true, value }));
+      if (budgetMs > 0 && typeof setTimeout === "function") {
+        timer = setTimeout(() => { timer = undefined; finish(resolve, { settled: false }); }, budgetMs);
       }
-      tries = rest;
+    });
+  }
+  function raceFileAsks(asks, { ctl, external, budgetMs, initialCached = null, anyLive = false, deferred = null, onBudget = null } = {}) {
+    if (!asks.length && !deferred) {
+      return Promise.resolve({ file: initialCached, err: null, extraRan: false });
     }
+    return new Promise((resolve, reject) => {
+      const slots = new Array(asks.length);
+      let remaining = asks.length;
+      let err = null, cached = initialCached, expired = !(budgetMs > 0);
+      let extraStarted = false, extraDone = true;
+      let done = false, timer;
+
+      const finish = (fn, value) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        ctl.signal.removeEventListener("abort", onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        if (external?.aborted) finish(reject, external.reason);
+      };
+      const firstCached = () => {
+        if (cached) return cached;
+        for (const s of slots) {
+          if (s?.value?.cached) return s.value;
+        }
+        return null;
+      };
+      const startExtra = () => {
+        if (extraStarted || !onBudget) return;
+        extraStarted = true;
+        const more = onBudget();
+        if (!more?.length) return;
+        extraDone = false;
+        let extraLeft = more.length;
+        more.forEach((p) => p.then((f) => {
+          extraLeft--;
+          if (f && !f.err && !f.cached) {
+            finish(resolve, { file: f, err, extraRan: true });
+            return;
+          }
+          if (f?.cached) cached ||= f;
+          if (!extraLeft) extraDone = true;
+          check();
+        }));
+      };
+      const check = () => {
+        if (done) return;
+        if (external?.aborted) return finish(reject, external.reason);
+        if (anyLive) {
+          for (const s of slots) {
+            if (s?.value && !s.value.err && !s.value.cached) return finish(resolve, { file: s.value, err, extraRan: extraStarted });
+          }
+        }
+        for (let i = 0; i < slots.length; i++) {
+          if (!slots[i]) break;
+          const v = slots[i].value;
+          if (v && !v.err && !v.cached) return finish(resolve, { file: v, err, extraRan: extraStarted });
+        }
+        if (expired) {
+          for (const s of slots) {
+            if (s?.value && !s.value.err && !s.value.cached) return finish(resolve, { file: s.value, err, extraRan: extraStarted });
+          }
+          const bestCached = firstCached();
+          if (bestCached) return finish(resolve, { file: bestCached, err, extraRan: extraStarted });
+          startExtra();
+        }
+        if (remaining === 0 && extraDone) {
+          const bestCached = firstCached();
+          if (bestCached) return finish(resolve, { file: bestCached, err, extraRan: extraStarted });
+          for (const s of slots) {
+            if (s?.value?.err) { err ||= s.value.err; break; }
+          }
+          finish(resolve, { file: null, err, extraRan: extraStarted });
+        }
+      };
+
+      if (external?.aborted) return finish(reject, external.reason);
+      ctl.signal.addEventListener("abort", onAbort, { once: true });
+
+      if (deferred) {
+        deferred.then((f) => {
+          if (done) return;
+          if (f?.err) err ||= f.err;
+          else if (f?.cached) cached ||= f;
+          else if (f) return finish(resolve, { file: f, err, extraRan: extraStarted });
+          check();
+        });
+      }
+      asks.forEach((p, idx) => p.then((value) => {
+        slots[idx] = { value };
+        remaining--;
+        check();
+      }));
+
+      if (!expired && typeof setTimeout === "function") {
+        timer = setTimeout(() => {
+          timer = undefined;
+          expired = true;
+          check();
+        }, budgetMs);
+      }
+      check();
+    });
+  }
+  async function findFile(path, tries = fileTries(), { preferFirst = false, searchOffline = false, fallbackBudgetMs = FILE_FALLBACK_BUDGET_MS, ...opts } = {}) {
+    let err = null, cached = null, pendingFirst = null;
+    const requested = tries, external = opts.signal;
     const ctl = new AbortController();
-    const asks = tries.map((m) => fetchFile(path, m, { ...opts, signal: ctl.signal }).catch((err) => ({ err })));
+    if (external) {
+      const onAbort = () => ctl.abort(external.reason);
+      if (external.aborted) onAbort();
+      else {
+        external.addEventListener("abort", onAbort, { once: true });
+        ctl.signal.addEventListener("abort", () => external.removeEventListener("abort", onAbort), { once: true });
+      }
+    }
+    const reqOpts = { ...opts, signal: ctl.signal };
+    const offlineList = () => searchOffline
+      ? (shared.state.machines || []).filter((m) => !m.hub && !m.local && !m.online && !requested.includes(m.id))
+      : [];
+    const launchOffline = () => offlineList().map((m) => fetchFile(path, m.id, reqOpts).catch(() => null));
     try {
-      if (shared.IMG_FIXED.test(path)) {
-        const f = await Promise.any(asks.map((a) => a.then((f) => (f && !f.err && !f.cached ? f : Promise.reject())))).catch(() => null);
-        if (f) return found(f);
+      if (preferFirst && tries.length) {
+        const [first, ...rest] = tries;
+        const firstAsk = fetchFile(path, first, reqOpts).catch((e) => ({ err: e }));
+        const hasFallback = rest.length > 0 || offlineList().length > 0;
+        const firstRes = await waitFileAsk(firstAsk, ctl, external, hasFallback ? fallbackBudgetMs : 0);
+        if (firstRes.settled) {
+          const file = firstRes.value;
+          if (file?.err) err = file.err;
+          else if (file?.cached) cached = file;
+          else if (file) return found(file);
+        } else {
+          pendingFirst = firstAsk;
+        }
+        tries = rest;
       }
-      for (const a of asks) {
-        const f = await a;
-        if (f?.err) err ||= f.err;
-        else if (f?.cached) cached ||= f;
-        else if (f) return found(f);
+      if (external?.aborted) throw external.reason;
+      const asks = tries.map((m) => fetchFile(path, m, reqOpts).catch((e) => ({ err: e })));
+      const res = await raceFileAsks(asks, {
+        ctl, external, budgetMs: fallbackBudgetMs, initialCached: cached,
+        anyLive: shared.IMG_FIXED.test(path), deferred: pendingFirst,
+        onBudget: searchOffline ? launchOffline : null,
+      });
+      if (res.file) return res.file.cached ? res.file : found(res.file);
+      err ||= res.err;
+      if (searchOffline && !res.extraRan) {
+        if (external?.aborted) throw external.reason;
+        const offlineAsks = launchOffline();
+        if (offlineAsks.length) {
+          const offRes = await raceFileAsks(offlineAsks, {
+            ctl, external, budgetMs: fallbackBudgetMs, deferred: pendingFirst,
+          });
+          if (offRes.file) return offRes.file.cached ? offRes.file : found(offRes.file);
+        }
       }
-      if (cached) return cached;
-      if (searchOffline) {
-        const offline = (shared.state.machines || []).filter((m) => !m.hub && !m.local && !m.online && !requested.includes(m.id));
-        const results = await Promise.all(offline.map((m) => fetchFile(path, m.id, { ...opts, signal: ctl.signal }).catch(() => null)));
-        const file = results.find((f) => f && !f.cached) || results.find(Boolean);
-        if (file) return file.cached ? file : found(file);
+      if (pendingFirst) {
+        const firstRes = await waitFileAsk(pendingFirst, ctl, external, 0);
+        const file = firstRes.value;
+        if (file?.err) err ||= file.err;
+        else if (file) return file.cached ? file : found(file);
       }
+      if (external?.aborted) throw external.reason;
       if (err) throw err;
       return null;
     } finally { ctl.abort(); }

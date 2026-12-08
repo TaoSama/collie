@@ -13,7 +13,11 @@ collieApp.register(function* (shared) {
   const lbName = (0, shared.$)("#lb-name"), lbCount = (0, shared.$)("#lb-count"), lbMeta = (0, shared.$)("#lb-meta"), lbStatus = (0, shared.$)("#lb-status");
   const lbZoomBtn = (0, shared.$)("#lb-zoom"), lbZoomPct = (0, shared.$)("#lb-zoom-pct"), lbOpenLink = (0, shared.$)("#lb-open"), lbDlLink = (0, shared.$)("#lb-dl");
   const lbPrevBtn = (0, shared.$)("#lb-prev"), lbNextBtn = (0, shared.$)("#lb-next"), lbCloseBtn = (0, shared.$)("#lb-close"), lbEditBtn = (0, shared.$)("#lb-edit");
-  let lbItems = [], lbIdx = 0, lbSeq = 0, lbTempUrl = "", lbCurMeta = null, lbEditRefocus = false;
+  let lbItems = [], lbIdx = 0, lbSeq = 0, lbTempUrl = "", lbCurMeta = null, lbEditRefocus = false, lbAbort = null;
+  function abortLbLoad() {
+    lbAbort?.abort();
+    lbAbort = null;
+  }
   let lbSavedScroll = null;
   const lbTabProtected = new Set();
 
@@ -154,6 +158,7 @@ collieApp.register(function* (shared) {
     if (!lbHasSlide(idx)) return;
     lbIdx = idx;
     const item = lbItems[lbIdx], seq = ++lbSeq;
+    abortLbLoad();
     releaseLbTempUrl();
     lbZoom.reset(true);
     const multi = lbItems.length > 1;
@@ -240,12 +245,16 @@ collieApp.register(function* (shared) {
       : cached ? [...new Set([cm.machine ?? "", ...(0, shared.fileTries)()])] : (0, shared.fileTries)();
     // Without the original the stand-in stays: better than an error over a picture.
     const fail = (msg) => { if (!cached) showErr(msg); };
+    const ctl = lbAbort = new AbortController();
     let f = null;
     try {
-      f = await (0, shared.findFile)(item.path, tries, { sameMachine: item.machine !== undefined, preferFirst: item.fallback });
+      f = await (0, shared.findFile)(item.path, tries, { sameMachine: item.machine !== undefined, preferFirst: item.fallback, signal: ctl.signal });
     } catch (err) {
+      if (seq !== lbSeq || ctl.signal.aborted) return;
       fail(err.message || (globalThis.CollieI18n?.t("lb.openFail") ?? "打不开这张图片。"));
       return;
+    } finally {
+      if (lbAbort === ctl) lbAbort = null;
     }
     if (seq !== lbSeq) return;
     if (!f) {
@@ -286,6 +295,7 @@ collieApp.register(function* (shared) {
   }
   async function closeLightbox() {
     if (!lightbox?.open || lightbox.hasAttribute("data-closing")) return;
+    abortLbLoad();
     (0, shared.markProgrammaticScroll)(180);
     if (!supportsTopLayerExit()) {
       lightbox.setAttribute("data-closing", "");
@@ -327,6 +337,7 @@ collieApp.register(function* (shared) {
       lightbox.removeAttribute("data-closing");
       lightbox.classList.remove("is-zoomed", "is-dragging", "no-anim");
       lbSeq++;
+      abortLbLoad();
       releaseLbTempUrl();
       lbImg.onload = lbImg.onerror = null;
       lbImg.removeAttribute("src");

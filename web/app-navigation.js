@@ -277,7 +277,10 @@ collieApp.register(function* (shared) {
     }
     if (next !== "file" && prevView === "file") shared.quoteSelection.clear();
     if (!shared.keepFeedbackFile && (0, shared.$)("#app").classList.contains("has-file") && (next === "file" || matchMedia("(max-width: 1000px)").matches)) (0, shared.closeFilePane)();
-    if (shared.view === "file" && next !== "file") (0, shared.$)("#rv-body > .fv-html-sandbox")?.remove();
+    if (shared.view === "file" && next !== "file") {
+      if (typeof shared.abortWideFileLoad === "function") (0, shared.abortWideFileLoad)();
+      (0, shared.$)("#rv-body > .fv-html-sandbox")?.remove();
+    }
     if (shared.view === "ext" && (next !== "ext" || id !== shared.extCur)) { (0, shared.closeExt)(); shared.extCur = null; }
     if (shared.view === "pane" && (next !== "pane" || id !== shared.current)) (0, shared.closeStream)();
     if (shared.activeInboxLink && id !== shared.current) (0, shared.endInboxLink)();

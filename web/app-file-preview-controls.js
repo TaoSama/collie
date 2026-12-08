@@ -208,6 +208,7 @@ collieApp.register(function* (shared) {
   function closeFilePane() {
     (0, shared.$)("#app").classList.remove("has-file");
     shared.fileSeq++;
+    if (typeof shared.abortFileLoad === "function") (0, shared.abortFileLoad)();
     (0, shared.clearDirectoryView)();
     fileSource?.focus({ preventScroll: true });
     fileSource = null;
