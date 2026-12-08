@@ -91,7 +91,7 @@ func agentStopLine(screen, summary string) string {
 						break
 					}
 					if !completesQuotaReset(full, detail) {
-						canSplit := (!hasExplicitResetClause(full) && resetPrefixOnlyRe.MatchString(detail)) ||
+						canSplit := (!hasExplicitResetClause(full) && (resetPrefixOnlyRe.MatchString(detail) || (resetTailPrefixRe.MatchString(full) && resetOpenParenTailRe.MatchString(detail)))) ||
 							(resetRelativeDuration(full) == 0 && resetOpenParenStartRe.MatchString(detail))
 						if !canSplit || i+2 >= len(lines) {
 							break
@@ -202,7 +202,11 @@ func validResetAfterPrefix(prefix, rest string) bool {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(prefix)), "try again in") {
 		return resetDurSuffixRe.MatchString(rest)
 	}
-	return resetAtValueStartRe.MatchString(rest) && resetClockRe.MatchString(rest)
+	if !resetAtValueFullRe.MatchString(rest) {
+		return false
+	}
+	_, ok := parseResetAt("resets "+rest, time.Time{}, time.Unix(0, 0).UTC(), 0)
+	return ok
 }
 
 func isAnchoredResetClause(s string) bool {
@@ -278,7 +282,7 @@ var (
 	resetClauseSplitRe    = regexp.MustCompile(`(?i)^(?:(resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at)\s*[:：]?\s+|(可于)\s*[:：]?\s*)(.+)$`)
 	resetTailPrefixRe     = regexp.MustCompile(`(?i)(resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
 	resetPrefixOnlyRe     = regexp.MustCompile(`(?i)^(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
-	resetAtValueStartRe   = regexp.MustCompile(`(?i)^(?:\d{1,2}(?:(?::\d{2})|\s*(?:am|pm)|(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))|(?:sun|mon|tue|wed|thu|fri|sat|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s)`)
+	resetAtValueFullRe    = regexp.MustCompile(`(?i)^(?:(?:(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+\d{4})?)(?:,|\s+at|\s+on)?\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\d{1,2}:\d{2}\b)(?:\s*` + resetZoneAtom + `)?(?:\s*[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）])?(?:\s*后重试)?[.。!?]?$`)
 	resetZoneSuffixRe     = regexp.MustCompile(`(?i)^` + resetZoneAtom + `(?:\s*(?:后重试|[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）]))?[.。!?]?$`)
 	resetDurSuffixRe      = regexp.MustCompile(`(?i)^` + resetDurListAtom + `+[.。!?]?$`)
 	resetParenInRe        = regexp.MustCompile(`(?i)^[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
