@@ -1,0 +1,18 @@
+# Xcode user state & build outputs
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+DerivedData/
+build/
+.build/
+*.ipa
+*.dSYM
+*.mobileprovision
+*.p12
+*.p8
+
+# Local signing overrides (copy from Config/Local.xcconfig.example)
+Config/Local.xcconfig
+
+# macOS clutter
+.DS_Store
