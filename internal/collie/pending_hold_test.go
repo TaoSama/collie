@@ -278,3 +278,99 @@ func TestDismissPastWindowBoundaryHoldsEarlierPendingCardAcrossRestart(t *testin
 		}
 	}
 }
+
+// A failed dismiss (HTTP 503) must leave unrelated heldCache entries cold and
+// preserve pending topicChatRecompute/topicChatAt state until a commit succeeds.
+func TestDismissFailurePreservesColdHeldCacheAndTopicChatRecompute(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	setTopics(sp, true)
+	tNow := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return tNow }
+
+	oldCard, _, err := sp.reply(mainThread, "old held check", "", nil, true, nil, nil, "", "", "old-topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatter(sp, keepEntries+10)
+	sp.flush()
+
+	targetPlain, _, err := sp.reply(mainThread, "plain check", "", nil, true, nil, nil, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetTopic, _, err := sp.reply(mainThread, "other topic check", "", nil, true, nil, nil, "", "", "other-topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.flush()
+
+	sp.mu.Lock()
+	if !sp.heldLocked(oldCard.ID) {
+		sp.mu.Unlock()
+		t.Fatalf("expected %s in Held", oldCard.ID)
+	}
+	sp.heldCache = nil
+	sp.invalidateTopicChatAtLocked("old-topic")
+	sp.mu.Unlock()
+
+	sub, unsub := sp.subscribe()
+	defer unsub()
+
+	if _, err := sp.db.Exec(`CREATE TEMP TRIGGER fail_dismiss_update BEFORE UPDATE OF v ON kv WHEN NEW.k = 'dismissed' BEGIN SELECT RAISE(ABORT, 'injected dismiss update failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	for _, targetID := range []string{targetPlain.ID, targetTopic.ID} {
+		if rec := call("POST", "/api/super/dismiss", map[string]string{"id": targetID}); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("POST /api/super/dismiss %s = %d, want 503", targetID, rec.Code)
+		}
+		select {
+		case <-sub:
+			t.Fatalf("failed dismiss %s must not notify subscribers", targetID)
+		default:
+		}
+		sp.mu.Lock()
+		_, cached := sp.heldCache[oldCard.ID]
+		stillRecompute := sp.topicChatRecompute["old-topic"]
+		chatAt := sp.topicChatAt["old-topic"]
+		checked := sp.topicChatChecked["old-topic"]
+		dismissed := sp.st.Dismissed[targetID]
+		held := slices.Clone(sp.st.Held)
+		sp.mu.Unlock()
+		if dismissed || !slices.Equal(held, []string{oldCard.ID}) || cached || !stillRecompute || !chatAt.IsZero() || checked {
+			t.Fatalf("503 dismiss %s mutated state: dismissed=%v held=%v cached=%v recompute=%v chatAt=%v checked=%v",
+				targetID, dismissed, held, cached, stillRecompute, chatAt, checked)
+		}
+	}
+
+	if _, err := sp.db.Exec(`DROP TRIGGER temp.fail_dismiss_update;`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call("POST", "/api/super/dismiss", map[string]string{"id": targetPlain.ID}); rec.Code != http.StatusOK {
+		t.Fatalf("retry POST /api/super/dismiss %s = %d, want 200", targetPlain.ID, rec.Code)
+	}
+	select {
+	case <-sub:
+	default:
+		t.Fatal("successful dismiss did not notify subscribers")
+	}
+	sp.mu.Lock()
+	if !sp.st.Dismissed[targetPlain.ID] || sp.topicChatRecompute["old-topic"] || !sp.topicChatAt["old-topic"].Equal(oldCard.At) {
+		sp.mu.Unlock()
+		t.Fatalf("after commit: dismissed=%v recompute=%v chatAt=%v (want %v)",
+			sp.st.Dismissed[targetPlain.ID], sp.topicChatRecompute["old-topic"], sp.topicChatAt["old-topic"], oldCard.At)
+	}
+	sp.mu.Unlock()
+
+	restarted, err := newSuper(sp.s, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.db.Close()
+	setTopics(restarted, true)
+	restarted.mu.Lock()
+	defer restarted.mu.Unlock()
+	if !restarted.st.Dismissed[targetPlain.ID] || !restarted.heldLocked(oldCard.ID) || restarted.topicChatRecompute["old-topic"] || !restarted.topicChatAt["old-topic"].Equal(oldCard.At) {
+		t.Fatalf("after restart: dismissed=%v held=%v recompute=%v chatAt=%v",
+			restarted.st.Dismissed[targetPlain.ID], restarted.st.Held, restarted.topicChatRecompute["old-topic"], restarted.topicChatAt["old-topic"])
+	}
+}

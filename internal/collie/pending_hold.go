@@ -94,16 +94,27 @@ func (sp *Super) heldEntryLocked(id string) *Entry {
 	return e
 }
 
+func (sp *Super) peekHeldEntryLocked(id string) *Entry {
+	if e, ok := sp.heldCache[id]; ok {
+		return e
+	}
+	e, _ := sp.entryLocked(id)
+	if !askEntry(e) {
+		return nil
+	}
+	return e
+}
+
 func (sp *Super) heldLocked(id string) bool {
 	return slices.Contains(sp.st.Held, id)
 }
 
 // nextHeldLocked computes the next Held slice and dropped IDs for a candidate
 // dismissed map without mutating in-memory state.
-func (sp *Super) nextHeldLocked(now time.Time, dismissed map[string]bool) (keep, drop []string) {
+func (sp *Super) nextHeldLocked(now time.Time, dismissed map[string]bool, lookup func(string) *Entry) (keep, drop []string) {
 	seen, quoted := map[string]bool{}, sp.quotesLocked()
 	for _, id := range sp.st.Held {
-		if e := sp.heldEntryLocked(id); e != nil && !seen[id] && sp.heldWaitsWithDismissedLocked(e, now, quoted, dismissed) {
+		if e := lookup(id); e != nil && !seen[id] && sp.heldWaitsWithDismissedLocked(e, now, quoted, dismissed) {
 			keep, seen[id] = append(keep, id), true
 		} else {
 			drop = append(drop, id)
@@ -124,7 +135,7 @@ func (sp *Super) nextHeldLocked(now time.Time, dismissed map[string]bool) (keep,
 // holdPendingLocked runs before the entries are trimmed: the messages about
 // to go that still wait are held, and held ones answered since are let go.
 func (sp *Super) holdPendingLocked(now time.Time) {
-	keep, drop := sp.nextHeldLocked(now, sp.st.Dismissed)
+	keep, drop := sp.nextHeldLocked(now, sp.st.Dismissed, sp.heldEntryLocked)
 	for _, id := range drop {
 		delete(sp.heldCache, id)
 	}
