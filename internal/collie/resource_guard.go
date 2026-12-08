@@ -110,7 +110,9 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 	recvAt := sp.now()
 	if !ok {
 		sp.resGuard.mu.Lock()
-		sp.resGuard.entryLocked(m.ID).recordSampleFailure(recvAt, staleTTL)
+		st := sp.resGuard.entryLocked(m.ID)
+		st.recordSampleFailure(recvAt, staleTTL)
+		st.lastAttemptAt = now
 		sp.resGuard.mu.Unlock()
 		return
 	}
@@ -121,6 +123,7 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 	sp.resGuard.mu.Lock()
 	st := sp.resGuard.entryLocked(m.ID)
 	prevLvl, curLvl, changed := st.recordSample(sample, recvAt, warnPctEnv, staleTTL)
+	st.lastAttemptAt = now
 	seq, reason := st.transitionSeq, st.reason
 	needRSS := curLvl >= guardLevelWarning || st.lastRSSCheck.IsZero() || now.Sub(st.lastRSSCheck) >= rssInt
 	if needRSS {
