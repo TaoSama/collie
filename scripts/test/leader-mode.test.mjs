@@ -39,15 +39,15 @@ test("Leader history stays out of the active task group and keeps aggregate coun
 
 test("Leader chat cards render structured header, semantic status tones, and localized off notice", () => {
   const shared = panelFixture([
-    { id: "r1", state: "ready", primitive: "/goal", machine_name: "devbox", alias: "codex62", title: "inspect leader syntax", pane: "w1:p1" },
-    { id: "r2", state: "failed", primitive: "/goal", machine_name: "mac-mini", title: "build archive" },
-    { id: "r3", state: "completed", primitive: "/ultracode", machine_name: "devbox", title: "audit alerts", child_counts: { completed: 2, total: 2 } },
-    { id: "r4", state: "waiting_human", primitive: "/loop", machine_name: "hub", title: "confirm restart", decision: "e-dec" },
+    { id: "r1", state: "ready", primitive: "/goal", machine_name: "sample-host", alias: "sample-agent", title: "inspect leader syntax", pane: "w1:p1" },
+    { id: "r2", state: "failed", primitive: "/goal", machine_name: "remote-host", title: "build archive" },
+    { id: "r3", state: "completed", primitive: "/ultracode", machine_name: "sample-host", title: "audit alerts", child_counts: { completed: 2, total: 2 } },
+    { id: "r4", state: "waiting_human", primitive: "/loop", machine_name: "worker-host", title: "confirm restart", decision: "e-dec" },
   ]);
   const ready = shared.leaderCardHTML({ id: "e1", tone: "leader", ref: "r1" });
   assert.match(ready, /data-state="ready"/);
   assert.match(ready, /class="leader-cmd">\/goal<\/span>/);
-  assert.match(ready, /class="leader-target">devbox · codex62<\/span>/);
+  assert.match(ready, /class="leader-target" title="sample-host · sample-agent">sample-host · sample-agent<\/span>/);
   assert.match(ready, /class="leader-title">inspect leader syntax<\/strong>/);
   assert.match(ready, /class="tp-st work"><span class="dot working"><\/span>等待会话就绪<\/span>/);
   assert.match(ready, /href="#\/p\/w1%3Ap1"/);

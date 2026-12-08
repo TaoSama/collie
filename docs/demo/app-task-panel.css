@@ -260,20 +260,26 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 }
 .leader-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
+  gap: 6px 8px;
   min-width: 0;
+}
+.leader-head:has(.leader-count) {
+  flex-wrap: wrap;
 }
 .leader-route {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 .leader-cmd {
+  flex: none;
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -291,11 +297,18 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   color: var(--t-meta);
   overflow-wrap: anywhere;
 }
+.leader-head .leader-target {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+}
 .leader-tail {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: 6px;
+  flex: none;
   margin-inline-start: auto;
   min-width: 0;
 }
@@ -463,7 +476,7 @@ li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .leader-detail-head { display: flex; align-items: center; padding-inline: 0; }
   .leader-detail-controls, .leader-detail-heading { display: contents; }
-  .leader-detail-head .icon-btn { width: 44px; height: 44px; }
+  .leader-detail-head .icon-btn[data-leader-back] { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .leader-progress > summary { min-height: 44px; padding: 12px 14px; }
   .leader-progress-body { padding: 12px 14px 14px; }
   .leader-progress-body .tp-actions .btn,
@@ -472,6 +485,7 @@ li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border
   .leader-step { min-height: 44px; padding: 9px 12px; }
 }
 @media (pointer: coarse) {
+  .leader-detail-head .icon-btn[data-leader-back] { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .leader-progress > summary { min-height: 44px; }
   .leader-progress-body .tp-actions .btn,
   .leader-off .tp-actions .btn,

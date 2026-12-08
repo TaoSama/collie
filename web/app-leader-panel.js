@@ -27,7 +27,7 @@ collieApp.register(function* (shared) {
   const routeHTML = (run) => {
     const cmd = run.primitive ? `<span class="leader-cmd">${esc(run.primitive)}</span>` : "";
     const target = [run.machine_name, run.alias].filter(Boolean).map(esc).join(" · ");
-    return `${cmd}${target ? `<span class="leader-target">${target}</span>` : ""}`;
+    return `${cmd}${target ? `<span class="leader-target" title="${target}">${target}</span>` : ""}`;
   };
   const session = (run) => run.pane ? `<a class="btn small" href="#/p/${encodeURIComponent(run.pane)}">${esc(globalThis.CollieI18n?.t("leader.viewSession") ?? "查看会话")}</a>` : "";
   const stoppable = (run) => !["stopped", "stopping"].includes(run.state);
