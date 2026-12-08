@@ -74,7 +74,13 @@ func deleteThreadRows(tx *sql.Tx, id string) ([]string, []OutboxItem, error) {
 		}
 		entries = append(entries, entryID)
 	}
-	return entries, outbox, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if _, err := deleteSearchDocsByThread(tx, id, entries); err != nil {
+		return nil, nil, err
+	}
+	return entries, outbox, nil
 }
 
 func removeDeletedWorkerLinks(tx *sql.Tx, workers map[string]bool) error {
@@ -96,6 +102,11 @@ func removeDeletedWorkerLinks(tx *sql.Tx, workers map[string]bool) error {
 			WHERE EXISTS (SELECT 1 FROM json_each(threads.data, '$.subscribers') WHERE value IN ` + removed + `)`,
 	} {
 		if _, err := tx.Exec(statement, sql.Named("names", string(names))); err != nil {
+			return err
+		}
+	}
+	for name := range workers {
+		if err := deleteSearchDoc(tx, "worker:"+name); err != nil {
 			return err
 		}
 	}

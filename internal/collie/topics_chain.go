@@ -270,12 +270,19 @@ func (sp *Super) fileQuotedLocked(named string, re *Quote, reID ...string) {
 		}
 	}
 	if len(dbUpdated) > 0 && sp.db != nil {
+		pinned := sp.pinnedSetLocked()
 		if tx, err := sp.db.Begin(); err == nil {
 			ok := true
 			for _, u := range dbUpdated {
 				if writeEntry(tx, u) != nil {
 					ok = false
 					break
+				}
+				if searchEntryIndexable(u) {
+					if upsertSearchDoc(tx, searchDocForEntry(u, pinned)) != nil {
+						ok = false
+						break
+					}
 				}
 			}
 			if ok {

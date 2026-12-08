@@ -172,18 +172,25 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last})
 }
 
-// superSearch searches conversation history and optionally matches main-chat workers.
+// superSearch searches the unified FTS5 index and preserves legacy workers=1
+// task matching for main-chat search.
 func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
-	thread := r.URL.Query().Get("thread")
+	if !s.authorizeSuperSearch(w, r) {
+		return
+	}
+	query := r.URL.Query()
+	q := query.Get("q")
+	thread := query.Get("thread")
+	scope := query.Get("scope")
+	cursor := query.Get("cursor")
 	limit := defaultSearchLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	result := s.sup.Search(thread, q, limit)
-	if r.URL.Query().Get("workers") == "1" && (thread == "" || thread == mainThread) && result.Query != "" {
+	result := s.sup.SearchScoped(thread, q, limit, scope, cursor)
+	if query.Get("workers") == "1" && normalizeSearchScope(scope) == searchScopeChat && (thread == "" || thread == mainThread) && result.Query != "" {
 		result.Workers = s.searchWorkerTasks(result.Query)
 	}
 	writeJSON(w, 200, result)

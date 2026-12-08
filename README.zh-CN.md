@@ -191,6 +191,7 @@ collie subscribe [--off] <worker> <thread>                                # 将�
 collie stop <worker>                                                      # 停止 worker
 collie show <id>                                                          # 取回超过 700 字被折叠的正文
 collie list                                                               # 查看 worker、电脑、线程与定时器
+collie search [--scope S] [--limit 10] [--thread T] [--json] <query>      # 检索历史对话、worker、主题、记忆与文件
 collie task list | start|progress|review|wait|resolve|close <slug> [参数] # 有证据的任务督办与状态流转
 collie timer add [--thread T] [--to worker] "<时间表达式>" "内容"         # 添加周期或一次性定时
 collie timer ls | rm <id>                                                 # 查看或删除定时任务

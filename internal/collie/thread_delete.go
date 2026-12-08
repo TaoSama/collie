@@ -264,6 +264,10 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	for name := range workers {
 		delete(sp.st.Workers, name)
 		delete(sp.noAgent, name)
+		delete(sp.searchHashes, "worker:"+name)
+	}
+	for id := range threads {
+		delete(sp.searchHashes, "topic:thread:"+id)
 	}
 	for _, task := range sp.st.TaskFollowups {
 		if workers[task.Worker] {
@@ -274,6 +278,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		delete(sp.st.Dismissed, id)
 		delete(sp.heldCache, id)
 		delete(sp.pinnedCache, id)
+		delete(sp.searchHashes, "entry:"+id)
 	}
 	isRemoved := func(id string) bool { return entryIDs[id] }
 	sp.st.Held = slices.DeleteFunc(sp.st.Held, isRemoved)
