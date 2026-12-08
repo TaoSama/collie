@@ -7,19 +7,9 @@ function createFakeTimers() {
   let nextId = 1;
   const timers = new Map();
   return {
-    setTimeout(fn, ms) {
-      const id = nextId++;
-      timers.set(id, { fn, ms });
-      return id;
-    },
-    clearTimeout(id) {
-      timers.delete(id);
-    },
-    fireAll() {
-      const list = [...timers.entries()];
-      timers.clear();
-      for (const [, t] of list) t.fn();
-    },
+    setTimeout(fn, ms) { const id = nextId++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    fireAll() { const list = [...timers.entries()]; timers.clear(); for (const [, t] of list) t.fn(); },
     get size() { return timers.size; },
   };
 }
@@ -57,18 +47,9 @@ function loadHeaderStatusTab({
   };
 
   const store = {
-    get(k, d) {
-      if (!storage.has(k)) return d;
-      try { return JSON.parse(storage.get(k)); } catch { return d; }
-    },
-    set(k, v) {
-      storage.set(k, JSON.stringify(v));
-      emitStorage("collie." + k);
-    },
-    del(k) {
-      storage.delete(k);
-      emitStorage("collie." + k);
-    },
+    get(k, d) { if (!storage.has(k)) return d; try { return JSON.parse(storage.get(k)); } catch { return d; } },
+    set(k, v) { storage.set(k, JSON.stringify(v)); emitStorage("collie." + k); },
+    del(k) { storage.delete(k); emitStorage("collie." + k); },
   };
 
   const shared = {
@@ -85,21 +66,11 @@ function loadHeaderStatusTab({
   }
 
   class FakeBroadcastChannel {
-    constructor(name) {
-      this.name = name;
-      this.handlers = [];
-      if (bus) bus.push(this);
-    }
-    addEventListener(type, fn) {
-      if (type === "message") this.handlers.push(fn);
-    }
+    constructor(name) { this.name = name; this.handlers = []; if (bus) bus.push(this); }
+    addEventListener(type, fn) { if (type === "message") this.handlers.push(fn); }
     postMessage(data) {
       if (!bus) return;
-      for (const peer of bus) {
-        if (peer !== this && peer.name === this.name) {
-          for (const fn of peer.handlers) fn({ data });
-        }
-      }
+      for (const peer of bus) if (peer !== this && peer.name === this.name) for (const fn of peer.handlers) fn({ data });
     }
   }
 
@@ -170,27 +141,13 @@ function loadHeaderStatusTab({
 }
 
 const SAMPLE_USAGE_SLOT = {
-  id: "usage",
-  name: "订阅用量",
-  state: "ok",
+  id: "usage", name: "订阅用量", state: "ok",
   status: {
-    title: "订阅用量",
-    compact: "Claude · 5H 82% · 7D 90%",
-    subline: "5H 82% · 7D 90%",
-    items: [
-      { label: "Claude", value: "" },
-      { label: "5H", value: "82%", percent: 82 },
-      { label: "7D", value: "90%", percent: 90 },
-    ],
+    title: "订阅用量", compact: "Claude · 5H 82% · 7D 90%", subline: "5H 82% · 7D 90%",
+    items: [{ label: "Claude", value: "" }, { label: "5H", value: "82%", percent: 82 }, { label: "7D", value: "90%", percent: 90 }],
     sections: [{
       title: "订阅额度",
-      rows: [{
-        label: "Claude",
-        meters: [
-          { label: "5H", value: "剩 82%", percent: 82 },
-          { label: "7D", value: "剩 90%", percent: 90 },
-        ],
-      }],
+      rows: [{ label: "Claude", meters: [{ label: "5H", value: "剩 82%", percent: 82 }, { label: "7D", value: "剩 90%", percent: 90 }] }],
     }],
   },
 };
@@ -253,6 +210,47 @@ for (const enableBroadcast of [true, false]) {
     await tabB.exports.fetchHeaderStatus({ fresh: true });
     assert.equal(sharedStorage.has("header-status-cache"), true);
   });
+
+  test(`R1#1 concurrent login+pair completing out of order still invalidates Tab 3 old-cookie fetch in ${enableBroadcast ? "BroadcastChannel" : "storage-only"} mode`, async () => {
+    const now = 1_760_000_000_000;
+    const sharedStorage = new Map();
+    const storagePeers = [];
+    const bus = [];
+
+    const tab1 = loadHeaderStatusTab({ storage: sharedStorage, storagePeers, bus, enableBroadcast, nowFn: () => now, api: async () => ({ slots: [] }) });
+    const tab2 = loadHeaderStatusTab({ storage: sharedStorage, storagePeers, bus, enableBroadcast, nowFn: () => now, api: async () => ({ slots: [] }) });
+    let resolveTab3;
+    const tab3 = loadHeaderStatusTab({
+      storage: sharedStorage, storagePeers, bus, enableBroadcast, nowFn: () => now,
+      api: () => new Promise((r) => { resolveTab3 = r; }),
+    });
+
+    // Tab 1 starts login; Tab 2 starts pair concurrently.
+    const swLogin = tab1.exports.beginHeaderStatusAuthSwitch();
+    const swPair = tab2.exports.beginHeaderStatusAuthSwitch();
+
+    // Tab 2 (pair) finishes FIRST; Tab 1 (login) is still pending!
+    tab2.exports.endHeaderStatusAuthSwitch(swPair);
+    const genAfterPair = tab1.shared.hsCache.readAuthGen(tab1.shared.store);
+
+    // Tab 3 fires usage fetch with pair cookie while Tab 1 login is still in flight.
+    const tab3Fetch = tab3.exports.fetchHeaderStatus({ fresh: true });
+
+    // Tab 1 (login) finishes LAST (overwriting browser cookie): MUST bump authGen!
+    tab1.exports.endHeaderStatusAuthSwitch(swLogin);
+    assert.notEqual(tab1.shared.hsCache.readAuthGen(tab1.shared.store), genAfterPair);
+
+    // Tab 3's response resolves -> MUST be dropped and NOT persisted.
+    resolveTab3({ slots: [SAMPLE_USAGE_SLOT] });
+    await tab3Fetch;
+    assert.equal(sharedStorage.has("header-status-cache"), false);
+    assert.equal(tab3.exports.hdrStatus.slots.length, 0);
+
+    // Tab 4 cold-boots with hanging fetch -> zero leaked old quota.
+    const tab4 = loadHeaderStatusTab({ storage: sharedStorage, storagePeers, bus, enableBroadcast, nowFn: () => now, api: () => new Promise(() => {}) });
+    tab4.exports.fetchHeaderStatus();
+    assert.equal(tab4.exports.hdrStatus.slots.length, 0);
+  });
 }
 
 test("P1#4 hanging fetch past 30m TTL evicts localStorage, memory, and open drawer via visibilitychange and TTL timer", () => {
@@ -265,11 +263,7 @@ test("P1#4 hanging fetch past 30m TTL evicts localStorage, memory, and open draw
 
   // Subcase A: visibilitychange at +32m while fetch is still hanging.
   const storageA = seedStorage();
-  const envA = loadHeaderStatusTab({
-    storage: storageA,
-    nowFn: () => now,
-    api: () => new Promise(() => {}),
-  });
+  const envA = loadHeaderStatusTab({ storage: storageA, nowFn: () => now, api: () => new Promise(() => {}) });
   envA.exports.fetchHeaderStatus();
   envA.exports.hdrStatus.openId = "usage";
   envA.exports.renderHeaderStatus();
@@ -284,14 +278,9 @@ test("P1#4 hanging fetch past 30m TTL evicts localStorage, memory, and open draw
   assert.equal(envA.lastRenderedHTML.includes("82%"), false);
   assert.equal(envA.lastRenderedHTML.includes("90%"), false);
 
-  // Subcase B: scheduled TTL timer fires at +30m01s even without visibilitychange.
   now = savedAt + 29 * 60_000;
   const storageB = seedStorage();
-  const envB = loadHeaderStatusTab({
-    storage: storageB,
-    nowFn: () => now,
-    api: () => new Promise(() => {}),
-  });
+  const envB = loadHeaderStatusTab({ storage: storageB, nowFn: () => now, api: () => new Promise(() => {}) });
   envB.exports.fetchHeaderStatus();
   envB.exports.hdrStatus.openId = "usage";
   envB.exports.renderHeaderStatus();
@@ -305,28 +294,65 @@ test("P1#4 hanging fetch past 30m TTL evicts localStorage, memory, and open draw
   assert.equal(envB.lastRenderedHTML.includes("82%"), false);
 });
 
+test("R1#4 Tab A local TTL expiry evicts only Tab A and preserves Tab B freshly refreshed shared cache", async () => {
+  const savedAt = 1_760_000_000_000;
+  let now = savedAt + 29 * 60_000;
+  const freshSlot = {
+    ...SAMPLE_USAGE_SLOT,
+    status: {
+      ...SAMPLE_USAGE_SLOT.status,
+      compact: "Claude · 5H 86% · 7D 91%",
+      items: [{ label: "Claude", value: "" }, { label: "5H", value: "86%", percent: 86 }],
+      sections: [{ title: "订阅额度", rows: [{ label: "Claude", meters: [{ label: "5H", value: "剩 86%", percent: 86 }] }] }],
+    },
+  };
+  const sharedStorage = new Map([[
+    "header-status-cache",
+    JSON.stringify({ v: 2, authGen: "0", savedAt, slot: SAMPLE_USAGE_SLOT }),
+  ]]);
+
+  const tabA = loadHeaderStatusTab({ storage: sharedStorage, nowFn: () => now, api: () => new Promise(() => {}) });
+  tabA.exports.fetchHeaderStatus();
+  tabA.exports.hdrStatus.openId = "usage";
+  tabA.exports.renderHeaderStatus();
+  assert.equal(tabA.lastRenderedHTML.includes("82%"), true);
+
+  // Tab B refreshes and persists fresh 86% at +29m30s.
+  now = savedAt + 29 * 60_000 + 30_000;
+  const tabB = loadHeaderStatusTab({ storage: sharedStorage, nowFn: () => now, api: async () => ({ slots: [freshSlot] }) });
+  await tabB.exports.fetchHeaderStatus({ fresh: true });
+  assert.equal(sharedStorage.get("header-status-cache").includes("86%"), true);
+
+  // Advance past Tab A's 30m TTL (+32m): Tab A evicts its own drawer, but shared 86% stays!
+  now = savedAt + 32 * 60_000;
+  tabA.triggerVisibility("visible");
+  assert.equal(tabA.exports.hdrStatus.slots[0].state, "error");
+  assert.equal(tabA.lastRenderedHTML.includes("82%"), false);
+  assert.equal(sharedStorage.has("header-status-cache"), true);
+  assert.equal(sharedStorage.get("header-status-cache").includes("86%"), true);
+
+  // Tab C cold-boots with hanging fetch and hydrates Tab B's fresh 86%.
+  const tabC = loadHeaderStatusTab({ storage: sharedStorage, nowFn: () => now, api: () => new Promise(() => {}) });
+  tabC.exports.fetchHeaderStatus();
+  tabC.exports.hdrStatus.openId = "usage";
+  tabC.exports.renderHeaderStatus();
+  assert.equal(tabC.lastRenderedHTML.includes("86%"), true);
+});
+
 test("P1#5 browser cache strips account email sublabels while live view still renders them", async () => {
   const now = 1_760_000_000_000;
   const email = "alice.secret@example.com";
-  const slotWithEmail = {
+    const slotWithEmail = {
     ...SAMPLE_USAGE_SLOT,
     status: {
       ...SAMPLE_USAGE_SLOT.status,
       sections: [
         ...SAMPLE_USAGE_SLOT.status.sections,
         {
-          title: "node-m",
-          icon: "machine",
+          title: "node-m", icon: "machine",
           rows: [
-            {
-              label: "Claude",
-              sublabel: email,
-              value: "12k tok",
-            },
-            {
-              label: "Group",
-              folded_rows: [{ label: "Nested", sublabel: email, value: "1k tok" }],
-            },
+            { label: "Claude", sublabel: email, value: "12k tok" },
+            { label: "Group", folded_rows: [{ label: "Nested", sublabel: email, value: "1k tok" }] },
           ],
         },
       ],
@@ -334,51 +360,38 @@ test("P1#5 browser cache strips account email sublabels while live view still re
   };
 
   const storage = new Map();
-  const env = loadHeaderStatusTab({
-    storage,
-    nowFn: () => now,
-    api: async () => ({ slots: [slotWithEmail] }),
-  });
+  const env = loadHeaderStatusTab({ storage, nowFn: () => now, api: async () => ({ slots: [slotWithEmail] }) });
   await env.exports.fetchHeaderStatus({ fresh: true });
   env.exports.hdrStatus.openId = "usage";
   env.exports.renderHeaderStatus();
-
-  // Live view keeps email visible.
   assert.equal(env.lastRenderedHTML.includes(email), true);
 
-  // Persisted localStorage snapshot MUST NOT contain email.
   const persistedRaw = storage.get("header-status-cache");
   assert.equal(typeof persistedRaw, "string");
   assert.equal(persistedRaw.includes(email), false);
   assert.equal(persistedRaw.includes("82%"), true);
 
-  // Legacy localStorage payload with sublabel is also sanitized on cold hydration.
-  const legacyStorage = new Map([[
-    "header-status-cache",
-    JSON.stringify({ v: 2, authGen: "0", savedAt: now, slot: slotWithEmail }),
-  ]]);
-  const envLegacy = loadHeaderStatusTab({
-    storage: legacyStorage,
-    nowFn: () => now,
-    api: () => new Promise(() => {}),
-  });
+  const legacyStorage = new Map([["header-status-cache", JSON.stringify({ v: 2, authGen: "0", savedAt: now, slot: slotWithEmail })]]);
+  const envLegacy = loadHeaderStatusTab({ storage: legacyStorage, nowFn: () => now, api: () => new Promise(() => {}) });
   envLegacy.exports.fetchHeaderStatus();
   envLegacy.exports.hdrStatus.openId = "usage";
   envLegacy.exports.renderHeaderStatus();
   assert.equal(envLegacy.lastRenderedHTML.includes(email), false);
   assert.equal(envLegacy.lastRenderedHTML.includes("82%"), true);
+  const migratedRaw = legacyStorage.get("header-status-cache");
+  assert.equal(typeof migratedRaw, "string");
+  assert.equal(migratedRaw.includes(email), false);
+  const migratedObj = JSON.parse(migratedRaw);
+  assert.equal(migratedObj.authGen, "0");
+  assert.equal(migratedObj.savedAt, now);
 });
 
 test("P1#6 English desktop and mobile drawers localize monthly and boost partial-cache labels with zero Chinese", async () => {
   const now = 1_760_000_000_000;
   const codexMonthlySlot = {
-    id: "usage",
-    name: "订阅用量",
-    state: "ok",
+    id: "usage", name: "订阅用量", state: "ok",
     status: {
-      title: "订阅用量",
-      compact: "Codex · 5H 85% · 月 60% · 部分缓存",
-      subline: "5H 85% · 月 60% · 部分缓存",
+      title: "订阅用量", compact: "Codex · 5H 85% · 月 60% · 部分缓存", subline: "5H 85% · 月 60% · 部分缓存",
       items: [
         { label: "Codex", value: "" },
         { label: "5H", value: "85%", percent: 85, tooltip: "Codex 5H：剩余 85%（已用 15%）" },
@@ -387,13 +400,9 @@ test("P1#6 English desktop and mobile drawers localize monthly and boost partial
       sections: [{
         title: "订阅额度",
         rows: [{
-          label: "Codex",
-          badges: [{ text: "Pro" }, { text: "可用", tone: "ok" }, { text: "部分缓存", tone: "muted" }],
+          label: "Codex", badges: [{ text: "Pro" }, { text: "可用", tone: "ok" }, { text: "部分缓存", tone: "muted" }],
           detail: "部分窗口使用缓存（月 4h 前）",
-          meters: [
-            { label: "5H", value: "剩 85%", percent: 85 },
-            { label: "月", value: "剩 60%", sub: "缓存 4h 前", percent: 60 },
-          ],
+          meters: [{ label: "5H", value: "剩 85%", percent: 85 }, { label: "月", value: "剩 60%", sub: "缓存 4h 前", percent: 60 }],
         }],
       }],
     },

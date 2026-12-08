@@ -83,8 +83,45 @@ func buildLocalProxyURL(host, port string) *url.URL {
 	return u
 }
 
-func keychainExitState(err error) subUsageCredState {
-	return darwinKeychainExitState(err)
+const darwinSecItemStatusJXA = `ObjC.import("Foundation");
+ObjC.import("Security");
+function run(argv) {
+  var q = $.NSMutableDictionary.alloc.init;
+  q.setObjectForKey($.kSecClassGenericPassword || $("genp"), $.kSecClass || $("class"));
+  q.setObjectForKey($(argv[0]), $.kSecAttrService || $("svce"));
+  if (argv.length > 1 && argv[1]) {
+    q.setObjectForKey($(argv[1]), $.kSecAttrAccount || $("acct"));
+  }
+  q.setObjectForKey($.kSecMatchLimitOne || $("m_LimitOne"), $.kSecMatchLimit || $("m_Limit"));
+  q.setObjectForKey($.kCFBooleanTrue, $.kSecReturnAttributes || $("r_Attributes"));
+  var out = Ref();
+  return String($.SecItemCopyMatching(q, out));
+}`
+
+func probeDarwinKeychainOSStatus(ctx context.Context, service, account string) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	args := []string{"-l", "JavaScript", "-e", darwinSecItemStatusJXA, "--", service}
+	if account != "" {
+		args = append(args, account)
+	}
+	out, err := exec.CommandContext(cctx, "/usr/bin/osascript", args...).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(out)))
+}
+
+func keychainExitState(ctx context.Context, service, account string, err error) subUsageCredState {
+	return darwinKeychainExitState(err, func() (int, error) {
+		return probeDarwinKeychainOSStatus(ctx, service, account)
+	})
 }
 
 // readLocalKeychainSecret reads a generic password from macOS Keychain.
@@ -102,7 +139,10 @@ func readLocalKeychainAccountSecret(ctx context.Context, service, account string
 }
 
 func readLocalKeychainAccountSecretStatus(ctx context.Context, service, account string) ([]byte, subUsageCredState) {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		return nil, credFailed
 	}
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -114,7 +154,7 @@ func readLocalKeychainAccountSecretStatus(ctx context.Context, service, account 
 	args = append(args, "-w")
 	out, err := exec.CommandContext(cctx, "/usr/bin/security", args...).Output()
 	if err != nil {
-		return nil, keychainExitState(err)
+		return nil, keychainExitState(ctx, service, account, err)
 	}
 	trimmed := strings.TrimSpace(string(out))
 	if trimmed == "" {
@@ -131,7 +171,10 @@ func readLocalKeychainMeta(ctx context.Context, service, account string) (keycha
 }
 
 func readLocalKeychainMetaStatus(ctx context.Context, service, account string) (keychainMeta, subUsageCredState) {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		return keychainMeta{}, credFailed
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -142,7 +185,7 @@ func readLocalKeychainMetaStatus(ctx context.Context, service, account string) (
 	}
 	out, err := exec.CommandContext(cctx, "/usr/bin/security", args...).Output()
 	if err != nil {
-		return keychainMeta{}, keychainExitState(err)
+		return keychainMeta{}, keychainExitState(ctx, service, account, err)
 	}
 	return parseKeychainMetaOutput(string(out)), credOK
 }

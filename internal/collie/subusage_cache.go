@@ -56,11 +56,11 @@ func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
 	}
 
 	u.storeMu.Lock()
-	defer u.storeMu.Unlock()
 
 	u.mu.Lock()
 	if u.cacheLoaded {
 		u.mu.Unlock()
+		u.storeMu.Unlock()
 		return
 	}
 	u.mu.Unlock()
@@ -81,9 +81,13 @@ func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
 		}
 	}
 
+	migrated := false
 	u.mu.Lock()
 	u.cacheLoaded = true
 	for key, item := range parsed.Entries {
+		if strings.TrimSpace(item.Account.Email) != "" {
+			migrated = true
+		}
 		if !isValidPersistedSubAccount(item.Account, item.SavedAt, now) {
 			continue
 		}
@@ -111,7 +115,14 @@ func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
 		}
 		cur.machines = normalizeMachineIDs(item.Machines, mid)
 	}
+	if migrated {
+		u.markCacheDirtyLocked()
+	}
 	u.mu.Unlock()
+	u.storeMu.Unlock()
+	if migrated {
+		u.persistCache(now)
+	}
 }
 
 func (u *subUsageHub) persistCache(now time.Time) bool {
