@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,17 +63,22 @@ type extStartHeader struct {
 	HostCapabilities []string       `json:"host_capabilities,omitempty"`
 	// Proxy: its own proxy, ExtSetting.Proxy (ext_proxy.go).
 	Proxy string `json:"proxy,omitempty"`
+	// MemoryLimitMB optionally overrides the default soft memory limit (0: default, -1: off).
+	MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
 	// Purge: stop it and delete its folder on this computer, then answer
 	// "purged" and close (uninstalling).
 	Purge bool `json:"purge,omitempty"`
 }
 
 type extProcState struct {
-	State string   `json:"state"`
-	Error string   `json:"error,omitempty"`
-	PID   int      `json:"pid,omitempty"`
-	Since string   `json:"since,omitempty"`
-	Logs  []string `json:"logs,omitempty"`
+	State     string            `json:"state"`
+	Error     string            `json:"error,omitempty"`
+	PID       int               `json:"pid,omitempty"`
+	Since     string            `json:"since,omitempty"`
+	Logs      []string          `json:"logs,omitempty"`
+	Paused    bool              `json:"paused,omitempty"`
+	Isolation *extIsolationInfo `json:"isolation,omitempty"`
+	LastCrash *extCrashRef      `json:"last_crash,omitempty"`
 }
 
 type extProcs struct {
@@ -105,28 +111,40 @@ type extProc struct {
 
 	statePush sync.Mutex // orders state snapshots as they go on the wire
 
-	mu       sync.Mutex
-	hub      *lineWriter         // nil while no hub is attached
-	inflight map[string]struct{} // program->hub request IDs awaiting hub's reply
-	detached time.Time
-	state    extProcState
-	prog     *lineWriter // the program's stdin, while it runs
-	own      map[string]chan extproto.Frame
-	next     int
-	logs     []string
-	logsSent bool // a push of new log lines is on its way
-	quit     chan struct{}
-	done     chan struct{}
-	stopOnce sync.Once
+	mu           sync.Mutex
+	hub          *lineWriter         // nil while no hub is attached
+	inflight     map[string]struct{} // program->hub request IDs awaiting hub's reply
+	detached     time.Time
+	state        extProcState
+	isolation    extIsolationInfo
+	lastCrash    *extCrashRef
+	lastRSSBytes uint64
+	peakRSSBytes uint64
+	prog         *lineWriter // the program's stdin, while it runs
+	own          map[string]chan extproto.Frame
+	next         int
+	logs         []string
+	logsSent     bool // a push of new log lines is on its way
+	quit         chan struct{}
+	done         chan struct{}
+	stopOnce     sync.Once
+
+	// Supervision state and optional timing overrides (used only by run/tests).
+	oomCircuit     extOOMCircuit
+	backoffFirst   time.Duration
+	backoffMost    time.Duration
+	recoveredAfter time.Duration
+	memSampleEvery time.Duration
 }
 
 func extKey(h extStartHeader) string {
 	b, _ := json.Marshal(struct {
-		M            *ExtManifest
-		C            map[string]any
-		Capabilities []string `json:",omitempty"`
-		Proxy        string   `json:",omitempty"` // a new proxy, a new environment
-	}{h.Manifest, h.Config, h.HostCapabilities, h.Proxy})
+		M             *ExtManifest
+		C             map[string]any
+		Capabilities  []string `json:",omitempty"`
+		Proxy         string   `json:",omitempty"` // a new proxy, a new environment
+		MemoryLimitMB int      `json:",omitempty"`
+	}{h.Manifest, h.Config, h.HostCapabilities, h.Proxy, h.MemoryLimitMB})
 	return sha256Hex(b)
 }
 
@@ -277,6 +295,31 @@ func (ps *extProcs) remove(p *extProc) {
 	ps.mu.Unlock()
 }
 
+// memSummaries returns a lock-safe snapshot of active extension RSS counters
+// for host high-memory diagnostics.
+func (ps *extProcs) memSummaries() []extProcMemSummary {
+	ps.mu.Lock()
+	list := make([]*extProc, 0, len(ps.byID))
+	for _, p := range ps.byID {
+		list = append(list, p)
+	}
+	ps.mu.Unlock()
+	out := make([]extProcMemSummary, 0, len(list))
+	for _, p := range list {
+		p.mu.Lock()
+		out = append(out, extProcMemSummary{
+			ID:           p.id,
+			State:        p.state.State,
+			PID:          p.state.PID,
+			LastRSSBytes: p.lastRSSBytes,
+			PeakRSSBytes: p.peakRSSBytes,
+		})
+		p.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
 func stateFrame(st extProcState) extproto.Frame {
 	b, _ := json.Marshal(st)
 	return extproto.Frame{Event: "$proc.state", Params: b}
@@ -285,6 +328,22 @@ func stateFrame(st extProcState) extproto.Frame {
 func (p *extProc) stateLocked() extProcState {
 	st := p.state
 	st.Logs = append([]string(nil), p.logs...)
+	if p.isolation.ProcessGroup != 0 || p.isolation.GoMemLimit != "" || p.isolation.OOMScoreAdj != nil || p.isolation.OOMNote != "" {
+		iso := p.isolation
+		if iso.OOMScoreAdj != nil {
+			v := *iso.OOMScoreAdj
+			iso.OOMScoreAdj = &v
+		}
+		st.Isolation = &iso
+	}
+	if p.lastCrash != nil {
+		cp := *p.lastCrash
+		if cp.ExitCode != nil {
+			v := *cp.ExitCode
+			cp.ExitCode = &v
+		}
+		st.LastCrash = &cp
+	}
 	return st
 }
 
@@ -294,6 +353,24 @@ func (p *extProc) setState(state, errText string, pid int) {
 	hub := p.hub
 	p.mu.Unlock()
 	p.sendState(hub)
+}
+
+func (p *extProc) setStatePaused(errText string) {
+	p.mu.Lock()
+	p.state = extProcState{State: extFailed, Error: errText, Paused: true, Since: time.Now().Format(time.RFC3339)}
+	hub := p.hub
+	p.mu.Unlock()
+	p.sendState(hub)
+}
+
+func (p *extProc) appendLogLine(line string) {
+	line = clip(line, 4096)
+	p.mu.Lock()
+	p.logs = append(p.logs, line)
+	if n := len(p.logs); n > extLogLines {
+		p.logs = p.logs[n-extLogLines:]
+	}
+	p.mu.Unlock()
 }
 
 // Take the snapshot after acquiring the send lock so an attach or log push
@@ -435,13 +512,26 @@ func (p *extProc) shutdown() {
 }
 
 // run keeps the program going until shutdown: install, start, handshake,
-// ping; after an exit start it again with backoff.
+// ping; after an exit start it again with backoff, or pause auto-restart when
+// repeated suspected OOM exits trip the circuit breaker.
 func (p *extProc) run(ps *extProcs) {
 	defer close(p.done)
-	backoff := extBackoffFirst
+	backoffFirst := p.backoffFirst
+	if backoffFirst <= 0 {
+		backoffFirst = extBackoffFirst
+	}
+	backoffMost := p.backoffMost
+	if backoffMost <= 0 {
+		backoffMost = extBackoffMost
+	}
+	recoveredAfter := p.recoveredAfter
+	if recoveredAfter <= 0 {
+		recoveredAfter = extRecovered
+	}
+	backoff := backoffFirst
 	for {
 		started := time.Now()
-		err := p.once()
+		snap, err := p.once()
 		select {
 		case <-p.quit:
 			p.setState(extStopped, "", 0)
@@ -452,9 +542,51 @@ func (p *extProc) run(ps *extProcs) {
 		if err != nil {
 			msg = err.Error()
 		}
+		tripped := false
+		if snap != nil {
+			if snap.SuspectedOOM {
+				recent, trip := p.oomCircuit.record(time.Now())
+				snap.OOMRecentCount = recent
+				snap.CircuitTripped = trip
+				tripped = trip
+			}
+			if path, saveErr := saveExtCrashSnapshot(p.home, snap); saveErr != nil {
+				log.Printf("ext %s: save crash snapshot: %v", p.id, saveErr)
+			} else if path != "" {
+				snap.SnapshotPath = path
+			}
+			summary := formatExtCrashSummary(snap, p.oomCircuit.window)
+			ref := &extCrashRef{
+				At:             snap.Timestamp,
+				Summary:        summary,
+				Path:           snap.SnapshotPath,
+				SuspectedOOM:   snap.SuspectedOOM,
+				OOMReason:      snap.OOMReason,
+				Signal:         snap.Signal,
+				PeakRSSBytes:   snap.Memory.effectivePeakBytes(),
+				CircuitTripped: snap.CircuitTripped,
+			}
+			if snap.ExitCode != nil {
+				v := *snap.ExitCode
+				ref.ExitCode = &v
+			}
+			p.mu.Lock()
+			p.lastCrash = ref
+			p.mu.Unlock()
+			msg = formatExtCrashError(snap, p.oomCircuit.window)
+			if snap.SnapshotPath != "" {
+				p.appendLogLine(fmt.Sprintf("[collie] crash snapshot: %s (%s)", snap.SnapshotPath, summary))
+			}
+		}
 		log.Printf("ext %s: exited: %s", p.id, msg)
-		if time.Since(started) >= extRecovered {
-			backoff = extBackoffFirst
+		if tripped {
+			p.setStatePaused(msg)
+			<-p.quit
+			p.setState(extStopped, "", 0)
+			return
+		}
+		if time.Since(started) >= recoveredAfter {
+			backoff = backoffFirst
 		}
 		p.setState(extFailed, msg, 0)
 		select {
@@ -463,13 +595,47 @@ func (p *extProc) run(ps *extProcs) {
 			return
 		case <-time.After(backoff):
 		}
-		if backoff *= 2; backoff > extBackoffMost {
-			backoff = extBackoffMost
+		if backoff *= 2; backoff > backoffMost {
+			backoff = backoffMost
 		}
 	}
 }
 
-func (p *extProc) once() error {
+type ringLines struct {
+	mu   sync.Mutex
+	max  int
+	data []string
+}
+
+func (r *ringLines) add(line string) {
+	if line == "" {
+		return
+	}
+	r.mu.Lock()
+	r.data = append(r.data, line)
+	if len(r.data) > r.max {
+		r.data = r.data[len(r.data)-r.max:]
+	}
+	r.mu.Unlock()
+}
+
+func (r *ringLines) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.data) == 0 {
+		return nil
+	}
+	return append([]string(nil), r.data...)
+}
+
+func errOrQuit(err error) error {
+	if err == nil {
+		return errors.New("it quit")
+	}
+	return err
+}
+
+func (p *extProc) once() (*extCrashSnapshot, error) {
 	m := p.hdr.Manifest
 	p.setState(extInstalling, "", 0)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -482,68 +648,202 @@ func (p *extProc) once() error {
 		}
 	}()
 	if err := ensureInstalled(ctx, p.home, m); err != nil {
-		return fmt.Errorf("install: %v", err)
+		return nil, fmt.Errorf("install: %v", err)
 	}
 	dirs, miss := findRequires(m)
 	if len(miss) > 0 {
-		return fmt.Errorf("this computer has no %s", strings.Join(miss, ", "))
+		return nil, fmt.Errorf("this computer has no %s", strings.Join(miss, ", "))
 	}
 	bin, args, dir, err := extCommand(p.home, m)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data := filepath.Join(extDir(p.home, m.ID), "data")
 	if err := os.MkdirAll(data, 0o700); err != nil {
-		return err
+		return nil, err
 	}
+	isoCfg := resolveExtIsolation(m, p.hdr.MemoryLimitMB)
+	env := extEnv(m, dir, data, p.hdr.Proxy, dirs)
+	env, goMemLimit := extApplyMemLimitEnv(env, isoCfg.MemLimitMB)
+
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
-	cmd.Env = extEnv(m, dir, data, p.hdr.Proxy, dirs)
+	cmd.Env = env
 	cmd.SysProcAttr = extSysProcAttr()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p.setState(extStarting, "", 0)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start: %v", err)
+		return nil, fmt.Errorf("start: %v", err)
 	}
+	startedAt := time.Now()
+	pid := cmd.Process.Pid
+
+	isoInfo := extIsolationInfo{
+		ProcessGroup: pid,
+		MemLimitMB:   isoCfg.MemLimitMB,
+		GoMemLimit:   goMemLimit,
+	}
+	if isoCfg.OOMScoreAdjEnabled {
+		score := isoCfg.OOMScoreAdj
+		isoInfo.OOMScoreAdj = &score
+		applied, note := applyExtOOMScoreAdj(pid, score)
+		isoInfo.OOMApplied = applied > 0
+		isoInfo.OOMAdjustedPIDs = applied
+		isoInfo.OOMNote = note
+	} else {
+		isoInfo.OOMNote = "disabled"
+	}
+
+	cgEventsPath := extCgroupMemEventsPath(pid)
+	cgBefore, cgOK := readCgroupOOMKillsFile(cgEventsPath)
+
+	var memMu sync.Mutex
+	var memObs extMemObservation
+	if cgOK {
+		memObs.CgroupOOMKillsBefore = cgBefore
+	}
+	sampleMem := func() {
+		rss, nproc := observeExtMemory(pid)
+		if rss == 0 && nproc == 0 {
+			return
+		}
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		memMu.Lock()
+		memObs.LastRSSBytes = rss
+		if rss > memObs.PeakRSSBytes {
+			memObs.PeakRSSBytes = rss
+		}
+		memObs.ObservedAt = nowStr
+		memObs.ProcessCount = nproc
+		peak := memObs.PeakRSSBytes
+		memMu.Unlock()
+		p.mu.Lock()
+		p.lastRSSBytes = rss
+		p.peakRSSBytes = peak
+		p.mu.Unlock()
+	}
+	sampleMem()
+
 	prog := &lineWriter{w: stdin}
 	p.mu.Lock()
 	p.prog = prog
+	p.isolation = isoInfo
 	p.mu.Unlock()
-	exited := make(chan error, 1)
+
+	runStderr := &ringLines{max: extLogLines}
+	runStdout := &ringLines{max: extStdoutTailLines}
+	var (
+		exitErr error
+		exited  = make(chan struct{})
+	)
 	var readers sync.WaitGroup
 	readers.Add(2)
-	go func() { defer readers.Done(); p.readStderr(stderr) }()
+	go func() { defer readers.Done(); p.readStderrInto(stderr, runStderr) }()
 	go func() {
 		defer readers.Done()
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 64<<10), extproto.MaxFrame)
 		for sc.Scan() {
+			rawLine := sc.Text()
+			if sum := summarizeExtStdoutLine(rawLine); sum != "" {
+				runStdout.add(sum)
+			}
 			var f extproto.Frame
-			if json.Unmarshal(sc.Bytes(), &f) == nil {
+			if json.Unmarshal([]byte(rawLine), &f) == nil {
 				p.fromProgram(prog, f)
 			}
 		}
 	}()
-	go func() { readers.Wait(); exited <- cmd.Wait() }()
+	go func() {
+		readers.Wait()
+		exitErr = cmd.Wait()
+		close(exited)
+	}()
 	defer func() {
 		p.mu.Lock()
 		p.prog = nil
+		p.lastRSSBytes = 0
+		p.peakRSSBytes = 0
 		clear(p.inflight)
 		p.mu.Unlock()
 	}()
 
+	buildCrashSnapshot := func(finalErr error, stopReason string) *extCrashSnapshot {
+		memMu.Lock()
+		obs := memObs
+		memMu.Unlock()
+		if maxRSS := rusageMaxRSSBytes(cmd.ProcessState); maxRSS > 0 {
+			obs.MaxRSSBytes = maxRSS
+			if maxRSS > obs.PeakRSSBytes {
+				obs.PeakRSSBytes = maxRSS
+			}
+		}
+		if cgOK {
+			if cgAfter, ok := readCgroupOOMKillsFile(cgEventsPath); ok {
+				obs.CgroupOOMKillsAfter = cgAfter
+				if cgAfter >= cgBefore {
+					obs.CgroupOOMKillsDelta = cgAfter - cgBefore
+				}
+			}
+		}
+		obs.HostMemUsedBytes, obs.HostMemTotalBytes = readHostMemSummary()
+
+		stderrTail := runStderr.snapshot()
+		stdoutTail := runStdout.snapshot()
+		diag := classifyExtExit(finalErr, stopReason, obs, isoCfg.MemLimitMB, stderrTail, stdoutTail)
+
+		p.mu.Lock()
+		isoSnap := p.isolation
+		p.mu.Unlock()
+
+		exitErrText := ""
+		if finalErr != nil {
+			exitErrText = finalErr.Error()
+		}
+		now := time.Now()
+		return &extCrashSnapshot{
+			Timestamp:        now.UTC().Format(time.RFC3339),
+			ExtensionID:      m.ID,
+			ExtensionVersion: m.Version,
+			HostOS:           runtime.GOOS,
+			HostArch:         runtime.GOARCH,
+			PID:              pid,
+			StartedAt:        startedAt.UTC().Format(time.RFC3339),
+			UptimeSeconds:    now.Sub(startedAt).Seconds(),
+			ExitCode:         diag.ExitCode,
+			Signal:           diag.Signal,
+			SignalNum:        diag.SignalNum,
+			ExitError:        exitErrText,
+			StopReason:       stopReason,
+			SuspectedOOM:     diag.SuspectedOOM,
+			OOMReason:        diag.OOMReason,
+			OOMEvidence:      diag.Evidence,
+			Isolation:        isoSnap,
+			Memory:           obs,
+			StderrTail:       stderrTail,
+			StdoutTail:       stdoutTail,
+		}
+	}
+
 	ictx, icancel := context.WithTimeout(ctx, extInitWait)
+	go func() {
+		select {
+		case <-exited:
+			icancel()
+		case <-ictx.Done():
+		}
+	}()
 	var init extproto.InitializeResult
 	err = p.call(ictx, prog, extproto.MInitialize, extproto.InitializeParams{
 		Protocol:  extproto.Protocol,
@@ -553,23 +853,59 @@ func (p *extProc) once() error {
 	}, &init)
 	icancel()
 	if err != nil {
+		select {
+		case <-p.quit:
+			stopProcess(cmd, stdin, exited)
+			return nil, nil
+		case <-exited:
+			return buildCrashSnapshot(exitErr, ""), errOrQuit(exitErr)
+		default:
+		}
 		stopProcess(cmd, stdin, exited)
-		return fmt.Errorf("initialize: %v", err)
+		select {
+		case <-p.quit:
+			return nil, nil
+		default:
+		}
+		initErr := fmt.Errorf("initialize: %v", err)
+		return buildCrashSnapshot(initErr, "init_failed"), initErr
 	}
-	p.setState(extRunning, "", cmd.Process.Pid)
+	p.setState(extRunning, "", pid)
 	misses := 0
 	tick := time.NewTicker(extPingEvery)
 	defer tick.Stop()
+	memEvery := p.memSampleEvery
+	if memEvery <= 0 {
+		memEvery = extMemSampleEvery
+	}
+	memTick := time.NewTicker(memEvery)
+	defer memTick.Stop()
 	for {
 		select {
-		case err := <-exited:
-			if err == nil {
-				return errors.New("it quit")
+		case <-exited:
+			select {
+			case <-p.quit:
+				return nil, nil
+			default:
 			}
-			return err
+			return buildCrashSnapshot(exitErr, ""), errOrQuit(exitErr)
 		case <-p.quit:
 			stopProcess(cmd, stdin, exited)
-			return nil
+			return nil, nil
+		case <-memTick.C:
+			if isoCfg.OOMScoreAdjEnabled {
+				applied, note := applyExtOOMScoreAdj(pid, isoCfg.OOMScoreAdj)
+				p.mu.Lock()
+				if applied > 0 {
+					p.isolation.OOMApplied = true
+					p.isolation.OOMAdjustedPIDs = applied
+					p.isolation.OOMNote = ""
+				} else if note != "" && !p.isolation.OOMApplied {
+					p.isolation.OOMNote = note
+				}
+				p.mu.Unlock()
+			}
+			sampleMem()
 		case <-tick.C:
 			pctx, pcancel := context.WithTimeout(ctx, extPingWait)
 			err := p.call(pctx, prog, extproto.MPing, struct{}{}, nil)
@@ -579,15 +915,31 @@ func (p *extProc) once() error {
 				continue
 			}
 			if misses++; misses >= extPingMisses {
+				select {
+				case <-exited:
+					select {
+					case <-p.quit:
+						return nil, nil
+					default:
+					}
+					return buildCrashSnapshot(exitErr, ""), errOrQuit(exitErr)
+				default:
+				}
 				stopProcess(cmd, stdin, exited)
-				return fmt.Errorf("no answer to %d pings", misses)
+				select {
+				case <-p.quit:
+					return nil, nil
+				default:
+				}
+				pingErr := fmt.Errorf("no answer to %d pings", misses)
+				return buildCrashSnapshot(pingErr, "ping_timeout"), pingErr
 			}
 		}
 	}
 }
 
 // stopProcess: close stdin, then SIGTERM, then SIGKILL the process group.
-func stopProcess(cmd *exec.Cmd, stdin io.Closer, exited chan error) {
+func stopProcess(cmd *exec.Cmd, stdin io.Closer, exited <-chan struct{}) {
 	stdin.Close()
 	select {
 	case <-exited:
@@ -605,10 +957,17 @@ func stopProcess(cmd *exec.Cmd, stdin io.Closer, exited chan error) {
 }
 
 func (p *extProc) readStderr(r io.Reader) {
+	p.readStderrInto(r, nil)
+}
+
+func (p *extProc) readStderrInto(r io.Reader, runBuf *ringLines) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
 	for sc.Scan() {
 		line := clip(sc.Text(), 4096)
+		if runBuf != nil {
+			runBuf.add(clip(line, extCrashLineMax))
+		}
 		log.Printf("ext %s: %s", p.id, line)
 		p.mu.Lock()
 		p.logs = append(p.logs, line)

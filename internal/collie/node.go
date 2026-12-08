@@ -120,6 +120,7 @@ func runNode(args []string) {
 	publishNodeUI(strings.TrimRight(cfg.Hub, "/"), nodeUI)
 	defer publishNodeUI("", "")
 	srv.sysmon = startSysmon(ctx, home)
+	srv.sysmon.enableMemSnapshots(collieDir(), "node")
 	backoff := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()

@@ -73,15 +73,25 @@ type sysProbe interface {
 }
 
 type sysMonitor struct {
-	home  string
-	probe sysProbe
-	meter *tokenMeter
+	home    string
+	probe   sysProbe
+	meter   *tokenMeter
+	memSnap *memSnapshotter
 
 	mu       sync.Mutex
 	sysinfo  sysInfo
 	ring     []sysSample
 	disks    []sysDisk
 	versions map[string]string
+}
+
+func (m *sysMonitor) enableMemSnapshots(collieHome, role string) {
+	if m == nil || collieHome == "" {
+		return
+	}
+	m.mu.Lock()
+	m.memSnap = newMemSnapshotter(collieHome, role)
+	m.mu.Unlock()
 }
 
 // startSysmon samples until ctx ends, on whole sysEvery boundaries so every
@@ -112,11 +122,15 @@ func (m *sysMonitor) tick(at time.Time) {
 	disks := m.probe.sample(&s)
 	m.meter.scan(at)
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.disks = disks
 	m.ring = append(m.ring, s)
 	if keep := int(sysKeep / sysEvery); len(m.ring) > keep {
 		m.ring = append(m.ring[:0], m.ring[len(m.ring)-keep:]...)
+	}
+	snap := m.memSnap
+	m.mu.Unlock()
+	if snap != nil {
+		snap.maybeCaptureAsync(at, s)
 	}
 }
 

@@ -128,6 +128,7 @@ func serve() {
 	go srv.watchEndings(ctx)
 	go srv.watchAutoArchive(ctx)
 	srv.sysmon = startSysmon(ctx, home)
+	srv.sysmon.enableMemSnapshots(dir, "hub")
 
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
