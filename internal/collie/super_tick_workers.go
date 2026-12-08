@@ -13,6 +13,25 @@ type workerTickResult struct {
 	evidence    []deliveryEvidenceJob
 }
 
+// noAgentCheck is a worker whose pane has reported an empty agent past the
+// grace window. The pane/screen/transcript cross-check runs outside the Super
+// lock in the tick's IO phase, so a transient herdr detector drop cannot fail
+// a still-running worker.
+type noAgentCheck struct {
+	w     *Worker
+	pane  string
+	since time.Time
+}
+
+const (
+	// workerMissThreshold is the number of consecutive live-list misses
+	// (3 ticks ≈ 4.5s) required before a settled worker is treated as gone.
+	workerMissThreshold = 3
+	// workerStartGrace protects a worker that has never been observed alive
+	// from a live snapshot taken before its launch completed.
+	workerStartGrace = 8 * time.Second
+)
+
 func (w *Worker) needsSessionConfirmation() bool {
 	return kinds[w.Kind] == "codex" && !w.SessionConfirmed
 }
@@ -30,7 +49,16 @@ func (w *Worker) setSession(session string) {
 	w.Session = session
 }
 
-func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[string]*Worker, live map[string]liveAgent, answered, unconfirmed, away map[string]bool) (fin []workerTickResult, dead, resumes []*Worker) {
+func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[string]*Worker, live map[string]liveAgent, answered, unconfirmed, away map[string]bool) (fin []workerTickResult, dead, resumes []*Worker, noAgentChecks []noAgentCheck) {
+	if sp.workerMissed == nil {
+		sp.workerMissed = map[string]int{}
+	}
+	if sp.workerMissingSince == nil {
+		sp.workerMissingSince = map[string]time.Time{}
+	}
+	if sp.workerSeenLive == nil {
+		sp.workerSeenLive = map[string]bool{}
+	}
 	for _, w := range sp.st.Workers {
 		if w.Stopped || w.stopping || w.launching || sp.isPendingStartingRecoveryLocked(w) {
 			continue
@@ -67,6 +95,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				}
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
+				sp.workerSeenLive[w.Name] = true
+				delete(sp.workerMissed, w.Name)
+				delete(sp.workerMissingSince, w.Name)
 				sp.changed()
 			}
 			continue
@@ -83,7 +114,26 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				continue // a launch interrupted by a hub restart can still be naming its agent
 			}
 			if w.Status != "starting" && w.Status != "failed" && settled[w.Name] == w {
-				w.markEnded(now)
+				// A snapshot taken before the worker was ever seen alive cannot
+				// prove its pane is gone: give a fresh launch a short grace.
+				// A worker that already produced a completion or a report has
+				// independent evidence of having run, so it gets no grace.
+				if !sp.workerSeenLive[w.Name] && w.CompletionSeq == 0 && w.ReportAt.IsZero() && now.Sub(w.CreatedAt) < workerStartGrace {
+					continue
+				}
+				// Absorb single-frame herdr/tunnel glitches: require several
+				// consecutive misses before declaring the worker gone.
+				if sp.workerMissingSince[w.Name].IsZero() {
+					sp.workerMissingSince[w.Name] = now
+				}
+				sp.workerMissed[w.Name]++
+				if sp.workerMissed[w.Name] < workerMissThreshold {
+					continue
+				}
+				missingSince := sp.workerMissingSince[w.Name]
+				delete(sp.workerMissed, w.Name)
+				delete(sp.workerMissingSince, w.Name)
+				w.markEnded(missingSince)
 				w.Status = "gone"
 				w.Background = nil
 				sp.clearRouterSendFailSummaryLocked(w.Name)
@@ -97,6 +147,11 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			}
 			continue
 		}
+		// The pane answered this tick: clear the absence debounce and remember
+		// that this generation has been observed alive.
+		sp.workerSeenLive[w.Name] = true
+		delete(sp.workerMissed, w.Name)
+		delete(sp.workerMissingSince, w.Name)
 		// No agent in the pane for a while: it failed to start (a broken
 		// install, a bad flag) or quit. Messages for it would wait forever.
 		if a.stillStarting() {
@@ -112,24 +167,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				sp.noAgent[w.Name], since = now, now
 			}
 			if now.Sub(since) > 30*time.Second && now.Sub(w.CreatedAt) > 45*time.Second {
-				delete(sp.noAgent, w.Name)
-				w.markEnded(now)
-				w.Status, w.PaneID = "failed", a.Pane
-				w.Background = nil
-				sp.onWorkerEndedLocked(w, now)
-				var unsent []*Trigger
-				for _, t := range sp.st.Triggers {
-					if t.Status == "queued" && len(t.Deliveries) == 0 && len(t.Targets) == 1 && t.Targets[0] == w.Name {
-						if t.Receipt != nil {
-							unsent = append(unsent, t)
-						} else {
-							t.Status = "ignored"
-						}
-					}
-				}
-				sp.unavailableReceiptsLocked(unsent, "会话启动失败", a.Pane)
-				dead = append(dead, w)
-				sp.changed()
+				// Defer the failure decision to the tick's IO phase so the
+				// pane/screen/transcript cross-check can rescue a live worker.
+				noAgentChecks = append(noAgentChecks, noAgentCheck{w: w, pane: a.Pane, since: since})
 			}
 			continue
 		}
@@ -277,13 +317,24 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.Background = newWorkerBackgroundWait(w, now)
 				}
 				fin = append(fin, workerTickResult{w: w})
-			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError):
+			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError) && (docTurn || sp.workerCompletionMaySettleLocked(w, now)):
 				if w.Conv == "" || sp.s.ext == nil {
 					// herdr can report completion before the agent paints its footer.
 					w.Background = newWorkerBackgroundWait(w, now)
 					sp.dirty = true
 				} else {
 					fin = append(fin, workerTickResult{w: w})
+				}
+			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError) && !(w.ConvTrigger != "" && isDocWorker(w)):
+				// The post-report gate is holding this completion. Arm the
+				// background wait so workerWaiting polls the terminal and feeds
+				// the post-report track; real post-report work then releases
+				// the notice early, otherwise the fixed grace window settles it.
+				// Document workers keep settling immediately: their answer goes
+				// back to the extension conversation, not a completion notice.
+				if w.Background == nil {
+					w.Background = newWorkerBackgroundWait(w, now)
+					sp.dirty = true
 				}
 			}
 		}
@@ -292,7 +343,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			resumes = append(resumes, w)
 		}
 	}
-	return fin, dead, resumes
+	return fin, dead, resumes, noAgentChecks
 }
 
 const workerStopTrustWindow = 2 * time.Minute

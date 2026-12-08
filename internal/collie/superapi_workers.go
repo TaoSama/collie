@@ -299,11 +299,12 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Worker string `json:"worker"`
+		Force  bool   `json:"force"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if err := s.stopWorker(r.Context(), body.Worker); err != nil {
+	if err := s.stopWorkerForce(r.Context(), body.Worker, body.Force); err != nil {
 		switch {
 		case errors.Is(err, errUnknownWorker):
 			writeJSON(w, 404, map[string]any{"error": err.Error()})
@@ -328,6 +329,13 @@ var (
 
 // stopWorker ends scheduling for a worker and reclaims its idle pane.
 func (s *Server) stopWorker(ctx context.Context, name string) error {
+	return s.stopWorkerForce(ctx, name, false)
+}
+
+// stopWorkerForce is stopWorker with force=true skipping the post-report
+// drain window; every other stop guard (drafts, foreground work, identity)
+// still applies.
+func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) error {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[name]
@@ -339,7 +347,28 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		sp.mu.Unlock()
 		return errWorkerStopping
 	}
+	drain := sp.shouldDrainWorkerLocked(wk, force, time.Now(), defaultStopDrainTimings)
 	createdAt := wk.CreatedAt
+	drainPane := wk.PaneID
+	if drain && drainPane != "" {
+		// Wait outside the lock for the worker's closing reply before any Esc
+		// interrupt or workspace close. The guarded stop below still runs in
+		// full, so drafts and foreground work remain protected.
+		sp.mu.Unlock()
+		drainCtx, drainCancel := context.WithTimeout(ctx, defaultStopDrainTimings.maxWait+2*time.Second)
+		s.waitForPostReportDrain(drainCtx, drainPane, defaultStopDrainTimings)
+		drainCancel()
+		sp.mu.Lock()
+		wk = sp.st.Workers[name]
+		if wk == nil {
+			sp.mu.Unlock()
+			return errUnknownWorker
+		}
+		if wk.stopping || wk.Stopped || wk.Ended {
+			sp.mu.Unlock()
+			return errWorkerStopping
+		}
+	}
 	if !wk.Stopped {
 		if wk.launching && wk.PaneID == "" && wk.WorkspaceID == "" {
 			// Nothing has been published yet: cancel launch and let the spawn
@@ -390,6 +419,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		delete(sp.lastScreen, name)
 		sp.clearWorkerCompactLocked(name)
 		delete(sp.workerReportState, name)
+		sp.clearWorkerHardeningStateLocked(name)
 		sp.clearRouterSendFailSummaryLocked(name)
 		for _, th := range sp.st.Threads {
 			th.Subscribers = remove(th.Subscribers, name)

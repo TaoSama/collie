@@ -553,18 +553,37 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			taken := nameTaken(err)
 			announce = !taken && !(spec.Conv != "" && he != nil && he.Code == "machine_offline")
 			if taken {
-				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, sp.suggestTakenName(m.ID, name, takenLocked))
+				// First try to rebind a still-alive original pane or clear dead
+				// stale bindings; only when the name truly belongs to another
+				// live agent do we ask for a spare name.
+				if rp, rw, resolved, rerr := sp.reconcileNameTakenLaunch(ctx, m.ID, kind, name, dir, alias, args, resume, pane, ws, he); resolved {
+					pane, ws, err = rp, rw, rerr
+					blocked = false
+					if rerr != nil {
+						var rhe *HerdrError
+						blocked = errors.As(rerr, &rhe) && rhe.Code == "agent_not_ready"
+					}
+					taken = false
+					announce = true
+				}
 			}
-			tail := ""
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			switch {
-			case !announce && ws != "":
-				pane, ws = sp.cleanupFailedLaunchPane(cleanupCtx, name, kind, resume, pane, ws, w, createdAt)
-			case pane != "":
-				tail = sp.paneTail(cleanupCtx, pane)
+			// A successful re-bind/retry cleared the error: skip launch-failure
+			// cleanup and classification entirely.
+			if err != nil {
+				if taken {
+					err = fmt.Errorf("%w (spawn again under another name such as %s)", err, sp.suggestTakenName(m.ID, name, takenLocked))
+				}
+				tail := ""
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				switch {
+				case !announce && ws != "":
+					pane, ws = sp.cleanupFailedLaunchPane(cleanupCtx, name, kind, resume, pane, ws, w, createdAt)
+				case pane != "":
+					tail = sp.paneTail(cleanupCtx, pane)
+				}
+				cancel()
+				failure = classifyLaunch(err, pane, tail)
 			}
-			cancel()
-			failure = classifyLaunch(err, pane, tail)
 		}
 		sp.mu.Lock()
 		_, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
@@ -701,6 +720,7 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 	*w = updated
 	sp.trackWorkerReportLocked(w, updated.ReportAt)
 	sp.touchWorkerActivityLocked(name, updated.ReportAt)
+	sp.resetPostReportTrack(name, updated.ReportAt)
 	if ref == "" {
 		ref = w.LarkRequestTrigger
 	}

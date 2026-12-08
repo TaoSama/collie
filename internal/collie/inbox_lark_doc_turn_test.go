@@ -146,7 +146,7 @@ func TestLarkDocAIWorkerSerializesCommentTurns(t *testing.T) {
 	aState.CompletionSeq = 1
 	live[w.Name] = aState
 	sp.mu.Lock()
-	finished, _, _ := sp.tickWorkersLocked(time.Now(), false, map[string]*Worker{w.Name: w}, live, nil, nil, nil)
+	finished, _, _, _ := sp.tickWorkersLocked(time.Now(), false, map[string]*Worker{w.Name: w}, live, nil, nil, nil)
 	sp.mu.Unlock()
 	if len(finished) != 1 || finished[0].w != w {
 		t.Fatal("fast completion did not schedule the anchored reply")

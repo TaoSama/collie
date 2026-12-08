@@ -133,11 +133,12 @@ func cliSubscribe(args []string) error {
 func cliStop(args []string) error {
 	fs := flag.NewFlagSet("stop", flag.ExitOnError)
 	request := fs.String("request-id", "", "request ID for a retried Leader operation")
+	force := fs.Bool("force", false, "skip the post-report drain wait and stop immediately")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: collie stop <worker>")
+		return fmt.Errorf("usage: collie stop [--force] <worker>")
 	}
-	return cliPostResult("/api/super/stop", map[string]any{"worker": fs.Arg(0), "request_id": *request})
+	return cliPostResult("/api/super/stop", map[string]any{"worker": fs.Arg(0), "request_id": *request, "force": *force})
 }

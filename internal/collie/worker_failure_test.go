@@ -88,6 +88,9 @@ func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
 		WorkspaceID: "wA", Kind: "agy", CreatedAt: time.Now().Add(-time.Minute)}
 	sp.st.Workers[w.Name] = w
 	p.name, p.kind, p.sim = "", "", false
+	// A pane with no agent bound reports "unknown" on real herdr (the fake's
+	// idle default describes a live agent pane).
+	p.status = "unknown"
 	p.screen = "flags provided but not defined: -wrong\n" + strings.Repeat("usage line\n", 45)
 	brief := sp.Ingest("system", mainThread, routerName, "initial worker brief", "", w.Name, w.Name)
 	dispatch := sp.Ingest("system", mainThread, routerName, "tracked brief", "", w.Name, w.Name)

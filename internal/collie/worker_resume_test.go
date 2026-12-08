@@ -332,7 +332,7 @@ func TestClaimedWorkerResumeAfterRejectedStop(t *testing.T) {
 	sp.st.Settings.Paused = false
 	sp.st.Workers[w.Name] = w
 	live := map[string]liveAgent{w.Name: {Pane: w.PaneID, Kind: w.Kind, Status: w.Status}}
-	_, _, resumes := sp.tickWorkersLocked(now, false, sp.st.Workers, live, nil, nil, nil)
+	_, _, resumes, _ := sp.tickWorkersLocked(now, false, sp.st.Workers, live, nil, nil, nil)
 	if len(resumes) != 1 {
 		t.Fatalf("claimed resumes = %v, want one", resumes)
 	}
@@ -361,7 +361,7 @@ func TestWorkerResumeAfterHubRestart(t *testing.T) {
 			sp.st.Workers[w.Name] = w
 			sp.changed()
 			live := map[string]liveAgent{w.Name: {Pane: w.PaneID, Kind: w.Kind, Status: w.Status}}
-			_, _, resumes := sp.tickWorkersLocked(now, false, sp.st.Workers, live, nil, nil, nil)
+			_, _, resumes, _ := sp.tickWorkersLocked(now, false, sp.st.Workers, live, nil, nil, nil)
 			if len(resumes) != 1 {
 				t.Fatalf("claimed resumes = %v, want one", resumes)
 			}

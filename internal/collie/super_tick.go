@@ -211,7 +211,7 @@ func (sp *Super) tick(parent context.Context) {
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
 	live, unconfirmed = sp.filterTickLiveLocked(observed, settled, live, unconfirmed)
-	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
+	fin, dead, resumes, noAgentChecks := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
@@ -337,10 +337,18 @@ func (sp *Super) tick(parent context.Context) {
 		}
 	}
 	dialogs.Wait()
+	for _, nc := range noAgentChecks {
+		if sp.handleNoAgentTimeout(ctx, nc, now) {
+			sp.workerDead(ctx, nc.w)
+		}
+	}
 	for _, w := range dead {
 		sp.workerDead(ctx, w)
 	}
 	sp.finishBotAgentRetirements(ctx, answered)
+	// Self-heal workers whose live process lost its permission bypass flags
+	// in a herdr restart, before deliveries can hit their unapproved prompts.
+	sp.reconcileWorkerBypassFlags(ctx, live)
 
 	if paused {
 		if sp.handingOver() {

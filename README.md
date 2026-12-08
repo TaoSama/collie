@@ -188,7 +188,7 @@ collie send <worker> "follow-up"                                           # mes
 collie report "summary or BLOCKED: question"                               # worker → Router (via HERDR_PANE_ID)
 collie answer <worker> <choice>                                            # answer a worker's terminal prompt
 collie subscribe [--off] <worker> <thread>                                 # route a thread straight to a worker
-collie stop <worker>                                                       # stop a worker
+collie stop [--force] <worker>                                           # stop a worker (--force skips the post-report drain wait)
 collie show <id>                                                           # retrieve spilled trigger/thread content
 collie list                                                                # list workers, computers, threads, timers
 collie search [--scope S] [--limit 10] [--thread T] [--json] <query>       # search chat, workers, topics, memory, files

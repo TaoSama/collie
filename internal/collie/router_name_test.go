@@ -434,7 +434,11 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{},
 		routerWakeCh: make(chan struct{}, 1), routerDebounceDisabled: true,
 		lastScreen: map[string]screenMark{}, transcripts: map[string]*transcript{}, noAgent: map[string]time.Time{},
-		unanswered: map[string]time.Time{}}
+		unanswered:   map[string]time.Time{},
+		workerMissed: map[string]int{}, workerMissingSince: map[string]time.Time{}, workerSeenLive: map[string]bool{},
+		bypassVerified: map[string]uint64{}, workerNeedsBypassRelaunch: map[string]bool{},
+		bypassRelaunching: map[string]bool{}, bypassRelaunchAt: map[string]time.Time{},
+		postReportScreen: map[string]postReportScreenTrack{}}
 	srv.sup = sp
 	t.Cleanup(func() { sp.routerFilesWG.Wait() })
 	return sp

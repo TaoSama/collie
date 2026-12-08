@@ -92,9 +92,16 @@ func TestWorkerEndTimeAfterPaneRecovery(t *testing.T) {
 	}
 
 	firstExit := now.Add(time.Minute)
-	sp.tickWorkersLocked(firstExit, true, settled, nil, nil, nil, nil)
-	if !w.Ended || !w.EndedAt.Equal(firstExit) || w.Status != "gone" {
-		t.Fatalf("first pane exit did not record its end time: %+v", w)
+	// A pane absence must survive three consecutive ticks before the worker is
+	// treated as gone; EndedAt still records the first absence.
+	for i := 1; i <= workerMissThreshold; i++ {
+		sp.tickWorkersLocked(firstExit.Add(time.Duration(i)*time.Second), true, settled, nil, nil, nil, nil)
+		if i < workerMissThreshold && w.Ended {
+			t.Fatalf("absence confirmed after only %d tick(s)", i)
+		}
+	}
+	if !w.Ended || !w.EndedAt.Equal(firstExit.Add(time.Second)) || w.Status != "gone" {
+		t.Fatalf("confirmed pane exit did not record its first-absence time: %+v", w)
 	}
 
 	sp.tickWorkersLocked(now.Add(2*time.Minute), true, settled, live, nil, nil, nil)
@@ -103,15 +110,17 @@ func TestWorkerEndTimeAfterPaneRecovery(t *testing.T) {
 	}
 
 	secondExit := now.Add(3 * time.Minute)
-	sp.tickWorkersLocked(secondExit, true, settled, nil, nil, nil, nil)
-	if !w.Ended || !w.EndedAt.Equal(secondExit) {
+	for i := 1; i <= workerMissThreshold; i++ {
+		sp.tickWorkersLocked(secondExit.Add(time.Duration(i)*time.Second), true, settled, nil, nil, nil, nil)
+	}
+	if !w.Ended || !w.EndedAt.Equal(secondExit.Add(time.Second)) {
 		t.Fatalf("second pane exit did not record its new end time: %+v", w)
 	}
 
 	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
 		t.Fatal(err)
 	}
-	if !w.Stopped || !w.EndedAt.Equal(secondExit) {
+	if !w.Stopped || !w.EndedAt.Equal(secondExit.Add(time.Second)) {
 		t.Fatalf("stopping an ended worker changed its end time: %+v", w)
 	}
 }

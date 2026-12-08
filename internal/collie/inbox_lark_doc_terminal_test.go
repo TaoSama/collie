@@ -32,7 +32,7 @@ func newDocTerminalFixture(t *testing.T) docTerminalFixture {
 func (f docTerminalFixture) tick(live map[string]liveAgent) (finished []workerTickResult, dead []*Worker) {
 	f.sp.mu.Lock()
 	defer f.sp.mu.Unlock()
-	finished, dead, _ = f.sp.tickWorkersLocked(time.Now(), false, map[string]*Worker{f.worker.Name: f.worker}, live, nil, nil, nil)
+	finished, dead, _, _ = f.sp.tickWorkersLocked(time.Now(), false, map[string]*Worker{f.worker.Name: f.worker}, live, nil, nil, nil)
 	return finished, dead
 }
 
@@ -98,7 +98,11 @@ func TestLarkDocAITerminalGoneWorkerReleasesTurn(t *testing.T) {
 	w := f.worker
 	deliverDocTurn(t, f.sp, w, f.first)
 	w.Status, w.CompletionSeq = "working", 1
-	_, dead := f.tick(nil)
+	// The absence must survive three consecutive live-list misses.
+	var dead []*Worker
+	for i := 0; i < workerMissThreshold; i++ {
+		_, dead = f.tick(nil)
+	}
 	if len(dead) != 1 || dead[0] != w || !w.Ended || w.Status != "gone" {
 		t.Fatal("scheduler did not detect the missing document worker")
 	}

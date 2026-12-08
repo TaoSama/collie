@@ -388,6 +388,7 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 	delete(sp.noAgent, c.name)
 	delete(sp.lastScreen, c.name)
 	delete(sp.workerReportState, c.name)
+	sp.clearWorkerHardeningStateLocked(c.name)
 	for _, th := range sp.st.Threads {
 		th.Subscribers = remove(th.Subscribers, c.name)
 	}
