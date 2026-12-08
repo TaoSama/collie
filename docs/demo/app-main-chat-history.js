@@ -85,14 +85,17 @@ collieApp.register(function* (shared) {
   // A worker's comings and goings: its spawn line shows where it stands, and
   // a dialog waiting on the human shows as a card below. Reports and errors stay.
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
-  const workerChatter = (e) => e.ref && e.ref !== shared.ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
+  const workerChatter = (e) => e.ref && e.ref !== shared.ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && !e.text?.startsWith(e.ref + " 回报：") && CHATTER.test(e.text);
   let quietChatReveal = "";
   // These are the routine, unlinked notices emitted by report, dream and
-  // handover. Linked history entries and failures stay in the conversation.
+  // handover. Linked history entries, blocked reports and failures stay visible.
   const routineMaintenance = /^Collie (?:睡一会儿，回顾最近的对话|醒了[。，]|的上下文用了 \d+%，正在把要记住的事写进记忆|正在写入记忆，交接后|换了一个新会话，记忆已交接|正在换新会话，已同步原有记忆)/;
+  const blockedReportPrefix = /^\s*BLOCKED[ \t]*[:：]/i;
   function quietChatEvent(e) {
     if (e.role !== "event") return false;
-    if (e.tone === "done" && e.ref && e.text?.startsWith(e.ref + " 回报：")) return true;
+    if (e.tone === "done" && e.ref && e.text?.startsWith(e.ref + " 回报：")) {
+      return !blockedReportPrefix.test(e.text.slice(e.ref.length + " 回报：".length));
+    }
     return e.tone === "info" && !e.ref && routineMaintenance.test(e.text);
   }
   // Messages waiting for Collie itself (an older hub only counts them all).
