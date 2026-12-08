@@ -78,8 +78,10 @@ func TestResetTime(t *testing.T) {
 		{"Claude AI usage limit reached|1764140400", time.Unix(1764140400, 0)},
 		{"resets 9am (UTC)", time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)}, // 17:00 in Shanghai: still today
 		{"resets 5am (UTC)", time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)}, // 13:00 in Shanghai: tomorrow's
-		{"∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)", now.Add(3*time.Hour + 15*time.Minute)},
-		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 12:02 UTC（in 3h41m）", now.Add(3*time.Hour + 41*time.Minute)},
+		{"∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)", time.Date(2026, 11, 26, 11, 2, 0, 0, time.UTC)},
+		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 12:02 UTC（in 3h41m）", time.Date(2026, 11, 26, 12, 2, 0, 0, time.UTC)},
+		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 (in 3h15m)", now.Add(3*time.Hour + 15*time.Minute)},
+		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足（in 3h41m）", now.Add(3*time.Hour + 41*time.Minute)},
 		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 可于 03:02 UTC 后重试", time.Date(2026, 11, 27, 3, 2, 0, 0, time.UTC)},
 		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC 后重试", time.Date(2026, 11, 26, 11, 2, 0, 0, time.UTC)},
 		{"可于16:30后重试", at(11, 26, 16, 30)},

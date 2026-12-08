@@ -163,7 +163,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Collie 查看会话")
 			sp.markWorkerRuntimeError(w)
-			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, msg))
+			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
 			return
 		}
 		if text == "" {
@@ -422,23 +422,24 @@ func (sp *Super) workerAgentError(ctx context.Context, w *Worker, summary string
 
 func agentStopLine(screen, summary string) string {
 	if _, msg, _, _ := sendError(screen); msg != "" {
-		return clip(msg, 200)
+		return msg
 	}
 	var tail []string
 	for _, l := range strings.Split(screen, "\n") {
 		if strings.Contains(l, workerResumeMark) {
 			tail = nil // what is above was handled when Collie said to carry on
-		} else if t := strings.TrimSpace(l); t != "" {
-			tail = append(tail, t)
+		} else if strings.TrimSpace(l) != "" {
+			tail = append(tail, strings.TrimRight(l, " \t\r"))
 		}
 	}
 	if len(tail) > 12 {
 		tail = tail[len(tail)-12:]
 	}
-	for _, l := range tail {
-		trimmed := strings.Trim(l, "⎿⏺●•✗✘⚠■│∷ ")
-		if isWorkerStopLine(l) && !strings.Contains(summary, trimmed) {
-			return clip(trimmed, 200)
+	for _, raw := range tail {
+		line := strings.TrimSpace(raw)
+		trimmed := strings.Trim(line, "⎿⏺●•✗✘⚠■│∷ ")
+		if isWorkerStopLine(raw, line) && !strings.Contains(summary, trimmed) {
+			return trimmed
 		}
 	}
 	return ""
@@ -481,7 +482,7 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 	text := sp.convLastReply(ctx, &snapshot, "")
 	if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 		sp.markWorkerRuntimeError(w)
-		h.completeDraft(t.Ref, "", "agent 出错："+msg)
+		h.completeDraft(t.Ref, "", "agent 出错："+clip(msg, 200))
 	} else if strings.TrimSpace(text) == "" {
 		h.completeDraft(t.Ref, "", "没取到 agent 生成的草稿")
 	} else if h.completeDraft(t.Ref, text, "") {

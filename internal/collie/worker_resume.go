@@ -41,19 +41,22 @@ var (
 	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + payloadPat + `|` + blipPat + `)`)
 )
 
-// isWorkerStopLine reports whether a trimmed terminal tail line is a provider
-// stop diagnostic, including explicit CLI error markers carrying prefixless
-// region/permanent errors or explicit HTTP statuses.
-func isWorkerStopLine(line string) bool {
+// isWorkerStopLine reports whether a terminal tail line is a provider stop
+// diagnostic. Explicit CLI error markers (■, ∷, non-warning ⚠) only apply on
+// unindented top-level lines so indented tool output cannot trigger a stop.
+func isWorkerStopLine(raw, line string) bool {
 	if workerStopRe.MatchString(line) {
 		return true
 	}
-	for _, p := range []string{"■", "∷", "✗", "✘", "⚠"} {
+	if raw != line {
+		return false
+	}
+	for _, p := range []string{"■", "∷", "⚠"} {
 		if strings.HasPrefix(line, p) {
 			if p == "⚠" && routerWarnRe.MatchString(line) {
 				return false
 			}
-			body := strings.TrimSpace(strings.TrimLeft(line, "■∷✗✘⚠ "))
+			body := strings.TrimSpace(strings.TrimLeft(line, "■∷⚠ "))
 			_, hasHTTP := extractExplicitHTTPStatus(body)
 			return hasHTTP || isRegionRestrictedError(body) || routerPermanentErrRe.MatchString(body)
 		}
@@ -125,19 +128,20 @@ func (w *Worker) planStop(msg string, now time.Time) (n int, quota bool) {
 }
 
 func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int, quota bool) {
+	display := clip(msg, 200)
 	if !w.ResumeAt.IsZero() {
 		sp.changed()
-		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, msg, w.ResumeAt.Format(time.DateTime), w.Resumed, len(routerRetryWait))
+		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, display, w.ResumeAt.Format(time.DateTime), w.Resumed, len(routerRetryWait))
 		if quota {
 			// Waiting may be too slow for the job: the Router can decide.
 			sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 				"worker %s hit a usage limit: %s\nCollie will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
-				w.Name, msg, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name), "", "", w.Name)
+				w.Name, display, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name), "", "", w.Name)
 			sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), w.Name, "info")
 			return
 		}
 		sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
-			w.Name, clip(msg, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait)), w.Name, "info")
+			w.Name, clip(display, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait)), w.Name, "info")
 		return
 	}
 	again := ""
@@ -151,8 +155,8 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 	}
 	sp.ingestLocked("worker", w.Thread, w.Name,
 		fmt.Sprintf("worker %s stopped on an error from its agent, not because it was done:\n%s\n%sLast message before it:\n%s\n%s",
-			w.Name, msg, again, summary, advice), "", "", w.Name)
-	log.Printf("worker %s stopped on an agent error: %s", w.Name, msg)
+			w.Name, display, again, summary, advice), "", "", w.Name)
+	log.Printf("worker %s stopped on an agent error: %s", w.Name, display)
 }
 
 func (w *Worker) clearResume() {
@@ -376,6 +380,9 @@ func resetTime(line string, now time.Time) (time.Time, bool) {
 		sec, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(sec, 0), true
 	}
+	if t, ok := parseResetAt(line, now); ok {
+		return t, true
+	}
 	for _, m := range resetInRe.FindAllStringSubmatch(line, -1) {
 		dur := m[1]
 		if dur == "" {
@@ -385,6 +392,10 @@ func resetTime(line string, now time.Time) (time.Time, bool) {
 			return now.Add(d), true
 		}
 	}
+	return time.Time{}, false
+}
+
+func parseResetAt(line string, now time.Time) (time.Time, bool) {
 	m := resetAtRe.FindStringSubmatch(line)
 	if m == nil {
 		return time.Time{}, false
