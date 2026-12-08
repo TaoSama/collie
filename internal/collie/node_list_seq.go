@@ -111,8 +111,11 @@ func (s *listSnap) markNoNodeList() {
 }
 
 // setForSeq stores a watch frame from connGen. When nodeSeq > 0, ordering is
-// governed by the node's own monotonic sampling sequence so an older watch
-// frame cannot overwrite a newer live or watch sample.
+// governed per list by the node's monotonic sampling sequence so an older watch
+// frame cannot overwrite a newer live pane sample (or an agent entry evicted by
+// a newer pane change), while still letting newer workspace/agent samples
+// update preserved lists when a live pane.list advanced maxNodeSeq ahead of the
+// watch stream.
 func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, nodeSeq uint64) (changed, accepted bool) {
 	now := time.Now()
 	s.mu.Lock()
@@ -122,7 +125,33 @@ func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, n
 	}
 	if lists != nil && nodeSeq > 0 {
 		if nodeSeq < s.maxNodeSeq {
-			return false, false
+			if s.lists == nil || s.at.IsZero() || time.Since(s.at) >= watchStale {
+				return false, false
+			}
+			if s.methodAt == nil {
+				s.methodAt = map[string]time.Time{}
+			}
+			if s.methodSeq == nil {
+				s.methodSeq = map[string]uint64{}
+			}
+			applied := 0
+			for k, v := range lists {
+				if nodeSeq < s.methodSeqLocked(k) {
+					continue
+				}
+				applied++
+				if prev, ok := s.lists[k]; !ok || !bytes.Equal(v, prev) {
+					changed = true
+				}
+				s.lists[k] = v
+				s.methodAt[k] = now
+				s.methodSeq[k] = nodeSeq
+			}
+			if applied == 0 {
+				return false, false
+			}
+			s.at = now
+			return changed, true
 		}
 		if nodeSeq > s.maxNodeSeq {
 			s.maxNodeSeq = nodeSeq
@@ -214,7 +243,13 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.
 		s.nextSeq = nodeSeq
 	}
 	if s.lists != nil {
-		if !s.at.IsZero() && time.Since(s.at) < watchStale && len(raw) > 0 {
+		if s.at.IsZero() || time.Since(s.at) >= watchStale {
+			s.lists = nil
+			s.methodAt = nil
+			s.methodSeq = nil
+			s.at = time.Time{}
+			s.seq = 0
+		} else if len(raw) > 0 {
 			if sampledAt.IsZero() {
 				sampledAt = time.Now()
 			}
@@ -231,21 +266,18 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.
 				if method == "pane.list" {
 					delete(s.lists, "agent.list")
 					delete(s.methodAt, "agent.list")
-					delete(s.methodSeq, "agent.list")
+					s.methodSeq["agent.list"] = nodeSeq
 				}
 			}
 			s.methodAt[method] = sampledAt
 			s.methodSeq[method] = nodeSeq
-		} else {
-			curSeq := s.seq
-			if overrideSeq, ok := s.methodSeq[method]; ok {
-				curSeq = overrideSeq
+		} else if s.methodSeqLocked(method) < nodeSeq {
+			if s.methodSeq == nil {
+				s.methodSeq = map[string]uint64{}
 			}
-			if curSeq < nodeSeq {
-				delete(s.lists, method)
-				delete(s.methodAt, method)
-				delete(s.methodSeq, method)
-			}
+			delete(s.lists, method)
+			delete(s.methodAt, method)
+			s.methodSeq[method] = nodeSeq
 		}
 	}
 	return nil, time.Time{}, 0, false

@@ -76,7 +76,7 @@ type listSnap struct {
 	noNodeLists bool
 	lists       map[string]json.RawMessage
 	methodAt    map[string]time.Time // per-method freshness override; falls back to at
-	methodSeq   map[string]uint64    // per-method sequence override; falls back to seq
+	methodSeq   map[string]uint64    // per-method sequence/floor override; falls back to seq
 	minGen      uint64
 	cancel      context.CancelFunc
 	cancelGen   uint64
@@ -93,6 +93,13 @@ func (s *listSnap) getWithAt(method string) (json.RawMessage, time.Time, bool) {
 	return raw, at, ok
 }
 
+func (s *listSnap) methodSeqLocked(method string) uint64 {
+	if seq, ok := s.methodSeq[method]; ok {
+		return seq
+	}
+	return s.seq
+}
+
 func (s *listSnap) entryLocked(method string) (json.RawMessage, time.Time, uint64, bool) {
 	raw, ok := s.lists[method]
 	if !ok {
@@ -102,10 +109,7 @@ func (s *listSnap) entryLocked(method string) (json.RawMessage, time.Time, uint6
 	if overrideAt, ok := s.methodAt[method]; ok {
 		at = overrideAt
 	}
-	seq := s.seq
-	if overrideSeq, ok := s.methodSeq[method]; ok {
-		seq = overrideSeq
-	}
+	seq := s.methodSeqLocked(method)
 	fresh := !s.at.IsZero() && time.Since(s.at) < watchStale && time.Since(at) < watchStale
 	return raw, at, seq, fresh
 }
