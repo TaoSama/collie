@@ -72,10 +72,23 @@ func agentStopLine(screen, summary string) string {
 			}
 			continue
 		}
-		full := line
-		if canJoinDiagContinuation(raw, line) {
-			for i+1 < len(lines) && isDiagContinuation(raw, lines[i+1]) {
-				full += " " + strings.TrimSpace(lines[i+1])
+		head := strings.Trim(line, "⎿⏺●•✗✘⚠■│∷ ")
+		if head == "" {
+			continue
+		}
+		headKind := classifyStop(head)
+		full := head
+		if headKind.retryable() && canJoinDiagContinuation(raw, line) {
+			parentCode, _ := extractExplicitHTTPStatus(head)
+			bareCode := isBareHTTPCode(head)
+			for i+1 < len(lines) && isDiagContinuation(raw, lines[i+1], headKind, parentCode, full) {
+				detail := strings.TrimSpace(lines[i+1])
+				if bareCode {
+					full += " · " + detail
+					bareCode = false
+				} else {
+					full += " " + detail
+				}
 				i++
 				nonEmpty++
 			}
@@ -134,7 +147,11 @@ func canJoinDiagContinuation(raw, line string) bool {
 	return false
 }
 
-func isDiagContinuation(parentRaw, nextRaw string) bool {
+func isBareHTTPCode(s string) bool {
+	return s == "401" || s == "403" || s == "429"
+}
+
+func isDiagContinuation(parentRaw, nextRaw string, headKind agentStop, parentCode int, full string) bool {
 	next := strings.TrimRight(nextRaw, " \t\r")
 	detail := strings.TrimSpace(next)
 	if detail == "" {
@@ -147,7 +164,7 @@ func isDiagContinuation(parentRaw, nextRaw string) bool {
 	if isWarnContinuation(detail) || routerToolStart.MatchString(detail) {
 		return false
 	}
-	for _, p := range []string{"■", "∷", "⚠", "⏺", "●", "•", "✗", "✘", "✻", "✶", "─", "╭", "╮", "╯", "❯", "›", ">", "? ", "← "} {
+	for _, p := range []string{"■", "∷", "⚠", "⎿", "⏺", "●", "•", "✗", "✘", "✻", "✶", "─", "╭", "╮", "╯", "❯", "›", ">", "? ", "← "} {
 		if strings.HasPrefix(detail, p) {
 			return false
 		}
@@ -158,12 +175,18 @@ func isDiagContinuation(parentRaw, nextRaw string) bool {
 		strings.HasPrefix(lower, "send message error") {
 		return false
 	}
+	code, hasHTTP := extractExplicitHTTPStatus(detail)
+	if hasHTTP && (headKind == stopQuota || (parentCode != 0 && code != parentCode)) {
+		return false
+	}
 	if leadingSpaces(parentRaw) == 0 {
 		if indent >= 2 && indent <= 3 {
 			return true
 		}
-		_, hasHTTP := extractExplicitHTTPStatus(detail)
-		return indent >= 4 && !hasHTTP && hasExplicitResetClause(detail)
+		if headKind != stopQuota || indent < 4 || hasHTTP {
+			return false
+		}
+		return hasExplicitResetClause(detail) || (!hasExplicitResetClause(full) && hasExplicitResetClause(full+" "+detail))
 	}
 	return indent >= 2 && indent <= 6
 }
@@ -255,23 +278,21 @@ func resetRelativeDuration(line string) time.Duration {
 // 2 hours 15 minutes", "可于 11:02 UTC (in 3h15m)", "…limit reached|1749470400".
 // A time without a zone is the hub's local time.
 func resetTime(line string, now time.Time) (time.Time, bool) {
-	return resetTimeAt(line, time.Time{}, now)
+	return resetTimeWindow(line, time.Time{}, now, now)
 }
 
-// resetTimeAt resolves dateless clocks against a trusted diagnosis timestamp
-// occurredAt when present, while keeping pure relative waits anchored to now.
-func resetTimeAt(line string, occurredAt, now time.Time) (time.Time, bool) {
+// resetTimeWindow resolves dateless clocks using the turn's feasible emission
+// interval [minAt, maxAt], while keeping pure relative waits anchored to now.
+func resetTimeWindow(line string, minAt, maxAt, now time.Time) (time.Time, bool) {
 	if m := resetUnixRe.FindStringSubmatch(line); m != nil {
 		sec, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(sec, 0), true
 	}
 	rel := resetRelativeDuration(line)
-	trustedAnchor := !occurredAt.IsZero() && !occurredAt.After(now)
-	anchor := now
-	if trustedAnchor {
-		anchor = occurredAt
+	if maxAt.IsZero() || maxAt.After(now) {
+		maxAt = now
 	}
-	if t, ok := parseResetAt(line, anchor, rel, trustedAnchor); ok {
+	if t, ok := parseResetAt(line, minAt, maxAt, rel); ok {
 		return t, true
 	}
 	if rel > 0 {
@@ -280,12 +301,12 @@ func resetTimeAt(line string, occurredAt, now time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func parseResetAt(line string, anchor time.Time, relDur time.Duration, trustedAnchor bool) (time.Time, bool) {
+func parseResetAt(line string, minAt, maxAt time.Time, relDur time.Duration) (time.Time, bool) {
 	m := resetAtRe.FindStringSubmatch(line)
 	if m == nil {
 		return time.Time{}, false
 	}
-	rest, loc := m[1], anchor.Location()
+	rest, loc := m[1], maxAt.Location()
 	if z := resetZoneRe.FindStringSubmatch(rest); z != nil {
 		zone := z[1]
 		if zone == "" {
@@ -322,7 +343,7 @@ func parseResetAt(line string, anchor time.Time, relDur time.Duration, trustedAn
 		return time.Time{}, false
 	}
 	date := rest[:c[0]] + " " + rest[c[1]:] // the clock taken out
-	local := anchor.In(loc)
+	local := maxAt.In(loc)
 	year, month, day := local.Date()
 	explicit, hasYear := false, false
 	if d := resetMDRe.FindStringSubmatch(date); d != nil {
@@ -335,41 +356,45 @@ func parseResetAt(line string, anchor time.Time, relDur time.Duration, trustedAn
 	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
 	switch {
 	case explicit:
-		if !hasYear && t.Before(anchor.Add(-24*time.Hour)) {
+		if !hasYear && t.Before(maxAt.Add(-24*time.Hour)) {
 			t = t.AddDate(1, 0, 0) // "Jan 2" read on Dec 31
 		}
+		return t, true
 	case resetDayRe.MatchString(date): // "Mon 12:00am": the next one
 		d := resetDayRe.FindStringSubmatch(date)
 		t = t.AddDate(0, 0, int(weekdayNames[strings.ToLower(d[1][:3])]-t.Weekday()+7)%7)
-		if t.Before(anchor.Add(-resetPastGrace)) {
+		if t.Before(maxAt.Add(-resetPastGrace)) {
 			t = t.AddDate(0, 0, 7)
 		}
-	case t.Before(anchor):
-		if relDur > 0 {
-			// Without a trusted diagnosis timestamp, a clock within
-			// resetPastGrace before now is ambiguous (could have just reset
-			// today vs be a ~24h wait): keep today for a bounded 1m retry.
-			if !trustedAnchor && !t.Before(anchor.Add(-resetPastGrace)) {
-				break
-			}
-			if tomorrow := t.AddDate(0, 0, 1); tomorrow.Sub(anchor) < relDur+time.Minute {
-				t = tomorrow
-			}
-		} else if t.Before(anchor.Add(-resetPastGrace)) {
-			t = t.AddDate(0, 0, 1) // "3pm" said at 4pm: tomorrow's
-		}
-	case t.After(anchor):
-		yesterday := t.AddDate(0, 0, -1)
-		if relDur > 0 {
-			if (!trustedAnchor && !yesterday.Before(anchor.Add(-resetPastGrace))) ||
-				(t.Sub(anchor) >= relDur+time.Minute && anchor.Sub(yesterday) <= relDur+resetPastGrace) {
-				t = yesterday // ambiguous just-past-midnight clock or reset passed across midnight
-			}
-		} else if !yesterday.Before(anchor.Add(-resetPastGrace)) {
-			t = yesterday // reset just passed across midnight
-		}
+		return t, true
 	}
-	return t, true
+	if t.Equal(maxAt) {
+		return t, true
+	}
+	prev, next := t, t.AddDate(0, 0, 1)
+	if t.After(maxAt) {
+		prev, next = t.AddDate(0, 0, -1), t
+	}
+	if relDur > 0 {
+		// Candidate prev is only feasible if its implied error time (prev - relDur)
+		// falls on or after the turn's earliest possible start minAt (allowing
+		// 2 minutes of combined clock/duration rounding slack).
+		const resetClockSlack = 2 * time.Minute
+		if !minAt.IsZero() && prev.Add(-relDur).Before(minAt.Add(-resetClockSlack)) {
+			return next, true
+		}
+		// When prev is feasible (or no turn bound exists), prefer prev whenever it
+		// is closer to maxAt (<=12h past vs >=12h future), avoiding a ~24h stall
+		// on a delayed read of an ambiguous daily reset.
+		if maxAt.Sub(prev) <= next.Sub(maxAt) {
+			return prev, true
+		}
+		return next, true
+	}
+	if maxAt.Sub(prev) <= resetPastGrace {
+		return prev, true
+	}
+	return next, true
 }
 
 func atoi(s string) int {
