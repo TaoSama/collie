@@ -81,7 +81,7 @@ async function setup(t) {
   const token = randomBytes(24).toString("hex");
   const host = process.env.COLLIE_TEST_PREVIEW_HOST || "127.0.0.1";
   const child = spawn(binary, ["--addr", host + ":0", "--socket", join(temp, "missing.sock"), "--token", token], {
-    env: { ...process.env, COLLIE_HOME: data }, stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, COLLIE_HOME: data, COLLIE_NO_AUTO_HERDR: "1" }, stdio: ["ignore", "ignore", "pipe"],
   });
   const exited = once(child, "exit");
   let stderr = "";

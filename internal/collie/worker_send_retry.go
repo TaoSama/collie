@@ -15,6 +15,11 @@ var routerSendRetryWaits = []time.Duration{
 	45 * time.Second,
 }
 
+// routerRetryHoldGrace bounds how long pre-retry checks may hold a trigger when
+// transcript/screen evidence stays unreadable or ambiguous before settling as
+// unknown so subsequent messages for the same worker are never starved.
+var routerRetryHoldGrace = time.Minute
+
 func isRouterWorkerDelivery(t *Trigger, target string) bool {
 	return t != nil && t.Source == "router" && target != routerName
 }
@@ -54,6 +59,9 @@ func (sp *Super) retryRouterWorkerDeliveryLocked(target string, list []*Trigger,
 	}
 	retries := 0
 	for _, t := range list {
+		if rb := t.Deliveries[target].ReadBack; rb != nil && rb.EnterSent {
+			return false
+		}
 		retries = max(retries, t.RetryCount)
 	}
 	if retries >= len(routerSendRetryWaits) {
@@ -65,6 +73,7 @@ func (sp *Super) retryRouterWorkerDeliveryLocked(target string, list []*Trigger,
 		delete(t.Deliveries, target)
 		t.RetryCount = retries + 1
 		t.RetryAt = nextAt
+		t.RetryHoldUntil = time.Time{}
 		if tracksDelivery(t, target) {
 			r := *t.Receipt
 			r.State, r.Reason, r.SummaryEntryID, r.Finished = "", "", "", nil
@@ -79,19 +88,46 @@ func (sp *Super) retryRouterWorkerDeliveryLocked(target string, list []*Trigger,
 	return true
 }
 
-func (sp *Super) holdRouterWorkerRetryLocked(target string, list []*Trigger) {
+func (sp *Super) holdRouterWorkerRetryLocked(target string, list []*Trigger, reason string) {
+	if w := sp.st.Workers[target]; w != nil && w.Stopped {
+		if sp.updateDeliveryStateLocked(list, nil, nil, nil, func(t *Trigger) {
+			delete(t.Deliveries, target)
+			t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
+			t.cancelWorkerDelivery(target)
+		}) {
+			sp.changed()
+		}
+		return
+	}
+	now := sp.now()
+	var holdUntil time.Time
+	for _, t := range list {
+		if !t.RetryHoldUntil.IsZero() && (holdUntil.IsZero() || t.RetryHoldUntil.Before(holdUntil)) {
+			holdUntil = t.RetryHoldUntil
+		}
+	}
+	if !holdUntil.IsZero() && !now.Before(holdUntil) {
+		if reason == "" {
+			reason = promptUnknown.why()
+		}
+		sp.finishDeliveryLocked(target, list, false, reason)
+		return
+	}
+	if holdUntil.IsZero() {
+		holdUntil = now.Add(routerRetryHoldGrace)
+	}
 	wait := 5 * time.Second
 	if len(routerSendRetryWaits) > 0 && routerSendRetryWaits[0] > 0 {
 		wait = routerSendRetryWaits[0]
 	}
-	nextAt := sp.now().Add(wait)
+	nextAt := now.Add(wait)
+	if nextAt.After(holdUntil) {
+		nextAt = holdUntil
+	}
 	if !sp.updateDeliveryStateLocked(list, nil, nil, nil, func(t *Trigger) {
 		delete(t.Deliveries, target)
-		if w := sp.st.Workers[target]; w != nil && w.Stopped {
-			t.cancelWorkerDelivery(target)
-			return
-		}
 		t.RetryAt = nextAt
+		t.RetryHoldUntil = holdUntil
 	}) {
 		return
 	}
@@ -122,6 +158,7 @@ func (sp *Super) claimPreRetryEnterLocked(target string, list []*Trigger, reason
 			EnterSent: true,
 		}
 		t.Deliveries[target] = attempt
+		t.RetryHoldUntil = time.Time{}
 		if tracksDelivery(t, target) {
 			r := *t.Receipt
 			r.PaneID, r.Started, r.Submitted = attempt.Pane, &attempt.At, &submitted
@@ -157,7 +194,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	if err := h.Call(screenCtx, "agent.get", map[string]any{"target": pane}, &info); err != nil {
 		cancelScreen()
 		sp.mu.Lock()
-		sp.holdRouterWorkerRetryLocked(target, list)
+		sp.holdRouterWorkerRetryLocked(target, list, "重试前无法读取终端状态，未自动重发，请核对会话")
 		sp.mu.Unlock()
 		return true
 	}
@@ -166,13 +203,13 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	cancelScreen()
 	if err != nil {
 		sp.mu.Lock()
-		sp.holdRouterWorkerRetryLocked(target, list)
+		sp.holdRouterWorkerRetryLocked(target, list, "重试前无法读取终端屏幕，未自动重发，请核对会话")
 		sp.mu.Unlock()
 		return true
 	}
 	if info.Agent.AgentStatus == "blocked" || screenAsks(res.Text) {
 		sp.mu.Lock()
-		sp.holdRouterWorkerRetryLocked(target, list)
+		sp.holdRouterWorkerRetryLocked(target, list, "等待会话对话框确认超时，未自动重发，请核对会话")
 		sp.mu.Unlock()
 		return true
 	}
@@ -193,14 +230,14 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		cancelCheck()
 		if !detOK || asking {
 			sp.mu.Lock()
-			sp.holdRouterWorkerRetryLocked(target, list)
+			sp.holdRouterWorkerRetryLocked(target, list, promptTyped.why())
 			sp.mu.Unlock()
 			return true
 		}
 		sp.mu.Lock()
 		until, claimed := sp.claimPreRetryEnterLocked(target, list, promptTyped.why())
 		if !claimed {
-			sp.holdRouterWorkerRetryLocked(target, list)
+			sp.holdRouterWorkerRetryLocked(target, list, promptTyped.why())
 		}
 		sp.mu.Unlock()
 		if claimed {
@@ -212,7 +249,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		// A collapsed/unattributable draft in the input box or an unattributed
 		// queued item may belong to the previous attempt: hold instead of re-pasting.
 		sp.mu.Lock()
-		sp.holdRouterWorkerRetryLocked(target, list)
+		sp.holdRouterWorkerRetryLocked(target, list, "输入框或待发队列已有未确认内容，未自动重发，请核对会话")
 		sp.mu.Unlock()
 		return true
 	}
@@ -231,7 +268,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		}
 		if logTimedOut || !ok {
 			sp.mu.Lock()
-			sp.holdRouterWorkerRetryLocked(target, list)
+			sp.holdRouterWorkerRetryLocked(target, list, "无法读取会话日志确认前次投递，未自动重发，请核对会话")
 			sp.mu.Unlock()
 			return true
 		}

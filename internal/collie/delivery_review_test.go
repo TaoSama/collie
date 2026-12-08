@@ -105,12 +105,20 @@ func TestInterruptedLaunchResumesExistingWorker(t *testing.T) {
 	if w.Ended || w.Status != "starting" || tr.Status != "queued" || tr.Receipt.State != "launching" {
 		t.Fatalf("startup recovery dropped starting/launching before reconciliation: %+v %+v", w, tr)
 	}
-	sp.tick(context.Background())
+	sp.tick(t.Context())
+	sp.waitStartingRecovery(t.Context())
 	if w.Ended || tr.Status != "queued" {
 		t.Fatalf("first list without an agent retired an interrupted launch: %+v %+v", w, tr)
 	}
+	f.mu.Lock()
 	f.panes["wA:p1"] = pane
-	sp.tick(context.Background())
+	f.mu.Unlock()
+	sp.mu.Lock()
+	sp.startingRecovery.retryAt = time.Time{}
+	sp.mu.Unlock()
+	sp.tick(t.Context())
+	sp.waitStartingRecovery(t.Context())
+	sp.tick(t.Context())
 	if w.Ended || w.PaneID != "wA:p1" || tr.Receipt.State == "launching" || len(pane.said) != 1 || !strings.Contains(pane.said[0], tr.Text) {
 		t.Fatalf("existing worker did not receive its task: %+v, receipt=%+v, %q", w, tr.Receipt, pane.said)
 	}

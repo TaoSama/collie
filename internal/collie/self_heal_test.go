@@ -104,11 +104,13 @@ func TestSpawnTakesSpareName(t *testing.T) {
 	if w.Name != "fix-bug-3" {
 		t.Errorf("worker = %q, want fix-bug-3", w.Name)
 	}
+	f.mu.Lock()
 	if f.panes[w.PaneID] == nil || f.panes[w.PaneID].name != "fix-bug-3" {
 		t.Errorf("herdr pane %s = %+v, want named fix-bug-3", w.PaneID, f.panes[w.PaneID])
 	}
 	// Generated names skip herdr's too.
 	f.add("wK", "y", "claude-1", "claude", "/work")
+	f.mu.Unlock()
 	sp.liveAgents(context.Background())
 	if w, err := spawnTest(t, sp, ""); err != nil || w.Name != "claude-2" {
 		t.Errorf("generated worker = %v, %v; want claude-2", w, err)

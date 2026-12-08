@@ -23,13 +23,28 @@ func claudeQueueFooterLine(line string) bool {
 		strings.Contains(low, "ctrl+x ctrl+s")
 }
 
-func stripQueuedItemPrefix(line string) (string, bool) {
-	for _, p := range []string{"▸ ", "↳ ", "❯ ", "> ", "› "} {
+func stripDedicatedQueuedPrefix(line string) (string, bool) {
+	for _, p := range []string{"▸ ", "↳ "} {
 		if rest, ok := strings.CutPrefix(line, p); ok {
 			return strings.TrimSpace(rest), true
 		}
 	}
 	return "", false
+}
+
+func stripPromptEchoPrefix(line string) (string, bool) {
+	for _, p := range []string{"❯ ", "> ", "› "} {
+		if rest, ok := strings.CutPrefix(line, p); ok {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	return "", false
+}
+
+func isClaudeQueueSectionHeader(line string) bool {
+	low := strings.ToLower(strings.TrimSpace(line))
+	return strings.HasPrefix(low, "queued") &&
+		(strings.HasSuffix(low, ":") || strings.Contains(low, "message") || strings.Contains(low, "("))
 }
 
 func trimQueuedSuffix(text string) (string, bool) {
@@ -66,40 +81,54 @@ func claudeQueuedRaw(screen string) []string {
 		}
 	}
 
-	var above []string
-	sawMarker := false
+	type queuedCandidate struct {
+		text      string
+		dedicated bool
+		marked    bool
+	}
+	var candidates []queuedCandidate
+	sawHeader := false
+	sawAboveFooter := false
 	blanks := 0
 	for i := top - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
 		if line == "" {
-			if len(above) == 0 && blanks == 0 {
+			if len(candidates) == 0 && blanks == 0 {
 				blanks++
 				continue
 			}
 			break
 		}
+		if isClaudeQueueSectionHeader(line) {
+			sawHeader = true
+			break
+		}
 		if claudeQueueFooterLine(line) {
-			sawMarker = true
+			sawAboveFooter = true
 			continue
 		}
-		low := strings.ToLower(line)
-		if strings.HasPrefix(low, "queued") && (strings.HasSuffix(low, ":") || strings.Contains(low, "message") || strings.Contains(low, "(")) {
-			sawMarker = true
-			break
+		if rest, ok := stripDedicatedQueuedPrefix(line); ok {
+			cleaned, marked := trimQueuedSuffix(rest)
+			if cleaned != "" {
+				candidates = append(candidates, queuedCandidate{text: cleaned, dedicated: true, marked: marked})
+			}
+			continue
 		}
-		rest, prefixed := stripQueuedItemPrefix(line)
-		if !prefixed {
-			break
+		if rest, ok := stripPromptEchoPrefix(line); ok {
+			cleaned, marked := trimQueuedSuffix(rest)
+			if cleaned != "" {
+				candidates = append(candidates, queuedCandidate{text: cleaned, marked: marked})
+			}
+			continue
 		}
-		cleaned, marked := trimQueuedSuffix(rest)
-		sawMarker = sawMarker || marked
-		if cleaned != "" {
-			above = append(above, cleaned)
-		}
+		break
 	}
-	slices.Reverse(above)
-	if !hasFooter && !sawMarker {
-		above = nil
+	slices.Reverse(candidates)
+	var above []string
+	for _, c := range candidates {
+		if c.marked || sawHeader || (c.dedicated && (hasFooter || sawAboveFooter)) {
+			above = append(above, c.text)
+		}
 	}
 
 	var below []string
@@ -115,14 +144,7 @@ func claudeQueuedRaw(screen string) []string {
 		if claudeQueueFooterLine(line) {
 			break
 		}
-		var rest string
-		var prefixed bool
-		for _, p := range []string{"▸ ", "↳ "} {
-			if r, ok := strings.CutPrefix(line, p); ok {
-				rest, prefixed = strings.TrimSpace(r), true
-				break
-			}
-		}
+		rest, prefixed := stripDedicatedQueuedPrefix(line)
 		if !prefixed {
 			break
 		}

@@ -28,11 +28,12 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 		progress = sp.lateRouterProgressLocked(t)
 	}
 	clearRegion := sp.replacingRegionProblemLocked(progress)
-	if sp.updateDeliveryStateLocked([]*Trigger{t}, nil, nil, progress, func(next *Trigger) {
+	rows, commitSummary := sp.summaryRowsForLateConfirmLocked(t, late)
+	if sp.updateDeliveryStateWithRowsLocked([]*Trigger{t}, nil, nil, progress, rows, func(next *Trigger) {
 		r := *next.Receipt
 		r.Confirmed = &now
 		if late {
-			r.State, r.Reason, r.Retry, r.Baseline = "delivered", "", false, nil
+			r.State, r.Reason, r.SummaryEntryID, r.Retry, r.Baseline = "delivered", "", "", false, nil
 			if next.Source != "chat" {
 				r.State = "in_session"
 			}
@@ -40,6 +41,9 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 		}
 		next.Receipt = &r
 	}) {
+		if commitSummary != nil {
+			commitSummary()
+		}
 		if late {
 			sp.clearLogBaselineBrokenLocked(t.ID, oldBase)
 			sp.rememberReceiptLocked(t)
@@ -360,7 +364,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			}
 		}
 		if until.Equal(readBack.Until) {
-			if reason != "" && canAutoRetry && len(list) != 0 && isRouterWorkerDelivery(list[0], target) &&
+			if reason != "" && canAutoRetry && !readBack.EnterSent && len(list) != 0 && isRouterWorkerDelivery(list[0], target) &&
 				sp.retryRouterWorkerDeliveryLocked(target, list, reason, true) {
 				return
 			}
@@ -473,7 +477,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 						waiting = !stillTyped
 					}
 				}
-				canAutoRetry := readBack.Submitted != nil && readBack.Reason != promptTyped.why() && !stillTyped
+				canAutoRetry := readBack.Submitted != nil && !readBack.EnterSent && readBack.Reason != promptTyped.why() && !stillTyped
 				if evidence.legacy && items[0].baseline == nil && !evidence.found[id] {
 					// Older nodes still look up each payload independently.
 					checks.Go(func() {

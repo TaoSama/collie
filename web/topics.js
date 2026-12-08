@@ -137,7 +137,7 @@
 
   // The topics the chat shows: the hub's list, plus older ones the loaded
   // history carries. Each knows the entries of it that are loaded.
-  function buildTopics(views, entries, { pending, activePending } = {}) {
+  function buildTopics(views, entries, { pending, activePending, workers, workerStatus } = {}) {
     const topics = new Map();
     const eff = effectiveTopics(entries);
     for (const v of views || []) {
@@ -150,8 +150,11 @@
         last_chat_at: lastChatAt,
         latest: lastChatAt,
         done_at: v.done_at || "",
+        busy_since: v.busy_since || "",
+        busy_since_fallback: Boolean(v.busy_since_fallback),
         pendingIds: vPending,
         pendingId: v.pending_id || vPending.at(-1) || "",
+        pendingAt: "",
         ids: [],
         latestEntry: null,
         latestChatEntry: null,
@@ -172,8 +175,11 @@
           latest: lastChatAt,
           last_chat_at: lastChatAt,
           done_at: "",
+          busy_since: "",
+          busy_since_fallback: false,
           pendingIds: [],
           pendingId: "",
+          pendingAt: "",
           ids: [],
           latestEntry: null,
           latestChatEntry: null,
@@ -193,19 +199,41 @@
       if (t.old) t.count = t.ids.length;
     }
     if (Array.isArray(pending) || Array.isArray(activePending)) {
-      const serverIds = new Set((pending || []).map((p) => p?.id).filter(Boolean));
-      const activeIds = new Set((activePending || []).map((p) => p?.id).filter(Boolean));
+      const serverById = new Map((pending || []).filter((p) => p?.id).map((p) => [p.id, p]));
+      const activeById = new Map((activePending || []).filter((p) => p?.id).map((p) => [p.id, p]));
       for (const t of topics.values()) {
         const known = [];
         const addKnown = (id) => { if (id && !known.includes(id)) known.push(id); };
         for (const id of t.pendingIds || []) addKnown(id);
-        for (const id of t.ids) if (serverIds.has(id) || activeIds.has(id)) addKnown(id);
-        const live = known.filter((id) => activeIds.has(id));
+        for (const id of t.ids) if (serverById.has(id) || activeById.has(id)) addKnown(id);
+        const live = known.filter((id) => activeById.has(id));
         t.pendingIds = live;
         t.pendingId = live.at(-1) || "";
-        if (t.state === "pending" && !t.pendingId && known.some((id) => serverIds.has(id))) {
+        let waitSince = "";
+        for (const id of live) {
+          const at = activeById.get(id)?.at || serverById.get(id)?.at || "";
+          if (at && (!waitSince || compareExactTime(at, waitSince) < 0)) waitSince = at;
+        }
+        t.pendingAt = waitSince;
+        if (t.state === "pending" && !t.pendingId && known.some((id) => serverById.has(id))) {
           t.state = "doing";
         }
+      }
+    }
+    if (Array.isArray(workers) && window.collieTime?.earliestBusyInfo) {
+      const byTopic = new Map();
+      for (const w of workers) {
+        if (!w || !w.topic || w.ended) continue;
+        if (!byTopic.has(w.topic)) byTopic.set(w.topic, []);
+        byTopic.get(w.topic).push(w);
+      }
+      for (const t of topics.values()) {
+        const list = byTopic.get(t.name);
+        if (!list) continue;
+        t.hasBusyWorker = window.collieTime.hasActiveBusyWorker(list, workerStatus);
+        const busy = window.collieTime.earliestBusyInfo(list, workerStatus);
+        t.busy_since = busy.since;
+        t.busy_since_fallback = busy.fallback;
       }
     }
     return topics;
@@ -276,7 +304,7 @@
   // The bar above the composer: a chip per active topic (click selected again
   // to clear), the color toggle, and the full list folded under 话题 N.
   const icon = (name) => window.collieIcons.svg(name);
-  function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null }, esc) {
+  function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null, nowMs = null }, esc) {
     const chips = activeTopics(topics, filter), act = activeTopics(topics), hist = doneTopics(topics);
     const chip = (t) => {
       const on = filter === t.name;
@@ -286,8 +314,21 @@
     };
     const fmtTime = typeof formatTime === "function" ? formatTime : defaultDoneTime;
     const statusPill = (t) => {
-      if (t.state === "pending") return `<span class="tp-st wait"><span class="dot blocked"></span>${esc(tx("task.st.wait", "等你"))}</span>`;
-      if (t.state === "doing") return `<span class="tp-st work"><span class="dot working"></span>${esc(tx("task.st.work", "在做"))}</span>`;
+      if (t.state === "pending") {
+        const pill = `<span class="tp-st wait"><span class="dot blocked"></span>${esc(tx("task.st.wait", "等你"))}</span>`;
+        const hasBusy = t.hasBusyWorker ?? Boolean(t.busy_since);
+        if (!hasBusy && t.pendingAt && window.collieTime?.timerGroupHTML) {
+          return window.collieTime.timerGroupHTML(pill, { kind: "wait", since: t.pendingAt, nowMs, esc });
+        }
+        return pill;
+      }
+      if (t.state === "doing") {
+        const pill = `<span class="tp-st work"><span class="dot working"></span>${esc(tx("task.st.work", "在做"))}</span>`;
+        if (t.busy_since && window.collieTime?.timerGroupHTML) {
+          return window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: t.busy_since, fallback: Boolean(t.busy_since_fallback), nowMs, esc });
+        }
+        return pill;
+      }
       const at = t.done_at || "";
       if (!validTime(at)) return "";
       const label = fmtTime(at);
@@ -330,8 +371,9 @@
     const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
     return `<div class="pt-run-meta">${cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${esc(tx("topic.countItems", "{n} 条", { n }))}${link}</div>`;
   }
-  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML }) {
+  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML, pinIds, replyOpts, workerLinks, receiptHTML, allEntries }) {
     let html = "", prevId = "";
+    const optList = allEntries || entries || [];
     for (const e of entries || []) {
       if (e.role === "event") {
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
@@ -342,7 +384,17 @@
       const pid = e.re?.entry || "";
       const attr = pid ? `href="#" data-goto="${esc(pid)}"` : "";
       const quote = e.re && (!pid || pid !== prevId) ? quoteLine(e.re, attr) : "";
-      html += talkHTML(e, { quote, selectable: true });
+      const pinned = !!(pinIds && e.id && pinIds.has(e.id));
+      const optIdx = optList.indexOf(e);
+      const opts = replyOpts && e.role === "collie" && (e.options?.length || e.check) ? replyOpts(e, optIdx >= 0 ? optIdx : (entries || []).indexOf(e), "run") : "";
+      const workers = workerLinks && e.role === "collie" ? workerLinks(e) : [];
+      const receipt = receiptHTML && e.role === "user" ? receiptHTML(e) : "";
+      const extra = {};
+      if (pinned) extra.pinned = true;
+      if (opts) extra.opts = opts;
+      if (workers.length) extra.workers = workers;
+      if (receipt) extra.receipt = receipt;
+      html += talkHTML(e, { quote, selectable: true, ...extra });
       prevId = e.id || "";
     }
     return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;
