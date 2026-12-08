@@ -152,10 +152,10 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, display, w.ResumeAt.Format(time.DateTime), w.Resumed, len(routerRetryWait))
 		if quota {
 			// Waiting may be too slow for the job: the Router can decide.
-			sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
+			sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf(
 				"worker %s hit a usage limit: %s\nCollie will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
-				w.Name, display, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name), "", "", w.Name)
-			sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), w.Name, "info")
+				w.Name, display, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name),
+				fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), "info")
 			return
 		}
 		sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",

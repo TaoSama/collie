@@ -45,6 +45,16 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 		if err != nil {
 			continue
 		}
+		// A live worker stuck in the CLI's own retry loop on deterministic
+		// hard-quota exhaustion can never recover: confirm across two reads
+		// before aborting so transient tool output never triggers a false kill.
+		if msg, hit := detectWorkerHardQuotaScreen(res.Text, t.w.Task); hit {
+			if sp.confirmAuthWall(t.name, a.Pane, workerHardQuotaRule, time.Now()) {
+				sp.failWorkerHardQuota(ctx, t.w, msg)
+			}
+			continue
+		}
+		sp.clearAuthWallPending(t.name)
 		h := progressHash(res.Text)
 		now := time.Now()
 		notify := false

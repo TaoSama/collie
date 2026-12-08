@@ -106,11 +106,17 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	}
 	sp.failWorkerDocTurnLocked(w, docWorkerExited)
 	if w.CompletionSeq > 0 || !w.ReportAt.IsZero() {
-		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
+		t := sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf(
 			"worker %s: %s is no longer running in its pane. Inspect the terminal before resuming. Last lines:\n%s",
-			w.Name, w.Kind, tail), "", "", w.Name)
-		sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, At: time.Now(),
-			Text: w.Name + " 的 CLI 已退出，请查看原终端。", Ref: w.Name, Tone: "error", PaneID: w.PaneID})
+			w.Name, w.Kind, tail), w.Name+" 的 CLI 已退出，请查看原终端。", "error")
+		if t != nil {
+			for _, e := range sp.st.Entries {
+				if e != nil && e.ID == t.Entry {
+					e.PaneID = w.PaneID
+					break
+				}
+			}
+		}
 		return
 	}
 	msg := sp.recordLaunchFailureLocked(w, classifyLaunch(fmt.Errorf("%s is no longer running in its pane", w.Kind), w.PaneID, tail), true)

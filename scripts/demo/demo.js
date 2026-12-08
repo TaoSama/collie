@@ -1566,6 +1566,37 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json(memory);
     }
+    if (p === "/api/super/memory/search" && method === "GET") {
+      const needle = (q.get("q") || "").trim().toLowerCase();
+      const snippetOf = (text) => {
+        const low = text.toLowerCase();
+        const idx = needle ? low.indexOf(needle) : -1;
+        if (idx < 0) return text.split("\n").find((l) => l.trim()) || "";
+        const start = Math.max(0, idx - 40);
+        return (start > 0 ? "…" : "") + text.slice(start, idx + needle.length + 80);
+      };
+      const hit = (f, name) => {
+        const hay = (f.name + "\n" + f.text).toLowerCase();
+        if (!needle || hay.includes(needle)) {
+          const hits = needle ? hay.split(needle).length - 1 : 1;
+          return {
+            name, title: (f.text.split("\n").find((l) => l.trim()) || name).replace(/^#+\s*/, ""),
+            preview: snippetOf(f.text), snippet: snippetOf(f.text),
+            hits: Math.max(1, hits), summary_only: true, size: f.size || f.text.length,
+            mod: f.mod || new Date().toISOString(),
+          };
+        }
+        return null;
+      };
+      const files = memory.files.map((f) => hit(f, f.name)).filter(Boolean);
+      const dreams = memory.dreams.map((d) => {
+        const h = hit({ name: d.name, text: d.text, size: d.text.length, mod: new Date().toISOString() }, d.name);
+        return h;
+      }).filter(Boolean);
+      const totalFiles = files.length + dreams.length;
+      const totalHits = files.reduce((s, f) => s + f.hits, 0);
+      return json({ query: q.get("q") || "", files, dreams, total_files: totalFiles, total_hits: totalHits, truncated: false });
+    }
     if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });
     if (p === "/api/wb/asks" && method === "POST") {
       let ask = [...wbAsks.values()].find((item) => item.clientID === body.client_id);

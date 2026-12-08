@@ -96,8 +96,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				default:
 					continue // wait until herdr knows whether the draft turn is still running
 				}
-				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
-				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
+				sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), w.Name+" 回来了（herdr 恢复了它的窗格）", "info")
 				// A restored pane may run a freshly spawned (bare) process under
 				// the same pane id: argv verification must start from scratch.
 				sp.invalidateBypassVerificationLocked(w.PaneID)
@@ -149,8 +148,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					dead = append(dead, w)
 					continue
 				}
-				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "", "", w.Name)
-				sp.addEntryLocked("event", w.Thread, w.Name+" 已退出", w.Name, "info")
+				sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), w.Name+" 已退出", "info")
 			}
 			continue
 		}

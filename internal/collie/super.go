@@ -85,19 +85,21 @@ type Super struct {
 	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
 	closingRetiredRouters  map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
-	routerRun         *[2]string
-	routerLaunched    *routerLaunch                 // where and how the running router was started
-	rsync             routerSync                    // the router folder's mirror on that computer
-	handover          *handover                     // set while the router writes its memory before a fresh session
-	dream             *dreamRun                     // set while Collie sleeps and a dream session tidies its memory
-	wb                *workbench                    // the workbench: modules the human pins, and what agents may read of them
-	lastTrust         map[string]string             // pane → most recently submitted trust dialog signature
-	lastAutoApprove   map[string]autoApproveAttempt // pane → most recent command auto-approve attempt
-	lastAnswer        map[string]time.Time          // pane → when a dialog there was just answered
-	lastScreen        map[string]screenMark
-	transcripts       map[string]*transcript
-	workerReportState map[string]workerReportTrack // worker → latest report and subsequent activity
-	noAgent           map[string]time.Time         // worker → since when its pane has had no agent in it
+	routerRun            *[2]string
+	routerLaunched       *routerLaunch                 // where and how the running router was started
+	rsync                routerSync                    // the router folder's mirror on that computer
+	handover             *handover                     // set while the router writes its memory before a fresh session
+	dream                *dreamRun                     // set while Collie sleeps and a dream session tidies its memory
+	wb                   *workbench                    // the workbench: modules the human pins, and what agents may read of them
+	lastTrust            map[string]string             // pane → most recently submitted trust dialog signature
+	lastAutoApprove      map[string]autoApproveAttempt // pane → most recent command auto-approve attempt
+	lastAnswer           map[string]time.Time          // pane → when a dialog there was just answered
+	lastScreen           map[string]screenMark
+	authWallPending      map[string]authWallPendingHit // worker → terminal wall candidate awaiting re-scan confirmation
+	authWallConfirmDelay time.Duration                 // optional test override; zero uses the default
+	transcripts          map[string]*transcript
+	workerReportState    map[string]workerReportTrack // worker → latest report and subsequent activity
+	noAgent              map[string]time.Time         // worker → since when its pane has had no agent in it
 
 	// workerMissed counts consecutive ticks where a settled worker was absent
 	// from the live agent list; it absorbs single-frame herdr/tunnel glitches.
@@ -193,6 +195,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		routerWakeCh:      make(chan struct{}, 1),
 		webTyping:         map[string]time.Time{},
 		lastScreen:        map[string]screenMark{},
+		authWallPending:   map[string]authWallPendingHit{},
 		transcripts:       map[string]*transcript{},
 		workerReportState: map[string]workerReportTrack{},
 		noAgent:           map[string]time.Time{},
@@ -398,7 +401,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	opts := cleanOptions(options)
 	sp.mu.Lock()
 	limit := sp.st.Settings.ReplyChars
-	re := sp.quoteLocked(reID)
+	re, _ := sp.derefReplyQuoteLocked(reID)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
 	e.Topic = sp.replyTopicLocked(topic, reID)
 	if e.Topic != "" && (e.Re == nil || e.Re.Entry == "") {

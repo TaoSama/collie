@@ -1,5 +1,39 @@
 
 /* memory tab */
+.mem-search-bar { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; }
+.mem-search {
+  position: relative; display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; height: 36px; padding: 0 10px;
+  border: var(--bw) solid var(--line-2); border-radius: calc(10px * var(--round)); background: var(--bg);
+  transition: border-color .12s, box-shadow .12s;
+}
+.mem-search:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 12%, transparent); }
+.mem-search > svg { width: 15px; height: 15px; color: var(--t-icon); flex: none; }
+.mem-search input {
+  flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: transparent; color: var(--fg);
+  font-size: var(--fs-meta); outline: none;
+}
+.mem-search input::placeholder { color: var(--t-hint); }
+.mem-search input::-webkit-search-cancel-button { display: none; }
+.mem-search-clr {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--t-meta); cursor: pointer; flex: none;
+}
+.mem-search-clr:hover { color: var(--fg); background: var(--bg-3); }
+.mem-search-meta { flex: none; font-size: var(--fs-small); color: var(--t-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mem-search-empty { padding: 18px 16px; color: var(--t-secondary); font-size: var(--fs-meta); }
+.mem-hit-cnt {
+  margin-left: 8px; padding: 1px 6px; border-radius: 999px; background: var(--bg-3); color: var(--t-secondary);
+  font-size: var(--fs-tiny); font-variant-numeric: tabular-nums;
+}
+.mem-search-hit { padding: 11px 16px; }
+.mem-search-hit + .mem-search-hit { border-top: var(--bw) solid var(--line); }
+.mem-search-hit-head { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--fs-meta); }
+.mem-search-hit-head .mem-name { max-width: 56%; }
+.mem-search-hit-head .mem-size { margin-left: auto; }
+.mem-search-snip {
+  margin-top: 5px; color: var(--t-secondary); font-size: var(--fs-small); line-height: var(--lh-ui);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
 .mem-dream { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; padding: 14px 16px; font-size: var(--fs-meta); color: var(--t-secondary); }
 .mem-dream .grow, .mem-head .grow, .mem-fold .grow, .mem-edit .grow { flex: 1; min-width: 0; }
 .mem-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: var(--bw) solid var(--line); font-size: var(--fs-meta); }

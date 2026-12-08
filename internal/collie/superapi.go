@@ -71,6 +71,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/topic", s.superTopic)
 	mux.HandleFunc("GET /api/super/search", s.superSearchAuth)
 	api("GET /api/super/memory", s.superMemory)
+	api("GET /api/super/memory/search", s.superMemorySearch)
 	api("POST /api/super/memory", s.superSaveMemory)
 	api("POST /api/super/memory/delete", s.superDeleteMemory)
 	api("POST /api/super/dream", s.superDream)

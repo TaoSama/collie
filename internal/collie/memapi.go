@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +25,13 @@ type memFile struct {
 	Projects []taskProject `json:"projects,omitempty"`
 	// The old single-file memory, waiting to be moved into memory/.
 	Legacy bool `json:"legacy,omitempty"`
+	// Search-only fields. SummaryOnly results carry snippets instead of bodies
+	// so remote memory searches stay lightweight; full text loads on demand.
+	Title       string `json:"title,omitempty"`
+	Preview     string `json:"preview,omitempty"`
+	Snippet     string `json:"snippet,omitempty"`
+	Hits        int    `json:"hits,omitempty"`
+	SummaryOnly bool   `json:"summary_only,omitempty"`
 }
 
 type closedTaskFile struct {
@@ -403,4 +412,161 @@ func (s *Server) superDream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func parseBoolQueryParam(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// superMemorySearch serves memory-note and dream searches from the unified
+// FTS5 index. By default hits return compact snippets without file bodies;
+// include_text=1 (or full=1) opts into full text for inline expansion.
+func (s *Server) superMemorySearch(w http.ResponseWriter, r *http.Request) {
+	sp := s.sup
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	includeText := parseBoolQueryParam(r.URL.Query().Get("include_text")) ||
+		parseBoolQueryParam(r.URL.Query().Get("full"))
+	files, dreams, totalFiles, totalHits, truncated := sp.memorySearchFTS(q, limit, includeText)
+	writeJSON(w, 200, map[string]any{
+		"query":       q,
+		"files":       files,
+		"dreams":      dreams,
+		"total_files": totalFiles,
+		"total_hits":  totalHits,
+		"truncated":   truncated,
+	})
+}
+
+// memorySearchFTS queries memory notes and dreams through the FTS5 index.
+// Bodies come from the index, so no disk walk runs on the request path beyond
+// the watermark reconciliation inside syncMemorySearchDocs. Default results
+// hold snippets only (SummaryOnly=true, Text=""); includeText adds the body.
+func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFiles, outDreams []*memFile, totalFiles, totalHits int, truncated bool) {
+	outFiles, outDreams = []*memFile{}, []*memFile{}
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return
+	}
+	terms := searchQueryTerms(q)
+	match, groups := buildFTSQuery(q)
+	if match == "" {
+		return
+	}
+	sp.syncMemorySearchDocs()
+
+	countSQL := `SELECT COUNT(*) FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
+		WHERE search_fts MATCH ? AND d.kind IN ('memory','dream')`
+	totalFiles = sp.searchCount(countSQL, []any{match})
+	if totalFiles == 0 {
+		for _, fb := range ftsFallbackQueries(groups) {
+			if fb.query == "" || fb.query == match {
+				continue
+			}
+			if n := sp.searchCount(countSQL, []any{fb.query}); n > 0 {
+				match, totalFiles = fb.query, n
+				break
+			}
+		}
+	}
+	if totalFiles == 0 {
+		return
+	}
+	const capRows = 5000
+	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,
+		(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) AS rank
+		FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
+		WHERE search_fts MATCH ? AND d.kind IN ('memory','dream')
+		ORDER BY ` + searchRankExpr() + ` DESC, d.ts DESC
+		LIMIT ?`
+	rows, err := sp.searchRows(pageSQL, []any{match, time.Now().UnixMilli(), capRows})
+	if err != nil {
+		return
+	}
+
+	var active, done, dreams []*memFile
+	doneMod := map[*memFile]time.Time{}
+	for _, r := range rows {
+		var route struct {
+			Rel  string `json:"rel"`
+			Path string `json:"path"`
+			Kind string `json:"kind"`
+		}
+		_ = json.Unmarshal([]byte(r.routeJSON), &route)
+		rel := route.Rel
+		if rel == "" {
+			rel = strings.TrimPrefix(strings.TrimPrefix(r.docID, "memory:"), "dream:")
+		}
+		low := strings.ToLower(r.body)
+		hits := 0
+		for _, term := range terms {
+			hits += strings.Count(low, strings.ToLower(string(term)))
+		}
+		if hits < 1 {
+			hits = 1
+		}
+		snippet := bodySearchSnippet(r.body, terms)
+		f := &memFile{
+			Name:        "",
+			Title:       r.title,
+			Preview:     snippet,
+			Snippet:     snippet,
+			Hits:        hits,
+			SummaryOnly: !includeText,
+			Size:        int64(len(r.body)),
+			Mod:         time.UnixMilli(r.ts),
+		}
+		if includeText {
+			f.Text = r.body
+		}
+		if r.kind == searchKindDream {
+			f.Name = filepath.Base(rel)
+			dreams = append(dreams, f)
+			continue
+		}
+		f.Name = strings.TrimPrefix(rel, "memory/")
+		if f.Name == "memory.md" || f.Name == "memory-archive.md" {
+			f.Legacy = true
+		}
+		if strings.HasPrefix(f.Name, "tasks/done/") {
+			done = append(done, f)
+			doneMod[f] = f.Mod
+		} else {
+			active = append(active, f)
+		}
+		totalHits += hits
+	}
+	sort.SliceStable(done, func(i, j int) bool {
+		if !doneMod[done[i]].Equal(doneMod[done[j]]) {
+			return doneMod[done[i]].After(doneMod[done[j]])
+		}
+		return done[i].Name > done[j].Name
+	})
+
+	rem := limit
+	take := func(list []*memFile, dst *[]*memFile) {
+		for _, f := range list {
+			if rem <= 0 {
+				return
+			}
+			*dst = append(*dst, f)
+			rem--
+		}
+	}
+	take(active, &outFiles)
+	take(dreams, &outDreams)
+	take(done, &outFiles)
+	truncated = len(outFiles)+len(outDreams) < totalFiles
+	return
 }

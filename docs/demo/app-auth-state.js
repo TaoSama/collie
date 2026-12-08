@@ -226,16 +226,30 @@ collieApp.register(function* (shared) {
   let current = null;  // pane id when view === "pane"
 
   let lastTasksVersion;
+  // SSE liveness: an OPEN EventSource that has not delivered anything for a
+  // while is a zombie socket. Page resumes reuse a healthy stream instead of
+  // tearing it down, and only reconnect when the socket is actually stale.
+  const SSE_ZOMBIE_MS = 35000;
+  const SSE_FOCUS_THROTTLE_MS = 3000;
+  let lastFocusProbeAt = 0;
+  function isMainSSEHealthy(now = Date.now()) {
+    if (!liveEv || liveEv.readyState !== EventSource.OPEN) return false;
+    const at = liveEv._activityAt || 0;
+    if (at > 0 && now - at > SSE_ZOMBIE_MS) return false;
+    return true;
+  }
   function connect() {
     const ev = new EventSource("/api/events?workers=summary");
     let machineVersions;
     ev._opened = !!liveEv?._opened;
     ev.addEventListener("session-lifecycle", shared.lifecycleChanged);
     ev.addEventListener("tasks-version", (e) => {
+      ev._activityAt = Date.now();
       if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) shared.tasksVersionChanged?.();
       lastTasksVersion = e.data;
     });
     ev.addEventListener("super", (e) => {
+      ev._activityAt = Date.now();
       const previous = superRead.read;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
@@ -256,6 +270,7 @@ collieApp.register(function* (shared) {
       }
     });
     ev.addEventListener("state", (e) => {
+      ev._activityAt = Date.now();
       localState = normPaneState(JSON.parse(e.data));
       const versions = JSON.stringify((localState.machines || []).map((m) => [m.id, m.online, m.version]).sort());
       if (versions !== machineVersions) {
@@ -273,6 +288,7 @@ collieApp.register(function* (shared) {
       if (view === "wb") shared.workbench.refreshAgenda();
     });
     ev.onopen = () => {
+      ev._activityAt = Date.now();
       machineVersions = undefined;
       if (liveEv === ev && ev._opened) readPlacement++;
       ev._opened = true;
@@ -294,9 +310,19 @@ collieApp.register(function* (shared) {
     liveEv = ev;
   }
   let liveEv = null;
+  // Reconnect on resume only when the shared stream is actually dead or
+  // zombie-quiet; a healthy OPEN stream survives tab switches untouched.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && liveEv?.readyState === EventSource.CLOSED) connect();
+    if (!document.hidden && !isMainSSEHealthy()) connect();
   });
+  globalThis.addEventListener?.("focus", () => {
+    const now = Date.now();
+    if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
+    lastFocusProbeAt = now;
+    if (!isMainSSEHealthy(now)) connect();
+  });
+  globalThis.addEventListener?.("online", () => connect());
+  globalThis.addEventListener?.("pageshow", (e) => { if (e.persisted) connect(); });
 
   // A finished agent you have open here has been seen: the hub then shows
   // it as idle everywhere (herdr itself only counts its own terminal).
