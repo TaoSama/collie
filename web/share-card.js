@@ -227,27 +227,43 @@
      2. Auto-Sanitization (Sensitive Token / Secret / IP / Email / Path)
      ────────────────────────────────────────────────────────────────────────── */
   const SENSITIVE_PATTERNS = [
-    // Bearer / Basic auth headers
+    // Authorization headers (with or without Bearer/Basic/Token prefix, quoted or unquoted)
+    /(?:["']?)\bAuthorization\b(?:["']?)\s*[:=：]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|(?:(?:Bearer|Basic|Token|Digest|ApiKey|HMAC|AWS4-HMAC-SHA256)\s+)?[^\s,;'"`}\]]+)/gi,
+    // Standalone Bearer / Basic auth headers
     /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g,
     // Known provider API keys & tokens
     /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,})\b/g,
     // JWT tokens
     /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    // Key-value secret assignments
-    /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret[_-]?key|client[_-]?secret|private[_-]?key|password|passwd)\s*[:=]\s*[^\s,;'"`]+/gi,
+    // Key-value secret assignments (unquoted, single/double/backtick-quoted, JSON keys, full-width colon)
+    /(?:["']?)\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|app[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|signing[_-]?secret|x-api-key|passphrase|password|passwd|pwd|pw|token|secret)\b(?:["']?)\s*[:=：]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[^\s,;'"`}\]]+)/gi,
+    // Chinese key-value secret assignments with quoted or ASCII-token value
+    /(?:密码|口令|密钥|秘钥)\s*[:=：]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[A-Za-z0-9._~+/=-]{4,})/g,
     // Private, loopback & link-local IPv4 (with optional port)
     /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.0\.0\.1|0\.0\.0\.0|169\.254\.\d{1,3}\.\d{1,3})(?::\d{1,5})?\b/g,
-    // Email addresses
-    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    // Email addresses (including TLD-less local/internal hostnames like root@localhost or user@ip-10-0-0-1)
+    /\b[A-Za-z0-9._%+-]+@(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|localhost|(?!(?:latest|next|beta|alpha|canary|stable|nightly|rc\d*|v?\d[\w.-]*)\b)[A-Za-z][A-Za-z0-9-]{1,})\b/gi,
+    // MAC addresses (colon or hyphen separated)
+    /\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b/g,
     // Private Unix & repo-relative paths
     /(?:~\/|\/(?:Users|home|data\d*|var|etc|opt|srv|tmp|mnt|root)\/|\.\.?\/|(?:src|pkg|internal|cmd|web|app|lib|config|migration|scripts)\/)[\w@./:+~-]+/g,
     // Windows drive paths
     /[A-Za-z]:\\(?:[^\s\\'"`<>|]+\\)+[^\s\\'"`<>|]*/g,
-    // DB schema.table, git branch prefixes, uppercase env assignments
+    // DB schema.table, git branch prefixes, uppercase env assignments (quoted or unquoted)
     /\bpublic\.[a-zA-Z_][\w]*/g,
     /\b(?:feat|fix|chore|hotfix|release)\/[A-Za-z0-9._/-]+/g,
-    /\b[A-Z][A-Z0-9_]{3,}=[^\s,;'"`]+/g,
+    /\b[A-Z][A-Z0-9_]{3,}\s*=\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[^\s,;'"`}\]]+)/g,
   ];
+
+  const TRAILING_SECRET_KEY_RE = /(?:(?:["']?)\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|app[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|signing[_-]?secret|authorization|x-api-key|passphrase|password|passwd|pwd|pw|token|secret)\b(?:["']?)\s*[:=：]\s*|(?:密码|口令|密钥|秘钥)\s*[:=：]\s*)$/i;
+  const TRAILING_ENV_ASSIGN_RE = /\b[A-Z][A-Z0-9_]{3,}\s*=\s*$/;
+  const SECRET_KEY_LABEL_RE = /^(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|app[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|signing[_-]?secret|authorization|x-api-key|passphrase|password|passwd|pwd|pw|token|secret|密码|口令|密钥|秘钥)$/i;
+
+  function sanitizePlainText(raw, sanitize = false) {
+    const s = String(raw ?? "");
+    if (!sanitize || !s) return s;
+    return splitSensitiveSegments(s, true).map((seg) => seg.text).join("");
+  }
 
   function splitSensitiveSegments(text, sanitize) {
     const s = String(text ?? "");
@@ -312,7 +328,19 @@
       }
     };
     while ((m = re.exec(s)) !== null) {
-      if (m.index > last) pushPlain(s.slice(last, m.index), "text");
+      const pre = m.index > last ? s.slice(last, m.index) : "";
+      const isValueSlot = m[1] !== undefined || m[3] !== undefined || m[8] !== undefined || m[9] !== undefined
+        || m[10] !== undefined || m[11] !== undefined || m[12] !== undefined || m[13] !== undefined;
+      const trailingM = sanitize && isValueSlot && pre
+        ? (pre.match(TRAILING_SECRET_KEY_RE) || pre.match(TRAILING_ENV_ASSIGN_RE))
+        : null;
+      if (trailingM) {
+        if (trailingM.index > 0) pushPlain(pre.slice(0, trailingM.index), "text");
+        tokens.push({ kind: "masked", text: "•••" });
+        last = re.lastIndex;
+        continue;
+      }
+      if (pre) pushPlain(pre, "text");
       if (m[1] !== undefined) {
         const code = m[1];
         if (sanitize && isSensitiveInlineCode(code)) tokens.push({ kind: "masked", text: "•••" });
@@ -321,7 +349,8 @@
         const base = String(m[2]).split("/").pop() || tx("shareCard.imageLabel", "图片");
         tokens.push({ kind: "code", text: tx("shareCard.imageChip", "图片 · {name}", { name: sanitize ? "•••" : base }) });
       } else if (m[3] !== undefined) {
-        tokens.push({ kind: "kbd", text: m[3] });
+        if (sanitize && isSensitiveInlineCode(m[3])) tokens.push({ kind: "masked", text: "•••" });
+        else pushPlain(m[3], "kbd");
       } else if (m[4] !== undefined) {
         pushPlain(m[4], "bold");
       } else if (m[6] !== undefined) {
@@ -335,7 +364,9 @@
       } else if (m[12] !== undefined) {
         pushPlain(m[12], "mark");
       } else if (m[13] !== undefined) {
-        tokens.push({ kind: "code", text: m[13].trim() });
+        const expr = m[13].trim();
+        if (sanitize && isSensitiveInlineCode(expr)) tokens.push({ kind: "masked", text: "•••" });
+        else pushPlain(expr, "code");
       }
       last = re.lastIndex;
     }
@@ -611,7 +642,7 @@
       }
 
       // <details> block
-      if (/^ {0,3}<details(?:\s+open)?>/i.test(line)) {
+      if (/^ {0,3}<details(?:\s+[^>]*)?>/i.test(line)) {
         const rawLines = [line];
         let j = i;
         while (!/<\/details>\s*$/i.test(lines[j]) && j + 1 < lines.length) {
@@ -619,12 +650,15 @@
           rawLines.push(lines[j]);
         }
         const joined = rawLines.join("\n");
-        const sumM = joined.match(/<summary>([\s\S]*?)<\/summary>/i);
+        const inner = joined
+          .replace(/^ {0,3}<details(?:\s+[^>]*)?>/i, "")
+          .replace(/<\/details>\s*$/i, "");
+        const sumM = inner.match(/<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary>/i);
         const title = sumM ? sumM[1].trim() : tx("rich.details", "详情");
-        const body = joined
-          .replace(/^[\s\S]*?(?:<\/summary>|<details(?:\s+open)?>)/i, "")
-          .replace(/<\/details>\s*$/i, "")
-          .trim();
+        const body = (sumM
+          ? inner.slice(0, sumM.index) + inner.slice(sumM.index + sumM[0].length)
+          : inner
+        ).replace(/<\/?summary(?:\s+[^>]*)?>/gi, "").trim();
         blocks.push({ type: "details", rid: `${msgPrefix}-b${bi++}`, title, body });
         i = j + 1;
         continue;
@@ -1050,12 +1084,15 @@
       return `<p class="${rCls(blk.rid, "sc-p")}" ${rAttr(blk.rid)}>${renderInlineHtml(blk.text, san)}</p>`;
     }
     if (blk.type === "kpi") {
-      return `<div class="sc-kpi-grid">${blk.items.map((it) => `
+      return `<div class="sc-kpi-grid">${blk.items.map((it) => {
+        const maskVal = san && SECRET_KEY_LABEL_RE.test(String(it.label || "").trim());
+        return `
         <div class="${rCls(it.rid, "sc-kpi-card")}" ${rAttr(it.rid)}>
           <span class="sc-kpi-name">${renderInlineHtml(it.label, san)}</span>
-          <span class="sc-kpi-val">${renderInlineHtml(it.value, san)}</span>
+          <span class="sc-kpi-val">${maskVal ? `<span class="sc-sens-mask" aria-label="masked">•••</span>` : renderInlineHtml(it.value, san)}</span>
           ${it.note ? `<span class="sc-kpi-note${it.tone ? " " + it.tone : ""}">${renderInlineHtml(it.note, san)}</span>` : ""}
-        </div>`).join("")}</div>`;
+        </div>`;
+      }).join("")}</div>`;
     }
     if (blk.type === "timeline") {
       return `<ol class="sc-timeline">${blk.items.map((st) => {
@@ -1101,7 +1138,7 @@
         ? `<span class="sc-diff-stat"><span class="sc-diff-add">+${blk.diff.added}</span><span class="sc-diff-del">−${blk.diff.removed}</span></span>`
         : "";
       return `<div class="sc-code">
-        <div class="sc-code-head"><span>${esc(blk.lang)}</span>${diffHtml}</div>
+        <div class="sc-code-head"><span>${esc(sanitizePlainText(blk.lang, san))}</span>${diffHtml}</div>
         <div class="sc-code-body">${blk.lines.map((ln, idx) => `
           <div class="${rCls(ln.rid, "sc-code-line")}" ${rAttr(ln.rid)}>
             <span class="sc-code-ln">${idx + 1}</span>
@@ -1111,7 +1148,7 @@
       </div>`;
     }
     if (blk.type === "math") {
-      return `<div class="${rCls(blk.rid, "sc-math")}" ${rAttr(blk.rid)}>${esc(blk.text)}</div>`;
+      return `<div class="${rCls(blk.rid, "sc-math")}" ${rAttr(blk.rid)}>${renderCodeLineHtml(blk.text, san)}</div>`;
     }
     if (blk.type === "details") {
       return `<div class="${rCls(blk.rid, "sc-details")}" ${rAttr(blk.rid)}>
@@ -1120,7 +1157,8 @@
       </div>`;
     }
     if (blk.type === "media") {
-      const title = mediaTypeTitle(blk.mediaKind, blk.title);
+      const safeTitle = blk.title ? sanitizePlainText(blk.title, san) : "";
+      const title = mediaTypeTitle(blk.mediaKind, safeTitle);
       const badge = blk.mediaKind.toUpperCase();
       const captured = !red.has(blk.rid) ? mediaMap?.get(blk.mediaKey) : null;
       return `<div class="${rCls(blk.rid, "sc-media-card")}" ${rAttr(blk.rid)}>
@@ -1540,8 +1578,10 @@
             const slice = blk.items.slice(k, k + cols);
             let rowH = 62;
             const tiles = slice.map((it, ci) => {
+              const maskVal = san && SECRET_KEY_LABEL_RE.test(String(it.label || "").trim());
               const nameLines = layoutInlineTokens(ctx, tokenizeInline(it.label, san), tileW - 20, 11.5, 400, pal).slice(0, 2);
-              const valLines = layoutInlineTokens(ctx, tokenizeInline(it.value, san), tileW - 20, 17, 600, pal).slice(0, 2);
+              const valTokens = maskVal ? [{ kind: "masked", text: "•••" }] : tokenizeInline(it.value, san);
+              const valLines = layoutInlineTokens(ctx, valTokens, tileW - 20, 17, 600, pal).slice(0, 2);
               const noteLines = it.note ? layoutInlineTokens(ctx, tokenizeInline(it.note, san), tileW - 20, 11, 400, pal).slice(0, 2) : [];
               const th = 16 + nameLines.length * 16 + valLines.length * 22 + (noteLines.length ? noteLines.length * 15 + 3 : 0);
               if (th > rowH) rowH = th;
@@ -1656,7 +1696,7 @@
             y: startY,
             h: y - startY,
             headH,
-            lang: blk.lang,
+            lang: sanitizePlainText(blk.lang, san),
             diff: blk.diff,
             codeX,
             lines: lineOps,
@@ -1667,7 +1707,8 @@
         }
         if (blk.type === "math") {
           const font = `400 13px ${pal.mono}`;
-          const wrapped = wrapMonoLine(ctx, blk.text, innerW - 24, font);
+          const display = sanitizePlainText(blk.text, san);
+          const wrapped = display.split("\n").flatMap((line) => wrapMonoLine(ctx, line, innerW - 24, font));
           const h = Math.max(34, wrapped.length * 20 + 16);
           ops.push({ kind: "math", y, h, wrapped, redacted: red.has(blk.rid) });
           y += h;
@@ -1685,7 +1726,7 @@
           const isImg = blk.type === "image";
           const title = isImg
             ? tx("shareCard.imageChip", "图片 · {name}", { name: blk.names.map((n) => (san ? "•••" : n)).join(" · ") })
-            : mediaTypeTitle(blk.mediaKind, blk.title);
+            : mediaTypeTitle(blk.mediaKind, blk.title ? sanitizePlainText(blk.title, san) : "");
           const badge = isImg ? "IMAGE" : blk.mediaKind.toUpperCase();
           const capKey = isImg ? (blk.paths?.[0] ? `img:${blk.paths[0]}` : "") : blk.mediaKey;
           const captured = !red.has(blk.rid) && capKey ? mediaMap?.get(capKey) : null;
@@ -2754,6 +2795,7 @@
       formatAppearanceBadge,
       resolvePalette,
       splitSensitiveSegments,
+      sanitizePlainText,
       isSensitiveInlineCode,
       tokenizeInline,
       parseKpiBlock,

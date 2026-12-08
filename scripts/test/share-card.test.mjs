@@ -218,10 +218,122 @@ test("parseMessageBlocks supports Duomu kpi, timeline, callout, tables, code+dif
   assert.deepEqual(Array.from(media, (m) => m.mediaKind), ["mermaid", "svg", "html"]);
   assert.equal(media[0].title, "架构流程");
 
+  const details = blocks.find((b) => b.type === "details");
+  assert.equal(details.title, "展开详情");
+  assert.equal(details.body, "内部细节说明");
+  assert.doesNotMatch(details.body, /<\/?summary/i);
+
   const code = blocks.find((b) => b.type === "code");
   assert.equal(code.lines.length, T.MAX_CODE_LINES);
   assert.equal(code.omittedLines, 4);
   assert.equal(code.diff.added, 48);
+});
+
+test("adversarial auto-sanitization blocks all 16 leak vectors + adjacent forms across DOM and Canvas fillText", () => {
+  const { T } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+  const entry = {
+    id: "e-adv",
+    role: "collie",
+    at: "2026-12-08T14:00:00Z",
+    text: [
+      'Paragraph: password="Canvas-Pwd-777" and password=`Bare-Pwd-111`',
+      'Adjacent: {"client_secret": "json-secret-999"} token: "tok-quote-777" 密码：password="CnColon-Pwd-505" 密钥：RawCnKey909',
+      'Mixed quotes: password: "Mixed\'Quote-313" and password: \'Mixed"Quote-414\'',
+      'Bare auth & MAC: Authorization: raw-auth-val-808 mac aa:bb:cc:dd:ee:ff / 00-1A-2B-3C-4D-5E host root@ip-10-0-0-1',
+      'Inline special: <kbd>password="Kbd-Pwd-101"</kbd> and $admin@dollar.example.com$',
+      'Benign intact: react@18.2.0 pkg@latest v2.1.306 42ms',
+      "",
+      "```kpi",
+      '凭据 | password="Kpi-Pwd-555" | ok',
+      'password: "Kpi-KeyVal-556"',
+      "```",
+      "",
+      "```timeline",
+      "done | Step password='Tl-Pwd-666'",
+      "```",
+      "",
+      "> [!NOTE] 检查",
+      '> password="Quote-Pwd-404" mail root@localhost',
+      "",
+      "| 字段 | 值 |",
+      "| --- | --- |",
+      "| 密文 | password='Table-Pwd-333' |",
+      "",
+      "- [x] password: `List-Pwd-222`",
+      "",
+      "```bash",
+      'export PASSWORD="CodeBlock-Pwd-999"',
+      'curl -H "Authorization: raw-curl-secret-707" http://127.0.0.1:8080',
+      "```",
+      "",
+      "```mermaid secret@title.example.com",
+      "graph LR",
+      "  A --> B",
+      "```",
+      "",
+      '```mermaid password="Media-Pwd-303"',
+      "graph TD",
+      "  C --> D",
+      "```",
+      "",
+      '$$x = math@example.com + password="Math-Pwd-888"$$',
+      "",
+      '<details><summary>pw="Detail-Pwd-444"</summary>contact root@localhost</details>',
+    ].join("\n"),
+  };
+
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "安全脱敏回归" });
+  const pal = T.resolvePalette({ skin: "default", theme: "light", isDark: false });
+  const model = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: true, redactedIds: new Set() });
+
+  const domHtml = T.buildDomCardHtml(model, pal);
+  const canvas = createMockCanvas();
+  T.renderShareCanvas(model, pal, { createCanvas: () => canvas });
+  const drawnText = canvas._ops.filter((op) => op[0] === "fillText").map((op) => op[1]).join("\n");
+
+  const forbiddenSecrets = [
+    "Canvas-Pwd-777",
+    "Kpi-Pwd-555",
+    "Kpi-KeyVal-556",
+    "Tl-Pwd-666",
+    "Quote-Pwd-404",
+    "Table-Pwd-333",
+    "List-Pwd-222",
+    "Bare-Pwd-111",
+    "CodeBlock-Pwd-999",
+    "Kbd-Pwd-101",
+    "admin@dollar.example.com",
+    "secret@title.example.com",
+    "Media-Pwd-303",
+    "math@example.com",
+    "Math-Pwd-888",
+    "Detail-Pwd-444",
+    "root@localhost",
+    "json-secret-999",
+    "tok-quote-777",
+    "CnColon-Pwd-505",
+    "RawCnKey909",
+    "Mixed'Quote-313",
+    'Mixed"Quote-414',
+    "raw-auth-val-808",
+    "raw-curl-secret-707",
+    "aa:bb:cc:dd:ee:ff",
+    "00-1A-2B-3C-4D-5E",
+    "root@ip-10-0-0-1",
+    "<summary>",
+    "</summary>",
+  ];
+
+  for (const secret of forbiddenSecrets) {
+    assert.equal(domHtml.includes(secret), false, `DOM HTML leaked: ${secret}`);
+    assert.equal(drawnText.includes(secret), false, `Canvas fillText leaked: ${secret}`);
+  }
+
+  // Benign developer tokens stay readable
+  for (const benign of ["react@18.2.0", "pkg@latest", "v2.1.306", "42ms"]) {
+    assert.equal(domHtml.includes(benign), true, `DOM HTML over-masked benign token: ${benign}`);
+    assert.equal(drawnText.includes(benign), true, `Canvas fillText over-masked benign token: ${benign}`);
+  }
 });
 
 test("click-to-redact toggles state and performs true pixel masking on Canvas 2D output", () => {
