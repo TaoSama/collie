@@ -326,6 +326,14 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 
 // deliver submits a pending batch for one session as a single prompt.
 func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
+	sp.deliverWithCompact(ctx, target, list, true)
+}
+
+func (sp *Super) deliverWithoutCompact(ctx context.Context, target string, list []*Trigger) {
+	sp.deliverWithCompact(ctx, target, list, false)
+}
+
+func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*Trigger, checkCompact bool) {
 	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
 	sp.mu.Lock()
 	if sp.deliveryAwaitingReadBackLocked(target, "") {
@@ -356,6 +364,10 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	if pane == "" || len(list) == 0 {
 		return
 	}
+	private := list[0].Source == wbAskSource
+	if checkCompact && target != routerName && !retrying && !private {
+		sp.ensureWorkerCompacted(ctx, target, pane, list)
+	}
 	if target == routerName {
 		sp.mu.Lock()
 		if pane != sp.listedRouterPaneLocked() || sp.routerBusySendingLocked() || !sp.routerDeliveryReadyLocked(pane, list[0]) {
@@ -370,7 +382,6 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			sp.mu.Unlock()
 		}()
 	}
-	private := list[0].Source == wbAskSource
 	workerRetry := retrying && routerWorkerBatchHasRetry(list, target)
 	rejectedRetry := retrying && !workerRetry
 	var baselines []*deliveryBaseline
@@ -469,6 +480,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sp.finishDeliveryLocked(target, list, false, "", evidence)
 	if w := sp.st.Workers[target]; w != nil {
 		w.clearResume() // new words for it: they carry it on
+		sp.clearWorkerCompactBypassLocked(target)
 	}
 }
 

@@ -122,6 +122,7 @@ func (sp *Super) tick(parent context.Context) {
 	// it isn't gone, and its brief must not go to the Router instead. Only
 	// the workers already up before the list can be missing from it.
 	sp.mu.Lock()
+	sp.tickListStartedAt = sp.now()
 	// Retirements recorded after this snapshot need their own agent list.
 	retired := maps.Clone(sp.st.retiredRouters)
 	observed := maps.Clone(sp.st.Workers)
@@ -349,8 +350,9 @@ func (sp *Super) tick(parent context.Context) {
 	// 4. Deliver batches to free sessions, side by side: each one is a send
 	// and a read back across the internet, with its own time.
 	var sending sync.WaitGroup
+	var probing []workerCompactTickPending
 	for target, list := range deliveries {
-		if target != routerName && sp.isPendingStartingRecovery(target) {
+		if target != routerName && (sp.isPendingStartingRecovery(target) || sp.workerCompactInFlight(target)) {
 			continue
 		}
 		if target == routerName && (sp.handingOver() || sp.dreaming()) {
@@ -374,10 +376,13 @@ func (sp *Super) tick(parent context.Context) {
 		if target == routerName && a.Status == "blocked" {
 			sp.trustOwnDir(ctx, a.Pane)
 		}
+		if target != routerName && a.Status != compacting {
+			sp.clearWorkerCompactBypass(target, a.Pane)
+		}
 		// Never type over a dialog or into an agent that's still starting.
 		// Claude and Codex can take a human's next message mid-turn. The agy
 		// Router takes its next batch after the current turn.
-		if a.stillStarting() || a.Kind == "" || a.Status == compacting || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
+		if a.stillStarting() || a.Kind == "" || (a.Status == compacting && (target == routerName || !sp.workerCompactBypassCompacting(target, a.Pane))) || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
 			continue
 		}
 		if a.Status == "working" {
@@ -410,14 +415,23 @@ func (sp *Super) tick(parent context.Context) {
 				continue
 			}
 		}
+		if target != routerName {
+			if job, handled := sp.startWorkerAutoCompactProbe(parent, target, a, list); handled {
+				if job != nil {
+					probing = append(probing, workerCompactTickPending{target: target, list: list, job: job})
+				}
+				continue
+			}
+		}
 		sending.Add(1)
 		go func() {
 			defer sending.Done()
 			dctx, cancel := context.WithTimeout(parent, deliverWait)
 			defer cancel()
-			sp.deliver(dctx, target, list)
+			sp.deliverWithoutCompact(dctx, target, list)
 		}()
 	}
+	sp.joinFastWorkerCompactProbes(parent, probing, &sending)
 	sending.Wait()
 
 	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)

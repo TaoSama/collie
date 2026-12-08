@@ -154,6 +154,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			}
 			continue
 		}
+		if sp.workerCompactBlocksTickLocked(w, a.Pane, now) {
+			continue
+		}
 		wasCompacting := w.compacting
 		if wasCompacting {
 			w.compacting = false

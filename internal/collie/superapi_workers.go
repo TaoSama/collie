@@ -388,6 +388,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		wk.resumeSending = false
 		delete(sp.noAgent, name)
 		delete(sp.lastScreen, name)
+		sp.clearWorkerCompactLocked(name)
 		sp.clearRouterSendFailSummaryLocked(name)
 		for _, th := range sp.st.Threads {
 			th.Subscribers = remove(th.Subscribers, name)
