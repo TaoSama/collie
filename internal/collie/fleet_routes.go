@@ -117,14 +117,16 @@ func (h *Herdr) hasName(name string) bool {
 // In a partial live pass (partialLive, e.g. cached display reads where at least
 // one remote machine served a watch frame), watch-cached machines never write
 // to either index, h.located is updated strictly per live machine, and h.names
-// is left untouched so incomplete cross-machine reads never create or overwrite
-// global action routes.
+// never creates or overwrites global routes from a single side—it only evicts
+// stale entries owned by a live-sampled machine whose pane no longer holds that
+// name (respecting nameRev) so the next action resolves live across machines.
 func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLive, partialLive bool, liveMachines map[string]bool, startNameSeq uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	var names map[string]string
 	var located map[agentLocation]string
+	var livePaneName map[string]string
 	if fullLive {
 		names = map[string]string{}
 		located = map[agentLocation]string{}
@@ -135,6 +137,7 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 				located[loc] = pane
 			}
 		}
+		livePaneName = map[string]string{}
 	}
 
 	for i, it := range merged {
@@ -159,6 +162,7 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 				located[agentLocation{name, paneMachine, cwd}] = pane
 			}
 		} else if partialLive && liveMachines[paneMachine] {
+			livePaneName[pane] = name
 			if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 				located[agentLocation{name, paneMachine, cwd}] = pane
 			}
@@ -180,6 +184,11 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 		}
 		h.names, h.located = names, located
 	} else if partialLive {
+		for name, pane := range h.names {
+			if liveMachines[machineOf(pane)] && h.nameRev[name] <= startNameSeq && livePaneName[pane] != name {
+				delete(h.names, name)
+			}
+		}
 		h.located = located
 	}
 }

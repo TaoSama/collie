@@ -210,12 +210,10 @@ func (sp *Super) liveTakenNames(machine string) map[string]bool {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(withRawAgentNames(context.Background()), tickListWait)
+	defer cancel()
 	done := make(chan map[string]bool, 1)
 	go func() {
-		defer func() {
-			cancel()
-			<-slot
-		}()
+		defer func() { <-slot }()
 		agents, _, err := sp.s.herdr.AgentsListed(ctx, machine)
 		if err != nil {
 			done <- nil
@@ -233,7 +231,12 @@ func (sp *Super) liveTakenNames(machine string) map[string]bool {
 	case taken := <-done:
 		return taken
 	case <-ctx.Done():
-		return nil
+		select {
+		case taken := <-done:
+			return taken
+		default:
+			return nil
+		}
 	}
 }
 
