@@ -266,7 +266,7 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 	fmt.Fprintln(b, indent(text+footer, "  "))
 }
 
-func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDelivery, bool, int, bool) {
+func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
 	if req := list[0].LarkRequest; req != nil && req.Doc != nil &&
 		(sp.s == nil || sp.s.ext == nil || sp.s.ext.docAIAccount() != req.Doc.Source.Account) {
 		return larkDelivery{}, false, 0, false
@@ -304,7 +304,7 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 		}
 	}
 	fresh := target == routerName && sp.routerFresh && lark.mode != larkRestricted
-	if !sp.beginDeliveryLocked(target, pane, list, fresh) {
+	if !sp.beginDeliveryLocked(target, pane, list, fresh, baseline...) {
 		return larkDelivery{}, false, 0, false
 	}
 	if lark.mode != "" {
@@ -351,6 +351,10 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		}()
 	}
 	private := list[0].Source == wbAskSource
+	var baseline *deliveryBaseline
+	if retrying && !private {
+		baseline = sp.captureRetryBaseline(ctx, pane, list[0].ID)
+	}
 	var text string
 	var ok bool
 	if private {
@@ -359,7 +363,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			return
 		}
 	} else {
-		lark, fresh, words, ok := sp.prepareDelivery(target, pane, list)
+		lark, fresh, words, ok := sp.prepareDelivery(target, pane, list, baseline)
 		if !ok {
 			return
 		}

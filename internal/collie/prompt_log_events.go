@@ -3,6 +3,7 @@ package collie
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/url"
 	"os"
 	"strconv"
@@ -36,6 +37,41 @@ func (s *Server) promptEvents(ctx context.Context, pane string, ids []string, ma
 		return out
 	}
 	return logPromptEvents(s.promptLogPath(ctx, pane), ids, mark)
+}
+
+func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (promptEventCursor, bool) {
+	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
+	defer cancel()
+	if local, machine := split(pane); machine != "" {
+		c, err := s.herdr.Client(machine)
+		if err != nil {
+			return promptEventCursor{}, false
+		}
+		q := url.Values{"event": {id}, "generation": {""}, "since": {"0"}}
+		path := "/api/panes/" + url.PathEscape(local) + "/logged?" + q.Encode()
+		var out promptEventResult
+		if nodeJSON(ctx, c, "GET", path, nil, &out) != nil || out.Found == nil {
+			return promptEventCursor{}, false
+		}
+		return out.Cursor, true
+	}
+	var info struct {
+		Agent agentDetail `json:"agent"`
+	}
+	raw, err := s.herdr.local.conn.call(ctx, "agent.get", map[string]any{"target": pane})
+	if err != nil || json.Unmarshal(raw, &info) != nil {
+		return promptEventCursor{}, false
+	}
+	path := s.promptLogPathFor(ctx, pane, info.Agent)
+	if path == "" {
+		return promptEventCursor{}, true
+	}
+	res := logPromptEvents(path, []string{id}, promptEventCursor{})
+	if res.Cursor.Generation != "" {
+		return res.Cursor, true
+	}
+	fi, err := os.Stat(path)
+	return promptEventCursor{}, err == nil && fi.Size() == 0
 }
 
 // logPromptEvents reads one tail for all requested IDs. The next read resumes
