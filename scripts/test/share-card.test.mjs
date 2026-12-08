@@ -336,6 +336,132 @@ test("adversarial auto-sanitization blocks all 16 leak vectors + adjacent forms 
   }
 });
 
+test("r3 P0-1..4 regressions: SVG sanitization, Markdown/wiki link values, split table cells, and adjacent regex formats", () => {
+  const { T } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+
+  // P0-1: SVG text/tspan/entity/attribute/comment sanitization + A/B identical output + sanitize=false intact
+  const svgA = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="120" viewBox="0 0 800 120"><!-- password="Comment-Secret-A" --><title>root@localhost</title><rect width="800" height="120" fill="white"/><text x="24" y="72" aria-label="token: Attr-Secret-A">password="Svg-Media-Secret-A-979"</text></svg>';
+  const svgB = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="120" viewBox="0 0 800 120"><!-- password="Comment-Secret-B" --><title>admin@host</title><rect width="800" height="120" fill="white"/><text x="24" y="72" aria-label="token: Attr-Secret-B">password="Svg-Media-Secret-B-535"</text></svg>';
+  const urlSanA = T.svgSourceToDataUrl(svgA, true);
+  const urlSanB = T.svgSourceToDataUrl(svgB, true);
+  const urlRawA = T.svgSourceToDataUrl(svgA, false);
+  assert.ok(urlSanA && urlSanB && urlRawA);
+  assert.equal(urlSanA, urlSanB, "Sanitized SVG data URLs for different secrets must be byte-identical");
+  assert.notEqual(urlSanA, urlRawA, "sanitize=true must differ from sanitize=false for secret-bearing SVG");
+  const decodedSanA = decodeURIComponent(urlSanA);
+  assert.doesNotMatch(decodedSanA, /Svg-Media-Secret-A-979|Comment-Secret-A|Attr-Secret-A|root@localhost/);
+  assert.match(decodedSanA, /•••/);
+  assert.match(decodeURIComponent(urlRawA), /Svg-Media-Secret-A-979/);
+
+  // Cross-<tspan> split secret & XML entities inside SVG
+  const svgSplitA = '<svg viewBox="0 0 400 80"><text><tspan>password=</tspan><tspan>&quot;Tspan-Secret-A&quot;</tspan></text></svg>';
+  const svgSplitB = '<svg viewBox="0 0 400 80"><text><tspan>password=</tspan><tspan>&quot;Tspan-Secret-B&quot;</tspan></text></svg>';
+  const sanSplitA = T.sanitizeSvgMarkup(svgSplitA);
+  const sanSplitB = T.sanitizeSvgMarkup(svgSplitB);
+  assert.equal(sanSplitA, sanSplitB);
+  assert.doesNotMatch(sanSplitA, /Tspan-Secret/);
+
+  // Embedded raster <image> inside SVG falls back to empty (placeholder) when sanitize=true
+  const svgWithImg = '<svg viewBox="0 0 100 100"><image href="data:image/png;base64,AAAA" width="100" height="100"/></svg>';
+  assert.equal(T.sanitizeSvgMarkup(svgWithImg), "");
+
+  // Benign SVG stays intact under sanitize=true
+  const svgBenign = '<svg viewBox="0 0 240 60"><rect width="240" height="60"/><text>Duomu Local Vector OK</text></svg>';
+  assert.match(T.sanitizeSvgMarkup(svgBenign), /Duomu Local Vector OK/);
+
+  // P0-2, P0-3, P0-4 end-to-end A/B non-interference across DOM HTML & Canvas fillText
+  const buildText = (v) => [
+    `password: [${v.mdLink}](https://example.com)`,
+    `token: [[${v.wikiLink}|https://example.com]]`,
+    `URL: https://admin:${v.urlPass}@api.example.com/v1?key=${v.urlKey}&sig=${v.urlSig}`,
+    `Fullwidth eq: password＝${v.fwEq}`,
+    `Chinese bare: 密码：${v.cnVal}`,
+    `Short email: contact ${v.shortEmail}`,
+    `Dotted MAC: mac ${v.dotMac}`,
+    `Spaced key: API Key: ${v.spacedKey}`,
+    `Bold value: password: **${v.boldVal}**`,
+    "Negative controls: **普通加粗正文** · 查看 [发布文档](https://example.com/docs) · 参考 [[设计规范|https://example.com/spec]] · react@18.2.0 · collie@v1.4.0",
+    "",
+    "| 字段 | 值 | 状态 |",
+    "| --- | --- | --- |",
+    `| password | ${v.tblSplit} | 已保护 |`,
+    `| **API Key** | ${v.tblBoldKey} | 已保护 |`,
+    `| 密码 | ${v.tblCnKey} | 已保护 |`,
+    "| 常规字段 | 普通表值 | 正常 |",
+    "",
+    "| 服务 | Password | 备注 |",
+    "| --- | --- | --- |",
+    `| gateway | ${v.tblColVal} | 运行中 |`,
+  ].join("\n");
+
+  const secretsA = {
+    mdLink: "Link-Value-Secret-717",
+    wikiLink: "Wiki-Value-Secret-818",
+    urlPass: "UrlPass-A-101",
+    urlKey: "UrlKey-A-202",
+    urlSig: "UrlSig-A-303",
+    fwEq: "Fullwidth-Eq-333",
+    cnVal: "中文口令机密909",
+    shortEmail: "root@a",
+    dotMac: "aabb.ccdd.eeff",
+    spacedKey: "Spaced-Key-Secret-222",
+    boldVal: "Bold-Value-919",
+    tblSplit: "Table-Raw-Split-787",
+    tblBoldKey: "Table-Bold-ApiKey-404",
+    tblCnKey: "表格中文秘密606",
+    tblColVal: "Table-ColHeader-Pwd-808",
+  };
+  const secretsB = {
+    mdLink: "Other-Link-Value-68021",
+    wikiLink: "Other-Wiki-Value-59012",
+    urlPass: "UrlPass-B-999",
+    urlKey: "UrlKey-B-888",
+    urlSig: "UrlSig-B-777",
+    fwEq: "Other-Fullwidth-74021",
+    cnVal: "不同秘密甲765",
+    shortEmail: "zz9@b",
+    dotMac: "1122.3344.5566",
+    spacedKey: "Other-Spaced-Key-991",
+    boldVal: "Other-Bold-Value-42017",
+    tblSplit: "Other-Table-Raw-63019",
+    tblBoldKey: "Other-Bold-ApiKey-555",
+    tblCnKey: "另一表格秘密123",
+    tblColVal: "Other-ColHeader-Pwd-999",
+  };
+
+  const renderPair = (sec) => {
+    const entry = { id: "e-r3", role: "collie", at: "2026-12-08T15:00:00Z", text: buildText(sec) };
+    const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "r3 回归" });
+    const pal = T.resolvePalette({ skin: "default", theme: "light", isDark: false });
+    const model = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: true, redactedIds: new Set() });
+    const domHtml = T.buildDomCardHtml(model, pal);
+    const canvas = createMockCanvas();
+    T.renderShareCanvas(model, pal, { createCanvas: () => canvas });
+    const fillCalls = canvas._ops.filter((op) => op[0] === "fillText").map((op) => op[1]);
+    return { domHtml, fillCalls, fillJoined: fillCalls.join("") };
+  };
+
+  const outA = renderPair(secretsA);
+  const outB = renderPair(secretsB);
+
+  for (const [k, secret] of Object.entries(secretsA)) {
+    assert.equal(outA.domHtml.includes(secret), false, `DOM leaked A.${k}: ${secret}`);
+    assert.equal(outA.fillJoined.includes(secret), false, `Canvas fillText leaked A.${k}: ${secret}`);
+  }
+  for (const [k, secret] of Object.entries(secretsB)) {
+    assert.equal(outB.domHtml.includes(secret), false, `DOM leaked B.${k}: ${secret}`);
+    assert.equal(outB.fillJoined.includes(secret), false, `Canvas fillText leaked B.${k}: ${secret}`);
+  }
+  assert.equal(outA.domHtml, outB.domHtml, "A/B sanitized DOM HTML must be byte-identical");
+  assert.deepEqual(outA.fillCalls, outB.fillCalls, "A/B sanitized Canvas fillText sequence must be identical");
+
+  // Negative controls must NOT be over-masked
+  for (const benign of ["普通加粗正文", "发布文档", "设计规范", "普通表值", "gateway", "运行中", "react@18.2.0", "collie@v1.4.0"]) {
+    assert.equal(outA.domHtml.includes(benign), true, `DOM over-masked benign text: ${benign}`);
+    assert.equal(outA.fillJoined.includes(benign), true, `Canvas over-masked benign text: ${benign}`);
+  }
+});
+
 test("click-to-redact toggles state and performs true pixel masking on Canvas 2D output", () => {
   const { T } = loadShareCard();
   const entries = [

@@ -228,36 +228,58 @@
      ────────────────────────────────────────────────────────────────────────── */
   const SENSITIVE_PATTERNS = [
     // Authorization headers (with or without Bearer/Basic/Token prefix, quoted or unquoted)
-    /(?:["']?)\bAuthorization\b(?:["']?)\s*[:=：]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|(?:(?:Bearer|Basic|Token|Digest|ApiKey|HMAC|AWS4-HMAC-SHA256)\s+)?[^\s,;'"`}\]]+)/gi,
+    /(?:["']?)\bAuthorization\b(?:["']?)\s*[:=：＝]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|(?:(?:Bearer|Basic|Token|Digest|ApiKey|HMAC|AWS4-HMAC-SHA256)\s+)?[^\s,;'"`}\]，。；、）)】]+)/gi,
     // Standalone Bearer / Basic auth headers
     /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g,
     // Known provider API keys & tokens
     /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,})\b/g,
     // JWT tokens
     /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    // Key-value secret assignments (unquoted, single/double/backtick-quoted, JSON keys, full-width colon)
-    /(?:["']?)\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|app[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|signing[_-]?secret|x-api-key|passphrase|password|passwd|pwd|pw|token|secret)\b(?:["']?)\s*[:=：]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[^\s,;'"`}\]]+)/gi,
-    // Chinese key-value secret assignments with quoted or ASCII-token value
-    /(?:密码|口令|密钥|秘钥)\s*[:=：]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[A-Za-z0-9._~+/=-]{4,})/g,
+    // URL userinfo credentials (https://user:pass@host)
+    /(?<=:\/\/)[^\s/@:]+:[^\s/@]+@/g,
+    // Sensitive URL query parameters (?token=..., &api_key=..., &sig=...)
+    /(?<=[?&])(?:api[_-]?key|access[_-]?token|access[_-]?key|auth[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|pw|key|sig|signature|auth|session|credential|cookie)=[^&\s'"`<>#]+/gi,
+    // Key-value secret assignments (unquoted, single/double/backtick-quoted, JSON keys, spaced keys, full-width colon/equals)
+    /(?:["']?)\b(?:api[\s_-]?key|access[\s_-]?token|access[\s_-]?key|auth[\s_-]?token|refresh[\s_-]?token|id[\s_-]?token|session[\s_-]?token|client[\s_-]?secret|app[\s_-]?secret|secret[\s_-]?key|private[\s_-]?key|signing[\s_-]?key|webhook[\s_-]?secret|signing[\s_-]?secret|x[\s_-]?api[\s_-]?key|x[\s_-]?auth[\s_-]?token|passphrase|password|passwd|pwd|pw|token|secret)\b(?:["']?)\s*[:=：＝]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[^\s,;'"`}\]，。；、）)】]+)/gi,
+    // Chinese key-value secret assignments (quoted or any non-whitespace bare value, ASCII or CJK)
+    /(?:密码|口令|密钥|秘钥|令牌)\s*[:=：＝]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[^\s,;'"`}\]，。；、）)】]+)/g,
     // Private, loopback & link-local IPv4 (with optional port)
     /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.0\.0\.1|0\.0\.0\.0|169\.254\.\d{1,3}\.\d{1,3})(?::\d{1,5})?\b/g,
-    // Email addresses (including TLD-less local/internal hostnames like root@localhost or user@ip-10-0-0-1)
-    /\b[A-Za-z0-9._%+-]+@(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|localhost|(?!(?:latest|next|beta|alpha|canary|stable|nightly|rc\d*|v?\d[\w.-]*)\b)[A-Za-z][A-Za-z0-9-]{1,})\b/gi,
-    // MAC addresses (colon or hyphen separated)
-    /\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b/g,
+    // Email addresses (including single-char & TLD-less local/internal hostnames like root@a, root@localhost, user@ip-10-0-0-1)
+    /\b[A-Za-z0-9._%+-]+@(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|localhost|(?!(?:latest|next|beta|alpha|canary|stable|nightly|rc\d*|v?\d[\w.-]*)\b)[A-Za-z][A-Za-z0-9-]*)\b/gi,
+    // MAC addresses (colon, hyphen, or Cisco dotted quad)
+    /\b(?:(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4})\b/g,
     // Private Unix & repo-relative paths
     /(?:~\/|\/(?:Users|home|data\d*|var|etc|opt|srv|tmp|mnt|root)\/|\.\.?\/|(?:src|pkg|internal|cmd|web|app|lib|config|migration|scripts)\/)[\w@./:+~-]+/g,
     // Windows drive paths
     /[A-Za-z]:\\(?:[^\s\\'"`<>|]+\\)+[^\s\\'"`<>|]*/g,
-    // DB schema.table, git branch prefixes, uppercase env assignments (quoted or unquoted)
+    // DB schema.table, git branch prefixes, uppercase env assignments (quoted or unquoted, ASCII or full-width equals)
     /\bpublic\.[a-zA-Z_][\w]*/g,
     /\b(?:feat|fix|chore|hotfix|release)\/[A-Za-z0-9._/-]+/g,
-    /\b[A-Z][A-Z0-9_]{3,}\s*=\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[^\s,;'"`}\]]+)/g,
+    /\b[A-Z][A-Z0-9_]{3,}\s*[=＝]\s*(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|`[^`\r\n]+`|[^\s,;'"`}\]，。；、）)】]+)/g,
   ];
 
-  const TRAILING_SECRET_KEY_RE = /(?:(?:["']?)\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|app[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|signing[_-]?secret|authorization|x-api-key|passphrase|password|passwd|pwd|pw|token|secret)\b(?:["']?)\s*[:=：]\s*|(?:密码|口令|密钥|秘钥)\s*[:=：]\s*)$/i;
-  const TRAILING_ENV_ASSIGN_RE = /\b[A-Z][A-Z0-9_]{3,}\s*=\s*$/;
-  const SECRET_KEY_LABEL_RE = /^(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|app[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|signing[_-]?secret|authorization|x-api-key|passphrase|password|passwd|pwd|pw|token|secret|密码|口令|密钥|秘钥)$/i;
+  const TRAILING_SECRET_KEY_RE = /(?:(?:["']?)\b(?:api[\s_-]?key|access[\s_-]?token|access[\s_-]?key|auth[\s_-]?token|refresh[\s_-]?token|id[\s_-]?token|session[\s_-]?token|client[\s_-]?secret|app[\s_-]?secret|secret[\s_-]?key|private[\s_-]?key|signing[\s_-]?key|webhook[\s_-]?secret|signing[\s_-]?secret|authorization|x[\s_-]?api[\s_-]?key|x[\s_-]?auth[\s_-]?token|passphrase|password|passwd|pwd|pw|token|secret)\b(?:["']?)\s*[:=：＝]\s*|(?:密码|口令|密钥|秘钥|令牌)\s*[:=：＝]\s*)$/i;
+  const TRAILING_ENV_ASSIGN_RE = /\b[A-Z][A-Z0-9_]{3,}\s*[=＝]\s*$/;
+  const SECRET_KEY_LABEL_RE = /^(?:api[\s_-]?key|access[\s_-]?token|access[\s_-]?key|auth[\s_-]?token|refresh[\s_-]?token|id[\s_-]?token|session[\s_-]?token|client[\s_-]?secret|app[\s_-]?secret|secret[\s_-]?key|private[\s_-]?key|signing[\s_-]?key|webhook[\s_-]?secret|signing[\s_-]?secret|authorization|x[\s_-]?api[\s_-]?key|x[\s_-]?auth[\s_-]?token|passphrase|password|passwd|pwd|pw|token|secret|credential|credentials|密码|口令|密钥|秘钥|令牌)$/i;
+
+  function isSensitiveKeyLabel(raw) {
+    const clean = String(raw || "")
+      .trim()
+      .replace(/^(?:\*\*|__|~~|==|[*_`"'《「【(]+)+/, "")
+      .replace(/(?:\*\*|__|~~|==|[*_`"'》」】):：=＝]+)+$/, "")
+      .trim();
+    return !!clean && SECRET_KEY_LABEL_RE.test(clean);
+  }
+
+  function shouldMaskTableCell(blk, row, ci, sanitize) {
+    if (!sanitize) return false;
+    const val = String(row?.cells?.[ci] ?? "").trim();
+    if (!val) return false;
+    if (isSensitiveKeyLabel(blk?.headers?.[ci])) return true;
+    if (ci > 0 && isSensitiveKeyLabel(row?.cells?.[ci - 1])) return true;
+    return false;
+  }
 
   function sanitizePlainText(raw, sanitize = false) {
     const s = String(raw ?? "");
@@ -313,7 +335,7 @@
     const s = String(raw ?? "");
     if (!s) return [];
     const tokens = [];
-    const re = /`([^`\n]+)`|\[image:([^\]]+)\]|<kbd>([^<\n]+)<\/kbd>|\[\[([^|\]\n]+)\|([^\]\n]+)\]\]|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|(?<![\w*])\*([^*\n]+)\*(?![\w*])|~~([^~\n]+)~~|==([^=\n]+)==|\$([^$\n]+)\$/g;
+    const re = /`([^`\n]+)`|\[image:([^\]]+)\]|<kbd>([^<\n]+)<\/kbd>|\[\[([^|\]\n]+)\|([^\]\n]+)\]\]|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|(?<![\w*])\*([^*\n]+)\*(?![\w*])|~~([^~\n]+)~~|==([^=\n]+)==|\$([^$\n]+)\$/g;
     let last = 0;
     let m;
     const pushPlain = (str, styleKind = "text") => {
@@ -329,8 +351,9 @@
     };
     while ((m = re.exec(s)) !== null) {
       const pre = m.index > last ? s.slice(last, m.index) : "";
-      const isValueSlot = m[1] !== undefined || m[3] !== undefined || m[8] !== undefined || m[9] !== undefined
-        || m[10] !== undefined || m[11] !== undefined || m[12] !== undefined || m[13] !== undefined;
+      const isValueSlot = m[1] !== undefined || m[3] !== undefined || m[4] !== undefined || m[6] !== undefined
+        || m[8] !== undefined || m[9] !== undefined || m[10] !== undefined || m[11] !== undefined
+        || m[12] !== undefined || m[13] !== undefined;
       const trailingM = sanitize && isValueSlot && pre
         ? (pre.match(TRAILING_SECRET_KEY_RE) || pre.match(TRAILING_ENV_ASSIGN_RE))
         : null;
@@ -960,7 +983,110 @@
     return true;
   }
 
-  function svgElementToDataUrl(svgEl) {
+  function decodeXmlEntities(str) {
+    return String(str ?? "")
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+      })
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+      })
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+  }
+
+  function escapeXmlAttr(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+  }
+
+  function sanitizeSvgMarkup(svgText) {
+    const raw = String(svgText || "").trim();
+    if (!isSafeSvgMarkup(raw)) return "";
+    // Embedded raster <image> inside SVG cannot be text-sanitized safely; fall back to clean placeholder
+    if (/<image\b/i.test(raw)) return "";
+    const noComments = raw.replace(/<!--[\s\S]*?-->/g, "");
+
+    if (typeof DOMParser === "function" && typeof XMLSerializer === "function") {
+      try {
+        const doc = new DOMParser().parseFromString(noComments, "image/svg+xml");
+        if (!doc || !doc.documentElement || doc.querySelector("parsererror")) return "";
+        const root = doc.documentElement;
+        if (root.querySelector("script, foreignObject, image")) return "";
+
+        const sanitizeAttrs = ["aria-label", "title", "xlink:title", "alt", "data-label", "data-title"];
+        for (const el of [root, ...root.querySelectorAll("*")]) {
+          for (const attr of sanitizeAttrs) {
+            if (el.hasAttribute(attr)) {
+              const v = el.getAttribute(attr);
+              const next = sanitizePlainText(v, true);
+              if (next !== v) el.setAttribute(attr, next);
+            }
+          }
+        }
+
+        // Sanitize all text-bearing containers; collapse cross-<tspan> split secrets safely
+        for (const container of root.querySelectorAll("text, title, desc")) {
+          const fullBefore = container.textContent || "";
+          const fullSanitized = sanitizePlainText(fullBefore, true);
+          if (fullSanitized === fullBefore) continue;
+
+          // First try per-text-node sanitization to preserve <tspan> styling when intact
+          const walker = doc.createTreeWalker(container, 4); // NodeFilter.SHOW_TEXT
+          let tn;
+          while ((tn = walker.nextNode())) {
+            const v = tn.nodeValue || "";
+            const next = sanitizePlainText(v, true);
+            if (next !== v) tn.nodeValue = next;
+          }
+          // If secret spanned across sibling <tspan> nodes, sanitize combined text directly
+          const afterNodes = container.textContent || "";
+          if (afterNodes !== sanitizePlainText(afterNodes, true) || afterNodes === fullBefore) {
+            container.textContent = fullSanitized;
+          }
+        }
+
+        const out = new XMLSerializer().serializeToString(root);
+        return isSafeSvgMarkup(out) ? out : "";
+      } catch {
+        return "";
+      }
+    }
+
+    // Fallback XML text/attribute sanitizer for lightweight runtimes without DOMParser
+    let out = noComments.replace(
+      /\b(aria-label|title|xlink:title|alt|data-label|data-title)\s*=\s*("([^"]*)"|'([^']*)')/gi,
+      (_, name, _q, dq, sq) => {
+        const val = decodeXmlEntities(dq ?? sq ?? "");
+        return `${name}="${escapeXmlAttr(sanitizePlainText(val, true))}"`;
+      },
+    );
+    out = out.replace(/(<(?:text|title|desc)\b[^>]*>)([\s\S]*?)(<\/(?:text|title|desc)>)/gi, (_, open, inner, close) => {
+      const plain = decodeXmlEntities(inner.replace(/<[^>]+>/g, ""));
+      const sanPlain = sanitizePlainText(plain, true);
+      if (sanPlain === plain) return `${open}${inner}${close}`;
+      const nodeSan = inner.replace(/(^|>)([^<]+)(?=<|$)/g, (__, lead, chunk) => (
+        `${lead}${escapeXmlAttr(sanitizePlainText(decodeXmlEntities(chunk), true))}`
+      ));
+      const afterPlain = decodeXmlEntities(nodeSan.replace(/<[^>]+>/g, ""));
+      if (afterPlain !== sanitizePlainText(afterPlain, true) || afterPlain === plain) {
+        return `${open}${escapeXmlAttr(sanPlain)}${close}`;
+      }
+      return `${open}${nodeSan}${close}`;
+    });
+    return isSafeSvgMarkup(out) ? out : "";
+  }
+
+  function svgElementToDataUrl(svgEl, sanitize = false) {
     if (!svgEl || typeof XMLSerializer !== "function") return "";
     try {
       const clone = svgEl.cloneNode(true);
@@ -979,15 +1105,16 @@
       clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       clone.setAttribute("width", String(w));
       clone.setAttribute("height", String(h));
-      const xml = new XMLSerializer().serializeToString(clone);
-      if (!isSafeSvgMarkup(xml)) return "";
+      let xml = new XMLSerializer().serializeToString(clone);
+      if (sanitize) xml = sanitizeSvgMarkup(xml);
+      if (!xml || !isSafeSvgMarkup(xml)) return "";
       return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
     } catch {
       return "";
     }
   }
 
-  function svgSourceToDataUrl(source) {
+  function svgSourceToDataUrl(source, sanitize = false) {
     const raw = String(source || "").trim();
     if (!isSafeSvgMarkup(raw)) return "";
     let out = /\bxmlns=/.test(raw) ? raw : raw.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -1009,7 +1136,21 @@
         }
       }
     }
+    if (sanitize) out = sanitizeSvgMarkup(out);
+    if (!out || !isSafeSvgMarkup(out)) return "";
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(out)}`;
+  }
+
+  function mediaCacheKey(mediaKey, sanitize) {
+    return `${mediaKey}:san=${sanitize ? 1 : 0}`;
+  }
+
+  function lookupCapturedMedia(mediaMap, mediaKey, sanitize) {
+    if (!mediaMap || !mediaKey) return null;
+    const keyed = mediaMap.get(mediaCacheKey(mediaKey, sanitize));
+    if (keyed) return keyed;
+    // Never allow unsanitized legacy cache keys when sanitize=true
+    return sanitize ? null : (mediaMap.get(mediaKey) || null);
   }
 
   function loadSafeImage(src) {
@@ -1085,7 +1226,7 @@
     }
     if (blk.type === "kpi") {
       return `<div class="sc-kpi-grid">${blk.items.map((it) => {
-        const maskVal = san && SECRET_KEY_LABEL_RE.test(String(it.label || "").trim());
+        const maskVal = san && isSensitiveKeyLabel(it.label);
         return `
         <div class="${rCls(it.rid, "sc-kpi-card")}" ${rAttr(it.rid)}>
           <span class="sc-kpi-name">${renderInlineHtml(it.label, san)}</span>
@@ -1129,7 +1270,7 @@
       return `<div class="sc-table-wrap"><table class="sc-table">
         <thead><tr>${blk.headers.map((h) => `<th>${renderInlineHtml(h, san)}</th>`).join("")}</tr></thead>
         <tbody>${blk.rows.map((r) => `
-          <tr class="${rCls(r.rid)}" ${rAttr(r.rid)}>${r.cells.map((c) => `<td>${renderInlineHtml(c, san)}</td>`).join("")}</tr>`).join("")}
+          <tr class="${rCls(r.rid)}" ${rAttr(r.rid)}>${r.cells.map((c, ci) => `<td>${shouldMaskTableCell(blk, r, ci, san) ? `<span class="sc-sens-mask" aria-label="masked">•••</span>` : renderInlineHtml(c, san)}</td>`).join("")}</tr>`).join("")}
         </tbody>
       </table></div>`;
     }
@@ -1160,7 +1301,7 @@
       const safeTitle = blk.title ? sanitizePlainText(blk.title, san) : "";
       const title = mediaTypeTitle(blk.mediaKind, safeTitle);
       const badge = blk.mediaKind.toUpperCase();
-      const captured = !red.has(blk.rid) ? mediaMap?.get(blk.mediaKey) : null;
+      const captured = !red.has(blk.rid) ? lookupCapturedMedia(mediaMap, blk.mediaKey, san) : null;
       return `<div class="${rCls(blk.rid, "sc-media-card")}" ${rAttr(blk.rid)}>
         <div class="sc-media-head"><span>${esc(title)}</span><span class="sc-media-badge">${esc(badge)}</span></div>
         ${captured?.src
@@ -1171,7 +1312,7 @@
     if (blk.type === "image") {
       const label = blk.names.map((n) => (san ? "•••" : n)).join(" · ");
       const firstPath = blk.paths?.[0];
-      const captured = !red.has(blk.rid) && firstPath ? mediaMap?.get(`img:${firstPath}`) : null;
+      const captured = !san && !red.has(blk.rid) && firstPath ? lookupCapturedMedia(mediaMap, `img:${firstPath}`, false) : null;
       return `<div class="${rCls(blk.rid, "sc-media-card")}" ${rAttr(blk.rid)}>
         <div class="sc-media-head"><span>${esc(tx("shareCard.imageChip", "图片 · {name}", { name: label }))}</span><span class="sc-media-badge">IMAGE</span></div>
         ${captured?.src
@@ -1578,7 +1719,7 @@
             const slice = blk.items.slice(k, k + cols);
             let rowH = 62;
             const tiles = slice.map((it, ci) => {
-              const maskVal = san && SECRET_KEY_LABEL_RE.test(String(it.label || "").trim());
+              const maskVal = san && isSensitiveKeyLabel(it.label);
               const nameLines = layoutInlineTokens(ctx, tokenizeInline(it.label, san), tileW - 20, 11.5, 400, pal).slice(0, 2);
               const valTokens = maskVal ? [{ kind: "masked", text: "•••" }] : tokenizeInline(it.value, san);
               const valLines = layoutInlineTokens(ctx, valTokens, tileW - 20, 17, 600, pal).slice(0, 2);
@@ -1662,9 +1803,12 @@
           y += headH;
           const rowOps = [];
           for (const r of blk.rows) {
-            const rCells = Array.from({ length: colCount }, (_, ci) => (
-              layoutInlineTokens(ctx, tokenizeInline(r.cells[ci] || "", san), Math.max(36, colW - cellPadX * 2), 12.5, 400, pal)
-            ));
+            const rCells = Array.from({ length: colCount }, (_, ci) => {
+              const tokens = shouldMaskTableCell(blk, r, ci, san)
+                ? [{ kind: "masked", text: "•••" }]
+                : tokenizeInline(r.cells[ci] || "", san);
+              return layoutInlineTokens(ctx, tokens, Math.max(36, colW - cellPadX * 2), 12.5, 400, pal);
+            });
             const rh = Math.max(28, Math.max(...rCells.map((ls) => ls.length)) * 18 + cellPadY * 2);
             rowOps.push({ y, h: rh, cells: rCells, redacted: red.has(r.rid) });
             y += rh;
@@ -1729,7 +1873,9 @@
             : mediaTypeTitle(blk.mediaKind, blk.title ? sanitizePlainText(blk.title, san) : "");
           const badge = isImg ? "IMAGE" : blk.mediaKind.toUpperCase();
           const capKey = isImg ? (blk.paths?.[0] ? `img:${blk.paths[0]}` : "") : blk.mediaKey;
-          const captured = !red.has(blk.rid) && capKey ? mediaMap?.get(capKey) : null;
+          const captured = !red.has(blk.rid) && capKey && !(isImg && san)
+            ? lookupCapturedMedia(mediaMap, capKey, isImg ? false : san)
+            : null;
           let drawW = 0, drawH = 0;
           if (captured?.img && captured.width > 0 && captured.height > 0) {
             const maxImgW = innerW - 24;
@@ -2342,6 +2488,7 @@
     const seq = ++state.mediaCaptureSeq;
     const tasks = [];
     const seen = new Set();
+    const san = !!model.sanitize;
 
     for (const msg of model.messages) {
       const msgEl = (state.bundle?.msgEl?.dataset?.id === msg.id ? state.bundle.msgEl : null)
@@ -2350,29 +2497,31 @@
       const inlineSvgs = msgEl ? $$('figure.rich-card[data-rich-card="svg"] .rich-canvas > svg', msgEl) : [];
 
       for (const blk of msg.blocks) {
-        if (blk.type === "media" && !seen.has(blk.mediaKey)) {
-          seen.add(blk.mediaKey);
-          if (state.mediaCache.has(blk.mediaKey)) continue;
+        if (blk.type === "media") {
+          const cacheKey = mediaCacheKey(blk.mediaKey, san);
+          if (seen.has(cacheKey)) continue;
+          seen.add(cacheKey);
+          if (state.mediaCache.has(cacheKey)) continue;
           let src = "";
           if (blk.mediaKind === "mermaid") {
-            src = svgElementToDataUrl(mermaidSvgs[blk.mediaIndex]);
+            src = svgElementToDataUrl(mermaidSvgs[blk.mediaIndex], san);
           } else if (blk.mediaKind === "svg") {
-            src = svgElementToDataUrl(inlineSvgs[blk.mediaIndex]) || svgSourceToDataUrl(blk.source);
+            src = svgElementToDataUrl(inlineSvgs[blk.mediaIndex], san) || svgSourceToDataUrl(blk.source, san);
           }
           if (src) {
             tasks.push(loadSafeImage(src).then((cap) => {
-              if (cap) state.mediaCache.set(blk.mediaKey, cap);
+              if (cap) state.mediaCache.set(cacheKey, cap);
             }));
           }
-        } else if (blk.type === "image" && blk.paths?.[0]) {
+        } else if (!san && blk.type === "image" && blk.paths?.[0]) {
           const p = blk.paths[0];
-          const key = `img:${p}`;
-          if (seen.has(key) || state.mediaCache.has(key)) continue;
-          seen.add(key);
+          const cacheKey = mediaCacheKey(`img:${p}`, false);
+          if (seen.has(cacheKey) || state.mediaCache.has(cacheKey)) continue;
+          seen.add(cacheKey);
           const url = typeof bridge.getThumbUrl === "function" ? bridge.getThumbUrl(p) : "";
           if (url) {
             tasks.push(loadSafeImage(url).then((cap) => {
-              if (cap) state.mediaCache.set(key, cap);
+              if (cap) state.mediaCache.set(cacheKey, cap);
             }));
           }
         }
@@ -2702,7 +2851,15 @@
       const id = ev.target?.id || "";
       if (id === "sc-opt-eyebrow") { state.showEyebrow = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
       else if (id === "sc-opt-hide-user") { state.hideUser = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
-      else if (id === "sc-opt-sanitize") { state.sanitize = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
+      else if (id === "sc-opt-sanitize") {
+        state.sanitize = !!ev.target.checked;
+        if (state.sanitize) {
+          for (const k of Array.from(state.mediaCache.keys())) {
+            if (k.endsWith(":san=0") || !k.includes(":san=")) state.mediaCache.delete(k);
+          }
+        }
+        renderPreview();
+      }
       else if (id === "sc-opt-stamp") { state.showStamp = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
     });
 
@@ -2810,6 +2967,10 @@
       canvasToPngBlob,
       buildFilename,
       isSafeSvgMarkup,
+      sanitizeSvgMarkup,
+      svgSourceToDataUrl,
+      isSensitiveKeyLabel,
+      shouldMaskTableCell,
       toggleRedactBlock,
       state,
     },
