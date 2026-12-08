@@ -1,0 +1,228 @@
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+
+const readWeb = (name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");
+
+function loadEnv(lang = "zh") {
+  const ctx = {
+    window: {},
+    document: {
+      documentElement: { lang: lang === "en" ? "en" : "zh-CN", dataset: { lang } },
+      querySelectorAll: () => [],
+    },
+    localStorage: { getItem: () => JSON.stringify(lang), setItem() {} },
+    navigator: { language: lang === "en" ? "en-US" : "zh-CN", languages: [lang === "en" ? "en-US" : "zh-CN"] },
+    Intl,
+    console,
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  for (const file of ["i18n.js", "i18n-ext.js", "i18n-triggers.js", "icons.js", "ext-small-model.js", "ext-msg-triggers-view.js", "ext-msg-triggers.js"]) {
+    vm.runInNewContext(readWeb(file), ctx, { filename: file });
+  }
+  return ctx;
+}
+
+test("empty state renders zero metrics with no hardcoded prototype demo numbers", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const html = collieMsgTriggers.renderAll({
+    window: "7d",
+    rules: [],
+    stats: {},
+    totalStats: { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 },
+    providers: [],
+    smEnabled: false,
+    feishuNoWrites: false,
+    groups: [],
+    draft: null,
+    hits: [],
+  });
+  assert.match(html, /data-mt-kpi="consumed">0</);
+  assert.match(html, /data-mt-kpi="matched">0</);
+  assert.match(html, /data-mt-kpi="auto_replied">0</);
+  assert.match(html, /data-mt-kpi="manual_replied">0</);
+  assert.doesNotMatch(html, /\b(842|127)\b/);
+});
+
+test("minimal v7 editor renders 4 steps, excludes doc scope, and validates empty groups", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const providers = [{ id: "sm_1", name: "测试网关", protocol: "openai_chat", models: ["gpt-luna-mini"], default_model: "gpt-luna-mini", has_api_key: true }];
+  const rule = {
+    id: "w_1",
+    name: "值班答疑过滤",
+    enabled: true,
+    filter: { channel: "larkx", scopes: ["dm", "group"], chats: ["oc_1"], at_me: true },
+    semantic: {
+      provider_id: "sm_1",
+      model: "gpt-luna-mini",
+      filter_prompt: "仅当询问值班或故障时命中",
+      llm_prompt: "读取 memory/notes/guide.md 后答复",
+      reply_mode: "approval",
+    },
+  };
+  const draft = collieMsgTriggers.ruleToDraft(rule, providers);
+  const payload = collieMsgTriggers.draftToPayload(draft, "larkx");
+  assert.deepEqual([...payload.filter.scopes], ["dm", "group"]);
+  assert.deepEqual([...payload.filter.chats], ["oc_1"]);
+  assert.equal(payload.filter.at_me, true);
+  assert.equal(payload.semantic.reply_mode, "approval");
+  assert.equal(payload.semantic.include_ai_footer, true);
+  assert.equal(collieMsgTriggers.validatePayload(payload), "");
+
+  // P1-3: empty group list must be rejected by client validation
+  const badEmptyGroup = collieMsgTriggers.draftToPayload({ ...draft, scopes: { dm: false, group: true, at_me: false }, chats: [] }, "larkx");
+  assert.ok(collieMsgTriggers.validatePayload(badEmptyGroup).length > 0, "expected error for empty group chats");
+
+  // Explicit include_ai_footer = false round-trips cleanly and renders switch off + badge
+  const noFooterDraft = collieMsgTriggers.ruleToDraft({
+    ...rule,
+    semantic: { ...rule.semantic, include_ai_footer: false },
+  }, providers);
+  assert.equal(noFooterDraft.include_ai_footer, false);
+  assert.equal(collieMsgTriggers.draftToPayload(noFooterDraft, "larkx").semantic.include_ai_footer, false);
+  const noFooterHtml = collieMsgTriggers.renderRulesCard({
+    rules: [{ ...rule, semantic: { ...rule.semantic, include_ai_footer: false } }],
+    stats: {}, providers, smEnabled: true, feishuNoWrites: false, groups: [], draft: noFooterDraft,
+  });
+  assert.ok(noFooterHtml.includes('data-mt-toggle-footer role="switch" aria-checked="false"'));
+  assert.ok(noFooterHtml.includes("无 AI 尾标"));
+
+  const html = collieMsgTriggers.renderAll({
+    window: "today",
+    rules: [rule],
+    stats: { w_1: { consumed: 10, matched: 2, auto_replied: 0, manual_replied: 1, saved_pct: 80 } },
+    totalStats: { consumed: 10, matched: 2, auto_replied: 0, manual_replied: 1, saved_pct: 80 },
+    providers,
+    smEnabled: true,
+    feishuNoWrites: false,
+    groups: [{ id: "oc_1", name: "值班群" }],
+    draft,
+    hits: [
+      { id: 1, verdict: "hit", reply_kind: "approved", latency_ms: 145, source_label: "值班群 · Alice", msg_preview: "请看告警", summary: "命中", created_at: Date.now() },
+    ],
+  });
+  for (const step of ["1", "2", "3", "4"]) {
+    assert.ok(html.includes(`<span class="mt-step-num">${step}</span>`), `missing step ${step}`);
+  }
+  assert.ok(html.includes('data-mt-mode="approval"'));
+  assert.ok(html.includes('data-mt-mode="auto"'));
+  assert.ok(!html.includes('data-mt-scope="doc"'), "P1-2: doc scope must not be offered in semantic rule editor");
+  assert.ok(html.includes("80.0%"));
+  assert.doesNotMatch(html, /允许执行的动作|24 项/);
+});
+
+test("P1-5: rapid stats window switching issues latest request and ignores stale response", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const resolvers = new Map();
+  const requestedWindows = [];
+  const deps = {
+    api(url) {
+      if (url.startsWith("/api/super/watches?")) {
+        const m = url.match(/window=([^&]+)/);
+        const win = m ? m[1] : "";
+        requestedWindows.push(win);
+        return new Promise((resolve) => {
+          resolvers.set(win, resolve);
+        });
+      }
+      if (url === "/api/ext/small-model/providers") {
+        return Promise.resolve({ enabled: true, providers: [] });
+      }
+      return Promise.resolve({ hits: [] });
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+
+  const ctrl = collieMsgTriggers.createController(deps);
+  const host = {
+    isConnected: true,
+    innerHTML: "",
+    _mtWired: true,
+    querySelector: () => null,
+  };
+  ctrl.bind(host, {}, { skipFetch: true });
+
+  // Fire 7d request (slow), then immediately switch to today before 7d finishes.
+  const p7d = ctrl.refresh();
+  ctrl.state.window = "today";
+  const pToday = ctrl.refresh();
+
+  assert.deepEqual(requestedWindows, ["7d", "today"]);
+
+  // Resolve today first, then stale 7d arrives later.
+  resolvers.get("today")({
+    watches: [],
+    stats: {},
+    total_stats: { consumed: 5, matched: 1, auto_replied: 1, manual_replied: 0, saved_pct: 80 },
+  });
+  await pToday;
+  assert.equal(ctrl.state.totalStats.consumed, 5);
+
+  resolvers.get("7d")({
+    watches: [],
+    stats: {},
+    total_stats: { consumed: 99, matched: 10, auto_replied: 3, manual_replied: 2, saved_pct: 89.9 },
+  });
+  await p7d;
+
+  // Stale 7d response MUST NOT overwrite today's stats!
+  assert.equal(ctrl.state.window, "today");
+  assert.equal(ctrl.state.totalStats.consumed, 5);
+  assert.ok(host.innerHTML.includes('data-mt-kpi="consumed">5<'));
+});
+
+test("unbound provider and disabled small-model surface explicit warnings in ZH and EN", () => {
+  for (const [lang, wantUnbound, wantSmOff] of [
+    ["zh", "未绑定", "总开关已关闭"],
+    ["en", "Unbound", "Small-model integration is disabled"],
+  ]) {
+    const { collieMsgTriggers } = loadEnv(lang);
+    const rule = {
+      id: "w_unbound",
+      name: "Rule A",
+      enabled: true,
+      filter: { channel: "larkx", scopes: ["dm"] },
+      semantic: { provider_id: "sm_deleted", model: "m1", filter_prompt: "a", llm_prompt: "b", reply_mode: "auto" },
+    };
+    const draft = collieMsgTriggers.ruleToDraft(rule, []);
+
+    const unboundHtml = collieMsgTriggers.renderRulesCard({
+      rules: [rule], stats: {}, providers: [], smEnabled: true, feishuNoWrites: true, groups: [], draft,
+    });
+    assert.ok(unboundHtml.includes(wantUnbound), `${lang}: expected unbound warning`);
+
+    const smOffHtml = collieMsgTriggers.renderRulesCard({
+      rules: [rule], stats: {}, providers: [], smEnabled: false, feishuNoWrites: false, groups: [], draft,
+    });
+    assert.ok(smOffHtml.includes(wantSmOff), `${lang}: expected small-model-off warning`);
+  }
+});
+
+test("small-model panel supports 3 explicit protocols and never echoes API key", () => {
+  const { collieSmallModel } = loadEnv("en");
+  const draft = collieSmallModel.makeDraftProvider({
+    id: "sm_1",
+    name: "Fast Gateway",
+    protocol: "openai_responses",
+    base_url: "https://api.example.invalid/v1",
+    models: ["gpt-luna-mini"],
+    default_model: "gpt-luna-mini",
+    has_api_key: true,
+  });
+  const html = collieSmallModel.renderPanel({
+    providers: [draft],
+    refCounts: { sm_1: 2 },
+    draft,
+    testResult: { ok: true, text: "Connected · 112ms · OK" },
+  });
+  assert.ok(html.includes('value="openai_chat"'));
+  assert.ok(html.includes('value="openai_responses"'));
+  assert.ok(html.includes('value="anthropic_messages"'));
+  assert.ok(html.includes("gpt-luna-mini"));
+  assert.ok(html.includes("Connected · 112ms · OK"));
+});

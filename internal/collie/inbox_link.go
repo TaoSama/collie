@@ -18,8 +18,11 @@ var inboxLinkPattern = regexp.MustCompile(`^#/inbox/(github|larkx|lark-bot)/` + 
 var githubThreadItem = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
 
 type inboxReminder struct {
-	Href  string `json:"href"`
-	Draft string `json:"draft,omitempty"`
+	Href            string `json:"href"`
+	Draft           string `json:"draft,omitempty"`
+	WatchRuleID     string `json:"watch_rule_id,omitempty"`
+	WatchMsgKey     string `json:"watch_msg_key,omitempty"`
+	WatchNoAIFooter bool   `json:"watch_no_ai_footer,omitempty"`
 }
 
 func validateInboxReminder(href, draft, thread, to string, progress bool, files int) error {

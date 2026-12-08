@@ -28,7 +28,10 @@ type OutboxItem struct {
 	Files     []OutFile             `json:"files,omitempty"`
 	Decision  *larkBotDecision      `json:"decision,omitempty"`
 	DocReply  *larkDocReplyRoute    `json:"doc_reply,omitempty"`
-	Personal  *larkBotPersonalRoute `json:"personal,omitempty"`
+	Personal       *larkBotPersonalRoute `json:"personal,omitempty"`
+	WatchRuleID    string                `json:"watch_rule_id,omitempty"`
+	WatchMsgKey    string                `json:"watch_msg_key,omitempty"`
+	WatchReplyKind string                `json:"watch_reply_kind,omitempty"`
 }
 
 // OutFile is a picture or file a send carries, kept on the hub's disk.

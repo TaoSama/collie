@@ -332,6 +332,15 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	var reminder *inboxReminder
 	if body.Inbox != "" {
 		reminder = &inboxReminder{Href: body.Inbox, Draft: strings.TrimSpace(body.Draft)}
+		if ref != "" {
+			s.sup.mu.Lock()
+			if t, err := s.sup.deliveryTriggerLocked(ref); err == nil && t != nil && t.WatchRuleID != "" && t.WatchMsgKey != "" {
+				reminder.WatchRuleID = t.WatchRuleID
+				reminder.WatchMsgKey = t.WatchMsgKey
+				reminder.WatchNoAIFooter = t.WatchNoAIFooter
+			}
+			s.sup.mu.Unlock()
+		}
 	}
 	cwd := ""
 	if path.IsAbs(body.Cwd) && len(body.Cwd) <= 4096 && strings.IndexFunc(body.Cwd, unicode.IsControl) < 0 {

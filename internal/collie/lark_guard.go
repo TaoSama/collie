@@ -112,6 +112,9 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	if t.WatchOriginSource == larkSource {
 		req := t.LarkRequest
 		if req == nil {
+			if t.WatchReplyMode != "" {
+				return larkDelivery{actor: larkUnknown, mode: larkRestricted}, false
+			}
 			return larkDelivery{actor: larkUnknown, mode: larkRestricted}, true
 		}
 		if req.Actor == larkOwner {
@@ -121,7 +124,18 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 		if req.Actor == larkMember {
 			actor = larkMember
 		}
-		return larkDelivery{actor: actor, mode: larkRestricted}, true
+		d := larkDelivery{actor: actor, mode: larkRestricted}
+		if t.WatchReplyMode != "" {
+			ext, id, ok := channelOf(t.WatchOriginThread)
+			if !ok || ext != larkxID || sp.s == nil || sp.s.ext == nil {
+				return d, false
+			}
+			c, ok := sp.s.ext.store.conv(id)
+			if !ok || !c.larkPublic() || c.LarkPublicEpoch != req.PublicEpoch {
+				return d, false
+			}
+		}
+		return d, true
 	}
 	if t.Source != larkSource {
 		return larkDelivery{}, true
@@ -169,7 +183,7 @@ func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 	if t == nil {
 		return false, nil
 	}
-	if t.Source == larkSource && t.LarkRequest != nil {
+	if (t.Source == larkSource || (t.WatchOriginSource == larkSource && t.WatchReplyMode != "")) && t.LarkRequest != nil {
 		delivery, ok := sp.larkDeliveryLocked(t)
 		return ok && (t.LarkRequest.Doc == nil || t.LarkRequest.Grant == 0 || delivery.mode == larkAllowed), nil
 	}
@@ -211,11 +225,15 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 	}
 	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
 	if target == routerName {
-		destination := "原飞书消息"
-		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
-			destination = "原飞书文档评论串"
+		if t.Source == watchSource && t.WatchReplyMode != "" && t.WatchReplyMode != watchReplyModeAuto {
+			fmt.Fprintf(b, "本事件来自人工审批触发规则：请起草回复并通过 `%s reply --inbox <inbox> --draft \"<草稿>\" --re %s` 提交账户本人审批后再发送，并遵循本次投递的权限规则。\n", bin, shellQuote(t.ID))
+		} else {
+			destination := "原飞书消息"
+			if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+				destination = "原飞书文档评论串"
+			}
+			fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(thread), shellQuote(t.ID), destination)
 		}
-		fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(t.Thread), shellQuote(t.ID), destination)
 	} else if t.WaitForConvWorker {
 		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
 			b.WriteString("你是本文档的专属助手。Collie 会把本轮最后一条消息发回触发它的评论串。最后一条只写给该评论串的答复，可用 Markdown。\n")

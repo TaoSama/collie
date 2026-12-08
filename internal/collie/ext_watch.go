@@ -76,6 +76,7 @@ CREATE INDEX IF NOT EXISTS ext_watch_hits_at ON ext_watch_hits(at);
 type WatchFilter struct {
 	Channel  string   `json:"channel,omitempty"`
 	Scope    string   `json:"scope,omitempty"`  // "" / all | dm | group | doc
+	Scopes   []string `json:"scopes,omitempty"` // multi-select: dm | group
 	Thread   string   `json:"thread,omitempty"` // optional ext:<ext>:<chat>[#<topic>]
 	Chats    []string `json:"chats,omitempty"`  // chat IDs, conv IDs (<ext>:<chat>), or exact chat names
 	Topic    string   `json:"topic,omitempty"`  // optional group topic / root message id
@@ -133,18 +134,20 @@ type IngressEvent struct {
 	Live         bool
 	At           time.Time
 	InboxHref    string
-	BotAllowed   bool
-	BotDedicated bool
-	LarkReq      *larkRequest
+	BotAllowed     bool
+	BotDedicated   bool
+	LarkReq        *larkRequest
+	LarkAuthorized bool
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
 
 // IngressSemanticResult is the outcome returned by a Layer-1 semantic hook.
 type IngressSemanticResult struct {
-	Verdict string // "ignore" | "notify" | "wake"
-	Summary string
-	Note    string
+	Verdict   string // "ignore" | "notify" | "wake"
+	Summary   string
+	Note      string
+	LatencyMs int64
 }
 
 // IngressSemanticHook is the extension seam for Layer-1 small-model semantic
@@ -167,13 +170,14 @@ type ingressEvalResult struct {
 }
 
 func (f WatchFilter) isEmpty() bool {
-	return f.Channel == "" && (f.Scope == "" || f.Scope == watchScopeAll) &&
+	return f.Channel == "" && (f.Scope == "" || f.Scope == watchScopeAll) && len(f.Scopes) == 0 &&
 		f.Thread == "" && len(f.Chats) == 0 && f.Topic == "" &&
 		len(f.Senders) == 0 && !f.AtMe && len(f.Keywords) == 0 && f.Regex == ""
 }
 
 func (f WatchFilter) clone() WatchFilter {
 	cp := f
+	cp.Scopes = slices.Clone(f.Scopes)
 	cp.Chats = slices.Clone(f.Chats)
 	cp.Senders = slices.Clone(f.Senders)
 	cp.Keywords = slices.Clone(f.Keywords)
@@ -270,6 +274,7 @@ func normalizeWatchFilter(f WatchFilter) (WatchFilter, *regexp.Regexp, error) {
 	default:
 		return WatchFilter{}, nil, fmt.Errorf("invalid watch scope %q (want all, dm, group, or doc)", f.Scope)
 	}
+	f.Scopes = normalizeWatchScopes(f.Scopes)
 	f.Thread = strings.TrimSpace(f.Thread)
 	f.Topic = strings.TrimSpace(f.Topic)
 	f.Chats = cleanStringList(f.Chats)
@@ -337,31 +342,50 @@ func (f WatchFilter) matches(ev IngressEvent, compiled *regexp.Regexp) bool {
 	if f.Channel != "" && !strings.EqualFold(f.Channel, ev.Channel) {
 		return false
 	}
-	switch f.Scope {
-	case "", watchScopeAll:
-	case watchScopeDM:
-		if ev.ChatKind != "dm" && ev.ChatKind != "self" {
+	if len(f.Scopes) > 0 {
+		if ev.ChatKind == chatSelf {
 			return false
 		}
-	case watchScopeGroup:
-		if ev.ChatKind != chatGroup {
-			return false
-		}
-	case watchScopeDoc:
-		if ev.ChatKind != "doc" {
-			return false
-		}
-	}
-	if len(f.Chats) > 0 {
-		matched := false
-		for _, want := range f.Chats {
-			if want == ev.Chat || want == ev.ConvID || want == extThreadPrefix+ev.ConvID ||
-				(ev.ChatName != "" && strings.EqualFold(want, ev.ChatName)) {
-				matched = true
+		scopeMatched := false
+		for _, sc := range f.Scopes {
+			switch sc {
+			case watchScopeDM:
+				if ev.ChatKind == "dm" {
+					scopeMatched = true
+				}
+			case watchScopeGroup:
+				if ev.ChatKind == chatGroup && (f.Thread != "" || (len(f.Chats) > 0 && watchChatsMatchEvent(f.Chats, ev))) {
+					scopeMatched = true
+				}
+			case watchScopeDoc:
+				if ev.ChatKind == "doc" {
+					scopeMatched = true
+				}
+			}
+			if scopeMatched {
 				break
 			}
 		}
-		if !matched {
+		if !scopeMatched {
+			return false
+		}
+	} else {
+		switch f.Scope {
+		case "", watchScopeAll:
+		case watchScopeDM:
+			if ev.ChatKind != "dm" && ev.ChatKind != "self" {
+				return false
+			}
+		case watchScopeGroup:
+			if ev.ChatKind != chatGroup {
+				return false
+			}
+		case watchScopeDoc:
+			if ev.ChatKind != "doc" {
+				return false
+			}
+		}
+		if len(f.Chats) > 0 && !watchChatsMatchEvent(f.Chats, ev) {
 			return false
 		}
 	}
@@ -701,28 +725,29 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		fromYou = in.Mine
 	}
 	ev := IngressEvent{
-		Channel:      c.Ext,
-		ConvID:       c.ID,
-		Chat:         c.Chat,
-		ChatName:     c.Name,
-		ChatKind:     c.Kind,
-		Topic:        topic,
-		Thread:       c.threadOf(topic),
-		MsgID:        in.ID,
-		MsgKey:       c.ID + ":" + in.ID,
-		Sender:       in.Sender,
-		SenderName:   in.SenderName,
-		Text:         in.Text,
-		Quote:        in.Quote,
-		Preview:      in.Preview,
-		AtMe:         in.AtMe,
-		FromYou:      fromYou,
-		Ours:         ours,
-		Live:         in.Live,
-		At:           in.At,
-		BotAllowed:   botAllowed,
-		BotDedicated: botDedicated,
-		LarkReq:      larkReq,
+		Channel:        c.Ext,
+		ConvID:         c.ID,
+		Chat:           c.Chat,
+		ChatName:       c.Name,
+		ChatKind:       c.Kind,
+		Topic:          topic,
+		Thread:         c.threadOf(topic),
+		MsgID:          in.ID,
+		MsgKey:         c.ID + ":" + in.ID,
+		Sender:         in.Sender,
+		SenderName:     in.SenderName,
+		Text:           in.Text,
+		Quote:          in.Quote,
+		Preview:        in.Preview,
+		AtMe:           in.AtMe,
+		FromYou:        fromYou,
+		Ours:           ours,
+		Live:           in.Live,
+		At:             in.At,
+		BotAllowed:     botAllowed,
+		BotDedicated:   botDedicated,
+		LarkReq:        larkReq,
+		LarkAuthorized: c.Ext != larkxID || fromYou || c.larkPublic(),
 	}
 	ev.InboxHref = inboxHrefForEvent(ev)
 	return ev
@@ -863,6 +888,9 @@ func watchRuleAllowed(ev IngressEvent, r *ExtWatchRule) bool {
 		return true
 	}
 	if ev.Channel == larkBotID && !ev.BotAllowed {
+		return false
+	}
+	if ev.Channel == larkxID && isV7SemanticRule(r) && !ev.FromYou && !ev.LarkAuthorized {
 		return false
 	}
 	if r.Action == watchActionWake || r.Action == watchActionSemantic {
@@ -1235,7 +1263,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 	// Step 4: Layer-1 semantic hook (skipped if a legacy or deterministic Layer-0 rule already handled the message).
 	if !deterministicHit && len(semMatches) > 0 {
 		for _, r := range semMatches {
-			if sp.semanticHook == nil {
+			if sp.resolveSemanticHookLocked(r) == nil {
 				fb, _ := semanticFallback(r.Semantic)
 				switch fb {
 				case watchActionNotify:
@@ -1297,6 +1325,9 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 				}
 				continue
 			}
+			if isV7SemanticRule(r) && !sp.canRunSemanticRuleLocked(r) {
+				continue
+			}
 			// Candidate dedup only: do not increment HitCount or disable Once until
 			// the semantic hook returns an actionable verdict.
 			fresh, err := claimWatchHit(tx, semanticCandidateKey(r.ID), ev.MsgKey, "semantic_candidate", now)
@@ -1348,9 +1379,11 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 	if changed {
 		sp.changed()
 	}
-	if len(res.semantic) > 0 && sp.semanticHook != nil {
-		hook = sp.semanticHook
-		sem = res.semantic
+	if len(res.semantic) > 0 {
+		hook = sp.resolveSemanticHookLocked(&res.semantic[0].rule)
+		if hook != nil {
+			sem = res.semantic
+		}
 	}
 	return wake, notify, hook, sem
 }
@@ -1363,9 +1396,19 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemant
 		go sp.sendNotificationsNow()
 	}
 	if hook != nil && len(sem) > 0 {
+		sp.mu.Lock()
+		if sp.semanticSem == nil {
+			sp.semanticSem = make(chan struct{}, watchSemanticMaxConc)
+		}
+		semCh := sp.semanticSem
+		sp.mu.Unlock()
 		for _, item := range sem {
+			sp.semanticWg.Add(1)
 			go func(d watchSemanticDispatch) {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer sp.semanticWg.Done()
+				semCh <- struct{}{}
+				defer func() { <-semCh }()
+				ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+5*time.Second)
 				defer cancel()
 				result, err := hook(ctx, d.rule, d.event)
 				sp.finishSemanticDecision(d.rule.ID, d.event, result, err)
@@ -1387,17 +1430,28 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		return
 	}
 	verdict := strings.ToLower(strings.TrimSpace(result.Verdict))
+	v7Rule := isV7SemanticRule(cur)
 	if hookErr != nil {
 		fb, _ := semanticFallback(cur.Semantic)
 		if fb == watchActionNotify {
 			verdict = watchActionNotify
 		} else {
 			log.Printf("watch %s: semantic hook error (not consuming rule): %v", ruleID, hookErr)
+			if v7Rule {
+				sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictError, hookErr.Error(), result.LatencyMs, ev, now)
+			}
 			sp.mu.Unlock()
 			return
 		}
 	}
 	if verdict == "" || verdict == watchActionIgnore {
+		if v7Rule {
+			note := strings.TrimSpace(result.Summary)
+			if note == "" {
+				note = "小模型判定为噪音，已跳过（0 大模型消耗）"
+			}
+			sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictSkip, note, result.LatencyMs, ev, now)
+		}
 		sp.mu.Unlock()
 		return
 	}
@@ -1493,11 +1547,42 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		if targetThread == "" {
 			targetThread = mainThread
 		}
-		text := formatWatchWakeText(viewRule, ev, "")
+		var text string
+		effectiveMode := ""
+		noAIFooter := false
+		summaryNote := extraNote
+		if v7Rule {
+			cfg := parseWatchSemanticConfig(cp.Semantic)
+			effectiveMode = cfg.ReplyMode
+			noAIFooter = !cfg.includeAIFooter()
+			if effectiveMode == watchReplyModeAuto && sp.s != nil && sp.s.ext != nil && sp.s.ext.setting(ev.Channel).NoWrites {
+				effectiveMode = watchReplyModeApproval
+				if summaryNote != "" {
+					summaryNote += "（飞书允许写入已关闭，自动降级为人工审批）"
+				} else {
+					summaryNote = "飞书允许写入已关闭，自动降级为人工审批"
+				}
+			}
+			text = formatSemanticWakePrompt(*cp, ev, effectiveMode, summaryNote)
+		} else {
+			text = formatWatchWakeText(viewRule, ev, "")
+		}
 		trig, th := sp.prepareTriggerLocked(watchSource, targetThread, cp.ID, text, "watch:"+cp.ID+":"+ev.MsgKey, cp.Target, cp.ID)
 		if trig != nil {
 			trig.Immediate = true
 			attachWatchOrigin(trig, ev)
+			if v7Rule {
+				trig.WatchRuleID = cp.ID
+				trig.WatchMsgKey = ev.MsgKey
+				trig.WatchReplyMode = effectiveMode
+				trig.WatchNoAIFooter = noAIFooter
+				if _, ok := sp.larkDeliveryLocked(trig); !ok {
+					log.Printf("watch %s: drop semantic wake for %s: lark access revoked", ruleID, ev.MsgKey)
+					rollback()
+					sp.recordWatchSemanticOutcome(cp.ID, ev.MsgKey, watchVerdictSkip, "会话外部处理授权已关闭，已拦截投递", result.LatencyMs, ev, now)
+					return
+				}
+			}
 			sp.stageTriggerThreadLocked(stagedThreads, trig, th)
 			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 				log.Printf("watch %s semantic seq: %v", ruleID, err)
@@ -1513,6 +1598,19 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 				log.Printf("watch %s semantic hit trigger: %v", ruleID, err)
 				rollback()
 				return
+			}
+			if v7Rule {
+				srcLabel := clip(oneLine(formatIngressSourceLabel(ev)), 120)
+				preview := strings.TrimSpace(ev.Text)
+				if preview == "" {
+					preview = strings.TrimSpace(ev.Preview)
+				}
+				if _, err := tx.Exec(`UPDATE ext_watch_hits SET verdict = ?, latency_ms = ?, summary = ?, source_label = ?, msg_preview = ?, created_at = ? WHERE rule_id = ? AND msg_key = ?`,
+					watchVerdictHit, result.LatencyMs, clip(oneLine(summaryNote), 200), srcLabel, clip(oneLine(preview), 240), now.UnixMilli(), cp.ID, ev.MsgKey); err != nil {
+					log.Printf("watch %s semantic hit metadata: %v", ruleID, err)
+					rollback()
+					return
+				}
 			}
 			res.triggers = append(res.triggers, trig)
 		}

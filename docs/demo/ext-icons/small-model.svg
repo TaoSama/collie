@@ -1,0 +1,15 @@
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sm_grad_main" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3B82F6"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="sm_grad_accent" x1="15" y1="2" x2="22" y2="9" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#06B6D4"/>
+      <stop offset="1" stop-color="#3B82F6"/>
+    </linearGradient>
+  </defs>
+  <path d="M10.5 3.5L12.4 8.6L17.5 10.5L12.4 12.4L10.5 17.5L8.6 12.4L3.5 10.5L8.6 8.6L10.5 3.5Z" fill="url(#sm_grad_main)"/>
+  <path d="M18.5 3L19.4 5.6L22 6.5L19.4 7.4L18.5 10L17.6 7.4L15 6.5L17.6 5.6L18.5 3Z" fill="url(#sm_grad_accent)"/>
+  <circle cx="17.5" cy="17.5" r="2.2" fill="url(#sm_grad_accent)"/>
+</svg>

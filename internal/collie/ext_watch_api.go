@@ -84,6 +84,7 @@ func (s *Server) superWatches(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	includeAll := q.Get("all") == "1" || q.Get("all") == "true"
+	win := normalizeStatsWindow(q.Get("window"))
 	watches, wakeTimers := s.sup.listWatches(includeAll, q.Get("channel"), q.Get("kind"))
 	if watches == nil {
 		watches = []*ExtWatchRule{}
@@ -91,7 +92,22 @@ func (s *Server) superWatches(w http.ResponseWriter, r *http.Request) {
 	if wakeTimers == nil {
 		wakeTimers = []*Timer{}
 	}
-	writeJSON(w, 200, map[string]any{"watches": watches, "wake_timers": wakeTimers})
+	ruleIDs := make([]string, 0, len(watches))
+	for _, item := range watches {
+		ruleIDs = append(ruleIDs, item.ID)
+	}
+	perRule, totalStats, err := s.sup.watchStatsByWindow(ruleIDs, win)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"watches":     watches,
+		"wake_timers": wakeTimers,
+		"window":      win,
+		"stats":       perRule,
+		"total_stats": totalStats,
+	})
 }
 
 func (s *Server) superAddWatch(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +194,7 @@ type watchCreateSpec struct {
 	Note         string         `json:"note"`
 	Once         bool           `json:"once"`
 	IncludeSelf  bool           `json:"include_self"`
+	Enabled      *bool          `json:"enabled,omitempty"`
 	Expires      string         `json:"expires"`
 	Timeout      string         `json:"timeout"`
 	Timezone     string         `json:"timezone"`
@@ -222,6 +239,9 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := validateV7SemanticRule(kind, spec.Name, action, &spec.Filter, &spec.Semantic); err != nil {
+		return nil, nil, err
+	}
 	filter, re, err := normalizeWatchFilter(spec.Filter)
 	if err != nil {
 		return nil, nil, err
@@ -264,10 +284,14 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 
-	if action == watchActionSemantic && sp.semanticHook == nil && fallback == "" {
+	if action == watchActionSemantic && kind != watchKindRule && sp.resolveSemanticHookLocked(nil) == nil && fallback == "" {
 		return nil, nil, errSemanticUnavailable
 	}
 
+	enabled := true
+	if spec.Enabled != nil {
+		enabled = *spec.Enabled
+	}
 	prevSeq := sp.st.Seq
 	rule := &ExtWatchRule{
 		ID:           sp.st.nextID("w"),
@@ -280,7 +304,7 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 		Note:         strings.TrimSpace(spec.Note),
 		Once:         spec.Once,
 		IncludeSelf:  spec.IncludeSelf,
-		Enabled:      true,
+		Enabled:      enabled,
 		Owner:        strings.TrimSpace(spec.Owner),
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -415,6 +439,9 @@ func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err er
 	if err := deleteWatchRuleRow(tx, id); err != nil {
 		return "", true, err
 	}
+	if _, err := tx.Exec(`DELETE FROM ext_watch_hits WHERE rule_id = ?`, id); err != nil {
+		return "", true, err
+	}
 	if linkedTimerID != "" {
 		if err := deleteTimerRow(tx, linkedTimerID); err != nil {
 			return "", true, err
@@ -520,11 +547,14 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 	if spec.Semantic != nil {
 		cp.Semantic = spec.Semantic
 	}
+	if err := validateV7SemanticRule(cp.Kind, cp.Name, cp.Action, &cp.Filter, &cp.Semantic); err != nil {
+		return nil, true, err
+	}
 	fb, err := semanticFallback(cp.Semantic)
 	if err != nil {
 		return nil, true, err
 	}
-	if cp.Action == watchActionSemantic && cp.Enabled && sp.semanticHook == nil && fb == "" {
+	if cp.Action == watchActionSemantic && cp.Kind != watchKindRule && cp.Enabled && sp.resolveSemanticHookLocked(nil) == nil && fb == "" {
 		return nil, true, errSemanticUnavailable
 	}
 	cp.UpdatedAt = now

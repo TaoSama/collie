@@ -5,6 +5,32 @@ collieApp.register(function* (shared) {
     get drawAutoHooks() { return drawAutoHooks; },
   };
 
+  let smCtrl = null, mtCtrl = null;
+  function getSmCtrl() {
+    if (!smCtrl && window.collieSmallModel) {
+      smCtrl = window.collieSmallModel.createController({
+        api: (...a) => (0, shared.api)(...a),
+        toast: (...a) => (0, shared.toast)(...a),
+        busy: (...a) => (0, shared.busy)(...a),
+        ask: (...a) => (0, shared.ask)(...a),
+        onChange: () => (0, shared.fetchAuto)("ext").catch(() => {}),
+      });
+    }
+    return smCtrl;
+  }
+  function getMtCtrl() {
+    if (!mtCtrl && window.collieMsgTriggers) {
+      mtCtrl = window.collieMsgTriggers.createController({
+        api: (...a) => (0, shared.api)(...a),
+        toast: (...a) => (0, shared.toast)(...a),
+        busy: (...a) => (0, shared.busy)(...a),
+        ask: (...a) => (0, shared.ask)(...a),
+        setNoWrites: (noWrites) => (0, shared.extConfigure)("larkx", { no_writes: !!noWrites }, globalThis.CollieI18n?.t("common.saved") ?? "已保存"),
+      });
+    }
+    return mtCtrl;
+  }
+
   function captureSelection(el) {
     let start = null, end = null, dir = "none";
     try {
@@ -197,7 +223,7 @@ collieApp.register(function* (shared) {
     return `i:${idx}`;
   }
   function snapshotHooksBody(body) {
-    const controls = [...body.querySelectorAll("input, textarea, select")].filter((el) => !el.closest?.("#policies"));
+    const controls = [...body.querySelectorAll("input, textarea, select")].filter((el) => !el.closest?.("#policies") && !el.closest?.("[data-ext-custom]"));
     const active = document.activeElement;
     let focus = null;
     const fields = controls.map((el, idx) => {
@@ -237,7 +263,7 @@ collieApp.register(function* (shared) {
   }
   function restoreHooksBody(body, snap) {
     if (!body || !snap) return;
-    const controls = [...body.querySelectorAll("input, textarea, select")].filter((el) => !el.closest?.("#policies"));
+    const controls = [...body.querySelectorAll("input, textarea, select")].filter((el) => !el.closest?.("#policies") && !el.closest?.("[data-ext-custom]"));
     const byKey = new Map(controls.map((el, idx) => [hooksFieldKey(el, idx), el]));
     for (const f of snap.fields) {
       const el = byKey.get(f.key);
@@ -446,6 +472,8 @@ collieApp.register(function* (shared) {
       const sig = JSON.stringify([lang, sub, data]);
       if (sig === body._sig && !newPage) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
+      if (body.querySelector("#sm-panel-mount")) getSmCtrl()?.syncDraft();
+      if (body.querySelector("#mt-panel-mount")) getMtCtrl()?.syncDraft();
       const folds = match && !newPage ? new Set([...body.querySelectorAll("[data-bot-section][open]")].map((d) => d.dataset.botSection)) : null;
       body.innerHTML = id ? collieExt.extPage(v, ext, shared.extLogin, shared.autoData.inbox, hState)
         : sub === "reply" ? collieExt.replyPage(ext, hState)
@@ -453,6 +481,13 @@ collieApp.register(function* (shared) {
         : sub === "webhooks" ? collieExt.pageHead(globalThis.CollieI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.CollieI18n?.t("auto.retry") ?? "重试"}</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.CollieI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`)
         : collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
       if (folds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
+      const smMount = body.querySelector("#sm-panel-mount");
+      if (smMount) getSmCtrl()?.bind(smMount, { skipFetch: forceLang });
+      const mtMount = body.querySelector("#mt-panel-mount");
+      if (mtMount) {
+        const groups = (shared.autoData.inbox?.convs || []).filter((c) => c.ext === "larkx" && c.kind === "group");
+        getMtCtrl()?.bind(mtMount, { noWrites: !!v?.setting?.no_writes, groups }, { skipFetch: forceLang });
+      }
       body.querySelector(".lark-bot-wizard")?.showModal();
       const agentForm = body.querySelector("[data-bot-agent]");
       if (agentForm) (0, shared.bindAgentSettings)(agentForm, "worker");

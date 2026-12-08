@@ -120,6 +120,8 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	}
 	var anchorErr error
 	var docRoute *larkDocReplyRoute
+	var watchRuleID, watchMsgKey, watchReplyKind string
+	watchNoAIFooter := false
 	workerRequest := false
 	anchored := trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress ||
 		(kind == extproto.KindResult && isLarkExtension(conv.Ext)))
@@ -145,6 +147,30 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 			}
 		case t.effectiveExtSource() != extThreadPrefix+conv.Ext:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
+		case t.Source == watchSource && t.WatchRuleID != "" && t.WatchReplyMode != "":
+			if t.WatchReplyMode != watchReplyModeAuto || h.setting(conv.Ext).NoWrites {
+				anchorErr = fmt.Errorf("该触发规则当前为人工审批模式（或扩展写入已关闭），请使用 --inbox --draft 起草回复待确认")
+			} else {
+				askMsg := t.Ref
+				if t.WatchOriginSource != "" && t.WatchOriginMsgID != "" {
+					askMsg = t.WatchOriginMsgID
+				}
+				ask.AskMsg, ask.AskAt = askMsg, t.At
+				if conv.Ext == larkxID {
+					ask.AskBy = t.From
+					if t.WatchOriginSource != "" && t.WatchOriginSender != "" {
+						ask.AskBy = t.WatchOriginSender
+					}
+				}
+				watchRuleID, watchMsgKey, watchReplyKind = t.WatchRuleID, t.WatchMsgKey, watchReplyKindAuto
+				watchNoAIFooter = t.WatchNoAIFooter
+				if inc, found := h.sp.watchRuleIncludeAIFooter(t.WatchRuleID); found {
+					watchNoAIFooter = !inc
+				}
+				if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
+					kind = extproto.KindAnswer
+				}
+			}
 		default:
 			if t.LarkRequest != nil {
 				docRoute = t.LarkRequest.Doc
@@ -173,7 +199,7 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 		}
 	}
 	m := h.manifest(conv.Ext)
-	withFooter := kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter)
+	withFooter := kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
 	if withFooter && resolveRun != nil && !workerRequest && anchorErr == nil {
 		ri = resolveRun()
 	}
@@ -212,7 +238,10 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	if err != nil {
 		return nil, nil, err
 	}
-	o := &OutboxItem{Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now()}
+	o := &OutboxItem{
+		Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now(),
+		WatchRuleID: watchRuleID, WatchMsgKey: watchMsgKey, WatchReplyKind: watchReplyKind,
+	}
 	footer := ""
 	if withFooter {
 		footer = renderFooter(h.footer(), vars)

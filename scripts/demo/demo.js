@@ -685,7 +685,80 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       setting: { id: "wechat", enabled: true, machine: "" }, proc: { state: "running", pid: 4343 },
       status: { state: "ok", account: "你的微信", account_id: "demo00123456789abcdefghijklm@im.wechat", detail: { "绑定人": "demo00…jklm@im.wechat", "剩余额度": 9, "回复窗口剩余": "22h41m" } } },
     { manifest: { manifest_version: 1, id: "workbench", label: "工作台", name: "工作台", version: "1.0.0", icon_url: "ext-icons/workbench.svg", runtime: { feature: "workbench" },
-      description: "把常用网页和 Duomu 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Collie 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } }] };
+      description: "把常用网页和 Duomu 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Collie 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } },
+    { manifest: { manifest_version: 1, id: "small-model", label: "小模型接入", name: "小模型接入", version: "1.0.0", icon_url: "ext-icons/small-model.svg", runtime: { feature: "small-model" },
+      description: "统一配置轻量小模型提供方（显式选择 OpenAI Chat / OpenAI Responses / Anthropic Messages 协议，不做隐式转换），供飞书等消息扩展先过滤噪音、命中后再交给 Collie 处理。" }, setting: { id: "small-model", enabled: true }, status: { state: "ok", account: "2 个提供方" } }] };
+  const demoSmallModelProviders = [
+    { id: "sm_demo_fast", name: "轻量网关", protocol: "openai_chat", base_url: "https://api.example.invalid/v1", models: ["gpt-luna-mini", "gpt-fast-nano"], default_model: "gpt-luna-mini", has_api_key: true, updated_at: now - 3600e3 },
+    { id: "sm_demo_alt", name: "备用推理网关", protocol: "anthropic_messages", base_url: "https://messages.example.invalid/v1", models: ["claude-haiku-fast"], default_model: "claude-haiku-fast", has_api_key: true, updated_at: now - 7200e3 },
+  ];
+  const demoWatches = [
+    {
+      id: "w_demo_duty", kind: "rule", name: "值班告警与故障筛选", enabled: true, action: "semantic",
+      filter: { channel: "larkx", scopes: ["group"], chats: ["oc_5", "oc_7"], at_me: false },
+      semantic: {
+        provider_id: "sm_demo_fast", model: "gpt-luna-mini", reply_mode: "approval", include_ai_footer: true,
+        filter_prompt: "仅当消息包含线上报错、延迟飙升、发布回滚或明确询问值班状态时命中；日常闲聊、表情和纯收到一律跳过。",
+        llm_prompt: "先阅读 memory/notes/shop-api.md，总结告警影响面并起草回复，列出需要值班人确认的操作步骤。",
+      },
+      created_at: now - 86400e3 * 5, updated_at: now - 1800e3,
+    },
+    {
+      id: "w_demo_faq", kind: "rule", name: "产品周会答疑自动回复", enabled: true, action: "semantic",
+      filter: { channel: "larkx", scopes: ["dm", "group"], chats: ["oc_1"], at_me: true },
+      semantic: {
+        provider_id: "sm_demo_fast", model: "gpt-luna-mini", reply_mode: "auto", include_ai_footer: false,
+        filter_prompt: "仅当有人明确询问版本发布时间、接口变更说明或文档位置时命中；其余消息跳过。",
+        llm_prompt: "读取 ~/code/shop-web/CHANGELOG.md，按要点简洁回答对方问题，不确定的事项改由人工确认。",
+      },
+      created_at: now - 86400e3 * 3, updated_at: now - 900e3,
+    },
+  ];
+  const demoWatchHits = {
+    w_demo_duty: [
+      { id: 1, rule_id: "w_demo_duty", msg_key: "m_d1", verdict: "hit", reply_kind: "approved", latency_ms: 218, summary: "命中：包含副本延迟告警与值班处理请求", source_label: "数据库值班群 · 值班助手", msg_preview: "[告警] 只读副本延迟升至 2.1 秒，请确认是否切流", created_at: now - 15 * 60e3 },
+      { id: 2, rule_id: "w_demo_duty", msg_key: "m_d2", verdict: "skip", reply_kind: "", latency_ms: 142, summary: "跳过：普通状态同步，无异常告警", source_label: "发布值班群 · 陈敏", msg_preview: "好的，大家准备好了群里吱一声", created_at: now - 38 * 60e3 },
+      { id: 3, rule_id: "w_demo_duty", msg_key: "m_d3", verdict: "skip", reply_kind: "", latency_ms: 135, summary: "跳过：日常寒暄", source_label: "发布值班群 · 周涛", msg_preview: "收到，辛苦大家", created_at: now - 95 * 60e3 },
+      { id: 4, rule_id: "w_demo_duty", msg_key: "m_d4", verdict: "hit", reply_kind: "approved", latency_ms: 244, summary: "命中：灰度回滚确认请求", source_label: "发布值班群 · 林悦", msg_preview: "10% 流量报错率略升，要不要先暂停灰度？", created_at: now - 36 * 3600e3 },
+    ],
+    w_demo_faq: [
+      { id: 5, rule_id: "w_demo_faq", msg_key: "m_f1", verdict: "hit", reply_kind: "auto", latency_ms: 186, summary: "命中：询问 v1.4 升级注意事项", source_label: "产品周会 · 张三", msg_preview: "@我 v1.4 的 Node 版本最低要求是多少？", created_at: now - 22 * 60e3 },
+      { id: 6, rule_id: "w_demo_faq", msg_key: "m_f2", verdict: "skip", reply_kind: "", latency_ms: 121, summary: "跳过：非发布答疑内容", source_label: "李四", msg_preview: "明天的评审改到下午了吗", created_at: now - 65 * 60e3 },
+      { id: 7, rule_id: "w_demo_faq", msg_key: "m_f3", verdict: "hit", reply_kind: "auto", latency_ms: 194, summary: "命中：询问配置项改名细节", source_label: "产品周会 · 王五", msg_preview: "@我 cart.ttl 改名后旧配置还能兼容吗？", created_at: now - 52 * 3600e3 },
+    ],
+  };
+  const demoWatchRefCounts = () => {
+    const out = {};
+    for (const w of demoWatches) {
+      const pid = w.semantic?.provider_id;
+      if (pid) out[pid] = (out[pid] || 0) + 1;
+    }
+    return out;
+  };
+  const demoComputeWatchStats = (win) => {
+    const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+    const cutoff = win === "today" ? startOfToday.getTime() : win === "7d" ? Date.now() - 7 * 86400e3 : 0;
+    const byRule = {};
+    const total = { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 };
+    for (const w of demoWatches) {
+      const st = { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 };
+      for (const h of demoWatchHits[w.id] || []) {
+        if (cutoff && h.created_at < cutoff) continue;
+        if (h.verdict === "hit" || h.verdict === "skip") st.consumed++;
+        if (h.verdict === "hit") st.matched++;
+        if (h.reply_kind === "auto") st.auto_replied++;
+        if (h.reply_kind === "approved") st.manual_replied++;
+      }
+      if (st.consumed > 0) st.saved_pct = Math.round((1 - st.matched / st.consumed) * 1000) / 10;
+      byRule[w.id] = st;
+      total.consumed += st.consumed;
+      total.matched += st.matched;
+      total.auto_replied += st.auto_replied;
+      total.manual_replied += st.manual_replied;
+    }
+    if (total.consumed > 0) total.saved_pct = Math.round((1 - total.matched / total.consumed) * 1000) / 10;
+    return { byRule, total };
+  };
   const demoBotStatus = (id, name, mode, state = "ok") => ({
     id, name, state, login_method: mode, app_id: "cli_demo_" + id,
     detail: { phase: state === "ok" ? "长连接已建立" : "等待重新登录", connected: state === "ok", profile_editable: state === "ok" && mode === "manual" },
@@ -1113,9 +1186,52 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         return json({ avatar_url: "", view: v });
       }
     }
+    if (p === "/api/ext/small-model/providers") {
+      const smExt = extData.extensions.find((x) => x.manifest.id === "small-model");
+      if (method === "POST") {
+        const name = String(body.name || "").trim();
+        const baseUrl = String(body.base_url || "").trim();
+        if (!name || !baseUrl) return json({ error: "提供方名称和 Base URL 不能为空" }, 400);
+        const existing = body.id ? demoSmallModelProviders.find((x) => x.id === body.id) : null;
+        const models = Array.isArray(body.models) ? [...new Set(body.models.map((x) => String(x || "").trim()).filter(Boolean))] : [];
+        const prov = {
+          id: existing ? existing.id : "sm_" + (++seq),
+          name,
+          protocol: ["openai_chat", "openai_responses", "anthropic_messages"].includes(body.protocol) ? body.protocol : "openai_chat",
+          base_url: baseUrl,
+          models,
+          default_model: String(body.default_model || "").trim() || models[0] || "",
+          has_api_key: body.clear_api_key ? false : (String(body.api_key || "").trim() ? true : !!existing?.has_api_key),
+          updated_at: Date.now(),
+        };
+        if (existing) Object.assign(existing, prov);
+        else demoSmallModelProviders.push(prov);
+        if (smExt) smExt.status = { state: "ok", account: `${demoSmallModelProviders.length} 个提供方` };
+        return json({ provider: prov, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled });
+      }
+      return json({ providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled });
+    }
+    if ((m = p.match(/^\/api\/ext\/small-model\/providers\/([^/]+)\/delete$/)) && method === "POST") {
+      const pid = decodeURIComponent(m[1]);
+      const idx = demoSmallModelProviders.findIndex((x) => x.id === pid);
+      if (idx < 0) return json({ error: "找不到该提供方" }, 404);
+      demoSmallModelProviders.splice(idx, 1);
+      const affected = demoWatches.filter((w) => w.semantic?.provider_id === pid).length;
+      const smExt = extData.extensions.find((x) => x.manifest.id === "small-model");
+      if (smExt) smExt.status = { state: "ok", account: `${demoSmallModelProviders.length} 个提供方` };
+      return json({ ok: true, affected_rules: affected, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts() });
+    }
+    if (p === "/api/ext/small-model/fetch-models" && method === "POST") {
+      await wait(180);
+      return json({ models: ["gpt-luna-mini", "gpt-fast-nano", "claude-haiku-fast"] });
+    }
+    if (p === "/api/ext/small-model/test" && method === "POST") {
+      await wait(220);
+      return json({ ok: true, latency_ms: 164, reply: "OK", model: body.model || "gpt-luna-mini", protocol: body.protocol || "openai_chat" });
+    }
     if ((m = p.match(/^\/api\/ext\/([^/]+)$/)) && method === "POST") {
       const v = extData.extensions.find((x) => x.manifest.id === m[1]);
-      if (v) Object.assign(v.setting, body.enabled != null ? { enabled: body.enabled } : {}, body.machine != null ? { machine: body.machine } : {}, body.proxy != null ? { proxy: body.proxy } : {});
+      if (v) Object.assign(v.setting, body.enabled != null ? { enabled: body.enabled } : {}, body.machine != null ? { machine: body.machine } : {}, body.proxy != null ? { proxy: body.proxy } : {}, body.no_writes != null ? { no_writes: !!body.no_writes } : {});
       if (v?.manifest.id === "wechat" && body.config && Object.hasOwn(body.config, "conversation_name")) {
         const name = body.config.conversation_name?.trim() || v.manifest.configuration.properties.conversation_name.default;
         v.setting.config = { conversation_name: name };
@@ -1275,6 +1391,49 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         draft = hint ? `收到，${hint}，有进展我第一时间同步。` : `收到，${c?.name || "这边"}的消息我已看到，稍后确认完细节再同步你。`;
       }
       return json({ id: "d" + (++seq), status: "done", via: "Collie", draft });
+    }
+    if (p === "/api/super/watches") {
+      if (method === "POST") {
+        const name = String(body.name || "").trim();
+        if (!name) return json({ error: "规则名称不能为空" }, 400);
+        const w = {
+          id: "w_" + (++seq), kind: body.kind || "rule", name, enabled: body.enabled !== false, action: body.action || "semantic",
+          filter: body.filter || { channel: "larkx", scopes: ["dm"], chats: [] },
+          semantic: body.semantic || { provider_id: "", model: "", filter_prompt: "", llm_prompt: "", reply_mode: "approval" },
+          created_at: Date.now(), updated_at: Date.now(),
+        };
+        demoWatches.unshift(w);
+        demoWatchHits[w.id] = [];
+        return json({ watch: w });
+      }
+      const win = q.get("window") || "7d";
+      const ch = q.get("channel") || "";
+      const list = demoWatches.filter((w) => !ch || w.filter?.channel === ch);
+      const { byRule, total } = demoComputeWatchStats(win);
+      return json({ watches: list, stats: byRule, total_stats: total, window: win });
+    }
+    if ((m = p.match(/^\/api\/super\/watches\/([^/]+)\/hits$/)) && method === "GET") {
+      const wid = decodeURIComponent(m[1]);
+      const v = q.get("verdict") || "all";
+      const list = (demoWatchHits[wid] || []).filter((h) => v === "all" || h.verdict === v);
+      return json({ hits: list });
+    }
+    if ((m = p.match(/^\/api\/super\/watches\/([^/]+)\/delete$/)) && method === "POST") {
+      const wid = decodeURIComponent(m[1]);
+      const idx = demoWatches.findIndex((w) => w.id === wid);
+      if (idx >= 0) demoWatches.splice(idx, 1);
+      delete demoWatchHits[wid];
+      return json({ ok: true });
+    }
+    if ((m = p.match(/^\/api\/super\/watches\/([^/]+)$/)) && method === "POST") {
+      const wid = decodeURIComponent(m[1]);
+      const w = demoWatches.find((x) => x.id === wid);
+      if (!w) return json({ error: "找不到该规则" }, 404);
+      Object.assign(w, {
+        name: body.name ?? w.name, enabled: body.enabled ?? w.enabled, action: body.action ?? w.action,
+        filter: body.filter ?? w.filter, semantic: body.semantic ?? w.semantic, updated_at: Date.now(),
+      });
+      return json({ watch: w });
     }
     if (p === "/api/super/timers") {
       if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, text: body.text, target: body.target || "", thread: body.thread || "", enabled: true, next_run: later(60), owner: "you" });

@@ -111,6 +111,10 @@ func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri run
 }
 
 func (h *extHost) sendInboxReplyVia(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute) (*OutboxItem, error) {
+	return h.sendInboxReplyWithWatch(c, text, aiFooter, ri, files, replyTo, replyMode, personal, "", "")
+}
+
+func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string) (*OutboxItem, error) {
 	ext := c.Ext
 	if personal != nil {
 		ext = larkxID
@@ -124,6 +128,11 @@ func (h *extHost) sendInboxReplyVia(c InboxConv, text string, aiFooter bool, ri 
 		return nil, err
 	}
 	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: time.Now(), ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal}
+	if watchRuleID != "" && watchMsgKey != "" && strings.HasPrefix(watchMsgKey, c.ID+":") {
+		o.WatchRuleID = watchRuleID
+		o.WatchMsgKey = watchMsgKey
+		o.WatchReplyKind = watchReplyKindApproved
+	}
 	footer := ""
 	if aiFooter {
 		if m := h.manifest(c.Ext); m == nil || !m.Contributes.Channel.NoFooter {
@@ -242,13 +251,16 @@ func inboxFilesSummary(files []sendFile) string {
 // inboxReply handles POST /api/inbox/reply: direct human reply or confirmed AI draft.
 func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID        string           `json:"id"`
-		Text      string           `json:"text"`
-		AIFooter  bool             `json:"ai_footer"`
-		Personal  bool             `json:"personal"`
-		ReplyTo   string           `json:"reply_to"`
-		ReplyMode string           `json:"reply_mode"`
-		Files     []inboxReplyFile `json:"files"`
+		ID              string           `json:"id"`
+		Text            string           `json:"text"`
+		AIFooter        *bool            `json:"ai_footer"`
+		Personal        bool             `json:"personal"`
+		ReplyTo         string           `json:"reply_to"`
+		ReplyMode       string           `json:"reply_mode"`
+		Files           []inboxReplyFile `json:"files"`
+		WatchRuleID     string           `json:"watch_rule_id"`
+		WatchMsgKey     string           `json:"watch_msg_key"`
+		ReminderEntryID string           `json:"reminder_entry_id"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -295,7 +307,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	}
 	var personal *larkBotPersonalRoute
 	if body.Personal {
-		if body.AIFooter || len(files) != 0 || replyTo != "" || body.ReplyMode != "" {
+		if (body.AIFooter != nil && *body.AIFooter) || len(files) != 0 || replyTo != "" || body.ReplyMode != "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "以本人身份只支持直接发送文字"})
 			return
 		}
@@ -305,7 +317,36 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	o, err := s.ext.sendInboxReplyVia(c, text, body.AIFooter && !noFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal)
+	watchRuleID := strings.TrimSpace(body.WatchRuleID)
+	watchMsgKey := strings.TrimSpace(body.WatchMsgKey)
+	watchNoAIFooter := false
+	if strings.TrimSpace(body.ReminderEntryID) != "" {
+		s.sup.mu.Lock()
+		if entry, _ := s.sup.entryLocked(strings.TrimSpace(body.ReminderEntryID)); entry != nil && entry.InboxReminder != nil {
+			if watchRuleID == "" {
+				watchRuleID = entry.InboxReminder.WatchRuleID
+			}
+			if watchMsgKey == "" {
+				watchMsgKey = entry.InboxReminder.WatchMsgKey
+			}
+			watchNoAIFooter = entry.InboxReminder.WatchNoAIFooter
+		}
+		s.sup.mu.Unlock()
+	}
+	if watchRuleID != "" {
+		if inc, found := s.sup.watchRuleIncludeAIFooter(watchRuleID); found {
+			watchNoAIFooter = !inc
+		}
+	}
+	aiFooter := false
+	if !watchNoAIFooter && !noFooter {
+		if body.AIFooter != nil {
+			aiFooter = *body.AIFooter
+		} else if watchRuleID != "" && !body.Personal {
+			aiFooter = true
+		}
+	}
+	o, err := s.ext.sendInboxReplyWithWatch(c, text, aiFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey)
 	if err != nil {
 		status := http.StatusConflict
 		if errors.Is(err, errLarkCredential) {

@@ -1,0 +1,348 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/TaoSama/collie/web"
+)
+
+func TestSmallModelExplicitProtocols(t *testing.T) {
+	var mu sync.Mutex
+	var seen []struct {
+		method string
+		path   string
+		auth   string
+		xKey   string
+		anthV  string
+		body   map[string]any
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+		}
+		mu.Lock()
+		seen = append(seen, struct {
+			method string
+			path   string
+			auth   string
+			xKey   string
+			anthV  string
+			body   map[string]any
+		}{
+			method: r.Method,
+			path:   r.URL.Path,
+			auth:   r.Header.Get("Authorization"),
+			xKey:   r.Header.Get("x-api-key"),
+			anthV:  r.Header.Get("anthropic-version"),
+			body:   payload,
+		})
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/models"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "gpt-luna-mini"},
+					{"id": "gpt-fast-nano"},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": `{"match":true,"reason":"chat protocol ok"}`}},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"output_text": `{"match":false,"reason":"responses protocol skip"}`,
+			})
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []map[string]any{
+					{"type": "text", "text": `{"match":true,"reason":"anthropic protocol ok"}`},
+				},
+			})
+		default:
+			http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	_, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+
+	// 1. Model discovery (GET /v1/models)
+	models, err := h.smallModel.fetchModels(context.Background(), SmallModelTestSpec{
+		Protocol: smallModelProtoOpenAIChat,
+		BaseURL:  ts.URL + "/v1",
+		APIKey:   "sk-test-discover-123456",
+	})
+	if err != nil {
+		t.Fatalf("fetchModels: %v", err)
+	}
+	if len(models) != 2 || !strings.Contains(strings.Join(models, ","), "gpt-luna-mini") {
+		t.Fatalf("unexpected models: %v", models)
+	}
+
+	// 2. Test all 3 explicit protocols (zero implicit conversion)
+	cases := []struct {
+		name      string
+		proto     string
+		wantPath  string
+		wantMatch bool
+	}{
+		{"openai-chat", smallModelProtoOpenAIChat, "/v1/chat/completions", true},
+		{"openai-responses", smallModelProtoOpenAIResponses, "/v1/responses", false},
+		{"anthropic-messages", smallModelProtoAnthropicMessages, "/v1/messages", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+				Name:         tc.name,
+				Protocol:     tc.proto,
+				BaseURL:      ts.URL + "/v1",
+				Models:       []string{"gpt-luna-mini"},
+				DefaultModel: "gpt-luna-mini",
+				APIKey:       "sk-proto-" + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("upsertProvider: %v", err)
+			}
+			// Connectivity test
+			tr := h.smallModel.testConnection(context.Background(), SmallModelTestSpec{
+				ProviderID: p.ID,
+				Protocol:   tc.proto,
+				BaseURL:    ts.URL + "/v1",
+				Model:      "gpt-luna-mini",
+			})
+			if !tr.OK {
+				t.Fatalf("testConnection failed: %+v", tr)
+			}
+
+			// Semantic classify
+			res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+				ID:   "w_" + tc.name,
+				Name: tc.name,
+				Semantic: map[string]any{
+					"provider_id":   p.ID,
+					"model":         "gpt-luna-mini",
+					"filter_prompt": "判断是否命中",
+				},
+			}, IngressEvent{
+				Channel:    "larkx",
+				SenderName: "Alice",
+				Text:       "hello test",
+			})
+			if err != nil {
+				t.Fatalf("classify: %v", err)
+			}
+			gotMatch := res.Verdict == watchActionWake
+			if gotMatch != tc.wantMatch {
+				t.Fatalf("verdict=%q (match=%v), want match=%v (summary=%q)", res.Verdict, gotMatch, tc.wantMatch, res.Summary)
+			}
+
+			mu.Lock()
+			last := seen[len(seen)-1]
+			mu.Unlock()
+			if last.path != tc.wantPath {
+				t.Fatalf("request path=%q, want %q", last.path, tc.wantPath)
+			}
+			if tc.proto == smallModelProtoAnthropicMessages {
+				if last.xKey != "sk-proto-"+tc.name || last.anthV == "" || last.auth != "" {
+					t.Fatalf("anthropic headers mismatch: xKey=%q anthV=%q auth=%q", last.xKey, last.anthV, last.auth)
+				}
+			} else {
+				if last.auth != "Bearer sk-proto-"+tc.name || last.xKey != "" {
+					t.Fatalf("openai headers mismatch: auth=%q xKey=%q", last.auth, last.xKey)
+				}
+			}
+		})
+	}
+}
+
+func TestSmallModelSecretStorageAndRedaction(t *testing.T) {
+	secret := "sk-super-secret-value-99887766"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream rejected token "+secret, http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+
+	sp, h, dir := newExtTestHub(t)
+	s := sp.s
+	s.web = web.FS
+	s.auths = newAuth(sp.db, "master")
+	mux := http.NewServeMux()
+	s.extRoutes(mux)
+
+	// Upsert via HTTP API
+	body := `{"name":"Gateway A","protocol":"openai_chat","base_url":"` + ts.URL + `/v1","models":["gpt-luna-mini"],"default_model":"gpt-luna-mini","api_key":"` + secret + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/ext/small-model/providers", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer master")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upsert status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), secret) {
+		t.Fatalf("POST response leaked API key: %s", rec.Body.String())
+	}
+
+	// GET list never echoes secret
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/ext/small-model/providers", nil)
+	reqGet.Header.Set("Authorization", "Bearer master")
+	recGet := httptest.NewRecorder()
+	mux.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", recGet.Code, recGet.Body.String())
+	}
+	if strings.Contains(recGet.Body.String(), secret) {
+		t.Fatalf("GET response leaked API key: %s", recGet.Body.String())
+	}
+
+	// Secret file permissions must be 0600
+	secPath := filepath.Join(dir, "ext", "small-model", "provider-secrets.json")
+	info, err := os.Stat(secPath)
+	if err != nil {
+		t.Fatalf("stat secret file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("secret file perm=%o, want 0600", perm)
+	}
+
+	// Test connection error scrubs secret
+	providers := h.smallModel.listProviders()
+	if len(providers) != 1 || !providers[0].HasAPIKey {
+		t.Fatalf("unexpected providers: %+v", providers)
+	}
+	res := h.smallModel.testConnection(context.Background(), SmallModelTestSpec{
+		ProviderID: providers[0].ID,
+		Protocol:   smallModelProtoOpenAIChat,
+		BaseURL:    ts.URL + "/v1",
+		Model:      "gpt-luna-mini",
+	})
+	if res.OK {
+		t.Fatalf("expected failed test connection")
+	}
+	if strings.Contains(res.Error, secret) {
+		t.Fatalf("error message leaked secret: %s", res.Error)
+	}
+	if !strings.Contains(res.Error, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in error message, got: %s", res.Error)
+	}
+}
+
+func TestSmallModelDeleteMarksRulesUnboundAndAuth(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	s := sp.s
+	s.web = web.FS
+	s.auths = newAuth(sp.db, "master")
+	enableSmallModelForTest(t, h)
+
+	p1, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "P1", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://p1.example.invalid/v1",
+		Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "P2", Protocol: smallModelProtoOpenAIChat, BaseURL: "https://p2.example.invalid/v1",
+		Models: []string{"m2"}, DefaultModel: "m2", APIKey: "sk-2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	en := true
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:    "rule",
+		Name:    "Watch P1",
+		Enabled: &en,
+		Action:  "semantic",
+		Filter:  WatchFilter{Channel: "larkx", Scopes: []string{"dm"}},
+		Semantic: map[string]any{
+			"provider_id":   p1.ID,
+			"model":         "m1",
+			"filter_prompt": "match",
+			"llm_prompt":    "reply",
+			"reply_mode":    "approval",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	s.extRoutes(mux)
+	s.superRoutes(mux)
+
+	// Paired machine token must be rejected on small-model (401) and watches (403).
+	mCode, _ := s.auths.newCode("machine")
+	_, mToken, err := s.auths.redeem(mCode, "machine", "worker-box", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bCode, _ := s.auths.newCode("browser")
+	_, bToken, err := s.auths.redeem(bCode, "browser", "Chrome", "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		token, method, path string
+		want                int
+	}{
+		{mToken, http.MethodGet, "/api/ext/small-model/providers", http.StatusUnauthorized},
+		{mToken, http.MethodGet, "/api/super/watches", http.StatusForbidden},
+		{bToken, http.MethodGet, "/api/ext/small-model/providers", http.StatusOK},
+		{bToken, http.MethodGet, "/api/super/watches", http.StatusOK},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		if rec.Code != tc.want {
+			t.Fatalf("%s %s status=%d, want %d: %s", tc.method, tc.path, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+
+	// Delete P1 via browser token: must report affected_rules=1 and NOT switch rule to P2.
+	delReq := httptest.NewRequest(http.MethodPost, "/api/ext/small-model/providers/"+p1.ID+"/delete", strings.NewReader(`{}`))
+	delReq.Header.Set("Authorization", "Bearer "+bToken)
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+	var delResp struct {
+		Deleted       bool `json:"deleted"`
+		AffectedRules int  `json:"affected_rules"`
+	}
+	if err := json.Unmarshal(delRec.Body.Bytes(), &delResp); err != nil {
+		t.Fatal(err)
+	}
+	if !delResp.Deleted || delResp.AffectedRules != 1 {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+
+	// Rule keeps its deleted provider_id (explicit unbound) and classify fails closed.
+	got, _ := sp.listWatches(true, "larkx", "rule")
+	if len(got) != 1 || got[0].ID != rule.ID || parseWatchSemanticConfig(got[0].Semantic).ProviderID != p1.ID {
+		t.Fatalf("rule provider_id unexpectedly changed: %+v", got)
+	}
+	if _, err := h.smallModel.classify(context.Background(), *got[0], IngressEvent{Channel: "larkx", Text: "hi"}); err == nil {
+		t.Fatalf("expected unbound provider error, got nil")
+	}
+}

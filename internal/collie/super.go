@@ -51,6 +51,8 @@ type Super struct {
 	lateReceipts          []*Trigger
 	routerSendFails       routerSendFailBook
 	leaders               leaderBook
+	semanticSem           chan struct{}
+	semanticWg            sync.WaitGroup
 
 	routerLaunching        bool
 	routerRestarting       bool

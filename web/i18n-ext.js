@@ -321,6 +321,11 @@
       name: "Workbench",
       description: "Pin web pages and Duomu pages in one place via the grid icon at the bottom of the sidebar. Choose per module what agents can read; \"Archive\" saves daily snapshots distilled into memory during dreams.",
     },
+    "small-model": {
+      label: "Small Model",
+      name: "Small Model Integration",
+      description: "Manage lightweight small-model providers with explicit protocol selection (no implicit cross-protocol conversion) for low-cost noise filtering on Feishu and other channels. API keys stay in hub-local 0600 files.",
+    },
     "lark-bot": {
       label: "Feishu Bot",
       name: "Feishu Bot",
@@ -383,6 +388,7 @@
     if (fallback === "微信") return "WeChat";
     if (fallback === "飞书机器人") return "Feishu Bot";
     if (fallback === "工作台") return "Workbench";
+    if (fallback === "小模型" || fallback === "小模型接入") return "Small Model";
     if (fallback === "用量" || fallback === "订阅用量") return "Usage";
     return fallback || id || "";
   }
