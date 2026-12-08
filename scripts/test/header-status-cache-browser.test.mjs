@@ -45,6 +45,19 @@ function makeSlot(pct, { email = "" } = {}) {
   };
 }
 
+const STUB_API = {
+  "/api/session": '{"ok":true}',
+  "/api/state": '{"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}',
+  "/api/super": '{"router":{"status":"asleep"},"entries":[],"workers":[],"queued":0,"settings":{},"sources":{},"timers":[]}',
+  "/api/super/settings": '{"policies":[],"settings":{}}',
+  "/api/super/aliases": '{"machines":[]}',
+  "/api/super/tasks": '{"tasks":[],"version":"0"}',
+  "/api/models": '{"models":[],"efforts":[]}',
+  "/api/ext": '{"extensions":[]}',
+  "/api/external": '{"sessions":[]}',
+  "/api/hubs": '{"hubs":[]}',
+};
+
 async function startFixtureServer(handlers = {}) {
   const sseRes = new Set();
   const server = http.createServer(async (req, res) => {
@@ -57,54 +70,9 @@ async function startFixtureServer(handlers = {}) {
     if (u.pathname === "/api/login" && handlers.login) return handlers.login(req, res);
     if (u.pathname === "/api/pair" && handlers.pair) return handlers.pair(req, res);
     if (u.pathname === "/api/ext/header-status" && handlers.headerStatus) return handlers.headerStatus(req, res);
-    if (u.pathname === "/api/session") {
+    if (STUB_API[u.pathname]) {
       res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"ok":true}');
-      return;
-    }
-    if (u.pathname === "/api/state") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}');
-      return;
-    }
-    if (u.pathname === "/api/super") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"router":{"status":"asleep"},"entries":[],"workers":[],"queued":0,"settings":{},"sources":{},"timers":[]}');
-      return;
-    }
-    if (u.pathname === "/api/super/settings") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"policies":[],"settings":{}}');
-      return;
-    }
-    if (u.pathname === "/api/super/aliases") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"machines":[]}');
-      return;
-    }
-    if (u.pathname === "/api/super/tasks") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"tasks":[],"version":"0"}');
-      return;
-    }
-    if (u.pathname === "/api/models") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"models":[],"efforts":[]}');
-      return;
-    }
-    if (u.pathname === "/api/ext") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"extensions":[]}');
-      return;
-    }
-    if (u.pathname === "/api/external") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"sessions":[]}');
-      return;
-    }
-    if (u.pathname === "/api/hubs") {
-      res.writeHead(200, { "Content-Type": MIME.json });
-      res.end('{"hubs":[]}');
+      res.end(STUB_API[u.pathname]);
       return;
     }
     if (u.pathname === "/api/events") {
@@ -133,7 +101,9 @@ async function startFixtureServer(handlers = {}) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address();
   return {
+    port,
     origin: `http://127.0.0.1:${port}`,
+    lanOrigin: `http://lan.collie.test:${port}`,
     async close() {
       for (const r of sseRes) try { r.end(); } catch {}
       server.closeAllConnections?.();
@@ -142,14 +112,25 @@ async function startFixtureServer(handlers = {}) {
   };
 }
 
-async function openBrowser() {
+const READ_LS_CACHE = () => {
+  const out = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k === "collie.header-status-cache" || (k && k.startsWith("collie.header-status-cache."))) {
+      out.push([k, localStorage.getItem(k)]);
+    }
+  }
+  return out;
+};
+
+async function openBrowser(extraArgs = []) {
   const require = createRequire(import.meta.url);
   const { chromium } = require(playwrightPath || "playwright");
   if (endpoint) {
     const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
     return { browser, close: () => browser.close() };
   }
-  const launchOpts = { headless: true };
+  const launchOpts = { headless: true, args: extraArgs };
   if (process.env.COLLIE_TEST_CHROMIUM) launchOpts.executablePath = process.env.COLLIE_TEST_CHROMIUM;
   const browser = await chromium.launch(launchOpts);
   return { browser, close: () => browser.close() };
@@ -229,8 +210,8 @@ for (const disableBC of [false, true]) {
       releaseTab3HS.go();
       await tab3.waitForTimeout(200);
 
-      const stored = await tab3.evaluate(() => localStorage.getItem("collie.header-status-cache"));
-      assert.equal(stored, null, "old pair-sess 83% must NOT be written back to localStorage");
+      const stored = await tab3.evaluate(READ_LS_CACHE);
+      assert.equal(stored.length, 0, "old pair-sess 83% must NOT be written back to localStorage");
 
       // Tab 4 cold-boots with hanging header-status: must NOT hydrate 83%.
       const tab4 = await ctx.newPage(); attachErr(tab4);
@@ -277,10 +258,10 @@ test("Browser R1#3 legacy localStorage email is scrubbed in DOM and migrated in 
       assert.equal(panelText.includes("82%"), true);
       assert.equal(panelText.includes(email), false, "drawer DOM must not show legacy email");
 
-      const rawAfter = await page.evaluate(() => localStorage.getItem("collie.header-status-cache"));
-      assert.equal(typeof rawAfter, "string");
-      assert.equal(rawAfter.includes(email), false, "localStorage must be migrated in-place without email");
-      const parsed = JSON.parse(rawAfter);
+      const entriesAfter = await page.evaluate(READ_LS_CACHE);
+      assert.equal(entriesAfter.length, 1);
+      assert.equal(entriesAfter.every(([k, v]) => k !== "collie.header-status-cache" && !v.includes(email)), true, "localStorage must be migrated without email");
+      const parsed = JSON.parse(entriesAfter[0][1]);
       assert.equal(parsed.authGen, "gen-legacy");
       assert.equal(parsed.savedAt, savedAt);
       assert.deepEqual(errors, []);
@@ -342,7 +323,7 @@ test("Browser R1#4 Tab A local TTL expiry keeps Tab B freshly refreshed 86% cach
     const tabB = await ctx.newPage();
     tabB.on("pageerror", (e) => errors.push(e.message));
     await tabB.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-    await tabB.waitForFunction(() => (localStorage.getItem("collie.header-status-cache") || "").includes("86%"));
+    await tabB.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache") && (localStorage.getItem(k) || "").includes("86%")));
 
     // Advance Tab A past 30m TTL (+3m => 32m) and trigger visibilitychange on Tab A.
     await tabA.evaluate(() => {
@@ -353,7 +334,8 @@ test("Browser R1#4 Tab A local TTL expiry keeps Tab B freshly refreshed 86% cach
     await tabA.waitForTimeout(100);
     assert.equal((await tabA.locator("#v-collie .hs-panel").textContent()).includes("82%"), false, "Tab A must evict expired 82%");
     assert.equal((await tabB.locator("#v-collie [data-hdr-slots]").textContent()).includes("86%"), true, "Tab B must keep 86%");
-    assert.equal((await tabA.evaluate(() => localStorage.getItem("collie.header-status-cache") || "")).includes("86%"), true, "shared cache must retain Tab B 86%");
+    const afterTTL = await tabA.evaluate(READ_LS_CACHE);
+    assert.equal(afterTTL.some(([, v]) => v.includes("86%")), true, "shared cache must retain Tab B 86%");
 
     // Tab C cold-boots with hanging request and hydrates Tab B's fresh 86%.
     const tabC = await ctx.newPage();
@@ -397,12 +379,12 @@ test("Browser R2#4 disabling usage extension ({slots:[]}) clears cache so next c
     const tabA = await ctx.newPage();
     tabA.on("pageerror", (e) => errors.push(e.stack || e.message));
     await tabA.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-    await tabA.waitForFunction(() => (localStorage.getItem("collie.header-status-cache") || "").includes("86%"));
+    await tabA.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache") && (localStorage.getItem(k) || "").includes("86%")));
 
     // Click drawer toggle -> refresh button -> Hub returns { slots: [] } (extension disabled).
     await tabA.locator("#v-collie [data-hs-toggle='usage']").click();
     await tabA.locator("#v-collie [data-hs-refresh='usage']").click();
-    await tabA.waitForFunction(() => localStorage.getItem("collie.header-status-cache") === null);
+    await tabA.waitForFunction(() => !Object.keys(localStorage).some((k) => k === "collie.header-status-cache" || k.startsWith("collie.header-status-cache.")));
 
     // Tab B cold-boots with hanging header-status: must NOT hydrate old 86%.
     const tabB = await ctx.newPage();
@@ -413,6 +395,98 @@ test("Browser R2#4 disabling usage extension ({slots:[]}) clears cache so next c
     assert.equal((textB || "").includes("86%"), false, `Tab B hydrated disabled extension cache: ${textB}`);
     assert.deepEqual(errors, []);
     await ctx.close();
+  } finally {
+    for (const r of pendingRes) try { r.end(); } catch {}
+    await close();
+    await srv.close();
+  }
+});
+
+test("Browser R3 plain LAN HTTP (no navigator.locks) keeps Tab B 86% across paused prune and legacy email migration", { skip: !canRunBrowser || !!endpoint }, async () => {
+  const email = "lan.legacy@example.com";
+  let serveFresh = false;
+  const pendingRes = [];
+  const srv = await startFixtureServer({
+    headerStatus: (_req, res) => {
+      if (serveFresh) {
+        serveFresh = false;
+        res.writeHead(200, { "Content-Type": MIME.json });
+        res.end(JSON.stringify({ slots: [makeSlot(86)] }));
+        return;
+      }
+      pendingRes.push(res);
+    },
+  });
+  let close = async () => {};
+  try {
+    const opened = await openBrowser([
+      "--no-proxy-server",
+      "--host-resolver-rules=MAP lan.collie.test 127.0.0.1",
+    ]);
+    const browser = opened.browser; close = opened.close;
+
+    for (const mode of ["prune", "migrate"]) {
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+      const errors = [];
+      const tabA = await ctx.newPage();
+      tabA.on("pageerror", (e) => errors.push(e.stack || e.message));
+      const cdpA = await ctx.newCDPSession(tabA);
+      await cdpA.send("Debugger.enable");
+
+      const now = Date.now();
+      const seedTs = mode === "prune" ? now - 32 * 60_000 : now - 5 * 60_000;
+      const seedSlot = mode === "prune" ? makeSlot(82) : makeSlot(82, { email });
+      await tabA.addInitScript(({ modeVal, ts, slot }) => {
+        localStorage.setItem("collie.header-status-auth-gen", JSON.stringify("gen-lan"));
+        localStorage.setItem("collie.header-status-cache", JSON.stringify({ v: 2, authGen: "gen-lan", savedAt: ts, slot }));
+        const proto = Storage.prototype;
+        const target = modeVal === "prune" ? "removeItem" : "setItem";
+        const orig = proto[target];
+        let armed = true;
+        proto[target] = function (k, ...rest) {
+          if (armed && typeof k === "string" && (k === "collie.header-status-cache" || k.startsWith("collie.header-status-cache."))) {
+            armed = false;
+            debugger; // Pause Tab A right after reading 82%, before committing delete/migration.
+          }
+          return orig.call(this, k, ...rest);
+        };
+      }, { modeVal: mode, ts: seedTs, slot: seedSlot });
+
+      const paused = new Promise((res, rej) => {
+        const t = setTimeout(() => rej(new Error(`Tab A (${mode}) did not pause`)), 10_000);
+        cdpA.once("Debugger.paused", () => { clearTimeout(t); res(); });
+      });
+      const gotoA = tabA.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+      await Promise.race([paused, gotoA.catch((e) => { throw e; }).then(() => paused)]);
+
+      // While Tab A is frozen mid-prune/mid-migration on plain LAN HTTP, Tab B writes fresh 86%.
+      const tabB = await ctx.newPage();
+      tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
+      serveFresh = true;
+      await tabB.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+      const envB = await tabB.evaluate(() => ({ secure: window.isSecureContext, locks: typeof navigator.locks }));
+      assert.equal(envB.secure, false, "plain LAN HTTP must be non-secure context");
+      assert.equal(envB.locks, "undefined", "plain LAN HTTP must lack navigator.locks");
+      await tabB.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache.") && (localStorage.getItem(k) || "").includes("86%")));
+
+      // Resume Tab A so its stale delete or legacy migration runs after Tab B wrote 86%.
+      await cdpA.send("Debugger.resume");
+      await gotoA;
+      await tabA.waitForTimeout(150);
+
+      const finalEntries = await tabB.evaluate(READ_LS_CACHE);
+      assert.equal(finalEntries.length, 1, `${mode}: expected 1 winning cache entry, got ${finalEntries.length}`);
+      assert.equal(finalEntries[0][1].includes("86%"), true, `${mode}: Tab B fresh 86% must survive`);
+      assert.equal(finalEntries[0][1].includes(email), false, `${mode}: legacy email must be gone`);
+
+      // Cold-boot Tab C on the same non-secure LAN origin: must hydrate 86%.
+      const tabC = await ctx.newPage();
+      tabC.on("pageerror", (e) => errors.push(e.stack || e.message));
+      await tabC.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+      await tabC.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("86%"));
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    }
   } finally {
     for (const r of pendingRes) try { r.end(); } catch {}
     await close();

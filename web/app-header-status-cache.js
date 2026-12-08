@@ -6,6 +6,7 @@ collieApp.register(function* (shared) {
 
   // Validation, TTL, and cross-tab auth-generation helpers for header status cache.
   const HS_CACHE_KEY = "header-status-cache";
+  const HS_CACHE_PREFIX = "header-status-cache.";
   const HS_AUTH_GEN_KEY = "header-status-auth-gen";
   const HS_AUTH_PENDING_PREFIX = "header-status-auth-pending.";
   const HS_CACHE_LOCK_NAME = "collie-header-status-cache";
@@ -172,7 +173,7 @@ collieApp.register(function* (shared) {
   function hsBumpAuthGen(store, channel) {
     const gen = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     store?.set?.(HS_AUTH_GEN_KEY, gen);
-    store?.del?.(HS_CACHE_KEY);
+    hsDeleteAllCacheKeys(store);
     hsPruneExpiredStorage(store);
     try { channel?.postMessage?.({ type: "reset", authGen: gen }); } catch {}
     return gen;
@@ -227,41 +228,126 @@ collieApp.register(function* (shared) {
       && hsIsValidSlot(raw.slot) && raw.slot.id === "usage" && hsHasReadableStatus(raw.slot);
   }
 
-  function hsHasRawCacheKey(store) {
-    if (typeof store?.keys === "function") return store.keys(HS_CACHE_KEY).includes(HS_CACHE_KEY);
-    try {
-      if (typeof localStorage !== "undefined") return localStorage.getItem("collie." + HS_CACHE_KEY) !== null;
-    } catch {}
-    return true;
+  function hsCacheKeys(store) {
+    const seen = new Set();
+    const out = [];
+    const add = (k) => {
+      if ((k === HS_CACHE_KEY || k.startsWith(HS_CACHE_PREFIX)) && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    };
+    if (typeof store?.keys === "function") {
+      for (const k of store.keys(HS_CACHE_KEY)) add(k);
+    } else {
+      let scanned = false;
+      try {
+        if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
+          scanned = true;
+          const full = "collie." + HS_CACHE_KEY;
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith(full)) add(k.slice(7));
+          }
+        }
+      } catch {}
+      if (!scanned || (!out.length && store?.get?.(HS_CACHE_KEY, null) !== null)) add(HS_CACHE_KEY);
+    }
+    return out;
+  }
+
+  function hsReadCacheEntries(store) {
+    return hsCacheKeys(store).map((key) => ({ key, val: store?.get?.(key, null) }));
+  }
+
+  function hsDeleteAllCacheKeys(store) {
+    for (const k of hsCacheKeys(store)) store?.del?.(k);
+  }
+
+  function hsNewCacheKey(savedAt, tag = "") {
+    return `${HS_CACHE_PREFIX}${savedAt}-${tag ? tag + "-" : ""}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function hsCompareCacheEntries(a, b) {
+    if (a.val.savedAt !== b.val.savedAt) return a.val.savedAt - b.val.savedAt;
+    const aLive = !a.val.migrated && !hsSlotHasSublabel(a.val.slot) ? 1 : 0;
+    const bLive = !b.val.migrated && !hsSlotHasSublabel(b.val.slot) ? 1 : 0;
+    if (aLive !== bLive) return aLive - bLive;
+    const aClean = !hsSlotHasSublabel(a.val.slot) ? 1 : 0;
+    const bClean = !hsSlotHasSublabel(b.val.slot) ? 1 : 0;
+    if (aClean !== bClean) return aClean - bClean;
+    if (a.key === b.key) return 0;
+    return a.key > b.key ? 1 : -1;
   }
 
   function hsPruneExpiredStorageUnlocked(store, now = Date.now()) {
-    const latest = store?.get?.(HS_CACHE_KEY, null);
-    if (latest === null && !hsHasRawCacheKey(store)) return false;
+    const entries = hsReadCacheEntries(store);
+    if (!entries.length) return false;
     const curGen = hsReadAuthGen(store);
-    if (hsIsAuthSwitching(store, now) || !hsIsValidStoredEntry(latest, curGen, now)) {
-      store?.del?.(HS_CACHE_KEY);
-      return true;
+    const switching = hsIsAuthSwitching(store, now);
+    const valid = [];
+    let pruned = false;
+    for (const e of entries) {
+      if (!switching && hsIsValidStoredEntry(e.val, curGen, now)) {
+        valid.push(e);
+      } else {
+        store?.del?.(e.key);
+        pruned = true;
+      }
     }
-    return false;
+    if (valid.length > 1) {
+      valid.sort((a, b) => hsCompareCacheEntries(b, a));
+      for (let i = 1; i < valid.length; i++) {
+        store?.del?.(valid[i].key);
+        pruned = true;
+      }
+    }
+    return pruned;
   }
 
   function hsPruneExpiredStorage(store, now = Date.now()) {
     return hsWithCacheLock(() => hsPruneExpiredStorageUnlocked(store, now));
   }
 
-  function hsMigrateLegacySlot(store, expectedGen, expectedSavedAt, now = Date.now()) {
+  function hsMigrateLegacySlot(store, sourceKey, expectedGen, expectedSavedAt, now = Date.now()) {
     return hsWithCacheLock(() => {
       if (hsIsAuthSwitching(store, now) || hsReadAuthGen(store) !== expectedGen) return false;
-      const latest = store?.get?.(HS_CACHE_KEY, null);
-      if (!hsIsValidStoredEntry(latest, expectedGen, now)
-        || latest.savedAt !== expectedSavedAt || !hsSlotHasSublabel(latest.slot)) {
+      const entries = hsReadCacheEntries(store);
+      const src = entries.find((e) => e.key === sourceKey);
+      if (!src || !hsIsValidStoredEntry(src.val, expectedGen, now)
+        || src.val.savedAt !== expectedSavedAt || !hsSlotHasSublabel(src.val.slot)) {
         return false;
       }
-      store?.set?.(HS_CACHE_KEY, {
-        v: 2, authGen: latest.authGen, savedAt: latest.savedAt,
-        slot: hsSanitizeSlotForCache(latest.slot),
-      });
+      const candidate = {
+        key: "",
+        val: {
+          v: 2, authGen: expectedGen, savedAt: expectedSavedAt,
+          migrated: true, slot: hsSanitizeSlotForCache(src.val.slot),
+        },
+      };
+      const superseded = entries.some((e) => e.key !== sourceKey
+        && hsIsValidStoredEntry(e.val, expectedGen, now)
+        && hsCompareCacheEntries(e, candidate) > 0);
+      if (superseded) {
+        store?.del?.(sourceKey);
+        return false;
+      }
+      const nextKey = hsNewCacheKey(expectedSavedAt, "m");
+      candidate.key = nextKey;
+      store?.set?.(nextKey, candidate.val);
+      store?.del?.(sourceKey);
+      if (hsIsAuthSwitching(store, now) || hsReadAuthGen(store) !== expectedGen) {
+        store?.del?.(nextKey);
+        return false;
+      }
+      const after = hsReadCacheEntries(store);
+      const beaten = after.some((e) => e.key !== nextKey
+        && hsIsValidStoredEntry(e.val, expectedGen, now)
+        && hsCompareCacheEntries(e, candidate) > 0);
+      if (beaten) {
+        store?.del?.(nextKey);
+        return false;
+      }
       return true;
     });
   }
@@ -271,18 +357,27 @@ collieApp.register(function* (shared) {
       hsPruneExpiredStorage(store, now);
       return [];
     }
-    const raw = store?.get?.(HS_CACHE_KEY, null);
     const curGen = hsReadAuthGen(store);
-    if (!hsIsValidStoredEntry(raw, curGen, now)) {
-      if (raw !== null || hsHasRawCacheKey(store)) hsPruneExpiredStorage(store, now);
+    const entries = hsReadCacheEntries(store);
+    const valid = [];
+    let hasInvalid = false;
+    for (const e of entries) {
+      if (hsIsValidStoredEntry(e.val, curGen, now)) valid.push(e);
+      else hasInvalid = true;
+    }
+    if (!valid.length) {
+      if (hasInvalid) hsPruneExpiredStorage(store, now);
       return [];
     }
-    const cleanSlot = hsSanitizeSlotForCache(raw.slot);
-    if (hsSlotHasSublabel(raw.slot)) {
-      hsMigrateLegacySlot(store, raw.authGen, raw.savedAt, now);
+    valid.sort((a, b) => hsCompareCacheEntries(b, a));
+    const best = valid[0];
+    if (hasInvalid || valid.length > 1) hsPruneExpiredStorage(store, now);
+    const cleanSlot = hsSanitizeSlotForCache(best.val.slot);
+    if (hsSlotHasSublabel(best.val.slot)) {
+      hsMigrateLegacySlot(store, best.key, best.val.authGen, best.val.savedAt, now);
     }
-    slotSavedAt.set("usage", raw.savedAt);
-    return [hsMarkCachedCopy(cleanSlot, raw.savedAt, now)];
+    slotSavedAt.set("usage", best.val.savedAt);
+    return [hsMarkCachedCopy(cleanSlot, best.val.savedAt, now)];
   }
 
   function hsSaveCachedSlots(store, slots, slotSavedAt, persistIds, reqAuthGen, now = Date.now(), reqSwitching = false) {
@@ -291,12 +386,12 @@ collieApp.register(function* (shared) {
     const shouldPersist = persistIds.has("usage");
     return hsWithCacheLock(() => {
       if (reqSwitching || hsIsAuthSwitching(store, now)) {
-        store?.del?.(HS_CACHE_KEY);
+        hsDeleteAllCacheKeys(store);
         return;
       }
       if (hsReadAuthGen(store) !== reqAuthGen) return;
       if (!usage || (usage.state === "ok" && !hsHasReadableStatus(usage))) {
-        store?.del?.(HS_CACHE_KEY);
+        hsDeleteAllCacheKeys(store);
         return;
       }
       if (!hsHasReadableStatus(usage) || typeof savedAt !== "number"
@@ -305,15 +400,28 @@ collieApp.register(function* (shared) {
         return;
       }
       if (shouldPersist) {
-        const latest = store?.get?.(HS_CACHE_KEY, null);
-        if (hsIsObj(latest) && latest.v === 2 && latest.authGen === reqAuthGen
-          && typeof latest.savedAt === "number" && latest.savedAt > savedAt
-          && now - latest.savedAt <= HS_CACHE_TTL_MS) {
+        const prevEntries = hsReadCacheEntries(store);
+        if (prevEntries.some((e) => hsIsValidStoredEntry(e.val, reqAuthGen, now) && e.val.savedAt > savedAt)) {
+          hsPruneExpiredStorageUnlocked(store, now);
           return;
         }
-        store?.set?.(HS_CACHE_KEY, {
+        const nextKey = hsNewCacheKey(savedAt);
+        store?.set?.(nextKey, {
           v: 2, authGen: reqAuthGen, savedAt, slot: hsSanitizeSlotForCache(usage),
         });
+        for (const e of prevEntries) {
+          if (e.key !== nextKey) store?.del?.(e.key);
+        }
+        if (hsIsAuthSwitching(store, now) || hsReadAuthGen(store) !== reqAuthGen) {
+          store?.del?.(nextKey);
+          return;
+        }
+        const after = hsReadCacheEntries(store);
+        if (after.some((e) => e.key !== nextKey
+          && hsIsValidStoredEntry(e.val, reqAuthGen, now)
+          && e.val.savedAt > savedAt)) {
+          store?.del?.(nextKey);
+        }
       }
     });
   }
@@ -346,6 +454,7 @@ collieApp.register(function* (shared) {
 
   const hsCache = {
     CACHE_KEY: HS_CACHE_KEY,
+    CACHE_PREFIX: HS_CACHE_PREFIX,
     AUTH_GEN_KEY: HS_AUTH_GEN_KEY,
     AUTH_PENDING_PREFIX: HS_AUTH_PENDING_PREFIX,
     CACHE_TTL_MS: HS_CACHE_TTL_MS,
