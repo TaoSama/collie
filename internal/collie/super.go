@@ -257,7 +257,8 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	sp.tagEntryLocked(e)
 	if e != nil && e.Topic != "" && !e.Removed && isMainThread(e.Thread) {
-		sp.ensureTopicColorLocked(e.Topic)
+		active := len(cleanOptions(e.Options)) > 0 || e.Check || sp.topicHasRunningWorkerLocked(e.Topic)
+		sp.ensureTopicColorLocked(e.Topic, active)
 	}
 	sp.recordTopicChatEntryLocked(e)
 	applyDone := sp.prepareEntryTopicDoneLocked(e)

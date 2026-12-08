@@ -247,7 +247,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	sp.st.Workers[name] = w
 	sp.touchWorkerActivityLocked(name, w.CreatedAt)
 	if w.Topic != "" && isMainThread(thread) {
-		sp.ensureTopicColorLocked(w.Topic)
+		sp.ensureTopicColorLocked(w.Topic, workerRunning(w))
 	}
 
 	// The default alias, model and effort go with the default kind. The

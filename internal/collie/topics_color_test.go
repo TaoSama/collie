@@ -267,7 +267,7 @@ func TestTopicColorRetriesPersistAfterTransientDBError(t *testing.T) {
 	}
 	badDB.Close()
 	sp.db = badDB
-	assigned := sp.ensureTopicColorLocked("断库恢复话题")
+	assigned := sp.ensureTopicColorLocked("断库恢复话题", true)
 	pending := sp.topicColorsPending["断库恢复话题"]
 	sp.db = origDB
 	sp.mu.Unlock()
@@ -295,6 +295,200 @@ func TestTopicColorRetriesPersistAfterTransientDBError(t *testing.T) {
 	restarted.mu.Unlock()
 	if got != assigned {
 		t.Fatalf("after recovery restart color=%d want %d", got, assigned)
+	}
+}
+
+func TestTopicColorReopenAfterSlotReuseResolvesActiveCollision(t *testing.T) {
+	sp := topicsTestSuper(t)
+	base := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
+
+	// 1. Fill all 12 slots with 12 active topics.
+	sp.mu.Lock()
+	sp.st.Entries = nil
+	sp.st.Workers = map[string]*Worker{}
+	for i := 1; i <= topicColors; i++ {
+		name := fmt.Sprintf("topic-%02d", i)
+		at := base.Add(time.Duration(i) * time.Minute)
+		sp.st.Workers[fmt.Sprintf("w-%02d", i)] = &Worker{
+			Name: fmt.Sprintf("w-%02d", i), Status: "working", CreatedAt: at, Topic: name,
+		}
+		sp.appendEntryLocked(&Entry{
+			ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: name, At: at, Topic: name,
+		})
+	}
+	initialViews := sp.topicViewsLocked(nil)
+	sp.mu.Unlock()
+
+	topic01Orig := 0
+	for _, v := range initialViews {
+		if v.Name == "topic-01" {
+			topic01Orig = v.Color
+		}
+	}
+	if !validTopicColor(topic01Orig) {
+		t.Fatalf("missing initial color for topic-01: %+v", initialViews)
+	}
+
+	// 2. End topic-01, start new-topic so new-topic reuses topic-01's slot.
+	sp.mu.Lock()
+	sp.st.Workers["w-01"].Status = "done"
+	sp.st.Workers["w-01"].Ended = true
+	newAt := base.Add(20 * time.Minute)
+	sp.st.Workers["w-new"] = &Worker{
+		Name: "w-new", Status: "working", CreatedAt: newAt, Topic: "new-topic",
+	}
+	sp.appendEntryLocked(&Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "new-topic", At: newAt, Topic: "new-topic",
+	})
+	afterReuse := sp.topicViewsLocked(nil)
+	sp.mu.Unlock()
+
+	newTopicColor := 0
+	for _, v := range afterReuse {
+		if v.Name == "new-topic" {
+			newTopicColor = v.Color
+		}
+	}
+	if newTopicColor != topic01Orig {
+		t.Fatalf("expected new-topic to reuse sole free slot %d, got %d", topic01Orig, newTopicColor)
+	}
+
+	// 3. End topic-02..12, then reopen topic-01 so only new-topic and topic-01 are active.
+	sp.mu.Lock()
+	for i := 2; i <= topicColors; i++ {
+		w := sp.st.Workers[fmt.Sprintf("w-%02d", i)]
+		w.Status = "done"
+		w.Ended = true
+	}
+	reopenAt := base.Add(30 * time.Minute)
+	sp.st.Workers["w-01-reopen"] = &Worker{
+		Name: "w-01-reopen", Status: "working", CreatedAt: reopenAt, Topic: "topic-01",
+	}
+	sp.appendEntryLocked(&Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "reopen topic-01", At: reopenAt, Topic: "topic-01",
+	})
+	reopenedViews := sp.topicViewsLocked(nil)
+	sp.mu.Unlock()
+	sp.flush()
+
+	activeColors := map[string]int{}
+	for _, v := range reopenedViews {
+		if v.State != topicDone {
+			activeColors[v.Name] = v.Color
+		}
+	}
+	if len(activeColors) != 2 {
+		t.Fatalf("expected 2 active topics, got %+v", activeColors)
+	}
+	if activeColors["new-topic"] != newTopicColor {
+		t.Fatalf("established active new-topic drifted from %d to %d", newTopicColor, activeColors["new-topic"])
+	}
+	if activeColors["topic-01"] == activeColors["new-topic"] {
+		t.Fatalf("reopened topic-01 collided with active new-topic on slot %d", activeColors["new-topic"])
+	}
+	topic01Reassigned := activeColors["topic-01"]
+
+	// 4. Reassigned color persists across hub restart and never drifts back.
+	restarted, err := newSuper(sp.s, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.db.Close()
+	restarted.mu.Lock()
+	afterRestart := restarted.topicViewsLocked(nil)
+	restarted.mu.Unlock()
+	for _, v := range afterRestart {
+		if v.Name == "new-topic" && v.Color != newTopicColor {
+			t.Fatalf("after restart new-topic=%d want %d", v.Color, newTopicColor)
+		}
+		if v.Name == "topic-01" && v.Color != topic01Reassigned {
+			t.Fatalf("after restart topic-01=%d want %d", v.Color, topic01Reassigned)
+		}
+	}
+}
+
+func TestTopicColorActiveDropFromOver12ResolvesCollision(t *testing.T) {
+	sp := topicsTestSuper(t)
+	base := time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC)
+
+	// Start 14 concurrent active topics (2 collisions unavoidable while >12).
+	const total = topicColors + 2
+	sp.mu.Lock()
+	sp.st.Entries = nil
+	sp.st.Workers = map[string]*Worker{}
+	for i := 1; i <= total; i++ {
+		name := fmt.Sprintf("drop-topic-%02d", i)
+		at := base.Add(time.Duration(i) * time.Minute)
+		sp.st.Workers[fmt.Sprintf("wd-%02d", i)] = &Worker{
+			Name: fmt.Sprintf("wd-%02d", i), Status: "working", CreatedAt: at, Topic: name,
+		}
+		sp.appendEntryLocked(&Entry{
+			ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: name, At: at, Topic: name,
+		})
+	}
+	over1 := sp.topicViewsLocked(nil)
+	over2 := sp.topicViewsLocked(nil)
+	sp.mu.Unlock()
+
+	// While all 12 slots are occupied (>12 active), repeated snapshots must not jitter.
+	colorCount := map[int]int{}
+	for i := range over1 {
+		if over1[i].Name != over2[i].Name || over1[i].Color != over2[i].Color {
+			t.Fatalf("colors drifted while >12 active: %+v vs %+v", over1[i], over2[i])
+		}
+		colorCount[over1[i].Color]++
+	}
+
+	// End 2 topics whose colors are currently unique (freeing 2 slots) so active drops to 12.
+	ended := 0
+	sp.mu.Lock()
+	for _, v := range over1 {
+		if colorCount[v.Color] == 1 {
+			for _, w := range sp.st.Workers {
+				if w.Topic == v.Name {
+					w.Status = "done"
+					w.Ended = true
+				}
+			}
+			ended++
+			if ended == 2 {
+				break
+			}
+		}
+	}
+	afterDrop := sp.topicViewsLocked(nil)
+	sp.mu.Unlock()
+	sp.flush()
+
+	seen := map[int]string{}
+	activeTotal := 0
+	for _, v := range afterDrop {
+		if v.State == topicDone {
+			continue
+		}
+		activeTotal++
+		if prev, dup := seen[v.Color]; dup {
+			t.Fatalf("after active dropped to 12, %q and %q still collided on slot %d", prev, v.Name, v.Color)
+		}
+		seen[v.Color] = v.Name
+	}
+	if activeTotal != topicColors || len(seen) != topicColors {
+		t.Fatalf("active=%d uniqueColors=%d, want %d/%d", activeTotal, len(seen), topicColors, topicColors)
+	}
+
+	// Persist across restart without drift.
+	restarted, err := newSuper(sp.s, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.db.Close()
+	restarted.mu.Lock()
+	afterRestart := restarted.topicViewsLocked(nil)
+	restarted.mu.Unlock()
+	for _, v := range afterRestart {
+		if v.State != topicDone && seen[v.Color] != v.Name {
+			t.Fatalf("after restart topic %q color=%d drifted (want owner %q)", v.Name, v.Color, seen[v.Color])
+		}
 	}
 }
 

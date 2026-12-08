@@ -225,7 +225,7 @@ func (sp *Super) persistTopicColorsLocked(pairs map[string]int) {
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`INSERT INTO topic_colors(topic, color, created_at) VALUES(?, ?, ?)
-		ON CONFLICT(topic) DO UPDATE SET color = excluded.color WHERE color < 1 OR color > ?`)
+		ON CONFLICT(topic) DO UPDATE SET color = excluded.color`)
 	if err != nil {
 		log.Printf("prepare topic colors: %v", err)
 		sp.queuePendingTopicColorsLocked(pairs)
@@ -236,7 +236,7 @@ func (sp *Super) persistTopicColorsLocked(pairs map[string]int) {
 		if name == "" || !validTopicColor(color) {
 			continue
 		}
-		if _, err := stmt.Exec(name, color, now, topicColors); err != nil {
+		if _, err := stmt.Exec(name, color, now); err != nil {
 			log.Printf("save topic color %q: %v", name, err)
 			sp.queuePendingTopicColorsLocked(pairs)
 			return
@@ -274,9 +274,23 @@ func (sp *Super) flushPendingTopicColorsLocked() {
 	sp.persistTopicColorsLocked(batch)
 }
 
+func (sp *Super) topicHasRunningWorkerLocked(topic string) bool {
+	if topic == "" {
+		return false
+	}
+	for _, w := range sp.st.Workers {
+		if w != nil && w.Topic == topic && workerRunning(w) {
+			return true
+		}
+	}
+	return false
+}
+
 // ensureTopicColorLocked returns a topic's persisted color, or assigns and
-// persists a collision-avoiding color on first appearance.
-func (sp *Super) ensureTopicColorLocked(name string) int {
+// persists a collision-avoiding color on first appearance. When active is true
+// and an existing persisted color collides with another currently active topic
+// while an unused active slot exists, it reassigns and persists a free slot.
+func (sp *Super) ensureTopicColorLocked(name string, active bool) int {
 	name = cleanTopic(name)
 	if name == "" {
 		return 1
@@ -284,8 +298,9 @@ func (sp *Super) ensureTopicColorLocked(name string) int {
 	if sp.topicColors == nil {
 		sp.topicColors = map[string]int{}
 	}
-	if c, ok := sp.topicColors[name]; ok && validTopicColor(c) {
-		return c
+	existing, hasExisting := sp.topicColors[name]
+	if hasExisting && validTopicColor(existing) && !active {
+		return existing
 	}
 
 	now := time.Now()
@@ -347,6 +362,20 @@ func (sp *Super) ensureTopicColorLocked(name string) int {
 		}
 	}
 
+	if hasExisting && validTopicColor(existing) {
+		var used [topicColors + 1]bool
+		uniqueUsed := 0
+		for _, c := range activeOrder {
+			if validTopicColor(c) && !used[c] {
+				used[c] = true
+				uniqueUsed++
+			}
+		}
+		if !used[existing] || uniqueUsed >= topicColors {
+			return existing
+		}
+	}
+
 	// 3. Recent visible topics in memory (newest first).
 	seenVis := map[string]bool{name: true}
 	var visibleOrder []int
@@ -372,8 +401,10 @@ func (sp *Super) ensureTopicColorLocked(name string) int {
 }
 
 // assignTopicViewsColorsLocked fills each topicView's Color from persisted
-// mappings and assigns collision-avoiding colors for any topics seen for the
-// first time (active topics first, then done topics), persisting them in a batch.
+// mappings, resolves persisted active-topic collisions whenever an unused
+// active slot exists (preferring established/older active topics to keep their
+// colors), assigns collision-avoiding colors for newly seen topics, and
+// persists all newly assigned or reassigned colors in a single batch.
 func (sp *Super) assignTopicViewsColorsLocked(out []topicView) {
 	if len(out) == 0 {
 		return
@@ -382,20 +413,63 @@ func (sp *Super) assignTopicViewsColorsLocked(out []topicView) {
 		sp.topicColors = map[string]int{}
 	}
 
+	// Sub-pass A: count distinct persisted colors among currently active topics.
+	var persistedActive [topicColors + 1]bool
+	uniqueActive := 0
+	for i := range out {
+		if out[i].State == topicDone {
+			continue
+		}
+		if c, ok := sp.topicColors[out[i].Name]; ok && validTopicColor(c) && !persistedActive[c] {
+			persistedActive[c] = true
+			uniqueActive++
+		}
+	}
+
+	// Sub-pass B: keep older/established active topics on their persisted color;
+	// only clear a colliding newer active topic for reassignment when an unused
+	// active slot exists (uniqueActive < topicColors).
+	var keptActive [topicColors + 1]bool
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].State == topicDone {
+			continue
+		}
+		c, ok := sp.topicColors[out[i].Name]
+		if !ok || !validTopicColor(c) {
+			continue
+		}
+		if !keptActive[c] {
+			keptActive[c] = true
+			out[i].Color = c
+			continue
+		}
+		if uniqueActive < topicColors {
+			// Reserve one free slot for this colliding active topic; Pass 2 picks it.
+			uniqueActive++
+		} else {
+			out[i].Color = c
+		}
+	}
+
+	// Fill persisted colors for done topics and build display-order reference lists.
 	activeOrder := make([]int, 0, len(out))
 	visibleOrder := make([]int, 0, len(out))
 	for i := range out {
-		if c, ok := sp.topicColors[out[i].Name]; ok && validTopicColor(c) {
-			out[i].Color = c
-			visibleOrder = append(visibleOrder, c)
+		if out[i].State == topicDone {
+			if c, ok := sp.topicColors[out[i].Name]; ok && validTopicColor(c) {
+				out[i].Color = c
+			}
+		}
+		if out[i].Color != 0 {
+			visibleOrder = append(visibleOrder, out[i].Color)
 			if out[i].State != topicDone {
-				activeOrder = append(activeOrder, c)
+				activeOrder = append(activeOrder, out[i].Color)
 			}
 		}
 	}
 
 	newly := map[string]int{}
-	// Assign active topics first so they never collide with one another.
+	// Assign unassigned and collision-cleared active topics first.
 	for i := range out {
 		if out[i].Color != 0 || out[i].State == topicDone {
 			continue
