@@ -468,7 +468,7 @@ collieApp.register(function* (shared) {
       <div class="pair-grid">
         <div class="card pair-card">
           <div class="card-h">${(0, shared.cardTitle)("smartphone", globalThis.CollieI18n?.t("dev.pairPhone") ?? "连接手机或平板")}</div>
-          <div class="qr-wrap">${pb ? `<img class="qr" alt="${globalThis.CollieI18n?.t("dev.qrAlt") ?? "配对二维码"}" src="/api/qr?text=${encodeURIComponent(phoneURL)}">`
+          <div class="qr-wrap">${pb ? `<img class="qr" alt="${globalThis.CollieI18n?.t("dev.qrAlt") ?? "配对二维码"}" src="demo-qr.png?text=${encodeURIComponent(phoneURL)}">`
             : shared.browserCodeError ? `<button class="btn small" id="retry-browser-code">${globalThis.CollieI18n?.t("dev.qrRetry") ?? "生成失败，重试"}</button>` : `<span role="status">${globalThis.CollieI18n?.t("dev.qrLoading") ?? "正在生成二维码…"}</span>`}</div>
           <p class="pair-hint">${globalThis.CollieI18n?.t("dev.qrHint") ?? "用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。"}${pb ? (globalThis.CollieI18n?.isEn?.() ? " " : "") + (globalThis.CollieI18n?.t("dev.validOnce", { left: (0, shared.left)(pb) }) ?? `<b>${(0, shared.left)(pb)}</b> 内有效，只能用一次。`) : ""}</p>
           <div class="code"><span>${(0, shared.esc)(phoneURL)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(phoneURL)}" title="${copyTitle}"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
