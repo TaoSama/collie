@@ -131,7 +131,10 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 				return d, false
 			}
 			c, ok := sp.s.ext.store.conv(id)
-			if !ok || !c.larkPublic() || c.LarkPublicEpoch != req.PublicEpoch {
+			if !ok || c.LarkPublicEpoch != req.PublicEpoch {
+				return d, false
+			}
+			if !c.larkPublic() && !larkDMApprovalAllowed(c.Kind, t.WatchReplyMode) {
 				return d, false
 			}
 		}
