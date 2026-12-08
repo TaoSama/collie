@@ -337,3 +337,161 @@ func TestRejectedRetryRemoteStrictProtocolDowngrade(t *testing.T) {
 		t.Fatalf("downgraded node response accepted: found=%v broken=%v cur=%+v", found, broken, cur)
 	}
 }
+
+func TestRejectedRouterBatchRetryLateLogConfirmsAllEvents(t *testing.T) {
+	for _, mode := range []string{"grace", "late_after_reload"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wait := promptConfirmWait
+			promptConfirmWait = time.Second
+			t.Cleanup(func() { promptConfirmWait = wait })
+
+			paneID := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
+			pane := f.panes[paneID]
+			pane.sim, pane.status, pane.screen = false, "idle", "❯"
+			withLog(t, sp, pane)
+
+			_, tr1, err := sp.sayLocked("first batched event", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, tr2, err := sp.sayLocked("second batched event", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch := []*Trigger{tr1, tr2}
+			if !sp.beginDeliveryLocked(routerName, paneID, batch, false) {
+				t.Fatal("journal initial rejected batch")
+			}
+			sp.deliveryRejectedLocked(routerName, paneID, batch, sendFailure)
+
+			var retryPrompt string
+			pane.onPrompt = func(s string) { retryPrompt = s }
+			ageRouterTurn(t, sp, true)
+			sp.tick(t.Context())
+			if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 || f.count("pane.send_keys") != 0 {
+				t.Fatalf("unexpected writes: prompt=%d paste=%d keys=%d", f.count("agent.prompt"), f.count("pane.send_text"), f.count("pane.send_keys"))
+			}
+			base := tr1.Deliveries[routerName].Baseline
+			if base == nil || base.Nonce == "" || strings.Count(retryPrompt, retryMarker(base.Nonce)) != 2 {
+				t.Fatalf("batch retry did not tag every event header: nonce=%q prompt=%q", base.Nonce, retryPrompt)
+			}
+
+			live := map[string]liveAgent{routerName: {Pane: paneID, Kind: "claude", Status: "idle"}}
+			rb := tr1.Deliveries[routerName].ReadBack
+			if mode == "grace" {
+				appendReceiptTestLog(t, pane.log, "user", retryPrompt)
+				sp.reconcilePendingReceipts(t.Context(), rb.Until.Add(-time.Second), live, nil)
+				for _, tr := range batch {
+					if tr.Status != "delivered" || tr.Receipt == nil || tr.Receipt.State != "delivered" {
+						t.Fatalf("grace did not confirm %s: status=%s receipt=%+v", tr.ID, tr.Status, tr.Receipt)
+					}
+				}
+				return
+			}
+
+			sp.reconcilePendingReceipts(t.Context(), rb.Until, live, nil)
+			for _, tr := range batch {
+				if tr.Status != "failed" || tr.Receipt == nil || tr.Receipt.State != "unknown" {
+					t.Fatalf("expired batch trigger %s not failed/unknown: status=%s receipt=%+v", tr.ID, tr.Status, tr.Receipt)
+				}
+			}
+			reloaded := reopenRouterHub(t, sp)
+			appendReceiptTestLog(t, pane.log, "user", retryPrompt)
+			reloaded.receiptReconcileAt = time.Time{}
+			reloaded.reconcileUnknownReceipts(t.Context(), time.Now(), live)
+			for _, id := range []string{tr1.ID, tr2.ID} {
+				cur := reloaded.st.trigger(id)
+				if cur.Status != "delivered" || cur.Receipt == nil || cur.Receipt.State != "delivered" {
+					t.Fatalf("late reconcile after reload did not confirm %s: status=%s receipt=%+v", id, cur.Status, cur.Receipt)
+				}
+			}
+		})
+	}
+}
+
+func TestLateReceiptBrokenLogKeyCleanupOnExplicitConfirmAndLifecycle(t *testing.T) {
+	const failInvalidateTrigger = `CREATE TRIGGER fail_late_invalidation BEFORE UPDATE ON triggers
+		WHEN OLD.data LIKE '%"state":"unknown"%' AND OLD.data LIKE '%"log_ok":true%'
+		AND NEW.data LIKE '%"state":"unknown"%' AND NEW.data NOT LIKE '%"log_ok":true%'
+		BEGIN SELECT RAISE(ABORT, 'simulated late invalidation failure'); END`
+
+	setupBrokenLate := func(t *testing.T) (*Super, *fakePane, *Worker, *Trigger, []byte, string, map[string]liveAgent) {
+		t.Helper()
+		_, sp, pane, w, tr, _ := setupTrackedWorkerRetryWithLog(t, false, false)
+		origBytes, err := os.ReadFile(pane.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var retryPrompt string
+		pane.onPrompt = func(s string) { retryPrompt = s }
+		sp.tick(t.Context())
+		live := map[string]liveAgent{w.Name: {Pane: w.PaneID, Kind: "claude", Status: "idle"}}
+		sp.reconcilePendingReceipts(t.Context(), tr.Deliveries[w.Name].ReadBack.Until, live, nil)
+		if _, err := sp.db.Exec(failInvalidateTrigger); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(pane.log, 0); err != nil {
+			t.Fatal(err)
+		}
+		sp.receiptReconcileAt = time.Time{}
+		sp.reconcileUnknownReceipts(t.Context(), time.Now(), live)
+		sp.mu.Lock()
+		n := len(sp.brokenLogBaselines)
+		sp.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("expected 1 retained broken baseline key after 1811, got %d", n)
+		}
+		return sp, pane, w, tr, origBytes, retryPrompt, live
+	}
+
+	t.Run("explicit_reference_confirm", func(t *testing.T) {
+		sp, pane, w, tr, origBytes, retryPrompt, live := setupBrokenLate(t)
+		// Restoring prefix + genuine retry prompt must still be ignored while in-memory invalidation is active.
+		if err := os.WriteFile(pane.log, origBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		appendReceiptTestLog(t, pane.log, "user", retryPrompt)
+		sp.receiptReconcileAt = time.Time{}
+		sp.reconcileUnknownReceipts(t.Context(), time.Now(), live)
+		if tr.Status != "failed" || tr.Receipt.State != "unknown" {
+			t.Fatalf("in-memory invalidation did not block log confirmation: status=%s receipt=%+v", tr.Status, tr.Receipt)
+		}
+
+		sp.mu.Lock()
+		sp.confirmReferencedReceiptLocked("#"+tr.ID, w.Name, w.PaneID, time.Now())
+		left := len(sp.brokenLogBaselines)
+		sp.mu.Unlock()
+		if tr.Status != "delivered" || tr.Receipt.State != "in_session" || tr.Receipt.Baseline != nil || left != 0 {
+			t.Fatalf("explicit confirm did not settle and release broken key: status=%s receipt=%+v left=%d", tr.Status, tr.Receipt, left)
+		}
+	})
+
+	t.Run("replaced_and_expired_reclaimed", func(t *testing.T) {
+		sp, _, _, tr, _, _, live := setupBrokenLate(t)
+		sp.mu.Lock()
+		e, _ := sp.entryLocked(tr.Receipt.EntryID)
+		err := sp.retryReceiptLocked(e, tr, tr.Receipt)
+		left := len(sp.brokenLogBaselines)
+		sp.mu.Unlock()
+		if err != nil || left != 0 {
+			t.Fatalf("replaced receipt leaked broken key: err=%v left=%d", err, left)
+		}
+
+		sp2, _, _, tr2, _, _, live2 := setupBrokenLate(t)
+		sp2.mu.Lock()
+		old := time.Now().Add(-receiptReconcileFor - time.Minute)
+		tr2.Receipt.Finished = &old
+		sp2.receiptReconcileAt = time.Time{}
+		sp2.mu.Unlock()
+		sp2.reconcileUnknownReceipts(t.Context(), time.Now(), live2)
+		sp2.mu.Lock()
+		left2 := len(sp2.brokenLogBaselines)
+		sp2.mu.Unlock()
+		if left2 != 0 {
+			t.Fatalf("expired receipt leaked broken key: left=%d", left2)
+		}
+		_ = live
+	})
+}

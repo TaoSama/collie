@@ -163,6 +163,10 @@ func tracksDelivery(t *Trigger, target string) bool {
 
 // deliveryPrompt writes the policy outside the portion that can spill.
 func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int) string {
+	return sp.deliveryPromptWithNonce(target, bin, list, lark, fresh, words, "")
+}
+
+func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int, nonce string) string {
 	bin = shellQuote(bin)
 	topics := sp.deliveryTopics(target, list)
 	var b strings.Builder
@@ -195,7 +199,11 @@ func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDe
 				b.WriteString(" · candidate (act only if a rule or memory says so; otherwise stay silent)")
 			}
 		}
-		fmt.Fprintf(&b, " · %s\n", t.At.Format("15:04"))
+		fmt.Fprintf(&b, " · %s", t.At.Format("15:04"))
+		if nonce != "" {
+			fmt.Fprintf(&b, " · %s", retryMarker(nonce))
+		}
+		b.WriteByte('\n')
 		if t.LarkRequestTrigger != "" {
 			fmt.Fprintf(&b, "Original Feishu request: #%s\n", t.LarkRequestTrigger)
 			if target == routerName {
@@ -367,10 +375,11 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		if !ok {
 			return
 		}
-		text = sp.deliveryPrompt(target, sp.promptBin(machineOf(pane)), list, lark, fresh, words)
+		nonce := ""
 		if retrying && baseline != nil {
-			text = withRetryNonce(text, list[0].ID, baseline.Nonce)
+			nonce = baseline.Nonce
 		}
+		text = sp.deliveryPromptWithNonce(target, sp.promptBin(machineOf(pane)), list, lark, fresh, words, nonce)
 	}
 	var evidence deliveryReceipt
 	var err error

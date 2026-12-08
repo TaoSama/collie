@@ -54,6 +54,34 @@ func (sp *Super) isLogBaselineBrokenLocked(id string, b *deliveryBaseline) bool 
 	return sp.brokenLogBaselines[brokenBaselineKey(id, b)]
 }
 
+func (sp *Super) pruneBrokenLogBaselinesLocked(now time.Time) {
+	if len(sp.brokenLogBaselines) == 0 {
+		return
+	}
+	keep := make(map[string]bool, len(sp.brokenLogBaselines))
+	for _, t := range sp.st.Triggers {
+		for _, a := range t.Deliveries {
+			if a.Baseline != nil {
+				if key := brokenBaselineKey(t.ID, a.Baseline); sp.brokenLogBaselines[key] {
+					keep[key] = true
+				}
+			}
+		}
+		r := t.Receipt
+		if t.Status == "failed" && r != nil && r.State == "unknown" && r.Baseline != nil &&
+			r.Finished != nil && !r.Finished.Before(now.Add(-receiptReconcileFor)) && sp.currentReceiptLocked(t) {
+			if key := brokenBaselineKey(t.ID, r.Baseline); sp.brokenLogBaselines[key] {
+				keep[key] = true
+			}
+		}
+	}
+	if len(keep) == 0 {
+		sp.brokenLogBaselines = nil
+		return
+	}
+	sp.brokenLogBaselines = keep
+}
+
 func (sp *Super) retryingDeliveryLocked(target string, t *Trigger) bool {
 	if target == routerName {
 		return sp.routerTurn != nil && slices.Contains(sp.routerTurn.Rejected, t.ID)
