@@ -105,6 +105,7 @@ test("permissions card sits after worker defaults with shield-check icon and bot
   assert.match(html, /class="switch" id="sw-bypass" name="bypass" checked/);
   assert.match(html, /class="switch" id="sw-auto-cmd" name="auto_approve_command"\s*>/);
   assert.match(html, /id="pill-auto-cmd">已关闭<\/span>/);
+  assert.match(html, /自动跳过 CLI 升级弹窗/);
   assert.match(html, /id="perm-note" hidden><\/div>/);
   const otherCard = html.slice(html.indexOf("其他</h4>"));
   assert.doesNotMatch(otherCard, /name="bypass"/, "bypass moved out of Other card");
@@ -150,6 +151,7 @@ test("permissions card localizes cleanly to English with no CJK residue", () => 
   const card = html.slice(startIdx, endIdx);
   assert.match(card, /Permissions & Confirmations/);
   assert.match(card, /Auto-pick option 2 on command approvals/);
+  assert.match(card, /auto-skips CLI update prompts/);
   assert.match(card, /id="pill-auto-cmd">On<\/span>/);
   assert.doesNotMatch(card, /[\u4e00-\u9fff]/, "English card must not contain CJK");
 });
