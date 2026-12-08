@@ -99,6 +99,14 @@ func (h *Herdr) PanesSnapshot(ctx context.Context, only ...string) ([]Pane, map[
 // skipListMachine omits the unavailable Router source during a recovery launch.
 type skipListMachine struct{}
 
+// rawAgentNamesKey skips Herdr.named fallback so ownership verification sees
+// only the raw name returned by herdr on this call.
+type rawAgentNamesKey struct{}
+
+func withRawAgentNames(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rawAgentNamesKey{}, true)
+}
+
 func (h *Herdr) fanOutFrom(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, error) {
 	raw, answered, _, _, err := h.fanOutDetailed(ctx, method, only...)
 	return raw, answered, err
@@ -128,12 +136,19 @@ func decodeListItems(raw json.RawMessage, key, method string) ([]json.RawMessage
 func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]time.Time, map[string]listVersion, uint64, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
 	passEpoch := machineEpoch.Load()
+	var startNameSeq uint64
+	if method == "agent.list" {
+		h.mu.RLock()
+		startNameSeq = h.nameSeq
+		h.mu.RUnlock()
+	}
 	ms := h.Machines()
 	type res struct {
 		id        string
 		items     []json.RawMessage
 		sampledAt time.Time
 		ver       listVersion
+		cached    bool
 		timedOut  bool
 		err       error
 	}
@@ -272,13 +287,15 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			if seq > 0 || liveSub > 0 {
 				ver = listVersion{Epoch: mc.epoch, Seq: seq, Live: liveSub}
 			}
-			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: ver}
+			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: ver, cached: fresh}
 		}(m)
 	}
 	merged := []json.RawMessage{}
 	var localErr error
 	ok := 0
 	byMachine := map[string][]json.RawMessage{}
+	liveMachines := map[string]bool{}
+	cachedMachines := map[string]bool{}
 	timedOut := map[string]bool{}
 	sampledAt := map[string]time.Time{}
 	sampleVer := map[string]listVersion{}
@@ -295,6 +312,11 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		}
 		ok++
 		byMachine[r.id] = r.items
+		if r.cached {
+			cachedMachines[r.id] = true
+		} else {
+			liveMachines[r.id] = true
+		}
 		sampledAt[r.id] = r.sampledAt
 		sampleVer[r.id] = r.ver
 	}
@@ -310,32 +332,10 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		merged = append(merged, byMachine[m.ID]...)
 	}
 	if method == "agent.list" {
-		names := map[string]string{}
-		located := map[agentLocation]string{}
-		h.mu.Lock()
-		for i, it := range merged {
-			var a map[string]any
-			if json.Unmarshal(it, &a) != nil {
-				continue
-			}
-			pane, _ := a["pane_id"].(string)
-			name, _ := a["name"].(string)
-			if name == "" && h.named[pane] != "" {
-				name = h.named[pane]
-				a["name"] = name
-				merged[i], _ = json.Marshal(a)
-			}
-			if len(only) == 0 && name != "" && pane != "" {
-				names[name] = pane
-				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
-					located[agentLocation{name, machineOf(pane), cwd}] = pane
-				}
-			}
-		}
-		if len(only) == 0 {
-			h.names, h.located = names, located
-		}
-		h.mu.Unlock()
+		rawNames := rawAgentNames(ctx)
+		fullLive := !rawNames && len(only) == 0 && len(cachedMachines) == 0
+		partialLive := !rawNames && len(only) == 0 && len(cachedMachines) > 0 && len(liveMachines) > 0
+		h.applyAgentListRoutes(merged, rawNames, fullLive, partialLive, liveMachines, startNameSeq)
 	}
 	if method == "pane.list" {
 		// Forget names of panes that are gone, on machines with a current snapshot.

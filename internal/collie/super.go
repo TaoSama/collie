@@ -86,6 +86,8 @@ type Super struct {
 	unanswered              map[string]time.Time // machine → since when it hasn't answered the tick's list
 	workerSpawnCancels      map[string]workerSpawnHandle
 	startingRecoveryPending bool
+	startingRecovery        startingRecoveryState
+	liveNameProbes          map[string]chan struct{}
 	pinnedCache             map[string]*Entry    // older pinned entries resolved from SQLite
 	heldCache               map[string]*Entry    // held pending entries, likewise
 	topicChatAt             map[string]time.Time // latest real chat time per topic, independent of memory trim
@@ -420,7 +422,7 @@ func (sp *Super) Run(ctx context.Context) {
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router files: %v", err)
 	}
-	sp.recoverStartingWorkers(ctx)
+	sp.startStartingRecovery(ctx)
 	tick := time.NewTicker(1500 * time.Millisecond)
 	defer tick.Stop()
 	save := time.NewTicker(2 * time.Second)
@@ -480,12 +482,6 @@ func stableBin(exe, dir string) string {
 		return exe
 	}
 	return dst
-}
-
-func (sp *Super) settings() Settings {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.st.Settings
 }
 
 // collieAllow is the Claude Code permission rule set for calling the collie

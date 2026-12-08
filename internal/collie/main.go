@@ -151,9 +151,7 @@ func (s *Server) setSuper(sup *Super) {
 		s.seen.attachDB(sup.db)
 	}
 	s.herdr.onChange = func() {
-		sup.mu.Lock()
-		defer sup.mu.Unlock()
-		sup.notifySubscribersLocked()
+		sup.noteRecoveryTopologyChange()
 	}
 }
 

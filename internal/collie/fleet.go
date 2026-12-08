@@ -72,6 +72,8 @@ type Herdr struct {
 	// drops an agent's name once the launch is confirmed; newer versions keep
 	// it, and their answer wins.
 	named     map[string]string // pane id → name
+	nameSeq   uint64
+	nameRev   map[string]uint64 // agent name → latest Remember/forget sequence
 	saveNames func(map[string]string)
 
 	// runs: the model and effort Collie started an agent with ("" = the
@@ -117,17 +119,9 @@ func (h *Herdr) Remember(pane, name string) {
 	h.mu.Lock()
 	h.named[pane] = name
 	h.names[name] = pane
+	h.bumpNameRevLocked(name)
 	h.persistNamesLocked()
 	h.mu.Unlock()
-}
-
-// forgetLiveName lets a closed worker reuse its name before the next list.
-func (h *Herdr) forgetLiveName(pane, name string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.names[name] == pane {
-		delete(h.names, name)
-	}
 }
 
 // LoadRuns restores the recorded launch models and sets how to persist them.
@@ -410,10 +404,12 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		var item map[string]any
 		if json.Unmarshal(raw, &body) == nil && json.Unmarshal(body[key], &item) == nil && item != nil {
 			changed := h.fixStatus(ctx, item)
-			pane, _ := item["pane_id"].(string)
-			current, _ := item["name"].(string)
-			if name := h.namedFor(pane); current == "" && name != "" {
-				item["name"], changed = name, true
+			if !rawAgentNames(ctx) {
+				pane, _ := item["pane_id"].(string)
+				current, _ := item["name"].(string)
+				if name := h.namedFor(pane); current == "" && name != "" {
+					item["name"], changed = name, true
+				}
 			}
 			if changed {
 				body[key], err = json.Marshal(item)
@@ -431,15 +427,6 @@ func (h *Herdr) namedFor(pane string) string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.named[pane]
-}
-
-// hasName: some agent has name, as of the last agent.list (the tick lists
-// every couple of seconds).
-func (h *Herdr) hasName(name string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	_, ok := h.names[name]
-	return ok
 }
 
 func (h *Herdr) listedPaneOfName(name string) string {
@@ -461,7 +448,7 @@ func (h *Herdr) paneOfName(ctx context.Context, name string) string {
 	if pane := h.listedPaneOfName(name); pane != "" {
 		return pane
 	}
-	h.Agents(ctx) // refreshes the name index
+	h.Agents(context.WithValue(ctx, cachedListsKey{}, false)) // refreshes the live name index
 	return h.listedPaneOfName(name)
 }
 

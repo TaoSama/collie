@@ -425,6 +425,7 @@ func TestPendingRemoteRecoveryNotBypassedByRegularTick(t *testing.T) {
 	// neither transition the worker to idle nor rebind it to the foreign pane.
 	sp.recoverStartingWorkers(t.Context())
 	sp.tick(t.Context())
+	sp.waitStartingRecovery(t.Context())
 
 	sp.mu.Lock()
 	status, pane, receiptState, pending := w.Status, w.PaneID, tr.Receipt.State, sp.startingRecoveryPending
@@ -455,6 +456,11 @@ func TestPendingRemoteRecoveryNotBypassedByRegularTick(t *testing.T) {
 	remote.mu.Unlock()
 	failWS.Store(false)
 
+	sp.mu.Lock()
+	sp.startingRecovery.retryAt = time.Time{}
+	sp.mu.Unlock()
+	sp.tick(t.Context())
+	sp.waitStartingRecovery(t.Context())
 	sp.tick(t.Context())
 
 	sp.mu.Lock()

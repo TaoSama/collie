@@ -115,7 +115,7 @@ func (sp *Super) workerMatchesGeneration(name string, old *Worker, createdAt tim
 // filterTickLiveLocked returns a filtered live view (without mutating live in
 // place) and updated unconfirmed map, stripping entries from a previous
 // generation of a same-name worker or workers whose startup recovery is pending.
-func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[string]liveAgent, unconfirmed map[string]bool) (map[string]liveAgent, map[string]bool) {
+func (sp *Super) filterTickLiveLocked(observed, settled map[string]*Worker, live map[string]liveAgent, unconfirmed map[string]bool) (map[string]liveAgent, map[string]bool) {
 	filtered := live
 	cloned := false
 	for name, a := range live {
@@ -127,22 +127,27 @@ func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[stri
 			continue
 		}
 		obs, existed := observed[name]
+		staleEnded := cur.Ended && (cur.Status == "failed" || cur.Stopped || cur.PaneID == "" || a.Pane != cur.PaneID)
 		if sp.isPendingStartingRecoveryLocked(cur) ||
 			(existed && obs != cur) ||
-			(!existed && cur.PaneID != "" && a.Pane != cur.PaneID) {
+			(!existed && cur.PaneID != "" && a.Pane != cur.PaneID) ||
+			staleEnded {
 			if !cloned {
 				filtered = maps.Clone(live)
 				cloned = true
 			}
 			delete(filtered, name)
-			if unconfirmed == nil {
-				unconfirmed = map[string]bool{}
+			if !staleEnded {
+				if unconfirmed == nil {
+					unconfirmed = map[string]bool{}
+				}
+				unconfirmed[name] = true
 			}
-			unconfirmed[name] = true
 		}
 	}
 	for name, cur := range sp.st.Workers {
-		if sp.isPendingStartingRecoveryLocked(cur) {
+		if sp.isPendingStartingRecoveryLocked(cur) ||
+			(settled != nil && !cur.Ended && !cur.Stopped && cur.Status != "failed" && settled[name] != cur && filtered[name].Pane == "") {
 			if unconfirmed == nil {
 				unconfirmed = map[string]bool{}
 			}
@@ -158,7 +163,7 @@ func (sp *Super) filterTickLiveLocked(observed map[string]*Worker, live map[stri
 func (sp *Super) filteredLiveSnapshot(observed map[string]*Worker, live map[string]liveAgent) map[string]liveAgent {
 	snap := maps.Clone(live)
 	sp.mu.Lock()
-	filtered, _ := sp.filterTickLiveLocked(observed, snap, nil)
+	filtered, _ := sp.filterTickLiveLocked(observed, nil, snap, nil)
 	sp.mu.Unlock()
 	return filtered
 }
@@ -170,6 +175,103 @@ func (sp *Super) isPendingStartingRecovery(name string) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	return sp.isPendingStartingRecoveryLocked(sp.st.Workers[name])
+}
+
+const maxLiveTakenNameProbes = 2
+
+func (sp *Super) acquireLiveNameProbe(machine string) chan struct{} {
+	sp.mu.Lock()
+	if sp.liveNameProbes == nil {
+		sp.liveNameProbes = map[string]chan struct{}{}
+	}
+	slot := sp.liveNameProbes[machine]
+	if slot == nil {
+		slot = make(chan struct{}, maxLiveTakenNameProbes)
+		sp.liveNameProbes[machine] = slot
+	}
+	sp.mu.Unlock()
+	select {
+	case slot <- struct{}{}:
+		return slot
+	default:
+		return nil
+	}
+}
+
+// liveTakenNames queries live raw herdr agent names on machine under a single
+// cancellable timeout outside sp.mu covering stream open, header write, RPC,
+// and teardown while capping unexited probes per machine.
+func (sp *Super) liveTakenNames(machine string) map[string]bool {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil {
+		return nil
+	}
+	slot := sp.acquireLiveNameProbe(machine)
+	if slot == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(withRawAgentNames(context.Background()), tickListWait)
+	defer cancel()
+	done := make(chan map[string]bool, 1)
+	go func() {
+		defer func() { <-slot }()
+		agents, _, err := sp.s.herdr.AgentsListed(ctx, machine)
+		if err != nil {
+			done <- nil
+			return
+		}
+		taken := make(map[string]bool, len(agents))
+		for _, a := range agents {
+			if name := deref(a.Name); name != "" {
+				taken[name] = true
+			}
+		}
+		done <- taken
+	}()
+	select {
+	case taken := <-done:
+		return taken
+	case <-ctx.Done():
+		select {
+		case taken := <-done:
+			return taken
+		default:
+			return nil
+		}
+	}
+}
+
+func (sp *Super) settings() Settings {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.st.Settings
+}
+
+// spawnLiveTakenNames queries live raw herdr agent names for remote machines
+// outside sp.mu, independent of whether the remote watch cache is currently warm.
+func (sp *Super) spawnLiveTakenNames(m *Machine) map[string]bool {
+	if m == nil || m.Local {
+		return nil
+	}
+	return sp.liveTakenNames(m.ID)
+}
+
+func (sp *Super) suggestTakenName(machine, name string, takenLocked func(string) bool) string {
+	freshNames := sp.liveTakenNames(machine)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return spareName(name, func(n string) bool { return freshNames[n] || takenLocked(n) })
+}
+
+func (sp *Super) nameTakenLocked(n string, liveNames map[string]bool) bool {
+	w := sp.st.Workers[n]
+	return (w != nil && (!w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring)) ||
+		liveNames[n] || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
+}
+
+func (sp *Super) workerByPane(pane string) string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.workerByPaneLocked(pane)
 }
 
 func cloneTimePtr(t *time.Time) *time.Time {

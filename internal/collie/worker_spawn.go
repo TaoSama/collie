@@ -145,14 +145,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if !spec.Restricted && spec.Conv == "" {
 		project = sp.s.workerTaskProject(m.ID, dir)
 	}
+	liveNames := sp.spawnLiveTakenNames(m)
 	sp.mu.Lock()
-	// takenLocked: herdr wants each agent's name its own, so one another
-	// agent has (a session of the human's, an old worker's pane) goes to a
-	// spare name. Called with sp.mu held.
-	takenLocked := func(n string) bool {
-		w := sp.st.Workers[n]
-		return (w != nil && (!w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring)) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
-	}
+	takenLocked := func(n string) bool { return sp.nameTakenLocked(n, liveNames) }
 	if resume != "" {
 		for _, other := range sp.st.Workers {
 			if other.Session == resume && other.Machine == m.ID && kinds[other.Kind] == kinds[kind] &&
@@ -377,9 +372,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			taken := nameTaken(err)
 			announce = !taken && !(spec.Conv != "" && he != nil && he.Code == "machine_offline")
 			if taken {
-				sp.mu.Lock()
-				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, spareName(name, takenLocked))
-				sp.mu.Unlock()
+				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, sp.suggestTakenName(m.ID, name, takenLocked))
 			}
 			tail := ""
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -533,10 +526,4 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		sp.confirmReferencedReceiptLocked(ref, name, w.PaneID, e.At)
 	}
 	return nil
-}
-
-func (sp *Super) workerByPane(pane string) string {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.workerByPaneLocked(pane)
 }

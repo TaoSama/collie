@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -38,12 +40,13 @@ func (sp *Super) hasStartingRecoveryPending() bool {
 // machine answered all required lists (agents, workspaces, panes), it verifies
 // pane/workspace/kind/name/session/cwd ownership — including a live re-probe
 // right before binding or renaming — before adopting or retiring it.
-func (sp *Super) recoverStartingWorkers(ctx context.Context) {
+func (sp *Super) recoverStartingWorkers(ctx context.Context) bool {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil || sp.st == nil {
-		return
+		return false
 	}
 	sp.mu.Lock()
 	var candidates []*Worker
+	var machines []string
 	claimedPane := map[string]string{}
 	claimedWS := map[string]string{}
 	for _, w := range sp.st.Workers {
@@ -58,204 +61,244 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 		}
 		if w.Status == "starting" && !w.launching {
 			candidates = append(candidates, w)
+			if !slices.Contains(machines, w.Machine) {
+				machines = append(machines, w.Machine)
+			}
 		}
 	}
 	if len(candidates) == 0 {
 		sp.startingRecoveryPending = false
 		sp.mu.Unlock()
-		return
+		return false
 	}
 	sp.mu.Unlock()
 
-	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	agents, answeredAgents, agentsErr := sp.s.herdr.AgentsListed(qctx)
+	rawCtx := withRawAgentNames(ctx)
+	agCtx, cancelAg := context.WithTimeout(rawCtx, startingRecoveryListWait)
+	agents, answeredAgents, agentsErr := sp.s.herdr.AgentsListed(agCtx, machines...)
+	cancelAg()
 	if agentsErr != nil {
 		sp.mu.Lock()
-		sp.startingRecoveryPending = true
+		sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
 		sp.mu.Unlock()
-		return
+		return false
 	}
-	wss, answeredWS, wsErr := sp.s.herdr.WorkspacesListed(qctx)
-	panes, answeredPanes, paneErr := sp.s.herdr.PanesListed(qctx)
+	wpCtx, cancelWP := context.WithTimeout(rawCtx, startingRecoveryListWait)
+	var (
+		wss           []Workspace
+		answeredWS    map[string]bool
+		wsErr         error
+		panes         []Pane
+		answeredPanes map[string]bool
+		paneErr       error
+	)
+	var listWG sync.WaitGroup
+	listWG.Go(func() {
+		wss, answeredWS, wsErr = sp.s.herdr.WorkspacesListed(wpCtx, machines...)
+	})
+	listWG.Go(func() {
+		panes, answeredPanes, paneErr = sp.s.herdr.PanesListed(wpCtx, machines...)
+	})
+	listWG.Wait()
+	cancelWP()
 	if wsErr != nil && paneErr != nil {
 		sp.mu.Lock()
-		sp.startingRecoveryPending = true
+		sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
 		sp.mu.Unlock()
-		return
+		return false
 	}
 
 	snap := buildRecoverySnapshot(wss, panes, agents)
-	now := time.Now()
-	pending := false
+	now := sp.now()
 	anyChanged := false
 
 	for _, w := range candidates {
-		sp.mu.Lock()
-		cur, ok := sp.workerMatchesGenerationLocked(w.Name, w, w.CreatedAt)
-		if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" || cur.launching {
-			sp.mu.Unlock()
-			continue
-		}
-		target := recoveryWorkerTarget{
-			name:     cur.Name,
-			machine:  cur.Machine,
-			paneID:   cur.PaneID,
-			wsID:     cur.WorkspaceID,
-			wantKind: kinds[cur.Kind],
-			session:  cur.Session,
-			cwd:      cur.Cwd,
-		}
-		if target.machine == "" {
-			target.home = sp.s.home
-		}
-		wCreatedAt := cur.CreatedAt
-		sp.mu.Unlock()
-
-		// Confirm every required list answered on this candidate's machine; an
-		// aggregate list call can succeed solely because another machine replied.
-		if !answeredAgents[target.machine] || !answeredWS[target.machine] || !answeredPanes[target.machine] {
-			pending = true
-			continue
-		}
-
-		match := matchStartingWorker(snap, target, claimedPane, claimedWS)
-		if match.conflictReason != "" {
-			sp.failStartingOrphan(w, wCreatedAt, match.conflictReason, now, true)
+		if sp.recoverStartingCandidate(rawCtx, snap, w, now, answeredAgents, answeredWS, answeredPanes, claimedPane, claimedWS) {
 			anyChanged = true
-			continue
 		}
-		if match.paneID == "" {
-			// A launch interrupted before its pane was recorded may still be naming
-			// its agent in herdr; wait until workerLaunchWait expires before failing.
-			if target.paneID == "" && target.wsID == "" && !wCreatedAt.IsZero() && now.Sub(wCreatedAt) < workerLaunchWait {
-				pending = true
-				continue
-			}
-			if match.emptyWS != "" && sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
-				closeCtx, closeCancel := context.WithTimeout(qctx, 5*time.Second)
-				_ = sp.s.herdr.closeWorkspace(closeCtx, match.emptyWS)
-				closeCancel()
-			}
-			sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false)
-			anyChanged = true
-			continue
-		}
-
-		// Re-verify live pane & agent identity right before binding or renaming.
-		liveMatch, retry, lost, conflict := sp.verifyLiveRecoveryCandidate(qctx, match, target, claimedPane, claimedWS)
-		if retry {
-			pending = true
-			continue
-		}
-		if conflict != "" {
-			sp.failStartingOrphan(w, wCreatedAt, conflict, now, true)
-			anyChanged = true
-			continue
-		}
-		if lost {
-			sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false)
-			anyChanged = true
-			continue
-		}
-		match = liveMatch
-
-		claimedPane[match.paneID] = target.name
-		if match.wsID != "" {
-			claimedWS[match.wsID] = target.name
-		}
-
-		liveKind, liveStatus := "", ""
-		if match.agent != nil {
-			liveKind = deref(match.agent.Agent)
-			liveStatus = match.agent.AgentStatus
-		}
-		if match.pane != nil {
-			if liveKind == "" {
-				liveKind = deref(match.pane.Agent)
-			}
-			if liveStatus == "" {
-				liveStatus = match.pane.AgentStatus
-			}
-		}
-
-		kindMatches := liveKind != "" && (target.wantKind == "" || liveKind == target.wantKind)
-		if kindMatches && sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
-			if match.agent == nil || deref(match.agent.Name) == "" {
-				if err := sp.s.herdr.Call(qctx, "agent.rename", map[string]any{"target": match.paneID, "name": target.name}, nil); err != nil {
-					log.Printf("recover starting worker %s: rename %s: %v", target.name, match.paneID, err)
-				}
-			}
-			if sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
-				sp.s.herdr.Remember(match.paneID, target.name)
-			}
-		}
-
-		sp.mu.Lock()
-		cur, ok = sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt)
-		if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
-			sp.mu.Unlock()
-			continue
-		}
-		cur.PaneID = match.paneID
-		if match.wsID != "" {
-			cur.WorkspaceID = match.wsID
-		}
-		if match.agent != nil {
-			if sid := workerAgentSession(*match.agent); sid != "" && cur.Session == "" {
-				cur.setSession(sid)
-			}
-		}
-		sp.clearLaunchingReceiptLocked(target.name)
-		sp.changed()
-		sp.mu.Unlock()
-		anyChanged = true
-
-		rr, rerr := sp.s.herdr.Read(qctx, match.paneID, "detection", "text", 0)
-		if liveStatus == "blocked" || (rerr == nil && screenAsks(rr.Text)) {
-			sp.mu.Lock()
-			if cur, ok := sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped {
-				cur.Status = "blocked"
-				if !sp.workerAskQuietLocked(cur) {
-					cur.BusySince = time.Time{}
-					cur.busyPhase = busyPhaseHumanPaused
-				}
-				sp.changed()
-			}
-			sp.mu.Unlock()
-			sp.workerSettled(qctx, w, true)
-			continue
-		}
-
-		sp.mu.Lock()
-		if cur, ok := sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped && cur.Status == "starting" {
-			switch liveStatus {
-			case "working", "idle", "done":
-				if kindMatches {
-					cur.Status = liveStatus
-					if liveStatus != "working" {
-						cur.BusySince = time.Time{}
-					}
-				} else {
-					cur.Status = "unknown"
-					cur.BusySince = time.Time{}
-				}
-			default:
-				cur.Status = "unknown"
-				cur.BusySince = time.Time{}
-			}
-			sp.changed()
-		}
-		sp.mu.Unlock()
 	}
 
 	sp.mu.Lock()
-	sp.startingRecoveryPending = pending
+	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
 	hasDB := sp.db != nil
 	sp.mu.Unlock()
 	if anyChanged && hasDB {
 		sp.flush()
 	}
+	return anyChanged
+}
+
+func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoverySnapshot, w *Worker, now time.Time, answeredAgents, answeredWS, answeredPanes map[string]bool, claimedPane, claimedWS map[string]string) bool {
+	sp.mu.Lock()
+	cur, ok := sp.workerMatchesGenerationLocked(w.Name, w, w.CreatedAt)
+	if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" || cur.launching {
+		sp.mu.Unlock()
+		return false
+	}
+	target := recoveryWorkerTarget{
+		name:     cur.Name,
+		machine:  cur.Machine,
+		paneID:   cur.PaneID,
+		wsID:     cur.WorkspaceID,
+		wantKind: kinds[cur.Kind],
+		session:  cur.Session,
+		cwd:      cur.Cwd,
+	}
+	if target.machine == "" {
+		target.home = sp.s.home
+	}
+	wCreatedAt := cur.CreatedAt
+	sp.mu.Unlock()
+
+	// Confirm every required list answered on this candidate's machine; an
+	// aggregate list call can succeed solely because another machine replied.
+	if !answeredAgents[target.machine] || !answeredWS[target.machine] || !answeredPanes[target.machine] {
+		return false
+	}
+
+	rawNamed := func(excludePane string) map[string]bool {
+		m := map[string]bool{}
+		for _, ag := range snap.agentsByNameMachine[target.name+"\x00"+target.machine] {
+			if ag.PaneID != "" && ag.PaneID != excludePane {
+				m[ag.PaneID] = true
+			}
+		}
+		return m
+	}
+
+	match := matchStartingWorker(snap, target, claimedPane, claimedWS)
+	if match.conflictReason != "" {
+		if sp.failStartingOrphan(w, wCreatedAt, match.conflictReason, now, true) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(""))
+		}
+		return true
+	}
+	if match.paneID == "" {
+		// A launch interrupted before its pane was recorded may still be naming
+		// its agent in herdr; wait until workerLaunchWait expires before failing.
+		if target.paneID == "" && target.wsID == "" && !wCreatedAt.IsZero() && now.Sub(wCreatedAt) < workerLaunchWait {
+			return false
+		}
+		if match.emptyWS != "" && sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
+			closeCtx, closeCancel := context.WithTimeout(rawCtx, startingRecoveryOpWait)
+			_ = sp.s.herdr.closeWorkspace(closeCtx, match.emptyWS)
+			closeCancel()
+		}
+		if sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(""))
+		}
+		return true
+	}
+
+	opCtx, cancelOp := context.WithTimeout(rawCtx, startingRecoveryOpWait)
+	defer cancelOp()
+
+	// Re-verify live pane & agent identity right before binding or renaming.
+	liveMatch, retry, lost, conflict := sp.verifyLiveRecoveryCandidate(opCtx, match, target, claimedPane, claimedWS)
+	if retry {
+		return false
+	}
+	if conflict != "" {
+		if sp.failStartingOrphan(w, wCreatedAt, conflict, now, true) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(match.paneID))
+		}
+		return true
+	}
+	if lost {
+		if sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(match.paneID))
+		}
+		return true
+	}
+	match = liveMatch
+
+	claimedPane[match.paneID] = target.name
+	if match.wsID != "" {
+		claimedWS[match.wsID] = target.name
+	}
+
+	liveKind, liveStatus := "", ""
+	if match.agent != nil {
+		liveKind = deref(match.agent.Agent)
+		liveStatus = match.agent.AgentStatus
+	}
+	if match.pane != nil {
+		if liveKind == "" {
+			liveKind = deref(match.pane.Agent)
+		}
+		if liveStatus == "" {
+			liveStatus = match.pane.AgentStatus
+		}
+	}
+
+	kindMatches := liveKind != "" && (target.wantKind == "" || liveKind == target.wantKind)
+	if kindMatches && sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
+		if match.agent == nil || deref(match.agent.Name) == "" {
+			if err := sp.s.herdr.Call(opCtx, "agent.rename", map[string]any{"target": match.paneID, "name": target.name}, nil); err != nil {
+				log.Printf("recover starting worker %s: rename %s: %v", target.name, match.paneID, err)
+			}
+		}
+		if sp.workerMatchesGeneration(target.name, w, wCreatedAt) {
+			sp.s.herdr.Remember(match.paneID, target.name)
+		}
+	}
+
+	sp.mu.Lock()
+	cur, ok = sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt)
+	if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
+		sp.mu.Unlock()
+		return false
+	}
+	cur.PaneID = match.paneID
+	if match.wsID != "" {
+		cur.WorkspaceID = match.wsID
+	}
+	if match.agent != nil {
+		if sid := workerAgentSession(*match.agent); sid != "" && cur.Session == "" {
+			cur.setSession(sid)
+		}
+	}
+	sp.clearLaunchingReceiptLocked(target.name)
+	sp.changed()
+	sp.mu.Unlock()
+
+	rr, rerr := sp.s.herdr.Read(opCtx, match.paneID, "detection", "text", 0)
+	if liveStatus == "blocked" || (rerr == nil && screenAsks(rr.Text)) {
+		sp.mu.Lock()
+		if cur, ok := sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped {
+			cur.Status = "blocked"
+			if !sp.workerAskQuietLocked(cur) {
+				cur.BusySince = time.Time{}
+				cur.busyPhase = busyPhaseHumanPaused
+			}
+			sp.changed()
+		}
+		sp.mu.Unlock()
+		sp.workerSettled(opCtx, w, true)
+		return true
+	}
+
+	sp.mu.Lock()
+	if cur, ok := sp.workerMatchesGenerationLocked(target.name, w, wCreatedAt); ok && !cur.Ended && !cur.Stopped && cur.Status == "starting" {
+		switch liveStatus {
+		case "working", "idle", "done":
+			if kindMatches {
+				cur.Status = liveStatus
+				if liveStatus != "working" {
+					cur.BusySince = time.Time{}
+				}
+			} else {
+				cur.Status = "unknown"
+				cur.BusySince = time.Time{}
+			}
+		default:
+			cur.Status = "unknown"
+			cur.BusySince = time.Time{}
+		}
+		sp.changed()
+	}
+	sp.mu.Unlock()
+	return true
 }
 
 func (sp *Super) verifyLiveRecoveryCandidate(ctx context.Context, match recoveryMatch, target recoveryWorkerTarget, claimedPane, claimedWS map[string]string) (verified recoveryMatch, retry bool, lost bool, conflict string) {
@@ -295,7 +338,14 @@ func (sp *Super) verifyLiveRecoveryCandidate(ctx context.Context, match recovery
 		}
 	}
 	if match.requireName != "" && cand.observedName() != match.requireName {
+		sp.s.herdr.forgetRememberedName(cand.paneID, match.requireName)
 		return recoveryMatch{}, false, false, "worker pane lost agent name before recovery completed"
+	}
+	if cand.observedName() == "" && sp.s.herdr.namedFor(cand.paneID) != "" {
+		if target.session == "" || cand.observedSession() != target.session {
+			sp.s.herdr.forgetRememberedName(cand.paneID, target.name)
+			return recoveryMatch{}, false, false, "worker pane lost remembered agent name without matching session"
+		}
 	}
 	if match.requireSession != "" && cand.observedSession() != match.requireSession {
 		return recoveryMatch{}, false, false, "worker pane changed session before recovery completed"
@@ -327,12 +377,12 @@ func (sp *Super) clearLaunchingReceiptLocked(name string) {
 	}
 }
 
-func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason string, now time.Time, clearBinding bool) {
+func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason string, now time.Time, clearBinding bool) bool {
 	sp.mu.Lock()
 	cur, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt)
 	if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
 		sp.mu.Unlock()
-		return
+		return false
 	}
 	name, thread, paneID := cur.Name, cur.Thread, cur.PaneID
 	if clearBinding {
@@ -356,4 +406,5 @@ func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason strin
 	sp.failReceiptsLocked(receipts, failure.Title, paneID)
 	sp.ingestLocked("worker", thread, name, msg, "", "", name)
 	sp.mu.Unlock()
+	return true
 }
