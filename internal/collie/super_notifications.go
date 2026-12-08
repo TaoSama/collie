@@ -11,7 +11,7 @@ import (
 )
 
 func (sp *Super) queueNotifyLocked(e *Entry) {
-	if e.quietAsk() || sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.push.has() {
+	if e.quietAsk() || sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.hasPushTargets() {
 		return
 	}
 	n := notice{tone: e.Tone, text: e.Text, re: e.Re, options: e.Options, check: e.Check}
@@ -148,7 +148,7 @@ const notifyEvery = 20 * time.Second
 // (you see them there).
 func (sp *Super) sendNotifications() {
 	sp.mu.Lock()
-	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() || time.Since(sp.notifyAt) < notifyEvery {
+	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() && !sp.apns.hasPendingAlerts() || time.Since(sp.notifyAt) < notifyEvery {
 		sp.mu.Unlock()
 		return
 	}
@@ -184,17 +184,31 @@ func (sp *Super) sendNotifications() {
 		}
 	}
 	dialogs := sp.push.takeDialogs()
+	apnsExtra := sp.apns.takePendingAlerts()
 	if looking {
-		if n := len(pushes) + len(dialogs); n > 0 {
+		if n := len(pushes) + len(dialogs) + len(apnsExtra); n > 0 {
 			log.Printf("push: %d not sent, a page of Collie is in front of you", n)
 		}
 		return
 	}
-	if sp.push.has() && (len(pushes) > 0 || len(dialogs) > 0) {
+	hasWeb := sp.push.has()
+	hasAPNS := sp.apns.hasAlert()
+	if (hasWeb && (len(pushes) > 0 || len(dialogs) > 0)) || (hasAPNS && (len(pushes) > 0 || len(dialogs) > 0 || len(apnsExtra) > 0)) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			sp.push.broadcast(ctx, subject, append(pushes, sp.dialogNotes(ctx, dialogs)...))
+			shared := append(pushes, sp.dialogNotes(ctx, dialogs)...)
+			if hasWeb && len(shared) > 0 {
+				sp.push.broadcast(ctx, subject, shared)
+			}
+			if hasAPNS {
+				apnsNotes := make([]pushNote, 0, len(shared)+len(apnsExtra))
+				apnsNotes = append(apnsNotes, shared...)
+				apnsNotes = append(apnsNotes, apnsExtra...)
+				if len(apnsNotes) > 0 {
+					sp.apns.broadcastAlerts(ctx, apnsNotes)
+				}
+			}
 		}()
 	}
 	if len(notices) == 0 || (url == "" && !toLark) {

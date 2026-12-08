@@ -151,7 +151,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.mu.Unlock()
 		return
 	}
-	sp.push.watch(list)
+	sp.push.watchFor(list, sp.hasPushTargets())
 	sp.finishLaunchCleanup(ctx, answered)
 	sp.closeRetiredRouters(ctx, retired, list, answered)
 	live := sp.byName(list)

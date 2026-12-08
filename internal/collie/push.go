@@ -246,6 +246,10 @@ func pushHost(endpoint string) string {
 // to push to. A pane seen for the first time is not news: it was already
 // asking before the hub started.
 func (wp *webPush) watch(list []Agent) {
+	wp.watchFor(list, wp.has())
+}
+
+func (wp *webPush) watchFor(list []Agent, notify bool) {
 	if wp == nil {
 		return
 	}
@@ -257,7 +261,7 @@ func (wp *webPush) watch(list []Agent) {
 			continue
 		}
 		next[a.PaneID] = a.AgentStatus
-		if prev, ok := wp.status[a.PaneID]; ok && len(wp.subs) > 0 && prev != "blocked" && a.AgentStatus == "blocked" {
+		if prev, ok := wp.status[a.PaneID]; ok && notify && prev != "blocked" && a.AgentStatus == "blocked" {
 			if _, waiting := wp.dialogs[a.PaneID]; !waiting {
 				wp.dialogs[a.PaneID] = time.Now()
 			}
@@ -269,6 +273,21 @@ func (wp *webPush) watch(list []Agent) {
 			delete(wp.dialogs, p) // answered, or gone, before it went out
 		}
 	}
+}
+
+func (wp *webPush) blockedPanes() []string {
+	if wp == nil {
+		return nil
+	}
+	wp.mu.Lock()
+	defer wp.mu.Unlock()
+	var out []string
+	for pane, st := range wp.status {
+		if st == "blocked" {
+			out = append(out, pane)
+		}
+	}
+	return out
 }
 
 // dialogsDue: some dialog has waited long enough to go out.
