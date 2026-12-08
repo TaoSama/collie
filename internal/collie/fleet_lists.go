@@ -153,6 +153,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			}
 			// A node's own lists already carry the corrected statuses.
 			raw, sampledAt, seq, fresh := json.RawMessage(nil), time.Time{}, uint64(0), false
+			var liveSub uint64
 			if cachedLists(ctx) {
 				raw, sampledAt, seq, fresh = mc.snap.getWithMeta(method)
 			}
@@ -210,6 +211,8 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				if !usedNodeList {
 					if method == "pane.list" {
 						seq = mc.snap.beginLivePaneList()
+					} else if method == "agent.list" {
+						seq, liveSub = mc.snap.beginLiveAgentList()
 					}
 					sampledAt = time.Now()
 					if raw, err = mc.conn.call(ctx, method, nil); err != nil {
@@ -266,8 +269,8 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				}
 			}
 			var ver listVersion
-			if seq > 0 {
-				ver = listVersion{Epoch: mc.epoch, Seq: seq}
+			if seq > 0 || liveSub > 0 {
+				ver = listVersion{Epoch: mc.epoch, Seq: seq, Live: liveSub}
 			}
 			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: ver}
 		}(m)

@@ -110,6 +110,26 @@ func (s *listSnap) markNoNodeList() {
 	s.mu.Unlock()
 }
 
+// beginLiveAgentList stamps an uncached live agent.list query with the current
+// agent sequence floor and a monotonic per-attachment Live tiebreaker so
+// concurrent live agent reads sharing the same pane version are strictly
+// ordered against each other while remaining strictly older than any
+// subsequent watch frame with a higher node sequence.
+func (s *listSnap) beginLiveAgentList() (baseSeq, liveSub uint64) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.liveAgentSeq++
+	if s.lists != nil {
+		baseSeq = s.methodSeqLocked("agent.list")
+	} else {
+		baseSeq = s.maxNodeSeq
+	}
+	return baseSeq, s.liveAgentSeq
+}
+
 // setForSeq stores a watch frame from connGen. When nodeSeq > 0, ordering is
 // governed per list by the node's monotonic sampling sequence so an older watch
 // frame cannot overwrite a newer live pane sample (or an agent entry evicted by

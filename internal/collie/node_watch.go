@@ -22,17 +22,21 @@ var machineEpoch atomic.Uint64
 type listVersion struct {
 	Epoch uint64
 	Seq   uint64
+	Live  uint64
 }
 
 func (v listVersion) zero() bool {
-	return v.Epoch == 0 && v.Seq == 0
+	return v.Epoch == 0 && v.Seq == 0 && v.Live == 0
 }
 
 func (v listVersion) before(other listVersion) bool {
 	if v.Epoch != other.Epoch {
 		return v.Epoch < other.Epoch
 	}
-	return v.Seq < other.Seq
+	if v.Seq != other.Seq {
+		return v.Seq < other.Seq
+	}
+	return v.Live < other.Live
 }
 
 func initMachineListStateLocked(m *Machine, freshEpoch bool) {
@@ -68,19 +72,20 @@ var (
 // invalidateWatch clears the cached lists, advances minGen, and cancels the
 // active watchOnce stream so watch() immediately establishes a post-close stream.
 type listSnap struct {
-	mu          sync.Mutex
-	at          time.Time
-	seq         uint64
-	nextSeq     uint64
-	maxNodeSeq  uint64
-	noNodeLists bool
-	lists       map[string]json.RawMessage
-	methodAt    map[string]time.Time // per-method freshness override; falls back to at
-	methodSeq   map[string]uint64    // per-method sequence/floor override; falls back to seq
-	minGen      uint64
-	cancel      context.CancelFunc
-	cancelGen   uint64
-	paneGate    chan struct{}
+	mu           sync.Mutex
+	at           time.Time
+	seq          uint64
+	nextSeq      uint64
+	maxNodeSeq   uint64
+	noNodeLists  bool
+	lists        map[string]json.RawMessage
+	methodAt     map[string]time.Time // per-method freshness override; falls back to at
+	methodSeq    map[string]uint64    // per-method sequence/floor override; falls back to seq
+	minGen       uint64
+	cancel       context.CancelFunc
+	cancelGen    uint64
+	paneGate     chan struct{}
+	liveAgentSeq uint64
 }
 
 func (s *listSnap) get(method string) (json.RawMessage, bool) {
