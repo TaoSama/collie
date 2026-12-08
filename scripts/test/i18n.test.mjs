@@ -440,4 +440,11 @@ test("shell brand titles use Duomu while assistant persona stays Collie", () => 
   assert.match(autoSettings, /你正开着 Duomu 的网页时不推/);
   assert.match(launcher, /目标 Duomu 需要更新后才能核对启动目录/);
   assert.match(dirJs, /文件夹所在的 Duomu 版本暂不支持目录预览/);
+
+  const demoJs = fs.readFileSync(path.join(ROOT, "scripts", "demo", "demo.js"), "utf8");
+  assert.match(demoJs, /把常用网页和 Duomu 的页面钉在一处/);
+  assert.match(demoJs, /在 Duomu 里读过的同步为飞书已读/);
+  assert.match(demoJs, /显示在 Duomu 的微信会话中/);
+  assert.match(demoJs, /「已处理」只在 Duomu 保留 30 天/);
+  assert.doesNotMatch(demoJs, /把常用网页和 Collie 的页面|在 Collie 里读过的同步为|显示在 Collie 的微信会话中|只在 Collie 保留 30 天/);
 });

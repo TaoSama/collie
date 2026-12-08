@@ -7,7 +7,7 @@
     ["diag.grp.connect", "连通", "globe", [["heartbeat", "diag.chk.heartbeat", "Hub 心跳"], ["claude-api", "diag.chk.claude-api", "Claude 模型服务"], ["codex-api", "diag.chk.codex-api", "OpenAI 模型服务"], ["agy-api", "diag.chk.agy-api", "Antigravity 模型服务"]]],
     ["diag.grp.proxy", "代理", "shield-check", [["proxy", "diag.chk.proxy", "HTTPS 代理"]]],
     ["diag.grp.cmd", "Agent 命令", "terminal", [["claude", null, "claude"], ["codex", null, "codex"], ["agy", null, "antigravity"]]],
-    ["diag.grp.res", "版本与资源", "cpu", [["version", null, "Collie"], ["disk", "diag.chk.disk", "磁盘"], ["memory", "diag.chk.memory", "内存"]]],
+    ["diag.grp.res", "版本与资源", "cpu", [["version", null, "Duomu"], ["disk", "diag.chk.disk", "磁盘"], ["memory", "diag.chk.memory", "内存"]]],
   ];
   const checkDefs = new Map(groups.flatMap(([, , , rows]) => rows.map(([id, key, zh]) => [id, { key, zh }])));
   const checkTitle = (id) => {

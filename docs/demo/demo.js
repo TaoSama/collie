@@ -663,8 +663,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
-      read_back: { type: "boolean", title: "在 Collie 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Collie。", default: false, "x-read-back": true },
-      doc_read_back: { type: "boolean", title: "允许同步飞书文档通知已读", description: "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Collie。", default: true },
+      read_back: { type: "boolean", title: "在 Duomu 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。", default: false, "x-read-back": true },
+      doc_read_back: { type: "boolean", title: "允许同步飞书文档通知已读", description: "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Duomu。", default: true },
       hide_muted: { type: "boolean", title: "免打扰的会话不显示", description: "关掉后照样显示，未读数是灰色，也不提醒。", default: true, "x-hide": "muted" },
       hide_meego_story: { type: "boolean", title: "Meego 需求同步群不显示", description: "Meego 为需求建的群：群描述是需求链接，群名带「[需求同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-story", "name:[需求同步群]"] },
       hide_meego_bug: { type: "boolean", title: "Meego 缺陷同步群不显示", description: "Meego 为缺陷建的群：群描述是缺陷链接，群名带「[缺陷同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-issue", "name:[缺陷同步群]"] } } } };
@@ -675,11 +675,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
       description: "在微信里和 Collie 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Collie，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
       contributes: { connector: { id: "wechat", login: "qr", capabilities: ["status", "login", "receive", "send"] }, channel: { format: "markdown" } }, permissions: { network: ["*.weixin.qq.com"] },
-      configuration: { type: "object", properties: { conversation_name: { type: "string", title: "昵称", default: "微信ClawBot", description: "显示在 Collie 的微信会话中。留空恢复默认。" } } } },
+      configuration: { type: "object", properties: { conversation_name: { type: "string", title: "昵称", default: "微信ClawBot", description: "显示在 Duomu 的微信会话中。留空恢复默认。" } } } },
       setting: { id: "wechat", enabled: true, machine: "" }, proc: { state: "running", pid: 4343 },
       status: { state: "ok", account: "你的微信", account_id: "demo00123456789abcdefghijklm@im.wechat", detail: { "绑定人": "demo00…jklm@im.wechat", "剩余额度": 9, "回复窗口剩余": "22h41m" } } },
     { manifest: { manifest_version: 1, id: "workbench", label: "工作台", name: "工作台", version: "1.0.0", icon_url: "ext-icons/workbench.svg", runtime: { feature: "workbench" },
-      description: "把常用网页和 Collie 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Collie 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } }] };
+      description: "把常用网页和 Duomu 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Collie 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } }] };
   const demoBotStatus = (id, name, mode, state = "ok") => ({
     id, name, state, login_method: mode, app_id: "cli_demo_" + id,
     detail: { phase: state === "ok" ? "长连接已建立" : "等待重新登录", connected: state === "ok", profile_editable: state === "ok" && mode === "manual" },
@@ -708,8 +708,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     description: "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态。",
     contributes: { connector: { id: "github", capabilities: ["status", "inbox_items", "inbox_items_read"] } },
     configuration: { properties: {
-      read_back: { type: "boolean", title: "在 Collie 里读过的同步为 GitHub 已读",
-        description: "只同步有 GitHub 通知的事项。Hub 上的 gh 需要 notifications 权限。「已处理」只在 Collie 保留 30 天。",
+      read_back: { type: "boolean", title: "在 Duomu 里读过的同步为 GitHub 已读",
+        description: "只同步有 GitHub 通知的事项。Hub 上的 gh 需要 notifications 权限。「已处理」只在 Duomu 保留 30 天。",
         default: false, "x-read-back": true },
     } },
     market: { repo: "TaoSama/collie-extensions" } };
