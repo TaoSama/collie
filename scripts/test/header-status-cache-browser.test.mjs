@@ -368,3 +368,54 @@ test("Browser R1#4 Tab A local TTL expiry keeps Tab B freshly refreshed 86% cach
     await srv.close();
   }
 });
+
+test("Browser R2#4 disabling usage extension ({slots:[]}) clears cache so next cold tab does not restore 86%", { skip: !canRunBrowser }, async () => {
+  let step = 0;
+  const pendingRes = [];
+  const srv = await startFixtureServer({
+    headerStatus: (_req, res) => {
+      step++;
+      if (step === 1) {
+        res.writeHead(200, { "Content-Type": MIME.json });
+        res.end(JSON.stringify({ slots: [makeSlot(86)] }));
+        return;
+      }
+      if (step === 2) {
+        res.writeHead(200, { "Content-Type": MIME.json });
+        res.end('{"slots":[]}');
+        return;
+      }
+      pendingRes.push(res);
+    },
+  });
+  let close = async () => {};
+  try {
+    const opened = await openBrowser();
+    const browser = opened.browser; close = opened.close;
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+    const errors = [];
+    const tabA = await ctx.newPage();
+    tabA.on("pageerror", (e) => errors.push(e.stack || e.message));
+    await tabA.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await tabA.waitForFunction(() => (localStorage.getItem("collie.header-status-cache") || "").includes("86%"));
+
+    // Click drawer toggle -> refresh button -> Hub returns { slots: [] } (extension disabled).
+    await tabA.locator("#v-collie [data-hs-toggle='usage']").click();
+    await tabA.locator("#v-collie [data-hs-refresh='usage']").click();
+    await tabA.waitForFunction(() => localStorage.getItem("collie.header-status-cache") === null);
+
+    // Tab B cold-boots with hanging header-status: must NOT hydrate old 86%.
+    const tabB = await ctx.newPage();
+    tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
+    await tabB.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await tabB.waitForTimeout(250);
+    const textB = await tabB.locator("#v-collie [data-hdr-slots]").textContent();
+    assert.equal((textB || "").includes("86%"), false, `Tab B hydrated disabled extension cache: ${textB}`);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  } finally {
+    for (const r of pendingRes) try { r.end(); } catch {}
+    await close();
+    await srv.close();
+  }
+});

@@ -7,7 +7,8 @@ collieApp.register(function* (shared) {
   // Validation, TTL, and cross-tab auth-generation helpers for header status cache.
   const HS_CACHE_KEY = "header-status-cache";
   const HS_AUTH_GEN_KEY = "header-status-auth-gen";
-  const HS_AUTH_PENDING_KEY = "header-status-auth-pending";
+  const HS_AUTH_PENDING_PREFIX = "header-status-auth-pending.";
+  const HS_CACHE_LOCK_NAME = "collie-header-status-cache";
   const HS_CACHE_TTL_MS = 30 * 60e3;
   const HS_AUTH_SWITCH_TTL_MS = 5 * 60e3;
   const HS_MAX_FOLD_DEPTH = 4;
@@ -122,60 +123,70 @@ collieApp.register(function* (shared) {
     return { ...slot, status: { ...st, compact, subline, sections } };
   }
 
+  function hsWithCacheLock(fn) {
+    const locks = typeof navigator !== "undefined" ? navigator?.locks : null;
+    if (locks && typeof locks.request === "function") {
+      try {
+        const p = locks.request(HS_CACHE_LOCK_NAME, () => fn());
+        if (p && typeof p.catch === "function") p.catch(() => {});
+        return p;
+      } catch {}
+    }
+    return fn();
+  }
+
   function hsReadAuthGen(store) {
     const v = store?.get?.(HS_AUTH_GEN_KEY, "");
     return typeof v === "string" && v ? v : "0";
   }
 
-  function hsPrunePendingSwitches(raw, now) {
-    const active = {};
-    let dirty = false;
-    if (!hsIsObj(raw)) return { active, dirty: raw !== null && raw !== undefined };
-    for (const [id, ts] of Object.entries(raw)) {
-      if (id && typeof ts === "number" && Number.isFinite(ts)
-        && ts <= now + 60e3 && now - ts < HS_AUTH_SWITCH_TTL_MS) {
-        active[id] = ts;
-      } else {
-        dirty = true;
+  function hsPendingKeys(store) {
+    if (typeof store?.keys === "function") return store.keys(HS_AUTH_PENDING_PREFIX);
+    try {
+      if (typeof localStorage !== "undefined") {
+        const full = "collie." + HS_AUTH_PENDING_PREFIX, out = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(full)) out.push(k.slice(7));
+        }
+        return out;
       }
-    }
-    return { active, dirty };
-  }
-
-  function hsSavePendingSwitches(store, active) {
-    if (Object.keys(active).length > 0) store?.set?.(HS_AUTH_PENDING_KEY, active);
-    else store?.del?.(HS_AUTH_PENDING_KEY);
+    } catch {}
+    return [];
   }
 
   function hsIsAuthSwitching(store, now = Date.now()) {
-    const raw = store?.get?.(HS_AUTH_PENDING_KEY, null);
-    if (raw === null) return false;
-    const { active, dirty } = hsPrunePendingSwitches(raw, now);
-    if (dirty) hsSavePendingSwitches(store, active);
-    return Object.keys(active).length > 0;
+    let active = false;
+    for (const k of hsPendingKeys(store)) {
+      const ts = store?.get?.(k, null);
+      if (typeof ts === "number" && Number.isFinite(ts)
+        && ts <= now + 60e3 && now - ts < HS_AUTH_SWITCH_TTL_MS) {
+        active = true;
+      } else {
+        store?.del?.(k);
+      }
+    }
+    return active;
   }
 
   function hsBumpAuthGen(store, channel) {
     const gen = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     store?.set?.(HS_AUTH_GEN_KEY, gen);
     store?.del?.(HS_CACHE_KEY);
+    hsPruneExpiredStorage(store);
     try { channel?.postMessage?.({ type: "reset", authGen: gen }); } catch {}
     return gen;
   }
 
   function hsBeginAuthSwitch(store, channel, now = Date.now()) {
     const id = `${now}-${Math.random().toString(36).slice(2, 10)}`;
-    const { active } = hsPrunePendingSwitches(store?.get?.(HS_AUTH_PENDING_KEY, null), now);
-    active[id] = now;
-    hsSavePendingSwitches(store, active);
+    store?.set?.(HS_AUTH_PENDING_PREFIX + id, now);
     hsBumpAuthGen(store, channel);
     return id;
   }
 
-  function hsEndAuthSwitch(store, channel, switchId, now = Date.now()) {
-    const { active } = hsPrunePendingSwitches(store?.get?.(HS_AUTH_PENDING_KEY, null), now);
-    if (switchId) delete active[switchId];
-    hsSavePendingSwitches(store, active);
+  function hsEndAuthSwitch(store, channel, switchId) {
+    if (switchId) store?.del?.(HS_AUTH_PENDING_PREFIX + switchId);
     return hsBumpAuthGen(store, channel);
   }
 
@@ -209,62 +220,102 @@ collieApp.register(function* (shared) {
     return { ...slot, status: { ...st, sections } };
   }
 
-  function hsPruneExpiredStorage(store, now = Date.now()) {
-    const raw = store?.get?.(HS_CACHE_KEY, null);
-    if (raw === null) return false;
+  function hsIsValidStoredEntry(raw, curGen, now) {
+    return hsIsObj(raw) && raw.v === 2 && typeof raw.authGen === "string" && raw.authGen === curGen
+      && typeof raw.savedAt === "number" && Number.isFinite(raw.savedAt)
+      && now - raw.savedAt <= HS_CACHE_TTL_MS && raw.savedAt <= now + 60e3
+      && hsIsValidSlot(raw.slot) && raw.slot.id === "usage" && hsHasReadableStatus(raw.slot);
+  }
+
+  function hsHasRawCacheKey(store) {
+    if (typeof store?.keys === "function") return store.keys(HS_CACHE_KEY).includes(HS_CACHE_KEY);
+    try {
+      if (typeof localStorage !== "undefined") return localStorage.getItem("collie." + HS_CACHE_KEY) !== null;
+    } catch {}
+    return true;
+  }
+
+  function hsPruneExpiredStorageUnlocked(store, now = Date.now()) {
+    const latest = store?.get?.(HS_CACHE_KEY, null);
+    if (latest === null && !hsHasRawCacheKey(store)) return false;
     const curGen = hsReadAuthGen(store);
-    if (hsIsAuthSwitching(store, now) || !hsIsObj(raw) || raw.v !== 2
-      || typeof raw.authGen !== "string" || raw.authGen !== curGen
-      || typeof raw.savedAt !== "number" || !Number.isFinite(raw.savedAt)
-      || now - raw.savedAt > HS_CACHE_TTL_MS || raw.savedAt > now + 60e3) {
+    if (hsIsAuthSwitching(store, now) || !hsIsValidStoredEntry(latest, curGen, now)) {
       store?.del?.(HS_CACHE_KEY);
       return true;
     }
     return false;
   }
 
+  function hsPruneExpiredStorage(store, now = Date.now()) {
+    return hsWithCacheLock(() => hsPruneExpiredStorageUnlocked(store, now));
+  }
+
+  function hsMigrateLegacySlot(store, expectedGen, expectedSavedAt, now = Date.now()) {
+    return hsWithCacheLock(() => {
+      if (hsIsAuthSwitching(store, now) || hsReadAuthGen(store) !== expectedGen) return false;
+      const latest = store?.get?.(HS_CACHE_KEY, null);
+      if (!hsIsValidStoredEntry(latest, expectedGen, now)
+        || latest.savedAt !== expectedSavedAt || !hsSlotHasSublabel(latest.slot)) {
+        return false;
+      }
+      store?.set?.(HS_CACHE_KEY, {
+        v: 2, authGen: latest.authGen, savedAt: latest.savedAt,
+        slot: hsSanitizeSlotForCache(latest.slot),
+      });
+      return true;
+    });
+  }
+
   function hsLoadCachedSlots(store, slotSavedAt, now = Date.now()) {
     if (hsIsAuthSwitching(store, now)) {
-      store?.del?.(HS_CACHE_KEY);
+      hsPruneExpiredStorage(store, now);
       return [];
     }
     const raw = store?.get?.(HS_CACHE_KEY, null);
     const curGen = hsReadAuthGen(store);
-    if (!hsIsObj(raw) || raw.v !== 2 || typeof raw.authGen !== "string" || raw.authGen !== curGen
-      || typeof raw.savedAt !== "number" || !Number.isFinite(raw.savedAt)
-      || now - raw.savedAt > HS_CACHE_TTL_MS || raw.savedAt > now + 60e3
-      || !hsIsValidSlot(raw.slot) || raw.slot.id !== "usage" || !hsHasReadableStatus(raw.slot)) {
-      store?.del?.(HS_CACHE_KEY);
+    if (!hsIsValidStoredEntry(raw, curGen, now)) {
+      if (raw !== null || hsHasRawCacheKey(store)) hsPruneExpiredStorage(store, now);
       return [];
     }
     const cleanSlot = hsSanitizeSlotForCache(raw.slot);
     if (hsSlotHasSublabel(raw.slot)) {
-      store?.set?.(HS_CACHE_KEY, { v: 2, authGen: raw.authGen, savedAt: raw.savedAt, slot: cleanSlot });
+      hsMigrateLegacySlot(store, raw.authGen, raw.savedAt, now);
     }
     slotSavedAt.set("usage", raw.savedAt);
     return [hsMarkCachedCopy(cleanSlot, raw.savedAt, now)];
   }
 
   function hsSaveCachedSlots(store, slots, slotSavedAt, persistIds, reqAuthGen, now = Date.now(), reqSwitching = false) {
-    if (reqSwitching || hsIsAuthSwitching(store, now)) {
-      store?.del?.(HS_CACHE_KEY);
-      return;
-    }
-    if (hsReadAuthGen(store) !== reqAuthGen) return;
     const usage = (Array.isArray(slots) ? slots : []).find((s) => s?.id === "usage");
     const savedAt = slotSavedAt.get("usage");
-    if (usage && usage.state === "ok" && !hsHasReadableStatus(usage)) {
-      store?.del?.(HS_CACHE_KEY);
-      return;
-    }
-    if (!usage || !hsHasReadableStatus(usage) || typeof savedAt !== "number"
-      || !Number.isFinite(savedAt) || now - savedAt > HS_CACHE_TTL_MS || savedAt > now + 60e3) {
-      hsPruneExpiredStorage(store, now);
-      return;
-    }
-    if (persistIds.has("usage")) {
-      store?.set?.(HS_CACHE_KEY, { v: 2, authGen: reqAuthGen, savedAt, slot: hsSanitizeSlotForCache(usage) });
-    }
+    const shouldPersist = persistIds.has("usage");
+    return hsWithCacheLock(() => {
+      if (reqSwitching || hsIsAuthSwitching(store, now)) {
+        store?.del?.(HS_CACHE_KEY);
+        return;
+      }
+      if (hsReadAuthGen(store) !== reqAuthGen) return;
+      if (!usage || (usage.state === "ok" && !hsHasReadableStatus(usage))) {
+        store?.del?.(HS_CACHE_KEY);
+        return;
+      }
+      if (!hsHasReadableStatus(usage) || typeof savedAt !== "number"
+        || !Number.isFinite(savedAt) || now - savedAt > HS_CACHE_TTL_MS || savedAt > now + 60e3) {
+        hsPruneExpiredStorageUnlocked(store, now);
+        return;
+      }
+      if (shouldPersist) {
+        const latest = store?.get?.(HS_CACHE_KEY, null);
+        if (hsIsObj(latest) && latest.v === 2 && latest.authGen === reqAuthGen
+          && typeof latest.savedAt === "number" && latest.savedAt > savedAt
+          && now - latest.savedAt <= HS_CACHE_TTL_MS) {
+          return;
+        }
+        store?.set?.(HS_CACHE_KEY, {
+          v: 2, authGen: reqAuthGen, savedAt, slot: hsSanitizeSlotForCache(usage),
+        });
+      }
+    });
   }
 
   function hsEvictExpiredSlots(store, slots, slotSavedAt, now = Date.now()) {
@@ -296,7 +347,7 @@ collieApp.register(function* (shared) {
   const hsCache = {
     CACHE_KEY: HS_CACHE_KEY,
     AUTH_GEN_KEY: HS_AUTH_GEN_KEY,
-    AUTH_PENDING_KEY: HS_AUTH_PENDING_KEY,
+    AUTH_PENDING_PREFIX: HS_AUTH_PENDING_PREFIX,
     CACHE_TTL_MS: HS_CACHE_TTL_MS,
     isValidSlot: hsIsValidSlot,
     hasReadableStatus: hsHasReadableStatus,

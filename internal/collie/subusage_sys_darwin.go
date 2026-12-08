@@ -83,19 +83,52 @@ func buildLocalProxyURL(host, port string) *url.URL {
 	return u
 }
 
-const darwinSecItemStatusJXA = `ObjC.import("Foundation");
+// darwinKeychainSearchStatusJXA queries each keychain in the user's search list
+// individually via Security.framework's SecKeychainGetStatus and
+// SecKeychainFindGenericPassword (with NULL password pointers so no secret data
+// or ACL authorization prompt is triggered). Unlike `/usr/bin/security` and
+// `SecItemCopyMatching` (which both swallow KCCursor iteration errors and fall
+// back to errSecItemNotFound), a single-keychain SecKeychainFindGenericPassword
+// call surfaces KCCursorImpl::next() errors verbatim as raw OSStatus, while
+// SecKeychainGetStatus catches inaccessible/corrupt keychains before cursor
+// activation can skip them.
+const darwinKeychainSearchStatusJXA = `ObjC.import("Foundation");
 ObjC.import("Security");
+ObjC.bindFunction("SecKeychainCopySearchList", ["int", ["void**"]]);
+ObjC.bindFunction("SecKeychainGetStatus", ["int", ["void*", "unsigned int*"]]);
+ObjC.bindFunction("SecKeychainFindGenericPassword", [
+  "int",
+  ["void*", "unsigned int", "char*", "unsigned int", "char*", "unsigned int*", "void**", "void**"],
+]);
+ObjC.bindFunction("CFArrayGetCount", ["long", ["void*"]]);
+ObjC.bindFunction("CFArrayGetValueAtIndex", ["void*", ["void*", "long"]]);
+ObjC.bindFunction("CFRelease", ["void", ["void*"]]);
 function run(argv) {
-  var q = $.NSMutableDictionary.alloc.init;
-  q.setObjectForKey($.kSecClassGenericPassword || $("genp"), $.kSecClass || $("class"));
-  q.setObjectForKey($(argv[0]), $.kSecAttrService || $("svce"));
-  if (argv.length > 1 && argv[1]) {
-    q.setObjectForKey($(argv[1]), $.kSecAttrAccount || $("acct"));
+  var svc = String(argv[0] || "");
+  var acct = argv.length > 1 && argv[1] ? String(argv[1]) : "";
+  var svcLen = $(svc).dataUsingEncoding($.NSUTF8StringEncoding).length;
+  var acctLen = acct ? $(acct).dataUsingEncoding($.NSUTF8StringEncoding).length : 0;
+  var listRef = Ref();
+  var listSt = $.SecKeychainCopySearchList(listRef);
+  if (listSt !== 0) return String(listSt);
+  var list = listRef[0];
+  if (!list) return "-25294";
+  try {
+    var n = $.CFArrayGetCount(list);
+    if (n <= 0) return "-25294";
+    for (var i = 0; i < n; i++) {
+      var kc = $.CFArrayGetValueAtIndex(list, i);
+      var kcStRef = Ref();
+      var stErr = $.SecKeychainGetStatus(kc, kcStRef);
+      if (stErr !== 0) return String(stErr);
+      if ((kcStRef[0] & 2) === 0) return "-25293";
+      var findSt = $.SecKeychainFindGenericPassword(kc, svcLen, svc, acctLen, acct, null, null, null);
+      if (findSt !== -25300) return String(findSt);
+    }
+    return "-25300";
+  } finally {
+    $.CFRelease(list);
   }
-  q.setObjectForKey($.kSecMatchLimitOne || $("m_LimitOne"), $.kSecMatchLimit || $("m_Limit"));
-  q.setObjectForKey($.kCFBooleanTrue, $.kSecReturnAttributes || $("r_Attributes"));
-  var out = Ref();
-  return String($.SecItemCopyMatching(q, out));
 }`
 
 func probeDarwinKeychainOSStatus(ctx context.Context, service, account string) (int, error) {
@@ -107,7 +140,7 @@ func probeDarwinKeychainOSStatus(ctx context.Context, service, account string) (
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	args := []string{"-l", "JavaScript", "-e", darwinSecItemStatusJXA, "--", service}
+	args := []string{"-l", "JavaScript", "-e", darwinKeychainSearchStatusJXA, "--", service}
 	if account != "" {
 		args = append(args, account)
 	}
