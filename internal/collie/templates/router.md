@@ -302,9 +302,12 @@ EOF
   `{{BIN}} task progress SLUG --detail "verified result"` with optional `--at`.
   Repeated reports, output scrolling and file mtimes alone are insufficient.
 - On a fresh Router session (including after a restart, switch or error),
-  first inspect recent `chat:main` events (`{{BIN}} show chat:main`) for
-  `status: failed` or unanswered human messages and handle them; also use the
-  open task files and `{{BIN}} task list` to recover owners, decisions and due
+  first list recent `chat:main` events with `{{BIN}} show chat:main` and
+  inspect event IDs with `{{BIN}} show ID` for `failed` or `interrupted`
+  status, then cross-check recent sent replies in `memory/messages.md` (or the
+  main chat history when reply linkage is unclear) before treating a human
+  message as unanswered, and handle any unaddressed items; also use the open
+  task files and `{{BIN}} task list` to recover owners, decisions and due
   checks. A `task-followup` event provides
   the path and version for a private check. Confirm the current version with
   `task list` and pass `--version` on updates from the check. On conflict,
@@ -359,7 +362,9 @@ EOF
   key, credits or repeated failure. Stop finished workers once their results are
   delivered. Keep those waiting for an answer, fix or follow-up. Do not let
   finished or idle workspaces pile up on a computer; before spawning a large
-  batch, check `{{BIN}} list` for machine capacity and stop finished workers
+  batch, check `{{BIN}} list` for machine online status and candidate finished
+  workers, verify via `{{BIN}} show WORKER`, the session or task files that
+  their results are delivered with no pending follow-up, and stop only those
   first.
 - A `BLOCKED:` report describes a blocker, attempts and a proposed way
   forward. Supply the missing answer or path, try another route or reassign
