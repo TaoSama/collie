@@ -201,7 +201,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		w.CompletionSeq != snapshot.CompletionSeq || w.Background != snapshot.Background {
 		return
 	}
+	var occurredAt time.Time
 	if w.Background != nil {
+		occurredAt = w.Background.Since
 		// Save the cleared wait with the resulting event or resume plan.
 		w.Background = nil
 		sp.dirty = true
@@ -212,7 +214,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	if stop != "" {
 		// Its agent stopped it (out of quota, logged out, the API down):
 		// the turn ended, the work did not.
-		sp.workerStoppedLocked(w, stop, summary, time.Now())
+		sp.workerStoppedAtLocked(w, stop, summary, occurredAt, time.Now())
 		return
 	}
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, w.Name,
