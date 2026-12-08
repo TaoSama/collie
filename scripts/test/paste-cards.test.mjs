@@ -152,6 +152,7 @@ function createComposerHarness({
   upload = async (_, { body }) => ({ ok: true, json: async () => ({ path: "/uploads/" + body.name }) }),
   records = new Map(),
   onEmpty = null,
+  writeDraftOverride = null,
 } = {}) {
   const form = makeEl(), input = makeEl(), filesBox = makeEl(), picker = makeEl(), attach = makeEl();
   form.id = "composer";
@@ -242,6 +243,7 @@ function createComposerHarness({
   disk.epoch = async () => 0;
   disk.getDraft = async (key) => records.get(key) || null;
   disk.writeDraft = async (key, _epoch, before, next, filesChanged) => {
+    if (writeDraftOverride) return writeDraftOverride(key, _epoch, before, next, filesChanged, disk);
     const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
     if (disk.hasDraft(record)) records.set(key, structuredClone(record));
     else records.delete(key);
@@ -397,6 +399,149 @@ test("bindComposer: opt-linked composer does not capture pastes into normal draf
   assert.equal(h.form._selectDraft().pastes.length, 0);
 });
 
+test("P0-1 regression: single IDB write abort preserves paste card across subsequent typing, pane switch and reload", async () => {
+  const records = new Map();
+  let abortedOnce = false;
+  const h = createComposerHarness({
+    records,
+    writeDraftOverride: async (key, _epoch, before, next, filesChanged, disk) => {
+      if (!abortedOnce && next.pastes?.length) {
+        abortedOnce = true;
+        throw new Error("AbortError: simulated IDBTransaction.abort()");
+      }
+      const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
+      if (disk.hasDraft(record)) records.set(key, structuredClone(record));
+      else records.delete(key);
+      return record;
+    },
+  });
+  await h.loaded;
+
+  const exact805 = "\n  " + "汉".repeat(800) + "\n\n";
+  h.pasteText(exact805);
+  await h.form._selectDraft().writing;
+  assert.equal(abortedOnce, true);
+  assert.equal(h.form._selectDraft().pastes.length, 1);
+  assert.equal(records.size, 0);
+
+  // Subsequent typing must merge uncommitted paste card instead of wiping it
+  h.input.value = "补充说明";
+  h.input.emit("input");
+  await h.form._selectDraft().writing;
+
+  assert.equal(h.form._selectDraft().pastes.length, 1);
+  assert.equal(h.form._selectDraft().pastes[0].text, exact805);
+  const key = draftKey("composer", "A", "node-a");
+  assert.equal(records.get(key).pastes.length, 1);
+  assert.equal(records.get(key).pastes[0].text, exact805);
+  assert.equal(records.get(key).text, "补充说明");
+
+  // Reloading in a fresh composer restores both paste card and typed text
+  const restored = createComposerHarness({ records });
+  await restored.loaded;
+  assert.equal(restored.form._selectDraft().pastes.length, 1);
+  assert.equal(restored.form._selectDraft().pastes[0].text, exact805);
+  assert.equal(restored.input.value, "补充说明");
+});
+
+test("P0-2 regression: rejected send (receipt.state=failed) after switching scope restores paste card & persisted draft to originating scope", async () => {
+  const records = new Map();
+  const pendingSend = defer();
+  const sentBodies = [];
+  const h = createComposerHarness({
+    records,
+    send: async (_shown, ready) => {
+      sentBodies.push(await ready);
+      return pendingSend.promise;
+    },
+  });
+  await h.loaded;
+
+  const exact805 = "\n  " + "汉".repeat(800) + "\n\n";
+  h.pasteText(exact805);
+  await h.form._selectDraft().writing;
+  const keyA = draftKey("composer", "A", "node-a");
+  assert.equal(records.get(keyA).pastes.length, 1);
+
+  h.form.requestSubmit();
+  // Switch to scope B while A's send is in flight
+  h.open("B", "node-b");
+  assert.equal(h.form._selectDraft().pastes.length, 0);
+
+  // Hub explicitly rejects A with HTTP 400 (mapped to receipt.state === "failed")
+  pendingSend.resolve({ receipt: { state: "failed", reason: "bad request" } });
+  await flush();
+  await flush();
+
+  // B must remain clean; A's in-memory and persisted draft must both have the paste card back
+  assert.equal(h.form._selectDraft().pastes.length, 0);
+  assert.equal(records.get(keyA).pastes.length, 1);
+  assert.equal(records.get(keyA).pastes[0].text, exact805);
+
+  await h.open("A", "node-a");
+  assert.equal(h.form._selectDraft().pastes.length, 1);
+  assert.equal(h.form._selectDraft().pastes[0].text, exact805);
+
+  // Fresh reload restores A's draft intact
+  const fresh = createComposerHarness({ records });
+  await fresh.loaded;
+  assert.equal(fresh.form._selectDraft().pastes.length, 1);
+  assert.equal(fresh.form._selectDraft().pastes[0].text, exact805);
+
+  // When a subsequent send succeeds (queued), persisted draft is cleaned up
+  const okSend = defer();
+  const h2 = createComposerHarness({
+    records,
+    send: async (_shown, ready) => { await ready; return okSend.promise; },
+  });
+  await h2.loaded;
+  assert.equal(h2.form._selectDraft().pastes.length, 1);
+  h2.form.requestSubmit();
+  okSend.resolve({ receipt: { state: "queued" } });
+  await flush();
+  await flush();
+  assert.equal(records.has(keyA), false);
+});
+
+test("P1-1 regression: paste card with leading/trailing whitespace & newlines keeps exact length with file attachment and file quote", async () => {
+  const sent = [];
+  const h = createComposerHarness({
+    send: async (_shown, ready) => {
+      sent.push(await ready);
+      return { receipt: { state: "queued" } };
+    },
+  });
+  await h.loaded;
+
+  const exact805 = "\n  " + "汉".repeat(800) + "\n\n";
+  assert.equal(exact805.length, 805);
+  h.pasteText(exact805);
+  h.pasteImage("report.txt");
+  await flush();
+
+  h.form.requestSubmit();
+  await flush();
+  assert.equal(sent.length, 1);
+  const attachMarker = "\n\n附件：\n/uploads/report.txt";
+  assert.ok(sent[0].endsWith(attachMarker), "expected attachment suffix");
+  const bodyBeforeAttach = sent[0].slice(0, -attachMarker.length);
+  assert.equal(bodyBeforeAttach.length, 805);
+  assert.equal(bodyBeforeAttach, exact805);
+
+  // Also verify with a file quote + attachment together
+  h.pasteText(exact805);
+  h.form._selectDraft().quotes.push({
+    id: "q1", node: "node-a", machine: "node-a", path: "/a/b.go", a: 1, b: 2,
+    version: "1234567", at: "2026-12-08T12:00:00Z", text: "quoted line", note: "",
+  });
+  h.pasteImage("spec.txt");
+  await flush();
+  h.form.requestSubmit();
+  await flush();
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1].includes(`\n\n${exact805}\n\n附件：\n/uploads/spec.txt`), "quoted + attached paste body must be byte-for-byte intact");
+});
+
 // ───────────────────────────── Real Headless Browser E2E
 const endpoint = process.env.COLLIE_TEST_CDP;
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
@@ -425,9 +570,24 @@ async function openBrowser() {
 
 async function mountDemo(context) {
   const demoJs = await readFile(new URL("demo.js", demoAssets), "utf8");
-  const instrumented = demoJs.replace(
+  let instrumented = demoJs.replace(
+    '  const pinnedIds = [entries[1].id];',
+    `  entries.push(
+    entry("user", "回复串 A 首条追问", { at: ago(0.9), re: { entry: entries[0].id, who: "你", text: entries[0].text } }),
+    entry("collie", "收到，正在跟进回复串 A。", { at: ago(0.8), re: { entry: entries[0].id, who: "你", text: entries[0].text } }),
+    entry("user", "回复串 B 首条追问", { at: ago(0.7), re: { entry: entries[4].id, who: "你", text: entries[4].text } }),
+    entry("collie", "收到，正在跟进回复串 B。", { at: ago(0.6), re: { entry: entries[4].id, who: "你", text: entries[4].text } }),
+  );
+  const pinnedIds = [entries[1].id];`,
+  );
+  instrumented = instrumented.replace(
     'if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });',
-    'if (p === "/api/super/say") { window.__sentSays = window.__sentSays || []; window.__sentSays.push(body); return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) }); }',
+    `if (p === "/api/super/say") {
+      window.__sentSays = window.__sentSays || [];
+      window.__sentSays.push(body);
+      if (typeof window.__onSuperSay === "function") return await window.__onSuperSay(body, json);
+      return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });
+    }`,
   );
   assert.notEqual(instrumented, demoJs, "demo.js should expose /api/super/say hook");
   await context.route("**/*", async (route) => {
@@ -583,5 +743,214 @@ test("browser E2E (desktop 1280x800 & mobile 390x844): long paste collapse, expa
     assert.match(await page.locator("#super-composer .files").textContent(), /capture\.png/);
 
     assert.deepEqual(pageErrors, [], `${cfg.name}: no uncaught page errors`);
+  }
+});
+
+test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 restore & reload, P1-1 attachment exact 805 chars, P1-2 390px touch hit-test", { skip: !canRunBrowser }, async (t) => {
+  const { browser, close } = await openBrowser();
+  t.after(close);
+
+  const exact805 = "\n  " + "汉".repeat(800) + "\n\n";
+  assert.equal(exact805.length, 805);
+
+  // ── P0-1 + P1-1 on desktop Chromium with real IndexedDB
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", serviceWorkers: "block" });
+    t.after(() => context.close());
+    await mountDemo(context);
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`${demoOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
+    await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
+
+    // Abort ONLY the first IDB draftFiles.put containing pastes
+    await page.evaluate(() => {
+      const origPut = IDBObjectStore.prototype.put;
+      window.__idbAborted = false;
+      IDBObjectStore.prototype.put = function (value, key) {
+        const req = origPut.call(this, value, key);
+        if (!window.__idbAborted && this.name === "draftFiles" && value?.pastes?.length) {
+          window.__idbAborted = true;
+          const tx = this.transaction;
+          queueMicrotask(() => tx.abort());
+        }
+        return req;
+      };
+    });
+
+    await dispatchPasteText(page, "#super-input", exact805);
+    await page.waitForFunction(() => window.__idbAborted === true);
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator("#super-composer .paste-card").count(), 1);
+
+    // Next normal typing must NOT wipe the paste card and must persist both
+    await page.locator("#super-input").fill("后续键入不丢卡");
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator("#super-composer .paste-card").count(), 1);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
+    await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
+    await page.waitForFunction(() => document.querySelectorAll("#super-composer .paste-card").length === 1);
+    assert.equal(await page.locator("#super-input").inputValue(), "后续键入不丢卡");
+
+    // P1-1: attach a file and send exact 805-char paste card with no typed text
+    await page.locator("#super-input").fill("");
+    await page.evaluate(() => {
+      const el = document.querySelector("#super-input");
+      el.focus();
+      const dt = new DataTransfer();
+      dt.items.add(new File(["sample"], "notes.txt", { type: "text/plain" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await page.waitForSelector("#super-composer .files .file", { state: "visible" });
+    await page.locator("#super-composer .send").click();
+    await page.waitForFunction(() => (window.__sentSays || []).length >= 1);
+    const sentWithFile = await page.evaluate(() => window.__sentSays.at(-1).text);
+    const attachIdx = sentWithFile.lastIndexOf("\n\n附件：\n");
+    assert.ok(attachIdx > 0, "expected attachment block");
+    const beforeAttach = sentWithFile.slice(0, attachIdx);
+    assert.equal(beforeAttach.length, 805, "paste card with leading/trailing whitespace must not be trimmed when sent with attachment");
+    assert.equal(beforeAttach, exact805);
+    assert.deepEqual(pageErrors, []);
+  }
+
+  // ── P0-2: Reply thread A send -> switch to B -> Hub returns HTTP 400 -> return to A & reload preserves card
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", serviceWorkers: "block" });
+    t.after(() => context.close());
+    await mountDemo(context);
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`${demoOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#super-thread [data-run]", { state: "visible", timeout: 10000 });
+    await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
+
+    const runButtons = page.locator("#super-thread [data-run]");
+    assert.ok((await runButtons.count()) >= 2, "expected at least 2 reply threads");
+    const rootA = await runButtons.nth(0).getAttribute("data-run");
+    const rootB = await runButtons.nth(1).getAttribute("data-run");
+    assert.notEqual(rootA, rootB);
+
+    // Open thread A, paste exact 805 chars, verify persisted in IDB
+    await runButtons.nth(0).click();
+    await page.waitForSelector("#run-input", { state: "visible" });
+    await dispatchPasteText(page, "#run-input", exact805);
+    await page.waitForFunction(() => document.querySelectorAll("#run-composer .paste-card").length === 1);
+    await page.waitForTimeout(150);
+
+    // Defer /api/super/say so we can switch from A to B while A is in flight, then reject with HTTP 400
+    await page.evaluate(() => {
+      window.__onSuperSay = (_body, json) => new Promise((resolve) => {
+        window.__rejectInflightSay = () => resolve(json({ error: "rejected by hub" }, 400));
+      });
+    });
+
+    await page.locator("#run-composer .send").click();
+    await page.waitForFunction(() => typeof window.__rejectInflightSay === "function");
+
+    // Switch to thread B and reject A's HTTP 400
+    await page.locator(`#super-thread [data-run="${rootB}"]`).click();
+    await page.waitForTimeout(80);
+    assert.equal(await page.locator("#run-composer .paste-card").count(), 0);
+
+    await page.evaluate(() => window.__rejectInflightSay());
+    await page.waitForTimeout(200);
+    // B still has 0 cards
+    assert.equal(await page.locator("#run-composer .paste-card").count(), 0);
+
+    // Return to A: paste card is restored
+    await page.locator(`#super-thread [data-run="${rootA}"]`).click();
+    await page.waitForFunction(() => document.querySelectorAll("#run-composer .paste-card").length === 1);
+    await page.locator("#run-composer .paste-toggle").first().click();
+    assert.equal(await page.locator("#run-composer .paste-editor").inputValue(), exact805);
+
+    // Reload page and reopen A (if not already restored by history.state.run): paste card is STILL restored from IndexedDB
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#super-thread [data-run]", { state: "visible", timeout: 10000 });
+    await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
+    if (await page.locator("#run-view").isHidden()) {
+      await page.locator(`#super-thread [data-run="${rootA}"]`).click();
+    }
+    await page.waitForSelector("#run-input", { state: "visible" });
+    await page.waitForFunction(() => document.querySelectorAll("#run-composer .paste-card").length === 1);
+    await page.locator("#run-composer .paste-toggle").first().click();
+    assert.equal(await page.locator("#run-composer .paste-editor").inputValue(), exact805);
+    assert.deepEqual(pageErrors, []);
+  }
+
+  // ── P1-2: 390px coarse-pointer touch targets & right-edge hit test in both light and dark themes
+  {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      locale: "zh-CN",
+      serviceWorkers: "block",
+    });
+    t.after(() => context.close());
+    await mountDemo(context);
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`${demoOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
+    await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
+
+    const block1 = Array.from({ length: 14 }, (_, i) => `mobile-card-1 line ${i + 1}`).join("\n");
+    const block2 = Array.from({ length: 14 }, (_, i) => `mobile-card-2 line ${i + 1}`).join("\n");
+    await dispatchPasteText(page, "#super-input", block1);
+    await dispatchPasteText(page, "#super-input", block2);
+    assert.equal(await page.locator("#super-composer .paste-card").count(), 2);
+
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+      // Expand first card
+      await page.locator("#super-composer .paste-toggle").first().tap();
+      await page.locator("#super-composer .paste-editor").waitFor({ state: "visible" });
+
+      const metrics = await page.evaluate(() => {
+        const card = document.querySelector("#super-composer .paste-card");
+        const toggle = card.querySelector(".paste-toggle");
+        const rm = card.querySelector(".paste-rm");
+        const acts = [...card.querySelectorAll(".paste-act")];
+        const tr = toggle.getBoundingClientRect();
+        const rr = rm.getBoundingClientRect();
+        const hitRightEdge = document.elementFromPoint(tr.right - 2, tr.top + tr.height / 2);
+        const hitRmLeftEdge = document.elementFromPoint(rr.left + 2, rr.top + rr.height / 2);
+        return {
+          toggleH: tr.height,
+          rmW: rr.width,
+          rmH: rr.height,
+          gap: rr.left - tr.right,
+          actHeights: acts.map((a) => a.getBoundingClientRect().height),
+          hitRightIsToggle: !!hitRightEdge?.closest(".paste-toggle"),
+          hitRightIsRm: !!hitRightEdge?.closest(".paste-rm"),
+          hitRmIsRm: !!hitRmLeftEdge?.closest(".paste-rm"),
+          tapX: tr.right - 2,
+          tapY: tr.top + tr.height / 2,
+        };
+      });
+
+      assert.ok(metrics.toggleH >= 44, `${theme}: toggle height ${metrics.toggleH} < 44`);
+      assert.ok(metrics.rmW >= 44 && metrics.rmH >= 44, `${theme}: rm size ${metrics.rmW}x${metrics.rmH} < 44x44`);
+      assert.ok(metrics.gap >= 4, `${theme}: gap between toggle and rm (${metrics.gap}px) too small`);
+      for (const h of metrics.actHeights) assert.ok(h >= 44, `${theme}: action button height ${h} < 44`);
+      assert.equal(metrics.hitRightIsToggle, true, `${theme}: right edge of toggle must hit toggle`);
+      assert.equal(metrics.hitRightIsRm, false, `${theme}: right edge of toggle must NEVER hit delete`);
+      assert.equal(metrics.hitRmIsRm, true, `${theme}: left edge of rm must hit delete`);
+
+      // Real touchscreen tap 2px inside right edge of toggle collapses card 1 without deleting it!
+      await page.touchscreen.tap(metrics.tapX, metrics.tapY);
+      assert.equal(await page.locator("#super-composer .paste-card").count(), 2, `${theme}: tapping toggle right edge must not delete card`);
+      assert.equal(await page.locator("#super-composer .paste-card.expanded").count(), 0, `${theme}: tapping toggle right edge should collapse card`);
+    }
+    assert.deepEqual(pageErrors, []);
   }
 });

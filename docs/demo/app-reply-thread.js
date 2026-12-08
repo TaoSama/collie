@@ -171,7 +171,7 @@ collieApp.register(function* (shared) {
     onEnd: () => shared.store.set("runW", runDragW),
   });
   // Your reply goes on the chosen quote, or the run's latest message.
-  (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles) => {
+  (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles, hasPastes) => {
     const t = shared.runOpen && shared.runs.threads.get(shared.runOpen.root);
     if (!t) throw new Error(globalThis.CollieI18n?.t("chat.runClosed") ?? "这串回复已经关上了");
     const picked = owner?.reply;
@@ -179,7 +179,12 @@ collieApp.register(function* (shared) {
     const last = [...t.items].reverse().find((x) => x.id) || t.root;
     const re = picked || { entry: last.id, who: last.stub ? last.who : runWho(last), text: last.text };
     try {
-      await (0, shared.sendSuper)(draft, re, ready, hasFiles ? owner.machine || "local" : undefined);
+      const sent = await (0, shared.sendSuper)(draft, re, ready, hasFiles ? owner.machine || "local" : undefined);
+      if (hasPastes && sent?.receipt?.state === "failed" && picked) {
+        owner.reply ||= picked;
+        if ((0, shared.$)("#run-composer")._selectDraft?.() === owner) (0, shared.drawRunReply)(owner);
+      }
+      return sent;
     } catch (err) {
       if (picked) {
         owner.reply ||= picked;

@@ -279,7 +279,7 @@ a.pending-jump { padding-right: 10px; }
 }
 .paste-card:hover, .paste-card.expanded { border-color: var(--line-2); }
 .paste-card.expanded { flex: 1 0 100%; }
-.paste-head { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 3px 4px 3px 5px; }
+.paste-head { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 3px 4px 3px 5px; }
 .paste-toggle {
   flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px;
   padding: 3px 5px; border: 0; border-radius: calc(7px * var(--round));
@@ -337,14 +337,17 @@ a.pending-jump { padding-right: 10px; }
 .paste-act:hover { background: var(--bg-3); border-color: var(--line-2); color: var(--fg); }
 .paste-toggle:focus-visible, .paste-rm:focus-visible, .paste-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .pastes { padding: 8px 8px 0; max-height: min(calc(var(--vh, 100vh) * .34), 240px); }
+  .pastes { padding: 8px 8px 2px; max-height: min(calc(var(--vh, 100vh) * .36), 272px); }
   .paste-card { flex: 1 1 100%; max-width: 100%; }
   .composer .paste-editor { max-height: min(160px, calc(var(--vh, 100vh) * .22)); }
 }
+@media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .paste-head { gap: 6px; padding: 2px 2px 2px 4px; }
+  .paste-toggle { min-height: 44px; padding: 5px 6px; }
+  .paste-rm { width: 44px; height: 44px; }
+  .paste-act { min-height: 44px; padding: 8px 12px; font-size: var(--fs-meta); }
+}
 @media (pointer: coarse) {
-  .paste-rm { position: relative; width: 28px; height: 28px; }
-  .paste-rm::after { content: ""; position: absolute; inset: -8px; }
-  .paste-act { min-height: 34px; padding: 6px 12px; font-size: var(--fs-meta); }
   .composer .paste-editor { font-size: var(--fs-lead); }
 }
 @media (prefers-reduced-motion: reduce) {
