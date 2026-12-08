@@ -108,13 +108,15 @@ func isPermissionApproval(a Approval) bool {
 }
 
 func isPermissionBarrierHeading(h string) bool {
-	if h == "choose an option:" || h == "askuserquestion" || h == "hooks need review" ||
-		h == "folder access" || h == "accessing workspace:" || isLoginHeading(h) ||
-		isCLIUpdateHeading(normalizeUpdateHeading(h)) {
-		return true
-	}
-	return strings.HasPrefix(h, "quick safety check:") ||
-		strings.HasPrefix(h, "do you trust ") || strings.HasPrefix(h, "trust this folder")
+	return h == "choose an option:" || h == "askuserquestion" || h == "hooks need review" ||
+		isTrustHeading(h) || isLoginHeading(h) || isCLIUpdateHeading(normalizeUpdateHeading(h))
+}
+
+// isTrustHeading recognizes a folder-trust title after lowercase normalization.
+func isTrustHeading(h string) bool {
+	return h == "folder access" || h == "accessing workspace:" ||
+		strings.HasPrefix(h, "quick safety check:") || strings.HasPrefix(h, "do you trust ") ||
+		strings.HasPrefix(h, "trust this folder")
 }
 
 func isLoginHeading(h string) bool {

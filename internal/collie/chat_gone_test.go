@@ -39,7 +39,7 @@ func (d *flakyDial) dial(ctx context.Context) (net.Conn, error) {
 }
 
 // paneChatEvents opens a pane's chat stream and returns the event names it sends
-// within d; a meta event carries its data.
+// within d; meta and startup events carry their data.
 func paneChatEvents(t *testing.T, s *Server, pane string, d time.Duration) []string {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -59,7 +59,7 @@ func paneChatEvents(t *testing.T, s *Server, pane string, d time.Duration) []str
 	for sc.Scan() {
 		if ev, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
 			evs = append(evs, ev)
-		} else if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok && evs[len(evs)-1] == "meta" {
+		} else if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok && (evs[len(evs)-1] == "meta" || evs[len(evs)-1] == "startup") {
 			evs[len(evs)-1] += " " + data
 		}
 	}

@@ -37,7 +37,7 @@ var (
 )
 
 // Text that code reads back out of prompts and transcripts. Change each
-// together with its readers.
+// together with its readers, including web/worker-instructions.js.
 const (
 	sessionStartMark  = "[collie] Session start."
 	singleEventHeader = "[collie] 1 new event\n"

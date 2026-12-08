@@ -197,8 +197,7 @@ func isNonUpdateHeading(h string) bool {
 		return true
 	}
 	switch h {
-	case "folder access", "accessing workspace:", "hooks need review",
-		"select login method:", "read file", "edit file", "write file",
+	case "hooks need review", "select login method:", "read file", "edit file", "write file",
 		"create file", "update file", "delete file",
 		"approve this project mcp server?", "allow network access?",
 		"do you want to make this edit?", "permission request pending",
@@ -208,10 +207,7 @@ func isNonUpdateHeading(h string) bool {
 	return strings.HasPrefix(h, "allow this tool") ||
 		strings.HasPrefix(h, "allow calling this tool") ||
 		strings.HasPrefix(h, "allow access to") ||
-		strings.HasPrefix(h, "quick safety check:") ||
-		strings.HasPrefix(h, "do you trust ") ||
-		strings.HasPrefix(h, "trust this folder") ||
-		isLoginHeading(h)
+		isTrustHeading(h) || isLoginHeading(h)
 }
 
 func isTrustOrLoginChoice(c Choice) bool {

@@ -228,6 +228,14 @@ collieApp.register(function* (shared) {
           i++;
           continue;
         }
+        const instruction = top && worker && m.kind === "user" && window.collieWorkerInstructions?.parse(m.text);
+        if (instruction) {
+          const key = "instruction" + i;
+          html += window.collieWorkerInstructions.html(instruction, key, open.has(key));
+          cut();
+          i++;
+          continue;
+        }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${(0, shared.userText)(m.text)}</div>`
           : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}">${(0, shared.md)(m.text, { session: top, rich: true })}</div>`;

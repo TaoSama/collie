@@ -1,6 +1,7 @@
 import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const app = readAppSource();
@@ -31,6 +32,7 @@ function fixture({ mode = "chat", worker = false, random = 0.5, terminalLoad, lo
     }
   }
   const runtime = vm.runInNewContext([
+    readFileSync(new URL("../../web/pane-startup.js", import.meta.url), "utf8"),
     "let stream = null, current = 'A', term = null, view = 'pane'; function ensureTerm() { term = { blur() {} }; }",
     section("  const PANE_RETRY_START_MS", "  function drawScreen("),
     "function drawScreen(frame) { if (term) paintScreenFrame(frame); return frame; }",
@@ -244,6 +246,15 @@ test("a cold worker stays in structured chat through the remote shell and log ev
   assert.equal(f.sources.length, 1);
   assert.ok(f.shown.every(Array.isArray));
   assert.deepEqual(f.shown.at(-1), ["structured first message"]);
+});
+
+test("closing a worker chat stream cancels its startup fallback timer", () => {
+  const f = fixture({ worker: true });
+  const pending = [...f.timers.entries()].find(([, timer]) => timer.delay === 20000);
+  assert.ok(pending, "worker watch should arm the startup fallback");
+  f.sources[0].emit("gone");
+  assert.equal(f.timers.has(pending[0]), false);
+  assert.equal(f.nodes["#thread"]._startupWatch, null);
 });
 
 test("plan updates, including clearing, do not restore the older page's plan", async () => {

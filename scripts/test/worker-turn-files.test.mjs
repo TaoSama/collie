@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const window = {};
 const context = vm.createContext({ window });
-for (const file of ["markdown.js", "rich-content.js", "icons.js", "worker-turn-files.js"]) {
+for (const file of ["markdown.js", "rich-content.js", "icons.js", "worker-turn-files.js", "worker-instructions.js"]) {
   vm.runInContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), context);
 }
 const turns = window.collieWorkerTurns;
@@ -103,6 +103,7 @@ function threadRenderer(id, worker = false, en = false) {
   const renderContext = vm.createContext({
     window: {
       collieWorkerTurns: { ...turns, bind() {} },
+      collieWorkerInstructions: window.collieWorkerInstructions,
       collieHighlight: { createHighlighter: () => ({}) },
       collieIcons: window.collieIcons,
     },
@@ -184,6 +185,27 @@ test("retry notice tooltips escape the original prompt", () => {
   // Backend classification is authoritative; even an unknown retry payload is escaped.
   assert.match(el.innerHTML, /&lt;unsafe&gt;/);
   assert.doesNotMatch(el.innerHTML, /<unsafe>/);
+});
+
+test("machine instructions fold only in worker threads and preserve manual expansion", () => {
+  const task = "[collie] 1 new event\n\n#t42 · chat:main · system\n  You are worker \"demo\", managed by Collie (thread chat:main). Your task:\n\n  Ship the fix\n\n  How this works:\n  Report back.\n";
+  const quote = { kind: "user", text: "[引用 1] 聊天消息 e42 · 你 · 05:20\n> 保留这条人工引用" };
+  const messages = [{ kind: "user", text: task }, quote];
+  const history = threadRenderer("x-thread");
+  history._historyWorker = true;
+  for (const el of [threadRenderer("thread", true), history]) {
+    el.draw(messages, el);
+    assert.match(el._blocks[0], /machine-instruction.*任务背景.*Ship the fix/s);
+    assert.doesNotMatch(el._blocks[0], /How this works|You are worker/);
+    assert.match(el._blocks[1], /msg user.*引用 1/s);
+    el.openDetails = [{ dataset: { i: "instruction0" } }];
+    el.draw(messages, el);
+    assert.match(el._blocks[0], /data-i="instruction0" open/);
+  }
+  const ordinary = threadRenderer("x-thread");
+  ordinary.draw(messages, ordinary);
+  assert.doesNotMatch(ordinary.innerHTML, /machine-instruction/);
+  assert.match(ordinary.innerHTML, /msg user.*You are worker/s);
 });
 
 test("compaction stays in its own closed details row in ordinary and worker conversations", () => {

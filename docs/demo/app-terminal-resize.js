@@ -287,6 +287,7 @@ collieApp.register(function* (shared) {
     if (typeof restoreScreenSize === "function") restoreScreenSize(false, true);
     shared.stream?.close(); shared.stream = null; setPaneRetry(false); shared.term?.blur();
     (0, shared.resetEarlier)((0, shared.$)("#thread"), null);
+    window.colliePaneStartup?.reset((0, shared.$)("#thread"));
     if (typeof shared.cancelScreenScrollTimers === "function") (0, shared.cancelScreenScrollTimers)();
     shared.wheelOut.drop();
     // Leaving the screen: an agent scrolled up from here goes back to the

@@ -100,6 +100,7 @@ collieApp.register(function* (shared) {
   let showRaw = false;
   function resetChat() {
     const th = (0, shared.$)("#thread");
+    window.colliePaneStartup?.reset(th);
     resetEarlier(th, th._earlier?.url);
     th.innerHTML = "";
     th.classList.remove("asking");
@@ -115,6 +116,12 @@ collieApp.register(function* (shared) {
     resetEarlier(th, (c) => (0, shared.paneURL)(id, "earlier") + "?before=" + c);
     th._restore = restore && !restore.atBottom ? restore : null;
     const worker = () => (0, shared.workerAtPane)(id);
+    const startup = window.colliePaneStartup?.watch(th, {
+      active: !!worker(),
+      hasMessages: () => !!(th._msgs?.length || threadCache.get(key)?.msgs?.length),
+      redraw: () => th._redraw?.(),
+      screen: () => (0, shared.setMode)("screen"),
+    }) || { update() {}, messages() {}, render() {} };
     const empty = () => {
       const w = worker();
       if (!w) return undefined;
@@ -126,21 +133,24 @@ collieApp.register(function* (shared) {
     th._workerStatus = th._drawnWorkerStatus = th._workerLive = null;
     if (!th._msgs) primeThread(th, key, (0, shared.find)(id)?.machine || paneMachine(id) || (0, shared.hubOf)(id)?.name);
     const showPane = (msgs) => {
+      startup.messages(msgs);
       keepThread(key, msgs, th._plan);
       (0, shared.drawThread)(withSending(key, msgs, th._workerLive?.queued), th, empty());
+      startup.render();
     };
     const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat?patch=append")) }), ({ listen, ready, retrying }) => {
       let received = false, unstructured = false;
       const drawn = () => { received = true; ready(); };
       // The server starts each connection with a reset before the snapshot.
       // Keep the previous frame until the snapshot can replace or extend it.
-      listen("reset", () => { if (received && !worker()) resetChat(); });
+      listen("reset", () => { startup.update(""); if (received && !worker()) resetChat(); });
       listen("meta", (e) => {
         const meta = JSON.parse(e.data);
         unstructured = meta.structured === false;
         if (meta.status) th._workerStatus = meta.status;
       });
       listen("replay-progress", (e) => setThreadProgress(th, JSON.parse(e.data)));
+      listen("startup", (e) => startup.update(JSON.parse(e.data).kind || ""));
       listen("load-error", (e) => { (0, shared.closeStream)(); threadLoadError(th, e); });
       listen("patch", (e) => {
         showPane(applyPatch(th, JSON.parse(e.data), retrying && !received));
@@ -179,7 +189,10 @@ collieApp.register(function* (shared) {
       listen("gone", () => { (0, shared.$)("#gone").hidden = false; (0, shared.closeStream)(); });
     });
     th._redraw = () => {
-      if (shared.stream === pane) (0, shared.drawThread)(withSending(key, th._msgs ? threadMsgs(th) : threadCache.get(key)?.msgs || [], th._workerLive?.queued), th, empty());
+      if (shared.stream === pane) {
+        (0, shared.drawThread)(withSending(key, th._msgs ? threadMsgs(th) : threadCache.get(key)?.msgs || [], th._workerLive?.queued), th, empty());
+        startup.render();
+      }
     };
   }
   // Threads on a .viewer.chatbg scroll the viewer around them.

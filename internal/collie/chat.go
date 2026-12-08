@@ -1029,17 +1029,18 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 	}
 	cache := map[string]*transcript{}
 	var (
-		tr                *transcript
-		lastLive          []byte
-		lastLog, lastMeta string
-		lastAsk           *Approval
-		lastAskSig        string
-		askMisses         int
-		queuedAgy         []string
-		beat              = time.Now()
-		ms                msgSync
-		woke              time.Time
-		routerPane        bool
+		tr                       *transcript
+		lastLive                 []byte
+		lastLog, lastMeta        string
+		startupText, lastStartup string
+		lastAsk                  *Approval
+		lastAskSig               string
+		askMisses                int
+		queuedAgy                []string
+		beat                     = time.Now()
+		ms                       msgSync
+		woke                     time.Time
+		routerPane               bool
 	)
 	wake, unsubscribe := s.wakes.subscribe(id)
 	defer unsubscribe()
@@ -1106,6 +1107,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if nextTr != tr {
 			tr, lastLog, queuedAgy = nextTr, "", nil
+			startupText, lastStartup = "", ""
 			if !send("reset", map[string]any{}) {
 				cancel()
 				return
@@ -1135,13 +1137,27 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-		} else if !private {
-			// No transcript (plain shell, unknown agent): fall back to the terminal log.
-			if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog {
-				lastLog = res.Text
-				if !s.privateWorkbenchScrollback(ctx, id) && !send("log", map[string]any{"text": res.Text}) {
-					cancel()
-					return
+		}
+		if !private && (tr == nil || len(tr.view()) == 0) {
+			// Before the first transcript message, explain a missing conversation
+			// with a diagnostic event that contains only the issue category.
+			if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil {
+				if tr == nil && res.Text != lastLog {
+					lastLog = res.Text
+					if !s.privateWorkbenchScrollback(ctx, id) && !send("log", map[string]any{"text": res.Text}) {
+						cancel()
+						return
+					}
+				}
+				if res.Text != startupText {
+					startupText = res.Text
+					if kind := startupIssue(res.Text); kind != lastStartup {
+						lastStartup = kind
+						if !send("startup", map[string]string{"kind": kind}) {
+							cancel()
+							return
+						}
+					}
 				}
 			}
 		}
