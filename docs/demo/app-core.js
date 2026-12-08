@@ -66,12 +66,8 @@ collieApp.register(function* (shared) {
     del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
     keys(prefix = "") {
       try {
-        const full = "collie." + prefix, out = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith(full)) out.push(k.slice(7));
-        }
-        return out;
+        const full = "collie." + prefix;
+        return Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice(7));
       } catch { return []; }
     },
   };

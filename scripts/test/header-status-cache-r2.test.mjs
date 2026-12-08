@@ -414,3 +414,36 @@ test("R4 P2 equal-savedAt writes and cold reads follow the exact same total-orde
   assert.equal(cacheVals(storage).length, 1);
   assert.equal(getCacheRaw(storage).includes("82%"), true);
 });
+
+test("R5 app-core store.keys uses single Object.keys(localStorage) snapshot without live Storage.key(i) calls", () => {
+  const coreSrc = readFileSync(new URL("../../web/app-core.js", import.meta.url), "utf8");
+  let keyCalls = 0;
+  const fakeLS = {
+    "collie.test-pref-0": "1",
+    "collie.header-status-cache.old-82": "{}",
+    "collie.header-status-auth-gen": '"g1"',
+    "other.ignored": "x",
+  };
+  Object.defineProperty(fakeLS, "length", { get: () => Object.keys(fakeLS).length });
+  Object.defineProperty(fakeLS, "key", { value: () => { keyCalls++; throw new Error("live Storage.key(i) must not be called"); } });
+  Object.defineProperty(fakeLS, "getItem", { value: (k) => (Object.prototype.hasOwnProperty.call(fakeLS, k) ? fakeLS[k] : null) });
+  Object.defineProperty(fakeLS, "setItem", { value: (k, v) => { fakeLS[k] = String(v); } });
+  Object.defineProperty(fakeLS, "removeItem", { value: (k) => { delete fakeLS[k]; } });
+
+  const registered = [];
+  const sandbox = {
+    collieApp: { register(fn) { registered.push(fn); } }, collieIcons: {},
+    window: { collieMarkdown: {} }, document: { querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
+    localStorage: fakeLS, navigator: { maxTouchPoints: 0 },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {}, setTimeout() {}, clearTimeout() {},
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(coreSrc, sandbox);
+  const g = registered[0]({});
+  const exp = g.next().value;
+  g.next();
+
+  assert.deepEqual([...exp.store.keys("header-status-cache")], ["header-status-cache.old-82"]);
+  assert.equal(keyCalls, 0);
+});

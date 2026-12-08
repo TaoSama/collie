@@ -144,13 +144,9 @@ collieApp.register(function* (shared) {
   function hsPendingKeys(store) {
     if (typeof store?.keys === "function") return store.keys(HS_AUTH_PENDING_PREFIX);
     try {
-      if (typeof localStorage !== "undefined") {
-        const full = "collie." + HS_AUTH_PENDING_PREFIX, out = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith(full)) out.push(k.slice(7));
-        }
-        return out;
+      if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
+        const full = "collie." + HS_AUTH_PENDING_PREFIX;
+        return Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice(7));
       }
     } catch {}
     return [];
@@ -245,9 +241,8 @@ collieApp.register(function* (shared) {
         if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
           scanned = true;
           const full = "collie." + HS_CACHE_KEY;
-          for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k && k.startsWith(full)) add(k.slice(7));
+          for (const k of Object.keys(localStorage)) {
+            if (k.startsWith(full)) add(k.slice(7));
           }
         }
       } catch {}
