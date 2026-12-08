@@ -35,25 +35,24 @@ const (
 )
 
 var (
-	agentHandOffRe = regexp.MustCompile(`(?i)(` + handOffPat + `)`)
 	agentPayloadRe = regexp.MustCompile(`(?i)(` + payloadPat + `)`)
-	agentQuotaRe   = regexp.MustCompile(`(?i)(` + quotaPat + `)`)
 	// The Router shares these provider patterns and also recognizes its
 	// CLI's generic error prefixes. A worker's "error:" can be task output.
 	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + payloadPat + `|` + blipPat + `)`)
 )
 
-// classifyStop sorts specific provider failures before generic API errors.
+// classifyStop sorts specific provider failures before generic API errors,
+// reusing the Router's non-retryable classification so deterministic 4xx / 505 /
+// region errors hand off immediately instead of retrying.
 func classifyStop(line string) agentStop {
-	switch {
-	case agentPayloadRe.MatchString(line):
+	class, kind := classifyRouterFailure(line)
+	if kind == stopPayload {
 		return stopPayload
-	case agentHandOffRe.MatchString(line):
-		return stopHandOff
-	case agentQuotaRe.MatchString(line):
-		return stopQuota
 	}
-	return stopBlip
+	if len(routerRetrySchedule(class)) == 0 {
+		return stopHandOff
+	}
+	return kind
 }
 
 func (kind agentStop) retryable() bool {
@@ -312,10 +311,10 @@ func later(t, now time.Time) time.Time {
 
 var (
 	resetUnixRe  = regexp.MustCompile(`\|(\d{10})\b`)
-	resetInRe    = regexp.MustCompile(`(?i)try again in\s+(.+)`)
-	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b`)
-	resetAtRe    = regexp.MustCompile(`(?i)(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+(.+)`)
-	resetZoneRe  = regexp.MustCompile(`\(([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)\)`)
+	resetInRe    = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
+	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
+	resetAtRe    = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
+	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
 	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
 	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
 	resetDMRe    = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4})\b)?`)
@@ -324,24 +323,47 @@ var (
 
 var resetMonths = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func parseResetDuration(s string) time.Duration {
+	var d time.Duration
+	prevEnd := -1
+	for _, idx := range resetDurRe.FindAllStringSubmatchIndex(s, -1) {
+		start, end := idx[0], idx[1]
+		if start > 0 && start != prevEnd && isASCIIAlpha(s[start-1]) {
+			continue
+		}
+		if end < len(s) && isASCIIAlpha(s[end]) {
+			continue
+		}
+		v, _ := strconv.Atoi(s[idx[2]:idx[3]])
+		unit := map[byte]time.Duration{'d': 24 * time.Hour, 'h': time.Hour, 'm': time.Minute, 's': time.Second}[strings.ToLower(s[idx[4]:idx[5]])[0]]
+		d += time.Duration(v) * unit
+		prevEnd = end
+	}
+	return d
+}
+
 // resetTime reads when a usage limit resets from the line an agent stopped
 // on: "resets 3:45pm (Asia/Shanghai)", "resets Mon 12:00am", "try again at
 // Apr 13th, 2026 12:46 AM", "try again at 20 Aug 2026, 16:29", "try again in
-// 2 hours 15 minutes", "…limit reached|1749470400". A time without a zone is
-// the hub's local time.
+// 2 hours 15 minutes", "可于 11:02 UTC (in 3h15m)", "…limit reached|1749470400".
+// A time without a zone is the hub's local time.
 func resetTime(line string, now time.Time) (time.Time, bool) {
 	if m := resetUnixRe.FindStringSubmatch(line); m != nil {
 		sec, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(sec, 0), true
 	}
-	if m := resetInRe.FindStringSubmatch(line); m != nil {
-		var d time.Duration
-		for _, p := range resetDurRe.FindAllStringSubmatch(m[1], -1) {
-			v, _ := strconv.Atoi(p[1])
-			unit := map[byte]time.Duration{'d': 24 * time.Hour, 'h': time.Hour, 'm': time.Minute, 's': time.Second}[strings.ToLower(p[2])[0]]
-			d += time.Duration(v) * unit
+	for _, m := range resetInRe.FindAllStringSubmatch(line, -1) {
+		dur := m[1]
+		if dur == "" {
+			dur = m[2]
 		}
-		return now.Add(d), d > 0
+		if d := parseResetDuration(dur); d > 0 {
+			return now.Add(d), true
+		}
 	}
 	m := resetAtRe.FindStringSubmatch(line)
 	if m == nil {
@@ -349,7 +371,11 @@ func resetTime(line string, now time.Time) (time.Time, bool) {
 	}
 	rest, loc := m[1], now.Location()
 	if z := resetZoneRe.FindStringSubmatch(rest); z != nil {
-		if l, err := time.LoadLocation(z[1]); err == nil {
+		zone := z[1]
+		if zone == "" {
+			zone = z[2]
+		}
+		if l, err := time.LoadLocation(zone); err == nil {
 			loc = l
 		}
 		rest = strings.Replace(rest, z[0], " ", 1)

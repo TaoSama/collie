@@ -25,9 +25,18 @@ func TestClassifyStop(t *testing.T) {
 		{"You've hit your usage limit. Upgrade to Pro or try again at 3:05 PM.", stopQuota},
 		{"Claude AI usage limit reached|1749470400", stopQuota},
 		{"API Error: 401 {\"type\":\"authentication_error\"}", stopHandOff},
+		{"API Error: {\"type\":\"authentication_error\"}", stopHandOff},
 		{"Invalid API key · Please run /login", stopHandOff},
 		{"Your credit balance is too low to access the Anthropic API", stopHandOff},
 		{"API Error: 403 Request not allowed", stopHandOff},
+		{"∷ API Error: 409 当前请求与会话绑定的账号或路由不一致；该会话不允许切换账号。请使用有权访问原账号的 API key", stopHandOff},
+		{"API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use", stopHandOff},
+		{"API Error: 404 model not found", stopHandOff},
+		{"API Error: 407 Proxy Authentication Required", stopHandOff},
+		{"API Error: 422 Unprocessable Entity", stopHandOff},
+		{"API Error: 505 HTTP Version Not Supported", stopHandOff},
+		{"API Error: 408 Request Timeout", stopBlip},
+		{"∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)", stopQuota},
 	}
 	for _, c := range cases {
 		if !workerStopRe.MatchString(c.line) {
@@ -35,6 +44,15 @@ func TestClassifyStop(t *testing.T) {
 		}
 		if got := classifyStop(c.line); got != c.want {
 			t.Errorf("%q: got %d, want %d", c.line, got, c.want)
+		}
+	}
+	for _, line := range []string{
+		"User location is not supported for the API use",
+		"当前网络出口落在了该引擎不支持的地区",
+		"当前请求与会话绑定的账号或路由不一致；该会话不允许切换账号",
+	} {
+		if got := classifyStop(line); got != stopHandOff {
+			t.Errorf("%q: got %d, want stopHandOff", line, got)
 		}
 	}
 }
@@ -60,6 +78,13 @@ func TestResetTime(t *testing.T) {
 		{"Claude AI usage limit reached|1764140400", time.Unix(1764140400, 0)},
 		{"resets 9am (UTC)", time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)}, // 17:00 in Shanghai: still today
 		{"resets 5am (UTC)", time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)}, // 13:00 in Shanghai: tomorrow's
+		{"∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)", now.Add(3*time.Hour + 15*time.Minute)},
+		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 12:02 UTC（in 3h41m）", now.Add(3*time.Hour + 41*time.Minute)},
+		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 可于 03:02 UTC 后重试", time.Date(2026, 11, 27, 3, 2, 0, 0, time.UTC)},
+		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC 后重试", time.Date(2026, 11, 26, 11, 2, 0, 0, time.UTC)},
+		{"可于16:30后重试", at(11, 26, 16, 30)},
+		{"You've hit your usage limit (in workspace-1), resets 3:45pm", at(11, 26, 15, 45)},
+		{"You've hit your usage limit (in 2026), try again in 2 hours", now.Add(2 * time.Hour)},
 	}
 	for _, c := range cases {
 		got, ok := resetTime(c.line, now)
@@ -67,7 +92,12 @@ func TestResetTime(t *testing.T) {
 			t.Errorf("%q: got %v %v, want %v", c.line, got, ok, c.want)
 		}
 	}
-	for _, line := range []string{"API Error: 429 Too Many Requests", "usage limit reached, try again later"} {
+	for _, line := range []string{
+		"API Error: 429 Too Many Requests",
+		"usage limit reached, try again later",
+		"API Error: 429 Too Many Requests (in 2 months)",
+		"API Error: 429 Too Many Requests (in 500ms)",
+	} {
 		if got, ok := resetTime(line, now); ok {
 			t.Errorf("%q: no time in it, got %v", line, got)
 		}
@@ -149,6 +179,43 @@ func TestWorkerStoppedOnQuotaWaitsForReset(t *testing.T) {
 	sp2.workerStoppedLocked(w2, "API Error: 429 Too Many Requests", "", now)
 	if !w2.ResumeAt.Equal(now.Add(routerRetryWait[0])) || len(routerHeard(sp2)) != 0 {
 		t.Fatalf("429 without a reset: %v %q", w2.ResumeAt, routerHeard(sp2))
+	}
+	// Locked-account 429 with Chinese/parenthesized reset time waits for reset and alerts Router immediately.
+	base := time.Date(2026, 12, 7, 7, 47, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		line string
+		want time.Time
+	}{
+		{"∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)", base.Add(3*time.Hour + 15*time.Minute + resumeAfterReset)},
+		{"API Error: Request rejected (429) · 该会话绑定的账号当前额度不足 可于 03:02 UTC 后重试", time.Date(2026, 12, 8, 3, 2, 0, 0, time.UTC).Add(resumeAfterReset)},
+	} {
+		sp3, w3 := resumeTestSuper()
+		sp3.workerStoppedLocked(w3, tc.line, "", base)
+		if !w3.ResumeAt.Equal(tc.want) || w3.Resumed != 1 {
+			t.Fatalf("%q: plan %v resumed %d, want %v", tc.line, w3.ResumeAt, w3.Resumed, tc.want)
+		}
+		if heard := routerHeard(sp3); len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") || !strings.Contains(heard[0], "collie stop w1") {
+			t.Fatalf("%q: Router heard %q", tc.line, heard)
+		}
+	}
+}
+
+func TestWorkerStoppedOnDeterministicErrorsHandsOff(t *testing.T) {
+	for _, line := range []string{
+		"∷ API Error: 409 当前请求与会话绑定的账号或路由不一致；该会话不允许切换账号。请使用有权访问原账号的 API key",
+		"API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use",
+		"API Error: 404 model not found",
+		"API Error: 422 Unprocessable Entity",
+		"API Error: 505 HTTP Version Not Supported",
+	} {
+		sp, w := resumeTestSuper()
+		sp.workerStoppedLocked(w, line, "", time.Now())
+		if !w.ResumeAt.IsZero() || w.Resumed != 0 || w.recovery() != "error" {
+			t.Fatalf("%q: must not retry: resumeAt=%v resumed=%d recovery=%q", line, w.ResumeAt, w.Resumed, w.recovery())
+		}
+		if heard := routerHeard(sp); len(heard) != 1 || !strings.Contains(heard[0], "stopped on an error from its agent") {
+			t.Fatalf("%q: Router heard %q", line, heard)
+		}
 	}
 }
 
