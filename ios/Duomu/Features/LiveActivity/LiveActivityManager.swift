@@ -6,7 +6,9 @@ import ActivityKit
 
 /// Manages the ActivityKit Dynamic Island & Lock Screen Live Activity lifecycle:
 /// - Subscribes to iOS 17.2+ `pushToStartTokenUpdates` so Hub APNs can remotely start activities
-/// - Subscribes to active activity `pushTokenUpdates` so Hub APNs can remotely update states
+/// - Continuously observes `Activity.activityUpdates` for the entire app lifecycle so remotely
+///   started activities (including background wakeups) immediately register their `pushTokenUpdates`
+///   and clear Hub registration when ended or dismissed via `activityStateUpdates`
 /// - Always supplies `ActivityContent(state:staleDate:)` with the 7-minute freshness window
 /// - In foreground: starts, updates, or recreates activities approaching Apple's 8-hour cap
 /// - In background refresh: updates existing activities or ends idle ones (never promises background start)
@@ -16,7 +18,8 @@ final class LiveActivityManager: ObservableObject {
     @Published private(set) var areActivitiesEnabled: Bool = false
 
     private var pushToStartTask: Task<Void, Never>?
-    private var updateTokenTask: Task<Void, Never>?
+    private var activityUpdatesTask: Task<Void, Never>?
+    private var activityObservationTasks: [String: (tokenTask: Task<Void, Never>, stateTask: Task<Void, Never>)] = [:]
     private var lastStartedAt: Date?
 
     private let maxLifetimeBeforeRefresh: TimeInterval = 7.5 * 60 * 60
@@ -28,10 +31,19 @@ final class LiveActivityManager: ObservableObject {
         refreshAuthorizationStatus()
     }
 
+    deinit {
+        pushToStartTask?.cancel()
+        activityUpdatesTask?.cancel()
+        for entry in activityObservationTasks.values {
+            entry.tokenTask.cancel()
+            entry.stateTask.cancel()
+        }
+    }
+
     func refreshAuthorizationStatus() {
         #if canImport(ActivityKit) && os(iOS)
         areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
-        isActivityActive = !Activity<DuomuActivityAttributes>.activities.isEmpty
+        isActivityActive = Activity<DuomuActivityAttributes>.activities.contains(where: { $0.activityState == .active })
         #else
         areActivitiesEnabled = false
         isActivityActive = false
@@ -55,8 +67,20 @@ final class LiveActivityManager: ObservableObject {
             }
         }
 
-        if let existing = Activity<DuomuActivityAttributes>.activities.first {
-            observeUpdateToken(for: existing)
+        // Observe all existing activities immediately.
+        for existing in Activity<DuomuActivityAttributes>.activities {
+            observeActivity(existing)
+        }
+
+        // Continuously observe newly created activities, including remote APNs push-to-start wakeups.
+        activityUpdatesTask?.cancel()
+        activityUpdatesTask = Task { [weak self] in
+            for await activity in Activity<DuomuActivityAttributes>.activityUpdates {
+                if Task.isCancelled { break }
+                await MainActor.run {
+                    self?.observeActivity(activity)
+                }
+            }
         }
         #endif
     }
@@ -104,16 +128,18 @@ final class LiveActivityManager: ObservableObject {
         if let current = existingActivities.first {
             // End duplicate activities if any exist.
             for extra in existingActivities.dropFirst() {
+                stopObservingActivity(id: extra.id)
                 await extra.end(content, dismissalPolicy: .immediate)
             }
 
             let approachingCap = lastStartedAt.map { now.timeIntervalSince($0) >= maxLifetimeBeforeRefresh } ?? false
             if allowStartingNew && (approachingCap || current.activityState != .active) {
+                stopObservingActivity(id: current.id)
                 await current.end(content, dismissalPolicy: .immediate)
                 await startNewActivity(origin: origin, deviceId: deviceId, content: content)
             } else {
                 await current.update(content)
-                observeUpdateToken(for: current)
+                observeActivity(current)
                 isActivityActive = true
             }
         } else if allowStartingNew {
@@ -124,8 +150,9 @@ final class LiveActivityManager: ObservableObject {
 
     func endAll(immediate: Bool = true) async {
         #if canImport(ActivityKit) && os(iOS)
-        updateTokenTask?.cancel()
-        updateTokenTask = nil
+        for id in Array(activityObservationTasks.keys) {
+            stopObservingActivity(id: id)
+        }
         for activity in Activity<DuomuActivityAttributes>.activities {
             await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
         }
@@ -150,28 +177,30 @@ final class LiveActivityManager: ObservableObject {
             )
             lastStartedAt = Date()
             isActivityActive = true
-            observeUpdateToken(for: activity)
+            observeActivity(activity)
         } catch {
             // Fall back to local-only Live Activity when APNs push entitlement is unavailable
             // (for example on iOS Simulator or unsigned local builds).
             do {
-                _ = try Activity.request(
+                let activity = try Activity.request(
                     attributes: attributes,
                     content: content,
                     pushType: nil
                 )
                 lastStartedAt = Date()
                 isActivityActive = true
+                observeActivity(activity)
             } catch {
-                isActivityActive = !Activity<DuomuActivityAttributes>.activities.isEmpty
+                refreshAuthorizationStatus()
             }
         }
     }
 
-    private func observeUpdateToken(for activity: Activity<DuomuActivityAttributes>) {
-        updateTokenTask?.cancel()
-        updateTokenTask = Task { [weak self] in
-            let actId = activity.id
+    private func observeActivity(_ activity: Activity<DuomuActivityAttributes>) {
+        let actId = activity.id
+        guard activityObservationTasks[actId] == nil else { return }
+
+        let tokenTask = Task { [weak self] in
             if let existing = activity.pushToken {
                 await MainActor.run {
                     self?.onActivityUpdateToken?(existing.hexTokenString, actId)
@@ -185,6 +214,45 @@ final class LiveActivityManager: ObservableObject {
                 }
             }
         }
+
+        let stateTask = Task { [weak self] in
+            for await state in activity.activityStateUpdates {
+                if Task.isCancelled { break }
+                await MainActor.run {
+                    self?.handleActivityStateChange(activityId: actId, state: state)
+                }
+            }
+        }
+
+        activityObservationTasks[actId] = (tokenTask: tokenTask, stateTask: stateTask)
+        refreshAuthorizationStatus()
+    }
+
+    private func handleActivityStateChange(activityId: String, state: ActivityState) {
+        switch state {
+        case .active, .stale:
+            refreshAuthorizationStatus()
+        case .ended, .dismissed:
+            stopObservingActivity(id: activityId)
+            refreshAuthorizationStatus()
+            if let remaining = Activity<DuomuActivityAttributes>.activities.first(where: { $0.activityState == .active }) {
+                observeActivity(remaining)
+                if let token = remaining.pushToken {
+                    onActivityUpdateToken?(token.hexTokenString, remaining.id)
+                }
+            } else {
+                lastStartedAt = nil
+                onActivityUpdateToken?(nil, nil)
+            }
+        @unknown default:
+            refreshAuthorizationStatus()
+        }
+    }
+
+    private func stopObservingActivity(id: String) {
+        guard let tasks = activityObservationTasks.removeValue(forKey: id) else { return }
+        tasks.tokenTask.cancel()
+        tasks.stateTask.cancel()
     }
     #endif
 }

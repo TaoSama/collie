@@ -3,6 +3,7 @@ import DuomuCore
 
 /// Synchronizes iOS APNs tokens (standard alert device token, iOS 17.2+ ActivityKit push-to-start token,
 /// and active Live Activity push update token + activity ID) with the paired Hub's `/api/push/apns/*` endpoints.
+/// All network mutations are strictly serialized per pairing session by `APNsSyncCoordinator`.
 @MainActor
 final class APNsSyncManager: ObservableObject {
     @Published private(set) var deviceTokenHex: String?
@@ -11,95 +12,74 @@ final class APNsSyncManager: ObservableObject {
     @Published private(set) var activeActivityId: String?
     @Published private(set) var status: APNsSyncStatus = .idle
 
-    private var lastSubmittedPayload: APNsRegistrationPayload?
-    private var shouldClearActivityUpdate: Bool = false
+    private let coordinator = APNsSyncCoordinator()
 
     func updateDeviceToken(_ tokenHex: String) {
-        guard !tokenHex.isEmpty, tokenHex != deviceTokenHex else { return }
-        deviceTokenHex = tokenHex
+        let normalized = tokenHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty, normalized != deviceTokenHex else { return }
+        deviceTokenHex = normalized
+        Task { _ = await coordinator.updateDeviceToken(normalized) }
     }
 
     func updatePushToStartToken(_ tokenHex: String) {
-        guard !tokenHex.isEmpty, tokenHex != pushToStartTokenHex else { return }
-        pushToStartTokenHex = tokenHex
+        let normalized = tokenHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty, normalized != pushToStartTokenHex else { return }
+        pushToStartTokenHex = normalized
+        Task { _ = await coordinator.updatePushToStartToken(normalized) }
     }
 
     func updateActivityUpdateToken(_ tokenHex: String?, activityId: String?) {
-        let normalized = tokenHex?.isEmpty == true ? nil : tokenHex
-        let normalizedId = activityId?.isEmpty == true ? nil : activityId
-        if normalized == nil && activityUpdateTokenHex != nil {
-            shouldClearActivityUpdate = true
-        } else if normalized != nil {
-            shouldClearActivityUpdate = false
-        }
-        guard normalized != activityUpdateTokenHex || normalizedId != activeActivityId else { return }
-        activityUpdateTokenHex = normalized
+        let cleanToken = tokenHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedToken = (cleanToken?.isEmpty == true) ? nil : cleanToken
+        let cleanId = activityId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedId = (cleanId?.isEmpty == true) ? nil : cleanId
+
+        guard normalizedToken != activityUpdateTokenHex || normalizedId != activeActivityId else { return }
+        activityUpdateTokenHex = normalizedToken
         activeActivityId = normalizedId
+        Task { _ = await coordinator.updateActivityUpdateToken(normalizedToken, activityId: normalizedId) }
+    }
+
+    func beginNewSession() async {
+        await coordinator.beginNewSession()
+        let state = await coordinator.currentState()
+        apply(state)
     }
 
     func syncIfNeeded(
         credentials: HubCredentials?,
         transport: HubTransportProtocol,
-        enabled: Bool,
+        alertsEnabled: Bool,
         liveActivityEnabled: Bool,
         privacyLockscreen: Bool,
         force: Bool = false
     ) async {
-        guard let credentials else {
-            status = .idle
-            lastSubmittedPayload = nil
-            return
+        // Ensure latest local tokens are reflected in the coordinator before draining.
+        if let deviceTokenHex {
+            _ = await coordinator.updateDeviceToken(deviceTokenHex)
         }
-        guard enabled else {
-            await unregister(credentials: credentials, transport: transport)
-            return
+        if let pushToStartTokenHex {
+            _ = await coordinator.updatePushToStartToken(pushToStartTokenHex)
         }
-        let payload = APNsRegistrationPayload(
-            deviceToken: deviceTokenHex,
-            activityPushToStartToken: pushToStartTokenHex,
-            activityUpdateToken: activityUpdateTokenHex,
-            activityId: activeActivityId,
-            environment: .current,
-            bundleId: DuomuRuntimeConfig.mainBundleID,
-            privacyLockscreen: privacyLockscreen,
-            liveActivityEnabled: liveActivityEnabled,
-            alertsEnabled: enabled,
-            clearActivityUpdate: shouldClearActivityUpdate && activityUpdateTokenHex == nil
-        )
-        guard payload.hasAnyToken else {
-            return
-        }
-        if !force, payload == lastSubmittedPayload {
-            return
-        }
+        _ = await coordinator.updateActivityUpdateToken(activityUpdateTokenHex, activityId: activeActivityId)
 
-        status = .registering
-        do {
-            try await transport.registerAPNs(credentials, payload: payload)
-            lastSubmittedPayload = payload
-            shouldClearActivityUpdate = false
-            status = .registered(Date())
-        } catch let error as HubClientError where error.isNotFoundOrUnsupported {
-            status = .unsupportedOnHub
-        } catch {
-            status = .failed(error.localizedDescription)
-        }
+        let prefs = APNsSyncCoordinator.PreferencesSnapshot(
+            alertsEnabled: alertsEnabled,
+            liveActivityEnabled: liveActivityEnabled,
+            privacyLockscreen: privacyLockscreen
+        )
+        let state = await coordinator.sync(
+            credentials: credentials,
+            transport: transport,
+            preferences: prefs,
+            force: force
+        )
+        apply(state)
     }
 
-    func unregister(credentials: HubCredentials?, transport: HubTransportProtocol) async {
-        guard let credentials else {
-            lastSubmittedPayload = nil
-            status = .idle
-            return
-        }
-        do {
-            try await transport.unregisterAPNs(credentials, deviceToken: deviceTokenHex)
-        } catch {
-            // Best-effort cleanup on unpair / toggle off.
-        }
-        lastSubmittedPayload = nil
-        shouldClearActivityUpdate = false
-        status = .idle
+    func unregisterAndReset(credentials: HubCredentials?, transport: HubTransportProtocol) async {
+        let state = await coordinator.unregisterAndReset(credentials: credentials, transport: transport)
+        apply(state)
     }
 
     func sendTestPush(credentials: HubCredentials, transport: HubTransportProtocol) async -> APNsTestResult {
@@ -115,11 +95,11 @@ final class APNsSyncManager: ObservableObject {
         }
     }
 
-    func clearTokensOnUnpair() {
-        activityUpdateTokenHex = nil
-        activeActivityId = nil
-        shouldClearActivityUpdate = false
-        lastSubmittedPayload = nil
-        status = .idle
+    private func apply(_ snapshot: APNsSyncCoordinator.StateSnapshot) {
+        deviceTokenHex = snapshot.deviceTokenHex
+        pushToStartTokenHex = snapshot.pushToStartTokenHex
+        activityUpdateTokenHex = snapshot.activityUpdateTokenHex
+        activeActivityId = snapshot.activeActivityId
+        status = snapshot.status
     }
 }

@@ -17,7 +17,9 @@ struct MailboxTimelineProvider: AppIntentTimelineProvider {
             snapshot: SharedDashboardSnapshot(
                 dashboard: DemoHubClient().snapshot(),
                 origin: DemoHubClient.demoOrigin,
+                deviceId: DemoHubClient.demoCredentials.deviceId,
                 isDemoMode: true,
+                privacyLockscreen: true,
                 syncStatus: .synced,
                 savedAt: Date()
             )
@@ -103,7 +105,9 @@ private struct MailboxWidgetView: View {
     }
 
     private func accessoryRectangularView(dashboard: Dashboard, counts: CompanionStatusCounts) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let privacyLocked = entry.snapshot?.privacyLockscreen ?? true
+        let bodyText = MailboxPrivacy.accessoryBodyText(dashboard: dashboard, privacyLockscreen: privacyLocked)
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 WidgetPawMark(mainColor: .primary, accentColor: .primary, size: 12)
                 Text("Duomu")
@@ -113,14 +117,17 @@ private struct MailboxWidgetView: View {
                     .font(.caption2.weight(.semibold))
                     .monospacedDigit()
             }
-            if let first = dashboard.pending.first {
-                Text(ChoiceLabels.decisionHeadline(summary: first.summary, taskTitle: first.taskTitle, task: first.task))
+            if privacyLocked {
+                Text(bodyText)
                     .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
                     .lineLimit(2)
             } else {
-                Text("进行中 \(counts.inProgress) · 今日完成 \(counts.completedToday)")
+                Text(bodyText)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .privacySensitive()
             }
         }
     }
@@ -203,18 +210,27 @@ private struct MailboxWidgetView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
+                                    .privacySensitive()
                                 if !isCompact && !row.subtitle.isEmpty {
                                     Text(row.subtitle)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                        .privacySensitive()
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        if entry.configuration.showQuickAck, let ackId = row.decisionIdForAck {
-                            Button(intent: WidgetAcknowledgeIntent(decisionId: ackId)) {
+                        if entry.configuration.showQuickAck,
+                           let ackId = row.decisionIdForAck,
+                           let snapOrigin = entry.snapshot?.origin, !snapOrigin.isEmpty,
+                           let snapDeviceId = entry.snapshot?.deviceId, !snapDeviceId.isEmpty {
+                            Button(intent: WidgetAcknowledgeIntent(
+                                decisionId: ackId,
+                                expectedOrigin: snapOrigin,
+                                expectedDeviceId: snapDeviceId
+                            )) {
                                 Text("已看")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.primary)
