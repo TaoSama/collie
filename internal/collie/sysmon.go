@@ -28,18 +28,32 @@ const (
 	// verEvery: how often the agents' and herdr's versions are read again.
 	verEvery   = time.Hour
 	verTimeout = 5 * time.Second
+
+	// Blackbox: attach Top-N memory processes to samples when memory >= 85%.
+	blackboxMemPct      = 85.0
+	blackboxCritPct     = 92.0
+	blackboxDeltaPct    = 3.0
+	blackboxTopN        = 5
+	blackboxMinInterval = time.Minute
 )
 
+type sysProc struct {
+	PID  int    `json:"pid"`
+	Name string `json:"name"`
+	RSS  uint64 `json:"rss"`
+}
+
 type sysSample struct {
-	T         int64    `json:"t"` // unix seconds
-	CPU       *float64 `json:"cpu,omitempty"`
-	Load      *float64 `json:"load,omitempty"`
-	MemUsed   uint64   `json:"mem_used,omitempty"`
-	MemTotal  uint64   `json:"mem_total,omitempty"`
-	RX        *float64 `json:"rx,omitempty"` // bytes per second
-	TX        *float64 `json:"tx,omitempty"`
-	DiskUsed  uint64   `json:"disk_used,omitempty"`
-	DiskTotal uint64   `json:"disk_total,omitempty"`
+	T         int64     `json:"t"` // unix seconds
+	CPU       *float64  `json:"cpu,omitempty"`
+	Load      *float64  `json:"load,omitempty"`
+	MemUsed   uint64    `json:"mem_used,omitempty"`
+	MemTotal  uint64    `json:"mem_total,omitempty"`
+	RX        *float64  `json:"rx,omitempty"` // bytes per second
+	TX        *float64  `json:"tx,omitempty"`
+	DiskUsed  uint64    `json:"disk_used,omitempty"`
+	DiskTotal uint64    `json:"disk_total,omitempty"`
+	TopMem    []sysProc `json:"top_mem,omitempty"`
 }
 
 type sysDisk struct {
@@ -72,17 +86,25 @@ type sysProbe interface {
 	sample(s *sysSample) []sysDisk
 }
 
+// topMemProbe is optionally implemented by sysProbe to capture the Top-N
+// resident memory processes when memory crosses blackboxMemPct.
+type topMemProbe interface {
+	topMem(limit int) []sysProc
+}
+
 type sysMonitor struct {
 	home    string
 	probe   sysProbe
 	meter   *tokenMeter
 	memSnap *memSnapshotter
 
-	mu       sync.Mutex
-	sysinfo  sysInfo
-	ring     []sysSample
-	disks    []sysDisk
-	versions map[string]string
+	mu        sync.Mutex
+	sysinfo   sysInfo
+	ring      []sysSample
+	disks     []sysDisk
+	versions  map[string]string
+	lastBBAt  time.Time
+	lastBBPct float64
 }
 
 func (m *sysMonitor) enableMemSnapshots(collieHome, role string) {
@@ -120,7 +142,10 @@ func (m *sysMonitor) run(ctx context.Context) {
 func (m *sysMonitor) tick(at time.Time) {
 	s := sysSample{T: at.Unix()}
 	disks := m.probe.sample(&s)
-	m.meter.scan(at)
+	m.maybeAttachBlackbox(at, &s)
+	if m.meter != nil {
+		m.meter.scan(at)
+	}
 	m.mu.Lock()
 	m.disks = disks
 	m.ring = append(m.ring, s)
@@ -151,6 +176,43 @@ func (m *sysMonitor) latestSample(now time.Time) (sysSample, int, bool) {
 	return s, m.sysinfo.Cores, true
 }
 
+func (m *sysMonitor) maybeAttachBlackbox(at time.Time, s *sysSample) {
+	if s.MemTotal == 0 {
+		return
+	}
+	pct := float64(s.MemUsed) * 100 / float64(s.MemTotal)
+	m.mu.Lock()
+	if pct < blackboxMemPct {
+		if pct < blackboxMemPct-2 {
+			m.lastBBAt = time.Time{}
+			m.lastBBPct = 0
+		}
+		m.mu.Unlock()
+		return
+	}
+	should := m.lastBBAt.IsZero() ||
+		at.Sub(m.lastBBAt) >= blackboxMinInterval ||
+		(pct >= blackboxCritPct && m.lastBBPct < blackboxCritPct) ||
+		(m.lastBBPct > 0 && pct-m.lastBBPct >= blackboxDeltaPct)
+	m.mu.Unlock()
+	if !should {
+		return
+	}
+	tp, ok := m.probe.(topMemProbe)
+	if !ok {
+		return
+	}
+	procs := tp.topMem(blackboxTopN)
+	if len(procs) == 0 {
+		return
+	}
+	s.TopMem = procs
+	m.mu.Lock()
+	m.lastBBAt = at
+	m.lastBBPct = pct
+	m.mu.Unlock()
+}
+
 // report holds the samples after since (unix seconds; 0 for all).
 func (m *sysMonitor) report(since int64) sysReport {
 	m.mu.Lock()
@@ -161,7 +223,9 @@ func (m *sysMonitor) report(since int64) sysReport {
 		}
 	}
 	m.mu.Unlock()
-	r.Tokens = m.meter.report(time.Now())
+	if m.meter != nil {
+		r.Tokens = m.meter.report(time.Now())
+	}
 	if r.Samples == nil {
 		r.Samples = []sysSample{}
 	}

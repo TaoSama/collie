@@ -246,6 +246,26 @@ test("desktop falls back to compact text when items are absent", () => {
   assert.match(html, /Reset 12:00/);
 });
 
+test("renders section link button with data-hs-href alongside section sub-meta", () => {
+  const html = hs.render([{
+    id: "usage",
+    name: "订阅用量",
+    state: "ok",
+    status: {
+      items: [{ label: "今日", value: "240M" }],
+      sections: [{
+        title: "今日用量",
+        meta: "预计全天 ≈ 384M · 平时全天 360M",
+        link: { label: "查看明细", href: "#/devices/stats" },
+        rows: [{ label: "合计", value: "240M" }],
+      }],
+    },
+  }], { openId: "usage" });
+  assert.match(html, /class="hs-sec-link" data-hs-href="#\/devices\/stats"/);
+  assert.match(html, /查看明细/);
+  assert.match(html, /class="hs-sec-sub">预计全天 ≈ 384M · 平时全天 360M</);
+});
+
 test("Router header prioritizes paused delivery, its queue, and active workers", () => {
   const app = readAppSource();
   const summary = vm.runInNewContext(`

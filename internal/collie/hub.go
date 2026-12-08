@@ -48,7 +48,7 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		case r.URL.Path == "/api/file" && r.Header.Get("Sec-Fetch-Dest") == "document" && isHTMLFileRequest(r.URL.Query()):
 			h(w, r)
 			return
-		case r.URL.Path == fileDirectoryPath, r.URL.Path == "/api/dirs", r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", r.URL.Path == "/api/transcript", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == "/api/sysmon", r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
+		case r.URL.Path == fileDirectoryPath, r.URL.Path == "/api/dirs", r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", r.URL.Path == "/api/transcript", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == "/api/sysmon", r.URL.Path == tokenBucketsPath, r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
 			machine = r.URL.Query().Get("machine")
 			if r.URL.Path == "/api/update" {
 				// The hub already knows the latest release; a node that reaches
@@ -227,6 +227,16 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 				b = []byte(`{"asking":false}`)
 			}
 			b = suffixIDs(b, machine)
+			if (r.URL.Path == "/api/agents" || r.URL.Path == nodeLaunchAgentPath) && r.Method == http.MethodPost &&
+				(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted) {
+				var launched struct {
+					PaneID string `json:"pane_id"`
+				}
+				if json.Unmarshal(b, &launched) == nil && launched.PaneID != "" {
+					s.seen.attachDB(s.supDB())
+					s.seen.RecordStart(launched.PaneID, s.seen.clock())
+				}
+			}
 			if len(b) >= 1024 && resp.Header.Get("Content-Encoding") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 				var gzBuf bytes.Buffer
 				gz, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed)

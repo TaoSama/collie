@@ -24,11 +24,16 @@ collieApp.register(function* (shared) {
     if (shared.devTab !== "machines") {
       shared.machineDetail = null;
       shared.machineDisk.detach();
+      shared.machineMonitor?.detach?.();
     }
     (0, shared.markTab)("#dev-tabs", shared.devTab);
+    shared.syncStatsReturnButton?.();
     clearInterval(shared.devTimer);
     const body = (0, shared.$)("#devices-body");
-    if (shared.lastDevices && Date.now() - shared.lastDevicesAt < shared.DEVICE_PREVIEW_MS) {
+    if (shared.devTab === "stats") {
+      (0, shared.drawDevicesBody)(body, shared.DEV_VIEW.stats(shared.lastDevices), shared.lastDevices);
+      shared.maybeLoadStats?.("stats");
+    } else if (shared.lastDevices && Date.now() - shared.lastDevicesAt < shared.DEVICE_PREVIEW_MS) {
       (0, shared.drawDevicesBody)(body, shared.DEV_VIEW[shared.devTab](shared.lastDevices), shared.lastDevices);
     } else {
       (0, shared.drawDevicesBody)(body, `<div class="card"><p class="fv-note" role="status">${globalThis.CollieI18n?.t("dev.loading") ?? "正在读取设备…"}</p></div>`);

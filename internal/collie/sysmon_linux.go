@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 
 type linuxProbe struct {
 	root string // "/" outside tests
+	page uint64 // 0 uses os.Getpagesize()
 
 	cpuPrimed       bool
 	cpuBusy, cpuAll uint64
@@ -188,6 +190,55 @@ func (p *linuxProbe) disks() []sysDisk {
 		out = append(out, sysDisk{Mount: mount, Used: (st.Blocks - st.Bfree) * bs, Total: st.Blocks * bs})
 	}
 	return out
+}
+
+// topMem scans /proc/<pid>/{statm,comm} without spawning subprocesses and
+// returns the top resident-memory processes descending by RSS.
+func (p *linuxProbe) topMem(limit int) []sysProc {
+	if limit <= 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(p.root, "proc"))
+	if err != nil {
+		return nil
+	}
+	page := p.page
+	if page == 0 {
+		page = uint64(os.Getpagesize())
+	}
+	var procs []sysProc
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		f := strings.Fields(p.read(filepath.Join("proc", e.Name(), "statm")))
+		if len(f) < 2 {
+			continue
+		}
+		pages, err := strconv.ParseUint(f[1], 10, 64)
+		if err != nil || pages == 0 {
+			continue
+		}
+		name := strings.TrimSpace(p.read(filepath.Join("proc", e.Name(), "comm")))
+		if name == "" {
+			name = e.Name()
+		}
+		procs = append(procs, sysProc{PID: pid, Name: name, RSS: pages * page})
+	}
+	sort.Slice(procs, func(i, j int) bool {
+		if procs[i].RSS != procs[j].RSS {
+			return procs[i].RSS > procs[j].RSS
+		}
+		return procs[i].PID < procs[j].PID
+	})
+	if len(procs) > limit {
+		procs = procs[:limit]
+	}
+	return procs
 }
 
 // unescapeMount undoes mountinfo's octal escapes (\040 for a space).

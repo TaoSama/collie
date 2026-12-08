@@ -197,3 +197,29 @@ test("legacy #/auto/{inbox,memory?file=...,hooks/...} deep links select their ta
   assert.equal(shared.autoTab, "hooks");
   assert.equal(storeData.get("autoTab"), "hooks");
 });
+
+test("#/devices/stats deep link selects stats, and drawer jump preserves saved devTab", () => {
+  const { shared, calls, storeData, navigate } = navigationFixture({
+    autoTab: "inbox",
+    devTab: "machines",
+  });
+
+  // Jump from header drawer should not overwrite stored devTab ("machines")
+  shared.statsFromDrawer = true;
+  navigate("#/devices/stats");
+  assert.equal(shared.view, "devices");
+  assert.equal(shared.devTab, "stats");
+  assert.equal(shared.statsFromDrawer, true);
+  assert.equal(storeData.get("devTab"), "machines");
+  assert.deepEqual(calls.openDevices, ["stats"]);
+
+  // Returning to bare #/devices restores the user's saved tab ("machines")
+  navigate("#/devices");
+  assert.equal(shared.devTab, "machines");
+  assert.equal(shared.statsFromDrawer, false);
+
+  // Direct #/devices/stats navigation persists devTab = "stats"
+  navigate("#/devices/stats");
+  assert.equal(shared.devTab, "stats");
+  assert.equal(storeData.get("devTab"), "stats");
+});

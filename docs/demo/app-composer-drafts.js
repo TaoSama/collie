@@ -22,7 +22,7 @@ collieApp.register(function* (shared) {
     get bindComposer() { return bindComposer; },
   };
 
-  function withLocalFiles(text, files) {
+  function withLocalFiles(text, files, preserve = false) {
     if (!files.length) return { text, local: [] };
     const local = [];
     const ps = files.map((f) => {
@@ -35,15 +35,16 @@ collieApp.register(function* (shared) {
       }
       return p;
     });
-    return { text: attachText(text, ps), local };
+    return { text: attachText(text, ps, preserve), local };
   }
   const forgetLocal = (ps) => ps.forEach((p) => { shared.thumbs.delete(p); shared.thumbMeta.delete(p); });
-  const attachText = (text, paths) => (text.trim() ? text.trim() + "\n\n" : "") + "附件：\n" + paths.join("\n");
-  async function withFiles(fileBox, files, text, owner) {
+  const attachText = (text, paths, preserve = false) =>
+    (text.trim() ? (preserve ? text : text.trim()) + "\n\n" : "") + "附件：\n" + paths.join("\n");
+  async function withFiles(fileBox, files, text, owner, preserve = false) {
     if (!files.length) return text;
     await fileBox.ready(files, owner);
     if (files.some((f) => f.err)) throw new Error(globalThis.CollieI18n?.t("pane.filesFailed") ?? "有文件没传上去，点 ↻ 重传或移除后再发");
-    return attachText(text, files.map((f) => f.path));
+    return attachText(text, files.map((f) => f.path), preserve);
   }
   // Bare image paths also get thumbnails. Markdown links keep their own
   // machine scope and are opened through the link.
@@ -160,7 +161,10 @@ collieApp.register(function* (shared) {
   }
   const fileSnapshot = ({ file, name, size, path }) => ({ file, name, size, path });
   const snapshotDraft = (draft) => ({
-    text: draft.text, reply: draft.reply, quotes: draft.quotes.map((q) => ({ ...q })), files: draft.files.map((f) => ({
+    text: draft.text, reply: draft.reply,
+    quotes: draft.quotes.map((q) => ({ ...q })),
+    pastes: (draft.pastes || []).map((p) => ({ id: p.id, text: p.text })),
+    files: draft.files.map((f) => ({
       ...fileSnapshot(f), id: f.id, stamp: f.stamp, err: f.err, edits: f.edits, orig: f.orig && fileSnapshot(f.orig),
     })),
   });
@@ -180,14 +184,20 @@ collieApp.register(function* (shared) {
       fileBox?.draw();
       onSelect?.(draft);
       quoteBox.draw(draft);
+      pasteBox?.draw(draft);
     };
+    const draftDiffers = (a, b) => a.text !== b.text || !sameDraftReply(a.reply, b.reply) ||
+      draftFilesDiffer(a.files, b.files) || draftStorage.draftQuotesDiffer(a.quotes, b.quotes) ||
+      draftStorage.draftPastesDiffer(a.pastes || [], b.pastes || []);
     const apply = (draft, record, resume) => {
       const filesChanged = draftFilesDiffer(draft.files, record.files);
       const quotes = record.quotes || [], quotesChanged = draftStorage.draftQuotesDiffer(draft.quotes, quotes);
-      const changed = draft.text !== record.text || !sameDraftReply(draft.reply, record.reply) || filesChanged || quotesChanged;
+      const pastes = record.pastes || [], pastesChanged = draftStorage.draftPastesDiffer(draft.pastes || [], pastes);
+      const changed = draft.text !== record.text || !sameDraftReply(draft.reply, record.reply) || filesChanged || quotesChanged || pastesChanged;
       draft.text = record.text;
       draft.reply = record.reply;
       if (quotesChanged) draft.quotes = quotes;
+      if (pastesChanged) draft.pastes = pastes;
       if (filesChanged) fileBox?.restore(draft, record.files, resume);
       draft.baseline = snapshotDraft(draft);
       if (changed) draw(draft);
@@ -195,18 +205,21 @@ collieApp.register(function* (shared) {
     };
     const save = (draft) => {
       if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
-      const before = draft.baseline, next = snapshotDraft(draft);
-      const filesChanged = draftFilesDiffer(before.files, next.files);
-      const quotesChanged = draftStorage.draftQuotesDiffer(before.quotes, next.quotes);
-      if (draftsSignedOut || draft.revoked ||
-          (!filesChanged && !quotesChanged && before.text === next.text && before.reply === next.reply)) return draft.writing;
+      const compare = draft.inFlight ? draft.queued : draft.baseline;
+      const next = snapshotDraft(draft);
+      if (draftsSignedOut || draft.revoked || !draftDiffers(compare, next)) return draft.writing;
       const version = ++draft.version, sessionPromise = draftSession;
-      draft.baseline = next;
+      draft.queued = next;
+      draft.inFlight++;
       draft.writing = draft.writing.then(async () => {
         const session = await sessionPromise;
         if (session == null || draft.revoked) return;
+        const before = draft.baseline;
+        const filesChanged = draftFilesDiffer(before.files, next.files);
         const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged);
         if (!record || draft.revoked) return;
+        draft.saveFailed = false;
+        draft.baseline = next;
         if (draftStorage.hasDraft(record)) {
           draftIndex.set(draft.key, draftStorage.draftMeta({ ...record, key: draft.key, at: Date.now() }));
         } else draftIndex.delete(draft.key);
@@ -214,13 +227,22 @@ collieApp.register(function* (shared) {
         else if (draft.pending) draft.needsSync = true;
         (0, shared.notifyDraftChange)(draft.key);
         if (filesChanged && next.files.length || !draftStorage.hasDraft(before)) scheduleDraftPrune(draft.key);
-      }).catch((err) => console.warn("saving draft:", err));
+      }).catch((err) => {
+        draft.saveFailed = true;
+        console.warn("saving draft:", err);
+      }).finally(() => {
+        draft.inFlight--;
+      });
       return draft.writing;
     };
     const reload = (draft, resume = false) => {
       const version = draft.version;
       const ready = draft.writing.then(async () => {
         await legacyDrafts;
+        if (draft.saveFailed && !draft.revoked && draftDiffers(draft.baseline, snapshotDraft(draft))) {
+          await save(draft);
+          return;
+        }
         const record = await draftStorage.getDraft(draft.key);
         if (draft.pending) { draft.needsSync = true; return; }
         if (version !== draft.version || draft.revoked || (!record && resume)) return;
@@ -234,8 +256,9 @@ collieApp.register(function* (shared) {
       const key = keyOf(id, node);
       if (!drafts.has(key)) {
         const draft = {
-          key, machine: node, hub: (0, shared.hubOf)(node), text: active ? "" : input.value, reply: null, files: [], quotes: [],
+          key, machine: node, hub: (0, shared.hubOf)(node), text: active ? "" : input.value, reply: null, files: [], quotes: [], pastes: [],
           restored: "", pending: 0, last: Promise.resolve(), writing: Promise.resolve(), submits: 0, version: 0,
+          inFlight: 0, queued: null, saveFailed: false,
         };
         draft.baseline = snapshotDraft(draft);
         drafts.set(key, draft);
@@ -273,6 +296,11 @@ collieApp.register(function* (shared) {
       name: () => (0, shared.describeFeedback)((0, shared.feedbackContext)(form))?.name || (globalThis.CollieI18n?.t("pane.currentSession") ?? "当前会话"),
       changed: shared.drawFeedback, save, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
     });
+    const pasteBox = globalThis.colliePasteCards?.bindDraft(form, input, selectDraft, {
+      save,
+      grow: shared.grow,
+      newID: () => draftStorage.newID(),
+    });
     form._quoteDrafts = () => drafts.values();
     form._revealQuote = quoteBox.reveal;
     form._refreshQuotes = (draft, focus) => {
@@ -291,8 +319,8 @@ collieApp.register(function* (shared) {
     form._draftInfo = (id, node) => {
       const key = keyOf(id, node), draft = drafts.get(key);
       const stored = draftIndex.get(key);
-      const text = !!draft?.text.trim() || !!stored?.text;
-      return { text, any: text || !!draft?.reply || !!draft?.files.length || !!draft?.quotes.length || !!stored };
+      const text = !!draft?.text.trim() || !!draft?.pastes?.some((p) => p.text?.trim()) || !!stored?.text;
+      return { text, any: text || !!draft?.reply || !!draft?.files.length || !!draft?.quotes.length || !!draft?.pastes?.length || !!stored };
     };
     form._appendShare = async (text, files, node) => {
       const draft = selectDraft();
@@ -324,7 +352,7 @@ collieApp.register(function* (shared) {
     };
     const inflightFiles = new Set();
     form._hasDraft = () => [...drafts.values()].some((draft) =>
-      (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length);
+      (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length || draft.pastes?.length);
     form._activeFiles = () => [...(active?.files || []), ...inflightFiles];
     if (slashOf) input._slashPrefetch = (0, shared.bindSlash)(input, slashOf);
     input.addEventListener("input", () => {
@@ -339,37 +367,49 @@ collieApp.register(function* (shared) {
     });
     // Show the message at once, then wait for earlier sends to this destination
     // and for these files. Only the same draft can take a failed message back.
-    const queue = (owner, text, files, restore, quotes = []) => {
+    const restoreDraft = (owner, text, files, quotes, pastes) => {
+      if (owner.revoked) return;
+      const value = owner === active ? input.value : owner.text;
+      const head = value.startsWith(owner.restored) ? owner.restored : "";
+      const tail = value.slice(head.length).replace(/^\n/, "");
+      owner.restored = head ? (text ? head + "\n" + text : head) : text;
+      owner.text = owner.restored ? (tail.trim() ? owner.restored + "\n" + tail : owner.restored) : value;
+      owner.files = files.concat(owner.files);
+      owner.quotes = quotes.concat(owner.quotes);
+      owner.pastes = pastes.concat(owner.pastes || []);
+      if (owner === active) {
+        input.value = owner.text;
+        (0, shared.grow)(input);
+        fileBox?.draw();
+        quoteBox.draw(owner);
+        pasteBox?.draw(owner);
+      }
+      const saved = save(owner);
+      if (quotes.length) (0, shared.drawFeedback)();
+      return saved;
+    };
+    const queue = (owner, text, files, restore, quotes = [], pastes = []) => {
       for (const f of files) inflightFiles.add(f);
-      const message = shared.fileQuotes.format(quotes, text);
-      const ready = owner.last.then(() => withFiles(fileBox, files, message, owner));
-      const shown = withLocalFiles(message, files);
+      const hasPastes = pastes.length > 0;
+      const bodyText = globalThis.colliePasteCards ? globalThis.colliePasteCards.format(pastes, text) : text;
+      const message = shared.fileQuotes.format(quotes, bodyText, { preserveExtra: hasPastes });
+      const ready = owner.last.then(() => withFiles(fileBox, files, message, owner, hasPastes));
+      const shown = withLocalFiles(message, files, hasPastes);
       const deliver = async () => {
-        const sent = send(shown.text, ready, owner, files.length > 0);
-        save(owner);
+        const sent = send(shown.text, ready, owner, files.length > 0, hasPastes);
+        if (!hasPastes) save(owner);
         return sent;
       };
       owner.pending++;
-      owner.last = Promise.all([ready, deliver()]).then(() => {
-        if (files.length) files.forEach(fileBox.release);
-      }, (err) => {
-        if (restore && !owner.revoked) {
-          const value = owner === active ? input.value : owner.text;
-          const head = value.startsWith(owner.restored) ? owner.restored : "";
-          const tail = value.slice(head.length).replace(/^\n/, "");
-          owner.restored = head ? head + "\n" + text : text;
-          owner.text = tail.trim() ? owner.restored + "\n" + tail : owner.restored;
-          owner.files = files.concat(owner.files);
-          owner.quotes = quotes.concat(owner.quotes);
-          if (owner === active) {
-            input.value = owner.text;
-            (0, shared.grow)(input);
-            fileBox?.draw();
-            quoteBox.draw(owner);
-          }
-          save(owner);
-          if (quotes.length) (0, shared.drawFeedback)();
+      owner.last = Promise.all([ready, deliver()]).then(async ([, sent]) => {
+        if (restore && hasPastes && sent?.receipt?.state === "failed") {
+          await restoreDraft(owner, text, files, quotes, pastes);
+          return;
         }
+        if (hasPastes) await save(owner);
+        if (files.length) files.forEach(fileBox.release);
+      }, async (err) => {
+        if (restore) await restoreDraft(owner, text, files, quotes, pastes);
         (0, shared.toast)(err.message, "attn");
       }).finally(() => {
         for (const f of files) inflightFiles.delete(f);
@@ -395,24 +435,29 @@ collieApp.register(function* (shared) {
         try { while (owner.loading) await owner.loading; } finally { awaitingSubmit = false; }
         if (active !== owner || draftsSignedOut || owner.revoked) return;
         if (text !== input.value || draftFilesDiffer(before.files, owner.files) ||
-            !sameDraftReply(before.reply, owner.reply) || draftStorage.draftQuotesDiffer(before.quotes, owner.quotes)) {
+            !sameDraftReply(before.reply, owner.reply) || draftStorage.draftQuotesDiffer(before.quotes, owner.quotes) ||
+            draftStorage.draftPastesDiffer(before.pastes || [], owner.pastes || [])) {
           (0, shared.toast)(globalThis.CollieI18n?.t("pane.draftUpdated") ?? "草稿已更新，请确认后再发");
           return;
         }
       }
       if (active !== owner || draftsSignedOut || owner.revoked) return;
-      const text = input.value, files = owner.files, quotes = owner.quotes;
-      if (!text.trim() && !files.length && !quotes.length) { onEmpty?.(); return; }
+      const text = input.value, files = owner.files, quotes = owner.quotes, pastes = owner.pastes || [];
+      const hasPasteText = pastes.some((p) => p.text.trim());
+      if (!text.trim() && !hasPasteText && !files.length && !quotes.length) { onEmpty?.(); return; }
       owner.submits++;
       input.value = owner.text = owner.restored = "";
       owner.files = [];
       owner.quotes = [];
-      save(owner);
+      owner.pastes = [];
+      pasteBox?.resetExpanded?.();
+      if (!pastes.length) save(owner);
       (0, shared.grow)(input);
       fileBox?.draw();
       quoteBox.draw(owner);
+      pasteBox?.draw(owner);
       if (quotes.length) (0, shared.drawFeedback)();
-      return queue(owner, text, files, true, quotes);
+      return queue(owner, text, files, true, quotes, pastes);
     });
   }
 

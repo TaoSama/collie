@@ -324,24 +324,39 @@ func formatGuardReason(s HostResourceSample, memLvl, loadLvl guardLevel) string 
 	return strings.Join(parts, "；")
 }
 
-func (m *machineResourceState) recordSample(sample HostResourceSample, now time.Time, warnPctEnv string) (prevLevel, newLevel guardLevel, changed bool) {
-	prevLevel = m.level
+func (m *machineResourceState) resetExpired() {
+	m.valid = false
+	m.fetchedAt = time.Time{}
+	m.lastSampledAt = time.Time{}
+	m.memDim.resetAll()
+	m.loadDim.resetAll()
+	m.level = guardLevelNormal
+	m.reason = ""
+}
+
+func (m *machineResourceState) recordSample(sample HostResourceSample, now time.Time, warnPctEnv string, staleTTL time.Duration) (prevLevel, newLevel guardLevel, changed bool) {
 	m.lastAttemptAt = now
+	if !m.fetchedAt.IsZero() && now.Sub(m.fetchedAt) > staleTTL {
+		m.resetExpired()
+	}
+	prevLevel = m.level
 	if !sample.SampledAt.IsZero() && !m.lastSampledAt.IsZero() && !sample.SampledAt.After(m.lastSampledAt) {
+		return prevLevel, m.level, false
+	}
+	var age time.Duration
+	if sample.SampleAgeMs > 0 {
+		age = time.Duration(sample.SampleAgeMs) * time.Millisecond
+	}
+	if age > staleTTL {
+		m.resetExpired()
 		return prevLevel, m.level, false
 	}
 	m.sample = sample
 	m.valid = sample.TotalBytes > 0
 	if !sample.SampledAt.IsZero() {
 		m.lastSampledAt = sample.SampledAt
-		if sample.SampledAt.Before(now) {
-			m.fetchedAt = sample.SampledAt
-		} else {
-			m.fetchedAt = now
-		}
-	} else {
-		m.fetchedAt = now
 	}
+	m.fetchedAt = now.Add(-age)
 	th, ok := calcMemThresholds(sample.TotalBytes, warnPctEnv)
 	if !ok {
 		return prevLevel, m.level, false
@@ -364,12 +379,7 @@ func (m *machineResourceState) recordSampleFailure(now time.Time, staleTTL time.
 	m.memDim.resetPending()
 	m.loadDim.resetPending()
 	if m.fetchedAt.IsZero() || now.Sub(m.fetchedAt) > staleTTL {
-		m.valid = false
-		m.lastSampledAt = time.Time{}
-		m.memDim.resetAll()
-		m.loadDim.resetAll()
-		m.level = guardLevelNormal
-		m.reason = ""
+		m.resetExpired()
 	}
 }
 

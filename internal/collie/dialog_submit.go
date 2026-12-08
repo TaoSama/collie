@@ -14,8 +14,10 @@ import (
 type dialogSelection struct {
 	Sig          string `json:"sig,omitempty"`
 	Choice       string `json:"choice"`
+	NoUnfold     bool   `json:"no_unfold,omitempty"`
 	decisionID   string
 	reportWorker *Worker
+	beforeSend   func() error
 }
 
 type dialogPick struct {
@@ -66,7 +68,15 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 		g.mu.Unlock()
 	}()
 
-	screen, err := s.herdr.ReadAsk(ctx, pane)
+	var screen string
+	var err error
+	if selection.NoUnfold {
+		var res ReadResult
+		res, err = s.herdr.Read(ctx, pane, "detection", "text", 0)
+		screen = res.Text
+	} else {
+		screen, err = s.herdr.ReadAsk(ctx, pane)
+	}
 	if notFound(err) {
 		return dialogPick{}, errNotAsking
 	}
@@ -89,6 +99,11 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	c, ok := selection.pick(a)
 	if !ok {
 		return dialogPick{}, noChoiceError{choiceLabels(a)}
+	}
+	if selection.beforeSend != nil {
+		if err := selection.beforeSend(); err != nil {
+			return dialogPick{}, err
+		}
 	}
 	// If the response is lost after writing, the same screen may still be visible.
 	err = s.herdr.chooseDialog(ctx, pane, c)
@@ -120,11 +135,13 @@ func (d dialogSelection) pick(a Approval) (Choice, bool) {
 	return picked, found
 }
 
-// submitPaneDialog keeps the read and write on the pane's machine. An older
-// node's missing route is the only case that falls back to routed herdr calls.
+// submitPaneDialog keeps the read and write on the pane's machine unless the
+// caller supplies a hub-side beforeSend gate that must run after the re-read
+// and right before sending keys (auto-approve). An older node's missing route
+// also falls back to routed herdr calls.
 func (s *Server) submitPaneDialog(ctx context.Context, pane string, selection dialogSelection) (dialogPick, error) {
 	local, machine := split(pane)
-	if machine != "" {
+	if machine != "" && selection.beforeSend == nil {
 		client, err := s.herdr.Client(machine)
 		if err != nil {
 			return dialogPick{}, err

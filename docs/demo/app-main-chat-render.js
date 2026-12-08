@@ -182,13 +182,14 @@ collieApp.register(function* (shared) {
     (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.CollieI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.CollieI18n?.t("collie.menuPause") ?? "暂停投递"));
 
     if (shared.view === "collie") (0, shared.renderTarget)();
-    const crewHTML = active.map((w) => {
-      const pane = (0, shared.liveWorkerPane)(w)?.pane_id;
-      const status = (0, shared.workerStatus)(w);
-      return `<a class="chip"${pane ? ` href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(shared.STATUS_LABEL[status] || "")}"></span>${(0, shared.esc)((0, shared.workerLabel)(w))}<span class="k">${(0, shared.esc)((0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : shared.KIND_LABEL[w.kind] || w.kind)}</span></a>`;
-    }).join("");
+    const crewHTML = (0, shared.crewStripHTML)(active);
     if (crewHTML !== prevCrew) {
+      const prevScrollLeft = crew.scrollLeft || 0;
+      const prevMax = Math.max(0, (crew.scrollWidth || 0) - (crew.clientWidth || 0));
+      const wasAtRightEdge = prevMax > 0 && (prevMax - prevScrollLeft) <= 2;
       crew.innerHTML = crew._html = crewHTML;
+      const nextMax = Math.max(0, (crew.scrollWidth || 0) - (crew.clientWidth || 0));
+      crew.scrollLeft = wasAtRightEdge ? nextMax : prevScrollLeft;
       syncCrewOverflow();
     }
     (0, shared.renderTaskPanel)();

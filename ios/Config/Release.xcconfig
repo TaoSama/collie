@@ -1,0 +1,5 @@
+#include "Base.xcconfig"
+
+APS_ENVIRONMENT = production
+DUOMU_DISPLAY_NAME = Duomu
+SWIFT_COMPILATION_MODE = wholemodule
