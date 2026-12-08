@@ -59,7 +59,7 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 		titlesHeld     = make(chan struct{}, 1)
 		titlesRelease  = make(chan struct{})
 		titlesRelOnce  sync.Once
-		rawAgentCalls  atomic.Int32
+		liveAgentCalls atomic.Int32
 	)
 	releaseWatch := func() { watchRelOnce.Do(func() { close(watchRelease) }) }
 	releaseTitles := func() { titlesRelOnce.Do(func() { close(titlesRelease) }) }
@@ -85,9 +85,6 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 	})
 
 	rawTunnelDial := pipeHerdrDial(func(method string) (any, *HerdrError) {
-		if method == "agent.list" {
-			rawAgentCalls.Add(1)
-		}
 		mu.Lock()
 		title, seq := paneTitle, compSeq
 		mu.Unlock()
@@ -147,6 +144,9 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"sessions": map[string]paneSession{}})
 		default:
+			if r.URL.Path == nodeListsPath && r.URL.Query().Get("method") == "agent.list" {
+				liveAgentCalls.Add(1)
+			}
 			nodeRoutes.ServeHTTP(w, r)
 		}
 	}))
@@ -296,8 +296,8 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 		t.Fatalf("Request C state = %+v, want idle + WorkspaceLabel=remote", stC)
 	}
 	assertRow("after Request C", 7, 1, 1)
-	if rawAgentCalls.Load() < 3 {
-		t.Fatalf("live raw agent.list calls = %d, want >= 3", rawAgentCalls.Load())
+	if liveAgentCalls.Load() < 3 {
+		t.Fatalf("live node agent.list calls = %d, want >= 3", liveAgentCalls.Load())
 	}
 
 	// 7. Releasing watch and advancing to round 8 proves subsequent watch frames strictly outrank live tiebreakers.

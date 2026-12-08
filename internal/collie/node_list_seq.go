@@ -16,30 +16,108 @@ const (
 )
 
 // nodeLists serves a source-ordered live list snapshot from a node over the
-// tunnel HTTP API, sharing the same local pane.list gate and monotonic sequence
+// tunnel HTTP API, sharing the same local list gate and monotonic sequence
 // counter as watchLists so hub can compare watch frames and live responses
 // strictly by node-side sampling order.
 func (s *Server) nodeLists(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("method") != "pane.list" {
+	switch r.URL.Query().Get("method") {
+	case "pane.list":
+		panes, _, sampleVer, _, err := s.herdr.PanesSnapshot(r.Context(), "")
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		if panes == nil {
+			panes = []Pane{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"panes": panes,
+			"seq":   sampleVer[""].Seq,
+		})
+	case "agent.list":
+		agents, agentSeq, err := s.herdr.sampleLocalAgents(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		if agents == nil {
+			agents = []Agent{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"agents": agents,
+			"seq":    agentSeq,
+		})
+	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported list method"})
-		return
 	}
-	panes, _, sampleVer, _, err := s.herdr.PanesSnapshot(r.Context(), "")
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	if panes == nil {
-		panes = []Pane{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"panes": panes,
-		"seq":   sampleVer[""].Seq,
-	})
 }
 
-func callNodePaneList(ctx context.Context, client *http.Client) (json.RawMessage, uint64, bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://node"+nodeListsPath+"?method=pane.list", nil)
+// sampleLocalAgents reads the node's local agent.list under the same local
+// list gate and monotonic sequence counter as pane.list, so every watch frame
+// and live /api/lists response on the node has a single linearizable order.
+func (h *Herdr) sampleLocalAgents(ctx context.Context) ([]Agent, uint64, error) {
+	mc, err := h.machine("")
+	if err != nil {
+		return nil, 0, err
+	}
+	release, err := mc.snap.acquirePaneGate(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer release()
+	seq := mc.snap.beginLivePaneList()
+	raw, err := mc.conn.call(ctx, "agent.list", nil)
+	if err != nil {
+		mc.snap.abortLivePaneList(seq)
+		return nil, 0, err
+	}
+	items, err := decodeListItems(raw, "agents", "agent.list")
+	if err != nil {
+		mc.snap.abortLivePaneList(seq)
+		return nil, 0, err
+	}
+	for i, it := range items {
+		var a map[string]any
+		if json.Unmarshal(it, &a) == nil && h.fixStatus(ctx, a) {
+			items[i], _ = json.Marshal(a)
+		}
+	}
+	wrapped, err := json.Marshal(map[string]any{"agents": items})
+	if err != nil {
+		mc.snap.abortLivePaneList(seq)
+		return nil, 0, err
+	}
+	var out struct {
+		Agents []Agent `json:"agents"`
+	}
+	if err := json.Unmarshal(wrapped, &out); err != nil {
+		mc.snap.abortLivePaneList(seq)
+		return nil, 0, err
+	}
+	names := map[string]string{}
+	located := map[agentLocation]string{}
+	h.mu.Lock()
+	for i := range out.Agents {
+		pane := out.Agents[i].PaneID
+		name := deref(out.Agents[i].Name)
+		if name == "" && h.named[pane] != "" {
+			name = h.named[pane]
+			out.Agents[i].Name = &name
+		}
+		if name != "" && pane != "" {
+			names[name] = pane
+			if cwd := deref(out.Agents[i].Cwd); cwd != "" && out.Agents[i].Agent != nil {
+				located[agentLocation{name, machineOf(pane), cwd}] = pane
+			}
+		}
+	}
+	h.names, h.located = names, located
+	h.mu.Unlock()
+	return out.Agents, seq, nil
+}
+
+func callNodeList(ctx context.Context, client *http.Client, method string) (json.RawMessage, uint64, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://node"+nodeListsPath+"?method="+method, nil)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -48,7 +126,7 @@ func callNodePaneList(ctx context.Context, client *http.Client) (json.RawMessage
 		return nil, 0, false, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || (method == "agent.list" && resp.StatusCode == http.StatusBadRequest) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, 0, true, nil
 	}
@@ -61,9 +139,9 @@ func callNodePaneList(ctx context.Context, client *http.Client) (json.RawMessage
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(body, &e) == nil && e.Error != "" {
-			return nil, 0, false, fmt.Errorf("node pane.list: %s", e.Error)
+			return nil, 0, false, fmt.Errorf("node %s: %s", method, e.Error)
 		}
-		return nil, 0, false, fmt.Errorf("node pane.list: HTTP %d", resp.StatusCode)
+		return nil, 0, false, fmt.Errorf("node %s: HTTP %d", method, resp.StatusCode)
 	}
 	var env struct {
 		Seq uint64 `json:"seq"`
@@ -110,11 +188,37 @@ func (s *listSnap) markNoNodeList() {
 	s.mu.Unlock()
 }
 
-// beginLiveAgentList stamps an uncached live agent.list query with the current
-// agent sequence floor and a monotonic per-attachment Live tiebreaker so
-// concurrent live agent reads sharing the same pane version are strictly
-// ordered against each other while remaining strictly older than any
-// subsequent watch frame with a higher node sequence.
+func (s *listSnap) markHasNodeLists() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.hasNodeLists = true
+	s.mu.Unlock()
+}
+
+func (s *listSnap) supportsNodeAgentList() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasNodeLists && !s.noNodeLists && !s.noNodeAgentLists
+}
+
+func (s *listSnap) markNoNodeAgentList() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.noNodeAgentLists = true
+	s.mu.Unlock()
+}
+
+// beginLiveAgentList stamps a fallback live agent.list query (legacy nodes
+// without /api/lists?method=agent.list or local queries) with a monotonic
+// sequence floor that survives watch cache clears, plus a Live tiebreaker so
+// fallback reads never fall behind committed watch versions.
 func (s *listSnap) beginLiveAgentList() (baseSeq, liveSub uint64) {
 	if s == nil {
 		return 0, 0
@@ -125,18 +229,41 @@ func (s *listSnap) beginLiveAgentList() (baseSeq, liveSub uint64) {
 	if s.lists != nil {
 		baseSeq = s.methodSeqLocked("agent.list")
 	} else {
-		baseSeq = s.maxNodeSeq
+		baseSeq = max(s.maxAgentSeq, s.maxNodeSeq, s.nextSeq)
 	}
 	return baseSeq, s.liveAgentSeq
 }
 
-// setForSeq stores a watch frame from connGen. When nodeSeq > 0, ordering is
-// governed per list by the node's monotonic sampling sequence so an older watch
-// frame cannot overwrite a newer live pane sample (or an agent entry evicted by
-// a newer pane change), while still letting newer workspace/agent samples
-// update preserved lists when a live pane.list advanced maxNodeSeq ahead of the
-// watch stream.
+func (s *listSnap) clearCacheLocked() {
+	s.lists = nil
+	s.methodAt = nil
+	s.methodSeq = nil
+	s.at = time.Time{}
+	s.seq = 0
+}
+
+func listsChangedMap(prev, next map[string]json.RawMessage) bool {
+	if len(next) != len(prev) {
+		return true
+	}
+	for k, v := range next {
+		if !bytes.Equal(v, prev[k]) {
+			return true
+		}
+	}
+	return false
+}
+
+// setForSeq stores a watch frame whose lists share nodeSeq.
 func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, nodeSeq uint64) (changed, accepted bool) {
+	return s.setForSeqs(connGen, lists, nodeSeq, 0)
+}
+
+// setForSeqs stores a watch frame from connGen. When nodeSeq > 0, pane and
+// workspace lists are ordered by nodeSeq while agent.list is ordered by
+// agentSeq (falling back to nodeSeq when omitted), so neither a delayed pane
+// sample nor a delayed agent sample can regress a newer live snapshot.
+func (s *listSnap) setForSeqs(connGen uint64, lists map[string]json.RawMessage, nodeSeq, agentSeq uint64) (changed, accepted bool) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -144,6 +271,9 @@ func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, n
 		return false, false
 	}
 	if lists != nil && nodeSeq > 0 {
+		if agentSeq == 0 {
+			agentSeq = nodeSeq
+		}
 		if nodeSeq < s.maxNodeSeq {
 			if s.lists == nil || s.at.IsZero() || time.Since(s.at) >= watchStale {
 				return false, false
@@ -156,7 +286,12 @@ func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, n
 			}
 			applied := 0
 			for k, v := range lists {
-				if nodeSeq < s.methodSeqLocked(k) {
+				inSeq, floor := nodeSeq, s.methodSeqLocked(k)
+				if k == "agent.list" {
+					inSeq = agentSeq
+					floor = max(floor, s.maxAgentSeq)
+				}
+				if inSeq < floor {
 					continue
 				}
 				applied++
@@ -165,7 +300,11 @@ func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, n
 				}
 				s.lists[k] = v
 				s.methodAt[k] = now
-				s.methodSeq[k] = nodeSeq
+				s.methodSeq[k] = inSeq
+				if k == "agent.list" {
+					s.maxAgentSeq = max(s.maxAgentSeq, inSeq)
+				}
+				s.nextSeq = max(s.nextSeq, inSeq)
 			}
 			if applied == 0 {
 				return false, false
@@ -173,27 +312,49 @@ func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, n
 			s.at = now
 			return changed, true
 		}
-		if nodeSeq > s.maxNodeSeq {
-			s.maxNodeSeq = nodeSeq
+		s.maxNodeSeq = max(s.maxNodeSeq, nodeSeq)
+		s.nextSeq = max(s.nextSeq, nodeSeq)
+		agentFloor := s.maxAgentSeq
+		if s.lists != nil {
+			agentFloor = max(agentFloor, s.methodSeqLocked("agent.list"))
 		}
-		if nodeSeq > s.nextSeq {
-			s.nextSeq = nodeSeq
-		}
-	}
-	changed = len(lists) != len(s.lists)
-	for k, v := range lists {
-		changed = changed || !bytes.Equal(v, s.lists[k])
-	}
-	s.lists, s.at = lists, now
-	s.methodAt = nil
-	s.methodSeq = nil
-	if lists != nil {
-		if nodeSeq > 0 {
-			s.seq = nodeSeq
+		nextLists := lists
+		var nextMethodAt map[string]time.Time
+		var nextMethodSeq map[string]uint64
+		if agentSeq < agentFloor {
+			nextLists = make(map[string]json.RawMessage, len(lists))
+			for k, v := range lists {
+				if k != "agent.list" {
+					nextLists[k] = v
+				}
+			}
+			nextMethodSeq = map[string]uint64{"agent.list": agentFloor}
+			if prevAgent, ok := s.lists["agent.list"]; ok && !s.at.IsZero() && time.Since(s.at) < watchStale {
+				nextLists["agent.list"] = prevAgent
+				prevAt := s.at
+				if t, ok := s.methodAt["agent.list"]; ok {
+					prevAt = t
+				}
+				nextMethodAt = map[string]time.Time{"agent.list": prevAt}
+			}
 		} else {
-			s.nextSeq++
-			s.seq = s.nextSeq
+			s.maxAgentSeq = max(s.maxAgentSeq, agentSeq)
+			s.nextSeq = max(s.nextSeq, agentSeq)
+			if agentSeq != nodeSeq {
+				nextMethodSeq = map[string]uint64{"agent.list": agentSeq}
+			}
 		}
+		changed = listsChangedMap(s.lists, nextLists)
+		s.lists, s.at, s.seq = nextLists, now, nodeSeq
+		s.methodAt, s.methodSeq = nextMethodAt, nextMethodSeq
+		return changed, true
+	}
+	changed = listsChangedMap(s.lists, lists)
+	s.lists, s.at = lists, now
+	s.methodAt, s.methodSeq = nil, nil
+	if lists != nil {
+		s.nextSeq++
+		s.seq = s.nextSeq
 	} else {
 		s.seq = 0
 	}
@@ -231,26 +392,19 @@ func paneListEquivalent(a, b json.RawMessage) bool {
 	return okA && okB && bytes.Equal(na, nb)
 }
 
-// reconcileLiveNodeSeq compares a live pane.list response stamped with nodeSeq
-// against watch frames already received for the same machine connection.
-//
-//   - If a strictly newer watch frame already arrived (nodeSeq < s.maxNodeSeq),
-//     the active watch stream stays intact and, when adoptFresh is true and the
-//     cached snapshot for method is fresh and newer, it is returned so the
-//     caller uses the newer state instead of committing an older live response.
-//   - If this live response is at least as new (nodeSeq >= s.maxNodeSeq),
-//     maxNodeSeq advances to nodeSeq and only the cached entry for method is
-//     updated (preserving still-fresh watch snapshots for other lists). When
-//     pane.list actually changed relative to the cached watch frame, cached
-//     agent.list is dropped so callers do not pair a newer pane status with an
-//     older agent completion_seq, while workspace.list stays cached.
+// reconcileLiveNodeSeq compares a live node-sequenced list response against
+// watch frames already received for the same machine connection.
 func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.RawMessage, sampledAt time.Time, adoptFresh bool) (newer json.RawMessage, newerAt time.Time, newerSeq uint64, superseded bool) {
 	if s == nil || nodeSeq == 0 {
 		return nil, time.Time{}, 0, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if nodeSeq < s.maxNodeSeq {
+	maxSeq := &s.maxNodeSeq
+	if method == "agent.list" {
+		maxSeq = &s.maxAgentSeq
+	}
+	if nodeSeq < *maxSeq {
 		if adoptFresh {
 			if rawCached, at, seq, fresh := s.entryLocked(method); fresh && seq > nodeSeq {
 				return rawCached, at, seq, true
@@ -258,17 +412,11 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.
 		}
 		return nil, time.Time{}, 0, false
 	}
-	s.maxNodeSeq = nodeSeq
-	if nodeSeq > s.nextSeq {
-		s.nextSeq = nodeSeq
-	}
+	*maxSeq = nodeSeq
+	s.nextSeq = max(s.nextSeq, nodeSeq)
 	if s.lists != nil {
 		if s.at.IsZero() || time.Since(s.at) >= watchStale {
-			s.lists = nil
-			s.methodAt = nil
-			s.methodSeq = nil
-			s.at = time.Time{}
-			s.seq = 0
+			s.clearCacheLocked()
 		} else if len(raw) > 0 {
 			if sampledAt.IsZero() {
 				sampledAt = time.Now()
@@ -284,9 +432,12 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.
 			if !same {
 				s.lists[method] = raw
 				if method == "pane.list" {
-					delete(s.lists, "agent.list")
-					delete(s.methodAt, "agent.list")
-					s.methodSeq["agent.list"] = nodeSeq
+					if nodeSeq > s.methodSeqLocked("agent.list") {
+						delete(s.lists, "agent.list")
+						delete(s.methodAt, "agent.list")
+						s.methodSeq["agent.list"] = nodeSeq
+					}
+					s.maxAgentSeq = max(s.maxAgentSeq, nodeSeq)
 				}
 			}
 			s.methodAt[method] = sampledAt
