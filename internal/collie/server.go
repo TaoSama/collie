@@ -52,6 +52,7 @@ type Server struct {
 	models           modelCache
 	aliases          aliasBook   // hub only: launcher aliases each computer has
 	sysmon           *sysMonitor // this computer's load and tokens; nil in tests
+	usage            *usageHub   // hub only: persisted token usage collector in metrics.db; nil in tests
 	wakes            paneWake    // streams to nudge when input reaches a pane
 	screens          screenMetaCache
 	resizer          paneResizer  // temporary PTY resizes for narrow screen-mode viewers
@@ -153,6 +154,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/commands", wrap(s.listCommands))
 	mux.Handle("GET /api/aliases", wrap(s.getAliases))
 	mux.Handle("GET /api/sysmon", wrap(s.getSysmon))
+	mux.Handle("GET "+tokenBucketsPath, wrap(s.getTokenBuckets))
 	mux.Handle("GET /api/sub-usage", wrap(s.getSubUsage))
 	mux.Handle("GET /api/sub-usage/inventory", wrap(s.getSubUsageInventory))
 	mux.Handle("GET /api/sub-usage/probe", wrap(s.getSubUsageProbe))

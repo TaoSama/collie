@@ -31,6 +31,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("POST "+diagnosticsPath, s.runDiagnostics)
 	api("GET "+diskScanPath, s.getDiskScan)
 	api("POST "+diskScanPath, s.startDiskScan)
+	api("GET "+usageTodayPath, s.getUsageToday)
+	api("GET "+usageSummaryPath, s.getUsageSummary)
 	api("GET /api/history", s.listHistory)
 	api("GET "+sessionLifecyclePath, s.listLifecycle)
 	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
