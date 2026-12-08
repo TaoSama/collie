@@ -473,10 +473,11 @@ type metricsHistoryResp struct {
 	System       sysInfo           `json:"system"`
 	Disks        []sysDisk         `json:"disks"`
 	Versions     map[string]string `json:"versions"`
-	Points       []metricsPoint    `json:"points"`
-	Blackbox     []metricsBlackbox `json:"blackbox"`
-	Watermarks   metricsWatermarks `json:"watermarks"`
-	Retention    metricsRetention  `json:"retention"`
+	Points         []metricsPoint    `json:"points"`
+	Blackbox       []metricsBlackbox `json:"blackbox"`
+	LatestBlackbox *metricsBlackbox  `json:"latest_blackbox,omitempty"`
+	Watermarks     metricsWatermarks `json:"watermarks"`
+	Retention      metricsRetention  `json:"retention"`
 }
 
 func (s *Server) getMetricsHistory(w http.ResponseWriter, r *http.Request) {
@@ -515,6 +516,13 @@ func (s *Server) getMetricsHistory(w http.ResponseWriter, r *http.Request) {
 		log.Printf("metrics: query blackbox %q: %v", id, err)
 		bb = []metricsBlackbox{}
 	}
+	var latestBB *metricsBlackbox
+	if len(bb) == 0 {
+		if recent, err := s.metrics.db.QueryBlackbox(r.Context(), id, 0, to, 1); err == nil && len(recent) > 0 {
+			snap := recent[len(recent)-1]
+			latestBB = &snap
+		}
+	}
 	lastAt, _ := s.metrics.db.LastSampleAt(r.Context(), id)
 
 	s.metrics.mu.RLock()
@@ -547,10 +555,11 @@ func (s *Server) getMetricsHistory(w http.ResponseWriter, r *http.Request) {
 		System:       st.System,
 		Disks:        disks,
 		Versions:     vers,
-		Points:       pts,
-		Blackbox:     bb,
-		Watermarks:   defaultMetricsWatermarks(),
-		Retention:    ret,
+		Points:         pts,
+		Blackbox:       bb,
+		LatestBlackbox: latestBB,
+		Watermarks:     defaultMetricsWatermarks(),
+		Retention:      ret,
 	})
 }
 
@@ -611,7 +620,11 @@ func (s *Server) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
 		tk, hasTk := s.metrics.tokens[id]
 		s.metrics.mu.RUnlock()
 
-		spark, err := s.metrics.db.QuerySeries(r.Context(), id, from1h, to, metricsOneMinStep)
+		sparkFrom, sparkTo := from1h, to
+		if !onlineMap[id] && lastT > 0 && lastT < from1h {
+			sparkFrom, sparkTo = lastT-3600, lastT
+		}
+		spark, err := s.metrics.db.QuerySeries(r.Context(), id, sparkFrom, sparkTo, metricsOneMinStep)
 		if err != nil {
 			spark = []metricsPoint{}
 		}

@@ -381,6 +381,9 @@ func TestMetricsHubCollectOfflineAndAPIs(t *testing.T) {
 	if len(hist.Points) < 2 || !hist.Points[len(hist.Points)-1].Gap {
 		t.Fatalf("expected pre-death point + trailing gap, got %+v", hist.Points)
 	}
+	if hist.Points[0].CPUMax == nil || *hist.Points[0].CPUMax < 88.4 || hist.Points[0].MemMax < 112<<30 {
+		t.Fatalf("expected aggregated bucket peaks (cpu_max/mem_max), got %+v", hist.Points[0])
+	}
 	if len(hist.Blackbox) != 1 || hist.Blackbox[0].Procs[0].Name != "agy" {
 		t.Fatalf("expected persisted blackbox top5 for offline machine, got %+v", hist.Blackbox)
 	}
@@ -388,7 +391,22 @@ func TestMetricsHubCollectOfflineAndAPIs(t *testing.T) {
 		t.Fatalf("unexpected watermarks: %+v", hist.Watermarks)
 	}
 
-	// Test GET /api/metrics/summary includes hub, offline worker-a, and legacy-box
+	// Offline 1h window has 0 blackbox snapshots in [later-1h, later] but returns latest_blackbox for quick jump.
+	req1h := httptest.NewRequest(http.MethodGet, metricsHistoryPath+"?machine="+nodeDev.ID+"&range=1h", nil)
+	rec1h := httptest.NewRecorder()
+	srv.getMetricsHistory(rec1h, req1h)
+	if rec1h.Code != 200 {
+		t.Fatalf("offline 1h status=%d body=%s", rec1h.Code, rec1h.Body.String())
+	}
+	var hist1h metricsHistoryResp
+	if err := json.Unmarshal(rec1h.Body.Bytes(), &hist1h); err != nil {
+		t.Fatal(err)
+	}
+	if len(hist1h.Blackbox) != 0 || hist1h.LatestBlackbox == nil || len(hist1h.LatestBlackbox.Procs) == 0 || hist1h.LatestBlackbox.Procs[0].Name != "agy" {
+		t.Fatalf("expected latest_blackbox fallback on empty offline 1h window, got bb=%+v latest=%+v", hist1h.Blackbox, hist1h.LatestBlackbox)
+	}
+
+	// Test GET /api/metrics/summary includes hub, offline worker-a (with pre-death spark), and legacy-box
 	reqSum := httptest.NewRequest(http.MethodGet, metricsSummaryPath, nil)
 	recSum := httptest.NewRecorder()
 	srv.getMetricsSummary(recSum, reqSum)
@@ -406,7 +424,7 @@ func TestMetricsHubCollectOfflineAndAPIs(t *testing.T) {
 	for _, m := range sum.Machines {
 		if m.ID == nodeDev.ID {
 			foundOffline = true
-			if m.Online || !m.Stale || m.BlackboxCount != 1 || m.Latest == nil {
+			if m.Online || !m.Stale || m.BlackboxCount != 1 || m.Latest == nil || len(m.Spark) == 0 {
 				t.Fatalf("offline summary item unexpected: %+v", m)
 			}
 		}
