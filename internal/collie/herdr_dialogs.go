@@ -8,72 +8,475 @@ import (
 )
 
 type askCheck struct {
-	at           time.Time
-	from, status string
+	at            time.Time
+	from, status  string
+	sawDialog     bool
+	clearedSince  time.Time
+	clearedCount  int
+	vanishedSince time.Time
+	vanishedCount int
+}
+
+const (
+	blockedCheckTTL      = 500 * time.Millisecond
+	dialogCheckTTL       = 3 * time.Second
+	blockedTrackExpiry   = 10 * time.Second
+	blockedClearHold     = 450 * time.Millisecond
+	blockedClearSamples  = 2
+	blockedVanishHold    = 1500 * time.Millisecond
+	blockedVanishSamples = 3
+)
+
+// dialogActionHintRe matches multi-action dialog key hints (such as
+// "Enter to confirm · Esc to cancel", "Esc to cancel · Tab to amend",
+// or "↑/↓ Navigate · enter Confirm"), distinct from Antigravity's bare
+// working footer "esc to cancel   auto · ...".
+var dialogActionHintRe = regexp.MustCompile(`(?i)\b(?:enter|tab)\b.*(?:confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)|(?:↑|↓|←|→).*(?:confirm|cancel|select|navigate|adjust|continue|back|skip|close|review|amend|dismiss|submit)|(?:confirm|submit|amend|navigate|select).*\besc\b`)
+
+func (h *Herdr) storeAskCheck(pane string, gen uint64, c askCheck) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.askGen[pane] != gen {
+		return false
+	}
+	h.asks[pane] = c
+	return true
 }
 
 // idleButAsking corrects herdr's "idle" for a startup or approval dialog.
 func (h *Herdr) idleButAsking(ctx context.Context, pane string) bool {
-	return h.cachedDialogStatus(ctx, pane, "", "idle") == "blocked"
+	return h.cachedDialogStatus(ctx, pane, "", "idle", false) == "blocked"
 }
 
-func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, kind, raw string) string {
-	ttl := 3 * time.Second
-	if raw == "blocked" {
-		ttl = 500 * time.Millisecond
-	}
+func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, kind, raw string, asyncBlocked bool) string {
+	now := h.now()
 	h.mu.RLock()
 	c, ok := h.asks[pane]
+	gen := h.askGen[pane]
 	h.mu.RUnlock()
-	if ok && c.from == raw && time.Since(c.at) < ttl {
+
+	ttl := dialogCheckTTL
+	if raw == "blocked" || (ok && c.status == "blocked") {
+		ttl = blockedCheckTTL
+	}
+	if ok && c.from == raw && now.Sub(c.at) < ttl {
 		return c.status
 	}
-	status := raw
+
+	prevActive := ok && c.from == raw && now.Sub(c.at) < blockedTrackExpiry
+	if raw == "blocked" && asyncBlocked {
+		h.scheduleBlockedRefresh(pane, kind, raw)
+		if prevActive {
+			return c.status
+		}
+		return raw
+	}
+	return h.evalDialogStatus(ctx, pane, kind, raw, now, gen, c, prevActive)
+}
+
+func (h *Herdr) scheduleBlockedRefresh(pane, kind, raw string) {
+	h.mu.Lock()
+	if h.askProbing == nil {
+		h.askProbing = map[string]bool{}
+	}
+	if h.askProbing[pane] {
+		h.mu.Unlock()
+		return
+	}
+	h.askProbing[pane] = true
+	h.mu.Unlock()
+
+	go func() {
+		defer func() {
+			h.mu.Lock()
+			delete(h.askProbing, pane)
+			h.mu.Unlock()
+		}()
+		now := h.now()
+		h.mu.RLock()
+		c, ok := h.asks[pane]
+		gen := h.askGen[pane]
+		h.mu.RUnlock()
+		prevActive := ok && c.from == raw && now.Sub(c.at) < blockedTrackExpiry
+		prevStatus := raw
+		if prevActive {
+			prevStatus = c.status
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		nextStatus := h.evalDialogStatus(ctx, pane, kind, raw, now, gen, c, prevActive)
+		if nextStatus != prevStatus {
+			h.listsChanged()
+		}
+	}()
+}
+
+func (h *Herdr) evalDialogStatus(ctx context.Context, pane, kind, raw string, now time.Time, gen uint64, c askCheck, prevActive bool) string {
+	next := askCheck{at: now, from: raw, status: raw}
+	if prevActive {
+		next.sawDialog = c.sawDialog
+	}
 	cacheable := true
+	k := externalKinds[kind]
+
 	if raw != "blocked" {
 		if res, err := h.Read(ctx, pane, "detection", "text", 0); err == nil {
 			switch {
 			case screenAsks(res.Text):
-				status = "blocked"
+				next.status = "blocked"
+				next.sawDialog = true
 			case screenCompacting(kind, res.Text):
 				cacheable = false
 			case (raw == "done" || raw == "idle" || raw == "unknown") && screenWorking(kind, res.Text):
-				status = "working"
+				next.status = "working"
 				cacheable = false
+			default:
+				if prevActive && c.status == "blocked" {
+					if _, left := screenLeftDialog(kind, res.Text); !left && c.clearedCount == 0 {
+						next.status = "blocked"
+						next.clearedCount = 1
+						next.clearedSince = now
+					}
+				}
 			}
+		} else if prevActive && c.status == "blocked" {
+			return c.status
 		}
 	} else {
-		screen, err := h.Read(ctx, pane, "visible", "ansi", 0)
-		if err != nil {
-			return status
+		var plain string
+		if k == "claude" {
+			screen, err := h.Read(ctx, pane, "visible", "ansi", 0)
+			if err != nil {
+				if prevActive {
+					return c.status
+				}
+				return raw
+			}
+			plain = plainClaudeEffort(screen.Text)
+			if claudeEffortDialog(plain) {
+				next.status = "unknown"
+				next.sawDialog = false
+				h.storeAskCheck(pane, gen, next)
+				return next.status
+			}
+			if _, effort, refused := claudeEffortReceipt(screen.Text); effort != "" || refused != nil {
+				// Herdr may still report blocked just after the picker closed.
+				next.status = "idle"
+				next.sawDialog = false
+				h.storeAskCheck(pane, gen, next)
+				return next.status
+			}
+		} else {
+			res, err := h.Read(ctx, pane, "detection", "text", 0)
+			if err != nil {
+				if prevActive {
+					return c.status
+				}
+				return raw
+			}
+			plain = res.Text
 		}
-		if claudeEffortDialog(plainClaudeEffort(screen.Text)) {
-			status = "unknown"
-		} else if _, effort, refused := claudeEffortReceipt(screen.Text); effort != "" || refused != nil {
-			// Herdr may still report blocked just after the picker closed.
-			status = "idle"
+
+		switch {
+		case screenAsks(plain) || (k == "codex" && codexQueuedAsk(plain)):
+			next.status = "blocked"
+			next.sawDialog = true
+		case screenHasDialogActionHint(plain):
+			next.status = "blocked"
+		default:
+			if leftStatus, left := screenLeftDialog(kind, plain); left {
+				if prevActive && c.status != "blocked" {
+					next.status = leftStatus
+				} else {
+					if prevActive && c.clearedCount > 0 {
+						next.clearedSince = c.clearedSince
+						next.clearedCount = c.clearedCount + 1
+					} else {
+						next.clearedSince = now
+						next.clearedCount = 1
+					}
+					if next.clearedCount >= blockedClearSamples && now.Sub(next.clearedSince) >= blockedClearHold {
+						next.status = leftStatus
+						next.clearedSince = time.Time{}
+						next.clearedCount = 0
+					}
+				}
+			} else if prevActive && c.status != "blocked" {
+				if screenHasDialogHint(plain) {
+					next.status = "blocked"
+				} else {
+					next.status = c.status
+				}
+			} else if next.sawDialog && strings.TrimSpace(plain) != "" && !screenHasDialogHint(plain) {
+				if prevActive && c.vanishedCount > 0 {
+					next.vanishedSince = c.vanishedSince
+					next.vanishedCount = c.vanishedCount + 1
+				} else {
+					next.vanishedSince = now
+					next.vanishedCount = 1
+				}
+				if next.vanishedCount >= blockedVanishSamples && now.Sub(next.vanishedSince) >= blockedVanishHold {
+					next.status = "working"
+					next.sawDialog = false
+					next.vanishedSince = time.Time{}
+					next.vanishedCount = 0
+				}
+			}
 		}
 	}
 	if cacheable {
-		h.mu.Lock()
-		h.asks[pane] = askCheck{time.Now(), raw, status}
-		h.mu.Unlock()
+		h.storeAskCheck(pane, gen, next)
 	}
-	return status
+	return next.status
 }
 
-// fixStatus distinguishes real approvals from Claude's effort picker and
-// catches prompts or active turns that Herdr sees as idle, done, unknown, or starting.
+func screenHasDialogHint(plain string) bool {
+	lines := strings.Split(plain, "\n")
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < 6; i-- {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || frameRe.MatchString(t) {
+			continue
+		}
+		seen++
+		if hintRe.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+func screenHasDialogActionHint(plain string) bool {
+	lines := strings.Split(plain, "\n")
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < 6; i-- {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || frameRe.MatchString(t) {
+			continue
+		}
+		seen++
+		if dialogActionHintRe.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+func agyComposerWorkingFooter(lines []string, top, box, bottom int) bool {
+	ruled := top < box || bottom < len(lines)
+	belowStart := bottom + 1
+	if bottom == len(lines) {
+		belowStart = box + 1
+	}
+	for i := belowStart; i < len(lines); i++ {
+		low := strings.ToLower(strings.TrimSpace(lines[i]))
+		if low == "" {
+			continue
+		}
+		if strings.HasPrefix(low, agyQueueFooter) {
+			return true
+		}
+		if strings.Contains(low, "esc to cancel") && !dialogActionHintRe.MatchString(lines[i]) &&
+			(ruled || strings.HasPrefix(low, "esc to cancel") && strings.Contains(low, "·")) {
+			return true
+		}
+	}
+	return false
+}
+
+// screenActiveTurn reports whether plain shows an active turn for kind,
+// checking composer-anchored cues first and non-composer status lines only
+// when no active composer box is present.
+func screenActiveTurn(kind, plain string) bool {
+	k := externalKinds[kind]
+	if k == "" || plain == "" {
+		return false
+	}
+	if screenCompacting(k, plain) {
+		return true
+	}
+	lines := strings.Split(plain, "\n")
+	top, box, bottom, hasComposer := composerBounds(lines, k)
+	if hasComposer {
+		if k != "agy" {
+			return screenWorking(k, plain)
+		}
+		if len(screenQueuedRaw(k, plain)) > 0 {
+			return true
+		}
+		if agyComposerWorkingFooter(lines, top, box, bottom) {
+			return true
+		}
+		belowStart := bottom + 1
+		if bottom == len(lines) {
+			belowStart = box + 1
+		}
+		for i := belowStart; i < len(lines); i++ {
+			if strings.Contains(strings.ToLower(strings.TrimSpace(lines[i])), "? for shortcuts") {
+				return false
+			}
+		}
+		for i, seen := top-1, 0; i >= 0 && seen < 8; i-- {
+			line := strings.TrimSpace(lines[i])
+			if line == "" {
+				continue
+			}
+			seen++
+			if seen == 1 && isAgySendingLine(line) {
+				return true
+			}
+			if agyWorkingSpinner.MatchString(line) && activeEscCancelHint.MatchString(line) {
+				return true
+			}
+		}
+		return false
+	}
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < 8; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || frameRe.MatchString(line) {
+			continue
+		}
+		seen++
+		low := strings.ToLower(line)
+		switch k {
+		case "agy":
+			if agyWorkingSpinner.MatchString(line) && activeEscCancelHint.MatchString(line) {
+				return true
+			}
+			if isAgySendingLine(line) {
+				return true
+			}
+		case "claude":
+			if liveSpinner.MatchString(line) && activeEscInterruptHint.MatchString(line) {
+				return true
+			}
+			if strings.Contains(low, "esc to interrupt") {
+				return true
+			}
+		case "codex":
+			if (strings.HasPrefix(line, "• ") || strings.HasPrefix(line, "◦ ")) && activeEscInterruptHint.MatchString(line) {
+				return true
+			}
+			if strings.Contains(low, "esc to interrupt") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// screenIdlePrompt reports whether plain shows an idle CLI composer box at the
+// bottom of the terminal, rejecting dialog hints and non-matching prompt glyphs.
+func screenIdlePrompt(kind, plain string) bool {
+	k := externalKinds[kind]
+	if k == "" || plain == "" {
+		return false
+	}
+	lines := strings.Split(plain, "\n")
+	top, box, bottom, ok := composerBounds(lines, k)
+	if !ok {
+		return false
+	}
+	promptClean := strings.TrimSpace(strings.Trim(strings.TrimSpace(lines[box]), "│┃|"))
+	var glyph string
+	switch k {
+	case "agy":
+		glyph = ">"
+	case "claude":
+		glyph = "❯"
+	case "codex":
+		glyph = "›"
+	default:
+		return false
+	}
+	if !strings.HasPrefix(promptClean, glyph) {
+		return false
+	}
+	ruled := top < box || bottom < len(lines)
+	belowStart := bottom + 1
+	if bottom == len(lines) {
+		belowStart = box + 1
+	}
+	nonEmptyBelow := 0
+	hasIdleFooter := false
+	for i := belowStart; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || frameRe.MatchString(t) {
+			continue
+		}
+		nonEmptyBelow++
+		if nonEmptyBelow > maxBelowMenu {
+			return false
+		}
+		if hintRe.MatchString(t) {
+			return false
+		}
+		low := strings.ToLower(t)
+		if strings.Contains(low, "? for shortcuts") ||
+			strings.Contains(low, "shift+tab to cycle") ||
+			strings.Contains(low, "⏎ send") ||
+			strings.Contains(low, "← for agents") ||
+			strings.Contains(low, "/effort") ||
+			strings.Contains(low, "context ") && strings.Contains(low, "used") {
+			hasIdleFooter = true
+		}
+	}
+	if hasIdleFooter {
+		return true
+	}
+	emptyPrompt := strings.TrimSpace(strings.TrimPrefix(promptClean, glyph)) == ""
+	switch k {
+	case "agy":
+		return (ruled && emptyPrompt) || agyModeHint(lines, box, lines[box])
+	case "claude":
+		return ruled && (emptyPrompt || bottom < len(lines))
+	case "codex":
+		return emptyPrompt || strings.HasPrefix(strings.ToLower(promptClean), "› ask codex")
+	}
+	return false
+}
+
+// screenLeftDialog reports whether a pane that herdr still marks as blocked has
+// clearly returned to an active turn ("working") or idle composer ("idle").
+func screenLeftDialog(kind, plain string) (string, bool) {
+	k := externalKinds[kind]
+	if k == "" || plain == "" {
+		return "", false
+	}
+	if screenAsks(plain) || (k == "codex" && codexQueuedAsk(plain)) {
+		return "", false
+	}
+	if screenHasDialogActionHint(plain) {
+		return "", false
+	}
+	if screenActiveTurn(k, plain) {
+		return "working", true
+	}
+	if screenIdlePrompt(k, plain) {
+		return "idle", true
+	}
+	return "", false
+}
+
+// fixStatus distinguishes real approvals from Claude's effort picker, detects
+// terminal-dismissed approvals while Herdr still reports blocked, and catches
+// prompts or active turns that Herdr sees as idle, done, unknown, or starting.
 func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
+	return h.fixStatusMode(ctx, item, false)
+}
+
+func (h *Herdr) fixListStatus(ctx context.Context, item map[string]any) bool {
+	return h.fixStatusMode(ctx, item, true)
+}
+
+func (h *Herdr) fixStatusMode(ctx context.Context, item map[string]any, asyncBlocked bool) bool {
 	pane, _ := item["pane_id"].(string)
 	status, _ := item["agent_status"].(string)
 	kind, _ := item["agent"].(string)
 	checkAsks := status == "idle" || status == "done" || status == "unknown" || status == "starting"
-	checkEffort := status == "blocked" && kind == "claude"
-	if pane == "" || kind == "" || (!checkAsks && !checkEffort) {
+	checkBlocked := status == "blocked" && externalKinds[kind] != ""
+	if pane == "" || kind == "" || (!checkAsks && !checkBlocked) {
 		return false
 	}
-	if corrected := h.cachedDialogStatus(ctx, pane, kind, status); corrected != status {
+	if corrected := h.cachedDialogStatus(ctx, pane, kind, status, asyncBlocked); corrected != status {
 		item["agent_status"] = corrected
 		return true
 	}

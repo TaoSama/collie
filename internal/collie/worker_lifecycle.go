@@ -251,7 +251,7 @@ const workerDialogReadAttempts = 3
 // herdr status edge, tells us whether there is a new decision to handle.
 func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
-	pane, dir := w.PaneID, w.Cwd
+	pane, dir, kind := w.PaneID, w.Cwd, w.Kind
 	sp.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -259,12 +259,16 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	var dialog *Approval
 	var sig, summary string
 	var idleBelow bool
+	var leftStatus string
+	var leftDialog bool
 	screen, err := sp.s.herdr.ReadAsk(ctx, pane)
 	if err == nil {
 		a, visible := visibleApproval(screen)
 		summary, idleBelow = clip(a.Screen, 1200), a.idleBelow
 		if visible {
 			dialog, sig = &a, askSig(a)
+		} else {
+			leftStatus, leftDialog = screenLeftDialog(kind, screen)
 		}
 	}
 	if dialog != nil && sp.handleWorkerAutoApprove(ctx, w, pane, *dialog, sig) {
@@ -278,6 +282,9 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	}
 	if err == nil {
 		w.dialogReadFailures = 0
+		if dialog != nil || !leftDialog {
+			w.dialogGoneChecks = 0
+		}
 	} else if w.dialogReadFailures < workerDialogReadAttempts {
 		w.dialogReadFailures++
 		if w.dialogReadFailures < workerDialogReadAttempts {
@@ -285,6 +292,35 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 			return // the next blocked tick can read the menu again
 		}
 		log.Printf("worker %s: reading blocked pane %s after %d attempts: %v", w.Name, pane, workerDialogReadAttempts, err)
+	}
+	if err == nil && dialog == nil && leftDialog {
+		w.dialogGoneChecks++
+		if w.dialogGoneChecks >= blockedClearSamples {
+			w.dialogGoneChecks = 0
+			settled := false
+			if last := sp.lastAskLocked(pane); last != nil && last.Ask.Done == nil {
+				sp.settleAskLocked(pane, "", "")
+				settled = true
+			}
+			if w.Status == "blocked" {
+				now := sp.now()
+				w.Status = leftStatus
+				if leftStatus == "working" {
+					w.BusySince = now
+					w.TurnAt = now
+					w.workingSeenAt = now
+				} else {
+					w.BusySince = time.Time{}
+				}
+				w.busyPhase = busyPhaseNone
+				sp.touchWorkerActivityLocked(w.Name, now)
+				sp.changed()
+			} else if settled {
+				sp.changed()
+			}
+		}
+		sp.mu.Unlock()
+		return
 	}
 	if last := sp.lastAskLocked(pane); last != nil && last.Ask.Done == nil {
 		if sig == "" || last.Ask.Sig == sig {

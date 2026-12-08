@@ -185,13 +185,14 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		}
 		if a.Status != "blocked" || w.PaneID != a.Pane {
 			w.dialogReadFailures = 0
+			w.dialogGoneChecks = 0
 		}
 		if a.Status == "working" {
 			w.workingSeenAt = now
 		}
 		if a.Status != prev || w.PaneID != a.Pane {
 			wasHumanBlocked := prev == "blocked" && (w.busyPhase == busyPhaseHumanPaused || !sp.workerAskQuietLocked(w))
-			if prev == "blocked" {
+			if prev == "blocked" || a.Status != "blocked" {
 				sp.settleAskLocked(w.PaneID, "", "") // answered in its terminal, or it moved on
 			}
 			w.Status = a.Status
@@ -232,6 +233,10 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.BusySince = time.Time{}
 					w.busyPhase = busyPhaseNone
 				}
+			}
+		} else if a.Status != "blocked" {
+			if last := sp.lastAskLocked(w.PaneID); last != nil && last.Ask.Done == nil {
+				sp.settleAskLocked(w.PaneID, "", "")
 			}
 		}
 		if a.Status == "done" || a.Status == "idle" {

@@ -167,6 +167,7 @@ collieApp.register(function* (shared) {
   function setLocalState(next) { localState = normPaneState(next); state = mergedState(); }
   function remoteChanged() {
     const m = mergedState();
+    if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(m.agents);
     notifyTransitions(m);
     state = m;
     (0, shared.renderSide)();
@@ -259,6 +260,7 @@ collieApp.register(function* (shared) {
       }
       shared.localShareStateReady = true;
       const next = mergedState();
+      if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(next.agents);
       notifyTransitions(next);
       state = next;
       (0, shared.renderSide)();

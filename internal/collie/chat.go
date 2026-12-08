@@ -1019,6 +1019,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		lastLog, lastMeta string
 		lastAsk           *Approval
 		lastAskSig        string
+		askMisses         int
 		queuedAgy         []string
 		beat              = time.Now()
 		ms                msgSync
@@ -1055,7 +1056,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			// herdr says "idle" while a startup dialog is up (Codex's hooks
 			// review, a folder trust); the header already shows it as needing
 			// you, and the card with its choices belongs here too.
-			if status == "idle" && s.herdr.idleButAsking(ctx, id) {
+			if kind == "" && status == "idle" && s.herdr.idleButAsking(ctx, id) {
 				status = "blocked"
 			}
 		} else if err != nil {
@@ -1135,19 +1136,27 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		// Wait for evidence of a public Router turn before showing terminal details.
 		publicLive := !private && (tr == nil || !tr.wbTurn) && (!needBoundary || tr != nil && tr.wbBoundary)
 		if !publicLive {
-			lastAsk, queuedAgy = nil, nil
+			lastAsk, lastAskSig, askMisses, queuedAgy = nil, "", 0, nil
 		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
 			// screen: dropping it would take it away and bring it back.
 			if text, e := s.herdr.ReadAsk(ctx, id); e == nil {
-				if kind == "agy" {
+				if externalKinds[kind] == "agy" {
 					queuedAgy = agyQueuePreview(text)
 				}
 				a, asking := visibleApproval(text)
-				lastAsk, lastAskSig = &a, ""
 				if asking {
 					a.Mark = classifyApproval(a)
-					lastAskSig = askSig(a)
+					lastAsk, lastAskSig, askMisses = &a, askSig(a), 0
+				} else if _, left := screenLeftDialog(kind, text); left {
+					askMisses++
+					if lastAsk == nil || askMisses >= blockedClearSamples {
+						lastAsk, lastAskSig = nil, ""
+					}
+				} else if lastAsk != nil && lastAskSig != "" && askMisses == 0 {
+					askMisses = 1
+				} else {
+					lastAsk, lastAskSig, askMisses = &a, "", 0
 				}
 			}
 			if lastAsk != nil {
@@ -1155,13 +1164,13 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				live["approval_sig"] = lastAskSig
 			}
 		} else {
-			lastAsk = nil
-			if status == "working" || kind == "agy" && len(queuedAgy) != 0 {
+			lastAsk, lastAskSig, askMisses = nil, "", 0
+			if status == "working" || externalKinds[kind] == "agy" && len(queuedAgy) != 0 {
 				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
 					if status == "working" {
 						live["tail"], live["meta"] = activityLine(res.Text)
 					}
-					if kind == "agy" {
+					if externalKinds[kind] == "agy" {
 						queuedAgy = agyQueuePreview(res.Text)
 					}
 				}
@@ -1169,7 +1178,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if publicLive {
 			var queued []string
-			switch kind {
+			switch externalKinds[kind] {
 			case "agy":
 				queued = queuedAgy
 			case "claude":

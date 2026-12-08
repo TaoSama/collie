@@ -318,7 +318,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			if !fresh && !nodeFixed && (method == "agent.list" || method == "pane.list") {
 				for i, it := range items {
 					var a map[string]any
-					if json.Unmarshal(it, &a) == nil && h.fixStatus(ctx, a) {
+					if json.Unmarshal(it, &a) == nil && h.fixListStatus(ctx, a) {
 						items[i], _ = json.Marshal(a)
 					}
 				}
