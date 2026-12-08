@@ -46,6 +46,7 @@ collieApp.register(function* (shared) {
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
     const listing = deviceList();
     const code = tab === "connect" ? browserCode() : null;
+    if (tab === "machines" || tab === "stats") shared.maybeLoadStats?.(tab);
     const current = () => seq === devSeq && shared.view === "devices" && shared.devTab === tab;
     let r;
     try {
@@ -118,6 +119,10 @@ collieApp.register(function* (shared) {
     if (!b) return;
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); (0, shared.toast)(globalThis.CollieI18n?.t("common.copied") ?? "已复制"); }
+      else if (b.dataset.gotoStats !== undefined) {
+        shared.statsFromDrawer = false;
+        location.hash = "#/devices/stats";
+      }
       else if (b.id === "retry-browser-code") { browserCodeError = false; await loadDevices(); }
       else if (b.dataset.machineDetail !== undefined) await (0, shared.openMachineDetail)(b.dataset.machineDetail, b.dataset.machineOpenTab);
       else if (b.dataset.machineBack !== undefined) {

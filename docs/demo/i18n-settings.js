@@ -10,6 +10,8 @@
     "dev.subtitle": ["这台 hub 管着哪些电脑，谁能连进来", "Computers managed by this hub and connected devices"],
     "dev.tabConnect": ["连接", "Connect"],
     "dev.tabMachines": ["电脑", "Computers"],
+    "dev.tabStats": ["统计", "Stats"],
+    "dev.returnChat": ["返回对话", "Back to chat"],
     "dev.loading": ["正在读取设备…", "Loading devices…"],
 
     // Preferences
