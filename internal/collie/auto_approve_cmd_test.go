@@ -74,14 +74,6 @@ func TestMatchAutoApproveCommandPositive(t *testing.T) {
 			wantLabel: "Yes, and don't ask again for 'git describe' in this session",
 		},
 		{
-			name: "claude git describe in path containing exit",
-			screen: "╭────╮\n│ Bash command\n│   git describe --always\n│ Do you want to proceed?\n" +
-				"│ ❯ 1. Yes\n" +
-				"│   2. Yes, and don't ask again for git describe commands in /workspaces/exit-tool\n" +
-				"│   3. No, and tell Claude what to do differently (esc)\n╰────╯",
-			wantLabel: "Yes, and don't ask again for git describe commands in /workspaces/exit-tool",
-		},
-		{
 			name: "codex outside sandbox with always allow",
 			screen: "Would you like to run the following command outside the sandbox?\n  $ cargo test\n" +
 				"› 1. Yes, proceed\n" +
@@ -91,21 +83,12 @@ func TestMatchAutoApproveCommandPositive(t *testing.T) {
 			wantLabel: "Yes, and don't ask again for this command in this session",
 		},
 		{
-			name: "claude bash approval",
-			screen: "╭────╮\n│ Bash command\n│   go test ./...\n│ Do you want to proceed?\n" +
+			name: "claude bash explicit session-scoped approval",
+			screen: "╭────╮\n│ Bash command\n│   git describe --always\n│ Do you want to proceed?\n" +
 				"│ ❯ 1. Yes\n" +
-				"│   2. Yes, and don't ask again for go test commands in /workspaces/repo\n" +
+				"│   2. Yes, and don't ask again for 'git describe' in this session\n" +
 				"│   3. No, and tell Claude what to do differently (esc)\n╰────╯",
-			wantLabel: "Yes, and don't ask again for go test commands in /workspaces/repo",
-		},
-		{
-			name: "claude bash approval with countdown",
-			screen: "Bash command\n  git status --short\n\nDo you want to proceed?\n" +
-				"⚠ Claude Code will automatically block this request in 0:45, to avoid holding up an unattended session\n" +
-				"❯ 1. Yes\n" +
-				"  2. Yes, and don't ask again\n" +
-				"  3. No, and tell Claude what to do differently (esc)",
-			wantLabel: "Yes, and don't ask again",
+			wantLabel: "Yes, and don't ask again for 'git describe' in this session",
 		},
 	}
 
@@ -139,6 +122,28 @@ func TestMatchAutoApproveCommandNegative(t *testing.T) {
 				"  2. Yes, and don't ask again for commands that start with `go test`\n" +
 				"  3. No, and tell Codex what to do differently\n" +
 				"  Press enter to confirm or esc to cancel",
+		},
+		{
+			name: "claude bash project-level persistent rule",
+			screen: "╭────╮\n│ Bash command\n│   go test ./...\n│ Do you want to proceed?\n" +
+				"│ ❯ 1. Yes\n" +
+				"│   2. Yes, and don't ask again for go test commands in /workspaces/repo\n" +
+				"│   3. No, and tell Claude what to do differently (esc)\n╰────╯",
+		},
+		{
+			name: "claude bash git describe project-level persistent rule",
+			screen: "╭────╮\n│ Bash command\n│   git describe --always\n│ Do you want to proceed?\n" +
+				"│ ❯ 1. Yes\n" +
+				"│   2. Yes, and don't ask again for git describe commands in /workspaces/exit-tool\n" +
+				"│   3. No, and tell Claude what to do differently (esc)\n╰────╯",
+		},
+		{
+			name: "claude bash bare dont ask again persists to project settings",
+			screen: "Bash command\n  git status --short\n\nDo you want to proceed?\n" +
+				"⚠ Claude Code will automatically block this request in 0:45, to avoid holding up an unattended session\n" +
+				"❯ 1. Yes\n" +
+				"  2. Yes, and don't ask again\n" +
+				"  3. No, and tell Claude what to do differently (esc)",
 		},
 		{
 			name:   "option 2 is no cancel",

@@ -11,10 +11,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
-func wrapHerdrDial(sp *Super, f *fakeHerdr, intercept func(method string, params map[string]any) (dropAfterHandle bool)) {
-	sp.s.herdr.local.conn.dial = func(context.Context) (net.Conn, error) {
+func wrapHerdrConn(conn *herdrConn, f *fakeHerdr, intercept func(method string, params map[string]any) (dropAfterHandle bool)) {
+	conn.dial = func(context.Context) (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() {
 			defer server.Close()
@@ -41,6 +42,10 @@ func wrapHerdrDial(sp *Super, f *fakeHerdr, intercept func(method string, params
 		}()
 		return client, nil
 	}
+}
+
+func wrapHerdrDial(sp *Super, f *fakeHerdr, intercept func(method string, params map[string]any) (dropAfterHandle bool)) {
+	wrapHerdrConn(sp.s.herdr.local.conn, f, intercept)
 }
 
 // TestAutoApproveCommandStopsWhenPausedDuringSecondRead verifies P1 #2:
@@ -209,4 +214,205 @@ func TestAutoApproveCommandSlowRedrawNoCardOrExtraTrigger(t *testing.T) {
 	if entries != 0 || triggers != 1 {
 		t.Fatalf("slow redraw created extra records: entries=%d triggers=%d", entries, triggers)
 	}
+}
+
+// TestAutoApproveCommandRemoteStopsWhenMutatedDuringSecondRead verifies r2 P1 #1:
+// when a remote pane's second read is in flight, saving Paused=true, disabling
+// AutoApproveCommand, or marking the worker Restricted on the hub must abort
+// before sending keys to the remote node.
+func TestAutoApproveCommandRemoteStopsWhenMutatedDuringSecondRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mutate   func(*Super, *Worker)
+		wantKeys []string
+	}{
+		{
+			name: "paused during remote read",
+			mutate: func(sp *Super, _ *Worker) {
+				cur := sp.settings()
+				cur.Paused = true
+				body, _ := json.Marshal(map[string]any{"settings": cur})
+				rec := httptest.NewRecorder()
+				sp.s.superSaveSettings(rec, httptest.NewRequest(http.MethodPost, "/api/super/settings", bytes.NewReader(body)))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("save settings status %d: %s", rec.Code, rec.Body.String())
+				}
+			},
+		},
+		{
+			name: "disabled during remote read",
+			mutate: func(sp *Super, _ *Worker) {
+				cur := sp.settings()
+				cur.AutoApproveCommand = false
+				body, _ := json.Marshal(map[string]any{"settings": cur})
+				rec := httptest.NewRecorder()
+				sp.s.superSaveSettings(rec, httptest.NewRequest(http.MethodPost, "/api/super/settings", bytes.NewReader(body)))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("save settings status %d: %s", rec.Code, rec.Body.String())
+				}
+			},
+		},
+		{
+			name: "restricted during remote read",
+			mutate: func(sp *Super, w *Worker) {
+				sp.mu.Lock()
+				w.Restricted = true
+				sp.mu.Unlock()
+			},
+		},
+		{
+			name:     "unchanged remote read approves option 2",
+			mutate:   func(*Super, *Worker) {},
+			wantKeys: []string{"down", "enter"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			localPane := f.add("w1", "cmd", "worker-cmd", "agy", "/")
+			f.panes[localPane].screen, f.panes[localPane].status = agyCommandDialog, "blocked"
+			nodeRoutes := (&Server{herdr: sp.s.herdr, node: true}).NodeRoutes()
+			hubHerdr, machine := remoteNode(t, f, nodeRoutes, true)
+			sp.s.herdr = hubHerdr
+
+			remotePane := join(localPane, machine.ID)
+			w := &Worker{Name: "worker-cmd", Kind: "agy", Thread: mainThread, PaneID: remotePane, Machine: machine.ID, Status: "blocked"}
+			sp.st.Workers[w.Name] = w
+			sp.st.Settings.AutoApproveCommand = true
+
+			inSecondRead := make(chan struct{})
+			releaseRead := make(chan struct{})
+			var reads atomic.Int32
+			wrapHerdrConn(machine.conn, f, func(method string, params map[string]any) bool {
+				if method == "pane.read" && params["pane_id"] == localPane && reads.Add(1) == 2 {
+					close(inSecondRead)
+					<-releaseRead
+				}
+				return false
+			})
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				sp.workerDialog(t.Context(), w)
+			}()
+
+			<-inSecondRead
+			tc.mutate(sp, w)
+			close(releaseRead)
+			<-done
+
+			f.mu.Lock()
+			keys := slices.Clone(f.panes[localPane].sentKeys)
+			f.mu.Unlock()
+			if !slices.Equal(keys, tc.wantKeys) {
+				t.Fatalf("%s: remote keys=%v, want %v", tc.name, keys, tc.wantKeys)
+			}
+		})
+	}
+}
+
+// TestAutoApproveOtherPanesSlowReadDoesNotDelayRouterDelivery verifies r2 P1 #3:
+// a hanging read on an unrelated blocked ordinary pane must neither delay an
+// idle Router's queued delivery nor spawn duplicate scans across ticks.
+func TestAutoApproveOtherPanesSlowReadDoesNotDelayRouterDelivery(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.st.Settings.AutoApproveCommand = true
+
+	routerPane := f.add("w1", routerLabel, routerName, "claude", sp.routerDir())
+	f.panes[routerPane].status = "idle"
+	f.panes[routerPane].sim = true
+
+	otherPane := f.add("w2", "codex-slow", "codex-slow", "codex", "/tmp/work")
+	f.panes[otherPane].status = "blocked"
+	f.panes[otherPane].screen = "Would you like to run the following command?\n  $ npm test\n" +
+		"› 1. Yes, proceed\n" +
+		"  2. Yes, and don't ask again for this command in this session\n" +
+		"  3. No, and tell Codex what to do differently\n" +
+		"  Press enter to confirm or esc to cancel"
+
+	sp.mu.Lock()
+	sp.st.Triggers = append(sp.st.Triggers, &Trigger{
+		ID:     sp.st.nextID("t"),
+		Source: "chat",
+		Thread: mainThread,
+		From:   "human",
+		Text:   "ping router",
+		At:     sp.now(),
+		Action: "respond",
+		Status: "queued",
+	})
+	sp.mu.Unlock()
+
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var probeReads atomic.Int32
+	wrapHerdrDial(sp, f, func(method string, params map[string]any) bool {
+		if method == "pane.read" && params["pane_id"] == otherPane {
+			if probeReads.Add(1) == 1 {
+				close(probeStarted)
+				<-releaseProbe
+			}
+		}
+		return false
+	})
+	defer func() {
+		select {
+		case <-releaseProbe:
+		default:
+			close(releaseProbe)
+		}
+	}()
+
+	// Tick 1 must deliver to the Router promptly while otherPane's read is still blocked.
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		sp.tick(t.Context())
+	}()
+
+	select {
+	case <-tickDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow ordinary-pane read blocked sp.tick and delayed Router delivery")
+	}
+	select {
+	case <-probeStarted:
+	case <-time.After(time.Second):
+		t.Fatal("expected background probe for blocked ordinary pane to start")
+	}
+
+	f.mu.Lock()
+	routerPrompts := len(f.panes[routerPane].said)
+	f.mu.Unlock()
+	if routerPrompts != 1 {
+		t.Fatalf("expected Router delivery while slow ordinary pane is blocked, got prompts=%d", routerPrompts)
+	}
+
+	// Tick 2 while the first probe is still blocked must not launch a duplicate scan.
+	sp.tick(t.Context())
+	if got := probeReads.Load(); got != 1 {
+		t.Fatalf("expected single in-flight probe across ticks, got %d reads", got)
+	}
+
+	// Releasing the slow read lets the background probe finish and approve option 2.
+	close(releaseProbe)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		f.mu.Lock()
+		keys := slices.Clone(f.panes[otherPane].sentKeys)
+		f.mu.Unlock()
+		sp.mu.Lock()
+		probing := sp.lastAutoApprove[otherPane].probing
+		sp.mu.Unlock()
+		if slices.Equal(keys, []string{"down", "enter"}) && !probing {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	f.mu.Lock()
+	keys := slices.Clone(f.panes[otherPane].sentKeys)
+	f.mu.Unlock()
+	t.Fatalf("background probe did not complete cleanly after release: keys=%v", keys)
 }

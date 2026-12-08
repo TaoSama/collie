@@ -324,7 +324,6 @@ func (sp *Super) tick(parent context.Context) {
 		}
 	}
 	dialogs.Wait()
-	sp.autoApproveOtherPanes(ctx, list, router.Pane)
 	for _, w := range dead {
 		sp.workerDead(ctx, w)
 	}
@@ -336,6 +335,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		return
 	}
+	sp.startAutoApproveOtherPanes(parent, list, router.Pane)
 	var resuming sync.WaitGroup
 	for _, w := range resumes {
 		resuming.Go(func() { sp.resumeWorker(ctx, w) })

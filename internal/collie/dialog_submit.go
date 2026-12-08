@@ -135,16 +135,13 @@ func (d dialogSelection) pick(a Approval) (Choice, bool) {
 	return picked, found
 }
 
-// submitPaneDialog keeps the read and write on the pane's machine. An older
-// node's missing route is the only case that falls back to routed herdr calls.
+// submitPaneDialog keeps the read and write on the pane's machine unless the
+// caller supplies a hub-side beforeSend gate that must run after the re-read
+// and right before sending keys (auto-approve). An older node's missing route
+// also falls back to routed herdr calls.
 func (s *Server) submitPaneDialog(ctx context.Context, pane string, selection dialogSelection) (dialogPick, error) {
 	local, machine := split(pane)
-	if machine != "" {
-		if selection.beforeSend != nil {
-			if err := selection.beforeSend(); err != nil {
-				return dialogPick{}, err
-			}
-		}
+	if machine != "" && selection.beforeSend == nil {
 		client, err := s.herdr.Client(machine)
 		if err != nil {
 			return dialogPick{}, err

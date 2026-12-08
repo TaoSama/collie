@@ -17,6 +17,7 @@ type autoApproveAttempt struct {
 	sig      string
 	inFlight bool
 	approved bool
+	probing  bool
 }
 
 type commandApprovalKind int
@@ -31,7 +32,6 @@ const (
 var (
 	errAutoApproveStopped = errors.New("auto-approve stopped before send")
 	quotedCommandSpanRe   = regexp.MustCompile(`(?:^|\s)(?:'[^']*'|"[^"]*"|` + "`[^`]*`" + `)`)
-	claudeCmdPhraseRe     = regexp.MustCompile(`\bfor\s+.+?\s+commands(?:\s+in\s+\S+)?`)
 	negativeActionWordRe  = regexp.MustCompile(`\b(?:cancel|deny|reject|abort|skip|exit|esc)\b`)
 )
 
@@ -120,17 +120,13 @@ func isAllowOnceChoice(c Choice) bool {
 		text == "allow"
 }
 
-func option2Framing(kind commandApprovalKind, c Choice) string {
+func option2Framing(c Choice) string {
 	full := strings.TrimSpace(strings.ToLower(oneLine(strings.TrimSpace(c.Label)) + " " + oneLine(strings.TrimSpace(c.Desc))))
-	stripped := quotedCommandSpanRe.ReplaceAllString(full, "")
-	if kind == cmdApprovalClaude {
-		stripped = claudeCmdPhraseRe.ReplaceAllString(stripped, "for commands")
-	}
-	return strings.TrimSpace(stripped)
+	return strings.TrimSpace(quotedCommandSpanRe.ReplaceAllString(full, ""))
 }
 
 func isAutoApproveOption2(kind commandApprovalKind, c Choice) bool {
-	framing := option2Framing(kind, c)
+	framing := option2Framing(c)
 	if framing == "" {
 		return false
 	}
@@ -143,11 +139,23 @@ func isAutoApproveOption2(kind commandApprovalKind, c Choice) bool {
 	for _, bad := range []string{
 		"what to do differently", "suggest changes", "tell claude", "tell codex", "back to",
 		"persist to", "settings.json", "settings.local.json", "save to",
-		"permanently", "all projects", "globally", "global config",
+		"permanently", "all projects", "for this project", "globally", "global config",
 	} {
 		if strings.Contains(framing, bad) {
 			return false
 		}
+	}
+	if kind == cmdApprovalClaude {
+		// Claude Code's Bash option 2 ("don't ask again" / "... commands in <dir>")
+		// persists rules to .claude/settings.local.json across future sessions.
+		// Only auto-approve when option 2 explicitly scopes itself to this session.
+		if strings.Contains(framing, "commands in ") {
+			return false
+		}
+		return (strings.Contains(framing, "don't ask again") ||
+			strings.Contains(framing, "do not ask again") ||
+			strings.Contains(framing, "always allow")) &&
+			(strings.Contains(framing, "this session") || strings.Contains(framing, "this conversation"))
 	}
 	if kind == cmdApprovalCodex {
 		// Codex "for commands that start with ..." writes a persistent rule to
@@ -239,7 +247,9 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 	if sp.lastAutoApprove == nil {
 		sp.lastAutoApprove = map[string]autoApproveAttempt{}
 	}
-	sp.lastAutoApprove[pane] = autoApproveAttempt{sig: sig, inFlight: true}
+	cur := sp.lastAutoApprove[pane]
+	cur.sig, cur.inFlight, cur.approved = sig, true, false
+	sp.lastAutoApprove[pane] = cur
 	sp.mu.Unlock()
 
 	beforeSend := func() error {
@@ -271,11 +281,17 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 		if cur := sp.lastAutoApprove[pane]; cur.sig == sig && cur.inFlight {
 			switch {
 			case errors.Is(err, errAutoApproveStopped), errors.Is(err, errNotAsking):
-				delete(sp.lastAutoApprove, pane)
+				cur.sig, cur.inFlight, cur.approved = "", false, false
+				if cur.probing {
+					sp.lastAutoApprove[pane] = cur
+				} else {
+					delete(sp.lastAutoApprove, pane)
+				}
 			default:
 				// Outcome is unknown (keys may already have been written): keep
 				// same-sig dedupe and leave the dialog for the human.
-				sp.lastAutoApprove[pane] = autoApproveAttempt{sig: sig}
+				cur.sig, cur.inFlight, cur.approved = sig, false, false
+				sp.lastAutoApprove[pane] = cur
 			}
 		}
 		sp.mu.Unlock()
@@ -301,7 +317,9 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 	if sp.lastAutoApprove == nil {
 		sp.lastAutoApprove = map[string]autoApproveAttempt{}
 	}
-	sp.lastAutoApprove[pane] = autoApproveAttempt{sig: sig, approved: true}
+	done := sp.lastAutoApprove[pane]
+	done.sig, done.inFlight, done.approved = sig, false, true
+	sp.lastAutoApprove[pane] = done
 	if sp.lastAnswer == nil {
 		sp.lastAnswer = map[string]time.Time{}
 	}
@@ -339,18 +357,25 @@ func (sp *Super) cleanupBlockedDialogsLocked(list []Agent, answered map[string]b
 		}
 	}
 	for pane, attempt := range sp.lastAutoApprove {
-		if !attempt.inFlight && answered[machineOf(pane)] && !blocked[pane] {
+		if !attempt.inFlight && !attempt.probing && answered[machineOf(pane)] && !blocked[pane] {
 			delete(sp.lastAutoApprove, pane)
 		}
 	}
 }
 
 func (sp *Super) autoApproveOtherPanes(ctx context.Context, list []Agent, routerPane string) {
+	sp.startAutoApproveOtherPanes(ctx, list, routerPane).Wait()
+}
+
+// startAutoApproveOtherPanes probes eligible blocked non-worker panes in the
+// background so slow reads never delay Router or worker deliveries.
+func (sp *Super) startAutoApproveOtherPanes(ctx context.Context, list []Agent, routerPane string) *sync.WaitGroup {
+	var wg sync.WaitGroup
 	now := sp.now()
 	sp.mu.Lock()
 	if !sp.canAutoApproveLocked() {
 		sp.mu.Unlock()
-		return
+		return &wg
 	}
 	var targets []Agent
 	router := sp.routerAgentLocked()
@@ -364,15 +389,32 @@ func (sp *Super) autoApproveOtherPanes(ctx context.Context, list []Agent, router
 		if sp.workerByPaneLocked(a.PaneID) != "" || sp.answering[a.PaneID] || now.Sub(sp.lastAnswer[a.PaneID]) < dialogRedraw {
 			continue
 		}
+		prev := sp.lastAutoApprove[a.PaneID]
+		if prev.probing || prev.inFlight {
+			continue
+		}
+		if sp.lastAutoApprove == nil {
+			sp.lastAutoApprove = map[string]autoApproveAttempt{}
+		}
+		prev.probing = true
+		sp.lastAutoApprove[a.PaneID] = prev
 		targets = append(targets, a)
 	}
 	sp.mu.Unlock()
-	if len(targets) == 0 {
-		return
-	}
-	var wg sync.WaitGroup
 	for _, a := range targets {
 		wg.Go(func() {
+			defer func() {
+				sp.mu.Lock()
+				if cur, ok := sp.lastAutoApprove[a.PaneID]; ok && cur.probing {
+					cur.probing = false
+					if cur.sig == "" && !cur.inFlight && !cur.approved {
+						delete(sp.lastAutoApprove, a.PaneID)
+					} else {
+						sp.lastAutoApprove[a.PaneID] = cur
+					}
+				}
+				sp.mu.Unlock()
+			}()
 			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			// Read-only probe: never send shift+left to expand collapsed Codex questions.
@@ -393,5 +435,5 @@ func (sp *Super) autoApproveOtherPanes(ctx context.Context, list []Agent, router
 			sp.tryAutoApproveCommand(pctx, a.PaneID, label, mainThread, nil, dlg)
 		})
 	}
-	wg.Wait()
+	return &wg
 }
