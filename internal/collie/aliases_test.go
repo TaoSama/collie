@@ -299,6 +299,7 @@ func TestGetAliasesNodeOnly(t *testing.T) {
 func TestSuperAliasesHub(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	noZDOTDIR(t)
 	os.WriteFile(filepath.Join(home, accountRC(t, home)), []byte("alias cx='codex -m gpt-5.5'\nalias g=git\n"), 0o600)
 	s := &Server{home: home, herdr: newHerdr(filepath.Join(home, "missing.sock"), "hub", home)}
@@ -392,6 +393,7 @@ func TestAliasArgsKeepsPositionals(t *testing.T) {
 }
 
 func TestAliasOnUsesListedAlias(t *testing.T) {
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	s := &Server{home: t.TempDir(), herdr: newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "hub", t.TempDir())}
 	rep := aliasReport{RC: "~/.zshrc", Aliases: []LauncherAlias{{Name: "ccf", Kind: "claude"}}}
 	s.aliases.put("sample-node", rep, nil) // sample-node is offline: any read would fail

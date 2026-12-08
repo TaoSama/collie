@@ -63,7 +63,7 @@ func runNode(args []string) {
 	name := fs.String("name", host, "how this computer is shown on the hub")
 	pairOnly := fs.Bool("pair-only", false, "join the hub and exit (a service runs `collie node` afterwards)")
 	ui := fs.String("ui", envOr("COLLIE_UI", defaultLocalUI), "serve the hub's web UI on this computer at this address (off: don't)")
-	sock := fs.String("socket", envOr("HERDR_SOCKET_PATH", filepath.Join(home, ".config/herdr/herdr.sock")), "herdr API socket")
+	sock := fs.String("socket", envOr("HERDR_SOCKET_PATH", defaultHerdrSocket(home)), "herdr API socket")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: collie node --hub <address> --code <pairing code>   (first time)\n       collie node                                          (afterwards)\n\n")
 		fs.PrintDefaults()
