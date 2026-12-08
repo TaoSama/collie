@@ -756,7 +756,7 @@ func TestManagedWorktreeRepoFilterSymlinkCanonicalization(t *testing.T) {
 	repoDir, _ := initTempGitRepo(t, true)
 	none := ""
 
-	// Create a symlink alias to the repository (mirroring /home/<user> -> /data00/home/<user>).
+	// Create a symlink alias to the repository (e.g. a home directory that is itself a symlink).
 	aliasDir := filepath.Join(t.TempDir(), "repo-alias")
 	if err := os.Symlink(repoDir, aliasDir); err != nil {
 		t.Fatal(err)
@@ -1207,5 +1207,70 @@ func TestManagedWorktreeSuperSpawnHTTPAndTickSweep(t *testing.T) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestManagedWorktreeSpawnCreateVsUnregisteredPrune(t *testing.T) {
+	sp, _ := newWorktreeTestSuper(t)
+	sp.worktreeProcCheck = func(string) ([]int, error) { return nil, nil }
+	repoDir, _ := initTempGitRepo(t, true)
+	none := ""
+
+	// Pause Spawn right after node worktree creation and BEFORE Hub registers
+	// the ManagedWorktree or reserves its path. A concurrent --include-unregistered
+	// prune must classify the newly-created checkout as active_use and preserve it.
+	createdCh := make(chan worktreeCreateResult, 1)
+	releaseSpawn := make(chan struct{})
+	sp.mu.Lock()
+	sp.worktreeAfterCreateHook = func(res worktreeCreateResult) {
+		createdCh <- res
+		<-releaseSpawn
+	}
+	sp.mu.Unlock()
+
+	type spawnOut struct {
+		w       *Worker
+		started <-chan error
+		err     error
+	}
+	spawnDone := make(chan spawnOut, 1)
+	go func() {
+		w, started, err := sp.Spawn(SpawnSpec{
+			Kind: "claude", Name: "creating-wt", Cwd: repoDir, Task: "concurrent create", Alias: &none, Worktree: true,
+		})
+		spawnDone <- spawnOut{w: w, started: started, err: err}
+	}()
+
+	created := <-createdCh
+
+	// Interleave both dry-run and real unregistered prune while Spawn is paused.
+	pruneRes, err := sp.PruneWorktrees(context.Background(), worktreePruneRequest{
+		DryRun: false, Repo: repoDir, IncludeUnregistered: true,
+	})
+	if err != nil {
+		close(releaseSpawn)
+		t.Fatalf("PruneWorktrees failed: %v", err)
+	}
+	if pruneRes.Reclaimed != 0 || pruneRes.Kept != 1 || len(pruneRes.Results) != 1 || pruneRes.Results[0].Gate != worktreeGateActiveUse {
+		close(releaseSpawn)
+		t.Fatalf("expected unregistered prune to keep in-flight created worktree via active_use, got %+v", pruneRes)
+	}
+
+	close(releaseSpawn)
+	out := <-spawnDone
+	if out.err != nil {
+		t.Fatalf("Spawn failed after concurrent unregistered prune: %v", out.err)
+	}
+	if err := <-out.started; err != nil {
+		t.Fatalf("worker start failed: %v", err)
+	}
+	if !out.w.WorktreeManaged || out.w.WorktreePath != created.Path {
+		t.Fatalf("worker missing managed worktree binding: %+v", out.w)
+	}
+	if _, err := os.Stat(created.Path); err != nil {
+		t.Fatalf("newly-created worktree directory must still exist: %v", err)
+	}
+	if !gitRefExists(context.Background(), repoDir, "refs/heads/"+created.Branch) {
+		t.Fatalf("newly-created worktree branch %s must still exist", created.Branch)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -432,6 +433,19 @@ func readWorktreeIdentityToken(wtGitDir string) (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
+func cleanupFailedCreateWorktree(ctx context.Context, repoRoot, wtPath, branch string) {
+	if wtPath != "" {
+		if _, stderr, err := worktreeGit(ctx, repoRoot, "worktree", "remove", wtPath); err != nil {
+			log.Printf("worktree: rollback remove %s: %v (%s)", wtPath, err, stderr)
+		}
+	}
+	if branch != "" && gitRefExists(ctx, repoRoot, "refs/heads/"+branch) {
+		if _, stderr, err := worktreeGit(ctx, repoRoot, "branch", "-d", branch); err != nil {
+			log.Printf("worktree: rollback delete branch %s: %v (%s)", branch, err, stderr)
+		}
+	}
+}
+
 // createManagedWorktreeLocal creates an isolated git worktree under
 // <repo>/.claude/worktrees/<slug> on this machine. Callers on the same Server
 // serialize calls via s.worktreeMu.
@@ -511,19 +525,19 @@ func createManagedWorktreeLocal(ctx context.Context, home string, req worktreeCr
 
 		realWT, err := filepath.EvalSymlinks(wtPath)
 		if err != nil {
-			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", wtPath)
+			cleanupFailedCreateWorktree(ctx, repoRoot, wtPath, branch)
 			return worktreeCreateResult{}, fmt.Errorf("resolve created worktree %s: %w", wtPath, err)
 		}
 		realWT = filepath.Clean(realWT)
 		if !isDirectChild(parentDir, realWT) {
-			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			cleanupFailedCreateWorktree(ctx, repoRoot, realWT, branch)
 			return worktreeCreateResult{}, fmt.Errorf("created worktree %q escaped managed root %q", realWT, parentDir)
 		}
 
 		// Record unique identity token inside this linked worktree's private git admin dir.
 		wtGitDir, gitDirErr, err := worktreeGit(ctx, realWT, "rev-parse", "--path-format=absolute", "--git-dir")
 		if err != nil || wtGitDir == "" {
-			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			cleanupFailedCreateWorktree(ctx, repoRoot, realWT, branch)
 			return worktreeCreateResult{}, fmt.Errorf("resolve created worktree git dir: %s", firstNonEmpty(gitDirErr, "missing git dir"))
 		}
 		if resolved, err := filepath.EvalSymlinks(wtGitDir); err == nil {
@@ -533,11 +547,11 @@ func createManagedWorktreeLocal(ctx context.Context, home string, req worktreeCr
 		}
 		token, err := newWorktreeIdentityToken()
 		if err != nil {
-			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			cleanupFailedCreateWorktree(ctx, repoRoot, realWT, branch)
 			return worktreeCreateResult{}, err
 		}
 		if err := os.WriteFile(filepath.Join(wtGitDir, worktreeIdentityFile), []byte(token+"\n"), 0o600); err != nil {
-			_, _, _ = worktreeGit(ctx, repoRoot, "worktree", "remove", realWT)
+			cleanupFailedCreateWorktree(ctx, repoRoot, realWT, branch)
 			return worktreeCreateResult{}, fmt.Errorf("persist worktree identity marker: %w", err)
 		}
 
@@ -970,8 +984,10 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 	}
 	if mergeTarget != "" && mergeTarget != "refs/heads/"+curBranch && !isProtectedWorktreeBranch(curBranch, defaultShort) {
 		if _, _, err := worktreeGit(ctx, repoRoot, "merge-base", "--is-ancestor", "refs/heads/"+curBranch, mergeTarget); err == nil {
-			if _, _, err := worktreeGit(ctx, repoRoot, "branch", "-d", curBranch); err == nil {
+			if _, stderr, err := worktreeGit(ctx, repoRoot, "branch", "-d", curBranch); err == nil {
 				res.BranchDeleted = true
+			} else {
+				log.Printf("worktree: safe delete merged branch %s in %s: %v (%s)", curBranch, repoRoot, err, stderr)
 			}
 		}
 	}

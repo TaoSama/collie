@@ -145,6 +145,16 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 	}
 	var createdWT *worktreeCreateResult
+	var wtCreating bool
+	endWTCreate := func() {
+		if !wtCreating {
+			return
+		}
+		sp.mu.Lock()
+		sp.endWorktreeCreateLocked(m.ID)
+		wtCreating = false
+		sp.mu.Unlock()
+	}
 	committed := false
 	rollbackWT := func() {
 		if createdWT == nil {
@@ -152,7 +162,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer rbCancel()
-		_, _ = sp.s.reclaimManagedWorktreeOn(rbCtx, m.ID, worktreeReclaimRequest{
+		res, err := sp.s.reclaimManagedWorktreeOn(rbCtx, m.ID, worktreeReclaimRequest{
 			Repo:       createdWT.Repo,
 			Path:       createdWT.Path,
 			Branch:     createdWT.Branch,
@@ -161,15 +171,23 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			WorktreeID: createdWT.WorktreeID,
 			Managed:    true,
 		})
+		if err != nil {
+			log.Printf("worktree: rollback %s (branch %s): %v", createdWT.Path, createdWT.Branch, err)
+		} else if !res.Reclaimed {
+			log.Printf("worktree: rollback kept %s (branch %s, gate=%s): %s", createdWT.Path, createdWT.Branch, res.Gate, res.Reason)
+		}
 	}
 	defer func() {
 		if !committed {
 			releaseWTReserve()
 			rollbackWT()
+			endWTCreate()
 		}
 	}()
 	if wantWorktree {
-		// Validate basic launch constraints before creating a worktree on disk.
+		// Validate basic launch constraints before creating a worktree on disk,
+		// and hold a per-machine creation reservation until registration commits
+		// so concurrent unregistered prune cannot delete a freshly-created checkout.
 		sp.mu.Lock()
 		preKind := kind
 		if preKind == "" {
@@ -187,6 +205,11 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				preErr = launchError("configuration", fmt.Errorf("worker %s is still running", cleaned))
 			}
 		}
+		if preErr == nil {
+			sp.beginWorktreeCreateLocked(m.ID)
+			wtCreating = true
+		}
+		afterHook := sp.worktreeAfterCreateHook
 		sp.mu.Unlock()
 		if preErr != nil {
 			return nil, nil, preErr
@@ -209,6 +232,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		dir = wtRes.Cwd
 		createdWT = &wtRes
+		if afterHook != nil {
+			afterHook(wtRes)
+		}
 	}
 	if wtReserveKey == "" && dir != "" {
 		reserveTarget := dir
@@ -363,6 +389,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if wtReserveKey != "" {
 		sp.releaseWorktreeDirLocked(wtReserveKey)
 		wtReserveKey = ""
+	}
+	if wtCreating {
+		sp.endWorktreeCreateLocked(m.ID)
+		wtCreating = false
 	}
 
 	// The default alias, model and effort go with the default kind. The

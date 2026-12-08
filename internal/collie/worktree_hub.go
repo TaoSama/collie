@@ -352,6 +352,28 @@ func (sp *Super) hasPendingWorktreeReservationLocked(machine, wtPath string) boo
 	return false
 }
 
+func (sp *Super) beginWorktreeCreateLocked(machine string) {
+	if sp.worktreeCreating == nil {
+		sp.worktreeCreating = map[string]int{}
+	}
+	sp.worktreeCreating[machine]++
+}
+
+func (sp *Super) endWorktreeCreateLocked(machine string) {
+	if sp.worktreeCreating == nil {
+		return
+	}
+	if n := sp.worktreeCreating[machine]; n <= 1 {
+		delete(sp.worktreeCreating, machine)
+	} else {
+		sp.worktreeCreating[machine] = n - 1
+	}
+}
+
+func (sp *Super) hasWorktreeCreateInFlightLocked(machine string) bool {
+	return sp.worktreeCreating[machine] > 0
+}
+
 // ---------------------------------------------------------------- Hub lifecycle & reclamation
 
 func (sp *Super) worktreeReclaimCooldown() time.Duration {
@@ -716,6 +738,21 @@ func (sp *Super) evaluateAndReclaimRecord(ctx context.Context, wt ManagedWorktre
 			return baseRes
 		}
 		wt = *cur
+	} else {
+		// Unregistered candidates must never touch a worktree that is currently
+		// being created or was just registered by a concurrent spawn.
+		if sp.st.ManagedWorktrees[key] != nil {
+			sp.mu.Unlock()
+			baseRes.Gate = worktreeGateActiveUse
+			baseRes.Reason = "worktree is registered as Collie-managed"
+			return baseRes
+		}
+		if sp.hasWorktreeCreateInFlightLocked(wt.Machine) {
+			sp.mu.Unlock()
+			baseRes.Gate = worktreeGateActiveUse
+			baseRes.Reason = "managed worktree creation is in progress on this machine"
+			return baseRes
+		}
 	}
 	busy := sp.collectBusyWorktreePathsLocked(wt.Machine)
 	if wt.TaskPath != "" {
