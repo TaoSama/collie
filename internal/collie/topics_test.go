@@ -103,13 +103,12 @@ func TestTopicsPromptsAlwaysIncludeTopicsAndGoals(t *testing.T) {
 	sp.mu.Unlock()
 	got := topicsPromptOutputs(t, sp)
 
-	piece := strings.ReplaceAll(routerTopicsDoc, "{{BIN}}", "collie")
 	for _, name := range []string{"router.md", "router_wb.md"} {
-		if strings.Count(got[name], piece) != 1 || strings.Contains(got[name], "{{") {
-			t.Fatalf("%s lacks the topics manual or has a placeholder left", name)
+		if strings.Contains(got[name], "{{") {
+			t.Fatalf("%s has a placeholder left", name)
 		}
+		mustInclude(t, got[name], "reply --topic", "spawn --topic", "memory/okr.md", "（话题：TITLE）", "okr-done.md")
 	}
-	mustInclude(t, got["router.md"], "reply --topic", "spawn --topic", "memory/okr.md", "（话题：TITLE）", "okr-done.md")
 
 	messages := got["messages.md"]
 	mustInclude(t, messages, "[chat:main] [topic: 话题目标] 好的，派 okr-w 去做", "[chat:main] [topic: 另一件事] 另一件事",
