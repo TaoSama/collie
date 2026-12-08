@@ -89,7 +89,7 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + extWatchSchema); err != nil {
 		return nil, err
 	}
 	if err := migrateSessionLifecycle(db); err != nil {
@@ -97,6 +97,10 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	if err := migratePaneSeen(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateExtWatchHits(db); err != nil {
 		db.Close()
 		return nil, err
 	}

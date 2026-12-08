@@ -71,12 +71,16 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		topic = in.Topic // a group topic with its own agent; a direct chat is one conversation
 	}
 	keep := c.On || (in.fromYou() && triggered)
-	if keep && in.Mine {
-		ours, err := h.ours(id, in.ID, in.Text, h.footerLocked())
+	ours := false
+	if in.Mine {
+		var err error
+		ours, err = h.ours(id, in.ID, in.Text, h.footerLocked())
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
 		}
-		keep = !ours // Collie's own answer is already shown as sent.
+		if keep {
+			keep = !ours // Collie's own answer is already shown as sent.
+		}
 	}
 
 	var text, larkText string
@@ -119,6 +123,40 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)
 	}
 
+	stagedThreads := map[string]*Thread{}
+	var evalRes ingressEvalResult
+	if !deferToBot {
+		ev := IngressEvent{
+			Channel:    c.Ext,
+			ConvID:     c.ID,
+			Chat:       c.Chat,
+			ChatName:   c.Name,
+			ChatKind:   c.Kind,
+			Topic:      topic,
+			Thread:     c.threadOf(topic),
+			MsgID:      in.ID,
+			MsgKey:     c.ID + ":" + in.ID,
+			Sender:     in.Sender,
+			SenderName: in.SenderName,
+			Text:       in.Text,
+			Quote:      in.Quote,
+			Preview:    in.Preview,
+			AtMe:       in.AtMe,
+			FromYou:    in.fromYou(),
+			Ours:       ours,
+			Live:       in.Live,
+			At:         in.At,
+			InboxHref:  buildInboxHrefForEvent(c.Ext, c.Chat, topic),
+		}
+		evalRes, err = sp.evalIngressInTxLocked(tx, ev, sp.now(), text != "", stagedThreads)
+		if err != nil {
+			return InboxConv{}, nil, fmt.Errorf("evaluate watch rules: %w", err)
+		}
+		if evalRes.suppressLegacy {
+			text = ""
+		}
+	}
+
 	var t *Trigger
 	var th *Thread
 	if text != "" {
@@ -145,10 +183,14 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			}
 		}
 	}
+	if err := persistStagedWatchThreads(tx, stagedThreads); err != nil {
+		return InboxConv{}, nil, fmt.Errorf("save watch threads: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return InboxConv{}, nil, err
 	}
 	store.convs[id] = &c
 	sp.publishTriggerLocked(t, th)
+	sp.applyIngressEvalLocked(evalRes)
 	return c, t, nil
 }

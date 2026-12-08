@@ -26,9 +26,12 @@ type OutboxItem struct {
 	At        time.Time             `json:"at"`
 	DoneAt    time.Time             `json:"done_at,omitempty"`
 	Files     []OutFile             `json:"files,omitempty"`
-	Decision  *larkBotDecision      `json:"decision,omitempty"`
-	DocReply  *larkDocReplyRoute    `json:"doc_reply,omitempty"`
-	Personal  *larkBotPersonalRoute `json:"personal,omitempty"`
+	Decision       *larkBotDecision      `json:"decision,omitempty"`
+	DocReply       *larkDocReplyRoute    `json:"doc_reply,omitempty"`
+	Personal       *larkBotPersonalRoute `json:"personal,omitempty"`
+	WatchRuleID    string                `json:"watch_rule_id,omitempty"`
+	WatchMsgKey    string                `json:"watch_msg_key,omitempty"`
+	WatchReplyKind string                `json:"watch_reply_kind,omitempty"` // auto | approved
 }
 
 // OutFile is a picture or file a send carries, kept on the hub's disk.
@@ -74,7 +77,7 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 		if err != nil {
 			return err
 		}
-		if t == nil || t.Thread != thread {
+		if t == nil || (t.Thread != thread && !(t.Source == watchSource && t.WatchRuleID != "" && t.WatchOriginThread == thread)) {
 			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}

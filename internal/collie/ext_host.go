@@ -47,10 +47,11 @@ type ExtSetting struct {
 }
 
 type extHost struct {
-	s     *Server
-	sp    *Super
-	home  string
-	store *extStore
+	s          *Server
+	sp         *Super
+	home       string
+	store      *extStore
+	smallModel *smallModelHost
 
 	cfgMu         sync.Mutex // one configure at a time: an old program stops before a new one starts
 	marketMu      sync.Mutex // the marketplaces' list and tokens
@@ -127,6 +128,14 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	h.loadBotAgents()
 	h.loadGitHubWebhook()
 	h.loadWechatAvatarLocked()
+	h.smallModel = newSmallModelHost(h)
+	if sp != nil {
+		sp.mu.Lock()
+		if sp.semanticHook == nil {
+			sp.semanticHook = h.smallModel.classify
+		}
+		sp.mu.Unlock()
+	}
 	return h
 }
 
@@ -771,6 +780,17 @@ func (h *extHost) view(id string) extView {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		v.Status = h.usageStatus(ctx)
 		cancel()
+	}
+	if id == featureSmallModel && v.Setting.Enabled && h.smallModel != nil {
+		provs := h.smallModel.listProviders()
+		models := 0
+		for _, p := range provs {
+			models += len(p.Models)
+		}
+		v.Status = &extproto.Status{
+			State:   "ok",
+			Account: fmt.Sprintf("%d 个提供方 · %d 个模型", len(provs), models),
+		}
 	}
 	if r != nil {
 		r.mu.Lock()

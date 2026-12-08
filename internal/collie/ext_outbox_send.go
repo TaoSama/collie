@@ -168,6 +168,11 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
 	}
 	h.store.putOutIf(o, outPending)
+	if o.State == extproto.DeliverySent && o.WatchRuleID != "" && o.WatchMsgKey != "" && o.WatchReplyKind != "" && h.sp != nil {
+		if _, err := h.sp.recordWatchReplySent(o.WatchRuleID, o.WatchMsgKey, o.WatchReplyKind); err != nil {
+			log.Printf("watch %s: record reply %s: %v", o.WatchRuleID, o.WatchReplyKind, err)
+		}
+	}
 	return true
 }
 

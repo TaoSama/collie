@@ -1,0 +1,10 @@
+{
+  "manifest_version": 1,
+  "id": "small-model",
+  "label": "小模型",
+  "name": "小模型接入",
+  "version": "1.0.0",
+  "icon": "icon.svg",
+  "description": "统一管理轻量级小模型提供方（显式协议选择，不做隐式跨协议转换），供飞书等消息触发规则在入站阶段低成本过滤噪音，密钥仅保存于 Hub 本地私有文件。",
+  "runtime": {"feature": "small-model"}
+}

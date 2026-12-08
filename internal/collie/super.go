@@ -39,6 +39,10 @@ type Super struct {
 	lateReceipts          []*Trigger
 	routerSendFails       routerSendFailBook
 	leaders               leaderBook
+	watches               []*ExtWatchRule
+	semanticHook          IngressSemanticHook
+	semanticSem           chan struct{}
+	semanticWg            sync.WaitGroup
 
 	routerLaunching        bool
 	routerRestarting       bool
@@ -163,6 +167,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
 	if sp.leaders, err = loadLeaderBook(db); err != nil {
 		return nil, err
+	}
+	if err := sp.loadWatches(); err != nil {
+		return nil, fmt.Errorf("load watches: %w", err)
 	}
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if sp.push, err = newWebPush(db); err != nil {

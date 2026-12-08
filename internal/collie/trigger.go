@@ -32,6 +32,13 @@ type Trigger struct {
 	RetryHoldUntil time.Time `json:"retry_hold_until,omitempty"`
 	Key        string    `json:"key,omitempty"` // idempotency key
 	Ref        string    `json:"ref,omitempty"` // related object id (worker, timer…)
+	// Watch / message trigger attribution metadata.
+	WatchRuleID       string `json:"watch_rule_id,omitempty"`
+	WatchMsgKey       string `json:"watch_msg_key,omitempty"`
+	WatchReplyMode    string `json:"watch_reply_mode,omitempty"`
+	WatchNoAIFooter   bool   `json:"watch_no_ai_footer,omitempty"`
+	WatchOriginSource string `json:"watch_origin_source,omitempty"`
+	WatchOriginThread string `json:"watch_origin_thread,omitempty"`
 }
 
 type deliveryAttempt struct {

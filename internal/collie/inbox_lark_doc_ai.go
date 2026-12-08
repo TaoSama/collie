@@ -67,9 +67,14 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 	if m.Doc != nil && m.Doc.Live {
 		st := h.store
 		st.mu.Lock()
-		defer st.mu.Unlock()
 		id := convID(larkxID, m.ChatID)
-		if c := st.convs[id]; c != nil && c.DocAI != nil {
+		c := st.convs[id]
+		var docConv InboxConv
+		hasConv := c != nil
+		if hasConv {
+			docConv = *c
+		}
+		if c != nil && c.DocAI != nil {
 			if st.docWake == nil {
 				st.docWake = make(map[string]string)
 			}
@@ -80,6 +85,57 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 			if hint != "" || st.docWake[id] == "" {
 				st.docWake[id] = hint
 			}
+		}
+		st.mu.Unlock()
+
+		// Evaluate live document comment notices through the unified ingress funnel.
+		if h.sp != nil && m.ID != "" {
+			at := parseAt(m.At)
+			if at.IsZero() {
+				at = time.Now()
+			}
+			chatName := m.Chat
+			if chatName == "" && hasConv {
+				chatName = docConv.Name
+			}
+			ev := IngressEvent{
+				Channel:    larkxID,
+				ConvID:     id,
+				Chat:       m.ChatID,
+				ChatName:   chatName,
+				ChatKind:   "doc",
+				Topic:      m.Doc.Notice.CommentID,
+				Thread:     extThreadPrefix + id,
+				MsgID:      m.ID,
+				MsgKey:     id + ":" + m.ID,
+				Sender:     m.Sender,
+				SenderName: m.SenderName,
+				Text:       m.Text,
+				Quote:      m.Quote,
+				Preview:    m.Preview,
+				AtMe:       m.AtMe,
+				FromYou:    m.Owner != nil && *m.Owner,
+				Live:       true,
+				At:         at,
+				InboxHref:  buildInboxHrefForEvent(larkxID, m.ChatID, ""),
+			}
+			h.sp.mu.Lock()
+			tx, err := h.sp.db.Begin()
+			if err == nil {
+				staged := map[string]*Thread{}
+				evalRes, evalErr := h.sp.evalIngressInTxLocked(tx, ev, h.sp.now(), false, staged)
+				if evalErr == nil {
+					evalErr = persistStagedWatchThreads(tx, staged)
+				}
+				if evalErr == nil {
+					if cerr := tx.Commit(); cerr == nil {
+						h.sp.applyIngressEvalLocked(evalRes)
+					}
+				} else {
+					_ = tx.Rollback()
+				}
+			}
+			h.sp.mu.Unlock()
 		}
 	}
 	return nil

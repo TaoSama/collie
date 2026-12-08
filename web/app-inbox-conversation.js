@@ -345,6 +345,8 @@ collieApp.register(function* (shared) {
           inboxDraftSeq === seq && shared.inboxMode === "reply" && !shared.inboxInput && !link.edited) {
         shared.inboxInput = res.draft;
         link.prefilled = true;
+        link.watchRuleID = res.watch_rule_id || "";
+        link.watchNoAIFooter = !!res.watch_no_ai_footer;
         (0, shared.drawAuto)(autoData.inbox);
       } else {
         (0, shared.toast)((globalThis.CollieI18n?.t("inbox.composerChanged") ?? "回复框已变化，草稿未填入。可从聊天再次打开草稿。"), "attn");

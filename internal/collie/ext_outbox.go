@@ -115,6 +115,8 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	var anchorErr error
 	var docRoute *larkDocReplyRoute
+	var watchRuleID, watchMsgKey, watchReplyKind string
+	watchNoAIFooter := false
 	workerRequest := false
 	anchored := trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress ||
 		(kind == extproto.KindResult && isLarkExtension(conv.Ext)))
@@ -131,7 +133,25 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		switch {
 		case err != nil:
 			anchorErr = err
-		case t == nil || t.Thread != thread:
+		case t == nil:
+			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
+		case t.Source == watchSource && t.WatchRuleID != "":
+			if t.WatchOriginThread != thread {
+				anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
+			} else if t.WatchReplyMode != watchReplyModeAuto || h.setting(conv.Ext).NoWrites {
+				anchorErr = fmt.Errorf("该触发规则当前为人工审批模式（或扩展写入已关闭），请使用 --inbox --draft 起草回复待确认")
+			} else {
+				ask.AskMsg, ask.AskAt = t.Ref, t.At
+				watchRuleID, watchMsgKey, watchReplyKind = t.WatchRuleID, t.WatchMsgKey, watchReplyKindAuto
+				watchNoAIFooter = t.WatchNoAIFooter
+				if inc, found := h.sp.watchRuleIncludeAIFooter(t.WatchRuleID); found {
+					watchNoAIFooter = !inc
+				}
+				if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
+					kind = extproto.KindAnswer
+				}
+			}
+		case t.Thread != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		case isLarkExtension(conv.Ext) && t.Source == "timer":
 			ask.AskMsg, ask.AskAt = "", t.At
@@ -161,7 +181,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		}
 	}
 	m := h.manifest(conv.Ext)
-	withFooter := kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter)
+	withFooter := kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter) && !watchNoAIFooter
 	if withFooter && resolveRun != nil && !workerRequest && anchorErr == nil {
 		ri = resolveRun()
 	}
@@ -200,7 +220,10 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if err != nil {
 		return nil, err
 	}
-	o := &OutboxItem{Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now()}
+	o := &OutboxItem{
+		Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now(),
+		WatchRuleID: watchRuleID, WatchMsgKey: watchMsgKey, WatchReplyKind: watchReplyKind,
+	}
 	footer := ""
 	if withFooter {
 		footer = renderFooter(h.footer(), vars)
