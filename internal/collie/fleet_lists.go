@@ -136,6 +136,11 @@ func (h *Herdr) forgetRememberedName(pane, name string) {
 	if pane == "" || h.names[name] == pane {
 		delete(h.names, name)
 	}
+	for loc, lp := range h.located {
+		if loc.name == name && (pane == "" || lp == pane) {
+			delete(h.located, loc)
+		}
+	}
 	h.bumpNameRevLocked(name)
 	if changed {
 		h.persistNamesLocked()
@@ -163,6 +168,11 @@ func (h *Herdr) forgetRememberedNameOnMachine(machine, name string, rawNamed map
 	}
 	if pane, ok := h.names[name]; ok && machineOf(pane) == machine && !rawNamed[pane] {
 		delete(h.names, name)
+	}
+	for loc, lp := range h.located {
+		if loc.name == name && loc.machine == machine && !rawNamed[lp] {
+			delete(h.located, loc)
+		}
 	}
 	h.bumpNameRevLocked(name)
 	if changed {
@@ -389,6 +399,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 	}
 	if method == "agent.list" {
 		rawNames := rawAgentNames(ctx)
+		updateRoutes := !rawNames && !cachedLists(ctx) && len(only) == 0
 		names := map[string]string{}
 		located := map[agentLocation]string{}
 		h.mu.Lock()
@@ -404,14 +415,14 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				a["name"] = name
 				merged[i], _ = json.Marshal(a)
 			}
-			if !rawNames && len(only) == 0 && name != "" && pane != "" && h.nameRev[name] <= startNameSeq {
+			if updateRoutes && name != "" && pane != "" && h.nameRev[name] <= startNameSeq {
 				names[name] = pane
 				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 					located[agentLocation{name, machineOf(pane), cwd}] = pane
 				}
 			}
 		}
-		if !rawNames && len(only) == 0 {
+		if updateRoutes {
 			for name, rev := range h.nameRev {
 				if rev > startNameSeq {
 					if pane := h.names[name]; pane != "" {

@@ -461,7 +461,7 @@ func (h *Herdr) paneOfName(ctx context.Context, name string) string {
 	if pane := h.listedPaneOfName(name); pane != "" {
 		return pane
 	}
-	h.Agents(ctx) // refreshes the name index
+	h.Agents(context.WithValue(ctx, cachedListsKey{}, false)) // refreshes the live name index
 	return h.listedPaneOfName(name)
 }
 
