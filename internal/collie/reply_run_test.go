@@ -17,6 +17,7 @@ import (
 )
 
 func TestWorkerReplyModelFromCurrentSession(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	sp, _, home := newExtTestHub(t)
 	session := "test-session"
 	writeFiles(t, filepath.Join(home, ".codex"), map[string]string{
@@ -326,6 +327,7 @@ func TestLegacyFeishuReportKeepsAnchorWithoutRouterProbe(t *testing.T) {
 }
 
 func TestRouterReplyMergesLiveUsageWithoutErasingModel(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	f := newBotTestFixture(t)
 	sp := f.sp
 	pane := f.terminal.add("router-workspace", routerLabel, sp.routerAgent(), "codex", sp.routerCwd(""))

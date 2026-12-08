@@ -288,3 +288,92 @@ func TestPaneContextReadLaunchFailureUsesConfiguredRootAndDoesNotCache(t *testin
 		})
 	}
 }
+
+func TestPaneLaunchSessionSwitchFailureEvictsStaleCache(t *testing.T) {
+	home := t.TempDir()
+	fallbackDir := t.TempDir()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	t.Setenv("CODEX_HOME", fallbackDir)
+
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			var req struct {
+				ID string `json:"id"`
+			}
+			if err := json.NewDecoder(server).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			reply := map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"process_info": map[string]any{
+						"foreground_processes": []map[string]any{{
+							"pid":  os.Getpid(),
+							"name": "codex",
+							"argv": []string{"codex"},
+						}},
+					},
+				},
+			}
+			if err := json.NewEncoder(server).Encode(reply); err != nil {
+				t.Error(err)
+			}
+		}()
+		return client, nil
+	}
+	s := &Server{home: home, herdr: h}
+
+	origRead := readPaneLaunch
+	t.Cleanup(func() { readPaneLaunch = origRead })
+	var readCalls int
+	readPaneLaunch = func(pid int) *procLaunch {
+		readCalls++
+		switch readCalls {
+		case 1:
+			return &procLaunch{env: map[string]string{"CODEX_HOME": dirA}}
+		case 2:
+			return nil
+		case 3:
+			return &procLaunch{}
+		default:
+			return &procLaunch{env: map[string]string{"CODEX_HOME": dirB}}
+		}
+	}
+
+	// Session A is read and cached with an alive PID.
+	if got := s.paneLaunch(t.Context(), "pane-switch", "codex", "session-a"); got == nil || got.env["CODEX_HOME"] != dirA {
+		t.Fatalf("session-a launch = %+v, want CODEX_HOME=%q", got, dirA)
+	}
+
+	// Session B misses cache and fails readLaunch: stale A entry must be evicted.
+	if got := s.paneLaunch(t.Context(), "pane-switch", "codex", "session-b"); got == nil || got.env != nil {
+		t.Fatalf("session-b failed launch = %+v, want nil env", got)
+	}
+	if _, cached := s.contextLaunches.Load("pane-switch"); cached {
+		t.Fatal("stale session-a cache entry survived session-b read failure")
+	}
+
+	// Empty-session lookup (like Codex contextFor) must not reacquire session A.
+	if got := s.paneLaunch(t.Context(), "pane-switch", "codex", ""); got == nil || got.env != nil {
+		t.Fatalf("empty-session lookup after failure = %+v, want nil env", got)
+	}
+	if root := s.launchConfigRoot("codex", nil); root != fallbackDir {
+		t.Fatalf("fallback root = %q, want %q", root, fallbackDir)
+	}
+	if readCalls != 3 {
+		t.Fatalf("readCalls after empty-session retry = %d, want 3", readCalls)
+	}
+
+	// Next empty-session lookup succeeds and caches session B's config dir.
+	if got := s.paneLaunch(t.Context(), "pane-switch", "codex", ""); got == nil || got.env["CODEX_HOME"] != dirB {
+		t.Fatalf("recovered empty-session launch = %+v, want CODEX_HOME=%q", got, dirB)
+	}
+	if readCalls != 4 {
+		t.Fatalf("readCalls after recovery = %d, want 4", readCalls)
+	}
+}

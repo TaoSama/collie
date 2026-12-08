@@ -30,6 +30,7 @@ func (s *Server) paneLaunch(ctx context.Context, pane, kind, session string) *pr
 		if e.kind == kind && (session == "" || e.session == session) && time.Since(e.at) < contextLaunchTTL && alive(e.pid) {
 			return e.launch
 		}
+		s.contextLaunches.CompareAndDelete(pane, cached)
 	}
 	matches, err := s.paneForeground(ctx, pane, kind)
 	if err != nil || len(matches) == 0 {
