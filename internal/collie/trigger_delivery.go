@@ -119,7 +119,11 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
 			next.ConvTrigger = ""
 		}
-		if !retry && next.RetryBrief == list[0].ID {
+		if !retry && failure == "" {
+			next.clearResume()
+			next.TurnAt = sp.now()
+			worker = &next
+		} else if !retry && next.RetryBrief == list[0].ID {
 			next.clearResume()
 			worker = &next
 		} else if next.DraftTrigger != w.DraftTrigger || next.ConvTrigger != w.ConvTrigger {
@@ -186,7 +190,6 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	if failure == "" && len(staged) > 0 {
 		if w := sp.st.Workers[target]; w != nil {
 			w.clearResume()
-			w.TurnAt = sp.now()
 		}
 	}
 	sp.syncRouterProblemLocked(progress, clearRegion)
