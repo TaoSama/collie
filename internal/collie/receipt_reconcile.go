@@ -272,6 +272,7 @@ func (sp *Super) routerBusySendingLocked() bool {
 
 func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live map[string]liveAgent, away map[string]bool) {
 	sp.mu.Lock()
+	sp.pruneBrokenLogBaselinesLocked(now)
 	if !now.Before(sp.receiptReconcileAt) && slices.ContainsFunc(sp.st.Triggers, func(t *Trigger) bool {
 		r := t.Receipt
 		return t.Status == "failed" && r != nil && r.State == "unknown" && r.Finished != nil &&

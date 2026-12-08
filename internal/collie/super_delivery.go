@@ -359,9 +359,11 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		}()
 	}
 	private := list[0].Source == wbAskSource
+	var baselines []*deliveryBaseline
 	var baseline *deliveryBaseline
 	if retrying && !private {
-		baseline = sp.captureRetryBaseline(ctx, pane, list[0].ID)
+		baselines = sp.captureRetryBaselines(ctx, pane, list)
+		baseline = baselines[0]
 	}
 	var text string
 	var ok bool
@@ -371,7 +373,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			return
 		}
 	} else {
-		lark, fresh, words, ok := sp.prepareDelivery(target, pane, list, baseline)
+		lark, fresh, words, ok := sp.prepareDelivery(target, pane, list, baselines...)
 		if !ok {
 			return
 		}
