@@ -43,7 +43,9 @@ func TestTimerDeliveryPersistsScheduleBeforeRestart(t *testing.T) {
 		t.Errorf("restart did not restore the advanced schedule for timer %s", timer.ID)
 	}
 
+	sp.mu.Lock()
 	sp.st, sp.dirty = restarted, false
+	sp.mu.Unlock()
 	sp.tick(context.Background())
 	if got := f.count("agent.prompt"); got != 1 {
 		t.Errorf("total submit count after restart = %d, want 1", got)
