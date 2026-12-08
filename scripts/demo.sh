@@ -15,7 +15,7 @@ cp web/diagnostics.js web/diagnostics.css web/machine-disk.js web/machine-disk.c
 cp web/inbox-docs.js web/lark-doc-icons.js "$out/"
 cp web/inbox-group-receipts.js web/inbox-group-receipts.css web/workbench-messages.js web/workbench-messages.css "$out/"
 cp web/worker-turn-files.js web/worker-turn-files.css web/archive-delete.js web/archive-delete.css "$out/"
-cp scripts/demo/demo.js scripts/demo/inbox-docs-demo.js scripts/demo/leader-settings-demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
+cp scripts/demo/demo.js scripts/demo/inbox-docs-demo.js scripts/demo/leader-settings-demo.js scripts/demo/timers-demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
 # Extension icons with their licenses, which the hub hands out from the manifests (extensions/*/icon.*).
 mkdir "$out/ext-icons" && for f in extensions/*/icon.png extensions/*/icon.svg; do
   id=$(basename "$(dirname "$f")"); cp "$f" "$out/ext-icons/$id.${f##*.}"; cp "extensions/$id/icon.LICENSE" "$out/ext-icons/$id.LICENSE"
@@ -29,7 +29,7 @@ done
 cat scripts/demo/workbench-agenda-demo.js >> "$out/workbench-today-data.js"
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="inbox-docs-demo.js"></script>\n<script src="demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
-    -e 's#<script src="app-automation-settings.js"></script>#<script src="app-automation-settings.js"></script>\n<script src="leader-settings-demo.js"></script>#' \
+    -e 's#<script src="app-automation-settings.js"></script>#<script src="app-automation-settings.js"></script>\n<script src="leader-settings-demo.js"></script>\n<script src="timers-demo.js"></script>#' \
     -e 's#<title>Collie</title>#<title>Collie 演示</title>#' \
     -e '/rel="manifest"/d' web/index.html > "$out/index.html"
 cat >> "$out/app-router.css" <<'CSS'

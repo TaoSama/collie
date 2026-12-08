@@ -424,11 +424,17 @@ collieApp.register(function* (shared) {
         const editId = f.dataset.editId || "";
         if (editId) {
           const body = (0, shared.timerUpdatePayload)(f, r);
+          if (!Object.keys(body).length) {
+            (0, shared.resetTimerForm)(f);
+            return;
+          }
           await (0, shared.api)(`/api/super/timers/${encodeURIComponent(editId)}`, { body });
           shared.timerEditing = "";
           (0, shared.toast)(globalThis.CollieI18n?.t("tm.saved", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已保存：${(0, shared.describeSpec)(r.spec)}`);
         } else {
-          await (0, shared.api)("/api/super/timers", { body: { spec: r.spec, text: f.text.value, target: f.target.value, owner: "you", thread: f.channel?.value || "", ...(0, shared.timerTimezoneFields)(f) } });
+          const body = { spec: r.spec, text: f.text.value, target: f.target.value, owner: "you", thread: f.channel?.value || "", ...(0, shared.timerTimezoneFields)(f) };
+          if (r.at) body.at = r.at;
+          await (0, shared.api)("/api/super/timers", { body });
           (0, shared.toast)(globalThis.CollieI18n?.t("tm.added", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已添加：${(0, shared.describeSpec)(r.spec)}`);
         }
         (0, shared.loadAuto)();

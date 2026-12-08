@@ -254,13 +254,13 @@ test("editTimer backfills multi-clock, in, every 48h and preserves composite eve
   assert.deepEqual(h.getClocks(), ["10:10", "16:10"]);
   assert.deepEqual(h.weeklyButtons.filter((b) => b.classList.contains("on")).map((b) => b.dataset.day), ["mon"]);
 
-  // in 30m backfills next_run into the once picker but preserves "in 30m" until touched.
+  // in 30m backfills next_run into the once picker and preserves "in 30m" until schedule values change.
   h.api.editTimer("m2");
   assert.equal(h.form.dataset.mode, "once");
   assert.match(h.form.at.value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
   assert.equal(h.api.timerSpec(h.form).spec, "in 30m");
-  h.form.dataset.scheduleTouched = "1";
-  assert.equal(h.api.timerSpec(h.form).spec, `at ${h.form.at.value.replace("T", " ")}`);
+  h.form.at.value = "2099-07-01T15:30";
+  assert.equal(h.api.timerSpec(h.form).spec, "at 2099-07-01 15:30");
 
   // every 48h displays 2 days.
   h.api.editTimer("m3");
@@ -268,14 +268,14 @@ test("editTimer backfills multi-clock, in, every 48h and preserves composite eve
   assert.equal(h.form.every_n.value, "2");
   assert.equal(h.form.every_u.value, "d");
 
-  // every 1h30m displays 90 minutes and preserves original spec verbatim until schedule is touched.
+  // every 1h30m displays 90 minutes and preserves original spec verbatim until schedule values change.
   h.api.editTimer("m4");
   assert.equal(h.form.dataset.mode, "every");
   assert.equal(h.form.every_n.value, "90");
   assert.equal(h.form.every_u.value, "m");
   assert.equal(h.api.timerSpec(h.form).spec, "every 1h30m");
-  h.form.dataset.scheduleTouched = "1";
-  assert.equal(h.api.timerSpec(h.form).spec, "every 90m");
+  h.form.every_n.value = "60";
+  assert.equal(h.api.timerSpec(h.form).spec, "every 60m");
 });
 
 test("editTimer normalizes single-digit CLI hours and never drops clocks on text-only save", () => {
@@ -291,22 +291,22 @@ test("editTimer normalizes single-digit CLI hours and never drops clocks on text
   assert.equal(h.form.dataset.mode, "custom");
   assert.deepEqual(h.getClocks(), ["09:00", "13:30"]);
   assert.equal(h.api.timerSpec(h.form).spec, "daily 9:00,13:30");
-  h.form.dataset.scheduleTouched = "1";
-  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00,13:30");
+  h.api.renderCustomClocks(h.form, ["09:00", "14:00"]);
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00,14:00");
 
   h.api.editTimer("c2");
   assert.equal(h.form.dataset.mode, "daily");
   assert.equal(h.form.clock.value, "09:00");
   assert.equal(h.api.timerSpec(h.form).spec, "daily 9:00");
-  h.form.dataset.scheduleTouched = "1";
-  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00");
+  h.form.clock.value = "09:15";
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:15");
 
   h.api.editTimer("c3");
   assert.equal(h.form.dataset.mode, "custom");
   assert.deepEqual(h.getClocks(), ["09:05", "16:10"]);
   assert.equal(h.api.timerSpec(h.form).spec, "weekly tue,fri 9:05,16:10");
-  h.form.dataset.scheduleTouched = "1";
-  assert.equal(h.api.timerSpec(h.form).spec, "weekly tue,fri 09:05,16:10");
+  h.api.renderCustomClocks(h.form, ["09:05", "16:30"]);
+  assert.equal(h.api.timerSpec(h.form).spec, "weekly tue,fri 09:05,16:30");
 
   // Unnormalizable legacy clock preserves original spec instead of dropping silently.
   h.api.editTimer("c4");
@@ -350,11 +350,10 @@ test("text-only edit submits only text and keeps ext channel across updateTimerC
 
   // Explicitly switching channel back to Collie sends thread: "".
   h.form.channel.value = "";
-  h.form.dataset.channelTouched = "1";
   assert.deepEqual({ ...h.api.timerUpdatePayload(h.form, r) }, { text: "new reminder text", thread: "" });
 });
 
-test("schedule-touched edit submits spec with explicit timezone metadata only for touched fields", () => {
+test("schedule-touched edit submits spec with explicit timezone metadata and RFC3339 at only for changed fields", () => {
   const timers = [
     {
       id: "m6",
@@ -369,11 +368,12 @@ test("schedule-touched edit submits spec with explicit timezone metadata only fo
   const h = makeHarness(timers);
   h.api.editTimer("m6");
   h.form.at.value = "2099-07-01T15:30";
-  h.form.dataset.scheduleTouched = "1";
   const r = h.api.timerSpec(h.form);
   assert.equal(r.spec, "at 2099-07-01 15:30");
+  assert.match(r.at, /^2099-07-01T15:30:00[+-]\d{2}:\d{2}$/);
   const body = h.api.timerUpdatePayload(h.form, r);
   assert.equal(body.spec, "at 2099-07-01 15:30");
+  assert.equal(body.at, r.at);
   assert.equal(body.tz_offset, -new Date("2099-07-01T15:30").getTimezoneOffset());
   assert.equal("text" in body, false);
   assert.equal("thread" in body, false);

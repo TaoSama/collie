@@ -214,6 +214,7 @@
     "tm.errOneTime": ["选至少一个时间", "Add at least one time"],
     "tm.errInterval": ["间隔至少 1", "Interval must be at least 1"],
     "tm.errDateTime": ["选一个日期和时间", "Pick a date and time"],
+    "tm.errInvalidLocal": ["这个时间因夏令时调整不存在，请换一个时间", "That time does not exist due to daylight saving time"],
     "tm.errPast": ["这个时间已经过去了", "That time is in the past"],
     "tm.summaryTo": ["{spec} · 交给 {target}", "{spec} · to {target}"],
     "tm.newTitle": ["新建定时", "New Timer"],

@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+function loadTimersModule(initialTimers = []) {
+  const source = readFileSync(new URL("../../web/app-timers.js", import.meta.url), "utf8");
+  const listeners = new Map();
+  const makeClassList = (init = []) => {
+    const s = new Set(init);
+    return {
+      add: (c) => s.add(c),
+      remove: (c) => s.delete(c),
+      toggle: (c, f) => (f === undefined ? (s.has(c) ? s.delete(c) : s.add(c)) : (f ? s.add(c) : s.delete(c))),
+      contains: (c) => s.has(c),
+    };
+  };
+  const makeSelect = (pairs, value = "") => {
+    const options = pairs.map(([v, t]) => ({ value: v, textContent: t, dataset: {}, remove() {} }));
+    const label = { hidden: false };
+    return {
+      value,
+      options,
+      get selectedOptions() { return [options.find((o) => o.value === this.value) || options[0]].filter(Boolean); },
+      querySelectorAll: () => [],
+      appendChild(o) { options.push(o); },
+      closest: (q) => (q === "label" ? label : null),
+    };
+  };
+  const modeButtons = ["daily", "weekdays", "weekly", "every", "once", "custom"].map((m) => ({
+    dataset: { mode: m },
+    classList: makeClassList(),
+    hasAttribute: () => false,
+    closest(q) { return q === "#timer-form" ? form : q === "button[type=button]" ? this : null; },
+  }));
+  const form = {
+    dataset: { mode: "weekdays" },
+    clock: { value: "09:00" },
+    every_n: { value: "2" },
+    every_u: makeSelect([["m", "m"], ["h", "h"], ["d", "d"]], "h"),
+    at: { value: "2099-01-01T09:00" },
+    text: { value: "" },
+    target: makeSelect([["", "Collie"], ["worker-a", "worker-a"]], ""),
+    channel: makeSelect([["", "Collie"], ["ext:chat:1", "Chat 1"]], ""),
+    closest: () => null,
+    querySelector: (q) => (q === ".tm-sum" ? { textContent: "", classList: makeClassList() } : null),
+    querySelectorAll: (q) => (q === ".tm-mode button" ? modeButtons : []),
+  };
+  const autoBody = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+  };
+  const shared = {
+    $: (q) => (q === "#auto-body" ? autoBody : q === "#timer-form" ? form : null),
+    $$: () => [],
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    cardTitle: (_i, t) => t,
+    syncPick: () => {},
+    convName: (id) => id,
+    sepTime: (t) => String(t || ""),
+    autoData: { inbox: {} },
+    sup: { workers: [] },
+    KIND_LABEL: {},
+  };
+  let api = null;
+  const ctx = vm.createContext({
+    collieApp: {
+      register(gen) {
+        const it = gen(shared);
+        api = it.next().value;
+        it.next();
+      },
+    },
+    collieExt: { timerChannels: () => '<option value="ext:chat:1">Chat 1</option>' },
+    document: { createElement: () => ({ value: "", textContent: "", dataset: {}, remove() {} }) },
+    Date, Intl, Object, Set, String, Number, Math, setTimeout: () => {},
+  });
+  vm.runInContext(source, ctx, { filename: "web/app-timers.js" });
+  api.timersHTML(initialTimers);
+  return { api, form, modeButtons, click: (target) => listeners.get("click")({ target }) };
+}
+
+test("clicking already-selected mode button or toggling back does not emit schedule or timezone on text-only edit", () => {
+  const { api, form, modeButtons, click } = loadTimersModule([
+    { id: "tm1", spec: "weekdays 09:00", text: "old", thread: "chat:main", target: "", enabled: true },
+  ]);
+  api.editTimer("tm1");
+
+  // No-op save yields an empty payload (caller exits edit mode without sending an API request).
+  assert.deepEqual({ ...api.timerUpdatePayload(form, api.timerSpec(form)) }, {});
+
+  // Click already-selected "weekdays" button, then edit only text.
+  click(modeButtons.find((b) => b.dataset.mode === "weekdays"));
+  form.text.value = "edited text";
+  const r1 = api.timerSpec(form);
+  assert.deepEqual({ ...api.timerUpdatePayload(form, r1) }, { text: "edited text" });
+
+  // Switch to "daily" and back to "weekdays" without changing clock: still text-only.
+  click(modeButtons.find((b) => b.dataset.mode === "daily"));
+  click(modeButtons.find((b) => b.dataset.mode === "weekdays"));
+  const r2 = api.timerSpec(form);
+  assert.deepEqual({ ...api.timerUpdatePayload(form, r2) }, { text: "edited text" });
+});
+
+test("once timer UI rejects nonexistent DST gap time and sends exact RFC3339 instant on overlap", () => {
+  const appTimersPath = fileURLToPath(new URL("../../web/app-timers.js", import.meta.url));
+  const probe = `
+    const fs = require("node:fs");
+    const vm = require("node:vm");
+    const source = fs.readFileSync(${JSON.stringify(appTimersPath)}, "utf8");
+    const form = { dataset: { mode: "once" }, at: { value: process.env.TEST_AT }, clock: { value: "09:00" }, text: { value: "hi" }, target: { value: "" }, channel: { value: "" }, querySelectorAll: () => [] };
+    const shared = { $: () => ({ addEventListener() {} }), $$: () => [], esc: String, ico: () => "", cardTitle: (_i, t) => t, syncPick() {}, convName: (x) => x, autoData: { inbox: {} }, sup: { workers: [] }, KIND_LABEL: {} };
+    let api;
+    vm.runInNewContext(source, { collieApp: { register(g) { const it = g(shared); api = it.next().value; it.next(); } }, collieExt: { timerChannels: () => "" }, Date, Intl, Object, Set, String, Number, Math, setTimeout: () => {} });
+    process.stdout.write(JSON.stringify(api.timerSpec(form)));
+  `;
+
+  // America/New_York 2027-03-14 02:30 does not exist (clocks jump 02:00 -> 03:00).
+  const nyOut = execFileSync(process.execPath, ["-e", probe], {
+    env: { ...process.env, TZ: "America/New_York", TEST_AT: "2027-03-14T02:30" },
+    encoding: "utf8",
+  });
+  const nyRes = JSON.parse(nyOut);
+  assert.ok(nyRes.err, `expected error for NY DST gap, got ${nyOut}`);
+
+  // Europe/Berlin 2027-10-31 02:30 occurs twice; browser resolves to first (+02:00 = 00:30Z).
+  const deOut = execFileSync(process.execPath, ["-e", probe], {
+    env: { ...process.env, TZ: "Europe/Berlin", TEST_AT: "2027-10-31T02:30" },
+    encoding: "utf8",
+  });
+  const deRes = JSON.parse(deOut);
+  assert.equal(deRes.spec, "at 2027-10-31 02:30");
+  assert.equal(deRes.at, "2027-10-31T02:30:00+02:00");
+  assert.equal(new Date(deRes.at).toISOString(), "2027-10-31T00:30:00.000Z");
+});
+
+test("public demo timers-demo.js preserves omitted spec, next_run, target and thread on partial edit", async () => {
+  const docsDemoSrc = readFileSync(new URL("../demo/inbox-docs-demo.js", import.meta.url), "utf8");
+  const demoSrc = readFileSync(new URL("../demo/demo.js", import.meta.url), "utf8");
+  const patchSrc = readFileSync(new URL("../demo/timers-demo.js", import.meta.url), "utf8");
+
+  const storage = new Map();
+  const win = {
+    location: { href: "http://demo.local/", pathname: "/", search: "", hash: "" },
+    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+    fetch: async () => new Response("{}", { status: 404 }),
+    addEventListener() {},
+    EventSource: class { close() {} },
+    WebSocket: class { close() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+  };
+  const ctx = vm.createContext({
+    window: win,
+    self: win,
+    globalThis: win,
+    addEventListener() {},
+    location: win.location,
+    localStorage: win.localStorage,
+    document: { documentElement: { dataset: {} }, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
+    navigator: { serviceWorker: null, clipboard: { writeText: async () => {} } },
+    Response,
+    Headers,
+    URL,
+    URLSearchParams,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Promise,
+    setTimeout: (fn) => { if (typeof fn === "function") queueMicrotask(fn); return 0; },
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    console,
+  });
+  vm.runInContext(docsDemoSrc, ctx, { filename: "scripts/demo/inbox-docs-demo.js" });
+  vm.runInContext(demoSrc, ctx, { filename: "scripts/demo/demo.js" });
+  vm.runInContext(patchSrc, ctx, { filename: "scripts/demo/timers-demo.js" });
+
+  const initial = await (await win.fetch("/api/super/timers")).json();
+  const tm4 = initial.timers.find((t) => t.id === "tm4");
+  assert.ok(tm4 && tm4.spec === "weekly tue,fri 10:10,16:10", "expected tm4 in demo timers");
+
+  // Partial text-only update must preserve spec, next_run, target and thread.
+  const updRes = await win.fetch("/api/super/timers/tm4", {
+    method: "POST",
+    body: JSON.stringify({ text: "edited demo text" }),
+  });
+  assert.equal(updRes.status, 200);
+  const updated = await updRes.json();
+  assert.equal(updated.spec, tm4.spec);
+  assert.equal(updated.next_run, tm4.next_run);
+  assert.equal(updated.target || "", tm4.target || "");
+  assert.equal(updated.thread || "", tm4.thread || "");
+  assert.equal(updated.text, "edited demo text");
+
+  // Subsequent GET /api/super/timers must also keep the preserved spec and next_run.
+  const reloaded = await (await win.fetch("/api/super/timers")).json();
+  const tm4After = reloaded.timers.find((t) => t.id === "tm4");
+  assert.equal(tm4After.spec, tm4.spec);
+  assert.equal(tm4After.next_run, tm4.next_run);
+  assert.equal(tm4After.text, "edited demo text");
+
+  // Timer with explicit ext thread and target preserves both across text-only partial update.
+  await win.fetch("/api/super/timers", {
+    method: "POST",
+    body: JSON.stringify({ spec: "daily 10:00", text: "ext timer", target: "worker-a", thread: "ext:larkx:oc_1" }),
+  });
+  const withExt = await (await win.fetch("/api/super/timers")).json();
+  const extTimer = withExt.timers.find((t) => t.text === "ext timer");
+  const extUpd = await (await win.fetch(`/api/super/timers/${extTimer.id}`, {
+    method: "POST",
+    body: JSON.stringify({ text: "ext timer edited" }),
+  })).json();
+  assert.equal(extUpd.spec, "daily 10:00");
+  assert.equal(extUpd.target, "worker-a");
+  assert.equal(extUpd.thread, "ext:larkx:oc_1");
+  assert.equal(extUpd.next_run, extTimer.next_run);
+  assert.equal(extUpd.text, "ext timer edited");
+
+  // Updating schedule explicitly updates spec while preserving text.
+  const schedRes = await win.fetch("/api/super/timers/tm4", {
+    method: "POST",
+    body: JSON.stringify({ spec: "daily 09:30", timezone: "UTC", tz_offset: 0 }),
+  });
+  const schedUpdated = await schedRes.json();
+  assert.equal(schedUpdated.spec, "daily 09:30");
+  assert.equal(schedUpdated.text, "edited demo text");
+});
