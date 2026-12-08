@@ -9,12 +9,17 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
-	marketsKey           = "ext_markets"
-	defaultMarketSeedKey = "ext_default_market_seeded"
-	defaultMarketRepo    = "TaoSama/duomu-extensions"
+	marketsKey              = "ext_markets"
+	defaultMarketSeedKey    = "ext_default_market_seeded"
+	defaultMarketMigrateKey = "ext_default_market_migrated_duomu"
+	defaultMarketRepo       = "TaoSama/duomu-extensions"
+	defaultMarketName       = "Duomu 扩展市场"
+	legacyDefaultMarketRepo = "TaoSama/collie-extensions"
+	legacyDefaultMarketName = "Collie 扩展市场"
 )
 
 func decodeMarkets(raw string) ([]ExtMarket, error) {
@@ -74,8 +79,8 @@ func (h *extHost) saveMarketTokens(tokens map[string]string) error {
 	return writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), tokens)
 }
 
-// Record the one-time addition with the list so an empty list after removal
-// stays empty on subsequent starts. Preserve any existing configuration.
+// Record one-time default market seeding and legacy repo migration so an
+// explicit removal stays empty while existing default entries follow the rename.
 func (h *extHost) initDefaultMarket() error {
 	tx, err := h.store.db.Begin()
 	if err != nil {
@@ -86,13 +91,24 @@ func (h *extHost) initDefaultMarket() error {
 			log.Printf("ext: roll back default market: %v", err)
 		}
 	}()
-	res, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?, '1') ON CONFLICT(k) DO NOTHING`, defaultMarketSeedKey)
+	seedRes, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?, '1') ON CONFLICT(k) DO NOTHING`, defaultMarketSeedKey)
 	if err != nil {
 		return err
 	}
-	added, err := res.RowsAffected()
-	if err != nil || added == 0 {
+	seededNow, err := seedRes.RowsAffected()
+	if err != nil {
 		return err
+	}
+	migRes, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?, '1') ON CONFLICT(k) DO NOTHING`, defaultMarketMigrateKey)
+	if err != nil {
+		return err
+	}
+	migratedNow, err := migRes.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if seededNow == 0 && migratedNow == 0 {
+		return nil
 	}
 	var raw string
 	if err := tx.QueryRow(`SELECT v FROM kv WHERE k = ?`, marketsKey).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -102,8 +118,32 @@ func (h *extHost) initDefaultMarket() error {
 	if err != nil {
 		return err
 	}
-	if indexOfMarket(ms, defaultMarketRepo) < 0 {
-		ms = append(ms, ExtMarket{Repo: defaultMarketRepo, Ref: "main", Name: "Duomu 扩展市场"})
+	changed := false
+	var oldTokenRepo string
+	if migratedNow > 0 {
+		oldTokenRepo, changed = migrateLegacyDefaultMarket(ms)
+	}
+	if seededNow > 0 && indexOfMarket(ms, defaultMarketRepo) < 0 {
+		ms = append(ms, ExtMarket{Repo: defaultMarketRepo, Ref: "main", Name: defaultMarketName})
+		changed = true
+	}
+	var migratedToks map[string]string
+	if oldTokenRepo != "" {
+		toks, err := h.marketTokens()
+		if err != nil {
+			return err
+		}
+		if tok := toks[oldTokenRepo]; tok != "" {
+			if toks[defaultMarketRepo] == "" {
+				toks[defaultMarketRepo] = tok
+				if err := h.saveMarketTokens(toks); err != nil {
+					return err
+				}
+			}
+			migratedToks = toks
+		}
+	}
+	if changed {
 		b, err := json.Marshal(ms)
 		if err != nil {
 			return err
@@ -112,7 +152,46 @@ func (h *extHost) initDefaultMarket() error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if migratedToks != nil && !strings.EqualFold(oldTokenRepo, defaultMarketRepo) {
+		delete(migratedToks, oldTokenRepo)
+		if err := h.saveMarketTokens(migratedToks); err != nil {
+			log.Printf("ext: clean up legacy market token %s: %v", oldTokenRepo, err)
+		}
+	}
+	return nil
+}
+
+func canonicalMarketRepo(repo string) string {
+	r := marketRepoName(repo)
+	if strings.EqualFold(r, legacyDefaultMarketRepo) {
+		return defaultMarketRepo
+	}
+	return r
+}
+
+func migrateLegacyDefaultMarket(ms []ExtMarket) (oldRepo string, changed bool) {
+	hasNew := false
+	legacyIdx := -1
+	for i, m := range ms {
+		name := marketRepoName(m.Repo)
+		if strings.EqualFold(name, defaultMarketRepo) {
+			hasNew = true
+		} else if legacyIdx < 0 && strings.EqualFold(name, legacyDefaultMarketRepo) {
+			legacyIdx = i
+		}
+	}
+	if hasNew || legacyIdx < 0 {
+		return "", false
+	}
+	oldRepo = ms[legacyIdx].Repo
+	ms[legacyIdx].Repo = defaultMarketRepo
+	if ms[legacyIdx].Name == "" || ms[legacyIdx].Name == legacyDefaultMarketName {
+		ms[legacyIdx].Name = defaultMarketName
+	}
+	return oldRepo, true
 }
 
 func defaultMarketNeedsIndex(ms []ExtMarket) bool {
