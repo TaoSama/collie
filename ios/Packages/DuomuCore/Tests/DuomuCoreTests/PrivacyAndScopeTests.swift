@@ -31,27 +31,24 @@ final class PrivacyAndScopeTests: XCTestCase {
     }
 
     func testSharedDashboardSnapshotDefaultsPrivacyLockscreenTrueOnLegacyJSON() throws {
-        let legacyJSON = """
-        {
-          "dashboard": {
-            "pending": [],
-            "blocked": [],
-            "leaders": [],
-            "tasks": [],
-            "completed": [],
-            "nodes": [],
-            "timers": [],
-            "unreadCount": 0
-          },
-          "origin": "https://hub-a.example.com",
-          "isDemoMode": false,
-          "syncStatus": "synced",
-          "savedAt": "2026-12-08T12:00:00Z"
-        }
-        """
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(SharedDashboardSnapshot(
+            dashboard: Dashboard(),
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-legacy",
+            isDemoMode: false,
+            privacyLockscreen: false,
+            syncStatus: .synced
+        ))
+        var dict = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        dict.removeValue(forKey: "privacyLockscreen")
+        dict.removeValue(forKey: "deviceId")
+        let legacyData = try JSONSerialization.data(withJSONObject: dict)
+
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let decoded = try decoder.decode(SharedDashboardSnapshot.self, from: Data(legacyJSON.utf8))
+        let decoded = try decoder.decode(SharedDashboardSnapshot.self, from: legacyData)
         XCTAssertTrue(decoded.privacyLockscreen)
         XCTAssertNil(decoded.deviceId)
 
