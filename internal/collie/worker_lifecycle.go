@@ -313,6 +313,14 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	}
 	last := sp.lastAskLocked(pane)
 	entry := sp.addAskLocked(w, dialog, grace)
+	if !entry.quietAsk() {
+		changed := !w.BusySince.IsZero()
+		w.BusySince = time.Time{}
+		w.busyPhase = busyPhaseHumanPaused
+		if changed {
+			sp.changed()
+		}
+	}
 	decision := entry.ID
 	if last == entry {
 		sp.surfaceWorkerAskLocked(w, entry, time.Now())

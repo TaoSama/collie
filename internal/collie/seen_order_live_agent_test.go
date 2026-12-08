@@ -3,6 +3,7 @@ package collie
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -59,7 +60,7 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 		titlesHeld     = make(chan struct{}, 1)
 		titlesRelease  = make(chan struct{})
 		titlesRelOnce  sync.Once
-		rawAgentCalls  atomic.Int32
+		liveAgentCalls atomic.Int32
 	)
 	releaseWatch := func() { watchRelOnce.Do(func() { close(watchRelease) }) }
 	releaseTitles := func() { titlesRelOnce.Do(func() { close(titlesRelease) }) }
@@ -85,9 +86,6 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 	})
 
 	rawTunnelDial := pipeHerdrDial(func(method string) (any, *HerdrError) {
-		if method == "agent.list" {
-			rawAgentCalls.Add(1)
-		}
 		mu.Lock()
 		title, seq := paneTitle, compSeq
 		mu.Unlock()
@@ -147,6 +145,9 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"sessions": map[string]paneSession{}})
 		default:
+			if r.URL.Path == nodeListsPath && r.URL.Query().Get("method") == "agent.list" {
+				liveAgentCalls.Add(1)
+			}
 			nodeRoutes.ServeHTTP(w, r)
 		}
 	}))
@@ -296,8 +297,8 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 		t.Fatalf("Request C state = %+v, want idle + WorkspaceLabel=remote", stC)
 	}
 	assertRow("after Request C", 7, 1, 1)
-	if rawAgentCalls.Load() < 3 {
-		t.Fatalf("live raw agent.list calls = %d, want >= 3", rawAgentCalls.Load())
+	if liveAgentCalls.Load() < 3 {
+		t.Fatalf("live node agent.list calls = %d, want >= 3", liveAgentCalls.Load())
 	}
 
 	// 7. Releasing watch and advancing to round 8 proves subsequent watch frames strictly outrank live tiebreakers.
@@ -327,4 +328,93 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	assertRow("after round 8 watch", 8, 1, 0)
+}
+
+func TestNodeAgentFixStatusReadDoesNotBlockLivePaneList(t *testing.T) {
+	codex := "codex"
+	dir := t.TempDir()
+	var (
+		holdRead    atomic.Bool
+		readHeld    = make(chan struct{}, 1)
+		releaseRead = make(chan struct{})
+		releaseOnce sync.Once
+	)
+	holdRead.Store(true)
+	unlockRead := func() { releaseOnce.Do(func() { close(releaseRead) }) }
+	t.Cleanup(unlockRead)
+
+	dial := pipeHerdrDial(func(method string) (any, *HerdrError) {
+		switch method {
+		case "workspace.list":
+			return map[string]any{"type": "workspace_list", "workspaces": []Workspace{{ID: "w2", Label: "remote", Number: 2}}}, nil
+		case "pane.list":
+			return map[string]any{"type": "pane_list", "panes": []Pane{{ID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "working"}}}, nil
+		case "agent.list":
+			return map[string]any{"type": "agent_list", "agents": []Agent{{PaneID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "idle", CompletionSeq: 6}}}, nil
+		case "pane.read":
+			if holdRead.Swap(false) {
+				select {
+				case readHeld <- struct{}{}:
+				default:
+				}
+				<-releaseRead
+			}
+			return map[string]any{"type": "pane_read", "text": "ready"}, nil
+		default:
+			return nil, &HerdrError{Code: "unsupported", Message: method}
+		}
+	})
+
+	node := &Server{herdr: newHerdr("", "node-a", dir), node: true}
+	node.herdr.local.conn.dial = dial
+	srv := httptest.NewServer(node.NodeRoutes())
+	t.Cleanup(srv.Close)
+
+	frameDone := make(chan []byte, 1)
+	go func() {
+		_, line := node.herdr.listsFrame(context.Background())
+		frameDone <- line
+	}()
+
+	select {
+	case <-readHeld:
+	case <-time.After(3 * time.Second):
+		t.Fatal("listsFrame did not reach agent fixStatus pane.read")
+	}
+
+	reqCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL+nodeListsPath+"?method=pane.list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("live pane.list blocked by watch agent pane.read: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/lists?method=pane.list status = %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Panes []Pane `json:"panes"`
+		Seq   uint64 `json:"seq"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode live pane.list response: %v", err)
+	}
+	if len(body.Panes) != 1 || body.Seq == 0 {
+		t.Fatalf("live pane.list body = %+v, want 1 pane and seq > 0", body)
+	}
+
+	unlockRead()
+	select {
+	case line := <-frameDone:
+		var frame map[string]json.RawMessage
+		if err := json.Unmarshal(line, &frame); err != nil || frame["seq"] == nil || frame["agent_seq"] == nil {
+			t.Fatalf("listsFrame output = %s (err=%v), want seq and agent_seq", line, err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("listsFrame did not complete after releasing pane.read")
+	}
 }

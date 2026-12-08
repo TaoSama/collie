@@ -77,6 +77,15 @@ func (sp *Super) replyTopicLocked(topic, reID string) string {
 	return sp.topicOfLocked(reID)
 }
 
+// sayTopicLocked is the topic of the human's message: the quoted message's
+// topic wins over an explicit topic so cross-topic quotes stay on their chain.
+func (sp *Super) sayTopicLocked(topic, reID string) string {
+	if reTopic := sp.topicOfLocked(reID); reTopic != "" {
+		return reTopic
+	}
+	return cleanTopic(topic)
+}
+
 // recentTopicsLocked lists the topics used since `since`, newest first.
 func (sp *Super) recentTopicsLocked(since time.Time, max int) []string {
 	var out []string
@@ -99,9 +108,11 @@ type topicView struct {
 	State      string    `json:"state"` // pending | doing | done
 	Count      int       `json:"count"`
 	Latest     time.Time `json:"latest,omitzero"`
-	LastChatAt time.Time `json:"last_chat_at,omitzero"`
-	DoneAt     time.Time `json:"done_at,omitzero"`
-	PendingID  string    `json:"pending_id,omitempty"`
+	LastChatAt        time.Time `json:"last_chat_at,omitzero"`
+	DoneAt            time.Time `json:"done_at,omitzero"`
+	BusySince         time.Time `json:"busy_since,omitzero"`
+	BusySinceFallback bool      `json:"busy_since_fallback,omitempty"`
+	PendingID         string    `json:"pending_id,omitempty"`
 	PendingIDs []string  `json:"pending_ids,omitempty"`
 	Worker     string    `json:"worker,omitempty"` // the latest worker on it
 }
@@ -170,6 +181,8 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 	}
 	latestWorker := map[string]*Worker{}
 	workerDoneAt := map[string]time.Time{}
+	busySince := map[string]time.Time{}
+	busyFallback := map[string]bool{}
 	for _, w := range sp.st.Workers {
 		if w.Topic == "" {
 			continue
@@ -183,6 +196,21 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		}
 		if workerRunning(w) && out[i].State != topicPending { // any worker still on it, not only the latest
 			out[i].State = topicDoing
+		}
+		if sp.workerActiveBusyLocked(w) {
+			since, fb := w.BusySince, false
+			if since.IsZero() {
+				since, fb = w.CreatedAt, true
+			}
+			if !since.IsZero() {
+				cur := busySince[w.Topic]
+				if cur.IsZero() || since.Before(cur) {
+					busySince[w.Topic] = since
+					busyFallback[w.Topic] = fb
+				} else if since.Equal(cur) && !fb {
+					busyFallback[w.Topic] = false
+				}
+			}
 		}
 		if !workerRunning(w) && !w.EndedAt.IsZero() && w.EndedAt.After(workerDoneAt[w.Topic]) {
 			workerDoneAt[w.Topic] = w.EndedAt
@@ -210,6 +238,10 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 				sp.recordTopicDoneAtLocked(out[i].Name, doneAt)
 			}
 		} else {
+			if since := busySince[out[i].Name]; !since.IsZero() {
+				out[i].BusySince = since
+				out[i].BusySinceFallback = busyFallback[out[i].Name]
+			}
 			sp.clearTopicDoneAtLocked(out[i].Name)
 		}
 	}
@@ -231,7 +263,7 @@ func workerRunning(w *Worker) bool {
 	if w.Ended {
 		return false
 	}
-	if w.Background != nil {
+	if w.Background != nil || w.compacting {
 		return true
 	}
 	switch w.Status {

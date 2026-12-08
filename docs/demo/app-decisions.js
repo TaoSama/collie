@@ -34,6 +34,7 @@ collieApp.register(function* (shared) {
     const deep = "#/d/" + spec;
     const byPane = spec.startsWith("pane/");
     const key = decodeURIComponent(byPane ? spec.slice(5) : spec);
+    if (byPane && typeof shared.clearTopicFilterForPane === "function") shared.clearTopicFilterForPane(key);
     const entryLink = !inPlace && !byPane && /^e\d+$/.test(key);
     // A hash navigation can raise both popstate and hashchange.
     if (!inPlace && pendingDecision?.hash === deep && pendingDecision.idx === shared.navCur) return;

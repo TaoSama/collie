@@ -361,6 +361,9 @@ func noticeNote(n notice) *pushNote {
 	if n.remind != "" { // one a day, replacing yesterday's
 		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: "#/d/" + url.PathEscape(n.remind), Tag: toneRemind}
 	}
+	if n.alertTag != "" {
+		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: "#/devices", Tag: n.alertTag}
+	}
 	if n.decision == "" {
 		return nil
 	}

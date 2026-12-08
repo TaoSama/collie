@@ -196,6 +196,7 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
   if (withReplyThread) vm.runInNewContext(readWeb("app-reply-thread.js"), win);
   else shared.lendRunPane = () => ({ yieldRun() {} });
   vm.runInNewContext(readWeb("app-topics.js"), win);
+  vm.runInNewContext(readWeb("app-topic-reader.js"), win);
 
   const gens = modules.map((fn) => fn(shared));
   for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));

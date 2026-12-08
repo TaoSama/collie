@@ -30,9 +30,10 @@ type Trigger struct {
 	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
 	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).
 	Alias     string `json:"alias,omitempty"`
-	Immediate  bool      `json:"immediate,omitempty"` // bypass router coalescing debounce (option picks, manual retries)
-	RetryCount int       `json:"retry_count,omitempty"`
-	RetryAt    time.Time `json:"retry_at,omitempty"`
+	Immediate      bool      `json:"immediate,omitempty"` // bypass router coalescing debounce (option picks, manual retries)
+	RetryCount     int       `json:"retry_count,omitempty"`
+	RetryAt        time.Time `json:"retry_at,omitempty"`
+	RetryHoldUntil time.Time `json:"retry_hold_until,omitempty"`
 	Key        string    `json:"key,omitempty"` // idempotency key
 	Ref        string    `json:"ref,omitempty"` // related object id (worker, timer…)
 }

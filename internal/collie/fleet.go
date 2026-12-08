@@ -16,9 +16,10 @@ import (
 // A Machine is one computer whose herdr Collie can drive: the hub's own
 // machine, or a computer whose node has dialed in (see node.go).
 type Machine struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	OS   string `json:"os,omitempty"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	OS               string `json:"os,omitempty"`
+	Cores            int    `json:"cores,omitempty"`
 	// Version of collie it runs; "" for nodes from before v0.2.5.
 	Version          string `json:"version,omitempty"`
 	diagnostics      bool
@@ -71,6 +72,8 @@ type Herdr struct {
 	// drops an agent's name once the launch is confirmed; newer versions keep
 	// it, and their answer wins.
 	named     map[string]string // pane id → name
+	nameSeq   uint64
+	nameRev   map[string]uint64 // agent name → latest Remember/forget sequence
 	saveNames func(map[string]string)
 
 	// runs: the model and effort Collie started an agent with ("" = the
@@ -88,7 +91,7 @@ type Herdr struct {
 
 func newHerdr(socket, hostname, home string) *Herdr {
 	return &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Local: true, socket: socket, conn: &herdrConn{dial: unixDialer(socket)}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
+		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, Local: true, socket: socket, conn: &herdrConn{dial: unixDialer(socket)}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
 		remote:   map[string]*Machine{},
 		names:    map[string]string{},
 		named:    map[string]string{},
@@ -116,17 +119,9 @@ func (h *Herdr) Remember(pane, name string) {
 	h.mu.Lock()
 	h.named[pane] = name
 	h.names[name] = pane
+	h.bumpNameRevLocked(name)
 	h.persistNamesLocked()
 	h.mu.Unlock()
-}
-
-// forgetLiveName lets a closed worker reuse its name before the next list.
-func (h *Herdr) forgetLiveName(pane, name string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.names[name] == pane {
-		delete(h.names, name)
-	}
 }
 
 // LoadRuns restores the recorded launch models and sets how to persist them.
@@ -409,10 +404,12 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		var item map[string]any
 		if json.Unmarshal(raw, &body) == nil && json.Unmarshal(body[key], &item) == nil && item != nil {
 			changed := h.fixStatus(ctx, item)
-			pane, _ := item["pane_id"].(string)
-			current, _ := item["name"].(string)
-			if name := h.namedFor(pane); current == "" && name != "" {
-				item["name"], changed = name, true
+			if !rawAgentNames(ctx) {
+				pane, _ := item["pane_id"].(string)
+				current, _ := item["name"].(string)
+				if name := h.namedFor(pane); current == "" && name != "" {
+					item["name"], changed = name, true
+				}
 			}
 			if changed {
 				body[key], err = json.Marshal(item)
@@ -430,15 +427,6 @@ func (h *Herdr) namedFor(pane string) string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.named[pane]
-}
-
-// hasName: some agent has name, as of the last agent.list (the tick lists
-// every couple of seconds).
-func (h *Herdr) hasName(name string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	_, ok := h.names[name]
-	return ok
 }
 
 func (h *Herdr) listedPaneOfName(name string) string {
@@ -460,7 +448,7 @@ func (h *Herdr) paneOfName(ctx context.Context, name string) string {
 	if pane := h.listedPaneOfName(name); pane != "" {
 		return pane
 	}
-	h.Agents(ctx) // refreshes the name index
+	h.Agents(context.WithValue(ctx, cachedListsKey{}, false)) // refreshes the live name index
 	return h.listedPaneOfName(name)
 }
 
