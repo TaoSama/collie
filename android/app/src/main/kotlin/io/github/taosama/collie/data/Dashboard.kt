@@ -59,6 +59,7 @@ data class BlockedPane(
     val taskPath: String = "",
     val taskTitle: String = "",
     val archived: Boolean = false,
+    val statusFetchedAt: Instant? = null,
 ) {
     val displayTitle: String get() = taskTitle.ifBlank { title }
 }

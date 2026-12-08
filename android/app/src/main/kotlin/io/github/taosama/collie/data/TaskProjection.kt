@@ -20,14 +20,61 @@ internal fun effectiveAgentStatus(status: String, quietAsk: Boolean): String =
 internal fun isBlockingAgent(payload: JSONObject): Boolean =
     effectiveAgentStatus(payload.string("status"), payload.optBoolean("quiet_ask")) == "blocked"
 
-private fun preferWorkerStatus(workerFetchedAt: Instant?, paneFetchedAt: Instant?): Boolean =
-    workerFetchedAt != null && (paneFetchedAt == null || workerFetchedAt.isAfter(paneFetchedAt))
+private fun preferWorkerStatus(workerObservedAt: Instant?, paneFetchedAt: Instant?): Boolean =
+    workerObservedAt != null && (paneFetchedAt == null || workerObservedAt.isAfter(paneFetchedAt))
+
+private fun workerStatusKey(payload: JSONObject): String = listOf(
+    payload.string("name"),
+    payload.string("pane_id"),
+    payload.string("session"),
+    payload.string("created_at"),
+).joinToString("\u0000")
+
+/**
+ * Records when each active worker's `(status, quiet_ask)` was first observed on the SUPER feed.
+ * Identical re-transmissions (for example, a standalone decision resync before the Hub's worker
+ * tick runs) retain the prior observation timestamp so stale worker status cannot overtake a
+ * fresher STATE frame.
+ */
+internal fun observeSuperWorkers(
+    superView: JSONObject,
+    previousSuper: JSONObject?,
+    observedAt: Instant,
+): JSONObject {
+    val previous = previousSuper?.optJSONObject("observed_workers")
+    val observed = JSONObject()
+    for (item in superView.objects("workers")) {
+        if (item.optBoolean("ended")) continue
+        val name = item.string("name")
+        val status = item.string("status")
+        if (name.isBlank() || status.isBlank()) continue
+        val key = workerStatusKey(item)
+        val quietAsk = item.optBoolean("quiet_ask")
+        val prior = previous?.optJSONObject(key)
+        val unchanged = prior != null &&
+            prior.string("status") == status &&
+            prior.optBoolean("quiet_ask") == quietAsk
+        val at = prior.instant("at").takeIf { unchanged } ?: observedAt
+        observed.put(
+            key,
+            JSONObject()
+                .put("status", status)
+                .put("quiet_ask", quietAsk)
+                .put("at", at.toString()),
+        )
+    }
+    return JSONObject().apply {
+        superView.keys().forEach { put(it, superView.get(it)) }
+        put("observed_workers", observed)
+    }
+}
 
 internal fun worker(
     payload: JSONObject,
     panes: Map<String, JSONObject>,
     workerFetchedAt: Instant?,
     paneFetchedAt: Instant?,
+    observedWorkers: JSONObject? = null,
 ): WorkerSnapshot? {
     val name = payload.string("name")
     if (name.isBlank()) return null
@@ -46,8 +93,9 @@ internal fun worker(
     }
     val paneStatus = pane.string("status")
     val workerStatus = payload.string("status")
+    val workerObservedAt = observedWorkers?.optJSONObject(workerStatusKey(payload)).instant("at") ?: workerFetchedAt
     val usePane = paneStatus.isNotBlank() &&
-        (workerStatus.isBlank() || !preferWorkerStatus(workerFetchedAt, paneFetchedAt))
+        (workerStatus.isBlank() || !preferWorkerStatus(workerObservedAt, paneFetchedAt))
     val status = if (usePane) {
         effectiveAgentStatus(paneStatus, pane?.optBoolean("quiet_ask") == true)
     } else {

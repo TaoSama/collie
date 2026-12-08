@@ -35,7 +35,10 @@ data class SnapshotParts(
         val machineState = state?.takeIf { it.optJSONArray("machines") != null } ?: paneState
         val nodes = nodes(machineState, panes, stateAvailable)
         val activity = superView?.optJSONObject("activity") ?: projectSuperActivity(superView)
-        val workers = superView.objects("workers").mapNotNull { worker(it, paneById, pendingFetchedAt, stateFetchedAt) }
+        val observedWorkers = superView?.optJSONObject("observed_workers")
+        val workers = superView.objects("workers").mapNotNull {
+            worker(it, paneById, pendingFetchedAt, stateFetchedAt, observedWorkers)
+        }
         val pending = pendingDecisions(superView)
         val tasks = taskItems(
             memory, tasksFetchedAt, workers, pending, deliveries,
@@ -56,14 +59,12 @@ data class SnapshotParts(
                 taskTitle = task?.title ?: leader?.title.orEmpty(),
             )
         }
-        val workerStatusByPane = workers
-            .filter { it.matchedPane && it.pane.isNotBlank() && it.status.isNotBlank() }
-            .sortedBy { it.createdAt ?: Instant.MIN }
-            .associateBy({ it.pane }, { it.status })
+        val workerByPane = workers.byMatchedPane()
         return Dashboard(
             pending = pendingWithTask,
             blocked = blockedPanes(
-                panes, workerStatusByPane, nodes, tasks, asks, asksFetchedAt, activity.optJSONObject("dialogs"),
+                panes, workerByPane, stateFetchedAt, nodes, tasks, asks, asksFetchedAt,
+                activity.optJSONObject("dialogs"),
                 (lastGoodState ?: paneState)?.optJSONObject("observed_dialogs"),
             ),
             tasks = tasks,
@@ -106,9 +107,20 @@ private fun pendingDecisions(payload: JSONObject?): List<PendingDecision> =
         )
     }.distinctBy { it.id }
 
+private fun List<WorkerSnapshot>.byMatchedPane(): Map<String, WorkerSnapshot> =
+    filter { it.matchedPane && it.pane.isNotBlank() && it.status.isNotBlank() }
+        .sortedBy { it.createdAt ?: Instant.MIN }
+        .associateBy { it.pane }
+
+private fun isPaneBlocking(pane: JSONObject, workerByPane: Map<String, WorkerSnapshot>): Boolean {
+    val matched = workerByPane[pane.string("pane_id")]
+    return if (matched != null) matched.status == "blocked" else isBlockingAgent(pane)
+}
+
 private fun blockedPanes(
     panes: List<JSONObject>,
-    workerStatusByPane: Map<String, String>,
+    workerByPane: Map<String, WorkerSnapshot>,
+    stateFetchedAt: Instant?,
     nodes: List<NodeItem>,
     tasks: List<TaskItem>,
     asks: Map<String, JSONObject>,
@@ -118,10 +130,10 @@ private fun blockedPanes(
 ): List<BlockedPane> = panes.filter { pane ->
     // Mirrors web panePrompts(): blocked agents that are not quiet asks; archived panes still count.
     // Reuse the matched worker's unified projection so a newer super frame overrides a stale pane status.
-    val status = workerStatusByPane[pane.string("pane_id")]
-    if (status != null) status == "blocked" else isBlockingAgent(pane)
+    isPaneBlocking(pane, workerByPane)
 }.map { pane ->
     val id = pane.string("pane_id")
+    val matched = workerByPane[id]
     val dialog = dialogActivity?.optJSONObject(id)?.takeUnless { it.optBoolean("done") }
     val dialogSig = dialog.string("sig")
     val locallyObservedAt = observedDialogs?.optJSONObject(id).instant("at")
@@ -144,6 +156,7 @@ private fun blockedPanes(
         taskPath = task?.path.orEmpty(),
         taskTitle = task?.title.orEmpty(),
         archived = pane.optBoolean("archived"),
+        statusFetchedAt = if (matched != null) matched.statusFetchedAt else stateFetchedAt,
     )
 }.distinctBy { it.id }.sortedByDescending { it.at }
 
@@ -270,13 +283,25 @@ internal fun observeStateDialogs(
     previousState: JSONObject?,
     asks: JSONObject?,
     observedAt: Instant,
+    superView: JSONObject? = null,
+    superFetchedAt: Instant? = null,
+    stateFetchedAt: Instant? = null,
 ): JSONObject {
     val previous = previousState?.optJSONObject("observed_dialogs")
+    val panes = state.objects("agents").filter { it.string("pane_id").isNotBlank() }
+    val observedWorkers = superView?.optJSONObject("observed_workers")
+    val workerByPane = if (superView == null) {
+        emptyMap()
+    } else {
+        val paneById = panes.associateBy { it.string("pane_id") }
+        superView.objects("workers")
+            .mapNotNull { worker(it, paneById, superFetchedAt, stateFetchedAt, observedWorkers) }
+            .byMatchedPane()
+    }
     val observed = JSONObject()
-    for (pane in state.objects("agents")) {
-        if (!isBlockingAgent(pane) || pane.optBoolean("archived")) continue
+    for (pane in panes) {
+        if (pane.optBoolean("archived") || !isPaneBlocking(pane, workerByPane)) continue
         val id = pane.string("pane_id")
-        if (id.isBlank()) continue
         val prior = previous?.optJSONObject(id)
         val priorSig = prior.string("sig")
         val sig = asks?.optJSONObject(id)?.takeIf { it.optBoolean("asking") }.string("sig")

@@ -10,6 +10,11 @@ import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.TaskItem
 import io.github.taosama.collie.data.WorkflowRun
 import io.github.taosama.collie.data.statusCounts
+import io.github.taosama.collie.sync.CachedSnapshot
+import io.github.taosama.collie.sync.Feed
+import io.github.taosama.collie.sync.applyChanges
+import io.github.taosama.collie.sync.project
+import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
 import org.junit.Assert.assertEquals
@@ -385,6 +390,80 @@ class LiveNoticePolicyTest {
         val snapshot = fresh.copy(pending = listOf(PendingDecision("e42", check = true)))
         assertEquals("decision:e42", noticePlan(snapshot, settings, now.plus(Duration.ofMinutes(6)).plusSeconds(59)).primary?.key)
         assertNull(noticePlan(snapshot, settings, now.plus(Duration.ofMinutes(7))).primary)
+    }
+
+    @Test
+    fun superConfirmedBlockerDrivesSessionNoticeAndLocalDialogEvenWhenStateIsStale() {
+        val staleStateAt = now.minus(Duration.ofMinutes(8))
+        val superAt = now.minusSeconds(10)
+        val memory = JSONObject(
+            """
+            {
+              "files": [{"name": "tasks/worker.md", "text": "# Worker\n- w-run"}],
+              "followup": {
+                "tasks/worker.md": {"status": "active", "worker": "w-run", "worker_created": "2026-12-03T08:00:00Z"}
+              }
+            }
+            """.trimIndent(),
+        )
+        val staleState = JSONObject(
+            """
+            {
+              "ok": true,
+              "agents": [
+                {"pane_id": "p:1", "name": "w-run", "session": "s1", "status": "working", "machine": ""},
+                {"pane_id": "p:ordinary", "name": "shell-agent", "status": "blocked", "machine": ""}
+              ],
+              "machines": [{"id": "", "name": "Hub", "local": true, "online": true}]
+            }
+            """.trimIndent(),
+        )
+        val failedState = JSONObject("""{"ok": false, "agents": [], "machines": [{"id": "", "local": true}]}""")
+        fun superWith(status: String) = JSONObject(
+            """
+            {
+              "pending": [],
+              "workers": [
+                {"name": "w-run", "pane_id": "p:1", "session": "s1", "status": "$status", "quiet_ask": false, "created_at": "2026-12-03T08:00:00Z"}
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        val blockedSnapshot = CachedSnapshot(emptyMap(), null)
+            .applyChanges(mapOf(Feed.STATE to staleState), emptySet(), staleStateAt)
+            .applyChanges(mapOf(Feed.STATE to failedState), emptySet(), staleStateAt.plusSeconds(30))
+            .applyChanges(mapOf(Feed.TASKS to memory, Feed.SUPER to superWith("blocked")), emptySet(), superAt)
+        val dashboard = blockedSnapshot.project(now)
+
+        assertEquals("wait", dashboard.tasks.single().status)
+        val workerPane = dashboard.blocked.first { it.id == "p:1" }
+        val ordinaryPane = dashboard.blocked.first { it.id == "p:ordinary" }
+        assertEquals(superAt, workerPane.at)
+        assertEquals(superAt, workerPane.statusFetchedAt)
+        assertEquals(staleStateAt, ordinaryPane.statusFetchedAt)
+
+        val plan = noticePlan(dashboard, settings, now)
+        assertEquals(NoticeKind.Session, plan.primary?.kind)
+        assertEquals("terminal:p:1:", plan.primary?.key)
+        assertEquals(superAt, plan.primary?.fetchedAt)
+        assertEquals(superAt, plan.primary?.updatedAt)
+        assertEquals(listOf("terminal:p:1:"), plan.reminders.map { it.key })
+        assertEquals(superAt.plus(noticeFreshness), plan.nextChangeAt)
+
+        // Clearing via SUPER drops the local dialog observation, and a subsequent block gets a new timestamp.
+        val clearedAt = now.minusSeconds(5)
+        val clearedSnapshot = blockedSnapshot.applyChanges(mapOf(Feed.SUPER to superWith("working")), emptySet(), clearedAt)
+        val clearedDash = clearedSnapshot.project(now)
+        assertFalse(clearedDash.blocked.any { it.id == "p:1" })
+        assertTrue(noticePlan(clearedDash, settings, now).reminders.isEmpty())
+
+        val reblockedAt = now.minusSeconds(2)
+        val reblockedDash = clearedSnapshot
+            .applyChanges(mapOf(Feed.SUPER to superWith("blocked")), emptySet(), reblockedAt)
+            .project(now)
+        assertEquals(reblockedAt, reblockedDash.blocked.first { it.id == "p:1" }.at)
+        assertEquals(reblockedAt, noticePlan(reblockedDash, settings, now).primary?.updatedAt)
     }
 
     private fun workflow(id: String, completed: Int, total: Int, updatedAt: Instant = now) = LeaderItem(

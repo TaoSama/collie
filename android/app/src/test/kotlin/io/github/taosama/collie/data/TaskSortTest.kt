@@ -1,6 +1,10 @@
 package io.github.taosama.collie.data
 
 import io.github.taosama.collie.notification.summarizeTaskGroups
+import io.github.taosama.collie.sync.CachedSnapshot
+import io.github.taosama.collie.sync.Feed
+import io.github.taosama.collie.sync.applyChanges
+import io.github.taosama.collie.sync.project
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -333,5 +337,87 @@ class TaskSortTest {
         assertEquals(listOf("tasks/newer-idle.md", "tasks/old-work.md"), stateNewerWorking.tasks.map { it.path })
         assertEquals("work", stateNewerWorking.tasks.first { it.path == "tasks/old-work.md" }.status)
         assertEquals(emptyList<String>(), stateNewerWorking.blocked.map { it.id })
+    }
+
+    @Test
+    fun retransmittedSuperWorkerStatusDoesNotOverrideFresherState() {
+        val memory = JSONObject(
+            """
+            {
+              "files": [
+                {"name": "tasks/worker.md", "text": "# Worker\n- w-run"},
+                {"name": "tasks/newer.md", "text": "# Newer"}
+              ],
+              "followup": {
+                "tasks/worker.md": {"status": "active", "worker": "w-run", "worker_created": "2026-12-08T09:00:00Z", "created_at": "2026-12-08T09:00:00Z"},
+                "tasks/newer.md": {"status": "active", "created_at": "2026-12-08T10:00:00Z"}
+              }
+            }
+            """.trimIndent(),
+        )
+        fun superFrame(status: String, quietAsk: Boolean = false, session: String = "s1") = JSONObject(
+            """
+            {
+              "pending": [],
+              "workers": [
+                {"name": "w-run", "pane_id": "p:1", "session": "$session", "status": "$status", "quiet_ask": $quietAsk, "created_at": "2026-12-08T09:00:00Z", "ended": false}
+              ]
+            }
+            """.trimIndent(),
+        )
+        fun stateFrame(status: String, session: String = "s1") = JSONObject(
+            """
+            {
+              "ok": true,
+              "agents": [
+                {"pane_id": "p:1", "name": "w-run", "session": "$session", "status": "$status", "quiet_ask": false, "machine": ""}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val t1 = Instant.parse("2026-12-08T11:00:01Z")
+        val t2 = Instant.parse("2026-12-08T11:00:02Z")
+        val t3 = Instant.parse("2026-12-08T11:00:03Z")
+        val t4 = Instant.parse("2026-12-08T11:00:04Z")
+
+        // Forward P1-1: SUPER(blocked@t1) -> STATE(working@t2) -> re-fetched SUPER(still blocked@t3)
+        // must keep STATE's working status without re-pinning or reporting a blocker.
+        val forward = CachedSnapshot(emptyMap(), null)
+            .applyChanges(mapOf(Feed.TASKS to memory, Feed.SUPER to superFrame("blocked")), emptySet(), t1)
+            .applyChanges(mapOf(Feed.STATE to stateFrame("working")), emptySet(), t2)
+            .applyChanges(mapOf(Feed.SUPER to superFrame("blocked")), emptySet(), t3)
+        val forwardDash = forward.project(now)
+        assertEquals(listOf("tasks/newer.md", "tasks/worker.md"), forwardDash.tasks.map { it.path })
+        assertEquals("work", forwardDash.tasks.first { it.path == "tasks/worker.md" }.status)
+        assertEquals(emptyList<String>(), forwardDash.blocked.map { it.id })
+
+        // Reverse P1-1: SUPER(working@t1) -> STATE(blocked@t2) -> re-fetched SUPER(still working@t3)
+        // must keep STATE's real blocked status pinned and visible.
+        val reverse = CachedSnapshot(emptyMap(), null)
+            .applyChanges(mapOf(Feed.TASKS to memory, Feed.SUPER to superFrame("working")), emptySet(), t1)
+            .applyChanges(mapOf(Feed.STATE to stateFrame("blocked")), emptySet(), t2)
+            .applyChanges(mapOf(Feed.SUPER to superFrame("working")), emptySet(), t3)
+        val reverseDash = reverse.project(now)
+        assertEquals(listOf("tasks/worker.md", "tasks/newer.md"), reverseDash.tasks.map { it.path })
+        assertEquals("wait", reverseDash.tasks.first { it.path == "tasks/worker.md" }.status)
+        assertEquals(listOf("p:1"), reverseDash.blocked.map { it.id })
+
+        // Genuine status transition in SUPER at t4 (working -> idle) advances observation time and clears wait.
+        val clearedDash = reverse
+            .applyChanges(mapOf(Feed.SUPER to superFrame("idle")), emptySet(), t4)
+            .project(now)
+        assertEquals(listOf("tasks/newer.md", "tasks/worker.md"), clearedDash.tasks.map { it.path })
+        assertEquals("idle", clearedDash.tasks.first { it.path == "tasks/worker.md" }.status)
+        assertEquals(emptyList<String>(), clearedDash.blocked.map { it.id })
+
+        // A new session on the same worker/pane gets its own observation time instead of inheriting s1's.
+        val newSessionDash = CachedSnapshot(emptyMap(), null)
+            .applyChanges(mapOf(Feed.TASKS to memory, Feed.SUPER to superFrame("working", session = "s1")), emptySet(), t1)
+            .applyChanges(mapOf(Feed.STATE to stateFrame("blocked", session = "s2")), emptySet(), t2)
+            .applyChanges(mapOf(Feed.SUPER to superFrame("working", session = "s2")), emptySet(), t3)
+            .project(now)
+        assertEquals(listOf("tasks/newer.md", "tasks/worker.md"), newSessionDash.tasks.map { it.path })
+        assertEquals("work", newSessionDash.tasks.first { it.path == "tasks/worker.md" }.status)
+        assertEquals(emptyList<String>(), newSessionDash.blocked.map { it.id })
     }
 }

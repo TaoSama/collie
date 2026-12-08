@@ -197,20 +197,18 @@ private fun Dashboard.decisions(): List<Notice> {
     }
 }
 
-private fun Dashboard.sessions(): List<Notice> {
-    val fetched = stateFetchedAt ?: return emptyList()
-    return activeBlocked.mapNotNull { pane ->
-        val route = Routes.paneDecision(pane.id) ?: return@mapNotNull null
-        Notice(
-            key = "terminal:${pane.id}:${pane.sig}",
-            kind = NoticeKind.Session,
-            route = route,
-            fetchedAt = fetched,
-            updatedAt = pane.at,
-            title = pane.displayTitle,
-            summary = pane.summary,
-        )
-    }
+private fun Dashboard.sessions(): List<Notice> = activeBlocked.mapNotNull { pane ->
+    val fetched = pane.statusFetchedAt ?: stateFetchedAt ?: return@mapNotNull null
+    val route = Routes.paneDecision(pane.id) ?: return@mapNotNull null
+    Notice(
+        key = "terminal:${pane.id}:${pane.sig}",
+        kind = NoticeKind.Session,
+        route = route,
+        fetchedAt = fetched,
+        updatedAt = pane.at,
+        title = pane.displayTitle,
+        summary = pane.summary,
+    )
 }
 
 /**
