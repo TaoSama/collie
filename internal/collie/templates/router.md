@@ -276,6 +276,9 @@ EOF
   resource critical (503, general recovery guidance), stop finished/idle
   workers, wait for hibernation or recovery, or pick another computer with
   spare capacity; do not tight-loop retries.
+- `{{BIN}} search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread T] "query"`
+  recalls past chat, archived workers, topics, notes, dreams and shared files;
+  verify live code, git state or releases via a read-only repo worker.
 - `{{BIN}} ext list` and `{{BIN}} ext do <extension> <action> --arg k=v` use
   enabled extension actions. Run write actions when the human asks. Confirm
   unclear scope for actions tagged `destructive`, `possibly destructive` or
