@@ -142,16 +142,20 @@
   }
   const draftKey = (composer, scope, machine) => JSON.stringify([composer, scope, untangleMachine(machine)]);
   const newID = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(36)).join("-");
-  const emptyDraft = () => ({ text: "", reply: null, files: [], quotes: [] });
-  const hasDraft = (record) => !!(record.text || record.reply || record.files.length || record.quotes?.length);
+  const emptyDraft = () => ({ text: "", reply: null, files: [], quotes: [], pastes: [] });
+  const hasDraft = (record) => !!(record.text || record.reply || record.files.length || record.quotes?.length || record.pastes?.length);
   const sameQuote = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const draftQuotesDiffer = (before, after) => before.length !== after.length ||
     after.some((quote, i) => !sameQuote(before[i], quote));
+  const samePaste = (a, b) => a?.id === b?.id && a?.text === b?.text;
+  const draftPastesDiffer = (before = [], after = []) => before.length !== after.length ||
+    after.some((paste, i) => !samePaste(before[i], paste));
   const draftMeta = (record) => {
     const bytes = record.text.length * 2 + (record.reply?.text?.length || 0) * 2
       + (record.quotes?.length ? JSON.stringify(record.quotes).length * 2 : 0)
+      + (record.pastes?.length ? JSON.stringify(record.pastes).length * 2 : 0)
       + record.files.reduce((n, f) => n + f.file.size + (f.orig?.file.size || 0), 0);
-    return { key: record.key, at: record.at, text: !!record.text.trim(), bytes };
+    return { key: record.key, at: record.at, text: !!(record.text.trim() || record.pastes?.some((p) => p.text?.trim())), bytes };
   };
   const draftIndex = () => single("draftIndex", "readonly", (s) => s.getAll());
   const getDraft = (key) => single("draftFiles", "readonly", (s) => s.get(key));
@@ -227,11 +231,23 @@
       previousQuotes.delete(quote.id);
     }
     for (const id of previousQuotes.keys()) quotes.delete(id);
+    const pastes = new Map((current.pastes || []).map((p) => [p.id, p]));
+    const previousPastes = new Map((before.pastes || []).map((p) => [p.id, p]));
+    for (const paste of next.pastes || []) {
+      const old = previousPastes.get(paste.id), latest = pastes.get(paste.id);
+      if (!old) pastes.set(paste.id, paste);
+      else if (latest && !samePaste(old, paste)) {
+        pastes.set(paste.id, { ...latest, text: paste.text });
+      }
+      previousPastes.delete(paste.id);
+    }
+    for (const id of previousPastes.keys()) pastes.delete(id);
     return {
       text: before.text === next.text ? current.text : mergeText(before.text, next.text, current.text),
       reply: before.reply === next.reply ? current.reply : next.reply,
       files: [...files.values()],
       quotes: [...quotes.values()],
+      pastes: [...pastes.values()],
     };
   }
   function writeDraft(key, session, before, next, filesChanged, legacy = false) {
@@ -261,6 +277,6 @@
 
   globalThis.collieShareStorage = {
     MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear,
-    draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftQuotesDiffer, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
+    draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftQuotesDiffer, draftPastesDiffer, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
   };
 })();
