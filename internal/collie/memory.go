@@ -1,13 +1,11 @@
 package collie
 
 import (
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 // Collie's memory is a directory, split by kind so that each session loads
@@ -54,36 +52,6 @@ func (sp *Super) ensureMemory() {
 	}
 	sp.writeMessages()
 	sp.refreshTaskIndex()
-}
-
-// recentMessages is how many of Collie's replies messages.md keeps: enough
-// not to repeat itself after a restart; older ones are in the chat history.
-const recentMessages = 10
-
-// writeMessages records Collie's recent replies to the human.
-func (sp *Super) writeMessages() {
-	sp.mu.Lock()
-	var lines []string
-	for i := len(sp.st.Entries) - 1; i >= 0 && len(lines) < recentMessages; i-- {
-		e := sp.st.Entries[i]
-		if e.Role == "collie" {
-			tag := ""
-			if e.Topic != "" {
-				tag = " [topic: " + e.Topic + "]"
-			}
-			lines = append(lines, fmt.Sprintf("- %s [%s]%s %s", e.At.Format("01-02 15:04"), e.Thread, tag, clip(oneLine(e.Text), 240)))
-		}
-	}
-	active := sp.recentTopicsLocked(time.Now().Add(-activeTopicsWindow), activeTopicsMax)
-	sp.mu.Unlock()
-	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
-		lines[i], lines[j] = lines[j], lines[i]
-	}
-	body := "# What Collie recently told the human (written by the hub, oldest first)\n\n" + strings.Join(lines, "\n") + "\n"
-	if len(active) > 0 {
-		body += "\nActive topics (last 24h, newest first; reuse verbatim): " + strings.Join(active, " | ") + "\n"
-	}
-	os.WriteFile(filepath.Join(sp.memDir(), "messages.md"), []byte(body), 0o600)
 }
 
 // openTasks lists memory/tasks/*.md (not done/).

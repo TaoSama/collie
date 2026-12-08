@@ -64,7 +64,7 @@ func serve() {
 	home, _ := os.UserHomeDir()
 	dir := collieDir()
 	addr := flag.String("addr", envOr("COLLIE_ADDR", "0.0.0.0:7788"), "listen address")
-	sock := flag.String("socket", envOr("HERDR_SOCKET_PATH", filepath.Join(home, ".config/herdr/herdr.sock")), "herdr API socket")
+	sock := flag.String("socket", envOr("HERDR_SOCKET_PATH", defaultHerdrSocket(home)), "herdr API socket")
 	token := flag.String("token", os.Getenv("COLLIE_TOKEN"), "access token (default: generated and stored in ~/.collie/token)")
 	publicURL := flag.String("url", os.Getenv("COLLIE_URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
 	wbDomain := flag.String("wb-domain", os.Getenv("COLLIE_WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Collie; default: off)")
@@ -157,9 +157,7 @@ func (s *Server) setSuper(sup *Super) {
 		s.seen.attachDB(sup.db)
 	}
 	s.herdr.onChange = func() {
-		sup.mu.Lock()
-		defer sup.mu.Unlock()
-		sup.notifySubscribersLocked()
+		sup.noteRecoveryTopologyChange()
 	}
 }
 

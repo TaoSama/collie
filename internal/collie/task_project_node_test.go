@@ -114,6 +114,7 @@ func TestTaskProjectCloseCollectsArchivedWorkerEvidence(t *testing.T) {
 
 func attachTaskProjectNode(t *testing.T, sp *Super, node http.Handler) {
 	t.Helper()
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	h := newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "hub", sp.s.home)
 	h.attach(&Machine{ID: "node", Online: true, client: &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {

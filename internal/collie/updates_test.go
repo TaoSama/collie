@@ -263,6 +263,7 @@ func TestGetVersionListsMachines(t *testing.T) {
 		latestRel.tag, latestRel.checked = origTag, origChecked
 		latestRel.Unlock()
 	})
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	home := t.TempDir()
 	s := &Server{home: home, herdr: newHerdr(filepath.Join(home, "missing.sock"), "hub", home)}
 	s.herdr.mu.Lock()
@@ -297,6 +298,15 @@ func TestGetVersionListsMachines(t *testing.T) {
 	}
 	if len(v.Outdated) != 2 {
 		t.Errorf("outdated: %v", v.Outdated)
+	}
+}
+
+func TestDefaultReleaseRepo(t *testing.T) {
+	if repo != "TaoSama/duomu" {
+		t.Fatalf("repo = %q, want TaoSama/duomu", repo)
+	}
+	if releaseRepoURL != "https://github.com/TaoSama/duomu" {
+		t.Fatalf("releaseRepoURL = %q, want https://github.com/TaoSama/duomu", releaseRepoURL)
 	}
 }
 

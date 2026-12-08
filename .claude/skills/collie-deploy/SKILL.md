@@ -26,7 +26,7 @@ description: |
 - **只部署 `origin/main` 上已推送的提交**。`git fetch origin && TARGET=$(git rev-parse origin/main)`，本地未推送、未合并的改动不上线。
 - **同一时间只有一个 agent 部署**。多人同时改代码时，由一个 agent 在大家都推完后统一部署一次。并发部署会反复重启 hub。开始前先查两处：
   - `collie list` 看有没有别的 worker 正在部署；
-  - `gh release list --repo TaoSama/collie --limit 3` 看最近有没有新发的版本（仓库改名切换后改用 `TaoSama/duomu`）。
+  - `gh release list --repo TaoSama/duomu --limit 3` 看最近有没有新发的版本。
 
   有人在部署，或者刚发了版但线上还没升完，就由发版的人部署到底，你不要再发版或切换 hub。等它完成后，只做第 4 步的核对。你的提交如果不在它发的版本里，就告诉它（`collie send`），或在报告里写明还需要再部署一次。
 - 只改了 `docs/`、`.claude/`、`*.md` 的提交不需要部署。
@@ -87,12 +87,12 @@ done
 
   ```bash
   git ls-remote --tags origin "refs/tags/$V" "refs/tags/$V^{}"
-  gh release view "$V" --repo TaoSama/collie --json isDraft,assets \
+  gh release view "$V" --repo TaoSama/duomu --json isDraft,assets \
     --jq '{isDraft, assets: [.assets[] | {name, size, state}]}'
   ```
 
   - 已发布、标签指向目标且四个平台的二进制与 `checksums.txt` 都已上传完成，继续部署该版本。
-  - 确认是本次发布留下的残缺草稿时，用 `gh release delete "$V" --repo TaoSama/collie --yes` 删除草稿并保留标签。草稿清理后，或确认无 Release、已发布但资产残缺时，选下一个未用版本号，重新运行 `--dry` 并核对产物。标签指向异常、状态查不到或草稿归属不清时，先停下核对。
+  - 确认是本次发布留下的残缺草稿时，用 `gh release delete "$V" --repo TaoSama/duomu --yes` 删除草稿并保留标签。草稿清理后，或确认无 Release、已发布但资产残缺时，选下一个未用版本号，重新运行 `--dry` 并核对产物。标签指向异常、状态查不到或草稿归属不清时，先停下核对。
   - 确认故障出在代理上传，且执行机能直连 GitHub API 和资产上传入口时，可在本次发布中只让 `gh` 直连，Git 推标签继续走已验证的路由。下面的函数只在这个子 shell 中生效。新版本的构建产物校验仍由发布脚本执行。
 
     ```bash

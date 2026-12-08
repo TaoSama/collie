@@ -56,7 +56,10 @@
 .mc-more .update-cmd { margin-top: 6px; }
 .mc-acts { margin-top: 8px; }
 .mc-f { margin-top: auto; display: flex; align-items: center; gap: 12px; border-top: var(--bw) solid var(--line); padding: 10px 16px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-meta); }
-.mc-f > span:first-child { white-space: nowrap; }
+.mc-f > span:first-child:not(.mc-stat) { white-space: nowrap; }
+.mc-stat { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.mc-stat > span { white-space: nowrap; }
+.mc-quota { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; background: var(--bg-2); color: var(--t-secondary); font-size: var(--fs-tiny); font-variant-numeric: tabular-nums; }
 /* The versions wrap whole, right-aligned; each one's " · " hangs past its end
    into the gap, so the one ending a line is cut off. A narrow card gives them
    a line of their own under the rest. */
@@ -64,9 +67,13 @@
 .mc-ver:empty { display: none; }
 .mc-ver > span { white-space: nowrap; }
 .mc-ver > span::after { content: "·"; display: inline-block; width: 1.5em; margin-right: -1.5em; text-align: center; }
-@container (max-width: 440px) {
-  .mc-f { flex-wrap: wrap; row-gap: 4px; }
-  .mc-ver { order: 1; flex-basis: 100%; }
+.mc-ver > span:last-child::after { content: none; }
+@container (max-width: 540px) {
+  .mc-f { flex-wrap: wrap; row-gap: 6px; }
+  .mc-ver { order: 2; flex-basis: 100%; justify-content: flex-start; }
+}
+@container (max-width: 380px) {
+  .mc-stat { flex-basis: 100%; }
 }
 .mc-tags .tag { text-transform: none; letter-spacing: 0; font-size: var(--fs-tiny); }
 .mc-tg { display: inline-flex; align-items: center; gap: 1px; flex: none; margin-left: auto; border: 0; background: none; padding: 0; color: var(--t-secondary); font-size: calc(var(--fs-small) + 0.5px); cursor: pointer; }

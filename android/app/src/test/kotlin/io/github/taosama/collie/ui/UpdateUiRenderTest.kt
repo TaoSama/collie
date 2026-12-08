@@ -47,19 +47,19 @@ class UpdateUiRenderTest {
     private val sampleRelease = OfficialRelease(
         tag = "android-v0.1.3",
         version = SemVer(0, 1, 3),
-        htmlUrl = "https://github.com/TaoSama/collie/releases/tag/android-v0.1.3",
+        htmlUrl = "https://github.com/TaoSama/duomu/releases/tag/android-v0.1.3",
         notes = listOf(
             "首页顶栏「刚刚」改用在线绿色，新增「打开 Collie」高亮按钮",
             "设置页底部支持官方版本提示与检查更新",
         ),
         apkAsset = ReleaseAsset(
             "collie-android.apk",
-            "https://github.com/TaoSama/collie/releases/download/android-v0.1.3/collie-android.apk",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.3/collie-android.apk",
             29_555_600L,
         ),
         checksumAsset = ReleaseAsset(
             "SHA256SUMS",
-            "https://github.com/TaoSama/collie/releases/download/android-v0.1.3/SHA256SUMS",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.3/SHA256SUMS",
             128L,
         ),
     )

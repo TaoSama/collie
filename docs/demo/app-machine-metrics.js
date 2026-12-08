@@ -238,7 +238,9 @@ collieApp.register(function* (shared) {
     return `<div class="mc-more">
       ${row(globalThis.CollieI18n?.t("mc.sys") ?? "系统", (0, shared.esc)([sys.os || m.os, sys.kernel].filter(Boolean).join(" · ")))}
       ${row(globalThis.CollieI18n?.t("mc.model") ?? "型号", (0, shared.esc)(sys.model || ""))}
-      ${row("CPU", (0, shared.esc)([sys.cpu, sys.cores ? (globalThis.CollieI18n?.t("mc.cores", { n: sys.cores }) ?? (sys.cores + " 核")) : ""].filter(Boolean).join(" · ")))}
+      ${row("CPU", (0, shared.esc)([sys.cpu, (sys.cores || m.cores) ? (globalThis.CollieI18n?.t("mc.cores", { n: sys.cores || m.cores }) ?? ((sys.cores || m.cores) + " 核")) : ""].filter(Boolean).join(" · ")))}
+      ${row(globalThis.CollieI18n?.t("mc.concurrency") ?? "并发上限", m.workers_limit > 0 ? (0, shared.esc)(m.workers_limit_custom ? (globalThis.CollieI18n?.t("mc.concurrencyCustom", { running: m.workers_running || 0, limit: m.workers_limit }) ?? `运行中 ${m.workers_running || 0}/${m.workers_limit}（已自定义上限）`) : (globalThis.CollieI18n?.t("mc.concurrencyAuto", { running: m.workers_running || 0, limit: m.workers_limit }) ?? `运行中 ${m.workers_running || 0}/${m.workers_limit}（默认按 CPU 核心数）`)) : "")}
+      ${row(globalThis.CollieI18n?.t("mc.guard") ?? "资源防护", m.online && m.guard && m.guard !== "ok" ? (0, shared.esc)(m.guard_reason || (m.guard === "critical" ? (globalThis.CollieI18n?.t("mc.guardCrit") ?? "已熔断") : (globalThis.CollieI18n?.t("mc.guardWarn") ?? "资源预警"))) : "")}
       ${row(globalThis.CollieI18n?.t("mc.boot") ?? "开机", up == null ? "" : (globalThis.CollieI18n?.t("mc.uptime", { time: (0, shared.when)(sys.boot * 1000), days: up }) ?? `${(0, shared.when)(sys.boot * 1000)}（已运行 ${up} 天）`))}
       ${row(globalThis.CollieI18n?.t("mc.disk") ?? "磁盘", [...(r?.disks || []).map((d) => `<span class="mono">${(0, shared.esc)(d.mount)}</span> ${ofText(d.used, d.total)}`),
         `<button type="button" class="mc-disk-link" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="disk">${globalThis.CollieI18n?.t("mc.diskUsageFull") ?? "磁盘去向"}${(0, shared.ico)("chevron-right")}</button>`].join("<br>"))}
@@ -257,17 +259,20 @@ collieApp.register(function* (shared) {
     const mine = shared.state.agents.filter((a) => (a.machine || "") === m.id && !(0, shared.isLocalRouter)(a));
     const busy = mine.filter((a) => (shared.RANK[a.status] ?? 3) <= 1).length;
     const busyText = busy ? (globalThis.CollieI18n?.t("mc.agentBusy", { n: busy }) ?? `，${busy} 个在工作`) : "";
-    const said = !m.online ? (globalThis.CollieI18n?.t("mc.offlineLast", { time: (0, shared.when)(m.last_seen) }) ?? `离线 · 上次 ${(0, shared.when)(m.last_seen)}`) : mine.length ? (globalThis.CollieI18n?.t("mc.agentCount", { n: mine.length, busy: busyText }) ?? `${mine.length} 个 Agent${busyText}`) : (globalThis.CollieI18n?.t("mc.noAgents") ?? "没有 Agent");
+    const agentTitle = mine.length ? (globalThis.CollieI18n?.t("mc.agentCount", { n: mine.length, busy: busyText }) ?? `${mine.length} 个 Agent${busyText}`) : (globalThis.CollieI18n?.t("mc.noAgents") ?? "没有 Agent");
+    const said = !m.online ? (globalThis.CollieI18n?.t("mc.offlineLast", { time: (0, shared.when)(m.last_seen) }) ?? `离线 · 上次 ${(0, shared.when)(m.last_seen)}`) : agentTitle;
+    const quota = m.online && m.workers_limit > 0 ? (globalThis.CollieI18n?.t("mc.workersQuota", { running: m.workers_running || 0, limit: m.workers_limit }) ?? `运行中 ${m.workers_running || 0}/${m.workers_limit}`) : "";
+    const guardTag = !m.online ? "" : m.guard === "critical" ? `<span class="tag bad" title="${(0, shared.esc)(m.guard_reason || "")}">${globalThis.CollieI18n?.t("mc.guardCrit") ?? "已熔断"}</span>` : m.guard === "warning" ? `<span class="tag attn" title="${(0, shared.esc)(m.guard_reason || "")}">${globalThis.CollieI18n?.t("mc.guardWarn") ?? "资源预警"}</span>` : "";
     const shown = [...shared.AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);
     const open = mcOpen.has(m.id);
     const bbTag = !m.online && st?.blackboxCount > 0 ? `<span class="tag bad">${globalThis.CollieI18n?.t("mc.preDeathTop5") ?? "死前 Top 5 已留存"}</span>` : "";
     return `<section class="mc ${m.online ? "" : "off"}">
       <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
-        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.offline") ?? "离线")}</span>${bbTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.CollieI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
+        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.CollieI18n?.t("dev.online") ?? "在线") : (globalThis.CollieI18n?.t("dev.offline") ?? "离线")}</span>${guardTag}${bbTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.CollieI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
         <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
       ${metricsHTML(m)}
       ${open ? detailsHTML(m, latest) : ""}
-      <footer class="mc-f"><span>${said}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
+      <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
         <button type="button" class="mc-open-mon" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="monitor">${(0, shared.ico)("cpu")}${globalThis.CollieI18n?.t("mc.monitor") ?? "监控"}</button>
         <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="diag">${(0, shared.ico)("list-checks")}${globalThis.CollieI18n?.t("mc.diag") ?? "自检"}</button>
         <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? (globalThis.CollieI18n?.t("mc.collapse") ?? "收起") : (globalThis.CollieI18n?.t("mc.details") ?? "详情")}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
@@ -275,7 +280,9 @@ collieApp.register(function* (shared) {
   }
 
   const machineList = (r) => collieMachines.order([...r.devices.filter((d) => d.kind === "machine"),
-    { id: "", name: r.hub.name, hub: true, online: true, version: r.hub.version, agents: r.hub.agents, home: r.hub.home }], (m) => m.hub);
+    { id: "", name: r.hub.name, hub: true, online: true, version: r.hub.version, agents: r.hub.agents, home: r.hub.home,
+      cores: r.hub.cores, workers_running: r.hub.workers_running, workers_limit: r.hub.workers_limit,
+      workers_limit_custom: r.hub.workers_limit_custom, guard: r.hub.guard, guard_reason: r.hub.guard_reason }], (m) => m.hub);
   function machineCards(r) {
     for (const id of mcOpen) if (id && !r.devices.some((d) => d.id === id)) mcOpen.delete(id);
     return machineList(r).map((m) => machineCard(m, r.latest)).join("");

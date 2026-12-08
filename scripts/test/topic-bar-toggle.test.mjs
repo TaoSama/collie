@@ -271,11 +271,11 @@ function barRuntimeFixture() {
     renderTaskPanel() {}, markProgrammaticScroll() {},
   };
 
-  let moduleFn = null;
+  const mods = [];
   const win = {
     collieTopics: T, collieIcons: { svg: () => "" },
     collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
-    collieApp: { register: (fn) => { moduleFn = fn; } },
+    collieApp: { register: (fn) => { mods.push(fn); } },
     document: doc, history: { state: {}, replaceState(st) { this.state = st; }, back() {} },
     getComputedStyle: () => ({ paddingLeft: "20px", paddingRight: "20px" }),
     addEventListener(type, fn) { if (!winListeners.has(type)) winListeners.set(type, []); winListeners.get(type).push(fn); },
@@ -283,9 +283,10 @@ function barRuntimeFixture() {
   };
   win.window = win;
   vm.runInNewContext(readWeb("app-topics.js"), win);
-  const g = moduleFn(shared);
-  Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
-  g.next();
+  vm.runInNewContext(readWeb("app-topic-reader.js"), win);
+  const gens = mods.map((fn) => fn(shared));
+  for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
+  for (const g of gens) g.next();
 
   const row1 = new El("div"), opt1 = new El("button"); row1.dataset.id = "e1";
   row1._q = (sel) => sel.includes(".reply-opt") ? opt1 : null;

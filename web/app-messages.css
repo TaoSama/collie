@@ -230,7 +230,7 @@
   border-left: 2px solid var(--fg-3);
   border-radius: 0 calc(8px * var(--round)) calc(8px * var(--round)) 0;
   background: var(--bg-2);
-  font-size: var(--fs-small); line-height: 18px; color: var(--t-meta); min-width: 0;
+  font-size: var(--fs-small); line-height: 18px; color: var(--t-meta); min-width: 0; max-width: 100%; overflow: hidden;
 }
 .re-draft[hidden] { display: none; }
 .re-draft .re-who { flex: none; color: var(--t-secondary); font-weight: var(--fw-medium); }
