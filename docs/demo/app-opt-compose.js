@@ -294,7 +294,8 @@ collieApp.register(function* (shared) {
         persistDrafts();
         if (!shared.optWrite) link(savedId, scope);
       } else if (state === "unknown") {
-        const settled = !!shared.sup?.hasPending && !(shared.sup.pending || []).some((p) => p?.id === savedId);
+        const live = livePendingList();
+        const settled = !!live && !live.some((p) => p?.id === savedId);
         if (settled) { drafts.delete(savedId); cursors.delete(savedId); persistDrafts(); }
         else { drafts.set(savedId, rawVal); persistDrafts(); (0, shared.renderSuper)?.({ force: true, preserve: true }); }
       } else {
@@ -315,8 +316,10 @@ collieApp.register(function* (shared) {
     return true;
   }
 
+  const livePendingList = () => (shared.sup?.livePending ? (shared.sup.pending || []) : null);
+
   function reconcileServerPending(list) {
-    const pending = Array.isArray(list) ? list : (shared.sup?.hasPending ? shared.sup.pending : null);
+    const pending = Array.isArray(list) ? list : livePendingList();
     if (!Array.isArray(pending) || (!drafts.size && !cursors.size)) return;
     const live = new Set(pending.map((p) => p?.id).filter(Boolean));
     let changed = false;
@@ -335,9 +338,10 @@ collieApp.register(function* (shared) {
     const els = scopeEls(scope);
     const stillOpen = !!els.thread?.querySelector(`.reply-opt-write[data-opt-write="${CSS.escape(cur.entry)}"]`);
     if (!stillOpen) {
-      const stillPending = shared.sup?.hasPending
-        ? (shared.sup.pending || []).some((p) => p?.id === cur.entry)
-        : (typeof shared.activePending === "function" && shared.activePending().some((p) => p.id === cur.entry));
+      const live = livePendingList();
+      const stillPending = live
+        ? live.some((p) => p?.id === cur.entry)
+        : (shared.sup?.hasPending ? true : (typeof shared.activePending === "function" && shared.activePending().some((p) => p.id === cur.entry)));
       if (!stillPending) {
         drafts.delete(cur.entry);
         cursors.delete(cur.entry);

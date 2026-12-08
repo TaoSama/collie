@@ -111,7 +111,7 @@ collieApp.register(function* (shared) {
       if (v != null) shared.store.del(SNAP_KEY);
       return false;
     }
-    shared.sup = (0, shared.normSup)(v.sup && typeof v.sup === "object" ? v.sup : {});
+    shared.sup = (0, shared.normSup)(v.sup && typeof v.sup === "object" ? v.sup : {}, { live: false });
     shared.superRead.receive(shared.sup.read);
     (0, shared.$)("#nav-wb").hidden = !(0, shared.wbOn)();
     for (const [k, st] of Array.isArray(v.remote) ? v.remote : []) if (validPaneState(st)) shared.remote.set(k, { state: st });

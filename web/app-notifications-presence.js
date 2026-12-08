@@ -209,8 +209,9 @@ collieApp.register(function* (shared) {
     } else location.hash = (0, shared.narrow)() ? "" : "#/collie";
   }
 
-  function normSup(s) {
+  function normSup(s, { live = true } = {}) {
     s.hasPending = Array.isArray(s.pending);
+    s.livePending = live && s.hasPending;
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
     // Preserve entries sliding off the front of the hub's 200-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
@@ -230,7 +231,7 @@ collieApp.register(function* (shared) {
     for (const [id, loc] of pinnedLocal) {
       if (s.pinned.some((p) => p?.id === id) === loc.pinned) pinnedLocal.delete(id);
     }
-    if (s.hasPending && typeof shared.optCompose !== "undefined") shared.optCompose?.reconcileServerPending?.(s.pending);
+    if (s.livePending && typeof shared.optCompose !== "undefined") shared.optCompose?.reconcileServerPending?.(s.pending);
     return s;
   }
   const isWorker = (name) => shared.sup.workers.some((w) => w.name === name && !w.ended);
