@@ -246,7 +246,9 @@ collieApp.register(function* (shared) {
   }
 
   function bindStatsContainer(body) {
-    if (!body || !body.querySelector(".st-page")) return;
+    const page = body?.querySelector?.(".st-page");
+    if (!page || page._statsBound) return;
+    page._statsBound = true;
 
     const fBtn = body.querySelector("#tu-formula-btn");
     if (fBtn) fBtn.onclick = () => { statsUI.formulaOpen = !statsUI.formulaOpen; redrawStats("formula"); };
@@ -280,7 +282,7 @@ collieApp.register(function* (shared) {
       };
     });
     body.querySelectorAll("[data-tablist]").forEach((tl) => {
-      tl.addEventListener("keydown", (e) => {
+      tl.onkeydown = (e) => {
         const tabs = [...tl.querySelectorAll('[role="tab"]')];
         const curIdx = tabs.indexOf(document.activeElement);
         if (curIdx < 0) return;
@@ -292,7 +294,7 @@ collieApp.register(function* (shared) {
         else return;
         e.preventDefault();
         tabs[nextIdx].click();
-      });
+      };
     });
 
     body.querySelectorAll("[data-tu-row]").forEach((b) => {
@@ -309,7 +311,7 @@ collieApp.register(function* (shared) {
     const days = statsData.summary?.heatmap_7d || [];
     const grid = body.querySelector("#tu-hm-grid");
     if (grid && !isCoarse() && days.length) {
-      grid.addEventListener("click", (e) => {
+      grid.onclick = (e) => {
         const cell = e.target.closest("button.tu-hm-cell");
         if (!cell || cell.disabled) return;
         const dIdx = Number(cell.dataset.hmD), h = Number(cell.dataset.hmH);
@@ -318,8 +320,8 @@ collieApp.register(function* (shared) {
         } else {
           updateHeatmapSelectionInPlace(body, dIdx, h, true);
         }
-      });
-      grid.addEventListener("keydown", (e) => {
+      };
+      grid.onkeydown = (e) => {
         const cell = e.target.closest("button.tu-hm-cell");
         if (!cell) return;
         const recDays = window.collieStats.recordedDayIndices(days);
@@ -338,7 +340,7 @@ collieApp.register(function* (shared) {
         else return;
         e.preventDefault();
         updateHeatmapSelectionInPlace(body, dIdx, h, true);
-      });
+      };
     }
 
     if (days.length) {
@@ -379,7 +381,7 @@ collieApp.register(function* (shared) {
         };
       } else if (box) {
         box.querySelectorAll(".tu-hit").forEach((r) => {
-          r.addEventListener("mouseenter", () => {
+          r.onmouseenter = () => {
             const kind = r.dataset.kind, lbl = r.dataset.lbl;
             const tc = r.dataset.tc, uc = Number(r.dataset.uc), pc = r.dataset.pc;
             if (kind === "now" || kind === "past") {
@@ -392,9 +394,9 @@ collieApp.register(function* (shared) {
               tip.textContent = pm.canCompare ? `${lbl} 平时累计 ${window.collieStats.fmtTok(uc)}` : `${lbl}（未到）`;
             }
             tip.classList.add("show");
-          });
+          };
         });
-        box.addEventListener("mouseleave", () => tip.classList.remove("show"));
+        box.onmouseleave = () => tip.classList.remove("show");
       }
     }
   }

@@ -83,7 +83,7 @@ func buildSubTodaySection(nodes []subUsageMachineNode, total tokenDayStats, pace
 				Text: fmt.Sprintf("部分覆盖 %d/%d", pace.OnlineMachines, pace.TotalMachines),
 				Tone: "warn",
 			})
-			note := "离线节点未计入，与全量基线范围不一致，暂不预测"
+			note := "今日仅统计在线电脑（离线前已同步数据待重新上线后合并），暂不与全量基线预测"
 			if todayRow.Detail != "" {
 				todayRow.Detail = note + " · " + todayRow.Detail
 			} else {

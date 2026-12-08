@@ -390,7 +390,7 @@ func TestUsageEndpointsAndHeaderPace(t *testing.T) {
 
 	srv := &Server{
 		token: "test-tok",
-		usage: &usageHub{db: udb, now: func() time.Time { return now }, lastSeq: map[string]int64{}, backfilling: map[string]bool{}},
+		usage: &usageHub{db: udb, now: func() time.Time { return now }, lastCursor: map[string]usageCursor{}, backfilling: map[string]bool{}},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+usageTodayPath, srv.getUsageToday)
@@ -585,5 +585,237 @@ func TestUsageBaselineWindowRecordedDaysAndPartialCoverage(t *testing.T) {
 	}
 	if !gotNoBase {
 		t.Fatalf("expected 历史不足 badge on first-day drawer, got %+v", hsFirstDay.Sections)
+	}
+}
+
+func TestUsageReplayDoesNotClobberArchivedHour(t *testing.T) {
+	ctx := context.Background()
+	udb, err := openUsageDB(filepath.Join(t.TempDir(), usageDBFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udb.Close()
+
+	// Day 1 14:02 (100 tok) + Day 1 14:45 (700 tok) => 800 total in hour 14:00.
+	// At Day 2 16:30, Maintain rolls up hours < Day 1 15:00 (25h boundary).
+	day1 := time.Date(2026, 12, 7, 14, 0, 0, 0, time.Local)
+	now := time.Date(2026, 12, 8, 16, 30, 0, 0, time.Local)
+	m1402 := day1.Add(2 * time.Minute).Unix()
+	m1445 := day1.Add(45 * time.Minute).Unix()
+
+	if err := udb.UpsertLive(ctx, "", []usageBucket{
+		{TS: m1402, Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 100, Req: 1},
+		{TS: m1445, Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 700, Req: 1},
+	}, nil, day1.Add(50*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := udb.Maintain(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Replaying only the 14:45 minute (still inside 26h collector retention) must
+	// neither delete the archived 14:00 hour (800) nor double-count 14:45.
+	partialReplay := []usageBucket{
+		{TS: m1445, Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 700, Req: 1},
+	}
+	if err := udb.UpsertLive(ctx, "", partialReplay, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := udb.upsertLive(ctx, "", partialReplay, nil, now, true); err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := udb.QuerySummary(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Total7d != 800 {
+		t.Fatalf("7d total after archived-hour replay = %d, want 800", sum.Total7d)
+	}
+
+	// Collector bucketsSinceCursor must also respect usageLiveHourFloor(now).
+	meter := newTokenMeter(t.TempDir())
+	meter.mu.Lock()
+	bkOld := usageBucketKey{TS: m1445, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a"}
+	meter.buckets[bkOld] = usageBucket{TS: m1445, Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 700, Req: 1}
+	meter.bucketMod[bkOld] = 1
+	bkLive := usageBucketKey{TS: now.Add(-10 * time.Minute).Unix() / 60 * 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a"}
+	meter.buckets[bkLive] = usageBucket{TS: bkLive.TS, Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 250, Req: 1}
+	meter.bucketMod[bkLive] = 2
+	meter.bucketSeq = 2
+	meter.mu.Unlock()
+
+	resp := meter.bucketsSinceCursor(0, "", now)
+	if len(resp.Buckets) != 1 || resp.Buckets[0].TS != bkLive.TS {
+		t.Fatalf("bucketsSinceCursor leaked archived-zone bucket: %+v", resp.Buckets)
+	}
+}
+
+func TestUsageRemoteNodeRestartCrossCursorRecovery(t *testing.T) {
+	ctx := context.Background()
+	udb, err := openUsageDB(filepath.Join(t.TempDir(), usageDBFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udb.Close()
+
+	now := time.Now().Truncate(time.Minute)
+	todayStart := localMidnight(now)
+	baseMin := now.Add(-10 * time.Minute).Unix() / 60 * 60
+	if baseMin < todayStart.Unix() {
+		baseMin = todayStart.Unix()
+	}
+
+	// Active remote node meter (swapped to simulate a full process restart).
+	curMeter := newTokenMeter(t.TempDir())
+	addMin := func(m *tokenMeter, ts int64, tok int64) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.bucketSeq++
+		bk := usageBucketKey{TS: ts, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a"}
+		m.buckets[bk] = usageBucket{TS: ts, Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: tok, Req: 1}
+		m.bucketMod[bk] = m.bucketSeq
+	}
+	addMin(curMeter, baseMin, 50)
+
+	nodeClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			nodeSrv := &Server{sysmon: &sysMonitor{meter: curMeter}}
+			rec := httptest.NewRecorder()
+			nodeSrv.getTokenBuckets(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+	herdr := &Herdr{
+		local: &Machine{ID: "", Name: "hub", Local: true, Online: true},
+		remote: map[string]*Machine{
+			"node-b": {ID: "node-b", Name: "node-b", Online: true, client: nodeClient},
+		},
+	}
+	hub := &usageHub{
+		s:           &Server{herdr: herdr},
+		db:          udb,
+		now:         func() time.Time { return now },
+		lastCursor:  map[string]usageCursor{},
+		backfilling: map[string]bool{},
+	}
+
+	// First sync records old process instance with seq=1 (50 tokens).
+	hub.syncRemote(ctx, "node-b", now)
+	if got := hub.cursor("node-b"); got.seq != 1 || got.instanceID == "" {
+		t.Fatalf("cursor after initial sync = %+v, want seq=1 and non-empty instanceID", got)
+	}
+
+	// Node restarts into a brand new process and accumulates 2 minutes (100 + 200,
+	// reaching seq=2 > old seq=1) before hub's next poll.
+	curMeter = newTokenMeter(t.TempDir())
+	addMin(curMeter, baseMin+60, 100)
+	addMin(curMeter, baseMin+120, 200)
+
+	hub.syncRemote(ctx, "node-b", now)
+
+	today, err := udb.QueryToday(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Must include 50 (pre-restart) + 100 (new seq=1) + 200 (new seq=2) = 350.
+	if today.Pace.Today != 350 {
+		t.Fatalf("today total after node restart across cursor = %d, want 350 (50 + 100 + 200)", today.Pace.Today)
+	}
+}
+
+func TestUsagePartialCoverageExcludesOfflineFromTodayConsistently(t *testing.T) {
+	ctx := context.Background()
+	udb, err := openUsageDB(filepath.Join(t.TempDir(), usageDBFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udb.Close()
+
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.Local)
+	todayStart := localMidnight(now)
+
+	// Historical baseline (2 past days across both machines).
+	for d := 1; d <= 2; d++ {
+		day := todayStart.AddDate(0, 0, -d)
+		if err := udb.UpsertBackfill(ctx, "", []usageBucket{
+			{TS: day.Add(10 * time.Hour).Unix(), Step: 3600, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 500, Req: 1},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := udb.UpsertBackfill(ctx, "node-b", []usageBucket{
+			{TS: day.Add(10 * time.Hour).Unix(), Step: 3600, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 500, Req: 1},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Today: local hub = 100, node-b (previously synced before going offline) = 600.
+	if err := udb.UpsertLive(ctx, "", []usageBucket{
+		{TS: todayStart.Add(11 * time.Hour).Unix(), Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 100, Req: 1},
+	}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := udb.UpsertLive(ctx, "node-b", []usageBucket{
+		{TS: todayStart.Add(11 * time.Hour).Unix(), Step: 60, Agent: "claude", Model: "claude-opus-4", Dir: "/work/a", InTok: 600, Req: 2},
+	}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+
+	nodeB := &Machine{ID: "node-b", Name: "node-b", Online: false}
+	herdr := &Herdr{
+		local:  &Machine{ID: "", Name: "hub", Local: true, Online: true},
+		remote: map[string]*Machine{"node-b": nodeB},
+	}
+	srv := &Server{herdr: herdr}
+	srv.usage = &usageHub{s: srv, db: udb, now: func() time.Time { return now }, lastCursor: map[string]usageCursor{}, backfilling: map[string]bool{}}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+usageTodayPath, srv.getUsageToday)
+	mux.HandleFunc("GET "+usageSummaryPath, srv.getUsageSummary)
+
+	// 1. With node-b offline: today API, hourly chart, and summary 1d/heatmap must
+	//    consistently report online-only today = 100 (matching the header drawer).
+	recToday := httptest.NewRecorder()
+	mux.ServeHTTP(recToday, httptest.NewRequest("GET", usageTodayPath, nil))
+	var todayOff usageTodayResponse
+	if err := json.Unmarshal(recToday.Body.Bytes(), &todayOff); err != nil {
+		t.Fatal(err)
+	}
+	if !todayOff.Pace.PartialCoverage || todayOff.Pace.CanCompare {
+		t.Fatalf("expected partial_coverage=true can_compare=false, got %+v", todayOff.Pace)
+	}
+	if todayOff.Pace.Today != 100 || todayOff.TodayHours[11] != 100 || todayOff.Requests != 1 {
+		t.Fatalf("offline partial coverage today mismatch: pace.today=%d hr11=%d req=%d (want 100/100/1)", todayOff.Pace.Today, todayOff.TodayHours[11], todayOff.Requests)
+	}
+
+	recSum := httptest.NewRecorder()
+	mux.ServeHTTP(recSum, httptest.NewRequest("GET", usageSummaryPath, nil))
+	var sumOff usageSummaryResponse
+	if err := json.Unmarshal(recSum.Body.Bytes(), &sumOff); err != nil {
+		t.Fatal(err)
+	}
+	if sumOff.TodayTotal != 100 || sumOff.Ranges["1d"].Total != 100 || sumOff.Heatmap7d[6].Total != 100 {
+		t.Fatalf("offline summary today mismatch: today=%d 1d=%d hm=%d (want 100)", sumOff.TodayTotal, sumOff.Ranges["1d"].Total, sumOff.Heatmap7d[6].Total)
+	}
+
+	// 2. When node-b comes back online: full coverage restores and merges 100 + 600 = 700.
+	nodeB.Online = true
+	recTodayOn := httptest.NewRecorder()
+	mux.ServeHTTP(recTodayOn, httptest.NewRequest("GET", usageTodayPath, nil))
+	var todayOn usageTodayResponse
+	if err := json.Unmarshal(recTodayOn.Body.Bytes(), &todayOn); err != nil {
+		t.Fatal(err)
+	}
+	if todayOn.Pace.PartialCoverage || !todayOn.Pace.CanCompare || todayOn.Pace.Today != 700 {
+		t.Fatalf("online full coverage mismatch: %+v", todayOn.Pace)
+	}
+	recSumOn := httptest.NewRecorder()
+	mux.ServeHTTP(recSumOn, httptest.NewRequest("GET", usageSummaryPath, nil))
+	var sumOn usageSummaryResponse
+	if err := json.Unmarshal(recSumOn.Body.Bytes(), &sumOn); err != nil {
+		t.Fatal(err)
+	}
+	if sumOn.TodayTotal != 700 || sumOn.Ranges["1d"].Total != 700 {
+		t.Fatalf("online summary today mismatch: today=%d 1d=%d (want 700)", sumOn.TodayTotal, sumOn.Ranges["1d"].Total)
 	}
 }

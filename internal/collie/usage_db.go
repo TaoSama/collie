@@ -104,13 +104,33 @@ func (u *usageDB) SetMeta(ctx context.Context, k, v string) error {
 	return err
 }
 
+// usageLiveHourFloor returns the aligned hour boundary separating rolled-up
+// hourly history (< floor) from the live 1-minute window (>= floor). Both
+// Maintain and UpsertLive/bucketsSince share this exact boundary so minute
+// replays never overwrite an already-archived hour with a partial snapshot.
+func usageLiveHourFloor(now time.Time) int64 {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return (now.Add(-usageRollupAfter).Unix() / usageHourStep) * usageHourStep
+}
+
 // UpsertLive writes 1-minute live buckets and directory mappings for one
-// machine in a single transaction. Any step=3600 rows inside the live window
-// (>= liveHourFloor) are removed for that machine so 1m and 1h never double count.
+// machine in a single transaction without replacing already-archived hourly rows.
 func (u *usageDB) UpsertLive(ctx context.Context, machineID string, buckets []usageBucket, dirs []usageDirInfo, now time.Time) error {
+	return u.upsertLive(ctx, machineID, buckets, dirs, now, false)
+}
+
+// upsertLive writes 1-minute live buckets and directory mappings. Existing
+// step=3600 rows are only replaced when fullSnapshot is true (a complete live
+// window replay from the collector) AND the hour is >= usageLiveHourFloor(now).
+// Otherwise, hours that already have step=3600 rows are preserved untouched and
+// overlapping step=60 rows are skipped to prevent both data loss and double counting.
+func (u *usageDB) upsertLive(ctx context.Context, machineID string, buckets []usageBucket, dirs []usageDirInfo, now time.Time, fullSnapshot bool) error {
 	if len(buckets) == 0 && len(dirs) == 0 {
 		return nil
 	}
+	liveFloor := usageLiveHourFloor(now)
 	tx, err := u.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -118,19 +138,38 @@ func (u *usageDB) UpsertLive(ctx context.Context, machineID string, buckets []us
 	defer tx.Rollback()
 
 	if len(buckets) > 0 {
-		// Remove any step=3600 rows for the specific hours covered by incoming
-		// step=60 buckets so live minute rows and backfill hourly rows never double count.
-		liveHours := map[int64]bool{}
-		for _, b := range buckets {
-			step := b.Step
-			if step == 0 {
-				step = usageMinuteStep
-			}
-			if b.TS > 0 && b.total() > 0 && step == usageMinuteStep {
-				liveHours[(b.TS/usageHourStep)*usageHourStep] = true
+		existingHourly := map[int64]bool{}
+		hRows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT ts
+			FROM usage_buckets
+			WHERE machine_id = ? AND step = ?`, machineID, usageHourStep)
+		if err != nil {
+			return err
+		}
+		for hRows.Next() {
+			var hr int64
+			if hRows.Scan(&hr) == nil {
+				existingHourly[hr] = true
 			}
 		}
-		if len(liveHours) > 0 {
+		hRows.Close()
+
+		replaceHours := map[int64]bool{}
+		if fullSnapshot && len(existingHourly) > 0 {
+			for _, b := range buckets {
+				step := b.Step
+				if step == 0 {
+					step = usageMinuteStep
+				}
+				if b.TS > 0 && b.total() > 0 && step == usageMinuteStep {
+					hr := (b.TS / usageHourStep) * usageHourStep
+					if hr >= liveFloor && existingHourly[hr] {
+						replaceHours[hr] = true
+					}
+				}
+			}
+		}
+		if len(replaceHours) > 0 {
 			delStmt, err := tx.PrepareContext(ctx, `
 				DELETE FROM usage_buckets
 				WHERE machine_id = ? AND step = ? AND ts = ?`)
@@ -138,7 +177,7 @@ func (u *usageDB) UpsertLive(ctx context.Context, machineID string, buckets []us
 				return err
 			}
 			defer delStmt.Close()
-			for hr := range liveHours {
+			for hr := range replaceHours {
 				if _, err := delStmt.ExecContext(ctx, machineID, usageHourStep, hr); err != nil {
 					return err
 				}
@@ -165,6 +204,12 @@ func (u *usageDB) UpsertLive(ctx context.Context, machineID string, buckets []us
 			step := b.Step
 			if step == 0 {
 				step = usageMinuteStep
+			}
+			if step == usageMinuteStep {
+				hr := (b.TS / usageHourStep) * usageHourStep
+				if existingHourly[hr] && !replaceHours[hr] {
+					continue
+				}
 			}
 			if _, err := stmt.ExecContext(ctx,
 				machineID, b.TS, step, b.Agent, b.Model, b.Dir,
@@ -292,7 +337,7 @@ func upsertUsageDirsTx(ctx context.Context, tx *sql.Tx, machineID string, dirs [
 // Maintain rolls up minute buckets older than usageRollupAfter (aligned to
 // whole hours) into hourly buckets and prunes hourly buckets older than 365d.
 func (u *usageDB) Maintain(ctx context.Context, now time.Time) error {
-	rollupCut := (now.Add(-usageRollupAfter).Unix() / usageHourStep) * usageHourStep
+	rollupCut := usageLiveHourFloor(now)
 	pruneCut := now.AddDate(0, 0, -usageRetainDays).Unix()
 
 	tx, err := u.db.BeginTx(ctx, nil)
@@ -425,8 +470,16 @@ func localMidnight(t time.Time) time.Time {
 }
 
 // QueryToday computes today's hourly totals, 4-way token breakdown, and the
-// 7-day additive pace forecast (projected = today + after/7).
+// 7-day additive pace forecast across all machines.
 func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResponse, error) {
+	return u.queryToday(ctx, now, nil)
+}
+
+// queryToday computes today's hourly totals, 4-way token breakdown, and the
+// baseline pace forecast. When todayOnlineIDs is non-nil (partial coverage),
+// today's metrics only include those online machine IDs so today's figures,
+// chart, and header drawer share one consistent coverage scope.
+func (u *usageDB) queryToday(ctx context.Context, now time.Time, todayOnlineIDs map[string]bool) (usageTodayResponse, error) {
 	loc := now.Location()
 	todayStart := localMidnight(now)
 	pastStart := todayStart.AddDate(0, 0, -usagePaceDays)
@@ -438,10 +491,10 @@ func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResp
 	}
 
 	rows, err := u.db.QueryContext(ctx, `
-		SELECT ts, step, SUM(in_tok), SUM(out_tok), SUM(cache_read), SUM(cache_write), SUM(req)
+		SELECT machine_id, ts, step, SUM(in_tok), SUM(out_tok), SUM(cache_read), SUM(cache_write), SUM(req)
 		FROM usage_buckets
 		WHERE ts >= ? AND ts < ?
-		GROUP BY ts, step`, pastStart.Unix(), todayEnd.Unix())
+		GROUP BY machine_id, ts, step`, pastStart.Unix(), todayEnd.Unix())
 	if err != nil {
 		return resp, err
 	}
@@ -453,8 +506,9 @@ func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResp
 	var minPastTS int64
 
 	for rows.Next() {
+		var mID string
 		var ts, step, inT, outT, cr, cw, req int64
-		if err := rows.Scan(&ts, &step, &inT, &outT, &cr, &cw, &req); err != nil {
+		if err := rows.Scan(&mID, &ts, &step, &inT, &outT, &cr, &cw, &req); err != nil {
 			return resp, err
 		}
 		tot := inT + outT + cr + cw
@@ -464,6 +518,9 @@ func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResp
 		bt := time.Unix(ts, 0).In(loc)
 		hr := bt.Hour()
 		if !bt.Before(todayStart) {
+			if todayOnlineIDs != nil && !todayOnlineIDs[mID] {
+				continue
+			}
 			resp.TodayHours[hr] += tot
 			resp.InTok += inT
 			resp.OutTok += outT
@@ -569,6 +626,10 @@ func (u *usageDB) QueryToday(ctx context.Context, now time.Time) (usageTodayResp
 // QuerySummary returns Today / 7d / 30d totals, 7x24 hourly heatmap, and
 // 1d / 3d / 7d breakdowns by normalized project, model, agent, and machine.
 func (u *usageDB) QuerySummary(ctx context.Context, now time.Time) (usageSummaryResponse, error) {
+	return u.querySummary(ctx, now, nil)
+}
+
+func (u *usageDB) querySummary(ctx context.Context, now time.Time, todayOnlineIDs map[string]bool) (usageSummaryResponse, error) {
 	loc := now.Location()
 	todayStart := localMidnight(now)
 	start7d := todayStart.AddDate(0, 0, -6)  // 7 days inclusive of today
@@ -582,16 +643,17 @@ func (u *usageDB) QuerySummary(ctx context.Context, now time.Time) (usageSummary
 		Ranges:  map[string]usageRangeBreakdown{},
 	}
 
-	// 1. 30-day total (fast single aggregate).
-	var tot30 sql.NullInt64
+	// 1. Historical 29-day total (before today); today's covered total is added
+	// after scanning today's rows so partial-coverage scope stays consistent.
+	var past30 sql.NullInt64
 	if err := u.db.QueryRowContext(ctx, `
 		SELECT SUM(in_tok + out_tok + cache_read + cache_write)
 		FROM usage_buckets
-		WHERE ts >= ? AND ts < ?`, start30d.Unix(), todayEnd.Unix()).Scan(&tot30); err != nil {
+		WHERE ts >= ? AND ts < ?`, start30d.Unix(), todayStart.Unix()).Scan(&past30); err != nil {
 		return resp, err
 	}
-	if tot30.Valid {
-		resp.Total30d = tot30.Int64
+	if past30.Valid {
+		resp.Total30d = past30.Int64
 	}
 
 	// 2. Load dir -> project mappings.
@@ -704,6 +766,9 @@ func (u *usageDB) QuerySummary(ctx context.Context, now time.Time) (usageSummary
 			continue
 		}
 		bt := time.Unix(ts, 0).In(loc)
+		if !bt.Before(todayStart) && todayOnlineIDs != nil && !todayOnlineIDs[mID] {
+			continue
+		}
 		ds := bt.Format("2006-01-02")
 		hr := bt.Hour()
 		if idx, ok := dateIndex[ds]; ok {
@@ -713,6 +778,7 @@ func (u *usageDB) QuerySummary(ctx context.Context, now time.Time) (usageSummary
 		resp.Total7d += tot
 		if !bt.Before(todayStart) {
 			resp.TodayTotal += tot
+			resp.Total30d += tot
 		}
 
 		pInfo, ok := dirMap[dirKey{mID, dir}]

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -26,6 +27,11 @@ const (
 	usageBackfillPrefix = "backfilled_v1:"
 )
 
+type usageCursor struct {
+	instanceID string
+	seq        int64
+}
+
 // usageHub persists and aggregates cross-machine token usage in metrics.db.
 type usageHub struct {
 	s   *Server
@@ -33,7 +39,7 @@ type usageHub struct {
 	now func() time.Time
 
 	mu             sync.Mutex
-	lastSeq        map[string]int64
+	lastCursor     map[string]usageCursor
 	backfilling    map[string]bool
 	lastMaintainAt time.Time
 }
@@ -47,7 +53,7 @@ func startUsageHub(ctx context.Context, s *Server, dir string) (*usageHub, error
 		s:           s,
 		db:          db,
 		now:         time.Now,
-		lastSeq:     map[string]int64{},
+		lastCursor:  map[string]usageCursor{},
 		backfilling: map[string]bool{},
 	}
 	go h.run(ctx)
@@ -117,54 +123,72 @@ func (h *usageHub) collectOnce(ctx context.Context) {
 	}
 }
 
+func (h *usageHub) cursor(machineID string) usageCursor {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastCursor == nil {
+		return usageCursor{}
+	}
+	return h.lastCursor[machineID]
+}
+
+func (h *usageHub) setCursor(machineID string, c usageCursor) {
+	h.mu.Lock()
+	if h.lastCursor == nil {
+		h.lastCursor = map[string]usageCursor{}
+	}
+	h.lastCursor[machineID] = c
+	h.mu.Unlock()
+}
+
 func (h *usageHub) syncLocal(ctx context.Context, now time.Time) {
 	if h.s == nil || h.s.sysmon == nil || h.s.sysmon.meter == nil {
 		return
 	}
-	h.mu.Lock()
-	since := h.lastSeq[""]
-	h.mu.Unlock()
-
-	resp := h.s.sysmon.meter.bucketsSince(since, now)
+	cur := h.cursor("")
+	resp := h.s.sysmon.meter.bucketsSinceCursor(cur.seq, cur.instanceID, now)
+	full := cur.seq <= 0 || resp.Full
 	if len(resp.Buckets) > 0 || len(resp.Dirs) > 0 {
-		if err := h.db.UpsertLive(ctx, "", resp.Buckets, resp.Dirs, now); err != nil {
+		if err := h.db.upsertLive(ctx, "", resp.Buckets, resp.Dirs, now, full); err != nil {
 			log.Printf("usage: upsert local: %v", err)
 			return
 		}
 	}
-	h.mu.Lock()
-	if resp.Seq > h.lastSeq[""] {
-		h.lastSeq[""] = resp.Seq
+	next := cur
+	if resp.InstanceID != "" && resp.InstanceID != cur.instanceID {
+		next = usageCursor{instanceID: resp.InstanceID, seq: resp.Seq}
+	} else if resp.Seq > cur.seq || (cur.instanceID == "" && resp.InstanceID != "") {
+		next = usageCursor{instanceID: resp.InstanceID, seq: resp.Seq}
 	}
-	h.mu.Unlock()
+	h.setCursor("", next)
 }
 
 func (h *usageHub) syncRemote(ctx context.Context, machineID string, now time.Time) {
-	h.mu.Lock()
-	since := h.lastSeq[machineID]
-	h.mu.Unlock()
+	cur := h.cursor(machineID)
 
-	resp, ok := h.fetchNodeBuckets(ctx, machineID, since, 0)
+	resp, ok := h.fetchNodeBuckets(ctx, machineID, cur, 0)
 	if !ok {
 		return
 	}
-	// If the node restarted, its sequence counter resets below our cursor; pull a
-	// full in-memory snapshot once so no minutes are missed.
-	if since > 0 && resp.Seq < since {
-		resp, ok = h.fetchNodeBuckets(ctx, machineID, 0, 0)
+	// Detect node restart either by changed collector process instance_id (even
+	// when the new process's sequence has already reached or passed cur.seq) or
+	// by sequence regression on older nodes without instance_id.
+	instChanged := cur.instanceID != "" && resp.InstanceID != "" && resp.InstanceID != cur.instanceID
+	full := cur.seq <= 0 || resp.Full
+	if !full && cur.seq > 0 && (instChanged || resp.Seq < cur.seq) {
+		resp, ok = h.fetchNodeBuckets(ctx, machineID, usageCursor{}, 0)
 		if !ok {
 			return
 		}
+		full = true
 	}
 	if len(resp.Buckets) > 0 || len(resp.Dirs) > 0 {
-		if err := h.db.UpsertLive(ctx, machineID, resp.Buckets, resp.Dirs, now); err != nil {
+		if err := h.db.upsertLive(ctx, machineID, resp.Buckets, resp.Dirs, now, full); err != nil {
 			log.Printf("usage: upsert %s: %v", machineID, err)
 			return
 		}
 	}
-	h.mu.Lock()
-	h.lastSeq[machineID] = resp.Seq
-	h.mu.Unlock()
+	h.setCursor(machineID, usageCursor{instanceID: resp.InstanceID, seq: resp.Seq})
 }
 
 func (h *usageHub) maybeBackfill(ctx context.Context, machineID string) {
@@ -195,7 +219,7 @@ func (h *usageHub) maybeBackfill(ctx context.Context, machineID string) {
 			resp = h.s.sysmon.meter.backfill(usageBackfillDays, now)
 		} else {
 			var ok bool
-			resp, ok = h.fetchNodeBuckets(ctx, machineID, 0, usageBackfillDays)
+			resp, ok = h.fetchNodeBuckets(ctx, machineID, usageCursor{}, usageBackfillDays)
 			if !ok {
 				return
 			}
@@ -212,7 +236,7 @@ func (h *usageHub) maybeBackfill(ctx context.Context, machineID string) {
 	}()
 }
 
-func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, sinceSeq int64, backfillDays int) (tokenBucketsResponse, bool) {
+func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, cur usageCursor, backfillDays int) (tokenBucketsResponse, bool) {
 	var out tokenBucketsResponse
 	if h.s == nil || h.s.herdr == nil {
 		return out, false
@@ -222,11 +246,17 @@ func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, since
 		return out, false
 	}
 	timeout := usageNodeTimeout
-	urlStr := fmt.Sprintf("http://node%s?since=%d", tokenBucketsPath, sinceSeq)
+	q := url.Values{}
 	if backfillDays > 0 {
 		timeout = usageBackfillWait
-		urlStr = fmt.Sprintf("http://node%s?backfill_days=%d", tokenBucketsPath, backfillDays)
+		q.Set("backfill_days", strconv.Itoa(backfillDays))
+	} else {
+		q.Set("since", strconv.FormatInt(cur.seq, 10))
+		if cur.seq > 0 && cur.instanceID != "" {
+			q.Set("instance", cur.instanceID)
+		}
 	}
+	urlStr := fmt.Sprintf("http://node%s?%s", tokenBucketsPath, q.Encode())
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, http.MethodGet, urlStr, nil)
@@ -252,40 +282,73 @@ func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, since
 }
 
 // queryRecentPerMinute sums the hub's real-time local rate with recent 1m
-// buckets persisted from remote machines over the last 2..3 minutes.
-func (h *usageHub) queryRecentPerMinute(ctx context.Context, now time.Time) int64 {
+// buckets persisted from online remote machines over the last 2..3 minutes.
+func (h *usageHub) queryRecentPerMinute(ctx context.Context, now time.Time, onlineIDs map[string]bool) int64 {
 	var total int64
 	if h.s != nil && h.s.sysmon != nil && h.s.sysmon.meter != nil {
 		total += h.s.sysmon.meter.report(now).PerMinute
 	}
 	cur := now.Unix() / 60 * 60
-	var remoteSum sql.NullInt64
-	err := h.db.db.QueryRowContext(ctx, `
-		SELECT SUM(in_tok + out_tok + cache_read + cache_write)
+	rows, err := h.db.db.QueryContext(ctx, `
+		SELECT machine_id, SUM(in_tok + out_tok + cache_read + cache_write)
 		FROM usage_buckets
-		WHERE machine_id <> '' AND step = 60 AND ts >= ? AND ts <= ?`,
-		cur-120, cur).Scan(&remoteSum)
-	if err == nil && remoteSum.Valid && remoteSum.Int64 > 0 {
+		WHERE machine_id <> '' AND step = 60 AND ts >= ? AND ts <= ?
+		GROUP BY machine_id`,
+		cur-120, cur)
+	if err != nil {
+		return total
+	}
+	defer rows.Close()
+	var remoteSum int64
+	for rows.Next() {
+		var mID string
+		var sum sql.NullInt64
+		if rows.Scan(&mID, &sum) == nil && sum.Valid && sum.Int64 > 0 {
+			if onlineIDs != nil && !onlineIDs[mID] {
+				continue
+			}
+			remoteSum += sum.Int64
+		}
+	}
+	if remoteSum > 0 {
 		part := float64(now.Unix()-cur) / 60.0
-		total += int64(float64(remoteSum.Int64) / (2.0 + part))
+		total += int64(float64(remoteSum) / (2.0 + part))
 	}
 	return total
 }
 
-// fleetCoverage inspects paired machines so today's metrics can flag partial
-// coverage whenever one or more paired nodes are currently offline.
-func (h *usageHub) fleetCoverage() (online, total int, offlineNames []string) {
+type usageFleetCoverage struct {
+	online       int
+	total        int
+	partial      bool
+	onlineIDs    map[string]bool // non-nil only when partial == true
+	offlineNames []string
+}
+
+// fleetCoverage inspects paired machines so today's metrics, chart, summary,
+// and header drawer all use one consistent online coverage scope whenever one
+// or more paired nodes are currently offline.
+func (h *usageHub) fleetCoverage() usageFleetCoverage {
 	if h == nil || h.s == nil || h.s.herdr == nil {
-		return 1, 1, nil
+		return usageFleetCoverage{online: 1, total: 1}
 	}
 	machines := h.s.herdr.Machines()
 	if len(machines) == 0 {
-		return 1, 1, nil
+		return usageFleetCoverage{online: 1, total: 1}
 	}
+	var online, total int
+	var offlineNames []string
+	onlineSet := map[string]bool{"": true}
 	for _, m := range machines {
 		total++
 		if m.Local || m.Online {
 			online++
+			if m.Local {
+				onlineSet[""] = true
+			}
+			if m.ID != "" {
+				onlineSet[m.ID] = true
+			}
 			continue
 		}
 		name := m.Name
@@ -297,21 +360,30 @@ func (h *usageHub) fleetCoverage() (online, total int, offlineNames []string) {
 		}
 	}
 	if total == 0 {
-		return 1, 1, nil
+		return usageFleetCoverage{online: 1, total: 1}
 	}
-	return online, total, offlineNames
+	partial := online < total
+	cov := usageFleetCoverage{
+		online:       online,
+		total:        total,
+		partial:      partial,
+		offlineNames: offlineNames,
+	}
+	if partial {
+		cov.onlineIDs = onlineSet
+	}
+	return cov
 }
 
-func (h *usageHub) applyCoverage(p *usagePace) {
+func applyFleetCoverage(p *usagePace, cov usageFleetCoverage) {
 	if p == nil {
 		return
 	}
-	online, total, offlineNames := h.fleetCoverage()
-	p.OnlineMachines = online
-	p.TotalMachines = total
-	p.OfflineMachines = offlineNames
-	p.PartialCoverage = total > 0 && online < total
-	p.CanCompare = p.HasBaseline && !p.PartialCoverage
+	p.OnlineMachines = cov.online
+	p.TotalMachines = cov.total
+	p.OfflineMachines = cov.offlineNames
+	p.PartialCoverage = cov.partial
+	p.CanCompare = p.HasBaseline && !cov.partial
 }
 
 // TodayPace returns the hub's baseline pace and fleet coverage for the header status drawer.
@@ -320,12 +392,13 @@ func (h *usageHub) TodayPace(ctx context.Context, now time.Time) *usagePace {
 		return nil
 	}
 	h.syncLocal(ctx, now)
-	resp, err := h.db.QueryToday(ctx, now)
+	cov := h.fleetCoverage()
+	resp, err := h.db.queryToday(ctx, now, cov.onlineIDs)
 	if err != nil {
 		return nil
 	}
 	p := resp.Pace
-	h.applyCoverage(&p)
+	applyFleetCoverage(&p, cov)
 	return &p
 }
 
@@ -336,13 +409,14 @@ func (s *Server) getUsageToday(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.usage.now()
 	s.usage.syncLocal(r.Context(), now)
-	resp, err := s.usage.db.QueryToday(r.Context(), now)
+	cov := s.usage.fleetCoverage()
+	resp, err := s.usage.db.queryToday(r.Context(), now, cov.onlineIDs)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
-	s.usage.applyCoverage(&resp.Pace)
-	resp.PerMinute = s.usage.queryRecentPerMinute(r.Context(), now)
+	applyFleetCoverage(&resp.Pace, cov)
+	resp.PerMinute = s.usage.queryRecentPerMinute(r.Context(), now, cov.onlineIDs)
 	writeJSON(w, 200, resp)
 }
 
@@ -353,7 +427,8 @@ func (s *Server) getUsageSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.usage.now()
 	s.usage.syncLocal(r.Context(), now)
-	resp, err := s.usage.db.QuerySummary(r.Context(), now)
+	cov := s.usage.fleetCoverage()
+	resp, err := s.usage.db.querySummary(r.Context(), now, cov.onlineIDs)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
