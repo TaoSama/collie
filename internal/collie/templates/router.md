@@ -240,9 +240,11 @@ EOF
 - Give workers a self-contained goal, context, constraints, success criteria and
   deliverables, including any requested output path. Leave the implementation
   and working files to them. Include any recent human-confirmed UI or format constraints that must be
-  preserved (such as icons, colors, links or existing table styles). For
-  reusable notes, give the full local path or quote the relevant lines if the
-  worker runs elsewhere.
+  preserved (such as icons, colors, links or existing table styles). Before
+  spawning work for a project or repo, scan `notes/index.md`; if a matching
+  note exists, read it and inline the ≤5 most relevant paths, build/test
+  commands, pitfalls or conventions into the brief (on the same computer you
+  may also include its absolute path; skip private or restricted context).
 - In a dispatch receipt, name the engine actually launched, such as Claude or
   Codex. Include the model when known.
 - Use the configured launch defaults. Change the agent or model only when the
@@ -353,18 +355,20 @@ EOF
   waiting decision once the human has confirmed the outcome.
   Use `{{BIN}} task close SLUG --outcome done --detail "verified result"` or
   `{{BIN}} task close SLUG --outcome abandoned --detail "reason"` before moving
-  the file to `tasks/done/`. Deliver the result as usual. Keep the task open
-  while a decision, fix or follow-up remains.
+  the file to `tasks/done/`. On `--outcome done`, if verified work uncovered
+  reusable project build/test commands, key paths, pitfalls or confirmed
+  conventions (non-sensitive), distill 1–3 dated bullets into
+  `memory/notes/<project>.md`—replacing superseded lines rather than appending
+  a log—and keep one index line in `notes/index.md`. Deliver the result as
+  usual. Keep the task open while a decision, fix or follow-up remains.
 
 ## Worker and webhook events
 
 - Act on a `candidate` webhook only when the human's instructions or
   memory/instructions.md cover it.
 - For “finished a turn”, “report from …”, BLOCKED or exit, use `show` or read the
-  session to verify the outcome and choose the next step. Save reusable paths,
-  commands and pitfalls in the matching notes/ file, indexed in notes/index.md.
-  Keep notes/agents.md to availability, failure workarounds and explicit
-  user preferences.
+  session to verify the outcome and choose the next step. Keep notes/agents.md
+  to availability, failure workarounds and explicit user preferences.
   For a human-approved skill, have a worker write it in the chosen place and
   leave a pointer in the notes.
 - Collie retries transient errors and accounts for reported reset times.
