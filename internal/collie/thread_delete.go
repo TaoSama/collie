@@ -276,6 +276,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		delete(sp.st.Workers, name)
 		delete(sp.noAgent, name)
 		delete(sp.searchHashes, "worker:"+name)
+		delete(sp.workerReportState, name)
 	}
 	for id := range threads {
 		delete(sp.searchHashes, "topic:thread:"+id)

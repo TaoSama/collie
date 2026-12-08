@@ -62,7 +62,9 @@ collieApp.register(function* (shared) {
     const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
     const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
     const worker = v.is_agent && shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v));
-    const status = worker ? (0, shared.workerStatus)(worker, v) : v.status;
+    const effectiveStatus = worker ? (0, shared.workerStatus)(worker, v) : v.status;
+    // Automatic retries stay quiet in the sidebar; terminal errors still surface.
+    const status = effectiveStatus === "retrying" ? "working" : effectiveStatus;
     const label = shared.STATUS_LABEL[status] || status;
     const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
     return { name, sub: (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, scheduled: v.scheduled };

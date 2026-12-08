@@ -179,6 +179,10 @@
         <div class="cwd-tip" id="d-cwd-tip" role="tooltip" hidden></div>
       </header>
 
+      <div class="worker-error" id="worker-error" role="alert" hidden>
+        <div class="worker-error-head"><strong id="worker-error-title"></strong><button type="button" class="btn small ghost" id="worker-error-copy" command="--copy" commandfor="worker-error-text" data-i18n="common.copy">复制</button></div>
+        <pre id="worker-error-text" tabindex="0"></pre>
+      </div>
       <details class="worker-plan" id="pane-plan" hidden></details>
       <div class="viewer" id="viewer" data-mode="chat">
         <div class="chat" id="chat">

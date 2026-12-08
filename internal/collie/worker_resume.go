@@ -133,10 +133,14 @@ func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota
 				at, quota = later(t, now).Add(resumeAfterReset), true
 			}
 		}
+		w.LastError = msg
+		w.ErrorRetries = 0
 		w.Resumed, w.ResumeAt, w.RuntimeError, w.ResumeProbe = n+1, at, false, ""
 		return n, quota
 	}
 	w.clearResume()
+	w.ErrorRetries = n
+	w.LastError = msg
 	w.RuntimeError = true
 	return n, false
 }
@@ -175,6 +179,8 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 
 func (w *Worker) clearResume() {
 	w.ResumeAt, w.Resumed, w.RuntimeError, w.RetryBrief, w.ResumeProbe = time.Time{}, 0, false, "", ""
+	w.LastError = ""
+	w.ErrorRetries = 0
 }
 
 // recovery is for the UI. Scheduling still uses the herdr state in Status.
@@ -271,6 +277,7 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		return
 	}
 	if err == nil {
+		delete(sp.workerReportState, name)
 		w.ResumeAt, w.ResumeProbe, w.TurnAt = time.Time{}, "", time.Now()
 		sp.changed()
 		log.Printf("worker %s: told it to carry on (%d/%d)", w.Name, w.Resumed, len(routerRetryWait))

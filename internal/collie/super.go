@@ -80,7 +80,7 @@ type Super struct {
 	routerLiveKnown        bool             // whether routerLiveKnownAt applies to current gen/closeSeq
 	routerLiveClose        uint64           // Herdr.closeSeq at the time router presence was confirmed
 	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
-	closingRetiredRouters map[string]*retiredRouter
+	closingRetiredRouters  map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun               *[2]string
 	routerLaunched          *routerLaunch                 // where and how the running router was started
@@ -93,8 +93,9 @@ type Super struct {
 	lastAnswer              map[string]time.Time          // pane → when a dialog there was just answered
 	lastScreen              map[string]screenMark
 	transcripts             map[string]*transcript
-	noAgent                 map[string]time.Time // worker → since when its pane has had no agent in it
-	unanswered              map[string]time.Time // machine → since when it hasn't answered the tick's list
+	workerReportState       map[string]workerReportTrack // worker → latest report and subsequent activity
+	noAgent                 map[string]time.Time         // worker → since when its pane has had no agent in it
+	unanswered              map[string]time.Time         // machine → since when it hasn't answered the tick's list
 	workerSpawnCancels      map[string]workerSpawnHandle
 	workerCompacts          map[string]*workerCompactState
 	tickListStartedAt       time.Time
@@ -110,10 +111,10 @@ type Super struct {
 	topicChatDirty          bool
 	topicDoneAt             map[string]time.Time // authoritative completion time per topic when explicitly closed
 	topicDoneDirty          bool
-	topicColors             map[string]int       // topic -> persisted palette slot (1..topicColors)
-	topicColorsPending      map[string]int       // topic -> color awaiting retry after transient SQLite error
-	taskIndexAt             time.Time            // last refresh of the generated task index
-	remindLookAt            time.Time            // when to look again for the daily reminder
+	topicColors             map[string]int // topic -> persisted palette slot (1..topicColors)
+	topicColorsPending      map[string]int // topic -> color awaiting retry after transient SQLite error
+	taskIndexAt             time.Time      // last refresh of the generated task index
+	remindLookAt            time.Time      // when to look again for the daily reminder
 	notifyBuf               []notice
 	notifyAt                time.Time
 	seenAt                  time.Time           // when a page of Collie was last open in front of you
@@ -160,15 +161,16 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	bin = stableBin(bin, dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
-		subs:         map[chan struct{}]bool{},
-		routerWakeCh: make(chan struct{}, 1),
-		webTyping:    map[string]time.Time{},
-		lastScreen:   map[string]screenMark{},
-		transcripts:  map[string]*transcript{},
-		noAgent:      map[string]time.Time{},
-		unanswered:   map[string]time.Time{},
-		searchStop:   make(chan struct{}),
-		searchHashes: map[string]string{},
+		subs:              map[chan struct{}]bool{},
+		routerWakeCh:      make(chan struct{}, 1),
+		webTyping:         map[string]time.Time{},
+		lastScreen:        map[string]screenMark{},
+		transcripts:       map[string]*transcript{},
+		workerReportState: map[string]workerReportTrack{},
+		noAgent:           map[string]time.Time{},
+		unanswered:        map[string]time.Time{},
+		searchStop:        make(chan struct{}),
+		searchHashes:      map[string]string{},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {

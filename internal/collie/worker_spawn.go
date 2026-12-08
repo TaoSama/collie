@@ -455,6 +455,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	createdAt := w.CreatedAt
 	delete(sp.lastScreen, name)
 	sp.clearWorkerCompactLocked(name)
+	delete(sp.workerReportState, name)
 	spawnCtx, spawnCancel := context.WithTimeout(context.Background(), workerLaunchWait)
 	sp.registerWorkerSpawnLocked(w, spawnCancel)
 	sp.mu.Unlock()
@@ -698,6 +699,7 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		return err
 	}
 	*w = updated
+	sp.trackWorkerReportLocked(w, updated.ReportAt)
 	sp.touchWorkerActivityLocked(name, updated.ReportAt)
 	if ref == "" {
 		ref = w.LarkRequestTrigger

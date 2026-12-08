@@ -67,10 +67,21 @@ collieApp.register(function* (shared) {
     const role = worker ? (globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出") : "";
     (0, shared.$)("#d-worker").hidden = !role;
     (0, shared.$)("#d-worker").textContent = role;
-    const status = worker && !v.is_agent ? worker.status || "starting" : v.status;
+    const status = worker ? (0, shared.workerStatus)(worker, pane) : v.status;
     const st = (0, shared.$)("#d-status");
     st.className = "status " + status;
     st.innerHTML = `<span class="dot ${(0, shared.esc)(status)}"></span>${(0, shared.esc)(shared.STATUS_LABEL[status] || status)}`;
+    const errorBox = (0, shared.$)("#worker-error");
+    const errorText = worker && status === "error" ? String(worker.last_error || "").trim() : "";
+    errorBox.hidden = !errorText;
+    if (errorText) {
+      const retries = Number(worker.error_retries) || 0;
+      const retryLabel = retries === 1
+        ? (globalThis.CollieI18n?.t("pane.errorRetryOne") ?? "自动重试 1 次后仍失败")
+        : retries > 1 ? (globalThis.CollieI18n?.t("pane.errorRetryMany", { n: retries }) ?? `自动重试 ${retries} 次后仍失败`) : "";
+      (0, shared.$)("#worker-error-title").textContent = [shared.STATUS_LABEL[status] || status, retryLabel].filter(Boolean).join(" · ");
+      (0, shared.$)("#worker-error-text").textContent = errorText;
+    }
     // With more than one computer, say which one it runs on; its own home
     // folder shortens to ~ (big Linux boxes keep homes outside /home).
     const ms = shared.state.machines || [];

@@ -165,6 +165,12 @@ func TestTickHandlesReportOrBlockDuringWorkerWait(t *testing.T) {
 			}
 			sp.tick(ctx)
 			got := sp.st.Triggers
+			if name == "report" {
+				if w.Background != nil || len(got) != 2 || !strings.Contains(got[0].Text, want) || !strings.Contains(got[1].Text, "finished a turn") {
+					t.Fatalf("want the progress report and final completion after background work, got %+v", got)
+				}
+				return
+			}
 			if w.Background != nil || len(got) != 1 || !strings.Contains(got[0].Text, want) {
 				t.Fatalf("want only the %s event and a cleared wait, got %+v", name, got)
 			}

@@ -144,7 +144,7 @@
     pagination.status = release.status = "idle";
     pagination.topic = "修复订单分页";
     Object.assign(workers[0], { recovery: "retrying", status: "idle", task: "找出订单分页用例 TestOrdersPagination 偶发失败的原因并修好" });
-    Object.assign(workers[1], { recovery: "error", status: "idle" });
+    Object.assign(workers[1], { recovery: "error", status: "idle", error_retries: 3, last_error: "API Error: 503 service unavailable\nThe model endpoint did not complete the response." });
   }
   for (const worker of workers) worker.searchable = true;
   let seq = 100;
@@ -278,6 +278,7 @@
         path: "internal/orders/list.go", added: 1, removed: 1,
         lines: ["@@ -42 +42 @@", "-  ORDER BY created_at DESC", "+  ORDER BY created_at DESC, id DESC"],
       }] },
+      { kind: "retry", text: "[collie] 继续 (resume-demo)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。" },
       { ...tool("Bash", "go test -run TestOrdersPagination -count=200 ./internal/orders"), tool_at: Date.now() - 18000 },
     ],
     "w9:p1": [

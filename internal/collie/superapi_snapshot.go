@@ -79,27 +79,29 @@ type superView struct {
 // task and history links, and the session's model and alias.
 // Keep these fields in sync with the browser's sup.workers reads.
 type workerSummary struct {
-	Name       string     `json:"name"`
-	Kind       string     `json:"kind"`
-	Status     string     `json:"status"`
-	QuietAsk   bool       `json:"quiet_ask,omitempty"`
-	Recovery   string     `json:"recovery,omitempty"`
-	Searchable bool       `json:"searchable,omitempty"`
-	PaneID     string     `json:"pane_id,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	BusySince  time.Time  `json:"busy_since,omitzero"`
-	Ended      bool       `json:"ended,omitempty"`
-	Session    string     `json:"session,omitempty"`
-	Alias      *string    `json:"alias,omitempty"`
-	Run        *[2]string `json:"run,omitempty"`
-	Topic      string     `json:"topic,omitempty"`
+	Name         string     `json:"name"`
+	Kind         string     `json:"kind"`
+	Status       string     `json:"status"`
+	QuietAsk     bool       `json:"quiet_ask,omitempty"`
+	Recovery     string     `json:"recovery,omitempty"`
+	ErrorRetries int        `json:"error_retries,omitempty"`
+	LastError    string     `json:"last_error,omitempty"`
+	Searchable   bool       `json:"searchable,omitempty"`
+	PaneID       string     `json:"pane_id,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	BusySince    time.Time  `json:"busy_since,omitzero"`
+	Ended        bool       `json:"ended,omitempty"`
+	Session      string     `json:"session,omitempty"`
+	Alias        *string    `json:"alias,omitempty"`
+	Run          *[2]string `json:"run,omitempty"`
+	Topic        string     `json:"topic,omitempty"`
 }
 
 func summarizeWorkers(list []*Worker) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, Recovery: w.recovery(), ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
 			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
 		})
 	}

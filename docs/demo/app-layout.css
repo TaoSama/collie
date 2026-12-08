@@ -187,6 +187,10 @@
 }
 #pane-reconnect { color: var(--info); }
 #pane-reconnect:empty { position: absolute; }
+.worker-error { flex: none; margin: 12px 16px 0; padding: 10px 12px; border: var(--bw) solid color-mix(in srgb, var(--danger) 40%, var(--line)); border-left: 3px solid var(--danger); border-radius: calc(8px * var(--round)); background: color-mix(in srgb, var(--danger) 6%, var(--bg)); }
+.worker-error-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--danger); font-size: var(--fs-meta); }
+.worker-error pre { max-height: 160px; margin: 8px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--t-secondary); font: var(--fs-small)/var(--lh-code) var(--mono); }
+@media (forced-colors: active) { .worker-error { border-color: CanvasText; background: Canvas; } .worker-error-head { color: CanvasText; } }
 
 .seg { display: inline-flex; align-items: center; height: var(--seg-h); padding: 2px; border-radius: var(--seg-radius); background: var(--bg-3); flex: none; }
 .seg button { display: inline-flex; align-items: center; height: calc(var(--seg-h) - 4px); border: 0; background: transparent; padding: 0 var(--seg-px); border-radius: calc(var(--seg-radius) - 2px); font-size: var(--btn-fs); color: var(--t-secondary); white-space: nowrap; transition: background .12s, color .12s; }
