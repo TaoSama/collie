@@ -64,12 +64,22 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 			worker = &next
 		}
 	}
-	attempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
-	if len(baseline) > 0 && baseline[0] != nil {
-		cp := *baseline[0]
-		attempt.Baseline = &cp
-	}
+	baseAttempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
+	idx := 0
 	return sp.updateDeliveryStateLocked(list, nil, worker, nil, func(t *Trigger) {
+		attempt := baseAttempt
+		var base *deliveryBaseline
+		switch {
+		case idx < len(baseline):
+			base = baseline[idx]
+		case len(baseline) == 1:
+			base = baseline[0]
+		}
+		idx++
+		if base != nil {
+			cp := *base
+			attempt.Baseline = &cp
+		}
 		if t.Deliveries == nil {
 			t.Deliveries = map[string]deliveryAttempt{}
 		}

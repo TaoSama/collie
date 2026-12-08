@@ -106,31 +106,41 @@ func (sp *Super) effectiveDeliveryBaselineLocked(target string, t *Trigger, atte
 	return nil
 }
 
-func (sp *Super) captureRetryBaseline(ctx context.Context, pane, id string) *deliveryBaseline {
+func (sp *Super) captureRetryBaselines(ctx context.Context, pane string, list []*Trigger) []*deliveryBaseline {
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	var info struct {
 		Agent Agent `json:"agent"`
 	}
 	screenOK := false
-	seen := 0
+	screenText := ""
 	if pane != "" && sp.s.herdr.Call(readCtx, "agent.get", map[string]any{"target": pane}, &info) == nil {
 		if res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines); err == nil {
 			screenOK = true
-			seen = screenPrompt(res.Text, receiptProbe(id), deref(info.Agent.Agent)).seen
+			screenText = res.Text
 		}
 	}
 	cancel()
-	logCursor, logOK := sp.s.promptEventBaseline(ctx, pane, id)
+	logCursor, logOK := sp.s.promptEventBaseline(ctx, pane, list[0].ID)
 	if logCursor.Generation == "" || logCursor.Anchor == "" {
 		logOK = false
 	}
-	return &deliveryBaseline{
-		ScreenOK: screenOK,
-		Seen:     seen,
-		Log:      logCursor,
-		LogOK:    logOK,
-		Nonce:    retryNonce(),
+	kind := deref(info.Agent.Agent)
+	nonce := retryNonce()
+	out := make([]*deliveryBaseline, len(list))
+	for i, t := range list {
+		seen := 0
+		if screenOK {
+			seen = screenPrompt(screenText, receiptProbe(t.ID), kind).seen
+		}
+		out[i] = &deliveryBaseline{
+			ScreenOK: screenOK,
+			Seen:     seen,
+			Log:      logCursor,
+			LogOK:    logOK,
+			Nonce:    nonce,
+		}
 	}
+	return out
 }
 
 func receiptProbe(id string) string { return "#" + id + " · " }
