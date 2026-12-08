@@ -136,6 +136,8 @@ func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, n
 		changed = changed || !bytes.Equal(v, s.lists[k])
 	}
 	s.lists, s.at = lists, now
+	s.methodAt = nil
+	s.methodSeq = nil
 	if lists != nil {
 		if nodeSeq > 0 {
 			s.seq = nodeSeq
@@ -149,18 +151,51 @@ func (s *listSnap) setForSeq(connGen uint64, lists map[string]json.RawMessage, n
 	return changed, true
 }
 
+func normalizePaneList(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var body struct {
+		Panes []Pane `json:"panes"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return nil, false
+	}
+	if body.Panes == nil {
+		body.Panes = []Pane{}
+	}
+	for i := range body.Panes {
+		body.Panes[i].Revision = 0
+		body.Panes[i].Focused = false
+		body.Panes[i].Scroll = nil
+	}
+	b, err := json.Marshal(body.Panes)
+	if err != nil {
+		return nil, false
+	}
+	return b, true
+}
+
+func paneListEquivalent(a, b json.RawMessage) bool {
+	na, okA := normalizePaneList(a)
+	nb, okB := normalizePaneList(b)
+	return okA && okB && bytes.Equal(na, nb)
+}
+
 // reconcileLiveNodeSeq compares a live pane.list response stamped with nodeSeq
 // against watch frames already received for the same machine connection.
 //
 //   - If a strictly newer watch frame already arrived (nodeSeq < s.maxNodeSeq),
 //     the active watch stream stays intact and, when adoptFresh is true and the
-//     cached watch frame is fresh, it is returned so the caller uses the newer
-//     state instead of committing an older live response.
+//     cached snapshot for method is fresh and newer, it is returned so the
+//     caller uses the newer state instead of committing an older live response.
 //   - If this live response is at least as new (nodeSeq >= s.maxNodeSeq),
-//     maxNodeSeq advances to nodeSeq and any older cached watch snapshot
-//     (s.seq < nodeSeq) is cleared so subsequent reads cannot observe stale
-//     lists from an earlier sample.
-func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, adoptFresh bool) (newer json.RawMessage, newerAt time.Time, newerSeq uint64, superseded bool) {
+//     maxNodeSeq advances to nodeSeq and only the cached entry for method is
+//     updated (preserving still-fresh watch snapshots for other lists). When
+//     pane.list actually changed relative to the cached watch frame, cached
+//     agent.list is dropped so callers do not pair a newer pane status with an
+//     older agent completion_seq, while workspace.list stays cached.
+func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.RawMessage, sampledAt time.Time, adoptFresh bool) (newer json.RawMessage, newerAt time.Time, newerSeq uint64, superseded bool) {
 	if s == nil || nodeSeq == 0 {
 		return nil, time.Time{}, 0, false
 	}
@@ -168,9 +203,8 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, adoptFres
 	defer s.mu.Unlock()
 	if nodeSeq < s.maxNodeSeq {
 		if adoptFresh {
-			raw, ok := s.lists[method]
-			if ok && time.Since(s.at) < watchStale {
-				return raw, s.at, s.seq, true
+			if rawCached, at, seq, fresh := s.entryLocked(method); fresh && seq > nodeSeq {
+				return rawCached, at, seq, true
 			}
 		}
 		return nil, time.Time{}, 0, false
@@ -179,10 +213,40 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, adoptFres
 	if nodeSeq > s.nextSeq {
 		s.nextSeq = nodeSeq
 	}
-	if s.lists != nil && s.seq < nodeSeq {
-		s.lists = nil
-		s.at = time.Time{}
-		s.seq = 0
+	if s.lists != nil {
+		if !s.at.IsZero() && time.Since(s.at) < watchStale && len(raw) > 0 {
+			if sampledAt.IsZero() {
+				sampledAt = time.Now()
+			}
+			if s.methodAt == nil {
+				s.methodAt = map[string]time.Time{}
+			}
+			if s.methodSeq == nil {
+				s.methodSeq = map[string]uint64{}
+			}
+			prev, hadPrev := s.lists[method]
+			same := hadPrev && method == "pane.list" && paneListEquivalent(prev, raw)
+			if !same {
+				s.lists[method] = raw
+				if method == "pane.list" {
+					delete(s.lists, "agent.list")
+					delete(s.methodAt, "agent.list")
+					delete(s.methodSeq, "agent.list")
+				}
+			}
+			s.methodAt[method] = sampledAt
+			s.methodSeq[method] = nodeSeq
+		} else {
+			curSeq := s.seq
+			if overrideSeq, ok := s.methodSeq[method]; ok {
+				curSeq = overrideSeq
+			}
+			if curSeq < nodeSeq {
+				delete(s.lists, method)
+				delete(s.methodAt, method)
+				delete(s.methodSeq, method)
+			}
+		}
 	}
 	return nil, time.Time{}, 0, false
 }

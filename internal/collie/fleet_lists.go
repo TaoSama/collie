@@ -185,7 +185,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 						seq = nodeSeq
 						nodeFixed = true
 						if nodeSeq > 0 {
-							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, cachedLists(ctx)); superseded {
+							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, raw, sampledAt, cachedLists(ctx)); superseded {
 								if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
 									items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
 								}
@@ -224,7 +224,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 						if nodeSeq > 0 {
 							mc.snap.abortLivePaneList(seq)
 							seq = nodeSeq
-							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, cachedLists(ctx)); superseded {
+							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, nil, sampledAt, cachedLists(ctx)); superseded {
 								if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
 									items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
 								}

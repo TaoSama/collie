@@ -75,6 +75,8 @@ type listSnap struct {
 	maxNodeSeq  uint64
 	noNodeLists bool
 	lists       map[string]json.RawMessage
+	methodAt    map[string]time.Time // per-method freshness override; falls back to at
+	methodSeq   map[string]uint64    // per-method sequence override; falls back to seq
 	minGen      uint64
 	cancel      context.CancelFunc
 	cancelGen   uint64
@@ -91,14 +93,30 @@ func (s *listSnap) getWithAt(method string) (json.RawMessage, time.Time, bool) {
 	return raw, at, ok
 }
 
+func (s *listSnap) entryLocked(method string) (json.RawMessage, time.Time, uint64, bool) {
+	raw, ok := s.lists[method]
+	if !ok {
+		return nil, time.Time{}, 0, false
+	}
+	at := s.at
+	if overrideAt, ok := s.methodAt[method]; ok {
+		at = overrideAt
+	}
+	seq := s.seq
+	if overrideSeq, ok := s.methodSeq[method]; ok {
+		seq = overrideSeq
+	}
+	fresh := !s.at.IsZero() && time.Since(s.at) < watchStale && time.Since(at) < watchStale
+	return raw, at, seq, fresh
+}
+
 func (s *listSnap) getWithMeta(method string) (json.RawMessage, time.Time, uint64, bool) {
 	if s == nil {
 		return nil, time.Time{}, 0, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, ok := s.lists[method]
-	return raw, s.at, s.seq, ok && time.Since(s.at) < watchStale
+	return s.entryLocked(method)
 }
 
 func (s *listSnap) clear() {
@@ -107,6 +125,8 @@ func (s *listSnap) clear() {
 	}
 	s.mu.Lock()
 	s.lists = nil
+	s.methodAt = nil
+	s.methodSeq = nil
 	s.at = time.Time{}
 	s.seq = 0
 	s.mu.Unlock()
@@ -174,9 +194,7 @@ func (s *listSnap) finishLivePaneList(startSeq uint64, method string, fenceWatch
 	s.mu.Lock()
 	if s.nextSeq > startSeq {
 		if fenceWatch {
-			raw, ok := s.lists[method]
-			if ok && time.Since(s.at) < watchStale {
-				at, seq := s.at, s.seq
+			if raw, at, seq, fresh := s.entryLocked(method); fresh {
 				s.mu.Unlock()
 				return raw, at, seq, true
 			}
@@ -188,6 +206,8 @@ func (s *listSnap) finishLivePaneList(startSeq uint64, method string, fenceWatch
 	if fenceWatch {
 		s.minGen++
 		s.lists = nil
+		s.methodAt = nil
+		s.methodSeq = nil
 		s.at = time.Time{}
 		s.seq = 0
 		cancel = s.cancel
@@ -239,6 +259,8 @@ func (s *listSnap) invalidateWatch() {
 	s.mu.Lock()
 	s.minGen++
 	s.lists = nil
+	s.methodAt = nil
+	s.methodSeq = nil
 	s.at = time.Time{}
 	s.seq = 0
 	cancel := s.cancel
