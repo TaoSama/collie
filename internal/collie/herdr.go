@@ -146,8 +146,22 @@ type HerdrError struct {
 
 func (e *HerdrError) Error() string { return e.Code + ": " + e.Message }
 
+func isReadOnlyHerdrMethod(method string) bool {
+	switch method {
+	case "workspace.list", "pane.list", "agent.list", "pane.read", "workspace.get", "pane.get":
+		return true
+	}
+	return false
+}
+
 // call sends one request on a fresh connection and returns the raw result.
 func (h *herdrConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	cancelable := isReadOnlyHerdrMethod(method)
+	if cancelable {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("herdr %s: %w", method, err)
+		}
+	}
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -156,6 +170,13 @@ func (h *herdrConn) call(ctx context.Context, method string, params any) (json.R
 		return nil, err
 	}
 	defer conn.Close()
+	if cancelable {
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = conn.SetDeadline(time.Now())
+			_ = conn.Close()
+		})
+		defer stopCancel()
+	}
 	if dl, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(dl)
 	} else {
@@ -165,6 +186,9 @@ func (h *herdrConn) call(ctx context.Context, method string, params any) (json.R
 	id := "co-" + strconv.FormatUint(h.seq.Add(1), 10)
 	req, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
 	if _, err := conn.Write(append(req, '\n')); err != nil {
+		if cancelable && ctx.Err() != nil {
+			return nil, fmt.Errorf("herdr %s: %w", method, ctx.Err())
+		}
 		return nil, err
 	}
 
@@ -177,6 +201,9 @@ func (h *herdrConn) call(ctx context.Context, method string, params any) (json.R
 	for {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
+			if cancelable && ctx.Err() != nil {
+				return nil, fmt.Errorf("herdr %s: %w", method, ctx.Err())
+			}
 			return nil, fmt.Errorf("herdr %s: %w", method, err)
 		}
 		var env struct {

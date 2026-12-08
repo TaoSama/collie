@@ -89,6 +89,7 @@ type listSnap struct {
 	cancel           context.CancelFunc
 	cancelGen        uint64
 	paneGate         chan struct{}
+	agentGate        chan struct{}
 	liveAgentSeq     uint64
 }
 
@@ -141,15 +142,19 @@ func (s *listSnap) clear() {
 	s.mu.Unlock()
 }
 
-func (s *listSnap) acquirePaneGate(ctx context.Context) (func(), error) {
+func (s *listSnap) acquireGate(ctx context.Context, agent bool) (func(), error) {
 	if s == nil {
 		return func() {}, nil
 	}
 	s.mu.Lock()
-	if s.paneGate == nil {
-		s.paneGate = make(chan struct{}, 1)
+	slot := &s.paneGate
+	if agent {
+		slot = &s.agentGate
 	}
-	gate := s.paneGate
+	if *slot == nil {
+		*slot = make(chan struct{}, 1)
+	}
+	gate := *slot
 	s.mu.Unlock()
 	select {
 	case gate <- struct{}{}:
@@ -157,6 +162,10 @@ func (s *listSnap) acquirePaneGate(ctx context.Context) (func(), error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+func (s *listSnap) acquirePaneGate(ctx context.Context) (func(), error) {
+	return s.acquireGate(ctx, false)
 }
 
 // beginLivePaneList reserves the next per-machine snapshot sequence before a
