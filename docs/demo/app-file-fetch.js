@@ -133,34 +133,43 @@ collieApp.register(function* (shared) {
     const q = `path=${encodeURIComponent(sameMachine ? fileRequestPath(path) : path)}${as}${cache ? "&reader=1" : ""}`;
     // Reader previews pass through the hub cache. Inline images can use the
     // faster local original when the browser has direct access.
-    let res = isImage && !versionOnly && !cache ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
-    if (!res) {
-      const r = fileReadRoute(q, machine, isHTML || sameMachine);
-      res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
+    const direct = isImage && !versionOnly && !cache ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
+    let res = direct?.res || null;
+    try {
+      if (!res) {
+        const r = fileReadRoute(q, machine, isHTML || sameMachine);
+        res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
+      }
+      if (versionOnly) {
+        const kind = res.headers.get("X-File-Kind"), version = res.headers.get("X-File-Version");
+        return res.ok && (kind === "text" || kind === "html") && /^[0-9a-f]{7}$/.test(version) ? { version } : null;
+      }
+      if (res.status === 404) { res.body?.cancel(); return null; }
+      if (isHTML && res.status === 413) { await res.body?.cancel(); return oversizedHTML(path, machine); }
+      if (!res.ok) {
+        const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
+        if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
+        throw new Error(e.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
+      }
+      const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
+      // A computer on an older Collie doesn't know as=thumb: ask it for the original.
+      if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) {
+        res.body?.cancel();
+        direct?.release();
+        return await fetchFile(path, machine, { signal, sameMachine, reader });
+      }
+      if (isHTML && size > FILE_HTML_MAX) {
+        await res.body?.cancel();
+        return oversizedHTML(path, machine, size);
+      }
+      if (isHTML && kind !== "html") {
+        await res.body?.cancel();
+        throw new Error(globalThis.CollieI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
+      }
+      return await readFileResponse(res, path, machine);
+    } finally {
+      direct?.release();
     }
-    if (versionOnly) {
-      const kind = res.headers.get("X-File-Kind"), version = res.headers.get("X-File-Version");
-      return res.ok && (kind === "text" || kind === "html") && /^[0-9a-f]{7}$/.test(version) ? { version } : null;
-    }
-    if (res.status === 404) return null;
-    if (isHTML && res.status === 413) { await res.body?.cancel(); return oversizedHTML(path, machine); }
-    if (!res.ok) {
-      const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
-      if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
-      throw new Error(e.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
-    }
-    const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
-    // A computer on an older Collie doesn't know as=thumb: ask it for the original.
-    if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) { res.body?.cancel(); return fetchFile(path, machine, { signal, sameMachine, reader }); }
-    if (isHTML && size > FILE_HTML_MAX) {
-      await res.body?.cancel();
-      return oversizedHTML(path, machine, size);
-    }
-    if (isHTML && kind !== "html") {
-      await res.body?.cancel();
-      throw new Error(globalThis.CollieI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
-    }
-    return readFileResponse(res, path, machine);
   }
   async function readFileResponse(res, path, machine) {
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
@@ -177,17 +186,23 @@ collieApp.register(function* (shared) {
     if (signal?.aborted) throw signal.reason;
     const d = machine && !(0, shared.hubOf)(machine) && (0, shared.directOfMachine)(machine);
     if (!d) return null;
-    const ctl = new AbortController(), stop = () => ctl.abort();
+    const ctl = new AbortController(), stop = () => ctl.abort(signal?.reason);
+    const release = () => signal?.removeEventListener("abort", stop);
     signal?.addEventListener("abort", stop, { once: true });
-    const timer = setTimeout(stop, shared.DIRECT_TIMEOUT_MS); // till it answers; reading the picture may take longer
+    const timer = setTimeout(() => ctl.abort(), shared.DIRECT_TIMEOUT_MS); // till it answers; reading the picture may take longer
+    let keep = false;
     try {
       const res = await fetch((0, shared.directAt)(d, q), { signal: ctl.signal });
-      if (res.ok || res.status === 404) return res;
+      if (res.ok || res.status === 404) {
+        keep = true;
+        return { res, release };
+      }
+      res.body?.cancel();
     } catch (err) {
       if (signal?.aborted) throw err;
     } finally {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", stop);
+      if (!keep) release();
     }
     (0, shared.dropDirectMachine)(machine);
     return null;

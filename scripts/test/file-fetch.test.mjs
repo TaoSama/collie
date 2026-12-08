@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import http from "node:http";
 import vm from "node:vm";
 
 function fileFetch(fetch, options = {}) {
@@ -375,4 +376,92 @@ test("closing or replacing the file preview aborts in-flight lookup requests", a
   await first;
   assert.equal(signals.get("/replace.md@slow")?.aborted, true);
   assert.match(node("#fv-body").innerHTML, /second body/);
+});
+
+test("cancelling a direct image read after headers aborts the underlying HTTP body stream", async (t) => {
+  let markSocketClosed;
+  let socketClosed = new Promise((resolve) => { markSocketClosed = resolve; });
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    const path = new URL(req.url, "http://127.0.0.1").searchParams.get("path");
+    res.writeHead(200, {
+      "Content-Type": "image/png",
+      "X-File-Kind": "image",
+      "X-File-Size": path === "/done.png" ? "4" : "4096",
+    });
+    res.write(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    if (path === "/done.png") { res.end(); return; }
+    req.on("close", () => { if (!res.writableEnded) markSocketClosed(true); });
+    res.on("close", () => { if (!res.writableEnded) markSocketClosed(true); });
+  });
+  server.on("connection", (sock) => {
+    sockets.add(sock);
+    sock.on("close", () => sockets.delete(sock));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => {
+    for (const sock of sockets) sock.destroy();
+    server.close(() => resolve());
+  }));
+
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  let networkSignal = null, markBlobStarted;
+  let blobStarted = new Promise((resolve) => { markBlobStarted = resolve; });
+  const wrappedFetch = async (url, init) => {
+    if (String(url).startsWith(baseUrl)) {
+      networkSignal = init?.signal || null;
+      const res = await fetch(url, init);
+      const origBlob = res.blob.bind(res);
+      res.blob = () => { markBlobStarted(); return origBlob(); };
+      return res;
+    }
+    return new Response("hub image", { headers: { "X-File-Kind": "image", "X-File-Size": "9" } });
+  };
+  const { findFile } = fileFetch(wrappedFetch, {
+    DIRECT_TIMEOUT_MS: 5000,
+    directOfMachine: (m) => (m === "direct-node" ? { url: baseUrl } : null),
+    directAt: (d, q) => d.url + q,
+    dropDirectMachine() {},
+  });
+
+  const waitClosed = async () => {
+    let timer;
+    try {
+      return await Promise.race([
+        socketClosed,
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), 1500); }),
+      ]);
+    } finally { clearTimeout(timer); }
+  };
+
+  // 1. Caller aborts after headers arrive while body is still streaming.
+  const ctl = new AbortController();
+  const reason = new Error("lightbox closed");
+  const lookup = findFile("/photo.png", ["direct-node"], { preferFirst: true, signal: ctl.signal });
+  await blobStarted;
+  assert.equal(networkSignal?.aborted, false);
+  ctl.abort(reason);
+  await assert.rejects(lookup, (err) => err === reason);
+  assert.equal(networkSignal?.aborted, true);
+  assert.equal(await waitClosed(), true);
+
+  // 2. Another source wins after fallback budget while direct body is streaming.
+  socketClosed = new Promise((resolve) => { markSocketClosed = resolve; });
+  blobStarted = new Promise((resolve) => { markBlobStarted = resolve; });
+  networkSignal = null;
+  const winner = await findFile("/photo.png", ["direct-node", ""], { fallbackBudgetMs: 25 });
+  assert.equal(winner.machine, "");
+  assert.equal(networkSignal?.aborted, true);
+  assert.equal(await waitClosed(), true);
+
+  // 3. Normal direct completion finishes body and detaches the caller abort listener.
+  blobStarted = new Promise((resolve) => { markBlobStarted = resolve; });
+  networkSignal = null;
+  const doneCtl = new AbortController();
+  const done = await findFile("/done.png", ["direct-node"], { preferFirst: true, signal: doneCtl.signal });
+  assert.equal(done.machine, "direct-node");
+  assert.equal(done.blob.size, 4);
+  doneCtl.abort();
+  assert.equal(networkSignal?.aborted, false);
 });
