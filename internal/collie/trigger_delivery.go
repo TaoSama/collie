@@ -335,9 +335,12 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			return
 		}
 		sp.mu.Lock()
-		deferred := sp.deferDeliveryReadBackLocked(dest.target, triggers, interrupted, nil)
+		needsGrace := sp.needsDeliveryReadBackLocked(dest.target, triggers)
+		if needsGrace {
+			sp.deferDeliveryReadBackLocked(dest.target, triggers, interrupted, nil)
+		}
 		sp.mu.Unlock()
-		if deferred || away[machineOf(dest.pane)] {
+		if needsGrace || away[machineOf(dest.pane)] {
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, time.Second)

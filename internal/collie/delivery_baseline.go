@@ -101,8 +101,32 @@ func (sp *Super) checkBaselineLog(ctx context.Context, pane, id string, baseline
 	if prev.Generation == mark.Generation && prev.Offset > mark.Offset {
 		mark = prev
 	}
-	result := sp.s.promptEvents(ctx, pane, []string{id}, mark)
+	result := sp.s.promptEventsWithMode(ctx, pane, []string{id}, mark, true)
 	return slices.Contains(result.Found, id), result.Cursor
+}
+
+func (sp *Super) retryLogCheck(pane, id string, baseline *deliveryBaseline) func(context.Context) bool {
+	if baseline == nil || !baseline.LogOK {
+		return func(context.Context) bool { return false }
+	}
+	var prev promptEventCursor
+	strict := baseline.Log.Generation != ""
+	return func(ctx context.Context) bool {
+		logCtx, cancel := context.WithTimeout(ctx, promptLogWait)
+		defer cancel()
+		if !strict {
+			result := sp.s.promptEventsWithMode(logCtx, pane, []string{id}, prev, false)
+			if result.Cursor.Generation != "" {
+				prev = result.Cursor
+			}
+			return slices.Contains(result.Found, id)
+		}
+		ok, cursor := sp.checkBaselineLog(logCtx, pane, id, baseline, prev)
+		if cursor.Generation == baseline.Log.Generation && cursor.Offset > prev.Offset {
+			prev = cursor
+		}
+		return ok
+	}
 }
 
 func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids []string, marks map[string]promptEventCursor, baselines map[string]*deliveryBaseline) receiptEvidence {

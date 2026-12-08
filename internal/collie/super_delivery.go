@@ -372,7 +372,10 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	var evidence deliveryReceipt
 	var err error
 	switch {
-	case tracked || retrying:
+	case retrying:
+		evidence.Baseline = baseline
+		err = h.promptWithLog(ctx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(pane, list[0].ID, baseline))
+	case tracked:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
 	case !private:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", nil)
@@ -395,7 +398,9 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			if private {
 				reason = "未能确认 Collie 收到了问题"
 			}
-			if !sp.deferDeliveryReadBackLocked(target, list, reason, evidence.Submitted) {
+			if sp.needsDeliveryReadBackLocked(target, list) {
+				sp.deferDeliveryReadBackLocked(target, list, reason, evidence.Submitted)
+			} else {
 				sp.finishDeliveryLocked(target, list, false, reason, evidence)
 			}
 		case ctx.Err() != nil && he == nil:

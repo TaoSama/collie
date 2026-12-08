@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -250,5 +251,243 @@ func TestRejectedRetryWithoutBaselineStaysUncertain(t *testing.T) {
 	sp.reconcilePendingReceipts(t.Context(), rb.Until, live, nil)
 	if tr.Status != "failed" || worker.RetryBrief != "" {
 		t.Fatalf("retry without baseline did not expire failed: status=%s retry=%q", tr.Status, worker.RetryBrief)
+	}
+}
+
+func TestRejectedRetryLogRotationAndTruncationStayUncertain(t *testing.T) {
+	t.Run("inode_rotation_grace_and_late_reconcile", func(t *testing.T) {
+		f, sp, pane := simAgent(t)
+		withLog(t, sp, pane)
+		worker := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1", Task: "tracked brief"}
+		sp.st.Workers[worker.Name] = worker
+		sp.st.Settings.Paused = false
+		pane.kind, pane.sim, pane.screen = "claude", false, "────\n❯\n────\n"
+
+		e := sp.addEntryLocked("event", mainThread, "派出 worker-1", worker.Name, "spawn")
+		tr := sp.Ingest("system", mainThread, routerName, workerBrief("collie", worker), "", worker.Name, worker.Name)
+		trackReceipt(e, tr, worker.Name, "")
+
+		oldPrompt := sp.deliveryPrompt(worker.Name, "collie", []*Trigger{tr}, larkDelivery{}, false, 0)
+		appendReceiptTestLog(t, pane.log, "user", oldPrompt)
+		if !sp.beginDeliveryLocked(worker.Name, worker.PaneID, []*Trigger{tr}, false) {
+			t.Fatal("journal initial attempt")
+		}
+		sp.deliveryRejectedLocked(worker.Name, worker.PaneID, []*Trigger{tr}, sendFailure)
+
+		// Retry succeeds at RPC layer without producing any new echo or log entry.
+		pane.onPrompt = func(string) {}
+		worker.ResumeAt = time.Now().Add(-time.Second)
+		sp.tick(t.Context())
+		if tr.Status != "queued" || tr.Deliveries[worker.Name].ReadBack == nil || tr.Deliveries[worker.Name].Baseline == nil {
+			t.Fatalf("retry did not stage baseline+readback: status=%s attempt=%+v", tr.Status, tr.Deliveries[worker.Name])
+		}
+
+		// Copy exact bytes to a new inode and atomically replace pane.log.
+		raw, err := os.ReadFile(pane.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rotated := pane.log + ".rotated"
+		if err := os.WriteFile(rotated, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(rotated, pane.log); err != nil {
+			t.Fatal(err)
+		}
+
+		reopened := reopenRouterHub(t, sp)
+		cur := reopened.st.trigger(tr.ID)
+		attempt := cur.Deliveries[worker.Name]
+		if attempt.ReadBack == nil || attempt.Baseline == nil || attempt.Baseline.Log.Generation == "" {
+			t.Fatalf("reloaded attempt lost baseline: %+v", attempt)
+		}
+		live := map[string]liveAgent{worker.Name: {Pane: worker.PaneID, Kind: "claude", Status: "idle"}}
+
+		reopened.reconcilePendingReceipts(t.Context(), attempt.ReadBack.Until.Add(-time.Second), live, nil)
+		if cur.Status != "queued" {
+			t.Fatalf("rotated old log falsely confirmed retry in grace: status=%s", cur.Status)
+		}
+		reopened.reconcilePendingReceipts(t.Context(), attempt.ReadBack.Until, live, nil)
+		if cur.Status != "failed" || cur.Receipt.State != "unknown" || cur.Receipt.Baseline == nil {
+			t.Fatalf("expired retry lost unknown+baseline: status=%s receipt=%+v", cur.Status, cur.Receipt)
+		}
+
+		reopened2 := reopenRouterHub(t, reopened)
+		cur2 := reopened2.st.trigger(tr.ID)
+		if cur2.Receipt == nil || cur2.Receipt.Baseline == nil || !reopened2.currentReceiptLocked(cur2) {
+			t.Fatalf("reloaded receipt lost baseline or ownership: %+v", cur2.Receipt)
+		}
+		reopened2.reconcileUnknownReceipts(t.Context(), time.Now(), live)
+		if cur2.Status != "failed" || cur2.Receipt.State != "unknown" {
+			t.Fatalf("rotated old log falsely confirmed late reconcile: status=%s receipt=%+v", cur2.Status, cur2.Receipt)
+		}
+		if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 || f.count("pane.send_keys") != 0 {
+			t.Fatalf("unexpected writes: prompts=%d pastes=%d keys=%d", f.count("agent.prompt"), f.count("pane.send_text"), f.count("pane.send_keys"))
+		}
+	})
+
+	t.Run("sync_truncation_ignores_earlier_old_record", func(t *testing.T) {
+		f, sp, pane := simAgent(t)
+		withLog(t, sp, pane)
+		worker := &Worker{Name: "worker-1", Kind: "claude", Thread: "chat:other", Status: "idle", PaneID: "wA:p1", Task: "brief"}
+		sp.st.Workers[worker.Name] = worker
+		sp.st.Settings.Paused = false
+		pane.kind, pane.sim, pane.screen = "claude", false, "────\n❯\n────\n"
+		tr := sp.Ingest("system", worker.Thread, routerName, workerBrief("collie", worker), "", worker.Name, worker.Name)
+
+		oldPrompt := sp.deliveryPrompt(worker.Name, "collie", []*Trigger{tr}, larkDelivery{}, false, 0)
+		appendReceiptTestLog(t, pane.log, "user", oldPrompt)
+		fiBeforeTrail, err := os.Stat(pane.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appendReceiptTestLog(t, pane.log, "assistant", "unrelated trailing line to truncate during retry")
+
+		if !sp.beginDeliveryLocked(worker.Name, worker.PaneID, []*Trigger{tr}, false) {
+			t.Fatal("journal initial attempt")
+		}
+		sp.deliveryRejectedLocked(worker.Name, worker.PaneID, []*Trigger{tr}, sendFailure)
+
+		pane.onPrompt = func(string) {
+			// Truncate only the trailing unrelated line while keeping the earlier old prompt.
+			if err := os.Truncate(pane.log, fiBeforeTrail.Size()); err != nil {
+				t.Errorf("truncate log: %v", err)
+			}
+		}
+		worker.ResumeAt = time.Now().Add(-time.Second)
+		sp.tick(t.Context())
+
+		rb := tr.Deliveries[worker.Name].ReadBack
+		if tr.Status != "queued" || rb == nil || worker.RetryBrief != tr.ID {
+			t.Fatalf("truncated old log falsely confirmed sync retry: status=%s rb=%+v retry=%q", tr.Status, rb, worker.RetryBrief)
+		}
+		live := map[string]liveAgent{worker.Name: {Pane: worker.PaneID, Kind: "claude", Status: "idle"}}
+		sp.reconcilePendingReceipts(t.Context(), rb.Until.Add(-time.Second), live, nil)
+		if tr.Status != "queued" {
+			t.Fatalf("truncated old log falsely confirmed retry during grace: status=%s", tr.Status)
+		}
+		sp.reconcilePendingReceipts(t.Context(), rb.Until, live, nil)
+		if tr.Status != "failed" || worker.RetryBrief != "" {
+			t.Fatalf("truncated retry did not expire failed: status=%s retry=%q", tr.Status, worker.RetryBrief)
+		}
+		if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 || f.count("pane.send_keys") != 0 {
+			t.Fatalf("unexpected writes: prompts=%d pastes=%d keys=%d", f.count("agent.prompt"), f.count("pane.send_text"), f.count("pane.send_keys"))
+		}
+	})
+
+	t.Run("strict_cursor_rejects_out_of_window_offset", func(t *testing.T) {
+		path := t.TempDir() + "/big.jsonl"
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Write a valid old event line, then > promptLogTail bytes of unrelated filler.
+		if _, err := f.WriteString(`{"type":"user","message":{"role":"user","content":"[collie] 1 new event\n\n#t9 · old"}}` + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gen := transcriptGeneration(path, f, fi)
+		baseOffset := fi.Size()
+		chunk := strings.Repeat(`{"type":"assistant","message":{"content":"x"}}`+"\n", 1024)
+		for written := int64(0); written <= promptLogTail+64; written += int64(len(chunk)) {
+			if _, err := f.WriteString(chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Append a line with #t9 inside the tail; strict mode must still refuse because baseOffset fell out of window.
+		if _, err := f.WriteString(`{"type":"user","message":{"role":"user","content":"[collie] 1 new event\n\n#t9 · later"}}` + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+
+		strictRes := logPromptEventsWithMode(path, []string{"t9"}, promptEventCursor{Generation: gen, Offset: baseOffset}, true)
+		if len(strictRes.Found) != 0 {
+			t.Fatalf("strict mode returned hits when cursor fell outside tail window: %+v", strictRes)
+		}
+		plainRes := logPromptEvents(path, []string{"t9"}, promptEventCursor{Generation: gen, Offset: baseOffset})
+		if len(plainRes.Found) != 1 || plainRes.Found[0] != "t9" {
+			t.Fatalf("plain mode did not keep tail fallback: %+v", plainRes)
+		}
+	})
+}
+
+func TestRecoverDeliveriesReadBackPersistFailurePreservesRetryBaseline(t *testing.T) {
+	for _, target := range []string{"worker-1", routerName} {
+		t.Run(target, func(t *testing.T) {
+			f, sp, workerPane := simAgent(t)
+			paneID := "wA:p1"
+			pane := workerPane
+			var tr *Trigger
+			if target == routerName {
+				paneID = f.add("router", routerLabel, routerName, "agy", sp.routerDir())
+				pane = f.panes[paneID]
+				tr = sp.Ingest("timer", mainThread, "timer", "nightly check", "", routerName, "")
+			} else {
+				w := &Worker{Name: target, Kind: "agy", Thread: "chat:other", Status: "idle", PaneID: paneID, Task: "brief"}
+				sp.st.Workers[target] = w
+				tr = sp.Ingest("system", w.Thread, routerName, workerBrief("collie", w), "", target, target)
+			}
+			oldPrompt := sp.deliveryPrompt(target, "collie", []*Trigger{tr}, larkDelivery{}, false, 0)
+			pane.kind, pane.sim, pane.status = "agy", false, "idle"
+			pane.screen = "❯ " + oldPrompt + "\n" + sendFailure + "\n❯"
+
+			// Prior rejection + pre-submit baseline persisted before restart (0 retry prompts sent).
+			if !sp.beginDeliveryLocked(target, paneID, []*Trigger{tr}, false) {
+				t.Fatal("journal rejected initial attempt")
+			}
+			sp.deliveryRejectedLocked(target, paneID, []*Trigger{tr}, sendFailure)
+			if target == routerName {
+				ageRouterTurn(t, sp, true)
+			}
+			base := &deliveryBaseline{ScreenOK: true, Seen: 1, LogOK: true}
+			if !sp.beginDeliveryLocked(target, paneID, []*Trigger{tr}, false, base) {
+				t.Fatal("journal retry attempt with baseline")
+			}
+
+			reopened := reopenRouterHub(t, sp)
+			if _, err := reopened.db.Exec(`CREATE TRIGGER fail_readback_write BEFORE UPDATE ON triggers
+				WHEN NEW.data LIKE '%"read_back"%' BEGIN SELECT RAISE(ABORT, 'simulated read-back journal failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+
+			live := map[string]liveAgent{target: {Pane: paneID, Kind: "agy", Status: "idle"}}
+			reopened.recoverDeliveries(t.Context(), nil, live)
+
+			cur := reopened.st.trigger(tr.ID)
+			if cur.Status != "queued" || cur.Deliveries[target].ReadBack != nil ||
+				cur.Deliveries[target].Baseline == nil || cur.Deliveries[target].Baseline.Seen != 1 {
+				t.Fatalf("readback persist failure bypassed baseline or dropped attempt: status=%s attempt=%+v", cur.Status, cur.Deliveries[target])
+			}
+			if f.count("agent.prompt") != 0 || f.count("pane.send_text") != 0 || f.count("pane.send_keys") != 0 {
+				t.Fatalf("unexpected terminal writes: prompts=%d pastes=%d keys=%d", f.count("agent.prompt"), f.count("pane.send_text"), f.count("pane.send_keys"))
+			}
+
+			// Once SQLite is writable again, recoverDeliveries stages ReadBack with the baseline intact.
+			if _, err := reopened.db.Exec(`DROP TRIGGER fail_readback_write`); err != nil {
+				t.Fatal(err)
+			}
+			reopened.recoverDeliveries(t.Context(), nil, live)
+			rb := cur.Deliveries[target].ReadBack
+			if rb == nil || cur.Deliveries[target].Baseline == nil || cur.Deliveries[target].Baseline.Seen != 1 {
+				t.Fatalf("recovery after DB heal lost ReadBack or baseline: %+v", cur.Deliveries[target])
+			}
+			reopened.reconcilePendingReceipts(t.Context(), rb.Until.Add(-time.Second), live, nil)
+			if cur.Status != "queued" {
+				t.Fatalf("stale echo confirmed recovered retry: status=%s", cur.Status)
+			}
+			reopened.reconcilePendingReceipts(t.Context(), rb.Until, live, nil)
+			if cur.Status != "failed" {
+				t.Fatalf("recovered retry with only stale echo did not expire failed: status=%s", cur.Status)
+			}
+			if target == routerName && reopened.routerTurn != nil && len(reopened.routerTurn.Rejected) != 0 {
+				t.Fatalf("router Rejected not cleared: %+v", reopened.routerTurn)
+			}
+			if target != routerName && reopened.st.Workers[target].RetryBrief != "" {
+				t.Fatalf("worker RetryBrief not cleared: %+v", reopened.st.Workers[target])
+			}
+		})
 	}
 }

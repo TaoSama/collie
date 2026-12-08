@@ -90,8 +90,13 @@ func (s *Server) paneLogged(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
 	if ids := q["event"]; len(ids) != 0 {
+		if q.Get("baseline") == "1" {
+			cursor, ok := s.promptEventBaseline(r.Context(), r.PathValue("id"), ids[0])
+			writeJSON(w, 200, map[string]any{"cursor": cursor, "baseline_ok": ok})
+			return
+		}
 		mark := promptEventCursor{Generation: q.Get("generation"), Offset: since}
-		result := s.promptEvents(r.Context(), r.PathValue("id"), ids, mark)
+		result := s.promptEventsWithMode(r.Context(), r.PathValue("id"), ids, mark, q.Get("strict") == "1")
 		writeJSON(w, 200, result)
 		return
 	}

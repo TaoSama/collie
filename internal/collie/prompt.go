@@ -22,11 +22,18 @@ func (h *Herdr) Prompt(ctx context.Context, target, text string) error {
 }
 
 func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt) error {
+	return h.promptWithLog(ctx, target, text, eventProbe, receipt, nil)
+}
+
+func (h *Herdr) promptWithLog(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt, checkLog func(context.Context) bool) error {
 	pane := target
 	if !strings.Contains(pane, ":") {
 		pane = h.paneOfName(ctx, target)
 	}
-	mark := h.logMark(ctx, pane)
+	var mark promptMark
+	if checkLog == nil {
+		mark = h.logMark(ctx, pane)
+	}
 	before, screen, seen := h.lookPrompt(ctx, pane, "")
 	if screenAsks(screen) || (!seen && pane != "" && h.ScreenAsks(ctx, pane)) {
 		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
@@ -36,6 +43,9 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 		probe = eventProbe
 	}
 	before = before.with(screen, probe)
+	if receipt != nil && receipt.Baseline != nil && receipt.Baseline.Seen > before.seen {
+		before.seen = receipt.Baseline.Seen
+	}
 	err := h.submit(ctx, target, pane, text)
 	var he *HerdrError
 	if receipt != nil && err == nil {
@@ -45,7 +55,7 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 		return err // refused, so nothing was typed; or nothing to read back
 	}
 	if receipt != nil {
-		return h.awaitReceipt(ctx, pane, probe, before, mark, seen, receipt)
+		return h.awaitReceiptWithLog(ctx, pane, probe, before, mark, seen, receipt, checkLog)
 	}
 	// A transport error may still have typed the text. Read back before retrying.
 	resent := false
@@ -87,18 +97,28 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 }
 
 func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before promptLook, mark promptMark, baseline bool, r *deliveryReceipt) error {
+	return h.awaitReceiptWithLog(ctx, pane, probe, before, mark, baseline, r, nil)
+}
+
+func (h *Herdr) awaitReceiptWithLog(ctx context.Context, pane, probe string, before promptLook, mark promptMark, baseline bool, r *deliveryReceipt, checkLog func(context.Context) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, promptConfirmWait)
 	defer cancel()
 	v := promptUnknown
 	echo := false
 	var nextLog time.Time
-	if !mark.ok {
+	if checkLog == nil && !mark.ok {
 		mark.size = -promptLogTail
 		nextLog = time.Now().Add(promptMissingLogPoll)
 	}
 	nextEnter := time.Now().Add(promptConfirmWait / 2)
 	for enters := 0; sleepCtx(ctx, promptPoll) == nil; {
-		if h.logged != nil && !time.Now().Before(nextLog) {
+		switch {
+		case checkLog != nil:
+			if checkLog(ctx) {
+				r.Confirmed = receiptTime()
+				return nil
+			}
+		case h.logged != nil && !time.Now().Before(nextLog):
 			found, ok := h.inLog(ctx, pane, "\n"+probe, &mark)
 			if found {
 				r.Confirmed = receiptTime()

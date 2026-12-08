@@ -21,6 +21,10 @@ type promptEventResult struct {
 }
 
 func (s *Server) promptEvents(ctx context.Context, pane string, ids []string, mark promptEventCursor) promptEventResult {
+	return s.promptEventsWithMode(ctx, pane, ids, mark, false)
+}
+
+func (s *Server) promptEventsWithMode(ctx context.Context, pane string, ids []string, mark promptEventCursor, strict bool) promptEventResult {
 	if local, machine := split(pane); machine != "" {
 		c, err := s.herdr.Client(machine)
 		if err != nil {
@@ -29,6 +33,9 @@ func (s *Server) promptEvents(ctx context.Context, pane string, ids []string, ma
 		q := url.Values{
 			"event": ids, "generation": {mark.Generation}, "since": {strconv.FormatInt(mark.Offset, 10)},
 		}
+		if strict {
+			q.Set("strict", "1")
+		}
 		path := "/api/panes/" + url.PathEscape(local) + "/logged?" + q.Encode()
 		var out promptEventResult
 		if nodeJSON(ctx, c, "GET", path, nil, &out) != nil {
@@ -36,7 +43,7 @@ func (s *Server) promptEvents(ctx context.Context, pane string, ids []string, ma
 		}
 		return out
 	}
-	return logPromptEvents(s.promptLogPath(ctx, pane), ids, mark)
+	return logPromptEventsWithMode(s.promptLogPath(ctx, pane), ids, mark, strict)
 }
 
 func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (promptEventCursor, bool) {
@@ -47,10 +54,13 @@ func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (prom
 		if err != nil {
 			return promptEventCursor{}, false
 		}
-		q := url.Values{"event": {id}, "generation": {""}, "since": {"0"}}
+		q := url.Values{"event": {id}, "baseline": {"1"}}
 		path := "/api/panes/" + url.PathEscape(local) + "/logged?" + q.Encode()
-		var out promptEventResult
-		if nodeJSON(ctx, c, "GET", path, nil, &out) != nil || out.Found == nil {
+		var out struct {
+			Cursor promptEventCursor `json:"cursor"`
+			OK     bool              `json:"baseline_ok"`
+		}
+		if nodeJSON(ctx, c, "GET", path, nil, &out) != nil || !out.OK {
 			return promptEventCursor{}, false
 		}
 		return out.Cursor, true
@@ -66,17 +76,35 @@ func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (prom
 	if path == "" {
 		return promptEventCursor{}, true
 	}
-	res := logPromptEvents(path, []string{id}, promptEventCursor{})
-	if res.Cursor.Generation != "" {
-		return res.Cursor, true
+	f, err := os.Open(path)
+	if err != nil {
+		return promptEventCursor{}, false
 	}
-	fi, err := os.Stat(path)
-	return promptEventCursor{}, err == nil && fi.Size() == 0
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return promptEventCursor{}, false
+	}
+	if fi.Size() == 0 {
+		return promptEventCursor{}, true
+	}
+	gen := transcriptGeneration(path, f, fi)
+	if gen == "" {
+		return promptEventCursor{}, false
+	}
+	return promptEventCursor{Generation: gen, Offset: fi.Size()}, true
 }
 
 // logPromptEvents reads one tail for all requested IDs. The next read resumes
 // at the last complete line unless the log changed or shrank.
 func logPromptEvents(path string, ids []string, mark promptEventCursor) promptEventResult {
+	return logPromptEventsWithMode(path, ids, mark, false)
+}
+
+// logPromptEventsWithMode restricts reads to bytes strictly past mark when
+// strict is true and mark carries a file generation, keeping retries uncertain
+// if the log rotated, shrank, or moved outside the tail window.
+func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, strict bool) promptEventResult {
 	result := promptEventResult{Found: []string{}}
 	if path == "" {
 		return result
@@ -92,7 +120,11 @@ func logPromptEvents(path string, ids []string, mark promptEventCursor) promptEv
 	}
 	generation := transcriptGeneration(path, f, info)
 	since := mark.Offset
-	if generation == "" || generation != mark.Generation || since < max(0, info.Size()-promptLogTail) || since > info.Size() {
+	aligned := generation != "" && generation == mark.Generation && since >= max(0, info.Size()-promptLogTail) && since <= info.Size()
+	if !aligned {
+		if strict && mark.Generation != "" {
+			return result
+		}
 		since = -promptLogTail
 	}
 	b, since, err := readPromptLog(f, info.Size(), since)
@@ -102,6 +134,8 @@ func logPromptEvents(path string, ids []string, mark promptEventCursor) promptEv
 	end := bytes.LastIndexByte(b, '\n') + 1
 	if end > 0 || since == 0 {
 		result.Cursor = promptEventCursor{generation, since + int64(end)}
+	} else if aligned && len(b) == 0 {
+		result.Cursor = promptEventCursor{generation, since}
 	}
 
 	want := make(map[string]bool, len(ids))

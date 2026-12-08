@@ -196,12 +196,17 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 	}
 }
 
-func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, reason string, submitted *time.Time) bool {
-	if !slices.ContainsFunc(list, func(t *Trigger) bool {
+func (sp *Super) needsDeliveryReadBackLocked(target string, list []*Trigger) bool {
+	return slices.ContainsFunc(list, func(t *Trigger) bool {
 		return routerHandoffDelivery(t, target) ||
 			tracksDelivery(t, target) && t.Receipt.Confirmed == nil ||
-			sp.retryingDeliveryLocked(target, t)
-	}) {
+			sp.retryingDeliveryLocked(target, t) ||
+			t.Deliveries[target].Baseline != nil
+	})
+}
+
+func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, reason string, submitted *time.Time) bool {
+	if !sp.needsDeliveryReadBackLocked(target, list) {
 		return false
 	}
 	at := list[0].Deliveries[target].At
