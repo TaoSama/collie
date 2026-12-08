@@ -299,6 +299,7 @@ collieApp.register(function* (shared) {
       shared.readPlacement++;
       shared.readOpenPending = false;
       shared.pendingOpen = false;
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.onLeaveCollie?.();
       (0, shared.hideSearchPanel)();
       (0, shared.closeRun)();
     }

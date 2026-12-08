@@ -174,7 +174,7 @@ collieApp.register(function* (shared) {
     const keyOf = (id, node) => draftStorage.draftKey(form.id, id, node);
     let active;
     const draw = (draft) => {
-      if (draft !== active) return;
+      if (draft !== active || form._isOptLinked?.()) return;
       if (input.value !== draft.text) input.value = draft.text;
       (0, shared.grow)(input);
       fileBox?.draw();
@@ -194,7 +194,7 @@ collieApp.register(function* (shared) {
       if (quotesChanged) (0, shared.drawFeedback)();
     };
     const save = (draft) => {
-      if (active === draft && input.value !== draft.text) draft.text = input.value;
+      if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
       const before = draft.baseline, next = snapshotDraft(draft);
       const filesChanged = draftFilesDiffer(before.files, next.files);
       const quotesChanged = draftStorage.draftQuotesDiffer(before.quotes, next.quotes);
@@ -246,7 +246,7 @@ collieApp.register(function* (shared) {
     const selectDraft = form._selectDraft = () => {
       const node = machine?.() || "", next = draftFor(scope(), node);
       if (active === next) { active.hub = (0, shared.hubOf)(node); return active; }
-      if (active && active.text !== input.value) save(active);
+      if (active && !form._isOptLinked?.() && active.text !== input.value) save(active);
       active = next;
       if (!active.loading) active.loading = reload(active);
       active.hub = (0, shared.hubOf)(node);
@@ -282,9 +282,10 @@ collieApp.register(function* (shared) {
       if (focus) quoteBox.focus(focus);
       return true;
     };
+    form._redrawNormalDraft = () => { if (active) draw(active); };
     form._saveDraft = () => {
-      const value = input.value, draft = selectDraft();
-      draft.text = value;
+      const draft = selectDraft();
+      if (!form._isOptLinked?.()) draft.text = input.value;
       save(draft);
     };
     form._draftInfo = (id, node) => {
@@ -326,7 +327,11 @@ collieApp.register(function* (shared) {
       (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length);
     form._activeFiles = () => [...(active?.files || []), ...inflightFiles];
     if (slashOf) input._slashPrefetch = (0, shared.bindSlash)(input, slashOf);
-    input.addEventListener("input", () => { form._saveDraft(); (0, shared.grow)(input); });
+    input.addEventListener("input", () => {
+      if (form._isOptLinked?.()) { (0, shared.grow)(input); return; }
+      form._saveDraft();
+      (0, shared.grow)(input);
+    });
     const hint = () => { input.enterKeyHint = shared.touchMQ.matches ? "enter" : "send"; };
     hint(); shared.touchMQ.addEventListener("change", hint);
     input.addEventListener("keydown", (e) => {
@@ -380,6 +385,7 @@ collieApp.register(function* (shared) {
     form._sendText = (text) => queue(selectDraft(), text, [], false);
     let awaitingSubmit = false;
     form.addEventListener("submit", async (e) => {
+      if (form._onOptSubmit?.(e)) return;
       e.preventDefault();
       if (awaitingSubmit) return;
       const owner = selectDraft();

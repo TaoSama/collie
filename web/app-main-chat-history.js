@@ -200,7 +200,8 @@ collieApp.register(function* (shared) {
   function updateSuperJump() {
     const btn = (0, shared.$)("#super-jump"), sc = (0, shared.$)("#super-thread")?.parentElement;
     if (!btn || !sc) return;
-    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    const pad = (typeof shared.optCompose !== "undefined" && shared.optCompose?.collapsePad?.()) || 0;
+    const dist = (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight;
     const backTop = superJumpBackTop(sc);
     const stage = superJumping?.stage || superJumpStage(sc, backTop);
     const unread = shared.superRead.unread;
@@ -212,7 +213,8 @@ collieApp.register(function* (shared) {
     const badge = (0, shared.$)("#super-unread-count");
     badge.hidden = !unread;
     badge.textContent = unread > 99 ? "99+" : String(unread);
-    const show = shared.view === "collie" && !pendingOpen &&
+    const linked = typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
+    const show = shared.view === "collie" && !pendingOpen && !linked &&
       (superJumping || unread > 0 || stage === "return" || shared.readingHistory || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
     if (btn.hidden === !show) return;
     const hadFocus = !show && document.activeElement === btn;
@@ -221,7 +223,8 @@ collieApp.register(function* (shared) {
   }
 
   function superAtBottom(sc = (0, shared.viewScroller)("collie")) {
-    return !shared.readingHistory && !!sc?.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 4;
+    const pad = (typeof shared.optCompose !== "undefined" && shared.optCompose?.collapsePad?.()) || 0;
+    return !shared.readingHistory && !!sc?.clientHeight && (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight <= 4;
   }
   function markSuperRead() {
     const latest = shared.superRead.read?.latest;
@@ -363,6 +366,14 @@ collieApp.register(function* (shared) {
   function renderPendingBar() {
     const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if (!wrap) return;
+    if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
+      pendingOpen = false;
+      wrap.hidden = true;
+      wrap.classList.remove("open");
+      if (listEl) listEl.hidden = true;
+      updateSuperJump();
+      return;
+    }
     const pend = activePending(), pinsAll = activePinned();
     const pendIds = new Set(pend.map((p) => p.id));
     const pinIds = new Set(pinsAll.map((p) => p.id));
@@ -469,6 +480,7 @@ collieApp.register(function* (shared) {
   async function dismissPending(id) {
     if (!id || dismissedLocal.has(id)) return;
     dismissedLocal.add(id);
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
     (0, shared.renderSide)();
     if (shared.view === "collie") (0, shared.renderSuper)();

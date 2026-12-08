@@ -90,77 +90,8 @@ collieApp.register(function* (shared) {
 
   let optWrite = null;
   function replaceThreadPreservingOptWrite(box, html, scope) {
-    const liveWrite = box.querySelector(".reply-write[data-entry]");
-    const liveEntry = liveWrite?.dataset.entry || "";
-    const liveActive = liveWrite && liveWrite.contains(document.activeElement) ? document.activeElement : null;
-    const liveSel = liveActive?.tagName === "TEXTAREA" ? [liveActive.selectionStart, liveActive.selectionEnd] : null;
     window.collieRichText.replaceThread(box, html);
-    const freshWrite = box.querySelector(".reply-write[data-entry]");
-    if (freshWrite && liveWrite && freshWrite.dataset.entry === liveEntry) {
-      freshWrite.replaceWith(liveWrite);
-      if (liveActive) {
-        liveActive.focus({ preventScroll: true });
-        if (liveSel) try { liveActive.setSelectionRange(liveSel[0], liveSel[1]); } catch {}
-      }
-      return;
-    }
-    if (freshWrite && optWrite?.scope === scope) {
-      const ta = freshWrite.querySelector("textarea");
-      const sendBtn = freshWrite.querySelector("[data-opt-send]");
-      if (ta && optWrite.draft) ta.value = optWrite.draft;
-      if (sendBtn && ta) sendBtn.disabled = !!optWrite.sending || !ta.value.trim();
-      if (optWrite.justOpened) {
-        optWrite.justOpened = false;
-        if (ta) {
-          ta.focus({ preventScroll: true });
-          try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch {}
-        }
-      }
-      return;
-    }
-    if (!freshWrite && optWrite?.scope === scope && !optWrite.sending) optWrite = null;
-  }
-
-  async function submitOptWrite(box, scope) {
-    const id = box?.dataset.entry || "";
-    const ta = box?.querySelector("textarea");
-    const text = ta?.value.trim() || "";
-    if (!id || !text || optWrite?.sending || box.dataset.busy) return;
-    box.dataset.busy = "1";
-    if (optWrite) optWrite.sending = true;
-    box.querySelectorAll("textarea, button").forEach((x) => { x.disabled = true; });
-    const grp = box.previousElementSibling?.matches(".reply-opts[data-entry]") ? box.previousElementSibling : null;
-    if (grp) {
-      grp.dataset.busy = "1";
-      grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
-    }
-    const sc = (0, shared.viewScroller)("collie");
-    const restore = scope === "main" && shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
-      ...(0, shared.captureCollieAnchor)(sc), scrollTop: sc.scrollTop, atBottom: false,
-    } : null;
-    if (restore) shared.readPlacement++;
-    if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
-    const findOptQuote = (eid, sc) => {
-      const e = (0, shared.chatEntries)().find((x) => x.id === eid)
-        || (sc === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x.id === eid);
-      const topic = e?.topic || (sc === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
-      return { entry: e ? e.id : eid, who: "Collie", text: e ? e.text : "", ...(topic ? { topic } : {}) };
-    };
-    optWrite = null;
-    try {
-      await sendSuper(text, findOptQuote(id, scope), text, undefined, restore, { answer: true, pick: true });
-    } catch (err) {
-      optWrite = { entry: id, scope, draft: ta.value, sending: false, justOpened: false };
-      delete box.dataset.busy;
-      box.querySelectorAll("textarea, button").forEach((x) => { x.disabled = false; });
-      const sendBtn = box.querySelector("[data-opt-send]");
-      if (sendBtn) sendBtn.disabled = !ta.value.trim();
-      if (grp) {
-        delete grp.dataset.busy;
-        grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
-      }
-      (0, shared.toast)(err.message, "attn");
-    }
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.(scope);
   }
 
   async function onReplyOpt(ev) {
@@ -172,22 +103,9 @@ collieApp.register(function* (shared) {
       ev.preventDefault();
       if (optWrite?.sending) return;
       const id = writeBtn.dataset.optWrite;
-      optWrite = optWrite?.entry === id && optWrite?.scope === scope ? null : { entry: id, scope, draft: "", sending: false, justOpened: true };
+      if (typeof shared.optCompose !== "undefined" && shared.optCompose?.link) { shared.optCompose.link(id, scope); return; }
+      optWrite = optWrite?.entry === id && optWrite?.scope === scope ? null : { entry: id, scope, sending: false };
       (0, shared.renderSuper)({ force: true, preserve: true });
-      return;
-    }
-    const cancelBtn = ev.target.closest(".reply-write [data-opt-cancel]");
-    if (cancelBtn) {
-      ev.preventDefault();
-      if (optWrite?.sending) return;
-      optWrite = null;
-      (0, shared.renderSuper)({ force: true, preserve: true });
-      return;
-    }
-    const sendBtn = ev.target.closest(".reply-write [data-opt-send]");
-    if (sendBtn) {
-      ev.preventDefault();
-      await submitOptWrite(sendBtn.closest(".reply-write[data-entry]"), scope);
       return;
     }
     const b = ev.target.closest(".reply-opt[data-opt]");
@@ -197,7 +115,10 @@ collieApp.register(function* (shared) {
     grp.dataset.busy = "1";
     grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
     const id = grp.dataset.entry, text = b.dataset.opt, delegate = !!b.dataset.delegate;
-    if (optWrite?.entry === id) optWrite = null;
+    if (typeof shared.optCompose !== "undefined") {
+      shared.optCompose?.resetCollapsePad?.();
+      if (shared.optCompose?.onPresetPick) shared.optCompose.onPresetPick(id);
+    } else if (optWrite?.entry === id) optWrite = null;
     const sc = (0, shared.viewScroller)("collie");
     const restore = scope === "main" && shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
       ...(0, shared.captureCollieAnchor)(sc), scrollTop: sc.scrollTop, atBottom: false,
@@ -220,34 +141,6 @@ collieApp.register(function* (shared) {
   }
   (0, shared.$)("#super-thread").addEventListener("click", onReplyOpt);
   (0, shared.$)("#run-thread").addEventListener("click", onReplyOpt);
-  function onReplyWriteInput(ev) {
-    const ta = ev.target.closest(".reply-write textarea");
-    if (!ta) return;
-    if (optWrite) optWrite.draft = ta.value;
-    const sendBtn = ta.closest(".reply-write")?.querySelector("[data-opt-send]");
-    if (sendBtn) sendBtn.disabled = !!optWrite?.sending || !ta.value.trim();
-  }
-  function onReplyWriteKeydown(ev) {
-    const ta = ev.target.closest(".reply-write textarea");
-    if (!ta || (0, shared.composing)(ev)) return;
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (optWrite?.sending) return;
-      optWrite = null;
-      (0, shared.renderSuper)({ force: true, preserve: true });
-      return;
-    }
-    if (ev.key === "Enter" && !ev.shiftKey) {
-      ev.preventDefault();
-      const scope = ev.currentTarget?.id === "run-thread" ? "run" : "main";
-      void submitOptWrite(ta.closest(".reply-write[data-entry]"), scope);
-    }
-  }
-  for (const thread of [(0, shared.$)("#super-thread"), (0, shared.$)("#run-thread")]) {
-    thread.addEventListener("input", onReplyWriteInput);
-    thread.addEventListener("keydown", onReplyWriteKeydown);
-  }
 
   (0, shared.$)("#pending-wrap").addEventListener("click", (ev) => {
     const dis = ev.target.closest("[data-dismiss]");
@@ -274,6 +167,7 @@ collieApp.register(function* (shared) {
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
   (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles) => {
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
     const re = owner.reply;
     owner.reply = null;
     shared.drawReply(owner);
@@ -284,6 +178,6 @@ collieApp.register(function* (shared) {
       if ((0, shared.superDraft)() === owner) shared.drawReply(owner);
       throw err;
     }
-  }, () => (0, shared.targetNow)().machine, null, () => { const t = (0, shared.targetNow)(); return (0, shared.slashCtx)(t.machine, t.kind, "", false); }, undefined, shared.drawReply);
+  }, () => (0, shared.targetNow)().machine, null, () => { if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) return null; const t = (0, shared.targetNow)(); return (0, shared.slashCtx)(t.machine, t.kind, "", false); }, undefined, shared.drawReply);
 
 });

@@ -288,6 +288,16 @@
     <form class="composer" id="run-composer">
       <div class="cbox">
         <div class="re-draft" id="run-re-draft" hidden><span class="re-who"></span><span class="re-t"></span><button type="button" data-i18n-title="common.cancelQuote" data-i18n-aria="common.cancelQuote" title="取消引用" aria-label="取消引用">×</button></div>
+        <div class="opt-link-bar" id="run-opt-link-bar" hidden>
+          <button type="button" class="opt-link-target" id="run-opt-link-target" data-i18n-title="chat.optLinkJumpTitle" title="定位到正在回复的选项卡片">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
+            <span class="opt-link-label" data-i18n="chat.optLinkLabel">回复选项</span>
+            <span class="opt-link-text" id="run-opt-link-text"></span>
+          </button>
+          <button type="button" class="opt-link-close" id="run-opt-link-close" data-i18n-title="common.collapse" data-i18n-aria="common.collapse" title="收起" aria-label="收起">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
         <div class="files" hidden></div>
         <div class="composer-editor">
           <div class="composer-link-preview" aria-hidden="true" hidden></div>
@@ -296,7 +306,7 @@
         <div class="cbar">
           <button type="button" class="icon-btn attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           <span class="spacer"></span>
-          <button class="send" type="submit" data-i18n-title="common.send" title="发送"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+          <button class="send has-circle" type="submit" data-i18n-title="common.send" data-i18n-aria="common.send" title="发送" aria-label="发送"><span class="send-circle" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
         </div>
       </div>
       <input type="file" multiple hidden>

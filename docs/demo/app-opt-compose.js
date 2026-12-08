@@ -1,0 +1,472 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get optCompose() { return optCompose; },
+  };
+
+  const STORAGE_KEY = "collie.optComposeDrafts.v1";
+  const tx = (key, zh) => globalThis.CollieI18n?.t(key) ?? zh;
+  const drafts = new Map();
+  const cursors = new Map();
+  let suspendedSearch = null;
+  let collapsePadPx = 0;
+  let suppressPinUntil = 0;
+  let composingIME = false;
+  let downInfo = null;
+
+  function loadDrafts() {
+    try {
+      const raw = window.sessionStorage?.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      if (!obj || typeof obj !== "object") return;
+      for (const [k, v] of Object.entries(obj)) {
+        if (typeof v === "string" && v.trim()) drafts.set(k, v);
+      }
+    } catch {}
+  }
+
+  function persistDrafts() {
+    try {
+      const obj = {};
+      for (const [k, v] of drafts) {
+        if (typeof v === "string" && v.trim()) obj[k] = v;
+      }
+      if (Object.keys(obj).length) window.sessionStorage?.setItem(STORAGE_KEY, JSON.stringify(obj));
+      else window.sessionStorage?.removeItem(STORAGE_KEY);
+    } catch {}
+  }
+
+  loadDrafts();
+
+  function scopeEls(scope) {
+    if (scope === "run") {
+      const form = (0, shared.$)("#run-composer");
+      return {
+        scope: "run",
+        form,
+        cbox: form?.querySelector?.(".cbox") || null,
+        input: (0, shared.$)("#run-input"),
+        bar: (0, shared.$)("#run-opt-link-bar"),
+        target: (0, shared.$)("#run-opt-link-target"),
+        text: (0, shared.$)("#run-opt-link-text"),
+        close: (0, shared.$)("#run-opt-link-close"),
+        send: form?.querySelector?.(".send") || null,
+        thread: (0, shared.$)("#run-thread"),
+        scroller: (0, shared.$)("#run-body"),
+        pad: null,
+      };
+    }
+    const form = (0, shared.$)("#super-composer");
+    const thread = (0, shared.$)("#super-thread");
+    return {
+      scope: "main",
+      form,
+      cbox: form?.querySelector?.(".cbox") || null,
+      input: (0, shared.$)("#super-input"),
+      bar: (0, shared.$)("#opt-link-bar"),
+      target: (0, shared.$)("#opt-link-target"),
+      text: (0, shared.$)("#opt-link-text"),
+      close: (0, shared.$)("#opt-link-close"),
+      send: form?.querySelector?.(".send") || null,
+      thread,
+      scroller: thread?.parentElement || null,
+      pad: (0, shared.$)("#thread-collapse-pad"),
+    };
+  }
+
+  function entryQuote(entryId, scope) {
+    const entries = typeof shared.chatEntries === "function" ? shared.chatEntries() : [];
+    const reader = scope === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : [];
+    const e = entries.find((x) => x.id === entryId) || reader.find((x) => x.id === entryId);
+    const topic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
+    const raw = e?.text || "";
+    const summary = typeof shared.plainLine === "function" ? shared.plainLine(raw) : raw.replace(/\s+/g, " ").trim();
+    return {
+      entry: e ? e.id : entryId,
+      who: "Collie",
+      text: raw,
+      summary: summary || raw,
+      ...(topic ? { topic } : {}),
+    };
+  }
+
+  function setCollapsePad(px) {
+    const pad = (0, shared.$)("#thread-collapse-pad");
+    collapsePadPx = Math.max(0, Math.ceil(px || 0));
+    if (pad) pad.style.height = collapsePadPx + "px";
+  }
+
+  function syncComposerUI(scope) {
+    const els = scopeEls(scope);
+    if (!els.form || !els.input) return;
+    const cur = shared.optWrite?.scope === scope ? shared.optWrite : null;
+    els.cbox?.classList.toggle("linked", !!cur);
+    if (els.bar) els.bar.hidden = !cur;
+    if (cur) {
+      if (els.text) els.text.textContent = cur.summary || cur.text || "";
+      els.input.placeholder = tx("chat.writePlaceholder", "回复这条…");
+      els.input.setAttribute("aria-label", tx("chat.writeOwn", "自己写"));
+      if (els.send) els.send.disabled = !!cur.sending || !els.input.value.trim();
+    } else {
+      els.input.placeholder = scope === "run"
+        ? tx("collie.replyPlaceholder", "回复…")
+        : tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
+      els.input.removeAttribute("aria-label");
+      if (els.send) els.send.disabled = false;
+    }
+  }
+
+  function saveLinkedDraft() {
+    const cur = shared.optWrite;
+    if (!cur) return;
+    const { input } = scopeEls(cur.scope);
+    if (!input) return;
+    const val = input.value;
+    if (val.trim()) drafts.set(cur.entry, val);
+    else drafts.delete(cur.entry);
+    try { cursors.set(cur.entry, [input.selectionStart, input.selectionEnd]); } catch {}
+    persistDrafts();
+  }
+
+  function focusInput(input, entryId) {
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    const saved = entryId ? cursors.get(entryId) : null;
+    const len = input.value.length;
+    try {
+      if (saved) input.setSelectionRange(Math.min(saved[0], len), Math.min(saved[1], len));
+      else input.setSelectionRange(len, len);
+    } catch {}
+  }
+
+  function ensureCardVisible(entryId, scope) {
+    const { thread, scroller } = scopeEls(scope);
+    if (!thread || !scroller || scroller.clientHeight <= 0) return false;
+    const msg = thread.querySelector(`.msg[data-id="${CSS.escape(entryId)}"]`);
+    if (!msg) return false;
+    const stem = msg.querySelector(".chat-quote-body") || msg;
+    const vRect = scroller.getBoundingClientRect();
+    const rRect = msg.getBoundingClientRect();
+    const mRect = stem.getBoundingClientRect();
+    const pad = 10;
+    let delta = 0;
+    if (rRect.height > vRect.height - pad * 2 || mRect.top < vRect.top + pad) {
+      delta = mRect.top - (vRect.top + pad);
+    } else if (rRect.bottom > vRect.bottom - pad) {
+      const wantDown = rRect.bottom - (vRect.bottom - pad);
+      const maxDown = Math.max(0, mRect.top - (vRect.top + pad));
+      delta = Math.min(wantDown, maxDown);
+    }
+    if (Math.abs(delta) > 0.5) {
+      if (scope === "main") (0, shared.markProgrammaticScroll)?.();
+      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+    }
+    return true;
+  }
+
+  function link(entryId, rawScope = "main") {
+    if (!entryId || shared.optWrite?.sending) return;
+    const scope = rawScope === "run" && !(0, shared.$)("#run-composer")?.hidden ? "run" : "main";
+    if (shared.optWrite?.entry === entryId && shared.optWrite?.scope === scope) {
+      unlink("toggle");
+      return;
+    }
+    const prev = shared.optWrite;
+    if (prev) {
+      saveLinkedDraft();
+      if (prev.scope !== scope) {
+        unlink("switch", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
+      }
+    }
+    const els = scopeEls(scope);
+    if (!els.form || !els.input) return;
+    if (!prev || prev.scope !== scope) {
+      els.form._selectDraft?.();
+      els.form._saveDraft?.();
+      (0, shared.closeAttach)?.();
+      if (scope === "main") {
+        shared.pendingOpen = false;
+        setCollapsePad(0);
+        const snap = (0, shared.suspendSuperSearch)?.();
+        if (snap) suspendedSearch = snap;
+      }
+    }
+    const quote = entryQuote(entryId, scope);
+    shared.optWrite = { ...quote, scope, sending: false };
+    els.input.value = drafts.get(entryId) || "";
+    syncComposerUI(scope);
+    (0, shared.grow)?.(els.input);
+    els.input._slashPrefetch?.();
+    (0, shared.renderSuper)?.({ force: true, preserve: true });
+    if (scope === "main" && typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
+    focusInput(els.input, entryId);
+    ensureCardVisible(entryId, scope);
+    (0, shared.updateSuperJump)?.();
+  }
+
+  function unlink(reason = "close", { restoreSearch = true, rerender = true, preserveScroll = true, skipSave = false } = {}) {
+    const prev = shared.optWrite;
+    if (!prev) return;
+    const els = scopeEls(prev.scope);
+    if (!skipSave) saveLinkedDraft();
+
+    const sc = prev.scope === "main" ? els.scroller : null;
+    const lockScroll = !!(preserveScroll && sc && sc.clientHeight > 0);
+    const prevTop = lockScroll ? sc.scrollTop : 0;
+    const prevScTop = lockScroll ? sc.getBoundingClientRect().top : 0;
+
+    shared.optWrite = null;
+    syncComposerUI(prev.scope);
+    if (els.form?._redrawNormalDraft) els.form._redrawNormalDraft();
+    else if (els.input) { els.input.value = ""; (0, shared.grow)?.(els.input); }
+
+    if (prev.scope === "main") {
+      const snap = suspendedSearch;
+      suspendedSearch = null;
+      if (restoreSearch && snap) (0, shared.restoreSuperSearch)?.(snap);
+    }
+
+    if (rerender) (0, shared.renderSuper)?.({ force: true, preserve: true });
+
+    if (lockScroll) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(shared.superScrollRAF);
+        cancelAnimationFrame(shared.collieRestoreRAF);
+      }
+      shared.activeCollieRestore = null;
+      const newScTop = sc.getBoundingClientRect().top;
+      const dTop = newScTop - prevScTop;
+      const targetTop = Math.max(0, prevTop + dTop);
+      const naturalH = sc.scrollHeight - collapsePadPx;
+      const neededPad = targetTop - Math.max(0, naturalH - sc.clientHeight);
+      setCollapsePad(neededPad > 0 ? neededPad : 0);
+      (0, shared.markProgrammaticScroll)?.();
+      sc.scrollTop = targetTop;
+      const cs = typeof getComputedStyle === "function" ? getComputedStyle(sc) : null;
+      const vPad = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 0;
+      sc._pinH = Math.max(0, sc.clientHeight - vPad);
+      sc._pinTop = newScTop;
+      suppressPinUntil = (typeof performance !== "undefined" ? performance.now() : Date.now()) + 150;
+    }
+
+    (0, shared.updateSuperJump)?.();
+
+    if (reason === "esc") {
+      const btn = els.thread?.querySelector(`.reply-opt-write[data-opt-write="${CSS.escape(prev.entry)}"]`);
+      btn?.focus?.({ preventScroll: true });
+    } else if (reason === "outside" || reason === "close" || reason === "toggle") {
+      if (document.activeElement === els.input) els.input?.blur?.();
+    }
+  }
+
+  function jumpToLinkedCard(scope) {
+    const cur = shared.optWrite;
+    if (!cur || cur.scope !== scope) return;
+    const els = scopeEls(scope);
+    const msg = els.thread?.querySelector(`.msg[data-id="${CSS.escape(cur.entry)}"]`);
+    if (msg) {
+      ensureCardVisible(cur.entry, scope);
+      (0, shared.replayClass)?.(msg, "flash");
+      (0, shared.updateSuperJump)?.();
+    } else if (scope === "main") {
+      (0, shared.jumpToEntry)?.(cur.entry);
+    }
+  }
+
+  async function submit(scope) {
+    const cur = shared.optWrite;
+    if (!cur || cur.scope !== scope || cur.sending) return false;
+    const els = scopeEls(scope);
+    const rawVal = els.input?.value || "";
+    const text = rawVal.trim();
+    if (!text) return true;
+
+    cur.sending = true;
+    syncComposerUI(scope);
+    const grp = els.thread?.querySelector(`.reply-opts[data-entry="${CSS.escape(cur.entry)}"]`);
+    if (grp) {
+      grp.dataset.busy = "1";
+      grp.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    }
+
+    const savedId = cur.entry;
+    const quote = { entry: cur.entry, who: "Collie", text: cur.text, ...(cur.topic ? { topic: cur.topic } : {}) };
+    setCollapsePad(0);
+    drafts.delete(savedId);
+    cursors.delete(savedId);
+    persistDrafts();
+    if (scope === "main" && (0, shared.superDraft)?.().reply?.entry === savedId) (0, shared.setReply)?.(null);
+
+    unlink("send", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
+
+    const prevFailed = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed"));
+    try {
+      await (0, shared.sendSuper)(text, quote, text, undefined, null, { answer: true, pick: true });
+      const failed = (shared.pendingSays || []).some((m) => !prevFailed.has(m) && m.re?.entry === savedId && m.answer && m.text === text && m.receipt?.state === "failed");
+      if (failed) {
+        drafts.set(savedId, rawVal);
+        persistDrafts();
+        if (!shared.optWrite) link(savedId, scope);
+      }
+    } catch (err) {
+      drafts.set(savedId, rawVal);
+      persistDrafts();
+      if (grp?.isConnected) {
+        delete grp.dataset.busy;
+        grp.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+      }
+      if (!shared.optWrite) link(savedId, scope);
+      (0, shared.toast)?.(err.message, "attn");
+    }
+    return true;
+  }
+
+  function syncAfterRender(scope) {
+    const cur = shared.optWrite;
+    if (!cur || cur.scope !== scope || cur.sending) return;
+    const els = scopeEls(scope);
+    const stillOpen = !!els.thread?.querySelector(`.reply-opt-write[data-opt-write="${CSS.escape(cur.entry)}"]`);
+    if (!stillOpen) {
+      const stillPending = typeof shared.activePending === "function"
+        && shared.activePending().some((p) => p.id === cur.entry);
+      if (!stillPending) {
+        drafts.delete(cur.entry);
+        cursors.delete(cur.entry);
+        persistDrafts();
+        unlink("settled", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
+        return;
+      }
+    }
+    syncComposerUI(scope);
+  }
+
+  function onCardSettled(entryId) {
+    if (!entryId) return;
+    drafts.delete(entryId);
+    cursors.delete(entryId);
+    persistDrafts();
+    if (shared.optWrite?.entry === entryId) {
+      unlink("settled", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
+    }
+  }
+
+  function bindScope(scope) {
+    const els = scopeEls(scope);
+    if (!els.form || !els.input) return;
+    els.form._isOptLinked = () => shared.optWrite?.scope === scope;
+    els.form._onOptSubmit = (ev) => {
+      if (shared.optWrite?.scope !== scope) return false;
+      ev.preventDefault();
+      void submit(scope);
+      return true;
+    };
+    els.close?.addEventListener("click", (ev) => { ev.preventDefault(); unlink("close"); });
+    els.target?.addEventListener("click", (ev) => { ev.preventDefault(); jumpToLinkedCard(scope); });
+    els.input.addEventListener("compositionstart", () => { composingIME = true; });
+    els.input.addEventListener("compositionend", () => { composingIME = false; });
+    els.input.addEventListener("input", () => {
+      if (shared.optWrite?.scope !== scope) return;
+      saveLinkedDraft();
+      if (els.send) els.send.disabled = !!shared.optWrite.sending || !els.input.value.trim();
+    });
+    els.form.addEventListener("keydown", (ev) => {
+      if (shared.optWrite?.scope !== scope || composingIME || (0, shared.composing)?.(ev)) return;
+      if (ev.key === "Escape") {
+        if (shared.attachOpen || shared.pickOpen || shared.pendingOpen || document.querySelector("dialog[open]")) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        unlink("esc");
+      }
+    });
+  }
+
+  bindScope("main");
+  bindScope("run");
+
+  const mainScroller = (0, shared.$)("#super-thread")?.parentElement;
+  mainScroller?.addEventListener("scroll", () => {
+    if (collapsePadPx <= 0) return;
+    const naturalMax = Math.max(0, (mainScroller.scrollHeight - collapsePadPx) - mainScroller.clientHeight);
+    if (mainScroller.scrollTop <= naturalMax) setCollapsePad(0);
+  }, { passive: true });
+
+  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #collie-menu, #ptx-bar, dialog";
+
+  document.addEventListener("pointerdown", (ev) => {
+    if (!shared.optWrite) { downInfo = null; return; }
+    const { form } = scopeEls(shared.optWrite.scope);
+    downInfo = {
+      x: ev.clientX,
+      y: ev.clientY,
+      insideComposer: !!form?.contains(ev.target),
+      insideControl: !!ev.target?.closest?.(IGNORE_OUTSIDE),
+    };
+  }, true);
+
+  document.addEventListener("click", (ev) => {
+    const cur = shared.optWrite;
+    if (!cur || cur.sending || composingIME) return;
+    const { form } = scopeEls(cur.scope);
+    if (form?.contains(ev.target)) return;
+    if (ev.target?.closest?.(IGNORE_OUTSIDE)) return;
+    if (window.getSelection?.()?.toString().trim()) return;
+    if (downInfo) {
+      if (downInfo.insideComposer || downInfo.insideControl) return;
+      if (Math.abs(ev.clientX - downInfo.x) > 10 || Math.abs(ev.clientY - downInfo.y) > 10) return;
+    }
+    unlink("outside");
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || !shared.optWrite || shared.optWrite.sending || composingIME || (0, shared.composing)?.(ev)) return;
+    if (shared.attachOpen || shared.pickOpen || shared.pendingOpen || document.querySelector("dialog[open]")) return;
+    const { form } = scopeEls(shared.optWrite.scope);
+    if (form?.contains(ev.target)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    unlink("esc");
+  });
+
+  (0, shared.onDraftChange)?.(({ key }) => {
+    if (key != null) return;
+    drafts.clear();
+    cursors.clear();
+    persistDrafts();
+    suspendedSearch = null;
+    setCollapsePad(0);
+    if (shared.optWrite) unlink("signout", { restoreSearch: false, rerender: false, preserveScroll: false, skipSave: true });
+  });
+
+  globalThis.CollieI18n?.onChange?.(() => {
+    if (shared.optWrite) syncComposerUI(shared.optWrite.scope);
+  });
+
+  const optCompose = {
+    isLinked: (scope) => (scope ? shared.optWrite?.scope === scope : !!shared.optWrite),
+    draftOf: (id) => (id ? (drafts.get(id) || "") : ""),
+    link,
+    unlink,
+    submit,
+    syncAfterRender,
+    onCardSettled,
+    onPresetPick: onCardSettled,
+    collapsePad: () => collapsePadPx,
+    resetCollapsePad: () => setCollapsePad(0),
+    suppressesPin: () => (typeof performance !== "undefined" ? performance.now() : Date.now()) < suppressPinUntil,
+    ensureLinkedVisible: (scope = "main") => {
+      if (shared.optWrite?.scope === scope) ensureCardVisible(shared.optWrite.entry, scope);
+    },
+    onViewportResize: () => {
+      if (shared.optWrite) ensureCardVisible(shared.optWrite.entry, shared.optWrite.scope);
+    },
+    onLeaveCollie: () => {
+      setCollapsePad(0);
+      suspendedSearch = null;
+      if (shared.optWrite) unlink("leave", { restoreSearch: false, rerender: false, preserveScroll: false });
+    },
+    onCloseRun: () => {
+      if (shared.optWrite?.scope === "run") unlink("close", { restoreSearch: false, rerender: false, preserveScroll: false });
+    },
+  };
+});

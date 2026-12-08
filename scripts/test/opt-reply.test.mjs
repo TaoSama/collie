@@ -63,18 +63,26 @@ test("option card renders write and delegate chips under expected rules", () => 
   assert.doesNotMatch(checkHTML, /reply-opt-delegate/);
 });
 
-test("open inline editor markup renders below option pills and hides when require_choice", () => {
+test("linked card sets aria-expanded without inline .reply-write and unlinked card echoes saved draft", () => {
   const two = { id: "e1", options: ["移到 archive 留档", "直接删掉"] };
   const leader = { id: "e2", tone: "leader-decision", options: ["继续", "停止"] };
   const { replyOptsIn } = loadOptHelpers({ hasPending: true, pending: [two, { ...leader, require_choice: true }] });
-  const openHTML = replyOptsIn([two, leader], { entry: "e1", scope: "main", draft: "" })(two, 0, "main");
+  const openHTML = replyOptsIn([two, leader], { entry: "e1", scope: "main" }, () => "保留三天")(two, 0, "main");
   assert.match(openHTML, /aria-expanded="true"/);
-  assert.match(openHTML, /<div class="reply-write" data-entry="e1">[\s\S]*placeholder="回复这条…"[\s\S]*data-opt-cancel>取消<\/button>[\s\S]*data-opt-send disabled>发送<\/button>/);
+  assert.doesNotMatch(openHTML, /class="reply-write"/);
+  assert.doesNotMatch(openHTML, /class="draft-dot"/);
 
-  const otherScopeHTML = replyOptsIn([two], { entry: "e1", scope: "main", draft: "" })(two, 0, "run");
+  const draftHTML = replyOptsIn([two], null, (id) => id === "e1" ? "先保留三天，等 CI 过" : "")(two, 0, "main");
+  assert.match(draftHTML, /class="reply-opt-write has-draft" data-opt-write="e1" aria-expanded="false"/);
+  assert.match(draftHTML, /class="draft-dot"/);
+  assert.match(draftHTML, /<span class="draft-preview">· 先保留三天，等 CI 过<\/span>/);
+
+  const otherScopeHTML = replyOptsIn([two], { entry: "e1", scope: "main" })(two, 0, "run");
+  assert.match(otherScopeHTML, /aria-expanded="false"/);
   assert.doesNotMatch(otherScopeHTML, /class="reply-write"/);
 
-  const leaderHTML = replyOptsIn([two, leader], { entry: "e2", scope: "main", draft: "" })(leader, 1, "main");
+  const leaderHTML = replyOptsIn([two, leader], { entry: "e2", scope: "main" })(leader, 1, "main");
+  assert.doesNotMatch(leaderHTML, /reply-opt-write/);
   assert.doesNotMatch(leaderHTML, /class="reply-write"/);
 });
 
@@ -108,19 +116,32 @@ test("answersPending accepts answer=true for free-text and delegate replies and 
   assert.equal(activePending().length, 0);
 });
 
-test("CSS includes delegate paw hover/active, forced-colors focus, and reduced-motion reset", () => {
-  const css = readFileSync(new URL("../../web/app-messages.css", import.meta.url), "utf8");
-  assert.match(css, /\.reply-opt-write\b[\s\S]*dashed var\(--line-2\)/);
-  assert.match(css, /\.reply-opt\.reply-opt-delegate\b[\s\S]*border-color:\s*transparent/);
-  assert.match(css, /@media \(forced-colors: active\)[\s\S]*outline-color:\s*Highlight/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*transform:\s*none/);
+test("CSS and HTML include bottom-composer link bar, draft echo, 44px mobile send box, and a11y rules", () => {
+  const msgCss = readFileSync(new URL("../../web/app-messages.css", import.meta.url), "utf8");
+  const compCss = readFileSync(new URL("../../web/app-composer.css", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
+  assert.match(msgCss, /\.reply-opt-write\b[\s\S]*dashed var\(--line-2\)/);
+  assert.match(msgCss, /\.reply-opt-write\[aria-expanded="true"\]/);
+  assert.match(msgCss, /\.reply-opt-write\.has-draft\b/);
+  assert.doesNotMatch(msgCss, /\.reply-write\b/);
+  assert.match(msgCss, /\.reply-opt\.reply-opt-delegate\b[\s\S]*border-color:\s*transparent/);
+  assert.match(msgCss, /@media \(forced-colors: active\)[\s\S]*outline-color:\s*Highlight/);
+  assert.match(msgCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*transform:\s*none/);
+  assert.match(compCss, /\.opt-link-bar\b/);
+  assert.match(compCss, /\.cbox\.linked\s*>\s*:is\(\.re-draft,\s*\.files,\s*\.qd\),[\s\S]*display:\s*none;/);
+  assert.match(compCss, /\.send\.has-circle\b[\s\S]*\.send-circle\b/);
+  assert.match(compCss, /\.send\.has-circle::after\s*\{\s*content:\s*none;\s*\}/);
+  assert.match(html, /<div class="thread-collapse-pad" id="thread-collapse-pad"/);
+  assert.match(html, /<script src="\/app-opt-compose\.js"><\/script>/);
 });
 
-test("onReplyOpt sends answer=true for delegate and inline write, blocks reentry, and restores on failure", async () => {
+test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for delegate, blocks reentry, and restores on failure", async () => {
   const start = app.indexOf("  async function submitSuperSay(");
   const end = app.indexOf('  $("#super-thread").addEventListener("click", onReplyOpt)');
   assert.ok(start >= 0 && end > start);
   const posts = [];
+  const linked = [];
+  const presetPicked = [];
   let failNext = false;
   let resolveSlow;
   let slowMode = false;
@@ -148,6 +169,11 @@ test("onReplyOpt sends answer=true for delegate and inline write, blocks reentry
     superDraft: () => ({}),
     setReply() {},
     toast() {},
+    optCompose: {
+      link: (id, scope) => linked.push([id, scope]),
+      onPresetPick: (id) => presetPicked.push(id),
+      resetCollapsePad() {},
+    },
     chatEntries: () => [{ id: "e1", text: "旧回滚脚本怎么处理？" }],
     async api(path, { body }) {
       posts.push([path, body]);
@@ -163,12 +189,28 @@ test("onReplyOpt sends answer=true for delegate and inline write, blocks reentry
       return { entry: "e99" };
     },
   });
-  const { onReplyOpt, submitOptWrite } = vm.runInContext(
-    app.slice(start, end) + "({ onReplyOpt, submitOptWrite })",
+  const { onReplyOpt } = vm.runInContext(
+    app.slice(start, end) + "({ onReplyOpt })",
     ctx,
   );
 
-  // Delegate click sends answer=true and prevents duplicate submission while in flight.
+  // Clicking "自己写" delegates to optCompose.link with correct scope.
+  const writeBtn = { dataset: { optWrite: "e1" } };
+  await onReplyOpt({
+    currentTarget: { id: "super-thread" },
+    preventDefault() {},
+    target: { closest: (s) => s === "[data-opt-write]" ? writeBtn : null },
+  });
+  assert.deepEqual(linked, [["e1", "main"]]);
+
+  await onReplyOpt({
+    currentTarget: { id: "run-thread" },
+    preventDefault() {},
+    target: { closest: (s) => s === "[data-opt-write]" ? writeBtn : null },
+  });
+  assert.deepEqual(linked, [["e1", "main"], ["e1", "run"]]);
+
+  // Delegate click sends answer=true, notifies optCompose.onPresetPick, and prevents duplicate submission.
   const btn = { dataset: { opt: "交给 Collie", delegate: "1" }, disabled: false, closest: (s) => s.includes("reply-opts") ? grp : null };
   const grp = { dataset: { entry: "e1" }, isConnected: true, querySelectorAll: () => [btn] };
   slowMode = true;
@@ -176,6 +218,7 @@ test("onReplyOpt sends answer=true for delegate and inline write, blocks reentry
   const second = onReplyOpt({ target: { closest: (s) => s === ".reply-opt[data-opt]" ? btn : null } });
   assert.equal(btn.disabled, true);
   assert.equal(grp.dataset.busy, "1");
+  assert.deepEqual(presetPicked, ["e1"]);
   await Promise.resolve();
   assert.equal(posts.length, 1);
   assert.equal(posts[0][1].text, "交给 Collie");
@@ -190,24 +233,5 @@ test("onReplyOpt sends answer=true for delegate and inline write, blocks reentry
   assert.equal(pendingSays[0].receipt.state, "failed");
   assert.equal(btn.disabled, false);
   assert.equal(grp.dataset.busy, undefined);
-
-  // Inline write sends answer=true and blocks re-entry while submitting.
-  slowMode = false;
-  failNext = false;
-  const ta = { value: "  先别删，查下 CI  ", disabled: false };
-  const sendBtn = { disabled: false };
-  const box = {
-    dataset: { entry: "e1" },
-    querySelector: (s) => s === "textarea" ? ta : sendBtn,
-    querySelectorAll: () => [ta, sendBtn],
-    previousElementSibling: null,
-  };
-  await submitOptWrite(box, "main");
-  assert.equal(posts.length, 2);
-  assert.equal(posts[1][1].text, "先别删，查下 CI");
-  assert.equal(posts[1][1].re, "e1");
-  assert.equal(posts[1][1].answer, true);
-  assert.equal(pendingSays[1].answer, true);
-  assert.equal(pendingSays[1].id, "e99");
 });
 

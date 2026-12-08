@@ -17,9 +17,11 @@ collieApp.register(function* (shared) {
     const v = window.visualViewport;
     const root = document.documentElement.style;
     // Chats and terminals that were showing their latest lines keep showing them as the keyboard takes space.
-    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !selectingIn(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
+    const optLinked = (el) => el.matches("#v-collie > .viewer") && typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
+    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
     root.setProperty("--vh", (v ? v.height : innerHeight) + "px");
     pinned.forEach((el) => { el.scrollTop = el.scrollHeight; });
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.onViewportResize?.();
     root.setProperty("--vtop", (v ? Math.max(0, v.offsetTop) : 0) + "px");
     // iOS: the keyboard shrinks only the visual viewport (pinch zoom does too).
     const kb = !!v && v.scale < 1.05 && innerHeight - v.height > 120;
@@ -46,6 +48,11 @@ collieApp.register(function* (shared) {
       el._pinTop = top;
       const isCollie = el.matches("#v-collie > .viewer");
       if (selectingIn(el) || !(was > 0 && r.height > 0)) continue;
+      if (isCollie && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
+        if (r.height < was) shared.optCompose.ensureLinkedVisible("main");
+        continue;
+      }
+      if (isCollie && typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
       // Several shrinks can land in one frame, before the pin's scroll event:
       // judge "was at the bottom" against the old height too.
       const atBottom = !(isCollie && shared.jumpPinned) && (el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX);
@@ -248,6 +255,7 @@ collieApp.register(function* (shared) {
     (0, shared.replaceHash)(row.href);
     (0, shared.route)();
     if (row.src === "pane" && (0, shared.curMode)() !== "chat") (0, shared.setMode)("chat");
+    if (row.src === "collie" && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) shared.optCompose.unlink("share");
     const { form, node } = row.src === "collie" ? (0, shared.mainChatTarget)() : { form: shareForm(row), node: row.machine };
     const merged = await form._appendShare(text, files, node);
     const box = (0, shared.$)(".cbox", form);
