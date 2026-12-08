@@ -43,12 +43,12 @@
       ...(broken ? [["直连对照", "HTTP 200，用时 247 ms"]] : []),
     ], domain, broken ? { cause: "proxy-connect" } : {});
     return { at: ago(broken ? 12 : 0), ms: broken ? 10123 : 1520, checks: [
-      check("heartbeat", "ok", mac ? "38 ms" : "本机", [["方式", mac ? "Collie 隧道往返" : "Hub 在这台电脑上运行"]]),
+      check("heartbeat", "ok", mac ? "38 ms" : "本机", [["方式", mac ? "Duomu 隧道往返" : "Hub 在这台电脑上运行"]]),
       service("claude-api", "api.anthropic.com", 182), service("codex-api", "api.openai.com", 211),
       service("agy-api", "cloudcode-pa.googleapis.com", 254),
       check("proxy", broken ? "bad" : "ok", broken ? "端口无响应" : "端口可达", [
         ["来源", "HTTPS_PROXY / https_proxy、NO_PROXY / no_proxy"], ["地址", "127.0.0.1:7890"], ["端口", broken ? "TCP 连接失败" : "TCP 可连接"],
-      ], "Collie 进程的代理环境"),
+      ], "Duomu 进程的代理环境"),
       check("claude", "ok", "2.1.306", [["路径", "~/.local/bin/claude"], ["请求", "claude --version"]]),
       check("codex", "ok", "0.167.0", [["路径", "/opt/homebrew/bin/codex"], ["请求", "codex --version"]]),
       mac ? check("agy", "skip", "没装", [["结果", "找不到命令"]], "找不到命令") : check("agy", "ok", "1.5.16", [["路径", "~/.local/bin/agy"]]),
@@ -688,7 +688,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const botExt = {
     manifest: { manifest_version: 1, id: "lark-bot", name: "飞书机器人", label: "飞书机器人", version: "0.1.6",
       runtime: { command: "bin/lark-bot" }, market: { repo: "TaoSama/collie-extensions" },
-      description: "将飞书自建应用机器人接入 Collie，支持私聊、群提及、回复与私聊确认卡。",
+      description: "将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。",
       permissions: { network: ["open.feishu.cn", "accounts.feishu.net", "*.feishu.cn", "*.feishu.net", "*.feishucdn.com"] },
       contributes: { connector: { id: "lark-bot", login: "qr", capabilities: ["status", "login", "receive", "send", "bot_profile", "signup_avatar", "multi_bot"] } },
     },

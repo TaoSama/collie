@@ -446,5 +446,8 @@ test("shell brand titles use Duomu while assistant persona stays Collie", () => 
   assert.match(demoJs, /在 Duomu 里读过的同步为飞书已读/);
   assert.match(demoJs, /显示在 Duomu 的微信会话中/);
   assert.match(demoJs, /「已处理」只在 Duomu 保留 30 天/);
-  assert.doesNotMatch(demoJs, /把常用网页和 Collie 的页面|在 Collie 里读过的同步为|显示在 Collie 的微信会话中|只在 Collie 保留 30 天/);
+  assert.match(demoJs, /Duomu 隧道往返/);
+  assert.match(demoJs, /Duomu 进程的代理环境/);
+  assert.match(demoJs, /将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。/);
+  assert.doesNotMatch(demoJs, /把常用网页和 Collie 的页面|在 Collie 里读过的同步为|显示在 Collie 的微信会话中|只在 Collie 保留 30 天|Collie 隧道往返|Collie 进程的代理环境|将飞书自建应用机器人接入 Collie/);
 });

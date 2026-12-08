@@ -146,7 +146,7 @@ func probeDiagnosticHTTP(req *http.Request, proxy *url.URL, auth bool, limit tim
 }
 
 func diagnosticProxyCheck(ctx context.Context, targets []diagnosticTarget) diagnosticCheck {
-	check := diagnosticCheck{ID: "proxy", State: "skip", Value: "直连", Sub: "Collie 进程的代理环境"}
+	check := diagnosticCheck{ID: "proxy", State: "skip", Value: "直连", Sub: "Duomu 进程的代理环境"}
 	check.Evidence = [][2]string{{"来源", "HTTPS_PROXY / https_proxy、NO_PROXY / no_proxy"}}
 	addresses := map[string]bool{}
 	var authRequired bool

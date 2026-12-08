@@ -89,7 +89,7 @@ func (s *Server) runDiagnostics(w http.ResponseWriter, r *http.Request) {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusNotFound {
-			machineReportError(w, 409, "这台电脑的 Collie 还不会自检", "old_node")
+			machineReportError(w, 409, "这台电脑的 Duomu 还不会自检", "old_node")
 			return
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -97,7 +97,7 @@ func (s *Server) runDiagnostics(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		heartbeat.Value = fmt.Sprintf("%d ms", time.Since(start).Milliseconds())
-		heartbeat.Evidence = [][2]string{{"方式", "Collie 隧道往返"}, {"最近一次", time.Now().Format(time.RFC3339)}}
+		heartbeat.Evidence = [][2]string{{"方式", "Duomu 隧道往返"}, {"最近一次", time.Now().Format(time.RFC3339)}}
 		remote = json.NewDecoder(resp.Body)
 	}
 
