@@ -190,6 +190,10 @@ func cloneDeliveryReceipt(r *deliveryReceipt) *deliveryReceipt {
 	cp.Submitted = cloneTimePtr(r.Submitted)
 	cp.Confirmed = cloneTimePtr(r.Confirmed)
 	cp.Finished = cloneTimePtr(r.Finished)
+	if r.Baseline != nil {
+		b := *r.Baseline
+		cp.Baseline = &b
+	}
 	return &cp
 }
 
@@ -262,6 +266,10 @@ func cloneTrigger(t *Trigger) *Trigger {
 				rb := *v.ReadBack
 				rb.Submitted = cloneTimePtr(v.ReadBack.Submitted)
 				v.ReadBack = &rb
+			}
+			if v.Baseline != nil {
+				b := *v.Baseline
+				v.Baseline = &b
 			}
 			tc.Deliveries[k] = v
 		}

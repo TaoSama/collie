@@ -36,6 +36,16 @@ type deliveryAttempt struct {
 	At           time.Time         `json:"at"`
 	SessionStart bool              `json:"session_start,omitempty"`
 	ReadBack     *deliveryReadBack `json:"read_back,omitempty"`
+	Baseline     *deliveryBaseline `json:"baseline,omitempty"`
+}
+
+// deliveryBaseline records the pre-submit terminal and log state for a retry
+// that reuses an earlier trigger ID, so read-back only confirms new evidence.
+type deliveryBaseline struct {
+	ScreenOK bool              `json:"screen_ok,omitempty"`
+	Seen     int               `json:"seen,omitempty"`
+	Log      promptEventCursor `json:"log,omitempty"`
+	LogOK    bool              `json:"log_ok,omitempty"`
 }
 
 type deliveryReadBack struct {

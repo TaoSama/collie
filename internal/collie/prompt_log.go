@@ -44,15 +44,19 @@ func (s *Server) promptLogPath(ctx context.Context, pane string) string {
 	if err != nil || json.Unmarshal(raw, &info) != nil {
 		return ""
 	}
-	if externalKinds[deref(info.Agent.Agent)] == "agy" {
+	return s.promptLogPathFor(ctx, pane, info.Agent)
+}
+
+func (s *Server) promptLogPathFor(ctx context.Context, pane string, agent agentDetail) string {
+	if externalKinds[deref(agent.Agent)] == "agy" {
 		var kind, value string
-		if session := info.Agent.Session; session != nil {
+		if session := agent.Session; session != nil {
 			kind, value = session.Kind, session.Value
 		}
-		path, _ := s.agyPaneSession(ctx, pane, deref(info.Agent.Cwd), kind, value)
+		path, _ := s.agyPaneSession(ctx, pane, deref(agent.Cwd), kind, value)
 		return transcriptPath(path, "agy")
 	}
-	tr := s.transcriptFor("logged:"+pane, pane, info.Agent, map[string]*transcript{})
+	tr := s.transcriptFor("logged:"+pane, pane, agent, map[string]*transcript{})
 	if tr == nil {
 		return ""
 	}

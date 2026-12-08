@@ -2,7 +2,6 @@ package collie
 
 import (
 	"context"
-	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -32,7 +31,7 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 		r := *next.Receipt
 		r.Confirmed = &now
 		if late {
-			r.State, r.Reason, r.Retry = "delivered", "", false
+			r.State, r.Reason, r.Retry, r.Baseline = "delivered", "", false, nil
 			if next.Source != "chat" {
 				r.State = "in_session"
 			}
@@ -132,6 +131,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 	var checks []check
 	idsByPane := map[string][]string{}
 	marks := map[string]promptEventCursor{}
+	baselinesByPane := map[string]map[string]*deliveryBaseline{}
 	sp.mu.Lock()
 	if now.Before(sp.receiptReconcileAt) {
 		sp.mu.Unlock()
@@ -152,6 +152,13 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 			checks = append(checks, check{t, r, a.Kind})
 			idsByPane[a.Pane] = append(idsByPane[a.Pane], t.ID)
 			marks[t.ID] = sp.receiptEventMarks[t.ID]
+			if r.Baseline != nil {
+				if baselinesByPane[a.Pane] == nil {
+					baselinesByPane[a.Pane] = map[string]*deliveryBaseline{}
+				}
+				cp := *r.Baseline
+				baselinesByPane[a.Pane][t.ID] = &cp
+			}
 			if t.ID == sp.receiptReconcileAfter {
 				start++
 			}
@@ -170,97 +177,23 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		pane, id := c.receipt.PaneID, c.trigger.ID
 		evidence, read := byPane[pane]
 		if !read {
-			evidence = sp.readReceiptEvidence(ctx, pane, c.kind, idsByPane[pane], marks)
+			evidence = sp.readReceiptEvidence(ctx, pane, c.kind, idsByPane[pane], marks, baselinesByPane[pane])
 			byPane[pane] = evidence
 		}
-		found := sp.receiptFound(ctx, pane, id, evidence)
+		found := sp.receiptFound(ctx, pane, id, evidence, c.receipt.Baseline)
 		sp.mu.Lock()
 		sp.receiptReconcileAfter = id
 		if found {
 			if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
 				sp.confirmReceiptLocked(c.trigger, time.Now())
 			}
-		} else if evidence.mark.Generation != "" {
+		} else if cur := evidence.idMarks[id]; cur.Generation != "" {
+			marks[id] = cur
+		} else if evidence.mark.Generation != "" && (c.receipt.Baseline == nil || (c.receipt.Baseline.LogOK && c.receipt.Baseline.Log.Generation == "")) {
 			marks[id] = evidence.mark
 		}
 		sp.mu.Unlock()
 	}
-}
-
-type receiptEvidence struct {
-	screen   string
-	screenOK bool
-	found    map[string]bool
-	mark     promptEventCursor
-	legacy   bool
-}
-
-func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids []string, marks map[string]promptEventCursor) receiptEvidence {
-	text, screenOK, logAllowed := sp.receiptScreen(ctx, pane)
-	found := make(map[string]bool, len(ids))
-	var missing []string
-	for _, id := range ids {
-		if receiptOnScreen(text, kind, id) {
-			found[id] = true
-		} else {
-			missing = append(missing, id)
-		}
-	}
-	if !logAllowed || len(missing) == 0 {
-		return receiptEvidence{screen: text, screenOK: screenOK, found: found}
-	}
-
-	// All requested IDs must have covered the prefix before the shared mark.
-	mark := marks[missing[0]]
-	for _, id := range missing[1:] {
-		prev := marks[id]
-		if prev.Generation != mark.Generation {
-			mark = promptEventCursor{}
-			break
-		}
-		mark.Offset = min(mark.Offset, prev.Offset)
-	}
-	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
-	defer cancel()
-	result := sp.s.promptEvents(ctx, pane, missing, mark)
-	for _, id := range result.Found {
-		found[id] = true
-	}
-	return receiptEvidence{
-		screen: text, screenOK: screenOK, found: found,
-		mark: result.Cursor, legacy: result.Found == nil,
-	}
-}
-
-func receiptProbe(id string) string { return "#" + id + " · " }
-
-func receiptOnScreen(text, kind, id string) bool {
-	look := screenPrompt(text, receiptProbe(id), kind)
-	return look.seen > 0 && look.typed == 0
-}
-
-// A pane which has closed can no longer give evidence for the receipt.
-func (sp *Super) receiptScreen(ctx context.Context, pane string) (text string, screenOK, logAllowed bool) {
-	readCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines)
-	if err == nil {
-		return res.Text, true, true
-	}
-	var he *HerdrError
-	return "", false, !errors.As(err, &he) || he.Code != "pane_not_found"
-}
-
-func (sp *Super) receiptFound(ctx context.Context, pane, id string, evidence receiptEvidence) bool {
-	return evidence.found[id] || evidence.legacy && ctx.Err() == nil && sp.inLog(ctx, pane, "\n"+receiptProbe(id))
-}
-
-func (sp *Super) retryingDeliveryLocked(target string, t *Trigger) bool {
-	if target == routerName {
-		return sp.routerTurn != nil && slices.Contains(sp.routerTurn.Rejected, t.ID)
-	}
-	w := sp.st.Workers[target]
-	return w != nil && w.RetryBrief == t.ID
 }
 
 func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, reason string, submitted *time.Time) bool {
@@ -332,6 +265,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 	type item struct {
 		trigger  *Trigger
 		readBack *deliveryReadBack
+		baseline *deliveryBaseline
 	}
 	pending := map[string]map[batchKey][]item{}
 	sp.mu.Lock()
@@ -344,7 +278,8 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					pending[attempt.Pane] = batches
 				}
 				key := batchKey{target, attempt.At}
-				batches[key] = append(batches[key], item{t, attempt.ReadBack})
+				baseline := sp.effectiveDeliveryBaselineLocked(target, t, attempt)
+				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline})
 			}
 		}
 	}
@@ -434,16 +369,21 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		checks.Go(func() {
 			var ids []string
 			var kind string
+			baselines := map[string]*deliveryBaseline{}
 			for key, items := range batches {
 				if a := live[key.target]; a.Pane == pane {
 					// The first event is the probe for the original prompt payload.
-					ids = append(ids, items[0].trigger.ID)
+					id := items[0].trigger.ID
+					ids = append(ids, id)
 					kind = a.Kind
+					if items[0].baseline != nil {
+						baselines[id] = items[0].baseline
+					}
 				}
 			}
 			var evidence receiptEvidence
 			if len(ids) != 0 {
-				evidence = sp.readReceiptEvidence(ctx, pane, kind, ids, nil)
+				evidence = sp.readReceiptEvidence(ctx, pane, kind, ids, nil, baselines)
 			}
 			for key, items := range batches {
 				id := items[0].trigger.ID
@@ -472,10 +412,10 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					waiting = !look.probeTyped &&
 						(readBack.Reason != promptTyped.why() || evidence.screenOK && look.typed == 0)
 				}
-				if evidence.legacy && !evidence.found[id] {
+				if evidence.legacy && items[0].baseline == nil && !evidence.found[id] {
 					// Older nodes still look up each payload independently.
 					checks.Go(func() {
-						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence), waiting)
+						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence, items[0].baseline), waiting)
 					})
 				} else {
 					settle(key.target, items, evidence.found[id], waiting)

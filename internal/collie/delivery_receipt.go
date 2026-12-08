@@ -25,8 +25,9 @@ type deliveryReceipt struct {
 	Submitted  *time.Time `json:"submitted,omitempty"`
 	Confirmed  *time.Time `json:"confirmed,omitempty"`
 	Finished   *time.Time `json:"finished,omitempty"`
-	Retry      bool       `json:"retry,omitempty"`
-	RoutedBack bool       `json:"routed_back,omitempty"`
+	Retry      bool              `json:"retry,omitempty"`
+	RoutedBack bool              `json:"routed_back,omitempty"`
+	Baseline   *deliveryBaseline `json:"baseline,omitempty"`
 }
 
 func receiptTime() *time.Time {
@@ -63,6 +64,7 @@ func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachin
 	if t.Receipt != nil {
 		r = *cloneDeliveryReceipt(t.Receipt)
 	}
+	r.Baseline = nil
 	received := t.At
 	r.Received, r.TriggerID = &received, t.ID
 	if r.Target == routerName && t.Status == "queued" && len(t.Deliveries) == 0 {

@@ -12,7 +12,7 @@ import (
 
 // The terminal cannot take part in the SQLite transaction. Record the pane
 // first so a restart in between can look for the event before acting on it.
-func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessionStart bool) bool {
+func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessionStart bool, baseline ...*deliveryBaseline) bool {
 	if target == routerName && !sp.routerDeliveryReadyLocked(pane, list[0]) {
 		return false
 	}
@@ -65,6 +65,10 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 		}
 	}
 	attempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
+	if len(baseline) > 0 && baseline[0] != nil {
+		cp := *baseline[0]
+		attempt.Baseline = &cp
+	}
 	return sp.updateDeliveryStateLocked(list, nil, worker, nil, func(t *Trigger) {
 		if t.Deliveries == nil {
 			t.Deliveries = map[string]deliveryAttempt{}
@@ -153,7 +157,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 					r.Confirmed = evidence[0].Confirmed
 				}
 			}
-			r.Reason, r.Retry = "", false
+			r.Reason, r.Retry, r.Baseline = "", false, nil
 			switch {
 			case r.Confirmed != nil && t.Source != "chat":
 				r.State = "in_session"
@@ -161,6 +165,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 				r.State = "delivered"
 			default:
 				r.State, r.Reason = "unknown", failure
+				r.Baseline = sp.effectiveDeliveryBaselineLocked(target, t, attempt)
 			}
 			t.Receipt = &r
 		}
