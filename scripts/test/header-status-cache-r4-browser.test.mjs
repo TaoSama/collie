@@ -251,3 +251,90 @@ test("Browser R4 P1-2 cold load on plain LAN HTTP re-enumerates vanished key and
     await srv.close();
   }
 });
+
+test("Browser R5 snapshot key enumeration never calls Storage.key(i) and survives concurrent pref-padded replacement on plain LAN HTTP", { skip: !canRunBrowser || !!endpoint }, async () => {
+  let serveFresh = false;
+  const pendingRes = [];
+  const srv = await startFixtureServer((_req, res) => {
+    if (serveFresh) {
+      serveFresh = false;
+      res.writeHead(200, { "Content-Type": MIME.json });
+      res.end(JSON.stringify({ slots: [makeSlot(86)] }));
+      return;
+    }
+    pendingRes.push(res);
+  });
+  let close = async () => {};
+  try {
+    const opened = await openBrowser([
+      "--no-proxy-server",
+      "--host-resolver-rules=MAP lan.collie.test 127.0.0.1",
+    ]);
+    const browser = opened.browser; close = opened.close;
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+    const errors = [];
+    const tabA = await ctx.newPage();
+    tabA.on("pageerror", (e) => errors.push(e.stack || e.message));
+    const cdpA = await ctx.newCDPSession(tabA);
+    await cdpA.send("Debugger.enable");
+
+    const seedTs = Date.now() - 60_000;
+    await tabA.addInitScript(({ ts, slot }) => {
+      localStorage.setItem("collie.last", JSON.stringify("p0"));
+      localStorage.setItem("collie.test-pref-0", JSON.stringify("a"));
+      localStorage.setItem("collie.test-pref-1", JSON.stringify("b"));
+      localStorage.setItem("collie.test-pref-2", JSON.stringify("c"));
+      localStorage.setItem("collie.header-status-auth-gen", JSON.stringify("gen-r5"));
+      localStorage.setItem("collie.header-status-cache.old-82", JSON.stringify({ v: 2, authGen: "gen-r5", savedAt: ts, slot }));
+
+      window.__storageKeyCalls = 0;
+      const origKey = Storage.prototype.key;
+      Storage.prototype.key = function (i) {
+        window.__storageKeyCalls++;
+        return origKey.call(this, i);
+      };
+
+      // Pause Tab A immediately after Object.keys(localStorage) snapshot returns the cache key.
+      const origKeys = Object.keys;
+      let armed = true;
+      Object.keys = function (obj) {
+        const res = origKeys.call(this, obj);
+        if (armed && obj === localStorage && res.includes("collie.header-status-cache.old-82")) {
+          armed = false;
+          debugger;
+        }
+        return res;
+      };
+    }, { ts: seedTs, slot: makeSlot(82) });
+
+    const paused = new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error("Tab A did not pause after Object.keys(localStorage) snapshot")), 10_000);
+      cdpA.once("Debugger.paused", () => { clearTimeout(t); res(); });
+    });
+    const gotoA = tabA.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await Promise.race([paused, gotoA.catch((e) => { throw e; }).then(() => paused)]);
+
+    // While Tab A is frozen right after taking its key snapshot, Tab B replaces old-82 with 86%.
+    const tabB = await ctx.newPage();
+    tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
+    serveFresh = true;
+    await tabB.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    const envB = await tabB.evaluate(() => ({ secure: window.isSecureContext, locks: typeof navigator.locks }));
+    assert.equal(envB.secure, false);
+    assert.equal(envB.locks, "undefined");
+    await tabB.waitForFunction(() => localStorage.getItem("collie.header-status-cache.old-82") === null
+      && Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache.") && (localStorage.getItem(k) || "").includes("86%")));
+
+    // Resume Tab A: detects vanished old-82 from snapshot, takes fresh snapshot, hydrates 86% with zero Storage.key() calls!
+    await cdpA.send("Debugger.resume");
+    await gotoA;
+    await tabA.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("86%"));
+    assert.equal(await tabA.evaluate(() => window.__storageKeyCalls), 0, "must not use live Storage.key(i) enumeration");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  } finally {
+    for (const r of pendingRes) try { r.end(); } catch {}
+    await close();
+    await srv.close();
+  }
+});
