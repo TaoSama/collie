@@ -57,7 +57,7 @@ type Worker struct {
 	CompletionSeq    uint64 `json:"completion_seq,omitempty"`
 	// LarkRequestTrigger anchors reports from a worker dispatched for a Feishu request.
 	LarkRequestTrigger string `json:"lark_request_trigger,omitempty"`
-	// Topic is the topic it was spawned under while topics were on (topics.go).
+	// Topic is the topic it was spawned under (topics.go).
 	Topic string `json:"topic,omitempty"`
 	// Conv is the extension conversation it answers ("" for other workers):
 	// each turn's last message goes back there instead of to the Router.

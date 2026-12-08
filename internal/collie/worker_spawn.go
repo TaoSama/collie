@@ -53,7 +53,7 @@ type SpawnSpec struct {
 	Conv               string // extension conversation whose first request is already queued
 	Restricted         bool
 	BotAgentLaunch     string
-	Topic              string // used while topics are on
+	Topic              string
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {

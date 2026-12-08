@@ -13,12 +13,16 @@ const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchPa
 for (const file of ["icons.js", "tasks.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
 const { collieTasks: tasks, collieTopics: T } = ctx.window;
 
-test("task tabs: 目标 comes before 进行中 and 今日完成", () => {
+test("task tabs: 目标 always comes before 进行中 and 今日完成 (no off-state fallback)", () => {
   const html = tasks.tabsHTML("active", 6, 2, { count: 9, html: "" });
   const labels = [...html.matchAll(/data-task-tab="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(labels, [["goals", "目标 9"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
   assert.match(html, /id="tp-tab-active"[^>]*aria-selected="true"/);
   assert.match(html, /id="tp-tab-goals"[^>]*aria-selected="false"/);
+  const noCount = tasks.tabsHTML("active", 6, 2);
+  const noCountLabels = [...noCount.matchAll(/data-task-tab="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(noCountLabels, [["goals", "目标"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
+  assert.doesNotMatch(readWeb("app-task-panel.js"), /!goals\s*&&\s*taskTab\s*===\s*"goals"/);
 });
 
 const OKR = `# 目标

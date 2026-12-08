@@ -155,30 +155,56 @@ func topicsAPI(t *testing.T, sp *Super) func(method, path string, body any) *htt
 	}
 }
 
-// Old saved settings containing "topics_goals": false are ignored and topics/goals stay on.
+// Old persisted SQLite settings with "topics_goals": false load cleanly with
+// topics and goals always on, and snapshots still advertise "topics_goals":true
+// so already-open pre-upgrade browser tabs keep topics/goals until refreshed.
 func TestTopicsLegacyFalseSettingStaysOn(t *testing.T) {
 	sp := topicsTestSuper(t)
-	call := topicsAPI(t, sp)
-	var st Settings
-	if err := json.Unmarshal([]byte(`{"router_kind":"claude","topics_goals":false}`), &st); err != nil {
+	giveTopics(sp)
+	sp.mu.Lock()
+	if err := saveState(sp.db, sp.st, nil); err != nil {
+		sp.mu.Unlock()
 		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+	if _, err := sp.db.Exec(`INSERT INTO kv(k,v) VALUES('settings','{"router_kind":"claude","worker_kind":"claude","topics_goals":false}') ON CONFLICT(k) DO UPDATE SET v=excluded.v`); err != nil {
+		t.Fatal(err)
+	}
+	sp = reopenRouterHub(t, sp)
+	call := topicsAPI(t, sp)
+
+	if strings.Contains(call("GET", "/api/super/settings", nil).Body.String(), `"topics_goals"`) {
+		t.Fatal("settings still expose topics_goals after loading legacy false setting")
 	}
 	if res := call("POST", "/api/super/settings", map[string]any{"settings": map[string]any{"router_kind": "claude", "topics_goals": false}}); res.Code != http.StatusOK {
 		t.Fatalf("settings: %d %s", res.Code, res.Body)
 	}
 	if strings.Contains(call("GET", "/api/super/settings", nil).Body.String(), `"topics_goals"`) {
-		t.Fatal("settings still expose topics_goals")
+		t.Fatal("settings still expose topics_goals after legacy POST")
 	}
-	giveTopics(sp)
-	if v := sp.s.superState(context.Background()); len(v.Topics) == 0 {
-		t.Fatal("snapshot dropped topics")
+	v := sp.s.superState(context.Background())
+	if !v.TopicsGoals || len(v.Topics) == 0 {
+		t.Fatalf("snapshot after legacy false upgrade: topics_goals=%v topics=%v", v.TopicsGoals, v.Topics)
 	}
-	if res := call("GET", "/api/super/topic?name=话题目标", nil); res.Code != http.StatusOK {
+	if res := call("GET", "/api/super", nil); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"topics_goals":true`) {
+		t.Fatalf("GET /api/super missing topics_goals:true for pre-upgrade tabs: %d %s", res.Code, res.Body)
+	}
+	if res := call("GET", "/api/super/topic?name=话题目标", nil); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "帮我把话题和目标做出来") {
 		t.Fatalf("topic read: %d %s", res.Code, res.Body)
 	}
 	if res := call("GET", "/api/super/memory?area=goals", nil); res.Code != http.StatusOK {
 		t.Fatalf("goals read: %d %s", res.Code, res.Body)
 	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	manual, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustInclude(t, string(manual), "spawn --topic", "memory/okr.md")
+	dream := sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
+	mustInclude(t, dream, "Goals. If memory/okr.md exists")
 }
 
 func TestTopicsFollowRepliesWorkersAndQuotes(t *testing.T) {
@@ -250,8 +276,8 @@ func TestTopicsEmptyAndReadAPI(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(sp.memDir(), "messages.md")); strings.Contains(string(b), "Active topics") {
 		t.Fatal("no topics, yet an active topics line")
 	}
-	if v := sp.s.superState(context.Background()); v.Topics != nil {
-		t.Fatalf("empty snapshot: %v", v.Topics)
+	if v := sp.s.superState(context.Background()); !v.TopicsGoals || v.Topics != nil {
+		t.Fatalf("empty snapshot: topics_goals=%v topics=%v", v.TopicsGoals, v.Topics)
 	}
 	res := call("GET", "/api/super/topic?name=无", nil)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"entries":[]`) {
