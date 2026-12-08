@@ -36,14 +36,24 @@ func apnsSafeAlertBody(n pushNote, privacy bool) string {
 }
 
 func (ap *apnsPush) deliverAlert(ctx context.Context, reg apnsReg, n pushNote) error {
+	return ap.deliverAlertWithForce(ctx, reg, n, false)
+}
+
+func (ap *apnsPush) deliverAlertWithForce(ctx context.Context, reg apnsReg, n pushNote, force bool) error {
 	if !ap.enabled() || reg.DeviceToken == "" {
 		return errors.New("apns device token unavailable")
 	}
+	cur, dctx, done, err := ap.beginAlertDelivery(ctx, reg.ID, reg.DeviceToken, force)
+	if err != nil {
+		return err
+	}
+	defer done()
+
 	title := n.Title
 	if title == "" {
 		title = pushTitle
 	}
-	body := apnsSafeAlertBody(n, reg.PrivacyLockscreen)
+	body := apnsSafeAlertBody(n, cur.PrivacyLockscreen)
 	collapseID := ""
 	if n.Tag != "" {
 		collapseID = pushTopic(n.Tag)
@@ -59,9 +69,9 @@ func (ap *apnsPush) deliverAlert(ctx context.Context, reg apnsReg, n pushNote) e
 		interruption = "time-sensitive"
 	}
 	req := apns.RelayRequest{
-		Token:       reg.DeviceToken,
-		Environment: reg.Environment,
-		BundleID:    reg.BundleID,
+		Token:       cur.DeviceToken,
+		Environment: cur.Environment,
+		BundleID:    cur.BundleID,
 		PushType:    apns.PushTypeAlert,
 		CollapseID:  collapseID,
 		Priority:    10,
@@ -78,11 +88,14 @@ func (ap *apnsPush) deliverAlert(ctx context.Context, reg apnsReg, n pushNote) e
 			Sound:             "default",
 		},
 	}
-	res, err := ap.sendEnvelope(ctx, req)
-	ap.recordResult(reg.ID, res.Status, err)
+	res, err := ap.sendEnvelope(dctx, req)
+	if err != nil && ctx.Err() == nil && dctx.Err() != nil && ap.get(cur.ID) == nil {
+		return errAPNSRevoked
+	}
+	ap.recordResult(cur.ID, res.Status, err)
 	if res.Unregister {
-		log.Printf("apns: device %s alert token gone (%d %s), pruning", reg.ID, res.Status, res.Reason)
-		ap.clearInvalidToken(reg.ID, "device", reg.DeviceToken)
+		log.Printf("apns: device %s alert token gone (%d %s), pruning", apnsLogID(cur.ID), res.Status, res.Reason)
+		ap.clearInvalidToken(cur.ID, "device", cur.DeviceToken)
 	}
 	return err
 }
@@ -94,7 +107,7 @@ func (ap *apnsPush) broadcastAlerts(ctx context.Context, notes []pushNote) {
 	ap.mu.Lock()
 	regs := make([]apnsReg, 0, len(ap.regs))
 	for _, r := range ap.regs {
-		if r.AlertsEnabled && r.DeviceToken != "" {
+		if r.AlertsEnabled && r.DeviceToken != "" && ap.isRegActiveLocked(r) {
 			regs = append(regs, *r)
 		}
 	}
@@ -112,7 +125,10 @@ func (ap *apnsPush) broadcastAlerts(ctx context.Context, notes []pushNote) {
 				err := ap.deliverAlert(dctx, r, n)
 				cancel()
 				if err != nil {
-					log.Printf("apns alert to %s: %v", r.ID, apns.RedactTokens(err.Error()))
+					if errors.Is(err, errAPNSRevoked) {
+						return
+					}
+					log.Printf("apns alert to %s: %v", apnsLogID(r.ID), apns.RedactTokens(err.Error()))
 					cur := ap.get(r.ID)
 					if cur == nil || cur.DeviceToken == "" {
 						return
@@ -125,24 +141,35 @@ func (ap *apnsPush) broadcastAlerts(ctx context.Context, notes []pushNote) {
 }
 
 func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.LiveEvent, state apns.LiveState, startAlert *apns.AlertData) (apns.RelayResponse, error) {
+	return ap.deliverLiveWithForce(ctx, reg, event, state, startAlert, false)
+}
+
+func (ap *apnsPush) deliverLiveWithForce(ctx context.Context, reg apnsReg, event apns.LiveEvent, state apns.LiveState, startAlert *apns.AlertData, force bool) (apns.RelayResponse, error) {
 	if !ap.enabled() {
 		return apns.RelayResponse{Status: 503, Error: "apns disabled"}, errors.New("apns disabled")
 	}
-	var tok, tokKind string
+	var expectedTok, tokKind string
 	switch event {
 	case apns.LiveEventStart:
-		tok, tokKind = reg.ActivityPushToStartToken, "start"
+		expectedTok, tokKind = reg.ActivityPushToStartToken, "start"
 	case apns.LiveEventUpdate, apns.LiveEventEnd:
-		tok, tokKind = reg.ActivityUpdateToken, "update"
+		expectedTok, tokKind = reg.ActivityUpdateToken, "update"
 	default:
 		return apns.RelayResponse{Status: 400, Error: "unknown live event"}, fmt.Errorf("unknown live event %q", event)
 	}
-	if tok == "" {
+	if expectedTok == "" {
 		return apns.RelayResponse{Status: 400, Error: "missing live activity token"}, errors.New("missing live activity token")
 	}
+	cur, dctx, done, err := ap.beginLiveDelivery(ctx, reg.ID, event, expectedTok, state.Kind, force)
+	if err != nil {
+		return apns.RelayResponse{Status: 410, Error: err.Error()}, err
+	}
+	defer done()
+
+	tok := expectedTok
 	now := ap.now()
 	payloadState := state
-	if reg.PrivacyLockscreen {
+	if cur.PrivacyLockscreen {
 		payloadState.Privacy = true
 		payloadState.Title = ""
 		payloadState.Summary = ""
@@ -160,11 +187,20 @@ func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.Liv
 	case apns.LiveEventStart:
 		live.StaleDate = now.Add(apnsLiveFreshness).Unix()
 		live.AttributesType = apns.DefaultAttributesType
-		live.Attributes = map[string]any{"source": "duomu"}
+		attrs := map[string]any{"source": "duomu"}
+		if !cur.PrivacyLockscreen {
+			if cur.HubOrigin != "" {
+				attrs["hub_origin"] = cur.HubOrigin
+			}
+			if cur.Device != "" {
+				attrs["device_id"] = cur.Device
+			}
+		}
+		live.Attributes = attrs
 		live.RelevanceScore = liveRelevanceScore(payloadState.Kind)
 		if startAlert != nil {
 			a := *startAlert
-			if reg.PrivacyLockscreen {
+			if cur.PrivacyLockscreen {
 				a.Body = "打开 Duomu 查看最新实况"
 			}
 			alert = &a
@@ -178,20 +214,23 @@ func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.Liv
 
 	req := apns.RelayRequest{
 		Token:       tok,
-		Environment: reg.Environment,
-		BundleID:    reg.BundleID,
+		Environment: cur.Environment,
+		BundleID:    cur.BundleID,
 		PushType:    apns.PushTypeLiveActivity,
 		Priority:    10,
 		Alert:       alert,
 		Live:        live,
 	}
-	res, err := ap.sendEnvelope(ctx, req)
-	ap.recordResult(reg.ID, res.Status, err)
+	res, err := ap.sendEnvelope(dctx, req)
+	if err != nil && ctx.Err() == nil && dctx.Err() != nil && ap.get(cur.ID) == nil {
+		return apns.RelayResponse{Status: 410, Error: errAPNSRevoked.Error()}, errAPNSRevoked
+	}
+	ap.recordResult(cur.ID, res.Status, err)
 	if res.Unregister {
-		log.Printf("apns: device %s live %s token gone (%d %s), pruning", reg.ID, tokKind, res.Status, res.Reason)
-		ap.clearInvalidToken(reg.ID, tokKind, tok)
+		log.Printf("apns: device %s live %s token gone (%d %s), pruning", apnsLogID(cur.ID), tokKind, res.Status, res.Reason)
+		ap.clearInvalidToken(cur.ID, tokKind, tok)
 	} else if err == nil && event == apns.LiveEventEnd {
-		ap.clearInvalidToken(reg.ID, "update", tok)
+		ap.clearInvalidToken(cur.ID, "update", tok)
 	}
 	return res, err
 }
@@ -212,10 +251,14 @@ func liveRelevanceScore(kind string) float64 {
 }
 
 func liveStateSignature(s apns.LiveState) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%d|%d|%d|%d|%d|%d/%d|%s|%t",
+	prog := "-/-"
+	if s.ProgressCompleted != nil && s.ProgressTotal != nil && *s.ProgressTotal > 0 {
+		prog = fmt.Sprintf("%d/%d", *s.ProgressCompleted, *s.ProgressTotal)
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%d|%d|%d|%d|%d|%s|%s|%t",
 		s.Kind, s.Title, s.Summary, s.Route,
 		s.Decisions, s.Sessions, s.Anomalies, s.Running, s.Completed,
-		s.ProgressCompleted, s.ProgressTotal, s.DecisionID, s.CanAcknowledge)
+		prog, s.DecisionID, s.CanAcknowledge)
 }
 
 func liveDeviceSignature(s apns.LiveState, r apnsReg) string {
@@ -223,7 +266,7 @@ func liveDeviceSignature(s apns.LiveState, r apnsReg) string {
 	if tok == "" {
 		tok = r.ActivityPushToStartToken
 	}
-	return fmt.Sprintf("%s|priv=%t|tok=%s", liveStateSignature(s), r.PrivacyLockscreen, tok)
+	return fmt.Sprintf("%s|priv=%t|run=%t|hub=%s|tok=%s", liveStateSignature(s), r.PrivacyLockscreen, r.liveRunningEnabled(), r.HubOrigin, tok)
 }
 
 type workerLiveSnap struct {
@@ -492,8 +535,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		UpdatedAt: now.Unix(),
 	}
 	if hasActiveProg {
-		state.ProgressCompleted = activeProg.completed
-		state.ProgressTotal = activeProg.total
+		state.SetProgress(activeProg.completed, activeProg.total)
 	}
 
 	switch {
@@ -548,8 +590,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		state.Summary = fmt.Sprintf("任务异常（%s）", top.reason)
 		state.Route = top.route
 		if top.progTotal > 0 {
-			state.ProgressCompleted = top.progDone
-			state.ProgressTotal = top.progTotal
+			state.SetProgress(top.progDone, top.progTotal)
 		}
 
 	case state.Running > 0:
@@ -575,6 +616,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 type liveDeliveryPlan struct {
 	reg       apnsReg
 	event     apns.LiveEvent
+	state     apns.LiveState
 	deviceSig string
 }
 
@@ -592,9 +634,27 @@ func apnsRetryBackoff(failCount int) time.Duration {
 	return d
 }
 
+func liveStateForDevice(state apns.LiveState, r apnsReg) (apns.LiveState, bool) {
+	if state.Kind == "running" && !r.liveRunningEnabled() {
+		return apns.LiveState{
+			Kind:              "idle",
+			Decisions:         state.Decisions,
+			Sessions:          state.Sessions,
+			Anomalies:         state.Anomalies,
+			Running:           state.Running,
+			Completed:         state.Completed,
+			ProgressCompleted: state.ProgressCompleted,
+			ProgressTotal:     state.ProgressTotal,
+			UpdatedAt:         state.UpdatedAt,
+		}, false
+	}
+	return state, state.Kind != "idle"
+}
+
 // syncAPNSLiveActivity reconciles per-device ActivityKit Live Activities
-// (start / update / end), handling newly registered devices, transient retry
-// backoff, idle end recovery after restart, 5m freshness refresh, and 8h cap renewal.
+// (start / update / end), handling newly registered devices, per-device
+// live_running_enabled preferences, transient retry backoff, idle end recovery
+// after restart, 5m freshness refresh, and 8h cap renewal.
 func (sp *Super) syncAPNSLiveActivity() {
 	if sp == nil || !sp.apns.hasLiveActivity() {
 		return
@@ -602,8 +662,6 @@ func (sp *Super) syncAPNSLiveActivity() {
 	ap := sp.apns
 	now := ap.now()
 	state := sp.buildAPNSLiveState(now)
-	active := state.Kind != "idle"
-	urgent := state.Kind == "decision" || state.Kind == "session" || state.Kind == "anomaly"
 
 	ap.mu.Lock()
 	if ap.liveSyncing {
@@ -615,24 +673,30 @@ func (sp *Super) syncAPNSLiveActivity() {
 		if !r.LiveActivityEnabled || (r.ActivityUpdateToken == "" && r.ActivityPushToStartToken == "") {
 			continue
 		}
+		if !ap.isRegActiveLocked(r) {
+			ap.deleteLocked(r.ID)
+			continue
+		}
 		st := ap.deviceLive[r.ID]
 		if st != nil && !st.retryAfter.IsZero() && now.Before(st.retryAfter) {
 			continue
 		}
-		devSig := liveDeviceSignature(state, *r)
+		devState, devActive := liveStateForDevice(state, *r)
+		devUrgent := devState.Kind == "decision" || devState.Kind == "session" || devState.Kind == "anomaly"
+		devSig := liveDeviceSignature(devState, *r)
 
 		switch {
-		case !active:
+		case !devActive:
 			// Always retire any registered active Live Activity when Hub is idle
-			// (including after a Hub restart where in-memory history was empty).
+			// for this device (including after restart or when live_running_enabled=false).
 			if r.ActivityUpdateToken != "" {
-				plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventEnd, deviceSig: devSig})
+				plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventEnd, state: devState, deviceSig: devSig})
 			}
 
 		case r.ActivityUpdateToken != "":
 			// Before Apple's 8-hour hard limit, cleanly end and let push-to-start renew.
 			if r.ActivityPushToStartToken != "" && !r.ActivityStartedAt.IsZero() && now.Sub(r.ActivityStartedAt) >= apnsLiveMaxAge {
-				plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventEnd, deviceSig: devSig})
+				plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventEnd, state: devState, deviceSig: devSig})
 				continue
 			}
 			sameSig := st != nil && st.lastSig == devSig && st.lastEvent == apns.LiveEventUpdate
@@ -641,21 +705,23 @@ func (sp *Super) syncAPNSLiveActivity() {
 				continue
 			}
 			// Throttle routine non-urgent changes to avoid APNs chatter.
-			if !sameSig && !urgent && st != nil && st.lastSig != "" && now.Sub(st.lastDeliveredAt) < apnsLiveMinInterval {
+			if !sameSig && !devUrgent && st != nil && st.lastSig != "" && now.Sub(st.lastDeliveredAt) < apnsLiveMinInterval {
 				continue
 			}
-			plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventUpdate, deviceSig: devSig})
+			plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventUpdate, state: devState, deviceSig: devSig})
 
 		case r.ActivityPushToStartToken != "":
-			if st != nil && st.lastEvent == apns.LiveEventStart && st.lastSig == devSig {
-				if now.Sub(st.lastDeliveredAt) < apnsLiveRefreshInterval {
-					continue
-				}
+			// An accepted push-to-start already requested a Live Activity on iOS.
+			// Do not send duplicate `start` pushes at the 5-minute freshness mark
+			// while waiting for the client's activity_update_token or an explicit
+			// clear_activity_update signal (only expiring after Apple's 8h cap).
+			if st != nil && st.startPending && (st.lastStartAt.IsZero() || now.Sub(st.lastStartAt) < apnsLiveMaxAge) {
+				continue
 			}
 			if st != nil && st.lastEvent == apns.LiveEventStart && !st.lastStartAt.IsZero() && now.Sub(st.lastStartAt) < apnsLiveStartCooldown {
 				continue
 			}
-			plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventStart, deviceSig: devSig})
+			plans = append(plans, liveDeliveryPlan{reg: *r, event: apns.LiveEventStart, state: devState, deviceSig: devSig})
 		}
 	}
 	if len(plans) == 0 {
@@ -682,11 +748,11 @@ func (sp *Super) syncAPNSLiveActivity() {
 				if p.event == apns.LiveEventStart {
 					startAlert = &apns.AlertData{
 						Title: pushTitle,
-						Body:  liveStartBody(state),
+						Body:  liveStartBody(p.state),
 					}
 				}
 				dctx, dcancel := context.WithTimeout(ctx, apnsTimeout)
-				res, err := ap.deliverLive(dctx, p.reg, p.event, state, startAlert)
+				res, err := ap.deliverLive(dctx, p.reg, p.event, p.state, startAlert)
 				dcancel()
 
 				doneAt := ap.now()
@@ -704,21 +770,23 @@ func (sp *Super) syncAPNSLiveActivity() {
 						st.lastEvent = p.event
 						if p.event == apns.LiveEventEnd {
 							st.lastSig = ""
+							st.startPending = false
 						} else {
 							st.lastSig = p.deviceSig
+							st.startPending = (p.event == apns.LiveEventStart)
 						}
 						if p.event == apns.LiveEventStart {
 							st.lastStartAt = doneAt
 						}
-					} else if !res.Unregister {
-						// Transient failure: do not advance lastSig so recovery retries cleanly.
+					} else if !res.Unregister && !errors.Is(err, errAPNSRevoked) {
+						// Transient failure: do not advance lastSig or startPending so recovery retries cleanly.
 						st.failCount++
 						st.retryAfter = doneAt.Add(apnsRetryBackoff(st.failCount))
 					}
 				}
 				ap.mu.Unlock()
-				if err != nil {
-					log.Printf("apns live %s to %s: %v", p.event, p.reg.ID, apns.RedactTokens(err.Error()))
+				if err != nil && !errors.Is(err, errAPNSRevoked) {
+					log.Printf("apns live %s to %s: %v", p.event, apnsLogID(p.reg.ID), apns.RedactTokens(err.Error()))
 				}
 			}(plan)
 		}

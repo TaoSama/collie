@@ -156,10 +156,20 @@ func (s *Server) setSuper(sup *Super) {
 	s.sup = sup
 	if sup != nil {
 		s.seen.attachDB(sup.db)
+		if sup.apns != nil {
+			sup.apns.authCheck = s.deviceActive
+		}
 	}
 	s.herdr.onChange = func() {
 		sup.noteRecoveryTopologyChange()
 	}
+}
+
+func (s *Server) deviceActive(id, hash string) bool {
+	if s == nil || s.auths == nil || id == "" {
+		return true
+	}
+	return s.auths.hasDevice(id, hash)
 }
 
 func envOr(k, def string) string {

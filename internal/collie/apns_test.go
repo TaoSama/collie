@@ -108,6 +108,9 @@ func withAPNSRelay(t *testing.T, sp *Super, bearer, secret string) *fakeAPNSRela
 	if err != nil {
 		t.Fatal(err)
 	}
+	if sp.s != nil {
+		ap.authCheck = sp.s.deviceActive
+	}
 	sp.apns = ap
 	return fr
 }
@@ -450,10 +453,14 @@ func TestAPNSModesDisabledAndDirect(t *testing.T) {
 	apDirect.direct.ProdEndpoint = apple.URL
 
 	reg := apnsReg{
-		ID:          "dev1",
-		DeviceToken: strings.Repeat("ef", 32),
-		Environment: apns.EnvProduction,
+		ID:            "dev1",
+		DeviceToken:   strings.Repeat("ef", 32),
+		Environment:   apns.EnvProduction,
+		AlertsEnabled: true,
 	}
+	apDirect.mu.Lock()
+	apDirect.regs[reg.ID] = &reg
+	apDirect.mu.Unlock()
 	if err := apDirect.deliverAlert(t.Context(), reg, pushNote{Title: pushTitle, Body: "direct ok", Tag: "d1"}); err != nil {
 		t.Fatalf("direct deliver = %v", err)
 	}
@@ -773,7 +780,7 @@ func TestAPNSLiveStateSwiftContractAlignment(t *testing.T) {
 
 	st := sp.buildAPNSLiveState(now)
 	if st.Kind != "decision" || st.DecisionID != checkEntry.ID || !st.CanAcknowledge ||
-		st.Completed != 1 || st.ProgressCompleted != 3 || st.ProgressTotal != 5 || st.Running != 2 {
+		st.Completed != 1 || st.ProgressCompleted == nil || *st.ProgressCompleted != 3 || st.ProgressTotal == nil || *st.ProgressTotal != 5 || st.Running != 2 {
 		t.Fatalf("unexpected LiveState for check+progress: %+v", st)
 	}
 	// Verify JSON wire keys match Swift DuomuLiveContentState.CodingKeys.
@@ -807,7 +814,700 @@ func TestAPNSLiveStateSwiftContractAlignment(t *testing.T) {
 	sp.mu.Unlock()
 
 	stAfter := sp.buildAPNSLiveState(later)
-	if stAfter.Kind != "running" || stAfter.Anomalies != 1 || stAfter.ProgressCompleted != 3 || stAfter.ProgressTotal != 5 {
+	if stAfter.Kind != "running" || stAfter.Anomalies != 1 || stAfter.ProgressCompleted == nil || *stAfter.ProgressCompleted != 3 || stAfter.ProgressTotal == nil || *stAfter.ProgressTotal != 5 {
 		t.Fatalf("past 15m window with newer running work want running + anomalies=1 + progress 3/5, got %+v", stAfter)
+	}
+}
+
+func waitAPNSLiveIdle(t *testing.T, ap *apnsPush) {
+	t.Helper()
+	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+		ap.mu.Lock()
+		busy := ap.liveSyncing
+		ap.mu.Unlock()
+		if !busy {
+			return
+		}
+	}
+	t.Fatal("liveSyncing did not settle")
+}
+
+// r2 P0-1 regression: master-token mode uses opaque hashed reg IDs and never leaks raw tokens in logs or DB IDs.
+func TestAPNSMasterModeNeverLogsRawToken(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.s.auths = newAuth(sp.db, "master-secret")
+	fr := withAPNSRelay(t, sp, "", "")
+	routes := sp.s.Routes()
+
+	devTok := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	startTok := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	updateTok := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	// Register in master-token mode via HTTP.
+	body, _ := json.Marshal(map[string]any{
+		"device_token":                 devTok,
+		"activity_push_to_start_token": startTok,
+		"activity_update_token":        updateTok,
+		"activity_id":                  "act-master",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer master-secret")
+	rec := httptest.NewRecorder()
+	routes.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("master register = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify stored registration ID (memory & SQLite) does not contain raw token.
+	wantID := apnsMasterRegID(devTok)
+	if strings.Contains(wantID, devTok) || strings.HasPrefix(wantID, "master:") {
+		t.Fatalf("unsafe master reg ID %q", wantID)
+	}
+	if sp.apns.get(wantID) == nil {
+		t.Fatalf("master reg not stored under hashed ID %q", wantID)
+	}
+	var dbID string
+	if err := sp.db.QueryRow(`SELECT id FROM apns_tokens LIMIT 1`).Scan(&dbID); err != nil {
+		t.Fatalf("query apns_tokens: %v", err)
+	}
+	if dbID != wantID || strings.Contains(dbID, devTok) {
+		t.Fatalf("db id = %q, want %q without raw token", dbID, wantID)
+	}
+
+	// Capture logs across upstream 502 failure, 410 pruning, and live failure.
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	fr.mu.Lock()
+	fr.nextCode = http.StatusBadGateway
+	fr.nextRes = &apns.RelayResponse{OK: false, Status: 502, Error: "upstream failed for " + devTok}
+	fr.mu.Unlock()
+	sp.apns.broadcastAlerts(t.Context(), []pushNote{{Title: pushTitle, Body: "ping", Tag: "m1"}})
+
+	// Trigger live failure + 410 Gone pruning on master reg.
+	fr.mu.Lock()
+	fr.nextCode = http.StatusGone
+	fr.nextRes = &apns.RelayResponse{OK: false, Status: 410, Reason: "Unregistered", Unregister: true}
+	fr.mu.Unlock()
+	sp.mu.Lock()
+	sp.addEntryReplyLocked("collie", mainThread, "审批", "", "", nil, nil, true)
+	sp.mu.Unlock()
+	sp.syncAPNSLiveActivity()
+	fr.wait(2) // 1 alert + 1 live
+	waitAPNSLiveIdle(t, sp.apns)
+
+	logs := logBuf.String()
+	for _, secret := range []string{devTok, startTok, updateTok} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("master-mode logs leaked raw APNs token %q in:\n%s", secret, logs)
+		}
+	}
+
+	// Verify legacy DB row with "master:<rawtoken>" is migrated on load.
+	legacyID := "master:" + devTok
+	legacyJSON, _ := json.Marshal(&apnsReg{
+		ID:          legacyID,
+		DeviceToken: devTok,
+		Environment: apns.EnvProduction,
+	})
+	if _, err := sp.db.Exec(`DELETE FROM apns_tokens`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`INSERT INTO apns_tokens(id, device, data) VALUES(?, '', ?)`, legacyID, string(legacyJSON)); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newAPNSPush(sp.db, "hub-migrate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.get(legacyID) != nil || reloaded.get(wantID) == nil {
+		t.Fatalf("legacy master: row not migrated to hashed ID %q", wantID)
+	}
+}
+
+// r2 P0-2 regression: device revocation/eviction synchronously blocks in-flight register commits,
+// cancels in-flight APNs deliveries & delayed test pushes, and never falls back to master mode.
+func TestAPNSRevocationBlocksConcurrentRegisterAndInflightDeliveries(t *testing.T) {
+	now := time.Unix(1770020000, 0).UTC()
+	t.Setenv("COLLIE_REVIEW_PAIR_CODE", "REVOKERACE2026")
+	t.Setenv("COLLIE_REVIEW_PAIR_EXPIRES", now.Add(24*time.Hour).Format(time.RFC3339))
+	t.Setenv("COLLIE_REVIEW_PAIR_MAX_DEVICES", "1")
+
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.s.auths = newAuth(sp.db, "master-secret")
+	sp.s.auths.nowFn = func() time.Time { return now }
+	sp.s.auths.onRevoke = sp.s.revokeDevice
+	routes := sp.s.Routes()
+
+	// Custom blocking relay to observe in-flight cancellation and post-revocation zero deliveries.
+	var (
+		relayMu      sync.Mutex
+		relayHits    []apns.RelayRequest
+		blockFirst   = make(chan struct{})
+		firstEntered = make(chan struct{})
+		firstDone    = make(chan bool, 1) // true if request context canceled
+	)
+	blockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req apns.RelayRequest
+		_ = json.Unmarshal(raw, &req)
+		relayMu.Lock()
+		idx := len(relayHits)
+		relayHits = append(relayHits, req)
+		relayMu.Unlock()
+		if idx == 0 {
+			close(firstEntered)
+			select {
+			case <-r.Context().Done():
+				firstDone <- true
+				return
+			case <-blockFirst:
+				firstDone <- false
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(apns.RelayResponse{OK: true, Status: 200, APNSID: "ok"})
+	}))
+	defer blockSrv.Close()
+
+	t.Setenv("COLLIE_APNS_RELAY", blockSrv.URL)
+	ap, err := newAPNSPush(sp.db, "hub-revoke-race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap.authCheck = sp.s.deviceActive
+	sp.apns = ap
+
+	pair := func(name string) (string, string) {
+		b, _ := json.Marshal(map[string]any{
+			"code": "REVOKERACE2026", "kind": "browser", "name": name, "os": "ios", "want_token": true,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/pair", bytes.NewReader(b))
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("pair %s = %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			ID    string `json:"id"`
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.ID, out.Token
+	}
+
+	// 1. Pair device 1 and register APNs token.
+	dev1ID, dev1Tok := pair("Review Phone 1")
+	tok1 := strings.Repeat("1e", 32)
+	regBody, _ := json.Marshal(map[string]any{"device_token": tok1})
+	regReq := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(regBody))
+	regReq.Header.Set("Authorization", "Bearer "+dev1Tok)
+	regRec := httptest.NewRecorder()
+	routes.ServeHTTP(regRec, regReq)
+	if regRec.Code != 200 {
+		t.Fatalf("register dev1 = %d %s", regRec.Code, regRec.Body.String())
+	}
+
+	// 2. Start multi-note broadcast; once note 1 is in flight, evict dev1 by pairing dev2.
+	bcastDone := make(chan struct{})
+	go func() {
+		defer close(bcastDone)
+		sp.apns.broadcastAlerts(t.Context(), []pushNote{
+			{Title: pushTitle, Body: "note 1", Tag: "n1"},
+			{Title: pushTitle, Body: "note 2", Tag: "n2"},
+			{Title: pushTitle, Body: "note 3", Tag: "n3"},
+		})
+	}()
+	<-firstEntered
+
+	now = now.Add(time.Minute)
+	dev2ID, dev2Tok := pair("Review Phone 2") // evicts dev1!
+	if dev2ID == dev1ID {
+		t.Fatal("eviction reused device ID")
+	}
+
+	select {
+	case canceled := <-firstDone:
+		if !canceled {
+			t.Fatal("expected in-flight APNs request to be canceled on device eviction")
+		}
+	case <-time.After(2 * time.Second):
+		close(blockFirst)
+		t.Fatal("in-flight APNs request was not canceled on eviction")
+	}
+	<-bcastDone
+
+	relayMu.Lock()
+	gotHits := len(relayHits)
+	relayMu.Unlock()
+	if gotHits != 1 {
+		t.Fatalf("expected remaining batch alerts to be aborted after eviction (1 in-flight hit only), got %d hits", gotHits)
+	}
+	if sp.apns.lastResult(dev1ID) != nil {
+		t.Fatalf("revoked device left stale lastResult: %+v", sp.apns.lastResult(dev1ID))
+	}
+
+	// 3. Direct call to apnsRegister with already-revoked dev1 token (simulating revocation after s.auth)
+	// MUST return 401 and MUST NOT fall back to master-token mode or commit to DB!
+	staleRegReq := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(regBody))
+	staleRegReq.Header.Set("Authorization", "Bearer "+dev1Tok)
+	staleRegRec := httptest.NewRecorder()
+	sp.s.apnsRegister(staleRegRec, staleRegReq)
+	if staleRegRec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked device in-flight register = %d %s, want 401", staleRegRec.Code, staleRegRec.Body.String())
+	}
+	if sp.apns.get(dev1ID) != nil || sp.apns.get(apnsMasterRegID(tok1)) != nil {
+		t.Fatal("revoked device register committed a registration or fell back to master mode")
+	}
+
+	// 4. Delayed POST /api/push/apns/test canceled immediately when dev2 is deleted mid-delay (zero upstream hits).
+	tok2 := strings.Repeat("2f", 32)
+	reg2Body, _ := json.Marshal(map[string]any{"device_token": tok2})
+	reg2Req := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(reg2Body))
+	reg2Req.Header.Set("Authorization", "Bearer "+dev2Tok)
+	reg2Rec := httptest.NewRecorder()
+	routes.ServeHTTP(reg2Rec, reg2Req)
+	if reg2Rec.Code != 200 {
+		t.Fatalf("register dev2 = %d", reg2Rec.Code)
+	}
+
+	testDone := make(chan int, 1)
+	startWait := time.Now()
+	go func() {
+		tb, _ := json.Marshal(map[string]any{"kind": "alert", "delay_sec": 3})
+		treq := httptest.NewRequest(http.MethodPost, "/api/push/apns/test", bytes.NewReader(tb))
+		treq.Header.Set("Authorization", "Bearer "+dev2Tok)
+		trec := httptest.NewRecorder()
+		routes.ServeHTTP(trec, treq)
+		testDone <- trec.Code
+	}()
+	time.Sleep(50 * time.Millisecond)
+	delReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev2ID+"/delete", nil)
+	delReq.Header.Set("Authorization", "Bearer master-secret")
+	delRec := httptest.NewRecorder()
+	routes.ServeHTTP(delRec, delReq)
+	if delRec.Code != 200 {
+		t.Fatalf("delete dev2 = %d", delRec.Code)
+	}
+	select {
+	case code := <-testDone:
+		if code != http.StatusUnauthorized && code != http.StatusNotFound {
+			t.Fatalf("delayed apnsTest after revocation = %d, want 401/404", code)
+		}
+		if time.Since(startWait) > 1500*time.Millisecond {
+			t.Fatalf("delayed apnsTest did not abort promptly on revocation (%v)", time.Since(startWait))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("delayed apnsTest hung after device deletion")
+	}
+	relayMu.Lock()
+	finalHits := len(relayHits)
+	relayMu.Unlock()
+	if finalHits != 1 {
+		t.Fatalf("revoked delayed apnsTest still sent upstream request (hits=%d, want 1)", finalHits)
+	}
+
+	// 5. Concurrent -race stress: hammer register + heartbeat + broadcast + live sync while evicting dev3.
+	dev3ID, dev3Tok := pair("Review Phone 3")
+	tok3 := strings.Repeat("3a", 32)
+	start3 := strings.Repeat("3b", 64)
+	reg3Body, _ := json.Marshal(map[string]any{
+		"device_token":                 tok3,
+		"activity_push_to_start_token": start3,
+	})
+	var wg sync.WaitGroup
+	stopHammer := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopHammer:
+					return
+				default:
+				}
+				switch idx % 3 {
+				case 0:
+					r := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(reg3Body))
+					r.Header.Set("Authorization", "Bearer "+dev3Tok)
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+				case 1:
+					r := httptest.NewRequest(http.MethodPost, "/api/push/apns/heartbeat", bytes.NewReader([]byte(`{}`)))
+					r.Header.Set("Authorization", "Bearer "+dev3Tok)
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+				case 2:
+					sp.syncAPNSLiveActivity()
+				}
+			}
+		}(i)
+	}
+	time.Sleep(30 * time.Millisecond)
+	now = now.Add(time.Minute)
+	_, _ = pair("Review Phone 4") // evicts dev3 concurrently with hammer goroutines!
+	time.Sleep(30 * time.Millisecond)
+	close(stopHammer)
+	wg.Wait()
+	waitAPNSLiveIdle(t, sp.apns)
+
+	// After eviction + all concurrent requests settle, dev3 must have ZERO memory or SQLite rows.
+	if sp.apns.get(dev3ID) != nil {
+		t.Fatalf("evicted dev3 resurrected in memory: %+v", sp.apns.get(dev3ID))
+	}
+	var left int
+	_ = sp.db.QueryRow(`SELECT COUNT(*) FROM apns_tokens WHERE device=? OR id=?`, dev3ID, dev3ID).Scan(&left)
+	if left != 0 {
+		t.Fatalf("evicted dev3 resurrected %d rows in SQLite", left)
+	}
+}
+
+// r2 P1-1 regression: when activity_update_token arrives late after push-to-start,
+// the 5-minute refresh must NOT send a second push-to-start for the same activity.
+func TestAPNSLiveActivityLateUpdateTokenDoesNotRestartAt5Min(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.s.auths = newAuth(sp.db, "master")
+	fr := withAPNSRelay(t, sp, "", "")
+	routes := sp.s.Routes()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	sp.apns.nowFn = func() time.Time { return now }
+
+	code, _ := sp.s.auths.newCode("browser")
+	_, devTok, err := sp.s.auths.redeem(code, "browser", "iPhone Late", "ios")
+	if err != nil {
+		t.Fatal(err)
+	}
+	startTok := strings.Repeat("aa", 64)
+	updTok := strings.Repeat("bb", 64)
+
+	post := func(path string, payload map[string]any) {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+devTok)
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("POST %s = %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	post("/api/push/apns/register", map[string]any{"activity_push_to_start_token": startTok})
+
+	sp.mu.Lock()
+	sp.addEntryReplyLocked("collie", mainThread, "决策审批", "", "", nil, nil, true)
+	sp.mu.Unlock()
+
+	// 12:00 -> initial push-to-start sent once.
+	sp.syncAPNSLiveActivity()
+	got := fr.wait(1)
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != startTok || got[0].Live.Event != apns.LiveEventStart {
+		t.Fatalf("want initial start, got %+v", got[0])
+	}
+
+	// 12:05 and 12:20 with no update token yet -> ZERO duplicate starts!
+	for _, delta := range []time.Duration{5*time.Minute + 10*time.Second, 15 * time.Minute, 30 * time.Minute} {
+		now = now.Add(delta)
+		sp.syncAPNSLiveActivity()
+		waitAPNSLiveIdle(t, sp.apns)
+	}
+	if extra := fr.take(); len(extra) != 0 {
+		t.Fatalf("late update token must not trigger duplicate start at 5m+, got %d extra pushes: %+v", len(extra), extra)
+	}
+
+	// Explicit clear_activity_update ("no active activity") allows a fresh start.
+	now = now.Add(time.Minute)
+	post("/api/push/apns/heartbeat", map[string]any{"clear_activity_update": true})
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(1)
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != startTok || got[0].Live.Event != apns.LiveEventStart {
+		t.Fatalf("after explicit clear_activity_update want fresh start, got %+v", got[0])
+	}
+
+	// Once update token arrives, Hub transitions cleanly to update (and 5m refresh uses update).
+	now = now.Add(30 * time.Second)
+	post("/api/push/apns/heartbeat", map[string]any{"activity_update_token": updTok, "activity_id": "act-late-1"})
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(1)
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != updTok || got[0].Live.Event != apns.LiveEventUpdate {
+		t.Fatalf("after update token arrival want update, got %+v", got[0])
+	}
+}
+
+// r2 P1-2 regression: rotating activity_update_token for the same activity_id
+// preserves ActivityStartedAt so 7.5h renewal fires on time.
+func TestAPNSLiveActivityTokenRotationPreserves7h30mClock(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.s.auths = newAuth(sp.db, "master")
+	fr := withAPNSRelay(t, sp, "", "")
+	routes := sp.s.Routes()
+
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	now := t0
+	sp.apns.nowFn = func() time.Time { return now }
+
+	code, _ := sp.s.auths.newCode("browser")
+	dev, devTok, err := sp.s.auths.redeem(code, "browser", "iPhone Rotate", "ios")
+	if err != nil {
+		t.Fatal(err)
+	}
+	startTok := strings.Repeat("11", 64)
+	upd1 := strings.Repeat("22", 64)
+	upd2 := strings.Repeat("33", 64)
+	updNewAct := strings.Repeat("44", 64)
+
+	post := func(path string, payload map[string]any) {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+devTok)
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("POST %s = %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// t=0: register activity "act-1" with upd1.
+	post("/api/push/apns/register", map[string]any{
+		"activity_push_to_start_token": startTok,
+		"activity_update_token":        upd1,
+		"activity_id":                  "act-1",
+	})
+	if reg := sp.apns.get(dev.ID); reg == nil || !reg.ActivityStartedAt.Equal(t0) {
+		t.Fatalf("initial ActivityStartedAt = %v, want %v", reg, t0)
+	}
+
+	// t=7h00m: same activity_id rotates to upd2 via register -> ActivityStartedAt MUST remain t0!
+	now = t0.Add(7 * time.Hour)
+	post("/api/push/apns/register", map[string]any{
+		"activity_update_token": upd2,
+		"activity_id":           "act-1",
+	})
+	if reg := sp.apns.get(dev.ID); reg == nil || !reg.ActivityStartedAt.Equal(t0) || reg.ActivityUpdateToken != upd2 {
+		t.Fatalf("token rotation reset ActivityStartedAt: %+v (want %v)", reg, t0)
+	}
+
+	// t=7h30m: renewal fires on schedule using upd2!
+	sp.mu.Lock()
+	sp.addEntryReplyLocked("collie", mainThread, "长任务审批", "", "", nil, nil, true)
+	sp.mu.Unlock()
+	now = t0.Add(apnsLiveMaxAge)
+	sp.syncAPNSLiveActivity()
+	got := fr.wait(1)
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != upd2 || got[0].Live.Event != apns.LiveEventEnd {
+		t.Fatalf("expected 7h30m renewal end on rotated token upd2, got %+v", got[0])
+	}
+
+	// Starting a genuinely different activity_id DOES reset ActivityStartedAt.
+	t1 := now.Add(time.Minute)
+	now = t1
+	post("/api/push/apns/register", map[string]any{
+		"activity_update_token": updNewAct,
+		"activity_id":           "act-2",
+	})
+	if reg := sp.apns.get(dev.ID); reg == nil || !reg.ActivityStartedAt.Equal(t1) {
+		t.Fatalf("new activity_id did not set fresh ActivityStartedAt: %+v", reg)
+	}
+	t2 := t1.Add(10 * time.Minute)
+	now = t2
+	post("/api/push/apns/heartbeat", map[string]any{
+		"activity_update_token": upd1,
+		"activity_id":           "act-3",
+	})
+	if reg := sp.apns.get(dev.ID); reg == nil || !reg.ActivityStartedAt.Equal(t2) {
+		t.Fatalf("heartbeat new activity_id did not reset ActivityStartedAt: %+v", reg)
+	}
+}
+
+// r2 P1-3, P1-4, P1-5 regression: 0/5 progress JSON, remote push-to-start quick-ack scope attributes,
+// and per-device live_running_enabled filtering.
+func TestAPNSZeroProgressQuickAckScopeAndRunningToggle(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.s.auths = newAuth(sp.db, "master")
+	sp.s.publicURLs = []string{"https://hub.fallback.example"}
+	fr := withAPNSRelay(t, sp, "", "")
+	routes := sp.s.Routes()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	sp.apns.nowFn = func() time.Time { return now }
+
+	// Pair two devices: A disables live_running_enabled; B leaves it default (true).
+	codeA, _ := sp.s.auths.newCode("browser")
+	devA, tokA, err := sp.s.auths.redeem(codeA, "browser", "iPhone NoRun", "ios")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeB, _ := sp.s.auths.newCode("browser")
+	devB, tokB, err := sp.s.auths.redeem(codeB, "browser", "iPhone Run", "ios")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startA := strings.Repeat("a1", 64)
+	updA := strings.Repeat("a2", 64)
+	startB := strings.Repeat("b1", 64)
+
+	// Invalid hub_origin rejected with 400.
+	badBody, _ := json.Marshal(map[string]any{
+		"activity_push_to_start_token": startA,
+		"hub_origin":                   "http://insecure.example",
+	})
+	badReq := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(badBody))
+	badReq.Header.Set("Authorization", "Bearer "+tokA)
+	badRec := httptest.NewRecorder()
+	routes.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid hub_origin = %d, want 400", badRec.Code)
+	}
+
+	// Register A via reverse-proxied HTTPS headers (derived canonical hub_origin) with live_running_enabled=false.
+	regABody, _ := json.Marshal(map[string]any{
+		"activity_push_to_start_token": startA,
+		"live_running_enabled":         false,
+	})
+	regAReq := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(regABody))
+	regAReq.Header.Set("Authorization", "Bearer "+tokA)
+	regAReq.Header.Set("X-Forwarded-Proto", "https")
+	regAReq.Host = "MyHub.Example.COM:443"
+	regARec := httptest.NewRecorder()
+	routes.ServeHTTP(regARec, regAReq)
+	if regARec.Code != 200 {
+		t.Fatalf("register A = %d %s", regARec.Code, regARec.Body.String())
+	}
+
+	// Register B using fallback s.publicURLs and default live_running_enabled (true).
+	regBBody, _ := json.Marshal(map[string]any{
+		"activity_push_to_start_token": startB,
+	})
+	regBReq := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(regBBody))
+	regBReq.Header.Set("Authorization", "Bearer "+tokB)
+	regBRec := httptest.NewRecorder()
+	routes.ServeHTTP(regBRec, regBReq)
+	if regBRec.Code != 200 {
+		t.Fatalf("register B = %d %s", regBRec.Code, regBRec.Body.String())
+	}
+
+	// Verify GET /api/push/apns reports hub_origin and live_running_enabled accurately.
+	stReq := httptest.NewRequest(http.MethodGet, "/api/push/apns", nil)
+	stReq.Header.Set("Authorization", "Bearer "+tokA)
+	stRec := httptest.NewRecorder()
+	routes.ServeHTTP(stRec, stReq)
+	var stOut map[string]any
+	_ = json.Unmarshal(stRec.Body.Bytes(), &stOut)
+	if stOut["hub_origin"] != "https://myhub.example.com" || stOut["live_running_enabled"] != false {
+		t.Fatalf("status A = %+v", stOut)
+	}
+
+	// P1-3 + P1-5: Active leader with 0/5 measured progress and ONLY running state.
+	total := 5
+	sp.mu.Lock()
+	sp.leaders.runs = map[string]leaderRun{
+		"lead-zero": {
+			ID:      "lead-zero",
+			Title:   "初始化流水线",
+			State:   "running",
+			Created: now.Add(-time.Minute),
+			Progress: leaderProgress{
+				State:    "observed",
+				Observed: now,
+				Runs: []leaderWorkflowProgress{
+					{Run: "wf_0", State: "running", Started: 1, Completed: 0, Failed: 0, Total: &total},
+				},
+			},
+		},
+	}
+	sp.mu.Unlock()
+
+	sp.syncAPNSLiveActivity()
+	got := fr.wait(1) // ONLY B gets running start; A is suppressed by live_running_enabled=false!
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != startB || got[0].Live.Event != apns.LiveEventStart {
+		t.Fatalf("want only B running start, got %+v", got)
+	}
+	// Check 0/5 progress survives Apple payload JSON marshaling!
+	_, applePayload, err := apns.BuildApplePayload(got[0], now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(applePayload), `"progress_completed":0`) || !strings.Contains(string(applePayload), `"progress_total":5`) {
+		t.Fatalf("0/5 progress lost in Apple payload: %s", string(applePayload))
+	}
+	if got[0].Live.Attributes["hub_origin"] != "https://hub.fallback.example" || got[0].Live.Attributes["device_id"] != devB.ID {
+		t.Fatalf("B start attributes missing quick-ack scope: %+v", got[0].Live.Attributes)
+	}
+
+	// P1-4 + P1-5: Pure --check decision arrives -> A DOES receive push-to-start with hub_origin + device_id + can_acknowledge!
+	sp.mu.Lock()
+	checkEntry := sp.addEntryReplyLocked("collie", mainThread, "请确认发布", "", "", nil, nil, true)
+	sp.mu.Unlock()
+	now = now.Add(time.Minute)
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(1) // A starts; B is startPending (P1-1!)
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != startA || got[0].Live.Event != apns.LiveEventStart {
+		t.Fatalf("want A decision start, got %+v", got[0])
+	}
+	if got[0].Live.Attributes["source"] != "duomu" ||
+		got[0].Live.Attributes["hub_origin"] != "https://myhub.example.com" ||
+		got[0].Live.Attributes["device_id"] != devA.ID {
+		t.Fatalf("A remote start attributes missing quick-ack scope: %+v", got[0].Live.Attributes)
+	}
+	if !got[0].Live.ContentState.CanAcknowledge || got[0].Live.ContentState.DecisionID != checkEntry.ID {
+		t.Fatalf("A remote start missing can_acknowledge/decision_id: %+v", got[0].Live.ContentState)
+	}
+
+	// A uploads its activity_update_token, then decision is dismissed leaving ONLY running work -> A gets LiveEventEnd!
+	hbBody, _ := json.Marshal(map[string]any{"activity_update_token": updA, "activity_id": "act-a1"})
+	hbReq := httptest.NewRequest(http.MethodPost, "/api/push/apns/heartbeat", bytes.NewReader(hbBody))
+	hbReq.Header.Set("Authorization", "Bearer "+tokA)
+	hbRec := httptest.NewRecorder()
+	routes.ServeHTTP(hbRec, hbReq)
+	if hbRec.Code != 200 {
+		t.Fatalf("heartbeat A = %d", hbRec.Code)
+	}
+
+	sp.mu.Lock()
+	sp.st.Dismissed[checkEntry.ID] = true
+	sp.mu.Unlock()
+	now = now.Add(time.Minute)
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(1)
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != updA || got[0].Live.Event != apns.LiveEventEnd {
+		t.Fatalf("expected A active decision activity to end when falling back to suppressed running state, got %+v", got[0])
+	}
+
+	// Privacy mode omits hub_origin/device_id from start attributes.
+	privBody, _ := json.Marshal(map[string]any{
+		"activity_push_to_start_token": startA,
+		"privacy_lockscreen":           true,
+	})
+	privReq := httptest.NewRequest(http.MethodPost, "/api/push/apns/register", bytes.NewReader(privBody))
+	privReq.Header.Set("Authorization", "Bearer "+tokA)
+	privRec := httptest.NewRecorder()
+	routes.ServeHTTP(privRec, privReq)
+	if privRec.Code != 200 {
+		t.Fatalf("privacy register A = %d", privRec.Code)
+	}
+	sp.mu.Lock()
+	sp.addEntryReplyLocked("collie", mainThread, "隐私确认", "", "", nil, nil, true)
+	sp.mu.Unlock()
+	now = now.Add(2 * time.Minute)
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(1)
+	waitAPNSLiveIdle(t, sp.apns)
+	if _, hasOrigin := got[0].Live.Attributes["hub_origin"]; hasOrigin {
+		t.Fatalf("privacy mode should omit hub_origin from start attributes: %+v", got[0].Live.Attributes)
+	}
+	if _, hasDev := got[0].Live.Attributes["device_id"]; hasDev {
+		t.Fatalf("privacy mode should omit device_id from start attributes: %+v", got[0].Live.Attributes)
+	}
+	if !got[0].Live.ContentState.Privacy || got[0].Live.ContentState.CanAcknowledge {
+		t.Fatalf("privacy mode should redact content-state: %+v", got[0].Live.ContentState)
 	}
 }

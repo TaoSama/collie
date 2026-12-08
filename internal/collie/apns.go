@@ -45,6 +45,7 @@ const (
 var (
 	apnsLiveRetryBase = 5 * time.Second
 	apnsLiveRetryMax  = 60 * time.Second
+	errAPNSRevoked    = errors.New("apns registration revoked")
 )
 
 // apnsReg is one iOS device's APNs registration (alert token + optional
@@ -52,6 +53,8 @@ var (
 type apnsReg struct {
 	ID                       string           `json:"id"`
 	Device                   string           `json:"device"` // paired Device.ID, "" for master token
+	DeviceHash               string           `json:"device_hash,omitempty"`
+	HubOrigin                string           `json:"hub_origin,omitempty"`
 	DeviceToken              string           `json:"device_token,omitempty"`
 	ActivityPushToStartToken string           `json:"activity_push_to_start_token,omitempty"`
 	ActivityUpdateToken      string           `json:"activity_update_token,omitempty"`
@@ -61,6 +64,7 @@ type apnsReg struct {
 	BundleID                 string           `json:"bundle_id,omitempty"`
 	PrivacyLockscreen        bool             `json:"privacy_lockscreen,omitempty"`
 	LiveActivityEnabled      bool             `json:"live_activity_enabled"`
+	LiveRunningEnabled       *bool            `json:"live_running_enabled,omitempty"`
 	AlertsEnabled            bool             `json:"alerts_enabled"`
 	CreatedAt                time.Time        `json:"created_at"`
 	UpdatedAt                time.Time        `json:"updated_at"`
@@ -71,21 +75,27 @@ func (r apnsReg) hasAnyToken() bool {
 	return r.DeviceToken != "" || r.ActivityPushToStartToken != "" || r.ActivityUpdateToken != ""
 }
 
+func (r apnsReg) liveRunningEnabled() bool {
+	return r.LiveRunningEnabled == nil || *r.LiveRunningEnabled
+}
+
 // apnsDeviceLiveState tracks confirmed Live Activity deliveries and backoff per device.
 type apnsDeviceLiveState struct {
 	lastSig         string
 	lastEvent       apns.LiveEvent
 	lastDeliveredAt time.Time
 	lastStartAt     time.Time
+	startPending    bool
 	retryAfter      time.Time
 	failCount       int
 }
 
 // apnsPush manages iOS APNs registrations, alert delivery, and Live Activity syncing.
 type apnsPush struct {
-	db     *sql.DB
-	client *http.Client
-	hubID  string
+	db        *sql.DB
+	client    *http.Client
+	hubID     string
+	authCheck func(deviceID, deviceHash string) bool
 
 	mode        string
 	relayURL    string
@@ -100,12 +110,33 @@ type apnsPush struct {
 	pendingAlerts    []pushNote // APNs-only completion / error alerts
 	deviceLive       map[string]*apnsDeviceLiveState
 	anomalyEnteredAt map[string]time.Time
+	inflight         map[string]map[uint64]context.CancelFunc
+	inflightSeq      uint64
 	liveSyncing      bool
 }
 
 func apnsHubID(vapidPub string) string {
 	sum := sha256.Sum256([]byte("duomu-apns-hub:" + vapidPub))
 	return hex.EncodeToString(sum[:16])
+}
+
+// apnsMasterRegID derives an opaque, non-reversible registration ID for
+// master-token mode so raw APNs tokens never become registration IDs or logs.
+func apnsMasterRegID(token string) string {
+	t := strings.ToLower(strings.TrimSpace(token))
+	if t == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("duomu-apns-master:" + t))
+	return "master-" + hex.EncodeToString(sum[:8])
+}
+
+// apnsLogID ensures any registration identifier emitted to logs is free of raw APNs tokens.
+func apnsLogID(id string) string {
+	if strings.HasPrefix(id, "master:") {
+		return apnsMasterRegID(strings.TrimPrefix(id, "master:"))
+	}
+	return apns.RedactTokens(id)
 }
 
 func newAPNSPush(db *sql.DB, hubID string) (*apnsPush, error) {
@@ -117,18 +148,31 @@ func newAPNSPush(db *sql.DB, hubID string) (*apnsPush, error) {
 		last:             map[string]pushResult{},
 		deviceLive:       map[string]*apnsDeviceLiveState{},
 		anomalyEnteredAt: map[string]time.Time{},
+		inflight:         map[string]map[uint64]context.CancelFunc{},
 	}
 	if err := ap.configureFromEnv(); err != nil {
 		log.Printf("apns: %v; falling back to disabled", err)
 		ap.mode = apnsModeDisabled
 	}
 	if db != nil {
+		var legacyMasterIDs []string
 		if err := loadRows(db, `SELECT data FROM apns_tokens`, func(r *apnsReg) {
-			if r.ID != "" && r.hasAnyToken() {
-				ap.regs[r.ID] = r
+			if r.ID == "" || !r.hasAnyToken() {
+				return
 			}
+			if strings.HasPrefix(r.ID, "master:") {
+				legacyMasterIDs = append(legacyMasterIDs, r.ID)
+				r.ID = apnsMasterRegID(strings.TrimPrefix(r.ID, "master:"))
+			}
+			ap.regs[r.ID] = r
 		}); err != nil {
 			return nil, err
+		}
+		for _, oldID := range legacyMasterIDs {
+			_, _ = db.Exec(`DELETE FROM apns_tokens WHERE id=?`, oldID)
+			if r := ap.regs[apnsMasterRegID(strings.TrimPrefix(oldID, "master:"))]; r != nil {
+				_ = ap.saveLocked(r)
+			}
 		}
 	}
 	return ap, nil
@@ -272,10 +316,120 @@ func (ap *apnsPush) saveLocked(r *apnsReg) error {
 	return err
 }
 
+func (ap *apnsPush) cancelInflightLocked(id string) {
+	if cancels := ap.inflight[id]; len(cancels) > 0 {
+		for _, cancel := range cancels {
+			cancel()
+		}
+		delete(ap.inflight, id)
+	}
+}
+
+func (ap *apnsPush) trackInflightLocked(ctx context.Context, id string) (context.Context, func()) {
+	dctx, cancel := context.WithCancel(ctx)
+	ap.inflightSeq++
+	seq := ap.inflightSeq
+	if ap.inflight[id] == nil {
+		ap.inflight[id] = map[uint64]context.CancelFunc{}
+	}
+	ap.inflight[id][seq] = cancel
+	done := func() {
+		cancel()
+		ap.mu.Lock()
+		if m := ap.inflight[id]; m != nil {
+			delete(m, seq)
+			if len(m) == 0 {
+				delete(ap.inflight, id)
+			}
+		}
+		ap.mu.Unlock()
+	}
+	return dctx, done
+}
+
+func (ap *apnsPush) isRegActiveLocked(r *apnsReg) bool {
+	if r == nil {
+		return false
+	}
+	if r.Device == "" || ap.authCheck == nil {
+		return true
+	}
+	return ap.authCheck(r.Device, r.DeviceHash)
+}
+
+func (ap *apnsPush) registerWaiter(ctx context.Context, id string) (context.Context, func(), bool) {
+	ap.mu.Lock()
+	defer ap.mu.Unlock()
+	cur := ap.regs[id]
+	if cur == nil {
+		return nil, nil, false
+	}
+	if !ap.isRegActiveLocked(cur) {
+		ap.deleteLocked(id)
+		return nil, nil, false
+	}
+	dctx, done := ap.trackInflightLocked(ctx, id)
+	return dctx, done, true
+}
+
+func (ap *apnsPush) beginAlertDelivery(ctx context.Context, id, expectedToken string, force bool) (apnsReg, context.Context, func(), error) {
+	ap.mu.Lock()
+	defer ap.mu.Unlock()
+	cur := ap.regs[id]
+	if cur == nil {
+		return apnsReg{}, nil, nil, errAPNSRevoked
+	}
+	if !ap.isRegActiveLocked(cur) {
+		ap.deleteLocked(id)
+		return apnsReg{}, nil, nil, errAPNSRevoked
+	}
+	if cur.DeviceToken == "" || (expectedToken != "" && cur.DeviceToken != expectedToken) || (!force && !cur.AlertsEnabled) {
+		return apnsReg{}, nil, nil, errAPNSRevoked
+	}
+	dctx, done := ap.trackInflightLocked(ctx, id)
+	return *cur, dctx, done, nil
+}
+
+func (ap *apnsPush) beginLiveDelivery(ctx context.Context, id string, event apns.LiveEvent, expectedToken, stateKind string, force bool) (apnsReg, context.Context, func(), error) {
+	ap.mu.Lock()
+	defer ap.mu.Unlock()
+	cur := ap.regs[id]
+	if cur == nil {
+		return apnsReg{}, nil, nil, errAPNSRevoked
+	}
+	if !ap.isRegActiveLocked(cur) {
+		ap.deleteLocked(id)
+		return apnsReg{}, nil, nil, errAPNSRevoked
+	}
+	var tok string
+	switch event {
+	case apns.LiveEventStart:
+		tok = cur.ActivityPushToStartToken
+	case apns.LiveEventUpdate, apns.LiveEventEnd:
+		tok = cur.ActivityUpdateToken
+	default:
+		return apnsReg{}, nil, nil, fmt.Errorf("unknown live event %q", event)
+	}
+	if tok == "" || (expectedToken != "" && tok != expectedToken) {
+		return apnsReg{}, nil, nil, errAPNSRevoked
+	}
+	if !force && event != apns.LiveEventEnd {
+		if !cur.LiveActivityEnabled {
+			return apnsReg{}, nil, nil, errAPNSRevoked
+		}
+		if stateKind == "running" && !cur.liveRunningEnabled() {
+			return apnsReg{}, nil, nil, errAPNSRevoked
+		}
+	}
+	dctx, done := ap.trackInflightLocked(ctx, id)
+	return *cur, dctx, done, nil
+}
+
 func (ap *apnsPush) deleteLocked(id string) {
+	ap.cancelInflightLocked(id)
 	if ap.db != nil {
 		if _, err := ap.db.Exec(`DELETE FROM apns_tokens WHERE id=?`, id); err != nil {
-			log.Printf("apns: forget %s: %v", id, err)
+			log.Printf("apns: forget %s: %v", apnsLogID(id), err)
 		}
 	}
 	delete(ap.regs, id)
@@ -286,6 +440,7 @@ func (ap *apnsPush) deleteLocked(id string) {
 func (ap *apnsPush) resetDeviceLiveLocked(id string) {
 	if st := ap.deviceLive[id]; st != nil {
 		st.lastSig = ""
+		st.startPending = false
 		st.retryAfter = time.Time{}
 		st.failCount = 0
 	}
@@ -321,25 +476,28 @@ func (ap *apnsPush) clearActivity(id string) bool {
 		return true
 	}
 	if err := ap.saveLocked(r); err != nil {
-		log.Printf("apns: clear activity %s: %v", id, err)
+		log.Printf("apns: clear activity %s: %v", apnsLogID(id), err)
 	}
 	return true
 }
 
-// dropDevice removes all APNs registrations associated with a revoked or evicted device.
+// dropDevice removes all APNs registrations associated with a revoked or evicted
+// device and immediately cancels any in-flight APNs deliveries for it.
 func (ap *apnsPush) dropDevice(deviceID string) {
 	if ap == nil || deviceID == "" {
 		return
 	}
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
+	ap.cancelInflightLocked(deviceID)
 	if ap.db != nil {
 		if _, err := ap.db.Exec(`DELETE FROM apns_tokens WHERE device=?`, deviceID); err != nil {
-			log.Printf("apns: forget device %s: %v", deviceID, err)
+			log.Printf("apns: forget device %s: %v", apnsLogID(deviceID), err)
 		}
 	}
 	for id, r := range ap.regs {
 		if r.Device == deviceID {
+			ap.cancelInflightLocked(id)
 			delete(ap.regs, id)
 			delete(ap.last, id)
 			delete(ap.deviceLive, id)
@@ -364,6 +522,7 @@ func (ap *apnsPush) clearInvalidToken(id string, kind string, badToken string) {
 	case "start":
 		if r.ActivityPushToStartToken == badToken {
 			r.ActivityPushToStartToken = ""
+			ap.resetDeviceLiveLocked(id)
 			changed = true
 		}
 	case "update":
@@ -384,7 +543,7 @@ func (ap *apnsPush) clearInvalidToken(id string, kind string, badToken string) {
 		return
 	}
 	if err := ap.saveLocked(r); err != nil {
-		log.Printf("apns: prune token %s: %v", id, err)
+		log.Printf("apns: prune token %s: %v", apnsLogID(id), err)
 	}
 }
 
@@ -498,6 +657,8 @@ func (ap *apnsPush) recordResult(id string, status int, err error) {
 		res.Error = clip(apns.RedactTokens(err.Error()), 200)
 	}
 	ap.mu.Lock()
-	ap.last[id] = res
+	if ap.regs[id] != nil {
+		ap.last[id] = res
+	}
 	ap.mu.Unlock()
 }
