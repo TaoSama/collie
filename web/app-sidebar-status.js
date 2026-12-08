@@ -8,6 +8,7 @@ collieApp.register(function* (shared) {
     get statusLeaderState() { return statusLeaderState; },
     get resolveStatusSortTime() { return resolveStatusSortTime; },
     get compareStatusRows() { return compareStatusRows; },
+    get compareStatusAttnRows() { return compareStatusAttnRows; },
     get mergedCountHTML() { return mergedCountHTML; },
   };
 
@@ -75,27 +76,50 @@ collieApp.register(function* (shared) {
     return statusBucket(r);
   }
 
-  // Stable event time used to interleave unread and running rows without jitter.
+  // Stable event time for status view ordering without streaming jitter.
   // Never reads streaming `updated`, `mark.at`, or SSE arrival time.
-  function resolveStatusSortTime(r) {
+  function statusTimeValue(v) {
+    if (v == null || v === "" || v === 0) return "";
+    if (typeof v === "number") return Number.isFinite(v) && v > 0 ? new Date(v).toISOString() : "";
+    if (v instanceof Date) return Number.isFinite(v.getTime()) && v.getTime() > 0 ? v.toISOString() : "";
+    const s = String(v).trim();
+    if (!s) return "";
+    if (globalThis.collieTime?.parseExact) return globalThis.collieTime.parseExact(s) ? s : "";
+    return validTimestamp(s) > 0 ? s : "";
+  }
+
+  function resolveStatusSortTimeStr(r) {
     const sub = statusSubKind(r);
     if (sub === "unread") {
-      return validTimestamp(r.doneSince)
-        || validTimestamp(r.mark?.unread_at)
-        || validTimestamp(r.endedAt)
-        || validTimestamp(r.humanAt)
-        || validTimestamp(r.startedAt)
-        || 0;
+      return statusTimeValue(r.doneSince)
+        || statusTimeValue(r.mark?.unread_at)
+        || statusTimeValue(r.endedAt)
+        || statusTimeValue(r.humanAt)
+        || statusTimeValue(r.startedAt)
+        || "";
     }
-    if (sub === "running") {
-      return validTimestamp(r.humanAt)
-        || validTimestamp(r.startedAt)
-        || 0;
+    if (sub === "running" || sub === "blocked") {
+      return statusTimeValue(r.humanAt)
+        || statusTimeValue(r.startedAt)
+        || "";
     }
-    return validTimestamp(r.endedAt)
-      || validTimestamp(r.humanAt)
-      || validTimestamp(r.startedAt)
-      || 0;
+    return statusTimeValue(r.endedAt)
+      || statusTimeValue(r.humanAt)
+      || statusTimeValue(r.startedAt)
+      || "";
+  }
+
+  function resolveStatusSortTime(r) {
+    return validTimestamp(resolveStatusSortTimeStr(r));
+  }
+
+  function compareStatusTimeDesc(a, b) {
+    const ta = resolveStatusSortTimeStr(a), tb = resolveStatusSortTimeStr(b);
+    const ha = ta ? 1 : 0, hb = tb ? 1 : 0;
+    if (ha !== hb) return hb - ha;
+    if (!ha) return 0;
+    if (globalThis.collieTime?.compareExact) return globalThis.collieTime.compareExact(tb, ta);
+    return validTimestamp(tb) - validTimestamp(ta);
   }
 
   function workspaceSortNum(r) {
@@ -116,10 +140,19 @@ collieApp.register(function* (shared) {
   }
 
   function compareStatusRows(a, b) {
-    const ta = resolveStatusSortTime(a), tb = resolveStatusSortTime(b);
-    const ha = ta > 0 ? 1 : 0, hb = tb > 0 ? 1 : 0;
-    if (ha !== hb) return hb - ha;
-    if (ta !== tb) return tb - ta;
+    const ra = statusSubKind(a) === "unread" ? 0 : 1;
+    const rb = statusSubKind(b) === "unread" ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    const tc = compareStatusTimeDesc(a, b);
+    if (tc !== 0) return tc;
+    return compareStatusTie(a, b);
+  }
+
+  function compareStatusAttnRows(a, b) {
+    const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+    if (pinDiff !== 0) return pinDiff;
+    const tc = compareStatusTimeDesc(a, b);
+    if (tc !== 0) return tc;
     return compareStatusTie(a, b);
   }
 

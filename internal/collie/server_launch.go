@@ -111,6 +111,8 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 	paneID, wsID, err := s.startAgentAs(ctx, "", kind, body.Name, cwd, label, alias, args)
 	if paneID != "" {
 		s.herdr.RememberRun(paneID, aliasModel(alias, body.Model), body.Effort)
+		s.seen.attachDB(s.supDB())
+		s.seen.RecordStart(paneID, s.seen.clock())
 	}
 	if err != nil {
 		var he *HerdrError

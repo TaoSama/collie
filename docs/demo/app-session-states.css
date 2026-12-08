@@ -164,6 +164,15 @@
 .item.status-unread.active,
 .srow:hover > .item.status-unread.active { background: var(--sel-bg); }
 .item.status-unread .name { font-weight: var(--fw-strong); }
+.list .status-sublabel {
+  list-style: none;
+  font-size: var(--fs-tiny); font-weight: var(--fw-medium); letter-spacing: var(--ls-caps);
+  color: var(--t-meta);
+  padding: 8px 10px 3px;
+  margin: 4px 0 1px;
+  border-top: var(--bw) solid var(--line);
+  user-select: none;
+}
 
 @media (pointer: coarse) {
   .srow, .item { --row-slot: 32px; --row-gap: 4px; }

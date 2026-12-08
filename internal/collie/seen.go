@@ -29,18 +29,20 @@ type seenPaneState struct {
 	DoneSince     time.Time
 	Seen          bool
 	SeenAt        time.Time
+	FirstSeenAt   time.Time
 	UpdatedAt     time.Time
 }
 
 type seenPanes struct {
-	mu           sync.Mutex
-	db           *sql.DB
-	loaded       bool
-	now          func() time.Time
-	entries      map[string]*seenPaneState
-	synced       map[string]bool        // machine -> completed initial snapshot after start/reconnect
-	lastVer      map[string]listVersion // machine -> highest committed pane snapshot version
-	lastAgentVer map[string]listVersion // machine -> highest committed agent snapshot version
+	mu            sync.Mutex
+	db            *sql.DB
+	loaded        bool
+	now           func() time.Time
+	entries       map[string]*seenPaneState
+	synced        map[string]bool        // machine -> completed initial snapshot after start/reconnect
+	baselineEpoch map[string]uint64      // machine -> highest epoch whose baseline pass has finished
+	lastVer       map[string]listVersion // machine -> highest committed pane snapshot version
+	lastAgentVer  map[string]listVersion // machine -> highest committed agent snapshot version
 }
 
 func (sp *seenPanes) clock() time.Time {
@@ -71,6 +73,9 @@ func (sp *seenPanes) ensureLoadedLocked() {
 	if sp.synced == nil {
 		sp.synced = map[string]bool{}
 	}
+	if sp.baselineEpoch == nil {
+		sp.baselineEpoch = map[string]uint64{}
+	}
 	if sp.lastVer == nil {
 		sp.lastVer = map[string]listVersion{}
 	}
@@ -81,7 +86,7 @@ func (sp *seenPanes) ensureLoadedLocked() {
 		return
 	}
 	sp.loaded = true
-	rows, err := sp.db.Query(`SELECT pane, session, completion_seq, done, done_since, seen, seen_at, updated_at FROM pane_seen`)
+	rows, err := sp.db.Query(`SELECT pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, updated_at FROM pane_seen`)
 	if err != nil {
 		log.Printf("load pane_seen: %v", err)
 		return
@@ -89,12 +94,12 @@ func (sp *seenPanes) ensureLoadedLocked() {
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			pane, session                            string
-			compSeq                                  int64
-			done, seen                               int
-			doneSinceNano, seenAtNano, updatedAtNano int64
+			pane, session                                             string
+			compSeq                                                   int64
+			done, seen                                                int
+			doneSinceNano, seenAtNano, firstSeenAtNano, updatedAtNano int64
 		)
-		if err := rows.Scan(&pane, &session, &compSeq, &done, &doneSinceNano, &seen, &seenAtNano, &updatedAtNano); err != nil {
+		if err := rows.Scan(&pane, &session, &compSeq, &done, &doneSinceNano, &seen, &seenAtNano, &firstSeenAtNano, &updatedAtNano); err != nil {
 			log.Printf("scan pane_seen: %v", err)
 			continue
 		}
@@ -115,6 +120,9 @@ func (sp *seenPanes) ensureLoadedLocked() {
 		}
 		if seenAtNano > 0 {
 			e.SeenAt = time.Unix(0, seenAtNano)
+		}
+		if firstSeenAtNano > 0 {
+			e.FirstSeenAt = time.Unix(0, firstSeenAtNano)
 		}
 		if updatedAtNano > 0 {
 			e.UpdatedAt = time.Unix(0, updatedAtNano)
@@ -142,8 +150,8 @@ func (sp *seenPanes) saveLocked(e *seenPaneState) error {
 		seen = 1
 	}
 	if _, err := sp.db.Exec(
-		`INSERT INTO pane_seen(pane, session, completion_seq, done, done_since, seen, seen_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO pane_seen(pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(pane) DO UPDATE SET
 		   session=excluded.session,
 		   completion_seq=excluded.completion_seq,
@@ -151,8 +159,9 @@ func (sp *seenPanes) saveLocked(e *seenPaneState) error {
 		   done_since=excluded.done_since,
 		   seen=excluded.seen,
 		   seen_at=excluded.seen_at,
+		   first_seen_at=COALESCE(NULLIF(pane_seen.first_seen_at, 0), excluded.first_seen_at),
 		   updated_at=excluded.updated_at`,
-		e.Pane, e.Session, int64(e.CompletionSeq), done, timeToNano(e.DoneSince), seen, timeToNano(e.SeenAt), timeToNano(e.UpdatedAt),
+		e.Pane, e.Session, int64(e.CompletionSeq), done, timeToNano(e.DoneSince), seen, timeToNano(e.SeenAt), timeToNano(e.FirstSeenAt), timeToNano(e.UpdatedAt),
 	); err != nil {
 		log.Printf("save pane_seen %s: %v", e.Pane, err)
 		return err
@@ -257,6 +266,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		return status, time.Time{}
 	}
 
+	isBaseline := (!ver.zero() && ver.Epoch > sp.baselineEpoch[machine]) || (ver.zero() && !sp.synced[machine])
 	if status != "done" {
 		if e == nil {
 			e = &seenPaneState{
@@ -265,7 +275,13 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 				CompletionSeq: round.CompletionSeq,
 				UpdatedAt:     now,
 			}
+			if !isBaseline {
+				e.FirstSeenAt = now
+			}
 			sp.entries[pane] = e
+			if !isBaseline {
+				sp.saveLocked(e)
+			}
 			return status, time.Time{}
 		}
 		wasDone := e.Done
@@ -305,13 +321,16 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		return "done", e.DoneSince
 	}
 
-	// New completion round: cold-start panes already in "done" with no prior
-	// persisted record leave done_since zero so callers use deterministic
-	// fallback timestamps instead of stamping startup/reconnect time.
-	coldStart := e == nil && sp.db != nil && !sp.synced[machine]
-	var doneSince time.Time
-	if !coldStart {
+	// New completion round: baseline passes leave done_since zero so callers use
+	// deterministic fallback timestamps instead of stamping startup/reconnect time.
+	var doneSince, firstSeenAt time.Time
+	if !isBaseline {
 		doneSince = now
+	}
+	if e != nil {
+		firstSeenAt = e.FirstSeenAt
+	} else if !isBaseline {
+		firstSeenAt = now
 	}
 	next := &seenPaneState{
 		Pane:          pane,
@@ -320,6 +339,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		Done:          true,
 		DoneSince:     doneSince,
 		Seen:          false,
+		FirstSeenAt:   firstSeenAt,
 		UpdatedAt:     now,
 	}
 	if e != nil {
@@ -328,6 +348,42 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	sp.entries[pane] = next
 	sp.saveLocked(next)
 	return "done", doneSince
+}
+
+// RecordStart persists the immutable start timestamp for a UI-launched pane.
+func (sp *seenPanes) RecordStart(pane string, at time.Time) {
+	if pane == "" {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.ensureLoadedLocked()
+	if at.IsZero() {
+		at = sp.clock()
+	}
+	e := sp.entries[pane]
+	if e == nil {
+		e = &seenPaneState{Pane: pane, FirstSeenAt: at, UpdatedAt: at}
+		sp.entries[pane] = e
+		sp.saveLocked(e)
+		return
+	}
+	if !e.FirstSeenAt.IsZero() {
+		return
+	}
+	e.FirstSeenAt = at
+	e.UpdatedAt = at
+	sp.saveLocked(e)
+}
+
+func (sp *seenPanes) firstSeen(pane string) time.Time {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.ensureLoadedLocked()
+	if e := sp.entries[pane]; e != nil {
+		return e.FirstSeenAt
+	}
+	return time.Time{}
 }
 
 func (sp *seenPanes) mark(pane string) error {
@@ -379,6 +435,9 @@ func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]boo
 		}
 		fresh[m] = true
 		sp.synced[m] = true
+		if !sampleVer[m].zero() && sampleVer[m].Epoch > sp.baselineEpoch[m] {
+			sp.baselineEpoch[m] = sampleVer[m].Epoch
+		}
 	}
 	for m := range sp.synced {
 		if !online[m] && !answered[m] && (passEpoch == 0 || passEpoch >= sp.lastVer[m].Epoch) {
