@@ -54,8 +54,8 @@ var (
 
 	// Tier 1b: generic CLI error prefixes followed directly by a bare or
 	// parenthesized status code (e.g. "API Error: 413", "API Error:(413)",
-	// "API Error: 505 HTTP Version Not Supported").
-	routerPrefixHTTPStatusRe = regexp.MustCompile(`(?i)\b(?:api error|send message error)\s*[:：]\s*(?:([45]\d{2})\b|\(([45]\d{2})\))`)
+	// "Error: 403", "API Error: 505 HTTP Version Not Supported").
+	routerPrefixHTTPStatusRe = regexp.MustCompile(`(?i)(?:\b(?:api error|send message error)|^[■⚠⎿●⏺∷✗✘\s]*error)\s*[:：]\s*(?:([45]\d{2})\b|\(([45]\d{2})\))`)
 
 	// Tier 2a: explicitly scoped parenthesized request/error statuses
 	// (e.g. "Request rejected (413)").

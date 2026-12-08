@@ -41,6 +41,26 @@ var (
 	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + payloadPat + `|` + blipPat + `)`)
 )
 
+// isWorkerStopLine reports whether a trimmed terminal tail line is a provider
+// stop diagnostic, including explicit CLI error markers carrying prefixless
+// region/permanent errors or explicit HTTP statuses.
+func isWorkerStopLine(line string) bool {
+	if workerStopRe.MatchString(line) {
+		return true
+	}
+	for _, p := range []string{"■", "∷", "✗", "✘", "⚠"} {
+		if strings.HasPrefix(line, p) {
+			if p == "⚠" && routerWarnRe.MatchString(line) {
+				return false
+			}
+			body := strings.TrimSpace(strings.TrimLeft(line, "■∷✗✘⚠ "))
+			_, hasHTTP := extractExplicitHTTPStatus(body)
+			return hasHTTP || isRegionRestrictedError(body) || routerPermanentErrRe.MatchString(body)
+		}
+	}
+	return false
+}
+
 // classifyStop sorts specific provider failures before generic API errors,
 // reusing the Router's non-retryable classification so deterministic 4xx / 505 /
 // region errors hand off immediately instead of retrying.

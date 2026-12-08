@@ -436,8 +436,9 @@ func agentStopLine(screen, summary string) string {
 		tail = tail[len(tail)-12:]
 	}
 	for _, l := range tail {
-		if workerStopRe.MatchString(l) && !strings.Contains(summary, strings.Trim(l, "⎿⏺●•✗✘⚠■│ ")) {
-			return clip(strings.Trim(l, "⎿⏺●•✗✘⚠■│ "), 200)
+		trimmed := strings.Trim(l, "⎿⏺●•✗✘⚠■│∷ ")
+		if isWorkerStopLine(l) && !strings.Contains(summary, trimmed) {
+			return clip(trimmed, 200)
 		}
 	}
 	return ""
