@@ -210,10 +210,30 @@ func (sp *Super) liveTakenNames(machine string) map[string]bool {
 	return taken
 }
 
+func (sp *Super) spawnLiveTakenNames(m *Machine) map[string]bool {
+	if m == nil || m.Local || !sp.s.herdr.hasCachedAgentList(m.ID) {
+		return nil
+	}
+	return sp.liveTakenNames(m.ID)
+}
+
+func (sp *Super) suggestTakenName(machine, name string, takenLocked func(string) bool) string {
+	freshNames := sp.liveTakenNames(machine)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return spareName(name, func(n string) bool { return freshNames[n] || takenLocked(n) })
+}
+
 func (sp *Super) nameTakenLocked(n string, liveNames map[string]bool) bool {
 	w := sp.st.Workers[n]
 	return (w != nil && (!w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring)) ||
 		liveNames[n] || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
+}
+
+func (sp *Super) workerByPane(pane string) string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.workerByPaneLocked(pane)
 }
 
 func cloneTimePtr(t *time.Time) *time.Time {

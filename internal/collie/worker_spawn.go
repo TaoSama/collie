@@ -113,17 +113,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if !spec.Restricted && spec.Conv == "" {
 		project = sp.s.workerTaskProject(m.ID, dir)
 	}
-	var liveNames map[string]bool
-	if !m.Local && sp.s.herdr.hasCachedAgentList(m.ID) {
-		liveNames = sp.liveTakenNames(m.ID)
-	}
+	liveNames := sp.spawnLiveTakenNames(m)
 	sp.mu.Lock()
-	// takenLocked: herdr wants each agent's name its own, so one another
-	// agent has (a session of the human's, an old worker's pane) goes to a
-	// spare name. Called with sp.mu held.
-	takenLocked := func(n string) bool {
-		return sp.nameTakenLocked(n, liveNames)
-	}
+	takenLocked := func(n string) bool { return sp.nameTakenLocked(n, liveNames) }
 	if kind == "" {
 		kind = sp.st.Settings.WorkerKind
 	}
@@ -341,12 +333,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			taken := nameTaken(err)
 			announce = !taken && !(spec.Conv != "" && he != nil && he.Code == "machine_offline")
 			if taken {
-				freshNames := sp.liveTakenNames(m.ID)
-				sp.mu.Lock()
-				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, spareName(name, func(n string) bool {
-					return freshNames[n] || takenLocked(n)
-				}))
-				sp.mu.Unlock()
+				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, sp.suggestTakenName(m.ID, name, takenLocked))
 			}
 			tail := ""
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -495,10 +482,4 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		sp.confirmReferencedReceiptLocked(ref, name, w.PaneID, e.At)
 	}
 	return nil
-}
-
-func (sp *Super) workerByPane(pane string) string {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.workerByPaneLocked(pane)
 }
