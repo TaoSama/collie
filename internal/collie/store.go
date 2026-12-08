@@ -82,6 +82,7 @@ type Worker struct {
 	RetryBrief    string    `json:"retry_brief,omitempty"`   // rejected initial trigger waiting to be submitted again
 	ResumeProbe   string    `json:"resume_probe,omitempty"`  // read-back marker saved before sending
 	resumeSending bool
+	workingSeenAt time.Time // last tick that saw this worker actively working
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
 }
@@ -104,6 +105,7 @@ func (w *Worker) retentionStart() time.Time {
 type workerBackgroundWait struct {
 	Hash    string    `json:"hash,omitempty"`
 	Since   time.Time `json:"since"`
+	StopAt  time.Time `json:"stop_at,omitempty"` // turn-stop time when live working was seen recently
 	Stalled bool      `json:"stalled,omitempty"`
 	clearAt time.Time // require a fresh confirmation after a restart
 }

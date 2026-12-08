@@ -97,8 +97,8 @@ func (w *Worker) planStop(msg string, now time.Time) (n int, quota bool) {
 	return w.planStopAt(msg, time.Time{}, now)
 }
 
-// planStopAt anchors dateless reset clocks to occurredAt (when known and before
-// now) before applying the 1-minute buffer relative to the read time now.
+// planStopAt anchors dateless reset clocks to occurredAt (when known and not
+// after now) while keeping pure relative waits anchored to the read time now.
 func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota bool) {
 	kind := classifyStop(msg)
 	n = w.Resumed
@@ -106,13 +106,9 @@ func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota
 		at := now.Add(routerRetryWait[n])
 		if kind == stopQuota {
 			if occurredAt.IsZero() && w.Background != nil {
-				occurredAt = w.Background.Since
+				occurredAt = w.Background.StopAt
 			}
-			anchor := now
-			if !occurredAt.IsZero() && occurredAt.Before(now) {
-				anchor = occurredAt
-			}
-			if t, ok := resetTime(msg, anchor); ok && t.Sub(now) < maxQuotaWait {
+			if t, ok := resetTimeAt(msg, occurredAt, now); ok && t.Sub(now) < maxQuotaWait {
 				at, quota = later(t, now).Add(resumeAfterReset), true
 			}
 		}
