@@ -22,10 +22,6 @@ func (h *Herdr) Prompt(ctx context.Context, target, text string) error {
 }
 
 func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt) error {
-	return h.promptReadBack(ctx, target, text, eventProbe, receipt, true)
-}
-
-func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt, allowResend bool) error {
 	pane := target
 	if !strings.Contains(pane, ":") {
 		pane = h.paneOfName(ctx, target)
@@ -45,24 +41,21 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 	if receipt != nil && err == nil {
 		receipt.Submitted = receiptTime()
 	}
-	if errors.As(err, &he) || (!seen && receipt == nil && allowResend) {
+	if errors.As(err, &he) || (!seen && receipt == nil) {
 		return err // refused, so nothing was typed; or nothing to read back
 	}
 	if receipt != nil {
 		return h.awaitReceipt(ctx, pane, probe, before, mark, seen, receipt)
 	}
-	if !seen {
-		return &HerdrError{Code: "prompt_unconfirmed", Message: promptUnknown.why()}
-	}
 	// A transport error may still have typed the text. Read back before retrying.
-	resent := !allowResend
+	resent := false
 	for tries := 1; ; tries++ {
 		v, now := h.awaitPrompt(ctx, pane, probe, before, mark)
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
 		case v == promptRejected:
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
-		case v == promptIn, v == promptUnknown && err == nil && allowResend:
+		case v == promptIn, v == promptUnknown && err == nil:
 			return nil
 		case more && v == promptTyped && now.probeTyped && !before.probeTyped &&
 			(eventProbe != "" || !strings.HasPrefix(probe, "[collie] ")):
@@ -82,7 +75,7 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 				}
 			}
 			return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
-		case v == promptMissing && err != nil && allowResend:
+		case v == promptMissing && err != nil:
 			return err
 		case more && v == promptMissing && !resent &&
 			(now.status == "idle" || now.status == "done") && !h.ScreenAsks(ctx, pane):
@@ -311,20 +304,21 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 	return v, last
 }
 
-// judgePrompt compares a pane before and after a send. The agent changing
-// state (starting a turn, or one so short it is already over: herdr counts
-// each change in state_change_seq) or the words appearing once more above
-// the input box mean it took the message. Mid-turn the state says nothing
-// and a queued message may be drawn anywhere, so missing words there are not
-// taken as a lost message.
+// judgePrompt compares a pane before and after a send. Text still in the
+// input box is never taken as submitted even if the agent state changed.
+// Otherwise the agent changing state (starting a turn, or one so short it is
+// already over: herdr counts each change in state_change_seq) or the words
+// appearing once more above the input box mean it took the message. Mid-turn
+// the state says nothing and a queued message may be drawn anywhere, so
+// missing words there are not taken as a lost message.
 func judgePrompt(before, now promptLook) promptVerdict {
 	switch {
 	case now.rejectedAfter(before):
 		return promptRejected
-	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
-		return promptIn
 	case now.typed > before.typed || (now.probeTyped && !before.probeTyped):
 		return promptTyped
+	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
+		return promptIn
 	case now.seen > before.seen:
 		return promptIn
 	case before.status == "working" || now.status == "working":

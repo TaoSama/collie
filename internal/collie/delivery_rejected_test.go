@@ -122,34 +122,229 @@ func TestCanceledRejectedDeliveryUnblocksTarget(t *testing.T) {
 	}
 }
 
-func TestUntrackedRejectedRetryReadBack(t *testing.T) {
-	for _, result := range []string{"working", "unconfirmed"} {
-		t.Run(result, func(t *testing.T) {
+func TestUntrackedRejectedRetryStrictReadBack(t *testing.T) {
+	for _, mode := range []string{
+		"stuck_in_box_with_seq_change",
+		"seq_change_without_evidence",
+		"confirmed_by_log_during_grace",
+		"confirmed_by_screen_echo",
+		"unconfirmed_idle_expires",
+	} {
+		t.Run(mode, func(t *testing.T) {
 			f, sp, pane := simAgent(t)
-			worker := &Worker{Name: "worker-1", Kind: "agy", Thread: "chat:other", Status: "idle", PaneID: "wA:p1", Task: "original brief"}
+			kind := "agy"
+			if mode == "confirmed_by_log_during_grace" {
+				kind = "claude"
+				withLog(t, sp, pane)
+			}
+			worker := &Worker{Name: "worker-1", Kind: kind, Thread: "chat:other", Status: "idle", PaneID: "wA:p1", Task: "original brief"}
 			sp.st.Workers[worker.Name] = worker
 			sp.st.Settings.Paused = false
-			pane.kind, pane.sim, pane.screen = "agy", false, "❯"
+			pane.kind, pane.sim, pane.screen = kind, false, "❯"
 			original := sp.Ingest("system", worker.Thread, routerName, workerBrief("collie", worker), "", worker.Name, worker.Name)
 			sends := 0
-			pane.onPrompt = func(string) {
+			var sentText string
+			pane.onPrompt = func(s string) {
 				sends++
+				sentText = s
 				if sends == 1 {
 					pane.screen = sendFailure + "\n❯"
-				} else if result == "working" {
-					// The CLI folds the prompt and starts work before any event echo or log.
+					return
+				}
+				switch mode {
+				case "stuck_in_box_with_seq_change":
 					pane.status, pane.seq = "working", pane.seq+1
+					pane.screen = "╭────╮\n│ > [collie] 1 new event\n  #" + original.ID + " · chat:other\n╰────╯"
+				case "seq_change_without_evidence", "confirmed_by_log_during_grace":
+					pane.status, pane.seq = "working", pane.seq+1
+					pane.screen = "❯"
+				case "confirmed_by_screen_echo":
+					pane.status, pane.seq = "working", pane.seq+1
+					pane.screen = "❯ " + s + "\n❯"
 				}
 			}
-			sp.tick(t.Context())
+			if kind == "claude" {
+				// First attempt uses deliveryRejectedLocked directly to simulate prior CLI refusal on a logged pane.
+				if !sp.beginDeliveryLocked(worker.Name, worker.PaneID, []*Trigger{original}, false) {
+					t.Fatal("journal rejected initial delivery")
+				}
+				sp.deliveryRejectedLocked(worker.Name, worker.PaneID, []*Trigger{original}, sendFailure)
+				sends = 1
+			} else {
+				sp.tick(t.Context())
+			}
+			if original.Status != "queued" || worker.RetryBrief != original.ID {
+				t.Fatalf("first rejection did not schedule retry: status=%s retry=%q", original.Status, worker.RetryBrief)
+			}
+
 			worker.ResumeAt = time.Now().Add(-time.Second)
 			sp.tick(t.Context())
-			want := "failed"
-			if result == "working" {
-				want = "delivered"
+			if sends != 2 || f.count("pane.send_text") != 0 {
+				t.Fatalf("retry send count=%d pastes=%d, want 2/0", sends, f.count("pane.send_text"))
 			}
-			if sends != 2 || original.Status != want || worker.RetryBrief != "" || f.count("pane.send_text") != 0 {
-				t.Fatalf("untracked retry: sends=%d trigger=%s retry=%q", sends, original.Status, worker.RetryBrief)
+
+			if mode == "confirmed_by_screen_echo" {
+				if original.Status != "delivered" || worker.RetryBrief != "" {
+					t.Fatalf("screen echo did not confirm retry: status=%s retry=%q", original.Status, worker.RetryBrief)
+				}
+				return
+			}
+
+			rb := original.Deliveries[worker.Name].ReadBack
+			if original.Status != "queued" || rb == nil || rb.Submitted == nil || worker.RetryBrief != original.ID {
+				t.Fatalf("%s: expected deferred read-back without premature settlement: status=%s rb=%+v retry=%q",
+					mode, original.Status, rb, worker.RetryBrief)
+			}
+
+			live := map[string]liveAgent{worker.Name: {Pane: worker.PaneID, Kind: kind, Status: pane.status}}
+			switch mode {
+			case "stuck_in_box_with_seq_change":
+				// Even while working, a visible unsent draft in the box must NOT pause the deadline.
+				sp.reconcilePendingReceipts(t.Context(), rb.Until, live, nil)
+				if original.Status != "failed" || worker.RetryBrief != "" || !strings.Contains(chatEvents(sp), promptTyped.why()) {
+					t.Fatalf("stuck retry settled wrongly: status=%s retry=%q events=%q", original.Status, worker.RetryBrief, chatEvents(sp))
+				}
+			case "seq_change_without_evidence":
+				// Working without draft pauses grace; once idle without evidence it expires failed.
+				sp.reconcilePendingReceipts(t.Context(), rb.Until.Add(time.Second), live, nil)
+				if original.Status != "queued" || original.Deliveries[worker.Name].ReadBack == nil {
+					t.Fatalf("working without draft settled before idle: status=%s", original.Status)
+				}
+				pane.status = "idle"
+				live[worker.Name] = liveAgent{Pane: worker.PaneID, Kind: kind, Status: "idle"}
+				idleAt := rb.Until.Add(2 * time.Second)
+				sp.reconcilePendingReceipts(t.Context(), idleAt, live, nil)
+				sp.reconcilePendingReceipts(t.Context(), idleAt.Add(receiptReadBackWait), live, nil)
+				if original.Status != "failed" || worker.RetryBrief != "" {
+					t.Fatalf("unconfirmed working->idle retry settled wrongly: status=%s retry=%q", original.Status, worker.RetryBrief)
+				}
+			case "confirmed_by_log_during_grace":
+				appendReceiptTestLog(t, pane.log, "user", sentText)
+				sp.reconcilePendingReceipts(t.Context(), rb.Submitted.Add(time.Second), live, nil)
+				if original.Status != "delivered" || worker.RetryBrief != "" {
+					t.Fatalf("log evidence did not confirm retry: status=%s retry=%q", original.Status, worker.RetryBrief)
+				}
+			case "unconfirmed_idle_expires":
+				sp.reconcilePendingReceipts(t.Context(), rb.Until, live, nil)
+				if original.Status != "failed" || worker.RetryBrief != "" {
+					t.Fatalf("unconfirmed idle retry settled wrongly: status=%s retry=%q", original.Status, worker.RetryBrief)
+				}
+			}
+			if f.count("pane.send_text") != 0 {
+				t.Fatalf("%s: retry pasted duplicate text (%d)", mode, f.count("pane.send_text"))
+			}
+		})
+	}
+}
+
+func TestUntrackedRouterRejectedRetryStrictReadBack(t *testing.T) {
+	for _, mode := range []string{
+		"stuck_in_box_with_seq_change",
+		"stuck_in_box_recovers_on_enter",
+		"confirmed_by_event_log",
+		"re_rejected_advances_backoff",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wait := promptConfirmWait
+			promptConfirmWait = time.Second
+			t.Cleanup(func() { promptConfirmWait = wait })
+
+			kind := "agy"
+			if mode == "confirmed_by_event_log" {
+				kind = "claude"
+			}
+			paneID := f.add("router", routerLabel, routerName, kind, sp.routerDir())
+			pane := f.panes[paneID]
+			pane.sim, pane.status, pane.screen = false, "idle", "❯"
+			if mode == "confirmed_by_event_log" {
+				withLog(t, sp, pane)
+			}
+
+			tr := sp.Ingest("timer", mainThread, "timer", "nightly check", "", routerName, "")
+			if tr.Receipt != nil {
+				t.Fatalf("expected untracked timer trigger, got receipt=%+v", tr.Receipt)
+			}
+			if !sp.beginDeliveryLocked(routerName, paneID, []*Trigger{tr}, false) {
+				t.Fatal("journal initial delivery")
+			}
+			sp.deliveryRejectedLocked(routerName, paneID, []*Trigger{tr}, sendFailure)
+			if sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 1 || sp.routerTurn.Retries != 1 {
+				t.Fatalf("setup rejected router turn failed: %+v", sp.routerTurn)
+			}
+
+			pane.onPrompt = func(s string) {
+				switch mode {
+				case "stuck_in_box_with_seq_change":
+					pane.status, pane.seq = "working", pane.seq+1
+					pane.screen = "╭────╮\n│ > [collie] 1 new event\n  #" + tr.ID + " · chat:main\n╰────╯"
+				case "stuck_in_box_recovers_on_enter":
+					pane.seq++
+					pane.screen = "╭────╮\n│ > [collie] 1 new event\n  #" + tr.ID + " · chat:main\n╰────╯"
+					pane.onKeys = func([]string) {
+						pane.status, pane.seq = "working", pane.seq+1
+						pane.screen = "❯ " + s + "\n╭────╮\n│ > \n╰────╯"
+					}
+				case "confirmed_by_event_log":
+					appendReceiptTestLog(t, pane.log, "user", s)
+				case "re_rejected_advances_backoff":
+					pane.seq++
+					pane.screen = sendFailure + "\n❯"
+				}
+			}
+
+			ageRouterTurn(t, sp, true)
+			sp.tick(t.Context())
+			if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
+				t.Fatalf("%s: prompts=%d pastes=%d, want 1/0", mode, f.count("agent.prompt"), f.count("pane.send_text"))
+			}
+
+			switch mode {
+			case "stuck_in_box_with_seq_change":
+				rb := tr.Deliveries[routerName].ReadBack
+				if tr.Status != "queued" || rb == nil || sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 1 {
+					t.Fatalf("stuck router retry settled prematurely: status=%s rb=%+v turn=%+v", tr.Status, rb, sp.routerTurn)
+				}
+				live := map[string]liveAgent{routerName: {Pane: paneID, Kind: kind, Status: pane.status}}
+				sp.reconcilePendingReceipts(t.Context(), rb.Until, live, nil)
+				if tr.Status != "failed" || (sp.routerTurn != nil && len(sp.routerTurn.Rejected) != 0) ||
+					!strings.Contains(chatEvents(sp), promptTyped.why()) {
+					t.Fatalf("expired stuck router retry: status=%s turn=%+v events=%q", tr.Status, sp.routerTurn, chatEvents(sp))
+				}
+			case "stuck_in_box_recovers_on_enter":
+				if tr.Status != "delivered" || sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 0 || f.count("pane.send_keys") == 0 {
+					t.Fatalf("enter recovery failed: status=%s turn=%+v keys=%d", tr.Status, sp.routerTurn, f.count("pane.send_keys"))
+				}
+			case "confirmed_by_event_log":
+				if tr.Status != "delivered" || sp.routerTurn == nil || len(sp.routerTurn.Rejected) != 0 {
+					t.Fatalf("log confirmation failed: status=%s turn=%+v", tr.Status, sp.routerTurn)
+				}
+			case "re_rejected_advances_backoff":
+				if tr.Status != "queued" || sp.routerTurn == nil || sp.routerTurn.Retries != 2 || len(sp.routerTurn.Rejected) != 1 {
+					t.Fatalf("re-rejection did not advance backoff: status=%s turn=%+v", tr.Status, sp.routerTurn)
+				}
+			}
+			if f.count("pane.send_text") != 0 {
+				t.Fatalf("%s: duplicate paste detected (%d)", mode, f.count("pane.send_text"))
+			}
+		})
+	}
+}
+
+func TestJudgePromptPrioritizesTypedBoxOverStateChange(t *testing.T) {
+	before := promptLook{kind: "claude", status: "idle", seq: 3}
+	for _, tc := range []struct {
+		name string
+		now  promptLook
+	}{
+		{"probe in box with seq bump", promptLook{kind: "claude", status: "idle", seq: 4, typed: 1, probeTyped: true}},
+		{"probe in box with status change", promptLook{kind: "claude", status: "working", seq: 4, typed: 1, probeTyped: true}},
+		{"collapsed paste in box with seq bump", promptLook{kind: "claude", status: "working", seq: 4, typed: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := judgePrompt(before, tc.now); got != promptTyped {
+				t.Fatalf("judgePrompt = %v, want promptTyped", got)
 			}
 		})
 	}

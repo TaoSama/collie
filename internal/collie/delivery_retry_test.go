@@ -124,11 +124,11 @@ func TestSyncPromptAnonymousCollapsedPasteNeverPressesEnter(t *testing.T) {
 		}
 	})
 
-	// Regression for sync retry (promptReadBack with allowResend=false): when the
-	// fresh pre-Enter read sees the box replaced by an anonymous collapsed paste
-	// or fails to read, Enter must NOT be pressed based on the earlier read.
+	// Regression for ordinary sync prompt (receipt==nil): when the fresh
+	// pre-Enter read sees the box replaced by an anonymous collapsed paste or
+	// fails to read, Enter must NOT be pressed based on the earlier read.
 	for _, mode := range []string{"replaced_with_anonymous_paste", "fresh_read_error"} {
-		t.Run("sync retry pre-enter fresh check/"+mode, func(t *testing.T) {
+		t.Run("sync prompt pre-enter fresh check/"+mode, func(t *testing.T) {
 			f, sp, p := simAgent(t)
 			promptConfirmWait = 50 * time.Millisecond
 			p.sim, p.status, p.screen = false, "idle", "────\n❯\n────\n"
@@ -158,7 +158,7 @@ func TestSyncPromptAnonymousCollapsedPasteNeverPressesEnter(t *testing.T) {
 					},
 				}, nil
 			}
-			err := sp.s.herdr.promptReadBack(t.Context(), "wA:p1", brief, "#t7 · ", nil, false)
+			err := sp.s.herdr.prompt(t.Context(), "wA:p1", brief, "#t7 · ", nil)
 			var he *HerdrError
 			if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || he.Message != promptTyped.why() {
 				t.Fatalf("%s: err = %v, want prompt_unconfirmed(%q)", mode, err, promptTyped.why())
