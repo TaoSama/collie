@@ -123,38 +123,51 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)
 	}
 
+	var larkReq *larkRequest
+	larkAuthorized := true
+	if isLarkExtension(c.Ext) {
+		larkReq = newLarkRequest(c, in)
+		if c.Ext == larkBotID {
+			larkReq.Sender = in.Sender
+			larkReq.BindingEpoch = in.BindingEpoch
+			set := h.setting(larkBotID)
+			larkAuthorized = h.larkBotRequestAllowed(c, in, set, h.larkBotRoute(c, set))
+		} else {
+			larkAuthorized = in.fromYou() || c.larkPublic()
+		}
+	}
+
 	stagedThreads := map[string]*Thread{}
-	var evalRes ingressEvalResult
-	if !deferToBot {
-		ev := IngressEvent{
-			Channel:    c.Ext,
-			ConvID:     c.ID,
-			Chat:       c.Chat,
-			ChatName:   c.Name,
-			ChatKind:   c.Kind,
-			Topic:      topic,
-			Thread:     c.threadOf(topic),
-			MsgID:      in.ID,
-			MsgKey:     c.ID + ":" + in.ID,
-			Sender:     in.Sender,
-			SenderName: in.SenderName,
-			Text:       in.Text,
-			Quote:      in.Quote,
-			Preview:    in.Preview,
-			AtMe:       in.AtMe,
-			FromYou:    in.fromYou(),
-			Ours:       ours,
-			Live:       in.Live,
-			At:         in.At,
-			InboxHref:  buildInboxHrefForEvent(c.Ext, c.Chat, topic),
-		}
-		evalRes, err = sp.evalIngressInTxLocked(tx, ev, sp.now(), text != "", stagedThreads)
-		if err != nil {
-			return InboxConv{}, nil, fmt.Errorf("evaluate watch rules: %w", err)
-		}
-		if evalRes.suppressLegacy {
-			text = ""
-		}
+	ev := IngressEvent{
+		Channel:        c.Ext,
+		ConvID:         c.ID,
+		Chat:           c.Chat,
+		ChatName:       c.Name,
+		ChatKind:       c.Kind,
+		Topic:          topic,
+		Thread:         c.threadOf(topic),
+		MsgID:          in.ID,
+		MsgKey:         c.ID + ":" + in.ID,
+		Sender:         in.Sender,
+		SenderName:     in.SenderName,
+		Text:           in.Text,
+		Quote:          in.Quote,
+		Preview:        in.Preview,
+		AtMe:           in.AtMe,
+		FromYou:        in.fromYou(),
+		Ours:           ours,
+		Live:           in.Live,
+		At:             in.At,
+		InboxHref:      buildInboxHrefForEvent(c.Ext, c.Chat, topic),
+		LarkReq:        larkReq,
+		LarkAuthorized: larkAuthorized,
+	}
+	evalRes, err := sp.evalIngressInTxLocked(tx, ev, sp.now(), text != "", stagedThreads)
+	if err != nil {
+		return InboxConv{}, nil, fmt.Errorf("evaluate watch rules: %w", err)
+	}
+	if evalRes.suppressLegacy {
+		text = ""
 	}
 
 	var t *Trigger

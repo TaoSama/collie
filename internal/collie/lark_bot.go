@@ -147,7 +147,7 @@ func larkBotGroupWorkerAllowed(c InboxConv, set ExtSetting, route larkBotRoute) 
 
 func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	d := larkDelivery{actor: larkOwner, mode: larkRestricted}
-	ext, id, ok := channelOf(t.Thread)
+	ext, id, ok := channelOf(larkOriginThread(t))
 	req := t.LarkRequest
 	if !ok || ext != larkBotID || req == nil || req.Actor != larkOwner || req.Sender == "" || sp.s == nil || sp.s.ext == nil {
 		return d, false

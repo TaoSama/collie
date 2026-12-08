@@ -207,7 +207,7 @@ func (sp *Super) lateRouterProgressLocked(t *Trigger) *routerProgress {
 }
 
 func privateRouterEvent(t *Trigger) bool {
-	return isLarkSource(t.Source) || t.LarkRequestTrigger != "" || strings.HasPrefix(t.Thread, extThreadPrefix) || strings.HasPrefix(t.Thread, draftThreadPrefix)
+	return isLarkTrigger(t) || t.LarkRequestTrigger != "" || strings.HasPrefix(t.Thread, extThreadPrefix) || strings.HasPrefix(t.Thread, draftThreadPrefix)
 }
 
 func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {

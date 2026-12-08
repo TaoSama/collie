@@ -448,7 +448,7 @@ func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 		if extensionWrite && t.LarkRequestTrigger != "" && !sp.ownerLarkRequestLocked(sp.callerTriggerLocked(t.LarkRequestTrigger)) {
 			return true
 		}
-		if strings.HasPrefix(t.Thread, extThreadPrefix) && (!extensionWrite || !sp.ownerLarkRequestLocked(t)) {
+		if (strings.HasPrefix(t.Thread, extThreadPrefix) || isLarkWatchTrigger(t)) && (!extensionWrite || !sp.ownerLarkRequestLocked(t)) {
 			return true
 		}
 	}

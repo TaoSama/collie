@@ -97,7 +97,7 @@ func replace(list []string, from, to string) []string {
 }
 
 func withoutLarkRequests(list []*Trigger) []*Trigger {
-	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.Source) })
+	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkTrigger(t) })
 }
 
 const maxDeliveryBatch = 20
@@ -138,7 +138,7 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 		if workerInitialBrief(t, target) {
 			return list[:max(1, i)], tracked
 		}
-		if isLarkSource(t.Source) || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
+		if isLarkTrigger(t) || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
 			if i == 0 {
 				if t.Source == wbAskSource && target != routerName {
 					return nil, false

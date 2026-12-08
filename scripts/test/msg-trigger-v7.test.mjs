@@ -19,7 +19,7 @@ function loadEnv(lang = "zh") {
   };
   ctx.globalThis = ctx;
   ctx.window = ctx;
-  for (const file of ["i18n.js", "i18n-ext.js", "icons.js", "ext-small-model.js", "ext-msg-triggers.js"]) {
+  for (const file of ["i18n.js", "i18n-ext.js", "i18n-triggers.js", "icons.js", "ext-small-model.js", "ext-msg-triggers-view.js", "ext-msg-triggers.js"]) {
     vm.runInNewContext(readWeb(file), ctx, { filename: file });
   }
   return ctx;
@@ -46,7 +46,7 @@ test("empty state renders zero metrics with no hardcoded prototype demo numbers"
   assert.doesNotMatch(html, /\b(842|127)\b/);
 });
 
-test("minimal v7 editor renders 4 steps and binary reply mode without 24-action matrix", () => {
+test("minimal v7 editor renders 4 steps, excludes doc scope, and validates empty groups", () => {
   const { collieMsgTriggers } = loadEnv("zh");
   const providers = [{ id: "sm_1", name: "测试网关", protocol: "openai_chat", models: ["gpt-luna-mini"], default_model: "gpt-luna-mini", has_api_key: true }];
   const rule = {
@@ -69,6 +69,11 @@ test("minimal v7 editor renders 4 steps and binary reply mode without 24-action 
   assert.equal(payload.filter.at_me, true);
   assert.equal(payload.semantic.reply_mode, "approval");
   assert.equal(payload.semantic.include_ai_footer, true);
+  assert.equal(collieMsgTriggers.validatePayload(payload), "");
+
+  // P1-3: empty group list must be rejected by client validation
+  const badEmptyGroup = collieMsgTriggers.draftToPayload({ ...draft, scopes: { dm: false, group: true, at_me: false }, chats: [] }, "larkx");
+  assert.ok(collieMsgTriggers.validatePayload(badEmptyGroup).length > 0, "expected error for empty group chats");
 
   // Explicit include_ai_footer = false round-trips cleanly and renders switch off + badge
   const noFooterDraft = collieMsgTriggers.ruleToDraft({
@@ -103,8 +108,72 @@ test("minimal v7 editor renders 4 steps and binary reply mode without 24-action 
   }
   assert.ok(html.includes('data-mt-mode="approval"'));
   assert.ok(html.includes('data-mt-mode="auto"'));
+  assert.ok(!html.includes('data-mt-scope="doc"'), "P1-2: doc scope must not be offered in semantic rule editor");
   assert.ok(html.includes("80.0%"));
   assert.doesNotMatch(html, /允许执行的动作|24 项/);
+});
+
+test("P1-5: rapid stats window switching issues latest request and ignores stale response", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const resolvers = new Map();
+  const requestedWindows = [];
+  const deps = {
+    api(url) {
+      if (url.startsWith("/api/super/watches?")) {
+        const m = url.match(/window=([^&]+)/);
+        const win = m ? m[1] : "";
+        requestedWindows.push(win);
+        return new Promise((resolve) => {
+          resolvers.set(win, resolve);
+        });
+      }
+      if (url === "/api/ext/small-model/providers") {
+        return Promise.resolve({ enabled: true, providers: [] });
+      }
+      return Promise.resolve({ hits: [] });
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+
+  const ctrl = collieMsgTriggers.createController(deps);
+  const host = {
+    isConnected: true,
+    innerHTML: "",
+    _mtWired: true,
+    querySelector: () => null,
+  };
+  ctrl.bind(host, {}, { skipFetch: true });
+
+  // Fire 7d request (slow), then immediately switch to today before 7d finishes.
+  const p7d = ctrl.refresh();
+  ctrl.state.window = "today";
+  const pToday = ctrl.refresh();
+
+  assert.deepEqual(requestedWindows, ["7d", "today"]);
+
+  // Resolve today first, then stale 7d arrives later.
+  resolvers.get("today")({
+    watches: [],
+    stats: {},
+    total_stats: { consumed: 5, matched: 1, auto_replied: 1, manual_replied: 0, saved_pct: 80 },
+  });
+  await pToday;
+  assert.equal(ctrl.state.totalStats.consumed, 5);
+
+  resolvers.get("7d")({
+    watches: [],
+    stats: {},
+    total_stats: { consumed: 99, matched: 10, auto_replied: 3, manual_replied: 2, saved_pct: 89.9 },
+  });
+  await p7d;
+
+  // Stale 7d response MUST NOT overwrite today's stats!
+  assert.equal(ctrl.state.window, "today");
+  assert.equal(ctrl.state.totalStats.consumed, 5);
+  assert.ok(host.innerHTML.includes('data-mt-kpi="consumed">5<'));
 });
 
 test("unbound provider and disabled small-model surface explicit warnings in ZH and EN", () => {

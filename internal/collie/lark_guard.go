@@ -102,19 +102,43 @@ type larkDelivery struct {
 	cwd, instructions string
 }
 
+func isLarkWatchTrigger(t *Trigger) bool {
+	return t != nil && t.Source == watchSource && isLarkSource(t.WatchOriginSource)
+}
+
+func isLarkTrigger(t *Trigger) bool {
+	return t != nil && (isLarkSource(t.Source) || isLarkWatchTrigger(t))
+}
+
+func larkOriginSource(t *Trigger) string {
+	if isLarkWatchTrigger(t) {
+		return t.WatchOriginSource
+	}
+	return t.Source
+}
+
+func larkOriginThread(t *Trigger) string {
+	if isLarkWatchTrigger(t) && t.WatchOriginThread != "" {
+		return t.WatchOriginThread
+	}
+	return t.Thread
+}
+
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
-	if t.Source == larkBotSource {
+	src := larkOriginSource(t)
+	if src == larkBotSource {
 		return sp.larkBotDeliveryLocked(t)
 	}
-	if t.Source != larkSource {
+	if src != larkSource {
 		return larkDelivery{}, true
 	}
+	originThread := larkOriginThread(t)
 	req := t.LarkRequest
 	if req == nil {
 		req = &larkRequest{Actor: larkUnknown}
 	}
 	if req.Doc != nil {
-		_, id, _ := channelOf(t.Thread)
+		_, id, _ := channelOf(originThread)
 		if sp.s == nil || sp.s.ext == nil || !sp.s.ext.store.docAIGranted(id, req.Doc) {
 			return larkDelivery{}, false
 		}
@@ -126,7 +150,7 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	if req.Actor == larkMember {
 		d.actor = larkMember
 	}
-	ext, id, ok := channelOf(t.Thread)
+	ext, id, ok := channelOf(originThread)
 	if !ok || ext != larkxID || sp.s == nil || sp.s.ext == nil {
 		return d, false
 	}
@@ -152,7 +176,7 @@ func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 	if t == nil {
 		return false, nil
 	}
-	if t.Source == larkSource && t.LarkRequest != nil {
+	if larkOriginSource(t) == larkSource && t.LarkRequest != nil {
 		delivery, ok := sp.larkDeliveryLocked(t)
 		return ok && (t.LarkRequest.Doc == nil || t.LarkRequest.Grant == 0 || delivery.mode == larkAllowed), nil
 	}
@@ -172,7 +196,9 @@ func (sp *Super) cancelLarkDeliveryLocked(t *Trigger) {
 }
 
 func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin string) {
-	fmt.Fprintf(b, "Collie 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(t.Source, extThreadPrefix), d.actor, d.mode, t.ID, t.Thread)
+	originSrc := larkOriginSource(t)
+	originThread := larkOriginThread(t)
+	fmt.Fprintf(b, "Collie 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(originSrc, extThreadPrefix), d.actor, d.mode, t.ID, originThread)
 	if d.mode == larkOwner {
 		b.WriteString(larkOwnerRules)
 	} else {
@@ -186,11 +212,15 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 	}
 	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
 	if target == routerName {
-		destination := "原飞书消息"
-		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
-			destination = "原飞书文档评论串"
+		if t.Source == watchSource && t.WatchReplyMode != watchReplyModeAuto {
+			fmt.Fprintf(b, "本事件来自人工审批触发规则：请起草回复并通过 `%s reply --inbox <inbox> --draft \"<草稿>\" --re %s` 提交账户本人审批后再发送，并遵循本次投递的权限规则。\n", bin, shellQuote(t.ID))
+		} else {
+			destination := "原飞书消息"
+			if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+				destination = "原飞书文档评论串"
+			}
+			fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(originThread), shellQuote(t.ID), destination)
 		}
-		fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(t.Thread), shellQuote(t.ID), destination)
 	} else if t.WaitForConvWorker {
 		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
 			b.WriteString("你是本文档的专属助手。Collie 会把本轮最后一条消息发回触发它的评论串。最后一条只写给该评论串的答复，可用 Markdown。\n")
