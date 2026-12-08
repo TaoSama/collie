@@ -40,38 +40,23 @@ collieApp.register(function* (shared) {
   loadDrafts();
 
   function scopeEls(scope) {
-    if (scope === "run") {
-      const form = (0, shared.$)("#run-composer");
-      return {
-        scope: "run",
-        form,
-        cbox: form?.querySelector?.(".cbox") || null,
-        input: (0, shared.$)("#run-input"),
-        bar: (0, shared.$)("#run-opt-link-bar"),
-        target: (0, shared.$)("#run-opt-link-target"),
-        text: (0, shared.$)("#run-opt-link-text"),
-        close: (0, shared.$)("#run-opt-link-close"),
-        send: form?.querySelector?.(".send") || null,
-        thread: (0, shared.$)("#run-thread"),
-        scroller: (0, shared.$)("#run-body"),
-        pad: null,
-      };
-    }
-    const form = (0, shared.$)("#super-composer");
-    const thread = (0, shared.$)("#super-thread");
+    const run = scope === "run";
+    const form = (0, shared.$)(run ? "#run-composer" : "#super-composer");
+    const thread = (0, shared.$)(run ? "#run-thread" : "#super-thread");
+    const p = run ? "#run-opt-link-" : "#opt-link-";
     return {
-      scope: "main",
+      scope: run ? "run" : "main",
       form,
       cbox: form?.querySelector?.(".cbox") || null,
-      input: (0, shared.$)("#super-input"),
-      bar: (0, shared.$)("#opt-link-bar"),
-      target: (0, shared.$)("#opt-link-target"),
-      text: (0, shared.$)("#opt-link-text"),
-      close: (0, shared.$)("#opt-link-close"),
+      input: (0, shared.$)(run ? "#run-input" : "#super-input"),
+      bar: (0, shared.$)(p + "bar"),
+      target: (0, shared.$)(p + "target"),
+      text: (0, shared.$)(p + "text"),
+      close: (0, shared.$)(p + "close"),
       send: form?.querySelector?.(".send") || null,
       thread,
-      scroller: thread?.parentElement || null,
-      pad: (0, shared.$)("#thread-collapse-pad"),
+      scroller: run ? (0, shared.$)("#run-body") : (thread?.parentElement || null),
+      pad: run ? null : (0, shared.$)("#thread-collapse-pad"),
     };
   }
 
@@ -212,34 +197,31 @@ collieApp.register(function* (shared) {
     if (!skipSave) saveLinkedDraft();
 
     const sc = prev.scope === "main" ? els.scroller : null;
-    const lockScroll = !!(preserveScroll && sc && sc.clientHeight > 0);
-    const prevTop = lockScroll ? sc.scrollTop : 0;
-    const prevScTop = lockScroll ? sc.getBoundingClientRect().top : 0;
+    const hasSc = !!(sc && sc.clientHeight > 0);
+    const lockScroll = !!(preserveScroll && hasSc);
+    const prevTop = hasSc ? sc.scrollTop : 0;
+    const prevScTop = hasSc ? sc.getBoundingClientRect().top : 0;
 
     shared.optWrite = null;
     syncComposerUI(prev.scope);
     if (els.form?._redrawNormalDraft) els.form._redrawNormalDraft();
     else if (els.input) { els.input.value = ""; (0, shared.grow)?.(els.input); }
 
+    let restoredSearch = false;
     if (prev.scope === "main") {
       const snap = suspendedSearch;
       suspendedSearch = null;
-      if (restoreSearch && snap) (0, shared.restoreSuperSearch)?.(snap);
+      if (restoreSearch && snap) { (0, shared.restoreSuperSearch)?.(snap); restoredSearch = true; }
     }
 
     if (rerender) (0, shared.renderSuper)?.({ force: true, preserve: true });
 
     if (lockScroll) {
-      if (typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(shared.superScrollRAF);
-        cancelAnimationFrame(shared.collieRestoreRAF);
-      }
+      if (typeof cancelAnimationFrame === "function") { cancelAnimationFrame(shared.superScrollRAF); cancelAnimationFrame(shared.collieRestoreRAF); }
       shared.activeCollieRestore = null;
       const newScTop = sc.getBoundingClientRect().top;
-      const dTop = newScTop - prevScTop;
-      const targetTop = Math.max(0, prevTop + dTop);
-      const naturalH = sc.scrollHeight - collapsePadPx;
-      const neededPad = targetTop - Math.max(0, naturalH - sc.clientHeight);
+      const targetTop = Math.max(0, prevTop + (newScTop - prevScTop));
+      const neededPad = targetTop - Math.max(0, (sc.scrollHeight - collapsePadPx) - sc.clientHeight);
       setCollapsePad(neededPad > 0 ? neededPad : 0);
       (0, shared.markProgrammaticScroll)?.();
       sc.scrollTop = targetTop;
@@ -248,6 +230,9 @@ collieApp.register(function* (shared) {
       sc._pinH = Math.max(0, sc.clientHeight - vPad);
       sc._pinTop = newScTop;
       suppressPinUntil = (typeof performance !== "undefined" ? performance.now() : Date.now()) + 150;
+    } else if (hasSc && restoredSearch) {
+      const dTop = sc.getBoundingClientRect().top - prevScTop;
+      if (dTop) { (0, shared.markProgrammaticScroll)?.(); sc.scrollTop = Math.max(0, prevTop + dTop); }
     }
 
     (0, shared.updateSuperJump)?.();
@@ -309,9 +294,9 @@ collieApp.register(function* (shared) {
         persistDrafts();
         if (!shared.optWrite) link(savedId, scope);
       } else if (state === "unknown") {
-        drafts.set(savedId, rawVal);
-        persistDrafts();
-        (0, shared.renderSuper)?.({ force: true, preserve: true });
+        const settled = !!shared.sup?.hasPending && !(shared.sup.pending || []).some((p) => p?.id === savedId);
+        if (settled) { drafts.delete(savedId); cursors.delete(savedId); persistDrafts(); }
+        else { drafts.set(savedId, rawVal); persistDrafts(); (0, shared.renderSuper)?.({ force: true, preserve: true }); }
       } else {
         drafts.delete(savedId);
         cursors.delete(savedId);
@@ -330,14 +315,28 @@ collieApp.register(function* (shared) {
     return true;
   }
 
+  function reconcileServerPending(list) {
+    const pending = Array.isArray(list) ? list : (shared.sup?.hasPending ? shared.sup.pending : null);
+    if (!Array.isArray(pending) || (!drafts.size && !cursors.size)) return;
+    const live = new Set(pending.map((p) => p?.id).filter(Boolean));
+    let changed = false;
+    for (const id of [...drafts.keys()]) if (!live.has(id)) { drafts.delete(id); cursors.delete(id); changed = true; }
+    for (const id of [...cursors.keys()]) if (!live.has(id)) cursors.delete(id);
+    if (changed) persistDrafts();
+    if (shared.optWrite && !shared.optWrite.sending && !live.has(shared.optWrite.entry)) {
+      unlink("settled", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
+    }
+  }
+
   function syncAfterRender(scope) {
+    reconcileServerPending();
     const cur = shared.optWrite;
     if (!cur || cur.scope !== scope || cur.sending) return;
     const els = scopeEls(scope);
     const stillOpen = !!els.thread?.querySelector(`.reply-opt-write[data-opt-write="${CSS.escape(cur.entry)}"]`);
     if (!stillOpen) {
-      const stillPending = Array.isArray(shared.sup?.pending)
-        ? shared.sup.pending.some((p) => p.id === cur.entry)
+      const stillPending = shared.sup?.hasPending
+        ? (shared.sup.pending || []).some((p) => p?.id === cur.entry)
         : (typeof shared.activePending === "function" && shared.activePending().some((p) => p.id === cur.entry));
       if (!stillPending) {
         drafts.delete(cur.entry);
@@ -464,6 +463,7 @@ collieApp.register(function* (shared) {
     unlink,
     submit,
     syncAfterRender,
+    reconcileServerPending,
     unlinkIfEntry,
     onCardSettled,
     onPresetPick: (id) => unlinkIfEntry(id, "preset"),

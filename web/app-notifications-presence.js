@@ -230,6 +230,7 @@ collieApp.register(function* (shared) {
     for (const [id, loc] of pinnedLocal) {
       if (s.pinned.some((p) => p?.id === id) === loc.pinned) pinnedLocal.delete(id);
     }
+    if (s.hasPending && typeof shared.optCompose !== "undefined") shared.optCompose?.reconcileServerPending?.(s.pending);
     return s;
   }
   const isWorker = (name) => shared.sup.workers.some((w) => w.name === name && !w.ended);
