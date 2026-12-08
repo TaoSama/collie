@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"strconv"
@@ -13,11 +14,13 @@ import (
 type promptEventCursor struct {
 	Generation string `json:"generation"`
 	Offset     int64  `json:"offset"`
+	Anchor     string `json:"anchor,omitempty"`
 }
 
 type promptEventResult struct {
 	Cursor promptEventCursor `json:"cursor"`
 	Found  []string          `json:"found_events"` // nil only on a reply from a node without batch support
+	Broken bool              `json:"broken,omitempty"`
 }
 
 func (s *Server) promptEvents(ctx context.Context, pane string, ids []string, mark promptEventCursor) promptEventResult {
@@ -33,6 +36,9 @@ func (s *Server) promptEventsWithMode(ctx context.Context, pane string, ids []st
 		q := url.Values{
 			"event": ids, "generation": {mark.Generation}, "since": {strconv.FormatInt(mark.Offset, 10)},
 		}
+		if mark.Anchor != "" {
+			q.Set("anchor", mark.Anchor)
+		}
 		if strict {
 			q.Set("strict", "1")
 		}
@@ -43,7 +49,17 @@ func (s *Server) promptEventsWithMode(ctx context.Context, pane string, ids []st
 		}
 		return out
 	}
-	return logPromptEventsWithMode(s.promptLogPath(ctx, pane), ids, mark, strict)
+	if strict {
+		var info struct {
+			Agent agentDetail `json:"agent"`
+		}
+		raw, err := s.herdr.local.conn.call(ctx, "agent.get", map[string]any{"target": pane})
+		if err != nil || json.Unmarshal(raw, &info) != nil {
+			return promptEventResult{Found: []string{}}
+		}
+		return logPromptEventsWithMode(s.promptLogPathFor(ctx, pane, info.Agent), ids, mark, true)
+	}
+	return logPromptEventsWithMode(s.promptLogPath(ctx, pane), ids, mark, false)
 }
 
 func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (promptEventCursor, bool) {
@@ -72,9 +88,25 @@ func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (prom
 	if err != nil || json.Unmarshal(raw, &info) != nil {
 		return promptEventCursor{}, false
 	}
-	path := s.promptLogPathFor(ctx, pane, info.Agent)
+	return promptLogBaseline(s.promptLogPathFor(ctx, pane, info.Agent))
+}
+
+func promptLogGeneration(path string, f *os.File, fi os.FileInfo, match string) string {
+	if strings.HasPrefix(match, "file:") {
+		return "file:" + sha256Hex(transcriptFileKey(path, fi))
+	}
+	if gen := transcriptGeneration(path, f, fi); gen != "" {
+		return gen
+	}
+	return "file:" + sha256Hex(transcriptFileKey(path, fi))
+}
+
+// promptLogBaseline captures a verifiable file identity and boundary anchor for
+// an existing log file (including an empty file) so retries never fall back to
+// unanchored tail scans.
+func promptLogBaseline(path string) (promptEventCursor, bool) {
 	if path == "" {
-		return promptEventCursor{}, true
+		return promptEventCursor{}, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -85,14 +117,12 @@ func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (prom
 	if err != nil {
 		return promptEventCursor{}, false
 	}
-	if fi.Size() == 0 {
-		return promptEventCursor{}, true
-	}
-	gen := transcriptGeneration(path, f, fi)
-	if gen == "" {
+	gen := promptLogGeneration(path, f, fi, "")
+	anchor := deliveryCursorAnchor(f, fi.Size())
+	if gen == "" || anchor == "" {
 		return promptEventCursor{}, false
 	}
-	return promptEventCursor{Generation: gen, Offset: fi.Size()}, true
+	return promptEventCursor{Generation: gen, Offset: fi.Size(), Anchor: anchor}, true
 }
 
 // logPromptEvents reads one tail for all requested IDs. The next read resumes
@@ -102,15 +132,25 @@ func logPromptEvents(path string, ids []string, mark promptEventCursor) promptEv
 }
 
 // logPromptEventsWithMode restricts reads to bytes strictly past mark when
-// strict is true and mark carries a file generation, keeping retries uncertain
-// if the log rotated, shrank, or moved outside the tail window.
+// strict is true, verifying both file identity and the boundary bytes at mark
+// so retries stay uncertain if the log rotated, shrank, or was rewritten.
 func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, strict bool) promptEventResult {
 	result := promptEventResult{Found: []string{}}
+	if strict && (mark.Generation == "" || mark.Anchor == "") {
+		result.Broken = true
+		return result
+	}
 	if path == "" {
+		if strict {
+			result.Broken = true
+		}
 		return result
 	}
 	f, err := os.Open(path)
 	if err != nil {
+		if strict && errors.Is(err, os.ErrNotExist) {
+			result.Broken = true
+		}
 		return result
 	}
 	defer f.Close()
@@ -119,10 +159,17 @@ func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, 
 		return result
 	}
 	generation := transcriptGeneration(path, f, info)
+	if strict {
+		generation = promptLogGeneration(path, f, info, mark.Generation)
+	}
 	since := mark.Offset
 	aligned := generation != "" && generation == mark.Generation && since >= max(0, info.Size()-promptLogTail) && since <= info.Size()
+	if aligned && strict {
+		aligned = deliveryCursorAnchor(f, since) == mark.Anchor
+	}
 	if !aligned {
-		if strict && mark.Generation != "" {
+		if strict {
+			result.Broken = true
 			return result
 		}
 		since = -promptLogTail
@@ -133,9 +180,16 @@ func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, 
 	}
 	end := bytes.LastIndexByte(b, '\n') + 1
 	if end > 0 || since == 0 {
-		result.Cursor = promptEventCursor{generation, since + int64(end)}
-	} else if aligned && len(b) == 0 {
-		result.Cursor = promptEventCursor{generation, since}
+		next := since + int64(end)
+		result.Cursor = promptEventCursor{Generation: generation, Offset: next}
+		if strict {
+			result.Cursor.Anchor = deliveryCursorAnchor(f, next)
+		}
+	} else if aligned {
+		result.Cursor = promptEventCursor{Generation: generation, Offset: since}
+		if strict {
+			result.Cursor.Anchor = deliveryCursorAnchor(f, since)
+		}
 	}
 
 	want := make(map[string]bool, len(ids))

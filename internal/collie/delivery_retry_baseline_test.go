@@ -385,12 +385,10 @@ func TestRejectedRetryLogRotationAndTruncationStayUncertain(t *testing.T) {
 		if _, err := f.WriteString(`{"type":"user","message":{"role":"user","content":"[collie] 1 new event\n\n#t9 · old"}}` + "\n"); err != nil {
 			t.Fatal(err)
 		}
-		fi, err := f.Stat()
-		if err != nil {
-			t.Fatal(err)
+		baseCur, ok := promptLogBaseline(path)
+		if !ok {
+			t.Fatal("capture log baseline")
 		}
-		gen := transcriptGeneration(path, f, fi)
-		baseOffset := fi.Size()
 		chunk := strings.Repeat(`{"type":"assistant","message":{"content":"x"}}`+"\n", 1024)
 		for written := int64(0); written <= promptLogTail+64; written += int64(len(chunk)) {
 			if _, err := f.WriteString(chunk); err != nil {
@@ -403,11 +401,11 @@ func TestRejectedRetryLogRotationAndTruncationStayUncertain(t *testing.T) {
 		}
 		f.Close()
 
-		strictRes := logPromptEventsWithMode(path, []string{"t9"}, promptEventCursor{Generation: gen, Offset: baseOffset}, true)
-		if len(strictRes.Found) != 0 {
-			t.Fatalf("strict mode returned hits when cursor fell outside tail window: %+v", strictRes)
+		strictRes := logPromptEventsWithMode(path, []string{"t9"}, baseCur, true)
+		if len(strictRes.Found) != 0 || !strictRes.Broken {
+			t.Fatalf("strict mode returned hits or missed broken cursor outside tail window: %+v", strictRes)
 		}
-		plainRes := logPromptEvents(path, []string{"t9"}, promptEventCursor{Generation: gen, Offset: baseOffset})
+		plainRes := logPromptEvents(path, []string{"t9"}, baseCur)
 		if len(plainRes.Found) != 1 || plainRes.Found[0] != "t9" {
 			t.Fatalf("plain mode did not keep tail fallback: %+v", plainRes)
 		}

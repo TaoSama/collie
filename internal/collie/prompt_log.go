@@ -95,7 +95,7 @@ func (s *Server) paneLogged(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"cursor": cursor, "baseline_ok": ok})
 			return
 		}
-		mark := promptEventCursor{Generation: q.Get("generation"), Offset: since}
+		mark := promptEventCursor{Generation: q.Get("generation"), Offset: since, Anchor: q.Get("anchor")}
 		result := s.promptEventsWithMode(r.Context(), r.PathValue("id"), ids, mark, q.Get("strict") == "1")
 		writeJSON(w, 200, result)
 		return
