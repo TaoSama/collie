@@ -57,6 +57,13 @@ collieApp.register(function* (shared) {
     const pendingList = (0, shared.activePending)();
     const pendingIds = new Set(pendingList.map((p) => p.id));
     const pend = new Set(pendingList.map((p) => p.task));
+    const pendingById = new Map(pendingList.filter((p) => p?.id).map((p) => [p.id, p]));
+    const pendingByTask = new Map();
+    for (const p of pendingList) {
+      if (!p?.task || !p.at) continue;
+      const cur = pendingByTask.get(p.task);
+      if (!cur || (window.collieTime ? window.collieTime.compareExact(p.at, cur) < 0 : p.at < cur)) pendingByTask.set(p.task, p.at);
+    }
     const tasksFresh = typeof taskFreshness === "number" ? taskFreshness : 0;
     const supFresh = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
     const pendingAuthoritative = supFresh > 0 && (!tasksFresh || supFresh >= tasksFresh);
@@ -71,14 +78,29 @@ collieApp.register(function* (shared) {
       const needsHuman = Boolean(activeDecision || sortWorkers.some((w) => (0, shared.workerStatus)(w) === "blocked"));
       const state = needsHuman || ws.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(shared.workerBusy) ? "work"
         : t.phase === "ask" && !hasSettledDecision ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
-      return { f, t, ws, state, needsHuman, activeDecision, followup, projects: f.projects };
+      const liveWorkers = sortWorkers.length ? [...ws, ...sortWorkers.filter((w) => !ws.includes(w))] : ws;
+      const busyInfo = window.collieTime?.earliestBusyInfo?.(liveWorkers, shared.workerStatus) || { since: "", fallback: false };
+      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(liveWorkers, shared.workerStatus));
+      let pendingAt = activeDecision ? (pendingById.get(activeDecision)?.at || "") : "";
+      if (!pendingAt) {
+        for (const w of liveWorkers) {
+          const at = pendingByTask.get(w.name) || "";
+          if (at && (!pendingAt || (window.collieTime ? window.collieTime.compareExact(at, pendingAt) < 0 : at < pendingAt))) pendingAt = at;
+        }
+      }
+      return { f, t, ws, state, needsHuman, activeDecision, busySince: busyInfo.since, busyFallback: busyInfo.fallback, hasBusyWorker, pendingAt, followup, projects: f.projects };
     }).sort(window.collieTasks.compareActiveTasks);
-    const row = ({ f, t, ws, state, activeDecision, followup }, projectNames) => {
+    const row = ({ f, t, ws, state, activeDecision, busySince, busyFallback, hasBusyWorker, pendingAt, followup }, projectNames) => {
       const st = TASK_STATE[state];
+      const pill = st ? `<span class="tp-st ${state}"><span class="dot ${st[2]}"></span>${(0, shared.esc)(taskStateLabel(state))}</span>` : "";
+      const statusHTML = !pill || !window.collieTime?.timerGroupHTML ? pill
+        : state === "work" && busySince ? window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: busySince, fallback: busyFallback, esc: shared.esc })
+        : state === "wait" && !hasBusyWorker && pendingAt ? window.collieTime.timerGroupHTML(pill, { kind: "wait", since: pendingAt, esc: shared.esc })
+        : pill;
       const sum = t.next ? [globalThis.CollieI18n?.t("task.next") ?? "下一步", t.next] : t.goal ? [globalThis.CollieI18n?.t("task.goal") ?? "目标", t.goal] : null;
       const meta = t.title !== t.slug ? `<span class="tp-slug mono">${(0, shared.esc)(t.slug)}</span>` : "";
       return `<div class="tp-item" data-task="${(0, shared.esc)(f.name)}">
-        <div class="tp-overview"><div class="tp-top"><div class="tp-name">${(0, shared.esc)(t.title)}</div>${st ? `<span class="tp-st ${state}"><span class="dot ${st[2]}"></span>${(0, shared.esc)(taskStateLabel(state))}</span>` : ""}</div>
+        <div class="tp-overview"><div class="tp-top"><div class="tp-name">${(0, shared.esc)(t.title)}</div>${statusHTML}</div>
         ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(shared.esc).join(" / ")}</div>` : ""}
         ${sum ? `<div class="tp-sum"><span class="tp-k">${(0, shared.esc)(sum[0])}</span>${(0, shared.esc)(sum[1])}</div>` : ""}
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}</div>
@@ -182,9 +204,12 @@ collieApp.register(function* (shared) {
       const focused = document.activeElement;
       const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
       taskPanel.innerHTML = taskPanel._html = html;
+      if (typeof window !== "undefined") window.collieTime?.syncTimers?.(taskPanel);
       shared.taskDock.syncControls();
       const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]` : control ? `[data-task-control="${control}"]` : "";
       if (selector) taskPanel.querySelector(selector)?.focus({ preventScroll: true });
+    } else if (typeof window !== "undefined") {
+      window.collieTime?.syncTimers?.();
     }
     // A restored panel may show a loading state until its tab's data arrives.
     if (taskScrollRestore && (taskTab === "done" ? taskCompletions.snapshot() : taskFiles)) {
@@ -352,6 +377,8 @@ collieApp.register(function* (shared) {
     if (open) {
       if (taskErr) taskAt = 0;
       renderTaskPanel();
+    } else if (typeof window !== "undefined") {
+      window.collieTime?.syncTimers?.();
     }
   }
   function openTaskPanel() {

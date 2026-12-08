@@ -209,7 +209,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		log.Printf("spawn: %q is taken in herdr; the worker is %q", name, n)
 		name = n
 	}
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume, Topic: cleanTopic(spec.Topic), launching: true}
+	now := time.Now()
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, BusySince: now, Status: "starting", Session: resume, Topic: cleanTopic(spec.Topic), launching: true}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted = spec.Conv, spec.Restricted
@@ -449,8 +450,12 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		w.RestrictedLaunch = spec.Restricted
 		w.Status = "idle"
+		w.BusySince = time.Time{}
 		if blocked {
 			w.Status = "blocked"
+			if !sp.workerAskQuietLocked(w) {
+				w.busyPhase = busyPhaseHumanPaused
+			}
 		}
 		if initial != nil {
 			if !sp.updateDeliveryStateLocked([]*Trigger{initial}, nil, w, nil, func(t *Trigger) {
