@@ -43,12 +43,7 @@ func (sp *Super) checkMachineResourcesForSpawn(m *Machine) error {
 	var reason string
 	if st != nil && st.valid && !st.fetchedAt.IsZero() {
 		if now.Sub(st.fetchedAt) > staleTTL {
-			st.valid = false
-			st.lastSampledAt = time.Time{}
-			st.memDim.resetAll()
-			st.loadDim.resetAll()
-			st.level = guardLevelNormal
-			st.reason = ""
+			st.resetExpired()
 		} else if st.level == guardLevelCritical {
 			critical, reason = true, st.reason
 		}
@@ -124,7 +119,7 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 
 	sp.resGuard.mu.Lock()
 	st := sp.resGuard.entryLocked(m.ID)
-	prevLvl, curLvl, changed := st.recordSample(sample, now, warnPctEnv)
+	prevLvl, curLvl, changed := st.recordSample(sample, now, warnPctEnv, staleTTL)
 	seq, reason := st.transitionSeq, st.reason
 	needRSS := curLvl >= guardLevelWarning || st.lastRSSCheck.IsZero() || now.Sub(st.lastRSSCheck) >= rssInt
 	if needRSS {
@@ -162,10 +157,10 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 
 	if changed && curLvl >= guardLevelWarning {
 		dedup := fmt.Sprintf("resource-guard:%s:%d", machineKey, seq)
-		stateWord, extra := "WARNING", "Triggering lossless idle worker hibernation."
+		stateWord, extra := "WARNING", "Advisory only; lossless idle hibernation runs if idle GC is enabled and not paused/in handover/dream."
 		if curLvl == guardLevelCritical {
 			stateWord = "CRITICAL (new spawns blocked)"
-			extra = "New `collie spawn` on this machine is automatically rejected until resources recover."
+			extra = "New `collie spawn` on this machine is automatically rejected until resources recover or the cached sample expires; lossless idle hibernation also runs if idle GC is enabled and not paused/in handover/dream."
 		}
 		routerMsg := fmt.Sprintf("resource-guard: machine %s entered %s (%s). %s", label, stateWord, reason, extra)
 		if topRSS != "" {

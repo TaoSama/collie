@@ -182,54 +182,54 @@ func TestResourceGuardWatermarksAndHysteresis(t *testing.T) {
 	}
 
 	// Single warning sample does NOT flip yet (needs 2 consecutive samples).
-	_, lvl, changed := st.recordSample(mkSample(8.0, 2.0, 0), now, "")
+	_, lvl, changed := st.recordSample(mkSample(8.0, 2.0, 0), now, "", guardStaleTTL)
 	if lvl != guardLevelNormal || changed {
 		t.Fatalf("first warn sample flipped early: lvl=%v changed=%v", lvl, changed)
 	}
 	// Second warning sample confirms Warning.
-	prev, lvl, changed := st.recordSample(mkSample(8.0, 2.0, 0), now.Add(15*time.Second), "")
+	prev, lvl, changed := st.recordSample(mkSample(8.0, 2.0, 0), now.Add(15*time.Second), "", guardStaleTTL)
 	if prev != guardLevelNormal || lvl != guardLevelWarning || !changed {
 		t.Fatalf("second warn sample: prev=%v lvl=%v changed=%v", prev, lvl, changed)
 	}
 
 	// Hysteresis: 17% free (10.9 GiB) is above WarnEnter (9.6 GiB) but below WarnExit (19%=12.16 GiB) -> stays Warning!
 	for i := 0; i < 3; i++ {
-		_, lvl, changed = st.recordSample(mkSample(10.9, 2.0, 0), now.Add(time.Duration(30+15*i)*time.Second), "")
+		_, lvl, changed = st.recordSample(mkSample(10.9, 2.0, 0), now.Add(time.Duration(30+15*i)*time.Second), "", guardStaleTTL)
 		if lvl != guardLevelWarning || changed {
 			t.Fatalf("hysteresis failed at 10.9GiB: lvl=%v changed=%v", lvl, changed)
 		}
 	}
 
 	// PSI full >= 15 triggers Critical after 2 samples even if memory free is 10.9 GiB.
-	_, lvl, _ = st.recordSample(mkSample(10.9, 2.0, 18.0), now.Add(90*time.Second), "")
+	_, lvl, _ = st.recordSample(mkSample(10.9, 2.0, 18.0), now.Add(90*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelWarning {
 		t.Fatalf("first PSI crit sample should stay warning, got %v", lvl)
 	}
-	prev, lvl, changed = st.recordSample(mkSample(10.9, 2.0, 18.0), now.Add(105*time.Second), "")
+	prev, lvl, changed = st.recordSample(mkSample(10.9, 2.0, 18.0), now.Add(105*time.Second), "", guardStaleTTL)
 	if prev != guardLevelWarning || lvl != guardLevelCritical || !changed {
 		t.Fatalf("second PSI crit sample: prev=%v lvl=%v changed=%v", prev, lvl, changed)
 	}
 
 	// Recovery to Normal requires 2 samples above WarnExit & PSI < 10.
-	_, lvl, _ = st.recordSample(mkSample(20.0, 2.0, 1.0), now.Add(120*time.Second), "")
+	_, lvl, _ = st.recordSample(mkSample(20.0, 2.0, 1.0), now.Add(120*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelCritical {
 		t.Fatalf("first normal sample should still be critical, got %v", lvl)
 	}
-	_, lvl, changed = st.recordSample(mkSample(20.0, 2.0, 1.0), now.Add(135*time.Second), "")
+	_, lvl, changed = st.recordSample(mkSample(20.0, 2.0, 1.0), now.Add(135*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelNormal || !changed {
 		t.Fatalf("second normal sample: lvl=%v changed=%v", lvl, changed)
 	}
 
 	// Normal -> Warn(1) -> Crit(2) shortcut immediately promotes to Warning while keeping Critical pending.
-	_, lvl, changed = st.recordSample(mkSample(8.0, 2.0, 0), now.Add(150*time.Second), "")
+	_, lvl, changed = st.recordSample(mkSample(8.0, 2.0, 0), now.Add(150*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelNormal || changed {
 		t.Fatalf("expected pending warn, got %v/%v", lvl, changed)
 	}
-	_, lvl, changed = st.recordSample(mkSample(3.0, 2.0, 0), now.Add(165*time.Second), "")
+	_, lvl, changed = st.recordSample(mkSample(3.0, 2.0, 0), now.Add(165*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelWarning || !changed {
 		t.Fatalf("expected immediate promotion to warning on escalation, got %v/%v", lvl, changed)
 	}
-	_, lvl, changed = st.recordSample(mkSample(3.0, 2.0, 0), now.Add(180*time.Second), "")
+	_, lvl, changed = st.recordSample(mkSample(3.0, 2.0, 0), now.Add(180*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelCritical || !changed {
 		t.Fatalf("expected critical on next sample, got %v/%v", lvl, changed)
 	}
@@ -241,14 +241,14 @@ func TestResourceGuardWatermarksAndHysteresis(t *testing.T) {
 	}
 
 	// Load-only trigger: 32 cores -> Warn > 48 (exit < 32), Crit > 96 (exit < 64).
-	_, lvl, _ = st.recordSample(mkSample(40.0, 100.0, 0), now.Add(300*time.Second), "")
-	_, lvl, changed = st.recordSample(mkSample(40.0, 100.0, 0), now.Add(315*time.Second), "")
+	_, lvl, _ = st.recordSample(mkSample(40.0, 100.0, 0), now.Add(300*time.Second), "", guardStaleTTL)
+	_, lvl, changed = st.recordSample(mkSample(40.0, 100.0, 0), now.Add(315*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelCritical || !changed {
 		t.Fatalf("load crit failed: lvl=%v changed=%v", lvl, changed)
 	}
 	// Load drops to 70 (>= 2.0*32=64) -> stays Critical due to hysteresis.
-	_, lvl, _ = st.recordSample(mkSample(40.0, 70.0, 0), now.Add(330*time.Second), "")
-	_, lvl, _ = st.recordSample(mkSample(40.0, 70.0, 0), now.Add(345*time.Second), "")
+	_, lvl, _ = st.recordSample(mkSample(40.0, 70.0, 0), now.Add(330*time.Second), "", guardStaleTTL)
+	_, lvl, _ = st.recordSample(mkSample(40.0, 70.0, 0), now.Add(345*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelCritical {
 		t.Fatalf("load crit hysteresis failed at 70/32C: lvl=%v", lvl)
 	}
@@ -272,8 +272,8 @@ func TestResourceGuardCriticalCircuitBreakerAndPushAlert(t *testing.T) {
 	sp.resGuard.readHostFn = func() (HostResourceSample, bool) { return sample, true }
 	sp.resGuard.mu.Lock()
 	st := sp.resGuard.entryLocked("")
-	st.recordSample(sample, now.Add(-15*time.Second), "")
-	st.recordSample(sample, now, "")
+	st.recordSample(sample, now.Add(-15*time.Second), "", guardStaleTTL)
+	st.recordSample(sample, now, "", guardStaleTTL)
 	sp.resGuard.mu.Unlock()
 
 	// Spawn is circuit-broken with 503 Service Unavailable.
@@ -408,15 +408,15 @@ func TestResourceGuardIndependentMemAndLoadConfirmation(t *testing.T) {
 		}
 	}
 	// Two 8 GiB samples confirm memory Warning.
-	st.recordSample(mk(8, 2), now, "")
-	_, lvl, _ := st.recordSample(mk(8, 2), now.Add(15*time.Second), "")
+	st.recordSample(mk(8, 2), now, "", guardStaleTTL)
+	_, lvl, _ := st.recordSample(mk(8, 2), now.Add(15*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelWarning {
 		t.Fatalf("expected mem warning, got %v", lvl)
 	}
 	// Memory recovers to 32 GiB; load1 spikes once to 13 (>1.5*8=12) then drops to 10 (<12, inside exit hysteresis 8..12).
 	// Load never had 2 consecutive >12 samples, so it must NOT confirm load Warning, and overall level must recover to Normal!
-	st.recordSample(mk(32, 13), now.Add(30*time.Second), "")
-	_, lvl, _ = st.recordSample(mk(32, 10), now.Add(45*time.Second), "")
+	st.recordSample(mk(32, 13), now.Add(30*time.Second), "", guardStaleTTL)
+	_, lvl, _ = st.recordSample(mk(32, 10), now.Add(45*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelNormal {
 		t.Fatalf("P1 regression: single load spike latched warning after mem recovery: level=%v memDim=%+v loadDim=%+v",
 			lvl, st.memDim, st.loadDim)
@@ -432,13 +432,14 @@ func TestResourceGuardDuplicateSampleDoesNotDoubleConfirm(t *testing.T) {
 		AvailableBytes: 2 * guardGiB,
 		Cores:          16,
 		SampledAt:      sampledAt,
+		SampleAgeMs:    (5 * time.Second).Milliseconds(),
 	}
 	// Feeding the same cached snapshot 15s apart must NOT satisfy 2-sample confirmation.
-	_, lvl, changed := st.recordSample(dup, now, "")
+	_, lvl, changed := st.recordSample(dup, now, "", guardStaleTTL)
 	if lvl != guardLevelNormal || changed {
 		t.Fatalf("first sample flipped early: lvl=%v changed=%v", lvl, changed)
 	}
-	_, lvl, changed = st.recordSample(dup, now.Add(15*time.Second), "")
+	_, lvl, changed = st.recordSample(dup, now.Add(15*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelNormal || changed {
 		t.Fatalf("P1 regression: duplicate cached sample confirmed critical: lvl=%v changed=%v", lvl, changed)
 	}
@@ -448,7 +449,8 @@ func TestResourceGuardDuplicateSampleDoesNotDoubleConfirm(t *testing.T) {
 	// A genuinely newer sample DOES confirm Critical.
 	fresh := dup
 	fresh.SampledAt = now.Add(20 * time.Second)
-	_, lvl, changed = st.recordSample(fresh, now.Add(25*time.Second), "")
+	fresh.SampleAgeMs = (5 * time.Second).Milliseconds()
+	_, lvl, changed = st.recordSample(fresh, now.Add(25*time.Second), "", guardStaleTTL)
 	if lvl != guardLevelCritical || !changed {
 		t.Fatalf("fresh second sample should confirm critical: lvl=%v changed=%v", lvl, changed)
 	}
