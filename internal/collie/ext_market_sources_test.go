@@ -82,7 +82,7 @@ func TestExtDefaultMarketAPI(t *testing.T) {
 			body = "abc123"
 		case "/" + defaultMarketRepo + "/abc123/" + marketIndexFile:
 			indexes.Add(1)
-			body = `{"name":"Collie 扩展市场","extensions":[{"id":"notes","version":"1.0.0","path":"extensions/notes"}]}`
+			body = `{"name":"Duomu 扩展市场","extensions":[{"id":"notes","version":"1.0.0","path":"extensions/notes"}]}`
 		default:
 			t.Errorf("unexpected GitHub request: %s", r.URL)
 			http.NotFound(w, r)

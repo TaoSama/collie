@@ -14,7 +14,7 @@ func TestTaskProjectsAggregateWorkersAndSurviveArchive(t *testing.T) {
 	sp, _, call := newPendingTestEnv(t)
 	now := time.Now()
 	panelProject := taskProject{ID: "panel", Name: "collie"}
-	extensionProject := taskProject{ID: "ext", Name: "collie-extensions", Context: "node"}
+	extensionProject := taskProject{ID: "ext", Name: "duomu-extensions", Context: "node"}
 	sp.st.Workers["panel-worker"] = &Worker{Name: "panel-worker", CreatedAt: now, Project: &panelProject}
 	sp.st.Workers["extension-worker"] = &Worker{Name: "extension-worker", CreatedAt: now, Project: &extensionProject}
 	sp.st.Workers["panel-check"] = &Worker{Name: "panel-check", CreatedAt: now, Project: &panelProject}

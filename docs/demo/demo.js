@@ -687,7 +687,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   });
   const botExt = {
     manifest: { manifest_version: 1, id: "lark-bot", name: "飞书机器人", label: "飞书机器人", version: "0.1.6",
-      runtime: { command: "bin/lark-bot" }, market: { repo: "TaoSama/collie-extensions" },
+      runtime: { command: "bin/lark-bot" }, market: { repo: "TaoSama/duomu-extensions" },
       description: "将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。",
       permissions: { network: ["open.feishu.cn", "accounts.feishu.net", "*.feishu.cn", "*.feishu.net", "*.feishucdn.com"] },
       contributes: { connector: { id: "lark-bot", login: "qr", capabilities: ["status", "login", "receive", "send", "bot_profile", "signup_avatar", "multi_bot"] } },
@@ -712,14 +712,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         description: "只同步有 GitHub 通知的事项。Hub 上的 gh 需要 notifications 权限。「已处理」只在 Duomu 保留 30 天。",
         default: false, "x-read-back": true },
     } },
-    market: { repo: "TaoSama/collie-extensions" } };
+    market: { repo: "TaoSama/duomu-extensions" } };
   const ghExt = { manifest: ghManifest, setting: { id: "github", enabled: true, machine: "" },
     proc: { state: "running" }, status: { state: "ok", account: "you" } };
   extData.extensions.push(ghExt);
   const markets = [
-    { repo: ghManifest.market.repo, name: "Collie 扩展市场", ref: "main", installed: { github: ghManifest.version },
+    { repo: ghManifest.market.repo, name: "Duomu 扩展市场", ref: "main", installed: { github: ghManifest.version },
       index: [{ id: "github", version: ghManifest.version, name: "GitHub", description: ghManifest.description }] },
-    { repo: "owner/collie-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true, installed: { notes: "1.0.0" },
+    { repo: "owner/duomu-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true, installed: { notes: "1.0.0" },
       index: [{ id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" }, { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" }] },
   ];
   const gh = { login: "you", source: "gh", at: ago(5), settings: { repos: "example/shop-api, example/shop-web", review: true, assign: true, ci: true, mention: true, team: false, new_issues: true } };
