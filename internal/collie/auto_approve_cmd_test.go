@@ -47,6 +47,15 @@ func TestMatchAutoApproveCommandPositive(t *testing.T) {
 			wantLabel: "Yes, and always allow",
 		},
 		{
+			name: "agy git describe command",
+			screen: "Run this command?\n  git describe --tags\n" +
+				"> 1. Yes, allow once\n" +
+				"  2. Yes, and always allow in this conversation for commands that start with 'git describe'\n" +
+				"  3. No, suggest changes\n" +
+				"↑/↓ Navigate · enter Confirm · esc Cancel",
+			wantLabel: "Yes, and always allow in this conversation for commands that start with 'git describe'",
+		},
+		{
 			name: "codex session command",
 			screen: "Would you like to run the following command?\n\n  $ npm test\n\n" +
 				"› 1. Yes, proceed\n" +
@@ -56,13 +65,21 @@ func TestMatchAutoApproveCommandPositive(t *testing.T) {
 			wantLabel: "Yes, and don't ask again for this command in this session",
 		},
 		{
-			name: "codex prefix command",
-			screen: "Would you like to run the following command?\n\n  $ go test ./...\n\n" +
+			name: "codex session command with quoted describe",
+			screen: "Would you like to run the following command?\n\n  $ git describe --tags\n\n" +
 				"› 1. Yes, proceed\n" +
-				"  2. Yes, and don't ask again for commands that start with `go test`\n" +
+				"  2. Yes, and don't ask again for 'git describe' in this session\n" +
 				"  3. No, and tell Codex what to do differently\n" +
 				"  Press enter to confirm or esc to cancel",
-			wantLabel: "Yes, and don't ask again for commands that start with `go test`",
+			wantLabel: "Yes, and don't ask again for 'git describe' in this session",
+		},
+		{
+			name: "claude git describe in path containing exit",
+			screen: "╭────╮\n│ Bash command\n│   git describe --always\n│ Do you want to proceed?\n" +
+				"│ ❯ 1. Yes\n" +
+				"│   2. Yes, and don't ask again for git describe commands in /workspaces/exit-tool\n" +
+				"│   3. No, and tell Claude what to do differently (esc)\n╰────╯",
+			wantLabel: "Yes, and don't ask again for git describe commands in /workspaces/exit-tool",
 		},
 		{
 			name: "codex outside sandbox with always allow",
@@ -115,6 +132,14 @@ func TestMatchAutoApproveCommandNegative(t *testing.T) {
 		fixture string
 		screen  string
 	}{
+		{
+			name: "codex execpolicy prefix rule persists globally",
+			screen: "Would you like to run the following command?\n\n  $ go test ./...\n\n" +
+				"› 1. Yes, proceed\n" +
+				"  2. Yes, and don't ask again for commands that start with `go test`\n" +
+				"  3. No, and tell Codex what to do differently\n" +
+				"  Press enter to confirm or esc to cancel",
+		},
 		{
 			name:   "option 2 is no cancel",
 			screen: "Run this command?\n  git status\n> 1. Yes, run command\n  2. No, cancel\n↑/↓ Navigate · enter Confirm",
@@ -294,6 +319,9 @@ func TestAutoApproveCommandDedupeAndReset(t *testing.T) {
 	f.mu.Unlock()
 	if len(firstKeys) != 2 {
 		t.Fatalf("dedupe failed: sentKeys = %v, want single submission [down enter]", firstKeys)
+	}
+	if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 1 {
+		t.Fatalf("slow redraw must not create chat card or extra trigger: entries=%d triggers=%d", len(sp.st.Entries), len(sp.st.Triggers))
 	}
 
 	// After the pane leaves blocked, cleanup clears lastAutoApprove so a later dialog works.
