@@ -25,7 +25,7 @@
     <string name="mailbox_filter_pending">仅待确认</string>
     <string name="mailbox_filter_task">按任务</string>
     <string name="mailbox_filter_computer">按电脑</string>
-    <string name="mailbox_open_pair">打开 Collie 配对</string>
+    <string name="mailbox_open_pair">打开 Duomu 配对</string>
     <string name="mailbox_syncing">正在同步</string>
     <string name="mailbox_unreachable">暂时无法连接</string>
     <string name="mailbox_no_match">已无匹配</string>

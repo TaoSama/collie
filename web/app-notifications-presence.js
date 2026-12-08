@@ -60,11 +60,11 @@ collieApp.register(function* (shared) {
     const opts = { body, icon: "/icon-512.png", tag, data: { url: location.origin + "/" + hash, answer: fit ? answer : null, choices: fit ? choices : [] } };
     if (reg) {
       try {
-        await reg.showNotification("Collie", { ...opts, actions: fit ? choices.map((c, i) => ({ action: String(i), title: clipNote(c) })) : [] });
+        await reg.showNotification("Duomu", { ...opts, actions: fit ? choices.map((c, i) => ({ action: String(i), title: clipNote(c) })) : [] });
         return;
       } catch (err) { console.warn("notification:", err); }
     }
-    const n = new Notification("Collie", opts);
+    const n = new Notification("Duomu", opts);
     n.onclick = () => { focus(); location.hash = hash; n.close(); };
   }
   async function notifyAsk(a) {

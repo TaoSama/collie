@@ -11,7 +11,7 @@
     <header class="side-head">
       <a class="brand" href="#/collie">
         <img src="${brandIcon}" alt="">
-        <span>Collie</span>
+        <span>Duomu</span>
       </a>
       <button class="icon-btn" id="new-btn" data-i18n-title="side.newAgent" data-i18n-aria="side.newAgent" title="新建 Agent">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
@@ -40,7 +40,7 @@
     </div>
 
     <div class="local-app" id="local-app" hidden>
-      <a href="#" id="local-app-open"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M3 8h18M8 21h8"/></svg><span data-i18n="side.localAppOpen">在 Collie app 中打开</span></a>
+      <a href="#" id="local-app-open"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M3 8h18M8 21h8"/></svg><span data-i18n="side.localAppOpen">在 Duomu app 中打开</span></a>
       <button class="icon-btn" id="local-app-x" data-i18n-title="side.localAppDismiss" data-i18n-aria="side.localAppDismiss" title="不再提示"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <footer class="side-foot">

@@ -37,14 +37,14 @@ collieApp.register(function* (shared) {
       const wideTitle = globalThis.CollieI18n?.t("reader.wideTitle") ?? "文件阅读";
       (0, shared.$)("#rv-name").textContent = wideTitle;
       (0, shared.$)("#rv-path").textContent = "";
-      document.title = `${wideTitle} · Collie`;
+      document.title = `${wideTitle} · Duomu`;
       body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.missingPath") ?? "缺少文件路径参数。"}</p>`;
       return;
     }
     const name = path.split("/").pop() || path;
     (0, shared.$)("#rv-name").textContent = name;
     (0, shared.$)("#rv-path").textContent = (machineHint ? (0, shared.machineName)(machineHint) + " · " : "") + path;
-    document.title = `${name} · Collie`;
+    document.title = `${name} · Duomu`;
     body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
     const fixed = !fallback && (sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)));
     const tries = fallback ? (0, shared.fileTries)(machineHint) : fixed ? [machineHint] : [...new Set([machineHint, ...(0, shared.fileTries)()])];

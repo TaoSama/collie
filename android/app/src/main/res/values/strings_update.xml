@@ -20,7 +20,7 @@
     <string name="update_verifying_step_checksum">文件完整性摘要核验</string>
     <string name="update_verifying_step_identity">安装包名（%1$s）、签名证书与版本递增核验</string>
     <string name="update_perm_needed_pill">需要安装权限</string>
-    <string name="update_perm_needed_notice">安装包已通过核验。尚未允许 Collie 安装应用，请前往系统设置开启后返回，App 将自动复查。</string>
+    <string name="update_perm_needed_notice">安装包已通过核验。尚未允许 Duomu 安装应用，请前往系统设置开启后返回，App 将自动复查。</string>
     <string name="update_perm_recheck_failed">返回复查未检测到安装权限，请先在系统设置中开启后再返回。</string>
     <string name="update_waiting_confirm_pill">等待系统确认</string>
     <string name="update_waiting_confirm_detail">已交由系统安装程序确认，等待系统返回安装结果。</string>

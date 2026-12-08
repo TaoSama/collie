@@ -1,8 +1,8 @@
-# collie
+# Duomu（内置助手 Collie）
 
 面向使用者的介绍、安装和用法写在 `README.md`，本文件只写给 agent 和开发者。
 
-本仓库 fork 自 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)，remote `upstream` 指向它（只拉不推）。同步：`git fetch upstream && git merge upstream/main`，解决冲突后照常验证。
+本仓库 fork 自 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)（MIT License），remote `upstream` 指向它（只拉不推）。为保证老用户无感升级，只换产品壳名为 **Duomu**，内置助手人格名仍为 **Collie**，CLI（`collie`）、数据目录（`~/.collie`）、Go 模块路径与包名保持不变。同步：`git fetch upstream && git merge upstream/main`，解决冲突后照常验证。
 
 ## 约定
 

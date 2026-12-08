@@ -21,7 +21,13 @@ import (
 )
 
 // version is what `collie version` prints; the main package passes it in.
-var version = "dev"
+var (
+	version     = "dev"
+	licenseText string
+)
+
+// SetLicense stores the embedded LICENSE text printed by `collie license`.
+func SetLicense(text string) { licenseText = text }
 
 // Main runs the collie command with os.Args.
 func Main(v string) {
@@ -31,6 +37,9 @@ func Main(v string) {
 		switch os.Args[1] {
 		case "version", "--version", "-v":
 			fmt.Println("collie", version)
+			return
+		case "license", "--license":
+			fmt.Print(licenseText)
 			return
 		}
 		if os.Args[1] == "node" {
@@ -60,7 +69,7 @@ func serve() {
 	publicURL := flag.String("url", os.Getenv("COLLIE_URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
 	wbDomain := flag.String("wb-domain", os.Getenv("COLLIE_WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Collie; default: off)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: collie [serve] [flags]          run the hub\n       collie node --hub <addr> --code <c>   join this computer to a hub\n       collie pair [--computer]              new pairing code\n       collie reply|say|spawn|send|report|subscribe|stop|show|list|task|timer|thread|hook|wb …\n\n")
+		fmt.Fprintf(os.Stderr, "usage: collie [serve] [flags]          run the hub\n       collie node --hub <addr> --code <c>   join this computer to a hub\n       collie pair [--computer]              new pairing code\n       collie version|license                print version or MIT license\n       collie reply|say|spawn|send|report|subscribe|stop|show|list|task|timer|thread|hook|wb …\n\n")
 		fmt.Fprintf(os.Stderr, "collie say <<'EOF'\nYour message\nEOF\n\n%s\n\n", cliTextUsage)
 		flag.PrintDefaults()
 	}

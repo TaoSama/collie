@@ -1,21 +1,22 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="web/icon-dark.svg"><img src="web/icon.svg" width="72" alt="Collie"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="web/icon-dark.svg"><img src="web/icon.svg" width="72" alt="Duomu"></picture></p>
 
-<h1 align="center">Collie</h1>
+<h1 align="center">Duomu</h1>
 
 <p align="center"><b>Herd your coding agents from your phone or desktop</b><br>
-Claude Code · Codex · Antigravity</p>
+Claude Code · Codex · Antigravity · Built-in assistant: Collie</p>
 
 <p align="center">
 <a href="#quick-start">Quick Start</a> ·
 <a href="#android-companion">Android Companion</a> ·
 <a href="#automation-extensions--marketplace">Extensions</a> ·
 <a href="https://github.com/TaoSama/collie/releases">Releases</a> ·
+<a href="#license--attribution">License</a> ·
 <b>English</b> | <a href="README.zh-CN.md">中文</a>
 </p>
 
-Continue Claude Code, Codex, and Antigravity sessions running on your computers straight from your phone or browser — check progress, handle terminal confirmations, and review deliveries without sitting at a terminal. Or hand goals directly to Collie's Router so it picks the right machine and agent, runs parallel workers, tracks long-running tasks, and brings back concise briefs and tap-ready decisions in one conversation.
+Duomu lets you continue Claude Code, Codex, and Antigravity sessions running on your computers straight from your phone or browser — check progress, handle terminal confirmations, and review deliveries without sitting at a terminal. Or hand goals directly to Duomu's built-in super-agent **Collie** (the Router) so it picks the right machine and agent, runs parallel workers, tracks long-running tasks, and brings back concise briefs and tap-ready decisions in one conversation.
 
-<p align="center"><img src="docs/img/demo.webp" alt="Choosing a computer and reasoning effort in Collie, sending a task, reviewing worker reports, and replying with one tap" width="900"></p>
+<p align="center"><img src="docs/img/demo.webp" alt="Choosing a computer and reasoning effort in Duomu, sending a task to Collie, reviewing worker reports, and replying with one tap" width="900"></p>
 
 ## Highlights
 
@@ -44,14 +45,14 @@ More screenshots: [Session Menu](docs/img/hero-dark.webp) · [Device Monitoring]
 
 ## Quick Start
 
-Collie supports **macOS** and **Linux** (`amd64` / `arm64`). The installer downloads the release binary to `~/.local/bin/collie`, verifies SHA-256 checksums when published, installs and starts `herdr` along with agent integrations for tools present on the machine, and registers a background service (`launchd` on macOS, `systemd --user` on Linux).
+Duomu supports **macOS** and **Linux** (`amd64` / `arm64`). For seamless upgrades, the CLI binary remains `collie` and its data directory remains `~/.collie`. The installer downloads the release binary to `~/.local/bin/collie`, verifies SHA-256 checksums when published, installs and starts `herdr` along with agent integrations for tools present on the machine, and registers a background service (`launchd` on macOS, `systemd --user` on Linux).
 
 ### 1. Start the hub
 
 Run on an always-on computer:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh -s -- hub
+curl -fsSL https://collie.taoai.site/install.sh | sh -s -- hub
 ```
 
 Open the URL printed by the installer and sign in for the first time with the master token stored in `~/.collie/token`. To set the public or LAN address used in QR codes, pairing links, and signed file download links, append `--url https://your-host.example.com` (or `http://<lan-ip>:7788`). On Linux, run `loginctl enable-linger` once so the user service keeps running after logout.
@@ -65,7 +66,7 @@ Run `collie pair` on the hub, or open *Devices → Connect* in a logged-in brows
 **First-time install (with background service):** Open *Devices → Connect* and click **Generate join command**, then run the installer script on the computer you want to join:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh -s -- node --hub http://192.168.1.20:7788 --code YOUR_CODE
+curl -fsSL https://collie.taoai.site/install.sh | sh -s -- node --hub http://192.168.1.20:7788 --code YOUR_CODE
 ```
 
 Paired through the installer script, the node saves its connection settings in `~/.collie/node.json` and runs as a background service (`launchd` on macOS, `systemd --user` on Linux).
@@ -76,16 +77,16 @@ Every paired phone, browser, or computer gets its own revocable token in *Device
 
 ### 4. Install as a desktop app (optional)
 
-Any computer running `collie node` also serves the same web UI locally at `http://127.0.0.1:17788`. Open it in Chrome, sign in, and use the browser's **Install Collie** action to create a standalone desktop app. Change the bind address with `--ui` or disable it with `--ui off`.
+Any computer running `collie node` also serves the same web UI locally at `http://127.0.0.1:17788`. Open it in Chrome, sign in, and use the browser's **Install Duomu** action to create a standalone desktop app. Change the bind address with `--ui` or disable it with `--ui off`.
 
 ### Updating
 
 Expand **Details** on any computer card in *Devices → Computers* and click **Update to vX** when a newer version is available, or re-run the installer on that machine. Updating a `node` only requires passing `node` (no re-pairing needed); keep any custom flags such as `--url` when updating `hub`.
 
-To install `collie` without registering a Collie background service (the script still checks `herdr`, may start an already-installed `herdr` server, and installs missing `herdr` or agent integrations unless opted out; for a standalone binary only, download the platform artifact directly from [Releases](https://github.com/TaoSama/collie/releases)):
+To install `collie` without registering a background service (the script still checks `herdr`, may start an already-installed `herdr` server, and installs missing `herdr` or agent integrations unless opted out; for a standalone binary only, download the platform artifact directly from [Releases](https://github.com/TaoSama/collie/releases)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh
+curl -fsSL https://collie.taoai.site/install.sh | sh
 ```
 
 Use `COLLIE_VERSION` to pin a release version and `COLLIE_BIN_DIR` to override the install directory.
@@ -101,10 +102,10 @@ Use `COLLIE_VERSION` to pin a release version and `COLLIE_BIN_DIR` to override t
 
 ## Android Companion
 
-Collie ships a native Android companion app (**requires Android 16+ / API 36**) published under independent `android-v*` tags on [GitHub Releases](https://github.com/TaoSama/collie/releases) (signed APK with `SHA256SUMS` verification).
+Duomu ships a native Android companion app (**requires Android 16+ / API 36**) published under independent `android-v*` tags on [GitHub Releases](https://github.com/TaoSama/collie/releases) (signed APK with `SHA256SUMS` verification).
 
 - **Prerequisites & one-link pairing** — Configure a reachable **HTTPS** address on your hub first (`--url https://…`), then open *Devices → Connect* in a logged-in browser, copy the HTTPS pairing link under *Connect phone or tablet*, paste it into the app, confirm the device name, and tap **Pair**. Credentials are protected by Android Keystore and can be revoked anytime from the hub's *Devices* page.
-- **Home overview & quick decisions** — View pending decisions, running tasks, tasks completed today, inbox items, computers, and timers at a glance. Acknowledge items or choose from up to 3 options directly in the app, and jump via deep link into the Collie PWA (with an active hub login session in your browser) for full thread replies or task deliveries.
+- **Home overview & quick decisions** — View pending decisions, running tasks, tasks completed today, inbox items, computers, and timers at a glance. Acknowledge items or choose from up to 3 options directly in the app, and jump via deep link into the Duomu PWA (with an active hub login session in your browser) for full thread replies or task deliveries.
 - **Widget, ongoing notifications & self-check** — Add resizable **Pending Inbox** home-screen widgets with per-widget filters, enable Live Updates and background SSE keepalive sync, run the built-in **Self-Check** screen to verify notification channels and battery settings, and check for signed official releases from inside the app.
 
 ## Automation, Extensions & Marketplace
@@ -135,7 +136,7 @@ Built-in extensions are managed in *Automation → Integrations*. All messaging 
 
 ### Extension Marketplace
 
-The marketplace lists extensions published in GitHub repositories so you can browse, install, and update them inside Collie. Collie ships with the public marketplace [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions) (`main` branch, no token required).
+The marketplace lists extensions published in GitHub repositories so you can browse, install, and update them inside Duomu. Duomu ships with the public marketplace [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions) (`main` branch, no token required).
 
 1. Open *Automation → Integrations → Marketplace*, pick an extension, and click **Install**.
 2. Return to *Integrations*, enable the extension, and finish its setup or sign-in. Click **Refresh** in the marketplace to check for new versions.
@@ -267,3 +268,9 @@ docs/                Design docs, workbench & pitfall guides, installer, demo, a
 For developer guidelines, architecture conventions, and pitfall notes, see [CLAUDE.md](CLAUDE.md) and [docs/README.md](docs/README.md).
 
 </details>
+
+## License & Attribution
+
+Duomu is forked from and built upon [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie) (MIT License, Copyright (c) 2026 lihuanyu0w0).
+
+Released under the [MIT License](LICENSE).

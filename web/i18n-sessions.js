@@ -410,7 +410,7 @@
     "share.cancel": ["取消分享", "Cancel share"],
     "share.searchPlaceholder": ["搜索会话、项目或电脑", "Search sessions, projects, or computers"],
     "share.selectSession": ["选择会话", "Select session"],
-    "share.gateTitle": ["先登录 Collie", "Sign in to Collie first"],
+    "share.gateTitle": ["先登录 Duomu", "Sign in to Duomu first"],
     "share.login": ["登录", "Sign in"],
     "share.dismiss": ["不放了", "Not now"],
     "share.submit": ["放进草稿", "Put in draft"],

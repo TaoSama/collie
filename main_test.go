@@ -34,6 +34,7 @@ func TestCLICommandDispatch(t *testing.T) {
 		{"long help", []string{"--help"}, 0, "usage: collie", false},
 		{"short help", []string{"-h"}, 0, "usage: collie", false},
 		{"serve help", []string{"serve", "--help"}, 0, "usage: collie", false},
+		{"license", []string{"license"}, 0, "Copyright (c) 2026 lihuanyu0w0\nCopyright (c) 2026 TaoSama", false},
 		{"no args reaches hub startup", nil, 1, "listen tcp: address invalid-address", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

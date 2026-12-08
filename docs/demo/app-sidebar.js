@@ -97,7 +97,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
     (0, shared.$)("#herdr-status").textContent = waiting ? (globalThis.CollieI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.CollieI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.CollieI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.CollieI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
     (0, shared.$)("#herdr-status").title = !shared.state.ok && shared.state.error ? shared.state.error : "";
-    if (shared.view !== "file") document.title = blocked.length ? `(${blocked.length}) Collie` : "Collie";
+    if (shared.view !== "file") document.title = blocked.length ? `(${blocked.length}) Duomu` : "Duomu";
 
     const r = shared.sup.router || {};
     const active = shared.sup.workers.filter((w) => !w.ended);

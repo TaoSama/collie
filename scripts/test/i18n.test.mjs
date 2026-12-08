@@ -373,3 +373,24 @@ test("key modules render clean English copy without CJK residue when lang=en", (
   assert.equal(I.t("chat.pendingReplyShort"), "Reply");
   assert.equal(I.t("chat.pendingPinnedShort"), "Pinned");
 });
+
+test("shell brand titles use Duomu while assistant persona stays Collie", () => {
+  const { I, doc } = createI18nEnv({ language: "zh-CN", languages: ["zh-CN"] });
+  doc.title = "Duomu";
+  I.applyDOM();
+  assert.equal(doc.title, "Duomu");
+  assert.equal(I.t("app.title"), "Duomu");
+  assert.equal(I.t("demo.title"), "Duomu 演示");
+  assert.equal(I.t("side.chatCollie"), "和 Collie 对话");
+  assert.equal(I.t("common.updateAvailableBar"), "Duomu 有新版本，点这里刷新");
+  assert.equal(I.t("dev.updateAskTitle", { name: "mac" }), "更新「mac」上的 Duomu？");
+  assert.equal(I.t("dev.updateNoteTitle", { ver: "v2026.1208.15", names: "mac" }), "Duomu v2026.1208.15 已发布，可以更新：mac（看「设备」页）");
+
+  I.setLang("en");
+  assert.equal(doc.title, "Duomu");
+  assert.equal(I.t("demo.title"), "Duomu Demo");
+  assert.equal(I.t("side.chatCollie"), "Chat with Collie");
+  assert.equal(I.t("common.updateAvailableBar"), "A new version of Duomu is available. Click to reload");
+  assert.equal(I.t("dev.updateAskTitle", { name: "mac" }), 'Update Duomu on "mac"?');
+  assert.equal(I.t("dev.updateNoteTitle", { ver: "v2026.1208.15", names: "mac" }), "Duomu v2026.1208.15 available for: mac (see Devices)");
+});

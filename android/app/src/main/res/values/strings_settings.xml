@@ -15,9 +15,9 @@
     <string name="companion_live_running_summary">没有待处理事项时，显示任务进展。</string>
     <string name="companion_reminder_mode">提醒方式</string>
     <string name="companion_reminder_web">弹出提醒由网页负责</string>
-    <string name="companion_reminder_web_help">关闭本机待确认通知，请在 Collie 网页开启推送。</string>
+    <string name="companion_reminder_web_help">关闭本机待确认通知，请在 Duomu 网页开启推送。</string>
     <string name="companion_reminder_local">由本机发送待确认通知（推荐）</string>
-    <string name="companion_reminder_local_help">建议在 Collie 网页「偏好设置 → 通知」中关闭「浏览器通知」，避免重复提醒。</string>
+    <string name="companion_reminder_local_help">建议在 Duomu 网页「偏好设置 → 通知」中关闭「浏览器通知」，避免重复提醒。</string>
     <string name="companion_widgets">桌面小部件</string>
     <string name="companion_widgets_empty">可长按桌面，从小部件列表添加「待答信箱」。</string>
     <string name="companion_widget_add">添加到桌面</string>
@@ -32,7 +32,7 @@
     <string name="companion_unpair_prompt">这会撤销此设备在 Hub 上的访问权限，并清除本机缓存。</string>
     <string name="companion_unpair_busy">正在解除配对…</string>
     <string name="companion_unpair_local">仅清除本机</string>
-    <string name="companion_unpair_unavailable">无法确认 Hub 已撤销访问权限。可先清除本机数据，再到 Collie 的「设备」页撤销此设备。</string>
+    <string name="companion_unpair_unavailable">无法确认 Hub 已撤销访问权限。可先清除本机数据，再到 Duomu 的「设备」页撤销此设备。</string>
     <string name="companion_unpair_failed">未能解除配对，请重试。</string>
     <string name="companion_cancel">取消</string>
 </resources>

@@ -298,3 +298,30 @@ func TestGetVersionListsMachines(t *testing.T) {
 		t.Errorf("outdated: %v", v.Outdated)
 	}
 }
+
+func TestFetchLatestTagFollowsRepoRenameRedirect(t *testing.T) {
+	hits := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		switch r.URL.Path {
+		case "/TaoSama/collie/releases/latest":
+			http.Redirect(w, r, "/TaoSama/duomu/releases/latest", http.StatusMovedPermanently)
+		case "/TaoSama/duomu/releases/latest":
+			http.Redirect(w, r, "/TaoSama/duomu/releases/tag/v2026.1208.14", http.StatusFound)
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	origURL := releaseRepoURL
+	releaseRepoURL = ts.URL + "/TaoSama/collie"
+	t.Cleanup(func() { releaseRepoURL = origURL })
+
+	if got := fetchLatestTag(); got != "v2026.1208.14" {
+		t.Fatalf("fetchLatestTag() = %q, want v2026.1208.14", got)
+	}
+	if hits != 2 {
+		t.Fatalf("expected 2 HEAD requests (repo redirect + latest redirect), got %d", hits)
+	}
+}

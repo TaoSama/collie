@@ -30,7 +30,7 @@ cat scripts/demo/workbench-agenda-demo.js >> "$out/workbench-today-data.js"
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="inbox-docs-demo.js"></script>\n<script src="demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
     -e 's#<script src="app-automation-settings.js"></script>#<script src="app-automation-settings.js"></script>\n<script src="leader-settings-demo.js"></script>#' \
-    -e 's#<title>Collie</title>#<title>Collie 演示</title>#' \
+    -e 's#<title>Duomu</title>#<title>Duomu 演示</title>#' \
     -e '/rel="manifest"/d' web/index.html > "$out/index.html"
 cat >> "$out/app-router.css" <<'CSS'
 

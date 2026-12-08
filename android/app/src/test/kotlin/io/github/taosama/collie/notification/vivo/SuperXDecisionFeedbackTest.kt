@@ -59,11 +59,11 @@ class SuperXDecisionFeedbackTest {
         assertEquals(DECISION_FEEDBACK_TIMEOUT.toMillis(), notification.timeoutAfter)
         assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
         assertEquals("操作未确认", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("确认发版 · 打开 Collie 核对", notification.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("确认发版 · 打开 Duomu 核对", notification.extras.getString(Notification.EXTRA_TEXT))
         val publicVersion = requireNotNull(notification.publicVersion)
         assertEquals(Notification.VISIBILITY_PUBLIC, publicVersion.visibility)
         assertEquals("操作未确认", publicVersion.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("打开 Collie 核对", publicVersion.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("打开 Duomu 核对", publicVersion.extras.getString(Notification.EXTRA_TEXT))
         assertTrue("no resubmission button", notification.actions.isNullOrEmpty())
         assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
         val intent = shadowOf(requireNotNull(notification.contentIntent)).savedIntent
@@ -82,7 +82,7 @@ class SuperXDecisionFeedbackTest {
         feedback.reconcile(scope, openDecisionIds = setOf("e14"))
         assertEquals(listOf("这条确认已处理", "操作未确认"), titles())
         assertEquals(
-            "仍在等待 · 打开 Collie 核对",
+            "仍在等待 · 打开 Duomu 核对",
             manager.activeNotifications.last().notification.extras.getString(Notification.EXTRA_TEXT),
         )
 

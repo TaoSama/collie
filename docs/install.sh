@@ -1,5 +1,5 @@
 #!/bin/sh
-# Collie installer — https://collie.taoai.site
+# Duomu (collie CLI) installer — https://collie.taoai.site
 #
 #   安装 collie 命令：
 #     curl -fsSL https://collie.taoai.site/install.sh | sh

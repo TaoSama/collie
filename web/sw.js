@@ -97,7 +97,7 @@ async function pushed(n) {
   const choices = n.choices || [];
   const max = (self.Notification && Notification.maxActions) || 0;
   const fit = !!n.answer && choices.length > 0 && choices.length <= max;
-  await self.registration.showNotification(n.title || "Collie", {
+  await self.registration.showNotification(n.title || "Duomu", {
     body: n.body || "", icon: "/icon-512.png", tag: n.tag || "", renotify: !!n.tag,
     data: { url: location.origin + "/" + (n.hash || ""), answer: fit ? n.answer : null, choices: fit ? choices : [] },
     actions: fit ? choices.map((c, i) => ({ action: String(i), title: clipNote(c) })) : [],

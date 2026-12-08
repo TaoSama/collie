@@ -6,8 +6,8 @@
 
   I.add({
     // Brand & document titles
-    "app.title": ["Collie", "Collie"],
-    "demo.title": ["Collie 演示", "Collie Demo"],
+    "app.title": ["Duomu", "Duomu"],
+    "demo.title": ["Duomu 演示", "Duomu Demo"],
     "demo.badge": ["演示 · 数据是虚构的 · 返回主页", "Demo · sample data · Back to site"],
 
     // Common actions & labels
@@ -73,7 +73,7 @@
     "common.cancelQuote": ["取消引用", "Remove quote"],
     "common.dragResize": ["拖动调整宽度", "Drag to resize"],
     "common.dragResizeDbl": ["拖动调整宽度，双击还原", "Drag to resize, double-click to reset"],
-    "common.updateAvailableBar": ["Collie 有新版本，点这里刷新", "A new version of Collie is available. Click to reload"],
+    "common.updateAvailableBar": ["Duomu 有新版本，点这里刷新", "A new version of Duomu is available. Click to reload"],
 
     // Login
     "login.hint": [
@@ -93,7 +93,7 @@
     "side.autoSub": ["收件箱 · 定时 · 接入", "Inbox · Timers · Integrations"],
     "side.autoFollow": ["{when} 再看：{text}", "{when} follow-up: {text}"],
     "side.autoFollowTitle": ["Collie 设的下一次跟进：{text}（点开看进行中的任务）", "Next Collie follow-up: {text} (open active tasks)"],
-    "side.localAppOpen": ["在 Collie app 中打开", "Open in Collie app"],
+    "side.localAppOpen": ["在 Duomu app 中打开", "Open in Duomu app"],
     "side.localAppDismiss": ["不再提示", "Don't show again"],
     "side.updateNote": ["有新版", "Update"],
     "side.connecting": ["connecting…", "connecting…"],

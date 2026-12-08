@@ -26,7 +26,7 @@ description: |
 - **只部署 `origin/main` 上已推送的提交**。`git fetch origin && TARGET=$(git rev-parse origin/main)`，本地未推送、未合并的改动不上线。
 - **同一时间只有一个 agent 部署**。多人同时改代码时，由一个 agent 在大家都推完后统一部署一次。并发部署会反复重启 hub。开始前先查两处：
   - `collie list` 看有没有别的 worker 正在部署；
-  - `gh release list --repo TaoSama/collie --limit 3` 看最近有没有新发的版本。
+  - `gh release list --repo TaoSama/collie --limit 3` 看最近有没有新发的版本（仓库改名切换后改用 `TaoSama/duomu`）。
 
   有人在部署，或者刚发了版但线上还没升完，就由发版的人部署到底，你不要再发版或切换 hub。等它完成后，只做第 4 步的核对。你的提交如果不在它发的版本里，就告诉它（`collie send`），或在报告里写明还需要再部署一次。
 - 只改了 `docs/`、`.claude/`、`*.md` 的提交不需要部署。

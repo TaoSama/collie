@@ -139,7 +139,7 @@ collieApp.register(function* (shared) {
     const n = (0, shared.$)("#update-note");
     n.hidden = !outdated.length;
     const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
-    n.title = outdated.length ? (globalThis.CollieI18n?.t("dev.updateNoteTitle", { ver: r.latest, names: outdated.join(sep) }) ?? `Collie ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）`) : "";
+    n.title = outdated.length ? (globalThis.CollieI18n?.t("dev.updateNoteTitle", { ver: r.latest, names: outdated.join(sep) }) ?? `Duomu ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）`) : "";
     if (!versionTip.hidden) versionTip.innerHTML = renderVersionTip(versionCache);
   }
 

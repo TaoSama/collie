@@ -3,6 +3,24 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+abstract class SyncProjectLicenseTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val licenseFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun sync() {
+        val src = licenseFile.get().asFile
+        check(src.isFile) { "Missing repository MIT LICENSE at ${src.absolutePath}" }
+        val dst = outputDir.get().file("LICENSE.txt").asFile
+        dst.parentFile.mkdirs()
+        src.copyTo(dst, overwrite = true)
+    }
+}
+
 // vivo SuperX activation is an explicit, machine-local selfuse profile: local package ids never
 // enter the source tree. The values live in android/vivo-local.properties (git-ignored) and are
 // applied only when the build is invoked with -Pcollie.vivo.local. Ordinary dev/prod, Xiaomi, and
@@ -55,7 +73,7 @@ android {
         targetSdk = 36
         versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toInt() ?: 11
         versionName = providers.environmentVariable("ANDROID_VERSION_NAME").getOrElse("0.1.10")
-        resValue("string", "app_name", "Collie")
+        resValue("string", "app_name", "Duomu")
         // Build-injected SuperX selfuse package list (comma-separated); empty for stock builds.
         resValue("string", "vivo_superx_selfuse_packages", vivoSuperxSelfusePackages)
         // Optional build-injected SuperX scene code; empty falls back to NAVIGATION.
@@ -72,7 +90,7 @@ android {
             if (vivoSuperxApplicationId == null) applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
             // The overridden identity is a local selfuse build, not the .dev test package.
-            resValue("string", "app_name", if (vivoSuperxApplicationId == null) "Collie Dev" else "Collie")
+            resValue("string", "app_name", if (vivoSuperxApplicationId == null) "Duomu Dev" else "Duomu")
         }
         create("prod") {
             dimension = "environment"
@@ -116,6 +134,17 @@ androidComponents {
         val environment = variant.productFlavors.single().second
         variant.enable = (environment == "dev" && variant.buildType == "debug") ||
             (environment == "prod" && variant.buildType == "release")
+    }
+    onVariants { variant ->
+        val syncLicense = tasks.register<SyncProjectLicenseTask>(
+            "sync${variant.name.replaceFirstChar { it.uppercaseChar() }}License",
+        ) {
+            licenseFile.set(rootProject.layout.projectDirectory.file("../LICENSE"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            syncLicense,
+            SyncProjectLicenseTask::outputDir,
+        )
     }
 }
 
