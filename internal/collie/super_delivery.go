@@ -54,7 +54,7 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 			}
 			continue
 		}
-		t.RetryAt = time.Time{}
+		t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
 		t.Targets = replace(t.Targets, target, routerName)
 	}
 	sp.unavailableReceiptsLocked(unavailable, "原会话已退出", "")

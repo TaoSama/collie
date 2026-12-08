@@ -214,7 +214,7 @@ collieApp.register(function* (shared) {
   }, true);
 
   function receiptSession(e) {
-    const r = e.receipt;
+    const r = collieDeliveryReceipts.active?.(e)?.r || e.receipt;
     if (!r) return "";
     const target = r.target || shared.ROUTER;
     const pane = r.pane_id || (0, shared.paneOf)(target);
@@ -230,8 +230,9 @@ collieApp.register(function* (shared) {
   });
   const receiptActions = new Set();
   function receiptDetailSignature(entry) {
-    const r = entry.receipt;
-    return `${r.state}:${!!r.submitted}:${!!r.confirmed}:${!!r.retry}:${silentAck(entry)}`;
+    const r = collieDeliveryReceipts.active?.(entry)?.r || entry.receipt;
+    const items = (entry.failed_items || []).map((it) => `${it.trigger_id}:${it.receipt?.state || ""}:${!!it.receipt?.retry}`).join(",");
+    return `${r?.state}:${!!r?.submitted}:${!!r?.confirmed}:${!!r?.retry}:${silentAck(entry)}:${items}`;
   }
   function showReceiptDetail(entry) {
     receiptDialog.dataset.entry = entry.id || entry.client_id;
@@ -247,7 +248,7 @@ collieApp.register(function* (shared) {
   async function onReceiptAction(ev) {
     const b = ev.target.closest("[data-receipt-action]");
     if (!b) return;
-    const { receiptAction: action, receiptId: id } = b.dataset;
+    const { receiptAction: action, receiptId: id, receiptTrigger: triggerId = "" } = b.dataset;
     const entry = id && (0, shared.chatEntries)().find((e) => (e.id || e.client_id) === id);
     if (action === "detail" && entry) {
       showReceiptDetail(entry);
@@ -261,8 +262,9 @@ collieApp.register(function* (shared) {
       }
       return;
     }
-    if (!entry && action !== "cancel-all" || receiptActions.has(id)) return;
-    receiptActions.add(id);
+    const actionKey = triggerId ? `${id}:${triggerId}` : id;
+    if (!entry && action !== "cancel-all" || receiptActions.has(actionKey)) return;
+    receiptActions.add(actionKey);
     b.disabled = true;
     try {
       if (entry && !entry.id) {
@@ -272,7 +274,9 @@ collieApp.register(function* (shared) {
         (0, shared.renderSuper)();
       } else {
         const ids = action === "cancel-all" ? shared.sup.offline_receipts.map((r) => r.entry_id) : [id];
-        const res = await (0, shared.api)("/api/super/receipts", { body: { action: action === "cancel-all" ? "cancel" : action, ids } });
+        const body = { action: action === "cancel-all" ? "cancel" : action, ids };
+        if (triggerId && (action === "retry" || action === "resend")) body.trigger_id = triggerId;
+        const res = await (0, shared.api)("/api/super/receipts", { body });
         const changed = new Map((res.receipts || []).map((r) => [r.entry_id, r]));
         (0, shared.updateHistoricalEntries)((e) => {
           const receipt = changed.get(e.id);
@@ -288,7 +292,7 @@ collieApp.register(function* (shared) {
       (0, shared.toast)(err.message, "attn");
     } finally {
       b.disabled = false;
-      receiptActions.delete(id);
+      receiptActions.delete(actionKey);
     }
   }
   for (const parent of [(0, shared.$)("#super-thread"), (0, shared.$)("#receipt-banner"), receiptDialog]) {

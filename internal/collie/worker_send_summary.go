@@ -158,6 +158,7 @@ func (sp *Super) hydrateFailedItemsLocked(row *Entry, ids, stored map[string]*Tr
 	if row == nil || len(row.FailedItems) == 0 {
 		return
 	}
+	var latestActionable *failedDeliveryItem
 	for i := range row.FailedItems {
 		tid := row.FailedItems[i].TriggerID
 		t := ids[tid]
@@ -165,8 +166,17 @@ func (sp *Super) hydrateFailedItemsLocked(row *Entry, ids, stored map[string]*Tr
 			t = stored[tid]
 		}
 		if t != nil && t.Receipt != nil {
-			row.FailedItems[i].Receipt = sp.receiptViewLocked(t, machines)
+			r := sp.receiptViewLocked(t, machines)
+			row.FailedItems[i].Receipt = r
+			if r.State == "failed" || r.State == "unknown" {
+				latestActionable = &row.FailedItems[i]
+			}
 		}
+	}
+	if row.Role == "event" && row.Tone == "error" && latestActionable != nil &&
+		(row.Receipt == nil || (row.Receipt.State != "failed" && row.Receipt.State != "unknown")) {
+		row.TriggerID = latestActionable.TriggerID
+		row.Receipt = cloneDeliveryReceipt(latestActionable.Receipt)
 	}
 }
 
@@ -209,34 +219,61 @@ func (sp *Super) retrySummaryItemLocked(summary *Entry, requestedTriggerID, acti
 	if summary == nil || summary.Role != "event" || summary.Tone != "error" || len(summary.FailedItems) == 0 {
 		return nil, false, nil
 	}
-	pickIdx := -1
+	var item failedDeliveryItem
+	var t *Trigger
+	var r *deliveryReceipt
 	if requestedTriggerID != "" {
-		pickIdx = slices.IndexFunc(summary.FailedItems, func(it failedDeliveryItem) bool {
+		pickIdx := slices.IndexFunc(summary.FailedItems, func(it failedDeliveryItem) bool {
 			return it.TriggerID == requestedTriggerID
 		})
 		if pickIdx < 0 {
 			return nil, true, fmt.Errorf("未找到可重发的事件 #%s", requestedTriggerID)
 		}
-	} else {
-		// Prefer the summary's current TriggerID if still in FailedItems; otherwise pick the latest remaining item.
-		pickIdx = slices.IndexFunc(summary.FailedItems, func(it failedDeliveryItem) bool {
-			return it.TriggerID == summary.TriggerID
-		})
-		if pickIdx < 0 {
-			pickIdx = len(summary.FailedItems) - 1
+		item = summary.FailedItems[pickIdx]
+		var err error
+		t, err = sp.deliveryTriggerLocked(item.TriggerID)
+		if err != nil {
+			return nil, true, err
 		}
-	}
-	item := summary.FailedItems[pickIdx]
-	t, err := sp.deliveryTriggerLocked(item.TriggerID)
-	if err != nil {
-		return nil, true, err
-	}
-	if t == nil || t.Receipt == nil {
-		return nil, true, fmt.Errorf("投递状态已变化，请刷新后再试")
-	}
-	r := sp.receiptViewLocked(t, machines)
-	if !canReceiptAction(action, r) {
-		return nil, true, fmt.Errorf("投递状态已变化，请刷新后再试")
+		if t == nil || t.Receipt == nil {
+			return nil, true, fmt.Errorf("投递状态已变化，请刷新后再试")
+		}
+		r = sp.receiptViewLocked(t, machines)
+		if !canReceiptAction(action, r) {
+			return nil, true, fmt.Errorf("投递状态已变化，请刷新后再试")
+		}
+	} else {
+		// Prefer the summary's current TriggerID if still actionable; otherwise
+		// pick the latest remaining actionable item in FailedItems.
+		order := make([]int, 0, len(summary.FailedItems))
+		if curIdx := slices.IndexFunc(summary.FailedItems, func(it failedDeliveryItem) bool {
+			return it.TriggerID == summary.TriggerID
+		}); curIdx >= 0 {
+			order = append(order, curIdx)
+		}
+		for i := len(summary.FailedItems) - 1; i >= 0; i-- {
+			if len(order) == 0 || order[0] != i {
+				order = append(order, i)
+			}
+		}
+		for _, idx := range order {
+			cand := summary.FailedItems[idx]
+			ct, err := sp.deliveryTriggerLocked(cand.TriggerID)
+			if err != nil {
+				return nil, true, err
+			}
+			if ct == nil || ct.Receipt == nil {
+				continue
+			}
+			cr := sp.receiptViewLocked(ct, machines)
+			if canReceiptAction(action, cr) {
+				item, t, r = cand, ct, cr
+				break
+			}
+		}
+		if t == nil {
+			return nil, true, fmt.Errorf("投递状态已变化，请刷新后再试")
+		}
 	}
 
 	targetEntry := summary
@@ -259,44 +296,81 @@ func (sp *Super) retrySummaryItemLocked(summary *Entry, requestedTriggerID, acti
 	return sp.receiptViewLocked(current, machines), true, nil
 }
 
-// updateSummaryAfterItemRetryLocked removes a retried trigger from its linked
-// summary and advances TriggerID to the next remaining failed item (or points
-// to the retried trigger once every covered item has been resent).
-func (sp *Super) updateSummaryAfterItemRetryLocked(summaryID, retriedTriggerID, nextTriggerID, target string) {
+func (sp *Super) pickRemainingSummaryTriggerLocked(items []failedDeliveryItem) string {
+	for i := len(items) - 1; i >= 0; i-- {
+		t, err := sp.deliveryTriggerLocked(items[i].TriggerID)
+		if err == nil && t != nil && t.Receipt != nil && (t.Receipt.State == "failed" || t.Receipt.State == "unknown") {
+			return t.ID
+		}
+	}
+	return items[len(items)-1].TriggerID
+}
+
+// prepareSummaryRemoveItemLocked builds an updated summary entry after one
+// covered trigger is resent or late-confirmed, advancing TriggerID to the next
+// remaining failed item (or fallbackTriggerID once none remain).
+func (sp *Super) prepareSummaryRemoveItemLocked(summaryID, removedTriggerID, fallbackTriggerID, target string) (*Entry, func()) {
 	if summaryID == "" {
-		return
+		return nil, nil
 	}
 	summary, idx := sp.entryLocked(summaryID)
-	if summary == nil || idx < 0 || len(summary.FailedItems) == 0 {
-		return
+	if summary == nil || len(summary.FailedItems) == 0 {
+		return nil, nil
 	}
 	remaining := make([]failedDeliveryItem, 0, len(summary.FailedItems))
 	for _, it := range summary.FailedItems {
-		if it.TriggerID != retriedTriggerID {
+		if it.TriggerID != removedTriggerID {
 			remaining = append(remaining, it)
 		}
+	}
+	if len(remaining) == len(summary.FailedItems) && summary.TriggerID != removedTriggerID {
+		return nil, nil
 	}
 	row := *summary
 	row.FailedItems = remaining
 	if len(remaining) > 0 {
-		row.TriggerID = remaining[len(remaining)-1].TriggerID
+		row.TriggerID = sp.pickRemainingSummaryTriggerLocked(remaining)
 		row.Text = formatRouterSendFailSummary(target, remaining)
 	} else {
-		row.TriggerID = nextTriggerID
-		sp.clearRouterSendFailSummaryLocked(target)
+		row.TriggerID = fallbackTriggerID
 	}
-	if err := sp.saveDeliveryStateLocked(nil, nil, nil, &row); err != nil {
-		return
-	}
-	sp.st.Entries[idx] = &row
-	if sp.routerSendFails != nil {
-		if cur := sp.routerSendFails[target]; cur != nil && cur.entryID == summaryID {
-			if len(remaining) > 0 {
+	commit := func() {
+		if idx >= 0 {
+			sp.st.Entries[idx] = &row
+		}
+		if len(remaining) == 0 {
+			sp.clearRouterSendFailSummaryLocked(target)
+		} else if sp.routerSendFails != nil {
+			if cur := sp.routerSendFails[target]; cur != nil && cur.entryID == summaryID {
 				cur.items = slices.Clone(remaining)
-			} else {
-				delete(sp.routerSendFails, target)
 			}
 		}
 	}
+	return &row, commit
+}
+
+func (sp *Super) summaryRowsForLateConfirmLocked(t *Trigger, late bool) ([]*Entry, func()) {
+	if !late || t == nil || t.Receipt == nil || t.Receipt.SummaryEntryID == "" {
+		return nil, nil
+	}
+	row, commit := sp.prepareSummaryRemoveItemLocked(t.Receipt.SummaryEntryID, t.ID, t.ID, t.Receipt.Target)
+	if row == nil {
+		return nil, nil
+	}
+	return []*Entry{row}, commit
+}
+
+// updateSummaryAfterItemRetryLocked removes a retried trigger from its linked
+// summary and advances TriggerID to the next remaining failed item (or points
+// to the retried trigger once every covered item has been resent).
+func (sp *Super) updateSummaryAfterItemRetryLocked(summaryID, retriedTriggerID, nextTriggerID, target string) {
+	row, commit := sp.prepareSummaryRemoveItemLocked(summaryID, retriedTriggerID, nextTriggerID, target)
+	if row == nil {
+		return
+	}
+	if err := sp.saveDeliveryStateLocked(nil, nil, nil, row); err != nil {
+		return
+	}
+	commit()
 	sp.changed()
 }
