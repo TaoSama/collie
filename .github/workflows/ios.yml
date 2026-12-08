@@ -30,8 +30,35 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Inspect Xcode and SDK versions
+      - name: Select latest available Xcode and inspect SDK versions
+        shell: bash
+        env:
+          IOS_XCODE_VERSION: ${{ vars.IOS_XCODE_VERSION }}
         run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          SELECTED=$(python3 - <<'PY'
+          import glob, os, re
+          wanted = os.environ.get("IOS_XCODE_VERSION", "").strip()
+          apps = sorted(glob.glob("/Applications/Xcode*.app"))
+          def parse_ver(path):
+              m = re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?", os.path.basename(path))
+              if not m:
+                  return (0, 0, 0)
+              return tuple(int(x or 0) for x in m.groups())
+          if wanted:
+              for p in apps:
+                  if wanted in os.path.basename(p):
+                      print(p)
+                      raise SystemExit(0)
+          ranked = sorted(apps, key=parse_ver, reverse=True)
+          print(ranked[0] if ranked else "")
+          PY
+          )
+          if [[ -n "$SELECTED" && -d "$SELECTED/Contents/Developer" ]]; then
+            echo "Selecting Xcode: $SELECTED"
+            sudo xcode-select -s "$SELECTED/Contents/Developer"
+          fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
@@ -157,13 +184,56 @@ jobs:
       (github.ref_type == 'tag' && startsWith(github.ref_name, 'ios-v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true)
     needs: verify
-    runs-on: macos-15
+    runs-on: ${{ vars.IOS_RELEASE_RUNNER || 'macos-26' }}
     timeout-minutes: 45
     environment: ios-release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Select Xcode and enforce App Store Connect minimum iOS SDK
+        shell: bash
+        env:
+          IOS_XCODE_VERSION: ${{ vars.IOS_XCODE_VERSION }}
+          IOS_MIN_SDK_VERSION: ${{ vars.IOS_MIN_SDK_VERSION || '26.0' }}
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          SELECTED=$(python3 - <<'PY'
+          import glob, os, re
+          wanted = os.environ.get("IOS_XCODE_VERSION", "").strip()
+          apps = sorted(glob.glob("/Applications/Xcode*.app"))
+          def parse_ver(path):
+              m = re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?", os.path.basename(path))
+              if not m:
+                  return (0, 0, 0)
+              return tuple(int(x or 0) for x in m.groups())
+          if wanted:
+              for p in apps:
+                  if wanted in os.path.basename(p):
+                      print(p)
+                      raise SystemExit(0)
+          ranked = sorted(apps, key=parse_ver, reverse=True)
+          print(ranked[0] if ranked else "")
+          PY
+          )
+          if [[ -n "$SELECTED" && -d "$SELECTED/Contents/Developer" ]]; then
+            echo "Selecting Xcode: $SELECTED"
+            sudo xcode-select -s "$SELECTED/Contents/Developer"
+          fi
+          xcodebuild -version
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "Active iOS SDK: $SDK_VER (minimum required: $IOS_MIN_SDK_VERSION)"
+          python3 - "$SDK_VER" "$IOS_MIN_SDK_VERSION" <<'PY'
+          import sys
+          def parse(v):
+              return tuple(int(p) for p in v.split(".") if p.isdigit())
+          actual, minimum = parse(sys.argv[1]), parse(sys.argv[2])
+          if actual < minimum:
+              print(f"::error::Active iphoneos SDK {sys.argv[1]} is below App Store Connect minimum {sys.argv[2]}. Select a runner with Xcode {sys.argv[2]}+ (e.g. macos-26 or self-hosted macOS).")
+              raise SystemExit(1)
+          PY
 
       - name: Archive and upload to TestFlight
         working-directory: ios
@@ -243,6 +313,8 @@ jobs:
             -archivePath "$ARCHIVE_PATH" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             DUOMU_BUNDLE_ID="$BUNDLE_ID" \
+            DUOMU_APP_PROVISIONING_PROFILE="$APP_PROFILE_NAME" \
+            DUOMU_WIDGETS_PROVISIONING_PROFILE="$WIDGET_PROFILE_NAME" \
             MARKETING_VERSION="$VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGN_STYLE=Manual \

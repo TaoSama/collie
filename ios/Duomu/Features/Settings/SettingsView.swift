@@ -24,8 +24,8 @@ struct SettingsView: View {
                 DuomuCard {
                     VStack(spacing: 0) {
                         toggleRow(
-                            title: String(localized: "settings.apns.title", defaultValue: "APNs 远程推送"),
-                            subtitle: String(localized: "settings.apns.desc", defaultValue: "后台与锁屏实时接收待确认提醒与远程灵动岛更新"),
+                            title: String(localized: "settings.apns.title", defaultValue: "APNs 远程提醒推送"),
+                            subtitle: String(localized: "settings.apns.desc", defaultValue: "后台与锁屏接收待确认与异常通知提醒（独立于灵动岛开关）"),
                             isOn: Binding(
                                 get: { appState.preferences.remotePushEnabled },
                                 set: { enabled in
@@ -43,12 +43,15 @@ struct SettingsView: View {
                         DuomuDivider()
                         toggleRow(
                             title: String(localized: "settings.live.title", defaultValue: "灵动岛与锁屏实况"),
-                            subtitle: String(localized: "settings.live.desc", defaultValue: "按优先级展示待确认、异常与进行中进度（7 分钟鲜度保障）"),
+                            subtitle: String(localized: "settings.live.desc", defaultValue: "控制本机与远程推送灵动岛（7 分钟鲜度保障，关闭后同步通知 Hub 停止启岛）"),
                             isOn: Binding(
                                 get: { appState.preferences.liveActivityEnabled },
                                 set: { enabled in
                                     appState.preferences.liveActivityEnabled = enabled
-                                    Task { await appState.refreshLiveActivityAndWidgets(allowStartingNew: true) }
+                                    Task {
+                                        await appState.refreshLiveActivityAndWidgets(allowStartingNew: true)
+                                        await appState.syncAPNsTokens(force: true)
+                                    }
                                 }
                             ),
                             palette: palette

@@ -218,10 +218,13 @@ final class AppState: ObservableObject {
         isDemoMode = false
         credentials = creds
         pairingBannerMessage = nil
+        highlightedDecisionId = nil
+        highlightedPaneId = nil
         syncStatus = .connecting
         dashboard = Dashboard()
         lastSyncAt = nil
 
+        await apnsSyncManager.beginNewSession()
         await requestNotificationsIfNeededAfterPairing()
         await syncNow(allowStartingLiveActivity: true)
         restartForegroundSyncLoops()
@@ -250,6 +253,8 @@ final class AppState: ObservableObject {
         stopForegroundSyncLoops()
         sessionGeneration += 1
         isDemoMode = false
+        highlightedDecisionId = nil
+        highlightedPaneId = nil
         await liveActivityManager.endAll(immediate: true)
         if let stored = keychainStore.load() {
             credentials = stored
@@ -268,14 +273,17 @@ final class AppState: ObservableObject {
     func unpair() async {
         stopForegroundSyncLoops()
         sessionGeneration += 1
+        highlightedDecisionId = nil
+        highlightedPaneId = nil
         if let creds = credentials, !isDemoMode {
-            await apnsSyncManager.unregister(credentials: creds, transport: hubClient)
+            await apnsSyncManager.unregisterAndReset(credentials: creds, transport: hubClient)
             try? await hubClient.revokeDevice(creds)
+        } else {
+            await apnsSyncManager.unregisterAndReset(credentials: nil, transport: hubClient)
         }
         keychainStore.clear()
         snapshotStore.clear()
         stateEnteredStore.clear()
-        apnsSyncManager.clearTokensOnUnpair()
         await liveActivityManager.endAll(immediate: true)
 
         credentials = nil
@@ -506,7 +514,7 @@ final class AppState: ObservableObject {
         await apnsSyncManager.syncIfNeeded(
             credentials: credentials,
             transport: hubClient,
-            enabled: preferences.remotePushEnabled,
+            alertsEnabled: preferences.remotePushEnabled,
             liveActivityEnabled: preferences.liveActivityEnabled,
             privacyLockscreen: preferences.lockscreenPrivacyEnabled,
             force: force
@@ -528,7 +536,9 @@ final class AppState: ObservableObject {
         let snapshot = SharedDashboardSnapshot(
             dashboard: dashboard,
             origin: currentOrigin,
+            deviceId: activeCredentials?.deviceId,
             isDemoMode: isDemoMode,
+            privacyLockscreen: preferences.lockscreenPrivacyEnabled,
             syncStatus: syncStatus,
             savedAt: Date()
         )

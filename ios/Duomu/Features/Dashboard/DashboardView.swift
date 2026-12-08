@@ -110,13 +110,17 @@ struct DashboardView: View {
                 SettingsView()
             }
         }
+        .onAppear {
+            consumePendingPaneRoute()
+        }
         .onReceive(clockTimer) { tick in
             now = tick
         }
-        .onChange(of: appState.highlightedPaneId) { _, paneId in
-            guard let paneId, let match = appState.dashboard.blocked.first(where: { $0.id == paneId }) else { return }
-            selectedPane = match
-            appState.highlightedPaneId = nil
+        .onChange(of: appState.highlightedPaneId) { _, _ in
+            consumePendingPaneRoute()
+        }
+        .onChange(of: appState.dashboard.blocked) { _, _ in
+            consumePendingPaneRoute()
         }
         .sheet(item: $replyTarget) { decision in
             ReplySheetView(
@@ -161,6 +165,15 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Pending Route Consumption
+
+    private func consumePendingPaneRoute() {
+        guard let paneId = appState.highlightedPaneId,
+              let match = appState.dashboard.blocked.first(where: { $0.id == paneId }) else { return }
+        selectedPane = match
+        appState.highlightedPaneId = nil
     }
 
     // MARK: - Header

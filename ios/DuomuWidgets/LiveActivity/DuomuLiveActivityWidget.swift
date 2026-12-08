@@ -6,7 +6,12 @@ import DuomuCore
 struct DuomuLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DuomuActivityAttributes.self) { context in
-            LockScreenLiveActivityView(state: context.state, isStale: context.isStale)
+            LockScreenLiveActivityView(
+                state: context.state,
+                hubOrigin: context.attributes.hubOrigin,
+                deviceId: context.attributes.deviceId,
+                isStale: context.isStale
+            )
                 .widgetURL(DuomuRoutes.deepLinkURL(route: context.isStale ? DuomuRoutes.home : context.state.route))
                 .activityBackgroundTint(Color(red: 17.0 / 255.0, green: 19.0 / 255.0, blue: 23.0 / 255.0).opacity(0.92))
                 .activitySystemActionForegroundColor(.white)
@@ -77,8 +82,16 @@ struct DuomuLiveActivityWidget: Widget {
                             }
 
                             HStack(spacing: 8) {
-                                if state.canAcknowledge, let decisionId = state.decisionId, !state.privacy {
-                                    Button(intent: AcknowledgeDecisionLiveIntent(decisionId: decisionId)) {
+                                if state.canAcknowledge,
+                                   let decisionId = state.decisionId,
+                                   !state.privacy,
+                                   let origin = context.attributes.hubOrigin, !origin.isEmpty,
+                                   let deviceId = context.attributes.deviceId, !deviceId.isEmpty {
+                                    Button(intent: AcknowledgeDecisionLiveIntent(
+                                        decisionId: decisionId,
+                                        expectedOrigin: origin,
+                                        expectedDeviceId: deviceId
+                                    )) {
                                         Text("已看")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.white)
@@ -171,6 +184,8 @@ struct DuomuLiveActivityWidget: Widget {
 
 private struct LockScreenLiveActivityView: View {
     let state: DuomuLiveContentState
+    let hubOrigin: String?
+    let deviceId: String?
     let isStale: Bool
 
     var body: some View {
@@ -230,8 +245,15 @@ private struct LockScreenLiveActivityView: View {
                             .foregroundStyle(.white.opacity(0.9))
                             .lineLimit(1)
                         Spacer()
-                        if state.canAcknowledge, let decisionId = state.decisionId {
-                            Button(intent: AcknowledgeDecisionLiveIntent(decisionId: decisionId)) {
+                        if state.canAcknowledge,
+                           let decisionId = state.decisionId,
+                           let origin = hubOrigin, !origin.isEmpty,
+                           let devId = deviceId, !devId.isEmpty {
+                            Button(intent: AcknowledgeDecisionLiveIntent(
+                                decisionId: decisionId,
+                                expectedOrigin: origin,
+                                expectedDeviceId: devId
+                            )) {
                                 Text("已看")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.white)

@@ -171,6 +171,19 @@ def check_pbxproj(errors: list[str]) -> None:
         if not (IOS_ROOT / rel).exists():
             fail(f"project.pbxproj references missing path: {rel}", errors)
 
+    # Verify LiveActivityIntents.swift is compiled into BOTH Duomu and DuomuWidgets targets
+    live_intent_refs = re.findall(r"LiveActivityIntents\.swift in Sources", text)
+    if len(live_intent_refs) < 2:
+        fail(
+            f"LiveActivityIntents.swift must belong to both Duomu and DuomuWidgets targets (found {len(live_intent_refs)} PBXBuildFile refs)",
+            errors,
+        )
+
+    # Verify per-target provisioning profile specifiers for manual TestFlight archive
+    for specifier in ("DUOMU_APP_PROVISIONING_PROFILE", "DUOMU_WIDGETS_PROVISIONING_PROFILE"):
+        if specifier not in text:
+            fail(f"project.pbxproj missing per-target profile specifier: {specifier}", errors)
+
     # Verify shared schemes XML
     for scheme in ("Duomu.xcscheme", "DuomuWidgets.xcscheme"):
         sp = IOS_ROOT / "Duomu.xcodeproj/xcshareddata/xcschemes" / scheme
@@ -186,9 +199,11 @@ def strip_swift_comments_and_strings(code: str) -> str:
     in_line_comment = False
     block_comment_depth = 0
     in_string = False
+    in_multiline_string = False
     while i < n:
         c = code[i]
         nxt = code[i + 1] if i + 1 < n else ""
+        tri = code[i : i + 3]
         if in_line_comment:
             if c == "\n":
                 in_line_comment = False
@@ -205,6 +220,16 @@ def strip_swift_comments_and_strings(code: str) -> str:
             else:
                 i += 1
             continue
+        if in_multiline_string:
+            if c == "\\":
+                i += 2
+                continue
+            if tri == '"""':
+                in_multiline_string = False
+                i += 3
+                continue
+            i += 1
+            continue
         if in_string:
             if c == "\\":
                 i += 2
@@ -220,6 +245,10 @@ def strip_swift_comments_and_strings(code: str) -> str:
         if c == "/" and nxt == "*":
             block_comment_depth = 1
             i += 2
+            continue
+        if tri == '"""':
+            in_multiline_string = True
+            i += 3
             continue
         if c == '"':
             in_string = True

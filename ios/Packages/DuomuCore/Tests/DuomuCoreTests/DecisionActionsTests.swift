@@ -65,4 +65,56 @@ final class DecisionActionsTests: XCTestCase {
         let closedResult = try await closedRunner.run(action: .acknowledge(id: "e10"), fresh: true)
         XCTAssertEqual(closedResult, .alreadyClosed)
     }
+
+    func testCheckProtocolAllFourActionsFromOffMainActorWithMainActorAssertion() async throws {
+        @MainActor
+        final class MainActorTracker {
+            var generation: Int = 1
+            var posted: [DecisionAction] = []
+
+            func isCurrent(_ expected: Int) -> Bool {
+                MainActor.assertIsolated()
+                return generation == expected
+            }
+
+            func record(_ action: DecisionAction) {
+                MainActor.assertIsolated()
+                posted.append(action)
+            }
+        }
+
+        let tracker = await MainActor.run { MainActorTracker() }
+        let runner = CheckProtocol(
+            readDecision: { id in
+                switch id {
+                case "e-ack":
+                    return ["id": id, "status": "open", "kind": "check", "options": []]
+                default:
+                    return ["id": id, "status": "open", "kind": "options", "options": ["先升主库", "仅做预演"]]
+                }
+            },
+            refreshPending: { _ in nil },
+            postDecision: { action in
+                await tracker.record(action)
+                return true
+            },
+            isCurrent: {
+                await tracker.isCurrent(1)
+            }
+        )
+
+        // Execute CheckProtocol.run from a detached non-MainActor task to guarantee
+        // Swift's generic cooperative executor invokes async isCurrent/postDecision safely.
+        let results: [DecisionResult] = try await Task.detached {
+            let r1 = try await runner.run(action: .acknowledge(id: "e-ack"), fresh: true)
+            let r2 = try await runner.run(action: .choose(id: "e-opt", option: "先升主库"), fresh: true)
+            let r3 = try await runner.run(action: .reply(id: "e-rep", text: "延迟到明天窗口"), fresh: true)
+            let r4 = try await runner.run(action: .delegate(id: "e-del"), fresh: true)
+            return [r1, r2, r3, r4]
+        }.value
+
+        XCTAssertEqual(results, [.acknowledged, .chosen, .replied, .delegated])
+        let postedCount = await MainActor.run { tracker.posted.count }
+        XCTAssertEqual(postedCount, 4)
+    }
 }

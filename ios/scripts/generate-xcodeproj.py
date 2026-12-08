@@ -39,7 +39,10 @@ def collect_files(base: str, extensions: tuple[str, ...]) -> list[str]:
 
 
 def build_pbxproj() -> str:
-    app_sources = collect_files("Duomu", (".swift",))
+    app_own_sources = collect_files("Duomu", (".swift",))
+    # LiveActivityIntent executes in the host app process and must belong to BOTH targets.
+    shared_app_sources = ["DuomuWidgets/LiveActivity/LiveActivityIntents.swift"]
+    app_sources = app_own_sources + shared_app_sources
     app_resources = [
         "Duomu/Resources/Assets.xcassets",
         "Duomu/Resources/Localizable.xcstrings",
@@ -201,7 +204,7 @@ def build_pbxproj() -> str:
         return "\n".join(f"\t\t\t\t{eid} /* {label} */," for eid, label in entries)
 
     config_children = [(all_file_refs[p][0], Path(p).name) for p in support_files if p.startswith("Config/")]
-    duomu_children = [(all_file_refs[p][0], Path(p).name) for p in app_sources + app_resources + ["Duomu/Info.plist", "Duomu/Duomu.entitlements"]]
+    duomu_children = [(all_file_refs[p][0], Path(p).name) for p in app_own_sources + app_resources + ["Duomu/Info.plist", "Duomu/Duomu.entitlements"]]
     widget_children = [(all_file_refs[p][0], Path(p).name) for p in widget_sources + widget_resources + ["DuomuWidgets/Info.plist", "DuomuWidgets/DuomuWidgets.entitlements"]]
 
     return f"""// !$*UTF8*$!
@@ -473,6 +476,7 @@ def build_pbxproj() -> str:
 \t\t\t\t);
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_BUNDLE_ID)";
 \t\t\t\tPRODUCT_NAME = Duomu;
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_APP_PROVISIONING_PROFILE)";
 \t\t\t}};
 \t\t\tname = Debug;
 \t\t}};
@@ -489,6 +493,7 @@ def build_pbxproj() -> str:
 \t\t\t\t);
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_BUNDLE_ID)";
 \t\t\t\tPRODUCT_NAME = Duomu;
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_APP_PROVISIONING_PROFILE)";
 \t\t\t}};
 \t\t\tname = Release;
 \t\t}};
@@ -506,6 +511,7 @@ def build_pbxproj() -> str:
 \t\t\t\t);
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_WIDGETS_BUNDLE_ID)";
 \t\t\t\tPRODUCT_NAME = DuomuWidgets;
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_WIDGETS_PROVISIONING_PROFILE)";
 \t\t\t\tSKIP_INSTALL = YES;
 \t\t\t}};
 \t\t\tname = Debug;
@@ -524,6 +530,7 @@ def build_pbxproj() -> str:
 \t\t\t\t);
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_WIDGETS_BUNDLE_ID)";
 \t\t\t\tPRODUCT_NAME = DuomuWidgets;
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_WIDGETS_PROVISIONING_PROFILE)";
 \t\t\t\tSKIP_INSTALL = YES;
 \t\t\t}};
 \t\t\tname = Release;

@@ -50,17 +50,31 @@ struct WidgetAcknowledgeIntent: AppIntent {
     @Parameter(title: "Decision ID")
     var decisionId: String
 
+    @Parameter(title: "Hub Origin")
+    var expectedOrigin: String
+
+    @Parameter(title: "Device ID")
+    var expectedDeviceId: String
+
     init() {
         self.decisionId = ""
+        self.expectedOrigin = ""
+        self.expectedDeviceId = ""
     }
 
-    init(decisionId: String) {
+    init(decisionId: String, expectedOrigin: String, expectedDeviceId: String) {
         self.decisionId = decisionId
+        self.expectedOrigin = expectedOrigin
+        self.expectedDeviceId = expectedDeviceId
     }
 
     func perform() async throws -> some IntentResult {
         guard !decisionId.isEmpty else { return .result() }
-        let liveIntent = AcknowledgeDecisionLiveIntent(decisionId: decisionId)
+        let liveIntent = AcknowledgeDecisionLiveIntent(
+            decisionId: decisionId,
+            expectedOrigin: expectedOrigin,
+            expectedDeviceId: expectedDeviceId
+        )
         _ = try await liveIntent.perform()
         return .result()
     }
