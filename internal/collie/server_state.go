@@ -66,7 +66,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	}
-	agents, _ := s.herdr.Agents(ctx)
+	agents, agentVer, _ := s.herdr.AgentsSnapshot(ctx)
 
 	labels := map[string]string{}
 	order := map[string]int{}
@@ -157,6 +157,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 				Session:       v.Session,
 				CompletionSeq: ag.CompletionSeq,
 				HasAgent:      hasAgent,
+				AgentVer:      agentVer[v.Machine],
 			}
 			if round.Session == "" && ag.Session != nil && !strings.ContainsAny(ag.Session.Value, "/") {
 				round.Session = ag.Session.Value

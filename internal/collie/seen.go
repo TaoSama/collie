@@ -18,6 +18,7 @@ type seenRound struct {
 	Session       string
 	CompletionSeq uint64
 	HasAgent      bool
+	AgentVer      listVersion
 }
 
 type seenPaneState struct {
@@ -32,13 +33,14 @@ type seenPaneState struct {
 }
 
 type seenPanes struct {
-	mu      sync.Mutex
-	db      *sql.DB
-	loaded  bool
-	now     func() time.Time
-	entries map[string]*seenPaneState
-	synced  map[string]bool        // machine -> completed initial snapshot after start/reconnect
-	lastVer map[string]listVersion // machine -> highest committed snapshot version
+	mu           sync.Mutex
+	db           *sql.DB
+	loaded       bool
+	now          func() time.Time
+	entries      map[string]*seenPaneState
+	synced       map[string]bool        // machine -> completed initial snapshot after start/reconnect
+	lastVer      map[string]listVersion // machine -> highest committed pane snapshot version
+	lastAgentVer map[string]listVersion // machine -> highest committed agent snapshot version
 }
 
 func (sp *seenPanes) clock() time.Time {
@@ -71,6 +73,9 @@ func (sp *seenPanes) ensureLoadedLocked() {
 	}
 	if sp.lastVer == nil {
 		sp.lastVer = map[string]listVersion{}
+	}
+	if sp.lastAgentVer == nil {
+		sp.lastAgentVer = map[string]listVersion{}
 	}
 	if sp.loaded || sp.db == nil {
 		return
@@ -202,14 +207,35 @@ func (sp *seenPanes) acceptVersionLocked(machine string, ver listVersion) bool {
 	return true
 }
 
+// acceptObservationLocked reports whether an observation stamped with paneVer
+// and optional agentVer is current for machine. A stale paneVer or stale
+// non-zero agentVer is rejected without advancing either watermark so an older
+// cached agent sample sharing the same paneVer cannot overwrite a newer
+// completion round or its seen acknowledgement.
+func (sp *seenPanes) acceptObservationLocked(machine string, paneVer, agentVer listVersion) bool {
+	if !paneVer.zero() && paneVer.before(sp.lastVer[machine]) {
+		return false
+	}
+	if !agentVer.zero() && agentVer.before(sp.lastAgentVer[machine]) {
+		return false
+	}
+	if !paneVer.zero() && sp.lastVer[machine].before(paneVer) {
+		sp.lastVer[machine] = paneVer
+	}
+	if !agentVer.zero() && sp.lastAgentVer[machine].before(agentVer) {
+		sp.lastAgentVer[machine] = agentVer
+	}
+	return true
+}
+
 // observe updates the tracked completion round for pane and returns the
 // effective display status and the current round's done_since timestamp.
 func (sp *seenPanes) observe(pane, status string, round seenRound) (string, time.Time) {
 	return sp.observeAt(pane, status, round, listVersion{})
 }
 
-// observeAt applies an observation stamped with a per-machine snapshot version.
-// Stale snapshots (ver < lastVer[machine]) are evaluated read-only so they can
+// observeAt applies an observation stamped with per-machine pane and optional
+// agent snapshot versions. Stale snapshots are evaluated read-only so they can
 // never overwrite newer observations or seen acknowledgements.
 func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVersion) (string, time.Time) {
 	sp.mu.Lock()
@@ -218,7 +244,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	now := sp.clock()
 	_, machine := split(pane)
 	e := sp.entries[pane]
-	if !sp.acceptVersionLocked(machine, ver) {
+	if !sp.acceptObservationLocked(machine, ver, round.AgentVer) {
 		if status == "done" && sameSeenRound(e, round) {
 			if e.Seen {
 				return "idle", time.Time{}
