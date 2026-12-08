@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
@@ -41,15 +42,33 @@ func unixDialer(socket string) func(ctx context.Context) (net.Conn, error) {
 	}
 }
 
-// dialHerdr connects to this computer's herdr. Nothing there (a restart, a
-// logout: herdr stopped with the session, Collie's service came back on its
-// own): start herdr's server in the background and try again.
+var startHerdrServerFn = startHerdrServer
+
+func defaultHerdrSocket(home string) string {
+	return filepath.Join(home, ".config/herdr/herdr.sock")
+}
+
+func canAutoStartHerdr(socket string) bool {
+	if socket == "" || os.Getenv("COLLIE_NO_AUTO_HERDR") == "1" {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	return filepath.Clean(socket) == defaultHerdrSocket(home)
+}
+
+// dialHerdr connects to this computer's herdr. When the default socket has
+// nothing listening (e.g. after a restart or logout), start herdr's server in
+// the background and try again. Non-default sockets and COLLIE_NO_AUTO_HERDR=1
+// return the original dial error without starting herdr.
 func dialHerdr(ctx context.Context, socket string) (net.Conn, error) {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "unix", socket)
 	// Only a socket that isn't there (or that nobody listens on) means herdr
 	// isn't running; a dial that ran out of time is just late.
-	if err == nil || !(errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)) || !startHerdrServer() {
+	if err == nil || !(errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)) || !canAutoStartHerdr(socket) || !startHerdrServerFn() {
 		return c, err
 	}
 	for i := 0; i < 40; i++ {

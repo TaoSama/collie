@@ -82,6 +82,7 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 	defer nodeHTTP.Close()
 	nodeURL, _ := url.Parse(nodeHTTP.URL)
 
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	herdr := newHerdr(filepath.Join(hubHome, "missing.sock"), "hub", hubHome)
 	herdr.attach(&Machine{
 		ID:     "mac",
@@ -362,6 +363,7 @@ func TestReadFileDownloadFullUntruncatedAndCrossMachine(t *testing.T) {
 	defer nodeHTTP.Close()
 	nodeURL, _ := url.Parse(nodeHTTP.URL)
 
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	herdr := newHerdr(filepath.Join(hubHome, "missing.sock"), "hub", hubHome)
 	herdr.attach(&Machine{
 		ID:     "mac",

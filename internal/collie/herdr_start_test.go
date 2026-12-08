@@ -1,11 +1,17 @@
 package collie
 
 import (
+	"context"
+	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -179,4 +185,194 @@ func writeHerdrTestCommand(t *testing.T, dir, name, script string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func newShortHerdrHome(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "collie-herdr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+func listenFakeHerdrSocket(t *testing.T, sock string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		wg.Wait()
+	})
+}
+
+func TestDialHerdrAutoStartPolicy(t *testing.T) {
+	origStart := startHerdrServerFn
+	t.Cleanup(func() { startHerdrServerFn = origStart })
+
+	t.Run("non-default missing socket does not auto-start", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			return true
+		}
+
+		conn, err := dialHerdr(context.Background(), filepath.Join(home, "missing.sock"))
+		if conn != nil {
+			conn.Close()
+			t.Fatal("expected nil conn for missing non-default socket")
+		}
+		if !errors.Is(err, syscall.ENOENT) {
+			t.Fatalf("err = %v; want ENOENT", err)
+		}
+		if got := starts.Load(); got != 0 {
+			t.Fatalf("auto-start calls = %d; want 0", got)
+		}
+	})
+
+	t.Run("non-default refused socket does not auto-start", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+		stale := filepath.Join(home, "stale.sock")
+		ln, err := net.Listen("unix", stale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		ln.Close()
+
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			return true
+		}
+
+		conn, err := dialHerdr(context.Background(), stale)
+		if conn != nil {
+			conn.Close()
+			t.Fatal("expected nil conn for refused non-default socket")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("err = %v; want ECONNREFUSED", err)
+		}
+		if got := starts.Load(); got != 0 {
+			t.Fatalf("auto-start calls = %d; want 0", got)
+		}
+	})
+
+	t.Run("default socket disabled by COLLIE_NO_AUTO_HERDR=1", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			return true
+		}
+
+		conn, err := dialHerdr(context.Background(), defaultHerdrSocket(home))
+		if conn != nil {
+			conn.Close()
+			t.Fatal("expected nil conn when COLLIE_NO_AUTO_HERDR=1")
+		}
+		if !errors.Is(err, syscall.ENOENT) {
+			t.Fatalf("err = %v; want ENOENT", err)
+		}
+		if got := starts.Load(); got != 0 {
+			t.Fatalf("auto-start calls = %d; want 0", got)
+		}
+	})
+
+	t.Run("default socket auto-starts and connects", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+		sock := defaultHerdrSocket(home)
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			listenFakeHerdrSocket(t, sock)
+			return true
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		conn, err := dialHerdr(ctx, sock)
+		if err != nil {
+			t.Fatalf("dialHerdr default socket: %v", err)
+		}
+		conn.Close()
+		if got := starts.Load(); got != 1 {
+			t.Fatalf("auto-start calls = %d; want 1", got)
+		}
+	})
+
+	t.Run("default socket uncleaned path auto-starts", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "")
+		sock := defaultHerdrSocket(home)
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			listenFakeHerdrSocket(t, sock)
+			return true
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		uncleaned := filepath.Join(home, ".config/herdr") + string(os.PathSeparator) + string(os.PathSeparator) + "herdr.sock"
+		conn, err := dialHerdr(ctx, uncleaned)
+		if err != nil {
+			t.Fatalf("dialHerdr uncleaned default socket: %v", err)
+		}
+		conn.Close()
+		if got := starts.Load(); got != 1 {
+			t.Fatalf("auto-start calls = %d; want 1", got)
+		}
+	})
+
+	t.Run("running non-default socket still dials when auto-start disabled", func(t *testing.T) {
+		home := newShortHerdrHome(t)
+		t.Setenv("HOME", home)
+		t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
+		custom := filepath.Join(home, "custom.sock")
+		listenFakeHerdrSocket(t, custom)
+		var starts atomic.Int32
+		startHerdrServerFn = func() bool {
+			starts.Add(1)
+			return true
+		}
+
+		conn, err := dialHerdr(context.Background(), custom)
+		if err != nil {
+			t.Fatalf("dialHerdr running custom socket: %v", err)
+		}
+		conn.Close()
+		if got := starts.Load(); got != 0 {
+			t.Fatalf("auto-start calls = %d; want 0", got)
+		}
+	})
 }

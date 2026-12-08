@@ -39,6 +39,6 @@ tick 原来只有一个 20 秒的总超时。一台电脑半断线、请求不�
 
 - 列表单独限时 `tickListWait`，没答话的电脑这一轮跳过；每次投递有自己的 `deliverWait`。
 - 没答话（或还没连上，比如 hub 刚重启）的电脑上的 worker 和 Router，`awayGrace` 内不判退出、不改投、不重起 Router，事件留着，电脑一答话下一轮就投。超过 `awayGrace` 才按退出处理。
-- 拨 herdr socket 超时不等于 herdr 没在跑：只有 socket 不存在或被拒才去起 `herdr server`（`dialHerdr`）。
+- 拨 herdr socket 超时不等于 herdr 没在跑：只有默认 socket（`~/.config/herdr/herdr.sock`）不存在或被拒、且未设 `COLLIE_NO_AUTO_HERDR=1` 时才去起 `herdr server`（`dialHerdr`）；非默认 socket 直接返回原错误，避免测试或自定义 socket 误拉起孤儿 `herdr server`。
 
 复现办法：开一个独立的 herdr 会话（`herdr --session NAME server`），用一个延迟回包的 unix socket 代理接到它，再用 `collie node --socket 代理` 把它作为另一台电脑接到开发实例上。

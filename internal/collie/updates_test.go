@@ -263,6 +263,7 @@ func TestGetVersionListsMachines(t *testing.T) {
 		latestRel.tag, latestRel.checked = origTag, origChecked
 		latestRel.Unlock()
 	})
+	t.Setenv("COLLIE_NO_AUTO_HERDR", "1")
 	home := t.TempDir()
 	s := &Server{home: home, herdr: newHerdr(filepath.Join(home, "missing.sock"), "hub", home)}
 	s.herdr.mu.Lock()
