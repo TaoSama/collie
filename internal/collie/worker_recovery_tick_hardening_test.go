@@ -62,6 +62,8 @@ func TestRecoverStartingLiveReprobePreservesSelectionBasis(t *testing.T) {
 		sp.startingRecoveryPending = true
 
 		sp.tick(t.Context())
+		sp.waitStartingRecovery(t.Context())
+		sp.tick(t.Context())
 
 		if f.count("agent.rename") != 0 || f.count("pane.close") != 0 {
 			t.Fatalf("replaced pane was renamed or closed: rename=%d close=%d", f.count("agent.rename"), f.count("pane.close"))
@@ -131,6 +133,8 @@ func TestRecoverStartingLiveReprobePreservesSelectionBasis(t *testing.T) {
 		tr.Receipt = &deliveryReceipt{Target: w.Name, State: "launching"}
 		sp.startingRecoveryPending = true
 
+		sp.tick(t.Context())
+		sp.waitStartingRecovery(t.Context())
 		sp.tick(t.Context())
 
 		if f.count("agent.rename") != 0 || f.count("pane.close") != 0 {
@@ -202,6 +206,8 @@ func TestRecoverStartingLiveReprobePreservesSelectionBasis(t *testing.T) {
 		tr.Receipt = &deliveryReceipt{Target: w.Name, State: "launching"}
 		sp.startingRecoveryPending = true
 
+		sp.tick(t.Context())
+		sp.waitStartingRecovery(t.Context())
 		sp.tick(t.Context())
 
 		if f.count("agent.rename") != 0 || f.count("pane.close") != 0 {
@@ -282,6 +288,7 @@ func TestPendingRemoteRecoveryDoesNotBlockHealthyThreadSubscriber(t *testing.T) 
 	for range 3 {
 		sp.tick(t.Context())
 	}
+	sp.waitStartingRecovery(t.Context())
 
 	local.mu.Lock()
 	healthySaid := append([]string{}, local.panes["wL:p1"].said...)
@@ -314,6 +321,11 @@ func TestPendingRemoteRecoveryDoesNotBlockHealthyThreadSubscriber(t *testing.T) 
 	remote.mu.Unlock()
 	failWS.Store(false)
 
+	sp.mu.Lock()
+	sp.startingRecovery.retryAt = time.Time{}
+	sp.mu.Unlock()
+	sp.tick(t.Context())
+	sp.waitStartingRecovery(t.Context())
 	sp.tick(t.Context())
 
 	remote.mu.Lock()
@@ -413,7 +425,9 @@ func TestPendingRecoveryFilterDoesNotRaceWithReceiptReconcile(t *testing.T) {
 	for range 3 {
 		sp.tick(t.Context())
 	}
+	sp.waitStartingRecovery(t.Context())
 
+	sp.waitStartingRecovery(t.Context())
 	// Wait for background reconciliation goroutine to complete before TempDir cleanup.
 	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
 		sp.mu.Lock()

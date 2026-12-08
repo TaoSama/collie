@@ -54,7 +54,7 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 			}
 			continue
 		}
-		t.RetryAt = time.Time{}
+		t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
 		t.Targets = replace(t.Targets, target, routerName)
 	}
 	sp.unavailableReceiptsLocked(unavailable, "原会话已退出", "")
@@ -340,7 +340,18 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	if target == routerName {
 		pane = sp.routerPane(ctx)
 	} else {
-		pane = h.paneOfName(ctx, target)
+		sp.mu.Lock()
+		if w := sp.st.Workers[target]; w != nil {
+			if w.Stopped || w.stopping || w.Ended || sp.isPendingStartingRecoveryLocked(w) {
+				sp.mu.Unlock()
+				return
+			}
+			pane = w.PaneID
+		}
+		sp.mu.Unlock()
+		if pane == "" {
+			pane = h.paneOfName(ctx, target)
+		}
 	}
 	if pane == "" || len(list) == 0 {
 		return

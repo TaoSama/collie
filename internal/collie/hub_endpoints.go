@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,19 +141,30 @@ func (s *Server) qr(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	allMachines := s.herdr.Machines()
 	machines := map[string]Machine{}
-	for _, m := range s.herdr.Machines() {
+	for _, m := range allMachines {
 		machines[m.ID] = m
+	}
+	var capInfo map[string]machineCapacityInfo
+	if s.sup != nil {
+		capInfo = s.sup.machineCapacitySnapshot(allMachines)
 	}
 	type view struct {
 		Device
-		Online      bool     `json:"online"`
-		Current     bool     `json:"current"`
-		Home        string   `json:"home,omitempty"`
-		Version     string   `json:"version,omitempty"`
-		Agents      []string `json:"agents"`
-		Diagnostics bool     `json:"diagnostics"`
-		DiskScan    bool     `json:"disk_scan"`
+		Online             bool     `json:"online"`
+		Current            bool     `json:"current"`
+		Home               string   `json:"home,omitempty"`
+		Version            string   `json:"version,omitempty"`
+		Agents             []string `json:"agents"`
+		Diagnostics        bool     `json:"diagnostics"`
+		DiskScan           bool     `json:"disk_scan"`
+		Cores              int      `json:"cores,omitempty"`
+		WorkersRunning     int      `json:"workers_running,omitempty"`
+		WorkersLimit       int      `json:"workers_limit,omitempty"`
+		WorkersLimitCustom bool     `json:"workers_limit_custom,omitempty"`
+		Guard              string   `json:"guard,omitempty"`
+		GuardReason        string   `json:"guard_reason,omitempty"`
 	}
 	_, me := s.identity(r)
 	out := []view{}
@@ -162,15 +174,33 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		if m, ok := machines[d.ID]; ok && d.Kind == "machine" {
 			v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
 			v.Diagnostics, v.DiskScan = m.diagnostics, m.diskScan
+			v.Cores = m.Cores
+			if ci, ok := capInfo[d.ID]; ok {
+				v.Cores, v.WorkersRunning, v.WorkersLimit, v.WorkersLimitCustom = ci.Cores, ci.Running, ci.Limit, ci.LimitCustom
+				v.Guard, v.GuardReason = ci.GuardLevel, ci.GuardReason
+			}
 		}
 		v.Current = me != nil && me.ID == d.ID
 		out = append(out, v)
 	}
-	local := s.herdr.Machines()[0]
+	local := allMachines[0]
 	_, herdrErr := s.herdr.local.conn.call(r.Context(), "workspace.list", nil)
+	hubInfo := map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "agents": localAgents(local.Home, true), "cores": local.Cores}
+	if ci, ok := capInfo[""]; ok {
+		hubInfo["cores"] = ci.Cores
+		hubInfo["workers_running"] = ci.Running
+		hubInfo["workers_limit"] = ci.Limit
+		if ci.LimitCustom {
+			hubInfo["workers_limit_custom"] = true
+		}
+		hubInfo["guard"] = ci.GuardLevel
+		if ci.GuardReason != "" {
+			hubInfo["guard_reason"] = ci.GuardReason
+		}
+	}
 	writeJSON(w, 200, map[string]any{
 		"devices":               out,
-		"hub":                   map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "agents": localAgents(local.Home, true)},
+		"hub":                   hubInfo,
 		"addresses":             s.addresses(r),
 		"pairing_https_address": s.pairingHTTPSAddress(),
 		"latest":                latestVersion(true),
@@ -255,8 +285,9 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	open := func() (net.Conn, error) { return sess.Open() }
 	httpDial := streamDialer(open, nodeStreamHTTP)
+	cores, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Collie-Cores")))
 	m := &Machine{
-		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
+		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"), Cores: cores,
 		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"), Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), Online: true, Since: time.Now(),
 		conn:             &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
 		ext:              streamDialer(open, nodeStreamExt),

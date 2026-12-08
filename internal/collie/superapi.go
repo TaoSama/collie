@@ -284,6 +284,27 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if ns.WorkerCwd == "" {
 			ns.WorkerCwd = "~"
 		}
+		if ns.MaxWorkersPerNode < 0 {
+			ns.MaxWorkersPerNode = 0
+		}
+		if len(ns.MachineMaxWorkers) > 0 {
+			cleaned := make(map[string]int, len(ns.MachineMaxWorkers))
+			for k, v := range ns.MachineMaxWorkers {
+				if k = strings.TrimSpace(k); k != "" && v > 0 {
+					cleaned[k] = v
+				}
+			}
+			if len(cleaned) > 0 {
+				ns.MachineMaxWorkers = cleaned
+			} else {
+				ns.MachineMaxWorkers = nil
+			}
+		} else {
+			ns.MachineMaxWorkers = nil
+		}
+		if ns.WorkerIdleGCMinutes < -1 {
+			ns.WorkerIdleGCMinutes = -1
+		}
 		prev := sp.st.Settings
 		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || prev.AskPermissions != ns.AskPermissions {
 			// Older launch records lack these options. Use the saved values

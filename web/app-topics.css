@@ -31,6 +31,28 @@
 .pt-hide { display: none !important; }
 .ptx-nowash .pt-washes, .ptx-nowash .pt-wash, .ptx-nowash #super-thread > .pt-seg { display: none !important; }
 
+/* Plan A: box-top topic destination strip inside #super-composer .cbox, plus quote-row topic tag. */
+.topic-draft {
+  display: flex; align-items: center; gap: 7px; padding: 6px 14px;
+  border-radius: calc(18px * var(--round) - var(--bw)) calc(18px * var(--round) - var(--bw)) 0 0;
+  background: color-mix(in srgb, var(--tc) 10%, var(--bg));
+  border-bottom: var(--bw) solid color-mix(in srgb, var(--tc) 20%, var(--line));
+  font-size: var(--fs-small); color: color-mix(in srgb, var(--tc) 82%, var(--fg)); min-width: 0;
+}
+.topic-draft[hidden] { display: none; }
+.topic-draft-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); }
+.topic-draft-sub { flex: none; font-size: var(--fs-tiny); color: var(--t-meta); white-space: nowrap; }
+.re-draft .re-topic {
+  flex: 0 1 auto; min-width: 0; max-width: min(44%, 148px);
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--tc) 13%, var(--bg));
+  color: color-mix(in srgb, var(--tc) 84%, var(--fg));
+  font-size: var(--fs-tiny); font-weight: var(--fw-medium); white-space: nowrap;
+}
+.re-draft .re-topic-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.re-draft .re-topic[hidden] { display: none; }
+
 /* A topic or a goal file read beside the chat (the run pane). */
 .topics-on #run-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pt-run-meta { font-size: var(--fs-small); line-height: 1.6; color: var(--t-meta); padding: 2px 0 14px; }
@@ -82,15 +104,15 @@
 
 /* The bar above the composer: active topic chips (click selected again to clear),
    color toggle, and the full list. */
-.ptx-bar { position: relative; margin: 0 0 8px; min-width: 0; max-width: 100%; }
+.ptx-bar { position: relative; margin: 0 0 2px; min-width: 0; max-width: 100%; }
 .ptx-bar[hidden] { display: none; }
-.ptx-bar-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ptx-chips { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none;
-  padding-block: 3px; margin-block: -3px;
+.ptx-bar-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 44px; }
+.ptx-chips { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 44px; overflow-x: auto; scrollbar-width: none;
+  padding-block: 0; margin-block: 0;
   -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
 .ptx-chips::-webkit-scrollbar { display: none; }
 .ptx-chips.at-end { -webkit-mask-image: none; mask-image: none; }
-.ptx-chip, .ptx-eye, .ptx-more { flex: none; border: 0; background: transparent; padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; white-space: nowrap; }
+.ptx-chip, .ptx-eye, .ptx-more { flex: none; border: 0; background: transparent; padding: 0; min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; white-space: nowrap; }
 .ptx-chip { --tc: var(--t-secondary); }
 .ptx-chip:focus-visible, .ptx-eye:focus-visible, .ptx-more:focus-visible { outline: none; }
 .ptx-chip:focus-visible .ptx-pill,
@@ -112,11 +134,11 @@
 .ptx-eye:not(.off) .ico path { fill: color-mix(in srgb, currentColor 18%, transparent); }
 .ptx-eye.off .ptx-ico-pill { color: var(--t-meta); }
 .ptx-eye:hover .ptx-ico-pill, .ptx-more:hover .ptx-ico-pill { color: var(--fg); background: var(--bg-2); }
-.ptx-bar-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; margin: 0 2px 6px; font-size: var(--fs-small); color: color-mix(in srgb, var(--tc) 75%, var(--fg)); }
+.ptx-bar-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; min-height: 44px; margin: 0 2px 2px; font-size: var(--fs-small); color: color-mix(in srgb, var(--tc) 75%, var(--fg)); }
 .ptx-bar-note-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
 .ptx-bar-note-t { min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
 .ptx-bar-note-acts { display: inline-flex; align-items: center; flex: none; margin-left: auto; }
-.ptx-bar-note .pt-link { flex: none; white-space: nowrap; color: var(--t-secondary); }
+.ptx-bar-note .pt-link { flex: none; white-space: nowrap; color: var(--t-secondary); min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; }
 .ptx-bar-panel {
   margin-bottom: 8px;
   background: var(--bg); border: var(--bw) solid var(--line); border-radius: calc(14px * var(--round)); box-shadow: var(--shadow-lg);

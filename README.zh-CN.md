@@ -9,7 +9,7 @@ Claude Code · Codex · Antigravity · 内置助手：Collie</p>
 <a href="#快速开始">快速开始</a> ·
 <a href="#android-伴侣">Android 伴侣</a> ·
 <a href="#自动化内置扩展与扩展市场">扩展</a> ·
-<a href="https://github.com/TaoSama/collie/releases">下载</a> ·
+<a href="https://github.com/TaoSama/duomu/releases">下载</a> ·
 <a href="#开源协议与上游署名">协议</a> ·
 <a href="README.md">English</a> | <b>中文</b>
 </p>
@@ -83,7 +83,7 @@ curl -fsSL https://collie.taoai.site/install.sh | sh -s -- node --hub http://192
 
 打开「设备 → 电脑」，展开目标电脑卡片的「详情」，有新版时点「更新到 vX」即可；也可以在对应电脑上重跑安装命令。更新 `node` 时只需传 `node`，无需重新配对；更新 `hub` 时保留原先传过的 `--url` 等参数。
 
-如果不注册后台服务（脚本仍会检查 `herdr`，可能启动已安装的 `herdr`，并按需安装缺失的 `herdr` 与 Agent 集成；如需纯二进制文件，可直接从 [Releases](https://github.com/TaoSama/collie/releases) 下载对应平台产物）：
+如果不注册后台服务（脚本仍会检查 `herdr`，可能启动已安装的 `herdr`，并按需安装缺失的 `herdr` 与 Agent 集成；如需纯二进制文件，可直接从 [Releases](https://github.com/TaoSama/duomu/releases) 下载对应平台产物）：
 
 ```bash
 curl -fsSL https://collie.taoai.site/install.sh | sh
@@ -102,7 +102,7 @@ curl -fsSL https://collie.taoai.site/install.sh | sh
 
 ## Android 伴侣
 
-Duomu 提供原生 Android 伴侣应用（**最低要求 Android 16+ / API 36**），通过 [GitHub Releases](https://github.com/TaoSama/collie/releases) 的独立 `android-v*` 标签发布（附签名 APK 与 `SHA256SUMS` 校验文件）。
+Duomu 提供原生 Android 伴侣应用（**最低要求 Android 16+ / API 36**），通过 [GitHub Releases](https://github.com/TaoSama/duomu/releases) 的独立 `android-v*` 标签发布（附签名 APK 与 `SHA256SUMS` 校验文件）。
 
 - **前置条件与单链接配对** — 先为 hub 配置可访问的 **HTTPS** 地址（`--url https://…`），然后在已登录浏览器中打开「设备 → 连接」，复制「连接手机或平板」下的 HTTPS 配对链接并粘贴到 App，确认设备名称后点击「配对」。凭证由 Android Keystore 保护，也可随时在 hub 的「设备」页撤销。
 - **首页总览与快捷决策** — 首页汇总待处理决策、运行中任务、今日完成、收件箱、电脑和定时任务。已看和最多三个选项的决策可直接在 App 内提交，完整对话回复和任务交付可通过深链直达 Duomu PWA（浏览器需保持同一个 hub 的登录会话）。
@@ -242,8 +242,8 @@ collie version                                                            # 查�
 需要 **Go 1.25+**：
 
 ```bash
-git clone https://github.com/TaoSama/collie.git
-cd collie
+git clone https://github.com/TaoSama/duomu.git
+cd duomu
 go build -o bin/collie .
 COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789
 ```

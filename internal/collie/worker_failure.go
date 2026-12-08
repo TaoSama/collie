@@ -94,6 +94,8 @@ func launchAdvice(category, pane string) launchFailure {
 		return launchFailure{category, "CLI 程序不可用", "在启动会话的电脑上检查 CLI 安装和 PATH，或换一台已安装该 CLI 的电脑。"}
 	case "retry":
 		return launchFailure{category, "启动暂时失败，可以重试", "确认目标电脑和 herdr 已恢复连接，再重试派发。"}
+	case "capacity":
+		return launchFailure{category, "目标电脑并发或资源已达上限", "先停止闲置会话、等待自动休眠，或换一台有余量的电脑后再派发。"}
 	default:
 		if pane == "" {
 			return launchFailure{"unknown", "启动失败，原因待核对", "请让 Router 检查启动错误详情，确认原因后再处理。"}

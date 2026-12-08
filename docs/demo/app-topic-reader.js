@@ -1,0 +1,265 @@
+// Topic composer destination preview (Plan A box-top strip + quote pill) and
+// the beside topic/goal reader (borrows the run pane from app-reply-thread.js).
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get topicReaderEntries() { return reading?.kind === "topic" ? readerEntries : []; },
+    get topicReaderName() { return reading?.kind === "topic" ? reading.name : ""; },
+    get syncComposerTopic() { return syncComposerTopic; },
+    get syncTopicReaderPlaceholder() { return syncTopicReaderPlaceholder; },
+    get renderTopicReader() { return renderTopicReader; },
+    get openTopic() { return openTopic; },
+    get openGoalFile() { return openGoalFile; },
+    get closeTopicReader() { return closeReader; },
+  };
+
+  const T = window.collieTopics;
+  const { esc } = shared;
+  const READER_W = 420;
+  const PANE_CLOSE_MS = 360;
+  const $ = (s, el) => (0, shared.$)(s, el);
+  const rt = () => shared.topicRuntime;
+
+  let reading = null, readerEntries = [], readerBase = [], readerLoaded = "", readerSig = "";
+  let readerIdx = -1, readerShut = -1, readerTimer = 0, readerBackFocus = null;
+
+  // ───────── Plan A composer destination preview (#super-topic-draft + #re-draft-topic)
+  function mainSendTarget(draft) {
+    const r = rt(), filter = shared.topicFilter || "";
+    const opt = typeof shared.optWrite !== "undefined" && shared.optWrite?.scope === "main" ? shared.optWrite : null;
+    if (opt) {
+      const optTopic = opt.topic || r.effectiveTopicForEntry(opt.entry).topic || "";
+      return { topic: optTopic, source: "opt", crossFilter: !!filter && optTopic !== filter, reply: null, reTopic: "" };
+    }
+    const form = $("#super-composer");
+    const reply = draft !== undefined
+      ? draft?.reply || null
+      : (typeof shared.superDraft === "function" && form?._selectDraft ? shared.superDraft()?.reply : null);
+    const reTopic = reply ? (reply.topic || r.effectiveTopicForEntry(reply.entry).topic || "") : "";
+    if (reTopic) return { topic: reTopic, source: "quote", crossFilter: !!filter && reTopic !== filter, reply, reTopic };
+    if (filter) return { topic: filter, source: "filter", crossFilter: false, reply, reTopic: "" };
+    return { topic: "", source: "none", crossFilter: false, reply, reTopic: "" };
+  }
+  function syncComposerTopic(draft) {
+    const r = rt();
+    if (!r) return;
+    const strip = $("#super-topic-draft");
+    const reTopicEl = $("#re-draft-topic");
+    const input = $("#super-input");
+    const filter = shared.topicFilter || "";
+    const dest = mainSendTarget(draft);
+    const reT = dest.reTopic ? (r.topics.get(dest.reTopic) || { name: dest.reTopic, color: T.colorOf(dest.reTopic) }) : null;
+    if (reTopicEl) {
+      if (dest.reply && reT) {
+        reTopicEl.hidden = false;
+        reTopicEl.style.setProperty("--tc", `var(--topic-${reT.color})`);
+        reTopicEl.title = reT.name;
+        reTopicEl.innerHTML = `<span class="pt-dot"></span><span class="re-topic-t">${esc(reT.name)}</span>`;
+      } else {
+        reTopicEl.hidden = true;
+        reTopicEl.innerHTML = "";
+        reTopicEl.removeAttribute?.("title");
+      }
+    }
+    const destT = dest.topic ? (r.topics.get(dest.topic) || { name: dest.topic, color: T.colorOf(dest.topic) }) : null;
+    const quoteOverrides = (dest.source === "quote" || dest.source === "opt") && (dest.crossFilter || !filter);
+    if (strip) {
+      if (destT) {
+        strip.hidden = false;
+        strip.style.setProperty("--tc", `var(--topic-${destT.color})`);
+        const label = quoteOverrides
+          ? r.tx("topic.sendWithQuote", "随引用发到「{name}」", { name: destT.name })
+          : r.tx("topic.sendTo", "发到「{name}」", { name: destT.name });
+        const hint = quoteOverrides ? `<span class="topic-draft-sub">${esc(r.tx("topic.quotePriority", "引用优先"))}</span>` : "";
+        strip.innerHTML = `<span class="pt-dot"></span><span class="topic-draft-text">${esc(label)}</span>${hint}`;
+      } else {
+        strip.hidden = true;
+        strip.innerHTML = "";
+      }
+    }
+    if (input && dest.source !== "opt") {
+      input.placeholder = destT
+        ? (quoteOverrides
+          ? r.tx("topic.placeholderQuote", "随引用发到「{name}」…", { name: destT.name })
+          : r.tx("topic.placeholderSend", "发到「{name}」…", { name: destT.name }))
+        : r.tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
+    }
+  }
+  function syncTopicReaderPlaceholder() {
+    if (reading?.kind !== "topic") return false;
+    const runInput = $("#run-input"), r = rt();
+    if (runInput && r) runInput.placeholder = r.tx("topic.replyPlaceholder", "回复「{name}」…", { name: reading.name });
+    return true;
+  }
+
+  // ───────── reading a topic, or a goal file, beside the chat (borrows run pane)
+  const pane = $("#run-view"), runBox = $("#run-thread"), runBody = $("#run-body");
+  const lender = shared.lendRunPane({ isOpen: () => !!reading, dismiss: dismissReader, close: (h) => closeReader(h), sync: syncReader });
+  const sameReader = (a, b) => !!a && !!b && a.kind === b.kind && a.name === b.name && (a.line || 0) === (b.line || 0);
+  function openReader(req, fromHistory = false) {
+    const r = rt();
+    if (!r) return;
+    if (!reading) {
+      const ae = document.activeElement;
+      readerBackFocus = ae && ae !== document.body && !pane.contains?.(ae) ? ae : null;
+    }
+    const yieldFile = !(0, shared.roomFor)("run");
+    if (yieldFile) (0, shared.closeFilePane)();
+    const taskPopover = !$("#task-panel").hidden && !shared.taskDock.pinned;
+    const panelStep = taskPopover && !fromHistory && !!history.state?.taskPanel?.layer;
+    if (taskPopover) shared.toggleTaskPanel(false);
+    r.closePending();
+    r.closeBar(false);
+    if (!fromHistory) {
+      const st = history.state || {}, fileGone = yieldFile ? { file: undefined } : {};
+      if ((shared.runOpen && st.run) || (reading && st.reader)) {
+        history.replaceState({ ...st, ...fileGone, run: undefined, runStart: undefined, reader: req, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
+      } else if (panelStep) {
+        history.replaceState({ ...st, ...fileGone, reader: req, readerStart: shared.navCur }, "");
+      } else (0, shared.layerStep)({ reader: req, readerStart: shared.navCur + 1 });
+      readerShut = -1;
+    }
+    readerIdx = history.state?.readerStart ?? shared.navCur;
+    if (!sameReader(req, reading) && typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
+    if (reading?.kind === "topic") $("#run-composer")?._saveDraft?.();
+    lender.yieldRun(); clearTimeout(readerTimer); reading = req;
+    const isTopic = req.kind === "topic";
+    const runComposer = $("#run-composer");
+    if (runComposer) {
+      runComposer.hidden = !isTopic;
+      if (isTopic) runComposer._selectDraft?.();
+    }
+    const runInput = $("#run-input");
+    if (runInput) {
+      runInput.placeholder = isTopic
+        ? r.tx("topic.replyPlaceholder", "回复「{name}」…", { name: req.name })
+        : r.tx("collie.replyPlaceholder", "回复…");
+    }
+    (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
+    pane.hidden = false; pane.classList.toggle("is-topic", isTopic);
+    $("#app").classList.add("has-run"); runBody.scrollTop = 0;
+    const closeBtn = [...(pane.querySelectorAll?.("[data-run-close]") || [])].find((b) => b.offsetParent !== null) || pane.querySelector?.("[data-run-close]");
+    closeBtn?.focus?.({ preventScroll: true });
+    if (isTopic) drawTopic(req.name); else drawFile(req.name, req.line);
+  }
+  function dismissReader() {
+    if (!reading) return;
+    const st = history.state || {};
+    if (st.reader && shared.navCur === readerIdx) { history.back(); return; }
+    closeReader();
+    readerShut = readerIdx;
+    if (st.reader) history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
+  }
+  function syncReader(st) {
+    const req = st?.reader;
+    if (!req) { closeReader(); return false; }
+    if ((st.readerStart ?? shared.navCur) === readerShut) {
+      history.replaceState({ ...st, reader: undefined, readerStart: undefined, closedPane: true }, "");
+      closeReader();
+      return false;
+    }
+    if (!sameReader(req, reading)) openReader(req, true);
+    readerIdx = st.readerStart ?? readerIdx;
+    return true;
+  }
+  function closeReader(handover = false) {
+    if (!reading) return;
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
+    if (reading.kind === "topic") $("#run-composer")?._saveDraft?.();
+    reading = null; readerEntries = []; readerBase = []; readerLoaded = ""; readerSig = "";
+    pane.classList.remove("is-topic");
+    const runComposer = $("#run-composer");
+    if (runComposer) runComposer.hidden = false;
+    const runInput = $("#run-input"), r = rt();
+    if (runInput && r) runInput.placeholder = r.tx("collie.replyPlaceholder", "回复…");
+    if (handover) return;
+    $("#app").classList.remove("has-run");
+    const back = readerBackFocus; readerBackFocus = null;
+    if (back?.isConnected && back.offsetParent !== null) back.focus?.({ preventScroll: true });
+    else if (back && r?.bar && !r.bar.hidden) r.bar.querySelector?.("[data-ptx-bar-toggle]")?.focus?.({ preventScroll: true });
+    clearTimeout(readerTimer);
+    readerTimer = setTimeout(() => { if (reading || shared.runOpen) return; pane.hidden = true; runBox.innerHTML = ""; }, PANE_CLOSE_MS);
+  }
+  const readingTopic = (name) => reading?.kind === "topic" && reading.name === name;
+  function renderTopicReader({ scrollBottom = false } = {}) {
+    const r = rt();
+    if (!r || reading?.kind !== "topic" || readerLoaded !== reading.name) return;
+    const name = reading.name;
+    const live = r.chatEntries(), eff = T.effectiveTopics(live);
+    const liveById = new Map(live.filter((e) => e?.id).map((e) => [e.id, e]));
+    const merged = [], seenId = new Set(), seenClient = new Set();
+    const record = (e) => {
+      if (e.id) seenId.add(e.id);
+      if (e.client_id) seenClient.add(e.client_id);
+    };
+    for (const base of readerBase) {
+      const e = base?.id && liveById.has(base.id) ? liveById.get(base.id) : base;
+      if (!e || e.removed || e.receipt?.state === "removed") continue;
+      merged.push(e);
+      record(e);
+    }
+    for (const e of live) {
+      if (!e || e.removed || e.receipt?.state === "removed") continue;
+      if (eff.get(e) !== name) continue;
+      if ((e.id && seenId.has(e.id)) || (e.client_id && seenClient.has(e.client_id))) continue;
+      merged.push(e);
+      record(e);
+    }
+    readerEntries = merged;
+    const t = r.topics.get(name) || { name, color: T.colorOf(name), state: "done", count: merged.length };
+    $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    const drawn = shared.drawn || {};
+    const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + T.topicEntriesHTML(merged, {
+      esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,
+      pinIds: drawn.pinIds, replyOpts: drawn.replyOpts, workerLinks: drawn.workerLinks,
+      receiptHTML: typeof globalThis.collieDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
+      allEntries: drawn.allEntries,
+    });
+    if (html === readerSig && !scrollBottom) return;
+    const atBottom = runBody.scrollHeight - runBody.scrollTop - runBody.clientHeight <= (shared.AT_BOTTOM_PX || 40);
+    if (html !== readerSig) {
+      readerSig = html;
+      if (typeof shared.replaceThreadPreservingOptWrite === "function") shared.replaceThreadPreservingOptWrite(runBox, html, "run");
+      else window.collieRichText.replaceThread(runBox, html);
+    }
+    if (scrollBottom || atBottom) runBody.scrollTop = runBody.scrollHeight;
+  }
+  async function drawTopic(name) {
+    const r = rt();
+    readerBase = []; readerEntries = []; readerLoaded = ""; readerSig = "";
+    const t = r.topics.get(name) || { name, color: T.colorOf(name), state: "done", count: 0 };
+    const meta = (n) => T.topicMetaHTML(t, n, r.okr, esc);
+    $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
+    let entries;
+    try { ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name))); }
+    catch (err) {
+      if (readingTopic(name)) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
+      return;
+    }
+    if (!readingTopic(name)) return;
+    readerBase = Array.isArray(entries) ? entries : [];
+    readerLoaded = name;
+    renderTopicReader({ scrollBottom: true });
+  }
+  function drawFile(name, line) {
+    const r = rt();
+    $("#run-title").innerHTML = `<span class="mono">${esc(name)}</span>`;
+    runBox.innerHTML = T.sourceHTML(name, name === "okr.md" ? r.okr.text : r.okr.doneText, line, esc);
+    runBox.querySelector(".pt-src-l.on")?.scrollIntoView({ block: "center" });
+  }
+  const openTopic = (name) => rt()?.topics.has(name) && openReader({ kind: "topic", name });
+  const openGoalFile = (name, line) => openReader({ kind: "file", name, line });
+  document.addEventListener("click", (ev) => {
+    if (!rt()) return;
+    const t = ev.target;
+    const open = t.closest?.("[data-pt-open]");
+    if (open) { ev.preventDefault(); ev.stopPropagation(); openTopic(open.dataset.ptOpen); return; }
+    const line = t.closest?.("[data-pt-okr]");
+    if (line) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr.md", Number(line.dataset.ptOkr)); return; }
+    if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); return; }
+    const go = reading?.kind === "topic" && t.closest?.("#run-thread a.re[data-goto]");
+    const hit = go && runBox.querySelector?.(`.msg[data-id="${CSS.escape(go.dataset.goto)}"]`);
+    if (hit) { ev.preventDefault(); ev.stopPropagation(); runBody.scrollTop = (0, shared.centerTop)(runBody, hit); (0, shared.replayClass)(hit, "flash"); }
+  }, true);
+});
