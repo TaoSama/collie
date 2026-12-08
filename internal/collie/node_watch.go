@@ -76,6 +76,7 @@ type listSnap struct {
 	at               time.Time
 	seq              uint64
 	nextSeq          uint64
+	committedSeq     uint64
 	maxNodeSeq       uint64
 	maxAgentSeq      uint64
 	hasNodeLists     bool
@@ -179,7 +180,7 @@ func (s *listSnap) abortLivePaneList(startSeq uint64) {
 		return
 	}
 	s.mu.Lock()
-	if s.nextSeq == startSeq && startSeq > 0 {
+	if s.nextSeq == startSeq && startSeq > s.committedSeq {
 		s.nextSeq--
 	}
 	s.mu.Unlock()
@@ -200,6 +201,10 @@ func (s *listSnap) finishLivePaneList(startSeq uint64, method string, fenceWatch
 		return nil, time.Time{}, 0, false
 	}
 	s.mu.Lock()
+	if startSeq > 0 {
+		s.committedSeq = max(s.committedSeq, startSeq)
+		s.nextSeq = max(s.nextSeq, startSeq)
+	}
 	if s.nextSeq > startSeq {
 		if fenceWatch {
 			if raw, at, seq, fresh := s.entryLocked(method); fresh {

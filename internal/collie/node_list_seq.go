@@ -64,16 +64,17 @@ func (h *Herdr) sampleLocalAgents(ctx context.Context) ([]Agent, uint64, error) 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer release()
 	seq := mc.snap.beginLivePaneList()
 	raw, err := mc.conn.call(ctx, "agent.list", nil)
 	if err != nil {
 		mc.snap.abortLivePaneList(seq)
+		release()
 		return nil, 0, err
 	}
+	mc.snap.commitLiveSeq(seq)
+	release()
 	items, err := decodeListItems(raw, "agents", "agent.list")
 	if err != nil {
-		mc.snap.abortLivePaneList(seq)
 		return nil, 0, err
 	}
 	for i, it := range items {
@@ -84,14 +85,12 @@ func (h *Herdr) sampleLocalAgents(ctx context.Context) ([]Agent, uint64, error) 
 	}
 	wrapped, err := json.Marshal(map[string]any{"agents": items})
 	if err != nil {
-		mc.snap.abortLivePaneList(seq)
 		return nil, 0, err
 	}
 	var out struct {
 		Agents []Agent `json:"agents"`
 	}
 	if err := json.Unmarshal(wrapped, &out); err != nil {
-		mc.snap.abortLivePaneList(seq)
 		return nil, 0, err
 	}
 	names := map[string]string{}
@@ -215,6 +214,16 @@ func (s *listSnap) markNoNodeAgentList() {
 	s.mu.Unlock()
 }
 
+func (s *listSnap) commitLiveSeq(seq uint64) {
+	if s == nil || seq == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.committedSeq = max(s.committedSeq, seq)
+	s.nextSeq = max(s.nextSeq, seq)
+	s.mu.Unlock()
+}
+
 // beginLiveAgentList stamps a fallback live agent.list query (legacy nodes
 // without /api/lists?method=agent.list or local queries) with a monotonic
 // sequence floor that survives watch cache clears, plus a Live tiebreaker so
@@ -229,7 +238,7 @@ func (s *listSnap) beginLiveAgentList() (baseSeq, liveSub uint64) {
 	if s.lists != nil {
 		baseSeq = s.methodSeqLocked("agent.list")
 	} else {
-		baseSeq = max(s.maxAgentSeq, s.maxNodeSeq, s.nextSeq)
+		baseSeq = max(s.maxAgentSeq, s.maxNodeSeq, s.committedSeq)
 	}
 	return baseSeq, s.liveAgentSeq
 }
@@ -305,6 +314,7 @@ func (s *listSnap) setForSeqs(connGen uint64, lists map[string]json.RawMessage, 
 					s.maxAgentSeq = max(s.maxAgentSeq, inSeq)
 				}
 				s.nextSeq = max(s.nextSeq, inSeq)
+				s.committedSeq = max(s.committedSeq, inSeq)
 			}
 			if applied == 0 {
 				return false, false
@@ -314,6 +324,7 @@ func (s *listSnap) setForSeqs(connGen uint64, lists map[string]json.RawMessage, 
 		}
 		s.maxNodeSeq = max(s.maxNodeSeq, nodeSeq)
 		s.nextSeq = max(s.nextSeq, nodeSeq)
+		s.committedSeq = max(s.committedSeq, nodeSeq)
 		agentFloor := s.maxAgentSeq
 		if s.lists != nil {
 			agentFloor = max(agentFloor, s.methodSeqLocked("agent.list"))
@@ -340,6 +351,7 @@ func (s *listSnap) setForSeqs(connGen uint64, lists map[string]json.RawMessage, 
 		} else {
 			s.maxAgentSeq = max(s.maxAgentSeq, agentSeq)
 			s.nextSeq = max(s.nextSeq, agentSeq)
+			s.committedSeq = max(s.committedSeq, agentSeq)
 			if agentSeq != nodeSeq {
 				nextMethodSeq = map[string]uint64{"agent.list": agentSeq}
 			}
@@ -355,6 +367,7 @@ func (s *listSnap) setForSeqs(connGen uint64, lists map[string]json.RawMessage, 
 	if lists != nil {
 		s.nextSeq++
 		s.seq = s.nextSeq
+		s.committedSeq = max(s.committedSeq, s.seq)
 	} else {
 		s.seq = 0
 	}
@@ -414,6 +427,7 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.
 	}
 	*maxSeq = nodeSeq
 	s.nextSeq = max(s.nextSeq, nodeSeq)
+	s.committedSeq = max(s.committedSeq, nodeSeq)
 	if s.lists != nil {
 		if s.at.IsZero() || time.Since(s.at) >= watchStale {
 			s.clearCacheLocked()
