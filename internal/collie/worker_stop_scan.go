@@ -81,14 +81,42 @@ func agentStopLine(screen, summary string) string {
 		if headKind.retryable() && canJoinDiagContinuation(raw, line) {
 			parentCode, _ := extractExplicitHTTPStatus(head)
 			bareCode := isBareHTTPCode(head)
-			for i+1 < len(lines) && isDiagContinuation(raw, lines[i+1], headKind, parentCode, full) {
-				detail := strings.TrimSpace(lines[i+1])
-				if bareCode {
-					full += " · " + detail
-					bareCode = false
-				} else {
-					full += " " + detail
+			for i+1 < len(lines) {
+				detail, indent, ok := diagContinuationLine(lines[i+1], headKind, parentCode)
+				if !ok {
+					break
 				}
+				if indent >= 4 {
+					if headKind != stopQuota {
+						break
+					}
+					if !hasExplicitResetClause(detail) && (hasExplicitResetClause(full) || !hasExplicitResetClause(full+" "+detail)) {
+						if !resetPrefixOnlyRe.MatchString(detail) || i+2 >= len(lines) {
+							break
+						}
+						nextDetail, nextIndent, nextOK := diagContinuationLine(lines[i+2], headKind, parentCode)
+						if !nextOK || nextIndent < 2 {
+							break
+						}
+						combined := detail + " " + nextDetail
+						if !hasExplicitResetClause(combined) {
+							break
+						}
+						cand := joinDiag(full, combined, bareCode)
+						if classifyStop(cand) != headKind {
+							break
+						}
+						full, bareCode = cand, false
+						i += 2
+						nonEmpty += 2
+						continue
+					}
+				}
+				cand := joinDiag(full, detail, bareCode)
+				if classifyStop(cand) != headKind {
+					break
+				}
+				full, bareCode = cand, false
 				i++
 				nonEmpty++
 			}
@@ -151,48 +179,50 @@ func isBareHTTPCode(s string) bool {
 	return s == "401" || s == "403" || s == "429"
 }
 
-func isDiagContinuation(parentRaw, nextRaw string, headKind agentStop, parentCode int, full string) bool {
+func joinDiag(full, detail string, bareCode bool) string {
+	if bareCode {
+		return full + " · " + detail
+	}
+	return full + " " + detail
+}
+
+func diagContinuationLine(nextRaw string, headKind agentStop, parentCode int) (string, int, bool) {
 	next := strings.TrimRight(nextRaw, " \t\r")
 	detail := strings.TrimSpace(next)
 	if detail == "" {
-		return false
+		return "", 0, false
 	}
 	indent := leadingSpaces(next)
-	if indent == 0 || indent != len(next)-len(detail) {
-		return false
+	if indent < 2 || indent != len(next)-len(detail) {
+		return "", 0, false
 	}
 	if isWarnContinuation(detail) || routerToolStart.MatchString(detail) {
-		return false
+		return "", 0, false
 	}
 	for _, p := range []string{"■", "∷", "⚠", "⎿", "⏺", "●", "•", "✗", "✘", "✻", "✶", "─", "╭", "╮", "╯", "❯", "›", ">", "? ", "← "} {
 		if strings.HasPrefix(detail, p) {
-			return false
+			return "", 0, false
 		}
 	}
 	lower := strings.ToLower(detail)
 	if strings.HasPrefix(lower, "api error:") ||
 		strings.HasPrefix(lower, "error:") ||
 		strings.HasPrefix(lower, "send message error") {
-		return false
+		return "", 0, false
 	}
 	code, hasHTTP := extractExplicitHTTPStatus(detail)
 	if hasHTTP && (headKind == stopQuota || (parentCode != 0 && code != parentCode)) {
-		return false
+		return "", 0, false
 	}
-	if leadingSpaces(parentRaw) == 0 {
-		if indent >= 2 && indent <= 3 {
-			return true
-		}
-		if headKind != stopQuota || indent < 4 || hasHTTP {
-			return false
-		}
-		return hasExplicitResetClause(detail) || (!hasExplicitResetClause(full) && hasExplicitResetClause(full+" "+detail))
-	}
-	return indent >= 2 && indent <= 6
+	return detail, indent, true
 }
 
 func hasExplicitResetClause(s string) bool {
-	return resetAtRe.MatchString(s) || resetRelativeDuration(s) > 0 || resetUnixRe.MatchString(s)
+	if resetUnixRe.MatchString(s) || resetRelativeDuration(s) > 0 {
+		return true
+	}
+	m := resetAtRe.FindStringSubmatch(s)
+	return m != nil && resetClockRe.MatchString(m[1])
 }
 
 // isWorkerStopLine reports whether a terminal tail line is a provider stop
@@ -226,7 +256,8 @@ var (
 	resetUnixRe  = regexp.MustCompile(`\|(\d{10})\b`)
 	resetInRe    = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
 	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
-	resetAtRe    = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
+	resetAtRe         = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
+	resetPrefixOnlyRe = regexp.MustCompile(`(?i)^(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
 	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
 	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
 	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
@@ -354,6 +385,7 @@ func parseResetAt(line string, minAt, maxAt time.Time, relDur time.Duration) (ti
 		year, hasYear = cmpYear(d[3], year)
 	}
 	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
+	const resetClockSlack = 2 * time.Minute
 	switch {
 	case explicit:
 		if !hasYear && t.Before(maxAt.Add(-24*time.Hour)) {
@@ -363,12 +395,11 @@ func parseResetAt(line string, minAt, maxAt time.Time, relDur time.Duration) (ti
 	case resetDayRe.MatchString(date): // "Mon 12:00am": the next one
 		d := resetDayRe.FindStringSubmatch(date)
 		t = t.AddDate(0, 0, int(weekdayNames[strings.ToLower(d[1][:3])]-t.Weekday()+7)%7)
-		if t.Before(maxAt.Add(-resetPastGrace)) {
+		pastTurn := !minAt.IsZero() && ((relDur > 0 && t.Add(-relDur).Before(minAt.Add(-resetClockSlack))) ||
+			(relDur == 0 && t.Before(minAt.Add(-time.Minute))))
+		if pastTurn || t.Before(maxAt.Add(-resetPastGrace)) {
 			t = t.AddDate(0, 0, 7)
 		}
-		return t, true
-	}
-	if t.Equal(maxAt) {
 		return t, true
 	}
 	prev, next := t, t.AddDate(0, 0, 1)
@@ -379,16 +410,23 @@ func parseResetAt(line string, minAt, maxAt time.Time, relDur time.Duration) (ti
 		// Candidate prev is only feasible if its implied error time (prev - relDur)
 		// falls on or after the turn's earliest possible start minAt (allowing
 		// 2 minutes of combined clock/duration rounding slack).
-		const resetClockSlack = 2 * time.Minute
 		if !minAt.IsZero() && prev.Add(-relDur).Before(minAt.Add(-resetClockSlack)) {
 			return next, true
 		}
-		// When prev is feasible (or no turn bound exists), prefer prev whenever it
-		// is closer to maxAt (<=12h past vs >=12h future), avoiding a ~24h stall
-		// on a delayed read of an ambiguous daily reset.
+		// Candidate next is infeasible if its implied error time is in the future
+		// beyond maxAt (preserving anchorless synthetic future-today fixtures).
+		if (!minAt.IsZero() || !t.After(maxAt)) && next.Add(-relDur).After(maxAt.Add(resetPastGrace)) {
+			return prev, true
+		}
+		// When both candidates are feasible (genuinely ambiguous), prefer the one
+		// closer to maxAt so delayed daily reads fall back to a bounded 1m recheck.
 		if maxAt.Sub(prev) <= next.Sub(maxAt) {
 			return prev, true
 		}
+		return next, true
+	}
+	// Clock-only reset: exclude a reset that already passed before this turn began.
+	if !minAt.IsZero() && prev.Before(minAt.Add(-time.Minute)) {
 		return next, true
 	}
 	if maxAt.Sub(prev) <= resetPastGrace {

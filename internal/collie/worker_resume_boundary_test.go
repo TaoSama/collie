@@ -7,9 +7,15 @@ import (
 )
 
 func TestResetTimeTurnBoundAndDelayedNear24h(t *testing.T) {
-	const near24h = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h57m)"
-	const midnightNear24h = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 23:59 UTC (in 23h57m)"
-	const near24h15m = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h45m)"
+	const (
+		near24h         = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h57m)"
+		near24h59       = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h59m)"
+		midnightNear24h = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 23:59 UTC (in 23h57m)"
+		near24h15m      = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC (in 23h45m)"
+		clockOnly0002   = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 00:02 UTC 后重试"
+		midday3h15m     = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 11:02 UTC (in 3h15m)"
+		weekdayMon      = "You've hit your weekly limit · resets Mon 12:00am"
+	)
 	utc := func(d, h, m, s int) time.Time { return time.Date(2026, 12, d, h, m, s, 0, time.UTC) }
 
 	for _, tc := range []struct {
@@ -22,76 +28,26 @@ func TestResetTimeTurnBoundAndDelayedNear24h(t *testing.T) {
 		readAt    time.Time
 		wantAt    time.Time
 	}{
-		{
-			name:   "no anchor read 8m past near-24h reset falls back bounded",
-			line:   near24h,
-			readAt: utc(8, 0, 10, 0),
-			wantAt: utc(8, 0, 11, 0),
-		},
-		{
-			name:   "no anchor read 58m past near-24h reset falls back bounded",
-			line:   near24h,
-			readAt: utc(8, 1, 0, 0),
-			wantAt: utc(8, 1, 1, 0),
-		},
-		{
-			name:   "no anchor midnight-wrapped near-24h read 8m past reset falls back bounded",
-			line:   midnightNear24h,
-			readAt: utc(9, 0, 7, 0),
-			wantAt: utc(9, 0, 8, 0),
-		},
-		{
-			name:      "old worker (>24h) without StopAt read 8m past reset falls back bounded",
-			line:      near24h,
-			createdAt: utc(6, 23, 0, 0),
-			readAt:    utc(8, 0, 10, 0),
-			wantAt:    utc(8, 0, 11, 0),
-		},
-		{
-			name:      "worker created at turn start read 24h05m later (8m past reset) still falls back bounded",
-			line:      near24h,
-			createdAt: utc(7, 0, 5, 10),
-			readAt:    utc(8, 0, 10, 0),
-			wantAt:    utc(8, 0, 11, 0),
-		},
-		{
-			name:      "fresh fast turn without working tick or StopAt commits to tomorrow",
-			line:      near24h,
-			createdAt: utc(7, 0, 4, 50),
-			readAt:    utc(7, 0, 5, 0),
-			wantAt:    utc(8, 0, 3, 0),
-		},
-		{
-			name:      "fresh fast turn 15m past clock commits to tomorrow",
-			line:      near24h15m,
-			createdAt: utc(7, 0, 16, 0),
-			readAt:    utc(7, 0, 17, 0),
-			wantAt:    utc(8, 0, 3, 0),
-		},
-		{
-			name:      "old worker with recent TurnAt (delivery or resume) commits to tomorrow",
-			line:      near24h,
-			createdAt: utc(5, 12, 0, 0),
-			turnAt:    utc(7, 0, 4, 50),
-			readAt:    utc(7, 0, 5, 0),
-			wantAt:    utc(8, 0, 3, 0),
-		},
-		{
-			name:      "old worker with recent ReportAt commits to tomorrow",
-			line:      near24h,
-			createdAt: utc(5, 12, 0, 0),
-			reportAt:  utc(7, 0, 4, 50),
-			readAt:    utc(7, 0, 5, 0),
-			wantAt:    utc(8, 0, 3, 0),
-		},
-		{
-			name:      "hub outage after persisted StopAt resolves to bounded fallback 8m after reset",
-			line:      near24h,
-			createdAt: utc(6, 20, 0, 0),
-			stopAt:    utc(7, 0, 5, 0),
-			readAt:    utc(8, 0, 10, 0),
-			wantAt:    utc(8, 0, 11, 0),
-		},
+		{"no anchor 8m past near-24h reset falls back bounded", near24h, time.Time{}, time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 10, 0), utc(8, 0, 11, 0)},
+		{"old worker (>24h) 58m past near-24h reset falls back bounded", near24h, utc(6, 23, 0, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 1, 0, 0), utc(8, 1, 1, 0)},
+		{"old worker (>24h) midnight-wrapped near-24h 8m past reset falls back bounded", midnightNear24h, utc(7, 22, 0, 0), time.Time{}, time.Time{}, time.Time{}, utc(9, 0, 7, 0), utc(9, 0, 8, 0)},
+		{"old worker (>24h) without StopAt 8m past reset falls back bounded", near24h, utc(6, 23, 0, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 10, 0), utc(8, 0, 11, 0)},
+		{"worker created at turn start read 24h05m later (8m past reset) falls back bounded", near24h, utc(7, 0, 5, 10), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 10, 0), utc(8, 0, 11, 0)},
+		{"fresh fast turn without working tick or StopAt commits to tomorrow", near24h, utc(7, 0, 4, 50), time.Time{}, time.Time{}, time.Time{}, utc(7, 0, 5, 0), utc(8, 0, 3, 0)},
+		{"fresh fast turn 15m past clock commits to tomorrow", near24h15m, utc(7, 0, 16, 0), time.Time{}, time.Time{}, time.Time{}, utc(7, 0, 17, 0), utc(8, 0, 3, 0)},
+		{"old worker with recent TurnAt commits to tomorrow", near24h, utc(5, 12, 0, 0), utc(7, 0, 4, 50), time.Time{}, time.Time{}, utc(7, 0, 5, 0), utc(8, 0, 3, 0)},
+		{"old worker with recent ReportAt commits to tomorrow", near24h, utc(5, 12, 0, 0), time.Time{}, utc(7, 0, 4, 50), time.Time{}, utc(7, 0, 5, 0), utc(8, 0, 3, 0)},
+		{"hub outage after persisted StopAt resolves bounded 8m after reset", near24h, utc(6, 20, 0, 0), time.Time{}, time.Time{}, utc(7, 0, 5, 0), utc(8, 0, 10, 0), utc(8, 0, 11, 0)},
+		// r4 P1-1: exact clock equality & clock-only must obey turn start bound minAt.
+		{"exact clock equality with relDur and recent minAt commits to tomorrow", near24h59, utc(8, 0, 1, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 2, 0), utc(9, 0, 3, 0)},
+		{"exact clock equality with relDur and old turn stays today", near24h59, utc(7, 0, 0, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 2, 0), utc(8, 0, 3, 0)},
+		{"clock-only reset preceding turn start rolls to tomorrow", clockOnly0002, utc(8, 0, 5, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 6, 0), utc(9, 0, 3, 0)},
+		{"clock-only reset inside same turn stays today within grace", clockOnly0002, utc(8, 0, 0, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 6, 0), utc(8, 0, 7, 0)},
+		{"weekday reset preceding turn start rolls to next week", weekdayMon, utc(7, 0, 3, 0), time.Time{}, time.Time{}, time.Time{}, utc(7, 0, 4, 0), utc(14, 0, 1, 0)},
+		// r4 Pre-existing #1: upper bound on next excludes impossible future emission (paired immediate vs late read).
+		{"paired immediate read of midday 3h15m reset commits to today 11:03", midday3h15m, utc(8, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 7, 47, 0), utc(8, 11, 3, 0)},
+		{"paired late read 23:30 of midday 3h15m reset excludes tomorrow via upper bound", midday3h15m, utc(8, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 23, 30, 0), utc(8, 23, 31, 0)},
+		{"cross-midnight late read 00:30 of midday 3h15m reset excludes today via upper bound", midday3h15m, utc(7, 7, 40, 0), time.Time{}, time.Time{}, time.Time{}, utc(8, 0, 30, 0), utc(8, 0, 31, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, w := resumeTestSuper()
@@ -110,16 +66,14 @@ func TestResetTimeTurnBoundAndDelayedNear24h(t *testing.T) {
 	}
 }
 
-func TestTickNear24hDelayed8mFastTurnAndCarryOnReplan(t *testing.T) {
+func TestTickNear24hDelayed8mFastTurnDeliveryAndCarryOnIdleToIdle(t *testing.T) {
 	t.Run("old worker delayed 8m past near-24h reset falls back bounded", func(t *testing.T) {
 		_, sp, p := simAgent(t)
 		sp.st.Settings.Paused = false
-		nowUTC := time.Now().UTC().Truncate(time.Minute)
-		clock := nowUTC.Add(-8 * time.Minute).Format("15:04")
+		clock := time.Now().UTC().Truncate(time.Minute).Add(-8 * time.Minute).Format("15:04")
 		w := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "working", PaneID: "wA:p1", CreatedAt: time.Now().Add(-25 * time.Hour)}
 		sp.st.Workers[w.Name] = w
-		p.sim, p.status = false, "idle"
-		p.detection = "working"
+		p.sim, p.status, p.detection = false, "idle", "working"
 		p.screen = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 " + clock + " UTC (in 23h57m)\n❯"
 
 		sp.tick(t.Context())
@@ -135,12 +89,10 @@ func TestTickNear24hDelayed8mFastTurnAndCarryOnReplan(t *testing.T) {
 	t.Run("fresh fast turn without working tick commits to tomorrow", func(t *testing.T) {
 		_, sp, p := simAgent(t)
 		sp.st.Settings.Paused = false
-		nowUTC := time.Now().UTC().Truncate(time.Minute)
-		clock := nowUTC.Add(-3 * time.Minute).Format("15:04")
+		clock := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute).Format("15:04")
 		w := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "working", PaneID: "wA:p1", CreatedAt: time.Now().Add(-10 * time.Second)}
 		sp.st.Workers[w.Name] = w
-		p.sim, p.status = false, "idle"
-		p.detection = "working"
+		p.sim, p.status, p.detection = false, "idle", "working"
 		p.screen = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 " + clock + " UTC (in 23h57m)\n❯"
 
 		sp.tick(t.Context())
@@ -153,32 +105,70 @@ func TestTickNear24hDelayed8mFastTurnAndCarryOnReplan(t *testing.T) {
 		}
 	})
 
-	t.Run("bounded fallback carry-on records TurnAt so immediate repeat commits to tomorrow", func(t *testing.T) {
+	t.Run("successful delivery records TurnAt on old worker so immediate near-24h 429 commits to tomorrow", func(t *testing.T) {
 		_, sp, p := simAgent(t)
 		sp.st.Settings.Paused = false
-		nowUTC := time.Now().UTC().Truncate(time.Minute)
-		clock := nowUTC.Add(-8 * time.Minute).Format("15:04")
+		clock := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute).Format("15:04")
+		w := &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1", CreatedAt: time.Now().Add(-48 * time.Hour), CompletionSeq: 1}
+		sp.st.Workers[w.Name] = w
+		p.status, p.completionSeq, p.detection = "idle", 1, "working"
+		trig := sp.Ingest("system", w.Thread, routerName, "follow up", "", w.Name, w.Name)
+
+		sp.tick(t.Context())
+		if trig.Status != "delivered" || w.TurnAt.IsZero() {
+			t.Fatalf("delivery status=%q turnAt=%v, want delivered with non-zero TurnAt", trig.Status, w.TurnAt)
+		}
+		p.sim, p.status, p.completionSeq = false, "idle", 2
+		p.screen = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 " + clock + " UTC (in 23h57m)\n❯"
+		sp.tick(t.Context())
+		if w.Background == nil {
+			t.Fatalf("tick did not start settlement wait after delivered turn hit 429")
+		}
+		w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+		sp.tick(t.Context())
+
+		wait := time.Until(w.ResumeAt)
+		if wait < 23*time.Hour || wait > 24*time.Hour+2*time.Minute || w.Resumed != 1 {
+			t.Fatalf("post-delivery fast 429 planned %v (in %v, resumed=%d), want tomorrow (~23h58m)", w.ResumeAt, wait, w.Resumed)
+		}
+	})
+
+	t.Run("real tick carry-on with idle->idle CompletionSeq advance replans second 429 to tomorrow", func(t *testing.T) {
+		_, sp, p := simAgent(t)
+		sp.st.Settings.Paused = false
+		clock := time.Now().UTC().Truncate(time.Minute).Add(-8 * time.Minute).Format("15:04")
 		w := &Worker{
 			Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1",
-			CreatedAt: time.Now().Add(-25 * time.Hour),
-			ResumeAt:  time.Now().Add(-time.Second),
-			Resumed:   1,
+			CreatedAt:     time.Now().Add(-25 * time.Hour),
+			CompletionSeq: 1,
+			ResumeAt:      time.Now().Add(-time.Second),
+			Resumed:       1,
 		}
 		sp.st.Workers[w.Name] = w
-		p.sim, p.status = false, "idle"
-		p.detection = "working"
-
-		sp.resumeWorker(t.Context(), w)
-		if w.TurnAt.IsZero() {
-			t.Fatalf("resumeWorker did not record TurnAt")
+		p.sim, p.status, p.completionSeq, p.detection = false, "idle", 1, "working"
+		p.onPrompt = func(s string) {
+			// Instant carry-on failure: pane remains idle and advances CompletionSeq 1 -> 2.
+			p.screen = "❯ " + s + "\n∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 " + clock + " UTC (in 23h51m)\n❯"
+			p.completionSeq = 2
 		}
 
-		p.screen = "∷ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于 " + clock + " UTC (in 23h51m)\n❯"
-		sp.workerSettled(t.Context(), w, false)
+		// Tick 1 dispatches due carry-on and records TurnAt.
+		sp.tick(t.Context())
+		if !w.ResumeAt.IsZero() || w.TurnAt.IsZero() || w.Resumed != 1 {
+			t.Fatalf("tick 1 carry-on state: resumeAt=%v turnAt=%v resumed=%d", w.ResumeAt, w.TurnAt, w.Resumed)
+		}
+
+		// Tick 2 observes idle->idle CompletionSeq 1->2 and starts settlement wait.
+		sp.tick(t.Context())
+		if w.Background == nil {
+			t.Fatalf("tick 2 missed idle->idle carry-on completion (CompletionSeq 1->2)")
+		}
+		w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+		sp.tick(t.Context())
 
 		wait := time.Until(w.ResumeAt)
 		if wait < 23*time.Hour || wait > 24*time.Hour+2*time.Minute || w.Resumed != 2 {
-			t.Fatalf("post-carry-on repeat planned %v (in %v, resumed=%d), want tomorrow (~23h53m)", w.ResumeAt, wait, w.Resumed)
+			t.Fatalf("tick 3 replan got %v (in %v, resumed=%d), want tomorrow (~23h53m, resumed=2)", w.ResumeAt, wait, w.Resumed)
 		}
 	})
 }
@@ -195,6 +185,7 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 		}{
 			{"bare 403 with 4-space reset", "■ 403\n    Try again in 2 hours\n❯", stopHandOff},
 			{"bare 403 with 2-space reset", "■ 403\n  Try again in 2 hours\n❯", stopHandOff},
+			{"claude indented bare 403 with 5-space reset", "  ⎿  403\n     Try again in 2 hours\n❯", stopHandOff},
 			{"bare 401 with 4-space clock", "■ 401\n    可于 11:02 UTC (in 3h15m)\n❯", stopHandOff},
 			{"Error 403 with 4-space reset", "■ Error: 403\n    Try again in 2 hours\n❯", stopHandOff},
 			{"API Error 409 with 4-space reset", "■ API Error: 409 当前请求与会话绑定账号不一致\n    Try again in 2 hours\n❯", stopHandOff},
@@ -220,7 +211,7 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 		}
 	})
 
-	t.Run("bare 429 and quota heads join indented reset clauses without falling back to 20s", func(t *testing.T) {
+	t.Run("bare 429 and quota heads join single and split indented reset clauses", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			screen string
@@ -230,8 +221,13 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 			{"bare 429 with 2-space UTC clock", "■ 429\n  可于 11:02 UTC (in 3h15m)\n❯", want1103},
 			{"colon marker bare 429 with 4-space UTC clock", "∷ 429\n    可于 11:02 UTC (in 3h15m)\n❯", want1103},
 			{"claude indented bare 429 with 5-space UTC clock", "  ⎿  429\n     可于 11:02 UTC (in 3h15m)\n❯", want1103},
+			{"claude indented 429 with 5-space UTC clock", "  ⎿  API Error: Request rejected (429) · 该会话绑定的账号当前额度不足\n     可于 11:02 UTC (in 3h15m)\n❯", want1103},
 			{"bare 429 with 4-space relative wait", "■ 429\n    Try again in 2 hours\n❯", now.Add(2*time.Hour + time.Minute)},
 			{"split clock clause across 4-space wrap", "■ API Error: Request rejected (429) · 该会话绑定的账号当前额度不足，可于\n    11:02 UTC 后重试\n❯", want1103},
+			// r4 Pre-existing #2: standalone 4/5-space reset prefix line followed by time line.
+			{"bare 429 with standalone 4-space prefix and clock line", "■ 429\n    可于\n    11:02 UTC 后重试\n❯", want1103},
+			{"claude bare 429 with standalone 5-space resets-at prefix and clock line", "  ⎿  429\n     resets at\n     11:02 UTC\n❯", want1103},
+			{"bare 429 with standalone 4-space try-again-in prefix and duration line", "■ 429\n    try again in\n    2 hours\n❯", now.Add(2*time.Hour + time.Minute)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				msg := agentStopLine(tc.screen, "")
@@ -250,16 +246,21 @@ func TestBareStatusAndFourSpaceContinuationPrecedence(t *testing.T) {
 		}
 	})
 
-	t.Run("retryable 429 and 503 ignore foreign indented HTTP statuses and 4-space non-quota waits", func(t *testing.T) {
+	t.Run("continuations never reclassify transient blips or hijack 429 with foreign HTTP status", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
 			screen   string
 			wantKind agentStop
 		}{
+			// r4 P1-2: Claude indented transient error + 5-space continuation keeps stopBlip 20s backoff.
+			{"claude overloaded with 5-space Try again in 2 hours", "  ⎿  API Error: Overloaded\n     Try again in 2 hours\n❯", stopBlip},
+			{"top-level overloaded with 2-space Try again in 2 hours", "■ API Error: Overloaded\n  Try again in 2 hours\n❯", stopBlip},
+			{"claude connection dropped with 5-space login prompt", "  ⎿  API Error: Connection dropped\n     Please run /login\n❯", stopBlip},
+			{"503 followed by 4-space Try again in 2 hours", "■ API Error: 503 Service Unavailable\n    Try again in 2 hours\n❯", stopBlip},
 			{"bare 429 followed by 4-space 409 marker", "■ 429\n    ■ API Error: 409 当前请求与会话绑定账号不一致\n❯", stopQuota},
 			{"bare 429 followed by 4-space HTTP 409 with clock", "■ 429\n    HTTP 409 Conflict; resets 11:02 UTC\n❯", stopQuota},
+			{"bare 429 followed by split prefix and HTTP 409", "■ 429\n    可于\n    HTTP 409 Conflict; 11:02 UTC\n❯", stopQuota},
 			{"429 followed by 2-space HTTP 409", "■ API Error: Request rejected (429) · rate limit\n  HTTP 409 Conflict\n❯", stopQuota},
-			{"503 followed by 4-space Try again in 2 hours", "■ API Error: 503 Service Unavailable\n    Try again in 2 hours\n❯", stopBlip},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				msg := agentStopLine(tc.screen, "")
