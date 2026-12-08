@@ -91,3 +91,26 @@ for (const box of ["#live", "#super-thread"]) {
     assert.equal(card.dataset.busy, undefined);
   });
 }
+
+test("pruneSuperAsks clears cached dialogs when panes leave blocked state", () => {
+  const superAsks = new Map();
+  const ctx = vm.createContext({ superAsks });
+  vm.runInContext(fragment("  function pruneSuperAsks(", "\n  }\n") + "\n  }", ctx);
+  superAsks.set("w1:p1", { at: Date.now(), a: { question: "Allow?", choices: [{ label: "Yes" }] }, sig: "sig-1" });
+  superAsks.set("w1:p2", { at: Date.now(), a: { question: "Quiet?", choices: [{ label: "Yes" }] }, sig: "sig-2" });
+  superAsks.set("w1:p3", { at: Date.now(), a: { question: "Still blocked", choices: [{ label: "Yes" }] }, sig: "sig-3" });
+  superAsks.set("w1:p4", { at: Date.now(), a: { question: "Sending", choices: [{ label: "Yes" }] }, sig: "sig-4", sending: true });
+
+  ctx.pruneSuperAsks([
+    { pane_id: "w1:p1", status: "working" },
+    { pane_id: "w1:p2", status: "blocked", quiet_ask: true },
+    { pane_id: "w1:p3", status: "blocked" },
+    { pane_id: "w1:p4", status: "idle" },
+  ]);
+
+  assert.equal(superAsks.has("w1:p1"), false);
+  assert.equal(superAsks.has("w1:p2"), false);
+  assert.equal(superAsks.has("w1:p3"), true);
+  assert.equal(superAsks.has("w1:p4"), true);
+});
+

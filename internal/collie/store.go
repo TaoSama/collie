@@ -83,6 +83,7 @@ type Worker struct {
 	// CwdFallback records why the worker started in home, including after a restart.
 	CwdFallback        string `json:"cwd_fallback,omitempty"`
 	dialogReadFailures int
+	dialogGoneChecks   int
 	quietAsk           bool // computed on the browser snapshot
 	compacting         bool // live compaction observed on the pane without changing persisted Status
 	busyPhase          workerBusyPhase

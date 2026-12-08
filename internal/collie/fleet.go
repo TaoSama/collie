@@ -82,11 +82,22 @@ type Herdr struct {
 	runs     map[string][2]string
 	saveRuns func(map[string][2]string)
 
-	asks     map[string]askCheck  // pane → recent status from a dialog screen
-	unfolded map[string]time.Time // pane → when Codex's queued question was last opened
+	asks       map[string]askCheck      // pane → recent status from a dialog screen
+	askGen     map[string]uint64        // pane → bumped on send_keys/send_text/prompt
+	askProbing map[string]bool          // pane → async blocked refresh in flight
+	reading    map[string]*inflightRead // pane → in-flight detection/text/0 read
+	unfolded   map[string]time.Time     // pane → when Codex's queued question was last opened
+	nowFn      func() time.Time         // test clock; nil uses time.Now
 
 	listWake paneWake               // the state streams, woken when a node's lists change
 	listVer  map[string]listVersion // machine -> newest pane.list version used for named pruning
+}
+
+func (h *Herdr) now() time.Time {
+	if h.nowFn != nil {
+		return h.nowFn()
+	}
+	return time.Now()
 }
 
 func newHerdr(socket, hostname, home string) *Herdr {
@@ -382,8 +393,15 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		}
 		if id != "" {
 			h.mu.Lock()
+			if h.askGen == nil {
+				h.askGen = map[string]uint64{}
+			}
 			delete(h.asks, id)
-			delete(h.asks, join(id, target))
+			h.askGen[id]++
+			if full := join(id, target); full != id {
+				delete(h.asks, full)
+				h.askGen[full]++
+			}
 			h.mu.Unlock()
 		}
 	}

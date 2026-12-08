@@ -348,7 +348,54 @@ func (h *Herdr) Type(ctx context.Context, pane, text string) error {
 	return h.SendKeys(ctx, pane, "enter")
 }
 
+type inflightRead struct {
+	done chan struct{}
+	res  ReadResult
+	err  error
+}
+
 func (h *Herdr) Read(ctx context.Context, paneID, source, format string, lines int) (ReadResult, error) {
+	if source == "detection" && format == "text" && lines == 0 && paneID != "" {
+		return h.readDetection(ctx, paneID)
+	}
+	return h.readRaw(ctx, paneID, source, format, lines)
+}
+
+func (h *Herdr) readDetection(ctx context.Context, paneID string) (ReadResult, error) {
+	for {
+		h.mu.Lock()
+		if h.reading == nil {
+			h.reading = map[string]*inflightRead{}
+		}
+		if f := h.reading[paneID]; f != nil {
+			h.mu.Unlock()
+			select {
+			case <-f.done:
+				if errors.Is(f.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return f.res, f.err
+			case <-ctx.Done():
+				return ReadResult{}, ctx.Err()
+			}
+		}
+		f := &inflightRead{done: make(chan struct{})}
+		h.reading[paneID] = f
+		h.mu.Unlock()
+
+		res, err := h.readRaw(ctx, paneID, "detection", "text", 0)
+		f.res, f.err = res, err
+		h.mu.Lock()
+		if h.reading[paneID] == f {
+			delete(h.reading, paneID)
+		}
+		h.mu.Unlock()
+		close(f.done)
+		return res, err
+	}
+}
+
+func (h *Herdr) readRaw(ctx context.Context, paneID, source, format string, lines int) (ReadResult, error) {
 	p := map[string]any{"pane_id": paneID, "source": source, "format": format, "strip_ansi": format != "ansi"}
 	if lines > 0 {
 		p["lines"] = lines

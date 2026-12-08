@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get superAsks() { return superAsks; },
+    get pruneSuperAsks() { return pruneSuperAsks; },
     get loadSuperAsk() { return loadSuperAsk; },
     get approvalMarkHTML() { return approvalMarkHTML; },
     get superAskHTML() { return superAskHTML; },
@@ -9,6 +10,15 @@ collieApp.register(function* (shared) {
 
   // The dialogs agents are stuck on, read from their screens (pane → {at, a}).
   const superAsks = new Map();
+  function pruneSuperAsks(agents) {
+    const blocked = new Set();
+    for (const a of agents || []) {
+      if (a && a.status === "blocked" && !a.quiet_ask && a.pane_id) blocked.add(a.pane_id);
+    }
+    for (const [pane, entry] of superAsks) {
+      if (!blocked.has(pane) && !entry?.sending) superAsks.delete(pane);
+    }
+  }
   async function loadSuperAsk(pane, force) {
     const prev = superAsks.get(pane);
     if ((prev?.loading || prev?.sending) && !force) return;
