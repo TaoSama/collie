@@ -1,9 +1,11 @@
 package collie
 
 import (
+	"context"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 var (
@@ -341,4 +343,63 @@ func cliUpdateSkipTier(c Choice) int {
 		return 3
 	}
 	return 0
+}
+
+// autoSkipRouterUpdate probes a blocked Router pane (read-only, no unfold) and
+// auto-skips recognized CLI update prompts when AutoApproveCommand is enabled
+// and delivery is not paused. Non-update dialogs (including command approvals,
+// folder trust, and login) are ignored.
+func (sp *Super) autoSkipRouterUpdate(ctx context.Context, pane string) {
+	if pane == "" {
+		return
+	}
+	now := sp.now()
+	sp.mu.Lock()
+	if !sp.canAutoApproveLocked() || pane == sp.privateAskPane || sp.answering[pane] || now.Sub(sp.lastAnswer[pane]) < dialogRedraw {
+		sp.mu.Unlock()
+		return
+	}
+	prev := sp.lastAutoApprove[pane]
+	if prev.probing || prev.inFlight {
+		sp.mu.Unlock()
+		return
+	}
+	if sp.lastAutoApprove == nil {
+		sp.lastAutoApprove = map[string]autoApproveAttempt{}
+	}
+	prev.probing = true
+	sp.lastAutoApprove[pane] = prev
+	sp.mu.Unlock()
+
+	defer func() {
+		sp.mu.Lock()
+		if cur, ok := sp.lastAutoApprove[pane]; ok && cur.probing {
+			cur.probing = false
+			if cur.sig == "" && !cur.inFlight && !cur.approved {
+				delete(sp.lastAutoApprove, pane)
+			} else {
+				sp.lastAutoApprove[pane] = cur
+			}
+		}
+		sp.mu.Unlock()
+	}()
+
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := sp.s.herdr.Read(pctx, pane, "detection", "text", 0)
+	if err != nil || codexQueuedAsk(res.Text) {
+		return
+	}
+	dlg, visible := visibleApproval(res.Text)
+	if !visible {
+		return
+	}
+	choice, ok := matchAutoSkipCLIUpdate(dlg)
+	if !ok {
+		return
+	}
+	sp.tryAutoDialog(pctx, pane, routerName, mainThread, nil, dlg, autoDialogMatch{
+		Action: autoDialogSkipUpdate,
+		Choice: choice,
+	})
 }

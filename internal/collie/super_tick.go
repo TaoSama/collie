@@ -349,6 +349,7 @@ func (sp *Super) tick(parent context.Context) {
 	// 4. Deliver batches to free sessions, side by side: each one is a send
 	// and a read back across the internet, with its own time.
 	var sending sync.WaitGroup
+	routerDialogChecked := false
 	for target, list := range deliveries {
 		if target != routerName && sp.isPendingStartingRecovery(target) {
 			continue
@@ -373,6 +374,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		if target == routerName && a.Status == "blocked" {
 			sp.trustOwnDir(ctx, a.Pane)
+			routerDialogChecked = true
 		}
 		// Never type over a dialog or into an agent that's still starting.
 		// Claude and Codex can take a human's next message mid-turn. The agy
@@ -417,6 +419,9 @@ func (sp *Super) tick(parent context.Context) {
 			defer cancel()
 			sp.deliver(dctx, target, list)
 		}()
+	}
+	if r, alive := live[routerName]; !routerDialogChecked && alive && r.Pane != "" && r.Status == "blocked" {
+		sending.Go(func() { sp.autoSkipRouterUpdate(ctx, r.Pane) })
 	}
 	sending.Wait()
 
