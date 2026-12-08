@@ -57,7 +57,7 @@ collieApp.register(function* (shared) {
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
   async function fetchHTMLPreview(path, machine, signal, reader, cacheReader) {
     const hub = (0, shared.hubOf)(machine || "");
-    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Collie");
+    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Duomu");
     const r = (0, shared.routeReq)("/api/file/preview", undefined, hub || false);
     const res = await fetch(r.url, {
       method: "POST", signal, redirect: "error",
@@ -94,7 +94,7 @@ collieApp.register(function* (shared) {
   function fileReadRoute(query, machine, scoped) {
     if (!scoped) return (0, shared.routeReq)("/api/file?" + query + (machine ? "&machine=" + encodeURIComponent(machine) : ""));
     const hub = (0, shared.hubOf)(machine || "");
-    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Collie");
+    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Duomu");
     const target = hub ? (0, shared.untag)(machine, hub) : machine ?? "";
     return { url: (hub?.url || "") + "/api/file?machine=" + encodeURIComponent(target) + "&" + query, hub };
   }

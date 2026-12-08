@@ -6,7 +6,7 @@ import vm from "node:vm";
 function fileFetch(fetch, options = {}) {
   let shared;
   const context = {
-    AbortController, AbortSignal, URLSearchParams, fetch,
+    AbortController, AbortSignal, URLSearchParams, fetch, window: {},
     collieApp: { register(factory) {
       const module = factory({ routeReq: (url) => ({ url }), hubOf: () => null, IMG_FIXED: /$^/, state: { machines: [] }, ...options });
       shared = module.next().value;
@@ -113,4 +113,18 @@ test("only a local directory 401 opens the login dialog", async () => {
     await assert.rejects(fetchDirectory("/shots", "", "", new AbortController().signal), { status: 401 });
     assert.equal(logins, remote ? 0 : 1);
   }
+});
+
+test("missing remote hub error names Duomu in both HTML preview and scoped file routes", async () => {
+  const { fetchFile, fileReadRoute } = fileFetch(async () => {
+    throw new Error("should not call fetch when remote hub is missing");
+  });
+  await assert.rejects(
+    fetchFile("/example.html", "mac!removed", { reader: true }),
+    { message: "找不到文件所在的 Duomu" },
+  );
+  assert.throws(
+    () => fileReadRoute("path=%2Fnotes.md", "mac!removed", true),
+    { message: "找不到文件所在的 Duomu" },
+  );
 });

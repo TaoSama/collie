@@ -1,0 +1,299 @@
+package collie
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/hashicorp/yamux"
+	qrcode "github.com/skip2/go-qrcode"
+)
+
+// ---------------------------------------------------------------- hub endpoints
+
+func (s *Server) hubRoutes(mux *http.ServeMux) {
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
+	mux.HandleFunc("POST /api/pair", s.pair)
+	mux.HandleFunc("GET "+nodeConnectPath, s.nodeConnect)
+	api("POST /api/pair/new", s.pairNew)
+	api("GET /api/local-app", s.localApp)
+	api("POST /api/direct", s.offerDirect)
+	api("GET /api/qr", s.qr)
+	api("GET /api/devices", s.listDevices)
+	api("GET /api/version", s.getVersion)
+	api("GET "+diagnosticsPath, s.getDiagnostics)
+	api("POST "+diagnosticsPath, s.runDiagnostics)
+	api("GET "+diskScanPath, s.getDiskScan)
+	api("POST "+diskScanPath, s.startDiskScan)
+	api("GET /api/history", s.listHistory)
+	api("GET "+sessionLifecyclePath, s.listLifecycle)
+	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
+	api("GET "+sessionLifecyclePath+"/deletion-plan", s.planArchiveDeletion)
+	api("POST "+sessionLifecyclePath+"/delete", s.deleteArchivePlan)
+	api("GET "+sessionLifecyclePath+"/{id}", s.getLifecycle)
+	api("POST /api/history/{id}/delete", s.deleteHistory)
+	api("GET /api/marks", s.listMarks)
+	api("POST /api/marks", s.setMark)
+	api("POST /api/devices/{id}/delete", s.deleteDevice)
+	api("GET /api/hubs", s.getHubs)
+	api("POST /api/hubs", s.setHubs)
+}
+
+func (s *Server) addresses(r *http.Request) []string {
+	list := lanAddresses(s.port, s.publicURLs)
+	// The address this browser already uses works for it; keep it visible.
+	if r != nil && r.Host != "" {
+		cur := "http://" + r.Host
+		if r.TLS != nil {
+			cur = "https://" + r.Host
+		}
+		found := false
+		for _, a := range list {
+			if a == cur {
+				found = true
+			}
+		}
+		if !found && !strings.HasPrefix(r.Host, "localhost") && !strings.HasPrefix(r.Host, "127.") {
+			list = append([]string{cur}, list...)
+		}
+	}
+	return list
+}
+
+func (s *Server) pairNew(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Kind string `json:"kind"`
+	}
+	decode(w, r, &body)
+	if body.Kind != "machine" {
+		body.Kind = "browser"
+	}
+	code, exp := s.auths.newCode(body.Kind)
+	writeJSON(w, 200, map[string]any{"code": code, "expires": exp, "kind": body.Kind, "addresses": s.addresses(r)})
+}
+
+func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Code string `json:"code"`
+		Kind string `json:"kind"`
+		Name string `json:"name"`
+		OS   string `json:"os"`
+		// Another hub's page keeps the token itself: it can't use our cookie.
+		WantToken bool `json:"want_token"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Kind != "machine" {
+		body.Kind = "browser"
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		name = map[string]string{"browser": "浏览器", "machine": "电脑"}[body.Kind]
+	}
+	if len([]rune(name)) > 40 {
+		name = string([]rune(name)[:40])
+	}
+	d, token, err := s.auths.redeem(body.Code, body.Kind, name, body.OS)
+	if err != nil {
+		time.Sleep(500 * time.Millisecond)
+		writeJSON(w, 401, map[string]any{"error": err.Error()})
+		return
+	}
+	go s.auths.save()
+	if d.Kind == "browser" && !body.WantToken {
+		setTokenCookie(w, r, token)
+		writeJSON(w, 200, map[string]any{"ok": true, "id": d.ID})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "id": d.ID, "token": token})
+}
+
+func setTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
+	const maxAge = 365 * 24 * 3600
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, MaxAge: maxAge, Expires: time.Now().Add(maxAge * time.Second), Secure: r.TLS != nil,
+	})
+}
+
+func (s *Server) qr(w http.ResponseWriter, r *http.Request) {
+	text := r.URL.Query().Get("text")
+	if text == "" || len(text) > 512 {
+		http.Error(w, "bad text", 400)
+		return
+	}
+	png, err := qrcode.Encode(text, qrcode.Medium, 512)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "private, max-age=600")
+	w.Write(png)
+}
+
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	machines := map[string]Machine{}
+	for _, m := range s.herdr.Machines() {
+		machines[m.ID] = m
+	}
+	type view struct {
+		Device
+		Online      bool     `json:"online"`
+		Current     bool     `json:"current"`
+		Home        string   `json:"home,omitempty"`
+		Version     string   `json:"version,omitempty"`
+		Agents      []string `json:"agents"`
+		Diagnostics bool     `json:"diagnostics"`
+		DiskScan    bool     `json:"disk_scan"`
+	}
+	_, me := s.identity(r)
+	out := []view{}
+	for _, d := range s.auths.list() {
+		v := view{Device: d}
+		v.Hash = ""
+		if m, ok := machines[d.ID]; ok && d.Kind == "machine" {
+			v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
+			v.Diagnostics, v.DiskScan = m.diagnostics, m.diskScan
+		}
+		v.Current = me != nil && me.ID == d.ID
+		out = append(out, v)
+	}
+	local := s.herdr.Machines()[0]
+	_, herdrErr := s.herdr.local.conn.call(r.Context(), "workspace.list", nil)
+	writeJSON(w, 200, map[string]any{
+		"devices":               out,
+		"hub":                   map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "agents": localAgents(local.Home, true)},
+		"addresses":             s.addresses(r),
+		"pairing_https_address": s.pairingHTTPSAddress(),
+		"latest":                latestVersion(true),
+	})
+}
+
+func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
+	d := s.auths.remove(r.PathValue("id"))
+	if d == nil {
+		writeJSON(w, 404, map[string]any{"error": "not found"})
+		return
+	}
+	if d.Kind == "machine" {
+		s.readerFiles.discard("", d.ID)
+		s.herdr.detach(d.ID, nil)
+		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
+			log.Printf("computers: delete retired reports: %v", err)
+		}
+	}
+	if d.Kind == "browser" {
+		s.readerFiles.discard(readerBrowserKey(d), "")
+	}
+	if s.wbGate != nil {
+		s.wbGate.revokeDevice(d.Hash)
+	}
+	if s.sup != nil {
+		s.sup.push.dropDevice(d.ID)
+	}
+	go s.auths.save()
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// nodeConnect upgrades a computer's connection into a multiplexed tunnel.
+// The hub opens streams on it: "herdr" reaches that computer's herdr socket,
+// "http" its node API (chat, screens, directories, launching), "ext" the
+// extensions that run there (ext_proc.go).
+func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
+	_, d := s.identity(r)
+	if d == nil || d.Kind != "machine" {
+		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		return
+	}
+	upgrade := strings.ToLower(r.Header.Get("Upgrade"))
+	var acceptHeader string
+	switch upgrade {
+	case nodeUpgradeProtocol:
+	case nodeWebSocketUpgrade:
+		key := r.Header.Get("Sec-WebSocket-Key")
+		nonce, err := base64.StdEncoding.DecodeString(key)
+		if err != nil || len(nonce) != 16 || r.Header.Get("Sec-WebSocket-Version") != "13" || !hasConnectionUpgrade(r.Header) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid WebSocket handshake"})
+			return
+		}
+		acceptHeader = "Sec-WebSocket-Accept: " + nodeWebSocketAccept(key) + "\r\n"
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": nodeUpgradeRequired})
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeJSON(w, 500, map[string]any{"error": "no hijack"})
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n%s\r\n", upgrade, acceptHeader); err != nil {
+		conn.Close()
+		return
+	}
+	if err := buf.Flush(); err != nil {
+		conn.Close()
+		return
+	}
+	// After 101 the peers speak raw yamux without WebSocket framing, which
+	// is incompatible with L7 intermediaries that parse WebSocket frames.
+	sess, err := yamux.Client(&bufConn{Conn: conn, r: buf.Reader}, nodeTunnelConfig())
+	if err != nil {
+		conn.Close()
+		return
+	}
+	open := func() (net.Conn, error) { return sess.Open() }
+	httpDial := streamDialer(open, nodeStreamHTTP)
+	m := &Machine{
+		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
+		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"), Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), Online: true, Since: time.Now(),
+		conn:             &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
+		ext:              streamDialer(open, nodeStreamExt),
+		snap:             &listSnap{},
+		diagnostics:      r.Header.Get(nodeDiagnosticsHeader) == "1",
+		diskScan:         r.Header.Get(nodeDiskScanHeader) == "1",
+		wbPrivate:        r.Header.Get(nodeWBPrivateHeader) == "1",
+		nativeArchives:   r.Header.Get(nodeNativeArchivesHeader) == "1",
+		autoArchiveCheck: r.Header.Get(autoArchiveCheckHeader) == "1",
+		client: &http.Client{Transport: &http.Transport{
+			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
+			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,
+		}},
+		close: func() { sess.Close() },
+	}
+	if n := strings.TrimSpace(r.Header.Get("X-Collie-Name")); n != "" {
+		m.Name = n
+	}
+	m.ip = clientIP(r)
+	if u := r.Header.Get("X-Collie-UI"); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
+		m.ui = u
+	}
+	s.herdr.attach(m)
+	s.ext.wakeMachine(m.ID)
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	go s.herdr.watch(watchCtx, m)
+	log.Printf("node %s (%s) connected from %s", m.ID, m.Name, m.ip)
+	<-sess.CloseChan()
+	stopWatch()
+	s.herdr.detach(m.ID, m)
+	log.Printf("node %s disconnected", m.ID)
+}
+
+// bufConn reads through the bufio.Reader that may already hold tunnel bytes.
+type bufConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }

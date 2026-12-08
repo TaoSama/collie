@@ -18,7 +18,7 @@
     "reader.viewImage": ["查看大图 {name}", "View image {name}"],
     "reader.viewImagePlain": ["查看大图", "View image"],
     "reader.openFileTitle": ["打开这个文件", "Open this file"],
-    "reader.noHub": ["找不到文件所在的 Collie", "Cannot find the Collie hub for this file"],
+    "reader.noHub": ["找不到文件所在的 Duomu", "Cannot find the Duomu hub for this file"],
     "reader.cantOpen": ["打不开这个文件", "Unable to open this file"],
     "reader.badHtmlPreview": ["HTML 预览链接无效", "Invalid HTML preview link"],
     "reader.noHtmlSupport": ["文件所在的电脑暂不支持 HTML 预览", "This computer does not support HTML preview yet"],

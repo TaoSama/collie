@@ -250,7 +250,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The hub's tag may be up to an hour old: only take it when it is news here.
-	latest := r.URL.Query().Get("tag")
+	latest := strings.TrimSpace(r.URL.Query().Get("tag"))
 	if parseVersion(latest) == nil || !outdated(version, latest) {
 		latest = fetchLatestTag()
 	}

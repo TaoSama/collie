@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -323,5 +324,134 @@ func TestFetchLatestTagFollowsRepoRenameRedirect(t *testing.T) {
 	}
 	if hits != 2 {
 		t.Fatalf("expected 2 HEAD requests (repo redirect + latest redirect), got %d", hits)
+	}
+}
+
+func TestRoutedSelfUpdatePreservesExplicitTagOverStaleCache(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "collie")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho collie v2026.1208.15\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	newTag := "v2026.1208.16"
+	newScript := "#!/bin/sh\necho collie " + newTag + "\n"
+	sum := sha256.Sum256([]byte(newScript))
+	goodSum := hex.EncodeToString(sum[:])
+	asset := "collie-" + runtime.GOOS + "-" + runtime.GOARCH
+
+	var latestHits atomic.Int32
+	var checksumRedirects, assetRedirects atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/TaoSama/collie/releases/latest":
+			latestHits.Add(1)
+			http.Error(w, "should not query latest when explicit tag is newer", http.StatusBadGateway)
+		case "/TaoSama/collie/releases/download/" + newTag + "/checksums.txt":
+			checksumRedirects.Add(1)
+			http.Redirect(w, r, "/TaoSama/duomu/releases/download/"+newTag+"/checksums.txt", http.StatusMovedPermanently)
+		case "/TaoSama/duomu/releases/download/" + newTag + "/checksums.txt":
+			fmt.Fprintf(w, "%s  %s\n", goodSum, asset)
+		case "/TaoSama/collie/releases/download/" + newTag + "/" + asset:
+			assetRedirects.Add(1)
+			http.Redirect(w, r, "/TaoSama/duomu/releases/download/"+newTag+"/"+asset, http.StatusMovedPermanently)
+		case "/TaoSama/duomu/releases/download/" + newTag + "/" + asset:
+			w.Write([]byte(newScript))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	origVer, origURL, origExe, origExec := version, releaseRepoURL, executablePath, execUpdated
+	latestRel.Lock()
+	origTag, origChecked, origBusy := latestRel.tag, latestRel.checked, latestRel.busy
+	latestRel.tag, latestRel.checked, latestRel.busy = "v2026.1208.15", time.Now(), true
+	latestRel.Unlock()
+	restarted := make(chan string, 1)
+	version = "v2026.1208.15"
+	releaseRepoURL = ts.URL + "/TaoSama/collie"
+	executablePath = func() (string, error) { return exe, nil }
+	execUpdated = func(p string) { restarted <- p }
+	t.Cleanup(func() {
+		version, releaseRepoURL, executablePath, execUpdated = origVer, origURL, origExe, origExec
+		latestRel.Lock()
+		latestRel.tag, latestRel.checked, latestRel.busy = origTag, origChecked, origBusy
+		latestRel.Unlock()
+		if !selfUpdateMu.TryLock() {
+			selfUpdateMu.Unlock()
+		} else {
+			selfUpdateMu.Unlock()
+		}
+	})
+
+	h := (&Server{
+		token: "test-tok",
+		auths: &Auth{master: "test-tok"},
+		web:   fstest.MapFS{"index.html": {Data: []byte("ok")}},
+	}).Routes()
+	req := httptest.NewRequest(http.MethodPost, "/api/update?tag="+newTag, nil)
+	req.Header.Set("Authorization", "Bearer test-tok")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/update?tag=%s status = %d, want 200: %s", newTag, rec.Code, rec.Body.String())
+	}
+	var res map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res["ok"] != true || res["from"] != "v2026.1208.15" || res["version"] != newTag {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if latestHits.Load() != 0 {
+		t.Fatalf("explicit tag fell back to /releases/latest (%d hits)", latestHits.Load())
+	}
+	if checksumRedirects.Load() != 1 || assetRedirects.Load() != 1 {
+		t.Fatalf("expected 301 redirect downloads for checksums (%d) and asset (%d)", checksumRedirects.Load(), assetRedirects.Load())
+	}
+	if gotExe := <-restarted; gotExe != exe {
+		t.Fatalf("execUpdated path = %q, want %q", gotExe, exe)
+	}
+	gotNew, err := os.ReadFile(exe)
+	if err != nil || string(gotNew) != newScript {
+		t.Fatalf("updated binary = %q, err = %v", gotNew, err)
+	}
+}
+
+func TestRoutedUpdateTagInjection(t *testing.T) {
+	latestRel.Lock()
+	origTag, origChecked, origBusy := latestRel.tag, latestRel.checked, latestRel.busy
+	latestRel.tag, latestRel.checked, latestRel.busy = "v2026.1208.15", time.Now(), true
+	latestRel.Unlock()
+	t.Cleanup(func() {
+		latestRel.Lock()
+		latestRel.tag, latestRel.checked, latestRel.busy = origTag, origChecked, origBusy
+		latestRel.Unlock()
+	})
+
+	s := &Server{}
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{name: "explicit tag preserved", query: "?tag=v2026.1208.16", want: "v2026.1208.16"},
+		{name: "missing tag uses cache", query: "", want: "v2026.1208.15"},
+		{name: "blank tag uses cache", query: "?tag=%20", want: "v2026.1208.15"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			h := s.routed(func(w http.ResponseWriter, r *http.Request) {
+				got = r.URL.Query().Get("tag")
+				w.WriteHeader(http.StatusOK)
+			})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/update"+tc.query, nil))
+			if got != tc.want {
+				t.Fatalf("tag = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
