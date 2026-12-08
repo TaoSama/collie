@@ -134,6 +134,18 @@
     "chat.replyCount": ["{n} 条回复", "{n} replies"],
     "chat.runClosed": ["这串回复已经关上了", "This reply thread is closed"],
 
+    // Long-paste collapse cards
+    "paste.meta": ["粘贴文本 · {lines} 行 / {chars} 字", "Pasted text · {lines} lines / {chars} chars"],
+    "paste.metaOneLine": ["粘贴文本 · 1 行 / {chars} 字", "Pasted text · 1 line / {chars} chars"],
+    "paste.expandAria": ["展开查看或编辑粘贴文本", "Expand pasted text to view or edit"],
+    "paste.collapseAria": ["收起粘贴文本", "Collapse pasted text"],
+    "paste.removeAria": ["移除这段粘贴文本", "Remove pasted text"],
+    "paste.inline": ["还原为正文", "Move to input"],
+    "paste.inlineTitle": ["将这段文本放回输入框正文", "Move this text back into the input box"],
+    "paste.collapse": ["收起", "Collapse"],
+    "paste.editorAria": ["编辑粘贴文本", "Edit pasted text"],
+    "paste.emptyPreview": ["（空文本）", "(Empty text)"],
+
     // Search
     "search.taskOpen": ["会话打开中", "Session open"],
     "search.count": ["{n} 条", "{n}"],
@@ -352,6 +364,7 @@
     "leader.goConfirm": ["去对话确认", "Confirm in chat"],
     "leader.viewChat": ["查看对话", "View chat"],
     "leader.enableSettings": ["前往设置开启", "Enable in Settings"],
+    "leader.offNotice": ["实验性「Leader 模式」未开启。", "Experimental Leader mode is off."],
     "leader.viewTask": ["查看任务", "View task"],
     "leader.modeTitle": ["Leader 模式", "Leader mode"],
     "leader.modeHistory": ["Leader 模式历史", "Leader history"],

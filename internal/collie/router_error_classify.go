@@ -49,7 +49,7 @@ var (
 		`\bunexpected status\s+([45]\d{2})\b|` +
 		`\bhttp(?:/\d(?:\.\d)?)?(?:\s+error)?[\s:]+(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
 		`\bstatus(?:\s+code)?[\s:=]+(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
-		`^[■⚠⎿●⏺∷\s]*(401|403|429)$` +
+		`^[■⚠⎿●⏺∷\s]*(401|403|429)(?:$|\s*[:：·—])` +
 		`)`)
 
 	// Tier 1b: generic CLI error prefixes followed directly by a bare or

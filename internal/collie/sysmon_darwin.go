@@ -6,9 +6,11 @@ import (
 	"io"
 	"log"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -282,6 +284,53 @@ func endStaleNettops() {
 		}
 		log.Printf("sysmon: ended stale nettop %d", pid)
 	}
+}
+
+func (p *darwinProbe) topMem(limit int) []sysProc {
+	if limit <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,rss=,comm=").Output()
+	if err != nil {
+		return nil
+	}
+	return parseDarwinTopMem(string(out), limit)
+}
+
+func parseDarwinTopMem(out string, limit int) []sysProc {
+	var procs []sysProc
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 3 {
+			continue
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		rssKB, err2 := strconv.ParseUint(f[1], 10, 64)
+		if err1 != nil || err2 != nil || pid <= 0 || rssKB == 0 {
+			continue
+		}
+		comm := strings.Join(f[2:], " ")
+		if base := filepath.Base(comm); base != "" && base != "." {
+			comm = base
+		}
+		procs = append(procs, sysProc{PID: pid, Name: comm, RSS: rssKB * 1024})
+	}
+	sort.Slice(procs, func(i, j int) bool {
+		if procs[i].RSS != procs[j].RSS {
+			return procs[i].RSS > procs[j].RSS
+		}
+		return procs[i].PID < procs[j].PID
+	})
+	if len(procs) > limit {
+		procs = procs[:limit]
+	}
+	return procs
 }
 
 func staleNettops(ps map[int]*proc) []int {

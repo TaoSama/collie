@@ -1,0 +1,23 @@
+// Duomu iOS shared build configuration.
+// Override DUOMU_BUNDLE_ID and DEVELOPMENT_TEAM in Config/Local.xcconfig
+// (or pass them via xcodebuild command-line arguments in CI).
+
+DUOMU_BUNDLE_ID = site.taoai.duomu
+DUOMU_WIDGETS_BUNDLE_ID = $(DUOMU_BUNDLE_ID).widgets
+DUOMU_APP_GROUP_ID = group.$(DUOMU_BUNDLE_ID)
+DUOMU_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(DUOMU_BUNDLE_ID)
+
+DEVELOPMENT_TEAM =
+DUOMU_APP_PROVISIONING_PROFILE =
+DUOMU_WIDGETS_PROVISIONING_PROFILE =
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+SWIFT_VERSION = 5.10
+TARGETED_DEVICE_FAMILY = 1
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+STRING_CATALOG_GENERATE_SYMBOLS = NO
+
+// Optional local overrides (git-ignored)
+#include? "Local.xcconfig"

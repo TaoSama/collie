@@ -1513,6 +1513,111 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }), { headers: { "Content-Type": "application/x-ndjson" } });
     }
     if (p === "/api/sysmon") return json(demoSysmon(q.get("machine") || "", Number(q.get("since") || 0)));
+    if (p === "/api/usage/today") {
+      const now = new Date(), hr = Math.max(1, now.getHours()), min = now.getMinutes();
+      const usualHours = [2e6,1e6,0.5e6,0.3e6,0.2e6,0.4e6,1.2e6,3e6,8e6,14e6,16e6,12e6,7e6,11e6,15e6,14e6,11e6,9e6,6e6,5e6,8e6,10e6,6e6,3e6];
+      let todayTotal = 0, usualByNow = 0, usualDay = 0;
+      const todayHours = [];
+      for (let h = 0; h < 24; h++) {
+        const b = usualHours[h];
+        usualDay += b;
+        const frac = h < hr ? 1 : h === hr ? (min + 1) / 60 : 0;
+        usualByNow += Math.round(b * frac);
+        const t = frac > 0 ? Math.round(b * 1.12 * frac) : 0;
+        todayTotal += t;
+        todayHours.push(t);
+      }
+      const projected = todayTotal + Math.max(0, usualDay - usualByNow);
+      const aheadPct = usualByNow > 0 ? Math.round(((todayTotal - usualByNow) / usualByNow) * 100) : 0;
+      return json({
+        now: Math.floor(now.getTime() / 1000),
+        now_hour: hr + min / 60,
+        today_hours: todayHours,
+        pace: {
+          today: todayTotal,
+          usual_by_now: usualByNow,
+          usual_day: usualDay,
+          projected,
+          ahead_pct: aheadPct,
+          has_baseline: true,
+          baseline_days: 7,
+          can_compare: true,
+          partial_coverage: false,
+          online_machines: 2,
+          total_machines: 2,
+          usual_hours: usualHours,
+        },
+        per_minute: 185000,
+        cache_hit: 91.2,
+        requests: 214,
+        in_tok: Math.round(todayTotal * 0.06),
+        out_tok: Math.round(todayTotal * 0.03),
+        cache_read: Math.round(todayTotal * 0.85),
+        cache_write: Math.round(todayTotal * 0.06),
+      });
+    }
+    if (p === "/api/usage/summary") {
+      const now = new Date(), hr = Math.max(1, now.getHours()), min = now.getMinutes();
+      const heatmap = [];
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        const hours = Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 22 && (i > 0 || h <= hr) ? Math.round(((h * 7 + i * 13) % 19 + 2) * 1.1e6) : 0));
+        const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        heatmap.push({ date: ds, total: hours.reduce((a, b) => a + b, 0), recorded: true, hours });
+      }
+      const mkRange = (scale, slotKeys) => {
+        const projects = [
+          { key: "demo-app", name: "demo-app", place: "dev", total: Math.round(68e6 * scale), in_tok: Math.round(5e6 * scale), out_tok: Math.round(3e6 * scale), cache_read: Math.round(56e6 * scale), cache_write: Math.round(4e6 * scale), req: Math.round(140 * scale) },
+          { key: "cli-tools", name: "cli-tools", place: "dev", total: Math.round(32e6 * scale), in_tok: Math.round(2.4e6 * scale), out_tok: Math.round(1.6e6 * scale), cache_read: Math.round(26e6 * scale), cache_write: Math.round(2e6 * scale), req: Math.round(64 * scale) },
+          { key: "docs-site", name: "docs-site", place: "other", total: Math.round(14e6 * scale), in_tok: Math.round(1.1e6 * scale), out_tok: Math.round(0.8e6 * scale), cache_read: Math.round(11e6 * scale), cache_write: Math.round(1.1e6 * scale), req: Math.round(28 * scale) },
+        ];
+        const mkSlots = (tot, salt) => Object.fromEntries(slotKeys.map((k, idx) => [k, Math.round((tot / slotKeys.length) * (0.6 + ((idx * 3 + salt) % 5) * 0.2))]));
+        const models = [
+          { model: "claude-opus-4-6", total: Math.round(54e6 * scale), in_tok: Math.round(4e6 * scale), out_tok: Math.round(2.4e6 * scale), cache_read: Math.round(44e6 * scale), cache_write: Math.round(3.6e6 * scale), req: Math.round(92 * scale), by_slot: mkSlots(54e6 * scale, 1) },
+          { model: "claude-sonnet-4-6", total: Math.round(34e6 * scale), in_tok: Math.round(2.6e6 * scale), out_tok: Math.round(1.5e6 * scale), cache_read: Math.round(28e6 * scale), cache_write: Math.round(1.9e6 * scale), req: Math.round(78 * scale), by_slot: mkSlots(34e6 * scale, 2) },
+          { model: "gpt-5.3-codex", total: Math.round(26e6 * scale), in_tok: Math.round(1.9e6 * scale), out_tok: Math.round(1.5e6 * scale), cache_read: Math.round(21e6 * scale), cache_write: Math.round(1.6e6 * scale), req: Math.round(62 * scale), by_slot: mkSlots(26e6 * scale, 3) },
+        ];
+        const total = projects.reduce((a, b) => a + b.total, 0);
+        return {
+          total,
+          projects,
+          models,
+          agents: { claude: Math.round(total * 0.76), codex: Math.round(total * 0.24) },
+          machines: { "": Math.round(total * 0.65), macbook: Math.round(total * 0.35) },
+        };
+      };
+      const hourSlots = Array.from({ length: hr + 1 }, (_, h) => String(h));
+      const daySlots = heatmap.map((d) => d.date);
+      return json({
+        now: Math.floor(now.getTime() / 1000),
+        now_hour: hr + min / 60,
+        today_total: heatmap[6].total,
+        total_7d: 785e6,
+        total_30d: 2940e6,
+        top_models: ["claude-opus-4-6", "claude-sonnet-4-6", "gpt-5.3-codex"],
+        heatmap_7d: heatmap,
+        ranges: { "1d": mkRange(1, hourSlots), "3d": mkRange(2.8, daySlots.slice(-3)), "7d": mkRange(6.8, daySlots) },
+      });
+    }
+    if (p === "/api/super/attention-summary") {
+      const days = q.get("days") === "30" ? 30 : 7;
+      const scale = days === 30 ? 4 : 1;
+      const now = new Date();
+      return json({
+        days,
+        from: new Date(now.getTime() - days * 86400e3).toISOString(),
+        to: now.toISOString(),
+        collie_handled: 31 * scale,
+        collie_dialogs: 19 * scale,
+        silent_acks: 12 * scale,
+        human_decisions: 4 * scale,
+        closed_tasks: 11 * scale,
+        response_median_sec: 145,
+        response_samples: 8 * scale,
+        pending_total: 1,
+        pending_over_24h: 0,
+      });
+    }
     if (p === "/api/devices") return json({
       devices: [
         { id: "macbook", kind: "machine", diagnostics: true, disk_scan: true, name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], cores: 8, workers_running: 2, workers_limit: 8, guard: "ok", created_at: ago(60 * 24 * 3), last_seen: ago(0) },

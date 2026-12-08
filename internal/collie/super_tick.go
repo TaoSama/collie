@@ -151,7 +151,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.mu.Unlock()
 		return
 	}
-	sp.push.watch(list)
+	sp.push.watchFor(list, sp.hasPushTargets())
 	sp.finishLaunchCleanup(ctx, answered)
 	sp.closeRetiredRouters(ctx, retired, list, answered)
 	live := sp.byName(list)
@@ -179,19 +179,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 
 	sp.mu.Lock()
-	if len(sp.lastTrust) != 0 {
-		blocked := map[string]bool{}
-		for _, a := range list {
-			if a.AgentStatus == "blocked" {
-				blocked[a.PaneID] = true
-			}
-		}
-		for pane := range sp.lastTrust {
-			if answered[machineOf(pane)] && !blocked[pane] {
-				delete(sp.lastTrust, pane)
-			}
-		}
-	}
+	sp.cleanupBlockedDialogsLocked(list, answered)
 	if !sp.routerDebounceDueAt.IsZero() && !now.Before(sp.routerDebounceDueAt) {
 		sp.routerDebounceDueAt = time.Time{}
 	}
@@ -347,6 +335,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		return
 	}
+	sp.startAutoApproveOtherPanes(parent, list, router.Pane)
 	var resuming sync.WaitGroup
 	for _, w := range resumes {
 		resuming.Go(func() { sp.resumeWorker(ctx, w) })

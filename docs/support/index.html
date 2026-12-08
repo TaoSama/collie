@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>技术支持 · Support — Duomu</title>
+<meta name="description" content="Duomu 配对指引、常见问题与开源支持入口 / Support, pairing guide, and FAQ for Duomu.">
+<link rel="icon" href="../icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
+<link rel="icon" href="../icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+<style>
+:root {
+  --bg: #ffffff; --bg-2: #f7f7f6; --line: #e9e9e6; --line-2: #dcdcd8;
+  --fg: #111111; --fg-2: #55554f; --fg-3: #8e8e88; --attn: #b45309;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0b0c; --bg-2: #131315; --line: #232326; --line-2: #313135;
+    --fg: #ededeb; --fg-2: #a6a6a0; --fg-3: #6d6d68; --attn: #f0a35e;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.75 var(--sans); }
+a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+a:hover { text-decoration-color: currentColor; }
+code, pre { font-family: var(--mono); font-size: 13px; }
+code { background: var(--bg-2); padding: 2px 6px; border-radius: 6px; }
+pre { background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; margin: 10px 0 16px; }
+header { border-bottom: 1px solid var(--line); }
+.wrap { max-width: 820px; margin: 0 auto; padding: 0 24px; }
+header .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; text-decoration: none; }
+.brand img { width: 24px; height: 24px; }
+nav { display: flex; gap: 18px; font-size: 14px; color: var(--fg-2); }
+nav a { text-decoration: none; }
+nav a:hover { color: var(--fg); }
+main { padding: 48px 0 72px; }
+h1 { font-size: 32px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -.02em; }
+.meta { color: var(--fg-3); font-size: 13.5px; margin: 0 0 28px; }
+.lang-jump { display: inline-flex; gap: 12px; margin-bottom: 28px; font-size: 13.5px; }
+.lang-jump a { padding: 5px 12px; border: 1px solid var(--line-2); border-radius: 999px; text-decoration: none; color: var(--fg-2); }
+.lang-jump a:hover { color: var(--fg); }
+section { padding: 24px 0; border-top: 1px solid var(--line); }
+h2 { font-size: 20px; margin: 0 0 12px; }
+h3 { font-size: 16px; margin: 20px 0 8px; }
+p { margin: 0 0 12px; color: var(--fg-2); }
+ul, ol { margin: 0 0 12px; padding-left: 20px; color: var(--fg-2); }
+li { margin-bottom: 6px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 18px 0 28px; }
+.card { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; background: var(--bg-2); text-decoration: none; display: block; }
+.card strong { display: block; margin-bottom: 4px; color: var(--fg); }
+.card span { font-size: 13.5px; color: var(--fg-2); }
+footer { border-top: 1px solid var(--line); padding: 28px 0 48px; font-size: 13.5px; color: var(--fg-3); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="../"><img src="../icon.svg" alt="Duomu"><span>Duomu</span></a>
+    <nav>
+      <a href="../">首页</a>
+      <a href="../privacy/">隐私政策</a>
+      <a href="../support/">技术支持</a>
+      <a href="https://github.com/TaoSama/duomu">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <div class="wrap">
+    <h1>技术支持 · Support</h1>
+    <p class="meta">Duomu 自托管 AI Agent 伴侣应用（内置助手 Collie）使用帮助与问题反馈</p>
+    <div class="lang-jump">
+      <a href="#zh">简体中文</a>
+      <a href="#en">English</a>
+    </div>
+
+    <div class="cards">
+      <a class="card" href="https://github.com/TaoSama/duomu/issues">
+        <strong>提交问题 · GitHub Issues</strong>
+        <span>报告 Bug、推送排查或功能建议</span>
+      </a>
+      <a class="card" href="https://github.com/TaoSama/duomu#readme">
+        <strong>完整文档 · Documentation</strong>
+        <span>Hub 部署、多机接入与配置说明</span>
+      </a>
+      <a class="card" href="../privacy/">
+        <strong>隐私政策 · Privacy Policy</strong>
+        <span>自托管数据归属与 APNs 隐私说明</span>
+      </a>
+    </div>
+
+    <section id="zh">
+      <h2>简体中文</h2>
+
+      <h3>快速上手与配对</h3>
+      <ol>
+        <li><strong>先体验（无需服务器）</strong>：打开 Duomu iOS 客户端，点击「体验演示模式」，即可离线体验待确认操作、灵动岛/锁屏实况与桌面小组件。</li>
+        <li><strong>部署您自己的 Hub</strong>：在常开的 macOS 或 Linux 开发机运行安装脚本：
+          <pre>curl -fsSL https://collie.taoai.site/install.sh | sh -s -- hub</pre>
+        </li>
+        <li><strong>生成一次性配对二维码</strong>：在 Hub 所在机器运行 <code>collie pair</code>，或在 Hub 网页端「设备 → 连接手机」生成 10 分钟一次性配对二维码或链接。</li>
+        <li><strong>扫码或粘贴完成配对</strong>：在 Duomu App 扫描二维码（或粘贴 <code>https://&lt;your-hub&gt;/?pair=CODE</code> 链接），即可完成绑定。</li>
+      </ol>
+
+      <h3>常见问题（FAQ）</h3>
+      <ul>
+        <li><strong>扫码提示配对码过期怎么办？</strong> 正常用户配对码为 10 分钟一次性有效且兑付后自动作废，重新执行 <code>collie pair</code> 即可生成新码。</li>
+        <li><strong>锁屏收不到推送或灵动岛不更新？</strong> 请在「设置 → 运行自检」核对：系统通知权限已开启、实时活动（Live Activities）已允许、Hub 版本支持 APNs 接口，并点击「发送测试推送」确认链路。</li>
+        <li><strong>是否可以不使用公共 APNs 中继？</strong> 可以。在 Hub 启动环境设置 <code>COLLIE_APNS_RELAY=off</code> 可完全关闭中继，或将 <code>COLLIE_APNS_RELAY</code> 指向您基于 <code>cmd/apns-relay</code> 自建的中继服务。</li>
+        <li><strong>打开完整网页终端时提示需要登录？</strong> 原生 App 凭证保存在 Keychain 中，不自动共享给 Safari；首次在应用内浏览器打开网页端时完成一次配对，后续即可自动复用会话。</li>
+      </ul>
+
+      <h3>开源协议与署名</h3>
+      <p>Duomu 以 <strong>MIT License</strong> 开源发布，基于上游 <a href="https://github.com/lihuanyu0w0/collie">lihuanyu0w0/collie</a> 构建（保留上游版权署名）。完整协议可在 App 内「设置 → 关于 Duomu」或仓库根目录 <code>LICENSE</code> 查看。</p>
+    </section>
+
+    <section id="en">
+      <h2>English</h2>
+
+      <h3>Quick Start &amp; Pairing</h3>
+      <ol>
+        <li><strong>Try Demo Mode (No Server Needed)</strong>: Tap <em>Try Demo Mode</em> on the welcome screen to explore decisions, Live Activities, and Widgets completely offline.</li>
+        <li><strong>Deploy Your Own Hub</strong>: Install Duomu Hub on a macOS or Linux development machine:
+          <pre>curl -fsSL https://collie.taoai.site/install.sh | sh -s -- hub</pre>
+        </li>
+        <li><strong>Create a One-Time Pairing Code</strong>: Run <code>collie pair</code> on your Hub host (or open <em>Devices → Connect Phone</em> in the Hub web UI) to mint a 10-minute one-time pairing QR code or link.</li>
+        <li><strong>Pair in Duomu</strong>: Scan the QR code or paste your <code>https://&lt;your-hub&gt;/?pair=CODE</code> link in the iOS app.</li>
+      </ol>
+
+      <h3>Frequently Asked Questions</h3>
+      <ul>
+        <li><strong>Why did my pairing code expire?</strong> Standard pairing codes expire after 10 minutes and are single-use for security. Run <code>collie pair</code> to generate a fresh code.</li>
+        <li><strong>Not receiving Lock Screen notifications or Live Activity updates?</strong> Open <em>Settings → Diagnostics</em> in Duomu to verify notification authorization, Live Activities permission, Hub reachability, and send a test APNs push.</li>
+        <li><strong>Can I opt out of the public stateless APNs relay?</strong> Yes. Set <code>COLLIE_APNS_RELAY=off</code> on your Hub to disable APNs relay forwarding, or host your own instance of <code>cmd/apns-relay</code> and set <code>COLLIE_APNS_RELAY</code> to its URL.</li>
+        <li><strong>Why does opening the full web terminal ask to sign in once?</strong> Native app credentials stay isolated in Keychain and are not injected into Safari cookies. Complete web pairing once in the in-app browser and subsequent links reuse that session.</li>
+      </ul>
+
+      <h3>Open Source &amp; Contact</h3>
+      <p>Duomu is released under the <strong>MIT License</strong>, forked from <a href="https://github.com/lihuanyu0w0/collie">lihuanyu0w0/collie</a>. For bug reports, feature requests, or assistance, please visit <a href="https://github.com/TaoSama/duomu/issues">github.com/TaoSama/duomu/issues</a>.</p>
+    </section>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <span>Duomu · Built-in assistant Collie · MIT License (based on <a href="https://github.com/lihuanyu0w0/collie">lihuanyu0w0/collie</a>)</span>
+    <span><a href="../privacy/">隐私政策 / Privacy</a> · <a href="https://github.com/TaoSama/duomu">Source</a></span>
+  </div>
+</footer>
+</body>
+</html>

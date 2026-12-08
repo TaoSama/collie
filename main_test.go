@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -11,6 +12,25 @@ import (
 	"testing"
 	"time"
 )
+
+func TestEmbeddedPublicPagesMatchDocs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		path     string
+		embedded []byte
+	}{
+		{"privacy", filepath.Join("docs", "privacy", "index.html"), privacyHTML},
+		{"support", filepath.Join("docs", "support", "index.html"), supportHTML},
+	} {
+		disk, err := os.ReadFile(tc.path)
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.path, err)
+		}
+		if len(tc.embedded) == 0 || !bytes.Equal(tc.embedded, disk) {
+			t.Fatalf("embedded %s does not match %s", tc.name, tc.path)
+		}
+	}
+}
 
 func TestCLICommandDispatch(t *testing.T) {
 	if os.Getenv("COLLIE_TEST_CLI") == "1" {
