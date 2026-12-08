@@ -127,6 +127,9 @@ CREATE TABLE IF NOT EXISTS machine_metrics (
 	tx_sum        REAL NOT NULL DEFAULT 0,
 	tx_cnt        INTEGER NOT NULL DEFAULT 0,
 	disk_used_sum REAL NOT NULL DEFAULT 0,
+	min_ts        INTEGER NOT NULL DEFAULT 0,
+	max_ts        INTEGER NOT NULL DEFAULT 0,
+	ts_sum        REAL NOT NULL DEFAULT 0,
 	PRIMARY KEY (machine_id, ts, step)
 );
 CREATE INDEX IF NOT EXISTS machine_metrics_raw ON machine_metrics(ts) WHERE step = 10;
@@ -149,6 +152,7 @@ CREATE TABLE IF NOT EXISTS machine_gaps (
 	PRIMARY KEY (machine_id, start_ts)
 );
 CREATE INDEX IF NOT EXISTS machine_gaps_end ON machine_gaps(end_ts);
+CREATE INDEX IF NOT EXISTS machine_gaps_machine_end ON machine_gaps(machine_id, end_ts);
 `
 
 type metricsDB struct {
@@ -226,6 +230,9 @@ func migrateMetricsDB(db *sql.DB) error {
 		{"tx_sum", "REAL NOT NULL DEFAULT 0"},
 		{"tx_cnt", "INTEGER NOT NULL DEFAULT 0"},
 		{"disk_used_sum", "REAL NOT NULL DEFAULT 0"},
+		{"min_ts", "INTEGER NOT NULL DEFAULT 0"},
+		{"max_ts", "INTEGER NOT NULL DEFAULT 0"},
+		{"ts_sum", "REAL NOT NULL DEFAULT 0"},
 	})
 	if err != nil {
 		return err
@@ -233,20 +240,23 @@ func migrateMetricsDB(db *sql.DB) error {
 	if addedStats {
 		_, err = db.Exec(`
 			UPDATE machine_metrics SET
-				samples = CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END,
-				cpu_sum = CASE WHEN cpu IS NOT NULL THEN cpu * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				cpu_cnt = CASE WHEN cpu IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				cpu_max = cpu,
-				load_sum = CASE WHEN load IS NOT NULL THEN load * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				load_cnt = CASE WHEN load IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				load_max = load,
-				mem_used_sum = CAST(mem_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END),
-				mem_used_max = mem_used,
-				rx_sum = CASE WHEN net_rx IS NOT NULL THEN net_rx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				rx_cnt = CASE WHEN net_rx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				tx_sum = CASE WHEN net_tx IS NOT NULL THEN net_tx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				tx_cnt = CASE WHEN net_tx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
-				disk_used_sum = CAST(disk_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END)`)
+				samples = CASE WHEN samples <= 1 AND step > 10 THEN MAX(1, step / 10) ELSE samples END,
+				cpu_sum = CASE WHEN cpu_cnt = 0 AND cpu IS NOT NULL THEN cpu * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE cpu_sum END,
+				cpu_cnt = CASE WHEN cpu_cnt = 0 AND cpu IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE cpu_cnt END,
+				cpu_max = COALESCE(cpu_max, cpu),
+				load_sum = CASE WHEN load_cnt = 0 AND load IS NOT NULL THEN load * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE load_sum END,
+				load_cnt = CASE WHEN load_cnt = 0 AND load IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE load_cnt END,
+				load_max = COALESCE(load_max, load),
+				mem_used_sum = CASE WHEN mem_used_sum = 0 AND mem_used > 0 THEN CAST(mem_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE mem_used_sum END,
+				mem_used_max = MAX(mem_used_max, mem_used),
+				rx_sum = CASE WHEN rx_cnt = 0 AND net_rx IS NOT NULL THEN net_rx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE rx_sum END,
+				rx_cnt = CASE WHEN rx_cnt = 0 AND net_rx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE rx_cnt END,
+				tx_sum = CASE WHEN tx_cnt = 0 AND net_tx IS NOT NULL THEN net_tx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE tx_sum END,
+				tx_cnt = CASE WHEN tx_cnt = 0 AND net_tx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE tx_cnt END,
+				disk_used_sum = CASE WHEN disk_used_sum = 0 AND disk_used > 0 THEN CAST(disk_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE disk_used_sum END,
+				min_ts = CASE WHEN min_ts = 0 THEN ts ELSE min_ts END,
+				max_ts = CASE WHEN max_ts = 0 THEN ts ELSE max_ts END,
+				ts_sum = CASE WHEN ts_sum = 0 THEN CAST(ts AS REAL) * MAX(1, samples) ELSE ts_sum END`)
 		if err != nil {
 			return err
 		}
@@ -375,8 +385,9 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 		INSERT OR REPLACE INTO machine_metrics (
 			machine_id, ts, step, cpu, load, mem_used, mem_total, net_rx, net_tx, disk_used, disk_total,
 			samples, cpu_sum, cpu_cnt, cpu_max, load_sum, load_cnt, load_max,
-			mem_used_sum, mem_used_max, rx_sum, rx_cnt, tx_sum, tx_cnt, disk_used_sum
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			mem_used_sum, mem_used_max, rx_sum, rx_cnt, tx_sum, tx_cnt, disk_used_sum,
+			min_ts, max_ts, ts_sum
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -442,6 +453,7 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 				loadSum, loadCnt, nullableFloat(s.Load),
 				float64(s.MemUsed), int64(s.MemUsed),
 				rxSum, rxCnt, txSum, txCnt, float64(s.DiskUsed),
+				s.T, s.T, float64(s.T),
 			); err != nil {
 				return err
 			}
@@ -459,12 +471,11 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 	return tx.Commit()
 }
 
-func (m *metricsDB) DeleteMachine(ctx context.Context, machineID string) error {
+func (m *metricsDB) beginDeleteMachine(ctx context.Context, machineID string) (*sql.Tx, error) {
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer tx.Rollback()
 	for _, q := range []string{
 		`DELETE FROM machine_systems WHERE machine_id = ?`,
 		`DELETE FROM machine_metrics WHERE machine_id = ?`,
@@ -472,8 +483,17 @@ func (m *metricsDB) DeleteMachine(ctx context.Context, machineID string) error {
 		`DELETE FROM machine_gaps WHERE machine_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, machineID); err != nil {
-			return err
+			_ = tx.Rollback()
+			return nil, err
 		}
+	}
+	return tx, nil
+}
+
+func (m *metricsDB) DeleteMachine(ctx context.Context, machineID string) error {
+	tx, err := m.beginDeleteMachine(ctx, machineID)
+	if err != nil {
+		return err
 	}
 	return tx.Commit()
 }

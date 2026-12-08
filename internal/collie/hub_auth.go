@@ -40,10 +40,12 @@ type Auth struct {
 	db     *sql.DB
 	master string
 
+	saveMu  sync.Mutex // serializes kv.devices SQLite writes (lock order: saveMu -> mu)
 	mu      sync.Mutex
 	devices map[string]*Device // by hash
 	codes   map[string]pairCode
 	dirty   bool
+	rev     uint64
 }
 
 func newAuth(db *sql.DB, master string) *Auth {
@@ -89,6 +91,7 @@ func (a *Auth) who(token string) (master bool, d *Device) {
 	if d != nil && time.Since(d.LastSeen) > time.Minute {
 		d.LastSeen = time.Now()
 		a.dirty = true
+		a.rev++
 	}
 	return false, d
 }
@@ -126,6 +129,7 @@ func (a *Auth) redeem(code, kind, name, osName string) (*Device, string, error) 
 	d := &Device{ID: a.uniqueID(kind, name), Kind: kind, Name: name, OS: osName, Hash: hashToken(token), CreatedAt: time.Now(), LastSeen: time.Now()}
 	a.devices[d.Hash] = d
 	a.dirty = true
+	a.rev++
 	return d, token, nil
 }
 
@@ -191,6 +195,7 @@ func (a *Auth) remove(id string) *Device {
 		if d.ID == id {
 			delete(a.devices, h)
 			a.dirty = true
+			a.rev++
 			return d
 		}
 	}
@@ -206,23 +211,105 @@ func (a *Auth) removeByHash(id, hash string) *Device {
 	}
 	delete(a.devices, hash)
 	a.dirty = true
+	a.rev++
 	return d
 }
 
+func (a *Auth) persistDevices(list []*Device) error {
+	if a.db == nil {
+		return nil
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	_, err = a.db.Exec(`INSERT INTO kv(k,v) VALUES('devices',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
+	return err
+}
+
+// removeByHashAndSave persists the device removal to herd.db before mutating
+// live in-memory state so a persistence failure leaves both intact and retryable.
+func (a *Auth) removeByHashAndSave(id, hash string) (*Device, error) {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	d, ok := a.devices[hash]
+	if !ok || d.ID != id {
+		return nil, nil
+	}
+	list := make([]*Device, 0, len(a.devices)-1)
+	for h, dev := range a.devices {
+		if h != hash {
+			list = append(list, dev)
+		}
+	}
+	if err := a.persistDevices(list); err != nil {
+		return nil, err
+	}
+	delete(a.devices, hash)
+	a.rev++
+	a.dirty = false
+	return d, nil
+}
+
+// restoreAndSave re-inserts a removed device into herd.db and live state if a
+// paired downstream commit fails after removeByHashAndSave succeeded.
+func (a *Auth) restoreAndSave(d *Device) error {
+	if d == nil {
+		return nil
+	}
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	list := make([]*Device, 0, len(a.devices)+1)
+	exists := false
+	for h, dev := range a.devices {
+		if h == d.Hash {
+			exists = true
+		}
+		list = append(list, dev)
+	}
+	if !exists {
+		list = append(list, d)
+	}
+	if err := a.persistDevices(list); err != nil {
+		return err
+	}
+	a.devices[d.Hash] = d
+	a.rev++
+	a.dirty = false
+	return nil
+}
+
 func (a *Auth) save() {
+	if err := a.saveErr(); err != nil {
+		log.Printf("save devices: %v", err)
+	}
+}
+
+func (a *Auth) saveErr() error {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	a.mu.Lock()
 	if !a.dirty {
 		a.mu.Unlock()
-		return
+		return nil
 	}
+	rev := a.rev
 	list := make([]*Device, 0, len(a.devices))
 	for _, d := range a.devices {
 		list = append(list, d)
 	}
-	a.dirty = false
 	a.mu.Unlock()
-	b, _ := json.Marshal(list)
-	if _, err := a.db.Exec(`INSERT INTO kv(k,v) VALUES('devices',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
-		log.Printf("save devices: %v", err)
+	if err := a.persistDevices(list); err != nil {
+		return err
 	}
+	a.mu.Lock()
+	if a.rev == rev {
+		a.dirty = false
+	}
+	a.mu.Unlock()
+	return nil
 }

@@ -372,6 +372,215 @@ func TestMetricsDeleteDeviceFaultInjectionAndIdempotentRetry(t *testing.T) {
 	}
 }
 
+func TestMetricsDeleteDeviceHerdDBFaultPreservesPairingAndHistory(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	auths := newAuth(db, "master-tok")
+	code, _ := auths.newCode("machine")
+	dev, _, err := auths.redeem(code, "machine", "box-herd-fault", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auths.save()
+
+	now := time.Unix(1_728_000_000, 0)
+	ptr := func(v float64) *float64 { return &v }
+
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(inFlight) })
+		<-release
+		writeJSON(w, 200, sysReport{
+			System:  sysInfo{OS: "Linux", Cores: 4},
+			Samples: []sysSample{{T: now.Unix() + 10, CPU: ptr(77), MemUsed: 6 << 30, MemTotal: 16 << 30}},
+			Every:   10,
+		})
+	}))
+	defer slowSrv.Close()
+
+	h := newHerdr("", "hub-host", dir)
+	h.remote[dev.ID] = &Machine{ID: dev.ID, Name: "box-herd-fault", Online: true, client: rewriteClient(slowSrv)}
+	srv := &Server{
+		herdr: h,
+		auths: auths,
+		token: "master-tok",
+	}
+	mdb, err := openMetricsDB(filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mdb.Close()
+	mh := newMetricsHub(srv, mdb, nil)
+	mh.now = func() time.Time { return now }
+	srv.metrics = mh
+
+	sampleAt := now.Unix()
+	if err := mdb.WriteBatch(ctx, []metricsMachineBatch{{
+		MachineID: dev.ID,
+		System:    &sysInfo{OS: "Linux", Cores: 4},
+		UpdatedAt: sampleAt,
+		Samples:   []sysSample{{T: sampleAt, CPU: ptr(33), MemUsed: 4 << 30, MemTotal: 16 << 30}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	mh.hydrate(ctx)
+
+	// Inject a SQLite write failure ONLY on herd.db's kv.devices row; metrics.db remains completely healthy.
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER fail_herd_devices_update BEFORE UPDATE ON kv
+		WHEN NEW.k = 'devices'
+		BEGIN SELECT RAISE(ABORT, 'injected herd.db devices write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	callDelete := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/delete", nil)
+		req.SetPathValue("id", dev.ID)
+		rec := httptest.NewRecorder()
+		srv.deleteDevice(rec, req)
+		return rec
+	}
+
+	// 1) First unpair MUST fail with 500 and keep live Auth, persisted herd.db, metrics.db, and RAM cache intact.
+	rec1 := callDelete()
+	if rec1.Code != http.StatusInternalServerError {
+		t.Fatalf("delete with herd.db fault: status=%d want 500 body=%s", rec1.Code, rec1.Body.String())
+	}
+	if !auths.hasMachine(dev.ID) {
+		t.Fatalf("live Auth must retain machine when herd.db write fails")
+	}
+	reloaded1 := newAuth(db, "master-tok")
+	if !reloaded1.hasMachine(dev.ID) {
+		t.Fatalf("persisted herd.db must retain machine when herd.db write fails")
+	}
+	if lastAt, err := mdb.LastSampleAt(ctx, dev.ID); err != nil || lastAt != sampleAt {
+		t.Fatalf("metrics.db history must stay intact when herd.db write fails: lastAt=%d want %d err=%v", lastAt, sampleAt, err)
+	}
+	if _, ok := mh.Latest(dev.ID); !ok {
+		t.Fatalf("metrics RAM cache must stay intact when herd.db write fails")
+	}
+
+	// 2) Clear herd.db fault, start a concurrent slow collectOnce, and retry the exact same unpair request.
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER fail_herd_devices_update`); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		mh.collectOnce(ctx, now.Add(10*time.Second))
+	}()
+	<-inFlight
+
+	rec2 := callDelete()
+	close(release)
+	wg.Wait()
+
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("retry delete after herd.db recovery: status=%d want 200 body=%s", rec2.Code, rec2.Body.String())
+	}
+	if auths.hasMachine(dev.ID) {
+		t.Fatalf("live Auth must remove machine after retry succeeds")
+	}
+	reloaded2 := newAuth(db, "master-tok")
+	if reloaded2.hasMachine(dev.ID) {
+		t.Fatalf("persisted herd.db must remove machine after retry succeeds")
+	}
+	if lastAt, err := mdb.LastSampleAt(ctx, dev.ID); err != nil || lastAt != 0 {
+		t.Fatalf("metrics.db must be wiped (and not refilled by late collect) after retry succeeds: lastAt=%d err=%v", lastAt, err)
+	}
+	if _, ok := mh.Latest(dev.ID); ok {
+		t.Fatalf("metrics RAM cache must be empty after retry succeeds")
+	}
+
+	// 3) Third call returns 404.
+	if rec3 := callDelete(); rec3.Code != http.StatusNotFound {
+		t.Fatalf("delete after already unpaired: status=%d want 404", rec3.Code)
+	}
+}
+
+func TestMetricsHistoryAPIToParamNeverLeaksFutureRecovery(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	auths := newAuth(db, "master-tok")
+	code, _ := auths.newCode("machine")
+	dev, _, err := auths.redeem(code, "machine", "to-bound-box", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auths.save()
+
+	const (
+		pre0  = int64(1_727_997_800)
+		pre1  = int64(1_727_997_810)
+		midTo = int64(1_728_000_150)
+		rec0  = int64(1_728_000_210)
+		rec1  = int64(1_728_000_220)
+	)
+	ptr := func(v float64) *float64 { return &v }
+	mdb, err := openMetricsDB(filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mdb.Close()
+	if err := mdb.WriteBatch(ctx, []metricsMachineBatch{{
+		MachineID: dev.ID,
+		System:    &sysInfo{OS: "Linux", Cores: 8},
+		UpdatedAt: rec1,
+		Samples: []sysSample{
+			{T: pre0, CPU: ptr(10), MemUsed: 8 << 30, MemTotal: 64 << 30},
+			{T: pre1, CPU: ptr(10), MemUsed: 8 << 30, MemTotal: 64 << 30},
+			{T: rec0, CPU: ptr(90), MemUsed: 56 << 30, MemTotal: 64 << 30},
+			{T: rec1, CPU: ptr(90), MemUsed: 56 << 30, MemTotal: 64 << 30},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Unix(rec1, 0).Add(10 * 24 * time.Hour)
+	if err := mdb.Maintain(ctx, later, defaultMetricsRetention()); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{herdr: newHerdr("", "hub-host", dir), auths: auths, token: "master-tok"}
+	mh := newMetricsHub(srv, mdb, nil)
+	mh.now = func() time.Time { return later }
+	mh.hydrate(ctx)
+	srv.metrics = mh
+
+	for _, rng := range []string{"7d", "30d"} {
+		req := httptest.NewRequest(http.MethodGet, metricsHistoryPath+"?machine="+dev.ID+"&range="+rng+"&to="+strconv.FormatInt(midTo, 10), nil)
+		rec := httptest.NewRecorder()
+		srv.getMetricsHistory(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("range=%s status=%d body=%s", rng, rec.Code, rec.Body.String())
+		}
+		var resp metricsHistoryResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range resp.Points {
+			if p.Gap {
+				continue
+			}
+			if p.T > pre1 || (p.CPU != nil && *p.CPU > 20) {
+				t.Fatalf("range=%s: API to=%d leaked future recovery point %+v", rng, midTo, p)
+			}
+		}
+	}
+}
+
 func rewriteClient(ts *httptest.Server) *http.Client {
 	u, _ := url.Parse(ts.URL)
 	base := ts.Client().Transport

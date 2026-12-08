@@ -42,7 +42,8 @@ func (m *metricsDB) LoadSystems(ctx context.Context) (map[string]metricsStoredSy
 
 func (m *metricsDB) LoadLatestSamples(ctx context.Context) (map[string]metricsPoint, error) {
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT mm.machine_id, mm.ts, mm.cpu, mm.load, mm.mem_used, mm.mem_total, mm.net_rx, mm.net_tx, mm.disk_used, mm.disk_total
+		SELECT mm.machine_id, CASE WHEN mm.max_ts > 0 THEN mm.max_ts ELSE mm.ts END,
+			mm.cpu, mm.load, mm.mem_used, mm.mem_total, mm.net_rx, mm.net_tx, mm.disk_used, mm.disk_total
 		FROM machine_metrics mm
 		INNER JOIN (
 			SELECT machine_id, MAX(ts) AS max_ts FROM machine_metrics GROUP BY machine_id
@@ -75,7 +76,7 @@ func (m *metricsDB) LastSampleAt(ctx context.Context, machineID string) (int64, 
 		return sysLast.Int64, nil
 	}
 	var ts sql.NullInt64
-	if err := m.db.QueryRowContext(ctx, `SELECT MAX(ts) FROM machine_metrics WHERE machine_id = ?`, machineID).Scan(&ts); err != nil {
+	if err := m.db.QueryRowContext(ctx, `SELECT MAX(CASE WHEN max_ts > 0 THEN max_ts ELSE ts END) FROM machine_metrics WHERE machine_id = ?`, machineID).Scan(&ts); err != nil {
 		return 0, err
 	}
 	if !ts.Valid {
@@ -102,28 +103,40 @@ func metricsRangeSpec(rng string) (span time.Duration, step int64, err error) {
 }
 
 // QuerySeries returns exact sample-weighted aggregated points and true peaks in
-// [from, to]. Buckets are split across recorded outage gaps and stamped with
-// sample-weighted effective timestamps so aggregated points stay strictly on
-// their real side of every gap even in 7d/30d windows.
+// [from, to]. Archived rows carry exact [min_ts, max_ts] bounds and gap-split
+// keys, so rows extending past `to` (or before `from`) are never pulled into
+// the query window and points stay strictly on their true side of every gap.
 func (m *metricsDB) QuerySeries(ctx context.Context, machineID string, from, to, bucketStep int64) ([]metricsPoint, error) {
 	rows, err := m.db.QueryContext(ctx, `
 		WITH g AS (
-			SELECT start_ts, MIN(end_ts, ?) AS end_ts
+			SELECT start_ts, end_ts
 			FROM machine_gaps
 			WHERE machine_id = ? AND end_ts > ? AND start_ts < ?
 		),
-		norm AS (
+		scoped AS (
 			SELECT
-				COALESCE((SELECT MAX(end_ts) FROM g WHERE start_ts < m.ts AND end_ts > m.ts), m.ts) AS eff_ts,
-				(SELECT COUNT(*) FROM g WHERE start_ts < m.ts) AS seg,
+				CASE WHEN m.min_ts > 0 THEN m.min_ts ELSE m.ts END AS row_min,
+				CASE WHEN m.max_ts > 0 THEN m.max_ts ELSE m.ts END AS row_max,
+				CASE WHEN m.ts_sum > 0 THEN m.ts_sum ELSE CAST(m.ts AS REAL) * MAX(1, m.samples) END AS row_ts_sum,
 				m.samples, m.cpu_sum, m.cpu_cnt, m.load_sum, m.load_cnt,
 				m.mem_used_sum, m.mem_total, m.rx_sum, m.rx_cnt, m.tx_sum, m.tx_cnt,
 				m.disk_used_sum, m.disk_total, m.cpu_max, m.load_max, m.mem_used_max
 			FROM machine_metrics m
 			WHERE m.machine_id = ? AND m.ts >= ? AND m.ts <= ?
+		),
+		norm AS (
+			SELECT
+				row_min,
+				row_ts_sum,
+				(SELECT COUNT(*) FROM g WHERE g.end_ts <= row_min) AS seg,
+				samples, cpu_sum, cpu_cnt, load_sum, load_cnt,
+				mem_used_sum, mem_total, rx_sum, rx_cnt, tx_sum, tx_cnt,
+				disk_used_sum, disk_total, cpu_max, load_max, mem_used_max
+			FROM scoped
+			WHERE row_min >= ? AND row_max <= ?
 		)
 		SELECT
-			CAST(ROUND(SUM(eff_ts * samples) * 1.0 / MAX(1, SUM(samples))) AS INTEGER) AS point_ts,
+			CAST(ROUND(SUM(row_ts_sum) * 1.0 / MAX(1, SUM(samples))) AS INTEGER) AS point_ts,
 			CASE WHEN SUM(cpu_cnt) > 0 THEN SUM(cpu_sum) * 1.0 / SUM(cpu_cnt) END AS cpu,
 			CASE WHEN SUM(load_cnt) > 0 THEN SUM(load_sum) * 1.0 / SUM(load_cnt) END AS load,
 			CAST(ROUND(SUM(mem_used_sum) / MAX(1, SUM(samples))) AS INTEGER) AS mem_used,
@@ -136,8 +149,12 @@ func (m *metricsDB) QuerySeries(ctx context.Context, machineID string, from, to,
 			MAX(load_max) AS load_max,
 			MAX(mem_used_max) AS mem_max
 		FROM norm
-		GROUP BY seg, (eff_ts / ?) * ?
-		ORDER BY point_ts ASC`, to, machineID, from, to, machineID, from, to, bucketStep, bucketStep)
+		GROUP BY seg, (row_min / ?) * ?
+		ORDER BY point_ts ASC`,
+		machineID, from, to,
+		machineID, from-metricsTenMinStep, to,
+		from, to,
+		bucketStep, bucketStep)
 	if err != nil {
 		return nil, err
 	}

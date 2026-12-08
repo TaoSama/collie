@@ -135,10 +135,23 @@
 .mon-gap-marker {
   position: absolute; transform: translate(-50%, -50%);
   pointer-events: auto;
-  min-width: 24px; min-height: 20px; padding: 0;
+  display: grid; place-items: center;
+  width: 24px; height: 20px; min-width: 24px; min-height: 20px; padding: 0;
   border: 0; background: transparent; border-radius: 6px; cursor: pointer;
 }
 .mon-gap-marker:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
+.mon-gap-marker-dot {
+  width: 7px; height: 7px; border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--fg-3); border: 1.5px solid var(--bg);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg-3) 35%, transparent);
+  transition: transform .12s, background-color .12s;
+}
+.mon-gap-marker:hover .mon-gap-marker-dot { background: var(--fg); transform: rotate(45deg) scale(1.2); }
+.mon-gap-marker[data-gap-kind="offline"] .mon-gap-marker-dot {
+  background: var(--bg);
+  border-color: var(--fg-2);
+}
 .mon-bb-marker-dot {
   width: 10px; height: 10px; border-radius: 50%;
   background: var(--attn); border: 2px solid var(--bg);
@@ -268,7 +281,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mon-bb-marker-dot { transition: none; }
+  .mon-bb-marker-dot, .mon-gap-marker-dot { transition: none; }
 }
 
 /* Mobile single-column layout (matches docs/pitfall/mobile.md; all primary targets >= 44x44 CSS px) */
@@ -293,7 +306,7 @@
   .mon-chart { border-right: 0; padding: 10px 12px; }
   .mon-chart:nth-last-child(2) { border-bottom: var(--bw) solid var(--line); }
   .mon-svg { height: 126px; }
-  .mon-bb-marker, .mon-gap-marker { min-width: 44px; min-height: 44px; }
+  .mon-bb-marker, .mon-gap-marker { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .mon-cluster-item { min-height: 44px; }
   .mon-cluster-close { min-width: 44px; min-height: 44px; }
   .mon-empty-acts .btn { min-height: 44px; min-width: 112px; }
