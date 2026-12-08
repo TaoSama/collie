@@ -3,6 +3,7 @@ package io.github.taosama.collie.data
 import io.github.taosama.collie.notification.summarizeTaskGroups
 import io.github.taosama.collie.sync.CachedSnapshot
 import io.github.taosama.collie.sync.Feed
+import io.github.taosama.collie.sync.Sample
 import io.github.taosama.collie.sync.applyChanges
 import io.github.taosama.collie.sync.project
 import org.json.JSONObject
@@ -419,5 +420,75 @@ class TaskSortTest {
         assertEquals(listOf("tasks/newer.md", "tasks/worker.md"), newSessionDash.tasks.map { it.path })
         assertEquals("work", newSessionDash.tasks.first { it.path == "tasks/worker.md" }.status)
         assertEquals(emptyList<String>(), newSessionDash.blocked.map { it.id })
+    }
+
+    @Test
+    fun legacyRestoredSuperCacheWithoutObservedWorkersKeepsStateOnFirstSameValueResync() {
+        val memory = JSONObject(
+            """
+            {
+              "files": [
+                {"name": "tasks/worker.md", "text": "# Worker\n- w-run"},
+                {"name": "tasks/newer.md", "text": "# Newer"}
+              ],
+              "followup": {
+                "tasks/worker.md": {"status": "active", "worker": "w-run", "worker_created": "2026-12-08T09:00:00Z", "created_at": "2026-12-08T09:00:00Z"},
+                "tasks/newer.md": {"status": "active", "created_at": "2026-12-08T10:00:00Z"}
+              }
+            }
+            """.trimIndent(),
+        )
+        fun rawSuper(status: String, quietAsk: Boolean = false) = JSONObject(
+            """
+            {
+              "pending": [],
+              "workers": [
+                {"name": "w-run", "pane_id": "p:1", "session": "s1", "status": "$status", "quiet_ask": $quietAsk, "created_at": "2026-12-08T09:00:00Z", "ended": false}
+              ]
+            }
+            """.trimIndent(),
+        )
+        fun rawState(status: String) = JSONObject(
+            """
+            {"ok": true, "agents": [{"pane_id": "p:1", "name": "w-run", "session": "s1", "status": "$status", "quiet_ask": false, "machine": ""}]}
+            """.trimIndent(),
+        )
+        val t1 = Instant.parse("2026-12-08T12:00:01Z")
+        val t2 = Instant.parse("2026-12-08T12:00:02Z")
+        val t3 = Instant.parse("2026-12-08T12:00:03Z")
+        fun restored(superStatus: String, stateStatus: String) = CachedSnapshot(
+            feeds = mapOf(
+                Feed.TASKS to Sample(memory, t1),
+                Feed.SUPER to Sample(rawSuper(superStatus), t1),
+                Feed.STATE to Sample(rawState(stateStatus), t2),
+            ),
+            goodState = rawState(stateStatus),
+            goodStateAt = t2,
+        )
+
+        // Forward: legacy SUPER(blocked@t1) + STATE(working@t2), then first SUPER-only resync(blocked@t3).
+        val forward = restored("blocked", "working")
+            .applyChanges(mapOf(Feed.SUPER to rawSuper("blocked")), emptySet(), t3)
+        val forwardDash = forward.project(now)
+        assertEquals(listOf("tasks/newer.md", "tasks/worker.md"), forwardDash.tasks.map { it.path })
+        assertEquals("work", forwardDash.tasks.first { it.path == "tasks/worker.md" }.status)
+        assertEquals(emptyList<String>(), forwardDash.blocked.map { it.id })
+        assertEquals(0, forward.goodState!!.getJSONObject("observed_dialogs").length())
+
+        // Reverse: legacy SUPER(working@t1) + STATE(blocked@t2), then first SUPER-only resync(working@t3).
+        val reverse = restored("working", "blocked")
+            .applyChanges(mapOf(Feed.SUPER to rawSuper("working")), emptySet(), t3)
+        val reverseDash = reverse.project(now)
+        assertEquals(listOf("tasks/worker.md", "tasks/newer.md"), reverseDash.tasks.map { it.path })
+        assertEquals("wait", reverseDash.tasks.first { it.path == "tasks/worker.md" }.status)
+        assertEquals(listOf("p:1"), reverseDash.blocked.map { it.id })
+
+        // First SUPER-only resync after legacy restore that actually changes status still advances observation time.
+        val changedDash = restored("blocked", "blocked")
+            .applyChanges(mapOf(Feed.SUPER to rawSuper("working")), emptySet(), t3)
+            .project(now)
+        assertEquals(listOf("tasks/newer.md", "tasks/worker.md"), changedDash.tasks.map { it.path })
+        assertEquals("work", changedDash.tasks.first { it.path == "tasks/worker.md" }.status)
+        assertEquals(emptyList<String>(), changedDash.blocked.map { it.id })
     }
 }

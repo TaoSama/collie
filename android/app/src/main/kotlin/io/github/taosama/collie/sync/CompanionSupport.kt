@@ -31,10 +31,10 @@ internal fun CachedSnapshot.applyChanges(
     at: Instant,
 ): CachedSnapshot {
     val nextFeeds = feeds.toMutableMap()
-    val previousSuper = feeds[Feed.SUPER]?.payload
+    val previousSuper = feeds[Feed.SUPER]
     changes.forEach { (feed, payload) ->
         val value = if (feed == Feed.SUPER) {
-            observeSuperWorkers(discardSettled(payload, settled), previousSuper, at)
+            observeSuperWorkers(discardSettled(payload, settled), previousSuper?.payload, at, previousSuper?.receivedAt)
         } else {
             payload
         }

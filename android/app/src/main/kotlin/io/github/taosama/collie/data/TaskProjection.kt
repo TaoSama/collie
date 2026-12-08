@@ -40,8 +40,17 @@ internal fun observeSuperWorkers(
     superView: JSONObject,
     previousSuper: JSONObject?,
     observedAt: Instant,
+    previousSuperAt: Instant? = null,
 ): JSONObject {
     val previous = previousSuper?.optJSONObject("observed_workers")
+    val legacyPrevious = if (previous == null && previousSuper != null && previousSuperAt != null) {
+        previousSuper.objects("workers")
+            .filterNot { it.optBoolean("ended") }
+            .filter { it.string("name").isNotBlank() && it.string("status").isNotBlank() }
+            .associateBy(::workerStatusKey)
+    } else {
+        emptyMap()
+    }
     val observed = JSONObject()
     for (item in superView.objects("workers")) {
         if (item.optBoolean("ended")) continue
@@ -51,10 +60,14 @@ internal fun observeSuperWorkers(
         val key = workerStatusKey(item)
         val quietAsk = item.optBoolean("quiet_ask")
         val prior = previous?.optJSONObject(key)
-        val unchanged = prior != null &&
-            prior.string("status") == status &&
-            prior.optBoolean("quiet_ask") == quietAsk
-        val at = prior.instant("at").takeIf { unchanged } ?: observedAt
+        val at = when {
+            prior != null -> prior.instant("at").takeIf {
+                prior.string("status") == status && prior.optBoolean("quiet_ask") == quietAsk
+            } ?: observedAt
+            else -> legacyPrevious[key]?.takeIf {
+                it.string("status") == status && it.optBoolean("quiet_ask") == quietAsk
+            }?.let { previousSuperAt } ?: observedAt
+        }
         observed.put(
             key,
             JSONObject()
