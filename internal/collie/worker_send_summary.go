@@ -9,6 +9,16 @@ import (
 
 const routerSendFailSummaryWindow = 30 * time.Minute
 
+type routerSendFailBook struct {
+	byTarget map[string]*routerSendFailSummary
+	updated  []lateSummaryRef
+}
+
+type lateSummaryRef struct {
+	entryID string
+	at      time.Time
+}
+
 type routerSendFailSummary struct {
 	entryID string
 	thread  string
@@ -98,8 +108,8 @@ func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, fai
 	}
 
 	windowStart := max(0, len(sp.st.Entries)-superSnapshotEntries)
-	if sp.routerSendFails != nil {
-		if cur := sp.routerSendFails[target]; cur != nil && cur.thread == thread && now.Sub(cur.at) <= routerSendFailSummaryWindow {
+	if sp.routerSendFails.byTarget != nil {
+		if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.thread == thread && now.Sub(cur.at) <= routerSendFailSummaryWindow {
 			if existing, idx := sp.entryLocked(cur.entryID); existing != nil && !existing.Removed && idx >= windowStart {
 				nextItems := append(slices.Clone(cur.items), added...)
 				row := *existing
@@ -134,10 +144,10 @@ func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, fai
 		notice.TriggerID = latestTracked.ID
 	}
 	return notice.ID, notice, nil, func() {
-		if sp.routerSendFails == nil {
-			sp.routerSendFails = map[string]*routerSendFailSummary{}
+		if sp.routerSendFails.byTarget == nil {
+			sp.routerSendFails.byTarget = map[string]*routerSendFailSummary{}
 		}
-		sp.routerSendFails[target] = &routerSendFailSummary{
+		sp.routerSendFails.byTarget[target] = &routerSendFailSummary{
 			entryID: notice.ID,
 			thread:  thread,
 			items:   added,
@@ -147,9 +157,76 @@ func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, fai
 }
 
 func (sp *Super) clearRouterSendFailSummaryLocked(target string) {
-	if sp.routerSendFails != nil {
-		delete(sp.routerSendFails, target)
+	if sp.routerSendFails.byTarget != nil {
+		delete(sp.routerSendFails.byTarget, target)
 	}
+}
+
+func (sp *Super) clearRouterSendFailSummaryForLocked(target, summaryID string) {
+	if sp.routerSendFails.byTarget != nil {
+		if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
+			delete(sp.routerSendFails.byTarget, target)
+		}
+	}
+}
+
+func (sp *Super) rememberLateSummaryLocked(summaryID string, now time.Time) {
+	if summaryID == "" {
+		return
+	}
+	sp.routerSendFails.updated = slices.DeleteFunc(sp.routerSendFails.updated, func(ref lateSummaryRef) bool {
+		return ref.entryID == summaryID
+	})
+	sp.routerSendFails.updated = append(sp.routerSendFails.updated, lateSummaryRef{entryID: summaryID, at: now})
+	if len(sp.routerSendFails.updated) > superSnapshotEntries {
+		sp.routerSendFails.updated = sp.routerSendFails.updated[1:]
+	}
+}
+
+func (sp *Super) hydrateSummaryEntryLocked(e *Entry, machines map[string]receiptMachine) *Entry {
+	row := cloneEntry(e)
+	if row.Removed {
+		return row
+	}
+	ids := make(map[string]*Trigger, len(row.FailedItems)+1)
+	if row.TriggerID != "" {
+		if t, err := sp.deliveryTriggerLocked(row.TriggerID); err == nil && t != nil {
+			ids[t.ID] = t
+			if t.Receipt != nil {
+				row.Receipt = sp.receiptViewLocked(t, machines)
+			}
+		}
+	}
+	for _, it := range row.FailedItems {
+		if it.TriggerID != "" && ids[it.TriggerID] == nil {
+			if t, err := sp.deliveryTriggerLocked(it.TriggerID); err == nil && t != nil {
+				ids[t.ID] = t
+			}
+		}
+	}
+	sp.hydrateFailedItemsLocked(row, ids, nil, machines)
+	return row
+}
+
+// lateSummaryViewsLocked returns recently modified summary rows so browsers
+// viewing scrolled-out history update cached text, trigger_id, and failed_items.
+func (sp *Super) lateSummaryViewsLocked(now time.Time, machines map[string]receiptMachine) map[string]*Entry {
+	sp.routerSendFails.updated = slices.DeleteFunc(sp.routerSendFails.updated, func(ref lateSummaryRef) bool {
+		return now.Sub(ref.at) > receiptReconcileFor
+	})
+	if len(sp.routerSendFails.updated) == 0 {
+		return nil
+	}
+	views := make(map[string]*Entry, len(sp.routerSendFails.updated))
+	for _, ref := range sp.routerSendFails.updated {
+		if e, _ := sp.entryLocked(ref.entryID); e != nil {
+			views[ref.entryID] = sp.hydrateSummaryEntryLocked(e, machines)
+		}
+	}
+	if len(views) == 0 {
+		return nil
+	}
+	return views
 }
 
 // hydrateFailedItemsLocked populates live receipt views on every covered failed
@@ -308,8 +385,9 @@ func (sp *Super) pickRemainingSummaryTriggerLocked(items []failedDeliveryItem) s
 
 // prepareSummaryRemoveItemLocked builds an updated summary entry after one
 // covered trigger is resent or late-confirmed, advancing TriggerID to the next
-// remaining failed item (or fallbackTriggerID once none remain).
-func (sp *Super) prepareSummaryRemoveItemLocked(summaryID, removedTriggerID, fallbackTriggerID, target string) (*Entry, func()) {
+// remaining failed item (or retiring the failure summary when late confirmation
+// clears the last remaining item).
+func (sp *Super) prepareSummaryRemoveItemLocked(summaryID, removedTriggerID, fallbackTriggerID, target string, lateConfirm bool) (*Entry, func()) {
 	if summaryID == "" {
 		return nil, nil
 	}
@@ -333,18 +411,26 @@ func (sp *Super) prepareSummaryRemoveItemLocked(summaryID, removedTriggerID, fal
 		row.Text = formatRouterSendFailSummary(target, remaining)
 	} else {
 		row.TriggerID = fallbackTriggerID
+		if lateConfirm {
+			row.Removed = true
+			row.Tone = "info"
+			row.Text = fmt.Sprintf("发往 %s 的消息已确认送进会话", target)
+		}
 	}
 	commit := func() {
 		if idx >= 0 {
 			sp.st.Entries[idx] = &row
 		}
-		if len(remaining) == 0 {
-			sp.clearRouterSendFailSummaryLocked(target)
-		} else if sp.routerSendFails != nil {
-			if cur := sp.routerSendFails[target]; cur != nil && cur.entryID == summaryID {
-				cur.items = slices.Clone(remaining)
+		if sp.routerSendFails.byTarget != nil {
+			if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
+				if len(remaining) == 0 {
+					delete(sp.routerSendFails.byTarget, target)
+				} else {
+					cur.items = slices.Clone(remaining)
+				}
 			}
 		}
+		sp.rememberLateSummaryLocked(summaryID, time.Now())
 	}
 	return &row, commit
 }
@@ -353,7 +439,7 @@ func (sp *Super) summaryRowsForLateConfirmLocked(t *Trigger, late bool) ([]*Entr
 	if !late || t == nil || t.Receipt == nil || t.Receipt.SummaryEntryID == "" {
 		return nil, nil
 	}
-	row, commit := sp.prepareSummaryRemoveItemLocked(t.Receipt.SummaryEntryID, t.ID, t.ID, t.Receipt.Target)
+	row, commit := sp.prepareSummaryRemoveItemLocked(t.Receipt.SummaryEntryID, t.ID, t.ID, t.Receipt.Target, true)
 	if row == nil {
 		return nil, nil
 	}
@@ -364,7 +450,7 @@ func (sp *Super) summaryRowsForLateConfirmLocked(t *Trigger, late bool) ([]*Entr
 // summary and advances TriggerID to the next remaining failed item (or points
 // to the retried trigger once every covered item has been resent).
 func (sp *Super) updateSummaryAfterItemRetryLocked(summaryID, retriedTriggerID, nextTriggerID, target string) {
-	row, commit := sp.prepareSummaryRemoveItemLocked(summaryID, retriedTriggerID, nextTriggerID, target)
+	row, commit := sp.prepareSummaryRemoveItemLocked(summaryID, retriedTriggerID, nextTriggerID, target, false)
 	if row == nil {
 		return
 	}

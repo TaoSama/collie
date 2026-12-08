@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"slices"
@@ -341,5 +342,145 @@ func TestReviewR3P1LateConfirmUpdatesSummaryAndActionableItem(t *testing.T) {
 	sp.mu.Unlock()
 	if updatedSum == nil || len(updatedSum.FailedItems) != 0 {
 		t.Fatalf("expected summary FailedItems empty after resending t1, got %+v", updatedSum)
+	}
+}
+
+// Review edge-p1 r1 P1 #1: when the last remaining covered item in a failure
+// summary receives late confirmation, the summary is retired (Removed=true,
+// non-error tone, non-failure text) both in memory and after reloading SQLite.
+func TestReviewEdgeP1R1LastLateConfirmRetiresSummaryInMemoryAndSQLite(t *testing.T) {
+	_, sp, pane := simAgent(t)
+	origConfirm, origWaits := promptConfirmWait, routerSendRetryWaits
+	promptConfirmWait = 120 * time.Millisecond
+	routerSendRetryWaits = nil
+	t.Cleanup(func() {
+		promptConfirmWait = origConfirm
+		routerSendRetryWaits = origWaits
+	})
+
+	now := time.Now().Add(-time.Hour)
+	sp.nowFn = func() time.Time { return now }
+	sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", Kind: "agy", Thread: mainThread, PaneID: "wA:p1", CreatedAt: now}
+	live := map[string]liveAgent{"worker-1": {Pane: "wA:p1", Kind: "agy", Status: "idle"}}
+
+	failSend := func(text string) *Trigger {
+		rec := httptest.NewRecorder()
+		sp.s.superSend(rec, httptest.NewRequest("POST", "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"`+text+`"}`)))
+		tr := sp.st.Triggers[len(sp.st.Triggers)-1]
+		pane.dropPrompts = 1
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+		now = tr.Deliveries["worker-1"].ReadBack.Until
+		sp.reconcilePendingReceipts(context.Background(), now, live, nil)
+		now = now.Add(time.Second)
+		return tr
+	}
+
+	t1 := failSend("第一条合并失败")
+	t2 := failSend("第二条合并失败")
+	sumID := t2.Receipt.SummaryEntryID
+
+	sp.mu.Lock()
+	sp.confirmReferencedReceiptLocked("#"+t2.ID, "worker-1", "wA:p1", now)
+	sp.confirmReferencedReceiptLocked("#"+t1.ID, "worker-1", "wA:p1", now.Add(time.Second))
+	memSum, _ := sp.entryLocked(sumID)
+	sp.mu.Unlock()
+
+	if t1.Receipt.State != "in_session" || t2.Receipt.State != "in_session" {
+		t.Fatalf("expected both triggers in_session, got t1=%+v t2=%+v", t1.Receipt, t2.Receipt)
+	}
+	if memSum == nil || !memSum.Removed || memSum.Tone == "error" || len(memSum.FailedItems) != 0 || strings.Contains(memSum.Text, "没能把消息送进") {
+		t.Fatalf("in-memory summary still shows failure after last late confirm: %+v", memSum)
+	}
+	if countErrorEntries(sp) != 0 {
+		t.Fatalf("expected 0 active error entries, got %d", countErrorEntries(sp))
+	}
+
+	var raw string
+	if err := sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, sumID).Scan(&raw); err != nil {
+		t.Fatalf("reload summary %s from sqlite: %v", sumID, err)
+	}
+	var dbSum Entry
+	if err := json.Unmarshal([]byte(raw), &dbSum); err != nil {
+		t.Fatalf("unmarshal sqlite summary: %v", err)
+	}
+	if !dbSum.Removed || dbSum.Tone == "error" || len(dbSum.FailedItems) != 0 || strings.Contains(dbSum.Text, "没能把消息送进") {
+		t.Fatalf("sqlite summary still shows failure after last late confirm: %+v", dbSum)
+	}
+}
+
+// Review edge-p1 r1 P1 #2 & #3: late-confirming items in a scrolled-out old
+// summary publishes updated historical summary rows in LateSummaries and never
+// clears a newer in-window summary's coalescing cache for the same worker.
+func TestReviewEdgeP1R1HistoricalSummarySyncAndNewCoalesceWindow(t *testing.T) {
+	_, sp, pane := simAgent(t)
+	origConfirm, origWaits := promptConfirmWait, routerSendRetryWaits
+	promptConfirmWait = 120 * time.Millisecond
+	routerSendRetryWaits = nil
+	t.Cleanup(func() {
+		promptConfirmWait = origConfirm
+		routerSendRetryWaits = origWaits
+	})
+
+	now := time.Now().Add(-time.Hour)
+	sp.nowFn = func() time.Time { return now }
+	sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", Kind: "agy", Thread: mainThread, PaneID: "wA:p1", CreatedAt: now}
+	live := map[string]liveAgent{"worker-1": {Pane: "wA:p1", Kind: "agy", Status: "idle"}}
+
+	failSend := func(text string) *Trigger {
+		rec := httptest.NewRecorder()
+		sp.s.superSend(rec, httptest.NewRequest("POST", "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"`+text+`"}`)))
+		tr := sp.st.Triggers[len(sp.st.Triggers)-1]
+		pane.dropPrompts = 1
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+		now = tr.Deliveries["worker-1"].ReadBack.Until
+		sp.reconcilePendingReceipts(context.Background(), now, live, nil)
+		now = now.Add(time.Second)
+		return tr
+	}
+
+	old1 := failSend("旧摘要首条")
+	old2 := failSend("旧摘要次条")
+	oldSumID := old2.Receipt.SummaryEntryID
+
+	// Push oldSumID out of the 200-entry live snapshot window.
+	sp.mu.Lock()
+	for i := 0; i < superSnapshotEntries+5; i++ {
+		now = now.Add(time.Second)
+		sp.addEntryLocked("collie", mainThread, fmt.Sprintf("pad %d", i), "", "")
+	}
+	sp.mu.Unlock()
+
+	new1 := failSend("新窗口首条")
+	newSumID := new1.Receipt.SummaryEntryID
+	if newSumID == "" || newSumID == oldSumID {
+		t.Fatalf("expected distinct new summary after old scrolled out: old=%s new=%s", oldSumID, newSumID)
+	}
+
+	// Late-confirm old2 -> snapshot LateSummaries publishes oldSumID trimmed to old1.
+	sp.mu.Lock()
+	sp.confirmReferencedReceiptLocked("#"+old2.ID, "worker-1", "wA:p1", now)
+	sp.mu.Unlock()
+
+	view := sp.s.superState(context.Background())
+	lateOld := view.LateSummaries[oldSumID]
+	if lateOld == nil || lateOld.Removed || lateOld.TriggerID != old1.ID || len(lateOld.FailedItems) != 1 ||
+		lateOld.FailedItems[0].TriggerID != old1.ID || lateOld.Receipt == nil || lateOld.Receipt.State != "unknown" || !lateOld.Receipt.Retry {
+		t.Fatalf("LateSummaries missing updated historical summary %s: %+v", oldSumID, lateOld)
+	}
+
+	// Late-confirm old1 (last item of oldSumID) -> retires oldSumID without clearing newSumID's window.
+	sp.mu.Lock()
+	sp.confirmReferencedReceiptLocked("#"+old1.ID, "worker-1", "wA:p1", now.Add(time.Second))
+	sp.mu.Unlock()
+
+	view2 := sp.s.superState(context.Background())
+	if retired := view2.LateSummaries[oldSumID]; retired == nil || !retired.Removed {
+		t.Fatalf("expected retired historical summary in LateSummaries, got %+v", retired)
+	}
+
+	// Next failure for the same worker MUST still coalesce into newSumID.
+	new2 := failSend("新窗口次条")
+	if new2.Receipt.SummaryEntryID != newSumID {
+		t.Fatalf("confirming old summary cleared new summary window: got %s, want %s", new2.Receipt.SummaryEntryID, newSumID)
 	}
 }

@@ -27,6 +27,7 @@ function makeDialog() {
     dataset: {},
     showModal() { this.open = true; },
     close() { this.open = false; },
+    addEventListener() {},
     querySelector(sel) {
       if (sel === "h3") return h3;
       if (sel === ".sheet-body") return body;
@@ -236,4 +237,131 @@ test("app-main-chat-receipts forwards data-receipt-trigger as trigger_id in POST
   assert.equal(apiCalls.length, 1);
   assert.equal(apiCalls[0].url, "/api/super/receipts");
   assert.deepEqual(JSON.parse(JSON.stringify(apiCalls[0].body)), { action: "resend", ids: ["e10"], trigger_id: "t1" });
+});
+
+function loadHistoryAndReceiptsHarness(initialEntries, detached) {
+  const receipts = loadDeliveryReceipts();
+  const dialog = makeDialog();
+  const sup = { entries: [], quiet_chat: false, offline_receipts: [] };
+  const regs = [];
+  const ctx = {
+    window: {},
+    globalThis: {},
+    document: { addEventListener() {} },
+    location: { hash: "" },
+    collieDeliveryReceipts: receipts,
+    collieChatUnread: { atOrAfter: () => false },
+    collieApp: { register(gen) { regs.push(gen); } },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(fs.readFileSync(path.join(webDir, "app-main-chat-pagination.js"), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(webDir, "app-main-chat-receipts.js"), "utf8"), ctx);
+
+  const noopEl = { addEventListener() {} };
+  const shared = {
+    $(sel) { return sel === "#receipt-dialog" ? dialog : noopEl; },
+    sup,
+    pendingSays: [],
+    view: "collie",
+    readPlacement: "live",
+    ROUTER: "collie",
+    esc,
+    hhmm: () => "10:00",
+    paneOf: () => "wA:p1",
+    find: () => ({ pane_id: "wA:p1" }),
+    routerHist: () => null,
+    workerHist: () => null,
+    renderSuper() {},
+  };
+  const iters = [];
+  for (const gen of regs) {
+    const iter = gen(shared);
+    const desc = Object.getOwnPropertyDescriptors(iter.next().value);
+    Object.defineProperties(shared, desc);
+    iters.push(iter);
+  }
+  for (const iter of iters) iter.next();
+  if (detached) {
+    shared.api = async () => ({ entries: initialEntries, more: false, newer: true, before: "e1", after: "e10" });
+    return { exports: shared, shared, sup, dialog, receipts, init: () => shared.loadAround(initialEntries[0].id, () => true) };
+  }
+  shared.older = initialEntries;
+  return { exports: shared, shared, sup, dialog, receipts, init: async () => {} };
+}
+
+test("historical summary updates via late_summaries, refreshes open detail, and closes when retired", async () => {
+  const histSummary = {
+    id: "e10",
+    role: "event",
+    tone: "error",
+    at: "2026-12-08T10:00:00Z",
+    trigger_id: "t902",
+    text: "没能把消息送进 worker-1 的终端（共 2 条）\n- #t901「首条」\n- #t902「次条」",
+    receipt: { trigger_id: "t902", entry_id: "e902", state: "unknown", target: "worker-1", pane_id: "wA:p1", retry: true },
+    failed_items: [
+      { entry_id: "e901", trigger_id: "t901", preview: "首条", receipt: { trigger_id: "t901", state: "unknown", retry: true } },
+      { entry_id: "e902", trigger_id: "t902", preview: "次条", receipt: { trigger_id: "t902", state: "unknown", retry: true } },
+    ],
+  };
+  const h = loadHistoryAndReceiptsHarness([histSummary], false);
+  await h.init();
+  h.receipts.detail(h.dialog, histSummary, esc, () => "10:00:00", "#/p/wA%3Ap1", false);
+  h.dialog.dataset.entry = "e10";
+  h.dialog.dataset.signature = "initial";
+  assert.match(h.dialog.body.innerHTML, /data-receipt-trigger="t902"/);
+
+  // SSE delivers updated summary row in late_summaries after t902 late-confirms.
+  h.sup.late_summaries = {
+    e10: {
+      ...histSummary,
+      trigger_id: "t901",
+      text: "没能把消息送进 worker-1 的终端（#t901）「首条」",
+      receipt: { trigger_id: "t901", entry_id: "e901", state: "unknown", target: "worker-1", pane_id: "wA:p1", retry: true },
+      failed_items: [
+        { entry_id: "e901", trigger_id: "t901", preview: "首条", receipt: { trigger_id: "t901", state: "unknown", retry: true } },
+      ],
+    },
+  };
+  const entries = h.exports.chatEntries();
+  h.exports.refreshReceiptDetail(entries);
+  assert.doesNotMatch(h.dialog.body.innerHTML, /t902/, "confirmed t902 must be removed from open historical detail");
+  assert.match(h.dialog.foot.innerHTML, /data-receipt-trigger="t901"/);
+
+  // SSE retires summary when last item t901 also confirms -> dialog closes cleanly.
+  h.sup.late_summaries = {
+    e10: { ...histSummary, removed: true, tone: "info", text: "发往 worker-1 的消息已确认送进会话", failed_items: [] },
+  };
+  h.exports.refreshReceiptDetail(h.exports.chatEntries());
+  assert.equal(h.dialog.open, false);
+});
+
+test("historical summary also drops confirmed item from open detail when SSE carries only late_receipts", async () => {
+  const histSummary = {
+    id: "e10",
+    role: "event",
+    tone: "error",
+    at: "2026-12-08T10:00:00Z",
+    trigger_id: "t902",
+    text: "没能把消息送进 worker-1 的终端（共 2 条）",
+    receipt: { trigger_id: "t902", entry_id: "e902", state: "unknown", target: "worker-1", pane_id: "wA:p1", retry: true },
+    failed_items: [
+      { entry_id: "e901", trigger_id: "t901", preview: "首条", receipt: { trigger_id: "t901", state: "unknown", retry: true } },
+      { entry_id: "e902", trigger_id: "t902", preview: "次条", receipt: { trigger_id: "t902", state: "unknown", retry: true } },
+    ],
+  };
+  const h = loadHistoryAndReceiptsHarness([histSummary], false);
+  await h.init();
+  h.receipts.detail(h.dialog, histSummary, esc, () => "10:00:00", "#/p/wA%3Ap1", false);
+  h.dialog.dataset.entry = "e10";
+  h.dialog.dataset.signature = "initial";
+
+  // Existing-protocol SSE with only late_receipts (no late_summaries).
+  h.sup.late_receipts = {
+    e902: { entry_id: "e902", trigger_id: "t902", state: "in_session", target: "worker-1", pane_id: "wA:p1", retry: false },
+  };
+  const entries = h.exports.chatEntries();
+  h.exports.refreshReceiptDetail(entries);
+  assert.doesNotMatch(h.dialog.body.innerHTML, /data-receipt-trigger="t902"/);
+  assert.match(h.dialog.foot.innerHTML, /data-receipt-trigger="t901"/);
 });
