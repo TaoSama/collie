@@ -108,16 +108,15 @@ class DocFeed:
         feed = decode(request.docFeed)
         messages = {mid: decode(msg) for mid, msg in request.docMessages.items()}
         # A read or metadata-only push may omit its entities.
-        if (request.status == 4 or not messages or not _has_source(feed) or
-                not _unread(feed) and (feed.get("newMessageCount") or 0) > 0):
+        incomplete_unread = len(_unread(feed)) < (feed.get("newMessageCount") or 0)
+        if request.status == 4 or not messages or not _has_source(feed) or incomplete_unread:
             feed_id = feed.get("id") or next((m.get("docFeedId") for m in messages.values() if m.get("docFeedId")), "")
             try:
                 feed, refreshed = self.refresh(client, feed_id, _known(feed, messages))
             except peer.Error as exc:
                 if exc.code != "missing":
                     raise
-                if (not (_has_source(feed) and messages and feed_id) or
-                        len(_unread(feed)) < (feed.get("newMessageCount") or 0)):
+                if not (_has_source(feed) and messages and feed_id) or incomplete_unread:
                     log.info("document feed disappeared during push")
                     return
                 if not feed.get("id"):

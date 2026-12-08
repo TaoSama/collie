@@ -252,6 +252,8 @@ class DocumentFeedTest(unittest.TestCase):
             ("no_source", build_push(source=False), ["docs.PullDocFeedsByIdsRequest"]),
             ("no_feed_id", build_push(feed_id=""), []),
             ("new_omitted_unread", build_push(status=1, new_count=1), ["docs.PullDocFeedsByIdsRequest"]),
+            ("new_partial_unread", build_push(status=1, mids=(MID, OTHER), unread=(OTHER,), new_count=2),
+             ["docs.PullDocFeedsByIdsRequest"]),
             ("read_omitted_unread", build_push(mids=(MID, OTHER), new_count=1), ["docs.PullDocFeedsByIdsRequest"]),
             ("read_partial_unread", build_push(mids=(MID, OTHER), unread=(OTHER,), new_count=2),
              ["docs.PullDocFeedsByIdsRequest"]),
@@ -265,8 +267,16 @@ class DocumentFeedTest(unittest.TestCase):
                 self.assertEqual([method for method, _ in backend.calls], want_calls)
                 self.assertTrue(all(rec.levelno == logging.INFO for rec in logs.records))
 
-        # Non-missing gateway errors still propagate rather than being swallowed.
+        # Partial unread NEW push hydrates full unread IDs when refresh succeeds.
         backend.feed_missing = False
+        backend.calls.clear()
+        got = []
+        backend.doc_feed.push(build_push(status=1, mids=(MID, OTHER), unread=(OTHER,), new_count=2), got.append)
+        self.assertEqual([method for method, _ in backend.calls], ["docs.PullDocFeedsByIdsRequest"])
+        self.assertEqual({item["doc"]["notice"]["id"]: item["doc"]["notice"]["unread"] for item in got},
+                         {MID: True, OTHER: True})
+
+        # Non-missing gateway errors still propagate rather than being swallowed.
         backend.gateway_failure = "docs.PullDocFeedsByIdsRequest"
         with self.assertRaises(peer.Error) as exc:
             backend.doc_feed.push(build_push(), lambda event: True)
