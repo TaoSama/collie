@@ -56,8 +56,101 @@ jobs:
             -scheme Duomu \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/sim-derived" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Build Duomu app and DuomuWidgets extension for iOS Device (arm64, unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project Duomu.xcodeproj \
+            -scheme Duomu \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Simulator UI and Dynamic Island smoke screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/ios-simulator-screenshots"
+          mkdir -p "$OUT_DIR"
+
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          preferred = ("iPhone 16 Pro", "iPhone 16", "iPhone 15 Pro", "iPhone 15")
+          candidates = []
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable"):
+                      candidates.append((d.get("name", ""), d.get("udid", "")))
+          for target in preferred:
+              for name, udid in candidates:
+                  if name == target:
+                      print(udid)
+                      sys.exit(0)
+          for name, udid in candidates:
+              if "iPhone" in name:
+                  print(udid)
+                  sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Using simulator UDID: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+          APP_PATH="$RUNNER_TEMP/sim-derived/Build/Products/Debug-iphonesimulator/Duomu.app"
+          test -d "$APP_PATH"
+          xcrun simctl install "$UDID" "$APP_PATH"
+          BUNDLE_ID="site.taoai.duomu"
+
+          # 1. Pairing screen (Light)
+          xcrun simctl ui "$UDID" appearance light
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --ui-light
+          sleep 3
+          xcrun simctl io "$UDID" screenshot "$OUT_DIR/01-pairing-light.png"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+
+          # 2. Demo Dashboard (Light)
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --ui-demo --ui-light
+          sleep 4
+          xcrun simctl io "$UDID" screenshot "$OUT_DIR/02-dashboard-demo-light.png"
+
+          # 3. Background app to inspect Dynamic Island Live Activity pill on Home Screen / Settings
+          xcrun simctl launch "$UDID" com.apple.Preferences
+          sleep 3
+          xcrun simctl io "$UDID" screenshot "$OUT_DIR/03-dynamic-island-compact.png"
+          xcrun simctl terminate "$UDID" com.apple.Preferences || true
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+
+          # 4. Demo Dashboard (Dark)
+          xcrun simctl ui "$UDID" appearance dark
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --ui-demo --ui-dark
+          sleep 4
+          xcrun simctl io "$UDID" screenshot "$OUT_DIR/04-dashboard-demo-dark.png"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+
+          # 5. Settings sheet (Light)
+          xcrun simctl ui "$UDID" appearance light
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --ui-settings --ui-light
+          sleep 4
+          xcrun simctl io "$UDID" screenshot "$OUT_DIR/05-settings-demo-light.png"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          xcrun simctl shutdown "$UDID" || true
+          ls -la "$OUT_DIR"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-simulator-screenshots
+          path: ${{ runner.temp }}/ios-simulator-screenshots/*.png
+          retention-days: 7
+          if-no-files-found: error
 
   testflight:
     if: >-

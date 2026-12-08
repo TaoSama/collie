@@ -62,13 +62,13 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
     }
 
     public func submitDecision(_ credentials: HubCredentials, id: String, choice: String?, reply: String?) async throws {
-        lock.lock()
-        defer { lock.unlock() }
-        resolvedIDs.insert(id)
-        if let reply {
-            customNotes[id] = reply
-        } else if let choice {
-            customNotes[id] = choice
+        lock.withLock {
+            resolvedIDs.insert(id)
+            if let reply {
+                customNotes[id] = reply
+            } else if let choice {
+                customNotes[id] = choice
+            }
         }
     }
 

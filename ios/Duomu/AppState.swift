@@ -89,7 +89,32 @@ final class AppState: ObservableObject {
         wireManagers()
         setupNotificationCenterObservers()
         startNetworkMonitor()
+        #if DEBUG
+        applyDebugLaunchArguments()
+        #endif
     }
+
+    #if DEBUG
+    private func applyDebugLaunchArguments() {
+        let args = Set(ProcessInfo.processInfo.arguments)
+        if args.contains("--ui-light") {
+            preferences.themeMode = .light
+        } else if args.contains("--ui-dark") {
+            preferences.themeMode = .dark
+        }
+        if args.contains("--ui-demo") || args.contains("--ui-settings") {
+            let openSettings = args.contains("--ui-settings")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.enterDemoMode()
+                self.toastMessage = nil
+                if openSettings {
+                    self.showSettings = true
+                }
+            }
+        }
+    }
+    #endif
 
     deinit {
         sseTask?.cancel()
@@ -399,12 +424,12 @@ final class AppState: ObservableObject {
                 return pending.first(where: { $0.id == id })
             },
             postDecision: { [weak self] act in
-                await MainActor.run { self?.decisionPhases[act.id] = .submitting }
+                await self?.markDecisionSubmitting(act.id)
                 try await transport.submitDecision(creds, id: act.id, choice: act.choice, reply: act.trimmedReply)
                 return true
             },
             isCurrent: { [weak self] in
-                MainActor.assumeIsolated { self?.sessionGeneration == gen }
+                await self?.isGenerationCurrent(gen) ?? false
             }
         )
 
@@ -582,6 +607,14 @@ final class AppState: ObservableObject {
                 self?.toastMessage = nil
             }
         }
+    }
+
+    private func markDecisionSubmitting(_ id: String) {
+        decisionPhases[id] = .submitting
+    }
+
+    private func isGenerationCurrent(_ generation: Int) -> Bool {
+        sessionGeneration == generation
     }
 
     private func persistPreferences() {
