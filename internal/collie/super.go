@@ -25,6 +25,7 @@ type Super struct {
 	dir string // ~/.config/collie
 
 	mu                    sync.Mutex
+	msgWriteMu            sync.Mutex
 	st                    *State
 	dirty                 bool
 	deletedTimers         []string
