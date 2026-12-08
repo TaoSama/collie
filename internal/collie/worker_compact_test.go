@@ -19,24 +19,27 @@ import (
 func fastWorkerCompactTimings(t *testing.T) {
 	t.Helper()
 	origCooldown := workerCompactCooldown
+	origPass := workerCompactPassTTL
 	origTimeout := workerCompactTimeout
 	origProbe := workerCompactProbeWait
+	origTickGrace := workerCompactTickProbeGrace
 	origSubmit := workerCompactSubmitWait
 	origPoll := workerCompactPoll
-	origGrace := workerCompactStartGrace
 	workerCompactCooldown = 5 * time.Minute
+	workerCompactPassTTL = 5 * time.Second
 	workerCompactTimeout = 3 * time.Second
 	workerCompactProbeWait = time.Second
+	workerCompactTickProbeGrace = 40 * time.Millisecond
 	workerCompactSubmitWait = 2 * time.Second
 	workerCompactPoll = 15 * time.Millisecond
-	workerCompactStartGrace = 80 * time.Millisecond
 	t.Cleanup(func() {
 		workerCompactCooldown = origCooldown
+		workerCompactPassTTL = origPass
 		workerCompactTimeout = origTimeout
 		workerCompactProbeWait = origProbe
+		workerCompactTickProbeGrace = origTickGrace
 		workerCompactSubmitWait = origSubmit
 		workerCompactPoll = origPoll
-		workerCompactStartGrace = origGrace
 	})
 }
 
@@ -128,6 +131,36 @@ func snapshotSaid(f *fakeHerdr, p *fakePane) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), p.said...)
+}
+
+func triggerStatus(sp *Super, tr *Trigger) string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return tr.Status
+}
+
+func waitTriggerStatus(t *testing.T, sp *Super, tr *Trigger, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if triggerStatus(sp, tr) == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("trigger %s status = %q, want %q within %s", tr.ID, triggerStatus(sp, tr), want, timeout)
+}
+
+func waitWorkerCompactIdle(t *testing.T, sp *Super, name string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !sp.workerCompactInFlight(name) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("worker %s auto-compact still active after %s", name, timeout)
 }
 
 func TestWorkerAutoCompactBelowThresholdSendsDirectly(t *testing.T) {
@@ -557,7 +590,7 @@ func TestWorkerAutoCompactSubmitFailureFallbackStillDelivers(t *testing.T) {
 	sp.mu.Lock()
 	hasFailEvent := false
 	for _, e := range sp.st.Entries {
-		if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩未成功") {
+		if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩未生效") {
 			hasFailEvent = true
 			break
 		}
@@ -620,11 +653,13 @@ func TestWorkerAutoCompactTickAsyncNonBlocking(t *testing.T) {
 	tr1 := queueWorkerSendTrigger(sp, "worker-1", "worker-1 payload")
 	tr2 := queueWorkerSendTrigger(sp, "worker-2", "worker-2 payload")
 
-	// First tick: worker-2 delivers immediately; worker-1 starts async compact
-	// WITHOUT blocking tick().
+	// First tick: returns immediately without blocking on worker-1's compact
+	// or worker-2's usage probe; worker-2 finishes delivery asynchronously right away.
+	tickCtx, cancelTick := context.WithCancel(t.Context())
+	defer cancelTick()
 	tickDone := make(chan struct{})
 	go func() {
-		sp.tick(context.Background())
+		sp.tick(tickCtx)
 		close(tickDone)
 	}()
 
@@ -635,13 +670,10 @@ func TestWorkerAutoCompactTickAsyncNonBlocking(t *testing.T) {
 		t.Fatal("tick() blocked on worker-1 auto-compact")
 	}
 
-	if tr2.Status != "delivered" {
+	waitTriggerStatus(t, sp, tr2, "delivered", 2*time.Second)
+	if got := triggerStatus(sp, tr1); got != "queued" {
 		close(releaseCompact)
-		t.Fatalf("worker-2 was not delivered immediately: status=%q", tr2.Status)
-	}
-	if tr1.Status != "queued" {
-		close(releaseCompact)
-		t.Fatalf("worker-1 trigger should stay queued during compact, got %q", tr1.Status)
+		t.Fatalf("worker-1 trigger should stay queued during compact, got %q", got)
 	}
 
 	select {
@@ -652,25 +684,16 @@ func TestWorkerAutoCompactTickAsyncNonBlocking(t *testing.T) {
 	}
 
 	// Second tick while compacting must not re-send /compact or drop tr1.
-	sp.tick(context.Background())
-	if countSaid(f, p1, workerCompactCommand) != 1 || tr1.Status != "queued" {
+	sp.tick(tickCtx)
+	if countSaid(f, p1, workerCompactCommand) != 1 || triggerStatus(sp, tr1) != "queued" {
 		close(releaseCompact)
-		t.Fatalf("tick during compact misbehaved: compact=%d status=%q", countSaid(f, p1, workerCompactCommand), tr1.Status)
+		t.Fatalf("tick during compact misbehaved: compact=%d status=%q", countSaid(f, p1, workerCompactCommand), triggerStatus(sp, tr1))
 	}
 
-	// Release compact and wait for routerWakeCh signal.
+	// Release compact and wait for async handoff + scheduler wake.
 	close(releaseCompact)
-	select {
-	case <-sp.routerWakeCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("completion of async auto-compact did not wake scheduler loop")
-	}
-
-	// Next tick delivers worker-1's original message immediately without re-compacting.
-	sp.tick(context.Background())
-	if tr1.Status != "delivered" {
-		t.Fatalf("worker-1 original message not delivered after compact: status=%q", tr1.Status)
-	}
+	waitTriggerStatus(t, sp, tr1, "delivered", 2*time.Second)
+	waitWorkerCompactIdle(t, sp, "worker-1", 2*time.Second)
 	said1 := snapshotSaid(f, p1)
 	if len(said1) != 2 || said1[0] != workerCompactCommand || !strings.Contains(said1[1], "worker-1 payload") {
 		t.Fatalf("worker-1 prompt sequence = %q, want [/compact, original]", said1)
@@ -747,6 +770,7 @@ func TestWorkerContextUsageRealTranscriptAndRemoteNode(t *testing.T) {
 		f, sp, p, w := setupCompactWorker(t, "claude")
 		home := t.TempDir()
 		sp.s.home = home
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 		sid := "11111111-2222-3333-4444-555555555555"
 		w.Session = sid
 		projDir := filepath.Join(home, ".claude", "projects", "-tmp-repo")
@@ -781,6 +805,7 @@ func TestWorkerContextUsageRealTranscriptAndRemoteNode(t *testing.T) {
 		f, sp, p, w := setupCompactWorker(t, "codex")
 		home := t.TempDir()
 		sp.s.home = home
+		t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 		sid := "22222222-3333-4444-5555-666666666666"
 		w.Session = sid
 		sessDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "08")
@@ -831,4 +856,364 @@ func TestWorkerContextUsageRealTranscriptAndRemoteNode(t *testing.T) {
 			t.Fatalf("remote worker context pct = %d, want 88 (%+v)", u.Pct(), u)
 		}
 	})
+}
+
+func TestWorkerAutoCompactTickTimeoutFallbackWithStaleCompactingFooter(t *testing.T) {
+	f, sp, p, _ := setupCompactWorker(t, "claude")
+	workerCompactTimeout = 180 * time.Millisecond
+	workerCompactPoll = 20 * time.Millisecond
+	sp.workerUsageFn = func(context.Context, string, string, string, string) ctxUsage {
+		return ctxUsage{Used: 180_000, Window: 200_000} // 90%
+	}
+
+	// Keep the Claude compacting footer permanently visible after `/compact`
+	// so `markCompacting` would keep marking the pane as `compacting` unless
+	// timeout fallback explicitly drives delivery through the read-back path.
+	installCompactHandler(f, p, func() {
+		p.status = "idle"
+		p.screen = compactingScreenFor("claude")
+		p.detection = compactingScreenFor("claude")
+		p.sim = false
+	})
+
+	tickCtx, cancelTick := context.WithCancel(t.Context())
+	defer cancelTick()
+
+	tr := queueWorkerSendTrigger(sp, "worker-1", "must deliver after tick compact timeout")
+	sp.tick(tickCtx)
+	waitWorkerCompactIdle(t, sp, "worker-1", 3*time.Second)
+
+	// Even if a subsequent tick runs while the stale compacting footer persists,
+	// the original event must be delivered rather than remaining stuck `queued`.
+	for i := 0; i < 3 && triggerStatus(sp, tr) != "delivered"; i++ {
+		sp.tick(tickCtx)
+	}
+	if got := triggerStatus(sp, tr); got != "delivered" {
+		t.Fatalf("trigger stuck after compact timeout with stale footer: status=%q prompts=%q", got, snapshotSaid(f, p))
+	}
+	said := snapshotSaid(f, p)
+	if len(said) != 2 || said[0] != workerCompactCommand || !strings.Contains(said[1], "must deliver after tick compact timeout") {
+		t.Fatalf("expected [/compact, original], got %q", said)
+	}
+}
+
+func TestWorkerAutoCompactTickPreflightReadFailureFallsBack(t *testing.T) {
+	f, sp, p, _ := setupCompactWorker(t, "claude")
+	sp.workerUsageFn = func(context.Context, string, string, string, string) ctxUsage {
+		return ctxUsage{Used: 180_000, Window: 200_000} // 90%
+	}
+	// Simulate persistent `agent.get` failures during compact preflight while
+	// `agent.prompt` remains able to submit the original message.
+	f.mu.Lock()
+	f.agentGetError = &HerdrError{Code: "agent_get_failed", Message: "transient read error"}
+	f.mu.Unlock()
+
+	tickCtx, cancelTick := context.WithCancel(t.Context())
+	defer cancelTick()
+
+	tr := queueWorkerSendTrigger(sp, "worker-1", "deliver despite preflight agent.get failure")
+	sp.tick(tickCtx)
+	waitWorkerCompactIdle(t, sp, "worker-1", 3*time.Second)
+
+	for i := 0; i < 3 && triggerStatus(sp, tr) != "delivered"; i++ {
+		sp.tick(tickCtx)
+	}
+	if got := triggerStatus(sp, tr); got != "delivered" {
+		t.Fatalf("trigger stuck after preflight agent.get failure: status=%q prompts=%q", got, snapshotSaid(f, p))
+	}
+	said := snapshotSaid(f, p)
+	if countSaid(f, p, workerCompactCommand) != 0 {
+		t.Fatalf("must not send /compact when preflight unreadable: %q", said)
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "deliver despite preflight agent.get failure") {
+		t.Fatalf("expected direct fallback delivery of original message, got %q", said)
+	}
+}
+
+func TestWorkerAutoCompactDoesNotSettleWithoutEvidence(t *testing.T) {
+	t.Run("no-evidence-waits-until-timeout-not-completed", func(t *testing.T) {
+		f, sp, p, w := setupCompactWorker(t, "claude")
+		workerCompactTimeout = 180 * time.Millisecond
+		workerCompactPoll = 20 * time.Millisecond
+		sp.workerUsageFn = func(context.Context, string, string, string, string) ctxUsage {
+			return ctxUsage{Used: 180_000, Window: 200_000} // 90%
+		}
+
+		// Accept `/compact` quietly while staying idle with CompletionSeq=0
+		// and NO compact completion notice on screen.
+		installCompactHandler(f, p, func() {
+			p.status = "idle"
+		})
+
+		tr := queueWorkerSendTrigger(sp, "worker-1", "no false completion without evidence")
+		start := time.Now()
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+		elapsed := time.Since(start)
+
+		if elapsed < 150*time.Millisecond {
+			t.Fatalf("settled prematurely in %s without CompletionSeq or compact completion notice", elapsed)
+		}
+		if tr.Status != "delivered" {
+			t.Fatalf("original trigger status = %q, want delivered via timeout fallback", tr.Status)
+		}
+		sp.mu.Lock()
+		compSeq := w.CompletionSeq
+		hasTimeout := false
+		for _, e := range sp.st.Entries {
+			if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩超时") {
+				hasTimeout = true
+				break
+			}
+		}
+		sp.mu.Unlock()
+		if compSeq != 0 {
+			t.Fatalf("worker CompletionSeq = %d, want 0 when no completion occurred", compSeq)
+		}
+		if !hasTimeout {
+			t.Fatal("expected timeout fallback event when no completion evidence arrived")
+		}
+	})
+
+	t.Run("explicit-error-notice-falls-back-immediately", func(t *testing.T) {
+		f, sp, p, w := setupCompactWorker(t, "claude")
+		workerCompactTimeout = 3 * time.Second
+		workerCompactPoll = 20 * time.Millisecond
+		sp.workerUsageFn = func(context.Context, string, string, string, string) ctxUsage {
+			return ctxUsage{Used: 180_000, Window: 200_000} // 90%
+		}
+
+		f.mu.Lock()
+		p.onPrompt = func(text string) {
+			if text == workerCompactCommand {
+				p.box += text
+				p.enter()
+				p.status = "idle"
+				p.screen = "● Error compacting conversation\n────────\n❯\n────────\n"
+				p.sim = false
+				return
+			}
+			p.sim = true
+			p.box += text
+			p.enter()
+		}
+		f.mu.Unlock()
+
+		tr := queueWorkerSendTrigger(sp, "worker-1", "fallback after compact error notice")
+		start := time.Now()
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+		elapsed := time.Since(start)
+
+		if elapsed > 2*time.Second {
+			t.Fatalf("explicit compact error notice waited until full timeout: %s", elapsed)
+		}
+		if tr.Status != "delivered" {
+			t.Fatalf("original trigger status = %q, want delivered", tr.Status)
+		}
+		sp.mu.Lock()
+		compSeq := w.CompletionSeq
+		hasFailEvent := false
+		for _, e := range sp.st.Entries {
+			if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩未生效") {
+				hasFailEvent = true
+				break
+			}
+		}
+		sp.mu.Unlock()
+		if compSeq != 0 {
+			t.Fatalf("failed compact must not advance CompletionSeq, got %d", compSeq)
+		}
+		if !hasFailEvent {
+			t.Fatal("expected explicit failure fallback event, not silent completion")
+		}
+	})
+}
+
+func TestWorkerAutoCompactTickDoesNotWaitForSlowUsageProbe(t *testing.T) {
+	f, sp, p, _ := setupCompactWorker(t, "claude")
+	probeEntered := make(chan struct{}, 1)
+	releaseProbe := make(chan struct{})
+	sp.workerUsageFn = func(ctx context.Context, _, _, _, _ string) ctxUsage {
+		select {
+		case probeEntered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-releaseProbe:
+			return ctxUsage{Used: 40_000, Window: 200_000} // 20% < 80%
+		case <-ctx.Done():
+			return ctxUsage{}
+		}
+	}
+
+	tickCtx, cancelTick := context.WithCancel(t.Context())
+	defer cancelTick()
+
+	tr := queueWorkerSendTrigger(sp, "worker-1", "slow probe must not block tick")
+	tickDone := make(chan struct{})
+	go func() {
+		sp.tick(tickCtx)
+		close(tickDone)
+	}()
+
+	select {
+	case <-tickDone:
+	case <-time.After(1 * time.Second):
+		close(releaseProbe)
+		t.Fatal("tick() waited synchronously for slow usage probe")
+	}
+
+	select {
+	case <-probeEntered:
+	case <-time.After(1 * time.Second):
+		close(releaseProbe)
+		t.Fatal("async usage probe did not start")
+	}
+
+	close(releaseProbe)
+	waitTriggerStatus(t, sp, tr, "delivered", 2*time.Second)
+	waitWorkerCompactIdle(t, sp, "worker-1", 2*time.Second)
+	if countSaid(f, p, workerCompactCommand) != 0 {
+		t.Fatalf("below-threshold probe must not send /compact: %q", snapshotSaid(f, p))
+	}
+}
+
+func TestWorkerAutoCompactAbortsOnEngineOrSessionSwitch(t *testing.T) {
+	t.Run("engine-switched-to-busy-codex", func(t *testing.T) {
+		f, sp, p, _ := setupCompactWorker(t, "claude")
+		sp.workerUsageFn = func(context.Context, string, string, string, string) ctxUsage {
+			// During usage probe, the pane switches from Claude to a Codex
+			// session whose screen shows an active working footer while herdr
+			// still reports status="idle".
+			f.mu.Lock()
+			p.kind = "codex"
+			p.status = "idle"
+			p.sim = false
+			p.screen = "• Working (2s • esc to interrupt)\n› Ask Codex to do anything\n"
+			f.mu.Unlock()
+			return ctxUsage{Used: 180_000, Window: 200_000} // 90%
+		}
+
+		tickCtx, cancelTick := context.WithCancel(t.Context())
+		defer cancelTick()
+
+		tr := queueWorkerSendTrigger(sp, "worker-1", "never compact switched busy codex")
+		sp.tick(tickCtx)
+		waitWorkerCompactIdle(t, sp, "worker-1", 3*time.Second)
+
+		if got := countSaid(f, p, workerCompactCommand); got != 0 {
+			t.Fatalf("sent /compact after pane switched to busy codex: %q", snapshotSaid(f, p))
+		}
+		_ = tr
+	})
+
+	t.Run("session-switched-in-place", func(t *testing.T) {
+		f, sp, p, w := setupCompactWorker(t, "claude")
+		logDir := t.TempDir()
+		oldLog := filepath.Join(logDir, "sess-old.jsonl")
+		newLog := filepath.Join(logDir, "sess-new.jsonl")
+		if err := os.WriteFile(oldLog, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(newLog, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w.Session = "sess-old"
+		f.mu.Lock()
+		p.log = oldLog
+		f.mu.Unlock()
+
+		sp.workerUsageFn = func(context.Context, string, string, string, string) ctxUsage {
+			// Pane switches to a new conversation while usage for sess-old is probed.
+			f.mu.Lock()
+			p.log = newLog
+			f.mu.Unlock()
+			return ctxUsage{Used: 180_000, Window: 200_000} // 90% of sess-old
+		}
+
+		tr := queueWorkerSendTrigger(sp, "worker-1", "never compact new session using old usage")
+		sp.deliver(context.Background(), "worker-1", []*Trigger{tr})
+
+		if got := countSaid(f, p, workerCompactCommand); got != 0 {
+			t.Fatalf("sent /compact after session switched in-place: %q", snapshotSaid(f, p))
+		}
+		if tr.Status != "delivered" {
+			t.Fatalf("original message status = %q, want delivered", tr.Status)
+		}
+	})
+}
+
+func TestWorkerAutoCompactConcurrentEnqueueThroughTick(t *testing.T) {
+	f, sp, p, _ := setupCompactWorker(t, "claude")
+	sp.workerUsageFn = func(context.Context, string, string, string, string) ctxUsage {
+		return ctxUsage{Used: 180_000, Window: 200_000} // 90%
+	}
+
+	compactStarted := make(chan struct{}, 1)
+	releaseCompact := make(chan struct{})
+	installCompactHandler(f, p, func() {
+		p.status = "working"
+		p.screen = compactingScreenFor("claude")
+		p.sim = false
+		select {
+		case compactStarted <- struct{}{}:
+		default:
+		}
+		go func() {
+			<-releaseCompact
+			f.mu.Lock()
+			p.status = "done"
+			p.completionSeq++
+			p.screen = settledScreenFor("claude")
+			p.sim = true
+			f.mu.Unlock()
+		}()
+	})
+
+	tickCtx, cancelTick := context.WithCancel(t.Context())
+	defer cancelTick()
+
+	triggers := []*Trigger{queueWorkerSendTrigger(sp, "worker-1", "tick msg 0")}
+	sp.tick(tickCtx)
+
+	select {
+	case <-compactStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseCompact)
+		t.Fatal("compact did not start")
+	}
+
+	// Enqueue 5 more messages concurrently while compact is active and run a tick.
+	for i := 1; i <= 5; i++ {
+		triggers = append(triggers, queueWorkerSendTrigger(sp, "worker-1", fmt.Sprintf("tick msg %d", i)))
+	}
+	sp.tick(tickCtx)
+
+	close(releaseCompact)
+	waitWorkerCompactIdle(t, sp, "worker-1", 3*time.Second)
+	for i := 0; i < 3; i++ {
+		allDone := true
+		for _, tr := range triggers {
+			if triggerStatus(sp, tr) != "delivered" {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			break
+		}
+		sp.tick(tickCtx)
+	}
+
+	if got := countSaid(f, p, workerCompactCommand); got != 1 {
+		t.Fatalf("expected exactly 1 /compact, got %d", got)
+	}
+	joined := strings.Join(snapshotSaid(f, p), "\n")
+	for i, tr := range triggers {
+		if got := triggerStatus(sp, tr); got != "delivered" {
+			t.Fatalf("trigger %d (%s) status = %q, want delivered", i, tr.ID, got)
+		}
+		if n := strings.Count(joined, "#"+tr.ID+" · "); n != 1 {
+			t.Fatalf("trigger %s appeared %d times in prompts, want 1", tr.ID, n)
+		}
+	}
 }

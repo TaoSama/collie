@@ -469,6 +469,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	sp.finishDeliveryLocked(target, list, false, "", evidence)
 	if w := sp.st.Workers[target]; w != nil {
 		w.clearResume() // new words for it: they carry it on
+		sp.clearWorkerCompactBypassLocked(target)
 	}
 }
 

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -19,27 +21,48 @@ const (
 
 // Tunable durations for pre-send worker auto-compaction (overridden in tests).
 var (
-	workerCompactCooldown   = 5 * time.Minute
-	workerCompactTimeout    = 45 * time.Second
-	workerCompactProbeWait  = 2 * time.Second
-	workerCompactSubmitWait = 10 * time.Second
-	workerCompactPoll       = 500 * time.Millisecond
-	workerCompactStartGrace = 2 * time.Second
+	workerCompactCooldown       = 5 * time.Minute
+	workerCompactPassTTL        = 5 * time.Second
+	workerCompactTimeout        = 45 * time.Second
+	workerCompactProbeWait      = 2 * time.Second
+	workerCompactTickProbeGrace = 40 * time.Millisecond
+	workerCompactSubmitWait     = 10 * time.Second
+	workerCompactPoll           = 500 * time.Millisecond
 )
 
-// compactSettledRe matches terminal completion or error notices produced by
-// native `/compact` across Claude Code, Codex CLI, and Antigravity CLI.
-var compactSettledRe = regexp.MustCompile(`(?im)(?:conversation compacted|context compacted|error compacting|compaction failed|nothing to compact|compacted \()`)
+var (
+	claudeCompactDoneRe = regexp.MustCompile(`(?im)(?:conversation compacted|compacted\s*\()`)
+	codexCompactDoneRe  = regexp.MustCompile(`(?im)context compacted`)
+	agyCompactDoneRe    = regexp.MustCompile(`(?im)conversation compacted`)
+	compactFailedRe     = regexp.MustCompile(`(?im)(?:error compacting|compaction failed|nothing to compact|auto-?compact(?:ing)? (?:is )?disabled)`)
+)
+
+type workerCompactOutcome int
+
+const (
+	compactOutcomeCompleted workerCompactOutcome = iota
+	compactOutcomeTimedOut
+	compactOutcomeFailed
+	compactOutcomeSubmitFailed
+	compactOutcomePreflightFailed
+	compactOutcomeBusy
+	compactOutcomeDialog
+	compactOutcomeIdentityChanged
+	compactOutcomeStopped
+)
 
 type workerCompactState struct {
-	pane      string
-	createdAt time.Time
-	active    bool
-	done      chan struct{}
-	cancel    context.CancelFunc
-	startedAt time.Time
-	lastAt    time.Time
-	doneAt    time.Time
+	pane             string
+	createdAt        time.Time
+	active           bool // single-flight owner (probe + compact + handoff)
+	compacting       bool // actively executing `/compact` (suppresses tick turn-settle)
+	bypassCompacting bool // allow fallback delivery even if stale compacting footer persists after timeout
+	done             chan struct{}
+	cancel           context.CancelFunc
+	startedAt        time.Time
+	lastAt           time.Time // cooldown anchor after a compact attempt or preflight failure
+	passUntil        time.Time // short skip window after probing below threshold or identity change
+	doneAt           time.Time // timestamp when `/compact` finished, guards stale tick snapshots
 }
 
 func (st *workerCompactState) matches(createdAt time.Time, pane string) bool {
@@ -47,25 +70,28 @@ func (st *workerCompactState) matches(createdAt time.Time, pane string) bool {
 }
 
 type workerCompactJob struct {
-	target    string
-	pane      string
-	kind      string
-	session   string
-	cwd       string
-	thread    string
-	topic     string
-	createdAt time.Time
-	threshold int
-	pct       int
-	used      int
+	target     string
+	pane       string
+	workerKind string
+	liveKind   string
+	liveStatus string
+	session    string
+	cwd        string
+	thread     string
+	topic      string
+	createdAt  time.Time
+	threshold  int
 	worker     *Worker
 	state      *workerCompactState
-	ctx        context.Context
-	cancel     context.CancelFunc
+	flowCtx    context.Context
+	flowCancel context.CancelFunc
+	timeout    time.Duration
 	probeWait  time.Duration
 	submitWait time.Duration
 	poll       time.Duration
-	startGrace time.Duration
+	probeReady chan bool // buffered(1): true if fast below-threshold probe handed back to tick(); false if async
+	detached   bool      // protected by sp.mu: tick() moved on after workerCompactTickProbeGrace
+	syncHanded bool      // protected by sp.mu: goroutine handed delivery back to tick()
 }
 
 type workerPaneSnapshot struct {
@@ -127,6 +153,38 @@ func (sp *Super) workerCompactInFlight(name string) bool {
 	return st != nil && st.active
 }
 
+// workerCompactBypassCompacting reports whether a timed-out pre-send compact
+// on target's pane authorized bypassing a lingering compacting footer so
+// queued messages can still enter the read-back delivery channel.
+func (sp *Super) workerCompactBypassCompacting(name, pane string) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	w := sp.st.Workers[name]
+	if w == nil {
+		return false
+	}
+	st := sp.workerCompacts[name]
+	return st.matches(w.CreatedAt, pane) && st.bypassCompacting
+}
+
+func (sp *Super) clearWorkerCompactBypass(name, pane string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	w := sp.st.Workers[name]
+	if w == nil {
+		return
+	}
+	if st := sp.workerCompacts[name]; st.matches(w.CreatedAt, pane) && st.bypassCompacting {
+		st.bypassCompacting = false
+	}
+}
+
+func (sp *Super) clearWorkerCompactBypassLocked(name string) {
+	if st := sp.workerCompacts[name]; st != nil && st.bypassCompacting {
+		st.bypassCompacting = false
+	}
+}
+
 // workerCompactBlocksTickLocked reports whether tickWorkersLocked should skip
 // settling w because a pre-send compaction is active or finished after the
 // current tick's agent list snapshot began.
@@ -142,7 +200,7 @@ func (sp *Super) workerCompactBlocksTickLocked(w *Worker, pane string, now time.
 	if listAt.IsZero() {
 		listAt = now
 	}
-	return st.active || (!st.doneAt.IsZero() && listAt.Before(st.doneAt))
+	return st.compacting || (!st.doneAt.IsZero() && listAt.Before(st.doneAt))
 }
 
 func (sp *Super) clearWorkerCompactLocked(name string) {
@@ -157,36 +215,87 @@ func (sp *Super) clearWorkerCompactLocked(name string) {
 	delete(sp.workerCompacts, name)
 }
 
-// startWorkerAutoCompactAsync probes whether target needs pre-send compaction
-// during a scheduler tick. When compaction is needed (or already running), it
-// runs in a detached goroutine and returns true so the tick does not block
-// other workers or the Router; queued triggers stay intact for the next tick.
-func (sp *Super) startWorkerAutoCompactAsync(parent context.Context, target string, live liveAgent, list []*Trigger) bool {
+type workerCompactTickPending struct {
+	target string
+	list   []*Trigger
+	job    *workerCompactJob
+}
+
+// startWorkerAutoCompactProbe performs only fast in-memory checks under sp.mu
+// during Super.tick(). When target is eligible for a context usage probe, it
+// claims the per-worker single-flight slot and starts the probe/compact
+// goroutine. Fast below-threshold probes can be joined briefly via
+// joinFastWorkerCompactProbes; slow probes and triggered compactions detach so
+// tick() never stalls Router delivery, handover, dream, or the watchdog.
+func (sp *Super) startWorkerAutoCompactProbe(parent context.Context, target string, live liveAgent, list []*Trigger) (*workerCompactJob, bool) {
 	if target == routerName || len(list) == 0 || sp.s == nil || sp.s.herdr == nil {
-		return false
+		return nil, false
 	}
 	ordered := append([]*Trigger(nil), list...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].At.Before(ordered[j].At) })
-	sp.mu.Lock()
-	if sp.deliveryAwaitingReadBackLocked(target, "") {
-		sp.mu.Unlock()
-		return false
-	}
-	batch, retrying := sp.pendingRejectedDeliveryLocked(target, ordered)
-	batch, _ = deliveryBatch(batch, target)
-	sp.mu.Unlock()
-	if retrying || len(batch) == 0 || batch[0].Source == wbAskSource {
-		return false
-	}
-	job, waitCh := sp.prepareWorkerAutoCompact(parent, target, live.Pane, live, batch)
+
+	job, waitCh := sp.claimWorkerCompactFlow(parent, target, live.Pane, live, ordered, true)
 	if waitCh != nil {
-		return true // already compacting; defer this worker until done
+		return nil, true // another probe/compact flow is already active for this worker
 	}
 	if job == nil {
-		return false
+		return nil, false
 	}
-	go sp.runWorkerAutoCompact(job, true)
-	return true
+	job.probeReady = make(chan bool, 1)
+	go sp.runWorkerAutoCompactFlow(job, true)
+	return job, true
+}
+
+// joinFastWorkerCompactProbes waits up to one shared tick-wide grace window
+// (workerCompactTickProbeGrace) for freshly launched probes to settle. Fast
+// below-threshold probes hand back synchronously into sending so ordinary
+// deliveries still complete within the current tick; slow probes or triggered
+// compactions detach cleanly and deliver asynchronously once ready.
+func (sp *Super) joinFastWorkerCompactProbes(parent context.Context, pending []workerCompactTickPending, sending *sync.WaitGroup) {
+	if len(pending) == 0 {
+		return
+	}
+	startSync := func(p workerCompactTickPending) {
+		sending.Add(1)
+		go func() {
+			defer sending.Done()
+			dctx, cancel := context.WithTimeout(parent, deliverWait)
+			defer cancel()
+			sp.deliverWithoutCompact(dctx, p.target, p.list)
+		}()
+	}
+
+	timer := time.NewTimer(workerCompactTickProbeGrace)
+	defer timer.Stop()
+
+	detachFrom := len(pending)
+	for i, p := range pending {
+		select {
+		case syncOK := <-p.job.probeReady:
+			if syncOK {
+				startSync(p)
+			}
+		case <-timer.C:
+			detachFrom = i
+		case <-parent.Done():
+			detachFrom = i
+		}
+		if detachFrom < len(pending) {
+			break
+		}
+	}
+	for i := detachFrom; i < len(pending); i++ {
+		p := pending[i]
+		sp.mu.Lock()
+		handed := p.job.syncHanded
+		if !handed {
+			p.job.detached = true
+		}
+		sp.mu.Unlock()
+		if handed {
+			startSync(p)
+		}
+	}
 }
 
 // ensureWorkerCompacted runs pre-send auto-compaction synchronously for direct
@@ -195,7 +304,7 @@ func (sp *Super) ensureWorkerCompacted(ctx context.Context, target, pane string,
 	if target == routerName || len(list) == 0 || sp.s == nil || sp.s.herdr == nil {
 		return
 	}
-	job, waitCh := sp.prepareWorkerAutoCompact(ctx, target, pane, liveAgent{}, list)
+	job, waitCh := sp.claimWorkerCompactFlow(ctx, target, pane, liveAgent{}, list, false)
 	if waitCh != nil {
 		select {
 		case <-waitCh:
@@ -206,72 +315,196 @@ func (sp *Super) ensureWorkerCompacted(ctx context.Context, target, pane string,
 	if job == nil {
 		return
 	}
-	sp.runWorkerAutoCompact(job, false)
+	sp.runWorkerAutoCompactFlow(job, false)
 }
 
-// prepareWorkerAutoCompact decides whether target should run `/compact` before
-// delivering list. It returns either a claimed job to execute, a wait channel
-// when another compaction for the same worker is already in flight, or (nil, nil)
-// when normal delivery should proceed immediately.
-func (sp *Super) prepareWorkerAutoCompact(parent context.Context, target, pane string, live liveAgent, list []*Trigger) (*workerCompactJob, <-chan struct{}) {
-	if target == routerName || len(list) == 0 || list[0].Source == wbAskSource {
+// claimWorkerCompactFlow performs pure in-memory eligibility checks and
+// atomically claims the per-worker single-flight slot under sp.mu.
+func (sp *Super) claimWorkerCompactFlow(parent context.Context, target, pane string, live liveAgent, list []*Trigger, checkBatch bool) (*workerCompactJob, <-chan struct{}) {
+	if target == routerName || len(list) == 0 {
 		return nil, nil
 	}
-
-	// Step 1: fast in-memory eligibility check under sp.mu.
 	sp.mu.Lock()
+	defer sp.mu.Unlock()
+
+	if sp.deliveryAwaitingReadBackLocked(target, "") {
+		return nil, nil
+	}
+	batch := list
+	if checkBatch {
+		var retrying bool
+		batch, retrying = sp.pendingRejectedDeliveryLocked(target, list)
+		batch, _ = deliveryBatch(batch, target)
+		if retrying || len(batch) == 0 {
+			return nil, nil
+		}
+	}
+	if batch[0].Source == wbAskSource {
+		return nil, nil
+	}
 	threshold := sp.workerCompactAtLocked()
 	w := sp.st.Workers[target]
-	if threshold <= 0 || w == nil || w.Ended || w.Stopped || w.stopping || sp.deliveryAwaitingReadBackLocked(target, "") {
-		sp.mu.Unlock()
+	if threshold <= 0 || w == nil || w.Ended || w.Stopped || w.stopping {
 		return nil, nil
 	}
 	pane = cmp.Or(pane, live.Pane, w.PaneID)
 	if pane == "" {
-		sp.mu.Unlock()
 		return nil, nil
 	}
 	if live.Status != "" && live.Status != "idle" && live.Status != "done" {
-		sp.mu.Unlock()
 		return nil, nil
 	}
 	workerKind := w.Kind
+	resolved := ""
 	if live.Kind != "" {
-		if resolveCompactKind(live.Kind, workerKind) == "" {
-			sp.mu.Unlock()
+		resolved = resolveCompactKind(live.Kind, workerKind)
+		if resolved == "" {
 			return nil, nil
 		}
 	} else if workerKind != "" && !workerSupportsAutoCompact(workerKind) {
-		sp.mu.Unlock()
 		return nil, nil
 	}
 	createdAt := w.CreatedAt
 	session := cmp.Or(live.Session, w.Session)
-	cwd, thread, topic := w.Cwd, w.Thread, w.Topic
+
 	if st := sp.workerCompacts[target]; st.matches(createdAt, pane) {
 		if st.active {
-			wait := st.done
-			sp.mu.Unlock()
-			return nil, wait
+			return nil, st.done
 		}
-		if !st.lastAt.IsZero() && sp.now().Sub(st.lastAt) < workerCompactCooldown {
-			sp.mu.Unlock()
+		now := sp.now()
+		if !st.lastAt.IsZero() && now.Sub(st.lastAt) < workerCompactCooldown {
+			return nil, nil
+		}
+		if !st.passUntil.IsZero() && now.Before(st.passUntil) {
 			return nil, nil
 		}
 	}
+
+	// Fast-path: a brand-new non-resumed worker receiving its initial system
+	// brief has no prior conversation to compact (`spawn --resume` always carries
+	// a session ID). Likewise a local Claude worker with no session ID has no
+	// transcript to probe.
+	if session == "" && len(batch) == 1 && batch[0].Source == "system" {
+		return nil, nil
+	}
+	if sp.workerUsageFn == nil && machineOf(pane) == "" && resolved == "claude" && session == "" {
+		return nil, nil
+	}
+
+	if sp.workerCompacts == nil {
+		sp.workerCompacts = map[string]*workerCompactState{}
+	}
+	flowCtx, flowCancel := context.WithCancel(parent)
+	st := &workerCompactState{
+		pane:      pane,
+		createdAt: createdAt,
+		active:    true,
+		done:      make(chan struct{}),
+		cancel:    flowCancel,
+		startedAt: sp.now(),
+	}
+	sp.workerCompacts[target] = st
+	return &workerCompactJob{
+		target:     target,
+		pane:       pane,
+		workerKind: workerKind,
+		liveKind:   live.Kind,
+		liveStatus: live.Status,
+		session:    session,
+		cwd:        w.Cwd,
+		thread:     w.Thread,
+		topic:      w.Topic,
+		createdAt:  createdAt,
+		threshold:  threshold,
+		worker:     w,
+		state:      st,
+		flowCtx:    flowCtx,
+		flowCancel: flowCancel,
+		timeout:    workerCompactTimeout,
+		probeWait:  workerCompactProbeWait,
+		submitWait: workerCompactSubmitWait,
+		poll:       workerCompactPoll,
+	}, nil
+}
+
+// tryHandBackSync hands a no-compact probe back to tick() for synchronous
+// delivery when tick() is still inside its brief probe grace window. It
+// returns false if tick() already detached, so the caller delivers async.
+func (sp *Super) tryHandBackSync(job *workerCompactJob) bool {
+	if job.probeReady == nil {
+		return false
+	}
+	sp.mu.Lock()
+	if job.detached {
+		sp.mu.Unlock()
+		return false
+	}
+	job.syncHanded = true
+	if sp.workerCompacts[job.target] == job.state {
+		job.state.active = false
+		job.state.compacting = false
+		job.state.cancel = nil
+	}
+	close(job.state.done)
 	sp.mu.Unlock()
+	job.probeReady <- true
+	return true
+}
 
-	// Step 2: probe live agent state (if unknown) and context usage outside sp.mu.
-	probeCtx, cancelProbe := context.WithTimeout(parent, workerCompactProbeWait)
-	defer cancelProbe()
+// runWorkerAutoCompactFlow probes context usage, runs `/compact` when above
+// threshold, and (when asyncHandoff is true) either hands fast no-compact
+// probes back to tick() or immediately hands queued triggers to the normal
+// read-back delivery channel on completion, skip, or fallback.
+func (sp *Super) runWorkerAutoCompactFlow(job *workerCompactJob, asyncHandoff bool) {
+	released := false
+	notifiedProbe := false
+	notifyProbeAsync := func() {
+		if job.probeReady != nil && !notifiedProbe {
+			notifiedProbe = true
+			job.probeReady <- false
+		}
+	}
+	handOffNoCompact := func() {
+		if asyncHandoff && job.flowCtx.Err() == nil {
+			if sp.tryHandBackSync(job) {
+				released = true
+				notifiedProbe = true
+				return
+			}
+			notifyProbeAsync()
+			sp.deliverQueuedWorkerNow(job.flowCtx, job)
+		}
+	}
+	defer func() {
+		job.flowCancel()
+		notifyProbeAsync()
+		if !released {
+			sp.mu.Lock()
+			if sp.workerCompacts[job.target] == job.state {
+				job.state.active = false
+				job.state.compacting = false
+				job.state.cancel = nil
+			}
+			close(job.state.done)
+			sp.mu.Unlock()
+			if asyncHandoff {
+				sp.wakeRouterLoop()
+			}
+		}
+	}()
 
-	liveKind, liveStatus := live.Kind, live.Status
+	// Step 1: resolve live engine/status/session (if unknown) and probe usage.
+	probeCtx, cancelProbe := context.WithTimeout(job.flowCtx, job.probeWait)
+	liveKind, liveStatus, session := job.liveKind, job.liveStatus, job.session
 	if liveKind == "" || liveStatus == "" {
 		var info struct {
 			Agent Agent `json:"agent"`
 		}
-		if err := sp.s.herdr.Call(probeCtx, "agent.get", map[string]any{"target": pane}, &info); err != nil {
-			return nil, nil
+		if err := sp.s.herdr.Call(probeCtx, "agent.get", map[string]any{"target": job.pane}, &info); err != nil {
+			cancelProbe()
+			sp.finishCompactPhase(job, compactOutcomePreflightFailed, "", 0)
+			handOffNoCompact()
+			return
 		}
 		liveKind = deref(info.Agent.Agent)
 		liveStatus = info.Agent.AgentStatus
@@ -279,93 +512,84 @@ func (sp *Super) prepareWorkerAutoCompact(parent context.Context, target, pane s
 			session = sessionID(info.Agent.Session.Kind, info.Agent.Session.Value)
 		}
 	}
-	kind := resolveCompactKind(liveKind, workerKind)
-	if kind == "" {
-		return nil, nil
-	}
-	if liveStatus != "idle" && liveStatus != "done" {
-		return nil, nil
+	probedKind := resolveCompactKind(liveKind, job.workerKind)
+	if probedKind == "" || (liveStatus != "idle" && liveStatus != "done") {
+		cancelProbe()
+		sp.markCompactPass(job)
+		handOffNoCompact()
+		return
 	}
 
-	usage := sp.readWorkerContextUsage(probeCtx, kind, pane, session, cwd)
+	usage := sp.readWorkerContextUsage(probeCtx, probedKind, job.pane, session, job.cwd)
+	cancelProbe()
+	if job.flowCtx.Err() != nil {
+		return
+	}
 	pct := usage.Pct()
-	if usage.Window <= 0 || usage.Used <= 0 || pct < threshold {
-		return nil, nil
+	if usage.Window <= 0 || usage.Used <= 0 || pct < job.threshold {
+		sp.markCompactPass(job)
+		handOffNoCompact()
+		return
 	}
 
-	// Step 3: atomically claim the single-flight compaction slot under sp.mu.
+	// Re-check live settings and worker generation before entering `/compact`.
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	cur, sameGen := sp.workerMatchesGenerationLocked(target, w, createdAt)
-	threshold = sp.workerCompactAtLocked()
-	if !sameGen || cur.Ended || cur.Stopped || cur.stopping || threshold <= 0 || pct < threshold || sp.deliveryAwaitingReadBackLocked(target, "") {
-		return nil, nil
+	cur, sameGen := sp.workerMatchesGenerationLocked(job.target, job.worker, job.createdAt)
+	threshold := sp.workerCompactAtLocked()
+	if !sameGen || cur.Ended || cur.Stopped || cur.stopping || (cur.PaneID != "" && cur.PaneID != job.pane) {
+		sp.mu.Unlock()
+		return
 	}
-	if cur.PaneID != "" && cur.PaneID != pane {
-		return nil, nil
+	if threshold <= 0 || pct < threshold {
+		sp.mu.Unlock()
+		sp.markCompactPass(job)
+		handOffNoCompact()
+		return
 	}
-	if st := sp.workerCompacts[target]; st.matches(createdAt, pane) {
-		if st.active {
-			return nil, st.done
-		}
-		if !st.lastAt.IsZero() && sp.now().Sub(st.lastAt) < workerCompactCooldown {
-			return nil, nil
-		}
+	if sp.workerCompacts[job.target] == job.state {
+		job.state.compacting = true
 	}
-	if sp.workerCompacts == nil {
-		sp.workerCompacts = map[string]*workerCompactState{}
+	sp.mu.Unlock()
+	notifyProbeAsync()
+
+	// Step 2: execute `/compact` with bounded timeout and strict identity & completion checks.
+	outcome, finalStatus, finalCompSeq := sp.executeWorkerAutoCompact(job, probedKind, session, pct, threshold)
+	sp.finishCompactPhase(job, outcome, finalStatus, finalCompSeq)
+
+	// Step 3: hand queued triggers directly to the read-back delivery channel
+	// unless the worker stopped or surfaced an interactive dialog.
+	if asyncHandoff && job.flowCtx.Err() == nil && outcome != compactOutcomeStopped && outcome != compactOutcomeDialog {
+		sp.deliverQueuedWorkerNow(job.flowCtx, job)
 	}
-	compactCtx, cancelCompact := context.WithTimeout(parent, workerCompactTimeout)
-	st := &workerCompactState{
-		pane:      pane,
-		createdAt: createdAt,
-		active:    true,
-		done:      make(chan struct{}),
-		cancel:    cancelCompact,
-		startedAt: sp.now(),
-	}
-	sp.workerCompacts[target] = st
-	return &workerCompactJob{
-		target:     target,
-		pane:       pane,
-		kind:       kind,
-		session:    session,
-		cwd:        cwd,
-		thread:     thread,
-		topic:      topic,
-		createdAt:  createdAt,
-		threshold:  threshold,
-		pct:        pct,
-		used:       usage.Used,
-		worker:     cur,
-		state:      st,
-		ctx:        compactCtx,
-		cancel:     cancelCompact,
-		probeWait:  workerCompactProbeWait,
-		submitWait: workerCompactSubmitWait,
-		poll:       workerCompactPoll,
-		startGrace: workerCompactStartGrace,
-	}, nil
 }
 
-func (sp *Super) runWorkerAutoCompact(job *workerCompactJob, wakeOnDone bool) {
-	started := time.Now()
-	attempted := false
-	finalStatus := ""
-	var finalCompSeq uint64
+func (sp *Super) markCompactPass(job *workerCompactJob) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.workerCompacts[job.target] == job.state {
+		job.state.compacting = false
+		job.state.passUntil = sp.now().Add(workerCompactPassTTL)
+	}
+}
 
-	defer func() {
-		job.cancel()
-		sp.mu.Lock()
-		finished := sp.now()
-		if sp.workerCompacts[job.target] == job.state {
-			job.state.active = false
-			job.state.cancel = nil
-			job.state.doneAt = finished
-			if attempted {
-				job.state.lastAt = finished
-			}
+func (sp *Super) finishCompactPhase(job *workerCompactJob, outcome workerCompactOutcome, finalStatus string, finalCompSeq uint64) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	now := sp.now()
+	if sp.workerCompacts[job.target] == job.state {
+		job.state.compacting = false
+		job.state.doneAt = now
+		switch outcome {
+		case compactOutcomeCompleted, compactOutcomeFailed, compactOutcomeSubmitFailed, compactOutcomePreflightFailed, compactOutcomeBusy:
+			job.state.lastAt = now
+		case compactOutcomeTimedOut:
+			job.state.lastAt = now
+			job.state.bypassCompacting = true
+		case compactOutcomeIdentityChanged, compactOutcomeDialog:
+			job.state.passUntil = now.Add(workerCompactPassTTL)
 		}
+	}
+	if outcome == compactOutcomeCompleted {
 		if w, ok := sp.workerMatchesGenerationLocked(job.target, job.worker, job.createdAt); ok && !w.Ended && !w.Stopped {
 			if finalStatus == "idle" || finalStatus == "done" {
 				w.Status = finalStatus
@@ -375,121 +599,177 @@ func (sp *Super) runWorkerAutoCompact(job *workerCompactJob, wakeOnDone bool) {
 				sp.dirty = true
 			}
 		}
-		close(job.state.done)
-		sp.mu.Unlock()
-		if wakeOnDone {
-			sp.wakeRouterLoop()
-		}
-	}()
+	}
+}
 
-	// Pre-submit snapshot: confirm the pane is still idle, supported, and dialog-free.
-	preCtx, cancelPre := context.WithTimeout(job.ctx, job.probeWait)
+func (sp *Super) deliverQueuedWorkerNow(flowCtx context.Context, job *workerCompactJob) {
+	sp.mu.Lock()
+	if sp.st.Settings.Paused || sp.deliveryAwaitingReadBackLocked(job.target, "") {
+		sp.mu.Unlock()
+		return
+	}
+	w, sameGen := sp.workerMatchesGenerationLocked(job.target, job.worker, job.createdAt)
+	if !sameGen || w.Ended || w.Stopped || w.stopping {
+		sp.mu.Unlock()
+		return
+	}
+	var queued []*Trigger
+	for _, t := range sp.st.Triggers {
+		if t.Status == "queued" && (t.Receipt == nil || t.Receipt.State != "launching") &&
+			slices.Contains(t.Targets, job.target) && t.Deliveries[job.target].Pane == "" {
+			queued = append(queued, t)
+		}
+	}
+	sp.mu.Unlock()
+	if len(queued) == 0 {
+		return
+	}
+	dctx, cancel := context.WithTimeout(flowCtx, deliverWait)
+	defer cancel()
+	sp.deliverWithoutCompact(dctx, job.target, queued)
+}
+
+func (sp *Super) executeWorkerAutoCompact(job *workerCompactJob, probedKind, probedSession string, pct, threshold int) (workerCompactOutcome, string, uint64) {
+	compactCtx, cancelCompact := context.WithTimeout(job.flowCtx, job.timeout)
+	defer cancelCompact()
+	started := time.Now()
+
+	// Pre-submit verification: re-read fresh live pane state and confirm the
+	// engine, session identity, and idle status still match the usage baseline.
+	preCtx, cancelPre := context.WithTimeout(compactCtx, job.probeWait)
 	before, ok := sp.readWorkerPaneSnapshot(preCtx, job.pane)
 	cancelPre()
 	if !ok {
-		log.Printf("worker %s: pre-send auto-compact skipped (pane unreadable); continuing delivery", job.target)
-		return
+		if job.flowCtx.Err() != nil {
+			return compactOutcomeStopped, "", 0
+		}
+		log.Printf("worker %s: pre-send auto-compact skipped (pane unreadable); falling back to delivery", job.target)
+		return compactOutcomePreflightFailed, "", 0
 	}
-	finalStatus, finalCompSeq = before.status, before.compSeq
-	if resolveCompactKind(before.kind, job.kind) == "" {
-		log.Printf("worker %s: pre-send auto-compact skipped (unsupported engine %q); continuing delivery", job.target, before.kind)
-		return
+
+	liveKind := resolveCompactKind(before.kind, "")
+	if liveKind == "" || liveKind != probedKind {
+		log.Printf("worker %s: pre-send auto-compact aborted (engine changed %s -> %q); falling back to delivery",
+			job.target, probedKind, before.kind)
+		return compactOutcomeIdentityChanged, "", 0
+	}
+	if probedSession != "" && before.session != "" && before.session != probedSession {
+		log.Printf("worker %s: pre-send auto-compact aborted (session changed %s -> %s); falling back to delivery",
+			job.target, probedSession, before.session)
+		return compactOutcomeIdentityChanged, "", 0
 	}
 	if before.status == "blocked" || screenAsks(before.screen) {
-		log.Printf("worker %s: pre-send auto-compact skipped (dialog active); continuing delivery", job.target)
-		return
+		log.Printf("worker %s: pre-send auto-compact skipped (dialog active); awaiting dialog", job.target)
+		return compactOutcomeDialog, "", 0
 	}
 
-	alreadyCompacting := screenCompacting(job.kind, before.screen)
-	if !alreadyCompacting && ((before.status != "idle" && before.status != "done") || screenWorking(job.kind, before.screen)) {
-		log.Printf("worker %s: pre-send auto-compact skipped (agent busy: status=%s); continuing delivery", job.target, before.status)
-		return
+	alreadyCompacting := screenCompacting(liveKind, before.screen)
+	if !alreadyCompacting && ((before.status != "idle" && before.status != "done") || screenWorking(liveKind, before.screen)) {
+		log.Printf("worker %s: pre-send auto-compact skipped (agent busy: kind=%s status=%s); falling back to delivery",
+			job.target, liveKind, before.status)
+		return compactOutcomeBusy, "", 0
 	}
 
-	beforeNotices := compactNoticeCount(before.screen)
-	attempted = true
+	beforeDone := compactDoneCount(liveKind, before.screen)
+	beforeFailed := compactFailedCount(before.screen)
+	finalStatus, finalCompSeq := before.status, before.compSeq
 
 	if !alreadyCompacting {
 		log.Printf("worker %s: pre-send auto-compact triggered (kind=%s usage=%d%% threshold=%d%% pane=%s)",
-			job.target, job.kind, job.pct, job.threshold, job.pane)
-		sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 上下文已达 %d%%，发前自动执行 /compact 压缩上下文", job.target, job.pct))
+			job.target, liveKind, pct, threshold, job.pane)
+		sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 上下文已达 %d%%，发前自动执行 /compact 压缩上下文", job.target, pct))
 
-		submitCtx, cancelSubmit := context.WithTimeout(job.ctx, job.submitWait)
+		submitCtx, cancelSubmit := context.WithTimeout(compactCtx, job.submitWait)
 		err := sp.s.herdr.Prompt(submitCtx, job.pane, workerCompactCommand)
 		cancelSubmit()
 		if err != nil {
-			checkCtx, cancelCheck := context.WithTimeout(job.ctx, job.probeWait)
+			if job.flowCtx.Err() != nil {
+				return compactOutcomeStopped, "", 0
+			}
+			checkCtx, cancelCheck := context.WithTimeout(compactCtx, job.probeWait)
 			afterErr, readOK := sp.readWorkerPaneSnapshot(checkCtx, job.pane)
 			cancelCheck()
-			if !readOK || !screenCompacting(job.kind, afterErr.screen) {
-				log.Printf("worker %s: pre-send /compact submit failed (%v); continuing delivery", job.target, err)
-				sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 自动压缩未成功，已继续投递原消息", job.target))
-				return
+			if !readOK || resolveCompactKind(afterErr.kind, "") != liveKind || !screenCompacting(liveKind, afterErr.screen) {
+				log.Printf("worker %s: pre-send /compact submit failed (%v); falling back to delivery", job.target, err)
+				sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 自动压缩未生效，转入原消息投递回退", job.target))
+				return compactOutcomeSubmitFailed, "", 0
 			}
 			alreadyCompacting = true
 			finalStatus, finalCompSeq = afterErr.status, afterErr.compSeq
 		}
 	} else {
 		log.Printf("worker %s: pre-send auto-compact joining in-progress compaction (kind=%s usage=%d%% pane=%s)",
-			job.target, job.kind, job.pct, job.pane)
+			job.target, liveKind, pct, job.pane)
 	}
 
-	sawBusy := alreadyCompacting
-	waitStart := time.Now()
-	completed := false
+	sawCompacting := alreadyCompacting
 
 	for {
-		if !sp.workerMatchesGeneration(job.target, job.worker, job.createdAt) {
-			return
+		if job.flowCtx.Err() != nil || !sp.workerMatchesGeneration(job.target, job.worker, job.createdAt) {
+			return compactOutcomeStopped, "", 0
 		}
-		if job.ctx.Err() != nil {
+		if compactCtx.Err() != nil {
 			break
 		}
-		pollCtx, cancelPoll := context.WithTimeout(job.ctx, job.probeWait)
+		pollCtx, cancelPoll := context.WithTimeout(compactCtx, job.probeWait)
 		snap, snapOK := sp.readWorkerPaneSnapshot(pollCtx, job.pane)
 		cancelPoll()
 		if snapOK {
+			if resolveCompactKind(snap.kind, "") != liveKind ||
+				(probedSession != "" && snap.session != "" && snap.session != probedSession) {
+				log.Printf("worker %s: pre-send auto-compact aborted mid-wait (identity changed %s/%s -> %q/%s); falling back to delivery",
+					job.target, liveKind, probedSession, snap.kind, snap.session)
+				return compactOutcomeIdentityChanged, "", 0
+			}
 			finalStatus, finalCompSeq = snap.status, snap.compSeq
 			if snap.status == "blocked" || screenAsks(snap.screen) {
-				log.Printf("worker %s: pre-send auto-compact aborted (dialog appeared); continuing delivery", job.target)
-				return
+				log.Printf("worker %s: pre-send auto-compact aborted (dialog appeared); awaiting dialog", job.target)
+				return compactOutcomeDialog, "", 0
 			}
-			compactingNow := screenCompacting(job.kind, snap.screen)
-			workingNow := snap.status == "working" || screenWorking(job.kind, snap.screen)
-			if compactingNow || workingNow {
-				sawBusy = true
-			} else if snap.status == "idle" || snap.status == "done" {
-				if sawBusy || snap.compSeq > before.compSeq || compactNoticeCount(snap.screen) > beforeNotices || time.Since(waitStart) >= job.startGrace {
-					completed = true
-					break
+			if compactFailedCount(snap.screen) > beforeFailed {
+				elapsed := time.Since(started).Round(time.Millisecond)
+				log.Printf("worker %s: pre-send auto-compact reported failure/no-op in %s (kind=%s); falling back to delivery",
+					job.target, elapsed, liveKind)
+				sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 自动压缩未生效，转入原消息投递回退", job.target))
+				return compactOutcomeFailed, "", 0
+			}
+			compactingNow := screenCompacting(liveKind, snap.screen)
+			workingNow := snap.status == "working" || screenWorking(liveKind, snap.screen)
+			if compactingNow {
+				sawCompacting = true
+			} else if !workingNow && (snap.status == "idle" || snap.status == "done") {
+				// Require verifiable completion evidence from this same session's
+				// baseline: advanced CompletionSeq, attributable engine completion
+				// notice, or an observed compacting footer settling back to idle.
+				if snap.compSeq > before.compSeq || compactDoneCount(liveKind, snap.screen) > beforeDone || sawCompacting {
+					elapsed := time.Since(started).Round(time.Millisecond)
+					afterCtx, cancelAfter := context.WithTimeout(job.flowCtx, time.Second)
+					after := sp.readWorkerContextUsage(afterCtx, liveKind, job.pane, probedSession, job.cwd)
+					cancelAfter()
+					if after.Window > 0 && after.Used > 0 {
+						log.Printf("worker %s: pre-send auto-compact completed in %s (kind=%s usage=%d%%->%d%%)",
+							job.target, elapsed, liveKind, pct, after.Pct())
+					} else {
+						log.Printf("worker %s: pre-send auto-compact completed in %s (kind=%s usage=%d%%)",
+							job.target, elapsed, liveKind, pct)
+					}
+					return compactOutcomeCompleted, finalStatus, finalCompSeq
 				}
 			}
 		}
-		if sleepCtx(job.ctx, job.poll) != nil {
+		if sleepCtx(compactCtx, job.poll) != nil {
 			break
 		}
 	}
 
+	if job.flowCtx.Err() != nil || !sp.workerMatchesGeneration(job.target, job.worker, job.createdAt) {
+		return compactOutcomeStopped, "", 0
+	}
 	elapsed := time.Since(started).Round(time.Millisecond)
-	if completed {
-		afterCtx, cancelAfter := context.WithTimeout(context.Background(), time.Second)
-		after := sp.readWorkerContextUsage(afterCtx, job.kind, job.pane, job.session, job.cwd)
-		cancelAfter()
-		if after.Window > 0 && after.Used > 0 {
-			log.Printf("worker %s: pre-send auto-compact completed in %s (kind=%s usage=%d%%->%d%%)",
-				job.target, elapsed, job.kind, job.pct, after.Pct())
-		} else {
-			log.Printf("worker %s: pre-send auto-compact completed in %s (kind=%s usage=%d%%)",
-				job.target, elapsed, job.kind, job.pct)
-		}
-		return
-	}
-
-	if sp.workerMatchesGeneration(job.target, job.worker, job.createdAt) {
-		log.Printf("worker %s: pre-send auto-compact timed out after %s (kind=%s usage=%d%%); continuing delivery",
-			job.target, elapsed, job.kind, job.pct)
-		sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 自动压缩超时，已继续投递原消息", job.target))
-	}
+	log.Printf("worker %s: pre-send auto-compact timed out after %s (kind=%s usage=%d%%); falling back to delivery",
+		job.target, elapsed, liveKind, pct)
+	sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 自动压缩超时，转入原消息投递回退", job.target))
+	return compactOutcomeTimedOut, "", 0
 }
 
 func (sp *Super) recordWorkerCompactEvent(job *workerCompactJob, text string) {
@@ -571,9 +851,25 @@ func (sp *Super) workerContextUsage(ctx context.Context, kind, pane, session, cw
 	return u
 }
 
-func compactNoticeCount(screen string) int {
+func compactDoneCount(kind, screen string) int {
 	if screen == "" {
 		return 0
 	}
-	return len(compactSettledRe.FindAllStringIndex(screen, -1))
+	switch externalKinds[kind] {
+	case "claude":
+		return len(claudeCompactDoneRe.FindAllStringIndex(screen, -1))
+	case "codex":
+		return len(codexCompactDoneRe.FindAllStringIndex(screen, -1))
+	case "agy":
+		return len(agyCompactDoneRe.FindAllStringIndex(screen, -1))
+	default:
+		return 0
+	}
+}
+
+func compactFailedCount(screen string) int {
+	if screen == "" {
+		return 0
+	}
+	return len(compactFailedRe.FindAllStringIndex(screen, -1))
 }

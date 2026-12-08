@@ -361,6 +361,7 @@ func (sp *Super) tick(parent context.Context) {
 	// 4. Deliver batches to free sessions, side by side: each one is a send
 	// and a read back across the internet, with its own time.
 	var sending sync.WaitGroup
+	var probing []workerCompactTickPending
 	for target, list := range deliveries {
 		if target != routerName && (sp.isPendingStartingRecovery(target) || sp.workerCompactInFlight(target)) {
 			continue
@@ -386,10 +387,13 @@ func (sp *Super) tick(parent context.Context) {
 		if target == routerName && a.Status == "blocked" {
 			sp.trustOwnDir(ctx, a.Pane)
 		}
+		if target != routerName && a.Status != compacting {
+			sp.clearWorkerCompactBypass(target, a.Pane)
+		}
 		// Never type over a dialog or into an agent that's still starting.
 		// Claude and Codex can take a human's next message mid-turn. The agy
 		// Router takes its next batch after the current turn.
-		if a.stillStarting() || a.Kind == "" || a.Status == compacting || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
+		if a.stillStarting() || a.Kind == "" || (a.Status == compacting && (target == routerName || !sp.workerCompactBypassCompacting(target, a.Pane))) || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
 			continue
 		}
 		if a.Status == "working" {
@@ -422,17 +426,23 @@ func (sp *Super) tick(parent context.Context) {
 				continue
 			}
 		}
+		if target != routerName {
+			if job, handled := sp.startWorkerAutoCompactProbe(parent, target, a, list); handled {
+				if job != nil {
+					probing = append(probing, workerCompactTickPending{target: target, list: list, job: job})
+				}
+				continue
+			}
+		}
 		sending.Add(1)
 		go func() {
 			defer sending.Done()
-			if target != routerName && sp.startWorkerAutoCompactAsync(parent, target, a, list) {
-				return
-			}
 			dctx, cancel := context.WithTimeout(parent, deliverWait)
 			defer cancel()
 			sp.deliverWithoutCompact(dctx, target, list)
 		}()
 	}
+	sp.joinFastWorkerCompactProbes(parent, probing, &sending)
 	sending.Wait()
 
 	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)
