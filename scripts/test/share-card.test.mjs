@@ -1,0 +1,333 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const ROOT = path.resolve(import.meta.dirname, "../..");
+const readWeb = (file) => readFileSync(path.join(ROOT, "web", file), "utf8");
+
+function createMockCanvas() {
+  const ops = [];
+  const ctx = {
+    font: "",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    save() { ops.push(["save"]); },
+    restore() { ops.push(["restore"]); },
+    scale(x, y) { ops.push(["scale", x, y]); },
+    translate(x, y) { ops.push(["translate", x, y]); },
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() {},
+    arcTo() {},
+    clip() { ops.push(["clip"]); },
+    fill() { ops.push(["fill", this.fillStyle]); },
+    stroke() { ops.push(["stroke", this.strokeStyle]); },
+    fillRect(x, y, w, h) { ops.push(["fillRect", x, y, w, h, this.fillStyle]); },
+    fillText(text, x, y) { ops.push(["fillText", String(text), x, y, this.fillStyle]); },
+    drawImage() { ops.push(["drawImage"]); },
+    measureText(str) {
+      const s = String(str ?? "");
+      let w = 0;
+      for (const ch of s) w += /[\u3000-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch) ? 13 : 7.5;
+      return { width: w };
+    },
+  };
+  return {
+    width: 0,
+    height: 0,
+    _ops: ops,
+    getContext: () => ctx,
+    toBlob(cb) { cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" })); },
+    toDataURL: () => "data:image/png;base64,iVBORw0KGgo=",
+  };
+}
+
+function loadShareCard({ lang = "zh", skin = "default", theme = "light", isSecureContext = true, clipboard = null } = {}) {
+  const htmlEl = { lang: lang === "en" ? "en" : "zh-CN", dataset: { theme, ...(skin !== "default" ? { skin } : {}) } };
+  const doc = {
+    documentElement: htmlEl,
+    body: null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => (tag === "canvas" ? createMockCanvas() : { style: {}, setAttribute() {}, click() {}, remove() {} }),
+  };
+  const ctx = {
+    window: null,
+    globalThis: null,
+    document: doc,
+    navigator: { language: lang === "en" ? "en-US" : "zh-CN", languages: [lang === "en" ? "en-US" : "zh-CN"], userAgent: "TestAgent", clipboard },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    Intl,
+    URL: { createObjectURL: () => "blob:mock-png", revokeObjectURL() {} },
+    Blob,
+    Uint8Array,
+    atob,
+    isSecureContext,
+    setTimeout,
+    clearTimeout,
+    console: { warn() {}, error() {}, debug() {} },
+    addEventListener() {},
+    dispatchEvent() {},
+    CSS: { escape: (s) => s },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-settings.js", "i18n-reader.js", "share-card.js"]) {
+    vm.runInContext(readWeb(f), ctx, { filename: f });
+  }
+  ctx.CollieI18n.setLang(lang, { persist: false, notify: false });
+  return { sc: ctx.collieShareCard, T: ctx.collieShareCard._test, ctx };
+}
+
+test("auto-sanitization masks tokens, secrets, private IPs, emails, local paths, and sensitive inline code", () => {
+  const { T } = loadShareCard();
+  const sample = [
+    "Header: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.signature123456",
+    "Key: sk-proj-abc1234567890xyz and ghp_0123456789abcdef0123456789",
+    "Secret: api_key=super_secret_val_99",
+    "Host: 192.168.1.42:8080 and 127.0.0.1:17789",
+    "Mail: dev.user@example.com",
+    "Unix: /home/alex/project/secret.env and ~/notes/private.md and internal/collie/hub.go",
+    "Win: C:\\Users\\alex\\secrets\\token.json",
+    "Branch: feat/private-billing Table: public.audit_logs Env: DATABASE_URL=postgres://x",
+    "Safe version: v2.1.306 and 42ms",
+  ].join("\n");
+
+  const segs = T.splitSensitiveSegments(sample, true);
+  const masked = segs.map((s) => s.text).join("");
+  assert.doesNotMatch(masked, /eyJhbGci/);
+  assert.doesNotMatch(masked, /sk-proj-abc/);
+  assert.doesNotMatch(masked, /ghp_012345/);
+  assert.doesNotMatch(masked, /super_secret_val_99/);
+  assert.doesNotMatch(masked, /192\.168\.1\.42/);
+  assert.doesNotMatch(masked, /127\.0\.0\.1/);
+  assert.doesNotMatch(masked, /dev\.user@example\.com/);
+  assert.doesNotMatch(masked, /\/home\/alex/);
+  assert.doesNotMatch(masked, /~\/notes\/private\.md/);
+  assert.doesNotMatch(masked, /internal\/collie\/hub\.go/);
+  assert.doesNotMatch(masked, /C:\\Users\\alex/);
+  assert.doesNotMatch(masked, /feat\/private-billing/);
+  assert.doesNotMatch(masked, /public\.audit_logs/);
+  assert.doesNotMatch(masked, /DATABASE_URL=/);
+  // Benign version numbers and metrics remain intact
+  assert.match(masked, /v2\.1\.306/);
+  assert.match(masked, /42ms/);
+
+  // Off mode preserves exact text
+  const raw = T.splitSensitiveSegments(sample, false);
+  assert.equal(raw.length, 1);
+  assert.equal(raw[0].text, sample);
+
+  // Inline code heuristics
+  assert.equal(T.isSensitiveInlineCode("server.go:128"), true);
+  assert.equal(T.isSensitiveInlineCode("POST /api/super/send"), true);
+  assert.equal(T.isSensitiveInlineCode("sk-ant-1234567890"), true);
+  assert.equal(T.isSensitiveInlineCode("Promise.all"), false);
+  assert.equal(T.isSensitiveInlineCode("JSON.stringify"), false);
+});
+
+test("parseMessageBlocks supports Duomu kpi, timeline, callout, tables, code+diff, math, details, and media blocks", () => {
+  const { T } = loadShareCard();
+  const code48 = Array.from({ length: 48 }, (_, i) => `+line ${i + 1}`).join("\n");
+  const entry = {
+    id: "e99",
+    role: "collie",
+    at: "2026-12-08T12:00:00Z",
+    text: [
+      "## 验收概览",
+      "",
+      "```kpi",
+      "耗时 | 128 ms | -18%",
+      "通过率 | 100% | +2.4%",
+      "```",
+      "",
+      "```timeline",
+      "done | 构建并同步静态资源",
+      "running | 校验 2x PNG 输出",
+      "pending | 推送分支",
+      "```",
+      "",
+      "> [!WARNING] 注意事项",
+      "> 分享前请检查私有路径脱敏",
+      "",
+      "| 项目 | 状态 |",
+      "| --- | --- |",
+      "| 桌面 1280px | 通过 |",
+      "| 手机 390px | 通过 |",
+      "",
+      "- [x] 自动脱敏",
+      "- [ ] 手动局部打码",
+      "",
+      "```mermaid 架构流程",
+      "graph LR",
+      "  A --> B",
+      "```",
+      "",
+      "```svg 状态徽章",
+      "<svg viewBox=\"0 0 20 20\"><circle cx=\"10\" cy=\"10\" r=\"8\"/></svg>",
+      "```",
+      "",
+      "```html card 摘要卡片",
+      "<div>Summary</div>",
+      "```",
+      "",
+      "$$E = mc^2$$",
+      "",
+      "<details><summary>展开详情</summary>内部细节说明</details>",
+      "",
+      "```diff",
+      code48,
+      "```",
+      "",
+      "[image:~/.collie/images/abc123.png]",
+    ].join("\n"),
+    files: [{ name: "report.md", path: "/tmp/report.md" }],
+  };
+
+  const blocks = T.parseMessageBlocks(entry, "m0");
+  const types = Array.from(blocks, (b) => b.type);
+  assert.deepEqual(types, [
+    "heading", "kpi", "timeline", "callout", "table", "list",
+    "media", "media", "media", "math", "details", "code", "image", "attach",
+  ]);
+
+  const kpi = blocks.find((b) => b.type === "kpi");
+  assert.equal(kpi.items.length, 2);
+  assert.equal(kpi.items[0].tone, "neg");
+  assert.equal(kpi.items[1].tone, "pos");
+
+  const tl = blocks.find((b) => b.type === "timeline");
+  assert.deepEqual(Array.from(tl.items, (x) => x.state), ["done", "running", "pending"]);
+
+  const callout = blocks.find((b) => b.type === "callout");
+  assert.equal(callout.tone, "warning");
+  assert.equal(callout.title, "注意事项");
+
+  const list = blocks.find((b) => b.type === "list");
+  assert.deepEqual(Array.from(list.items, (x) => x.task), ["done", "todo"]);
+
+  const media = blocks.filter((b) => b.type === "media");
+  assert.deepEqual(Array.from(media, (m) => m.mediaKind), ["mermaid", "svg", "html"]);
+  assert.equal(media[0].title, "架构流程");
+
+  const code = blocks.find((b) => b.type === "code");
+  assert.equal(code.lines.length, T.MAX_CODE_LINES);
+  assert.equal(code.omittedLines, 4);
+  assert.equal(code.diff.added, 48);
+});
+
+test("click-to-redact toggles state and performs true pixel masking on Canvas 2D output", () => {
+  const { T } = loadShareCard();
+  const entries = [
+    { id: "e1", role: "user", at: "2026-12-08T12:00:00Z", text: "帮我总结一下进展" },
+    { id: "e2", role: "collie", at: "2026-12-08T12:01:00Z", text: "第一段公开摘要\n\n第二段机密内部细节" },
+  ];
+  const bundle = T.resolveContextBundle({ target: entries[1], entries, topic: "测试话题" });
+  assert.deepEqual(Array.from(bundle.withQIds), ["e1", "e2"]);
+
+  const pal = T.resolvePalette({ skin: "default", theme: "light", isDark: false });
+  const unredactedModel = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: false, redactedIds: new Set() });
+  const targetRid = unredactedModel.messages[0].blocks[1].rid;
+
+  const canvasPlain = createMockCanvas();
+  T.renderShareCanvas(unredactedModel, pal, { createCanvas: () => canvasPlain });
+  const plainTexts = canvasPlain._ops.filter((op) => op[0] === "fillText").map((op) => op[1]).join("");
+  assert.match(plainTexts, /第二段机密内部细节/);
+
+  // Toggle redaction on block 2
+  const redactedSet = new Set([targetRid]);
+  const redactedModel = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: false, redactedIds: redactedSet });
+  const domHtml = T.buildDomCardHtml(redactedModel, pal);
+  assert.match(domHtml, new RegExp(`data-rid="${targetRid}"[^>]*aria-pressed="true"`));
+  assert.match(domHtml, /is-redacted/);
+
+  const canvasMasked = createMockCanvas();
+  const rendered = T.renderShareCanvas(redactedModel, pal, { createCanvas: () => canvasMasked });
+  const maskedTexts = canvasMasked._ops.filter((op) => op[0] === "fillText").map((op) => op[1]).join("");
+  assert.doesNotMatch(maskedTexts, /第二段机密内部细节/);
+  assert.match(maskedTexts, /REDACTED/);
+  assert.equal(rendered.scale, 2);
+  assert.equal(rendered.width, (T.CARD_W + T.STAGE_PAD * 2) * 2);
+});
+
+test("supports all 4 Duomu skins x light/dark, bilingual labels, scale clamp, SVG safety, and HTTP clipboard fallback", async () => {
+  for (const skin of ["default", "codex", "linear", "kami"]) {
+    for (const theme of ["light", "dark"]) {
+      const { T } = loadShareCard({ lang: "zh", skin, theme });
+      const app = T.getActiveAppearance();
+      assert.equal(app.skin, skin);
+      assert.equal(app.theme, theme);
+      const pal = T.resolvePalette(app);
+      assert.ok(pal.bg && pal.fg && pal.accent && pal.redactBg);
+      assert.match(T.buildFilename(app), new RegExp(`^duomu-share-\\d{8}-\\d{4}-${skin}-${theme}\\.png$`));
+      assert.match(T.formatAppearanceBadge(app), theme === "dark" ? /深色/ : /浅色/);
+    }
+  }
+
+  // English badge
+  const en = loadShareCard({ lang: "en", skin: "kami", theme: "dark" });
+  assert.equal(en.T.formatAppearanceBadge(en.T.getActiveAppearance()), "Kami · Dark");
+
+  // Safari 16M pixel area clamp
+  assert.equal(en.T.pickSafeScale(648, 1000, 2), 2);
+  assert.ok(en.T.pickSafeScale(648, 12000, 2) < 2);
+  assert.ok(en.T.pickSafeScale(648, 20000, 2) >= 1);
+
+  // Safe SVG check
+  assert.equal(en.T.isSafeSvgMarkup('<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'), true);
+  assert.equal(en.T.isSafeSvgMarkup('<svg><script>alert(1)</script></svg>'), false);
+  assert.equal(en.T.isSafeSvgMarkup('<svg><foreignObject><div>hi</div></foreignObject></svg>'), false);
+  assert.equal(en.T.isSafeSvgMarkup('<svg><image href="https://evil.example/a.png"/></svg>'), false);
+
+  // HTTP non-secure context clipboard fallback does not throw and notifies user
+  const httpEnv = loadShareCard({ lang: "zh", isSecureContext: false });
+  const toasts = [];
+  httpEnv.sc.init({ toast: (m, k) => toasts.push([m, k]) });
+  const fakeModal = { open: true, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, close() {} };
+  httpEnv.ctx.document.querySelector = (sel) => (sel === "#share-card-modal" ? fakeModal : null);
+  const entry = { id: "e1", role: "collie", at: "2026-12-08T12:00:00Z", text: "hello" };
+  httpEnv.T.state.bundle = httpEnv.T.resolveContextBundle({ target: entry, entries: [entry] });
+  const ok = await httpEnv.sc.copyImage();
+  assert.equal(ok, false);
+  assert.equal(httpEnv.T.state.pngNoticeKind, "http");
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0][0], /HTTP/);
+});
+
+test("entry button renders only on Collie replies, avoids PWA share collisions, and stays synced with SW + demo + design tokens", () => {
+  const actionsSrc = readWeb("app-file-feedback-message-actions.js");
+  const msgActsSection = actionsSrc.slice(actionsSrc.indexOf("const msgActs ="), actionsSrc.indexOf("const mineActs ="));
+  const mineActsSection = actionsSrc.slice(actionsSrc.indexOf("const mineActs ="), actionsSrc.indexOf("const quoteLine ="));
+  assert.match(msgActsSection, /shareCardAct\(e\)/);
+  assert.doesNotMatch(mineActsSection, /shareCardAct|data-share-card/);
+
+  // Zero hardcoded color literals in share-card.css & exact mobile breakpoint + 44px touch targets
+  const css = readWeb("share-card.css");
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/, "share-card.css must use design tokens instead of hex literals");
+  assert.doesNotMatch(css, /\brgba?\s*\(/i, "share-card.css must use design tokens instead of rgb/rgba literals");
+  assert.match(css, /@media\s*\(max-width:\s*760px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)/);
+  assert.match(css, /min-height:\s*44px/);
+
+  // Index includes assets (auto-picked by server_web.go shellFiles into sw.js SHELL)
+  const indexHtml = readWeb("index.html");
+  assert.match(indexHtml, /<link rel="stylesheet" href="\/share-card\.css">/);
+  assert.match(indexHtml, /<script src="\/share-card\.js"><\/script>/);
+
+  // Demo assets synced
+  assert.equal(existsSync(path.join(ROOT, "docs/demo/share-card.css")), true);
+  assert.equal(existsSync(path.join(ROOT, "docs/demo/share-card.js")), true);
+
+  // No collision with PWA Share Target (web/share.js)
+  const dialogs = readWeb("shell-dialogs.js");
+  assert.match(dialogs, /id="share-sheet"/);
+  assert.match(dialogs, /id="share-card-modal"/);
+  assert.doesNotMatch(dialogs.slice(dialogs.indexOf('id="share-card-modal"')), /data-share="/);
+});

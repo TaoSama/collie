@@ -328,5 +328,112 @@
   </header>
   <p class="sheet-note muted" id="task-delivery-name"></p>
   <div class="sheet-body task-delivery-body"></div>
+</dialog>
+<dialog id="share-card-modal" class="sc-sheet" closedby="any" aria-labelledby="sc-modal-title">
+  <header class="sc-head">
+    <div class="sc-head-left">
+      <h2 id="sc-modal-title" data-i18n="shareCard.modalTitle">生成回复分享图</h2>
+      <span class="sc-theme-pill" id="sc-theme-pill"></span>
+    </div>
+    <button type="button" class="icon-btn" id="sc-modal-close" autofocus data-i18n-aria="shareCard.modalCloseAria" data-i18n-title="common.closeEsc" aria-label="关闭分享图弹窗" title="关闭 (Esc)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </header>
+  <div class="sc-body">
+    <aside class="sc-controls" data-i18n-aria="shareCard.modalTitle" aria-label="生成回复分享图">
+      <div class="sc-group">
+        <div class="sc-label"><span data-i18n="shareCard.ctxLabel">上下文范围</span></div>
+        <div class="sc-seg" role="group" data-i18n-aria="shareCard.ctxLabel" aria-label="上下文范围">
+          <button type="button" class="sc-seg-btn is-active" data-sc-ctx="with-q" aria-pressed="true" data-i18n="shareCard.ctxWithQ">含提问</button>
+          <button type="button" class="sc-seg-btn" data-sc-ctx="reply-only" aria-pressed="false" data-i18n="shareCard.ctxReplyOnly">仅回复</button>
+          <button type="button" class="sc-seg-btn" data-sc-ctx="multi" aria-pressed="false" data-i18n="shareCard.ctxMulti">连选多条</button>
+        </div>
+        <div class="sc-multi-box" id="sc-multi-box" hidden>
+          <p class="sc-multi-hint" id="sc-multi-hint"></p>
+          <div class="sc-multi-list" id="sc-multi-list"></div>
+        </div>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="shareCard.optEyebrow">显示话题眉标</span>
+            <span class="sc-toggle-sub" data-i18n="shareCard.optEyebrowSub">在卡片顶部标出当前对话主题</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-eyebrow" checked>
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+      </div>
+      <div class="sc-group">
+        <div class="sc-label"><span data-i18n="shareCard.privacyLabel">隐私保护与打码</span></div>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="shareCard.optHideUser">隐藏提问者与时间</span>
+            <span class="sc-toggle-sub" data-i18n="shareCard.optHideUserSub">匿名展示提问者并隐去时间标识</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-hide-user">
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="shareCard.optSanitize">自动脱敏路径与敏感词</span>
+            <span class="sc-toggle-sub" data-i18n="shareCard.optSanitizeSub">自动遮蔽 Token、密钥、IP、邮箱与私有路径</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-sanitize" checked>
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+        <div class="sc-redact-bar">
+          <span id="sc-redact-counter" data-i18n="shareCard.redactIdlePng">切换局部打码可点击涂遮任意区块</span>
+          <span class="sc-redact-bar-acts">
+            <button type="button" class="sc-link-btn" id="sc-redact-enter" data-i18n="shareCard.redactEnterBtn">点击涂遮</button>
+            <button type="button" class="sc-link-btn" id="sc-redact-reset" disabled data-i18n="shareCard.redactReset">重置</button>
+          </span>
+        </div>
+      </div>
+      <div class="sc-group">
+        <div class="sc-label"><span data-i18n="shareCard.stampLabel">品牌底栏</span></div>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="shareCard.optStamp">显示 Duomu 底栏</span>
+            <span class="sc-toggle-sub" data-i18n="shareCard.optStampSub">极简标识，纯本地生成无外链</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-stamp" checked>
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+      </div>
+    </aside>
+    <div class="sc-stage">
+      <div class="sc-stage-bar">
+        <span class="sc-stage-tip"><span class="sc-stage-dot" aria-hidden="true"></span><span id="sc-stage-tip-text" data-i18n="shareCard.pngPreviewHint">右键可拷贝、长按可保存 · 纯前端本地绘制 2× PNG</span></span>
+      </div>
+      <div class="sc-png-view" id="sc-png-view">
+        <p class="sc-png-notice" id="sc-png-notice" role="status" aria-live="polite" hidden></p>
+        <img class="sc-png-img" id="sc-png-img" alt="Duomu 对话分享图预览">
+        <div class="sc-png-meta"><span id="sc-png-meta">—</span></div>
+      </div>
+      <article class="sc-card" id="sc-live-card" data-i18n-aria="shareCard.modalTitle" aria-label="生成回复分享图" hidden></article>
+    </div>
+  </div>
+  <footer class="sc-foot">
+    <div class="sc-foot-left">
+      <button type="button" class="btn ghost small" id="sc-preview-toggle" data-i18n="shareCard.redactModeBtn">局部打码</button>
+    </div>
+    <div class="sc-foot-acts">
+      <button type="button" class="btn small" id="sc-download-btn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span data-i18n="shareCard.downloadBtn">下载 PNG</span>
+      </button>
+      <button type="button" class="btn primary small" id="sc-copy-btn">
+        <svg class="ic-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+        <span id="sc-copy-btn-label" data-i18n="shareCard.copyBtn">复制图片</span>
+      </button>
+    </div>
+  </footer>
 </dialog>`);
 })();

@@ -155,9 +155,10 @@ collieApp.register(function* (shared) {
     showThumb(p, f);
     keepImage(p, f);
   }
-  // Under each Collie message, on hover: copy, quote, pin, and when it was said.
+  // Under each Collie message, on hover: copy, quote, pin, export image, and when it was said.
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
+  const ICON_SHARE_CARD = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`;
   const pinActBtn = (id, pinned) => {
     const label = pinned ? (globalThis.CollieI18n?.t("msg.unpin") ?? "取消钉住") : (globalThis.CollieI18n?.t("msg.pin") ?? "钉住");
     return `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${label}" aria-label="${label}">${shared.ICON_PIN}</button>`;
@@ -166,12 +167,17 @@ collieApp.register(function* (shared) {
     const label = globalThis.CollieI18n?.t("msg.quoteReply") ?? "引用回复";
     return `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="${label}" aria-label="${label}">${ICON_QUOTE}</button>`;
   };
+  const shareCardAct = (e) => {
+    const label = globalThis.CollieI18n?.t("shareCard.btnTitle") ?? "生成分享图";
+    return `<button type="button" class="share-card-btn" data-share-card="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_SHARE_CARD}</button>`;
+  };
   const msgActs = (e, at, pinned = false) => {
     const copyLabel = globalThis.CollieI18n?.t("common.copy") ?? "复制";
     return e.id ? `<div class="msg-acts">
       <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="${copyLabel}" aria-label="${copyLabel}">${ICON_COPY}</button>
       ${replyAct(e)}
       ${pinActBtn(e.id, pinned)}
+      ${shareCardAct(e)}
       ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "";
   };
   // Under your own message, at its right edge.
@@ -292,7 +298,46 @@ collieApp.register(function* (shared) {
       if (target) invokeCopy(btn, target);
     });
   }
+  function resolveShareCardContext(entryId, msgEl) {
+    const entries = shared.drawn?.allEntries?.length
+      ? shared.drawn.allEntries
+      : (typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : []);
+    const target = entries.find((x) => x.id === entryId);
+    if (!target) return null;
+    let thread = null;
+    const rootKey = shared.runs?.member?.get?.((0, shared.talkKey)(target));
+    const runThread = rootKey && shared.runs?.threads?.get?.(rootKey);
+    if (runThread) {
+      const list = [runThread.root, ...runThread.items].filter((x) => x && !x.stub && x.id);
+      thread = {
+        title: (runThread.root?.stub ? (0, shared.plainLine)(runThread.root.text) : (0, shared.clientPinSummary)?.(runThread.root)) || "",
+        list,
+      };
+    }
+    const effTopics = globalThis.collieTopics?.effectiveTopics?.(entries);
+    const topic = target.topic || effTopics?.get?.(entryId) || "";
+    return {
+      target,
+      entries,
+      thread,
+      topic,
+      assistantName: "Collie",
+      userLabel: globalThis.CollieI18n?.t("shareCard.userSelf") ?? "我",
+      msgEl: msgEl || null,
+    };
+  }
+  globalThis.collieShareCard?.init?.({
+    getContext: resolveShareCardContext,
+    getThumbUrl: (path) => thumbs.get(thumbKey(path)) || "",
+    toast: (msg, kind) => (0, shared.toast)(msg, kind),
+  });
   document.addEventListener("click", async (ev) => {
+    const sc = ev.target.closest(".share-card-btn[data-share-card]");
+    if (sc) {
+      ev.preventDefault();
+      globalThis.collieShareCard?.open?.(sc.dataset.shareCard, sc.closest(".msg"));
+      return;
+    }
     const pb = ev.target.closest(".pin-btn[data-pin]");
     if (pb) { ev.preventDefault(); (0, shared.togglePin)(pb.dataset.pin); return; }
     const b = ev.target.closest("[data-copy]");

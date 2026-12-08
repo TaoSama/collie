@@ -1,0 +1,2778 @@
+/* Duomu — Pure-Local Reply Share Card Studio (zero external dependencies)
+   Renders Collie replies into 2x Retina PNGs entirely in the browser via Canvas 2D,
+   with auto-sanitization, click-to-redact pixel masking, 4-skin x light/dark sync,
+   Duomu rich-block rendering (kpi, timeline, callout, tables, code, math, details,
+   mermaid/svg/image capture with clean fallback), and Safari-safe clipboard copy. */
+(() => {
+  "use strict";
+
+  const CARD_W = 600;
+  const STAGE_PAD = 24;
+  const CARD_PAD_X = 26;
+  const CARD_PAD_TOP = 24;
+  const CARD_PAD_BOT = 20;
+  const MAX_MULTI_SELECT = 8;
+  const MAX_MULTI_CANDIDATES = 12;
+  const MAX_CODE_LINES = 44;
+  const MAX_CANVAS_AREA = 16000000;
+
+  const $ = (sel, root = document) => (root && typeof root.querySelector === "function" ? root.querySelector(sel) : null);
+  const $$ = (sel, root = document) => (root && typeof root.querySelectorAll === "function" ? Array.from(root.querySelectorAll(sel)) : []);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+  const interp = (tpl, vars) => (!vars
+    ? String(tpl ?? "")
+    : String(tpl ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (
+      Object.prototype.hasOwnProperty.call(vars, k) && vars[k] !== undefined && vars[k] !== null
+        ? String(vars[k])
+        : m
+    )));
+  const tx = (key, zh, vars) => (
+    globalThis.CollieI18n
+      ? globalThis.CollieI18n.t(key, vars, zh)
+      : interp(zh, vars)
+  );
+
+  // Duomu paw brand geometry (matches web/icon.svg and web/icon-dark.svg, viewBox 0 0 64 64)
+  const PAW_INK_PATHS = [
+    "M 11.28 21.24 C 13.78 20.23 16.89 22.08 18.23 25.38 C 19.56 28.69 18.61 32.18 16.11 33.19 C 13.61 34.21 10.50 32.35 9.16 29.05 C 7.83 25.75 8.78 22.25 11.28 21.24 Z",
+    "M 24.40 10.54 C 27.19 10.15 29.87 12.83 30.39 16.52 C 30.91 20.22 29.07 23.53 26.28 23.93 C 23.50 24.32 20.82 21.64 20.30 17.94 C 19.78 14.24 21.62 10.93 24.40 10.54 Z",
+    "M 52.72 21.24 C 55.22 22.25 56.17 25.75 54.84 29.05 C 53.50 32.35 50.39 34.21 47.89 33.19 C 45.39 32.18 44.44 28.69 45.77 25.38 C 47.11 22.08 50.22 20.23 52.72 21.24 Z",
+    "M 32.00 30.75 C 39.70 30.75 46.98 36.99 46.98 44.27 C 46.98 49.26 43.23 52.38 38.66 52.38 C 35.95 52.38 34.08 50.93 32.00 50.93 C 29.92 50.93 28.05 52.38 25.34 52.38 C 20.77 52.38 17.02 49.26 17.02 44.27 C 17.02 36.99 24.30 30.75 32.00 30.75 Z",
+  ];
+  const PAW_ACCENT_PATH = "M 39.60 10.54 C 42.38 10.93 44.22 14.24 43.70 17.94 C 43.18 21.64 40.50 24.32 37.72 23.93 C 34.93 23.53 33.09 20.22 33.61 16.52 C 34.13 12.83 36.81 10.15 39.60 10.54 Z";
+  const PAW_ACCENT_COLOR = "#E35D42";
+
+  function duomuMarkSvg(inkColor) {
+    const ink = esc(inkColor || "currentColor");
+    return `<svg viewBox="0 0 64 64" aria-hidden="true">${PAW_INK_PATHS.map((d) => `<path d="${d}" fill="${ink}"/>`).join("")}<path d="${PAW_ACCENT_PATH}" fill="${PAW_ACCENT_COLOR}"/></svg>`;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     1. Duomu 4-Skin x Light/Dark Palette & Token Resolution
+     ────────────────────────────────────────────────────────────────────────── */
+  const VALID_SKINS = new Set(["default", "codex", "linear", "kami"]);
+  const SKIN_PRESETS = {
+    default: {
+      round: 1,
+      sans: '-apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif',
+      mono: '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace',
+      light: {
+        bg: "#ffffff", bg2: "#f7f7f6", bg3: "#efefed", line: "#e9e9e6", line2: "#dcdcd8",
+        fg: "#111111", fg2: "#474a52", fg3: "#5c6069", accent: "#111111", onAccent: "#ffffff",
+        userBg: "#111111", userFg: "#ffffff", ok: "#13773a", attn: "#a1490a", attnSoft: "#fbf3e8",
+        danger: "#b42318", info: "#1d4ed8", pin: "#475569", hlFn: "#6639ba",
+        codeBg: "#fafaf9", codeFg: "#1f2328", codeLn: "#9b9b94",
+      },
+      dark: {
+        bg: "#0b0b0c", bg2: "#131315", bg3: "#1c1c1f", line: "#232326", line2: "#313135",
+        fg: "#ececee", fg2: "#b8bac0", fg3: "#8e9299", accent: "#f2f2f0", onAccent: "#0b0b0c",
+        userBg: "#f2f2f0", userFg: "#0b0b0c", ok: "#4ade80", attn: "#f0a24a", attnSoft: "#21190f",
+        danger: "#f26d6d", info: "#6ea8fe", pin: "#94a3b8", hlFn: "#d2a8ff",
+        codeBg: "#101012", codeFg: "#e6e6e3", codeLn: "#5e5e58",
+      },
+    },
+    codex: {
+      round: 1.25,
+      sans: '"OpenAI Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif',
+      mono: 'ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace',
+      light: {
+        bg: "#ffffff", bg2: "#f6f6f6", bg3: "#eaeaea", line: "#ededee", line2: "#dcdcdd",
+        fg: "#1a1c1f", fg2: "#4d4e51", fg3: "#606164", accent: "#1a1c1f", onAccent: "#ffffff",
+        userBg: "#f2f2f3", userFg: "#1a1c1f", ok: "#007a30", attn: "#a3400b", attnSoft: "#fff5f0",
+        danger: "#ba2623", info: "#0b62c4", pin: "#0169cc", hlFn: "#1f4e94",
+        codeBg: "#f4f4f4", codeFg: "#1a1c1f", codeLn: "#8e8f90",
+      },
+      dark: {
+        bg: "#181818", bg2: "#141414", bg3: "#262626", line: "#2b2b2b", line2: "#3c3c3c",
+        fg: "#dfdfdf", fg2: "#b0b0b0", fg3: "#969696", accent: "#dfdfdf", onAccent: "#1d1d1d",
+        userBg: "#252525", userFg: "#dfdfdf", ok: "#40c977", attn: "#ff8549", attnSoft: "#38271f",
+        danger: "#ff6662", info: "#83c3ff", pin: "#83c3ff", hlFn: "#63a8f8",
+        codeBg: "#242424", codeFg: "#dfdfdf", codeLn: "#8b8b8b",
+      },
+    },
+    linear: {
+      round: 0.75,
+      sans: '"Inter Variable", "SF Pro Display", -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif',
+      mono: '"Berkeley Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace',
+      light: {
+        bg: "#fdfdfe", bg2: "#f2f3f8", bg3: "#e6e8f0", line: "#e2e5ec", line2: "#ccd2de",
+        fg: "#16171a", fg2: "#4a515d", fg3: "#5c6270", accent: "#5561cc", onAccent: "#ffffff",
+        userBg: "#e6e8f0", userFg: "#16171a", ok: "#16733a", attn: "#ad3a0b", attnSoft: "#fdf1e7",
+        danger: "#bf2a2a", info: "#4b56c0", pin: "#5a6270", hlFn: "#4338ca",
+        codeBg: "#f8f9fb", codeFg: "#1d1f23", codeLn: "#8f949c",
+      },
+      dark: {
+        bg: "#0f1014", bg2: "#090a0d", bg3: "#1c1d24", line: "#22242c", line2: "#343743",
+        fg: "#f7f8f8", fg2: "#b4bcc8", fg3: "#8f949e", accent: "#5e6ad2", onAccent: "#ffffff",
+        userBg: "#1c1d24", userFg: "#f7f8f8", ok: "#4cb782", attn: "#f2994a", attnSoft: "#22180e",
+        danger: "#eb5757", info: "#8f98ff", pin: "#8a93a3", hlFn: "#82aaff",
+        codeBg: "#13141a", codeFg: "#e2e4e7", codeLn: "#565a61",
+      },
+    },
+    kami: {
+      round: 0.85,
+      sans: '"TsangerJinKai02", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", Georgia, serif',
+      mono: '"JetBrains Mono", "SF Mono", Consolas, Monaco, monospace',
+      light: {
+        bg: "#faf9f5", bg2: "#f5f4ed", bg3: "#e8e6dc", line: "#e5e3d8", line2: "#d1cfc5",
+        fg: "#141413", fg2: "#504e49", fg3: "#64625b", accent: "#1b365d", onAccent: "#faf9f5",
+        userBg: "#1b365d", userFg: "#faf9f5", ok: "#276a42", attn: "#964406", attnSoft: "#f8eedf",
+        danger: "#b53333", info: "#1b365d", pin: "#5e5d59", hlFn: "#1f4e8c",
+        codeBg: "#f3f1e9", codeFg: "#1f1e1c", codeLn: "#959288",
+      },
+      dark: {
+        bg: "#1b1a17", bg2: "#22201c", bg3: "#36332d", line: "#312e28", line2: "#45413a",
+        fg: "#ede9df", fg2: "#cdc8bc", fg3: "#b0ab9f", accent: "#3a6ea5", onAccent: "#faf9f5",
+        userBg: "#2c3e57", userFg: "#ede9df", ok: "#7fb77e", attn: "#e39b4b", attnSoft: "#2a2114",
+        danger: "#f08a7c", info: "#93b8de", pin: "#a8a69d", hlFn: "#9fbbe0",
+        codeBg: "#22201c", codeFg: "#e8e6dc", codeLn: "#6b675f",
+      },
+    },
+  };
+
+  function getActiveAppearance() {
+    const root = typeof document !== "undefined" ? document.documentElement : null;
+    const rawSkin = String(root?.dataset?.skin || "default").trim().toLowerCase();
+    const skin = VALID_SKINS.has(rawSkin) ? rawSkin : "default";
+    const theme = root?.dataset?.theme === "dark" ? "dark" : "light";
+    return { skin, theme, isDark: theme === "dark" };
+  }
+
+  function formatAppearanceBadge(app) {
+    const skinLabel = app.skin === "default"
+      ? tx("prefs.skinDefault", "默认")
+      : app.skin === "codex" ? "Codex"
+      : app.skin === "linear" ? "Linear"
+      : "Kami";
+    const themeLabel = app.isDark ? tx("prefs.themeDark", "深色") : tx("prefs.themeLight", "浅色");
+    return `${skinLabel} · ${themeLabel}`;
+  }
+
+  let colorProbeEl = null;
+  function resolveCssColor(expr, fallback) {
+    if (typeof document === "undefined" || !document.body || typeof getComputedStyle !== "function") {
+      return fallback;
+    }
+    try {
+      if (!colorProbeEl || !colorProbeEl.isConnected) {
+        colorProbeEl = document.createElement("span");
+        colorProbeEl.setAttribute("aria-hidden", "true");
+        colorProbeEl.style.cssText = "position:fixed;left:-9999px;top:-9999px;pointer-events:none;visibility:hidden";
+        document.body.appendChild(colorProbeEl);
+      }
+      colorProbeEl.style.color = "";
+      colorProbeEl.style.color = expr;
+      if (!colorProbeEl.style.color) return fallback;
+      const resolved = getComputedStyle(colorProbeEl).color;
+      return resolved && resolved !== "rgba(0, 0, 0, 0)" ? resolved : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function resolvePalette(appOpt = null) {
+    const app = appOpt || getActiveAppearance();
+    const preset = SKIN_PRESETS[app.skin] || SKIN_PRESETS.default;
+    const base = { ...preset[app.theme] };
+
+    if (typeof document !== "undefined" && document.documentElement && typeof getComputedStyle === "function") {
+      try {
+        const rootStyle = getComputedStyle(document.documentElement);
+        const map = [
+          ["--bg", "bg"], ["--bg-2", "bg2"], ["--bg-3", "bg3"],
+          ["--line", "line"], ["--line-2", "line2"],
+          ["--fg", "fg"], ["--fg-2", "fg2"], ["--fg-3", "fg3"],
+          ["--accent", "accent"], ["--on-accent", "onAccent"],
+          ["--user-bg", "userBg"], ["--user-fg", "userFg"],
+          ["--ok", "ok"], ["--attn", "attn"], ["--attn-soft", "attnSoft"],
+          ["--danger", "danger"], ["--info", "info"], ["--pin", "pin"], ["--hl-fn", "hlFn"],
+          ["--code-bg", "codeBg"], ["--code-fg", "codeFg"], ["--code-ln", "codeLn"],
+        ];
+        for (const [cssVar, key] of map) {
+          const raw = rootStyle.getPropertyValue(cssVar)?.trim();
+          if (!raw) continue;
+          base[key] = resolveCssColor(`var(${cssVar})`, base[key]);
+        }
+        const sans = rootStyle.getPropertyValue("--sans")?.trim();
+        const mono = rootStyle.getPropertyValue("--mono")?.trim();
+        const round = parseFloat(rootStyle.getPropertyValue("--round"));
+        base.sans = sans || preset.sans;
+        base.mono = mono || preset.mono;
+        base.round = Number.isFinite(round) ? Math.max(0.25, Math.min(2, round)) : preset.round;
+      } catch {
+        base.sans = preset.sans;
+        base.mono = preset.mono;
+        base.round = preset.round;
+      }
+    } else {
+      base.sans = preset.sans;
+      base.mono = preset.mono;
+      base.round = preset.round;
+    }
+
+    base.stageBg = base.bg2;
+    base.cardBg = base.bg;
+    base.redactBg = resolveCssColor("color-mix(in srgb, var(--fg) 10%, var(--bg))", app.isDark ? "#242429" : "#e5e5e1");
+    base.redactStripe = resolveCssColor("color-mix(in srgb, var(--fg) 16%, var(--bg))", app.isDark ? "#2e2e35" : "#d8d8d3");
+    base.redactFg = base.fg2;
+    base.skin = app.skin;
+    base.theme = app.theme;
+    base.isDark = app.isDark;
+    return base;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     2. Auto-Sanitization (Sensitive Token / Secret / IP / Email / Path)
+     ────────────────────────────────────────────────────────────────────────── */
+  const SENSITIVE_PATTERNS = [
+    // Bearer / Basic auth headers
+    /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g,
+    // Known provider API keys & tokens
+    /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,})\b/g,
+    // JWT tokens
+    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    // Key-value secret assignments
+    /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret[_-]?key|client[_-]?secret|private[_-]?key|password|passwd)\s*[:=]\s*[^\s,;'"`]+/gi,
+    // Private, loopback & link-local IPv4 (with optional port)
+    /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.0\.0\.1|0\.0\.0\.0|169\.254\.\d{1,3}\.\d{1,3})(?::\d{1,5})?\b/g,
+    // Email addresses
+    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    // Private Unix & repo-relative paths
+    /(?:~\/|\/(?:Users|home|data\d*|var|etc|opt|srv|tmp|mnt|root)\/|\.\.?\/|(?:src|pkg|internal|cmd|web|app|lib|config|migration|scripts)\/)[\w@./:+~-]+/g,
+    // Windows drive paths
+    /[A-Za-z]:\\(?:[^\s\\'"`<>|]+\\)+[^\s\\'"`<>|]*/g,
+    // DB schema.table, git branch prefixes, uppercase env assignments
+    /\bpublic\.[a-zA-Z_][\w]*/g,
+    /\b(?:feat|fix|chore|hotfix|release)\/[A-Za-z0-9._/-]+/g,
+    /\b[A-Z][A-Z0-9_]{3,}=[^\s,;'"`]+/g,
+  ];
+
+  function splitSensitiveSegments(text, sanitize) {
+    const s = String(text ?? "");
+    if (!sanitize || !s) return [{ kind: "text", text: s }];
+    const ranges = [];
+    for (const re of SENSITIVE_PATTERNS) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(s)) !== null) {
+        if (!m[0]) break;
+        ranges.push([m.index, m.index + m[0].length]);
+      }
+    }
+    if (!ranges.length) return [{ kind: "text", text: s }];
+    ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const merged = [];
+    for (const [start, end] of ranges) {
+      if (!merged.length || start > merged[merged.length - 1][1]) {
+        merged.push([start, end]);
+      } else if (end > merged[merged.length - 1][1]) {
+        merged[merged.length - 1][1] = end;
+      }
+    }
+    const out = [];
+    let pos = 0;
+    for (const [start, end] of merged) {
+      if (start > pos) out.push({ kind: "text", text: s.slice(pos, start) });
+      out.push({ kind: "masked", text: "•••" });
+      pos = end;
+    }
+    if (pos < s.length) out.push({ kind: "text", text: s.slice(pos) });
+    return out;
+  }
+
+  function isSensitiveInlineCode(code) {
+    const c = String(code || "");
+    if (!c) return false;
+    for (const re of SENSITIVE_PATTERNS) {
+      re.lastIndex = 0;
+      if (re.test(c)) return true;
+    }
+    return /(?:^|\/)[A-Za-z0-9._-]+\.[a-z0-9]{1,6}:\d+$/i.test(c)
+      || /^(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+/.test(c);
+  }
+
+  function tokenizeInline(raw, sanitize = false) {
+    const s = String(raw ?? "");
+    if (!s) return [];
+    const tokens = [];
+    const re = /`([^`\n]+)`|\[image:([^\]]+)\]|<kbd>([^<\n]+)<\/kbd>|\[\[([^|\]\n]+)\|([^\]\n]+)\]\]|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|(?<![\w*])\*([^*\n]+)\*(?![\w*])|~~([^~\n]+)~~|==([^=\n]+)==|\$([^$\n]+)\$/g;
+    let last = 0;
+    let m;
+    const pushPlain = (str, styleKind = "text") => {
+      if (!str) return;
+      if (!sanitize) {
+        tokens.push({ kind: styleKind, text: str });
+        return;
+      }
+      for (const seg of splitSensitiveSegments(str, true)) {
+        if (seg.kind === "masked") tokens.push({ kind: "masked", text: "•••" });
+        else if (seg.text) tokens.push({ kind: styleKind, text: seg.text });
+      }
+    };
+    while ((m = re.exec(s)) !== null) {
+      if (m.index > last) pushPlain(s.slice(last, m.index), "text");
+      if (m[1] !== undefined) {
+        const code = m[1];
+        if (sanitize && isSensitiveInlineCode(code)) tokens.push({ kind: "masked", text: "•••" });
+        else tokens.push({ kind: "code", text: code });
+      } else if (m[2] !== undefined) {
+        const base = String(m[2]).split("/").pop() || tx("shareCard.imageLabel", "图片");
+        tokens.push({ kind: "code", text: tx("shareCard.imageChip", "图片 · {name}", { name: sanitize ? "•••" : base }) });
+      } else if (m[3] !== undefined) {
+        tokens.push({ kind: "kbd", text: m[3] });
+      } else if (m[4] !== undefined) {
+        pushPlain(m[4], "bold");
+      } else if (m[6] !== undefined) {
+        pushPlain(m[6], "text");
+      } else if (m[8] !== undefined || m[9] !== undefined) {
+        pushPlain(m[8] ?? m[9], "bold");
+      } else if (m[10] !== undefined) {
+        pushPlain(m[10], "italic");
+      } else if (m[11] !== undefined) {
+        pushPlain(m[11], "strike");
+      } else if (m[12] !== undefined) {
+        pushPlain(m[12], "mark");
+      } else if (m[13] !== undefined) {
+        tokens.push({ kind: "code", text: m[13].trim() });
+      }
+      last = re.lastIndex;
+    }
+    if (last < s.length) pushPlain(s.slice(last), "text");
+    return tokens;
+  }
+
+  function renderInlineHtml(raw, sanitize = false) {
+    return tokenizeInline(raw, sanitize).map((tok) => {
+      if (tok.kind === "masked") return `<span class="sc-sens-mask" aria-label="masked">•••</span>`;
+      if (tok.kind === "code") return `<code class="sc-inline-code">${esc(tok.text)}</code>`;
+      if (tok.kind === "kbd") return `<kbd class="sc-kbd">${esc(tok.text)}</kbd>`;
+      if (tok.kind === "bold") return `<strong>${esc(tok.text)}</strong>`;
+      if (tok.kind === "italic") return `<em>${esc(tok.text)}</em>`;
+      if (tok.kind === "strike") return `<del>${esc(tok.text)}</del>`;
+      if (tok.kind === "mark") return `<mark class="sc-mark">${esc(tok.text)}</mark>`;
+      return esc(tok.text);
+    }).join("");
+  }
+
+  function renderCodeLineHtml(raw, sanitize = false) {
+    if (!sanitize) return esc(raw);
+    return splitSensitiveSegments(raw, true).map((seg) => (
+      seg.kind === "masked"
+        ? `<span class="sc-sens-mask" aria-label="masked">•••</span>`
+        : esc(seg.text)
+    )).join("");
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     3. Duomu Markdown & Rich Block Parser
+     ────────────────────────────────────────────────────────────────────────── */
+  const CALLOUT_LABELS = {
+    NOTE: ["rich.callout.NOTE", "备注"],
+    TIP: ["rich.callout.TIP", "提示"],
+    IMPORTANT: ["rich.callout.IMPORTANT", "重要"],
+    WARNING: ["rich.callout.WARNING", "警告"],
+    CAUTION: ["rich.callout.CAUTION", "谨慎"],
+  };
+  const TIMELINE_STATES = {
+    done: ["rich.step.done", "已完成"],
+    failed: ["rich.step.failed", "失败"],
+    running: ["rich.step.running", "进行中"],
+    pending: ["rich.step.pending", "待开始"],
+  };
+
+  function parseKpiBlock(raw) {
+    const items = [];
+    for (const rawLine of String(raw || "").split("\n")) {
+      const line = rawLine.trim().replace(/^[-*•]\s+/, "");
+      if (!line) continue;
+      if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(line)) continue;
+      let label = "", value = "", note = "";
+      if (line.includes("|")) {
+        const parts = line.replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
+        if (parts.length < 2) continue;
+        label = parts[0];
+        value = parts[1];
+        note = parts.slice(2).filter(Boolean).join(" · ");
+      } else {
+        const cm = line.match(/^([^:：]+?)\s*[:：]\s*(.+)$/);
+        if (!cm) continue;
+        label = cm[1].trim();
+        value = cm[2].trim();
+      }
+      if (!label || !value) continue;
+      const n = note.trim();
+      const tone = /^(?:[+↑▲↗])/.test(n) ? "pos" : (/^(?:[-−↓▼↘])/.test(n) ? "neg" : "");
+      items.push({ label, value, note: n, tone });
+    }
+    return items.length ? items : null;
+  }
+
+  function parseTimelineBlock(raw) {
+    const items = [];
+    for (const rawLine of String(raw || "").split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      // Duomu syntax: done|failed|running|pending | text
+      if (line.includes("|")) {
+        const parts = line.split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
+        const st = parts[0]?.toLowerCase();
+        if (Object.hasOwn(TIMELINE_STATES, st) && parts[1]) {
+          items.push({ state: st, text: parts.slice(1).join(" · ") });
+          continue;
+        }
+      }
+      // Also support checklist step format: [x] Title | Note
+      const m = line.match(/^(?:(?:[-*•]|\d+[.)])\s+)?\[([xX~*! ])\]\s+(.+)$/);
+      if (m) {
+        const sig = m[1];
+        const state = (sig === "x" || sig === "X") ? "done"
+          : (sig === "~" || sig === "*") ? "running"
+          : sig === "!" ? "failed"
+          : "pending";
+        const parts = m[2].trim().split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
+        items.push({ state, text: parts.filter(Boolean).join(" · ") });
+      }
+    }
+    return items.length ? items : null;
+  }
+
+  function computeDiffCounts(lines) {
+    let added = 0, removed = 0;
+    for (const line of lines) {
+      if (line.startsWith("+++ ") || line.startsWith("--- ")) continue;
+      if (line.startsWith("+")) added++;
+      else if (line.startsWith("-")) removed++;
+    }
+    return { added, removed };
+  }
+
+  function stripUserAttachHeader(rawText) {
+    const s = String(rawText ?? "").replace(/\r\n?/g, "\n");
+    const m = s.match(/^(?:Attached files?|附件):\s*\n((?:[ \t]*[-•]\s+.+\n?)+)(?:\n([\s\S]*))?$/i);
+    if (!m) return { body: s, attachCount: 0 };
+    const paths = m[1].trim().split("\n").filter(Boolean);
+    return { body: (m[2] || "").trim(), attachCount: paths.length };
+  }
+
+  function parseTableRowCells(line) {
+    return line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+  }
+
+  function isTableSepLine(line) {
+    return /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{2,}:?\s*\|\s*$/.test(line);
+  }
+
+  function parseMessageBlocks(entry, msgPrefix) {
+    const role = entry?.role === "user" ? "user" : "collie";
+    const fileList = Array.isArray(entry?.files) ? entry.files : [];
+
+    if (role === "user") {
+      const split = stripUserAttachHeader(entry?.text || "");
+      const body = split.body.trim();
+      const totalAttach = Math.max(split.attachCount, fileList.length);
+      const blocks = [];
+      if (body) {
+        body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean).forEach((p, idx) => {
+          blocks.push({ type: "paragraph", rid: `${msgPrefix}-p${idx}`, text: p });
+        });
+      }
+      if (totalAttach > 0) {
+        blocks.push({
+          type: "attach",
+          rid: `${msgPrefix}-att`,
+          count: totalAttach,
+          names: fileList.map((f) => f?.name).filter(Boolean),
+        });
+      }
+      if (!blocks.length) blocks.push({ type: "paragraph", rid: `${msgPrefix}-p0`, text: "…" });
+      return blocks;
+    }
+
+    const src = String(entry?.text || "").replace(/\r\n?/g, "\n");
+    const lines = src.split("\n");
+    const blocks = [];
+    let bi = 0;
+    let mediaSeq = { mermaid: 0, svg: 0, html: 0 };
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+
+      // Fenced blocks: kpi, timeline, mermaid, svg, html card/preview, code
+      const fm = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+      if (fm) {
+        const fenceChar = fm[2][0];
+        const fenceLen = fm[2].length;
+        const info = (fm[3] || "").trim();
+        const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !closeRe.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        const rawCode = codeLines.join("\n");
+        const tokens = info ? info.split(/\s+/) : [];
+        let tag = (tokens[0] || "").toLowerCase().replace(/^language-/, "");
+        let labelTokens = tokens.slice(1);
+        if (tag === "html" && /^(?:card|preview)$/i.test(labelTokens[0] || "")) {
+          tag = "html-card";
+          labelTokens = labelTokens.slice(1);
+        }
+        const title = labelTokens.join(" ").trim();
+        const rid = `${msgPrefix}-b${bi++}`;
+
+        if ((tag === "kpi" || tag === "metrics") && rawCode.trim()) {
+          const items = parseKpiBlock(rawCode);
+          if (items) {
+            blocks.push({
+              type: "kpi",
+              rid,
+              items: items.map((it, ki) => ({ ...it, rid: `${rid}-k${ki}` })),
+            });
+            continue;
+          }
+        }
+        if ((tag === "timeline" || tag === "steps") && rawCode.trim()) {
+          const items = parseTimelineBlock(rawCode);
+          if (items) {
+            blocks.push({
+              type: "timeline",
+              rid,
+              items: items.map((st, si) => ({ ...st, rid: `${rid}-st${si}` })),
+            });
+            continue;
+          }
+        }
+        if ((tag === "mermaid" || tag === "svg" || tag === "html-card") && rawCode.trim()) {
+          const mediaKind = tag === "html-card" ? "html" : tag;
+          const idx = mediaSeq[mediaKind]++;
+          blocks.push({
+            type: "media",
+            rid,
+            mediaKind,
+            mediaKey: `${entryIdOf(entry)}:${mediaKind}:${idx}`,
+            mediaIndex: idx,
+            title,
+            source: rawCode,
+          });
+          continue;
+        }
+        const capped = codeLines.slice(0, MAX_CODE_LINES);
+        blocks.push({
+          type: "code",
+          rid,
+          lang: tag || info || "code",
+          diff: tag === "diff" ? computeDiffCounts(codeLines) : null,
+          lines: capped.map((ln, li) => ({ rid: `${rid}-ln${li}`, text: ln })),
+          omittedLines: Math.max(0, codeLines.length - capped.length),
+        });
+        continue;
+      }
+
+      // Display math block ($$...$$ or \[...\])
+      const trimmed = line.trim();
+      if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+        const isDollar = trimmed.startsWith("$$");
+        const closeTok = isDollar ? "$$" : "\\]";
+        if (trimmed.length > 4 && trimmed.endsWith(closeTok)) {
+          const expr = trimmed.slice(2, -2).trim();
+          if (expr) {
+            blocks.push({ type: "math", rid: `${msgPrefix}-b${bi++}`, text: expr });
+            i++;
+            continue;
+          }
+        }
+        let j = i + 1;
+        const inner = [trimmed.slice(2)];
+        let found = false;
+        while (j < lines.length) {
+          const rt = lines[j].trimEnd();
+          if (rt.endsWith(closeTok)) {
+            inner.push(rt.slice(0, -2));
+            found = true;
+            break;
+          }
+          inner.push(lines[j]);
+          j++;
+        }
+        if (found) {
+          const expr = inner.join("\n").trim();
+          if (expr) {
+            blocks.push({ type: "math", rid: `${msgPrefix}-b${bi++}`, text: expr });
+            i = j + 1;
+            continue;
+          }
+        }
+      }
+
+      // <details> block
+      if (/^ {0,3}<details(?:\s+open)?>/i.test(line)) {
+        const rawLines = [line];
+        let j = i;
+        while (!/<\/details>\s*$/i.test(lines[j]) && j + 1 < lines.length) {
+          j++;
+          rawLines.push(lines[j]);
+        }
+        const joined = rawLines.join("\n");
+        const sumM = joined.match(/<summary>([\s\S]*?)<\/summary>/i);
+        const title = sumM ? sumM[1].trim() : tx("rich.details", "详情");
+        const body = joined
+          .replace(/^[\s\S]*?(?:<\/summary>|<details(?:\s+open)?>)/i, "")
+          .replace(/<\/details>\s*$/i, "")
+          .trim();
+        blocks.push({ type: "details", rid: `${msgPrefix}-b${bi++}`, title, body });
+        i = j + 1;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) {
+        blocks.push({ type: "hr" });
+        i++;
+        continue;
+      }
+
+      // Heading
+      const hm = line.match(/^\s*(#{1,4})\s+(.+?)\s*#*$/);
+      if (hm) {
+        blocks.push({ type: "heading", rid: `${msgPrefix}-b${bi++}`, level: hm[1].length, text: hm[2].trim() });
+        i++;
+        continue;
+      }
+
+      // Standalone [image:...] run
+      if (/^\s*(?:\[image:[^\]]+\]\s*)+$/.test(line)) {
+        const paths = [];
+        const names = [];
+        const imgRe = /\[image:([^\]]+)\]/g;
+        let im;
+        while ((im = imgRe.exec(line)) !== null) {
+          paths.push(im[1]);
+          names.push(im[1].split("/").pop() || tx("shareCard.imageLabel", "图片"));
+        }
+        blocks.push({
+          type: "image",
+          rid: `${msgPrefix}-b${bi++}`,
+          paths,
+          names,
+        });
+        i++;
+        continue;
+      }
+
+      // GFM Pipe Table
+      if (line.includes("|") && i + 1 < lines.length && isTableSepLine(lines[i + 1])) {
+        const rid = `${msgPrefix}-b${bi++}`;
+        const headers = parseTableRowCells(line);
+        i += 2;
+        const rows = [];
+        let ri = 0;
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          const cells = parseTableRowCells(lines[i]);
+          if (cells.length) rows.push({ rid: `${rid}-r${ri++}`, cells });
+          i++;
+        }
+        blocks.push({ type: "table", rid, headers, rows });
+        continue;
+      }
+
+      // Callout & Blockquote
+      if (/^\s*>/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+          i++;
+        }
+        const first = qLines[0] || "";
+        const cm = first.match(/^\[!([A-Z]+)\]\s*(.*)$/i);
+        const tone = cm ? cm[1].toUpperCase() : "";
+        if (cm && Object.hasOwn(CALLOUT_LABELS, tone)) {
+          blocks.push({
+            type: "callout",
+            rid: `${msgPrefix}-b${bi++}`,
+            tone: tone.toLowerCase(),
+            toneKey: tone,
+            title: cm[2].trim(),
+            text: qLines.slice(1).join("\n").trim(),
+          });
+        } else {
+          blocks.push({
+            type: "quote",
+            rid: `${msgPrefix}-b${bi++}`,
+            text: qLines.join("\n").trim(),
+          });
+        }
+        continue;
+      }
+
+      // List (unordered / ordered / task list)
+      const ulm = line.match(/^\s*([-*+])\s+(.+)$/);
+      const olm = !ulm ? line.match(/^\s*(\d+)[.)]\s+(.+)$/) : null;
+      if (ulm || olm) {
+        const ordered = !!olm;
+        const rid = `${msgPrefix}-b${bi++}`;
+        const items = [];
+        let li = 0;
+        while (i < lines.length) {
+          const m = ordered
+            ? lines[i].match(/^\s*\d+[.)]\s+(.+)$/)
+            : lines[i].match(/^\s*[-*+]\s+(.+)$/);
+          if (!m) break;
+          const rawItem = m[1].trim();
+          const tm = !ordered ? rawItem.match(/^\[([ xX])\](?:\s+|$)(.*)$/) : null;
+          items.push({
+            rid: `${rid}-i${li++}`,
+            text: tm ? tm[2] : rawItem,
+            task: tm ? (tm[1] !== " " ? "done" : "todo") : "",
+          });
+          i++;
+        }
+        blocks.push({ type: "list", rid, ordered, items });
+        continue;
+      }
+
+      // Paragraph
+      const pLines = [line.trim()];
+      i++;
+      while (i < lines.length) {
+        const nxt = lines[i];
+        if (!nxt.trim()) break;
+        if (/^( {0,3})(`{3,}|~{3,})/.test(nxt)) break;
+        if (/^\s*(?:#{1,4}\s+|>|[-*+]\s+|\d+[.)]\s+|(?:[-*_]\s*){3,}$|\$\$|\\\[|<details\b)/i.test(nxt)) break;
+        if (nxt.includes("|") && i + 1 < lines.length && isTableSepLine(lines[i + 1])) break;
+        if (/^\s*(?:\[image:[^\]]+\]\s*)+$/.test(nxt)) break;
+        pLines.push(nxt.trim());
+        i++;
+      }
+      blocks.push({ type: "paragraph", rid: `${msgPrefix}-b${bi++}`, text: pLines.join(" ") });
+    }
+
+    if (fileList.length > 0) {
+      blocks.push({
+        type: "attach",
+        rid: `${msgPrefix}-att`,
+        count: fileList.length,
+        names: fileList.map((f) => f?.name).filter(Boolean),
+      });
+    }
+    if (!blocks.length) {
+      blocks.push({ type: "paragraph", rid: `${msgPrefix}-b0`, text: "…" });
+    }
+    return blocks;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     4. Context Bundle & Render Model
+     ────────────────────────────────────────────────────────────────────────── */
+  const entryIdOf = (e) => String(e?.id || e?.client_id || "").trim();
+
+  function snippetOf(entry) {
+    const clean = String(entry?.text || "")
+      .replace(/```[\s\S]*?```/g, " [code] ")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[#>*`*_~]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) {
+      return entry?.files?.length
+        ? tx("shareCard.attachChip", "附件 · {n} 个文件", { n: entry.files.length })
+        : "…";
+    }
+    return clean.length > 48 ? clean.slice(0, 48) + "…" : clean;
+  }
+
+  function formatTimestamp(at) {
+    const ts = +new Date(at);
+    if (!Number.isFinite(ts) || ts <= 0) return "";
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function resolveContextBundle(ctx) {
+    const target = ctx?.target || null;
+    if (!target) return null;
+    const targetId = entryIdOf(target);
+    const allEntries = Array.isArray(ctx?.entries)
+      ? ctx.entries.filter((e) => e && (e.role === "user" || e.role === "collie") && entryIdOf(e))
+      : [];
+    const byId = new Map();
+    for (const e of allEntries) byId.set(entryIdOf(e), e);
+    if (targetId && !byId.has(targetId)) byId.set(targetId, target);
+
+    const threadList = Array.isArray(ctx?.thread?.list)
+      ? ctx.thread.list.filter((e) => e && (e.role === "user" || e.role === "collie") && entryIdOf(e))
+      : [];
+    const pool = threadList.length >= 2 && threadList.some((e) => entryIdOf(e) === targetId)
+      ? threadList
+      : (allEntries.some((e) => entryIdOf(e) === targetId) ? allEntries : [target]);
+
+    const tIdx = Math.max(0, pool.findIndex((e) => entryIdOf(e) === targetId));
+
+    let withQIds = [targetId];
+    if (target.role !== "user") {
+      let qEntry = null;
+      const reId = String(target.re?.entry || "").trim();
+      if (reId && byId.get(reId)?.role === "user") {
+        qEntry = byId.get(reId);
+      } else {
+        for (let i = tIdx - 1; i >= 0; i--) {
+          if (pool[i].role === "user") { qEntry = pool[i]; break; }
+        }
+      }
+      if (qEntry && entryIdOf(qEntry) !== targetId) {
+        withQIds = [entryIdOf(qEntry), targetId];
+      }
+    }
+
+    let winStart = Math.max(0, tIdx - 4);
+    let winEnd = Math.min(pool.length, winStart + MAX_MULTI_CANDIDATES);
+    if (winEnd - winStart < MAX_MULTI_CANDIDATES) {
+      winStart = Math.max(0, winEnd - MAX_MULTI_CANDIDATES);
+    }
+    const candidates = pool.slice(winStart, winEnd);
+    for (const wid of withQIds) {
+      if (!candidates.some((e) => entryIdOf(e) === wid) && byId.has(wid)) {
+        candidates.unshift(byId.get(wid));
+      }
+    }
+
+    const defaultMultiSet = new Set(withQIds);
+    const candIdx = candidates.findIndex((e) => entryIdOf(e) === targetId);
+    for (let i = candIdx + 1; i < candidates.length && defaultMultiSet.size < 4; i++) {
+      defaultMultiSet.add(entryIdOf(candidates[i]));
+    }
+    for (let i = candIdx - 1; i >= 0 && defaultMultiSet.size < 4; i--) {
+      defaultMultiSet.add(entryIdOf(candidates[i]));
+    }
+    const defaultMultiIds = candidates.map(entryIdOf).filter((id) => defaultMultiSet.has(id));
+
+    const topicRaw = String(ctx?.topic || ctx?.thread?.title || target.topic || "").trim();
+    const fallbackTopic = snippetOf(byId.get(withQIds[0]) || target);
+    const topic = topicRaw || (fallbackTopic && fallbackTopic !== "…" ? fallbackTopic : tx("shareCard.defaultTopic", "对话摘录"));
+
+    return {
+      target,
+      targetId,
+      byId,
+      candidates,
+      withQIds,
+      replyOnlyIds: [targetId],
+      defaultMultiIds,
+      topic,
+      assistantName: String(ctx?.assistantName || "Collie").trim() || "Collie",
+      userLabel: String(ctx?.userLabel || tx("shareCard.userSelf", "我")).trim() || tx("shareCard.userSelf", "我"),
+      msgEl: ctx?.msgEl || null,
+    };
+  }
+
+  function buildRenderModel(bundle, opts) {
+    if (!bundle) return null;
+    const mode = opts.contextMode || "with-q";
+    let ids;
+    if (mode === "reply-only") {
+      ids = bundle.replyOnlyIds;
+    } else if (mode === "multi") {
+      const picked = bundle.candidates
+        .map(entryIdOf)
+        .filter((id) => opts.multiSelectedIds && opts.multiSelectedIds.has(id));
+      ids = picked.length ? picked : bundle.defaultMultiIds;
+    } else {
+      ids = bundle.withQIds;
+    }
+
+    const messages = [];
+    for (let idx = 0; idx < ids.length; idx++) {
+      const e = bundle.byId.get(ids[idx]);
+      if (!e) continue;
+      const role = e.role === "user" ? "user" : "collie";
+      messages.push({
+        id: entryIdOf(e),
+        role,
+        author: role === "user"
+          ? (opts.hideUser ? tx("shareCard.anonUser", "提问者") : bundle.userLabel)
+          : bundle.assistantName,
+        time: opts.hideUser ? "" : formatTimestamp(e.at),
+        blocks: parseMessageBlocks(e, `m${idx}`),
+      });
+    }
+    const latest = bundle.byId.get(ids[ids.length - 1]) || bundle.target;
+    return {
+      topic: bundle.topic,
+      dateText: opts.hideUser ? "" : formatTimestamp(latest?.at),
+      showEyebrow: opts.showEyebrow !== false,
+      hideUser: !!opts.hideUser,
+      sanitize: !!opts.sanitize,
+      showStamp: opts.showStamp !== false,
+      redactedIds: opts.redactedIds && typeof opts.redactedIds.has === "function" ? opts.redactedIds : new Set(),
+      messages,
+    };
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     5. Safe Media Capture (Mermaid / SVG / Image -> Taint-Free Canvas Bitmap)
+     ────────────────────────────────────────────────────────────────────────── */
+  function isSafeSvgMarkup(svgText) {
+    const s = String(svgText || "");
+    if (!/<svg\b/i.test(s)) return false;
+    if (/<script\b|on[a-z]+\s*=|javascript:|<foreignObject\b/i.test(s)) return false;
+    // Disallow external http(s) references inside SVG to avoid canvas tainting
+    if (/(?:xlink:)?href\s*=\s*["']\s*https?:/i.test(s)) return false;
+    return true;
+  }
+
+  function svgElementToDataUrl(svgEl) {
+    if (!svgEl || typeof XMLSerializer !== "function") return "";
+    try {
+      const clone = svgEl.cloneNode(true);
+      const rect = svgEl.getBoundingClientRect?.();
+      const vb = clone.getAttribute("viewBox");
+      let w = Math.round(rect?.width || 0);
+      let h = Math.round(rect?.height || 0);
+      if ((!w || !h) && vb) {
+        const parts = vb.trim().split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+          w = Math.round(parts[2]);
+          h = Math.round(parts[3]);
+        }
+      }
+      if (!w || !h) { w = 520; h = 240; }
+      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      clone.setAttribute("width", String(w));
+      clone.setAttribute("height", String(h));
+      const xml = new XMLSerializer().serializeToString(clone);
+      if (!isSafeSvgMarkup(xml)) return "";
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
+    } catch {
+      return "";
+    }
+  }
+
+  function svgSourceToDataUrl(source) {
+    const raw = String(source || "").trim();
+    if (!isSafeSvgMarkup(raw)) return "";
+    let out = /\bxmlns=/.test(raw) ? raw : raw.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    const openTag = out.match(/<svg\b[^>]*>/i)?.[0] || "";
+    if (openTag && (!/\bwidth\s*=/.test(openTag) || !/\bheight\s*=/.test(openTag))) {
+      const vb = openTag.match(/\bviewBox\s*=\s*["']([^"']+)["']/i)?.[1];
+      if (vb) {
+        const parts = vb.trim().split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+          let w = Math.round(parts[2]);
+          let h = Math.round(parts[3]);
+          if (w < 480) {
+            const k = Math.min(2, 480 / w);
+            w = Math.round(w * k);
+            h = Math.round(h * k);
+          }
+          const injected = openTag.replace(/<svg\b/i, `<svg width="${w}" height="${h}"`);
+          out = injected + out.slice(openTag.length);
+        }
+      }
+    }
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(out)}`;
+  }
+
+  function loadSafeImage(src) {
+    if (!src || typeof Image === "undefined" || typeof document === "undefined") {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const img = new Image();
+      let done = false;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        resolve(val);
+      };
+      const timer = setTimeout(() => finish(null), 1500);
+      img.onload = () => {
+        clearTimeout(timer);
+        if (!img.naturalWidth || !img.naturalHeight) { finish(null); return; }
+        // Probe taint safety on a 2x2 offscreen canvas before using in main Canvas 2D
+        try {
+          const probe = document.createElement("canvas");
+          probe.width = 2;
+          probe.height = 2;
+          const pctx = probe.getContext("2d");
+          pctx.drawImage(img, 0, 0, 2, 2);
+          probe.toDataURL("image/png");
+          finish({ img, src, width: img.naturalWidth, height: img.naturalHeight });
+        } catch {
+          finish(null);
+        }
+      };
+      img.onerror = () => { clearTimeout(timer); finish(null); };
+      img.src = src;
+    });
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     6. Interactive DOM Card Renderer (Click-to-Redact Mode)
+     ────────────────────────────────────────────────────────────────────────── */
+  function redactLabel() {
+    return tx("shareCard.redactedStamp", "REDACTED · 已隐私打码");
+  }
+
+  function mediaTypeTitle(kind, customTitle) {
+    if (customTitle) return customTitle;
+    if (kind === "mermaid") return tx("rich.diagram", "图表");
+    if (kind === "svg") return tx("rich.svg", "矢量图");
+    return tx("rich.htmlCard", "HTML 卡片");
+  }
+
+  function mediaFallbackText(kind) {
+    if (kind === "mermaid") return tx("shareCard.mediaFallbackMermaid", "Mermaid 图表（已稳定占位，避免裁断或白屏）");
+    if (kind === "svg") return tx("shareCard.mediaFallbackSvg", "SVG 矢量图（已稳定占位）");
+    return tx("shareCard.mediaFallbackHtml", "交互 HTML 卡片（静态分享图以摘要占位）");
+  }
+
+  function buildDomBlockHtml(blk, model, mediaMap) {
+    const san = model.sanitize;
+    const red = model.redactedIds;
+    const rAttr = (rid) => {
+      const isR = red.has(rid);
+      return `data-rid="${esc(rid)}" tabindex="0" role="button" aria-pressed="${isR}"${isR ? ` data-redact-label="${esc(redactLabel())}"` : ""}`;
+    };
+    const rCls = (rid, extra = "") => `sc-blk${extra ? " " + extra : ""}${red.has(rid) ? " is-redacted" : ""}`;
+
+    if (blk.type === "hr") return `<hr class="sc-hr">`;
+    if (blk.type === "heading") {
+      const lvl = Math.min(4, Math.max(1, blk.level || 2));
+      return `<div class="${rCls(blk.rid, `sc-h sc-h${lvl}`)}" ${rAttr(blk.rid)}>${renderInlineHtml(blk.text, san)}</div>`;
+    }
+    if (blk.type === "paragraph") {
+      return `<p class="${rCls(blk.rid, "sc-p")}" ${rAttr(blk.rid)}>${renderInlineHtml(blk.text, san)}</p>`;
+    }
+    if (blk.type === "kpi") {
+      return `<div class="sc-kpi-grid">${blk.items.map((it) => `
+        <div class="${rCls(it.rid, "sc-kpi-card")}" ${rAttr(it.rid)}>
+          <span class="sc-kpi-name">${renderInlineHtml(it.label, san)}</span>
+          <span class="sc-kpi-val">${renderInlineHtml(it.value, san)}</span>
+          ${it.note ? `<span class="sc-kpi-note${it.tone ? " " + it.tone : ""}">${renderInlineHtml(it.note, san)}</span>` : ""}
+        </div>`).join("")}</div>`;
+    }
+    if (blk.type === "timeline") {
+      return `<ol class="sc-timeline">${blk.items.map((st) => {
+        const [k, zh] = TIMELINE_STATES[st.state] || TIMELINE_STATES.pending;
+        const glyph = st.state === "done" ? "✓" : st.state === "failed" ? "!" : st.state === "running" ? "●" : "○";
+        return `<li class="${rCls(st.rid, "sc-step-row")}" data-step="${esc(st.state)}" ${rAttr(st.rid)}>
+          <span class="sc-step-dot" aria-hidden="true">${glyph}</span>
+          <span class="sc-step-label">${esc(tx(k, zh))}</span>
+          <span class="sc-step-text">${renderInlineHtml(st.text, san)}</span>
+        </li>`;
+      }).join("")}</ol>`;
+    }
+    if (blk.type === "callout") {
+      const [k, zh] = CALLOUT_LABELS[blk.toneKey] || CALLOUT_LABELS.NOTE;
+      const heading = blk.title ? renderInlineHtml(blk.title, san) : esc(tx(k, zh));
+      return `<aside class="${rCls(blk.rid, "sc-callout")}" data-tone="${esc(blk.tone)}" ${rAttr(blk.rid)}>
+        <div class="sc-callout-title">${heading}</div>
+        ${blk.text ? `<div class="sc-callout-body">${renderInlineHtml(blk.text, san)}</div>` : ""}
+      </aside>`;
+    }
+    if (blk.type === "quote") {
+      return `<blockquote class="${rCls(blk.rid, "sc-quote")}" ${rAttr(blk.rid)}>${renderInlineHtml(blk.text, san)}</blockquote>`;
+    }
+    if (blk.type === "list") {
+      const hasTask = blk.items.some((it) => it.task);
+      const tag = blk.ordered ? "ol" : "ul";
+      return `<${tag} class="sc-list${hasTask ? " is-task" : ""}">${blk.items.map((it) => (
+        it.task
+          ? `<li class="${rCls(it.rid, "sc-task-row")}" ${rAttr(it.rid)}><span class="sc-task-box${it.task === "done" ? " is-done" : ""}" aria-hidden="true">${it.task === "done" ? "✓" : ""}</span><span>${renderInlineHtml(it.text, san)}</span></li>`
+          : `<li class="${rCls(it.rid)}" ${rAttr(it.rid)}>${renderInlineHtml(it.text, san)}</li>`
+      )).join("")}</${tag}>`;
+    }
+    if (blk.type === "table") {
+      return `<div class="sc-table-wrap"><table class="sc-table">
+        <thead><tr>${blk.headers.map((h) => `<th>${renderInlineHtml(h, san)}</th>`).join("")}</tr></thead>
+        <tbody>${blk.rows.map((r) => `
+          <tr class="${rCls(r.rid)}" ${rAttr(r.rid)}>${r.cells.map((c) => `<td>${renderInlineHtml(c, san)}</td>`).join("")}</tr>`).join("")}
+        </tbody>
+      </table></div>`;
+    }
+    if (blk.type === "code") {
+      const diffHtml = blk.diff
+        ? `<span class="sc-diff-stat"><span class="sc-diff-add">+${blk.diff.added}</span><span class="sc-diff-del">−${blk.diff.removed}</span></span>`
+        : "";
+      return `<div class="sc-code">
+        <div class="sc-code-head"><span>${esc(blk.lang)}</span>${diffHtml}</div>
+        <div class="sc-code-body">${blk.lines.map((ln, idx) => `
+          <div class="${rCls(ln.rid, "sc-code-line")}" ${rAttr(ln.rid)}>
+            <span class="sc-code-ln">${idx + 1}</span>
+            <span>${renderCodeLineHtml(ln.text, san) || " "}</span>
+          </div>`).join("")}</div>
+        ${blk.omittedLines > 0 ? `<div class="sc-code-more">${esc(tx("shareCard.codeOmitted", "其余 {n} 行已省略", { n: blk.omittedLines }))}</div>` : ""}
+      </div>`;
+    }
+    if (blk.type === "math") {
+      return `<div class="${rCls(blk.rid, "sc-math")}" ${rAttr(blk.rid)}>${esc(blk.text)}</div>`;
+    }
+    if (blk.type === "details") {
+      return `<div class="${rCls(blk.rid, "sc-details")}" ${rAttr(blk.rid)}>
+        <div class="sc-details-title">▸ ${renderInlineHtml(blk.title, san)}</div>
+        ${blk.body ? `<div class="sc-details-body">${renderInlineHtml(blk.body.slice(0, 260), san)}</div>` : ""}
+      </div>`;
+    }
+    if (blk.type === "media") {
+      const title = mediaTypeTitle(blk.mediaKind, blk.title);
+      const badge = blk.mediaKind.toUpperCase();
+      const captured = !red.has(blk.rid) ? mediaMap?.get(blk.mediaKey) : null;
+      return `<div class="${rCls(blk.rid, "sc-media-card")}" ${rAttr(blk.rid)}>
+        <div class="sc-media-head"><span>${esc(title)}</span><span class="sc-media-badge">${esc(badge)}</span></div>
+        ${captured?.src
+          ? `<img class="sc-media-preview" src="${esc(captured.src)}" alt="${esc(title)}">`
+          : `<div class="sc-media-fallback">${esc(mediaFallbackText(blk.mediaKind))}</div>`}
+      </div>`;
+    }
+    if (blk.type === "image") {
+      const label = blk.names.map((n) => (san ? "•••" : n)).join(" · ");
+      const firstPath = blk.paths?.[0];
+      const captured = !red.has(blk.rid) && firstPath ? mediaMap?.get(`img:${firstPath}`) : null;
+      return `<div class="${rCls(blk.rid, "sc-media-card")}" ${rAttr(blk.rid)}>
+        <div class="sc-media-head"><span>${esc(tx("shareCard.imageChip", "图片 · {name}", { name: label }))}</span><span class="sc-media-badge">IMAGE</span></div>
+        ${captured?.src
+          ? `<img class="sc-media-preview" src="${esc(captured.src)}" alt="${esc(label)}">`
+          : `<div class="sc-media-fallback">${esc(tx("shareCard.imagePlaceholder", "已附图片（本地安全占位）"))}</div>`}
+      </div>`;
+    }
+    if (blk.type === "attach") {
+      return `<div class="${rCls(blk.rid, "sc-attach")}" ${rAttr(blk.rid)}>${esc(tx("shareCard.attachChip", "附件 · {n} 个文件", { n: blk.count }))}</div>`;
+    }
+    return "";
+  }
+
+  function buildDomCardHtml(model, pal, mediaMap = null) {
+    if (!model) return "";
+    const red = model.redactedIds;
+    const headHtml = (model.showEyebrow || model.dateText) ? `<header class="sc-card-head">
+      ${model.showEyebrow
+        ? `<div class="sc-blk sc-eyebrow${red.has("eyebrow") ? " is-redacted" : ""}" data-rid="eyebrow" tabindex="0" role="button" aria-pressed="${red.has("eyebrow")}"${red.has("eyebrow") ? ` data-redact-label="${esc(redactLabel())}"` : ""}><span class="sc-eyebrow-dot" aria-hidden="true"></span><span>${renderInlineHtml(model.topic, model.sanitize)}</span></div>`
+        : "<span></span>"}
+      ${model.dateText ? `<span class="sc-card-date">${esc(model.dateText)}</span>` : ""}
+    </header>` : "";
+
+    const bodyHtml = model.messages.map((msg) => {
+      if (msg.role === "user") {
+        const meta = !model.hideUser ? `<div class="sc-msg-meta"><span class="sc-msg-meta-who">${esc(msg.author)}</span>${msg.time ? `<span>${esc(msg.time)}</span>` : ""}</div>` : "";
+        return `<section class="sc-msg-user">${meta}<div class="sc-user-bubble">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div></section>`;
+      }
+      return `<section class="sc-msg-collie">
+        <div class="sc-collie-head">
+          <span class="sc-avatar">${duomuMarkSvg(pal.fg)}</span>
+          <span class="sc-msg-meta-who">${esc(msg.author)}</span>
+          ${msg.time ? `<span class="sc-card-date">${esc(msg.time)}</span>` : ""}
+        </div>
+        <div class="sc-blocks">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div>
+      </section>`;
+    }).join("");
+
+    const footHtml = model.showStamp ? `<footer class="sc-brand-foot">
+      <div class="sc-brand-left">
+        <span class="sc-brand-mark">${duomuMarkSvg(pal.fg)}</span>
+        <div>
+          <div class="sc-brand-name">Duomu</div>
+          <div class="sc-brand-sub">${esc(tx("shareCard.brandTagline", "本地优先 · 离线绘制"))}</div>
+        </div>
+      </div>
+      <span class="sc-brand-sub">${esc(tx("shareCard.localBadge", "纯本地生成"))}</span>
+    </footer>` : "";
+
+    return `${headHtml}<div class="sc-msg-list">${bodyHtml}</div>${footHtml}`;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     7. Pure Canvas 2D Layout & 2x Retina Renderer
+     ────────────────────────────────────────────────────────────────────────── */
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
+  function drawDuomuMark(ctx, x, y, size, inkColor) {
+    ctx.save();
+    ctx.translate(x, y);
+    const s = size / 64;
+    ctx.scale(s, s);
+    if (typeof Path2D === "function") {
+      ctx.fillStyle = inkColor;
+      for (const d of PAW_INK_PATHS) ctx.fill(new Path2D(d));
+      ctx.fillStyle = PAW_ACCENT_COLOR;
+      ctx.fill(new Path2D(PAW_ACCENT_PATH));
+    } else {
+      // Fallback circle badge when Path2D is absent in lightweight mock contexts
+      ctx.fillStyle = inkColor;
+      ctx.beginPath();
+      ctx.arc(32, 34, 16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawRedactedBox(ctx, x, y, w, h, pal, radius = 6) {
+    ctx.save();
+    roundRectPath(ctx, x, y, w, h, radius);
+    ctx.fillStyle = pal.redactBg;
+    ctx.fill();
+    ctx.clip();
+    ctx.strokeStyle = pal.redactStripe;
+    ctx.lineWidth = 5;
+    const step = 12;
+    for (let d = -h; d < w + h; d += step) {
+      ctx.beginPath();
+      ctx.moveTo(x + d, y + h);
+      ctx.lineTo(x + d + h, y);
+      ctx.stroke();
+    }
+    ctx.fillStyle = pal.redactFg;
+    ctx.font = `500 10.5px ${pal.mono}`;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    const label = redactLabel();
+    ctx.fillText(label, x + w / 2, y + h / 2, Math.max(40, w - 16));
+    ctx.restore();
+  }
+
+  function measureTextW(ctx, str) {
+    return ctx.measureText(String(str ?? "")).width;
+  }
+
+  function tokenFont(tok, baseSize, baseWeight, pal) {
+    if (tok.kind === "code" || tok.kind === "kbd") return `400 ${Math.max(11, baseSize - 1.5)}px ${pal.mono}`;
+    if (tok.kind === "masked") return `500 11px ${pal.mono}`;
+    if (tok.kind === "bold") return `600 ${baseSize}px ${pal.sans}`;
+    if (tok.kind === "italic") return `italic ${baseWeight} ${baseSize}px ${pal.sans}`;
+    return `${baseWeight} ${baseSize}px ${pal.sans}`;
+  }
+
+  function layoutInlineTokens(ctx, tokens, maxW, baseSize, baseWeight, pal) {
+    const lines = [];
+    let cur = [];
+    let curW = 0;
+
+    const pushLine = () => {
+      lines.push(cur);
+      cur = [];
+      curW = 0;
+    };
+
+    for (const tok of tokens) {
+      if (tok.kind === "masked") {
+        ctx.font = tokenFont(tok, baseSize, baseWeight, pal);
+        const w = measureTextW(ctx, "•••") + 12;
+        if (cur.length && curW + w > maxW) pushLine();
+        cur.push({ ...tok, w });
+        curW += w + 2;
+        continue;
+      }
+      if (tok.kind === "code" || tok.kind === "kbd") {
+        ctx.font = tokenFont(tok, baseSize, baseWeight, pal);
+        const rawW = measureTextW(ctx, tok.text) + 10;
+        if (rawW <= maxW) {
+          if (cur.length && curW + rawW > maxW) pushLine();
+          cur.push({ ...tok, w: rawW });
+          curW += rawW + 2;
+          continue;
+        }
+        // Long inline code: split cleanly by character so it never overflows
+        let seg = "";
+        for (const ch of tok.text) {
+          const next = seg + ch;
+          if (seg && curW + measureTextW(ctx, next) + 10 > maxW) {
+            cur.push({ ...tok, text: seg, w: measureTextW(ctx, seg) + 10 });
+            pushLine();
+            seg = ch;
+          } else {
+            seg = next;
+          }
+        }
+        if (seg) {
+          const w = measureTextW(ctx, seg) + 10;
+          cur.push({ ...tok, text: seg, w });
+          curW += w + 2;
+        }
+        continue;
+      }
+
+      // Split plain/styled text into CJK chars + Latin words + spaces
+      ctx.font = tokenFont(tok, baseSize, baseWeight, pal);
+      const pieces = String(tok.text || "").match(/[\u3000-\u9fff\uf900-\ufaff\uff00-\uffef]|\s+|[^\s\u3000-\u9fff\uf900-\ufaff\uff00-\uffef]+/g) || [];
+      for (const piece of pieces) {
+        if (piece === "\n") { pushLine(); continue; }
+        const pw = measureTextW(ctx, piece);
+        if (cur.length && curW + pw > maxW) {
+          if (/^\s+$/.test(piece)) continue;
+          pushLine();
+        }
+        if (pw <= maxW) {
+          cur.push({ ...tok, text: piece, w: pw });
+          curW += pw;
+        } else {
+          // Very long unbreakable word (URL / hash): break by char
+          let buf = "";
+          for (const ch of piece) {
+            const next = buf + ch;
+            if (buf && curW + measureTextW(ctx, next) > maxW) {
+              cur.push({ ...tok, text: buf, w: measureTextW(ctx, buf) });
+              pushLine();
+              buf = ch;
+            } else {
+              buf = next;
+            }
+          }
+          if (buf) {
+            const bw = measureTextW(ctx, buf);
+            cur.push({ ...tok, text: buf, w: bw });
+            curW += bw;
+          }
+        }
+      }
+    }
+    if (cur.length || !lines.length) lines.push(cur);
+    return lines;
+  }
+
+  function paintInlineLines(ctx, lines, x, y, lineH, baseSize, baseWeight, fgColor, pal, opts = {}) {
+    const isUser = !!opts.isUser;
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "left";
+    for (let li = 0; li < lines.length; li++) {
+      let cx = x;
+      const baseY = y + li * lineH + baseSize * 0.88;
+      for (const seg of lines[li]) {
+        ctx.font = tokenFont(seg, baseSize, baseWeight, pal);
+        if (seg.kind === "masked") {
+          const pillH = Math.round(baseSize * 1.15);
+          const pillY = baseY - baseSize * 0.88;
+          roundRectPath(ctx, cx, pillY, seg.w, pillH, 4 * pal.round);
+          ctx.fillStyle = pal.redactBg;
+          ctx.fill();
+          ctx.fillStyle = pal.redactFg;
+          ctx.fillText("•••", cx + 6, baseY);
+          cx += seg.w + 2;
+        } else if (seg.kind === "code" || seg.kind === "kbd") {
+          const pillH = Math.round(baseSize * 1.18);
+          const pillY = baseY - baseSize * 0.88;
+          roundRectPath(ctx, cx, pillY, seg.w, pillH, 4 * pal.round);
+          ctx.fillStyle = isUser ? "rgba(128,128,128,0.22)" : pal.bg3;
+          ctx.fill();
+          if (seg.kind === "kbd") {
+            ctx.strokeStyle = pal.line2;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+          ctx.fillStyle = fgColor;
+          ctx.fillText(seg.text, cx + 5, baseY);
+          cx += seg.w + 2;
+        } else {
+          if (seg.kind === "mark") {
+            ctx.fillStyle = pal.attnSoft;
+            ctx.fillRect(cx, baseY - baseSize * 0.88, seg.w, baseSize * 1.15);
+          }
+          ctx.fillStyle = fgColor;
+          ctx.fillText(seg.text, cx, baseY);
+          if (seg.kind === "strike") {
+            ctx.strokeStyle = fgColor;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(cx, baseY - baseSize * 0.3);
+            ctx.lineTo(cx + seg.w, baseY - baseSize * 0.3);
+            ctx.stroke();
+          }
+          cx += seg.w;
+        }
+      }
+    }
+  }
+
+  function wrapMonoLine(ctx, text, maxW, font) {
+    ctx.font = font;
+    const s = String(text ?? "");
+    if (!s) return [""];
+    const out = [];
+    let buf = "";
+    for (const ch of s) {
+      const next = buf + ch;
+      if (buf && measureTextW(ctx, next) > maxW) {
+        out.push(buf);
+        buf = ch;
+      } else {
+        buf = next;
+      }
+    }
+    out.push(buf);
+    return out;
+  }
+
+  function calloutToneColor(tone, pal) {
+    if (tone === "tip") return pal.ok;
+    if (tone === "important") return pal.hlFn;
+    if (tone === "warning") return pal.attn;
+    if (tone === "caution") return pal.danger;
+    return pal.pin;
+  }
+
+  function layoutCardCanvas(ctx, model, pal, mediaMap = null) {
+    const innerW = CARD_W - CARD_PAD_X * 2;
+    const ops = [];
+    let y = CARD_PAD_TOP;
+    const san = model.sanitize;
+    const red = model.redactedIds;
+
+    // 1. Header eyebrow + date
+    if (model.showEyebrow || model.dateText) {
+      const headY = y;
+      let topicLines = [];
+      let dateW = 0;
+      if (model.dateText) {
+        ctx.font = `400 11.5px ${pal.sans}`;
+        dateW = measureTextW(ctx, model.dateText) + 12;
+      }
+      const topicMaxW = Math.max(120, innerW - dateW - 14);
+      if (model.showEyebrow) {
+        topicLines = layoutInlineTokens(ctx, tokenizeInline(model.topic, san), topicMaxW, 13, 600, pal).slice(0, 2);
+      }
+      const headH = Math.max(22, topicLines.length * 19);
+      ops.push({
+        kind: "header",
+        y: headY,
+        h: headH,
+        topicLines,
+        dateText: model.dateText,
+        showEyebrow: model.showEyebrow,
+        redacted: red.has("eyebrow"),
+        topicMaxW,
+      });
+      y += headH + 14;
+      ops.push({ kind: "divider", y: y - 6 });
+      y += 6;
+    }
+
+    // 2. Messages
+    for (let mi = 0; mi < model.messages.length; mi++) {
+      const msg = model.messages[mi];
+      if (mi > 0) y += 16;
+
+      if (msg.role === "user") {
+        if (!model.hideUser) {
+          ops.push({ kind: "user-meta", y, author: msg.author, time: msg.time });
+          y += 18;
+        }
+        const bubbleMaxW = Math.round(innerW * 0.88);
+        const padX = 15, padY = 10;
+        const textMaxW = bubbleMaxW - padX * 2;
+        const innerOps = [];
+        let by = 0;
+        let maxLineW = 0;
+        for (const blk of msg.blocks) {
+          if (by > 0) by += 6;
+          if (blk.type === "attach") {
+            const label = tx("shareCard.attachChip", "附件 · {n} 个文件", { n: blk.count });
+            ctx.font = `500 12px ${pal.sans}`;
+            const w = Math.min(textMaxW, measureTextW(ctx, label) + 18);
+            maxLineW = Math.max(maxLineW, w);
+            innerOps.push({ kind: "user-attach", y: by, h: 24, w, label, redacted: red.has(blk.rid) });
+            by += 24;
+          } else {
+            const lines = layoutInlineTokens(ctx, tokenizeInline(blk.text, san), textMaxW, 14, 400, pal);
+            for (const ln of lines) {
+              const lw = ln.reduce((acc, s) => acc + s.w, 0);
+              maxLineW = Math.max(maxLineW, lw);
+            }
+            const h = Math.max(22, lines.length * 22);
+            innerOps.push({ kind: "user-para", y: by, h, lines, redacted: red.has(blk.rid) });
+            by += h;
+          }
+        }
+        const bw = Math.min(bubbleMaxW, Math.max(120, Math.ceil(maxLineW) + padX * 2));
+        const bh = by + padY * 2;
+        ops.push({ kind: "user-bubble", y, x: CARD_PAD_X + innerW - bw, w: bw, h: bh, padX, padY, innerOps });
+        y += bh;
+        continue;
+      }
+
+      // Collie reply header
+      ops.push({ kind: "collie-head", y, author: msg.author, time: msg.time });
+      y += 32;
+
+      for (let bi = 0; bi < msg.blocks.length; bi++) {
+        const blk = msg.blocks[bi];
+        if (bi > 0) y += 10;
+
+        if (blk.type === "hr") {
+          ops.push({ kind: "divider", y: y + 4 });
+          y += 10;
+          continue;
+        }
+        if (blk.type === "heading") {
+          const size = blk.level === 1 ? 18 : blk.level === 2 ? 16.5 : 15;
+          const lh = Math.round(size * 1.42);
+          const lines = layoutInlineTokens(ctx, tokenizeInline(blk.text, san), innerW, size, 600, pal);
+          const h = Math.max(24, lines.length * lh);
+          ops.push({ kind: "heading", y, h, size, lh, lines, redacted: red.has(blk.rid) });
+          y += h;
+          continue;
+        }
+        if (blk.type === "paragraph") {
+          const lines = layoutInlineTokens(ctx, tokenizeInline(blk.text, san), innerW, 14.5, 400, pal);
+          const h = Math.max(24, lines.length * 24);
+          ops.push({ kind: "paragraph", y, h, lines, redacted: red.has(blk.rid) });
+          y += h;
+          continue;
+        }
+        if (blk.type === "kpi") {
+          const cols = Math.min(4, Math.max(2, blk.items.length));
+          const gap = 8;
+          const tileW = (innerW - gap * (cols - 1)) / cols;
+          const rows = [];
+          for (let k = 0; k < blk.items.length; k += cols) {
+            const slice = blk.items.slice(k, k + cols);
+            let rowH = 62;
+            const tiles = slice.map((it, ci) => {
+              const nameLines = layoutInlineTokens(ctx, tokenizeInline(it.label, san), tileW - 20, 11.5, 400, pal).slice(0, 2);
+              const valLines = layoutInlineTokens(ctx, tokenizeInline(it.value, san), tileW - 20, 17, 600, pal).slice(0, 2);
+              const noteLines = it.note ? layoutInlineTokens(ctx, tokenizeInline(it.note, san), tileW - 20, 11, 400, pal).slice(0, 2) : [];
+              const th = 16 + nameLines.length * 16 + valLines.length * 22 + (noteLines.length ? noteLines.length * 15 + 3 : 0);
+              if (th > rowH) rowH = th;
+              return { x: CARD_PAD_X + ci * (tileW + gap), w: tileW, nameLines, valLines, noteLines, tone: it.tone, redacted: red.has(it.rid) };
+            });
+            rows.push({ y, h: rowH, tiles });
+            y += rowH + (k + cols < blk.items.length ? gap : 0);
+          }
+          ops.push({ kind: "kpi", rows });
+          continue;
+        }
+        if (blk.type === "timeline") {
+          const stepOps = [];
+          for (let si = 0; si < blk.items.length; si++) {
+            const st = blk.items[si];
+            const [k, zh] = TIMELINE_STATES[st.state] || TIMELINE_STATES.pending;
+            const label = tx(k, zh);
+            ctx.font = `600 12.5px ${pal.sans}`;
+            const lblW = measureTextW(ctx, label) + 10;
+            const textX = CARD_PAD_X + 26 + lblW;
+            const textMaxW = Math.max(120, CARD_PAD_X + innerW - textX);
+            const lines = layoutInlineTokens(ctx, tokenizeInline(st.text, san), textMaxW, 13.5, 400, pal);
+            const sh = Math.max(24, lines.length * 21);
+            stepOps.push({ y, h: sh, state: st.state, label, lblW, textX, lines, redacted: red.has(st.rid) });
+            y += sh + (si < blk.items.length - 1 ? 6 : 0);
+          }
+          ops.push({ kind: "timeline", steps: stepOps });
+          continue;
+        }
+        if (blk.type === "callout") {
+          const [k, zh] = CALLOUT_LABELS[blk.toneKey] || CALLOUT_LABELS.NOTE;
+          const title = blk.title || tx(k, zh);
+          const pad = 12;
+          const tLines = layoutInlineTokens(ctx, tokenizeInline(title, san), innerW - pad * 2 - 4, 13.5, 600, pal);
+          const bLines = blk.text ? layoutInlineTokens(ctx, tokenizeInline(blk.text, san), innerW - pad * 2 - 4, 13.5, 400, pal) : [];
+          const h = pad * 2 + tLines.length * 20 + (bLines.length ? bLines.length * 21 + 4 : 0);
+          ops.push({ kind: "callout", y, h, pad, tone: blk.tone, tLines, bLines, redacted: red.has(blk.rid) });
+          y += h;
+          continue;
+        }
+        if (blk.type === "quote") {
+          const lines = layoutInlineTokens(ctx, tokenizeInline(blk.text, san), innerW - 16, 14, 400, pal);
+          const h = Math.max(24, lines.length * 22 + 4);
+          ops.push({ kind: "quote", y, h, lines, redacted: red.has(blk.rid) });
+          y += h;
+          continue;
+        }
+        if (blk.type === "list") {
+          const listOps = [];
+          for (let li = 0; li < blk.items.length; li++) {
+            const it = blk.items[li];
+            const indent = it.task ? 22 : 18;
+            const lines = layoutInlineTokens(ctx, tokenizeInline(it.text, san), innerW - indent, 14, 400, pal);
+            const h = Math.max(22, lines.length * 22);
+            listOps.push({
+              y,
+              h,
+              indent,
+              marker: blk.ordered ? `${li + 1}.` : "•",
+              task: it.task,
+              lines,
+              redacted: red.has(it.rid),
+            });
+            y += h + (li < blk.items.length - 1 ? 5 : 0);
+          }
+          ops.push({ kind: "list", items: listOps });
+          continue;
+        }
+        if (blk.type === "table") {
+          const colCount = Math.max(1, blk.headers.length, ...blk.rows.map((r) => r.cells.length));
+          const colW = innerW / colCount;
+          const cellPadX = 9, cellPadY = 7;
+          const headCells = Array.from({ length: colCount }, (_, ci) => (
+            layoutInlineTokens(ctx, tokenizeInline(blk.headers[ci] || "", san), Math.max(36, colW - cellPadX * 2), 12.5, 600, pal)
+          ));
+          const headH = Math.max(28, Math.max(...headCells.map((ls) => ls.length)) * 18 + cellPadY * 2);
+          const startY = y;
+          y += headH;
+          const rowOps = [];
+          for (const r of blk.rows) {
+            const rCells = Array.from({ length: colCount }, (_, ci) => (
+              layoutInlineTokens(ctx, tokenizeInline(r.cells[ci] || "", san), Math.max(36, colW - cellPadX * 2), 12.5, 400, pal)
+            ));
+            const rh = Math.max(28, Math.max(...rCells.map((ls) => ls.length)) * 18 + cellPadY * 2);
+            rowOps.push({ y, h: rh, cells: rCells, redacted: red.has(r.rid) });
+            y += rh;
+          }
+          ops.push({ kind: "table", y: startY, h: y - startY, colCount, colW, cellPadX, cellPadY, headH, headCells, rows: rowOps });
+          continue;
+        }
+        if (blk.type === "code") {
+          const startY = y;
+          const headH = 28;
+          y += headH + 8;
+          const codeFont = `400 12px ${pal.mono}`;
+          const codeX = CARD_PAD_X + 42;
+          const codeMaxW = innerW - 52;
+          const lineOps = [];
+          for (let li = 0; li < blk.lines.length; li++) {
+            const ln = blk.lines[li];
+            const display = san ? splitSensitiveSegments(ln.text, true).map((s) => s.text).join("") : ln.text;
+            const wrapped = wrapMonoLine(ctx, display, codeMaxW, codeFont);
+            const lh = wrapped.length * 18;
+            lineOps.push({ y, h: lh, num: li + 1, wrapped, redacted: red.has(ln.rid) });
+            y += lh;
+          }
+          y += 8;
+          const moreH = blk.omittedLines > 0 ? 24 : 0;
+          y += moreH;
+          ops.push({
+            kind: "code",
+            y: startY,
+            h: y - startY,
+            headH,
+            lang: blk.lang,
+            diff: blk.diff,
+            codeX,
+            lines: lineOps,
+            omittedLines: blk.omittedLines,
+            moreH,
+          });
+          continue;
+        }
+        if (blk.type === "math") {
+          const font = `400 13px ${pal.mono}`;
+          const wrapped = wrapMonoLine(ctx, blk.text, innerW - 24, font);
+          const h = Math.max(34, wrapped.length * 20 + 16);
+          ops.push({ kind: "math", y, h, wrapped, redacted: red.has(blk.rid) });
+          y += h;
+          continue;
+        }
+        if (blk.type === "details") {
+          const tLines = layoutInlineTokens(ctx, tokenizeInline(`▸ ${blk.title}`, san), innerW - 24, 13.5, 600, pal);
+          const bLines = blk.body ? layoutInlineTokens(ctx, tokenizeInline(blk.body.slice(0, 260), san), innerW - 24, 12.5, 400, pal).slice(0, 4) : [];
+          const h = 18 + tLines.length * 20 + (bLines.length ? bLines.length * 19 + 4 : 0);
+          ops.push({ kind: "details", y, h, tLines, bLines, redacted: red.has(blk.rid) });
+          y += h;
+          continue;
+        }
+        if (blk.type === "media" || blk.type === "image") {
+          const isImg = blk.type === "image";
+          const title = isImg
+            ? tx("shareCard.imageChip", "图片 · {name}", { name: blk.names.map((n) => (san ? "•••" : n)).join(" · ") })
+            : mediaTypeTitle(blk.mediaKind, blk.title);
+          const badge = isImg ? "IMAGE" : blk.mediaKind.toUpperCase();
+          const capKey = isImg ? (blk.paths?.[0] ? `img:${blk.paths[0]}` : "") : blk.mediaKey;
+          const captured = !red.has(blk.rid) && capKey ? mediaMap?.get(capKey) : null;
+          let drawW = 0, drawH = 0;
+          if (captured?.img && captured.width > 0 && captured.height > 0) {
+            const maxImgW = innerW - 24;
+            const maxImgH = 260;
+            const ratio = Math.min(maxImgW / captured.width, maxImgH / captured.height, 1);
+            drawW = Math.max(40, Math.round(captured.width * ratio));
+            drawH = Math.max(32, Math.round(captured.height * ratio));
+          }
+          const h = drawH > 0 ? 44 + drawH : 68;
+          ops.push({
+            kind: "media",
+            y,
+            h,
+            title,
+            badge,
+            fallback: isImg ? tx("shareCard.imagePlaceholder", "已附图片（本地安全占位）") : mediaFallbackText(blk.mediaKind),
+            captured,
+            drawW,
+            drawH,
+            redacted: red.has(blk.rid),
+          });
+          y += h;
+          continue;
+        }
+        if (blk.type === "attach") {
+          const label = tx("shareCard.attachChip", "附件 · {n} 个文件", { n: blk.count });
+          ops.push({ kind: "attach", y, h: 28, label, redacted: red.has(blk.rid) });
+          y += 28;
+        }
+      }
+    }
+
+    // 3. Brand footer
+    if (model.showStamp) {
+      y += 18;
+      ops.push({ kind: "divider", y });
+      y += 12;
+      ops.push({ kind: "footer", y, h: 28 });
+      y += 28;
+    }
+
+    const cardH = Math.ceil(y + CARD_PAD_BOT);
+    const totalW = CARD_W + STAGE_PAD * 2;
+    const totalH = cardH + STAGE_PAD * 2;
+    return { ops, cardH, totalW, totalH };
+  }
+
+  function pickSafeScale(totalW, totalH, desired = 2) {
+    let scale = desired;
+    while (scale > 1 && totalW * totalH * scale * scale > MAX_CANVAS_AREA) {
+      scale = Math.max(1, +(scale - 0.25).toFixed(2));
+    }
+    return scale;
+  }
+
+  function renderShareCanvas(model, pal, opts = {}) {
+    const createCanvas = opts.createCanvas || (() => document.createElement("canvas"));
+    const mediaMap = opts.mediaMap || null;
+    const measureCanvas = createCanvas();
+    const mctx = measureCanvas.getContext("2d");
+    const layout = layoutCardCanvas(mctx, model, pal, mediaMap);
+    const scale = pickSafeScale(layout.totalW, layout.totalH, opts.scale || 2);
+
+    const canvas = createCanvas();
+    canvas.width = Math.round(layout.totalW * scale);
+    canvas.height = Math.round(layout.totalH * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+
+    // Stage background
+    ctx.fillStyle = pal.stageBg;
+    ctx.fillRect(0, 0, layout.totalW, layout.totalH);
+
+    // Card surface
+    ctx.save();
+    ctx.translate(STAGE_PAD, STAGE_PAD);
+    const cardRadius = Math.round(16 * pal.round);
+    roundRectPath(ctx, 0, 0, CARD_W, layout.cardH, cardRadius);
+    ctx.fillStyle = pal.cardBg;
+    ctx.fill();
+    ctx.strokeStyle = pal.line;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const innerW = CARD_W - CARD_PAD_X * 2;
+
+    for (const op of layout.ops) {
+      if (op.kind === "divider") {
+        ctx.strokeStyle = pal.line;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(CARD_PAD_X, op.y + 0.5);
+        ctx.lineTo(CARD_PAD_X + innerW, op.y + 0.5);
+        ctx.stroke();
+      } else if (op.kind === "header") {
+        if (op.showEyebrow) {
+          if (op.redacted) {
+            drawRedactedBox(ctx, CARD_PAD_X, op.y, Math.min(innerW, op.topicMaxW + 14), op.h, pal, 6 * pal.round);
+          } else {
+            ctx.fillStyle = pal.accent;
+            ctx.beginPath();
+            ctx.arc(CARD_PAD_X + 4, op.y + 10, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+            paintInlineLines(ctx, op.topicLines, CARD_PAD_X + 14, op.y, 19, 13, 600, pal.fg2, pal);
+          }
+        }
+        if (op.dateText) {
+          ctx.font = `400 11.5px ${pal.sans}`;
+          ctx.fillStyle = pal.fg3;
+          ctx.textAlign = "right";
+          ctx.textBaseline = "alphabetic";
+          ctx.fillText(op.dateText, CARD_PAD_X + innerW, op.y + 14);
+          ctx.textAlign = "left";
+        }
+      } else if (op.kind === "user-meta") {
+        ctx.font = `500 11.5px ${pal.sans}`;
+        ctx.fillStyle = pal.fg3;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "alphabetic";
+        const meta = op.time ? `${op.author} · ${op.time}` : op.author;
+        ctx.fillText(meta, CARD_PAD_X + innerW, op.y + 12);
+        ctx.textAlign = "left";
+      } else if (op.kind === "user-bubble") {
+        roundRectPath(ctx, op.x, op.y, op.w, op.h, Math.round(14 * pal.round));
+        ctx.fillStyle = pal.userBg;
+        ctx.fill();
+        for (const sub of op.innerOps) {
+          const sx = op.x + op.padX;
+          const sy = op.y + op.padY + sub.y;
+          if (sub.redacted) {
+            drawRedactedBox(ctx, sx, sy, op.w - op.padX * 2, sub.h, pal, 5 * pal.round);
+          } else if (sub.kind === "user-attach") {
+            roundRectPath(ctx, sx, sy, sub.w, sub.h, 6 * pal.round);
+            ctx.fillStyle = "rgba(128,128,128,0.18)";
+            ctx.fill();
+            ctx.font = `500 12px ${pal.sans}`;
+            ctx.fillStyle = pal.userFg;
+            ctx.textBaseline = "middle";
+            ctx.fillText(sub.label, sx + 9, sy + sub.h / 2);
+          } else {
+            paintInlineLines(ctx, sub.lines, sx, sy, 22, 14, 400, pal.userFg, pal, { isUser: true });
+          }
+        }
+      } else if (op.kind === "collie-head") {
+        roundRectPath(ctx, CARD_PAD_X, op.y, 24, 24, 7 * pal.round);
+        ctx.fillStyle = pal.bg;
+        ctx.fill();
+        ctx.strokeStyle = pal.line;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        drawDuomuMark(ctx, CARD_PAD_X + 3, op.y + 3, 18, pal.fg);
+        ctx.font = `600 13.5px ${pal.sans}`;
+        ctx.fillStyle = pal.fg;
+        ctx.textBaseline = "middle";
+        ctx.fillText(op.author, CARD_PAD_X + 32, op.y + 12);
+        if (op.time) {
+          const aw = measureTextW(ctx, op.author);
+          ctx.font = `400 11.5px ${pal.sans}`;
+          ctx.fillStyle = pal.fg3;
+          ctx.fillText(op.time, CARD_PAD_X + 40 + aw, op.y + 12);
+        }
+      } else if (op.kind === "heading") {
+        if (op.redacted) drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 6 * pal.round);
+        else paintInlineLines(ctx, op.lines, CARD_PAD_X, op.y, op.lh, op.size, 600, pal.fg, pal);
+      } else if (op.kind === "paragraph") {
+        if (op.redacted) drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 6 * pal.round);
+        else paintInlineLines(ctx, op.lines, CARD_PAD_X, op.y, 24, 14.5, 400, pal.fg, pal);
+      } else if (op.kind === "kpi") {
+        for (const row of op.rows) {
+          for (const tile of row.tiles) {
+            if (tile.redacted) {
+              drawRedactedBox(ctx, tile.x, row.y, tile.w, row.h, pal, 9 * pal.round);
+              continue;
+            }
+            roundRectPath(ctx, tile.x, row.y, tile.w, row.h, 9 * pal.round);
+            ctx.fillStyle = pal.bg2;
+            ctx.fill();
+            ctx.strokeStyle = pal.line;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            let ty = row.y + 8;
+            paintInlineLines(ctx, tile.nameLines, tile.x + 10, ty, 16, 11.5, 400, pal.fg3, pal);
+            ty += tile.nameLines.length * 16;
+            paintInlineLines(ctx, tile.valLines, tile.x + 10, ty, 22, 17, 600, pal.fg, pal);
+            ty += tile.valLines.length * 22 + 2;
+            if (tile.noteLines.length) {
+              const nc = tile.tone === "pos" ? pal.ok : tile.tone === "neg" ? pal.danger : pal.fg3;
+              paintInlineLines(ctx, tile.noteLines, tile.x + 10, ty, 15, 11, 400, nc, pal);
+            }
+          }
+        }
+      } else if (op.kind === "timeline") {
+        if (op.steps.length > 1) {
+          const first = op.steps[0];
+          const last = op.steps[op.steps.length - 1];
+          ctx.strokeStyle = pal.line2;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(CARD_PAD_X + 8.5, first.y + 12);
+          ctx.lineTo(CARD_PAD_X + 8.5, last.y + 12);
+          ctx.stroke();
+        }
+        for (const st of op.steps) {
+          if (st.redacted) {
+            drawRedactedBox(ctx, CARD_PAD_X, st.y, innerW, st.h, pal, 6 * pal.round);
+            continue;
+          }
+          const col = st.state === "done" ? pal.ok : st.state === "failed" ? pal.danger : st.state === "running" ? pal.info : pal.fg3;
+          ctx.fillStyle = pal.cardBg;
+          ctx.beginPath();
+          ctx.arc(CARD_PAD_X + 8.5, st.y + 11, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = col;
+          ctx.font = `600 9.5px ${pal.sans}`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          const g = st.state === "done" ? "✓" : st.state === "failed" ? "!" : st.state === "running" ? "●" : "";
+          if (g) ctx.fillText(g, CARD_PAD_X + 8.5, st.y + 11.5);
+          ctx.textAlign = "left";
+          ctx.textBaseline = "alphabetic";
+          ctx.font = `600 12.5px ${pal.sans}`;
+          ctx.fillStyle = pal.fg;
+          ctx.fillText(st.label, CARD_PAD_X + 24, st.y + 15);
+          paintInlineLines(ctx, st.lines, st.textX, st.y, 21, 13.5, 400, pal.fg2, pal);
+        }
+      } else if (op.kind === "callout") {
+        if (op.redacted) {
+          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 9 * pal.round);
+        } else {
+          const tone = calloutToneColor(op.tone, pal);
+          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
+          ctx.fillStyle = pal.bg2;
+          ctx.fill();
+          ctx.fillStyle = tone;
+          roundRectPath(ctx, CARD_PAD_X, op.y, 3.5, op.h, 2);
+          ctx.fill();
+          paintInlineLines(ctx, op.tLines, CARD_PAD_X + op.pad + 4, op.y + op.pad, 20, 13.5, 600, tone, pal);
+          if (op.bLines.length) {
+            paintInlineLines(ctx, op.bLines, CARD_PAD_X + op.pad + 4, op.y + op.pad + op.tLines.length * 20 + 4, 21, 13.5, 400, pal.fg, pal);
+          }
+        }
+      } else if (op.kind === "quote") {
+        if (op.redacted) {
+          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 6 * pal.round);
+        } else {
+          ctx.fillStyle = pal.line2;
+          ctx.fillRect(CARD_PAD_X, op.y + 2, 2.5, op.h - 4);
+          paintInlineLines(ctx, op.lines, CARD_PAD_X + 14, op.y + 2, 22, 14, 400, pal.fg2, pal);
+        }
+      } else if (op.kind === "list") {
+        for (const it of op.items) {
+          if (it.redacted) {
+            drawRedactedBox(ctx, CARD_PAD_X, it.y, innerW, it.h, pal, 5 * pal.round);
+            continue;
+          }
+          if (it.task) {
+            roundRectPath(ctx, CARD_PAD_X, it.y + 4, 14, 14, 3 * pal.round);
+            if (it.task === "done") {
+              ctx.fillStyle = pal.accent;
+              ctx.fill();
+              ctx.fillStyle = pal.onAccent;
+              ctx.font = `700 10px ${pal.sans}`;
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.fillText("✓", CARD_PAD_X + 7, it.y + 11.5);
+              ctx.textAlign = "left";
+            } else {
+              ctx.strokeStyle = pal.line2;
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+            }
+          } else {
+            ctx.font = `500 13.5px ${pal.sans}`;
+            ctx.fillStyle = pal.fg3;
+            ctx.textBaseline = "alphabetic";
+            ctx.fillText(it.marker, CARD_PAD_X + 2, it.y + 16);
+          }
+          paintInlineLines(ctx, it.lines, CARD_PAD_X + it.indent, it.y, 22, 14, 400, pal.fg, pal);
+        }
+      } else if (op.kind === "table") {
+        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
+        ctx.fillStyle = pal.cardBg;
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = pal.bg2;
+        ctx.fillRect(CARD_PAD_X, op.y, innerW, op.headH);
+        for (let ci = 0; ci < op.colCount; ci++) {
+          paintInlineLines(ctx, op.headCells[ci], CARD_PAD_X + ci * op.colW + op.cellPadX, op.y + op.cellPadY, 18, 12.5, 600, pal.fg2, pal);
+        }
+        ctx.strokeStyle = pal.line;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(CARD_PAD_X, op.y + op.headH + 0.5);
+        ctx.lineTo(CARD_PAD_X + innerW, op.y + op.headH + 0.5);
+        ctx.stroke();
+        for (let ri = 0; ri < op.rows.length; ri++) {
+          const r = op.rows[ri];
+          if (r.redacted) {
+            drawRedactedBox(ctx, CARD_PAD_X + 4, r.y + 2, innerW - 8, r.h - 4, pal, 4 * pal.round);
+          } else {
+            for (let ci = 0; ci < op.colCount; ci++) {
+              paintInlineLines(ctx, r.cells[ci], CARD_PAD_X + ci * op.colW + op.cellPadX, r.y + op.cellPadY, 18, 12.5, 400, pal.fg, pal);
+            }
+          }
+          if (ri < op.rows.length - 1) {
+            ctx.strokeStyle = pal.line;
+            ctx.beginPath();
+            ctx.moveTo(CARD_PAD_X, r.y + r.h + 0.5);
+            ctx.lineTo(CARD_PAD_X + innerW, r.y + r.h + 0.5);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
+        ctx.strokeStyle = pal.line;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else if (op.kind === "code") {
+        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 10 * pal.round);
+        ctx.fillStyle = pal.codeBg;
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = pal.bg2;
+        ctx.fillRect(CARD_PAD_X, op.y, innerW, op.headH);
+        ctx.font = `500 11.5px ${pal.mono}`;
+        ctx.fillStyle = pal.fg3;
+        ctx.textBaseline = "middle";
+        ctx.fillText(op.lang, CARD_PAD_X + 12, op.y + op.headH / 2);
+        if (op.diff) {
+          const delTxt = `−${op.diff.removed}`;
+          const addTxt = `+${op.diff.added}`;
+          ctx.textAlign = "right";
+          ctx.fillStyle = pal.danger;
+          ctx.fillText(delTxt, CARD_PAD_X + innerW - 12, op.y + op.headH / 2);
+          const dw = measureTextW(ctx, delTxt) + 8;
+          ctx.fillStyle = pal.ok;
+          ctx.fillText(addTxt, CARD_PAD_X + innerW - 12 - dw, op.y + op.headH / 2);
+          ctx.textAlign = "left";
+        }
+        ctx.strokeStyle = pal.line;
+        ctx.beginPath();
+        ctx.moveTo(CARD_PAD_X, op.y + op.headH + 0.5);
+        ctx.lineTo(CARD_PAD_X + innerW, op.y + op.headH + 0.5);
+        ctx.stroke();
+        ctx.font = `400 12px ${pal.mono}`;
+        ctx.textBaseline = "alphabetic";
+        for (const ln of op.lines) {
+          if (ln.redacted) {
+            drawRedactedBox(ctx, CARD_PAD_X + 8, ln.y, innerW - 16, ln.h, pal, 4 * pal.round);
+            continue;
+          }
+          ctx.fillStyle = pal.codeLn;
+          ctx.textAlign = "right";
+          ctx.fillText(String(ln.num), CARD_PAD_X + 34, ln.y + 13.5);
+          ctx.textAlign = "left";
+          ctx.fillStyle = pal.codeFg;
+          for (let wi = 0; wi < ln.wrapped.length; wi++) {
+            ctx.fillText(ln.wrapped[wi], op.codeX, ln.y + wi * 18 + 13.5);
+          }
+        }
+        if (op.omittedLines > 0) {
+          const my = op.y + op.h - op.moreH;
+          ctx.strokeStyle = pal.line;
+          ctx.beginPath();
+          ctx.moveTo(CARD_PAD_X, my + 0.5);
+          ctx.lineTo(CARD_PAD_X + innerW, my + 0.5);
+          ctx.stroke();
+          ctx.font = `400 11px ${pal.sans}`;
+          ctx.fillStyle = pal.fg3;
+          ctx.textBaseline = "middle";
+          ctx.fillText(tx("shareCard.codeOmitted", "其余 {n} 行已省略", { n: op.omittedLines }), CARD_PAD_X + 12, my + op.moreH / 2);
+        }
+        ctx.restore();
+        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 10 * pal.round);
+        ctx.strokeStyle = pal.line;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else if (op.kind === "math") {
+        if (op.redacted) {
+          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 8 * pal.round);
+        } else {
+          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 8 * pal.round);
+          ctx.fillStyle = pal.bg2;
+          ctx.fill();
+          ctx.strokeStyle = pal.line;
+          ctx.stroke();
+          ctx.font = `400 13px ${pal.mono}`;
+          ctx.fillStyle = pal.fg;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "alphabetic";
+          for (let wi = 0; wi < op.wrapped.length; wi++) {
+            ctx.fillText(op.wrapped[wi], CARD_PAD_X + innerW / 2, op.y + 8 + wi * 20 + 14);
+          }
+          ctx.textAlign = "left";
+        }
+      } else if (op.kind === "details") {
+        if (op.redacted) {
+          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 9 * pal.round);
+        } else {
+          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
+          ctx.fillStyle = pal.bg2;
+          ctx.fill();
+          ctx.strokeStyle = pal.line;
+          ctx.stroke();
+          paintInlineLines(ctx, op.tLines, CARD_PAD_X + 12, op.y + 9, 20, 13.5, 600, pal.fg, pal);
+          if (op.bLines.length) {
+            paintInlineLines(ctx, op.bLines, CARD_PAD_X + 12, op.y + 9 + op.tLines.length * 20 + 4, 19, 12.5, 400, pal.fg2, pal);
+          }
+        }
+      } else if (op.kind === "media") {
+        if (op.redacted) {
+          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 10 * pal.round);
+        } else {
+          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 10 * pal.round);
+          ctx.fillStyle = pal.bg2;
+          ctx.fill();
+          ctx.strokeStyle = pal.line;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.font = `600 12.5px ${pal.sans}`;
+          ctx.fillStyle = pal.fg2;
+          ctx.textBaseline = "middle";
+          ctx.fillText(op.title, CARD_PAD_X + 12, op.y + 18, innerW - 96);
+          ctx.font = `500 10.5px ${pal.mono}`;
+          const bw = measureTextW(ctx, op.badge) + 12;
+          roundRectPath(ctx, CARD_PAD_X + innerW - 12 - bw, op.y + 9, bw, 18, 9);
+          ctx.fillStyle = pal.bg3;
+          ctx.fill();
+          ctx.fillStyle = pal.fg3;
+          ctx.textAlign = "center";
+          ctx.fillText(op.badge, CARD_PAD_X + innerW - 12 - bw / 2, op.y + 18.5);
+          ctx.textAlign = "left";
+          if (op.captured?.img && op.drawW > 0 && op.drawH > 0) {
+            const ix = CARD_PAD_X + Math.round((innerW - op.drawW) / 2);
+            const iy = op.y + 34;
+            roundRectPath(ctx, ix - 1, iy - 1, op.drawW + 2, op.drawH + 2, 6 * pal.round);
+            ctx.fillStyle = pal.cardBg;
+            ctx.fill();
+            try {
+              ctx.drawImage(op.captured.img, ix, iy, op.drawW, op.drawH);
+            } catch {
+              ctx.font = `400 12px ${pal.sans}`;
+              ctx.fillStyle = pal.fg3;
+              ctx.fillText(op.fallback, CARD_PAD_X + 12, op.y + 48);
+            }
+          } else {
+            ctx.font = `400 12px ${pal.sans}`;
+            ctx.fillStyle = pal.fg3;
+            ctx.fillText(op.fallback, CARD_PAD_X + 12, op.y + 48, innerW - 24);
+          }
+        }
+      } else if (op.kind === "attach") {
+        if (op.redacted) {
+          drawRedactedBox(ctx, CARD_PAD_X, op.y, Math.min(260, innerW), op.h, pal, 8 * pal.round);
+        } else {
+          ctx.font = `500 12px ${pal.sans}`;
+          const w = Math.min(innerW, measureTextW(ctx, op.label) + 22);
+          roundRectPath(ctx, CARD_PAD_X, op.y, w, op.h, 8 * pal.round);
+          ctx.fillStyle = pal.bg2;
+          ctx.fill();
+          ctx.strokeStyle = pal.line;
+          ctx.stroke();
+          ctx.fillStyle = pal.fg2;
+          ctx.textBaseline = "middle";
+          ctx.fillText(op.label, CARD_PAD_X + 11, op.y + op.h / 2);
+        }
+      } else if (op.kind === "footer") {
+        roundRectPath(ctx, CARD_PAD_X, op.y + 2, 22, 22, 6 * pal.round);
+        ctx.fillStyle = pal.bg;
+        ctx.fill();
+        ctx.strokeStyle = pal.line;
+        ctx.stroke();
+        drawDuomuMark(ctx, CARD_PAD_X + 3, op.y + 5, 16, pal.fg);
+        ctx.font = `600 12.5px ${pal.sans}`;
+        ctx.fillStyle = pal.fg;
+        ctx.textBaseline = "alphabetic";
+        ctx.fillText("Duomu", CARD_PAD_X + 30, op.y + 13);
+        ctx.font = `400 10.5px ${pal.sans}`;
+        ctx.fillStyle = pal.fg3;
+        ctx.fillText(tx("shareCard.brandTagline", "本地优先 · 离线绘制"), CARD_PAD_X + 30, op.y + 26);
+        ctx.textAlign = "right";
+        ctx.fillText(tx("shareCard.localBadge", "纯本地生成"), CARD_PAD_X + innerW, op.y + 18);
+        ctx.textAlign = "left";
+      }
+    }
+
+    ctx.restore();
+    return { canvas, width: canvas.width, height: canvas.height, logicalW: layout.totalW, logicalH: layout.totalH, scale };
+  }
+
+  function canvasToPngBlob(canvas) {
+    return new Promise((resolve, reject) => {
+      if (canvas && typeof canvas.toBlob === "function") {
+        try {
+          canvas.toBlob((blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error("PNG encoding returned empty blob"));
+          }, "image/png");
+          return;
+        } catch (err) {
+          reject(err);
+          return;
+        }
+      }
+      if (canvas && typeof canvas.toDataURL === "function") {
+        try {
+          const dataUrl = canvas.toDataURL("image/png");
+          const b64 = dataUrl.split(",")[1] || "";
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          resolve(new Blob([arr], { type: "image/png" }));
+          return;
+        } catch (err) {
+          reject(err);
+          return;
+        }
+      }
+      reject(new Error("Canvas PNG export unsupported"));
+    });
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     8. Modal State, Media Capture, Clipboard Copy & Download Controller
+     ────────────────────────────────────────────────────────────────────────── */
+  const bridge = {
+    getContext: null,
+    getThumbUrl: null,
+    toast: null,
+  };
+
+  const state = {
+    bundle: null,
+    contextMode: "with-q",
+    multiSelectedIds: new Set(),
+    showEyebrow: true,
+    hideUser: false,
+    sanitize: true,
+    showStamp: true,
+    redactedIds: new Set(),
+    pngMode: true,
+    pngNotice: "",
+    pngNoticeKind: "",
+    pngRenderSeq: 0,
+    mediaCaptureSeq: 0,
+    mediaCache: new Map(),
+    lastUrl: "",
+    lastCanvasMeta: null,
+    copyTimer: 0,
+    wired: false,
+  };
+
+  const notify = (msg, kind = "") => {
+    if (typeof bridge.toast === "function") bridge.toast(msg, kind);
+  };
+
+  function getModal() {
+    return $("#share-card-modal");
+  }
+
+  function buildFilename(appOpt = null) {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+    const app = appOpt || getActiveAppearance();
+    return `duomu-share-${stamp}-${app.skin}-${app.theme}.png`;
+  }
+
+  function isIOSStandalone() {
+    if (typeof navigator === "undefined") return false;
+    const ua = String(navigator.userAgent || "");
+    const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && Number(navigator.maxTouchPoints || 0) > 1);
+    const standalone = !!navigator.standalone || (typeof matchMedia === "function" && !!matchMedia("(display-mode: standalone)")?.matches);
+    return ios && standalone;
+  }
+
+  function resolvePngNotice(kind, raw) {
+    if (kind === "http") return tx("shareCard.httpCopyFallback", "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG");
+    if (kind === "copy-fail") return tx("shareCard.copyFailFallback", "未能写入剪贴板，可右键预览图复制或点下载 PNG");
+    if (kind === "ios-save") return tx("shareCard.iosSaveHint", "长按上方预览图即可存储到相册");
+    return raw || "";
+  }
+
+  function clearCopyFeedback(modal) {
+    if (state.copyTimer) {
+      clearTimeout(state.copyTimer);
+      state.copyTimer = 0;
+    }
+    const btn = modal && $("#sc-copy-btn", modal);
+    if (btn) btn.classList.remove("is-copied");
+    const lbl = modal && $("#sc-copy-btn-label", modal);
+    if (lbl) lbl.textContent = tx("shareCard.copyBtn", "复制图片");
+  }
+
+  function showCopyFeedback(modal) {
+    clearCopyFeedback(modal);
+    const btn = modal && $("#sc-copy-btn", modal);
+    if (btn) btn.classList.add("is-copied");
+    const lbl = modal && $("#sc-copy-btn-label", modal);
+    if (lbl) lbl.textContent = tx("shareCard.copiedBtn", "已复制");
+    state.copyTimer = setTimeout(() => clearCopyFeedback(modal), 2000);
+  }
+
+  async function captureMediaForModel(model) {
+    const seq = ++state.mediaCaptureSeq;
+    const tasks = [];
+    const seen = new Set();
+
+    for (const msg of model.messages) {
+      const msgEl = (state.bundle?.msgEl?.dataset?.id === msg.id ? state.bundle.msgEl : null)
+        || (typeof document !== "undefined" ? document.querySelector(`.msg[data-id="${CSS.escape ? CSS.escape(msg.id) : msg.id}"]`) : null);
+      const mermaidSvgs = msgEl ? $$('figure.rich-card[data-rich-card="mermaid"] .rich-canvas > svg', msgEl) : [];
+      const inlineSvgs = msgEl ? $$('figure.rich-card[data-rich-card="svg"] .rich-canvas > svg', msgEl) : [];
+
+      for (const blk of msg.blocks) {
+        if (blk.type === "media" && !seen.has(blk.mediaKey)) {
+          seen.add(blk.mediaKey);
+          if (state.mediaCache.has(blk.mediaKey)) continue;
+          let src = "";
+          if (blk.mediaKind === "mermaid") {
+            src = svgElementToDataUrl(mermaidSvgs[blk.mediaIndex]);
+          } else if (blk.mediaKind === "svg") {
+            src = svgElementToDataUrl(inlineSvgs[blk.mediaIndex]) || svgSourceToDataUrl(blk.source);
+          }
+          if (src) {
+            tasks.push(loadSafeImage(src).then((cap) => {
+              if (cap) state.mediaCache.set(blk.mediaKey, cap);
+            }));
+          }
+        } else if (blk.type === "image" && blk.paths?.[0]) {
+          const p = blk.paths[0];
+          const key = `img:${p}`;
+          if (seen.has(key) || state.mediaCache.has(key)) continue;
+          seen.add(key);
+          const url = typeof bridge.getThumbUrl === "function" ? bridge.getThumbUrl(p) : "";
+          if (url) {
+            tasks.push(loadSafeImage(url).then((cap) => {
+              if (cap) state.mediaCache.set(key, cap);
+            }));
+          }
+        }
+      }
+    }
+
+    if (!tasks.length) return;
+    await Promise.all(tasks);
+    if (seq !== state.mediaCaptureSeq) return;
+    const modal = getModal();
+    if (modal?.open) renderPreview({ skipMediaCapture: true });
+  }
+
+  function renderCurrentPng() {
+    if (!state.bundle) return null;
+    const model = buildRenderModel(state.bundle, state);
+    const pal = resolvePalette();
+    const rendered = renderShareCanvas(model, pal, { mediaMap: state.mediaCache });
+    const blobPromise = canvasToPngBlob(rendered.canvas);
+    return { model, pal, rendered, blobPromise };
+  }
+
+  function renderMultiChecklist(modal) {
+    const box = $("#sc-multi-box", modal);
+    const list = $("#sc-multi-list", modal);
+    const hint = $("#sc-multi-hint", modal);
+    if (!box || !list || !state.bundle) return;
+    const show = state.contextMode === "multi";
+    box.hidden = !show;
+    if (!show) return;
+    if (hint) hint.textContent = tx("shareCard.multiHint", "勾选要收入分享图的相邻消息（最多 {max} 条）", { max: MAX_MULTI_SELECT });
+    list.innerHTML = state.bundle.candidates.map((e) => {
+      const id = entryIdOf(e);
+      const checked = state.multiSelectedIds.has(id);
+      const isUser = e.role === "user";
+      const roleLbl = isUser ? tx("shareCard.userSelf", "我") : state.bundle.assistantName;
+      return `<label class="sc-multi-item${checked ? " is-selected" : ""}${isUser ? " is-user" : ""}">
+        <input type="checkbox" data-sc-pick="${esc(id)}"${checked ? " checked" : ""}>
+        <span class="sc-multi-role">${esc(roleLbl)}</span>
+        <span class="sc-multi-snip">${esc(snippetOf(e))}</span>
+      </label>`;
+    }).join("");
+  }
+
+  function syncModalTexts(modal) {
+    if (!modal) return;
+    const app = getActiveAppearance();
+    const themePill = $("#sc-theme-pill", modal);
+    if (themePill) themePill.textContent = formatAppearanceBadge(app);
+
+    for (const btn of $$("[data-sc-ctx]", modal)) {
+      const active = btn.dataset.scCtx === state.contextMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      if (btn.dataset.scCtx === "with-q") {
+        btn.disabled = !state.bundle || state.bundle.withQIds.length < 2;
+      } else if (btn.dataset.scCtx === "multi") {
+        btn.disabled = !state.bundle || state.bundle.candidates.length < 2;
+      }
+    }
+
+    const previewToggle = $("#sc-preview-toggle", modal);
+    if (previewToggle) {
+      previewToggle.textContent = state.pngMode
+        ? tx("shareCard.redactModeBtn", "局部打码")
+        : tx("shareCard.previewPng", "返回成图");
+    }
+    const barRedactBtn = $("#sc-redact-enter", modal);
+    if (barRedactBtn) {
+      barRedactBtn.textContent = state.pngMode
+        ? tx("shareCard.redactEnterBtn", "点击涂遮")
+        : tx("shareCard.redactDoneBtn", "完成");
+    }
+
+    const stageTip = $("#sc-stage-tip-text", modal);
+    if (stageTip) {
+      stageTip.textContent = state.pngMode
+        ? tx("shareCard.pngPreviewHint", "右键可拷贝、长按可保存 · 纯前端本地绘制 2× PNG")
+        : tx("shareCard.redactStageHint", "点击下方任意区块即可局部涂遮或恢复，导出时真实像素覆盖");
+    }
+
+    const n = state.redactedIds.size;
+    const counter = $("#sc-redact-counter", modal);
+    if (counter) {
+      counter.textContent = n > 0
+        ? tx("shareCard.redactCount", "已局部打码 {n} 处", { n })
+        : (state.pngMode
+          ? tx("shareCard.redactIdlePng", "切换局部打码可点击涂遮任意区块")
+          : tx("shareCard.redactIdle", "点击预览卡片任意区块可切换打码"));
+    }
+    const resetBtn = $("#sc-redact-reset", modal);
+    if (resetBtn) resetBtn.disabled = n === 0;
+
+    const notice = $("#sc-png-notice", modal);
+    if (notice) {
+      const txt = resolvePngNotice(state.pngNoticeKind, state.pngNotice);
+      state.pngNotice = txt;
+      notice.textContent = txt;
+      notice.hidden = !txt;
+    }
+
+    const copyBtn = $("#sc-copy-btn", modal);
+    const copyLbl = $("#sc-copy-btn-label", modal);
+    if (copyLbl && !copyBtn?.classList.contains("is-copied")) {
+      copyLbl.textContent = tx("shareCard.copyBtn", "复制图片");
+    }
+  }
+
+  function refreshPngPreview(outOpt = null) {
+    const modal = getModal();
+    if (!modal || !state.bundle) return null;
+    const out = outOpt || renderCurrentPng();
+    if (!out) return null;
+    const { rendered, blobPromise } = out;
+    const seq = ++state.pngRenderSeq;
+    state.lastCanvasMeta = { width: rendered.width, height: rendered.height, scale: rendered.scale };
+
+    const img = $("#sc-png-img", modal);
+    const meta = $("#sc-png-meta", modal);
+    if (img) img.alt = tx("shareCard.pngAlt", "Duomu 对话分享图预览");
+    if (meta) {
+      meta.textContent = tx("shareCard.pngMeta", "{w} × {h} px · {scale}× PNG · 仅本地绘制", {
+        w: rendered.width,
+        h: rendered.height,
+        scale: rendered.scale,
+      });
+    }
+
+    blobPromise.then((blob) => {
+      if (!blob || seq !== state.pngRenderSeq) return;
+      let url = "";
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        url = URL.createObjectURL(blob);
+      } else if (typeof rendered.canvas?.toDataURL === "function") {
+        try { url = rendered.canvas.toDataURL("image/png"); } catch {}
+      }
+      const prevUrl = state.lastUrl;
+      state.lastUrl = url && url.startsWith("blob:") ? url : "";
+      if (img && url) img.src = url;
+      if (prevUrl && prevUrl !== url && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        setTimeout(() => URL.revokeObjectURL(prevUrl), 1500);
+      }
+    }).catch((err) => {
+      console.warn("share-card preview render:", err);
+    });
+    return out;
+  }
+
+  function renderPreview(opts = {}) {
+    const modal = getModal();
+    if (!modal || !state.bundle) return;
+    const model = buildRenderModel(state.bundle, state);
+    const pal = resolvePalette();
+
+    renderMultiChecklist(modal);
+    syncModalTexts(modal);
+
+    const pngView = $("#sc-png-view", modal);
+    const liveCard = $("#sc-live-card", modal);
+    if (pngView) pngView.hidden = !state.pngMode;
+    if (liveCard) {
+      liveCard.hidden = state.pngMode;
+      if (!state.pngMode) {
+        liveCard.innerHTML = buildDomCardHtml(model, pal, state.mediaCache);
+      }
+    }
+
+    if (state.pngMode) {
+      const rendered = renderShareCanvas(model, pal, { mediaMap: state.mediaCache });
+      const blobPromise = canvasToPngBlob(rendered.canvas);
+      refreshPngPreview({ model, pal, rendered, blobPromise });
+    }
+
+    if (!opts.skipMediaCapture) {
+      void captureMediaForModel(model);
+    }
+  }
+
+  function copyShareImage() {
+    const modal = getModal();
+    if (!modal || !state.bundle) return Promise.resolve(false);
+
+    const out = renderCurrentPng();
+    if (!out) return Promise.resolve(false);
+    const { blobPromise } = out;
+
+    const secure = typeof window === "undefined" ? true : window.isSecureContext !== false;
+    const canClipboard = secure
+      && typeof navigator !== "undefined"
+      && navigator.clipboard
+      && typeof navigator.clipboard.write === "function"
+      && typeof ClipboardItem === "function";
+
+    if (!canClipboard) {
+      state.pngMode = true;
+      state.pngNoticeKind = secure ? "copy-fail" : "http";
+      state.pngNotice = resolvePngNotice(state.pngNoticeKind, "");
+      renderPreview({ skipMediaCapture: true });
+      notify(state.pngNotice, "attn");
+      return Promise.resolve(false);
+    }
+
+    try {
+      // Synchronous ClipboardItem invocation keeps Safari/WebKit user gesture valid
+      const item = new ClipboardItem({ "image/png": blobPromise });
+      return navigator.clipboard.write([item]).then(() => {
+        state.pngNoticeKind = "";
+        state.pngNotice = "";
+        showCopyFeedback(modal);
+        syncModalTexts(modal);
+        notify(tx("shareCard.copiedToast", "已复制 2× 高清分享图到剪贴板"));
+        return true;
+      }).catch(() => {
+        state.pngMode = true;
+        state.pngNoticeKind = "copy-fail";
+        state.pngNotice = resolvePngNotice("copy-fail", "");
+        renderPreview({ skipMediaCapture: true });
+        notify(state.pngNotice, "attn");
+        return false;
+      });
+    } catch {
+      state.pngMode = true;
+      state.pngNoticeKind = "copy-fail";
+      state.pngNotice = resolvePngNotice("copy-fail", "");
+      renderPreview({ skipMediaCapture: true });
+      notify(state.pngNotice, "attn");
+      return Promise.resolve(false);
+    }
+  }
+
+  async function downloadShareImage() {
+    const modal = getModal();
+    if (!modal || !state.bundle) return false;
+    const out = renderCurrentPng();
+    if (!out) return false;
+
+    if (isIOSStandalone()) {
+      state.pngMode = true;
+      state.pngNoticeKind = "ios-save";
+      state.pngNotice = resolvePngNotice("ios-save", "");
+      renderPreview({ skipMediaCapture: true });
+      notify(state.pngNotice);
+      return true;
+    }
+
+    try {
+      const blob = await out.blobPromise;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = buildFilename();
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      notify(tx("shareCard.downloadedToast", "已保存 2× 高清 PNG 到本地"));
+      return true;
+    } catch (err) {
+      console.warn("share-card download:", err);
+      notify(tx("shareCard.downloadFailToast", "保存失败，请重试"), "attn");
+      return false;
+    }
+  }
+
+  function closeModal() {
+    const modal = getModal();
+    clearCopyFeedback(modal);
+    if (modal?.open) modal.close();
+    if (state.lastUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(state.lastUrl);
+      state.lastUrl = "";
+    }
+  }
+
+  function toggleRedactBlock(rid) {
+    if (!rid) return;
+    if (state.redactedIds.has(rid)) state.redactedIds.delete(rid);
+    else state.redactedIds.add(rid);
+    renderPreview({ skipMediaCapture: true });
+  }
+
+  function wireModalEvents(modal) {
+    if (!modal || state.wired) return;
+    state.wired = true;
+
+    $("#sc-modal-close", modal)?.addEventListener("click", closeModal);
+    modal.addEventListener("close", () => clearCopyFeedback(modal));
+
+    modal.addEventListener("click", (ev) => {
+      const ctxBtn = ev.target?.closest?.("[data-sc-ctx]");
+      if (ctxBtn) {
+        if (ctxBtn.disabled) return;
+        state.contextMode = ctxBtn.dataset.scCtx || "with-q";
+        renderPreview();
+        return;
+      }
+      const redactEl = ev.target?.closest?.("#sc-live-card [data-rid]");
+      if (redactEl) {
+        ev.preventDefault();
+        toggleRedactBlock(redactEl.dataset.rid);
+      }
+    });
+
+    modal.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      const redactEl = ev.target?.closest?.("#sc-live-card [data-rid]");
+      if (!redactEl) return;
+      ev.preventDefault();
+      toggleRedactBlock(redactEl.dataset.rid);
+    });
+
+    modal.addEventListener("change", (ev) => {
+      const pick = ev.target?.closest?.("[data-sc-pick]");
+      if (pick) {
+        const id = pick.dataset.scPick;
+        if (pick.checked) {
+          if (state.multiSelectedIds.size >= MAX_MULTI_SELECT) { pick.checked = false; return; }
+          state.multiSelectedIds.add(id);
+        } else {
+          if (state.multiSelectedIds.size <= 1) { pick.checked = true; return; }
+          state.multiSelectedIds.delete(id);
+        }
+        renderPreview();
+        return;
+      }
+      const id = ev.target?.id || "";
+      if (id === "sc-opt-eyebrow") { state.showEyebrow = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
+      else if (id === "sc-opt-hide-user") { state.hideUser = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
+      else if (id === "sc-opt-sanitize") { state.sanitize = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
+      else if (id === "sc-opt-stamp") { state.showStamp = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
+    });
+
+    $("#sc-redact-reset", modal)?.addEventListener("click", () => {
+      if (!state.redactedIds.size) return;
+      state.redactedIds.clear();
+      renderPreview({ skipMediaCapture: true });
+      notify(tx("shareCard.redactResetToast", "已恢复全部手动打码区块"));
+    });
+
+    const toggleMode = () => {
+      state.pngMode = !state.pngMode;
+      if (!state.pngMode) {
+        state.pngNotice = "";
+        state.pngNoticeKind = "";
+      }
+      renderPreview({ skipMediaCapture: true });
+    };
+    $("#sc-preview-toggle", modal)?.addEventListener("click", toggleMode);
+    $("#sc-redact-enter", modal)?.addEventListener("click", toggleMode);
+    $("#sc-copy-btn", modal)?.addEventListener("click", () => { void copyShareImage(); });
+    $("#sc-download-btn", modal)?.addEventListener("click", () => { void downloadShareImage(); });
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("collie:theme", () => {
+        if (modal.open) renderPreview({ skipMediaCapture: true });
+      });
+    }
+    globalThis.CollieI18n?.onChange?.(() => {
+      if (modal.open) renderPreview({ skipMediaCapture: true });
+    });
+  }
+
+  function openShareCard(entryId, msgEl = null) {
+    if (!entryId || typeof bridge.getContext !== "function") return false;
+    const rawCtx = bridge.getContext(entryId, msgEl);
+    const bundle = resolveContextBundle(rawCtx);
+    if (!bundle) return false;
+
+    const modal = getModal();
+    if (!modal) return false;
+    wireModalEvents(modal);
+
+    state.bundle = bundle;
+    state.contextMode = bundle.withQIds.length >= 2 ? "with-q" : "reply-only";
+    state.multiSelectedIds = new Set(bundle.defaultMultiIds);
+    state.redactedIds = new Set();
+    state.mediaCache.clear();
+    state.pngMode = true;
+    state.pngNotice = "";
+    state.pngNoticeKind = "";
+    clearCopyFeedback(modal);
+
+    const setChk = (sel, val) => { const el = $(sel, modal); if (el) el.checked = !!val; };
+    setChk("#sc-opt-eyebrow", state.showEyebrow);
+    setChk("#sc-opt-hide-user", state.hideUser);
+    setChk("#sc-opt-sanitize", state.sanitize);
+    setChk("#sc-opt-stamp", state.showStamp);
+
+    renderPreview();
+    if (!modal.open && typeof modal.showModal === "function") {
+      modal.showModal();
+    }
+    return true;
+  }
+
+  function init(opts = {}) {
+    if (typeof opts.getContext === "function") bridge.getContext = opts.getContext;
+    if (typeof opts.getThumbUrl === "function") bridge.getThumbUrl = opts.getThumbUrl;
+    if (typeof opts.toast === "function") bridge.toast = opts.toast;
+    const modal = getModal();
+    if (modal) wireModalEvents(modal);
+  }
+
+  const api = {
+    init,
+    open: openShareCard,
+    close: closeModal,
+    copyImage: copyShareImage,
+    downloadImage: downloadShareImage,
+    _test: {
+      CARD_W,
+      STAGE_PAD,
+      MAX_MULTI_SELECT,
+      MAX_CODE_LINES,
+      MAX_CANVAS_AREA,
+      SKIN_PRESETS,
+      SENSITIVE_PATTERNS,
+      getActiveAppearance,
+      formatAppearanceBadge,
+      resolvePalette,
+      splitSensitiveSegments,
+      isSensitiveInlineCode,
+      tokenizeInline,
+      parseKpiBlock,
+      parseTimelineBlock,
+      parseMessageBlocks,
+      resolveContextBundle,
+      buildRenderModel,
+      buildDomCardHtml,
+      layoutCardCanvas,
+      renderShareCanvas,
+      pickSafeScale,
+      canvasToPngBlob,
+      buildFilename,
+      isSafeSvgMarkup,
+      toggleRedactBlock,
+      state,
+    },
+  };
+
+  if (typeof window !== "undefined") window.collieShareCard = api;
+  globalThis.collieShareCard = api;
+})();
