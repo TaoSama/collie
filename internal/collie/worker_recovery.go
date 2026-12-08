@@ -10,95 +10,6 @@ import (
 	"time"
 )
 
-const (
-	startingRecoveryListWait  = tickListWait
-	startingRecoveryOpWait    = 5 * time.Second
-	startingRecoveryRetryBase = 2 * time.Second
-	startingRecoveryRetryMax  = 30 * time.Second
-)
-
-type startingRecoveryState struct {
-	running  bool
-	failures int
-	retryAt  time.Time
-	done     chan struct{}
-}
-
-func startingRecoveryRetryDelay(failures int) time.Duration {
-	if failures <= 1 {
-		return startingRecoveryRetryBase
-	}
-	return min(startingRecoveryRetryBase<<min(failures-1, 4), startingRecoveryRetryMax)
-}
-
-// startStartingRecovery launches at most one background startup-recovery pass
-// when orphan starting workers are pending and retry backoff has elapsed,
-// keeping regular ticks and healthy subscribers off the blocking probe path.
-func (sp *Super) startStartingRecovery(ctx context.Context) {
-	if sp == nil || sp.s == nil || sp.s.herdr == nil || sp.st == nil {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	now := sp.now()
-	sp.mu.Lock()
-	if !sp.startingRecoveryPending || sp.startingRecovery.running ||
-		(!sp.startingRecovery.retryAt.IsZero() && now.Before(sp.startingRecovery.retryAt)) {
-		sp.mu.Unlock()
-		return
-	}
-	done := make(chan struct{})
-	sp.startingRecovery.running = true
-	sp.startingRecovery.done = done
-	sp.mu.Unlock()
-
-	go func() {
-		defer close(done)
-		changed := sp.recoverStartingWorkers(ctx)
-		finishAt := sp.now()
-		sp.mu.Lock()
-		sp.startingRecovery.running = false
-		if sp.startingRecovery.done == done {
-			sp.startingRecovery.done = nil
-		}
-		if !sp.startingRecoveryPending {
-			sp.startingRecovery.failures = 0
-			sp.startingRecovery.retryAt = time.Time{}
-		} else if ctx.Err() == nil {
-			if changed {
-				sp.startingRecovery.failures = 1
-			} else {
-				sp.startingRecovery.failures++
-			}
-			sp.startingRecovery.retryAt = finishAt.Add(startingRecoveryRetryDelay(sp.startingRecovery.failures))
-		}
-		sp.mu.Unlock()
-		if changed {
-			sp.wakeRouterLoop()
-		}
-	}()
-}
-
-func (sp *Super) waitStartingRecovery(ctx context.Context) {
-	if sp == nil {
-		return
-	}
-	sp.mu.Lock()
-	done := sp.startingRecovery.done
-	sp.mu.Unlock()
-	if done == nil {
-		return
-	}
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
-}
-
 func (sp *Super) hasOrphanStartingWorkersLocked() bool {
 	if sp == nil || sp.st == nil {
 		return false
@@ -245,9 +156,21 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 		return false
 	}
 
+	rawNamed := func(excludePane string) map[string]bool {
+		m := map[string]bool{}
+		for _, ag := range snap.agentsByNameMachine[target.name+"\x00"+target.machine] {
+			if ag.PaneID != "" && ag.PaneID != excludePane {
+				m[ag.PaneID] = true
+			}
+		}
+		return m
+	}
+
 	match := matchStartingWorker(snap, target, claimedPane, claimedWS)
 	if match.conflictReason != "" {
-		sp.failStartingOrphan(w, wCreatedAt, match.conflictReason, now, true)
+		if sp.failStartingOrphan(w, wCreatedAt, match.conflictReason, now, true) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(""))
+		}
 		return true
 	}
 	if match.paneID == "" {
@@ -261,7 +184,9 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 			_ = sp.s.herdr.closeWorkspace(closeCtx, match.emptyWS)
 			closeCancel()
 		}
-		sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false)
+		if sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(""))
+		}
 		return true
 	}
 
@@ -274,11 +199,15 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 		return false
 	}
 	if conflict != "" {
-		sp.failStartingOrphan(w, wCreatedAt, conflict, now, true)
+		if sp.failStartingOrphan(w, wCreatedAt, conflict, now, true) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(match.paneID))
+		}
 		return true
 	}
 	if lost {
-		sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false)
+		if sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false) {
+			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(match.paneID))
+		}
 		return true
 	}
 	match = liveMatch
@@ -439,12 +368,12 @@ func (sp *Super) clearLaunchingReceiptLocked(name string) {
 	}
 }
 
-func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason string, now time.Time, clearBinding bool) {
+func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason string, now time.Time, clearBinding bool) bool {
 	sp.mu.Lock()
 	cur, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt)
 	if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
 		sp.mu.Unlock()
-		return
+		return false
 	}
 	name, thread, paneID := cur.Name, cur.Thread, cur.PaneID
 	if clearBinding {
@@ -468,4 +397,5 @@ func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason strin
 	sp.failReceiptsLocked(receipts, failure.Title, paneID)
 	sp.ingestLocked("worker", thread, name, msg, "", "", name)
 	sp.mu.Unlock()
+	return true
 }

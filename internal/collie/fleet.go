@@ -71,6 +71,8 @@ type Herdr struct {
 	// drops an agent's name once the launch is confirmed; newer versions keep
 	// it, and their answer wins.
 	named     map[string]string // pane id → name
+	nameSeq   uint64
+	nameRev   map[string]uint64 // agent name → latest Remember/forget sequence
 	saveNames func(map[string]string)
 
 	// runs: the model and effort Collie started an agent with ("" = the
@@ -116,6 +118,7 @@ func (h *Herdr) Remember(pane, name string) {
 	h.mu.Lock()
 	h.named[pane] = name
 	h.names[name] = pane
+	h.bumpNameRevLocked(name)
 	h.persistNamesLocked()
 	h.mu.Unlock()
 }

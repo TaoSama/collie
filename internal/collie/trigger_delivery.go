@@ -19,8 +19,17 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	if sp.deliveryAwaitingReadBackLocked(target, pane) {
 		return false
 	}
-	if w := sp.st.Workers[target]; w != nil && (w.Stopped || w.stopping) {
-		return false
+	if w := sp.st.Workers[target]; w != nil {
+		if w.Stopped || w.stopping || w.Ended || sp.isPendingStartingRecoveryLocked(w) {
+			return false
+		}
+		if w.PaneID != "" {
+			if w.PaneID != pane {
+				return false
+			}
+		} else if machineOf(pane) != w.Machine {
+			return false
+		}
 	}
 	for _, t := range list {
 		if t.Status != "queued" || t.Deliveries[target].Pane != "" ||

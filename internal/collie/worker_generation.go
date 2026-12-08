@@ -127,18 +127,22 @@ func (sp *Super) filterTickLiveLocked(observed, settled map[string]*Worker, live
 			continue
 		}
 		obs, existed := observed[name]
+		staleEnded := cur.Ended && (cur.Status == "failed" || cur.Stopped || cur.PaneID == "" || a.Pane != cur.PaneID)
 		if sp.isPendingStartingRecoveryLocked(cur) ||
 			(existed && obs != cur) ||
-			(!existed && cur.PaneID != "" && a.Pane != cur.PaneID) {
+			(!existed && cur.PaneID != "" && a.Pane != cur.PaneID) ||
+			staleEnded {
 			if !cloned {
 				filtered = maps.Clone(live)
 				cloned = true
 			}
 			delete(filtered, name)
-			if unconfirmed == nil {
-				unconfirmed = map[string]bool{}
+			if !staleEnded {
+				if unconfirmed == nil {
+					unconfirmed = map[string]bool{}
+				}
+				unconfirmed[name] = true
 			}
-			unconfirmed[name] = true
 		}
 	}
 	for name, cur := range sp.st.Workers {

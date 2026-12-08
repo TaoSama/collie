@@ -112,19 +112,59 @@ func rawAgentNames(ctx context.Context) bool {
 	return v
 }
 
+func (h *Herdr) bumpNameRevLocked(name string) {
+	if name == "" {
+		return
+	}
+	h.nameSeq++
+	if h.nameRev == nil {
+		h.nameRev = map[string]uint64{}
+	}
+	h.nameRev[name] = h.nameSeq
+}
+
 func (h *Herdr) forgetRememberedName(pane, name string) {
-	if h == nil || pane == "" || name == "" {
+	if h == nil || name == "" {
 		return
 	}
 	h.mu.Lock()
 	changed := false
-	if h.named[pane] == name {
+	if pane != "" && h.named[pane] == name {
 		delete(h.named, pane)
 		changed = true
 	}
-	if h.names[name] == pane {
+	if pane == "" || h.names[name] == pane {
 		delete(h.names, name)
 	}
+	h.bumpNameRevLocked(name)
+	if changed {
+		h.persistNamesLocked()
+	}
+	h.mu.Unlock()
+}
+
+// forgetRememberedNameOnMachine revokes remembered and cached route entries for
+// name on machine unless backed by a raw-named pane in rawNamed, and advances
+// nameRev so in-flight agent.list responses sampled earlier cannot restore them.
+func (h *Herdr) forgetRememberedNameOnMachine(machine, name string, rawNamed map[string]bool) {
+	if h == nil || name == "" {
+		return
+	}
+	h.mu.Lock()
+	changed := false
+	for pane, remembered := range h.named {
+		if remembered == name && machineOf(pane) == machine && !rawNamed[pane] {
+			delete(h.named, pane)
+			if h.names[name] == pane {
+				delete(h.names, name)
+			}
+			changed = true
+		}
+	}
+	if pane, ok := h.names[name]; ok && machineOf(pane) == machine && !rawNamed[pane] {
+		delete(h.names, name)
+	}
+	h.bumpNameRevLocked(name)
 	if changed {
 		h.persistNamesLocked()
 	}
@@ -160,6 +200,12 @@ func decodeListItems(raw json.RawMessage, key, method string) ([]json.RawMessage
 func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]time.Time, map[string]listVersion, uint64, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
 	passEpoch := machineEpoch.Load()
+	var startNameSeq uint64
+	if method == "agent.list" {
+		h.mu.RLock()
+		startNameSeq = h.nameSeq
+		h.mu.RUnlock()
+	}
 	ms := h.Machines()
 	type res struct {
 		id        string
@@ -358,7 +404,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				a["name"] = name
 				merged[i], _ = json.Marshal(a)
 			}
-			if !rawNames && len(only) == 0 && name != "" && pane != "" {
+			if !rawNames && len(only) == 0 && name != "" && pane != "" && h.nameRev[name] <= startNameSeq {
 				names[name] = pane
 				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 					located[agentLocation{name, machineOf(pane), cwd}] = pane
@@ -366,6 +412,13 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			}
 		}
 		if !rawNames && len(only) == 0 {
+			for name, rev := range h.nameRev {
+				if rev > startNameSeq {
+					if pane := h.names[name]; pane != "" {
+						names[name] = pane
+					}
+				}
+			}
 			h.names, h.located = names, located
 		}
 		h.mu.Unlock()
