@@ -5,27 +5,36 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-function loadSW({ windows = [], maxActions = 2, status = 200 } = {}) {
+function loadSW({ windows = [], maxActions = 2, status = 200, shell, fetchImpl, cacheEntries = {} } = {}) {
   const handlers = {}, shown = [], fetched = [], opened = [];
+  const store = new Map(Object.entries(cacheEntries));
+  const cacheObj = {
+    match: async (key) => store.get(key),
+    put: async (key, value) => { store.set(key, value); },
+  };
   const self = {
     addEventListener: (type, fn) => { handlers[type] = fn; },
     clients: { matchAll: async () => windows, openWindow: async (url) => opened.push(url) },
     registration: { showNotification: async (title, opts) => { shown.push({ title, ...opts }); } },
     Notification: { maxActions },
   };
+  const defaultFetch = async (url, init) => { fetched.push({ url, body: JSON.parse(init.body) }); return { ok: status === 200 }; };
   const ctx = {
-    self, Notification: self.Notification, location: { origin: "https://c.example" }, caches: {}, URL, Response, crypto, console: { warn() {} },
-    fetch: async (url, init) => { fetched.push({ url, body: JSON.parse(init.body) }); return { ok: status === 200 }; },
+    self, Notification: self.Notification, location: { origin: "https://c.example" },
+    caches: { open: async () => cacheObj }, URL, Response, crypto, console: { warn() {} },
+    fetch: fetchImpl || defaultFetch,
   };
   const context = vm.createContext(ctx);
   context.importScripts = (path) => vm.runInContext(readFileSync(new URL("../../web" + path, import.meta.url), "utf8"), context);
-  vm.runInContext(readFileSync(new URL("../../web/sw.js", import.meta.url), "utf8"), context);
+  let src = readFileSync(new URL("../../web/sw.js", import.meta.url), "utf8");
+  if (shell) src = src.replace(`["__SHELL__"]`, JSON.stringify(shell));
+  vm.runInContext(src, context);
   const push = async (payload) => {
     let done;
     handlers.push({ data: { json: () => payload, text: () => JSON.stringify(payload) }, waitUntil: (p) => { done = p; } });
     await done;
   };
-  return { push, shown, fetched, opened, handlers, ctx: context };
+  return { push, shown, fetched, opened, handlers, store, ctx: context };
 }
 
 const dialog = { title: "Collie", body: "readme 需要你选：Yes / No", tag: "w1:p1", hash: "#/d/e7", answer: { id: "e7" }, choices: ["Yes", "No"] };
@@ -166,4 +175,83 @@ test("a share already reading when sign-out advances the epoch cannot be stored"
     url: "https://c.example/share", referrer: "", headers: new Headers(), formData: async () => form,
   }, respondWith: (pending) => { response = pending; } });
   assert.equal((await response).headers.get("location"), "https://c.example/#/share?error=1");
+});
+
+test("manifest.webmanifest uses network-first and updates cache when online", async () => {
+  const stale = new Response(JSON.stringify({ icons: [{ src: "/app-icon-192.png?v=old00000" }] }), { status: 200 });
+  const fresh = new Response(JSON.stringify({ icons: [{ src: "/app-icon-192.png?v=new11111" }] }), { status: 200 });
+  let calls = 0;
+  const sw = loadSW({
+    shell: ["/", "/manifest.webmanifest", "/icon-512.png"],
+    cacheEntries: { "/manifest.webmanifest": stale },
+    fetchImpl: async (req) => { calls++; assert.equal(req.url, "https://c.example/manifest.webmanifest"); return fresh; },
+  });
+  let response;
+  sw.handlers.fetch({
+    request: { method: "GET", mode: "cors", url: "https://c.example/manifest.webmanifest" },
+    respondWith: (pending) => { response = pending; },
+  });
+  const got = await response;
+  assert.equal(calls, 1);
+  assert.match(await got.text(), /v=new11111/);
+  assert.match(await sw.store.get("/manifest.webmanifest").text(), /v=new11111/);
+});
+
+test("manifest.webmanifest falls back to cache when offline or server errors", async () => {
+  const cachedOffline = new Response(JSON.stringify({ icons: [{ src: "/app-icon-192.png?v=cached11" }] }), { status: 200 });
+  const offlineSW = loadSW({
+    shell: ["/", "/manifest.webmanifest"],
+    cacheEntries: { "/manifest.webmanifest": cachedOffline },
+    fetchImpl: async () => { throw new TypeError("network unavailable"); },
+  });
+  let offlineResp;
+  offlineSW.handlers.fetch({
+    request: { method: "GET", mode: "cors", url: "https://c.example/manifest.webmanifest" },
+    respondWith: (pending) => { offlineResp = pending; },
+  });
+  assert.match(await (await offlineResp).text(), /v=cached11/);
+
+  const cachedErr = new Response(JSON.stringify({ icons: [{ src: "/app-icon-192.png?v=cached22" }] }), { status: 200 });
+  const errSW = loadSW({
+    shell: ["/", "/manifest.webmanifest"],
+    cacheEntries: { "/manifest.webmanifest": cachedErr },
+    fetchImpl: async () => new Response("restarting", { status: 503 }),
+  });
+  let errResp;
+  errSW.handlers.fetch({
+    request: { method: "GET", mode: "cors", url: "https://c.example/manifest.webmanifest" },
+    respondWith: (pending) => { errResp = pending; },
+  });
+  assert.match(await (await errResp).text(), /v=cached22/);
+  assert.equal(errSW.store.get("/manifest.webmanifest"), cachedErr);
+});
+
+test("versioned shell icons keep their query key and fall back to precached pathname offline", async () => {
+  const precached = new Response("old-png", { status: 200 });
+  const fresh = new Response("new-png", { status: 200 });
+  const sw = loadSW({
+    shell: ["/", "/icon-512.png", "/manifest.webmanifest"],
+    cacheEntries: { "/icon-512.png": precached },
+    fetchImpl: async (req) => {
+      if (req.url.includes("v=fresh123")) return fresh;
+      throw new TypeError("offline");
+    },
+  });
+  assert.equal(sw.ctx.shellKey({ method: "GET", mode: "no-cors", url: "https://c.example/icon-512.png?v=fresh123" }), "/icon-512.png?v=fresh123");
+  assert.equal(sw.ctx.shellKey({ method: "GET", mode: "no-cors", url: "https://c.example/app-icon-192.png?v=aa32743c" }), null);
+
+  let onlineResp;
+  sw.handlers.fetch({
+    request: { method: "GET", mode: "no-cors", url: "https://c.example/icon-512.png?v=fresh123" },
+    respondWith: (pending) => { onlineResp = pending; },
+  });
+  assert.equal(await (await onlineResp).text(), "new-png");
+  assert.equal(await sw.store.get("/icon-512.png?v=fresh123").text(), "new-png");
+
+  let offlineResp;
+  sw.handlers.fetch({
+    request: { method: "GET", mode: "no-cors", url: "https://c.example/icon-512.png?v=offline9" },
+    respondWith: (pending) => { offlineResp = pending; },
+  });
+  assert.equal(await (await offlineResp).text(), "old-png");
 });
