@@ -34,7 +34,7 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET "+metricsHistoryPath, s.getMetricsHistory)
 	api("GET "+metricsSummaryPath, s.getMetricsSummary)
 	api("GET "+metricsRetentionPath, s.getMetricsRetention)
-	api("PUT "+metricsRetentionPath, s.putMetricsRetention)
+	api("PUT "+metricsRetentionPath, s.setMetricsRetention)
 	api("GET /api/history", s.listHistory)
 	api("GET "+sessionLifecyclePath, s.listLifecycle)
 	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
@@ -194,7 +194,10 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 			log.Printf("computers: delete retired reports: %v", err)
 		}
 		if s.metrics != nil {
-			s.metrics.DeleteMachine(context.Background(), d.ID)
+			if err := s.metrics.DeleteMachine(r.Context(), d.ID); err != nil {
+				writeJSON(w, 500, map[string]any{"error": "清理监控数据失败"})
+				return
+			}
 		}
 	}
 	if d.Kind == "browser" {

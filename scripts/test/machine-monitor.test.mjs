@@ -6,6 +6,8 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const chartsSrc = fs.readFileSync(path.join(root, "web/machine-monitor-charts.js"), "utf8");
+const bbSrc = fs.readFileSync(path.join(root, "web/machine-monitor-blackbox.js"), "utf8");
 const monitorSrc = fs.readFileSync(path.join(root, "web/machine-monitor.js"), "utf8");
 
 function loadMonitor(extra = {}) {
@@ -34,36 +36,42 @@ function loadMonitor(extra = {}) {
     ...extra,
   };
   ctx.globalThis = ctx;
+  vm.runInNewContext(chartsSrc, ctx);
+  vm.runInNewContext(bbSrc, ctx);
   vm.runInNewContext(monitorSrc, ctx);
   return ctx.collieMachineMonitor;
 }
 
-test("extractGaps preserves both historical and trailing offline gaps across 7d and 30d", () => {
+test("extractGaps preserves backend 40m gaps and offline tails across 7d and 30d", () => {
   const mod = loadMonitor();
   const now = 1703000000;
   const from30d = now - 30 * 86400;
-  const deadAt = now - 3 * 3600;
+  const gapStart = now - 5 * 86400;
+  const gapEnd = gapStart + 40 * 60;
+  const deadAt = now - 600; // offline 10m (< 2h step on 30d)
   const pts = [
-    { t: deadAt - 7200 * 4, cpu: 20, mem_used: 10e9, mem_total: 64e9 },
-    { t: deadAt - 7200 * 3, cpu: 22, mem_used: 12e9, mem_total: 64e9 },
-    { t: deadAt - 7200 * 2, gap: true },
-    { t: deadAt - 7200, cpu: 30, mem_used: 20e9, mem_total: 64e9 },
+    { t: gapStart - 7200, cpu: 20, mem_used: 10e9, mem_total: 64e9 },
     { t: deadAt, cpu: 96, mem_used: 62e9, mem_total: 64e9 },
   ];
-  const gaps = mod.extractGaps(pts, from30d, now, 7200, false);
+  const apiGaps = [
+    { from: gapStart, to: gapEnd, kind: "historical" },
+    { from: deadAt, to: now, kind: "offline" },
+  ];
+  const gaps = mod.extractGaps(pts, from30d, now, 7200, false, apiGaps);
   assert.equal(gaps.length, 2);
   assert.equal(gaps[0].kind, "historical");
+  assert.equal(gaps[0].start, gapStart);
+  assert.equal(gaps[0].end, gapEnd);
   assert.equal(gaps[1].kind, "offline");
   assert.equal(gaps[1].start, deadAt);
   assert.equal(gaps[1].end, now);
 
-  // Hovering inside narrow historical gap or trailing offline gap reports gap=true
-  const histFrac = ((deadAt - 7200 * 2) - from30d) / (now - from30d);
+  const histFrac = (gapStart + 1200 - from30d) / (now - from30d);
   const hHist = mod.resolveHoverAt(pts, gaps, from30d, now, histFrac);
   assert.equal(hHist.gap, true);
   assert.equal(hHist.gapInfo.kind, "historical");
 
-  const offFrac = ((now - 1800) - from30d) / (now - from30d);
+  const offFrac = ((now - 300) - from30d) / (now - from30d);
   const hOff = mod.resolveHoverAt(pts, gaps, from30d, now, offFrac);
   assert.equal(hOff.gap, true);
   assert.equal(hOff.gapInfo.kind, "offline");
@@ -77,19 +85,14 @@ test("clusterSnapshots keeps spaced desktop dots separate and merges tight long-
     { t: now - 690,  mem_used: 894, mem_total: 1000 },
     { t: now - 20,   mem_used: 861, mem_total: 1000 },
   ];
-
-  // 1h desktop: x spans 388 SVG units -> 320s gap ≈ 34.5 units (>= 32) => 3 separate markers
   const x1h = (t) => 42 + ((t - (now - 3600)) / 3600) * 388;
-  const desk1h = mod.clusterSnapshots(snaps, x1h, false);
-  assert.equal(desk1h.length, 3);
+  assert.equal(mod.clusterSnapshots(snaps, x1h, false).length, 3);
 
-  // 1h mobile (minSep=60): first two merge into cluster of 2, third stays separate
   const mob1h = mod.clusterSnapshots(snaps, x1h, true);
   assert.equal(mob1h.length, 2);
   assert.equal(mob1h[0].items.length, 2);
   assert.equal(mob1h[0].peakSnap.t, now - 690);
 
-  // 24h desktop: all 3 snapshots merge into 1 cluster with peak 89.4%
   const x24h = (t) => 42 + ((t - (now - 86400)) / 86400) * 388;
   const desk24h = mod.clusterSnapshots(snaps, x24h, false);
   assert.equal(desk24h.length, 1);
@@ -97,47 +100,58 @@ test("clusterSnapshots keeps spaced desktop dots separate and merges tight long-
   assert.equal(desk24h[0].peakSnap.t, now - 690);
 });
 
-test("guardMemCritPct and fmtDurationShort compute exact host-RAM thresholds and retention labels", () => {
+test("guardCritPct uses backend effective threshold directly without local recomputation", () => {
   const mod = loadMonitor();
-  const GiB = 1024 ** 3;
-  // 124 GiB host: max(8% * 124, 2) = 9.92 GiB -> 92.0%
-  assert.equal(Math.round(mod.guardMemCritPct(124 * GiB)), 92);
-  // 16 GiB host: max(8% * 16 = 1.28, 2) = 2 GiB -> 87.5%
-  assert.equal(mod.guardMemCritPct(16 * GiB), 87.5);
+  assert.equal(mod.guardCritPct({ guard_mem_crit_pct: 79.9, blackbox_mem_pct: 85 }), 79.9);
+  assert.equal(mod.guardCritPct({ guard_mem_crit_pct: 92.0, blackbox_mem_pct: 85 }), 92);
+  assert.equal(mod.guardCritPct({}), 92);
   assert.equal(mod.fmtDurationShort(3600), "1h");
   assert.equal(mod.fmtDurationShort(7 * 86400), "7d");
   assert.equal(mod.fmtDurationShort(30 * 86400), "30d");
 });
 
-test("mounted monitor renders offline 1h empty window safely with latest_blackbox quick jump", async () => {
+test("offline 26h empty 24h offers anchor=last pre-death playback and stops looping when anchored", async () => {
   const mod = loadMonitor();
   const now = 1703000000;
-  const deadAt = now - 3 * 3600;
+  const deadAt = now - 26 * 3600;
   let renderedHTML = "";
+  const anchorBtns = [];
   const fakePanel = {
-    set innerHTML(v) { renderedHTML = v; },
+    set innerHTML(v) { renderedHTML = v; anchorBtns.length = 0; },
     get innerHTML() { return renderedHTML; },
     contains: () => false,
     querySelector: () => null,
-    querySelectorAll: () => [],
+    querySelectorAll: (sel) => {
+      if (sel === "[data-mon-anchor]" && renderedHTML.includes('data-mon-anchor="last"')) {
+        const b = { dataset: { monAnchor: "last" }, onclick: null };
+        anchorBtns.push(b);
+        return [b];
+      }
+      return [];
+    },
   };
   const calls = [];
   const monitor = mod.mount({
     api: async (url) => {
       calls.push(url);
+      if (url.includes("anchor=last")) {
+        return {
+          machine: "node-a", online: false, range: "24h", step: 240,
+          from: deadAt - 86400, to: deadAt, anchored: true, last_sample_at: deadAt,
+          system: { cores: 8 },
+          points: [{ t: deadAt, cpu: 91, mem_used: 7.5e9, mem_total: 8e9 }],
+          gaps: [],
+          blackbox: [{ t: deadAt, mem_used: 7.5e9, mem_total: 8e9, procs: [{ pid: 1, name: "agy", rss: 4e9 }] }],
+          watermarks: { blackbox_mem_pct: 85, guard_mem_crit_pct: 79.9, guard_load_warn_per_core: 1.5, guard_load_crit_per_core: 3.0 },
+          retention: { raw_seconds: 3600, one_min_seconds: 7 * 86400, ten_min_seconds: 30 * 86400 },
+        };
+      }
       return {
-        machine: "node-a",
-        online: false,
-        range: "1h",
-        step: 10,
-        from: now - 3600,
-        to: now,
-        last_sample_at: deadAt,
-        system: { cores: 16 },
-        points: [],
-        blackbox: [],
-        latest_blackbox: { t: deadAt, mem_used: 98, mem_total: 100, procs: [] },
-        watermarks: { blackbox_mem_pct: 85, guard_mem_crit_pct: 92, guard_load_warn_per_core: 1.5, guard_load_crit_per_core: 3.0 },
+        machine: "node-a", online: false, range: "24h", step: 240,
+        from: now - 86400, to: now, anchored: false, last_sample_at: deadAt,
+        system: { cores: 8 }, points: [], gaps: [], blackbox: [],
+        latest_blackbox: { t: deadAt, mem_used: 7.5e9, mem_total: 8e9, procs: [] },
+        watermarks: { blackbox_mem_pct: 85, guard_mem_crit_pct: 79.9, guard_load_warn_per_core: 1.5, guard_load_crit_per_core: 3.0 },
         retention: { raw_seconds: 3600, one_min_seconds: 7 * 86400, ten_min_seconds: 30 * 86400 },
       };
     },
@@ -151,12 +165,16 @@ test("mounted monitor renders offline 1h empty window safely with latest_blackbo
 
   monitor.attach(fakePanel, { id: "node-a", name: "node-a", online: false });
   await new Promise((r) => setImmediate(r));
-
-  // Offline machine defaults to 24h on first open
   assert.match(calls[0], /range=24h/);
-  assert.ok(!renderedHTML.includes("Infinity"), "must never emit -Infinity% on empty points");
-  assert.ok(!renderedHTML.includes("NaN"), "must never emit NaN");
-  assert.match(renderedHTML, /mon-empty-window/);
-  assert.match(renderedHTML, /data-mon-range="24h"/);
+  assert.ok(!renderedHTML.includes("Infinity") && !renderedHTML.includes("NaN"));
+  assert.match(renderedHTML, /data-mon-anchor="last"/);
+  assert.equal(anchorBtns.length, 1);
+
+  // Clicking anchor=last requests anchored pre-death 24h playback and renders curve + 79.9% guard watermark!
+  anchorBtns[0].onclick();
+  await new Promise((r) => setImmediate(r));
+  assert.match(calls[1], /range=24h&anchor=last/);
+  assert.match(renderedHTML, /约 79\.9% 护栏熔断参考/);
+  assert.ok(!renderedHTML.includes('data-mon-anchor="last"'), "anchored view must not loop jump button");
   monitor.detach();
 });
