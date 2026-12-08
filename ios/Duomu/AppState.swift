@@ -1,0 +1,592 @@
+import Foundation
+import SwiftUI
+import Network
+import UIKit
+import UserNotifications
+import WidgetKit
+import DuomuCore
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var credentials: HubCredentials?
+    @Published var isDemoMode: Bool = false
+    @Published var dashboard: Dashboard = Dashboard()
+    @Published var syncStatus: SyncStatus = .unpaired
+    @Published var isSyncing: Bool = false
+    @Published var lastSyncAt: Date?
+    @Published var decisionPhases: [String: DecisionPhase] = [:]
+    @Published var toastMessage: String?
+    @Published var pairingBannerMessage: String?
+    @Published var preferences: AppPreferences {
+        didSet { persistPreferences() }
+    }
+    @Published var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
+    @Published var activeWebURL: URL?
+    @Published var pendingWebRouteAwaitingTip: String?
+    @Published var highlightedDecisionId: String?
+    @Published var highlightedPaneId: String?
+    @Published var showSettings: Bool = false
+    @Published var openSettingsAtDiagnostics: Bool = false
+
+    let liveActivityManager = LiveActivityManager()
+    let apnsSyncManager = APNsSyncManager()
+
+    private let keychainStore = KeychainCredentialStore()
+    private let snapshotStore = SharedSnapshotStore()
+    private let stateEnteredStore = StateEnteredStore()
+    private let hubClient = HubClient()
+    private let demoClient = DemoHubClient()
+    private let pathMonitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "site.taoai.duomu.network")
+
+    private var sseTask: Task<Void, Never>?
+    private var resyncTask: Task<Void, Never>?
+    private var toastClearTask: Task<Void, Never>?
+    private var sessionGeneration: Int = 0
+    private var isInForeground: Bool = true
+    private var notificationObservers: [NSObjectProtocol] = []
+
+    private static let prefsStorageKey = "duomu.app.preferences.v1"
+
+    var isAuthenticated: Bool {
+        credentials != nil || isDemoMode
+    }
+
+    var currentOrigin: String? {
+        isDemoMode ? DemoHubClient.demoOrigin : credentials?.origin
+    }
+
+    var currentDeviceName: String {
+        if isDemoMode { return DemoHubClient.demoCredentials.deviceName }
+        return credentials?.deviceName ?? UIDevice.current.name
+    }
+
+    private var activeTransport: HubTransportProtocol {
+        isDemoMode ? demoClient : hubClient
+    }
+
+    private var activeCredentials: HubCredentials? {
+        isDemoMode ? DemoHubClient.demoCredentials : credentials
+    }
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.prefsStorageKey),
+           let decoded = try? JSONDecoder().decode(AppPreferences.self, from: data) {
+            self.preferences = decoded
+        } else {
+            self.preferences = AppPreferences()
+        }
+
+        if let stored = keychainStore.load() {
+            self.credentials = stored
+            self.syncStatus = .connecting
+            if let cached = snapshotStore.load(), cached.origin == stored.origin, !cached.isDemoMode {
+                self.dashboard = cached.dashboard
+                self.lastSyncAt = cached.savedAt
+            }
+        }
+
+        wireManagers()
+        setupNotificationCenterObservers()
+        startNetworkMonitor()
+    }
+
+    deinit {
+        sseTask?.cancel()
+        resyncTask?.cancel()
+        pathMonitor.cancel()
+        for token in notificationObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    private func wireManagers() {
+        liveActivityManager.onPushToStartToken = { [weak self] tokenHex in
+            guard let self else { return }
+            self.apnsSyncManager.updatePushToStartToken(tokenHex)
+            Task { await self.syncAPNsTokens() }
+        }
+        liveActivityManager.onActivityUpdateToken = { [weak self] tokenHex, activityId in
+            guard let self else { return }
+            self.apnsSyncManager.updateActivityUpdateToken(tokenHex, activityId: activityId)
+            Task { await self.syncAPNsTokens() }
+        }
+        liveActivityManager.startObservingTokens()
+    }
+
+    private func setupNotificationCenterObservers() {
+        let nc = NotificationCenter.default
+        notificationObservers.append(
+            nc.addObserver(forName: .duomuDidReceiveAPNsDeviceToken, object: nil, queue: .main) { [weak self] note in
+                guard let token = note.userInfo?["token"] as? String else { return }
+                Task { @MainActor [weak self] in
+                    self?.apnsSyncManager.updateDeviceToken(token)
+                    await self?.syncAPNsTokens()
+                }
+            }
+        )
+        notificationObservers.append(
+            nc.addObserver(forName: .duomuDidReceiveRemoteRoute, object: nil, queue: .main) { [weak self] note in
+                guard let route = note.userInfo?["route"] as? String else { return }
+                Task { @MainActor [weak self] in
+                    self?.handleRoute(route)
+                }
+            }
+        )
+        notificationObservers.append(
+            nc.addObserver(forName: .duomuDidReceiveRemoteRefresh, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.syncNow(allowStartingLiveActivity: false)
+                }
+            }
+        )
+    }
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isInForeground, self.credentials != nil, !self.isDemoMode else { return }
+                self.restartForegroundSyncLoops()
+            }
+        }
+        pathMonitor.start(queue: monitorQueue)
+    }
+
+    // MARK: - Scene Lifecycle
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            isInForeground = true
+            Task {
+                await refreshNotificationPermissions()
+                liveActivityManager.refreshAuthorizationStatus()
+                if isAuthenticated {
+                    await syncNow(allowStartingLiveActivity: true)
+                    restartForegroundSyncLoops()
+                    await syncAPNsTokens()
+                }
+            }
+        case .background:
+            isInForeground = false
+            stopForegroundSyncLoops()
+        case .inactive:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    func performBackgroundRefresh() async -> Bool {
+        guard isAuthenticated else { return false }
+        await syncNow(allowStartingLiveActivity: false)
+        return syncStatus == .synced
+    }
+
+    // MARK: - Pairing, Demo Mode & Unpair
+
+    func pair(origin: String, code: String, deviceName: String) async throws {
+        let creds = try await hubClient.pair(origin: origin, code: code, deviceName: deviceName)
+        try keychainStore.save(creds)
+        sessionGeneration += 1
+        isDemoMode = false
+        credentials = creds
+        pairingBannerMessage = nil
+        syncStatus = .connecting
+        dashboard = Dashboard()
+        lastSyncAt = nil
+
+        await requestNotificationsIfNeededAfterPairing()
+        await syncNow(allowStartingLiveActivity: true)
+        restartForegroundSyncLoops()
+        await syncAPNsTokens(force: true)
+        showToast(String(localized: "toast.paired", defaultValue: "已完成 Hub 配对"))
+    }
+
+    func enterDemoMode() async {
+        stopForegroundSyncLoops()
+        sessionGeneration += 1
+        isDemoMode = true
+        demoClient.reset()
+        syncStatus = .synced
+        await syncNow(allowStartingLiveActivity: true)
+        showToast(String(localized: "toast.demo_entered", defaultValue: "已进入演示模式（模拟数据）"))
+    }
+
+    func resetDemoData() async {
+        guard isDemoMode else { return }
+        demoClient.reset()
+        await syncNow(allowStartingLiveActivity: true)
+        showToast(String(localized: "toast.demo_reset", defaultValue: "已恢复模拟演示数据"))
+    }
+
+    func exitDemoMode() async {
+        stopForegroundSyncLoops()
+        sessionGeneration += 1
+        isDemoMode = false
+        await liveActivityManager.endAll(immediate: true)
+        if let stored = keychainStore.load() {
+            credentials = stored
+            syncStatus = .connecting
+            await syncNow(allowStartingLiveActivity: true)
+            restartForegroundSyncLoops()
+        } else {
+            credentials = nil
+            dashboard = Dashboard()
+            syncStatus = .unpaired
+            snapshotStore.clear()
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    func unpair() async {
+        stopForegroundSyncLoops()
+        sessionGeneration += 1
+        if let creds = credentials, !isDemoMode {
+            await apnsSyncManager.unregister(credentials: creds, transport: hubClient)
+            try? await hubClient.revokeDevice(creds)
+        }
+        keychainStore.clear()
+        snapshotStore.clear()
+        stateEnteredStore.clear()
+        apnsSyncManager.clearTokensOnUnpair()
+        await liveActivityManager.endAll(immediate: true)
+
+        credentials = nil
+        isDemoMode = false
+        dashboard = Dashboard()
+        lastSyncAt = nil
+        syncStatus = .unpaired
+        showSettings = false
+        WidgetCenter.shared.reloadAllTimelines()
+        showToast(String(localized: "toast.unpaired", defaultValue: "已解除配对并清除本机凭证"))
+    }
+
+    // MARK: - Sync & SSE
+
+    func syncNow(allowStartingLiveActivity: Bool = true) async {
+        guard let creds = activeCredentials else { return }
+        if isSyncing { return }
+        isSyncing = true
+        let gen = sessionGeneration
+        defer { isSyncing = false }
+
+        do {
+            let next = try await activeTransport.fetchDashboard(creds)
+            guard gen == sessionGeneration else { return }
+            dashboard = next
+            syncStatus = .synced
+            lastSyncAt = Date()
+            await persistAndPublishSurfaces(allowStartingLiveActivity: allowStartingLiveActivity)
+        } catch let error as HubClientError where error.isUnauthorized {
+            await handlePossibleUnauthorized(credentials: creds, generation: gen)
+        } catch {
+            guard gen == sessionGeneration else { return }
+            syncStatus = .offline
+            await persistAndPublishSurfaces(allowStartingLiveActivity: false)
+        }
+    }
+
+    private func handlePossibleUnauthorized(credentials: HubCredentials, generation: Int) async {
+        guard !isDemoMode else { return }
+        // Match Android SyncPolicy: wait 3 seconds and re-verify /api/session before clearing credentials.
+        try? await Task.sleep(nanoseconds: UInt64(SyncPolicy.unauthorizedRecheckDelaySeconds * 1_000_000_000))
+        guard generation == sessionGeneration else { return }
+        do {
+            try await hubClient.verifySession(credentials)
+            await syncNow(allowStartingLiveActivity: isInForeground)
+        } catch let error as HubClientError where error.isUnauthorized {
+            guard generation == sessionGeneration else { return }
+            await unpair()
+            pairingBannerMessage = String(
+                localized: "pairing.session_revoked",
+                defaultValue: "原设备会话已失效或已被撤销，请重新扫码或输入配对链接。"
+            )
+        } catch {
+            syncStatus = .offline
+        }
+    }
+
+    private func restartForegroundSyncLoops() {
+        stopForegroundSyncLoops()
+        guard let creds = credentials, !isDemoMode, isInForeground else { return }
+        let gen = sessionGeneration
+
+        sseTask = Task { [weak self] in
+            guard let self else { return }
+            var backoff = SyncPolicy.sseReconnectBaseDelaySeconds
+            while !Task.isCancelled && self.sessionGeneration == gen {
+                do {
+                    for try await event in self.hubClient.eventStream(creds) {
+                        if Task.isCancelled || self.sessionGeneration != gen { break }
+                        backoff = SyncPolicy.sseReconnectBaseDelaySeconds
+                        if event.type != "ping" {
+                            await self.syncNow(allowStartingLiveActivity: true)
+                        }
+                    }
+                } catch let error as HubClientError where error.isUnauthorized {
+                    await self.handlePossibleUnauthorized(credentials: creds, generation: gen)
+                    break
+                } catch {
+                    if self.sessionGeneration == gen {
+                        self.syncStatus = .offline
+                    }
+                }
+                if Task.isCancelled || self.sessionGeneration != gen { break }
+                try? await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
+                backoff = min(backoff * 2, SyncPolicy.sseReconnectMaxDelaySeconds)
+            }
+        }
+
+        resyncTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled && self.sessionGeneration == gen {
+                let interval = self.dashboard.attentionCount > 0
+                    ? SyncPolicy.activeResyncIntervalSeconds
+                    : SyncPolicy.idleResyncIntervalSeconds
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                if Task.isCancelled || self.sessionGeneration != gen { break }
+                await self.syncNow(allowStartingLiveActivity: true)
+            }
+        }
+    }
+
+    private func stopForegroundSyncLoops() {
+        sseTask?.cancel()
+        sseTask = nil
+        resyncTask?.cancel()
+        resyncTask = nil
+    }
+
+    // MARK: - 4 Native Decision Actions
+
+    func acknowledgeDecision(id: String) async -> DecisionResult {
+        await runDecisionAction(.acknowledge(id: id))
+    }
+
+    func chooseDecision(id: String, option: String) async -> DecisionResult {
+        await runDecisionAction(.choose(id: id, option: option))
+    }
+
+    func replyToDecision(id: String, text: String) async -> DecisionResult {
+        await runDecisionAction(.writeReply(id: id, text: text))
+    }
+
+    func delegateDecisionToCollie(id: String) async -> DecisionResult {
+        await runDecisionAction(.delegateToCollie(id: id))
+    }
+
+    private func runDecisionAction(_ action: DecisionAction) async -> DecisionResult {
+        guard let creds = activeCredentials else { return .sessionChanged }
+        guard decisionPhases[action.id] == nil else { return .inFlight }
+
+        let gen = sessionGeneration
+        let transport = activeTransport
+        decisionPhases[action.id] = .checking
+        defer { decisionPhases.removeValue(forKey: action.id) }
+
+        let isFresh = dashboard.pendingFetchedAt.map {
+            Date().timeIntervalSince($0) <= CheckProtocol.freshnessWindowSeconds
+        } ?? false
+
+        let runner = CheckProtocol(
+            readDecision: { id in
+                try await transport.fetchDecisionDetail(creds, id: id)
+            },
+            refreshPending: { id in
+                let pending = try await transport.fetchPending(creds)
+                return pending.first(where: { $0.id == id })
+            },
+            postDecision: { [weak self] act in
+                await MainActor.run { self?.decisionPhases[act.id] = .submitting }
+                try await transport.submitDecision(creds, id: act.id, choice: act.choice, reply: act.trimmedReply)
+                return true
+            },
+            isCurrent: { [weak self] in
+                MainActor.assumeIsolated { self?.sessionGeneration == gen }
+            }
+        )
+
+        do {
+            let result = try await runner.run(action: action, fresh: isFresh)
+            if result.isSettled {
+                // Optimistically remove settled decision then sync from Hub.
+                dashboard.pending.removeAll { $0.id == action.id }
+                await persistAndPublishSurfaces(allowStartingLiveActivity: isInForeground)
+                await syncNow(allowStartingLiveActivity: isInForeground)
+            }
+            showDecisionToast(result)
+            return result
+        } catch let error as HubClientError where error.isUnauthorized {
+            await handlePossibleUnauthorized(credentials: creds, generation: gen)
+            return .sessionChanged
+        } catch {
+            showToast(String(localized: "decision.unverified", defaultValue: "提交状态未确认，请下拉刷新核对"))
+            return .unverified
+        }
+    }
+
+    private func showDecisionToast(_ result: DecisionResult) {
+        let message: String? = switch result {
+        case .acknowledged: String(localized: "decision.acknowledged", defaultValue: "已标记为已看")
+        case .chosen: String(localized: "decision.chosen", defaultValue: "已提交选择")
+        case .replied: String(localized: "decision.replied", defaultValue: "已发送回复")
+        case .delegated: String(localized: "decision.delegated", defaultValue: "已交给 Collie 处理")
+        case .alreadyClosed: String(localized: "decision.already_closed", defaultValue: "这条已处理完成")
+        case .changed: String(localized: "decision.changed", defaultValue: "选项已更新，请重新查看")
+        case .stillOpen: String(localized: "decision.still_open", defaultValue: "尚未提交成功，请重试")
+        case .unverified: String(localized: "decision.unverified", defaultValue: "状态暂未确认，请刷新查看")
+        case .sessionChanged, .inFlight: nil
+        }
+        if let message { showToast(message) }
+    }
+
+    // MARK: - Notifications, APNs & Live Activities
+
+    func refreshNotificationPermissions() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationAuthStatus = settings.authorizationStatus
+        if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+            if preferences.remotePushEnabled {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
+    }
+
+    func requestNotificationPermission() async {
+        do {
+            let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            await refreshNotificationPermissions()
+            if granted && preferences.remotePushEnabled {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        } catch {
+            await refreshNotificationPermissions()
+        }
+    }
+
+    private func requestNotificationsIfNeededAfterPairing() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationAuthStatus = settings.authorizationStatus
+        if settings.authorizationStatus == .notDetermined {
+            await requestNotificationPermission()
+        } else if settings.authorizationStatus == .authorized && preferences.remotePushEnabled {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func syncAPNsTokens(force: Bool = false) async {
+        guard !isDemoMode else { return }
+        await apnsSyncManager.syncIfNeeded(
+            credentials: credentials,
+            transport: hubClient,
+            enabled: preferences.remotePushEnabled,
+            liveActivityEnabled: preferences.liveActivityEnabled,
+            privacyLockscreen: preferences.lockscreenPrivacyEnabled,
+            force: force
+        )
+    }
+
+    func sendTestPush() async -> APNsTestResult {
+        guard let creds = activeCredentials else {
+            return APNsTestResult(ok: false, detail: String(localized: "apns.test.unpaired", defaultValue: "请先配对 Hub"))
+        }
+        return await apnsSyncManager.sendTestPush(credentials: creds, transport: activeTransport)
+    }
+
+    func refreshLiveActivityAndWidgets(allowStartingNew: Bool = true) async {
+        await persistAndPublishSurfaces(allowStartingLiveActivity: allowStartingNew)
+    }
+
+    private func persistAndPublishSurfaces(allowStartingLiveActivity: Bool) async {
+        let snapshot = SharedDashboardSnapshot(
+            dashboard: dashboard,
+            origin: currentOrigin,
+            isDemoMode: isDemoMode,
+            syncStatus: syncStatus,
+            savedAt: Date()
+        )
+        snapshotStore.save(snapshot)
+        WidgetCenter.shared.reloadAllTimelines()
+
+        let scope = activeCredentials?.scope ?? "demo"
+        let anomalyKeys = LiveNoticePolicy.anomalyKeys(for: dashboard)
+        let enteredMap = stateEnteredStore.sync(scope: scope, activeKeys: anomalyKeys, now: Date())
+
+        await liveActivityManager.reconcile(
+            dashboard: dashboard,
+            origin: currentOrigin ?? "",
+            deviceId: activeCredentials?.deviceId ?? "demo",
+            liveEnabled: preferences.liveActivityEnabled,
+            liveRunningEnabled: preferences.liveRunningEnabled,
+            privacyLockscreen: preferences.lockscreenPrivacyEnabled,
+            anomalyEnteredAt: enteredMap,
+            allowStartingNew: allowStartingLiveActivity
+        )
+    }
+
+    // MARK: - Routes, Deep Links & Web Handoff
+
+    func handleIncomingURL(_ url: URL) {
+        if let route = DuomuRoutes.parseDeepLink(url) {
+            handleRoute(route)
+        }
+    }
+
+    func handleRoute(_ route: String) {
+        guard DuomuRoutes.isValid(route) else { return }
+        if route.hasPrefix("#/d/pane/") {
+            highlightedPaneId = String(route.dropFirst("#/d/pane/".count)).removingPercentEncoding
+            showSettings = false
+        } else if route.hasPrefix("#/d/") {
+            highlightedDecisionId = String(route.dropFirst("#/d/".count))
+            showSettings = false
+        } else if route == DuomuRoutes.home {
+            showSettings = false
+        } else {
+            openWebRoute(route)
+        }
+    }
+
+    func openWebRoute(_ route: String = DuomuRoutes.home) {
+        guard let origin = currentOrigin else { return }
+        if isDemoMode {
+            showToast(String(localized: "demo.web_hint", defaultValue: "演示模式为离线模拟；配对真实 Hub 后可打开完整网页终端"))
+            return
+        }
+        if !preferences.hasShownBrowserLoginTip {
+            pendingWebRouteAwaitingTip = route
+            return
+        }
+        if let url = DuomuRoutes.webURL(origin: origin, route: route) {
+            activeWebURL = url
+        }
+    }
+
+    func confirmBrowserLoginTipAndOpenWeb() {
+        preferences.hasShownBrowserLoginTip = true
+        let route = pendingWebRouteAwaitingTip ?? DuomuRoutes.home
+        pendingWebRouteAwaitingTip = nil
+        if let origin = currentOrigin, let url = DuomuRoutes.webURL(origin: origin, route: route) {
+            activeWebURL = url
+        }
+    }
+
+    func showToast(_ message: String) {
+        toastMessage = message
+        toastClearTask?.cancel()
+        toastClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if !Task.isCancelled {
+                self?.toastMessage = nil
+            }
+        }
+    }
+
+    private func persistPreferences() {
+        if let data = try? JSONEncoder().encode(preferences) {
+            UserDefaults.standard.set(data, forKey: Self.prefsStorageKey)
+        }
+    }
+}
