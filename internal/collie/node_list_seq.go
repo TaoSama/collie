@@ -52,15 +52,17 @@ func (s *Server) nodeLists(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sampleLocalAgents reads the node's local agent.list under the same local
-// list gate and monotonic sequence counter as pane.list, so every watch frame
-// and live /api/lists response on the node has a single linearizable order.
+// sampleLocalAgents reads the node's local agent.list under its dedicated
+// agentGate (so slow agent RPCs never block pane.list) while sharing the
+// monotonic nextSeq counter with local pane.list. Allocating agentSeq before
+// the RPC while local pane.list allocates after its RPC guarantees any agent
+// sample started before a pane change finishes gets a strictly lower sequence.
 func (h *Herdr) sampleLocalAgents(ctx context.Context) ([]Agent, uint64, error) {
 	mc, err := h.machine("")
 	if err != nil {
 		return nil, 0, err
 	}
-	release, err := mc.snap.acquirePaneGate(ctx)
+	release, err := mc.snap.acquireGate(ctx, true)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -212,6 +214,18 @@ func (s *listSnap) markNoNodeAgentList() {
 	s.mu.Lock()
 	s.noNodeAgentLists = true
 	s.mu.Unlock()
+}
+
+func (s *listSnap) allocCommittedSeq() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	s.nextSeq++
+	seq := s.nextSeq
+	s.committedSeq = max(s.committedSeq, seq)
+	s.mu.Unlock()
+	return seq
 }
 
 func (s *listSnap) commitLiveSeq(seq uint64) {
