@@ -50,6 +50,7 @@ collieApp.register(function* (shared) {
     }
     const lent = !!borrower?.isOpen();
     if (lent) borrower.close(true);
+    else if (shared.runOpen?.root !== root && typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
     if (!fromHistory) {
       if (lent && history.state?.reader) {
         history.replaceState({ ...history.state, reader: undefined, readerStart: undefined, run: root, runStart: history.state.readerStart ?? shared.navCur, ...(yieldFile && { file: undefined }) }, "");
