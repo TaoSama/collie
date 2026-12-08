@@ -187,11 +187,17 @@ func (sp *Super) failReceiptsLocked(triggers []*Trigger, reason, pane string) {
 	if len(triggers) == 0 {
 		return
 	}
-	sp.updateDeliveryLocked(triggers, nil, func(t *Trigger) {
+	if sp.updateDeliveryLocked(triggers, nil, func(t *Trigger) {
 		r := *t.Receipt
 		r.State, r.Reason, r.PaneID, r.Finished = "failed", reason, pane, receiptTime()
 		t.Receipt, t.Status, t.Targets = &r, "failed", nil
-	})
+	}) {
+		for _, t := range triggers {
+			if t.Receipt != nil {
+				sp.clearLogBaselineBrokenLocked(t.ID, t.Receipt.Baseline)
+			}
+		}
+	}
 	sp.changed()
 }
 
@@ -304,6 +310,9 @@ func (sp *Super) removeReceiptsLocked(triggers []*Trigger) error {
 	var recomputeTopics []string
 	seenTopics := map[string]bool{}
 	for i, t := range triggers {
+		if t.Receipt != nil {
+			sp.clearLogBaselineBrokenLocked(t.ID, t.Receipt.Baseline)
+		}
 		t.Receipt, t.Status, t.Targets = next[i].Receipt, next[i].Status, next[i].Targets
 		if index := indexes[i]; index >= 0 {
 			sp.st.Entries[index] = rows[i]
@@ -336,6 +345,9 @@ func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) er
 	// A new ID keeps read-back from matching the earlier attempt.
 	if err := sp.commitTriggerLocked(next, th, nil, nil, &row); err != nil {
 		return err
+	}
+	if t.Receipt != nil {
+		sp.clearLogBaselineBrokenLocked(t.ID, t.Receipt.Baseline)
 	}
 	_, index := sp.entryLocked(e.ID)
 	if index >= 0 {

@@ -40,23 +40,6 @@ func retryMarker(nonce string) string {
 	return "[retry:" + nonce + "]"
 }
 
-func withRetryNonce(text, id, nonce string) string {
-	if nonce == "" || id == "" {
-		return text
-	}
-	prefix := "\n#" + id + " · "
-	at := strings.Index(text, prefix)
-	if at < 0 {
-		return text
-	}
-	end := strings.IndexByte(text[at+len(prefix):], '\n')
-	if end < 0 {
-		return text + " · " + retryMarker(nonce)
-	}
-	cut := at + len(prefix) + end
-	return text[:cut] + " · " + retryMarker(nonce) + text[cut:]
-}
-
 func (s *Server) promptEvents(ctx context.Context, pane string, ids []string, mark promptEventCursor) promptEventResult {
 	return s.promptEventsWithMode(ctx, pane, ids, mark, false)
 }

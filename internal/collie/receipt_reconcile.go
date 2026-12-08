@@ -22,6 +22,7 @@ func (sp *Super) currentReceiptLocked(t *Trigger) bool {
 
 func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 	late := t.Receipt.State == "unknown"
+	oldBase := t.Receipt.Baseline
 	var progress *routerProgress
 	if late {
 		progress = sp.lateRouterProgressLocked(t)
@@ -40,6 +41,7 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 		next.Receipt = &r
 	}) {
 		if late {
+			sp.clearLogBaselineBrokenLocked(t.ID, oldBase)
 			sp.rememberReceiptLocked(t)
 			sp.syncRouterProblemLocked(progress, clearRegion)
 		}
@@ -173,6 +175,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		}
 	}
 	sp.receiptEventMarks = marks
+	sp.pruneBrokenLogBaselinesLocked(now)
 	sp.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
