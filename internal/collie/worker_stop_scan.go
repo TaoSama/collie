@@ -86,12 +86,14 @@ func agentStopLine(screen, summary string) string {
 				if !ok {
 					break
 				}
-				if indent >= 4 {
+				if indent >= 4 || (headKind == stopQuota && hasExplicitResetClause(full)) {
 					if headKind != stopQuota {
 						break
 					}
 					if !completesQuotaReset(full, detail) {
-						if !resetPrefixOnlyRe.MatchString(detail) || i+2 >= len(lines) {
+						canSplit := (!hasExplicitResetClause(full) && resetPrefixOnlyRe.MatchString(detail)) ||
+							(resetRelativeDuration(full) == 0 && resetOpenParenStartRe.MatchString(detail))
+						if !canSplit || i+2 >= len(lines) {
 							break
 						}
 						nextDetail, nextIndent, nextOK := diagContinuationLine(lines[i+2], headKind, parentCode)
@@ -99,7 +101,7 @@ func agentStopLine(screen, summary string) string {
 							break
 						}
 						combined := detail + " " + nextDetail
-						if !hasExplicitResetClause(combined) {
+						if !completesQuotaReset(full, combined) {
 							break
 						}
 						cand := joinDiag(full, combined, bareCode)
@@ -225,17 +227,26 @@ func hasExplicitResetClause(s string) bool {
 	return m != nil && resetClockRe.MatchString(m[1])
 }
 
+func isAnchoredResetClause(s string) bool {
+	if resetUnixRe.MatchString(s) || resetParenInRe.MatchString(s) {
+		return true
+	}
+	return resetClauseStartRe.MatchString(s) && hasExplicitResetClause(s)
+}
+
 func completesQuotaReset(full, detail string) bool {
-	if hasExplicitResetClause(detail) {
-		return true
-	}
 	if !hasExplicitResetClause(full) {
-		return hasExplicitResetClause(full + " " + detail)
+		return isAnchoredResetClause(detail) || (resetTailPrefixRe.MatchString(full) && hasExplicitResetClause(full+" "+detail))
 	}
-	if resetZoneSuffixRe.MatchString(detail) {
+	if !resetZoneRe.MatchString(full) && resetZoneSuffixRe.MatchString(detail) {
 		return true
 	}
-	return resetDurSuffixRe.MatchString(detail) && resetRelativeDuration(full+" "+detail) > resetRelativeDuration(full)
+	if resetRelativeDuration(full) == 0 {
+		if resetParenInRe.MatchString(detail) || (resetOpenParenTailRe.MatchString(full) && resetCloseParenRe.MatchString(detail)) {
+			return true
+		}
+	}
+	return resetRelativeDuration(full) > 0 && resetDurSuffixRe.MatchString(detail) && resetRelativeDuration(full+" "+detail) > resetRelativeDuration(full)
 }
 
 // isWorkerStopLine reports whether a terminal tail line is a provider stop
@@ -269,10 +280,16 @@ var (
 	resetUnixRe  = regexp.MustCompile(`\|(\d{10})\b`)
 	resetInRe    = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
 	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
-	resetAtRe         = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
-	resetPrefixOnlyRe = regexp.MustCompile(`(?i)^(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
-	resetZoneSuffixRe = regexp.MustCompile(`(?i)^(?:[(（](?:[A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(?:UTC|GMT)\b)(?:\s*(?:后重试|[(（]\s*in\s+\d[^)）]*[)）]))?[.。!?]?$`)
-	resetDurSuffixRe  = regexp.MustCompile(`(?i)^(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+[.。!?]?$`)
+	resetAtRe             = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
+	resetClauseStartRe    = regexp.MustCompile(`(?i)^(?:(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at)\b|可于)`)
+	resetTailPrefixRe     = regexp.MustCompile(`(?i)(?:(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at)\b|可于)\s*[:：]?$`)
+	resetPrefixOnlyRe     = regexp.MustCompile(`(?i)^(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
+	resetZoneSuffixRe     = regexp.MustCompile(`(?i)^(?:[(（](?:[A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(?:UTC|GMT)\b)(?:\s*(?:后重试|[(（]\s*in\s+\d[^)）]*[)）]))?[.。!?]?$`)
+	resetDurSuffixRe      = regexp.MustCompile(`(?i)^(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+[.。!?]?$`)
+	resetParenInRe        = regexp.MustCompile(`(?i)^[(（]\s*in\s+(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+\s*[)）][.。!?]?$`)
+	resetOpenParenStartRe = regexp.MustCompile(`(?i)^(?:(?:UTC|GMT)\s+)?[(（]\s*in(?:\s+(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))*)?\s*$`)
+	resetOpenParenTailRe  = regexp.MustCompile(`(?i)[(（]\s*in(?:\s+(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))*)?\s*$`)
+	resetCloseParenRe     = regexp.MustCompile(`(?i)^(?:(?:and|,|\s)*\d+\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))+\s*[)）][.。!?]?$`)
 	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
 	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
 	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
