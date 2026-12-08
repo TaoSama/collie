@@ -72,20 +72,23 @@ var (
 // invalidateWatch clears the cached lists, advances minGen, and cancels the
 // active watchOnce stream so watch() immediately establishes a post-close stream.
 type listSnap struct {
-	mu           sync.Mutex
-	at           time.Time
-	seq          uint64
-	nextSeq      uint64
-	maxNodeSeq   uint64
-	noNodeLists  bool
-	lists        map[string]json.RawMessage
-	methodAt     map[string]time.Time // per-method freshness override; falls back to at
-	methodSeq    map[string]uint64    // per-method sequence/floor override; falls back to seq
-	minGen       uint64
-	cancel       context.CancelFunc
-	cancelGen    uint64
-	paneGate     chan struct{}
-	liveAgentSeq uint64
+	mu               sync.Mutex
+	at               time.Time
+	seq              uint64
+	nextSeq          uint64
+	maxNodeSeq       uint64
+	maxAgentSeq      uint64
+	hasNodeLists     bool
+	noNodeLists      bool
+	noNodeAgentLists bool
+	lists            map[string]json.RawMessage
+	methodAt         map[string]time.Time // per-method freshness override; falls back to at
+	methodSeq        map[string]uint64    // per-method sequence/floor override; falls back to seq
+	minGen           uint64
+	cancel           context.CancelFunc
+	cancelGen        uint64
+	paneGate         chan struct{}
+	liveAgentSeq     uint64
 }
 
 func (s *listSnap) get(method string) (json.RawMessage, bool) {
@@ -133,11 +136,7 @@ func (s *listSnap) clear() {
 		return
 	}
 	s.mu.Lock()
-	s.lists = nil
-	s.methodAt = nil
-	s.methodSeq = nil
-	s.at = time.Time{}
-	s.seq = 0
+	s.clearCacheLocked()
 	s.mu.Unlock()
 }
 
@@ -214,11 +213,7 @@ func (s *listSnap) finishLivePaneList(startSeq uint64, method string, fenceWatch
 	var cancel context.CancelFunc
 	if fenceWatch {
 		s.minGen++
-		s.lists = nil
-		s.methodAt = nil
-		s.methodSeq = nil
-		s.at = time.Time{}
-		s.seq = 0
+		s.clearCacheLocked()
 		cancel = s.cancel
 		s.cancel = nil
 	}
@@ -267,11 +262,7 @@ func (s *listSnap) invalidateWatch() {
 	}
 	s.mu.Lock()
 	s.minGen++
-	s.lists = nil
-	s.methodAt = nil
-	s.methodSeq = nil
-	s.at = time.Time{}
-	s.seq = 0
+	s.clearCacheLocked()
 	cancel := s.cancel
 	s.cancel = nil
 	s.mu.Unlock()
@@ -348,7 +339,7 @@ func (h *Herdr) listsFrame(ctx context.Context) (key, line []byte) {
 	if err != nil {
 		return fail(err)
 	}
-	agents, err := h.Agents(ctx)
+	agents, agentSeq, err := h.sampleLocalAgents(ctx)
 	if err != nil {
 		return fail(err)
 	}
@@ -366,6 +357,9 @@ func (h *Herdr) listsFrame(ctx context.Context) (key, line []byte) {
 	key, _ = json.Marshal(out)
 	if nodeSeq := sampleVer[""].Seq; nodeSeq > 0 {
 		out["seq"] = nodeSeq
+	}
+	if agentSeq > 0 {
+		out["agent_seq"] = agentSeq
 	}
 	line, _ = json.Marshal(out)
 	return key, append(line, '\n')
@@ -415,6 +409,9 @@ func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
 	if resp.StatusCode == http.StatusNotFound {
 		return errNoWatch
 	}
+	if resp.Header.Get(nodeListSeqHeader) != "" {
+		m.snap.markHasNodeLists()
+	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for sc.Scan() {
@@ -429,15 +426,22 @@ func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
 			}
 			continue
 		}
-		var nodeSeq uint64
+		var nodeSeq, agentSeq uint64
 		if rawSeq, ok := lists["seq"]; ok {
 			_ = json.Unmarshal(rawSeq, &nodeSeq)
 			delete(lists, "seq")
 		}
+		if rawAgentSeq, ok := lists["agent_seq"]; ok {
+			_ = json.Unmarshal(rawAgentSeq, &agentSeq)
+			delete(lists, "agent_seq")
+		}
+		if nodeSeq > 0 || agentSeq > 0 {
+			m.snap.markHasNodeLists()
+		}
 		for k, v := range lists {
 			lists[k] = suffixIDs(v, m.ID)
 		}
-		changed, accepted := m.snap.setForSeq(connGen, lists, nodeSeq)
+		changed, accepted := m.snap.setForSeqs(connGen, lists, nodeSeq, agentSeq)
 		if !accepted {
 			if m.snap.wasReset(connGen) {
 				return errWatchReset

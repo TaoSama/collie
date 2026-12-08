@@ -195,7 +195,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 					sampledAt = time.Now()
 					var nodeSeq uint64
 					var notFound bool
-					raw, nodeSeq, notFound, err = callNodePaneList(ctx, mc.client)
+					raw, nodeSeq, notFound, err = callNodeList(ctx, mc.client, method)
 					if notFound {
 						mc.snap.markNoNodeList()
 					} else if err != nil {
@@ -204,6 +204,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 						return
 					} else {
 						usedNodeList = true
+						mc.snap.markHasNodeLists()
 						raw = suffixIDs(raw, m.ID)
 						items, err = decodeListItems(raw, key, method)
 						if err != nil {
@@ -221,6 +222,34 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 							}
 						}
 						release()
+					}
+				} else if method == "agent.list" && cachedLists(ctx) && m.ID != "" && mc.client != nil && mc.snap.supportsNodeAgentList() {
+					sampledAt = time.Now()
+					var nodeSeq uint64
+					var notSupported bool
+					raw, nodeSeq, notSupported, err = callNodeList(ctx, mc.client, method)
+					if notSupported {
+						mc.snap.markNoNodeAgentList()
+					} else if err != nil {
+						ch <- res{id: m.ID, err: err, timedOut: isTimeoutErr(err) || errors.Is(ctx.Err(), context.DeadlineExceeded)}
+						return
+					} else {
+						usedNodeList = true
+						raw = suffixIDs(raw, m.ID)
+						items, err = decodeListItems(raw, key, method)
+						if err != nil {
+							ch <- res{id: m.ID, err: err}
+							return
+						}
+						seq = nodeSeq
+						nodeFixed = true
+						if nodeSeq > 0 {
+							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, nil, sampledAt, true); superseded {
+								if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
+									items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
+								}
+							}
+						}
 					}
 				}
 				if !usedNodeList {
