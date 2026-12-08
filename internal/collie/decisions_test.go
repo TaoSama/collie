@@ -40,6 +40,8 @@ func decisionTestSuper(t *testing.T) (*Super, *fakeHerdr, *Worker, func() []stri
 	t.Helper()
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	// These fixtures exercise human decisions unless a test enables automation.
+	sp.st.Settings.AutoApproveCommand = false
 	pane := f.add("w1", "readme", "collie-readme", "claude", "/")
 	f.panes[pane].screen, f.panes[pane].status = testDialog, "blocked"
 	hook, got := webhookSink(t)

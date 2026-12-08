@@ -3,6 +3,7 @@ package collie
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -239,8 +240,8 @@ func (s *Server) superLark(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Settings *Settings `json:"settings"`
-		Policies []Policy  `json:"policies"`
+		Settings *json.RawMessage `json:"settings"`
+		Policies []Policy         `json:"policies"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -250,7 +251,21 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	wasPaused := sp.st.Settings.Paused
 	wasAutoApprove := sp.st.Settings.AutoApproveCommand
 	if body.Settings != nil {
-		ns := *body.Settings
+		ns := Settings{}
+		if err := json.Unmarshal(*body.Settings, &ns); err != nil {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid settings: " + err.Error()})
+			return
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(*body.Settings, &fields); err != nil {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid settings: " + err.Error()})
+			return
+		}
+		if _, ok := fields["auto_approve_command"]; !ok {
+			ns.AutoApproveCommand = sp.st.Settings.AutoApproveCommand
+		}
 		if _, ok := kinds[ns.RouterKind]; !ok {
 			ns.RouterKind = sp.st.Settings.RouterKind
 		}
@@ -357,7 +372,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		s.ext.pushSettings() // an ignored source has its requests no longer marked 在做了
 	}
 	if body.Settings != nil {
+		sp.routerFilesWG.Add(1)
 		go func() { // ROUTER.md quotes some settings (reply length, where workers go)
+			defer sp.routerFilesWG.Done()
 			if err := sp.writeRouterFiles(); err != nil {
 				log.Printf("router files: %v", err)
 			}

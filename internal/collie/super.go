@@ -55,6 +55,7 @@ type Super struct {
 	semanticWg            sync.WaitGroup
 
 	routerLaunching        bool
+	routerFilesWG          sync.WaitGroup
 	routerRestarting       bool
 	rereadTrig             *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt         time.Time

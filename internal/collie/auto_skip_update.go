@@ -211,9 +211,7 @@ func isNonUpdateHeading(h string) bool {
 		strings.HasPrefix(h, "quick safety check:") ||
 		strings.HasPrefix(h, "do you trust ") ||
 		strings.HasPrefix(h, "trust this folder") ||
-		strings.HasPrefix(h, "sign in") ||
-		strings.HasPrefix(h, "log in") ||
-		strings.HasPrefix(h, "login ")
+		isLoginHeading(h)
 }
 
 func isTrustOrLoginChoice(c Choice) bool {

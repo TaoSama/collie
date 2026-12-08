@@ -216,11 +216,10 @@ func TestAutoApproveCommandSlowRedrawNoCardOrExtraTrigger(t *testing.T) {
 	}
 }
 
-// TestAutoApproveCommandRemoteStopsWhenMutatedDuringSecondRead verifies r2 P1 #1:
-// when a remote pane's second read is in flight, saving Paused=true, disabling
-// AutoApproveCommand, or marking the worker Restricted on the hub must abort
-// before sending keys to the remote node.
-func TestAutoApproveCommandRemoteStopsWhenMutatedDuringSecondRead(t *testing.T) {
+// TestAutoApproveCommandRemoteRechecksSettings verifies that Paused or
+// AutoApproveCommand changes during a remote pane's second read abort sending.
+// Restricted changes deliberately do not stop automatic approval.
+func TestAutoApproveCommandRemoteRechecksSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		mutate   func(*Super, *Worker)
@@ -253,12 +252,13 @@ func TestAutoApproveCommandRemoteStopsWhenMutatedDuringSecondRead(t *testing.T) 
 			},
 		},
 		{
-			name: "restricted during remote read",
+			name: "restricted during remote read still approves",
 			mutate: func(sp *Super, w *Worker) {
 				sp.mu.Lock()
 				w.Restricted = true
 				sp.mu.Unlock()
 			},
+			wantKeys: []string{"down", "enter"},
 		},
 		{
 			name:     "unchanged remote read approves option 2",

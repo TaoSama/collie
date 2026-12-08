@@ -1,0 +1,6 @@
+Folder access
+  /workspace
+  Trust this folder? Codex can read, edit, and run files here.
+› 1. Trust and continue
+  2. Back to Agent Command Center
+  enter continue · esc back

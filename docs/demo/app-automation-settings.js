@@ -107,17 +107,14 @@ collieApp.register(function* (shared) {
   // An alias brings its own arguments: Collie's extra ones apply only without one.
   const showRouterArgs = (form) => { const adv = form.querySelector(".set-adv"); if (adv) adv.hidden = !!form.router_alias.value; };
   const setT = (k, d) => globalThis.CollieI18n?.t(k) ?? d;
-  const permState = (bypass, autoCmd, paused) => ({
-    pillCls: autoCmd ? (paused ? "attn" : "ok") : "off",
-    pillText: autoCmd ? (paused ? setT("set.autoApprovePaused", "已暂停") : setT("set.autoApproveOn", "已开启")) : setT("set.autoApproveOff", "已关闭"),
-    note: !autoCmd ? "" : paused ? setT("set.autoApproveNotePaused", "「暂停投递」开启时，自动放行也会一并暂停。") : bypass ? setT("set.autoApproveNoteBypass", "已开启：新派活仍按「跳过权限确认」启动；对未带跳过参数的非受限会话，弹出常见命令审批且第 2 项为本会话始终允许时会自动选择，并自动跳过 CLI 升级弹窗，安静记录到「事件」。") : setT("set.autoApproveNoteStrict", "已开启：弹出常见命令审批且第 2 项为本会话始终允许时会自动选择，并自动跳过 CLI 升级弹窗，安静记录到「事件」；写入配置文件的选项、目录信任、改文件、MCP、提问等非命令弹窗与外部受限会话仍停下来等你确认。"),
-  });
-  function syncPermCard(form) {
-    const pill = form.querySelector("#pill-auto-cmd"), note = form.querySelector("#perm-note");
-    if (!pill && !note) return;
-    const { pillCls, pillText, note: text } = permState(!!form.bypass?.checked, !!form.auto_approve_command?.checked, !!form.paused?.checked);
-    if (pill) Object.assign(pill, { className: "pill " + pillCls, textContent: pillText });
-    if (note) Object.assign(note, { hidden: !text, textContent: text });
+  const autoApproveHint = (autoCmd, paused) => !autoCmd
+    ? setT("set.autoApproveOffHint", " · 已关闭，命令与权限申请将停下来等你确认")
+    : paused ? setT("set.autoApprovePausedHint", " · 「暂停投递」开启时会一并暂停") : "";
+  function syncAutoApproveHint(form) {
+    const hint = form.querySelector("#auto-cmd-hint");
+    if (!hint) return;
+    const text = autoApproveHint(!!form.auto_approve_command?.checked, !!form.paused?.checked);
+    Object.assign(hint, { hidden: !text, textContent: text });
   }
   function settingsValues(f, cur) {
     return {
@@ -147,7 +144,7 @@ collieApp.register(function* (shared) {
     let baseline = values();
     applyDraft?.(form);
     const updateActions = form._updateSettingsActions = () => {
-      syncPermCard(form);
+      syncAutoApproveHint(form);
       const relaunch = routerSettingsChanged(values(), saved);
       secondary.textContent = relaunch ? (globalThis.CollieI18n?.t("set.saveOnly") ?? "仅保存") : (globalThis.CollieI18n?.t("set.restartCollie") ?? "重启 Collie");
       primary.textContent = relaunch ? (globalThis.CollieI18n?.t("set.saveAndRestart") ?? "保存并重启") : (globalThis.CollieI18n?.t("set.save") ?? "保存");
@@ -308,7 +305,7 @@ collieApp.register(function* (shared) {
   const routerMachineField = (machine) => `<label>${globalThis.CollieI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.CollieI18n?.t("set.routerMachineTitle") ?? "Collie 自己在哪台电脑上运行")}<small>${globalThis.CollieI18n?.t("set.routerMachineHint") ?? "hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去"}</small></label>`;
 
   function settingsHTML(r) {
-    const s = r.settings, perm = permState(!s.ask_permissions, !!s.auto_approve_command, !!s.paused);
+    const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);
     return `<div class="settings"><form class="settings" id="settings-form">
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("bot")}${globalThis.CollieI18n?.t("set.routerTitle") ?? "Collie 自己"}</h4><p>${globalThis.CollieI18n?.t("set.routerDesc", { dir: (0, shared.esc)((0, shared.tilde)(r.router_dir)) }) ?? `只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。`}</p></header>
@@ -325,13 +322,6 @@ collieApp.register(function* (shared) {
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("send")}${globalThis.CollieI18n?.t("set.workerTitle") ?? "派活默认"}</h4><p>${globalThis.CollieI18n?.t("set.workerDesc") ?? "Collie 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。"}</p></header>
         ${workerAgentFields(s)}
-      </section>
-
-      <section class="card set-sec perm-card" id="sec-permissions" aria-labelledby="perm-card-title">
-        <header><h4 id="perm-card-title">${(0, shared.ico)("shield-check")}${setT("set.permTitle", "权限与确认")}</h4><p>${setT("set.permDesc", "控制 agent 跑命令、改文件时要不要停下来等你点确认。外部聊天的受限会话始终保留确认。")}</p></header>
-        <div class="perm-rows"><label class="perm-row" for="sw-bypass"><span class="pl"><span class="pt"><b>${setT("set.bypassTitle", "跳过权限确认")}</b></span><small>${setT("set.bypassDesc", "Collie 和它派出的 agent 启动时直接跳过确认，跑命令、改文件都不停下来问你（重启 Collie、新派的 agent 生效）")}</small></span><input type="checkbox" class="switch" id="sw-bypass" name="bypass" ${s.ask_permissions ? "" : "checked"}></label>
-          <label class="perm-row" for="sw-auto-cmd"><span class="pl"><span class="pt"><b>${setT("set.autoApproveCmdTitle", "命令审批自动选第 2 项")}</b><span class="pill ${perm.pillCls}" id="pill-auto-cmd">${perm.pillText}</span></span><small>${setT("set.autoApproveCmdDesc", "弹出命令审批且第 2 项为本会话始终允许时，自动选择并安静记录到「事件」（含自动跳过 CLI 升级弹窗）；写入配置文件的选项、目录信任、改文件、MCP、提问等非命令弹窗和外部受限会话仍停下来等你确认（保存后立即生效，不用重启）")}</small></span><input type="checkbox" class="switch" id="sw-auto-cmd" name="auto_approve_command" ${s.auto_approve_command ? "checked" : ""}></label></div>
-        <div class="perm-note" id="perm-note" ${perm.note ? "" : "hidden"}>${perm.note}</div>
       </section>
 
       <section class="card set-sec">
@@ -360,6 +350,8 @@ collieApp.register(function* (shared) {
           <label>${globalThis.CollieI18n?.t("set.autoArchiveHours") ?? "自动归档时长"}<select name="auto_archive_hours" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.autoArchiveHours") ?? "自动归档时长")}" ${s.auto_archive ? "" : "disabled"}>${[1, 6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === (s.auto_archive_hours || 24) ? "selected" : ""}>${hours === 168 ? (globalThis.CollieI18n?.t("set.days7") ?? "7 天") : (globalThis.CollieI18n?.t("set.hoursN", { n: hours }) ?? (hours + " 小时"))}</option>`).join("")}</select></label>
         </div>
         <label class="check"><input type="checkbox" name="auto_archive" ${s.auto_archive ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.autoArchive") ?? "自动归档已停止的会话"}</label>
+        <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}><span>${setT("set.bypass", "跳过权限确认：Collie 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Collie、新派的 agent 生效）")}</span></label>
+        <label class="check"><input type="checkbox" name="auto_approve_command" ${autoCmd ? "checked" : ""}><span>${setT("set.autoApproveCmd", "自动同意权限申请（Yes and always allow）：agent 弹出命令或权限申请时自动选择 Yes and always allow，同时自动跳过 CLI 升级弹窗并安静记录到「事件」；普通提问选择题和登录弹窗仍留给你确认（默认开启，保存后立即生效）")}<small class="muted" id="auto-cmd-hint" ${autoHint ? "" : "hidden"}>${autoHint}</small></span></label>
         <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.quietChat") ?? "安静回执：显示「已记下」，减少聊天里的后台状态和回报"}</label>
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.paused") ?? "暂停投递：事件照收，先不交给 agent"}</label>
       </section>
