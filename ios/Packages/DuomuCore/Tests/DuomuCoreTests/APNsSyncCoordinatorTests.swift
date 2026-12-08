@@ -17,6 +17,10 @@ final class APNsSyncCoordinatorTests: XCTestCase {
             self.delayNanoseconds = delayNanoseconds
         }
 
+        func pair(origin: String, code: String, deviceName: String) async throws -> HubCredentials {
+            HubCredentials(origin: origin, deviceId: "dev-pair", token: "tok-pair-12345678", deviceName: deviceName)
+        }
+        func verifySession(_ credentials: HubCredentials) async throws {}
         func fetchDashboard(_ credentials: HubCredentials) async throws -> Dashboard { Dashboard() }
         func fetchDecisionDetail(_ credentials: HubCredentials, id: String) async throws -> [String: Any] { [:] }
         func fetchPending(_ credentials: HubCredentials) async throws -> [PendingDecision] { [] }
@@ -50,8 +54,8 @@ final class APNsSyncCoordinatorTests: XCTestCase {
 
     private let creds = HubCredentials(
         origin: "https://hub.example.com",
-        token: "tok-test-12345678",
         deviceId: "dev-ios-1",
+        token: "tok-test-12345678",
         deviceName: "iPhone"
     )
 

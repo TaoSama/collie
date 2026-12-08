@@ -184,7 +184,7 @@ jobs:
       (github.ref_type == 'tag' && startsWith(github.ref_name, 'ios-v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true)
     needs: verify
-    runs-on: ${{ vars.IOS_RELEASE_RUNNER || 'macos-26' }}
+    runs-on: ${{ vars.IOS_RELEASE_RUNNER || 'macos-15' }}
     timeout-minutes: 45
     environment: ios-release
     steps:
