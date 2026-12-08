@@ -3,6 +3,7 @@ package collie
 import (
 	"database/sql"
 	"encoding/xml"
+	"errors"
 	"github.com/TaoSama/collie/internal/extproto"
 	"net/http"
 	"path"
@@ -195,19 +196,26 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 
 func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text     string     `json:"text"`
-		Thread   string     `json:"thread"`
-		Re       string     `json:"re"`
-		Options  []string   `json:"options"`
-		Check    bool       `json:"check"`
-		To       string     `json:"to"`
-		Progress bool       `json:"progress"`
-		Files    []sendFile `json:"files"`
-		Cwd      string     `json:"cwd"`
-		Paths    []string   `json:"file_paths"`
-		Inbox    string     `json:"inbox"`
-		Draft    string     `json:"draft"`
-		Topic    string     `json:"topic"`
+		Text         string     `json:"text"`
+		Thread       string     `json:"thread"`
+		Re           string     `json:"re"`
+		Options      []string   `json:"options"`
+		Check        bool       `json:"check"`
+		To           string     `json:"to"`
+		Progress     bool       `json:"progress"`
+		Files        []sendFile `json:"files"`
+		Cwd          string     `json:"cwd"`
+		Paths        []string   `json:"file_paths"`
+		Inbox        string     `json:"inbox"`
+		Draft        string     `json:"draft"`
+		Topic        string     `json:"topic"`
+		WakeTimeout  string     `json:"wake_timeout"`
+		WakeFrom     []string   `json:"wake_from"`
+		WakeKeywords []string   `json:"wake_keywords"`
+		WakeRegex    string     `json:"wake_regex"`
+		WakeNote     string     `json:"wake_note"`
+		WakeTarget   string     `json:"wake_target"`
+		WakeThread   string     `json:"wake_thread"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -264,21 +272,51 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
 		return
 	}
+	hasWakeOpts := strings.TrimSpace(body.WakeTimeout) != "" || len(body.WakeFrom) > 0 ||
+		len(body.WakeKeywords) > 0 || strings.TrimSpace(body.WakeRegex) != "" ||
+		strings.TrimSpace(body.WakeNote) != "" || strings.TrimSpace(body.WakeTarget) != "" ||
+		strings.TrimSpace(body.WakeThread) != ""
+	var wakeOwner string
+	if hasWakeOpts {
+		var ok bool
+		wakeOwner, ok = s.authorizeWatch(w, r)
+		if !ok {
+			return
+		}
+	}
+	wakePlan, err := prepareReplyWakePlan(body.Thread, body.WakeTimeout, body.WakeFrom, body.WakeKeywords, body.WakeRegex, body.WakeNote, body.WakeTarget, body.WakeThread, s.sup.now())
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	if wakePlan != nil && s.ext == nil {
+		writeJSON(w, 400, map[string]any{"error": "extensions run on the hub"})
+		return
+	}
 	if ext, _, ok := channelOf(body.Thread); ok && s.ext != nil {
 		kind := s.ext.replyKind(body.Thread, body.To != "", body.Progress)
 		if ext == larkBotID && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && ref == "" {
 			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
 			return
 		}
-		sent, err := s.ext.sendOutMessage(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
+		sent, wakeTimer, err := s.ext.sendOutMessageWithWake(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
 			return s.sup.routerReplyRunInfo(r.Context())
-		})
+		}, wakePlan, wakeOwner)
 		if err != nil {
-			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			status := 400
+			var commitErr outboxCommitError
+			if errors.As(err, &commitErr) {
+				status = 500
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
+		resp := map[string]any{"ok": true, "sent": sent.Ref}
+		if wakeTimer != nil {
+			resp["wake_timer"] = wakeTimer.ID
+		}
 		s.sup.triggerRouterSync()
-		writeJSON(w, 200, map[string]any{"ok": true, "sent": sent.Ref})
+		writeJSON(w, 200, resp)
 		return
 	}
 	if len(body.Files) > 0 {

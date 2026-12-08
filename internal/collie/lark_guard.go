@@ -106,6 +106,23 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	if t.Source == larkBotSource {
 		return sp.larkBotDeliveryLocked(t)
 	}
+	if t.WatchOriginSource == larkBotSource {
+		return sp.larkBotDeliveryForThreadLocked(t, t.WatchOriginThread)
+	}
+	if t.WatchOriginSource == larkSource {
+		req := t.LarkRequest
+		if req == nil {
+			return larkDelivery{actor: larkUnknown, mode: larkRestricted}, true
+		}
+		if req.Actor == larkOwner {
+			return larkDelivery{actor: larkOwner, mode: larkOwner}, true
+		}
+		actor := larkUnknown
+		if req.Actor == larkMember {
+			actor = larkMember
+		}
+		return larkDelivery{actor: actor, mode: larkRestricted}, true
+	}
 	if t.Source != larkSource {
 		return larkDelivery{}, true
 	}
@@ -172,7 +189,15 @@ func (sp *Super) cancelLarkDeliveryLocked(t *Trigger) {
 }
 
 func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin string) {
-	fmt.Fprintf(b, "Collie 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(t.Source, extThreadPrefix), d.actor, d.mode, t.ID, t.Thread)
+	src := t.Source
+	thread := t.Thread
+	if t.WatchOriginSource != "" {
+		src = t.WatchOriginSource
+		if t.WatchOriginThread != "" {
+			thread = t.WatchOriginThread
+		}
+	}
+	fmt.Fprintf(b, "Collie 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, t.ID, thread)
 	if d.mode == larkOwner {
 		b.WriteString(larkOwnerRules)
 	} else {

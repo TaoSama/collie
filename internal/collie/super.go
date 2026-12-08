@@ -68,7 +68,7 @@ type Super struct {
 	routerLiveKnown        bool             // whether routerLiveKnownAt applies to current gen/closeSeq
 	routerLiveClose        uint64           // Herdr.closeSeq at the time router presence was confirmed
 	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
-	closingRetiredRouters  map[string]*retiredRouter
+	closingRetiredRouters map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun               *[2]string
 	routerLaunched          *routerLaunch                 // where and how the running router was started
@@ -112,6 +112,9 @@ type Super struct {
 	apns                    *apnsPush           // the iOS devices APNs alerts and Live Activities are pushed to
 	answering               map[string]bool     // pane submissions until their outcome is recorded
 	picked                  map[string]Answer   // pane → the choice a page clicked on its dialog card
+	watches                 []*ExtWatchRule     // persisted zero-token external watch / trigger rules
+	watchPruneAt            time.Time
+	semanticHook            IngressSemanticHook // optional Layer-1 small-model classifier hook
 	superGuard
 
 	worktreeCooldown        time.Duration
@@ -188,6 +191,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if sp.apns, err = newAPNSPush(db, apnsHubID(sp.push.key.publicKey())); err != nil {
 		return nil, fmt.Errorf("apns push: %w", err)
+	}
+	if err := sp.loadWatchRules(); err != nil {
+		return nil, fmt.Errorf("load watch rules: %w", err)
 	}
 	return sp, nil
 }

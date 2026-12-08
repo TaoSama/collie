@@ -65,6 +65,11 @@ func toAny(ss []string) []any {
 
 func (st *extStore) putOut(o *OutboxItem) error { return putOut(st.db, o) }
 
+type outboxCommitError struct{ err error }
+
+func (e outboxCommitError) Error() string { return e.err.Error() }
+func (e outboxCommitError) Unwrap() error { return e.err }
+
 // Recheck the anchor under the scheduler lock before publishing a send.
 func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) error {
 	if anchored {
@@ -74,11 +79,80 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 		if err != nil {
 			return err
 		}
-		if t == nil || t.Thread != thread {
+		if t == nil || t.effectiveExtThread() != thread {
 			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
 	return h.store.putOut(o)
+}
+
+// saveThreadReplyWithWake commits the outbox row and optional wake-on timer in
+// a single SQLite transaction before publishing the timer or starting async send.
+func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored bool, wakePlan *replyWakePlan, wakeOwner string) (*Timer, error) {
+	if wakePlan == nil {
+		return nil, h.saveThreadReply(o, thread, anchored)
+	}
+	sp := h.sp
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if anchored {
+		t, err := sp.deliveryTriggerLocked(o.Trigger)
+		if err != nil {
+			return nil, err
+		}
+		if t == nil || t.effectiveExtThread() != thread {
+			return nil, fmt.Errorf("request %s is outside this conversation", o.Trigger)
+		}
+	}
+	now := sp.now()
+	prevSeq := sp.st.Seq
+	wo := wakePlan.wakeOn.clone()
+	owner := wakeOwner
+	if owner == "" {
+		owner = "reply"
+	}
+	tm := &Timer{
+		ID:        sp.st.nextID("m"),
+		Spec:      wakePlan.spec,
+		Thread:    wakePlan.thread,
+		Target:    wakePlan.target,
+		Text:      wakePlan.text,
+		NextRun:   wakePlan.next,
+		Enabled:   true,
+		Owner:     owner,
+		Timezone:  wakePlan.zoneID,
+		CreatedAt: now,
+		WakeOn:    &wo,
+		wakeOnRe:  wakePlan.wakeOnRe,
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		sp.st.Seq = prevSeq
+		return nil, outboxCommitError{err}
+	}
+	defer tx.Rollback()
+	if err := putOut(tx, o); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, outboxCommitError{err}
+	}
+	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, outboxCommitError{err}
+	}
+	if err := writeTimerRow(tx, tm); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, outboxCommitError{err}
+	}
+	if err := tx.Commit(); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, outboxCommitError{err}
+	}
+	sp.st.Timers = append(sp.st.Timers, tm)
+	sp.changed()
+	out := *tm
+	outWO := tm.WakeOn.clone()
+	out.WakeOn = &outWO
+	return &out, nil
 }
 
 func putOut(w inboxWriter, o *OutboxItem) error {

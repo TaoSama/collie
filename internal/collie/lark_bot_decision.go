@@ -75,7 +75,7 @@ func (h *extHost) queueLarkDecision(thread, trigger, decision string) error {
 
 func (sp *Super) currentLarkDecisionLocked(d *Decision, t *Trigger, thread string) bool {
 	if d == nil || d.Kind != kindDialog || d.Status != decisionOpen || d.Sig == "" || t == nil ||
-		t.Source != larkBotSource || t.Thread != thread || t.Status != "delivered" || !t.WaitForConvWorker {
+		t.effectiveExtSource() != larkBotSource || t.effectiveExtThread() != thread || t.Status != "delivered" || !t.WaitForConvWorker {
 		return false
 	}
 	current := sp.lastAskLocked(d.Pane)

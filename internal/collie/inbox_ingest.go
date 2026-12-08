@@ -14,6 +14,14 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store
+	var (
+		watchWake, watchNotify bool
+		watchHook              IngressSemanticHook
+		watchSem               []watchSemanticDispatch
+	)
+	defer func() {
+		sp.dispatchIngressPostUnlock(watchWake, watchNotify, watchHook, watchSem)
+	}()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	store.mu.Lock()
@@ -49,11 +57,15 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		triggered = false
 	}
 	dedicated := c.Handler == handlerAgent
+	botAllowed := true
+	botDedicated := false
 	if c.Ext == larkBotID {
 		set := h.setting(larkBotID)
 		route := h.larkBotRoute(c, set)
 		dedicated = route.agent
-		if !h.larkBotRequestAllowed(c, in, set, route) {
+		botDedicated = route.agent
+		botAllowed = h.larkBotRequestAllowed(c, in, set, route)
+		if !botAllowed {
 			triggered = false
 		}
 	}
@@ -70,13 +82,18 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if c.Kind == chatGroup {
 		topic = in.Topic // a group topic with its own agent; a direct chat is one conversation
 	}
+	now := sp.now()
 	keep := c.On || (in.fromYou() && triggered)
-	if keep && in.Mine {
-		ours, err := h.ours(id, in.ID, in.Text, h.footerLocked())
+	ours := false
+	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
+		var err error
+		ours, err = h.ours(id, in.ID, in.Text, h.footerLocked())
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
 		}
-		keep = !ours // Collie's own answer is already shown as sent.
+		if keep {
+			keep = !ours // Collie's own answer is already shown as sent.
+		}
 	}
 
 	var text, larkText string
@@ -88,17 +105,28 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				return InboxConv{}, nil, fmt.Errorf("read conversation context: %w", err)
 			}
 			larkText = request
-			c.setAsk(topic, func(a *ConvAsk) { a.AskMsg, a.AskAt, a.AskBy = in.ID, time.Now(), in.SenderName })
-			c.Handed = in.At
-			c.markRead()
 		}
 	}
 
+	var larkReq *larkRequest
+	if isLarkExtension(c.Ext) {
+		larkReq = newLarkRequest(c, in)
+		if c.Ext == larkBotID {
+			larkReq.Sender = in.Sender
+			larkReq.BindingEpoch = in.BindingEpoch
+		}
+	}
+
+	prevSeq := sp.st.Seq
+	committed := false
 	tx, err := store.db.Begin()
 	if err != nil {
 		return InboxConv{}, nil, err
 	}
 	defer func() {
+		if !committed {
+			sp.st.Seq = prevSeq
+		}
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 			log.Printf("ext: roll back incoming message: %v", err)
 		}
@@ -115,40 +143,60 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			return InboxConv{}, nil, fmt.Errorf("trim messages: %w", err)
 		}
 	}
-	if err := putInboxConv(tx, &c); err != nil {
-		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)
+
+	stagedThreads := map[string]*Thread{}
+	legacyCandidate := text != ""
+	ev := buildIngressEvent(c, in, topic, ours, botAllowed, botDedicated, larkReq)
+	watchRes, err := sp.evalIngressInTxLocked(tx, ev, now, legacyCandidate, stagedThreads)
+	if err != nil {
+		return InboxConv{}, nil, fmt.Errorf("evaluate ingress watches: %w", err)
 	}
 
 	var t *Trigger
-	var th *Thread
-	if text != "" {
+	if legacyCandidate && !watchRes.suppressLegacy {
+		c.setAsk(topic, func(a *ConvAsk) { a.AskMsg, a.AskAt, a.AskBy = in.ID, time.Now(), in.SenderName })
+		c.Handed = in.At
+		c.markRead()
 		from := in.SenderName
 		if in.fromYou() {
 			from = "you"
 		} else if isLarkExtension(c.Ext) && from == "you" {
 			from = "" // "you" in source policies means the authenticated account
 		}
+		var th *Thread
 		t, th = sp.prepareTriggerLocked("ext:"+c.Ext, c.threadOf(topic), from, text, "ext:"+c.ID+":"+in.ID, "", in.ID)
 		if t != nil {
-			if isLarkExtension(c.Ext) {
-				t.LarkRequest = newLarkRequest(c, in)
-				if c.Ext == larkBotID {
-					t.LarkRequest.Sender = in.Sender
-					t.LarkRequest.BindingEpoch = in.BindingEpoch
-				}
+			if larkReq != nil {
+				reqCopy := *larkReq
+				t.LarkRequest = &reqCopy
 				t.LarkText = larkText
 			}
 			t.Alias = reqAlias
 			h.prepareConvDeliveryLocked(c, topic, t, dedicated)
-			if err := sp.persistTriggerLocked(tx, t, th); err != nil {
+			sp.stageTriggerThreadLocked(stagedThreads, t, th)
+			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+				return InboxConv{}, nil, fmt.Errorf("save message trigger seq: %w", err)
+			}
+			if err := writeTrigger(tx, t); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("save message trigger: %w", err)
 			}
 		}
 	}
+	if err := putInboxConv(tx, &c); err != nil {
+		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)
+	}
+	if err := persistStagedThreads(tx, stagedThreads); err != nil {
+		return InboxConv{}, nil, fmt.Errorf("save trigger threads: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return InboxConv{}, nil, err
 	}
+	committed = true
 	store.convs[id] = &c
-	sp.publishTriggerLocked(t, th)
+	if t != nil {
+		sp.st.Triggers = append(sp.st.Triggers, t)
+		sp.changed()
+	}
+	watchWake, watchNotify, watchHook, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
 	return c, t, nil
 }

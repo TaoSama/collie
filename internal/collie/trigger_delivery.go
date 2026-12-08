@@ -64,7 +64,7 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 			draft = list[0].ID
 		}
 		convTrigger := ""
-		if draft == "" && list[0].Thread == w.Thread && list[0].Source == extThreadPrefix+strings.SplitN(w.Conv, ":", 2)[0] {
+		if draft == "" && list[0].effectiveExtThread() == w.Thread && list[0].effectiveExtSource() == extThreadPrefix+strings.SplitN(w.Conv, ":", 2)[0] {
 			convTrigger = list[0].ID
 		}
 		if w.DraftTrigger != draft || w.ConvTrigger != convTrigger {

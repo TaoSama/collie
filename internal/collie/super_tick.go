@@ -146,6 +146,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		sp.mu.Lock()
 		sp.expireAgentSwitchLocked(now)
+		sp.housekeepWatchesLocked(now)
 		sp.tickTaskFollowupsLocked(now, nil)
 		sp.remindPendingLocked(now)
 		sp.refreshTaskIndexDueLocked(now)
@@ -196,12 +197,17 @@ func (sp *Super) tick(parent context.Context) {
 	// 1. Timers → triggers.
 	for _, t := range sp.st.Timers {
 		if t.Enabled && !t.NextRun.After(now) {
+			if t.WakeOn != nil || t.LinkedWatchID != "" {
+				sp.fireWatchTimerTimeoutLocked(t, now)
+				continue
+			}
 			at := now
 			t.LastRun = &at
 			t.advance(now)
 			sp.ingestLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
 		}
 	}
+	sp.housekeepWatchesLocked(now)
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
 	live, unconfirmed = sp.filterTickLiveLocked(observed, settled, live, unconfirmed)
@@ -254,8 +260,14 @@ func (sp *Super) tick(parent context.Context) {
 			sp.cancelLarkDeliveryLocked(t)
 			continue
 		}
-		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) == nil {
-			continue // reconnect first so queued requests can be rechecked against the owner
+		if (t.Source == larkBotSource || t.WatchOriginSource == larkBotSource) && sp.s.ext != nil {
+			botThread := t.Thread
+			if t.WatchOriginSource == larkBotSource && t.WatchOriginThread != "" {
+				botThread = t.WatchOriginThread
+			}
+			if sp.s.ext.larkBindingForThread(botThread) == nil {
+				continue // reconnect first so queued requests can be rechecked against the owner
+			}
 		}
 		if req := t.LarkRequest; t.WaitForConvWorker && req != nil && req.Doc != nil {
 			if docTurns[t.Thread] {

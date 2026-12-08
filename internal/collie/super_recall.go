@@ -24,9 +24,10 @@ func (sp *Super) Show(ctx context.Context, id string, before int64) (string, boo
 	}
 	if t != nil {
 		defer sp.mu.Unlock()
-		if isLarkSource(t.Source) {
-			fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\nthread: %s\n", t.ID, t.Thread)
-			writeInboxHref(&b, t.Thread)
+		if isLarkSource(t.effectiveExtSource()) {
+			th := t.effectiveExtThread()
+			fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\nthread: %s\n", t.ID, th)
+			writeInboxHref(&b, th)
 			b.WriteString(indent(larkPromptData(t.Text), "  ") + "\n")
 			return b.String(), true
 		}
@@ -59,7 +60,14 @@ func (sp *Super) Show(ctx context.Context, id string, before int64) (string, boo
 }
 
 func (sp *Super) List() string {
-	machines := sp.s.herdr.Machines()
+	return sp.listWithOptions(true)
+}
+
+func (sp *Super) listWithOptions(includeWatchTimers bool) string {
+	var machines []Machine
+	if sp.s != nil && sp.s.herdr != nil {
+		machines = sp.s.herdr.Machines()
+	}
 	capMap := sp.machineCapacitySnapshot(machines)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -129,6 +137,9 @@ func (sp *Super) List() string {
 	b.WriteString("timers:\n")
 	for _, t := range sp.st.Timers {
 		if t.Enabled {
+			if !includeWatchTimers && isWatchTimer(t) {
+				continue
+			}
 			fmt.Fprintf(&b, "  %s %q next=%s → %s\n", t.ID, t.Spec, t.NextRun.Format("01-02 15:04"), clip(t.Text, 60))
 		}
 	}
