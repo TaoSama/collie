@@ -13,12 +13,9 @@ import (
 	"time"
 )
 
-// Topics and goals (话题与目标) is an experimental hub setting, off by
-// default. While it is on, Collie files replies and workers under short
-// topics and keeps the human's goals in memory/okr.md; the browser groups the
-// chat by topic and shows the goals in the task panel. While it is off the
-// prompts, the chat and the data written are what they were without it; topics
-// already saved stay in the entries, unused, until it is on again.
+// Topics and goals (话题与目标) is always on: Collie files replies and workers
+// under short topics and keeps the human's goals in memory/okr.md; the browser
+// groups the chat by topic and shows the goals in the task panel.
 
 const (
 	// topicMaxRunes caps a topic title; the manual asks for 4–12 characters.
@@ -47,14 +44,6 @@ func cleanTopic(s string) string {
 	return s
 }
 
-func (sp *Super) topicsOnLocked() bool { return sp.st.Settings.TopicsGoals }
-
-func (sp *Super) topicsOn() bool {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.topicsOnLocked()
-}
-
 // memEntryLocked finds an entry still in memory (no DB read: callers run
 // while the hub is busy and older entries keep the topic they were saved with).
 func (sp *Super) memEntryLocked(id string) *Entry {
@@ -69,7 +58,7 @@ func (sp *Super) memEntryLocked(id string) *Entry {
 // tagEntryLocked gives a new entry the topic it inherits: a worker's events
 // are about that worker's topic.
 func (sp *Super) tagEntryLocked(e *Entry) {
-	if e == nil || e.Topic != "" || !sp.topicsOnLocked() {
+	if e == nil || e.Topic != "" {
 		return
 	}
 	if e.Role == "event" && e.Ref != "" {
@@ -82,9 +71,6 @@ func (sp *Super) tagEntryLocked(e *Entry) {
 // replyTopicLocked is the topic of Collie's reply: the one it named, else the
 // one of what it answers.
 func (sp *Super) replyTopicLocked(topic, reID string) string {
-	if !sp.topicsOnLocked() {
-		return ""
-	}
 	if topic = cleanTopic(topic); topic != "" {
 		return topic
 	}
@@ -264,10 +250,6 @@ func topicColor(name string) int {
 // those no longer in memory.
 func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
-	if !sp.topicsOn() {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "topics are off"})
-		return
-	}
 	name := cleanTopic(r.URL.Query().Get("name"))
 	if name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
@@ -326,17 +308,14 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "entries": entries})
 }
 
-// deliveryTopics: the topic of each event delivered to Collie, while topics
-// are on, so it can pass it on with --topic.
+// deliveryTopics: the topic of each event delivered to Collie, so it can pass
+// it on with --topic.
 func (sp *Super) deliveryTopics(target string, list []*Trigger) map[string]string {
 	if target != routerName {
 		return nil
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if !sp.topicsOnLocked() {
-		return nil
-	}
 	out := map[string]string{}
 	for _, t := range list {
 		if topic := sp.triggerTopicLocked(t); topic != "" {

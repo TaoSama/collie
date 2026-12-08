@@ -227,16 +227,14 @@ test("quiet chat defaults off and can be saved both ways without restarting", as
 });
 
 test("experimental settings save through the main settings form actions", async () => {
-  const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~", topics_goals: false };
-  const sup = { topics_goals: true };
+  const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~" };
   const handlers = {}, actions = [{}, {}], calls = [], messages = [];
-  let topicsChecked = "false", leaderChecked = "false", painted = 0, renderedPanel = 0;
+  let leaderChecked = "false";
   const limit = { defaultValue: "6", value: "6", get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); } };
   const leaderButton = { dataset: { saved: "false", version: "0" }, getAttribute: () => leaderChecked, setAttribute: (_k, v) => { leaderChecked = v; } };
-  const topicsSwitch = { getAttribute: () => topicsChecked, setAttribute: (_k, v) => { topicsChecked = v; } };
   const leaderSection = { querySelector: (sel) => ({ "#leader-mode-switch": leaderButton, "#leader-max-children": limit })[sel] || null };
   const form = {
-    querySelector: (selector) => ({ "#leader-mode-settings": leaderSection, "#topics-goals-switch": topicsSwitch })[selector] || null,
+    querySelector: (selector) => ({ "#leader-mode-settings": leaderSection })[selector] || null,
     querySelectorAll: () => actions,
     addEventListener: (event, fn) => { handlers[event] = fn; },
     reportValidity: () => true,
@@ -254,9 +252,8 @@ test("experimental settings save through the main settings form actions", async 
 
   vm.runInNewContext(source.slice(values, source.indexOf("  const routerMachineField", values)) +
     source.slice(start, end) + "bindSettings(form, saved);", {
-    form, saved, sup, bindAgentSettings() {}, renderAliasList: async () => {},
+    form, saved, bindAgentSettings() {}, renderAliasList: async () => {},
     invalidateSuperSettings() {}, renderTarget() {}, fetchAuto: async () => {},
-    paintTopics: () => { painted++; }, renderTaskPanel: () => { renderedPanel++; },
     ask: async () => true,
     toast: (message) => messages.push(message),
     leaderSettingsDraft: () => {
@@ -274,7 +271,7 @@ test("experimental settings save through the main settings form actions", async 
     },
     api: async (path, opts) => {
       if (!opts) return { settings: { ...saved } };
-      calls.push(["settings", opts.body.settings.topics_goals]);
+      calls.push(["settings", opts.body.settings]);
       Object.assign(saved, opts.body.settings);
       return { settings: { ...saved } };
     },
@@ -298,20 +295,4 @@ test("experimental settings save through the main settings form actions", async 
   await submit();
   assert.deepEqual(calls, [["leader", true, 4]]);
   assert.equal(messages.at(-1), "已保存");
-
-  // Toggle topics_goals on -> saves via /api/super/settings without touching leader-mode
-  topicsChecked = "true";
-  await submit();
-  assert.deepEqual(calls.slice(1), [["settings", true]]);
-  assert.equal(saved.topics_goals, true);
-  assert.equal(painted, 0);
-
-  // Toggle topics_goals off -> clears local topic UI upon save
-  topicsChecked = "false";
-  await submit();
-  assert.deepEqual(calls.slice(2), [["settings", false]]);
-  assert.equal(saved.topics_goals, false);
-  assert.equal(sup.topics_goals, false);
-  assert.equal(painted, 1);
-  assert.equal(renderedPanel, 1);
 });

@@ -105,16 +105,11 @@ test("Experimental switches stage changes locally and Leader settings save with 
     querySelector: (selector) => ({ "#leader-mode-switch": button, "#leader-max-children": input, "#leader-limit-row": row })[selector],
     classList: { remove() {} },
   };
-  let checked = "false", topicsChecked = "false";
+  let checked = "false";
   const button = {
     id: "leader-mode-switch", dataset: { saved: "false", version: "3" },
     closest: (selector) => selector === "section" ? section : button,
     getAttribute: () => checked, setAttribute: (_name, value) => { checked = value; },
-  };
-  const topicsButton = {
-    id: "topics-goals-switch",
-    closest: () => topicsButton,
-    getAttribute: () => topicsChecked, setAttribute: (_name, value) => { topicsChecked = value; },
   };
   const input = {
     id: "leader-max-children", defaultValue: "6", value: "6", disabled: true, closest: () => section,
@@ -123,9 +118,7 @@ test("Experimental switches stage changes locally and Leader settings save with 
 
   assert.equal(draft(section).dirty, false);
   events.click({ target: button });
-  events.click({ target: topicsButton });
   assert.equal(checked, "true");
-  assert.equal(topicsChecked, "true");
   assert.equal(row.hidden, false);
   assert.equal(input.disabled, false);
   assert.equal(calls.length, 0);

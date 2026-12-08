@@ -197,7 +197,6 @@ test("out-of-window pending row jumps to historical decision instead of opening 
       shared.paintTopics();
     },
     sup: {
-      topics_goals: true,
       pending: [{ id: "e-old-1", summary: "窗外旧决策1" }, { id: "e-old-2", summary: "窗外旧决策2" }],
       topics: [
         { name: "窗外待拍板", state: "pending", count: 2, pending_id: "e-old-2", pending_ids: ["e-old-1", "e-old-2"], last_chat_at: "2026-12-08T01:00:00Z" },

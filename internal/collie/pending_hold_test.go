@@ -162,7 +162,6 @@ func TestDailyReminder(t *testing.T) {
 // keeps the earlier card pending and never marks the topic done prematurely.
 func TestDismissPastWindowBoundaryHoldsEarlierPendingCardAcrossRestart(t *testing.T) {
 	sp, _, call := newPendingTestEnv(t)
-	setTopics(sp, true)
 	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	tDismiss1 := t0.Add(5 * time.Minute)
 	tDismiss2 := t0.Add(10 * time.Minute)
@@ -250,7 +249,6 @@ func TestDismissPastWindowBoundaryHoldsEarlierPendingCardAcrossRestart(t *testin
 		t.Fatal(err)
 	}
 	defer restarted.db.Close()
-	setTopics(restarted, true)
 	checkTopicPending("immediate restart after dismiss", restarted, tDismiss1)
 
 	// Dismissing the held e1 closes win-topic atomically across a second immediate restart.
@@ -263,7 +261,6 @@ func TestDismissPastWindowBoundaryHoldsEarlierPendingCardAcrossRestart(t *testin
 		t.Fatal(err)
 	}
 	defer restarted2.db.Close()
-	setTopics(restarted2, true)
 	restarted2.mu.Lock()
 	pending2 := restarted2.pendingLocked(tDismiss2)
 	views2 := restarted2.topicViewsLocked(pending2)
@@ -283,7 +280,6 @@ func TestDismissPastWindowBoundaryHoldsEarlierPendingCardAcrossRestart(t *testin
 // preserve pending topicChatRecompute/topicChatAt state until a commit succeeds.
 func TestDismissFailurePreservesColdHeldCacheAndTopicChatRecompute(t *testing.T) {
 	sp, _, call := newPendingTestEnv(t)
-	setTopics(sp, true)
 	tNow := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return tNow }
 
@@ -366,7 +362,6 @@ func TestDismissFailurePreservesColdHeldCacheAndTopicChatRecompute(t *testing.T)
 		t.Fatal(err)
 	}
 	defer restarted.db.Close()
-	setTopics(restarted, true)
 	restarted.mu.Lock()
 	defer restarted.mu.Unlock()
 	if !restarted.st.Dismissed[targetPlain.ID] || !restarted.heldLocked(oldCard.ID) || restarted.topicChatRecompute["old-topic"] || !restarted.topicChatAt["old-topic"].Equal(oldCard.At) {

@@ -107,7 +107,6 @@ collieApp.register(function* (shared) {
   // An alias brings its own arguments: Collie's extra ones apply only without one.
   const showRouterArgs = (form) => { const adv = form.querySelector(".set-adv"); if (adv) adv.hidden = !!form.router_alias.value; };
   function settingsValues(f, cur) {
-    const topicsSwitch = f.querySelector?.("#topics-goals-switch");
     return {
       router_kind: f.router_kind.value, router_args: f.router_alias.value ? [] : f.router_args.value.split(/\s+/).filter(Boolean),
       router_machine: f.router_machine ? f.router_machine.value : (cur.router_machine || ""),
@@ -119,7 +118,6 @@ collieApp.register(function* (shared) {
       notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
       ask_permissions: !f.bypass.checked, worker_title: f.worker_title.value,
       auto_archive: f.auto_archive.checked, auto_archive_hours: +f.auto_archive_hours.value,
-      topics_goals: topicsSwitch ? topicsSwitch.getAttribute("aria-checked") === "true" : cur.topics_goals === true,
     };
   }
   function routerSettingsChanged(s, cur) {
@@ -173,11 +171,6 @@ collieApp.register(function* (shared) {
           baseline = draft;
           (0, shared.invalidateSuperSettings)();
           (0, shared.renderTarget)(true);
-          if (Object.hasOwn(changes, "topics_goals") && saved.topics_goals !== true) {
-            shared.sup.topics_goals = false;
-            (0, shared.paintTopics)();
-            (0, shared.renderTaskPanel)();
-          }
           (0, shared.fetchAuto)("settings").catch(() => {});
         }
         if (save && !restart) (0, shared.toast)(relaunch ? (globalThis.CollieI18n?.t("set.savedNeedRestart") ?? "已保存。Collie 自己的启动设置在重启 Collie 后生效") : (globalThis.CollieI18n?.t("set.saved") ?? "已保存"));
@@ -351,7 +344,7 @@ collieApp.register(function* (shared) {
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.paused") ?? "暂停投递：事件照收，先不交给 agent"}</label>
       </section>
 
-      ${shared.leaderSettingsHTML(r.leader_mode, s.topics_goals === true)}
+      ${shared.leaderSettingsHTML(r.leader_mode)}
 
       <div class="set-actions"><button type="button" class="btn small">${globalThis.CollieI18n?.t("set.restartCollie") ?? "重启 Collie"}</button><span class="grow"></span><button class="btn primary small">${globalThis.CollieI18n?.t("set.save") ?? "保存"}</button></div>
     </form>

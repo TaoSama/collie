@@ -11,8 +11,7 @@ import (
 )
 
 func TestTopicDoneAtAuthoritativeAndStableAcrossOrdinaryChat(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t1 := time.Date(2026, 12, 8, 1, 1, 0, 0, time.UTC)
 	t2 := time.Date(2026, 12, 8, 2, 1, 0, 0, time.UTC)
 	t3 := time.Date(2026, 12, 8, 3, 1, 0, 0, time.UTC)
@@ -96,8 +95,7 @@ func TestTopicDoneAtAuthoritativeAndStableAcrossOrdinaryChat(t *testing.T) {
 }
 
 func TestTopicDoneAtFromDecisionResolutionPersistsAcrossRestart(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t1 := time.Date(2026, 12, 8, 4, 0, 0, 0, time.UTC)
 	t2 := time.Date(2026, 12, 8, 4, 15, 0, 0, time.UTC)
 	t3 := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
@@ -137,7 +135,6 @@ func TestTopicDoneAtFromDecisionResolutionPersistsAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restarted.db.Close()
-	setTopics(restarted, true)
 	restarted.mu.Lock()
 	reloaded := restarted.topicViewsLocked(restarted.pendingLocked(t3))
 	restarted.mu.Unlock()
@@ -147,8 +144,7 @@ func TestTopicDoneAtFromDecisionResolutionPersistsAcrossRestart(t *testing.T) {
 }
 
 func TestTopicPendingIDsIncludeHeldOutOfWindowAndMultiplePending(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	base := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
 
 	heldSolo := &Entry{
@@ -196,8 +192,7 @@ func TestTopicPendingIDsIncludeHeldOutOfWindowAndMultiplePending(t *testing.T) {
 //  2. A second client answering the same already-resolved decision 60s later must NOT push done_at forward,
 //     and neither answer may collide with or overwrite the original Collie decision card.
 func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t0 := time.Date(2026, 12, 8, 6, 0, 0, 0, time.UTC)
 	t1 := t0.Add(2 * time.Minute)
 	t2 := t1.Add(60 * time.Second)
@@ -234,7 +229,6 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setTopics(restarted1, true)
 	restarted1.mu.Lock()
 	v1 := restarted1.topicViewsLocked(restarted1.pendingLocked(t1))
 	orig1, _ := restarted1.entryLocked(cardID)
@@ -273,7 +267,6 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restarted2.db.Close()
-	setTopics(restarted2, true)
 	restarted2.mu.Lock()
 	v2 := restarted2.topicViewsLocked(restarted2.pendingLocked(t2))
 	orig2, _ := restarted2.entryLocked(cardID)
@@ -289,8 +282,7 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 // If SQLite rejects topic_done_at during Dismiss, both memory and DB must stay pending and return an error;
 // retrying Dismiss after recovery commits both dismissed and done_at atomically.
 func TestTopicDoneAtDismissAtomicWithSQLiteFailure(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t0 := time.Date(2026, 12, 8, 7, 0, 0, 0, time.UTC)
 	tDismiss := t0.Add(5 * time.Minute)
 	sp.nowFn = func() time.Time { return tDismiss }
@@ -327,7 +319,6 @@ func TestTopicDoneAtDismissAtomicWithSQLiteFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setTopics(restartedFail, true)
 	restartedFail.mu.Lock()
 	vFail := restartedFail.topicViewsLocked(restartedFail.pendingLocked(tDismiss))
 	restartedFail.mu.Unlock()
@@ -349,7 +340,6 @@ func TestTopicDoneAtDismissAtomicWithSQLiteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restartedOK.db.Close()
-	setTopics(restartedOK, true)
 	restartedOK.mu.Lock()
 	vOK := restartedOK.topicViewsLocked(restartedOK.pendingLocked(tDismiss))
 	restartedOK.mu.Unlock()
@@ -361,8 +351,7 @@ func TestTopicDoneAtDismissAtomicWithSQLiteFailure(t *testing.T) {
 // If SQLite rejects kv['dismissed'], the card stays pending in memory and DB so a subsequent answer to
 // another card in the same topic cannot commit topic_done_at prematurely.
 func TestTopicDoneAtDismissFailureThenAnswerStaysConsistentAcrossRestart(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t0 := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	tAnswer := t0.Add(2 * time.Minute)
 	tRetry := t0.Add(5 * time.Minute)
@@ -426,7 +415,6 @@ func TestTopicDoneAtDismissFailureThenAnswerStaysConsistentAcrossRestart(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	setTopics(restarted, true)
 	restarted.mu.Lock()
 	pending := restarted.pendingLocked(tAnswer)
 	views := restarted.topicViewsLocked(pending)
@@ -464,7 +452,6 @@ func TestTopicDoneAtDismissFailureThenAnswerStaysConsistentAcrossRestart(t *test
 		t.Fatal(err)
 	}
 	defer restarted2.db.Close()
-	setTopics(restarted2, true)
 	restarted2.mu.Lock()
 	pending2 := restarted2.pendingLocked(tRetry)
 	views2 := restarted2.topicViewsLocked(pending2)

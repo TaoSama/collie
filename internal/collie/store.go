@@ -211,8 +211,6 @@ type Settings struct {
 	// every answer sent back ("" for the default template).
 	ExtTrigger string `json:"ext_trigger,omitempty"`
 	ExtFooter  string `json:"ext_footer,omitempty"`
-	// TopicsGoals turns on topics and goals (topics.go), off by default.
-	TopicsGoals bool `json:"topics_goals,omitempty"`
 }
 
 const (

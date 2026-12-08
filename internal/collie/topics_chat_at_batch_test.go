@@ -21,8 +21,7 @@ func appendTrackedTopicChat(sp *Super, topic, text string, at time.Time) (*Entry
 }
 
 func TestTopicBatchWithdrawalFailurePreservesPendingRecomputeAcrossRestart(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Minute)
 
@@ -81,7 +80,6 @@ func TestTopicBatchWithdrawalFailurePreservesPendingRecomputeAcrossRestart(t *te
 		t.Fatal(err)
 	}
 	defer restarted.db.Close()
-	setTopics(restarted, true)
 
 	restarted.mu.Lock()
 	views := restarted.topicViewsLocked(nil)
@@ -99,8 +97,7 @@ func TestTopicBatchWithdrawalFailurePreservesPendingRecomputeAcrossRestart(t *te
 }
 
 func TestTopicPendingReadFailureDoesNotBlockUnrelatedWithdrawal(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Minute)
 	t2 := t0.Add(2 * time.Minute)
@@ -172,8 +169,7 @@ func TestTopicPendingReadFailureDoesNotBlockUnrelatedWithdrawal(t *testing.T) {
 }
 
 func TestTopicBatchRecomputeReturnsBothReadAndWriteErrors(t *testing.T) {
-	sp := topicsGoldenSuper(t)
-	setTopics(sp, true)
+	sp := topicsTestSuper(t)
 	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 	sp.mu.Lock()

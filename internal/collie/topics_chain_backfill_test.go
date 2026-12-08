@@ -12,7 +12,6 @@ import (
 func TestTopicsReplyBackfillStopsAtRemovedOrNonTalkAncestor(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
-	setTopics(sp, true)
 
 	readDBEntry := func(id string) Entry {
 		t.Helper()

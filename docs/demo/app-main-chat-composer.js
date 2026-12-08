@@ -56,10 +56,9 @@ collieApp.register(function* (shared) {
       model: "model" in p || "kind" in p ? model : "",
       effort: "effort" in p || "kind" in p ? effort : "",
       ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
-    const topicsOn = typeof shared.sup !== "undefined" && shared.sup?.topics_goals;
-    const entries = topicsOn && re?.entry && !re?.topic && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
+    const entries = re?.entry && !re?.topic && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
     const reEntry = re?.entry ? entries.find((x) => x.id === re.entry) : null;
-    const topic = topicsOn ? (re?.topic || (reEntry ? (reEntry.topic || globalThis.collieTopics?.effectiveTopics?.(entries).get(reEntry) || "") : "")) : "";
+    const topic = re?.topic || (reEntry ? (reEntry.topic || globalThis.collieTopics?.effectiveTopics?.(entries).get(reEntry) || "") : "");
     const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");

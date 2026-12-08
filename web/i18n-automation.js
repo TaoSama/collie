@@ -36,7 +36,6 @@
     "leader.syntaxGoal": ["<code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。", "<code>/goal</code> drives toward a goal, spawning sub-tasks until verified."],
     "leader.syntaxLoop": ["<code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。", "<code>/loop</code> repeats on a schedule (maps to <code>/schedule</code> on Antigravity)."],
     "leader.syntaxUltra": ["<code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。", "<code>/ultracode</code> runs Claude native workflow orchestration in parallel with progress."],
-    "leader.topicsSwitch": ["新版任务浮层与话题", "New task overlay & topics"],
     "leader.limitErr": ["单任务并发上限须为 {min} 至 {max} 的整数", "Concurrency limit must be an integer between {min} and {max}"],
 
     // Automation Settings form

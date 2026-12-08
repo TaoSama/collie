@@ -43,7 +43,7 @@ test("effectiveTopics fills untagged option picks and ancestors without crossing
 
 test("sendSuper preserves topic from draft.reply.topic even for historical entries outside chatEntries", async () => {
   const pendingSays = [];
-  let sup = { topics_goals: true };
+  let sup = {};
   const e1 = { id: "e1", role: "collie", text: "选哪项？", topic: "开关方案" };
   const e2 = { id: "e2", role: "user", text: "选A", re: { entry: "e1" } };
   const shared = {
@@ -84,12 +84,6 @@ test("sendSuper preserves topic from draft.reply.topic even for historical entri
   await exportsObj.sendSuper("追问历史消息", { entry: "e0", who: "Collie", text: "历史原问", topic: "开关方案" });
   assert.equal(pendingSays[0].topic, "开关方案", "optimistic entry uses re.topic when e0 is outside chatEntries");
   assert.equal(pendingSays[0].id, "e3");
-
-  sup.topics_goals = false;
-  pendingSays.length = 0;
-  shared.api = async () => ({ entry: "e4" });
-  await exportsObj.sendSuper("关着时发", { entry: "e0", who: "Collie", text: "历史原问", topic: "开关方案" });
-  assert.equal(pendingSays[0].topic, undefined, "no topic added while topics_goals is off");
 });
 
 test("topic reader CSS exposes .re-btn only for .is-topic and reveals .msg-acts on :focus-within", () => {
@@ -224,7 +218,6 @@ test("topic reader quote button persists topic across close, dismisses on narrow
     replayClass: (el, cls) => { flashed = [el.id, cls]; },
     chatEntries: () => [...allEntries, ...shared.pendingSays],
     sup: {
-      topics_goals: true,
       topics: [
         { name: "开关方案", color: 2, state: "doing", count: 4, latest: "2026-12-08T01:03:00Z" },
         { name: "别的话题", color: 3, state: "done", count: 1, latest: "2026-12-08T01:05:00Z" },
