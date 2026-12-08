@@ -5,6 +5,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -12,9 +13,13 @@ import (
 // is still alive. A session change, process exit, or timeout rechecks the pane.
 const contextLaunchTTL = 20 * time.Second
 
-var readPaneLaunch = readLaunch
+var (
+	readPaneLaunch   = readLaunch
+	contextLaunchGen atomic.Uint64
+)
 
 type contextLaunch struct {
+	gen           uint64
 	pid           int
 	kind, session string
 	at            time.Time
@@ -27,11 +32,19 @@ func (s *Server) paneLaunch(ctx context.Context, pane, kind, session string) *pr
 	}
 	if cached, ok := s.contextLaunches.Load(pane); ok {
 		e := cached.(contextLaunch)
-		if e.kind == kind && (session == "" || e.session == session) && time.Since(e.at) < contextLaunchTTL && alive(e.pid) {
+		if e.launch != nil && e.kind == kind && (session == "" || e.session == session) && time.Since(e.at) < contextLaunchTTL && alive(e.pid) {
 			return e.launch
 		}
-		s.contextLaunches.CompareAndDelete(pane, cached)
 	}
+	gen := contextLaunchGen.Add(1)
+	placeholder := contextLaunch{gen: gen}
+	s.claimPaneLaunchGen(pane, placeholder)
+	published := false
+	defer func() {
+		if !published {
+			s.contextLaunches.CompareAndDelete(pane, placeholder)
+		}
+	}()
 	matches, err := s.paneForeground(ctx, pane, kind)
 	if err != nil || len(matches) == 0 {
 		return nil
@@ -63,8 +76,28 @@ func (s *Server) paneLaunch(ctx context.Context, pane, kind, session string) *pr
 			delete(launch.env, key)
 		}
 	}
-	s.contextLaunches.Store(pane, contextLaunch{pid: p.pid, kind: kind, session: session, at: time.Now(), launch: launch})
+	published = s.contextLaunches.CompareAndSwap(pane, placeholder, contextLaunch{
+		gen: gen, pid: p.pid, kind: kind, session: session, at: time.Now(), launch: launch,
+	})
 	return launch
+}
+
+func (s *Server) claimPaneLaunchGen(pane string, placeholder contextLaunch) {
+	for {
+		cur, loaded := s.contextLaunches.Load(pane)
+		if !loaded {
+			if _, existed := s.contextLaunches.LoadOrStore(pane, placeholder); !existed {
+				return
+			}
+			continue
+		}
+		if cur.(contextLaunch).gen >= placeholder.gen {
+			return
+		}
+		if s.contextLaunches.CompareAndSwap(pane, cur, placeholder) {
+			return
+		}
+	}
 }
 
 func (s *Server) launchConfigRoot(kind string, env map[string]string) string {

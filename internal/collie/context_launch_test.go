@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -193,37 +195,7 @@ func TestPaneContextReadLaunchFailureUsesConfiguredRootAndDoesNotCache(t *testin
 			writeFixture(aliasDir, 5678, aliasWindow)
 			t.Setenv(key, customDir)
 
-			h := newHerdr("", "test", t.TempDir())
-			h.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
-				client, server := net.Pipe()
-				go func() {
-					defer server.Close()
-					var req struct {
-						ID     string `json:"id"`
-						Method string `json:"method"`
-					}
-					if err := json.NewDecoder(server).Decode(&req); err != nil {
-						t.Error(err)
-						return
-					}
-					reply := map[string]any{
-						"id": req.ID,
-						"result": map[string]any{
-							"process_info": map[string]any{
-								"foreground_processes": []map[string]any{{
-									"pid":  os.Getpid(),
-									"name": kind,
-									"argv": []string{kind},
-								}},
-							},
-						},
-					}
-					if err := json.NewEncoder(server).Encode(reply); err != nil {
-						t.Error(err)
-					}
-				}()
-				return client, nil
-			}
+			h := fakePaneForegroundHerdr(t, func() (int, string) { return os.Getpid(), kind })
 			s := &Server{home: home, herdr: h}
 
 			// Empty pane falls back to claudeRoot / codexRoot rather than ~/.claude / ~/.codex.
@@ -296,36 +268,7 @@ func TestPaneLaunchSessionSwitchFailureEvictsStaleCache(t *testing.T) {
 	dirB := t.TempDir()
 	t.Setenv("CODEX_HOME", fallbackDir)
 
-	h := newHerdr("", "test", t.TempDir())
-	h.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
-		client, server := net.Pipe()
-		go func() {
-			defer server.Close()
-			var req struct {
-				ID string `json:"id"`
-			}
-			if err := json.NewDecoder(server).Decode(&req); err != nil {
-				t.Error(err)
-				return
-			}
-			reply := map[string]any{
-				"id": req.ID,
-				"result": map[string]any{
-					"process_info": map[string]any{
-						"foreground_processes": []map[string]any{{
-							"pid":  os.Getpid(),
-							"name": "codex",
-							"argv": []string{"codex"},
-						}},
-					},
-				},
-			}
-			if err := json.NewEncoder(server).Encode(reply); err != nil {
-				t.Error(err)
-			}
-		}()
-		return client, nil
-	}
+	h := fakePaneForegroundHerdr(t, func() (int, string) { return os.Getpid(), "codex" })
 	s := &Server{home: home, herdr: h}
 
 	origRead := readPaneLaunch
@@ -376,4 +319,140 @@ func TestPaneLaunchSessionSwitchFailureEvictsStaleCache(t *testing.T) {
 	if readCalls != 4 {
 		t.Fatalf("readCalls after recovery = %d, want 4", readCalls)
 	}
+}
+
+func TestPaneLaunchConcurrentSwitchPreventsStaleWriteBack(t *testing.T) {
+	home := t.TempDir()
+	dirA, fallbackDir, dirB := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFiles(t, dirA, map[string]string{"config.toml": "model_auto_compact_token_limit = 200000\n"})
+	writeFiles(t, fallbackDir, map[string]string{"config.toml": "model_auto_compact_token_limit = 300000\n"})
+	writeFiles(t, dirB, map[string]string{"config.toml": "model_auto_compact_token_limit = 400000\n"})
+	t.Setenv("CODEX_HOME", fallbackDir)
+
+	pidA := os.Getpid()
+	pidB := os.Getppid()
+	if pidB <= 0 || pidB == pidA || !alive(pidB) {
+		cmd := exec.Command("sleep", "30")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		pidB = cmd.Process.Pid
+	}
+
+	var fgPID atomic.Int64
+	fgPID.Store(int64(pidA))
+	h := fakePaneForegroundHerdr(t, func() (int, string) { return int(fgPID.Load()), "codex" })
+	s := &Server{home: home, herdr: h}
+
+	origRead := readPaneLaunch
+	t.Cleanup(func() { readPaneLaunch = origRead })
+	aReading, releaseA := make(chan struct{}), make(chan struct{})
+	bReading, releaseB := make(chan struct{}), make(chan struct{})
+	var readCalls atomic.Int32
+	readPaneLaunch = func(pid int) *procLaunch {
+		call := readCalls.Add(1)
+		switch pid {
+		case pidA:
+			close(aReading)
+			<-releaseA
+			return &procLaunch{env: map[string]string{"CODEX_HOME": dirA}}
+		case pidB:
+			if call == 2 {
+				close(bReading)
+				<-releaseB
+				return nil
+			}
+			if call == 3 {
+				return nil
+			}
+			return &procLaunch{env: map[string]string{"CODEX_HOME": dirB}}
+		default:
+			return nil
+		}
+	}
+
+	aDone := make(chan *procLaunch, 1)
+	go func() {
+		aDone <- s.paneLaunch(t.Context(), "pane-race", "codex", "session-a")
+	}()
+	<-aReading
+
+	fgPID.Store(int64(pidB))
+	bDone := make(chan *procLaunch, 1)
+	go func() {
+		bDone <- s.paneLaunch(t.Context(), "pane-race", "codex", "session-b")
+	}()
+	<-bReading
+
+	// Let stale A finish before B fails: A must not publish over B's generation.
+	close(releaseA)
+	if got := <-aDone; got == nil || got.env["CODEX_HOME"] != dirA {
+		t.Fatalf("stale A return = %+v, want CODEX_HOME=%q", got, dirA)
+	}
+	close(releaseB)
+	if got := <-bDone; got == nil || got.env != nil {
+		t.Fatalf("failed B return = %+v, want nil env", got)
+	}
+	if _, cached := s.contextLaunches.Load("pane-race"); cached {
+		t.Fatal("stale or failed launch remained cached after concurrent switch")
+	}
+
+	// Empty-session lookup must retry pidB and fall back to CODEX_HOME (300000), never A (200000).
+	launch := s.paneLaunch(t.Context(), "pane-race", "codex", "")
+	if compact := s.codexCompactWindow("", "test-model", 475_000, launch); compact != 300_000 {
+		t.Fatalf("empty-session lookup compact = %d, want fallback 300000 (reads=%d)", compact, readCalls.Load())
+	}
+	if got := readCalls.Load(); got != 3 {
+		t.Fatalf("readCalls after fallback retry = %d, want 3", got)
+	}
+
+	// Next empty-session lookup immediately recovers pidB (400000) and caches it.
+	launch = s.paneLaunch(t.Context(), "pane-race", "codex", "")
+	if compact := s.codexCompactWindow("", "test-model", 475_000, launch); compact != 400_000 {
+		t.Fatalf("recovered lookup compact = %d, want 400000 (reads=%d)", compact, readCalls.Load())
+	}
+	launch = s.paneLaunch(t.Context(), "pane-race", "codex", "")
+	if compact := s.codexCompactWindow("", "test-model", 475_000, launch); compact != 400_000 || readCalls.Load() != 4 {
+		t.Fatalf("cached lookup compact = %d, reads = %d; want 400000 and 4", compact, readCalls.Load())
+	}
+}
+
+func fakePaneForegroundHerdr(t *testing.T, next func() (int, string)) *Herdr {
+	t.Helper()
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			var req struct {
+				ID string `json:"id"`
+			}
+			if err := json.NewDecoder(server).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			pid, kind := next()
+			reply := map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"process_info": map[string]any{
+						"foreground_processes": []map[string]any{{
+							"pid":  pid,
+							"name": kind,
+							"argv": []string{kind},
+						}},
+					},
+				},
+			}
+			if err := json.NewEncoder(server).Encode(reply); err != nil {
+				t.Error(err)
+			}
+		}()
+		return client, nil
+	}
+	return h
 }
