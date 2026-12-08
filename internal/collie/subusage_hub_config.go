@@ -309,8 +309,8 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 	cfg := h.usageConfigLocked()
 	h.mu.Unlock()
 
-	now := h.s.usageHub().now()
 	snap := h.s.usageHub().collect(ctx, cfg, fresh)
+	now := h.s.usageHub().now()
 	var pace *usagePace
 	if h.s != nil && h.s.usage != nil {
 		pace = h.s.usage.TodayPace(ctx, now)

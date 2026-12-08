@@ -275,7 +275,12 @@ func TestSubUsagePartialWindowStaleMarkAnd24hEviction(t *testing.T) {
 
 	h.s.herdr.attach(&Machine{ID: "node-a", Name: "node-a", Online: true, client: rewriteHTTPClient(srv.URL, nil)})
 	h.s.usageHub().now = func() time.Time { return curNow }
-	h.s.localSubUsageCollector().home = t.TempDir()
+	col := h.s.localSubUsageCollector()
+	col.home = t.TempDir()
+	col.claudeEnvFn = nil
+	col.readClaudeKeychainFn = nil
+	col.readCodexKeychainFn = nil
+	col.readKeychainMetaFn = nil
 
 	// 1. Establish initial 5H + 7D (7D has empty CheckedAt -> stamped at curNow).
 	_ = h.headerStatuses(context.Background(), "claude-opus-4", true)
@@ -347,7 +352,12 @@ func TestSubUsageHeaderStatusTransientEmptyVsConfirmedEmpty(t *testing.T) {
 
 	h.s.herdr.attach(&Machine{ID: "node-a", Name: "node-a", Online: true, client: rewriteHTTPClient(srv.URL, nil)})
 	h.s.usageHub().now = func() time.Time { return curNow }
-	h.s.localSubUsageCollector().home = t.TempDir()
+	col := h.s.localSubUsageCollector()
+	col.home = t.TempDir()
+	col.claudeEnvFn = nil
+	col.readClaudeKeychainFn = nil
+	col.readCodexKeychainFn = nil
+	col.readKeychainMetaFn = nil
 
 	// Cold start with node inventory failure -> slot.State == "error" so frontend may keep localStorage cache.
 	slotsErr := h.headerStatuses(context.Background(), "claude-opus-4", true)

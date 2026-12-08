@@ -196,6 +196,18 @@ func sameFuncPtr(a, b any) bool {
 	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
 }
 
+// darwinKeychainExitState classifies errors from macOS `/usr/bin/security`.
+// Apple's `security find-generic-password` collapses search-creation and
+// iteration failures into errSecItemNotFound (exit 44), so no non-zero exit
+// can prove an item is absent; retain indeterminate errors as credFailed so
+// callers never treat a Keychain read fault as confirmed logout.
+func darwinKeychainExitState(err error) subUsageCredState {
+	if err == nil {
+		return credOK
+	}
+	return credFailed
+}
+
 func (c *subUsageCollector) readKeychainServiceWithStatus(ctx context.Context, fn func(context.Context, string) ([]byte, bool), service string) ([]byte, subUsageCredState) {
 	if fn == nil {
 		return nil, credMissing
