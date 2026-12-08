@@ -36,6 +36,7 @@ type Super struct {
 	brokenLogBaselines    map[string]bool
 	receiptReconciling    bool
 	lateReceipts          []*Trigger
+	routerSendFails       map[string]*routerSendFailSummary
 	leaders               leaderBook
 
 	routerLaunching  bool

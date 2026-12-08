@@ -24,6 +24,9 @@ func (sp *Super) pendingRejectedDeliveryLocked(target string, list []*Trigger) (
 	if len(ids) != 0 {
 		return slices.DeleteFunc(list, func(t *Trigger) bool { return !slices.Contains(ids, t.ID) }), true
 	}
+	if due, retrying, handled := sp.pendingRouterWorkerRetryLocked(target, list); handled {
+		return due, retrying
+	}
 	return list, false
 }
 
@@ -133,6 +136,12 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			}
 			worker = &next
 		}
+	case isRouterWorkerDelivery(list[0], target):
+		if sp.retryRouterWorkerDeliveryLocked(target, list, reason, classifyStop(reason).retryable()) {
+			return
+		}
+		sp.finishDeliveryLocked(target, list, false, reason)
+		return
 	default:
 		// Preserve the existing recovery path for other prompts.
 		sp.finishDeliveryLocked(target, list, false, reason)

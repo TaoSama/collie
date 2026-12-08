@@ -18,9 +18,10 @@ type deliveryReceipt struct {
 	Target     string     `json:"target,omitempty"`
 	Machine    string     `json:"machine"`
 	Name       string     `json:"machine_name,omitempty"`
-	PaneID     string     `json:"pane_id,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
-	Received   *time.Time `json:"received,omitempty"`
+	PaneID         string     `json:"pane_id,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	SummaryEntryID string     `json:"summary_entry_id,omitempty"`
+	Received       *time.Time `json:"received,omitempty"`
 	Started    *time.Time `json:"started,omitempty"`
 	Submitted  *time.Time `json:"submitted,omitempty"`
 	Confirmed  *time.Time `json:"confirmed,omitempty"`
@@ -103,7 +104,7 @@ func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachin
 		r.State, r.Reason = "failed", "来源策略未投递这条消息"
 	case "queued":
 		switch {
-		case r.Started != nil:
+		case r.Started != nil || t.RetryCount > 0:
 			r.State = "sending"
 		case !known || m.offline:
 			r.State, r.Reason = "offline", r.Name+" 离线"
@@ -152,6 +153,12 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 	for _, t := range sp.st.Triggers {
 		ids[t.ID] = t
 	}
+	visibleSummaries := make(map[string]bool)
+	for _, e := range entries {
+		if e != nil && !e.Removed && e.Role == "event" && e.Tone == "error" {
+			visibleSummaries[e.ID] = true
+		}
+	}
 	out := make([]*Entry, 0, len(entries))
 	for _, e := range entries {
 		if e.quietAsk() {
@@ -165,6 +172,10 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 		row := cloneEntry(e)
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
 			row.Receipt = sp.receiptViewLocked(t, machines)
+		}
+		sp.hydrateFailedItemsLocked(row, ids, stored, machines)
+		if hideFailedRouterSendEntry(row, row.Receipt, visibleSummaries) {
+			continue
 		}
 		out = append(out, row)
 	}
@@ -219,8 +230,9 @@ func (sp *Super) recoverReceiptLaunches() {
 
 func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 	var body struct {
-		Action string   `json:"action"`
-		IDs    []string `json:"ids"`
+		Action    string   `json:"action"`
+		IDs       []string `json:"ids"`
+		TriggerID string   `json:"trigger_id,omitempty"`
 	}
 	if !decode(w, req, &body) {
 		return
@@ -236,6 +248,17 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 		if e == nil || e.Thread != mainThread || e.TriggerID == "" {
 			continue
 		}
+		if len(body.IDs) == 1 && (body.Action == "retry" || body.Action == "resend") && len(e.FailedItems) > 0 {
+			view, handled, err := sp.retrySummaryItemLocked(e, strings.TrimPrefix(strings.TrimSpace(body.TriggerID), "#"), body.Action, machines)
+			if handled {
+				if err != nil {
+					writeJSON(w, 409, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, 200, map[string]any{"receipts": []*deliveryReceipt{view}})
+				return
+			}
+		}
 		t, err := sp.deliveryTriggerLocked(e.TriggerID)
 		if err != nil {
 			queuedWriteError(w, err)
@@ -249,8 +272,8 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 		case body.Action == "cancel" && r.State == "offline",
 			body.Action == "delete" && r.State == "failed":
 			remove = append(remove, t)
-		case len(body.IDs) == 1 && r.Retry && (body.Action == "retry" && r.State == "failed" ||
-			body.Action == "resend" && r.State == "unknown"):
+		case len(body.IDs) == 1 && canReceiptAction(body.Action, r):
+			summaryID := t.Receipt.SummaryEntryID
 			err := sp.retryReceiptLocked(e, t, r)
 			if err != nil {
 				writeJSON(w, 409, map[string]string{"error": err.Error()})
@@ -261,6 +284,9 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 			if err != nil {
 				queuedWriteError(w, err)
 				return
+			}
+			if summaryID != "" {
+				sp.updateSummaryAfterItemRetryLocked(summaryID, t.ID, current.ID, r.Target)
 			}
 			writeJSON(w, 200, map[string]any{"receipts": []*deliveryReceipt{sp.receiptViewLocked(current, machines)}})
 			return
@@ -356,6 +382,8 @@ func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) er
 	sp.rememberReceiptLocked(next)
 	if r.Target == routerName {
 		sp.wakeRouterLoop()
+	} else if e.Role == "event" && e.Tone == "error" {
+		sp.clearRouterSendFailSummaryLocked(r.Target)
 	}
 	return nil
 }

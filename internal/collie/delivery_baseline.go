@@ -161,7 +161,7 @@ func receiptOnScreenWithBaseline(text, kind, id string, baseline *deliveryBaseli
 	if baseline != nil {
 		minSeen = baseline.Seen
 	}
-	return look.seen > minSeen
+	return look.seen > minSeen || (baseline == nil && look.queued > 0)
 }
 
 // A pane which has closed can no longer give evidence for the receipt.

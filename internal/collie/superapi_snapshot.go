@@ -97,7 +97,7 @@ func summarizeWorkers(list []*Worker) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: w.Status, QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
 			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
 		})
 	}

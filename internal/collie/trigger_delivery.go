@@ -97,6 +97,9 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		failure = ""
 	}
 	var notice *Entry
+	var summaryUpdate *Entry
+	var summaryID string
+	var commitSummary func()
 	var staged []*Trigger
 	for _, t := range list {
 		if tracksDelivery(t, target) && t.Receipt.EntryID != "" && t.Deliveries[target].ReadBack != nil {
@@ -104,24 +107,28 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}
 	if failure != "" {
-		var ids []string
-		for _, t := range list {
-			if !tracksDelivery(t, target) && t.Source != taskFollowupSource {
-				ids = append(ids, "#"+t.ID)
-			}
-		}
-		if len(ids) == 0 {
-			log.Printf("unconfirmed delivery %s: %s", list[0].ID, failure)
+		if isRouterWorkerDelivery(list[0], target) {
+			summaryID, notice, summaryUpdate, commitSummary = sp.routerSendFailSummaryLocked(target, list, failure)
 		} else {
-			who := target
-			if target == routerName {
-				who = "Collie"
+			var ids []string
+			for _, t := range list {
+				if !tracksDelivery(t, target) && t.Source != taskFollowupSource {
+					ids = append(ids, "#"+t.ID)
+				}
 			}
-			text := fmt.Sprintf("没能把消息送进 %s 的终端（%s）：%s", who, strings.Join(ids, " "), failure)
-			if target == routerName && isRouterHandoff(list[0]) {
-				text = "无法确认新会话收到了交接清单。未结算事件已保留，可以点「换 Agent 重试」。"
+			if len(ids) == 0 {
+				log.Printf("unconfirmed delivery %s: %s", list[0].ID, failure)
+			} else {
+				who := target
+				if target == routerName {
+					who = "Collie"
+				}
+				text := fmt.Sprintf("没能把消息送进 %s 的终端（%s）：%s", who, strings.Join(ids, " "), failure)
+				if target == routerName && isRouterHandoff(list[0]) {
+					text = "无法确认新会话收到了交接清单。未结算事件已保留，可以点「换 Agent 重试」。"
+				}
+				notice = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: list[0].Thread, At: time.Now(), Ref: target, Tone: "error", Text: text}
 			}
-			notice = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: list[0].Thread, At: time.Now(), Ref: target, Tone: "error", Text: text}
 		}
 	}
 	var worker *Worker
@@ -166,7 +173,11 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}
 	clearRegion := sp.replacingRegionProblemLocked(progress)
-	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
+	var rows []*Entry
+	if summaryUpdate != nil {
+		rows = append(rows, summaryUpdate)
+	}
+	if !sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, rows, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
 		if !retry && tracksDelivery(t, target) {
@@ -179,14 +190,14 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 					r.Confirmed = evidence[0].Confirmed
 				}
 			}
-			r.Reason, r.Retry, r.Baseline = "", false, nil
+			r.Reason, r.SummaryEntryID, r.Retry, r.Baseline = "", "", false, nil
 			switch {
 			case r.Confirmed != nil && t.Source != "chat":
 				r.State = "in_session"
 			case r.Confirmed != nil || failure == "":
 				r.State = "delivered"
 			default:
-				r.State, r.Reason = "unknown", failure
+				r.State, r.Reason, r.SummaryEntryID = "unknown", failure, summaryID
 				r.Baseline = sp.effectiveDeliveryBaselineLocked(target, t, attempt)
 			}
 			t.Receipt = &r
@@ -197,6 +208,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			}
 			return
 		}
+		t.RetryAt = time.Time{}
 		t.Targets = remove(t.Targets, target)
 		if len(t.Targets) == 0 {
 			t.Status = "delivered"
@@ -209,6 +221,12 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}
 	for _, b := range settledBases {
 		sp.clearLogBaselineBrokenLocked(b.id, b.base)
+	}
+	if commitSummary != nil {
+		commitSummary()
+	}
+	if failure == "" {
+		sp.clearRouterSendFailSummaryLocked(target)
 	}
 	for _, t := range staged {
 		sp.rememberReceiptLocked(t)
@@ -255,18 +273,23 @@ func (sp *Super) updateDeliveryLocked(list []*Trigger, notice *Entry, update fun
 }
 
 func (sp *Super) updateDeliveryStateLocked(list []*Trigger, notice *Entry, worker *Worker, progress *routerProgress, update func(*Trigger)) bool {
+	return sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, nil, update)
+}
+
+func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entry, worker *Worker, progress *routerProgress, rows []*Entry, update func(*Trigger)) bool {
 	updated := make([]Trigger, len(list))
 	for i, t := range list {
 		updated[i] = *t
 		updated[i].Deliveries = maps.Clone(t.Deliveries)
 		update(&updated[i])
 	}
-	if err := sp.saveDeliveryProgressLocked(updated, notice, worker, progress); err != nil {
+	if err := sp.saveDeliveryProgressLocked(updated, notice, worker, progress, rows...); err != nil {
 		log.Printf("save delivery for %s: %v", list[0].ID, err)
 		return false
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
+		t.RetryCount, t.RetryAt = updated[i].RetryCount, updated[i].RetryAt
 	}
 	if progress != nil {
 		progress.publish(sp)

@@ -380,8 +380,12 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 	if err != nil {
 		return raw, err
 	}
-	if method == herdrPaneSendKeys || method == herdrPaneSendText {
-		if id, _ := p["pane_id"].(string); id != "" {
+	if method == herdrPaneSendKeys || method == herdrPaneSendText || method == "agent.prompt" {
+		id, _ := p["pane_id"].(string)
+		if id == "" && method == "agent.prompt" {
+			id, _ = p["target"].(string)
+		}
+		if id != "" {
 			h.mu.Lock()
 			delete(h.asks, id)
 			delete(h.asks, join(id, target))

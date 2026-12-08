@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -103,13 +104,20 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, pane, kind, id string, u
 		return
 	}
 	res, err := sp.s.herdr.Read(checkCtx, pane, "recent_unwrapped", "text", promptReadLines)
-	cancelCheck()
 	if err != nil {
+		cancelCheck()
 		log.Printf("receipt %s: fresh screen read failed before recovery enter on %s: %v", id, pane, err)
 		return
 	}
 	if screenAsks(res.Text) || receiptOnScreen(res.Text, kind, id) || !pendingReadBackUnsent(res.Text, kind, id) {
+		cancelCheck()
 		log.Printf("receipt %s: composer changed during enter claim on %s; keeping read-only", id, pane)
+		return
+	}
+	asking, detOK := sp.s.herdr.screenAsksChecked(checkCtx, pane)
+	cancelCheck()
+	if !detOK || asking {
+		log.Printf("receipt %s: approval check blocked recovery enter on %s (ok=%v asking=%v)", id, pane, detOK, asking)
 		return
 	}
 	remaining = until.Sub(sp.now())
@@ -125,4 +133,80 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, pane, kind, id string, u
 		return
 	}
 	log.Printf("receipt %s: detected unsent prompt in composer on %s; sent enter", id, pane)
+}
+
+// promptProbe is a few words of text as an agent draws them back: the start
+// of a line, short enough not to wrap. The first line not already on screen
+// is taken, so a header every message has ("[collie] 1 new event") doesn't
+// make an old message look like the new one.
+func promptProbe(text, screen string) string {
+	first := ""
+	for _, s := range strings.Split(text, "\n") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		if r := []rune(s); len(r) > promptProbeRunes {
+			s = string(r[:promptProbeRunes])
+		}
+		if first == "" {
+			first = s
+		}
+		if strings.HasPrefix(s, "[collie] ") {
+			continue
+		}
+		if !strings.Contains(screen, s) {
+			return s
+		}
+	}
+	return first
+}
+
+// submit hands text to herdr. herdr 0.8 refuses agent.prompt while it still
+// marks the agent launch_pending, which can stick for good; once herdr
+// reports the agent idle the terminal is ready, so paste into the pane and
+// press enter instead.
+func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
+	err := h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
+	var he *HerdrError
+	if err == nil || !errors.As(err, &he) || (he.Code != "agent_not_found" && he.Code != "agent_not_ready") {
+		return err
+	}
+	if pane == "" {
+		if pane = h.paneOfName(ctx, target); pane == "" {
+			return err
+		}
+	}
+	var info struct {
+		Agent struct {
+			Status string `json:"agent_status"`
+		} `json:"agent"`
+	}
+	if h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil {
+		return err
+	}
+	switch info.Agent.Status {
+	case "idle", "done":
+	case "working", "blocked":
+		return &HerdrError{Code: "agent_blocked", Message: "agent is " + info.Agent.Status}
+	default:
+		return err // still starting: let the caller retry
+	}
+	// herdr 0.8 also says "idle" while a dialog (folder trust, a permission
+	// question) is up; pasting there would answer it. Look first.
+	if h.ScreenAsks(ctx, pane) {
+		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
+	}
+	return h.paste(ctx, pane, text)
+}
+
+// paste types text into a pane as one bracketed paste, which keeps
+// multi-line text one message, and presses enter.
+func (h *Herdr) paste(ctx context.Context, pane, text string) error {
+	if err := h.SendText(ctx, pane, "\x1b[200~"+text+"\x1b[201~"); err != nil {
+		return err
+	}
+	if err := sleepCtx(ctx, 300*time.Millisecond); err != nil {
+		return err
+	}
+	return h.SendKeys(ctx, pane, "enter")
 }

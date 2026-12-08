@@ -14,10 +14,10 @@ type askCheck struct {
 
 // idleButAsking corrects herdr's "idle" for a startup or approval dialog.
 func (h *Herdr) idleButAsking(ctx context.Context, pane string) bool {
-	return h.cachedDialogStatus(ctx, pane, "idle") == "blocked"
+	return h.cachedDialogStatus(ctx, pane, "", "idle") == "blocked"
 }
 
-func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, raw string) string {
+func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, kind, raw string) string {
 	ttl := 3 * time.Second
 	if raw == "blocked" {
 		ttl = 500 * time.Millisecond
@@ -29,9 +29,18 @@ func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, raw string) string
 		return c.status
 	}
 	status := raw
+	cacheable := true
 	if raw != "blocked" {
-		if h.ScreenAsks(ctx, pane) {
-			status = "blocked"
+		if res, err := h.Read(ctx, pane, "detection", "text", 0); err == nil {
+			switch {
+			case screenAsks(res.Text):
+				status = "blocked"
+			case screenCompacting(kind, res.Text):
+				cacheable = false
+			case (raw == "done" || raw == "idle" || raw == "unknown") && screenWorking(kind, res.Text):
+				status = "working"
+				cacheable = false
+			}
 		}
 	} else {
 		screen, err := h.Read(ctx, pane, "visible", "ansi", 0)
@@ -45,23 +54,26 @@ func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, raw string) string
 			status = "idle"
 		}
 	}
-	h.mu.Lock()
-	h.asks[pane] = askCheck{time.Now(), raw, status}
-	h.mu.Unlock()
+	if cacheable {
+		h.mu.Lock()
+		h.asks[pane] = askCheck{time.Now(), raw, status}
+		h.mu.Unlock()
+	}
 	return status
 }
 
 // fixStatus distinguishes real approvals from Claude's effort picker and
-// catches prompts that Herdr sees as idle, unknown, or starting.
+// catches prompts or active turns that Herdr sees as idle, done, unknown, or starting.
 func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 	pane, _ := item["pane_id"].(string)
 	status, _ := item["agent_status"].(string)
-	checkAsks := status == "idle" || status == "unknown" || status == "starting"
-	checkEffort := status == "blocked" && item["agent"] == "claude"
-	if pane == "" || item["agent"] == nil || (!checkAsks && !checkEffort) {
+	kind, _ := item["agent"].(string)
+	checkAsks := status == "idle" || status == "done" || status == "unknown" || status == "starting"
+	checkEffort := status == "blocked" && kind == "claude"
+	if pane == "" || kind == "" || (!checkAsks && !checkEffort) {
 		return false
 	}
-	if corrected := h.cachedDialogStatus(ctx, pane, status); corrected != status {
+	if corrected := h.cachedDialogStatus(ctx, pane, kind, status); corrected != status {
 		item["agent_status"] = corrected
 		return true
 	}
@@ -70,11 +82,18 @@ func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 
 // ScreenAsks reports whether a pane's screen shows a question with choices.
 func (h *Herdr) ScreenAsks(ctx context.Context, pane string) bool {
+	asking, ok := h.screenAsksChecked(ctx, pane)
+	return ok && asking
+}
+
+// screenAsksChecked distinguishes "read succeeded with no dialog" from a read
+// error so key-injection guards fail closed when detection cannot be read.
+func (h *Herdr) screenAsksChecked(ctx context.Context, pane string) (asking, ok bool) {
 	res, err := h.Read(ctx, pane, "detection", "text", 0)
 	if err != nil {
-		return false
+		return false, false
 	}
-	return screenAsks(res.Text)
+	return screenAsks(res.Text), true
 }
 
 // ReadAsk reads the screen a dialog would be on. Codex hides mid-turn questions

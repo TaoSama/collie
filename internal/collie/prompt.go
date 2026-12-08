@@ -96,15 +96,16 @@ func (h *Herdr) promptWithLog(ctx context.Context, target, text, eventProbe stri
 	}
 }
 
-func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before promptLook, mark promptMark, baseline bool, r *deliveryReceipt) error {
-	return h.awaitReceiptWithLog(ctx, pane, probe, before, mark, baseline, r, nil)
+func (h *Herdr) awaitReceipt(parentCtx context.Context, pane, probe string, before promptLook, mark promptMark, baseline bool, r *deliveryReceipt) error {
+	return h.awaitReceiptWithLog(parentCtx, pane, probe, before, mark, baseline, r, nil)
 }
 
-func (h *Herdr) awaitReceiptWithLog(ctx context.Context, pane, probe string, before promptLook, mark promptMark, baseline bool, r *deliveryReceipt, checkLog func(context.Context) bool) error {
-	ctx, cancel := context.WithTimeout(ctx, promptConfirmWait)
+func (h *Herdr) awaitReceiptWithLog(parentCtx context.Context, pane, probe string, before promptLook, mark promptMark, baseline bool, r *deliveryReceipt, checkLog func(context.Context) bool) error {
+	ctx, cancel := context.WithTimeout(parentCtx, promptConfirmWait)
 	defer cancel()
 	v := promptUnknown
 	echo := false
+	var lastNow promptLook
 	var nextLog time.Time
 	if checkLog == nil && !mark.ok {
 		mark.size = -promptLogTail
@@ -121,6 +122,11 @@ func (h *Herdr) awaitReceiptWithLog(ctx context.Context, pane, probe string, bef
 		case h.logged != nil && !time.Now().Before(nextLog):
 			found, ok := h.inLog(ctx, pane, "\n"+probe, &mark)
 			if found {
+				if baseline && len(queueSendKeys(before.kind)) > 0 && (before.status == "working" || before.queuedTotal > 0) {
+					if err := h.flushQueuedPrompt(parentCtx, pane, probe, before); err != nil {
+						return err
+					}
+				}
 				r.Confirmed = receiptTime()
 				return nil
 			}
@@ -135,11 +141,17 @@ func (h *Herdr) awaitReceiptWithLog(ctx context.Context, pane, probe string, bef
 		if !ok {
 			continue
 		}
-		echo = now.typed == 0 && now.seen > before.seen
+		lastNow = now
+		echo = now.typed == 0 && (now.seen > before.seen || now.queued > before.queued)
 		switch {
 		case now.rejectedAfter(before):
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
 		case echo && !now.awaitingSendError():
+			if now.queued > before.queued {
+				if err := h.flushQueuedPrompt(parentCtx, pane, probe, before); err != nil {
+					return err
+				}
+			}
 			r.Confirmed = receiptTime()
 			return nil
 		case now.typed > before.typed || (now.probeTyped && !before.probeTyped):
@@ -159,6 +171,11 @@ func (h *Herdr) awaitReceiptWithLog(ctx context.Context, pane, probe string, bef
 		}
 	}
 	if echo {
+		if lastNow.queued > before.queued {
+			if err := h.flushQueuedPrompt(parentCtx, pane, probe, before); err != nil {
+				return err
+			}
+		}
 		r.Confirmed = receiptTime()
 		return nil
 	}
@@ -206,16 +223,18 @@ func (v promptVerdict) why() string {
 // promptLook is one read of an agent: its state and how often the message's
 // first words show on its screen outside the input box.
 type promptLook struct {
-	kind       string
-	status     string
-	seq        uint64
-	seen       int  // probe occurrences above the input box
-	typed      int  // probe and collapsed paste occurrences in the input box
-	probeTyped bool // the probe itself is visible in the input box
-	sendErrors int
-	sendError  string
-	errorFrame string
-	rejected   bool
+	kind        string
+	status      string
+	seq         uint64
+	seen        int  // probe occurrences above the input box
+	queued      int  // attributable queued prompt occurrences matching probe
+	queuedTotal int  // total visible queued prompt items in the agent's queue
+	typed       int  // probe and collapsed paste occurrences in the input box
+	probeTyped  bool // the probe itself is visible in the input box
+	sendErrors  int
+	sendError   string
+	errorFrame  string
+	rejected    bool
 }
 
 // lookPrompt reads the agent's state and screen, and finds probe on it.
@@ -240,7 +259,10 @@ func (h *Herdr) lookPrompt(ctx context.Context, pane, probe string) (promptLook,
 // with is l counting probe on screen.
 func (l promptLook) with(screen, probe string) promptLook {
 	on := screenPrompt(screen, probe, l.kind)
-	l.seen, l.typed, l.probeTyped = on.seen, on.typed, on.probeTyped
+	l.seen, l.queued, l.queuedTotal, l.typed, l.probeTyped = on.seen, on.queued, on.queuedTotal, on.typed, on.probeTyped
+	if (l.status == "done" || l.status == "idle" || l.status == "unknown") && screenWorking(l.kind, screen) {
+		l.status = "working"
+	}
 	if externalKinds[l.kind] == "agy" {
 		l.sendErrors, l.sendError, l.rejected, l.errorFrame = sendError(screen)
 	}
@@ -248,7 +270,7 @@ func (l promptLook) with(screen, probe string) promptLook {
 }
 
 func (l promptLook) awaitingSendError() bool {
-	return externalKinds[l.kind] == "agy" && (l.status == "idle" || l.status == "done")
+	return externalKinds[l.kind] == "agy" && l.queuedTotal == 0 && (l.status == "idle" || l.status == "done")
 }
 
 func (l promptLook) rejectedAfter(before promptLook) bool {
@@ -301,6 +323,15 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 		}
 		if mark.ok {
 			if found, _ := h.inLog(ctx, pane, probe, &mark); found {
+				if len(queueSendKeys(before.kind)) > 0 && (before.status == "working" || before.queuedTotal > 0) {
+					if err := h.flushQueuedPrompt(ctx, pane, probe, before); err != nil {
+						var he *HerdrError
+						if errors.As(err, &he) && he.Code == promptRejectedCode {
+							last.sendError = he.Message
+							return promptRejected, last
+						}
+					}
+				}
 				return promptIn, last
 			}
 		}
@@ -311,6 +342,15 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 				return v, last
 			}
 			if accepted && !now.awaitingSendError() {
+				if now.typed == 0 && now.queued > before.queued {
+					if err := h.flushQueuedPrompt(ctx, pane, probe, before); err != nil {
+						var he *HerdrError
+						if errors.As(err, &he) && he.Code == promptRejectedCode {
+							last.sendError = he.Message
+							return promptRejected, last
+						}
+					}
+				}
 				return promptIn, last
 			}
 		}
@@ -319,6 +359,15 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 		}
 	}
 	if accepted {
+		if last.typed == 0 && last.queued > before.queued {
+			if err := h.flushQueuedPrompt(ctx, pane, probe, before); err != nil {
+				var he *HerdrError
+				if errors.As(err, &he) && he.Code == promptRejectedCode {
+					last.sendError = he.Message
+					return promptRejected, last
+				}
+			}
+		}
 		return promptIn, last
 	}
 	return v, last
@@ -335,11 +384,13 @@ func judgePrompt(before, now promptLook) promptVerdict {
 	switch {
 	case now.rejectedAfter(before):
 		return promptRejected
+	case now.status == "blocked" && now.seen <= before.seen && now.queued <= before.queued:
+		return promptMissing
 	case now.typed > before.typed || (now.probeTyped && !before.probeTyped):
 		return promptTyped
 	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
 		return promptIn
-	case now.seen > before.seen:
+	case now.seen > before.seen || (now.typed == 0 && now.queued > before.queued):
 		return promptIn
 	case before.status == "working" || now.status == "working":
 		return promptUnknown
@@ -372,7 +423,7 @@ func screenPrompt(screen, probe, kind string) promptLook {
 		for _, s := range above {
 			if strings.HasPrefix(probe, "#t") && strings.HasSuffix(probe, " · ") {
 				line := strings.TrimLeft(s, " \t")
-				folded := kind == "codex" && (strings.HasPrefix(line, "› [collie] ") || strings.HasPrefix(line, "❯ [collie] "))
+				folded := (kind == "codex" || kind == "claude") && (strings.HasPrefix(line, "› [collie] ") || strings.HasPrefix(line, "❯ [collie] "))
 				if strings.HasPrefix(line, probe) || folded && strings.Contains(line, probe) {
 					l.seen++
 				}
@@ -381,84 +432,11 @@ func screenPrompt(screen, probe, kind string) promptLook {
 			}
 		}
 	}
+	rawQueued := screenQueuedRaw(kind, screen)
+	l.queuedTotal = len(rawQueued)
+	l.queued = queuedPromptCount(rawQueued, probe)
 	if kind != "claude" {
 		l.typed = min(l.typed, 1)
 	}
 	return l
-}
-
-// promptProbe is a few words of text as an agent draws them back: the start
-// of a line, short enough not to wrap. The first line not already on screen
-// is taken, so a header every message has ("[collie] 1 new event") doesn't
-// make an old message look like the new one.
-func promptProbe(text, screen string) string {
-	first := ""
-	for _, s := range strings.Split(text, "\n") {
-		if s = strings.TrimSpace(s); s == "" {
-			continue
-		}
-		if r := []rune(s); len(r) > promptProbeRunes {
-			s = string(r[:promptProbeRunes])
-		}
-		if first == "" {
-			first = s
-		}
-		if strings.HasPrefix(s, "[collie] ") {
-			continue
-		}
-		if !strings.Contains(screen, s) {
-			return s
-		}
-	}
-	return first
-}
-
-// submit hands text to herdr. herdr 0.8 refuses agent.prompt while it still
-// marks the agent launch_pending, which can stick for good; once herdr
-// reports the agent idle the terminal is ready, so paste into the pane and
-// press enter instead.
-func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
-	err := h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
-	var he *HerdrError
-	if err == nil || !errors.As(err, &he) || (he.Code != "agent_not_found" && he.Code != "agent_not_ready") {
-		return err
-	}
-	if pane == "" {
-		if pane = h.paneOfName(ctx, target); pane == "" {
-			return err
-		}
-	}
-	var info struct {
-		Agent struct {
-			Status string `json:"agent_status"`
-		} `json:"agent"`
-	}
-	if h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil {
-		return err
-	}
-	switch info.Agent.Status {
-	case "idle", "done":
-	case "working", "blocked":
-		return &HerdrError{Code: "agent_blocked", Message: "agent is " + info.Agent.Status}
-	default:
-		return err // still starting: let the caller retry
-	}
-	// herdr 0.8 also says "idle" while a dialog (folder trust, a permission
-	// question) is up; pasting there would answer it. Look first.
-	if h.ScreenAsks(ctx, pane) {
-		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
-	}
-	return h.paste(ctx, pane, text)
-}
-
-// paste types text into a pane as one bracketed paste, which keeps
-// multi-line text one message, and presses enter.
-func (h *Herdr) paste(ctx context.Context, pane, text string) error {
-	if err := h.SendText(ctx, pane, "\x1b[200~"+text+"\x1b[201~"); err != nil {
-		return err
-	}
-	if err := sleepCtx(ctx, 300*time.Millisecond); err != nil {
-		return err
-	}
-	return h.SendKeys(ctx, pane, "enter")
 }

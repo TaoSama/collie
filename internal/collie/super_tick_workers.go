@@ -77,6 +77,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				w.markEnded(now)
 				w.Status = "gone"
 				w.Background = nil
+				sp.clearRouterSendFailSummaryLocked(w.Name)
 				if w.ConvTrigger != "" && isDocWorker(w) {
 					dead = append(dead, w)
 					continue

@@ -54,6 +54,7 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 			}
 			continue
 		}
+		t.RetryAt = time.Time{}
 		t.Targets = replace(t.Targets, target, routerName)
 	}
 	sp.unavailableReceiptsLocked(unavailable, "原会话已退出", "")
@@ -359,9 +360,11 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		}()
 	}
 	private := list[0].Source == wbAskSource
+	workerRetry := retrying && routerWorkerBatchHasRetry(list, target)
+	rejectedRetry := retrying && !workerRetry
 	var baselines []*deliveryBaseline
 	var baseline *deliveryBaseline
-	if retrying && !private {
+	if rejectedRetry && !private {
 		baselines = sp.captureRetryBaselines(ctx, pane, list)
 		baseline = baselines[0]
 	}
@@ -378,18 +381,23 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			return
 		}
 		nonce := ""
-		if retrying && baseline != nil {
+		if rejectedRetry && baseline != nil {
 			nonce = baseline.Nonce
 		}
 		text = sp.deliveryPromptWithNonce(target, sp.promptBin(machineOf(pane)), list, lark, fresh, words, nonce)
 	}
+	if workerRetry {
+		if sp.checkBeforeRetry(ctx, target, pane, list) {
+			return
+		}
+	}
 	var evidence deliveryReceipt
 	var err error
 	switch {
-	case retrying:
+	case rejectedRetry:
 		evidence.Baseline = baseline
 		err = h.promptWithLog(ctx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
-	case tracked:
+	case tracked, workerRetry:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
 	case !private:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", nil)
@@ -422,6 +430,10 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			if sp.needsDeliveryReadBackLocked(target, list) {
 				sp.deferDeliveryReadBackLocked(target, list, reason, evidence.Submitted)
 			} else {
+				if isRouterWorkerDelivery(list[0], target) &&
+					sp.retryRouterWorkerDeliveryLocked(target, list, reason, reason != promptTyped.why()) {
+					return
+				}
 				sp.finishDeliveryLocked(target, list, false, reason, evidence)
 			}
 		case ctx.Err() != nil && he == nil:
@@ -431,6 +443,13 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		default:
 			if he == nil || (he.Code != "agent_blocked" && he.Code != "agent_not_ready") {
 				logDeliveryError(target, list[0], err)
+				if isRouterWorkerDelivery(list[0], target) {
+					if sp.retryRouterWorkerDeliveryLocked(target, list, err.Error(), true) {
+						return
+					}
+					sp.finishDeliveryLocked(target, list, false, err.Error())
+					return
+				}
 			}
 			sp.finishDeliveryLocked(target, list, true, "")
 		}

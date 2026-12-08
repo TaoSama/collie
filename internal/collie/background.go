@@ -76,6 +76,8 @@ func (s *Server) paneActivity(pane, kind, status string) string {
 				switch {
 				case screenCompacting(kind, r.Text):
 					activity = compacting
+				case settled && screenWorking(kind, r.Text):
+					activity = "working"
 				case hasBackground(r.Text):
 					activity = "waiting"
 				}
