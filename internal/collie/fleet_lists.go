@@ -222,6 +222,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		items     []json.RawMessage
 		sampledAt time.Time
 		ver       listVersion
+		cached    bool
 		timedOut  bool
 		err       error
 	}
@@ -360,13 +361,14 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			if seq > 0 || liveSub > 0 {
 				ver = listVersion{Epoch: mc.epoch, Seq: seq, Live: liveSub}
 			}
-			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: ver}
+			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: ver, cached: fresh}
 		}(m)
 	}
 	merged := []json.RawMessage{}
 	var localErr error
 	ok := 0
 	byMachine := map[string][]json.RawMessage{}
+	liveMachines := map[string]bool{}
 	timedOut := map[string]bool{}
 	sampledAt := map[string]time.Time{}
 	sampleVer := map[string]listVersion{}
@@ -383,6 +385,9 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		}
 		ok++
 		byMachine[r.id] = r.items
+		if !r.cached {
+			liveMachines[r.id] = true
+		}
 		sampledAt[r.id] = r.sampledAt
 		sampleVer[r.id] = r.ver
 	}
@@ -399,10 +404,28 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 	}
 	if method == "agent.list" {
 		rawNames := rawAgentNames(ctx)
-		updateRoutes := !rawNames && !cachedLists(ctx) && len(only) == 0
-		names := map[string]string{}
-		located := map[agentLocation]string{}
+		fullLive := !rawNames && !cachedLists(ctx) && len(only) == 0
+		partialLive := !rawNames && cachedLists(ctx) && len(only) == 0 && len(liveMachines) > 0
 		h.mu.Lock()
+		var names map[string]string
+		var located map[agentLocation]string
+		if fullLive {
+			names = map[string]string{}
+			located = map[agentLocation]string{}
+		} else if partialLive {
+			names = make(map[string]string, len(h.names))
+			for name, pane := range h.names {
+				if !liveMachines[machineOf(pane)] || h.nameRev[name] > startNameSeq {
+					names[name] = pane
+				}
+			}
+			located = make(map[agentLocation]string, len(h.located))
+			for loc, pane := range h.located {
+				if !liveMachines[loc.machine] || h.nameRev[loc.name] > startNameSeq {
+					located[loc] = pane
+				}
+			}
+		}
 		for i, it := range merged {
 			var a map[string]any
 			if json.Unmarshal(it, &a) != nil {
@@ -415,14 +438,15 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				a["name"] = name
 				merged[i], _ = json.Marshal(a)
 			}
-			if updateRoutes && name != "" && pane != "" && h.nameRev[name] <= startNameSeq {
+			if (fullLive || (partialLive && liveMachines[machineOf(pane)])) &&
+				name != "" && pane != "" && h.nameRev[name] <= startNameSeq {
 				names[name] = pane
 				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 					located[agentLocation{name, machineOf(pane), cwd}] = pane
 				}
 			}
 		}
-		if updateRoutes {
+		if fullLive {
 			for name, rev := range h.nameRev {
 				if rev > startNameSeq {
 					if pane := h.names[name]; pane != "" {
@@ -430,6 +454,8 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 					}
 				}
 			}
+			h.names, h.located = names, located
+		} else if partialLive {
 			h.names, h.located = names, located
 		}
 		h.mu.Unlock()

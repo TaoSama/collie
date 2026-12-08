@@ -177,6 +177,45 @@ func (sp *Super) isPendingStartingRecovery(name string) bool {
 	return sp.isPendingStartingRecoveryLocked(sp.st.Workers[name])
 }
 
+func (h *Herdr) hasCachedAgentList(machine string) bool {
+	if h == nil || machine == "" {
+		return false
+	}
+	mc, err := h.machine(machine)
+	if err != nil {
+		return false
+	}
+	_, ok := mc.snap.get("agent.list")
+	return ok
+}
+
+// liveTakenNames queries live raw herdr agent names on machine with an independent
+// timeout outside sp.mu so spawn name selection never depends on watch-cached lists.
+func (sp *Super) liveTakenNames(machine string) map[string]bool {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(withRawAgentNames(context.Background()), tickListWait)
+	defer cancel()
+	agents, _, err := sp.s.herdr.AgentsListed(ctx, machine)
+	if err != nil {
+		return nil
+	}
+	taken := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		if name := deref(a.Name); name != "" {
+			taken[name] = true
+		}
+	}
+	return taken
+}
+
+func (sp *Super) nameTakenLocked(n string, liveNames map[string]bool) bool {
+	w := sp.st.Workers[n]
+	return (w != nil && (!w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring)) ||
+		liveNames[n] || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
+}
+
 func cloneTimePtr(t *time.Time) *time.Time {
 	if t == nil {
 		return nil
