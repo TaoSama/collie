@@ -25,7 +25,7 @@ import (
 // say which computers run an older Collie. The release page's redirect
 // (…/releases/latest → …/tag/vX.Y.Z) needs no API token or rate limit.
 
-const repo = "TaoSama/collie"
+const repo = "TaoSama/duomu"
 
 var (
 	selfUpdateMu   sync.Mutex

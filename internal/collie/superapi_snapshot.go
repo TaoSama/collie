@@ -57,6 +57,7 @@ type superView struct {
 	Workers         []*Worker                   `json:"workers"`
 	OfflineReceipts []deliveryReceipt           `json:"offline_receipts,omitempty"`
 	LateReceipts    map[string]*deliveryReceipt `json:"late_receipts,omitempty"`
+	LateSummaries   map[string]*Entry           `json:"late_summaries,omitempty"`
 	Queued          int                         `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int    `json:"queued_router"`
@@ -86,6 +87,7 @@ type workerSummary struct {
 	Searchable bool       `json:"searchable,omitempty"`
 	PaneID     string     `json:"pane_id,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
+	BusySince  time.Time  `json:"busy_since,omitzero"`
 	Ended      bool       `json:"ended,omitempty"`
 	Session    string     `json:"session,omitempty"`
 	Alias      *string    `json:"alias,omitempty"`
@@ -97,7 +99,7 @@ func summarizeWorkers(list []*Worker) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
 			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
 		})
 	}
@@ -251,6 +253,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	v.Entries = sp.receiptEntriesLocked(es, machines, nil)
 	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
 	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
+	v.LateSummaries = sp.lateSummaryViewsLocked(time.Now(), machines)
 	v.Read = sp.mainRead
 	v.Pending = sp.pendingLocked(time.Now())
 	if v.Pending == nil {
@@ -274,12 +277,35 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	return v
 }
 
+func (sp *Super) workerActiveBusyLocked(w *Worker) bool {
+	if w == nil || w.Ended {
+		return false
+	}
+	if w.compacting {
+		return true
+	}
+	switch w.Status {
+	case "working", compacting, "starting":
+		return true
+	case "blocked":
+		return sp.workerAskQuietLocked(w)
+	default:
+		return false
+	}
+}
+
 func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
 	workers := []*Worker{}
 	for _, w := range sp.st.Workers {
 		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
 			cp := cloneWorker(w)
-			cp.quietAsk = !w.Ended && w.Status == "blocked" && sp.workerAskQuietLocked(w)
+			if !w.Ended && w.compacting {
+				cp.Status = compacting
+			}
+			cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
+			if !sp.workerActiveBusyLocked(w) {
+				cp.BusySince = time.Time{}
+			}
 			workers = append(workers, cp)
 		}
 	}

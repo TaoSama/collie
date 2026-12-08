@@ -54,7 +54,8 @@
         </div>
         <div class="receipt-banner" id="receipt-banner" hidden></div>
         <div class="cbox">
-          <div class="re-draft" id="re-draft" hidden><span class="re-who">Collie</span><span class="re-t"></span><button type="button" data-i18n-title="common.cancelQuote" data-i18n-aria="common.cancelQuote" title="取消引用" aria-label="取消引用">×</button></div>
+          <div class="topic-draft" id="super-topic-draft" hidden></div>
+          <div class="re-draft" id="re-draft" hidden><span class="re-who">Collie</span><span class="re-topic" id="re-draft-topic" hidden></span><span class="re-t"></span><button type="button" data-i18n-title="common.cancelQuote" data-i18n-aria="common.cancelQuote" title="取消引用" aria-label="取消引用">×</button></div>
           <div class="opt-link-bar" id="opt-link-bar" hidden>
             <button type="button" class="opt-link-target" id="opt-link-target" data-i18n-title="chat.optLinkJumpTitle" title="定位到正在回复的选项卡片">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>

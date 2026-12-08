@@ -133,7 +133,7 @@ done
     'LICENSE',
     'checksums.txt',
     '--repo',
-    'TaoSama/collie',
+    'TaoSama/duomu',
     '--title',
   ]);
   assert.equal(ghArgs[12], 'Duomu v2026.1208.15');

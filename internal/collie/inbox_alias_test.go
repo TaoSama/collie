@@ -202,6 +202,8 @@ func (n *fakeAliasNode) handle(method string, params map[string]any) (any, *Herd
 			}
 		}
 		return map[string]any{}, nil
+	case "agent.list":
+		return n.agentList(), nil
 	case "pane.get", "agent.get":
 		id, key := str("pane_id"), "pane"
 		if method == "agent.get" {
@@ -253,15 +255,6 @@ func (n *fakeAliasNode) liveMap() map[string]liveAgent {
 		}
 	}
 	return m
-}
-
-func (n *fakeAliasNode) lastTyped() string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if len(n.typed) == 0 {
-		return ""
-	}
-	return n.typed[len(n.typed)-1]
 }
 
 func TestConvAliasSwitchAndReuse(t *testing.T) {

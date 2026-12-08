@@ -11,7 +11,7 @@
 #     curl -fsSL https://collie.taoai.site/install.sh | sh -s -- hub [--url http://<本机内网 IP>:7788]
 #
 #   从源码安装（需要 Go 1.25+）：在仓库里运行这个脚本，会用本地源码编译，不下载：
-#     git clone https://github.com/TaoSama/collie.git ~/collie && cd ~/collie
+#     git clone https://github.com/TaoSama/duomu.git ~/duomu && cd ~/duomu
 #     sh docs/install.sh [hub | node …]
 #
 # 环境变量：COLLIE_BIN_DIR（默认 ~/.local/bin）、COLLIE_BINARY（直接安装这个现成的文件）、
@@ -20,7 +20,7 @@
 # COLLIE_NO_OPEN（设为 1 不在 macOS 桌面自动打开浏览器）。
 set -eu
 
-REPO=TaoSama/collie
+REPO=TaoSama/duomu
 VERSION=${COLLIE_VERSION:-latest}
 BIN_DIR=${COLLIE_BIN_DIR:-$HOME/.local/bin}
 BIN=$BIN_DIR/collie

@@ -36,7 +36,10 @@ collieApp.register(function* (shared) {
     }
   };
   const superDraft = () => (0, shared.$)("#super-composer")._selectDraft();
-  const drawReply = (draft) => drawDraftQuote((0, shared.$)("#re-draft"), draft);
+  const drawReply = (draft) => {
+    drawDraftQuote((0, shared.$)("#re-draft"), draft);
+    if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic(draft);
+  };
   const drawPaneReply = (draft) => drawDraftQuote((0, shared.$)("#pane-re-draft"), draft);
   const drawExtReply = (draft) => drawDraftQuote((0, shared.$)("#x-re-draft"), draft);
   const drawRunReply = (draft) => drawDraftQuote((0, shared.$)("#run-re-draft"), draft);
@@ -62,7 +65,7 @@ collieApp.register(function* (shared) {
   const setComposerReply = (formSel, boxSel, inputSel, q) => {
     if (q && formSel === "#run-composer" && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("run")) shared.optCompose.unlink("quote");
     const draft = (0, shared.$)(formSel)._selectDraft();
-    draft.reply = q ? { entry: q.entry || "", who: q.who || (globalThis.CollieI18n?.t("chat.otherParty") ?? "对方"), text: q.text } : null;
+    draft.reply = q ? { entry: q.entry || "", who: q.who || (globalThis.CollieI18n?.t("chat.otherParty") ?? "对方"), text: q.text, ...(q.topic ? { topic: q.topic } : {}) } : null;
     drawDraftQuote((0, shared.$)(boxSel), draft);
     (0, shared.$)(formSel)._saveDraft();
     if (q) focusComposerInput((0, shared.$)(inputSel));
@@ -90,6 +93,11 @@ collieApp.register(function* (shared) {
     const e = entries.find((x) => x.id === b.dataset.re) || readerList.find((x) => x.id === b.dataset.re);
     if (!e) return;
     const topic = resolveReplyTopic(e, entries, inReader);
+    if (inReader && !(0, shared.$)("#run-composer")?.hidden) {
+      const who = e.who || (e.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie");
+      setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e.id || "", who, text: e.text, ...(topic ? { topic } : {}) });
+      return;
+    }
     if (inReader) dismissNarrowReader();
     setReply(topic && !e.topic ? { ...e, topic } : e);
   });
@@ -113,11 +121,11 @@ collieApp.register(function* (shared) {
       const text = e ? e.text : extractMsgText(msgEl);
       if (!text.trim()) return null;
       if (th.id === "run-thread") {
+        const readerList = typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : [];
+        const src = e || (id && readerList.find((x) => x.id === id)) || null;
         if ((0, shared.$)("#run-composer")?.hidden) {
           const readerName = typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "";
           if (!readerName) return null;
-          const readerList = typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : [];
-          const src = e || (id && readerList.find((x) => x.id === id)) || null;
           const topic = resolveReplyTopic(src, entries, true);
           return {
             input: (0, shared.$)("#super-input"),
@@ -127,7 +135,8 @@ collieApp.register(function* (shared) {
             },
           };
         }
-        return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e?.id || "", who, text }) };
+        const topic = resolveReplyTopic(src, entries, true);
+        return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: src?.id || id, who, text: src ? src.text : text, ...(topic ? { topic } : {}) }) };
       }
       const topic = resolveReplyTopic(e, entries, false);
       return { input: (0, shared.$)("#super-input"), apply: () => setReply({ id: e?.id || "", who, text, ...(topic ? { topic } : {}) }) };
@@ -214,7 +223,7 @@ collieApp.register(function* (shared) {
   }, true);
 
   function receiptSession(e) {
-    const r = e.receipt;
+    const r = collieDeliveryReceipts.active?.(e)?.r || e.receipt;
     if (!r) return "";
     const target = r.target || shared.ROUTER;
     const pane = r.pane_id || (0, shared.paneOf)(target);
@@ -230,8 +239,9 @@ collieApp.register(function* (shared) {
   });
   const receiptActions = new Set();
   function receiptDetailSignature(entry) {
-    const r = entry.receipt;
-    return `${r.state}:${!!r.submitted}:${!!r.confirmed}:${!!r.retry}:${silentAck(entry)}`;
+    const r = collieDeliveryReceipts.active?.(entry)?.r || entry.receipt;
+    const items = (entry.failed_items || []).map((it) => `${it.trigger_id}:${it.receipt?.state || ""}:${!!it.receipt?.retry}`).join(",");
+    return `${!!entry.removed}:${entry.trigger_id || ""}:${entry.text || ""}:${r?.state}:${!!r?.submitted}:${!!r?.confirmed}:${!!r?.retry}:${silentAck(entry)}:${items}`;
   }
   function showReceiptDetail(entry) {
     receiptDialog.dataset.entry = entry.id || entry.client_id;
@@ -242,12 +252,16 @@ collieApp.register(function* (shared) {
     if (!receiptDialog.open) return;
     const id = receiptDialog.dataset.entry;
     const entry = entries.find((e) => e.id === id || e.client_id === id);
+    if (entry && (entry.removed || entry.receipt?.state === "removed")) {
+      receiptDialog.close?.();
+      return;
+    }
     if (entry?.receipt && receiptDetailSignature(entry) !== receiptDialog.dataset.signature) showReceiptDetail(entry);
   }
   async function onReceiptAction(ev) {
     const b = ev.target.closest("[data-receipt-action]");
     if (!b) return;
-    const { receiptAction: action, receiptId: id } = b.dataset;
+    const { receiptAction: action, receiptId: id, receiptTrigger: triggerId = "" } = b.dataset;
     const entry = id && (0, shared.chatEntries)().find((e) => (e.id || e.client_id) === id);
     if (action === "detail" && entry) {
       showReceiptDetail(entry);
@@ -261,8 +275,9 @@ collieApp.register(function* (shared) {
       }
       return;
     }
-    if (!entry && action !== "cancel-all" || receiptActions.has(id)) return;
-    receiptActions.add(id);
+    const actionKey = triggerId ? `${id}:${triggerId}` : id;
+    if (!entry && action !== "cancel-all" || receiptActions.has(actionKey)) return;
+    receiptActions.add(actionKey);
     b.disabled = true;
     try {
       if (entry && !entry.id) {
@@ -272,7 +287,9 @@ collieApp.register(function* (shared) {
         (0, shared.renderSuper)();
       } else {
         const ids = action === "cancel-all" ? shared.sup.offline_receipts.map((r) => r.entry_id) : [id];
-        const res = await (0, shared.api)("/api/super/receipts", { body: { action: action === "cancel-all" ? "cancel" : action, ids } });
+        const body = { action: action === "cancel-all" ? "cancel" : action, ids };
+        if (triggerId && (action === "retry" || action === "resend")) body.trigger_id = triggerId;
+        const res = await (0, shared.api)("/api/super/receipts", { body });
         const changed = new Map((res.receipts || []).map((r) => [r.entry_id, r]));
         (0, shared.updateHistoricalEntries)((e) => {
           const receipt = changed.get(e.id);
@@ -288,11 +305,11 @@ collieApp.register(function* (shared) {
       (0, shared.toast)(err.message, "attn");
     } finally {
       b.disabled = false;
-      receiptActions.delete(id);
+      receiptActions.delete(actionKey);
     }
   }
-  for (const parent of [(0, shared.$)("#super-thread"), (0, shared.$)("#receipt-banner"), receiptDialog]) {
-    parent.addEventListener("click", onReceiptAction);
+  for (const parent of [(0, shared.$)("#super-thread"), (0, shared.$)("#run-thread"), (0, shared.$)("#receipt-banner"), receiptDialog]) {
+    parent?.addEventListener("click", onReceiptAction);
   }
   receiptDialog.addEventListener("click", (ev) => { if (ev.target === receiptDialog) receiptDialog.close(); });
 
