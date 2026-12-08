@@ -111,6 +111,15 @@
 .hs-sec-h .hs-chev, .hs-fold-row .hs-chev { width: 13px; height: 13px; flex: none; color: var(--t-icon); transition: transform .15s; stroke: currentColor; stroke-width: calc(1.8 * var(--stroke)); fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .hs-sec-h.is-toggle.is-collapsed .hs-chev { transform: rotate(-90deg); }
 .hs-sec-m { flex: none; font-size: var(--fs-tiny); font-weight: var(--fw-normal); color: var(--t-meta); text-transform: none; letter-spacing: normal; font-variant-numeric: tabular-nums; }
+.hs-sec-link {
+  display: inline-flex; align-items: center; gap: 2px; flex: none; padding: 2px 6px; margin: -2px -6px -2px 0;
+  border: 0; border-radius: calc(6px * var(--round)); background: transparent; cursor: pointer;
+  font-size: var(--fs-tiny); font-weight: var(--fw-medium); color: var(--info);
+  text-transform: none; letter-spacing: normal; transition: background .12s, color .12s;
+}
+.hs-sec-link svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: calc(1.8 * var(--stroke)); fill: none; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .hs-sec-link:hover { background: color-mix(in srgb, var(--info) 10%, transparent); } }
+.hs-sec-link:focus-visible { outline: 2px solid var(--fg-3); outline-offset: 2px; }
 .hs-sec-sub { margin: -2px 0 6px; font-size: var(--fs-tiny); color: var(--t-desc); line-height: var(--lh-ui); }
 .hs-chips.seg { flex: none; text-transform: none; letter-spacing: normal; }
 .hs-chips.seg .hs-chip { gap: 4px; cursor: pointer; }
@@ -223,9 +232,11 @@
   .hs-meters .hs-bar { width: 42px; }
   .hs-meters .hs-isub { flex: 1 1 auto; white-space: normal; text-align: right; }
   .hs-row-top { flex-wrap: wrap; row-gap: 4px; }
+  .hs-sec-link { min-height: 44px; padding: 0 10px; margin: -8px -10px -8px 0; font-size: var(--fs-small); }
 }
 @media (pointer: coarse) {
   .hs-sec-h.is-toggle, .hs-fold-row { min-height: 40px; }
+  .hs-sec-link { min-height: 44px; padding: 0 10px; }
   .hs-ref, .hs-close { width: 40px; height: 40px; }
 }
 @media (max-width: 760px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {

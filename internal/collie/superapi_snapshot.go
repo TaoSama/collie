@@ -309,7 +309,12 @@ func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
 			workers = append(workers, cp)
 		}
 	}
-	sort.Slice(workers, func(i, j int) bool { return workers[i].CreatedAt.After(workers[j].CreatedAt) })
+	sort.Slice(workers, func(i, j int) bool {
+		if !workers[i].CreatedAt.Equal(workers[j].CreatedAt) {
+			return workers[i].CreatedAt.After(workers[j].CreatedAt)
+		}
+		return workers[i].Name < workers[j].Name
+	})
 	return workers
 }
 

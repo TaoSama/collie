@@ -16,6 +16,7 @@ func (s *Server) pushRoutes(mux *http.ServeMux) {
 	api("POST /api/push/subscribe", s.pushSubscribe)
 	api("POST /api/push/unsubscribe", s.pushUnsubscribe)
 	api("POST /api/push/test", s.pushTest)
+	s.apnsRoutes(mux)
 }
 
 // pushDevice is the paired browser a request comes from ("" for the master token).

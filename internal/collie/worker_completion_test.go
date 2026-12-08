@@ -83,7 +83,7 @@ type completionReadConn struct {
 }
 
 func (c *completionReadConn) Write(data []byte) (int, error) {
-	if bytes.Contains(data, []byte(`"source":"recent"`)) {
+	if bytes.Contains(data, []byte(`"source":"recent_unwrapped"`)) {
 		close(c.entered)
 		<-c.release
 	}

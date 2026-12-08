@@ -184,14 +184,19 @@ collieApp.register(function* (shared) {
   });
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
-  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles) => {
+  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes) => {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
     const re = owner.reply;
     owner.reply = null;
     shared.drawReply(owner);
     try {
       const activeTopic = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
-      await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: activeTopic, clearCrossTopic: true });
+      const sent = await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: activeTopic, clearCrossTopic: true });
+      if (hasPastes && sent?.receipt?.state === "failed" && re) {
+        owner.reply ||= re;
+        if ((0, shared.superDraft)() === owner) shared.drawReply(owner);
+      }
+      return sent;
     } catch (err) {
       owner.reply ||= re;
       if ((0, shared.superDraft)() === owner) shared.drawReply(owner);

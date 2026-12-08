@@ -50,6 +50,7 @@ CREATE INDEX IF NOT EXISTS entries_conv_n ON entries(n)
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS apns_tokens (id TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ext_convs  (id TEXT PRIMARY KEY, ext TEXT NOT NULL, last_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ext_msgs   (conv TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (conv, id));
 CREATE TABLE IF NOT EXISTS lark_doc_floors (
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS pane_seen (
     done_since INTEGER NOT NULL DEFAULT 0,
     seen INTEGER NOT NULL DEFAULT 0,
     seen_at INTEGER NOT NULL DEFAULT 0,
+    first_seen_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS search_docs (
@@ -129,6 +131,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migratePaneSeen(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := migrateSearchDocsRowID(db); err != nil {
 		db.Close()
 		return nil, err
@@ -138,6 +144,19 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func migratePaneSeen(db *sql.DB) error {
+	var has int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('pane_seen') WHERE name='first_seen_at'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		if _, err := db.Exec(`ALTER TABLE pane_seen ADD COLUMN first_seen_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func tableHasColumn(db *sql.DB, table, col string) (bool, error) {

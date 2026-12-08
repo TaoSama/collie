@@ -113,6 +113,7 @@ func serve() {
 	sup.wb.ext = srv.ext
 	sup.wb.refreshIndex()
 	srv.auths = newAuth(sup.db, *token)
+	srv.auths.onRevoke = srv.revokeDevice
 	srv.wbDomain, srv.wbGate = strings.ToLower(strings.Trim(*wbDomain, ". ")), newWBGate()
 	loadAgentNames(sup.db, srv.herdr)
 	loadAgentRuns(sup.db, srv.herdr)
@@ -135,6 +136,18 @@ func serve() {
 	go srv.watchEndings(ctx)
 	go srv.watchAutoArchive(ctx)
 	srv.sysmon = startSysmon(ctx, home)
+	if mh, err := startMetricsHub(ctx, srv, dir); err != nil {
+		log.Printf("metrics: open %s: %v", filepath.Join(dir, metricsDBFilename), err)
+	} else {
+		srv.metrics = mh
+		defer mh.Close()
+	}
+	if uh, err := startUsageHub(ctx, srv, dir); err != nil {
+		log.Printf("usage: open %s: %v", filepath.Join(dir, usageDBFilename), err)
+	} else {
+		srv.usage = uh
+		defer uh.Close()
+	}
 
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -156,10 +169,20 @@ func (s *Server) setSuper(sup *Super) {
 	s.sup = sup
 	if sup != nil {
 		s.seen.attachDB(sup.db)
+		if sup.apns != nil {
+			sup.apns.authCheck = s.deviceActive
+		}
 	}
 	s.herdr.onChange = func() {
 		sup.noteRecoveryTopologyChange()
 	}
+}
+
+func (s *Server) deviceActive(id, hash string) bool {
+	if s == nil || s.auths == nil || id == "" {
+		return true
+	}
+	return s.auths.hasDevice(id, hash)
 }
 
 func envOr(k, def string) string {

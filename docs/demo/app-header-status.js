@@ -354,6 +354,35 @@ collieApp.register(function* (shared) {
   document.addEventListener("click", (e) => {
     const closeBtn = e.target.closest("[data-hs-close]");
     if (closeBtn) { e.stopPropagation(); closeHeaderStatus({ restoreFocus: true }); return; }
+    const hrefBtn = e.target.closest("[data-hs-href]");
+    if (hrefBtn) {
+      e.stopPropagation();
+      const href = hrefBtn.dataset.hsHref || "";
+      if (!href.startsWith("#/")) return;
+      clearHeaderStatusTimers();
+      hdrStatus.pendingFocusId = "";
+      hdrStatus.openId = "";
+      hdrStatus.pinnedId = "";
+      renderHeaderStatus();
+      const fromDrawer = href === "#/devices/stats" || href.startsWith("#/devices/stats?");
+      shared.statsFromDrawer = fromDrawer;
+      if (history.state?.hs && shared.navCur === hsIdx) {
+        hsShut = -1;
+        const st = { ...(history.state || {}) };
+        delete st.hs;
+        if (fromDrawer) st.fromDrawer = true;
+        history.replaceState(st, "", href);
+        (0, shared.route)();
+      } else {
+        if (history.state?.hs) {
+          hsShut = hsIdx;
+          history.replaceState({ ...history.state, hs: undefined }, "");
+        }
+        if (location.hash === href) (0, shared.route)();
+        else location.hash = href;
+      }
+      return;
+    }
     const refBtn = e.target.closest("[data-hs-refresh]");
     if (refBtn) { e.stopPropagation(); fetchHeaderStatus({ fresh: true }); return; }
     const secBtn = e.target.closest("[data-hs-sec]");

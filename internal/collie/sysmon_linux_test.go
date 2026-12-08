@@ -89,6 +89,42 @@ func TestLinuxProbe(t *testing.T) {
 	}
 }
 
+func TestLinuxProbeTopMem(t *testing.T) {
+	root := t.TempDir()
+	writeProc(t, root, map[string]string{
+		"proc/10/statm":  "100 0 0 0 0 0 0\n", // kernel thread (0 RSS pages) -> skipped
+		"proc/10/comm":   "kworker\n",
+		"proc/101/statm": "5000 300 0 0 0 0 0\n",
+		"proc/101/comm":  "node\n",
+		"proc/102/statm": "9000 1200 0 0 0 0 0\n",
+		"proc/102/comm":  "chromium\n",
+		"proc/103/statm": "4000 600 0 0 0 0 0\n",
+		"proc/103/comm":  "agy\n",
+		"proc/104/statm": "4000 600 0 0 0 0 0\n",
+		"proc/104/comm":  "agy-tie\n",
+		"proc/105/statm": "1000 100 0 0 0 0 0\n",
+		"proc/105/comm":  "zsh\n",
+		"proc/106/statm": "2000 450 0 0 0 0 0\n",
+		"proc/106/comm":  "compile\n",
+		"proc/107/statm": "800 50 0 0 0 0 0\n",
+		"proc/107/comm":  "small\n",
+	})
+	p := &linuxProbe{root: root, page: 4096}
+	got := p.topMem(5)
+	if len(got) != 5 {
+		t.Fatalf("len = %d, want 5: %+v", len(got), got)
+	}
+	wantPIDs := []int{102, 103, 104, 106, 101}
+	for i, pid := range wantPIDs {
+		if got[i].PID != pid {
+			t.Fatalf("idx %d: got %+v, want pid %d", i, got[i], pid)
+		}
+	}
+	if got[0].Name != "chromium" || got[0].RSS != 1200*4096 {
+		t.Fatalf("top[0] = %+v", got[0])
+	}
+}
+
 func TestUnescapeMount(t *testing.T) {
 	if got := unescapeMount(`/mnt/my\040disk`); got != "/mnt/my disk" {
 		t.Fatalf("got %q", got)

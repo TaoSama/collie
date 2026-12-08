@@ -87,10 +87,12 @@
       <header class="d-head">
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title"><div class="d-name" data-i18n="dev.title">设备</div><div class="d-meta muted" data-i18n="dev.subtitle">这台 hub 管着哪些电脑，谁能连进来</div></div>
+        <button type="button" class="d-return-btn" id="stats-return-chat" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span data-i18n="dev.returnChat">返回对话</span></button>
       </header>
       <div class="tabs" id="dev-tabs">
         <button data-tab="connect" data-i18n="dev.tabConnect">连接</button>
         <button data-tab="machines" data-i18n="dev.tabMachines">电脑</button>
+        <button data-tab="stats" data-i18n="dev.tabStats">统计</button>
       </div>
       <div class="auto-body" id="devices-body"></div>
     </section>`);

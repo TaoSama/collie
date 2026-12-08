@@ -30,6 +30,9 @@ collieApp.register(function* (shared) {
     get workerStatus() { return workerStatus; },
     get workingStatus() { return workingStatus; },
     get workerBusy() { return workerBusy; },
+    get crewTier() { return crewTier; },
+    get sortCrewWorkers() { return sortCrewWorkers; },
+    get crewStripHTML() { return crewStripHTML; },
     get activeWorkerSummary() { return activeWorkerSummary; },
     get find() { return find; },
     get autoName() { return autoName; },
@@ -254,6 +257,45 @@ collieApp.register(function* (shared) {
   };
   const workingStatus = (status) => ["working", "compacting", "starting", "waiting"].includes(status);
   const workerBusy = (w) => !w.ended && workingStatus(workerStatus(w));
+  const cmpCrewLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const crewTimeDesc = (a, b) => {
+    if (globalThis.collieTime?.compareExact) return globalThis.collieTime.compareExact(b, a);
+    const ta = Date.parse(a || "") || 0, tb = Date.parse(b || "") || 0;
+    return tb - ta;
+  };
+  function crewTier(status) {
+    if (status === "blocked" || status === "error") return 0;
+    if (workingStatus(status) || status === "retrying") return 1;
+    return 2;
+  }
+  function sortCrewWorkers(active) {
+    return [...(active || [])].sort((a, b) => {
+      const ta = crewTier(workerStatus(a)), tb = crewTier(workerStatus(b));
+      if (ta !== tb) return ta - tb;
+      const tc = crewTimeDesc(a.created_at, b.created_at);
+      if (tc !== 0) return tc;
+      return cmpCrewLex(String(a.name || ""), String(b.name || ""));
+    });
+  }
+  function crewStripHTML(active) {
+    const sorted = sortCrewWorkers(active);
+    let prevTier = -1;
+    return sorted.map((w, i) => {
+      const pane = liveWorkerPane(w);
+      const paneId = pane?.pane_id || "";
+      const status = workerStatus(w, pane);
+      const tier = crewTier(status);
+      const tierChanged = i > 0 && tier !== prevTier;
+      prevTier = tier;
+      const tierCls = status === "blocked" ? " tier-attn" : status === "error" ? " tier-error" : tier === 2 ? " tier-rest" : "";
+      const gapCls = tierChanged ? " tier-gap" : "";
+      const label = workerLabel(w);
+      const stTitle = shared.STATUS_LABEL[status] || "";
+      const chipTitle = stTitle ? `${label} · ${stTitle}` : label;
+      const tagText = recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
+      return `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
+    }).join("");
+  }
   function activeWorkerSummary(active) {
     const running = active.filter(workerBusy).length;
     return running ? (globalThis.CollieI18n?.t("collie.workersRunning", { n: running }) ?? `${running} 个 Agent 在跑`)

@@ -46,6 +46,12 @@ collieApp.register(function* (shared) {
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
     const listing = deviceList();
     const code = tab === "connect" ? browserCode() : null;
+    if (tab === "machines" && Date.now() - shared.sysmAt > 9000 && document.visibilityState !== "hidden" && typeof shared.pollSummary === "function") {
+      void (0, shared.pollSummary)(() => (shared.lastDevices
+        ? ["", ...shared.lastDevices.devices.filter((d) => d.kind === "machine" && d.online).map((d) => d.id)]
+        : null));
+    }
+    if (tab === "machines" || tab === "stats") shared.maybeLoadStats?.(tab);
     const current = () => seq === devSeq && shared.view === "devices" && shared.devTab === tab;
     let r;
     try {
@@ -57,7 +63,11 @@ collieApp.register(function* (shared) {
     if (!current()) return;
     shared.lastDevices = r;
     lastDevicesAt = Date.now();
-    if (tab === "machines" && Date.now() - shared.sysmAt > 9000) (0, shared.pollSysmon)(["", ...r.devices.filter((d) => d.kind === "machine" && d.online).map((d) => d.id)]);
+    if (tab === "machines" && Date.now() - shared.sysmAt > 9000 && document.visibilityState !== "hidden") {
+      const onlineIds = ["", ...r.devices.filter((d) => d.kind === "machine" && d.online).map((d) => d.id)];
+      if (typeof shared.pollSummary === "function") void (0, shared.pollSummary)(onlineIds);
+      else (0, shared.pollSysmon)(onlineIds);
+    }
     const draw = () => {
       if (!current()) return;
       const keepOpen = (shared.pickOpen && shared.pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
@@ -118,6 +128,10 @@ collieApp.register(function* (shared) {
     if (!b) return;
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); (0, shared.toast)(globalThis.CollieI18n?.t("common.copied") ?? "已复制"); }
+      else if (b.dataset.gotoStats !== undefined) {
+        shared.statsFromDrawer = false;
+        location.hash = "#/devices/stats";
+      }
       else if (b.id === "retry-browser-code") { browserCodeError = false; await loadDevices(); }
       else if (b.dataset.machineDetail !== undefined) await (0, shared.openMachineDetail)(b.dataset.machineDetail, b.dataset.machineOpenTab);
       else if (b.dataset.machineBack !== undefined) {
@@ -177,6 +191,7 @@ collieApp.register(function* (shared) {
         }))) return;
         await (0, shared.api)(`/api/devices/${encodeURIComponent(b.dataset.delDev)}/delete`, { body: {} });
         shared.machineDisk.forget(b.dataset.delDev);
+        shared.machineMonitor?.forget?.(b.dataset.delDev);
         shared.diagnosticStates.delete(b.dataset.delDev);
         loadDevices();
       }

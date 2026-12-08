@@ -137,14 +137,13 @@ func TestSeenPanesPersistenceAcrossRestartAndReconnect(t *testing.T) {
 	}
 
 	// 7. w1:p1 completes round 3 while hub was down (completion_seq jumps 2 -> 3 without observed working):
-	// MUST recognize new round and write new done_since.
+	// MUST recognize new unread round on baseline pass without stamping hub restart clock as done_since.
 	sp.mark("w1:p1")
 	now = now.Add(8 * time.Minute)
 	sp = newSP()
-	tLocalRound3 := now
 	st, ds = sp.observe("w1:p1", "done", seenRound{Session: "s-local", CompletionSeq: 3, HasAgent: true})
-	if st != "done" || !ds.Equal(tLocalRound3) {
-		t.Fatalf("offline round 3 completion: got (%q, %v), want (done, %v)", st, ds, tLocalRound3)
+	if st != "done" || !ds.IsZero() {
+		t.Fatalf("offline round 3 completion: got (%q, %v), want (done, zero)", st, ds)
 	}
 }
 
