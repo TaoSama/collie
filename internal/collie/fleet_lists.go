@@ -295,6 +295,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 	ok := 0
 	byMachine := map[string][]json.RawMessage{}
 	liveMachines := map[string]bool{}
+	cachedMachines := map[string]bool{}
 	timedOut := map[string]bool{}
 	sampledAt := map[string]time.Time{}
 	sampleVer := map[string]listVersion{}
@@ -311,7 +312,9 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		}
 		ok++
 		byMachine[r.id] = r.items
-		if !r.cached {
+		if r.cached {
+			cachedMachines[r.id] = true
+		} else {
 			liveMachines[r.id] = true
 		}
 		sampledAt[r.id] = r.sampledAt
@@ -330,8 +333,8 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 	}
 	if method == "agent.list" {
 		rawNames := rawAgentNames(ctx)
-		fullLive := !rawNames && !cachedLists(ctx) && len(only) == 0
-		partialLive := !rawNames && cachedLists(ctx) && len(only) == 0 && len(liveMachines) > 0
+		fullLive := !rawNames && len(only) == 0 && len(cachedMachines) == 0
+		partialLive := !rawNames && len(only) == 0 && len(cachedMachines) > 0 && len(liveMachines) > 0
 		h.applyAgentListRoutes(merged, rawNames, fullLive, partialLive, liveMachines, startNameSeq)
 	}
 	if method == "pane.list" {

@@ -177,25 +177,70 @@ func (sp *Super) isPendingStartingRecovery(name string) bool {
 	return sp.isPendingStartingRecoveryLocked(sp.st.Workers[name])
 }
 
-// liveTakenNames queries live raw herdr agent names on machine with an independent
-// timeout outside sp.mu so spawn name selection never depends on watch-cached lists.
+const maxLiveTakenNameProbes = 2
+
+func (sp *Super) acquireLiveNameProbe(machine string) chan struct{} {
+	sp.mu.Lock()
+	if sp.liveNameProbes == nil {
+		sp.liveNameProbes = map[string]chan struct{}{}
+	}
+	slot := sp.liveNameProbes[machine]
+	if slot == nil {
+		slot = make(chan struct{}, maxLiveTakenNameProbes)
+		sp.liveNameProbes[machine] = slot
+	}
+	sp.mu.Unlock()
+	select {
+	case slot <- struct{}{}:
+		return slot
+	default:
+		return nil
+	}
+}
+
+// liveTakenNames queries live raw herdr agent names on machine under a single
+// cancellable timeout outside sp.mu covering stream open, header write, RPC,
+// and teardown while capping unexited probes per machine.
 func (sp *Super) liveTakenNames(machine string) map[string]bool {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(withRawAgentNames(context.Background()), tickListWait)
-	defer cancel()
-	agents, _, err := sp.s.herdr.AgentsListed(ctx, machine)
-	if err != nil {
+	slot := sp.acquireLiveNameProbe(machine)
+	if slot == nil {
 		return nil
 	}
-	taken := make(map[string]bool, len(agents))
-	for _, a := range agents {
-		if name := deref(a.Name); name != "" {
-			taken[name] = true
+	ctx, cancel := context.WithTimeout(withRawAgentNames(context.Background()), tickListWait)
+	done := make(chan map[string]bool, 1)
+	go func() {
+		defer func() {
+			cancel()
+			<-slot
+		}()
+		agents, _, err := sp.s.herdr.AgentsListed(ctx, machine)
+		if err != nil {
+			done <- nil
+			return
 		}
+		taken := make(map[string]bool, len(agents))
+		for _, a := range agents {
+			if name := deref(a.Name); name != "" {
+				taken[name] = true
+			}
+		}
+		done <- taken
+	}()
+	select {
+	case taken := <-done:
+		return taken
+	case <-ctx.Done():
+		return nil
 	}
-	return taken
+}
+
+func (sp *Super) settings() Settings {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.st.Settings
 }
 
 // spawnLiveTakenNames queries live raw herdr agent names for remote machines

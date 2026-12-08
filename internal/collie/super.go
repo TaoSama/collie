@@ -84,6 +84,7 @@ type Super struct {
 	workerSpawnCancels      map[string]workerSpawnHandle
 	startingRecoveryPending bool
 	startingRecovery        startingRecoveryState
+	liveNameProbes          map[string]chan struct{}
 	pinnedCache             map[string]*Entry    // older pinned entries resolved from SQLite
 	heldCache               map[string]*Entry    // held pending entries, likewise
 	topicChatAt             map[string]time.Time // latest real chat time per topic, independent of memory trim
@@ -477,12 +478,6 @@ func stableBin(exe, dir string) string {
 		return exe
 	}
 	return dst
-}
-
-func (sp *Super) settings() Settings {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.st.Settings
 }
 
 // collieAllow is the Claude Code permission rule set for calling the collie

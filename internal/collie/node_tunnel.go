@@ -48,17 +48,65 @@ func nodeTunnelConfig() *yamux.Config {
 	return cfg
 }
 
+const maxNodeStreamOpens = 4
+
 // streamDialer opens a fresh multiplexed stream for one purpose on a node.
+// When ctx can be cancelled, opening and writing the stream-kind header share
+// ctx's budget, unexited opens are bounded, and late streams are closed.
 func streamDialer(open func() (net.Conn, error), kind string) func(ctx context.Context) (net.Conn, error) {
+	header := []byte(kind + "\n")
+	sem := make(chan struct{}, maxNodeStreamOpens)
 	return func(ctx context.Context) (net.Conn, error) {
-		c, err := open()
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if _, err := c.Write([]byte(kind + "\n")); err != nil {
-			c.Close()
-			return nil, err
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		return c, nil
+		openAndWrite := func() (net.Conn, error) {
+			c, err := open()
+			if err != nil {
+				return nil, err
+			}
+			if dl, ok := ctx.Deadline(); ok {
+				_ = c.SetWriteDeadline(dl)
+			}
+			if _, err := c.Write(header); err != nil {
+				c.Close()
+				return nil, err
+			}
+			if _, ok := ctx.Deadline(); ok {
+				_ = c.SetWriteDeadline(time.Time{})
+			}
+			return c, nil
+		}
+		if ctx.Done() == nil {
+			defer func() { <-sem }()
+			return openAndWrite()
+		}
+		type result struct {
+			c   net.Conn
+			err error
+		}
+		ch := make(chan result)
+		go func() {
+			defer func() { <-sem }()
+			c, err := openAndWrite()
+			select {
+			case ch <- result{c: c, err: err}:
+			case <-ctx.Done():
+				if c != nil {
+					c.Close()
+				}
+			}
+		}()
+		select {
+		case r := <-ch:
+			return r.c, r.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }

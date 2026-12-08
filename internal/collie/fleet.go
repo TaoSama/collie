@@ -123,15 +123,6 @@ func (h *Herdr) Remember(pane, name string) {
 	h.mu.Unlock()
 }
 
-// forgetLiveName lets a closed worker reuse its name before the next list.
-func (h *Herdr) forgetLiveName(pane, name string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.names[name] == pane {
-		delete(h.names, name)
-	}
-}
-
 // LoadRuns restores the recorded launch models and sets how to persist them.
 func (h *Herdr) LoadRuns(m map[string][2]string, save func(map[string][2]string)) {
 	h.mu.Lock()
@@ -431,15 +422,6 @@ func (h *Herdr) namedFor(pane string) string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.named[pane]
-}
-
-// hasName: some agent has name, as of the last agent.list (the tick lists
-// every couple of seconds).
-func (h *Herdr) hasName(name string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	_, ok := h.names[name]
-	return ok
 }
 
 func (h *Herdr) listedPaneOfName(name string) string {
