@@ -13,7 +13,7 @@ final class APNsSyncManager: ObservableObject {
     @Published private(set) var status: APNsSyncStatus = .idle
 
     private let coordinator = APNsSyncCoordinator()
-    private var confirmedNoActiveActivity: Bool = false
+    private var pendingNoActiveSessionID: Int?
 
     func updateDeviceToken(_ tokenHex: String) {
         let normalized = tokenHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -36,7 +36,7 @@ final class APNsSyncManager: ObservableObject {
         let normalizedId = (cleanId?.isEmpty == true) ? nil : cleanId
 
         if normalizedToken != nil {
-            confirmedNoActiveActivity = false
+            pendingNoActiveSessionID = nil
         }
         guard normalizedToken != activityUpdateTokenHex || normalizedId != activeActivityId else { return }
         activityUpdateTokenHex = normalizedToken
@@ -44,14 +44,15 @@ final class APNsSyncManager: ObservableObject {
         Task { _ = await coordinator.updateActivityUpdateToken(normalizedToken, activityId: normalizedId) }
     }
 
-    func markNoActiveLiveActivity() {
+    func markNoActiveLiveActivity(forSessionID sessionID: Int) {
         activityUpdateTokenHex = nil
         activeActivityId = nil
-        confirmedNoActiveActivity = true
-        Task { await coordinator.markNoActiveLiveActivity() }
+        pendingNoActiveSessionID = sessionID
+        Task { await coordinator.markNoActiveLiveActivity(forSessionID: sessionID) }
     }
 
     func activateSession(_ sessionID: Int) async {
+        pendingNoActiveSessionID = nil
         await coordinator.activateSession(sessionID)
         let state = await coordinator.currentState()
         apply(state)
@@ -66,15 +67,16 @@ final class APNsSyncManager: ObservableObject {
         privacyLockscreen: Bool,
         force: Bool = false
     ) async {
-        // Ensure latest local tokens & explicit activity-absence state are applied in coordinator.
+        // Ensure latest local tokens & pending activity-absence state are applied in coordinator.
         if let deviceTokenHex {
             _ = await coordinator.updateDeviceToken(deviceTokenHex)
         }
         if let pushToStartTokenHex {
             _ = await coordinator.updatePushToStartToken(pushToStartTokenHex)
         }
-        if confirmedNoActiveActivity && activityUpdateTokenHex == nil {
-            await coordinator.markNoActiveLiveActivity()
+        if pendingNoActiveSessionID == sessionID && activityUpdateTokenHex == nil {
+            pendingNoActiveSessionID = nil
+            await coordinator.markNoActiveLiveActivity(forSessionID: sessionID)
         } else if let activityUpdateTokenHex {
             _ = await coordinator.updateActivityUpdateToken(activityUpdateTokenHex, activityId: activeActivityId)
         }
@@ -91,9 +93,6 @@ final class APNsSyncManager: ObservableObject {
             preferences: prefs,
             force: force
         )
-        if case .registered = state.status, state.activityUpdateTokenHex == nil {
-            confirmedNoActiveActivity = false
-        }
         apply(state)
     }
 
@@ -104,7 +103,7 @@ final class APNsSyncManager: ObservableObject {
     ) async {
         activityUpdateTokenHex = nil
         activeActivityId = nil
-        confirmedNoActiveActivity = false
+        pendingNoActiveSessionID = nil
         let state = await coordinator.unregisterAndEndSession(
             sessionID: sessionID,
             credentials: credentials,

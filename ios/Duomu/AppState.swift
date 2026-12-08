@@ -140,8 +140,9 @@ final class AppState: ObservableObject {
             Task { await self.syncAPNsTokens() }
         }
         liveActivityManager.onConfirmedNoActiveActivity = { [weak self] in
-            guard let self else { return }
-            self.apnsSyncManager.markNoActiveLiveActivity()
+            guard let self, !self.isDemoMode, self.credentials != nil else { return }
+            let gen = self.sessionGeneration
+            self.apnsSyncManager.markNoActiveLiveActivity(forSessionID: gen)
             Task { await self.syncAPNsTokens() }
         }
         liveActivityManager.startObservingTokens()
@@ -278,16 +279,47 @@ final class AppState: ObservableObject {
         }
     }
 
+    func setLockscreenPrivacyEnabled(_ enabled: Bool) async {
+        let saved = privacyStore.saveLockscreenPrivacy(enabled)
+        if !enabled && !saved {
+            preferences.lockscreenPrivacyEnabled = true
+            WidgetCenter.shared.reloadAllTimelines()
+            showToast(String(
+                localized: "toast.privacy_save_failed_hidden",
+                defaultValue: "锁屏隐私设置保存失败，已保持隐藏正文以保障隐私"
+            ))
+            return
+        }
+        preferences.lockscreenPrivacyEnabled = enabled
+        await refreshLiveActivityAndWidgets(allowStartingNew: false)
+        await syncAPNsTokens(force: true)
+        if enabled && !saved {
+            showToast(String(
+                localized: "toast.privacy_enabled_disk_warn",
+                defaultValue: "已隐藏锁屏敏感正文（存储空间不足，已失效旧公开设置并默认隐藏）"
+            ))
+        }
+    }
+
     func unpair() async {
         stopForegroundSyncLoops()
-        // Capture old session metadata and invalidate local session synchronously BEFORE the
-        // first `await` so late APNs/ActivityKit callbacks and in-flight quick-ack intents
-        // immediately observe the invalidated session and cannot re-register or restore snapshots.
-        let oldCreds = credentials
+        // Capture old session metadata AND existing activity IDs synchronously BEFORE the
+        // first `await` so late APNs/ActivityKit callbacks, in-flight quick-ack intents, or
+        // a newly paired Hub B's Live Activity can never be interfered with by old Hub A teardown.
         let oldGen = sessionGeneration
+        let oldActivityIDs = liveActivityManager.currentActivityIDs()
+        let oldCreds = credentials
         let wasDemo = isDemoMode
 
         sessionGeneration += 1
+        let plan = ScopedUnpairPlan(
+            oldSessionID: oldGen,
+            unpairGeneration: sessionGeneration,
+            oldCredentials: oldCreds,
+            wasDemoMode: wasDemo,
+            oldActivityIDs: oldActivityIDs
+        )
+
         credentials = nil
         isDemoMode = false
         highlightedDecisionId = nil
@@ -301,16 +333,29 @@ final class AppState: ObservableObject {
         showSettings = false
         WidgetCenter.shared.reloadAllTimelines()
 
-        await apnsSyncManager.unregisterAndEndSession(
-            sessionID: oldGen,
-            credentials: wasDemo ? nil : oldCreds,
-            transport: hubClient
+        let stillUnpaired = await plan.executeAsyncCleanup(
+            endScopedActivities: { [weak self] ids in
+                await self?.liveActivityManager.endActivities(ids: ids, immediate: true, notifyIfEmpty: false)
+            },
+            unregisterAPNs: { [weak self] sid, creds in
+                guard let self else { return }
+                await self.apnsSyncManager.unregisterAndEndSession(
+                    sessionID: sid,
+                    credentials: creds,
+                    transport: self.hubClient
+                )
+            },
+            revokeDevice: { [weak self] creds in
+                guard let self else { return }
+                try? await self.hubClient.revokeDevice(creds)
+            },
+            currentGeneration: { [weak self] in
+                await self?.currentSessionGeneration() ?? -1
+            }
         )
-        if let oldCreds, !wasDemo {
-            try? await hubClient.revokeDevice(oldCreds)
+        if stillUnpaired {
+            showToast(String(localized: "toast.unpaired", defaultValue: "已解除配对并清除本机凭证"))
         }
-        await liveActivityManager.endAll(immediate: true)
-        showToast(String(localized: "toast.unpaired", defaultValue: "已解除配对并清除本机凭证"))
     }
 
     // MARK: - Sync & SSE
@@ -646,8 +691,12 @@ final class AppState: ObservableObject {
         sessionGeneration == generation
     }
 
+    private func currentSessionGeneration() -> Int {
+        sessionGeneration
+    }
+
     private func persistPreferences() {
-        privacyStore.saveLockscreenPrivacy(preferences.lockscreenPrivacyEnabled)
+        _ = privacyStore.saveLockscreenPrivacy(preferences.lockscreenPrivacyEnabled)
         if let data = try? JSONEncoder().encode(preferences) {
             UserDefaults.standard.set(data, forKey: Self.prefsStorageKey)
         }

@@ -63,10 +63,8 @@ struct SettingsView: View {
                             isOn: Binding(
                                 get: { appState.preferences.lockscreenPrivacyEnabled },
                                 set: { enabled in
-                                    appState.preferences.lockscreenPrivacyEnabled = enabled
                                     Task {
-                                        await appState.refreshLiveActivityAndWidgets(allowStartingNew: false)
-                                        await appState.syncAPNsTokens(force: true)
+                                        await appState.setLockscreenPrivacyEnabled(enabled)
                                     }
                                 }
                             ),

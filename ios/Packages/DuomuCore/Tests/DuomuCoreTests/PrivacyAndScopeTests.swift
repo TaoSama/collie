@@ -384,4 +384,47 @@ final class PrivacyAndScopeTests: XCTestCase {
         XCTAssertFalse(committed)
         XCTAssertNil(snapshotStore.load())
     }
+
+    /// P0 regression (r3): if disk write fails (e.g. EFBIG errno=27 / ENOSPC) when enabling
+    /// lock-screen privacy, the previously saved `false` file must already be invalidated so
+    /// Widgets fail closed (`true`) and never keep showing sensitive titles.
+    func testEnablingLockscreenPrivacyInvalidatesOldPublicFileEvenWhenWriteFails() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duomu-p0-diskfull-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let privacyURL = dir.appendingPathComponent("shared-privacy.json")
+        let normalStore = SharedPrivacyStore(fileURL: privacyURL)
+        XCTAssertTrue(normalStore.saveLockscreenPrivacy(false))
+        XCTAssertFalse(normalStore.loadLockscreenPrivacy())
+
+        let failingStore = SharedPrivacyStore(fileURL: privacyURL) { _, _ in
+            throw POSIXError(.EFBIG)
+        }
+        let saved = failingStore.saveLockscreenPrivacy(true)
+        XCTAssertFalse(saved, "Write failure should be reported to caller for user feedback")
+        XCTAssertTrue(failingStore.loadLockscreenPrivacy(), "Old `false` file must be invalidated so reads fail closed to `true`")
+
+        let secret = PendingDecision(id: "e99", summary: "生产密钥轮换确认", task: "secret-rot", check: false, options: ["确认"])
+        let body = MailboxPrivacy.accessoryBodyText(
+            dashboard: Dashboard(pending: [secret]),
+            privacyLockscreen: failingStore.loadLockscreenPrivacy()
+        )
+        XCTAssertFalse(body.contains("生产密钥轮换确认"))
+    }
+
+    func testDisablingLockscreenPrivacyWhenWriteFailsStaysHidden() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duomu-p0-disablefail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let privacyURL = dir.appendingPathComponent("shared-privacy.json")
+        let failingStore = SharedPrivacyStore(fileURL: privacyURL) { _, _ in
+            throw POSIXError(.ENOSPC)
+        }
+        XCTAssertFalse(failingStore.saveLockscreenPrivacy(false))
+        XCTAssertTrue(failingStore.loadLockscreenPrivacy())
+    }
 }
