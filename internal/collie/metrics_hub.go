@@ -461,10 +461,9 @@ func (h *metricsHub) DeleteMachineWith(
 		log.Printf("metrics: delete machine %s: %v", id, err)
 		return nil, err
 	}
-	committed := false
 	defer func() {
-		if !committed {
-			_ = metricsTx.Rollback()
+		if rbErr := metricsTx.Rollback(); rbErr != nil {
+			log.Printf("metrics: rollback delete machine %s: %v", id, rbErr)
 		}
 	}()
 
@@ -482,8 +481,12 @@ func (h *metricsHub) DeleteMachineWith(
 
 	if err := metricsTx.Commit(); err != nil {
 		log.Printf("metrics: commit delete machine %s: %v", id, err)
+		rbErr := metricsTx.Rollback()
+		if rbErr != nil {
+			log.Printf("metrics: rollback delete machine %s: %v", id, rbErr)
+		}
 		restored := false
-		if removed != nil && onRollback != nil {
+		if rbErr == nil && removed != nil && onRollback != nil {
 			if rerr := onRollback(removed); rerr != nil {
 				log.Printf("metrics: rollback unpair %s: %v", id, rerr)
 			} else {
@@ -497,7 +500,6 @@ func (h *metricsHub) DeleteMachineWith(
 		}
 		return nil, err
 	}
-	committed = true
 
 	h.mu.Lock()
 	h.gen[id]++

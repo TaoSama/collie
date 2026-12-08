@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"database/sql"
 	"math"
 	"path/filepath"
 	"testing"
@@ -479,4 +480,178 @@ func TestMetricsRetentionEnvAndParsing(t *testing.T) {
 	if gotInvalid := applyRetentionEnv(base); gotInvalid != base {
 		t.Fatalf("invalid env retention should keep base, got %+v", gotInvalid)
 	}
+}
+
+func TestMetricsDBMigratePreservesSingleSampleArchive(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("upgrade from stats schema keeps samples=1 sparse 10m archive intact", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "metrics.db")
+		rawDB, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Previous release schema: already has rollup stats columns, lacks min_ts/max_ts/ts_sum.
+		_, err = rawDB.Exec(`
+			CREATE TABLE machine_systems (
+				machine_id     TEXT PRIMARY KEY,
+				system         TEXT NOT NULL,
+				disks          TEXT NOT NULL DEFAULT '[]',
+				versions       TEXT NOT NULL DEFAULT '{}',
+				tokens         TEXT NOT NULL DEFAULT '{}',
+				updated_at     INTEGER NOT NULL,
+				last_sample_at INTEGER NOT NULL DEFAULT 0
+			);
+			CREATE TABLE machine_metrics (
+				machine_id    TEXT NOT NULL,
+				ts            INTEGER NOT NULL,
+				step          INTEGER NOT NULL,
+				cpu           REAL,
+				load          REAL,
+				mem_used      INTEGER NOT NULL DEFAULT 0,
+				mem_total     INTEGER NOT NULL DEFAULT 0,
+				net_rx        REAL,
+				net_tx        REAL,
+				disk_used     INTEGER NOT NULL DEFAULT 0,
+				disk_total    INTEGER NOT NULL DEFAULT 0,
+				samples       INTEGER NOT NULL DEFAULT 1,
+				cpu_sum       REAL NOT NULL DEFAULT 0,
+				cpu_cnt       INTEGER NOT NULL DEFAULT 0,
+				cpu_max       REAL,
+				load_sum      REAL NOT NULL DEFAULT 0,
+				load_cnt      INTEGER NOT NULL DEFAULT 0,
+				load_max      REAL,
+				mem_used_sum  REAL NOT NULL DEFAULT 0,
+				mem_used_max  INTEGER NOT NULL DEFAULT 0,
+				rx_sum        REAL NOT NULL DEFAULT 0,
+				rx_cnt        INTEGER NOT NULL DEFAULT 0,
+				tx_sum        REAL NOT NULL DEFAULT 0,
+				tx_cnt        INTEGER NOT NULL DEFAULT 0,
+				disk_used_sum REAL NOT NULL DEFAULT 0,
+				PRIMARY KEY (machine_id, ts, step)
+			);`)
+		if err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+		const (
+			ts      = int64(1_728_000_000)
+			memUsed = uint64(16) << 30
+			memTot  = uint64(64) << 30
+		)
+		_, err = rawDB.Exec(`
+			INSERT INTO machine_metrics (
+				machine_id, ts, step, cpu, load, mem_used, mem_total, disk_used, disk_total,
+				samples, cpu_sum, cpu_cnt, cpu_max, load_sum, load_cnt, load_max,
+				mem_used_sum, mem_used_max, disk_used_sum
+			) VALUES ('legacy-box', ?, 600, 42.0, 2.5, ?, ?, 100, 200, 1, 42.0, 1, 42.0, 2.5, 1, 2.5, ?, ?, 100.0)`,
+			ts, int64(memUsed), int64(memTot), float64(memUsed), int64(memUsed))
+		if err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+		if err := rawDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		mdb, err := openMetricsDB(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mdb.Close()
+
+		var samples int
+		var minTS, maxTS int64
+		var tsSum float64
+		if err := mdb.db.QueryRowContext(ctx, `SELECT samples, min_ts, max_ts, ts_sum FROM machine_metrics WHERE machine_id = 'legacy-box'`).Scan(&samples, &minTS, &maxTS, &tsSum); err != nil {
+			t.Fatal(err)
+		}
+		if samples != 1 || minTS != ts || maxTS != ts || math.Abs(tsSum-float64(ts)) > 0.01 {
+			t.Fatalf("migration corrupted sparse archive row: samples=%d min_ts=%d max_ts=%d ts_sum=%v (want samples=1 ts=%d)", samples, minTS, maxTS, tsSum, ts)
+		}
+
+		pts, err := mdb.QuerySeries(ctx, "legacy-box", ts-3600, ts+3600, 7200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var valid []metricsPoint
+		for _, p := range pts {
+			if !p.Gap {
+				valid = append(valid, p)
+			}
+		}
+		if len(valid) != 1 || valid[0].T != ts || valid[0].MemUsed != memUsed || valid[0].CPU == nil || math.Abs(*valid[0].CPU-42.0) > 0.01 {
+			t.Fatalf("QuerySeries after migration corrupted point: got %+v (want T=%d MemUsed=%d CPU=42)", valid, ts, memUsed)
+		}
+	})
+
+	t.Run("upgrade from earliest pre-stats schema backfills stats then consistent ts_sum", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "metrics-v0.db")
+		rawDB, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = rawDB.Exec(`
+			CREATE TABLE machine_systems (
+				machine_id     TEXT PRIMARY KEY,
+				system         TEXT NOT NULL,
+				disks          TEXT NOT NULL DEFAULT '[]',
+				versions       TEXT NOT NULL DEFAULT '{}',
+				updated_at     INTEGER NOT NULL,
+				last_sample_at INTEGER NOT NULL DEFAULT 0
+			);
+			CREATE TABLE machine_metrics (
+				machine_id TEXT NOT NULL,
+				ts         INTEGER NOT NULL,
+				step       INTEGER NOT NULL,
+				cpu        REAL,
+				load       REAL,
+				mem_used   INTEGER NOT NULL DEFAULT 0,
+				mem_total  INTEGER NOT NULL DEFAULT 0,
+				net_rx     REAL,
+				net_tx     REAL,
+				disk_used  INTEGER NOT NULL DEFAULT 0,
+				disk_total INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (machine_id, ts, step)
+			);`)
+		if err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+		const (
+			ts      = int64(1_728_000_000)
+			memUsed = uint64(8) << 30
+			memTot  = uint64(32) << 30
+		)
+		if _, err := rawDB.Exec(`
+			INSERT INTO machine_metrics (machine_id, ts, step, cpu, load, mem_used, mem_total, disk_used, disk_total)
+			VALUES ('v0-box', ?, 600, 35.0, 1.5, ?, ?, 50, 100)`,
+			ts, int64(memUsed), int64(memTot)); err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+		if err := rawDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		mdb, err := openMetricsDB(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mdb.Close()
+
+		pts, err := mdb.QuerySeries(ctx, "v0-box", ts-3600, ts+3600, 7200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var valid []metricsPoint
+		for _, p := range pts {
+			if !p.Gap {
+				valid = append(valid, p)
+			}
+		}
+		if len(valid) != 1 || valid[0].T != ts || valid[0].MemUsed != memUsed || valid[0].CPU == nil || math.Abs(*valid[0].CPU-35.0) > 0.01 {
+			t.Fatalf("QuerySeries after v0 migration wrong: got %+v (want T=%d MemUsed=%d CPU=35)", valid, ts, memUsed)
+		}
+	})
 }

@@ -506,6 +506,130 @@ func TestMetricsDeleteDeviceHerdDBFaultPreservesPairingAndHistory(t *testing.T) 
 	}
 }
 
+func TestMetricsDeleteDeviceDeferredFKCommitFailureRetry(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	auths := newAuth(db, "master-tok")
+	code, _ := auths.newCode("machine")
+	dev, _, err := auths.redeem(code, "machine", "box-fk-commit", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auths.save()
+
+	h := newHerdr("", "hub-host", dir)
+	srv := &Server{herdr: h, auths: auths, token: "master-tok"}
+	metricsPath := filepath.Join(dir, "metrics.db")
+	mdb, err := openMetricsDB(metricsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mdb.Close()
+	mh := newMetricsHub(srv, mdb, nil)
+	srv.metrics = mh
+
+	sampleAt := int64(1_728_000_000)
+	ptr := func(v float64) *float64 { return &v }
+	if err := mdb.WriteBatch(ctx, []metricsMachineBatch{{
+		MachineID: dev.ID,
+		System:    &sysInfo{OS: "Linux", Cores: 4},
+		UpdatedAt: sampleAt,
+		Samples:   []sysSample{{T: sampleAt, CPU: ptr(28), MemUsed: 4 << 30, MemTotal: 16 << 30}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	mh.hydrate(ctx)
+
+	// Force SQLite to fail strictly at COMMIT time (extended code 787) via a
+	// DEFERRABLE INITIALLY DEFERRED foreign key referencing machine_systems.
+	if _, err := mdb.db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mdb.db.ExecContext(ctx, `
+		CREATE TABLE test_deferred_ref (
+			id INTEGER PRIMARY KEY,
+			machine_id TEXT NOT NULL REFERENCES machine_systems(machine_id) DEFERRABLE INITIALLY DEFERRED
+		)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mdb.db.ExecContext(ctx, `INSERT INTO test_deferred_ref (id, machine_id) VALUES (1, ?)`, dev.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	callDelete := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/delete", nil)
+		req.SetPathValue("id", dev.ID)
+		rec := httptest.NewRecorder()
+		srv.deleteDevice(rec, req)
+		return rec
+	}
+
+	// 1) First unpair fails at COMMIT -> 500; connection MUST have rolled back
+	// cleanly (no dangling tx), Auth restored, and history still visible on both
+	// the same connection and an independent SQLite connection.
+	rec1 := callDelete()
+	if rec1.Code != http.StatusInternalServerError {
+		t.Fatalf("first delete with deferred FK commit fault: status=%d want 500 body=%s", rec1.Code, rec1.Body.String())
+	}
+	if !auths.hasMachine(dev.ID) {
+		t.Fatalf("live Auth must restore machine after metrics COMMIT failure")
+	}
+	if !newAuth(db, "master-tok").hasMachine(dev.ID) {
+		t.Fatalf("persisted herd.db must restore machine after metrics COMMIT failure")
+	}
+	if lastAt, err := mdb.LastSampleAt(ctx, dev.ID); err != nil || lastAt != sampleAt {
+		t.Fatalf("same metrics.db conn must still see original history after COMMIT rollback: lastAt=%d want %d err=%v", lastAt, sampleAt, err)
+	}
+	if _, ok := mh.Latest(dev.ID); !ok {
+		t.Fatalf("RAM cache must remain intact after metrics COMMIT failure")
+	}
+	// Verify the pooled metrics.db connection is NOT stuck in an open transaction.
+	probeTx, err := mdb.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("metrics.db connection stuck in dangling transaction after COMMIT failure: %v", err)
+	}
+	_ = probeTx.Rollback()
+
+	// Independent SQLite connection also sees original metrics row intact.
+	mdbCheck, err := openMetricsDB(metricsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lastAt, err := mdbCheck.LastSampleAt(ctx, dev.ID); err != nil || lastAt != sampleAt {
+		mdbCheck.Close()
+		t.Fatalf("independent metrics.db conn lastAt=%d want %d err=%v", lastAt, sampleAt, err)
+	}
+	mdbCheck.Close()
+
+	// 2) Clear the deferred FK blocker and retry the exact same unpair -> 200!
+	if _, err := mdb.db.ExecContext(ctx, `DELETE FROM test_deferred_ref`); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := callDelete()
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("retry delete after clearing deferred FK: status=%d want 200 body=%s", rec2.Code, rec2.Body.String())
+	}
+	if auths.hasMachine(dev.ID) || newAuth(db, "master-tok").hasMachine(dev.ID) {
+		t.Fatalf("both live Auth and herd.db must remove machine after retry succeeds")
+	}
+	if lastAt, err := mdb.LastSampleAt(ctx, dev.ID); err != nil || lastAt != 0 {
+		t.Fatalf("metrics.db must be wiped after retry succeeds: lastAt=%d err=%v", lastAt, err)
+	}
+	if _, ok := mh.Latest(dev.ID); ok {
+		t.Fatalf("RAM cache must be cleared after retry succeeds")
+	}
+
+	// 3) Third call returns 404.
+	if rec3 := callDelete(); rec3.Code != http.StatusNotFound {
+		t.Fatalf("delete after already unpaired: status=%d want 404", rec3.Code)
+	}
+}
+
 func TestMetricsHistoryAPIToParamNeverLeaksFutureRecovery(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

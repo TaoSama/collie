@@ -230,9 +230,6 @@ func migrateMetricsDB(db *sql.DB) error {
 		{"tx_sum", "REAL NOT NULL DEFAULT 0"},
 		{"tx_cnt", "INTEGER NOT NULL DEFAULT 0"},
 		{"disk_used_sum", "REAL NOT NULL DEFAULT 0"},
-		{"min_ts", "INTEGER NOT NULL DEFAULT 0"},
-		{"max_ts", "INTEGER NOT NULL DEFAULT 0"},
-		{"ts_sum", "REAL NOT NULL DEFAULT 0"},
 	})
 	if err != nil {
 		return err
@@ -240,23 +237,39 @@ func migrateMetricsDB(db *sql.DB) error {
 	if addedStats {
 		_, err = db.Exec(`
 			UPDATE machine_metrics SET
-				samples = CASE WHEN samples <= 1 AND step > 10 THEN MAX(1, step / 10) ELSE samples END,
-				cpu_sum = CASE WHEN cpu_cnt = 0 AND cpu IS NOT NULL THEN cpu * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE cpu_sum END,
-				cpu_cnt = CASE WHEN cpu_cnt = 0 AND cpu IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE cpu_cnt END,
-				cpu_max = COALESCE(cpu_max, cpu),
-				load_sum = CASE WHEN load_cnt = 0 AND load IS NOT NULL THEN load * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE load_sum END,
-				load_cnt = CASE WHEN load_cnt = 0 AND load IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE load_cnt END,
-				load_max = COALESCE(load_max, load),
-				mem_used_sum = CASE WHEN mem_used_sum = 0 AND mem_used > 0 THEN CAST(mem_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE mem_used_sum END,
-				mem_used_max = MAX(mem_used_max, mem_used),
-				rx_sum = CASE WHEN rx_cnt = 0 AND net_rx IS NOT NULL THEN net_rx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE rx_sum END,
-				rx_cnt = CASE WHEN rx_cnt = 0 AND net_rx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE rx_cnt END,
-				tx_sum = CASE WHEN tx_cnt = 0 AND net_tx IS NOT NULL THEN net_tx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE tx_sum END,
-				tx_cnt = CASE WHEN tx_cnt = 0 AND net_tx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE tx_cnt END,
-				disk_used_sum = CASE WHEN disk_used_sum = 0 AND disk_used > 0 THEN CAST(disk_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE disk_used_sum END,
+				samples = CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END,
+				cpu_sum = CASE WHEN cpu IS NOT NULL THEN cpu * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				cpu_cnt = CASE WHEN cpu IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				cpu_max = cpu,
+				load_sum = CASE WHEN load IS NOT NULL THEN load * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				load_cnt = CASE WHEN load IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				load_max = load,
+				mem_used_sum = CAST(mem_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END),
+				mem_used_max = mem_used,
+				rx_sum = CASE WHEN net_rx IS NOT NULL THEN net_rx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				rx_cnt = CASE WHEN net_rx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				tx_sum = CASE WHEN net_tx IS NOT NULL THEN net_tx * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				tx_cnt = CASE WHEN net_tx IS NOT NULL THEN (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END) ELSE 0 END,
+				disk_used_sum = CAST(disk_used AS REAL) * (CASE WHEN step > 10 THEN MAX(1, step / 10) ELSE 1 END)`)
+		if err != nil {
+			return err
+		}
+	}
+	addedTimeBounds, err := ensureCols("machine_metrics", []struct{ name, def string }{
+		{"min_ts", "INTEGER NOT NULL DEFAULT 0"},
+		{"max_ts", "INTEGER NOT NULL DEFAULT 0"},
+		{"ts_sum", "REAL NOT NULL DEFAULT 0"},
+	})
+	if err != nil {
+		return err
+	}
+	if addedTimeBounds {
+		_, err = db.Exec(`
+			UPDATE machine_metrics SET
 				min_ts = CASE WHEN min_ts = 0 THEN ts ELSE min_ts END,
 				max_ts = CASE WHEN max_ts = 0 THEN ts ELSE max_ts END,
-				ts_sum = CASE WHEN ts_sum = 0 THEN CAST(ts AS REAL) * MAX(1, samples) ELSE ts_sum END`)
+				ts_sum = CASE WHEN ts_sum = 0 THEN CAST(ts AS REAL) * MAX(1, samples) ELSE ts_sum END
+			WHERE min_ts = 0 OR max_ts = 0 OR ts_sum = 0`)
 		if err != nil {
 			return err
 		}
@@ -471,18 +484,33 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 	return tx.Commit()
 }
 
-func (m *metricsDB) beginDeleteMachine(ctx context.Context, machineID string) (*sql.Tx, error) {
-	tx, err := m.db.BeginTx(ctx, nil)
+// metricsDeleteTx manages a machine deletion transaction directly on a pinned
+// *sql.Conn so a COMMIT failure (e.g. a deferred SQLite constraint error)
+// always executes an explicit ROLLBACK on the exact same connection before
+// returning it to the pool.
+type metricsDeleteTx struct {
+	conn   *sql.Conn
+	ctx    context.Context
+	active bool
+}
+
+func (m *metricsDB) beginDeleteMachine(ctx context.Context, machineID string) (*metricsDeleteTx, error) {
+	conn, err := m.db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	tx := &metricsDeleteTx{conn: conn, ctx: ctx, active: true}
 	for _, q := range []string{
 		`DELETE FROM machine_systems WHERE machine_id = ?`,
 		`DELETE FROM machine_metrics WHERE machine_id = ?`,
 		`DELETE FROM machine_blackbox WHERE machine_id = ?`,
 		`DELETE FROM machine_gaps WHERE machine_id = ?`,
 	} {
-		if _, err := tx.ExecContext(ctx, q, machineID); err != nil {
+		if _, err := conn.ExecContext(ctx, q, machineID); err != nil {
 			_ = tx.Rollback()
 			return nil, err
 		}
@@ -490,12 +518,51 @@ func (m *metricsDB) beginDeleteMachine(ctx context.Context, machineID string) (*
 	return tx, nil
 }
 
+func (t *metricsDeleteTx) Commit() error {
+	if t == nil || t.conn == nil || !t.active {
+		return nil
+	}
+	if _, err := t.conn.ExecContext(t.ctx, `COMMIT`); err != nil {
+		return err
+	}
+	t.active = false
+	closeErr := t.conn.Close()
+	t.conn = nil
+	return closeErr
+}
+
+func (t *metricsDeleteTx) Rollback() error {
+	if t == nil || t.conn == nil {
+		return nil
+	}
+	var rbErr error
+	if t.active {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(t.ctx), metricsDeleteTimeout)
+		_, err := t.conn.ExecContext(rbCtx, `ROLLBACK`)
+		cancel()
+		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "no transaction is active") {
+			rbErr = err
+		}
+		t.active = false
+	}
+	closeErr := t.conn.Close()
+	t.conn = nil
+	if rbErr != nil {
+		return rbErr
+	}
+	return closeErr
+}
+
 func (m *metricsDB) DeleteMachine(ctx context.Context, machineID string) error {
 	tx, err := m.beginDeleteMachine(ctx, machineID)
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return nil
 }
 
 func floatStat(p *float64) (float64, int) {
