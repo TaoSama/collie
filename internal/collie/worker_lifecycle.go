@@ -339,10 +339,11 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		}
 		sp.settleAskLocked(pane, "", "")
 	}
-	auto := sp.workerBypassesLocked(w)
+	auto := sp.workerBypassesLocked(w) && !sp.st.Settings.Paused
+	autoApprove := sp.st.Settings.AutoApproveCommand
 	sp.mu.Unlock()
 	routine := auto && routineWorkerDialog(dialog)
-	if auto && dialog != nil {
+	if auto && dialog != nil && !autoApprove {
 		if sp.answerTrust(ctx, pane, dir, *dialog) {
 			return
 		}

@@ -24,8 +24,9 @@ func TestCLIDialogFixtures(t *testing.T) {
 		dir     string
 	}{
 		{"claude-folder-trust", []string{"No, exit", "Yes, I trust this folder"}, "/workspaces/project"},
+		{"codex-folder-trust", []string{"Trust and continue", "Back to Agent Command Center"}, "/workspace"},
 		{"agy-login", []string{"Google OAuth", "Use a Google Cloud project"}, ""},
-		{"codex-folder-child", []string{"Trust and continue", "Back to Agent Command Center"}, ""},
+		{"codex-folder-child", []string{"Trust and continue", "Back to Agent Command Center"}, "/srv/remote/project"},
 		{"codex-update-npm", []string{"Update now (runs `npm install -g @openai/codex`)", "Skip", "Skip until next version"}, ""},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -43,5 +44,12 @@ func TestTrustDialogQuestionIgnoresEarlierTerminalText(t *testing.T) {
 		"Accessing workspace:\n/workspaces/project\n\nQuick safety check: Is this a project you trust?"
 	if dir := trustDialogDir(Approval{Question: question}); dir != "/workspaces/project" {
 		t.Fatalf("Claude trust directory = %q", dir)
+	}
+}
+
+func TestTrustDialogRootMarkerUsesOriginalStringOffsets(t *testing.T) {
+	question := "Folder access\n/workspace\nİ APPLY TO THE REPOSITORY ROOT:\n/srv/remote/project\nTrust this folder?"
+	if dir := trustDialogDir(Approval{Question: question}); dir != "/srv/remote/project" {
+		t.Fatalf("repository root = %q", dir)
 	}
 }

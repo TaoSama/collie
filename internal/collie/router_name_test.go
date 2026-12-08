@@ -426,6 +426,8 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		t.Fatal(err)
 	}
 	st.Settings.RouterKind, st.Settings.RouterMachine, st.Settings.RouterAlias = "claude", "", ""
+	// Most fixtures exercise manual dialogs; automation tests opt in explicitly.
+	st.Settings.AutoApproveCommand = false
 	binCache.Store("claude", "/usr/bin/true") // the agent is "installed"
 	srv := &Server{herdr: h, home: dir}
 	h.logged = srv.promptLogged
@@ -434,6 +436,7 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		lastScreen: map[string]screenMark{}, transcripts: map[string]*transcript{}, noAgent: map[string]time.Time{},
 		unanswered: map[string]time.Time{}}
 	srv.sup = sp
+	t.Cleanup(func() { sp.routerFilesWG.Wait() })
 	return sp
 }
 

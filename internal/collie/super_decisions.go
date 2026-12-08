@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,13 +26,11 @@ func choicesText(a *Approval) string {
 	return b.String()
 }
 
-// trustOwnDir answers the "do you trust this folder?" dialog for the router's
-// own working directory. Collie created that directory and wrote every file in
-// it, so asking the human adds friction without adding safety. Any other
-// dialog (and any other directory) is left for the human.
+// trustOwnDir handles the router's startup trust and CLI update dialogs. With
+// automatic approval off, the legacy bypass can still trust the router's own
+// directory; paused delivery disables every automatic submission.
 func (sp *Super) trustOwnDir(ctx context.Context, pane string) {
-	dir := sp.routerCwd(machineOf(pane))
-	if dir == "" {
+	if sp.routerCwd(machineOf(pane)) == "" {
 		return
 	}
 	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
@@ -39,7 +38,13 @@ func (sp *Super) trustOwnDir(ctx context.Context, pane string) {
 		return
 	}
 	if a, ok := visibleApproval(rr.Text); ok {
-		if sp.answerTrust(ctx, pane, dir, a) {
+		if sp.autoApproveTrust(ctx, pane, nil, a) {
+			return
+		}
+		sp.mu.Lock()
+		legacyTrust := !sp.st.Settings.AutoApproveCommand && !sp.st.Settings.Paused
+		sp.mu.Unlock()
+		if legacyTrust && sp.answerTrust(ctx, pane, sp.routerCwd(machineOf(pane)), a) {
 			return
 		}
 		if choice, ok := matchAutoSkipCLIUpdate(a); ok {
@@ -76,8 +81,9 @@ func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
 	}
 }
 
-// answerTrust submits only the current folder's trust menu. A stale or
-// inflight submission will be reconciled with the next screen.
+// answerTrust submits the current folder's trust menu for the original
+// bypass-permissions flow. Automatic approval uses isTrustDialog directly so
+// Codex prompts that name a repository root are covered too.
 func (sp *Super) answerTrust(ctx context.Context, pane, dir string, a Approval) bool {
 	shown := trustDialogDir(a)
 	if !filepath.IsAbs(dir) || shown == "" {
@@ -90,11 +96,24 @@ func (sp *Super) answerTrust(ctx context.Context, pane, dir string, a Approval) 
 	if attempted || !sp.s.matchesTrustDir(ctx, machineOf(pane), dir, shown) {
 		return false
 	}
+	return sp.submitTrustGuarded(ctx, pane, a, nil)
+}
+
+func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval, beforeSend func() error) bool {
+	sig := askSig(a)
+	sp.mu.Lock()
+	attempted := sp.lastTrust[pane] == sig
+	sp.mu.Unlock()
+	if attempted {
+		return false
+	}
 	for _, c := range a.Choices {
 		if !isTrustChoice(c.Label) {
 			continue
 		}
-		_, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{Sig: sig, Choice: oneLine(c.Label)})
+		_, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{
+			Sig: sig, Choice: oneLine(c.Label), NoUnfold: true, beforeSend: beforeSend,
+		})
 		if err != nil {
 			if errors.Is(err, errNotAsking) {
 				return true
@@ -108,8 +127,17 @@ func (sp *Super) answerTrust(ctx context.Context, pane, dir string, a Approval) 
 		}
 		sp.lastTrust[pane] = sig
 		sp.mu.Unlock()
-		log.Printf("pane %s: trusted its folder %s", pane, dir)
+		log.Printf("pane %s: trusted folder %s", pane, trustDialogDir(a))
 		return true
+	}
+	return false
+}
+
+func isTrustDialog(a Approval) bool {
+	for _, c := range a.Choices {
+		if isTrustChoice(c.Label) {
+			return trustDialogDir(a) != ""
+		}
 	}
 	return false
 }
@@ -150,7 +178,9 @@ func pickChoice(a Approval, want string) (Choice, bool) {
 	return Choice{}, false
 }
 
-// trustDialogDir reads the path immediately below a recognized trust heading.
+var codexTrustRootMarker = regexp.MustCompile(`(?i)apply to the repository root:`)
+
+// trustDialogDir reads the folder or repository root receiving trust.
 func trustDialogDir(a Approval) string {
 	lines := strings.Split(a.Question, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -165,9 +195,19 @@ func trustDialogDir(a Approval) string {
 		}
 		question = strings.TrimSpace(question)
 		if heading == "Folder access" {
-			if !strings.HasPrefix(question, "Trust this folder?") {
-				return "" // also excludes a different Git root receiving trust
+			if strings.HasPrefix(question, "Trust this folder?") {
+				return strings.TrimSpace(dir)
 			}
+			marker := codexTrustRootMarker.FindStringIndex(question)
+			if marker == nil {
+				return ""
+			}
+			root, trustQuestion, ok := strings.Cut(strings.TrimSpace(question[marker[1]:]), "\n")
+			root = strings.TrimSpace(root)
+			if !ok || root == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(trustQuestion)), "trust this folder?") {
+				return ""
+			}
+			return root
 		} else if !strings.HasPrefix(question, "Quick safety check:") &&
 			!strings.HasPrefix(question, "Do you trust the contents of this project?") {
 			return ""

@@ -20,15 +20,6 @@ type autoApproveAttempt struct {
 	probing  bool
 }
 
-type commandApprovalKind int
-
-const (
-	cmdApprovalNone commandApprovalKind = iota
-	cmdApprovalGeneric
-	cmdApprovalClaude
-	cmdApprovalCodex
-)
-
 type autoDialogAction int
 
 const (
@@ -43,11 +34,11 @@ type autoDialogMatch struct {
 }
 
 func matchAutoDialog(a Approval) (autoDialogMatch, bool) {
-	if c, ok := matchAutoApproveCommand(a); ok {
-		return autoDialogMatch{Action: autoDialogApproveCommand, Choice: c}, true
-	}
 	if c, ok := matchAutoSkipCLIUpdate(a); ok {
 		return autoDialogMatch{Action: autoDialogSkipUpdate, Choice: c}, true
+	}
+	if c, ok := matchAutoApproveCommand(a); ok {
+		return autoDialogMatch{Action: autoDialogApproveCommand, Choice: c}, true
 	}
 	return autoDialogMatch{}, false
 }
@@ -62,76 +53,78 @@ func (sp *Super) canAutoApproveLocked() bool {
 	return sp.st.Settings.AutoApproveCommand && !sp.st.Settings.Paused
 }
 
-func (sp *Super) canAutoApproveWorkerLocked(w *Worker) bool {
-	return sp.canAutoApproveLocked() && w != nil && !w.Restricted && !w.RestrictedLaunch
-}
-
-// matchAutoApproveCommand returns option 2 when a is a recognized command
-// execution approval dialog whose 2nd choice has allow / always-allow semantics
-// (and is not a negative/cancel or global/user-level persistence choice).
+// matchAutoApproveCommand prefers an always-allow choice on recognized command
+// and permission dialogs. A two-choice Yes/No prompt falls back to Yes.
 func matchAutoApproveCommand(a Approval) (Choice, bool) {
-	if len(a.Choices) < 2 {
+	if len(a.Choices) < 2 || !isPermissionApproval(a) {
 		return Choice{}, false
 	}
-	kind := detectCommandApprovalKind(a)
-	if kind == cmdApprovalNone {
-		return Choice{}, false
+	for _, c := range a.Choices {
+		if isAlwaysAllowChoice(c) {
+			return c, true
+		}
 	}
-	if !isAllowOnceChoice(a.Choices[0]) || !isAutoApproveOption2(kind, a.Choices[1]) {
-		return Choice{}, false
+	if len(a.Choices) == 2 && isAllowOnceChoice(a.Choices[0]) && isNegativeChoice(a.Choices[1]) {
+		return a.Choices[0], true
 	}
-	return a.Choices[1], true
+	return Choice{}, false
 }
 
-func detectCommandApprovalKind(a Approval) commandApprovalKind {
+func isPermissionApproval(a Approval) bool {
 	labels := choiceLabels(a)
 	hint := strings.ToLower(a.Hint)
 	if strings.HasPrefix(hint, "enter submit") && strings.Contains(hint, "main prompt") ||
 		slices.Contains(labels, "Chat about this") && strings.HasPrefix(hint, "enter to select") {
-		return cmdApprovalNone
+		return false
 	}
 	lines := trimBlank(strings.Split(claudeApprovalCountdown.ReplaceAllString(a.Question, ""), "\n"))
 	if len(lines) == 0 {
-		return cmdApprovalNone
-	}
-	bottom := strings.ToLower(strings.TrimSpace(lines[len(lines)-1]))
-	if isNonCommandHeading(bottom) || bottom == "choose an option:" {
-		return cmdApprovalNone
+		return false
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		heading := strings.ToLower(strings.TrimSpace(lines[i]))
-		if isNonCommandHeading(heading) {
-			return cmdApprovalNone
+		if isPermissionBarrierHeading(heading) {
+			return false
 		}
 		switch heading {
 		case "bash command":
-			if bottom == "do you want to proceed?" && i+1 < len(lines)-1 {
-				return cmdApprovalClaude
-			}
-			return cmdApprovalNone
-		case "would you like to run the following command?",
-			"would you like to run the following command outside the sandbox?":
-			return cmdApprovalCodex
-		case "run command?", "run this command?", "allow this command?":
-			return cmdApprovalGeneric
+			bottom := strings.ToLower(strings.TrimSpace(lines[len(lines)-1]))
+			return bottom == "do you want to proceed?" && i+1 < len(lines)-1
+		case "read file", "edit file", "write file", "create file", "update file", "delete file",
+			"approve this project mcp server?", "allow network access?",
+			"do you want to make this edit?", "permission request pending",
+			"permission required", "permission required?", "permission request", "permission request?",
+			"request permission", "request permission?", "grant permission?", "grant this permission?":
+			return true
+		}
+		if isCommandHeading(heading) ||
+			strings.HasPrefix(heading, "allow this tool") ||
+			strings.HasPrefix(heading, "allow calling this tool") ||
+			strings.HasPrefix(heading, "allow access to") {
+			return true
 		}
 	}
-	return cmdApprovalNone
+	return false
 }
 
-func isNonCommandHeading(h string) bool {
-	switch h {
-	case "folder access", "accessing workspace:", "hooks need review",
-		"select login method:", "read file", "edit file", "write file",
-		"create file", "update file", "delete file",
-		"approve this project mcp server?", "allow network access?",
-		"do you want to make this edit?", "permission request pending":
+func isPermissionBarrierHeading(h string) bool {
+	if h == "choose an option:" || h == "askuserquestion" || h == "hooks need review" ||
+		h == "folder access" || h == "accessing workspace:" || isLoginHeading(h) ||
+		isCLIUpdateHeading(normalizeUpdateHeading(h)) {
 		return true
 	}
-	return isCLIUpdateHeading(normalizeUpdateHeading(h)) ||
-		strings.HasPrefix(h, "allow this tool") ||
-		strings.HasPrefix(h, "allow calling this tool") ||
-		strings.HasPrefix(h, "allow access to")
+	return strings.HasPrefix(h, "quick safety check:") ||
+		strings.HasPrefix(h, "do you trust ") || strings.HasPrefix(h, "trust this folder")
+}
+
+func isLoginHeading(h string) bool {
+	switch h {
+	case "select login method:", "select authentication method:", "login", "log in", "sign in":
+		return true
+	}
+	return strings.HasPrefix(h, "login ") || strings.HasPrefix(h, "log in ") ||
+		strings.HasPrefix(h, "sign in ") || strings.HasPrefix(h, "oauth ") ||
+		strings.HasPrefix(h, "authentication ") || strings.HasPrefix(h, "authenticate ")
 }
 
 func isAllowOnceChoice(c Choice) bool {
@@ -140,65 +133,54 @@ func isAllowOnceChoice(c Choice) bool {
 		strings.HasPrefix(text, "yes,") ||
 		strings.HasPrefix(text, "yes ") ||
 		strings.HasPrefix(text, "allow ") ||
-		text == "allow"
+		text == "allow" || text == "允许"
 }
 
-func option2Framing(c Choice) string {
+func choiceFraming(c Choice) string {
 	full := strings.TrimSpace(strings.ToLower(oneLine(strings.TrimSpace(c.Label)) + " " + oneLine(strings.TrimSpace(c.Desc))))
 	return strings.TrimSpace(quotedCommandSpanRe.ReplaceAllString(full, ""))
 }
 
-func isAutoApproveOption2(kind commandApprovalKind, c Choice) bool {
-	framing := option2Framing(c)
+func isNegativeChoice(c Choice) bool {
+	framing := choiceFraming(c)
 	if framing == "" {
 		return false
 	}
-	if framing == "no" || strings.HasPrefix(framing, "no,") || strings.HasPrefix(framing, "no ") {
-		return false
+	if framing == "no" || strings.HasPrefix(framing, "no,") || strings.HasPrefix(framing, "no ") ||
+		framing == "拒绝" || framing == "取消" {
+		return true
 	}
 	if negativeActionWordRe.MatchString(framing) {
-		return false
+		return true
 	}
 	for _, bad := range []string{
 		"what to do differently", "suggest changes", "tell claude", "tell codex", "back to",
-		"persist to", "settings.json", "settings.local.json", "save to",
-		"permanently", "all projects", "for this project", "globally", "global config",
 	} {
 		if strings.Contains(framing, bad) {
-			return false
-		}
-	}
-	if kind == cmdApprovalClaude {
-		// Claude Code's Bash option 2 ("don't ask again" / "... commands in <dir>")
-		// persists rules to .claude/settings.local.json across future sessions.
-		// Only auto-approve when option 2 explicitly scopes itself to this session.
-		if strings.Contains(framing, "commands in ") {
-			return false
-		}
-		return (strings.Contains(framing, "don't ask again") ||
-			strings.Contains(framing, "do not ask again") ||
-			strings.Contains(framing, "always allow")) &&
-			(strings.Contains(framing, "this session") || strings.Contains(framing, "this conversation"))
-	}
-	if kind == cmdApprovalCodex {
-		// Codex "for commands that start with ..." writes a persistent rule to
-		// $CODEX_HOME/rules/default.rules; only allow session-scoped approval.
-		if strings.Contains(framing, "for commands that start with") {
-			return false
-		}
-		return (strings.Contains(framing, "don't ask again") || strings.Contains(framing, "do not ask again")) &&
-			strings.Contains(framing, "this session")
-	}
-	for _, good := range []string{
-		"always allow", "don't ask again", "do not ask again",
-		"allow for this session", "allow in this session", "allow in this conversation",
-		"始终允许", "不再询问",
-	} {
-		if strings.Contains(framing, good) {
 			return true
 		}
 	}
 	return false
+}
+
+func isAlwaysAllowChoice(c Choice) bool {
+	framing := choiceFraming(c)
+	if framing == "" {
+		return false
+	}
+	firstGood := -1
+	for _, good := range []string{
+		"always allow", "don't ask again", "do not ask again", "allow all edits",
+		"allow for this session", "allow in this session", "allow in this conversation",
+		"始终允许", "不再询问",
+	} {
+		if idx := strings.Index(framing, good); idx >= 0 && (firstGood < 0 || idx < firstGood) {
+			firstGood = idx
+		}
+	}
+	// Check only the action before the allow phrase: command paths may contain
+	// words such as "exit" without making the choice negative.
+	return firstGood >= 0 && !isNegativeChoice(Choice{Label: framing[:firstGood]})
 }
 
 func commandApprovalSummary(a Approval) string {
@@ -210,9 +192,10 @@ func commandApprovalSummary(a Approval) string {
 			if i+1 < len(lines)-1 {
 				return clip(oneLine(lines[i+1]), 80)
 			}
-		case "run command?", "run this command?", "allow this command?",
-			"would you like to run the following command?",
-			"would you like to run the following command outside the sandbox?":
+		default:
+			if !isCommandHeading(heading) {
+				continue
+			}
 			for _, line := range lines[i+1:] {
 				t := strings.TrimSpace(line)
 				if t == "" || strings.HasPrefix(strings.ToLower(t), "reason:") {
@@ -226,9 +209,48 @@ func commandApprovalSummary(a Approval) string {
 	return ""
 }
 
+func (sp *Super) autoApproveTrust(ctx context.Context, pane string, w *Worker, a Approval) bool {
+	if !isTrustDialog(a) {
+		return false
+	}
+	sp.mu.Lock()
+	allowed := sp.canAutoApproveLocked()
+	if w != nil {
+		allowed = allowed && sp.workerDialogCurrentLocked(w, pane)
+	}
+	sp.mu.Unlock()
+	if !allowed {
+		return false
+	}
+	return sp.submitTrustGuarded(ctx, pane, a, func() error {
+		return sp.autoDialogSendGuard(w, pane)
+	})
+}
+
+func (sp *Super) autoDialogSendGuard(w *Worker, pane string) error {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if !sp.canAutoApproveLocked() {
+		return errAutoApproveStopped
+	}
+	if w != nil {
+		if sp.st.Workers[w.Name] != w || w.Ended || w.PaneID != pane {
+			return errAutoApproveStopped
+		}
+		return nil
+	}
+	if pane == sp.privateAskPane || sp.workerByPaneLocked(pane) != "" {
+		return errAutoApproveStopped
+	}
+	return nil
+}
+
 func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane string, a Approval, sig string) bool {
 	if sig == "" {
 		return false
+	}
+	if isTrustDialog(a) {
+		return sp.autoApproveTrust(ctx, pane, w, a)
 	}
 	match, ok := matchAutoDialog(a)
 	if !ok {
@@ -243,7 +265,7 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 		sp.mu.Unlock()
 		return prev.approved || prev.inFlight
 	}
-	if !sp.canAutoApproveWorkerLocked(w) {
+	if !sp.canAutoApproveLocked() {
 		sp.mu.Unlock()
 		return false
 	}
@@ -271,7 +293,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, 
 		sp.mu.Unlock()
 		return prev.approved || prev.inFlight
 	}
-	if !sp.canAutoApproveLocked() || (w != nil && !sp.canAutoApproveWorkerLocked(w)) {
+	if !sp.canAutoApproveLocked() {
 		sp.mu.Unlock()
 		return false
 	}
@@ -284,21 +306,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, 
 	sp.mu.Unlock()
 
 	beforeSend := func() error {
-		sp.mu.Lock()
-		defer sp.mu.Unlock()
-		if !sp.canAutoApproveLocked() {
-			return errAutoApproveStopped
-		}
-		if w != nil {
-			if sp.st.Workers[w.Name] != w || w.Ended || w.PaneID != pane || w.Restricted || w.RestrictedLaunch {
-				return errAutoApproveStopped
-			}
-			return nil
-		}
-		if pane == sp.privateAskPane || sp.workerByPaneLocked(pane) != "" {
-			return errAutoApproveStopped
-		}
-		return nil
+		return sp.autoDialogSendGuard(w, pane)
 	}
 
 	picked, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{
@@ -333,7 +341,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, 
 			if match.Action == autoDialogSkipUpdate {
 				log.Printf("auto-skip CLI update in pane %s (%s): %v", pane, label, err)
 			} else {
-				log.Printf("auto-approve command in pane %s (%s): %v", pane, label, err)
+				log.Printf("auto-approve permission in pane %s (%s): %v", pane, label, err)
 			}
 		}
 		return false
@@ -353,9 +361,9 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, 
 		}
 	default:
 		cmd := commandApprovalSummary(a)
-		text = fmt.Sprintf("自动选第 2 项（%s）：%s", label, clip(picked, 120))
+		text = fmt.Sprintf("自动同意权限申请（%s）：%s", label, clip(picked, 120))
 		if cmd != "" {
-			text = fmt.Sprintf("自动选第 2 项（%s · %s）：%s", label, cmd, clip(picked, 120))
+			text = fmt.Sprintf("自动同意权限申请（%s · %s）：%s", label, cmd, clip(picked, 120))
 		}
 	}
 	sp.mu.Lock()
@@ -385,7 +393,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, 
 	if match.Action == autoDialogSkipUpdate {
 		log.Printf("pane %s (%s): auto-skipped CLI update: %s", pane, label, picked)
 	} else {
-		log.Printf("pane %s (%s): auto-approved command option 2: %s", pane, label, picked)
+		log.Printf("pane %s (%s): auto-approved permission: %s", pane, label, picked)
 	}
 	return true
 }
@@ -480,6 +488,9 @@ func (sp *Super) startAutoApproveOtherPanes(ctx context.Context, list []Agent, r
 				label = strings.TrimSpace(*a.Name)
 			} else if cwd := deref(a.Cwd); cwd != "" {
 				label = filepath.Base(cwd)
+			}
+			if sp.autoApproveTrust(pctx, a.PaneID, nil, dlg) {
+				return
 			}
 			sp.tryAutoApproveCommand(pctx, a.PaneID, label, mainThread, nil, dlg)
 		})

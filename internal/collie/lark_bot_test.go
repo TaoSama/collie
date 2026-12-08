@@ -251,6 +251,7 @@ func TestLarkBotDecisionRPC(t *testing.T) {
 	for _, scenario := range []string{"concurrent", "browser first", "expired", "cross chat", "wrong card", "wrong operator", "binding replaced", "dialog replaced", "uncertain", "worker retiring"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newBotTestFixture(t)
+			f.sp.st.Settings.AutoApproveCommand = false
 			f.run.man.Defaults.Handler = handlerAgent
 			botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "ask", Sender: botOwner, Text: "hello"})
 			tg := f.sp.st.Triggers[0]

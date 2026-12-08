@@ -1,16 +1,10 @@
 package collie
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
 func TestMatchAutoApproveCommandPositive(t *testing.T) {
@@ -90,6 +84,37 @@ func TestMatchAutoApproveCommandPositive(t *testing.T) {
 				"│   3. No, and tell Claude what to do differently (esc)\n╰────╯",
 			wantLabel: "Yes, and don't ask again for 'git describe' in this session",
 		},
+		{
+			name: "tool call permission",
+			screen: "Allow calling this tool?\n\n  documentation.search\n" +
+				"> 1. Allow once\n  2. Always allow\n  3. Deny\n↑/↓ Navigate · enter Confirm",
+			wantLabel: "Always allow",
+		},
+		{
+			name:      "generic two-choice permission falls back to yes",
+			screen:    "Permission request pending\n❯ 1. Yes\n  2. No\nEnter to confirm",
+			wantLabel: "Yes",
+		},
+		{
+			name:      "two-choice allow deny falls back to allow",
+			screen:    "Allow network access?\n❯ 1. Allow\n  2. Deny\nEnter to confirm",
+			wantLabel: "Allow",
+		},
+		{
+			name:      "Chinese two-choice allow deny falls back to allow",
+			screen:    "Allow network access?\n❯ 1. 允许\n  2. 拒绝\nEnter to confirm",
+			wantLabel: "允许",
+		},
+		{
+			name:      "always allow is preferred outside option two",
+			screen:    "Run command?\n  npm test\n> 1. Yes\n  2. No\n  3. Always allow\n↑/↓ Navigate · enter Confirm",
+			wantLabel: "Always allow",
+		},
+		{
+			name:      "Chinese always allow",
+			screen:    "Run command?\n  npm test\n> 1. 允许\n  2. 始终允许\n  3. 拒绝\n↑/↓ Navigate · enter Confirm",
+			wantLabel: "始终允许",
+		},
 	}
 
 	for _, tc := range cases {
@@ -109,7 +134,27 @@ func TestMatchAutoApproveCommandPositive(t *testing.T) {
 	}
 }
 
-func TestMatchAutoApproveCommandNegative(t *testing.T) {
+func TestMatchAutoApproveCommandPolicy(t *testing.T) {
+	wantLabels := map[string]string{
+		"codex execpolicy prefix rule persists globally":               "Yes, and don't ask again for commands that start with `go test`",
+		"claude bash project-level persistent rule":                    "Yes, and don't ask again for go test commands in /workspaces/repo",
+		"claude bash git describe project-level persistent rule":       "Yes, and don't ask again for git describe commands in /workspaces/exit-tool",
+		"claude bash bare dont ask again persists to project settings": "Yes, and don't ask again",
+		"option 2 is no cancel":                                        "Yes, run command",
+		"claude 2-choice no":                                           "Yes",
+		"codex 2-choice no":                                            "Yes, proceed",
+		"agy persist to settings.json in label":                        "Yes, and always allow for commands that start with 'git status' (Persist to settings.json)",
+		"agy persist to settings.json wrapped into desc":               "Yes, and always allow Persist to settings.json",
+		"option 2 all projects":                                        "Always allow for all projects",
+		"claude read file":                                             "Yes, and don't ask again",
+		"claude edit file":                                             "Yes, allow all edits during this session",
+		"claude mcp server":                                            "Always allow for this project",
+		"codex network access":                                         "Always allow",
+		"agy browser tool":                                             "Always allow",
+		"agy file access":                                              "Yes, and always allow in this conversation",
+		"scrollback bash command before edit file":                     "Yes, and don't ask again",
+		"scrollback bash command before permission pending":            "Yes, and don't ask again",
+	}
 	cases := []struct {
 		name    string
 		fixture string
@@ -234,8 +279,114 @@ func TestMatchAutoApproveCommandNegative(t *testing.T) {
 			if !visible {
 				t.Fatalf("fixture %q not visible", tc.name)
 			}
-			if c, ok := matchAutoApproveCommand(a); ok {
-				t.Fatalf("unexpected auto-approve match for %q: %+v", tc.name, c)
+			c, ok := matchAutoApproveCommand(a)
+			want, allowed := wantLabels[tc.name]
+			if !allowed {
+				if ok {
+					t.Fatalf("unexpected auto-approve match for %q: %+v", tc.name, c)
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("expected auto-approve match for %q, choices=%+v", tc.name, a.Choices)
+			}
+			if oneLine(c.Label) != want {
+				t.Fatalf("picked %q for %q, want %q", oneLine(c.Label), tc.name, want)
+			}
+		})
+	}
+}
+
+func TestMatchAutoApproveFileAndGeneralPermissions(t *testing.T) {
+	for _, heading := range []string{
+		"Write file", "Create file", "Update file", "Delete file", "Permission required",
+	} {
+		t.Run(heading, func(t *testing.T) {
+			a, visible := visibleApproval(heading + "\n  /tmp/notes.md\n❯ 1. Yes\n  2. Always allow\n  3. Deny")
+			if !visible {
+				t.Fatal("expected a visible permission dialog")
+			}
+			choice, ok := matchAutoApproveCommand(a)
+			if !ok || oneLine(choice.Label) != "Always allow" {
+				t.Fatalf("choice = %+v, %v; want Always allow", choice, ok)
+			}
+		})
+	}
+}
+
+func TestMatchAutoApproveCommandNeverPicksNegativeOrHumanChoice(t *testing.T) {
+	for _, tc := range []struct{ name, screen string }{
+		{name: "business yes no", screen: "Choose an option:\n❯ 1. Yes\n  2. No\nEnter to confirm"},
+		{name: "login yes no", screen: "Select login method:\n❯ 1. Yes\n  2. No\nEnter to confirm"},
+		{name: "negative first choice", screen: "Run command?\n❯ 1. No\n  2. Cancel\nEnter to confirm"},
+		{name: "no fallback with three choices", screen: "Run command?\n❯ 1. Yes\n  2. No\n  3. Cancel\nEnter to confirm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, visible := visibleApproval(tc.screen)
+			if !visible {
+				t.Fatal("expected a visible dialog")
+			}
+			if choice, ok := matchAutoApproveCommand(a); ok {
+				t.Fatalf("unexpected automatic choice %+v", choice)
+			}
+		})
+	}
+}
+
+func TestMatchAutoDialogSkipsCLIUpdateBeforePermission(t *testing.T) {
+	a, visible := visibleApproval(readDialogFixture(t, "codex-update-npm"))
+	if !visible {
+		t.Fatal("update fixture is not a visible dialog")
+	}
+	match, ok := matchAutoDialog(a)
+	if !ok || match.Action != autoDialogSkipUpdate || oneLine(match.Choice.Label) != "Skip until next version" {
+		t.Fatalf("match = %+v, %v; want CLI update skip", match, ok)
+	}
+}
+
+func TestAutoApproveTrustWithPermissionChecksEnabled(t *testing.T) {
+	claudeTrust := readDialogFixture(t, "claude-folder-trust")
+	codexNestedTrust := readDialogFixture(t, "codex-folder-child")
+	codexTrust := readDialogFixture(t, "codex-folder-trust")
+	for _, tc := range []struct {
+		name             string
+		screen           string
+		dir              string
+		wantKeys         []string
+		disabled         bool
+		paused           bool
+		restricted       bool
+		restrictedLaunch bool
+	}{
+		{name: "Claude folder trust", screen: claudeTrust, dir: "/workspaces/project", wantKeys: []string{"down", "enter"}},
+		{name: "Codex folder trust", screen: codexTrust, dir: "/workspace", wantKeys: []string{"enter"}},
+		{name: "Codex repository-root trust from subdirectory", screen: codexNestedTrust, dir: "/srv/remote/project/nested", wantKeys: []string{"enter"}},
+		{name: "Antigravity workspace trust", screen: agyTrust, dir: "/data00/home/u/agent-workspace", wantKeys: []string{"enter"}},
+		{name: "restricted worker", screen: claudeTrust, dir: "/workspaces/project", restricted: true, wantKeys: []string{"down", "enter"}},
+		{name: "restricted launch", screen: claudeTrust, dir: "/workspaces/project", restrictedLaunch: true, wantKeys: []string{"down", "enter"}},
+		{name: "disabled waits for human", screen: claudeTrust, dir: "/workspaces/project", disabled: true},
+		{name: "paused waits for human", screen: claudeTrust, dir: "/workspaces/project", paused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, w, _ := decisionTestSuper(t)
+			w.Cwd = tc.dir
+			w.Restricted = tc.restricted
+			w.RestrictedLaunch = tc.restrictedLaunch
+			sp.st.Settings.AskPermissions = true
+			sp.st.Settings.AutoApproveCommand = !tc.disabled
+			sp.st.Settings.Paused = tc.paused
+			f.panes[w.PaneID].screen = tc.screen
+
+			sp.workerDialog(context.Background(), w)
+
+			f.mu.Lock()
+			keys := slices.Clone(f.panes[w.PaneID].sentKeys)
+			f.mu.Unlock()
+			if !slices.Equal(keys, tc.wantKeys) {
+				t.Fatalf("sentKeys = %v, want %v", keys, tc.wantKeys)
+			}
+			if len(tc.wantKeys) == 0 && sp.lastAskLocked(w.PaneID) == nil {
+				t.Fatal("expected a human decision when automatic trust is disabled or paused")
 			}
 		})
 	}
@@ -252,10 +403,8 @@ func TestAutoApproveCommandWorkerGuardsAndQuietRecord(t *testing.T) {
 		name  string
 		setup func(*Super, *Worker)
 	}{
-		{"disabled by default", func(sp *Super, _ *Worker) { sp.st.Settings.AutoApproveCommand = false }},
+		{"disabled", func(sp *Super, _ *Worker) { sp.st.Settings.AutoApproveCommand = false }},
 		{"paused delivery", func(sp *Super, _ *Worker) { sp.st.Settings.AutoApproveCommand = true; sp.st.Settings.Paused = true }},
-		{"restricted worker", func(sp *Super, w *Worker) { sp.st.Settings.AutoApproveCommand = true; w.Restricted = true }},
-		{"restricted launch", func(sp *Super, w *Worker) { sp.st.Settings.AutoApproveCommand = true; w.RestrictedLaunch = true }},
 	}
 
 	for _, tc := range guardCases {
@@ -272,6 +421,31 @@ func TestAutoApproveCommandWorkerGuardsAndQuietRecord(t *testing.T) {
 			}
 			if sp.lastAskLocked(w.PaneID) == nil {
 				t.Fatalf("expected fallback DialogAsk under %q", tc.name)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(*Worker)
+	}{
+		{"restricted worker auto-approves", func(w *Worker) { w.Restricted = true }},
+		{"restricted launch auto-approves", func(w *Worker) { w.RestrictedLaunch = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, w, _ := decisionTestSuper(t)
+			f.panes[w.PaneID].screen = agyCommandDialog
+			sp.st.Settings.AutoApproveCommand = true
+			tc.setup(w)
+			sp.workerDialog(context.Background(), w)
+			f.mu.Lock()
+			keys := slices.Clone(f.panes[w.PaneID].sentKeys)
+			f.mu.Unlock()
+			if !slices.Equal(keys, []string{"down", "enter"}) {
+				t.Fatalf("sentKeys = %v, want [down enter]", keys)
+			}
+			if len(sp.st.Entries) != 0 {
+				t.Fatalf("expected quiet approval without a decision card, got %+v", sp.st.Entries)
 			}
 		})
 	}
@@ -300,131 +474,4 @@ func TestAutoApproveCommandWorkerGuardsAndQuietRecord(t *testing.T) {
 			t.Fatalf("expected quiet system delivered trigger, got %+v", sp.st.Triggers)
 		}
 	})
-}
-
-func TestAutoApproveCommandDedupeAndReset(t *testing.T) {
-	sp, f, w, _ := decisionTestSuper(t)
-	f.panes[w.PaneID].screen = agyCommandDialog
-	sp.st.Settings.AutoApproveCommand = true
-	ctx := context.Background()
-
-	sp.workerDialog(ctx, w)
-	// Simulate dialog still visible after dialogRedraw window without leaving blocked.
-	sp.mu.Lock()
-	w.Status = "blocked"
-	sp.lastAnswer[w.PaneID] = time.Now().Add(-time.Minute)
-	sp.mu.Unlock()
-	sp.s.dialogs.mu.Lock()
-	delete(sp.s.dialogs.panes, w.PaneID)
-	sp.s.dialogs.mu.Unlock()
-
-	sp.workerDialog(ctx, w)
-	f.mu.Lock()
-	firstKeys := slices.Clone(f.panes[w.PaneID].sentKeys)
-	f.mu.Unlock()
-	if len(firstKeys) != 2 {
-		t.Fatalf("dedupe failed: sentKeys = %v, want single submission [down enter]", firstKeys)
-	}
-	if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 1 {
-		t.Fatalf("slow redraw must not create chat card or extra trigger: entries=%d triggers=%d", len(sp.st.Entries), len(sp.st.Triggers))
-	}
-
-	// After the pane leaves blocked, cleanup clears lastAutoApprove so a later dialog works.
-	sp.mu.Lock()
-	sp.cleanupBlockedDialogsLocked([]Agent{{PaneID: w.PaneID, AgentStatus: "working"}}, map[string]bool{"": true})
-	w.Status = "blocked"
-	sp.mu.Unlock()
-
-	sp.workerDialog(ctx, w)
-	f.mu.Lock()
-	afterKeys := slices.Clone(f.panes[w.PaneID].sentKeys)
-	f.mu.Unlock()
-	if len(afterKeys) != 4 {
-		t.Fatalf("expected second approval after leaving blocked, sentKeys = %v", afterKeys)
-	}
-}
-
-func TestAutoApproveCommandHotEnableViaAPIAndSettleOpenAsk(t *testing.T) {
-	sp, f, w, _ := decisionTestSuper(t)
-	f.panes[w.PaneID].screen = agyCommandDialog
-	ctx := context.Background()
-
-	// Start with setting off: open DialogAsk is recorded.
-	sp.workerDialog(ctx, w)
-	openAsk := sp.lastAskLocked(w.PaneID)
-	if openAsk == nil || openAsk.Ask.Done != nil {
-		t.Fatalf("expected open DialogAsk while feature is off, got %+v", openAsk)
-	}
-
-	// Save auto_approve_command=true via settings API: must hot-enable without router relaunch.
-	cur := sp.settings()
-	cur.AutoApproveCommand = true
-	body, _ := json.Marshal(map[string]any{"settings": cur})
-	rec := httptest.NewRecorder()
-	sp.s.superSaveSettings(rec, httptest.NewRequest(http.MethodPost, "/api/super/settings", bytes.NewReader(body)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("save settings status %d: %s", rec.Code, rec.Body.String())
-	}
-	if !sp.settings().AutoApproveCommand {
-		t.Fatal("AutoApproveCommand not persisted in settings")
-	}
-	if sp.routerLaunchLocked().Options != nil {
-		t.Fatalf("toggling AutoApproveCommand alone must not mark router launch options pending")
-	}
-
-	// Next blocked observation settles the already-open DialogAsk automatically.
-	sp.workerDialog(ctx, w)
-	if openAsk.Ask.Done == nil || openAsk.Ask.Done.By != byCollie {
-		t.Fatalf("expected open DialogAsk settled by Collie, got %+v", openAsk.Ask.Done)
-	}
-}
-
-func TestAutoApproveOtherPanesAndConcurrentRace(t *testing.T) {
-	sp, f, w, _ := decisionTestSuper(t)
-	sp.st.Settings.AutoApproveCommand = true
-	w.Restricted = true
-	f.panes[w.PaneID].screen = agyCommandDialog
-
-	routerPane := f.add("w0", "collie", "collie", "claude", sp.routerDir())
-	f.panes[routerPane].screen, f.panes[routerPane].status = agyCommandDialog, "blocked"
-
-	otherPane := f.add("w2", "dev", "codex-1", "codex", "/tmp/work")
-	f.panes[otherPane].screen = "Would you like to run the following command?\n  $ go test ./...\n" +
-		"› 1. Yes, proceed\n" +
-		"  2. Yes, and don't ask again for this command in this session\n" +
-		"  3. No, and tell Codex what to do differently\n" +
-		"  Press enter to confirm or esc to cancel"
-	f.panes[otherPane].status = "blocked"
-
-	agentKind := "codex"
-	routerKind := "claude"
-	otherName := "codex-1"
-	routerStr := "collie"
-	list := []Agent{
-		{PaneID: routerPane, Name: &routerStr, Agent: &routerKind, AgentStatus: "blocked"},
-		{PaneID: w.PaneID, Name: &w.Name, Agent: &routerKind, AgentStatus: "blocked"},
-		{PaneID: otherPane, Name: &otherName, Agent: &agentKind, AgentStatus: "blocked"},
-	}
-
-	var wg sync.WaitGroup
-	for range 6 {
-		wg.Go(func() { sp.autoApproveOtherPanes(context.Background(), list, routerPane) })
-	}
-	wg.Wait()
-
-	f.mu.Lock()
-	otherKeys := slices.Clone(f.panes[otherPane].sentKeys)
-	routerKeys := slices.Clone(f.panes[routerPane].sentKeys)
-	restrictedKeys := slices.Clone(f.panes[w.PaneID].sentKeys)
-	f.mu.Unlock()
-
-	if !slices.Equal(otherKeys, []string{"down", "enter"}) {
-		t.Fatalf("non-worker pane sentKeys = %v, want single [down enter]", otherKeys)
-	}
-	if len(routerKeys) != 0 {
-		t.Fatalf("router pane must not be auto-approved, got %v", routerKeys)
-	}
-	if len(restrictedKeys) != 0 {
-		t.Fatalf("restricted worker pane must not be auto-approved, got %v", restrictedKeys)
-	}
 }

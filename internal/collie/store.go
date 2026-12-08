@@ -250,9 +250,9 @@ type Settings struct {
 	// Collie and its workers run with the agent's permission checks off
 	// (--dangerously-skip-permissions and the like) unless this is set.
 	AskPermissions bool `json:"ask_permissions,omitempty"`
-	// Automatically pick option 2 ("always allow" / "don't ask again") on
-	// recognized command-execution approval dialogs; hot-reloaded without restart.
-	AutoApproveCommand bool `json:"auto_approve_command,omitempty"`
+	// Automatically approve command and permission prompts and skip CLI update
+	// prompts; hot-reloaded without restart. Explicit false must persist.
+	AutoApproveCommand bool `json:"auto_approve_command"`
 	// What the UI calls the sessions Collie started: "" or "topic" the title
 	// the agent gave its session (default), "name" their worker name.
 	WorkerTitle      string `json:"worker_title,omitempty"`
@@ -287,12 +287,12 @@ type State struct {
 	TaskFollowups    map[string]*TaskFollowup    `json:"-"`
 	ManagedWorktrees map[string]*ManagedWorktree `json:"-"`
 	Seq              int                         `json:"seq"`
-	Triggers      []*Trigger               `json:"triggers"`
-	Threads       map[string]*Thread       `json:"threads"`
-	Workers       map[string]*Worker       `json:"workers"`
-	Entries       []*Entry                 `json:"entries"`
-	Dismissed     map[string]bool          `json:"dismissed,omitempty"`
-	Pinned        []string                 `json:"pinned,omitempty"`
+	Triggers         []*Trigger                  `json:"triggers"`
+	Threads          map[string]*Thread          `json:"threads"`
+	Workers          map[string]*Worker          `json:"workers"`
+	Entries          []*Entry                    `json:"entries"`
+	Dismissed        map[string]bool             `json:"dismissed,omitempty"`
+	Pinned           []string                    `json:"pinned,omitempty"`
 	// Held: --opt/--check messages still waiting on the human that fell out
 	// of Entries (pending_hold.go). RemindedAt: the last daily reminder.
 	Held       []string  `json:"held,omitempty"`
@@ -319,6 +319,7 @@ func defaultState() *State {
 			RouterKind: "claude", WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude", WorkerCwd: "~"},
 			NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
 			WorkerTitle: workerTitleTopic, AutoArchiveHours: defaultAutoArchiveHours,
+			AutoApproveCommand: true,
 		},
 	}
 }

@@ -87,13 +87,12 @@ func TestWorkerAnswersQueuedCodexQuestionAtNode(t *testing.T) {
 
 func TestWorkerAutoTrustDoesNotCreateADecisionOrBlockedEvent(t *testing.T) {
 	sp, herdr, worker, _ := decisionTestSuper(t)
-	sp.st.Settings.Paused = true
 	p := herdr.panes[worker.PaneID]
 	worker.Cwd = "/workspaces/project"
 	p.screen = readDialogFixture(t, "claude-folder-trust")
 	p.onKeys = func(_ []string) { p.screen = codexHooksReview }
 
-	sp.tick(t.Context())
+	sp.workerDialog(t.Context(), worker)
 
 	if worker.Status != "idle" || len(sp.st.Triggers) != 0 || len(sp.st.Entries) != 0 || len(sp.notifyBuf) != 0 ||
 		!slices.Equal(p.sentKeys, []string{"down", "enter"}) {
@@ -102,8 +101,11 @@ func TestWorkerAutoTrustDoesNotCreateADecisionOrBlockedEvent(t *testing.T) {
 	}
 
 	sp.lastAnswer[worker.PaneID] = time.Now().Add(-dialogRedraw)
-	sp.tick(t.Context())
-	sp.tick(t.Context())
+	sp.mu.Lock()
+	worker.Status = "blocked"
+	sp.mu.Unlock()
+	sp.workerDialog(t.Context(), worker)
+	sp.workerDialog(t.Context(), worker)
 	if next := sp.lastAskLocked(worker.PaneID); next == nil || len(sp.st.Triggers) != 1 ||
 		!slices.Equal(next.Ask.Choices, []string{"Review hooks", "Trust all and continue"}) || len(p.sentKeys) != 2 {
 		t.Fatalf("hooks immediately after trust should surface once: %v, triggers=%v, keys=%v", next, sp.st.Triggers, p.sentKeys)

@@ -20,10 +20,8 @@ func TestAutoSkipCLIUpdateWorkerGuardsAndQuietRecord(t *testing.T) {
 		name  string
 		setup func(*Super, *Worker)
 	}{
-		{"disabled by default", func(sp *Super, _ *Worker) { sp.st.Settings.AutoApproveCommand = false }},
+		{"disabled", func(sp *Super, _ *Worker) { sp.st.Settings.AutoApproveCommand = false }},
 		{"paused delivery", func(sp *Super, _ *Worker) { sp.st.Settings.AutoApproveCommand = true; sp.st.Settings.Paused = true }},
-		{"restricted worker", func(sp *Super, w *Worker) { sp.st.Settings.AutoApproveCommand = true; w.Restricted = true }},
-		{"restricted launch", func(sp *Super, w *Worker) { sp.st.Settings.AutoApproveCommand = true; w.RestrictedLaunch = true }},
 	}
 
 	for _, tc := range guardCases {
@@ -40,6 +38,28 @@ func TestAutoSkipCLIUpdateWorkerGuardsAndQuietRecord(t *testing.T) {
 			}
 			if sp.lastAskLocked(w.PaneID) == nil {
 				t.Fatalf("expected human DialogAsk under %q", tc.name)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(*Worker)
+	}{
+		{"restricted worker skips update", func(w *Worker) { w.Restricted = true }},
+		{"restricted launch skips update", func(w *Worker) { w.RestrictedLaunch = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, w, _ := decisionTestSuper(t)
+			f.panes[w.PaneID].screen = codexUpdate
+			sp.st.Settings.AutoApproveCommand = true
+			tc.setup(w)
+			sp.workerDialog(context.Background(), w)
+			f.mu.Lock()
+			keys := slices.Clone(f.panes[w.PaneID].sentKeys)
+			f.mu.Unlock()
+			if !slices.Equal(keys, []string{"down", "down", "enter"}) {
+				t.Fatalf("sentKeys = %v, want [down down enter]", keys)
 			}
 		})
 	}
@@ -110,7 +130,7 @@ func TestAutoSkipCLIUpdateWorkerGuardsAndQuietRecord(t *testing.T) {
 		}
 	})
 
-	t.Run("consecutive startup update then folder trust only skips update", func(t *testing.T) {
+	t.Run("consecutive startup update then folder trust handles both", func(t *testing.T) {
 		sp, f, w, _ := decisionTestSuper(t)
 		sp.st.Settings.AutoApproveCommand = true
 		sp.st.Settings.AskPermissions = true
@@ -131,11 +151,11 @@ func TestAutoSkipCLIUpdateWorkerGuardsAndQuietRecord(t *testing.T) {
 		f.mu.Lock()
 		keys := slices.Clone(f.panes[w.PaneID].sentKeys)
 		f.mu.Unlock()
-		if !slices.Equal(keys, []string{"down", "down", "enter"}) {
-			t.Fatalf("folder trust after update must not be auto-answered, got keys=%v", keys)
+		if !slices.Equal(keys, []string{"down", "down", "enter", "enter"}) {
+			t.Fatalf("update then folder trust keys=%v, want [down down enter enter]", keys)
 		}
-		if sp.lastAskLocked(w.PaneID) == nil {
-			t.Fatal("expected human DialogAsk for follow-up folder trust dialog")
+		if sp.lastAskLocked(w.PaneID) != nil {
+			t.Fatal("folder trust after update should also be automatic")
 		}
 	})
 }
@@ -301,7 +321,8 @@ func TestAutoSkipCLIUpdateRouterTickEmptyQueueAndControl(t *testing.T) {
 		f.panes[routerPane].screen = codexUpdate
 		f.panes[routerPane].status = "blocked"
 
-		// Off by default: empty tick sends no keys.
+		// Start disabled: empty tick sends no keys.
+		sp.st.Settings.AutoApproveCommand = false
 		sp.tick(t.Context())
 		f.mu.Lock()
 		beforeKeys := slices.Clone(f.panes[routerPane].sentKeys)

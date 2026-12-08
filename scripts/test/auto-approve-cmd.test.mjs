@@ -43,12 +43,11 @@ function renderSettings(settings = {}, lang = "zh") {
 }
 
 function bindFixture(initial = {}) {
-  const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~", auto_approve_command: false, ...initial };
-  const pill = { className: "", textContent: "" };
-  const note = { hidden: true, textContent: "" };
+  const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~", auto_approve_command: true, ...initial };
+  const hint = { hidden: true, textContent: "" };
   const handlers = {}, actions = [{}, {}], calls = [], messages = [];
   const form = {
-    querySelector: (sel) => ({ "#pill-auto-cmd": pill, "#perm-note": note })[sel] || null,
+    querySelector: (sel) => sel === "#auto-cmd-hint" ? hint : null,
     querySelectorAll: () => actions,
     addEventListener: (ev, fn) => { handlers[ev] = fn; },
     reportValidity: () => true,
@@ -85,7 +84,7 @@ function bindFixture(initial = {}) {
     },
   );
   return {
-    form, saved, pill, note, calls, messages,
+    form, saved, hint, calls, messages,
     labels: () => actions.map((b) => b.textContent),
     change: () => handlers.change(),
     submit: async () => {
@@ -95,63 +94,69 @@ function bindFixture(initial = {}) {
   };
 }
 
-test("permissions card sits after worker defaults with shield-check icon and both switches", () => {
-  const html = renderSettings({ ask_permissions: false, auto_approve_command: false }, "zh");
-  const workerIdx = html.indexOf("派活默认");
-  const permIdx = html.indexOf('id="sec-permissions"');
-  const memIdx = html.indexOf("记忆与会话");
-  assert.ok(workerIdx > 0 && permIdx > workerIdx && memIdx > permIdx, "card order");
-  assert.match(html, /id="perm-card-title"><svg data-ico="shield-check"><\/svg>权限与确认/);
-  assert.match(html, /class="switch" id="sw-bypass" name="bypass" checked/);
-  assert.match(html, /class="switch" id="sw-auto-cmd" name="auto_approve_command"\s*>/);
-  assert.match(html, /id="pill-auto-cmd">已关闭<\/span>/);
-  assert.match(html, /自动跳过 CLI 升级弹窗/);
-  assert.match(html, /id="perm-note" hidden><\/div>/);
-  const otherCard = html.slice(html.indexOf("其他</h4>"));
-  assert.doesNotMatch(otherCard, /name="bypass"/, "bypass moved out of Other card");
+test("auto-approve uses native checkbox rows in Other and defaults on for old snapshots", () => {
+  const html = renderSettings({ ask_permissions: false }, "zh");
+  assert.doesNotMatch(html, /sec-permissions|perm-card|perm-row|perm-note|pill-auto-cmd|sw-auto-cmd|sw-bypass/);
+  assert.doesNotMatch(readWeb("app-automation-settings.js"), /syncPermCard|permState/);
+  assert.doesNotMatch(readWeb("app-settings.css"), /perm-card|perm-row|perm-note/);
+
+  const otherIdx = html.indexOf("其他</h4>");
+  const card = html.slice(otherIdx, html.indexOf("</section>", otherIdx));
+  const bypassIdx = card.indexOf('name="bypass"');
+  const autoIdx = card.indexOf('name="auto_approve_command"');
+  const quietIdx = card.indexOf('name="quiet_chat"');
+  assert.ok(bypassIdx > 0 && autoIdx > bypassIdx && quietIdx > autoIdx, "checkbox order");
+  assert.match(card, /<label class="check"><input type="checkbox" name="bypass" checked>/);
+  assert.match(card, /<label class="check"><input type="checkbox" name="auto_approve_command" checked>/);
+  assert.match(card, /自动同意权限申请（Yes and always allow）/);
+  assert.match(card, /普通提问选择题和登录弹窗仍留给你确认/);
+  assert.match(card, /id="auto-cmd-hint" hidden><\/small>/);
 });
 
-test("toggling auto_approve_command updates pill/note and saves without restarting Collie", async () => {
+test("explicitly disabled auto-approve renders unchecked with an inline hint", () => {
+  const html = renderSettings({ ask_permissions: true, auto_approve_command: false }, "zh");
+  assert.match(html, /<input type="checkbox" name="bypass"\s*>/);
+  assert.match(html, /<input type="checkbox" name="auto_approve_command"\s*>/);
+  assert.match(html, /id="auto-cmd-hint" > · 已关闭，命令与权限申请将停下来等你确认<\/small>/);
+});
+
+test("auto-approve saves without restart and shows off or paused hints", async () => {
   const f = bindFixture();
-  assert.equal(f.pill.className, "pill off");
-  assert.equal(f.pill.textContent, "已关闭");
-  assert.equal(f.note.hidden, true);
+  assert.equal(f.hint.hidden, true);
   assert.deepEqual(f.labels(), ["重启 Collie", "保存"]);
 
-  f.form.auto_approve_command.checked = true;
+  f.form.auto_approve_command.checked = false;
   f.change();
-  assert.equal(f.pill.className, "pill ok");
-  assert.equal(f.pill.textContent, "已开启");
-  assert.equal(f.note.hidden, false);
-  assert.match(f.note.textContent, /跳过权限确认/);
+  assert.equal(f.hint.hidden, false);
+  assert.match(f.hint.textContent, /已关闭/);
   assert.deepEqual(f.labels(), ["重启 Collie", "保存"]);
 
   await f.submit();
-  assert.equal(f.saved.auto_approve_command, true);
+  assert.equal(f.saved.auto_approve_command, false);
   assert.deepEqual(f.calls, ["save"]);
 
   f.form.paused.checked = true;
   f.change();
-  assert.equal(f.pill.className, "pill attn");
-  assert.equal(f.pill.textContent, "已暂停");
-  assert.match(f.note.textContent, /暂停投递/);
+  assert.match(f.hint.textContent, /已关闭/);
+  f.form.auto_approve_command.checked = true;
+  f.change();
+  assert.match(f.hint.textContent, /暂停投递/);
 
   f.form.paused.checked = false;
+  f.change();
+  assert.equal(f.hint.hidden, true);
   f.form.bypass.checked = false;
   f.change();
-  assert.equal(f.pill.className, "pill ok");
-  assert.match(f.note.textContent, /非命令弹窗/);
   assert.deepEqual(f.labels(), ["仅保存", "保存并重启"]);
 });
 
-test("permissions card localizes cleanly to English with no CJK residue", () => {
+test("Other card localizes auto-approve cleanly to English", () => {
   const html = renderSettings({ ask_permissions: false, auto_approve_command: true }, "en");
-  const startIdx = html.indexOf('id="sec-permissions"');
-  const endIdx = html.indexOf("</section>", startIdx);
-  const card = html.slice(startIdx, endIdx);
-  assert.match(card, /Permissions & Confirmations/);
-  assert.match(card, /Auto-pick option 2 on command approvals/);
-  assert.match(card, /auto-skips CLI update prompts/);
-  assert.match(card, /id="pill-auto-cmd">On<\/span>/);
-  assert.doesNotMatch(card, /[\u4e00-\u9fff]/, "English card must not contain CJK");
+  const otherIdx = html.indexOf("Other</h4>");
+  const card = html.slice(otherIdx, html.indexOf("</section>", otherIdx));
+  assert.match(card, /Auto-approve permissions \(Yes and always allow\)/);
+  assert.match(card, /auto-skip CLI update prompts/);
+  assert.match(card, /normal questions and login prompts still wait for you/);
+  assert.doesNotMatch(card, /restricted external sessions/);
+  assert.doesNotMatch(card, /[一-鿿]/, "English card must not contain CJK");
 });
