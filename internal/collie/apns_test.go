@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -458,5 +459,355 @@ func TestAPNSModesDisabledAndDirect(t *testing.T) {
 	}
 	if gotApple != 1 {
 		t.Fatalf("apple hits = %d, want 1", gotApple)
+	}
+}
+
+// P0-1 regression: APNs never sends raw Entry.Text (completion, error, decision, remind, or live summary) to third-party relays.
+func TestAPNSNeverLeaksRawEntryText(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	fr := withAPNSRelay(t, sp, "", "")
+	devTok := strings.Repeat("a1", 32)
+	startTok := strings.Repeat("b2", 64)
+	sp.apns.mu.Lock()
+	sp.apns.regs["ios-raw"] = &apnsReg{
+		ID:                       "ios-raw",
+		Device:                   "ios-raw",
+		DeviceToken:              devTok,
+		ActivityPushToStartToken: startTok,
+		Environment:              apns.EnvProduction,
+		PrivacyLockscreen:        false, // default false must still NOT leak raw task body text!
+		LiveActivityEnabled:      true,
+		AlertsEnabled:            true,
+	}
+	sp.apns.mu.Unlock()
+
+	secrets := []string{
+		"SECRET_COMPLETION_BODY_901",
+		"SECRET_ERROR_STACK_902",
+		"SECRET_CHECK_PROMPT_903",
+		"SECRET_REMIND_DETAIL_904",
+	}
+
+	sp.mu.Lock()
+	sp.addEntryLocked("event", mainThread, "worker-pay 完成："+secrets[0], "worker-pay", "done")
+	sp.addEntryLocked("event", mainThread, "worker-pay 失败："+secrets[1], "worker-pay", "error")
+	sp.addEntryReplyLocked("collie", mainThread, "审批正文："+secrets[2], "", "", nil, nil, true)
+	sp.addEntryLocked("collie", mainThread, "汇总提醒："+secrets[3], "e3", toneRemind)
+	sp.mu.Unlock()
+
+	sp.notifyAt = time.Time{}
+	sp.sendNotifications()
+	alerts := fr.wait(4)
+	sp.syncAPNSLiveActivity()
+	live := fr.wait(1)
+
+	all := append(alerts, live...)
+	rawJSON, _ := json.Marshal(all)
+	payloadStr := string(rawJSON)
+	for _, secret := range secrets {
+		if strings.Contains(payloadStr, secret) {
+			t.Fatalf("APNs payload leaked raw Entry.Text marker %q:\n%s", secret, payloadStr)
+		}
+	}
+}
+
+// P0-2 regression: upstream connection failure never leaks APNs token in Hub diagnostics or logs.
+func TestAPNSTokenRedactedInErrorsAndLogs(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKCS8PrivateKey(priv)
+	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+
+	closedApple := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := closedApple.URL
+	closedClient := closedApple.Client()
+	closedApple.Close()
+
+	t.Setenv("COLLIE_APNS_RELAY", "")
+	t.Setenv("COLLIE_APNS_KEY_PEM", pemStr)
+	t.Setenv("COLLIE_APNS_KEY_ID", "KEY1234567")
+	t.Setenv("COLLIE_APNS_TEAM_ID", "TEAM123456")
+	t.Setenv("COLLIE_APNS_BUNDLE_ID", "site.taoai.duomu")
+
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	ap, err := newAPNSPush(sp.db, "hub-redaction")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap.direct.Client = closedClient
+	ap.direct.ProdEndpoint = closedURL
+	sp.apns = ap
+
+	secretTok := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	sp.apns.mu.Lock()
+	sp.apns.regs["ios-log"] = &apnsReg{
+		ID:            "ios-log",
+		Device:        "ios-log",
+		DeviceToken:   secretTok,
+		Environment:   apns.EnvProduction,
+		AlertsEnabled: true,
+	}
+	sp.apns.mu.Unlock()
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	sp.apns.broadcastAlerts(t.Context(), []pushNote{{Title: pushTitle, Body: "ping", Tag: "t1"}})
+	last := sp.apns.lastResult("ios-log")
+	if last == nil || last.Error == "" {
+		t.Fatalf("expected recorded failure result, got %+v", last)
+	}
+	if strings.Contains(last.Error, secretTok) || strings.Contains(last.Error, "/3/device/") {
+		t.Fatalf("Hub lastResult leaked APNs token: %q", last.Error)
+	}
+	if strings.Contains(logBuf.String(), secretTok) || strings.Contains(logBuf.String(), "/3/device/") {
+		t.Fatalf("Hub logs leaked APNs token: %q", logBuf.String())
+	}
+}
+
+// P1-1 regression: transient 503 recovery, late-registering 2nd device, idle Hub restart end, 5m refresh, and 8h cap renewal.
+func TestAPNSLiveActivityRecoveryLateDeviceIdleEndAndRenewal(t *testing.T) {
+	defer func(b time.Duration) { apnsLiveRetryBase = b }(apnsLiveRetryBase)
+	apnsLiveRetryBase = 5 * time.Second
+
+	waitIdle := func(ap *apnsPush) {
+		for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+			ap.mu.Lock()
+			busy := ap.liveSyncing
+			ap.mu.Unlock()
+			if !busy {
+				return
+			}
+		}
+		t.Fatal("liveSyncing did not settle")
+	}
+
+	// Subtest A: 503 failure recovery + late-joining 2nd device on unchanged decision.
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	fr := withAPNSRelay(t, sp, "", "")
+	now := time.Unix(1770010000, 0)
+	sp.apns.nowFn = func() time.Time { return now }
+
+	upd1 := strings.Repeat("11", 64)
+	start1 := strings.Repeat("12", 64)
+	upd2 := strings.Repeat("22", 64)
+
+	sp.apns.mu.Lock()
+	sp.apns.regs["dev1"] = &apnsReg{
+		ID:                       "dev1",
+		Device:                   "dev1",
+		ActivityPushToStartToken: start1,
+		ActivityUpdateToken:      upd1,
+		ActivityStartedAt:        now,
+		Environment:              apns.EnvProduction,
+		LiveActivityEnabled:      true,
+	}
+	sp.apns.mu.Unlock()
+
+	sp.mu.Lock()
+	sp.addEntryReplyLocked("collie", mainThread, "持续审批", "", "", nil, nil, true)
+	sp.mu.Unlock()
+
+	// 1. Relay returns 503 on first attempt.
+	fr.mu.Lock()
+	fr.nextCode = http.StatusServiceUnavailable
+	fr.nextRes = &apns.RelayResponse{OK: false, Status: http.StatusServiceUnavailable, Error: "unavailable"}
+	fr.mu.Unlock()
+	sp.syncAPNSLiveActivity()
+	fr.wait(1)
+	waitIdle(sp.apns)
+
+	// 2. Relay recovers AND dev2 registers while decision stays unchanged.
+	fr.mu.Lock()
+	fr.nextCode = http.StatusOK
+	fr.nextRes = nil
+	fr.mu.Unlock()
+	sp.apns.mu.Lock()
+	sp.apns.regs["dev2"] = &apnsReg{
+		ID:                  "dev2",
+		Device:              "dev2",
+		ActivityUpdateToken: upd2,
+		ActivityStartedAt:   now,
+		Environment:         apns.EnvProduction,
+		LiveActivityEnabled: true,
+	}
+	sp.apns.mu.Unlock()
+
+	now = now.Add(6 * time.Second) // past 5s retry backoff
+	sp.syncAPNSLiveActivity()
+	got := fr.wait(2)
+	waitIdle(sp.apns)
+	seenToks := map[string]bool{got[0].Token: true, got[1].Token: true}
+	if !seenToks[upd1] || !seenToks[upd2] {
+		t.Fatalf("expected delivery to recovered dev1 and new dev2, got %+v", got)
+	}
+
+	// 3. After 5m10s with unchanged state, freshness refresh sends update extending stale_date.
+	now = now.Add(apnsLiveRefreshInterval + 10*time.Second)
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(2)
+	waitIdle(sp.apns)
+	if got[0].Live.Event != apns.LiveEventUpdate || got[0].Live.StaleDate != now.Add(apnsLiveFreshness).Unix() {
+		t.Fatalf("expected freshness refresh update, got %+v", got[0])
+	}
+
+	// 4. Past 7h30m cap on dev1 (which also has push-to-start), Hub ends aging activity then starts a fresh one.
+	now = now.Add(apnsLiveMaxAge)
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(2) // dev1 gets end (aging), dev2 gets refresh update (no start token)
+	waitIdle(sp.apns)
+	var dev1Ended bool
+	for _, r := range got {
+		if r.Token == upd1 && r.Live.Event == apns.LiveEventEnd {
+			dev1Ended = true
+		}
+	}
+	if !dev1Ended {
+		t.Fatalf("expected aging dev1 activity to end before 8h cap, got %+v", got)
+	}
+	now = now.Add(5 * time.Second)
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(1)
+	waitIdle(sp.apns)
+	if got[0].Token != start1 || got[0].Live.Event != apns.LiveEventStart {
+		t.Fatalf("expected push-to-start renewal on dev1 after end, got %+v", got[0])
+	}
+
+	// Subtest B: Idle Hub restart with pre-existing ActivityUpdateToken in SQLite still sends end.
+	spIdle := newRouterTestSuper(t, newFakeHerdr(t))
+	frIdle := withAPNSRelay(t, spIdle, "", "")
+	staleUpd := strings.Repeat("99", 64)
+	spIdle.apns.mu.Lock()
+	spIdle.apns.regs["restarted"] = &apnsReg{
+		ID:                  "restarted",
+		Device:              "restarted",
+		ActivityUpdateToken: staleUpd,
+		Environment:         apns.EnvProduction,
+		LiveActivityEnabled: true,
+	}
+	spIdle.apns.mu.Unlock()
+	spIdle.syncAPNSLiveActivity()
+	gotEnd := frIdle.wait(1)
+	waitIdle(spIdle.apns)
+	if gotEnd[0].Token != staleUpd || gotEnd[0].Live.Event != apns.LiveEventEnd {
+		t.Fatalf("idle Hub after restart failed to end pre-existing activity: %+v", gotEnd[0])
+	}
+}
+
+// P1-2 regression: concurrent Worker mutations (like stop) while building & syncing Live Activity must be race-free.
+func TestAPNSLiveStateConcurrentWorkerMutationsRace(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	_ = withAPNSRelay(t, sp, "", "")
+	sp.mu.Lock()
+	w := &Worker{Name: "w-race", Kind: "claude", Thread: mainThread, PaneID: "p-race", Status: "working", CreatedAt: time.Now()}
+	sp.st.Workers[w.Name] = w
+	sp.mu.Unlock()
+
+	sp.apns.mu.Lock()
+	sp.apns.regs["ios-race"] = &apnsReg{
+		ID:                  "ios-race",
+		Device:              "ios-race",
+		ActivityUpdateToken: strings.Repeat("77", 64),
+		Environment:         apns.EnvProduction,
+		LiveActivityEnabled: true,
+	}
+	sp.apns.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			sp.mu.Lock()
+			if i%2 == 0 {
+				w.Status = "stalled"
+			} else {
+				w.Status = "working"
+			}
+			w.ReportAt = time.Now()
+			sp.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			_ = sp.buildAPNSLiveState(time.Now())
+		}
+	}()
+	wg.Wait()
+}
+
+// P1-3 regression: LiveState JSON aligns 1:1 with Swift DuomuLiveContentState + LiveNoticePolicy (progress, completed, can_acknowledge, 15m anomaly window).
+func TestAPNSLiveStateSwiftContractAlignment(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	_ = withAPNSRelay(t, sp, "", "")
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	total := 5
+	sp.mu.Lock()
+	// Completed worker today + active leader with measured progress (3/5) + pure --check decision.
+	sp.st.Workers["done-today"] = &Worker{Name: "done-today", Ended: true, EndedAt: now.Add(-10 * time.Minute), Status: "done"}
+	sp.st.Workers["done-yesterday"] = &Worker{Name: "done-yesterday", Ended: true, EndedAt: now.Add(-30 * time.Hour), Status: "done"}
+	sp.st.Workers["run-1"] = &Worker{Name: "run-1", Status: "working", CreatedAt: now.Add(-2 * time.Minute), ReportAt: now}
+	sp.leaders.runs = map[string]leaderRun{
+		"lead-1": {
+			ID:      "lead-1",
+			Title:   "发布流水线",
+			State:   "running",
+			Created: now.Add(-5 * time.Minute),
+			Progress: leaderProgress{
+				State:    "observed",
+				Observed: now,
+				Runs: []leaderWorkflowProgress{
+					{Run: "wf_1", State: "running", Started: 4, Completed: 3, Failed: 0, Total: &total},
+				},
+			},
+		},
+	}
+	checkEntry := sp.addEntryReplyLocked("collie", mainThread, "发布审批", "", "", nil, nil, true)
+	sp.mu.Unlock()
+
+	st := sp.buildAPNSLiveState(now)
+	if st.Kind != "decision" || st.DecisionID != checkEntry.ID || !st.CanAcknowledge ||
+		st.Completed != 1 || st.ProgressCompleted != 3 || st.ProgressTotal != 5 || st.Running != 2 {
+		t.Fatalf("unexpected LiveState for check+progress: %+v", st)
+	}
+	// Verify JSON wire keys match Swift DuomuLiveContentState.CodingKeys.
+	b, _ := json.Marshal(st)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	for _, key := range []string{"kind", "decisions", "sessions", "anomalies", "running", "completed", "progress_completed", "progress_total", "updated_at", "decision_id", "can_acknowledge"} {
+		if _, ok := m[key]; !ok {
+			t.Fatalf("missing expected Swift JSON key %q in %s", key, string(b))
+		}
+	}
+
+	// Dismiss decision and add an anomaly worker: observed at now, exclusive for 15 minutes, then yields to newer running work!
+	sp.mu.Lock()
+	sp.st.Dismissed[checkEntry.ID] = true
+	sp.st.Workers["bad-1"] = &Worker{Name: "bad-1", Status: "stalled", CreatedAt: now, ReportAt: now}
+	sp.mu.Unlock()
+
+	if stFirst := sp.buildAPNSLiveState(now); stFirst.Kind != "anomaly" || stFirst.Anomalies != 1 {
+		t.Fatalf("on anomaly entry want anomaly, got %+v", stFirst)
+	}
+	stWithin := sp.buildAPNSLiveState(now.Add(10 * time.Minute))
+	if stWithin.Kind != "anomaly" || stWithin.Anomalies != 1 {
+		t.Fatalf("within 15m exclusive window want anomaly, got %+v", stWithin)
+	}
+
+	// Past 15m window with newer running worker update -> yields primary to "running", keeps Anomalies=1!
+	later := now.Add(16 * time.Minute)
+	sp.mu.Lock()
+	sp.st.Workers["run-1"].ReportAt = later
+	sp.mu.Unlock()
+
+	stAfter := sp.buildAPNSLiveState(later)
+	if stAfter.Kind != "running" || stAfter.Anomalies != 1 || stAfter.ProgressCompleted != 3 || stAfter.ProgressTotal != 5 {
+		t.Fatalf("past 15m window with newer running work want running + anomalies=1 + progress 3/5, got %+v", stAfter)
 	}
 }

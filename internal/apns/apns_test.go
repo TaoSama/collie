@@ -238,3 +238,36 @@ func TestHMACSigningVerification(t *testing.T) {
 		t.Fatal("expired timestamp accepted")
 	}
 }
+
+func TestDirectSenderRedactsTokenOnUpstreamFailure(t *testing.T) {
+	_, pemBytes := testP8Key(t)
+	signer, err := NewTokenSigner(pemBytes, "KEY1234567", "TEAM123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Start and immediately close a server to force a real connection-refused *url.Error.
+	closedSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := closedSrv.URL
+	closedClient := closedSrv.Client()
+	closedSrv.Close()
+
+	sender, err := NewDirectSender(signer, "site.taoai.duomu", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender.Client = closedClient
+	sender.ProdEndpoint = closedURL
+
+	secretTok := "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+	res, sendErr := sender.Send(t.Context(), RelayRequest{
+		Token:    secretTok,
+		PushType: PushTypeAlert,
+		Alert:    &AlertData{Title: "Duomu", Body: "test"},
+	})
+	if sendErr == nil || res.OK || res.Status != http.StatusBadGateway {
+		t.Fatalf("expected 502 error, got res=%+v err=%v", res, sendErr)
+	}
+	if strings.Contains(res.Error, secretTok) || strings.Contains(sendErr.Error(), secretTok) || strings.Contains(res.Error, "/3/device/") {
+		t.Fatalf("APNs token leaked in error: res.Error=%q err=%q", res.Error, sendErr.Error())
+	}
+}

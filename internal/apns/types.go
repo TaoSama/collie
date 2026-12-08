@@ -128,7 +128,7 @@ type LiveData struct {
 }
 
 // LiveState is the compact, privacy-safe ActivityKit ContentState payload
-// shared between Hub push dispatch and the iOS DuomuActivityAttributes widget.
+// shared 1:1 with Swift `DuomuLiveContentState` (DuomuActivityAttributes.swift).
 type LiveState struct {
 	Kind              string `json:"kind"` // "decision" | "session" | "anomaly" | "running" | "idle"
 	Title             string `json:"title,omitempty"`
@@ -138,10 +138,13 @@ type LiveState struct {
 	Sessions          int    `json:"sessions"`
 	Anomalies         int    `json:"anomalies"`
 	Running           int    `json:"running"`
+	Completed         int    `json:"completed"`
 	ProgressCompleted int    `json:"progress_completed,omitempty"`
 	ProgressTotal     int    `json:"progress_total,omitempty"`
 	UpdatedAt         int64  `json:"updated_at"`
 	Privacy           bool   `json:"privacy,omitempty"`
+	DecisionID        string `json:"decision_id,omitempty"`
+	CanAcknowledge    bool   `json:"can_acknowledge,omitempty"`
 }
 
 // RelayResponse is the stateless response returned by the APNs relay and DirectSender.
@@ -366,4 +369,46 @@ func ShouldUnregister(status int, reason string) bool {
 		return true
 	}
 	return false
+}
+
+// RedactTokens strips any URL path after "/3/device/" and masks long hexadecimal
+// runs (>= 32 hex chars) so APNs device/activity tokens never leak into errors or logs.
+func RedactTokens(s string) string {
+	if s == "" {
+		return ""
+	}
+	if idx := strings.Index(s, "/3/device/"); idx >= 0 {
+		prefix := s[:idx]
+		rest := s[idx+len("/3/device/"):]
+		end := strings.IndexAny(rest, " \"'\t\r\n:;,)")
+		if end < 0 {
+			s = prefix + "/3/device/[redacted]"
+		} else {
+			s = prefix + "/3/device/[redacted]" + rest[end:]
+		}
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if isHexByte(s[i]) {
+			j := i
+			for j < len(s) && isHexByte(s[j]) {
+				j++
+			}
+			if j-i >= 32 {
+				out.WriteString("[redacted-token]")
+			} else {
+				out.WriteString(s[i:j])
+			}
+			i = j
+			continue
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}
+
+func isHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
