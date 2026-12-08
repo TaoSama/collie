@@ -268,6 +268,33 @@ func TestWriteMessagesSQLiteIndexPlanAndErrorPreservesSnapshot(t *testing.T) {
 		t.Fatalf("expected no TEMP B-TREE in query plan, got:\n%s", plan)
 	}
 
+	reRows, err := db.Query("EXPLAIN QUERY PLAN "+earliestTrimmedExplicitReplyQuery, "e1", int64(1000))
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	var reDetails []string
+	for reRows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := reRows.Scan(&id, &parent, &notused, &detail); err != nil {
+			reRows.Close()
+			db.Close()
+			t.Fatal(err)
+		}
+		reDetails = append(reDetails, detail)
+	}
+	reRows.Close()
+	rePlan := strings.Join(reDetails, "\n")
+	if !strings.Contains(rePlan, "USING INDEX entries_re_entry") {
+		db.Close()
+		t.Fatalf("expected explicit reply lookup to use entries_re_entry, got:\n%s", rePlan)
+	}
+	if strings.Contains(rePlan, "TEMP B-TREE") {
+		db.Close()
+		t.Fatalf("expected no TEMP B-TREE in explicit reply lookup plan, got:\n%s", rePlan)
+	}
+
 	sp := &Super{dir: dir, db: db, st: defaultState()}
 	base := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
 	sp.mu.Lock()
@@ -506,4 +533,275 @@ func TestWriteMessagesSQLiteTrimAcrossDeliveredBatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWriteMessagesSQLiteTrimmedEarlierExplicitClaimNotReclaimed(t *testing.T) {
+	t.Run("same_batch_different_bubbles", func(t *testing.T) {
+		sp := newRouterTestSuper(t, newFakeHerdr(t))
+
+		// A and B delivered in one real batch; R1 explicitly quotes A, then R2 explicitly quotes B.
+		batchEntries := deliverChatBatch(t, sp, "pane-1", []string{"同批首条A", "同批次条B"}, "")
+		entryA, entryB := batchEntries[0], batchEntries[1]
+
+		r1, warn := sp.Reply(mainThread, "首次显式答复A", entryA.ID, nil)
+		if warn != "" {
+			t.Fatalf("R1 Reply warn: %s", warn)
+		}
+		r2, warn := sp.Reply(mainThread, "后续显式补充B", entryB.ID, nil)
+		if warn != "" {
+			t.Fatalf("R2 Reply warn: %s", warn)
+		}
+
+		// Append 9 complete explicit Q&A turns so the latest 10 turns start at R2 (with Users=[]).
+		for turn := 1; turn <= 9; turn++ {
+			time.Sleep(time.Millisecond)
+			es := deliverChatBatch(t, sp, "pane-1", []string{fmt.Sprintf("后续提问-%02d", turn)}, "")
+			if _, warn := sp.Reply(mainThread, fmt.Sprintf("后续回复-%02d", turn), es[0].ID, nil); warn != "" {
+				t.Fatalf("Reply turn %d warn: %s", turn, warn)
+			}
+		}
+
+		sp.flush()
+		sp.mu.Lock()
+		beforeSnap := sp.snapshotForMessagesLocked()
+		sp.mu.Unlock()
+		beforeTurns, err := collectConversationTurns(beforeSnap, recentMessages)
+		if err != nil {
+			t.Fatalf("before collectConversationTurns: %v", err)
+		}
+		sp.ensureMemory()
+		beforeRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeMD := string(beforeRaw)
+		if len(beforeTurns) != recentMessages || beforeTurns[0].Collie == nil || beforeTurns[0].Collie.ID != r2.ID || len(beforeTurns[0].Users) != 0 {
+			t.Fatalf("expected turn 0 before trim to be R2 with empty users, got %s", turnSignature(beforeTurns))
+		}
+
+		// Trim exactly A, B, and R1 into SQLite so R2 becomes sp.st.Entries[0].
+		sp.mu.Lock()
+		r2Idx := -1
+		for i, e := range sp.st.Entries {
+			if e.ID == r2.ID {
+				r2Idx = i
+				break
+			}
+		}
+		if r2Idx <= 0 {
+			sp.mu.Unlock()
+			t.Fatalf("expected R2 after A/B/R1, got idx=%d", r2Idx)
+		}
+		needFillers := keepEntries + r2Idx - len(sp.st.Entries)
+		base := time.Now().Add(time.Minute)
+		for i := range needFillers {
+			sp.st.Entries = append(sp.st.Entries, &Entry{
+				ID:     sp.st.nextID("e"),
+				Role:   "event",
+				Thread: mainThread,
+				Text:   fmt.Sprintf("filler event %d", i),
+				At:     base.Add(time.Duration(i) * time.Second),
+			})
+		}
+		sp.dirty = true
+		sp.mu.Unlock()
+		sp.flush()
+
+		sp.mu.Lock()
+		if len(sp.st.Entries) != keepEntries || sp.st.Entries[0].ID != r2.ID {
+			firstID := ""
+			if len(sp.st.Entries) > 0 {
+				firstID = sp.st.Entries[0].ID
+			}
+			sp.mu.Unlock()
+			t.Fatalf("expected flush() to trim A/B/R1 leaving R2 (%s) at index 0, got len=%d first=%s", r2.ID, len(sp.st.Entries), firstID)
+		}
+		afterSnap := sp.snapshotForMessagesLocked()
+		sp.mu.Unlock()
+
+		for _, id := range []string{entryA.ID, entryB.ID, r1.ID} {
+			got, err := lookupEntryByID(sp.db, id)
+			if err != nil || got == nil {
+				t.Fatalf("expected %s in SQLite after trim, got entry=%v err=%v", id, got, err)
+			}
+		}
+
+		afterTurns, err := collectConversationTurns(afterSnap, recentMessages)
+		if err != nil {
+			t.Fatalf("after collectConversationTurns: %v", err)
+		}
+		if turnSignature(afterTurns) != turnSignature(beforeTurns) {
+			t.Fatalf("turns drifted after trimming earlier claim:\nbefore: %s\nafter:  %s", turnSignature(beforeTurns), turnSignature(afterTurns))
+		}
+
+		sp.writeMessages()
+		afterRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		afterMD := string(afterRaw)
+		if afterMD != beforeMD {
+			t.Fatalf("messages.md drifted after trimming earlier claim:\nbefore:\n%s\nafter:\n%s", beforeMD, afterMD)
+		}
+		if strings.Contains(afterMD, "同批首条A") || strings.Contains(afterMD, "同批次条B") {
+			t.Fatalf("already-claimed batch A/B leaked into follow-up R2 turn:\n%s", afterMD)
+		}
+	})
+
+	t.Run("same_single_entry_quoted_twice", func(t *testing.T) {
+		sp := newRouterTestSuper(t, newFakeHerdr(t))
+
+		es := deliverChatBatch(t, sp, "pane-1", []string{"单条消息A"}, "")
+		entryA := es[0]
+		if _, warn := sp.Reply(mainThread, "首次显式答复单条A", entryA.ID, nil); warn != "" {
+			t.Fatalf("R1 Reply warn: %s", warn)
+		}
+		r2, warn := sp.Reply(mainThread, "二次显式补充单条A", entryA.ID, nil)
+		if warn != "" {
+			t.Fatalf("R2 Reply warn: %s", warn)
+		}
+		for turn := 1; turn <= 9; turn++ {
+			time.Sleep(time.Millisecond)
+			q := deliverChatBatch(t, sp, "pane-1", []string{fmt.Sprintf("单条后续提问-%02d", turn)}, "")
+			if _, warn := sp.Reply(mainThread, fmt.Sprintf("单条后续回复-%02d", turn), q[0].ID, nil); warn != "" {
+				t.Fatalf("Reply turn %d warn: %s", turn, warn)
+			}
+		}
+
+		sp.flush()
+		sp.mu.Lock()
+		beforeSnap := sp.snapshotForMessagesLocked()
+		sp.mu.Unlock()
+		beforeTurns, err := collectConversationTurns(beforeSnap, recentMessages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp.ensureMemory()
+		beforeRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sp.mu.Lock()
+		r2Idx := -1
+		for i, e := range sp.st.Entries {
+			if e.ID == r2.ID {
+				r2Idx = i
+				break
+			}
+		}
+		needFillers := keepEntries + r2Idx - len(sp.st.Entries)
+		base := time.Now().Add(time.Minute)
+		for i := range needFillers {
+			sp.st.Entries = append(sp.st.Entries, &Entry{
+				ID:     sp.st.nextID("e"),
+				Role:   "event",
+				Thread: mainThread,
+				Text:   fmt.Sprintf("filler event %d", i),
+				At:     base.Add(time.Duration(i) * time.Second),
+			})
+		}
+		sp.dirty = true
+		sp.mu.Unlock()
+		sp.flush()
+
+		sp.mu.Lock()
+		afterSnap := sp.snapshotForMessagesLocked()
+		sp.mu.Unlock()
+		afterTurns, err := collectConversationTurns(afterSnap, recentMessages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if turnSignature(afterTurns) != turnSignature(beforeTurns) {
+			t.Fatalf("single-entry double-quote drifted:\nbefore: %s\nafter:  %s", turnSignature(beforeTurns), turnSignature(afterTurns))
+		}
+		sp.writeMessages()
+		afterRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(afterRaw) != string(beforeRaw) {
+			t.Fatalf("messages.md drifted for single-entry double-quote:\nbefore:\n%s\nafter:\n%s", beforeRaw, afterRaw)
+		}
+	})
+
+	t.Run("cross_thread_earlier_quote_does_not_block_same_thread_reply", func(t *testing.T) {
+		sp := newRouterTestSuper(t, newFakeHerdr(t))
+
+		es := deliverChatBatch(t, sp, "pane-1", []string{"跨线程校验主消息A"}, "")
+		entryA := es[0]
+		if _, warn := sp.Reply("t-side", "侧线程跨线程引用A", entryA.ID, nil); warn != "" {
+			t.Fatalf("side Reply warn: %s", warn)
+		}
+		rMain, warn := sp.Reply(mainThread, "主线程同线程答复A", entryA.ID, nil)
+		if warn != "" {
+			t.Fatalf("main Reply warn: %s", warn)
+		}
+		for turn := 1; turn <= 9; turn++ {
+			time.Sleep(time.Millisecond)
+			q := deliverChatBatch(t, sp, "pane-1", []string{fmt.Sprintf("跨线程后续提问-%02d", turn)}, "")
+			if _, warn := sp.Reply(mainThread, fmt.Sprintf("跨线程后续回复-%02d", turn), q[0].ID, nil); warn != "" {
+				t.Fatalf("Reply turn %d warn: %s", turn, warn)
+			}
+		}
+
+		sp.flush()
+		sp.mu.Lock()
+		beforeSnap := sp.snapshotForMessagesLocked()
+		sp.mu.Unlock()
+		beforeTurns, err := collectConversationTurns(beforeSnap, recentMessages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(beforeTurns[0].Users) != 1 || beforeTurns[0].Users[0].ID != entryA.ID {
+			t.Fatalf("expected main reply to pair with A despite earlier cross-thread quote, got %s", turnSignature(beforeTurns))
+		}
+		sp.ensureMemory()
+		beforeRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sp.mu.Lock()
+		rMainIdx := -1
+		for i, e := range sp.st.Entries {
+			if e.ID == rMain.ID {
+				rMainIdx = i
+				break
+			}
+		}
+		needFillers := keepEntries + rMainIdx - len(sp.st.Entries)
+		base := time.Now().Add(time.Minute)
+		for i := range needFillers {
+			sp.st.Entries = append(sp.st.Entries, &Entry{
+				ID:     sp.st.nextID("e"),
+				Role:   "event",
+				Thread: mainThread,
+				Text:   fmt.Sprintf("filler event %d", i),
+				At:     base.Add(time.Duration(i) * time.Second),
+			})
+		}
+		sp.dirty = true
+		sp.mu.Unlock()
+		sp.flush()
+
+		sp.mu.Lock()
+		afterSnap := sp.snapshotForMessagesLocked()
+		sp.mu.Unlock()
+		afterTurns, err := collectConversationTurns(afterSnap, recentMessages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if turnSignature(afterTurns) != turnSignature(beforeTurns) {
+			t.Fatalf("cross-thread earlier quote drifted:\nbefore: %s\nafter:  %s", turnSignature(beforeTurns), turnSignature(afterTurns))
+		}
+		sp.writeMessages()
+		afterRaw, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(afterRaw) != string(beforeRaw) {
+			t.Fatalf("messages.md drifted with cross-thread earlier quote:\nbefore:\n%s\nafter:\n%s", beforeRaw, afterRaw)
+		}
+	})
 }

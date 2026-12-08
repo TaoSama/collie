@@ -32,6 +32,17 @@ const recentConvPageQuery = `SELECT n, data FROM entries
 	ORDER BY n DESC
 	LIMIT ?`
 
+const earliestTrimmedExplicitReplyQuery = `SELECT data FROM entries
+	WHERE data->>'$.re.entry' IS NOT NULL
+	  AND data->>'$.re.entry' = ?
+	  AND n < ?
+	  AND json_valid(data)
+	  AND data->>'role' = 'collie'
+	  AND COALESCE(json_extract(data, '$.removed'), 0) = 0
+	  AND thread != 'workbench:asks'
+	  AND trim(COALESCE(data->>'text', '')) != ''
+	ORDER BY n ASC`
+
 type messagesSnapshot struct {
 	active      []string
 	db          *sql.DB
@@ -126,6 +137,37 @@ func lookupEntryByID(db *sql.DB, id string) (*Entry, error) {
 	return &e, nil
 }
 
+// lookupEarliestExplicitReply returns the earliest trimmed (n < beforeN)
+// same-thread Collie reply that explicitly quotes user via Re.Entry.
+func lookupEarliestExplicitReply(db *sql.DB, user *Entry, beforeN int64) (*Entry, error) {
+	if db == nil || user == nil || user.ID == "" || beforeN <= 1 {
+		return nil, nil
+	}
+	rows, err := db.Query(earliestTrimmedExplicitReplyQuery, user.ID, beforeN)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var e Entry
+		if err := json.Unmarshal([]byte(raw), &e); err != nil {
+			continue
+		}
+		if canPairUserWithCollie(user, &e) {
+			cp := e
+			return &cp, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
 // needsHistoryBackfill reports whether older SQLite pages may still contribute
 // turns or missing preceding Human prompts for any kept unquoted Collie reply
 // whose thread has not yet encountered an earlier same-thread Collie reply
@@ -196,6 +238,7 @@ func collectConversationTurns(snap messagesSnapshot, maxTurns int) ([]conversati
 		exhausted := cursor <= 1
 		byBatch := deliveredBatchEntries(snap.byEntry)
 		dbCache := map[string]*Entry{}
+		replyOwnerChecked := map[string]bool{}
 
 		lookupCached := func(id string) (*Entry, error) {
 			if e, ok := dbCache[id]; ok {
@@ -260,20 +303,31 @@ func collectConversationTurns(snap messagesSnapshot, maxTurns int) ([]conversati
 			for _, t := range kept {
 				for _, u := range t.Users {
 					m := lookupUserMeta(u, snap.byEntry, snap.byTrigger)
-					if m.state != userDeliveryDelivered || m.batchKey == "" {
-						continue
-					}
-					th := normalizeConversationThread(u.Thread)
-					for _, eid := range byBatch[m.batchKey] {
-						if _, ok := seen[eid]; ok {
-							continue
+					if m.state == userDeliveryDelivered && m.batchKey != "" {
+						th := normalizeConversationThread(u.Thread)
+						for _, eid := range byBatch[m.batchKey] {
+							if _, ok := seen[eid]; ok {
+								continue
+							}
+							e, err := lookupCached(eid)
+							if err != nil {
+								return nil, err
+							}
+							if isConversationEntryForMemory(e) && e.Role == "user" && normalizeConversationThread(e.Thread) == th {
+								addEntry(eid, e)
+							}
 						}
-						e, err := lookupCached(eid)
+					}
+					if u.ID != "" && idNum(u.ID) < snap.minMemN && !replyOwnerChecked[u.ID] {
+						replyOwnerChecked[u.ID] = true
+						owner, err := lookupEarliestExplicitReply(snap.db, u, snap.minMemN)
 						if err != nil {
 							return nil, err
 						}
-						if isConversationEntryForMemory(e) && e.Role == "user" && normalizeConversationThread(e.Thread) == th {
-							addEntry(eid, e)
+						if owner != nil {
+							if _, ok := seen[owner.ID]; !ok {
+								addEntry(owner.ID, owner)
+							}
 						}
 					}
 				}
