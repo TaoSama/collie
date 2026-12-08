@@ -6,10 +6,33 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+)
+
+type autoApproveAttempt struct {
+	sig      string
+	inFlight bool
+	approved bool
+}
+
+type commandApprovalKind int
+
+const (
+	cmdApprovalNone commandApprovalKind = iota
+	cmdApprovalGeneric
+	cmdApprovalClaude
+	cmdApprovalCodex
+)
+
+var (
+	errAutoApproveStopped = errors.New("auto-approve stopped before send")
+	quotedCommandSpanRe   = regexp.MustCompile(`(?:^|\s)(?:'[^']*'|"[^"]*"|` + "`[^`]*`" + `)`)
+	claudeCmdPhraseRe     = regexp.MustCompile(`\bfor\s+.+?\s+commands(?:\s+in\s+\S+)?`)
+	negativeActionWordRe  = regexp.MustCompile(`\b(?:cancel|deny|reject|abort|skip|exit|esc)\b`)
 )
 
 func (sp *Super) canAutoApproveLocked() bool {
@@ -22,47 +45,55 @@ func (sp *Super) canAutoApproveWorkerLocked(w *Worker) bool {
 
 // matchAutoApproveCommand returns option 2 when a is a recognized command
 // execution approval dialog whose 2nd choice has allow / always-allow semantics
-// (and is not a negative/cancel or explicit global-persistence choice).
+// (and is not a negative/cancel or global/user-level persistence choice).
 func matchAutoApproveCommand(a Approval) (Choice, bool) {
-	if len(a.Choices) < 2 || !isCommandApprovalDialog(a) {
+	if len(a.Choices) < 2 {
 		return Choice{}, false
 	}
-	if !isAllowOnceChoice(a.Choices[0]) || !isAutoApproveOption2(a.Choices[1]) {
+	kind := detectCommandApprovalKind(a)
+	if kind == cmdApprovalNone {
+		return Choice{}, false
+	}
+	if !isAllowOnceChoice(a.Choices[0]) || !isAutoApproveOption2(kind, a.Choices[1]) {
 		return Choice{}, false
 	}
 	return a.Choices[1], true
 }
 
-func isCommandApprovalDialog(a Approval) bool {
+func detectCommandApprovalKind(a Approval) commandApprovalKind {
 	labels := choiceLabels(a)
 	hint := strings.ToLower(a.Hint)
 	if strings.HasPrefix(hint, "enter submit") && strings.Contains(hint, "main prompt") ||
 		slices.Contains(labels, "Chat about this") && strings.HasPrefix(hint, "enter to select") {
-		return false
+		return cmdApprovalNone
 	}
 	lines := trimBlank(strings.Split(claudeApprovalCountdown.ReplaceAllString(a.Question, ""), "\n"))
 	if len(lines) == 0 {
-		return false
+		return cmdApprovalNone
 	}
 	bottom := strings.ToLower(strings.TrimSpace(lines[len(lines)-1]))
 	if isNonCommandHeading(bottom) || bottom == "choose an option:" {
-		return false
+		return cmdApprovalNone
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		heading := strings.ToLower(strings.TrimSpace(lines[i]))
 		if isNonCommandHeading(heading) {
-			return false
+			return cmdApprovalNone
 		}
 		switch heading {
 		case "bash command":
-			return bottom == "do you want to proceed?" && i+1 < len(lines)-1
-		case "run command?", "run this command?", "allow this command?",
-			"would you like to run the following command?",
+			if bottom == "do you want to proceed?" && i+1 < len(lines)-1 {
+				return cmdApprovalClaude
+			}
+			return cmdApprovalNone
+		case "would you like to run the following command?",
 			"would you like to run the following command outside the sandbox?":
-			return true
+			return cmdApprovalCodex
+		case "run command?", "run this command?", "allow this command?":
+			return cmdApprovalGeneric
 		}
 	}
-	return false
+	return cmdApprovalNone
 }
 
 func isNonCommandHeading(h string) bool {
@@ -89,30 +120,50 @@ func isAllowOnceChoice(c Choice) bool {
 		text == "allow"
 }
 
-func isAutoApproveOption2(c Choice) bool {
-	text := strings.ToLower(oneLine(strings.TrimSpace(c.Label + " " + c.Desc)))
-	if text == "" {
+func option2Framing(kind commandApprovalKind, c Choice) string {
+	full := strings.TrimSpace(strings.ToLower(oneLine(strings.TrimSpace(c.Label)) + " " + oneLine(strings.TrimSpace(c.Desc))))
+	stripped := quotedCommandSpanRe.ReplaceAllString(full, "")
+	if kind == cmdApprovalClaude {
+		stripped = claudeCmdPhraseRe.ReplaceAllString(stripped, "for commands")
+	}
+	return strings.TrimSpace(stripped)
+}
+
+func isAutoApproveOption2(kind commandApprovalKind, c Choice) bool {
+	framing := option2Framing(kind, c)
+	if framing == "" {
 		return false
 	}
-	if text == "no" || strings.HasPrefix(text, "no,") || strings.HasPrefix(text, "no ") {
+	if framing == "no" || strings.HasPrefix(framing, "no,") || strings.HasPrefix(framing, "no ") {
+		return false
+	}
+	if negativeActionWordRe.MatchString(framing) {
 		return false
 	}
 	for _, bad := range []string{
-		"cancel", "deny", "reject", "abort", "skip", "exit", "esc",
 		"what to do differently", "suggest changes", "tell claude", "tell codex", "back to",
 		"persist to", "settings.json", "settings.local.json", "save to",
 		"permanently", "all projects", "globally", "global config",
 	} {
-		if strings.Contains(text, bad) {
+		if strings.Contains(framing, bad) {
 			return false
 		}
+	}
+	if kind == cmdApprovalCodex {
+		// Codex "for commands that start with ..." writes a persistent rule to
+		// $CODEX_HOME/rules/default.rules; only allow session-scoped approval.
+		if strings.Contains(framing, "for commands that start with") {
+			return false
+		}
+		return (strings.Contains(framing, "don't ask again") || strings.Contains(framing, "do not ask again")) &&
+			strings.Contains(framing, "this session")
 	}
 	for _, good := range []string{
 		"always allow", "don't ask again", "do not ask again",
 		"allow for this session", "allow in this session", "allow in this conversation",
 		"始终允许", "不再询问",
 	} {
-		if strings.Contains(text, good) {
+		if strings.Contains(framing, good) {
 			return true
 		}
 	}
@@ -152,35 +203,88 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 		return false
 	}
 	sp.mu.Lock()
-	if !sp.workerDialogCurrentLocked(w, pane) || !sp.canAutoApproveWorkerLocked(w) || sp.lastAutoApprove[pane] == sig {
+	if !sp.workerDialogCurrentLocked(w, pane) {
+		sp.mu.Unlock()
+		return false
+	}
+	if prev := sp.lastAutoApprove[pane]; prev.sig == sig {
+		sp.mu.Unlock()
+		return prev.approved || prev.inFlight
+	}
+	if !sp.canAutoApproveWorkerLocked(w) {
 		sp.mu.Unlock()
 		return false
 	}
 	w.dialogReadFailures = 0
 	name, thread := w.Name, w.Thread
 	sp.mu.Unlock()
-	return sp.tryAutoApproveCommand(ctx, pane, name, thread, a)
+	return sp.tryAutoApproveCommand(ctx, pane, name, thread, w, a)
 }
 
-func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread string, a Approval) bool {
+func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread string, w *Worker, a Approval) bool {
 	choice, ok := matchAutoApproveCommand(a)
 	if !ok {
 		return false
 	}
 	sig := askSig(a)
 	sp.mu.Lock()
-	if !sp.canAutoApproveLocked() || sp.lastAutoApprove[pane] == sig {
+	if prev := sp.lastAutoApprove[pane]; prev.sig == sig {
+		sp.mu.Unlock()
+		return prev.approved || prev.inFlight
+	}
+	if !sp.canAutoApproveLocked() || (w != nil && !sp.canAutoApproveWorkerLocked(w)) {
 		sp.mu.Unlock()
 		return false
 	}
+	if sp.lastAutoApprove == nil {
+		sp.lastAutoApprove = map[string]autoApproveAttempt{}
+	}
+	sp.lastAutoApprove[pane] = autoApproveAttempt{sig: sig, inFlight: true}
 	sp.mu.Unlock()
 
-	picked, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{Sig: sig, Choice: oneLine(choice.Label)})
+	beforeSend := func() error {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if !sp.canAutoApproveLocked() {
+			return errAutoApproveStopped
+		}
+		if w != nil {
+			if sp.st.Workers[w.Name] != w || w.Ended || w.PaneID != pane || w.Restricted || w.RestrictedLaunch {
+				return errAutoApproveStopped
+			}
+			return nil
+		}
+		if pane == sp.privateAskPane || sp.workerByPaneLocked(pane) != "" {
+			return errAutoApproveStopped
+		}
+		return nil
+	}
+
+	picked, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{
+		Sig:        sig,
+		Choice:     oneLine(choice.Label),
+		NoUnfold:   true,
+		beforeSend: beforeSend,
+	})
 	if err != nil {
+		sp.mu.Lock()
+		if cur := sp.lastAutoApprove[pane]; cur.sig == sig && cur.inFlight {
+			switch {
+			case errors.Is(err, errAutoApproveStopped), errors.Is(err, errNotAsking):
+				delete(sp.lastAutoApprove, pane)
+			default:
+				// Outcome is unknown (keys may already have been written): keep
+				// same-sig dedupe and leave the dialog for the human.
+				sp.lastAutoApprove[pane] = autoApproveAttempt{sig: sig}
+			}
+		}
+		sp.mu.Unlock()
 		if errors.Is(err, errNotAsking) {
 			return true
 		}
-		log.Printf("auto-approve command in pane %s (%s): %v", pane, label, err)
+		if !errors.Is(err, errAutoApproveStopped) {
+			log.Printf("auto-approve command in pane %s (%s): %v", pane, label, err)
+		}
 		return false
 	}
 
@@ -195,9 +299,9 @@ func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread 
 	}
 	sp.mu.Lock()
 	if sp.lastAutoApprove == nil {
-		sp.lastAutoApprove = map[string]string{}
+		sp.lastAutoApprove = map[string]autoApproveAttempt{}
 	}
-	sp.lastAutoApprove[pane] = sig
+	sp.lastAutoApprove[pane] = autoApproveAttempt{sig: sig, approved: true}
 	if sp.lastAnswer == nil {
 		sp.lastAnswer = map[string]time.Time{}
 	}
@@ -234,8 +338,8 @@ func (sp *Super) cleanupBlockedDialogsLocked(list []Agent, answered map[string]b
 			delete(sp.lastTrust, pane)
 		}
 	}
-	for pane := range sp.lastAutoApprove {
-		if answered[machineOf(pane)] && !blocked[pane] {
+	for pane, attempt := range sp.lastAutoApprove {
+		if !attempt.inFlight && answered[machineOf(pane)] && !blocked[pane] {
 			delete(sp.lastAutoApprove, pane)
 		}
 	}
@@ -271,11 +375,12 @@ func (sp *Super) autoApproveOtherPanes(ctx context.Context, list []Agent, router
 		wg.Go(func() {
 			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			screen, err := sp.s.herdr.ReadAsk(pctx, a.PaneID)
-			if err != nil {
+			// Read-only probe: never send shift+left to expand collapsed Codex questions.
+			res, err := sp.s.herdr.Read(pctx, a.PaneID, "detection", "text", 0)
+			if err != nil || codexQueuedAsk(res.Text) {
 				return
 			}
-			dlg, visible := visibleApproval(screen)
+			dlg, visible := visibleApproval(res.Text)
 			if !visible {
 				return
 			}
@@ -285,7 +390,7 @@ func (sp *Super) autoApproveOtherPanes(ctx context.Context, list []Agent, router
 			} else if cwd := deref(a.Cwd); cwd != "" {
 				label = filepath.Base(cwd)
 			}
-			sp.tryAutoApproveCommand(pctx, a.PaneID, label, mainThread, dlg)
+			sp.tryAutoApproveCommand(pctx, a.PaneID, label, mainThread, nil, dlg)
 		})
 	}
 	wg.Wait()
