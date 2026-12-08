@@ -51,7 +51,7 @@ func buildSubTokenRow(label string, st tokenDayStats, valTone string) extproto.H
 	}
 }
 
-func buildSubTodaySection(nodes []subUsageMachineNode, total tokenDayStats) extproto.HeaderStatusSection {
+func buildSubTodaySection(nodes []subUsageMachineNode, total tokenDayStats, pace *usagePace) extproto.HeaderStatusSection {
 	type mTok struct {
 		name string
 		st   tokenDayStats
@@ -73,8 +73,58 @@ func buildSubTodaySection(nodes []subUsageMachineNode, total tokenDayStats) extp
 	sec := extproto.HeaderStatusSection{
 		Title: "今日用量",
 		Meta:  fmt.Sprintf("%d 台在线电脑", len(nodes)),
+		Link:  &extproto.HeaderStatusLink{Label: "查看明细", Href: "#/devices/stats"},
 	}
-	sec.Rows = append(sec.Rows, buildSubTokenRow("今日", total, "info"))
+	todayRow := buildSubTokenRow("今日", total, "info")
+	if pace != nil {
+		switch {
+		case pace.PartialCoverage:
+			todayRow.Badges = append(todayRow.Badges, extproto.HeaderStatusBadge{
+				Text: fmt.Sprintf("部分覆盖 %d/%d", pace.OnlineMachines, pace.TotalMachines),
+				Tone: "warn",
+			})
+			note := "今日仅统计在线电脑（离线前已同步数据待重新上线后合并），暂不与全量基线预测"
+			if todayRow.Detail != "" {
+				todayRow.Detail = note + " · " + todayRow.Detail
+			} else {
+				todayRow.Detail = note
+			}
+		case !pace.HasBaseline:
+			todayRow.Badges = append(todayRow.Badges, extproto.HeaderStatusBadge{
+				Text: "历史不足",
+				Tone: "muted",
+			})
+			note := "首日无完整历史日，暂不预测"
+			if todayRow.Detail != "" {
+				todayRow.Detail = note + " · " + todayRow.Detail
+			} else {
+				todayRow.Detail = note
+			}
+		default:
+			remUsual := max(int64(0), pace.UsualDay-pace.UsualByNow)
+			projected := total.Tokens + remUsual
+			if pace.UsualByNow > 0 {
+				aheadPct := int(math.Round((float64(total.Tokens)/float64(pace.UsualByNow) - 1.0) * 100.0))
+				paceText := "较平时 持平"
+				paceTone := "muted"
+				if aheadPct > 3 {
+					paceText = fmt.Sprintf("较平时 ↑%d%%", aheadPct)
+					paceTone = "warn"
+				} else if aheadPct < -3 {
+					paceText = fmt.Sprintf("较平时 ↓%d%%", -aheadPct)
+					paceTone = "ok"
+				}
+				todayRow.Badges = append(todayRow.Badges, extproto.HeaderStatusBadge{Text: paceText, Tone: paceTone})
+			}
+			projNote := fmt.Sprintf("预计全天 ≈ %s · 平时全天 %s", subFormatCompactTokens(projected), subFormatCompactTokens(pace.UsualDay))
+			if todayRow.Detail != "" {
+				todayRow.Detail = projNote + " · " + todayRow.Detail
+			} else {
+				todayRow.Detail = projNote
+			}
+		}
+	}
+	sec.Rows = append(sec.Rows, todayRow)
 	if len(perMachine) > 1 {
 		for _, pm := range perMachine {
 			sec.Rows = append(sec.Rows, buildSubTokenRow(pm.name, pm.st, ""))

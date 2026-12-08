@@ -257,7 +257,7 @@ a { color: inherit; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: var(--btn-h); padding: 0 var(--btn-px); border: var(--bw) solid var(--line-2); border-radius: var(--btn-radius);
-  background: var(--bg); font-size: var(--btn-fs); font-weight: var(--btn-fw); letter-spacing: var(--btn-ls); white-space: nowrap;
+  background: var(--bg); font-size: var(--btn-fs); font-weight: var(--btn-fw); letter-spacing: var(--btn-ls); white-space: nowrap; text-decoration: none;
   transition: background .15s, border-color .15s, transform .1s, opacity .15s;
 }
 .btn:hover { background: var(--bg-2); border-color: var(--fg-4); }

@@ -235,7 +235,7 @@ func (sp *Super) queueInboxChannelNotice(id, state string, detected time.Time) {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.push.has() {
+	if sp.hasPushTargets() {
 		sp.notifyBuf = append(sp.notifyBuf, notice{channel: id, channelDetected: detected, tone: "blocked", text: text})
 	}
 }
