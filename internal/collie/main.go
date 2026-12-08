@@ -135,6 +135,12 @@ func serve() {
 		srv.metrics = mh
 		defer mh.Close()
 	}
+	if uh, err := startUsageHub(ctx, srv, dir); err != nil {
+		log.Printf("usage: open %s: %v", filepath.Join(dir, usageDBFilename), err)
+	} else {
+		srv.usage = uh
+		defer uh.Close()
+	}
 
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

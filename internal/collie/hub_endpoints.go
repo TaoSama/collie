@@ -36,6 +36,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET "+metricsSummaryPath, s.getMetricsSummary)
 	api("GET "+metricsRetentionPath, s.getMetricsRetention)
 	api("PUT "+metricsRetentionPath, s.setMetricsRetention)
+	api("GET "+usageTodayPath, s.getUsageToday)
+	api("GET "+usageSummaryPath, s.getUsageSummary)
 	api("GET /api/history", s.listHistory)
 	api("GET "+sessionLifecyclePath, s.listLifecycle)
 	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
