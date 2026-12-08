@@ -116,7 +116,8 @@ class DocFeed:
             except peer.Error as exc:
                 if exc.code != "missing":
                     raise
-                if not (_has_source(feed) and messages and feed_id):
+                if (not (_has_source(feed) and messages and feed_id) or
+                        len(_unread(feed)) < (feed.get("newMessageCount") or 0)):
                     log.info("document feed disappeared during push")
                     return
                 if not feed.get("id"):

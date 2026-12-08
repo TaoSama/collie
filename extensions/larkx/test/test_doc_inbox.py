@@ -212,58 +212,64 @@ class DocumentFeedTest(unittest.TestCase):
                                     backend.doc_feed.push)
         self.addCleanup(stream._pool.shutdown, wait=False)
 
-        # status=4 (READ) with source + messages falls back to push payload without warning.
-        for feed_id_on_feed in (True, False):
-            with self.subTest(feed_id_on_feed=feed_id_on_feed):
+        def build_push(status=4, *, feed_id=FEED, msg_feed_id="", source=True, mids=(MID,), unread=(), new_count=0):
+            req = U.L.docs.PushDocFeedRequest(status=status)
+            if feed_id:
+                req.docFeed.id = feed_id
+            if source:
+                req.docFeed.type, req.docFeed.token, req.docFeed.title = 8, TOKEN, "示例文档"
+            if new_count:
+                req.docFeed.newMessageCount = new_count
+            for uid in unread:
+                req.docFeed.unreadMessageIds.append(int(uid))
+            for mid in mids:
+                msg = req.docMessages[mid]
+                msg.id, msg.type, msg.content = mid, 2, "示例正文"
+                if msg_feed_id:
+                    msg.docFeedId = msg_feed_id
+            return req.SerializeToString()
+
+        # Complete status=4 (READ) pushes fall back without warning, preserving exact read/unread state.
+        for label, payload, want in (
+            ("all_read_feed_id", build_push(), {MID: False}),
+            ("all_read_msg_feed_id", build_push(feed_id="", msg_feed_id=FEED), {MID: False}),
+            ("mixed_read_complete_unread", build_push(mids=(MID, OTHER), unread=(OTHER,), new_count=1),
+             {MID: False, OTHER: True}),
+        ):
+            with self.subTest(case=label):
                 backend.calls.clear()
-                request = U.L.docs.PushDocFeedRequest(status=4)
-                if feed_id_on_feed:
-                    request.docFeed.id = FEED
-                request.docFeed.type, request.docFeed.token, request.docFeed.title = 8, TOKEN, "示例文档"
-                msg = request.docMessages[MID]
-                msg.id, msg.type, msg.content = MID, 2, "示例正文"
-                if not feed_id_on_feed:
-                    msg.docFeedId = FEED
                 got = []
                 with self.assertLogs("larkx", level="INFO") as logs:
-                    stream._push(lark_ws.CMD_PUSH_DOC_FEED, request.SerializeToString(), None, got.append)
+                    stream._push(lark_ws.CMD_PUSH_DOC_FEED, payload, None, got.append)
                 self.assertEqual([method for method, _ in backend.calls], ["docs.PullDocFeedsByIdsRequest"])
-                self.assertEqual(len(got), 1)
-                self.assertEqual(got[0]["id"], "doc:" + MID)
-                self.assertEqual(got[0]["chat_id"], doc_feed.document_chat(SOURCE))
-                self.assertIs(got[0]["doc"]["notice"]["unread"], False)
-                self.assertIs(got[0]["doc"]["live"], True)
+                self.assertEqual({item["doc"]["notice"]["id"]: item["doc"]["notice"]["unread"] for item in got}, want)
+                self.assertTrue(all(item["chat_id"] == doc_feed.document_chat(SOURCE) and item["doc"]["live"] for item in got))
                 self.assertTrue(all(rec.levelno == logging.INFO for rec in logs.records))
 
-        # status=4 (READ) missing messages or source skips cleanly at INFO level.
-        for case in ("no_messages", "no_source", "no_feed_id"):
-            with self.subTest(case=case):
+        # Incomplete payloads (missing entities/source/id or omitted unread IDs) skip at INFO without clobbering unread.
+        for label, payload, want_calls in (
+            ("no_messages", build_push(mids=()), ["docs.PullDocFeedsByIdsRequest"]),
+            ("no_source", build_push(source=False), ["docs.PullDocFeedsByIdsRequest"]),
+            ("no_feed_id", build_push(feed_id=""), []),
+            ("new_omitted_unread", build_push(status=1, new_count=1), ["docs.PullDocFeedsByIdsRequest"]),
+            ("read_omitted_unread", build_push(mids=(MID, OTHER), new_count=1), ["docs.PullDocFeedsByIdsRequest"]),
+            ("read_partial_unread", build_push(mids=(MID, OTHER), unread=(OTHER,), new_count=2),
+             ["docs.PullDocFeedsByIdsRequest"]),
+        ):
+            with self.subTest(case=label):
                 backend.calls.clear()
-                request = U.L.docs.PushDocFeedRequest(status=4)
-                if case != "no_feed_id":
-                    request.docFeed.id = FEED
-                if case != "no_source":
-                    request.docFeed.type, request.docFeed.token = 8, TOKEN
-                if case != "no_messages":
-                    msg = request.docMessages[MID]
-                    msg.id, msg.type, msg.content = MID, 2, "示例正文"
                 got = []
                 with self.assertLogs("larkx", level="INFO") as logs:
-                    stream._push(lark_ws.CMD_PUSH_DOC_FEED, request.SerializeToString(), None, got.append)
+                    stream._push(lark_ws.CMD_PUSH_DOC_FEED, payload, None, got.append)
                 self.assertEqual(got, [])
+                self.assertEqual([method for method, _ in backend.calls], want_calls)
                 self.assertTrue(all(rec.levelno == logging.INFO for rec in logs.records))
-                self.assertEqual([method for method, _ in backend.calls],
-                                 [] if case == "no_feed_id" else ["docs.PullDocFeedsByIdsRequest"])
 
         # Non-missing gateway errors still propagate rather than being swallowed.
         backend.feed_missing = False
         backend.gateway_failure = "docs.PullDocFeedsByIdsRequest"
-        request = U.L.docs.PushDocFeedRequest(status=4)
-        request.docFeed.id, request.docFeed.type, request.docFeed.token = FEED, 8, TOKEN
-        msg = request.docMessages[MID]
-        msg.id, msg.type, msg.content = MID, 2, "示例正文"
         with self.assertRaises(peer.Error) as exc:
-            backend.doc_feed.push(request.SerializeToString(), lambda event: True)
+            backend.doc_feed.push(build_push(), lambda event: True)
         self.assertEqual(exc.exception.code, "unavailable")
 
     def test_retryable_gateway_failure_does_not_abort_other_stream_or_checkpoint_failed_page(self):
