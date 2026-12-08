@@ -2,6 +2,7 @@ package collie
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -550,10 +552,8 @@ func (p *extProc) run(ps *extProcs) {
 				snap.CircuitTripped = trip
 				tripped = trip
 			}
-			if path, saveErr := saveExtCrashSnapshot(p.home, snap); saveErr != nil {
+			if _, saveErr := saveExtCrashSnapshot(p.home, snap); saveErr != nil {
 				log.Printf("ext %s: save crash snapshot: %v", p.id, saveErr)
-			} else if path != "" {
-				snap.SnapshotPath = path
 			}
 			summary := formatExtCrashSummary(snap, p.oomCircuit.window)
 			ref := &extCrashRef{
@@ -562,6 +562,7 @@ func (p *extProc) run(ps *extProcs) {
 				Path:           snap.SnapshotPath,
 				SuspectedOOM:   snap.SuspectedOOM,
 				OOMReason:      snap.OOMReason,
+				ErrorCategory:  snap.ErrorCategory,
 				Signal:         snap.Signal,
 				PeakRSSBytes:   snap.Memory.effectivePeakBytes(),
 				CircuitTripped: snap.CircuitTripped,
@@ -628,6 +629,63 @@ func (r *ringLines) snapshot() []string {
 	return append([]string(nil), r.data...)
 }
 
+type oomSigTracker struct {
+	mu   sync.Mutex
+	seen map[string]bool
+	list []string
+}
+
+func (t *oomSigTracker) observe(line string) {
+	if pat := matchOOMLogPattern(line); pat != "" {
+		t.mu.Lock()
+		if t.seen == nil {
+			t.seen = map[string]bool{}
+		}
+		if !t.seen[pat] {
+			t.seen[pat] = true
+			t.list = append(t.list, pat)
+		}
+		t.mu.Unlock()
+	}
+}
+
+func (t *oomSigTracker) snapshot() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.list) == 0 {
+		return nil
+	}
+	return append([]string(nil), t.list...)
+}
+
+// extSampleGate coordinates process reaping with periodic OOM/RSS sampling so
+// sampling never runs against a PID after cmd.Wait can reap it.
+type extSampleGate struct {
+	mu     sync.Mutex
+	reaped bool
+}
+
+func (g *extSampleGate) markReaped() {
+	g.mu.Lock()
+	g.reaped = true
+	g.mu.Unlock()
+}
+
+func (g *extSampleGate) runIfAlive(exited <-chan struct{}, fn func()) bool {
+	select {
+	case <-exited:
+		return false
+	default:
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reaped {
+		return false
+	}
+	fn()
+	return true
+}
+
 func errOrQuit(err error) error {
 	if err == nil {
 		return errors.New("it quit")
@@ -688,6 +746,14 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 	}
 	startedAt := time.Now()
 	pid := cmd.Process.Pid
+	procID := captureExtProcIdentity(pid)
+	var sampleGate extSampleGate
+	defer func() {
+		sampleGate.mu.Lock()
+		sampleGate.reaped = true
+		procID.close()
+		sampleGate.mu.Unlock()
+	}()
 
 	isoInfo := extIsolationInfo{
 		ProcessGroup: pid,
@@ -697,7 +763,7 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 	if isoCfg.OOMScoreAdjEnabled {
 		score := isoCfg.OOMScoreAdj
 		isoInfo.OOMScoreAdj = &score
-		applied, note := applyExtOOMScoreAdj(pid, score)
+		applied, note := applyExtOOMScoreAdjWithIdentity(procID, score)
 		isoInfo.OOMApplied = applied > 0
 		isoInfo.OOMAdjustedPIDs = applied
 		isoInfo.OOMNote = note
@@ -713,12 +779,41 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 	if cgOK {
 		memObs.CgroupOOMKillsBefore = cgBefore
 	}
-	sampleMem := func() {
-		rss, nproc := observeExtMemory(pid)
+	var (
+		exitErr error
+		exited  = make(chan struct{})
+	)
+	sampleAndTag := func(reapplyOOM bool) {
+		var (
+			applied int
+			note    string
+			rss     uint64
+			nproc   int
+		)
+		if !sampleGate.runIfAlive(exited, func() {
+			if reapplyOOM && isoCfg.OOMScoreAdjEnabled {
+				applied, note = applyExtOOMScoreAdjWithIdentity(procID, isoCfg.OOMScoreAdj)
+			}
+			rss, nproc = observeExtMemoryWithIdentity(procID)
+		}) {
+			return
+		}
+
+		if reapplyOOM && isoCfg.OOMScoreAdjEnabled {
+			p.mu.Lock()
+			if applied > 0 {
+				p.isolation.OOMApplied = true
+				p.isolation.OOMAdjustedPIDs = applied
+				p.isolation.OOMNote = ""
+			} else if note != "" && !p.isolation.OOMApplied {
+				p.isolation.OOMNote = note
+			}
+			p.mu.Unlock()
+		}
 		if rss == 0 && nproc == 0 {
 			return
 		}
-		nowStr := time.Now().UTC().Format(time.RFC3339)
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 		memMu.Lock()
 		memObs.LastRSSBytes = rss
 		if rss > memObs.PeakRSSBytes {
@@ -733,7 +828,7 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 		p.peakRSSBytes = peak
 		p.mu.Unlock()
 	}
-	sampleMem()
+	sampleAndTag(false)
 
 	prog := &lineWriter{w: stdin}
 	p.mu.Lock()
@@ -741,32 +836,36 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 	p.isolation = isoInfo
 	p.mu.Unlock()
 
-	runStderr := &ringLines{max: extLogLines}
-	runStdout := &ringLines{max: extStdoutTailLines}
 	var (
-		exitErr error
-		exited  = make(chan struct{})
+		stderrLines   atomic.Int64
+		stdoutNonJSON atomic.Int64
+		oomSigs       oomSigTracker
 	)
+	runStdout := &ringLines{max: extStdoutTailLines}
 	var readers sync.WaitGroup
 	readers.Add(2)
-	go func() { defer readers.Done(); p.readStderrInto(stderr, runStderr) }()
+	go func() { defer readers.Done(); p.readStderrInto(stderr, &stderrLines, &oomSigs) }()
 	go func() {
 		defer readers.Done()
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 64<<10), extproto.MaxFrame)
 		for sc.Scan() {
-			rawLine := sc.Text()
-			if sum := summarizeExtStdoutLine(rawLine); sum != "" {
-				runStdout.add(sum)
-			}
+			rawBytes := sc.Bytes()
 			var f extproto.Frame
-			if json.Unmarshal([]byte(rawLine), &f) == nil {
+			if json.Unmarshal(rawBytes, &f) == nil {
+				if sum := summarizeExtFrame(f); sum != "" {
+					runStdout.add(sum)
+				}
 				p.fromProgram(prog, f)
+			} else if len(bytes.TrimSpace(rawBytes)) > 0 {
+				stdoutNonJSON.Add(1)
+				oomSigs.observe(string(rawBytes))
 			}
 		}
 	}()
 	go func() {
 		readers.Wait()
+		sampleGate.markReaped()
 		exitErr = cmd.Wait()
 		close(exited)
 	}()
@@ -799,40 +898,38 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 		}
 		obs.HostMemUsedBytes, obs.HostMemTotalBytes = readHostMemSummary()
 
-		stderrTail := runStderr.snapshot()
-		stdoutTail := runStdout.snapshot()
-		diag := classifyExtExit(finalErr, stopReason, obs, isoCfg.MemLimitMB, stderrTail, stdoutTail)
+		matchedSigs := oomSigs.snapshot()
+		diag := classifyExtExit(finalErr, stopReason, obs, isoCfg.MemLimitMB, matchedSigs)
 
 		p.mu.Lock()
 		isoSnap := p.isolation
 		p.mu.Unlock()
 
-		exitErrText := ""
-		if finalErr != nil {
-			exitErrText = finalErr.Error()
-		}
 		now := time.Now()
 		return &extCrashSnapshot{
-			Timestamp:        now.UTC().Format(time.RFC3339),
-			ExtensionID:      m.ID,
-			ExtensionVersion: m.Version,
-			HostOS:           runtime.GOOS,
-			HostArch:         runtime.GOARCH,
-			PID:              pid,
-			StartedAt:        startedAt.UTC().Format(time.RFC3339),
-			UptimeSeconds:    now.Sub(startedAt).Seconds(),
-			ExitCode:         diag.ExitCode,
-			Signal:           diag.Signal,
-			SignalNum:        diag.SignalNum,
-			ExitError:        exitErrText,
-			StopReason:       stopReason,
-			SuspectedOOM:     diag.SuspectedOOM,
-			OOMReason:        diag.OOMReason,
-			OOMEvidence:      diag.Evidence,
-			Isolation:        isoSnap,
-			Memory:           obs,
-			StderrTail:       stderrTail,
-			StdoutTail:       stdoutTail,
+			Timestamp:           now.UTC().Format(time.RFC3339Nano),
+			ExtensionID:         m.ID,
+			ExtensionVersion:    m.Version,
+			HostOS:              runtime.GOOS,
+			HostArch:            runtime.GOARCH,
+			PID:                 pid,
+			StartedAt:           startedAt.UTC().Format(time.RFC3339Nano),
+			UptimeSeconds:       now.Sub(startedAt).Seconds(),
+			ExitCode:            diag.ExitCode,
+			Signal:              diag.Signal,
+			SignalNum:           diag.SignalNum,
+			ErrorCategory:       diag.ErrorCategory,
+			StopReason:          stopReason,
+			SuspectedOOM:        diag.SuspectedOOM,
+			OOMReason:           diag.OOMReason,
+			OOMSignature:        diag.OOMSignature,
+			OOMEvidence:         diag.Evidence,
+			Isolation:           isoSnap,
+			Memory:              obs,
+			StderrLineCount:     int(stderrLines.Load()),
+			StderrOOMSignatures: matchedSigs,
+			StdoutFrameSummary:  runStdout.snapshot(),
+			StdoutNonJSONCount:  int(stdoutNonJSON.Load()),
 		}
 	}
 
@@ -867,7 +964,7 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 			return nil, nil
 		default:
 		}
-		initErr := fmt.Errorf("initialize: %v", err)
+		initErr := fmt.Errorf("initialize: %w", err)
 		return buildCrashSnapshot(initErr, "init_failed"), initErr
 	}
 	p.setState(extRunning, "", pid)
@@ -893,19 +990,7 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 			stopProcess(cmd, stdin, exited)
 			return nil, nil
 		case <-memTick.C:
-			if isoCfg.OOMScoreAdjEnabled {
-				applied, note := applyExtOOMScoreAdj(pid, isoCfg.OOMScoreAdj)
-				p.mu.Lock()
-				if applied > 0 {
-					p.isolation.OOMApplied = true
-					p.isolation.OOMAdjustedPIDs = applied
-					p.isolation.OOMNote = ""
-				} else if note != "" && !p.isolation.OOMApplied {
-					p.isolation.OOMNote = note
-				}
-				p.mu.Unlock()
-			}
-			sampleMem()
+			sampleAndTag(true)
 		case <-tick.C:
 			pctx, pcancel := context.WithTimeout(ctx, extPingWait)
 			err := p.call(pctx, prog, extproto.MPing, struct{}{}, nil)
@@ -957,16 +1042,19 @@ func stopProcess(cmd *exec.Cmd, stdin io.Closer, exited <-chan struct{}) {
 }
 
 func (p *extProc) readStderr(r io.Reader) {
-	p.readStderrInto(r, nil)
+	p.readStderrInto(r, nil, nil)
 }
 
-func (p *extProc) readStderrInto(r io.Reader, runBuf *ringLines) {
+func (p *extProc) readStderrInto(r io.Reader, lineCount *atomic.Int64, oomSigs *oomSigTracker) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
 	for sc.Scan() {
 		line := clip(sc.Text(), 4096)
-		if runBuf != nil {
-			runBuf.add(clip(line, extCrashLineMax))
+		if lineCount != nil {
+			lineCount.Add(1)
+		}
+		if oomSigs != nil {
+			oomSigs.observe(line)
 		}
 		log.Printf("ext %s: %s", p.id, line)
 		p.mu.Lock()

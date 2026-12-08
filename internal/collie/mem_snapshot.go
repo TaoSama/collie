@@ -2,10 +2,13 @@ package collie
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/pprof"
 	"sort"
@@ -18,12 +21,20 @@ import (
 
 const (
 	memSnapDefaultThresholdPct = 75.0
+	memSnapSeverePct           = 90.0 // above this, write lightweight summary only to avoid profile allocation
 	memSnapKeep                = 5
 	memSnapCooldown            = 10 * time.Minute
-	memSnapMaxSectionBytes     = 512 << 10 // cap heap/goroutine sections so snapshots stay lightweight
+	memSnapMaxSectionBytes     = 256 << 10 // hard cap per profile section while streaming
+	memSnapMaxTotalBytes       = 640 << 10 // hard cap for the entire snapshot buffer
 )
 
-var memSnapSeq atomic.Uint64
+var (
+	memSnapSeq      atomic.Uint64
+	errSectionLimit = errors.New("snapshot section byte limit reached")
+	// Strict managed filename pattern:
+	// mem-snap-<YYYYMMDDTHHMMSS.nnnnnnnnnZ>-s<seq>-<role>-pid<pid>.txt
+	memSnapFileRe = regexp.MustCompile(`^mem-snap-(\d{8}T\d{6}\.\d{9}Z)-s(\d{9,})-([a-z0-9_-]{1,32})-pid(\d+)\.txt$`)
+)
 
 // memSnapDir is the fixed per-host directory storing high-watermark memory and
 // goroutine snapshots for the Collie main process (hub or node).
@@ -35,12 +46,16 @@ type memSnapshotter struct {
 	dir          string
 	role         string
 	thresholdPct float64
+	severePct    float64
 	keep         int
 	cooldown     time.Duration
+	maxSection   int
 	extSummary   func() []extProcMemSummary
+	writeProfile func(w io.Writer, profile string, debug int) error
+	writeFile    func(dir, name string, data []byte) (string, error)
 
 	mu          sync.Mutex
-	lastCapture time.Time
+	lastAttempt time.Time
 	capturing   bool
 }
 
@@ -70,10 +85,38 @@ func newMemSnapshotter(home, role string) *memSnapshotter {
 		dir:          memSnapDir(home),
 		role:         role,
 		thresholdPct: threshold,
+		severePct:    memSnapSeverePct,
 		keep:         memSnapKeep,
 		cooldown:     memSnapCooldown,
+		maxSection:   memSnapMaxSectionBytes,
 		extSummary:   localExtProcs.memSummaries,
+		writeProfile: defaultWriteProfile,
+		writeFile:    defaultWriteMemSnapshotFile,
 	}
+}
+
+func defaultWriteProfile(w io.Writer, profile string, debug int) error {
+	p := pprof.Lookup(profile)
+	if p == nil {
+		return nil
+	}
+	return p.WriteTo(w, debug)
+}
+
+func defaultWriteMemSnapshotFile(dir, name string, data []byte) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	fullPath := filepath.Join(dir, name)
+	tmp := fullPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, fullPath); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return fullPath, nil
 }
 
 func (m *memSnapshotter) shouldTriggerLocked(at time.Time, s sysSample) (float64, bool) {
@@ -87,14 +130,16 @@ func (m *memSnapshotter) shouldTriggerLocked(at time.Time, s sysSample) (float64
 	if m.capturing {
 		return pct, false
 	}
-	if !m.lastCapture.IsZero() && at.Sub(m.lastCapture) < m.cooldown {
+	if !m.lastAttempt.IsZero() && at.Sub(m.lastAttempt) < m.cooldown {
 		return pct, false
 	}
 	return pct, true
 }
 
 // maybeCaptureAsync checks the threshold synchronously and writes the snapshot
-// in a background goroutine so sysmon sampling never stalls.
+// in a background goroutine so sysmon sampling never stalls. Cooldown starts
+// immediately on capture attempt so persistent disk errors do not cause
+// repeated profiling every tick.
 func (m *memSnapshotter) maybeCaptureAsync(at time.Time, s sysSample) {
 	if m == nil {
 		return
@@ -106,14 +151,12 @@ func (m *memSnapshotter) maybeCaptureAsync(at time.Time, s sysSample) {
 		return
 	}
 	m.capturing = true
+	m.lastAttempt = at
 	m.mu.Unlock()
 	go func() {
 		path, err := m.writeSnapshot(at, s, pct)
 		m.mu.Lock()
 		m.capturing = false
-		if err == nil {
-			m.lastCapture = at
-		}
 		m.mu.Unlock()
 		if err != nil {
 			log.Printf("sysmon: memory snapshot failed: %v", err)
@@ -136,14 +179,12 @@ func (m *memSnapshotter) maybeCapture(at time.Time, s sysSample) (string, bool, 
 		return "", false, nil
 	}
 	m.capturing = true
+	m.lastAttempt = at
 	m.mu.Unlock()
 
 	path, err := m.writeSnapshot(at, s, pct)
 	m.mu.Lock()
 	m.capturing = false
-	if err == nil {
-		m.lastCapture = at
-	}
 	m.mu.Unlock()
 	if err != nil {
 		return "", false, err
@@ -151,23 +192,51 @@ func (m *memSnapshotter) maybeCapture(at time.Time, s sysSample) (string, bool, 
 	return path, true, nil
 }
 
-func (m *memSnapshotter) writeSnapshot(at time.Time, s sysSample, pct float64) (string, error) {
-	if err := os.MkdirAll(m.dir, 0o700); err != nil {
-		return "", err
+// limitedSectionWriter writes at most limit bytes into dst and immediately
+// returns errSectionLimit once full, halting pprof formatting before an
+// unbounded buffer can allocate under memory pressure.
+type limitedSectionWriter struct {
+	dst       *bytes.Buffer
+	remaining int
+	truncated bool
+}
+
+func (w *limitedSectionWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
+	if w.remaining <= 0 {
+		w.truncated = true
+		return 0, errSectionLimit
+	}
+	if len(p) > w.remaining {
+		w.dst.Write(p[:w.remaining])
+		w.remaining = 0
+		w.truncated = true
+		return 0, errSectionLimit
+	}
+	n, _ := w.dst.Write(p)
+	w.remaining -= n
+	return n, nil
+}
+
+func (m *memSnapshotter) writeSnapshot(at time.Time, s sysSample, pct float64) (string, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	role := sanitizeSnapshotToken(m.role)
+	role := sanitizeSnapshotToken(strings.ToLower(m.role))
 	if role == "" {
 		role = "collie"
+	}
+	if len(role) > 32 {
+		role = role[:32]
 	}
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "# Collie High-Memory Snapshot\n")
-	fmt.Fprintf(&buf, "timestamp: %s\n", at.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&buf, "timestamp: %s\n", at.UTC().Format(time.RFC3339Nano))
 	fmt.Fprintf(&buf, "role: %s\n", role)
 	fmt.Fprintf(&buf, "pid: %d\n", os.Getpid())
 	fmt.Fprintf(&buf, "os_arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
@@ -191,61 +260,83 @@ func (m *memSnapshotter) writeSnapshot(at time.Time, s sysSample, pct float64) (
 		}
 	}
 
-	writeProfileSection(&buf, "Heap Profile (debug=1)", "heap", 1)
-	writeProfileSection(&buf, "Goroutine Profile (debug=1)", "goroutine", 1)
+	severePct := m.severePct
+	if severePct <= 0 {
+		severePct = memSnapSeverePct
+	}
+	if pct >= severePct {
+		fmt.Fprintf(&buf, "\n## Profiles\nprofiles skipped under severe memory pressure (%.1f%% >= %.0f%%); lightweight summary only\n", pct, severePct)
+	} else {
+		maxSec := m.maxSection
+		if maxSec <= 0 {
+			maxSec = memSnapMaxSectionBytes
+		}
+		profileFn := m.writeProfile
+		if profileFn == nil {
+			profileFn = defaultWriteProfile
+		}
+		m.writeBoundedProfileSection(&buf, "Heap Profile (debug=1)", "heap", 1, maxSec, profileFn)
+		m.writeBoundedProfileSection(&buf, "Goroutine Profile (debug=1)", "goroutine", 1, maxSec, profileFn)
+	}
+
+	// Publish + prune serialized per directory to prevent concurrent pruning races.
+	dirMu := snapshotDirLock(m.dir)
+	dirMu.Lock()
+	defer dirMu.Unlock()
 
 	seq := memSnapSeq.Add(1)
-	name := fmt.Sprintf("%s-%s-pid%d-%06d.txt", at.UTC().Format("20060102T150405.000Z"), role, os.Getpid(), seq)
-	fullPath := filepath.Join(m.dir, name)
-	tmp := fullPath + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+	name := fmt.Sprintf("mem-snap-%s-s%09d-%s-pid%d.txt", at.UTC().Format("20060102T150405.000000000Z"), seq, role, os.Getpid())
+	writeFn := m.writeFile
+	if writeFn == nil {
+		writeFn = defaultWriteMemSnapshotFile
+	}
+	fullPath, err := writeFn(m.dir, name, buf.Bytes())
+	if err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp, fullPath); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	pruneMemSnapshots(m.dir, m.keep)
+	pruneMemSnapshotsLocked(m.dir, m.keep)
 	return fullPath, nil
 }
 
-func writeProfileSection(dst *bytes.Buffer, title, profile string, debug int) {
-	p := pprof.Lookup(profile)
-	if p == nil {
-		return
+func (m *memSnapshotter) writeBoundedProfileSection(dst *bytes.Buffer, title, profile string, debug, maxSec int, writeFn func(io.Writer, string, int) error) {
+	budget := maxSec
+	if avail := memSnapMaxTotalBytes - dst.Len(); avail < budget {
+		budget = avail
 	}
-	var sec bytes.Buffer
-	if err := p.WriteTo(&sec, debug); err != nil {
+	if budget <= 0 {
 		return
 	}
 	fmt.Fprintf(dst, "\n## %s\n", title)
-	b := sec.Bytes()
-	if len(b) > memSnapMaxSectionBytes {
-		dst.Write(b[:memSnapMaxSectionBytes])
-		fmt.Fprintf(dst, "\n... (truncated at %d bytes)\n", memSnapMaxSectionBytes)
-		return
+	lw := &limitedSectionWriter{dst: dst, remaining: budget}
+	err := writeFn(lw, profile, debug)
+	if lw.truncated || errors.Is(err, errSectionLimit) {
+		fmt.Fprintf(dst, "\n... (truncated at %d bytes)\n", budget)
 	}
-	dst.Write(b)
 }
 
-func pruneMemSnapshots(dir string, keep int) {
+// pruneMemSnapshotsLocked removes oldest managed high-memory snapshots beyond
+// keep. Files that do not strictly match memSnapFileRe are never touched.
+func pruneMemSnapshotsLocked(dir string, keep int) {
 	if keep <= 0 {
 		return
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		log.Printf("sysmon: read memory snapshot dir %s: %v", dir, err)
 		return
 	}
 	var files []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".txt") {
+		if !e.IsDir() && memSnapFileRe.MatchString(e.Name()) {
 			files = append(files, e.Name())
 		}
 	}
 	sort.Strings(files)
 	if excess := len(files) - keep; excess > 0 {
 		for _, name := range files[:excess] {
-			_ = os.Remove(filepath.Join(dir, name))
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+				log.Printf("sysmon: prune memory snapshot %s: %v", name, err)
+			}
 		}
 	}
 }

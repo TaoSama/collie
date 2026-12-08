@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 const (
@@ -21,7 +23,6 @@ const (
 	extCrashKeepPerExt    = 10
 	extCrashKeepTotal     = 30
 	extStdoutTailLines    = 20
-	extCrashLineMax       = 512
 )
 
 type extIsolationConfig struct {
@@ -138,12 +139,14 @@ func extApplyMemLimitEnv(env []string, limitMB int) ([]string, string) {
 }
 
 type extExitDiagnosis struct {
-	ExitCode     *int
-	Signal       string
-	SignalNum    int
-	SuspectedOOM bool
-	OOMReason    string
-	Evidence     []string
+	ExitCode      *int
+	Signal        string
+	SignalNum     int
+	ErrorCategory string
+	SuspectedOOM  bool
+	OOMReason     string
+	OOMSignature  string
+	Evidence      []string
 }
 
 var extOOMLogPatterns = []string{
@@ -157,11 +160,27 @@ var extOOMLogPatterns = []string{
 	"memory limit exceeded",
 }
 
-func classifyExtExit(exitErr error, stopReason string, mem extMemObservation, limitMB int, stderrTail, stdoutTail []string) extExitDiagnosis {
+// matchOOMLogPattern returns the fixed signature constant matched by line, or
+// "" if none matched. Never returns raw log text.
+func matchOOMLogPattern(line string) string {
+	lower := strings.ToLower(line)
+	for _, pat := range extOOMLogPatterns {
+		if strings.Contains(lower, pat) {
+			return pat
+		}
+	}
+	return ""
+}
+
+// classifyExtExit derives structured, whitelist-only exit diagnostics. Shared
+// cgroup oom_kill deltas are treated as supporting background evidence only and
+// never trigger SuspectedOOM without process-level OOM evidence.
+func classifyExtExit(exitErr error, stopReason string, mem extMemObservation, limitMB int, matchedOOMSignatures []string) extExitDiagnosis {
 	var diag extExitDiagnosis
 	if exitErr == nil {
 		code := 0
 		diag.ExitCode = &code
+		diag.ErrorCategory = "clean_exit"
 	} else {
 		var ee *exec.ExitError
 		if errors.As(exitErr, &ee) && ee.ProcessState != nil {
@@ -171,26 +190,40 @@ func classifyExtExit(exitErr error, stopReason string, mem extMemObservation, li
 					sig := ws.Signal()
 					diag.Signal = sig.String()
 					diag.SignalNum = int(sig)
+					diag.ErrorCategory = "signaled"
 				case ws.Exited():
 					code := ws.ExitStatus()
 					diag.ExitCode = &code
+					diag.ErrorCategory = "exited"
 				}
 			} else if code := ee.ExitCode(); code >= 0 {
 				diag.ExitCode = &code
+				diag.ErrorCategory = "exited"
 			}
 		}
 	}
 
-	if mem.CgroupOOMKillsDelta > 0 {
-		diag.SuspectedOOM = true
-		diag.OOMReason = "cgroup_oom_kill"
-		diag.Evidence = append(diag.Evidence, fmt.Sprintf("cgroup memory.events oom_kill increased by %d", mem.CgroupOOMKillsDelta))
+	switch stopReason {
+	case "init_failed":
+		if extproto.IsCode(exitErr, extproto.ErrTimeout) {
+			diag.ErrorCategory = "init_timeout"
+		} else {
+			diag.ErrorCategory = "init_error"
+		}
+	case "ping_timeout":
+		diag.ErrorCategory = "ping_timeout"
+	default:
+		if diag.ErrorCategory == "" {
+			diag.ErrorCategory = "process_error"
+		}
 	}
 
 	unsolicitedSIGKILL := stopReason == "" && (diag.SignalNum == int(syscall.SIGKILL) || (diag.ExitCode != nil && *diag.ExitCode == 137))
 	if unsolicitedSIGKILL {
 		diag.SuspectedOOM = true
-		if diag.OOMReason == "" {
+		if mem.CgroupOOMKillsDelta > 0 {
+			diag.OOMReason = "sigkill_with_cgroup_oom"
+		} else {
 			diag.OOMReason = "sigkill_unsolicited"
 		}
 		if diag.ExitCode != nil && *diag.ExitCode == 137 {
@@ -200,12 +233,24 @@ func classifyExtExit(exitErr error, stopReason string, mem extMemObservation, li
 		}
 	}
 
-	if line := findOOMLogSignature(stderrTail, stdoutTail); line != "" {
-		diag.SuspectedOOM = true
-		if diag.OOMReason == "" {
-			diag.OOMReason = "oom_log_signature"
+	if len(matchedOOMSignatures) > 0 {
+		sig := matchedOOMSignatures[len(matchedOOMSignatures)-1]
+		diag.OOMSignature = sig
+		if stopReason == "" {
+			diag.SuspectedOOM = true
+			if diag.OOMReason == "" {
+				diag.OOMReason = "oom_log_signature"
+			}
 		}
-		diag.Evidence = append(diag.Evidence, "log matched OOM signature: "+clip(line, 160))
+		diag.Evidence = append(diag.Evidence, "matched OOM log signature: "+sig)
+	}
+
+	if mem.CgroupOOMKillsDelta > 0 {
+		if unsolicitedSIGKILL {
+			diag.Evidence = append(diag.Evidence, fmt.Sprintf("shared cgroup memory.events oom_kill increased by %d", mem.CgroupOOMKillsDelta))
+		} else {
+			diag.Evidence = append(diag.Evidence, fmt.Sprintf("shared cgroup memory.events oom_kill increased by %d (background only)", mem.CgroupOOMKillsDelta))
+		}
 	}
 
 	if peak := mem.effectivePeakBytes(); peak > 0 && limitMB > 0 {
@@ -221,20 +266,6 @@ func classifyExtExit(exitErr error, stopReason string, mem extMemObservation, li
 		}
 	}
 	return diag
-}
-
-func findOOMLogSignature(groups ...[]string) string {
-	for _, lines := range groups {
-		for i := len(lines) - 1; i >= 0; i-- {
-			lower := strings.ToLower(lines[i])
-			for _, pat := range extOOMLogPatterns {
-				if strings.Contains(lower, pat) {
-					return lines[i]
-				}
-			}
-		}
-	}
-	return ""
 }
 
 // extOOMCircuit tracks suspected OOM exits inside a sliding window and trips
@@ -272,17 +303,4 @@ func (c *extOOMCircuit) record(now time.Time) (recent int, tripped bool) {
 	c.prune(now)
 	c.events = append(c.events, now)
 	return len(c.events), len(c.events) >= c.threshold
-}
-
-func formatBytesIEC(b uint64) string {
-	switch {
-	case b >= 1<<30:
-		return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30))
-	case b >= 1<<20:
-		return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
-	case b >= 1<<10:
-		return fmt.Sprintf("%.1f KiB", float64(b)/(1<<10))
-	default:
-		return fmt.Sprintf("%d B", b)
-	}
 }

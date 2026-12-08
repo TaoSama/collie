@@ -5,12 +5,15 @@ package collie
 import "testing"
 
 func TestNonLinuxIsolationDegradesGracefully(t *testing.T) {
-	applied, note := applyExtOOMScoreAdj(12345, 500)
+	id := captureExtProcIdentity(12345)
+	defer id.close()
+
+	applied, note := applyExtOOMScoreAdjWithIdentity(id, 500)
 	if applied != 0 || note != "unsupported_platform" {
-		t.Fatalf("applyExtOOMScoreAdj = (%d, %q), want (0, unsupported_platform)", applied, note)
+		t.Fatalf("applyExtOOMScoreAdjWithIdentity = (%d, %q), want (0, unsupported_platform)", applied, note)
 	}
-	if rss, n := observeExtMemory(12345); rss != 0 || n != 0 {
-		t.Fatalf("observeExtMemory = (%d, %d), want (0, 0)", rss, n)
+	if rss, n := observeExtMemoryWithIdentity(id); rss != 0 || n != 0 {
+		t.Fatalf("observeExtMemoryWithIdentity = (%d, %d), want (0, 0)", rss, n)
 	}
 	if p := extCgroupMemEventsPath(12345); p != "" {
 		t.Fatalf("extCgroupMemEventsPath = %q, want empty", p)

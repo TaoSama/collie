@@ -3,17 +3,44 @@ package collie
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
 
-var extCrashSeq atomic.Uint64
+var (
+	extCrashSeq   atomic.Uint64
+	snapDirLocksM sync.Mutex
+	snapDirLocks  = map[string]*sync.Mutex{}
+)
+
+// Strict managed filename pattern:
+// ext-crash-<YYYYMMDDTHHMMSS.nnnnnnnnnZ>-s<seq>-<extID>-pid<pid>.json
+// Timestamp + monotonic sequence precede extID/PID so lexical order is strictly
+// chronological even within the same second or with reversed PIDs/extension IDs.
+var extCrashFileRe = regexp.MustCompile(`^ext-crash-(\d{8}T\d{6}\.\d{9}Z)-s(\d{9,})-([a-z0-9][a-z0-9_-]{0,31})-pid(\d+)\.json$`)
+
+var safeProtoTokenRe = regexp.MustCompile(`^[A-Za-z0-9_.$:/-]{1,64}$`)
+
+func snapshotDirLock(dir string) *sync.Mutex {
+	clean := filepath.Clean(dir)
+	snapDirLocksM.Lock()
+	mu := snapDirLocks[clean]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		snapDirLocks[clean] = mu
+	}
+	snapDirLocksM.Unlock()
+	return mu
+}
 
 // extCrashDir is the fixed per-host directory storing extension crash/OOM
 // post-mortem snapshots.
@@ -21,32 +48,36 @@ func extCrashDir(home string) string {
 	return filepath.Join(home, "diagnostics", "ext-crashes")
 }
 
-// extCrashSnapshot is the lightweight post-mortem record saved whenever an
-// extension subprocess exits unexpectedly.
+// extCrashSnapshot is the strictly whitelisted, secret-free post-mortem record
+// saved whenever an extension subprocess exits unexpectedly. It intentionally
+// omits raw stderr/stdout text, RPC error messages, and initialization free text.
 type extCrashSnapshot struct {
-	Timestamp        string            `json:"timestamp"`
-	ExtensionID      string            `json:"extension_id"`
-	ExtensionVersion string            `json:"extension_version,omitempty"`
-	HostOS           string            `json:"host_os"`
-	HostArch         string            `json:"host_arch"`
-	PID              int               `json:"pid,omitempty"`
-	StartedAt        string            `json:"started_at,omitempty"`
-	UptimeSeconds    float64           `json:"uptime_seconds"`
-	ExitCode         *int              `json:"exit_code,omitempty"`
-	Signal           string            `json:"signal,omitempty"`
-	SignalNum        int               `json:"signal_num,omitempty"`
-	ExitError        string            `json:"exit_error,omitempty"`
-	StopReason       string            `json:"stop_reason,omitempty"`
-	SuspectedOOM     bool              `json:"suspected_oom"`
-	OOMReason        string            `json:"oom_reason,omitempty"`
-	OOMEvidence      []string          `json:"oom_evidence,omitempty"`
-	Isolation        extIsolationInfo  `json:"isolation"`
-	Memory           extMemObservation `json:"memory"`
-	StderrTail       []string          `json:"stderr_tail,omitempty"`
-	StdoutTail       []string          `json:"stdout_tail,omitempty"`
-	OOMRecentCount   int               `json:"oom_recent_count,omitempty"`
-	CircuitTripped   bool              `json:"circuit_tripped,omitempty"`
-	SnapshotPath     string            `json:"snapshot_path,omitempty"`
+	Timestamp           string            `json:"timestamp"`
+	ExtensionID         string            `json:"extension_id"`
+	ExtensionVersion    string            `json:"extension_version,omitempty"`
+	HostOS              string            `json:"host_os"`
+	HostArch            string            `json:"host_arch"`
+	PID                 int               `json:"pid,omitempty"`
+	StartedAt           string            `json:"started_at,omitempty"`
+	UptimeSeconds       float64           `json:"uptime_seconds"`
+	ExitCode            *int              `json:"exit_code,omitempty"`
+	Signal              string            `json:"signal,omitempty"`
+	SignalNum           int               `json:"signal_num,omitempty"`
+	ErrorCategory       string            `json:"error_category,omitempty"`
+	StopReason          string            `json:"stop_reason,omitempty"`
+	SuspectedOOM        bool              `json:"suspected_oom"`
+	OOMReason           string            `json:"oom_reason,omitempty"`
+	OOMSignature        string            `json:"oom_signature,omitempty"`
+	OOMEvidence         []string          `json:"oom_evidence,omitempty"`
+	Isolation           extIsolationInfo  `json:"isolation"`
+	Memory              extMemObservation `json:"memory"`
+	StderrLineCount     int               `json:"stderr_line_count,omitempty"`
+	StderrOOMSignatures []string          `json:"stderr_oom_signatures,omitempty"`
+	StdoutFrameSummary  []string          `json:"stdout_frame_summary,omitempty"`
+	StdoutNonJSONCount  int               `json:"stdout_non_json_count,omitempty"`
+	OOMRecentCount      int               `json:"oom_recent_count,omitempty"`
+	CircuitTripped      bool              `json:"circuit_tripped,omitempty"`
+	SnapshotPath        string            `json:"snapshot_path,omitempty"`
 }
 
 // extCrashRef is the compact crash reference carried in extProcState for status
@@ -57,6 +88,7 @@ type extCrashRef struct {
 	Path           string `json:"path,omitempty"`
 	SuspectedOOM   bool   `json:"suspected_oom,omitempty"`
 	OOMReason      string `json:"oom_reason,omitempty"`
+	ErrorCategory  string `json:"error_category,omitempty"`
 	ExitCode       *int   `json:"exit_code,omitempty"`
 	Signal         string `json:"signal,omitempty"`
 	PeakRSSBytes   uint64 `json:"peak_rss_bytes,omitempty"`
@@ -72,27 +104,37 @@ func saveExtCrashSnapshotWithLimits(home string, snap *extCrashSnapshot, keepPer
 		return "", nil
 	}
 	dir := extCrashDir(home)
+	mu := snapshotDirLock(dir)
+	mu.Lock()
+	defer mu.Unlock()
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	at := time.Now().UTC()
 	if snap.Timestamp != "" {
-		if parsed, err := time.Parse(time.RFC3339, snap.Timestamp); err == nil {
+		if parsed, err := time.Parse(time.RFC3339Nano, snap.Timestamp); err == nil {
 			at = parsed.UTC()
 		}
 	} else {
-		snap.Timestamp = at.Format(time.RFC3339)
+		snap.Timestamp = at.Format(time.RFC3339Nano)
 	}
-	extID := sanitizeSnapshotToken(snap.ExtensionID)
+	extID := sanitizeSnapshotToken(strings.ToLower(snap.ExtensionID))
 	if extID == "" {
 		extID = "ext"
 	}
+	if len(extID) > 32 {
+		extID = extID[:32]
+	}
 	seq := extCrashSeq.Add(1)
-	name := fmt.Sprintf("%s-%s-pid%d-%06d.json", at.Format("20060102T150405.000Z"), extID, snap.PID, seq)
+	name := fmt.Sprintf("ext-crash-%s-s%09d-%s-pid%d.json", at.Format("20060102T150405.000000000Z"), seq, extID, max(snap.PID, 0))
 	fullPath := filepath.Join(dir, name)
-	snap.SnapshotPath = fullPath
 
-	b, err := json.MarshalIndent(snap, "", "  ")
+	// Marshal a local copy with SnapshotPath filled, and only assign
+	// snap.SnapshotPath on the caller's struct AFTER atomic rename succeeds.
+	toWrite := *snap
+	toWrite.SnapshotPath = fullPath
+	b, err := json.MarshalIndent(&toWrite, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -102,10 +144,11 @@ func saveExtCrashSnapshotWithLimits(home string, snap *extCrashSnapshot, keepPer
 		return "", err
 	}
 	if err := os.Rename(tmp, fullPath); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return "", err
 	}
-	pruneExtCrashSnapshots(dir, extID, keepPerExt, keepTotal)
+	snap.SnapshotPath = fullPath
+	pruneExtCrashSnapshotsLocked(dir, extID, keepPerExt, keepTotal)
 	return fullPath, nil
 }
 
@@ -119,98 +162,101 @@ func sanitizeSnapshotToken(s string) string {
 	return b.String()
 }
 
-// pruneExtCrashSnapshots removes oldest crash snapshots beyond keepPerExt (for
-// extID) and keepTotal (across all extensions). Filenames start with a UTC
-// timestamp + sequence so lexical ordering is chronological.
-func pruneExtCrashSnapshots(dir, extID string, keepPerExt, keepTotal int) {
+// pruneExtCrashSnapshotsLocked removes oldest managed crash snapshots beyond
+// keepPerExt (for extID) and keepTotal (across all extensions). Unrelated files
+// that do not strictly match extCrashFileRe are never touched.
+func pruneExtCrashSnapshotsLocked(dir, extID string, keepPerExt, keepTotal int) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		log.Printf("ext: read crash snapshot dir %s: %v", dir, err)
 		return
 	}
-	var all []string
+	type managedFile struct {
+		name  string
+		extID string
+	}
+	var all []managedFile
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		name := e.Name()
-		if strings.HasSuffix(name, ".json") {
-			all = append(all, name)
+		m := extCrashFileRe.FindStringSubmatch(name)
+		if m == nil {
+			continue // never touch unknown/unrelated files
 		}
+		all = append(all, managedFile{name: name, extID: m[3]})
 	}
-	sort.Strings(all)
+	sort.Slice(all, func(i, j int) bool { return all[i].name < all[j].name })
 
 	removed := map[string]bool{}
+	removeFile := func(name string) {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			log.Printf("ext: prune crash snapshot %s: %v", name, err)
+			return
+		}
+		removed[name] = true
+	}
+
 	if keepPerExt > 0 && extID != "" {
 		var mine []string
-		for _, name := range all {
-			if crashSnapshotExtID(name) == extID {
-				mine = append(mine, name)
+		for _, f := range all {
+			if f.extID == extID {
+				mine = append(mine, f.name)
 			}
 		}
 		if excess := len(mine) - keepPerExt; excess > 0 {
 			for _, name := range mine[:excess] {
-				if os.Remove(filepath.Join(dir, name)) == nil {
-					removed[name] = true
-				}
+				removeFile(name)
 			}
 		}
 	}
 
 	if keepTotal > 0 {
 		remaining := all[:0]
-		for _, name := range all {
-			if !removed[name] {
-				remaining = append(remaining, name)
+		for _, f := range all {
+			if !removed[f.name] {
+				remaining = append(remaining, f)
 			}
 		}
 		if excess := len(remaining) - keepTotal; excess > 0 {
-			for _, name := range remaining[:excess] {
-				_ = os.Remove(filepath.Join(dir, name))
+			for _, f := range remaining[:excess] {
+				removeFile(f.name)
 			}
 		}
 	}
 }
 
-// crashSnapshotExtID extracts <extID> from "<ts>-<extID>-pid<N>-<seq>.json".
-func crashSnapshotExtID(name string) string {
-	_, rest, ok := strings.Cut(name, "-")
-	if !ok {
-		return ""
-	}
-	idx := strings.LastIndex(rest, "-pid")
-	if idx <= 0 {
-		return ""
-	}
-	return rest[:idx]
-}
-
-// summarizeExtStdoutLine turns a raw stdout line from an extension into a safe
-// diagnostic summary: valid protocol frames record only envelope metadata
-// (never params/result, so secrets and private messages never leak), while
-// unexpected non-JSON output (tracebacks/panics) is clipped.
-func summarizeExtStdoutLine(line string) string {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" {
-		return ""
-	}
-	var f extproto.Frame
-	if json.Unmarshal([]byte(trimmed), &f) == nil && (f.Method != "" || f.Event != "" || f.ID != "" || f.Error != nil) {
-		var parts []string
-		if f.Method != "" {
+// summarizeExtFrame produces a strictly whitelisted envelope summary from an
+// already-decoded protocol frame (avoiding a second JSON unmarshal). It records
+// only safe frame kind, method/event name, and protocol error code — never
+// params, result, or error.message free text.
+func summarizeExtFrame(f extproto.Frame) string {
+	var parts []string
+	switch {
+	case f.Method != "":
+		parts = append(parts, "kind=request")
+		if safeProtoTokenRe.MatchString(f.Method) {
 			parts = append(parts, "method="+f.Method)
 		}
-		if f.Event != "" {
+	case f.Event != "":
+		parts = append(parts, "kind=event")
+		if safeProtoTokenRe.MatchString(f.Event) {
 			parts = append(parts, "event="+f.Event)
 		}
-		if f.ID != "" {
-			parts = append(parts, "id="+f.ID)
-		}
-		if f.Error != nil {
-			parts = append(parts, "err="+clip(f.Error.Error(), 120))
-		}
-		return "[frame " + strings.Join(parts, " ") + "]"
+	case f.ID != "" || f.Error != nil:
+		parts = append(parts, "kind=response")
+	default:
+		return ""
 	}
-	return clip(trimmed, extCrashLineMax)
+	if f.Error != nil {
+		if safeProtoTokenRe.MatchString(f.Error.Code) {
+			parts = append(parts, "err_code="+f.Error.Code)
+		} else {
+			parts = append(parts, "err_code=unknown")
+		}
+	}
+	return "[frame " + strings.Join(parts, " ") + "]"
 }
 
 func formatExtCrashSummary(snap *extCrashSnapshot, window time.Duration) string {
@@ -234,12 +280,18 @@ func formatExtCrashSummary(snap *extCrashSnapshot, window time.Duration) string 
 			reason = "oom"
 		}
 		base = fmt.Sprintf("suspected OOM (%s)", reason)
-	case snap.ExitError != "":
-		base = snap.ExitError
+	case snap.ErrorCategory == "ping_timeout":
+		base = "ping timeout"
+	case snap.ErrorCategory == "init_timeout":
+		base = "initialize timeout"
+	case snap.ErrorCategory == "init_error":
+		base = "initialize failed"
 	case snap.Signal != "":
 		base = "signal: " + snap.Signal
-	case snap.ExitCode != nil:
+	case snap.ExitCode != nil && *snap.ExitCode != 0:
 		base = fmt.Sprintf("exit status %d", *snap.ExitCode)
+	case snap.ExitCode != nil && *snap.ExitCode == 0:
+		base = "unexpected clean exit"
 	default:
 		base = "unexpected exit"
 	}

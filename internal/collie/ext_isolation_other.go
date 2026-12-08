@@ -8,13 +8,29 @@ import (
 	"syscall"
 )
 
+type extProcIdentity struct {
+	pid int
+}
+
+func captureExtProcIdentity(pid int) extProcIdentity { return extProcIdentity{pid: pid} }
+
+func (id *extProcIdentity) close() {}
+
 // applyExtOOMScoreAdj degrades gracefully on non-Linux platforms (e.g. macOS).
 func applyExtOOMScoreAdj(pid int, score int) (applied int, note string) {
 	return 0, "unsupported_platform"
 }
 
+func applyExtOOMScoreAdjWithIdentity(id extProcIdentity, score int) (applied int, note string) {
+	return applyExtOOMScoreAdj(id.pid, score)
+}
+
 func observeExtMemory(pid int) (rssBytes uint64, procCount int) {
 	return 0, 0
+}
+
+func observeExtMemoryWithIdentity(id extProcIdentity) (rssBytes uint64, procCount int) {
+	return observeExtMemory(id.pid)
 }
 
 func extCgroupMemEventsPath(pid int) string {
