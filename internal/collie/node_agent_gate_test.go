@@ -380,8 +380,7 @@ func TestYamuxReadOnlyRPCCancelDuringDeadlineInitReturnsCanceled(t *testing.T) {
 		sPipe.Close()
 	})
 
-	reqReceived := make(chan string, 4)
-	var holdNext atomic.Bool
+	inFlightReceived := make(chan struct{}, 1)
 	go func() {
 		for {
 			stream, err := serverSess.Accept()
@@ -400,16 +399,22 @@ func TestYamuxReadOnlyRPCCancelDuringDeadlineInitReturnsCanceled(t *testing.T) {
 				}
 				var req struct {
 					ID     string `json:"id"`
-					Method string `json:"method"`
+					Params struct {
+						PaneID string `json:"pane_id"`
+					} `json:"params"`
 				}
 				if json.Unmarshal(line, &req) != nil {
 					return
 				}
-				select {
-				case reqReceived <- req.Method:
-				default:
-				}
-				if holdNext.Swap(false) {
+				switch req.Params.PaneID {
+				case "w2:p1-overlap":
+					<-releasePending
+					return
+				case "w2:p1-inflight":
+					select {
+					case inFlightReceived <- struct{}{}:
+					default:
+					}
 					<-releasePending
 					return
 				}
@@ -425,7 +430,6 @@ func TestYamuxReadOnlyRPCCancelDuringDeadlineInitReturnsCanceled(t *testing.T) {
 	baseDial := streamDialer(clientSess.Open, nodeStreamHerdr)
 
 	// 1. Cancel overlapping initial SetDeadline must never let 30s deadline overwrite immediate cancel deadline.
-	holdNext.Store(true)
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	hc1 := &herdrConn{dial: func(ctx context.Context) (net.Conn, error) {
 		conn, err := baseDial(ctx)
@@ -440,7 +444,7 @@ func TestYamuxReadOnlyRPCCancelDuringDeadlineInitReturnsCanceled(t *testing.T) {
 	}}
 	done1 := make(chan error, 1)
 	go func() {
-		_, err := hc1.call(ctx1, "pane.read", map[string]any{"pane_id": "w2:p1"})
+		_, err := hc1.call(ctx1, "pane.read", map[string]any{"pane_id": "w2:p1-overlap"})
 		done1 <- err
 	}()
 	select {
@@ -453,19 +457,15 @@ func TestYamuxReadOnlyRPCCancelDuringDeadlineInitReturnsCanceled(t *testing.T) {
 	}
 
 	// 2. Normal in-flight cancellation also unblocks immediately while keeping the shared yamux tunnel alive.
-	for len(reqReceived) > 0 {
-		<-reqReceived
-	}
-	holdNext.Store(true)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	hc2 := &herdrConn{dial: baseDial}
 	done2 := make(chan error, 1)
 	go func() {
-		_, err := hc2.call(ctx2, "pane.read", map[string]any{"pane_id": "w2:p1"})
+		_, err := hc2.call(ctx2, "pane.read", map[string]any{"pane_id": "w2:p1-inflight"})
 		done2 <- err
 	}()
 	select {
-	case <-reqReceived:
+	case <-inFlightReceived:
 	case <-time.After(time.Second):
 		t.Fatal("in-flight yamux RPC did not reach node side")
 	}
@@ -480,7 +480,9 @@ func TestYamuxReadOnlyRPCCancelDuringDeadlineInitReturnsCanceled(t *testing.T) {
 	}
 
 	// 3. Subsequent RPC on the same yamux session succeeds cleanly.
-	raw, err := hc2.call(context.Background(), "pane.read", map[string]any{"pane_id": "w2:p1"})
+	probeCtx, cancelProbe := context.WithTimeout(context.Background(), time.Second)
+	defer cancelProbe()
+	raw, err := hc2.call(probeCtx, "pane.read", map[string]any{"pane_id": "w2:p1-probe"})
 	if err != nil {
 		t.Fatalf("follow-up RPC on shared yamux tunnel failed: %v", err)
 	}
