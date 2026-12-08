@@ -170,17 +170,17 @@ func (h *herdrConn) call(ctx context.Context, method string, params any) (json.R
 		return nil, err
 	}
 	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(dl)
+	} else {
+		conn.SetDeadline(time.Now().Add(30 * time.Second))
+	}
 	if cancelable {
 		stopCancel := context.AfterFunc(ctx, func() {
 			_ = conn.SetDeadline(time.Now())
 			_ = conn.Close()
 		})
 		defer stopCancel()
-	}
-	if dl, ok := ctx.Deadline(); ok {
-		conn.SetDeadline(dl)
-	} else {
-		conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
 
 	id := "co-" + strconv.FormatUint(h.seq.Add(1), 10)
