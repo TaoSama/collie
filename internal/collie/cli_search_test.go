@@ -134,6 +134,13 @@ func TestParseSearchCLI(t *testing.T) {
 			wantScope: searchScopeAll,
 			wantLimit: 4,
 		},
+		{
+			name:      "double-dash allows literal long flag token in query",
+			args:      []string{"--", "demo", "--limti", "3"},
+			wantPath:  "/api/super/search?limit=10&q=demo+--limti+3&scope=all",
+			wantScope: searchScopeAll,
+			wantLimit: defaultCLISearchLimit,
+		},
 	}
 
 	for _, tc := range cases {
@@ -166,6 +173,8 @@ func TestParseSearchCLI(t *testing.T) {
 		{"limit negative", []string{"--limit", "-2", "foo"}, "--limit must be between 1 and"},
 		{"limit over max", []string{"--limit", fmt.Sprintf("%d", maxSearchLimit+1), "foo"}, "--limit must be between 1 and"},
 		{"unknown leading flag", []string{"--bogus", "foo"}, "flag provided but not defined"},
+		{"unknown trailing long flag", []string{"demo", "--limti", "3"}, "flag provided but not defined"},
+		{"thread with worker scope", []string{"--scope", "worker", "--thread", "chat:main", "foo"}, "--thread can only be used"},
 	}
 	for _, tc := range badCases {
 		t.Run("bad/"+tc.name, func(t *testing.T) {

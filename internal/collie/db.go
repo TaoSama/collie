@@ -663,6 +663,9 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 			indexDoc(searchDocForWorker(w))
 		}
 	}
+	latestFiles := map[string]searchDoc{}
+	reconcileTopics := map[string]bool{}
+	reconcileFiles := map[string]bool{}
 	for _, e := range st.Entries {
 		if err == nil {
 			err = writeEntry(tx, e)
@@ -670,13 +673,35 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 				if searchEntryIndexable(e) {
 					indexDoc(searchDocForEntry(e, pinnedSet))
 					for _, fd := range searchDocsForEntryFiles(e) {
-						indexDoc(fd)
+						if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
+							latestFiles[fd.DocID] = fd
+						}
 					}
 				} else if e.Removed {
 					dropDoc("entry:" + e.ID)
-					for _, p := range entryFilePaths(e) {
-						dropDoc("file:" + p)
+					if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
+						reconcileTopics[key] = true
 					}
+					for _, p := range entryFilePaths(e) {
+						reconcileFiles[p] = true
+					}
+				}
+			}
+		}
+	}
+	for _, fd := range latestFiles {
+		indexDoc(fd)
+	}
+	if err == nil && (len(reconcileTopics) > 0 || len(reconcileFiles) > 0) {
+		var reconciled map[string]string
+		reconciled, err = reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles)
+		if err == nil && searchHashes != nil {
+			for id, h := range reconciled {
+				if h == "" {
+					deletedSearch = append(deletedSearch, id)
+					delete(nextSearch, id)
+				} else {
+					nextSearch[id] = h
 				}
 			}
 		}

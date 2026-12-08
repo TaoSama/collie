@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -362,7 +363,7 @@ func TestSearchCrossKindIncrementalPaginationAndDeletion(t *testing.T) {
 	seen := map[string]bool{}
 	cursor := ""
 	for page := 0; page < 10; page++ {
-		r := sp.SearchScoped(mainThread, "gamma5500", 2, searchScopeAll, cursor)
+		r := sp.SearchScoped("", "gamma5500", 2, searchScopeAll, cursor)
 		for _, h := range r.Results {
 			k := h.Kind + ":" + h.ID
 			if seen[k] {
@@ -645,18 +646,23 @@ func TestSearchPermissionIsolation(t *testing.T) {
 		})
 	}
 
-	// Router during external / draft / non-owner Feishu report turns must be blocked (403).
+	// Router during external / draft / Feishu report turns must be blocked (403),
+	// both in active state and while Failed / retrying on the same pane.
 	for _, tc := range []struct {
 		name      string
 		triggerID string
+		failed    bool
 	}{
-		{"router ext turn", "t-ext"},
-		{"router draft turn", "t-draft"},
-		{"router non-owner lark report turn", "t-lark-rep"},
+		{"router ext turn", "t-ext", false},
+		{"router ext turn failed retry", "t-ext", true},
+		{"router draft turn", "t-draft", false},
+		{"router draft turn failed retry", "t-draft", true},
+		{"router lark report turn", "t-lark-rep", false},
+		{"router lark report turn failed retry", "t-lark-rep", true},
 	} {
 		t.Run("deny/"+tc.name, func(t *testing.T) {
 			sp.mu.Lock()
-			sp.routerTurn = &routerTurn{Pane: routerPane, StartedAt: now, Triggers: []string{tc.triggerID}}
+			sp.routerTurn = &routerTurn{Pane: routerPane, StartedAt: now, Triggers: []string{tc.triggerID}, Failed: tc.failed}
 			sp.mu.Unlock()
 			rec := reqSearch(srv.token, routerPane, "")
 			if rec.Code != http.StatusForbidden {
@@ -669,8 +675,24 @@ func TestSearchPermissionIsolation(t *testing.T) {
 	}
 
 	// Leader capability isolation: client-side leaderCLIAddress rejects search,
-	// server /api/super/search rejects leader token with 401, /api/leader/search returns 404.
+	// server /api/super/search rejects valid leader token with 403 (and invalid token with 401),
+	// /api/leader/search returns 404.
 	t.Run("deny/leader_cli_client_and_server", func(t *testing.T) {
+		sp.mu.Lock()
+		if sp.leaders.runs == nil {
+			sp.leaders.runs = map[string]leaderRun{}
+		}
+		sp.leaders.runs["leader1"] = leaderRun{
+			ID:             "leader1",
+			RootID:         "leader1",
+			Role:           "leader",
+			Pane:           "leader-pane",
+			State:          "running",
+			Deadline:       now.Add(time.Hour),
+			CapabilityHash: hashToken("capsecret"),
+		}
+		sp.mu.Unlock()
+
 		t.Setenv(leaderCapabilityEnv, "leader1.capsecret")
 		t.Setenv("HERDR_PANE_ID", "leader-pane")
 		if _, _, err := leaderCLIAddress("/api/super/search?q=secret4410&scope=all", "leader1.capsecret"); err == nil || !strings.Contains(err.Error(), "超出当前任务的范围") {
@@ -680,8 +702,23 @@ func TestSearchPermissionIsolation(t *testing.T) {
 			t.Fatalf("cliSearch under leader capability err = %v, want scope rejection", err)
 		}
 		recSuper := reqSearch("leader1.capsecret", "leader-pane", "")
-		if recSuper.Code != http.StatusUnauthorized {
-			t.Fatalf("GET /api/super/search with leader token = %d, want 401", recSuper.Code)
+		if recSuper.Code != http.StatusForbidden {
+			t.Fatalf("GET /api/super/search with active leader token = %d (%s), want 403", recSuper.Code, recSuper.Body.String())
+		}
+		if strings.Contains(recSuper.Body.String(), "secret4410") {
+			t.Fatalf("leader forbidden response leaked secret: %s", recSuper.Body.String())
+		}
+		recLeaderHdr := httptest.NewRequest(http.MethodGet, "/api/super/search?q=secret4410&scope=all", nil)
+		recLeaderHdr.Header.Set("Authorization", "Bearer leader1.capsecret")
+		recLeaderHdr.Header.Set("X-Collie-Leader-Pane", "leader-pane")
+		rrHdr := httptest.NewRecorder()
+		routes.ServeHTTP(rrHdr, recLeaderHdr)
+		if rrHdr.Code != http.StatusForbidden {
+			t.Fatalf("GET /api/super/search with leader header = %d (%s), want 403", rrHdr.Code, rrHdr.Body.String())
+		}
+		recBogus := reqSearch("leader1.wrongsecret", "leader-pane", "")
+		if recBogus.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /api/super/search with forged token = %d, want 401", recBogus.Code)
 		}
 		reqLeader := httptest.NewRequest(http.MethodPost, "/api/leader/search", strings.NewReader(`{"q":"secret4410"}`))
 		reqLeader.Header.Set("Authorization", "Bearer leader1.capsecret")
@@ -692,6 +729,215 @@ func TestSearchPermissionIsolation(t *testing.T) {
 			t.Fatalf("POST /api/leader/search = %d, want 404", recLeader.Code)
 		}
 	})
+}
+
+func TestSearchDeleteThreadReconcilesTopicsAndSharedFiles(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now().Add(-time.Minute)
+
+	sp.mu.Lock()
+	sp.st.Threads["test:keep"] = &Thread{ID: "test:keep", Title: "Keep Thread", LastAt: now}
+	sp.st.Threads["test:gone"] = &Thread{ID: "test:gone", Title: "Gone Thread", LastAt: now.Add(10 * time.Second)}
+	eKeep := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: "test:keep", Topic: "sharedtopic88",
+		Text: "keep references /tmp/shared88.txt", At: now,
+	}
+	eGone := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: "test:gone", Topic: "gonetopic99",
+		Text: "gone references /tmp/shared88.txt and /tmp/onlygone99.txt", At: now.Add(10 * time.Second),
+	}
+	eGoneSharedTopic := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: "test:gone", Topic: "sharedtopic88",
+		Text: "newer entry in gone thread on shared topic", At: now.Add(20 * time.Second),
+	}
+	sp.st.Entries = append(sp.st.Entries, eKeep, eGone, eGoneSharedTopic)
+	sp.st.Workers["wk-gone-topic"] = &Worker{
+		Name: "wk-gone-topic", Thread: "test:gone", Topic: "wkonlytopic77",
+		Status: "done", Ended: true, CreatedAt: now.Add(5 * time.Second),
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	// Seed index via search.
+	if r := sp.SearchScoped("", "gonetopic99", 10, searchScopeTopic, ""); len(r.Results) != 1 {
+		t.Fatalf("expected gonetopic99 before delete, got %+v", r)
+	}
+	if r := sp.SearchScoped("", "wkonlytopic77", 10, searchScopeTopic, ""); len(r.Results) != 1 {
+		t.Fatalf("expected wkonlytopic77 before delete, got %+v", r)
+	}
+	if r := sp.SearchScoped("", "shared88.txt", 10, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:gone" {
+		t.Fatalf("expected shared88.txt routed to newer test:gone before delete, got %+v", r)
+	}
+	if r := sp.SearchScoped("", "sharedtopic88", 10, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:gone" {
+		t.Fatalf("expected sharedtopic88 routed to newer test:gone before delete, got %+v", r)
+	}
+
+	if _, err := sp.deleteThreads(context.Background(), []string{"test:gone"}, nil); err != nil {
+		t.Fatalf("deleteThreads(test:gone): %v", err)
+	}
+
+	// Exclusive topic from deleted thread and exclusive worker topic must be purged.
+	if r := sp.SearchScoped("", "gonetopic99", 10, searchScopeTopic, ""); len(r.Results) != 0 {
+		t.Fatalf("stale gonetopic99 remained after thread delete: %+v", r)
+	}
+	if r := sp.SearchScoped("", "wkonlytopic77", 10, searchScopeTopic, ""); len(r.Results) != 0 {
+		t.Fatalf("stale wkonlytopic77 remained after worker delete: %+v", r)
+	}
+	// Exclusive file from deleted thread must be purged.
+	if r := sp.SearchScoped("", "onlygone99.txt", 10, searchScopeFile, ""); len(r.Results) != 0 {
+		t.Fatalf("stale onlygone99.txt remained after thread delete: %+v", r)
+	}
+	// Shared topic must survive and re-point to surviving test:keep.
+	if r := sp.SearchScoped("", "sharedtopic88", 10, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:keep" {
+		t.Fatalf("sharedtopic88 must survive pointing to test:keep, got %+v", r)
+	}
+	// Shared file must survive and re-point to surviving test:keep.
+	if r := sp.SearchScoped("", "shared88.txt", 10, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:keep" {
+		t.Fatalf("shared88.txt must survive pointing to test:keep, got %+v", r)
+	}
+}
+
+func TestSearchSyncStaleSnapshotDoesNotResurrectDeletedThread(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now()
+
+	sp.mu.Lock()
+	sp.st.Threads["test:gone"] = &Thread{ID: "test:gone", Title: "Race Gone", LastAt: now}
+	eGone := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: "test:gone", Topic: "racetopic42",
+		Text: "ephemeral racetext42 with /tmp/racefile42.txt", At: now,
+	}
+	sp.st.Entries = append(sp.st.Entries, eGone)
+	sp.changed()
+	sp.mu.Unlock()
+
+	// Pause syncPendingSearchDocs right after snapshot and before DB write,
+	// delete the thread to completion (which flushes & deletes in tx), then
+	// release syncPendingSearchDocs.
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	sp.searchSyncBeforeWrite = func() {
+		once.Do(func() {
+			close(paused)
+			<-release
+		})
+	}
+
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		sp.syncPendingSearchDocs()
+	}()
+
+	<-paused
+	if _, err := sp.deleteThreads(context.Background(), []string{"test:gone"}, nil); err != nil {
+		close(release)
+		<-syncDone
+		t.Fatalf("deleteThreads during paused sync: %v", err)
+	}
+	close(release)
+	<-syncDone
+	sp.searchSyncBeforeWrite = nil
+
+	for _, tc := range []struct {
+		scope, q string
+	}{
+		{searchScopeAll, "racetext42"},
+		{searchScopeFile, "racefile42.txt"},
+		{searchScopeTopic, "racetopic42"},
+		{searchScopeTopic, "Race Gone"},
+	} {
+		if r := sp.SearchScoped("", tc.q, 10, tc.scope, ""); len(r.Results) != 0 {
+			t.Fatalf("deleted thread resurrected in scope=%s q=%q: %+v", tc.scope, tc.q, r)
+		}
+	}
+}
+
+func TestSearchQuoteOnlyDedupConsistentAcrossPageSizes(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now().Add(-time.Minute)
+
+	sp.mu.Lock()
+	e0 := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: "older note quotepage51", At: now}
+	e1 := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: "primary note quotepage51", At: now.Add(10 * time.Second)}
+	e2 := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "收到，马上跟进",
+		Re: &Quote{Entry: e1.ID, Text: "primary note quotepage51"}, At: now.Add(20 * time.Second),
+	}
+	sp.st.Entries = append(sp.st.Entries, e0, e1, e2)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	for _, scope := range []string{searchScopeChat, searchScopeAll} {
+		full := sp.SearchScoped(mainThread, "quotepage51", 10, scope, "")
+		if full.Total != 2 || len(full.Results) != 2 || full.HasMore {
+			t.Fatalf("scope=%s full page = %+v, want 2 hits without quote-only e2", scope, full)
+		}
+		var fullIDs []string
+		for _, h := range full.Results {
+			if h.ID == e2.ID {
+				t.Fatalf("scope=%s full page included quote-only %s", scope, e2.ID)
+			}
+			fullIDs = append(fullIDs, h.ID)
+		}
+
+		// Paginate with limit=1 and verify identical Total, ordered IDs, and HasMore.
+		var pagedIDs []string
+		cursor := ""
+		for page := 0; page < 5; page++ {
+			r := sp.SearchScoped(mainThread, "quotepage51", 1, scope, cursor)
+			if r.Total != full.Total {
+				t.Fatalf("scope=%s page %d Total=%d, want %d (res=%+v)", scope, page, r.Total, full.Total, r)
+			}
+			for _, h := range r.Results {
+				pagedIDs = append(pagedIDs, h.ID)
+			}
+			if !r.HasMore {
+				break
+			}
+			if r.NextCursor == "" {
+				t.Fatalf("scope=%s page %d HasMore=true with empty NextCursor", scope, page)
+			}
+			cursor = r.NextCursor
+		}
+		if strings.Join(pagedIDs, ",") != strings.Join(fullIDs, ",") {
+			t.Fatalf("scope=%s limit=1 ids=%v != limit=10 ids=%v", scope, pagedIDs, fullIDs)
+		}
+	}
+}
+
+func TestSearchScopeAllWithExplicitThread(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now()
+	sp.mu.Lock()
+	eA := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: "test:a", Text: "threadfilter73 alpha", At: now}
+	eB := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: "test:b", Text: "threadfilter73 beta", At: now.Add(time.Second)}
+	sp.st.Entries = append(sp.st.Entries, eA, eB)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	// Empty thread under scope=all searches across all threads.
+	allRes := sp.SearchScoped("", "threadfilter73", 10, searchScopeAll, "")
+	if len(allRes.Results) != 2 {
+		t.Fatalf("scope=all without thread = %+v, want 2 hits", allRes)
+	}
+	// Explicit thread under scope=all filters entry hits to that thread only.
+	filtered := sp.SearchScoped("test:a", "threadfilter73", 10, searchScopeAll, "")
+	if len(filtered.Results) != 1 || filtered.Results[0].ID != eA.ID {
+		t.Fatalf("scope=all with thread=test:a = %+v, want only %s", filtered, eA.ID)
+	}
 }
 
 func TestSearchConcurrentRaceSafety(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // A recreated thread has new event sequences, even if its visible count is unchanged.
@@ -28,7 +29,7 @@ func readThreadDeleteSnapshot(db interface {
 	return snap, err
 }
 
-func deleteThreadRows(tx *sql.Tx, id string) ([]string, []OutboxItem, error) {
+func deleteThreadRows(tx *sql.Tx, id string, affectedTopics, affectedFiles map[string]bool) ([]string, []OutboxItem, error) {
 	const threadTriggers = "(SELECT id FROM triggers WHERE thread = :thread)"
 	var sending bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM ext_outbox
@@ -61,29 +62,40 @@ func deleteThreadRows(tx *sql.Tx, id string) ([]string, []OutboxItem, error) {
 		}
 	}
 
-	rows, err := tx.Query("DELETE FROM entries WHERE thread = :thread RETURNING id", sql.Named("thread", id))
+	rows, err := tx.Query("DELETE FROM entries WHERE thread = :thread RETURNING id, data", sql.Named("thread", id))
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	var entries []string
 	for rows.Next() {
-		var entryID string
-		if err := rows.Scan(&entryID); err != nil {
+		var entryID, data string
+		if err := rows.Scan(&entryID, &data); err != nil {
 			return nil, nil, err
 		}
 		entries = append(entries, entryID)
+		var e Entry
+		if json.Unmarshal([]byte(data), &e) == nil {
+			if key := strings.ToLower(cleanTopic(e.Topic)); key != "" && affectedTopics != nil {
+				affectedTopics[key] = true
+			}
+			if affectedFiles != nil {
+				for _, p := range entryFilePaths(&e) {
+					affectedFiles[p] = true
+				}
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	if _, err := deleteSearchDocsByThread(tx, id, entries); err != nil {
+	if err := deleteSearchDocsByThread(tx, id, entries, affectedTopics, affectedFiles); err != nil {
 		return nil, nil, err
 	}
 	return entries, outbox, nil
 }
 
-func removeDeletedWorkerLinks(tx *sql.Tx, workers map[string]bool) error {
+func removeDeletedWorkerLinks(tx *sql.Tx, workers map[string]bool, affectedTopics map[string]bool) error {
 	if len(workers) == 0 {
 		return nil
 	}
@@ -92,8 +104,29 @@ func removeDeletedWorkerLinks(tx *sql.Tx, workers map[string]bool) error {
 		return err
 	}
 	const removed = "(SELECT value FROM json_each(:names))"
+	wrows, err := tx.Query(`DELETE FROM workers WHERE name IN `+removed+` RETURNING data`, sql.Named("names", string(names)))
+	if err != nil {
+		return err
+	}
+	for wrows.Next() {
+		var data string
+		if err := wrows.Scan(&data); err != nil {
+			wrows.Close()
+			return err
+		}
+		var w Worker
+		if json.Unmarshal([]byte(data), &w) == nil {
+			if key := strings.ToLower(cleanTopic(w.Topic)); key != "" && affectedTopics != nil {
+				affectedTopics[key] = true
+			}
+		}
+	}
+	if err := wrows.Err(); err != nil {
+		wrows.Close()
+		return err
+	}
+	wrows.Close()
 	for _, statement := range []string{
-		`DELETE FROM workers WHERE name IN ` + removed,
 		`UPDATE task_followups SET data = json_remove(data, '$.worker', '$.worker_created')
 			WHERE data->>'worker' IN ` + removed,
 		`UPDATE threads SET data = json_set(data, '$.subscribers', (

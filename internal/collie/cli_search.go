@@ -60,7 +60,7 @@ func reorderKnownFlagsFirst(args []string, valueFlags, boolFlags map[string]bool
 				}
 			case boolFlags[name]:
 				flags = append(flags, a)
-			case len(pos) == 0:
+			case len(pos) == 0 || strings.HasPrefix(a, "--"):
 				flags = append(flags, a)
 			default:
 				pos = append(pos, a)
@@ -114,6 +114,9 @@ func parseSearch(args []string) (searchCLIOpts, error) {
 		scope = norm
 	} else if thread != "" {
 		scope = searchScopeChat
+	}
+	if thread != "" && scope != searchScopeChat && scope != searchScopeAll {
+		return searchCLIOpts{}, fmt.Errorf("--thread can only be used with --scope chat or --scope all")
 	}
 	cursor := strings.TrimSpace(*cursorFlag)
 

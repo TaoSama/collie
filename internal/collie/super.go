@@ -35,6 +35,8 @@ type Super struct {
 	searchStopOnce        sync.Once
 	searchHashes          map[string]string
 	searchHashesInit      bool
+	searchDeleteGen       uint64
+	searchSyncBeforeWrite func() // test hook invoked between snapshot and DB write
 	st                    *State
 	dirty                 bool
 	deletedTimers         []string
@@ -151,6 +153,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, err
 	}
 	sp.db = db
+	sp.searchDeleteGen = readSearchDeleteGen(db)
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
 	}

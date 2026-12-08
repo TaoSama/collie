@@ -28,7 +28,30 @@ const (
 	// Cap indexed body text for ended/gone workers so large historical fleets
 	// cannot bloat search_docs or the FTS5 inverted index.
 	searchGoneWorkerMaxBodyBytes = 4096
+
+	searchDeleteGenKey = "search_delete_gen"
 )
+
+var errSearchStaleSnapshot = errors.New("search snapshot superseded by delete")
+
+func readSearchDeleteGen(ex sqlExecer) uint64 {
+	if ex == nil {
+		return 0
+	}
+	var raw string
+	if err := ex.QueryRow(`SELECT v FROM kv WHERE k=?`, searchDeleteGenKey).Scan(&raw); err != nil {
+		return 0
+	}
+	n, _ := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	return n
+}
+
+func bumpSearchDeleteGenTx(tx *sql.Tx) (uint64, error) {
+	next := readSearchDeleteGen(tx) + 1
+	_, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+		searchDeleteGenKey, strconv.FormatUint(next, 10))
+	return next, err
+}
 
 func isGoneWorkerStatus(status string) bool {
 	return strings.EqualFold(strings.TrimSpace(status), "gone")
@@ -156,49 +179,184 @@ func deleteSearchDoc(ex sqlExecer, docID string) error {
 	return err
 }
 
-func deleteSearchDocsByThread(tx *sql.Tx, threadID string, entryIDs []string) ([]string, error) {
-	removed := make([]string, 0, len(entryIDs)+2)
+func deleteSearchDocsByThread(tx *sql.Tx, threadID string, entryIDs []string, affectedTopics, affectedFiles map[string]bool) error {
 	if threadID != "" {
-		docID := "topic:thread:" + threadID
-		if err := deleteSearchDoc(tx, docID); err != nil {
-			return nil, err
+		if err := deleteSearchDoc(tx, "topic:thread:"+threadID); err != nil {
+			return err
 		}
-		removed = append(removed, docID)
 	}
 	for _, entryID := range entryIDs {
-		docID := "entry:" + entryID
-		if err := deleteSearchDoc(tx, docID); err != nil {
-			return nil, err
+		if err := deleteSearchDoc(tx, "entry:"+entryID); err != nil {
+			return err
 		}
-		removed = append(removed, docID)
 	}
 	if threadID != "" {
-		rows, err := tx.Query(`SELECT doc_id FROM search_docs WHERE kind = ? AND json_extract(route_json, '$.thread') = ?`, searchKindFile, threadID)
+		rows, err := tx.Query(`SELECT doc_id, kind, meta FROM search_docs WHERE kind IN (?, ?) AND json_extract(route_json, '$.thread') = ?`,
+			searchKindTopic, searchKindFile, threadID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var docID, kind, meta string
+			if err := rows.Scan(&docID, &kind, &meta); err != nil {
+				rows.Close()
+				return err
+			}
+			switch kind {
+			case searchKindTopic:
+				if strings.HasPrefix(docID, "topic:") && !strings.HasPrefix(docID, "topic:thread:") {
+					if key := strings.TrimPrefix(docID, "topic:"); key != "" && affectedTopics != nil {
+						affectedTopics[key] = true
+					}
+				}
+			case searchKindFile:
+				p := strings.TrimSpace(meta)
+				if p == "" {
+					p = strings.TrimPrefix(docID, "file:")
+				}
+				if p != "" && affectedFiles != nil {
+					affectedFiles[p] = true
+				}
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reconcileDeletedSearchDocsTx recomputes aggregated topic:<key> and shared
+// file:<path> docs against surviving entries and workers inside tx. Docs with
+// no remaining source are removed; docs with surviving sources are refreshed.
+// The returned map records doc_id -> new hash (or "" when deleted).
+func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[string]bool) (map[string]string, error) {
+	updates := map[string]string{}
+	if len(affectedTopics) > 0 {
+		aggs := map[string]*topicAgg{}
+		rows, err := tx.Query(`SELECT data FROM entries WHERE CASE WHEN json_valid(data) THEN COALESCE(data->>'topic', '') != '' ELSE 0 END`)
 		if err != nil {
 			return nil, err
 		}
-		var fileDocs []string
 		for rows.Next() {
-			var docID string
-			if err := rows.Scan(&docID); err != nil {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			fileDocs = append(fileDocs, docID)
+			var e Entry
+			if json.Unmarshal([]byte(raw), &e) != nil || e.Removed {
+				continue
+			}
+			if key := strings.ToLower(cleanTopic(e.Topic)); affectedTopics[key] {
+				addTopicAgg(aggs, e.Topic, e.At, e.Thread, e.ID)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		rows.Close()
-		for _, docID := range fileDocs {
-			if err := deleteSearchDoc(tx, docID); err != nil {
+
+		wrows, err := tx.Query(`SELECT data FROM workers`)
+		if err != nil {
+			return nil, err
+		}
+		for wrows.Next() {
+			var raw string
+			if err := wrows.Scan(&raw); err != nil {
+				wrows.Close()
 				return nil, err
 			}
-			removed = append(removed, docID)
+			var w Worker
+			if json.Unmarshal([]byte(raw), &w) != nil {
+				continue
+			}
+			if key := strings.ToLower(cleanTopic(w.Topic)); affectedTopics[key] {
+				addTopicAgg(aggs, w.Topic, w.CreatedAt, w.Thread, w.Name)
+			}
+		}
+		if err := wrows.Err(); err != nil {
+			wrows.Close()
+			return nil, err
+		}
+		wrows.Close()
+
+		for key := range affectedTopics {
+			if key == "" {
+				continue
+			}
+			docID := "topic:" + key
+			if a := aggs[key]; a != nil {
+				d := topicDocFromAgg(key, a)
+				if err := upsertSearchDoc(tx, d); err != nil {
+					return nil, err
+				}
+				updates[docID] = d.Hash
+			} else {
+				if err := deleteSearchDoc(tx, docID); err != nil {
+					return nil, err
+				}
+				updates[docID] = ""
+			}
 		}
 	}
-	return removed, nil
+
+	if len(affectedFiles) > 0 {
+		best := map[string]*Entry{}
+		rows, err := tx.Query(`SELECT data FROM entries WHERE CASE WHEN json_valid(data) THEN data->>'role' IN ('user','collie') AND COALESCE(json_extract(data,'$.removed'), 0) = 0 ELSE 0 END`)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			var e Entry
+			if json.Unmarshal([]byte(raw), &e) != nil || !searchEntryIndexable(&e) {
+				continue
+			}
+			for _, p := range entryFilePaths(&e) {
+				if !affectedFiles[p] {
+					continue
+				}
+				cur := best[p]
+				if cur == nil || e.At.After(cur.At) || (e.At.Equal(cur.At) && e.ID > cur.ID) {
+					cp := e
+					best[p] = &cp
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+
+		for p := range affectedFiles {
+			if p == "" {
+				continue
+			}
+			docID := "file:" + p
+			if e := best[p]; e != nil {
+				d := searchDocForEntryFile(e, p)
+				if err := upsertSearchDoc(tx, d); err != nil {
+					return nil, err
+				}
+				updates[docID] = d.Hash
+			} else {
+				if err := deleteSearchDoc(tx, docID); err != nil {
+					return nil, err
+				}
+				updates[docID] = ""
+			}
+		}
+	}
+	return updates, nil
 }
 
 func indexSearchDocs(db *sql.DB, docs []searchDoc) error {
@@ -216,6 +374,58 @@ func indexSearchDocs(db *sql.DB, docs []searchDoc) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func indexSearchDocsIfGen(db *sql.DB, expectedGen uint64, docs []searchDoc) error {
+	if db == nil || len(docs) == 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if readSearchDeleteGen(tx) != expectedGen {
+		return errSearchStaleSnapshot
+	}
+	for _, d := range docs {
+		if err := upsertSearchDoc(tx, d); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func applyPendingSearchDocsTx(db *sql.DB, expectedGen uint64, docs []searchDoc, stale []string, reconcileTopics, reconcileFiles map[string]bool) (map[string]string, error) {
+	if db == nil {
+		return nil, nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if readSearchDeleteGen(tx) != expectedGen {
+		return nil, errSearchStaleSnapshot
+	}
+	for _, id := range stale {
+		if err := deleteSearchDoc(tx, id); err != nil {
+			return nil, err
+		}
+	}
+	for _, d := range docs {
+		if err := upsertSearchDoc(tx, d); err != nil {
+			return nil, err
+		}
+	}
+	reconciled, err := reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return reconciled, nil
 }
 
 // ---------------------------------------------------------------- doc builders
@@ -345,25 +555,29 @@ func addTopicAgg(aggs map[string]*topicAgg, topic string, at time.Time, thread, 
 	}
 }
 
+func topicDocFromAgg(key string, a *topicAgg) searchDoc {
+	route, _ := json.Marshal(map[string]any{
+		"scope":  "topic",
+		"topic":  a.label,
+		"entry":  a.entry,
+		"thread": a.thread,
+	})
+	return searchDoc{
+		DocID:     "topic:" + key,
+		Kind:      searchKindTopic,
+		Title:     a.label,
+		Body:      a.label,
+		Meta:      "",
+		RouteJSON: string(route),
+		TS:        a.ts,
+		Boost:     0.08,
+	}.withHash()
+}
+
 func topicDocsFromAggs(aggs map[string]*topicAgg) []searchDoc {
 	out := make([]searchDoc, 0, len(aggs))
 	for key, a := range aggs {
-		route, _ := json.Marshal(map[string]any{
-			"scope":  "topic",
-			"topic":  a.label,
-			"entry":  a.entry,
-			"thread": a.thread,
-		})
-		out = append(out, searchDoc{
-			DocID:     "topic:" + key,
-			Kind:      searchKindTopic,
-			Title:     a.label,
-			Body:      a.label,
-			Meta:      "",
-			RouteJSON: string(route),
-			TS:        a.ts,
-			Boost:     0.08,
-		}.withHash())
+		out = append(out, topicDocFromAgg(key, a))
 	}
 	return out
 }
@@ -445,6 +659,26 @@ func entryFilePaths(e *Entry) []string {
 	return out
 }
 
+func searchDocForEntryFile(e *Entry, p string) searchDoc {
+	base := filepath.Base(strings.ReplaceAll(p, "\\", "/"))
+	route, _ := json.Marshal(map[string]any{
+		"scope":  "file",
+		"path":   p,
+		"entry":  e.ID,
+		"thread": e.Thread,
+	})
+	return searchDoc{
+		DocID:     "file:" + p,
+		Kind:      searchKindFile,
+		Title:     base,
+		Body:      p,
+		Meta:      p,
+		RouteJSON: string(route),
+		TS:        e.At.UnixMilli(),
+		Boost:     0,
+	}.withHash()
+}
+
 func searchDocsForEntryFiles(e *Entry) []searchDoc {
 	if !searchEntryIndexable(e) {
 		return nil
@@ -455,23 +689,7 @@ func searchDocsForEntryFiles(e *Entry) []searchDoc {
 	}
 	out := make([]searchDoc, 0, len(paths))
 	for _, p := range paths {
-		base := filepath.Base(strings.ReplaceAll(p, "\\", "/"))
-		route, _ := json.Marshal(map[string]any{
-			"scope":  "file",
-			"path":   p,
-			"entry":  e.ID,
-			"thread": e.Thread,
-		})
-		out = append(out, searchDoc{
-			DocID:     "file:" + p,
-			Kind:      searchKindFile,
-			Title:     base,
-			Body:      p,
-			Meta:      p,
-			RouteJSON: string(route),
-			TS:        e.At.UnixMilli(),
-			Boost:     0,
-		}.withHash())
+		out = append(out, searchDocForEntryFile(e, p))
 	}
 	return out
 }
@@ -651,141 +869,155 @@ func (sp *Super) syncPendingSearchDocs() {
 	sp.searchSyncMu.Lock()
 	defer sp.searchSyncMu.Unlock()
 
-	sp.mu.Lock()
-	if sp.st == nil {
-		sp.mu.Unlock()
-		return
-	}
-	if sp.searchHashes == nil {
-		sp.searchHashes = map[string]string{}
-	}
-	snap := snapshotSearchStateLocked(sp)
-	ids := snap.candidateDocIDs()
-	existing := make(map[string]string, len(ids))
-	for _, id := range ids {
-		if h := sp.searchHashes[id]; h != "" {
-			existing[id] = h
-		}
-	}
-	needHashes := !sp.searchHashesInit
-	sp.mu.Unlock()
-
-	if needHashes {
-		loaded, err := loadSearchDocHashes(sp.db, ids)
+	for attempt := 0; attempt < 4; attempt++ {
 		sp.mu.Lock()
-		if err == nil {
-			if sp.searchHashes == nil {
-				sp.searchHashes = map[string]string{}
-			}
-			for id, h := range loaded {
-				sp.searchHashes[id] = h
-				existing[id] = h
-			}
-			sp.searchHashesInit = true
-		}
-		sp.mu.Unlock()
-	}
-
-	docs := make([]searchDoc, 0, len(snap.entries)+len(snap.workers)+len(snap.threads))
-	seen := make(map[string]bool, cap(docs))
-	add := func(d searchDoc) {
-		if d.DocID == "" || seen[d.DocID] || existing[d.DocID] == d.Hash {
+		if sp.st == nil {
+			sp.mu.Unlock()
 			return
 		}
-		seen[d.DocID] = true
-		docs = append(docs, d)
-	}
-	var stale []string
-	for i := range snap.entries {
-		e := &snap.entries[i]
-		if e.ID == "" {
-			continue
+		if sp.searchHashes == nil {
+			sp.searchHashes = map[string]string{}
 		}
-		docID := "entry:" + e.ID
-		if !searchEntryIndexable(e) {
-			if existing[docID] != "" {
-				stale = append(stale, docID)
-				for _, p := range entryFilePaths(e) {
-					stale = append(stale, "file:"+p)
+		gen := sp.searchDeleteGen
+		snap := snapshotSearchStateLocked(sp)
+		ids := snap.candidateDocIDs()
+		existing := make(map[string]string, len(ids))
+		for _, id := range ids {
+			if h := sp.searchHashes[id]; h != "" {
+				existing[id] = h
+			}
+		}
+		needHashes := !sp.searchHashesInit
+		sp.mu.Unlock()
+
+		if needHashes {
+			loaded, err := loadSearchDocHashes(sp.db, ids)
+			sp.mu.Lock()
+			if err == nil && sp.searchDeleteGen == gen {
+				if sp.searchHashes == nil {
+					sp.searchHashes = map[string]string{}
+				}
+				for id, h := range loaded {
+					sp.searchHashes[id] = h
+					existing[id] = h
+				}
+				sp.searchHashesInit = true
+			}
+			sp.mu.Unlock()
+		}
+
+		docs := make([]searchDoc, 0, len(snap.entries)+len(snap.workers)+len(snap.threads))
+		seen := make(map[string]bool, cap(docs))
+		add := func(d searchDoc) {
+			if d.DocID == "" || seen[d.DocID] || existing[d.DocID] == d.Hash {
+				return
+			}
+			seen[d.DocID] = true
+			docs = append(docs, d)
+		}
+		var stale []string
+		reconcileTopics := map[string]bool{}
+		reconcileFiles := map[string]bool{}
+		latestFiles := map[string]searchDoc{}
+		for i := range snap.entries {
+			e := &snap.entries[i]
+			if e.ID == "" {
+				continue
+			}
+			docID := "entry:" + e.ID
+			if !searchEntryIndexable(e) {
+				if existing[docID] != "" {
+					stale = append(stale, docID)
+					if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
+						reconcileTopics[key] = true
+					}
+					for _, p := range entryFilePaths(e) {
+						reconcileFiles[p] = true
+					}
+				}
+				continue
+			}
+			if !snap.dirty && existing[docID] != "" {
+				continue
+			}
+			add(searchDocForEntry(e, snap.pinned))
+			for _, fd := range searchDocsForEntryFiles(e) {
+				if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
+					latestFiles[fd.DocID] = fd
 				}
 			}
-			continue
 		}
-		if !snap.dirty && existing[docID] != "" {
-			continue
-		}
-		add(searchDocForEntry(e, snap.pinned))
-		for _, fd := range searchDocsForEntryFiles(e) {
+		for _, fd := range latestFiles {
 			add(fd)
 		}
-	}
-	for i := range snap.workers {
-		w := &snap.workers[i]
-		if w.Name == "" || (!snap.dirty && existing["worker:"+w.Name] != "") {
-			continue
+		for i := range snap.workers {
+			w := &snap.workers[i]
+			if w.Name == "" || (!snap.dirty && existing["worker:"+w.Name] != "") {
+				continue
+			}
+			add(searchDocForWorker(w))
 		}
-		add(searchDocForWorker(w))
-	}
-	for i := range snap.threads {
-		th := &snap.threads[i]
-		if th.ID == "" || (!snap.dirty && existing["topic:thread:"+th.ID] != "") {
-			continue
+		for i := range snap.threads {
+			th := &snap.threads[i]
+			if th.ID == "" || (!snap.dirty && existing["topic:thread:"+th.ID] != "") {
+				continue
+			}
+			add(searchDocForThread(th))
 		}
-		add(searchDocForThread(th))
-	}
-	aggs := map[string]*topicAgg{}
-	for i := range snap.entries {
-		e := &snap.entries[i]
-		if e.ID != "" && !e.Removed {
-			addTopicAgg(aggs, e.Topic, e.At, e.Thread, e.ID)
+		aggs := map[string]*topicAgg{}
+		for i := range snap.entries {
+			e := &snap.entries[i]
+			if e.ID != "" && !e.Removed {
+				addTopicAgg(aggs, e.Topic, e.At, e.Thread, e.ID)
+			}
 		}
-	}
-	for i := range snap.workers {
-		w := &snap.workers[i]
-		addTopicAgg(aggs, w.Topic, w.CreatedAt, w.Thread, w.Name)
-	}
-	needed := make(map[string]*topicAgg, len(aggs))
-	for key, a := range aggs {
-		if !snap.dirty && existing["topic:"+key] != "" {
-			continue
+		for i := range snap.workers {
+			w := &snap.workers[i]
+			addTopicAgg(aggs, w.Topic, w.CreatedAt, w.Thread, w.Name)
 		}
-		needed[key] = a
-	}
-	for _, d := range topicDocsFromAggs(needed) {
-		add(d)
-	}
+		needed := make(map[string]*topicAgg, len(aggs))
+		for key, a := range aggs {
+			if !snap.dirty && existing["topic:"+key] != "" {
+				continue
+			}
+			needed[key] = a
+		}
+		for _, d := range topicDocsFromAggs(needed) {
+			add(d)
+		}
 
-	if len(docs) == 0 && len(stale) == 0 {
-		return
-	}
-	var deleted []string
-	for _, id := range stale {
-		if err := deleteSearchDoc(sp.db, id); err != nil {
-			log.Printf("search: prune stale doc %s: %v", id, err)
+		if len(docs) == 0 && len(stale) == 0 && len(reconcileTopics) == 0 && len(reconcileFiles) == 0 {
+			return
+		}
+		if hook := sp.searchSyncBeforeWrite; hook != nil {
+			hook()
+		}
+		reconciled, err := applyPendingSearchDocsTx(sp.db, gen, docs, stale, reconcileTopics, reconcileFiles)
+		if errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		}
-		deleted = append(deleted, id)
-	}
-	indexed := false
-	if len(docs) > 0 {
-		if err := indexSearchDocs(sp.db, docs); err != nil {
+		if err != nil {
 			log.Printf("search: pending index: %v", err)
-		} else {
-			indexed = true
+			return
 		}
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.searchHashes == nil {
+		sp.mu.Lock()
+		if sp.searchHashes != nil && sp.searchDeleteGen == gen {
+			for _, id := range stale {
+				delete(sp.searchHashes, id)
+			}
+			for _, d := range docs {
+				sp.searchHashes[d.DocID] = d.Hash
+			}
+			for id, h := range reconciled {
+				if h == "" {
+					delete(sp.searchHashes, id)
+				} else {
+					sp.searchHashes[id] = h
+				}
+			}
+		}
+		sp.mu.Unlock()
 		return
-	}
-	for _, id := range deleted {
-		delete(sp.searchHashes, id)
-	}
-	if indexed {
-		for _, d := range docs {
-			sp.searchHashes[d.DocID] = d.Hash
-		}
 	}
 }
 
@@ -797,33 +1029,41 @@ func (sp *Super) refreshEntrySearchDoc(id string) {
 	}
 	sp.searchSyncMu.Lock()
 	defer sp.searchSyncMu.Unlock()
-	sp.mu.Lock()
-	var cp *Entry
-	if e := sp.memEntryLocked(id); e != nil {
-		v := *e
-		cp = &v
-	}
-	pinned := sp.pinnedSetLocked()
-	sp.mu.Unlock()
-	if cp == nil {
-		cp = loadEntryByID(sp.db, id)
-	}
-	if cp == nil || !searchEntryIndexable(cp) {
+	for attempt := 0; attempt < 3; attempt++ {
+		sp.mu.Lock()
+		gen := sp.searchDeleteGen
+		var cp *Entry
+		if e := sp.memEntryLocked(id); e != nil {
+			v := *e
+			cp = &v
+		}
+		pinned := sp.pinnedSetLocked()
+		sp.mu.Unlock()
+		if cp == nil {
+			cp = loadEntryByID(sp.db, id)
+		}
+		if cp == nil || !searchEntryIndexable(cp) {
+			return
+		}
+		doc := searchDocForEntry(cp, pinned)
+		if doc.DocID == "" {
+			return
+		}
+		err := indexSearchDocsIfGen(sp.db, gen, []searchDoc{doc})
+		if errors.Is(err, errSearchStaleSnapshot) {
+			continue
+		}
+		if err != nil {
+			log.Printf("search: refresh %s: %v", id, err)
+			return
+		}
+		sp.mu.Lock()
+		if sp.searchHashes != nil && sp.searchDeleteGen == gen {
+			sp.searchHashes[doc.DocID] = doc.Hash
+		}
+		sp.mu.Unlock()
 		return
 	}
-	doc := searchDocForEntry(cp, pinned)
-	if doc.DocID == "" {
-		return
-	}
-	if err := indexSearchDocs(sp.db, []searchDoc{doc}); err != nil {
-		log.Printf("search: refresh %s: %v", id, err)
-		return
-	}
-	sp.mu.Lock()
-	if sp.searchHashes != nil {
-		sp.searchHashes[doc.DocID] = doc.Hash
-	}
-	sp.mu.Unlock()
 }
 
 // ---------------------------------------------------------------- memory docs
@@ -1164,32 +1404,32 @@ func (sp *Super) stopSearchBackfill() {
 	})
 }
 
-func (sp *Super) searchBackfillStep(name string, fn func() error) bool {
+func (sp *Super) searchBackfillStep(name string, fn func() error) error {
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		if sp.searchStopped() {
-			return false
+			return errSearchBackfillStopped
 		}
 		if attempt > 0 {
 			delay := time.Duration(1<<uint(attempt-1)) * 150 * time.Millisecond
 			select {
 			case <-sp.searchStopNotify():
-				return false
+				return errSearchBackfillStopped
 			case <-time.After(delay):
 			}
 		}
 		err := fn()
 		if err == nil {
-			return true
+			return nil
 		}
-		if errors.Is(err, errSearchBackfillStopped) {
-			return false
+		if errors.Is(err, errSearchBackfillStopped) || errors.Is(err, errSearchStaleSnapshot) {
+			return err
 		}
 		lastErr = err
 		log.Printf("search: backfill %s attempt %d: %v", name, attempt+1, err)
 	}
 	log.Printf("search: backfill %s failed after retries: %v", name, lastErr)
-	return false
+	return lastErr
 }
 
 func (sp *Super) runSearchBackfill() {
@@ -1199,33 +1439,59 @@ func (sp *Super) runSearchBackfill() {
 		return
 	}
 	log.Printf("search: starting background index backfill")
-	sp.mu.Lock()
-	pinned := sp.pinnedSetLocked()
-	sp.mu.Unlock()
-	aggs := map[string]*topicAgg{}
-	if !sp.searchBackfillStep("entries", func() error { return sp.backfillEntries(aggs, pinned) }) {
+	for pass := 0; pass < 4; pass++ {
+		if sp.searchStopped() {
+			return
+		}
+		startGen := readSearchDeleteGen(sp.db)
+		sp.mu.Lock()
+		pinned := sp.pinnedSetLocked()
+		sp.mu.Unlock()
+		aggs := map[string]*topicAgg{}
+		if err := sp.searchBackfillStep("entries", func() error { return sp.backfillEntries(startGen, aggs, pinned) }); errors.Is(err, errSearchStaleSnapshot) {
+			continue
+		} else if err != nil {
+			return
+		}
+		if err := sp.searchBackfillStep("workers/topics", func() error { return sp.backfillWorkersAndTopics(startGen, aggs) }); errors.Is(err, errSearchStaleSnapshot) {
+			continue
+		} else if err != nil {
+			return
+		}
+		if err := sp.searchBackfillStep("topics", func() error { return sp.backfillTopicDocs(startGen, aggs) }); errors.Is(err, errSearchStaleSnapshot) {
+			continue
+		} else if err != nil {
+			return
+		}
+		sp.syncMemorySearchDocs()
+		if sp.searchStopped() {
+			return
+		}
+		tx, err := sp.db.Begin()
+		if err != nil {
+			log.Printf("search: backfill marker tx: %v", err)
+			return
+		}
+		if readSearchDeleteGen(tx) != startGen {
+			tx.Rollback()
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?, 'done') ON CONFLICT(k) DO UPDATE SET v=excluded.v`, searchBackfillMarker); err != nil {
+			tx.Rollback()
+			log.Printf("search: backfill marker: %v", err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			log.Printf("search: backfill marker commit: %v", err)
+			return
+		}
+		_, _ = walCheckpoint(sp.db, "TRUNCATE")
+		log.Printf("search: background index backfill complete")
 		return
 	}
-	if !sp.searchBackfillStep("workers/topics", func() error { return sp.backfillWorkersAndTopics(aggs) }) {
-		return
-	}
-	if !sp.searchBackfillStep("topics", func() error { return sp.backfillTopicDocs(aggs) }) {
-		return
-	}
-	sp.syncMemorySearchDocs()
-	if sp.searchStopped() {
-		return
-	}
-	_, err := sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?, 'done') ON CONFLICT(k) DO UPDATE SET v=excluded.v`, searchBackfillMarker)
-	if err != nil {
-		log.Printf("search: backfill marker: %v", err)
-		return
-	}
-	_, _ = walCheckpoint(sp.db, "TRUNCATE")
-	log.Printf("search: background index backfill complete")
 }
 
-func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bool) error {
+func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, pinned map[string]bool) error {
 	last := int64(0)
 	for {
 		if sp.searchStopped() {
@@ -1259,6 +1525,10 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 		tx, err := sp.db.Begin()
 		if err != nil {
 			return err
+		}
+		if readSearchDeleteGen(tx) != expectedGen {
+			tx.Rollback()
+			return errSearchStaleSnapshot
 		}
 		for _, r := range batch {
 			last = r.rowid
@@ -1294,7 +1564,7 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 	}
 }
 
-func (sp *Super) backfillWorkersAndTopics(aggs map[string]*topicAgg) error {
+func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*topicAgg) error {
 	rows, err := sp.db.Query(`SELECT data FROM workers`)
 	if err != nil {
 		return err
@@ -1355,7 +1625,7 @@ func (sp *Super) backfillWorkersAndTopics(aggs map[string]*topicAgg) error {
 			return errSearchBackfillStopped
 		}
 		end := min(start+200, len(docs))
-		if err := indexSearchDocs(sp.db, docs[start:end]); err != nil {
+		if err := indexSearchDocsIfGen(sp.db, expectedGen, docs[start:end]); err != nil {
 			return err
 		}
 		select {
@@ -1367,14 +1637,14 @@ func (sp *Super) backfillWorkersAndTopics(aggs map[string]*topicAgg) error {
 	return nil
 }
 
-func (sp *Super) backfillTopicDocs(aggs map[string]*topicAgg) error {
+func (sp *Super) backfillTopicDocs(expectedGen uint64, aggs map[string]*topicAgg) error {
 	docs := topicDocsFromAggs(aggs)
 	for start := 0; start < len(docs); start += 500 {
 		if sp.searchStopped() {
 			return errSearchBackfillStopped
 		}
 		end := min(start+500, len(docs))
-		if err := indexSearchDocs(sp.db, docs[start:end]); err != nil {
+		if err := indexSearchDocsIfGen(sp.db, expectedGen, docs[start:end]); err != nil {
 			return err
 		}
 		select {

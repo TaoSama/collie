@@ -57,7 +57,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/lark", s.superLark)
 	api("GET /api/super/earlier", s.superEarlier)
 	api("GET /api/super/topic", s.superTopic)
-	api("GET /api/super/search", s.superSearch)
+	mux.HandleFunc("GET /api/super/search", s.superSearchAuth)
 	api("GET /api/super/memory", s.superMemory)
 	api("POST /api/super/memory", s.superSaveMemory)
 	api("POST /api/super/memory/delete", s.superDeleteMemory)
@@ -170,6 +170,28 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	es = sp.receiptEntriesLocked(es, machines, stored)
 	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last})
+}
+
+// superSearchAuth enforces hub auth and explicitly rejects valid leader
+// capability tokens with 403 Forbidden rather than 401 Unauthorized.
+func (s *Server) superSearchAuth(w http.ResponseWriter, r *http.Request) {
+	if !s.authed(r) {
+		if s.sup != nil {
+			s.sup.mu.Lock()
+			isLeader := s.sup.isLeaderCapabilityLocked(r)
+			s.sup.mu.Unlock()
+			if isLeader {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "此命令超出当前任务的范围"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	if !s.node {
+		w.Header().Set("X-Collie-Web", s.webBuild())
+	}
+	s.superSearch(w, r)
 }
 
 // superSearch searches the unified FTS5 index and preserves legacy workers=1
