@@ -68,7 +68,11 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 		case d.Status != decisionOpen:
 			code, out = 409, map[string]any{"error": "已经处理过了", "decision": d}
 		case d.Kind == kindCheck:
-			sp.dismissLocked(d.ID)
+			if err := sp.dismissLocked(d.ID); err != nil {
+				sp.mu.Unlock()
+				queuedWriteError(w, err)
+				return
+			}
 			code, out = 200, map[string]any{"ok": true}
 		case d.Kind == kindOptions:
 			if reply != "" {
@@ -102,9 +106,6 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		sp.mu.Unlock()
 		if code != 0 {
-			if code == 200 && d.Kind == kindCheck {
-				sp.flush()
-			}
 			writeJSON(w, code, out)
 			return
 		}
