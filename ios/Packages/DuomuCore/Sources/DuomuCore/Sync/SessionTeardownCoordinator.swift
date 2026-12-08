@@ -32,14 +32,24 @@ public struct ScopedUnpairPlan: Equatable, Sendable {
 
     /// Executes the async teardown network & scoped activity cleanup without ever affecting
     /// activities or sessions started after `plan` was captured.
+    ///
+    /// Local APNs session invalidation (`endLocalAPNsSession`) is separated from the remote
+    /// old-Hub `unregisterAPNs` call so that if a new Hub is paired while `endScopedActivities`
+    /// is suspended, old-Hub teardown only unregisters the old Hub remotely and never clears
+    /// the newly paired Hub's activity token, ID, or sync status.
+    ///
     /// Returns `true` if the generation remained at `unpairGeneration` through completion.
     @discardableResult
     public func executeAsyncCleanup(
+        endLocalAPNsSession: (@Sendable (Int) async -> Void)? = nil,
         endScopedActivities: @Sendable (Set<String>) async -> Void,
         unregisterAPNs: @Sendable (Int, HubCredentials?) async -> Void,
         revokeDevice: @Sendable (HubCredentials) async -> Void,
         currentGeneration: @Sendable () async -> Int
     ) async -> Bool {
+        if let endLocalAPNsSession {
+            await endLocalAPNsSession(oldSessionID)
+        }
         if !oldActivityIDs.isEmpty {
             await endScopedActivities(oldActivityIDs)
         }
