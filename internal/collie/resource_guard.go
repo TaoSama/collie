@@ -107,9 +107,10 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 	rssInt := guardDur(sp.resGuard.rssNormalInt, guardRSSNormalInterval)
 
 	sample, ok := sp.fetchHostResources(ctx, m.ID)
+	recvAt := sp.now()
 	if !ok {
 		sp.resGuard.mu.Lock()
-		sp.resGuard.entryLocked(m.ID).recordSampleFailure(now, staleTTL)
+		sp.resGuard.entryLocked(m.ID).recordSampleFailure(recvAt, staleTTL)
 		sp.resGuard.mu.Unlock()
 		return
 	}
@@ -119,7 +120,7 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 
 	sp.resGuard.mu.Lock()
 	st := sp.resGuard.entryLocked(m.ID)
-	prevLvl, curLvl, changed := st.recordSample(sample, now, warnPctEnv, staleTTL)
+	prevLvl, curLvl, changed := st.recordSample(sample, recvAt, warnPctEnv, staleTTL)
 	seq, reason := st.transitionSeq, st.reason
 	needRSS := curLvl >= guardLevelWarning || st.lastRSSCheck.IsZero() || now.Sub(st.lastRSSCheck) >= rssInt
 	if needRSS {
