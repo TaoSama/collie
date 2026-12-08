@@ -54,6 +54,8 @@ type SpawnSpec struct {
 	Restricted         bool
 	BotAgentLaunch     string
 	Topic              string
+	Worktree           bool
+	WorktreeBranch     string
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
@@ -65,6 +67,15 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			return nil, nil, err
 		}
 		return nil, nil, launchError("retry", fmt.Errorf("machine %q is not connected", machine))
+	}
+	wantWorktree := spec.Worktree || strings.TrimSpace(spec.WorktreeBranch) != ""
+	if wantWorktree {
+		if resume != "" {
+			return nil, nil, launchError("configuration", errors.New("--worktree cannot be combined with --resume"))
+		}
+		if spec.Restricted || spec.BotAgentLaunch != "" {
+			return nil, nil, launchError("configuration", errors.New("--worktree is not supported for restricted or bot-agent launches"))
+		}
 	}
 	var dir string
 	if spec.Restricted {
@@ -109,6 +120,63 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			return nil, nil, classifyLaunch(err, "", "")
 		}
 	}
+	var createdWT *worktreeCreateResult
+	if wantWorktree {
+		// Validate basic launch constraints before creating a worktree on disk.
+		sp.mu.Lock()
+		preKind := kind
+		if preKind == "" {
+			preKind = sp.st.Settings.WorkerKind
+		}
+		_, kindOK := kinds[preKind]
+		var preErr error
+		if !kindOK {
+			preErr = launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", preKind))
+		} else if name != "" {
+			cleaned := cleanWorkerName(name)
+			if !nameRe.MatchString(cleaned) || cleaned == routerName {
+				preErr = launchError("configuration", fmt.Errorf("invalid worker name %q", cleaned))
+			} else if existing := sp.st.Workers[cleaned]; existing != nil && !existing.Ended && spec.Conv == "" {
+				preErr = launchError("configuration", fmt.Errorf("worker %s is still running", cleaned))
+			}
+		}
+		sp.mu.Unlock()
+		if preErr != nil {
+			return nil, nil, preErr
+		}
+		slug := name
+		if slug == "" {
+			slug = preKind
+			if slug == "antigravity" {
+				slug = "agy"
+			}
+		}
+		wtCtx, wtCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		wtRes, wtErr := sp.s.createManagedWorktreeOn(wtCtx, m, dir, slug, spec.WorktreeBranch)
+		wtCancel()
+		if wtErr != nil {
+			if _, offline := sp.s.herdr.machine(machine); offline != nil {
+				wtErr = offline
+			}
+			return nil, nil, classifyLaunch(wtErr, "", "")
+		}
+		dir = wtRes.Cwd
+		createdWT = &wtRes
+	}
+	rollbackWT := func() {
+		if createdWT == nil {
+			return
+		}
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer rbCancel()
+		_, _ = sp.s.reclaimManagedWorktreeOn(rbCtx, m.ID, worktreeReclaimRequest{
+			Repo:    createdWT.Repo,
+			Path:    createdWT.Path,
+			Branch:  createdWT.Branch,
+			BaseRef: createdWT.BaseRef,
+			Managed: true,
+		})
+	}
 	var project *taskProject
 	if !spec.Restricted && spec.Conv == "" {
 		project = sp.s.workerTaskProject(m.ID, dir)
@@ -126,6 +194,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	if _, ok := kinds[kind]; !ok {
 		sp.mu.Unlock()
+		rollbackWT()
 		return nil, nil, launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", kind))
 	}
 	if resume != "" {
@@ -133,6 +202,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			if other.Session == resume && other.Machine == m.ID && kinds[other.Kind] == kinds[kind] &&
 				(!other.Ended || other.stopping || other.launching || other.launchCleanupPending() || other.BotAgentRetiring) {
 				sp.mu.Unlock()
+				rollbackWT()
 				return nil, nil, launchError("configuration", fmt.Errorf("%s still owns this conversation", other.Name))
 			}
 		}
@@ -144,6 +214,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	if have != nil && !slices.Contains(have, kinds[kind]) {
 		sp.mu.Unlock()
+		rollbackWT()
 		return nil, nil, launchError("unavailable", fmt.Errorf("%s has no %s installed (it has: %s)", m.Name, kind, strings.Join(append(have, "none")[:max(len(have), 1)], ", ")))
 	}
 	if thread == "" {
@@ -164,10 +235,12 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	name = cleanWorkerName(name)
 	if !nameRe.MatchString(name) || name == routerName {
 		sp.mu.Unlock()
+		rollbackWT()
 		return nil, nil, launchError("configuration", fmt.Errorf("invalid worker name %q", name))
 	}
 	if w := sp.st.Workers[name]; w != nil && !w.Ended && spec.Conv == "" {
 		sp.mu.Unlock()
+		rollbackWT()
 		return nil, nil, launchError("configuration", fmt.Errorf("worker %s is still running: `collie send %s …` to give it more, or spawn under another name such as %s", name, name, spareName(name, takenLocked)))
 	}
 	if takenLocked(name) {
@@ -176,6 +249,14 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		name = n
 	}
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume, Topic: cleanTopic(spec.Topic), launching: true}
+	if createdWT != nil {
+		w.WorktreeRepo = createdWT.Repo
+		w.WorktreePath = createdWT.Path
+		w.WorktreeBranch = createdWT.Branch
+		w.WorktreeManaged = true
+	} else if resume != "" {
+		sp.rebindResumedWorktreeLocked(w)
+	}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted = spec.Conv, spec.Restricted
@@ -201,6 +282,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		t.Receipt.State = "launching"
 		if err := sp.commitTriggerLocked(t, th, e, w); err != nil {
 			sp.mu.Unlock()
+			rollbackWT()
 			return nil, nil, fmt.Errorf("save dispatch: %w", err)
 		}
 		initial = t
@@ -214,6 +296,19 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		sp.addEntryLocked("event", thread, label, name, "spawn").Topic = w.Topic
 	}
 	sp.st.Workers[name] = w
+	if createdWT != nil {
+		sp.registerManagedWorktreeLocked(&ManagedWorktree{
+			Machine:       m.ID,
+			Repo:          createdWT.Repo,
+			Path:          createdWT.Path,
+			Branch:        createdWT.Branch,
+			BaseRef:       createdWT.BaseRef,
+			Managed:       true,
+			Worker:        name,
+			WorkerCreated: w.CreatedAt,
+			CreatedAt:     w.CreatedAt,
+		})
+	}
 
 	// The default alias, model and effort go with the default kind. The
 	// default model only with the default alias: settings take it from that

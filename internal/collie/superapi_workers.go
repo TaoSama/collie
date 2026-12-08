@@ -31,8 +31,10 @@ type spawnBody struct {
 	Alias     *string `json:"alias"` // absent: the default; "": none
 	Subscribe *bool   `json:"subscribe"`
 	Resume    string  `json:"resume"` // a stopped worker to carry on from
-	Re        *string `json:"re"`     // absent on resume: keep the original Feishu request
-	Topic     string  `json:"topic"`
+	Re             *string `json:"re"` // absent on resume: keep the original Feishu request
+	Topic          string  `json:"topic"`
+	Worktree       bool    `json:"worktree,omitempty"`
+	WorktreeBranch string  `json:"worktree_branch,omitempty"`
 }
 
 // carryOver fills in what a resumed worker keeps from old, unless asked
@@ -75,6 +77,11 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	specifiedRequest := body.Re != nil
 	session := ""
 	if body.Resume != "" {
+		if body.Worktree || strings.TrimSpace(body.WorktreeBranch) != "" {
+			spawnErr := launchError("configuration", errors.New("--worktree cannot be combined with --resume"))
+			writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+			return
+		}
 		old, err := s.sup.resumeFrom(body.Resume)
 		if err != nil {
 			writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
@@ -135,7 +142,8 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		machine = s.machineByName(*body.Machine)
 	}
 	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
-		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic})
+		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic,
+		Worktree: body.Worktree, WorktreeBranch: body.WorktreeBranch})
 	if err != nil {
 		writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
 		return
@@ -162,6 +170,11 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
 	if snap.CwdFallback != "" {
 		res["cwd_fallback"] = snap.CwdFallback
+	}
+	if snap.WorktreeManaged {
+		res["worktree_path"] = snap.WorktreePath
+		res["worktree_branch"] = snap.WorktreeBranch
+		res["worktree_repo"] = snap.WorktreeRepo
 	}
 	if body.Model != "" && snap.Alias != nil && *snap.Alias != "" {
 		res["model_ignored"] = fmt.Sprintf("alias %s starts it with the alias's own model, so --model %s was ignored; spawn with --no-alias to pick a model", *snap.Alias, body.Model)
@@ -376,10 +389,15 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		}
 		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
 	}
+	now := sp.now()
+	reclaimDue := sp.onWorkerEndedLocked(wk, now)
 	err := sp.flushLocked()
 	sp.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("%w: %w", errSaveWorkerStop, err)
+	}
+	if reclaimDue {
+		sp.reclaimDueWorktrees(ctx, nil, now)
 	}
 	return nil
 }

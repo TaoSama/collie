@@ -104,6 +104,12 @@ type Super struct {
 	push           *webPush            // the browsers notifications are pushed to
 	answering      map[string]bool     // pane submissions until their outcome is recorded
 	picked         map[string]Answer   // pane → the choice a page clicked on its dialog card
+
+	worktreeCooldown    time.Duration
+	worktreeCooldownSet bool
+	worktreeSweepAt     time.Time
+	worktreeSweeping    bool
+	worktreeProcCheck   func(string) ([]int, error)
 }
 
 type screenMark struct {

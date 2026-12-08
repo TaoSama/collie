@@ -37,6 +37,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/decided", s.superDecided)
 	api("GET /api/super/show/{id}", s.superShow)
 	api("GET /api/super/list", s.superList)
+	api("GET /api/super/worktrees", s.superWorktreesList)
+	api("POST /api/super/worktrees/prune", s.superWorktreesPrune)
 	api("GET /api/super/task", s.superTaskList)
 	api("GET /api/super/tasks/completed", s.superCompletedTasks)
 	api("POST /api/super/task", s.superTask)

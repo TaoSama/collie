@@ -84,6 +84,15 @@ type Worker struct {
 	resumeSending bool
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
+
+	// Managed git worktree metadata (worktree.go, worktree_hub.go).
+	WorktreeRepo         string    `json:"worktree_repo,omitempty"`
+	WorktreePath         string    `json:"worktree_path,omitempty"`
+	WorktreeBranch       string    `json:"worktree_branch,omitempty"`
+	WorktreeManaged      bool      `json:"worktree_managed,omitempty"`
+	WorktreeReclaimAfter time.Time `json:"worktree_reclaim_after,omitzero"`
+	WorktreeReclaimedAt  time.Time `json:"worktree_reclaimed_at,omitzero"`
+	WorktreeReclaimNote  string    `json:"worktree_reclaim_note,omitempty"`
 }
 
 // markEnded preserves the first end time if cleanup revisits an ended worker.
@@ -226,8 +235,9 @@ func normalizeWorkerTitle(v string) string {
 }
 
 type State struct {
-	TaskFollowups map[string]*TaskFollowup `json:"-"`
-	Seq           int                      `json:"seq"`
+	TaskFollowups    map[string]*TaskFollowup    `json:"-"`
+	ManagedWorktrees map[string]*ManagedWorktree `json:"-"`
+	Seq              int                         `json:"seq"`
 	Triggers      []*Trigger               `json:"triggers"`
 	Threads       map[string]*Thread       `json:"threads"`
 	Workers       map[string]*Worker       `json:"workers"`
@@ -247,9 +257,10 @@ type State struct {
 
 func defaultState() *State {
 	return &State{
-		Threads:   map[string]*Thread{},
-		Workers:   map[string]*Worker{},
-		Dismissed: map[string]bool{},
+		Threads:          map[string]*Thread{},
+		Workers:          map[string]*Worker{},
+		ManagedWorktrees: map[string]*ManagedWorktree{},
+		Dismissed:        map[string]bool{},
 		Policies: []Policy{
 			{Source: "webhook:github", Action: "candidate"},
 			{Source: "webhook:feishu", Action: "candidate"},
