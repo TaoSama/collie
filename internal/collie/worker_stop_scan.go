@@ -82,37 +82,19 @@ func agentStopLine(screen, summary string) string {
 			parentCode, _ := extractExplicitHTTPStatus(head)
 			bareCode := head == "401" || head == "403" || head == "429"
 			for i+1 < len(lines) {
-				detail, indent, ok := diagContinuationLine(lines[i+1], headKind, parentCode)
-				if !ok {
-					break
-				}
-				if indent >= 4 || headKind == stopQuota {
-					if headKind != stopQuota {
+				if headKind == stopQuota {
+					cand, consumed, ok := matchQuotaContinuation(lines, i+1, full, headKind, parentCode, bareCode)
+					if !ok {
 						break
 					}
-					if !completesQuotaReset(full, detail) {
-						canSplit := (!hasExplicitResetClause(full) && (resetPrefixOnlyRe.MatchString(detail) || (resetTailPrefixRe.MatchString(full) && resetOpenParenTailRe.MatchString(detail)))) ||
-							(resetRelativeDuration(full) == 0 && resetOpenParenStartRe.MatchString(detail))
-						if !canSplit || i+2 >= len(lines) {
-							break
-						}
-						nextDetail, nextIndent, nextOK := diagContinuationLine(lines[i+2], headKind, parentCode)
-						if !nextOK || nextIndent < 2 {
-							break
-						}
-						combined := detail + " " + nextDetail
-						if !completesQuotaReset(full, combined) {
-							break
-						}
-						cand := joinDiag(full, combined, bareCode)
-						if classifyStop(cand) != headKind {
-							break
-						}
-						full, bareCode = cand, false
-						i += 2
-						nonEmpty += 2
-						continue
-					}
+					full, bareCode = cand, false
+					i += consumed
+					nonEmpty += consumed
+					continue
+				}
+				detail, indent, ok := diagContinuationLine(lines[i+1], headKind, parentCode)
+				if !ok || indent >= 4 {
+					break
 				}
 				cand := joinDiag(full, detail, bareCode)
 				if classifyStop(cand) != headKind {
@@ -223,6 +205,51 @@ func isAnchoredResetClause(s string) bool {
 	return false
 }
 
+func canOpenQuotaContinuation(full, acc string) bool {
+	if !hasExplicitResetClause(full) && resetPrefixOnlyRe.MatchString(acc) {
+		return true
+	}
+	if resetRelativeDuration(full) != 0 || !resetOpenParenTailRe.MatchString(acc) {
+		return false
+	}
+	before := strings.TrimSpace(resetOpenParenTailRe.ReplaceAllString(acc, ""))
+	return before == "" || completesQuotaReset(full, before)
+}
+
+func matchQuotaContinuation(lines []string, start int, full string, headKind agentStop, parentCode int, bareCode bool) (string, int, bool) {
+	d1, _, ok := diagContinuationLine(lines[start], headKind, parentCode)
+	if !ok {
+		return "", 0, false
+	}
+	if completesQuotaReset(full, d1) {
+		if cand := joinDiag(full, d1, bareCode); classifyStop(cand) == headKind {
+			return cand, 1, true
+		}
+		return "", 0, false
+	}
+	if !canOpenQuotaContinuation(full, d1) {
+		return "", 0, false
+	}
+	acc := d1
+	for consumed := 2; consumed <= 3 && start+consumed-1 < len(lines); consumed++ {
+		next, _, ok := diagContinuationLine(lines[start+consumed-1], headKind, parentCode)
+		if !ok {
+			return "", 0, false
+		}
+		acc += " " + next
+		if completesQuotaReset(full, acc) {
+			if cand := joinDiag(full, acc, bareCode); classifyStop(cand) == headKind {
+				return cand, consumed, true
+			}
+			return "", 0, false
+		}
+		if !canOpenQuotaContinuation(full, acc) {
+			return "", 0, false
+		}
+	}
+	return "", 0, false
+}
+
 func completesQuotaReset(full, detail string) bool {
 	if !hasExplicitResetClause(full) {
 		if isAnchoredResetClause(detail) {
@@ -285,10 +312,9 @@ var (
 	resetAtValueFullRe    = regexp.MustCompile(`(?i)^(?:(?:(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+\d{4})?)(?:,|\s+at|\s+on)?\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\d{1,2}:\d{2}\b)(?:\s*` + resetZoneAtom + `)?(?:\s*[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）])?(?:\s*后重试)?[.。!?]?$`)
 	resetZoneSuffixRe     = regexp.MustCompile(`(?i)^` + resetZoneAtom + `(?:\s*(?:后重试|[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）]))?[.。!?]?$`)
 	resetDurSuffixRe      = regexp.MustCompile(`(?i)^` + resetDurListAtom + `+[.。!?]?$`)
-	resetParenInRe        = regexp.MustCompile(`(?i)^[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
-	resetOpenParenStartRe = regexp.MustCompile(`(?i)^(?:` + resetZoneAtom + `\s+)?[(（]\s*in(?:\s+` + resetDurListAtom + `*)?\s*$`)
-	resetOpenParenTailRe  = regexp.MustCompile(`(?i)[(（]\s*in(?:\s+` + resetDurListAtom + `*)?\s*$`)
-	resetCloseParenRe     = regexp.MustCompile(`(?i)^` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
+	resetParenInRe       = regexp.MustCompile(`(?i)^[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
+	resetOpenParenTailRe = regexp.MustCompile(`(?i)[(（]\s*in(?:\s+` + resetDurListAtom + `*)?\s*$`)
+	resetCloseParenRe    = regexp.MustCompile(`(?i)^` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
 	resetZoneRe           = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
 	resetClockRe          = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
 	resetMDRe             = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
