@@ -50,6 +50,7 @@ function loadHeaderStatusTab({
     get(k, d) { if (!storage.has(k)) return d; try { return JSON.parse(storage.get(k)); } catch { return d; } },
     set(k, v) { storage.set(k, JSON.stringify(v)); emitStorage("collie." + k); },
     del(k) { storage.delete(k); emitStorage("collie." + k); },
+    keys(prefix = "") { return [...storage.keys()].filter((k) => k.startsWith(prefix)); },
   };
 
   const shared = {

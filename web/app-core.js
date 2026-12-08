@@ -64,6 +64,16 @@ collieApp.register(function* (shared) {
     get(k, d) { try { const v = localStorage.getItem("collie." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
     del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
+    keys(prefix = "") {
+      try {
+        const full = "collie." + prefix, out = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(full)) out.push(k.slice(7));
+        }
+        return out;
+      } catch { return []; }
+    },
   };
   const DRAFT_CHANGE = "compose-change";
   const draftChannel = window.BroadcastChannel ? new BroadcastChannel("collie-drafts") : null;

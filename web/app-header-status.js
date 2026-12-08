@@ -108,7 +108,7 @@ collieApp.register(function* (shared) {
     addEventListener("storage", (ev) => {
       if (!ev || ev.key === null
         || ev.key === "collie." + shared.hsCache.AUTH_GEN_KEY
-        || ev.key === "collie." + shared.hsCache.AUTH_PENDING_KEY) clearHeaderStatusLocal();
+        || ev.key.startsWith("collie." + shared.hsCache.AUTH_PENDING_PREFIX)) clearHeaderStatusLocal();
     });
   }
   let hsIdx = -1, hsShut = -1;
@@ -243,7 +243,7 @@ collieApp.register(function* (shared) {
   function hydrateHeaderStatus() {
     if (hdrStatus.hydrated || shared.draftsSignedOut) return;
     if (shared.hsCache.isAuthSwitching(shared.store)) {
-      shared.store?.del?.(shared.hsCache.CACHE_KEY);
+      shared.hsCache.pruneExpiredStorage(shared.store);
       return;
     }
     hdrStatus.hydrated = true;

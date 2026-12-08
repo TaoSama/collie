@@ -47,6 +47,12 @@ func TestSubUsageDarwinKeychainTrueMissingVsFault(t *testing.T) {
 	if got := darwinKeychainExitState(exit44Clean, func() (int, error) { return -25308, nil }); got != credFailed {
 		t.Fatalf("exit 44 + errSecInteractionNotAllowed = %v, want credFailed", got)
 	}
+	if got := darwinKeychainExitState(exit44Clean, func() (int, error) { return -25294, nil }); got != credFailed {
+		t.Fatalf("exit 44 + errSecNoSuchKeychain = %v, want credFailed", got)
+	}
+	if got := darwinKeychainExitState(exit44Clean, func() (int, error) { return -25293, nil }); got != credFailed {
+		t.Fatalf("exit 44 + errSecAuthFailed = %v, want credFailed", got)
+	}
 	if got := darwinKeychainExitState(exit44Clean, func() (int, error) { return 0, nil }); got != credFailed {
 		t.Fatalf("exit 44 + errSecSuccess (item exists) = %v, want credFailed", got)
 	}

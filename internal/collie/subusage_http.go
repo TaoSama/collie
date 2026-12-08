@@ -222,9 +222,9 @@ func darwinSecurityStderrHasSearchFault(stderr []byte) bool {
 // Apple's `security find-generic-password` collapses search-creation and
 // iteration failures into errSecItemNotFound (exit 44), so exit 44 is only
 // classified as credMissing when stderr shows no secondary fault AND
-// verifyOSStatus (backed by Security.framework SecItemCopyMatching raw
-// OSStatus) confirms errSecItemNotFound (-25300). Any other exit code,
-// OSStatus, or probe failure stays credFailed.
+// verifyOSStatus (backed by per-keychain SecKeychainGetStatus +
+// SecKeychainFindGenericPassword raw OSStatus) confirms errSecItemNotFound
+// (-25300). Any other exit code, OSStatus, or probe failure stays credFailed.
 func darwinKeychainExitState(err error, verifyOSStatus func() (int, error)) subUsageCredState {
 	if err == nil {
 		return credOK
