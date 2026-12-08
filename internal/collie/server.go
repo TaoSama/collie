@@ -52,6 +52,7 @@ type Server struct {
 	models           modelCache
 	aliases          aliasBook   // hub only: launcher aliases each computer has
 	sysmon           *sysMonitor // this computer's load and tokens; nil in tests
+	metrics          *metricsHub // hub only: persisted metrics.db collector; nil in tests
 	wakes            paneWake    // streams to nudge when input reaches a pane
 	screens          screenMetaCache
 	resizer          paneResizer  // temporary PTY resizes for narrow screen-mode viewers
