@@ -98,7 +98,7 @@
   .seg { height: 40px; }
   .seg button { height: 36px; }
   .pick.chip { height: 34px; }
-  .crew .chip { min-height: 36px; }
+  .crew .chip { min-height: 44px; }
   .menu button { padding: 12px; }
   .ask-keys button { height: 40px; }
   .ask-head a, .ask-head button { padding: 10px 6px; margin: -10px -6px; }

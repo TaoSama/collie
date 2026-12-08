@@ -180,7 +180,7 @@ collieApp.register(function* (shared) {
     if (grouping === "status") {
       const isAttn = (r) => (0, shared.statusIsBlocked)(r);
       const bucketOf = (r) => (0, shared.statusBucket)(r);
-      const attn = sortRows(rows.filter((r) => isAttn(r)));
+      const attn = rows.filter((r) => isAttn(r)).sort(shared.compareStatusAttnRows);
       const pinned = sortRows(rows.filter((r) => r.pinned && !isAttn(r)));
       const rest = rows.filter((r) => !r.pinned && !isAttn(r));
       return [
@@ -372,7 +372,17 @@ collieApp.register(function* (shared) {
       } else {
         visibleRows = [...open, ...shown];
       }
-      const rowsHTML = visibleRows.map((r) => (mergedStatus && !r._leaderRendered ? renderSideRowHTML(r, { inMergedStatus: true }) : r.html)).join("");
+      let dividerInserted = false;
+      const rowsHTML = visibleRows.map((r, i) => {
+        let sep = "";
+        if (mergedStatus && !dividerInserted && i > 0
+          && (0, shared.statusSubKind)(visibleRows[i - 1]) === "unread"
+          && (0, shared.statusSubKind)(r) === "running") {
+          dividerInserted = true;
+          sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.CollieI18n?.t("side.running") ?? "正在运行")}</li>`;
+        }
+        return sep + (mergedStatus && !r._leaderRendered ? renderSideRowHTML(r, { inMergedStatus: true }) : r.html);
+      }).join("");
       return `<details class="group ${g.project ? "proj" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
         <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(g, count, undefined, chevron)}</summary>${folded ? "" : archiveAction}
         <ul class="list ${g.key === "attn" ? "attn" : ""}">${rowsHTML}${empty}${cold ? (cold.kind === sideKind && cold.next

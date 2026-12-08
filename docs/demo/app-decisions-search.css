@@ -112,7 +112,7 @@
   content: ""; position: absolute; inset: 0 var(--view-safe-right, 0px) 0 auto; width: 28px;
   background: linear-gradient(to right, transparent, var(--bg)); pointer-events: none;
 }
-.crew { display: flex; gap: 8px; padding: 10px 16px; overflow-x: auto; scrollbar-width: none; }
+.crew { display: flex; align-items: center; gap: 8px; padding: 10px 16px; overflow-x: auto; scrollbar-width: none; }
 
 /* super-agent history search: zero footprint when closed, floating results */
 .super-search {
@@ -211,10 +211,38 @@
   flex: none; display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px;
   border: var(--bw) solid var(--line); border-radius: 999px; font-size: var(--fs-small); white-space: nowrap; text-decoration: none; background: var(--bg);
 }
-.chip:hover { border-color: var(--line-2); }
+.chip[href]:hover { border-color: var(--line-2); }
+.chip:not([href]) { cursor: default; }
 .chip:has(.dot.retrying) .k { color: var(--info); }
 .chip:has(.dot.error) .k { color: var(--danger); }
 .chip .k { color: var(--t-meta); font-family: var(--mono); font-size: var(--fs-tiny); }
+.chip.tier-gap { margin-inline-start: 8px; }
+.chip.tier-attn {
+  background: color-mix(in srgb, var(--attn) 6%, var(--bg));
+  border-color: color-mix(in srgb, var(--attn) 48%, var(--line));
+  font-weight: var(--fw-medium);
+}
+.chip.tier-attn .k { color: var(--attn); }
+.chip.tier-error {
+  background: color-mix(in srgb, var(--danger) 6%, var(--bg));
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--line));
+  font-weight: var(--fw-medium);
+}
+.chip.tier-error .k { color: var(--danger); }
+.chip.tier-rest {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--line-2);
+  color: var(--t-secondary);
+}
+.chip.tier-rest[href]:hover { border-color: var(--fg-4); color: var(--fg); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .crew { padding: 8px 12px; }
+  .crew .chip { min-height: 44px; padding: 6px 12px 6px 10px; }
+}
+@media (pointer: coarse) {
+  .crew .chip { min-height: 44px; padding: 6px 12px 6px 10px; }
+}
 
 /* empty state for Collie */
 #super-thread:has(> .hello:only-child) { justify-content: safe center; }

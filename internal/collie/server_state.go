@@ -205,6 +205,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 		}
 		sp.mu.Unlock()
 	}
+	for i := range st.Agents {
+		if st.Agents[i].StartedAt.IsZero() {
+			st.Agents[i].StartedAt = s.seen.firstSeen(st.Agents[i].PaneID)
+		}
+	}
 	alive := map[string]bool{}
 	for _, p := range panes { // shells too: an agent may not show as one yet
 		alive[p.ID] = true
