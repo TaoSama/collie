@@ -30,7 +30,7 @@ collieApp.register(function* (shared) {
     for (const entry of shared.sup.entries) {
       if (entry.removed || entry.role !== "event" || !entry.ref) continue;
       if (entry.tone === "spawn") launches.set(entry.ref, entry);
-      if (entry.tone === "done" && entry.text?.startsWith(entry.ref + " 回报：")) reports.set(entry.ref, entry);
+      if ((entry.tone === "done" || entry.tone === "blocked") && entry.text?.startsWith(entry.ref + " 回报：")) reports.set(entry.ref, entry);
     }
     const rows = [];
     for (const w of workers) {

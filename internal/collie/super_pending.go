@@ -196,35 +196,83 @@ func (sp *Super) pinnedLocked() []PinnedItem {
 }
 
 // Dismiss marks one pending message as acknowledged/ignored by the human and persists it.
-func (sp *Super) Dismiss(id string) {
+func (sp *Super) Dismiss(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return
+		return nil
 	}
 	sp.mu.Lock()
-	changed := sp.dismissLocked(id)
-	hasDB := sp.db != nil
-	sp.mu.Unlock()
-	if changed && hasDB {
-		sp.flush()
-	}
+	defer sp.mu.Unlock()
+	return sp.dismissLocked(id)
 }
 
-func (sp *Super) dismissLocked(id string) bool {
-	if sp.st.Dismissed == nil {
-		sp.st.Dismissed = map[string]bool{}
-	}
-	if sp.st.Dismissed[id] {
-		return false
+func (sp *Super) dismissLocked(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || sp.st.Dismissed[id] {
+		return nil
 	}
 	now := sp.now()
 	doneTopic, closesTopic := sp.dismissClosesTopicLocked(id, now)
+	if sp.db != nil {
+		if err := sp.commitDismissLocked(id, doneTopic, now, closesTopic); err != nil {
+			return err
+		}
+		sp.notifySubscribersLocked()
+		return nil
+	}
+	if sp.st.Dismissed == nil {
+		sp.st.Dismissed = map[string]bool{}
+	}
 	sp.st.Dismissed[id] = true
 	if closesTopic {
 		sp.recordTopicDoneAtLocked(doneTopic, now)
 	}
 	sp.changed()
-	return true
+	return nil
+}
+
+func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, closesTopic bool) error {
+	stagedChat, extraKV, err := sp.stageTopicChatForCommitLocked()
+	if err != nil {
+		return err
+	}
+	topicDoneJSON, hasTopicDoneKV, err := sp.prepareTopicDoneKVLocked(doneTopic, doneAt, closesTopic, "")
+	if err != nil {
+		return err
+	}
+	if hasTopicDoneKV {
+		if extraKV == nil {
+			extraKV = map[string]string{}
+		}
+		extraKV[topicDoneAtKVKey] = topicDoneJSON
+	}
+	nextDismissed := make(map[string]bool, len(sp.st.Dismissed)+1)
+	for k, on := range sp.st.Dismissed {
+		if on {
+			nextDismissed[k] = true
+		}
+	}
+	nextDismissed[id] = true
+	nextHeld, dropHeld := sp.nextHeldLocked(doneAt, nextDismissed, sp.peekHeldEntryLocked)
+	nextState := *sp.st
+	nextState.Dismissed = nextDismissed
+	nextState.Held = nextHeld
+	if err := saveStateWithKV(sp.db, &nextState, sp.deletedTimers, extraKV); err != nil {
+		return err
+	}
+	sp.st.Dismissed = nextDismissed
+	sp.st.Held = nextHeld
+	for _, dropID := range dropHeld {
+		delete(sp.heldCache, dropID)
+	}
+	sp.applyCommittedTopicChatLocked(stagedChat)
+	if hasTopicDoneKV {
+		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, true, "")
+	}
+	sp.markTopicMetaSavedLocked(extraKV)
+	sp.st.trim()
+	sp.dirty, sp.deletedTimers = false, nil
+	return nil
 }
 
 // pendingLocked computes unanswered --opt and --check Collie messages in chat:main.

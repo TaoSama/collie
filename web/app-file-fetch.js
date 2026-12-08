@@ -55,6 +55,9 @@ collieApp.register(function* (shared) {
   }
   const FILE_HTML_MAX = 5 << 20; // fileHTMLMax in files.go
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
+  async function discardBody(res) {
+    try { await res?.body?.cancel(); } catch {}
+  }
   async function fetchHTMLPreview(path, machine, signal, reader, cacheReader) {
     const hub = (0, shared.hubOf)(machine || "");
     if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Duomu");
@@ -70,7 +73,8 @@ collieApp.register(function* (shared) {
     // The original single-file viewer also works with hubs and nodes from
     // before this endpoint existed. It cannot request local resources.
     if ((!json && [404, 405].includes(res.status)) || res.status === 501) {
-      await res.body?.cancel();
+      await discardBody(res);
+      if (signal?.aborted) throw signal.reason;
       return fetchFile(path, machine, { signal, singleHTML: true, reader, cacheReader });
     }
     if (res.status === 404) {
@@ -133,34 +137,54 @@ collieApp.register(function* (shared) {
     const q = `path=${encodeURIComponent(sameMachine ? fileRequestPath(path) : path)}${as}${cache ? "&reader=1" : ""}`;
     // Reader previews pass through the hub cache. Inline images can use the
     // faster local original when the browser has direct access.
-    let res = isImage && !versionOnly && !cache ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
-    if (!res) {
-      const r = fileReadRoute(q, machine, isHTML || sameMachine);
-      res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
+    const direct = isImage && !versionOnly && !cache ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
+    let res = direct?.res || null;
+    try {
+      if (!res) {
+        const r = fileReadRoute(q, machine, isHTML || sameMachine);
+        res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
+      }
+      if (versionOnly) {
+        const kind = res.headers.get("X-File-Kind"), version = res.headers.get("X-File-Version");
+        return res.ok && (kind === "text" || kind === "html") && /^[0-9a-f]{7}$/.test(version) ? { version } : null;
+      }
+      if (res.status === 404) {
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
+        return null;
+      }
+      if (isHTML && res.status === 413) {
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
+        return oversizedHTML(path, machine);
+      }
+      if (!res.ok) {
+        const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
+        if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
+        throw new Error(e.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
+      }
+      const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
+      // A computer on an older Collie doesn't know as=thumb: ask it for the original.
+      if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) {
+        await discardBody(res);
+        direct?.release();
+        if (signal?.aborted) throw signal.reason;
+        return await fetchFile(path, machine, { signal, sameMachine, reader });
+      }
+      if (isHTML && size > FILE_HTML_MAX) {
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
+        return oversizedHTML(path, machine, size);
+      }
+      if (isHTML && kind !== "html") {
+        await discardBody(res);
+        if (signal?.aborted) throw signal.reason;
+        throw new Error(globalThis.CollieI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
+      }
+      return await readFileResponse(res, path, machine);
+    } finally {
+      direct?.release();
     }
-    if (versionOnly) {
-      const kind = res.headers.get("X-File-Kind"), version = res.headers.get("X-File-Version");
-      return res.ok && (kind === "text" || kind === "html") && /^[0-9a-f]{7}$/.test(version) ? { version } : null;
-    }
-    if (res.status === 404) return null;
-    if (isHTML && res.status === 413) { await res.body?.cancel(); return oversizedHTML(path, machine); }
-    if (!res.ok) {
-      const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
-      if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
-      throw new Error(e.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
-    }
-    const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
-    // A computer on an older Collie doesn't know as=thumb: ask it for the original.
-    if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) { res.body?.cancel(); return fetchFile(path, machine, { signal, sameMachine, reader }); }
-    if (isHTML && size > FILE_HTML_MAX) {
-      await res.body?.cancel();
-      return oversizedHTML(path, machine, size);
-    }
-    if (isHTML && kind !== "html") {
-      await res.body?.cancel();
-      throw new Error(globalThis.CollieI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
-    }
-    return readFileResponse(res, path, machine);
   }
   async function readFileResponse(res, path, machine) {
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
@@ -174,17 +198,28 @@ collieApp.register(function* (shared) {
   // local port (direct.go), not round the hub, once findFile has found out
   // the computer that had one can be reached that way.
   async function directFile(machine, q, signal) {
+    if (signal?.aborted) throw signal.reason;
     const d = machine && !(0, shared.hubOf)(machine) && (0, shared.directOfMachine)(machine);
     if (!d) return null;
-    const ctl = new AbortController(), stop = () => ctl.abort();
-    signal?.addEventListener("abort", stop);
-    const timer = setTimeout(stop, shared.DIRECT_TIMEOUT_MS); // till it answers; reading the picture may take longer
+    const ctl = new AbortController(), stop = () => ctl.abort(signal?.reason);
+    const release = () => signal?.removeEventListener("abort", stop);
+    signal?.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(() => ctl.abort(), shared.DIRECT_TIMEOUT_MS); // till it answers; reading the picture may take longer
+    let keep = false;
     try {
       const res = await fetch((0, shared.directAt)(d, q), { signal: ctl.signal });
-      if (res.ok || res.status === 404) return res;
+      if (res.ok || res.status === 404) {
+        keep = true;
+        return { res, release };
+      }
+      await discardBody(res);
+      if (signal?.aborted) throw signal.reason;
     } catch (err) {
       if (signal?.aborted) throw err;
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      if (!keep) release();
+    }
     (0, shared.dropDirectMachine)(machine);
     return null;
   }
@@ -209,41 +244,192 @@ collieApp.register(function* (shared) {
     if (f.machine && !(0, shared.hubOf)(f.machine)) lanAllowed().then((ok) => ok && (0, shared.probeDirectMachine)(f.machine));
     return f;
   };
-  async function findFile(path, tries = fileTries(), { preferFirst = false, searchOffline = false, ...opts } = {}) {
-    let err = null, cached = null;
-    const requested = tries;
-    if (preferFirst && tries.length) {
-      const [first, ...rest] = tries;
-      try {
-        const file = await fetchFile(path, first, opts);
-        if (file?.cached) cached = file;
-        else if (file) return found(file);
-      } catch (e) {
-        if (opts.signal?.aborted) throw e;
-        err = e;
+  const FILE_FALLBACK_BUDGET_MS = 1500;
+  function waitFileAsk(ask, ctl, external, budgetMs) {
+    return new Promise((resolve, reject) => {
+      let done = false, timer;
+      const finish = (fn, value) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        ctl.signal.removeEventListener("abort", onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        if (external?.aborted) finish(reject, external.reason);
+      };
+      if (external?.aborted) return finish(reject, external.reason);
+      ctl.signal.addEventListener("abort", onAbort, { once: true });
+      ask.then((value) => finish(resolve, { settled: true, value }));
+      if (budgetMs > 0 && typeof setTimeout === "function") {
+        timer = setTimeout(() => { timer = undefined; finish(resolve, { settled: false }); }, budgetMs);
       }
-      tries = rest;
+    });
+  }
+  function raceFileAsks(asks, { ctl, external, budgetMs, initialCached = null, anyLive = false, deferred = null, onBudget = null } = {}) {
+    if (!asks.length && !deferred) {
+      return Promise.resolve({ file: initialCached, err: null, extraRan: false });
     }
+    return new Promise((resolve, reject) => {
+      const slots = new Array(asks.length);
+      let remaining = asks.length;
+      let err = null, cached = initialCached, expired = !(budgetMs > 0);
+      let extraStarted = false, extraDone = true;
+      let done = false, timer;
+
+      const finish = (fn, value) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        ctl.signal.removeEventListener("abort", onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        if (external?.aborted) finish(reject, external.reason);
+      };
+      const firstCached = () => {
+        if (cached) return cached;
+        for (const s of slots) {
+          if (s?.value?.cached) return s.value;
+        }
+        return null;
+      };
+      const startExtra = () => {
+        if (extraStarted || !onBudget) return;
+        extraStarted = true;
+        const more = onBudget();
+        if (!more?.length) return;
+        extraDone = false;
+        let extraLeft = more.length;
+        more.forEach((p) => p.then((f) => {
+          extraLeft--;
+          if (f && !f.err && !f.cached) {
+            finish(resolve, { file: f, err, extraRan: true });
+            return;
+          }
+          if (f?.cached) cached ||= f;
+          if (!extraLeft) extraDone = true;
+          check();
+        }));
+      };
+      const check = () => {
+        if (done) return;
+        if (external?.aborted) return finish(reject, external.reason);
+        if (anyLive) {
+          for (const s of slots) {
+            if (s?.value && !s.value.err && !s.value.cached) return finish(resolve, { file: s.value, err, extraRan: extraStarted });
+          }
+        }
+        for (let i = 0; i < slots.length; i++) {
+          if (!slots[i]) break;
+          const v = slots[i].value;
+          if (v && !v.err && !v.cached) return finish(resolve, { file: v, err, extraRan: extraStarted });
+        }
+        if (expired) {
+          for (const s of slots) {
+            if (s?.value && !s.value.err && !s.value.cached) return finish(resolve, { file: s.value, err, extraRan: extraStarted });
+          }
+          const bestCached = firstCached();
+          if (bestCached) return finish(resolve, { file: bestCached, err, extraRan: extraStarted });
+          startExtra();
+        }
+        if (remaining === 0 && extraDone) {
+          const bestCached = firstCached();
+          if (bestCached) return finish(resolve, { file: bestCached, err, extraRan: extraStarted });
+          for (const s of slots) {
+            if (s?.value?.err) { err ||= s.value.err; break; }
+          }
+          finish(resolve, { file: null, err, extraRan: extraStarted });
+        }
+      };
+
+      if (external?.aborted) return finish(reject, external.reason);
+      ctl.signal.addEventListener("abort", onAbort, { once: true });
+
+      if (deferred) {
+        deferred.then((f) => {
+          if (done) return;
+          if (f?.err) err ||= f.err;
+          else if (f?.cached) cached ||= f;
+          else if (f) return finish(resolve, { file: f, err, extraRan: extraStarted });
+          check();
+        });
+      }
+      asks.forEach((p, idx) => p.then((value) => {
+        slots[idx] = { value };
+        remaining--;
+        check();
+      }));
+
+      if (!expired && typeof setTimeout === "function") {
+        timer = setTimeout(() => {
+          timer = undefined;
+          expired = true;
+          check();
+        }, budgetMs);
+      }
+      check();
+    });
+  }
+  async function findFile(path, tries = fileTries(), { preferFirst = false, searchOffline = false, fallbackBudgetMs = FILE_FALLBACK_BUDGET_MS, ...opts } = {}) {
+    let err = null, cached = null, pendingFirst = null;
+    const requested = tries, external = opts.signal;
     const ctl = new AbortController();
-    const asks = tries.map((m) => fetchFile(path, m, { ...opts, signal: ctl.signal }).catch((err) => ({ err })));
+    if (external) {
+      const onAbort = () => ctl.abort(external.reason);
+      if (external.aborted) onAbort();
+      else {
+        external.addEventListener("abort", onAbort, { once: true });
+        ctl.signal.addEventListener("abort", () => external.removeEventListener("abort", onAbort), { once: true });
+      }
+    }
+    const reqOpts = { ...opts, signal: ctl.signal };
+    const offlineList = () => searchOffline
+      ? (shared.state.machines || []).filter((m) => !m.hub && !m.local && !m.online && !requested.includes(m.id))
+      : [];
+    const launchOffline = () => offlineList().map((m) => fetchFile(path, m.id, reqOpts).catch(() => null));
     try {
-      if (shared.IMG_FIXED.test(path)) {
-        const f = await Promise.any(asks.map((a) => a.then((f) => (f && !f.err && !f.cached ? f : Promise.reject())))).catch(() => null);
-        if (f) return found(f);
+      if (preferFirst && tries.length) {
+        const [first, ...rest] = tries;
+        const firstAsk = fetchFile(path, first, reqOpts).catch((e) => ({ err: e }));
+        const hasFallback = rest.length > 0 || offlineList().length > 0;
+        const firstRes = await waitFileAsk(firstAsk, ctl, external, hasFallback ? fallbackBudgetMs : 0);
+        if (firstRes.settled) {
+          const file = firstRes.value;
+          if (file?.err) err = file.err;
+          else if (file?.cached) cached = file;
+          else if (file) return found(file);
+        } else {
+          pendingFirst = firstAsk;
+        }
+        tries = rest;
       }
-      for (const a of asks) {
-        const f = await a;
-        if (f?.err) err ||= f.err;
-        else if (f?.cached) cached ||= f;
-        else if (f) return found(f);
+      if (external?.aborted) throw external.reason;
+      const asks = tries.map((m) => fetchFile(path, m, reqOpts).catch((e) => ({ err: e })));
+      const res = await raceFileAsks(asks, {
+        ctl, external, budgetMs: fallbackBudgetMs, initialCached: cached,
+        anyLive: shared.IMG_FIXED.test(path), deferred: pendingFirst,
+        onBudget: searchOffline ? launchOffline : null,
+      });
+      if (res.file) return res.file.cached ? res.file : found(res.file);
+      err ||= res.err;
+      if (searchOffline && !res.extraRan) {
+        if (external?.aborted) throw external.reason;
+        const offlineAsks = launchOffline();
+        if (offlineAsks.length) {
+          const offRes = await raceFileAsks(offlineAsks, {
+            ctl, external, budgetMs: fallbackBudgetMs, deferred: pendingFirst,
+          });
+          if (offRes.file) return offRes.file.cached ? offRes.file : found(offRes.file);
+        }
       }
-      if (cached) return cached;
-      if (searchOffline) {
-        const offline = (shared.state.machines || []).filter((m) => !m.hub && !m.local && !m.online && !requested.includes(m.id));
-        const results = await Promise.all(offline.map((m) => fetchFile(path, m.id, { ...opts, signal: ctl.signal }).catch(() => null)));
-        const file = results.find((f) => f && !f.cached) || results.find(Boolean);
-        if (file) return file.cached ? file : found(file);
+      if (pendingFirst) {
+        const firstRes = await waitFileAsk(pendingFirst, ctl, external, 0);
+        const file = firstRes.value;
+        if (file?.err) err ||= file.err;
+        else if (file) return file.cached ? file : found(file);
       }
+      if (external?.aborted) throw external.reason;
       if (err) throw err;
       return null;
     } finally { ctl.abort(); }

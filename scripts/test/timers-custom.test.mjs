@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const source = readAppSource();
 const start = source.indexOf("  // ───────────────────────────── timers: picked, not typed");
-const end = source.indexOf("  function updateTimerChannels()", start);
+const end = source.indexOf("  function timersHTML(", start);
 assert.ok(start >= 0 && end > start, "expected timers logic block in app source");
 const snippet = source.slice(start, end);
 
@@ -39,14 +39,28 @@ function makeSelect(options, initial = "") {
     dataset: {},
     remove() { const i = opts.indexOf(this); if (i >= 0) opts.splice(i, 1); },
   }));
+  let htmlText = "";
   const label = { hidden: false };
   const sel = {
     value: initial,
     options: opts,
+    get innerHTML() { return htmlText; },
+    set innerHTML(v) {
+      htmlText = String(v);
+      opts.length = 0;
+      for (const m of htmlText.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/g)) {
+        opts.push({
+          value: m[1],
+          textContent: m[2],
+          dataset: {},
+          remove() { const i = opts.indexOf(this); if (i >= 0) opts.splice(i, 1); },
+        });
+      }
+    },
     get selectedOptions() { return [opts.find((o) => o.value === this.value) || opts[0]].filter(Boolean); },
     querySelectorAll: (q) => q === "option[data-temp-opt]" ? opts.filter((o) => o.dataset.tempOpt) : [],
     appendChild(opt) { opts.push(opt); },
-    closest: () => label,
+    closest: (q) => q === "label" ? label : q === "#timer-form" ? sel._form || null : null,
     _label: label,
   };
   return sel;
@@ -96,6 +110,8 @@ function makeHarness(initialTimers = []) {
   ];
 
   const rows = initialTimers.map((t) => ({ dataset: { timerId: t.id }, classList: makeClassList() }));
+  const channelSelect = makeSelect([["", "Collie"], ["ext:chat:1", "示例群聊"]], "");
+  let channelOptionsHTML = '<option value="ext:chat:1">示例群聊</option>';
   const form = {
     dataset: { mode: "weekdays" },
     clock: { value: "09:00" },
@@ -104,7 +120,7 @@ function makeHarness(initialTimers = []) {
     at: { value: "2099-01-01T09:00" },
     text: { value: "" },
     target: makeSelect([["", "Collie"], ["worker-a", "worker-a"]], ""),
-    channel: makeSelect([["", "Collie"], ["ext:chat:1", "示例群聊"]], ""),
+    channel: channelSelect,
     closest: (q) => q === ".card" ? card : null,
     querySelector(q) {
       if (q === ".tm-clocks") return clocksBox;
@@ -127,12 +143,15 @@ function makeHarness(initialTimers = []) {
       return [];
     },
   };
+  channelSelect._form = form;
 
   const api = vm.runInNewContext(
-    `${snippet}\ntimerList = initialTimers;\n({ describeSpec, timerSpec, syncTimerForm, editTimer, resetTimerForm, timerSubmitThread, setDayButtons, renderCustomClocks });`,
+    `${snippet}\ntimerList = initialTimers;\n({ describeSpec, timerSpec, syncTimerForm, editTimer, resetTimerForm, timerSubmitThread, timerTimezoneFields, timerUpdatePayload, updateTimerChannels, setDayButtons, renderCustomClocks });`,
     {
       initialTimers,
       Date,
+      Intl,
+      Object,
       Set,
       String,
       Number,
@@ -144,15 +163,22 @@ function makeHarness(initialTimers = []) {
       ico: () => "",
       cardTitle: (_i, title) => title,
       syncPick: () => {},
+      openPick: () => {},
+      closePick: () => {},
+      pickOpen: null,
       convName: (id) => id,
-      collieExt: { timerChannels: () => '<option value="ext:chat:1">示例群聊</option>' },
+      collieExt: { timerChannels: () => channelOptionsHTML },
       autoData: { inbox: {} },
-      $: (q) => q === "#timer-form" ? form : null,
+      $: (q) => q === "#timer-form" ? form : q === "#timer-form select[name=channel]" ? form.channel : null,
       $$: (q) => q === "#auto-body li.row[data-timer-id]" ? rows : q === "#auto-body li.row.is-editing" ? rows.filter((r) => r.classList.contains("is-editing")) : [],
     },
   );
 
-  return { api, form, weeklyButtons, customButtons, allDaysBtn, cancelBtn, submitBtn, cardHead, sumEl, rows, getClocks: () => clockItems.map((x) => x._inp.value) };
+  return {
+    api, form, weeklyButtons, customButtons, allDaysBtn, cancelBtn, submitBtn, cardHead, sumEl, rows,
+    getClocks: () => clockItems.map((x) => x._inp.value),
+    setChannelOptionsHTML: (html) => { channelOptionsHTML = html; },
+  };
 }
 
 test("describeSpec formats single and multi-clock schedules", () => {
@@ -228,11 +254,13 @@ test("editTimer backfills multi-clock, in, every 48h and preserves composite eve
   assert.deepEqual(h.getClocks(), ["10:10", "16:10"]);
   assert.deepEqual(h.weeklyButtons.filter((b) => b.classList.contains("on")).map((b) => b.dataset.day), ["mon"]);
 
-  // in 30m uses next_run as once timestamp.
+  // in 30m backfills next_run into the once picker and preserves "in 30m" until schedule values change.
   h.api.editTimer("m2");
   assert.equal(h.form.dataset.mode, "once");
   assert.match(h.form.at.value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
-  assert.equal(h.api.timerSpec(h.form).spec, `at ${h.form.at.value.replace("T", " ")}`);
+  assert.equal(h.api.timerSpec(h.form).spec, "in 30m");
+  h.form.at.value = "2099-07-01T15:30";
+  assert.equal(h.api.timerSpec(h.form).spec, "at 2099-07-01 15:30");
 
   // every 48h displays 2 days.
   h.api.editTimer("m3");
@@ -240,14 +268,14 @@ test("editTimer backfills multi-clock, in, every 48h and preserves composite eve
   assert.equal(h.form.every_n.value, "2");
   assert.equal(h.form.every_u.value, "d");
 
-  // every 1h30m displays 90 minutes and preserves original spec verbatim until schedule is touched.
+  // every 1h30m displays 90 minutes and preserves original spec verbatim until schedule values change.
   h.api.editTimer("m4");
   assert.equal(h.form.dataset.mode, "every");
   assert.equal(h.form.every_n.value, "90");
   assert.equal(h.form.every_u.value, "m");
   assert.equal(h.api.timerSpec(h.form).spec, "every 1h30m");
-  h.form.dataset.scheduleTouched = "1";
-  assert.equal(h.api.timerSpec(h.form).spec, "every 90m");
+  h.form.every_n.value = "60";
+  assert.equal(h.api.timerSpec(h.form).spec, "every 60m");
 });
 
 test("editTimer normalizes single-digit CLI hours and never drops clocks on text-only save", () => {
@@ -262,19 +290,92 @@ test("editTimer normalizes single-digit CLI hours and never drops clocks on text
   h.api.editTimer("c1");
   assert.equal(h.form.dataset.mode, "custom");
   assert.deepEqual(h.getClocks(), ["09:00", "13:30"]);
-  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00,13:30");
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 9:00,13:30");
+  h.api.renderCustomClocks(h.form, ["09:00", "14:00"]);
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00,14:00");
 
   h.api.editTimer("c2");
   assert.equal(h.form.dataset.mode, "daily");
   assert.equal(h.form.clock.value, "09:00");
-  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:00");
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 9:00");
+  h.form.clock.value = "09:15";
+  assert.equal(h.api.timerSpec(h.form).spec, "daily 09:15");
 
   h.api.editTimer("c3");
   assert.equal(h.form.dataset.mode, "custom");
   assert.deepEqual(h.getClocks(), ["09:05", "16:10"]);
-  assert.equal(h.api.timerSpec(h.form).spec, "weekly tue,fri 09:05,16:10");
+  assert.equal(h.api.timerSpec(h.form).spec, "weekly tue,fri 9:05,16:10");
+  h.api.renderCustomClocks(h.form, ["09:05", "16:30"]);
+  assert.equal(h.api.timerSpec(h.form).spec, "weekly tue,fri 09:05,16:30");
 
   // Unnormalizable legacy clock preserves original spec instead of dropping silently.
   h.api.editTimer("c4");
   assert.equal(h.api.timerSpec(h.form).spec, "daily bad,13:30");
+});
+
+test("text-only edit submits only text and keeps ext channel across updateTimerChannels", () => {
+  const timers = [
+    {
+      id: "m5",
+      spec: "in 30m",
+      text: "old reminder",
+      thread: "ext:larkx:oc_old",
+      target: "worker-a",
+      enabled: true,
+      next_run: "2099-12-08T13:19:49+08:00",
+    },
+  ];
+  const h = makeHarness(timers);
+  h.api.editTimer("m5");
+  assert.equal(h.form.channel.value, "ext:larkx:oc_old");
+  assert.equal(h.form.channel._label.hidden, false);
+
+  // Async channel refresh without ext:larkx:oc_old must NOT wipe the editing channel or hide its field.
+  h.setChannelOptionsHTML('<option value="ext:chat:1">示例群聊</option>');
+  h.api.updateTimerChannels();
+  assert.equal(h.form.channel.value, "ext:larkx:oc_old");
+  assert.equal(h.form.channel._label.hidden, false);
+
+  // Even when no active channels are returned, keep the editing channel intact.
+  h.setChannelOptionsHTML("");
+  h.api.updateTimerChannels();
+  assert.equal(h.form.channel.value, "ext:larkx:oc_old");
+  assert.equal(h.form.channel._label.hidden, false);
+
+  // Changing only text omits spec, thread, target, and timezone from the update payload.
+  h.form.text.value = "new reminder text";
+  const r = h.api.timerSpec(h.form);
+  assert.equal(r.spec, "in 30m");
+  assert.deepEqual({ ...h.api.timerUpdatePayload(h.form, r) }, { text: "new reminder text" });
+
+  // Explicitly switching channel back to Collie sends thread: "".
+  h.form.channel.value = "";
+  assert.deepEqual({ ...h.api.timerUpdatePayload(h.form, r) }, { text: "new reminder text", thread: "" });
+});
+
+test("schedule-touched edit submits spec with explicit timezone metadata and RFC3339 at only for changed fields", () => {
+  const timers = [
+    {
+      id: "m6",
+      spec: "in 30m",
+      text: "unchanged",
+      thread: "ext:chat:1",
+      target: "worker-a",
+      enabled: true,
+      next_run: "2099-12-08T13:19:49+08:00",
+    },
+  ];
+  const h = makeHarness(timers);
+  h.api.editTimer("m6");
+  h.form.at.value = "2099-07-01T15:30";
+  const r = h.api.timerSpec(h.form);
+  assert.equal(r.spec, "at 2099-07-01 15:30");
+  assert.match(r.at, /^2099-07-01T15:30:00[+-]\d{2}:\d{2}$/);
+  const body = h.api.timerUpdatePayload(h.form, r);
+  assert.equal(body.spec, "at 2099-07-01 15:30");
+  assert.equal(body.at, r.at);
+  assert.equal(body.tz_offset, -new Date("2099-07-01T15:30").getTimezoneOffset());
+  assert.equal("text" in body, false);
+  assert.equal("thread" in body, false);
+  assert.equal("target" in body, false);
 });

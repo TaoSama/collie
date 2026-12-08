@@ -169,10 +169,11 @@ test("clicking task title or blank row area no longer jumps; explicit memory but
   assert.deepEqual(followedDecisions, ["e42"]);
 });
 
-test("task panel CSS keeps rows selectable, aligns desktop capsule line-height, and provides 44px mobile touch targets", () => {
+test("task panel CSS keeps rows selectable, omits extra action divider, aligns desktop capsule line-height, and provides 44px mobile touch targets", () => {
   const css = readWeb("app-task-panel.css");
   assert.match(css, /\.tp-item\[data-task\]\s*\{[^}]*cursor:\s*default[^}]*user-select:\s*text/);
-  assert.match(css, /\.tp-item\[data-task\]\s+\.tp-actions\s*\{[^}]*border-top:/);
+  assert.doesNotMatch(css, /\.tp-item\[data-task\]\s+\.tp-actions\s*\{/);
+  assert.doesNotMatch(css, /\.tp-actions\s*\{[^}]*border-top:/);
   assert.match(css, /\.tp-item\[data-task\]\s+\.tp-actions\s+:is\(\.tp-mem,\s*\.tp-chip\)\s*\{[^}]*line-height:\s*1\.45/);
   assert.match(css, /\.tp-mem\s*\{[^}]*border-radius:\s*999px[^}]*background:\s*var\(--bg-2\)/);
   assert.match(css, /@media\s*\(max-width:\s*760px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)[\s\S]*?\.tp-mem\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/);

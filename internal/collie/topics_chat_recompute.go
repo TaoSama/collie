@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -117,11 +118,15 @@ func invalidatePersistedTopicChatTx(tx *sql.Tx, topics []string) error {
 }
 
 func (sp *Super) topicChatRecomputeJSONLocked() (string, error) {
-	if len(sp.topicChatRecompute) == 0 {
+	return marshalTopicChatRecompute(sp.topicChatRecompute)
+}
+
+func marshalTopicChatRecompute(recompute map[string]bool) (string, error) {
+	if len(recompute) == 0 {
 		return "", nil
 	}
-	pending := make([]string, 0, len(sp.topicChatRecompute))
-	for topic := range sp.topicChatRecompute {
+	pending := make([]string, 0, len(recompute))
+	for topic := range recompute {
 		pending = append(pending, topic)
 	}
 	slices.Sort(pending)
@@ -290,4 +295,107 @@ func (sp *Super) recomputePendingTopicChatAtLocked() error {
 		sp.applyTopicChatAtLocked(topic, best)
 	}
 	return firstErr
+}
+
+type stagedTopicChat struct {
+	chatAt    map[string]time.Time
+	checked   map[string]bool
+	recompute map[string]bool
+	dirty     bool
+}
+
+// stageTopicChatForCommitLocked computes candidate topic-chat and topic-done KV
+// updates without mutating Super fields until the SQLite transaction commits.
+func (sp *Super) stageTopicChatForCommitLocked() (stagedTopicChat, map[string]string, error) {
+	st := stagedTopicChat{
+		chatAt:    maps.Clone(sp.topicChatAt),
+		checked:   maps.Clone(sp.topicChatChecked),
+		recompute: maps.Clone(sp.topicChatRecompute),
+		dirty:     sp.topicChatDirty,
+	}
+	if st.chatAt == nil {
+		st.chatAt = map[string]time.Time{}
+	}
+	for _, e := range sp.st.Entries {
+		if e == nil || e.Topic == "" || e.Removed || !isMainThread(e.Thread) || !isTopicChatEntry(e) || e.At.IsZero() || st.recompute[e.Topic] {
+			continue
+		}
+		if e.At.After(st.chatAt[e.Topic]) {
+			st.chatAt[e.Topic] = e.At
+			st.dirty = true
+		}
+		delete(st.checked, e.Topic)
+	}
+	if len(st.recompute) > 0 {
+		topics := make([]string, 0, len(st.recompute))
+		for topic := range st.recompute {
+			topics = append(topics, topic)
+		}
+		slices.Sort(topics)
+		for _, topic := range topics {
+			best, err := sp.lookupTopicChatInDBLocked(topic)
+			if err != nil {
+				log.Printf("recompute topic chat time %q: %v", topic, err)
+				continue
+			}
+			delete(st.recompute, topic)
+			st.dirty = true
+			if best.IsZero() {
+				delete(st.chatAt, topic)
+				if st.checked == nil {
+					st.checked = map[string]bool{}
+				}
+				st.checked[topic] = true
+			} else {
+				st.chatAt[topic] = best
+				delete(st.checked, topic)
+			}
+		}
+	}
+	var extra map[string]string
+	if st.dirty {
+		pruned := pruneTopicTimeMap(st.chatAt, keepTopicChatAt)
+		if st.checked != nil {
+			for name := range st.chatAt {
+				if _, ok := pruned[name]; !ok {
+					delete(st.checked, name)
+				}
+			}
+		}
+		st.chatAt = pruned
+		b, err := json.Marshal(st.chatAt)
+		if err != nil {
+			return stagedTopicChat{}, nil, err
+		}
+		pendingJSON, err := marshalTopicChatRecompute(st.recompute)
+		if err != nil {
+			return stagedTopicChat{}, nil, err
+		}
+		extra = map[string]string{
+			topicChatAtKVKey:        string(b),
+			topicChatRecomputeKVKey: pendingJSON,
+		}
+	}
+	if sp.topicDoneDirty {
+		pruned := pruneTopicTimeMap(sp.topicDoneAt, keepTopicChatAt)
+		b, err := json.Marshal(pruned)
+		if err != nil {
+			return stagedTopicChat{}, nil, err
+		}
+		if extra == nil {
+			extra = map[string]string{}
+		}
+		extra[topicDoneAtKVKey] = string(b)
+	}
+	return st, extra, nil
+}
+
+func (sp *Super) applyCommittedTopicChatLocked(st stagedTopicChat) {
+	if !st.dirty {
+		return
+	}
+	sp.topicChatAt = st.chatAt
+	sp.topicChatChecked = st.checked
+	sp.topicChatRecompute = st.recompute
+	sp.topicChatDirty = false
 }

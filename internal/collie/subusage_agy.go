@@ -73,7 +73,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	}
 
-	ua := fmt.Sprintf("antigravity/3.0.0 %s/%s", runtime.GOOS, runtime.GOARCH)
+	ua := fmt.Sprintf("antigravity/hub/3.0.0 %s/%s", runtime.GOOS, runtime.GOARCH)
 	var (
 		baseUsed  string
 		projectID string
@@ -226,7 +226,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 
 	var sumRes, modRes agyCallRes
 	var sumWins, modWins []subUsageWindow
-	var anyOK, gotSum, gotMod bool
+	var sumOK, modOK, gotSum, gotMod bool
 	var backfillTimer *time.Timer
 	var backfillCh <-chan time.Time
 	defer func() {
@@ -249,7 +249,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 			if sumRes.err == nil && sumRes.code >= 200 && sumRes.code < 300 {
 				var sr agyQuotaSummaryResp
 				if parseSubUsageJSON(sumRes.body, &sr) == nil {
-					anyOK = true
+					sumOK = true
 					sumWins = parseAgyQuotaSummary(sr, checkedAt)
 					if !gotMod && agySummaryHasQuota(sumWins) {
 						// Check non-blockingly if models already finished so we merge
@@ -260,6 +260,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 							if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
 								var mr agyFetchModelsResp
 								if parseSubUsageJSON(modRes.body, &mr) == nil {
+									modOK = true
 									modWins = parseAgyFetchModels(mr, checkedAt)
 								}
 							}
@@ -283,7 +284,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 			if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
 				var mr agyFetchModelsResp
 				if parseSubUsageJSON(modRes.body, &mr) == nil {
-					anyOK = true
+					modOK = true
 					modWins = parseAgyFetchModels(mr, checkedAt)
 				}
 			}
@@ -319,7 +320,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		acct.Error = "等待本机 Agent 刷新"
 		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	}
-	if anyOK {
+	if sumOK && modOK {
 		return subUsageProbeResult{Skip: true}
 	}
 

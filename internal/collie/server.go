@@ -20,15 +20,16 @@ import (
 )
 
 type Server struct {
-	seen  seenPanes // panes you have opened here since they finished
-	herdr *Herdr
-	token string
-	home  string
-	web   fs.FS
-	sup   *Super
-	ext   *extHost // hub only: extensions and their conversations
-	auths *Auth    // hub only: paired devices and computers
-	node  bool     // serving the node API inside a tunnel (no auth, no super)
+	seen          seenPanes // panes you have opened here since they finished
+	herdr         *Herdr
+	token         string
+	home          string
+	web           fs.FS
+	webBuildCache webBuildCache
+	sup           *Super
+	ext           *extHost // hub only: extensions and their conversations
+	auths         *Auth    // hub only: paired devices and computers
+	node          bool     // serving the node API inside a tunnel (no auth, no super)
 
 	port       int      // hub only: listening port, for addresses
 	publicURLs []string // hub only: addresses given with -url, shown first

@@ -35,25 +35,47 @@ const (
 )
 
 var (
-	agentHandOffRe = regexp.MustCompile(`(?i)(` + handOffPat + `)`)
 	agentPayloadRe = regexp.MustCompile(`(?i)(` + payloadPat + `)`)
-	agentQuotaRe   = regexp.MustCompile(`(?i)(` + quotaPat + `)`)
 	// The Router shares these provider patterns and also recognizes its
 	// CLI's generic error prefixes. A worker's "error:" can be task output.
 	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + payloadPat + `|` + blipPat + `)`)
 )
 
-// classifyStop sorts specific provider failures before generic API errors.
-func classifyStop(line string) agentStop {
-	switch {
-	case agentPayloadRe.MatchString(line):
-		return stopPayload
-	case agentHandOffRe.MatchString(line):
-		return stopHandOff
-	case agentQuotaRe.MatchString(line):
-		return stopQuota
+// isWorkerStopLine reports whether a terminal tail line is a provider stop
+// diagnostic. Explicit CLI error markers (■, ∷, non-warning ⚠) only apply on
+// unindented top-level lines so indented tool output cannot trigger a stop.
+func isWorkerStopLine(raw, line string) bool {
+	if workerStopRe.MatchString(line) {
+		return true
 	}
-	return stopBlip
+	if raw != line {
+		return false
+	}
+	for _, p := range []string{"■", "∷", "⚠"} {
+		if strings.HasPrefix(line, p) {
+			if p == "⚠" && routerWarnRe.MatchString(line) {
+				return false
+			}
+			body := strings.TrimSpace(strings.TrimLeft(line, "■∷⚠ "))
+			_, hasHTTP := extractExplicitHTTPStatus(body)
+			return hasHTTP || isRegionRestrictedError(body) || routerPermanentErrRe.MatchString(body)
+		}
+	}
+	return false
+}
+
+// classifyStop sorts specific provider failures before generic API errors,
+// reusing the Router's non-retryable classification so deterministic 4xx / 505 /
+// region errors hand off immediately instead of retrying.
+func classifyStop(line string) agentStop {
+	class, kind := classifyRouterFailure(line)
+	if kind == stopPayload {
+		return stopPayload
+	}
+	if len(routerRetrySchedule(class)) == 0 {
+		return stopHandOff
+	}
+	return kind
 }
 
 func (kind agentStop) retryable() bool {
@@ -106,19 +128,20 @@ func (w *Worker) planStop(msg string, now time.Time) (n int, quota bool) {
 }
 
 func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int, quota bool) {
+	display := clip(msg, 200)
 	if !w.ResumeAt.IsZero() {
 		sp.changed()
-		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, msg, w.ResumeAt.Format(time.DateTime), w.Resumed, len(routerRetryWait))
+		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, display, w.ResumeAt.Format(time.DateTime), w.Resumed, len(routerRetryWait))
 		if quota {
 			// Waiting may be too slow for the job: the Router can decide.
 			sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 				"worker %s hit a usage limit: %s\nCollie will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
-				w.Name, msg, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name), "", "", w.Name)
+				w.Name, display, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name), "", "", w.Name)
 			sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), w.Name, "info")
 			return
 		}
 		sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
-			w.Name, clip(msg, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait)), w.Name, "info")
+			w.Name, clip(display, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait)), w.Name, "info")
 		return
 	}
 	again := ""
@@ -132,8 +155,8 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 	}
 	sp.ingestLocked("worker", w.Thread, w.Name,
 		fmt.Sprintf("worker %s stopped on an error from its agent, not because it was done:\n%s\n%sLast message before it:\n%s\n%s",
-			w.Name, msg, again, summary, advice), "", "", w.Name)
-	log.Printf("worker %s stopped on an agent error: %s", w.Name, msg)
+			w.Name, display, again, summary, advice), "", "", w.Name)
+	log.Printf("worker %s stopped on an agent error: %s", w.Name, display)
 }
 
 func (w *Worker) clearResume() {
@@ -312,10 +335,10 @@ func later(t, now time.Time) time.Time {
 
 var (
 	resetUnixRe  = regexp.MustCompile(`\|(\d{10})\b`)
-	resetInRe    = regexp.MustCompile(`(?i)try again in\s+(.+)`)
-	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b`)
-	resetAtRe    = regexp.MustCompile(`(?i)(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+(.+)`)
-	resetZoneRe  = regexp.MustCompile(`\(([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)\)`)
+	resetInRe    = regexp.MustCompile(`(?i)(?:try again in\s+(.+)|[(（]\s*in\s+(\d[^)）]*)[)）])`)
+	resetDurRe   = regexp.MustCompile(`(?i)(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])`)
+	resetAtRe    = regexp.MustCompile(`(?i)(?:(?:resets?(?: at| on)?|try again at|continuing automatically at)\s+|可于\s*)(.+)`)
+	resetZoneRe  = regexp.MustCompile(`[(（]([A-Za-z]+(?:/[A-Za-z_]+)+|UTC|GMT)[)）]|\b(UTC|GMT)\b`)
 	resetClockRe = regexp.MustCompile(`(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b`)
 	resetMDRe    = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
 	resetDMRe    = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4})\b)?`)
@@ -324,32 +347,66 @@ var (
 
 var resetMonths = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func parseResetDuration(s string) time.Duration {
+	var d time.Duration
+	prevEnd := -1
+	for _, idx := range resetDurRe.FindAllStringSubmatchIndex(s, -1) {
+		start, end := idx[0], idx[1]
+		if start > 0 && start != prevEnd && isASCIIAlpha(s[start-1]) {
+			continue
+		}
+		if end < len(s) && isASCIIAlpha(s[end]) {
+			continue
+		}
+		v, _ := strconv.Atoi(s[idx[2]:idx[3]])
+		unit := map[byte]time.Duration{'d': 24 * time.Hour, 'h': time.Hour, 'm': time.Minute, 's': time.Second}[strings.ToLower(s[idx[4]:idx[5]])[0]]
+		d += time.Duration(v) * unit
+		prevEnd = end
+	}
+	return d
+}
+
 // resetTime reads when a usage limit resets from the line an agent stopped
 // on: "resets 3:45pm (Asia/Shanghai)", "resets Mon 12:00am", "try again at
 // Apr 13th, 2026 12:46 AM", "try again at 20 Aug 2026, 16:29", "try again in
-// 2 hours 15 minutes", "…limit reached|1749470400". A time without a zone is
-// the hub's local time.
+// 2 hours 15 minutes", "可于 11:02 UTC (in 3h15m)", "…limit reached|1749470400".
+// A time without a zone is the hub's local time.
 func resetTime(line string, now time.Time) (time.Time, bool) {
 	if m := resetUnixRe.FindStringSubmatch(line); m != nil {
 		sec, _ := strconv.ParseInt(m[1], 10, 64)
 		return time.Unix(sec, 0), true
 	}
-	if m := resetInRe.FindStringSubmatch(line); m != nil {
-		var d time.Duration
-		for _, p := range resetDurRe.FindAllStringSubmatch(m[1], -1) {
-			v, _ := strconv.Atoi(p[1])
-			unit := map[byte]time.Duration{'d': 24 * time.Hour, 'h': time.Hour, 'm': time.Minute, 's': time.Second}[strings.ToLower(p[2])[0]]
-			d += time.Duration(v) * unit
-		}
-		return now.Add(d), d > 0
+	if t, ok := parseResetAt(line, now); ok {
+		return t, true
 	}
+	for _, m := range resetInRe.FindAllStringSubmatch(line, -1) {
+		dur := m[1]
+		if dur == "" {
+			dur = m[2]
+		}
+		if d := parseResetDuration(dur); d > 0 {
+			return now.Add(d), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func parseResetAt(line string, now time.Time) (time.Time, bool) {
 	m := resetAtRe.FindStringSubmatch(line)
 	if m == nil {
 		return time.Time{}, false
 	}
 	rest, loc := m[1], now.Location()
 	if z := resetZoneRe.FindStringSubmatch(rest); z != nil {
-		if l, err := time.LoadLocation(z[1]); err == nil {
+		zone := z[1]
+		if zone == "" {
+			zone = z[2]
+		}
+		if l, err := time.LoadLocation(zone); err == nil {
 			loc = l
 		}
 		rest = strings.Replace(rest, z[0], " ", 1)

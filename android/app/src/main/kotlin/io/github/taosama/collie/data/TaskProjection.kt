@@ -11,13 +11,83 @@ internal data class WorkerSnapshot(
     val status: String,
     val ended: Boolean,
     val statusFetchedAt: Instant?,
+    val matchedPane: Boolean = false,
 )
+
+internal fun effectiveAgentStatus(status: String, quietAsk: Boolean): String =
+    if (status == "blocked" && quietAsk) "working" else status
+
+internal fun isBlockingAgent(payload: JSONObject): Boolean =
+    effectiveAgentStatus(payload.string("status"), payload.optBoolean("quiet_ask")) == "blocked"
+
+private fun preferWorkerStatus(workerObservedAt: Instant?, paneFetchedAt: Instant?): Boolean =
+    workerObservedAt != null && (paneFetchedAt == null || workerObservedAt.isAfter(paneFetchedAt))
+
+private fun workerStatusKey(payload: JSONObject): String = listOf(
+    payload.string("name"),
+    payload.string("pane_id"),
+    payload.string("session"),
+    payload.string("created_at"),
+).joinToString("\u0000")
+
+/**
+ * Records when each active worker's `(status, quiet_ask)` was first observed on the SUPER feed.
+ * Identical re-transmissions (for example, a standalone decision resync before the Hub's worker
+ * tick runs) retain the prior observation timestamp so stale worker status cannot overtake a
+ * fresher STATE frame.
+ */
+internal fun observeSuperWorkers(
+    superView: JSONObject,
+    previousSuper: JSONObject?,
+    observedAt: Instant,
+    previousSuperAt: Instant? = null,
+): JSONObject {
+    val previous = previousSuper?.optJSONObject("observed_workers")
+    val legacyPrevious = if (previous == null && previousSuper != null && previousSuperAt != null) {
+        previousSuper.objects("workers")
+            .filterNot { it.optBoolean("ended") }
+            .filter { it.string("name").isNotBlank() && it.string("status").isNotBlank() }
+            .associateBy(::workerStatusKey)
+    } else {
+        emptyMap()
+    }
+    val observed = JSONObject()
+    for (item in superView.objects("workers")) {
+        if (item.optBoolean("ended")) continue
+        val name = item.string("name")
+        val status = item.string("status")
+        if (name.isBlank() || status.isBlank()) continue
+        val key = workerStatusKey(item)
+        val quietAsk = item.optBoolean("quiet_ask")
+        val prior = previous?.optJSONObject(key)
+        val at = when {
+            prior != null -> prior.instant("at").takeIf {
+                prior.string("status") == status && prior.optBoolean("quiet_ask") == quietAsk
+            } ?: observedAt
+            else -> legacyPrevious[key]?.takeIf {
+                it.string("status") == status && it.optBoolean("quiet_ask") == quietAsk
+            }?.let { previousSuperAt } ?: observedAt
+        }
+        observed.put(
+            key,
+            JSONObject()
+                .put("status", status)
+                .put("quiet_ask", quietAsk)
+                .put("at", at.toString()),
+        )
+    }
+    return JSONObject().apply {
+        superView.keys().forEach { put(it, superView.get(it)) }
+        put("observed_workers", observed)
+    }
+}
 
 internal fun worker(
     payload: JSONObject,
     panes: Map<String, JSONObject>,
     workerFetchedAt: Instant?,
     paneFetchedAt: Instant?,
+    observedWorkers: JSONObject? = null,
 ): WorkerSnapshot? {
     val name = payload.string("name")
     if (name.isBlank()) return null
@@ -35,16 +105,24 @@ internal fun worker(
         else -> ""
     }
     val paneStatus = pane.string("status")
-    val status = paneStatus.ifBlank { payload.string("status") }
-    val quietAsk = (pane ?: payload).optBoolean("quiet_ask")
+    val workerStatus = payload.string("status")
+    val workerObservedAt = observedWorkers?.optJSONObject(workerStatusKey(payload)).instant("at") ?: workerFetchedAt
+    val usePane = paneStatus.isNotBlank() &&
+        (workerStatus.isBlank() || !preferWorkerStatus(workerObservedAt, paneFetchedAt))
+    val status = if (usePane) {
+        effectiveAgentStatus(paneStatus, pane?.optBoolean("quiet_ask") == true)
+    } else {
+        effectiveAgentStatus(workerStatus, payload.optBoolean("quiet_ask"))
+    }
     return WorkerSnapshot(
         name = name,
         pane = pane.string("pane_id").ifBlank { id },
         createdAt = payload.instant("created_at"),
         machineId = machineId,
-        status = if (status == "blocked" && quietAsk) "working" else status,
+        status = status,
         ended = ended,
-        statusFetchedAt = if (paneStatus.isNotBlank()) paneFetchedAt else workerFetchedAt,
+        statusFetchedAt = if (usePane) paneFetchedAt else workerFetchedAt,
+        matchedPane = pane != null,
     )
 }
 

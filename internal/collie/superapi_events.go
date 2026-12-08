@@ -56,18 +56,92 @@ func sortedTimers(ts []*Timer) []*Timer {
 	return out
 }
 
+func parseTimerSchedule(spec, atRaw, tz string, offsetMin *int, now time.Time) (string, time.Time, string, error) {
+	normSpec := strings.TrimSpace(spec)
+	loc, zoneID, err := resolveTimerLocation(tz, offsetMin)
+	if err != nil {
+		return "", time.Time{}, "", err
+	}
+	f := strings.Fields(normSpec)
+	atRaw = strings.TrimSpace(atRaw)
+	if atRaw != "" {
+		if len(f) < 2 || f[0] != "at" {
+			return "", time.Time{}, "", fmt.Errorf("at timestamp is only valid for 'at' specs")
+		}
+		parsedAt, err := time.Parse(time.RFC3339, atRaw)
+		if err != nil {
+			return "", time.Time{}, "", fmt.Errorf("invalid at timestamp")
+		}
+		specRaw := strings.Join(f[1:], " ")
+		if specTime, err := parseSpec(normSpec, now.In(loc)); err == nil && (strings.Contains(specRaw, "T") || strings.HasSuffix(specRaw, "Z") || strings.ContainsAny(specRaw[min(len(specRaw), 10):], "+-")) {
+			if !specTime.Equal(parsedAt) {
+				return "", time.Time{}, "", fmt.Errorf("at timestamp does not match spec %q", normSpec)
+			}
+			return normSpec, parsedAt, zoneID, nil
+		}
+		specWall, err := time.Parse("2006-01-02 15:04", specRaw)
+		if err != nil || !sameWallClockMinute(parsedAt, specWall) {
+			return "", time.Time{}, "", fmt.Errorf("at timestamp does not match spec %q", normSpec)
+		}
+		if strings.TrimSpace(tz) != "" || offsetMin != nil {
+			if !sameWallClockMinute(parsedAt.In(loc), specWall) {
+				return "", time.Time{}, "", fmt.Errorf("at time %q does not exist in %s", specRaw, loc)
+			}
+			parsedAt = parsedAt.In(loc)
+		}
+		return normSpec, parsedAt, zoneID, nil
+	}
+	next, err := parseSpec(normSpec, now.In(loc))
+	if err != nil {
+		return "", time.Time{}, "", err
+	}
+	if len(f) > 0 && (f[0] == "in" || f[0] == "every") {
+		zoneID = ""
+	}
+	return normSpec, next, zoneID, nil
+}
+
+func shouldRecomputeTimerNext(t *Timer, spec string, next time.Time, hasExplicitTZ bool, zoneID string) bool {
+	if spec != strings.TrimSpace(t.Spec) || !t.Enabled || t.NextRun.IsZero() {
+		return true
+	}
+	if !hasExplicitTZ {
+		return false
+	}
+	f := strings.Fields(spec)
+	if len(f) == 0 {
+		return false
+	}
+	switch f[0] {
+	case "at":
+		return !next.Equal(t.NextRun)
+	case "daily", "weekdays", "weekly":
+		if zoneID != t.Timezone {
+			return true
+		}
+		_, oldOff := t.NextRun.Zone()
+		_, newOff := next.Zone()
+		return oldOff != newOff
+	default:
+		return false
+	}
+}
+
 func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Spec   string `json:"spec"`
-		Text   string `json:"text"`
-		Thread string `json:"thread"`
-		Target string `json:"target"`
-		Owner  string `json:"owner"`
+		Spec     string `json:"spec"`
+		At       string `json:"at"`
+		Text     string `json:"text"`
+		Thread   string `json:"thread"`
+		Target   string `json:"target"`
+		Owner    string `json:"owner"`
+		Timezone string `json:"timezone"`
+		TZOffset *int   `json:"tz_offset"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	next, err := parseSpec(body.Spec, time.Now())
+	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, time.Now())
 	if err != nil || strings.TrimSpace(body.Text) == "" {
 		msg := "text is required"
 		if err != nil {
@@ -81,8 +155,8 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
-	t := &Timer{ID: sp.st.nextID("m"), Spec: strings.TrimSpace(body.Spec), Thread: body.Thread, Target: body.Target,
-		Text: body.Text, NextRun: next, Enabled: true, Owner: body.Owner}
+	t := &Timer{ID: sp.st.nextID("m"), Spec: spec, Thread: body.Thread, Target: body.Target,
+		Text: body.Text, NextRun: next, Enabled: true, Owner: body.Owner, Timezone: zoneID}
 	sp.st.Timers = append(sp.st.Timers, t)
 	sp.changed()
 	out := *t
@@ -93,39 +167,63 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Spec   string `json:"spec"`
-		Text   string `json:"text"`
-		Thread string `json:"thread"`
-		Target string `json:"target"`
+		Spec     *string `json:"spec"`
+		At       string  `json:"at"`
+		Text     *string `json:"text"`
+		Thread   *string `json:"thread"`
+		Target   *string `json:"target"`
+		Timezone string  `json:"timezone"`
+		TZOffset *int    `json:"tz_offset"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	next, err := parseSpec(body.Spec, time.Now())
-	if err != nil || strings.TrimSpace(body.Text) == "" {
-		msg := "text is required"
-		if err != nil {
-			msg = err.Error()
-		}
-		writeJSON(w, 400, map[string]any{"error": msg})
+	if body.Text != nil && strings.TrimSpace(*body.Text) == "" {
+		writeJSON(w, 400, map[string]any{"error": "text is required"})
 		return
 	}
-	if body.Thread == "" {
-		body.Thread = mainThread
+	var (
+		spec          string
+		next          time.Time
+		zoneID        string
+		hasExplicitTZ = strings.TrimSpace(body.Timezone) != "" || body.TZOffset != nil || strings.TrimSpace(body.At) != ""
+	)
+	if body.Spec != nil {
+		var err error
+		spec, next, zoneID, err = parseTimerSchedule(*body.Spec, body.At, body.Timezone, body.TZOffset, time.Now())
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+	} else if strings.TrimSpace(body.At) != "" {
+		writeJSON(w, 400, map[string]any{"error": "spec is required with at"})
+		return
 	}
-	spec := strings.TrimSpace(body.Spec)
 	sp := s.sup
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
 		if t.ID == id {
-			if spec != strings.TrimSpace(t.Spec) || !t.Enabled || t.NextRun.IsZero() {
-				t.NextRun = next
+			if body.Spec != nil {
+				if shouldRecomputeTimerNext(t, spec, next, hasExplicitTZ, zoneID) {
+					t.NextRun = next
+					t.Timezone = zoneID
+				}
+				t.Spec = spec
+				t.Enabled = true
 			}
-			t.Spec = spec
-			t.Thread = body.Thread
-			t.Target = body.Target
-			t.Text = body.Text
-			t.Enabled = true
+			if body.Thread != nil {
+				if *body.Thread == "" {
+					t.Thread = mainThread
+				} else {
+					t.Thread = *body.Thread
+				}
+			}
+			if body.Target != nil {
+				t.Target = *body.Target
+			}
+			if body.Text != nil {
+				t.Text = *body.Text
+			}
 			sp.changed()
 			out := *t
 			sp.mu.Unlock()

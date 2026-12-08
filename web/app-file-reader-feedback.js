@@ -28,6 +28,7 @@ collieApp.register(function* (shared) {
     const fallback = q.get("fallback") === "1";
     const sameMachine = fallback || q.get("same") === "1";
     const body = (0, shared.$)("#rv-body"), sc = (0, shared.$)("#rv-scroller"), seq = ++shared.wideSeq;
+    (0, shared.abortWideFileLoad)();
     quoteSelection.clear();
     shared.rvCur = null;
     wideFeedback = { from: q.get("from"), target: q.get("feedback") };
@@ -48,14 +49,17 @@ collieApp.register(function* (shared) {
     body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
     const fixed = !fallback && (sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)));
     const tries = fallback ? (0, shared.fileTries)(machineHint) : fixed ? [machineHint] : [...new Set([machineHint, ...(0, shared.fileTries)()])];
-    let f = null;
+    let f = null, ctl = null;
     try {
       if (machineHint.includes("!")) await shared.hubsLoaded;
       if (seq !== shared.wideSeq || shared.view !== "file") return;
-      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, cacheReader: true, searchOffline: !fixed });
+      ctl = (0, shared.startWideFileLoad)();
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, cacheReader: true, searchOffline: !fixed, signal: ctl.signal });
     } catch (e) {
-      if (seq === shared.wideSeq && shared.view === "file") body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
+      if (seq === shared.wideSeq && shared.view === "file" && !ctl?.signal.aborted) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
       return;
+    } finally {
+      if (ctl) (0, shared.clearWideFileLoad)(ctl);
     }
     if (seq !== shared.wideSeq || shared.view !== "file") return;
     if (!f) { body.innerHTML = `<p class="fv-note">${tries.length > 1 ? (globalThis.CollieI18n?.t("reader.notFoundMulti") ?? "在各台电脑上都没找到这个文件。") : (globalThis.CollieI18n?.t("reader.notFoundSingle") ?? "在这台电脑上都没找到这个文件。")}</p>`; return; }

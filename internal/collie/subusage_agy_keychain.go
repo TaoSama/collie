@@ -133,6 +133,11 @@ func (c *subUsageCollector) loadAgyKeychainCacheLocked() agyKeychainCacheEntry {
 func (c *subUsageCollector) saveAgyKeychainCache(entry agyKeychainCacheEntry) {
 	c.mu.Lock()
 	c.agyKeychain = entry
+	if !entry.set {
+		clear(c.agyKeychainRetry)
+	} else {
+		delete(c.agyKeychainRetry, keychainMeta{cdat: entry.cdat, mdat: entry.mdat})
+	}
 	dir := c.cacheDir
 	c.mu.Unlock()
 	if dir == "" {
@@ -181,6 +186,7 @@ func (c *subUsageCollector) inventoryAgyKeychainWithStatus(ctx context.Context, 
 
 	c.mu.Lock()
 	cached := c.loadAgyKeychainCacheLocked()
+	cooling := c.agyKeychainReadCoolingLocked(meta, now)
 	c.mu.Unlock()
 
 	if cached.set && cached.cdat == meta.cdat {
@@ -223,13 +229,16 @@ func (c *subUsageCollector) inventoryAgyKeychainWithStatus(ctx context.Context, 
 		}
 	}
 
-	raw, secSt := c.readAgyKeychainSecretWithStatus(ctx, agyKeychainService, agyKeychainAccount)
-	var email string
-	var expiry time.Time
-	var parsed bool
-	if secSt == credOK {
-		_, email, expiry, parsed = parseAgyTokenJSON(decodeKeychainSecret(raw))
+	if cooling {
+		return nil, credFailed
 	}
+
+	raw, secSt := c.readAgyKeychainSecretWithStatus(ctx, agyKeychainService, agyKeychainAccount)
+	if secSt != credOK {
+		c.recordAgyKeychainReadFailure(meta, now)
+		return nil, credFailed
+	}
+	_, email, expiry, parsed := parseAgyTokenJSON(decodeKeychainSecret(raw))
 	entry := agyKeychainCacheEntry{
 		set:         true,
 		cdat:        meta.cdat,
@@ -277,6 +286,7 @@ func (c *subUsageCollector) resolveAgyForProbe(ctx context.Context, now time.Tim
 
 	c.mu.Lock()
 	cached := c.loadAgyKeychainCacheLocked()
+	cooling := c.agyKeychainReadCoolingLocked(meta, now)
 	c.mu.Unlock()
 	if cached.set && cached.cdat == meta.cdat && cached.mdat == meta.mdat {
 		if cached.failed {
@@ -294,14 +304,16 @@ func (c *subUsageCollector) resolveAgyForProbe(ctx context.Context, now time.Tim
 			}, true
 		}
 	}
-
-	raw, ok := c.readKeychainSecretFn(ctx, agyKeychainService, agyKeychainAccount)
-	var token, email string
-	var expiry time.Time
-	var parsed bool
-	if ok {
-		token, email, expiry, parsed = parseAgyTokenJSON(decodeKeychainSecret(raw))
+	if cooling {
+		return agyResolvedLocal{}, false
 	}
+
+	raw, secSt := c.readAgyKeychainSecretWithStatus(ctx, agyKeychainService, agyKeychainAccount)
+	if secSt != credOK {
+		c.recordAgyKeychainReadFailure(meta, now)
+		return agyResolvedLocal{}, false
+	}
+	token, email, expiry, parsed := parseAgyTokenJSON(decodeKeychainSecret(raw))
 	entry := agyKeychainCacheEntry{
 		set:         true,
 		cdat:        meta.cdat,

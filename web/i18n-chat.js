@@ -47,6 +47,8 @@
     "chat.delegate": ["交给 Collie", "Leave to Collie"],
     "chat.writeOwn": ["自己写", "Write reply"],
     "chat.writePlaceholder": ["回复这条…", "Reply to this…"],
+    "chat.optLinkLabel": ["回复选项", "Option reply"],
+    "chat.optLinkJumpTitle": ["定位到正在回复的选项卡片", "Scroll to linked option card"],
     "chat.ack": ["已看", "Got it"],
     "chat.retryStart": ["重试启动", "Retry start"],
     "chat.switchRetry": ["换 Agent 重试", "Try another Agent"],

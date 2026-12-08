@@ -124,7 +124,11 @@ class DashboardPresentationTest {
         assertEquals(listOf("root"), dashboard.activeLeaders.map { it.id })
         assertEquals(listOf("tasks/a.md"), dashboard.activeTasks.map { it.path })
         assertFalse(dashboard.activeTasks.single().long)
-        assertEquals(now.minusSeconds(30), dashboard.activeTasks.single().statusFetchedAt)
+        // Super (now) is fresher than state (now - 30s), so worker status freshness comes from super
+        // and is bounded by tasksFetchedAt (now - 10s).
+        assertEquals(now.minusSeconds(10), dashboard.activeTasks.single().statusFetchedAt)
+        val stateFresher = snapshot.copy(pendingFetchedAt = now.minusSeconds(40)).project(now)
+        assertEquals(now.minusSeconds(30), stateFresher.activeTasks.single().statusFetchedAt)
         assertNull(dashboard.tasks.first { it.path == "tasks/b.md" }.statusFetchedAt)
         assertEquals(1, dashboard.unreadCount)
         assertEquals(1, dashboard.onlineComputerCount)

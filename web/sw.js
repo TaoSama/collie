@@ -11,6 +11,8 @@ const BUILD = "__BUILD__";
 const SHELL = ["__SHELL__"];
 const PREFIX = "collie-shell-";
 const CACHE = PREFIX + BUILD;
+const MANIFEST = "/manifest.webmanifest";
+const VERSIONED_ICONS = ["/icon.svg", "/icon-dark.svg", "/icon-512.png"];
 const isPreview = (url) => url.pathname.startsWith("/preview/");
 
 self.addEventListener("install", (e) => {
@@ -32,7 +34,9 @@ function shellKey(req) {
   const u = new URL(req.url);
   if (u.origin !== location.origin || isPreview(u)) return null;
   if (req.mode === "navigate") return u.pathname === "/" || u.pathname === "/index.html" ? "/" : null;
-  return SHELL.includes(u.pathname) || u.pathname.startsWith("/vendor/") ? u.pathname : null;
+  if (u.pathname === MANIFEST) return MANIFEST;
+  if (!SHELL.includes(u.pathname) && !u.pathname.startsWith("/vendor/")) return null;
+  return VERSIONED_ICONS.includes(u.pathname) && u.searchParams.has("v") ? u.pathname + u.search : u.pathname;
 }
 
 self.addEventListener("fetch", (e) => {
@@ -41,8 +45,9 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(receiveShare(req));
     return;
   }
-  const key = shellKey(e.request);
-  if (key) e.respondWith(fromShell(key, e.request));
+  const key = shellKey(req);
+  if (key === MANIFEST) e.respondWith(networkFirst(key, req));
+  else if (key) e.respondWith(fromShell(key, req));
 });
 
 async function receiveShare(req) {
@@ -69,14 +74,66 @@ async function receiveShare(req) {
   }
 }
 
+async function openShellCache() {
+  try {
+    return await caches.open(CACHE);
+  } catch (err) {
+    console.warn("opening cache:", err);
+    return null;
+  }
+}
+
+async function networkFirst(key, req) {
+  let res;
+  try {
+    res = await fetch(req);
+  } catch (err) {
+    const c = await openShellCache();
+    const hit = c && await c.match(key);
+    if (hit) return hit;
+    throw err;
+  }
+  if (res.ok) {
+    try {
+      const c = await caches.open(CACHE);
+      await c.put(key, res.clone());
+    } catch (err) {
+      console.warn("updating manifest cache:", err);
+    }
+    return res;
+  }
+  const c = await openShellCache();
+  return (c && await c.match(key)) || res;
+}
+
 async function fromShell(key, req) {
   const c = await caches.open(CACHE);
   const hit = await c.match(key);
   if (hit) return hit;
-  // Not kept yet (KaTeX fonts, or the cache was cleared on sign-out).
-  const res = await fetch(req);
-  if (res.ok) await c.put(key, res.clone());
-  return res;
+  // Not kept yet (KaTeX fonts, versioned icons, or the cache was cleared on sign-out).
+  const pathname = new URL(req.url).pathname;
+  try {
+    const res = await fetch(req);
+    if (res.ok) {
+      try {
+        await c.put(key, res.clone());
+      } catch (err) {
+        console.warn("updating shell cache:", err);
+      }
+      return res;
+    }
+    if (key !== pathname) {
+      const fallback = await c.match(pathname);
+      if (fallback) return fallback;
+    }
+    return res;
+  } catch (err) {
+    if (key !== pathname) {
+      const fallback = await c.match(pathname);
+      if (fallback) return fallback;
+    }
+    throw err;
+  }
 }
 
 // A push from the hub (push.go): a decision that needs you, shown even when

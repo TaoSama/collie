@@ -22,10 +22,30 @@ collieApp.register(function* (shared) {
     get openDeliveryPR() { return openDeliveryPR; },
     get openDeliveryDiff() { return openDeliveryDiff; },
     get openFile() { return openFile; },
+    get abortFileLoad() { return abortFileLoad; },
+    get abortWideFileLoad() { return abortWideFileLoad; },
+    get startWideFileLoad() { return startWideFileLoad; },
+    get clearWideFileLoad() { return clearWideFileLoad; },
   };
 
   let fileUrl = "", wideFileUrl = "", fileSeq = 0, wideSeq = 0;
   let fvCur = null, rvCur = null, fileImageZoom = null;
+  let fileAbort = null, wideAbort = null;
+  function abortFileLoad() {
+    fileAbort?.abort();
+    fileAbort = null;
+  }
+  function abortWideFileLoad() {
+    wideAbort?.abort();
+    wideAbort = null;
+  }
+  function startWideFileLoad() {
+    abortWideFileLoad();
+    return wideAbort = new AbortController();
+  }
+  function clearWideFileLoad(ctl) {
+    if (wideAbort === ctl) wideAbort = null;
+  }
   const FILE_DL_MAX = 100 * (1 << 20), FILE_COPY_MAX = 20 * (1 << 20);
   function relativeFilePath(source, path) {
     const parts = source.split("/");
@@ -204,6 +224,7 @@ collieApp.register(function* (shared) {
   }
   async function openDeliveryPR(task, pr, fromHistory = false) {
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
+    abortFileLoad();
     fileImageZoom = null;
     shared.quoteSelection.clear();
     (0, shared.closeFeedbackMenu)();
@@ -232,6 +253,7 @@ collieApp.register(function* (shared) {
   }
   async function openDeliveryDiff(task, change, fromHistory = false) {
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
+    if (typeof abortFileLoad === "function") abortFileLoad();
     fileImageZoom = null;
     shared.quoteSelection.clear();
     (0, shared.closeFeedbackMenu)();
@@ -300,6 +322,7 @@ collieApp.register(function* (shared) {
     const sameMachine = machine !== undefined;
     if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
+    abortFileLoad();
     fileImageZoom = null;
     shared.quoteSelection.clear();
     fvCur = null;
@@ -328,15 +351,18 @@ collieApp.register(function* (shared) {
     }
     const fixed = !fallback && (sameMachine || (isHTML && initMachine != null));
     const tries = fixed ? [initMachine] : (0, shared.fileTries)(fallback ? initMachine : undefined);
+    const ctl = fileAbort = new AbortController();
     let f = null;
     try {
-      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0, reader: true, cacheReader: true, searchOffline: !fixed });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0, reader: true, cacheReader: true, searchOffline: !fixed, signal: ctl.signal });
     } catch (e) {
-      if (seq !== fileSeq) return;
+      if (seq !== fileSeq || ctl.signal.aborted) return;
       syncFileBar("fv", {});
       if (directory) (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
       else body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
       return;
+    } finally {
+      if (fileAbort === ctl) fileAbort = null;
     }
     if (seq !== fileSeq) return;
     if (!f && directory) {

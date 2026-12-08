@@ -255,3 +255,133 @@ func TestSuperUpdateTimerAPI(t *testing.T) {
 		t.Fatalf("missing id status=%d, want 404", w.Code)
 	}
 }
+
+func TestSuperUpdateTimerPartialFieldsAndTimezone(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	s := &Server{sup: sp}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/super/timers", s.superAddTimer)
+	mux.HandleFunc("POST /api/super/timers/{id}", s.superUpdateTimer)
+
+	call := func(path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(body)
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	// Text-only partial update must preserve spec, sub-minute NextRun, ext thread and target.
+	sh := time.FixedZone("CST", 8*3600)
+	exactRun := time.Date(2099, 12, 8, 13, 19, 49, 0, sh)
+	sp.mu.Lock()
+	inTimer := &Timer{
+		ID:      sp.st.nextID("m"),
+		Spec:    "in 30m",
+		Thread:  "ext:larkx:oc_old",
+		Target:  "worker-a",
+		Text:    "initial reminder",
+		NextRun: exactRun,
+		Enabled: true,
+		Owner:   "you",
+	}
+	sp.st.Timers = append(sp.st.Timers, inTimer)
+	sp.mu.Unlock()
+
+	w := call("/api/super/timers/"+inTimer.ID, map[string]any{
+		"text": "updated reminder only",
+	})
+	if w.Code != 200 {
+		t.Fatalf("partial text update status=%d body=%s", w.Code, w.Body.String())
+	}
+	var textOnly Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &textOnly); err != nil {
+		t.Fatalf("decode textOnly: %v", err)
+	}
+	if textOnly.Spec != "in 30m" || !textOnly.NextRun.Equal(exactRun) || textOnly.Thread != "ext:larkx:oc_old" ||
+		textOnly.Target != "worker-a" || textOnly.Text != "updated reminder only" || !textOnly.Enabled {
+		t.Fatalf("partial text update altered unrelated fields: %+v", textOnly)
+	}
+
+	// Explicitly clearing thread resets to chat:main without disturbing spec/NextRun/text/target.
+	w = call("/api/super/timers/"+inTimer.ID, map[string]any{
+		"thread": "",
+	})
+	if w.Code != 200 {
+		t.Fatalf("thread reset status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resetThread Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &resetThread); err != nil {
+		t.Fatalf("decode resetThread: %v", err)
+	}
+	if resetThread.Thread != mainThread || resetThread.Spec != "in 30m" || !resetThread.NextRun.Equal(exactRun) ||
+		resetThread.Text != "updated reminder only" || resetThread.Target != "worker-a" {
+		t.Fatalf("thread reset altered other fields: %+v", resetThread)
+	}
+
+	// Creating an 'at' timer with explicit timezone parses in that timezone instead of hub local time.
+	w = call("/api/super/timers", map[string]any{
+		"spec":      "at 2099-12-10 15:30",
+		"text":      "cross-tz once",
+		"timezone":  "-05:00",
+		"tz_offset": -300,
+	})
+	if w.Code != 200 {
+		t.Fatalf("create cross-tz status=%d body=%s", w.Code, w.Body.String())
+	}
+	var crossTZ Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &crossTZ); err != nil {
+		t.Fatalf("decode crossTZ: %v", err)
+	}
+	wantEST := time.Date(2099, 12, 10, 15, 30, 0, 0, time.FixedZone("UTC-05:00", -5*3600))
+	if !crossTZ.NextRun.Equal(wantEST) {
+		t.Fatalf("cross-tz NextRun=%v, want %v", crossTZ.NextRun, wantEST)
+	}
+
+	// Updating with the same wall-clock string in a different timezone updates NextRun to the new instant.
+	w = call("/api/super/timers/"+crossTZ.ID, map[string]any{
+		"spec":      "at 2099-12-10 15:30",
+		"timezone":  "+08:00",
+		"tz_offset": 480,
+	})
+	if w.Code != 200 {
+		t.Fatalf("update cross-tz status=%d body=%s", w.Code, w.Body.String())
+	}
+	var movedTZ Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &movedTZ); err != nil {
+		t.Fatalf("decode movedTZ: %v", err)
+	}
+	wantCST := time.Date(2099, 12, 10, 15, 30, 0, 0, sh)
+	if !movedTZ.NextRun.Equal(wantCST) || movedTZ.Text != "cross-tz once" {
+		t.Fatalf("timezone shift update got %+v, want NextRun=%v", movedTZ, wantCST)
+	}
+
+	// Fallback to tz_offset when IANA zone is unavailable, and reject invalid timezone/offset.
+	w = call("/api/super/timers", map[string]any{
+		"spec":      "daily 09:00",
+		"text":      "offset fallback",
+		"timezone":  "Missing/Zone",
+		"tz_offset": -300,
+	})
+	if w.Code != 200 {
+		t.Fatalf("tz_offset fallback status=%d body=%s", w.Code, w.Body.String())
+	}
+	var fallbackTimer Timer
+	if err := json.Unmarshal(w.Body.Bytes(), &fallbackTimer); err != nil {
+		t.Fatalf("decode fallbackTimer: %v", err)
+	}
+	if _, off := fallbackTimer.NextRun.Zone(); off != -5*3600 {
+		t.Fatalf("fallback offset=%d, want %d", off, -5*3600)
+	}
+
+	if w := call("/api/super/timers", map[string]any{"spec": "at 2099-12-10 15:30", "text": "x", "timezone": "Invalid/Zone"}); w.Code != 400 {
+		t.Fatalf("invalid timezone status=%d, want 400", w.Code)
+	}
+	if w := call("/api/super/timers/"+crossTZ.ID, map[string]any{"spec": "at 2099-12-10 15:30", "tz_offset": 9999}); w.Code != 400 {
+		t.Fatalf("invalid tz_offset status=%d, want 400", w.Code)
+	}
+	if w := call("/api/super/timers/"+crossTZ.ID, map[string]any{"text": "   "}); w.Code != 400 {
+		t.Fatalf("blank partial text status=%d, want 400", w.Code)
+	}
+}

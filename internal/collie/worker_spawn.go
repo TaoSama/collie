@@ -438,6 +438,15 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	return w, started, nil
 }
 
+func isBlockedReport(text string) bool {
+	s := strings.TrimSpace(text)
+	if len(s) < len("BLOCKED:") || !strings.EqualFold(s[:len("BLOCKED")], "BLOCKED") {
+		return false
+	}
+	rest := strings.TrimLeft(s[len("BLOCKED"):], " \t")
+	return strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：")
+}
+
 func (sp *Super) Report(ctx context.Context, name, text string) error {
 	return sp.report(ctx, name, text, "")
 }
@@ -467,7 +476,11 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 	updated.clearResume()
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
 	t.LarkRequestTrigger, t.LarkReplyRun = w.LarkRequestTrigger, run
-	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: "done"}
+	tone := "done"
+	if isBlockedReport(text) {
+		tone = "blocked"
+	}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: tone}
 	if err := sp.commitTriggerLocked(t, th, e, &updated); err != nil {
 		return err
 	}

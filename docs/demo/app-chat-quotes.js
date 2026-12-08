@@ -201,6 +201,7 @@ collieApp.register(function* (shared) {
       shared.toast(ok ? (globalThis.CollieI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.CollieI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
       return;
     }
+    if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) shared.optCompose.unlink("quote");
     const draft = form._selectDraft();
     if (draft.loading) await draft.loading;
     if (form._selectDraft() !== draft || form.closest("[hidden]")) return;

@@ -10,7 +10,6 @@ import io.github.taosama.collie.data.HubApi
 import io.github.taosama.collie.data.HubCredentials
 import io.github.taosama.collie.data.HubHttpException
 import io.github.taosama.collie.data.activeBlocked
-import io.github.taosama.collie.data.observeStateDialogs
 import io.github.taosama.collie.notification.LiveNotifications
 import io.github.taosama.collie.ui.Routes
 import io.github.taosama.collie.widget.updateMailboxWidgets
@@ -273,21 +272,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         if (paired.value !== session) return@withLock false
         val changes = payloads.filterKeys { session.versions.accepts(it, version) }
         if (changes.isEmpty()) return@withLock false
-        val at = Instant.now()
-        val feeds = session.snapshot.feeds.toMutableMap()
-        changes.forEach { (feed, payload) ->
-            val value = if (feed == Feed.SUPER) discardSettled(payload, session.settled) else payload
-            feeds[feed] = Sample(value, at)
-        }
-        val receivedGoodState = changes[Feed.STATE]?.takeIf { it.optBoolean("ok") }
-        val previousGoodState = session.snapshot.goodState
-        val stateToObserve = receivedGoodState ?: previousGoodState?.takeIf { Feed.ASKS in changes }
-        val newGoodState = stateToObserve?.let { observeStateDialogs(it, previousGoodState, changes[Feed.ASKS], at) }
-        save(session, CachedSnapshot(
-            feeds,
-            newGoodState ?: previousGoodState,
-            if (receivedGoodState != null) at else session.snapshot.goodStateAt,
-        ))
+        save(session, session.snapshot.applyChanges(changes, session.settled, Instant.now()))
         val status = if (Feed.SUPER in changes || changes[Feed.STATE]?.optBoolean("ok") == true) {
             SyncStatus.SYNCED
         } else state.value.status

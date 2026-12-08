@@ -59,11 +59,6 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .tp-followup { color: var(--t-secondary); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 .tp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .tp-actions .tp-chip { padding: 2px 10px; }
-.tp-item[data-task] .tp-actions {
-  padding-top: 5px;
-  margin-top: 3px;
-  border-top: var(--bw) solid color-mix(in srgb, var(--line) 70%, transparent);
-}
 .tp-item[data-task] .tp-actions :is(.tp-mem, .tp-chip) { line-height: 1.45; }
 .tp-mem {
   position: relative; flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 100%;

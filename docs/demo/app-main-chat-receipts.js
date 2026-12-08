@@ -47,6 +47,7 @@ collieApp.register(function* (shared) {
     try { input.setSelectionRange?.(end, end); } catch {}
   };
   const setReply = (e) => {
+    if (e && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) shared.optCompose.unlink("quote");
     const draft = superDraft();
     draft.reply = e ? {
       entry: e.id || e.entry || "",
@@ -59,6 +60,7 @@ collieApp.register(function* (shared) {
     if (e) focusComposerInput((0, shared.$)("#super-input"));
   };
   const setComposerReply = (formSel, boxSel, inputSel, q) => {
+    if (q && formSel === "#run-composer" && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("run")) shared.optCompose.unlink("quote");
     const draft = (0, shared.$)(formSel)._selectDraft();
     draft.reply = q ? { entry: q.entry || "", who: q.who || (globalThis.CollieI18n?.t("chat.otherParty") ?? "对方"), text: q.text } : null;
     drawDraftQuote((0, shared.$)(boxSel), draft);

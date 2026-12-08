@@ -11,21 +11,26 @@ import (
 // The rollout's window already reflects Codex's model selection, config
 // overrides, and headroom. The compaction limit is a separate budget.
 func (s *Server) codexCompactWindow(cwd, model string, window int, launch *procLaunch) int {
-	if window <= 0 || launch == nil {
+	if window <= 0 {
 		return 0
 	}
-	home := cmp.Or(launch.env["HOME"], s.home)
-	root := cmp.Or(launch.env["CODEX_HOME"], filepath.Join(home, ".codex"))
+	var args []string
+	var env map[string]string
+	if launch != nil {
+		args, env = launch.args, launch.env
+	}
+	home := cmp.Or(env["HOME"], s.home)
+	root := s.launchConfigRoot("codex", env)
 	settings := readCodexConfig(filepath.Join(root, "config.toml"))
-	profile := cmp.Or(flagValue(launch.args, "-p", "--profile"), settings.value("", "profile"))
+	profile := cmp.Or(flagValue(args, "-p", "--profile"), settings.value("", "profile"))
 	overrides := map[string]string{}
-	for i, arg := range launch.args {
+	for i, arg := range args {
 		flag, value, inline := strings.Cut(arg, "=")
 		if flag != "-c" && flag != "--config" {
 			continue
 		}
-		if !inline && i+1 < len(launch.args) {
-			value = launch.args[i+1]
+		if !inline && i+1 < len(args) {
+			value = args[i+1]
 		}
 		if key, raw, ok := strings.Cut(value, "="); ok {
 			overrides[strings.TrimSpace(key)] = tomlString(raw)

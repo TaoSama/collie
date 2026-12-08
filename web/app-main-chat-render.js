@@ -6,7 +6,7 @@ collieApp.register(function* (shared) {
     get syncCrewStripVisibility() { return syncCrewStripVisibility; },
   };
 
-  function replyOptsIn(allEntries, optWrite = null) {
+  function replyOptsIn(allEntries, optWrite = null, optDraftOf = null) {
     const DELEGATE_LABEL = globalThis.CollieI18n?.t("chat.delegate") ?? "交给 Collie";
     const DELEGATE_OPT_DUP_RE = /(?:交给\s*collie|就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\b(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))\b)/i;
     const normalizeOpt = (raw) => String(raw || "")
@@ -16,6 +16,10 @@ collieApp.register(function* (shared) {
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
+    const clipDraft = (s, max = 16) => {
+      const clean = String(s || "").replace(/\s+/g, " ").trim();
+      return clean.length > max ? clean.slice(0, max) + "…" : clean;
+    };
     const PAW_SVG = '<svg class="reply-delegate-paw" viewBox="0 0 24 24" aria-hidden="true"><g transform="rotate(-16 12 12)"><ellipse cx="4.1" cy="11.5" rx="2.1" ry="2.55" transform="rotate(-16 4.1 11.5)"/><ellipse cx="8.7" cy="6.2" rx="2.1" ry="2.65" transform="rotate(-6 8.7 6.2)"/><ellipse cx="15.3" cy="6.2" rx="2.1" ry="2.65" transform="rotate(6 15.3 6.2)"/><ellipse cx="19.9" cy="11.5" rx="2.1" ry="2.55" transform="rotate(16 19.9 11.5)"/><path d="M12 11.5c2.6 0 5.3 2.4 5.6 5.1.25 2.1-1.25 3.6-3.4 3.6h-4.4c-2.15 0-3.65-1.5-3.4-3.6.3-2.7 3-5.1 5.6-5.1Z"/></g></svg>';
     const PEN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>';
     const pendById = new Map((0, shared.activePending)().map((p) => [p.id, p]));
@@ -31,15 +35,16 @@ collieApp.register(function* (shared) {
         if (!entryPending(idx, e.id, opts)) return "";
         const requireChoice = e.tone === "leader-decision" || !!pendById.get(e.id)?.require_choice;
         const open = !requireChoice && optWrite?.entry === e.id && optWrite?.scope === scope;
-        const writeBtn = requireChoice ? "" : `<button type="button" class="reply-opt-write" data-opt-write="${(0, shared.esc)(e.id)}" aria-expanded="${open}">${PEN_SVG}<span>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.writeOwn") ?? "自己写")}</span></button>`;
+        const savedDraft = !open && !requireChoice && typeof optDraftOf === "function" ? String(optDraftOf(e.id) || "").trim() : "";
+        const writeOwn = (0, shared.esc)(globalThis.CollieI18n?.t("chat.writeOwn") ?? "自己写");
+        const writeBody = savedDraft
+          ? `<span class="draft-dot" aria-hidden="true"></span><span>${writeOwn}</span><span class="draft-preview">· ${(0, shared.esc)(clipDraft(savedDraft))}</span>`
+          : `<span>${writeOwn}</span>`;
+        const writeBtn = requireChoice ? "" : `<button type="button" class="reply-opt-write${savedDraft ? " has-draft" : ""}" data-opt-write="${(0, shared.esc)(e.id)}" aria-expanded="${open}">${PEN_SVG}${writeBody}</button>`;
         const delegateBtn = requireChoice || opts.length < 2 || opts.some((o) => DELEGATE_OPT_DUP_RE.test(normalizeOpt(o))) ? ""
           : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1">${PAW_SVG}<span>${(0, shared.esc)(DELEGATE_LABEL)}</span></button>`;
-        let out = `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
+        return `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
           `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}</div>`;
-        if (open) {
-          out += `<div class="reply-write" data-entry="${(0, shared.esc)(e.id)}"><textarea rows="2" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("chat.writePlaceholder") ?? "回复这条…")}" aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("chat.writeOwn") ?? "自己写")}"></textarea><div class="rw-bar"><button type="button" class="btn small ghost" data-opt-cancel>${(0, shared.esc)(globalThis.CollieI18n?.t("common.cancel") ?? "取消")}</button><button type="button" class="btn small primary" data-opt-send disabled>${(0, shared.esc)(globalThis.CollieI18n?.t("common.send") ?? "发送")}</button></div></div>`;
-        }
-        return out;
       }
       if (e.check && entryPending(idx, e.id, opts)) {
         return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.ack") ?? "已看")}</button></div>`;
@@ -233,7 +238,7 @@ collieApp.register(function* (shared) {
       if (shared.superJumpBack?.anchorId) shared.runs.folded.delete(shared.superJumpBack.anchorId);
       if (shared.jumpPinId) shared.runs.folded.delete(shared.jumpPinId);
       const pinIds = new Set((0, shared.activePinned)().map((p) => p.id));
-      const replyOpts = replyOptsIn(allEntries, shared.optWrite);
+      const replyOpts = replyOptsIn(allEntries, shared.optWrite, typeof shared.optCompose !== "undefined" ? shared.optCompose?.draftOf : null);
       const workerLinks = (0, shared.chatWorkerLinks)();
       shared.drawn = { allEntries, pinIds, replyOpts, workerLinks };
       const quote = (e) => {
@@ -439,6 +444,7 @@ collieApp.register(function* (shared) {
     });
     addEventListener("resize", shared.updateSuperJump);
     (0, shared.$)("#super-jump")?.addEventListener("click", async () => {
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
       if (!sc || shared.superJumping) return;
       const backTop = (0, shared.superJumpBackTop)(sc);
       const stage = (0, shared.superJumpStage)(sc, backTop);

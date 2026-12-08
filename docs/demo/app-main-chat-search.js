@@ -2,11 +2,14 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get hideSearchPanel() { return hideSearchPanel; },
+    get suspendSuperSearch() { return suspendSuperSearch; },
+    get restoreSuperSearch() { return restoreSuperSearch; },
   };
 
   // ───────────────────────────── Collie conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
   let searchQuery = "", searchHits = [], searchIdx = -1, searchSettled = false;
+  let suspendSearchFn = null, restoreSearchFn = null;
   {
     const btn = (0, shared.$)("#super-search-btn"), wrap = (0, shared.$)("#super-search"), input = (0, shared.$)("#super-search-input");
     const clearBtn = (0, shared.$)("#super-search-clear"), closeBtn = (0, shared.$)("#super-search-close");
@@ -143,6 +146,7 @@ collieApp.register(function* (shared) {
     };
     const cancelSearch = () => {
       clearTimeout(searchTimer);
+      searchTimer = 0;
       searchAbort?.abort();
       searchAbort = null;
       return ++searchSeq;
@@ -187,6 +191,9 @@ collieApp.register(function* (shared) {
     };
     const openSuperSearch = (selectExisting = false) => {
       if (!wrap || !input || !btn) return;
+      if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
+        shared.optCompose.unlink("search", { restoreSearch: false });
+      }
       const wasHidden = wrap.hidden;
       wrap.hidden = false;
       btn.classList.add("on");
@@ -194,6 +201,23 @@ collieApp.register(function* (shared) {
       if (document.activeElement === input) restoreSearch();
       else input.focus({ preventScroll: true });
       if (selectExisting && !wasHidden && input.value) input.select();
+    };
+    suspendSearchFn = () => {
+      if (!wrap || wrap.hidden || !btn) return null;
+      const snap = { wasOpen: true, panelWasOpen: !panel?.hidden || !!searchTimer || !!searchAbort };
+      cancelSearch();
+      window.__collieHideSearchPanel();
+      wrap.hidden = true;
+      btn.classList.remove("on");
+      btn.setAttribute("aria-expanded", "false");
+      return snap;
+    };
+    restoreSearchFn = (snap) => {
+      if (!snap?.wasOpen || !wrap || !btn || shared.view !== "collie") return;
+      wrap.hidden = false;
+      btn.classList.add("on");
+      btn.setAttribute("aria-expanded", "true");
+      if (snap.panelWasOpen && input?.value?.trim()) restoreSearch();
     };
     const closeSuperSearch = (refocus = false) => {
       if (!wrap || !input || !btn) return;
@@ -243,7 +267,7 @@ collieApp.register(function* (shared) {
         renderSearchResults("", [], 0, false);
         return;
       }
-      searchTimer = setTimeout(() => runSuperSearch(raw), 180);
+      searchTimer = setTimeout(() => { searchTimer = 0; runSuperSearch(raw); }, 180);
     };
     input?.addEventListener("input", onSearchInput);
     input?.addEventListener("compositionend", onSearchInput);
@@ -292,6 +316,7 @@ collieApp.register(function* (shared) {
     document.addEventListener("mousedown", (e) => {
       if (!wrap || wrap.hidden) return;
       if (wrap.contains(e.target) || btn?.contains(e.target)) return;
+      if (e.target?.closest?.("#super-thread [data-opt-write]")) return;
       if (!input.value.trim()) closeSuperSearch(false);
       else {
         cancelSearch();
@@ -306,7 +331,7 @@ collieApp.register(function* (shared) {
         return;
       }
       if (e.key === "Escape" && wrap && !wrap.hidden && !(0, shared.composing)(e)) {
-        if (shared.pickOpen || shared.pendingOpen || !(0, shared.$)("#file-view")?.hidden) return;
+        if ((typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) || shared.pickOpen || shared.pendingOpen || !(0, shared.$)("#file-view")?.hidden) return;
         e.preventDefault();
         closeSuperSearch(true);
       }
@@ -314,6 +339,12 @@ collieApp.register(function* (shared) {
   }
   function hideSearchPanel() {
     window.__collieHideSearchPanel?.();
+  }
+  function suspendSuperSearch() {
+    return suspendSearchFn ? suspendSearchFn() : null;
+  }
+  function restoreSuperSearch(snap) {
+    restoreSearchFn?.(snap);
   }
 
 });

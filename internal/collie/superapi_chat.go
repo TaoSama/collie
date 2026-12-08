@@ -326,16 +326,18 @@ func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "id is required"})
 		return
 	}
-	sp := s.sup
-	sp.mu.Lock()
-	e, _ := sp.entryLocked(id)
-	if e != nil && e.Tone == "leader-decision" {
-		sp.mu.Unlock()
+	s.sup.mu.Lock()
+	if e, _ := s.sup.entryLocked(id); e != nil && e.Tone == "leader-decision" {
+		s.sup.mu.Unlock()
 		leaderHTTPError(w, http.StatusConflict, "请从卡片上选择一项")
 		return
 	}
-	sp.mu.Unlock()
-	sp.Dismiss(id)
+	err := s.sup.dismissLocked(id)
+	s.sup.mu.Unlock()
+	if err != nil {
+		queuedWriteError(w, err)
+		return
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

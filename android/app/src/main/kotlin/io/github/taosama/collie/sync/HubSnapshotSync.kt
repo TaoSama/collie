@@ -106,7 +106,7 @@ internal fun projectPayload(feed: Feed, payload: JSONObject): JSONObject {
     }
 }
 
-internal fun CachedSnapshot.project(): Dashboard {
+internal fun CachedSnapshot.project(now: Instant = Instant.now()): Dashboard {
     fun data(feed: Feed) = feeds[feed]?.payload
     fun at(feed: Feed) = feeds[feed]?.receivedAt
     fun objects(feed: Feed): Map<String, JSONObject> {
@@ -130,5 +130,5 @@ internal fun CachedSnapshot.project(): Dashboard {
         completedFetchedAt = at(Feed.COMPLETED),
         timersFetchedAt = at(Feed.TIMERS),
         asksFetchedAt = at(Feed.ASKS),
-    ).project()
+    ).project(now)
 }

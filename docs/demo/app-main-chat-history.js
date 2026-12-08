@@ -85,14 +85,17 @@ collieApp.register(function* (shared) {
   // A worker's comings and goings: its spawn line shows where it stands, and
   // a dialog waiting on the human shows as a card below. Reports and errors stay.
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
-  const workerChatter = (e) => e.ref && e.ref !== shared.ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
+  const workerChatter = (e) => e.ref && e.ref !== shared.ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && !e.text?.startsWith(e.ref + " 回报：") && CHATTER.test(e.text);
   let quietChatReveal = "";
   // These are the routine, unlinked notices emitted by report, dream and
-  // handover. Linked history entries and failures stay in the conversation.
+  // handover. Linked history entries, blocked reports and failures stay visible.
   const routineMaintenance = /^Collie (?:睡一会儿，回顾最近的对话|醒了[。，]|的上下文用了 \d+%，正在把要记住的事写进记忆|正在写入记忆，交接后|换了一个新会话，记忆已交接|正在换新会话，已同步原有记忆)/;
+  const blockedReportPrefix = /^\s*BLOCKED[ \t]*[:：]/i;
   function quietChatEvent(e) {
     if (e.role !== "event") return false;
-    if (e.tone === "done" && e.ref && e.text?.startsWith(e.ref + " 回报：")) return true;
+    if (e.tone === "done" && e.ref && e.text?.startsWith(e.ref + " 回报：")) {
+      return !blockedReportPrefix.test(e.text.slice(e.ref.length + " 回报：".length));
+    }
     return e.tone === "info" && !e.ref && routineMaintenance.test(e.text);
   }
   // Messages waiting for Collie itself (an older hub only counts them all).
@@ -197,7 +200,8 @@ collieApp.register(function* (shared) {
   function updateSuperJump() {
     const btn = (0, shared.$)("#super-jump"), sc = (0, shared.$)("#super-thread")?.parentElement;
     if (!btn || !sc) return;
-    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    const pad = (typeof shared.optCompose !== "undefined" && shared.optCompose?.collapsePad?.()) || 0;
+    const dist = (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight;
     const backTop = superJumpBackTop(sc);
     const stage = superJumping?.stage || superJumpStage(sc, backTop);
     const unread = shared.superRead.unread;
@@ -209,7 +213,8 @@ collieApp.register(function* (shared) {
     const badge = (0, shared.$)("#super-unread-count");
     badge.hidden = !unread;
     badge.textContent = unread > 99 ? "99+" : String(unread);
-    const show = shared.view === "collie" && !pendingOpen &&
+    const linked = typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
+    const show = shared.view === "collie" && !pendingOpen && !linked &&
       (superJumping || unread > 0 || stage === "return" || shared.readingHistory || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
     if (btn.hidden === !show) return;
     const hadFocus = !show && document.activeElement === btn;
@@ -218,7 +223,8 @@ collieApp.register(function* (shared) {
   }
 
   function superAtBottom(sc = (0, shared.viewScroller)("collie")) {
-    return !shared.readingHistory && !!sc?.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 4;
+    const pad = (typeof shared.optCompose !== "undefined" && shared.optCompose?.collapsePad?.()) || 0;
+    return !shared.readingHistory && !!sc?.clientHeight && (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight <= 4;
   }
   function markSuperRead() {
     const latest = shared.superRead.read?.latest;
@@ -360,6 +366,14 @@ collieApp.register(function* (shared) {
   function renderPendingBar() {
     const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if (!wrap) return;
+    if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
+      pendingOpen = false;
+      wrap.hidden = true;
+      wrap.classList.remove("open");
+      if (listEl) listEl.hidden = true;
+      updateSuperJump();
+      return;
+    }
     const pend = activePending(), pinsAll = activePinned();
     const pendIds = new Set(pend.map((p) => p.id));
     const pinIds = new Set(pinsAll.map((p) => p.id));
@@ -466,11 +480,13 @@ collieApp.register(function* (shared) {
   async function dismissPending(id) {
     if (!id || dismissedLocal.has(id)) return;
     dismissedLocal.add(id);
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.unlinkIfEntry?.(id, "dismiss");
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
     (0, shared.renderSide)();
     if (shared.view === "collie") (0, shared.renderSuper)();
     try {
       await (0, shared.api)("/api/super/dismiss", { body: { id } });
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
     } catch (err) {
       dismissedLocal.delete(id);
       (0, shared.renderSide)();

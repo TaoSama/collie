@@ -108,6 +108,7 @@ collieApp.register(function* (shared) {
     if (!openRun(r, "", true)) clearRunStep();
   }
   function closeRun() {
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
     if (borrower?.isOpen()) borrower.close(); // leaving the chat, or making room: the reader goes too
     if (!shared.runOpen) return;
     shared.runOpen = null;
@@ -159,7 +160,7 @@ collieApp.register(function* (shared) {
     if (e.key !== "Escape" || !(shared.runOpen || borrower?.isOpen()) || (0, shared.composing)(e) || (0, shared.$)("#app").classList.contains("has-file")) return;
     const taskPopoverOpen = !shared.taskPanel.hidden && !shared.taskDock.pinned;
     const topicListOnTop = !(typeof matchMedia === "function" && matchMedia("(max-width: 1000px)").matches) && !!document.querySelector("#ptx-bar:not([hidden]) .ptx-bar-panel");
-    if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus.openId || topicListOnTop || document.querySelector("dialog[open]")) return;
+    if ((typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("run")) || shared.pendingOpen || taskPopoverOpen || shared.hdrStatus.openId || topicListOnTop || document.querySelector("dialog[open]")) return;
     e.preventDefault?.();
     dismissRun();
   });

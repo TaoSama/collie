@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -86,17 +85,10 @@ func (s *Server) paneContext(ctx context.Context, kind, session, pane, cwd strin
 	if launch != nil {
 		env = launch.env
 	}
-	home := cmp.Or(env["HOME"], s.home)
-	var root, path string
-	switch kind {
-	case "claude":
-		root = cmp.Or(env["CLAUDE_CONFIG_DIR"], filepath.Join(home, ".claude"))
-	case "codex":
-		root = cmp.Or(env["CODEX_HOME"], filepath.Join(home, ".codex"))
-	case "agy":
-		if session == "" && pane != "" {
-			path, _ = s.agyPaneSession(ctx, pane, cwd, "", "")
-		}
+	root := s.launchConfigRoot(kind, env)
+	var path string
+	if kind == "agy" && session == "" && pane != "" {
+		path, _ = s.agyPaneSession(ctx, pane, cwd, "", "")
 	}
 	if session != "" {
 		path = s.sessionLog(kind, root, session)

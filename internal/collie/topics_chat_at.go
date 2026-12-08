@@ -188,17 +188,37 @@ func (sp *Super) pendingClosesTopicLocked(targetID, topic string, now time.Time)
 		}
 	}
 	foundTarget := false
-	for _, p := range sp.pendingLocked(now) {
-		if p.ID == targetID {
+	seen := map[string]bool{}
+	for i, e := range sp.st.Entries {
+		if !sp.waitsLocked(i, now) {
+			continue
+		}
+		seen[e.ID] = true
+		if e.ID == targetID {
 			foundTarget = true
 			continue
 		}
-		e := sp.memEntryLocked(p.ID)
-		if e == nil {
-			e = sp.heldEntryLocked(p.ID)
-		}
-		if e != nil && !e.Removed && isMainThread(e.Thread) && e.Topic == topic {
+		if !e.Removed && isMainThread(e.Thread) && e.Topic == topic {
 			return false
+		}
+	}
+	if len(sp.st.Held) > 0 {
+		quoted := sp.quotesLocked()
+		for _, id := range sp.st.Held {
+			if seen[id] {
+				continue
+			}
+			e := sp.peekHeldEntryLocked(id)
+			if e == nil || !sp.heldWaitsLocked(e, now, quoted) {
+				continue
+			}
+			if e.ID == targetID {
+				foundTarget = true
+				continue
+			}
+			if !e.Removed && isMainThread(e.Thread) && e.Topic == topic {
+				return false
+			}
 		}
 	}
 	return foundTarget
@@ -219,7 +239,7 @@ func (sp *Super) topicDoneTransitionLocked(e *Entry, w *Worker) (doneTopic strin
 	}
 	prompt := sp.memEntryLocked(e.Re.Entry)
 	if prompt == nil {
-		prompt = sp.heldEntryLocked(e.Re.Entry)
+		prompt = sp.peekHeldEntryLocked(e.Re.Entry)
 	}
 	if prompt == nil || prompt.Removed || prompt.Topic == "" || !isMainThread(prompt.Thread) {
 		return "", time.Time{}, false, ""
@@ -284,7 +304,7 @@ func (sp *Super) dismissClosesTopicLocked(id string, now time.Time) (string, boo
 	}
 	prompt := sp.memEntryLocked(id)
 	if prompt == nil {
-		prompt = sp.heldEntryLocked(id)
+		prompt = sp.peekHeldEntryLocked(id)
 	}
 	if prompt == nil || prompt.Removed || prompt.Topic == "" || !isMainThread(prompt.Thread) {
 		return "", false

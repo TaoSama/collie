@@ -49,13 +49,13 @@ var (
 		`\bunexpected status\s+([45]\d{2})\b|` +
 		`\bhttp(?:/\d(?:\.\d)?)?(?:\s+error)?[\s:]+(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
 		`\bstatus(?:\s+code)?[\s:=]+(?:([45]\d{2})\b|\(([45]\d{2})\))|` +
-		`^(429)$` +
+		`^[■⚠⎿●⏺∷\s]*(401|403|429)$` +
 		`)`)
 
 	// Tier 1b: generic CLI error prefixes followed directly by a bare or
 	// parenthesized status code (e.g. "API Error: 413", "API Error:(413)",
-	// "API Error: 505 HTTP Version Not Supported").
-	routerPrefixHTTPStatusRe = regexp.MustCompile(`(?i)\b(?:api error|send message error)\s*[:：]\s*(?:([45]\d{2})\b|\(([45]\d{2})\))`)
+	// "Error: 403", "API Error: 505 HTTP Version Not Supported").
+	routerPrefixHTTPStatusRe = regexp.MustCompile(`(?i)(?:\b(?:api error|send message error)|^[■⚠⎿●⏺∷✗✘\s]*error)\s*[:：]\s*(?:([45]\d{2})\b|\(([45]\d{2})\))`)
 
 	// Tier 2a: explicitly scoped parenthesized request/error statuses
 	// (e.g. "Request rejected (413)").
@@ -104,7 +104,7 @@ var (
 	routerAuthErrRe = regexp.MustCompile(`(?i)(` +
 		`invalid api key|no api key|missing api key|api key is invalid|credentials or api key are invalid|` +
 		`(?:please\s+)?(?:run|type|use)\s+/login\b|log ?in again\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|` +
-		`not logged in|not signed in|not authenticated|authentication (?:required|failed|timed?\s*out)|` +
+		`not logged in|not signed in|not authenticated|authentication(?:_error| (?:required|failed|timed?\s*out))|` +
 		`\bunauthori[sz]ed\b|\bunauthenticated\b|\bforbidden\b|\bpermission[_\s]+denied\b|` +
 		`token(?:\s+has)?\s+expired|auth_unavailable|\breauth\b|` +
 		`credit\s+balance|out\s+of\s+credits?|insufficient\s+(?:balance|credits?)|` +
@@ -114,7 +114,7 @@ var (
 	routerPermanentErrRe = regexp.MustCompile(`(?i)(` +
 		`invalid api key|no api key|missing api key|api key is invalid|credentials or api key are invalid|` +
 		`(?:please\s+)?(?:run|type|use)\s+/login\b|log ?in again\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|` +
-		`not logged in|not signed in|not authenticated|authentication (?:required|failed|timed?\s*out)|` +
+		`not logged in|not signed in|not authenticated|authentication(?:_error| (?:required|failed|timed?\s*out))|` +
 		`\bunauthori[sz]ed\b|\bunauthenticated\b|\bforbidden\b|\bpermission[_\s]+denied\b|` +
 		`token(?:\s+has)?\s+expired|auth_unavailable|\breauth\b|` +
 		`credit\s+balance|out\s+of\s+credits?|insufficient\s+(?:balance|credits?)|` +
@@ -122,7 +122,7 @@ var (
 		`invalid_request_error|failed_precondition|` +
 		`context\s+length\s+exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|request\s+too\s+large|` +
 		`executable\s+file\s+not\s+found|command\s+not\s+found|failed\s+to\s+initialize\s+session\s+services|` +
-		`登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|未登录|请重新登录|凭[据证]失效|鉴权失败|认证失败|账号被禁用|账号异常|触发风控|内容审核|模型不可用|不支持的模型|上下文超限` +
+		`登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|未登录|请重新登录|凭[据证]失效|鉴权失败|认证失败|账号被禁用|账号异常|触发风控|内容审核|模型不可用|不支持的模型|上下文超限|不允许切换账号` +
 		`)`)
 
 	routerServerBackoffErrRe = regexp.MustCompile(`(?i)(` +

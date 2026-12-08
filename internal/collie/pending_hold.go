@@ -37,11 +37,15 @@ func askExpired(e *Entry, now time.Time) bool {
 
 // waitsLocked: the message at Entries[i] asks and is still unsettled.
 func (sp *Super) waitsLocked(i int, now time.Time) bool {
+	return sp.waitsWithDismissedLocked(i, now, sp.st.Dismissed)
+}
+
+func (sp *Super) waitsWithDismissedLocked(i int, now time.Time, dismissed map[string]bool) bool {
 	e := sp.st.Entries[i]
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)
 	}
-	if !askEntry(e) || sp.st.Dismissed[e.ID] || askExpired(e, now) {
+	if !askEntry(e) || dismissed[e.ID] || askExpired(e, now) {
 		return false
 	}
 	task := sp.taskForDecisionLocked(e.ID)
@@ -50,10 +54,14 @@ func (sp *Super) waitsLocked(i int, now time.Time) bool {
 
 // heldWaitsLocked applies the same reply rules to messages held outside the live window.
 func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string][]*Entry) bool {
+	return sp.heldWaitsWithDismissedLocked(e, now, quoted, sp.st.Dismissed)
+}
+
+func (sp *Super) heldWaitsWithDismissedLocked(e *Entry, now time.Time, quoted map[string][]*Entry, dismissed map[string]bool) bool {
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)
 	}
-	return !sp.st.Dismissed[e.ID] && !askExpired(e, now) && decisionReply(e, quoted[e.ID]) == nil &&
+	return !dismissed[e.ID] && !askExpired(e, now) && decisionReply(e, quoted[e.ID]) == nil &&
 		!sp.taskForDecisionLocked(e.ID).settledDecision(e.ID)
 }
 
@@ -86,32 +94,50 @@ func (sp *Super) heldEntryLocked(id string) *Entry {
 	return e
 }
 
+func (sp *Super) peekHeldEntryLocked(id string) *Entry {
+	if e, ok := sp.heldCache[id]; ok {
+		return e
+	}
+	e, _ := sp.entryLocked(id)
+	if !askEntry(e) {
+		return nil
+	}
+	return e
+}
+
 func (sp *Super) heldLocked(id string) bool {
 	return slices.Contains(sp.st.Held, id)
+}
+
+// nextHeldLocked computes the next Held slice and dropped IDs for a candidate
+// dismissed map without mutating in-memory state.
+func (sp *Super) nextHeldLocked(now time.Time, dismissed map[string]bool, lookup func(string) *Entry) (keep, drop []string) {
+	seen, quoted := map[string]bool{}, sp.quotesLocked()
+	for _, id := range sp.st.Held {
+		if e := lookup(id); e != nil && !seen[id] && sp.heldWaitsWithDismissedLocked(e, now, quoted, dismissed) {
+			keep, seen[id] = append(keep, id), true
+		} else {
+			drop = append(drop, id)
+		}
+	}
+	for i := 0; i < len(sp.st.Entries)-keepEntries; i++ {
+		if e := sp.st.Entries[i]; sp.waitsWithDismissedLocked(i, now, dismissed) && !seen[e.ID] {
+			keep, seen[e.ID] = append(keep, e.ID), true
+		}
+	}
+	if n := len(keep); n > maxHeld {
+		drop = append(drop, keep[:n-maxHeld]...)
+		keep = keep[n-maxHeld:]
+	}
+	return keep, drop
 }
 
 // holdPendingLocked runs before the entries are trimmed: the messages about
 // to go that still wait are held, and held ones answered since are let go.
 func (sp *Super) holdPendingLocked(now time.Time) {
-	var keep []string
-	seen, quoted := map[string]bool{}, sp.quotesLocked()
-	for _, id := range sp.st.Held {
-		if e := sp.heldEntryLocked(id); e != nil && !seen[id] && sp.heldWaitsLocked(e, now, quoted) {
-			keep, seen[id] = append(keep, id), true
-		} else {
-			delete(sp.heldCache, id)
-		}
-	}
-	for i := 0; i < len(sp.st.Entries)-keepEntries; i++ {
-		if e := sp.st.Entries[i]; sp.waitsLocked(i, now) && !seen[e.ID] {
-			keep, seen[e.ID] = append(keep, e.ID), true
-		}
-	}
-	if n := len(keep); n > maxHeld {
-		for _, id := range keep[:n-maxHeld] {
-			delete(sp.heldCache, id)
-		}
-		keep = keep[n-maxHeld:]
+	keep, drop := sp.nextHeldLocked(now, sp.st.Dismissed, sp.heldEntryLocked)
+	for _, id := range drop {
+		delete(sp.heldCache, id)
 	}
 	if !slices.Equal(keep, sp.st.Held) {
 		sp.st.Held = keep

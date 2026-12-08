@@ -1,9 +1,12 @@
 package io.github.taosama.collie.sync
 
+import io.github.taosama.collie.data.observeStateDialogs
+import io.github.taosama.collie.data.observeSuperWorkers
 import io.github.taosama.collie.notification.decisionHeadline
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 
 internal class CheckInFlight {
     private val ids = mutableSetOf<String>()
@@ -20,6 +23,34 @@ internal fun discardSettled(payload: JSONObject, ids: Set<String>): JSONObject {
         if (item.optString("id") !in ids) remaining.put(item)
     }
     return JSONObject(payload.toString()).put("pending", remaining)
+}
+
+internal fun CachedSnapshot.applyChanges(
+    changes: Map<Feed, JSONObject>,
+    settled: Set<String>,
+    at: Instant,
+): CachedSnapshot {
+    val nextFeeds = feeds.toMutableMap()
+    val previousSuper = feeds[Feed.SUPER]
+    changes.forEach { (feed, payload) ->
+        val value = if (feed == Feed.SUPER) {
+            observeSuperWorkers(discardSettled(payload, settled), previousSuper?.payload, at, previousSuper?.receivedAt)
+        } else {
+            payload
+        }
+        nextFeeds[feed] = Sample(value, at)
+    }
+    val receivedGoodState = changes[Feed.STATE]?.takeIf { it.optBoolean("ok") }
+    val newGoodStateAt = if (receivedGoodState != null) at else goodStateAt
+    val stateToObserve = receivedGoodState ?: goodState?.takeIf { Feed.ASKS in changes || Feed.SUPER in changes }
+    val superSample = nextFeeds[Feed.SUPER]
+    val newGoodState = stateToObserve?.let {
+        observeStateDialogs(
+            it, goodState, changes[Feed.ASKS], at,
+            superSample?.payload, superSample?.receivedAt, newGoodStateAt,
+        )
+    }
+    return CachedSnapshot(nextFeeds, newGoodState ?: goodState, newGoodStateAt)
 }
 
 internal fun CompanionRuntime.decisionTitle(scope: String, id: String): String? =

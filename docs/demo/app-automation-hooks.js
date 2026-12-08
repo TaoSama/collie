@@ -37,6 +37,10 @@ collieApp.register(function* (shared) {
     return {
       editId: form.dataset.editId || "",
       editThread: form.dataset.editThread || "",
+      editText: form.dataset.editText ?? "",
+      editTarget: form.dataset.editTarget ?? "",
+      editChannel: form.dataset.editChannel ?? "",
+      editSchedule: form.dataset.editSchedule,
       preservedSpec: form.dataset.preservedSpec || "",
       scheduleTouched: form.dataset.scheduleTouched || "",
       mode: form.dataset.mode || "weekdays",
@@ -80,6 +84,10 @@ collieApp.register(function* (shared) {
       shared.timerEditing = snap.editId;
       form.dataset.editId = snap.editId;
       form.dataset.editThread = snap.editThread;
+      form.dataset.editText = snap.editText;
+      form.dataset.editTarget = snap.editTarget;
+      form.dataset.editChannel = snap.editChannel;
+      if (snap.editSchedule !== undefined) form.dataset.editSchedule = snap.editSchedule;
       if (snap.preservedSpec) form.dataset.preservedSpec = snap.preservedSpec;
       if (snap.scheduleTouched) form.dataset.scheduleTouched = snap.scheduleTouched;
       const head = form.closest?.(".card")?.querySelector?.(".card-h");

@@ -46,6 +46,19 @@ func (h *Herdr) agentsListedDetailed(ctx context.Context, only ...string) ([]Age
 	return r.Agents, answered, timedOut, sampledAt, err
 }
 
+// AgentsSnapshot is Agents plus each answering machine's snapshot version.
+func (h *Herdr) AgentsSnapshot(ctx context.Context, only ...string) ([]Agent, map[string]listVersion, error) {
+	raw, _, _, _, sampleVer, _, err := h.fanOutSnapshot(ctx, "agent.list", only...)
+	if err != nil {
+		return nil, nil, err
+	}
+	var r struct {
+		Agents []Agent `json:"agents"`
+	}
+	err = json.Unmarshal(raw, &r)
+	return r.Agents, sampleVer, err
+}
+
 // WorkspacesListed is Workspaces with the machines that answered.
 func (h *Herdr) WorkspacesListed(ctx context.Context, only ...string) ([]Workspace, map[string]bool, error) {
 	raw, answered, err := h.fanOutFrom(ctx, "workspace.list", only...)
@@ -140,6 +153,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 			}
 			// A node's own lists already carry the corrected statuses.
 			raw, sampledAt, seq, fresh := json.RawMessage(nil), time.Time{}, uint64(0), false
+			var liveSub uint64
 			if cachedLists(ctx) {
 				raw, sampledAt, seq, fresh = mc.snap.getWithMeta(method)
 			}
@@ -185,7 +199,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 						seq = nodeSeq
 						nodeFixed = true
 						if nodeSeq > 0 {
-							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, cachedLists(ctx)); superseded {
+							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, raw, sampledAt, cachedLists(ctx)); superseded {
 								if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
 									items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
 								}
@@ -197,6 +211,8 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 				if !usedNodeList {
 					if method == "pane.list" {
 						seq = mc.snap.beginLivePaneList()
+					} else if method == "agent.list" {
+						seq, liveSub = mc.snap.beginLiveAgentList()
 					}
 					sampledAt = time.Now()
 					if raw, err = mc.conn.call(ctx, method, nil); err != nil {
@@ -224,7 +240,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 						if nodeSeq > 0 {
 							mc.snap.abortLivePaneList(seq)
 							seq = nodeSeq
-							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, cachedLists(ctx)); superseded {
+							if newer, newerAt, newerSeq, superseded := mc.snap.reconcileLiveNodeSeq(nodeSeq, method, nil, sampledAt, cachedLists(ctx)); superseded {
 								if newerItems, derr := decodeListItems(newer, key, method); derr == nil {
 									items, sampledAt, seq, fresh = newerItems, newerAt, newerSeq, true
 								}
@@ -252,7 +268,11 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 					}
 				}
 			}
-			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: listVersion{Epoch: mc.epoch, Seq: seq}}
+			var ver listVersion
+			if seq > 0 || liveSub > 0 {
+				ver = listVersion{Epoch: mc.epoch, Seq: seq, Live: liveSub}
+			}
+			ch <- res{id: m.ID, items: items, sampledAt: sampledAt, ver: ver}
 		}(m)
 	}
 	merged := []json.RawMessage{}

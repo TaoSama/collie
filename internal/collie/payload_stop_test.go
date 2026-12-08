@@ -168,14 +168,14 @@ func TestTransientStopsStillRetry(t *testing.T) {
 
 	t.Run("400 context length exceeded is not misclassified as 413", func(t *testing.T) {
 		const line = "API Error: 400 context length exceeded"
-		if classifyStop(line) == stopPayload {
-			t.Fatalf("context length exceeded misclassified as stopPayload")
+		if got := classifyStop(line); got != stopHandOff {
+			t.Fatalf("classifyStop(%q) = %d, want stopHandOff (%d)", line, got, stopHandOff)
 		}
 		sp, w := resumeTestSuper()
 		now := time.Now()
 		sp.workerStoppedLocked(w, line, "", now)
-		if w.Resumed != 1 || !w.ResumeAt.Equal(now.Add(routerRetryWait[0])) || len(routerHeard(sp)) != 0 {
-			t.Fatalf("worker recovery = %s, at %v, attempts %d", w.recovery(), w.ResumeAt, w.Resumed)
+		if w.Resumed != 0 || !w.ResumeAt.IsZero() || w.recovery() != "error" || len(routerHeard(sp)) != 1 || strings.Contains(chatEvents(sp), "413") {
+			t.Fatalf("worker recovery = %s, at %v, attempts %d, heard %q", w.recovery(), w.ResumeAt, w.Resumed, routerHeard(sp))
 		}
 		f := newFakeHerdr(t)
 		sp = newRouterTestSuper(t, f)
