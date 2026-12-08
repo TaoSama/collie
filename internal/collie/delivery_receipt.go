@@ -171,6 +171,7 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
 			row.Receipt = sp.receiptViewLocked(t, machines)
 		}
+		sp.hydrateFailedItemsLocked(row, ids, stored, machines)
 		if hideFailedRouterSendEntry(row, row.Receipt, visibleSummaries) {
 			continue
 		}
@@ -221,8 +222,9 @@ func (sp *Super) recoverReceiptLaunches() {
 
 func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 	var body struct {
-		Action string   `json:"action"`
-		IDs    []string `json:"ids"`
+		Action    string   `json:"action"`
+		IDs       []string `json:"ids"`
+		TriggerID string   `json:"trigger_id,omitempty"`
 	}
 	if !decode(w, req, &body) {
 		return
@@ -238,6 +240,17 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 		if e == nil || e.Thread != mainThread || e.TriggerID == "" {
 			continue
 		}
+		if len(body.IDs) == 1 && (body.Action == "retry" || body.Action == "resend") && len(e.FailedItems) > 0 {
+			view, handled, err := sp.retrySummaryItemLocked(e, strings.TrimPrefix(strings.TrimSpace(body.TriggerID), "#"), body.Action, machines)
+			if handled {
+				if err != nil {
+					writeJSON(w, 409, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, 200, map[string]any{"receipts": []*deliveryReceipt{view}})
+				return
+			}
+		}
 		t, err := sp.deliveryTriggerLocked(e.TriggerID)
 		if err != nil {
 			queuedWriteError(w, err)
@@ -251,8 +264,8 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 		case body.Action == "cancel" && r.State == "offline",
 			body.Action == "delete" && r.State == "failed":
 			remove = append(remove, t)
-		case len(body.IDs) == 1 && r.Retry && (body.Action == "retry" && r.State == "failed" ||
-			body.Action == "resend" && r.State == "unknown"):
+		case len(body.IDs) == 1 && canReceiptAction(body.Action, r):
+			summaryID := t.Receipt.SummaryEntryID
 			err := sp.retryReceiptLocked(e, t, r)
 			if err != nil {
 				writeJSON(w, 409, map[string]string{"error": err.Error()})
@@ -263,6 +276,9 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 			if err != nil {
 				queuedWriteError(w, err)
 				return
+			}
+			if summaryID != "" {
+				sp.updateSummaryAfterItemRetryLocked(summaryID, t.ID, current.ID, r.Target)
 			}
 			writeJSON(w, 200, map[string]any{"receipts": []*deliveryReceipt{sp.receiptViewLocked(current, machines)}})
 			return

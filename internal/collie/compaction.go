@@ -11,10 +11,12 @@ import (
 const compacting = "compacting"
 
 var (
-	claudeCompactLine = regexp.MustCompile(`^[*✻✽✶✳✢·]\s+Compacting (?:conversation|context)(?:…|\.\.\.)?(?:\s+\(.*)?$`)
-	codexCompactLine  = regexp.MustCompile(`^[•◦]\s+Compacting context(?:…|\.\.\.)?(?:\s+\(.*)?$`)
-	agyCompactLine    = regexp.MustCompile(`^[\x{2800}-\x{28ff}]\s+Compacting conversation(?:…|\.\.\.)?(?:\s+\(.*)?$`)
-	agyWorkingSpinner = regexp.MustCompile(`^[\x{2800}-\x{28ff}]\s+\S`)
+	claudeCompactLine      = regexp.MustCompile(`^[*✻✽✶✳✢·]\s+Compacting (?:conversation|context)(?:…|\.\.\.)?(?:\s+\(.*)?$`)
+	codexCompactLine       = regexp.MustCompile(`^[•◦]\s+Compacting context(?:…|\.\.\.)?(?:\s+\(.*)?$`)
+	agyCompactLine         = regexp.MustCompile(`^[\x{2800}-\x{28ff}]\s+Compacting conversation(?:…|\.\.\.)?(?:\s+\(.*)?$`)
+	agyWorkingSpinner      = regexp.MustCompile(`^[\x{2800}-\x{28ff}]\s+\S`)
+	activeEscCancelHint    = regexp.MustCompile(`(?i)[(（][^()（）]*\besc to cancel\b[^()（）]*[)）]`)
+	activeEscInterruptHint = regexp.MustCompile(`(?i)[(（][^()（）]*\besc to interrupt\b[^()（）]*[)）]`)
 )
 
 func canCompact(kind, status string) bool {
@@ -76,6 +78,7 @@ func screenWorking(kind, screen string) bool {
 	if bottom == len(lines) {
 		belowStart = box + 1
 	}
+	agyIdleFooter := false
 	for i := belowStart; i < len(lines); i++ {
 		low := strings.ToLower(strings.TrimSpace(lines[i]))
 		if low == "" {
@@ -86,6 +89,9 @@ func screenWorking(kind, screen string) bool {
 			if strings.Contains(low, "esc to cancel") || strings.HasPrefix(low, agyQueueFooter) {
 				return true
 			}
+			if strings.Contains(low, "? for shortcuts") {
+				agyIdleFooter = true
+			}
 		case "claude":
 			if strings.Contains(low, "esc to interrupt") || claudeQueueFooterLine(lines[i]) {
 				return true
@@ -95,6 +101,9 @@ func screenWorking(kind, screen string) bool {
 				return true
 			}
 		}
+	}
+	if k == "agy" && agyIdleFooter {
+		return false
 	}
 	const limit = 8
 	for i, seen := top-1, 0; i >= 0 && seen < limit; i-- {
@@ -108,15 +117,15 @@ func screenWorking(kind, screen string) bool {
 			if seen == 1 && isAgySendingLine(line) {
 				return true
 			}
-			if agyWorkingSpinner.MatchString(line) && liveHint.MatchString(line) {
+			if agyWorkingSpinner.MatchString(line) && activeEscCancelHint.MatchString(line) {
 				return true
 			}
 		case "claude":
-			if liveSpinner.MatchString(line) && liveHint.MatchString(line) {
+			if liveSpinner.MatchString(line) && activeEscInterruptHint.MatchString(line) {
 				return true
 			}
 		case "codex":
-			if (strings.HasPrefix(line, "• ") || strings.HasPrefix(line, "◦ ")) && liveHint.MatchString(line) {
+			if (strings.HasPrefix(line, "• ") || strings.HasPrefix(line, "◦ ")) && activeEscInterruptHint.MatchString(line) {
 				return true
 			}
 		}

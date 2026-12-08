@@ -2,10 +2,8 @@ package collie
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -15,25 +13,6 @@ var routerSendRetryWaits = []time.Duration{
 	5 * time.Second,
 	15 * time.Second,
 	45 * time.Second,
-}
-
-const (
-	routerSendFailSummaryWindow   = 30 * time.Minute
-	routerSendFailSummaryMaxLines = 8
-)
-
-type routerSendFailItem struct {
-	id      string
-	preview string
-	reason  string
-	retries int
-}
-
-type routerSendFailSummary struct {
-	entryID string
-	thread  string
-	items   []routerSendFailItem
-	at      time.Time
 }
 
 func isRouterWorkerDelivery(t *Trigger, target string) bool {
@@ -119,11 +98,49 @@ func (sp *Super) holdRouterWorkerRetryLocked(target string, list []*Trigger) {
 	sp.changed()
 }
 
-// checkBeforeRetry inspects the pane and transcript before resending a
-// router→worker trigger so a delayed arrival (committed, queued, or still in
-// the input box) or unreadable evidence never triggers a duplicate paste.
-// Returns true when the retry has been settled, handled via protected Enter,
-// or deferred without calling agent.prompt.
+// claimPreRetryEnterLocked durably persists EnterSent=true on the read-back
+// record before sending Enter for a delayed draft, so subsequent reconcile
+// passes never send a second Enter for the same draft.
+func (sp *Super) claimPreRetryEnterLocked(target string, list []*Trigger, reason string) (time.Time, bool) {
+	if !slices.ContainsFunc(list, func(t *Trigger) bool {
+		return tracksDelivery(t, target) && t.Receipt.Confirmed == nil
+	}) {
+		return time.Time{}, false
+	}
+	at := sp.now()
+	submitted := at
+	until := at.Add(receiptReadBackWait)
+	ok := sp.updateDeliveryStateLocked(list, nil, nil, nil, func(t *Trigger) {
+		attempt := t.Deliveries[target]
+		if attempt.Pane == "" {
+			return
+		}
+		attempt.ReadBack = &deliveryReadBack{
+			Submitted: &submitted,
+			Until:     until,
+			Reason:    reason,
+			EnterSent: true,
+		}
+		t.Deliveries[target] = attempt
+		if tracksDelivery(t, target) {
+			r := *t.Receipt
+			r.PaneID, r.Started, r.Submitted = attempt.Pane, &attempt.At, &submitted
+			r.Machine = machineOf(attempt.Pane)
+			r.State, r.Reason, r.SummaryEntryID, r.Finished, r.Retry = "", "", "", nil, false
+			t.Receipt = &r
+		}
+	})
+	if !ok {
+		return time.Time{}, false
+	}
+	sp.changed()
+	return until, true
+}
+
+// checkBeforeRetry inspects the pane and transcript under separate budgets
+// before resending a router→worker trigger so a delayed arrival (committed,
+// queued, or still in the input box), a collapsed draft, or unreadable evidence
+// never triggers a duplicate paste.
 func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list []*Trigger) bool {
 	if len(list) == 0 {
 		return false
@@ -169,34 +186,31 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	}
 	if look.probeTyped {
 		// Original event is already sitting in the input box: never re-paste.
-		// Re-check for dialogs right before sending a protected Enter.
-		enterCtx, cancelEnter := context.WithTimeout(ctx, 2*time.Second)
-		fresh, freshScreen, ok := h.lookPrompt(enterCtx, pane, probe)
-		asking := !ok || fresh.status == "blocked" || screenAsks(freshScreen) || h.ScreenAsks(enterCtx, pane)
-		if asking || !fresh.probeTyped {
-			cancelEnter()
+		// Verify no approval dialog first, durably claim EnterSent=true, then
+		// reuse sendRecoveryEnter's post-commit fresh check before pressing Enter.
+		checkCtx, cancelCheck := context.WithTimeout(ctx, 2*time.Second)
+		asking, detOK := h.screenAsksChecked(checkCtx, pane)
+		cancelCheck()
+		if !detOK || asking {
 			sp.mu.Lock()
-			if ok && (fresh.seen > 0 || fresh.queued > 0) && fresh.typed == 0 {
-				sp.finishDeliveryLocked(target, list, false, "", deliveryReceipt{Confirmed: receiptTime()})
-			} else {
-				sp.holdRouterWorkerRetryLocked(target, list)
-			}
+			sp.holdRouterWorkerRetryLocked(target, list)
 			sp.mu.Unlock()
 			return true
 		}
-		err := h.SendKeys(enterCtx, pane, "enter")
-		cancelEnter()
 		sp.mu.Lock()
-		if err == nil && sp.deferDeliveryReadBackLocked(target, list, promptTyped.why(), receiptTime()) {
-			sp.mu.Unlock()
-			return true
+		until, claimed := sp.claimPreRetryEnterLocked(target, list, promptTyped.why())
+		if !claimed {
+			sp.holdRouterWorkerRetryLocked(target, list)
 		}
-		sp.holdRouterWorkerRetryLocked(target, list)
 		sp.mu.Unlock()
+		if claimed {
+			sp.sendRecoveryEnter(ctx, pane, kind, id, until)
+		}
 		return true
 	}
-	if look.queuedTotal > 0 {
-		// An unattributed queued entry is present and could be our earlier attempt.
+	if look.typed > 0 || look.queuedTotal > 0 {
+		// A collapsed/unattributable draft in the input box or an unattributed
+		// queued item may belong to the previous attempt: hold instead of re-pasting.
 		sp.mu.Lock()
 		sp.holdRouterWorkerRetryLocked(target, list)
 		sp.mu.Unlock()
@@ -206,7 +220,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 	// 2. Check agent transcript under its own independent budget.
 	if sp.s != nil {
 		logCtx, cancelLog := context.WithTimeout(ctx, promptLogWait)
-		_, found, _ := sp.s.promptLogged(logCtx, pane, "\n"+probe, -promptLogTail)
+		_, found, ok := sp.s.promptLogged(logCtx, pane, "\n"+probe, -promptLogTail)
 		logTimedOut := logCtx.Err() != nil
 		cancelLog()
 		if found {
@@ -215,7 +229,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 			sp.mu.Unlock()
 			return true
 		}
-		if logTimedOut {
+		if logTimedOut || !ok {
 			sp.mu.Lock()
 			sp.holdRouterWorkerRetryLocked(target, list)
 			sp.mu.Unlock()
@@ -223,162 +237,6 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		}
 	}
 	return false
-}
-
-func formatRouterSendFailSummary(target string, items []routerSendFailItem) string {
-	if len(items) == 0 {
-		return fmt.Sprintf("没能把消息送进 %s 的终端", target)
-	}
-	latest := items[len(items)-1]
-	retries := 0
-	for _, it := range items {
-		retries = max(retries, it.retries)
-	}
-	if len(items) == 1 {
-		if retries > 0 {
-			return fmt.Sprintf("没能把消息送进 %s 的终端（已自动重试 %d 次，#%s）：%s", target, retries, latest.id, latest.reason)
-		}
-		return fmt.Sprintf("没能把消息送进 %s 的终端（#%s）：%s", target, latest.id, latest.reason)
-	}
-	ids := make([]string, 0, len(items))
-	for _, it := range items {
-		ids = append(ids, "#"+it.id)
-	}
-	var b strings.Builder
-	if retries > 0 {
-		fmt.Fprintf(&b, "没能把消息送进 %s 的终端（共 %d 条，已自动重试，涵盖 %s）：%s",
-			target, len(items), strings.Join(ids, "、"), latest.reason)
-	} else {
-		fmt.Fprintf(&b, "没能把消息送进 %s 的终端（共 %d 条，涵盖 %s）：%s",
-			target, len(items), strings.Join(ids, "、"), latest.reason)
-	}
-	start := max(0, len(items)-routerSendFailSummaryMaxLines)
-	if start > 0 {
-		fmt.Fprintf(&b, "\n- …另 %d 条更早失败记录", start)
-	}
-	for _, it := range items[start:] {
-		if it.preview != "" {
-			fmt.Fprintf(&b, "\n- #%s「%s」：%s", it.id, it.preview, it.reason)
-		} else {
-			fmt.Fprintf(&b, "\n- #%s：%s", it.id, it.reason)
-		}
-	}
-	return b.String()
-}
-
-func routerSendFailItems(list []*Trigger, failure string) []routerSendFailItem {
-	reason := clip(strings.TrimSpace(failure), 160)
-	out := make([]routerSendFailItem, 0, len(list))
-	for _, t := range list {
-		out = append(out, routerSendFailItem{
-			id:      t.ID,
-			preview: clip(firstLine(t.Text), 48),
-			reason:  reason,
-			retries: t.RetryCount,
-		})
-	}
-	return out
-}
-
-func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, failure string) (summaryID string, newNotice, updateRow *Entry, commit func()) {
-	now := sp.now()
-	thread := list[0].Thread
-	added := routerSendFailItems(list, failure)
-	var latestTracked *Trigger
-	for i := len(list) - 1; i >= 0; i-- {
-		if tracksDelivery(list[i], target) {
-			latestTracked = list[i]
-			break
-		}
-	}
-	pane := ""
-	if w := sp.st.Workers[target]; w != nil && !w.Ended {
-		pane = w.PaneID
-	}
-	if pane == "" {
-		if a := list[len(list)-1].Deliveries[target]; a.Pane != "" {
-			pane = a.Pane
-		}
-	}
-
-	windowStart := max(0, len(sp.st.Entries)-superSnapshotEntries)
-	if sp.routerSendFails != nil {
-		if cur := sp.routerSendFails[target]; cur != nil && cur.thread == thread && now.Sub(cur.at) <= routerSendFailSummaryWindow {
-			if existing, idx := sp.entryLocked(cur.entryID); existing != nil && !existing.Removed && idx >= windowStart {
-				nextItems := append(slices.Clone(cur.items), added...)
-				row := *existing
-				row.Text = formatRouterSendFailSummary(target, nextItems)
-				if latestTracked != nil {
-					row.TriggerID = latestTracked.ID
-				}
-				if pane != "" {
-					row.PaneID = pane
-				}
-				return row.ID, nil, &row, func() {
-					cur.items = nextItems
-					cur.at = now
-					sp.st.Entries[idx] = &row
-				}
-			}
-		}
-	}
-	notice := &Entry{
-		ID:     sp.st.nextID("e"),
-		Role:   "event",
-		Thread: thread,
-		At:     now,
-		Ref:    target,
-		Tone:   "error",
-		PaneID: pane,
-		Text:   formatRouterSendFailSummary(target, added),
-	}
-	if latestTracked != nil {
-		notice.TriggerID = latestTracked.ID
-	}
-	return notice.ID, notice, nil, func() {
-		if sp.routerSendFails == nil {
-			sp.routerSendFails = map[string]*routerSendFailSummary{}
-		}
-		sp.routerSendFails[target] = &routerSendFailSummary{
-			entryID: notice.ID,
-			thread:  thread,
-			items:   added,
-			at:      now,
-		}
-	}
-}
-
-func (sp *Super) clearRouterSendFailSummaryLocked(target string) {
-	if sp.routerSendFails != nil {
-		delete(sp.routerSendFails, target)
-	}
-}
-
-// hideFailedRouterSendEntry hides an individual failed router→worker send row
-// only when it was explicitly linked to a failure summary that is visible in
-// the current entries window.
-func hideFailedRouterSendEntry(e *Entry, r *deliveryReceipt, visibleSummaries map[string]bool) bool {
-	return e != nil && e.Role == "event" && e.Tone == "send" &&
-		r != nil && !r.RoutedBack && (r.State == "failed" || r.State == "unknown") &&
-		r.SummaryEntryID != "" && visibleSummaries[r.SummaryEntryID]
-}
-
-// suppressFailedRouterSendLateReceipt marks a failed router→worker send row
-// removed for cached browser views only when its linked failure summary is
-// visible in the live snapshot window.
-func (sp *Super) suppressFailedRouterSendLateReceipt(t *Trigger, r *deliveryReceipt) {
-	if t == nil || t.Receipt == nil || r == nil || t.Source != "router" || t.Receipt.SummaryEntryID == "" {
-		return
-	}
-	summary, idx := sp.entryLocked(t.Receipt.SummaryEntryID)
-	windowStart := max(0, len(sp.st.Entries)-superSnapshotEntries)
-	if summary == nil || summary.Removed || idx < windowStart {
-		return
-	}
-	e, _ := sp.entryLocked(t.Receipt.EntryID)
-	if hideFailedRouterSendEntry(e, r, map[string]bool{summary.ID: true}) {
-		r.State = "removed"
-	}
 }
 
 func routerWorkerBatchHasRetry(list []*Trigger, target string) bool {

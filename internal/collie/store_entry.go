@@ -33,8 +33,18 @@ type Entry struct {
 	ClientID   string           `json:"client_id,omitempty"`
 	SilentAck  bool             `json:"silent_ack,omitempty"`
 	ClearedAck string           `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
-	Removed    bool             `json:"removed,omitempty"`
-	Receipt    *deliveryReceipt `json:"receipt,omitempty"` // populated only in the chat view
+	Removed     bool                 `json:"removed,omitempty"`
+	Receipt     *deliveryReceipt     `json:"receipt,omitempty"`      // populated only in the chat view
+	FailedItems []failedDeliveryItem `json:"failed_items,omitempty"` // per-message details & resend targets for coalesced send failures
 	// Topic files it under a topic while topics are on (topics.go).
 	Topic string `json:"topic,omitempty"`
+}
+
+type failedDeliveryItem struct {
+	EntryID   string           `json:"entry_id,omitempty"`
+	TriggerID string           `json:"trigger_id"`
+	Preview   string           `json:"preview,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
+	Retries   int              `json:"retries,omitempty"`
+	Receipt   *deliveryReceipt `json:"receipt,omitempty"`
 }

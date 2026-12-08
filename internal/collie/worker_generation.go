@@ -222,6 +222,13 @@ func cloneEntry(e *Entry) *Entry {
 		ec.Ask = &ask
 	}
 	ec.Receipt = cloneDeliveryReceipt(e.Receipt)
+	if len(e.FailedItems) > 0 {
+		ec.FailedItems = make([]failedDeliveryItem, len(e.FailedItems))
+		for i, item := range e.FailedItems {
+			item.Receipt = cloneDeliveryReceipt(item.Receipt)
+			ec.FailedItems[i] = item
+		}
+	}
 	return &ec
 }
 

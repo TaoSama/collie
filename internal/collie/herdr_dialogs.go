@@ -82,11 +82,18 @@ func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 
 // ScreenAsks reports whether a pane's screen shows a question with choices.
 func (h *Herdr) ScreenAsks(ctx context.Context, pane string) bool {
+	asking, ok := h.screenAsksChecked(ctx, pane)
+	return ok && asking
+}
+
+// screenAsksChecked distinguishes "read succeeded with no dialog" from a read
+// error so key-injection guards fail closed when detection cannot be read.
+func (h *Herdr) screenAsksChecked(ctx context.Context, pane string) (asking, ok bool) {
 	res, err := h.Read(ctx, pane, "detection", "text", 0)
 	if err != nil {
-		return false
+		return false, false
 	}
-	return screenAsks(res.Text)
+	return screenAsks(res.Text), true
 }
 
 // ReadAsk reads the screen a dialog would be on. Codex hides mid-turn questions

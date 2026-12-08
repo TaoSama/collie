@@ -110,7 +110,7 @@ func (h *Herdr) awaitReceipt(parentCtx context.Context, pane, probe string, befo
 			found, ok := h.inLog(ctx, pane, "\n"+probe, &mark)
 			if found {
 				if baseline && len(queueSendKeys(before.kind)) > 0 && (before.status == "working" || before.queuedTotal > 0) {
-					if err := h.flushQueuedPrompt(parentCtx, pane, probe, before, true); err != nil {
+					if err := h.flushQueuedPrompt(parentCtx, pane, probe, before); err != nil {
 						return err
 					}
 				}
@@ -135,7 +135,7 @@ func (h *Herdr) awaitReceipt(parentCtx context.Context, pane, probe string, befo
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
 		case echo && !now.awaitingSendError():
 			if now.queued > before.queued {
-				if err := h.flushQueuedPrompt(parentCtx, pane, probe, before, false); err != nil {
+				if err := h.flushQueuedPrompt(parentCtx, pane, probe, before); err != nil {
 					return err
 				}
 			}
@@ -159,7 +159,7 @@ func (h *Herdr) awaitReceipt(parentCtx context.Context, pane, probe string, befo
 	}
 	if echo {
 		if lastNow.queued > before.queued {
-			if err := h.flushQueuedPrompt(parentCtx, pane, probe, before, false); err != nil {
+			if err := h.flushQueuedPrompt(parentCtx, pane, probe, before); err != nil {
 				return err
 			}
 		}
@@ -169,56 +169,10 @@ func (h *Herdr) awaitReceipt(parentCtx context.Context, pane, probe string, befo
 	return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 }
 
-// flushQueuedPrompt triggers an agent's native "send immediately" shortcut only
-// after a fresh pane read re-verifies no dialog/approval appeared and the
-// queued entry is attributable to this delivery.
-func (h *Herdr) flushQueuedPrompt(ctx context.Context, pane, probe string, before promptLook, logEnqueued bool) error {
-	keys := queueSendKeys(before.kind)
-	if len(keys) == 0 {
-		return nil
-	}
-	fresh, freshScreen, ok := h.lookPrompt(ctx, pane, probe)
-	if !ok {
-		return nil
-	}
-	if keys = queueSendKeys(fresh.kind); len(keys) == 0 {
-		return nil
-	}
-	if fresh.status == "blocked" || screenAsks(freshScreen) || h.ScreenAsks(ctx, pane) {
-		return nil
-	}
-	attributable := fresh.queued > before.queued ||
-		(logEnqueued && before.queuedTotal == 0 && fresh.queuedTotal == 1)
-	if !attributable {
-		return nil
-	}
-	if err := h.SendKeys(ctx, pane, keys...); err != nil {
-		return nil
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, promptQueueFlushWait)
-	defer cancel()
-	for sleepCtx(waitCtx, promptPoll) == nil {
-		after, _, ok := h.lookPrompt(waitCtx, pane, probe)
-		if !ok {
-			continue
-		}
-		if after.rejectedAfter(before) {
-			return &HerdrError{Code: promptRejectedCode, Message: after.sendError}
-		}
-		if after.queued <= before.queued && (!logEnqueued || after.queuedTotal <= before.queuedTotal) && !after.awaitingSendError() {
-			return nil
-		}
-	}
-	return nil
-}
-
 const promptRejectedCode = "prompt_rejected"
 
 // promptConfirmWait: how long one read-back waits for the agent to show it.
 var promptConfirmWait = 4 * time.Second
-
-// promptQueueFlushWait: how long read-back waits after sending a queue-flush shortcut.
-var promptQueueFlushWait = 1500 * time.Millisecond
 
 // promptLogWait bounds one look at the agent's log, so a slow node still
 // leaves time for its screen.
@@ -357,7 +311,7 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 		if mark.ok {
 			if found, _ := h.inLog(ctx, pane, probe, &mark); found {
 				if len(queueSendKeys(before.kind)) > 0 && (before.status == "working" || before.queuedTotal > 0) {
-					if err := h.flushQueuedPrompt(ctx, pane, probe, before, true); err != nil {
+					if err := h.flushQueuedPrompt(ctx, pane, probe, before); err != nil {
 						var he *HerdrError
 						if errors.As(err, &he) && he.Code == promptRejectedCode {
 							last.sendError = he.Message
@@ -376,7 +330,7 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 			}
 			if accepted && !now.awaitingSendError() {
 				if now.typed == 0 && now.queued > before.queued {
-					if err := h.flushQueuedPrompt(ctx, pane, probe, before, false); err != nil {
+					if err := h.flushQueuedPrompt(ctx, pane, probe, before); err != nil {
 						var he *HerdrError
 						if errors.As(err, &he) && he.Code == promptRejectedCode {
 							last.sendError = he.Message
@@ -393,7 +347,7 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 	}
 	if accepted {
 		if last.typed == 0 && last.queued > before.queued {
-			if err := h.flushQueuedPrompt(ctx, pane, probe, before, false); err != nil {
+			if err := h.flushQueuedPrompt(ctx, pane, probe, before); err != nil {
 				var he *HerdrError
 				if errors.As(err, &he) && he.Code == promptRejectedCode {
 					last.sendError = he.Message
@@ -471,80 +425,4 @@ func screenPrompt(screen, probe, kind string) promptLook {
 		l.typed = min(l.typed, 1)
 	}
 	return l
-}
-
-// promptProbe is a few words of text as an agent draws them back: the start
-// of a line, short enough not to wrap. The first line not already on screen
-// is taken, so a header every message has ("[collie] 1 new event") doesn't
-// make an old message look like the new one.
-func promptProbe(text, screen string) string {
-	first := ""
-	for _, s := range strings.Split(text, "\n") {
-		if s = strings.TrimSpace(s); s == "" {
-			continue
-		}
-		if r := []rune(s); len(r) > promptProbeRunes {
-			s = string(r[:promptProbeRunes])
-		}
-		if first == "" {
-			first = s
-		}
-		if strings.HasPrefix(s, "[collie] ") {
-			continue
-		}
-		if !strings.Contains(screen, s) {
-			return s
-		}
-	}
-	return first
-}
-
-// submit hands text to herdr. herdr 0.8 refuses agent.prompt while it still
-// marks the agent launch_pending, which can stick for good; once herdr
-// reports the agent idle the terminal is ready, so paste into the pane and
-// press enter instead.
-func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
-	err := h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
-	var he *HerdrError
-	if err == nil || !errors.As(err, &he) || (he.Code != "agent_not_found" && he.Code != "agent_not_ready") {
-		return err
-	}
-	if pane == "" {
-		if pane = h.paneOfName(ctx, target); pane == "" {
-			return err
-		}
-	}
-	var info struct {
-		Agent struct {
-			Status string `json:"agent_status"`
-		} `json:"agent"`
-	}
-	if h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil {
-		return err
-	}
-	switch info.Agent.Status {
-	case "idle", "done":
-	case "working", "blocked":
-		return &HerdrError{Code: "agent_blocked", Message: "agent is " + info.Agent.Status}
-	default:
-		return err // still starting: let the caller retry
-	}
-	// herdr 0.8 also says "idle" while a dialog (folder trust, a permission
-	// question) is up; pasting there would answer it. Look first.
-	if h.ScreenAsks(ctx, pane) {
-		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
-	}
-	return h.paste(ctx, pane, text)
-}
-
-// paste types text into a pane as one bracketed paste, which keeps
-// multi-line text one message, and presses enter.
-func (h *Herdr) paste(ctx context.Context, pane, text string) error {
-	if err := h.SendText(ctx, pane, "\x1b[200~"+text+"\x1b[201~"); err != nil {
-		return err
-	}
-	if err := sleepCtx(ctx, 300*time.Millisecond); err != nil {
-		return err
-	}
-	return h.SendKeys(ctx, pane, "enter")
 }
