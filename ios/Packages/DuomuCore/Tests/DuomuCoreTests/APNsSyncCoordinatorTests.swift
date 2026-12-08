@@ -13,14 +13,20 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         private var currentConcurrentCalls: Int = 0
         private let delayNanoseconds: UInt64
         private let gateUnregister: Bool
+        private let rejectTokenlessClearWith400: Bool
         private var unregisterEnteredContinuation: CheckedContinuation<Void, Never>?
         private var unregisterReleaseContinuation: CheckedContinuation<Void, Never>?
         private var hasEnteredUnregister: Bool = false
         private var isUnregisterReleased: Bool = false
 
-        init(delayNanoseconds: UInt64 = 0, gateUnregister: Bool = false) {
+        init(
+            delayNanoseconds: UInt64 = 0,
+            gateUnregister: Bool = false,
+            rejectTokenlessClearWith400: Bool = false
+        ) {
             self.delayNanoseconds = delayNanoseconds
             self.gateUnregister = gateUnregister
+            self.rejectTokenlessClearWith400 = rejectTokenlessClearWith400
         }
 
         func waitUntilUnregisterEntered() async {
@@ -54,6 +60,9 @@ final class APNsSyncCoordinatorTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: delayNanoseconds)
             }
             events.append(.register(payload))
+            if rejectTokenlessClearWith400 && !payload.hasAnyToken && payload.clearActivityUpdate {
+                throw HubClientError.httpStatus(400)
+            }
         }
 
         func unregisterAPNs(_ credentials: HubCredentials, deviceToken: String?) async throws {
@@ -200,17 +209,15 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         XCTAssertNil(finalState.activityUpdateTokenHex)
     }
 
-    /// P1-2 regression A: after an app restart where no prior update token exists in memory,
-    /// confirming zero active Live Activities must send `clear_activity_update=true` to Hub,
-    /// then reset the flag once acknowledged.
+    /// P1-2 (r2) regression: after an app restart with push-to-start token present,
+    /// confirming zero active Live Activities sends `clear_activity_update=true` once and resets.
     func testMarkNoActiveActivityAfterRestartSendsClearActivityUpdateWithoutPriorLocalToken() async {
         let transport = RecordingTransport()
         let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
         await coordinator.activateSession(1)
         _ = await coordinator.updatePushToStartToken("aabbccddeeff0011")
 
-        // Cold restart: no local activityUpdateTokenHex was ever recorded in this process.
-        await coordinator.markNoActiveLiveActivity()
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
 
         _ = await coordinator.sync(
             sessionID: 1,
@@ -237,43 +244,127 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         XCTAssertFalse(second.clearActivityUpdate, "Flag should reset once Hub acknowledged clear")
     }
 
-    /// P1-2 regression B: if terminal activity state arrives before any token callback,
-    /// `clear_activity_update=true` must remain armed until the first token arrives and syncs.
-    func testTerminalStateBeforeTokenArrivalKeepsClearArmedUntilTokenSyncs() async {
+    /// P1-1 (r3) regression A: cold start with ZERO local tokens ever delivered still sends
+    /// `clear_activity_update=true` using the authenticated paired device session.
+    func testColdStartWithZeroLocalTokensSendsClearActivityUpdateViaAuthenticatedSession() async {
         let transport = RecordingTransport()
         let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
         await coordinator.activateSession(1)
 
-        await coordinator.markNoActiveLiveActivity()
-        // First sync has no tokens yet -> must not drop the armed clear flag.
+        // No deviceToken, no pushToStartToken, no activityUpdateToken in this process.
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
         _ = await coordinator.sync(
             sessionID: 1,
             credentials: creds,
             transport: transport,
-            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
-            force: false
-        )
-        let beforeTokenEvents = await transport.events
-        XCTAssertTrue(beforeTokenEvents.isEmpty)
-
-        _ = await coordinator.updateDeviceToken("0011223344556677")
-        _ = await coordinator.sync(
-            sessionID: 1,
-            credentials: creds,
-            transport: transport,
-            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            preferences: .init(alertsEnabled: false, liveActivityEnabled: true, privacyLockscreen: true),
             force: false
         )
 
         let events = await transport.events
         XCTAssertEqual(events.count, 1)
         guard case .register(let payload) = events[0] else {
-            return XCTFail("Expected registerAPNs once device token arrived")
+            return XCTFail("Expected tokenless registerAPNs with clear_activity_update=true")
         }
         XCTAssertTrue(payload.clearActivityUpdate)
+        XCTAssertFalse(payload.hasAnyToken)
     }
 
-    /// P1-3 regression: a late token callback captured for the old session while `unregisterAPNs`
+    /// P1-1 (r3) regression B: when Hub returns HTTP 400 because the cleared stale update token
+    /// was the only remaining token on Hub, coordinator falls back to `/api/push/apns/unregister`
+    /// so no stale update token remains registered.
+    func testColdStartTokenlessClearFallsBackToUnregisterOnHub400() async {
+        let transport = RecordingTransport(rejectTokenlessClearWith400: true)
+        let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
+        await coordinator.activateSession(1)
+
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
+        let state = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: false, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+
+        let events = await transport.events
+        XCTAssertEqual(events.count, 2)
+        guard case .register(let attempt) = events[0] else {
+            return XCTFail("Expected initial tokenless clear attempt")
+        }
+        XCTAssertTrue(attempt.clearActivityUpdate)
+        XCTAssertEqual(events[1], .unregister(nil), "Must fall back to unregister when Hub rejects empty token set")
+        XCTAssertEqual(state.status, .idle)
+    }
+
+    /// P2-1 (r3) regression: repeated idle `markNoActiveLiveActivity` calls in the same session
+    /// after clear has been acknowledged must NOT re-arm `clear_activity_update=true` and reset Hub backoff,
+    /// until a real Live Activity runs and subsequently ends.
+    func testRepeatedNoActiveActivityConfirmationInSameSessionDoesNotResendClearActivityUpdate() async {
+        let transport = RecordingTransport()
+        let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
+        await coordinator.activateSession(1)
+        _ = await coordinator.updateDeviceToken("0011223344556677")
+
+        // 1. Initial launch confirmation sends clear_activity_update=true.
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
+        _ = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+
+        // 2. Normal forced sync records clear_activity_update=false.
+        _ = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: true
+        )
+
+        // 3. Repeated idle foreground poll calls markNoActiveLiveActivity again -> must NOT resend clear=true!
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
+        _ = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+
+        let eventsAfterIdlePoll = await transport.events
+        XCTAssertEqual(eventsAfterIdlePoll.count, 2, "Repeated idle confirmation must not emit extra registerAPNs")
+
+        // 4. A new Live Activity starts, reports update token, and later ends -> clear_activity_update=true IS sent again.
+        _ = await coordinator.updateActivityUpdateToken("feedface12345678", activityId: "act-2")
+        _ = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+        await coordinator.markNoActiveLiveActivity(forSessionID: 1)
+        _ = await coordinator.sync(
+            sessionID: 1,
+            credentials: creds,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: false
+        )
+
+        let allEvents = await transport.events
+        XCTAssertEqual(allEvents.count, 4)
+        guard case .register(let finalClear) = allEvents[3] else {
+            return XCTFail("Expected clear_activity_update=true after real activity ended")
+        }
+        XCTAssertTrue(finalClear.clearActivityUpdate)
+    }
+
+    /// P1-3 (r2) regression: a late token callback captured for the old session while `unregisterAPNs`
     /// is suspended in flight must be rejected and never register the old session after unregister.
     func testLateOldSessionTokenCallbackDuringSuspendedUnregisterIsDropped() async {
         let transport = RecordingTransport(gateUnregister: true)
@@ -295,7 +386,6 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         }
         await transport.waitUntilUnregisterEntered()
 
-        // Inject a late token callback captured for old session 1 while unregisterAPNs is suspended.
         _ = await coordinator.updatePushToStartToken("5555666677778888")
         let lateSyncTask = Task {
             await coordinator.sync(
@@ -316,5 +406,124 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(events.count, 2, "Late session-1 sync must be dropped; only initial register + unregister allowed")
         XCTAssertEqual(events.last, .unregister("1111222233334444"))
         XCTAssertEqual(lateState.status, .idle)
+    }
+
+    /// P1-2 (r3) regression: while Hub A's unpair `revokeDevice` is suspended in flight,
+    /// user pairs Hub B and starts Hub B's Live Activity; when Hub A's revoke resumes and finishes,
+    /// Hub B's Live Activity, session generation, and APNs registration must remain completely untouched.
+    func testDelayedOldHubUnpairRevokeNeverEndsNewlyPairedHubLiveActivity() async {
+        actor LiveActivityRegistry {
+            var activeIDs: Set<String> = ["act-hub-a"]
+            var endedBatches: [Set<String>] = []
+
+            func end(ids: Set<String>) {
+                endedBatches.append(ids)
+                activeIDs.subtract(ids)
+            }
+
+            func start(_ id: String) {
+                activeIDs.insert(id)
+            }
+        }
+
+        actor SessionGenBox {
+            var value: Int = 2
+            func set(_ v: Int) { value = v }
+        }
+
+        actor RevokeGate {
+            private var entered = false
+            private var released = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+
+            func enterAndWait() async {
+                entered = true
+                enterCont?.resume()
+                enterCont = nil
+                if !released {
+                    await withCheckedContinuation { cont in
+                        releaseCont = cont
+                    }
+                }
+            }
+
+            func waitUntilEntered() async {
+                if entered { return }
+                await withCheckedContinuation { cont in
+                    enterCont = cont
+                }
+            }
+
+            func release() {
+                released = true
+                releaseCont?.resume()
+                releaseCont = nil
+            }
+        }
+
+        let hubA = HubCredentials(origin: "https://hub-a.example.com", deviceId: "dev-a", token: "tok-a-12345678", deviceName: "iPhone")
+        let hubB = HubCredentials(origin: "https://hub-b.example.com", deviceId: "dev-b", token: "tok-b-12345678", deviceName: "iPhone")
+        let transport = RecordingTransport()
+        let coordinator = APNsSyncCoordinator(bundleId: "site.taoai.duomu", environment: .sandbox)
+        let registry = LiveActivityRegistry()
+        let genBox = SessionGenBox()
+        let revokeGate = RevokeGate()
+
+        await coordinator.activateSession(1)
+        _ = await coordinator.updateDeviceToken("aaaa1111bbbb2222")
+
+        let plan = ScopedUnpairPlan(
+            oldSessionID: 1,
+            unpairGeneration: 2,
+            oldCredentials: hubA,
+            wasDemoMode: false,
+            oldActivityIDs: ["act-hub-a"]
+        )
+
+        let unpairTask = Task {
+            await plan.executeAsyncCleanup(
+                endScopedActivities: { ids in
+                    await registry.end(ids: ids)
+                },
+                unregisterAPNs: { sid, creds in
+                    _ = await coordinator.unregisterAndEndSession(sessionID: sid, credentials: creds, transport: transport)
+                },
+                revokeDevice: { _ in
+                    await revokeGate.enterAndWait()
+                },
+                currentGeneration: {
+                    await genBox.value
+                }
+            )
+        }
+
+        // Wait until Hub A's revokeDevice network request is suspended in flight.
+        await revokeGate.waitUntilEntered()
+
+        // While Hub A revoke is hanging, user pairs Hub B (session 3) and starts Hub B's Live Activity.
+        await genBox.set(3)
+        await coordinator.activateSession(3)
+        await registry.start("act-hub-b")
+        _ = await coordinator.updateActivityUpdateToken("bbbb3333cccc4444", activityId: "act-hub-b")
+        _ = await coordinator.sync(
+            sessionID: 3,
+            credentials: hubB,
+            transport: transport,
+            preferences: .init(alertsEnabled: true, liveActivityEnabled: true, privacyLockscreen: true),
+            force: true
+        )
+
+        // Now Hub A's revokeDevice finishes.
+        await revokeGate.release()
+        let stillUnpaired = await unpairTask.value
+
+        XCTAssertFalse(stillUnpaired, "Old unpair must recognize generation advanced to Hub B and suppress stale UI")
+        let remainingActivities = await registry.activeIDs
+        XCTAssertEqual(remainingActivities, ["act-hub-b"], "Hub A unpair must end act-hub-a only and leave act-hub-b alive")
+
+        let finalAPNsState = await coordinator.currentState()
+        XCTAssertEqual(finalAPNsState.activeActivityId, "act-hub-b")
+        XCTAssertEqual(finalAPNsState.activityUpdateTokenHex, "bbbb3333cccc4444")
     }
 }

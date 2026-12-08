@@ -67,26 +67,42 @@ public final class SharedPrivacyStore: @unchecked Sendable {
         let updatedAt: Date
     }
 
+    public typealias AtomicWriter = @Sendable (Data, URL) throws -> Void
+
     private let fileURL: URL
     private let lockURL: URL
     private let inProcessLock = NSLock()
+    private let writer: AtomicWriter
 
-    public init(appGroupID: String = DuomuRuntimeConfig.appGroupID, filename: String = "shared-privacy.json") {
+    public init(
+        appGroupID: String = DuomuRuntimeConfig.appGroupID,
+        filename: String = "shared-privacy.json",
+        writer: @escaping AtomicWriter = SharedPrivacyStore.defaultAtomicWriter
+    ) {
         let baseURL = SharedSnapshotStore.resolveContainerURL(appGroupID: appGroupID)
         self.fileURL = baseURL.appendingPathComponent(filename)
         self.lockURL = baseURL.appendingPathComponent("\(filename).lock")
+        self.writer = writer
     }
 
-    public init(fileURL: URL) {
+    public init(
+        fileURL: URL,
+        writer: @escaping AtomicWriter = SharedPrivacyStore.defaultAtomicWriter
+    ) {
         self.fileURL = fileURL
         self.lockURL = fileURL.appendingPathExtension("lock")
+        self.writer = writer
+    }
+
+    public static let defaultAtomicWriter: AtomicWriter = { data, url in
+        try data.write(to: url, options: .atomic)
     }
 
     /// Reads the authoritative lock-screen privacy preference.
-    /// Fails closed (`true`, hide sensitive text) if absent or unreadable.
+    /// Fails closed (`true`, hide sensitive text) if absent, empty, unreadable, or corrupt.
     public func loadLockscreenPrivacy() -> Bool {
         withFileLock {
-            guard let data = try? Data(contentsOf: fileURL) else { return true }
+            guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return true }
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             return (try? decoder.decode(Payload.self, from: data).lockscreenPrivacyEnabled) ?? true
@@ -94,16 +110,42 @@ public final class SharedPrivacyStore: @unchecked Sendable {
     }
 
     /// Exclusively called by the main app when initializing or changing Settings.
-    public func saveLockscreenPrivacy(_ enabled: Bool) {
+    /// Returns `true` if persisted to disk, or `false` if the write failed.
+    ///
+    /// Fail-closed guarantee when enabling privacy (`enabled == true`):
+    /// Immediately invalidates any existing public (`false`) file BEFORE attempting
+    /// the replacement write (removing it, or truncating to 0 bytes if unlink fails),
+    /// so even on ENOSPC / EFBIG (`errno=27`) write failure, Widgets can NEVER continue
+    /// reading a stale `false` permission.
+    @discardableResult
+    public func saveLockscreenPrivacy(_ enabled: Bool) -> Bool {
         withFileLock {
+            if enabled {
+                invalidateExistingFileUnlocked()
+            }
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             guard let data = try? encoder.encode(Payload(lockscreenPrivacyEnabled: enabled, updatedAt: Date())) else {
-                return
+                return false
             }
             let dir = fileURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? data.write(to: fileURL, options: .atomic)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try writer(data, fileURL)
+                return true
+            } catch {
+                return false
+            }
+        }
+    }
+
+    private func invalidateExistingFileUnlocked() {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+        } catch {
+            // Fallback if unlink fails: truncate in place to 0 bytes so decoder fails closed to `true`.
+            _ = truncate(fileURL.path, 0)
         }
     }
 

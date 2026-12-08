@@ -107,7 +107,7 @@ final class LiveActivityManager: ObservableObject {
         #if canImport(ActivityKit) && os(iOS)
         refreshAuthorizationStatus()
         guard areActivitiesEnabled, liveEnabled else {
-            await endAll(immediate: true)
+            await endAll(immediate: true, notifyIfAlreadyEmpty: false)
             return
         }
 
@@ -126,7 +126,7 @@ final class LiveActivityManager: ObservableObject {
             privacyLockscreen: privacyLockscreen
         ) else {
             if plan.canWithdrawPrimary {
-                await endAll(immediate: true)
+                await endAll(immediate: true, notifyIfAlreadyEmpty: false)
             }
             return
         }
@@ -157,8 +157,41 @@ final class LiveActivityManager: ObservableObject {
         #endif
     }
 
-    func endAll(immediate: Bool = true) async {
+    /// Returns the IDs of all Live Activities currently tracked by ActivityKit.
+    /// Captured synchronously before an unpair/switch `await` so teardown only ends
+    /// the outgoing session's activities and never touches a newly paired Hub's activity.
+    func currentActivityIDs() -> Set<String> {
         #if canImport(ActivityKit) && os(iOS)
+        return Set(Activity<DuomuActivityAttributes>.activities.map(\.id))
+        #else
+        return []
+        #endif
+    }
+
+    /// Ends only the Live Activities matching `ids`, leaving any newer session's activities
+    /// and observers untouched.
+    func endActivities(ids: Set<String>, immediate: Bool = true, notifyIfEmpty: Bool = false) async {
+        #if canImport(ActivityKit) && os(iOS)
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            stopObservingActivity(id: id)
+        }
+        for activity in Activity<DuomuActivityAttributes>.activities where ids.contains(activity.id) {
+            await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
+        }
+        refreshAuthorizationStatus()
+        if !isActivityActive {
+            lastStartedAt = nil
+            if notifyIfEmpty {
+                onConfirmedNoActiveActivity?()
+            }
+        }
+        #endif
+    }
+
+    func endAll(immediate: Bool = true, notifyIfAlreadyEmpty: Bool = false) async {
+        #if canImport(ActivityKit) && os(iOS)
+        let hadActivities = !Activity<DuomuActivityAttributes>.activities.isEmpty || !activityObservationTasks.isEmpty
         for id in Array(activityObservationTasks.keys) {
             stopObservingActivity(id: id)
         }
@@ -167,7 +200,9 @@ final class LiveActivityManager: ObservableObject {
         }
         isActivityActive = false
         lastStartedAt = nil
-        onConfirmedNoActiveActivity?()
+        if hadActivities || notifyIfAlreadyEmpty {
+            onConfirmedNoActiveActivity?()
+        }
         #endif
     }
 

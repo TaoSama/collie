@@ -10,9 +10,12 @@ import Foundation
 /// - `alerts_enabled` and `live_activity_enabled` are independent booleans matching Hub `/api/push/apns/register`:
 ///   registration stays active whenever `alertsEnabled || liveActivityEnabled`, and only calls
 ///   `/api/push/apns/unregister` when both are disabled or on explicit unpair.
-/// - `markNoActiveLiveActivity()` explicitly sets `clear_activity_update = true` even when no update token
-///   was previously observed in this process (for example after an app restart or when terminal activity state
-///   arrives before any push token callback), ensuring Hub clears stale update tokens and can push-to-start again.
+/// - `markNoActiveLiveActivity()` arms `clear_activity_update = true` on cold start or terminal activity
+///   transition even when no local token has arrived yet (using the authenticated device session, and
+///   falling back to `/api/push/apns/unregister` if Hub returns HTTP 400 because the cleared update token
+///   was the only remaining token). Once acknowledged for a session, repeated idle confirmations do NOT
+///   re-send `clear_activity_update = true` (preserving Hub delivery backoff) until a new activity runs
+///   or the session changes.
 public actor APNsSyncCoordinator {
     public struct PreferencesSnapshot: Equatable, Sendable {
         public let alertsEnabled: Bool
@@ -57,6 +60,7 @@ public actor APNsSyncCoordinator {
     private var activityUpdateTokenHex: String?
     private var activeActivityId: String?
     private var shouldClearActivityUpdate: Bool = false
+    private var clearedNoActivitySessionID: Int?
     private var lastSubmittedPayload: APNsRegistrationPayload?
     private var lastSubmittedSessionID: Int?
     private var status: APNsSyncStatus = .idle
@@ -106,8 +110,10 @@ public actor APNsSyncCoordinator {
         let changed = cleanToken != activityUpdateTokenHex || cleanId != activeActivityId
         if cleanToken == nil && activityUpdateTokenHex != nil {
             shouldClearActivityUpdate = true
+            clearedNoActivitySessionID = nil
         } else if cleanToken != nil {
             shouldClearActivityUpdate = false
+            clearedNoActivitySessionID = nil
         }
         guard changed else { return false }
         activityUpdateTokenHex = cleanToken
@@ -116,13 +122,19 @@ public actor APNsSyncCoordinator {
     }
 
     /// Called when ActivityKit confirms there are zero active/pending Live Activities
-    /// (on cold start, after `.ended`/`.dismissed`, or after `endAll()`).
-    /// Always arms `clear_activity_update = true` even if this process never saw a prior
-    /// update token, so Hub drops any stale update token left over from an earlier process.
-    public func markNoActiveLiveActivity() {
+    /// (on cold start, after `.ended`/`.dismissed`, or after an existing activity is ended).
+    /// Arms `clear_activity_update = true` once per session (or whenever an activity that
+    /// previously ran ends), without repeatedly re-arming during idle foreground polls.
+    public func markNoActiveLiveActivity(forSessionID sessionID: Int? = nil) {
+        let hadActiveToken = activityUpdateTokenHex != nil || activeActivityId != nil
         activityUpdateTokenHex = nil
         activeActivityId = nil
-        shouldClearActivityUpdate = true
+
+        let targetSession = sessionID ?? minValidSessionID
+        if hadActiveToken || clearedNoActivitySessionID != targetSession {
+            shouldClearActivityUpdate = true
+            clearedNoActivitySessionID = nil
+        }
     }
 
     /// Marks `sessionID` as the minimum valid session, dropping any queued work from older sessions.
@@ -133,6 +145,7 @@ public actor APNsSyncCoordinator {
         if let desired = desiredSync, desired.sessionID < minValidSessionID {
             desiredSync = nil
         }
+        clearedNoActivitySessionID = nil
         lastSubmittedPayload = nil
         lastSubmittedSessionID = nil
         status = .idle
@@ -162,7 +175,7 @@ public actor APNsSyncCoordinator {
     }
 
     /// Immediately invalidates `sessionID` (and all older sessions) BEFORE suspending on network I/O,
-    /// clears activity token state, and executes `/api/push/apns/unregister` strictly serialized.
+    /// clears activity token state, sets `.idle`, and executes `/api/push/apns/unregister` strictly serialized.
     public func unregisterAndEndSession(
         sessionID: Int,
         credentials: HubCredentials?,
@@ -176,6 +189,7 @@ public actor APNsSyncCoordinator {
         activityUpdateTokenHex = nil
         activeActivityId = nil
         shouldClearActivityUpdate = false
+        clearedNoActivitySessionID = nil
         lastSubmittedPayload = nil
         lastSubmittedSessionID = nil
         status = .idle
@@ -249,11 +263,13 @@ public actor APNsSyncCoordinator {
                     lastSubmittedPayload = nil
                     lastSubmittedSessionID = nil
                     shouldClearActivityUpdate = false
+                    clearedNoActivitySessionID = request.sessionID
                     status = .idle
                 }
                 continue
             }
 
+            let wantsClearOnly = shouldClearActivityUpdate && activityUpdateTokenHex == nil
             let payload = APNsRegistrationPayload(
                 deviceToken: deviceTokenHex,
                 activityPushToStartToken: pushToStartTokenHex,
@@ -264,10 +280,12 @@ public actor APNsSyncCoordinator {
                 privacyLockscreen: request.preferences.privacyLockscreen,
                 liveActivityEnabled: request.preferences.liveActivityEnabled,
                 alertsEnabled: request.preferences.alertsEnabled,
-                clearActivityUpdate: shouldClearActivityUpdate && activityUpdateTokenHex == nil
+                clearActivityUpdate: wantsClearOnly
             )
 
-            guard payload.hasAnyToken else { continue }
+            // Allow authenticated paired device to send a clear-only request even when
+            // no local device/push-to-start token has arrived yet (e.g. cold start after restart).
+            guard payload.hasAnyToken || wantsClearOnly else { continue }
             if !request.force,
                lastSubmittedSessionID == request.sessionID,
                payload == lastSubmittedPayload {
@@ -282,6 +300,7 @@ public actor APNsSyncCoordinator {
                     lastSubmittedSessionID = request.sessionID
                     if payload.clearActivityUpdate && activityUpdateTokenHex == nil {
                         shouldClearActivityUpdate = false
+                        clearedNoActivitySessionID = request.sessionID
                     }
                     status = .registered(Date())
                 }
@@ -289,11 +308,29 @@ public actor APNsSyncCoordinator {
                 if request.sessionID >= minValidSessionID {
                     status = .unsupportedOnHub
                 }
+            } catch let error as HubClientError where !payload.hasAnyToken && payload.clearActivityUpdate && isBadRequest(error) {
+                // Hub rejected tokenless clear (HTTP 400: no remaining tokens after clearing stale update token).
+                // Delete the device's APNs registration so no stale update token lingers on Hub.
+                try? await request.transport.unregisterAPNs(credentials, deviceToken: nil)
+                if request.sessionID >= minValidSessionID {
+                    shouldClearActivityUpdate = false
+                    clearedNoActivitySessionID = request.sessionID
+                    lastSubmittedPayload = nil
+                    lastSubmittedSessionID = nil
+                    status = .idle
+                }
             } catch {
                 if request.sessionID >= minValidSessionID {
                     status = .failed(error.localizedDescription)
                 }
             }
         }
+    }
+
+    private func isBadRequest(_ error: HubClientError) -> Bool {
+        if case .httpStatus(400) = error {
+            return true
+        }
+        return false
     }
 }
