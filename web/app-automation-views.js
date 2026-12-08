@@ -422,6 +422,10 @@ collieApp.register(function* (shared) {
       (0, shared.drawAutoHooks)(body, r, restore);
     } else if (tab === "memory") {
       if (shared.memEditing) return;
+      // A focused search box may be mid IME composition: a poll-driven full
+      // redraw would destroy the input node. Search results are driven by
+      // their own fetch, so leave the body alone until focus leaves.
+      if (fromPoll && shared.memSearchInputFocused?.()) return;
       const sig = (0, shared.memSig)(r);
       if (sig !== body._memSig) {
         const open = new Set([...body.querySelectorAll("details[open]")].map((d) => d.dataset.path || d.querySelector("summary")?.textContent));

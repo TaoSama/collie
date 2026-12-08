@@ -2,7 +2,7 @@
 /* memory tab */
 .mem-search-bar { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; }
 .mem-search {
-  position: relative; display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; height: 36px; padding: 0 10px;
+  position: relative; display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 160px; height: 36px; padding: 0 10px;
   border: var(--bw) solid var(--line-2); border-radius: calc(10px * var(--round)); background: var(--bg);
   transition: border-color .12s, box-shadow .12s;
 }
@@ -19,13 +19,15 @@
   background: transparent; color: var(--t-meta); cursor: pointer; flex: none;
 }
 .mem-search-clr:hover { color: var(--fg); background: var(--bg-3); }
-.mem-search-meta { flex: none; font-size: var(--fs-small); color: var(--t-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mem-search-meta { flex: 1 1 auto; min-width: 0; font-size: var(--fs-small); color: var(--t-secondary); font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
+.mem-search-meta[hidden] { display: none; }
 .mem-search-empty { padding: 18px 16px; color: var(--t-secondary); font-size: var(--fs-meta); }
 .mem-hit-cnt {
   margin-left: 8px; padding: 1px 6px; border-radius: 999px; background: var(--bg-3); color: var(--t-secondary);
   font-size: var(--fs-tiny); font-variant-numeric: tabular-nums;
 }
-.mem-search-hit { padding: 11px 16px; }
+.mem-search-hit { padding: 11px 16px; cursor: pointer; }
+.mem-search-hit:hover { background: var(--bg-2, var(--bg)); }
 .mem-search-hit + .mem-search-hit { border-top: var(--bw) solid var(--line); }
 .mem-search-hit-head { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--fs-meta); }
 .mem-search-hit-head .mem-name { max-width: 56%; }
@@ -106,6 +108,11 @@
 .mem-fold > .mem-body { border-top: var(--bw) solid var(--line); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mem-load { padding: 11px 14px 12px; }
+  /* Stack the search box above its status line so a long truncation note can
+     never squeeze the input to a few pixels. */
+  .mem-search-bar { flex-wrap: wrap; }
+  .mem-search { flex: 1 1 100%; }
+  .mem-search-meta { flex-basis: 100%; padding-inline: 2px; }
   .mem-fold > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: baseline; padding: 11px 14px; }
   .mem-name { max-width: none; }
   .mem-size { grid-column: 2; grid-row: 1; }

@@ -467,3 +467,10 @@ func (s *sseWriter) comment() error {
 	}
 	return s.f.Flush()
 }
+
+// ping sends a named, JS-observable heartbeat. SSE comment frames never reach
+// EventSource listeners, so liveness probes that need to distinguish an idle
+// but healthy stream from a dead socket rely on this event instead.
+func (s *sseWriter) ping() error {
+	return s.send("ping", nil)
+}

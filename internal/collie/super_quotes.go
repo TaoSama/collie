@@ -17,6 +17,7 @@ func (sp *Super) ingestWorkerEventLocked(thread, name, text, entryText, tone str
 
 // isHiddenWorkerEventLocked mirrors the frontend workerChatter filter: event
 // rows for a worker carrying chatter tones are hidden unless they are reports.
+// Error-tone rows stay visible on the timeline and are not hidden here.
 func isHiddenWorkerEventLocked(e *Entry) bool {
 	if e == nil || e.Role != "event" {
 		return false
@@ -33,10 +34,28 @@ func isHiddenWorkerEventLocked(e *Entry) bool {
 	return !strings.HasPrefix(e.Text, name+" 回报：")
 }
 
+// workerEventDereferenceable reports whether a trigger-linked event entry may
+// be walked back to the spawning human message. It is broader than the
+// timeline-hidden check: Router references internal lifecycle triggers (error,
+// exit, quota, chatter) whose rows can be visible or hidden, but never report
+// or spawn rows, which already carry their own meaning.
+func workerEventDereferenceable(e *Entry, name string) bool {
+	if e == nil || e.Role != "event" || e.Removed {
+		return false
+	}
+	if strings.TrimSpace(e.Ref) != name {
+		return false
+	}
+	if e.Tone == "spawn" || strings.HasPrefix(e.Text, name+" 回报：") {
+		return false
+	}
+	return true
+}
+
 // workerTriggerSemanticallyHidden reports whether a worker trigger's text is
-// one of the chatter/error/exit notices whose timeline row is intentionally
-// hidden. Visible reports, spawn-related launch failures, and alias warnings
-// stay visible.
+// one of the chatter/error/exit notices Router receives as an internal
+// lifecycle event. Visible reports, spawn-related launch failures, and alias
+// warnings stay visible.
 func workerTriggerSemanticallyHidden(t *Trigger, name string) bool {
 	if t == nil || t.Source != "worker" || name == "" {
 		return false
@@ -67,18 +86,20 @@ func workerTriggerSemanticallyHidden(t *Trigger, name string) bool {
 }
 
 // hiddenWorkerEventNameLocked reports the worker name when id names a worker
-// event row that the main chat timeline intentionally hides (worker chatter,
-// sleep/exit/error notices), whether given as an entry ID or as a worker
-// trigger anchored on such a row. Visible rows return "".
+// lifecycle event that --re should walk back to its spawning human message.
+// It accepts either a hidden timeline entry ID or a worker trigger anchored on
+// such a row; linked entries are resolved through entryLocked so a row that
+// has slid out of the in-memory window (still in SQLite) still resolves, with a
+// semantic fallback when it cannot be loaded. Visible report/spawn rows and
+// non-worker ids return "".
 func (sp *Super) hiddenWorkerEventNameLocked(id string) string {
 	id = strings.TrimPrefix(strings.TrimSpace(id), "#")
 	if id == "" {
 		return ""
 	}
-	for _, e := range sp.st.Entries {
-		if e != nil && e.ID == id && isHiddenWorkerEventLocked(e) {
-			return strings.TrimSpace(e.Ref)
-		}
+	// Entry ID path: only rows the timeline actually hides.
+	if e, _ := sp.entryLocked(id); e != nil && isHiddenWorkerEventLocked(e) {
+		return strings.TrimSpace(e.Ref)
 	}
 	t := sp.st.trigger(id)
 	if t == nil || t.Source != "worker" {
@@ -92,10 +113,18 @@ func (sp *Super) hiddenWorkerEventNameLocked(id string) string {
 		return ""
 	}
 	if t.Entry != "" {
-		for _, e := range sp.st.Entries {
-			if e != nil && e.ID == t.Entry && isHiddenWorkerEventLocked(e) {
+		// The linked row (memory or SQLite via entryLocked) decides. Error and
+		// other lifecycle tones are dereferenceable here even though the
+		// timeline may show them.
+		if e, _ := sp.entryLocked(t.Entry); e != nil {
+			if workerEventDereferenceable(e, name) {
 				return name
 			}
+			return ""
+		}
+		// The row aged out of every store: trust the trigger's own shape.
+		if workerTriggerSemanticallyHidden(t, name) {
+			return name
 		}
 		return ""
 	}
@@ -106,8 +135,10 @@ func (sp *Super) hiddenWorkerEventNameLocked(id string) string {
 }
 
 // humanOriginQuoteLocked walks a hidden worker event back to the human message
-// that spawned the worker: the worker's spawn entry anchors the chain, and the
-// nearest preceding user entry in the same thread is the originating message.
+// that spawned the worker: the worker's latest spawn entry anchors the chain,
+// and the nearest preceding user entry in the same thread is the originating
+// message. The reverse scan matters when a worker name is reused: a forward
+// scan would attribute the new generation to an older task's human message.
 // Workers without a human origin (timers, webhooks, system turns) yield nil.
 func (sp *Super) humanOriginQuoteLocked(name string) *Quote {
 	name = strings.TrimSpace(name)
@@ -115,8 +146,9 @@ func (sp *Super) humanOriginQuoteLocked(name string) *Quote {
 		return nil
 	}
 	spawnIdx := -1
-	for i, e := range sp.st.Entries {
-		if e != nil && e.Role == "event" && e.Ref == name && e.Tone == "spawn" {
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if e != nil && !e.Removed && e.Role == "event" && e.Ref == name && e.Tone == "spawn" {
 			spawnIdx = i
 			break
 		}
@@ -131,7 +163,7 @@ func (sp *Super) humanOriginQuoteLocked(name string) *Quote {
 			continue
 		}
 		if e.Role == "user" {
-			return &Quote{Entry: e.ID, Who: "你", Text: humanText(e.Text)}
+			return &Quote{Entry: e.ID, Who: "你", Text: clip(humanText(e.Text), 600)}
 		}
 	}
 	return nil
@@ -150,7 +182,7 @@ func (sp *Super) derefReplyQuoteLocked(id string) (*Quote, string) {
 	}
 	// No human origin (timer/webhook worker): fall back to the worker task.
 	if w := sp.st.Workers[name]; w != nil {
-		return &Quote{Worker: w.Name, Who: w.Name, Text: w.Task}, ""
+		return &Quote{Worker: w.Name, Who: w.Name, Text: clip(w.Task, 600)}, ""
 	}
 	return nil, ""
 }

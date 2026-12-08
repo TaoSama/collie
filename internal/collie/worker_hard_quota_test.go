@@ -204,3 +204,45 @@ func TestFailWorkerHardQuotaEndsWorkerAndClosesPane(t *testing.T) {
 		t.Fatal("superseded worker pane must stay open")
 	}
 }
+
+func TestDetectWorkerHardQuotaScreenSurvivesBlankTailLines(t *testing.T) {
+	t.Parallel()
+
+	// Many blank/status lines under the quota banner must not push the 429
+	// diagnostic out of the 16-line active window.
+	lines := []string{
+		"⏺ 上一轮正常工作输出",
+		"■ API Error: 429",
+		"错误：当前模型额度已用完，请更换模型",
+		"Retrying in 30s (attempt 2/10)…",
+	}
+	for i := 0; i < 14; i++ {
+		lines = append(lines, "", "   ")
+	}
+	screen := strings.Join(lines, "\n")
+	if msg, ok := detectWorkerHardQuotaScreen(screen, "无关任务"); !ok || msg == "" {
+		t.Fatalf("quota line must survive a blank-heavy tail, got %q %v", msg, ok)
+	}
+}
+
+func TestFailWorkerHardQuotaSkipsStoppingWorker(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("ws-stop", "label", "wk-stopping", "claude", "/tmp/x")
+	w := &Worker{
+		Name: "wk-stopping", Kind: "claude", Thread: mainThread, Status: "working",
+		PaneID: pane, WorkspaceID: "ws-stop", CreatedAt: time.Now(), stopping: true,
+	}
+	sp.st.Workers[w.Name] = w
+
+	sp.failWorkerHardQuota(context.Background(), w, "API Error: 429 额度已用完")
+
+	if w.Ended || w.Status != "working" {
+		t.Fatalf("a worker already stopping must be left alone: %+v", w)
+	}
+	if _, ok := f.panes[pane]; !ok {
+		t.Fatal("stopping worker pane must not be closed by the hard-quota path")
+	}
+}

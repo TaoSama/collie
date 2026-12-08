@@ -3,6 +3,7 @@ package collie
 import (
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,5 +85,26 @@ func TestSSEPropagatesFlushError(t *testing.T) {
 	}
 	if err := sse.comment(); !errors.Is(err, w.err) {
 		t.Fatalf("heartbeat flush error = %v, want %v", err, w.err)
+	}
+}
+
+func TestSSEPingIsNamedEventNotComment(t *testing.T) {
+	w := httptest.NewRecorder()
+	sse, ok := newSSE(w)
+	if !ok {
+		t.Fatal("response recorder does not support streaming")
+	}
+	if err := sse.ping(); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	got := w.Body.String()
+	// A JS-observable named event, not an SSE comment frame (": ping"), so an
+	// idle healthy stream refreshes its liveness timestamp every heartbeat.
+	want := "event: ping\ndata: \n\n"
+	if got != want {
+		t.Fatalf("ping frame = %q, want %q", got, want)
+	}
+	if strings.HasPrefix(got, ":") {
+		t.Fatalf("ping must not be a comment frame: %q", got)
 	}
 }

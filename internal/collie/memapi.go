@@ -456,7 +456,7 @@ func (s *Server) superMemorySearch(w http.ResponseWriter, r *http.Request) {
 func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFiles, outDreams []*memFile, totalFiles, totalHits int, truncated bool) {
 	outFiles, outDreams = []*memFile{}, []*memFile{}
 	q = strings.TrimSpace(q)
-	if q == "" {
+	if q == "" || sp == nil || sp.db == nil {
 		return
 	}
 	terms := searchQueryTerms(q)
@@ -469,6 +469,16 @@ func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFile
 	countSQL := `SELECT COUNT(*) FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
 		WHERE search_fts MATCH ? AND d.kind IN ('memory','dream')`
 	totalFiles = sp.searchCount(countSQL, []any{match})
+	if totalFiles == 0 {
+		// Partial Latin/camel queries (e.g. "zet" for "zeta7781") need a
+		// prefix expansion before the looser CJK bigram fallbacks.
+		if pm := ftsPrefixQuery(groups); pm != "" && pm != match {
+			totalFiles = sp.searchCount(countSQL, []any{pm})
+			if totalFiles > 0 {
+				match = pm
+			}
+		}
+	}
 	if totalFiles == 0 {
 		for _, fb := range ftsFallbackQueries(groups) {
 			if fb.query == "" || fb.query == match {
@@ -530,6 +540,9 @@ func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFile
 		if includeText {
 			f.Text = r.body
 		}
+		// Count hits before the dream/active split so dream journals feed
+		// total_hits just like memory notes do.
+		totalHits += hits
 		if r.kind == searchKindDream {
 			f.Name = filepath.Base(rel)
 			dreams = append(dreams, f)
@@ -545,7 +558,6 @@ func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFile
 		} else {
 			active = append(active, f)
 		}
-		totalHits += hits
 	}
 	sort.SliceStable(done, func(i, j int) bool {
 		if !doneMod[done[i]].Equal(doneMod[done[j]]) {

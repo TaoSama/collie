@@ -165,6 +165,7 @@ test("P1-2: SSE disconnect and auto-reconnect clear stale jumpPin while cold-boo
       streams.push(this);
     }
     addEventListener(type, fn) { this.listeners.set(type, fn); }
+    close() { this.readyState = FakeEventSource.CLOSED; }
   }
 
   const connEl = { className: "" };
@@ -372,6 +373,7 @@ test("r2 P1: cold-boot historical deep link survives first SSE 503 replacement o
       streams.push(this);
     }
     addEventListener(type, fn) { this.listeners.set(type, fn); }
+    close() { this.readyState = FakeEventSource.CLOSED; }
   }
 
   const connEl = { className: "" };

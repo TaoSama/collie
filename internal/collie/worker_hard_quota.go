@@ -123,7 +123,15 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 		}
 		infos = append(infos, hardQuotaLine{raw: trimmedRight, line: line, isTool: inTool})
 	}
-	tail := infos[lastReply:]
+	// Keep only non-empty lines after the last reply: counting blank rows and
+	// status-bar decoration toward the tail window could push the quota line
+	// out when the terminal has a lot of vertical whitespace.
+	tail := make([]hardQuotaLine, 0, len(infos)-lastReply)
+	for _, info := range infos[lastReply:] {
+		if info.line != "" {
+			tail = append(tail, info)
+		}
+	}
 	if len(tail) == 0 {
 		return "", false
 	}
@@ -193,7 +201,9 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		return
 	}
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended {
+	// A worker already being stopped by an explicit user/Router action owns
+	// its own teardown; the hard-quota path must not race that cleanup.
+	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.stopping || w.Ended {
 		sp.mu.Unlock()
 		return
 	}
@@ -206,6 +216,9 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	w.RuntimeError = true
 	w.LastError = errMsg
 	w.Note = errMsg
+	// A dedicated document worker must settle its pending extension turn so
+	// the external conversation is not left waiting forever.
+	sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Collie 查看会话")
 	sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
 	sp.changed()
 	sp.mu.Unlock()

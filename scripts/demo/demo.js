@@ -1594,7 +1594,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         return h;
       }).filter(Boolean);
       const totalFiles = files.length + dreams.length;
-      const totalHits = files.reduce((s, f) => s + f.hits, 0);
+      const totalHits = [...files, ...dreams].reduce((s, f) => s + f.hits, 0);
       return json({ query: q.get("q") || "", files, dreams, total_files: totalFiles, total_hits: totalHits, truncated: false });
     }
     if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });

@@ -206,6 +206,7 @@ test("tasks-version SSE event triggers tasksVersionChanged only on version chang
   class FakeEventSource {
     constructor(url) { this.url = url; this.readyState = 1; }
     addEventListener(type, fn) { listeners.set(type, fn); }
+    close() { this.readyState = 2; }
   }
   const shared = {
     $: () => ({ className: "", hidden: false, addEventListener() {}, focus() {} }),

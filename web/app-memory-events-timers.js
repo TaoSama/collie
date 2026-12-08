@@ -10,6 +10,7 @@ collieApp.register(function* (shared) {
     get memSig() { return memSig; },
     get memParked() { return memParked; }, set memParked(value) { memParked = value; },
     get memHTML() { return memHTML; },
+    get memSearchInputFocused() { return memSearchInputFocused; },
     get inboxHTML() { return inboxHTML; },
     get toggleLarkThread() { return toggleLarkThread; },
     get deleteEventThread() { return deleteEventThread; },
@@ -113,23 +114,27 @@ collieApp.register(function* (shared) {
     files: [], dreams: [], totalFiles: 0, totalHits: 0, truncated: false,
   };
   const memSearchActive = () => memSearch.query.trim() !== "";
+  const memSearchMetaText = () => {
+    if (memSearch.pending) return globalThis.CollieI18n?.t("mem.searchPending") ?? "搜索中…";
+    if (!memSearchActive()) return "";
+    const head = globalThis.CollieI18n?.t("mem.searchMeta", { files: memSearch.totalFiles, hits: memSearch.totalHits })
+      ?? `${memSearch.totalFiles} 个文件 · ${memSearch.totalHits} 处命中`;
+    return memSearch.truncated
+      ? head + (globalThis.CollieI18n?.t("mem.searchTruncatedNote") ?? "（结果过多，仅显示部分）")
+      : head;
+  };
+  // The toolbar is a persistent node: keystrokes only refresh the results
+  // region and this status line, never the <input>, so IME composition and
+  // focus survive every redraw.
   function memSearchToolbarHTML() {
-    const q = memSearch.query;
-    let meta = "";
-    if (memSearchActive() && !memSearch.pending) {
-      const head = globalThis.CollieI18n?.t("mem.searchMeta", { files: memSearch.totalFiles, hits: memSearch.totalHits })
-        ?? `${memSearch.totalFiles} 个文件 · ${memSearch.totalHits} 处命中`;
-      meta = memSearch.truncated
-        ? head + (globalThis.CollieI18n?.t("mem.searchTruncatedNote") ?? "（结果过多，仅显示部分）")
-        : head;
-    }
     return `<div class="mem-search-bar"><div class="mem-search">
         ${(0, shared.ico)("search")}
-        <input type="search" data-mem-search value="${(0, shared.esc)(q)}" autocomplete="off" spellcheck="false"
+        <input type="search" data-mem-search autocomplete="off" spellcheck="false"
           placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchPh") ?? "搜索记忆和做梦日记…")}"
           aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchAria") ?? "搜索记忆")}">
-        ${q ? `<button type="button" class="mem-search-clr" data-mem-search-clear aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.clearSearch") ?? "清空搜索")}">${(0, shared.ico)("x")}</button>` : ""}
-      </div><span class="mem-search-meta"${meta ? "" : " hidden"}>${(0, shared.esc)(memSearch.pending ? (globalThis.CollieI18n?.t("mem.searchPending") ?? "搜索中…") : meta)}</span></div>`;
+        <button type="button" class="mem-search-clr" data-mem-search-clear hidden
+          aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.clearSearch") ?? "清空搜索")}">${(0, shared.ico)("x")}</button>
+      </div><span class="mem-search-meta" hidden></span></div>`;
   }
   function memSearchHitHTML(f) {
     const sub = f.snippet || f.preview || "";
@@ -142,39 +147,69 @@ collieApp.register(function* (shared) {
         ${sub ? `<div class="mem-search-snip">${(0, shared.esc)(sub)}</div>` : ""}
       </div>`;
   }
-  function memSearchResultsHTML() {
-    const toolbar = memSearchToolbarHTML();
-    if (memSearch.pending) return toolbar;
+  function memSearchBodyHTML() {
+    if (memSearch.pending) return "";
     const files = memSearch.files, dreams = memSearch.dreams;
     if (!files.length && !dreams.length) {
-      return toolbar + `<div class="card"><div class="mem-search-empty">${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchEmpty") ?? "没有匹配的记忆")}</div></div>`;
+      return `<div class="card"><div class="mem-search-empty">${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchEmpty") ?? "没有匹配的记忆")}</div></div>`;
     }
     const group = (title, list) => list.length
       ? `<h4 class="mem-h">${(0, shared.esc)(title)}</h4><div class="card">${list.map(memSearchHitHTML).join("")}</div>`
       : "";
-    return toolbar
-      + group(globalThis.CollieI18n?.t("mem.grpSearchFiles") ?? "记忆文件", files)
+    return group(globalThis.CollieI18n?.t("mem.grpSearchFiles") ?? "记忆文件", files)
       + group(globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记", dreams);
   }
+  // Patch only the toolbar status line and clear button; the input is untouched.
+  function memRenderToolbarMeta() {
+    const bar = (0, shared.$)("#auto-body .mem-search-bar");
+    if (!bar) return;
+    const meta = bar.querySelector(".mem-search-meta");
+    const text = memSearchMetaText();
+    if (meta) {
+      meta.textContent = text;
+      meta.hidden = !text;
+    }
+    const clr = bar.querySelector("[data-mem-search-clear]");
+    if (clr) clr.hidden = !memSearchActive();
+  }
+  function memRenderBody(html) {
+    const region = (0, shared.$)("#auto-body .mem-view-body");
+    if (region) region.innerHTML = html;
+  }
+  // Full redraw only when the toolbar does not exist yet (tab open / data
+  // poll). Once mounted, keystrokes and search results use targeted patches.
   function redrawMemView() {
     const body = (0, shared.$)("#auto-body");
     if (!body || (0, shared.shownAutoTab)() !== "memory" || !shared.autoData.memory) {
       shared.memParked = null;
       return;
     }
+    if (body.querySelector("[data-mem-search]")) {
+      memRenderToolbarMeta();
+      memRenderBody(memSearchActive() ? memSearchBodyHTML() : memNormalBodyHTML(shared.autoData.memory));
+      return;
+    }
     const input = body.querySelector("[data-mem-search]");
     const hadFocus = input && document.activeElement === input;
     const caret = hadFocus ? input.selectionStart : null;
+    const prevQuery = memSearch.query;
     body._memSig = "";
     (0, shared.drawAuto)(shared.autoData.memory);
-    if (hadFocus) {
-      const next = body.querySelector("[data-mem-search]");
-      if (next) {
+    const next = body.querySelector("[data-mem-search]");
+    if (next) {
+      if (prevQuery) next.value = prevQuery;
+      if (hadFocus) {
         next.focus();
         const pos = Math.min(caret ?? next.value.length, next.value.length);
         next.setSelectionRange(pos, pos);
       }
+      memRenderToolbarMeta();
     }
+  }
+  // Poll-driven redraws must not destroy a focused search input mid-composition.
+  function memSearchInputFocused() {
+    const input = (0, shared.$)("#auto-body [data-mem-search]");
+    return !!input && document.activeElement === input;
   }
   async function runMemSearch(trimmed) {
     const req = memSearch.req = new AbortController();
@@ -187,11 +222,13 @@ collieApp.register(function* (shared) {
       memSearch.totalHits = Number(res.total_hits) || 0;
       memSearch.truncated = !!res.truncated;
       memSearch.pending = false;
-      redrawMemView();
+      memRenderToolbarMeta();
+      memRenderBody(memSearchBodyHTML());
     } catch (err) {
       if (req.signal.aborted || memSearch.query.trim() !== trimmed) return;
       memSearch.pending = false;
-      redrawMemView();
+      memRenderToolbarMeta();
+      memRenderBody(memSearchBodyHTML());
       (0, shared.toast)(err.message, "attn");
     } finally {
       if (memSearch.req === req) memSearch.req = null;
@@ -211,8 +248,11 @@ collieApp.register(function* (shared) {
       redrawMemView();
       return;
     }
+    // Targeted refresh: the existing input keeps DOM identity, focus, and any
+    // in-progress IME composition.
     memSearch.pending = true;
-    redrawMemView();
+    memRenderToolbarMeta();
+    memRenderBody("");
     memSearch.timer = setTimeout(() => {
       memSearch.timer = 0;
       void runMemSearch(trimmed);
@@ -222,14 +262,50 @@ collieApp.register(function* (shared) {
     if (e.target.matches?.("[data-mem-search]")) setMemSearch(e.target.value);
   });
   (0, shared.$)("#auto-body").addEventListener("click", (e) => {
-    if (e.target.closest?.("[data-mem-search-clear]")) setMemSearch("");
+    if (e.target.closest?.("[data-mem-search-clear]")) {
+      setMemSearch("");
+      (0, shared.$)("#auto-body [data-mem-search]")?.focus();
+      return;
+    }
+    const hit = e.target.closest?.(".mem-search-hit");
+    if (hit) openMemHit(hit.dataset.path);
   });
+  // Clear the search, restore the normal grouped view, then expand and scroll
+  // to the file the snippet came from.
+  function openMemHit(path) {
+    if (!path) return;
+    setMemSearch("");
+    requestAnimationFrame(() => {
+      const body = (0, shared.$)("#auto-body");
+      const target = body.querySelector(`.mem-fold[data-path="${CSS.escape(path)}"]`);
+      if (target) {
+        target.closest(".mem-done") && (target.closest(".mem-done").open = true);
+        target.open = true;
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      // Dream journals render as plain details without a data-path.
+      const base = path.replace(/\.md$/, "");
+      for (const d of body.querySelectorAll(".mem-view-body details")) {
+        if (d.textContent.includes(base)) {
+          d.open = true;
+          d.scrollIntoView({ behavior: "smooth", block: "start" });
+          break;
+        }
+      }
+    });
+  }
+  // Normal memory content without the persistent search toolbar, so targeted
+  // re-renders can swap only the body region.
+  function memNormalBodyHTML(r) {
+    return memoryHTML(r);
+  }
   function memHTML(r, sig = memSig(r)) {
-    // Search views are never cached: otherwise their HTML would poison the
-    // normal-data sig and survive clearing the query when data is unchanged.
-    if (memSearchActive()) return memoryHTML(r);
-    if (memDrawn.sig !== sig) memDrawn = { sig, html: memoryHTML(r) };
-    return memDrawn.html;
+    const body = memSearchActive() ? memSearchBodyHTML() : (() => {
+      if (memDrawn.sig !== sig) memDrawn = { sig, html: memoryHTML(r) };
+      return memDrawn.html;
+    })();
+    return memSearchToolbarHTML() + `<div class="mem-view-body">${body}</div>`;
   }
   const kb = (n) => (n / 1024).toFixed(1) + " KB";
   const kbNum = (n) => (n / 1024).toFixed(1);
@@ -276,8 +352,8 @@ collieApp.register(function* (shared) {
     const upFront = r.up_front ?? Math.max(0, (r.loaded || 0) - msgBytes);
     const budget = r.budget || (10 << 10);
     const over = upFront > budget;
-    if (memSearchActive()) return memSearchResultsHTML();
-    return `${memSearchToolbarHTML()}<p class="panel-intro">${globalThis.CollieI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Collie 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Collie 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>
+    if (memSearchActive()) return memSearchBodyHTML();
+    return `<p class="panel-intro">${globalThis.CollieI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Collie 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Collie 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>
       <div class="card"><div class="mem-dream"><span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span>
         <button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.CollieI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.CollieI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button></div>
         <div class="mem-load">

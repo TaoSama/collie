@@ -230,25 +230,43 @@ collieApp.register(function* (shared) {
   // while is a zombie socket. Page resumes reuse a healthy stream instead of
   // tearing it down, and only reconnect when the socket is actually stale.
   const SSE_ZOMBIE_MS = 35000;
+  const SSE_CONNECT_GRACE_MS = 10000;
   const SSE_FOCUS_THROTTLE_MS = 3000;
   let lastFocusProbeAt = 0;
   function isMainSSEHealthy(now = Date.now()) {
-    if (!liveEv || liveEv.readyState !== EventSource.OPEN) return false;
+    if (!liveEv) return false;
+    // A freshly opened stream that is still handshaking is in progress, not
+    // dead: do not let a focus probe tear it down and start another.
+    if (liveEv.readyState === EventSource.CONNECTING) {
+      return now - (liveEv._bornAt || 0) < SSE_CONNECT_GRACE_MS;
+    }
+    if (liveEv.readyState !== EventSource.OPEN) return false;
     const at = liveEv._activityAt || 0;
     if (at > 0 && now - at > SSE_ZOMBIE_MS) return false;
     return true;
   }
   function connect() {
+    // Never stack streams: replacing a live one without closing it leaks a
+    // long-lived /api/events connection and burns the per-origin HTTP/1.1
+    // connection budget.
+    liveEv?.close();
     const ev = new EventSource("/api/events?workers=summary");
+    ev._bornAt = Date.now();
     let machineVersions;
     ev._opened = !!liveEv?._opened;
-    ev.addEventListener("session-lifecycle", shared.lifecycleChanged);
+    const current = () => liveEv === ev;
+    ev.addEventListener("session-lifecycle", (e) => { if (current()) shared.lifecycleChanged(e); });
+    // The hub sends a named ping every 10s even when nothing changed, so an
+    // idle but healthy stream never looks zombie to the resume probes.
+    ev.addEventListener("ping", () => { ev._activityAt = Date.now(); });
     ev.addEventListener("tasks-version", (e) => {
+      if (!current()) return;
       ev._activityAt = Date.now();
       if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) shared.tasksVersionChanged?.();
       lastTasksVersion = e.data;
     });
     ev.addEventListener("super", (e) => {
+      if (!current()) return;
       ev._activityAt = Date.now();
       const previous = superRead.read;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
@@ -270,6 +288,7 @@ collieApp.register(function* (shared) {
       }
     });
     ev.addEventListener("state", (e) => {
+      if (!current()) return;
       ev._activityAt = Date.now();
       localState = normPaneState(JSON.parse(e.data));
       const versions = JSON.stringify((localState.machines || []).map((m) => [m.id, m.online, m.version]).sort());
@@ -288,24 +307,24 @@ collieApp.register(function* (shared) {
       if (view === "wb") shared.workbench.refreshAgenda();
     });
     ev.onopen = () => {
+      if (!current()) return;
       ev._activityAt = Date.now();
       machineVersions = undefined;
-      if (liveEv === ev && ev._opened) readPlacement++;
+      if (ev._opened) readPlacement++;
       ev._opened = true;
       (0, shared.$)("#conn").className = "conn on";
     };
     ev.onerror = async () => {
-      if (liveEv === ev) {
-        if (ev._opened) readPlacement++;
-        shared.localShareStateReady = false;
-        shared.missingSince.clear();
-        shared.nextDraftPrune = Infinity;
-      }
+      if (!current()) return;
+      if (ev._opened) readPlacement++;
+      shared.localShareStateReady = false;
+      shared.missingSince.clear();
+      shared.nextDraftPrune = Infinity;
       (0, shared.$)("#conn").className = "conn off";
       try { await (0, shared.api)("/api/session"); } catch {}
       // A restart can answer with an error status, which closes the stream
       // for good; open a new one or the page silently goes stale.
-      if (ev.readyState === EventSource.CLOSED && liveEv === ev) setTimeout(() => { if (liveEv === ev) connect(); }, 2000);
+      if (ev.readyState === EventSource.CLOSED) setTimeout(() => { if (current()) connect(); }, 2000);
     };
     liveEv = ev;
   }

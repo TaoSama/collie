@@ -40,8 +40,8 @@ func TestMemorySearchFTSSnippetOnlyAndFullText(t *testing.T) {
 	writeDreamNote(t, sp, "2026-11-01-0400.md", "# Dream\n\n归档 zeta7781 的旧方案。\n")
 
 	files, dreams, totalFiles, totalHits, truncated := sp.memorySearchFTS("zeta7781", 60, false)
-	if truncated || totalFiles != 2 || totalHits != 1 {
-		t.Fatalf("totals = files %d, hits %d, truncated %v (want 2 files, 1 file hit; dreams do not count toward total_hits)", totalFiles, totalHits, truncated)
+	if truncated || totalFiles != 2 || totalHits != 2 {
+		t.Fatalf("totals = files %d, hits %d, truncated %v (want 2 files, 2 hits; dream hits count toward total_hits)", totalFiles, totalHits, truncated)
 	}
 	if len(files) != 1 || len(dreams) != 1 {
 		t.Fatalf("buckets = files %+v dreams %+v", files, dreams)
@@ -149,5 +149,29 @@ func TestSuperMemorySearchRoute(t *testing.T) {
 	}
 	if err := json.Unmarshal(empty.Body.Bytes(), &emptyOut); err != nil || len(emptyOut.Files) != 0 {
 		t.Fatalf("empty query payload = %s", empty.Body)
+	}
+}
+
+func TestMemorySearchFTSPrefixFallbackAndNilGuard(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	writeMemNote(t, sp, "notes/zeta.md", "# Zeta\n\nthe zeta7781 tuning parameters.\n")
+
+	// A partial Latin prefix that strict tokenization cannot match still
+	// resolves through the FTS5 prefix expansion.
+	files, _, totalFiles, totalHits, _ := sp.memorySearchFTS("zet", 60, false)
+	if totalFiles != 1 || len(files) != 1 || totalHits < 1 {
+		t.Fatalf("prefix fallback should recall zeta7781, got files=%+v total=%d hits=%d", files, totalFiles, totalHits)
+	}
+
+	// A nil/closed Super must return empty results without panicking.
+	var nilSp *Super
+	if f, d, n, _, _ := nilSp.memorySearchFTS("anything", 60, false); len(f) != 0 || len(d) != 0 || n != 0 {
+		t.Fatalf("nil Super must yield empty results, got %+v %+v %d", f, d, n)
+	}
+	noDB := &Super{dir: t.TempDir()}
+	if f, d, n, _, _ := noDB.memorySearchFTS("anything", 60, false); len(f) != 0 || len(d) != 0 || n != 0 {
+		t.Fatalf("db-less Super must yield empty results, got %+v %+v %d", f, d, n)
 	}
 }

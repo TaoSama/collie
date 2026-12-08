@@ -368,7 +368,9 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-beat.C:
-			if err := sse.comment(); err != nil {
+			// A named event rather than an SSE comment so the browser's
+			// EventSource actually observes the heartbeat on an idle stream.
+			if err := sse.ping(); err != nil {
 				return
 			}
 		case <-ch:
