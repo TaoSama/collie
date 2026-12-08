@@ -271,6 +271,107 @@ func TestMetricsDeleteCanceledCtxAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestMetricsDeleteDeviceFaultInjectionAndIdempotentRetry(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	auths := newAuth(db, "master-tok")
+	code, _ := auths.newCode("machine")
+	dev, _, err := auths.redeem(code, "machine", "box-retry", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auths.save()
+
+	h := newHerdr("", "hub-host", dir)
+	srv := &Server{
+		herdr: h,
+		auths: auths,
+		token: "master-tok",
+	}
+	mdb, err := openMetricsDB(filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mdb.Close()
+	mh := newMetricsHub(srv, mdb, nil)
+	srv.metrics = mh
+
+	sampleAt := int64(1_728_000_000)
+	ptr := func(v float64) *float64 { return &v }
+	if err := mdb.WriteBatch(ctx, []metricsMachineBatch{{
+		MachineID: dev.ID,
+		System:    &sysInfo{OS: "Linux", Cores: 4},
+		UpdatedAt: sampleAt,
+		Samples:   []sysSample{{T: sampleAt, CPU: ptr(22), MemUsed: 4 << 30, MemTotal: 16 << 30}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	mh.hydrate(ctx)
+
+	// Inject a transient SQLite failure on metrics deletion.
+	if _, err := mdb.db.ExecContext(ctx, `
+		CREATE TRIGGER fail_metrics_delete BEFORE DELETE ON machine_metrics
+		BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	callDelete := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/api/devices/"+dev.ID, nil)
+		req.SetPathValue("id", dev.ID)
+		rec := httptest.NewRecorder()
+		srv.deleteDevice(rec, req)
+		return rec
+	}
+
+	// 1) First attempt fails with 500; device must stay paired in BOTH live Auth and herd.db, and metrics intact.
+	rec1 := callDelete()
+	if rec1.Code != http.StatusInternalServerError {
+		t.Fatalf("first delete with injected fault: status=%d want 500 body=%s", rec1.Code, rec1.Body.String())
+	}
+	if !auths.hasMachine(dev.ID) {
+		t.Fatalf("live Auth must still contain machine after failed metrics delete")
+	}
+	reloaded1 := newAuth(db, "master-tok")
+	if !reloaded1.hasMachine(dev.ID) {
+		t.Fatalf("persisted herd.db must still contain machine after failed metrics delete")
+	}
+	if lastAt, err := mdb.LastSampleAt(ctx, dev.ID); err != nil || lastAt != sampleAt {
+		t.Fatalf("metrics should remain intact after failed delete: lastAt=%d err=%v", lastAt, err)
+	}
+
+	// 2) Recover SQLite and retry the exact same DELETE request -> must return 200 and clean both DBs + live Auth.
+	if _, err := mdb.db.ExecContext(ctx, `DROP TRIGGER fail_metrics_delete`); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := callDelete()
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("retry delete after recovery: status=%d want 200 body=%s", rec2.Code, rec2.Body.String())
+	}
+	if auths.hasMachine(dev.ID) {
+		t.Fatalf("live Auth must remove machine after retry succeeds")
+	}
+	reloaded2 := newAuth(db, "master-tok")
+	if reloaded2.hasMachine(dev.ID) {
+		t.Fatalf("persisted herd.db must remove machine after retry succeeds")
+	}
+	if lastAt, err := mdb.LastSampleAt(ctx, dev.ID); err != nil || lastAt != 0 {
+		t.Fatalf("metrics must be wiped after retry succeeds: lastAt=%d err=%v", lastAt, err)
+	}
+	if _, ok := mh.Latest(dev.ID); ok {
+		t.Fatalf("in-memory metrics cache must be wiped after retry succeeds")
+	}
+
+	// 3) Third call returns 404 now that the machine is cleanly unpaired.
+	if rec3 := callDelete(); rec3.Code != http.StatusNotFound {
+		t.Fatalf("delete after already unpaired: status=%d want 404", rec3.Code)
+	}
+}
+
 func rewriteClient(ts *httptest.Server) *http.Client {
 	u, _ := url.Parse(ts.URL)
 	base := ts.Client().Transport

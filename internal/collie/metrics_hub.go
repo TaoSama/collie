@@ -415,12 +415,24 @@ func (h *metricsHub) fetchReport(ctx context.Context, m Machine, since int64) (s
 	return rep, true
 }
 
-// DeleteMachine bumps the pairing generation, wipes all persisted rows for id
-// using an independent bounded context (so caller cancellation cannot leave
-// stale data), and clears in-memory caches atomically under writeMu.
+// DeleteMachine wipes all persisted rows for id using an independent bounded
+// context (so caller cancellation cannot leave stale data), then bumps the
+// pairing generation and clears in-memory caches atomically under writeMu.
 func (h *metricsHub) DeleteMachine(ctx context.Context, id string) error {
+	_, err := h.DeleteMachineWith(ctx, id, "", nil)
+	return err
+}
+
+// DeleteMachineWith coordinates metrics DB deletion with auth removal under
+// writeMu. When expectedHash is non-empty, it verifies that exact paired device
+// generation is still present before touching metrics.db; if SQLite deletion
+// fails, auths and in-memory caches remain intact so the caller can safely retry.
+func (h *metricsHub) DeleteMachineWith(ctx context.Context, id, expectedHash string, onDeleted func() *Device) (*Device, error) {
 	if h == nil || id == "" {
-		return nil
+		if onDeleted != nil {
+			return onDeleted(), nil
+		}
+		return nil, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -431,6 +443,26 @@ func (h *metricsHub) DeleteMachine(ctx context.Context, id string) error {
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
 
+	if expectedHash != "" {
+		curHash, ok := h.pairedMachineHash(id)
+		if !ok || curHash != expectedHash {
+			return nil, nil
+		}
+	}
+
+	if err := h.db.DeleteMachine(delCtx, id); err != nil {
+		log.Printf("metrics: delete machine %s: %v", id, err)
+		return nil, err
+	}
+
+	var removed *Device
+	if onDeleted != nil {
+		removed = onDeleted()
+		if removed == nil {
+			return nil, nil
+		}
+	}
+
 	h.mu.Lock()
 	h.gen[id]++
 	delete(h.systems, id)
@@ -438,12 +470,7 @@ func (h *metricsHub) DeleteMachine(ctx context.Context, id string) error {
 	delete(h.lastT, id)
 	delete(h.tokens, id)
 	h.mu.Unlock()
-
-	if err := h.db.DeleteMachine(delCtx, id); err != nil {
-		log.Printf("metrics: delete machine %s: %v", id, err)
-		return err
-	}
-	return nil
+	return removed, nil
 }
 
 // Latest returns the most recently persisted sample for machineID and whether

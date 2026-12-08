@@ -178,3 +178,85 @@ test("offline 26h empty 24h offers anchor=last pre-death playback and stops loop
   assert.ok(!renderedHTML.includes('data-mon-anchor="last"'), "anchored view must not loop jump button");
   monitor.detach();
 });
+
+test("30d hover 7200s before a 40m gap returns real sampled point and narrow gap exposes independent marker", () => {
+  const mod = loadMonitor();
+  const gapStart = 1727998800;
+  const gapEnd = 1728001200; // 40m outage
+  const to = gapEnd + 86400;
+  const from = to - 30 * 86400; // 30d
+  const sampledBefore = { t: gapStart - 7200, cpu: 31.5, mem_used: 4e9, mem_total: 8e9 };
+  const sampledAfter = { t: gapEnd + 600, cpu: 44.0, mem_used: 4.5e9, mem_total: 8e9 };
+  const strayInside = { t: 1728000000, cpu: 99.0, mem_used: 7e9, mem_total: 8e9 };
+  const gaps = mod.extractGaps([], from, to, 7200, true, [{ from: gapStart, to: gapEnd, kind: "historical" }]);
+
+  // Hovering 7200s before the 40m gap MUST return the real sampled point, NOT snap to gap!
+  const fracBefore = (sampledBefore.t - from) / (to - from);
+  const hBefore = mod.resolveHoverAt([sampledBefore, strayInside, sampledAfter], gaps, from, to, fracBefore);
+  assert.equal(hBefore.gap, false);
+  assert.equal(hBefore.point.t, sampledBefore.t);
+  assert.equal(hBefore.point.cpu, 31.5);
+
+  // Hovering strictly inside the real 40m gap reports gap.
+  const fracInside = ((gapStart + gapEnd) / 2 - from) / (to - from);
+  const hInside = mod.resolveHoverAt([sampledBefore, strayInside, sampledAfter], gaps, from, to, fracInside);
+  assert.equal(hInside.gap, true);
+  assert.equal(hInside.gapInfo.start, gapStart);
+});
+
+test("8 GiB memory footer uses backend guard_mem_crit_avail_bytes in both zh and en without stale <max(8%,2G)", async () => {
+  const i18nSrc = fs.readFileSync(path.join(root, "web/i18n-settings.js"), "utf8");
+  const chartsSrc = fs.readFileSync(path.join(root, "web/machine-monitor-charts.js"), "utf8");
+  const bbSrc = fs.readFileSync(path.join(root, "web/machine-monitor-blackbox.js"), "utf8");
+  const monSrc = fs.readFileSync(path.join(root, "web/machine-monitor.js"), "utf8");
+
+  for (const lang of ["zh", "en"]) {
+    const ctx = {
+      globalThis: null,
+      CollieI18n: null,
+      document: { visibilityState: "visible", activeElement: null, addEventListener() {}, removeEventListener() {} },
+      window: { addEventListener() {}, removeEventListener() {} },
+      AbortController,
+      URLSearchParams,
+      setInterval: () => 1,
+      clearInterval: () => {},
+    };
+    ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    // Load real i18n-settings.js dictionary via minimal register shim
+    const dict = {};
+    ctx.CollieI18n = {
+      isEn: () => lang === "en",
+      add(m) { Object.assign(dict, m); },
+      t(key, params = {}) {
+        const entry = dict[key];
+        if (!entry) return key;
+        const raw = lang === "en" ? entry[1] : entry[0];
+        return raw.replace(/\{(\w+)\}/g, (_, k) => (params[k] == null ? "" : String(params[k])));
+      },
+    };
+    vm.runInContext(i18nSrc, ctx);
+    vm.runInContext(chartsSrc, ctx);
+    vm.runInContext(bbSrc, ctx);
+    vm.runInContext(monSrc, ctx);
+
+    const bytesText = (n) => `${(n / 1024 ** 3).toFixed(2)} GB`;
+    const cfgs = ctx.collieMachineMonitorCharts.buildChartConfigs({
+      system: { cores: 4 },
+      points: [{ t: 1728000000, cpu: 20, mem_used: 4 * 1024 ** 3, mem_total: 8 * 1024 ** 3 }],
+      blackbox: [],
+      watermarks: {
+        blackbox_mem_pct: 85,
+        guard_mem_crit_pct: 79.9,
+        guard_mem_crit_avail_bytes: 1728053248, // 1648 MiB -> 1.61 GB
+        guard_psi_crit: 15,
+        guard_confirm_samples: 2,
+      },
+    }, "1h", { esc: (s) => s, bytesText, rateText: (n) => `${n}`, pctText: (v) => `${v}%` });
+
+    const memCfg = cfgs.find((c) => c.id === "mem");
+    assert.ok(memCfg.refs.some((r) => r.label.includes("79.9%")), `${lang}: ref must show 79.9%`);
+    assert.ok(memCfg.footLeft.includes("1.61 GB"), `${lang}: footer must use backend avail 1.61 GB, got: ${memCfg.footLeft}`);
+    assert.ok(!memCfg.footLeft.includes("max(8%,2G)"), `${lang}: footer must not contain stale <max(8%,2G), got: ${memCfg.footLeft}`);
+  }
+});

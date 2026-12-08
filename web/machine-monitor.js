@@ -397,6 +397,18 @@
         };
       }
 
+      panel.querySelectorAll("[data-gap-idx]").forEach((el) => {
+        el.onpointerdown = (e) => { e.stopPropagation(); };
+        el.onclick = (e) => {
+          e.stopPropagation();
+          const g = gaps[Number(el.dataset.gapIdx)];
+          if (!g) return;
+          const midT = Math.round((g.visStart + g.visEnd) / 2);
+          hover = { t: midT, gap: true, gapInfo: g, point: { t: midT, gap: true } };
+          updateHoverUI();
+        };
+      });
+
       panel.querySelectorAll("[data-chart-wrap]").forEach((wrap) => {
         const pickAt = (clientX) => {
           const rect = wrap.getBoundingClientRect();
@@ -407,11 +419,11 @@
           updateHoverUI();
         };
         wrap.onpointermove = (e) => {
-          if (e.target.closest?.(".mon-markers, .mon-bb-marker, .mon-cluster-pop")) return;
+          if (e.target.closest?.(".mon-markers, .mon-bb-marker, .mon-gap-marker, .mon-cluster-pop")) return;
           if (e.pointerType === "mouse" || e.buttons) pickAt(e.clientX);
         };
         wrap.onpointerdown = (e) => {
-          if (e.target.closest?.("[data-bb-t], [data-cluster-key], .mon-cluster-pop")) return;
+          if (e.target.closest?.("[data-bb-t], [data-cluster-key], [data-gap-idx], .mon-cluster-pop")) return;
           pickAt(e.clientX);
         };
         wrap.onpointerleave = (e) => {

@@ -172,6 +172,18 @@ func (a *Auth) hasMachine(id string) bool {
 	return false
 }
 
+func (a *Auth) find(id string) *Device {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, d := range a.devices {
+		if d.ID == id {
+			cp := *d
+			return &cp
+		}
+	}
+	return nil
+}
+
 func (a *Auth) remove(id string) *Device {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -183,6 +195,18 @@ func (a *Auth) remove(id string) *Device {
 		}
 	}
 	return nil
+}
+
+func (a *Auth) removeByHash(id, hash string) *Device {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	d, ok := a.devices[hash]
+	if !ok || d.ID != id {
+		return nil
+	}
+	delete(a.devices, hash)
+	a.dirty = true
+	return d
 }
 
 func (a *Auth) save() {

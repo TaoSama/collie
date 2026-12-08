@@ -132,6 +132,13 @@
   border: 0; background: transparent; border-radius: 50%; cursor: pointer;
 }
 .mon-bb-marker:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.mon-gap-marker {
+  position: absolute; transform: translate(-50%, -50%);
+  pointer-events: auto;
+  min-width: 24px; min-height: 20px; padding: 0;
+  border: 0; background: transparent; border-radius: 6px; cursor: pointer;
+}
+.mon-gap-marker:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
 .mon-bb-marker-dot {
   width: 10px; height: 10px; border-radius: 50%;
   background: var(--attn); border: 2px solid var(--bg);
@@ -286,7 +293,7 @@
   .mon-chart { border-right: 0; padding: 10px 12px; }
   .mon-chart:nth-last-child(2) { border-bottom: var(--bw) solid var(--line); }
   .mon-svg { height: 126px; }
-  .mon-bb-marker { min-width: 44px; min-height: 44px; }
+  .mon-bb-marker, .mon-gap-marker { min-width: 44px; min-height: 44px; }
   .mon-cluster-item { min-height: 44px; }
   .mon-cluster-close { min-width: 44px; min-height: 44px; }
   .mon-empty-acts .btn { min-height: 44px; min-width: 112px; }
