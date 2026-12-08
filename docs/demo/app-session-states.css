@@ -150,7 +150,7 @@
 .srow:focus-within > .item { padding-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
 .srow:has(> .item.active) > .row-acts,
 .srow:focus-within > .row-acts { opacity: 1; pointer-events: auto; }
-/* status view merged unread & running stream: quiet 2px unread rail and inline status prefix */
+/* status view merged unread & running stream: quiet 2px unread rail */
 .item.status-unread {
   position: relative;
   background: color-mix(in srgb, var(--fg) 3%, transparent);
@@ -164,9 +164,6 @@
 .item.status-unread.active,
 .srow:hover > .item.status-unread.active { background: var(--sel-bg); }
 .item.status-unread .name { font-weight: var(--fw-strong); }
-.sub-st { font-family: var(--sans); font-weight: var(--fw-medium); }
-.sub-st.st-done { color: var(--t-secondary); }
-.sub-st.st-run { color: var(--t-meta); }
 
 @media (pointer: coarse) {
   .srow, .item { --row-slot: 32px; --row-gap: 4px; }

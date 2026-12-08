@@ -8,7 +8,6 @@ collieApp.register(function* (shared) {
     get statusLeaderState() { return statusLeaderState; },
     get resolveStatusSortTime() { return resolveStatusSortTime; },
     get compareStatusRows() { return compareStatusRows; },
-    get statusSubtitlePrefixHTML() { return statusSubtitlePrefixHTML; },
     get mergedCountHTML() { return mergedCountHTML; },
   };
 
@@ -122,27 +121,6 @@ collieApp.register(function* (shared) {
     if (ha !== hb) return hb - ha;
     if (ta !== tb) return tb - ta;
     return compareStatusTie(a, b);
-  }
-
-  function statusPrefixWord(r) {
-    const sub = statusSubKind(r);
-    if (sub === "unread") return globalThis.CollieI18n?.t("side.grp.done") ?? "完成未看";
-    if (sub !== "running") return "";
-    if (r.quietAsk) return globalThis.CollieI18n?.t("side.running") ?? "正在运行";
-    const raw = rawStateOf(r);
-    if (raw === "compacting") return globalThis.CollieI18n?.t("status.compacting") ?? "正在压缩上下文";
-    if (raw === "waiting") return globalThis.CollieI18n?.t("side.state.waiting") ?? "等后台任务";
-    if (raw === "starting") return globalThis.CollieI18n?.t("status.starting") ?? "启动中";
-    if (r.src === "ext" && raw === "working") return globalThis.CollieI18n?.t("side.ext.working") ?? "在干活";
-    return globalThis.CollieI18n?.t("side.running") ?? "正在运行";
-  }
-
-  function statusSubtitlePrefixHTML(r) {
-    const sub = statusSubKind(r);
-    const word = statusPrefixWord(r);
-    if (!word) return "";
-    const cls = sub === "unread" ? "st-done" : "st-run";
-    return `<span class="sub-st ${cls}">${(0, shared.esc)(word)}</span>`;
   }
 
   function mergedCountHTML(rows) {
