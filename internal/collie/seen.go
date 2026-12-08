@@ -31,6 +31,8 @@ type seenPaneState struct {
 	SeenAt        time.Time
 	FirstSeenAt   time.Time
 	UpdatedAt     time.Time
+	startPending  bool        // created by RecordStart, not yet observed in any pane.list snapshot
+	startVer      listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
 }
 
 type seenPanes struct {
@@ -288,6 +290,8 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		e.Done = false
 		e.DoneSince = time.Time{}
 		e.Seen = false
+		e.startPending = false
+		e.startVer = listVersion{}
 		if round.Session != "" {
 			e.Session = round.Session
 		}
@@ -302,6 +306,8 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	}
 
 	if sameSeenRound(e, round) {
+		e.startPending = false
+		e.startVer = listVersion{}
 		changed := false
 		if e.Session == "" && round.Session != "" {
 			e.Session = round.Session
@@ -361,9 +367,16 @@ func (sp *seenPanes) RecordStart(pane string, at time.Time) {
 	if at.IsZero() {
 		at = sp.clock()
 	}
+	_, machine := split(pane)
 	e := sp.entries[pane]
 	if e == nil {
-		e = &seenPaneState{Pane: pane, FirstSeenAt: at, UpdatedAt: at}
+		e = &seenPaneState{
+			Pane:         pane,
+			FirstSeenAt:  at,
+			UpdatedAt:    at,
+			startPending: true,
+			startVer:     sp.lastVer[machine],
+		}
 		sp.entries[pane] = e
 		sp.saveLocked(e)
 		return
@@ -449,12 +462,19 @@ func (sp *seenPanes) finishSyncAt(alive map[string]bool, answered map[string]boo
 			sp.synced[m] = false
 		}
 	}
-	for pane := range sp.entries {
+	for pane, e := range sp.entries {
 		_, machine := split(pane)
-		if fresh[machine] && !alive[pane] {
-			delete(sp.entries, pane)
-			sp.deleteLocked(pane)
+		if !fresh[machine] || alive[pane] {
+			continue
 		}
+		if e.startPending {
+			ver := sampleVer[machine]
+			if ver.zero() || !e.startVer.before(ver) {
+				continue
+			}
+		}
+		delete(sp.entries, pane)
+		sp.deleteLocked(pane)
 	}
 	return fresh
 }

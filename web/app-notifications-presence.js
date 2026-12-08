@@ -289,9 +289,11 @@ collieApp.register(function* (shared) {
       prevTier = tier;
       const tierCls = status === "blocked" ? " tier-attn" : status === "error" ? " tier-error" : tier === 2 ? " tier-rest" : "";
       const gapCls = tierChanged ? " tier-gap" : "";
+      const label = workerLabel(w);
       const stTitle = shared.STATUS_LABEL[status] || "";
+      const chipTitle = stTitle ? `${label} · ${stTitle}` : label;
       const tagText = recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
-      return `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""}><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(workerLabel(w))}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
+      return `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
     }).join("");
   }
   function activeWorkerSummary(active) {

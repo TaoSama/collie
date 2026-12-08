@@ -211,31 +211,35 @@
   flex: none; display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px;
   border: var(--bw) solid var(--line); border-radius: 999px; font-size: var(--fs-small); white-space: nowrap; text-decoration: none; background: var(--bg);
 }
-.chip[href]:hover { border-color: var(--line-2); }
-.chip:not([href]) { cursor: default; }
+.chip:hover { border-color: var(--line-2); }
+.crew .chip:not([href]) { cursor: default; }
+.crew .chip:not([href]):hover { border-color: var(--line); }
 .chip:has(.dot.retrying) .k { color: var(--info); }
 .chip:has(.dot.error) .k { color: var(--danger); }
 .chip .k { color: var(--t-meta); font-family: var(--mono); font-size: var(--fs-tiny); }
-.chip.tier-gap { margin-inline-start: 8px; }
-.chip.tier-attn {
+.crew .chip.tier-gap { margin-inline-start: 8px; }
+.crew .chip.tier-attn,
+.crew .chip.tier-attn:hover {
   background: color-mix(in srgb, var(--attn) 6%, var(--bg));
   border-color: color-mix(in srgb, var(--attn) 48%, var(--line));
   font-weight: var(--fw-medium);
 }
-.chip.tier-attn .k { color: var(--attn); }
-.chip.tier-error {
+.crew .chip.tier-attn .k { color: var(--attn); }
+.crew .chip.tier-error,
+.crew .chip.tier-error:hover {
   background: color-mix(in srgb, var(--danger) 6%, var(--bg));
   border-color: color-mix(in srgb, var(--danger) 48%, var(--line));
   font-weight: var(--fw-medium);
 }
-.chip.tier-error .k { color: var(--danger); }
-.chip.tier-rest {
+.crew .chip.tier-error .k { color: var(--danger); }
+.crew .chip.tier-rest,
+.crew .chip.tier-rest:not([href]):hover {
   background: transparent;
   border-style: dashed;
   border-color: var(--line-2);
   color: var(--t-secondary);
 }
-.chip.tier-rest[href]:hover { border-color: var(--fg-4); color: var(--fg); }
+.crew .chip.tier-rest[href]:hover { border-color: var(--fg-4); color: var(--fg); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .crew { padding: 8px 12px; }
   .crew .chip { min-height: 44px; padding: 6px 12px 6px 10px; }

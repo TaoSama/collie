@@ -377,3 +377,75 @@ func TestMigratePaneSeenAddsFirstSeenAtColumn(t *testing.T) {
 		t.Fatalf("migrated row = (%d,%d,%d,%d,%d), want (3,1,0,1000,0)", seq, d, s, dsNano, fsNano)
 	}
 }
+
+func TestSeenRecordStartSurvivesSameVersionCachedReplayAndPrunesOnNewerSnapshot(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "herd.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	now := t0
+	var sp seenPanes
+	sp.now = func() time.Time { return now }
+	sp.attachDB(db)
+
+	v1 := listVersion{Epoch: 1, Seq: 1}
+	v2 := listVersion{Epoch: 1, Seq: 2}
+	v3 := listVersion{Epoch: 1, Seq: 3}
+
+	// 1. Commit baseline snapshot (1,1) with existing pane w1:p1.
+	sp.observeAt("w1:p1", "working", seenRound{Session: "s1", HasAgent: true}, v1)
+	sp.finishSyncAt(map[string]bool{"w1:p1": true}, map[string]bool{"": true}, map[string]listVersion{"": v1}, 1, map[string]bool{"": true})
+
+	// 2. UI launches new pane w2:p1 at 11:00:00Z -> RecordStart persists FirstSeenAt.
+	sp.RecordStart("w2:p1", t0)
+
+	// 3. Cached replay of the same version (1,1) missing w2:p1 must NOT prune RecordStart.
+	sp.finishSyncAt(map[string]bool{"w1:p1": true}, map[string]bool{"": true}, map[string]listVersion{"": v1}, 1, map[string]bool{"": true})
+	if got := sp.firstSeen("w2:p1"); !got.Equal(t0) {
+		t.Fatalf("after same-version cached replay, firstSeen = %v, want %v", got, t0)
+	}
+
+	// 4. Unversioned finishSync also must not prune an unobserved RecordStart.
+	sp.finishSync(map[string]bool{"w1:p1": true}, map[string]bool{"": true}, map[string]bool{"": true})
+	if got := sp.firstSeen("w2:p1"); !got.Equal(t0) {
+		t.Fatalf("after unversioned finishSync, firstSeen = %v, want %v", got, t0)
+	}
+
+	// 5. Later snapshot (1,2) observes w2:p1 at 11:00:04Z -> must keep 11:00:00Z, not drift to 11:00:04Z.
+	now = t0.Add(4 * time.Second)
+	sp.observeAt("w1:p1", "working", seenRound{Session: "s1", HasAgent: true}, v2)
+	sp.observeAt("w2:p1", "working", seenRound{Session: "s2", HasAgent: true}, v2)
+	sp.finishSyncAt(map[string]bool{"w1:p1": true, "w2:p1": true}, map[string]bool{"": true}, map[string]listVersion{"": v2}, 1, map[string]bool{"": true})
+
+	// 6. Reopen DB and verify persisted first_seen_at is still 11:00:00Z.
+	db.Close()
+	db2, err := openDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var sp2 seenPanes
+	sp2.now = func() time.Time { return now }
+	sp2.attachDB(db2)
+	if got := sp2.firstSeen("w2:p1"); !got.Equal(t0) {
+		t.Fatalf("after DB reopen, firstSeen = %v, want %v (must not drift by 4s)", got, t0)
+	}
+
+	// 7. A genuinely newer snapshot (1,3) confirming an unobserved RecordStart pane is absent MUST prune it.
+	sp2.observeAt("w1:p1", "working", seenRound{Session: "s1", HasAgent: true}, v2)
+	sp2.finishSyncAt(map[string]bool{"w1:p1": true, "w2:p1": true}, map[string]bool{"": true}, map[string]listVersion{"": v2}, 1, map[string]bool{"": true})
+	sp2.RecordStart("w3:p1", now)
+	sp2.finishSyncAt(map[string]bool{"w1:p1": true, "w2:p1": true}, map[string]bool{"": true}, map[string]listVersion{"": v3}, 1, map[string]bool{"": true})
+	if got := sp2.firstSeen("w3:p1"); !got.IsZero() {
+		t.Fatalf("strictly newer snapshot missing w3:p1 did not prune it: firstSeen = %v", got)
+	}
+	var count int
+	if err := db2.QueryRow(`SELECT COUNT(*) FROM pane_seen WHERE pane = 'w3:p1'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("pane_seen rows for pruned w3:p1 = %d, want 0", count)
+	}
+}
