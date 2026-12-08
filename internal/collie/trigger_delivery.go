@@ -274,8 +274,17 @@ func (sp *Super) saveDeliveryProgressLocked(list []Trigger, notice *Entry, worke
 			return err
 		}
 	}
+	var removedTopics []string
 	for _, row := range rows {
 		if err := writeEntry(tx, row); err != nil {
+			return err
+		}
+		if row != nil && row.Removed && row.Topic != "" && isMainThread(row.Thread) && isTopicChatEntry(row) {
+			removedTopics = append(removedTopics, row.Topic)
+		}
+	}
+	if len(removedTopics) > 0 {
+		if err := invalidatePersistedTopicChatTx(tx, removedTopics); err != nil {
 			return err
 		}
 	}

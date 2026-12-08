@@ -299,16 +299,22 @@ func (sp *Super) removeReceiptsLocked(triggers []*Trigger) error {
 	if err := sp.saveDeliveryStateLocked(next, nil, nil, rows...); err != nil {
 		return err
 	}
+	var recomputeTopics []string
+	seenTopics := map[string]bool{}
 	for i, t := range triggers {
 		t.Receipt, t.Status, t.Targets = next[i].Receipt, next[i].Status, next[i].Targets
 		if index := indexes[i]; index >= 0 {
 			sp.st.Entries[index] = rows[i]
 		}
-		if rows[i].Topic != "" && isMainThread(rows[i].Thread) && isTopicChatEntry(rows[i]) {
-			sp.recomputeTopicChatAtLocked(rows[i].Topic)
+		if rows[i].Topic != "" && isMainThread(rows[i].Thread) && isTopicChatEntry(rows[i]) && !seenTopics[rows[i].Topic] {
+			seenTopics[rows[i].Topic] = true
+			recomputeTopics = append(recomputeTopics, rows[i].Topic)
 		}
 		delete(sp.pinnedCache, rows[i].ID)
 		sp.st.Pinned = slices.DeleteFunc(sp.st.Pinned, func(id string) bool { return id == rows[i].ID })
+	}
+	if err := sp.recomputeTopicChatAtBatchLocked(recomputeTopics); err != nil {
+		log.Printf("recompute topic chat time after removing receipts: %v", err)
 	}
 	if view, err := readMainChat(sp.db, idNum(sp.mainRead.ID)); err != nil {
 		log.Printf("refresh read position after removing receipts: %v", err)

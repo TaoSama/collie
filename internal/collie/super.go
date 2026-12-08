@@ -87,6 +87,7 @@ type Super struct {
 	heldCache               map[string]*Entry    // held pending entries, likewise
 	topicChatAt             map[string]time.Time // latest real chat time per topic, independent of memory trim
 	topicChatChecked        map[string]bool      // topics already checked in SQLite for historical chat time
+	topicChatRecompute      map[string]bool      // topics invalidated after mutation that must recompute from SQLite + memory
 	topicChatDirty          bool
 	topicDoneAt             map[string]time.Time // authoritative completion time per topic when explicitly closed
 	topicDoneDirty          bool
@@ -217,10 +218,11 @@ func (sp *Super) flush() {
 
 func (sp *Super) flushLocked() error {
 	if !sp.dirty {
-		return nil
+		return sp.flushTopicChatIfNeededLocked()
 	}
 	sp.holdPendingLocked(time.Now()) // what still waits on you outlives the trim
 	sp.preserveTopicChatBeforeTrimLocked()
+	_ = sp.recomputePendingTopicChatAtLocked()
 	if err := sp.saveStateWithTopicMetaLocked(); err != nil {
 		return err
 	}

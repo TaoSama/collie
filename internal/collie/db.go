@@ -274,7 +274,11 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			put(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, extraKV[k])
+			if extraKV[k] == "" {
+				put(`DELETE FROM kv WHERE k=?`, k)
+			} else {
+				put(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, extraKV[k])
+			}
 		}
 	}
 	for _, t := range st.Triggers {
