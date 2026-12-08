@@ -48,7 +48,8 @@ type Worker struct {
 	EndedAt    time.Time  `json:"ended_at,omitzero"`
 	launching  bool       // the launch has yet to publish or clean up its pane
 	stopping   bool       // pause scheduling until a stop request returns
-	Stopped    bool       `json:"stopped,omitempty"` // explicitly stopped by the user or Router
+	Stopped    bool       `json:"stopped,omitempty"`    // explicitly stopped by the user or Router
+	Hibernated bool       `json:"hibernated,omitempty"` // ended losslessly by idle worker GC; resumable via --resume
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
 	Session          string `json:"session,omitempty"`
@@ -211,6 +212,12 @@ type Settings struct {
 	// every answer sent back ("" for the default template).
 	ExtTrigger string `json:"ext_trigger,omitempty"`
 	ExtFooter  string `json:"ext_footer,omitempty"`
+	// MaxWorkersPerNode overrides the default per-node concurrency cap (0 = node CPU cores).
+	MaxWorkersPerNode int `json:"max_workers_per_node,omitempty"`
+	// MachineMaxWorkers overrides the concurrency cap for specific machine IDs ("hub" or node ID).
+	MachineMaxWorkers map[string]int `json:"machine_max_workers,omitempty"`
+	// WorkerIdleGCMinutes sets idle hibernation timeout in minutes (0 = default 120, -1 = disabled).
+	WorkerIdleGCMinutes int `json:"worker_idle_gc_minutes,omitempty"`
 }
 
 const (

@@ -22,10 +22,29 @@ func (sp *Super) queueNotifyLocked(e *Entry) {
 		n.decision, n.task, n.summary = e.ID, entryTask(e), pendingSummary(e.Text, nil)
 	case e.Tone == toneRemind:
 		n.remind = e.Ref
+	case e.Ref == resourceGuardRef:
+		n.alertTag = resourceGuardRef
 	case !n.needsYou() && sp.st.Settings.NotifyLevel == "quiet" && e.Role == "collie":
 		return
 	}
 	sp.notifyBuf = append(sp.notifyBuf, n)
+}
+
+func (sp *Super) addResourceAlertEntryLocked(text, tag string) *Entry {
+	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Text: text, At: sp.now(), Ref: resourceGuardRef, Tone: "error"}
+	sp.tagEntryLocked(e)
+	sp.recordTopicChatEntryLocked(e)
+	applyDone := sp.prepareEntryTopicDoneLocked(e)
+	sp.st.Entries = append(sp.st.Entries, e)
+	applyDone()
+	if sp.st.Settings.NotifyWebhook != "" || sp.st.Settings.NotifyLark || sp.push.has() {
+		if tag == "" {
+			tag = resourceGuardRef
+		}
+		sp.notifyBuf = append(sp.notifyBuf, notice{tone: e.Tone, text: e.Text, alertTag: tag})
+	}
+	sp.changed()
+	return e
 }
 
 // A notice is one thing to tell you: what Collie said (and what about), or
@@ -45,6 +64,7 @@ type notice struct {
 	remind          string // the daily reminder: the oldest thing it lists
 	channel         string // a disconnected inbox channel (browser push)
 	channelDetected time.Time
+	alertTag        string // a host resource guard alert (browser push + webhook/lark)
 }
 
 func (n notice) needsYou() bool {

@@ -16,9 +16,10 @@ import (
 // A Machine is one computer whose herdr Collie can drive: the hub's own
 // machine, or a computer whose node has dialed in (see node.go).
 type Machine struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	OS   string `json:"os,omitempty"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	OS               string `json:"os,omitempty"`
+	Cores            int    `json:"cores,omitempty"`
 	// Version of collie it runs; "" for nodes from before v0.2.5.
 	Version          string `json:"version,omitempty"`
 	diagnostics      bool
@@ -88,7 +89,7 @@ type Herdr struct {
 
 func newHerdr(socket, hostname, home string) *Herdr {
 	return &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Home: home, Local: true, socket: socket, conn: &herdrConn{dial: unixDialer(socket)}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
+		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, Local: true, socket: socket, conn: &herdrConn{dial: unixDialer(socket)}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
 		remote:   map[string]*Machine{},
 		names:    map[string]string{},
 		named:    map[string]string{},

@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -254,6 +255,7 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 	req.Header.Set("X-Collie-Name", name)
 	req.Header.Set("X-Collie-Home", home)
 	req.Header.Set("X-Collie-OS", runtime.GOOS+"/"+runtime.GOARCH)
+	req.Header.Set("X-Collie-Cores", strconv.Itoa(runtime.NumCPU()))
 	req.Header.Set("X-Collie-Bin", bin)
 	req.Header.Set("X-Collie-Version", version)
 	req.Header.Set(nodeDiagnosticsHeader, "1")

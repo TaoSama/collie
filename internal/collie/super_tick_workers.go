@@ -152,6 +152,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			}
 			w.Status = a.Status
 			w.PaneID = a.Pane
+			sp.touchWorkerActivityLocked(w.Name, now)
 			sp.changed()
 			switch a.Status {
 			case "blocked":
