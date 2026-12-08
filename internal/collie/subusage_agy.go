@@ -73,7 +73,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	}
 
-	ua := fmt.Sprintf("antigravity/3.0.0 %s/%s", runtime.GOOS, runtime.GOARCH)
+	ua := fmt.Sprintf("antigravity/hub/3.0.0 %s/%s", runtime.GOOS, runtime.GOARCH)
 	var (
 		baseUsed  string
 		projectID string
