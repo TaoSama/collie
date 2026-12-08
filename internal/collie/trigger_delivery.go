@@ -143,6 +143,18 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			progress = &routerProgress{turn: turn.withoutRejected(), fresh: sp.routerFresh}
 		}
 	}
+	var settledBases []struct {
+		id   string
+		base *deliveryBaseline
+	}
+	for _, t := range list {
+		if a, ok := t.Deliveries[target]; ok && a.Baseline != nil {
+			settledBases = append(settledBases, struct {
+				id   string
+				base *deliveryBaseline
+			}{t.ID, a.Baseline})
+		}
+	}
 	clearRegion := sp.replacingRegionProblemLocked(progress)
 	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
 		attempt := t.Deliveries[target]
@@ -184,6 +196,9 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}) {
 		return
+	}
+	for _, b := range settledBases {
+		sp.clearLogBaselineBrokenLocked(b.id, b.base)
 	}
 	for _, t := range staged {
 		sp.rememberReceiptLocked(t)

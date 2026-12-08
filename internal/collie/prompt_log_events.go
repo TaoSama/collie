@@ -3,6 +3,8 @@ package collie
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -15,12 +17,44 @@ type promptEventCursor struct {
 	Generation string `json:"generation"`
 	Offset     int64  `json:"offset"`
 	Anchor     string `json:"anchor,omitempty"`
+	Nonce      string `json:"nonce,omitempty"`
 }
 
 type promptEventResult struct {
 	Cursor promptEventCursor `json:"cursor"`
 	Found  []string          `json:"found_events"` // nil only on a reply from a node without batch support
+	Strict bool              `json:"strict,omitempty"`
 	Broken bool              `json:"broken,omitempty"`
+}
+
+func retryNonce() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func retryMarker(nonce string) string {
+	if nonce == "" {
+		return ""
+	}
+	return "[retry:" + nonce + "]"
+}
+
+func withRetryNonce(text, id, nonce string) string {
+	if nonce == "" || id == "" {
+		return text
+	}
+	prefix := "\n#" + id + " · "
+	at := strings.Index(text, prefix)
+	if at < 0 {
+		return text
+	}
+	end := strings.IndexByte(text[at+len(prefix):], '\n')
+	if end < 0 {
+		return text + " · " + retryMarker(nonce)
+	}
+	cut := at + len(prefix) + end
+	return text[:cut] + " · " + retryMarker(nonce) + text[cut:]
 }
 
 func (s *Server) promptEvents(ctx context.Context, pane string, ids []string, mark promptEventCursor) promptEventResult {
@@ -39,12 +73,18 @@ func (s *Server) promptEventsWithMode(ctx context.Context, pane string, ids []st
 		if mark.Anchor != "" {
 			q.Set("anchor", mark.Anchor)
 		}
+		if mark.Nonce != "" {
+			q.Set("nonce", mark.Nonce)
+		}
 		if strict {
 			q.Set("strict", "1")
 		}
 		path := "/api/panes/" + url.PathEscape(local) + "/logged?" + q.Encode()
 		var out promptEventResult
 		if nodeJSON(ctx, c, "GET", path, nil, &out) != nil {
+			return promptEventResult{Found: []string{}}
+		}
+		if strict && !out.Strict {
 			return promptEventResult{Found: []string{}}
 		}
 		return out
@@ -135,8 +175,8 @@ func logPromptEvents(path string, ids []string, mark promptEventCursor) promptEv
 // strict is true, verifying both file identity and the boundary bytes at mark
 // so retries stay uncertain if the log rotated, shrank, or was rewritten.
 func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, strict bool) promptEventResult {
-	result := promptEventResult{Found: []string{}}
-	if strict && (mark.Generation == "" || mark.Anchor == "") {
+	result := promptEventResult{Found: []string{}, Strict: strict}
+	if strict && (mark.Generation == "" || mark.Anchor == "" || mark.Nonce == "") {
 		result.Broken = true
 		return result
 	}
@@ -184,11 +224,13 @@ func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, 
 		result.Cursor = promptEventCursor{Generation: generation, Offset: next}
 		if strict {
 			result.Cursor.Anchor = deliveryCursorAnchor(f, next)
+			result.Cursor.Nonce = mark.Nonce
 		}
 	} else if aligned {
 		result.Cursor = promptEventCursor{Generation: generation, Offset: since}
 		if strict {
 			result.Cursor.Anchor = deliveryCursorAnchor(f, since)
+			result.Cursor.Nonce = mark.Nonce
 		}
 	}
 
@@ -196,16 +238,28 @@ func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, 
 	for _, id := range ids {
 		want[id] = true
 	}
+	marker := ""
+	if strict {
+		marker = retryMarker(mark.Nonce)
+	}
 	for line := range bytes.SplitSeq(b, []byte{'\n'}) {
 		if !bytes.Contains(line, []byte(`\n#t`)) {
 			continue
 		}
 		_, text, _ := strings.Cut(eventLogText(line), "\n#")
 		for part := range strings.SplitSeq(text, "\n#") {
-			if id, _, ok := strings.Cut(part, " · "); ok && want[id] {
-				result.Found = append(result.Found, id)
-				delete(want, id)
+			id, rest, ok := strings.Cut(part, " · ")
+			if !ok || !want[id] {
+				continue
 			}
+			if marker != "" {
+				header, _, _ := strings.Cut(rest, "\n")
+				if !strings.Contains(header, marker) {
+					continue
+				}
+			}
+			result.Found = append(result.Found, id)
+			delete(want, id)
 		}
 		if len(want) == 0 {
 			break

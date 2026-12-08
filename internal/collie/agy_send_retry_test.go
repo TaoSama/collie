@@ -80,9 +80,17 @@ func TestWorkerRetriesRejectedInitialBrief(t *testing.T) {
 			if len(sent) != 1+retries {
 				t.Fatalf("sends=%d, want %d", len(sent), 1+retries)
 			}
-			for _, s := range sent {
-				if s != sent[0] || !strings.Contains(s, w.Task) || !strings.Contains(s, "#"+event.ID+" · ") {
+			seenNonces := map[string]bool{}
+			for i, s := range sent {
+				base, marker := splitRetryMarker(s)
+				if base != sent[0] || !strings.Contains(s, w.Task) || !strings.Contains(s, "#"+event.ID+" · ") {
 					t.Fatalf("retry replaced or changed initial dispatch: %q", s)
+				}
+				if i > 0 && (marker == "" || seenNonces[marker]) {
+					t.Fatalf("retry %d missing unique marker: %q", i, s)
+				}
+				if marker != "" {
+					seenNonces[marker] = true
 				}
 			}
 			if exhausted {
@@ -136,9 +144,25 @@ func TestRouterRetriesRejectedDelivery(t *testing.T) {
 	saved := sp.st.trigger(tr.ID)
 	ageRouterTurn(t, sp, true)
 	sp.tick(t.Context())
-	if len(sent) != 2 || sent[0] != sent[1] || saved.Status != "delivered" {
+	base, marker := "", ""
+	if len(sent) == 2 {
+		base, marker = splitRetryMarker(sent[1])
+	}
+	if len(sent) != 2 || sent[0] != base || marker == "" || saved.Status != "delivered" {
 		t.Fatalf("Router retry: sends=%q trigger=%s", sent, saved.Status)
 	}
+}
+
+func splitRetryMarker(s string) (base, marker string) {
+	at := strings.Index(s, " · [retry:")
+	if at < 0 {
+		return s, ""
+	}
+	end := strings.IndexByte(s[at:], ']')
+	if end < 0 {
+		return s, ""
+	}
+	return s[:at] + s[at+end+1:], s[at+len(" · ") : at+end+1]
 }
 
 func TestRejectedBriefDoesNotReplayAmbiguousRetry(t *testing.T) {

@@ -33,6 +33,7 @@ type Super struct {
 	receiptReconcileAt    time.Time
 	receiptReconcileAfter string
 	receiptEventMarks     map[string]promptEventCursor
+	brokenLogBaselines    map[string]bool
 	receiptReconciling    bool
 	lateReceipts          []*Trigger
 	leaders               leaderBook

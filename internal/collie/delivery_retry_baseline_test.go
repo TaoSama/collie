@@ -180,13 +180,14 @@ func TestRejectedRetryBaselineGuardsLogAndUnknownReconcile(t *testing.T) {
 	sp.deliveryRejectedLocked(worker.Name, worker.PaneID, []*Trigger{tr}, sendFailure)
 
 	// Retry does nothing new on screen or in the log.
-	pane.onPrompt = func(string) {}
+	var retryPrompt string
+	pane.onPrompt = func(s string) { retryPrompt = s }
 	worker.ResumeAt = time.Now().Add(-time.Second)
 	sp.tick(t.Context())
 
 	rb := tr.Deliveries[worker.Name].ReadBack
 	base := tr.Deliveries[worker.Name].Baseline
-	if tr.Status != "queued" || rb == nil || base == nil || !base.ScreenOK || base.Seen != 1 || !base.LogOK || base.Log.Generation == "" {
+	if tr.Status != "queued" || rb == nil || base == nil || !base.ScreenOK || base.Seen != 1 || !base.LogOK || base.Log.Generation == "" || base.Nonce == "" {
 		t.Fatalf("expected persisted screen+log baseline on retry: status=%s rb=%+v base=%+v", tr.Status, rb, base)
 	}
 
@@ -212,8 +213,8 @@ func TestRejectedRetryBaselineGuardsLogAndUnknownReconcile(t *testing.T) {
 		t.Fatalf("late reconcile falsely confirmed retry from old evidence: status=%s receipt=%+v", tr.Status, tr.Receipt)
 	}
 
-	// Appending a genuinely NEW log entry after the baseline cursor DOES confirm it.
-	appendReceiptTestLog(t, pane.log, "user", oldPrompt)
+	// Appending a genuinely NEW log entry (with this attempt's retry marker) DOES confirm it.
+	appendReceiptTestLog(t, pane.log, "user", retryPrompt)
 	sp.reconcileUnknownReceipts(t.Context(), now.Add(receiptReconcileEvery), live)
 	if tr.Receipt.State != "in_session" || tr.Status != "delivered" || tr.Receipt.Baseline != nil {
 		t.Fatalf("new log entry past baseline did not confirm late receipt: status=%s receipt=%+v", tr.Status, tr.Receipt)
@@ -389,20 +390,21 @@ func TestRejectedRetryLogRotationAndTruncationStayUncertain(t *testing.T) {
 		if !ok {
 			t.Fatal("capture log baseline")
 		}
+		baseCur.Nonce = retryNonce()
 		chunk := strings.Repeat(`{"type":"assistant","message":{"content":"x"}}`+"\n", 1024)
 		for written := int64(0); written <= promptLogTail+64; written += int64(len(chunk)) {
 			if _, err := f.WriteString(chunk); err != nil {
 				t.Fatal(err)
 			}
 		}
-		// Append a line with #t9 inside the tail; strict mode must still refuse because baseOffset fell out of window.
-		if _, err := f.WriteString(`{"type":"user","message":{"role":"user","content":"[collie] 1 new event\n\n#t9 · later"}}` + "\n"); err != nil {
+		// Append a line with #t9 and matching nonce inside the tail; strict mode must still refuse because baseOffset fell out of window.
+		if _, err := f.WriteString(`{"type":"user","message":{"role":"user","content":"[collie] 1 new event\n\n#t9 · later · ` + retryMarker(baseCur.Nonce) + `"}}` + "\n"); err != nil {
 			t.Fatal(err)
 		}
 		f.Close()
 
 		strictRes := logPromptEventsWithMode(path, []string{"t9"}, baseCur, true)
-		if len(strictRes.Found) != 0 || !strictRes.Broken {
+		if len(strictRes.Found) != 0 || !strictRes.Broken || !strictRes.Strict {
 			t.Fatalf("strict mode returned hits or missed broken cursor outside tail window: %+v", strictRes)
 		}
 		plainRes := logPromptEvents(path, []string{"t9"}, baseCur)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -18,7 +19,39 @@ type receiptEvidence struct {
 }
 
 func (b *deliveryBaseline) canCheckLog() bool {
-	return b != nil && b.LogOK && b.Log.Generation != "" && b.Log.Anchor != ""
+	return b != nil && b.LogOK && b.Nonce != "" && b.Log.Generation != "" && b.Log.Anchor != ""
+}
+
+func brokenBaselineKey(id string, b *deliveryBaseline) string {
+	if b == nil {
+		return ""
+	}
+	return id + "\x00" + b.Nonce + "\x00" + b.Log.Generation + "\x00" + strconv.FormatInt(b.Log.Offset, 10) + "\x00" + b.Log.Anchor
+}
+
+func (sp *Super) markLogBaselineBrokenLocked(id string, b *deliveryBaseline) {
+	key := brokenBaselineKey(id, b)
+	if key == "" {
+		return
+	}
+	if sp.brokenLogBaselines == nil {
+		sp.brokenLogBaselines = map[string]bool{}
+	}
+	sp.brokenLogBaselines[key] = true
+}
+
+func (sp *Super) clearLogBaselineBrokenLocked(id string, b *deliveryBaseline) {
+	if len(sp.brokenLogBaselines) == 0 {
+		return
+	}
+	delete(sp.brokenLogBaselines, brokenBaselineKey(id, b))
+}
+
+func (sp *Super) isLogBaselineBrokenLocked(id string, b *deliveryBaseline) bool {
+	if b == nil || len(sp.brokenLogBaselines) == 0 {
+		return false
+	}
+	return sp.brokenLogBaselines[brokenBaselineKey(id, b)]
 }
 
 func (sp *Super) retryingDeliveryLocked(target string, t *Trigger) bool {
@@ -32,6 +65,9 @@ func (sp *Super) retryingDeliveryLocked(target string, t *Trigger) bool {
 func (sp *Super) effectiveDeliveryBaselineLocked(target string, t *Trigger, attempt deliveryAttempt) *deliveryBaseline {
 	if attempt.Baseline != nil {
 		cp := *attempt.Baseline
+		if sp.isLogBaselineBrokenLocked(t.ID, &cp) {
+			cp.LogOK = false
+		}
 		return &cp
 	}
 	if sp.retryingDeliveryLocked(target, t) {
@@ -65,6 +101,7 @@ func (sp *Super) captureRetryBaseline(ctx context.Context, pane, id string) *del
 		Seen:     seen,
 		Log:      logCursor,
 		LogOK:    logOK,
+		Nonce:    retryNonce(),
 	}
 }
 
@@ -109,28 +146,37 @@ func (sp *Super) checkBaselineLog(ctx context.Context, pane, id string, baseline
 	if prev.Generation == mark.Generation && prev.Offset > mark.Offset && prev.Anchor != "" {
 		mark = prev
 	}
+	mark.Nonce = baseline.Nonce
 	result := sp.s.promptEventsWithMode(ctx, pane, []string{id}, mark, true)
+	if !result.Strict {
+		return false, promptEventCursor{}, false
+	}
 	return slices.Contains(result.Found, id), result.Cursor, result.Broken
 }
 
-func (sp *Super) invalidateAttemptLogBaseline(target string, list []*Trigger, match func(deliveryAttempt) bool) {
+func (sp *Super) invalidateAttemptLogBaseline(target string, list []*Trigger, match func(deliveryAttempt) bool) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	sp.invalidateAttemptLogBaselineLocked(target, list, match)
+	return sp.invalidateAttemptLogBaselineLocked(target, list, match)
 }
 
-func (sp *Super) invalidateAttemptLogBaselineLocked(target string, list []*Trigger, match func(deliveryAttempt) bool) {
+func (sp *Super) invalidateAttemptLogBaselineLocked(target string, list []*Trigger, match func(deliveryAttempt) bool) bool {
 	var targets []*Trigger
+	var bases []*deliveryBaseline
 	for _, t := range list {
 		a, ok := t.Deliveries[target]
-		if ok && a.Baseline != nil && a.Baseline.LogOK && (match == nil || match(a)) {
-			targets = append(targets, t)
+		if ok && a.Baseline != nil && (match == nil || match(a)) {
+			sp.markLogBaselineBrokenLocked(t.ID, a.Baseline)
+			if a.Baseline.LogOK {
+				targets = append(targets, t)
+				bases = append(bases, a.Baseline)
+			}
 		}
 	}
 	if len(targets) == 0 {
-		return
+		return true
 	}
-	sp.updateDeliveryLocked(targets, nil, func(t *Trigger) {
+	if !sp.updateDeliveryLocked(targets, nil, func(t *Trigger) {
 		a := t.Deliveries[target]
 		if a.Baseline != nil {
 			cp := *a.Baseline
@@ -138,7 +184,35 @@ func (sp *Super) invalidateAttemptLogBaselineLocked(target string, list []*Trigg
 			a.Baseline = &cp
 			t.Deliveries[target] = a
 		}
-	})
+	}) {
+		return false
+	}
+	for i, t := range targets {
+		sp.clearLogBaselineBrokenLocked(t.ID, bases[i])
+	}
+	return true
+}
+
+func (sp *Super) invalidateReceiptLogBaselineLocked(t *Trigger, r *deliveryReceipt) bool {
+	if t.Status != "failed" || t.Receipt != r || r == nil || r.Baseline == nil || !sp.currentReceiptLocked(t) {
+		return true
+	}
+	base := r.Baseline
+	sp.markLogBaselineBrokenLocked(t.ID, base)
+	if !base.LogOK {
+		return true
+	}
+	if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(t *Trigger) {
+		nr := *t.Receipt
+		cp := *nr.Baseline
+		cp.LogOK = false
+		nr.Baseline = &cp
+		t.Receipt = &nr
+	}) {
+		return false
+	}
+	sp.clearLogBaselineBrokenLocked(t.ID, base)
+	return true
 }
 
 func (sp *Super) retryLogCheck(target, pane string, list []*Trigger, baseline *deliveryBaseline) func(context.Context) bool {

@@ -46,6 +46,7 @@ type deliveryBaseline struct {
 	Seen     int               `json:"seen,omitempty"`
 	Log      promptEventCursor `json:"log,omitempty"`
 	LogOK    bool              `json:"log_ok,omitempty"`
+	Nonce    string            `json:"nonce,omitempty"`
 }
 
 type deliveryReadBack struct {
