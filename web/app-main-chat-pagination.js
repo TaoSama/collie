@@ -237,6 +237,7 @@ collieApp.register(function* (shared) {
     shared.pendingOpen = false;
     (0, shared.renderPendingBar)();
     const sel = `#super-thread ${chatEntrySelector(id)}`;
+    if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id, { onlyIfKnown: true });
     // Folded into a run, or in the run open beside: show it there.
     const inRun = () => shared.runs.folded.has(id) || (!!shared.runOpen && shared.runs.member.get(id) === shared.runOpen.root);
     if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
@@ -247,12 +248,18 @@ collieApp.register(function* (shared) {
     let m = document.querySelector(sel);
     if (!m) {
       if (!await loadAround(id, current) || !current()) return;
+      if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id);
       if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
       m = document.querySelector(sel);
       if (!m) {
         (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return;
       }
+    }
+    if (m.closest?.(".pt-hide") || m.classList?.contains?.("pt-hide")) {
+      if (typeof shared.clearTopicFilter === "function") shared.clearTopicFilter();
+      m = document.querySelector(sel);
+      if (!m) return;
     }
     if (!current()) return;
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);

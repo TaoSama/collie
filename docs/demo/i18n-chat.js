@@ -310,6 +310,12 @@
     "topic.topicsCount": ["话题 {n}", "Topics {n}"],
     "topic.countItems": ["{n} 条", "{n}"],
     "topic.noMessages": ["这个话题还没有消息", "No messages in this topic yet"],
+    "topic.sendTo": ["发到「{name}」", "Send to \"{name}\""],
+    "topic.sendWithQuote": ["随引用发到「{name}」", "Send to \"{name}\" via quote"],
+    "topic.quotePriority": ["引用优先", "Quote priority"],
+    "topic.placeholderSend": ["发到「{name}」…", "Message \"{name}\"…"],
+    "topic.placeholderQuote": ["随引用发到「{name}」…", "Message \"{name}\" via quote…"],
+    "topic.replyPlaceholder": ["回复「{name}」…", "Reply in \"{name}\"…"],
     "topic.sourceNote": ["memory/{name} · Collie 维护，人可以直接改{extra}", "memory/{name} · Maintained by Collie; editable directly{extra}"],
     "topic.sourceNoteOkr": [" · 完成超过 3 天的条目由 Dream 归档", " · Items completed >3 days ago are archived by Dream"],
 

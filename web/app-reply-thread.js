@@ -64,6 +64,8 @@ collieApp.register(function* (shared) {
     (0, shared.setBesideW)("run", shared.store.get("runW", 0) || RUN_W);
     if (runPane.hidden) { runPane.hidden = false; runSig = ""; runPane.offsetWidth; }
     (0, shared.$)("#app").classList.add("has-run");
+    const ri = (0, shared.$)("#run-input");
+    if (ri) ri.placeholder = globalThis.CollieI18n?.t("collie.replyPlaceholder") ?? "回复…";
     (0, shared.$)("#run-composer")._selectDraft();
     markRunMore();
     renderRun({ focus, bottom: !focus });
@@ -170,8 +172,26 @@ collieApp.register(function* (shared) {
     onMove: (x, max) => { runDragW = (0, shared.setBesideW)("run", innerWidth - (0, shared.besideW)("run") - x, max); },
     onEnd: () => shared.store.set("runW", runDragW),
   });
-  // Your reply goes on the chosen quote, or the run's latest message.
+  // Your reply goes on the chosen quote, or the run's latest message (or current topic when reading one).
   (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles) => {
+    const topicName = typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "";
+    if (topicName) {
+      const picked = owner?.reply;
+      if (picked) { owner.reply = null; (0, shared.drawRunReply)(owner); }
+      const re = picked ? { ...picked, topic: picked.topic || topicName } : null;
+      try {
+        const sending = (0, shared.sendSuper)(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: topicName });
+        runBody.scrollTop = runBody.scrollHeight;
+        await sending;
+      } catch (err) {
+        if (picked) {
+          owner.reply ||= picked;
+          if ((0, shared.$)("#run-composer")._selectDraft?.() === owner) (0, shared.drawRunReply)(owner);
+        }
+        throw err;
+      }
+      return;
+    }
     const t = shared.runOpen && shared.runs.threads.get(shared.runOpen.root);
     if (!t) throw new Error(globalThis.CollieI18n?.t("chat.runClosed") ?? "这串回复已经关上了");
     const picked = owner?.reply;
@@ -187,7 +207,10 @@ collieApp.register(function* (shared) {
       }
       throw err;
     }
-  }, () => (0, shared.targetNow)().machine, null, null, () => shared.runOpen?.root, (d) => (0, shared.drawRunReply)(d));
+  }, () => (0, shared.targetNow)().machine, null, null, () => {
+    const topicName = typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "";
+    return topicName ? "topic:" + topicName : (shared.runOpen?.root || "");
+  }, (d) => (0, shared.drawRunReply)(d));
 
   const md = (0, shared.createRenderer)({
     fileLinkAttrs:shared.fileLinkAttrs, filePattern: shared.FILE_RE, imagePattern: shared.IMG_EXT, thumbnailURL: (path, machine) => shared.thumbs.get((0, shared.thumbKey)(path, machine)),
