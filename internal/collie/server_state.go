@@ -62,7 +62,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	}
-	panes, answered, sampleVer, passEpoch, err := s.herdr.PanesSnapshot(ctx)
+	panes, answered, sampledAt, sampleVer, passEpoch, err := s.herdr.panesSnapshotTimed(ctx)
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	}
@@ -218,7 +218,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 	for _, m := range machines {
 		online[m.ID] = m.Local || m.Online
 	}
-	fresh := s.seen.finishSyncAt(alive, answered, sampleVer, passEpoch, online)
+	fresh := s.seen.finishSyncSampled(alive, answered, sampledAt, sampleVer, passEpoch, online)
 	s.herdr.pruneRuns(alive, func(m string) bool { return fresh[m] })
 	sort.SliceStable(st.Agents, less(st.Agents))
 	sort.SliceStable(st.Shells, less(st.Shells))
