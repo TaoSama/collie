@@ -214,13 +214,15 @@ collieApp.register(function* (shared) {
   }
 
   function drawDevicesBody(body, html, r) {
-    if (body._html !== html) body.innerHTML = body._html = html;
+    const changed = body._html !== html;
+    if (changed) body.innerHTML = body._html = html;
     const panel = body.querySelector('[data-machine-panel="disk"]');
     if (panel) {
       const machine = machineList(r).find((m) => m.id === machineDetail.id);
       machineDisk.attach(panel, machine, sysm.get(machine.id)?.samples.at(-1));
     } else machineDisk.detach();
-    if (body.querySelector(".st-page")) shared.bindStatsContainer?.(body);
+    const stPage = body.querySelector(".st-page");
+    if (stPage && (changed || !stPage._statsBound)) shared.bindStatsContainer?.(body);
   }
 
   const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });

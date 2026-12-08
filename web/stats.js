@@ -605,7 +605,9 @@
     const pm = paceMeta(pace);
     const baselineDays = Number(pace.baseline_days) || 0;
     const offlineNames = Array.isArray(pace.offline_machines) ? pace.offline_machines : [];
-    const offlineNote = offlineNames.length ? `${offlineNames.join("、")} 离线，未计入今日` : "存在离线电脑未计入今日";
+    const offlineNote = offlineNames.length
+      ? `${offlineNames.join("、")} 离线，今日仅统计在线电脑（离线前已同步数据待重新上线后合并）`
+      : "存在离线电脑，今日仅统计在线电脑（离线前已同步数据待重新上线后合并）";
     const updatedText = todayData.now ? `更新于 ${fmtHM(todayData.now_hour)}` : "";
     const chartCaption = !pm.hasBaseline
       ? "暂无完整历史日，仅显示今日累计"

@@ -3,7 +3,9 @@ package collie
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -97,10 +99,12 @@ func (b usageBucket) total() int64 {
 }
 
 type tokenBucketsResponse struct {
-	Now     int64          `json:"now"`
-	Seq     int64          `json:"seq"`
-	Buckets []usageBucket  `json:"buckets"`
-	Dirs    []usageDirInfo `json:"dirs,omitempty"`
+	Now        int64          `json:"now"`
+	InstanceID string         `json:"instance_id,omitempty"`
+	Seq        int64          `json:"seq"`
+	Full       bool           `json:"full,omitempty"`
+	Buckets    []usageBucket  `json:"buckets"`
+	Dirs       []usageDirInfo `json:"dirs,omitempty"`
 }
 
 type minuteStats struct {
@@ -145,10 +149,11 @@ type meterFile struct {
 // files and walked belong to the scan (one goroutine); mu guards the counts
 // report reads, and is held only to change them, never across file reads.
 type tokenMeter struct {
-	home   string
-	files  map[string]*meterFile
-	walked time.Time
-	dirs   *usageDirResolver
+	home       string
+	instanceID string
+	files      map[string]*meterFile
+	walked     time.Time
+	dirs       *usageDirResolver
 
 	agyWSMu sync.Mutex
 	agyWSAt time.Time
@@ -165,18 +170,27 @@ type tokenMeter struct {
 	seenAt    map[string]int64     // reply → its unix time, to forget it
 }
 
+func newTokenMeterInstanceID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 16)
+}
+
 func newTokenMeter(home string) *tokenMeter {
 	return &tokenMeter{
-		home:      home,
-		files:     map[string]*meterFile{},
-		dirs:      newUsageDirResolver(home),
-		minutes:   map[int64]int64{},
-		mstats:    map[int64]minuteStats{},
-		mpstats:   map[int64]map[string]minuteStats{},
-		buckets:   map[usageBucketKey]usageBucket{},
-		bucketMod: map[usageBucketKey]int64{},
-		seen:      map[string]seenUsage{},
-		seenAt:    map[string]int64{},
+		home:       home,
+		instanceID: newTokenMeterInstanceID(),
+		files:      map[string]*meterFile{},
+		dirs:       newUsageDirResolver(home),
+		minutes:    map[int64]int64{},
+		mstats:     map[int64]minuteStats{},
+		mpstats:    map[int64]map[string]minuteStats{},
+		buckets:    map[usageBucketKey]usageBucket{},
+		bucketMod:  map[usageBucketKey]int64{},
+		seen:       map[string]seenUsage{},
+		seenAt:     map[string]int64{},
 	}
 }
 
@@ -876,15 +890,33 @@ func (m *tokenMeter) report(now time.Time) tokenReport {
 }
 
 // bucketsSince returns all 1-minute buckets modified after sinceSeq (or all
-// in-memory buckets when sinceSeq <= 0), plus resolved project metadata for
-// every referenced directory.
+// in-memory live buckets when sinceSeq <= 0), plus resolved project metadata.
 func (m *tokenMeter) bucketsSince(sinceSeq int64, now time.Time) tokenBucketsResponse {
+	return m.bucketsSinceCursor(sinceSeq, "", now)
+}
+
+// bucketsSinceCursor filters buckets using both sequence cursor and process
+// instance ID so a restarted collector returns a full live snapshot even if its
+// sequence has already caught up to or exceeded the hub's previous cursor.
+// Buckets older than usageLiveHourFloor(now) are excluded so replay never
+// overlaps hours already rolled up by usageDB.Maintain.
+func (m *tokenMeter) bucketsSinceCursor(sinceSeq int64, sinceInst string, now time.Time) tokenBucketsResponse {
+	liveFloor := usageLiveHourFloor(now)
 	m.mu.Lock()
+	inst := m.instanceID
 	seq := m.bucketSeq
+	effectiveSince := sinceSeq
+	if sinceInst != "" && sinceInst != inst {
+		effectiveSince = 0
+	}
+	full := effectiveSince <= 0
 	var out []usageBucket
 	var dirs []string
 	for bk, b := range m.buckets {
-		if sinceSeq <= 0 || m.bucketMod[bk] > sinceSeq {
+		if b.TS < liveFloor {
+			continue
+		}
+		if full || m.bucketMod[bk] > effectiveSince {
 			out = append(out, b)
 			if b.Dir != "" {
 				dirs = append(dirs, b.Dir)
@@ -896,10 +928,12 @@ func (m *tokenMeter) bucketsSince(sinceSeq int64, now time.Time) tokenBucketsRes
 		out = []usageBucket{}
 	}
 	return tokenBucketsResponse{
-		Now:     now.Unix(),
-		Seq:     seq,
-		Buckets: out,
-		Dirs:    m.dirs.snapshot(dirs),
+		Now:        now.Unix(),
+		InstanceID: inst,
+		Seq:        seq,
+		Full:       full,
+		Buckets:    out,
+		Dirs:       m.dirs.snapshot(dirs),
 	}
 }
 
@@ -1072,5 +1106,6 @@ func (s *Server) getTokenBuckets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
-	writeJSON(w, 200, s.sysmon.meter.bucketsSince(since, now))
+	sinceInst := strings.TrimSpace(q.Get("instance"))
+	writeJSON(w, 200, s.sysmon.meter.bucketsSinceCursor(since, sinceInst, now))
 }

@@ -157,6 +157,7 @@ test("renderPage handles models view, first-day baseline, partial coverage, and 
     { dim: "projects", range: "7d", attDays: 7 },
   );
   assert.match(partialHtml, /覆盖不全（2\/3 台在线）/);
+  assert.match(partialHtml, /离线前已同步数据待重新上线后合并/);
   assert.match(partialHtml, /node&lt;3&gt;/);
   assert.doesNotMatch(partialHtml, /node<3>/);
 });
@@ -189,4 +190,108 @@ test("renderTodayShortcut renders compact Computers-tab shortcut button with rea
   const emptyHtml = stats.renderTodayShortcut({ pace: { today: 0 }, per_minute: 0, requests: 0 }, { loading: false });
   assert.match(emptyHtml, /今日暂无 Token 记录/);
   assert.match(emptyHtml, /查看明细/);
+});
+
+test("bindStatsContainer is idempotent across repeated polls so desktop heatmap single-click stays selected", async () => {
+  const appStatsSrc = readFileSync(new URL("../../web/app-stats.js", import.meta.url), "utf8");
+  const cells = [
+    {
+      tagName: "BUTTON",
+      disabled: false,
+      dataset: { hmD: "1", hmH: "14" },
+      attrs: new Map([["aria-selected", "false"], ["tabindex", "0"]]),
+      cls: new Set(["tu-hm-cell"]),
+      classList: {
+        toggle(k, on) { if (on) cells[0].cls.add(k); else cells[0].cls.delete(k); },
+        remove(k) { cells[0].cls.delete(k); },
+      },
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k); },
+      focus() {},
+      closest(sel) { return sel === "button.tu-hm-cell" ? this : null; },
+    },
+  ];
+  const readout = { textContent: "点击或用方向键查看具体时段" };
+  let addEventCalls = 0;
+  const grid = {
+    onclick: null,
+    onkeydown: null,
+    addEventListener() { addEventCalls++; },
+    querySelectorAll(sel) {
+      if (sel === ".tu-hm-cell") return cells;
+      if (sel === ".tu-hm-cell.sel") return cells.filter((c) => c.cls.has("sel"));
+      return [];
+    },
+  };
+  const pageNode = {};
+  const body = {
+    _html: "",
+    innerHTML: "",
+    scrollTop: 0,
+    querySelector(sel) {
+      if (sel === ".st-page") return pageNode;
+      if (sel === "#tu-hm-grid") return grid;
+      if (sel === "#tu-hm-readout") return readout;
+      return null;
+    },
+    querySelectorAll() { return []; },
+  };
+
+  let api;
+  const shared = {
+    $: (sel) => (sel === "#devices-body" ? body : null),
+    store: { get: (_k, d) => d, set() {} },
+    touchMQ: { matches: false },
+    narrowMQ: { addEventListener() {} },
+    narrow: () => false,
+    ico: () => "",
+    sysm: new Map(),
+    view: "devices",
+    devTab: "stats",
+    api: async (url) => {
+      if (url === "/api/usage/today") return sampleToday();
+      if (url === "/api/usage/summary") return sampleSummary();
+      if (url.startsWith("/api/super/attention-summary")) return sampleAttention();
+      return {};
+    },
+  };
+  const appCtx = {
+    window: { collieStats: stats },
+    collieApp: {
+      register(gen) {
+        const it = gen(shared);
+        api = it.next().value;
+        it.next();
+      },
+    },
+    document: { activeElement: null },
+    history: { state: {} },
+    location: { hash: "#/devices/stats" },
+    CSS: { escape: (s) => s },
+    Date,
+    Number,
+    Array,
+    String,
+    Math,
+    Promise,
+    Set,
+    Map,
+  };
+  vm.runInNewContext(appStatsSrc, appCtx);
+  await api.loadStats(true);
+
+  // Simulate repeated 5-second loadDevices() polls invoking bindStatsContainer on the same DOM.
+  for (let i = 0; i < 5; i++) api.bindStatsContainer(body);
+  assert.equal(addEventCalls, 0, "heatmap grid must not stack addEventListener handlers across polls");
+  assert.equal(typeof grid.onclick, "function");
+
+  // Single click selects cell and updates readout cleanly.
+  grid.onclick({ target: cells[0] });
+  assert.equal(cells[0].getAttribute("aria-selected"), "true");
+  assert.match(readout.textContent, /今天 14:00 · 42\.0M/);
+
+  // Second click on same cell deselects cleanly.
+  grid.onclick({ target: cells[0] });
+  assert.equal(cells[0].getAttribute("aria-selected"), "false");
+  assert.equal(readout.textContent, "点击或用方向键查看具体时段");
 });
