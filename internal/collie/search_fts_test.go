@@ -940,6 +940,138 @@ func TestSearchScopeAllWithExplicitThread(t *testing.T) {
 	}
 }
 
+func TestSearchLatinSubstringAndPrefixRegression(t *testing.T) {
+	sp, _, _ := newExtActionCLITest(t)
+	srv := sp.s
+	sp.ensureMemory()
+	now := time.Now().Add(-time.Minute)
+
+	sp.mu.Lock()
+	eCollie := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "Collie rollout completed", At: now}
+	eCamel := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "getUserByID completed", At: now.Add(10 * time.Second)}
+	eQuoteOnly := &Entry{
+		ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: "好的收到",
+		Re: &Quote{Entry: eCollie.ID, Text: "Collie rollout completed"}, At: now.Add(20 * time.Second),
+	}
+	sp.st.Entries = append(sp.st.Entries, eCollie, eCamel, eQuoteOnly)
+	sp.st.Workers["wk-sub-check"] = &Worker{
+		Name: "wk-sub-check", Thread: mainThread, Task: "Investigate Collie rollout getUserByID",
+		Status: "done", Ended: true, CreatedAt: now.Add(5 * time.Second),
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	if err := os.WriteFile(filepath.Join(sp.memDir(), "notes", "rollout.md"), []byte("# Rollout\n\nCollie rollout checklist for getUserByID.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	routes := srv.Routes()
+	cases := []struct {
+		query  string
+		wantID string
+	}{
+		{"coll", eCollie.ID},
+		{"ollie", eCollie.ID},
+		{"OLLIE", eCollie.ID},
+		{"ollie completed", eCollie.ID},
+		{"coll*", eCollie.ID},
+		{"getUs", eCamel.ID},
+		{"etUs", eCamel.ID},
+		{"getUser*", eCamel.ID},
+	}
+	for _, tc := range cases {
+		t.Run("chat/"+tc.query, func(t *testing.T) {
+			res := sp.Search(mainThread, tc.query, 10)
+			if res.Total != 1 || len(res.Results) != 1 || res.Results[0].ID != tc.wantID {
+				t.Fatalf("Search(%q) = total=%d results=%+v, want only %s", tc.query, res.Total, res.Results, tc.wantID)
+			}
+			// Verify the web main-chat HTTP endpoint (?q=...&workers=1) returns the exact same hit.
+			req := httptest.NewRequest(http.MethodGet, "/api/super/search?q="+url.QueryEscape(tc.query)+"&workers=1", nil)
+			req.Header.Set("Authorization", "Bearer "+srv.token)
+			rec := httptest.NewRecorder()
+			routes.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("HTTP search(%q) = %d (%s)", tc.query, rec.Code, rec.Body.String())
+			}
+			var apiRes SearchResult
+			if err := json.Unmarshal(rec.Body.Bytes(), &apiRes); err != nil {
+				t.Fatalf("decode HTTP search(%q): %v", tc.query, err)
+			}
+			if apiRes.Total != 1 || len(apiRes.Results) != 1 || apiRes.Results[0].ID != tc.wantID {
+				t.Fatalf("HTTP search(%q) = total=%d results=%+v, want only %s", tc.query, apiRes.Total, apiRes.Results, tc.wantID)
+			}
+		})
+	}
+
+	// Non-chat scopes also recall Latin prefix and infix substrings.
+	for _, tc := range []struct {
+		scope, query string
+	}{
+		{searchScopeAll, "ollie"},
+		{searchScopeAll, "getUs"},
+		{searchScopeWorker, "ollie"},
+		{searchScopeMemory, "ollie"},
+		{searchScopeMemory, "getUs"},
+	} {
+		r := sp.SearchScoped("", tc.query, 10, tc.scope, "")
+		if len(r.Results) == 0 {
+			t.Fatalf("SearchScoped(scope=%s, q=%q) returned 0 hits", tc.scope, tc.query)
+		}
+	}
+}
+
+func TestSearchQuoteOnlyDedupOver300ConsecutiveReplies(t *testing.T) {
+	t.Parallel()
+
+	sp, _, _ := newPendingTestEnv(t)
+	base := time.Now().Add(-10 * time.Minute)
+
+	sp.mu.Lock()
+	eParent := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: "origin heavyquote300 payload", At: base}
+	sp.st.Entries = append(sp.st.Entries, eParent)
+	for i := 0; i < 300; i++ {
+		sp.st.Entries = append(sp.st.Entries, &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "collie",
+			Thread: mainThread,
+			Text:   "收到确认",
+			Re:     &Quote{Entry: eParent.ID, Text: "origin heavyquote300 payload"},
+			At:     base.Add(time.Duration(i+1) * time.Second),
+		})
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	// Exact repro: 1 parent + 300 quote-only replies; limit=10 and limit=1 must match.
+	r10 := sp.SearchScoped(mainThread, "heavyquote300", 10, searchScopeChat, "")
+	if r10.Total != 1 || len(r10.Results) != 1 || r10.Results[0].ID != eParent.ID || r10.HasMore || r10.NextCursor != "" {
+		t.Fatalf("limit=10 got %+v, want 1 hit (%s) no more", r10, eParent.ID)
+	}
+	r1 := sp.SearchScoped(mainThread, "heavyquote300", 1, searchScopeChat, "")
+	if r1.Total != 1 || len(r1.Results) != 1 || r1.Results[0].ID != eParent.ID || r1.HasMore || r1.NextCursor != "" {
+		t.Fatalf("limit=1 got %+v, want 1 hit (%s) no more", r1, eParent.ID)
+	}
+
+	// Add an older matching entry behind eParent to verify multi-page cursor traversal past 300 suppressed rows.
+	sp.mu.Lock()
+	eOlder := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: "earlier heavyquote300 record", At: base.Add(-time.Minute)}
+	sp.st.Entries = append(sp.st.Entries, eOlder)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	p1 := sp.SearchScoped(mainThread, "heavyquote300", 1, searchScopeChat, "")
+	if p1.Total != 2 || len(p1.Results) != 1 || p1.Results[0].ID != eParent.ID || !p1.HasMore || p1.NextCursor == "" {
+		t.Fatalf("page 1 got %+v, want parent + hasMore + cursor", p1)
+	}
+	p2 := sp.SearchScoped(mainThread, "heavyquote300", 1, searchScopeChat, p1.NextCursor)
+	if p2.Total != 2 || len(p2.Results) != 1 || p2.Results[0].ID != eOlder.ID || p2.HasMore || p2.NextCursor != "" {
+		t.Fatalf("page 2 got %+v, want older + no more", p2)
+	}
+}
+
 func TestSearchConcurrentRaceSafety(t *testing.T) {
 	t.Parallel()
 

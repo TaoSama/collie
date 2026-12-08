@@ -1425,6 +1425,9 @@ func (sp *Super) searchBackfillStep(name string, fn func() error) error {
 		if errors.Is(err, errSearchBackfillStopped) || errors.Is(err, errSearchStaleSnapshot) {
 			return err
 		}
+		if strings.Contains(err.Error(), "database is closed") {
+			return errSearchBackfillStopped
+		}
 		lastErr = err
 		log.Printf("search: backfill %s attempt %d: %v", name, attempt+1, err)
 	}

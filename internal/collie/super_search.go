@@ -241,6 +241,46 @@ type searchRawRow struct {
 	rank      float64
 }
 
+func substringSearchTerms(q string) []string {
+	terms := searchQueryTerms(q)
+	if len(terms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(terms))
+	for _, lr := range terms {
+		var b strings.Builder
+		for _, r := range lr {
+			b.WriteRune(unicode.ToLower(asciiFold(r)))
+		}
+		if s := b.String(); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func substringRankExpr(termCount int) string {
+	parts := make([]string, 0, termCount+2)
+	for i := 0; i < termCount; i++ {
+		parts = append(parts, `(CASE WHEN instr(lower(d.title), ?) > 0 THEN 2.0 ELSE 0.0 END + CASE WHEN instr(lower(d.meta), ?) > 0 THEN 1.0 ELSE 0.0 END)`)
+	}
+	parts = append(parts,
+		strconv.FormatFloat(searchRecencyWeight, 'f', 2, 64)+
+			` * (1.0 - MIN(1.0, MAX(0.0, (? - d.ts) / `+strconv.FormatInt(searchRecencyWindowMS, 10)+`.0)))`,
+		`d.boost`,
+	)
+	return `(` + strings.Join(parts, ` + `) + `)`
+}
+
+type searchQueryPlan struct {
+	fromWhere string
+	args      []any
+	rankExpr  string
+	orderSQL  string
+	orderArgs []any
+	loose     bool
+}
+
 // SearchScoped runs one FTS5 query over search_docs. scope=chat (or empty)
 // queries one conversation thread newest-first; scope=all/worker/topic/memory/file
 // rank by BM25 + recency + boost. An explicit non-empty thread under scope=all
@@ -262,7 +302,8 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		return out
 	}
 	match, groups := buildFTSQuery(q)
-	if match == "" {
+	subTerms := substringSearchTerms(q)
+	if match == "" && len(subTerms) == 0 {
 		return out
 	}
 	terms := searchQueryTerms(q)
@@ -311,18 +352,93 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		whereSQL = " AND " + strings.Join(where, " AND ")
 	}
 
-	countSQL := `SELECT COUNT(*) FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid WHERE search_fts MATCH ?` + whereSQL
-	countArgs := append([]any{match}, filterArgs...)
-	count := sp.searchCount(countSQL, countArgs)
-	looseFallback := false
-	if count == 0 {
+	nowMS := time.Now().UnixMilli()
+	chatOrderSQL := "d.ts DESC, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER) DESC, d.id DESC"
+	makeFTSPlan := func(m string, loose bool) searchQueryPlan {
+		p := searchQueryPlan{
+			fromWhere: `FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid WHERE search_fts MATCH ?` + whereSQL,
+			args:      append([]any{m}, filterArgs...),
+			rankExpr:  `(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0))`,
+			orderSQL:  chatOrderSQL,
+			loose:     loose,
+		}
+		if scope != searchScopeChat || loose {
+			p.orderSQL = searchRankExpr() + " DESC, d.ts DESC, d.id DESC"
+			p.orderArgs = []any{nowMS}
+		}
+		return p
+	}
+	makeSubstringPlan := func() searchQueryPlan {
+		conds := make([]string, len(subTerms))
+		args := make([]any, 0, len(filterArgs)+len(subTerms))
+		args = append(args, filterArgs...)
+		for i, t := range subTerms {
+			conds[i] = `instr(lower(d.title || char(10) || d.meta || char(10) || d.body), ?) > 0`
+			args = append(args, t)
+		}
+		p := searchQueryPlan{
+			fromWhere: `FROM search_docs d WHERE 1=1` + whereSQL + ` AND ` + strings.Join(conds, ` AND `),
+			args:      args,
+			rankExpr:  `1.0`,
+			orderSQL:  chatOrderSQL,
+		}
+		if scope != searchScopeChat {
+			orderArgs := make([]any, 0, len(subTerms)*2+1)
+			for _, t := range subTerms {
+				orderArgs = append(orderArgs, t, t)
+			}
+			orderArgs = append(orderArgs, nowMS)
+			p.orderSQL = substringRankExpr(len(subTerms)) + " DESC, d.ts DESC, d.id DESC"
+			p.orderArgs = orderArgs
+		}
+		return p
+	}
+
+	var plan searchQueryPlan
+	count := 0
+	tryPlan := func(p searchQueryPlan) bool {
+		n := sp.searchCount(`SELECT COUNT(*) `+p.fromWhere, p.args)
+		if n > 0 {
+			plan, count = p, n
+			return true
+		}
+		return false
+	}
+
+	// Tier 1: strict FTS5 match.
+	if match != "" {
+		tryPlan(makeFTSPlan(match, false))
+	}
+	// Tier 2: FTS5 prefix fallback for partial Latin/camel queries (e.g. "coll", "getUs").
+	if count == 0 && len(groups) > 0 {
+		if pm := ftsPrefixQuery(groups); pm != "" && pm != match {
+			tryPlan(makeFTSPlan(pm, false))
+		}
+	}
+	// Tier 3: non-loose CJK bigram AND fallback.
+	var looseFallbacks []ftsFallback
+	if count == 0 && len(groups) > 0 {
 		for _, fb := range ftsFallbackQueries(groups) {
 			if fb.query == "" || fb.query == match {
 				continue
 			}
-			countArgs = append([]any{fb.query}, filterArgs...)
-			if n := sp.searchCount(countSQL, countArgs); n > 0 {
-				match, count, looseFallback = fb.query, n, fb.loose
+			if fb.loose {
+				looseFallbacks = append(looseFallbacks, fb)
+				continue
+			}
+			if tryPlan(makeFTSPlan(fb.query, false)) {
+				break
+			}
+		}
+	}
+	// Tier 4: case-insensitive substring AND fallback (e.g. infix "ollie").
+	if count == 0 && len(subTerms) > 0 {
+		tryPlan(makeSubstringPlan())
+	}
+	// Tier 5: loose CJK bigram OR fallback.
+	if count == 0 {
+		for _, fb := range looseFallbacks {
+			if tryPlan(makeFTSPlan(fb.query, true)) {
 				break
 			}
 		}
@@ -332,24 +448,15 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	}
 
 	offset := decodeSearchCursor(cursor)
-	nowMS := time.Now().UnixMilli()
-	useRank := scope != searchScopeChat || looseFallback
-	orderSQL := "d.ts DESC, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER) DESC, d.id DESC"
-	baseArgs := append([]any{match}, filterArgs...)
-	if useRank {
-		orderSQL = searchRankExpr() + " DESC, d.ts DESC, d.id DESC"
-		baseArgs = append(baseArgs, nowMS)
-	}
-	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,
-		(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) AS rank
-		FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-		WHERE search_fts MATCH ?` + whereSQL + ` ORDER BY ` + orderSQL + ` LIMIT ? OFFSET ?`
+	baseArgs := append(append([]any{}, plan.args...), plan.orderArgs...)
+	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,` +
+		plan.rankExpr + ` AS rank ` + plan.fromWhere + ` ORDER BY ` + plan.orderSQL + ` LIMIT ? OFFSET ?`
 
 	memByID := map[string]*Entry{}
 	var suppressed map[string]bool
 	if scope == searchScopeChat || scope == searchScopeAll {
 		memByID = sp.searchMemEntries()
-		suppressed = sp.suppressedQuoteEntryDocs(match, whereSQL, filterArgs, terms, memByID)
+		suppressed = sp.suppressedQuoteEntryDocs(plan, terms, memByID)
 	}
 	effectiveTotal := count - len(suppressed)
 	if effectiveTotal <= 0 {
@@ -364,7 +471,8 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	if fetchSize < 8 {
 		fetchSize = 8
 	}
-	for round := 0; round < 32 && len(hits) < target; round++ {
+	const maxSearchFetchBatch = 256
+	for len(hits) < target && cur < count {
 		args := append(append([]any{}, baseArgs...), fetchSize, cur)
 		rows, err := sp.searchRows(pageSQL, args)
 		if err != nil {
@@ -386,6 +494,12 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		if len(rows) < fetchSize {
 			break
 		}
+		if len(batch) == 0 && fetchSize < maxSearchFetchBatch {
+			fetchSize *= 2
+			if fetchSize > maxSearchFetchBatch {
+				fetchSize = maxSearchFetchBatch
+			}
+		}
 	}
 
 	hasMore := false
@@ -394,9 +508,6 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		hasMore = true
 		nextOffset = hitOffsets[limit-1] + 1
 		hits = hits[:limit]
-	} else if cur < count && len(hits) == limit {
-		hasMore = true
-		nextOffset = cur
 	}
 	total := effectiveTotal
 	if offset == 0 && !hasMore {
@@ -411,12 +522,11 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	return out
 }
 
-func (sp *Super) searchDocMatches(match, whereSQL string, filterArgs []any, docID string) bool {
+func (sp *Super) searchDocMatches(plan searchQueryPlan, docID string) bool {
 	var one int
-	qSQL := `SELECT 1 FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid WHERE search_fts MATCH ?` + whereSQL + ` AND d.doc_id = ? LIMIT 1`
-	args := make([]any, 0, len(filterArgs)+2)
-	args = append(args, match)
-	args = append(args, filterArgs...)
+	qSQL := `SELECT 1 ` + plan.fromWhere + ` AND d.doc_id = ? LIMIT 1`
+	args := make([]any, 0, len(plan.args)+1)
+	args = append(args, plan.args...)
 	args = append(args, docID)
 	return sp.db.QueryRow(qSQL, args...).Scan(&one) == nil
 }
@@ -425,14 +535,16 @@ func (sp *Super) searchDocMatches(match, whereSQL string, filterArgs []any, docI
 // quoted text (Re.Text) while their quoted parent entry also matches the same
 // query and filter. Computing this globally before pagination keeps hit sets,
 // totals, and cursors consistent across all page sizes.
-func (sp *Super) suppressedQuoteEntryDocs(match, whereSQL string, filterArgs []any, terms [][]rune, mem map[string]*Entry) map[string]bool {
+func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, mem map[string]*Entry) map[string]bool {
 	candidates := map[string]bool{}
-	qSQL := `SELECT d.doc_id FROM search_fts
-		JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-		JOIN entries en ON d.kind = 'entry' AND en.id = substr(d.doc_id, 7)
-		WHERE search_fts MATCH ?` + whereSQL + ` AND CASE WHEN json_valid(en.data) THEN en.data->>'$.re.entry' IS NOT NULL ELSE 0 END`
-	qArgs := append([]any{match}, filterArgs...)
-	if rows, err := sp.db.Query(qSQL, qArgs...); err == nil {
+	qSQL := `SELECT d.doc_id ` + plan.fromWhere + `
+		AND d.kind = 'entry'
+		AND EXISTS (
+			SELECT 1 FROM entries en
+			WHERE en.id = substr(d.doc_id, 7)
+				AND CASE WHEN json_valid(en.data) THEN en.data->>'$.re.entry' IS NOT NULL ELSE 0 END
+		)`
+	if rows, err := sp.db.Query(qSQL, plan.args...); err == nil {
 		for rows.Next() {
 			var docID string
 			if rows.Scan(&docID) == nil && strings.HasPrefix(docID, "entry:") {
@@ -449,7 +561,7 @@ func (sp *Super) suppressedQuoteEntryDocs(match, whereSQL string, filterArgs []a
 		if candidates[docID] {
 			continue
 		}
-		if sp.searchDocMatches(match, whereSQL, filterArgs, docID) {
+		if sp.searchDocMatches(plan, docID) {
 			candidates[docID] = true
 		}
 	}
@@ -469,7 +581,7 @@ func (sp *Super) suppressedQuoteEntryDocs(match, whereSQL string, filterArgs []a
 		if !checked {
 			parent := sp.searchLoadEntry(parentID, mem)
 			ok = searchEntryIndexable(parent) && entrySelfMatches(parent, terms) &&
-				sp.searchDocMatches(match, whereSQL, filterArgs, "entry:"+parentID)
+				sp.searchDocMatches(plan, "entry:"+parentID)
 			parentMatched[parentID] = ok
 		}
 		if ok {

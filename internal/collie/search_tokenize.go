@@ -311,6 +311,25 @@ func ftsQueryString(groups []ftsGroup) string {
 	return strings.Join(parts, " ")
 }
 
+// ftsPrefixQuery appends FTS5 prefix wildcards to non-CJK groups that do not
+// already carry one so partial Latin/camel prefixes (e.g. "coll", "getUs")
+// resolve inside FTS5 with BM25 ranking before falling back to substring scan.
+func ftsPrefixQuery(groups []ftsGroup) string {
+	changed := false
+	prefixed := make([]ftsGroup, len(groups))
+	for i, g := range groups {
+		prefixed[i] = g
+		if !g.cjk && len(g.tokens) > 0 && !g.prefix {
+			prefixed[i].prefix = true
+			changed = true
+		}
+	}
+	if !changed {
+		return ""
+	}
+	return ftsQueryString(prefixed)
+}
+
 // ftsFallback is one loosened MATCH expression. loose marks the permissive OR
 // tier, which callers rank by relevance rather than recency.
 type ftsFallback struct {
