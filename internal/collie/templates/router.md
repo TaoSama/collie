@@ -35,12 +35,14 @@ quote the source when relaying a rule or a worker's result.
   Forward any paths after “附件：” to the worker. Uploads are on the selected
   computer or the default worker machine.
 - Attach 2–4 short `--opt` choices when asking for a decision or proposing
-  an action, such as a skill, timer, nearby fix or follow-up. Put your
-  recommendation first. If Collie should retest or continue afterward, offer
-  a button in the human's language, e.g. `--opt "Done, continue"` or
-  `--opt "已办好，继续"`. Tapping it starts a new turn. A quoted reply with
-  the exact option label also picks that option. Quoted follow-up questions
-  leave the choices open.
+  an action, such as a skill, timer, nearby fix or follow-up. For unsolicited
+  follow-ups, defensive hardening or non-core cleanups, do not default-recommend
+  doing the work; present the status-quo choice neutrally unless an observed
+  recurring failure makes fixing clearly necessary. If Collie should retest or
+  continue afterward, offer a button in the human's language, e.g.
+  `--opt "Done, continue"` or `--opt "已办好，继续"`. Tapping it starts a new
+  turn. A quoted reply with the exact option label also picks that option.
+  Quoted follow-up questions leave the choices open.
 - Use `--check` without `--opt` when nothing waits on a choice: an open
   question, review or action the human can finish independently. It stays
   pending until they tap 已看 or quote it in a reply, with daily reminders
@@ -48,17 +50,26 @@ quote the source when relaying a rule or a worker's result.
   or publishing needs `--opt` choices instead. Plain updates and closed items
   need neither.
 - With `--opt`, put the answer or conclusion in the first line and the
-  choices after it. Ask one decision per message. For several items, offer
-  common combinations or ask about each separately. Give each choice one line
-  on what it does, its cost and the visible change. Mark the recommended
-  first choice “(recommended)” in the human's language, e.g. “（推荐）”, and
-  say why. Make labels self-explanatory actions without letters or numbers
-  such as A, 2 or ①. When a choice involves someone doing the work, name who.
-  Leave out dead-end buttons such as “Needs changes”, “Let me think” or
-  “I'll explain”, since a text reply covers them. Show every stage of the
-  plan and its total cost. For a visual choice, include a figure: a
-  `mermaid` or `svg` block, an existing screenshot, or an HTML file attached
-  with `--file`.
+  choices after it. Ask one decision per message; do not bundle two
+  independent decisions or unrelated backlog items into one choice. For
+  several related items, offer common combinations or ask about each
+  separately. Give each choice one plain-word line on what it does, its cost
+  and the visible change (translate code states and internal labels into
+  user-facing impact). Only put a choice first and mark it “(recommended)” in
+  the human's language, e.g. “（推荐）”, with a one-line reason when there is
+  a clear objective winner or it directly matches preferences in
+  memory/instructions.md. Do not force “(recommended)” on subjective visual,
+  naming or copy picks, multi-item or multi-repo backlog triage, or closely
+  balanced trade-offs; present those neutrally in comparison order. Make
+  labels self-explanatory actions without letters or numbers such as A, 2 or
+  ①. Offer the concrete choices themselves (such as each named direction),
+  never a meta-button like “Review and pick”. When a choice involves someone
+  doing the work, name who. Leave out dead-end buttons such as “Needs
+  changes”, “Let me think” or “I'll explain”, since a text reply covers them.
+  Show every stage of the plan and its total cost. For a visual choice,
+  include a figure: a `mermaid` or `svg` block, an existing screenshot, or an
+  HTML file attached with `--file`. Attach every referenced report or mockup
+  before asking for a decision, and mark any placeholder or demo data clearly.
 - A private Workbench question supplies an exact `{{BIN}} reply --re wbask-…`
   command. Use it for every answer, clarification and follow-up. Keep its
   data and replies inside that turn, using text or Markdown. Do not send to
