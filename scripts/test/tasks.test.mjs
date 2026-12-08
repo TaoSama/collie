@@ -200,7 +200,10 @@ test("an unrelated message preserves option buttons and pending items until an e
 
     pending.pendingSays.push({ role: "user", text: "升级", pending: true, re: { entry: a.id } });
     if (hasPending) assert.deepEqual(ids(), ["check", "bound"]);
-    assert.equal(buttons(), "");
+    const settled = buttons();
+    assert.doesNotMatch(settled, /data-opt=/);
+    assert.match(settled, /data-settled-record="task-a" data-settled-kind="opt"/);
+    assert.match(settled, /<span class="settled-pill-txt">升级<\/span>/);
   }
 });
 

@@ -45,6 +45,7 @@
         "receive",
         "send",
         "send_images",
+        "actions",
         "working",
         "read",
         "inbox_recent",
@@ -52,6 +53,37 @@
         "lark_doc",
         "lark_doc_ai",
         "bot_dm_text"
+      ],
+      "actions": [
+        {
+          "name": "get_personal_tone",
+          "description": "读取当前飞书个人口吻设置（只读）。",
+          "readonly": true
+        },
+        {
+          "name": "set_personal_tone",
+          "description": "更新或增量补充飞书个人口吻设置；不重启飞书扩展。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": false,
+          "params": {
+            "tone": {
+              "type": "string",
+              "title": "个人口吻内容（mode=replace 且传空字符串时清空）"
+            },
+            "mode": {
+              "type": "string",
+              "title": "写入方式（replace 覆盖保存，append 换行追加；默认 replace）",
+              "enum": [
+                "replace",
+                "append"
+              ]
+            }
+          },
+          "required": [
+            "tone"
+          ]
+        }
       ]
     },
     "channel": {
@@ -81,6 +113,14 @@
           "飞书",
           "Lark（国际版）"
         ]
+      },
+      "personal_tone": {
+        "type": "string",
+        "title": "个人口吻",
+        "description": "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。",
+        "default": "",
+        "x-multiline": true,
+        "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…"
       },
       "self_mention": {
         "type": "boolean",

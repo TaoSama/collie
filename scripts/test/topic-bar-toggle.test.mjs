@@ -61,7 +61,7 @@ test("topic bar filtered state adds has-filter, trailing ×, clear aria-label, a
   const html = T.barHTML(topics, { filter: "新版话题排查", open: true, washes: true, shown: 4 }, esc);
 
   assert.match(html, /class="ptx-bar-row has-filter"/);
-  assert.match(html, /class="ptx-chip on" data-ptx-filter="新版话题排查"[^>]*aria-pressed="true" aria-label="新版话题排查，再次点击返回全部"><span class="ptx-pill"><span>新版话题排查<\/span><span class="ptx-chip-x" aria-hidden="true"><svg[^>]*>[\s\S]*?M18 6 6 18/);
+  assert.match(html, /class="ptx-chip on" data-ptx-filter="新版话题排查"[^>]*aria-pressed="true" aria-label="新版话题排查，再次点击返回全部"><span class="ptx-pill"><span class="pt-dot" aria-hidden="true"><\/span><span>新版话题排查<\/span><span class="ptx-chip-x" aria-hidden="true"><svg[^>]*>[\s\S]*?M18 6 6 18/);
   const unselectedChip = html.match(/<button type="button" class="ptx-chip" data-ptx-filter="上游合入投递重试"[\s\S]*?<\/button>/)?.[0] || "";
   assert.ok(unselectedChip.length > 0);
   assert.doesNotMatch(unselectedChip, /ptx-chip-x/);
@@ -456,8 +456,8 @@ test("topic bar CSS: matches target tokens, restores droplet fill, caps panel he
   assert.match(css, /@media \(max-width:\s*760px\)[\s\S]*?\.ptx-bar-panel\s*\{\s*max-height:\s*min\(334px,\s*calc\(var\(--vh,\s*100dvh\) \* \.42\),\s*var\(--composer-overlay-max,\s*42vh\)\)/);
   assert.doesNotMatch(css, /\.ptx-bar-panel\s*\{[^}]*position:\s*absolute/, "expanded panel stays in normal document flow");
   assert.doesNotMatch(css, /\.ptx-bar-note-acts\s*\{[^}]*gap:/, "single-button note actions omit dead gap");
-  assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip:not\(\.on\) \.ptx-pill\s*\{[^}]*6%[^}]*color:\s*var\(--t-meta\)/);
-  assert.match(css, /\.ptx-chip\.on \.ptx-pill\s*\{[^}]*padding-right:\s*8px[^}]*16%[^}]*1\.5px/);
+  assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip:not\(\.on\) \.ptx-pill\s*\{[^}]*--topic-pill-bg-dim[^}]*color:\s*var\(--t-meta\)/);
+  assert.match(css, /\.ptx-chip\.on \.ptx-pill\s*\{[^}]*padding-right:\s*8px[^}]*--topic-pill-bg-on[^}]*1\.5px/);
   assert.match(css, /\.ptx-chip-x\s*\{[^}]*width:\s*15px[^}]*height:\s*15px[^}]*border-radius:\s*50%/);
   assert.match(css, /\.ptx-chips\.at-end\s*\{[^}]*mask-image:\s*none/);
   assert.match(css, /@media \(pointer: coarse\)\s*\{[\s\S]*\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);

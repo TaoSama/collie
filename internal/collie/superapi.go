@@ -38,6 +38,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/attention-summary", s.superAttentionSummary)
 	api("GET /api/super/show/{id}", s.superShow)
 	api("GET /api/super/list", s.superList)
+	api("GET /api/super/worktrees", s.superWorktreesList)
+	api("POST /api/super/worktrees/prune", s.superWorktreesPrune)
 	api("GET /api/super/task", s.superTaskList)
 	api("GET /api/super/tasks/completed", s.superCompletedTasks)
 	api("POST /api/super/task", s.superTask)
@@ -170,8 +172,13 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	stored := sp.historicalReceiptTriggers(es)
 	sp.mu.Lock()
 	es = sp.receiptEntriesLocked(es, machines, stored)
+	topicColors := sp.persistedTopicColorsForEntriesLocked(es)
 	sp.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last})
+	resp := map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last}
+	if len(topicColors) > 0 {
+		resp["topic_colors"] = topicColors
+	}
+	writeJSON(w, 200, resp)
 }
 
 // superSearch searches conversation history and optionally matches main-chat workers.
@@ -247,6 +254,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			ns.RotatePct = 0
 		} else if ns.RotatePct < 0 {
 			ns.RotatePct = -1
+		}
+		if ns.WorkerCompactPct > 95 || (ns.WorkerCompactPct > 0 && ns.WorkerCompactPct < 20) {
+			ns.WorkerCompactPct = 0
+		} else if ns.WorkerCompactPct < 0 {
+			ns.WorkerCompactPct = -1
 		}
 		ns.WorkerMachine = s.machineByName(ns.WorkerMachine)
 		// Kept as written, "~" unless given: it is resolved on the computer

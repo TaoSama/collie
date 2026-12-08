@@ -180,6 +180,8 @@ type ExtConfigProp struct {
 	Default     any      `json:"default,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
 	Labels      []string `json:"x-labels,omitempty"`
+	Placeholder string   `json:"x-placeholder,omitempty"`
+	Multiline   bool     `json:"x-multiline,omitempty"`
 	// Secret: kept apart from the config, never shown again (§6).
 	Secret bool `json:"x-secret,omitempty"`
 	// Hide: 收件箱 rules Collie applies while this switch (a boolean) is on,
@@ -224,6 +226,9 @@ func (m *ExtManifest) programConfig(cfg map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range cfg {
 		if m.Runtime.Builtin == "wechat" && k == wechatConversationNameKey {
+			continue
+		}
+		if m.ID == larkxID && k == larkPersonalToneKey {
 			continue
 		}
 		if m.Configuration == nil || !m.Configuration.Properties[k].collies() {
@@ -304,6 +309,12 @@ func (m *ExtManifest) validate() error {
 			}
 			if p.ReadBack && p.Type != "boolean" {
 				return fmt.Errorf("config %s: x-read-back is a boolean's", k)
+			}
+			if p.Multiline && (p.Type != "string" || len(p.Enum) > 0 || p.Secret) {
+				return fmt.Errorf("config %s: x-multiline is for plain strings", k)
+			}
+			if p.Placeholder != "" && p.Type != "string" {
+				return fmt.Errorf("config %s: x-placeholder is a string's", k)
 			}
 		}
 	}

@@ -87,6 +87,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				w.Status = "gone"
 				w.Background = nil
 				sp.clearRouterSendFailSummaryLocked(w.Name)
+				sp.onWorkerEndedLocked(w, now)
 				if w.ConvTrigger != "" && isDocWorker(w) {
 					dead = append(dead, w)
 					continue
@@ -115,6 +116,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				w.markEnded(now)
 				w.Status, w.PaneID = "failed", a.Pane
 				w.Background = nil
+				sp.onWorkerEndedLocked(w, now)
 				var unsent []*Trigger
 				for _, t := range sp.st.Triggers {
 					if t.Status == "queued" && len(t.Deliveries) == 0 && len(t.Targets) == 1 && t.Targets[0] == w.Name {
@@ -150,6 +152,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			if changed {
 				sp.changed()
 			}
+			continue
+		}
+		if sp.workerCompactBlocksTickLocked(w, a.Pane, now) {
 			continue
 		}
 		wasCompacting := w.compacting

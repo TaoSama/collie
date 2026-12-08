@@ -103,7 +103,11 @@ test("answersPending accepts answer=true for free-text and delegate replies and 
   assert.equal(answersPending(custom, "e1", opt.options), true);
   pendingSays.push(custom);
   assert.equal(activePending().length, 0);
-  assert.equal(replyOptsIn([opt, custom])(opt, 0), "");
+  const settledHTML = replyOptsIn([opt, custom])(opt, 0);
+  assert.doesNotMatch(settledHTML, /class="reply-opts\b/);
+  assert.match(settledHTML, /data-settled-record="e1" data-settled-kind="custom"/);
+  assert.match(settledHTML, /先别删，挪到 archive 前查下 CI/);
+  assert.doesNotMatch(settledHTML, /自定义/);
 
   // When delivery fails (pending=false), the card reappears while text stays in pendingSays for retry.
   custom.pending = false;

@@ -1,4 +1,9 @@
 import XCTest
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 @testable import DuomuCore
 
 final class PrivacyAndScopeTests: XCTestCase {
@@ -426,5 +431,159 @@ final class PrivacyAndScopeTests: XCTestCase {
         }
         XCTAssertFalse(failingStore.saveLockscreenPrivacy(false))
         XCTAssertTrue(failingStore.loadLockscreenPrivacy())
+    }
+
+    private struct FailingPrivacyDefaultsBacking: SharedPrivacyDefaultsBacking {
+        func readLockscreenPrivacy() -> Bool? { nil }
+        func writeLockscreenPrivacy(_ enabled: Bool) -> Bool { false }
+    }
+
+    /// P0-1 (r4) regression A: when remove, truncate, atomic write, and defaults fallback ALL fail,
+    /// the stale `false` file survives on disk. `SharedPrivacyStore` must explicitly report
+    /// `.failed(effective: false)` so `AppState` rolls back the UI toggle instead of optimistically
+    /// showing "hidden" while Widgets still render sensitive titles.
+    func testEnablingLockscreenPrivacyWhenRemoveTruncateWriteAndFallbackAllFailReportsFailureAndRollsBack() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duomu-p0-r4-allfail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let privacyURL = dir.appendingPathComponent("shared-privacy.json")
+        let normalStore = SharedPrivacyStore(fileURL: privacyURL)
+        XCTAssertEqual(normalStore.saveLockscreenPrivacyWithOutcome(false), .persisted(effective: false))
+        XCTAssertFalse(normalStore.loadLockscreenPrivacy())
+
+        let allFailingStore = SharedPrivacyStore(
+            fileURL: privacyURL,
+            defaultsBacking: FailingPrivacyDefaultsBacking(),
+            writer: { _, _ in throw POSIXError(.EACCES) },
+            remover: { _ in throw POSIXError(.EACCES) },
+            truncator: { _ in false }
+        )
+
+        let outcome = allFailingStore.saveLockscreenPrivacyWithOutcome(true)
+        XCTAssertEqual(outcome, .failed(effective: false))
+        XCTAssertFalse(outcome.isFullyPersisted)
+        XCTAssertFalse(outcome.effectivePrivacyEnabled)
+        XCTAssertFalse(allFailingStore.loadLockscreenPrivacy())
+
+        let decision = LockscreenPrivacyToggleDecision.resolve(requested: true, outcome: outcome)
+        XCTAssertFalse(decision.appliedPreference, "UI toggle must roll back to false when all persistence paths fail")
+        XCTAssertTrue(decision.didRollback)
+        XCTAssertEqual(decision.feedback, .enableFailedRolledBack)
+    }
+
+    /// P0-1 (r4) regression B: when remove, truncate, and atomic JSON write all fail (EACCES),
+    /// the App Group UserDefaults fail-closed barrier still enforces `true` (hidden) for Widgets
+    /// and reports `.enforcedFailClosed`.
+    func testEnablingLockscreenPrivacyWhenFileIOAllFailsFallsBackToAppGroupDefaultsFailClosed() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duomu-p0-r4-defaults-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "site.taoai.duomu.test.privacy.\(UUID().uuidString)"
+        let defaultsBacking = AppGroupPrivacyDefaultsBacking(suiteName: suiteName)
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        let privacyURL = dir.appendingPathComponent("shared-privacy.json")
+        let normalStore = SharedPrivacyStore(fileURL: privacyURL, defaultsBacking: defaultsBacking)
+        XCTAssertEqual(normalStore.saveLockscreenPrivacyWithOutcome(false), .persisted(effective: false))
+        XCTAssertFalse(normalStore.loadLockscreenPrivacy())
+
+        let fileAllFailingStore = SharedPrivacyStore(
+            fileURL: privacyURL,
+            defaultsBacking: defaultsBacking,
+            writer: { _, _ in throw POSIXError(.EACCES) },
+            remover: { _ in throw POSIXError(.EACCES) },
+            truncator: { _ in false }
+        )
+
+        let outcome = fileAllFailingStore.saveLockscreenPrivacyWithOutcome(true)
+        XCTAssertEqual(outcome, .enforcedFailClosed)
+        XCTAssertFalse(outcome.isFullyPersisted)
+        XCTAssertTrue(outcome.effectivePrivacyEnabled)
+
+        // Independent widget-side reader using the same file + App Group suite MUST fail closed to `true`.
+        let widgetStore = SharedPrivacyStore(fileURL: privacyURL, defaultsBacking: defaultsBacking)
+        XCTAssertTrue(widgetStore.loadLockscreenPrivacy())
+
+        let secret = PendingDecision(id: "e100", summary: "机密审批标题", task: "secret-task", check: false, options: ["确认"])
+        let body = MailboxPrivacy.accessoryBodyText(
+            dashboard: Dashboard(pending: [secret]),
+            privacyLockscreen: widgetStore.loadLockscreenPrivacy()
+        )
+        XCTAssertFalse(body.contains("机密审批标题"))
+
+        let decision = LockscreenPrivacyToggleDecision.resolve(requested: true, outcome: outcome)
+        XCTAssertTrue(decision.appliedPreference)
+        XCTAssertFalse(decision.didRollback)
+        XCTAssertEqual(decision.feedback, .enforcedFailClosedWarning)
+    }
+
+    /// P0-1 (r4) regression C: real POSIX read-only file + non-writable directory (EACCES)
+    /// confirms both rollback without defaults fallback and fail-closed enforcement with defaults fallback.
+    func testEnablingLockscreenPrivacyOnRealReadOnlyDirectoryAndFile() throws {
+        // Skip POSIX permission assertion only when running as root (UID 0 bypasses EACCES).
+        if geteuid() == 0 {
+            return
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duomu-p0-r4-posix-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let privacyURL = dir.appendingPathComponent("shared-privacy.json")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: privacyURL.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let initialStore = SharedPrivacyStore(fileURL: privacyURL)
+        XCTAssertEqual(initialStore.saveLockscreenPrivacyWithOutcome(false), .persisted(effective: false))
+        XCTAssertFalse(initialStore.loadLockscreenPrivacy())
+
+        // Lock down both file (0444) and parent directory (0555) so unlink, truncate, and atomic write all hit EACCES.
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: privacyURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+
+        let noFallbackStore = SharedPrivacyStore(fileURL: privacyURL)
+        let failOutcome = noFallbackStore.saveLockscreenPrivacyWithOutcome(true)
+        XCTAssertEqual(failOutcome, .failed(effective: false))
+        XCTAssertFalse(noFallbackStore.loadLockscreenPrivacy())
+        let rollbackDecision = LockscreenPrivacyToggleDecision.resolve(requested: true, outcome: failOutcome)
+        XCTAssertTrue(rollbackDecision.didRollback)
+        XCTAssertFalse(rollbackDecision.appliedPreference)
+
+        let suiteName = "site.taoai.duomu.test.posix.\(UUID().uuidString)"
+        let defaultsBacking = AppGroupPrivacyDefaultsBacking(suiteName: suiteName)
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        let dualStore = SharedPrivacyStore(fileURL: privacyURL, defaultsBacking: defaultsBacking)
+        let fallbackOutcome = dualStore.saveLockscreenPrivacyWithOutcome(true)
+        XCTAssertEqual(fallbackOutcome, .enforcedFailClosed)
+        XCTAssertTrue(dualStore.loadLockscreenPrivacy())
+    }
+
+    /// P0-1 (r4) regression D: when unlink fails (EACCES) but in-place truncate(0) succeeds,
+    /// the stale `false` file is zeroed out and reads fail closed to `true`.
+    func testEnablingLockscreenPrivacyWhenRemoveFailsButTruncateSucceedsStillFailsClosed() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duomu-p0-r4-truncate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let privacyURL = dir.appendingPathComponent("shared-privacy.json")
+        let normalStore = SharedPrivacyStore(fileURL: privacyURL)
+        XCTAssertEqual(normalStore.saveLockscreenPrivacyWithOutcome(false), .persisted(effective: false))
+
+        let truncateOnlyStore = SharedPrivacyStore(
+            fileURL: privacyURL,
+            defaultsBacking: nil,
+            writer: { _, _ in throw POSIXError(.ENOSPC) },
+            remover: { _ in throw POSIXError(.EACCES) }
+        )
+        let outcome = truncateOnlyStore.saveLockscreenPrivacyWithOutcome(true)
+        XCTAssertEqual(outcome, .enforcedFailClosed)
+        XCTAssertTrue(truncateOnlyStore.loadLockscreenPrivacy())
     }
 }

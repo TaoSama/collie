@@ -421,6 +421,11 @@ EOF
 - An `inbox-draft` event on `draft:<id>` asks for text the human will review.
   Return just the draft with `{{BIN}} reply --thread draft:<id>` and stdin.
   Leave it in the inbox, without an AI footer or commentary.
+- Before drafting or sending a Feishu message as the human, check their tone
+  with `{{BIN}} ext do larkx get_personal_tone`; when the human expresses a
+  new lasting phrasing preference in your direct chat, update it with
+  `{{BIN}} ext do larkx set_personal_tone --arg mode=append --arg tone=...`
+  (or `mode=replace` to rewrite/condense).
 
 ## Authorization and recovery
 

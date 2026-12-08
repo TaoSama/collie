@@ -82,7 +82,7 @@ func TestExtDefaultMarketAPI(t *testing.T) {
 			body = "abc123"
 		case "/" + defaultMarketRepo + "/abc123/" + marketIndexFile:
 			indexes.Add(1)
-			body = `{"name":"Collie 扩展市场","extensions":[{"id":"notes","version":"1.0.0","path":"extensions/notes"}]}`
+			body = `{"name":"Duomu 扩展市场","extensions":[{"id":"notes","version":"1.0.0","path":"extensions/notes"}]}`
 		default:
 			t.Errorf("unexpected GitHub request: %s", r.URL)
 			http.NotFound(w, r)
@@ -210,4 +210,197 @@ func TestExtMarketCorruptConfig(t *testing.T) {
 	if raw, err := h.store.readKV(marketsKey); err != nil || raw != corrupt {
 		t.Fatalf("corrupt value was overwritten: %q, %v", raw, err)
 	}
+}
+
+func TestExtDefaultMarketSeededMigration(t *testing.T) {
+	openSeeded := func(t *testing.T, legacy []ExtMarket, tokens map[string]string) (string, *Super, *Server) {
+		t.Helper()
+		dir := t.TempDir()
+		db, err := openDB(filepath.Join(dir, "herd.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		store := newExtStore(db)
+		if err := store.writeKV(defaultMarketSeedKey, "1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.writeKV(marketsKey, string(mustJSON(legacy))); err != nil {
+			t.Fatal(err)
+		}
+		if len(tokens) > 0 {
+			if err := writePrivate(filepath.Join(marketDir(dir), "secrets.json"), tokens); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir, &Super{db: db}, &Server{}
+	}
+
+	t.Run("migrates seeded legacy default, preserves tokens, other markets, and installed association", func(t *testing.T) {
+		const other = "example/private"
+		dir, sp, srv := openSeeded(t, []ExtMarket{
+			{Repo: legacyDefaultMarketRepo, Ref: "main", Name: legacyDefaultMarketName},
+			{Repo: other, Ref: "stable", Name: "Private"},
+		}, map[string]string{
+			legacyDefaultMarketRepo: "tok-default",
+			other:                   "tok-other",
+		})
+		pkgDir := filepath.Join(marketPackagesDir(dir), "notes", "1.0.0")
+		if err := os.MkdirAll(filepath.Join(pkgDir, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const manifest = `{"manifest_version":1,"id":"notes","name":"Notes","version":"1.0.0","description":"d","engines":{"collie_protocol":1},"runtime":{"command":"bin/run"},"contributes":{"connector":{"id":"notes","capabilities":["status","inbox_items"]}}}`
+		if err := os.WriteFile(filepath.Join(pkgDir, "collie-extension.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pkgDir, "bin", "run"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		files, err := hashFiles(pkgDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivate(filepath.Join(pkgDir, ".market.json"), ExtMarketRef{
+			Repo:   legacyDefaultMarketRepo,
+			Commit: "oldsha",
+			Path:   "extensions/notes",
+			Files:  files,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		h := newExtHost(srv, sp, dir)
+		srv.ext = h
+		got := h.markets()
+		if len(got) != 2 {
+			t.Fatalf("markets after migration: %+v", got)
+		}
+		if got[0].Repo != defaultMarketRepo || got[0].Name != defaultMarketName || got[0].Ref != "main" {
+			t.Fatalf("migrated default market: %+v", got[0])
+		}
+		if got[1].Repo != other || got[1].Ref != "stable" || got[1].Name != "Private" {
+			t.Fatalf("other market changed: %+v", got[1])
+		}
+		if !defaultMarketNeedsIndex(got) {
+			t.Fatalf("migrated default market should need initial index refresh: %+v", got[0])
+		}
+		toks, err := h.marketTokens()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if toks[defaultMarketRepo] != "tok-default" || toks[other] != "tok-other" || toks[legacyDefaultMarketRepo] != "" {
+			t.Fatalf("migrated tokens: %+v", toks)
+		}
+
+		var commits, indexes atomic.Int32
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer tok-default" {
+				t.Errorf("expected migrated token header, got %q", r.Header.Get("Authorization"))
+			}
+			switch r.URL.RequestURI() {
+			case "/repos/" + defaultMarketRepo + "/commits/main":
+				commits.Add(1)
+				_, _ = io.WriteString(w, "newsha1")
+			case "/repos/" + defaultMarketRepo + "/contents/" + marketIndexFile + "?ref=newsha1":
+				indexes.Add(1)
+				_, _ = io.WriteString(w, `{"name":"Duomu 扩展市场","extensions":[{"id":"notes","version":"1.0.0","path":"extensions/notes"}]}`)
+			default:
+				t.Errorf("unexpected GitHub request: %s", r.URL)
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(gh.Close)
+		oldAPI, oldRaw := marketAPI, marketRaw
+		marketAPI, marketRaw = gh.URL, gh.URL
+		t.Cleanup(func() { marketAPI, marketRaw = oldAPI, oldRaw })
+
+		request := newTestMarketRoutes(t, h)
+		var resp struct{ Markets []marketView }
+		if err := json.Unmarshal(request("GET", "", "", 200), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if commits.Load() != 1 || indexes.Load() != 1 {
+			t.Fatalf("initial refresh did not target migrated repo: commits=%d indexes=%d", commits.Load(), indexes.Load())
+		}
+		if len(resp.Markets) != 2 || resp.Markets[0].Repo != defaultMarketRepo ||
+			!resp.Markets[0].HasToken || resp.Markets[0].Installed["notes"] != "1.0.0" {
+			t.Fatalf("marketViews after migration: %+v", resp.Markets)
+		}
+
+		// Second startup is a strict no-op.
+		restarted := newExtHost(srv, sp, dir)
+		if again := restarted.markets(); len(again) != 2 || again[0].Repo != defaultMarketRepo || again[0].Commit != "newsha1" {
+			t.Fatalf("restarted markets drifted: %+v", again)
+		}
+	})
+
+	t.Run("preserves custom name, ref, disabled state, and cached check time", func(t *testing.T) {
+		checked := time.Unix(1700000000, 0).UTC()
+		dir, sp, srv := openSeeded(t, []ExtMarket{
+			{Repo: strings.ToLower(legacyDefaultMarketRepo) + ".git", Ref: "beta", Name: "自定义名称", Disabled: true, Commit: "abc", Checked: checked},
+		}, nil)
+		h := newExtHost(srv, sp, dir)
+		got := h.markets()
+		if len(got) != 1 || got[0].Repo != defaultMarketRepo || got[0].Ref != "beta" ||
+			got[0].Name != "自定义名称" || !got[0].Disabled || got[0].Commit != "abc" || !got[0].Checked.Equal(checked) {
+			t.Fatalf("unexpected custom legacy migration: %+v", got)
+		}
+		if defaultMarketNeedsIndex(got) {
+			t.Fatalf("disabled/checked market should not trigger initial refresh: %+v", got[0])
+		}
+	})
+
+	t.Run("does not restore removed default market", func(t *testing.T) {
+		dir, sp, srv := openSeeded(t, []ExtMarket{{Repo: "example/tools", Ref: "main"}}, nil)
+		h := newExtHost(srv, sp, dir)
+		if got := h.markets(); len(got) != 1 || got[0].Repo != "example/tools" {
+			t.Fatalf("removed default market was restored: %+v", got)
+		}
+		if got := newExtHost(srv, sp, dir).markets(); len(got) != 1 || got[0].Repo != "example/tools" {
+			t.Fatalf("removed default market was restored on restart: %+v", got)
+		}
+	})
+
+	t.Run("avoids duplicating when both legacy and new repos exist", func(t *testing.T) {
+		dir, sp, srv := openSeeded(t, []ExtMarket{
+			{Repo: defaultMarketRepo, Ref: "main", Name: defaultMarketName},
+			{Repo: legacyDefaultMarketRepo, Ref: "old", Name: legacyDefaultMarketName},
+		}, nil)
+		h := newExtHost(srv, sp, dir)
+		got := h.markets()
+		if len(got) != 2 || got[0].Repo != defaultMarketRepo || got[1].Repo != legacyDefaultMarketRepo {
+			t.Fatalf("unexpected dual-entry migration: %+v", got)
+		}
+	})
+
+	t.Run("rolls back migration on token save failure and retries cleanly", func(t *testing.T) {
+		dir, sp, srv := openSeeded(t, []ExtMarket{
+			{Repo: legacyDefaultMarketRepo, Ref: "main", Name: legacyDefaultMarketName},
+		}, map[string]string{
+			legacyDefaultMarketRepo: "tok-retry",
+		})
+		blocker := filepath.Join(marketDir(dir), "secrets.json.tmp")
+		if err := os.Mkdir(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		h := newExtHost(srv, sp, dir)
+		if got := h.markets(); len(got) != 1 || got[0].Repo != legacyDefaultMarketRepo {
+			t.Fatalf("DB migrated despite token save failure: %+v", got)
+		}
+		if err := os.Remove(blocker); err != nil {
+			t.Fatal(err)
+		}
+		h2 := newExtHost(srv, sp, dir)
+		if got := h2.markets(); len(got) != 1 || got[0].Repo != defaultMarketRepo || got[0].Name != defaultMarketName {
+			t.Fatalf("retry did not migrate default market: %+v", got)
+		}
+		toks, err := h2.marketTokens()
+		if err != nil || toks[defaultMarketRepo] != "tok-retry" || toks[legacyDefaultMarketRepo] != "" {
+			t.Fatalf("retry did not migrate token cleanly: %+v, %v", toks, err)
+		}
+	})
 }

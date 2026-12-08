@@ -443,6 +443,7 @@
       warning: "Uses Feishu web APIs which may break after upstream changes; sign-in stays on the host computer. Check company policy before using a work account.",
       props: {
         region: { title: "Region", description: "Changing region requires scanning again; sessions are region-specific.", labels: ["Feishu", "Lark (International)"] },
+        personal_tone: { title: "Personal tone", description: "Style reference used when drafting Feishu replies for you. Leave blank for no extra tone constraint.", placeholder: "e.g., Brief and direct, avoid exclamation marks, casual with teammates…" },
         self_mention: { title: "Trigger on @self", description: "Mentioning yourself in a message also triggers the agent." },
         group_topics: { title: "Separate thread per group topic", description: "Give each topic in a group its own conversation context." },
         read_back: { title: "Sync read status to Feishu", description: "Syncs scroll progress, \"Read up to here\", swipe-to-read, and \"Mark all read\" back to Feishu (topic groups stay local to Duomu)." },
@@ -452,6 +453,10 @@
         hide_bots: { title: "Bot and app chats", description: "Hide chats with bots and apps from Inbox." },
         hide_meego_story: { title: "Hide Meego story sync groups", description: "Groups created by Meego for stories (matched by description link or title prefix)." },
         hide_meego_bug: { title: "Hide Meego bug sync groups", description: "Groups created by Meego for bugs (matched by description link or title prefix)." },
+      },
+      actions: {
+        get_personal_tone: "Read the current Feishu personal tone setting (read-only).",
+        set_personal_tone: "Update or incrementally append to the Feishu personal tone setting without restarting the Feishu extension.",
       },
     },
     wechat: {
@@ -508,6 +513,7 @@
           title: pt.title || p.title,
           description: pt.description ?? p.description,
           ...(pt.labels ? { "x-labels": pt.labels } : {}),
+          ...(pt.placeholder ? { "x-placeholder": pt.placeholder } : {}),
         } : p;
       }
       out.configuration = { ...m.configuration, properties: props };

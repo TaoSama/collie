@@ -11,7 +11,7 @@ collieApp.register(function* (shared) {
   const form = document.querySelector("#super-composer");
   const cbox = form.querySelector(".cbox");
   const app = document.querySelector("#app");
-  const excluded = "button, summary, input, textarea, select, .reply-write, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
+  const excluded = "button, summary, input, textarea, select, .reply-write, .settled-block, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
   const selectionGap = 108;
   const pointerTimeout = 5000;
   const bar = document.createElement("div");

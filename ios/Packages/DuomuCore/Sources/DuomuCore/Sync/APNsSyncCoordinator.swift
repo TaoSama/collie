@@ -67,7 +67,7 @@ public actor APNsSyncCoordinator {
 
     private var isDraining: Bool = false
     private var desiredSync: DesiredSync?
-    private var pendingUnregister: PendingUnregister?
+    private var pendingUnregisters: [PendingUnregister] = []
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(
@@ -102,7 +102,14 @@ public actor APNsSyncCoordinator {
         return true
     }
 
-    public func updateActivityUpdateToken(_ tokenHex: String?, activityId: String?) -> Bool {
+    public func updateActivityUpdateToken(
+        _ tokenHex: String?,
+        activityId: String?,
+        forSessionID sessionID: Int? = nil
+    ) -> Bool {
+        if let sessionID, sessionID < minValidSessionID {
+            return false
+        }
         let normalized = tokenHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanToken = (normalized?.isEmpty == true) ? nil : normalized
         let cleanId = (activityId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true) ? nil : activityId
@@ -126,6 +133,9 @@ public actor APNsSyncCoordinator {
     /// Arms `clear_activity_update = true` once per session (or whenever an activity that
     /// previously ran ends), without repeatedly re-arming during idle foreground polls.
     public func markNoActiveLiveActivity(forSessionID sessionID: Int? = nil) {
+        if let sessionID, sessionID < minValidSessionID {
+            return
+        }
         let hadActiveToken = activityUpdateTokenHex != nil || activeActivityId != nil
         activityUpdateTokenHex = nil
         activeActivityId = nil
@@ -139,8 +149,12 @@ public actor APNsSyncCoordinator {
 
     /// Marks `sessionID` as the minimum valid session, dropping any queued work from older sessions.
     public func activateSession(_ sessionID: Int) {
+        guard sessionID >= minValidSessionID else { return }
         if sessionID > minValidSessionID {
             minValidSessionID = sessionID
+            activityUpdateTokenHex = nil
+            activeActivityId = nil
+            shouldClearActivityUpdate = false
         }
         if let desired = desiredSync, desired.sessionID < minValidSessionID {
             desiredSync = nil
@@ -149,6 +163,30 @@ public actor APNsSyncCoordinator {
         lastSubmittedPayload = nil
         lastSubmittedSessionID = nil
         status = .idle
+    }
+
+    /// Generation-scoped local session invalidation.
+    /// Immediately advances `minValidSessionID` past `sessionID` and clears per-session activity
+    /// state ONLY if `sessionID` is still the active/current session (`sessionID >= minValidSessionID`).
+    /// If a newer session (e.g. newly paired Hub B) has already activated, this is a strict no-op.
+    @discardableResult
+    public func endSessionLocally(sessionID: Int) -> StateSnapshot {
+        guard sessionID >= minValidSessionID else {
+            return currentState()
+        }
+        let nextValid = sessionID + 1
+        minValidSessionID = nextValid
+        if let desired = desiredSync, desired.sessionID < nextValid {
+            desiredSync = nil
+        }
+        activityUpdateTokenHex = nil
+        activeActivityId = nil
+        shouldClearActivityUpdate = false
+        clearedNoActivitySessionID = nil
+        lastSubmittedPayload = nil
+        lastSubmittedSessionID = nil
+        status = .idle
+        return currentState()
     }
 
     public func sync(
@@ -174,36 +212,39 @@ public actor APNsSyncCoordinator {
         return currentState()
     }
 
-    /// Immediately invalidates `sessionID` (and all older sessions) BEFORE suspending on network I/O,
-    /// clears activity token state, sets `.idle`, and executes `/api/push/apns/unregister` strictly serialized.
+    /// Invalidates `sessionID` (ONLY if `sessionID` has not already been superseded by a newer
+    /// paired session) and executes `/api/push/apns/unregister` against the outgoing Hub credentials
+    /// strictly serialized without ever clearing a newer session's activity token, ID, or status.
     public func unregisterAndEndSession(
         sessionID: Int,
         credentials: HubCredentials?,
         transport: HubTransportProtocol
     ) async -> StateSnapshot {
-        let nextValid = max(minValidSessionID, sessionID + 1)
-        minValidSessionID = nextValid
-        if let desired = desiredSync, desired.sessionID < nextValid {
-            desiredSync = nil
-        }
-        activityUpdateTokenHex = nil
-        activeActivityId = nil
-        shouldClearActivityUpdate = false
-        clearedNoActivitySessionID = nil
-        lastSubmittedPayload = nil
-        lastSubmittedSessionID = nil
-        status = .idle
+        _ = endSessionLocally(sessionID: sessionID)
 
         if let credentials {
-            pendingUnregister = PendingUnregister(
+            pendingUnregisters.append(PendingUnregister(
                 credentials: credentials,
                 transport: transport,
                 deviceToken: deviceTokenHex
-            )
+            ))
+            await drain()
         }
-        await drain()
-        status = .idle
         return currentState()
+    }
+
+    /// Executes only the serialized remote `/api/push/apns/unregister` call for an outgoing Hub.
+    /// Generation-isolated: if a newer session has already activated, local state is untouched.
+    public func unregisterOldHub(
+        sessionID: Int,
+        credentials: HubCredentials?,
+        transport: HubTransportProtocol
+    ) async -> StateSnapshot {
+        await unregisterAndEndSession(
+            sessionID: sessionID,
+            credentials: credentials,
+            transport: transport
+        )
     }
 
     private func drain() async {
@@ -224,17 +265,13 @@ public actor APNsSyncCoordinator {
         }
 
         while true {
-            if let unreg = pendingUnregister {
-                pendingUnregister = nil
+            if !pendingUnregisters.isEmpty {
+                let unreg = pendingUnregisters.removeFirst()
                 do {
                     try await unreg.transport.unregisterAPNs(unreg.credentials, deviceToken: unreg.deviceToken)
                 } catch {
                     // Best-effort cleanup on unpair / full opt-out.
                 }
-                lastSubmittedPayload = nil
-                lastSubmittedSessionID = nil
-                shouldClearActivityUpdate = false
-                status = .idle
                 continue
             }
 
@@ -311,13 +348,27 @@ public actor APNsSyncCoordinator {
             } catch let error as HubClientError where !payload.hasAnyToken && payload.clearActivityUpdate && isBadRequest(error) {
                 // Hub rejected tokenless clear (HTTP 400: no remaining tokens after clearing stale update token).
                 // Delete the device's APNs registration so no stale update token lingers on Hub.
-                try? await request.transport.unregisterAPNs(credentials, deviceToken: nil)
-                if request.sessionID >= minValidSessionID {
-                    shouldClearActivityUpdate = false
-                    clearedNoActivitySessionID = request.sessionID
-                    lastSubmittedPayload = nil
-                    lastSubmittedSessionID = nil
-                    status = .idle
+                do {
+                    try await request.transport.unregisterAPNs(credentials, deviceToken: nil)
+                    if request.sessionID >= minValidSessionID {
+                        if activityUpdateTokenHex == nil {
+                            shouldClearActivityUpdate = false
+                            clearedNoActivitySessionID = request.sessionID
+                        }
+                        lastSubmittedPayload = nil
+                        lastSubmittedSessionID = nil
+                        status = .idle
+                    }
+                } catch let unregisterError as HubClientError where unregisterError.isNotFoundOrUnsupported {
+                    if request.sessionID >= minValidSessionID {
+                        status = .unsupportedOnHub
+                    }
+                } catch let unregisterError {
+                    // Preserve `shouldClearActivityUpdate` and leave `clearedNoActivitySessionID` unset
+                    // so subsequent zero-token syncs retry cleanup instead of silently dropping it.
+                    if request.sessionID >= minValidSessionID {
+                        status = .failed(unregisterError.localizedDescription)
+                    }
                 }
             } catch {
                 if request.sessionID >= minValidSessionID {

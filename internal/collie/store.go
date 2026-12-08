@@ -98,6 +98,15 @@ type Worker struct {
 	workingSeenAt time.Time // last tick that saw this worker actively working
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
+
+	// Managed git worktree metadata (worktree.go, worktree_hub.go).
+	WorktreeRepo         string    `json:"worktree_repo,omitempty"`
+	WorktreePath         string    `json:"worktree_path,omitempty"`
+	WorktreeBranch       string    `json:"worktree_branch,omitempty"`
+	WorktreeManaged      bool      `json:"worktree_managed,omitempty"`
+	WorktreeReclaimAfter time.Time `json:"worktree_reclaim_after,omitzero"`
+	WorktreeReclaimedAt  time.Time `json:"worktree_reclaimed_at,omitzero"`
+	WorktreeReclaimNote  string    `json:"worktree_reclaim_note,omitempty"`
 }
 
 // markEnded preserves the first end time if cleanup revisits an ended worker.
@@ -213,6 +222,9 @@ type Settings struct {
 	// Collie starts itself in a fresh session (memory.md carries over) once its
 	// context is this full: 0 means the default (60), -1 never.
 	RotatePct int `json:"rotate_pct,omitempty"`
+	// WorkerCompactPct triggers `/compact` before delivering to a worker whose
+	// context usage reaches this percent: 0 means the default (80), -1 never.
+	WorkerCompactPct int `json:"worker_compact_pct,omitempty"`
 	// When Collie dreams (reviews recent sessions and tidies its memory):
 	// "HH:MM" each night, "" for 04:00, "off" never.
 	DreamAt string `json:"dream_at,omitempty"`
@@ -253,8 +265,9 @@ func normalizeWorkerTitle(v string) string {
 }
 
 type State struct {
-	TaskFollowups map[string]*TaskFollowup `json:"-"`
-	Seq           int                      `json:"seq"`
+	TaskFollowups    map[string]*TaskFollowup    `json:"-"`
+	ManagedWorktrees map[string]*ManagedWorktree `json:"-"`
+	Seq              int                         `json:"seq"`
 	Triggers      []*Trigger               `json:"triggers"`
 	Threads       map[string]*Thread       `json:"threads"`
 	Workers       map[string]*Worker       `json:"workers"`
@@ -274,9 +287,10 @@ type State struct {
 
 func defaultState() *State {
 	return &State{
-		Threads:   map[string]*Thread{},
-		Workers:   map[string]*Worker{},
-		Dismissed: map[string]bool{},
+		Threads:          map[string]*Thread{},
+		Workers:          map[string]*Worker{},
+		ManagedWorktrees: map[string]*ManagedWorktree{},
+		Dismissed:        map[string]bool{},
 		Policies: []Policy{
 			{Source: "webhook:github", Action: "candidate"},
 			{Source: "webhook:feishu", Action: "candidate"},
