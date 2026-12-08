@@ -368,6 +368,9 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			return
 		}
 		text = sp.deliveryPrompt(target, sp.promptBin(machineOf(pane)), list, lark, fresh, words)
+		if retrying && baseline != nil {
+			text = withRetryNonce(text, list[0].ID, baseline.Nonce)
+		}
 	}
 	var evidence deliveryReceipt
 	var err error
@@ -399,9 +402,11 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 				reason = "未能确认 Collie 收到了问题"
 			}
 			if baseline != nil && !baseline.LogOK {
-				sp.invalidateAttemptLogBaselineLocked(target, list, func(a deliveryAttempt) bool {
-					return a.Pane == pane && a.Baseline != nil && a.Baseline.Log == baseline.Log
-				})
+				for _, t := range list {
+					if a, ok := t.Deliveries[target]; ok && a.Pane == pane && a.Baseline != nil && a.Baseline.Log == baseline.Log {
+						sp.markLogBaselineBrokenLocked(t.ID, a.Baseline)
+					}
+				}
 			}
 			if sp.needsDeliveryReadBackLocked(target, list) {
 				sp.deferDeliveryReadBackLocked(target, list, reason, evidence.Submitted)

@@ -255,13 +255,14 @@ func TestRejectedRetrySameInodeTruncateRewriteStaysUncertain(t *testing.T) {
 		if !ok || base.Offset != int64(len(header+oldInput)) || base.Anchor == "" {
 			t.Fatalf("unexpected baseline: ok=%v cur=%+v", ok, base)
 		}
+		base.Nonce = retryNonce()
 
 		// Truncate same inode back to first line: must report broken and no hits.
 		if err := os.Truncate(path, int64(len(header))); err != nil {
 			t.Fatal(err)
 		}
 		truncRes := logPromptEventsWithMode(path, []string{"t9"}, base, true)
-		if len(truncRes.Found) != 0 || !truncRes.Broken {
+		if len(truncRes.Found) != 0 || !truncRes.Broken || !truncRes.Strict {
 			t.Fatalf("truncated same inode not rejected: %+v", truncRes)
 		}
 
@@ -278,11 +279,11 @@ func TestRejectedRetrySameInodeTruncateRewriteStaysUncertain(t *testing.T) {
 		f.Close()
 
 		rewrittenRes := logPromptEventsWithMode(path, []string{"t9"}, base, true)
-		if len(rewrittenRes.Found) != 0 || !rewrittenRes.Broken {
+		if len(rewrittenRes.Found) != 0 || !rewrittenRes.Broken || !rewrittenRes.Strict {
 			t.Fatalf("same-inode rewrite keeping first line bypassed strict anchor: %+v", rewrittenRes)
 		}
 
-		// Positive control: genuine append to untouched inode confirms.
+		// Positive control: genuine append with this attempt's retry marker confirms.
 		freshPath := filepath.Join(t.TempDir(), "fresh.jsonl")
 		if err := os.WriteFile(freshPath, []byte(header+oldInput), 0o600); err != nil {
 			t.Fatal(err)
@@ -291,17 +292,19 @@ func TestRejectedRetrySameInodeTruncateRewriteStaysUncertain(t *testing.T) {
 		if !ok {
 			t.Fatal("capture fresh baseline")
 		}
+		freshBase.Nonce = retryNonce()
+		retryInput := `{"type":"user","message":{"role":"user","content":"[collie] 1 new event\n\n#t9 · retry · ` + retryMarker(freshBase.Nonce) + `"}}` + "\n"
 		ff, err := os.OpenFile(freshPath, os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ff.WriteString(oldInput); err != nil {
+		if _, err := ff.WriteString(retryInput); err != nil {
 			ff.Close()
 			t.Fatal(err)
 		}
 		ff.Close()
 		okRes := logPromptEventsWithMode(freshPath, []string{"t9"}, freshBase, true)
-		if len(okRes.Found) != 1 || okRes.Found[0] != "t9" || okRes.Broken {
+		if len(okRes.Found) != 1 || okRes.Found[0] != "t9" || okRes.Broken || !okRes.Strict {
 			t.Fatalf("genuine append to untouched inode failed: %+v", okRes)
 		}
 	})

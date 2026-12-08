@@ -149,6 +149,11 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 			continue
 		}
 		if a := live[r.Target]; a.Pane == r.PaneID && sp.currentReceiptLocked(t) {
+			if r.Baseline != nil && r.Baseline.LogOK && sp.isLogBaselineBrokenLocked(t.ID, r.Baseline) {
+				if sp.invalidateReceiptLogBaselineLocked(t, r) {
+					r = t.Receipt
+				}
+			}
 			checks = append(checks, check{t, r, a.Kind})
 			idsByPane[a.Pane] = append(idsByPane[a.Pane], t.ID)
 			marks[t.ID] = sp.receiptEventMarks[t.ID]
@@ -157,6 +162,9 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 					baselinesByPane[a.Pane] = map[string]*deliveryBaseline{}
 				}
 				cp := *r.Baseline
+				if sp.isLogBaselineBrokenLocked(t.ID, &cp) {
+					cp.LogOK = false
+				}
 				baselinesByPane[a.Pane][t.ID] = &cp
 			}
 			if t.ID == sp.receiptReconcileAfter {
@@ -190,16 +198,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		} else if evidence.broken[id] {
 			delete(marks, id)
 			delete(sp.receiptEventMarks, id)
-			if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt &&
-				c.receipt.Baseline != nil && c.receipt.Baseline.LogOK && sp.currentReceiptLocked(c.trigger) {
-				sp.updateDeliveryLocked([]*Trigger{c.trigger}, nil, func(t *Trigger) {
-					r := *t.Receipt
-					cp := *r.Baseline
-					cp.LogOK = false
-					r.Baseline = &cp
-					t.Receipt = &r
-				})
-			}
+			sp.invalidateReceiptLogBaselineLocked(c.trigger, c.receipt)
 		} else if cur := evidence.idMarks[id]; cur.Generation != "" {
 			marks[id] = cur
 		} else if evidence.mark.Generation != "" && c.receipt.Baseline == nil {
@@ -227,12 +226,26 @@ func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, rea
 		at = *submitted
 	}
 	readBack := &deliveryReadBack{Submitted: submitted, Until: at.Add(receiptReadBackWait), Reason: reason}
+	type brokenRef struct {
+		id   string
+		base *deliveryBaseline
+	}
+	var cleared []brokenRef
 	if !sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		attempt.ReadBack = readBack
+		if attempt.Baseline != nil && attempt.Baseline.LogOK && sp.isLogBaselineBrokenLocked(t.ID, attempt.Baseline) {
+			cleared = append(cleared, brokenRef{t.ID, attempt.Baseline})
+			cp := *attempt.Baseline
+			cp.LogOK = false
+			attempt.Baseline = &cp
+		}
 		t.Deliveries[target] = attempt
 	}) {
 		return false
+	}
+	for _, ref := range cleared {
+		sp.clearLogBaselineBrokenLocked(ref.id, ref.base)
 	}
 	sp.changed()
 	return true
@@ -290,6 +303,13 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 	for _, t := range sp.st.Triggers {
 		for target, attempt := range t.Deliveries {
 			if attempt.ReadBack != nil {
+				if attempt.Baseline != nil && attempt.Baseline.LogOK && sp.isLogBaselineBrokenLocked(t.ID, attempt.Baseline) {
+					if sp.invalidateAttemptLogBaselineLocked(target, []*Trigger{t}, func(a deliveryAttempt) bool {
+						return a.ReadBack == attempt.ReadBack
+					}) {
+						attempt = t.Deliveries[target]
+					}
+				}
 				batches := pending[attempt.Pane]
 				if batches == nil {
 					batches = map[batchKey][]item{}
