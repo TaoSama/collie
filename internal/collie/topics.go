@@ -23,8 +23,8 @@ const (
 	// activeTopicsWindow and activeTopicsMax bound the reuse list in messages.md.
 	activeTopicsWindow = 24 * time.Hour
 	activeTopicsMax    = 12
-	// topicColors is how many topic colors the browser has (--topic-1…6).
-	topicColors = 6
+	// topicColors is how many topic colors the browser has (--topic-1…12).
+	topicColors = 12
 	// topicReadLimit bounds the messages one topic read returns.
 	topicReadLimit = 300
 )
@@ -131,7 +131,7 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		}
 		i := len(out)
 		index[name] = i
-		out = append(out, topicView{Name: name, Color: topicColor(name), State: topicDone})
+		out = append(out, topicView{Name: name, State: topicDone})
 		return i
 	}
 	for _, e := range sp.st.Entries {
@@ -222,6 +222,7 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	sp.assignTopicViewsColorsLocked(out)
 	return out
 }
 
@@ -294,6 +295,7 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 			workerTopics[wName] = w.Topic
 		}
 	}
+	color := sp.topicColorForReadLocked(name)
 	sp.mu.Unlock()
 	byID := map[string]*Entry{}
 	for _, e := range entries {
@@ -320,7 +322,7 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 		entries = entries[len(entries)-topicReadLimit:]
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "entries": entries})
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "color": color, "entries": entries})
 }
 
 // deliveryTopics: the topic of each event delivered to Collie, so it can pass

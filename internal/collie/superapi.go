@@ -168,8 +168,13 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	stored := sp.historicalReceiptTriggers(es)
 	sp.mu.Lock()
 	es = sp.receiptEntriesLocked(es, machines, stored)
+	topicColors := sp.persistedTopicColorsForEntriesLocked(es)
 	sp.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last})
+	resp := map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last}
+	if len(topicColors) > 0 {
+		resp["topic_colors"] = topicColors
+	}
+	writeJSON(w, 200, resp)
 }
 
 // superSearch searches conversation history and optionally matches main-chat workers.

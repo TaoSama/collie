@@ -214,6 +214,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		sp.addEntryLocked("event", thread, label, name, "spawn").Topic = w.Topic
 	}
 	sp.st.Workers[name] = w
+	if w.Topic != "" && isMainThread(thread) {
+		sp.ensureTopicColorLocked(w.Topic)
+	}
 
 	// The default alias, model and effort go with the default kind. The
 	// default model only with the default alias: settings take it from that
