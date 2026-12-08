@@ -204,3 +204,161 @@ func TestResourceGuardRouterEventWording(t *testing.T) {
 		t.Fatalf("CRITICAL message should mention cached sample expiry and GC condition: %q", msgs[1])
 	}
 }
+
+func TestResourceGuardDelayedTickUsesReceiveTimeForFreshness(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	var clockMu sync.Mutex
+	hubNow := base
+	sp.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return hubNow
+	}
+	setHubNow := func(at time.Time) {
+		clockMu.Lock()
+		hubNow = at
+		clockMu.Unlock()
+	}
+
+	var mu sync.Mutex
+	var poll int
+	remoteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		poll++
+		p := poll
+		mu.Unlock()
+		// Poll 2 is scheduled from tick t=15s, but response arrives at Hub t=40s.
+		var recv time.Time
+		if p == 1 {
+			recv = base
+		} else {
+			recv = base.Add(40 * time.Second)
+			setHubNow(recv)
+		}
+		// Remote node clock lags Hub by 90s; sample age on node is 4s.
+		s := HostResourceSample{
+			TotalBytes:     64 * guardGiB,
+			AvailableBytes: 1 * guardGiB,
+			Cores:          16,
+			SampledAt:      recv.Add(-94 * time.Second),
+			SampleAgeMs:    4000,
+		}
+		_ = json.NewEncoder(w).Encode(nodeResourcesResponse{HostResourceSample: s})
+	}))
+	defer remoteAPI.Close()
+
+	node := &Machine{
+		ID: "delay-fresh-node", Name: "delay-fresh-node", OS: "linux/amd64", Cores: 16, Online: true,
+		conn:   &herdrConn{dial: newFakeHerdr(t).dial},
+		client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(remoteAPI.URL, "http://")}},
+	}
+	sp.s.herdr.attach(node)
+
+	// Poll 1 at tick=0s, recv=0s.
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"delay-fresh-node": true}, base)
+
+	// Poll 2 at tick=15s, recv=40s (4s old sample -> effective sample time t=36s).
+	setHubNow(base.Add(15 * time.Second))
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"delay-fresh-node": true}, base.Add(15*time.Second))
+
+	// Check at t=72s: actual sample age is 72-36=36s <= 60s -> must still be critical & block spawn with 503.
+	setHubNow(base.Add(72 * time.Second))
+	snap := sp.machineCapacitySnapshot([]Machine{*node})["delay-fresh-node"]
+	if !snap.SampleValid || snap.GuardLevel != "critical" {
+		t.Fatalf("at t=72s (age 36s): sample_valid=%v guard=%s, want true/critical", snap.SampleValid, snap.GuardLevel)
+	}
+	if err := sp.checkMachineResourcesForSpawn(node); err == nil || spawnErrorStatus(err) != http.StatusServiceUnavailable {
+		t.Fatalf("at t=72s (age 36s): spawn check = (%v, status=%d), want 503", err, spawnErrorStatus(err))
+	}
+
+	// Check at t=97s: actual sample age is 97-36=61s > 60s -> must fail-open.
+	setHubNow(base.Add(97 * time.Second))
+	if err := sp.checkMachineResourcesForSpawn(node); err != nil {
+		t.Fatalf("at t=97s (age 61s): expected fail-open nil, got %v", err)
+	}
+}
+
+func TestResourceGuardDelayedTickExpiresStaleConfirmationAtReceiveTime(t *testing.T) {
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	var clockMu sync.Mutex
+	hubNow := base
+	sp.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return hubNow
+	}
+	setHubNow := func(at time.Time) {
+		clockMu.Lock()
+		hubNow = at
+		clockMu.Unlock()
+	}
+
+	var mu sync.Mutex
+	var poll int
+	remoteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		poll++
+		p := poll
+		mu.Unlock()
+		var recv time.Time
+		switch p {
+		case 1:
+			recv = base
+		case 2:
+			// Scheduled from tick t=55s, but Hub actually receives at t=72s (> 60s since poll 1).
+			recv = base.Add(72 * time.Second)
+			setHubNow(recv)
+		default:
+			recv = base.Add(87 * time.Second)
+			setHubNow(recv)
+		}
+		s := HostResourceSample{
+			TotalBytes:     64 * guardGiB,
+			AvailableBytes: 1 * guardGiB,
+			Cores:          16,
+			SampledAt:      recv,
+			SampleAgeMs:    0,
+		}
+		_ = json.NewEncoder(w).Encode(nodeResourcesResponse{HostResourceSample: s})
+	}))
+	defer remoteAPI.Close()
+
+	node := &Machine{
+		ID: "delay-stale-node", Name: "delay-stale-node", OS: "linux/amd64", Cores: 16, Online: true,
+		conn:   &herdrConn{dial: newFakeHerdr(t).dial},
+		client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(remoteAPI.URL, "http://")}},
+	}
+	sp.s.herdr.attach(node)
+
+	// Poll 1 at tick=0s, recv=0s: first danger sample -> guard=ok.
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"delay-stale-node": true}, base)
+
+	// Poll 2 at tick=55s, recv=72s: prior confirmation is 72s old (> 60s), so must reset and NOT trip 503.
+	setHubNow(base.Add(55 * time.Second))
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"delay-stale-node": true}, base.Add(55*time.Second))
+
+	snap := sp.machineCapacitySnapshot([]Machine{*node})["delay-stale-node"]
+	if !snap.SampleValid || snap.GuardLevel != "ok" {
+		t.Fatalf("at t=72s after stale confirmation: sample_valid=%v guard=%s, want true/ok", snap.SampleValid, snap.GuardLevel)
+	}
+	if err := sp.checkMachineResourcesForSpawn(node); err != nil {
+		t.Fatalf("at t=72s after stale confirmation: must allow spawn, got %v", err)
+	}
+
+	// Poll 3 at tick=87s, recv=87s (15s after poll 2): second consecutive fresh danger sample confirms critical -> 503.
+	setHubNow(base.Add(87 * time.Second))
+	sp.runMachineResourceGuard(context.Background(), *node, nil, map[string]bool{"delay-stale-node": true}, base.Add(87*time.Second))
+	snap = sp.machineCapacitySnapshot([]Machine{*node})["delay-stale-node"]
+	if !snap.SampleValid || snap.GuardLevel != "critical" {
+		t.Fatalf("at t=87s after 2nd fresh sample: sample_valid=%v guard=%s, want true/critical", snap.SampleValid, snap.GuardLevel)
+	}
+	if err := sp.checkMachineResourcesForSpawn(node); err == nil || spawnErrorStatus(err) != http.StatusServiceUnavailable {
+		t.Fatalf("at t=87s after 2nd fresh sample: spawn check = (%v, status=%d), want 503", err, spawnErrorStatus(err))
+	}
+}
