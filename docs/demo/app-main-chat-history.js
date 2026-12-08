@@ -480,12 +480,13 @@ collieApp.register(function* (shared) {
   async function dismissPending(id) {
     if (!id || dismissedLocal.has(id)) return;
     dismissedLocal.add(id);
-    if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
+    if (typeof shared.optCompose !== "undefined") shared.optCompose?.unlinkIfEntry?.(id, "dismiss");
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
     (0, shared.renderSide)();
     if (shared.view === "collie") (0, shared.renderSuper)();
     try {
       await (0, shared.api)("/api/super/dismiss", { body: { id } });
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
     } catch (err) {
       dismissedLocal.delete(id);
       (0, shared.renderSide)();

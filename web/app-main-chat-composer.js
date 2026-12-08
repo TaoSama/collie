@@ -86,6 +86,7 @@ collieApp.register(function* (shared) {
     await submitSuperSay(mine, restore ? { restore } : undefined);
     typing?.afterSend(isPick);
     if (!restore) (0, shared.markSuperRead)();
+    return mine;
   }
 
   let optWrite = null;
@@ -117,7 +118,7 @@ collieApp.register(function* (shared) {
     const id = grp.dataset.entry, text = b.dataset.opt, delegate = !!b.dataset.delegate;
     if (typeof shared.optCompose !== "undefined") {
       shared.optCompose?.resetCollapsePad?.();
-      if (shared.optCompose?.onPresetPick) shared.optCompose.onPresetPick(id);
+      shared.optCompose?.unlinkIfEntry?.(id, "preset");
     } else if (optWrite?.entry === id) optWrite = null;
     const sc = (0, shared.viewScroller)("collie");
     const restore = scope === "main" && shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
@@ -129,7 +130,10 @@ collieApp.register(function* (shared) {
       || (scope === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x.id === id);
     const optTopic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
     try {
-      await sendSuper(text, { entry: e ? e.id : id, who: "Collie", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, undefined, restore, { answer: delegate, pick: true });
+      const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Collie", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, undefined, restore, { answer: delegate, pick: true });
+      if (sent?.receipt?.state === "queued" && typeof shared.optCompose !== "undefined") {
+        shared.optCompose?.onCardSettled?.(id);
+      }
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
     } finally {

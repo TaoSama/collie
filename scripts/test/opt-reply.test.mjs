@@ -141,7 +141,8 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
   assert.ok(start >= 0 && end > start);
   const posts = [];
   const linked = [];
-  const presetPicked = [];
+  const unlinked = [];
+  const settled = [];
   let failNext = false;
   let resolveSlow;
   let slowMode = false;
@@ -171,7 +172,8 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
     toast() {},
     optCompose: {
       link: (id, scope) => linked.push([id, scope]),
-      onPresetPick: (id) => presetPicked.push(id),
+      unlinkIfEntry: (id, reason) => unlinked.push([id, reason]),
+      onCardSettled: (id) => settled.push(id),
       resetCollapsePad() {},
     },
     chatEntries: () => [{ id: "e1", text: "旧回滚脚本怎么处理？" }],
@@ -210,7 +212,7 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
   });
   assert.deepEqual(linked, [["e1", "main"], ["e1", "run"]]);
 
-  // Delegate click sends answer=true, notifies optCompose.onPresetPick, and prevents duplicate submission.
+  // Delegate click unlinks without clearing draft before server confirms; 4xx/failure never calls onCardSettled.
   const btn = { dataset: { opt: "交给 Collie", delegate: "1" }, disabled: false, closest: (s) => s.includes("reply-opts") ? grp : null };
   const grp = { dataset: { entry: "e1" }, isConnected: true, querySelectorAll: () => [btn] };
   slowMode = true;
@@ -218,7 +220,8 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
   const second = onReplyOpt({ target: { closest: (s) => s === ".reply-opt[data-opt]" ? btn : null } });
   assert.equal(btn.disabled, true);
   assert.equal(grp.dataset.busy, "1");
-  assert.deepEqual(presetPicked, ["e1"]);
+  assert.deepEqual(unlinked, [["e1", "preset"]]);
+  assert.deepEqual(settled, []);
   await Promise.resolve();
   assert.equal(posts.length, 1);
   assert.equal(posts[0][1].text, "交给 Collie");
@@ -231,7 +234,15 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
   await Promise.all([first, second]);
   assert.equal(pendingSays[0].pending, false);
   assert.equal(pendingSays[0].receipt.state, "failed");
+  assert.deepEqual(settled, []);
   assert.equal(btn.disabled, false);
   assert.equal(grp.dataset.busy, undefined);
+
+  // Confirmed 200 ("queued") calls onCardSettled once.
+  slowMode = false;
+  failNext = false;
+  await onReplyOpt({ target: { closest: (s) => s === ".reply-opt[data-opt]" ? btn : null } });
+  assert.equal(pendingSays[1].receipt.state, "queued");
+  assert.deepEqual(settled, ["e1"]);
 });
 

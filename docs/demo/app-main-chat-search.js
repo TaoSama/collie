@@ -146,6 +146,7 @@ collieApp.register(function* (shared) {
     };
     const cancelSearch = () => {
       clearTimeout(searchTimer);
+      searchTimer = 0;
       searchAbort?.abort();
       searchAbort = null;
       return ++searchSeq;
@@ -203,7 +204,7 @@ collieApp.register(function* (shared) {
     };
     suspendSearchFn = () => {
       if (!wrap || wrap.hidden || !btn) return null;
-      const snap = { wasOpen: true, panelWasOpen: !panel?.hidden };
+      const snap = { wasOpen: true, panelWasOpen: !panel?.hidden || !!searchTimer || !!searchAbort };
       cancelSearch();
       window.__collieHideSearchPanel();
       wrap.hidden = true;
@@ -266,7 +267,7 @@ collieApp.register(function* (shared) {
         renderSearchResults("", [], 0, false);
         return;
       }
-      searchTimer = setTimeout(() => runSuperSearch(raw), 180);
+      searchTimer = setTimeout(() => { searchTimer = 0; runSuperSearch(raw); }, 180);
     };
     input?.addEventListener("input", onSearchInput);
     input?.addEventListener("compositionend", onSearchInput);
@@ -315,6 +316,7 @@ collieApp.register(function* (shared) {
     document.addEventListener("mousedown", (e) => {
       if (!wrap || wrap.hidden) return;
       if (wrap.contains(e.target) || btn?.contains(e.target)) return;
+      if (e.target?.closest?.("#super-thread [data-opt-write]")) return;
       if (!input.value.trim()) closeSuperSearch(false);
       else {
         cancelSearch();

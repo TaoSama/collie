@@ -293,21 +293,29 @@ collieApp.register(function* (shared) {
     const savedId = cur.entry;
     const quote = { entry: cur.entry, who: "Collie", text: cur.text, ...(cur.topic ? { topic: cur.topic } : {}) };
     setCollapsePad(0);
-    drafts.delete(savedId);
-    cursors.delete(savedId);
+    drafts.set(savedId, rawVal);
     persistDrafts();
     if (scope === "main" && (0, shared.superDraft)?.().reply?.entry === savedId) (0, shared.setReply)?.(null);
 
     unlink("send", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
 
-    const prevFailed = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed"));
+    const prevUnsettled = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed" || m.receipt?.state === "unknown"));
     try {
-      await (0, shared.sendSuper)(text, quote, text, undefined, null, { answer: true, pick: true });
-      const failed = (shared.pendingSays || []).some((m) => !prevFailed.has(m) && m.re?.entry === savedId && m.answer && m.text === text && m.receipt?.state === "failed");
-      if (failed) {
+      const sent = await (0, shared.sendSuper)(text, quote, text, undefined, null, { answer: true, pick: true });
+      const tracked = sent || (shared.pendingSays || []).find((m) => !prevUnsettled.has(m) && m.re?.entry === savedId && m.answer && m.text === text);
+      const state = tracked?.receipt?.state;
+      if (state === "failed") {
         drafts.set(savedId, rawVal);
         persistDrafts();
         if (!shared.optWrite) link(savedId, scope);
+      } else if (state === "unknown") {
+        drafts.set(savedId, rawVal);
+        persistDrafts();
+        (0, shared.renderSuper)?.({ force: true, preserve: true });
+      } else {
+        drafts.delete(savedId);
+        cursors.delete(savedId);
+        persistDrafts();
       }
     } catch (err) {
       drafts.set(savedId, rawVal);
@@ -328,8 +336,9 @@ collieApp.register(function* (shared) {
     const els = scopeEls(scope);
     const stillOpen = !!els.thread?.querySelector(`.reply-opt-write[data-opt-write="${CSS.escape(cur.entry)}"]`);
     if (!stillOpen) {
-      const stillPending = typeof shared.activePending === "function"
-        && shared.activePending().some((p) => p.id === cur.entry);
+      const stillPending = Array.isArray(shared.sup?.pending)
+        ? shared.sup.pending.some((p) => p.id === cur.entry)
+        : (typeof shared.activePending === "function" && shared.activePending().some((p) => p.id === cur.entry));
       if (!stillPending) {
         drafts.delete(cur.entry);
         cursors.delete(cur.entry);
@@ -339,6 +348,12 @@ collieApp.register(function* (shared) {
       }
     }
     syncComposerUI(scope);
+  }
+
+  function unlinkIfEntry(entryId, reason = "preset") {
+    if (entryId && shared.optWrite?.entry === entryId) {
+      unlink(reason, { restoreSearch: true, rerender: false, preserveScroll: false });
+    }
   }
 
   function onCardSettled(entryId) {
@@ -449,8 +464,9 @@ collieApp.register(function* (shared) {
     unlink,
     submit,
     syncAfterRender,
+    unlinkIfEntry,
     onCardSettled,
-    onPresetPick: onCardSettled,
+    onPresetPick: (id) => unlinkIfEntry(id, "preset"),
     collapsePad: () => collapsePadPx,
     resetCollapsePad: () => setCollapsePad(0),
     suppressesPin: () => (typeof performance !== "undefined" ? performance.now() : Date.now()) < suppressPinUntil,
