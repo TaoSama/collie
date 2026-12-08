@@ -4,6 +4,8 @@ collieApp.register(function* (shared) {
     get describeSpec() { return describeSpec; },
     get timerSpec() { return timerSpec; },
     get timerSubmitThread() { return timerSubmitThread; },
+    get timerTimezoneFields() { return timerTimezoneFields; },
+    get timerUpdatePayload() { return timerUpdatePayload; },
     get timerEditing() { return timerEditing; }, set timerEditing(value) { timerEditing = value; },
     get editTimer() { return editTimer; },
     get renderCustomClocks() { return renderCustomClocks; },
@@ -157,12 +159,34 @@ collieApp.register(function* (shared) {
     const prev = f.dataset.editThread || "";
     return prev && !prev.startsWith("ext:") ? prev : "";
   }
+  function timerTimezoneFields(f) {
+    let timezone = "";
+    try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+    const ref = f.dataset.mode === "once" && f.at?.value ? new Date(f.at.value) : new Date();
+    const tz_offset = -(Number.isFinite(ref.getTime()) ? ref : new Date()).getTimezoneOffset();
+    return timezone ? { timezone, tz_offset } : { tz_offset };
+  }
+  function timerUpdatePayload(f, r) {
+    const body = {};
+    if (f.dataset.scheduleTouched === "1") {
+      body.spec = r.spec;
+      Object.assign(body, timerTimezoneFields(f));
+    }
+    if (f.text.value !== (f.dataset.editText ?? "")) body.text = f.text.value;
+    if (f.dataset.targetTouched === "1") body.target = f.target?.value || "";
+    if (f.dataset.channelTouched === "1") body.thread = timerSubmitThread(f);
+    if (!Object.keys(body).length) body.text = f.text.value;
+    return body;
+  }
   function resetTimerForm(f) {
     timerEditing = "";
     delete f.dataset.editId;
     delete f.dataset.editThread;
+    delete f.dataset.editText;
     delete f.dataset.preservedSpec;
     delete f.dataset.scheduleTouched;
+    delete f.dataset.channelTouched;
+    delete f.dataset.targetTouched;
     f.dataset.mode = "weekdays";
     f.clock.value = "09:00";
     setDayButtons(f, "weekly", ["mon"]);
@@ -194,15 +218,17 @@ collieApp.register(function* (shared) {
     timerEditing = t.id;
     f.dataset.editId = t.id;
     f.dataset.editThread = t.thread || "";
-    delete f.dataset.preservedSpec;
+    f.dataset.editText = t.text || "";
+    f.dataset.preservedSpec = t.spec || "";
     f.dataset.scheduleTouched = "0";
+    f.dataset.channelTouched = "0";
+    f.dataset.targetTouched = "0";
     const parts = String(t.spec || "").trim().split(/\s+/);
     if (parts[0] === "daily" || parts[0] === "weekdays") {
       const rawClocks = (parts[1] || "").split(",").filter(Boolean);
       const normClocks = rawClocks.map(normalizeClock);
       const allValid = normClocks.length > 0 && normClocks.every(Boolean);
       const clocks = allValid ? normClocks : normClocks.filter(Boolean);
-      if (!allValid) f.dataset.preservedSpec = t.spec;
       if (rawClocks.length > 1) {
         f.dataset.mode = "custom";
         setDayButtons(f, "custom", parts[0] === "daily" ? ALL_DAYS : WEEKDAYS_LIST);
@@ -217,7 +243,6 @@ collieApp.register(function* (shared) {
       const normClocks = rawClocks.map(normalizeClock);
       const allValid = normClocks.length > 0 && normClocks.every(Boolean);
       const clocks = allValid ? normClocks : normClocks.filter(Boolean);
-      if (!allValid) f.dataset.preservedSpec = t.spec;
       if (rawClocks.length > 1) {
         f.dataset.mode = "custom";
         setDayButtons(f, "custom", days);
@@ -234,24 +259,17 @@ collieApp.register(function* (shared) {
         f.every_n.value = String(parsed.n);
         f.every_u.value = parsed.u;
         (0, shared.syncPick)(f.every_u);
-        if (!parsed.exact) f.dataset.preservedSpec = t.spec;
-      } else {
-        f.dataset.preservedSpec = t.spec;
       }
     } else if (parts[0] === "at" && parts[1]) {
       f.dataset.mode = "once";
-      f.at.value = `${parts[1]}T${parts[2] || "09:00"}`;
-      if (new Date(f.at.value) <= new Date()) f.dataset.preservedSpec = t.spec;
+      const nextMs = t.next_run ? Date.parse(t.next_run) : NaN;
+      f.at.value = Number.isFinite(nextMs) ? localStamp(new Date(nextMs)) : `${parts[1]}T${parts[2] || "09:00"}`;
     } else if (parts[0] === "in") {
       f.dataset.mode = "once";
       const nextMs = t.next_run ? Date.parse(t.next_run) : NaN;
       if (Number.isFinite(nextMs) && nextMs > Date.now()) {
         f.at.value = localStamp(new Date(nextMs));
-      } else {
-        f.dataset.preservedSpec = t.spec;
       }
-    } else {
-      f.dataset.preservedSpec = t.spec;
     }
     f.text.value = t.text || "";
     setTimerSelect(f.target, t.target || "", t.target || "");
@@ -274,18 +292,27 @@ collieApp.register(function* (shared) {
   function updateTimerChannels() {
     const select = (0, shared.$)("#timer-form select[name=channel]");
     if (!select) return;
+    const form = select.closest?.("#timer-form") || (0, shared.$)("#timer-form");
     const channels = collieExt.timerChannels(shared.autoData.inbox);
     const html = `<option value="" data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("tm.collieChatSub") ?? "Collie 的对话")}">Collie</option>` + channels;
     const selected = select.value;
-    select.closest("label").hidden = !channels;
+    const keepSelected = !!(selected && (form?.dataset.editId || timerEditing));
     if (select._html !== html) {
       select.innerHTML = select._html = html;
-      select.value = [...select.options].some((o) => o.value === selected) ? selected : "";
+      if ([...select.options].some((o) => o.value === selected)) {
+        select.value = selected;
+      } else if (keepSelected) {
+        setTimerSelect(select, selected, (0, shared.convName)(selected));
+      } else {
+        select.value = "";
+      }
       if (shared.pickOpen === select) {
-        if (channels) (0, shared.openPick)(select);
+        if (channels || select.value) (0, shared.openPick)(select);
         else (0, shared.closePick)();
       }
     }
+    const label = select.closest("label");
+    if (label) label.hidden = !channels && !select.value;
     (0, shared.syncPick)(select);
     for (const row of (0, shared.$$)("[data-timer-thread]", (0, shared.$)("#auto-body"))) row.textContent = globalThis.CollieI18n?.t("tm.sendTo", { name: (0, shared.convName)(row.dataset.timerThread) }) ?? ("发到 " + (0, shared.convName)(row.dataset.timerThread));
   }
@@ -396,12 +423,16 @@ collieApp.register(function* (shared) {
     const f = e.target.closest("#timer-form");
     if (!f) return;
     if (e.target.matches('input[name="clock"], [data-custom-clock], input[name="every_n"], input[name="at"]')) f.dataset.scheduleTouched = "1";
+    if (e.target.matches('select[name="channel"]')) f.dataset.channelTouched = "1";
+    if (e.target.matches('select[name="target"]')) f.dataset.targetTouched = "1";
     syncTimerForm(f);
   });
   (0, shared.$)("#auto-body").addEventListener("change", (e) => {
     const f = e.target.closest("#timer-form");
     if (!f) return;
     if (e.target.matches('input[name="clock"], [data-custom-clock], input[name="every_n"], select[name="every_u"], input[name="at"]')) f.dataset.scheduleTouched = "1";
+    if (e.target.matches('select[name="channel"]')) f.dataset.channelTouched = "1";
+    if (e.target.matches('select[name="target"]')) f.dataset.targetTouched = "1";
     syncTimerForm(f);
   });
 

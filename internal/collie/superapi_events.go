@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -56,18 +57,99 @@ func sortedTimers(ts []*Timer) []*Timer {
 	return out
 }
 
+func timerLocation(tz string, offsetMin *int) (*time.Location, error) {
+	tz = strings.TrimSpace(tz)
+	if tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc, nil
+		}
+		if tz == "Z" || strings.EqualFold(tz, "UTC") {
+			return time.UTC, nil
+		}
+		if loc, ok := parseUTCOffset(tz); ok {
+			return loc, nil
+		}
+		if offsetMin == nil {
+			return nil, fmt.Errorf("invalid timezone %q", tz)
+		}
+	}
+	if offsetMin != nil {
+		if *offsetMin < -14*60 || *offsetMin > 14*60 {
+			return nil, fmt.Errorf("invalid tz_offset %d", *offsetMin)
+		}
+		return fixedOffsetLocation(*offsetMin), nil
+	}
+	return time.Local, nil
+}
+
+func parseUTCOffset(s string) (*time.Location, bool) {
+	if len(s) != 6 || (s[0] != '+' && s[0] != '-') || s[3] != ':' {
+		return nil, false
+	}
+	h, err1 := strconv.Atoi(s[1:3])
+	m, err2 := strconv.Atoi(s[4:6])
+	if err1 != nil || err2 != nil || h < 0 || h > 14 || m < 0 || m > 59 || h*60+m > 14*60 {
+		return nil, false
+	}
+	min := h*60 + m
+	if s[0] == '-' {
+		min = -min
+	}
+	return fixedOffsetLocation(min), true
+}
+
+func fixedOffsetLocation(offsetMin int) *time.Location {
+	sign := "+"
+	abs := offsetMin
+	if abs < 0 {
+		sign = "-"
+		abs = -abs
+	}
+	return time.FixedZone(fmt.Sprintf("UTC%s%02d:%02d", sign, abs/60, abs%60), offsetMin*60)
+}
+
+func shouldRecomputeTimerNext(t *Timer, spec string, next time.Time, hasExplicitTZ bool) bool {
+	if spec != strings.TrimSpace(t.Spec) || !t.Enabled || t.NextRun.IsZero() {
+		return true
+	}
+	if !hasExplicitTZ {
+		return false
+	}
+	f := strings.Fields(spec)
+	if len(f) == 0 {
+		return false
+	}
+	switch f[0] {
+	case "at":
+		return !next.Equal(t.NextRun)
+	case "daily", "weekdays", "weekly":
+		_, oldOff := t.NextRun.Zone()
+		_, newOff := next.Zone()
+		return oldOff != newOff
+	default:
+		return false
+	}
+}
+
 func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Spec   string `json:"spec"`
-		Text   string `json:"text"`
-		Thread string `json:"thread"`
-		Target string `json:"target"`
-		Owner  string `json:"owner"`
+		Spec     string `json:"spec"`
+		Text     string `json:"text"`
+		Thread   string `json:"thread"`
+		Target   string `json:"target"`
+		Owner    string `json:"owner"`
+		Timezone string `json:"timezone"`
+		TZOffset *int   `json:"tz_offset"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	next, err := parseSpec(body.Spec, time.Now())
+	loc, err := timerLocation(body.Timezone, body.TZOffset)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	next, err := parseSpec(body.Spec, time.Now().In(loc))
 	if err != nil || strings.TrimSpace(body.Text) == "" {
 		msg := "text is required"
 		if err != nil {
@@ -93,39 +175,62 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Spec   string `json:"spec"`
-		Text   string `json:"text"`
-		Thread string `json:"thread"`
-		Target string `json:"target"`
+		Spec     *string `json:"spec"`
+		Text     *string `json:"text"`
+		Thread   *string `json:"thread"`
+		Target   *string `json:"target"`
+		Timezone string  `json:"timezone"`
+		TZOffset *int    `json:"tz_offset"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	next, err := parseSpec(body.Spec, time.Now())
-	if err != nil || strings.TrimSpace(body.Text) == "" {
-		msg := "text is required"
-		if err != nil {
-			msg = err.Error()
-		}
-		writeJSON(w, 400, map[string]any{"error": msg})
+	if body.Text != nil && strings.TrimSpace(*body.Text) == "" {
+		writeJSON(w, 400, map[string]any{"error": "text is required"})
 		return
 	}
-	if body.Thread == "" {
-		body.Thread = mainThread
+	var (
+		spec          string
+		next          time.Time
+		hasExplicitTZ = body.Timezone != "" || body.TZOffset != nil
+	)
+	if body.Spec != nil {
+		loc, err := timerLocation(body.Timezone, body.TZOffset)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		spec = strings.TrimSpace(*body.Spec)
+		next, err = parseSpec(spec, time.Now().In(loc))
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
 	}
-	spec := strings.TrimSpace(body.Spec)
 	sp := s.sup
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
 		if t.ID == id {
-			if spec != strings.TrimSpace(t.Spec) || !t.Enabled || t.NextRun.IsZero() {
-				t.NextRun = next
+			if body.Spec != nil {
+				if shouldRecomputeTimerNext(t, spec, next, hasExplicitTZ) {
+					t.NextRun = next
+				}
+				t.Spec = spec
+				t.Enabled = true
 			}
-			t.Spec = spec
-			t.Thread = body.Thread
-			t.Target = body.Target
-			t.Text = body.Text
-			t.Enabled = true
+			if body.Thread != nil {
+				if *body.Thread == "" {
+					t.Thread = mainThread
+				} else {
+					t.Thread = *body.Thread
+				}
+			}
+			if body.Target != nil {
+				t.Target = *body.Target
+			}
+			if body.Text != nil {
+				t.Text = *body.Text
+			}
 			sp.changed()
 			out := *t
 			sp.mu.Unlock()

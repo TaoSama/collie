@@ -37,8 +37,11 @@ collieApp.register(function* (shared) {
     return {
       editId: form.dataset.editId || "",
       editThread: form.dataset.editThread || "",
+      editText: form.dataset.editText ?? "",
       preservedSpec: form.dataset.preservedSpec || "",
       scheduleTouched: form.dataset.scheduleTouched || "",
+      channelTouched: form.dataset.channelTouched || "",
+      targetTouched: form.dataset.targetTouched || "",
       mode: form.dataset.mode || "weekdays",
       clock: form.clock?.value ?? "",
       weeklyDays: [...form.querySelectorAll('.tm-days[data-days="weekly"] button.on')].map((b) => b.dataset.day),
@@ -80,8 +83,11 @@ collieApp.register(function* (shared) {
       shared.timerEditing = snap.editId;
       form.dataset.editId = snap.editId;
       form.dataset.editThread = snap.editThread;
+      form.dataset.editText = snap.editText;
       if (snap.preservedSpec) form.dataset.preservedSpec = snap.preservedSpec;
       if (snap.scheduleTouched) form.dataset.scheduleTouched = snap.scheduleTouched;
+      if (snap.channelTouched) form.dataset.channelTouched = snap.channelTouched;
+      if (snap.targetTouched) form.dataset.targetTouched = snap.targetTouched;
       const head = form.closest?.(".card")?.querySelector?.(".card-h");
       if (head) head.innerHTML = (0, shared.cardTitle)("alarm-clock", globalThis.CollieI18n?.t("tm.editTitle") ?? "编辑定时");
       const cancel = form.querySelector("[data-cancel-edit]");
