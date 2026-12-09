@@ -2,6 +2,8 @@ package collie
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -624,5 +626,209 @@ func TestAutoApproveBypassRealTerminalSnapshots(t *testing.T) {
 		if got := commandApprovalSummary(a); !strings.Contains(got, "twelve echo steps") {
 			t.Fatalf("summary = %q", got)
 		}
+	})
+
+	t.Run("ambiguous wrapped trust paths disambiguate against cwd and canonical path", func(t *testing.T) {
+		// Real 80-col Claude Code v2.1.337 captures where line 1 is 78 cells
+		// before a 2-cell CJK rune, or 79 cells before an ASCII rune. Plain
+		// terminal text is identical for hard-wrap vs space-wrap at these
+		// boundaries, so answerTrust disambiguates candidates against cwd.
+		cjk78Screen := "────────────────────────────────────────────────────────────────────────────────\n" +
+			" Accessing workspace:\n\n" +
+			" /tmp/" + strings.Repeat("a", 72) + "\n" +
+			" 中文目录/collie\n\n" +
+			" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+			" own code, a well-known open source project, or work from your team). If not,\n" +
+			" take a moment to review what's in this folder first.\n\n" +
+			" ❯ No, exit\n" +
+			"   Yes, I trust this folder\n\n" +
+			" Enter to confirm · Esc to cancel"
+
+		full79Screen := "────────────────────────────────────────────────────────────────────────────────\n" +
+			" Accessing workspace:\n\n" +
+			" /tmp/collie-test-auto-approve-bypass-r2d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" +
+			" work/collie\n\n" +
+			" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+			" own code, a well-known open source project, or work from your team). If not,\n" +
+			" take a moment to review what's in this folder first.\n\n" +
+			" ❯ No, exit\n" +
+			"   Yes, I trust this folder\n\n" +
+			" Enter to confirm · Esc to cancel"
+
+		unambiguousSpace80 := "────────────────────────────────────────────────────────────────────────────────\n" +
+			" Accessing workspace:\n\n" +
+			" /tmp/collie-test-auto-approve-bypass-r2c/short/My\n" +
+			" SuperLongDirectoryNameHere123456/collie\n\n" +
+			" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+			" own code, a well-known open source project, or work from your team). If not,\n" +
+			" take a moment to review what's in this folder first.\n\n" +
+			" ❯ No, exit\n" +
+			"   Yes, I trust this folder\n\n" +
+			" Enter to confirm · Esc to cancel"
+
+		fourLineScreen := "────────────────────────────────────────────────────────────────────────────────\n" +
+			" Accessing workspace:\n\n" +
+			" /tmp/collie-test-auto-approve-bypass-r2b/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" +
+			" aaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n" +
+			" bbbbbb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/dddddddddd\n" +
+			" dddddddddddddddddddddddddddddddddddddddddddddddddd\n\n" +
+			" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+			" own code, a well-known open source project, or work from your team). If not,\n" +
+			" take a moment to review what's in this folder first.\n\n" +
+			" ❯ No, exit\n" +
+			"   Yes, I trust this folder\n\n" +
+			" Enter to confirm · Esc to cancel"
+
+		cases := []struct {
+			name      string
+			screen    string
+			dir       string
+			wantMatch bool
+			wantCands int
+		}{
+			{
+				name:      "80-col CJK soft-wrap matches spaced cwd",
+				screen:    cjk78Screen,
+				dir:       "/tmp/" + strings.Repeat("a", 72) + " 中文目录/collie",
+				wantMatch: true,
+				wantCands: 2,
+			},
+			{
+				name:      "80-col CJK hard-wrap counterexample matches unspaced cwd",
+				screen:    cjk78Screen,
+				dir:       "/tmp/" + strings.Repeat("a", 72) + "中文目录/collie",
+				wantMatch: true,
+				wantCands: 2,
+			},
+			{
+				name:      "80-col CJK wrap fails closed on other dir",
+				screen:    cjk78Screen,
+				dir:       "/tmp/unrelated/collie",
+				wantMatch: false,
+				wantCands: 2,
+			},
+			{
+				name:      "80-col full 79-cell ASCII space-wrap matches spaced cwd",
+				screen:    full79Screen,
+				dir:       "/tmp/collie-test-auto-approve-bypass-r2d/" + strings.Repeat("a", 37) + " work/collie",
+				wantMatch: true,
+				wantCands: 2,
+			},
+			{
+				name:      "80-col full 79-cell ASCII hard-wrap counterexample matches unspaced cwd",
+				screen:    full79Screen,
+				dir:       "/tmp/collie-test-auto-approve-bypass-r2d/" + strings.Repeat("a", 37) + "work/collie",
+				wantMatch: true,
+				wantCands: 2,
+			},
+			{
+				name:      "80-col full 79-cell wrap fails closed on other dir",
+				screen:    full79Screen,
+				dir:       "/tmp/collie-test-auto-approve-bypass-r2d/other",
+				wantMatch: false,
+				wantCands: 2,
+			},
+			{
+				name:      "unambiguous space wrap produces single candidate and rejects unspaced cwd",
+				screen:    unambiguousSpace80,
+				dir:       "/tmp/collie-test-auto-approve-bypass-r2c/short/MySuperLongDirectoryNameHere123456/collie",
+				wantMatch: false,
+				wantCands: 1,
+			},
+			{
+				name:      "4-line wrapped path matches exact 284-char cwd",
+				screen:    fourLineScreen,
+				dir:       "/tmp/collie-test-auto-approve-bypass-r2b/" + strings.Repeat("a", 60) + "/" + strings.Repeat("b", 60) + "/" + strings.Repeat("c", 60) + "/" + strings.Repeat("d", 60),
+				wantMatch: true,
+				wantCands: 8,
+			},
+			{
+				name:      "4-line wrapped path fails closed on unrelated cwd",
+				screen:    fourLineScreen,
+				dir:       "/tmp/collie-test-auto-approve-bypass-r2b/other",
+				wantMatch: false,
+				wantCands: 8,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				a, visible := visibleApproval(tc.screen)
+				if !visible {
+					t.Fatalf("expected visible dialog, got %+v", a)
+				}
+				cands := trustDialogDirs(a)
+				if len(cands) != tc.wantCands {
+					t.Fatalf("len(trustDialogDirs) = %d (%v), want %d", len(cands), cands, tc.wantCands)
+				}
+				sp, f, w, _ := decisionTestSuper(t)
+				sp.st.Settings.AutoApproveCommand = false
+				f.panes[w.PaneID].screen = tc.screen
+				got := sp.answerTrust(context.Background(), w.PaneID, tc.dir, a)
+				if got != tc.wantMatch {
+					t.Fatalf("answerTrust(%q) = %v, want %v (cands=%v)", tc.dir, got, tc.wantMatch, cands)
+				}
+				f.mu.Lock()
+				keys := slices.Clone(f.panes[w.PaneID].sentKeys)
+				f.mu.Unlock()
+				if tc.wantMatch && !slices.Equal(keys, []string{"down", "enter"}) {
+					t.Fatalf("sentKeys = %v, want [down enter]", keys)
+				}
+				if !tc.wantMatch && len(keys) != 0 {
+					t.Fatalf("expected 0 keys on mismatch, got %v", keys)
+				}
+			})
+		}
+
+		t.Run("80-col CJK soft-wrap resolves through symlink via EvalSymlinks", func(t *testing.T) {
+			root, err := os.MkdirTemp("", "collie-cjk-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(root) })
+			if resolved, err := filepath.EvalSymlinks(root); err == nil {
+				root = resolved
+			}
+			// Construct a real directory whose prefix before " 中文目录/collie"
+			// fills exactly 77 ASCII chars (78 cells with 1 leading space).
+			padLen := 77 - len(root) - 1
+			if padLen < 1 {
+				t.Fatalf("unexpectedly long temp dir for 80-col test: %q", root)
+			}
+			prefix := filepath.Join(root, strings.Repeat("a", padLen))
+			realDir := prefix + " 中文目录/collie"
+			if err := os.MkdirAll(realDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			linkDir := filepath.Join(root, "symlink-cwd")
+			if err := os.Symlink(realDir, linkDir); err != nil {
+				t.Fatal(err)
+			}
+			screen := "────────────────────────────────────────────────────────────────────────────────\n" +
+				" Accessing workspace:\n\n" +
+				" " + prefix + "\n" +
+				" 中文目录/collie\n\n" +
+				" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+				" own code, a well-known open source project, or work from your team). If not,\n" +
+				" take a moment to review what's in this folder first.\n\n" +
+				" ❯ No, exit\n" +
+				"   Yes, I trust this folder\n\n" +
+				" Enter to confirm · Esc to cancel"
+			a, visible := visibleApproval(screen)
+			if !visible {
+				t.Fatalf("expected visible dialog, got %+v", a)
+			}
+			sp, f, w, _ := decisionTestSuper(t)
+			sp.st.Settings.AutoApproveCommand = false
+			f.panes[w.PaneID].screen = screen
+			if !sp.answerTrust(context.Background(), w.PaneID, linkDir, a) {
+				t.Fatalf("answerTrust failed to match symlink %q -> %q (cands=%v)", linkDir, realDir, trustDialogDirs(a))
+			}
+			f.mu.Lock()
+			keys := slices.Clone(f.panes[w.PaneID].sentKeys)
+			f.mu.Unlock()
+			if !slices.Equal(keys, []string{"down", "enter"}) {
+				t.Fatalf("sentKeys = %v, want [down enter]", keys)
+			}
+		})
 	})
 }

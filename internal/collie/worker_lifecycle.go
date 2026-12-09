@@ -353,8 +353,8 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		if sp.answerTrust(ctx, pane, dir, *dialog) {
 			return
 		}
-		if shown := trustDialogDir(*dialog); routine && shown != "" {
-			routine = sp.s.matchesTrustDir(ctx, machineOf(pane), dir, shown)
+		if cands := trustDialogDirs(*dialog); routine && len(cands) > 0 {
+			_, routine = sp.s.matchTrustDialogDir(ctx, machineOf(pane), dir, cands)
 		}
 	}
 	sp.mu.Lock()
