@@ -120,57 +120,102 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 		sample.Cores = m.Cores
 	}
 
+	label, machineKey := machineDisplayLabel(m), machineLimitKey(m)
 	sp.resGuard.mu.Lock()
 	st := sp.resGuard.entryLocked(m.ID)
-	prevLvl, curLvl, changed := st.recordSample(sample, recvAt, warnPctEnv, staleTTL)
+	prevFresh := st.lastFreshLevel
+	incidentID, incidentSince, wasVisible := st.incidentID, st.abnormalSince, st.alertVisible
+	_, curLvl, _ := st.recordSample(sample, recvAt, warnPctEnv, staleTTL)
 	st.lastAttemptAt = now
-	seq, reason := st.transitionSeq, st.reason
+	st.machineLabel = label
+	reason := st.reason
+	freshValid := st.valid
 	needRSS := curLvl >= guardLevelWarning || st.lastRSSCheck.IsZero() || now.Sub(st.lastRSSCheck) >= rssInt
 	if needRSS {
 		st.lastRSSCheck = now
 	}
-	shouldAlertHuman := false
-	if curLvl == guardLevelWarning && (st.lastWarnAlert.IsZero() || now.Sub(st.lastWarnAlert) >= cooldown) {
-		shouldAlertHuman, st.lastWarnAlert = true, now
-	} else if curLvl == guardLevelCritical && (prevLvl < guardLevelCritical || st.lastCritAt.IsZero() || now.Sub(st.lastCritAt) >= cooldown) {
-		shouldAlertHuman, st.lastCritAt = true, now
+	shouldLog := false
+	if freshValid && curLvl >= guardLevelWarning {
+		freshChanged := curLvl != prevFresh
+		if curLvl == guardLevelWarning && (freshChanged || st.lastWarnAlert.IsZero() || now.Sub(st.lastWarnAlert) >= cooldown) {
+			shouldLog, st.lastWarnAlert = true, now
+		} else if curLvl == guardLevelCritical && (freshChanged || st.lastCritAt.IsZero() || now.Sub(st.lastCritAt) >= cooldown) {
+			shouldLog, st.lastCritAt = true, now
+		}
 	}
+	surfaceNow, muted := false, false
+	if freshValid && curLvl == guardLevelCritical && !st.criticalSince.IsZero() && now.Sub(st.criticalSince) >= guardCriticalSurfaceDelay {
+		if !st.alertVisible {
+			st.alertVisible = true
+			surfaceNow = true
+		}
+		muted = now.Before(st.mutedUntil)
+	}
+	currentIncidentID := st.incidentID
+	becameHidden := wasVisible && curLvl != guardLevelCritical
+	recovered := freshValid && curLvl == guardLevelNormal && prevFresh >= guardLevelWarning && !st.reentryPending()
 	sp.resGuard.mu.Unlock()
 
 	var stats []workerRSSStat
 	if needRSS {
 		stats = sp.collectMachineWorkerRSS(ctx, m, live, now)
 	}
-
-	label, machineKey := machineDisplayLabel(m), machineLimitKey(m)
 	topRSS := formatTopWorkerRSS(stats, 3)
-
-	if shouldAlertHuman {
-		prefix := "资源预警"
+	criticalDedup := "guard:" + machineKey + ":" + curLvl.String()
+	if shouldLog {
+		kind, severity, prefix := "res_warn", "warn", "资源预警"
 		if curLvl == guardLevelCritical {
-			prefix = "资源危险（已自动暂停新派活）"
+			kind, severity, prefix = "res_crit", "danger", "资源危险（已自动暂停新派活）"
 		}
 		msg := fmt.Sprintf("%s %s：%s", label, prefix, reason)
 		if topRSS != "" {
 			msg += "；内存占用 Top：" + topRSS
 		}
-		sp.mu.Lock()
-		sp.addResourceAlertEntryLocked(msg, "guard:"+machineKey)
-		sp.mu.Unlock()
+		if err := sp.recordActivityLog(ActivityLogInput{
+			At: now, Category: "alert", Kind: kind, Severity: severity, Machine: machineKey,
+			Summary: msg, Surfaced: "仅留痕（未打断主会话）", DedupKey: criticalDedup,
+			RefID: "resource:" + currentIncidentID + ":" + curLvl.String(),
+			Detail: map[string]string{
+				"source": "资源采样", "action": "已记录并检查空闲会话，未唤醒 Collie",
+				"basis": "发生时采集的资源读数", "raw": msg,
+			},
+		}); err != nil {
+			log.Printf("record resource alert: %v", err)
+		}
 	}
-
-	if changed && curLvl >= guardLevelWarning {
-		dedup := fmt.Sprintf("resource-guard:%s:%d", machineKey, seq)
-		stateWord, extra := "WARNING", "Advisory only; lossless idle hibernation runs if idle GC is enabled and not paused/in handover/dream."
-		if curLvl == guardLevelCritical {
-			stateWord = "CRITICAL (new spawns blocked)"
-			extra = "New `collie spawn` on this machine is automatically rejected until resources recover or the cached sample expires; lossless idle hibernation also runs if idle GC is enabled and not paused/in handover/dream."
+	if surfaceNow {
+		text := label + " 资源危险（已暂停新派活）"
+		if err := sp.setActivityLogSurfaced(ctx, criticalDedup, "已升级提示主会话状态条"); err != nil {
+			log.Printf("update resource alert routing: %v", err)
 		}
-		routerMsg := fmt.Sprintf("resource-guard: machine %s entered %s (%s). %s", label, stateWord, reason, extra)
-		if topRSS != "" {
-			routerMsg += " Top worker RSS: " + topRSS + "."
+		sp.resourceAlertBecameVisible(text, "guard:"+machineKey, muted)
+	} else if becameHidden {
+		sp.resourceAlertChanged()
+	}
+	if recovered {
+		normalReason := fmt.Sprintf("可用内存 %s / %s (%.1f%%)", formatBytesIEC(sample.AvailableBytes), formatBytesIEC(sample.TotalBytes), memAvailPct(sample))
+		if sample.HasLoad && sample.Cores > 0 {
+			normalReason += fmt.Sprintf("；1m 负载 %.2f / %d 核", sample.Load1, sample.Cores)
 		}
-		sp.Ingest("system", mainThread, resourceGuardRef, routerMsg, dedup, "", resourceGuardRef)
+		duration := "未知"
+		if !incidentSince.IsZero() {
+			duration = now.Sub(incidentSince).Round(time.Second).String()
+		}
+		surfaced := "仅留痕（未打断主会话）"
+		if wasVisible {
+			surfaced = "主会话状态条已自动收起"
+		}
+		if err := sp.recordActivityLog(ActivityLogInput{
+			At: now, Category: "alert", Kind: "res_ok", Severity: "ok", Machine: machineKey,
+			Summary: label + " 资源恢复正常：" + normalReason + "，已恢复新派活", Surfaced: surfaced,
+			RefID: "resource-recovery:" + incidentID + ":" + strconv.FormatInt(now.Unix(), 10),
+			Detail: map[string]string{
+				"source": "资源采样", "action": "持续异常 " + duration + " 后由新鲜正常采样确认恢复",
+				"basis": "恢复时的资源读数与异常持续时间", "raw": normalReason,
+			},
+		}); err != nil {
+			log.Printf("record resource recovery: %v", err)
+		}
 	}
 
 	if curLvl == guardLevelWarning {
@@ -400,9 +445,17 @@ func (sp *Super) alertWorkerRSS(m Machine, sample HostResourceSample, stats []wo
 
 		if warnNow {
 			msg := fmt.Sprintf("%s 上的会话 %s 内存占用过高（%s / 预警线 %s）", label, ws.Name, formatBytesIEC(ws.RSSBytes), formatBytesIEC(softBytes))
-			sp.mu.Lock()
-			sp.addResourceAlertEntryLocked(msg, "guard:"+machineKey+":"+ws.Name)
-			sp.mu.Unlock()
+			if err := sp.recordActivityLog(ActivityLogInput{
+				At: now, Category: "alert", Kind: "worker_rss", Severity: "warn", Machine: machineKey,
+				Session: ws.Name, Summary: msg, Surfaced: "仅留痕（未打断主会话）",
+				DedupKey: "guard-rss:" + machineKey + ":" + k,
+				Detail: map[string]string{
+					"source": "会话内存采样", "action": "仅记录，活跃会话不会被强制关闭",
+					"basis": "发生时采集的进程树 RSS", "raw": msg,
+				},
+			}); err != nil {
+				log.Printf("record worker RSS alert: %v", err)
+			}
 		}
 	}
 }

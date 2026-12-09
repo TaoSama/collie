@@ -94,8 +94,8 @@ func TestWorkerRetriesRejectedInitialBrief(t *testing.T) {
 				}
 			}
 			if exhausted {
-				if w.recovery() != "error" || event.Status != "failed" || !strings.Contains(chatEvents(sp), "Send Message Error") {
-					t.Fatalf("exhausted: recovery=%q trigger=%s events=%q", w.recovery(), event.Status, chatEvents(sp))
+				if w.recovery() != "error" || event.Status != "failed" || !activityContains(t, sp.db, "Send Message Error") {
+					t.Fatalf("exhausted: recovery=%q trigger=%s activity=%v", w.recovery(), event.Status, activityRows(t, sp.db))
 				}
 				if !routerHasWorkerError(sp, w.Name) {
 					t.Fatal("Router did not receive the worker error")

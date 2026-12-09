@@ -289,16 +289,15 @@ func TestResourceGuardCriticalCircuitBreakerAndPushAlert(t *testing.T) {
 		t.Fatalf("unexpected body: %s", rec.Body.String())
 	}
 
-	// Verify resource alert pushes through Web Push with Hash "#/devices".
-	sp.mu.Lock()
-	sp.addResourceAlertEntryLocked(
+	// Verify resource alert pushes through Web Push and deep-links to the
+	// activity log alert view (resource alerts no longer create chat entries).
+	sp.resourceAlertBecameVisible(
 		"节点资源预警：hub\n可用内存 3.0 GiB / 64.0 GiB",
-		"guard:hub",
+		"guard:hub", false,
 	)
-	sp.mu.Unlock()
 	sp.sendNotifications()
 	pushes := ps.waitPush(1)
-	if !strings.Contains(pushes[0].Body, "节点资源预警") || pushes[0].Hash != "#/devices" {
+	if !strings.Contains(pushes[0].Body, "节点资源预警") || pushes[0].Hash != "#/auto/events/logs?cat=alert" {
 		t.Fatalf("unexpected push payload: %+v", pushes[0])
 	}
 
@@ -364,9 +363,13 @@ func TestResourceGuardHighRSSAlertsWithoutClosingDraftWorker(t *testing.T) {
 	if w.Ended || w.Stopped || w.PaneID != pane {
 		t.Fatalf("worker state unexpectedly modified: %+v", w)
 	}
+	entries, triggers := len(sp.st.Entries), len(sp.st.Triggers)
 	sp.mu.Unlock()
-	if !strings.Contains(chatEvents(sp), "内存占用过高") {
-		t.Fatalf("expected soft RSS alert in chat:main, got: %s", chatEvents(sp))
+	if entries != 0 || triggers != 0 {
+		t.Fatalf("RSS alert must stay log-only, entries=%d triggers=%d", entries, triggers)
+	}
+	if !activityContains(t, sp.db, "内存占用过高") {
+		t.Fatalf("expected soft RSS activity log, got: %v", activityRows(t, sp.db))
 	}
 }
 

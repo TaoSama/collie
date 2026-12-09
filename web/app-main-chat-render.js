@@ -139,6 +139,7 @@ collieApp.register(function* (shared) {
     renderSuperMain(opts);
     (0, shared.renderRun)();
     (0, shared.paintTopics)();
+    (0, shared.renderResourceAlerts)();
   }
   function routerRecoveryActions(problem = false) {
     return `<div class="router-recovery-actions">

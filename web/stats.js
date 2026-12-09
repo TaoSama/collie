@@ -787,7 +787,7 @@
           <div class="att-cell">
             <div class="att-k">替你处理</div>
             <div class="att-v">${fmtNum(handled)}</div>
-            <div class="att-d">28 秒宽限内代答 ${dialogs} · 安静回执 ${acks}</div>
+            <div class="att-d">Collie 代答的终端确认 ${dialogs} · 安静回执 ${acks}</div>
           </div>
           <div class="att-cell">
             <div class="att-k">需要你决策</div>
@@ -828,7 +828,7 @@
       </div>
 
       <div class="tu-formula-box" id="att-formula-box"${ui.attFormulaOpen ? "" : " hidden"}>
-        <b>帮你免打扰（替你处理）</b>：含 28 秒静默宽限内 Collie 自动代答/自动信任目录的终端确认，以及标记为安静回执无需打扰你的消息。<br>
+        <b>帮你免打扰（替你处理）</b>：含 Collie 自动代答的终端确认，以及标记为安静回执、无需打扰你的消息；不以 28 秒宽限作为计数条件。<br>
         <b>响应中位</b>：仅统计窗口内有明确回复/点选时间戳的响应（排除无时间戳的忽略操作）；满 3 条样本后计算中位数，避免小样本失真。
       </div>
 
@@ -836,6 +836,7 @@
         ${bodyHtml}
         <div class="att-foot">
           <span class="att-foot-l">统计窗口：近 ${days} 天 · 聚合现有对话与任务记录，不额外采集内容。</span>
+          <a class="att-foot-link" href="#/auto/events/logs?cat=saved&amp;days=${days}">${globalThis.CollieI18n?.t("stats.viewFacts") ?? "查看事实记录"} →</a>
         </div>
       </div>
     </section>`;

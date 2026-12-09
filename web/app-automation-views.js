@@ -178,6 +178,11 @@ collieApp.register(function* (shared) {
     if (!embedded) (0, shared.markTab)("#auto-tabs", shared.autoTab);
     (0, shared.syncInboxChrome)();
     clearInterval(shared.autoTimer);
+    if (tab === "events" && shared.eventsSub === "logs") {
+      (0, shared.activityLogsOpen)(restore);
+      shared.autoTimer = setInterval(() => (0, shared.activityLogsLoad)(), 4000);
+      return;
+    }
     const sources = (0, shared.autoSources)(tab, (0, shared.hooksSub)()), cached = shared.autoData[sources[0]];
     const missingFile = tab === "memory" && shared.memReveal && !cached?.files?.some((file) => file.name === shared.memReveal);
     const have = missingFile ? null : cached;
@@ -212,6 +217,7 @@ collieApp.register(function* (shared) {
 
   async function loadAuto(restore = null) {
     const tab = (0, shared.shownAutoTab)(), sub = (0, shared.hooksSub)(), embedded = (0, shared.workbenchInbox)();
+    if (tab === "events" && shared.eventsSub === "logs") return (0, shared.activityLogsLoad)();
     const sources = (0, shared.autoSources)(tab, sub);
     // A sign-in can still be waiting for its extension even on another 接入 page.
     if (tab === "hooks" && shared.extLogin?.waiting && !sources.includes("ext")) sources.push("ext");
@@ -291,6 +297,7 @@ collieApp.register(function* (shared) {
       else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
     };
     if (tab === "events") {
+      if (shared.eventsSub === "logs") { (0, shared.activityLogsDraw)(restore); return; }
       const lark = r.lark_threads || {};
       const links = new Map(shared.eventsSub === "threads" ? (r.threads || []).filter((th) => Object.hasOwn(lark, th.id)).map((th) => [
         th.id, (th.subscribers || []).map((name) => (0, shared.workerHref)(shared.sup.workers.find((w) => w.name === name) || { name, created_at: th.last_at })),
@@ -299,7 +306,7 @@ collieApp.register(function* (shared) {
       const sig = JSON.stringify([lang, r, shared.eventsSub, shared.larkThreadOpen, [...links], (shared.autoData.inbox?.convs || []).filter((c) => c.ext === "wechat").map((c) => [c.id, c.name])]);
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
-      const seg = `<div class="seg events-seg">${[["events", globalThis.CollieI18n?.t("auto.segEvents") ?? "事件"], ["threads", globalThis.CollieI18n?.t("auto.segThreads") ?? "线程"]].map(([k, l]) => `<button type="button" data-events-sub="${k}" class="${shared.eventsSub === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
+      const seg = (0, shared.eventsSegHTML)();
       const focused = document.activeElement;
       const thread = focused?.closest("[data-thread-row]")?.dataset.threadRow;
       const focusedLink = focused?.getAttribute("href");

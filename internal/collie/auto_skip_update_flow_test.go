@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -83,10 +82,14 @@ func TestAutoSkipCLIUpdateWorkerGuardsAndQuietRecord(t *testing.T) {
 		if len(sp.notifyBuf) != 0 {
 			t.Fatalf("expected no push/webhook notifications, got %d", len(sp.notifyBuf))
 		}
-		if len(sp.st.Triggers) != 1 || sp.st.Triggers[0].Source != "system" || sp.st.Triggers[0].Status != "delivered" ||
-			!strings.Contains(sp.st.Triggers[0].Text, "自动跳过 CLI 升级") ||
-			!strings.Contains(sp.st.Triggers[0].Text, "Skip until next version") {
-			t.Fatalf("unexpected quiet system trigger: %+v", sp.st.Triggers)
+		if len(sp.st.Triggers) != 0 {
+			t.Fatalf("auto-skip must not enqueue a system trigger, got %+v", sp.st.Triggers)
+		}
+		if got := countActivityKind(t, sp.db, "auto_skip"); got != 1 {
+			t.Fatalf("expected one auto_skip activity row, got %d", got)
+		}
+		if !activityContains(t, sp.db, "自动跳过 CLI 升级") || !activityContains(t, sp.db, "Skip until next version") {
+			t.Fatalf("auto_skip row missing wording: %+v", activityRows(t, sp.db))
 		}
 	})
 

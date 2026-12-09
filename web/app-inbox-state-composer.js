@@ -97,6 +97,7 @@ collieApp.register(function* (shared) {
   // names open it at the right part.
   let autoTab = shared.store.get("autoTab", "inbox");
   let eventsSub = shared.store.get("eventsSub", "events");
+  if (!["events", "threads", "logs"].includes(eventsSub)) eventsSub = "events";
   if (autoTab === "threads") { autoTab = "events"; eventsSub = "threads"; shared.store.set("autoTab", autoTab); }
   let autoTimer;
   let larkThreadOpen = null;

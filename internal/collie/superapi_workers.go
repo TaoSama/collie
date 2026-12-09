@@ -481,7 +481,12 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.flush() // thread counts come from the DB
 	sp.mu.Lock()
-	ts := sp.st.Triggers
+	ts := make([]*Trigger, 0, len(sp.st.Triggers))
+	for _, tr := range sp.st.Triggers {
+		if !tr.ActivityOnly {
+			ts = append(ts, tr)
+		}
+	}
 	if len(ts) > 120 {
 		ts = ts[len(ts)-120:]
 	}

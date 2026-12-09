@@ -136,7 +136,11 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateActivityOnlyTriggers(db); err != nil {
 		db.Close()
 		return nil, err
 	}

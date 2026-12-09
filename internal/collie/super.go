@@ -535,12 +535,22 @@ func (sp *Super) Run(ctx context.Context) {
 	defer save.Stop()
 	walTick := time.NewTicker(walPassiveInterval)
 	defer walTick.Stop()
+	activityPrune := time.NewTicker(5 * time.Minute)
+	defer activityPrune.Stop()
+	if err := sp.pruneActivityLogs(sp.now()); err != nil {
+		log.Printf("activity log retention: %v", err)
+	}
 	runTick := func() {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("super tick panic: %v", r)
 			}
 		}()
+		now := sp.now()
+		if sp.expireResourceAlerts(now) {
+			sp.resourceAlertChanged()
+		}
+		sp.maybeSurfaceOfflineAlerts(now)
 		sp.tick(ctx)
 		sp.syncRouterDue()
 	}
@@ -561,6 +571,10 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.syncAPNSLiveActivity()
 		case <-walTick.C:
 			sp.maybeCheckpointWAL(sp.now())
+		case <-activityPrune.C:
+			if err := sp.pruneActivityLogs(sp.now()); err != nil {
+				log.Printf("activity log retention: %v", err)
+			}
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

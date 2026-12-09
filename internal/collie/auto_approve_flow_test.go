@@ -36,8 +36,11 @@ func TestAutoApproveCommandDedupeAndReset(t *testing.T) {
 	if len(firstKeys) != 2 {
 		t.Fatalf("dedupe failed: sentKeys = %v, want single submission [down enter]", firstKeys)
 	}
-	if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 1 {
-		t.Fatalf("slow redraw must not create chat card or extra trigger: entries=%d triggers=%d", len(sp.st.Entries), len(sp.st.Triggers))
+	if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 {
+		t.Fatalf("slow redraw must not create chat card or router trigger: entries=%d triggers=%d", len(sp.st.Entries), len(sp.st.Triggers))
+	}
+	if got := countActivityKind(t, sp.db, "auto_approve"); got != 1 {
+		t.Fatalf("slow redraw must record exactly one auto_approve activity row, got %d", got)
 	}
 
 	// After the pane leaves blocked, cleanup clears lastAutoApprove so a later dialog works.

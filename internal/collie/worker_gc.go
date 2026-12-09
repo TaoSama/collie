@@ -401,6 +401,18 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 	sp.mu.Unlock()
 
 	sp.rememberHibernatedWorker(&finalCopy, "hibernated", now)
+	if err := sp.recordActivityLog(ActivityLogInput{
+		At: now, Category: "auto", Kind: "worker_gc", Severity: "info", Machine: orStr(finalCopy.Machine, "hub"),
+		Session: finalCopy.Name, Summary: "空闲会话 " + finalCopy.Name + " 已无损休眠（下次可原会话续跑）",
+		Surfaced: "仅留痕（无需 Collie 处理）",
+		RefID:    "worker-gc:" + finalCopy.Name + ":" + strconv.FormatInt(finalCopy.CreatedAt.Unix(), 10) + ":" + finalCopy.Session,
+		Detail: map[string]string{
+			"source": "空闲休眠回收", "action": "关闭终端并保留原会话续跑信息",
+			"basis": "休眠成功后记录", "raw": c.reason, "session_id": finalCopy.Session,
+		},
+	}); err != nil {
+		log.Printf("record worker hibernation: %v", err)
+	}
 	log.Printf("worker gc: hibernated %s (reason=%s, machine=%s, session=%s)", finalCopy.Name, c.reason, machineLimitKey(Machine{ID: finalCopy.Machine}), finalCopy.Session)
 	if hasDB {
 		sp.flush()

@@ -20,7 +20,7 @@ function fixture({ confirm = null, fail = null, previewFail = null } = {}) {
   } };
   const context = vm.createContext({
     CSS: { escape: (s) => s },
-    $: (selector) => ({ focus: () => focus.push(selector) }),
+    $: (selector) => ({ focus: () => focus.push(selector), addEventListener() {} }),
     esc: String, ico: (name) => name, sepTime: () => "17:00", fullTime: () => "17:00", wechatThreadName: (id) => id,
     autoData, autoInflight: { triggers: {} },
     larkThreadOpen: { id: lark, messages: [] }, view: "auto", autoTab: "events", eventsSub: "threads",

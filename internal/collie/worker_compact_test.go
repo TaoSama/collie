@@ -228,18 +228,18 @@ func TestWorkerAutoCompactAboveThresholdAcrossEngines(t *testing.T) {
 			// spurious completion trigger for the /compact turn.
 			sp.mu.Lock()
 			gotCompSeq := w.CompletionSeq
+			sp.mu.Unlock()
 			var compactEvents int
-			for _, e := range sp.st.Entries {
-				if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "/compact") {
+			for _, r := range activityRows(t, sp.db) {
+				if r.Kind == "worker_compact" && strings.Contains(r.Summary, "自动压缩完成") {
 					compactEvents++
 				}
 			}
-			sp.mu.Unlock()
 			if gotCompSeq != 1 {
 				t.Fatalf("worker CompletionSeq = %d, want 1 after compact", gotCompSeq)
 			}
 			if compactEvents != 1 {
-				t.Fatalf("expected 1 compact info event, got %d", compactEvents)
+				t.Fatalf("expected 1 compact activity event, got %d", compactEvents)
 			}
 		})
 	}
@@ -534,17 +534,8 @@ func TestWorkerAutoCompactTimeoutFallbackStillDelivers(t *testing.T) {
 		t.Fatalf("original trigger status = %q, want delivered", tr.Status)
 	}
 
-	sp.mu.Lock()
-	hasTimeoutEvent := false
-	for _, e := range sp.st.Entries {
-		if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩超时") {
-			hasTimeoutEvent = true
-			break
-		}
-	}
-	sp.mu.Unlock()
-	if !hasTimeoutEvent {
-		t.Fatal("expected observable timeout fallback event")
+	if !activityContains(t, sp.db, "自动压缩超时") {
+		t.Fatal("expected observable timeout fallback activity event")
 	}
 }
 
@@ -587,17 +578,8 @@ func TestWorkerAutoCompactSubmitFailureFallbackStillDelivers(t *testing.T) {
 		t.Fatalf("original trigger status = %q, want delivered", tr.Status)
 	}
 
-	sp.mu.Lock()
-	hasFailEvent := false
-	for _, e := range sp.st.Entries {
-		if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩未生效") {
-			hasFailEvent = true
-			break
-		}
-	}
-	sp.mu.Unlock()
-	if !hasFailEvent {
-		t.Fatal("expected observable submit failure fallback event")
+	if !activityContains(t, sp.db, "自动压缩未生效") {
+		t.Fatal("expected observable submit failure fallback activity event")
 	}
 }
 
@@ -958,19 +940,12 @@ func TestWorkerAutoCompactDoesNotSettleWithoutEvidence(t *testing.T) {
 		}
 		sp.mu.Lock()
 		compSeq := w.CompletionSeq
-		hasTimeout := false
-		for _, e := range sp.st.Entries {
-			if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩超时") {
-				hasTimeout = true
-				break
-			}
-		}
 		sp.mu.Unlock()
 		if compSeq != 0 {
 			t.Fatalf("worker CompletionSeq = %d, want 0 when no completion occurred", compSeq)
 		}
-		if !hasTimeout {
-			t.Fatal("expected timeout fallback event when no completion evidence arrived")
+		if !activityContains(t, sp.db, "自动压缩超时") {
+			t.Fatal("expected timeout fallback activity event when no completion evidence arrived")
 		}
 	})
 
@@ -1011,19 +986,12 @@ func TestWorkerAutoCompactDoesNotSettleWithoutEvidence(t *testing.T) {
 		}
 		sp.mu.Lock()
 		compSeq := w.CompletionSeq
-		hasFailEvent := false
-		for _, e := range sp.st.Entries {
-			if e.Role == "event" && e.Ref == "worker-1" && strings.Contains(e.Text, "自动压缩未生效") {
-				hasFailEvent = true
-				break
-			}
-		}
 		sp.mu.Unlock()
 		if compSeq != 0 {
 			t.Fatalf("failed compact must not advance CompletionSeq, got %d", compSeq)
 		}
-		if !hasFailEvent {
-			t.Fatal("expected explicit failure fallback event, not silent completion")
+		if !activityContains(t, sp.db, "自动压缩未生效") {
+			t.Fatal("expected explicit failure fallback activity event, not silent completion")
 		}
 	})
 }

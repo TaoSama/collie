@@ -154,7 +154,10 @@ func TestResourceGuardOfflineGapResetsStaleConfirmation(t *testing.T) {
 	}
 }
 
-func TestResourceGuardRouterEventWording(t *testing.T) {
+// TestResourceGuardEventWordingActivityLogs verifies warning/critical
+// transitions are recorded as activity logs with the resource wording and no
+// longer enqueue Router triggers or main-chat entries.
+func TestResourceGuardEventWordingActivityLogs(t *testing.T) {
 	fh := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, fh)
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
@@ -174,34 +177,54 @@ func TestResourceGuardRouterEventWording(t *testing.T) {
 	}
 
 	m := Machine{ID: "", Name: "hub", Local: true, Online: true, Cores: 16}
-	// Two Warning samples trigger WARNING Router event.
+	// Two Warning samples produce one res_warn activity log.
 	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
 	now = now.Add(15 * time.Second)
 	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
 
-	// Two Critical samples trigger CRITICAL Router event.
+	// Two Critical samples produce one res_crit activity log.
 	avail = 2 * guardGiB
 	now = now.Add(15 * time.Second)
 	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
 	now = now.Add(15 * time.Second)
 	sp.runMachineResourceGuard(context.Background(), m, nil, map[string]bool{"": true}, now)
 
-	sp.mu.Lock()
-	var msgs []string
-	for _, tr := range sp.st.Triggers {
-		if tr.Ref == resourceGuardRef {
-			msgs = append(msgs, tr.Text)
+	rows := activityRows(t, sp.db)
+	var warnMsg, critMsg string
+	var warnN, critN int
+	for _, r := range rows {
+		switch r.Kind {
+		case "res_warn":
+			warnN++
+			warnMsg = r.Summary
+		case "res_crit":
+			critN++
+			critMsg = r.Summary
 		}
 	}
+	if warnN != 1 || critN != 1 {
+		t.Fatalf("activity logs warn=%d crit=%d, want 1/1: %+v", warnN, critN, rows)
+	}
+	if !strings.Contains(warnMsg, "资源预警") || !strings.Contains(warnMsg, "可用内存") {
+		t.Fatalf("warning wording should carry prefix and reading: %q", warnMsg)
+	}
+	if !strings.Contains(critMsg, "资源危险（已自动暂停新派活）") {
+		t.Fatalf("critical wording missing pause prefix: %q", critMsg)
+	}
+
+	sp.mu.Lock()
+	var resourceTriggers int
+	for _, tr := range sp.st.Triggers {
+		if tr.Ref == resourceGuardRef {
+			resourceTriggers++
+		}
+	}
+	entries := len(sp.st.Entries)
+	allTriggers := len(sp.st.Triggers)
 	sp.mu.Unlock()
-	if len(msgs) != 2 {
-		t.Fatalf("expected 2 resource-guard router triggers, got %d: %v", len(msgs), msgs)
-	}
-	if strings.Contains(msgs[0], "Triggering lossless idle worker hibernation") || !strings.Contains(msgs[0], "if idle GC is enabled") {
-		t.Fatalf("WARNING message should qualify idle GC condition: %q", msgs[0])
-	}
-	if !strings.Contains(msgs[1], "cached sample expires") || !strings.Contains(msgs[1], "if idle GC is enabled") {
-		t.Fatalf("CRITICAL message should mention cached sample expiry and GC condition: %q", msgs[1])
+	if resourceTriggers != 0 || allTriggers != 0 || entries != 0 {
+		t.Fatalf("guard must not create entries/router triggers: entries=%d triggers=%d resourceRef=%d",
+			entries, allTriggers, resourceTriggers)
 	}
 }
 

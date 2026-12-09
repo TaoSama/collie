@@ -262,6 +262,7 @@
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5" },
     entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
+    resource_alerts: demoResourceAlerts,
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
   });
   let routerStatus = "idle";
@@ -388,6 +389,58 @@
     { id: "t33", source: "github", thread: "github:alex/shop-api#58", from: "octo-dev", action: "candidate", status: "delivered", text: "issue_comment: 分页最后一页有重复数据，能看一下吗？@collie", at: ago(40), targets: ["collie"] },
     { id: "t34", source: "timer", thread: "chat:main", from: "", action: "respond", status: "delivered", text: "每天 9 点：检查各个任务的进展，有卡住的告诉我", at: ago(60 * 3), targets: ["collie"] },
   ];
+  const activityLogFact = (id, minutes, category, kind, severity, machine, session, summary, extra = {}) => ({
+    id, at: ago(minutes), first_at: ago(minutes + 4), category, kind, severity, machine, session, summary,
+    merged_count: 1, surfaced: "仅留痕（未打断主会话）", ...extra,
+  });
+  const activityLogFacts = [
+    activityLogFact("al-demo-1", 2, "alert", "res_warn", "warn", "hub", "", "hub 资源预警：可用内存 4.2 GiB / 32.0 GiB (13.1%)，1m 负载 14.8 / 8 核", {
+      merged_count: 3,
+      detail: { source: "资源采样", action: "已记录并检查空闲会话，未唤醒 Collie", basis: "发生时采集的资源读数", raw: "可用内存 4.2 GiB / 32.0 GiB (13.1%)；1m 负载 14.80 / 8 核\n过去 45 分钟内同级波动已折叠 3 次" },
+    }),
+    activityLogFact("al-demo-2", 5, "saved", "auto_approve", "ok", "macbook", "release-notes", "自动同意权限申请（release-notes · go test ./...）：Yes and always allow", {
+      detail: { source: "权限自动同意", action: "已选择 Yes and always allow", basis: "发生时记录的会话、命令摘要与所选选项", raw: "go test ./internal/orders/... -count=1" },
+    }),
+    activityLogFact("al-demo-3", 10, "alert", "res_ok", "ok", "hub", "", "hub 资源恢复正常：可用内存 7.8 GiB / 32.0 GiB (24.4%)，已恢复新派活", {
+      surfaced: "主会话状态条已自动收起", detail: { source: "资源采样", action: "持续异常 7m0s 后由新鲜正常采样确认恢复", basis: "恢复时的资源读数与异常持续时间", raw: "可用内存 7.8 GiB / 32.0 GiB (24.4%)；1m 负载 4.10 / 8 核" },
+    }),
+    activityLogFact("al-demo-4", 12, "alert", "res_crit", "danger", "hub", "", "hub 资源危险（已自动暂停新派活）：可用内存 2.1 GiB / 32.0 GiB (6.6%)", {
+      surfaced: "已升级提示主会话状态条", detail: { source: "资源采样", action: "已暂停新派活并检查空闲会话", basis: "发生时采集的资源读数", raw: "可用内存 2.1 GiB / 32.0 GiB (6.6%)；PSI full=18.4" },
+    }),
+    activityLogFact("al-demo-5", 16, "saved", "quiet_ask", "ok", "macbook", "release-notes", "替 release-notes 完成终端确认：Yes, I trust this folder", {
+      surfaced: "计入「节省的注意力 → 静默代答」", detail: { source: "Collie 代答的终端确认", action: "自动选择 Yes, I trust this folder", basis: "对话记录中的窗格、选项、答案与作答时间", raw: "Yes, I trust this folder" },
+    }),
+    activityLogFact("al-demo-6", 24, "auto", "worker_gc", "info", "hub", "fix-flaky-test", "空闲会话 fix-flaky-test 已无损休眠（下次可原会话续跑）", {
+      detail: { source: "空闲休眠回收", action: "关闭终端并保留原会话续跑信息", basis: "休眠成功后记录", raw: "空闲达到回收时限，未发送中的草稿或后台任务" },
+    }),
+    activityLogFact("al-demo-7", 32, "saved", "silent_ack", "info", "hub", "chat:main", "安静消化你的消息「好的，这个晚点再合并」，未多发回复打扰", {
+      surfaced: "计入「节省的注意力 → 安静回执」", detail: { source: "安静模式", action: "保留上下文，不输出冗余确认", basis: "原消息与安静回执标记；追问撤回时同步消失", raw: "好的，这个晚点再合并" },
+    }),
+    activityLogFact("al-demo-8", 44, "saved", "auto_skip", "ok", "macbook", "release-notes", "自动跳过 CLI 升级（release-notes · Claude Code 2.1.x）：Skip until next version", {
+      detail: { source: "升级弹窗自动跳过", action: "已选择 Skip until next version", basis: "发生时记录的弹窗版本与所选选项", raw: "Update available (2.1.4 → 2.1.5)" },
+    }),
+    activityLogFact("al-demo-9", 58, "saved", "auto_trust", "ok", "hub", "fix-flaky-test", "自动信任工作目录并继续执行（fix-flaky-test）：Yes, I trust this folder", {
+      detail: { source: "目录自动信任", action: "已选择 Yes, I trust this folder", basis: "确认终端提交成功后记录", raw: "/home/alex/code/shop-api" },
+    }),
+    activityLogFact("al-demo-10", 76, "auto", "worker_resume", "info", "hub", "fix-flaky-test", "fix-flaky-test 遇到模型 API 错误（HTTP 529），30 秒后自动继续（第 1/3 次）", {
+      detail: { source: "瞬时错误自动续跑", action: "按退避计划自动继续", basis: "发生时记录的错误摘要与重试序号", raw: "HTTP 529 Overloaded (transient)" },
+    }),
+    activityLogFact("al-demo-11", 96, "saved", "task_done", "ok", "hub", "fix-flaky-test", "任务「统一订单分页边界处理」已完成并自动结案", {
+      surfaced: "计入「节省的注意力 → 已结案任务」", detail: { source: "任务跟进", action: "任务完成并结案", basis: "结案记录与任务文件标题", raw: "tasks/done/orders-pagination.md" },
+    }),
+    activityLogFact("al-demo-12", 130, "auto", "auto_archive", "info", "hub", "old-spike-probe", "闲置会话 old-spike-probe 已自动归档（可随时恢复）", {
+      detail: { source: "闲置会话自动归档", action: "移入归档，不删除会话", basis: "会话状态与同版本自动归档核查记录", raw: "闲置达到设置时限" },
+    }),
+  ];
+  let demoResourceAlerts = new URLSearchParams(location.search).has("resource-alert") ? [{
+    id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+    summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: ago(3),
+  }] : [];
+  window.demoResourceAlerts = (visible) => {
+    demoResourceAlerts = visible ? [{ id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger", summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString() }] : [];
+    pushAll();
+  };
+
   const larkThread = "ext:larkx:oc_1#m2";
   const larkThreadMessages = [
     { from: "你", at: ago(4), text: "帮我总结今天的讨论" },
@@ -1207,6 +1260,30 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         for (let i = triggers.length - 1; i >= 0; i--) if (triggers[i].thread === id) triggers.splice(i, 1);
       }
       return json({ deleted, missing: ids.filter((id) => !deleted.includes(id)) });
+    }
+    if (p === "/api/super/resource-alert/mute" && method === "POST") {
+      const until = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+      demoResourceAlerts = demoResourceAlerts.map((alert) => ({ ...alert, muted_until: until }));
+      pushAll();
+      return json({ ok: true, muted_until: until });
+    }
+    if (p === "/api/super/activity-logs") {
+      const cat = q.get("cat") || "all", machine = q.get("machine") || "", query = (q.get("q") || "").toLowerCase();
+      const days = Number(q.get("days") || 30), since = Date.now() - days * 24 * 60 * 60 * 1000;
+      const matches = (item, ignoreCat = false) => (ignoreCat || cat === "all" || item.category === cat) &&
+        (!machine || item.machine === machine) && Date.parse(item.at) >= since &&
+        (!query || JSON.stringify(item).toLowerCase().includes(query));
+      const counts = { all: 0, alert: 0, saved: 0, auto: 0 };
+      for (const item of activityLogFacts) if (matches(item, true)) { counts.all++; counts[item.category]++; }
+      let rows = activityLogFacts.filter((item) => matches(item)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id));
+      const before = q.get("before");
+      if (before) {
+        const [sec, id] = before.split(":");
+        rows = rows.filter((item) => Math.floor(Date.parse(item.at) / 1000) < Number(sec) || Math.floor(Date.parse(item.at) / 1000) === Number(sec) && item.id < id);
+      }
+      const limit = Math.min(200, Math.max(1, Number(q.get("limit") || 50)));
+      const page = rows.slice(0, limit), last = page.at(-1);
+      return json({ items: page, counts, machines: [...new Set(activityLogFacts.map((item) => item.machine).filter(Boolean))].sort(), next_before: rows.length > limit && last ? `${Math.floor(Date.parse(last.at) / 1000)}:${last.id}` : "" });
     }
     if (p === "/api/super/triggers") return json({ triggers, threads, lark_threads: {
       [larkThread]: { name: "产品周会", topic: larkThreadMessages[0].text, is_topic: true, from: "你", at: larkThreadMessages[1].at },

@@ -334,20 +334,20 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 		return false
 	}
 	w.dialogReadFailures = 0
-	name, thread := w.Name, w.Thread
+	name := w.Name
 	sp.mu.Unlock()
-	return sp.tryAutoDialog(ctx, pane, name, thread, w, a, match)
+	return sp.tryAutoDialog(ctx, pane, name, w, a, match)
 }
 
-func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label, thread string, w *Worker, a Approval) bool {
+func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label string, w *Worker, a Approval) bool {
 	match, ok := matchAutoDialog(a)
 	if !ok {
 		return false
 	}
-	return sp.tryAutoDialog(ctx, pane, label, thread, w, a, match)
+	return sp.tryAutoDialog(ctx, pane, label, w, a, match)
 }
 
-func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, w *Worker, a Approval, match autoDialogMatch) bool {
+func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worker, a Approval, match autoDialogMatch) bool {
 	if match.Action == autoDialogNone {
 		return false
 	}
@@ -412,22 +412,22 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, 
 	}
 
 	now := sp.now()
-	if thread == "" {
-		thread = mainThread
-	}
 	var text string
+	kind := "auto_approve"
+	source := "权限自动同意"
 	switch match.Action {
 	case autoDialogSkipUpdate:
+		kind, source = "auto_skip", "升级弹窗自动跳过"
 		summary := cliUpdateSummary(a)
-		text = fmt.Sprintf("自动跳过 CLI 升级（%s）：%s", label, clip(picked, 120))
+		text = fmt.Sprintf("%s（%s）：%s", autoSkipText, label, clip(picked, 120))
 		if summary != "" {
-			text = fmt.Sprintf("自动跳过 CLI 升级（%s · %s）：%s", label, summary, clip(picked, 120))
+			text = fmt.Sprintf("%s（%s · %s）：%s", autoSkipText, label, summary, clip(picked, 120))
 		}
 	default:
 		cmd := commandApprovalSummary(a)
-		text = fmt.Sprintf("自动同意权限申请（%s）：%s", label, clip(picked, 120))
+		text = fmt.Sprintf("%s（%s）：%s", autoApproveText, label, clip(picked, 120))
 		if cmd != "" {
-			text = fmt.Sprintf("自动同意权限申请（%s · %s）：%s", label, cmd, clip(picked, 120))
+			text = fmt.Sprintf("%s（%s · %s）：%s", autoApproveText, label, cmd, clip(picked, 120))
 		}
 	}
 	sp.mu.Lock()
@@ -441,17 +441,18 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label, thread string, 
 		sp.lastAnswer = map[string]time.Time{}
 	}
 	sp.lastAnswer[pane] = now
-	sp.st.Triggers = append(sp.st.Triggers, &Trigger{
-		ID:     sp.st.nextID("t"),
-		Source: "system",
-		Thread: thread,
-		From:   label,
-		Ref:    label,
-		Text:   text,
-		At:     now,
-		Action: "respond",
-		Status: "delivered",
-	})
+	_, machine := split(pane)
+	if err := sp.recordActivityLog(ActivityLogInput{
+		At: now, Category: "saved", Kind: kind, Severity: "ok", Machine: orStr(machine, "hub"),
+		Session: label, Summary: text, Surfaced: "仅留痕（未唤醒 Collie）",
+		RefID: "auto-action:" + pane + ":" + sig,
+		Detail: map[string]string{
+			"source": source, "action": "已选择「" + picked + "」",
+			"basis": "发生时记录的会话、命令摘要与所选选项", "raw": text,
+		},
+	}); err != nil {
+		log.Printf("record automatic approval: %v", err)
+	}
 	sp.changed()
 	sp.mu.Unlock()
 	if match.Action == autoDialogSkipUpdate {
@@ -556,7 +557,7 @@ func (sp *Super) startAutoApproveOtherPanes(ctx context.Context, list []Agent, r
 			if sp.autoApproveTrust(pctx, a.PaneID, nil, dlg) {
 				return
 			}
-			sp.tryAutoApproveCommand(pctx, a.PaneID, label, mainThread, nil, dlg)
+			sp.tryAutoApproveCommand(pctx, a.PaneID, label, nil, dlg)
 		})
 	}
 	return &wg

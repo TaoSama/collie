@@ -384,7 +384,7 @@ func (sp *Super) autoSkipRouterUpdate(ctx context.Context, pane string) {
 	if !ok {
 		return
 	}
-	sp.tryAutoDialog(pctx, pane, routerName, mainThread, nil, dlg, autoDialogMatch{
+	sp.tryAutoDialog(pctx, pane, routerName, nil, dlg, autoDialogMatch{
 		Action: autoDialogSkipUpdate,
 		Choice: choice,
 	})
