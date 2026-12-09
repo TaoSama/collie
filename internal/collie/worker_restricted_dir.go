@@ -94,7 +94,11 @@ func makeRestrictedWorkerDir(key string) (string, error) {
 			return "", fmt.Errorf("restricted worker directory is not a directory: %s", path)
 		}
 	}
-	return filepath.Join(data, dir), nil
+	sandboxDir := filepath.Join(data, dir)
+	if err := mountRestrictedKnowledge(sandboxDir); err != nil {
+		return "", err
+	}
+	return sandboxDir, nil
 }
 
 func (s *Server) nodeRestrictedWorkerDir(w http.ResponseWriter, r *http.Request) {
