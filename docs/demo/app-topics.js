@@ -53,21 +53,28 @@ collieApp.register(function* (shared) {
     rememberTopicColors(shared.sup.topic_colors);
     const entries = chatEntries();
     const active = typeof shared.activePending === "function" ? shared.activePending() : null;
+    // workerStatus reads live pane state outside the super stream, so sign its
+    // per-worker output; a state-only working -> done transition must invalidate
+    // the memo even when supFreshness and every other input stay unchanged.
+    const workers = shared.sup.workers || [];
+    const workerSig = typeof shared.workerStatus === "function"
+      ? workers.map((w) => `${w.name}:${w.ended ? 1 : 0}:${shared.workerStatus(w) ?? ""}`).join(",")
+      : String(workers.length);
     const sig = [
       shared.supFreshness || 0,
       shared.sup.topics?.length ?? 0,
       entries.length, entries[0]?.id ?? "", entries.at(-1)?.id ?? "",
       (shared.sup.pending || []).map((p) => p.id).join(","),
       active ? active.map((p) => p.id).join(",") : "",
-      shared.sup.workers?.length ?? 0,
+      workerSig,
     ].join("|");
     if (sig === topicsSig) return;
     topicsSig = sig;
     const opts = typeof shared.activePending === "function"
       ? { pending: shared.sup.pending, activePending: active, savedColors }
       : { savedColors };
-    if (Array.isArray(shared.sup?.workers)) {
-      opts.workers = shared.sup.workers;
+    if (Array.isArray(workers)) {
+      opts.workers = workers;
       opts.workerStatus = shared.workerStatus;
     }
     topics = T.buildTopics(shared.sup.topics, entries, opts);
