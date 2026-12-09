@@ -296,7 +296,8 @@ func (s *Server) resolveAgentNameTaken(ctx context.Context, machine, herdrKind, 
 				if checkSess == "" && (anchor.paneID == "" || c.PaneID == anchor.paneID) {
 					checkSess = anchor.sessionID
 				}
-				alive, why := s.checkPaneLiveness(ctx, c.PaneID, firstNonEmpty(candKind, herdrKind), checkSess, firstNonEmpty(c.Cwd, cwd), candTitle, now.Add(-60*time.Second))
+				var why string
+				alive, why = s.checkPaneLiveness(ctx, c.PaneID, firstNonEmpty(candKind, herdrKind), checkSess, firstNonEmpty(c.Cwd, cwd), candTitle, now.Add(-60*time.Second))
 				if alive && why == livenessInconclusive {
 					// A read timeout must never be read as a live pane we can
 					// rebind to (especially on --resume), nor as a dead one to
