@@ -211,22 +211,15 @@
             syncDraftFromDOM();
             state.draft.provider_id = field.value;
             const p = state.providers.find((x) => x.id === field.value);
-            if (p && !(p.models || []).includes(state.draft.model)) {
-              state.draft.model = p.default_model || p.models?.[0] || "";
+            const checked = p?.models || [];
+            if (!p || !checked.includes(state.draft.model)) {
+              state.draft.model = (p?.default_model && checked.includes(p.default_model)) ? p.default_model : (checked[0] || "");
             }
-            state.draft.showManualModel = false;
             draw(["rules"]);
           } else if (k === "model") {
             syncDraftFromDOM();
-            if (field.value === "__manual") {
-              state.draft.showManualModel = true;
-              draw(["rules"]);
-              el.querySelector("[data-mt-manual-model]")?.focus();
-            } else {
-              state.draft.showManualModel = false;
-              state.draft.model = field.value;
-              draw(["rules"]);
-            }
+            state.draft.model = field.value;
+            draw(["rules"]);
           }
         });
         el.addEventListener("click", async (e) => {
@@ -307,17 +300,6 @@
             draw(["rules"]);
             return;
           }
-          if (btn.hasAttribute("data-mt-apply-model") && state.draft) {
-            syncDraftFromDOM();
-            const inp = el.querySelector("[data-mt-manual-model]");
-            const v = (inp?.value || "").trim();
-            if (!v) return;
-            state.draft.model = v;
-            state.draft.showManualModel = false;
-            state.draftDirty = true;
-            draw(["rules"]);
-            return;
-          }
           if (btn.dataset.mtMode && state.draft) {
             syncDraftFromDOM();
             state.draft.reply_mode = btn.dataset.mtMode === "auto" ? "auto" : "approval";
@@ -350,7 +332,7 @@
           if (btn.hasAttribute("data-mt-save") && state.draft) {
             syncDraftFromDOM();
             const payload = view().draftToPayload(state.draft, state.channel);
-            const validationErr = view().validatePayload(payload);
+            const validationErr = view().validatePayload(payload, state.providers);
             if (validationErr) {
               deps.toast(validationErr, "attn");
               return;

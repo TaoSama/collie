@@ -44,7 +44,6 @@
         llm_prompt: "",
         reply_mode: "approval",
         include_ai_footer: true,
-        showManualModel: false,
       };
     }
     const f = rule.filter || {};
@@ -71,7 +70,6 @@
       llm_prompt: sem.llm_prompt || "",
       reply_mode: sem.reply_mode === "auto" ? "auto" : "approval",
       include_ai_footer: sem.include_ai_footer !== false,
-      showManualModel: false,
     };
   }
 
@@ -103,7 +101,7 @@
     };
   }
 
-  function validatePayload(payload) {
+  function validatePayload(payload, providers) {
     if (!payload.name) return tx("mt.errNameRequired", null, "请填写规则名称");
     const scopes = payload.filter?.scopes || [];
     if (!scopes.length) return tx("mt.errScopeRequired", null, "请至少选择一个作用会话范围（私聊或指定群聊）");
@@ -111,6 +109,18 @@
       return tx("mt.errGroupsRequired", null, "选择「指定群聊」时请至少勾选一个群聊");
     }
     if (!payload.semantic?.filter_prompt) return tx("mt.errFilterPromptRequired", null, "请填写小模型判别提示词");
+    if (Array.isArray(providers) && payload.semantic?.provider_id) {
+      const prov = providers.find((p) => p.id === payload.semantic.provider_id);
+      if (prov) {
+        const checked = prov.models || [];
+        if (!checked.length) {
+          return tx("mt.errNoCheckedModels", null, "当前小模型提供方尚未勾选可用模型，请先在「小模型接入」中勾选并保存");
+        }
+        if (!payload.semantic.model || !checked.includes(payload.semantic.model)) {
+          return tx("mt.errModelNotAllowed", null, "请只选择当前小模型提供方已勾选的模型");
+        }
+      }
+    }
     return "";
   }
 
@@ -135,14 +145,13 @@
     const skipped = Math.max(0, consumed - matched);
     const savedPct = consumed > 0 ? Number(tot.saved_pct ?? ((1 - matched / consumed) * 100)) : 0;
     const savedStr = consumed > 0 ? savedPct.toFixed(1) : "0";
-    const barW = consumed > 0 ? Math.max(4, Math.min(100, savedPct)) : 0;
     const win = state.window || "7d";
 
     return `<section class="card mt-root" data-mt-stats>
       <div class="card-h">
         ${cardTitle("trending-up", tx("mt.statsTitle", null, "消息过滤与回复统计"))}
         <div class="mt-card-head-tools">
-          <div class="mt-seg" role="tablist" aria-label="${esc(tx("mt.winAria", null, "统计时间范围"))}">
+          <div class="seg" role="tablist" aria-label="${esc(tx("mt.winAria", null, "统计时间范围"))}">
             <button type="button" role="tab" aria-selected="${win === "today"}" class="${win === "today" ? "on" : ""}" data-mt-win="today">${esc(tx("mt.winToday", null, "今日"))}</button>
             <button type="button" role="tab" aria-selected="${win === "7d"}" class="${win === "7d" ? "on" : ""}" data-mt-win="7d">${esc(tx("mt.win7d", null, "近 7 天"))}</button>
             <button type="button" role="tab" aria-selected="${win === "all"}" class="${win === "all" ? "on" : ""}" data-mt-win="all">${esc(tx("mt.winAll", null, "累计"))}</button>
@@ -151,24 +160,25 @@
       </div>
       <div class="mt-kpi-grid">
         <div class="mt-kpi">
-          <div class="mt-kpi-label"><span>${esc(tx("mt.kpiConsumed", null, "消费消息数"))}</span><span class="mt-tag">${esc(tx("mt.kpiConsumedTag", null, "小模型扫描"))}</span></div>
+          <div class="mt-kpi-label">${esc(tx("mt.kpiConsumed", null, "消费消息数"))}</div>
           <div class="mt-kpi-val mt-num" data-mt-kpi="consumed">${consumed}</div>
           <div class="mt-kpi-sub">${esc(tx("mt.kpiConsumedSub", null, "进入规则范围的实时消息总条数"))}</div>
         </div>
         <div class="mt-kpi">
-          <div class="mt-kpi-label"><span>${esc(tx("mt.kpiHit", null, "命中数"))}</span><span class="mt-tag ok mt-num" data-mt-kpi="saved">${esc(tx("mt.kpiSavedTag", { pct: savedStr }, `省 ${savedStr}% 噪音`))}</span></div>
-          <div class="mt-kpi-val tone-info mt-num" data-mt-kpi="matched">${matched}</div>
-          <div class="mt-kpi-sub mt-num">${esc(tx("mt.kpiHitSub", { skip: skipped, hit: matched }, `拦截 ${skipped} 条噪音 · 仅 ${matched} 条唤醒`))}</div>
-          <div class="mt-kpi-bar"><i style="width:${barW}%"></i></div>
+          <div class="mt-kpi-label">${esc(tx("mt.kpiHit", null, "命中数"))}</div>
+          <div class="mt-kpi-val mt-num" data-mt-kpi="matched">${matched}</div>
+          <div class="mt-kpi-sub mt-num" data-mt-kpi="saved">${esc(consumed > 0
+            ? tx("mt.kpiHitSub", { skip: skipped, pct: savedStr, hit: matched }, `拦截 ${skipped} 条（省 ${savedStr}%）· 唤醒 ${matched} 条`)
+            : tx("mt.kpiHitSubZero", null, "尚无消息进入规则范围"))}</div>
         </div>
         <div class="mt-kpi">
-          <div class="mt-kpi-label"><span>${esc(tx("mt.kpiAuto", null, "自动回复数"))}</span><span class="mt-tag ok">${esc(tx("mt.kpiAutoTag", null, "直发"))}</span></div>
-          <div class="mt-kpi-val tone-ok mt-num" data-mt-kpi="auto_replied">${autoReplied}</div>
+          <div class="mt-kpi-label">${esc(tx("mt.kpiAuto", null, "自动回复数"))}</div>
+          <div class="mt-kpi-val mt-num" data-mt-kpi="auto_replied">${autoReplied}</div>
           <div class="mt-kpi-sub">${esc(tx("mt.kpiAutoSub", null, "允许自动回复规则直接发出的条数"))}</div>
         </div>
         <div class="mt-kpi">
-          <div class="mt-kpi-label"><span>${esc(tx("mt.kpiManual", null, "人工审批回复数"))}</span><span class="mt-tag attn">${esc(tx("mt.kpiManualTag", null, "确认后发"))}</span></div>
-          <div class="mt-kpi-val tone-attn mt-num" data-mt-kpi="manual_replied">${manualReplied}</div>
+          <div class="mt-kpi-label">${esc(tx("mt.kpiManual", null, "人工审批回复数"))}</div>
+          <div class="mt-kpi-val mt-num" data-mt-kpi="manual_replied">${manualReplied}</div>
           <div class="mt-kpi-sub">${esc(tx("mt.kpiManualSub", null, "Collie 起草并经本人确认发出的条数"))}</div>
         </div>
       </div>
@@ -211,9 +221,7 @@
         : (!smEnabled
           ? `<span class="pill attn">${esc(tx("mt.pillSmOff", null, "模型关闭"))}</span>`
           : `<span class="pill ${r.enabled ? "ok" : "off"}">${esc(r.enabled ? tx("mt.pillEnabled", null, "启用") : tx("mt.pillPaused", null, "暂停"))}</span>`);
-      const modeTag = sem.reply_mode === "auto"
-        ? `<span class="mt-tag ok">${esc(tx("mt.modeAutoShort", null, "自动回复"))}</span>`
-        : `<span class="mt-tag attn">${esc(tx("mt.modeApprovalShort", null, "人工审批"))}</span>`;
+      const modeTag = `<span class="mt-tag">${esc(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span>`;
       const footerTag = sem.include_ai_footer === false
         ? `<span class="mt-tag">${esc(tx("mt.noFooterTag", null, "无 AI 尾标"))}</span>`
         : "";
@@ -222,14 +230,14 @@
         <span class="mt-si-sub">${modeTag}${footerTag}<span>${esc(scopeSummary(r))}</span></span>
         <span class="mt-si-metrics mt-num">
           <span class="mt-si-m"><b>${Number(st.consumed || 0)}</b><span>${esc(tx("mt.miniConsumed", null, "消费"))}</span></span>
-          <span class="mt-si-m"><b class="mt-tone-info">${Number(st.matched || 0)}</b><span>${esc(tx("mt.miniHit", null, "命中"))}</span></span>
-          <span class="mt-si-m"><b class="mt-tone-ok">${Number(st.auto_replied || 0)}</b><span>${esc(tx("mt.miniAuto", null, "自动"))}</span></span>
-          <span class="mt-si-m"><b class="mt-tone-attn">${Number(st.manual_replied || 0)}</b><span>${esc(tx("mt.miniManual", null, "审批"))}</span></span>
+          <span class="mt-si-m"><b>${Number(st.matched || 0)}</b><span>${esc(tx("mt.miniHit", null, "命中"))}</span></span>
+          <span class="mt-si-m"><b>${Number(st.auto_replied || 0)}</b><span>${esc(tx("mt.miniAuto", null, "自动"))}</span></span>
+          <span class="mt-si-m"><b>${Number(st.manual_replied || 0)}</b><span>${esc(tx("mt.miniManual", null, "审批"))}</span></span>
         </span>
       </button>`;
     }).join("") + (draft?.isNew ? `<button type="button" class="mt-split-item sel" data-mt-pick="__new">
       <span class="mt-si-top"><span class="mt-si-title">${esc(draft.name || tx("mt.unnamedRule", null, "未命名规则"))}</span><span class="pill info">${esc(tx("mt.badgeNew", null, "新建"))}</span></span>
-      <span class="mt-si-sub"><span class="mt-tag ${draft.reply_mode === "auto" ? "ok" : "attn"}">${esc(draft.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span></span>
+      <span class="mt-si-sub"><span class="mt-tag">${esc(draft.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span></span>
     </button>` : "");
 
     const d = draft || ruleToDraft(rules[0], providers);
@@ -263,15 +271,30 @@
     if (!providers.length) {
       provOpts.push(`<option value="" selected>${esc(tx("mt.providerNoneOpt", null, "请先配置小模型提供方"))}</option>`);
     } else {
-      if (!prov) provOpts.push(`<option value="" selected>${esc(tx("mt.providerUnboundOpt", null, "⚠ 未绑定提供方"))}</option>`);
+      if (!prov) provOpts.push(`<option value="" selected>${esc(tx("mt.providerUnboundOpt", null, "未绑定提供方"))}</option>`);
       for (const p of providers) {
         provOpts.push(`<option value="${esc(p.id)}" ${p.id === d.provider_id ? "selected" : ""}>${esc(p.name)}（${esc(protoShort(p.protocol))}）</option>`);
       }
     }
-    const models = prov ? [...(prov.models || [])] : [];
-    if (d.model && !models.includes(d.model)) models.push(d.model);
-    const modelOpts = models.map((m) => `<option value="${esc(m)}" ${m === d.model ? "selected" : ""}>${esc(m)}</option>`).join("")
-      + `<option value="__manual" ${d.showManualModel ? "selected" : ""}>${esc(tx("mt.modelManualOpt", null, "+ 手动输入模型名…"))}</option>`;
+    const checkedModels = prov ? [...(prov.models || [])] : [];
+    const modelNotChecked = !!(prov && checkedModels.length > 0 && d.model && !checkedModels.includes(d.model));
+    const modelWarnText = prov && !checkedModels.length
+      ? tx("mt.warnNoCheckedModels", null, "当前提供方尚未勾选可用模型，请先在「小模型接入」中勾选并保存。")
+      : (modelNotChecked
+        ? tx("mt.warnModelUnchecked", { model: d.model }, `当前规则原选模型「${d.model}」已不在提供方已勾选列表中，请重新选择一个已勾选模型后再保存。`)
+        : "");
+    let modelOpts = "";
+    if (!prov) {
+      modelOpts = `<option value="" selected disabled>${esc(tx("mt.modelNeedProviderOpt", null, "请先选择小模型提供方"))}</option>`;
+    } else if (!checkedModels.length) {
+      modelOpts = `<option value="" selected disabled>${esc(tx("mt.modelNoneOpt", null, "请先在小模型接入中勾选模型"))}</option>`;
+    } else {
+      const staleOpt = modelNotChecked
+        ? `<option value="${esc(d.model)}" selected disabled>${esc(tx("mt.modelInvalidOpt", { model: d.model }, `${d.model}（未勾选，需重选）`))}</option>`
+        : "";
+      modelOpts = staleOpt + checkedModels.map((m) => `<option value="${esc(m)}" ${m === d.model ? "selected" : ""}>${esc(m)}</option>`).join("");
+    }
+    const modelSelectDisabled = !prov || !checkedModels.length;
 
     return `<section class="card mt-root" data-mt-rules>
       <div class="card-h">
@@ -288,15 +311,15 @@
             <div class="mt-ed-title">${esc(d.name || tx("mt.unnamedRule", null, "未命名规则"))}</div>
             <div class="mt-ed-head-right">
               <span class="pill ${d.enabled ? "ok" : "off"}">${esc(d.enabled ? tx("mt.pillEnabledFull", null, "已启用") : tx("mt.pillPausedFull", null, "已暂停"))}</span>
-              <button type="button" class="mt-switch-hit" data-mt-toggle-enabled role="switch" aria-checked="${d.enabled}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"><span class="mt-switch-track"></span></button>
+              <button type="button" class="switch" data-mt-toggle-enabled role="switch" aria-checked="${d.enabled}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"></button>
             </div>
           </div>
 
           ${warnText ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
 
-          <div class="mt-step">
+          <div class="mt-step" data-mt-step="scope">
             <div class="mt-step-title">
-              <span><span class="mt-step-num">1</span>${esc(tx("mt.step1Title", null, "规则名称与作用会话范围"))}</span>
+              <span>${esc(tx("mt.step1Title", null, "规则名称与作用会话范围"))}</span>
               <span class="mt-step-hint">${esc(tx("mt.step1Hint", null, "未选中的群与会话零扫描、零调用"))}</span>
             </div>
             <label class="mt-field">
@@ -319,28 +342,25 @@
             </div>
           </div>
 
-          <div class="mt-step">
+          <div class="mt-step" data-mt-step="filter">
             <div class="mt-step-title">
-              <span><span class="mt-step-num">2</span>${esc(tx("mt.step2Title", null, "小模型判别提示词"))}</span>
+              <span>${esc(tx("mt.step2Title", null, "小模型判别提示词"))}</span>
               <span class="mt-step-hint">${esc(tx("mt.step2Hint", null, "只做轻量过滤，未命中直接跳过，省去大模型调用"))}</span>
             </div>
             <div class="mt-grid-2">
               <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
-              <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model">${modelOpts}</select></label>
+              <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
             </div>
-            <div class="mt-inline-row" ${d.showManualModel ? "" : "hidden"}>
-              <input class="mono" data-mt-manual-model placeholder="${esc(tx("mt.modelManualPh", null, "手动输入模型名，例如 gpt-luna-mini"))}">
-              <button type="button" class="btn small" data-mt-apply-model>${esc(tx("mt.applyBtn", null, "应用"))}</button>
-            </div>
+            ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
             <label class="mt-field">
               <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
               <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
             </label>
           </div>
 
-          <div class="mt-step">
+          <div class="mt-step" data-mt-step="llm">
             <div class="mt-step-title">
-              <span><span class="mt-step-num">3</span>${esc(tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Collie 执行）"))}</span>
+              <span>${esc(tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Collie 执行）"))}</span>
             </div>
             <div class="mt-prompt-tip">
               <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
@@ -352,18 +372,18 @@
             </label>
           </div>
 
-          <div class="mt-step">
+          <div class="mt-step" data-mt-step="reply">
             <div class="mt-step-title">
-              <span><span class="mt-step-num">4</span>${esc(tx("mt.step4Title", null, "回复策略"))}</span>
+              <span>${esc(tx("mt.step4Title", null, "回复策略"))}</span>
               <span class="mt-step-hint">${esc(tx("mt.step4Hint", null, "二选一，受飞书安全边界约束"))}</span>
             </div>
             <div class="mt-mode-grid">
               <button type="button" class="mt-mode-card${d.reply_mode === "approval" ? " on" : ""}" data-mt-mode="approval">
-                <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag attn">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
+                <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
                 <span class="mt-mode-desc">${esc(tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
               </button>
               <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
-                <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag ok">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
+                <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
                 <span class="mt-mode-desc">${esc(tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
               </button>
             </div>
@@ -371,13 +391,13 @@
               <span><b>${esc(tx("mt.footerToggleTitle", null, "附带 AI 尾标"))}</b> · ${esc(d.include_ai_footer !== false
                 ? tx("mt.footerToggleOn", null, "开启：经本规则发出的自动回复与人工审批回复，均附带默认 AI 代答尾标。")
                 : tx("mt.footerToggleOff", null, "关闭：经本规则发出的自动回复与人工审批回复，均不附加 AI / Collie 尾标。"))}</span>
-              <button type="button" class="mt-switch-hit" data-mt-toggle-footer role="switch" aria-checked="${d.include_ai_footer !== false}" aria-label="${esc(tx("mt.footerSwitchAria", null, "是否带 AI 尾标"))}"><span class="mt-switch-track"></span></button>
+              <button type="button" class="switch" data-mt-toggle-footer role="switch" aria-checked="${d.include_ai_footer !== false}" aria-label="${esc(tx("mt.footerSwitchAria", null, "是否带 AI 尾标"))}"></button>
             </div>
             <div class="mt-safety-note">
               <span>${esc(allowWrite
                 ? tx("mt.safetyWritesOn", null, "飞书安全边界：当前「允许写入」已开启，允许自动回复策略生效；外发内容仍受凭证防泄露校验保护。")
                 : tx("mt.safetyWritesOff", null, "飞书安全边界：「允许写入」已关闭 — 自动回复规则将自动降级为人工审批草稿，不会未经确认对外发送。"))}</span>
-              <button type="button" class="mt-switch-hit" data-mt-toggle-writes role="switch" aria-checked="${allowWrite}" aria-label="${esc(tx("mt.safetySwitchAria", null, "允许飞书写入操作"))}"><span class="mt-switch-track"></span></button>
+              <button type="button" class="switch" data-mt-toggle-writes role="switch" aria-checked="${allowWrite}" aria-label="${esc(tx("mt.safetySwitchAria", null, "允许飞书写入操作"))}"></button>
             </div>
           </div>
 
@@ -429,7 +449,7 @@
     return `<section class="card mt-root" data-mt-logs>
       <div class="card-h">
         ${cardTitle("file-text", title)}
-        <div class="mt-seg" role="tablist">
+        <div class="seg" role="tablist">
           <button type="button" role="tab" aria-selected="${filter === "all"}" class="${filter === "all" ? "on" : ""}" data-mt-lf="all">${esc(tx("mt.logFilterAll", null, "全部"))}</button>
           <button type="button" role="tab" aria-selected="${filter === "hit"}" class="${filter === "hit" ? "on" : ""}" data-mt-lf="hit">${esc(tx("mt.logFilterHit", null, "仅命中"))}</button>
           <button type="button" role="tab" aria-selected="${filter === "skip"}" class="${filter === "skip" ? "on" : ""}" data-mt-lf="skip">${esc(tx("mt.logFilterSkip", null, "噪音跳过"))}</button>

@@ -346,3 +346,127 @@ func TestSmallModelDeleteMarksRulesUnboundAndAuth(t *testing.T) {
 		t.Fatalf("expected unbound provider error, got nil")
 	}
 }
+
+func TestSmallModelCheckedModelsAllowlist(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+
+	var upstreamCalls int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls++
+		writeJSON(w, http.StatusOK, map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"match":true,"reason":"ok"}`}}},
+		})
+	}))
+	defer ts.Close()
+	h.smallModel.httpClient = ts.Client()
+
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name:         "Checked Gateway",
+		Protocol:     smallModelProtoOpenAIChat,
+		BaseURL:      ts.URL + "/v1",
+		Models:       []string{"checked-a", "checked-b"},
+		DefaultModel: "checked-a",
+		APIKey:       "sk-checked",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Creating a rule with an unchecked model MUST be rejected.
+	en := true
+	if _, _, err := sp.addWatch(watchCreateSpec{
+		Kind:    watchKindRule,
+		Name:    "Reject Unchecked",
+		Enabled: &en,
+		Action:  watchActionSemantic,
+		Filter:  WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "unchecked-x",
+			"filter_prompt": "match",
+			"llm_prompt":    "reply",
+			"reply_mode":    watchReplyModeApproval,
+		},
+	}); err == nil || !strings.Contains(err.Error(), "unchecked-x") {
+		t.Fatalf("expected unchecked model rejection, got err=%v", err)
+	}
+
+	// 2. Creating a rule with empty model auto-resolves to provider's checked default_model.
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:    watchKindRule,
+		Name:    "Auto Default",
+		Enabled: &en,
+		Action:  watchActionSemantic,
+		Filter:  WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "",
+			"filter_prompt": "match",
+			"llm_prompt":    "reply",
+			"reply_mode":    watchReplyModeApproval,
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected empty model to resolve to default, got err=%v", err)
+	}
+	if gotModel := parseWatchSemanticConfig(rule.Semantic).Model; gotModel != "checked-a" {
+		t.Fatalf("resolved model = %q, want checked-a", gotModel)
+	}
+
+	// 3. Updating a rule to another checked model succeeds; updating to unchecked fails.
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "checked-b",
+			"filter_prompt": "match",
+			"llm_prompt":    "reply",
+			"reply_mode":    watchReplyModeApproval,
+		},
+	}); err != nil {
+		t.Fatalf("expected checked-b update to succeed, got err=%v", err)
+	}
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "unchecked-y",
+			"filter_prompt": "match",
+			"llm_prompt":    "reply",
+			"reply_mode":    watchReplyModeApproval,
+		},
+	}); err == nil || !strings.Contains(err.Error(), "unchecked-y") {
+		t.Fatalf("expected unchecked-y update rejection, got err=%v", err)
+	}
+
+	// 4. Provider later unchecks "checked-b":
+	//    - runtime classify MUST fail closed with explicit error without calling upstream;
+	//    - pausing (enabled=false) the stale rule still works;
+	//    - re-enabling (enabled=true) while still on unchecked model is rejected.
+	if _, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		ID:           p.ID,
+		Name:         p.Name,
+		Protocol:     p.Protocol,
+		BaseURL:      p.BaseURL,
+		Models:       []string{"checked-a"},
+		DefaultModel: "checked-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := sp.listWatches(true, larkxID, watchKindRule)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 rule, got %d", len(got))
+	}
+	if _, err := h.smallModel.classify(context.Background(), *got[0], IngressEvent{Channel: larkxID, Text: "hi"}); err == nil || !strings.Contains(err.Error(), "checked-b") {
+		t.Fatalf("expected classify to reject unchecked model checked-b, got err=%v", err)
+	}
+	if upstreamCalls != 0 {
+		t.Fatalf("expected 0 upstream calls for unchecked model, got %d", upstreamCalls)
+	}
+	dis := false
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Enabled: &dis}); err != nil {
+		t.Fatalf("pausing stale rule should succeed, got err=%v", err)
+	}
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Enabled: &en}); err == nil || !strings.Contains(err.Error(), "checked-b") {
+		t.Fatalf("re-enabling stale rule with unchecked model should fail, got err=%v", err)
+	}
+}

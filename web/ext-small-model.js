@@ -51,8 +51,8 @@
     const refCounts = state.refCounts || {};
     const draft = state.draft;
     const cardTitle = window.collieIcons?.title
-      ? window.collieIcons.title("sparkles", esc(tx("sm.providersTitle", null, "模型提供方（显式协议，不做跨协议转换）")))
-      : `<span class="h-t">${esc(tx("sm.providersTitle", null, "模型提供方（显式协议，不做跨协议转换）"))}</span>`;
+      ? window.collieIcons.title("cpu", esc(tx("sm.providersTitle", null, "模型提供方")))
+      : `<span class="h-t">${esc(tx("sm.providersTitle", null, "模型提供方"))}</span>`;
 
     if (!providers.length && !draft) {
       return `<section class="card mt-root" data-sm-root>
@@ -83,24 +83,47 @@
       </button>` : "");
 
     const d = draft || makeDraftProvider(providers[0]);
+    const draftKey = d.isNew ? "__new" : (d.id || "__new");
+    const fetched = state.fetchedModelsByKey?.[draftKey] || [];
+    const candidates = [...new Set([...(d.models || []), ...fetched])];
+    const searchQ = String(state.modelSearch || "").trim().toLowerCase();
+    const visibleCandidates = searchQ ? candidates.filter((m) => m.toLowerCase().includes(searchQ)) : candidates;
+    const pickerOpen = !!state.modelPickerOpen;
     const protoOpts = PROTOCOLS.map((p) => `<option value="${esc(p.value)}" ${p.value === d.protocol ? "selected" : ""}>${esc(tx(p.labelKey, null, p.labelZh))}</option>`).join("");
+    const triggerLabel = (d.models || []).length
+      ? tx("sm.modelSelectedCount", { n: d.models.length }, `已勾选 ${d.models.length} 个模型`)
+      : (fetched.length
+        ? tx("sm.modelPickerFetchedPh", { n: fetched.length }, `勾选模型（已拉取 ${fetched.length} 个候选）`)
+        : tx("sm.modelPickerPh", null, "勾选模型（先点右侧拉取）"));
+    const optRowsHTML = visibleCandidates.length
+      ? visibleCandidates.map((m) => {
+        const checked = (d.models || []).includes(m);
+        return `<button type="button" role="option" aria-selected="${checked}" class="mt-msel-opt${checked ? " on" : ""}" data-sm-model-opt="${esc(m)}">
+          <span class="mt-msel-box" aria-hidden="true">${checked ? "✓" : ""}</span>
+          <span class="mono mt-msel-name">${esc(m)}</span>
+        </button>`;
+      }).join("")
+      : `<div class="mt-msel-empty">${esc(tx("sm.modelPickerEmpty", null, "暂无候选模型，可点击「拉取模型」或在下方手动添加"))}</div>`;
     const modelsHTML = (d.models || []).length
       ? d.models.map((m) => {
         const isDef = m === d.default_model;
-        return `<span class="mt-model-chip">
-          <button type="button" class="mt-model-pick" data-sm-def-model="${esc(m)}">${esc(m)}${isDef ? ` <span class="mt-tag ok">${esc(tx("sm.defaultTag", null, "默认"))}</span>` : ""}</button>
+        return `<span class="mt-model-chip${isDef ? " is-default" : ""}">
+          <button type="button" class="mt-model-pick" data-sm-def-model="${esc(m)}">${esc(m)}${isDef ? ` <span class="mt-tag">${esc(tx("sm.defaultTag", null, "默认"))}</span>` : ""}</button>
           <button type="button" class="mt-model-rm" data-sm-rm-model="${esc(m)}" aria-label="${esc(tx("sm.removeModelAria", { model: m }, `移除模型 ${m}`))}">×</button>
         </span>`;
       }).join("")
-      : `<span class="mt-step-hint">${esc(tx("sm.noModels", null, "暂无模型，可点击拉取或手动添加"))}</span>`;
+      : `<span class="mt-step-hint">${esc(tx("sm.noModels", null, "尚未勾选模型，可拉取列表后勾选或手动添加（其他位置仅能选用已勾选模型）"))}</span>`;
 
+    const fetchErrBox = state.fetchError
+      ? `<div class="mt-test-status bad" role="alert" data-sm-fetch-error>${esc(state.fetchError)}</div>`
+      : "";
     const testBox = state.testResult
       ? `<div class="mt-test-status ${state.testResult.ok ? "ok" : "bad"}" role="status">${esc(state.testResult.text)}</div>`
       : "";
 
     const keyPh = d.has_api_key && !d.clear_api_key
       ? tx("sm.keySavedPh", null, "已保存 · 留空保持不变")
-      : tx("sm.keyUnsetPh", null, "输入 API Key（保存后永不回显）");
+      : tx("sm.keyUnsetPh", null, "输入 API Key（保存后不回显）");
 
     return `<section class="card mt-root" data-sm-root>
       <div class="card-h">
@@ -112,7 +135,7 @@
         <div class="mt-split-editor">
           <div class="mt-ed-head">
             <div class="mt-ed-title">${esc(d.name || tx("sm.newProviderDefault", null, "自定义提供方"))}</div>
-            <span class="mt-tag info">${esc(protoShort(d.protocol))}</span>
+            <span class="mt-tag">${esc(protoShort(d.protocol))}</span>
           </div>
           <div class="mt-grid-2">
             <label class="mt-field">
@@ -120,7 +143,7 @@
               <input data-sm-field="name" value="${esc(d.name)}" placeholder="${esc(tx("sm.namePh", null, "例如：轻量模型网关"))}">
             </label>
             <label class="mt-field">
-              <span>${esc(tx("sm.protoLabel", null, "协议类型（显式选择，不转换）"))}</span>
+              <span>${esc(tx("sm.protoLabel", null, "协议类型"))}</span>
               <select data-sm-field="protocol">${protoOpts}</select>
             </label>
           </div>
@@ -130,26 +153,39 @@
               <input class="mono" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" data-sm-field="base_url" value="${esc(d.base_url)}" placeholder="${esc(tx("sm.urlPh", null, "https://api.example.invalid/v1"))}">
             </label>
             <label class="mt-field">
-              <span>${esc(tx("sm.keyLabel", null, "API Key（存 Hub 本地 0600 文件）"))}</span>
+              <span>${esc(tx("sm.keyLabel", null, "API Key"))}</span>
               <div class="mt-inline-row">
                 <input type="password" autocomplete="new-password" data-sm-field="api_key" value="${esc(d.api_key || "")}" placeholder="${esc(keyPh)}">
-                ${d.has_api_key && !d.clear_api_key ? `<button type="button" class="btn small ghost" data-sm-clear-key>${esc(tx("sm.clearKey", null, "清除密钥"))}</button>` : ""}
+                ${d.has_api_key && !d.clear_api_key ? `<button type="button" class="btn small danger" data-sm-clear-key>${esc(tx("sm.clearKey", null, "清除密钥"))}</button>` : ""}
               </div>
             </label>
           </div>
           <div class="mt-step">
             <div class="mt-step-title">
-              <span>${esc(tx("sm.modelsTitle", null, "可用模型列表"))}</span>
-              <button type="button" class="btn small ghost" data-sm-fetch-models>${esc(tx("sm.fetchModels", null, "从 GET /v1/models 拉取"))}</button>
+              <span>${esc(tx("sm.modelsTitle", null, "模型"))}</span>
             </div>
+            <div class="mt-inline-row mt-model-select-row">
+              <div class="mt-msel" data-sm-model-picker>
+                <button type="button" class="pick mt-msel-trigger" data-sm-model-toggle aria-haspopup="listbox" aria-expanded="${pickerOpen}" aria-label="${esc(tx("sm.modelPickerAria", null, "勾选可用模型（可多选）"))}">
+                  <span class="pv"><span class="pt">${esc(triggerLabel)}</span></span>
+                  <svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+                </button>
+                <div class="mt-msel-pop" data-sm-model-pop role="listbox" aria-multiselectable="true" ${pickerOpen ? "" : "hidden"}>
+                  ${candidates.length > 6 ? `<input class="mt-msel-search mono" data-sm-model-search value="${esc(state.modelSearch || "")}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("sm.modelSearchPh", null, "筛选模型名…"))}">` : ""}
+                  <div class="mt-msel-list">${optRowsHTML}</div>
+                </div>
+              </div>
+              <button type="button" class="btn small" data-sm-fetch-models>${esc(tx("sm.fetchModels", null, "拉取模型"))}</button>
+            </div>
+            ${fetchErrBox}
             <div class="mt-chip-list">${modelsHTML}</div>
             <div class="mt-inline-row">
-              <input class="mono" data-sm-add-model-input autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("sm.addModelPh", null, "手动补充模型名，例如 gpt-luna-mini"))}">
+              <input class="mono" data-sm-add-model-input autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("sm.addModelPh", null, "手动输入模型名，例如 gpt-luna-mini"))}">
               <button type="button" class="btn small" data-sm-add-model>${esc(tx("sm.addModelBtn", null, "添加模型"))}</button>
             </div>
           </div>
           <div class="mt-safety-note">
-            <span>${esc(tx("sm.safetyNote", null, "安全约束：API Key 仅存于 Hub 本地 0600 私有文件，永不回显也不落日志；删除被规则引用的提供方时显式标为「未绑定」，绝不静默切换网关。"))}</span>
+            <span>${esc(tx("sm.safetyNote", null, "API Key 仅保存在本机且不回显；删除提供方后，引用它的规则会停用并标为未绑定。"))}</span>
           </div>
           ${testBox}
           <div class="mt-actions">
@@ -169,6 +205,10 @@
       providers: [],
       refCounts: {},
       draft: null,
+      fetchedModelsByKey: {},
+      modelPickerOpen: false,
+      modelSearch: "",
+      fetchError: "",
       testResult: null,
     };
     let hostEl = null;
@@ -227,6 +267,54 @@
       draw();
       if (!el._smWired) {
         el._smWired = true;
+        const closePickerInPlace = () => {
+          state.modelPickerOpen = false;
+          const pop = hostEl?.querySelector?.("[data-sm-model-pop]");
+          const trig = hostEl?.querySelector?.("[data-sm-model-toggle]");
+          if (pop) pop.hidden = true;
+          if (trig) trig.setAttribute("aria-expanded", "false");
+          if (hostEl) delete hostEl._smHtml;
+        };
+        const closePickerIfOutside = (e) => {
+          if (!state.modelPickerOpen || !hostEl || !hostEl.isConnected) return;
+          if (!e.target?.closest?.("[data-sm-model-picker]")) {
+            closePickerInPlace();
+          }
+        };
+        const closePickerOnEsc = (e) => {
+          if (e.key === "Escape" && state.modelPickerOpen && hostEl && hostEl.isConnected) {
+            closePickerInPlace();
+            hostEl.querySelector("[data-sm-model-toggle]")?.focus?.();
+          }
+        };
+        if (typeof document !== "undefined" && document.addEventListener) {
+          document.addEventListener("mousedown", closePickerIfOutside);
+          document.addEventListener("keydown", closePickerOnEsc);
+        }
+        el.addEventListener("input", (e) => {
+          const searchEl = e.target.closest?.("[data-sm-model-search]");
+          if (searchEl) {
+            state.modelSearch = searchEl.value || "";
+            const listEl = el.querySelector(".mt-msel-list");
+            if (listEl && state.draft) {
+              const draftKey = state.draft.isNew ? "__new" : (state.draft.id || "__new");
+              const fetched = state.fetchedModelsByKey?.[draftKey] || [];
+              const candidates = [...new Set([...(state.draft.models || []), ...fetched])];
+              const q = state.modelSearch.trim().toLowerCase();
+              const vis = q ? candidates.filter((m) => m.toLowerCase().includes(q)) : candidates;
+              listEl.innerHTML = vis.length
+                ? vis.map((m) => {
+                  const checked = (state.draft.models || []).includes(m);
+                  return `<button type="button" role="option" aria-selected="${checked}" class="mt-msel-opt${checked ? " on" : ""}" data-sm-model-opt="${esc(m)}">
+                    <span class="mt-msel-box" aria-hidden="true">${checked ? "✓" : ""}</span>
+                    <span class="mono mt-msel-name">${esc(m)}</span>
+                  </button>`;
+                }).join("")
+                : `<div class="mt-msel-empty">${esc(tx("sm.modelPickerEmpty", null, "暂无候选模型，可点击「拉取模型」或在下方手动添加"))}</div>`;
+              delete hostEl._smHtml;
+            }
+          }
+        });
         el.addEventListener("change", (e) => {
           const field = e.target.closest("[data-sm-field]");
           if (field && state.draft) {
@@ -240,9 +328,36 @@
         el.addEventListener("click", async (e) => {
           const btn = e.target.closest("button");
           if (!btn) return;
+          if (btn.hasAttribute("data-sm-model-toggle") && state.draft) {
+            syncDraftFromDOM();
+            state.modelPickerOpen = !state.modelPickerOpen;
+            draw();
+            if (state.modelPickerOpen) el.querySelector("[data-sm-model-search]")?.focus?.();
+            return;
+          }
+          if (btn.dataset.smModelOpt && state.draft) {
+            syncDraftFromDOM();
+            const m = btn.dataset.smModelOpt;
+            const cur = state.draft.models || [];
+            if (cur.includes(m)) {
+              state.draft.models = cur.filter((x) => x !== m);
+              if (state.draft.default_model === m) state.draft.default_model = state.draft.models[0] || "";
+            } else {
+              state.draft.models = [...cur, m];
+              if (!state.draft.default_model) state.draft.default_model = m;
+            }
+            state.fetchError = "";
+            state.testResult = null;
+            state.modelPickerOpen = true;
+            draw();
+            return;
+          }
           if (btn.hasAttribute("data-sm-new")) {
             syncDraftFromDOM();
             state.draft = makeDraftProvider(null);
+            state.modelPickerOpen = false;
+            state.modelSearch = "";
+            state.fetchError = "";
             state.testResult = null;
             draw();
             el.querySelector('[data-sm-field="name"]')?.focus();
@@ -255,6 +370,9 @@
               const found = state.providers.find((p) => p.id === pid);
               if (found) {
                 state.draft = makeDraftProvider(found);
+                state.modelPickerOpen = false;
+                state.modelSearch = "";
+                state.fetchError = "";
                 state.testResult = null;
                 draw();
               }
@@ -289,12 +407,15 @@
             if (!m) return;
             if (!state.draft.models.includes(m)) state.draft.models.push(m);
             if (!state.draft.default_model) state.draft.default_model = m;
+            state.fetchError = "";
             if (inp) inp.value = "";
             draw();
             return;
           }
           if (btn.hasAttribute("data-sm-fetch-models") && state.draft) {
             syncDraftFromDOM();
+            const draftKey = state.draft.isNew ? "__new" : (state.draft.id || "__new");
+            state.fetchError = "";
             deps.busy(btn, true, tx("sm.fetchingModels", null, "拉取中…"));
             try {
               const res = await deps.api("/api/ext/small-model/fetch-models", {
@@ -305,19 +426,25 @@
                   api_key: state.draft.api_key,
                 },
               });
-              const fetched = res.models || [];
+              const fetched = [...new Set((res.models || []).map((x) => String(x || "").trim()).filter(Boolean))];
+              state.fetchedModelsByKey[draftKey] = fetched;
               if (!fetched.length) {
-                deps.toast(tx("sm.fetchModelsEmpty", null, "接口返回空模型列表，可手动添加"), "attn");
+                const msg = tx("sm.fetchModelsEmpty", null, "接口返回空模型列表，可在下方手动添加");
+                state.fetchError = msg;
+                state.modelPickerOpen = false;
+                deps.toast(msg, "attn");
               } else {
-                for (const m of fetched) {
-                  if (!state.draft.models.includes(m)) state.draft.models.push(m);
-                }
-                if (!state.draft.default_model) state.draft.default_model = state.draft.models[0] || "";
-                deps.toast(tx("sm.fetchModelsDone", { n: fetched.length }, `已拉取 ${fetched.length} 个模型`));
+                state.modelSearch = "";
+                state.modelPickerOpen = true;
+                deps.toast(tx("sm.fetchModelsDone", { n: fetched.length }, `已拉取 ${fetched.length} 个候选模型，请在下拉列表中勾选`));
               }
               draw();
             } catch (err) {
+              const msg = tx("sm.fetchModelsFail", { err: err.message }, `拉取模型失败：${err.message}。可在下方手动输入模型名。`);
+              state.fetchError = msg;
+              state.modelPickerOpen = false;
               deps.toast(err.message, "attn");
+              draw();
             } finally {
               deps.busy(btn, false);
             }
@@ -371,6 +498,9 @@
               state.providers = res.providers || [];
               state.refCounts = res.ref_counts || {};
               state.draft = makeDraftProvider(res.provider);
+              state.modelPickerOpen = false;
+              state.modelSearch = "";
+              state.fetchError = "";
               state.testResult = null;
               deps.toast(tx("sm.savedToast", null, "提供方已保存"));
               deps.onChange?.();
