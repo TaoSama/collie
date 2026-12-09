@@ -384,12 +384,22 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 			return nil
 		}
 	}
+	var tailText string
+	var tailLines int
 	if !wk.Stopped {
 		if wk.launching && wk.PaneID == "" && wk.WorkspaceID == "" {
 			// Nothing has been published yet: cancel launch and let the spawn
 			// goroutine close any workspace created concurrently.
 			sp.cancelWorkerSpawnLocked(wk)
 		} else {
+			// Keep the last screen before Esc and pane close destroy it. A
+			// failed capture never blocks an explicit stop (unlike idle GC).
+			var tailErr error
+			tailText, tailLines, tailErr = s.captureTerminalTail(ctx, wk.PaneID)
+			if tailErr != nil {
+				log.Printf("stop worker %s: capture terminal tail: %v", name, tailErr)
+				tailText, tailLines = "", 0
+			}
 			for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
 				// Keep the worker and its pane address intact while the node
 				// checks drafts, foreground activity, and session identity.
@@ -448,6 +458,13 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
 	}
 	now := sp.now()
+	if tailText != "" {
+		if key, ok := terminalTailKey(wk.Machine, wk.Kind, wk.Session); ok {
+			if err := s.saveTerminalTail(key, tailText, terminalTailReasonStopped, tailLines, now); err != nil {
+				log.Printf("stop worker %s: save terminal tail: %v", name, err)
+			}
+		}
+	}
 	reclaimDue := sp.onWorkerEndedLocked(wk, now)
 	err := sp.flushLocked()
 	sp.mu.Unlock()

@@ -253,6 +253,15 @@
     "hist.machineOffline": ["这台电脑不在线", "This computer is offline"],
     "hist.empty": ["这个会话没有消息。", "No messages in this session."],
     "hist.opening": ["正在打开…", "Opening…"],
+    "hist.tailBadge": ["只读尾屏快照", "Read-only tail snapshot"],
+    "hist.copyTail": ["复制尾屏", "Copy tail"],
+    "hist.tailReasonHibernated": ["自动休眠回收前留存", "Saved before idle hibernation"],
+    "hist.tailReasonStopped": ["停止会话前留存", "Saved before the session stopped"],
+    "hist.tailCapturedAt": ["留存于 {time}", "Saved {time}"],
+    "hist.tailLines": ["最后 {n} 行", "Last {n} lines"],
+    "hist.tailEmptyTitle": ["未留存回收前尾屏", "No terminal tail saved"],
+    "hist.tailEmptyBody": ["该会话结束于旧版本或无终端画面，仍可在「对话」页查看记录或继续此会话。", "This session ended on an older version or had no terminal screen. Use the Chat tab to read its record or continue it."],
+    "hist.backToChat": ["回到对话", "Back to chat"],
 
     // Pane detail, terminal, thread & input
     "pane.modeChat": ["对话", "Chat"],

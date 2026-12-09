@@ -73,6 +73,13 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 		snapshot := *w
 		sp.mu.Unlock()
 
+		// Keep the last screen before the guarded stop closes the pane; a
+		// failed capture never blocks the retirement.
+		tailText, tailLines, tailErr := sp.s.captureTerminalTail(ctx, snapshot.PaneID)
+		if tailErr != nil {
+			log.Printf("retire worker %s: capture terminal tail: %v", w.Name, tailErr)
+			tailText, tailLines = "", 0
+		}
 		session, err := sp.s.stopWorkerSessionGuarded(ctx, snapshot, func() bool {
 			return sp.workerMatchesGeneration(snapshot.Name, w, createdAt)
 		})
@@ -83,6 +90,13 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 		} else if _, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, createdAt); ok && w.WorkspaceID == snapshot.WorkspaceID && w.PaneID == snapshot.PaneID {
 			if w.Session == "" && session != "" {
 				w.setSession(session)
+			}
+			if tailText != "" {
+				if key, ok := terminalTailKey(w.Machine, w.Kind, w.Session); ok {
+					if saveErr := sp.s.saveTerminalTail(key, tailText, terminalTailReasonStopped, tailLines, sp.now()); saveErr != nil {
+						log.Printf("retire worker %s: save terminal tail: %v", w.Name, saveErr)
+					}
+				}
 			}
 			w.WorkspaceID, w.PaneID = "", ""
 			w.markEnded(time.Now())
