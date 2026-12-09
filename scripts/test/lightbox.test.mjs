@@ -53,7 +53,7 @@ function el(props = {}) {
 }
 
 function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66, imgW = 939, imgH = 704, natW = 1600, natH = 1200, isNarrow = false, machines = [], fetch } = {}) {
-  let now = 1000;
+  let now = 1000, overlayRestore = null;
   const lightbox = el({
     showModal() { this.open = true; },
     close() { this.open = false; this.emit("close"); },
@@ -95,7 +95,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
     narrow: () => isNarrow,
     view: "collie",
     viewScroller: () => null,
-    trackOverlay() {}, untrackOverlay() {},
+    trackOverlay(_overlay, restore) { overlayRestore = restore; }, untrackOverlay() {},
     markProgrammaticScroll() {},
     fmtSize: String,
     machineName: String,
@@ -122,6 +122,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
   };
   return {
     lightbox, lbStage, lbImg, doc, api, screenPoint, nodes,
+    restoreOverlay() { return overlayRestore?.(); },
     advance(ms) { now += ms; },
   };
 }
@@ -489,4 +490,24 @@ test("lightbox pagination preserves the current slide and ignores stale gallerie
   lb.api.updateLightbox(initial, [...initial, { url: "blob:stale" }]);
   assert.equal(lb.lbImg.src, other);
   assert.equal(lb.api.state.idx, 0);
+});
+
+test("lightbox history restores the expanded gallery at the selected slide", () => {
+  const lb = makeLightbox();
+  const initial = [{ url: "blob:first" }];
+  lb.api.openLightbox(initial, 0);
+  const expanded = [...initial.map((item) => ({ ...item })), { url: "blob:second" }];
+  lb.api.updateLightbox(initial, expanded);
+  lb.nodes["#lb-next"].emit("click");
+  assert.equal(lb.lbImg.src, "blob:second");
+
+  lb.lightbox.close();
+  lb.lbImg.hidden = true;
+  lb.lbImg.src = "";
+  lb.restoreOverlay();
+  assert.equal(lb.lightbox.open, true);
+  assert.equal(lb.api.state.idx, 1);
+  assert.equal(lb.lbImg.hidden, false);
+  assert.equal(lb.lbImg.src, "blob:second");
+  assert.equal(lb.nodes["#lb-count"].textContent, "2 / 2");
 });

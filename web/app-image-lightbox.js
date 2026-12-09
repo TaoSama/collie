@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
     get markdownGallery() { return markdownGallery; },
     get openLightbox() { return openLightbox; },
     get updateLightbox() { return updateLightbox; },
+    get isLightboxOpen() { return isLightboxOpen; },
   };
 
   // ───────────────────────────── fullscreen image lightbox
@@ -282,9 +283,10 @@ collieApp.register(function* (shared) {
     showUrl(blobUrl, { size: f.size, machine: f.machine });
   }
   let lbVisit;
-  function openLightbox(items, index = 0, visit = { index }) {
+  function openLightbox(items, index = 0, visit = { items, index }) {
     if (!lightbox || !items?.length) return;
-    (0, shared.trackOverlay)(lightbox, () => openLightbox(items, visit.index, visit), closeLightbox);
+    visit.items = items;
+    (0, shared.trackOverlay)(lightbox, () => openLightbox(visit.items, visit.index, visit), closeLightbox);
     lbVisit = visit;
     const sc = (0, shared.viewScroller)(shared.view);
     lbSavedScroll = sc ? { sc, top: sc.scrollTop } : null;
@@ -306,7 +308,11 @@ collieApp.register(function* (shared) {
     if (index < 0) return;
     lbItems = items;
     lbIdx = index;
+    if (lbVisit) lbVisit.items = items;
     renderLbNavigation();
+  }
+  function isLightboxOpen(items) {
+    return Boolean(lightbox?.open && lbItems === items);
   }
   async function closeLightbox() {
     if (!lightbox?.open || lightbox.hasAttribute("data-closing")) return;
