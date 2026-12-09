@@ -23,6 +23,7 @@ public enum SSEParserError: Error, Equatable, Sendable {
 /// Incremental line-based Server-Sent Events parser matching Hub `/api/events`.
 public struct SSEParser: Sendable {
     public static let maxEventLength = 4 * 1024 * 1024
+    private static let maxLineBufferLength = maxEventLength + 64
     public static let heartbeatHeader = "X-Collie-Heartbeat"
     public static let legacyIdleTimeoutSeconds: TimeInterval = 25
     private static let heartbeatMarginSeconds: TimeInterval = 5
@@ -30,6 +31,9 @@ public struct SSEParser: Sendable {
 
     private var currentType: String = ""
     private var currentData: String = ""
+    private var lineBuffer: [UInt8] = []
+    private var pendingCR: Bool = false
+    private var seenFirstLine: Bool = false
 
     public init() {}
 
@@ -42,6 +46,54 @@ public struct SSEParser: Sendable {
             return legacyIdleTimeoutSeconds
         }
         return min(seconds + heartbeatMarginSeconds, legacyIdleTimeoutSeconds)
+    }
+
+    /// Feeds one raw UTF-8 byte from an SSE stream, preserving empty-line frame delimiters across
+    /// `\n`, `\r\n`, and `\r`. Returns an event whenever a comment heartbeat or blank line completes one.
+    public mutating func feedByte(_ byte: UInt8) throws -> HubSSEEvent? {
+        if byte == 0x0D { // '\r'
+            pendingCR = true
+            return try flushLineBuffer()
+        }
+        if byte == 0x0A { // '\n'
+            if pendingCR {
+                pendingCR = false
+                return nil
+            }
+            return try flushLineBuffer()
+        }
+        pendingCR = false
+        if lineBuffer.count >= Self.maxLineBufferLength {
+            lineBuffer.removeAll(keepingCapacity: false)
+            currentType = ""
+            currentData = ""
+            throw SSEParserError.eventTooLarge
+        }
+        lineBuffer.append(byte)
+        return nil
+    }
+
+    /// Feeds a chunk of raw UTF-8 bytes from an SSE stream, returning all completed events in order.
+    public mutating func feedBytes<S: Sequence>(_ bytes: S) throws -> [HubSSEEvent] where S.Element == UInt8 {
+        var events: [HubSSEEvent] = []
+        for byte in bytes {
+            if let event = try feedByte(byte) {
+                events.append(event)
+            }
+        }
+        return events
+    }
+
+    private mutating func flushLineBuffer() throws -> HubSSEEvent? {
+        defer { lineBuffer.removeAll(keepingCapacity: true) }
+        var line = String(decoding: lineBuffer, as: UTF8.self)
+        if !seenFirstLine {
+            seenFirstLine = true
+            if line.hasPrefix("\u{FEFF}") {
+                line.removeFirst()
+            }
+        }
+        return try feedLine(line)
     }
 
     /// Feeds one UTF-8 line (without trailing `\r` or `\n`). Returns an event when a frame completes.

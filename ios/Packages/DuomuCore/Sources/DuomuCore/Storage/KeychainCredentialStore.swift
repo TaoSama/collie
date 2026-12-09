@@ -17,12 +17,41 @@ public enum KeychainError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+#if canImport(Security)
+protocol KeychainBackend: Sendable {
+    func copyMatching(_ query: [String: Any]) -> (status: OSStatus, item: AnyObject?)
+    func add(_ query: [String: Any]) -> OSStatus
+    @discardableResult
+    func delete(_ query: [String: Any]) -> OSStatus
+}
+
+struct SystemKeychainBackend: KeychainBackend {
+    func copyMatching(_ query: [String: Any]) -> (status: OSStatus, item: AnyObject?) {
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result)
+    }
+
+    func add(_ query: [String: Any]) -> OSStatus {
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    @discardableResult
+    func delete(_ query: [String: Any]) -> OSStatus {
+        SecItemDelete(query as CFDictionary)
+    }
+}
+#endif
+
 /// Hardware-backed iOS Keychain credential store (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
 /// Never enters iCloud / iTunes backups; optionally shares access with Widget/Live Activity extension via Access Group.
 public final class KeychainCredentialStore: @unchecked Sendable {
     private let service: String
     private let account: String
     private let accessGroup: String?
+    #if canImport(Security)
+    private let backend: KeychainBackend
+    #endif
 
     public init(
         service: String = "site.taoai.duomu.hub-credentials",
@@ -31,18 +60,43 @@ public final class KeychainCredentialStore: @unchecked Sendable {
     ) {
         self.service = service
         self.account = account
-        self.accessGroup = accessGroup
+        self.accessGroup = accessGroup.flatMap { $0.isEmpty ? nil : $0 }
+        #if canImport(Security)
+        self.backend = SystemKeychainBackend()
+        #endif
     }
+
+    #if canImport(Security)
+    init(
+        service: String = "site.taoai.duomu.hub-credentials",
+        account: String = "paired-hub",
+        accessGroup: String?,
+        backend: KeychainBackend
+    ) {
+        self.service = service
+        self.account = account
+        self.accessGroup = accessGroup.flatMap { $0.isEmpty ? nil : $0 }
+        self.backend = backend
+    }
+    #endif
 
     public func load() -> HubCredentials? {
         #if canImport(Security)
-        var query = baseQuery()
+        var query = baseQuery(includeAccessGroup: true)
         query[kSecReturnData as String] = kCFBooleanTrue
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        var response = backend.copyMatching(query)
+        if accessGroup != nil,
+           response.status == errSecMissingEntitlement || response.status == errSecItemNotFound {
+            // Fallback when running without the requested Keychain Sharing entitlement (e.g. unsigned
+            // simulator builds) or when migrating credentials saved without an explicit access group.
+            var fallbackQuery = baseQuery(includeAccessGroup: false)
+            fallbackQuery[kSecReturnData as String] = kCFBooleanTrue
+            fallbackQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+            response = backend.copyMatching(fallbackQuery)
+        }
+        guard response.status == errSecSuccess, let data = response.item as? Data else {
             return nil
         }
         return try? JSONDecoder().decode(HubCredentials.self, from: data)
@@ -56,18 +110,13 @@ public final class KeychainCredentialStore: @unchecked Sendable {
         guard let data = try? JSONEncoder().encode(credentials) else {
             throw KeychainError.encodingFailed
         }
-        var query = baseQuery()
-        SecItemDelete(query as CFDictionary)
+        backend.delete(baseQuery(includeAccessGroup: true))
 
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-
-        var status = SecItemAdd(query as CFDictionary, nil)
+        var status = backend.add(addQuery(data: data, includeAccessGroup: true))
         if status == errSecMissingEntitlement, accessGroup != nil {
             // Fallback when running in unsigned simulator builds without Keychain Sharing entitlement.
-            query.removeValue(forKey: kSecAttrAccessGroup as String)
-            SecItemDelete(query as CFDictionary)
-            status = SecItemAdd(query as CFDictionary, nil)
+            backend.delete(baseQuery(includeAccessGroup: false))
+            status = backend.add(addQuery(data: data, includeAccessGroup: false))
         }
         guard status == errSecSuccess else {
             throw KeychainError.unexpectedStatus(status)
@@ -77,25 +126,30 @@ public final class KeychainCredentialStore: @unchecked Sendable {
 
     public func clear() {
         #if canImport(Security)
-        var query = baseQuery()
-        SecItemDelete(query as CFDictionary)
+        backend.delete(baseQuery(includeAccessGroup: true))
         if accessGroup != nil {
-            query.removeValue(forKey: kSecAttrAccessGroup as String)
-            SecItemDelete(query as CFDictionary)
+            backend.delete(baseQuery(includeAccessGroup: false))
         }
         #endif
     }
 
     #if canImport(Security)
-    private func baseQuery() -> [String: Any] {
+    private func baseQuery(includeAccessGroup: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        if let accessGroup, !accessGroup.isEmpty {
+        if includeAccessGroup, let accessGroup, !accessGroup.isEmpty {
             query[kSecAttrAccessGroup as String] = accessGroup
         }
+        return query
+    }
+
+    private func addQuery(data: Data, includeAccessGroup: Bool) -> [String: Any] {
+        var query = baseQuery(includeAccessGroup: includeAccessGroup)
+        query[kSecValueData as String] = data
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return query
     }
     #endif

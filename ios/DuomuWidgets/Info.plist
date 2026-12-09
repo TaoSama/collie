@@ -26,6 +26,8 @@
 	<string>$(DUOMU_KEYCHAIN_GROUP)</string>
 	<key>DuomuMainBundleID</key>
 	<string>$(DUOMU_BUNDLE_ID)</string>
+	<key>DuomuTeamID</key>
+	<string>$(DEVELOPMENT_TEAM)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

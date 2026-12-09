@@ -43,6 +43,8 @@
 	<string>$(DUOMU_KEYCHAIN_GROUP)</string>
 	<key>DuomuMainBundleID</key>
 	<string>$(DUOMU_BUNDLE_ID)</string>
+	<key>DuomuTeamID</key>
+	<string>$(DEVELOPMENT_TEAM)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>

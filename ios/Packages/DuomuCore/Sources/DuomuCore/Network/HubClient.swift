@@ -81,13 +81,13 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
     private let streamSession: URLSession
 
     public init(configuration: URLSessionConfiguration? = nil) {
-        let restConfig = configuration ?? URLSessionConfiguration.ephemeral
+        let restConfig = (configuration?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
         restConfig.timeoutIntervalForRequest = 20
         restConfig.timeoutIntervalForResource = 30
         restConfig.waitsForConnectivity = false
         self.restSession = URLSession(configuration: restConfig, delegate: redirectDelegate, delegateQueue: nil)
 
-        let streamConfig = URLSessionConfiguration.ephemeral
+        let streamConfig = (configuration?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
         streamConfig.timeoutIntervalForRequest = SSEParser.legacyIdleTimeoutSeconds
         streamConfig.timeoutIntervalForResource = 0
         streamConfig.waitsForConnectivity = false
@@ -332,9 +332,11 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
                     }
 
                     var parser = SSEParser()
-                    for try await line in bytes.lines {
+                    // Read raw bytes instead of `bytes.lines`: Foundation's AsyncLineSequence skips empty lines,
+                    // which are the SSE frame delimiters required to dispatch events.
+                    for try await byte in bytes {
                         if Task.isCancelled { break }
-                        if let event = try parser.feedLine(line) {
+                        if let event = try parser.feedByte(byte) {
                             continuation.yield(event)
                         }
                     }

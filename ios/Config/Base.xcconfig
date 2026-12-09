@@ -5,6 +5,8 @@
 DUOMU_BUNDLE_ID = site.taoai.duomu
 DUOMU_WIDGETS_BUNDLE_ID = $(DUOMU_BUNDLE_ID).widgets
 DUOMU_APP_GROUP_ID = group.$(DUOMU_BUNDLE_ID)
+// $(AppIdentifierPrefix) expands during entitlements processing; Info.plist pairs
+// DuomuKeychainGroup with DuomuTeamID ($(DEVELOPMENT_TEAM)) at runtime.
 DUOMU_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(DUOMU_BUNDLE_ID)
 
 DEVELOPMENT_TEAM =
