@@ -105,6 +105,22 @@ test("topic chips show color dots and no permanent 全部 pill; the expanded lis
   assert.match(T.topicsTabHTML(new Map(), {}, esc), /tp-empty[^>]*>还没有话题/);
 });
 
+test("waiting timer topics stay active without rendering zero timestamps", () => {
+  const topics = T.buildTopics([
+    { name: "等待发布", color: 2, state: "doing", count: 1, has_waiting_timer: true, waiting_timer_next_run: "2026-12-10T01:30:00Z" },
+    { name: "零值时间", color: 3, state: "doing", count: 1, has_waiting_timer: true, waiting_timer_next_run: "0001-01-01T00:00:00Z" },
+    { name: "非法时间", color: 4, state: "doing", count: 1, has_waiting_timer: true, waiting_timer_next_run: "not-a-time" },
+  ], []);
+  assert.equal(T.activeTopics(topics).length, 3);
+  assert.equal(topics.get("等待发布").waiting_timer_next_run, "2026-12-10T01:30:00Z");
+  assert.equal(topics.get("零值时间").waiting_timer_next_run, "");
+  assert.equal(topics.get("非法时间").waiting_timer_next_run, "");
+  const html = T.topicsTabHTML(topics, { formatTime: () => "明天 09:30" }, esc);
+  assert.match(html, /data-ptx-filter="等待发布"[\s\S]*?pt-wait-time[^>]*datetime="2026-12-10T01:30:00Z"[^>]*title="下次唤醒 明天 09:30"/);
+  assert.equal((html.match(/pt-wait-time/g) || []).length, 1);
+  assert.doesNotMatch(html, /0001-01-01|not-a-time/);
+});
+
 function settingsFixture() {
   let module;
   vm.runInNewContext(readWeb("app-automation-views.js"), {

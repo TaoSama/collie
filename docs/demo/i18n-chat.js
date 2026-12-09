@@ -352,6 +352,7 @@
     "topic.st.pending": ["待拍板", "Needs decision"],
     "topic.st.doing": ["进行中", "In progress"],
     "topic.st.done": ["已完成", "Done"],
+    "topic.nextWake": ["下次唤醒 {time}", "Next wake {time}"],
     "topic.cue.done": ["已完成", "Done"],
     "topic.cue.doing": ["推进中", "Active"],
     "topic.cue.ready": ["条件已就绪", "Ready"],

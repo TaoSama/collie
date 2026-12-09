@@ -147,6 +147,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		Text     string       `json:"text"`
 		Thread   string       `json:"thread"`
 		Target   string       `json:"target"`
+		Topic    string       `json:"topic"`
 		Owner    string       `json:"owner"`
 		Timezone string       `json:"timezone"`
 		TZOffset *int         `json:"tz_offset"`
@@ -184,7 +185,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		}
 		wakeOn, wakeRe = &norm, re
 	}
-	out, err := s.sup.addTimerDurable(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe)
+	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return

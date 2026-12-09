@@ -449,6 +449,7 @@ func cliTimer(args []string) error {
 		fs := flag.NewFlagSet("timer add", flag.ExitOnError)
 		thread := fs.String("thread", mainThread, "thread the timer fires into")
 		to := fs.String("to", "", "worker to wake (default: router)")
+		topic := fs.String("topic", "", "topic kept active until a one-shot timer fires")
 		wakeOn := fs.String("wake-on", "", "wake early on matching external reply (ext:<ext>:<chat>[#<topic>], <ext>:<chat>, or channel)")
 		var wakeChats flagList
 		fs.Var(&wakeChats, "wake-chat", "chat id/conv id for --wake-on (repeatable)")
@@ -465,13 +466,16 @@ func cliTimer(args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] [--wake-on TARGET] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
+			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] [--topic TITLE] [--wake-on TARGET] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
 		}
 		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 		if err != nil {
 			return err
 		}
 		body := map[string]any{"spec": fs.Arg(0), "text": t, "thread": *thread, "target": *to, "owner": by()}
+		if tp := cleanTopic(*topic); tp != "" {
+			body["topic"] = tp
+		}
 		hasWake := strings.TrimSpace(*wakeOn) != "" || len(wakeChats) > 0 || strings.TrimSpace(*wakeTopic) != "" ||
 			strings.TrimSpace(*wakeScope) != "" || len(wakeFrom) > 0 || len(wakeKeywords) > 0 ||
 			strings.TrimSpace(*wakeRegex) != "" || *wakeAtMe

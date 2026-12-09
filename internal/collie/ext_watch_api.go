@@ -20,6 +20,7 @@ const watchPaneHeader = "X-Collie-Pane"
 //   - Paired machine ONLY when X-Collie-Pane resolves to the live Router pane
 //     on the Router's assigned machine and the Router is NOT handling an
 //     external/restricted turn.
+//
 // Any other paired machine or worker receives 403 Forbidden; unauthenticated
 // callers receive 401 Unauthorized.
 func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
@@ -595,6 +596,10 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 
 // addTimerDurable persists a timer atomically to SQLite and appends it to sp.st.Timers.
 func (sp *Super) addTimerDurable(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp) (*Timer, error) {
+	return sp.addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID, next, wakeOn, wakeRe, "")
+}
+
+func (sp *Super) addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp, topic string) (*Timer, error) {
 	now := sp.now()
 	if thread == "" {
 		thread = mainThread
@@ -607,6 +612,7 @@ func (sp *Super) addTimerDurable(spec, thread, target, text, owner, zoneID strin
 		Spec:      spec,
 		Thread:    thread,
 		Target:    target,
+		Topic:     cleanTopic(topic),
 		Text:      text,
 		NextRun:   next,
 		Enabled:   true,
