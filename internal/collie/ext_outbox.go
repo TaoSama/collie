@@ -204,6 +204,13 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 		ri = resolveRun()
 	}
 	imageOnly := conv.Ext == larkxID && len(files) > 0 && strings.TrimSpace(text) == ""
+	var feedbackItems []duomuFeedback
+	var malformedFeedback []string
+	if conv.Ext == larkBotID {
+		// Structured feedback blocks are host-side material: strip them
+		// before the reply reaches the chat or the inbox history.
+		text, feedbackItems, malformedFeedback = extractDuomuFeedback(text)
+	}
 	if text = strings.TrimSpace(text); text == "" && !imageOnly {
 		text = "（这一轮没有文字回复）"
 	}
@@ -339,6 +346,9 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	// The chat's last line is now Collie's answer: the app keeps the echo of
 	// our own send from Collie, so nothing else would move the preview on.
 	h.store.noteLatest(convID, o.At, inboxPreview(text, aiSender, false))
+	if len(feedbackItems) > 0 || len(malformedFeedback) > 0 {
+		h.deliverDuomuFeedback(conv, trig, feedbackItems, malformedFeedback)
+	}
 	if r := h.run(conv.Ext); r != nil {
 		go h.trySend(r, o)
 	}
