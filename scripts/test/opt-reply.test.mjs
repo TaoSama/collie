@@ -160,6 +160,8 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
     viewScroller: () => ({ scrollTop: 0, scrollHeight: 100, clientHeight: 100 }),
     superAtBottom: () => true,
     rememberSuperJumpBack() {},
+    collieAnchorGuard: { arm() {}, disarm() {} },
+    superRead: { skippedUnread: null, waterline: () => ({ firstUnread: "", unread: 0 }) },
     jumpSeq: 0,
     flashEntry: { id: "", until: 0 },
     activeCollieRestore: null,

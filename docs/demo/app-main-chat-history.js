@@ -333,11 +333,19 @@ collieApp.register(function* (shared) {
   }
   // Progressive read: rows scrolled past the top edge advance the single local
   // cursor one entry at a time; reaching the bottom still marks everything read.
+  // Intermediate advances are debounced to avoid a read POST and full redraw on
+  // every scroll frame, while reaching the bottom commits immediately.
+  const SCROLL_READ_DEBOUNCE_MS = 250;
+  let scrollReadTimer = 0;
   function advanceReadByScroll(sc = (0, shared.viewScroller)("collie")) {
     if (shared.view !== "collie" || document.hidden || shared.readingHistory ||
         shared.chatSelectionActive() || shared.entryScrolling || !sc?.clientHeight) return;
     if (shared.superRead.skippedUnread) return;
-    if (superAtBottom(sc)) { markSuperRead(); return; }
+    if (superAtBottom(sc)) {
+      if (scrollReadTimer) { clearTimeout(scrollReadTimer); scrollReadTimer = 0; }
+      markSuperRead();
+      return;
+    }
     const box = (0, shared.$)("#super-thread");
     const cutoff = sc.getBoundingClientRect().top + 24;
     let pick = null;
@@ -345,7 +353,13 @@ collieApp.register(function* (shared) {
       if (row.getBoundingClientRect().bottom <= cutoff) pick = row;
       else break;
     }
-    if (pick && shared.superRead.advanceTo(pick.dataset.id)) saveSuperRead();
+    if (!pick || !shared.superRead.advanceTo(pick.dataset.id)) return;
+    (0, shared.updateSuperJump)();
+    if (scrollReadTimer) clearTimeout(scrollReadTimer);
+    scrollReadTimer = setTimeout(() => {
+      scrollReadTimer = 0;
+      saveSuperRead();
+    }, SCROLL_READ_DEBOUNCE_MS);
   }
   // The held "back to unread" anchor is considered reached once it enters the
   // upper part of the viewport, so a manual scroll releases the held unread.
@@ -421,6 +435,8 @@ collieApp.register(function* (shared) {
     cancelAnimationFrame(shared.superScrollRAF);
     (0, shared.markProgrammaticScroll)();
     sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    // Re-entering the chat at the saved boundary supersedes any held unread.
+    shared.superRead.clearSkipped();
     markSuperRead();
     updateSuperJump();
     shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));

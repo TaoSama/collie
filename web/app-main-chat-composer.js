@@ -79,6 +79,9 @@ collieApp.register(function* (shared) {
       const sc = (0, shared.viewScroller)("collie");
       const offBottom = !(0, shared.superAtBottom)(sc);
       if (offBottom) (0, shared.rememberSuperJumpBack)(sc);
+      // A send starts a new scroll generation: any anchor guard from a previous
+      // jump must release immediately, or late layout would yank the view back.
+      shared.collieAnchorGuard?.disarm();
       // Sending while unread rows stay above the fold: scroll down to confirm
       // delivery but keep the waterline, with a jump back to the first unread.
       if (offBottom && !shared.superRead.skippedUnread) {

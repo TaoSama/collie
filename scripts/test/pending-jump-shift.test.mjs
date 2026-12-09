@@ -89,6 +89,7 @@ function makeJumpEnv({ scTop = 68, clientHeight = 600, totalHeight = 3600, targe
     superRead: { unread: 0, waterline: () => ({ firstUnread: "", unread: 0 }) },
     chatEntries: () => [],
     drawn: { allEntries: [] },
+    collieAnchorGuard: { arm() {}, disarm() {} },
     sup: { entries: [{ id: "e125" }], quiet_chat: false },
     runs: { folded: new Set(), member: new Map() },
     runOpen: null,
@@ -459,6 +460,9 @@ test("manual scroll, super-jump, and sendSuper automatically release jumpPin", a
     flashEntry: { id: "e125", until: Date.now() + 1500 },
     pendingSays: [], activeCollieRestore: null, targetNow: () => ({}), target: null, modelNow: () => ({}),
     renderSide() {}, renderSuper() {}, markSuperRead() {},
+    collieAnchorGuard: { arm() {}, disarm() {} },
+    superRead: { skippedUnread: null, waterline: () => ({ firstUnread: "", unread: 0 }) },
+    chatEntries: () => [],
     api: async () => ({ entry: "e126" }), crypto: globalThis.crypto, AbortSignal,
   };
   const sendSuper = vm.runInNewContext(`

@@ -198,6 +198,13 @@ collieApp.register(function* (shared) {
     }
     return "";
   }
+  function lastTalkId(entries) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.id && !e.removed && (e.role === "user" || e.role === "collie")) return e.id;
+    }
+    return "";
+  }
   // A freshly arrived reply taller than the viewport stops at its start instead
   // of snapping to its end, so the reader does not lose the opening lines.
   function revealNewCollieTop(sc, box, newTailId) {
@@ -222,6 +229,7 @@ collieApp.register(function* (shared) {
     }
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
+    const wasReadingHistory = shared.readingHistory;
     if (forceBottom) (0, shared.leaveHistory)();
     const restore = opts?.restore || null;
     const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
@@ -234,12 +242,15 @@ collieApp.register(function* (shared) {
     const atBottom = forceBottom || (holdRestore ? !!holdRestore.atBottom :
       !opts?.preserve && !shared.readingHistory && !shared.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX);
     const jumping = shared.flashEntry.until > Date.now();
-    // A freshly arrived reply taller than the viewport reveals its start even
-    // while the reader is following the bottom; explicit latest-jumps carry no
-    // new tail id, so they keep the normal bottom snap.
-    const revealTailId = atBottom && !jumping
-      && tailCollieId(allEntries) !== tailCollieId(shared.drawn.allEntries)
-      ? tailCollieId(allEntries) : "";
+    // Only a genuinely new tail collie message on an already-live, caught-up
+    // view reveals its start. Cold loads (empty drawn set), history-window
+    // sends and explicit bottom jumps keep the normal bottom snap instead.
+    const prevTail = tailCollieId(shared.drawn.allEntries);
+    const nextTail = tailCollieId(allEntries);
+    const wasLive = shared.drawn.allEntries.length > 0 && !wasReadingHistory;
+    const revealTailId = atBottom && !jumping && wasLive && (!forceBottom || !!opts?.background)
+      && lastTalkId(allEntries) === nextTail && nextTail && nextTail !== prevTail
+      ? nextTail : "";
     const prevScTop = scroller.getBoundingClientRect().top;
     const rawPin = shared.jumpPinned && shared.jumpPinId && scroller.clientHeight > 0 ? (0, shared.$)("#super-thread")?.querySelector((0, shared.chatEntrySelector)(shared.jumpPinId)) : null;
     const pinEl = rawPin && !rawPin.classList?.contains("pt-hide") ? rawPin : null;
@@ -347,6 +358,7 @@ collieApp.register(function* (shared) {
         // Keep both sides of the waterline reachable when a reply run is folded.
         shared.runs.folded.delete(read.id);
         shared.runs.folded.delete(read.first_unread);
+        shared.runs.folded.delete(water.firstUnread);
       }
       if (holdRestore?.anchorId) shared.runs.folded.delete(holdRestore.anchorId);
       if (shared.superJumpBack?.anchorId) shared.runs.folded.delete(shared.superJumpBack.anchorId);
@@ -563,7 +575,10 @@ collieApp.register(function* (shared) {
       if (now >= userScrollUntil) return;
       if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) (0, shared.prefetchOlder)();
       if (shared.superRead.skippedUnread) {
-        if ((0, shared.reachedSkippedAnchor)(sc)) shared.superRead.clearSkipped();
+        if ((0, shared.reachedSkippedAnchor)(sc)) {
+          shared.superRead.clearSkipped();
+          (0, shared.updateSuperJump)();
+        }
         return;
       }
       (0, shared.advanceReadByScroll)(sc);
@@ -581,6 +596,9 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#super-jump")?.addEventListener("click", async () => {
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
       if (!sc || shared.superJumping) return;
+      // A jump starts a new scroll generation; release any guard from an
+      // earlier jump before navigating away.
+      shared.collieAnchorGuard?.disarm();
       const backTop = (0, shared.superJumpBackTop)(sc);
       const stage = (0, shared.superJumpStage)(sc, backTop);
       const seq = ++shared.jumpSeq, placement = ++shared.readPlacement;
@@ -596,10 +614,12 @@ collieApp.register(function* (shared) {
           const id = stage === "unread-return"
             ? (held?.unreadFirstId || shared.superRead.read.first_unread)
             : shared.superRead.read.first_unread;
-          if (stage === "unread-return") shared.superRead.clearSkipped();
           await (0, shared.loadSuperReadAnchor)(id, current);
           const divider = (0, shared.$)("#super-unread-separator");
           if (divider && current() && (!shared.olderFailedBefore || (0, shared.superMessage)(id))) {
+            // Clear the held waterline only once the jump actually lands, so a
+            // failed or interrupted history load keeps the protected anchor.
+            if (stage === "unread-return") shared.superRead.clearSkipped();
             shared.superRead.jump();
             const top = sc.scrollTop + divider.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16;
             (0, shared.markProgrammaticScroll)();

@@ -59,28 +59,81 @@ test("waterline counts remaining unread from the local cursor and advances one r
   assert.deepEqual(plain(r.waterline(entries)), { firstUnread: "", unread: 0 });
 });
 
-test("waterline falls back to the server snapshot when the local window lacks the rows", () => {
+test("waterline only counts locally when the window covers the full unread range", () => {
   const ctx = baseCtx();
   const r = runUnread(ctx, `
     const r = window.collieChatUnread.create();
     r.receive({ id: "e10", first_unread: "e11", latest: "e40", unread: 12 });
     r.advanceTo("e12"); r;
   `);
-  // Visible tail rows are counted precisely from the local window.
+  // A complete window spanning the cursor and the latest entry counts precisely.
+  assert.deepEqual(plain(r.waterline([talk("e12"), talk("e13"), talk("e38"), talk("e39"), talk("e40")])),
+    { firstUnread: "e13", unread: 4 });
+  // A truncated tail window (no row at/below the cursor) must not undercount.
   assert.deepEqual(plain(r.waterline([talk("e38"), talk("e39"), talk("e40")])),
-    { firstUnread: "e38", unread: 3 });
+    { firstUnread: "e11", unread: 12 });
+  // A history slice that never reaches the latest entry also falls back.
+  assert.deepEqual(plain(r.waterline([talk("e12"), talk("e13"), talk("e14")])),
+    { firstUnread: "e11", unread: 12 });
   // An empty window cannot recompute, so the server snapshot stays authoritative.
   assert.deepEqual(plain(r.waterline([])), { firstUnread: "e11", unread: 12 });
+
+  // r1 regression: a truncated live window holding only the newest 80 of 120
+  // unread rows must not undercount to 80 or move the first unread to e51.
+  const truncated = runUnread(baseCtx(), `
+    const t = window.collieChatUnread.create();
+    t.receive({ id: "e10", first_unread: "e11", latest: "e130", unread: 120 });
+    t.advanceTo("e10"); t;
+  `);
+  const tail80 = Array.from({ length: 80 }, (_, i) => talk("e" + (51 + i)));
+  assert.deepEqual(plain(truncated.waterline(tail80)), { firstUnread: "e11", unread: 120 });
+  // A history slice (e1..e20) while latest is e100 also keeps the snapshot.
+  const historySlice = Array.from({ length: 20 }, (_, i) => talk("e" + (1 + i)));
+  const sliced = runUnread(baseCtx(), `
+    const h = window.collieChatUnread.create();
+    h.receive({ id: "e10", first_unread: "e11", latest: "e100", unread: 90 });
+    h.advanceTo("e12"); h;
+  `);
+  assert.deepEqual(plain(sliced.waterline(historySlice)), { firstUnread: "e11", unread: 90 });
+
+  // Before any local advance past the server cursor, scrolling over an
+  // already-read row is rejected and the snapshot stays authoritative.
+  const fresh = runUnread(baseCtx(), `
+    const q = window.collieChatUnread.create();
+    q.receive({ id: "e20", first_unread: "e21", latest: "e40", unread: 20 });
+    q;
+  `);
+  assert.equal(fresh.advanceTo("e19"), false);
+  assert.deepEqual(plain(fresh.waterline([talk("e19"), talk("e20"), talk("e21"), talk("e40")])),
+    { firstUnread: "e21", unread: 20 });
 
   // A fresh snapshot with zero unread must never count the whole rendered
   // window as unread just because the local cursor has not advanced yet.
   const caught = runUnread(baseCtx(), `
-    const q = window.collieChatUnread.create();
-    q.receive({ id: "e40", first_unread: "", latest: "e40", unread: 0 });
-    q;
+    const c = window.collieChatUnread.create();
+    c.receive({ id: "e40", first_unread: "", latest: "e40", unread: 0 });
+    c;
   `);
   assert.deepEqual(plain(caught.waterline([talk("e38"), talk("e39", "user"), talk("e40")])),
     { firstUnread: "", unread: 0 });
+});
+
+test("a server cursor advanced in another tab lifts the local cursor floor", () => {
+  const ctx = baseCtx();
+  const r = runUnread(ctx, `
+    const r = window.collieChatUnread.create();
+    r.receive({ id: "e10", first_unread: "e11", latest: "e20", unread: 10 });
+    r.advanceTo("e12");
+    r;
+  `);
+  // Another tab persists e15; the stale local cursor e12 must be lifted.
+  r.receive({ id: "e15", first_unread: "e16", latest: "e20", unread: 5 });
+  // The window now covers e15..e20, so five unread rows remain.
+  assert.deepEqual(plain(r.waterline([talk("e15"), talk("e16"), talk("e17"), talk("e18"), talk("e19"), talk("e20")])),
+    { firstUnread: "e16", unread: 5 });
+  // Advancing to a row at or below the new server cursor is rejected.
+  assert.equal(r.advanceTo("e14"), false);
+  assert.equal(r.advanceTo("e15"), false);
 });
 
 test("held skipped unread blocks seeLatest, drives unread-return, and releases on reach or zero unread", () => {
@@ -195,7 +248,7 @@ test("a tall new reply stops at its start; a short one keeps bottom snapping", (
   assert.equal(hidden(hiddenSc, makeBox(520, 900), "e50"), false);
 });
 
-test("progressive read advances the cursor past scrolled rows and respects guards", () => {
+test("progressive read advances the cursor past scrolled rows and respects guards", async () => {
   const calls = [];
   const rows = [
     { dataset: { id: "e11" }, getBoundingClientRect: () => ({ bottom: -40 }) },
@@ -217,6 +270,8 @@ test("progressive read advances the cursor past scrolled rows and respects guard
     superAtBottom: () => false,
     markSuperRead() { calls.push("bottom"); },
     saveSuperRead() { calls.push("save"); },
+    updateSuperJump() { calls.push("jump"); },
+    setTimeout, clearTimeout,
     ...over,
   });
   const code = `(function () {
@@ -227,8 +282,11 @@ test("progressive read advances the cursor past scrolled rows and respects guard
   const locals = makeLocals();
   const advance = vm.runInContext(code, baseCtx({ ...locals, performance, CSS: { escape: String } }));
   advance(sc);
+  // The local cursor moves immediately; persistence is debounced.
   assert.equal(locals.superRead.pending, "e12"); // last row fully above the 24px cutoff
-  assert.deepEqual(calls, ["save"]);
+  assert.deepEqual(calls, ["jump"]);
+  await new Promise((resolve) => setTimeout(resolve, 280));
+  assert.deepEqual(calls, ["jump", "save"]);
 
   // Text selection suppresses every automatic read advance.
   const guarded = makeLocals({ chatSelectionActive: () => true });
@@ -242,6 +300,14 @@ test("progressive read advances the cursor past scrolled rows and respects guard
   const hAdvance = vm.runInContext(code, baseCtx({ ...held, performance, CSS: { escape: String } }));
   hAdvance(sc);
   assert.equal(held.superRead.pending, "");
+
+  // Already-read rows below the server cursor can never advance the cursor.
+  const floor = makeLocals();
+  const floorRows = [{ dataset: { id: "e9" }, getBoundingClientRect: () => ({ bottom: 10 }) }];
+  floor.$ = () => ({ querySelectorAll: () => floorRows });
+  const fAdvance = vm.runInContext(code, baseCtx({ ...floor, performance, CSS: { escape: String } }));
+  fAdvance(sc);
+  assert.equal(floor.superRead.pending, "");
 });
 
 test("anchor guard re-pins on late resize, then releases on manual scroll or selection", async () => {
@@ -255,6 +321,7 @@ test("anchor guard re-pins on late resize, then releases on manual scroll or sel
     viewScroller: () => sc,
     $: () => ({}),
     programmaticScrollUntil: 0,
+    jumpSeq: 0, readPlacement: 0, entryScrolling: false, superJumping: null,
     chatSelectionActive: () => false,
     collieAnchorElement: () => ({}),
     applyCollieAnchor() { pinned.count++; sc.scrollTop = 312; },
@@ -278,17 +345,37 @@ test("anchor guard re-pins on late resize, then releases on manual scroll or sel
   resizeCb();
   assert.equal(pinned.count, 1);
 
+  // Consecutive resizes inside the old 90ms programmatic window still re-pin:
+  // the guard keys on scroll generation, not a programmatic-scroll timestamp.
+  shared.programmaticScrollUntil = performance.now() + 5000;
+  resizeCb();
+  assert.equal(pinned.count, 2);
+  shared.programmaticScrollUntil = 0;
+
+  // A new scroll generation (send, another jump) releases the guard at once.
+  shared.readPlacement++;
+  resizeCb();
+  assert.equal(guard.active, false);
+  assert.equal(pinned.count, 2);
+
+  // Re-arm and verify an in-flight jump animation pauses compensation.
+  guard.arm(anchor);
+  shared.superJumping = { stage: "bottom" };
+  resizeCb();
+  assert.equal(pinned.count, 2);
+  shared.superJumping = null;
+
   // While the user selects text, resize events must not move the scroll.
   shared.chatSelectionActive = () => true;
   resizeCb();
-  assert.equal(pinned.count, 1);
+  assert.equal(pinned.count, 2);
   shared.chatSelectionActive = () => false;
 
   // A wheel inside the conversation hands control back immediately.
   docListeners.get("wheel")({ target: sc });
   assert.equal(guard.active, false);
   resizeCb?.();
-  assert.equal(pinned.count, 1);
+  assert.equal(pinned.count, 2);
 
   // Re-arm: the guard also expires on its own after the stabilization window.
   guard.arm(anchor);
@@ -315,6 +402,7 @@ test("sending while off-bottom with unread holds the waterline instead of cleari
     rememberSuperJumpBack() {},
     jumpSeq: 0, readPlacement: 0, flashEntry: { id: "", until: 0 },
     pendingSays: [], activeCollieRestore: null,
+    collieAnchorGuard: { arm() {}, disarm() {} },
     superRead,
     chatEntries: () => [talk("e11", "user"), talk("e12"), talk("e13", "user"), talk("e14")],
     renderSide() {}, renderSuper() {},

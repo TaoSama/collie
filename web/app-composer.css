@@ -26,6 +26,7 @@
 .super-jump.points-up > svg { transform: rotate(180deg); }
 #super-jump-label { display: none; font: var(--fw-medium) var(--fs-small)/1 var(--sans); white-space: nowrap; }
 .super-jump[data-stage="unread-return"] {
+  display: inline-flex; align-items: center; justify-content: center;
   width: auto; padding: 0 14px; border-radius: 999px; gap: 7px;
   color: var(--info);
 }

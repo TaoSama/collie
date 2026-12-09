@@ -14,29 +14,37 @@
   function create() {
     let read = null, jumped = false, seen = "", skipped = null;
     const unread = () => atOrAfter(seen, read?.latest) ? 0 : read?.unread || 0;
-    // Precise waterline from the rendered entries. Falls back to the server
-    // snapshot when the local window does not cover the read boundary.
+    // Precise waterline from the rendered entries. The server snapshot stays
+    // authoritative until the local cursor has genuinely advanced past it, and
+    // a window that does not cover the whole remaining unread range can never
+    // be counted locally (truncated tail window, history slice).
     function waterline(entries) {
       if (!read) return { firstUnread: "", unread: 0 };
       if (atOrAfter(seen, read.latest)) return { firstUnread: "", unread: 0 };
-      // The server snapshot is authoritative for "all caught up".
       if (!read.unread) return { firstUnread: "", unread: 0 };
-      // Without a local cursor the whole window must not be counted as unread.
-      if (!seen) return { firstUnread: read.first_unread, unread: read.unread || 0 };
+      const seenN = number(seen), readIdN = number(read.id), latestN = number(read.latest);
+      // No local advance past the server cursor yet: the snapshot is the only
+      // valid waterline, and a row at or below it must never count as unread.
+      if (seenN <= readIdN) return { firstUnread: read.first_unread, unread: read.unread || 0 };
       if (!Array.isArray(entries) || !entries.length) {
         return { firstUnread: read.first_unread, unread: read.unread || 0 };
       }
-      const seenN = number(seen), latestN = number(read.latest);
-      let count = 0, first = "";
+      // Local counting needs a window covering both edges of the remaining
+      // range: a talk row at/below the cursor and one reaching the latest id.
+      let coversSeen = false, coversLatest = false, count = 0, first = "";
       for (const e of entries) {
         if (!isTalk(e) || !e.id) continue;
         const n = number(e.id);
+        if (n <= seenN) coversSeen = true;
+        if (n >= latestN) coversLatest = true;
         if (n > seenN && n <= latestN) {
           first ||= e.id;
           count++;
         }
       }
-      if (!first) return { firstUnread: read.first_unread, unread: read.unread || 0 };
+      if (!coversSeen || !coversLatest) {
+        return { firstUnread: read.first_unread, unread: read.unread || 0 };
+      }
       return { firstUnread: first, unread: count };
     }
     return {
@@ -46,6 +54,9 @@
             next.first_unread === read.first_unread && next.unread === read.unread) return false;
         if (next.first_unread !== read?.first_unread) jumped = false;
         read = next;
+        // Another tab may have advanced the server cursor; the local cursor can
+        // never sit below it, or already-read rows would count as unread again.
+        if (next.id && !atOrAfter(seen, next.id)) seen = next.id;
         if (!next.unread || atOrAfter(seen, next.latest)) skipped = null;
         return true;
       },
@@ -55,7 +66,10 @@
       // Move the local cursor to an intermediate entry the user scrolled past.
       advanceTo(id) {
         const n = number(id);
-        if (!n || !read || n <= number(seen) || n > number(read.latest)) return false;
+        if (!n || !read) return false;
+        // The server cursor is a hard floor: scrolling over an already-read row
+        // must never write it into the local cursor and inflate the unread count.
+        if (n <= Math.max(number(seen), number(read.id)) || n > number(read.latest)) return false;
         seen = id;
         if (atOrAfter(seen, read.latest)) skipped = null;
         return true;

@@ -7,8 +7,13 @@ collieApp.register(function* (shared) {
   // After a jump into history, late images, diagrams or the soft keyboard can
   // change content height within the first moments. The guard re-pins the jump
   // anchor for a short window, and lets go the instant the user takes over.
+  //
+  // Ownership is tracked by scroll generation (jumpSeq/readPlacement), not a
+  // programmatic-scroll timestamp: a resize inside the first 90ms must still be
+  // compensated, and any new navigation (send, another jump, manual scroll)
+  // bumps a generation and releases the old anchor immediately.
   const GUARD_MS = 2000;
-  let armed = null; // { seq, until, anchor }
+  let armed = null; // { seq, until, anchor, jumpSeq, readPlacement }
   let guardTimer = 0;
   let observer = null;
   let viewportHandler = null;
@@ -30,10 +35,16 @@ collieApp.register(function* (shared) {
   }
 
   function stabilize(my) {
-    if (!armed || armed.seq !== my || shared.view !== "collie") { disarm(); return; }
-    if (performance.now() > armed.until) { disarm(); return; }
+    if (!armed || armed.seq !== my) return;
+    if (shared.view !== "collie" || performance.now() > armed.until) { disarm(); return; }
+    // A new scroll generation means the user navigated away from this jump.
+    if (shared.jumpSeq !== armed.jumpSeq || shared.readPlacement !== armed.readPlacement) {
+      disarm();
+      return;
+    }
+    // Never fight an in-flight programmatic jump animation or text selection.
+    if (shared.entryScrolling || shared.superJumping) return;
     if (shared.chatSelectionActive?.()) return;
-    if (performance.now() < shared.programmaticScrollUntil) return;
     const sc = scroller();
     if (!sc || !sc.clientHeight) return;
     if (!shared.collieAnchorElement(armed.anchor)) return;
@@ -48,7 +59,13 @@ collieApp.register(function* (shared) {
       if (!sc || !b || !anchor?.anchorId || shared.view !== "collie") return;
       disarm();
       const my = ++seq;
-      armed = { seq: my, until: performance.now() + GUARD_MS, anchor: { ...anchor } };
+      armed = {
+        seq: my,
+        until: performance.now() + GUARD_MS,
+        anchor: { ...anchor },
+        jumpSeq: shared.jumpSeq,
+        readPlacement: shared.readPlacement,
+      };
       guardTimer = setTimeout(disarm, GUARD_MS);
       if (typeof ResizeObserver === "function") {
         observer = new ResizeObserver(() => stabilize(my));
