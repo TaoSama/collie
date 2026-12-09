@@ -103,7 +103,7 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           data = json.load(sys.stdin)
-          preferred = ("iPhone 16 Pro", "iPhone 16", "iPhone 15 Pro", "iPhone 15")
+          preferred = ("iPhone 17 Pro", "iPhone 17", "iPhone 16 Pro", "iPhone 16", "iPhone 15 Pro", "iPhone 15")
           candidates = []
           for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
               if "iOS" not in runtime:
@@ -117,7 +117,8 @@ jobs:
                       print(udid)
                       sys.exit(0)
           for name, udid in candidates:
-              if "iPhone" in name:
+              # Duo exposes two displays, so simctl screenshot requires a display ID.
+              if "iPhone" in name and "Duo" not in name:
                   print(udid)
                   sys.exit(0)
           sys.exit(1)
