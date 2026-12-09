@@ -187,7 +187,10 @@
 
     function draw() {
       if (!hostEl || !hostEl.isConnected) return;
-      hostEl.innerHTML = renderPanel(state);
+      const html = renderPanel(state);
+      if (hostEl._smHtml === html) return;
+      hostEl._smHtml = html;
+      hostEl.innerHTML = html;
     }
 
     async function refresh(force = false) {
@@ -218,7 +221,9 @@
 
     function bind(el, opts = {}) {
       if (!el) return;
+      const sameHost = hostEl === el;
       hostEl = el;
+      if (!sameHost) delete hostEl._smHtml;
       draw();
       if (!el._smWired) {
         el._smWired = true;
@@ -409,7 +414,7 @@
           }
         });
       }
-      if (!opts.skipFetch) refresh(true);
+      if (!opts.skipFetch && (!sameHost || !state.loaded)) refresh(!state.loaded);
     }
 
     return { bind, refresh, draw, syncDraft: syncDraftFromDOM, state };

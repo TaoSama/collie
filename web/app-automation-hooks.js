@@ -463,15 +463,43 @@ collieApp.register(function* (shared) {
       if (id && shared.signupAvatar?.id === id) hState.signupAvatarPreview = shared.signupAvatar.preview;
       if (bot && (!(0, shared.narrow)() || match[1]) && v.setting.enabled && v.proc?.state === "running" && bot.state === "ok") (0, shared.refreshBotPersonal)(bot.id);
       if (bot?.binding?.id && (!(0, shared.narrow)() || match[1]) && bot.state === "ok") (0, shared.refreshBotAgent)(bot);
-      const data = id ? [ext, shared.autoData.inbox, shared.extLogin, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data]
+      const larkGroups = id === "larkx"
+        ? (shared.autoData.inbox?.convs || [])
+          .filter((c) => c.ext === "larkx" && c.kind === "group")
+          .map((c) => ({ id: c.chat || c.id, name: c.name || c.chat || c.id, muted: !!c.muted, bot: !!c.tags?.includes("bot") }))
+        : [];
+      const extConvs = id ? (shared.autoData.inbox?.convs || []).filter((c) => c.ext === id) : [];
+      const extInboxSig = id === "github"
+        ? [extConvs.length, extConvs.filter((c) => c.on).length, shared.autoData.inbox?.channels?.github || null]
+        : id === "lark-bot"
+          ? extConvs
+          : [extConvs.length, extConvs.filter((c) => c.on).length];
+      const extDeclarative = !!(v?.manifest?.runtime?.feature || (!v?.manifest?.runtime?.command && !v?.manifest?.runtime?.builtin && !v?.manifest?.contributes?.connector?.id));
+      const extMachinesSig = extDeclarative ? null : (ext?.machines || null);
+      const extCleanupSig = (!v || id === "github") ? (ext?.webhook_cleanup || null) : null;
+      const extLoginSig = shared.extLogin?.id === id ? shared.extLogin : null;
+      const logsOpen = !newPage && !!body.querySelector("details.ext-logs[open]");
+      const extViewSig = v && !logsOpen && v.proc?.logs
+        ? { ...v, proc: { ...v.proc, logs: v.proc.logs.length > 0 } }
+        : (v || null);
+      const data = id ? [extViewSig, extMachinesSig, extCleanupSig, extInboxSig, extLoginSig, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data]
         : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
         : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
         : sub === "webhooks" ? [r || null, hState.settingsErr]
         : [ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr];
       const lang = globalThis.CollieI18n?.getLang?.() || "zh";
       const sig = JSON.stringify([lang, sub, data]);
-      if (sig === body._sig && !newPage) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
+      if (sig === body._sig && !newPage) {
+        if (id === "larkx" && body.querySelector("#mt-panel-mount")) {
+          getMtCtrl()?.updateContext?.({ noWrites: !!v?.setting?.no_writes, groups: larkGroups });
+        }
+        if (restore) (0, shared.restoreSimpleScroll)(body, restore);
+        return;
+      }
       body._sig = sig;
+      const prevScroll = !newPage ? body.scrollTop : 0;
+      const prevSmMount = !newPage && !forceLang ? body.querySelector("#sm-panel-mount") : null;
+      const prevMtMount = !newPage && !forceLang ? body.querySelector("#mt-panel-mount") : null;
       if (body.querySelector("#sm-panel-mount")) getSmCtrl()?.syncDraft();
       if (body.querySelector("#mt-panel-mount")) getMtCtrl()?.syncDraft();
       const folds = match && !newPage ? new Set([...body.querySelectorAll("[data-bot-section][open]")].map((d) => d.dataset.botSection)) : null;
@@ -481,17 +509,26 @@ collieApp.register(function* (shared) {
         : sub === "webhooks" ? collieExt.pageHead(globalThis.CollieI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.CollieI18n?.t("auto.retry") ?? "重试"}</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.CollieI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`)
         : collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
       if (folds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
+      if (logsOpen) { const d = body.querySelector("details.ext-logs"); if (d) d.open = true; }
       const smMount = body.querySelector("#sm-panel-mount");
-      if (smMount) getSmCtrl()?.bind(smMount, { skipFetch: forceLang });
+      if (smMount) {
+        if (prevSmMount) smMount.replaceWith(prevSmMount);
+        else getSmCtrl()?.bind(smMount, { skipFetch: forceLang });
+      }
       const mtMount = body.querySelector("#mt-panel-mount");
       if (mtMount) {
-        const groups = (shared.autoData.inbox?.convs || []).filter((c) => c.ext === "larkx" && c.kind === "group");
-        getMtCtrl()?.bind(mtMount, { noWrites: !!v?.setting?.no_writes, groups }, { skipFetch: forceLang });
+        if (prevMtMount) {
+          mtMount.replaceWith(prevMtMount);
+          getMtCtrl()?.updateContext?.({ noWrites: !!v?.setting?.no_writes, groups: larkGroups });
+        } else {
+          getMtCtrl()?.bind(mtMount, { noWrites: !!v?.setting?.no_writes, groups: larkGroups }, { skipFetch: forceLang });
+        }
       }
       body.querySelector(".lark-bot-wizard")?.showModal();
       const agentForm = body.querySelector("[data-bot-agent]");
       if (agentForm) (0, shared.bindAgentSettings)(agentForm, "worker");
       if (match && newPage && (0, shared.narrow)() && match[1]) body.querySelector(".lark-bot-back")?.focus({ preventScroll: true });
+      if (!newPage && !restore && prevScroll) { (0, shared.markProgrammaticScroll)(); body.scrollTop = prevScroll; }
     }
     body._sub = sub;
     if (newPage) { (0, shared.markProgrammaticScroll)(); body.scrollTop = 0; requestAnimationFrame(() => { body.scrollTop = 0; }); } else if (restore) (0, shared.restoreSimpleScroll)(body, restore);

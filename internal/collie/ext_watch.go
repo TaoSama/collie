@@ -80,10 +80,12 @@ type WatchFilter struct {
 	Thread   string   `json:"thread,omitempty"` // optional ext:<ext>:<chat>[#<topic>]
 	Chats    []string `json:"chats,omitempty"`  // chat IDs, conv IDs (<ext>:<chat>), or exact chat names
 	Topic    string   `json:"topic,omitempty"`  // optional group topic / root message id
-	Senders  []string `json:"senders,omitempty"`
-	AtMe     bool     `json:"at_me,omitempty"`
-	Keywords []string `json:"keywords,omitempty"`
-	Regex    string   `json:"regex,omitempty"`
+	Senders      []string `json:"senders,omitempty"`
+	AtMe         bool     `json:"at_me,omitempty"`
+	IncludeBot   bool     `json:"include_bot,omitempty"`
+	IncludeMuted bool     `json:"include_muted,omitempty"`
+	Keywords     []string `json:"keywords,omitempty"`
+	Regex        string   `json:"regex,omitempty"`
 }
 
 // ExtWatchRule is one persisted zero-token watch or extension trigger rule.
@@ -117,9 +119,11 @@ type IngressEvent struct {
 	Channel      string
 	ConvID       string
 	Chat         string
-	ChatName     string
-	ChatKind     string
-	Topic        string
+	ChatName       string
+	ChatKind       string
+	ChatMuted      bool
+	ChatTags       []string
+	Topic          string
 	Thread       string
 	MsgID        string
 	MsgKey       string
@@ -730,6 +734,8 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		Chat:           c.Chat,
 		ChatName:       c.Name,
 		ChatKind:       c.Kind,
+		ChatMuted:      c.Muted,
+		ChatTags:       slices.Clone(c.Tags),
 		Topic:          topic,
 		Thread:         c.threadOf(topic),
 		MsgID:          in.ID,
@@ -887,9 +893,21 @@ func larkDMApprovalAllowed(chatKind, replyMode string) bool {
 	return chatKind == watchScopeDM && replyMode == watchReplyModeApproval
 }
 
+func (ev IngressEvent) isBotChat() bool {
+	return ev.ChatKind == "bot" || slices.Contains(ev.ChatTags, "bot")
+}
+
 func watchRuleAllowed(ev IngressEvent, r *ExtWatchRule) bool {
 	if r.Action == watchActionIgnore {
 		return true
+	}
+	if r.Action == watchActionSemantic {
+		if ev.isBotChat() && !r.Filter.IncludeBot {
+			return false
+		}
+		if ev.ChatMuted && !r.Filter.IncludeMuted {
+			return false
+		}
 	}
 	if ev.Channel == larkBotID && !ev.BotAllowed {
 		return false
