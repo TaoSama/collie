@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -1330,7 +1331,14 @@ func (sp *Super) syncMemorySearchDocs() {
 
 // ---------------------------------------------------------------- backfill
 
-const searchBackfillMarker = "search_index_v1"
+const (
+	searchBackfillMarker = "search_index_v1"
+
+	// searchBackfillRetryDefault is the initial delay between full backfill
+	// attempts after a failure; the delay doubles up to searchBackfillRetryMax.
+	searchBackfillRetryDefault = 5 * time.Second
+	searchBackfillRetryMax     = 5 * time.Minute
+)
 
 func (sp *Super) startSearchBackfill() {
 	if sp == nil || sp.db == nil {
@@ -1338,28 +1346,76 @@ func (sp *Super) startSearchBackfill() {
 	}
 	sp.searchBackfillOnce.Do(func() {
 		done := make(chan struct{})
+		firstDone := make(chan struct{})
 		sp.searchBackfillDone = done
+		sp.searchBackfillFirstDone = firstDone
 		var marker string
 		if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, searchBackfillMarker).Scan(&marker); err == nil && marker == "done" {
 			close(done)
+			close(firstDone)
 			return
 		}
-		var pending int
-		if err := sp.db.QueryRow(`SELECT (SELECT COUNT(*) FROM entries) + (SELECT COUNT(*) FROM workers) + (SELECT COUNT(*) FROM threads)`).Scan(&pending); err == nil && pending == 0 {
-			sp.syncMemorySearchDocs()
-			_, _ = sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?, 'done') ON CONFLICT(k) DO UPDATE SET v=excluded.v`, searchBackfillMarker)
-			close(done)
-			return
-		}
+		// Every unfinished database — including a brand-new empty one — runs
+		// the same error-returning backfill through the retry loop. The Once
+		// only guards launching this coordinator; a failed attempt leaves the
+		// marker unset and the loop retries with backoff instead of closing
+		// done and giving up for the whole Hub lifetime.
 		go func() {
 			defer close(done)
-			sp.runSearchBackfill()
+			sp.runSearchBackfillLoop()
 		}()
 	})
 }
 
+// runSearchBackfillLoop runs runSearchBackfill until it completes or shutdown
+// is requested. Failed attempts are retried with exponential backoff that is
+// interruptible by stopSearchBackfill.
+func (sp *Super) runSearchBackfillLoop() {
+	delay := sp.searchBackfillRetryBase
+	if delay <= 0 {
+		delay = searchBackfillRetryDefault
+	}
+	firstDone := sp.searchBackfillFirstDone
+	defer func() {
+		if firstDone != nil {
+			close(firstDone)
+		}
+	}()
+	for attempt := 1; ; attempt++ {
+		if sp.searchStopped() {
+			return
+		}
+		err := sp.runSearchBackfill()
+		if firstDone != nil {
+			close(firstDone)
+			firstDone = nil
+		}
+		if err == nil || errors.Is(err, errSearchBackfillStopped) {
+			return
+		}
+		log.Printf("search: backfill attempt %d failed: %v; retrying in %s", attempt, err, delay)
+		if sp.searchBackfillRetryHook != nil {
+			sp.searchBackfillRetryHook(attempt, err)
+		}
+		select {
+		case <-sp.searchStopNotify():
+			return
+		case <-time.After(delay):
+		}
+		if delay < searchBackfillRetryMax {
+			delay *= 2
+			if delay > searchBackfillRetryMax {
+				delay = searchBackfillRetryMax
+			}
+		}
+	}
+}
+
 func (sp *Super) waitForSearchBackfill() {
-	ch := sp.searchBackfillDone
+	ch := sp.searchBackfillFirstDone
+	if ch == nil {
+		ch = sp.searchBackfillDone
+	}
 	if ch == nil {
 		return
 	}
@@ -1435,16 +1491,21 @@ func (sp *Super) searchBackfillStep(name string, fn func() error) error {
 	return lastErr
 }
 
-func (sp *Super) runSearchBackfill() {
+// runSearchBackfill performs up to four snapshot passes over the searchable
+// tables and writes the completion marker only after the index generation is
+// stable. It returns nil once the marker is durable, errSearchBackfillStopped
+// on shutdown, or the underlying error when an attempt cannot converge; the
+// caller is responsible for retrying.
+func (sp *Super) runSearchBackfill() error {
 	var marker string
 	_ = sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, searchBackfillMarker).Scan(&marker)
 	if marker == "done" {
-		return
+		return nil
 	}
 	log.Printf("search: starting background index backfill")
 	for pass := 0; pass < 4; pass++ {
 		if sp.searchStopped() {
-			return
+			return errSearchBackfillStopped
 		}
 		startGen := readSearchDeleteGen(sp.db)
 		sp.mu.Lock()
@@ -1454,26 +1515,26 @@ func (sp *Super) runSearchBackfill() {
 		if err := sp.searchBackfillStep("entries", func() error { return sp.backfillEntries(startGen, aggs, pinned) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		} else if err != nil {
-			return
+			return fmt.Errorf("entries: %w", err)
 		}
 		if err := sp.searchBackfillStep("workers/topics", func() error { return sp.backfillWorkersAndTopics(startGen, aggs) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		} else if err != nil {
-			return
+			return fmt.Errorf("workers/topics: %w", err)
 		}
 		if err := sp.searchBackfillStep("topics", func() error { return sp.backfillTopicDocs(startGen, aggs) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		} else if err != nil {
-			return
+			return fmt.Errorf("topics: %w", err)
 		}
 		sp.syncMemorySearchDocs()
 		if sp.searchStopped() {
-			return
+			return errSearchBackfillStopped
 		}
 		tx, err := sp.db.Begin()
 		if err != nil {
 			log.Printf("search: backfill marker tx: %v", err)
-			return
+			return fmt.Errorf("marker tx: %w", err)
 		}
 		if readSearchDeleteGen(tx) != startGen {
 			tx.Rollback()
@@ -1482,16 +1543,17 @@ func (sp *Super) runSearchBackfill() {
 		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?, 'done') ON CONFLICT(k) DO UPDATE SET v=excluded.v`, searchBackfillMarker); err != nil {
 			tx.Rollback()
 			log.Printf("search: backfill marker: %v", err)
-			return
+			return fmt.Errorf("marker write: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
 			log.Printf("search: backfill marker commit: %v", err)
-			return
+			return fmt.Errorf("marker commit: %w", err)
 		}
 		_, _ = walCheckpoint(sp.db, "TRUNCATE")
 		log.Printf("search: background index backfill complete")
-		return
+		return nil
 	}
+	return fmt.Errorf("backfill did not converge after 4 passes")
 }
 
 func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, pinned map[string]bool) error {

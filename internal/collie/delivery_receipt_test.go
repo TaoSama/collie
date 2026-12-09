@@ -151,7 +151,11 @@ func TestDeleteReceiptRemovesUnreadAndSearchHit(t *testing.T) {
 	w := httptest.NewRecorder()
 	sp.s.superReceiptAction(w, httptest.NewRequest("POST", "/api/super/receipts",
 		strings.NewReader(`{"action":"delete","ids":["`+e.ID+`"]}`)))
-	if w.Code != 200 || sp.mainRead.Unread != 0 || sp.Search(mainThread, e.Text, 1).Total != 0 {
+	searchRes, searchErr := sp.Search(mainThread, e.Text, 1)
+	if searchErr != nil {
+		t.Fatalf("search after receipt delete: %v", searchErr)
+	}
+	if w.Code != 200 || sp.mainRead.Unread != 0 || searchRes.Total != 0 {
 		t.Fatalf("delete: %d %s, unread=%d", w.Code, w.Body, sp.mainRead.Unread)
 	}
 	if late := sp.lateReceiptViewsLocked(time.Now(), nil); len(late) != 0 || len(sp.lateReceipts) != 0 {

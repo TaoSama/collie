@@ -229,7 +229,12 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	result := s.sup.SearchScoped(thread, q, limit, scope, cursor)
+	result, err := s.sup.SearchScoped(thread, q, limit, scope, cursor)
+	if err != nil {
+		log.Printf("search: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "搜索失败，请稍后重试"})
+		return
+	}
 	if query.Get("workers") == "1" && normalizeSearchScope(scope) == searchScopeChat && (thread == "" || thread == mainThread) && result.Query != "" {
 		result.Workers = s.searchWorkerTasks(result.Query)
 	}

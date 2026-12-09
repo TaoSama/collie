@@ -248,7 +248,7 @@ func TestSearchBM25AndBoostRanking(t *testing.T) {
 	}
 
 	// Title match ranks above body match; pinned entry ranks above unpinned identical entry.
-	res := sp.SearchScoped(mainThread, "alpha901", 10, searchScopeAll, "")
+	res := mustSearchScoped(t, sp, mainThread, "alpha901", 10, searchScopeAll, "")
 	pos := map[string]int{}
 	for i, h := range res.Results {
 		if h.Kind == searchKindEntry {
@@ -263,13 +263,13 @@ func TestSearchBM25AndBoostRanking(t *testing.T) {
 	}
 
 	// Blocked/active worker ranks above gone/ended worker with identical text.
-	wres := sp.SearchScoped(mainThread, "beta802", 10, searchScopeWorker, "")
+	wres := mustSearchScoped(t, sp, mainThread, "beta802", 10, searchScopeWorker, "")
 	if len(wres.Results) != 2 || wres.Results[0].ID != "wk-active" || wres.Results[1].ID != "wk-ended" {
 		t.Fatalf("worker ranking unexpected: %+v", wres.Results)
 	}
 
 	// scope=chat keeps newest-first ordering.
-	cres := sp.SearchScoped(mainThread, "alpha901", 10, searchScopeChat, "")
+	cres := mustSearchScoped(t, sp, mainThread, "alpha901", 10, searchScopeChat, "")
 	if len(cres.Results) != 3 || cres.Results[0].ID != eBody.ID || cres.Results[1].ID != ePinned.ID || cres.Results[2].ID != eTitle.ID {
 		t.Fatalf("chat newest-first ordering unexpected: %+v", cres.Results)
 	}
@@ -343,19 +343,19 @@ func TestSearchCrossKindIncrementalPaginationAndDeletion(t *testing.T) {
 	}
 
 	// Verify each scope finds its own kind.
-	if r := sp.SearchScoped(mainThread, "gamma5500", 20, searchScopeChat, ""); r.Total != 1 || len(r.Results) != 1 || r.Results[0].ID != eOrig.ID {
+	if r := mustSearchScoped(t, sp, mainThread, "gamma5500", 20, searchScopeChat, ""); r.Total != 1 || len(r.Results) != 1 || r.Results[0].ID != eOrig.ID {
 		t.Fatalf("chat scope should deduplicate quote-only reply against parent: %+v", r)
 	}
-	if r := sp.SearchScoped(mainThread, "gamma5500", 20, searchScopeWorker, ""); len(r.Results) != 1 || r.Results[0].ID != "wk-gamma" {
+	if r := mustSearchScoped(t, sp, mainThread, "gamma5500", 20, searchScopeWorker, ""); len(r.Results) != 1 || r.Results[0].ID != "wk-gamma" {
 		t.Fatalf("worker scope = %+v", r)
 	}
-	if r := sp.SearchScoped(mainThread, "量子检索", 20, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Kind != searchKindTopic {
+	if r := mustSearchScoped(t, sp, mainThread, "量子检索", 20, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Kind != searchKindTopic {
 		t.Fatalf("topic scope = %+v", r)
 	}
-	if r := sp.SearchScoped(mainThread, "gamma5500", 20, searchScopeMemory, ""); len(r.Results) != 2 {
+	if r := mustSearchScoped(t, sp, mainThread, "gamma5500", 20, searchScopeMemory, ""); len(r.Results) != 2 {
 		t.Fatalf("memory scope expected note + oldest dream (2 hits), got %+v", r.Results)
 	}
-	if r := sp.SearchScoped(mainThread, "gamma5500-spec.pdf", 20, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].ID != "/data/specs/gamma5500-spec.pdf" {
+	if r := mustSearchScoped(t, sp, mainThread, "gamma5500-spec.pdf", 20, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].ID != "/data/specs/gamma5500-spec.pdf" {
 		t.Fatalf("file scope = %+v", r)
 	}
 
@@ -363,7 +363,7 @@ func TestSearchCrossKindIncrementalPaginationAndDeletion(t *testing.T) {
 	seen := map[string]bool{}
 	cursor := ""
 	for page := 0; page < 10; page++ {
-		r := sp.SearchScoped("", "gamma5500", 2, searchScopeAll, cursor)
+		r := mustSearchScoped(t, sp, "", "gamma5500", 2, searchScopeAll, cursor)
 		for _, h := range r.Results {
 			k := h.Kind + ":" + h.ID
 			if seen[k] {
@@ -384,20 +384,20 @@ func TestSearchCrossKindIncrementalPaginationAndDeletion(t *testing.T) {
 	}
 
 	// CJK bigram fallback: query "量子算法" shares bigram "量子" with "量子检索专题".
-	fb := sp.SearchScoped(mainThread, "量子算法", 10, searchScopeTopic, "")
+	fb := mustSearchScoped(t, sp, mainThread, "量子算法", 10, searchScopeTopic, "")
 	if len(fb.Results) == 0 {
 		t.Fatalf("expected CJK bigram fallback to recall 量子检索专题")
 	}
 
 	// Marking an entry Removed purges it from search.
-	if r := sp.SearchScoped(mainThread, "remove7744", 10, searchScopeChat, ""); len(r.Results) != 1 {
+	if r := mustSearchScoped(t, sp, mainThread, "remove7744", 10, searchScopeChat, ""); len(r.Results) != 1 {
 		t.Fatalf("expected remove7744 before removal, got %+v", r)
 	}
 	sp.mu.Lock()
 	eToRemove.Removed = true
 	sp.changed()
 	sp.mu.Unlock()
-	if r := sp.SearchScoped(mainThread, "remove7744", 10, searchScopeChat, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, mainThread, "remove7744", 10, searchScopeChat, ""); len(r.Results) != 0 {
 		t.Fatalf("removed entry still searchable: %+v", r)
 	}
 
@@ -406,14 +406,14 @@ func TestSearchCrossKindIncrementalPaginationAndDeletion(t *testing.T) {
 	if saveRec.Code != 200 {
 		t.Fatalf("save memory = %d: %s", saveRec.Code, saveRec.Body.String())
 	}
-	if r := sp.SearchScoped(mainThread, "delta6611", 10, searchScopeMemory, ""); len(r.Results) != 1 {
+	if r := mustSearchScoped(t, sp, mainThread, "delta6611", 10, searchScopeMemory, ""); len(r.Results) != 1 {
 		t.Fatalf("edited memory not indexed: %+v", r)
 	}
 	delRec := call(http.MethodPost, "/api/super/memory/delete", map[string]string{"path": "notes/gamma.md"})
 	if delRec.Code != 200 {
 		t.Fatalf("delete memory = %d: %s", delRec.Code, delRec.Body.String())
 	}
-	if r := sp.SearchScoped(mainThread, "delta6611", 10, searchScopeMemory, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, mainThread, "delta6611", 10, searchScopeMemory, ""); len(r.Results) != 0 {
 		t.Fatalf("deleted memory still indexed: %+v", r)
 	}
 
@@ -421,13 +421,13 @@ func TestSearchCrossKindIncrementalPaginationAndDeletion(t *testing.T) {
 	if _, err := sp.deleteThreads(t.Context(), []string{"webhook:ci#9"}, nil); err != nil {
 		t.Fatalf("deleteThreads: %v", err)
 	}
-	if r := sp.SearchScoped("webhook:ci#9", "gamma5500", 10, searchScopeChat, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, "webhook:ci#9", "gamma5500", 10, searchScopeChat, ""); len(r.Results) != 0 {
 		t.Fatalf("deleted thread entries still searchable: %+v", r)
 	}
-	if r := sp.SearchScoped(mainThread, "wk-gamma", 10, searchScopeWorker, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, mainThread, "wk-gamma", 10, searchScopeWorker, ""); len(r.Results) != 0 {
 		t.Fatalf("deleted thread worker still searchable: %+v", r)
 	}
-	if r := sp.SearchScoped(mainThread, "gamma5500-ci.log", 10, searchScopeFile, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, mainThread, "gamma5500-ci.log", 10, searchScopeFile, ""); len(r.Results) != 0 {
 		t.Fatalf("deleted thread file still searchable: %+v", r)
 	}
 }
@@ -506,7 +506,7 @@ func TestSearchBackfillAbortAndRestartRecovery(t *testing.T) {
 	if err := sp2.db.QueryRow(`SELECT v FROM kv WHERE k=?`, searchBackfillMarker).Scan(&marker); err != nil || marker != "done" {
 		t.Fatalf("expected %s=done after restart backfill, got marker=%q err=%v", searchBackfillMarker, marker, err)
 	}
-	res := sp2.SearchScoped(mainThread, "restart9102", 10, searchScopeAll, "")
+	res := mustSearchScoped(t, sp2, mainThread, "restart9102", 10, searchScopeAll, "")
 	kindsFound := map[string]bool{}
 	for _, h := range res.Results {
 		kindsFound[h.Kind] = true
@@ -762,16 +762,16 @@ func TestSearchDeleteThreadReconcilesTopicsAndSharedFiles(t *testing.T) {
 	sp.flush()
 
 	// Seed index via search.
-	if r := sp.SearchScoped("", "gonetopic99", 10, searchScopeTopic, ""); len(r.Results) != 1 {
+	if r := mustSearchScoped(t, sp, "", "gonetopic99", 10, searchScopeTopic, ""); len(r.Results) != 1 {
 		t.Fatalf("expected gonetopic99 before delete, got %+v", r)
 	}
-	if r := sp.SearchScoped("", "wkonlytopic77", 10, searchScopeTopic, ""); len(r.Results) != 1 {
+	if r := mustSearchScoped(t, sp, "", "wkonlytopic77", 10, searchScopeTopic, ""); len(r.Results) != 1 {
 		t.Fatalf("expected wkonlytopic77 before delete, got %+v", r)
 	}
-	if r := sp.SearchScoped("", "shared88.txt", 10, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:gone" {
+	if r := mustSearchScoped(t, sp, "", "shared88.txt", 10, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:gone" {
 		t.Fatalf("expected shared88.txt routed to newer test:gone before delete, got %+v", r)
 	}
-	if r := sp.SearchScoped("", "sharedtopic88", 10, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:gone" {
+	if r := mustSearchScoped(t, sp, "", "sharedtopic88", 10, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:gone" {
 		t.Fatalf("expected sharedtopic88 routed to newer test:gone before delete, got %+v", r)
 	}
 
@@ -780,22 +780,22 @@ func TestSearchDeleteThreadReconcilesTopicsAndSharedFiles(t *testing.T) {
 	}
 
 	// Exclusive topic from deleted thread and exclusive worker topic must be purged.
-	if r := sp.SearchScoped("", "gonetopic99", 10, searchScopeTopic, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, "", "gonetopic99", 10, searchScopeTopic, ""); len(r.Results) != 0 {
 		t.Fatalf("stale gonetopic99 remained after thread delete: %+v", r)
 	}
-	if r := sp.SearchScoped("", "wkonlytopic77", 10, searchScopeTopic, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, "", "wkonlytopic77", 10, searchScopeTopic, ""); len(r.Results) != 0 {
 		t.Fatalf("stale wkonlytopic77 remained after worker delete: %+v", r)
 	}
 	// Exclusive file from deleted thread must be purged.
-	if r := sp.SearchScoped("", "onlygone99.txt", 10, searchScopeFile, ""); len(r.Results) != 0 {
+	if r := mustSearchScoped(t, sp, "", "onlygone99.txt", 10, searchScopeFile, ""); len(r.Results) != 0 {
 		t.Fatalf("stale onlygone99.txt remained after thread delete: %+v", r)
 	}
 	// Shared topic must survive and re-point to surviving test:keep.
-	if r := sp.SearchScoped("", "sharedtopic88", 10, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:keep" {
+	if r := mustSearchScoped(t, sp, "", "sharedtopic88", 10, searchScopeTopic, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:keep" {
 		t.Fatalf("sharedtopic88 must survive pointing to test:keep, got %+v", r)
 	}
 	// Shared file must survive and re-point to surviving test:keep.
-	if r := sp.SearchScoped("", "shared88.txt", 10, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:keep" {
+	if r := mustSearchScoped(t, sp, "", "shared88.txt", 10, searchScopeFile, ""); len(r.Results) != 1 || r.Results[0].Thread != "test:keep" {
 		t.Fatalf("shared88.txt must survive pointing to test:keep, got %+v", r)
 	}
 }
@@ -853,7 +853,7 @@ func TestSearchSyncStaleSnapshotDoesNotResurrectDeletedThread(t *testing.T) {
 		{searchScopeTopic, "racetopic42"},
 		{searchScopeTopic, "Race Gone"},
 	} {
-		if r := sp.SearchScoped("", tc.q, 10, tc.scope, ""); len(r.Results) != 0 {
+		if r := mustSearchScoped(t, sp, "", tc.q, 10, tc.scope, ""); len(r.Results) != 0 {
 			t.Fatalf("deleted thread resurrected in scope=%s q=%q: %+v", tc.scope, tc.q, r)
 		}
 	}
@@ -878,7 +878,7 @@ func TestSearchQuoteOnlyDedupConsistentAcrossPageSizes(t *testing.T) {
 	sp.flush()
 
 	for _, scope := range []string{searchScopeChat, searchScopeAll} {
-		full := sp.SearchScoped(mainThread, "quotepage51", 10, scope, "")
+		full := mustSearchScoped(t, sp, mainThread, "quotepage51", 10, scope, "")
 		if full.Total != 2 || len(full.Results) != 2 || full.HasMore {
 			t.Fatalf("scope=%s full page = %+v, want 2 hits without quote-only e2", scope, full)
 		}
@@ -894,7 +894,7 @@ func TestSearchQuoteOnlyDedupConsistentAcrossPageSizes(t *testing.T) {
 		var pagedIDs []string
 		cursor := ""
 		for page := 0; page < 5; page++ {
-			r := sp.SearchScoped(mainThread, "quotepage51", 1, scope, cursor)
+			r := mustSearchScoped(t, sp, mainThread, "quotepage51", 1, scope, cursor)
 			if r.Total != full.Total {
 				t.Fatalf("scope=%s page %d Total=%d, want %d (res=%+v)", scope, page, r.Total, full.Total, r)
 			}
@@ -929,12 +929,12 @@ func TestSearchScopeAllWithExplicitThread(t *testing.T) {
 	sp.flush()
 
 	// Empty thread under scope=all searches across all threads.
-	allRes := sp.SearchScoped("", "threadfilter73", 10, searchScopeAll, "")
+	allRes := mustSearchScoped(t, sp, "", "threadfilter73", 10, searchScopeAll, "")
 	if len(allRes.Results) != 2 {
 		t.Fatalf("scope=all without thread = %+v, want 2 hits", allRes)
 	}
 	// Explicit thread under scope=all filters entry hits to that thread only.
-	filtered := sp.SearchScoped("test:a", "threadfilter73", 10, searchScopeAll, "")
+	filtered := mustSearchScoped(t, sp, "test:a", "threadfilter73", 10, searchScopeAll, "")
 	if len(filtered.Results) != 1 || filtered.Results[0].ID != eA.ID {
 		t.Fatalf("scope=all with thread=test:a = %+v, want only %s", filtered, eA.ID)
 	}
@@ -982,7 +982,7 @@ func TestSearchLatinSubstringAndPrefixRegression(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run("chat/"+tc.query, func(t *testing.T) {
-			res := sp.Search(mainThread, tc.query, 10)
+			res := mustSearch(t, sp, mainThread, tc.query, 10)
 			if res.Total != 1 || len(res.Results) != 1 || res.Results[0].ID != tc.wantID {
 				t.Fatalf("Search(%q) = total=%d results=%+v, want only %s", tc.query, res.Total, res.Results, tc.wantID)
 			}
@@ -1014,7 +1014,7 @@ func TestSearchLatinSubstringAndPrefixRegression(t *testing.T) {
 		{searchScopeMemory, "ollie"},
 		{searchScopeMemory, "getUs"},
 	} {
-		r := sp.SearchScoped("", tc.query, 10, tc.scope, "")
+		r := mustSearchScoped(t, sp, "", tc.query, 10, tc.scope, "")
 		if len(r.Results) == 0 {
 			t.Fatalf("SearchScoped(scope=%s, q=%q) returned 0 hits", tc.scope, tc.query)
 		}
@@ -1045,11 +1045,11 @@ func TestSearchQuoteOnlyDedupOver300ConsecutiveReplies(t *testing.T) {
 	sp.flush()
 
 	// Exact repro: 1 parent + 300 quote-only replies; limit=10 and limit=1 must match.
-	r10 := sp.SearchScoped(mainThread, "heavyquote300", 10, searchScopeChat, "")
+	r10 := mustSearchScoped(t, sp, mainThread, "heavyquote300", 10, searchScopeChat, "")
 	if r10.Total != 1 || len(r10.Results) != 1 || r10.Results[0].ID != eParent.ID || r10.HasMore || r10.NextCursor != "" {
 		t.Fatalf("limit=10 got %+v, want 1 hit (%s) no more", r10, eParent.ID)
 	}
-	r1 := sp.SearchScoped(mainThread, "heavyquote300", 1, searchScopeChat, "")
+	r1 := mustSearchScoped(t, sp, mainThread, "heavyquote300", 1, searchScopeChat, "")
 	if r1.Total != 1 || len(r1.Results) != 1 || r1.Results[0].ID != eParent.ID || r1.HasMore || r1.NextCursor != "" {
 		t.Fatalf("limit=1 got %+v, want 1 hit (%s) no more", r1, eParent.ID)
 	}
@@ -1062,11 +1062,11 @@ func TestSearchQuoteOnlyDedupOver300ConsecutiveReplies(t *testing.T) {
 	sp.mu.Unlock()
 	sp.flush()
 
-	p1 := sp.SearchScoped(mainThread, "heavyquote300", 1, searchScopeChat, "")
+	p1 := mustSearchScoped(t, sp, mainThread, "heavyquote300", 1, searchScopeChat, "")
 	if p1.Total != 2 || len(p1.Results) != 1 || p1.Results[0].ID != eParent.ID || !p1.HasMore || p1.NextCursor == "" {
 		t.Fatalf("page 1 got %+v, want parent + hasMore + cursor", p1)
 	}
-	p2 := sp.SearchScoped(mainThread, "heavyquote300", 1, searchScopeChat, p1.NextCursor)
+	p2 := mustSearchScoped(t, sp, mainThread, "heavyquote300", 1, searchScopeChat, p1.NextCursor)
 	if p2.Total != 2 || len(p2.Results) != 1 || p2.Results[0].ID != eOlder.ID || p2.HasMore || p2.NextCursor != "" {
 		t.Fatalf("page 2 got %+v, want older + no more", p2)
 	}
@@ -1093,7 +1093,9 @@ func TestSearchConcurrentRaceSafety(t *testing.T) {
 			for i := 0; i < 15; i++ {
 				switch id % 3 {
 				case 0:
-					_ = sp.SearchScoped(mainThread, "race8801", 10, searchScopeAll, "")
+					if _, err := sp.SearchScoped(mainThread, "race8801", 10, searchScopeAll, ""); err != nil {
+						t.Errorf("concurrent search: %v", err)
+					}
 				case 1:
 					sp.mu.Lock()
 					sp.st.Entries = append(sp.st.Entries, &Entry{

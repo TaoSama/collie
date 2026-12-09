@@ -54,6 +54,10 @@ type Super struct {
 	semanticSem           chan struct{}
 	semanticWg            sync.WaitGroup
 
+	searchBackfillFirstDone chan struct{}                // first attempt finished; retries may still be running
+	searchBackfillRetryBase time.Duration                // test override; zero uses the production default
+	searchBackfillRetryHook func(attempt int, err error) // test hook for repairing an injected failure
+
 	routerLaunching        bool
 	routerFilesWG          sync.WaitGroup
 	routerRestarting       bool
