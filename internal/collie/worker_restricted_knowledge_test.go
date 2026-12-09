@@ -164,6 +164,58 @@ func TestMountRestrictedKnowledgeSkipsExistingTarget(t *testing.T) {
 	}
 }
 
+func TestMountRestrictedKnowledgeRejectsCommonCredentials(t *testing.T) {
+	collieHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", collieHome)
+	mirror := filepath.Join(collieHome, restrictedKnowledgeRoot, "duomu-public")
+	denied := []string{
+		filepath.Join(".ssh", "id_rsa"),
+		filepath.Join(".ssh", "id_ed25519"),
+		filepath.Join(".ssh", "config"),
+		filepath.Join(".credentials", "token"),
+		filepath.Join(".aws", "credentials"),
+		filepath.Join(".gnupg", "secring.gpg"),
+		filepath.Join("deploy", "service.p12"),
+		filepath.Join("deploy", "bundle.pfx"),
+		filepath.Join("deploy", "signing.keystore"),
+		filepath.Join("deploy", "signing.jks"),
+		"vault.kdbx",
+		".npmrc",
+		".netrc",
+		".pypirc",
+		"credentials.json",
+		"service_account.json",
+		"service_account_prod.json",
+	}
+	for _, rel := range denied {
+		writeMirrorFile(t, filepath.Join(mirror, rel), "secret")
+	}
+	// The whole .ssh directory is excluded, public keys included: a sandbox
+	// never needs any SSH material to read public docs.
+	writeMirrorFile(t, filepath.Join(mirror, "README.md"), "public")
+
+	sandbox := filepath.Join(collieHome, restrictedWorkerRoot, restrictedWorkerKey("conv-cred"))
+	if err := os.MkdirAll(sandbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mountRestrictedKnowledge(sandbox); err != nil {
+		t.Fatalf("denied names are skipped, not fatal: %v", err)
+	}
+	target := filepath.Join(sandbox, "duomu-public")
+	allowTreeRemoval(t, target)
+	for _, rel := range denied {
+		if _, err := os.Lstat(filepath.Join(target, rel)); !os.IsNotExist(err) {
+			t.Fatalf("credential path %q reached the sandbox: %v", rel, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(target, ".ssh")); !os.IsNotExist(err) {
+		t.Fatal("the .ssh directory must be excluded wholesale")
+	}
+	if _, err := os.Lstat(filepath.Join(target, "README.md")); err != nil {
+		t.Fatalf("public README was wrongly refused: %v", err)
+	}
+}
+
 func TestRestrictedWorkerDirMountsKnowledge(t *testing.T) {
 	collieHome := t.TempDir()
 	t.Setenv("COLLIE_HOME", collieHome)
