@@ -467,7 +467,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				}
 				sp.finishDeliveryLocked(target, list, false, reason, evidence)
 			}
-		case ctx.Err() != nil && he == nil:
+		case (ctx.Err() != nil || promptCtx.Err() != nil) && he == nil:
 			// Shutdown or a deadline can interrupt the read-back after submission.
 			// Keep the journal intact so the next tick can check the terminal.
 			logDeliveryError(target, list[0], err)

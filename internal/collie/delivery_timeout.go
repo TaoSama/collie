@@ -121,30 +121,35 @@ func (sp *Super) captureRetryBaselinesWith(ctx context.Context, pane string, lis
 	}
 }
 
-// deliveryPromptContext guarantees the actual submission its own budget even
-// when earlier tick stages consumed the parent deadline. Explicit cancellation,
-// such as hub shutdown, still propagates immediately.
+// deliveryPromptContext preserves a longer parent deadline and guarantees at
+// least the fallback budget when that deadline is too short or already spent.
+// Explicit cancellation, such as hub shutdown, always propagates.
 func (sp *Super) deliveryPromptContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	budget := sp.deliveryPromptBudget()
 	if ctx == nil {
 		return context.WithTimeout(context.Background(), budget)
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx, func() {}
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) >= budget {
+		return ctx, func() {}
+	} else if !ok {
 		return context.WithTimeout(ctx, budget)
 	}
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) >= budget {
-		return context.WithTimeout(ctx, budget)
-	}
-	base := context.WithoutCancel(ctx)
-	if ctx.Err() != nil {
-		return context.WithTimeout(base, budget)
-	}
-	pctx, pcancel := context.WithTimeout(base, budget)
+
+	pctx, pcancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
 	stop := context.AfterFunc(ctx, func() {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			pcancel()
 		}
 	})
+	// Cancellation can race with installing AfterFunc. Recheck synchronously so
+	// an already-canceled parent never yields a detached, still-live prompt.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		stop()
+		pcancel()
+	}
 	return pctx, func() {
 		stop()
 		pcancel()

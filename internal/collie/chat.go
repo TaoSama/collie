@@ -910,7 +910,7 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
 		if rule.idx > limit {
 			continue
 		}
-		if rule.idx >= from {
+		if limit-rule.idx <= 48 {
 			from = rule.idx
 			ruleTitle = rule.title
 		}
