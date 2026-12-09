@@ -331,6 +331,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#nav-machines").classList.toggle("on", shared.view === "devices" && shared.devTab === "machines");
     (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "prefs");
     (0, shared.$)("#nav-wb").classList.toggle("active", shared.view === "wb");
+    (0, shared.$)("#nav-kb")?.classList.toggle("active", shared.view === "kb");
     (0, shared.renderSessions)();
   }
 

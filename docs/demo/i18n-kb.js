@@ -1,0 +1,40 @@
+(() => {
+  "use strict";
+  const I = globalThis.CollieI18n;
+  if (!I) return;
+  I.add({
+    "kb.navTitle": ["知识库", "Knowledge base"],
+    "kb.experimentTitle": ["知识库", "Knowledge base"],
+    "kb.experimentDesc": ["关闭时不读取新内容、不整理、不调用模型；已有档案保留。", "When off, nothing new is read, organized or sent to a model; existing archives are kept."],
+    "kb.tabLibrary": ["档案", "Library"],
+    "kb.tabMap": ["导图", "Map"],
+    "kb.tabReview": ["回顾", "Review"],
+    "kb.tabRules": ["规则", "Rules"],
+    "kb.emptyTitle": ["还没有档案", "No archives yet"],
+    "kb.emptyDesc": ["开启后，符合规则的聊天和文档会在这里沉淀成项目、知识主题、会话、人和资料。", "Once enabled, chats and documents that match your rules become projects, topics, conversations, people and materials here."],
+    "kb.mapEmpty": ["还没有可展开的项目或知识主题。", "No projects or topics to map yet."],
+    "kb.reviewEmpty": ["整理后的每日摘要和行动项会出现在这里。", "Daily summaries and action items will appear here."],
+    "kb.rulesTitle": ["采集规则", "Collection rules"],
+    "kb.rulesRetention": ["留存与遗忘", "Retention and forgetting"],
+    "kb.rulesModel": ["整理模型", "Organization model"],
+    "kb.statusOff": ["已关闭", "Off"],
+    "kb.statusStarting": ["启动中", "Starting"],
+    "kb.statusOn": ["运行中", "Running"],
+    "kb.statusError": ["出错", "Error"],
+    "kb.statusStopping": ["关闭中", "Stopping"],
+    "kb.retry": ["重试", "Retry"],
+    "kb.modelUnbound": ["还没选整理模型", "No organization model selected"],
+    "kb.autoTopics": ["自动提炼知识主题", "Auto-distill topics"],
+    "kb.autoFade": ["自动淡出久未用条目", "Auto-fade stale entries"],
+    "kb.offEntry": ["知识库未开启", "Knowledge base is off"],
+    "kb.back": ["返回", "Back"],
+    "kb.countProjects": ["项目", "Projects"],
+    "kb.countTopics": ["知识点", "Topics"],
+    "kb.countFading": ["久未用", "Stale"],
+    "kb.lastRun": ["上次整理", "Last organized"],
+    "kb.saveRules": ["保存规则", "Save rules"],
+    "kb.rulesSaved": ["规则已保存", "Rules saved"],
+    "kb.textDays": ["文本保留天数", "Text retention (days)"],
+    "kb.attachmentDays": ["附件保留天数", "Attachment retention (days)"],
+  });
+})();

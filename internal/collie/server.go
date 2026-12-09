@@ -111,6 +111,7 @@ func (s *Server) Routes() http.Handler {
 	s.superRoutes(mux)
 	s.extRoutes(mux)
 	s.wbRoutes(mux)
+	s.kbRoutes(mux)
 	s.pushRoutes(mux)
 	s.hubRoutes(mux)
 	h := securityHeaders(compress(cors(mux)))

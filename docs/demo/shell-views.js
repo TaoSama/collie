@@ -6,7 +6,7 @@
   const main = app?.querySelector("main.main");
   const wb = document.getElementById("v-wb");
   if (!app || !main || !wb) return;
-  const brandIcon = document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
+  const brandIcon = document.documentElement?.dataset?.theme === "dark" ? "/icon-dark.svg" : "/icon.svg";
   app.insertAdjacentHTML("afterbegin", `  <aside class="side" id="session-sidebar">
     <header class="side-head">
       <a class="brand" href="#/collie">
@@ -69,6 +69,9 @@
         <button class="icon-btn feedback-entry" id="feedback-side" type="button" data-feedback-open data-i18n-title="feedback.title" data-i18n-aria="feedback.title" title="反馈问题" aria-label="反馈问题"></button>
         <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
           <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+        </a>
+        <a class="icon-btn" href="#/kb" id="nav-kb" hidden data-i18n-title="kb.navTitle" data-i18n-aria="kb.navTitle" title="知识库" aria-label="知识库">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>
         </a>
         <a class="icon-btn" href="https://github.com/TaoSama/duomu/releases" target="_blank" rel="noopener noreferrer" id="nav-changelog" data-i18n-title="side.changelog" data-i18n-aria="side.changelog" title="更新日志" aria-label="更新日志">
           <svg viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
@@ -228,9 +231,11 @@
       <div class="auto-body" id="prefs-body"></div>
     </section>
 
+    <!-- ── knowledge-base experiment: content is rendered by app-kb.js ── -->
+    <section class="view" id="v-kb" hidden></section>
+
     <!-- ── one agent terminal, wrapped ── -->
-    <section class="view detail" id="detail" hidden>
-      <header class="d-head">
+    <section class="view detail" id="detail" hidden>      <header class="d-head">
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title">
           <div class="d-name"><span id="d-name"></span><span class="kind" id="d-kind"></span><span class="tag" id="d-worker" hidden></span></div>

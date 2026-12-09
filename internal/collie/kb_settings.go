@@ -1,0 +1,186 @@
+package collie
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// Independent KV documents keep the knowledge-base experiment out of the
+// general Settings blob: saving unrelated settings must never reset the KB
+// toggle, and the rules document carries its own version so collection rules
+// and the on/off switch cannot overwrite each other.
+const (
+	kbSettingsKey = "kb_settings"
+	kbRulesKey    = "kb_rules"
+	kbSchemaKey   = "kb_schema_version"
+)
+
+// kbSettings is the persisted experiment configuration. A missing row, empty
+// JSON or an absent enabled field all mean "off".
+type kbSettings struct {
+	Enabled                 bool   `json:"enabled"`
+	Version                 int64  `json:"version"`
+	AutoTopics              bool   `json:"auto_topics"`
+	AutoFade                bool   `json:"auto_fade"`
+	ProviderID              string `json:"provider_id"`
+	Model                   string `json:"model"`
+	TranscriptionProviderID string `json:"transcription_provider_id"`
+	TranscriptionModel      string `json:"transcription_model"`
+}
+
+func defaultKBSettings() kbSettings {
+	return kbSettings{Enabled: false, Version: 0, AutoTopics: true, AutoFade: true}
+}
+
+func loadKBSettings(db *sql.DB) (kbSettings, error) {
+	cfg := defaultKBSettings()
+	raw, err := kbKVString(db, kbSettingsKey)
+	if err != nil {
+		return cfg, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return cfg, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return defaultKBSettings(), fmt.Errorf("load knowledge-base settings: %w", err)
+	}
+	return cfg, nil
+}
+
+// kbChatRule is one collection rule for conversations. Days 0 means "keep
+// using the global retention default"; IncludeAll and Context only apply to
+// the mentions and mine rules respectively.
+type kbChatRule struct {
+	Enabled    bool `json:"enabled"`
+	IncludeAll bool `json:"include_all,omitempty"`
+	Context    int  `json:"context,omitempty"`
+	Days       int  `json:"days,omitempty"`
+}
+
+// kbDocRule is one collection rule for documents; days are only honored when
+// explicitly positive.
+type kbDocRule struct {
+	Enabled bool `json:"enabled"`
+	Days    int  `json:"days,omitempty"`
+}
+
+// kbOverride is a per-source single-item decision. It always references a
+// real source/ref pair, never a display name typed by the user.
+type kbOverride struct {
+	Source string `json:"source"`
+	Ref    string `json:"ref"`
+	Mode   string `json:"mode"` // skip | personal | keep
+	Days   int    `json:"days,omitempty"`
+}
+
+// kbRetention bounds text and attachment lifetimes; attachment days may never
+// exceed text days.
+type kbRetention struct {
+	TextDays       int `json:"text_days"`
+	AttachmentDays int `json:"attachment_days"`
+}
+
+// kbRules is the independently versioned collection/retention document.
+type kbRules struct {
+	Version   int64                 `json:"version"`
+	ChatLayers [][]string          `json:"chat_layers"`
+	DocLayers  [][]string          `json:"doc_layers"`
+	ChatRules map[string]kbChatRule `json:"chat_rules"`
+	DocRules  map[string]kbDocRule  `json:"doc_rules"`
+	Overrides []kbOverride          `json:"overrides"`
+	Retention kbRetention           `json:"retention"`
+}
+
+const (
+	kbRuleMentions        = "mentions"
+	kbRuleMine            = "mine"
+	kbRuleDM              = "dm"
+	kbRuleGroup           = "group"
+	kbRuleBot             = "bot"
+	kbRuleOfficial        = "official"
+	kbRuleMuted           = "muted"
+	kbRuleCollapsed       = "collapsed"
+	kbRuleDone            = "done"
+	kbRuleCommentMentions = "comment_mentions"
+	kbRuleAuthored        = "authored"
+	kbRuleViewed          = "viewed"
+)
+
+func defaultKBRules() kbRules {
+	return kbRules{
+		Version: 0,
+		ChatLayers: [][]string{
+			{kbRuleMentions, kbRuleMine}, {kbRuleDM}, {kbRuleGroup}, {kbRuleBot},
+			{kbRuleOfficial}, {kbRuleMuted}, {kbRuleCollapsed}, {kbRuleDone},
+		},
+		DocLayers: [][]string{
+			{kbRuleMentions, kbRuleCommentMentions}, {kbRuleAuthored}, {kbRuleViewed},
+		},
+		ChatRules: map[string]kbChatRule{
+			kbRuleMentions:  {Enabled: true, IncludeAll: true},
+			kbRuleMine:      {Enabled: true, Context: kbMineContextDefault},
+			kbRuleDM:        {Enabled: true},
+			kbRuleGroup:     {Enabled: false},
+			kbRuleBot:       {Enabled: false},
+			kbRuleOfficial:  {Enabled: false},
+			kbRuleMuted:     {Enabled: false},
+			kbRuleCollapsed: {Enabled: false},
+			kbRuleDone:      {Enabled: false},
+		},
+		DocRules: map[string]kbDocRule{
+			kbRuleMentions:        {Enabled: true},
+			kbRuleCommentMentions: {Enabled: true},
+			kbRuleAuthored:        {Enabled: true},
+			kbRuleViewed:          {Enabled: true},
+		},
+		Overrides: []kbOverride{},
+		Retention: kbRetention{TextDays: kbDefaultTextDays, AttachmentDays: kbDefaultAttachmentDays},
+	}
+}
+
+func loadKBRules(db *sql.DB) (kbRules, error) {
+	rules := defaultKBRules()
+	raw, err := kbKVString(db, kbRulesKey)
+	if err != nil {
+		return rules, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return rules, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+		return defaultKBRules(), fmt.Errorf("load knowledge-base rules: %w", err)
+	}
+	if rules.ChatRules == nil || rules.DocRules == nil || len(rules.ChatLayers) == 0 || len(rules.DocLayers) == 0 {
+		return defaultKBRules(), fmt.Errorf("knowledge-base rules are missing layers or rules")
+	}
+	if rules.Retention.TextDays <= 0 {
+		rules.Retention.TextDays = kbDefaultTextDays
+	}
+	if rules.Retention.AttachmentDays <= 0 {
+		rules.Retention.AttachmentDays = kbDefaultAttachmentDays
+	}
+	return rules, nil
+}
+
+func kbKVString(db *sql.DB, key string) (string, error) {
+	var raw string
+	switch err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, key).Scan(&raw); err {
+	case nil:
+		return raw, nil
+	case sql.ErrNoRows:
+		return "", nil
+	default:
+		return "", err
+	}
+}
+
+func kbPutKV(db *sql.DB, key string, value any) error {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, key, string(b))
+	return err
+}
