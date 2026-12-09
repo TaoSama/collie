@@ -34,6 +34,8 @@
   white-space: nowrap;
 }
 .tail-meta-sep { color: var(--line-2); }
+#x-tail-copy[data-copied] + .fv-copy-tip,
+#x-tail-copy[data-failed] + .fv-copy-tip { opacity: 1; }
 .tail-pre {
   flex: 1;
   margin: 0;

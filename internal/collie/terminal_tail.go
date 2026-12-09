@@ -48,10 +48,25 @@ func (s *Server) captureTerminalTail(ctx context.Context, pane string) (string, 
 	if text == "" {
 		return "", 0, nil
 	}
-	if len(text) > terminalTailMaxBytes {
-		text = clipBytes(text, terminalTailMaxBytes)
-	}
+	text = clipTailBytes(text, terminalTailMaxBytes)
 	return text, strings.Count(text, "\n") + 1, nil
+}
+
+// clipTailBytes keeps the tail (the newest output, where a crash stack and the
+// final error live) when s exceeds n bytes, instead of clipping the end. It
+// starts on a line boundary and never splits a UTF-8 rune.
+func clipTailBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := s[len(s)-n:]
+	// Drop a partial first line and any leading continuation bytes left from a
+	// rune cut in half; ToValidUTF8 below also strips a dangling rune.
+	if i := strings.IndexByte(cut, '\n'); i >= 0 {
+		cut = cut[i+1:]
+	}
+	cut = strings.TrimLeft(cut, "\n")
+	return strings.ToValidUTF8(cut, "")
 }
 
 func terminalTailKey(machine, kind, session string) (string, bool) {
@@ -144,50 +159,31 @@ func (s *Server) deleteTerminalTail(key string) {
 
 // pruneTerminalTails drops tails whose session has no record in either history
 // store. Tails inside the grace window are always kept: a manual stop writes
-// its tail before the asynchronous Ended record exists.
+// its tail before the asynchronous Ended record exists. The unbounded
+// session_lifecycle table is matched by a subquery, so only the capped
+// ended_sessions buffer (maxEnded) contributes bound parameters.
 func (s *Server) pruneTerminalTails(ended []*Ended) {
 	if s.sup == nil {
 		return
 	}
-	keep := map[string]bool{}
-	rows, err := s.sup.db.Query(`SELECT DISTINCT key FROM session_lifecycle`)
-	if err != nil {
-		log.Printf("prune terminal tails: %v", err)
-		return
-	}
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			rows.Close()
-			return
-		}
-		keep[k] = true
-	}
-	rows.Close()
+	cutoff := time.Now().Add(-terminalTailPruneGrace).UnixMilli()
+	endedKeys := make([]any, 0, len(ended)+1)
+	placeholders := make([]string, 0, len(ended))
 	for _, e := range ended {
 		if k, ok := terminalTailKey(e.Machine, e.Kind, e.Session); ok {
-			keep[k] = true
+			endedKeys = append(endedKeys, k)
+			placeholders = append(placeholders, "?")
 		}
 	}
-	cutoff := time.Now().Add(-terminalTailPruneGrace).UnixMilli()
-	if len(keep) == 0 {
-		if _, err := s.sup.db.Exec(`DELETE FROM terminal_tails WHERE captured_at < ?`, cutoff); err != nil {
-			log.Printf("prune terminal tails: %v", err)
-		}
-		return
+	query := `DELETE FROM terminal_tails
+		WHERE captured_at < ?
+		AND session_key NOT IN (SELECT key FROM session_lifecycle)`
+	args := []any{cutoff}
+	if len(placeholders) > 0 {
+		query += ` AND session_key NOT IN (` + strings.Join(placeholders, ",") + `)`
+		args = append(args, endedKeys...)
 	}
-	keys := make([]any, 0, len(keep)+1)
-	placeholders := make([]string, 0, len(keep))
-	for k := range keep {
-		keys = append(keys, k)
-		placeholders = append(placeholders, "?")
-	}
-	keys = append(keys, cutoff)
-	if _, err := s.sup.db.Exec(
-		`DELETE FROM terminal_tails WHERE session_key NOT IN (`+strings.Join(placeholders, ",")+
-			`) AND captured_at < ?`,
-		keys...,
-	); err != nil {
+	if _, err := s.sup.db.Exec(query, args...); err != nil {
 		log.Printf("prune terminal tails: %v", err)
 	}
 }

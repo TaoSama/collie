@@ -2,6 +2,11 @@ import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const webRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web");
 
 const app = readAppSource();
 const start = app.indexOf("  // History entries are immutable per stop");
@@ -39,7 +44,7 @@ function runtime({ apiImpl, view = "ext", extCur = "h:abc123" } = {}) {
   const run = vm.runInNewContext([
     'let view = initial.view; let extCur = initial.extCur;',
     moduleSource,
-    "({ resetTailView, setTailMode });",
+    "({ resetTailView, setTailMode, setExt: (v) => { extCur = v; } });",
   ].join("\n"), { initial: { view, extCur }, ...context });
   return { run, els, segButtons, context };
 }
@@ -53,6 +58,32 @@ test("history view opens on the chat tab with the tail pane hidden", () => {
   assert.equal(els["#x-thread"].hidden, false);
   assert.equal(els["#x-tail"].hidden, true);
   assert.equal(requests.length, 0, "opening must not fetch a tail");
+});
+
+test("reset hides stale meta, empty state and pre so no previous tail flashes", () => {
+  const { run, els, context } = runtime({ apiImpl: async () => tailPayload });
+  for (const sel of ["#x-tail-meta", "#x-tail-empty", "#x-tail-pre"]) {
+    context.$(sel).hidden = false;
+  }
+  run.resetTailView();
+  assert.equal(els["#x-tail-meta"].hidden, true);
+  assert.equal(els["#x-tail-empty"].hidden, true);
+  assert.equal(els["#x-tail-pre"].hidden, true);
+  assert.equal(els["#x-tail-pre"].textContent, "");
+});
+
+test("a failed tail fetch after navigating away does not toast or switch mode", async () => {
+  const toasts = [];
+  const rt = runtime({
+    apiImpl: async () => { throw Object.assign(new Error("boom"), { status: 500 }); },
+  });
+  rt.context.toast = (msg) => toasts.push(msg);
+  rt.run.resetTailView();
+  const pending = rt.run.setTailMode("screen");
+  // Simulate the user opening another history record before the request fails.
+  rt.run.setExt("h:other");
+  await pending;
+  assert.equal(toasts.length, 0, "stale failure must not surface a toast");
 });
 
 test("seg buttons and back button are wired", () => {
@@ -133,4 +164,18 @@ test("reset clears the cache so a replaced history record refetches", async () =
   run.resetTailView();
   await run.setTailMode("screen");
   assert.equal(requests.length, 2);
+});
+
+test("copy feedback tip becomes visible for both success and failure", () => {
+  const css = readFileSync(join(webRoot, "app-external-tail.css"), "utf8");
+  assert.match(css, /#x-tail-copy\[data-copied\]\s*\+\s*\.fv-copy-tip/);
+  assert.match(css, /#x-tail-copy\[data-failed\]\s*\+\s*\.fv-copy-tip/);
+  assert.match(css, /opacity:\s*1/);
+});
+
+test("history segmented control exposes a localizable aria label", () => {
+  const shell = readFileSync(join(webRoot, "shell-views.js"), "utf8");
+  assert.match(shell, /id="x-mode-seg"[^>]*data-i18n-aria="hist\.viewSeg"/);
+  const i18n = readFileSync(join(webRoot, "i18n-sessions.js"), "utf8");
+  assert.match(i18n, /"hist\.viewSeg":\s*\[/);
 });

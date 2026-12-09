@@ -262,6 +262,7 @@
     "hist.tailEmptyTitle": ["未留存回收前尾屏", "No terminal tail saved"],
     "hist.tailEmptyBody": ["该会话结束于旧版本或无终端画面，仍可在「对话」页查看记录或继续此会话。", "This session ended on an older version or had no terminal screen. Use the Chat tab to read its record or continue it."],
     "hist.backToChat": ["回到对话", "Back to chat"],
+    "hist.viewSeg": ["历史会话视图", "History view"],
 
     // Pane detail, terminal, thread & input
     "pane.modeChat": ["对话", "Chat"],

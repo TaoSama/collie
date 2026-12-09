@@ -47,8 +47,11 @@ func TestCaptureTerminalTailBoundsAndLines(t *testing.T) {
 		t.Fatalf("trim/count = %q %d", text, lines)
 	}
 
-	// Byte cap: a screen far over the budget is clipped to valid UTF-8.
-	fh.panes[pane].screen = strings.Repeat("汉字内容\n", terminalTailMaxBytes/3)
+	// Byte cap: keep the tail (newest output), not the head. A unique marker
+	// at the very end must survive while the head is dropped, with no half rune.
+	headMarker := "FIRST-LINE-MARKER"
+	tailMarker := "LAST-LINE-MARKER final error"
+	fh.panes[pane].screen = headMarker + "\n" + strings.Repeat("汉字内容\n", terminalTailMaxBytes/3) + tailMarker
 	text, lines, err = sp.s.captureTerminalTail(context.Background(), pane)
 	if err != nil {
 		t.Fatal(err)
@@ -56,11 +59,29 @@ func TestCaptureTerminalTailBoundsAndLines(t *testing.T) {
 	if len(text) > terminalTailMaxBytes {
 		t.Fatalf("tail length %d exceeds cap %d", len(text), terminalTailMaxBytes)
 	}
+	if !strings.HasSuffix(text, tailMarker) {
+		t.Fatalf("newest tail was clipped away: %q", text)
+	}
+	if strings.Contains(text, headMarker) {
+		t.Fatal("head marker must be dropped when the screen exceeds the byte cap")
+	}
 	if strings.ContainsRune(text, '�') {
 		t.Fatal("clipping cut a rune in half and left a replacement character")
 	}
 	if lines != strings.Count(text, "\n")+1 {
 		t.Fatalf("line count %d does not match text", lines)
+	}
+
+	// clipTailBytes directly: multibyte boundary and line alignment.
+	direct := clipTailBytes("start\n"+strings.Repeat("界", terminalTailMaxBytes)+"\nend", terminalTailMaxBytes)
+	if len(direct) > terminalTailMaxBytes {
+		t.Fatalf("direct clip length %d over cap", len(direct))
+	}
+	if !strings.HasSuffix(direct, "end") || strings.ContainsRune(direct, '�') {
+		t.Fatalf("direct clip lost the tail or split a rune: %q", direct)
+	}
+	if under := clipTailBytes("short", terminalTailMaxBytes); under != "short" {
+		t.Fatalf("clipTailBytes altered an in-budget string: %q", under)
 	}
 
 	// A missing pane is not an error worth keeping: callers decide on empty.
