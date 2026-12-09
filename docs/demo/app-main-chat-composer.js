@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get sendSuper() { return sendSuper; },
+    get submitSuperSay() { return submitSuperSay; },
     get optWrite() { return optWrite; }, set optWrite(value) { optWrite = value; },
     get replaceThreadPreservingOptWrite() { return replaceThreadPreservingOptWrite; },
   };
