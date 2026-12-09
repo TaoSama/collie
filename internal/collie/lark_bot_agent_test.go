@@ -212,11 +212,14 @@ func TestLarkBotAgentGroupReusesOrdinaryLaunch(t *testing.T) {
 	cid := convID(larkBotID, botGroup)
 	if _, _, err := f.h.store.changeConv(cid, func(c *InboxConv) error {
 		c.Handler = handlerCollie
+		c.Anyone = true
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "group", Sender: botOwner, Text: "hello", Addressed: true})
+	// A non-owner member addressing the bot in the anyone group is the actual
+	// public-trigger path this launch must cover.
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "group", Sender: "ou_other", Text: "hello", Addressed: true})
 	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
 	c, _ := f.h.store.conv(cid)
 	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set), false)
@@ -265,6 +268,102 @@ func TestLarkBotAgentGroupReusesOrdinaryLaunch(t *testing.T) {
 	}
 	if f.h.larkBotRoute(c, f.run.set).launchKey() == route.launchKey() {
 		t.Fatal("changing the group working directory must change the launch identity")
+	}
+}
+
+// An anyone-group worker configured with a valid launcher alias starts through
+// that alias verbatim (ordinary startAgentAs path), keeping its bypass switches
+// instead of the deleted restricted alias sanitizer.
+func TestLarkBotAgentGroupLaunchesThroughConfiguredAlias(t *testing.T) {
+	f := newBotTestFixture(t)
+	multiBotAgents(t, f)
+	nodeHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", t.TempDir())
+	f.sp.s.herdr, _ = remoteNode(t, f.terminal, (&Server{home: nodeHome, node: true}).NodeRoutes(), true)
+	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{
+		WorkerKind: "claude", WorkerMachine: "mac", WorkerCwd: nodeHome, WorkerAlias: "cc",
+	}}
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
+		t.Fatalf("save = %d", code)
+	}
+	machine, err := f.sp.s.herdr.machine("mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine.Home, machine.Agents = nodeHome, []string{"claude"}
+	f.sp.s.aliases.put(machine.ID, aliasReport{RC: "~/.bashrc", Aliases: []LauncherAlias{{Name: "cc", Kind: "claude"}}}, nil)
+	f.terminal.onCreate = func(p *fakePane) {
+		p.screen = "% "
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "enter" {
+				p.kind, p.status = "claude", "idle"
+			}
+		}
+	}
+
+	f.openGroup(t)
+	cid := convID(larkBotID, botGroup)
+	if _, _, err := f.h.store.changeConv(cid, func(c *InboxConv) error {
+		c.Handler = handlerCollie
+		c.Anyone = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "group", Sender: "ou_other", Text: "hello", Addressed: true})
+	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
+	c, _ := f.h.store.conv(cid)
+	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set), false)
+
+	worker := f.sp.convWorkerLocked(c, "")
+	if worker == nil {
+		t.Fatalf("group worker did not start: request=%s", request.Status)
+	}
+	if worker.Restricted || worker.RestrictedLaunch {
+		t.Fatalf("alias group worker must not be restricted: %+v", worker)
+	}
+	if workerAlias(worker) != "cc" || worker.Cwd != nodeHome {
+		t.Fatalf("group worker lost its alias or cwd: %+v", worker)
+	}
+	if f.terminal.count("agent.start") != 0 {
+		t.Fatal("an alias launch types a shell line, it must not call agent.start")
+	}
+	paneID, _, _ := strings.Cut(worker.PaneID, "@")
+	pane := f.terminal.panes[paneID]
+	if pane == nil || len(pane.writes) != 1 {
+		t.Fatalf("expected one shell launch line, got pane=%v writes=%v", pane, pane == nil)
+	}
+	line := pane.writes[0]
+	if !strings.HasPrefix(line, "cc ") {
+		t.Fatalf("group launch did not go through the configured alias: %q", line)
+	}
+	for _, want := range []string{"--dangerously-skip-permissions", "--allowedTools"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("alias launch missing %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, "--permission-mode") || strings.Contains(line, "--disallowedTools") {
+		t.Fatalf("restricted lockdown flags reached the alias launch: %s", line)
+	}
+}
+
+func TestLarkBotRouteRejectsLegacyRestrictedWorker(t *testing.T) {
+	f := newBotTestFixture(t)
+	f.openGroup(t)
+	c, _ := f.h.store.conv(convID(larkBotID, botGroup))
+	// No enabled profile: both the route launch key and the legacy worker's
+	// BotAgentLaunch are empty, so only the Restricted flag distinguishes them.
+	route := f.h.larkBotRoute(c, f.run.set)
+	if route.launchKey() != "" {
+		t.Fatalf("disabled profile must yield an empty launch key, got %q", route.launchKey())
+	}
+	legacy := &Worker{Name: "old", Machine: route.machine, Restricted: true, Cwd: "/node/ext-sandbox/x"}
+	if route.matches(legacy) {
+		t.Fatal("a pre-upgrade restricted sandbox worker must not be reused by the ordinary route")
+	}
+	ordinary := &Worker{Name: "new", Machine: route.machine, Cwd: "/work/group"}
+	if !route.matches(ordinary) {
+		t.Fatal("an ordinary worker on the same machine must match the route")
 	}
 }
 

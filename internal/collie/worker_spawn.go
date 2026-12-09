@@ -439,8 +439,11 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		aliasName = sp.st.Settings.WorkerAlias
 	}
 	// Restricted external turns (larkx document/other-trigger) always start
-	// plain without a launcher alias; ordinary workers keep theirs.
-	if !spec.Restricted && spec.Alias != nil {
+	// plain without a launcher alias; ordinary workers keep theirs. The
+	// account default alias assigned above must be dropped explicitly.
+	if spec.Restricted {
+		aliasName = ""
+	} else if spec.Alias != nil {
 		aliasName = *spec.Alias
 	}
 	if spec.BotAgentLaunch == "" && def && aliasName == sp.st.Settings.WorkerAlias {
