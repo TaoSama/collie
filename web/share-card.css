@@ -167,7 +167,7 @@ dialog.sc-sheet::backdrop {
   background: var(--bg-2);
   border: var(--bw) solid var(--line);
 }
-.sc-block-scope-info { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sc-block-scope-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .sc-block-scope-kind { font-size: var(--fs-tiny); color: var(--t-meta); }
 .sc-block-scope-title {
   font-size: var(--fs-small);
@@ -337,6 +337,7 @@ dialog.sc-sheet::backdrop {
   flex: none;
 }
 .sc-link-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -416,6 +417,7 @@ dialog.sc-sheet::backdrop {
 .sc-png-view {
   width: 100%;
   max-width: 760px;
+  padding: 0 20px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1110,7 +1112,7 @@ dialog.sc-sheet::backdrop {
     gap: 10px;
   }
   .sc-stage-top { position: static; padding: 0; border-bottom: 0; }
-  .sc-card-viewport { padding: 0; }
+  .sc-card-viewport, .sc-png-view { padding: 0; }
   .sc-png-meta { padding: 0; }
   .sc-controls {
     width: 100%;

@@ -80,6 +80,7 @@ const shareHarness = `<!doctype html>
 <script src="/i18n.js"></script>
 <script src="/i18n-core.js"></script>
 <script src="/i18n-chat.js"></script>
+<script src="/i18n-share-card.js"></script>
 <script src="/i18n-settings.js"></script>
 <script src="/i18n-reader.js"></script>
 <script src="/shell-dialogs.js"></script>
