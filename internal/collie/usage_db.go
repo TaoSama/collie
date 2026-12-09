@@ -66,7 +66,10 @@ type usageDB struct {
 }
 
 func openUsageDB(path string) (*usageDB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	// See openMetricsDB: both pools open the same metrics.db, and IMMEDIATE
+	// transactions make cross-pool writers wait on busy_timeout rather than
+	// fail with SQLITE_BUSY on lock upgrade.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
