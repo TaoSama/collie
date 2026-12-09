@@ -29,14 +29,27 @@ const (
 var knowledgeMountNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // knowledgeNameDenied names content that must never be copied into a sandbox:
-// private instructions, VCS metadata and credential files.
+// private instructions, VCS metadata, credential stores, private keys and
+// client certificate bundles. Matched by basename at any depth, so a nested
+// .ssh/id_rsa is refused just like a top-level one.
 func knowledgeNameDenied(name string) bool {
 	switch {
 	case name == "CLAUDE.local.md", name == ".git", name == ".env":
 		return true
 	case strings.HasPrefix(name, ".env."):
 		return true
-	case strings.HasSuffix(name, ".pem"), strings.HasSuffix(name, ".key"):
+	case name == ".ssh" || name == ".credentials" || name == ".aws" || name == ".gnupg":
+		return true
+	case name == ".npmrc" || name == ".netrc" || name == ".pypirc" || name == ".docker" ||
+		name == "credentials.json" || name == "service_account.json":
+		return true
+	case strings.HasPrefix(name, "service_account") && strings.HasSuffix(name, ".json"):
+		return true
+	case strings.HasPrefix(name, "id_") && !strings.Contains(name, ".pub"):
+		return true // OpenSSH private keys: id_rsa, id_ed25519, id_ecdsa, id_dsa
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx":
 		return true
 	}
 	return false
