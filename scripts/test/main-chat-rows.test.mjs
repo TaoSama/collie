@@ -224,6 +224,95 @@ test("dropped rows are removed and new rows insert at the right position", () =>
   assert.equal(box._children.map((c) => c.dataset.rowKey).join(","), "msg:a,msg:d,msg:c");
 });
 
+test("a same-key content update replaces the node without leaving a duplicate card", () => {
+  const { rows, builders } = loadRows();
+  const box = makeBox();
+  const v1 = row("msg:1", "<article>version one</article>");
+  const r2 = row("msg:2", "<article>two</article>");
+  builders.set(v1.html, () => makeElementRow("ARTICLE", v1.key, v1.sig));
+  builders.set(r2.html, () => makeElementRow("ARTICLE", r2.key, r2.sig));
+  rows.patchThreadRows(box, [v1, r2]);
+  assert.equal(box._children.length, 2);
+  const oldOne = box._children[0];
+  const nodeTwo = box._children[1];
+  const twoInserted = nodeTwo._inserted;
+
+  // msg:1 changes content (same key, new signature); msg:2 is untouched.
+  const v2 = row("msg:1", "<article>version two</article>");
+  builders.set(v2.html, () => makeElementRow("ARTICLE", v2.key, v2.sig));
+  const changed = rows.patchThreadRows(box, [v2, r2]);
+  assert.deepEqual([...changed], ["msg:1"]);
+  assert.equal(box._children.length, 2, "no zombie duplicate of the replaced row");
+  assert.equal(box._children.map((c) => c.dataset.rowKey).join(","), "msg:1,msg:2");
+  assert.notEqual(box._children[0], oldOne, "a fresh node replaced the old one");
+  assert.equal(oldOne.parentElement, null, "the old node was removed");
+  assert.equal(box._children[1], nodeTwo, "the untouched row keeps its node");
+  assert.equal(nodeTwo._inserted, twoInserted, "the untouched row was not reinserted");
+});
+
+test("removing a row above never re-inserts the unchanged rows below it", () => {
+  const { rows, builders } = loadRows();
+  const box = makeBox();
+  const r1 = row("msg:1", "<article>one</article>");
+  const r2 = row("msg:2", "<article>two</article>");
+  const r3 = row("msg:3", "<article>three</article>");
+  for (const r of [r1, r2, r3]) builders.set(r.html, () => makeElementRow("ARTICLE", r.key, r.sig));
+  rows.patchThreadRows(box, [r1, r2, r3]);
+  const nodeTwo = box._children[1];
+  const nodeThree = box._children[2];
+  const baseTwo = nodeTwo._inserted;
+  const baseThree = nodeThree._inserted;
+  const removedTwo = nodeTwo._removed;
+  const removedThree = nodeThree._removed;
+
+  rows.patchThreadRows(box, [r2, r3]);
+  assert.equal(box._children.length, 2);
+  assert.equal(box._children.map((c) => c.dataset.rowKey).join(","), "msg:2,msg:3");
+  assert.equal(box._children[0], nodeTwo, "node two stays connected in place");
+  assert.equal(box._children[1], nodeThree, "node three stays connected in place");
+  assert.equal(nodeTwo._inserted, baseTwo, "node two was never reinserted (iframe would reload)");
+  assert.equal(nodeThree._inserted, baseThree, "node three was never reinserted (iframe would reload)");
+  assert.equal(nodeTwo._removed, removedTwo, "node two was never detached");
+  assert.equal(nodeThree._removed, removedThree, "node three was never detached");
+});
+
+test("replacing a row above never re-inserts the unchanged rows below it", () => {
+  const { rows, builders } = loadRows();
+  const box = makeBox();
+  const r1 = row("msg:1", "<article>one</article>");
+  const r2 = row("msg:2", "<article>two</article>");
+  const r3 = row("msg:3", "<article>three</article>");
+  for (const r of [r1, r2, r3]) builders.set(r.html, () => makeElementRow("ARTICLE", r.key, r.sig));
+  rows.patchThreadRows(box, [r1, r2, r3]);
+  const nodeTwo = box._children[1];
+  const nodeThree = box._children[2];
+  const baseTwo = nodeTwo._inserted;
+  const baseThree = nodeThree._inserted;
+
+  const r1b = row("msg:1", "<article>one updated</article>");
+  builders.set(r1b.html, () => makeElementRow("ARTICLE", r1b.key, r1b.sig));
+  rows.patchThreadRows(box, [r1b, r2, r3]);
+  assert.equal(box._children.length, 3);
+  assert.equal(box._children[1], nodeTwo);
+  assert.equal(box._children[2], nodeThree);
+  assert.equal(nodeTwo._inserted, baseTwo, "lower rows survive an upper replacement in place");
+  assert.equal(nodeThree._inserted, baseThree, "lower rows survive an upper replacement in place");
+});
+
+test("keyless stray children are swept with the same removal pass", () => {
+  const { rows, builders } = loadRows();
+  const box = makeBox();
+  const r1 = row("msg:1", "<article>one</article>");
+  builders.set(r1.html, () => makeElementRow("ARTICLE", r1.key, r1.sig));
+  rows.patchThreadRows(box, [r1]);
+  const stray = makeNode("DIV", builders); // no data-row-key
+  box.append(stray);
+  assert.equal(box._children.length, 2);
+  rows.patchThreadRows(box, [r1]);
+  assert.equal(box._children.length, 1);
+  assert.equal(stray.parentElement, null, "keyless stray markup is removed");
+});
+
 test("open rich-details trays migrate onto the same-key replacement row", () => {
   const { rows, builders } = loadRows();
   const box = makeBox();

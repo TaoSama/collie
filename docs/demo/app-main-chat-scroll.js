@@ -41,6 +41,9 @@ collieApp.register(function* (shared) {
   // which only react to real user scrolling.
   let programmaticPending = 0;
   let programmaticRAF = 0;
+  // Last observed scroller client height, used to only pull the linked option
+  // card back when the viewport actually shrinks (input growth, keyboard).
+  let lastClientH = 0;
   const frameListeners = new Set();
 
   const sc = () => shared.$?.("#super-thread")?.parentElement || null;
@@ -157,14 +160,19 @@ collieApp.register(function* (shared) {
     if (!el || !inCollie() || el.clientHeight <= 0) return;
     // Never fight a user who is scrolling or selecting text.
     if (userActive || shared.chatSelectionActive?.()) return;
-    // The linked option composer owns visibility of its reply card while the
-    // scroller shrinks; the manual collapse pad also blocks re-pinning.
     const opt = shared.optCompose;
-    if (opt?.isLinked?.("main")) {
+    const linked = !!opt?.isLinked?.("main");
+    // The linked composer only owns visibility while the scroller actually
+    // shrinks: a background SSE frame while the user reads upward must not
+    // drag the viewport back to the reply card.
+    if (linked && lastClientH && el.clientHeight < lastClientH) {
       opt.ensureLinkedVisible("main");
-      return;
     }
+    lastClientH = el.clientHeight;
     if (opt?.suppressesPin?.()) return;
+    // While linked, never auto-pin to the live tail; anchored compensation
+    // below still runs normally.
+    if (linked && mode === "following-bottom") return;
     if (mode === "following-bottom") {
       if (nav) return;
       // A history window or an unread waterline means the reader is not at
