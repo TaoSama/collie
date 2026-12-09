@@ -569,3 +569,72 @@ test("entry button renders only on Collie replies, avoids PWA share collisions, 
   assert.match(dialogs, /id="share-card-modal"/);
   assert.doesNotMatch(dialogs.slice(dialogs.indexOf('id="share-card-modal"')), /data-share="/);
 });
+
+test("redaction block ids stay bound to the same entry when switching context modes", () => {
+  const { T } = loadShareCard();
+  const question = {
+    id: "e-q1",
+    role: "user",
+    at: "2026-12-09T10:00:00Z",
+    text: "第一段提问内容\n\n第二段提问内容",
+  };
+  const reply = {
+    id: "e-r1",
+    role: "collie",
+    at: "2026-12-09T10:01:00Z",
+    re: { entry: "e-q1" },
+    text: [
+      "```go",
+      "func secret() string { return \"top-secret-value\" }",
+      "```",
+      "",
+      "这是回复的说明段落。",
+    ].join("\n"),
+  };
+  const bundle = T.resolveContextBundle({ target: reply, entries: [question, reply], topic: "打码稳定性" });
+  const pal = T.resolvePalette({ skin: "default", theme: "light", isDark: false });
+
+  // Reply-only: the reply is the only message and would be positional m0.
+  const replyModel = T.buildRenderModel(bundle, { contextMode: "reply-only", redactedIds: new Set() });
+  assert.equal(replyModel.messages.length, 1);
+  const replyBlocks = replyModel.messages[0].blocks;
+  assert.equal(replyBlocks[0].rid, "e-r1-b0", "block rid must use the stable entry id, not a positional index");
+  assert.ok(replyBlocks.every((b) => b.rid.startsWith("e-r1-")));
+  // Code-line sub-rids inherit the same stable prefix.
+  const codeLineRid = replyBlocks[0].lines[0].rid;
+  assert.equal(codeLineRid, "e-r1-b0-ln0");
+  // A directly rendered paragraph block carries its own stable rid.
+  const paraBlock = replyBlocks.find((b) => b.rid === "e-r1-b1");
+  assert.ok(paraBlock, "fixture must include a paragraph block after the fenced code");
+
+  // Mask the reply paragraph, then switch to with-question mode.
+  const redactedIds = new Set([paraBlock.rid]);
+  const withQModel = T.buildRenderModel(bundle, { contextMode: "with-q", redactedIds });
+  assert.equal(withQModel.messages.length, 2);
+  const [qMsg, rMsg] = withQModel.messages;
+  assert.equal(qMsg.id, "e-q1");
+  assert.equal(rMsg.id, "e-r1");
+  assert.ok(qMsg.blocks.every((b) => b.rid.startsWith("e-q1-")));
+  assert.ok(rMsg.blocks.every((b) => b.rid.startsWith("e-r1-")));
+  assert.ok(rMsg.blocks.some((b) => b.rid === paraBlock.rid), "the masked block must keep its id after the mode switch");
+  assert.ok(rMsg.blocks[0].lines.some((ln) => ln.rid === codeLineRid), "code-line rids must stay stable across modes");
+  assert.ok(qMsg.blocks.every((b) => !redactedIds.has(b.rid)), "the mask must never move onto the question");
+
+  // The DOM card must redact the reply paragraph and nothing from the question.
+  const html = T.buildDomCardHtml(withQModel, pal);
+  const blockTag = (rid) => {
+    const at = html.indexOf(`data-rid="${rid}"`);
+    assert.notEqual(at, -1, `block ${rid} must render`);
+    return html.slice(html.lastIndexOf("<", at), at);
+  };
+  assert.match(blockTag(paraBlock.rid), /is-redacted/);
+  for (const b of qMsg.blocks) assert.doesNotMatch(blockTag(b.rid), /is-redacted/);
+
+  // Multi-select mode keeps the same stable ids as well.
+  const multiModel = T.buildRenderModel(bundle, {
+    contextMode: "multi",
+    multiSelectedIds: new Set(["e-q1", "e-r1"]),
+    redactedIds,
+  });
+  assert.ok(multiModel.messages.flatMap((m) => m.blocks).some((b) => b.rid === paraBlock.rid && redactedIds.has(b.rid)));
+});
