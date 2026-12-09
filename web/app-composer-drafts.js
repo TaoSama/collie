@@ -276,7 +276,24 @@ collieApp.register(function* (shared) {
       draw(active);
       return active;
     };
-    const fileBox = machine && (0, shared.bindFiles)(form, selectDraft, () => active.files, null, save);
+    const activeDraft = () => {
+      const opt = form._optDraft?.();
+      if (opt) {
+        const node = machine?.() || "";
+        opt.machine = node;
+        opt.hub = (0, shared.hubOf)?.(node) || null;
+        return opt;
+      }
+      return selectDraft();
+    };
+    const saveAny = (draft) => (draft?._isOpt ? form._onOptDraftChanged?.(draft) : save(draft));
+    const fileBox = machine && (0, shared.bindFiles)(
+      form,
+      activeDraft,
+      () => activeDraft()?.files || [],
+      () => { if (form._isOptLinked?.()) form._onOptDraftChanged?.(); },
+      saveAny,
+    );
     (0, shared.onDraftChange)(({ key, indexOnly }) => {
       if (indexOnly) return;
       if (key == null) {
@@ -291,24 +308,35 @@ collieApp.register(function* (shared) {
       const draft = drafts.get(key);
       if (draft) draft.loading = reload(draft);
     });
-    const quoteBox = shared.fileQuotes.bindDraft(form, input, selectDraft, {
+    const quoteBox = shared.fileQuotes.bindDraft(form, input, activeDraft, {
       narrowMQ: shared.narrowMQ,
       name: () => (0, shared.describeFeedback)((0, shared.feedbackContext)(form))?.name || (globalThis.CollieI18n?.t("pane.currentSession") ?? "当前会话"),
-      changed: shared.drawFeedback, save, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
+      changed: shared.drawFeedback, save: saveAny, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
     });
     const pasteBox = globalThis.colliePasteCards?.bindDraft(form, input, selectDraft, {
       save,
       grow: shared.grow,
       newID: () => draftStorage.newID(),
     });
-    form._quoteDrafts = () => drafts.values();
+    form._quoteDrafts = () => [...drafts.values(), ...(form._optQuoteDrafts?.() || [])];
     form._revealQuote = quoteBox.reveal;
     form._refreshQuotes = (draft, focus) => {
-      save(draft);
-      if (draft !== active) return false;
-      quoteBox.draw(active);
+      saveAny(draft);
+      const current = form._optDraft?.() || active;
+      if (draft !== current) return false;
+      quoteBox.draw(current);
       if (focus) quoteBox.focus(focus);
       return true;
+    };
+    form._syncOptDraft = () => {
+      const opt = form._optDraft?.();
+      if (!opt) return;
+      fileBox?.draw();
+      quoteBox.draw(opt);
+    };
+    form._releaseOptFiles = (files) => {
+      if (!fileBox || !Array.isArray(files)) return;
+      for (const f of files) fileBox.release(f);
     };
     form._redrawNormalDraft = () => { if (active) draw(active); };
     form._saveDraft = () => {
@@ -351,9 +379,41 @@ collieApp.register(function* (shared) {
       return { saved, undo };
     };
     const inflightFiles = new Set();
+    form._prepareOptSend = (rawText, files = [], quotes = [], owner = null) => {
+      const trimmed = String(rawText || "").trim();
+      const message = quotes.length ? shared.fileQuotes.format(quotes, trimmed) : trimmed;
+      if (!files.length) {
+        return {
+          shownText: message,
+          ready: message,
+          hasFiles: false,
+          machine: undefined,
+          finish() {},
+        };
+      }
+      for (const f of files) inflightFiles.add(f);
+      const shown = withLocalFiles(message, files, false);
+      const ready = withFiles(fileBox, files, message, owner, false);
+      const attachMachine = files[0]?.machine || owner?.machine || "local";
+      let done = false;
+      return {
+        shownText: shown.text,
+        ready,
+        hasFiles: true,
+        machine: attachMachine,
+        finish(keepFiles = false) {
+          if (done) return;
+          done = true;
+          for (const f of files) inflightFiles.delete(f);
+          forgetLocal(shown.local);
+          if (!keepFiles && fileBox) files.forEach(fileBox.release);
+        },
+      };
+    };
     form._hasDraft = () => [...drafts.values()].some((draft) =>
-      (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length || draft.pastes?.length);
-    form._activeFiles = () => [...(active?.files || []), ...inflightFiles];
+      (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length || draft.pastes?.length)
+      || !!(form._optHasDraft?.());
+    form._activeFiles = () => [...(active?.files || []), ...(form._optDraft?.()?.files || []), ...inflightFiles];
     if (slashOf) input._slashPrefetch = (0, shared.bindSlash)(input, slashOf);
     input.addEventListener("input", () => {
       if (form._isOptLinked?.()) { (0, shared.grow)(input); return; }

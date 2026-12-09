@@ -158,7 +158,7 @@ collieApp.register(function* (shared) {
   async function prepareFeedback(...ids) {
     if (ids.some((id) => id === "collie" || id.startsWith("run:"))) await (0, shared.loadTargetDefault)();
   }
-  const feedbackDraft = (t) => t?.form._draftFor(t.scope, t.node);
+  const feedbackDraft = (t) => t?.form?._optDraft?.() || t?.form._draftFor(t.scope, t.node);
   const quoteTargetRow = document.createElement("div"), quoteTargetMenu = document.createElement("div");
   quoteTargetRow.className = "qt-row";
   quoteTargetRow.hidden = true;
