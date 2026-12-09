@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -468,12 +469,22 @@ func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFile
 
 	countSQL := `SELECT COUNT(*) FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
 		WHERE search_fts MATCH ? AND d.kind IN ('memory','dream')`
-	totalFiles = sp.searchCount(countSQL, []any{match})
+	n, err := sp.searchCount(countSQL, []any{match})
+	if err != nil {
+		log.Printf("search: memory count: %v", err)
+		return
+	}
+	totalFiles = n
 	if totalFiles == 0 {
 		// Partial Latin/camel queries (e.g. "zet" for "zeta7781") need a
 		// prefix expansion before the looser CJK bigram fallbacks.
 		if pm := ftsPrefixQuery(groups); pm != "" && pm != match {
-			totalFiles = sp.searchCount(countSQL, []any{pm})
+			n, err := sp.searchCount(countSQL, []any{pm})
+			if err != nil {
+				log.Printf("search: memory prefix count: %v", err)
+				return
+			}
+			totalFiles = n
 			if totalFiles > 0 {
 				match = pm
 			}
@@ -484,7 +495,12 @@ func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFile
 			if fb.query == "" || fb.query == match {
 				continue
 			}
-			if n := sp.searchCount(countSQL, []any{fb.query}); n > 0 {
+			n, err := sp.searchCount(countSQL, []any{fb.query})
+			if err != nil {
+				log.Printf("search: memory fallback count: %v", err)
+				return
+			}
+			if n > 0 {
 				match, totalFiles = fb.query, n
 				break
 			}

@@ -1,9 +1,11 @@
 package collie
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	"log"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -225,7 +227,7 @@ func searchQueryTerms(q string) [][]rune {
 }
 
 // Search is the default chat-scope entry point.
-func (sp *Super) Search(thread, query string, limit int) SearchResult {
+func (sp *Super) Search(thread, query string, limit int) (SearchResult, error) {
 	return sp.SearchScoped(thread, query, limit, searchScopeChat, "")
 }
 
@@ -284,8 +286,9 @@ type searchQueryPlan struct {
 // SearchScoped runs one FTS5 query over search_docs. scope=chat (or empty)
 // queries one conversation thread newest-first; scope=all/worker/topic/memory/file
 // rank by BM25 + recency + boost. An explicit non-empty thread under scope=all
-// restricts entry hits to that thread.
-func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor string) SearchResult {
+// restricts entry hits to that thread. DB/FTS query failures are returned to
+// the caller instead of being swallowed as an empty result.
+func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor string) (SearchResult, error) {
 	scope = normalizeSearchScope(scope)
 	rawThread := strings.TrimSpace(thread)
 	if scope == searchScopeChat && rawThread == "" {
@@ -299,12 +302,12 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	q := strings.TrimSpace(query)
 	out := SearchResult{Query: q, Results: []SearchHit{}, Scope: scope}
 	if q == "" || sp == nil || sp.db == nil {
-		return out
+		return out, nil
 	}
 	match, groups := buildFTSQuery(q)
 	subTerms := substringSearchTerms(q)
 	if match == "" && len(subTerms) == 0 {
-		return out
+		return out, nil
 	}
 	terms := searchQueryTerms(q)
 	sp.waitForSearchBackfill()
@@ -396,23 +399,30 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 
 	var plan searchQueryPlan
 	count := 0
-	tryPlan := func(p searchQueryPlan) bool {
-		n := sp.searchCount(`SELECT COUNT(*) `+p.fromWhere, p.args)
+	tryPlan := func(p searchQueryPlan) (bool, error) {
+		n, err := sp.searchCount(`SELECT COUNT(*) `+p.fromWhere, p.args)
+		if err != nil {
+			return false, fmt.Errorf("search count: %w", err)
+		}
 		if n > 0 {
 			plan, count = p, n
-			return true
+			return true, nil
 		}
-		return false
+		return false, nil
 	}
 
 	// Tier 1: strict FTS5 match.
 	if match != "" {
-		tryPlan(makeFTSPlan(match, false))
+		if _, err := tryPlan(makeFTSPlan(match, false)); err != nil {
+			return out, err
+		}
 	}
 	// Tier 2: FTS5 prefix fallback for partial Latin/camel queries (e.g. "coll", "getUs").
 	if count == 0 && len(groups) > 0 {
 		if pm := ftsPrefixQuery(groups); pm != "" && pm != match {
-			tryPlan(makeFTSPlan(pm, false))
+			if _, err := tryPlan(makeFTSPlan(pm, false)); err != nil {
+				return out, err
+			}
 		}
 	}
 	// Tier 3: non-loose CJK bigram AND fallback.
@@ -426,25 +436,35 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 				looseFallbacks = append(looseFallbacks, fb)
 				continue
 			}
-			if tryPlan(makeFTSPlan(fb.query, false)) {
+			ok, err := tryPlan(makeFTSPlan(fb.query, false))
+			if err != nil {
+				return out, err
+			}
+			if ok {
 				break
 			}
 		}
 	}
 	// Tier 4: case-insensitive substring AND fallback (e.g. infix "ollie").
 	if count == 0 && len(subTerms) > 0 {
-		tryPlan(makeSubstringPlan())
+		if _, err := tryPlan(makeSubstringPlan()); err != nil {
+			return out, err
+		}
 	}
 	// Tier 5: loose CJK bigram OR fallback.
 	if count == 0 {
 		for _, fb := range looseFallbacks {
-			if tryPlan(makeFTSPlan(fb.query, true)) {
+			ok, err := tryPlan(makeFTSPlan(fb.query, true))
+			if err != nil {
+				return out, err
+			}
+			if ok {
 				break
 			}
 		}
 	}
 	if count == 0 {
-		return out
+		return out, nil
 	}
 
 	offset := decodeSearchCursor(cursor)
@@ -456,11 +476,15 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	var suppressed map[string]bool
 	if scope == searchScopeChat || scope == searchScopeAll {
 		memByID = sp.searchMemEntries()
-		suppressed = sp.suppressedQuoteEntryDocs(plan, terms, memByID)
+		sup, err := sp.suppressedQuoteEntryDocs(plan, terms, memByID)
+		if err != nil {
+			return out, fmt.Errorf("search quote suppression: %w", err)
+		}
+		suppressed = sup
 	}
 	effectiveTotal := count - len(suppressed)
 	if effectiveTotal <= 0 {
-		return out
+		return out, nil
 	}
 
 	var hits []SearchHit
@@ -476,8 +500,7 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		args := append(append([]any{}, baseArgs...), fetchSize, cur)
 		rows, err := sp.searchRows(pageSQL, args)
 		if err != nil {
-			log.Printf("search: query: %v", err)
-			return out
+			return out, fmt.Errorf("search rows: %w", err)
 		}
 		if len(rows) == 0 {
 			break
@@ -519,23 +542,30 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	if hasMore {
 		out.NextCursor = encodeSearchCursor(nextOffset)
 	}
-	return out
+	return out, nil
 }
 
-func (sp *Super) searchDocMatches(plan searchQueryPlan, docID string) bool {
+func (sp *Super) searchDocMatches(plan searchQueryPlan, docID string) (bool, error) {
 	var one int
 	qSQL := `SELECT 1 ` + plan.fromWhere + ` AND d.doc_id = ? LIMIT 1`
 	args := make([]any, 0, len(plan.args)+1)
 	args = append(args, plan.args...)
 	args = append(args, docID)
-	return sp.db.QueryRow(qSQL, args...).Scan(&one) == nil
+	err := sp.db.QueryRow(qSQL, args...).Scan(&one)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // suppressedQuoteEntryDocs identifies matched entry docs that only matched via
 // quoted text (Re.Text) while their quoted parent entry also matches the same
 // query and filter. Computing this globally before pagination keeps hit sets,
 // totals, and cursors consistent across all page sizes.
-func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, mem map[string]*Entry) map[string]bool {
+func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, mem map[string]*Entry) (map[string]bool, error) {
 	candidates := map[string]bool{}
 	qSQL := `SELECT d.doc_id ` + plan.fromWhere + `
 		AND d.kind = 'entry'
@@ -544,15 +574,25 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 			WHERE en.id = substr(d.doc_id, 7)
 				AND CASE WHEN json_valid(en.data) THEN en.data->>'$.re.entry' IS NOT NULL ELSE 0 END
 		)`
-	if rows, err := sp.db.Query(qSQL, plan.args...); err == nil {
-		for rows.Next() {
-			var docID string
-			if rows.Scan(&docID) == nil && strings.HasPrefix(docID, "entry:") {
-				candidates[docID] = true
-			}
-		}
-		rows.Close()
+	rows, err := sp.db.Query(qSQL, plan.args...)
+	if err != nil {
+		return nil, err
 	}
+	for rows.Next() {
+		var docID string
+		if err := rows.Scan(&docID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if strings.HasPrefix(docID, "entry:") {
+			candidates[docID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
 	for id, e := range mem {
 		if e == nil || e.Re == nil || e.Re.Entry == "" {
 			continue
@@ -561,12 +601,16 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 		if candidates[docID] {
 			continue
 		}
-		if sp.searchDocMatches(plan, docID) {
+		matched, err := sp.searchDocMatches(plan, docID)
+		if err != nil {
+			return nil, err
+		}
+		if matched {
 			candidates[docID] = true
 		}
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
 	parentMatched := map[string]bool{}
 	var suppressed map[string]bool
@@ -580,8 +624,14 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 		ok, checked := parentMatched[parentID]
 		if !checked {
 			parent := sp.searchLoadEntry(parentID, mem)
-			ok = searchEntryIndexable(parent) && entrySelfMatches(parent, terms) &&
-				sp.searchDocMatches(plan, "entry:"+parentID)
+			ok = searchEntryIndexable(parent) && entrySelfMatches(parent, terms)
+			if ok {
+				matched, err := sp.searchDocMatches(plan, "entry:"+parentID)
+				if err != nil {
+					return nil, err
+				}
+				ok = matched
+			}
 			parentMatched[parentID] = ok
 		}
 		if ok {
@@ -591,16 +641,15 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 			suppressed[docID] = true
 		}
 	}
-	return suppressed
+	return suppressed, nil
 }
 
-func (sp *Super) searchCount(query string, args []any) int {
+func (sp *Super) searchCount(query string, args []any) (int, error) {
 	var n int
 	if err := sp.db.QueryRow(query, args...).Scan(&n); err != nil {
-		log.Printf("search: count: %v", err)
-		return 0
+		return 0, err
 	}
-	return n
+	return n, nil
 }
 
 func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
