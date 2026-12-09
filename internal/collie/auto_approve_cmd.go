@@ -270,7 +270,23 @@ func (sp *Super) autoApproveTrust(ctx context.Context, pane string, w *Worker, a
 	if !allowed {
 		return false
 	}
-	return sp.submitTrustGuarded(ctx, pane, a, func() error {
+	cands := trustDialogDirs(a)
+	trustedDir := ""
+	if len(cands) > 0 {
+		trustedDir = cands[0]
+	}
+	if len(cands) > 1 {
+		hintDir := sp.routerCwd(machineOf(pane))
+		if w != nil {
+			sp.mu.Lock()
+			hintDir = w.Cwd
+			sp.mu.Unlock()
+		}
+		if matched, ok := sp.s.matchTrustDialogDir(ctx, machineOf(pane), hintDir, cands); ok {
+			trustedDir = matched
+		}
+	}
+	return sp.submitTrustGuarded(ctx, pane, a, trustedDir, func() error {
 		return sp.autoDialogSendGuard(w, pane)
 	})
 }

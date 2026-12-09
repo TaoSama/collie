@@ -89,21 +89,25 @@ func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
 // bypass-permissions flow. Automatic approval uses isTrustDialog directly so
 // Codex prompts that name a repository root are covered too.
 func (sp *Super) answerTrust(ctx context.Context, pane, dir string, a Approval) bool {
-	shown := trustDialogDir(a)
-	if !filepath.IsAbs(dir) || shown == "" {
+	cands := trustDialogDirs(a)
+	if !filepath.IsAbs(dir) || len(cands) == 0 {
 		return false
 	}
 	sig := askSig(a)
 	sp.mu.Lock()
 	attempted := sp.lastTrust[pane] == sig
 	sp.mu.Unlock()
-	if attempted || !sp.s.matchesTrustDir(ctx, machineOf(pane), dir, shown) {
+	if attempted {
 		return false
 	}
-	return sp.submitTrustGuarded(ctx, pane, a, nil)
+	matched, ok := sp.s.matchTrustDialogDir(ctx, machineOf(pane), dir, cands)
+	if !ok {
+		return false
+	}
+	return sp.submitTrustGuarded(ctx, pane, a, matched, nil)
 }
 
-func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval, beforeSend func() error) bool {
+func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval, trustedDir string, beforeSend func() error) bool {
 	sig := askSig(a)
 	sp.mu.Lock()
 	attempted := sp.lastTrust[pane] == sig
@@ -131,7 +135,10 @@ func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval
 		}
 		sp.lastTrust[pane] = sig
 		sp.mu.Unlock()
-		log.Printf("pane %s: trusted folder %s", pane, trustDialogDir(a))
+		if trustedDir == "" {
+			trustedDir = trustDialogDir(a)
+		}
+		log.Printf("pane %s: trusted folder %s", pane, trustedDir)
 		return true
 	}
 	return false
@@ -140,7 +147,7 @@ func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval
 func isTrustDialog(a Approval) bool {
 	for _, c := range a.Choices {
 		if isTrustChoice(c.Label) {
-			return trustDialogDir(a) != ""
+			return len(trustDialogDirs(a)) > 0
 		}
 	}
 	return false
@@ -186,6 +193,18 @@ var codexTrustRootMarker = regexp.MustCompile(`(?i)apply to the repository root:
 
 // trustDialogDir reads the folder or repository root receiving trust.
 func trustDialogDir(a Approval) string {
+	if cands := trustDialogDirs(a); len(cands) > 0 {
+		return cands[0]
+	}
+	return ""
+}
+
+// trustDialogDirs returns the candidate folder or repository root paths parsed
+// from a trust dialog. More than one candidate is returned only when a wrapped
+// line ends at a geometrically ambiguous boundary (full margin or before a
+// double-width rune), where plain terminal text cannot distinguish a hard wrap
+// from a wrap at a space.
+func trustDialogDirs(a Approval) []string {
 	lines := strings.Split(a.Question, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		heading := strings.TrimSpace(lines[i])
@@ -196,22 +215,25 @@ func trustDialogDir(a Approval) string {
 			body := strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
 			dir, question, ok := strings.Cut(body, "\n")
 			if !ok {
-				return ""
+				return nil
 			}
 			question = strings.TrimSpace(question)
 			if strings.HasPrefix(question, "Trust this folder?") {
-				return strings.TrimSpace(dir)
+				if dir = strings.TrimSpace(dir); dir != "" {
+					return []string{dir}
+				}
+				return nil
 			}
 			marker := codexTrustRootMarker.FindStringIndex(question)
 			if marker == nil {
-				return ""
+				return nil
 			}
 			root, trustQuestion, ok := strings.Cut(strings.TrimSpace(question[marker[1]:]), "\n")
 			root = strings.TrimSpace(root)
 			if !ok || root == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(trustQuestion)), "trust this folder?") {
-				return ""
+				return nil
 			}
-			return root
+			return []string{root}
 		}
 		var dirLines []string
 		dirDone := false
@@ -225,28 +247,33 @@ func trustDialogDir(a Approval) string {
 			}
 			if strings.HasPrefix(t, "Quick safety check:") ||
 				strings.HasPrefix(t, "Do you trust the contents of this project?") {
-				return joinWrappedDir(dirLines, lines[i:], a.width)
+				return joinWrappedDirCandidates(dirLines, lines[i:], a.width)
 			}
 			if dirDone {
-				return ""
+				return nil
 			}
 			dirLines = append(dirLines, lines[j])
 		}
-		return ""
+		return nil
 	}
-	return ""
+	return nil
 }
 
-// joinWrappedDir reassembles a workspace path wrapped across terminal lines.
-// Word-wrapping at a space stops before the wrap margin when the next word
-// would not fit while its first rune still would; mid-token hard wraps fill
-// the line so the first rune of the next line could not fit.
-func joinWrappedDir(rawLines, dialogLines []string, screenWidth int) string {
+const maxAmbiguousDirBoundaries = 6
+
+// joinWrappedDirCandidates reassembles a workspace path wrapped across terminal
+// lines. Word-wrapping at a space stops strictly before the wrap margin when
+// the next word does not fit while its first rune still would. When the first
+// rune of the next line could not fit (full line or 1 cell shy before a
+// double-width rune), both unspaced and spaced joins are returned so callers
+// with the pane cwd can disambiguate against canonical paths.
+func joinWrappedDirCandidates(rawLines, dialogLines []string, screenWidth int) []string {
 	if len(rawLines) == 0 {
-		return ""
+		return nil
 	}
+	first := strings.TrimSpace(rawLines[0])
 	if len(rawLines) == 1 {
-		return strings.TrimSpace(rawLines[0])
+		return []string{first}
 	}
 	indent := len(rawLines[0]) - len(strings.TrimLeft(rawLines[0], " "))
 	wrapWidth := screenWidth - indent
@@ -255,21 +282,34 @@ func joinWrappedDir(rawLines, dialogLines []string, screenWidth int) string {
 			wrapWidth = w
 		}
 	}
-	var b strings.Builder
-	b.WriteString(strings.TrimSpace(rawLines[0]))
+	cands := []string{first}
+	ambiguous := 0
 	for k := 1; k < len(rawLines); k++ {
 		prevRaw := rawLines[k-1]
 		next := strings.TrimSpace(rawLines[k])
 		firstRune, _ := utf8.DecodeRuneInString(next)
 		firstWord := strings.Fields(next)[0]
 		prevCells := cells(strings.TrimRight(prevRaw, " "))
-		if strings.HasSuffix(prevRaw, " ") ||
+		switch {
+		case strings.HasSuffix(prevRaw, " ") ||
 			(wrapWidth > 0 &&
 				prevCells+cells(string(firstRune)) <= wrapWidth &&
-				prevCells+1+cells(firstWord) > wrapWidth) {
-			b.WriteByte(' ')
+				prevCells+1+cells(firstWord) > wrapWidth):
+			for i := range cands {
+				cands[i] += " " + next
+			}
+		case wrapWidth > 0 && prevCells+cells(string(firstRune)) > wrapWidth && ambiguous < maxAmbiguousDirBoundaries:
+			ambiguous++
+			expanded := make([]string, 0, len(cands)*2)
+			for _, c := range cands {
+				expanded = append(expanded, c+next, c+" "+next)
+			}
+			cands = expanded
+		default:
+			for i := range cands {
+				cands[i] += next
+			}
 		}
-		b.WriteString(next)
 	}
-	return b.String()
+	return cands
 }

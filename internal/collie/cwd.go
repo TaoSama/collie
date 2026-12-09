@@ -195,36 +195,58 @@ func (s *Server) remoteDir(m *Machine, p string) (string, error) {
 
 // matchesTrustDir compares the path in the live menu on the pane's machine.
 func (s *Server) matchesTrustDir(ctx context.Context, machine, dir, shown string) bool {
+	_, ok := s.matchTrustDialogDir(ctx, machine, dir, []string{shown})
+	return ok
+}
+
+// matchTrustDialogDir resolves which candidate path parsed from a trust dialog
+// matches dir directly or after resolving symlinks on the pane's machine.
+func (s *Server) matchTrustDialogDir(ctx context.Context, machine, dir string, candidates []string) (string, bool) {
+	if len(candidates) == 0 || !filepath.IsAbs(dir) {
+		return "", false
+	}
 	m, err := s.herdr.machine(machine)
 	if err != nil {
-		return false
+		return "", false
 	}
-	if m.Home != "" && (shown == "~" || strings.HasPrefix(shown, "~/")) {
-		shown = expandIn(m.Home, shown)
+	cleanDir := filepath.Clean(dir)
+	cleaned := make([]string, 0, len(candidates))
+	for _, shown := range candidates {
+		if m.Home != "" && (shown == "~" || strings.HasPrefix(shown, "~/")) {
+			shown = expandIn(m.Home, shown)
+		}
+		if !filepath.IsAbs(shown) {
+			continue
+		}
+		shown = filepath.Clean(shown)
+		if shown == cleanDir {
+			return shown, true
+		}
+		cleaned = append(cleaned, shown)
 	}
-	if !filepath.IsAbs(shown) {
-		return false
-	}
-	shown = filepath.Clean(shown)
-	if shown == filepath.Clean(dir) {
-		return true
+	if len(cleaned) == 0 {
+		return "", false
 	}
 	resolve := filepath.EvalSymlinks
 	if !m.Local {
 		client, err := s.herdr.Client(machine)
 		if err != nil {
-			return false
+			return "", false
 		}
-		resolve = func(dir string) (string, error) {
+		resolve = func(p string) (string, error) {
 			var out struct{ Canonical string }
-			err := nodeJSON(ctx, client, http.MethodGet, "/api/dirs?canonical="+url.QueryEscape(dir), nil, &out)
+			err := nodeJSON(ctx, client, http.MethodGet, "/api/dirs?canonical="+url.QueryEscape(p), nil, &out)
 			return out.Canonical, err
 		}
 	}
 	want, err := resolve(dir)
 	if err != nil || want == "" {
-		return false
+		return "", false
 	}
-	actual, err := resolve(shown)
-	return err == nil && actual == want
+	for _, shown := range cleaned {
+		if actual, err := resolve(shown); err == nil && actual == want {
+			return shown, true
+		}
+	}
+	return "", false
 }
