@@ -102,7 +102,7 @@ func (h *extHost) trySendDoc(r *extRun, c InboxConv, o *OutboxItem) bool {
 	if h.docAIAccount() == "" {
 		return false
 	}
-	if !h.docAICurrent(c.ID, route) || h.setting(larkxID).NoWrites {
+	if h.docAIAccount() != route.Source.Account || h.setting(larkxID).NoWrites || o.Trigger == "" {
 		return finish(extproto.DeliveryFailed, "文档评论 AI 已关闭或扫码授权已变更")
 	}
 	allowed, err := h.larkxReplyAllowed(o)

@@ -33,7 +33,7 @@ func TestDirectedTriggerMentionRequest(t *testing.T) {
 		name, text, request string
 		mention             bool
 		target              string
-		triggered           bool
+		triggered, byOther  bool
 	}{
 		{name: "mention first touching", text: "@我/ai 问题", request: "问题", mention: true, triggered: true},
 		{name: "mention first spaces", text: "@我   /ai   问题", request: "问题", mention: true, triggered: true},
@@ -45,8 +45,8 @@ func TestDirectedTriggerMentionRequest(t *testing.T) {
 		{name: "trigger first wide space", text: "/ai　@我　问题", request: "问题", mention: true, triggered: true},
 		{name: "trigger first newline", text: "/ai\n@我 问题", request: "问题", mention: true, triggered: true},
 		{name: "trigger first colon", text: "/ai：@我：问题", request: "问题", mention: true, triggered: true},
-		{name: "other word mention first", text: "@我 /aiq 问题", request: "问题", mention: true, triggered: true},
-		{name: "other word trigger first", text: "/aiq @我 问题", request: "问题", mention: true, triggered: true},
+		{name: "other word mention first", text: "@我 /aiq 问题", request: "问题", mention: true, triggered: true, byOther: true},
+		{name: "other word trigger first", text: "/aiq @我 问题", request: "问题", mention: true, triggered: true, byOther: true},
 		{name: "empty request", text: "/ai @我", mention: true, triggered: true},
 		{name: "case insensitive", text: "/AI @我 问题", request: "问题", mention: true, triggered: true},
 		{name: "typed mention", text: "@我 /ai 问题"},
@@ -65,11 +65,18 @@ func TestDirectedTriggerMentionRequest(t *testing.T) {
 				}
 				mentions = []extproto.MessageMention{directedTestMention(t, tc.text, target, directedMentionToken(target))}
 			}
-			request, triggered := directedMentionRequest(tc.text, mentions, "/ai", "/aiq")
-			if triggered != tc.triggered || request != tc.request {
-				t.Fatalf("directedMentionRequest(%q) = %q, %t; want %q, %t", tc.text, request, triggered, tc.request, tc.triggered)
+			request, triggered, byOther := directedMentionRequest(tc.text, mentions, "/ai", "/aiq")
+			if triggered != tc.triggered || request != tc.request || byOther != tc.byOther {
+				t.Fatalf("directedMentionRequest(%q) = %q, %t, %t; want %q, %t, %t", tc.text, request, triggered, byOther, tc.request, tc.triggered, tc.byOther)
 			}
 		})
+	}
+	// Direct guard against empty or equal other trigger words.
+	m := []extproto.MessageMention{directedTestMention(t, "@我 /ai 问题", mentionTargetSelf, "@我")}
+	for _, other := range []string{"", "/ai", "/AI", "/ai:sub"} {
+		if req, ok, byOther := directedMentionRequest("@我 /ai 问题", m, "/ai", other); !ok || req != "问题" || byOther {
+			t.Fatalf("directedMentionRequest(other=%q) = %q, %t, %t; want main-only match", other, req, ok, byOther)
+		}
 	}
 }
 
@@ -109,7 +116,7 @@ func TestLarkDirectedRequestSettingsAndOwnerYield(t *testing.T) {
 				in.Mentions = []extproto.MessageMention{directedTestMention(t, tc.text, target, directedMentionToken(target))}
 			}
 			set := Settings{ExtOtherTriggerEnabled: tc.enabled}
-			request, triggered := in.requestWithSettings(larkxID, set)
+			request, triggered, _ := in.requestWithSettings(larkxID, set)
 			if triggered != tc.triggered || request != tc.request {
 				t.Fatalf("requestWithSettings(%q) = %q, %t; want %q, %t", tc.text, request, triggered, tc.request, tc.triggered)
 			}
@@ -228,5 +235,177 @@ func TestLarkDirectedOwnerAlwaysWorks(t *testing.T) {
 	}
 	if got := len(extTriggers(sp, larkSource)); got != 2 {
 		t.Fatalf("owner triggers = %d, want 2", got)
+	}
+}
+
+func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
+	cases := []struct {
+		name              string
+		kind              string
+		text              string
+		on, anyone        bool
+		enabled           bool
+		mainWord          string
+		otherWord         string
+		structured        bool
+		coexist           bool
+		otherMention      *bool
+		wantTriggered     bool
+		wantOtherTrigger  bool
+		wantRequest       string
+	}{
+		// Group: closed (On=false, Anyone=false)
+		{name: "group closed @me /aiq", kind: chatGroup, text: "@我 /aiq 问题", enabled: true, structured: true, wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
+		{name: "group closed /aiq @me", kind: chatGroup, text: "/aiq @我 问题", enabled: true, structured: true, wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
+		{name: "group closed /aiq:@me touching", kind: chatGroup, text: "/aiq：@我：问题", enabled: true, structured: true, wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
+		{name: "group on-only @me /aiq", kind: chatGroup, text: "@我 /aiq 问题", on: true, enabled: true, structured: true, wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
+		{name: "group closed bare /aiq blocked", kind: chatGroup, text: "/aiq 问题", enabled: true},
+		{name: "group closed typed @me /aiq blocked", kind: chatGroup, text: "@我 /aiq 问题", enabled: true},
+		{name: "group closed @me /ai blocked", kind: chatGroup, text: "@我 /ai 问题", enabled: true, structured: true},
+		{name: "group closed /ai @me blocked", kind: chatGroup, text: "/ai @我 问题", enabled: true, structured: true},
+		{name: "group on-only @me /ai blocked", kind: chatGroup, text: "@我 /ai 问题", on: true, enabled: true, structured: true},
+		{name: "group closed @me /aiq bot coexist yields", kind: chatGroup, text: "@我 /aiq 问题", enabled: true, structured: true, coexist: true, otherMention: boolPtr(true)},
+
+		// Group: open (On=true, Anyone=true)
+		{name: "group open @me /ai", kind: chatGroup, text: "@我 /ai 问题", on: true, anyone: true, enabled: true, structured: true, wantTriggered: true, wantRequest: "问题"},
+		{name: "group open /ai @me", kind: chatGroup, text: "/ai @我 问题", on: true, anyone: true, enabled: true, structured: true, wantTriggered: true, wantRequest: "问题"},
+		{name: "group open @me /aiq", kind: chatGroup, text: "@我 /aiq 问题", on: true, anyone: true, enabled: true, structured: true, wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
+		{name: "group open /aiq @me", kind: chatGroup, text: "/aiq @我 问题", on: true, anyone: true, enabled: true, structured: true, wantTriggered: true, wantOtherTrigger: true, wantRequest: "问题"},
+
+		// DM: closed (On=false, Anyone=false)
+		{name: "dm closed /aiq", kind: "dm", text: "/aiq 私聊问题", enabled: true, wantTriggered: true, wantOtherTrigger: true, wantRequest: "私聊问题"},
+		{name: "dm closed /ai blocked", kind: "dm", text: "/ai 私聊问题", enabled: true},
+		{name: "dm open /ai blocked when directed on", kind: "dm", text: "/ai 私聊问题", on: true, anyone: true, enabled: true},
+		{name: "dm open /ai allowed when directed off", kind: "dm", text: "/ai 私聊问题", on: true, anyone: true, enabled: false, wantTriggered: true, wantRequest: "私聊问题"},
+
+		// Boundary guards: switch off, OtherTrigger == "", OtherTrigger == Trigger
+		{name: "switch off group @me /aiq blocked", kind: chatGroup, text: "@我 /aiq 问题", enabled: false, structured: true},
+		{name: "switch off dm /aiq blocked", kind: "dm", text: "/aiq 问题", enabled: false},
+		{name: "other empty conflict with main /aiq group blocked", kind: chatGroup, text: "@我 /aiq 问题", enabled: true, mainWord: "/aiq", otherWord: "", structured: true},
+		{name: "other empty conflict with main /aiq dm blocked", kind: "dm", text: "/aiq 问题", enabled: true, mainWord: "/aiq", otherWord: ""},
+		{name: "other equals main group blocked", kind: chatGroup, text: "@我 /ai 问题", enabled: true, mainWord: "/ai", otherWord: "/ai", structured: true},
+		{name: "other equals main case-insensitive group blocked", kind: chatGroup, text: "@我 /ai 问题", enabled: true, mainWord: "/ai", otherWord: "/AI", structured: true},
+		{name: "other equals main dm blocked", kind: "dm", text: "/ai 问题", enabled: true, mainWord: "/ai", otherWord: "/ai"},
+		{name: "other swallowed by main colon group blocked", kind: chatGroup, text: "@我 /ai:q 问题", enabled: true, mainWord: "/ai", otherWord: "/ai:q", structured: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, dir := newExtTestHub(t)
+			m := fakeManifest(larkxID, "receive")
+			m.Defaults.Conversations = "off"
+			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
+			h.cat[larkxID] = m
+			t.Cleanup(func() {
+				if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = false }); err != nil {
+					t.Error(err)
+				}
+			})
+			login(t, startExt(t, h, larkxID))
+
+			sp.mu.Lock()
+			sp.st.Settings.ExtOtherTriggerEnabled = tc.enabled
+			sp.st.Settings.ExtTrigger = tc.mainWord
+			sp.st.Settings.ExtOtherTrigger = tc.otherWord
+			sp.mu.Unlock()
+
+			seed := incomingMsg{Chat: "chat1", ChatName: "会话", ChatKind: tc.kind, ID: "seed", Text: "背景", At: time.Now(), Live: true}
+			if err := h.incoming(m, seed); err != nil {
+				t.Fatal(err)
+			}
+			if tc.on || tc.anyone {
+				if _, _, err := h.store.changeConv(convID(larkxID, "chat1"), func(c *InboxConv) error {
+					c.On, c.Anyone = tc.on, tc.anyone
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.coexist {
+				set := h.setting(larkBotID)
+				set.Enabled = true
+				h.sets[larkBotID] = set
+			}
+
+			in := incomingMsg{
+				Chat: "chat1", ChatName: "会话", ChatKind: tc.kind, ID: "m1",
+				Sender: "ou_other", SenderName: "同事", Text: tc.text, At: time.Now(), Live: true,
+				OtherMention: tc.otherMention,
+			}
+			if tc.structured {
+				in.Mentions = []extproto.MessageMention{directedTestMention(t, tc.text, mentionTargetSelf, "@我")}
+			}
+			if err := h.incoming(m, in); err != nil {
+				t.Fatal(err)
+			}
+			triggers := extTriggers(sp, larkSource)
+			if !tc.wantTriggered {
+				if len(triggers) != 0 {
+					t.Fatalf("got %d triggers, want 0: %+v", len(triggers), triggers)
+				}
+				return
+			}
+			if len(triggers) != 1 {
+				t.Fatalf("got %d triggers, want 1", len(triggers))
+			}
+			tg := triggers[0]
+			if tg.LarkText != tc.wantRequest {
+				t.Fatalf("LarkText = %q, want %q", tg.LarkText, tc.wantRequest)
+			}
+			if tg.LarkRequest == nil || tg.LarkRequest.Actor != larkMember || tg.LarkRequest.Grant != 0 || tg.LarkRequest.OtherTrigger != tc.wantOtherTrigger {
+				t.Fatalf("LarkRequest = %+v, want member/grant=0/other=%t", tg.LarkRequest, tc.wantOtherTrigger)
+			}
+
+			// Verify lark_guard keeps non-owner restricted mode and never escalates to owner.
+			sp.mu.Lock()
+			delivery, ok := sp.larkDeliveryLocked(tg)
+			isOwner := sp.ownerLarkRequestLocked(tg)
+			sp.mu.Unlock()
+			if !ok || delivery.actor != larkMember || delivery.mode != larkRestricted || delivery.grant != 0 {
+				t.Fatalf("larkDeliveryLocked = %+v, %t; want member/restricted/grant=0/true", delivery, ok)
+			}
+			if isOwner {
+				t.Fatal("other sender must never satisfy ownerLarkRequestLocked")
+			}
+			var prompt strings.Builder
+			delivery.writePrompt(&prompt, tg, routerName, "collie")
+			if !strings.Contains(prompt.String(), "actor=member mode=restricted") ||
+				!strings.Contains(prompt.String(), "当前是受限请求") ||
+				strings.Contains(prompt.String(), "按本人原有权限处理请求") {
+				t.Fatalf("prompt lost non-owner restriction: %q", prompt.String())
+			}
+
+			// Verify ext_outbox_send -> larkxReplyAllowed succeeds and delivers back to the chat.
+			out, err := h.sendOut(tg.Thread, "回复正文", extproto.KindAnswer, runInfo{Agent: "Codex", Model: "Test"}, tg.ID)
+			if err != nil {
+				t.Fatalf("sendOut failed: %v", err)
+			}
+			waitFor(t, "outbox delivery", func() bool {
+				cur := h.store.out(out.Ref)
+				return cur != nil && cur.State != outPending
+			})
+			cur := h.store.out(out.Ref)
+			if cur.State != extproto.DeliverySent {
+				t.Fatalf("outbox state = %q (%q), want sent", cur.State, cur.Reason)
+			}
+			if sent := sentLines(dir, larkxID); len(sent) != 1 {
+				t.Fatalf("extension received %d sends, want 1", len(sent))
+			}
+
+			// Disabling global switch revokes in-flight other-trigger delivery/reply when chat isn't public.
+			if tc.wantOtherTrigger && !(tc.on && tc.anyone) {
+				sp.mu.Lock()
+				sp.st.Settings.ExtOtherTriggerEnabled = false
+				_, okAfterDisable := sp.larkDeliveryLocked(tg)
+				sp.mu.Unlock()
+				if okAfterDisable {
+					t.Fatal("disabling ExtOtherTriggerEnabled must revoke non-public other-trigger delivery")
+				}
+				allowed, err := h.larkxReplyAllowed(&OutboxItem{Trigger: tg.ID})
+				if err != nil || allowed {
+					t.Fatalf("larkxReplyAllowed after disable = %t, %v; want false, nil", allowed, err)
+				}
+			}
+		})
 	}
 }

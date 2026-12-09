@@ -66,12 +66,13 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 	}
 	if m.Doc != nil && m.Doc.Live {
 		st := h.store
+		otherActive := h.otherTriggerActive()
 		st.mu.Lock()
 		id := convID(larkxID, m.ChatID)
 		var chatName string
 		if c := st.convs[id]; c != nil {
 			chatName = c.Name
-			if c.DocAI != nil {
+			if c.DocAI != nil || (otherActive && c.Doc != nil) {
 				if st.docWake == nil {
 					st.docWake = make(map[string]string)
 				}
@@ -145,8 +146,9 @@ func (st *extStore) docAIGranted(id string, route *larkDocReplyRoute) bool {
 	return ok && c.DocAI != nil && c.DocAI.matches(route.Watch) && c.Doc != nil && c.Doc.Account == route.Source.Account
 }
 
-func (h *extHost) docAICurrent(id string, route *larkDocReplyRoute) bool {
-	return h.store.docAIGranted(id, route) && h.docAIAccount() == route.Source.Account
+func (st *extStore) docSourceCurrent(id string, route *larkDocReplyRoute) bool {
+	c, ok := st.conv(id)
+	return ok && c.Kind == "doc" && c.Doc != nil && c.Doc.Account == route.Source.Account
 }
 
 func (h *extHost) runDocAI(ctx context.Context) {
@@ -170,18 +172,22 @@ func (h *extHost) runDocAI(ctx context.Context) {
 			}
 			c, hint := h.store.nextDocWatch(account, now, func(c InboxConv, wake bool) (time.Time, bool) {
 				s := schedules[c.ID]
-				if !s.since.Equal(c.DocAI.Since) {
+				if c.DocAI != nil && !s.since.Equal(c.DocAI.Since) {
 					return time.Time{}, wake
 				}
 				urgent := wake && s.failures == 0 && s.last.Add(docPushInterval).Before(now)
 				return s.due, urgent
 			})
-			if c.DocAI == nil {
+			if c.ID == "" || (c.DocAI == nil && !h.otherTriggerActive()) {
 				continue
 			}
 			s := schedules[c.ID]
-			if !s.since.Equal(c.DocAI.Since) {
-				s = schedule{since: c.DocAI.Since}
+			var since time.Time
+			if c.DocAI != nil {
+				since = c.DocAI.Since
+			}
+			if !s.since.Equal(since) {
+				s = schedule{since: since}
 			}
 			result, err := h.s.callLarkDoc(ctx, c, extproto.LarkDocRequest{Action: "snapshot"})
 			if err == nil {
@@ -208,10 +214,13 @@ func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(In
 	var chosenDue time.Time
 	priority := false
 	for id, c := range st.convs {
-		if c.DocAI == nil || c.Doc.Account != account {
+		if c.Doc == nil || c.Doc.Account != account {
 			continue
 		}
 		_, wake := st.docWake[id]
+		if c.DocAI == nil && !wake {
+			continue
+		}
 		due, urgent := schedule(*c, wake)
 		if !urgent && due.After(now) {
 			continue
@@ -229,13 +238,19 @@ type docCandidate struct {
 	comment                extproto.LarkDocComment
 	reply                  extproto.LarkDocReply
 	prompt, request, alias string
-	owner                  bool
+	owner, otherTrigger    bool
 }
 
 func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, error) {
 	_, account, _ := strings.Cut(c.Doc.Account, ":")
 	set := h.triggerSettings()
 	word, other := set.triggerWords()
+	otherActive := set.ExtOtherTriggerEnabled && other != ""
+	docAIOn := c.DocAI != nil
+	target := *result.Target
+	if c.DocAI != nil {
+		target = c.DocAI.Target
+	}
 	footer := h.footer()
 	sends, err := h.store.recentOuts(c.ID, time.Now().Add(-outboxKeep))
 	if err != nil {
@@ -248,14 +263,33 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 				continue
 			}
 			owner := account != "" && reply.AuthorID == account
-			if (!owner && !c.Anyone) || reply.At <= cutoff.Unix() || docAIEcho(comment.ID, reply, sends, footer) {
+			if reply.At <= cutoff.Unix() || docAIEcho(comment.ID, reply, sends, footer) {
 				continue
 			}
 			mentions := docReplyMentions(reply)
 			request, triggered := afterTrigger(reply.Text, word)
+			otherTrigger := false
 			switch {
+			case !docAIOn:
+				if owner || !otherActive {
+					continue
+				}
+				request, triggered, otherTrigger = directedMentionRequest(reply.Text, mentions, word, other)
+				if !triggered || !otherTrigger {
+					continue
+				}
 			case c.DocAIAll:
 				// Explicit full-document mode remains the highest-priority rule.
+				if !owner && !c.Anyone {
+					if !otherActive {
+						continue
+					}
+					request, triggered, otherTrigger = directedMentionRequest(reply.Text, mentions, word, other)
+					if !triggered || !otherTrigger {
+						continue
+					}
+					break
+				}
 				if !triggered {
 					request = strings.TrimSpace(reply.Text)
 					if request == "" {
@@ -263,8 +297,8 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 					}
 				}
 			case set.ExtOtherTriggerEnabled && !owner:
-				request, triggered = directedMentionRequest(reply.Text, mentions, word, other)
-				if !triggered {
+				request, triggered, otherTrigger = directedMentionRequest(reply.Text, mentions, word, other)
+				if !triggered || (!c.Anyone && !otherTrigger) {
 					continue
 				}
 			case set.ExtOtherTriggerEnabled && owner:
@@ -274,6 +308,8 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 				if mentionAfterTrigger(reply.Text, mentions, word, mentionTargetOther) {
 					continue
 				}
+			case !owner && !c.Anyone:
+				continue
 			case !triggered:
 				continue
 			}
@@ -286,7 +322,7 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 					request = rest
 				}
 			}
-			candidates = append(candidates, docCandidate{comment, reply, docPrompt(c, comment, reply, request), request, alias, owner})
+			candidates = append(candidates, docCandidate{comment, reply, docPrompt(c, target, comment, reply, request), request, alias, owner, otherTrigger})
 		}
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -299,7 +335,7 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 	return candidates, nil
 }
 
-func docPrompt(c InboxConv, comment extproto.LarkDocComment, reply extproto.LarkDocReply, request string) string {
+func docPrompt(c InboxConv, target extproto.LarkDocTarget, comment extproto.LarkDocComment, reply extproto.LarkDocReply, request string) string {
 	if request == "" {
 		request = "请结合这条评论串的上下文处理。"
 	}
@@ -312,7 +348,7 @@ func docPrompt(c InboxConv, comment extproto.LarkDocComment, reply extproto.Lark
 			time.Unix(floor.At, 0).Format(time.RFC3339), floor.Text))
 	}
 	return fmt.Sprintf("本轮评论串：%s\n本轮请求\n%s\n\n文档及评论资料\n文档：%s（%s）\n来源：%s\n批注原文：%s\n\n触发楼层（%s）\n%s\n\n此前楼层\n%s",
-		comment.ID, request, clip(c.Name, 160), c.DocAI.Target.Kind, docPromptURL(c.Doc.URL), comment.Quote,
+		comment.ID, request, clip(c.Name, 160), target.Kind, docPromptURL(c.Doc.URL), comment.Quote,
 		reply.ID, reply.Text, strings.Join(history, "\n\n"))
 }
 

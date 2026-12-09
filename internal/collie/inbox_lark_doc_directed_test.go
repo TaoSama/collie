@@ -125,3 +125,176 @@ func TestLarkDocDirectedRejectsMismatchedParts(t *testing.T) {
 		t.Fatalf("mismatched parts produced trusted mentions: %+v", mentions)
 	}
 }
+
+func TestLarkDocOtherWakeWithoutDocAIOrAnyone(t *testing.T) {
+	writes := make(chan extproto.LarkDocRequest, 8)
+	sp, h, _, c := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
+		if req.Action == "auto_reply" {
+			writes <- req
+			return extproto.LarkDocResult{Reply: &extproto.LarkDocReply{ID: "reply-" + req.Ref}}, nil
+		}
+		return fixtureSnapshot(), nil
+	})
+	sp.mu.Lock()
+	sp.st.Settings.ExtOtherTriggerEnabled = true
+	sp.mu.Unlock()
+
+	if c.DocAI != nil || c.Anyone {
+		t.Fatalf("fixture should start with DocAI=nil and Anyone=false: %+v", c)
+	}
+
+	// Non-DocAI doc is NOT polled periodically, only woken by a live push notice.
+	now := time.Now()
+	if next, _ := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, _ bool) (time.Time, bool) { return now, false }); next.ID != "" {
+		t.Fatalf("unwoken non-DocAI doc should not be polled: %+v", next)
+	}
+	live := fixtureLarkDoc(now)
+	live.Doc.Source.URL = c.Doc.URL
+	live.Doc.Live = true
+	live.Doc.Notice.CommentID = "thread"
+	if err := h.receiveLarkDocNotice(live); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = h.store.conv(c.ID)
+	next, hint := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
+	if next.ID != c.ID || hint != "thread" {
+		t.Fatalf("live notice wake for non-DocAI doc = %q %q, want %q thread", next.ID, hint, c.ID)
+	}
+	if again, _ := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, _ bool) (time.Time, bool) { return now, false }); again.ID != "" {
+		t.Fatalf("wake should be consumed once: %+v", again)
+	}
+
+	fresh := now.Add(2 * time.Second)
+	stale := now.Add(-extFresh - time.Minute)
+	floors := []extproto.LarkDocReply{
+		directedDocFloor("stale-other", "2002", "", "@我", "self", " /aiq 历史旧评论", stale),
+		directedDocFloor("other-first", "2002", "", "@我", "self", " /aiq 先艾特问题", fresh),
+		directedDocFloor("other-reverse", "2002", "/aiq ", "@我", "self", " 后艾特问题", fresh),
+		directedDocFloor("main-first", "2002", "", "@我", "self", " /ai 普通词拦截", fresh),
+		directedDocFloor("main-reverse", "2002", "/ai ", "@我", "self", " 普通词拦截", fresh),
+		docFloor("bare-other", "2002", "/aiq 裸发拦截", fresh),
+		docFloor("typed-other", "2002", "@我 /aiq 手打拦截", fresh),
+		docFloor("owner-main", "1001", "/ai 未开DocAI不触发本人", fresh),
+	}
+	if err := h.fileDocSnapshot(c, docSnapshotWithFloors(floors...), time.Time{}, hint, false); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"other-first":   "先艾特问题",
+		"other-reverse": "后艾特问题",
+	}
+	if len(sp.st.Triggers) != len(want) {
+		t.Fatalf("got %d triggers, want %d: %+v", len(sp.st.Triggers), len(want), sp.st.Triggers)
+	}
+	for _, tg := range sp.st.Triggers {
+		id := tg.LarkRequest.Doc.Reply
+		if tg.LarkText != want[id] {
+			t.Fatalf("trigger %s text = %q, want %q", id, tg.LarkText, want[id])
+		}
+		if tg.LarkRequest.Actor != larkMember || tg.LarkRequest.Grant != 0 || !tg.LarkRequest.OtherTrigger {
+			t.Fatalf("trigger %s request = %+v", id, tg.LarkRequest)
+		}
+		sp.mu.Lock()
+		d, ok := sp.larkDeliveryLocked(tg)
+		isOwner := sp.ownerLarkRequestLocked(tg)
+		sp.mu.Unlock()
+		if !ok || d.actor != larkMember || d.mode != larkRestricted || d.grant != 0 || isOwner {
+			t.Fatalf("trigger %s delivery = %+v ok=%t owner=%t", id, d, ok, isOwner)
+		}
+		if _, err := h.sendOut(tg.Thread, "文档回复 "+id, extproto.KindAnswer, runInfo{Agent: "Codex", Model: "Test"}, tg.ID); err != nil {
+			t.Fatalf("sendOut %s: %v", id, err)
+		}
+		select {
+		case req := <-writes:
+			if req.Action != "auto_reply" || req.Comment != "thread" || req.Source != *c.Doc {
+				t.Fatalf("unexpected doc reply request: %+v", req)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("doc reply for %s did not reach connector", id)
+		}
+	}
+
+	// Disabling global switch revokes in-flight doc other-trigger delivery/reply.
+	sp.mu.Lock()
+	sp.st.Settings.ExtOtherTriggerEnabled = false
+	_, okAfterDisable := sp.larkDeliveryLocked(sp.st.Triggers[0])
+	sp.mu.Unlock()
+	if okAfterDisable {
+		t.Fatal("disabling ExtOtherTriggerEnabled must revoke non-DocAI doc trigger")
+	}
+}
+
+func TestLarkDocOtherWakeWithDocAIEnabledAndAnyoneOff(t *testing.T) {
+	sp, h, _, c := docAIHub(t, nil)
+	if err := h.fileDocSnapshot(c, fixtureSnapshot(), time.Now(), "", true); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = h.store.conv(c.ID) // DocAI != nil, Anyone == false
+	sp.mu.Lock()
+	sp.st.Settings.ExtOtherTriggerEnabled = true
+	sp.mu.Unlock()
+
+	at := time.Now().Add(2 * time.Second)
+	floors := []extproto.LarkDocReply{
+		directedDocFloor("other-first", "2002", "", "@我", "self", " /aiq 问题", at),
+		directedDocFloor("other-reverse", "2002", "/aiq ", "@我", "self", " 问题", at),
+		directedDocFloor("main-blocked", "2002", "", "@我", "self", " /ai 需Anyone", at),
+		docFloor("owner-main", "1001", "/ai 本人正常触发", at),
+	}
+	if err := h.fileDocSnapshot(c, docSnapshotWithFloors(floors...), time.Time{}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(sp.st.Triggers) != 3 {
+		t.Fatalf("got %d triggers, want 3: %+v", len(sp.st.Triggers), sp.st.Triggers)
+	}
+	for _, tg := range sp.st.Triggers {
+		sp.mu.Lock()
+		d, ok := sp.larkDeliveryLocked(tg)
+		sp.mu.Unlock()
+		switch tg.LarkRequest.Doc.Reply {
+		case "other-first", "other-reverse":
+			if !ok || d.actor != larkMember || d.mode != larkRestricted || !tg.LarkRequest.OtherTrigger {
+				t.Fatalf("other wake delivery = %+v ok=%t req=%+v", d, ok, tg.LarkRequest)
+			}
+		case "owner-main":
+			if !ok || d.actor != larkOwner || d.mode != larkOwner || tg.LarkRequest.OtherTrigger {
+				t.Fatalf("owner delivery = %+v ok=%t req=%+v", d, ok, tg.LarkRequest)
+			}
+		default:
+			t.Fatalf("unexpected trigger %+v", tg)
+		}
+	}
+}
+
+func TestLarkDocOtherWakeBoundaryProtection(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		enabled   bool
+		mainWord  string
+		otherWord string
+	}{
+		{name: "switch off", enabled: false, mainWord: "/ai", otherWord: "/aiq"},
+		{name: "other equals main", enabled: true, mainWord: "/ai", otherWord: "/ai"},
+		{name: "empty other conflicts with main", enabled: true, mainWord: "/aiq", otherWord: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _, c := docAIHub(t, nil)
+			sp.mu.Lock()
+			sp.st.Settings.ExtOtherTriggerEnabled = tc.enabled
+			sp.st.Settings.ExtTrigger = tc.mainWord
+			sp.st.Settings.ExtOtherTrigger = tc.otherWord
+			sp.mu.Unlock()
+			at := time.Now().Add(2 * time.Second)
+			floors := []extproto.LarkDocReply{
+				directedDocFloor("m1", "2002", "", "@我", "self", " "+tc.mainWord+" 问题", at),
+				directedDocFloor("m2", "2002", "", "@我", "self", " /aiq 问题", at),
+			}
+			if err := h.fileDocSnapshot(c, docSnapshotWithFloors(floors...), time.Time{}, "", false); err != nil {
+				t.Fatal(err)
+			}
+			if len(sp.st.Triggers) != 0 {
+				t.Fatalf("boundary case %q unexpectedly triggered: %+v", tc.name, sp.st.Triggers)
+			}
+		})
+	}
+}

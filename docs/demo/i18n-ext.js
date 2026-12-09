@@ -161,7 +161,7 @@
     "ext.otherTriggerLabel": ["他人唤起词", "Trigger prefix for others"],
     "ext.otherTriggerHint": ["留空用 {def}。不能含空白，最长 16 字；不能与触发词相同，或以触发词加冒号开头", "Blank uses {def}. No whitespace, up to 16 characters; must not equal the main trigger or begin with it plus a colon."],
     "ext.otherTriggerEnabled": ["他人定向唤起", "Directed triggers from others"],
-    "ext.otherTriggerEnabledHint": ["开启后，他人的裸触发词不再唤起你：单聊用他人唤起词，群聊和文档评论还要真的 @你；自己的触发方式不变", "When enabled, others cannot use the bare main trigger: direct chats use their own prefix, while groups and doc comments also require a real mention of you. Your own triggers stay unchanged."],
+    "ext.otherTriggerEnabledHint": ["开启后，他人的裸触发词不再唤起你：使用他人唤起词（群聊/文档 @我 + /aiq 或 /aiq + @我、私聊 /aiq）无需先开单会话权限，仍按非本人受限规则执行；普通 /ai（群聊/文档需真 @你）仍需先开会话处理与任何人；自己的触发方式不变", "When enabled, others cannot use the bare main trigger: using the trigger prefix for others (groups/docs: @me + /aiq or /aiq + @me; DMs: /aiq) works without enabling per-chat permissions while staying in non-owner restricted mode; the main /ai trigger (requiring a real @mention in groups/docs) still requires per-chat handling and \"anyone\" enabled. Your own triggers stay unchanged."],
     "ext.footerLabel": ["回复尾标", "Reply footer"],
     "ext.footerHint": ["留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Collie 自己发的消息", "Leave blank for default. Tokens: {agent} {model} {effort} {elapsed} {machine} {worker} {ctx} {time} {by}. Also used to identify Collie's own replies."],
     "ext.marketUpdatePill": ["可更新 · 已装 {ver}", "Update · v{ver} installed"],

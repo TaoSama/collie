@@ -289,8 +289,8 @@ func inboxPreview(text, sender string, mine bool) string {
 	return clip(text, inboxPreviewMost)
 }
 
-func (in incomingMsg) triggerRequest(m *ExtManifest, conv InboxConv, request string, triggered bool) (string, bool) {
-	if !in.Live || time.Since(in.At) > extFresh || (!in.fromYou() && !conv.Anyone) {
+func (in incomingMsg) triggerRequest(m *ExtManifest, conv InboxConv, request string, triggered, otherWake bool) (string, bool) {
+	if !in.Live || time.Since(in.At) > extFresh || (!in.fromYou() && !conv.Anyone && !otherWake) {
 		return "", false
 	}
 	switch {
