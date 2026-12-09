@@ -392,20 +392,23 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 			// goroutine close any workspace created concurrently.
 			sp.cancelWorkerSpawnLocked(wk)
 		} else {
-			// Keep the last screen before Esc and pane close destroy it. A
-			// failed capture never blocks an explicit stop (unlike idle GC).
-			var tailErr error
-			tailText, tailLines, tailErr = s.captureTerminalTail(ctx, wk.PaneID)
-			if tailErr != nil {
-				log.Printf("stop worker %s: capture terminal tail: %v", name, tailErr)
-				tailText, tailLines = "", 0
-			}
 			for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
 				// Keep the worker and its pane address intact while the node
 				// checks drafts, foreground activity, and session identity.
 				wk.stopping = true
 				old := *wk
 				sp.mu.Unlock()
+				// Capture the last screen without holding the global lock: this
+				// is a local socket or cross-node RPC that can take seconds. A
+				// failed capture never blocks an explicit stop (unlike idle GC).
+				if tailText == "" && old.PaneID != "" {
+					captured, capturedLines, captureErr := s.captureTerminalTail(ctx, old.PaneID)
+					if captureErr != nil {
+						log.Printf("stop worker %s: capture terminal tail: %v", name, captureErr)
+					} else {
+						tailText, tailLines = captured, capturedLines
+					}
+				}
 				session, err := s.stopWorkerSessionGuarded(ctx, old, func() bool {
 					return sp.workerMatchesGeneration(name, wk, createdAt)
 				})

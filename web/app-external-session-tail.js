@@ -66,6 +66,7 @@ collieApp.register(function* (shared) {
       if (historyID() !== id) return;
       tails.set(id, data);
     } catch (err) {
+      if (historyID() !== id) return;
       if (err.status === 404) {
         tails.set(id, null);
       } else {
@@ -93,6 +94,12 @@ collieApp.register(function* (shared) {
     tailMode = "chat";
     const pre = (0, shared.$)("#x-tail-pre");
     if (pre) pre.textContent = "";
+    // Hide stale tail pieces so switching to another history record cannot
+    // flash the previous reason/timestamp/empty state before data arrives.
+    for (const sel of ["#x-tail-meta", "#x-tail-empty", "#x-tail-pre"]) {
+      const el = (0, shared.$)(sel);
+      if (el) el.hidden = true;
+    }
     applyTailMode();
   }
 

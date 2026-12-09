@@ -184,6 +184,9 @@ func (s *Server) recordSessionRunning(kind, machine, session string) {
 		return
 	}
 	if n, err := result.RowsAffected(); err == nil && n > 0 {
+		// The session is live again: drop the tail from its previous stop so a
+		// later non-managed exit cannot leave a stale tail behind.
+		s.deleteTerminalTail(sessionKey(machine, kind, session))
 		s.lifecycleVersion.Add(1)
 	}
 }

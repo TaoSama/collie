@@ -105,7 +105,7 @@
           <div class="d-meta"><span class="status" id="x-status"></span><span class="muted mono session-cwd" id="x-cwd"></span></div>
         </div>
         <div class="hdr-slots" id="ext-hdr-slots" data-hdr-slots hidden></div>
-        <div class="seg" id="x-mode-seg" hidden role="tablist" aria-label="历史会话视图">
+        <div class="seg" id="x-mode-seg" hidden role="tablist" aria-label="历史会话视图" data-i18n-aria="hist.viewSeg">
           <button type="button" role="tab" data-x-mode="chat" class="on" data-i18n="pane.modeChat" aria-selected="true">对话</button>
           <button type="button" role="tab" data-x-mode="screen" data-i18n="pane.modeScreen" aria-selected="false">屏幕</button>
         </div>
