@@ -69,6 +69,159 @@ func noise(s string) bool {
 		strings.HasPrefix(s, "Caveat: ")
 }
 
+const (
+	pastedOpenPrefix  = "<pasted_content"
+	pastedClosePrefix = "</pasted_content"
+)
+
+// parsePastedTag checks whether s[i:] starts with prefix ("<pasted_content" or
+// "</pasted_content") followed by ">" or whitespace and a closing ">" on the
+// same line without an intervening "<".
+func parsePastedTag(s string, i int, prefix string) (attrs string, end int, ok bool) {
+	if !strings.HasPrefix(s[i:], prefix) {
+		return "", 0, false
+	}
+	after := i + len(prefix)
+	if after >= len(s) {
+		return "", 0, false
+	}
+	c := s[after]
+	if c != '>' && c != ' ' && c != '\t' {
+		return "", 0, false
+	}
+	rel := strings.IndexAny(s[after:], "><\r\n")
+	if rel < 0 || s[after+rel] != '>' {
+		return "", 0, false
+	}
+	return strings.TrimSpace(s[after : after+rel]), after + rel + 1, true
+}
+
+func findPastedClose(s string, start int, openAttrs string) (closeStart, closeEnd int, ok bool) {
+	if openAttrs != "" {
+		depth := 0
+		for i := start; i < len(s); {
+			rel := strings.IndexByte(s[i:], '<')
+			if rel < 0 {
+				break
+			}
+			i += rel
+			if attrs, end, matched := parsePastedTag(s, i, pastedOpenPrefix); matched {
+				if attrs == openAttrs {
+					depth++
+				}
+				i = end
+				continue
+			}
+			if attrs, end, matched := parsePastedTag(s, i, pastedClosePrefix); matched {
+				if attrs == openAttrs {
+					if depth == 0 {
+						return i, end, true
+					}
+					depth--
+				}
+				i = end
+				continue
+			}
+			i++
+		}
+	}
+	depth := 0
+	for i := start; i < len(s); {
+		rel := strings.IndexByte(s[i:], '<')
+		if rel < 0 {
+			break
+		}
+		i += rel
+		if _, end, matched := parsePastedTag(s, i, pastedOpenPrefix); matched {
+			depth++
+			i = end
+			continue
+		}
+		if attrs, end, matched := parsePastedTag(s, i, pastedClosePrefix); matched {
+			if depth == 0 {
+				if attrs == "" {
+					return i, end, true
+				}
+			} else {
+				depth--
+			}
+			i = end
+			continue
+		}
+		i++
+	}
+	return 0, 0, false
+}
+
+func stripOneOuterNewline(s string) string {
+	if strings.HasPrefix(s, "\r\n") {
+		s = s[2:]
+	} else if strings.HasPrefix(s, "\n") {
+		s = s[1:]
+	}
+	if strings.HasSuffix(s, "\r\n") {
+		s = s[:len(s)-2]
+	} else if strings.HasSuffix(s, "\n") {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// unwrapPastedContent strips Claude Code's <pasted_content ...>...</pasted_content ...>
+// wrappers while leaving unrelated XML/system tags intact for noise().
+func unwrapPastedContent(s string) string {
+	return unwrapPastedContentDepth(s, 0)
+}
+
+func unwrapPastedContentDepth(s string, depth int) string {
+	if depth >= 16 || !strings.Contains(s, pastedOpenPrefix) {
+		return s
+	}
+	var b strings.Builder
+	pos := 0
+	changed := false
+	for pos < len(s) {
+		rel := strings.Index(s[pos:], pastedOpenPrefix)
+		if rel < 0 {
+			if changed {
+				b.WriteString(s[pos:])
+			}
+			break
+		}
+		tagStart := pos + rel
+		attrs, openEnd, ok := parsePastedTag(s, tagStart, pastedOpenPrefix)
+		if !ok {
+			if changed {
+				b.WriteString(s[pos : tagStart+len(pastedOpenPrefix)])
+			}
+			pos = tagStart + len(pastedOpenPrefix)
+			continue
+		}
+		closeStart, closeEnd, ok := findPastedClose(s, openEnd, attrs)
+		if !ok {
+			if changed {
+				b.WriteString(s[pos:openEnd])
+			}
+			pos = openEnd
+			continue
+		}
+		if !changed {
+			b.Grow(len(s))
+			b.WriteString(s[:tagStart])
+			changed = true
+		} else {
+			b.WriteString(s[pos:tagStart])
+		}
+		inner := stripOneOuterNewline(s[openEnd:closeStart])
+		b.WriteString(unwrapPastedContentDepth(inner, depth+1))
+		pos = closeEnd
+	}
+	if !changed {
+		return s
+	}
+	return strings.Trim(b.String(), "\r\n")
+}
+
 // Claude Code can log a continuation summary without isCompactSummary.
 func isClaudeCompactContinuation(s string) bool {
 	const prefix = "this session is being continued from a previous conversation that ran out of context"
@@ -197,7 +350,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return false
 	}
 	if e.Type == "user" && e.IsCompactSummary {
-		if text := textOf(e.Message.Content); !noise(text) {
+		if text := unwrapPastedContent(textOf(e.Message.Content)); !noise(text) {
 			return t.addClaudeUser(text, true)
 		}
 		return false
@@ -219,6 +372,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 	case "user":
 		var s string
 		if json.Unmarshal(e.Message.Content, &s) == nil {
+			s = unwrapPastedContent(s)
 			if body, ok := collieBody(s); ok {
 				s = body // a message Collie delivered through the peer inbox
 			}
@@ -247,8 +401,8 @@ func (t *transcript) claudeLine(line []byte) bool {
 					changed = true
 				}
 			case "text":
-				if !noise(b.Text) {
-					text = append(text, b.Text)
+				if bt := unwrapPastedContent(b.Text); !noise(bt) {
+					text = append(text, bt)
 				}
 			case "image":
 				text = append(text, imageToken(b.Source))
@@ -1423,7 +1577,7 @@ func askOf(name string, raw json.RawMessage) *Message {
 func promptText(raw json.RawMessage) string {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s
+		return unwrapPastedContent(s)
 	}
 	var blocks []struct {
 		Type   string      `json:"type"`
@@ -1435,8 +1589,8 @@ func promptText(raw json.RawMessage) string {
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
-			if !noise(b.Text) {
-				out = append(out, b.Text)
+			if text := unwrapPastedContent(b.Text); !noise(text) {
+				out = append(out, text)
 			}
 		case "image":
 			out = append(out, imageToken(b.Source))
