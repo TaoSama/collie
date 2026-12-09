@@ -23,9 +23,15 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		// fileIncoming change can never leave lastPendingSig stale.
 		pendingMaybe bool
 		withTrigger  bool
+		// kbEvent is parked for the knowledge-base pipeline after commit; a KB
+		// failure can never touch this transaction or its in-memory publish.
+		kbEvent *IngressEvent
 	)
 	defer func() {
 		sp.dispatchIngressPostUnlock(watchWake, watchNotify, watchHook, watchSem)
+		if kbEvent != nil {
+			sp.kbEnqueueFromIngress(*kbEvent)
+		}
 		if !pendingMaybe {
 			return
 		}
@@ -212,6 +218,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return InboxConv{}, nil, err
 	}
 	committed = true
+	kbEvent = &ev
 	store.convs[id] = &c
 	// differs alone decides the SSE update: a candidate turning muted/folded
 	// (candidate now false) still needs a frame to leave the pending bar.

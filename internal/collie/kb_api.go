@@ -15,6 +15,7 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.kbOnly(h))) }
 	api("GET /api/kb/overview", s.kbOverview)
+	s.kbAgentRoutes(mux)
 }
 
 const kbOffText = "知识库未开启：在「自动化 → 设置 → 实验性功能」里打开它"

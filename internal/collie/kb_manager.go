@@ -25,6 +25,8 @@ type kbEngine struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	ingest *kbIngest
+
 	clock func() time.Time
 }
 
@@ -41,10 +43,12 @@ func newKBEngine(sp *Super) (*kbEngine, error) {
 	if clock == nil {
 		clock = time.Now
 	}
-	return &kbEngine{
+	e := &kbEngine{
 		sp: sp, store: newKBStore(sp.dir), settings: settings, rules: rules,
-		status: kbStatusOff, clock: clock,
-	}, nil
+		status: kbStatusOff, clock: clock, ingest: &kbIngest{},
+	}
+	e.ingest.engine = e
+	return e, nil
 }
 
 // kbOn reports whether the experiment accepts work. The "starting" phase is
@@ -197,12 +201,23 @@ func (e *kbEngine) stop() {
 	e.sp.mu.Unlock()
 }
 
-// run is the background worker. Stage 1 has no lanes; it simply holds the
-// context open so later stages can attach deterministic and model-driven work
+// run is the background worker. It drains the deterministic ingestion
+// outbox on a short cadence; later stages attach model-driven lanes here
 // without changing the lifecycle contract.
 func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
-	<-ctx.Done()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
+				log.Printf("knowledge-base: ingest drain: %v", err)
+			}
+		}
+	}
 }
 
 // retry re-enters the on state from an error after a human asks to retry.
