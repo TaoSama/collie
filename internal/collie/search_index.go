@@ -161,33 +161,38 @@ func upsertSearchDoc(ex sqlExecer, d searchDoc) error {
 	return err
 }
 
-func deleteSearchDoc(ex sqlExecer, docID string) error {
+// deleteSearchDoc removes a search doc and its FTS row. The returned bool is
+// true only when a stored doc actually existed, so callers can skip expensive
+// reconciliation when there is nothing to reconcile.
+func deleteSearchDoc(ex sqlExecer, docID string) (bool, error) {
 	if docID == "" {
-		return nil
+		return false, nil
 	}
 	var id int64
 	err := ex.QueryRow(`SELECT id FROM search_docs WHERE doc_id=?`, docID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := ex.Exec(`DELETE FROM search_fts WHERE rowid=?`, id); err != nil {
-		return err
+		return false, err
 	}
-	_, err = ex.Exec(`DELETE FROM search_docs WHERE id=?`, id)
-	return err
+	if _, err := ex.Exec(`DELETE FROM search_docs WHERE id=?`, id); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func deleteSearchDocsByThread(tx *sql.Tx, threadID string, entryIDs []string, affectedTopics, affectedFiles map[string]bool) error {
 	if threadID != "" {
-		if err := deleteSearchDoc(tx, "topic:thread:"+threadID); err != nil {
+		if _, err := deleteSearchDoc(tx, "topic:thread:"+threadID); err != nil {
 			return err
 		}
 	}
 	for _, entryID := range entryIDs {
-		if err := deleteSearchDoc(tx, "entry:"+entryID); err != nil {
+		if _, err := deleteSearchDoc(tx, "entry:"+entryID); err != nil {
 			return err
 		}
 	}
@@ -232,12 +237,23 @@ func deleteSearchDocsByThread(tx *sql.Tx, threadID string, entryIDs []string, af
 // reconcileDeletedSearchDocsTx recomputes aggregated topic:<key> and shared
 // file:<path> docs against surviving entries and workers inside tx. Docs with
 // no remaining source are removed; docs with surviving sources are refreshed.
-// The returned map records doc_id -> new hash (or "" when deleted).
-func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[string]bool) (map[string]string, error) {
+// The returned map records doc_id -> new hash (or "" when deleted). rawTopics
+// optionally carries the exact stored topic values behind affectedTopics, so
+// the entry scan can use an IN filter instead of a full table scan; nil falls
+// back to scanning every topic-bearing entry.
+func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[string]bool, rawTopics []string) (map[string]string, error) {
 	updates := map[string]string{}
 	if len(affectedTopics) > 0 {
 		aggs := map[string]*topicAgg{}
-		rows, err := tx.Query(`SELECT data FROM entries WHERE CASE WHEN json_valid(data) THEN COALESCE(data->>'topic', '') != '' ELSE 0 END`)
+		topicQuery := `SELECT data FROM entries WHERE CASE WHEN json_valid(data) THEN COALESCE(data->>'topic', '') != '' ELSE 0 END`
+		topicArgs := []any{}
+		if len(rawTopics) > 0 {
+			topicQuery += ` AND data->>'topic' IN (` + strings.TrimSuffix(strings.Repeat("?,", len(rawTopics)), ",") + `)`
+			for _, rt := range rawTopics {
+				topicArgs = append(topicArgs, rt)
+			}
+		}
+		rows, err := tx.Query(topicQuery, topicArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -297,7 +313,7 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 				}
 				updates[docID] = d.Hash
 			} else {
-				if err := deleteSearchDoc(tx, docID); err != nil {
+				if _, err := deleteSearchDoc(tx, docID); err != nil {
 					return nil, err
 				}
 				updates[docID] = ""
@@ -350,7 +366,7 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 				}
 				updates[docID] = d.Hash
 			} else {
-				if err := deleteSearchDoc(tx, docID); err != nil {
+				if _, err := deleteSearchDoc(tx, docID); err != nil {
 					return nil, err
 				}
 				updates[docID] = ""
@@ -410,7 +426,7 @@ func applyPendingSearchDocsTx(db *sql.DB, expectedGen uint64, docs []searchDoc, 
 		return nil, errSearchStaleSnapshot
 	}
 	for _, id := range stale {
-		if err := deleteSearchDoc(tx, id); err != nil {
+		if _, err := deleteSearchDoc(tx, id); err != nil {
 			return nil, err
 		}
 	}
@@ -419,7 +435,7 @@ func applyPendingSearchDocsTx(db *sql.DB, expectedGen uint64, docs []searchDoc, 
 			return nil, err
 		}
 	}
-	reconciled, err := reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles)
+	reconciled, err := reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1176,7 +1192,7 @@ func (sp *Super) deleteMemorySearchFile(rel string) {
 		return
 	}
 	defer tx.Rollback()
-	if err := deleteSearchDoc(tx, searchKindMemory+":"+rel); err != nil {
+	if _, err := deleteSearchDoc(tx, searchKindMemory+":"+rel); err != nil {
 		return
 	}
 	if _, err := tx.Exec(`DELETE FROM search_files WHERE rel=?`, rel); err != nil {
@@ -1316,7 +1332,7 @@ func (sp *Super) syncMemorySearchDocs() {
 		}
 	}
 	for _, w := range stale {
-		if err := deleteSearchDoc(tx, w.docID); err != nil {
+		if _, err := deleteSearchDoc(tx, w.docID); err != nil {
 			log.Printf("search: stale memory doc: %v", err)
 			return
 		}

@@ -232,7 +232,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	if err := removeDeletedWorkerLinks(tx, workers, affectedTopics); err != nil {
 		return result, err
 	}
-	reconciledSearch, err := reconcileDeletedSearchDocsTx(tx, affectedTopics, affectedFiles)
+	reconciledSearch, err := reconcileDeletedSearchDocsTx(tx, affectedTopics, affectedFiles, nil)
 	if err != nil {
 		return result, err
 	}

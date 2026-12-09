@@ -644,13 +644,16 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 			nextSearch[d.DocID] = d.Hash
 		}
 	}
-	dropDoc := func(docID string) {
+	dropDoc := func(docID string) bool {
 		if err != nil || docID == "" {
-			return
+			return false
 		}
-		if err = deleteSearchDoc(tx, docID); err == nil && searchHashes != nil {
+		var deleted bool
+		deleted, err = deleteSearchDoc(tx, docID)
+		if err == nil && searchHashes != nil {
 			deletedSearch = append(deletedSearch, docID)
 		}
+		return err == nil && deleted
 	}
 
 	err = writeStateSeq(tx, st.Seq)
@@ -732,6 +735,10 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	latestFiles := map[string]searchDoc{}
 	reconcileTopics := map[string]bool{}
 	reconcileFiles := map[string]bool{}
+	// reconcileTopicRaw holds the unmodified topic strings paired with the
+	// cleaned keys above, letting the reconcile query filter on exact stored
+	// values instead of scanning every entry.
+	reconcileTopicRaw := []string{}
 	for _, e := range st.Entries {
 		if err == nil {
 			err = writeEntry(tx, e)
@@ -743,10 +750,14 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 							latestFiles[fd.DocID] = fd
 						}
 					}
-				} else if e.Removed {
-					dropDoc("entry:" + e.ID)
+				} else if e.Removed && dropDoc("entry:"+e.ID) {
+					// A removed entry stays in the in-memory working set until
+					// pruned. Only the flush that actually deletes its search
+					// doc may trigger aggregate reconciliation; later flushes
+					// have nothing to reconcile and must not rescan history.
 					if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
 						reconcileTopics[key] = true
+						reconcileTopicRaw = append(reconcileTopicRaw, e.Topic)
 					}
 					for _, p := range entryFilePaths(e) {
 						reconcileFiles[p] = true
@@ -760,7 +771,7 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	}
 	if err == nil && (len(reconcileTopics) > 0 || len(reconcileFiles) > 0) {
 		var reconciled map[string]string
-		reconciled, err = reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles)
+		reconciled, err = reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles, reconcileTopicRaw)
 		if err == nil && searchHashes != nil {
 			for id, h := range reconciled {
 				if h == "" {
