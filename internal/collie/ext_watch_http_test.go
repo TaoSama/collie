@@ -76,6 +76,62 @@ func TestExtWatchTimeWindowAggregationAndSWPrecache(t *testing.T) {
 	}
 }
 
+func TestExtWatchHitsHonorWindowAndDefaultToAll(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind: "rule", Name: "Hits Window Test", Enabled: boolPtr(true), Action: "semantic",
+		Filter:   WatchFilter{Channel: "larkx", Scopes: []string{"dm"}},
+		Semantic: map[string]any{"provider_id": "sm_1", "model": "m1", "filter_prompt": "x", "llm_prompt": "y", "reply_mode": "approval"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	rows := []struct {
+		key, verdict string
+		ts           int64
+	}{
+		{"k_today_hit", "hit", now.UnixMilli()},
+		{"k_today_skip", "skip", now.UnixMilli()},
+		{"k_3d_hit", "hit", now.Add(-72 * time.Hour).UnixMilli()},
+		{"k_20d_skip", "skip", now.Add(-20 * 24 * time.Hour).UnixMilli()},
+	}
+	for _, r := range rows {
+		if _, err := sp.db.Exec(
+			`INSERT INTO ext_watch_hits(rule_id, msg_key, at, verdict, reply_kind, latency_ms, summary, source_label, msg_preview, created_at)
+			 VALUES(?, ?, ?, ?, '', 100, 'ok', 'src', 'msg', ?)`,
+			rule.ID, r.key, r.ts, r.verdict, r.ts,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wantCount := func(window string, want int) {
+		t.Helper()
+		got, err := sp.listWatchHits(rule.ID, "all", window, 50)
+		if err != nil || len(got) != want {
+			t.Fatalf("window=%q hits=%d err=%v, want %d", window, len(got), err, want)
+		}
+	}
+	wantCount("all", 4)
+	wantCount("", 4)        // absent parameter keeps backward-compatible all-time behavior
+	wantCount("bogus", 4)   // unknown values fall back to all, never to 7d
+	wantCount("7d", 3)      // today's two plus the 3-day-old row
+	wantCount("today", 2)   // both rows inserted with today's timestamp
+
+	// Verdict and window filters compose: only today's hit survives.
+	hitToday, err := sp.listWatchHits(rule.ID, "hit", "today", 50)
+	if err != nil || len(hitToday) != 1 || hitToday[0].MsgKey != "k_today_hit" {
+		t.Fatalf("hit+today unexpected: %+v err=%v", hitToday, err)
+	}
+	hitAll, err := sp.listWatchHits(rule.ID, "hit", "all", 50)
+	if err != nil || len(hitAll) != 2 {
+		t.Fatalf("hit+all unexpected: %+v err=%v", hitAll, err)
+	}
+}
+
 func TestExtWatchLiveHubEmptyStateAndCRUD(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	s := sp.s

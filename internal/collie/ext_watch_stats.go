@@ -100,6 +100,17 @@ func normalizeStatsWindow(win string) string {
 	}
 }
 
+// normalizeHitsWindow defaults to "all" so the hits ledger stays backward
+// compatible when no window is supplied.
+func normalizeHitsWindow(win string) string {
+	switch w := strings.ToLower(strings.TrimSpace(win)); w {
+	case "today", "7d", "all":
+		return w
+	default:
+		return "all"
+	}
+}
+
 func statsWindowCutoffMs(win string, now time.Time) int64 {
 	switch normalizeStatsWindow(win) {
 	case "today":
@@ -161,7 +172,7 @@ func (sp *Super) watchStatsByWindow(ruleIDs []string, win string) (map[string]Wa
 	return perRule, total, nil
 }
 
-func (sp *Super) listWatchHits(ruleID, verdictFilter string, limit int) ([]WatchHitDetail, error) {
+func (sp *Super) listWatchHits(ruleID, verdictFilter, window string, limit int) ([]WatchHitDetail, error) {
 	if limit <= 0 {
 		limit = watchHitsDefaultLimit
 	}
@@ -179,6 +190,10 @@ func (sp *Super) listWatchHits(ruleID, verdictFilter string, limit int) ([]Watch
 		q += ` AND verdict = 'skip'`
 	case watchVerdictError:
 		q += ` AND verdict = 'error'`
+	}
+	if cutoff := statsWindowCutoffMs(normalizeHitsWindow(window), sp.now()); cutoff > 0 {
+		q += ` AND CASE WHEN created_at > 0 THEN created_at ELSE at * 1000 END >= ?`
+		args = append(args, cutoff)
 	}
 	q += ` ORDER BY ts DESC LIMIT ?`
 	args = append(args, limit)
@@ -226,13 +241,14 @@ func (s *Server) superWatchHits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verdict := r.URL.Query().Get("verdict")
+	window := r.URL.Query().Get("window")
 	limit := watchHitsDefaultLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	hits, err := s.sup.listWatchHits(id, verdict, limit)
+	hits, err := s.sup.listWatchHits(id, verdict, window, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
