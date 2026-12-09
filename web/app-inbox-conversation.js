@@ -214,7 +214,7 @@ collieApp.register(function* (shared) {
     clearTimeout(el._idle);
     el._idle = setTimeout(() => el.classList.remove("scrolling"), shared.INBOX_SCROLLBAR_MS);
   }, true);
-  collieExt.init({ esc:shared.esc, hhmm:shared.hhmm, calendarDate:shared.calendarDate, fullTime:shared.fullTime, md: (t) => (0, shared.md)(t), workerHref: (n) => { const p = (0, shared.paneOf)(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
+  collieExt.init({ esc:shared.esc, hhmm:shared.hhmm, calendarDate:shared.calendarDate, fullTime:shared.fullTime, ago: (t) => (typeof shared.ago === "function" ? shared.ago(t) : ""), md: (t) => (0, shared.md)(t), workerHref: (n) => { const p = (0, shared.paneOf)(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
   (0, shared.bindTabs)("#auto-tabs", "auto", "#auto-body", () => shared.autoTab, (t) => {
     shared.autoTab = t; shared.store.set("autoTab", t);
     shared.memReveal = "";
@@ -235,7 +235,7 @@ collieApp.register(function* (shared) {
   function autoSources(tab, sub) {
     if (tab === "events") return ["triggers", "inbox"];
     if (tab !== "hooks") return [AUTO_API[tab]];
-    if (sub.startsWith("ext/")) return ["ext", "inbox"];
+    if (sub.startsWith("ext/")) return ["ext", "inbox", "markets"];
     if (sub === "reply") return ["ext"];
     if (sub === "markets") return autoData.ext ? ["markets"] : ["markets", "ext"];
     if (sub === "webhooks") return ["settings"];

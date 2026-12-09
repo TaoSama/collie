@@ -24,7 +24,7 @@ function loadTopicsWithI18n(lang = "zh") {
   };
   ctx.window = ctx; ctx.globalThis = ctx;
   vm.createContext(ctx);
-  for (const file of ["i18n.js", "i18n-chat.js", "icons.js", "topics.js"]) {
+  for (const file of ["i18n.js", "i18n-core.js", "i18n-chat.js", "icons.js", "topics.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   return ctx.collieTopics;

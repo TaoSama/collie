@@ -40,19 +40,24 @@ type ExtMarketRef struct {
 	Path    string            `json:"path,omitempty"`
 	Package string            `json:"package,omitempty"` // release:<tag>/<file>
 	Files   map[string]string `json:"files"`             // relative path → sha256
+	Pending bool              `json:"pending,omitempty"` // downloaded but not yet healthy; never select it at hub startup
 }
 
 // ExtMarket is one configured marketplace (kv "ext_markets"; its token is
 // in COLLIE_HOME/market/secrets.json).
 type ExtMarket struct {
-	Repo     string        `json:"repo"` // owner/name
-	Ref      string        `json:"ref"`  // branch or tag, "" for the default branch
-	Name     string        `json:"name,omitempty"`
-	Disabled bool          `json:"disabled,omitempty"`
-	Commit   string        `json:"commit,omitempty"`
-	Checked  time.Time     `json:"checked,omitempty"`
-	Error    string        `json:"error,omitempty"`
-	Index    []MarketEntry `json:"index,omitempty"`
+	Repo           string        `json:"repo"` // owner/name
+	Ref            string        `json:"ref"`  // branch or tag, "" for the default branch
+	Name           string        `json:"name,omitempty"`
+	Disabled       bool          `json:"disabled,omitempty"`
+	Commit         string        `json:"commit,omitempty"`
+	Checked        time.Time     `json:"checked,omitempty"`
+	ETag           string        `json:"etag,omitempty"`
+	RateLimitReset time.Time     `json:"rate_limit_reset,omitzero"`
+	FailCount      int           `json:"fail_count,omitempty"`
+	NextCheckAt    time.Time     `json:"next_check_at,omitzero"`
+	Error          string        `json:"error,omitempty"`
+	Index          []MarketEntry `json:"index,omitempty"`
 }
 
 // MarketEntry is one line of collie-marketplace.json.
@@ -190,6 +195,22 @@ func indexOfMarket(ms []ExtMarket, repo string) int {
 func (h *extHost) refreshMarkets(ctx context.Context, initialOnly bool) ([]ExtMarket, error) {
 	h.marketMu.Lock()
 	defer h.marketMu.Unlock()
+	return h.refreshMarketsLocked(ctx, initialOnly)
+}
+
+// checkMarkets coalesces repeated clicks with an in-flight refresh: callers
+// that waited for the lock read the fresh snapshot instead of fetching again.
+func (h *extHost) checkMarkets(ctx context.Context) ([]ExtMarket, error) {
+	if h.marketMu.TryLock() {
+		defer h.marketMu.Unlock()
+		return h.refreshMarketsLocked(ctx, false)
+	}
+	h.marketMu.Lock()
+	defer h.marketMu.Unlock()
+	return h.readMarkets()
+}
+
+func (h *extHost) refreshMarketsLocked(ctx context.Context, initialOnly bool) ([]ExtMarket, error) {
 	ms, err := h.readMarkets()
 	if err != nil {
 		return nil, err
@@ -206,40 +227,59 @@ func (h *extHost) refreshMarkets(ctx context.Context, initialOnly bool) ([]ExtMa
 	if initialOnly && ctx.Err() != nil {
 		return ms, ctx.Err()
 	}
-	return ms, h.saveMarkets(ms)
+	if err := h.saveMarkets(ms); err != nil {
+		h.recordMarketCheck(ms, err)
+		return ms, err
+	}
+	h.recordMarketCheck(ms, nil)
+	return ms, nil
 }
 
-// readIndex pins the ref to a commit and reads the index there.
+// readIndex pins the ref to a commit and reads the index there. The commit
+// request is conditional, so an unchanged ref costs no index download.
 func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 	m.Checked, m.Error = time.Now(), ""
 	toks, err := h.marketTokens()
 	if err != nil {
 		m.Error = err.Error()
+		h.marketIndexFailed(m, marketFetchResult{})
 		return
 	}
 	token := toks[m.Repo]
 	repo := marketRepoPath(m.Repo)
 	api := marketAPI + "/repos/" + repo
-	sha, err := marketGET(ctx, api+"/commits/"+url.PathEscape(refOrHead(m.Ref)), "application/vnd.github.sha", token, marketTarMost)
+	commitResult, err := marketGETConditional(ctx, api+"/commits/"+url.PathEscape(refOrHead(m.Ref)), "application/vnd.github.sha", token, marketTarMost, m.ETag)
 	if err != nil {
 		m.Error = "读不到仓库：" + err.Error()
+		h.marketIndexFailed(m, commitResult)
 		return
 	}
-	commit := strings.TrimSpace(string(sha))
+	if commitResult.notModified {
+		marketIndexSucceeded(m)
+		return
+	}
+	commit := strings.TrimSpace(string(commitResult.body))
+	if commitResult.etag != "" && commit == m.Commit && len(m.Index) > 0 {
+		m.ETag = commitResult.etag
+		marketIndexSucceeded(m)
+		return
+	}
 	indexURL := marketRaw + "/" + repo + "/" + url.PathEscape(commit) + "/" + marketIndexFile
 	accept := ""
 	if token != "" {
 		indexURL = api + "/contents/" + marketIndexFile + "?ref=" + url.QueryEscape(commit)
 		accept = "application/vnd.github.raw"
 	}
-	raw, err := marketGET(ctx, indexURL, accept, token, marketTarMost)
+	indexResult, err := marketGETConditional(ctx, indexURL, accept, token, marketTarMost, "")
 	if err != nil {
 		m.Error = "读不到 " + marketIndexFile + "：" + err.Error()
+		h.marketIndexFailed(m, indexResult)
 		return
 	}
 	var idx marketIndex
-	if err := json.Unmarshal(raw, &idx); err != nil {
+	if err := json.Unmarshal(indexResult.body, &idx); err != nil {
 		m.Error = marketIndexFile + " 不是合法的 JSON"
+		h.marketIndexFailed(m, marketFetchResult{})
 		return
 	}
 	var ok []MarketEntry
@@ -249,7 +289,8 @@ func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 		}
 	}
 	sort.Slice(ok, func(i, j int) bool { return ok[i].ID < ok[j].ID })
-	m.Name, m.Commit, m.Index = idx.Name, commit, ok
+	m.Name, m.Commit, m.Index, m.ETag = idx.Name, commit, ok, commitResult.etag
+	marketIndexSucceeded(m)
 }
 
 func refOrHead(ref string) string {
@@ -262,105 +303,6 @@ func refOrHead(ref string) string {
 func cleanRel(p string) bool {
 	c := path.Clean(p)
 	return p != "" && c == p && !path.IsAbs(p) && c != "." && !strings.HasPrefix(c, "../")
-}
-
-// installFromMarket installs (or updates) one extension of a marketplace at
-// the commit its index was read at.
-func (h *extHost) installFromMarket(ctx context.Context, repo, id string) (*ExtManifest, error) {
-	h.marketMu.Lock()
-	ms, err := h.readMarkets()
-	if err != nil {
-		h.marketMu.Unlock()
-		return nil, err
-	}
-	i := indexOfMarket(ms, repo)
-	if i < 0 {
-		h.marketMu.Unlock()
-		return nil, fmt.Errorf("没有这个市场：%s", repo)
-	}
-	if ms[i].Disabled {
-		h.marketMu.Unlock()
-		return nil, fmt.Errorf("市场已停用：%s", repo)
-	}
-	repo = ms[i].Repo
-	h.readIndex(ctx, &ms[i])
-	mk := ms[i]
-	err = h.saveMarkets(ms)
-	h.marketMu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if mk.Error != "" {
-		return nil, fmt.Errorf("%s", mk.Error)
-	}
-	var e *MarketEntry
-	for j := range mk.Index {
-		if mk.Index[j].ID == id {
-			e = &mk.Index[j]
-		}
-	}
-	if e == nil {
-		return nil, fmt.Errorf("%s 里没有 %s", repo, id)
-	}
-	if b := h.manifest(id); b != nil && b.Market == nil {
-		return nil, fmt.Errorf("%s 和自带或本地的扩展同名", id)
-	}
-	base := filepath.Join(marketPackagesDir(h.home), id)
-	if err := os.MkdirAll(base, 0o700); err != nil {
-		return nil, err
-	}
-	tmp, err := os.MkdirTemp(base, ".install-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(tmp)
-	if err := h.fetchEntry(ctx, repo, mk.Commit, e, tmp); err != nil {
-		return nil, err
-	}
-	m, err := readStrictManifest(filepath.Join(tmp, "collie-extension.json"))
-	if err != nil {
-		return nil, err
-	}
-	if m.ID != id || m.Version != e.Version {
-		return nil, fmt.Errorf("清单是 %s %s，索引写的是 %s %s", m.ID, m.Version, id, e.Version)
-	}
-	files, err := hashFiles(tmp)
-	if err != nil {
-		return nil, err
-	}
-	m.Market = &ExtMarketRef{Repo: repo, Commit: mk.Commit, Path: e.Path, Files: files}
-	if e.Package != nil {
-		m.Market.Package = e.Package.URL
-	}
-	if err := m.validate(); err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(base, m.Version)
-	if err := os.RemoveAll(dir); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, dir); err != nil {
-		return nil, err
-	}
-	if err := writePrivate(filepath.Join(dir, ".market.json"), m.Market); err != nil {
-		return nil, err
-	}
-	h.adopt(m)
-	return m, nil
-}
-
-// adopt puts a newly installed version in the catalog; one that is on
-// restarts with it.
-func (h *extHost) adopt(m *ExtManifest) {
-	h.mu.Lock()
-	h.cat[m.ID] = m
-	on := h.sets[m.ID].Enabled
-	h.mu.Unlock()
-	if on {
-		if _, err := h.configureWithRestart(m.ID, true, func(*ExtSetting) {}); err != nil {
-			log.Printf("ext %s: restart after install: %v", m.ID, err)
-		}
-	}
 }
 
 // uninstall stops it, forgets its settings and the hub's copy; with purge
@@ -427,11 +369,28 @@ func readLineConn(r io.Reader) (string, error) {
 	return "", fmt.Errorf("answer too long")
 }
 
+func marketPackageDirRank(dir string) int {
+	base := filepath.Base(dir)
+	if strings.HasPrefix(base, ".rollback-") {
+		return 1 // a healthy same-version fallback, only used if no committed copy wins
+	}
+	if strings.HasPrefix(base, ".") {
+		return 2
+	}
+	return 0
+}
+
 // loadMarketInstalled reads what was installed from marketplaces.
 func (h *extHost) loadMarketInstalled() {
 	metas, _ := filepath.Glob(filepath.Join(marketPackagesDir(h.home), "*", "*", ".market.json"))
+	sort.SliceStable(metas, func(i, j int) bool {
+		return marketPackageDirRank(filepath.Dir(metas[i])) < marketPackageDirRank(filepath.Dir(metas[j]))
+	})
 	for _, f := range metas {
 		dir := filepath.Dir(f)
+		if marketPackageDirRank(dir) == 2 {
+			continue // interrupted staging directories are never catalog candidates
+		}
 		m, err := readStrictManifest(filepath.Join(dir, "collie-extension.json"))
 		if err != nil {
 			log.Printf("ext: market %s: %v", dir, err)
@@ -439,7 +398,7 @@ func (h *extHost) loadMarketInstalled() {
 		}
 		var ref ExtMarketRef
 		b, err := os.ReadFile(f)
-		if err != nil || json.Unmarshal(b, &ref) != nil {
+		if err != nil || json.Unmarshal(b, &ref) != nil || ref.Pending {
 			continue
 		}
 		m.Market = &ref

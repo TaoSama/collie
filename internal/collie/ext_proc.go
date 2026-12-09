@@ -405,6 +405,19 @@ func (p *extProc) control(hub *lineWriter, f extproto.Frame) {
 		p.mu.Unlock()
 		b, _ := json.Marshal(st)
 		hub.frame(extproto.Frame{ID: f.ID, Result: b})
+	case "$proc.keep":
+		var params struct {
+			Versions []string `json:"versions"`
+		}
+		if err := json.Unmarshal(f.Params, &params); err != nil {
+			hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrInvalidParams, "bad package versions")})
+			return
+		}
+		if err := cleanPackageVersions(filepath.Join(extDir(p.home, p.id), "pkg"), params.Versions); err != nil {
+			hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrInternal, "%s", err)})
+			return
+		}
+		hub.frame(extproto.Frame{ID: f.ID, Result: json.RawMessage("{}")})
 	default:
 		hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrUnknownMethod, "%s", f.Method)})
 	}

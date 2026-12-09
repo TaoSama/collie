@@ -2,8 +2,93 @@ collieApp.register(function* (shared) {
   "use strict";
   yield;
 
+  const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
+  const drawHooks = () => (0, shared.drawAuto)(shared.autoData.settings);
+  const applyMarketBundle = (r) => { if (r && r.markets) shared.autoData.markets = r; };
+  const refreshExtAndMarkets = async () => {
+    await Promise.all([(0, shared.fetchAuto)("markets").catch(() => {}), (0, shared.fetchAuto)("ext").catch(() => {})]);
+    (0, shared.fetchHeaderStatus)({ fresh: true });
+  };
+  const extDisplayName = (id) => {
+    const v = (shared.autoData.ext?.extensions || []).find((x) => x.manifest.id === id);
+    const m = v?.manifest ? (globalThis.CollieI18n?.localizeExtManifest?.(v.manifest) || v.manifest) : null;
+    return m?.name || m?.label || id;
+  };
+  const notifyInstallResult = (id, row, result, fallbackKind) => {
+    const name = result?.name || (row ? collieExt.entryDisplayName(row.e) : "") || extDisplayName(id) || id;
+    const to = result?.to || row?.target || "";
+    const from = result?.from || row?.have || "";
+    if (result?.status === "rolled_back" || result?.rolled_back) {
+      (0, shared.toast)(tx("ext.upRolledBackToast", { name, ver: from || to }, `${name} 更新失败，已回滚到 ${from || to}`), "attn");
+    } else if (result?.status === "failed") {
+      const err = result.error || result.reason || "";
+      (0, shared.toast)(tx("ext.upFailedToast", { name, err }, `${name} 更新失败：${err}`), "attn");
+    } else if (result?.status === "deferred") {
+      (0, shared.toast)(result.reason || tx("ext.upStatusDeferred", null, "已延后"), "attn");
+    } else if (result?.status === "ok" || result) {
+      if (from) (0, shared.toast)(tx("ext.upUpdatedToast", { name, ver: to }, `${name} 已更新到 ${to}，配置与登录态已保留`));
+      else (0, shared.toast)(tx("ext.upInstalledToast", { name, ver: to }, `${name} ${to} 已安装，可在接入页开启`));
+    } else if (fallbackKind === "update") {
+      (0, shared.toast)(tx("ext.upUpdatedToast", { name, ver: to }, `${name} 已更新到 ${to}，配置与登录态已保留`));
+    } else {
+      (0, shared.toast)(tx("ext.marketInstallDone", null, "已安装，打开它就能用"));
+    }
+  };
+  const handleAutoSwitch = async (el) => {
+    if (el.hasAttribute("data-market-auto")) {
+      const enabled = el.checked;
+      const bundle = shared.autoData.markets;
+      const prevEnabled = bundle?.auto_update?.enabled;
+      if (bundle?.auto_update) bundle.auto_update.enabled = enabled;
+      drawHooks();
+      try {
+        const r = await (0, shared.api)("/api/ext-markets/auto-update", { body: { enabled } });
+        applyMarketBundle(r);
+        const n = r?.auto_update?.interval_minutes || bundle?.auto_update?.interval_minutes || 30;
+        (0, shared.toast)(enabled
+          ? tx("ext.upToggleOnToast", { n }, `已开启扩展自动更新（每 ${n} 分钟空闲检查）`)
+          : tx("ext.upToggleOffToast", null, "已关闭扩展自动更新"));
+      } catch (err) {
+        if (shared.autoData.markets?.auto_update && prevEnabled !== undefined) shared.autoData.markets.auto_update.enabled = prevEnabled;
+        el.checked = !enabled;
+        (0, shared.toast)(err.message, "attn");
+      }
+      drawHooks();
+      return;
+    }
+    const id = el.dataset.extAuto;
+    if (!id) return;
+    const want = el.checked ? "" : "off";
+    const name = extDisplayName(id);
+    const ok = await (0, shared.extConfigure)(id, { auto_update: want }, el.checked
+      ? tx("ext.upExtResumedToast", { name }, `已恢复 ${name} 的自动更新`)
+      : tx("ext.upExtPausedToast", { name }, `已暂停 ${name} 的自动更新`));
+    if (!ok) el.checked = !el.checked;
+  };
+
+  const PHASE_POLL_MS = 1000;
+  const phaseOverlayMap = () => (shared.marketPhaseOverlay ??= new Map());
+  // A synchronous update can run for tens of seconds; active_jobs is the only live phase source.
+  // stop() clears the recursive timer, so nothing keeps polling after the request settles.
+  function startPhasePolling(intervalMs = shared.phasePollMs || PHASE_POLL_MS) {
+    let stopped = false;
+    let timer = null;
+    const tick = async () => {
+      if (stopped) return;
+      try { await (0, shared.fetchAuto)("markets"); } catch { /* the next tick/POST result recovers */ }
+      if (!stopped) drawHooks();
+    };
+    const schedule = () => {
+      timer = setTimeout(() => { tick().finally(() => { if (!stopped) schedule(); }); }, intervalMs);
+    };
+    schedule();
+    return () => { stopped = true; if (timer) clearTimeout(timer); };
+  }
+
   (0, shared.$)("#auto-body").addEventListener("click", async (e) => {
     if (e.target.closest("[data-sub-back]")) { e.preventDefault(); if (shared.navCur > 0) history.back(); else location.hash = "#/auto"; return; }
+    const switchEl = e.target?.matches?.("input.switch[data-market-auto], input.switch[data-ext-auto]") ? e.target : null;
+    if (switchEl) { await handleAutoSwitch(switchEl); return; }
     const a = e.target.closest("a[data-auto-tab]");
     if (a) {
       e.preventDefault();
@@ -181,6 +266,51 @@ collieApp.register(function* (shared) {
       (0, shared.loadAuto)(); return;
     }
     const market = b.closest("[data-market]")?.dataset.market;
+    if (b.hasAttribute("data-market-check")) {
+      if (shared.marketChecking) return;
+      shared.marketChecking = true;
+      (0, shared.busy)(b, true, tx("ext.upChecking", null, "检查中…"));
+      try {
+        const r = await (0, shared.api)("/api/ext-markets/check", { body: {} });
+        applyMarketBundle(r);
+        delete shared.autoErr.markets;
+        const n = collieExt.marketModel(shared.autoData.markets).count;
+        (0, shared.toast)(n ? tx("ext.upCheckDoneN", { n }, `检查完成，发现 ${n} 个可更新扩展`) : tx("ext.upCheckDoneNone", null, "检查完成，已安装扩展均为最新版本"));
+      } catch (err) {
+        shared.autoErr.markets = err?.message || (globalThis.CollieI18n?.t("common.refreshFailed") ?? "刷新失败");
+        (0, shared.toast)(err.message, "attn");
+      } finally { shared.marketChecking = false; }
+      drawHooks(); return;
+    }
+    if (b.hasAttribute("data-market-update-all")) {
+      if (shared.marketUpdateAll) return;
+      shared.marketUpdateAll = true;
+      const allModel = collieExt.marketModel(shared.autoData.markets);
+      const first = allModel.rows[0] || null;
+      const overlay = phaseOverlayMap();
+      if (first) overlay.set(first.e.id, { id: first.e.id, phase: "downloading", to: first.target || "" });
+      drawHooks();
+      const stopPoll = startPhasePolling();
+      try {
+        const r = await (0, shared.api)("/api/ext-markets/update-all", { body: {} });
+        applyMarketBundle(r);
+        const results = Array.isArray(r?.results) ? r.results : [];
+        const bad = results.filter((x) => x && x.status && x.status !== "ok").length;
+        const ok = results.length - bad;
+        (0, shared.toast)(bad
+          ? tx("ext.upAllSome", { ok, bad }, `更新完成：${ok} 个成功，${bad} 个失败或延后`)
+          : tx("ext.upAllDone", { ok }, `全部更新完成：${ok} 个成功`));
+      } catch (err) {
+        (0, shared.toast)(err.message, "attn");
+        await (0, shared.fetchAuto)("markets").catch(() => {});
+      } finally {
+        stopPoll();
+        if (first) overlay.delete(first.e.id);
+        shared.marketUpdateAll = false;
+      }
+      await refreshExtAndMarkets();
+      drawHooks(); return;
+    }
     if (b.hasAttribute("data-market-refresh")) {
       (0, shared.busy)(b);
       try {
@@ -191,7 +321,7 @@ collieApp.register(function* (shared) {
         shared.autoErr.markets = err?.message || (globalThis.CollieI18n?.t("common.refreshFailed") ?? "刷新失败");
         (0, shared.toast)(err.message, "attn");
       } finally { (0, shared.busy)(b, false); }
-      (0, shared.drawAuto)(shared.autoData.settings); return;
+      drawHooks(); return;
     }
     if (market && b.hasAttribute("data-market-disable")) {
       (0, shared.busy)(b);
@@ -200,20 +330,40 @@ collieApp.register(function* (shared) {
         delete shared.autoErr.markets;
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
       finally { (0, shared.busy)(b, false); }
-      (0, shared.drawAuto)(shared.autoData.settings); return;
+      drawHooks(); return;
     }
     if (market && b.hasAttribute("data-market-remove")) {
       if (!(await (0, shared.ask)({ title: (globalThis.CollieI18n?.t("ext.marketRemoveTitle") ?? "移除这个市场？"), text: (globalThis.CollieI18n?.t("ext.marketRemoveText") ?? "已安装的扩展不受影响，它的 token 会删掉。"), ok: (globalThis.CollieI18n?.t("common.remove") ?? "移除"), warn: true }))) return;
       shared.autoData.markets = await (0, shared.api)("/api/ext-markets/remove", { body: { repo: market } }).catch((err) => { (0, shared.toast)(err.message, "attn"); return shared.autoData.markets; });
-      (0, shared.drawAuto)(shared.autoData.settings); return;
+      drawHooks(); return;
     }
-    if (market && b.dataset.marketInstall) {
-      (0, shared.busy)(b, true, b.classList.contains("primary") ? (globalThis.CollieI18n?.t("ext.marketUpdating") ?? "更新中…") : (globalThis.CollieI18n?.t("ext.marketInstalling") ?? "安装中…"));
-      try { await (0, shared.api)("/api/ext-markets/install", { body: { repo: market, id: b.dataset.marketInstall } }); (0, shared.toast)((globalThis.CollieI18n?.t("ext.marketInstallDone") ?? "已安装，打开它就能用")); }
-      catch (err) { (0, shared.toast)(err.message, "attn"); }
-      await Promise.all([(0, shared.fetchAuto)("markets"), (0, shared.fetchAuto)("ext")]).catch(() => {});
-      (0, shared.fetchHeaderStatus)({ fresh: true });
-      (0, shared.drawAuto)(shared.autoData.settings); return;
+    if (b.dataset.marketInstall || b.hasAttribute("data-market-retry")) {
+      const id = b.dataset.marketInstall || b.dataset.marketRetry;
+      const isRetry = b.hasAttribute("data-market-retry");
+      const model = collieExt.marketModel(shared.autoData.markets);
+      const row = model.byId.get(id);
+      const repo = market || row?.m?.repo;
+      if (!repo) { (0, shared.toast)(tx("ext.marketReadFail", { err: id }, "找不到 " + id + " 所在的市场"), "attn"); return; }
+      const overlay = phaseOverlayMap();
+      overlay.set(id, { id, phase: "downloading", to: row?.target || "" });
+      drawHooks();
+      const stopPoll = startPhasePolling();
+      let resp = null, apiErr = null;
+      try {
+        resp = await (0, shared.api)("/api/ext-markets/install", { body: { repo, id, ...(isRetry ? { retry: true } : {}) } });
+      } catch (err) { apiErr = err; }
+      stopPoll();
+      overlay.delete(id);
+      drawHooks();
+      if (apiErr) {
+        (0, shared.toast)(apiErr.message, "attn");
+        await (0, shared.fetchAuto)("markets").catch(() => {});
+      } else {
+        applyMarketBundle(resp);
+        notifyInstallResult(id, row, resp?.result, row?.have ? "update" : "install");
+      }
+      await refreshExtAndMarkets();
+      drawHooks(); return;
     }
     const card = b.closest("[data-ext]");
     if (!card) return;
