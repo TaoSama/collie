@@ -160,7 +160,11 @@ type metricsDB struct {
 }
 
 func openMetricsDB(path string) (*metricsDB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	// IMMEDIATE transactions take the reserved lock up front, so the metrics
+	// and usage pools sharing this file serialize through busy_timeout instead
+	// of hitting an instant SQLITE_BUSY when a read-only transaction upgrades
+	// to a writer while the other pool already holds the lock.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
