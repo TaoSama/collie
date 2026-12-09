@@ -24,7 +24,8 @@ function directory(fetchDirectory) {
     };
   }
   const nodes = new Map();
-  const galleries = [], links = [], toasts = [], cachedCursors = [];
+  const galleries = [], updates = [], links = [], toasts = [], cachedCursors = [];
+  let currentLightbox = null;
   class TrackedMap extends Map {
     set(key, value) {
       if (typeof key === "string" && value?.items) cachedCursors.push(key);
@@ -41,8 +42,14 @@ function directory(fetchDirectory) {
     IMG_EXT: /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i,
     fetchDirectory,
     openLightbox: (items, index) => {
+      currentLightbox = items;
       galleries.push({ items: structuredClone(items), index });
       document.activeElement = null;
+    },
+    updateLightbox: (current, items) => {
+      if (currentLightbox !== current) return;
+      currentLightbox = items;
+      updates.push(structuredClone(items));
     },
     openReaderLink: (...args) => links.push(structuredClone(args)),
     toast: (message) => toasts.push(message),
@@ -65,8 +72,17 @@ function directory(fetchDirectory) {
       return row.click();
     },
     blur: () => { document.activeElement = null; },
+    loadMore: () => {
+      const feet = nodes.get("#fv-body").children.filter((child) => child.className === "fv-directory-pagination");
+      return feet.at(-1).children[1].click();
+    },
+    pagination: () => {
+      const feet = nodes.get("#fv-body").children.filter((child) => child.className === "fv-directory-pagination");
+      return feet.at(-1).children[0].textContent;
+    },
     status: () => nodes.get("#fv-body").children[0].children,
-    close: shared.clearDirectoryView, galleries, links, toasts, cachedCursors,
+    close: () => { currentLightbox = null; shared.clearDirectoryView(); },
+    galleries, updates, links, toasts, cachedCursors,
   };
 }
 
@@ -106,7 +122,8 @@ test("directory gallery includes subsequent pages and renews an expired listing 
   await dir.click("one.png");
   assert.deepEqual(cursors, ["", "expired", "", "current"]);
   assert.deepEqual(dir.cachedCursors, []);
-  assert.deepEqual(dir.galleries, [{ items: [slide("one.png"), slide("two.png")], index: 0 }]);
+  assert.deepEqual(dir.galleries, [{ items: [slide("one.png")], index: 0 }]);
+  assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png")]]);
 });
 
 test("directory gallery ignores a page that finishes after leaving the directory", async () => {
@@ -119,7 +136,8 @@ test("directory gallery ignores a page that finishes after leaving the directory
   dir.close();
   finish(page([file("two.png")]));
   await pending;
-  assert.deepEqual(dir.galleries, []);
+  assert.deepEqual(dir.galleries, [{ items: [slide("one.png")], index: 0 }]);
+  assert.deepEqual(dir.updates, []);
   assert.deepEqual(dir.toasts, []);
 });
 
@@ -134,9 +152,11 @@ test("rapid clicks on the same image share a single in-flight directory page req
   const first = dir.click("one.png");
   const duplicate = dir.click("one.png");
   assert.deepEqual(cursors, ["", "next"]);
+  assert.deepEqual(dir.galleries, [{ items: [slide("one.png")], index: 0 }]);
   finish(page([file("two.png")]));
   await Promise.all([first, duplicate]);
-  assert.deepEqual(dir.galleries, [{ items: [slide("one.png"), slide("two.png")], index: 0 }]);
+  assert.deepEqual(dir.galleries, [{ items: [slide("one.png")], index: 0 }]);
+  assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png")]]);
   assert.deepEqual(dir.cachedCursors, ["next"]);
 });
 
@@ -165,22 +185,29 @@ test("losing focus during pagination still opens the directory gallery", async (
   dir.blur();
   finish(page([file("two.png")]));
   await pending;
-  assert.deepEqual(dir.galleries, [{ items: [slide("one.png"), slide("two.png")], index: 0 }]);
+  assert.deepEqual(dir.galleries, [{ items: [slide("one.png")], index: 0 }]);
+  assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png")]]);
 });
 
-test("the latest image click wins even if an earlier page request finishes later", async () => {
-  const finish = [];
-  const dir = directory(async (_path, _machine, cursor) => cursor
-    ? new Promise((resolve) => finish.push(resolve))
-    : page([file("one.png"), file("two.png")], "next"));
+test("different image clicks share pagination and the latest opener owns the update", async () => {
+  const cursors = [], finish = [];
+  const dir = directory(async (_path, _machine, cursor) => {
+    cursors.push(cursor);
+    return cursor ? new Promise((resolve) => finish.push(resolve))
+      : page([file("one.png"), file("two.png")], "next");
+  });
   await dir.open();
   const first = dir.click("one.png");
   const second = dir.click("two.png");
-  finish[1](page([file("three.png")]));
-  await second;
+  assert.deepEqual(cursors, ["", "next"]);
+  assert.deepEqual(dir.galleries, [
+    { items: [slide("one.png"), slide("two.png")], index: 0 },
+    { items: [slide("one.png"), slide("two.png")], index: 1 },
+  ]);
+  assert.equal(finish.length, 1);
   finish[0](page([file("three.png")]));
-  await first;
-  assert.deepEqual(dir.galleries, [{ items: [slide("one.png"), slide("two.png"), slide("three.png")], index: 1 }]);
+  await Promise.all([first, second]);
+  assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png"), slide("three.png")]]);
 });
 
 test("a gallery distinguishes offline pagination and lets local authentication handle a 401", async () => {
@@ -195,6 +222,34 @@ test("a gallery distinguishes offline pagination and lets local authentication h
     await dir.open();
     await dir.click("one.png");
     assert.deepEqual(dir.toasts, toasts);
-    assert.deepEqual(dir.galleries, []);
+    assert.deepEqual(dir.galleries, [{ items: [slide("one.png")], index: 0 }]);
+    assert.deepEqual(dir.updates, []);
   }
+});
+
+test("gallery prefetch and load more share an in-flight cursor", async () => {
+  const cursors = [];
+  let finish;
+  const dir = directory(async (_path, _machine, cursor) => {
+    cursors.push(cursor);
+    return cursor ? new Promise((resolve) => { finish = resolve; }) : page([file("one.png")], "next");
+  });
+  await dir.open();
+  const gallery = dir.click("one.png");
+  const more = dir.loadMore();
+  assert.deepEqual(cursors, ["", "next"]);
+  finish(page([file("two.png")]));
+  await Promise.all([gallery, more]);
+  assert.equal(dir.pagination(), "已显示全部 2 项");
+  assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png")]]);
+});
+
+test("an empty directory page finishes pagination without throwing", async () => {
+  const dir = directory(async (_path, _machine, cursor) => cursor
+    ? page([], "")
+    : page([file("one.png")], "next"));
+  await dir.open();
+  await dir.loadMore();
+  assert.equal(dir.pagination(), "已显示全部 1 项");
+  assert.deepEqual(dir.toasts, []);
 });

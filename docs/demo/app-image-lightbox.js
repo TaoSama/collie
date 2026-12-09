@@ -6,6 +6,7 @@ collieApp.register(function* (shared) {
     get collectGallery() { return collectGallery; },
     get markdownGallery() { return markdownGallery; },
     get openLightbox() { return openLightbox; },
+    get updateLightbox() { return updateLightbox; },
   };
 
   // ───────────────────────────── fullscreen image lightbox
@@ -121,13 +122,15 @@ collieApp.register(function* (shared) {
     const item = source && trigger && scope.contains(trigger) && galleryItem(trigger, source);
     if (item) return collectGallery(trigger, item, scope, source);
   }
+  function lightboxItemKey(item) {
+    return item.path ? (item.fallback ? "f:" : "p:") + (0, shared.thumbKey)(item.path, item.machine) : "u:" + item.url;
+  }
   function collectGallery(triggerEl, fallbackItem, markdownScope, source) {
     const message = markdownScope || triggerEl?.closest(".msg");
     const thread = !markdownScope && message?.closest("#super-thread, #run-thread, #thread, #x-thread");
     const scope = markdownScope || thread || triggerEl?.closest(".rv-md, .fv-md, .mem-body") || message || triggerEl?.closest(".thumbs");
     if (!scope) return { items: [fallbackItem], index: 0 };
-    const keyOf = (it) => it.path ? (it.fallback ? "f:" : "p:") + (0, shared.thumbKey)(it.path, it.machine) : "u:" + it.url;
-    const want = keyOf(fallbackItem), seen = new Map(), items = [];
+    const want = lightboxItemKey(fallbackItem), seen = new Map(), items = [];
     let index = -1;
     const controls = source ? markdownGalleryControls : galleryControls;
     for (const el of scope.querySelectorAll(controls + ", img")) {
@@ -136,7 +139,7 @@ collieApp.register(function* (shared) {
       const item = galleryItem(el, source);
       if (!item) continue;
       if (!seen.has(owner)) seen.set(owner, new Map());
-      const indexes = seen.get(owner), key = keyOf(item);
+      const indexes = seen.get(owner), key = lightboxItemKey(item);
       if (!indexes.has(key)) {
         indexes.set(key, items.length);
         items.push(item);
@@ -154,14 +157,8 @@ collieApp.register(function* (shared) {
     canSwipe: () => lbItems.length > 1, canGo: (dir) => lbHasSlide(lbIdx + dir),
     onSwipe: (dir) => showLbSlide(lbIdx + dir), onBackdrop: closeLightbox,
   });
-  async function showLbSlide(idx) {
-    if (!lbHasSlide(idx)) return;
-    lbIdx = idx;
-    const item = lbItems[lbIdx], seq = ++lbSeq;
-    abortLbLoad();
-    releaseLbTempUrl();
-    lbZoom.reset(true);
-    const multi = lbItems.length > 1;
+  function renderLbNavigation() {
+    const item = lbItems[lbIdx], multi = lbItems.length > 1;
     lbEditBtn.hidden = !item.edit;
     lbPrevBtn.hidden = !multi;
     lbNextBtn.hidden = !multi;
@@ -169,6 +166,15 @@ collieApp.register(function* (shared) {
     lbNextBtn.setAttribute("aria-disabled", String(!lbHasSlide(lbIdx + 1)));
     lbCount.hidden = !multi;
     if (multi) lbCount.textContent = `${lbIdx + 1} / ${lbItems.length}`;
+  }
+  async function showLbSlide(idx) {
+    if (!lbHasSlide(idx)) return;
+    lbIdx = idx;
+    const item = lbItems[lbIdx], seq = ++lbSeq;
+    abortLbLoad();
+    releaseLbTempUrl();
+    lbZoom.reset(true);
+    renderLbNavigation();
 
     const name = item.name ?? cleanImgName(item.path || item.url, item.alt || (globalThis.CollieI18n?.t("msg.imageFallback") ?? "图片"));
     lbName.textContent = item.alt && !item.path ? item.alt : name;
@@ -292,6 +298,15 @@ collieApp.register(function* (shared) {
       }
     }
     showLbSlide(index);
+  }
+  function updateLightbox(currentItems, items) {
+    if (!lightbox?.open || lbItems !== currentItems || !items?.length) return;
+    const current = lbItems[lbIdx], key = lightboxItemKey(current);
+    const index = items.findIndex((item) => lightboxItemKey(item) === key);
+    if (index < 0) return;
+    lbItems = items;
+    lbIdx = index;
+    renderLbNavigation();
   }
   async function closeLightbox() {
     if (!lightbox?.open || lightbox.hasAttribute("data-closing")) return;
