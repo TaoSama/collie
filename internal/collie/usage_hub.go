@@ -42,6 +42,12 @@ type usageHub struct {
 	lastCursor     map[string]usageCursor
 	backfilling    map[string]bool
 	lastMaintainAt time.Time
+	// lastErrLog records the last time a throttled error line was emitted per
+	// log key; backfillNotBefore/backfillFails drive per-machine exponential
+	// backoff after failed 7-day backfills. All three maps are guarded by mu.
+	lastErrLog        map[string]time.Time
+	backfillNotBefore map[string]time.Time
+	backfillFails     map[string]int
 }
 
 func startUsageHub(ctx context.Context, s *Server, dir string) (*usageHub, error) {
@@ -50,11 +56,14 @@ func startUsageHub(ctx context.Context, s *Server, dir string) (*usageHub, error
 		return nil, err
 	}
 	h := &usageHub{
-		s:           s,
-		db:          db,
-		now:         time.Now,
-		lastCursor:  map[string]usageCursor{},
-		backfilling: map[string]bool{},
+		s:                 s,
+		db:                db,
+		now:               time.Now,
+		lastCursor:        map[string]usageCursor{},
+		backfilling:       map[string]bool{},
+		lastErrLog:        map[string]time.Time{},
+		backfillNotBefore: map[string]time.Time{},
+		backfillFails:     map[string]int{},
 	}
 	go h.run(ctx)
 	return h, nil
@@ -150,7 +159,7 @@ func (h *usageHub) syncLocal(ctx context.Context, now time.Time) {
 	full := cur.seq <= 0 || resp.Full
 	if len(resp.Buckets) > 0 || len(resp.Dirs) > 0 {
 		if err := h.db.upsertLive(ctx, "", resp.Buckets, resp.Dirs, now, full); err != nil {
-			log.Printf("usage: upsert local: %v", err)
+			h.warnUsageErr("local-upsert", "usage: upsert local: %v", err)
 			return
 		}
 	}
@@ -166,8 +175,11 @@ func (h *usageHub) syncLocal(ctx context.Context, now time.Time) {
 func (h *usageHub) syncRemote(ctx context.Context, machineID string, now time.Time) {
 	cur := h.cursor(machineID)
 
-	resp, ok := h.fetchNodeBuckets(ctx, machineID, cur, 0)
-	if !ok {
+	resp, err := h.fetchNodeBuckets(ctx, machineID, cur, 0)
+	if err != nil {
+		if ctx.Err() == nil {
+			h.warnUsageErr("node-fetch:"+machineID, "usage: sync remote %s buckets: %v", machineID, err)
+		}
 		return
 	}
 	// Detect node restart either by changed collector process instance_id (even
@@ -176,15 +188,18 @@ func (h *usageHub) syncRemote(ctx context.Context, machineID string, now time.Ti
 	instChanged := cur.instanceID != "" && resp.InstanceID != "" && resp.InstanceID != cur.instanceID
 	full := cur.seq <= 0 || resp.Full
 	if !full && cur.seq > 0 && (instChanged || resp.Seq < cur.seq) {
-		resp, ok = h.fetchNodeBuckets(ctx, machineID, usageCursor{}, 0)
-		if !ok {
+		resp, err = h.fetchNodeBuckets(ctx, machineID, usageCursor{}, 0)
+		if err != nil {
+			if ctx.Err() == nil {
+				h.warnUsageErr("node-fetch:"+machineID, "usage: sync remote %s restart refetch: %v", machineID, err)
+			}
 			return
 		}
 		full = true
 	}
 	if len(resp.Buckets) > 0 || len(resp.Dirs) > 0 {
 		if err := h.db.upsertLive(ctx, machineID, resp.Buckets, resp.Dirs, now, full); err != nil {
-			log.Printf("usage: upsert %s: %v", machineID, err)
+			h.warnUsageErr("remote-upsert:"+machineID, "usage: upsert %s: %v", machineID, err)
 			return
 		}
 	}
@@ -193,57 +208,43 @@ func (h *usageHub) syncRemote(ctx context.Context, machineID string, now time.Ti
 
 func (h *usageHub) maybeBackfill(ctx context.Context, machineID string) {
 	key := usageBackfillPrefix + machineID
-	if _, done, err := h.db.GetMeta(ctx, key); err != nil || done {
+	if _, done, err := h.db.GetMeta(ctx, key); err != nil {
+		if ctx.Err() == nil {
+			h.warnUsageErr("backfill-meta:"+machineID, "usage: read backfill marker %q: %v", machineID, err)
+		}
+		return
+	} else if done {
 		return
 	}
+	now := h.now()
 	h.mu.Lock()
 	if h.backfilling[machineID] {
+		h.mu.Unlock()
+		return
+	}
+	// A failed attempt arms a per-machine exponential backoff so a broken node
+	// no longer triggers a full 45s backfill request on every 60s collection.
+	if until := h.backfillNotBefore[machineID]; !until.IsZero() && now.Before(until) {
 		h.mu.Unlock()
 		return
 	}
 	h.backfilling[machineID] = true
 	h.mu.Unlock()
 
-	go func() {
-		defer func() {
-			h.mu.Lock()
-			delete(h.backfilling, machineID)
-			h.mu.Unlock()
-		}()
-		now := h.now()
-		var resp tokenBucketsResponse
-		if machineID == "" {
-			if h.s == nil || h.s.sysmon == nil || h.s.sysmon.meter == nil {
-				return
-			}
-			resp = h.s.sysmon.meter.backfill(usageBackfillDays, now)
-		} else {
-			var ok bool
-			resp, ok = h.fetchNodeBuckets(ctx, machineID, usageCursor{}, usageBackfillDays)
-			if !ok {
-				return
-			}
-		}
-		if err := h.db.UpsertBackfill(ctx, machineID, resp.Buckets, resp.Dirs); err != nil {
-			if ctx.Err() == nil {
-				log.Printf("usage: backfill %q: %v", machineID, err)
-			}
-			return
-		}
-		if err := h.db.SetMeta(ctx, key, strconv.FormatInt(now.Unix(), 10)); err != nil && ctx.Err() == nil {
-			log.Printf("usage: mark backfill %q: %v", machineID, err)
-		}
-	}()
+	go h.runBackfill(ctx, machineID, key)
 }
 
-func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, cur usageCursor, backfillDays int) (tokenBucketsResponse, bool) {
+// fetchNodeBuckets pulls token buckets from a remote node's node API. Every
+// failure mode is returned as an error so callers can log and back off instead
+// of silently treating the node as empty.
+func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, cur usageCursor, backfillDays int) (tokenBucketsResponse, error) {
 	var out tokenBucketsResponse
 	if h.s == nil || h.s.herdr == nil {
-		return out, false
+		return out, fmt.Errorf("usage: node %s buckets: node client unavailable (server or herdr not configured)", machineID)
 	}
 	client, err := h.s.herdr.Client(machineID)
 	if err != nil {
-		return out, false
+		return out, fmt.Errorf("usage: node %s client: %w", machineID, err)
 	}
 	timeout := usageNodeTimeout
 	q := url.Values{}
@@ -261,24 +262,29 @@ func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, cur u
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, http.MethodGet, urlStr, nil)
 	if err != nil {
-		return out, false
+		return out, fmt.Errorf("usage: node %s build request: %w", machineID, err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return out, false
+		return out, fmt.Errorf("usage: node %s request buckets: %w", machineID, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return out, false
+		return out, fmt.Errorf("usage: node %s buckets: unexpected status %d", machineID, resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, usageMaxRespBytes))
+	// Read one byte past the cap so an exactly-at-cap body is accepted while
+	// an over-cap response is reported as truncation instead of failing JSON.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, usageMaxRespBytes+1))
 	if err != nil {
-		return out, false
+		return out, fmt.Errorf("usage: node %s read buckets: %w", machineID, err)
+	}
+	if int64(len(body)) > usageMaxRespBytes {
+		return out, fmt.Errorf("usage: node %s buckets response exceeds %d-byte limit", machineID, usageMaxRespBytes)
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		return out, false
+		return out, fmt.Errorf("usage: node %s decode buckets: %w", machineID, err)
 	}
-	return out, true
+	return out, nil
 }
 
 // queryRecentPerMinute sums the hub's real-time local rate with recent 1m
@@ -296,6 +302,9 @@ func (h *usageHub) queryRecentPerMinute(ctx context.Context, now time.Time, onli
 		GROUP BY machine_id`,
 		cur-120, cur)
 	if err != nil {
+		if ctx.Err() == nil {
+			h.warnUsageErr("db:recent-per-minute", "usage: query recent per-minute: %v", err)
+		}
 		return total
 	}
 	defer rows.Close()
@@ -303,12 +312,23 @@ func (h *usageHub) queryRecentPerMinute(ctx context.Context, now time.Time, onli
 	for rows.Next() {
 		var mID string
 		var sum sql.NullInt64
-		if rows.Scan(&mID, &sum) == nil && sum.Valid && sum.Int64 > 0 {
+		if err := rows.Scan(&mID, &sum); err != nil {
+			// A Scan conversion failure is a result/DB problem; stop
+			// aggregating instead of silently skipping the unreadable row.
+			if ctx.Err() == nil {
+				h.warnUsageErr("db:recent-per-minute", "usage: scan recent per-minute row: %v", err)
+			}
+			return total
+		}
+		if sum.Valid && sum.Int64 > 0 {
 			if onlineIDs != nil && !onlineIDs[mID] {
 				continue
 			}
 			remoteSum += sum.Int64
 		}
+	}
+	if err := rows.Err(); err != nil && ctx.Err() == nil {
+		h.warnUsageErr("db:recent-per-minute", "usage: iterate recent per-minute rows: %v", err)
 	}
 	if remoteSum > 0 {
 		part := float64(now.Unix()-cur) / 60.0
@@ -395,6 +415,9 @@ func (h *usageHub) TodayPace(ctx context.Context, now time.Time) *usagePace {
 	cov := h.fleetCoverage()
 	resp, err := h.db.queryToday(ctx, now, cov.onlineIDs)
 	if err != nil {
+		if ctx.Err() == nil {
+			h.warnUsageErr("db:today-pace", "usage: query today pace: %v", err)
+		}
 		return nil
 	}
 	p := resp.Pace
