@@ -135,5 +135,6 @@ test("task dock pin button uses neutral gray when unpinned and pin-accent when a
   assert.match(activeRule[1], /border-color:\s*color-mix\(in srgb,\s*var\(--pin-accent\)/, "active pin button uses --pin-accent border tint");
 
   assert.match(baseHover[1], /background:\s*color-mix\(/, "unpinned hover shifts neutral gray surface");
-  assert.match(activeHover[1], /background:\s*color-mix\(in srgb,\s*var\(--pin-accent\)/, "active hover deepens --pin-accent surface");
+  assert.match(activeHover[1], /background:\s*color-mix\(in srgb,\s*var\(--pin-accent\)\s+10%,\s*var\(--bg\)\)/, "active hover keeps the resting 10% tint so text contrast does not drop");
+  assert.match(activeHover[1], /border-color:\s*color-mix\(in srgb,\s*var\(--pin-accent\)\s+50%,\s*var\(--line\)\)/, "active hover deepens only the border");
 });
