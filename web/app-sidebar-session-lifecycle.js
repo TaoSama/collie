@@ -25,12 +25,12 @@ collieApp.register(function* (shared) {
   if (!(sideView === "all" || sideView === "status" || sideView.startsWith("m:"))) sideView = "all";
   if (!shared.SIDE_KINDS.some(([k]) => k === sideKind)) sideKind = "";
   // Folds of groupings that are gone are dropped.
-  const sideFold = Object.fromEntries(Object.entries(shared.store.get("sideFold", {})).filter(([k]) => /^(status|p):/.test(k) && k !== "status:done"));
+  const sideFold = Object.fromEntries(Object.entries(shared.store.get("sideFold", {})).filter(([k]) => /^(status|p):/.test(k) && k !== "status:done" && k !== "status:idle"));
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.CollieI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.CollieI18n?.t("side.running") ?? "正在运行");
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
   const ENDED_RANK = 9; // ended and resting sessions sort after anything open
-  const STATUS_GROUPS = [["attn", "需要你"], ["going", "进行中"], ["idle", "空闲"], ["recent", "最近"], ["stopped", "已停止"], ["archived", "已归档"], ["term", "终端"]];
+  const STATUS_GROUPS = [["attn", "需要你"], ["going", "进行中"], ["recent", "最近"], ["stopped", "已停止"], ["archived", "已归档"], ["term", "终端"]];
   const groupLabel = (key, zh) => globalThis.CollieI18n?.t("side.grp." + key) ?? zh;
   // Worktrees live inside their repository: list them under it.
   const WORKTREE_RE = /^(.+?)\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/./;
@@ -372,14 +372,18 @@ collieApp.register(function* (shared) {
       } else {
         visibleRows = [...open, ...shown];
       }
-      let dividerInserted = false;
       const rowsHTML = visibleRows.map((r, i) => {
         let sep = "";
-        if (mergedStatus && !dividerInserted && i > 0
-          && (0, shared.statusSubKind)(visibleRows[i - 1]) === "unread"
-          && (0, shared.statusSubKind)(r) === "running") {
-          dividerInserted = true;
-          sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.CollieI18n?.t("side.running") ?? "正在运行")}</li>`;
+        if (mergedStatus && i > 0) {
+          const prevSub = (0, shared.statusSubKind)(visibleRows[i - 1]);
+          const curSub = (0, shared.statusSubKind)(r);
+          if (curSub !== prevSub) {
+            if (curSub === "running") {
+              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.CollieI18n?.t("side.running") ?? "正在运行")}</li>`;
+            } else if (curSub === "idle") {
+              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.CollieI18n?.t("side.grp.idle") ?? "空闲")}</li>`;
+            }
+          }
         }
         return sep + (mergedStatus && !r._leaderRendered ? renderSideRowHTML(r, { inMergedStatus: true }) : r.html);
       }).join("");

@@ -490,3 +490,148 @@ test("automatic retry keeps a calm working sidebar presentation", () => {
   assert.doesNotMatch(row.sub, /重试中|retrying/i);
   assert.match(row.sub, /claude/);
 });
+
+test("status view merges idle into going with · M 空闲 count, divider, and no separate idle group", () => {
+  // 1. Running + Idle (8 running + 1 idle, matching screenshot + ZH/EN)
+  const makeRunAndIdle = (lang) => {
+    const agents = [
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        pane_id: `w${idx + 1}:p1`, workspace_id: `w${idx + 1}`, workspace_number: idx + 1,
+        name: `run-${idx + 1}`, kind: "claude", status: "working", human_at: iso(40 - idx),
+        cwd: "/repo/a", is_agent: true, machine: "", session: `sr-${idx + 1}`,
+      })),
+      {
+        pane_id: "w9:p1", workspace_id: "w9", workspace_number: 9,
+        name: "idle-1", topic: "Idle Task", kind: "agy", status: "idle", human_at: iso(55),
+        cwd: "/repo/b", is_agent: true, machine: "", session: "si-1",
+      },
+    ];
+    return createRuntime({ lang, sideView: "status", agents });
+  };
+
+  const zhRt = makeRunAndIdle("zh");
+  const zhHtml = zhRt.render();
+  assert.equal(zhRt.extractGroupHTML("status:idle"), "");
+  assert.doesNotMatch(zhHtml, /data-fold="status:idle"/);
+  const zhGoing = zhRt.extractGroupHTML("status:going");
+  assert.match(zhGoing, /<span class="cd-run">8 在跑<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-idle">1 空闲<\/span>/);
+  assert.doesNotMatch(zhGoing, /cd-unread/);
+  assert.equal((zhGoing.match(/<li class="status-sublabel" role="presentation">空闲<\/li>/g) || []).length, 1);
+  assert.doesNotMatch(zhGoing, /<li class="status-sublabel" role="presentation">正在运行<\/li>/);
+  assert.deepEqual(zhRt.extractRowIds(zhGoing), [
+    "w1:p1", "w2:p1", "w3:p1", "w4:p1", "w5:p1", "w6:p1", "w7:p1", "w8:p1", "w9:p1",
+  ]);
+  const idleSepIdx = zhGoing.indexOf('<li class="status-sublabel" role="presentation">空闲</li>');
+  assert.ok(idleSepIdx > zhGoing.indexOf('data-row="w8:p1"') && idleSepIdx < zhGoing.indexOf('data-row="w9:p1"'));
+  // Idle row preserves link navigation, idle dot, and row actions (pin/archive).
+  const idleLi = zhGoing.match(/<li[^>]*><a[^>]*data-row="w9:p1"[\s\S]*?<\/li>/)?.[0] || "";
+  assert.match(idleLi, /href="#\/p\/w9%3Ap1"/);
+  assert.match(idleLi, /<span class="dot idle" title="空闲"><\/span>/);
+  assert.match(idleLi, /data-row-act="pin"/);
+  assert.match(idleLi, /data-row-act="archive"/);
+
+  const enRt = makeRunAndIdle("en");
+  enRt.render();
+  const enGoing = enRt.extractGroupHTML("status:going");
+  assert.match(enGoing, /<span class="cd-run">8 running<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-idle">1 idle<\/span>/);
+  assert.equal((enGoing.match(/<li class="status-sublabel" role="presentation">Idle<\/li>/g) || []).length, 1);
+
+  // 2. Unread + Running + Idle (all three sections with two restrained dividers)
+  const threeRt = createRuntime({
+    lang: "zh",
+    sideView: "status",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "u1", kind: "codex", status: "done", done_since: iso(50), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+      { pane_id: "w2:p1", workspace_id: "w2", workspace_number: 2, name: "r1", kind: "claude", status: "working", human_at: iso(40), cwd: "/repo/a", is_agent: true, machine: "", session: "s2" },
+      { pane_id: "w3:p1", workspace_id: "w3", workspace_number: 3, name: "i1", kind: "agy", status: "idle", human_at: iso(45), cwd: "/repo/b", is_agent: true, machine: "", session: "s3" },
+    ],
+  });
+  threeRt.render();
+  const threeGoing = threeRt.extractGroupHTML("status:going");
+  assert.match(threeGoing, /<span class="cd-unread">1 未看<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-run">1 在跑<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-idle">1 空闲<\/span>/);
+  assert.deepEqual(threeRt.extractRowIds(threeGoing), ["w1:p1", "w2:p1", "w3:p1"]);
+  const runDiv = threeGoing.indexOf('<li class="status-sublabel" role="presentation">正在运行</li>');
+  const idleDiv = threeGoing.indexOf('<li class="status-sublabel" role="presentation">空闲</li>');
+  assert.ok(runDiv > threeGoing.indexOf('data-row="w1:p1"') && runDiv < threeGoing.indexOf('data-row="w2:p1"'));
+  assert.ok(idleDiv > threeGoing.indexOf('data-row="w2:p1"') && idleDiv < threeGoing.indexOf('data-row="w3:p1"'));
+
+  // 3. Unread + Idle (no running): divider before idle only
+  const uiRt = createRuntime({
+    lang: "zh",
+    sideView: "status",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "u1", kind: "codex", status: "done", done_since: iso(50), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+      { pane_id: "w2:p1", workspace_id: "w2", workspace_number: 2, name: "i1", kind: "agy", status: "idle", human_at: iso(45), cwd: "/repo/b", is_agent: true, machine: "", session: "s2" },
+    ],
+  });
+  uiRt.render();
+  const uiGoing = uiRt.extractGroupHTML("status:going");
+  assert.match(uiGoing, /<span class="cd-unread">1 未看<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-idle">1 空闲<\/span>/);
+  assert.doesNotMatch(uiGoing, /cd-run|正在运行/);
+  assert.equal((uiGoing.match(/<li class="status-sublabel" role="presentation">空闲<\/li>/g) || []).length, 1);
+});
+
+test("only-idle status view renders visible going entry without leading divider and keeps running-only free of 0 空闲", () => {
+  const onlyIdle = createRuntime({
+    lang: "zh",
+    sideView: "status",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "idle-older", kind: "agy", status: "idle", human_at: iso(15), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+      { pane_id: "w2:p1", workspace_id: "w2", workspace_number: 2, name: "idle-newer", kind: "codex", status: "idle", human_at: iso(35), cwd: "/repo/b", is_agent: true, machine: "", session: "s2" },
+    ],
+  });
+  const html = onlyIdle.render();
+  assert.doesNotMatch(html, /data-fold="status:idle"/);
+  const goingHtml = onlyIdle.extractGroupHTML("status:going");
+  assert.match(goingHtml, /<span class="cd-idle">2 空闲<\/span>/);
+  assert.doesNotMatch(goingHtml, /cd-unread|cd-run|cd-sep|status-sublabel/);
+  assert.deepEqual(onlyIdle.extractRowIds(goingHtml), ["w2:p1", "w1:p1"]);
+  assert.match(goingHtml, /href="#\/p\/w2%3Ap1"/);
+
+  const onlyIdleEn = createRuntime({
+    lang: "en",
+    sideView: "status",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "idle-1", kind: "agy", status: "idle", human_at: iso(15), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+    ],
+  });
+  onlyIdleEn.render();
+  const goingEn = onlyIdleEn.extractGroupHTML("status:going");
+  assert.match(goingEn, /<span class="cd-idle">1 idle<\/span>/);
+  assert.doesNotMatch(goingEn, /cd-unread|cd-run|cd-sep|status-sublabel/);
+
+  // Running-only must never emit redundant "0 空闲" or cd-idle.
+  const onlyRunning = createRuntime({
+    lang: "zh",
+    sideView: "status",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "run-1", kind: "claude", status: "working", human_at: iso(20), cwd: "/repo/a", is_agent: true, machine: "", session: "s1" },
+    ],
+  });
+  onlyRunning.render();
+  const goingRun = onlyRunning.extractGroupHTML("status:going");
+  assert.match(goingRun, /<span class="cd-run">1 在跑<\/span>/);
+  assert.doesNotMatch(goingRun, /cd-idle|cd-sep|空闲|status-sublabel/);
+});
+
+test("idle leader child breaks out of running parent while idle-under-idle stays nested and counted", () => {
+  const agents = [
+    { pane_id: "p-run-root", workspace_id: "w1", workspace_number: 1, name: "run-root", kind: "claude", status: "working", human_at: iso(40), cwd: "/r", is_agent: true, machine: "", session: "s1" },
+    { pane_id: "p-idle-cross", workspace_id: "w2", workspace_number: 2, name: "idle-cross", kind: "codex", status: "idle", human_at: iso(35), cwd: "/r", is_agent: true, machine: "", session: "s2" },
+    { pane_id: "p-idle-root", workspace_id: "w3", workspace_number: 3, name: "idle-root", kind: "claude", status: "idle", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s3" },
+    { pane_id: "p-idle-kid", workspace_id: "w4", workspace_number: 4, name: "idle-kid", kind: "codex", status: "idle", human_at: iso(25), cwd: "/r", is_agent: true, machine: "", session: "s4" },
+  ];
+  const leaders = [
+    { id: "L1", pane: "p-run-root", title: "Run Root", machine_name: "hub", alias: "cc" },
+    { id: "L2", parent: "L1", pane: "p-idle-cross", title: "Cross Idle", machine_name: "hub", alias: "cx" },
+    { id: "L3", pane: "p-idle-root", title: "Idle Root", machine_name: "hub", alias: "cc" },
+    { id: "L4", parent: "L3", pane: "p-idle-kid", title: "Idle Kid", machine_name: "hub", alias: "cx" },
+  ];
+  const rt = createRuntime({ sideView: "status", agents, leaders });
+  rt.render();
+  const goingHtml = rt.extractGroupHTML("status:going");
+  assert.match(goingHtml, /<span class="cd-run">1 在跑<\/span><span class="cd-sep" aria-hidden="true">·<\/span><span class="cd-idle">3 空闲<\/span>/);
+  assert.deepEqual(rt.extractTopLevelRowIds(goingHtml), ["p-run-root", "p-idle-cross", "p-idle-root"]);
+  const treeHtml = goingHtml.match(/<ul class="list leader-tree"[\s\S]*?<\/ul>/)?.[0] || "";
+  assert.deepEqual(rt.extractRowIds(treeHtml), ["p-idle-kid"]);
+});

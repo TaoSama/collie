@@ -80,12 +80,13 @@
 .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group :is(summary, .group-label) .count, .gon { flex: none; }
 .group :is(summary, .group-label) .count-dual {
-  display: inline-flex; align-items: baseline; gap: 5px; margin-left: 6px;
+  display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; margin-left: 6px; min-width: 0;
   font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0;
 }
 .cd-unread { color: var(--fg); font-weight: var(--fw-strong); }
 .cd-sep { color: var(--fg-4); font-weight: var(--fw-normal); }
 .cd-run { color: var(--t-meta); font-weight: var(--fw-medium); }
+.cd-idle { color: var(--t-meta); font-weight: var(--fw-normal); }
 .gon { margin-left: 6px; font-weight: var(--fw-normal); }
 /* a project: its folder and name, like a list row */
 .group.proj :is(summary, .group-label) { padding-top: 4px; }

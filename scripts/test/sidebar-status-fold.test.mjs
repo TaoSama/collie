@@ -340,3 +340,37 @@ test("project groups use the external session's assigned project with a cwd fall
   assert.equal(legacy?.rows.length, 1);
   assert.equal(legacy.rows[0].id, "legacy");
 });
+
+test("merged idle sessions fold with status:going, drop stale status:idle fold state, and respond to kind filters", () => {
+  const f = createSidebarFixture(
+    { sideView: "status", sideKind: "", sideFold: { "status:idle": true, "status:done": true } },
+    {
+      recent: [
+        { id: "p5", kind: "agy", bucket: "idle", rank: 4, t: 15, machine: "", cwd: "/repo/c", html: "<li>agy-idle</li>" },
+      ],
+    },
+  );
+  assert.equal("status:idle" in f.getState().sideFold, false);
+  assert.equal("status:done" in f.getState().sideFold, false);
+
+  f.renderSessions();
+  assert.equal(f.parseDetails()["status:idle"], undefined);
+  assert.equal(f.parseDetails()["status:going"].open, true);
+  assert.match(f.elements["#side-groups"].innerHTML, /2 未看[\s\S]*1 在跑[\s\S]*1 空闲/);
+  assert.match(f.elements["#side-groups"].innerHTML, /<li class="status-sublabel" role="presentation">空闲<\/li><li>agy-idle<\/li>/);
+
+  // Clicking summary folds and unfolds the merged group just like before.
+  f.clickGroupSummary("status:going");
+  assert.equal(f.parseDetails()["status:going"].open, false);
+  assert.equal(f.saved.sideFold["status:going"], true);
+  f.clickGroupSummary("status:going");
+  assert.equal(f.parseDetails()["status:going"].open, true);
+  assert.equal("status:going" in f.saved.sideFold, false);
+
+  // Filtering to agy leaves only the idle session: going stays visible with "1 空闲" and no divider.
+  f.clickKind("agy");
+  assert.equal(f.parseDetails()["status:going"].open, true);
+  assert.match(f.elements["#side-groups"].innerHTML, /<span class="cd-idle">1 空闲<\/span>/);
+  assert.doesNotMatch(f.elements["#side-groups"].innerHTML, /status-sublabel/);
+  assert.match(f.elements["#side-groups"].innerHTML, /<li>agy-idle<\/li>/);
+});
