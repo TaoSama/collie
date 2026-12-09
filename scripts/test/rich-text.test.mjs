@@ -246,6 +246,55 @@ test("a Mermaid export exception sends an immediate empty reply", async () => {
   assert.deepEqual(messages, [["collie-diagram-svg", ""]]);
 });
 
+test("shared frameSVG export validates source and opaque origin", async () => {
+  const listeners = new Map();
+  const ctx = {
+    window: null,
+    globalThis: null,
+    collieIcons: { svg: () => "" },
+    collieMarkdown: { esc: (s) => String(s) },
+    matchMedia: () => ({ matches: false }),
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+    console,
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(read("web/rich-viewer.js"), ctx);
+  const content = { postMessage(message) { this.message = message; } };
+  const promise = ctx.collieRichViewer.frameSVG({ contentWindow: content }, new AbortController().signal);
+  assert.equal(content.message?.type, "collie-diagram-export");
+  const receive = listeners.get("message");
+  receive({ source: {}, origin: "null", data: { type: "collie-diagram-svg", svg: "wrong-source" } });
+  receive({ source: content, origin: "https://outside.test", data: { type: "collie-diagram-svg", svg: "wrong-origin" } });
+  receive({ source: content, origin: "null", data: { type: "collie-diagram-svg", svg: "<svg>ok</svg>" } });
+  assert.equal(await promise, "<svg>ok</svg>");
+  assert.equal(listeners.has("message"), false);
+});
+
+test("shared frameSVG export rejects when its caller aborts", async () => {
+  const listeners = new Map();
+  const ctx = {
+    window: null,
+    globalThis: null,
+    collieIcons: { svg: () => "" },
+    collieMarkdown: { esc: (s) => String(s) },
+    matchMedia: () => ({ matches: false }),
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+    console,
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(read("web/rich-viewer.js"), ctx);
+  const controller = new AbortController();
+  const pending = ctx.collieRichViewer.frameSVG({ contentWindow: { postMessage() {} } }, controller.signal);
+  controller.abort(new Error("export timeout"));
+  await assert.rejects(pending, /export timeout/);
+});
+
 // A container reaches the fixture via its host bridge. Keep the browser URL
 // on localhost so its secure-context service worker works over HTTP.
 const endpoint = process.env.COLLIE_TEST_CDP;

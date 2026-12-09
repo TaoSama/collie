@@ -360,7 +360,7 @@
     <aside class="sc-controls" data-i18n-aria="shareCard.modalTitle" aria-label="生成回复分享图">
       <div class="sc-group">
         <div class="sc-label"><span data-i18n="shareCard.ctxLabel">上下文范围</span></div>
-        <div class="sc-seg" role="group" data-i18n-aria="shareCard.ctxLabel" aria-label="上下文范围">
+        <div class="sc-seg" id="sc-context-seg" role="group" data-i18n-aria="shareCard.ctxLabel" aria-label="上下文范围">
           <button type="button" class="sc-seg-btn is-active" data-sc-ctx="with-q" aria-pressed="true" data-i18n="shareCard.ctxWithQ">含提问</button>
           <button type="button" class="sc-seg-btn" data-sc-ctx="reply-only" aria-pressed="false" data-i18n="shareCard.ctxReplyOnly">仅回复</button>
           <button type="button" class="sc-seg-btn" data-sc-ctx="multi" aria-pressed="false" data-i18n="shareCard.ctxMulti">连选多条</button>
@@ -368,6 +368,13 @@
         <div class="sc-multi-box" id="sc-multi-box" hidden>
           <p class="sc-multi-hint" id="sc-multi-hint"></p>
           <div class="sc-multi-list" id="sc-multi-list"></div>
+        </div>
+        <div class="sc-block-scope" id="sc-block-scope" hidden>
+          <div class="sc-block-scope-info">
+            <span class="sc-block-scope-kind" id="sc-block-kind"></span>
+            <span class="sc-block-scope-title" id="sc-block-title"></span>
+          </div>
+          <button type="button" class="sc-link-btn" id="sc-to-full-reply" data-i18n="shareCard.switchFull">切回整条</button>
         </div>
         <label class="sc-toggle">
           <span class="sc-toggle-txt">
@@ -381,8 +388,25 @@
         </label>
       </div>
       <div class="sc-group">
-        <div class="sc-label"><span data-i18n="shareCard.privacyLabel">隐私保护与打码</span></div>
-        <label class="sc-toggle">
+        <div class="sc-label">
+          <span data-i18n="shareCard.widthLabel">画布宽度</span>
+          <span class="sc-label-val" id="sc-width-val">600 px</span>
+        </div>
+        <div class="sc-seg cols-4" id="sc-width-seg" role="group" data-i18n-aria="shareCard.widthLabel" aria-label="画布宽度">
+          <button type="button" class="sc-seg-btn" data-card-width="420" aria-pressed="false" data-i18n="shareCard.widthPhone">手机</button>
+          <button type="button" class="sc-seg-btn is-active" data-card-width="600" aria-pressed="true" data-i18n="shareCard.widthStandard">标准</button>
+          <button type="button" class="sc-seg-btn" data-card-width="760" aria-pressed="false" data-i18n="shareCard.widthWide">宽版</button>
+          <button type="button" class="sc-seg-btn" data-card-width="920" aria-pressed="false" data-i18n="shareCard.widthUltra">超宽</button>
+        </div>
+        <div class="sc-slider-row">
+          <span class="sc-slider-bound">380</span>
+          <input type="range" class="sc-slider" id="sc-width-slider" min="380" max="960" step="20" value="600" data-i18n-aria="shareCard.widthAria" aria-label="精细调节画布宽度">
+          <span class="sc-slider-bound">960</span>
+        </div>
+      </div>
+      <div class="sc-group">
+        <div class="sc-label"><span data-i18n="shareCard.privacyLabel">隐私保护与删减</span></div>
+        <label class="sc-toggle" id="sc-hide-user-row">
           <span class="sc-toggle-txt">
             <span class="sc-toggle-title" data-i18n="shareCard.optHideUser">隐藏提问者与时间</span>
             <span class="sc-toggle-sub" data-i18n="shareCard.optHideUserSub">匿名展示提问者并隐去时间标识</span>
@@ -403,9 +427,14 @@
           </span>
         </label>
         <div class="sc-redact-bar">
-          <span id="sc-redact-counter" data-i18n="shareCard.redactIdlePng">切换局部打码可点击涂遮任意区块</span>
+          <span id="sc-trim-counter" data-i18n="shareCard.trimIdle">未删减段落，点「删减段落」可移除多余内容</span>
           <span class="sc-redact-bar-acts">
-            <button type="button" class="sc-link-btn" id="sc-redact-enter" data-i18n="shareCard.redactEnterBtn">点击涂遮</button>
+            <button type="button" class="sc-link-btn" id="sc-trim-reset" disabled data-i18n="shareCard.trimReset">还原全部</button>
+          </span>
+        </div>
+        <div class="sc-redact-bar">
+          <span id="sc-redact-counter" data-i18n="shareCard.redactIdle">未局部打码，点「局部打码」可涂遮区块</span>
+          <span class="sc-redact-bar-acts">
             <button type="button" class="sc-link-btn" id="sc-redact-reset" disabled data-i18n="shareCard.redactReset">重置</button>
           </span>
         </div>
@@ -425,20 +454,35 @@
       </div>
     </aside>
     <div class="sc-stage">
-      <div class="sc-stage-bar">
-        <span class="sc-stage-tip"><span class="sc-stage-dot" aria-hidden="true"></span><span id="sc-stage-tip-text" data-i18n="shareCard.pngPreviewHint">右键可拷贝、长按可保存 · 纯前端本地绘制 2× PNG</span></span>
+      <div class="sc-stage-top">
+        <div class="sc-seg sc-stage-seg" id="sc-mode-seg" role="tablist" data-i18n-aria="shareCard.modeAria" aria-label="画布操作模式">
+          <button type="button" class="sc-seg-btn is-active" data-sc-mode="preview" role="tab" aria-selected="true" data-i18n="shareCard.modePreview">成图预览</button>
+          <button type="button" class="sc-seg-btn" data-sc-mode="trim" role="tab" aria-selected="false" data-i18n="shareCard.modeTrim">删减段落</button>
+          <button type="button" class="sc-seg-btn" data-sc-mode="redact" role="tab" aria-selected="false" data-i18n="shareCard.modeRedact">局部打码</button>
+        </div>
+        <div class="sc-stage-bar">
+          <span class="sc-stage-tip"><span id="sc-stage-tip-text" data-i18n="shareCard.previewStageHint">纯本地绘制 2× 高清 PNG，已删减内容已紧致重排</span></span>
+          <span class="sc-stage-acts">
+            <button type="button" class="sc-link-btn" id="sc-stage-trim-reset" hidden data-i18n="shareCard.trimReset">还原全部</button>
+            <button type="button" class="sc-link-btn" id="sc-stage-redact-reset" hidden data-i18n="shareCard.redactReset">重置</button>
+          </span>
+        </div>
       </div>
       <div class="sc-png-view" id="sc-png-view">
         <p class="sc-png-notice" id="sc-png-notice" role="status" aria-live="polite" hidden></p>
         <img class="sc-png-img" id="sc-png-img" alt="Duomu 对话分享图预览">
-        <div class="sc-png-meta"><span id="sc-png-meta">—</span></div>
       </div>
-      <article class="sc-card" id="sc-live-card" data-i18n-aria="shareCard.modalTitle" aria-label="生成回复分享图" hidden></article>
+      <div class="sc-card-viewport" id="sc-card-viewport" hidden>
+        <div class="sc-card-scaler" id="sc-card-scaler">
+          <article class="sc-card" id="sc-live-card" data-i18n-aria="shareCard.modalTitle" aria-label="生成回复分享图" hidden></article>
+        </div>
+      </div>
+      <div class="sc-png-meta"><span id="sc-png-meta">—</span></div>
     </div>
   </div>
   <footer class="sc-foot">
     <div class="sc-foot-left">
-      <button type="button" class="btn ghost small" id="sc-preview-toggle" data-i18n="shareCard.redactModeBtn">局部打码</button>
+      <span class="sc-foot-note" data-i18n="shareCard.localFooter">纯前端本地渲染，内容不上传服务器</span>
     </div>
     <div class="sc-foot-acts">
       <button type="button" class="btn small" id="sc-download-btn">

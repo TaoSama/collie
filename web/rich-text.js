@@ -261,8 +261,10 @@
     else if (Number.isFinite(event.data.height)) {
       const maxHeight = narrowDiagram.matches ? 1200 : 390;
       frame.style.height = `${Math.min(maxHeight, Math.max(24, event.data.height))}px`;
-      const expand = frame.closest(".rich-card")?.querySelector("[data-rich-expand]");
-      if (expand) expand.disabled = false;
+      frame.diagramWidth = Number(event.data.width) || 0;
+      frame.diagramHeight = Number(event.data.diagramHeight) || 0;
+      const actions = frame.closest(".rich-card")?.querySelectorAll("[data-rich-expand], [data-share-block=\"mermaid\"]");
+      actions?.forEach((button) => { button.disabled = false; });
     }
   });
 

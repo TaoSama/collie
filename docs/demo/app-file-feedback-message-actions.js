@@ -331,7 +331,42 @@ collieApp.register(function* (shared) {
     getThumbUrl: (path) => thumbs.get(thumbKey(path)) || "",
     toast: (msg, kind) => (0, shared.toast)(msg, kind),
   });
+  const shareBlockSelectors = {
+    mermaid: 'figure[data-rich-card="mermaid"]',
+    table: ".rich-table",
+    code: ".md-code",
+  };
+  function resolveShareBlock(button) {
+    const msgEl = button.closest(".msg[data-id]");
+    const kind = button.dataset.shareBlock;
+    const selector = shareBlockSelectors[kind];
+    if (!msgEl || !selector) return null;
+    const container = button.closest(selector);
+    if (!container) return null;
+    const index = Array.from(msgEl.querySelectorAll(selector)).indexOf(container);
+    if (index < 0) return null;
+    const frame = kind === "mermaid" ? container.querySelector("iframe.rich-diagram") : null;
+    const title = kind === "mermaid" ? container.querySelector("figcaption > span")?.textContent.trim()
+      : kind === "code" ? container.querySelector(".md-code-lang")?.textContent.trim() : "";
+    return {
+      entryId: msgEl.dataset.id,
+      msgEl,
+      block: {
+        kind, index, title: title || "",
+        width: Number(frame?.diagramWidth) || 0,
+        height: Number(frame?.diagramHeight) || 0,
+      },
+    };
+  }
   document.addEventListener("click", async (ev) => {
+    const blockButton = ev.target.closest("[data-share-block]");
+    if (blockButton) {
+      const target = resolveShareBlock(blockButton);
+      if (!target || blockButton.disabled) return;
+      ev.preventDefault();
+      globalThis.collieShareCard?.open?.(target.entryId, target.msgEl, { block: target.block });
+      return;
+    }
     const sc = ev.target.closest(".share-card-btn[data-share-card]");
     if (sc) {
       ev.preventDefault();
