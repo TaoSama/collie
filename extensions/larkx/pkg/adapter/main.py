@@ -58,7 +58,7 @@ class Extension(PendingMessages):
         self.pending_mu = threading.Lock()
         self.pending_db = None
         self.pending_wake = threading.Event()
-        self.trigger = ""
+        self.trigger, self.other_trigger_enabled = "", False
         self.defer_group = False
         self.ignored = False
         self.starting = False
@@ -122,10 +122,10 @@ class Extension(PendingMessages):
             return {}
         if method == "channel.settings":
             self.trigger, self.ignored = params.get("trigger") or "", bool(params.get("ignored"))
-            self.defer_group = bool(params.get("defer_group"))
+            self.other_trigger_enabled, self.defer_group = bool(params.get("other_trigger_enabled")), bool(params.get("defer_group"))
             if self.backend is not None:
                 self.backend.trigger, self.backend.ignored = self.trigger, self.ignored
-                self.backend.defer_group = self.defer_group
+                self.backend.other_trigger_enabled, self.backend.defer_group = self.other_trigger_enabled, self.defer_group
             return {}
         raise peer.Error("unknown_method", method)
 
@@ -349,7 +349,7 @@ class Extension(PendingMessages):
                 self.loaded.set()
                 return
             backend.trigger, backend.ignored = self.trigger, self.ignored
-            backend.defer_group = self.defer_group
+            backend.other_trigger_enabled, backend.defer_group = self.other_trigger_enabled, self.defer_group
             backend.self_mention, backend.group_topics = self.self_mention, self.group_topics
             with self.mu:
                 self.backend = backend

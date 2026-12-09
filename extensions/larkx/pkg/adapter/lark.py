@@ -176,6 +176,7 @@ class Feishu(FeishuConversations, FeishuSending):
                                   on_read_change=lambda pairs: self.history.changed_receipts(pairs))
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self.trigger = ""  # Collie's trigger word (channel.settings): your own request is marked at once
+        self.other_trigger_enabled = False
         self.defer_group = False
         self.self_mention = True  # @自己唤起: @-mentioning yourself is a request
         self.ignored = False  # 来源策略 ignores this extension: nothing gets marked
@@ -308,13 +309,16 @@ class Feishu(FeishuConversations, FeishuSending):
         if preview:
             out["preview"] = preview
         if mtype in (richtext.MSG_POST, MSG_TEXT):
-            text, mention = self._written(sender, data)
+            text, mention, mentions = self._written_details(sender, data)
+            if mentions:
+                out["mentions"] = mentions
             if not p2p and self.me:
                 users = richtext.at_users(self.U.L, data.get("richText"), complete=True)
                 if users is not None:
                     out["other_mention"] = bool(users - {self.me})
+                directed = self.other_trigger_enabled and any(m.get("target") == "self" for m in mentions)
                 if (sender != self.me and sender and not out.get("updated")
-                        and not out.get("other_mention", True) and is_request(text, self.trigger or "/ai")):
+                        and not out.get("other_mention", True) and (directed or is_request(text, self.trigger or "/ai"))):
                     key = "sender_type:" + sender
                     if self.names.peek(key) is None:
                         self.cache_chat_profiles(chat, [sender])

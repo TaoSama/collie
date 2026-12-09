@@ -57,6 +57,10 @@
   .alias-row > .right { grid-column: 2; white-space: normal; }
 }
 
+@media (pointer: coarse) {
+  #ext-settings-form input:where(:not([type=checkbox], [type=radio])), #ext-settings-form .btn.small { height: var(--input-h); }
+}
+
 /* Collie's own model in its header; the composer's dispatch target */
 #router-model:empty { display: none; }
 #router-apply { all: unset; flex: none; white-space: nowrap; cursor: pointer; color: var(--attn); }

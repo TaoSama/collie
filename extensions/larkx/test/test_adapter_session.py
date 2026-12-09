@@ -14,6 +14,20 @@ import test_adapter_messages
 from test_pending_messages import read_pending
 
 
+class DirectedSettings(unittest.TestCase):
+    def test_channel_settings_reach_the_live_backend(self):
+        from main import Extension
+
+        ext = Extension()
+        backend = types.SimpleNamespace(trigger="", ignored=False, defer_group=False, other_trigger_enabled=False)
+        ext.backend = backend
+        ext.handle("channel.settings", {"trigger": "/ai", "other_trigger_enabled": True})
+        self.assertTrue(ext.other_trigger_enabled)
+        self.assertTrue(backend.other_trigger_enabled)
+        ext.handle("channel.settings", {"trigger": "/ai", "other_trigger_enabled": False})
+        self.assertFalse(backend.other_trigger_enabled)
+
+
 class Session(unittest.TestCase):
     """The receive loop against a local websocket server: compressed frames, acks, document comments."""
 

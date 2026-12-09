@@ -14,7 +14,7 @@ import (
 
 func splitFirstWord(s string) (word, rest string) {
 	s = strings.TrimLeftFunc(s, unicode.IsSpace)
-	i := strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == ':' || r == '：' })
+	i := strings.IndexFunc(s, isTriggerSeparator)
 	if i < 0 {
 		return s, ""
 	}
@@ -39,7 +39,14 @@ func (h *extHost) resolveConvAlias(m *ExtManifest, in incomingMsg) (alias, word,
 	if m.ID == larkBotID {
 		return "", "", ""
 	}
-	req, triggered := in.addressedRequest(m.ID, h.trigger())
+	req, triggered := in.requestWithSettings(m.ID, h.triggerSettings())
+	return h.resolveConvAliasRequest(m, in, req, triggered)
+}
+
+func (h *extHost) resolveConvAliasRequest(m *ExtManifest, in incomingMsg, req string, triggered bool) (alias, word, rest string) {
+	if m.ID == larkBotID {
+		return "", "", ""
+	}
 	if !triggered || req == "" {
 		return "", "", ""
 	}

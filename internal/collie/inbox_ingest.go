@@ -63,7 +63,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	c := inboxConversation(m, in, prev)
 	// The switch is about other people's messages: your own trigger word
 	// works in any conversation.
-	request, triggered := in.addressedRequest(m.ID, triggerWord(sp.st.Settings.ExtTrigger))
+	request, triggered := in.requestWithSettings(m.ID, sp.st.Settings)
 	deferToBot := false
 	if c.Ext == larkxID && c.Kind == chatGroup {
 		bot := h.setting(larkBotID)

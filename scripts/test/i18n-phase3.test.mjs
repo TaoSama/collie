@@ -120,6 +120,10 @@ test("Phase 3: extensions list, detail, markets, and Lark bot settings render zh
   assert.match(zhList, /订阅用量/);
   assert.match(zhList, /唤起与回复/);
   assert.match(zhList, /扩展市场/);
+  const zhReply = ctx.collieExt.replyPage(extResp);
+  assert.match(zhReply, /他人定向唤起/);
+  assert.match(zhReply, /name="other_trigger"/);
+  assert.match(zhReply, /name="other_trigger_enabled"/);
 
   I.setLang("en");
   const enList = ctx.collieExt.hooksList(extResp, { convs: [] }, { markets: [] });
@@ -135,6 +139,8 @@ test("Phase 3: extensions list, detail, markets, and Lark bot settings render zh
 
   const enReply = ctx.collieExt.replyPage(extResp);
   assert.match(enReply, /Trigger prefix/);
+  assert.match(enReply, /Directed triggers from others/);
+  assert.match(enReply, /Trigger prefix for others/);
   assert.match(enReply, /Reply footer/);
   assert.doesNotMatch(enReply, /[\u4e00-\u9fff]/);
 

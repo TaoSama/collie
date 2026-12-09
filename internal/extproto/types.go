@@ -217,6 +217,15 @@ type Blob struct {
 	Data string `json:"data"`
 }
 
+// MessageMention locates a structured @-mention in Message.Text. Start and End
+// are Unicode code-point offsets, with End exclusive. Target is self, other or
+// all relative to the signed-in account; display names are not identities.
+type MessageMention struct {
+	Target string `json:"target"`
+	Start  int    `json:"start"`
+	End    int    `json:"end"`
+}
+
 // Message is what channel.receive hands to the host.
 type Message struct {
 	ID         string `json:"id"` // the chat app's id: delivered again, it is taken once
@@ -247,18 +256,20 @@ type Message struct {
 	// OtherMention is nil when the adapter could not classify the mentions.
 	OtherMention *bool `json:"other_mention,omitempty"`
 	// HumanSender is nil when the adapter could not verify the sender type.
-	HumanSender *bool        `json:"human_sender,omitempty"`
-	Mention     bool         `json:"mention,omitempty"`
-	At          string       `json:"at,omitempty"`
-	Quote       string       `json:"quote,omitempty"`
-	Forward     string       `json:"forward,omitempty"`
-	Thread      string       `json:"thread,omitempty"`
-	Images      []Blob       `json:"images,omitempty"`
-	Files       []Blob       `json:"files,omitempty"`
-	Unsupported []string     `json:"unsupported,omitempty"`
-	Preview     string       `json:"preview,omitempty"`
-	View        *MessageView `json:"view,omitempty"`
-	Updated     bool         `json:"updated,omitempty"` // in-place update of an existing message (e.g. card state changed)
+	HumanSender *bool `json:"human_sender,omitempty"`
+	Mention     bool  `json:"mention,omitempty"`
+	// Mentions preserves structured mention positions for directed requests.
+	Mentions    []MessageMention `json:"mentions,omitempty"`
+	At          string           `json:"at,omitempty"`
+	Quote       string           `json:"quote,omitempty"`
+	Forward     string           `json:"forward,omitempty"`
+	Thread      string           `json:"thread,omitempty"`
+	Images      []Blob           `json:"images,omitempty"`
+	Files       []Blob           `json:"files,omitempty"`
+	Unsupported []string         `json:"unsupported,omitempty"`
+	Preview     string           `json:"preview,omitempty"`
+	View        *MessageView     `json:"view,omitempty"`
+	Updated     bool             `json:"updated,omitempty"` // in-place update of an existing message (e.g. card state changed)
 
 	// PreviewFallback is the cold link summary that Preview can replace in the inbox list.
 	PreviewFallback string `json:"preview_fallback,omitempty"`
@@ -551,6 +562,9 @@ type ChannelSettings struct {
 	DeferGroup   bool   `json:"defer_group,omitempty"`
 	Contribution string `json:"contribution,omitempty"`
 	Trigger      string `json:"trigger"`
+	// OtherTriggerEnabled also suppresses the local working marker when the
+	// owner addresses another person immediately after the main trigger.
+	OtherTriggerEnabled bool `json:"other_trigger_enabled,omitempty"`
 	// Ignored: 来源策略 ignores this extension's requests, so none is taken
 	// and none may be marked as being worked on.
 	Ignored bool `json:"ignored,omitempty"`

@@ -110,7 +110,8 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 		"extensions": s.ext.views(), "machines": ms,
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
 		"trigger":         set.ExtTrigger, "footer": set.ExtFooter,
-		"default_trigger": defaultTrigger, "default_footer": defaultFooter,
+		"other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger,
+		"default_trigger": defaultTrigger, "default_other_trigger": defaultOtherTrigger, "default_footer": defaultFooter,
 	})
 }
 
@@ -128,14 +129,17 @@ func (s *Server) extHeaderStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Trigger *string `json:"trigger"`
-		Footer  *string `json:"footer"`
+		Trigger             *string `json:"trigger"`
+		OtherTriggerEnabled *bool   `json:"other_trigger_enabled"`
+		OtherTrigger        *string `json:"other_trigger"`
+		Footer              *string `json:"footer"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	sp := s.sup
 	sp.mu.Lock()
+	next := sp.st.Settings
 	if body.Trigger != nil {
 		t := strings.TrimSpace(*body.Trigger)
 		if t != "" && triggerWord(t) != t {
@@ -143,18 +147,36 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "触发词不能有空格，最长 16 个字"})
 			return
 		}
-		sp.st.Settings.ExtTrigger = t
+		next.ExtTrigger = t
+	}
+	if body.OtherTrigger != nil {
+		t := strings.TrimSpace(*body.OtherTrigger)
+		if t != "" && triggerWord(t) != t {
+			sp.mu.Unlock()
+			writeJSON(w, 400, map[string]any{"error": "他人唤起词不能有空格，最长 16 个字"})
+			return
+		}
+		next.ExtOtherTrigger = t
+	}
+	if body.OtherTriggerEnabled != nil {
+		next.ExtOtherTriggerEnabled = *body.OtherTriggerEnabled
+	}
+	if next.ExtOtherTriggerEnabled && otherTriggerWord(next.ExtOtherTrigger, next.ExtTrigger) == "" {
+		sp.mu.Unlock()
+		writeJSON(w, 400, map[string]any{"error": "他人唤起词不能与触发词相同，也不能以触发词加冒号开头"})
+		return
 	}
 	if body.Footer != nil {
-		sp.st.Settings.ExtFooter = strings.TrimSpace(clip(*body.Footer, 200))
+		next.ExtFooter = strings.TrimSpace(clip(*body.Footer, 200))
 	}
-	set := sp.st.Settings
+	sp.st.Settings = next
+	set := next
 	sp.changed()
 	sp.mu.Unlock()
-	if body.Trigger != nil {
+	if body.Trigger != nil || body.OtherTriggerEnabled != nil || body.OtherTrigger != nil {
 		s.ext.pushSettings()
 	}
-	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "footer": set.ExtFooter})
+	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "footer": set.ExtFooter})
 }
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
