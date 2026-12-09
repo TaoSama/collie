@@ -157,6 +157,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/models", wrap(s.listModels))
 	mux.Handle("GET /api/commands", wrap(s.listCommands))
 	mux.Handle("GET /api/aliases", wrap(s.getAliases))
+	mux.Handle("POST /api/aliases/restricted-line", wrap(s.restrictedAliasLineHandler))
 	mux.Handle("GET /api/sysmon", wrap(s.getSysmon))
 	mux.Handle("GET "+tokenBucketsPath, wrap(s.getTokenBuckets))
 	mux.Handle("GET /api/sub-usage", wrap(s.getSubUsage))

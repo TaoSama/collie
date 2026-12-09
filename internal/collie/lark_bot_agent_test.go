@@ -287,7 +287,7 @@ func TestLarkBotAgentRetiresWorkerWithoutWorkspace(t *testing.T) {
 	}
 }
 
-func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
+func TestLarkBotAgentAliasFailsClosed(t *testing.T) {
 	f := newBotTestFixture(t)
 	multiBotAgents(t, f)
 	nodeHome := t.TempDir()
@@ -319,24 +319,12 @@ func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
 	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
 	request := f.sp.st.Triggers[1]
 	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set), false)
-	worker := f.sp.convWorkerLocked(group, "")
-	if worker == nil || worker.Machine != machine.ID || !worker.hasRestrictedLaunch() || workerAlias(worker) != "" || worker.Cwd == nodeHome {
-		t.Fatalf("unexpected restricted group launch: %+v", worker)
+	// Restricted groups now keep the alias but must fail closed when it cannot
+	// be resolved safely instead of silently dropping to a plain agent.
+	if worker := f.sp.convWorkerLocked(group, ""); worker != nil {
+		t.Fatalf("an unusable alias must not start a group worker: %+v", worker)
 	}
-
-	paneID, _, _ := strings.Cut(worker.PaneID, "@")
-	f.terminal.mu.Lock()
-	pane := f.terminal.panes[paneID]
-	pane.sim = true
-	f.terminal.mu.Unlock()
-	f.sp.deliver(t.Context(), worker.Name, []*Trigger{request})
-	f.terminal.mu.Lock()
-	received := slices.Clone(pane.said)
-	f.terminal.mu.Unlock()
-	if request.Status != "delivered" || len(received) != 1 || !strings.Contains(received[0], larkCommonRules+larkRestrictedRules) {
-		t.Fatalf("first delivered prompt did not carry the shared Feishu rules: status=%s, prompts=%q", request.Status, received)
-	}
-	if count := strings.Count(received[0], larkRestrictedRules); count != 1 {
-		t.Fatalf("first delivered prompt carried the restricted rules %d times, want 1", count)
+	if request.Status != "failed" || f.terminal.count("workspace.create") != 0 {
+		t.Fatalf("group launch should fail closed without a workspace: status=%s", request.Status)
 	}
 }

@@ -83,6 +83,14 @@ func (s *Server) startThroughAlias(ctx context.Context, paneID, name, herdrKind 
 	if err := s.herdr.Type(ctx, paneID, line); err != nil {
 		return err
 	}
+	return s.awaitAgent(ctx, paneID, name, herdrKind, before)
+}
+
+// awaitAgent waits until the pane's agent of herdrKind is up, renaming it to
+// name. An "agent_not_ready" error means the agent is up but sitting on a
+// dialog. before holds the pane's pre-launch output, so a missing-command
+// diagnostic printed after typing is classified as a launch failure.
+func (s *Server) awaitAgent(ctx context.Context, paneID, name, herdrKind, before string) error {
 	named := false
 	for until := time.Now().Add(aliasStartWait); ; {
 		p, err := s.herdr.Pane(ctx, paneID)
@@ -105,7 +113,7 @@ func (s *Server) startThroughAlias(ctx context.Context, paneID, name, herdrKind 
 				for raw := range strings.SplitSeq(rr.Text, "\n") {
 					diagnostic := strings.TrimSpace(raw)
 					if missingLaunchLine.MatchString(diagnostic) && !strings.Contains(before, diagnostic) {
-						return classifyLaunch(fmt.Errorf("alias %s 没有启动 %s", a.Name, herdrKind), paneID, strings.TrimSpace(rr.Text))
+						return classifyLaunch(fmt.Errorf("alias %s 没有启动 %s", name, herdrKind), paneID, strings.TrimSpace(rr.Text))
 					}
 				}
 			}
@@ -114,7 +122,7 @@ func (s *Server) startThroughAlias(ctx context.Context, paneID, name, herdrKind 
 			if named {
 				return &HerdrError{Code: "agent_not_ready", Message: "agent did not become ready"}
 			}
-			return fmt.Errorf("alias %s 没有启动 %s（到终端里看看它停在哪）", a.Name, herdrKind)
+			return fmt.Errorf("alias %s 没有启动 %s（到终端里看看它停在哪）", name, herdrKind)
 		}
 		if err := sleepCtx(ctx, aliasPoll); err != nil {
 			return err
