@@ -411,7 +411,7 @@ func (st *State) trigger(id string) *Trigger {
 }
 
 func (st *State) policyFor(source string) Policy {
-	if source == "chat" || source == "worker" || source == "timer" || source == watchSource || source == "system" || source == "router" || source == taskFollowupSource {
+	if source == "chat" || source == "worker" || source == "timer" || source == watchSource || source == "system" || source == "router" || source == taskFollowupSource || source == extFeedbackSource {
 		return Policy{Source: source, Action: "respond"}
 	}
 	var wildcard *Policy
