@@ -273,11 +273,11 @@
         <div class="ext-status">${statePill(st)}<div><b${st.title ? ` title="${esc(st.title)}"` : ""}>${esc(st.text)}</b>${st.busy ? `<span class="spinner small" aria-hidden="true"></span>` : ""}${detailLine(v.status)}</div>${machine}${primary}</div>
         ${machineNote}${proxy}${loginPanel(v, qr)}
       </div></div>
-      ${m.id === "small-model" ? `<div id="sm-panel-mount" data-ext-custom="small-model"></div>` : ""}
-      ${m.id === "larkx" ? `<div id="mt-panel-mount" data-ext-custom="larkx"></div>` : ""}
       ${botProfile(v)}
       ${m.id === "github" ? githubHookCleanup(r?.webhook_cleanup) + collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", tx("ext.settingsTitle", null, "设置"))}</div><div class="form ext-config">${configGrid(v, { preview: state.signupAvatarPreview, scanning: qr?.id === m.id && !qr.done && (!qr.error || !!qr.kind) })}<div class="form-actions"><span class="ext-dirty muted">${esc(tx("ext.dirtyHint", null, "有改动，保存后生效"))}</span><button class="btn small" data-ext-save>${esc(tx("ext.saveSettings", null, "保存设置"))}</button></div></div></div>` : ""}
+      ${m.id === "small-model" ? `<div id="sm-panel-mount" data-ext-custom="small-model"></div>` : ""}
+      ${m.id === "larkx" ? `<div id="mt-panel-mount" data-ext-custom="larkx"></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>
       ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows"><a class="row ext-row" href="#/auto" data-auto-tab="inbox">${symTile("inbox")}<div><div class="meta"><b>${esc(tx("ext.convsCardTitle", null, "会话"))}</b></div><div class="text">${esc(tx("ext.convsCardSub", { count: convCount }, `${convCount}，在收件箱里打开要处理的`))}</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a></div></div>` : ""}
       ${notes}${logs}${management}`;

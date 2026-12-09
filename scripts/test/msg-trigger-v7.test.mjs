@@ -226,3 +226,162 @@ test("small-model panel supports 3 explicit protocols and never echoes API key",
   assert.ok(html.includes("gpt-luna-mini"));
   assert.ok(html.includes("Connected · 112ms · OK"));
 });
+
+test("larkx extension page places message trigger panels below settings card", () => {
+  const ctx = loadEnv("zh");
+  vm.runInNewContext(readWeb("machines.js"), ctx, { filename: "machines.js" });
+  vm.runInNewContext(readWeb("ext.js"), ctx, { filename: "ext.js" });
+  ctx.collieExt.init({
+    esc: (s) => String(s ?? ""),
+    hhmm: () => "",
+    calendarDate: () => "",
+    fullTime: () => "",
+    md: (s) => String(s ?? ""),
+    workerHref: () => "",
+  });
+  const html = ctx.collieExt.extPage(
+    {
+      manifest: {
+        id: "larkx",
+        name: "飞书",
+        version: "0.4.70",
+        configuration: { properties: { region: { type: "string", title: "站点", enum: ["feishu"], default: "feishu" } } },
+        contributes: { connector: { id: "larkx", capabilities: ["receive"] } },
+      },
+      setting: { id: "larkx", enabled: true },
+      proc: { state: "running" },
+      status: { state: "ok", account: "Alice" },
+    },
+    { machines: [] },
+    null,
+    { convs: [] },
+    {},
+  );
+  const settingsIdx = html.indexOf("ext-config");
+  const mtMountIdx = html.indexOf('id="mt-panel-mount"');
+  assert.ok(settingsIdx > 0, "expected settings card in larkx extPage");
+  assert.ok(mtMountIdx > 0, "expected mt-panel-mount in larkx extPage");
+  assert.ok(mtMountIdx > settingsIdx, "mt-panel-mount must render below settings card");
+});
+
+test("group picker excludes bot and muted chats by default and preserves opt-in flags", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const groups = [
+    { id: "g_ok", name: "正常群", muted: false, bot: false },
+    { id: "g_muted", name: "免打扰群", muted: true, bot: false },
+    { id: "g_bot", name: "机器人群", muted: false, bot: true },
+  ];
+  const draft = collieMsgTriggers.ruleToDraft({
+    id: "w_g",
+    name: "群规则",
+    enabled: true,
+    filter: { channel: "larkx", scopes: ["group"], chats: ["g_ok"] },
+    semantic: { provider_id: "", model: "", filter_prompt: "a", llm_prompt: "b", reply_mode: "approval" },
+  }, []);
+  assert.equal(draft.include_bot, false);
+  assert.equal(draft.include_muted, false);
+  const payload = collieMsgTriggers.draftToPayload(draft, "larkx");
+  assert.equal(payload.filter.include_bot, undefined);
+  assert.equal(payload.filter.include_muted, undefined);
+
+  const html = collieMsgTriggers.renderRulesCard({
+    rules: [],
+    stats: {},
+    providers: [],
+    smEnabled: true,
+    feishuNoWrites: false,
+    groups,
+    draft,
+  });
+  assert.ok(html.includes("正常群"));
+  assert.ok(!html.includes("免打扰群"), "muted group must be excluded by default");
+  assert.ok(!html.includes("机器人群"), "bot chat must be excluded by default");
+  assert.ok(html.includes("默认跳过机器人会话与免打扰会话"));
+
+  // Explicit opt-in flags round-trip and re-expose muted/bot groups.
+  const optInDraft = collieMsgTriggers.ruleToDraft({
+    id: "w_opt",
+    name: "显式包含",
+    enabled: true,
+    filter: { channel: "larkx", scopes: ["group"], chats: ["g_ok"], include_bot: true, include_muted: true },
+    semantic: { provider_id: "", model: "", filter_prompt: "a", llm_prompt: "b", reply_mode: "approval" },
+  }, []);
+  assert.equal(optInDraft.include_bot, true);
+  assert.equal(optInDraft.include_muted, true);
+  const optPayload = collieMsgTriggers.draftToPayload(optInDraft, "larkx");
+  assert.equal(optPayload.filter.include_bot, true);
+  assert.equal(optPayload.filter.include_muted, true);
+});
+
+test("msg triggers controller avoids redundant redraws on unchanged context and same-rule log filter", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const rule = {
+    id: "w_1",
+    name: "规则1",
+    enabled: true,
+    filter: { channel: "larkx", scopes: ["dm"] },
+    semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "f", llm_prompt: "l", reply_mode: "approval" },
+  };
+  let hitsCalls = 0;
+  const deps = {
+    api(url) {
+      if (url.startsWith("/api/super/watches?")) {
+        return Promise.resolve({
+          watches: [rule],
+          stats: { w_1: { consumed: 3, matched: 1, auto_replied: 0, manual_replied: 0 } },
+          total_stats: { consumed: 3, matched: 1, auto_replied: 0, manual_replied: 0, saved_pct: 66.7 },
+        });
+      }
+      if (url === "/api/ext/small-model/providers") {
+        return Promise.resolve({ enabled: true, providers: [{ id: "sm_1", name: "P", protocol: "openai_chat", models: ["m1"], default_model: "m1", has_api_key: true }] });
+      }
+      if (url.includes("/hits?")) {
+        hitsCalls++;
+        return Promise.resolve({ hits: [{ id: 1, verdict: "hit", latency_ms: 10, source_label: "私聊 · Alice", msg_preview: "hi", created_at: Date.now() }] });
+      }
+      return Promise.resolve({});
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+
+  function makeSlot() {
+    let html = "";
+    return {
+      writes: 0,
+      get innerHTML() { return html; },
+      set innerHTML(v) { this.writes++; html = v; },
+    };
+  }
+  const slots = { stats: makeSlot(), rules: makeSlot(), logs: makeSlot() };
+  const host = {
+    isConnected: true,
+    _mtWired: true,
+    appendChild() {},
+    querySelector(sel) {
+      const m = sel.match(/data-mt-slot="(\w+)"/);
+      return m ? slots[m[1]] : null;
+    },
+  };
+
+  const ctrl = collieMsgTriggers.createController(deps);
+  ctrl.bind(host, { noWrites: false, groups: [{ id: "g1", name: "群1", muted: false }] }, { skipFetch: true });
+  await ctrl.refresh();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hitsCalls, 1);
+
+  const beforeWrites = { stats: slots.stats.writes, rules: slots.rules.writes, logs: slots.logs.writes };
+  // Identical context update must perform zero DOM writes.
+  ctrl.updateContext({ noWrites: false, groups: [{ id: "g1", name: "群1", muted: false }] });
+  assert.deepEqual(
+    { stats: slots.stats.writes, rules: slots.rules.writes, logs: slots.logs.writes },
+    beforeWrites,
+  );
+
+  // Refreshing stats window without refreshHits must not refetch hits or rewrite logs slot.
+  await ctrl.refresh({ refreshHits: false });
+  assert.equal(hitsCalls, 1);
+  assert.equal(slots.logs.writes, beforeWrites.logs);
+});

@@ -97,6 +97,7 @@
     "mt.warnUnbound": ["该规则绑定的小模型提供方已被删除或未选择（未绑定），Collie 不会静默切换其他网关，请重新选择提供方。", "The bound small-model provider was deleted or unset (unbound). Collie will not silently switch gateways—please select a provider."],
     "mt.step1Title": ["规则名称与作用会话范围", "Rule Name & Conversation Scope"],
     "mt.step1Hint": ["未选中的群与会话零扫描、零调用", "Unselected chats are never scanned"],
+    "mt.defaultExcludeHint": ["默认跳过机器人会话与免打扰会话", "Bot chats and muted chats are skipped by default"],
     "mt.ruleNameLabel": ["规则名称", "Rule name"],
     "mt.ruleNamePh": ["例如：群聊咨询过滤", "e.g. Group Inquiry Filter"],
     "mt.groupsPickHint": ["选择监听的群聊（仅选中的群进入判别）：", "Select groups to watch (only selected groups are scanned):"],

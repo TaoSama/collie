@@ -21,13 +21,27 @@
       feishuNoWrites: false,
       groups: [],
       draft: null,
+      draftDirty: false,
       hits: [],
+      hitsRuleID: "",
+      hitsLoaded: false,
       hitsLoading: false,
+      loaded: false,
       loading: false,
     };
     let hostEl = null;
     let refreshSeq = 0;
     let hitsSeq = 0;
+    let ctxSig = "";
+
+    function normalizeGroups(groups = []) {
+      return (groups || []).map((c) => ({
+        id: c.chat || c.id,
+        name: c.name || c.chat || c.id,
+        muted: !!c.muted,
+        bot: !!c.bot || !!c.tags?.includes?.("bot"),
+      }));
+    }
 
     function syncDraftFromDOM() {
       if (!hostEl || !state.draft) return;
@@ -39,45 +53,91 @@
       if (llmEl) state.draft.llm_prompt = llmEl.value;
     }
 
-    function draw() {
+    function ensureSlots(el) {
+      if (!el || typeof document === "undefined" || typeof el.appendChild !== "function") return null;
+      let stats = el.querySelector('[data-mt-slot="stats"]');
+      let rules = el.querySelector('[data-mt-slot="rules"]');
+      let logs = el.querySelector('[data-mt-slot="logs"]');
+      if (!stats || !rules || !logs) {
+        el.innerHTML = `<div data-mt-slot="stats"></div><div data-mt-slot="rules"></div><div data-mt-slot="logs"></div>`;
+        stats = el.querySelector('[data-mt-slot="stats"]');
+        rules = el.querySelector('[data-mt-slot="rules"]');
+        logs = el.querySelector('[data-mt-slot="logs"]');
+      }
+      return { stats, rules, logs };
+    }
+
+    function draw(parts = null) {
       if (!hostEl || !hostEl.isConnected) return;
-      hostEl.innerHTML = view().renderAll(state);
+      const slots = ensureSlots(hostEl);
+      if (!slots) {
+        const html = view().renderAll(state);
+        if (hostEl.innerHTML !== html) hostEl.innerHTML = html;
+        return;
+      }
+      const want = (k) => !parts || parts.includes(k);
+      if (want("stats")) {
+        const h = view().renderStatsCard(state);
+        if (slots.stats._mtHtml !== h) {
+          slots.stats._mtHtml = h;
+          slots.stats.innerHTML = h;
+        }
+      }
+      if (want("rules")) {
+        const h = view().renderRulesCard(state);
+        if (slots.rules._mtHtml !== h) {
+          slots.rules._mtHtml = h;
+          slots.rules.innerHTML = h;
+        }
+      }
+      if (want("logs")) {
+        const h = view().renderLogsCard(state);
+        if (slots.logs._mtHtml !== h) {
+          slots.logs._mtHtml = h;
+          slots.logs.innerHTML = h;
+        }
+      }
     }
 
     async function loadHits(ruleID) {
       const seq = ++hitsSeq;
       if (!ruleID) {
         state.hits = [];
+        state.hitsRuleID = "";
+        state.hitsLoaded = false;
         state.hitsLoading = false;
-        draw();
+        draw(["logs"]);
         return;
       }
       const verdict = state.logFilter;
-      state.hitsLoading = true;
-      draw();
+      const switchingRule = state.hitsRuleID !== ruleID || !state.hitsLoaded;
+      state.hitsLoading = switchingRule;
+      draw(["logs"]);
       try {
         const res = await deps.api(`/api/super/watches/${encodeURIComponent(ruleID)}/hits?verdict=${encodeURIComponent(verdict)}&limit=50`);
         if (seq !== hitsSeq) return;
         if (state.draft && !state.draft.isNew && state.draft.id === ruleID) {
           state.hits = res.hits || [];
+          state.hitsRuleID = ruleID;
+          state.hitsLoaded = true;
         }
       } catch (err) {
         if (seq !== hitsSeq) return;
-        state.hits = [];
+        if (switchingRule) state.hits = [];
         deps.toast(err.message, "attn");
       } finally {
         if (seq === hitsSeq) {
           state.hitsLoading = false;
-          draw();
+          draw(["logs"]);
         }
       }
     }
 
-    async function refresh() {
+    async function refresh(opts = {}) {
+      const { resetDraft = false, refreshHits = true } = opts;
       const seq = ++refreshSeq;
       const win = state.window;
       state.loading = true;
-      draw();
       try {
         const [watchRes, smRes] = await Promise.all([
           deps.api(`/api/super/watches?all=1&kind=rule&channel=${encodeURIComponent(state.channel)}&window=${encodeURIComponent(win)}`),
@@ -89,11 +149,15 @@
         state.totalStats = watchRes.total_stats || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 };
         state.providers = smRes.providers || [];
         state.smEnabled = !!smRes.enabled;
-        if (state.draft && !state.draft.isNew) {
+        state.loaded = true;
+        if (resetDraft || !state.draft) {
+          const prevID = state.draft && !state.draft.isNew ? state.draft.id : "";
+          const found = prevID ? state.rules.find((r) => r.id === prevID) : null;
+          state.draft = found ? view().ruleToDraft(found, state.providers) : (state.rules[0] ? view().ruleToDraft(state.rules[0], state.providers) : null);
+          state.draftDirty = false;
+        } else if (!state.draft.isNew && !state.draftDirty) {
           const found = state.rules.find((r) => r.id === state.draft.id);
           state.draft = found ? view().ruleToDraft(found, state.providers) : (state.rules[0] ? view().ruleToDraft(state.rules[0], state.providers) : null);
-        } else if (!state.draft && state.rules.length) {
-          state.draft = view().ruleToDraft(state.rules[0], state.providers);
         }
       } catch (err) {
         if (seq !== refreshSeq) return;
@@ -101,26 +165,48 @@
       } finally {
         if (seq === refreshSeq) {
           state.loading = false;
-          draw();
-          if (state.draft && !state.draft.isNew && state.draft.id) {
-            loadHits(state.draft.id);
+          const parts = ["stats", "rules"];
+          if (!state.draft || state.draft.isNew || !state.draft.id) parts.push("logs");
+          draw(parts);
+          if (refreshHits && state.draft && !state.draft.isNew && state.draft.id) {
+            if (resetDraft || state.hitsRuleID !== state.draft.id || !state.hitsLoaded) {
+              loadHits(state.draft.id);
+            }
           }
         }
       }
     }
 
+    function updateContext(ctx = {}) {
+      const nextNoWrites = !!ctx.noWrites;
+      const nextGroups = normalizeGroups(ctx.groups);
+      const nextSig = JSON.stringify([nextNoWrites, nextGroups]);
+      if (nextSig === ctxSig) return;
+      ctxSig = nextSig;
+      syncDraftFromDOM();
+      state.feishuNoWrites = nextNoWrites;
+      state.groups = nextGroups;
+      draw(["rules"]);
+    }
+
     function bind(el, ctx = {}, opts = {}) {
       if (!el) return;
+      const sameHost = hostEl === el;
       hostEl = el;
       state.feishuNoWrites = !!ctx.noWrites;
-      state.groups = (ctx.groups || []).map((c) => ({ id: c.chat || c.id, name: c.name || c.chat || c.id }));
+      state.groups = normalizeGroups(ctx.groups);
+      ctxSig = JSON.stringify([state.feishuNoWrites, state.groups]);
       draw();
       if (!el._mtWired) {
         el._mtWired = true;
+        el.addEventListener("input", (e) => {
+          if (e.target.closest("[data-mt-field]") && state.draft) state.draftDirty = true;
+        });
         el.addEventListener("change", (e) => {
           const field = e.target.closest("[data-mt-field]");
           if (!field || !state.draft) return;
           const k = field.dataset.mtField;
+          state.draftDirty = true;
           if (k === "provider_id") {
             syncDraftFromDOM();
             state.draft.provider_id = field.value;
@@ -129,17 +215,17 @@
               state.draft.model = p.default_model || p.models?.[0] || "";
             }
             state.draft.showManualModel = false;
-            draw();
+            draw(["rules"]);
           } else if (k === "model") {
             syncDraftFromDOM();
             if (field.value === "__manual") {
               state.draft.showManualModel = true;
-              draw();
+              draw(["rules"]);
               el.querySelector("[data-mt-manual-model]")?.focus();
             } else {
               state.draft.showManualModel = false;
               state.draft.model = field.value;
-              draw();
+              draw(["rules"]);
             }
           }
         });
@@ -149,20 +235,24 @@
           if (btn.dataset.mtWin) {
             syncDraftFromDOM();
             state.window = btn.dataset.mtWin;
-            refresh();
+            draw(["stats"]);
+            refresh({ refreshHits: false });
             return;
           }
           if (btn.dataset.mtLf) {
             state.logFilter = btn.dataset.mtLf;
             if (state.draft && !state.draft.isNew && state.draft.id) loadHits(state.draft.id);
-            else draw();
+            else draw(["logs"]);
             return;
           }
           if (btn.hasAttribute("data-mt-new")) {
             syncDraftFromDOM();
             state.draft = view().ruleToDraft(null, state.providers);
+            state.draftDirty = false;
             state.hits = [];
-            draw();
+            state.hitsRuleID = "";
+            state.hitsLoaded = false;
+            draw(["rules", "logs"]);
             el.querySelector('[data-mt-field="name"]')?.focus();
             return;
           }
@@ -173,7 +263,8 @@
               const found = state.rules.find((r) => r.id === rid);
               if (found) {
                 state.draft = view().ruleToDraft(found, state.providers);
-                draw();
+                state.draftDirty = false;
+                draw(["rules"]);
                 loadHits(found.id);
               }
             }
@@ -182,7 +273,8 @@
           if (btn.hasAttribute("data-mt-toggle-enabled") && state.draft) {
             syncDraftFromDOM();
             state.draft.enabled = !state.draft.enabled;
-            draw();
+            state.draftDirty = true;
+            draw(["rules"]);
             return;
           }
           if (btn.dataset.mtScope && state.draft) {
@@ -190,7 +282,8 @@
             const k = btn.dataset.mtScope;
             if (k === "dm" || k === "group" || k === "at_me") {
               state.draft.scopes[k] = !state.draft.scopes[k];
-              draw();
+              state.draftDirty = true;
+              draw(["rules"]);
             }
             return;
           }
@@ -199,7 +292,8 @@
             const cid = btn.dataset.mtChat;
             const exists = state.draft.chats.includes(cid);
             state.draft.chats = exists ? state.draft.chats.filter((x) => x !== cid) : [...state.draft.chats, cid];
-            draw();
+            state.draftDirty = true;
+            draw(["rules"]);
             return;
           }
           if (btn.hasAttribute("data-mt-add-chat") && state.draft) {
@@ -209,7 +303,8 @@
             if (!v) return;
             if (!state.draft.chats.includes(v)) state.draft.chats.push(v);
             if (inp) inp.value = "";
-            draw();
+            state.draftDirty = true;
+            draw(["rules"]);
             return;
           }
           if (btn.hasAttribute("data-mt-apply-model") && state.draft) {
@@ -219,19 +314,22 @@
             if (!v) return;
             state.draft.model = v;
             state.draft.showManualModel = false;
-            draw();
+            state.draftDirty = true;
+            draw(["rules"]);
             return;
           }
           if (btn.dataset.mtMode && state.draft) {
             syncDraftFromDOM();
             state.draft.reply_mode = btn.dataset.mtMode === "auto" ? "auto" : "approval";
-            draw();
+            state.draftDirty = true;
+            draw(["rules"]);
             return;
           }
           if (btn.hasAttribute("data-mt-toggle-footer") && state.draft) {
             syncDraftFromDOM();
             state.draft.include_ai_footer = state.draft.include_ai_footer === false;
-            draw();
+            state.draftDirty = true;
+            draw(["rules"]);
             return;
           }
           if (btn.hasAttribute("data-mt-toggle-writes")) {
@@ -241,7 +339,8 @@
               const ok = await deps.setNoWrites(nextNoWrites);
               if (ok !== false) {
                 state.feishuNoWrites = nextNoWrites;
-                draw();
+                ctxSig = JSON.stringify([state.feishuNoWrites, state.groups]);
+                draw(["rules"]);
               }
             } finally {
               deps.busy(btn, false);
@@ -263,8 +362,9 @@
                 : `/api/super/watches/${encodeURIComponent(state.draft.id)}`;
               const res = await deps.api(path, { body: payload });
               state.draft = view().ruleToDraft(res.watch, state.providers);
+              state.draftDirty = false;
               deps.toast(tx("mt.ruleSaved", null, "规则已保存"));
-              await refresh();
+              await refresh({ resetDraft: true, refreshHits: true });
             } catch (err) {
               deps.toast(err.message, "attn");
             } finally {
@@ -285,9 +385,12 @@
             try {
               await deps.api(`/api/super/watches/${encodeURIComponent(r.id)}/delete`, { body: {} });
               state.draft = null;
+              state.draftDirty = false;
               state.hits = [];
+              state.hitsRuleID = "";
+              state.hitsLoaded = false;
               deps.toast(tx("mt.ruleDeleted", null, "已删除规则"));
-              await refresh();
+              await refresh({ resetDraft: true, refreshHits: true });
             } catch (err) {
               deps.toast(err.message, "attn");
             } finally {
@@ -296,10 +399,10 @@
           }
         });
       }
-      if (!opts.skipFetch) refresh();
+      if (!opts.skipFetch && (!sameHost || !state.loaded)) refresh();
     }
 
-    return { bind, refresh, draw, syncDraft: syncDraftFromDOM, state };
+    return { bind, updateContext, refresh, draw, syncDraft: syncDraftFromDOM, state };
   }
 
   window.collieMsgTriggers = {

@@ -229,3 +229,219 @@ func TestExtWatchLarkDMApprovalDraftFlow(t *testing.T) {
 		t.Fatalf("draft submission must not auto-send: %+v", outs)
 	}
 }
+
+func TestWatchRuleSemanticExcludesBotAndMutedByDefault(t *testing.T) {
+	tests := []struct {
+		name         string
+		action       string
+		chatKind     string
+		chatMuted    bool
+		chatTags     []string
+		includeBot   bool
+		includeMuted bool
+		want         bool
+	}{
+		{
+			name:     "semantic excludes bot tagged dm by default",
+			action:   watchActionSemantic,
+			chatKind: watchScopeDM,
+			chatTags: []string{"bot"},
+			want:     false,
+		},
+		{
+			name:       "semantic allows bot tagged dm when opted in",
+			action:     watchActionSemantic,
+			chatKind:   watchScopeDM,
+			chatTags:   []string{"bot"},
+			includeBot: true,
+			want:       true,
+		},
+		{
+			name:      "semantic excludes muted dm by default",
+			action:    watchActionSemantic,
+			chatKind:  watchScopeDM,
+			chatMuted: true,
+			want:      false,
+		},
+		{
+			name:         "semantic allows muted dm when opted in",
+			action:       watchActionSemantic,
+			chatKind:     watchScopeDM,
+			chatMuted:    true,
+			includeMuted: true,
+			want:         true,
+		},
+		{
+			name:      "semantic excludes muted group by default",
+			action:    watchActionSemantic,
+			chatKind:  chatGroup,
+			chatMuted: true,
+			want:      false,
+		},
+		{
+			name:         "semantic allows muted group when opted in",
+			action:       watchActionSemantic,
+			chatKind:     chatGroup,
+			chatMuted:    true,
+			includeMuted: true,
+			want:         true,
+		},
+		{
+			name:      "semantic excludes bot+muted unless both opted in",
+			action:    watchActionSemantic,
+			chatKind:  watchScopeDM,
+			chatTags:  []string{"bot"},
+			chatMuted: true,
+			includeBot: true,
+			want:      false,
+		},
+		{
+			name:     "semantic allows normal human dm",
+			action:   watchActionSemantic,
+			chatKind: watchScopeDM,
+			want:     true,
+		},
+		{
+			name:      "deterministic wake watch still matches bot and muted chats",
+			action:    watchActionWake,
+			chatKind:  watchScopeDM,
+			chatTags:  []string{"bot"},
+			chatMuted: true,
+			want:      true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			scopes := []string{watchScopeDM, watchScopeGroup}
+			rule := &ExtWatchRule{
+				Action: tc.action,
+				Filter: WatchFilter{
+					Channel:      larkxID,
+					Scopes:       scopes,
+					Chats:        []string{"chat-1"},
+					IncludeBot:   tc.includeBot,
+					IncludeMuted: tc.includeMuted,
+				},
+				Semantic: map[string]any{
+					"filter_prompt": "match",
+					"reply_mode":    watchReplyModeApproval,
+				},
+			}
+			ev := IngressEvent{
+				Channel:        larkxID,
+				Chat:           "chat-1",
+				ChatKind:       tc.chatKind,
+				ChatMuted:      tc.chatMuted,
+				ChatTags:       tc.chatTags,
+				LarkAuthorized: true,
+			}
+			got := watchRuleAllowed(ev, rule) && rule.Filter.matches(ev, nil)
+			if got != tc.want {
+				t.Fatalf("match = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExtWatchSemanticIngressSkipsBotAndMuted(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	providerID := addTestSmallModelProvider(t, h)
+	manifest := fakeManifest(larkxID, "archive")
+
+	var seen []string
+	var mu atomic.Int32
+	seenCh := make(chan string, 16)
+	sp.SetIngressSemanticHook(func(_ context.Context, _ ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+		mu.Add(1)
+		seenCh <- ev.Chat + ":" + ev.MsgID
+		return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "skip", LatencyMs: 5}, nil
+	})
+
+	// Pre-populate cached bot/muted conversations (and authorize muted group so only muted gates it).
+	seedConvs := []*InboxConv{
+		{
+			ID:     convID(larkxID, "grp-muted"),
+			Ext:    larkxID,
+			Chat:   "grp-muted",
+			Name:   "Muted Group",
+			Kind:   chatGroup,
+			Muted:  true,
+			On:     true,
+			Anyone: true,
+		},
+		{
+			ID:   convID(larkxID, "dm-bot-cached"),
+			Ext:  larkxID,
+			Chat: "dm-bot-cached",
+			Name: "Cached Bot",
+			Kind: watchScopeDM,
+			Tags: []string{"bot"},
+		},
+		{
+			ID:    convID(larkxID, "dm-muted-cached"),
+			Ext:   larkxID,
+			Chat:  "dm-muted-cached",
+			Name:  "Cached Muted DM",
+			Kind:  watchScopeDM,
+			Muted: true,
+		},
+	}
+	h.store.mu.Lock()
+	for _, sc := range seedConvs {
+		h.store.convs[sc.ID] = sc
+		h.store.putConvLocked(sc)
+	}
+	h.store.mu.Unlock()
+
+	_, _, err := sp.addWatch(watchCreateSpec{
+		Kind:    watchKindRule,
+		Name:    "Default exclude bot and muted",
+		Enabled: boolPtr(true),
+		Action:  watchActionSemantic,
+		Filter: WatchFilter{
+			Channel: larkxID,
+			Scopes:  []string{watchScopeDM, watchScopeGroup},
+			Chats:   []string{"grp-muted"},
+		},
+		Semantic: map[string]any{
+			"provider_id": providerID, "model": "m1",
+			"filter_prompt": "match", "llm_prompt": "draft",
+			"reply_mode": watchReplyModeApproval,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	mutedTrue := true
+	mutedFalse := false
+	msgs := []incomingMsg{
+		// Bot DM explicitly tagged on incoming event -> skipped.
+		{Chat: "dm-bot", ChatName: "Alert Bot", ChatKind: watchScopeDM, Tags: []string{"bot"}, ID: "m-bot-1", Sender: "bot-1", Text: "alert", At: now, Live: true},
+		// Bot DM relying on persisted InboxConv.Tags (Tags nil on incoming) -> skipped.
+		{Chat: "dm-bot-cached", ChatName: "Cached Bot", ChatKind: watchScopeDM, ID: "m-bot-2", Sender: "bot-2", Text: "ping", At: now, Live: true},
+		// Muted DM explicitly marked on incoming event -> skipped.
+		{Chat: "dm-muted", ChatName: "Muted Peer", ChatKind: watchScopeDM, Muted: &mutedTrue, ID: "m-muted-1", Sender: "u-1", Text: "hello", At: now, Live: true},
+		// Muted DM relying on persisted InboxConv.Muted (Muted nil on incoming) -> skipped.
+		{Chat: "dm-muted-cached", ChatName: "Cached Muted DM", ChatKind: watchScopeDM, ID: "m-muted-2", Sender: "u-2", Text: "hello", At: now, Live: true},
+		// Muted group -> skipped.
+		{Chat: "grp-muted", ChatName: "Muted Group", ChatKind: chatGroup, ID: "m-grp-1", Sender: "u-3", Text: "hi group", At: now, Live: true},
+		// Normal human DM -> evaluated by small model!
+		{Chat: "dm-human", ChatName: "Human Peer", ChatKind: watchScopeDM, Muted: &mutedFalse, Tags: []string{}, ID: "m-human-1", Sender: "u-4", Text: "周末去滑雪吗", At: now, Live: true},
+	}
+	for _, msg := range msgs {
+		if _, _, err := h.fileIncoming(manifest, msg); err != nil {
+			t.Fatalf("fileIncoming %s: %v", msg.ID, err)
+		}
+	}
+	sp.semanticWg.Wait()
+	close(seenCh)
+	for item := range seenCh {
+		seen = append(seen, item)
+	}
+	if len(seen) != 1 || seen[0] != "dm-human:m-human-1" {
+		t.Fatalf("semantic evaluated = %v, want only [dm-human:m-human-1]", seen)
+	}
+}
