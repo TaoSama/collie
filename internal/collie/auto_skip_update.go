@@ -193,20 +193,12 @@ func isCommandHeading(h string) bool {
 }
 
 func isNonUpdateHeading(h string) bool {
-	if isCommandHeading(h) {
-		return true
-	}
-	switch h {
-	case "hooks need review", "select login method:", "read file", "edit file", "write file",
-		"create file", "update file", "delete file",
-		"approve this project mcp server?", "allow network access?",
-		"do you want to make this edit?", "permission request pending",
-		"this computer was removed from your devices":
-		return true
-	}
-	return strings.HasPrefix(h, "allow this tool") ||
-		strings.HasPrefix(h, "allow calling this tool") ||
-		strings.HasPrefix(h, "allow access to") ||
+	return isPermissionHeading(h) ||
+		h == "hooks need review" ||
+		h == "managed settings require approval" ||
+		h == "allow administrator elevation?" ||
+		h == "allow remote debugging?" ||
+		h == "this computer was removed from your devices" ||
 		isTrustHeading(h) || isLoginHeading(h)
 }
 

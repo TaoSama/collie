@@ -57,7 +57,9 @@ func (sp *Super) trustOwnDir(ctx context.Context, pane string) {
 }
 
 func isTrustChoice(label string) bool {
-	return strings.EqualFold(label, "Yes, I trust this folder") || strings.EqualFold(label, "Trust and continue")
+	return strings.EqualFold(label, "Yes, I trust this folder") ||
+		strings.EqualFold(label, "Yes, I trust this folder and its repository") ||
+		strings.EqualFold(label, "Trust and continue")
 }
 
 func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
@@ -189,13 +191,13 @@ func trustDialogDir(a Approval) string {
 		if heading != "Folder access" && heading != "Accessing workspace:" {
 			continue
 		}
-		body := strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
-		dir, question, ok := strings.Cut(body, "\n")
-		if !ok {
-			return ""
-		}
-		question = strings.TrimSpace(question)
 		if heading == "Folder access" {
+			body := strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+			dir, question, ok := strings.Cut(body, "\n")
+			if !ok {
+				return ""
+			}
+			question = strings.TrimSpace(question)
 			if strings.HasPrefix(question, "Trust this folder?") {
 				return strings.TrimSpace(dir)
 			}
@@ -209,11 +211,30 @@ func trustDialogDir(a Approval) string {
 				return ""
 			}
 			return root
-		} else if !strings.HasPrefix(question, "Quick safety check:") &&
-			!strings.HasPrefix(question, "Do you trust the contents of this project?") {
-			return ""
 		}
-		return strings.TrimSpace(dir)
+		var dirParts []string
+		dirDone := false
+		for j := i + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" {
+				if len(dirParts) > 0 {
+					dirDone = true
+				}
+				continue
+			}
+			if strings.HasPrefix(t, "Quick safety check:") ||
+				strings.HasPrefix(t, "Do you trust the contents of this project?") {
+				if len(dirParts) == 0 {
+					return ""
+				}
+				return strings.Join(dirParts, "")
+			}
+			if dirDone || len(dirParts) >= 3 {
+				return ""
+			}
+			dirParts = append(dirParts, t)
+		}
+		return ""
 	}
 	return ""
 }

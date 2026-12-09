@@ -47,6 +47,8 @@ var (
 	errAutoApproveStopped = errors.New("auto-approve stopped before send")
 	quotedCommandSpanRe   = regexp.MustCompile(`(?:^|\s)(?:'[^']*'|"[^"]*"|` + "`[^`]*`" + `)`)
 	negativeActionWordRe  = regexp.MustCompile(`\b(?:cancel|deny|reject|abort|skip|exit|esc)\b`)
+	sessionAllowRe        = regexp.MustCompile(`\b(?:allow|grant)\b.+\b(?:(?:during|for|in) this (?:session|conversation)|in the future)\b`)
+	curlyQuoteReplacer    = strings.NewReplacer("\u2018", "'", "\u2019", "'", "\u201c", "\"", "\u201d", "\"")
 )
 
 func (sp *Super) canAutoApproveLocked() bool {
@@ -64,8 +66,13 @@ func matchAutoApproveCommand(a Approval) (Choice, bool) {
 			return c, true
 		}
 	}
-	if len(a.Choices) == 2 && isAllowOnceChoice(a.Choices[0]) && isNegativeChoice(a.Choices[1]) {
-		return a.Choices[0], true
+	if len(a.Choices) == 2 {
+		if isAllowOnceChoice(a.Choices[0]) && isNegativeChoice(a.Choices[1]) {
+			return a.Choices[0], true
+		}
+		if isNegativeChoice(a.Choices[0]) && isAllowOnceChoice(a.Choices[1]) {
+			return a.Choices[1], true
+		}
 	}
 	return Choice{}, false
 }
@@ -86,29 +93,53 @@ func isPermissionApproval(a Approval) bool {
 		if isPermissionBarrierHeading(heading) {
 			return false
 		}
-		switch heading {
-		case "bash command":
+		if heading == "bash command" {
 			bottom := strings.ToLower(strings.TrimSpace(lines[len(lines)-1]))
 			return bottom == "do you want to proceed?" && i+1 < len(lines)-1
-		case "read file", "edit file", "write file", "create file", "update file", "delete file",
-			"approve this project mcp server?", "allow network access?",
-			"do you want to make this edit?", "permission request pending",
-			"permission required", "permission required?", "permission request", "permission request?",
-			"request permission", "request permission?", "grant permission?", "grant this permission?":
-			return true
 		}
-		if isCommandHeading(heading) ||
-			strings.HasPrefix(heading, "allow this tool") ||
-			strings.HasPrefix(heading, "allow calling this tool") ||
-			strings.HasPrefix(heading, "allow access to") {
+		if isPermissionHeading(heading) {
 			return true
 		}
 	}
 	return false
 }
 
+func isPermissionHeading(h string) bool {
+	if isCommandHeading(h) {
+		return true
+	}
+	switch h {
+	case "read file", "edit file", "write file", "create file", "update file", "delete file",
+		"read outside the working directories",
+		"allow this read outside the working directories?",
+		"allow external claude.md file imports?",
+		"approve this project mcp server?", "allow network access?",
+		"do you want to make this edit?",
+		"do you want to allow claude to fetch this content?",
+		"do you want to allow this connection?",
+		"accept this file edit?",
+		"allow creation of this file?",
+		"allow sandbox bypass for command execution?",
+		"grant requested permission?",
+		"would you like to make the following edits?",
+		"would you like to grant these permissions?",
+		"permission request pending",
+		"permission required", "permission required?", "permission request", "permission request?",
+		"request permission", "request permission?", "grant permission?", "grant this permission?":
+		return true
+	}
+	return strings.HasPrefix(h, "allow this tool") ||
+		strings.HasPrefix(h, "allow calling this tool") ||
+		strings.HasPrefix(h, "allow access to") ||
+		strings.HasPrefix(h, "allow network connection to ") ||
+		strings.HasPrefix(h, "do you want to make this edit ") ||
+		strings.HasPrefix(h, "do you want to approve network access to ")
+}
+
 func isPermissionBarrierHeading(h string) bool {
 	return h == "choose an option:" || h == "askuserquestion" || h == "hooks need review" ||
+		h == "managed settings require approval" ||
+		h == "allow administrator elevation?" || h == "allow remote debugging?" ||
 		isTrustHeading(h) || isLoginHeading(h) || isCLIUpdateHeading(normalizeUpdateHeading(h))
 }
 
@@ -139,7 +170,7 @@ func isAllowOnceChoice(c Choice) bool {
 }
 
 func choiceFraming(c Choice) string {
-	full := strings.TrimSpace(strings.ToLower(oneLine(strings.TrimSpace(c.Label)) + " " + oneLine(strings.TrimSpace(c.Desc))))
+	full := curlyQuoteReplacer.Replace(strings.TrimSpace(strings.ToLower(oneLine(strings.TrimSpace(c.Label)) + " " + oneLine(strings.TrimSpace(c.Desc)))))
 	return strings.TrimSpace(quotedCommandSpanRe.ReplaceAllString(full, ""))
 }
 
@@ -149,7 +180,7 @@ func isNegativeChoice(c Choice) bool {
 		return false
 	}
 	if framing == "no" || strings.HasPrefix(framing, "no,") || strings.HasPrefix(framing, "no ") ||
-		framing == "拒绝" || framing == "取消" {
+		strings.HasPrefix(framing, "拒绝") || strings.HasPrefix(framing, "取消") {
 		return true
 	}
 	if negativeActionWordRe.MatchString(framing) {
@@ -172,13 +203,17 @@ func isAlwaysAllowChoice(c Choice) bool {
 	}
 	firstGood := -1
 	for _, good := range []string{
-		"always allow", "don't ask again", "do not ask again", "allow all edits",
+		"always allow", "always grant", "don't ask again", "do not ask again",
+		"keep allowing", "allow all edits", "auto-approve",
 		"allow for this session", "allow in this session", "allow in this conversation",
 		"始终允许", "不再询问",
 	} {
 		if idx := strings.Index(framing, good); idx >= 0 && (firstGood < 0 || idx < firstGood) {
 			firstGood = idx
 		}
+	}
+	if loc := sessionAllowRe.FindStringIndex(framing); loc != nil && (firstGood < 0 || loc[0] < firstGood) {
+		firstGood = loc[0]
 	}
 	// Check only the action before the allow phrase: command paths may contain
 	// words such as "exit" without making the choice negative.
@@ -205,6 +240,17 @@ func commandApprovalSummary(a Approval) string {
 				}
 				t = strings.TrimPrefix(t, "$ ")
 				return clip(oneLine(t), 80)
+			}
+			// Antigravity prints "Requesting permission for:\n  <cmd>" above "Run this command?".
+			for j := i - 1; j >= 0; j-- {
+				if strings.EqualFold(strings.TrimSpace(lines[j]), "Requesting permission for:") {
+					for _, line := range lines[j+1 : i] {
+						if t := strings.TrimSpace(line); t != "" {
+							return clip(oneLine(t), 80)
+						}
+					}
+					break
+				}
 			}
 		}
 	}
