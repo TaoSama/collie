@@ -38,9 +38,11 @@ func knowledgeNameDenied(name string) bool {
 		return true
 	case strings.HasPrefix(name, ".env."):
 		return true
-	case name == ".ssh" || name == ".credentials" || name == ".aws" || name == ".gnupg":
+	case name == ".ssh" || name == ".credentials" || name == ".aws" || name == ".gnupg" ||
+		name == ".docker" || name == ".kube":
 		return true
-	case name == ".npmrc" || name == ".netrc" || name == ".pypirc" || name == ".docker" ||
+	case name == ".npmrc" || name == ".netrc" || name == ".pypirc" || name == ".envrc" ||
+		name == ".git-credentials" || name == ".credentials.json" ||
 		name == "credentials.json" || name == "service_account.json":
 		return true
 	case strings.HasPrefix(name, "service_account") && strings.HasSuffix(name, ".json"):
@@ -49,7 +51,7 @@ func knowledgeNameDenied(name string) bool {
 		return true // OpenSSH private keys: id_rsa, id_ed25519, id_ecdsa, id_dsa
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx":
+	case ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx", ".ppk":
 		return true
 	}
 	return false

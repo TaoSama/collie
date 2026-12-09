@@ -154,13 +154,19 @@ func TestRestrictedAliasLineAcceptsAgyFalseBypass(t *testing.T) {
 		"--dangerously-skip-permissions=true",
 		"--dangerously-skip-permissions",
 		"--dangerously-bypass-approvals-and-sandbox",
+		"--dangerously-future-flag",
 	} {
 		if restrictedFlagDenied(positive) != true {
 			t.Errorf("positive bypass form %q was not denied", positive)
 		}
 	}
-	if restrictedFlagDenied("--dangerously-skip-permissions=false") {
-		t.Fatal("the explicit =false form must not be denied")
+	for _, safe := range []string{
+		"--dangerously-skip-permissions=false",
+		"--dangerously-bypass-approvals-and-sandbox=false",
+	} {
+		if restrictedFlagDenied(safe) {
+			t.Errorf("explicit false form %q must be allowed", safe)
+		}
 	}
 }
 
