@@ -180,6 +180,7 @@ type Timer struct {
 	Spec          string       `json:"spec"` // "in 30m" | "every 2h" | "daily 09:00[,18:00]" | "weekdays 09:00[,18:00]" | "weekly mon,thu 09:00[,18:00]" | "at 2026-11-18 09:00"
 	Thread        string       `json:"thread"`
 	Target        string       `json:"target,omitempty"` // worker name; empty = router
+	Topic         string       `json:"topic,omitempty"`
 	Text          string       `json:"text"`
 	NextRun       time.Time    `json:"next_run"`
 	LastRun       *time.Time   `json:"last_run,omitempty"`

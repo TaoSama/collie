@@ -205,6 +205,7 @@
       const lastChatAt = v.last_chat_at || v.latest || "";
       const vPending = Array.isArray(v.pending_ids) ? v.pending_ids.filter(Boolean)
         : v.pending_id ? [v.pending_id] : [];
+      const waitingTimerNextRun = validTime(v.waiting_timer_next_run) ? String(v.waiting_timer_next_run) : "";
       topics.set(v.name, {
         ...v,
         color: resolveColor(v.color, v.name, savedColors),
@@ -213,6 +214,8 @@
         done_at: v.done_at || "",
         busy_since: v.busy_since || "",
         busy_since_fallback: Boolean(v.busy_since_fallback),
+        has_waiting_timer: Boolean(v.has_waiting_timer),
+        waiting_timer_next_run: waitingTimerNextRun,
         pendingIds: vPending,
         pendingId: v.pending_id || vPending.at(-1) || "",
         pendingAt: "",
@@ -238,6 +241,8 @@
           done_at: "",
           busy_since: "",
           busy_since_fallback: false,
+          has_waiting_timer: false,
+          waiting_timer_next_run: "",
           pendingIds: [],
           pendingId: "",
           pendingAt: "",
@@ -382,6 +387,14 @@
         const pill = `<span class="tp-st work"><span class="dot working"></span>${esc(tx("task.st.work", "在做"))}</span>`;
         if (t.busy_since && window.collieTime?.timerGroupHTML) {
           return window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: t.busy_since, fallback: Boolean(t.busy_since_fallback), nowMs, esc });
+        }
+        const waitingAt = t.has_waiting_timer && validTime(t.waiting_timer_next_run) ? t.waiting_timer_next_run : "";
+        if (waitingAt) {
+          const label = fmtTime(waitingAt);
+          if (label) {
+            const title = tx("topic.nextWake", "下次唤醒 {time}", { time: label });
+            return `${pill}<time class="tp-time pt-wait-time" datetime="${esc(waitingAt)}" title="${esc(title)}">→ ${esc(label)}</time>`;
+          }
         }
         return pill;
       }
