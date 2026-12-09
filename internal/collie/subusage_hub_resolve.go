@@ -18,18 +18,27 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 	if ids := candidateMachineIDs(cands); len(ids) > 0 {
 		st.machines = ids
 	}
+	authUnblocked := false
 	for _, c := range cands {
 		bkey := key + "@" + c.machineID
 		if blockedExp, blocked := u.authBlocked[bkey]; blocked {
 			if c.item.TokenValid && c.item.TokenExpiresAt != "" && c.item.TokenExpiresAt != blockedExp {
 				delete(u.authBlocked, bkey)
+				authUnblocked = true
 			}
 		}
 	}
+	// A renewed OAuth token advances TokenExpiresAt and lifts the authBlocked
+	// marker. When the cached account is still expired/hidden, the RefreshEvery
+	// TTL must not keep serving the stale invisible state for up to 5 minutes:
+	// bypass the cache short-circuits and re-probe immediately. Visible cached
+	// quota keeps the normal TTL throttle.
+	forceReprobeAfterUnblock := authUnblocked &&
+		(st.acct.Status == "expired" || isHiddenSubAccount(st.acct))
 
 	earlyBackoffRetry := len(cands) > 0 && isClaudeOrAgyProvider(cands[0].item.Provider)
 	if earlyBackoffRetry {
-		if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
+		if !forceReprobeAfterUnblock && !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
 			out := u.cachedOrErrorLocked(st, cands, now, st.lastErr, subUsageErrorStaleMax)
 			canManualRetry := fresh && isHiddenSubAccount(out) && (st.fetchedAt.IsZero() || now.Sub(st.fetchedAt) >= subUsageManualCool)
 			if !canManualRetry {
@@ -37,7 +46,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 				return out
 			}
 		}
-		if !st.fetchedAt.IsZero() && st.backoffUntil.IsZero() {
+		if !forceReprobeAfterUnblock && !st.fetchedAt.IsZero() && st.backoffUntil.IsZero() {
 			age := now.Sub(st.fetchedAt)
 			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
 				out, _ := pruneStaleSubWindows(st.acct, st.lastGoodAt, now, subUsageErrorStaleMax)
@@ -49,7 +58,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 			}
 		}
 	} else {
-		if !st.fetchedAt.IsZero() {
+		if !forceReprobeAfterUnblock && !st.fetchedAt.IsZero() {
 			age := now.Sub(st.fetchedAt)
 			if (!fresh && age < cfg.RefreshEvery) || (fresh && age < subUsageManualCool) {
 				out, _ := pruneStaleSubWindows(st.acct, st.lastGoodAt, now, subUsageErrorStaleMax)
@@ -60,7 +69,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 				return out
 			}
 		}
-		if !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
+		if !forceReprobeAfterUnblock && !st.backoffUntil.IsZero() && now.Before(st.backoffUntil) {
 			out := u.cachedOrErrorLocked(st, cands, now, st.lastErr, subUsageErrorStaleMax)
 			u.mu.Unlock()
 			return out
@@ -145,6 +154,7 @@ func (u *subUsageHub) resolveExpiredAccount(ctx context.Context, key string, st 
 
 func (u *subUsageHub) probeEligibleCandidates(ctx context.Context, key string, st *acctCacheEntry, cands, eligible []probeCandidate, cfg subUsageConfig, now time.Time) subUsageAccount {
 	var lastErr string
+	skipNoWindow := false
 	for _, cand := range eligible {
 		proxyURL := resolveSubUsageProxy(cfg.ProxyURL, cand.machineID, cand.machineName, cand.local)
 		res, err := u.probeMachine(ctx, cand, proxyURL)
@@ -153,27 +163,15 @@ func (u *subUsageHub) probeEligibleCandidates(ctx context.Context, key string, s
 			continue
 		}
 		if res.Skip {
-			u.mu.Lock()
 			if !cand.claudeEndpoint {
-				if st.lastGood != nil {
-					if out, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, subUsageErrorStaleMax, "上游暂未返回额度窗口"); ok {
-						st.lastErr = "上游暂未返回额度窗口"
-						st.acct = out
-						st.fetchedAt = now
-						u.mu.Unlock()
-						return out
-					}
-				}
-				// Account exists in inventory but upstream returned no readable quota windows
-				// yet (e.g. Antigravity Skip on cold start): keep transient unreadable state
-				// rather than pretending the user logged out.
-				out := buildInventoryFallbackAccount(cands, "error", "上游暂未返回额度窗口")
-				st.lastErr = "上游暂未返回额度窗口"
-				st.acct = out
-				st.fetchedAt = now
-				u.mu.Unlock()
-				return out
+				// The account exists in this machine's inventory but the upstream
+				// returned no readable quota windows yet (cold start, proxy/region
+				// difference). Keep trying the other machines hosting the same
+				// account; only degrade once every candidate has been tried.
+				skipNoWindow = true
+				continue
 			}
+			u.mu.Lock()
 			hadGood := st.lastGood != nil
 			*st = acctCacheEntry{fetchedAt: now, machines: st.machines}
 			if hadGood {
@@ -210,13 +208,34 @@ func (u *subUsageHub) probeEligibleCandidates(ctx context.Context, key string, s
 			lastErr = res.Account.Error
 		}
 	}
+	if skipNoWindow {
+		return u.recordSkipNoWindow(st, cands, now)
+	}
 	return u.recordProbeFailure(key, st, cands, eligible, lastErr, now)
+}
+
+// recordSkipNoWindow clears an expired backoff timestamp so the RefreshEvery
+// TTL, rather than repeated probes, throttles later no-window rounds.
+func (u *subUsageHub) recordSkipNoWindow(st *acctCacheEntry, cands []probeCandidate, now time.Time) subUsageAccount {
+	const skipReason = "上游暂未返回额度窗口"
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	st.backoffUntil = time.Time{}
+	out := u.cachedOrErrorLocked(st, cands, now, skipReason, subUsageErrorStaleMax)
+	st.lastErr = skipReason
+	st.acct = out
+	st.fetchedAt = now
+	return out
 }
 
 func (u *subUsageHub) recordProbeSuccess(st *acctCacheEntry, cand probeCandidate, raw subUsageAccount, now time.Time) subUsageAccount {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if !subAccountHasQuota(raw) {
+		// A reachable probe returned no readable windows (same transient
+		// empty-window condition as Skip): drop any expired backoff marker so
+		// the RefreshEvery TTL, not a stale backoffUntil, throttles retries.
+		st.backoffUntil = time.Time{}
 		if st.lastGood != nil {
 			if out, ok := buildCachedSubAccountWithin(*st.lastGood, st.lastGoodAt, now, subUsageErrorStaleMax, "上游暂未返回额度窗口"); ok {
 				st.lastErr = "上游暂未返回额度窗口"
