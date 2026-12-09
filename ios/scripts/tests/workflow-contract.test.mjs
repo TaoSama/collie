@@ -36,6 +36,11 @@ test('Xcode selection enforces current device and simulator SDK floors', () => {
   assert.match(selectXcode, /raise SystemExit\(f"\{label\} \{actual\} is below required \{minimum\}"\)/);
 });
 
+test('simulator smoke prefers iPhone 17 and skips the dual-display Duo fallback', () => {
+  assert.match(workflow, /preferred = \("iPhone 17 Pro", "iPhone 17",/);
+  assert.match(workflow, /if "iPhone" in name and "Duo" not in name:/);
+});
+
 test('manual releases require explicit version and support build override', () => {
   assert.match(workflow, /upload_testflight:[\s\S]*?type: boolean/);
   assert.match(workflow, /version:[\s\S]*?Marketing version for manual upload/);
