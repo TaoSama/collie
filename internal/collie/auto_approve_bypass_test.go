@@ -243,16 +243,110 @@ func TestAutoApproveBypassRealTerminalSnapshots(t *testing.T) {
 				wantKeys: []string{"down", "enter"},
 			},
 			{
-				name: "claude wrapped long workspace path",
+				name: "claude wrapped long workspace path (80-col hard wrap)",
 				screen: "────────────────────────────────────────────────────────────────────────────────\n" +
 					" Accessing workspace:\n\n" +
-					" /data00/home/u/Workspaces/collie/.claude/worktrees/fix-auto-approve-bypa\n" +
-					" ss/internal/collie\n\n" +
+					" /data00/home/u/Workspaces/collie/.claude/worktrees/fix-auto-approve-bypass/int\n" +
+					" ernal/collie\n\n" +
 					" Quick safety check: Is this a project you created or one you trust?\n\n" +
 					" ❯ No, exit\n" +
 					"   Yes, I trust this folder and its repository\n\n" +
 					" Enter to confirm · Esc to cancel",
 				wantDir:  "/data00/home/u/Workspaces/collie/.claude/worktrees/fix-auto-approve-bypass/internal/collie",
+				wantKeys: []string{"down", "enter"},
+			},
+			{
+				name: "claude wrapped workspace path at space (80-col real capture)",
+				screen: "────────────────────────────────────────────────────────────────────────────────\n" +
+					" Accessing workspace:\n\n" +
+					" /tmp/collie-test-auto-approve-bypass-r2c/short/My\n" +
+					" SuperLongDirectoryNameHere123456/collie\n\n" +
+					" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+					" own code, a well-known open source project, or work from your team). If not,\n" +
+					" take a moment to review what's in this folder first.\n\n" +
+					" ❯ No, exit\n" +
+					"   Yes, I trust this folder\n\n" +
+					" Enter to confirm · Esc to cancel",
+				wantDir:  "/tmp/collie-test-auto-approve-bypass-r2c/short/My SuperLongDirectoryNameHere123456/collie",
+				wantKeys: []string{"down", "enter"},
+			},
+			{
+				name: "claude wrapped workspace path at space (52-col real capture)",
+				screen: "────────────────────────────────────────────────────\n" +
+					" Accessing workspace:\n\n" +
+					" /tmp/collie-test-auto-approve-bypass-r2c/My\n" +
+					" Work/collie\n\n" +
+					" Quick safety check: Is this a project you created\n" +
+					" or one you trust? (Like your own code, a\n" +
+					" well-known open source project, or work from your\n" +
+					" team). If not, take a moment to review what's in\n" +
+					" this folder first.\n\n" +
+					" ❯ No, exit\n" +
+					"   Yes, I trust this folder\n\n" +
+					" Enter to confirm · Esc to cancel",
+				wantDir:  "/tmp/collie-test-auto-approve-bypass-r2c/My Work/collie",
+				wantKeys: []string{"down", "enter"},
+			},
+			{
+				name: "claude wrapped workspace path at space 1 col before margin (80-col real capture)",
+				screen: "────────────────────────────────────────────────────────────────────────────────\n" +
+					" Accessing workspace:\n\n" +
+					" /tmp/collie-test-auto-approve-bypass-r2d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" +
+					" work/collie\n\n" +
+					" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+					" own code, a well-known open source project, or work from your team). If not,\n" +
+					" take a moment to review what's in this folder first.\n\n" +
+					" ❯ No, exit\n" +
+					"   Yes, I trust this folder\n\n" +
+					" Enter to confirm · Esc to cancel",
+				wantDir:  "/tmp/collie-test-auto-approve-bypass-r2d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa work/collie",
+				wantKeys: []string{"down", "enter"},
+			},
+			{
+				name: "claude path with spaces hard-wrapped mid-word (80-col real capture)",
+				screen: "────────────────────────────────────────────────────────────────────────────────\n" +
+					" Accessing workspace:\n\n" +
+					" /tmp/collie-test-auto-approve-bypass-r2b/alpha-beta-gamma-delta-epsilon-zeta/M\n" +
+					" y Project With Long Name/collie\n\n" +
+					" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+					" own code, a well-known open source project, or work from your team). If not,\n" +
+					" take a moment to review what's in this folder first.\n\n" +
+					" ❯ No, exit\n" +
+					"   Yes, I trust this folder\n\n" +
+					" Enter to confirm · Esc to cancel",
+				wantDir:  "/tmp/collie-test-auto-approve-bypass-r2b/alpha-beta-gamma-delta-epsilon-zeta/My Project With Long Name/collie",
+				wantKeys: []string{"down", "enter"},
+			},
+			{
+				name: "claude CJK double-width hard-wrapped mid-word (80-col real capture)",
+				screen: "────────────────────────────────────────────────────────────────────────────────\n" +
+					" Accessing workspace:\n\n" +
+					" /tmp/collie-test-auto-approve-bypass-r2d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" +
+					" 中文目录测试\n\n" +
+					" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+					" own code, a well-known open source project, or work from your team). If not,\n" +
+					" take a moment to review what's in this folder first.\n\n" +
+					" ❯ No, exit\n" +
+					"   Yes, I trust this folder\n\n" +
+					" Enter to confirm · Esc to cancel",
+				wantDir:  "/tmp/collie-test-auto-approve-bypass-r2d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa中文目录测试",
+				wantKeys: []string{"down", "enter"},
+			},
+			{
+				name: "claude 4-line wrapped workspace path (80-col real capture)",
+				screen: "────────────────────────────────────────────────────────────────────────────────\n" +
+					" Accessing workspace:\n\n" +
+					" /tmp/collie-test-auto-approve-bypass-r2b/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" +
+					" aaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n" +
+					" bbbbbb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/dddddddddd\n" +
+					" dddddddddddddddddddddddddddddddddddddddddddddddddd\n\n" +
+					" Quick safety check: Is this a project you created or one you trust? (Like your\n" +
+					" own code, a well-known open source project, or work from your team). If not,\n" +
+					" take a moment to review what's in this folder first.\n\n" +
+					" ❯ No, exit\n" +
+					"   Yes, I trust this folder\n\n" +
+					" Enter to confirm · Esc to cancel",
+				wantDir:  "/tmp/collie-test-auto-approve-bypass-r2b/" + strings.Repeat("a", 60) + "/" + strings.Repeat("b", 60) + "/" + strings.Repeat("c", 60) + "/" + strings.Repeat("d", 60),
 				wantKeys: []string{"down", "enter"},
 			},
 		}

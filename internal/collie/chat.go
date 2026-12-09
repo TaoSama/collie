@@ -681,6 +681,7 @@ type Approval struct {
 	Mark     *approvalMark `json:"mark,omitempty"`
 	after    int           // lines of other text below the menu
 	cursors  int           // options marked with a selection cursor
+	width    int           // widest line on the captured screen, in terminal cells
 	// idleBelow: the input box is under the menu, so the agent printed it.
 	idleBelow bool
 }
@@ -734,7 +735,7 @@ func parseApproval(screen string) Approval {
 		}
 		lines = append(lines, l)
 	}
-	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n")}
+	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width}
 
 	// Find the menu block: the last run of numbered or cursor-style options.
 	end := -1
