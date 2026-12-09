@@ -98,14 +98,66 @@ collieApp.register(function* (shared) {
       [tt("kb.countTopics", "知识点"), counts.topics ?? 0],
       [tt("kb.countFading", "久未用"), counts.fading ?? 0],
     ].map(([label, n]) => `<span class="kb-stat"><b>${esc(String(n))}</b>${esc(label)}</span>`).join("");
+    let entries = [];
+    try {
+      const data = await (0, shared.api)("/api/kb/entries");
+      entries = data.entries || [];
+    } catch { entries = []; }
+    if (!entries.length) {
+      return `<div class="kb-library">
+        <div class="kb-stats">${stats}<span class="spacer"></span><span class="muted">${esc(tt("kb.lastRun", "上次整理"))}：—</span></div>
+        ${emptyState("library", tt("kb.emptyTitle", "还没有档案"), tt("kb.emptyDesc", "开启后，符合规则的聊天和文档会在这里沉淀。"))}
+      </div>`;
+    }
+    const rows = entries.map((o) => `<button type="button" class="kb-row" data-kb-open="${esc(o.object_id)}">
+      <span class="kb-row-kind">${esc(o.kind)}</span>
+      <span class="kb-row-title">${esc(o.title || o.object_id)}</span>
+      ${o.private ? `<span class="kb-row-flag">${esc("仅自己")}</span>` : ""}
+      ${o.status === "fading" ? `<span class="kb-row-flag muted">${esc("久未用")}</span>` : ""}
+    </button>`).join("");
     return `<div class="kb-library">
       <div class="kb-stats">${stats}<span class="spacer"></span><span class="muted">${esc(tt("kb.lastRun", "上次整理"))}：—</span></div>
-      ${emptyState("library", tt("kb.emptyTitle", "还没有档案"), tt("kb.emptyDesc", "开启后，符合规则的聊天和文档会在这里沉淀。"))}
+      <div class="kb-split"><div class="kb-list">${rows}</div><div class="kb-detail" id="kb-entry-detail">
+        <p class="muted">${esc("选择左侧条目查看来源与关联")}</p></div></div>
     </div>`;
   }
 
-  function renderMap() {
-    return emptyState("network", tt("kb.tabMap", "导图"), tt("kb.mapEmpty", "还没有可展开的项目或知识主题。"));
+  async function openEntryDetail(id) {
+    const host = shared.$("#kb-entry-detail");
+    if (!host) return;
+    try {
+      const data = await (0, shared.api)("/api/kb/entries/" + encodeURIComponent(id));
+      const e = data.entry || {};
+      const prov = (data.provenance || []).map((p) => `<li>${esc(p.source)} · ${esc(p.ref)}</li>`).join("");
+      host.innerHTML = `<h4>${esc(e.title || e.object_id)}</h4>
+        <p class="muted">${esc(e.kind)} · rev ${esc(String(e.revision))}</p>
+        <ul class="kb-prov">${prov || `<li>${esc("暂无来源")}</li>`}</ul>`;
+    } catch (err) {
+      host.textContent = err.message;
+    }
+  }
+
+  async function renderMap() {
+    let entries = [], tree = {};
+    try {
+      const [listData, treeData] = await Promise.all([
+        (0, shared.api)("/api/kb/entries"),
+        (0, shared.api)("/api/kb/tree"),
+      ]);
+      entries = listData.entries || [];
+      tree = treeData.tree || {};
+    } catch { return emptyState("network", tt("kb.tabMap", "导图"), tt("kb.mapEmpty", "还没有可展开的项目或知识主题。")); }
+    if (!entries.length) return emptyState("network", tt("kb.tabMap", "导图"), tt("kb.mapEmpty", "还没有可展开的项目或知识主题。"));
+    const byID = new Map(entries.map((o) => [o.object_id, o]));
+    const renderNode = (id, depth) => {
+      const o = byID.get(id) || { title: id, kind: "" };
+      const children = tree[id] || [];
+      return `<div class="kb-tree-node" style="padding-left:${depth * 18}px">
+        <span class="kb-tree-label">${ico(o.kind === "project" ? "library" : "network")}<b>${esc(o.title || id)}</b></span>
+        ${children.map((c) => renderNode(c, depth + 1)).join("")}</div>`;
+    };
+    const roots = entries.filter((o) => !o.parent_id).map((o) => o.object_id);
+    return `<div class="kb-map">${roots.map((id) => renderNode(id, 0)).join("")}</div>`;
   }
 
   function renderReview() {
@@ -122,7 +174,7 @@ collieApp.register(function* (shared) {
     root.innerHTML = headerHTML(tab) + `<div class="auto-body kb-body" id="kb-body"></div>`;
     const body = shared.$("#kb-body");
     void renderStatusLine();
-    if (tab === "map") body.innerHTML = renderMap();
+    if (tab === "map") body.innerHTML = await renderMap();
     else if (tab === "review") body.innerHTML = renderReview();
     else if (tab === "rules") body.innerHTML = await shared.renderKBRules();
     else body.innerHTML = await renderLibrary();
@@ -223,6 +275,9 @@ collieApp.register(function* (shared) {
     } else if (button.id === "kb-retry") {
       event.preventDefault();
       shared.toast?.(tt("kb.statusStarting", "启动中"));
+    } else if (button.dataset.kbOpen) {
+      event.preventDefault();
+      void openEntryDetail(button.dataset.kbOpen);
     }
   });
 });
