@@ -2,6 +2,7 @@ package collie
 
 import (
 	"net/http"
+	"strings"
 )
 
 // kbRoutes registers the knowledge-base experiment endpoints. The settings
@@ -15,6 +16,8 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.kbOnly(h))) }
 	api("GET /api/kb/overview", s.kbOverview)
+	api("GET /api/kb/entries", s.kbEntries)
+	api("GET /api/kb/entries/{id}", s.kbEntryDetail)
 	s.kbAgentRoutes(mux)
 	s.kbCorrectRoutes(mux)
 }
@@ -155,13 +158,65 @@ func (s *Server) putKBRules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"kb_rules": next})
 }
 
-// kbOverview is the quiet header-line data: counts and last run status. Stage 1
-// has no objects yet, so it reports the lifecycle state and zeroed counters.
+// kbOverview is the quiet header-line data: counts and last run status.
 func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
+	store := &kbObjectStore{db: s.sup.db}
+	all, _ := store.list(nil, 200)
 	_, status, lastErr, rev := s.sup.kbStateView()
+	projects, topics, fading := 0, 0, 0
+	for _, o := range all {
+		switch o.Kind {
+		case kbKindProject:
+			projects++
+		case kbKindTopic:
+			topics++
+		}
+		if o.Status == kbObjectFading {
+			fading++
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": status, "status_error": lastErr, "rev": rev,
-		"projects": 0, "topics": 0, "fading": 0, "last_run_at": nil,
+		"projects": projects, "topics": topics, "fading": fading, "last_run_at": nil,
 	})
+}
+
+// kbEntries is the browser archive list with optional kind/tag filters.
+func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var kinds []string
+	if k := q.Get("kind"); k != "" {
+		kinds = []string{k}
+	}
+	objs, err := (&kbObjectStore{db: s.sup.db}).list(kinds, kbSearchDefaultLimit)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if tag := q.Get("q"); tag != "" {
+		needle := strings.ToLower(tag)
+		filtered := objs[:0]
+		for _, o := range objs {
+			if strings.Contains(strings.ToLower(o.Title), needle) {
+				filtered = append(filtered, o)
+			}
+		}
+		objs = filtered
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"entries": objs})
+}
+
+func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
+	store := &kbObjectStore{db: s.sup.db}
+	obj, err := store.get(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	prov, _ := store.provenance(obj.ID)
+	links, _ := (&kbCorrect{db: s.sup.db}).links(obj.ID, "")
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"entry": obj, "provenance": prov, "links": links})
 }

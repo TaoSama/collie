@@ -6,7 +6,7 @@
   const main = app?.querySelector("main.main");
   const wb = document.getElementById("v-wb");
   if (!app || !main || !wb) return;
-  const brandIcon = document.documentElement?.dataset?.theme === "dark" ? "/icon-dark.svg" : "/icon.svg";
+  const brandIcon = document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
   app.insertAdjacentHTML("afterbegin", `  <aside class="side" id="session-sidebar">
     <header class="side-head">
       <a class="brand" href="#/collie">

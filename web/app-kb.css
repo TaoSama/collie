@@ -80,6 +80,65 @@
   line-height: var(--lh-ui, 1.5);
 }
 
+.kb-split {
+  display: grid;
+  grid-template-columns: minmax(220px, 320px) 1fr;
+  gap: 16px;
+}
+
+.kb-list {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  padding-right: 12px;
+}
+
+.kb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 6px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-2);
+  cursor: pointer;
+  min-height: var(--btn-h, 34px);
+}
+
+.kb-row:hover { background: var(--bg-3); }
+
+.kb-row-kind {
+  font-size: var(--fs-micro, 11px);
+  color: var(--fg-4);
+  text-transform: uppercase;
+}
+
+.kb-row-title { flex: 1; font-size: var(--fs-item, 13px); }
+
+.kb-row-flag {
+  font-size: var(--fs-micro, 11px);
+  color: var(--pin, var(--fg-3));
+}
+
+.kb-detail h4 { margin: 0 0 6px; }
+
+.kb-prov { margin: 8px 0 0; padding-left: 18px; color: var(--fg-2); font-size: var(--fs-item, 13px); }
+
+.kb-tree-node { padding: 2px 0; }
+
+.kb-tree-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-item, 13px);
+  color: var(--fg-2);
+}
+
+.kb-tree-label .ico { width: 14px; height: 14px; color: var(--t-icon); }
+
 .kb-rules {
   display: flex;
   flex-direction: column;
@@ -173,5 +232,18 @@
   }
   .kb-body {
     padding: 12px;
+  }
+  /* The two-column archive collapses to a single column on phones so the
+     detail panel never gets pushed past the viewport edge. */
+  .kb-split {
+    grid-template-columns: 1fr;
+  }
+  .kb-list {
+    border-right: 0;
+    padding-right: 0;
+  }
+  .kb-detail {
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
   }
 }

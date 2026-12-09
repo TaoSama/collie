@@ -285,7 +285,7 @@ collieApp.register(function* (shared) {
       if (typeof markSupFresh === "function") markSupFresh();
       superRead.receive(sup.read);
       (0, shared.applyWorkbench)();
-      (0, shared.applyKB)();
+      if (typeof shared.applyKB === "function") (0, shared.applyKB)();
       (0, shared.notifyPending)();
       (0, shared.renderSide)();
       if (view !== "collie") shared.renderTaskPanel();

@@ -21,6 +21,7 @@ const I18N_FILES = [
   "i18n-inbox.js",
   "i18n-inbox-ext.js",
   "i18n-workbench.js",
+  "i18n-kb.js",
   "i18n-server.js",
 ];
 

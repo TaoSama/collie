@@ -223,7 +223,7 @@ collieApp.register(function* (shared) {
     else if (h === "#/prefs") next = "prefs";
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
     else if (h === "#/kb" || h.startsWith("#/kb/")) {
-      if ((0, shared.kbOn)()) {
+      if (typeof shared.kbOn === "function" && (0, shared.kbOn)()) {
         next = "kb";
         id = h === "#/kb" ? "" : decodeURIComponent(h.slice(5));
       } else {
@@ -237,7 +237,7 @@ collieApp.register(function* (shared) {
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?|kb(\/(?:map|review|rules))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && ((0, shared.kbOn)() || !last.startsWith("#/kb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?|kb(\/(?:map|review|rules))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/kb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -407,7 +407,7 @@ collieApp.register(function* (shared) {
       shared.workbench.open(id);
       if ((0, shared.workbenchInbox)()) (0, shared.openWorkbenchInbox)(saved);
     }
-    if (next === "kb") (0, shared.openKB)(id);
+    if (next === "kb" && typeof shared.openKB === "function") (0, shared.openKB)(id);
     if (next === "file") (0, shared.openWideFile)(id, saved);
     if (next === "ext") (0, shared.openExt)(id, saved);
     if (next === "pane") {
