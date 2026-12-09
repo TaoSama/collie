@@ -131,17 +131,53 @@ collieApp.register(function* (shared) {
   }
   const isDirectoryImage = (item) => item.kind === "file" && shared.IMG_EXT.test(item.name);
 
+  async function directoryPage(view, cursor, signal, pages) {
+    if (!pages) return (0, shared.fetchDirectory)(view.location, view.machine, cursor, signal);
+    let pending = pages.get(cursor);
+    if (!pending) {
+      pending = (0, shared.fetchDirectory)(view.location, view.machine, cursor, signal);
+      pages.set(cursor, pending);
+    }
+    try {
+      const page = await pending;
+      if (page !== pending && pages.get(cursor) === pending) pages.set(cursor, page);
+      return page;
+    } catch (err) {
+      if (pages.get(cursor) === pending) pages.delete(cursor);
+      throw err;
+    }
+  }
+
   async function readDirectoryImages(view, signal, items, cursor, pages) {
     const images = items.filter(isDirectoryImage);
     while (cursor !== "") {
-      const page = pages?.get(cursor) ?? await (0, shared.fetchDirectory)(view.location, view.machine, cursor, signal);
+      const page = await directoryPage(view, cursor, signal, pages);
       if (signal.aborted) break;
-      // Keep prefetched pages available to the directory's Load More button.
-      pages?.set(cursor, page);
       images.push(...page.items.filter(isDirectoryImage));
       cursor = page.next || "";
     }
     return images;
+  }
+
+  function loadDirectoryImages(view, signal) {
+    if (view.galleryLoad?.signal === signal) return view.galleryLoad.promise;
+    const load = { signal };
+    load.promise = (async () => {
+      if (!view.next) return view.items.filter(isDirectoryImage);
+      try {
+        const pages = view.galleryPages ??= new Map();
+        return await readDirectoryImages(view, signal, view.items, view.next, pages);
+      } catch (err) {
+        if (err.code !== "expired" || signal.aborted) throw err;
+        const first = await (0, shared.fetchDirectory)(view.location, view.machine, "", signal);
+        return readDirectoryImages(view, signal, first.items, first.next || "");
+      }
+    })();
+    view.galleryLoad = load;
+    load.promise.then((images) => { load.images = images; }, () => {
+      if (view.galleryLoad === load) delete view.galleryLoad;
+    });
+    return load.promise;
   }
 
   async function openDirectoryImage(view, name, row) {
@@ -150,37 +186,28 @@ collieApp.register(function* (shared) {
     const seq = ++imageSeq;
     pendingImage = { row, signal };
     const isCurrent = () => seq === imageSeq && active === view && !signal.aborted;
-    let images, current;
+    const slides = (images) => images.map((image) => ({ path: join(view.location, image.name), machine: view.machine, name: image.name }));
     try {
-      if (!view.next) images = view.items.filter(isDirectoryImage);
-      else {
-        try {
-          const pages = view.galleryPages ??= new Map();
-          images = await readDirectoryImages(view, signal, view.items, view.next, pages);
-        } catch (err) {
-          if (err.code !== "expired" || !isCurrent()) throw err;
-          const first = await (0, shared.fetchDirectory)(view.location, view.machine, "", signal);
-          images = await readDirectoryImages(view, signal, first.items, first.next || "");
-        }
+      const complete = view.galleryLoad?.images;
+      const loaded = complete ?? view.items.filter(isDirectoryImage);
+      const index = loaded.findIndex((image) => image.name === name);
+      if (index < 0) {
+        (0, shared.toast)(globalThis.CollieI18n?.t("dir.imgMissing") ?? "这张图片已不在目录中", "attn", { nearFile: true });
+        return;
       }
+      const initialItems = slides(loaded);
+      (0, shared.openLightbox)(initialItems, index);
+      if (complete || (!view.next && !view.galleryLoad)) return;
+      const images = await loadDirectoryImages(view, signal);
+      if (isCurrent()) (0, shared.updateLightbox)(initialItems, slides(images));
     } catch (err) {
       if (isCurrent() && err.message !== "unauthorized") {
         const message = err.status === 503 ? statusText("offline").join(globalThis.CollieI18n?.isEn?.() ? ". " : "。") : (globalThis.CollieI18n?.t("dir.imgReadFail") ?? "无法读取目录图片，请重试");
         (0, shared.toast)(message, "attn", { nearFile: true });
       }
-      return;
     } finally {
-      current = isCurrent();
       if (seq === imageSeq) pendingImage = null;
     }
-    if (!current) return;
-    const index = images.findIndex((image) => image.name === name);
-    if (index < 0) {
-      (0, shared.toast)(globalThis.CollieI18n?.t("dir.imgMissing") ?? "这张图片已不在目录中", "attn", { nearFile: true });
-      return;
-    }
-    const items = images.map((image) => ({ path: join(view.location, image.name), machine: view.machine, name: image.name }));
-    (0, shared.openLightbox)(items, index);
   }
 
   function appendRows(list, view, items) {
@@ -230,18 +257,21 @@ collieApp.register(function* (shared) {
         label.textContent = globalThis.CollieI18n?.t("reader.loading") ?? "读取中…";
         try {
           const cursor = view.next;
-          const page = view.galleryPages?.get(cursor) ?? await (0, shared.fetchDirectory)(view.location, view.machine, cursor, request.signal);
+          const pages = view.galleryPages ??= new Map();
+          const page = await directoryPage(view, cursor, request.signal, pages);
           if (active !== view) return;
-          view.galleryPages?.delete(cursor);
+          pages.delete(cursor);
           view.items.push(...page.items);
           view.next = page.next;
           appendRows(list, view, page.items);
           renderPagination(list, view);
-          const first = list.children[offset].querySelector("button");
-          first.scrollIntoView({ block: "center" });
-          const target = first.disabled ? list.children[offset] : first;
-          if (first.disabled) target.tabIndex = -1;
-          target.focus({ preventScroll: true });
+          const first = list.children[offset]?.querySelector("button");
+          if (first) {
+            first.scrollIntoView({ block: "center" });
+            const target = first.disabled ? list.children[offset] : first;
+            if (first.disabled) target.tabIndex = -1;
+            target.focus({ preventScroll: true });
+          } else directoryTitle.focus({ preventScroll: true });
         } catch (err) {
           if (active !== view) return;
           label.textContent = err.code === "expired" ? (globalThis.CollieI18n?.t("dir.expired") ?? "目录列表已过期") : (globalThis.CollieI18n?.t("dir.loadMoreFail", { n: view.items.length }) ?? ("读取失败，已保留 " + view.items.length + " 项"));
@@ -275,6 +305,7 @@ collieApp.register(function* (shared) {
     request?.abort();
     const req = request = new AbortController();
     delete view.galleryPages;
+    delete view.galleryLoad;
     renderStatus("loading");
     try {
       const page = await (0, shared.fetchDirectory)(view.path, view.machine, "", req.signal);

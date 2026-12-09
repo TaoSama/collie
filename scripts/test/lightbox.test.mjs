@@ -104,7 +104,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
   vm.runInContext(zoomSource, ctx);
   ctx.collieImageZoom = ctx.window.collieImageZoom;
   vm.runInContext(
-    fileSource + relativePathSource + source + "\nglobalThis.__lb = { collectGallery, markdownGallery, openLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
+    fileSource + relativePathSource + source + "\nglobalThis.__lb = { collectGallery, markdownGallery, openLightbox, updateLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
     ctx,
   );
   const api = ctx.__lb;
@@ -471,4 +471,22 @@ test("lightbox retries other online machines only after a preferred image is mis
     }
     lb.lightbox.close();
   }
+});
+
+test("lightbox pagination preserves the current slide and ignores stale galleries", () => {
+  const lb = makeLightbox();
+  const initial = [{ url: "blob:first" }, { url: "blob:second" }];
+  lb.api.openLightbox(initial, 0);
+  lb.nodes["#lb-next"].emit("click");
+  const shown = lb.lbImg.src;
+  lb.api.updateLightbox(initial, [...initial.map((item) => ({ ...item })), { url: "blob:third" }]);
+  assert.equal(lb.api.state.idx, 1);
+  assert.equal(lb.lbImg.src, shown);
+  assert.equal(lb.nodes["#lb-count"].textContent, "2 / 3");
+
+  lb.api.openLightbox([{ url: "blob:other" }], 0);
+  const other = lb.lbImg.src;
+  lb.api.updateLightbox(initial, [...initial, { url: "blob:stale" }]);
+  assert.equal(lb.lbImg.src, other);
+  assert.equal(lb.api.state.idx, 0);
 });
