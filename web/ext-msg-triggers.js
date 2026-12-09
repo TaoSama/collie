@@ -25,6 +25,7 @@
       draft: null,
       draftDirty: false,
       modal: null,
+      sheetNotice: null,
       hits: [],
       hitsRuleID: "",
       hitsWindow: "",
@@ -71,12 +72,33 @@
       state.hitsLoading = false;
     }
 
+    function setNotice(text, kind = "attn") {
+      state.sheetNotice = text ? { text, kind } : null;
+      draw(["sheet"]);
+    }
+
+    function clearNotice() {
+      if (state.sheetNotice) {
+        state.sheetNotice = null;
+        draw(["sheet"]);
+      }
+    }
+
+    // A modal <dialog> closes silently when its node is moved out of the
+    // document (parent redraws replace the mount). Re-open it while state
+    // still says the sheet should be present.
+    function reopenSheetIfNeeded() {
+      if (state.modal && sheetEl && sheetEl.isConnected && !sheetEl.open) {
+        try { sheetEl.showModal(); } catch {}
+      }
+    }
+
     function ensureSlots(el) {
       if (!el || typeof document === "undefined" || typeof el.appendChild !== "function") return null;
       let card = el.querySelector('[data-mt-slot="card"]');
       sheetEl = el.querySelector('[data-mt-sheet]');
       if (!card || !sheetEl) {
-        el.innerHTML = `<div data-mt-slot="card"></div><dialog class="sheet mt-sheet" data-mt-sheet aria-modal="true"></dialog>`;
+        el.innerHTML = `<div data-mt-slot="card"></div><dialog class="sheet mt-sheet" data-mt-sheet aria-modal="true" aria-labelledby="mt-sheet-title"></dialog>`;
         card = el.querySelector('[data-mt-slot="card"]');
         sheetEl = el.querySelector('[data-mt-sheet]');
       }
@@ -132,6 +154,7 @@
       state.modal = null;
       state.draft = null;
       state.draftDirty = false;
+      state.sheetNotice = null;
       resetHits();
       draw(["sheet"]);
     }
@@ -161,7 +184,7 @@
       } catch (err) {
         if (seq !== hitsSeq) return;
         state.hits = [];
-        deps.toast(err.message, "attn");
+        setNotice(err.message, "attn");
       } finally {
         if (seq === hitsSeq) {
           state.hitsLoading = false;
@@ -177,6 +200,7 @@
         syncDraftFromDOM();
         state.draft = rule ? view().ruleToDraft(rule, state.providers) : view().ruleToDraft(null, state.providers);
         state.draftDirty = false;
+        state.sheetNotice = null;
         state.modal = { tab: rule ? tab : "config" };
         state.logFilter = "all";
         if (state.hitsRuleID !== state.draft.id) resetHits();
@@ -219,7 +243,8 @@
         }
       } catch (err) {
         if (seq !== refreshSeq) return;
-        deps.toast(err.message, "attn");
+        if (state.modal) setNotice(err.message, "attn");
+        else deps.toast(err.message, "attn");
       } finally {
         if (seq === refreshSeq) {
           state.loading = false;
@@ -234,6 +259,7 @@
     }
 
     function updateContext(ctx = {}) {
+      reopenSheetIfNeeded();
       const nextNoWrites = !!ctx.noWrites;
       const nextGroups = normalizeGroups(ctx.groups);
       const nextSig = JSON.stringify([nextNoWrites, nextGroups]);
@@ -243,6 +269,7 @@
       state.feishuNoWrites = nextNoWrites;
       state.groups = nextGroups;
       draw(["card", "sheet"]);
+      reopenSheetIfNeeded();
     }
 
     function wireSheet() {
@@ -271,7 +298,14 @@
       if (!el._mtWired) {
         el._mtWired = true;
         el.addEventListener("input", (e) => {
-          if (e.target.closest("[data-mt-field]") && state.draft) state.draftDirty = true;
+          if (e.target.closest("[data-mt-field]") && state.draft) {
+            state.draftDirty = true;
+            if (state.sheetNotice) state.sheetNotice = null;
+            const note = sheetEl?.querySelector?.("[data-mt-dirty-note]");
+            if (note) note.hidden = false;
+            const noticeEl = sheetEl?.querySelector?.("[data-mt-notice]");
+            if (noticeEl) noticeEl.remove();
+          }
         });
         el.addEventListener("change", (e) => {
           const opt = e.target.closest("[data-mt-opt]");
@@ -281,6 +315,7 @@
             if (k === "include_bot" || k === "include_muted") {
               state.draft[k] = !!opt.checked;
               state.draftDirty = true;
+              clearNotice();
               draw(["sheet"]);
             }
             return;
@@ -289,6 +324,7 @@
           if (!field || !state.draft) return;
           const k = field.dataset.mtField;
           state.draftDirty = true;
+          clearNotice();
           if (k === "provider_id") {
             syncDraftFromDOM();
             state.draft.provider_id = field.value;
@@ -347,6 +383,7 @@
           }
           if (btn.dataset.mtTab && state.modal) {
             syncDraftFromDOM();
+            clearNotice();
             const tab = btn.dataset.mtTab === "logs" ? "logs" : "config";
             state.modal.tab = tab;
             draw(["sheet"]);
@@ -371,6 +408,7 @@
             syncDraftFromDOM();
             state.draft.enabled = !state.draft.enabled;
             state.draftDirty = true;
+            clearNotice();
             draw(["sheet"]);
             return;
           }
@@ -380,6 +418,7 @@
             if (k === "dm" || k === "group" || k === "at_me") {
               state.draft.scopes[k] = !state.draft.scopes[k];
               state.draftDirty = true;
+              clearNotice();
               draw(["sheet"]);
             }
             return;
@@ -390,6 +429,7 @@
             const exists = state.draft.chats.includes(cid);
             state.draft.chats = exists ? state.draft.chats.filter((x) => x !== cid) : [...state.draft.chats, cid];
             state.draftDirty = true;
+            clearNotice();
             draw(["sheet"]);
             return;
           }
@@ -401,6 +441,7 @@
             if (!state.draft.chats.includes(v)) state.draft.chats.push(v);
             if (inp) inp.value = "";
             state.draftDirty = true;
+            clearNotice();
             draw(["sheet"]);
             return;
           }
@@ -408,6 +449,7 @@
             syncDraftFromDOM();
             state.draft.reply_mode = btn.dataset.mtMode === "auto" ? "auto" : "approval";
             state.draftDirty = true;
+            clearNotice();
             draw(["sheet"]);
             return;
           }
@@ -415,6 +457,7 @@
             syncDraftFromDOM();
             state.draft.include_ai_footer = state.draft.include_ai_footer === false;
             state.draftDirty = true;
+            clearNotice();
             draw(["sheet"]);
             return;
           }
@@ -438,7 +481,7 @@
             const payload = view().draftToPayload(state.draft, state.channel);
             const validationErr = view().validatePayload(payload, state.providers);
             if (validationErr) {
-              deps.toast(validationErr, "attn");
+              setNotice(validationErr, "attn");
               return;
             }
             deps.busy(btn);
@@ -451,10 +494,10 @@
               state.draftDirty = false;
               state.modal = { tab: "config" };
               resetHits();
-              deps.toast(tx("mt.ruleSaved", null, "规则已保存"));
               await refresh({ refreshHits: false });
+              setNotice(tx("mt.ruleSaved", null, "规则已保存"), "ok");
             } catch (err) {
-              deps.toast(err.message, "attn");
+              setNotice(err.message, "attn");
             } finally {
               deps.busy(btn, false);
             }
@@ -476,7 +519,7 @@
               actuallyCloseSheet();
               await refresh();
             } catch (err) {
-              deps.toast(err.message, "attn");
+              setNotice(err.message, "attn");
             } finally {
               deps.busy(btn, false);
             }
@@ -484,6 +527,7 @@
         });
       }
       if (!opts.skipFetch && (!sameHost || !state.loaded)) refresh();
+      reopenSheetIfNeeded();
     }
 
     return {

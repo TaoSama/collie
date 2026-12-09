@@ -69,6 +69,7 @@ function makeSheet() {
   return {
     _html: "",
     open: false,
+    isConnected: true,
     get innerHTML() { return this._html; },
     set innerHTML(v) { this._html = v; },
     showModal() { this.open = true; },
@@ -707,4 +708,172 @@ test("multi-select popover uses --shadow-pop design token instead of hardcoded s
   const popBlock = css.match(/\.mt-msel-pop\s*\{[^}]*\}/);
   assert.ok(popBlock, "expected .mt-msel-pop rule");
   assert.ok(popBlock[0].includes("box-shadow: var(--shadow-pop)"), "expected .mt-msel-pop to use var(--shadow-pop)");
+});
+
+test("P1-2: save validation and API errors render inside the sheet instead of hidden toasts", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const deps = {
+    api(url) {
+      if (url.startsWith("/api/super/watches?")) {
+        return Promise.resolve({ watches: [rule1], stats: {}, total_stats: { consumed: 0 } });
+      }
+      if (url === "/api/ext/small-model/providers") return Promise.resolve({ enabled: true, providers: providers1 });
+      if (url.includes("/watches/w_1") && !url.includes("/hits")) return Promise.reject(new Error("保存接口 500 失败"));
+      return Promise.resolve({ hits: [] });
+    },
+    toast() { throw new Error("toast must not be used while the sheet is open"); },
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+  const { host, slots, listeners } = makeHost();
+  const ctrl = collieMsgTriggers.createController(deps);
+  ctrl.bind(host, {}, { skipFetch: true });
+  await ctrl.refresh();
+  ctrl.openRule("w_1", "config");
+
+  // Blank the required name -> inline alert with the exact validation copy.
+  ctrl.state.draft.name = "";
+  const saveBtn = { hasAttribute: (a) => a === "data-mt-save", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
+  assert.equal(ctrl.state.sheetNotice.kind, "attn");
+  assert.ok(ctrl.state.sheetNotice.text.includes("规则名称"));
+  assert.ok(slots.sheet.innerHTML.includes('role="alert"'));
+  assert.ok(slots.sheet.innerHTML.includes("data-mt-notice"));
+
+  // Typing clears the notice immediately.
+  listeners.input({ target: { closest: (s) => (s === "[data-mt-field]" ? {} : null) } });
+  assert.equal(ctrl.state.sheetNotice, null);
+
+  // API failure surfaces inside the sheet as well (the global toast is hidden by the top layer).
+  ctrl.state.draft.name = "新名字";
+  await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
+  assert.equal(ctrl.state.sheetNotice.kind, "attn");
+  assert.ok(ctrl.state.sheetNotice.text.includes("500"));
+
+  // Successful save renders an ok-toned inline notice.
+  deps.api = (url) => {
+    if (url.startsWith("/api/super/watches?")) {
+      return Promise.resolve({ watches: [rule1], stats: {}, total_stats: { consumed: 0 } });
+    }
+    if (url === "/api/ext/small-model/providers") return Promise.resolve({ enabled: true, providers: providers1 });
+    if (url.includes("/watches/w_1") && !url.includes("/hits")) return Promise.resolve({ watch: { ...rule1, name: "新名字" } });
+    return Promise.resolve({ hits: [] });
+  };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
+  assert.equal(ctrl.state.sheetNotice.kind, "ok");
+  assert.ok(slots.sheet.innerHTML.includes("mt-sheet-notice ok"));
+});
+
+test("P1-3: parent redraw and context updates reopen a detached modal without losing modal state", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const deps = {
+    api(url) {
+      if (url.startsWith("/api/super/watches?")) {
+        return Promise.resolve({ watches: [rule1], stats: {}, total_stats: { consumed: 0 } });
+      }
+      if (url === "/api/ext/small-model/providers") return Promise.resolve({ enabled: true, providers: providers1 });
+      return Promise.resolve({ hits: [] });
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+  const { host, slots } = makeHost();
+  const ctrl = collieMsgTriggers.createController(deps);
+  ctrl.bind(host, { noWrites: false, groups: [] }, { skipFetch: true });
+  await ctrl.refresh();
+  ctrl.openRule("w_1", "config");
+  ctrl.state.draftDirty = true;
+  assert.equal(slots.sheet.open, true);
+
+  // Simulate body.innerHTML replacement: the dialog node leaves the document and closes.
+  slots.sheet.open = false;
+  // Same-signature context update (the SSE early-return path) must still reopen it.
+  ctrl.updateContext({ noWrites: false, groups: [] });
+  assert.equal(slots.sheet.open, true, "updateContext must reopen the detached modal");
+  assert.equal(ctrl.state.modal.tab, "config");
+  assert.equal(ctrl.state.draftDirty, true, "draft survives the redraw");
+
+  // A fresh bind against the same host (replaceWith path) also reopens.
+  slots.sheet.open = false;
+  ctrl.bind(host, { noWrites: false, groups: [] }, { skipFetch: true });
+  assert.equal(slots.sheet.open, true, "bind must reopen the detached modal");
+  assert.ok(ctrl.state.modal !== null, "modal state never goes stale");
+});
+
+test("P2-1: typing flips the dirty indicator immediately and it persists on the records tab", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const deps = {
+    api(url) {
+      if (url.startsWith("/api/super/watches?")) {
+        return Promise.resolve({ watches: [rule1], stats: {}, total_stats: { consumed: 0 } });
+      }
+      if (url === "/api/ext/small-model/providers") return Promise.resolve({ enabled: true, providers: providers1 });
+      return Promise.resolve({ hits: [] });
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+  const { host, slots, listeners } = makeHost();
+  const ctrl = collieMsgTriggers.createController(deps);
+  ctrl.bind(host, {}, { skipFetch: true });
+  await ctrl.refresh();
+  ctrl.openRule("w_1", "config");
+  const shown = [];
+  const originalSheetQuery = slots.sheet.querySelector.bind(slots.sheet);
+  slots.sheet.querySelector = (sel) => (sel === "[data-mt-dirty-note]"
+    ? { set hidden(v) { shown.push(v); } }
+    : originalSheetQuery(sel));
+
+  listeners.input({ target: { closest: (s) => (s === "[data-mt-field]" ? {} : null) } });
+  assert.equal(ctrl.state.draftDirty, true);
+  assert.deepEqual(shown, [false], "dirty note unhides on the first keystroke");
+
+  const tabBtn = { dataset: { mtTab: "logs" }, hasAttribute: () => false };
+  listeners.click({ target: { closest: (s) => (s === "button" ? tabBtn : null) } });
+  assert.ok(slots.sheet.innerHTML.includes("data-mt-dirty-note"), "records tab footer keeps the unsaved indicator");
+  assert.ok(!slots.sheet.innerHTML.includes('data-mt-dirty-note hidden'), "unsaved indicator stays visible on records tab");
+});
+
+test("P2-3: dynamically created dialog carries the aria-labelledby wiring", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const ctrl = collieMsgTriggers.createController({ api: async () => ({}), toast() {}, busy() {}, ask: async () => true });
+  // First ensureSlots() finds nothing and writes the slot+dialog template into
+  // innerHTML; afterwards the mocked elements are discoverable, like a real DOM.
+  let seeded = false;
+  const card = makeSlot();
+  const sheet = makeSheet();
+  const plainHost = {
+    isConnected: true,
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = v; seeded = true; },
+    appendChild() {},
+    addEventListener() {},
+    querySelector(sel) {
+      if (!seeded) return null;
+      if (sel === "[data-mt-sheet]") return sheet;
+      if (sel.includes("card")) return card;
+      return null;
+    },
+  };
+  ctrl.bind(plainHost, {}, { skipFetch: true });
+  assert.ok(plainHost.innerHTML.includes('aria-labelledby="mt-sheet-title"'));
+});
+
+test("P1-1: small-model panel shared split/editor classes remain defined in the stylesheet", () => {
+  const css = readWeb("app-msg-triggers.css") + readWeb("app-msg-triggers-log.css");
+  for (const cls of [
+    ".mt-split-grid", ".mt-split-list", ".mt-split-item", ".mt-split-item.sel",
+    ".mt-si-top", ".mt-si-title", ".mt-si-sub", ".mt-split-editor", ".mt-ed-head", ".mt-ed-title",
+  ]) {
+    assert.ok(css.includes(cls), `shared class ${cls} must stay defined for the small-model panel`);
+  }
+  const mobile = css.slice(css.indexOf("@media"));
+  assert.ok(mobile.includes(".mt-split-grid"), "mobile split collapse rule must be preserved");
+  assert.ok(mobile.includes(".mt-split-list"), "mobile split list rule must be preserved");
 });
