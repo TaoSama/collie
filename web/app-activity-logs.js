@@ -137,7 +137,7 @@ collieApp.register(function* (shared) {
   }
 
   function activityLogMachineOptions() {
-    const seen = new Set();
+    const seen = new Set(), loggedMachines = new Set(activityLogState.machines);
     const rows = [];
     for (const machine of shared.state.machines || []) {
       const id = machine.local ? "hub" : machine.id;
@@ -150,7 +150,10 @@ collieApp.register(function* (shared) {
       seen.add(id);
       rows.push({ id, name: id, online: false });
     }
-    const choices = window.collieMachines.choices(rows, { keep: activityLogState.machine });
+    const choices = window.collieMachines.choices(rows, {
+      keep: activityLogState.machine,
+      isUp: (machine) => !!(machine.local || machine.online || loggedMachines.has(machine.id)),
+    });
     return `<option value="">${activityLogEsc(activityLogT("log.allMachines", "全部电脑"))}</option>` + window.collieMachines.options(choices, { cur: activityLogState.machine });
   }
 
@@ -168,10 +171,10 @@ collieApp.register(function* (shared) {
     return (0, shared.calendarDate)(date, now);
   }
 
-  function activityLogSessionHTML(item) {
+  function activityLogSessionHTML(item, link = false) {
     if (!item.session || item.session === "chat:main") return "";
     const worker = shared.sup.workers.find((w) => w.name === item.session);
-    const href = worker ? (0, shared.workerHref)(worker) : "";
+    const href = link && worker ? (0, shared.workerHref)(worker) : "";
     return href ? `<a class="mono" href="${activityLogEsc(href)}">${activityLogEsc(item.session)}</a>` : `<span class="mono">${activityLogEsc(item.session)}</span>`;
   }
 
@@ -180,6 +183,7 @@ collieApp.register(function* (shared) {
     const severity = item.severity === "danger" ? "failed" : item.severity === "warn" ? "candidate" : item.severity || "";
     const detail = item.detail || {};
     const day = new Date(item.at).toDateString();
+    const sessionLink = open ? activityLogSessionHTML(item, true) : "";
     return `<li class="log-row${open ? " open" : ""}" data-log-id="${activityLogEsc(item.id)}">
       <span class="badge ${severity}">${activityLogEsc(activityLogKindLabel(item.kind))}</span>
       <button type="button" class="log-toggle" data-log-toggle="${activityLogEsc(item.id)}" aria-expanded="${open}" aria-controls="log-detail-${activityLogEsc(item.id)}">
@@ -194,7 +198,7 @@ collieApp.register(function* (shared) {
           <div class="log-kv-item"><span class="log-kv-k">${activityLogEsc(activityLogT("log.route", "主会话路由"))}</span><span class="log-kv-v">${activityLogEsc(item.surfaced)}</span></div></div>
         ${detail.raw ? `<pre class="log-raw">${activityLogEsc(detail.raw)}</pre>` : ""}
         <div class="log-detail-foot"><span class="mono">${activityLogEsc(item.id)} · ${activityLogEsc((0, shared.fullTime)(item.at))}</span>
-          <span>${activityLogEsc(activityLogDayLabel(day, now))}</span></div>
+          <span>${sessionLink ? sessionLink + " · " : ""}${activityLogEsc(activityLogDayLabel(day, now))}</span></div>
       </div>` : ""}
     </li>`;
   }
@@ -240,7 +244,7 @@ collieApp.register(function* (shared) {
     const cats = [["all", "scroll-text", "全部"], ["alert", "triangle-alert", "机器报警"], ["saved", "shield-check", "节省时间"], ["auto", "cpu", "其他自动记录"]];
     body.innerHTML = activityLogsSegHTML() + `<p class="panel-intro">${activityLogEsc(activityLogT("log.intro", "机器报警、Collie 帮你省下的确认与打扰，以及不需要 Collie 处理的自动记录，都安静留在这里，不打断主会话。点击任意一行可展开原始依据。"))}</p>
       <div class="log-bar"><div class="log-chips" role="group" aria-label="${activityLogEsc(activityLogT("log.categories", "记录分类"))}">${cats.map(([id, icon, label]) => `<button type="button" class="log-chip${activityLogState.cat === id ? " on" : ""}" data-log-cat="${id}" aria-pressed="${activityLogState.cat === id}">${shared.ico(icon)}<span>${activityLogEsc(activityLogT("log.cat." + id, label))}</span>${activityLogState.counts[id] > 0 ? `<span class="chip-n">${activityLogState.counts[id]}</span>` : ""}</button>`).join("")}</div>
-        <div class="log-controls"><div class="log-machine-wrap"><select class="log-machine" aria-label="${activityLogEsc(activityLogT("log.machineFilter", "按电脑筛选"))}" data-log-machine>${activityLogMachineOptions()}</select>${shared.ico("chevron-down")}</div>
+        <div class="log-controls"><div class="log-machine-wrap"><select class="log-machine" aria-label="${activityLogEsc(activityLogT("log.machineFilter", "按电脑筛选"))}" data-log-machine>${activityLogMachineOptions()}</select></div>
           <div class="log-search-wrap">${shared.ico("search")}<input type="search" value="${activityLogEsc(activityLogState.q)}" placeholder="${activityLogEsc(activityLogT("log.searchPh", "搜索电脑、会话或内容…"))}" aria-label="${activityLogEsc(activityLogT("log.searchAria", "搜索日志记录"))}" data-log-search>
             ${activityLogState.q ? `<button type="button" class="log-search-clear" aria-label="${activityLogEsc(activityLogT("log.clearSearch", "清空搜索"))}" data-log-clear>${shared.ico("x")}</button>` : ""}</div></div></div>
       ${activityLogState.error ? `<p class="ext-warn bad" role="alert">${activityLogEsc(activityLogState.error)}</p>` : ""}
@@ -256,6 +260,7 @@ collieApp.register(function* (shared) {
 
   const activityLogBody = (0, shared.$)("#auto-body");
   activityLogBody.addEventListener("click", (event) => {
+    if (event.target.closest("a")) return;
     const cat = event.target.closest("[data-log-cat]");
     if (cat) { activityLogState.cat = cat.dataset.logCat; activityLogsSyncHash(); activityLogsInvalidate(); activityLogsDraw(); activityLogsLoad(); return; }
     const toggle = event.target.closest("[data-log-toggle]");

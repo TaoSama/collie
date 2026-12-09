@@ -22,6 +22,11 @@ type resourceAlertView struct {
 	MutedUntil time.Time `json:"muted_until,omitzero"`
 }
 
+func (st *machineResourceState) criticalVisibleAt(now time.Time, staleTTL time.Duration) bool {
+	return st != nil && st.valid && !st.fetchedAt.IsZero() && now.Sub(st.fetchedAt) <= staleTTL &&
+		st.level == guardLevelCritical && st.alertVisible
+}
+
 func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	if sp == nil {
 		return []resourceAlertView{}
@@ -30,7 +35,7 @@ func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	staleTTL := guardDur(sp.resGuard.staleTTL, guardStaleTTL)
 	sp.resGuard.mu.Lock()
 	for machineID, st := range sp.resGuard.machines {
-		if st == nil || !st.valid || st.fetchedAt.IsZero() || now.Sub(st.fetchedAt) > staleTTL || st.level != guardLevelCritical || !st.alertVisible {
+		if !st.criticalVisibleAt(now, staleTTL) {
 			continue
 		}
 		label := st.machineLabel
@@ -134,7 +139,8 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 	} else {
 		s.sup.resGuard.mu.Lock()
 		st := s.sup.resGuard.machines[machineID]
-		if st == nil || st.level != guardLevelCritical || !st.valid {
+		staleTTL := guardDur(s.sup.resGuard.staleTTL, guardStaleTTL)
+		if !st.criticalVisibleAt(now, staleTTL) {
 			s.sup.resGuard.mu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return

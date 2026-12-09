@@ -47,7 +47,7 @@ function makeHarness(options = {}) {
     hhmm: () => "10:00",
     fullTime: () => "2026-12-09 10:00",
     calendarDate: () => "12月9日",
-    workerHref: () => "",
+    workerHref: options.workerHref || (() => ""),
     replaceHash: (hash) => { lastHash = hash; },
     restoreSimpleScroll() {},
     view: options.view ?? "auto",
@@ -112,7 +112,7 @@ function makeHarness(options = {}) {
 const sampleItem = (over = {}) => ({
   id: "al-1", kind: "res_warn", severity: "warn", category: "alert",
   machine: "hub", session: "", summary: "hub 资源预警", surfaced: "今天 10:00",
-  at: new Date().toISOString(), merged_count: 1, detail: {}, ...over,
+  at: "2026-12-09T10:00:00.000Z", merged_count: 1, detail: {}, ...over,
 });
 
 test("parseRoute normalizes sub/cat/days and rejects unknown shapes", () => {
@@ -170,6 +170,25 @@ test("load serializes cat/limit/days/machine/q in a stable order with encoding",
   assert.equal(url.searchParams.get("q"), "a&b=c d");
   // Raw serialization keeps the fixed parameter order; URLSearchParams encodes spaces as '+'.
   assert.match(h.apiCalls[1].url, /cat=saved&limit=50&days=7&machine=mb\+pro&q=a%26b%3Dc\+d/);
+});
+
+test("offline and historical machines remain selectable log filters", async () => {
+  const h = makeHarness({
+    machines: [
+      { id: "offline-live", name: "offline-live", online: false },
+      { id: "offline-unused", name: "offline-unused", online: false },
+    ],
+    api: async () => ({ items: [], counts: {}, machines: ["offline-history", "offline-live"], next_before: "" }),
+  });
+  await h.exported.activityLogsLoad();
+  await h.flush();
+  assert.match(h.body.innerHTML, /<option value="offline-history"[^>]*data-sub="离线"/);
+  assert.match(h.body.innerHTML, /<option value="offline-live"[^>]*data-sub="离线"/);
+  assert.doesNotMatch(h.body.innerHTML, /offline-unused/);
+
+  h.handlers.change({ target: { matches: (selector) => selector === "[data-log-machine]", value: "offline-history" } });
+  await h.flush();
+  assert.match(h.apiCalls.at(-1).url, /machine=offline-history/);
 });
 
 test("stale responses from superseded generations are discarded", async () => {
@@ -335,6 +354,32 @@ test("toggle expands/collapses details and exposes aria-expanded", async () => {
   assert.equal(h.body.innerHTML.includes('<div class="log-detail"'), false);
 });
 
+test("session links stay outside the toggle and never collapse the row", async () => {
+  const item = sampleItem({ id: "al-link", session: "worker-1" });
+  const h = makeHarness({
+    workers: [{ name: "worker-1" }],
+    workerHref: (worker) => "#/p/" + worker.name,
+    api: async () => ({ items: [item], counts: {}, machines: ["hub"], next_before: "" }),
+  });
+  await h.exported.activityLogsLoad();
+  const toggleHTML = /<button type="button" class="log-toggle"[^>]*>[\s\S]*?<\/button>/.exec(h.body.innerHTML)?.[0];
+  assert.ok(toggleHTML);
+  assert.doesNotMatch(toggleHTML, /<a\s/);
+  assert.match(toggleHTML, /<span class="mono">worker-1<\/span>/);
+
+  h.click(h.toggleTarget("al-link"));
+  assert.match(h.body.innerHTML, /<div class="log-detail-foot"[^>]*>[\s\S]*<a class="mono" href="#\/p\/worker-1">worker-1<\/a>/);
+  const expanded = h.body.innerHTML;
+  const anchor = {};
+  h.click({ closest: (selector) => {
+    if (selector === "a") return anchor;
+    if (selector === "[data-log-toggle]") return { dataset: { logToggle: "al-link" } };
+    return null;
+  } });
+  assert.equal(h.body.innerHTML, expanded, "link activation must not toggle or redraw the row");
+  assert.match(h.body.innerHTML, /aria-expanded="true"/);
+});
+
 test("search input debounces a load and clear resets query and refocuses input", async () => {
   const h = makeHarness();
   h.input({ matches: (s) => s === "[data-log-search]", value: "hub" });
@@ -385,8 +430,9 @@ test("draw restores focus to the previously toggled row after re-render", () => 
 });
 
 test("identical polling responses do not rewrite the log DOM", async () => {
+  const item = sampleItem();
   const h = makeHarness({
-    api: async () => ({ items: [sampleItem()], counts: { all: 1 }, machines: ["hub"], next_before: "" }),
+    api: async () => ({ items: [item], counts: { all: 1 }, machines: ["hub"], next_before: "" }),
   });
   let html = h.body.innerHTML, writes = 0;
   Object.defineProperty(h.body, "innerHTML", {

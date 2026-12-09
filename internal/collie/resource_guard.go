@@ -152,6 +152,7 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 		muted = now.Before(st.mutedUntil)
 	}
 	currentIncidentID := st.incidentID
+	alertVisible := st.alertVisible
 	becameHidden := wasVisible && curLvl != guardLevelCritical
 	recovered := freshValid && curLvl == guardLevelNormal && prevFresh >= guardLevelWarning && !st.reentryPending()
 	sp.resGuard.mu.Unlock()
@@ -171,9 +172,13 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 		if topRSS != "" {
 			msg += "；内存占用 Top：" + topRSS
 		}
+		surfaced := "仅留痕（未打断主会话）"
+		if curLvl == guardLevelCritical && alertVisible {
+			surfaced = "已升级提示主会话状态条"
+		}
 		if err := sp.recordActivityLog(ActivityLogInput{
 			At: now, Category: "alert", Kind: kind, Severity: severity, Machine: machineKey,
-			Summary: msg, Surfaced: "仅留痕（未打断主会话）", DedupKey: criticalDedup,
+			Summary: msg, Surfaced: surfaced, DedupKey: criticalDedup,
 			RefID: "resource:" + currentIncidentID + ":" + curLvl.String(),
 			Detail: map[string]string{
 				"source": "资源采样", "action": "已记录并检查空闲会话，未唤醒 Collie",
