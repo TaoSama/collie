@@ -3,6 +3,10 @@ package io.github.taosama.collie.sync
 import io.github.taosama.collie.data.observeStateDialogs
 import io.github.taosama.collie.data.observeSuperWorkers
 import io.github.taosama.collie.notification.decisionHeadline
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
@@ -71,3 +75,31 @@ internal suspend fun CompanionRuntime.reportDecisionFeedback(
     val resolvedTitle = title?.takeIf { it.isNotBlank() } ?: decisionTitle(scope, id)
     notifications.decisionFeedback.report(scope, id, attempt, result, paired.value?.scope, resolvedTitle)
 }
+
+internal fun CompanionRuntime.scheduleAuthRecheck(session: PairedSession) {
+    if (paired.value !== session) return
+    startAuthRecheck(session)
+}
+
+internal suspend fun CompanionRuntime.confirmSessionAuth(session: PairedSession): SessionAuthStatus {
+    if (paired.value !== session) return SessionAuthStatus.REVOKED
+    return try {
+        startAuthRecheck(session).await()
+    } catch (error: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        if (paired.value !== session) SessionAuthStatus.REVOKED else throw error
+    }
+}
+
+private fun CompanionRuntime.startAuthRecheck(session: PairedSession): Deferred<SessionAuthStatus> =
+    authRecheck.start(
+        session = session,
+        check = {
+            SyncPolicy.recheckSessionAuth(unauthorizedRecheckDelayMillis) {
+                api.verifySession(session.credentials)
+            }
+        },
+        onRevoked = {
+            invalidate(session, expireMessage())
+        },
+    )

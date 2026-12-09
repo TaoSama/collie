@@ -6,9 +6,15 @@ import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal enum class SessionAuthStatus { VALID, REVOKED, UNREACHABLE }
 
 internal object SyncPolicy {
     private val checkLifetime = Duration.ofSeconds(120)
@@ -26,21 +32,100 @@ internal object SyncPolicy {
 
     /**
      * Re-checks a 401 after a short pause so a single transient auth glitch or misrouted proxy
-     * response does not wipe local pairing credentials; only a second 401 confirms revocation.
+     * response does not wipe local pairing credentials or falsely mark an online session offline;
+     * only a second 401 confirms revocation.
      */
-    suspend fun confirmSessionRevoked(
+    suspend fun recheckSessionAuth(
         delayMillis: Long = UNAUTHORIZED_RECHECK_DELAY_MILLIS,
         verifySession: suspend () -> Unit,
-    ): Boolean {
+    ): SessionAuthStatus {
         delay(delayMillis)
         return try {
             verifySession()
-            false
+            SessionAuthStatus.VALID
         } catch (error: HubHttpException) {
-            error.status == 401
+            if (error.status == 401) SessionAuthStatus.REVOKED else SessionAuthStatus.UNREACHABLE
         } catch (_: IOException) {
-            false
+            SessionAuthStatus.UNREACHABLE
         }
+    }
+
+    suspend fun confirmSessionRevoked(
+        delayMillis: Long = UNAUTHORIZED_RECHECK_DELAY_MILLIS,
+        verifySession: suspend () -> Unit,
+    ): Boolean = recheckSessionAuth(delayMillis, verifySession) == SessionAuthStatus.REVOKED
+}
+
+/**
+ * Coalesces concurrent 401 re-checks within the same [PairedSession] so a burst of transient
+ * unauthorized responses triggers one delayed `verifySession` probe, and unpairing cancels any
+ * in-flight check immediately.
+ */
+internal class SessionAuthRecheck(private val scope: CoroutineScope) {
+    private val lock = Any()
+    private var active: Entry? = null
+
+    private class Entry(
+        val session: PairedSession,
+        val deferred: Deferred<SessionAuthStatus>,
+    )
+
+    fun start(
+        session: PairedSession,
+        check: suspend () -> SessionAuthStatus,
+        onRevoked: suspend () -> Unit,
+    ): Deferred<SessionAuthStatus> {
+        var stale: Deferred<SessionAuthStatus>? = null
+        val entry = synchronized(lock) {
+            val current = active?.takeIf {
+                it.session === session && !it.deferred.isCompleted && !it.deferred.isCancelled
+            }
+            if (current != null) {
+                current
+            } else {
+                stale = active?.takeIf { it.session !== session }?.deferred
+                lateinit var created: Entry
+                val deferred = scope.async(start = CoroutineStart.LAZY) {
+                    val status = try {
+                        check()
+                    } finally {
+                        synchronized(lock) {
+                            if (active === created) active = null
+                        }
+                    }
+                    if (status == SessionAuthStatus.REVOKED) {
+                        withContext(NonCancellable) { onRevoked() }
+                    }
+                    status
+                }
+                created = Entry(session, deferred)
+                active = created
+                created
+            }
+        }
+        stale?.cancel()
+        entry.deferred.start()
+        return entry.deferred
+    }
+
+    fun cancel(session: PairedSession? = null) {
+        val toCancel = synchronized(lock) {
+            val current = active ?: return
+            if (session != null && current.session !== session) return
+            active = null
+            current.deferred
+        }
+        toCancel.cancel()
+    }
+
+    fun cancelUnless(session: PairedSession?) {
+        val toCancel = synchronized(lock) {
+            val current = active ?: return
+            if (session != null && current.session === session) return
+            active = null
+            current.deferred
+        }
+        toCancel.cancel()
     }
 }
 

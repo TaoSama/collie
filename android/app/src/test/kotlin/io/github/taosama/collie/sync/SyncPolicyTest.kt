@@ -1,7 +1,14 @@
 package io.github.taosama.collie.sync
 
+import io.github.taosama.collie.data.HubCredentials
 import io.github.taosama.collie.data.HubHttpException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,17 +44,87 @@ class SyncPolicyTest {
 
     @Test fun single401RequiresSecond401FromVerifySessionBeforeRevoking() = runBlocking {
         var calls = 0
-        // Second check returns 200 OK -> transient 401 must not revoke pairing.
+        // Second check returns 200 OK -> transient 401 must not revoke pairing or mark offline.
+        assertEquals(SessionAuthStatus.VALID, SyncPolicy.recheckSessionAuth(delayMillis = 10L) { calls++ })
         assertFalse(SyncPolicy.confirmSessionRevoked(delayMillis = 10L) { calls++ })
-        assertEquals(1, calls)
+        assertEquals(2, calls)
 
-        // Second check returns non-401 HTTP error (e.g. 502 during Hub restart) -> keep pairing.
+        // Second check returns non-401 HTTP error (e.g. 502 during Hub restart) -> unreachable, keep pairing.
+        assertEquals(
+            SessionAuthStatus.UNREACHABLE,
+            SyncPolicy.recheckSessionAuth(delayMillis = 10L) { throw HubHttpException(502) },
+        )
         assertFalse(SyncPolicy.confirmSessionRevoked(delayMillis = 10L) { throw HubHttpException(502) })
 
-        // Second check fails with IOException -> keep pairing and retry offline.
+        // Second check fails with IOException -> unreachable, keep pairing and retry offline.
+        assertEquals(
+            SessionAuthStatus.UNREACHABLE,
+            SyncPolicy.recheckSessionAuth(delayMillis = 10L) { throw IOException("reset") },
+        )
         assertFalse(SyncPolicy.confirmSessionRevoked(delayMillis = 10L) { throw IOException("reset") })
 
         // Second check also returns 401 -> confirmed revocation.
+        assertEquals(
+            SessionAuthStatus.REVOKED,
+            SyncPolicy.recheckSessionAuth(delayMillis = 10L) { throw HubHttpException(401) },
+        )
         assertTrue(SyncPolicy.confirmSessionRevoked(delayMillis = 10L) { throw HubHttpException(401) })
+    }
+
+    @Test fun sessionAuthRecheckCoalescesConcurrentChecksAndCancelsOnUnpair() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val recheck = SessionAuthRecheck(scope)
+            val session = PairedSession(HubCredentials("https://hub.example", "dev1", "tok1"))
+            val gate = CompletableDeferred<Unit>()
+            val started = CompletableDeferred<Unit>()
+            val calls = AtomicInteger()
+            val revokedCalls = AtomicInteger()
+
+            val first = recheck.start(
+                session = session,
+                check = {
+                    calls.incrementAndGet()
+                    started.complete(Unit)
+                    gate.await()
+                    SessionAuthStatus.VALID
+                },
+                onRevoked = { revokedCalls.incrementAndGet() },
+            )
+            started.await()
+            val second = recheck.start(
+                session = session,
+                check = {
+                    calls.incrementAndGet()
+                    SessionAuthStatus.REVOKED
+                },
+                onRevoked = { revokedCalls.incrementAndGet() },
+            )
+            gate.complete(Unit)
+            assertEquals(SessionAuthStatus.VALID, first.await())
+            assertEquals(SessionAuthStatus.VALID, second.await())
+            assertEquals("concurrent 401s must coalesce into one probe", 1, calls.get())
+            assertEquals(0, revokedCalls.get())
+
+            // Cancelling on unpair aborts an in-flight probe before onRevoked can run.
+            val cancelStarted = CompletableDeferred<Unit>()
+            val cancelGate = CompletableDeferred<Unit>()
+            val inFlight = recheck.start(
+                session = session,
+                check = {
+                    cancelStarted.complete(Unit)
+                    cancelGate.await()
+                    SessionAuthStatus.REVOKED
+                },
+                onRevoked = { revokedCalls.incrementAndGet() },
+            )
+            cancelStarted.await()
+            recheck.cancel(session)
+            inFlight.join()
+            assertTrue(inFlight.isCancelled)
+            assertEquals(0, revokedCalls.get())
+        } finally {
+            scope.cancel()
+        }
     }
 }

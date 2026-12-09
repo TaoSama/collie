@@ -82,6 +82,8 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     private val readSync = ReadSyncQueue(appScope) { runQueuedReadSync() }
     internal val foregroundRefresh = ForegroundDecisionRefresh(appScope)
     internal val superRead = SharedSuperRead(appScope)
+    internal val authRecheck = SessionAuthRecheck(appScope)
+    internal var unauthorizedRecheckDelayMillis: Long = SyncPolicy.UNAUTHORIZED_RECHECK_DELAY_MILLIS
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
     internal val keepAliveRunning = keepAlive.running
@@ -244,12 +246,16 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
                 val overview = nextVersion(session)
                 val results = withTimeoutOrNull(36_000L) {
                     coroutineScope {
-                        val overviewRead = async { fetch.readOverview(session.credentials) }
+                        val overviewRead = async { fetch.readOverview(session.credentials) { scheduleAuthRecheck(session) } }
                         applyCore(session)
                         apply(session, overview, overviewRead.await())
                         val details = nextVersion(session)
                         withTimeoutOrNull(6_000L) {
-                            apply(session, details, fetch.readDetails(session.credentials, state.value.dashboard))
+                            apply(
+                                session,
+                                details,
+                                fetch.readDetails(session.credentials, state.value.dashboard) { scheduleAuthRecheck(session) },
+                            )
                         }
                     }
                     true
@@ -287,14 +293,25 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         }
     }
 
+    internal fun expireMessage(): String = context.getString(R.string.runtime_pair_expired)
+
     internal suspend fun handleConnectionError(session: PairedSession, error: IOException): Boolean {
         if (error is HubHttpException && error.status == 401) {
             if (paired.value !== session) return true
-            if (SyncPolicy.confirmSessionRevoked { api.verifySession(session.credentials) }) {
-                invalidate(session, context.getString(R.string.runtime_pair_expired))
-                return true
+            return when (confirmSessionAuth(session)) {
+                SessionAuthStatus.REVOKED -> {
+                    invalidate(session, expireMessage())
+                    true
+                }
+                SessionAuthStatus.VALID -> paired.value !== session
+                SessionAuthStatus.UNREACHABLE -> {
+                    if (paired.value !== session) return true
+                    markOffline(session)
+                    false
+                }
             }
         }
+        if (paired.value !== session) return true
         markOffline(session)
         return false
     }
@@ -384,11 +401,12 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         work.queue(session.scope)
     }
 
-    private suspend fun invalidate(session: PairedSession, text: String) = lock.withLock {
+    internal suspend fun invalidate(session: PairedSession, text: String) = lock.withLock {
         if (paired.value !== session) return@withLock
         paired.value = null
         foregroundRefresh.cancel(session)
         superRead.cancel(session)
+        authRecheck.cancel(session)
         var message = text
         try {
             credentials.clear()

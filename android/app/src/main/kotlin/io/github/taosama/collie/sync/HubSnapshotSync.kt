@@ -22,18 +22,26 @@ internal class HubSnapshotSync(private val api: HubApi) {
         mapOf(Feed.SUPER to superView.await(), Feed.STATE to state.await())
     }
 
-    suspend fun readOverview(credentials: HubCredentials) =
-        readOptionalFeeds(credentials, setOf(Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS))
+    suspend fun readOverview(credentials: HubCredentials, onUnauthorized: () -> Unit = {}) =
+        readOptionalFeeds(credentials, setOf(Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS), onUnauthorized)
 
-    suspend fun readOptionalFeeds(credentials: HubCredentials, feeds: Set<Feed>) = coroutineScope {
+    suspend fun readOptionalFeeds(
+        credentials: HubCredentials,
+        feeds: Set<Feed>,
+        onUnauthorized: () -> Unit = {},
+    ) = coroutineScope {
         feeds.map { feed ->
-            async { readOptional { read(credentials, feed) }?.let { feed to it } }
+            async { readOptional(onUnauthorized) { read(credentials, feed) }?.let { feed to it } }
         }.awaitAll().filterNotNull().toMap()
     }
 
-    suspend fun readDetails(credentials: HubCredentials, dashboard: Dashboard) = coroutineScope {
+    suspend fun readDetails(
+        credentials: HubCredentials,
+        dashboard: Dashboard,
+        onUnauthorized: () -> Unit = {},
+    ) = coroutineScope {
         val asks = async {
-            details(dashboard.activeBlocked.take(4).map { it.id }) { id ->
+            details(dashboard.activeBlocked.take(4).map { it.id }, onUnauthorized) { id ->
                 val ask = api.paneAsk(credentials, id)
                 JSONObject().apply {
                     ask.opt("asking")?.let { put("asking", it) }
@@ -47,7 +55,7 @@ internal class HubSnapshotSync(private val api: HubApi) {
         }
         val deliveries = async {
             val active = dashboard.tasks.sortedByDescending { it.updatedAt }.take(6)
-            details(active.map { it.path }) { path ->
+            details(active.map { it.path }, onUnauthorized) { path ->
                 api.get(credentials, "/api/super/task/delivery", mapOf("path" to path))
             }
         }
@@ -66,16 +74,20 @@ internal class HubSnapshotSync(private val api: HubApi) {
         Feed.ASKS, Feed.DELIVERIES -> error("Read by id")
     }.let { projectPayload(feed, it) }
 
-    private suspend fun details(keys: List<String>, get: suspend (String) -> JSONObject): JSONObject =
+    private suspend fun details(
+        keys: List<String>,
+        onUnauthorized: () -> Unit,
+        get: suspend (String) -> JSONObject,
+    ): JSONObject =
         coroutineScope {
-            val pairs = keys.map { key -> async { readOptional { get(key) }?.let { key to it } } }.awaitAll()
+            val pairs = keys.map { key -> async { readOptional(onUnauthorized) { get(key) }?.let { key to it } } }.awaitAll()
             JSONObject(pairs.filterNotNull().toMap())
         }
 
-    private suspend fun <T> readOptional(block: suspend () -> T): T? = try {
+    private suspend fun <T> readOptional(onUnauthorized: () -> Unit, block: suspend () -> T): T? = try {
         block()
     } catch (e: HubHttpException) {
-        if (e.status == 401) throw e
+        if (e.status == 401) onUnauthorized()
         null
     } catch (_: IOException) {
         null // A partial Hub response leaves its previous feed intact.

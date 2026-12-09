@@ -74,7 +74,9 @@ internal suspend fun CompanionRuntime.resyncDecisions(
             try {
                 onTick()
             } catch (error: IOException) {
-                if (error is HubHttpException && error.status == 401) throw error
+                if (error is HubHttpException && error.status == 401) {
+                    scheduleAuthRecheck(session)
+                }
                 Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
             }
         }
@@ -128,6 +130,9 @@ internal fun CompanionRuntime.refreshDecisionsOnForeground(session: PairedSessio
         try {
             refreshDecisions(target, DecisionSource.CHECK)
         } catch (error: IOException) {
+            if (error is HubHttpException && error.status == 401) {
+                scheduleAuthRecheck(target)
+            }
             Log.w(SYNC_LOG_TAG, "Foreground decision refresh failed", error)
         }
     }

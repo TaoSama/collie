@@ -53,7 +53,7 @@ internal class TaskVersionSync(
 internal suspend fun CompanionRuntime.syncTasksAndCompleted(session: PairedSession, feeds: Set<Feed>): Set<Feed> {
     if (paired.value !== session) return feeds
     val version = nextVersion(session)
-    val payloads = fetch.readOptionalFeeds(session.credentials, feeds)
+    val payloads = fetch.readOptionalFeeds(session.credentials, feeds) { scheduleAuthRecheck(session) }
     apply(session, version, payloads)
     return feeds - payloads.keys
 }

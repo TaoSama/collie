@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -81,6 +82,7 @@ internal suspend fun CompanionRuntime.observeForeground(
     }.distinctUntilChanged().collectLatest { connection ->
         foregroundRefresh.cancelUnless(connection?.session)
         superRead.cancelUnless(connection?.session)
+        authRecheck.cancelUnless(connection?.session)
         if (connection == null || !connection.visible) return@collectLatest
         api.rotateSyncTransport()
         cancelReadSync()
@@ -141,13 +143,13 @@ internal suspend fun CompanionRuntime.stayConnected(
         try {
             api.verifySession(session.credentials)
             requestSync()
-            withTimeoutOrNull(AUTH_RECHECK_MILLIS) {
+            val sessionEnded = withTimeoutOrNull(AUTH_RECHECK_MILLIS) {
                 coroutineScope {
                     var overviewJob: kotlinx.coroutines.Job? = null
                     val taskVersions = TaskVersionSync { feeds -> syncTasksAndCompleted(session, feeds) }
                     val taskJob = launch { taskVersions.run() }
                     val resyncJob = launch { resyncDecisions(session, resyncCadence) }
-                    try {
+                    val streamJob = launch {
                         api.events(session.credentials).collect { event ->
                             hubStreamScope.value = session.scope
                             when (event.type) {
@@ -168,22 +170,33 @@ internal suspend fun CompanionRuntime.stayConnected(
                             }
                             if (event.type != "ping" && event.type != "tasks-version") {
                                 if (overviewJob?.isActive != true) {
-                                    overviewJob = launch {
+                                    overviewJob = this@coroutineScope.launch {
                                         delay(OVERVIEW_STEADY_INTERVAL_MILLIS)
                                         requestSync()
                                     }
                                 }
                             }
                         }
+                    }
+                    val guardJob = launch {
+                        paired.first { it !== session }
+                        streamJob.cancel()
+                    }
+                    try {
+                        streamJob.join()
                     } finally {
                         hubStreamScope.value = null
+                        guardJob.cancel()
                         taskJob.cancel()
                         resyncJob.cancel()
                         overviewJob?.cancel()
+                        streamJob.cancel()
                     }
                 }
+                if (paired.value !== session) return@withTimeoutOrNull true
                 throw IOException("The Hub closed the event stream")
             }
+            if (sessionEnded == true || paired.value !== session) return
             // Periodic authorization catches revocations on otherwise quiet streams.
             backoff.reset()
             continue
