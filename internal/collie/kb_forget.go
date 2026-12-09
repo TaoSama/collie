@@ -7,17 +7,22 @@ import (
 )
 
 // kbMergeManifest is the durable record of every association moved during a
-// merge, so unmerge can reverse the migration exactly in one transaction.
+// merge plus the merged object's pre-merge lifecycle state, so unmerge can
+// reverse the operation exactly instead of guessing active/empty-parent.
 type kbMergeManifest struct {
-	MergeID    string              `json:"merge_id"`
-	Kind       string              `json:"kind"`
-	Primary    string              `json:"primary"`
-	Merged     string              `json:"merged"`
-	MergedPath string              `json:"merged_path"`
-	At         int64               `json:"at"`
-	Receipts   []kbReceiptKey      `json:"receipts"`
-	Provenance []kbProvenanceKey   `json:"provenance"`
-	Links      []kbLinkKey         `json:"links"`
+	MergeID    string            `json:"merge_id"`
+	Kind       string            `json:"kind"`
+	Primary    string            `json:"primary"`
+	Merged     string            `json:"merged"`
+	MergedPath string            `json:"merged_path"`
+	At         int64             `json:"at"`
+	Receipts   []kbReceiptKey    `json:"receipts"`
+	Provenance []kbProvenanceKey `json:"provenance"`
+	Links      []kbLinkKey       `json:"links"`
+	// Exact pre-merge object fields for a precise inverse.
+	OriginalStatus    string `json:"original_status"`
+	OriginalParentID  string `json:"original_parent_id"`
+	OriginalDeletedAt int64  `json:"original_deleted_at"`
 }
 
 type kbReceiptKey struct {
@@ -65,16 +70,18 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	}
 	rows.Close()
 
-	// Collect the on-disk paths before the objects are deleted: reading them
-	// after the transaction would always miss (the old dead-code bug).
-	type fileTarget struct{ id, path string }
-	var files []fileTarget
+	// Collect the objects (and all their product paths) before the rows are
+	// deleted: reading them after the transaction would always miss.
+	var orphanObjs []*kbObject
 	for _, id := range orphans {
-		if obj, err := (&kbObjectStore{db: db}).get(id); err == nil {
-			files = append(files, fileTarget{id: id, path: obj.Path})
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		obj, err := (&kbObjectStore{db: db}).get(id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
+		orphanObjs = append(orphanObjs, obj)
 	}
 
 	tx, err := db.Begin()
@@ -83,13 +90,15 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	}
 	defer tx.Rollback()
 	// Internal and public aggregate doc ids end in ":" + object id, while
-	// per-message docs are "<prefix>:<id>:m:<hash>". Both patterns must go.
+	// per-message docs are "<prefix>:<id>:m:<hash>". Both patterns must go;
+	// wildcards inside the id itself are escaped.
 	for _, id := range orphans {
-		if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? OR doc_id LIKE ?)`,
-			"%:"+id, "%:"+id+":m:%"); err != nil {
+		if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\' OR doc_id LIKE ? ESCAPE '\')`,
+			kbSuffixPattern(id), kbMessagePattern(id)); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? OR doc_id LIKE ?`, "%:"+id, "%:"+id+":m:%"); err != nil {
+		if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? ESCAPE '\' OR doc_id LIKE ? ESCAPE '\'`,
+			kbSuffixPattern(id), kbMessagePattern(id)); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, id); err != nil {
@@ -113,16 +122,17 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		return nil, err
 	}
 
-	// File cleanup outside the DB transaction. The paths live strictly under
-	// the KB root, so inbox/task/workbench files are unreachable here. A
-	// removal failure is reported, not swallowed: the caller can retry.
+	// File cleanup outside the DB transaction. This covers the raw material
+	// and every derived artifact (summaries, notes); the paths live strictly
+	// under the KB root, so inbox/task/workbench files are unreachable here.
 	var fileErrs []string
-	for _, f := range files {
-		if err := sp.kb.store.remove(f.path); err != nil {
-			fileErrs = append(fileErrs, f.path+": "+err.Error())
+	for _, obj := range orphanObjs {
+		n, err := sp.kb.store.removeObjectProducts(obj)
+		if err != nil {
+			fileErrs = append(fileErrs, obj.ID+": "+err.Error())
 			continue
 		}
-		report["files"]++
+		report["files"] += n
 	}
 	op := map[string]any{
 		"at": time.Now().Unix(), "action": "forget_source", "source": source,
@@ -173,6 +183,9 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	manifest := kbMergeManifest{
 		MergeID: mergeID, Kind: kind, Primary: primaryID, Merged: mergedID,
 		MergedPath: merged.Path, At: time.Now().Unix(),
+		OriginalStatus:    merged.Status,
+		OriginalParentID:  merged.ParentID,
+		OriginalDeletedAt: merged.DeletedAt,
 	}
 	receiptRows, err := db.Query(`SELECT source,ref,line_hash FROM kb_receipts WHERE object_id=?`, mergedID)
 	if err != nil {
@@ -229,10 +242,15 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	if _, err := tx.Exec(`UPDATE kb_provenance SET object_id=? WHERE object_id=?`, primaryID, mergedID); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=?`, primaryID, mergedID); err != nil {
+	// A self-referential link only moves once: applying both updates would
+	// collapse it into a primary-to-primary row that can no longer be reversed.
+	if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=? AND to_id<>?`, primaryID, mergedID, mergedID); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`UPDATE kb_links SET to_id=? WHERE to_id=?`, primaryID, mergedID); err != nil {
+	if _, err := tx.Exec(`UPDATE kb_links SET to_id=? WHERE to_id=? AND from_id<>?`, primaryID, mergedID, mergedID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=? AND to_id=?`, primaryID, mergedID, mergedID); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`INSERT INTO kb_merges(merge_id,kind,primary_id,manifest_path,created_at) VALUES(?,?,?,?,?)`,
@@ -293,6 +311,18 @@ func (sp *Super) unmerge(mergeID string) error {
 		}
 	}
 	for _, k := range manifest.Links {
+		if k.FromID == manifest.Merged && k.ToID == manifest.Merged {
+			// Restore the self link directly: its merged form is primary→merged
+			// and does not match the directional reverse updates below.
+			if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`, primaryID, manifest.Merged, k.Relation); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+				VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, kbLinkActive, kbWriterUser, "", time.Now().Unix()); err != nil {
+				return err
+			}
+			continue
+		}
 		if k.FromID == manifest.Merged {
 			if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=? AND to_id=? AND relation=?`,
 				manifest.Merged, primaryID, k.ToID, k.Relation); err != nil {
@@ -306,8 +336,9 @@ func (sp *Super) unmerge(mergeID string) error {
 			}
 		}
 	}
-	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id='', deleted_at=0, updated_at=? WHERE object_id=?`,
-		kbObjectActive, time.Now().Unix(), manifest.Merged); err != nil {
+	// Restore the exact pre-merge lifecycle and tree placement.
+	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id=?, deleted_at=?, updated_at=? WHERE object_id=?`,
+		manifest.OriginalStatus, manifest.OriginalParentID, manifest.OriginalDeletedAt, time.Now().Unix(), manifest.Merged); err != nil {
 		return err
 	}
 	_ = kind

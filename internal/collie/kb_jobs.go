@@ -141,8 +141,10 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	raw, err := in.engine.executor.CompleteJSON(ctx, kbModelRequest{Lane: j.Lane, System: system, User: user, MaxTokens: maxTokens})
 	if err != nil {
 		if errors.Is(err, errKBModelUnbound) {
-			// Release the lease without consuming an attempt.
-			in.releaseJob(j.ID)
+			// Release the lease without consuming an attempt, but park the row
+			// on a cooldown so an unbound executor is not re-claimed every
+			// scheduler tick.
+			in.deferJob(j.ID, kbUnboundBackoff)
 			return
 		}
 		in.backoffJob(j, err)
@@ -244,10 +246,16 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	fresh.OutputHash = kbHash(string(raw))
 	fresh.Revision++
 	fresh.UpdatedAt = time.Now().Unix()
-	if err := (&kbObjectStore{db: in.engine.sp.db}).upsert(fresh); err != nil {
+	// Write the summary file first: if it fails the object is untouched and
+	// the job backs off to retry. A crash between the file write and the DB
+	// commit leaves a rewriteable file, which the next successful run replaces
+	// with identical content before advancing the object revision — so the two
+	// stores can never report divergent generations for long.
+	summaryPath := summaryPathFor(fresh)
+	if err := in.engine.store.writeText(summaryPath, result.Summary); err != nil {
 		return err
 	}
-	return in.engine.store.writeText(summaryPathFor(fresh), result.Summary)
+	return (&kbObjectStore{db: in.engine.sp.db}).upsert(fresh)
 }
 
 // summaryPathFor keeps the generation output next to its source material
@@ -272,11 +280,15 @@ func (in *kbIngest) finishJob(id, status, lastErr string) {
 	}
 }
 
-// releaseJob returns an unbound-model job to the pending queue without
-// counting an attempt, so binding the model later picks it up immediately.
-func (in *kbIngest) releaseJob(id string) {
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=0 WHERE job_id=?`, kbJobPending, id); err != nil {
-		log.Printf("knowledge-base: release job %s: %v", id, err)
+// kbUnboundBackoff spaces out re-claims while no model is configured.
+const kbUnboundBackoff = 60 * time.Second
+
+// deferJob parks a running job back into the pending queue with a cooldown.
+func (in *kbIngest) deferJob(id string, d time.Duration) {
+	next := time.Now().Add(d).Unix()
+	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=0, next_run_at=? WHERE job_id=?`,
+		kbJobPending, next, id); err != nil {
+		log.Printf("knowledge-base: defer job %s: %v", id, err)
 	}
 }
 

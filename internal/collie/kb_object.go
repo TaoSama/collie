@@ -44,6 +44,26 @@ type kbObjectStore struct {
 }
 
 func (store *kbObjectStore) upsert(o *kbObject) error {
+	return store.upsertTx(store.db, o)
+}
+
+// upsertFromIngest is the deterministic pipeline's conflict policy. A new
+// message may only refresh material fields and the retention deadline; it can
+// never revive a trashed object or clear human-directed fields (parent tree,
+// pin, sensitivity, revision and the generation hashes). The WHERE clause
+// turns the conflict update into a no-op for trashed rows.
+func (store *kbObjectStore) upsertFromIngest(o *kbObject) error {
+	return store.upsertFromIngestTx(store.db, o)
+}
+
+// kbTxExecer is satisfied by both *sql.DB and *sql.Tx.
+type kbTxExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// upsertTx is the transactional form of upsert used when visibility and index
+// changes must share one commit boundary.
+func (store *kbObjectStore) upsertTx(ex kbTxExecer, o *kbObject) error {
 	if o.ID == "" || o.Kind == "" || o.Path == "" {
 		return errors.New("kb object requires id, kind and path")
 	}
@@ -61,12 +81,7 @@ func (store *kbObjectStore) upsert(o *kbObject) error {
 	if o.LastSeenAt == 0 {
 		o.LastSeenAt = now
 	}
-	tx, err := store.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO kb_objects(object_id,kind,path,title,parent_id,status,revision,hash,input_hash,output_hash,pinned,private,sensitive,last_seen_at,last_confirmed_at,updated_at,deleted_at,expire_at)
+	_, err := ex.Exec(`INSERT INTO kb_objects(object_id,kind,path,title,parent_id,status,revision,hash,input_hash,output_hash,pinned,private,sensitive,last_seen_at,last_confirmed_at,updated_at,deleted_at,expire_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(object_id) DO UPDATE SET kind=excluded.kind,path=excluded.path,title=excluded.title,parent_id=excluded.parent_id,
 			status=excluded.status,revision=excluded.revision,hash=excluded.hash,input_hash=excluded.input_hash,output_hash=excluded.output_hash,
@@ -74,24 +89,7 @@ func (store *kbObjectStore) upsert(o *kbObject) error {
 			last_seen_at=excluded.last_seen_at,last_confirmed_at=excluded.last_confirmed_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,expire_at=excluded.expire_at`,
 		o.ID, o.Kind, o.Path, o.Title, o.ParentID, o.Status, o.Revision, o.Hash, o.InputHash, o.OutputHash,
 		boolInt(o.Pinned), boolInt(o.Private), boolInt(o.Sensitive), o.LastSeenAt, o.LastConfirmedAt, o.UpdatedAt, o.DeletedAt, o.ExpireAt)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// upsertFromIngest is the deterministic pipeline's conflict policy. A new
-// message may only refresh material fields and the retention deadline; it can
-// never revive a trashed object or clear human-directed fields (parent tree,
-// pin, sensitivity, revision and the generation hashes). The WHERE clause
-// turns the conflict update into a no-op for trashed rows.
-func (store *kbObjectStore) upsertFromIngest(o *kbObject) error {
-	return store.upsertFromIngestTx(store.db, o)
-}
-
-// kbTxExecer is satisfied by both *sql.DB and *sql.Tx.
-type kbTxExecer interface {
-	Exec(query string, args ...any) (sql.Result, error)
+	return err
 }
 
 func (store *kbObjectStore) upsertFromIngestTx(ex kbTxExecer, o *kbObject) error {
@@ -109,9 +107,11 @@ func (store *kbObjectStore) upsertFromIngestTx(ex kbTxExecer, o *kbObject) error
 	_, err := ex.Exec(`INSERT INTO kb_objects(object_id,kind,path,title,parent_id,status,revision,hash,input_hash,output_hash,pinned,private,sensitive,last_seen_at,last_confirmed_at,updated_at,deleted_at,expire_at)
 		VALUES(?,?,?,?,?,'active',1,'',?,'',0,?,0,?,0,?,0,?)
 		ON CONFLICT(object_id) DO UPDATE SET kind=excluded.kind,path=excluded.path,title=excluded.title,
-			last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at,input_hash=excluded.input_hash,expire_at=excluded.expire_at
+			last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at,input_hash=excluded.input_hash,expire_at=excluded.expire_at,
+			status=CASE WHEN kb_objects.status=? THEN ? ELSE kb_objects.status END
 			WHERE kb_objects.status<>?`,
-		o.ID, o.Kind, o.Path, o.Title, o.ParentID, o.InputHash, boolInt(o.Private), o.LastSeenAt, o.UpdatedAt, o.ExpireAt, kbObjectTrashed)
+		o.ID, o.Kind, o.Path, o.Title, o.ParentID, o.InputHash, boolInt(o.Private), o.LastSeenAt, o.UpdatedAt, o.ExpireAt,
+		kbObjectFading, kbObjectActive, kbObjectTrashed)
 	return err
 }
 
@@ -230,6 +230,24 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// kbEscapeLike escapes the LIKE wildcards in an object id so an id containing
+// '_' or '%' cannot match a neighboring object's index rows. All callers use
+// the matching `LIKE ... ESCAPE '\'` syntax.
+func kbEscapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+// kbSuffixPattern matches aggregate/sanitized docs whose id ends in ":"+id.
+func kbSuffixPattern(objectID string) string {
+	return "%:" + kbEscapeLike(objectID)
+}
+
+// kbMessagePattern matches per-message docs "<prefix>:<id>:m:<hash>".
+func kbMessagePattern(objectID string) string {
+	return "%:" + kbEscapeLike(objectID) + ":m:%"
 }
 
 func placeholders(n int) string {

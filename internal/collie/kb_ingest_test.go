@@ -100,8 +100,8 @@ func TestKBIngestBlockedEventCreatesNothing(t *testing.T) {
 	}
 	var status string
 	sp.db.QueryRow(`SELECT status FROM kb_outbox`).Scan(&status)
-	if status != "done" {
-		t.Fatalf("blocked event should still mark the outbox done, got %q", status)
+	if status != kbOutboxSkipped {
+		t.Fatalf("blocked event should be marked skipped, got %q", status)
 	}
 }
 

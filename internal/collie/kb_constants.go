@@ -53,6 +53,10 @@ const (
 	kbSearchDefaultLimit = 40
 	kbFolderMaxEntries   = 200
 	kbFolderReadBytes    = 64 << 10
+	// kbArchiveDocMaxBytes bounds a document archived into the KB itself; it is
+	// deliberately larger than the model prompt cap so archiving never drops a
+	// document's tail. kbJobInputMaxBytes (24 KiB) only bounds model inputs.
+	kbArchiveDocMaxBytes = 256 << 10
 )
 
 // Writer precedence for the same field.

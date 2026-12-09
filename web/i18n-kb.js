@@ -23,7 +23,6 @@
     "kb.statusStopping": ["关闭中", "Stopping"],
     "kb.retry": ["重试", "Retry"],
     "kb.modelUnbound": ["还没选整理模型", "No organization model selected"],
-    "kb.autoTopics": ["自动提炼知识主题", "Auto-distill topics"],
     "kb.autoFade": ["自动淡出久未用条目", "Auto-fade stale entries"],
     "kb.offEntry": ["知识库未开启", "Knowledge base is off"],
     "kb.back": ["返回", "Back"],
@@ -47,5 +46,6 @@
     "kb.restore": ["恢复", "Restore"],
     "kb.restored": ["已恢复", "Restored"],
     "kb.restoreConfirm": ["确认恢复这个档案？", "Restore this archive?"],
+    "kb.colon": [": ", ": "],
   });
 })();

@@ -45,7 +45,9 @@ func (in *kbIngest) drainWorkbenchDocs(_ context.Context) error {
 			MsgID:     msgID,
 			IsDoc:     true,
 			DocSignals: map[string]bool{kbRuleAuthored: true},
-			Text:      truncateUTF8Bytes(string(content), kbJobInputMaxBytes),
+			// Archive the full document under the archival cap; the smaller
+			// 24 KiB model-input cap is applied again only when a lane reads it.
+			Text: truncateUTF8Bytes(string(content), kbArchiveDocMaxBytes),
 		}
 		if err := in.enqueue(ev); err != nil {
 			return err

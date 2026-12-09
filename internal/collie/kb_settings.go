@@ -20,16 +20,15 @@ const (
 // kbSettings is the persisted experiment configuration. A missing row, empty
 // JSON or an absent enabled field all mean "off".
 type kbSettings struct {
-	Enabled    bool   `json:"enabled"`
-	Version    int64  `json:"version"`
-	AutoTopics bool   `json:"auto_topics"`
-	AutoFade   bool   `json:"auto_fade"`
+	Enabled  bool   `json:"enabled"`
+	Version  int64  `json:"version"`
+	AutoFade bool   `json:"auto_fade"`
 	ProviderID string `json:"provider_id"`
 	Model      string `json:"model"`
 }
 
 func defaultKBSettings() kbSettings {
-	return kbSettings{Enabled: false, Version: 0, AutoTopics: true, AutoFade: true}
+	return kbSettings{Enabled: false, Version: 0, AutoFade: true}
 }
 
 func loadKBSettings(db *sql.DB) (kbSettings, error) {
@@ -183,54 +182,47 @@ func kbPutKV(db *sql.DB, key string, value any) error {
 	return err
 }
 
-// saveSettings validates and publishes one settings document under the
-// engine lock, persisting first so a crash cannot leave memory ahead of the
-// database. The model selection is owned by the dedicated model card and is
-// not part of the experiment card payload, so unpresented fields are merged
-// from the current document instead of being silently cleared.
+// saveSettings validates, persists and publishes one settings document inside
+// a single engine-lock critical section. Holding the lock across the version
+// check, DB write and memory publish means two requests carrying the same
+// version can never both succeed, and the in-memory document can never diverge
+// from the database. The DB write is a local SQLite statement with no network
+// or model call, so keeping the lock is cheap. The model selection is owned by
+// the dedicated model card and is merged from the current document instead of
+// being silently cleared.
 func (e *kbEngine) saveSettings(in kbSettings) (saved kbSettings, turningOn, turningOff bool, err error) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	current := e.settings
 	if in.Version != current.Version {
-		e.mu.Unlock()
 		return current, false, false, errKBSettingsConflict
 	}
 	next := in
 	next.Version = current.Version + 1
 	next.ProviderID = current.ProviderID
 	next.Model = current.Model
-	e.mu.Unlock()
-
 	if err = kbPutKV(e.sp.db, kbSettingsKey, next); err != nil {
 		return current, false, false, err
 	}
-
-	e.mu.Lock()
 	turningOn = next.Enabled && !e.settings.Enabled
 	turningOff = !next.Enabled && e.settings.Enabled
 	e.settings = next
-	saved = next
-	e.mu.Unlock()
-	return saved, turningOn, turningOff, nil
+	return next, turningOn, turningOff, nil
 }
 
-// saveRules validates and publishes one rules document under the engine lock.
+// saveRules validates, persists and publishes one rules document inside one
+// engine-lock critical section, so same-version concurrent saves cannot both
+// win.
 func (e *kbEngine) saveRules(next kbRules) (kbRules, error) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if next.Version != e.rules.Version {
-		current := e.rules
-		e.mu.Unlock()
-		return current, errKBRulesConflict
+		return e.rules, errKBRulesConflict
 	}
 	next.Version = e.rules.Version + 1
-	e.mu.Unlock()
-
 	if err := kbPutKV(e.sp.db, kbRulesKey, next); err != nil {
 		return kbRules{}, err
 	}
-
-	e.mu.Lock()
 	e.rules = next
-	e.mu.Unlock()
 	return next, nil
 }

@@ -2,23 +2,37 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 )
 
 // kbSearchHit is one sanitized search result handed to a browser or agent.
+// ID is always the real kb_objects.object_id (parsed from route JSON), so the
+// value can be fed straight back into `kb show`; DocID is the internal index
+// id and is exposed separately for debugging only.
 type kbSearchHit struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
 	Title     string `json:"title"`
 	Snippet   string `json:"snippet"`
 	Source    string `json:"source,omitempty"`
+	DocID     string `json:"doc_id,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
+}
+
+// kbDocRoute is the route payload embedded in every KB search document.
+type kbDocRoute struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Source string `json:"source"`
 }
 
 // kbSearch runs a full-text query against the KB index. Internal callers read
 // the kb kind; external callers are forced onto the sanitized kb_public kind,
 // so a word that only exists in private raw material can never match.
+// Per-message documents are deduplicated to their owning object so the caller
+// always receives IDs that resolve via `kb show`.
 func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, external bool) ([]kbSearchHit, error) {
 	if limit <= 0 || limit > kbSearchDefaultLimit {
 		limit = kbSearchDefaultLimit
@@ -35,43 +49,55 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 	if match == "" {
 		return []kbSearchHit{}, nil
 	}
-	// The optional object-kind filter is carried in the route JSON at index
-	// time and applies inside whichever index (internal or sanitized) the
-	// caller is allowed to reach.
-	sqlQ := `SELECT d.doc_id, d.kind, d.title, d.body, d.meta, d.ts
+	// Trashed objects are excluded by exact object id from route JSON; this
+	// avoids LIKE wildcard pitfalls for ids containing '_' or '%'.
+	sqlQ := `SELECT d.doc_id, d.kind, d.title, d.body, d.meta, d.ts, d.route_json
 		FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
 		WHERE search_fts MATCH ? AND d.kind = ?
-		AND NOT EXISTS (
-			SELECT 1 FROM kb_objects o WHERE o.status=?
-			AND (d.doc_id LIKE '%:' || o.object_id OR d.doc_id LIKE '%:' || o.object_id || ':m:%')
+		AND COALESCE(json_extract(d.route_json, '$.id'), '') NOT IN (
+			SELECT object_id FROM kb_objects WHERE status=?
 		)`
 	args := []any{match, wantKind, kbObjectTrashed}
 	if kind != "" {
 		sqlQ += ` AND json_extract(d.route_json, '$.kind') = ?`
 		args = append(args, kind)
 	}
-	sqlQ += ` ORDER BY (-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) DESC, d.ts DESC LIMIT ?`
-	args = append(args, limit)
+	sqlQ += ` ORDER BY (-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) DESC, d.ts DESC`
 	rows, err := sp.db.Query(sqlQ, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []kbSearchHit{}
+	seenObjects := map[string]bool{}
 	for rows.Next() {
-		var docID, docKind, title, body, meta string
+		var docID, docKind, title, body, meta, routeJSON string
 		var ts int64
-		if err := rows.Scan(&docID, &docKind, &title, &body, &meta, &ts); err != nil {
+		if err := rows.Scan(&docID, &docKind, &title, &body, &meta, &ts, &routeJSON); err != nil {
 			return nil, err
 		}
+		var route kbDocRoute
+		if err := json.Unmarshal([]byte(routeJSON), &route); err != nil || route.ID == "" {
+			// A doc without a resolvable object cannot satisfy show; skip it
+			// rather than returning an ID that 404s.
+			continue
+		}
+		if seenObjects[route.ID] {
+			continue // collapse per-message docs to one object-level hit
+		}
+		seenObjects[route.ID] = true
 		out = append(out, kbSearchHit{
-			ID:        strings.TrimPrefix(strings.TrimPrefix(docID, "kbpub:"), "kb:"),
-			Kind:      docKind,
+			ID:        route.ID,
+			Kind:      route.Kind,
 			Title:     title,
 			Snippet:   kbSnippet(body, q),
 			Source:    meta,
+			DocID:     docID,
 			UpdatedAt: ts,
 		})
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, rows.Err()
 }

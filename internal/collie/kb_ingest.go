@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log"
-	"slices"
 	"strings"
 	"time"
 )
@@ -27,6 +26,31 @@ const (
 	kbOutboxBackoff     = 30 * time.Second
 	// kbAggregateMaxBytes bounds the rebuilt per-conversation search body.
 	kbAggregateMaxBytes = 64 << 10
+)
+
+// Outbox lifecycle states. Only "stored" rows (and legacy "done" rows from
+// earlier builds) may feed aggregate indexes and materialized files: a row
+// the collection rules blocked ("skipped"), a dead letter ("failed") or a
+// retention-purged generation ("expired") can never leak into the archive.
+const (
+	kbOutboxPending = "pending"
+	kbOutboxStored  = "stored"
+	kbOutboxSkipped = "skipped"
+	kbOutboxFailed  = "failed"
+	kbOutboxExpired = "expired"
+	// kbOutboxLegacyDone is the terminal state written by earlier builds; it
+	// meant "archived", so rebuild queries treat it identically to stored.
+	kbOutboxLegacyDone = "done"
+)
+
+// kbProcessOutcome tells the drain how to settle one outbox row.
+type kbProcessOutcome int
+
+const (
+	kbOutcomeRetry kbProcessOutcome = iota
+	kbOutcomeStored
+	kbOutcomeSkipped
+	kbOutcomeFailed
 )
 
 // enqueue parks one normalized event. event_id is unique per external event,
@@ -64,7 +88,7 @@ func (in *kbIngest) drainDue(ctx context.Context, limit int) error {
 	}
 	now := time.Now().Unix()
 	rows, err := in.engine.sp.db.Query(`SELECT event_id,payload_json FROM kb_outbox
-		WHERE status='pending' AND next_at<=? ORDER BY created_at LIMIT ?`, now, limit)
+		WHERE status=? AND next_at<=? ORDER BY created_at LIMIT ?`, kbOutboxPending, now, limit)
 	if err != nil {
 		return err
 	}
@@ -86,21 +110,26 @@ func (in *kbIngest) drainDue(ctx context.Context, limit int) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		retry, err := in.process(item.id, item.payload)
-		if err != nil {
-			in.markAttempt(item.id, retry, err)
-			continue
+		outcome, err := in.process(item.id, item.payload)
+		switch outcome {
+		case kbOutcomeRetry:
+			in.markAttempt(item.id, true, err)
+		case kbOutcomeFailed:
+			in.markTerminal(item.id, kbOutboxFailed, err)
+		case kbOutcomeSkipped:
+			in.markTerminal(item.id, kbOutboxSkipped, nil)
+		case kbOutcomeStored:
+			in.markTerminal(item.id, kbOutboxStored, nil)
 		}
-		in.markDone(item.id)
 	}
 	return nil
 }
 
-func (in *kbIngest) process(eventID, payload string) (bool, error) {
+func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	var ev kbEvent
 	if err := json.Unmarshal([]byte(payload), &ev); err != nil {
 		// A corrupt payload can never become valid: terminal dead letter.
-		return false, nil
+		return kbOutcomeFailed, err
 	}
 	rules := in.currentRules()
 	sel := newKBSelection(rules)
@@ -109,7 +138,7 @@ func (in *kbIngest) process(eventID, payload string) (bool, error) {
 		decision = sel.EvaluateDoc(ev)
 	}
 	if !decision.Store {
-		return false, nil
+		return kbOutcomeSkipped, nil
 	}
 
 	lineHash := kbHash(ev.Source, ev.Ref, ev.MsgID, ev.Text)
@@ -118,10 +147,20 @@ func (in *kbIngest) process(eventID, payload string) (bool, error) {
 	seen, err := store.hasReceipt(ev.Source, ev.Ref, lineHash)
 	if err != nil {
 		// A transient database error must retry, never terminal-fail the row.
-		return true, err
+		return kbOutcomeRetry, err
 	}
+	rel := in.relPath(ev)
 	if seen {
-		return false, nil // replay keeps the pipeline idempotent
+		// Replay keeps the pipeline idempotent, but a previous attempt may have
+		// crashed between the DB commit and the file write. Reconcile the
+		// materialized file here instead of letting the receipt short-circuit
+		// the only rebuild path.
+		if !in.engine.store.exists(rel) {
+			if err := in.rebuildObjectFile(ev.Source, ev.Ref, rel); err != nil {
+				return kbOutcomeRetry, err
+			}
+		}
+		return kbOutcomeStored, nil
 	}
 
 	objectID := kbObjectIDFor(ev)
@@ -130,7 +169,6 @@ func (in *kbIngest) process(eventID, payload string) (bool, error) {
 	if ev.IsDoc {
 		kind = kbKindDoc
 	}
-	rel := in.relPath(ev)
 	obj := &kbObject{
 		ID: objectID, Kind: kind, Path: rel, Title: kbTitle(ev),
 		Status: kbObjectActive, LastSeenAt: now, UpdatedAt: now,
@@ -142,38 +180,45 @@ func (in *kbIngest) process(eventID, payload string) (bool, error) {
 	// without the idempotency record.
 	tx, err := in.engine.sp.db.Begin()
 	if err != nil {
-		return true, err
+		return kbOutcomeRetry, err
 	}
 	defer tx.Rollback()
 	if err := store.upsertFromIngestTx(tx, obj); err != nil {
-		return true, err
+		return kbOutcomeRetry, err
 	}
 	inserted, err := store.addReceiptTx(tx, kbReceipt{
 		Source: ev.Source, Ref: ev.Ref, ObjectID: objectID, Path: rel,
 		LineHash: lineHash, BodyHash: bodyHash, RuleSet: decision.Rule, TS: now,
 	})
 	if err != nil {
-		return true, err
+		return kbOutcomeRetry, err
 	}
 	if !inserted {
 		// A concurrent drain already archived this line; commit nothing.
-		return false, nil
+		return kbOutcomeStored, nil
 	}
 	if err := store.addProvenanceTx(tx, objectID, ev.Source, ev.Ref, ev.MsgID, now); err != nil {
-		return true, err
+		return kbOutcomeRetry, err
+	}
+	// Mark this outbox row stored inside the same transaction, before the
+	// aggregate rebuild: the row must already count as archived when the
+	// aggregate and file materializations read the stored set. A rollback
+	// leaves it pending, so the status can never lead the data.
+	if _, err := tx.Exec(`UPDATE kb_outbox SET status=?, next_at=0 WHERE event_id=?`, kbOutboxStored, eventID); err != nil {
+		return kbOutcomeRetry, err
 	}
 	if err := in.indexObjectTx(tx, obj, ev); err != nil {
-		return true, err
+		return kbOutcomeRetry, err
 	}
 	if err := tx.Commit(); err != nil {
-		return true, err
+		return kbOutcomeRetry, err
 	}
 
 	// The file tree is a derived, rebuildable materialization. A write
 	// failure is retryable: the database is already the source of truth and
 	// the next pass rebuilds the same content idempotently.
 	if err := in.rebuildObjectFile(ev.Source, ev.Ref, rel); err != nil {
-		return true, err
+		return kbOutcomeRetry, err
 	}
 
 	// Production scheduling for the deterministic compression lane: the job
@@ -183,7 +228,7 @@ func (in *kbIngest) process(eventID, payload string) (bool, error) {
 	if err := in.enqueueJob(kbLaneCompress, objectID, bodyHash); err != nil {
 		log.Printf("knowledge-base: enqueue compress job: %v", err)
 	}
-	return false, nil
+	return kbOutcomeStored, nil
 }
 
 // kbQuerier is the read side shared by *sql.DB and *sql.Tx.
@@ -215,14 +260,19 @@ func (in *kbIngest) indexObjectTx(tx *sql.Tx, obj *kbObject, ev kbEvent) error {
 	return upsertSearchDoc(tx, aggregate)
 }
 
-// aggregateDoc rebuilds the conversation-level search body from every outbox
-// payload for the source/ref pair, so the aggregate always covers the full
-// retained history rather than only the latest message. It reads through the
-// caller's querier: on the single-connection pool a second pool query inside
-// an open transaction would deadlock.
+// storedOutboxClause is the filter that limits rebuilds to lines that
+// actually passed the collection rules. Legacy "done" rows were written by
+// builds whose stored state used that label.
+const storedOutboxClause = `status IN ('` + kbOutboxStored + `','` + kbOutboxLegacyDone + `')`
+
+// aggregateDoc rebuilds the conversation-level search body from the archived
+// (stored) outbox payloads for the source/ref pair, so blocked, failed and
+// expired lines can never enter the index. It reads through the caller's
+// querier: on the single-connection pool a second pool query inside an open
+// transaction would deadlock.
 func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (searchDoc, error) {
 	rows, err := q.Query(`SELECT payload_json FROM kb_outbox
-		WHERE source=? AND ref=? ORDER BY created_at`, ev.Source, ev.Ref)
+		WHERE source=? AND ref=? AND `+storedOutboxClause+` ORDER BY created_at`, ev.Source, ev.Ref)
 	if err != nil {
 		return searchDoc{}, err
 	}
@@ -254,13 +304,13 @@ func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (search
 	}.withHash(), nil
 }
 
-// rebuildObjectFile materializes the authoritative messages.md for one
-// conversation from the outbox payloads. It is idempotent: the same payload
-// set always renders the same file, so retries after a crash cannot duplicate
-// lines.
+// rebuildObjectFile materializes the authoritative messages/materials file
+// for one conversation from the archived outbox payloads only. It is
+// idempotent: the same stored payload set always renders the same file, so
+// retries after a crash cannot duplicate lines or resurrect blocked text.
 func (in *kbIngest) rebuildObjectFile(source, ref, rel string) error {
 	rows, err := in.engine.sp.db.Query(`SELECT payload_json FROM kb_outbox
-		WHERE source=? AND ref=? ORDER BY created_at`, source, ref)
+		WHERE source=? AND ref=? AND `+storedOutboxClause+` ORDER BY created_at`, source, ref)
 	if err != nil {
 		return err
 	}
@@ -283,6 +333,36 @@ func (in *kbIngest) rebuildObjectFile(source, ref, rel string) error {
 	return in.engine.store.writeText(rel, b.String())
 }
 
+// reconcileMaterializedFiles is the nightly safety net for the file tree:
+// every object whose materialized file went missing is rebuilt from its
+// stored outbox rows.
+func (in *kbIngest) reconcileMaterializedFiles() error {
+	rows, err := in.engine.sp.db.Query(`SELECT DISTINCT source, ref, path FROM kb_receipts`)
+	if err != nil {
+		return err
+	}
+	type target struct{ source, ref, path string }
+	var due []target
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.source, &t.ref, &t.path); err != nil {
+			rows.Close()
+			return err
+		}
+		due = append(due, t)
+	}
+	rows.Close()
+	for _, t := range due {
+		if in.engine.store.exists(t.path) {
+			continue
+		}
+		if err := in.rebuildObjectFile(t.source, t.ref, t.path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (in *kbIngest) expireAt(decision kbDecision, now int64) int64 {
 	days := decision.Days
 	if days <= 0 {
@@ -294,15 +374,19 @@ func (in *kbIngest) expireAt(decision kbDecision, now int64) int64 {
 	return now + int64(days)*24*60*60
 }
 
-func (in *kbIngest) markDone(id string) {
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_outbox SET status='done', next_at=0 WHERE event_id=?`, id); err != nil {
-		log.Printf("knowledge-base: mark done: %v", err)
+// markTerminal settles a row into one of the terminal states without touching
+// its attempt counter.
+func (in *kbIngest) markTerminal(id, status string, cause error) {
+	if cause != nil {
+		log.Printf("knowledge-base: outbox %s -> %s: %v", id, status, cause)
+	}
+	if _, err := in.engine.sp.db.Exec(`UPDATE kb_outbox SET status=?, next_at=0 WHERE event_id=?`, status, id); err != nil {
+		log.Printf("knowledge-base: mark %s: %v", status, err)
 	}
 }
 
-// markAttempt either schedules a bounded backoff or moves the row to the
-// failed dead letter. retry=false means a terminal condition (corrupt payload
-// or exhausted attempts); transient errors keep the row pending.
+// markAttempt applies a bounded backoff; once the attempt cap is reached the
+// row becomes a failed dead letter.
 func (in *kbIngest) markAttempt(id string, retry bool, cause error) {
 	log.Printf("knowledge-base: ingest %s failed (retry=%v): %v", id, retry, cause)
 	var attempt int
@@ -311,7 +395,7 @@ func (in *kbIngest) markAttempt(id string, retry bool, cause error) {
 		return
 	}
 	if !retry || attempt+1 >= kbOutboxMaxAttempts {
-		if _, err := in.engine.sp.db.Exec(`UPDATE kb_outbox SET status='failed', attempt=attempt+1, next_at=0 WHERE event_id=?`, id); err != nil {
+		if _, err := in.engine.sp.db.Exec(`UPDATE kb_outbox SET status=?, attempt=attempt+1, next_at=0 WHERE event_id=?`, kbOutboxFailed, id); err != nil {
 			log.Printf("knowledge-base: dead-letter %s: %v", id, err)
 		}
 		return
@@ -364,39 +448,4 @@ func kbHash(parts ...string) string {
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
-}
-
-// kbEnqueueFromIngress maps a normalized extension event into the KB pipeline.
-// It is called only after the origin event has committed and its locks
-// released, and it never surfaces an error to the originating flow.
-func (sp *Super) kbEnqueueFromIngress(ev IngressEvent) {
-	if !sp.kbOn() {
-		return
-	}
-	kind := ev.ChatKind
-	if ev.BotDedicated || slices.Contains(ev.ChatTags, "bot") {
-		kind = "bot"
-	}
-	kbEv := kbEvent{
-		Source:    "ext:" + ev.Channel,
-		Ref:       ev.ConvID,
-		MsgID:     ev.MsgID,
-		Sender:    ev.SenderName,
-		Mine:      ev.FromYou,
-		Muted:     ev.ChatMuted,
-		Collapsed: ev.ChatFolded,
-		ChatKind:  kind,
-		Mentioned: ev.AtMe,
-		// MentionAll is only set by adapters that can distinguish an @all
-		// mention from a direct @-mention; conflating them would bypass the
-		// include_all collection rule. No current adapter carries that fact,
-		// so the safe default is false. NearMine likewise needs a sliding
-		// context window that no adapter produces yet; it stays false here and
-		// remains available to an adapter that computes the window.
-		MentionAll: false,
-		Text:       ev.Text,
-	}
-	if err := sp.kb.ingest.enqueue(kbEv); err != nil {
-		log.Printf("knowledge-base: enqueue: %v", err)
-	}
 }
