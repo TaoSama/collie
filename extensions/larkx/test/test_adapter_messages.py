@@ -5,7 +5,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from test_adapter import FakeClient, U, answer, at_rich, lark, protobuf_to_dict, richtext
+from test_adapter import FakeClient, U, answer, at_between, at_rich, lark, protobuf_to_dict, richtext
 from test_pending_messages import read_pending
 
 
@@ -121,6 +121,57 @@ class Mentions(unittest.TestCase):
             msg = f.normalize(self.msg(str(index), sender, rich))
             self.assertIs(msg.get("other_mention"), other)
             self.assertIs(msg.get("human_sender"), human)
+
+    def test_directed_mention_metadata(self):
+        f = self.feishu()
+        cases = [
+            ("mention-first", at_rich("u_me", "我", " /ai 问题"), "self", "@我"),
+            ("trigger-first", at_between("/ai   ", "u_me", "我", " 问题"), "self", "@我"),
+            ("other", at_between("/ai", "u_b", "乙", " 问题"), "other", "@乙"),
+            ("everyone", at_rich("all", "所有人", " /ai 问题"), "all", "@所有人"),
+        ]
+        for label, rich, target, token in cases:
+            with self.subTest(label):
+                m = f.normalize(self.msg(label, "u_a", rich))
+                span, = m["mentions"]
+                self.assertEqual(span["target"], target)
+                self.assertEqual(m["text"][span["start"]:span["end"]], token)
+
+        msg = self.msg("title", "u_a", at_rich("u_me", "我", " /ai 问题"))
+        msg["content_data"]["title"] = "周报"
+        m = f.normalize(msg)
+        span, = m["mentions"]
+        self.assertEqual(span["start"], len("**周报**\n"))
+        self.assertEqual(m["text"][span["start"]:span["end"]], "@我")
+
+    def test_directed_sender_is_checked_for_bot_coexistence(self):
+        f = self.feishu()
+        f.other_trigger_enabled = True
+        f.client = types.SimpleNamespace(api=lambda method, params: {"chatters": {"10": {"type": 1, "name": "甲"}}})
+        m = f.normalize(self.msg("directed", "10", at_rich("u_me", "我", " /ai 问题")))
+        self.assertIs(m.get("other_mention"), False)
+        self.assertIs(m.get("human_sender"), True)
+
+    def test_quick_reaction_yields_only_to_immediate_other_mention(self):
+        import time
+
+        f = self.feishu()
+        f.trigger, f.other_trigger_enabled = "/ai", True
+        reacted = []
+        f.mark_working = lambda message, got: reacted.append(message)
+        cases = [
+            ("immediate", at_between("/ai   ", "u_b", "乙", " 问题"), False),
+            ("touching", at_between("/ai", "u_b", "乙", " 问题"), False),
+            ("sentence", at_between("/ai 帮我回 ", "u_b", "乙", ""), True),
+            ("everyone", at_between("/ai ", "all", "所有人", " 问题"), True),
+        ]
+        for mid, rich, expected in cases:
+            f._quick(dict(self.msg(mid, "u_me", rich, chat_type=1), create_time=int(time.time())), None)
+            self.assertEqual(mid in reacted, expected, mid)
+        f.other_trigger_enabled = False
+        f._quick(dict(self.msg("legacy", "u_me", at_between("/ai ", "u_b", "乙", " 问题"), chat_type=1),
+                        create_time=int(time.time())), None)
+        self.assertIn("legacy", reacted)
 
     def test_group_quick_reaction_waits_in_coexistence(self):
         import time

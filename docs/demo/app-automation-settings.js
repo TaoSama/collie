@@ -474,7 +474,7 @@ collieApp.register(function* (shared) {
           (0, shared.drawAuto)(shared.autoData.settings);
         }
       } else if (f.id === "ext-settings-form") {
-        await (0, shared.api)("/api/ext/settings", { body: { trigger: f.trigger.value, footer: f.footer.value } });
+        await (0, shared.api)("/api/ext/settings", { body: { trigger: f.trigger.value, other_trigger_enabled: f.other_trigger_enabled.checked, other_trigger: f.other_trigger.value, footer: f.footer.value } });
         (0, shared.toast)("已保存");
         (0, shared.fetchAuto)("ext").catch(() => {});
       } else if (f.classList.contains("mem-edit")) {

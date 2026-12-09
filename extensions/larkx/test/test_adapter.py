@@ -131,6 +131,34 @@ class Build(unittest.TestCase):
         text = richtext.to_text(U.L, protobuf_to_dict(rt))
         self.assertEqual(text, "第一行 `c`\n> 引\n```\nx\n```\n> " + FOOTER)
 
+    def test_mention_spans_track_final_text(self):
+        rich = at_between("🙂 /ai   ", "u_me", "我", " 问题")
+        text, mentions = richtext.to_text_with_mentions(U.L, rich)
+        self.assertEqual(text, "🙂 /ai   @我 问题")
+        self.assertEqual(len(mentions), 1)
+        span = mentions[0]
+        self.assertEqual(text[span["start"]:span["end"]], "@我")
+        self.assertEqual(span["start"], len("🙂 /ai   "))
+
+        typed = "@我 手打 "
+        rich = at_between(typed, "u_me", "我", " /ai")
+        text, mentions = richtext.to_text_with_mentions(U.L, rich)
+        self.assertEqual(mentions[0]["start"], len(typed), "typed display text is not the structured mention")
+        self.assertEqual(text[mentions[0]["start"]:mentions[0]["end"]], "@我")
+        text, dropped = richtext.to_text_with_mentions(U.L, rich, drop_at="u_me")
+        self.assertEqual((text, dropped), (typed + " /ai", []))
+
+        rich = at_between("@我 前", "u_b", "乙", "\n\n\n后")
+        text, mentions = richtext.to_text_with_mentions(U.L, rich)
+        self.assertEqual(text, "@我 前@乙\n\n后")
+        self.assertEqual(text[mentions[0]["start"]:mentions[0]["end"]], "@乙")
+
+    def test_mention_after_trigger_only_at_immediate_position(self):
+        span = {"target": "other", "start": len("/ai   "), "end": len("/ai   @乙")}
+        self.assertTrue(richtext.mention_after_trigger("/ai   @乙 问题", [span], "/ai"))
+        self.assertFalse(richtext.mention_after_trigger("/ai 帮我回 @乙", [{"target": "other", "start": 8, "end": 10}], "/ai"))
+        self.assertFalse(richtext.mention_after_trigger("/ai   @所有人", [dict(span, target="all")], "/ai"))
+
     def test_docs_container_and_list(self):
         """Feishu's rich editor wraps posts in a DOCS (22) root element; it must not prepend [文档] or glue list items."""
         rt = U.L.entities.RichText()
@@ -396,6 +424,22 @@ def at_rich(uid, name, text):
     tx = rt.elements.dictionary["3"]
     tx.tag, tx.property = richtext.TAG_TEXT, E.TextProperty(content=text).SerializeToString()
     para.childIds.extend(["2", "3"])
+    rt.elementIds.append("1")
+    return protobuf_to_dict(rt)
+
+
+def at_between(prefix, uid, name, suffix):
+    """A real AT element between two plain-text elements."""
+    rt = U.L.entities.RichText()
+    para = rt.elements.dictionary["1"]
+    para.tag, para.property = richtext.TAG_P, E.ParagraphProperty().SerializeToString()
+    before = rt.elements.dictionary["2"]
+    before.tag, before.property = richtext.TAG_TEXT, E.TextProperty(content=prefix).SerializeToString()
+    at = rt.elements.dictionary["3"]
+    at.tag, at.property = richtext.TAG_AT, E.AtProperty(userId=uid, content="@" + name).SerializeToString()
+    after = rt.elements.dictionary["4"]
+    after.tag, after.property = richtext.TAG_TEXT, E.TextProperty(content=suffix).SerializeToString()
+    para.childIds.extend(["2", "3", "4"])
     rt.elementIds.append("1")
     return protobuf_to_dict(rt)
 

@@ -44,6 +44,7 @@ type incomingMsg struct {
 	Avatar                    string   // the chat's picture ("" not known)
 	Owner                     bool     // sent by the person the bot is bound to
 	Mention                   bool     // you @-mentioned yourself: a request like the trigger word
+	Mentions                  []extproto.MessageMention
 	BindingEpoch              uint64
 	Addressed                 bool
 	OtherMention, HumanSender *bool
@@ -172,7 +173,7 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 		at = time.Now()
 	}
 	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, ID: m.ID, Sender: m.Sender,
-		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Topic: m.Thread, Text: m.Text, Quote: m.Quote, At: at, Live: true, Updated: m.Updated,
+		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, Text: m.Text, Quote: m.Quote, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
 	if r.man.ID == larkBotID && h.acceptLarkBotPersonalChallenge(in) {
@@ -327,9 +328,7 @@ func endsInFooter(text, footer string) bool {
 }
 
 func (h *extHost) trigger() string {
-	h.sp.mu.Lock()
-	defer h.sp.mu.Unlock()
-	return triggerWord(h.sp.st.Settings.ExtTrigger)
+	return triggerWord(h.triggerSettings().ExtTrigger)
 }
 
 func triggerWord(s string) string {
@@ -362,7 +361,7 @@ func afterTrigger(text, word string) (string, bool) {
 	rest := s[len(word):]
 	if rest != "" {
 		r := []rune(rest)[0]
-		if !unicode.IsSpace(r) && r != ':' && r != '：' {
+		if !isTriggerSeparator(r) {
 			return "", false
 		}
 	}

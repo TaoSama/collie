@@ -297,7 +297,9 @@ class FeishuConversations:
         # Only what Collie will take: not ignored by 来源策略, not this adapter's own post, not history.
         if self.ignored or echo or not at or time.time() - at > REQUEST_FRESH:
             return
-        text, mention = self._written(self.me, msg.get("content_data") or {})
+        text, mention, mentions = self._written_details(self.me, msg.get("content_data") or {})
+        if self.other_trigger_enabled and richtext.mention_after_trigger(text, mentions, self.trigger):
+            return
         if mention or is_request(text, self.trigger):
             self.mark_working(str(msg["msg_id"]), got)
 
@@ -377,12 +379,26 @@ class FeishuConversations:
 
     def _written(self, sender, data):
         """A text or post message's text as Collie gets it, and whether it @-mentions you as a request (the @ then taken out)."""
+        text, mention, _ = self._written_details(sender, data)
+        return text, mention
+
+    def _written_details(self, sender, data):
         rich = data.get("richText") or {}
         mention = self._self_mention(sender, rich)
-        text = richtext.to_text(self.U.L, rich, drop_at=self.me if mention else "", emojis=self.emojis).strip() or data.get("text", "")
-        if data.get("title"):
-            text = "**%s**\n%s" % (data["title"], text)
-        return text, mention
+        text, spans = richtext.to_text_with_mentions(self.U.L, rich, drop_at=self.me if mention else "", emojis=self.emojis)
+        text = text.strip() or data.get("text", "")
+        prefix = "**%s**\n" % data["title"] if data.get("title") else ""
+        if prefix:
+            text = prefix + text
+            for span in spans:
+                span["start"] += len(prefix)
+                span["end"] += len(prefix)
+        mentions = []
+        for span in spans:
+            uid = span.pop("user_id")
+            target = "all" if uid == AT_ALL else ("self" if uid == self.me else "other")
+            mentions.append({**span, "target": target})
+        return text, mention, mentions
 
     def _at_me(self, data):
         """Someone @-mentions you, or everyone."""

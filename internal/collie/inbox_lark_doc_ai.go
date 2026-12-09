@@ -234,7 +234,9 @@ type docCandidate struct {
 
 func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, error) {
 	_, account, _ := strings.Cut(c.Doc.Account, ":")
-	word, footer := h.trigger(), h.footer()
+	set := h.triggerSettings()
+	word, other := set.triggerWords()
+	footer := h.footer()
 	sends, err := h.store.recentOuts(c.ID, time.Now().Add(-outboxKeep))
 	if err != nil {
 		return nil, err
@@ -249,18 +251,37 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 			if (!owner && !c.Anyone) || reply.At <= cutoff.Unix() || docAIEcho(comment.ID, reply, sends, footer) {
 				continue
 			}
+			mentions := docReplyMentions(reply)
 			request, triggered := afterTrigger(reply.Text, word)
-			if !triggered {
-				request = strings.TrimSpace(reply.Text)
-				if !c.DocAIAll || request == "" {
+			switch {
+			case c.DocAIAll:
+				// Explicit full-document mode remains the highest-priority rule.
+				if !triggered {
+					request = strings.TrimSpace(reply.Text)
+					if request == "" {
+						continue
+					}
+				}
+			case set.ExtOtherTriggerEnabled && !owner:
+				request, triggered = directedMentionRequest(reply.Text, mentions, word, other)
+				if !triggered {
 					continue
 				}
+			case set.ExtOtherTriggerEnabled && owner:
+				if !triggered {
+					continue
+				}
+				if mentionAfterTrigger(reply.Text, mentions, word, mentionTargetOther) {
+					continue
+				}
+			case !triggered:
+				continue
 			}
 			var alias string
 			if triggered && c.Handler == handlerAgent && (owner || c.AllowDangerous && reply.AuthorID != "") {
-				in := incomingMsg{Chat: c.Chat, ChatKind: "doc", Text: reply.Text, Owner: owner}
+				in := incomingMsg{Chat: c.Chat, ChatKind: "doc", Text: reply.Text, Owner: owner, Mentions: mentions}
 				var aliasWord, rest string
-				alias, aliasWord, rest = h.resolveConvAlias(h.manifest(larkxID), in)
+				alias, aliasWord, rest = h.resolveConvAliasRequest(h.manifest(larkxID), in, request, triggered)
 				if first, _ := splitFirstWord(request); alias != "" && first == aliasWord {
 					request = rest
 				}

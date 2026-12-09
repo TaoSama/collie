@@ -248,11 +248,47 @@ def at_users(L, rich, *, complete=False):
 
 
 def to_text(L, rich, drop_at="", emojis=None):
-    """A received rich text (as protobuf_to_dict gives it) as Markdown-ish text: quotes keep >, code keeps ```.
-    drop_at: an @ of this user id is left out."""
+    """A received rich text as Markdown-ish text, without position metadata."""
+    return to_text_with_mentions(L, rich, drop_at=drop_at, emojis=emojis)[0]
+
+
+def _slice_parts(parts, start, end):
+    out, pos = [], 0
+    for text, mark in parts:
+        following = pos + len(text)
+        left, right = max(start, pos), min(end, following)
+        if left < right:
+            out.append((text[left - pos:right - pos], mark))
+        pos = following
+    return out
+
+
+def _rstrip_parts(parts, chars):
+    text = "".join(part[0] for part in parts)
+    return _slice_parts(parts, 0, len(text.rstrip(chars)))
+
+
+def _split_parts(parts, separator):
+    out = [[]]
+    for text, mark in parts:
+        for index, piece in enumerate(text.split(separator)):
+            if index:
+                out.append([])
+            if piece:
+                out[-1].append((piece, mark))
+    return out
+
+
+def to_text_with_mentions(L, rich, drop_at="", emojis=None):
+    """Render rich text and locate real AT elements in the final text.
+
+    Offsets are Python string indexes, hence Unicode code points. A dropped AT
+    is absent from both outputs; a plain-text fallback has no reliable spans.
+    """
     E = L.entities.RichTextElement
     els = (rich.get("elements") or {}).get("dictionary") or {}
     emoji_map = None
+    at_ids = {}
 
     def emoji_label(key):
         nonlocal emoji_map
@@ -269,45 +305,92 @@ def to_text(L, rich, drop_at="", emojis=None):
             pass
         return p
 
+    def plain(text, mark=""):
+        return [(text, mark)] if text else []
+
     def walk(eid, depth=0):
         el = els.get(eid)
         if el is None or depth > 40:
-            return ""
-        kids = "".join(walk(k, depth + 1) for k in el.get("childIds") or [])
+            return []
+        kids = []
+        for kid in el.get("childIds") or []:
+            kids.extend(walk(kid, depth + 1))
         t = el.get("tag", TAG_TEXT)
         if t in (TAG_TEXT, TAG_B, TAG_I, TAG_U, TAG_LINK):
-            return prop(E.TextProperty, el).content + kids
+            return plain(prop(E.TextProperty, el).content) + kids
         if t == TAG_A:
             a = prop(E.AnchorProperty, el)
             shown = a.textContent or a.content or a.href
-            return shown if not a.href or shown == a.href else "[%s](%s)" % (shown, a.href)
+            return plain(shown if not a.href or shown == a.href else "[%s](%s)" % (shown, a.href))
         if t == TAG_AT:
             at = prop(E.AtProperty, el)
             if drop_at and at.userId == drop_at:
-                return ""  # the @ that made it a request
-            return at.content or "@"
+                return []  # the @ that made it a request
+            if at.userId:
+                at_ids[eid] = at.userId
+            return plain(at.content or "@", eid)
         if t == TAG_EMOTION:
             label = emoji_label(prop(E.EmotionProperty, el).key)
-            return ("[%s]" % label if label else PLACEHOLDERS[TAG_EMOTION]) + kids
+            return plain("[%s]" % label if label else PLACEHOLDERS[TAG_EMOTION]) + kids
         if t == TAG_P:
-            return kids + "\n"
+            return kids + plain("\n")
         if t == TAG_LI:
-            return "- " + kids.rstrip("\n") + "\n"
+            return plain("- ") + _rstrip_parts(kids, "\n") + plain("\n")
         if t == TAG_QUOTE:
-            return "".join("> " + line + "\n" for line in kids.rstrip("\n").split("\n"))
+            quoted = []
+            for line in _split_parts(_rstrip_parts(kids, "\n"), "\n"):
+                quoted.extend(plain("> ") + line + plain("\n"))
+            return quoted
         if t == TAG_CODE:
-            return "`%s`" % kids
+            return plain("`") + kids + plain("`")
         if t == TAG_CODE_BLOCK_V2:
             cb = prop(E.CodeBlockV2Property, el)
             lines = ["".join(c.content for c in line.contents) for line in cb.contents]
-            return "```\n" + "\n".join(lines) + "\n```\n"
+            return plain("```\n" + "\n".join(lines) + "\n```\n")
         if t == TAG_CODE_BLOCK:
-            return "```\n" + prop(E.CodeBlockProperty, el).content + "\n```\n"
-        return PLACEHOLDERS.get(t, "") + kids
+            return plain("```\n" + prop(E.CodeBlockProperty, el).content + "\n```\n")
+        return plain(PLACEHOLDERS.get(t, "")) + kids
 
     roots = rich.get("elementIds")
     if not roots:
         kids = {k for el in els.values() for k in el.get("childIds") or []}
         roots = [k for k in els if k not in kids]
-    text = "".join(walk(e) for e in roots)
-    return re.sub(r"\n{3,}", "\n\n", text).strip() or (rich.get("innerText") or "").strip()
+    parts = []
+    for root in roots:
+        parts.extend(walk(root))
+    full = "".join(part[0] for part in parts)
+    collapsed, last = [], 0
+    for match in re.finditer(r"\n{3,}", full):
+        collapsed.extend(_slice_parts(parts, last, match.start()))
+        collapsed.extend(plain("\n\n"))
+        last = match.end()
+    collapsed.extend(_slice_parts(parts, last, len(full)))
+    text = "".join(part[0] for part in collapsed)
+    left, right = len(text) - len(text.lstrip()), len(text.rstrip())
+    parts = _slice_parts(collapsed, left, right)
+    text = "".join(part[0] for part in parts)
+    if not text:
+        return (rich.get("innerText") or "").strip(), []
+    spans, pos = {}, 0
+    for piece, mark in parts:
+        if mark in at_ids:
+            span = spans.setdefault(mark, {"user_id": at_ids[mark], "start": pos, "end": pos})
+            span["start"], span["end"] = min(span["start"], pos), pos + len(piece)
+        pos += len(piece)
+    mentions = sorted(spans.values(), key=lambda span: span["start"])
+    return text, mentions
+
+
+def mention_after_trigger(text, mentions, word, target="other"):
+    """A real target mention immediately follows the trigger and separators."""
+    if not word:
+        return False
+    for mention in mentions or []:
+        start = mention.get("start", -1)
+        if mention.get("target") != target or not 0 <= start <= len(text):
+            continue
+        before = text[:start].lstrip()
+        if before[:len(word)].lower() == word.lower() and all(
+                ch.isspace() or ch in ":：" for ch in before[len(word):]):
+            return True
+    return False

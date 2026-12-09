@@ -264,7 +264,11 @@ type Settings struct {
 	// an open conversation to its agent ("" for /ai), and the line under
 	// every answer sent back ("" for the default template).
 	ExtTrigger string `json:"ext_trigger,omitempty"`
-	ExtFooter  string `json:"ext_footer,omitempty"`
+	// ExtOtherTriggerEnabled limits other people's requests to directed
+	// mentions and their own trigger word ("" for /aiq).
+	ExtOtherTriggerEnabled bool   `json:"ext_other_trigger_enabled,omitempty"`
+	ExtOtherTrigger        string `json:"ext_other_trigger,omitempty"`
+	ExtFooter              string `json:"ext_footer,omitempty"`
 	// MaxWorkersPerNode overrides the default per-node concurrency cap (0 = node CPU cores).
 	MaxWorkersPerNode int `json:"max_workers_per_node,omitempty"`
 	// MachineMaxWorkers overrides the concurrency cap for specific machine IDs ("hub" or node ID).
