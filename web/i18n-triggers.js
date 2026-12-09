@@ -102,6 +102,8 @@
     "mt.step1Title": ["规则名称与作用会话范围", "Rule Name & Conversation Scope"],
     "mt.step1Hint": ["未选中的群与会话零扫描、零调用", "Unselected chats are never scanned"],
     "mt.defaultExcludeHint": ["默认跳过机器人会话与免打扰会话", "Bot chats and muted chats are skipped by default"],
+    "mt.includeBotLabel": ["包含机器人会话", "Include bot chats"],
+    "mt.includeMutedLabel": ["包含免打扰会话", "Include muted chats"],
     "mt.ruleNameLabel": ["规则名称", "Rule name"],
     "mt.ruleNamePh": ["例如：群聊咨询过滤", "e.g. Group Inquiry Filter"],
     "mt.groupsPickHint": ["选择监听的群聊（仅选中的群进入判别）：", "Select groups to watch (only selected groups are scanned):"],

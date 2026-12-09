@@ -452,8 +452,10 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
   assert.ok(!html.includes("免打扰群"), "muted group must be excluded by default");
   assert.ok(!html.includes("机器人群"), "bot chat must be excluded by default");
   assert.ok(html.includes("默认跳过机器人会话与免打扰会话"));
+  assert.ok(html.includes('data-mt-opt="include_bot">'), "include_bot checkbox must render unchecked by default");
+  assert.ok(html.includes('data-mt-opt="include_muted">'), "include_muted checkbox must render unchecked by default");
 
-  // Explicit opt-in flags round-trip and re-expose muted/bot groups.
+  // Explicit opt-in flags round-trip, echo checked checkboxes, and re-expose muted/bot groups.
   const optInDraft = collieMsgTriggers.ruleToDraft({
     id: "w_opt",
     name: "显式包含",
@@ -466,6 +468,99 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
   const optPayload = collieMsgTriggers.draftToPayload(optInDraft, "larkx");
   assert.equal(optPayload.filter.include_bot, true);
   assert.equal(optPayload.filter.include_muted, true);
+  const optHtml = collieMsgTriggers.renderRulesCard({
+    rules: [],
+    stats: {},
+    providers: [],
+    smEnabled: true,
+    feishuNoWrites: false,
+    groups,
+    draft: optInDraft,
+  });
+  assert.ok(optHtml.includes('data-mt-opt="include_bot" checked>'), "include_bot checkbox must echo checked");
+  assert.ok(optHtml.includes('data-mt-opt="include_muted" checked>'), "include_muted checkbox must echo checked");
+  assert.ok(optHtml.includes("免打扰群"), "muted group must appear when include_muted is checked");
+  assert.ok(optHtml.includes("机器人群"), "bot chat must appear when include_bot is checked");
+});
+
+test("include_bot and include_muted checkboxes toggle, persist on save, and echo back via controller", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const savedBodies = [];
+  let persistedRule = {
+    id: "w_1",
+    name: "群规则",
+    enabled: true,
+    filter: { channel: "larkx", scopes: ["group"], chats: ["g_ok"] },
+    semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "f", llm_prompt: "l", reply_mode: "approval" },
+  };
+  const deps = {
+    api(url, opts) {
+      if (url.startsWith("/api/super/watches?")) {
+        return Promise.resolve({ watches: [persistedRule], stats: {}, total_stats: { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 } });
+      }
+      if (url === "/api/ext/small-model/providers") {
+        return Promise.resolve({ enabled: true, providers: [{ id: "sm_1", name: "P", protocol: "openai_chat", models: ["m1"], default_model: "m1", has_api_key: true }] });
+      }
+      if (url === "/api/super/watches/w_1" && opts?.body) {
+        savedBodies.push(opts.body);
+        persistedRule = { ...persistedRule, filter: { ...opts.body.filter }, semantic: { ...opts.body.semantic } };
+        return Promise.resolve({ watch: persistedRule });
+      }
+      return Promise.resolve({ hits: [] });
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+
+  const listeners = {};
+  const host = {
+    isConnected: true,
+    innerHTML: "",
+    addEventListener(type, fn) { listeners[type] = fn; },
+    querySelector: () => null,
+  };
+  const groups = [
+    { id: "g_ok", name: "正常群", muted: false, bot: false },
+    { id: "g_muted", name: "免打扰群", muted: true, bot: false },
+    { id: "g_bot", name: "机器人群", muted: false, bot: true },
+  ];
+
+  const ctrl = collieMsgTriggers.createController(deps);
+  ctrl.bind(host, { noWrites: false, groups }, { skipFetch: true });
+  await ctrl.refresh();
+
+  // Default: both unchecked, muted & bot hidden.
+  assert.equal(ctrl.state.draft.include_bot, false);
+  assert.equal(ctrl.state.draft.include_muted, false);
+  assert.ok(!host.innerHTML.includes("免打扰群"));
+  assert.ok(!host.innerHTML.includes("机器人群"));
+
+  // Check both checkboxes via change events -> exposes muted & bot groups and marks draftDirty.
+  listeners.change({ target: { closest: (s) => (s === "[data-mt-opt]" ? { dataset: { mtOpt: "include_bot" }, checked: true } : null) } });
+  listeners.change({ target: { closest: (s) => (s === "[data-mt-opt]" ? { dataset: { mtOpt: "include_muted" }, checked: true } : null) } });
+  assert.equal(ctrl.state.draft.include_bot, true);
+  assert.equal(ctrl.state.draft.include_muted, true);
+  assert.equal(ctrl.state.draftDirty, true);
+  assert.ok(host.innerHTML.includes("免打扰群"));
+  assert.ok(host.innerHTML.includes("机器人群"));
+
+  // Save -> payload carries include_bot & include_muted, and post-save refresh echoes both checked.
+  const saveBtn = { hasAttribute: (a) => a === "data-mt-save", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
+  assert.equal(savedBodies.length, 1);
+  assert.equal(savedBodies[0].filter.include_bot, true);
+  assert.equal(savedBodies[0].filter.include_muted, true);
+  assert.ok(host.innerHTML.includes('data-mt-opt="include_bot" checked>'));
+  assert.ok(host.innerHTML.includes('data-mt-opt="include_muted" checked>'));
+});
+
+test("multi-select popover uses --shadow-pop design token instead of hardcoded shadow", () => {
+  const css = readWeb("app-msg-triggers.css");
+  const popBlock = css.match(/\.mt-msel-pop\s*\{[^}]*\}/);
+  assert.ok(popBlock, "expected .mt-msel-pop rule");
+  assert.ok(popBlock[0].includes("box-shadow: var(--shadow-pop)"), "expected .mt-msel-pop to use var(--shadow-pop)");
 });
 
 test("msg triggers controller avoids redundant redraws on unchanged context and same-rule log filter", async () => {
