@@ -146,8 +146,8 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   overflow-x: hidden; overscroll-behavior: contain; animation: none;
 }
 .task-panel[data-pinned] .tp-h { gap: 5px; padding-inline: 12px 4px; }
-.task-panel[data-pinned] .tp-tabs { padding-inline: 12px; }
-.task-panel[data-pinned] .tp-tabs .seg button { padding-inline: 9px; }
+.task-panel[data-pinned] .tp-tabs { padding-inline: 10px; }
+.task-panel[data-pinned] .tp-tabs .seg button { padding-inline: 5px; }
 .task-panel[data-pinned] .tp-tally { order: 1; flex-basis: 100%; justify-content: flex-start; margin-inline: 0; padding: 1px 4px 4px; }
 .task-panel[data-pinned] .tp-controls { margin-inline-start: auto; }
 .task-panel[data-pinned] .btn.tp-pin { padding-inline: 6px; }
