@@ -13,7 +13,8 @@
 .tp-tally > span + span::before { content: "·"; margin-inline-end: 7px; color: var(--t-meta); }
 .tp-tally .wait { color: var(--attn); font-weight: var(--fw-medium); }
 .tp-tabs { padding: 3px 16px; }
-.tp-tabs .seg { background: var(--bg-2); }
+.tp-tabs .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; background: var(--bg-2); }
+.tp-tabs .seg::-webkit-scrollbar { display: none; }
 .tp-workbench { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 16px; min-height: 40px; color: var(--t-secondary); font-size: var(--fs-meta); font-weight: var(--fw-medium); text-decoration: none; }
 .tp-workbench:hover { color: var(--fg); background: var(--bg-2); }
 .tp-workbench > svg { width: 13px; height: 13px; flex: none; color: var(--t-icon); }
@@ -145,6 +146,8 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   overflow-x: hidden; overscroll-behavior: contain; animation: none;
 }
 .task-panel[data-pinned] .tp-h { gap: 5px; padding-inline: 12px 4px; }
+.task-panel[data-pinned] .tp-tabs { padding-inline: 12px; }
+.task-panel[data-pinned] .tp-tabs .seg button { padding-inline: 9px; }
 .task-panel[data-pinned] .tp-tally { order: 1; flex-basis: 100%; justify-content: flex-start; margin-inline: 0; padding: 1px 4px 4px; }
 .task-panel[data-pinned] .tp-controls { margin-inline-start: auto; }
 .task-panel[data-pinned] .btn.tp-pin { padding-inline: 6px; }

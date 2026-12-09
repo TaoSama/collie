@@ -101,8 +101,9 @@
 .pt-row-all { padding-bottom: 6px; margin-bottom: 4px; border-bottom: var(--bw) solid var(--line); }
 .pt-row-check { color: var(--fg); display: inline-flex; align-items: center; flex: none; }
 .pt-row-check .ico { width: 15px; height: 15px; }
-.ptx-bar .mono, .ptg .mono, #run-view .mono { font-family: var(--mono); font-size: .92em; }
+.ptx-bar .mono, .ptg .mono, .ptt .mono, #run-view .mono { font-family: var(--mono); font-size: .92em; }
 .ptx-bar .spacer { flex: 1; }
+.ptt { padding: 4px 8px 6px; }
 
 /* The task panel's 目标 tab: an objective a group, its key results with rings. */
 .ptg { padding: 2px 0 6px; }

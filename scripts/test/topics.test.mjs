@@ -13,15 +13,20 @@ const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchPa
 for (const file of ["icons.js", "tasks.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
 const { collieTasks: tasks, collieTopics: T } = ctx.window;
 
-test("task tabs: 目标 always comes before 进行中 and 今日完成 (no off-state fallback)", () => {
-  const html = tasks.tabsHTML("active", 6, 2, { count: 9, html: "" });
+test("task tabs: order is 目标 → 话题 → 进行中 → 今日完成, with graceful fallback when topics disabled", () => {
+  const html = tasks.tabsHTML("topics", 6, 2, { count: 9, html: "" }, { count: 3, html: "" });
   const labels = [...html.matchAll(/data-task-tab="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(labels, [["goals", "目标 9"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
-  assert.match(html, /id="tp-tab-active"[^>]*aria-selected="true"/);
+  assert.deepEqual(labels, [["goals", "目标 9"], ["topics", "话题 3"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
+  assert.match(html, /id="tp-tab-topics"[^>]*aria-selected="true"/);
   assert.match(html, /id="tp-tab-goals"[^>]*aria-selected="false"/);
+  assert.match(html, /id="tp-tab-active"[^>]*aria-selected="false"/);
   const noCount = tasks.tabsHTML("active", 6, 2);
   const noCountLabels = [...noCount.matchAll(/data-task-tab="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(noCountLabels, [["goals", "目标"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
+  assert.deepEqual(noCountLabels, [["goals", "目标"], ["topics", "话题"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
+  const disabled = tasks.tabsHTML("topics", 6, 2, { count: 9, html: "" }, null);
+  const disabledLabels = [...disabled.matchAll(/data-task-tab="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(disabledLabels, [["goals", "目标 9"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
+  assert.match(disabled, /id="tp-tab-active"[^>]*aria-selected="true"/);
   assert.doesNotMatch(readWeb("app-task-panel.js"), /!goals\s*&&\s*taskTab\s*===\s*"goals"/);
 });
 
@@ -91,6 +96,13 @@ test("topic chips show color dots and no permanent 全部 pill; the expanded lis
   assert.match(open, /ptx-bar-note[^>]*><span class="ptx-bar-note-main"><span class="pt-dot"/);
   assert.match(open, /ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="任务浮层">在面板里读<\/button><\/span>/);
   assert.doesNotMatch(open, /看全部/);
+
+  const tabHtml = T.topicsTabHTML(topics, { filter: "任务浮层" }, esc);
+  assert.match(tabHtml, /^<div class="ptt">/);
+  assert.match(tabHtml, /pt-row-all[\s\S]*全部对话[\s\S]*进行中<\/span><small>2<\/small>[\s\S]*1 等你[\s\S]*1 在做[\s\S]*已完成/);
+  assert.match(tabHtml, /class="pt-row is-active" data-ptx-filter="任务浮层"/);
+  assert.match(tabHtml, /class="pt-row" data-pt-open="方向评审"/);
+  assert.match(T.topicsTabHTML(new Map(), {}, esc), /tp-empty[^>]*>还没有话题/);
 });
 
 function settingsFixture() {

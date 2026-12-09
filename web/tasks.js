@@ -134,15 +134,19 @@
   }
 
   // goals: the 目标 tab's count, always shown first.
-  function tabsHTML(tab, activeCount, doneCount, goals) {
+  // topics: the 话题 tab's count between 目标 and 进行中; pass null/false to omit when disabled.
+  function tabsHTML(tab, activeCount, doneCount, goals, topics) {
+    const showTopics = topics !== false && topics !== null;
+    const selectedTab = tab === "topics" && !showTopics ? "active" : tab;
     const tabs = [
       ["goals", tx("task.tabGoals", "目标"), goals?.count ?? null],
+      ...(showTopics ? [["topics", tx("task.tabTopics", "话题"), topics?.count ?? null]] : []),
       ["active", tx("task.tabActive", "进行中"), activeCount],
       ["done", tx("task.tabDone", "今日完成"), doneCount],
     ];
     return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="${tx("task.tabsAria", "任务视图")}">
       ${tabs.map(([key, label, count]) => {
-        const selected = tab === key;
+        const selected = selectedTab === key;
         return `<button type="button" id="tp-tab-${key}" data-task-tab="${key}" role="tab" aria-controls="tp-content" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"${selected ? ' class="on"' : ""}>${label}${count == null ? "" : " " + count}</button>`;
       }).join("")}
     </div></div>`;

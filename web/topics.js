@@ -316,14 +316,9 @@
   // The bar above the composer: a chip per active topic (click selected again
   // to clear), the color toggle, and the full list folded under 话题 N.
   const icon = (name) => window.collieIcons.svg(name);
-  function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null, nowMs = null }, esc) {
-    const chips = activeTopics(topics, filter), act = activeTopics(topics), hist = doneTopics(topics);
-    const chip = (t) => {
-      const on = filter === t.name;
-      const xMark = on ? `<span class="ptx-chip-x" aria-hidden="true">${icon("x")}</span>` : "";
-      const aria = on ? tx("topic.chipClear", "{name}，再次点击返回全部", { name: t.name }) : t.name;
-      return `<button type="button" class="ptx-chip${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span class="pt-dot" aria-hidden="true"></span><span>${esc(t.name)}</span>${xMark}</span></button>`;
-    };
+  function topicListHTML(topics, { filter = "", formatTime = null, nowMs = null } = {}, esc) {
+    const act = activeTopics(topics), hist = doneTopics(topics);
+    if (!act.length && !hist.length) return "";
     const fmtTime = typeof formatTime === "function" ? formatTime : defaultDoneTime;
     const statusPill = (t) => {
       if (t.state === "pending") {
@@ -361,10 +356,27 @@
     if (workCount) tallyParts.push(`<span>${workCount} ${esc(tx("task.st.work", "在做"))}</span>`);
     const activeTally = tallyParts.length ? `<span class="ptx-bar-tally">${tallyParts.join("")}</span>` : "";
     const sec = (label, list, tally = "") => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh"><span>${esc(label)}</span><small>${list.length}</small>${tally}</div>${list.map(row).join("")}</div>` : "";
+    const allTop = filter ? `<div class="pt-row-all"><button type="button" class="pt-row" data-ptx-filter=""><span class="pt-row-main"><span class="pt-row-title">${esc(tx("topic.allChats", "全部对话"))}</span><span class="pt-row-sub">${esc(tx("topic.allChatsSub", "显示主聊天里的全部消息与话题色卡"))}</span></span><span class="pt-cue">${esc(tx("topic.backToAll", "返回全量"))}</span></button></div>` : "";
+    return `${allTop}${sec(tx("task.tabActive", "进行中"), act, activeTally)}${sec(STATE_LABEL.done, hist)}`;
+  }
+  function topicsTabHTML(topics, opts, esc) {
+    const body = topicListHTML(topics, opts, esc);
+    if (!body) {
+      return `<div class="tp-empty">${esc(tx("topic.listEmpty", "还没有话题"))}<span>${esc(tx("topic.listEmptySub", "和 Collie 聊起的事情会按话题整理在这里。"))}</span></div>`;
+    }
+    return `<div class="ptt">${body}</div>`;
+  }
+  function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null, nowMs = null }, esc) {
+    const chips = activeTopics(topics, filter);
+    const chip = (t) => {
+      const on = filter === t.name;
+      const xMark = on ? `<span class="ptx-chip-x" aria-hidden="true">${icon("x")}</span>` : "";
+      const aria = on ? tx("topic.chipClear", "{name}，再次点击返回全部", { name: t.name }) : t.name;
+      return `<button type="button" class="ptx-chip${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span class="pt-dot" aria-hidden="true"></span><span>${esc(t.name)}</span>${xMark}</span></button>`;
+    };
     const t = filter && topics.get(filter);
     const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button></span></div>` : "";
-    const allTop = filter ? `<div class="pt-row-all"><button type="button" class="pt-row" data-ptx-filter=""><span class="pt-row-main"><span class="pt-row-title">${esc(tx("topic.allChats", "全部对话"))}</span><span class="pt-row-sub">${esc(tx("topic.allChatsSub", "显示主聊天里的全部消息与话题色卡"))}</span></span><span class="pt-cue">${esc(tx("topic.backToAll", "返回全量"))}</span></button></div>` : "";
-    const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${allTop}${sec(tx("task.tabActive", "进行中"), act, activeTally)}${sec(STATE_LABEL.done, hist)}</div>` : "";
+    const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${topicListHTML(topics, { filter, formatTime, nowMs }, esc)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
     const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));
     return `${panel}${note}<div class="ptx-bar-row${filter ? " has-filter" : ""}"><div class="ptx-chips">${chips.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "droplet" : "droplet-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
@@ -412,5 +424,5 @@
     return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;
   }
 
-  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
+  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, topicsTabHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
 })();

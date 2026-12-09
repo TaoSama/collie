@@ -27,7 +27,7 @@ collieApp.register(function* (shared) {
   const TASK_REFRESH_MS = 10e3;
   let taskFiles = null, taskAt = 0, taskFreshness = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
-  let taskTab = "active", taskScrollRestore = 0, taskPanelLayer = 0;
+  let taskTab = "topics", taskScrollRestore = 0, taskPanelLayer = 0;
   const foldedTaskGroups = new Set();
   const taskParseCache = window.collieTasks.parseCache();
   const taskCompletions = window.collieTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
@@ -108,11 +108,15 @@ collieApp.register(function* (shared) {
     };
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
     const goals = (0, shared.taskGoals)();
+    const topicsEnabled = typeof shared.sup === "undefined" || shared.sup?.topics_goals !== false;
+    const topics = topicsEnabled && typeof shared.taskTopics === "function" ? (0, shared.taskTopics)() : null;
+    const hasTopics = topics !== null && topics !== false;
+    if (taskTab === "topics" && !hasTopics) taskTab = "active";
     const done = taskCompletions.snapshot(), isDone = taskTab === "done";
     const header = `<div class="tp-header">
       <div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.CollieI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
       ${pinHintHTML}
-      ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length, goals)}
+      ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length, goals, topics)}
       ${taskTab === "active" ? `<div class="tp-columns"><span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.colProgress") ?? "任务与进度")}</span><span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.colFollow") ?? "跟进与交付")}</span></div>` : ""}
     </div>`;
     const activeHTML = () => {
@@ -130,7 +134,7 @@ collieApp.register(function* (shared) {
       const notice = done?.error ? (0, shared.esc)(globalThis.CollieI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.CollieI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…");
       return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
     };
-    const content = taskTab === "goals" ? goals.html : isDone ? shared.leaderListHTML(true) + doneHTML() : shared.leaderListHTML() + activeHTML();
+    const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : isDone ? shared.leaderListHTML(true) + doneHTML() : shared.leaderListHTML() + activeHTML();
     return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
   }
   function taskFollowupHTML(f, path, activeDecision) {
@@ -212,7 +216,7 @@ collieApp.register(function* (shared) {
       window.collieTime?.syncTimers?.();
     }
     // A restored panel may show a loading state until its tab's data arrives.
-    if (taskScrollRestore && (taskTab === "done" ? taskCompletions.snapshot() : taskFiles)) {
+    if (taskScrollRestore && (taskTab === "done" ? taskCompletions.snapshot() : taskTab === "active" ? taskFiles : true)) {
       taskPanel.scrollTop = taskScrollRestore;
       taskScrollRestore = 0;
     }
@@ -367,9 +371,11 @@ collieApp.register(function* (shared) {
     }
     if (snapshot) taskPanelLayer = snapshot.layer || 0;
     if (opening) {
+      const topicsOn = (typeof shared.sup === "undefined" || shared.sup?.topics_goals !== false) && typeof shared.taskTopics === "function";
+      const nextTab = snapshot?.tab ?? (topicsOn ? "topics" : "active");
       taskPanel.scrollTop = 0;
       taskScrollRestore = snapshot?.scrollTop ?? 0;
-      taskTab = snapshot?.tab ?? "active";
+      taskTab = nextTab === "topics" && !topicsOn ? "active" : nextTab;
       foldedTaskGroups.clear();
       for (const key of snapshot?.folded ?? []) foldedTaskGroups.add(key);
     }
@@ -420,7 +426,7 @@ collieApp.register(function* (shared) {
     taskScrollRestore = 0;
     taskPanel.scrollTop = 0;
     renderTaskPanel();
-    (0, shared.$)("#tp-tab-" + tab)?.focus({ preventScroll: true });
+    (0, shared.$)("#tp-tab-" + taskTab)?.focus({ preventScroll: true });
   }
   taskPanel.addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
@@ -449,6 +455,15 @@ collieApp.register(function* (shared) {
         renderTaskPanel();
         taskPanel.querySelector(`[data-task-group="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
       }
+      return;
+    }
+    const topicFilterBtn = e.target.closest("[data-ptx-filter]");
+    if (topicFilterBtn) {
+      e.stopPropagation();
+      const name = topicFilterBtn.dataset.ptxFilter || "";
+      const go = () => { if (typeof shared.selectTopicFilter === "function") (0, shared.selectTopicFilter)(name, true); };
+      if (shared.taskDock.pinned) go();
+      else dismissTaskPanel(go);
       return;
     }
     const decision = e.target.closest("[data-task-decision]");
