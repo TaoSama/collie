@@ -58,7 +58,7 @@ xcodebuild -project Duomu.xcodeproj \
 | Trigger | Result |
 | --- | --- |
 | Branch push or PR changing `ios/**` or the iOS workflow | Full `verify`: tests, simulator/device builds, and screenshots |
-| `ios-vX.Y.Z` tag | Signed TestFlight release on `macos-15`; no simulator wait |
+| `ios-vX.Y.Z` tag | Signed TestFlight release on `xcode-27`; no simulator wait |
 | Manual run with `upload_testflight=false` | Full `verify` |
 | Manual run with `upload_testflight=true` and `version=X.Y.Z` | Signed TestFlight release; optional `build_number` override |
 
@@ -76,8 +76,8 @@ The API mode queries both Builds and Build Uploads, including failed and paginat
 
 Optional Variables:
 
-- `IOS_XCODE_VERSION`: exact installed Xcode to select. The job always prints and enforces Xcode and iOS SDK 26+.
-- `IOS_MIN_XCODE_VERSION` and `IOS_MIN_SDK_VERSION`: override the default `26.0` floors.
+- `IOS_XCODE_VERSION`: exact installed Xcode to select. By default, the job selects the newest installed Xcode and enforces Xcode, device iOS SDK, and simulator iOS SDK 27.2+.
+- `IOS_MIN_XCODE_VERSION` and `IOS_MIN_SDK_VERSION`: override the default `27.2` floors.
 - `ASC_BETA_GROUPS`: comma-separated external TestFlight group names. Only ASC API Key mode uses this setting.
 - `ASC_BETA_WHAT_TO_TEST`: optional TestFlight release notes.
 - `ASC_BETA_LOCALE`: release-note locale, default `en-US`.

@@ -5,12 +5,14 @@ import test from 'node:test';
 const workflow = readFileSync(new URL('../../../.github/workflows/ios.yml', import.meta.url), 'utf8');
 const release = readFileSync(new URL('../testflight-release.sh', import.meta.url), 'utf8');
 const beta = readFileSync(new URL('../asc-beta.mjs', import.meta.url), 'utf8');
-const testflight = workflow.split('\n  testflight:\n')[1];
+const selectXcode = readFileSync(new URL('../select-xcode.sh', import.meta.url), 'utf8');
+const [verify, testflight] = workflow.split('\n  testflight:\n');
 
 test('verification stays comprehensive while hosted release is independent and fast', () => {
   assert.match(workflow, /Simulator UI and Dynamic Island smoke screenshots/);
   assert.match(workflow, /group: ios-verify-\$\{\{ github\.ref \}\}/);
-  assert.match(testflight, /runs-on: macos-15/);
+  assert.match(verify, /runs-on: xcode-27/);
+  assert.match(testflight, /runs-on: xcode-27/);
   assert.match(testflight, /group: ios-testflight-release/);
   assert.match(testflight, /cancel-in-progress: false/);
   assert.doesNotMatch(testflight, /needs:/);
@@ -22,6 +24,16 @@ test('verification stays comprehensive while hosted release is independent and f
   assert.match(release, /printf -v "\$name_var" '%s' "\$profile_name"/);
   assert.doesNotMatch(release, /application-groups\.0|keychain-access-groups\.0/);
   assert.match(release, /widget-entitlements\.plist" keychain-access-groups:0 "\$APPLE_TEAM_ID\.\$IOS_BUNDLE_ID"/);
+});
+
+test('Xcode selection enforces current device and simulator SDK floors', () => {
+  assert.match(selectXcode, /MINIMUM_XCODE="\$\{IOS_MIN_XCODE_VERSION:-27\.2\}"/);
+  assert.match(selectXcode, /MINIMUM_SDK="\$\{IOS_MIN_SDK_VERSION:-27\.2\}"/);
+  assert.match(selectXcode, /xcrun --sdk iphoneos --show-sdk-version/);
+  assert.match(selectXcode, /xcrun --sdk iphonesimulator --show-sdk-version/);
+  assert.match(selectXcode, /xcodebuild -showsdks/);
+  assert.match(selectXcode, /\("iphonesimulator SDK", sys\.argv\[4\], sys\.argv\[5\]\)/);
+  assert.match(selectXcode, /raise SystemExit\(f"\{label\} \{actual\} is below required \{minimum\}"\)/);
 });
 
 test('manual releases require explicit version and support build override', () => {
