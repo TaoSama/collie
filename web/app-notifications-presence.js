@@ -33,6 +33,7 @@ collieApp.register(function* (shared) {
     get crewTier() { return crewTier; },
     get sortCrewWorkers() { return sortCrewWorkers; },
     get crewStripHTML() { return crewStripHTML; },
+    get toggleCrewExternal() { return toggleCrewExternal; },
     get activeWorkerSummary() { return activeWorkerSummary; },
     get find() { return find; },
     get autoName() { return autoName; },
@@ -279,10 +280,9 @@ collieApp.register(function* (shared) {
       return cmpCrewLex(String(a.name || ""), String(b.name || ""));
     });
   }
-  function crewStripHTML(active) {
-    const sorted = sortCrewWorkers(active);
+  function crewChipListHTML(workers) {
     let prevTier = -1;
-    return sorted.map((w, i) => {
+    return workers.map((w, i) => {
       const pane = liveWorkerPane(w);
       const paneId = pane?.pane_id || "";
       const status = workerStatus(w, pane);
@@ -297,6 +297,29 @@ collieApp.register(function* (shared) {
       const tagText = status === "muted-wait" ? (globalThis.CollieI18n?.t("chat.askMutedChip") ?? "已收起提醒") : recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
       return `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
     }).join("");
+  }
+  // Older hubs omit thread; keep those workers in the main conversation.
+  const externalCrewWorker = (w) => !!w.thread && w.thread !== "chat:main";
+  let crewExternalOpen = false;
+  function toggleCrewExternal() { crewExternalOpen = !crewExternalOpen; }
+  function crewStripHTML(active) {
+    const sorted = sortCrewWorkers(active);
+    const shown = [], folded = [];
+    for (const w of sorted) {
+      if (externalCrewWorker(w) && crewTier(workerStatus(w)) !== 0) folded.push(w);
+      else shown.push(w);
+    }
+    if (!folded.length) {
+      crewExternalOpen = false;
+      return crewChipListHTML(shown);
+    }
+    const open = crewExternalOpen;
+    const label = globalThis.CollieI18n?.t("collie.crewExternal") ?? "外部助手";
+    const action = globalThis.CollieI18n?.t(open ? "collie.crewExternalHide" : "collie.crewExternalShow", { n: folded.length })
+      ?? (open ? "收起外部助手" : `展开 ${folded.length} 个外部助手`);
+    const icon = (0, shared.ico)(open ? "chevron-up" : "chevron-down");
+    const toggle = `<button type="button" class="chip crew-external${shown.length ? " tier-gap" : ""}" data-crew-external-toggle aria-expanded="${open}" aria-label="${(0, shared.esc)(action)}" title="${(0, shared.esc)(action)}">${(0, shared.esc)(label)}<span class="k">${folded.length}</span>${icon}</button>`;
+    return crewChipListHTML(shown) + toggle + (open ? crewChipListHTML(folded) : "");
   }
   function activeWorkerSummary(active) {
     const running = active.filter(workerBusy).length;
