@@ -233,7 +233,9 @@ collieApp.register(function* (shared) {
     });
   }
   function rememberSuperJumpBack(sc) {
-    const anchor = (0, shared.captureCollieAnchor)(sc, true);
+    const snap = shared.mainChatScroll?.captureSnapshot?.();
+    const anchor = snap?.anchorId ? { anchorId: snap.anchorId, anchorOffset: snap.anchorOffset }
+      : (0, shared.captureCollieAnchor)(sc, true);
     superJumpBack = anchor && { ...anchor, history: shared.readingHistory };
   }
   function superJumpBackTop(sc) {
@@ -249,7 +251,7 @@ collieApp.register(function* (shared) {
     if (shared.readingHistory) return Math.min(top, Math.max(0, bottom));
     return top < bottom - 4 ? top : null;
   }
-  async function returnToSuperRead(sc, backTop, current, smooth) {
+  async function returnToSuperRead(sc, backTop, current, smooth, token) {
     if (backTop === null) {
       const bookmark = superJumpBack;
       const found = await (0, shared.loadAround)(bookmark.anchorId, current);
@@ -266,15 +268,17 @@ collieApp.register(function* (shared) {
     }
     const target = backTop ?? superJumpBackTop(sc);
     if (!current() || target === null) return;
-    (0, shared.markProgrammaticScroll)();
-    await (0, shared.scrollToAsync)(sc, target, smooth ? "smooth" : "auto");
-    if (current()) {
-      const top = superJumpBackTop(sc);
-      if (top !== null) {
-        (0, shared.markProgrammaticScroll)();
-        sc.scrollTop = top;
-      }
-    }
+    const res = await shared.mainChatScroll.scrollToTarget(token, {
+      top: target,
+      behavior: smooth ? "smooth" : "auto",
+    });
+    if (res.cancelled || !current()) return;
+    const top = superJumpBackTop(sc);
+    if (top !== null) shared.mainChatScroll.land(token, {
+      mode: "anchor",
+      id: superJumpBack?.anchorId || "",
+      viewportY: (0, shared.collieAnchorElement)(superJumpBack)?.getBoundingClientRect().top,
+    });
   }
   function superJumpStage(sc, backTop) {
     const readStage = shared.superRead.stage();
@@ -343,7 +347,7 @@ collieApp.register(function* (shared) {
   let scrollReadTimer = 0;
   function advanceReadByScroll(sc = (0, shared.viewScroller)("collie")) {
     if (shared.view !== "collie" || document.hidden || shared.readingHistory ||
-        shared.chatSelectionActive() || shared.entryScrolling || !sc?.clientHeight) return;
+        shared.chatSelectionActive() || shared.mainChatScroll?.navigating || !sc?.clientHeight) return;
     if (shared.superRead.skippedUnread) return;
     if (superAtBottom(sc)) {
       if (scrollReadTimer) { clearTimeout(scrollReadTimer); scrollReadTimer = 0; }
@@ -382,10 +386,10 @@ collieApp.register(function* (shared) {
     shared.readSending = true;
     try {
       const next = await (0, shared.api)("/api/super/read", { body: { id } });
-      if (shared.superRead.receive(next) && shared.view === "collie") {
-        const bottom = !shared.jumpPinned && superAtBottom();
-        (0, shared.renderSuper)({ scrollBottom: bottom, preserve: !bottom, background: true });
-      }
+      // The local cursor already reflects this position: persist the server
+      // snapshot without rebuilding the DOM or moving the unread separator.
+      shared.superRead.receive(next, { localProgress: true });
+      (0, shared.updateSuperJump)();
     } catch (err) {
       console.warn("saving chat read position:", err);
     } finally {
@@ -413,20 +417,26 @@ collieApp.register(function* (shared) {
     const read = shared.superRead.read;
     if (!read) return;
     shared.readOpenPending = false;
-    const seq = ++shared.readPlacement, jump = jumpSeq;
-    const current = () => shared.view === "collie" && seq === shared.readPlacement && jump === jumpSeq;
-    shared.activeCollieRestore = null;
+    const token = shared.mainChatScroll.beginNavigation("open-read");
+    const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
     if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
     if (saved && !saved.atBottom && (!shared.superRead.unread || sameWaterline)) {
       if (saved.history && saved.anchorId && !(0, shared.collieAnchorElement)(saved)) {
         await (0, shared.loadAround)(saved.anchorId, current, true);
       }
-      if (current()) (0, shared.renderSuper)({ force: true, restore: saved });
+      if (!current()) return;
+      (0, shared.renderSuper)({ force: true });
+      if (saved.anchorId) {
+        shared.mainChatScroll.land(token, { mode: "anchor", id: saved.anchorId });
+      } else {
+        shared.mainChatScroll.land(token, { mode: "bottom" });
+      }
       return;
     }
     if (!shared.superRead.unread) {
       (0, shared.renderSuper)({ force: true, scrollBottom: true });
+      shared.mainChatScroll.land(token, { mode: "bottom" });
       return;
     }
     (0, shared.renderSuper)({ force: true });
@@ -434,16 +444,20 @@ collieApp.register(function* (shared) {
     await loadSuperReadAnchor(id, current);
     if (!current()) return;
     const target = superReadAnchor(id);
-    if (!target) return;
+    if (!target) { shared.mainChatScroll.cancelNavigation(token); return; }
     const sc = (0, shared.viewScroller)("collie");
-    cancelAnimationFrame(shared.superScrollRAF);
-    (0, shared.markProgrammaticScroll)();
-    sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    const top = sc.scrollTop + target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    const res = await shared.mainChatScroll.scrollToTarget(token, { top });
+    if (res.cancelled || !current()) return;
     // Re-entering the chat at the saved boundary supersedes any held unread.
     shared.superRead.clearSkipped();
+    shared.mainChatScroll.land(token, {
+      mode: "anchor",
+      id: target.dataset.id,
+      viewportY: target.getBoundingClientRect().top,
+    });
     markSuperRead();
     updateSuperJump();
-    shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
   }
 
   function answersPending(message, id, options) {

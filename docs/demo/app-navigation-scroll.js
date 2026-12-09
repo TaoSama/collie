@@ -4,15 +4,12 @@ collieApp.register(function* (shared) {
     get scrollByIdx() { return scrollByIdx; },
     get scrollByRoute() { return scrollByRoute; },
     get programmaticScrollUntil() { return programmaticScrollUntil; }, set programmaticScrollUntil(value) { programmaticScrollUntil = value; },
-    get collieRestoreRAF() { return collieRestoreRAF; }, set collieRestoreRAF(value) { collieRestoreRAF = value; },
-    get activeCollieRestore() { return activeCollieRestore; }, set activeCollieRestore(value) { activeCollieRestore = value; },
     get markProgrammaticScroll() { return markProgrammaticScroll; },
     get routeKeyFor() { return routeKeyFor; },
     get viewScroller() { return viewScroller; },
     get captureCollieAnchor() { return captureCollieAnchor; },
     get collieAnchorElement() { return collieAnchorElement; },
     get collieAnchorTop() { return collieAnchorTop; },
-    get applyCollieAnchor() { return applyCollieAnchor; },
     get captureViewScroll() { return captureViewScroll; },
     get restoreSimpleScroll() { return restoreSimpleScroll; },
   };
@@ -21,8 +18,6 @@ collieApp.register(function* (shared) {
   const scrollByIdx = new Map();
   const scrollByRoute = new Map();
   let programmaticScrollUntil = 0;
-  let collieRestoreRAF = 0;
-  let activeCollieRestore = null;
   let scrollTrackRAF = 0;
 
   const markProgrammaticScroll = (ms = 90) => {
@@ -55,7 +50,20 @@ collieApp.register(function* (shared) {
     }
     return null;
   }
+  function collieAnchorElement(snap) {
+    if (!snap?.anchorId) return null;
+    return (0, shared.$)("#super-thread")?.querySelector(`:is(.msg, .event)[data-id="${CSS.escape(snap.anchorId)}"]`) || null;
+  }
+  function collieAnchorTop(sc, snap, el = collieAnchorElement(snap)) {
+    return el ? sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - snap.anchorOffset : snap.scrollTop;
+  }
+  // Main-chat anchors come from the single controller; the DOM fallback only
+  // covers callers that run before it has attached (early route restoration).
   function captureCollieAnchor(sc, keepUnread = false) {
+    const snap = shared.mainChatScroll?.captureSnapshot?.();
+    if (snap && !snap.atBottom && snap.anchorId) {
+      return { anchorId: snap.anchorId, anchorOffset: snap.anchorOffset };
+    }
     const box = (0, shared.$)("#super-thread");
     if (!box || !sc || sc.clientHeight <= 0) return null;
     const msgs = box.querySelectorAll(".msg[data-id]");
@@ -82,19 +90,6 @@ collieApp.register(function* (shared) {
     const anchorId = pick?.dataset.id || "";
     if (!anchorId) return null;
     return { anchorId, anchorOffset: pick.getBoundingClientRect().top - sr.top };
-  }
-  function collieAnchorElement(snap) {
-    return snap.anchorId && (0, shared.$)("#super-thread")?.querySelector(`:is(.msg, .event)[data-id="${CSS.escape(snap.anchorId)}"]`);
-  }
-  function collieAnchorTop(sc, snap, el = collieAnchorElement(snap)) {
-    return el ? sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - snap.anchorOffset : snap.scrollTop;
-  }
-  function applyCollieAnchor(sc, snap) {
-    if (!sc || !snap) return false;
-    const el = collieAnchorElement(snap);
-    markProgrammaticScroll();
-    sc.scrollTop = collieAnchorTop(sc, snap, el);
-    return !!el;
   }
   function captureViewScroll(v = shared.view, id = (v === "ext" ? shared.extCur : shared.current), idx = shared.navCur) {
     if (!v) return null;

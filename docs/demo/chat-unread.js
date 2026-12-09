@@ -48,11 +48,15 @@
       return { firstUnread: first, unread: count };
     }
     return {
-      receive(next) {
+      // localProgress marks a snapshot echoed back from the user's own
+      // progressive read POST: it advances the persisted cursor but must not
+      // reset jumped (the #super-jump arrow stays "to latest" while reading)
+      // and must not move the unread separator on screen.
+      receive(next, { localProgress = false } = {}) {
         if (!next || (read && (!atOrAfter(next.id, read.id) || !atOrAfter(next.latest, read.latest)))) return false;
         if (read && next.id === read.id && next.latest === read.latest &&
             next.first_unread === read.first_unread && next.unread === read.unread) return false;
-        if (next.first_unread !== read?.first_unread) jumped = false;
+        if (!localProgress && next.first_unread !== read?.first_unread) jumped = false;
         read = next;
         // Another tab may have advanced the server cursor; the local cursor can
         // never sit below it, or already-read rows would count as unread again.

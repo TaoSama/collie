@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -244,6 +245,7 @@ function barRuntimeFixture() {
   };
   let jumpedId = "", activePendingList = [{ id: "e1", summary: "待拍板" }];
   const shared = {
+    ...withMainChatStubs(),
     $: (s) => idMap[s] || null,
     $$: (s) => s === "#super-thread > [data-pt-topic]" ? thread.children.filter((c) => c.dataset.ptTopic)
       : s === ":scope > .pt-seg" ? thread.children.filter((c) => c.classList.contains("pt-seg")) : [],
@@ -289,8 +291,10 @@ function barRuntimeFixture() {
   for (const g of gens) g.next();
 
   const row1 = new El("div"), opt1 = new El("button"); row1.dataset.id = "e1";
+  row1.dataset.ptTopic = "话题甲";
   row1._q = (sel) => sel.includes(".reply-opt") ? opt1 : null;
   const row2 = new El("div"); row2.dataset.id = "e2";
+  row2.dataset.ptTopic = "话题乙";
   thread.replaceChildren(row1, row2);
   shared.paintTopics();
 
