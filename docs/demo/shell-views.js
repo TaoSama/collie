@@ -53,7 +53,7 @@
       <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
         <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
       </a>
-      <a class="icon-btn" href="#/devices" data-i18n-title="side.devices" data-i18n-aria="side.devices" title="设备与连接">
+      <a class="icon-btn" href="#/devices/machines" data-i18n-title="side.devices" data-i18n-aria="side.devices" title="设备与连接">
         <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="1.5"/><path d="M7 18h5M9.5 14v4"/><rect x="17" y="9" width="5" height="11" rx="1.2"/></svg>
       </a>
       <a class="icon-btn" href="#/prefs" id="nav-prefs" data-i18n-title="side.prefs" data-i18n-aria="side.prefs" title="偏好设置">

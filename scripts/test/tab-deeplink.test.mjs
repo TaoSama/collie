@@ -4,8 +4,9 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const navSource = readFileSync(new URL("../../web/app-navigation.js", import.meta.url), "utf8");
+const shellViewsSource = readFileSync(new URL("../../web/shell-views.js", import.meta.url), "utf8");
 
-function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/collie" } = {}) {
+function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/collie", narrow = true } = {}) {
   const storeData = new Map([["autoTab", autoTab], ["devTab", devTab]]);
   const location = { hash, pathname: "/", search: "" };
   const history = {
@@ -64,7 +65,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     restoreRouteOverlays() {},
     inboxLink: () => null,
     wbOn: () => false,
-    narrow: () => true,
+    narrow: () => narrow,
     hideSessionCwdTips() {},
     hideDecided() {},
     closeBotWizard() {},
@@ -222,4 +223,55 @@ test("#/devices/stats deep link selects stats, and drawer jump preserves saved d
   navigate("#/devices/stats");
   assert.equal(shared.devTab, "stats");
   assert.equal(storeData.get("devTab"), "stats");
+});
+
+test("sidebar footer devices icon button always targets #/devices/machines and forces computers tab", () => {
+  const m = shellViewsSource.match(/<a\b[^>]*class="icon-btn"[^>]*href="([^"]+)"[^>]*data-i18n-title="side\.devices"/);
+  assert.ok(m, "sidebar footer devices icon button should exist in web/shell-views.js");
+  const href = m[1];
+  assert.equal(href, "#/devices/machines");
+
+  // 1. Desktop & mobile: entering from another view with saved devTab = "connect" or "stats"
+  for (const narrow of [false, true]) {
+    for (const savedTab of ["connect", "stats"]) {
+      const { shared, calls, storeData, navigate } = navigationFixture({
+        devTab: savedTab,
+        hash: narrow ? "#/" : "#/collie",
+        narrow,
+      });
+      navigate(narrow ? "#/" : "#/collie");
+      navigate(href);
+      assert.equal(shared.view, "devices");
+      assert.equal(shared.devTab, "machines");
+      assert.equal(storeData.get("devTab"), "machines");
+      assert.deepEqual(calls.openDevices, ["machines"]);
+    }
+  }
+
+  // 2. Already on #/devices (connect tab) or #/devices/stats (including fromDrawer)
+  const { shared, calls, storeData, navigate } = navigationFixture({
+    devTab: "connect",
+    hash: "#/devices",
+    narrow: false,
+  });
+  navigate("#/devices");
+  assert.equal(shared.view, "devices");
+  assert.equal(shared.devTab, "connect");
+
+  navigate(href);
+  assert.equal(shared.view, "devices");
+  assert.equal(shared.devTab, "machines");
+  assert.equal(storeData.get("devTab"), "machines");
+
+  shared.statsFromDrawer = true;
+  navigate("#/devices/stats");
+  assert.equal(shared.devTab, "stats");
+  assert.equal(shared.statsFromDrawer, true);
+
+  navigate(href);
+  assert.equal(shared.view, "devices");
+  assert.equal(shared.devTab, "machines");
+  assert.equal(shared.statsFromDrawer, false);
+  assert.equal(storeData.get("devTab"), "machines");
+  assert.deepEqual(calls.openDevices, ["connect", "machines", "stats", "machines"]);
 });
