@@ -1,0 +1,201 @@
+package collie
+
+import (
+	"net/http"
+	"strings"
+)
+
+// kbAgentRoutes are the endpoints agents reach through /api/super. Reads are
+// allowed for internal and external callers, but external callers are forced
+// onto the sanitized public index; writes (note) are refused for them.
+func (s *Server) kbAgentRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/super/kb/search", s.auth(http.HandlerFunc(s.kbAgentSearch)))
+	mux.Handle("GET /api/super/kb/list", s.auth(http.HandlerFunc(s.kbAgentList)))
+	mux.Handle("GET /api/super/kb/show/{id}", s.auth(http.HandlerFunc(s.kbAgentShow)))
+	mux.Handle("GET /api/super/kb/history/status", s.auth(http.HandlerFunc(s.kbHistoryStatus)))
+	mux.Handle("POST /api/super/kb/note", s.auth(http.HandlerFunc(s.kbAgentNote)))
+	mux.Handle("POST /api/super/kb/history/plan", s.auth(http.HandlerFunc(s.kbHistoryPlan)))
+	mux.Handle("POST /api/super/kb/history/resume", s.auth(http.HandlerFunc(s.kbHistoryResume)))
+	mux.Handle("POST /api/super/kb/history/stop", s.auth(http.HandlerFunc(s.kbHistoryStop)))
+}
+
+func (s *Server) kbCallerExternal(r *http.Request) bool {
+	pane := strings.TrimSpace(r.URL.Query().Get("pane"))
+	if pane == "" {
+		pane = strings.TrimSpace(r.Header.Get("X-Collie-Pane"))
+	}
+	_, external := s.paneCaller(r, pane, false)
+	return external
+}
+
+func (s *Server) kbAgentSearch(w http.ResponseWriter, r *http.Request) {
+	if !s.sup.kbOn() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+		return
+	}
+	q := r.URL.Query().Get("q")
+	limit := kbSearchDefaultLimit
+	external := s.kbCallerExternal(r)
+	hits, err := s.sup.kbSearch(r.Context(), q, r.URL.Query().Get("kind"), limit, external)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"query": q, "results": hits, "external": external})
+}
+
+func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
+	if !s.sup.kbOn() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+		return
+	}
+	external := s.kbCallerExternal(r)
+	store := &kbObjectStore{db: s.sup.db}
+	var kinds []string
+	if k := r.URL.Query().Get("kind"); k != "" {
+		kinds = []string{k}
+	}
+	objs, err := store.list(kinds, kbSearchDefaultLimit)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// External callers only see non-private derived objects.
+	out := []kbObject{}
+	for _, o := range objs {
+		if external && o.forcedPrivate() {
+			continue
+		}
+		out = append(out, o)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "external": external})
+}
+
+func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
+	if !s.sup.kbOn() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+		return
+	}
+	store := &kbObjectStore{db: s.sup.db}
+	obj, err := store.get(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	external := s.kbCallerExternal(r)
+	if external && obj.forcedPrivate() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权读取该私密档案"})
+		return
+	}
+	prov, _ := store.provenance(obj.ID)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"entry": obj, "provenance": prov, "external": external})
+}
+
+// kbAgentNote appends a human/agent note. External panes can never write.
+func (s *Server) kbAgentNote(w http.ResponseWriter, r *http.Request) {
+	if !s.sup.kbOn() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+		return
+	}
+	if s.kbCallerExternal(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "外部会话只读，不能写入知识库"})
+		return
+	}
+	var body struct {
+		ObjectID string `json:"object_id"`
+		Text     string `json:"text"`
+		Writer   string `json:"writer"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.ObjectID) == "" || strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "object_id 和 text 不能为空"})
+		return
+	}
+	store := &kbObjectStore{db: s.sup.db}
+	obj, err := store.get(body.ObjectID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这个档案"})
+		return
+	}
+	writer := body.Writer
+	if writer != kbWriterUser && writer != kbWriterExtension {
+		writer = kbWriterExtension
+	}
+	rel := "projects/" + kbSafeID(obj.ID) + "/notes.md"
+	if err := s.sup.kb.store.appendText(rel, "- ["+writer+"] "+strings.TrimSpace(body.Text)+"\n"); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel})
+}
+
+func (s *Server) kbHistoryStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.sup.kbOn() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+		return
+	}
+	state, err := loadKBHistory(s.sup.db)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// External callers see state but never the detailed per-source plan.
+	if s.kbCallerExternal(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": state.Status})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": state.Status, "plans": state.Plans})
+}
+
+func (s *Server) kbHistoryPlan(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	var body struct {
+		Plans []kbHistoryPlan `json:"plans"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	state, err := s.sup.kbPlanBackfill(body.Plans)
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": state.Status, "plans": state.Plans})
+}
+
+func (s *Server) kbHistoryResume(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	var body struct {
+		Requests map[string]kbHistoryPlan `json:"requests"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	state, err := s.sup.kbResumeBackfill(body.Requests)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": state.Status})
+}
+
+func (s *Server) kbHistoryStop(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	state, err := s.sup.kbStopBackfill()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": state.Status})
+}

@@ -99,6 +99,23 @@ func (s *kbStore) exists(rel string) bool {
 	return err == nil
 }
 
+// appendText adds a line to an existing file (or creates it) atomically.
+func (s *kbStore) appendText(rel, line string) error {
+	full := s.path(rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		return err
+	}
+	var existing []byte
+	if b, err := os.ReadFile(full); err == nil {
+		existing = b
+	}
+	tmp := full + ".tmp"
+	if err := os.WriteFile(tmp, append(existing, []byte(line)...), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, full)
+}
+
 func (s *kbStore) remove(rel string) error {
 	return os.RemoveAll(s.path(rel))
 }

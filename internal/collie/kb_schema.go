@@ -81,9 +81,9 @@ CREATE TABLE IF NOT EXISTS kb_outbox (
   status TEXT NOT NULL DEFAULT 'pending',
   attempt INTEGER NOT NULL DEFAULT 0,
   next_at INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  UNIQUE(source, ref)
+  created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS kb_outbox_status ON kb_outbox(status, next_at);
 
 CREATE TABLE IF NOT EXISTS kb_jobs (
   job_id TEXT PRIMARY KEY,
