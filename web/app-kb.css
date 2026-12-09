@@ -116,11 +116,19 @@
   text-transform: uppercase;
 }
 
-.kb-row-title { flex: 1; font-size: var(--fs-item, 13px); }
+.kb-row-title {
+  flex: 1;
+  font-size: var(--fs-item, 13px);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .kb-row-flag {
   font-size: var(--fs-micro, 11px);
-  color: var(--pin, var(--fg-3));
+  color: var(--fg-3);
+  flex-shrink: 0;
 }
 
 .kb-detail h4 { margin: 0 0 6px; }
@@ -138,6 +146,21 @@
 }
 
 .kb-tree-label .ico { width: 14px; height: 14px; color: var(--t-icon); }
+
+.kb-tree-label b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-error .btn { margin-top: 6px; }
+
+.kb-trash-hint { margin: 0 0 12px; }
+
+.kb-trash-row { gap: 10px; }
+
+.kb-trash-row .btn { flex-shrink: 0; }
 
 .kb-rules {
   display: flex;
@@ -227,6 +250,12 @@
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .kb-tab {
+    min-height: 44px;
+  }
+  .kb-row {
+    min-height: 44px;
+  }
   .kb-rule-row {
     min-height: 44px;
   }

@@ -133,9 +133,12 @@ func (sel *kbSelection) EvaluateDoc(ev kbEvent) kbDecision {
 			return kbDecision{Read: true, Store: true, Days: ov.Days, Rule: "override:keep"}
 		}
 	}
+	// Collect every signal the document actually carries first, regardless of
+	// whether its rule is enabled: a layer whose signals all match but whose
+	// rules are all switched off must block instead of falling through.
 	matched := []string{}
 	for signal, on := range ev.DocSignals {
-		if on && sel.rules.DocRules[signal].Enabled {
+		if on {
 			matched = append(matched, signal)
 		}
 	}

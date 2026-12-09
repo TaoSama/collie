@@ -3,6 +3,7 @@ package collie
 import (
 	"database/sql"
 	"strconv"
+	"strings"
 )
 
 // kbSchema is created lazily, only when the experiment is switched on, so a
@@ -89,7 +90,7 @@ CREATE TABLE IF NOT EXISTS kb_jobs (
   job_id TEXT PRIMARY KEY,
   lane TEXT NOT NULL,
   object_id TEXT NOT NULL,
-  dedupe_key TEXT NOT NULL UNIQUE,
+  dedupe_key TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   attempt INTEGER NOT NULL DEFAULT 0,
   next_run_at INTEGER NOT NULL DEFAULT 0,
@@ -99,19 +100,127 @@ CREATE TABLE IF NOT EXISTS kb_jobs (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
+  ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running');
 CREATE INDEX IF NOT EXISTS kb_jobs_due ON kb_jobs(status, next_run_at);
 `
 
-const kbSchemaVersion = 1
+const kbSchemaVersion = 2
 
-// ensureKBSchema creates the KB tables once and records the schema revision.
-// It is safe to call repeatedly; the single-connection database serializes it.
+// ensureKBSchema creates the KB tables once, applies append-only migrations
+// and records the schema revision. It is safe to call repeatedly; the
+// single-connection database serializes it.
 func ensureKBSchema(db *sql.DB) error {
 	if _, err := db.Exec(kbSchema); err != nil {
 		return err
 	}
+	if err := migrateKBObjectsColumns(db); err != nil {
+		return err
+	}
+	if err := migrateKBJobsDedupe(db); err != nil {
+		return err
+	}
 	_, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
 		kbSchemaKey, strconv.Itoa(kbSchemaVersion))
+	return err
+}
+
+// migrateKBObjectsColumns adds the generation-hash and retention columns
+// introduced after the first shipped schema. Each ALTER is guarded by a
+// PRAGMA check so the migration is idempotent.
+func migrateKBObjectsColumns(db *sql.DB) error {
+	columns := map[string]bool{}
+	rows, err := db.Query(`PRAGMA table_info(kb_objects)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		columns[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, col := range []string{"input_hash", "output_hash"} {
+		if columns[col] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE kb_objects ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !columns["expire_at"] {
+		if _, err := db.Exec(`ALTER TABLE kb_objects ADD COLUMN expire_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateKBJobsDedupe replaces the permanent lane:object unique constraint with
+// a partial unique index covering only live (pending/running) jobs, so a
+// finished job no longer blocks fresh work on the same object.
+func migrateKBJobsDedupe(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_index_list('kb_jobs')`)
+	if err != nil {
+		return err
+	}
+	legacy := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		if strings.HasPrefix(name, "sqlite_autoindex") {
+			legacy = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !legacy {
+		_, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
+			ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running')`)
+		return err
+	}
+	if _, err := db.Exec(`CREATE TABLE kb_jobs_new (
+		job_id TEXT PRIMARY KEY,
+		lane TEXT NOT NULL,
+		object_id TEXT NOT NULL,
+		dedupe_key TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'pending',
+		attempt INTEGER NOT NULL DEFAULT 0,
+		next_run_at INTEGER NOT NULL DEFAULT 0,
+		lease_until INTEGER NOT NULL DEFAULT 0,
+		input_hash TEXT NOT NULL DEFAULT '',
+		last_error TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	)`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`INSERT INTO kb_jobs_new
+		SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at FROM kb_jobs`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`DROP TABLE kb_jobs`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`ALTER TABLE kb_jobs_new RENAME TO kb_jobs`); err != nil {
+		return err
+	}
+	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
+		ON kb_jobs(lane,object_id,input_hash) WHERE status IN ('pending','running')`)
 	return err
 }
 

@@ -235,7 +235,8 @@
     <section class="view" id="v-kb" hidden></section>
 
     <!-- ── one agent terminal, wrapped ── -->
-    <section class="view detail" id="detail" hidden>      <header class="d-head">
+    <section class="view detail" id="detail" hidden>
+      <header class="d-head">
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title">
           <div class="d-name"><span id="d-name"></span><span class="kind" id="d-kind"></span><span class="tag" id="d-worker" hidden></span></div>

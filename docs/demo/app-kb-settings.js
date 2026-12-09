@@ -30,7 +30,16 @@ collieApp.register(function* (shared) {
   }
 
   async function renderKBRules() {
-    const rules = await shared.api("/api/super/kb/rules").then((d) => d.kb_rules);
+    let rules;
+    try {
+      rules = await shared.api("/api/super/kb/rules").then((d) => d.kb_rules);
+    } catch (err) {
+      return `<div class="kb-rules"><div class="card kb-rules-card">
+        <h4>${ico("circle-alert")}${esc(tt("kb.loadFailedTitle", "加载失败"))}</h4>
+        <p class="muted">${esc(err.message)}</p>
+        <div class="kb-rules-actions"><button type="button" class="btn small" data-kb-rules-retry>${esc(tt("kb.retry", "重试"))}</button></div>
+      </div></div>`;
+    }
     draft = rules;
     const chatLayers = rules.chat_layers.map((layer) => layerBlock(layer, rules.chat_rules, "chat")).join("");
     const docLayers = rules.doc_layers.map((layer) => layerBlock(layer, rules.doc_rules, "doc")).join("");
@@ -74,6 +83,14 @@ collieApp.register(function* (shared) {
     } catch (err) {
       shared.toast?.(err.message, "attn");
       button.disabled = false;
+      // A 409 carries the freshest document; reload so the version stamps match.
+      if (err.status === 409 && shared.view === "kb") shared.openKB("rules");
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    if (event.target.closest?.("[data-kb-rules-retry]") && shared.view === "kb") {
+      shared.openKB("rules");
     }
   });
 });

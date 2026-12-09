@@ -50,13 +50,14 @@ func kbRender(name string, data any) (string, error) {
 
 // routerKBSection is the seam for the router manual's knowledge-base
 // section. Passing false keeps the generated manual byte-identical to the
-// pre-knowledge-base output; a later stage replaces the argument with the
-// experiment-switch state.
-func routerKBSection(enabled bool) string {
+// pre-knowledge-base output. When enabled, the section's own {{BIN}}
+// placeholders are expanded here: the outer Replacer never re-scans a
+// replacement value, so a nested placeholder would survive to the manual.
+func routerKBSection(enabled bool, bin string) string {
 	if !enabled {
 		return ""
 	}
-	return routerKBDoc
+	return strings.ReplaceAll(routerKBDoc, "{{BIN}}", bin)
 }
 
 // KBLanguageInput carries only the output language for standalone system

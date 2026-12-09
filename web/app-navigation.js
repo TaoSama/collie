@@ -407,7 +407,7 @@ collieApp.register(function* (shared) {
       shared.workbench.open(id);
       if ((0, shared.workbenchInbox)()) (0, shared.openWorkbenchInbox)(saved);
     }
-    if (next === "kb" && typeof shared.openKB === "function") (0, shared.openKB)(id);
+    if (next === "kb" && typeof shared.openKB === "function") (0, shared.openKB)(id).catch((err) => shared.toast?.(err.message, "attn"));
     if (next === "file") (0, shared.openWideFile)(id, saved);
     if (next === "ext") (0, shared.openExt)(id, saved);
     if (next === "pane") {

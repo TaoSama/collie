@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 )
 
 // kbSearchHit is one sanitized search result handed to a browser or agent.
@@ -26,10 +27,6 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 	if external {
 		wantKind = searchKindKBPublic
 	}
-	if kind != "" && !external {
-		// An optional subtype filter still stays inside the internal kind.
-		wantKind = searchKindKB
-	}
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return []kbSearchHit{}, nil
@@ -38,11 +35,24 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 	if match == "" {
 		return []kbSearchHit{}, nil
 	}
-	rows, err := sp.db.Query(`SELECT d.doc_id, d.kind, d.title, d.body, d.meta, d.ts
+	// The optional object-kind filter is carried in the route JSON at index
+	// time and applies inside whichever index (internal or sanitized) the
+	// caller is allowed to reach.
+	sqlQ := `SELECT d.doc_id, d.kind, d.title, d.body, d.meta, d.ts
 		FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
 		WHERE search_fts MATCH ? AND d.kind = ?
-		ORDER BY (-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) DESC, d.ts DESC LIMIT ?`,
-		match, wantKind, limit)
+		AND NOT EXISTS (
+			SELECT 1 FROM kb_objects o WHERE o.status=?
+			AND (d.doc_id LIKE '%:' || o.object_id OR d.doc_id LIKE '%:' || o.object_id || ':m:%')
+		)`
+	args := []any{match, wantKind, kbObjectTrashed}
+	if kind != "" {
+		sqlQ += ` AND json_extract(d.route_json, '$.kind') = ?`
+		args = append(args, kind)
+	}
+	sqlQ += ` ORDER BY (-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) DESC, d.ts DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := sp.db.Query(sqlQ, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +77,8 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 }
 
 // kbSnippet clips a body around the first matched term for a quiet preview.
+// All positioning happens in rune space: strings.Index returns a byte offset,
+// and feeding it straight into a []rune slice panics on multi-byte text.
 func kbSnippet(body, query string) string {
 	body = strings.TrimSpace(body)
 	if body == "" {
@@ -77,11 +89,13 @@ func kbSnippet(body, query string) string {
 	if len(runes) <= maxRunes {
 		return body
 	}
-	low := strings.ToLower(body)
-	idx := strings.Index(low, strings.ToLower(strings.Fields(query)[0]))
 	start := 0
-	if idx > 0 {
-		start = max(0, idx-30)
+	if fields := strings.Fields(query); len(fields) > 0 {
+		low := strings.ToLower(body)
+		if byteIdx := strings.Index(low, strings.ToLower(fields[0])); byteIdx >= 0 {
+			runeIdx := utf8.RuneCountInString(low[:byteIdx])
+			start = max(0, runeIdx-30)
+		}
 	}
 	end := min(len(runes), start+maxRunes)
 	return string(runes[start:end])

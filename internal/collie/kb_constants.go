@@ -50,13 +50,9 @@ const (
 
 // Bounded storage and query limits; named here so tests can lock the contract.
 const (
-	kbDigestProjects   = 6
-	kbDigestChats      = 8
-	kbDigestMaxBytes   = 8 << 10
 	kbSearchDefaultLimit = 40
-	kbFolderMaxEntries = 200
-	kbFolderReadBytes  = 64 << 10
-	kbPublicIndexBytes = 128 << 10
+	kbFolderMaxEntries   = 200
+	kbFolderReadBytes    = 64 << 10
 )
 
 // Writer precedence for the same field.
@@ -73,8 +69,10 @@ const (
 )
 
 var (
-	errKBOff             = errors.New("knowledge-base is switched off")
-	errKBReadOnly        = errors.New("knowledge-base is open read-only")
+	errKBOff              = errors.New("knowledge-base is switched off")
+	errKBReadOnly         = errors.New("knowledge-base is open read-only")
 	errKBRevisionConflict = errors.New("knowledge-base revision conflict")
 	errKBUnknownField     = errors.New("knowledge-base field is not editable")
+	errKBSettingsConflict = errors.New("knowledge-base settings were updated concurrently")
+	errKBRulesConflict    = errors.New("knowledge-base rules were updated concurrently")
 )

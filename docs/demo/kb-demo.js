@@ -1,6 +1,7 @@
 /* Demo-only fixture for the knowledge-base experiment.
    It wraps the fake EventSource and fetch so the browser-only demo can show
-   populated KB views without a hub. Every record here is made-up mock data. */
+   populated KB views without a hub. Every record here is made-up mock data
+   and mirrors a state the real API can legally produce. */
 (() => {
   "use strict";
   const BaseES = window.EventSource;
@@ -25,10 +26,15 @@
     { object_id: "doc-spec", kind: "doc", path: "docs/doc-spec", title: "采集规则设计文档", parent_id: "proj-atlas", status: "active", revision: 1, private: true, updated_at: 1733300000, last_seen_at: 1733300000 },
   ];
 
+  const mockTrash = [
+    { object_id: "topic-archived", kind: "topic", path: "topics/topic-archived", title: "已归档的旧主题", parent_id: "", status: "trashed", revision: 2, private: false, updated_at: 1729000000, last_seen_at: 1729000000, deleted_at: 1729100000 },
+  ];
+
   const mockTree = {
     "proj-atlas": ["topic-fade-rule", "doc-spec"],
     "proj-borealis": ["chat-weekly"],
   };
+  const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
   const demoFetch = window.fetch.bind(window);
@@ -46,6 +52,9 @@
     }
     if (p === "/api/super/kb/settings") {
       return kbJSON({ settings: { enabled: true, version: 1, auto_topics: true, auto_fade: true }, status: "on", rev: 1 });
+    }
+    if (p === "/api/super/kb/retry") {
+      return kbJSON({ settings: { enabled: true, version: 1, auto_topics: true, auto_fade: true }, status: "starting", rev: 2 });
     }
     if (p === "/api/super/kb/rules") {
       return kbJSON({ kb_rules: {
@@ -69,6 +78,9 @@
       const entries = kind ? mockEntries.filter((e) => e.kind === kind) : mockEntries;
       return kbJSON({ entries });
     }
+    if (p === "/api/kb/tree") return kbJSON({ tree: mockTree, nodes: mockNodes });
+    if (p === "/api/kb/trash") return kbJSON({ entries: mockTrash });
+    if (p === "/api/kb/trash/restore") return kbJSON({ ok: true });
     if (p.startsWith("/api/kb/entries/")) {
       const id = decodeURIComponent(p.split("/").pop());
       const entry = mockEntries.find((e) => e.object_id === id);
@@ -76,7 +88,6 @@
         ? kbJSON({ entry, provenance: [{ source: "ext:larkx", ref: "mock-conv", locator: id }], links: [] })
         : new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } });
     }
-    if (p === "/api/kb/tree") return kbJSON({ tree: mockTree });
     return demoFetch(input, init);
   };
 })();

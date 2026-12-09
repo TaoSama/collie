@@ -15,7 +15,7 @@ collieApp.register(function* (shared) {
   const kbTabs = [
     { id: "", key: "kb.tabLibrary", zh: "档案", icon: "library" },
     { id: "map", key: "kb.tabMap", zh: "导图", icon: "network" },
-    { id: "review", key: "kb.tabReview", zh: "回顾", icon: "scroll-text" },
+    { id: "trash", key: "kb.tabTrash", zh: "回收站", icon: "trash-2" },
     { id: "rules", key: "kb.tabRules", zh: "规则", icon: "sliders-horizontal" },
   ];
   let settingsReq, rulesReq, overviewReq;
@@ -70,6 +70,12 @@ collieApp.register(function* (shared) {
       <h3>${esc(title)}</h3><p class="muted">${esc(desc)}</p></div>`;
   }
 
+  function errorView(title, desc, retryLabel, onRetry) {
+    return `<div class="kb-empty kb-error" role="alert"><span class="kb-empty-ico">${ico("circle-alert")}</span>
+      <h3>${esc(title)}</h3><p class="muted">${esc(desc)}</p>
+      ${onRetry ? `<button type="button" class="btn small" data-kb-retry-view>${esc(retryLabel)}</button>` : ""}</div>`;
+  }
+
   function headerHTML(tab) {
     const tabs = kbTabs.map((item) => {
       const active = item.id === tab ? " on" : "";
@@ -91,18 +97,31 @@ collieApp.register(function* (shared) {
   }
 
   async function renderLibrary() {
-    const overview = await loadOverview();
-    const counts = overview || {};
+    let counts = {};
+    let overviewError = null;
+    try {
+      counts = (await loadOverview()) || {};
+    } catch (err) {
+      overviewError = err;
+    }
     const stats = [
       [tt("kb.countProjects", "项目"), counts.projects ?? 0],
       [tt("kb.countTopics", "知识点"), counts.topics ?? 0],
       [tt("kb.countFading", "久未用"), counts.fading ?? 0],
     ].map(([label, n]) => `<span class="kb-stat"><b>${esc(String(n))}</b>${esc(label)}</span>`).join("");
+
     let entries = [];
+    let entriesError = null;
     try {
       const data = await (0, shared.api)("/api/kb/entries");
       entries = data.entries || [];
-    } catch { entries = []; }
+    } catch (err) {
+      entriesError = err;
+    }
+    if (entriesError) {
+      return `<div class="kb-library"><div class="kb-stats">${stats}</div>
+        ${errorView(tt("kb.loadFailedTitle", "加载失败"), entriesError.message, tt("kb.retry", "重试"), true)}</div>`;
+    }
     if (!entries.length) {
       return `<div class="kb-library">
         <div class="kb-stats">${stats}<span class="spacer"></span><span class="muted">${esc(tt("kb.lastRun", "上次整理"))}：—</span></div>
@@ -112,13 +131,16 @@ collieApp.register(function* (shared) {
     const rows = entries.map((o) => `<button type="button" class="kb-row" data-kb-open="${esc(o.object_id)}">
       <span class="kb-row-kind">${esc(o.kind)}</span>
       <span class="kb-row-title">${esc(o.title || o.object_id)}</span>
-      ${o.private ? `<span class="kb-row-flag">${esc("仅自己")}</span>` : ""}
-      ${o.status === "fading" ? `<span class="kb-row-flag muted">${esc("久未用")}</span>` : ""}
+      ${o.private ? `<span class="kb-row-flag">${esc(tt("kb.privateOnly", "仅自己"))}</span>` : ""}
+      ${o.status === "fading" ? `<span class="kb-row-flag muted">${esc(tt("kb.staleFlag", "久未用"))}</span>` : ""}
     </button>`).join("");
+    const overviewNote = overviewError
+      ? `<button type="button" class="btn small" data-kb-retry-view>${esc(tt("kb.retry", "重试"))}</button>`
+      : `<span class="muted">${esc(tt("kb.lastRun", "上次整理"))}：—</span>`;
     return `<div class="kb-library">
-      <div class="kb-stats">${stats}<span class="spacer"></span><span class="muted">${esc(tt("kb.lastRun", "上次整理"))}：—</span></div>
+      <div class="kb-stats">${stats}<span class="spacer"></span>${overviewNote}</div>
       <div class="kb-split"><div class="kb-list">${rows}</div><div class="kb-detail" id="kb-entry-detail">
-        <p class="muted">${esc("选择左侧条目查看来源与关联")}</p></div></div>
+        <p class="muted">${esc(tt("kb.detailPlaceholder", "选择左侧条目查看来源与关联"))}</p></div></div>
     </div>`;
   }
 
@@ -131,24 +153,27 @@ collieApp.register(function* (shared) {
       const prov = (data.provenance || []).map((p) => `<li>${esc(p.source)} · ${esc(p.ref)}</li>`).join("");
       host.innerHTML = `<h4>${esc(e.title || e.object_id)}</h4>
         <p class="muted">${esc(e.kind)} · rev ${esc(String(e.revision))}</p>
-        <ul class="kb-prov">${prov || `<li>${esc("暂无来源")}</li>`}</ul>`;
+        <ul class="kb-prov">${prov || `<li>${esc(tt("kb.noSources", "暂无来源"))}</li>`}</ul>`;
     } catch (err) {
       host.textContent = err.message;
     }
   }
 
   async function renderMap() {
-    let entries = [], tree = {};
+    let nodes = [], tree = {};
     try {
-      const [listData, treeData] = await Promise.all([
-        (0, shared.api)("/api/kb/entries"),
-        (0, shared.api)("/api/kb/tree"),
-      ]);
-      entries = listData.entries || [];
-      tree = treeData.tree || {};
-    } catch { return emptyState("network", tt("kb.tabMap", "导图"), tt("kb.mapEmpty", "还没有可展开的项目或知识主题。")); }
-    if (!entries.length) return emptyState("network", tt("kb.tabMap", "导图"), tt("kb.mapEmpty", "还没有可展开的项目或知识主题。"));
-    const byID = new Map(entries.map((o) => [o.object_id, o]));
+      // The tree endpoint returns one bounded snapshot: adjacency plus every
+      // node in it, so a parent outside the list window can never go missing.
+      const data = await (0, shared.api)("/api/kb/tree");
+      nodes = data.nodes || [];
+      tree = data.tree || {};
+    } catch (err) {
+      return errorView(tt("kb.loadFailedTitle", "加载失败"), err.message, tt("kb.retry", "重试"), true);
+    }
+    if (!nodes.length) {
+      return emptyState("network", tt("kb.tabMap", "导图"), tt("kb.mapEmpty", "还没有可展开的项目或知识主题。"));
+    }
+    const byID = new Map(nodes.map((o) => [o.id, o]));
     const renderNode = (id, depth) => {
       const o = byID.get(id) || { title: id, kind: "" };
       const children = tree[id] || [];
@@ -156,12 +181,36 @@ collieApp.register(function* (shared) {
         <span class="kb-tree-label">${ico(o.kind === "project" ? "library" : "network")}<b>${esc(o.title || id)}</b></span>
         ${children.map((c) => renderNode(c, depth + 1)).join("")}</div>`;
     };
-    const roots = entries.filter((o) => !o.parent_id).map((o) => o.object_id);
+    const childIDs = new Set(Object.values(tree).flat());
+    const roots = nodes.filter((o) => !o.parent_id || !childIDs.has(o.id)).map((o) => o.id);
     return `<div class="kb-map">${roots.map((id) => renderNode(id, 0)).join("")}</div>`;
   }
 
-  function renderReview() {
-    return emptyState("scroll-text", tt("kb.tabReview", "回顾"), tt("kb.reviewEmpty", "整理后的每日摘要和行动项会出现在这里。"));
+  async function renderTrash() {
+    let items = [];
+    try {
+      const data = await (0, shared.api)("/api/kb/trash");
+      items = data.entries || [];
+    } catch (err) {
+      return errorView(tt("kb.loadFailedTitle", "加载失败"), err.message, tt("kb.retry", "重试"), true);
+    }
+    if (!items.length) {
+      return emptyState("trash-2", tt("kb.trashEmptyTitle", "回收站是空的"), tt("kb.trashEmptyDesc", "被移除的档案会先留在这里，可随时恢复。"));
+    }
+    const rows = items.map((o) => `<div class="kb-row kb-trash-row">
+      <span class="kb-row-kind">${esc(o.kind)}</span>
+      <span class="kb-row-title">${esc(o.title || o.object_id)}</span>
+      <button type="button" class="btn small" data-kb-restore="${esc(o.object_id)}">${esc(tt("kb.restore", "恢复"))}</button>
+    </div>`).join("");
+    return `<div class="kb-trash">
+      <p class="muted kb-trash-hint">${esc(tt("kb.trashHint", "恢复操作会把档案重新放回档案列表。"))}</p>
+      <div class="kb-list">${rows}</div></div>`;
+  }
+
+  async function restoreEntry(id) {
+    await (0, shared.api)("/api/kb/trash/restore", { body: { object_id: id } });
+    shared.toast?.(tt("kb.restored", "已恢复"));
+    if (shared.view === "kb") void openKB("trash");
   }
 
   async function openKB(id = "") {
@@ -174,10 +223,16 @@ collieApp.register(function* (shared) {
     root.innerHTML = headerHTML(tab) + `<div class="auto-body kb-body" id="kb-body"></div>`;
     const body = shared.$("#kb-body");
     void renderStatusLine();
-    if (tab === "map") body.innerHTML = await renderMap();
-    else if (tab === "review") body.innerHTML = renderReview();
-    else if (tab === "rules") body.innerHTML = await shared.renderKBRules();
-    else body.innerHTML = await renderLibrary();
+    try {
+      if (tab === "map") body.innerHTML = await renderMap();
+      else if (tab === "trash") body.innerHTML = await renderTrash();
+      else if (tab === "rules") body.innerHTML = await shared.renderKBRules();
+      else body.innerHTML = await renderLibrary();
+    } catch (err) {
+      // A 409 means the engine switched state; the frame watcher bounces the
+      // view. Other failures render an inline retry card instead of a blank page.
+      body.innerHTML = errorView(tt("kb.loadFailedTitle", "加载失败"), err.message, tt("kb.retry", "重试"), true);
+    }
     globalThis.CollieI18n?.applyDOM(root);
   }
 
@@ -230,9 +285,10 @@ collieApp.register(function* (shared) {
     }
   }
 
-  async function saveKBSettingsCard(section) {
+  // persistKBSettings posts the card state and keeps the version stamp in sync.
+  async function persistKBSettings(section) {
     const button = section?.querySelector("#kb-switch");
-    if (!button) return false;
+    if (!button) throw new Error("missing kb switch");
     const enabled = button.getAttribute("aria-checked") === "true";
     const payload = {
       enabled,
@@ -240,11 +296,15 @@ collieApp.register(function* (shared) {
       auto_topics: section.querySelector("#kb-auto-topics")?.checked !== false,
       auto_fade: section.querySelector("#kb-auto-fade")?.checked !== false,
     };
-    button.disabled = true;
+    const data = await (0, shared.api)("/api/super/kb/settings", { body: payload });
+    button.dataset.saved = String(data.settings.enabled);
+    button.dataset.version = String(data.settings.version);
+    return data;
+  }
+
+  async function saveKBSettingsCard(section) {
     try {
-      const data = await (0, shared.api)("/api/super/kb/settings", { body: payload });
-      button.dataset.saved = String(data.settings.enabled);
-      button.dataset.version = String(data.settings.version);
+      await persistKBSettings(section);
       return true;
     } catch (err) {
       if (err.status === 409) {
@@ -252,8 +312,6 @@ collieApp.register(function* (shared) {
         shared.loadAuto?.();
       }
       throw err;
-    } finally {
-      button.disabled = false;
     }
   }
 
@@ -262,22 +320,69 @@ collieApp.register(function* (shared) {
     if (!button) return;
     if (button.id === "kb-switch") {
       const next = button.getAttribute("aria-checked") !== "true";
-      button.setAttribute("aria-checked", String(next));
       const section = button.closest("section");
+      const previous = button.getAttribute("aria-checked");
+      button.setAttribute("aria-checked", String(next));
       section?.querySelector(".kb-set-toggles")?.toggleAttribute("hidden", !next);
+      button.disabled = true;
       try {
-        await saveKBSettingsCard(section);
+        await persistKBSettings(section);
         shared.toast?.(next ? tt("kb.statusOn", "运行中") : tt("kb.statusOff", "已关闭"));
       } catch (err) {
-        button.setAttribute("aria-checked", String(!next));
+        // Roll the switch back so the visible control never lies about state.
+        button.setAttribute("aria-checked", previous);
+        section?.querySelector(".kb-set-toggles")?.toggleAttribute("hidden", previous !== "true");
         shared.toast?.(err.message, "attn");
+        if (err.status === 409) shared.invalidateSuperSettings?.(), shared.loadAuto?.();
+      } finally {
+        button.disabled = false;
       }
     } else if (button.id === "kb-retry") {
       event.preventDefault();
-      shared.toast?.(tt("kb.statusStarting", "启动中"));
+      button.disabled = true;
+      try {
+        await (0, shared.api)("/api/super/kb/retry", { body: {} });
+        shared.toast?.(tt("kb.statusStarting", "启动中"));
+        shared.invalidateSuperSettings?.();
+        shared.loadAuto?.();
+      } catch (err) {
+        shared.toast?.(err.message, "attn");
+        button.disabled = false;
+      }
     } else if (button.dataset.kbOpen) {
       event.preventDefault();
       void openEntryDetail(button.dataset.kbOpen);
+    } else if (button.dataset.kbRestore) {
+      event.preventDefault();
+      const id = button.dataset.kbRestore;
+      if (!window.confirm(tt("kb.restoreConfirm", "确认恢复这个档案？"))) return;
+      button.disabled = true;
+      try {
+        await restoreEntry(id);
+      } catch (err) {
+        shared.toast?.(err.message, "attn");
+        button.disabled = false;
+      }
+    } else if (button.dataset.kbRetryView) {
+      event.preventDefault();
+      if (shared.view === "kb") void openKB(location.hash.replace("#/kb/", "") || "");
+    }
+  });
+
+  // The sub-toggles save immediately so a preference changed while the engine
+  // is already on is persisted without touching the main switch.
+  document.addEventListener("change", async (event) => {
+    const input = event.target.closest?.("#kb-auto-topics, #kb-auto-fade");
+    if (!input) return;
+    const section = input.closest("section");
+    const original = !input.checked;
+    try {
+      await persistKBSettings(section);
+      shared.toast?.(tt("kb.saved", "已保存"));
+    } catch (err) {
+      input.checked = original;
+      shared.toast?.(err.message, "attn");
+      if (err.status === 409) shared.invalidateSuperSettings?.(), shared.loadAuto?.();
     }
   });
 });

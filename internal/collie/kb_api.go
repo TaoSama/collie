@@ -1,7 +1,10 @@
 package collie
 
 import (
+	"errors"
+	"log"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +16,9 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/super/kb/settings", s.auth(http.HandlerFunc(s.getKBSettings)))
 	mux.Handle("GET /api/super/kb/rules", s.auth(http.HandlerFunc(s.getKBRules)))
 	mux.Handle("POST /api/super/kb/rules", s.auth(http.HandlerFunc(s.putKBRules)))
+	// Retry must stay outside kbOnly: it is the recovery path from the error
+	// state, where kbOn() is false and every resource endpoint answers 409.
+	mux.Handle("POST /api/super/kb/retry", s.auth(http.HandlerFunc(s.retryKB)))
 
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.kbOnly(h))) }
 	api("GET /api/kb/overview", s.kbOverview)
@@ -23,6 +29,20 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 }
 
 const kbOffText = "知识库未开启：在「自动化 → 设置 → 实验性功能」里打开它"
+
+// kbQueryLimit parses an optional bound and clamps it into the supported
+// range, so a client can never ask the server to materialize an unbounded
+// result set.
+func kbQueryLimit(r *http.Request, fallback int) int {
+	n, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	if n > kbSearchDefaultLimit {
+		return kbSearchDefaultLimit
+	}
+	return n
+}
 
 // kbOnly answers 409 while the experiment is off or still starting, so no
 // archive content is ever reachable through a closed switch.
@@ -37,11 +57,13 @@ func (s *Server) kbOnly(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) getKBSettings(w http.ResponseWriter, _ *http.Request) {
-	sp := s.sup
-	sp.mu.Lock()
-	settings := sp.kb.settings
-	sp.mu.Unlock()
-	_, status, lastErr, rev := sp.kbStateView()
+	kb := s.sup.kb
+	if kb == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
+		return
+	}
+	settings := kb.currentSettings()
+	_, status, lastErr, rev := s.sup.kbStateView()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": settings, "status": status, "status_error": lastErr, "rev": rev,
@@ -57,31 +79,20 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp := s.sup
-	sp.mu.Lock()
 	if sp.kb == nil {
-		sp.mu.Unlock()
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
 		return
 	}
-	current := sp.kb.settings
-	if in.Version != current.Version {
-		sp.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "知识库设置已更新，请重试", "kb_settings": current})
+	next, turningOn, turningOff, err := sp.kb.saveSettings(in)
+	if errors.Is(err, errKBSettingsConflict) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "知识库设置已更新，请重试", "kb_settings": next})
 		return
 	}
-	next := in
-	next.Version = current.Version + 1
-	if err := kbPutKV(sp.db, kbSettingsKey, next); err != nil {
-		sp.mu.Unlock()
+	if err != nil {
 		queuedWriteError(w, err)
 		return
 	}
-	sp.kb.settings = next
-	turningOn := next.Enabled && !current.Enabled
-	turningOff := !next.Enabled && current.Enabled
 	kb := sp.kb
-	sp.mu.Unlock()
-
 	if turningOn {
 		kb.start()
 		go sp.refreshKBRouterFiles()
@@ -90,6 +101,24 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 		go sp.refreshKBRouterFiles()
 	}
 
+	s.getKBSettings(w, r)
+}
+
+// retryKB starts a fresh bring-up after the previous one failed. It is
+// available to the human leader regardless of the current kbOn gate.
+func (s *Server) retryKB(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	sp := s.sup
+	if sp.kb == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
+		return
+	}
+	if err := sp.kb.retry(); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
 	s.getKBSettings(w, r)
 }
 
@@ -104,16 +133,12 @@ func (sp *Super) refreshKBRouterFiles() {
 		return
 	}
 	if err := sp.writeRouterFiles(); err != nil {
-		// Router manuals are regenerated on the next handover; record only.
-		_ = err
+		log.Printf("knowledge-base: refresh router manuals: %v", err)
 	}
 }
 
 func (s *Server) getKBRules(w http.ResponseWriter, _ *http.Request) {
-	sp := s.sup
-	sp.mu.Lock()
-	rules := sp.kb.rules
-	sp.mu.Unlock()
+	rules := s.sup.kb.currentRules()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"kb_rules": rules})
 }
@@ -134,67 +159,67 @@ func (s *Server) putKBRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp := s.sup
-	sp.mu.Lock()
 	if sp.kb == nil {
-		sp.mu.Unlock()
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
 		return
 	}
-	if body.Version != sp.kb.rules.Version {
-		current := sp.kb.rules
-		sp.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "知识库规则已更新，请重试", "kb_rules": current})
+	next, err := sp.kb.saveRules(body.Rules)
+	if errors.Is(err, errKBRulesConflict) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "知识库规则已更新，请重试", "kb_rules": next})
 		return
 	}
-	next := body.Rules
-	next.Version = sp.kb.rules.Version + 1
-	if err := kbPutKV(sp.db, kbRulesKey, next); err != nil {
-		sp.mu.Unlock()
+	if err != nil {
 		queuedWriteError(w, err)
 		return
 	}
-	sp.kb.rules = next
-	sp.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"kb_rules": next})
 }
 
 // kbOverview is the quiet header-line data: counts and last run status.
+// Every number comes from an aggregate SQL query, not the bounded list
+// window, so fading objects are counted regardless of page size.
 func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
 	store := &kbObjectStore{db: s.sup.db}
-	all, _ := store.list(nil, 200)
-	_, status, lastErr, rev := s.sup.kbStateView()
-	projects, topics, fading := 0, 0, 0
-	for _, o := range all {
-		switch o.Kind {
-		case kbKindProject:
-			projects++
-		case kbKindTopic:
-			topics++
-		}
-		if o.Status == kbObjectFading {
-			fading++
-		}
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": status, "status_error": lastErr, "rev": rev,
-		"projects": projects, "topics": topics, "fading": fading, "last_run_at": nil,
-	})
-}
-
-// kbEntries is the browser archive list with optional kind/tag filters.
-func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	var kinds []string
-	if k := q.Get("kind"); k != "" {
-		kinds = []string{k}
-	}
-	objs, err := (&kbObjectStore{db: s.sup.db}).list(kinds, kbSearchDefaultLimit)
+	counts, err := store.statusCounts()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if tag := q.Get("q"); tag != "" {
+	visible := []string{kbObjectActive, kbObjectFading}
+	projects, err := store.kindCounts(kbKindProject, visible)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	topics, err := store.kindCounts(kbKindTopic, visible)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	_, status, lastErr, rev := s.sup.kbStateView()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": status, "status_error": lastErr, "rev": rev,
+		"projects": projects, "topics": topics, "fading": counts[kbObjectFading], "last_run_at": nil,
+	})
+}
+
+// kbEntries is the browser archive list with optional kind/tag filters. It
+// serves active and fading objects, never trashed ones, bounded by the
+// server-clamped limit.
+func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var kinds []string
+	if k := strings.TrimSpace(q.Get("kind")); k != "" {
+		kinds = []string{k}
+	}
+	limit := kbQueryLimit(r, kbSearchDefaultLimit)
+	objs, err := (&kbObjectStore{db: s.sup.db}).listVisible(kinds, limit)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if tag := strings.TrimSpace(q.Get("q")); tag != "" {
 		needle := strings.ToLower(tag)
 		filtered := objs[:0]
 		for _, o := range objs {
@@ -215,8 +240,16 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	prov, _ := store.provenance(obj.ID)
-	links, _ := (&kbCorrect{db: s.sup.db}).links(obj.ID, "")
+	prov, err := store.provenance(obj.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	links, err := (&kbCorrect{db: s.sup.db}).links(obj.ID, "")
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"entry": obj, "provenance": prov, "links": links})
 }

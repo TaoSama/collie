@@ -102,12 +102,12 @@ func (s *Server) kbSetParent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbTree(w http.ResponseWriter, _ *http.Request) {
-	tree, err := s.kbCorrect().tree()
+	adjacency, nodes, err := s.kbCorrect().treeSnapshot()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tree": tree})
+	writeJSON(w, http.StatusOK, map[string]any{"tree": adjacency, "nodes": nodes})
 }
 
 func (s *Server) kbMerge(w http.ResponseWriter, r *http.Request) {

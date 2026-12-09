@@ -7,7 +7,9 @@ import (
 
 func startKBEngine(t *testing.T, sp *Super) {
 	t.Helper()
+	sp.kb.mu.Lock()
 	sp.kb.settings.Enabled = true
+	sp.kb.mu.Unlock()
 	sp.kb.start()
 	if !sp.kbOn() {
 		t.Fatal("engine did not reach on state")
@@ -40,12 +42,13 @@ func TestKBIngestStoresPrivateChatAndReplayIsIdempotent(t *testing.T) {
 	if !obj.forcedPrivate() {
 		t.Fatal("raw chat material must be forced private")
 	}
-	// Internal FTS doc exists with the full body; no public doc is written.
+	// Internal FTS holds one per-message doc plus the conversation aggregate;
+	// the public index stays empty because raw chat is forced private.
 	var internalCount, publicCount int
 	sp.db.QueryRow(`SELECT count(*) FROM search_docs WHERE kind=?`, searchKindKB).Scan(&internalCount)
 	sp.db.QueryRow(`SELECT count(*) FROM search_docs WHERE kind=?`, searchKindKBPublic).Scan(&publicCount)
-	if internalCount != 1 || publicCount != 0 {
-		t.Fatalf("fts docs internal=%d public=%d, want 1 and 0", internalCount, publicCount)
+	if internalCount != 2 || publicCount != 0 {
+		t.Fatalf("fts docs internal=%d public=%d, want 2 and 0", internalCount, publicCount)
 	}
 	var body string
 	sp.db.QueryRow(`SELECT body FROM search_docs WHERE kind=?`, searchKindKB).Scan(&body)
