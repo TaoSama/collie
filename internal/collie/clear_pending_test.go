@@ -53,6 +53,23 @@ func setupClearPendingServer(t *testing.T) (*Super, *fakeHerdr, string) {
 	return sp, f, dbPath
 }
 
+// setLarkPendingSwitches flips the two hub-only larkx switches that gate
+// Feishu items into the main chat pending surface.
+func setLarkPendingSwitches(t *testing.T, sp *Super, chat, doc bool) {
+	t.Helper()
+	if _, err := sp.s.ext.configure(larkxID, func(x *ExtSetting) {
+		cfg := make(map[string]any, len(x.Config)+2)
+		for k, v := range x.Config {
+			cfg[k] = v
+		}
+		cfg[larkMainPendingChatKey] = chat
+		cfg[larkMainPendingDocKey] = doc
+		x.Config = cfg
+	}); err != nil {
+		t.Fatalf("configure larkx pending switches: %v", err)
+	}
+}
+
 func TestClearPendingPartialSelectionAndPersistence(t *testing.T) {
 	sp, f, dbPath := setupClearPendingServer(t)
 	ctx := context.Background()
@@ -133,13 +150,17 @@ func TestClearPendingPartialSelectionAndPersistence(t *testing.T) {
 		Muted:  true,
 	})
 
-	// Before clearing, snapshot should expose both pending items and both unmuted inbox items.
+	// Only the Feishu chat switch is on: the @me group joins the pending
+	// surface, while WeChat and muted chats never do.
+	setLarkPendingSwitches(t, sp, true, false)
+
+	// Before clearing, snapshot should expose both pending items and the one eligible Feishu inbox item.
 	before := sp.s.superState(ctx)
 	if len(before.Pending) != 2 {
 		t.Fatalf("before.Pending = %d, want 2", len(before.Pending))
 	}
-	if len(before.InboxPending) != 2 {
-		t.Fatalf("before.InboxPending = %d, want 2", len(before.InboxPending))
+	if len(before.InboxPending) != 1 || before.InboxPending[0].ID != "larkx:c1" {
+		t.Fatalf("before.InboxPending = %+v, want only larkx:c1", before.InboxPending)
 	}
 
 	// Clear ONLY a checked subset: e101, blocked pane, and larkx:c1.
@@ -186,8 +207,8 @@ func TestClearPendingPartialSelectionAndPersistence(t *testing.T) {
 	if len(after.Pending) != 1 || after.Pending[0].ID != eCheck.ID {
 		t.Fatalf("after.Pending = %+v, want only %s", after.Pending, eCheck.ID)
 	}
-	if len(after.InboxPending) != 1 || after.InboxPending[0].ID != "wechat:u2" {
-		t.Fatalf("after.InboxPending = %+v, want only wechat:u2", after.InboxPending)
+	if len(after.InboxPending) != 0 {
+		t.Fatalf("after.InboxPending = %+v, want empty (WeChat is never admitted)", after.InboxPending)
 	}
 	if len(after.Pinned) != 1 || after.Pinned[0].ID != ePin.ID {
 		t.Fatalf("after.Pinned = %+v, want %s preserved", after.Pinned, ePin.ID)
@@ -292,7 +313,9 @@ func TestClearPendingSafetySkipsLeaderDecisionAndGoneItems(t *testing.T) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if !res.OK || res.Cleared != 1 || res.Dismissed != 1 || res.SkippedRequired != 1 || res.SkippedGone != 5 {
+	// The two inbox requests are not admissible (one already read, one
+	// missing): they are explicit failures, never folded into skipped_gone.
+	if !res.OK || res.Cleared != 1 || res.Dismissed != 1 || res.SkippedRequired != 1 || res.SkippedGone != 3 || res.FailedCount != 2 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 
@@ -402,6 +425,7 @@ func TestRestorePendingRestoresDismissedMutedAndLocalUnread(t *testing.T) {
 		AppUnread: 3,
 		AtMe:      true,
 	})
+	setLarkPendingSwitches(t, sp, true, false)
 
 	code, raw := postJSON(t, sp.s.superClearPending, "/api/super/clear-pending", clearPendingReq{
 		PendingIDs: []string{eCheck.ID},
@@ -746,9 +770,17 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 			t.Fatalf("%s: expected super subscriber notification", label)
 		}
 	}
+	expectSilent := func(label string) {
+		t.Helper()
+		select {
+		case <-sub:
+			t.Fatalf("%s: unexpected super subscriber notification", label)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
 
-	// 1. Incoming message on a closed conversation (produces NO Trigger) must still
-	// notify super subscribers because inbox_pending changed.
+	// 1. With both switches off (the default), Feishu traffic neither enters
+	// inbox_pending nor wakes main chat subscribers.
 	drainSub()
 	man := &ExtManifest{ID: "larkx", Name: "飞书"}
 	_, trig, err := sp.s.ext.fileIncoming(man, incomingMsg{
@@ -768,12 +800,31 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 	if trig != nil {
 		t.Fatalf("expected no trigger on closed conversation, got %+v", trig)
 	}
-	if pend := sp.s.inboxPending(); len(pend) != 1 || pend[0].ID != "larkx:c-notify" {
-		t.Fatalf("inboxPending = %+v, want [larkx:c-notify]", pend)
+	if pend := sp.s.inboxPending(); len(pend) != 0 {
+		t.Fatalf("switches off: inboxPending = %+v, want empty", pend)
 	}
-	expectNotified("incoming unread without trigger")
+	expectSilent("incoming Feishu dm while switches off")
 
-	// 2. Authoritative appRead clearing unread must notify super subscribers.
+	// 2. Other channels stay silent under every switch combination.
+	seedTestConv(sp.s.ext.store, &InboxConv{
+		ID: "wechat:w1", Ext: "wechat", Chat: "w1", Name: "微信联系", Kind: "dm",
+		LastAt: now, Unread: 2, AppUnread: 2,
+	})
+	expectSilent("wechat unread while switches off")
+
+	// 3. Turning the chat switch on admits the existing Feishu dm and notifies once.
+	drainSub()
+	setLarkPendingSwitches(t, sp, true, false)
+	expectNotified("switching chat opt-in on")
+	if pend := sp.s.inboxPending(); len(pend) != 1 || pend[0].ID != "larkx:c-notify" {
+		t.Fatalf("chat switch on: inboxPending = %+v, want [larkx:c-notify]", pend)
+	}
+	// WeChat still never joins, even with the Feishu chat switch on.
+	drainSub()
+	sp.s.ext.store.appRead("wechat", map[string]extproto.ChatRead{"w1": {Unread: 5}})
+	expectSilent("wechat change with Feishu chat switch on")
+
+	// 4. Authoritative appRead clearing unread must notify super subscribers.
 	drainSub()
 	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
 		"c-notify": {Unread: 0},
@@ -783,7 +834,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 	}
 	expectNotified("appRead clear unread")
 
-	// 3. Authoritative appRead raising unread must notify super subscribers.
+	// 5. Authoritative appRead raising unread must notify super subscribers.
 	drainSub()
 	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
 		"c-notify": {Unread: 2},
@@ -793,7 +844,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 	}
 	expectNotified("appRead new unread")
 
-	// 4. Muted conversation unread change should not spuriously notify super subscribers.
+	// 6. Muted conversation and ordinary group unread changes must not spuriously notify.
 	seedTestConv(sp.s.ext.store, &InboxConv{
 		ID:        "larkx:c-muted",
 		Ext:       "larkx",
@@ -805,15 +856,34 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 		AppUnread: 1,
 		Muted:     true,
 	})
+	seedTestConv(sp.s.ext.store, &InboxConv{
+		ID:        "larkx:c-plain-group",
+		Ext:       "larkx",
+		Chat:      "c-plain-group",
+		Name:      "普通群",
+		Kind:      "group",
+		LastAt:    now,
+		Unread:    1,
+		AppUnread: 1,
+	})
 	drainSub()
 	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
-		"c-muted": {Unread: 4},
+		"c-muted":        {Unread: 4},
+		"c-plain-group":  {Unread: 4},
 	})
-	select {
-	case <-sub:
-		t.Fatalf("muted conversation appRead should not notify super subscribers")
-	case <-time.After(30 * time.Millisecond):
+	expectSilent("muted chat and non-@me group appRead")
+
+	// 7. Switching the opt-in back off empties the summary and notifies once;
+	// afterwards Feishu changes are silent again.
+	drainSub()
+	setLarkPendingSwitches(t, sp, false, false)
+	expectNotified("switching chat opt-in off")
+	if pend := sp.s.inboxPending(); len(pend) != 0 {
+		t.Fatalf("switches off again: inboxPending = %+v, want empty", pend)
 	}
+	drainSub()
+	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{"c-notify": {Unread: 9}})
+	expectSilent("Feishu change after switching opt-in off")
 }
 
 func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) {
@@ -832,6 +902,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 			AppUnread: 3,
 			AtMe:      true,
 		})
+		setLarkPendingSwitches(t, sp, true, false)
 
 		code, raw := postJSON(t, sp.s.superClearPending, "/api/super/clear-pending", clearPendingReq{
 			InboxIDs: []string{"larkx:rb1"},
@@ -900,8 +971,10 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 			LastAt:     now,
 			Unread:     3,
 			AppUnread:  3,
+			AtMe:       true,
 			ReadSource: cloneReadBoundary(srcBefore),
 		})
+		setLarkPendingSwitches(t, sp, true, false)
 
 		// First clear -> immediate undo before read-back succeeds cleanly.
 		code, raw := postJSON(t, sp.s.superClearPending, "/api/super/clear-pending", clearPendingReq{

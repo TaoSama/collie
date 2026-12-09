@@ -233,10 +233,18 @@
     const unread = talk.slice(talk.findIndex((e) => e.id === readID) + 1);
     return { id: readID, latest: talk.at(-1)?.id || "", first_unread: unread[0]?.id || "", unread: unread.length };
   }
+  function larkPendingConfig() {
+    const lark = extData?.extensions?.find((x) => x.manifest.id === "larkx");
+    const cfg = lark?.setting?.config || {};
+    return { chatOn: cfg.main_pending_chat === true, docOn: cfg.main_pending_doc === true };
+  }
   function computeInboxPending() {
     if (typeof inboxConvs === "undefined") return [];
+    const { chatOn, docOn } = larkPendingConfig();
+    if (!chatOn && !docOn) return [];
     return inboxConvs
-      .filter((c) => c.unread > 0 && !c.muted && !c.hidden && !c.doc_alias)
+      .filter((c) => c.unread > 0 && !c.muted && !c.hidden && !c.doc_alias && c.ext === "larkx")
+      .filter((c) => (c.kind === "doc" ? docOn : chatOn && (c.kind === "dm" || !!c.at_me)))
       .map((c) => ({
         id: c.id,
         ext: c.ext,
@@ -692,10 +700,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       doc_read_back: { type: "boolean", title: "允许同步飞书文档通知已读", description: "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Duomu。", default: true },
       hide_muted: { type: "boolean", title: "免打扰的会话不显示", description: "关掉后照样显示，未读数是灰色，也不提醒。", default: true, "x-hide": "muted" },
       hide_meego_story: { type: "boolean", title: "Meego 需求同步群不显示", description: "Meego 为需求建的群：群描述是需求链接，群名带「[需求同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-story", "name:[需求同步群]"] },
-      hide_meego_bug: { type: "boolean", title: "Meego 缺陷同步群不显示", description: "Meego 为缺陷建的群：群描述是缺陷链接，群名带「[缺陷同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-issue", "name:[缺陷同步群]"] } } } };
+      hide_meego_bug: { type: "boolean", title: "Meego 缺陷同步群不显示", description: "Meego 为缺陷建的群：群描述是缺陷链接，群名带「[缺陷同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-issue", "name:[缺陷同步群]"] },
+      main_pending_chat: { type: "boolean", title: "私聊和 @我 未读纳入主对话待回复", description: "开启后，飞书单聊未读与群里 @我 的未读会进入主对话顶部待办条和一键清除；普通群未读、免打扰会话不纳入。关闭时主对话不显示任何飞书待办，也不产生相关调用。", default: false, "x-collie-only": true },
+      main_pending_doc: { type: "boolean", title: "文档评论未读纳入主对话待回复", description: "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。", default: false, "x-collie-only": true } } } };
   const extData = { trigger: "", footer: "", default_trigger: "/ai", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
-    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true } },
+    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
       description: "在微信里和 Collie 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Collie，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
@@ -1053,8 +1063,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
     if (p === "/api/super/clear-pending") {
       const pendingById = new Map(computePending().map((x) => [x.id, x]));
-      const dismissedIds = [], mutedPanes = [], inboxRestorable = [];
-      let skippedGone = 0, skippedRequired = 0, inboxRead = 0;
+      const dismissedIds = [], mutedPanes = [], inboxRestorable = [], inboxClearedIds = [];
+      let skippedGone = 0, skippedRequired = 0, inboxRead = 0, failedCount = 0;
+      const { chatOn: larkChatOn, docOn: larkDocOn } = larkPendingConfig();
+      const larkAdmitted = (c) => c.ext === "larkx" && !c.muted && c.unread > 0 &&
+        (c.kind === "doc" ? larkDocOn : larkChatOn && (c.kind === "dm" || !!c.at_me));
       for (const id of body.pending_ids || []) {
         const item = pendingById.get(id);
         if (!item) { skippedGone++; continue; }
@@ -1071,10 +1084,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       for (const id of body.inbox_ids || []) {
         const c = inboxConvs.find((x) => x.id === id);
-        if (!c || !c.unread || c.muted) { skippedGone++; continue; }
+        if (!c || !c.unread || c.muted || !larkAdmitted(c)) { failedCount++; continue; }
         if (c.kind !== "doc") inboxRestorable.push({ id: c.id, unread: c.unread, at_me: !!c.at_me, read_base: 0 });
         c.unread = 0; c.at_me = false;
         inboxRead++;
+        inboxClearedIds.push(id);
       }
       pushAll();
       return json({
@@ -1085,9 +1099,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         inbox_read: inboxRead,
         skipped_gone: skippedGone,
         skipped_required: skippedRequired,
+        failed_count: failedCount,
+        sync_warnings: [],
         dismissed_ids: dismissedIds,
         muted_panes: mutedPanes,
         inbox_restorable: inboxRestorable,
+        inbox_cleared_ids: inboxClearedIds,
       });
     }
     if (p === "/api/super/unmute-ask") {

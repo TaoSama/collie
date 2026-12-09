@@ -173,6 +173,20 @@
           "tag:meego-issue",
           "name:[缺陷同步群]"
         ]
+      },
+      "main_pending_chat": {
+        "type": "boolean",
+        "title": "私聊和 @我 未读纳入主对话待回复",
+        "description": "开启后，飞书单聊未读与群里 @我 的未读会进入主对话顶部待办条和一键清除；普通群未读、免打扰会话不纳入。关闭时主对话不显示任何飞书待办，也不产生相关调用。",
+        "default": false,
+        "x-collie-only": true
+      },
+      "main_pending_doc": {
+        "type": "boolean",
+        "title": "文档评论未读纳入主对话待回复",
+        "description": "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。",
+        "default": false,
+        "x-collie-only": true
       }
     }
   },

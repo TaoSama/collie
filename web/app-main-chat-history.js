@@ -138,8 +138,11 @@ collieApp.register(function* (shared) {
   // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
   const mutedAsksLocal = new Map();
-  const inboxClearedLocal = new Set();
+  // Optimistic hide for conversations the hub confirmed marked read. The TTL
+  // guarantees a failed snapshot refresh can never hide an item for good.
+  const inboxClearedLocal = new Map();
   const LOCAL_MUTE_TTL_MS = 5000;
+  const LOCAL_INBOX_CLEAR_TTL_MS = 30000;
   function reconcileClearPendingLocal(supSnap, agents) {
     if (supSnap?.livePending) {
       const ids = new Set((supSnap.pending || []).map((p) => p?.id));
@@ -149,8 +152,9 @@ collieApp.register(function* (shared) {
     }
     if (supSnap && Array.isArray(supSnap.inbox_pending)) {
       const inboxIds = new Set(supSnap.inbox_pending.map((c) => c?.id));
-      for (const id of inboxClearedLocal) {
-        if (!inboxIds.has(id)) inboxClearedLocal.delete(id);
+      const nowMs = Date.now();
+      for (const [id, expireAt] of inboxClearedLocal) {
+        if (!inboxIds.has(id) || nowMs > expireAt) inboxClearedLocal.delete(id);
       }
     }
     if (Array.isArray(agents)) {
@@ -926,9 +930,10 @@ collieApp.register(function* (shared) {
         mutedAsksLocal.set(pane, { sig: muteSigByPane.get(pane) || a?.ask_sig || "", until: Date.now() + LOCAL_MUTE_TTL_MS });
         if (a) a.ask_muted = true;
       }
-      if (res.inbox_read > 0) {
-        for (const id of inbox_ids) inboxClearedLocal.add(id);
-      }
+      // Only conversations the hub confirmed as marked read leave the bar;
+      // failed or unconfirmed items stay visible so the failure is never hidden.
+      const clearExpireAt = Date.now() + LOCAL_INBOX_CLEAR_TTL_MS;
+      for (const id of res.inbox_cleared_ids || []) inboxClearedLocal.set(id, clearExpireAt);
       clearSheetBusy = false;
       closeClearPendingSheet();
       pendingBarSig = pendingListSig = "";
@@ -937,26 +942,41 @@ collieApp.register(function* (shared) {
 
       const cleared = res.cleared || 0;
       const gone = res.skipped_gone || 0;
+      const failed = res.failed_count || 0;
+      const warn = (res.sync_warnings || []).length;
       const undoData = {
         pending_ids: res.dismissed_ids || [],
         unmute_panes: res.muted_panes || [],
         inbox: res.inbox_restorable || [],
       };
       const canUndo = undoData.pending_ids.length + undoData.unmute_panes.length + undoData.inbox.length > 0;
-      if (cleared === 0) {
-        (0, shared.toast)(globalThis.CollieI18n?.t("chat.clearNothing") ?? "所选项已提前处理完毕");
+      let msg;
+      let kind = "";
+      if (cleared === 0 && failed > 0) {
+        msg = globalThis.CollieI18n?.t("chat.clearFailedAll", { failed }) ?? `${failed} 项处理失败，请重试`;
+        kind = "attn";
+      } else if (cleared === 0) {
+        msg = globalThis.CollieI18n?.t("chat.clearNothing") ?? "所选项已提前处理完毕";
+      } else if (failed > 0 && warn > 0) {
+        msg = globalThis.CollieI18n?.t("chat.clearDoneFailedWarn", { n: cleared, failed, warn }) ?? `已清除 ${cleared} 项，${failed} 项失败、${warn} 项飞书已读尚未确认`;
+        kind = "attn";
+      } else if (failed > 0) {
+        msg = globalThis.CollieI18n?.t("chat.clearDoneFailed", { n: cleared, failed }) ?? `已清除 ${cleared} 项，${failed} 项失败请重试`;
+        kind = "attn";
+      } else if (warn > 0) {
+        msg = globalThis.CollieI18n?.t("chat.clearDoneWarn", { n: cleared, warn }) ?? `已清除 ${cleared} 项，${warn} 项本地已标读、飞书已读尚未确认`;
+      } else if (gone > 0) {
+        msg = globalThis.CollieI18n?.t("chat.clearDonePartial", { n: cleared, gone }) ?? `已清除 ${cleared} 项（${gone} 项已先行处理，未批准审批、未发送回复）`;
       } else {
-        const msg = gone > 0
-          ? (globalThis.CollieI18n?.t("chat.clearDonePartial", { n: cleared, gone }) ?? `已清除 ${cleared} 项（${gone} 项已先行处理，未批准审批、未发送回复）`)
-          : (globalThis.CollieI18n?.t("chat.clearDone", { n: cleared }) ?? `已清除 ${cleared} 项（未批准审批、未发送回复）`);
-        (0, shared.toast)(msg, "", canUndo ? {
-          ms: 5000,
-          action: {
-            label: globalThis.CollieI18n?.t("chat.clearUndo") ?? "撤销",
-            onClick: () => restoreClearedPending(undoData),
-          },
-        } : undefined);
+        msg = globalThis.CollieI18n?.t("chat.clearDone", { n: cleared }) ?? `已清除 ${cleared} 项（未批准审批、未发送回复）`;
       }
+      (0, shared.toast)(msg, kind, canUndo ? {
+        ms: 5000,
+        action: {
+          label: globalThis.CollieI18n?.t("chat.clearUndo") ?? "撤销",
+          onClick: () => restoreClearedPending(undoData),
+        },
+      } : undefined);
     } catch (err) {
       clearSheetBusy = false;
       renderClearPendingSheet();

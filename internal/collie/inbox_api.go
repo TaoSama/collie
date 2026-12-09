@@ -248,7 +248,7 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Seen || body.On != nil {
-		s.ext.readConvs([]string{c.ID})
+		s.ext.readConvs([]string{c.ID}) // best-effort mark on settings changes
 		c, _ = s.ext.store.conv(c.ID)
 	}
 	if body.On != nil && !*body.On {

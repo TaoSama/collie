@@ -299,7 +299,7 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 		return before, true, err
 	}
 	st.convs[c.ID] = &c
-	notify = inboxPendingDiffers(&before, &c)
+	notify = larkPendingMaybeDiffers(&before, &c)
 	return c, true, nil
 }
 
@@ -362,7 +362,7 @@ func (st *extStore) noteLatest(id string, at time.Time, preview string) {
 	before := *c
 	c.LastAt, c.Preview = at, preview
 	st.putConvLocked(c)
-	notify = inboxPendingDiffers(&before, c)
+	notify = larkPendingMaybeDiffers(&before, c)
 }
 
 func (st *extStore) addMsg(m InboxMsg) {

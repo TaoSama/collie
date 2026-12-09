@@ -301,6 +301,8 @@
         hide_bots: { title: "Bot and app chats", description: "Hide chats with bots and apps from Inbox." },
         hide_meego_story: { title: "Hide Meego story sync groups", description: "Groups created by Meego for stories (matched by description link or title prefix)." },
         hide_meego_bug: { title: "Hide Meego bug sync groups", description: "Groups created by Meego for bugs (matched by description link or title prefix)." },
+        main_pending_chat: { title: "Show direct chats and @me unread in the main chat pending list", description: "Feishu direct chat unread and group messages mentioning you join the main chat pending bar and clear-all sheet; ordinary group unread and muted chats stay out. When off, no Feishu items appear there and no related calls are made." },
+        main_pending_doc: { title: "Show document comment unread in the main chat pending list", description: "Feishu document comment unread joins the main chat pending bar and clear-all sheet; clearing a document only marks its notifications read and syncs that to Feishu, never sends a reply. When off, it stays out." },
       },
       actions: {
         get_personal_tone: "Read the current Feishu personal tone setting (read-only).",
