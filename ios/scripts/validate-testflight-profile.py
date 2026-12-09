@@ -14,6 +14,11 @@ def fail(message):
     raise SystemExit(1)
 
 
+def keychain_group_allows(groups, expected_application_id, team_id):
+    team_wildcard = f"{team_id}.*"
+    return any(group in (expected_application_id, team_wildcard) for group in groups)
+
+
 def validate_profile(path, bundle_id, team_id, app_group, require_push):
     with path.open("rb") as handle:
         profile = plistlib.load(handle)
@@ -29,7 +34,11 @@ def validate_profile(path, bundle_id, team_id, app_group, require_push):
         fail(f"{path.name}: beta-reports-active must be true")
     if app_group not in entitlements.get("com.apple.security.application-groups", []):
         fail(f"{path.name}: missing app group {app_group}")
-    if expected_application_id not in entitlements.get("keychain-access-groups", []):
+    if not keychain_group_allows(
+        entitlements.get("keychain-access-groups", []),
+        expected_application_id,
+        team_id,
+    ):
         fail(f"{path.name}: missing keychain group {expected_application_id}")
     if require_push and entitlements.get("aps-environment") != "production":
         fail(f"{path.name}: aps-environment must be production")

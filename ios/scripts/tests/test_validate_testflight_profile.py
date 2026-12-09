@@ -78,6 +78,21 @@ class ProfileValidationTests(unittest.TestCase):
         self.profile["Entitlements"]["keychain-access-groups"] = []
         self.assert_invalid("missing keychain group")
 
+    def test_team_wildcard_keychain_group_passes(self):
+        self.profile["Entitlements"]["keychain-access-groups"] = [
+            "TEAMID1234.*",
+            "com.apple.token",
+        ]
+        self.write_profile()
+        self.assertEqual(
+            self.validate(),
+            ("123e4567-e89b-12d3-a456-426614174000", "Example App Store"),
+        )
+
+    def test_foreign_or_bare_wildcard_keychain_group_fails(self):
+        self.profile["Entitlements"]["keychain-access-groups"] = ["OTHERTEAM.*", "*"]
+        self.assert_invalid("missing keychain group")
+
     def test_widget_bundle_mismatch_fails(self):
         self.profile["Entitlements"]["application-identifier"] = "TEAMID1234.example.app.widgets"
         self.assert_invalid("application-identifier")
