@@ -68,6 +68,12 @@ type superView struct {
 	WorkerTitle  string `json:"worker_title,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
 	Workbench bool `json:"workbench"`
+	// Knowledge-base experiment. KB is only true while the experiment is
+	// fully on; the browser gates the whole entry on this strict equality so
+	// starting/error/stopping states never leak the archive.
+	KB       bool   `json:"kb"`
+	KBRev    uint64 `json:"kb_rev,omitempty"`
+	KBStatus string `json:"kb_status,omitempty"`
 	// TopicsGoals is always true in snapshots so already-open pre-upgrade
 	// browser tabs keep topics and goals visible until refreshed; Topics lists
 	// the main chat's topics (topics.go).
@@ -144,6 +150,9 @@ type superCompactView struct {
 	InboxPending []InboxPendingItem `json:"inbox_pending,omitempty"`
 	Workers      any                `json:"workers"`
 	Workbench    bool               `json:"workbench"`
+	KB           bool               `json:"kb"`
+	KBRev        uint64             `json:"kb_rev,omitempty"`
+	KBStatus     string             `json:"kb_status,omitempty"`
 	Activity     superActivity      `json:"activity"`
 }
 
@@ -275,6 +284,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	}
 	v.Workers = sp.snapshotWorkersLocked(now)
 	v.Follow = sp.followLocked()
+	v.KB, v.KBRev, v.KBStatus = sp.kbViewLocked()
 	for _, t := range sp.st.Triggers {
 		if t.Status == "queued" {
 			v.Queued++
@@ -382,12 +392,16 @@ func (s *Server) superCompactState(workerSummary bool) superCompactView {
 	if workerSummary {
 		wireWorkers = summarizeWorkers(workers)
 	}
+	kbOn, kbRev, kbStatus := sp.kbViewLocked()
 	return superCompactView{
 		Leaders:      leaders,
 		Pending:      pending,
 		InboxPending: inboxPend,
 		Workers:      wireWorkers,
 		Workbench:    wb,
+		KB:           kbOn,
+		KBRev:        kbRev,
+		KBStatus:     kbStatus,
 		Activity:     buildSuperActivity(sp.st.Entries, leaders),
 	}
 }

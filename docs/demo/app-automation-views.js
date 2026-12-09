@@ -451,6 +451,7 @@ collieApp.register(function* (shared) {
         body.innerHTML = (0, shared.settingsHTML)(r);
         const form = (0, shared.$)("#settings-form", body);
         setTimeout(() => { if (form.isConnected) (0, shared.bindSettings)(form, r.settings); });
+        (0, shared.hydrateKBSettings)?.();
         showLarkWho();
       }
       applyAfter();

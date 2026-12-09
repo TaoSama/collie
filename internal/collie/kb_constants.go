@@ -1,0 +1,80 @@
+package collie
+
+import "errors"
+
+// Lifecycle states for the knowledge-base experiment.
+const (
+	kbStatusOff      = "off"
+	kbStatusStarting = "starting"
+	kbStatusOn       = "on"
+	kbStatusError    = "error"
+	kbStatusStopping = "stopping"
+)
+
+// Object kinds. Raw kinds hold original material and are always private;
+// derived kinds may be exposed through the sanitized public index.
+const (
+	kbKindProject = "project"
+	kbKindTopic   = "topic"
+	kbKindChat    = "chat"
+	kbKindPerson  = "person"
+	kbKindDoc     = "doc"
+)
+
+// All raw-material kinds are forced private regardless of stored flags.
+var kbRawKinds = map[string]bool{kbKindChat: true, kbKindDoc: true}
+
+// Search document kinds share one scope; kb_public is the sanitized set.
+const (
+	searchKindKB       = "kb"
+	searchKindKBPublic = "kb_public"
+	searchScopeKB      = "kb"
+)
+
+// Object status values.
+const (
+	kbObjectActive  = "active"
+	kbObjectFading  = "fading"
+	kbObjectTrashed = "trashed"
+)
+
+// Retention and collection defaults.
+const (
+	kbDefaultTextDays       = 365
+	kbDefaultAttachmentDays = 30
+	kbFadeDays              = 60
+	kbMineContextDefault    = 50
+	kbMineContextMax        = 200
+	kbRetentionDaysMax      = 36500
+)
+
+// Bounded storage and query limits; named here so tests can lock the contract.
+const (
+	kbDigestProjects   = 6
+	kbDigestChats      = 8
+	kbDigestMaxBytes   = 8 << 10
+	kbSearchDefaultLimit = 40
+	kbFolderMaxEntries = 200
+	kbFolderReadBytes  = 64 << 10
+	kbPublicIndexBytes = 128 << 10
+)
+
+// Writer precedence for the same field.
+const (
+	kbWriterUser      = "user"
+	kbWriterExtension = "extension"
+	kbWriterPipeline  = "pipeline"
+)
+
+// Link relations and states.
+const (
+	kbLinkActive   = "active"
+	kbLinkExcluded = "excluded"
+)
+
+var (
+	errKBOff             = errors.New("knowledge-base is switched off")
+	errKBReadOnly        = errors.New("knowledge-base is open read-only")
+	errKBRevisionConflict = errors.New("knowledge-base revision conflict")
+	errKBUnknownField     = errors.New("knowledge-base field is not editable")
+)

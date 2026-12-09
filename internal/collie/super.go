@@ -96,6 +96,7 @@ type Super struct {
 	handover             *handover                     // set while the router writes its memory before a fresh session
 	dream                *dreamRun                     // set while Collie sleeps and a dream session tidies its memory
 	wb                   *workbench                    // the workbench: modules the human pins, and what agents may read of them
+	kb                   *kbEngine                     // default-off knowledge-base experiment; inert until enabled
 	lastTrust            map[string]string             // pane → most recently submitted trust dialog signature
 	lastAutoApprove      map[string]autoApproveAttempt // pane → most recent command auto-approve attempt
 	lastAnswer           map[string]time.Time          // pane → when a dialog there was just answered
@@ -248,6 +249,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, err
 	}
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
+	if sp.kb, err = newKBEngine(sp); err != nil {
+		return nil, err
+	}
 	if sp.push, err = newWebPush(db); err != nil {
 		return nil, fmt.Errorf("web push: %w", err)
 	}
@@ -516,6 +520,11 @@ func (sp *Super) Run(ctx context.Context) {
 	if sp.s != nil && sp.s.ext != nil {
 		go sp.s.ext.runDocAI(ctx)
 	}
+	// The knowledge-base only starts its schema and worker when enabled; a
+	// closed install keeps its default-off, zero-write behavior.
+	if sp.kb != nil && sp.kb.settings.Enabled {
+		sp.kb.start()
+	}
 	// A new build may change the router's instructions: the next session
 	// (a handover, a dream, a restart) reads them fresh.
 	if err := sp.writeRouterFiles(); err != nil {
@@ -542,6 +551,9 @@ func (sp *Super) Run(ctx context.Context) {
 		case <-ctx.Done():
 			sp.stopRouterDebounceTimer()
 			sp.stopSearchBackfill()
+			if sp.kb != nil {
+				sp.kb.stop()
+			}
 			sp.flush()
 			if sp.db != nil {
 				_, _ = walCheckpoint(sp.db, "TRUNCATE")
