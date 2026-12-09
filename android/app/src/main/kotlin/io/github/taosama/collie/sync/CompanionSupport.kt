@@ -102,4 +102,7 @@ private fun CompanionRuntime.startAuthRecheck(session: PairedSession): Deferred<
         onRevoked = {
             invalidate(session, expireMessage())
         },
+        onUnreachable = {
+            markOffline(session)
+        },
     )

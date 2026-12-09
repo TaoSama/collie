@@ -74,6 +74,7 @@ internal class SessionAuthRecheck(private val scope: CoroutineScope) {
         session: PairedSession,
         check: suspend () -> SessionAuthStatus,
         onRevoked: suspend () -> Unit,
+        onUnreachable: suspend () -> Unit = {},
     ): Deferred<SessionAuthStatus> {
         var stale: Deferred<SessionAuthStatus>? = null
         val entry = synchronized(lock) {
@@ -93,8 +94,10 @@ internal class SessionAuthRecheck(private val scope: CoroutineScope) {
                             if (active === created) active = null
                         }
                     }
-                    if (status == SessionAuthStatus.REVOKED) {
-                        withContext(NonCancellable) { onRevoked() }
+                    when (status) {
+                        SessionAuthStatus.REVOKED -> withContext(NonCancellable) { onRevoked() }
+                        SessionAuthStatus.UNREACHABLE -> onUnreachable()
+                        SessionAuthStatus.VALID -> Unit
                     }
                     status
                 }

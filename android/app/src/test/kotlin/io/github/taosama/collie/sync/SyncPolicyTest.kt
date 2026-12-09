@@ -109,6 +109,7 @@ class SyncPolicyTest {
             // Cancelling on unpair aborts an in-flight probe before onRevoked can run.
             val cancelStarted = CompletableDeferred<Unit>()
             val cancelGate = CompletableDeferred<Unit>()
+            val unreachableCalls = AtomicInteger()
             val inFlight = recheck.start(
                 session = session,
                 check = {
@@ -117,12 +118,25 @@ class SyncPolicyTest {
                     SessionAuthStatus.REVOKED
                 },
                 onRevoked = { revokedCalls.incrementAndGet() },
+                onUnreachable = { unreachableCalls.incrementAndGet() },
             )
             cancelStarted.await()
             recheck.cancel(session)
             inFlight.join()
             assertTrue(inFlight.isCancelled)
             assertEquals(0, revokedCalls.get())
+            assertEquals(0, unreachableCalls.get())
+
+            // UNREACHABLE invokes only onUnreachable (never onRevoked).
+            val unreachable = recheck.start(
+                session = session,
+                check = { SessionAuthStatus.UNREACHABLE },
+                onRevoked = { revokedCalls.incrementAndGet() },
+                onUnreachable = { unreachableCalls.incrementAndGet() },
+            )
+            assertEquals(SessionAuthStatus.UNREACHABLE, unreachable.await())
+            assertEquals(0, revokedCalls.get())
+            assertEquals(1, unreachableCalls.get())
         } finally {
             scope.cancel()
         }
