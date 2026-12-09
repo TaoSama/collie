@@ -241,15 +241,34 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         }, { timeout: 4000 });
         const loadsBefore = await page.evaluate(() => window.__e2eProbe.loads);
         const frameRef = await page.evaluateHandle(() => document.querySelector("iframe.e2e-probe-frame"));
-        await page.evaluate(() => window.__e2e.push());
-        await nf(page); await page.waitForTimeout(200);
-        await page.evaluate(() => window.__e2e.push());
-        await nf(page); await page.waitForTimeout(200);
+        // Real structural change ABOVE the probe row (edit one message) plus a
+        // tail insert: an identical push would skip patchThreadRows entirely.
+        const keyStats = await page.evaluate(() => {
+          const box = document.querySelector("#super-thread");
+          const keys = [...box.children].map((c) => c.dataset.rowKey).filter(Boolean);
+          return { rows: keys.length, unique: new Set(keys).size };
+        });
+        await page.evaluate((probeId) => {
+          const e = window.__e2e;
+          const list = e.raw.entries.map((x) => ({ ...x }));
+          const idx = list.findIndex((x) => x.id === probeId) - 5;
+          list[idx] = { ...list[idx], text: list[idx].text + "（已编辑，触发同 key 替换）" };
+          list.push(e.talkEntry("collie", "新追加的尾部消息。"));
+          e.setEntries(list);
+        }, pIds[10]);
+        await nf(page); await page.waitForTimeout(250);
         assert.equal(await page.evaluate(() => window.__e2eProbe.loads), loadsBefore,
-          "iframe does not reload across keyed patches");
+          "iframe does not reload when rows above are edited or inserted");
         assert.ok(await page.evaluate((f) => f.isConnected &&
           f === document.querySelector("iframe.e2e-probe-frame"), frameRef),
           "iframe node is the same connected instance");
+        const keyStatsAfter = await page.evaluate(() => {
+          const box = document.querySelector("#super-thread");
+          const keys = [...box.children].map((c) => c.dataset.rowKey).filter(Boolean);
+          return { rows: keys.length, unique: new Set(keys).size };
+        });
+        assert.equal(keyStatsAfter.unique, keyStatsAfter.rows, "no duplicate row keys after the patch");
+        assert.equal(keyStatsAfter.rows, keyStats.rows + 1, "exactly one tail row was added");
 
         // 10. Topic headers and washes render on the first paint of one push.
         await page.reload({ waitUntil: "load" });
@@ -272,40 +291,79 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         assert.ok((await page.evaluate(() => document.querySelectorAll(".pt-wash").length)) >= 2,
           "topic color washes placed on first paint");
 
-        // 11. A read echo that still reports unread must not flip the jump button.
+        // 11. Clicking the unread jump enters stage "bottom"; a progressive-read
+        // echo that still reports unread must not flip the arrow back to unread.
+        // Drop any ?entry= hash left by earlier steps: a reload would otherwise
+        // retry that jump and raise a "message gone" toast over the jump button.
+        await page.evaluate(() => { location.hash = "#/collie"; });
+        await nf(page);
         const u2 = await page.evaluate(() => window.__e2e.dom.seedConversation(30, 22));
         await nf(page); await page.waitForTimeout(200);
-        // Park well below the unread divider so geometry cannot flip the arrow:
-        // any state change after this point is caused by the read echo alone.
-        await page.evaluate(() => {
-          const s = window.__e2e.dom.scroller();
-          s.scrollTop = Math.max(0, s.scrollHeight - s.clientHeight - 160);
-          s.dispatchEvent(new Event("scroll"));
-        });
-        await nf(page); await page.waitForTimeout(300);
-        const beforeJump = await page.evaluate(() => {
+        await page.evaluate(() => document.querySelector("#toasts")?.replaceChildren());
+        const initial = await page.evaluate(() => {
           const btn = document.querySelector("#super-jump");
-          return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up"), hidden: btn.hidden };
+          return { stage: btn.dataset.stage, hidden: btn.hidden };
         });
-        assert.equal(beforeJump.stage, "unread");
-        assert.equal(beforeJump.pointsUp, true, "divider is above the parked viewport");
+        assert.equal(initial.stage, "unread");
+        assert.equal(initial.hidden, false);
         await page.evaluate((anchorId) => window.__e2e.setReadEcho({ first_unread: anchorId, unread: 6 }), u2[25]);
-        // A small real-user scroll crosses a row boundary and fires the read POST,
-        // without changing where the divider sits relative to the viewport.
-        await page.evaluate(() => {
-          const s = window.__e2e.dom.scroller();
-          s.scrollTop = Math.min(s.scrollHeight - s.clientHeight - 40, s.scrollTop + 60);
-          s.dispatchEvent(new Event("scroll"));
+        // Real user click on the jump button: lands on the unread line and latches
+        // the local jumped state; no read POST fires until the user scrolls.
+        await page.click("#super-jump");
+        await page.waitForFunction(() => document.querySelector("#super-jump").dataset.stage === "bottom",
+          { timeout: 5000 });
+        const jumpedState = await page.evaluate(() => {
+          const btn = document.querySelector("#super-jump");
+          return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up") };
         });
-        await nf(page); await page.waitForTimeout(450);
-        const afterJump = await page.evaluate(() => {
+        assert.equal(jumpedState.stage, "bottom");
+        assert.equal(jumpedState.pointsUp, false, "arrow already shows the down-to-latest glyph");
+        // Now the user scrolls downward across unread rows WITHOUT reaching the
+        // bottom: the progressive-read POST returns an echo carrying 6 unread.
+        // seeLatest() only runs at the very bottom, so the local cursor stays
+        // below latest and the echoed unread count is what the badge must show.
+        await page.evaluate(async () => {
+          const s = window.__e2e.dom.scroller();
+          const step = Math.round(s.clientHeight * 0.4);
+          for (let i = 0; i < 12; i++) {
+            const max = s.scrollHeight - s.clientHeight;
+            // Keep a >60px gap from the bottom so superAtBottom never fires.
+            const next = Math.min(s.scrollTop + step, max - 60);
+            if (next <= s.scrollTop) break;
+            s.scrollTop = next;
+            s.dispatchEvent(new Event("scroll"));
+            await new Promise((r) => setTimeout(r, 320)); // past the 250ms read debounce
+            if (window.__e2e.raw.read?.unread === 6) break;
+          }
+        });
+        await page.waitForFunction(() => document.querySelector("#super-unread-count").textContent === "6",
+          { timeout: 5000 });
+        const jumpState = await page.evaluate(() => {
           const btn = document.querySelector("#super-jump");
           const badge = document.querySelector("#super-unread-count");
-          return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up"), badgeHidden: badge.hidden };
+          const s = window.__e2e.dom.scroller();
+          return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up"),
+            badgeHidden: badge.hidden, badgeText: badge.textContent,
+            distToBottom: s.scrollHeight - s.scrollTop - s.clientHeight };
         });
-        assert.equal(afterJump.stage, "unread", "remaining-unread echo keeps the unread stage");
-        assert.equal(afterJump.pointsUp, beforeJump.pointsUp, "the echo does not flip the arrow direction");
-        assert.equal(afterJump.badgeHidden, false, "unread badge stays visible");
+        assert.ok(jumpState.distToBottom > 40, "the reader parks above the bottom, so seeLatest never fires");
+        assert.equal(jumpState.stage, "bottom", "the remaining-unread echo keeps the latched bottom stage");
+        assert.equal(jumpState.pointsUp, false, "arrow does not flip back to the unread glyph");
+        assert.equal(jumpState.badgeHidden, false, "remaining unread still shows on the badge");
+        assert.equal(jumpState.badgeText, "6");
+        // Another real-user scroll with the same echo must keep the state stable.
+        await page.evaluate(() => {
+          const s = window.__e2e.dom.scroller();
+          s.scrollTop = Math.max(0, s.scrollTop - 120);
+          s.dispatchEvent(new Event("scroll"));
+        });
+        await nf(page); await page.waitForTimeout(500);
+        const afterScroll = await page.evaluate(() => {
+          const btn = document.querySelector("#super-jump");
+          return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up") };
+        });
+        assert.deepEqual(afterScroll, { stage: "bottom", pointsUp: false },
+          "later read echoes never flip the latched bottom stage");
       } finally {
         await h.close();
       }

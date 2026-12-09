@@ -356,34 +356,53 @@ test("blank-area click, Esc, close, and toggle unlink with 0px scroll jump, coll
   assert.equal(h.optCompose.isLinked("main"), false);
 });
 
-test("unlink compensates scrollTop shifts caused by the forced re-render (dScTop)", () => {
-  const h = createHarness();
-  h.optCompose.link("e2", "main");
+test("r3 P1-3: unlink with restored search shifts the anchor offset by the container dTop", () => {
+  const h = createHarness({ searchOpen: true, searchQuery: "rollback-v1" });
+  h.optCompose.link("e2", "main"); // suspends search, scroller top moves 88 -> 44
   h.input.value = "草稿内容";
   h.input.dispatch("input");
   h.scroller.scrollTop = 300;
-  h.scroller.scrollHeight = 1100;
+  h.scroller.scrollHeight = 900;
   h.scroller.clientHeight = 620;
+  assert.equal(h.scroller._rectTop, 44);
+  const snap = { atBottom: false, anchorId: "e2", anchorOffset: 120 };
+  h.shared.mainChatScroll.captureSnapshot = () => snap;
 
-  // Simulate the composer collapsing during the forced render: content
-  // shrinks and the browser clamps scrollTop upward before unlink resumes.
-  const origRender = h.shared.renderSuper;
-  h.shared.renderSuper = (o) => {
-    h.scroller.scrollTop = 240;
-    h.scroller.scrollHeight = 900;
-    origRender(o);
-  };
-  // No anchor snapshot available: the dScTop fallback must repair position.
+  h.optCompose.unlink("close"); // restores search: top 44 -> 88, dTop = 44
+
+  const restore = h.shared.mainChatScroll.calls.filter((c) => c[0] === "restoreSnapshot").at(-1);
+  assert.ok(restore, "the anchored snapshot is restored");
+  assert.equal(restore[1].anchorId, "e2");
+  assert.equal(restore[1].anchorOffset, 76, "120 - dTop(44) keeps the card at the same viewport Y");
+  // targetTop = prevTop 300 + dTop 44 = 344; naturalMax = 900 - 620 = 280.
+  assert.equal(h.optCompose.collapsePad(), 64, "pad is computed from the dTop-adjusted target");
+});
+
+test("r3 P1-3: without a snapshot unlink adjusts by targetTop minus current scrollTop", () => {
+  const h = createHarness({ searchOpen: true, searchQuery: "rollback-v1" });
+  h.optCompose.link("e2", "main");
+  h.scroller.scrollTop = 300;
+  h.scroller.scrollHeight = 900;
+  h.scroller.clientHeight = 620;
   h.shared.mainChatScroll.captureSnapshot = () => null;
-  const blank = makeEl("blank");
-  h.document.dispatch("pointerdown", { target: blank, clientX: 100, clientY: 100 });
-  h.document.dispatch("click", { target: blank, clientX: 102, clientY: 101 });
 
-  assert.equal(h.optCompose.isLinked("main"), false);
+  h.optCompose.unlink("close");
+
   assert.deepEqual(h.shared.mainChatScroll.calls.find((c) => c[0] === "adjustBy"),
-    ["adjustBy", 60], "the -60px render shift is rolled back by +60");
-  // Pad makes the pre-render position reachable: 300 - naturalMax 280 = 20.
-  assert.equal(h.optCompose.collapsePad(), 20);
+    ["adjustBy", 44], "scrollTop advances by the +44px container edge shift");
+  assert.equal(h.optCompose.collapsePad(), 64);
+});
+
+test("r3 P1-3: preserveScroll:false still compensates the search-restore dTop", () => {
+  const h = createHarness({ searchOpen: true, searchQuery: "rollback-v1" });
+  h.optCompose.link("e2", "main");
+  h.scroller.scrollTop = 200;
+  h.optCompose.unlink("close", { preserveScroll: false });
+
+  assert.equal(h.isSearchOpen(), true);
+  assert.deepEqual(h.shared.mainChatScroll.calls.find((c) => c[0] === "adjustBy"),
+    ["adjustBy", 44], "the edge shift is compensated even without a scroll lock");
+  assert.ok(h.shared.mainChatScroll.calls.some((c) => c[0] === "settle"));
 });
 
 test("r3 P1 search mutual exclusion: linking suspends and restores search, and opening search unlinks cleanly", () => {

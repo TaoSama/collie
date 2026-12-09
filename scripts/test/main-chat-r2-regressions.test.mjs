@@ -64,13 +64,28 @@ test("P1-8: frame listeners are told whether a scroll event was programmatic", (
   assert.match(renderSrc, /if \(programmatic\) return/);
 });
 
-test("P1-9: optCompose pin logic lives in the controller and unlink compensates dScTop", () => {
+test("P1-9: optCompose pin logic lives in the controller and unlink uses container-edge dTop", () => {
   const pinSection = appSrc.slice(appSrc.indexOf("const pinObs"), appSrc.indexOf('(0, shared.$$)(".viewer'));
   assert.doesNotMatch(pinSection, /isLinked/);
   const reconcile = scrollSrc.slice(scrollSrc.indexOf("function reconcile()"), scrollSrc.indexOf("function scheduleReconcile()"));
   assert.match(reconcile, /opt\?\.isLinked\?\.\("main"\)/);
   assert.match(reconcile, /opt\?\.suppressesPin\?\.\(\)/);
-  assert.match(optSrc, /const dScTop = sc\.scrollTop - prevTop/);
+  // r3: reveal only on an actual shrink, not every background frame.
+  assert.match(reconcile, /el\.clientHeight < lastClientH/);
+  // r3: dTop is the container top-edge shift, never a scrollTop delta.
+  assert.match(optSrc, /const dTop = sc\.getBoundingClientRect\(\)\.top - prevScTop/);
+  assert.doesNotMatch(optSrc, /const dScTop = sc\.scrollTop - prevTop/);
+});
+
+test("r3 P1-1: stale nodes are removed before the ordered alignment pass", () => {
+  const keptPass = rowsSrc.indexOf("const kept = new Set()");
+  const removePass = rowsSrc.indexOf("if (!kept.has(el)) el.remove()");
+  // The alignment loop is the second rows.forEach (the first builds `kept`).
+  const firstForEach = rowsSrc.indexOf("rows.forEach((row, i) => {");
+  const alignLoop = rowsSrc.indexOf("rows.forEach((row, i) => {", firstForEach + 1);
+  assert.ok(keptPass > -1 && removePass > keptPass && alignLoop > removePass,
+    "kept set -> removal pass -> ordered alignment");
+  assert.doesNotMatch(rowsSrc, /box\.replaceChildren\(out\)/);
 });
 
 test("P1-10: router recovery buttons keep their data-act actions", () => {

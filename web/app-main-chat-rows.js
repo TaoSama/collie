@@ -83,8 +83,10 @@ collieApp.register(function* (shared) {
   // Apply the new row list with node reuse wherever key + signature match.
   // Unchanged nodes stay connected inside the same parent the whole time:
   // detaching a row through a DocumentFragment would reload its sandboxed
-  // iframes and clear the active text selection. Returns the keys whose nodes
-  // were freshly created or replaced.
+  // iframes and clear the active text selection. Stale nodes (including a
+  // same-key replacement's old node) are removed BEFORE the ordered alignment
+  // pass, so edits above a kept row never re-insert the rows below it.
+  // Returns the keys whose nodes were freshly created or replaced.
   function patchThreadRows(box, rows) {
     const previous = new Map();
     for (const el of box.children) {
@@ -100,35 +102,40 @@ collieApp.register(function* (shared) {
       box.replaceChildren(...template.content.childNodes);
       return new Set(rows.map((r) => r.key));
     }
+    // Pass 1: decide the exact kept set; carry tray state onto replacements.
+    const kept = new Set();
+    rows.forEach((row, i) => {
+      const existing = previous.get(row.key);
+      if (existing && existing.dataset.rowSig === row.sig &&
+          existing.tagName === freshNodes[i].tagName) {
+        kept.add(existing);
+      } else if (existing) {
+        migrateRichDetails(existing, freshNodes[i]);
+      }
+    });
+    // Pass 2: drop every non-kept child first (same-key old nodes, removed
+    // rows and any keyless stray markup), so the alignment cursor only walks
+    // surviving nodes.
+    for (const el of [...box.children]) {
+      if (!kept.has(el)) el.remove();
+    }
+    // Pass 3: align order in place. Kept nodes move only when their order
+    // actually changed; fresh nodes insert before the current cursor.
     const changed = new Set();
-    const wanted = new Set();
     let cursor = box.firstChild;
     rows.forEach((row, i) => {
-      const fresh = freshNodes[i];
       const existing = previous.get(row.key);
-      wanted.add(row.key);
-      if (existing && existing.dataset.rowSig === row.sig &&
-          existing.tagName === fresh.tagName) {
-        // Refresh topic attributes in place (data-pt-topic / pt-end can
-        // change without the row HTML itself changing).
+      if (kept.has(existing)) {
         decorateRow(existing, row);
         if (existing !== cursor) box.insertBefore(existing, cursor);
         cursor = existing.nextSibling;
       } else {
-        if (existing) {
-          migrateRichDetails(existing, fresh);
-          changed.add(row.key);
-        } else {
-          changed.add(row.key);
-        }
+        const fresh = freshNodes[i];
         decorateRow(fresh, row);
         box.insertBefore(fresh, cursor);
+        changed.add(row.key);
       }
     });
-    for (const el of [...box.children]) {
-      const k = el.dataset?.rowKey;
-      if (k && !wanted.has(k)) el.remove();
-    }
     return changed;
   }
 });

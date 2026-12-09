@@ -279,3 +279,73 @@ test("landSnapshot closes the navigation and restores a captured snapshot", () =
   assert.equal(ctrl.mode, "following-bottom");
   assert.equal(sc.scrollTop, sc.maxTop());
 });
+
+test("linked composer: only an actual viewport shrink pulls the reply card back", () => {
+  const { ctrl, sc, roInstances, flushRAF, shared, msgs, makeMsg } = loadController();
+  const reveals = [];
+  shared.optCompose = {
+    isLinked: (scope) => scope === "main",
+    ensureLinkedVisible: () => reveals.push("reveal"),
+    suppressesPin: () => false,
+  };
+  ctrl.start();
+  // Settle into an anchored reading position first.
+  msgs.set("e3", makeMsg("e3", 210));
+  const token = ctrl.beginNavigation("entry", "e3");
+  ctrl.land(token, { mode: "anchor", id: "e3", viewportY: 210 });
+  assert.equal(ctrl.mode, "reading-anchored");
+
+  // Background SSE / RO with unchanged height: no forced reveal.
+  roInstances[0].trigger();
+  flushRAF();
+  assert.deepEqual(reveals, []);
+  assert.equal(ctrl.mode, "reading-anchored", "normal anchor compensation still applies");
+
+  // The input grows / keyboard opens: clientHeight actually shrinks.
+  const topBefore = sc.scrollTop;
+  sc.clientHeight = 420;
+  roInstances[0].trigger();
+  flushRAF();
+  assert.deepEqual(reveals, ["reveal"], "shrink reveals the linked card once");
+  assert.equal(sc.scrollTop, topBefore, "the reveal path does not itself write");
+
+  // A second RO at the same height does not re-reveal.
+  roInstances[0].trigger();
+  flushRAF();
+  assert.deepEqual(reveals, ["reveal"]);
+});
+
+test("linked composer blocks the live-tail pin while following-bottom", () => {
+  const { ctrl, sc, roInstances, flushRAF, shared } = loadController();
+  shared.optCompose = {
+    isLinked: (scope) => scope === "main",
+    ensureLinkedVisible: () => {},
+    suppressesPin: () => false,
+  };
+  ctrl.start();
+  assert.equal(ctrl.mode, "following-bottom");
+  sc.scrollTop = 200;
+  roInstances[0].trigger();
+  flushRAF();
+  assert.equal(sc.scrollTop, 200, "linked mode never auto-pins to the bottom");
+  assert.equal(ctrl.mode, "following-bottom");
+});
+
+test("suppressesPin still blocks reconcile while the linked composer is active", () => {
+  const { ctrl, sc, roInstances, flushRAF, shared, msgs, makeMsg } = loadController();
+  let suppressed = false;
+  shared.optCompose = {
+    isLinked: () => false,
+    ensureLinkedVisible: () => {},
+    suppressesPin: () => suppressed,
+  };
+  ctrl.start();
+  msgs.set("e4", makeMsg("e4", 260));
+  const token = ctrl.beginNavigation("entry", "e4");
+  ctrl.land(token, { mode: "anchor", id: "e4", viewportY: 260 });
+  msgs.get("e4").getBoundingClientRect = () => ({ top: 400 });
+  suppressed = true;
+  roInstances[0].trigger();
+  flushRAF();
+  assert.equal(sc.scrollTop, 0, "suppress window blocks the anchor correction");
+});
