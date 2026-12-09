@@ -13,11 +13,17 @@ import (
 )
 
 const (
-	capLarkDocAI    = "lark_doc_ai"
-	docPollInterval = 45 * time.Second
-	docPushInterval = 5 * time.Second
-	docPromptLimit  = 4500
+	capLarkDocAI       = "lark_doc_ai"
+	docPollInterval    = 45 * time.Second
+	docPushInterval    = 5 * time.Second
+	docPromptLimit     = 4500
+	docWakeMaxFailures = 4
 )
+
+type docWakeEntry struct {
+	hint string
+	at   time.Time
+}
 
 type larkDocWatch struct {
 	Target extproto.LarkDocTarget `json:"target"`
@@ -67,6 +73,7 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 	if m.Doc != nil && m.Doc.Live {
 		st := h.store
 		otherActive := h.otherTriggerActive()
+		wakeAt := h.sp.now()
 		st.mu.Lock()
 		id := convID(larkxID, m.ChatID)
 		var chatName string
@@ -74,15 +81,20 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 			chatName = c.Name
 			if c.DocAI != nil || (otherActive && c.Doc != nil) {
 				if st.docWake == nil {
-					st.docWake = make(map[string]string)
+					st.docWake = make(map[string]docWakeEntry)
 				}
 				hint := m.Doc.Notice.CommentID
 				if !larkInboxID.MatchString(hint) {
 					hint = larkDocPreview(m.Doc.Source.URL)
 				}
-				if hint != "" || st.docWake[id] == "" {
-					st.docWake[id] = hint
+				entry, exists := st.docWake[id]
+				if !exists || entry.at.IsZero() || wakeAt.Before(entry.at) {
+					entry.at = wakeAt
 				}
+				if hint != "" || entry.hint == "" {
+					entry.hint = hint
+				}
+				st.docWake[id] = entry
 			}
 		}
 		st.mu.Unlock()
@@ -158,7 +170,7 @@ type docSchedule struct {
 }
 
 func (h *extHost) runDocAI(ctx context.Context) {
-	started := time.Now()
+	started := h.sp.now()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	schedules := map[string]docSchedule{}
@@ -177,7 +189,7 @@ func (h *extHost) stepDocAI(ctx context.Context, now, started time.Time, schedul
 	if account == "" || h.s == nil {
 		return false
 	}
-	c, hint := h.store.nextDocWatch(account, now, func(c InboxConv, wake bool) (time.Time, bool) {
+	c, wake := h.store.nextDocWatch(account, now, func(c InboxConv, wake bool) (time.Time, bool) {
 		s := schedules[c.ID]
 		if c.DocAI != nil && !s.since.Equal(c.DocAI.Since) {
 			return time.Time{}, wake
@@ -198,14 +210,14 @@ func (h *extHost) stepDocAI(ctx context.Context, now, started time.Time, schedul
 	}
 	result, err := h.s.callLarkDoc(ctx, c, extproto.LarkDocRequest{Action: "snapshot"})
 	if err == nil {
-		err = h.fileDocSnapshot(c, result, started, hint, false)
+		err = h.fileDocSnapshotAt(c, result, started, wake.at, wake.hint, false, nil)
 	}
-	s.last = maxTime(now, time.Now())
+	s.last = maxTime(now, h.sp.now())
 	if err != nil {
-		s.failures = min(s.failures+1, 4)
+		s.failures = min(s.failures+1, docWakeMaxFailures)
 		s.due = s.last.Add(docPollInterval * time.Duration(1<<s.failures))
-		if c.DocAI == nil && s.failures < 4 {
-			h.store.restoreDocWake(c.ID, hint)
+		if c.DocAI == nil && s.failures < docWakeMaxFailures {
+			h.store.restoreDocWake(c.ID, wake)
 		}
 		log.Printf("larkx: refresh followed document %s: %v", c.ID, err)
 	} else {
@@ -216,18 +228,27 @@ func (h *extHost) stepDocAI(ctx context.Context, now, started time.Time, schedul
 	return true
 }
 
-func (st *extStore) restoreDocWake(id, hint string) {
+func (st *extStore) restoreDocWake(id string, wake docWakeEntry) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.docWake == nil {
-		st.docWake = make(map[string]string)
+		st.docWake = make(map[string]docWakeEntry)
 	}
-	if current, exists := st.docWake[id]; !exists || (current == "" && hint != "") {
-		st.docWake[id] = hint
+	current, exists := st.docWake[id]
+	if !exists {
+		st.docWake[id] = wake
+		return
 	}
+	if current.hint == "" && wake.hint != "" {
+		current.hint = wake.hint
+	}
+	if !wake.at.IsZero() && (current.at.IsZero() || wake.at.Before(current.at)) {
+		current.at = wake.at
+	}
+	st.docWake[id] = current
 }
 
-func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(InboxConv, bool) (time.Time, bool)) (InboxConv, string) {
+func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(InboxConv, bool) (time.Time, bool)) (InboxConv, docWakeEntry) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var chosen InboxConv
@@ -249,9 +270,9 @@ func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(In
 			chosen, chosenDue, priority = *c, due, urgent
 		}
 	}
-	hint := st.docWake[chosen.ID]
+	wake := st.docWake[chosen.ID]
 	delete(st.docWake, chosen.ID)
-	return chosen, hint
+	return chosen, wake
 }
 
 type docCandidate struct {

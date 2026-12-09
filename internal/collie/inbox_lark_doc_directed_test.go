@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -156,9 +157,9 @@ func TestLarkDocOtherWakeWithoutDocAIOrAnyone(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, _ = h.store.conv(c.ID)
-	next, hint := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
-	if next.ID != c.ID || hint != "thread" {
-		t.Fatalf("live notice wake for non-DocAI doc = %q %q, want %q thread", next.ID, hint, c.ID)
+	next, wake := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
+	if next.ID != c.ID || wake.hint != "thread" || wake.at.IsZero() {
+		t.Fatalf("live notice wake for non-DocAI doc = %q %+v, want %q thread with anchor", next.ID, wake, c.ID)
 	}
 	if again, _ := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, _ bool) (time.Time, bool) { return now, false }); again.ID != "" {
 		t.Fatalf("wake should be consumed once: %+v", again)
@@ -176,7 +177,7 @@ func TestLarkDocOtherWakeWithoutDocAIOrAnyone(t *testing.T) {
 		docFloor("typed-other", "2002", "@我 /aiq 手打拦截", fresh),
 		docFloor("owner-main", "1001", "/ai 未开DocAI不触发本人", fresh),
 	}
-	if err := h.fileDocSnapshot(c, docSnapshotWithFloors(floors...), time.Time{}, hint, false); err != nil {
+	if err := h.fileDocSnapshot(c, docSnapshotWithFloors(floors...), time.Time{}, wake.hint, false); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
@@ -302,8 +303,20 @@ func TestLarkDocOtherWakeBoundaryProtection(t *testing.T) {
 func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 	var attempts int
 	writes := make(chan extproto.LarkDocRequest, 4)
-	now := time.Now()
-	fresh := now.Add(2 * time.Second)
+	// Anchor t0 > extFresh in the past so even real time.Now() has passed the
+	// 10-minute window by attempt 4 (>= 630s), proving the anchored wake cutoff
+	// rather than a sliding time.Now() cutoff is used.
+	t0 := time.Now().Add(-extFresh - time.Minute)
+	fresh := t0.Add(2 * time.Second)
+	stale := t0.Add(-extFresh - time.Minute)
+	var clkMu sync.Mutex
+	clk := t0
+	setClk := func(at time.Time) time.Time {
+		clkMu.Lock()
+		clk = at
+		clkMu.Unlock()
+		return at
+	}
 	sp, h, _, c := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
 		if req.Action == "auto_reply" {
 			writes <- req
@@ -317,18 +330,26 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 			partial := fixtureSnapshot()
 			partial.Status = "partial"
 			return partial, nil
+		case 3:
+			return nil, extproto.Errorf("timeout", "third snapshot timeout")
 		default:
 			return docSnapshotWithFloors(
+				directedDocFloor("stale-other", "2002", "", "@我", "self", " /aiq 历史旧评论仍拦截", stale),
 				directedDocFloor("other-retry", "2002", "", "@我", "self", " /aiq 重试恢复问题", fresh),
 				directedDocFloor("main-blocked", "2002", "", "@我", "self", " /ai 普通词仍拦截", fresh),
 			), nil
 		}
 	})
 	sp.mu.Lock()
+	sp.nowFn = func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return clk
+	}
 	sp.st.Settings.ExtOtherTriggerEnabled = true
 	sp.mu.Unlock()
 
-	live := fixtureLarkDoc(now)
+	live := fixtureLarkDoc(t0)
 	live.Doc.Source.URL = c.Doc.URL
 	live.Doc.Live = true
 	live.Doc.Notice.CommentID = "thread"
@@ -338,7 +359,7 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 	schedules := map[string]docSchedule{}
 
 	// 1. First attempt fails (RPC timeout): wake must be restored with backoff.
-	if !h.stepDocAI(t.Context(), now, time.Time{}, schedules) {
+	if !h.stepDocAI(t.Context(), t0, time.Time{}, schedules) {
 		t.Fatal("first step did not attempt woken non-DocAI document")
 	}
 	if attempts != 1 || schedules[c.ID].failures != 1 {
@@ -346,7 +367,7 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 	}
 
 	// 2. Before backoff elapses, document is skipped and wake stays intact.
-	if h.stepDocAI(t.Context(), now.Add(30*time.Second), time.Time{}, schedules) {
+	if h.stepDocAI(t.Context(), setClk(t0.Add(30*time.Second)), time.Time{}, schedules) {
 		t.Fatal("document retried before backoff expired")
 	}
 	if attempts != 1 {
@@ -355,7 +376,7 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 
 	// 3. After first backoff (90s), second attempt runs without any new live notice
 	// and fails at fileDocSnapshot (partial): wake must still be restored.
-	retry1 := schedules[c.ID].due.Add(time.Second)
+	retry1 := setClk(schedules[c.ID].due.Add(time.Second))
 	if !h.stepDocAI(t.Context(), retry1, time.Time{}, schedules) {
 		t.Fatal("second retry did not run after backoff")
 	}
@@ -363,13 +384,35 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 		t.Fatalf("after second failure: attempts=%d schedule=%+v triggers=%d", attempts, schedules[c.ID], len(sp.st.Triggers))
 	}
 
-	// 4. After second backoff (180s), third attempt succeeds without a new live notice,
-	// creates the restricted trigger, replies to the thread, and clears the wake.
-	retry2 := schedules[c.ID].due.Add(time.Second)
+	// A later live notice during backoff must not advance the original wake anchor.
+	later := fixtureLarkDoc(setClk(retry1.Add(10 * time.Second)))
+	later.Doc.Source.URL = c.Doc.URL
+	later.Doc.Live = true
+	later.Doc.Notice.CommentID = "thread"
+	if err := h.receiveLarkDocNotice(later); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. After second backoff (180s), third attempt fails (RPC timeout): wake restored.
+	retry2 := setClk(schedules[c.ID].due.Add(time.Second))
 	if !h.stepDocAI(t.Context(), retry2, time.Time{}, schedules) {
 		t.Fatal("third retry did not run after second backoff")
 	}
-	if attempts != 3 || schedules[c.ID].failures != 0 {
+	if attempts != 3 || schedules[c.ID].failures != 3 || len(sp.st.Triggers) != 0 {
+		t.Fatalf("after third failure: attempts=%d schedule=%+v triggers=%d", attempts, schedules[c.ID], len(sp.st.Triggers))
+	}
+
+	// 5. After third backoff (360s; total >= 630s > extFresh=600s), fourth attempt
+	// succeeds using the anchored t0 cutoff, creates the restricted trigger, replies
+	// to the thread, filters historical floors, and clears the wake.
+	retry3 := setClk(schedules[c.ID].due.Add(time.Second))
+	if retry3.Sub(t0) <= extFresh {
+		t.Fatalf("fourth attempt elapsed = %v, want > extFresh (%v)", retry3.Sub(t0), extFresh)
+	}
+	if !h.stepDocAI(t.Context(), retry3, time.Time{}, schedules) {
+		t.Fatal("fourth retry did not run after third backoff")
+	}
+	if attempts != docWakeMaxFailures || schedules[c.ID].failures != 0 {
 		t.Fatalf("after recovery: attempts=%d schedule=%+v", attempts, schedules[c.ID])
 	}
 	if len(sp.st.Triggers) != 1 || sp.st.Triggers[0].LarkText != "重试恢复问题" || !sp.st.Triggers[0].LarkRequest.OtherTrigger {
@@ -388,12 +431,12 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 		t.Fatal("doc reply after retry recovery did not reach connector")
 	}
 
-	// 5. After success, wake stays consumed (no background polling for non-DocAI doc).
-	if h.stepDocAI(t.Context(), retry2.Add(10*time.Minute), time.Time{}, schedules) || attempts != 3 {
+	// 6. After success, wake stays consumed (no background polling for non-DocAI doc).
+	if h.stepDocAI(t.Context(), setClk(retry3.Add(10*time.Minute)), time.Time{}, schedules) || attempts != docWakeMaxFailures {
 		t.Fatalf("non-DocAI doc kept polling after success: attempts=%d", attempts)
 	}
 
-	// 6. Permanent failure stops restoring wake after reaching the max failure cap.
+	// 7. Permanent failure stops restoring wake after reaching docWakeMaxFailures.
 	var permAttempts int
 	sp2, h2, _, c2 := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
 		permAttempts++
@@ -402,6 +445,7 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 	sp2.mu.Lock()
 	sp2.st.Settings.ExtOtherTriggerEnabled = true
 	sp2.mu.Unlock()
+	now := time.Now()
 	live2 := fixtureLarkDoc(now)
 	live2.Doc.Source.URL = c2.Doc.URL
 	live2.Doc.Live = true
@@ -410,16 +454,16 @@ func TestLarkDocOtherWakeRetriesAfterSnapshotFailure(t *testing.T) {
 	}
 	sched2 := map[string]docSchedule{}
 	tAt := now
-	for i := range 4 {
+	for i := range docWakeMaxFailures {
 		if !h2.stepDocAI(t.Context(), tAt, time.Time{}, sched2) {
 			t.Fatalf("attempt %d did not run", i+1)
 		}
 		tAt = sched2[c2.ID].due.Add(time.Second)
 	}
-	if permAttempts != 4 || sched2[c2.ID].failures != 4 {
+	if permAttempts != docWakeMaxFailures || sched2[c2.ID].failures != docWakeMaxFailures {
 		t.Fatalf("permanent failure attempts=%d schedule=%+v", permAttempts, sched2[c2.ID])
 	}
-	if h2.stepDocAI(t.Context(), tAt.Add(time.Hour), time.Time{}, sched2) || permAttempts != 4 {
+	if h2.stepDocAI(t.Context(), tAt.Add(time.Hour), time.Time{}, sched2) || permAttempts != docWakeMaxFailures {
 		t.Fatalf("non-DocAI doc retried past failure cap: attempts=%d", permAttempts)
 	}
 }

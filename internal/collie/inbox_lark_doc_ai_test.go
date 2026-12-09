@@ -93,9 +93,9 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	next, hint := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
-	if next.ID != c.ID || hint != "second" {
-		t.Fatalf("wake = %q %q", next.ID, hint)
+	next, wake := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
+	if next.ID != c.ID || wake.hint != "second" {
+		t.Fatalf("wake = %q %+v", next.ID, wake)
 	}
 	next, _ = h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
 	if next.ID != "" {
@@ -126,7 +126,7 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 	var replay sync.WaitGroup
 	for range 3 {
 		replay.Go(func() {
-			if err := h.fileDocSnapshot(c, snapshot, now, hint, false); err != nil {
+			if err := h.fileDocSnapshot(c, snapshot, now, wake.hint, false); err != nil {
 				t.Error(err)
 			}
 		})
