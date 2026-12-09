@@ -90,7 +90,9 @@ func restrictedAliasFlags(a *LauncherAlias) []string {
 }
 
 // restrictedFlagDenied rejects every positive bypass form while accepting an
-// explicit =false, which itself locks bypasses off (used by agy).
+// explicit =false, which itself locks bypasses off (used by agy). The
+// --dangerously prefix stays a blanket guard against future flags, with the
+// same =false exception for the two switches known to support it.
 func restrictedFlagDenied(w string) bool {
 	for _, flag := range restrictedDeniedFlags {
 		if w == flag {
@@ -100,7 +102,7 @@ func restrictedFlagDenied(w string) bool {
 			return w[len(flag)+1:] != "false"
 		}
 	}
-	return false
+	return strings.HasPrefix(w, "--dangerously")
 }
 
 // restrictedAliasLine builds the shell line that starts the agent inside a

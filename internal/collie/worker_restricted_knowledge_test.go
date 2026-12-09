@@ -175,14 +175,21 @@ func TestMountRestrictedKnowledgeRejectsCommonCredentials(t *testing.T) {
 		filepath.Join(".credentials", "token"),
 		filepath.Join(".aws", "credentials"),
 		filepath.Join(".gnupg", "secring.gpg"),
+		filepath.Join(".docker", "config.json"),
+		filepath.Join(".kube", "config"),
+		filepath.Join(".claude", ".credentials.json"),
 		filepath.Join("deploy", "service.p12"),
 		filepath.Join("deploy", "bundle.pfx"),
 		filepath.Join("deploy", "signing.keystore"),
 		filepath.Join("deploy", "signing.jks"),
 		"vault.kdbx",
+		"putty.ppk",
 		".npmrc",
 		".netrc",
 		".pypirc",
+		".envrc",
+		".git-credentials",
+		".credentials.json",
 		"credentials.json",
 		"service_account.json",
 		"service_account_prod.json",
@@ -193,6 +200,9 @@ func TestMountRestrictedKnowledgeRejectsCommonCredentials(t *testing.T) {
 	// The whole .ssh directory is excluded, public keys included: a sandbox
 	// never needs any SSH material to read public docs.
 	writeMirrorFile(t, filepath.Join(mirror, "README.md"), "public")
+	// .claude as a whole stays readable; only its credential basename is denied.
+	writeMirrorFile(t, filepath.Join(mirror, ".claude", "settings.json"), "{}")
+	writeMirrorFile(t, filepath.Join(mirror, ".claude", ".credentials.json"), "secret")
 
 	sandbox := filepath.Join(collieHome, restrictedWorkerRoot, restrictedWorkerKey("conv-cred"))
 	if err := os.MkdirAll(sandbox, 0o700); err != nil {
@@ -210,6 +220,12 @@ func TestMountRestrictedKnowledgeRejectsCommonCredentials(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(target, ".ssh")); !os.IsNotExist(err) {
 		t.Fatal("the .ssh directory must be excluded wholesale")
+	}
+	if _, err := os.Lstat(filepath.Join(target, ".claude", "settings.json")); err != nil {
+		t.Fatalf("non-credential files under .claude must stay readable: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(target, ".claude", ".credentials.json")); !os.IsNotExist(err) {
+		t.Fatal(".claude/.credentials.json must be refused")
 	}
 	if _, err := os.Lstat(filepath.Join(target, "README.md")); err != nil {
 		t.Fatalf("public README was wrongly refused: %v", err)
