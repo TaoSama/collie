@@ -211,6 +211,8 @@
     "ext.upFromNew": ["新装", "new install"],
     "ext.upLogLastOk": ["上次{trigger}更新：{name} {from} → {to}（{time}）", "Last {trigger} update: {name} {from} → {to} ({time})"],
     "ext.upLogLastRollback": ["上次记录：{name} {from} → {to} 失败已回滚（{time}）", "Last record: {name} {from} → {to} failed and rolled back ({time})"],
+    "ext.upLogLastFailed": ["上次记录：{name} {from} → {to} 更新失败（{time}）", "Last record: {name} {from} → {to} update failed ({time})"],
+    "ext.upLogLastDeferred": ["上次记录：{name} {from} → {to} 已延后（{time}）", "Last record: {name} {from} → {to} deferred ({time})"],
     "ext.upLogCount": ["最近 {n} 条", "Last {n}"],
     "ext.upTriggerAuto": ["自动", "Auto"],
     "ext.upTriggerManual": ["手动", "Manual"],

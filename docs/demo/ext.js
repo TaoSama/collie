@@ -72,7 +72,8 @@
         const newer = !!have && marketUpgradable(m, e);
         const actionable = !m.disabled && !m.error;
         const row = { m, e, have, target: e.version || "", newer, actionable };
-        if (!byId.has(e.id)) byId.set(e.id, row);
+        const previous = byId.get(e.id);
+        if (!previous || (!previous.have && have)) byId.set(e.id, row);
         if (newer && actionable) rows.push(row);
       }
     }
@@ -85,6 +86,7 @@
   function failureFor(logs, id, have, target) {
     for (const r of logs || []) {
       if (r?.id !== id) continue;
+      if (r.status === "ok") return null;
       if ((r.status === "rolled_back" || r.status === "failed")
         && String(r.from ?? "") === String(have ?? "")
         && String(r.to ?? "") === String(target ?? "")) return r;
@@ -128,6 +130,7 @@
     const info = extUpdateInfo(id, state);
     if (!info) return "";
     const { target, job, failure } = info;
+    const dis = info.actionable ? "" : " disabled";
     if (job) {
       return `<div class="ext-update-bar" data-update-bar="${esc(id)}">
         <div class="ext-update-bar-t"><span class="pill info busy">${esc(jobPhaseLabel(job))}</span><span>${esc(tx("ext.upDetailJob", { ver: target }, "正在升级到 " + target + "，配置与登录态会保留"))}</span>${job.reason ? `<span class="muted ext-update-reason">${esc(job.reason)}</span>` : ""}</div>
@@ -141,12 +144,12 @@
       const reason = failure.reason || failure.error || "";
       return `<div class="ext-update-bar is-bad" data-update-bar="${esc(id)}">
         <div class="ext-update-bar-t"><span class="pill bad">${esc(pill)}</span>${reason ? `<span class="ext-update-err">${esc(reason)}</span>` : ""}</div>
-        <button type="button" class="btn small" data-market-retry="${esc(id)}">${esc(tx("common.retry", null, "重试"))}</button></div>`;
+        <button type="button" class="btn small" data-market-retry="${esc(id)}"${dis}>${esc(tx("common.retry", null, "重试"))}</button></div>`;
     }
     if (info.newer) {
       return `<div class="ext-update-bar" data-update-bar="${esc(id)}">
         <div class="ext-update-bar-t"><span class="pill info">${esc(tx("ext.upPillUpdatable", null, "可更新"))}</span><b>${esc(tx("ext.upDetailNew", { ver: target }, "发现新版本 " + target))}</b><span class="muted mono">${esc(tx("ext.upDetailCurrent", { ver: info.have }, "当前 " + info.have))}</span></div>
-        <button type="button" class="btn small primary" data-market-install="${esc(id)}">${esc(tx("ext.marketUpdateTo", { ver: target }, "更新到 " + target))}</button></div>`;
+        <button type="button" class="btn small primary" data-market-install="${esc(id)}"${dis}>${esc(tx("ext.marketUpdateTo", { ver: target }, "更新到 " + target))}</button></div>`;
     }
     return "";
   }
@@ -489,8 +492,12 @@
       const name = latest.name || entryDisplayName({ id: latest.id }) || latest.id || "";
       const from = latest.from || tx("ext.upFromNew", null, "新装");
       const when = ago(latest.at);
-      if (latest.status === "rolled_back" || latest.status === "failed") {
+      if (latest.status === "rolled_back") {
         summary = tx("ext.upLogLastRollback", { name, from, to: latest.to || "", time: when }, `上次记录：${name} ${from} → ${latest.to || ""} 失败已回滚（${when}）`);
+      } else if (latest.status === "failed") {
+        summary = tx("ext.upLogLastFailed", { name, from, to: latest.to || "", time: when }, `上次记录：${name} ${from} → ${latest.to || ""} 更新失败（${when}）`);
+      } else if (latest.status === "deferred") {
+        summary = tx("ext.upLogLastDeferred", { name, from, to: latest.to || "", time: when }, `上次记录：${name} ${from} → ${latest.to || ""} 已延后（${when}）`);
       } else {
         const trigger = latest.trigger === "manual" ? tx("ext.upTriggerManual", null, "手动") : tx("ext.upTriggerAuto", null, "自动");
         summary = tx("ext.upLogLastOk", { trigger, name, from, to: latest.to || "", time: when }, `上次${trigger}更新：${name} ${from} → ${latest.to || ""}（${when}）`);

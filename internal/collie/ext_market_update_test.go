@@ -19,12 +19,13 @@ import (
 )
 
 type extUpdateFixture struct {
-	h        *extHost
-	dir      string
-	version  string
-	bad      bool
-	mu       sync.Mutex
-	tarballs int
+	h             *extHost
+	dir           string
+	version       string
+	bad           bool
+	downloadError bool
+	mu            sync.Mutex
+	tarballs      int
 }
 
 func newExtUpdateFixture(t *testing.T) *extUpdateFixture {
@@ -37,7 +38,7 @@ func newExtUpdateFixture(t *testing.T) *extUpdateFixture {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		version, bad := f.version, f.bad
+		version, bad, downloadError := f.version, f.bad, f.downloadError
 		f.mu.Unlock()
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/commits/HEAD"):
@@ -49,6 +50,10 @@ func newExtUpdateFixture(t *testing.T) *extUpdateFixture {
 			f.mu.Lock()
 			f.tarballs++
 			f.mu.Unlock()
+			if downloadError {
+				http.NotFound(w, r)
+				return
+			}
 			manifest := fmt.Sprintf(`{"manifest_version":1,"id":"tool","name":"工具","version":%q,"description":"d",
 			  "engines":{"collie_protocol":1},"runtime":{"command":"bin/run"},
 			  "contributes":{"connector":{"id":"tool","capabilities":["status","actions"],"actions":[{"name":"echo","description":"e","readonly":true,"params":{"text":{"type":"string"}}}]},"channel":{"format":"markdown"}},
@@ -108,6 +113,12 @@ func buildUpdateTarball(t *testing.T, files map[string]string) []byte {
 func (f *extUpdateFixture) set(version string, bad bool) {
 	f.mu.Lock()
 	f.version, f.bad = version, bad
+	f.mu.Unlock()
+}
+
+func (f *extUpdateFixture) failDownloads() {
+	f.mu.Lock()
+	f.downloadError = true
 	f.mu.Unlock()
 }
 
@@ -235,7 +246,7 @@ func TestExtMarketStartupIgnoresPendingAndStagingPackages(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "collie-extension.json"), body, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		ref := ExtMarketRef{Repo: "owner/repo", Commit: "commit-" + version, Files: map[string]string{}, Pending: pending}
+		ref := marketPackageMeta{ExtMarketRef: ExtMarketRef{Repo: "owner/repo", Commit: "commit-" + version, Files: map[string]string{}}, Pending: pending}
 		if err := writePrivate(filepath.Join(dir, ".market.json"), &ref); err != nil {
 			t.Fatal(err)
 		}

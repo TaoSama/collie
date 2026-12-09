@@ -40,7 +40,12 @@ type ExtMarketRef struct {
 	Path    string            `json:"path,omitempty"`
 	Package string            `json:"package,omitempty"` // release:<tag>/<file>
 	Files   map[string]string `json:"files"`             // relative path → sha256
-	Pending bool              `json:"pending,omitempty"` // downloaded but not yet healthy; never select it at hub startup
+}
+
+// marketPackageMeta keeps transaction state out of the published manifest.
+type marketPackageMeta struct {
+	ExtMarketRef
+	Pending bool `json:"pending,omitempty"` // downloaded but not yet healthy; never select it at hub startup
 }
 
 // ExtMarket is one configured marketplace (kv "ext_markets"; its token is
@@ -396,17 +401,25 @@ func (h *extHost) loadMarketInstalled() {
 			log.Printf("ext: market %s: %v", dir, err)
 			continue
 		}
-		var ref ExtMarketRef
+		var meta marketPackageMeta
 		b, err := os.ReadFile(f)
-		if err != nil || json.Unmarshal(b, &ref) != nil || ref.Pending {
+		if err != nil || json.Unmarshal(b, &meta) != nil || meta.Pending {
 			continue
 		}
+		ref := meta.ExtMarketRef
 		m.Market = &ref
 		if m.validate() != nil {
 			continue
 		}
 		h.mu.Lock()
 		if old := h.cat[m.ID]; old == nil || (old.Market != nil && versionLess(old.Version, m.Version)) {
+			if marketPackageDirRank(dir) == 1 {
+				canonical := filepath.Join(filepath.Dir(dir), m.Version)
+				if err := h.restoreFailedPackage(canonical, dir); err != nil {
+					h.mu.Unlock()
+					continue
+				}
+			}
 			h.cat[m.ID] = m
 		}
 		h.mu.Unlock()

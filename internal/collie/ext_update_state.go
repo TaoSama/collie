@@ -222,6 +222,12 @@ func (h *extHost) appendUpdateRecord(rec ExtUpdateRecord) {
 }
 
 func (h *extHost) blockedUpdates() map[string]extBlockedUpdate {
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
+	return h.blockedUpdatesLocked()
+}
+
+func (h *extHost) blockedUpdatesLocked() map[string]extBlockedUpdate {
 	out := map[string]extBlockedUpdate{}
 	raw, err := h.store.readKV(extUpdateBlockedKey)
 	if err != nil {
@@ -242,7 +248,9 @@ func (h *extHost) updateBlocked(id, version string) bool {
 }
 
 func (h *extHost) blockUpdate(id, version, reason string) {
-	items := h.blockedUpdates()
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
+	items := h.blockedUpdatesLocked()
 	items[id] = extBlockedUpdate{Version: version, Reason: reason, At: time.Now()}
 	b, err := json.Marshal(items)
 	if err == nil {
@@ -254,7 +262,9 @@ func (h *extHost) blockUpdate(id, version, reason string) {
 }
 
 func (h *extHost) clearBlockedUpdate(id string) {
-	items := h.blockedUpdates()
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
+	items := h.blockedUpdatesLocked()
 	if _, ok := items[id]; !ok {
 		return
 	}
@@ -289,12 +299,12 @@ func (h *extHost) hasDeferredUpdates() bool {
 	return len(h.deferredUpdates) > 0
 }
 
-func (h *extHost) deferredUpdateDue(id string, now time.Time) bool {
+func (h *extHost) updateDue(id string, now time.Time, fullSweep bool) bool {
 	h.updateMu.Lock()
 	defer h.updateMu.Unlock()
 	d, ok := h.deferredUpdates[id]
 	if !ok {
-		return true
+		return fullSweep
 	}
 	if now.Sub(d.first) >= extUpdateDeferLimit {
 		delete(h.deferredUpdates, id)

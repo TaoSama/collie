@@ -122,6 +122,6 @@
   .lark-bot-head .ext-icon.big { width: 40px; height: 40px; }
   .lark-bot-layout { display: block; }
   .lark-bot-page:not(.detail-open) .lark-bot-detail,
-  .lark-bot-page.detail-open :is(.lark-bot-list, .lark-bot-shared, [data-bot-add]) { display: none; }
+  .lark-bot-page.detail-open :is(.lark-bot-list, .lark-bot-shared, .ext-update-card, [data-bot-add]) { display: none; }
   .lark-bot-page .lark-bot-back { display: inline-flex; margin: 4px 8px 0; min-height: 44px; }
 }

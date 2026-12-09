@@ -61,6 +61,9 @@ func (h *extHost) autoUpdateSweep(ctx context.Context, refresh bool) {
 	if !h.autoUpdateSettings().Enabled {
 		return
 	}
+	if !refresh && !h.hasDeferredUpdates() {
+		return
+	}
 	if refresh {
 		if _, err := h.refreshMarketsAutomatic(ctx); err != nil {
 			log.Printf("ext: automatic market refresh: %v", err)
@@ -70,7 +73,7 @@ func (h *extHost) autoUpdateSweep(ctx context.Context, refresh bool) {
 		if h.setting(update.id).AutoUpdate == "off" || h.updateBlocked(update.id, update.version) {
 			continue
 		}
-		if !h.deferredUpdateDue(update.id, time.Now()) {
+		if !h.updateDue(update.id, time.Now(), refresh) {
 			continue
 		}
 		_, _, err := h.updateExtension(ctx, update.repo, update.id, extUpdateOptions{trigger: extUpdateTriggerAuto})
