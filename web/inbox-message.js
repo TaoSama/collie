@@ -84,7 +84,7 @@
     if (!Number.isFinite(+d)) return "";
     const now = new Date();
     const opts = d.getFullYear() === now.getFullYear()
-      ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }
+      ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
       : { year: "numeric", month: "numeric", day: "numeric" };
     return tx("im.updatedAt", "更新于 {time}", { time: new Intl.DateTimeFormat(loc(), opts).format(d) });
   }
@@ -310,8 +310,8 @@
       const date = new Date(value);
       if (!Number.isFinite(+date)) return "";
       const opts = withWeekday
-        ? { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" }
-        : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" };
+        ? { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+        : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
       return new Intl.DateTimeFormat(loc(), opts).format(date);
     };
     const start = format(view.start, view.all_day, true);
@@ -321,7 +321,7 @@
       sDate.getFullYear() === eDate.getFullYear() && sDate.getMonth() === eDate.getMonth() && sDate.getDate() === eDate.getDate();
     const end = view.end
       ? (sameDay && !view.all_day
-        ? new Intl.DateTimeFormat(loc(), { hour: "2-digit", minute: "2-digit" }).format(eDate)
+        ? new Intl.DateTimeFormat(loc(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(eDate)
         : format(view.end, view.all_day, false))
       : "";
     const clock = window.collieIcons?.svg ? window.collieIcons.svg("clock") : "";

@@ -235,7 +235,7 @@ collieApp.register(function* (shared) {
   const receiptHTML = (e) => collieDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e), silentAck(e));
   const receiptDialog = (0, shared.$)("#receipt-dialog");
   const receiptDetailTime = (at) => new Date(at).toLocaleTimeString(undefined, {
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   });
   const receiptActions = new Set();
   function receiptDetailSignature(entry) {

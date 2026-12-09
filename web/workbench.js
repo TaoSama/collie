@@ -166,7 +166,7 @@
     function pageHTML(m) {
       if (m.embed === "iframe") return views.frameHTML(m, FRAME_SANDBOX, FRAME_ALLOW);
       const loc = globalThis.CollieI18n?.locale?.() || undefined;
-      const snap = m.snap_at ? tx("wb.lastSnap", "最近一次快照 {time}", { time: new Date(m.snap_at).toLocaleString(loc) }) : "";
+      const snap = m.snap_at ? tx("wb.lastSnap", "最近一次快照 {time}", { time: new Date(m.snap_at).toLocaleString(loc, { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }) }) : "";
       return `<div class="wb-link-card">
         <div class="wb-web-icon">${icon(m)}</div><h1>${esc(m.title)}</h1>
         <p class="muted">${tx("wb.newTabCardDesc", "{host} 在新标签里打开（网站不允许被嵌入时用这种方式）。", { host: esc(host(m.url)) })}</p>
