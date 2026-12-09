@@ -105,6 +105,7 @@ install_profile() {
     local raw_profile="$STATE_DIR/$label.mobileprovision"
     local decoded_profile="$STATE_DIR/$label.plist"
     local info uuid profile_name
+    local name_var="$5"
     local -a push_args=()
     printf '%s' "$encoded" | base64 --decode > "$raw_profile"
     security cms -D -i "$raw_profile" -o "$decoded_profile"
@@ -117,11 +118,11 @@ install_profile() {
     IFS=$'\t' read -r uuid profile_name <<< "$info"
     cp "$raw_profile" "$PROFILES_DIR/$uuid.mobileprovision"
     printf '%s\n' "$PROFILES_DIR/$uuid.mobileprovision" >> "$STATE_DIR/profile-paths"
-    printf '%s' "$profile_name"
+    printf -v "$name_var" '%s' "$profile_name"
 }
 
-APP_PROFILE_NAME=$(install_profile "$APPLE_PROVISIONING_PROFILE_APP_BASE64" "$IOS_BUNDLE_ID" true app)
-WIDGET_PROFILE_NAME=$(install_profile "$APPLE_PROVISIONING_PROFILE_WIDGET_BASE64" "$WIDGET_BUNDLE_ID" false widgets)
+install_profile "$APPLE_PROVISIONING_PROFILE_APP_BASE64" "$IOS_BUNDLE_ID" true app APP_PROFILE_NAME
+install_profile "$APPLE_PROVISIONING_PROFILE_WIDGET_BASE64" "$WIDGET_BUNDLE_ID" false widgets WIDGET_PROFILE_NAME
 
 ARCHIVE_PATH="$BUILD_DIR/Duomu.xcarchive"
 EXPORT_DIR="$BUILD_DIR/export"
