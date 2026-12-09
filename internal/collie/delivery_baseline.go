@@ -106,7 +106,7 @@ func (sp *Super) effectiveDeliveryBaselineLocked(target string, t *Trigger, atte
 	return nil
 }
 
-func (sp *Super) captureRetryBaselines(ctx context.Context, pane string, list []*Trigger) []*deliveryBaseline {
+func (sp *Super) captureRetryBaselinesSync(ctx context.Context, pane string, list []*Trigger) []*deliveryBaseline {
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	var info struct {
 		Agent Agent `json:"agent"`
