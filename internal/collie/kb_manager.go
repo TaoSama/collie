@@ -27,6 +27,10 @@ type kbEngine struct {
 
 	ingest *kbIngest
 
+	// executor is nil until wired to a small-model provider; a nil executor
+	// means generation lanes stay pending while deterministic work continues.
+	executor kbModelExecutor
+
 	clock func() time.Time
 }
 
@@ -70,6 +74,12 @@ func (e *kbEngine) isOn() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.status == kbStatusOn
+}
+
+func (e *kbEngine) currentSettings() kbSettings {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.settings
 }
 
 // kbRouterEnabled gates the {{KB}} section of the generated router manuals.
@@ -150,6 +160,13 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 	if err := ensureKBSchema(e.sp.db); err != nil {
 		return err
 	}
+	// Wire the production model executor unless a test injected a fake. When
+	// no small-model provider is configured the executor reports unbound and
+	// generation lanes simply stay pending.
+	if e.executor == nil && e.sp.s != nil && e.sp.s.ext != nil && e.sp.s.ext.smallModel != nil {
+		host := e.sp.s.ext.smallModel
+		e.executor = &kbSmallModelExecutor{host: host, settingsFn: e.currentSettings}
+	}
 	return e.store.ensureRoot("", 0)
 }
 
@@ -215,6 +232,9 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 		case <-ticker.C:
 			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: ingest drain: %v", err)
+			}
+			if err := e.ingest.runDueJobs(ctx, 10); err != nil && ctx.Err() == nil {
+				log.Printf("knowledge-base: job run: %v", err)
 			}
 		}
 	}
