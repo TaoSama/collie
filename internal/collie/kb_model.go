@@ -1,0 +1,115 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+// kbModelExecutor is the narrow boundary all KB generation lanes call. The
+// production implementation routes through the validated small-model client;
+// tests inject a fake so the whole pipeline runs without network or keys.
+type kbModelExecutor interface {
+	CompleteJSON(ctx context.Context, req kbModelRequest) (json.RawMessage, error)
+}
+
+// kbModelRequest carries one bounded generation call. MaxTokens and the
+// rendered prompts are decided by the lane, never by the model response.
+type kbModelRequest struct {
+	Lane      string
+	System    string
+	User      string
+	MaxTokens int
+}
+
+// errKBModelUnbound means no organization model is configured. The lane stays
+// pending and the deterministic features keep working; nothing is retried.
+var errKBModelUnbound = errors.New("knowledge-base model is not bound")
+
+// smallModelCaller is the subset of *smallModelHost the KB executor needs.
+type smallModelCaller interface {
+	validateModelSelection(providerID, model string) (string, error)
+	providerWithSecret(id string) (SmallModelProvider, string, bool)
+	callProtocol(ctx context.Context, proto, baseURL, apiKey, model, sysPrompt, userPrompt string, maxTokens int) (string, error)
+}
+
+// kbSmallModelExecutor calls the hub's small-model provider over its existing
+// three protocols, reusing validation, secret scrubbing and timeout handling.
+type kbSmallModelExecutor struct {
+	host        smallModelCaller
+	settingsFn  func() kbSettings
+}
+
+func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequest) (json.RawMessage, error) {
+	settings := e.settingsFn()
+	providerID := strings.TrimSpace(settings.ProviderID)
+	model := strings.TrimSpace(settings.Model)
+	if providerID == "" || model == "" {
+		return nil, errKBModelUnbound
+	}
+	prov, apiKey, ok := e.host.providerWithSecret(providerID)
+	if !ok {
+		return nil, errKBModelUnbound
+	}
+	model, err := e.host.validateModelSelection(providerID, model)
+	if err != nil {
+		return nil, err
+	}
+	text, err := e.host.callProtocol(ctx, prov.Protocol, prov.BaseURL, apiKey, model, req.System, req.User, req.MaxTokens)
+	if err != nil {
+		return nil, err
+	}
+	raw := extractJSONPayload(text)
+	if !json.Valid(raw) {
+		return nil, errors.New("模型返回的不是合法 JSON")
+	}
+	return raw, nil
+}
+
+// extractJSONPayload tolerates a model that wraps JSON in prose or a fence.
+func extractJSONPayload(text string) json.RawMessage {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
+		return json.RawMessage(text)
+	}
+	start := strings.IndexAny(text, "{[")
+	if start < 0 {
+		return json.RawMessage(text)
+	}
+	end := strings.LastIndexAny(text, "}]")
+	if end <= start {
+		return json.RawMessage(text)
+	}
+	return json.RawMessage(text[start : end+1])
+}
+
+// kbFakeExecutor is the deterministic test double: it returns queued replies
+// or records a rejection the lane must back off from.
+type kbFakeExecutor struct {
+	replies []json.RawMessage
+	err     error
+	calls   []kbModelRequest
+}
+
+func (f *kbFakeExecutor) CompleteJSON(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if len(f.replies) == 0 {
+		return nil, errors.New("fake executor has no queued reply")
+	}
+	reply := f.replies[0]
+	f.replies = f.replies[1:]
+	return reply, nil
+}
+
+// kbModelCall records non-secret telemetry for one generation.
+type kbModelCall struct {
+	Lane     string
+	BytesIn  int
+	BytesOut int
+	Status   string
+	At       int64
+}
