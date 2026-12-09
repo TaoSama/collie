@@ -139,7 +139,7 @@ func removeDeletedWorkerLinks(tx *sql.Tx, workers map[string]bool, affectedTopic
 		}
 	}
 	for name := range workers {
-		if err := deleteSearchDoc(tx, "worker:"+name); err != nil {
+		if _, err := deleteSearchDoc(tx, "worker:"+name); err != nil {
 			return err
 		}
 	}
