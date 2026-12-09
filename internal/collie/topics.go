@@ -303,7 +303,6 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
 		return
 	}
-	sp.flush() // what memory has but the DB not yet
 	var entries []*Entry
 	err := loadRows(sp.db, `SELECT data FROM entries WHERE data->>'topic' = ? AND (thread = ? OR thread = '')
 		AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
