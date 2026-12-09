@@ -18,6 +18,8 @@ test('verification stays comprehensive while hosted release is independent and f
   assert.match(testflight, /python3 ios\/scripts\/validate-ios\.py/);
   assert.match(testflight, /swift test --package-path ios\/Packages\/DuomuCore/);
   assert.match(testflight, /if: always\(\)/);
+  assert.doesNotMatch(release, /\$\(install_profile/);
+  assert.match(release, /printf -v "\$name_var" '%s' "\$profile_name"/);
 });
 
 test('manual releases require explicit version and support build override', () => {
