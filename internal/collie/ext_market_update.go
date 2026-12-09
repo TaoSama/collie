@@ -207,14 +207,14 @@ func (h *extHost) stageMarketPackage(ctx context.Context, mk ExtMarket, entry Ma
 	if err != nil {
 		return nil, "", "", err
 	}
-	m.Market = &ExtMarketRef{Repo: mk.Repo, Commit: mk.Commit, Path: entry.Path, Files: files, Pending: true}
+	m.Market = &ExtMarketRef{Repo: mk.Repo, Commit: mk.Commit, Path: entry.Path, Files: files}
 	if entry.Package != nil {
 		m.Market.Package = entry.Package.URL
 	}
 	if err := m.validate(); err != nil {
 		return nil, "", "", err
 	}
-	if err := writePrivate(filepath.Join(tmp, ".market.json"), m.Market); err != nil {
+	if err := writePrivate(filepath.Join(tmp, ".market.json"), marketPackageMeta{ExtMarketRef: *m.Market, Pending: true}); err != nil {
 		return nil, "", "", err
 	}
 
@@ -265,8 +265,7 @@ func (h *extHost) restoreFailedPackage(dir, backup string) error {
 }
 
 func (h *extHost) completeUpdate(job ExtUpdateJob, m, prev *ExtManifest, dir, backup string) ExtUpdateRecord {
-	m.Market.Pending = false
-	if err := writePrivate(filepath.Join(dir, ".market.json"), m.Market); err != nil {
+	if err := writePrivate(filepath.Join(dir, ".market.json"), marketPackageMeta{ExtMarketRef: *m.Market}); err != nil {
 		log.Printf("ext %s: mark package healthy: %v", job.ID, err)
 	}
 	if backup != "" {
@@ -304,9 +303,9 @@ func (h *extHost) completeUpdate(job ExtUpdateJob, m, prev *ExtManifest, dir, ba
 func (h *extHost) rollbackExtension(ctx context.Context, job ExtUpdateJob, prev, next *ExtManifest, dir, backup string, healthErr error) (ExtUpdateRecord, *ExtManifest, error) {
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.updateStartWait+h.updateStableWait+extUpdateStatusWait)
 	defer cancel()
+	packageErr := h.restoreFailedPackage(dir, backup)
 	_, configureErr := h.configureForUpgrade(prev.ID, prev)
 	waitErr := h.waitExtensionHealth(rollbackCtx, prev.ID, prev)
-	packageErr := h.restoreFailedPackage(dir, backup)
 	rollbackErr := errors.Join(configureErr, waitErr, packageErr)
 	h.blockUpdate(prev.ID, next.Version, healthErr.Error())
 	h.finishUpdateJob(prev.ID)

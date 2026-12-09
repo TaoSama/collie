@@ -78,8 +78,10 @@ test("failureFor matches only a current rolled-back/failed record", () => {
   ];
   // Latest ok means the retry succeeded and installed moved on: no failure.
   assert.equal(ext.failureFor(logs, "lark", "0.1.13", "0.1.13"), null);
-  // Still on the old version and target matches: the rollback row is current.
-  const fail = ext.failureFor(logs, "lark", "0.1.11", "0.1.13");
+  // A newer success clears the old failure even if an external change restored the old version.
+  assert.equal(ext.failureFor(logs, "lark", "0.1.11", "0.1.13"), null);
+  // Without a newer success, a rollback matching both versions is current.
+  const fail = ext.failureFor(logs.slice(1), "lark", "0.1.11", "0.1.13");
   assert.equal(fail?.status, "rolled_back");
   // A stale target mismatch is not shown.
   assert.equal(ext.failureFor(logs, "lark", "0.1.11", "0.1.14"), null);
@@ -249,6 +251,12 @@ test("lark-bot detail renders the per-ext auto switch exactly once, inside the n
   // separate auto card on the multi-bot page.
   assert.doesNotMatch(html, /ext-auto-card/);
   assert.equal((html.match(/data-update-bar="lark-bot"/g) || []).length, 1, "the update bar still renders once");
+  const headAt = html.indexOf('class="lark-bot-head"');
+  const updateAt = html.indexOf('class="card ext-update-card"');
+  const layoutAt = html.indexOf('class="lark-bot-layout"');
+  assert.ok(headAt >= 0 && headAt < updateAt && updateAt < layoutAt, "update bar sits between the page head and bot layout");
+  const detailCSS = read("web/app-extensions.css");
+  assert.match(detailCSS, /\.detail-open :is\([^)]*\.ext-update-card[^)]*\)/);
   const notesAttr = html.indexOf('data-bot-section="notes"');
   assert.ok(notesAttr > -1, "the notes section exists");
   const tagStart = html.lastIndexOf("<details", notesAttr);

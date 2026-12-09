@@ -44,8 +44,9 @@
     const updateBar = typeof updateBarHTML === "function" ? updateBarHTML("lark-bot", state) : "";
     return `<div class="lark-bot-page${openDetail ? " detail-open" : ""}" data-ext="lark-bot">
       <div class="lark-bot-head">${title}<button type="button" class="btn primary" data-bot-add>${ico("plus")} ${tx("bot.add", "新增机器人")}</button></div>
+      ${updateBar ? `<section class="card ext-update-card">${updateBar}</section>` : ""}
       <div class="lark-bot-layout">${menu}${selected ? detail(selected, v, chatsOf(selected, convs), state.personal?.[selected.id], { ...ui, avatar, pill, botAgentHTML: state.botAgentHTML }) : ""}</div>
-      <div class="lark-bot-shared">${updateBar ? `<section class="card ext-update-card">${updateBar}</section>` : ""}${settings}${actionsHTML(v)}</div>${state.botWizard ? wizard(v, state.botWizard, qr, state, ui) : ""}</div>`;
+      <div class="lark-bot-shared">${settings}${actionsHTML(v)}</div>${state.botWizard ? wizard(v, state.botWizard, qr, state, ui) : ""}</div>`;
   }
 
   function detail(bot, v, convs, personal, ui) {

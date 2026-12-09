@@ -282,4 +282,7 @@
 .skel-err { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: var(--card-py) var(--card-px); }
 .skel-err .ext-warn { flex: 1 1 220px; }
 @keyframes skel-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .skel-box, .skel-line, .skel-pill { animation: none; opacity: .7; } }
+@media (prefers-reduced-motion: reduce) {
+  .skel-box, .skel-line, .skel-pill { animation: none; opacity: .7; }
+  .update-log-summary-r > svg { transition: none; }
+}
