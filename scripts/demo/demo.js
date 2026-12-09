@@ -825,11 +825,34 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     proc: { state: "running" }, status: { state: "ok", account: "you" } };
   extData.extensions.push(ghExt);
   const markets = [
-    { repo: ghManifest.market.repo, name: "Duomu 扩展市场", ref: "main", installed: { github: ghManifest.version },
-      index: [{ id: "github", version: ghManifest.version, name: "GitHub", description: ghManifest.description }] },
-    { repo: "owner/duomu-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true, installed: { notes: "1.0.0" },
-      index: [{ id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" }, { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" }] },
+    { repo: ghManifest.market.repo, name: "Duomu 扩展市场", ref: "main", commit: "8f3a1c2",
+      installed: { github: ghManifest.version, "lark-bot": "0.1.6" },
+      upgradable: { github: true, "lark-bot": true },
+      index: [
+        { id: "github", version: "0.1.1", name: "GitHub", description: ghManifest.description },
+        { id: "lark-bot", version: "0.1.7", name: "飞书机器人", description: "将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。" },
+      ] },
+    { repo: "owner/duomu-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true,
+      installed: { notes: "1.0.0", photos: "0.2.0" }, upgradable: { notes: true, photos: true },
+      index: [
+        { id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" },
+        { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" },
+      ] },
   ];
+  const marketAutoUpdate = { enabled: true, interval_minutes: 30, last_check_at: ago(4), last_check_error: "" };
+  const recentUpdates = [
+    { id: "photos", name: "相册", repo: "owner/duomu-extensions", from: "0.2.0", to: "0.3.0", trigger: "auto", status: "rolled_back", reason: "新版本启动健康检查超时，已自动恢复 0.2.0", at: ago(25) },
+    { id: "lark-bot", name: "飞书机器人", repo: ghManifest.market.repo, from: "0.1.5", to: "0.1.6", trigger: "auto", status: "ok", reason: "", at: ago(60 * 26) },
+    { id: "notes", name: "笔记搜索", repo: "owner/duomu-extensions", from: "1.0.0", to: "1.1.0", trigger: "manual", status: "deferred", reason: "检测到正在发送消息，延后 2 分钟完成切换", at: ago(60 * 50) },
+  ];
+  const marketBundle = () => ({ markets, auto_update: marketAutoUpdate, active_jobs: [], recent_updates: recentUpdates });
+  const markMarketUpdated = (repo, id, to) => {
+    const m = markets.find((x) => x.repo === repo);
+    if (!m) return;
+    m.installed = m.installed || {};
+    m.installed[id] = to;
+    if (m.upgradable) m.upgradable[id] = false;
+  };
   const gh = { login: "you", source: "gh", at: ago(5), settings: { repos: "example/shop-api, example/shop-web", review: true, assign: true, ci: true, mention: true, team: false, new_issues: true } };
   const ghItem = (repo, number, title, actor, kind, why, mins, type = "PullRequest") => ({
     id: `${repo}/${type === "PullRequest" ? "pulls" : "issues"}/${number}`, repo, number, type, title, actor, kind, why,
@@ -1215,14 +1238,46 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/ext/header-status") return json({ slots: [] });
     if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, other_trigger_enabled: body.other_trigger_enabled ?? extData.other_trigger_enabled, other_trigger: body.other_trigger ?? extData.other_trigger, footer: body.footer ?? extData.footer }); return json({ trigger: extData.trigger, other_trigger_enabled: extData.other_trigger_enabled, other_trigger: extData.other_trigger, footer: extData.footer }); }
     if (p === "/api/ext") return json(extData);
-    if (p === "/api/ext-markets") return json({ markets });
+    if (p === "/api/ext-markets") return json(marketBundle());
+    if (p === "/api/ext-markets/check" && method === "POST") { marketAutoUpdate.last_check_at = new Date().toISOString(); return json(marketBundle()); }
+    if (p === "/api/ext-markets/auto-update" && method === "POST") { marketAutoUpdate.enabled = !!body.enabled; return json(marketBundle()); }
+    if (p === "/api/ext-markets/install" && method === "POST") {
+      const m = markets.find((x) => x.repo === body.repo);
+      const e = m?.index?.find((x) => x.id === body.id);
+      const prev = m?.installed?.[body.id] || "";
+      if (m && e) {
+        markMarketUpdated(m.repo, e.id, e.version);
+        recentUpdates.unshift({ id: e.id, name: e.name || body.id, repo: m.repo, from: prev, to: e.version, trigger: "manual", status: "ok", reason: "", at: new Date().toISOString() });
+      }
+      return json({ ...marketBundle(), view: {}, result: { id: body.id, name: e?.name || body.id, from: prev, to: e?.version || "", trigger: "manual", status: "ok" } });
+    }
+    if (p === "/api/ext-markets/update-all" && method === "POST") {
+      const results = [];
+      for (const m of markets) {
+        if (m.disabled) continue;
+        for (const e of m.index || []) {
+          const have = m.installed?.[e.id] || "";
+          if (!have || m.upgradable?.[e.id] === false) continue;
+          markMarketUpdated(m.repo, e.id, e.version);
+          results.push({ id: e.id, name: e.name || e.id, repo: m.repo, from: have, to: e.version, trigger: "manual", status: "ok", reason: "", at: new Date().toISOString() });
+          recentUpdates.unshift(results[results.length - 1]);
+        }
+      }
+      return json({ ...marketBundle(), results });
+    }
     if (p === "/api/ext-markets/state" || p === "/api/ext-markets/remove") {
       const i = markets.findIndex((market) => market.repo === body.repo);
       if (i >= 0) {
         if (p.endsWith("/remove")) markets.splice(i, 1);
         else markets[i].disabled = body.disabled;
       }
-      return json({ markets });
+      return json(marketBundle());
+    }
+    if (method === "POST" && /^\/api\/ext\/[^/]+$/.test(p)) {
+      const id = decodeURIComponent(p.slice("/api/ext/".length));
+      const extEntry = extData.extensions.find((x) => x.manifest.id === id);
+      if (extEntry && body.auto_update !== undefined) extEntry.setting.auto_update = body.auto_update;
+      return json({ view: extEntry || null });
     }
     if (p === "/api/ext/lark-bot/personal") {
       const id = body.bot_id || q.get("bot_id"), current = botPersonal.get(id) || {};

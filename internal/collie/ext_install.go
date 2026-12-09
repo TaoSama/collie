@@ -147,14 +147,47 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 			return fmt.Errorf("the package has no %s", cmd)
 		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	backup := ""
+	if _, err := os.Stat(dir); err == nil {
+		backup, err = os.MkdirTemp(filepath.Dir(dir), ".replace-")
+		if err == nil {
+			err = os.Remove(backup)
+		}
+		if err == nil {
+			err = os.Rename(dir, backup)
+		}
+		if err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
+		if backup != "" {
+			if restoreErr := os.Rename(backup, dir); restoreErr != nil {
+				return errors.Join(err, restoreErr)
+			}
+		}
 		return err
 	}
 	b, _ := json.Marshal(extInstalled{Version: m.Version, Source: key, At: time.Now().Format(time.RFC3339)})
-	return os.WriteFile(filepath.Join(extDir(home, m.ID), "install.json"), b, 0o600)
+	if err := os.WriteFile(filepath.Join(extDir(home, m.ID), "install.json"), b, 0o600); err != nil {
+		if removeErr := os.RemoveAll(dir); removeErr != nil {
+			return errors.Join(err, removeErr)
+		}
+		if backup != "" {
+			if restoreErr := os.Rename(backup, dir); restoreErr != nil {
+				return errors.Join(err, restoreErr)
+			}
+		}
+		return err
+	}
+	if backup != "" {
+		if err := os.RemoveAll(backup); err != nil {
+			return fmt.Errorf("remove replaced package: %v", err)
+		}
+	}
+	return nil
 }
 
 // fetchPinned downloads url into dst when its sha256 is want. A

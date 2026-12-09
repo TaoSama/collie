@@ -8,13 +8,164 @@
   let hhmm, calendarDate, fullTime;
   let md = (s) => esc(s);
   let workerHref = () => "";
+  let ago = defaultAgo;
 
   const { svg: ico, title: cardTitle } = window.collieIcons;
   const symTile = (name) => `<span class="ext-icon sym" aria-hidden="true">${ico(name)}</span>`;
 
   function init(h) {
     ({ esc, hhmm, calendarDate, fullTime, md, workerHref } = h);
+    if (typeof h.ago === "function") ago = h.ago;
   }
+
+  function defaultAgo(t) {
+    const ms = typeof t === "number" ? t : Date.parse(t);
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    const s = (Date.now() - ms) / 1000;
+    if (s < 90) return tx("hist.agoNow", null, "刚刚");
+    if (s < 3600) return tx("hist.agoMin", { n: Math.round(s / 60) }, Math.round(s / 60) + " 分钟前");
+    if (s < 86400) return tx("hist.agoHour", { n: Math.round(s / 3600) }, Math.round(s / 3600) + " 小时前");
+    return tx("hist.agoDay", { n: Math.round(s / 86400) }, Math.round(s / 86400) + " 天前");
+  }
+
+  // Numeric segment compare; the backend's marketView.upgradable map is
+  // authoritative when present, this is only the fallback for stale data.
+  function versionLess(a, b) {
+    const pa = String(a || "").split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "").split(".").map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const x = pa[i] || 0, y = pb[i] || 0;
+      if (x !== y) return x < y;
+    }
+    return false;
+  }
+
+  function marketUpgradable(m, e) {
+    const have = m?.installed?.[e.id];
+    if (!have) return false;
+    const up = m?.upgradable;
+    if (up && typeof up === "object") return !!up[e.id];
+    return versionLess(have, e.version);
+  }
+
+  // Flatten the markets bundle into rows, jobs and records used by every
+  // update surface (market page, integrations list, detail bars). `overlay`
+  // holds request-scoped optimistic jobs (id -> job) shown before the first
+  // poll lands; server jobs always win for the same id.
+  function marketModel(mr, overlay) {
+    const markets = mr?.markets || [];
+    const auto = mr?.auto_update && typeof mr.auto_update === "object" ? mr.auto_update : {};
+    const jobs = Array.isArray(mr?.active_jobs) ? mr.active_jobs : [];
+    const logs = Array.isArray(mr?.recent_updates) ? mr.recent_updates : [];
+    const jobById = new Map(jobs.map((j) => [String(j.id), j]));
+    if (overlay) {
+      const addOverlayJob = (id, job) => { const key = String(id); if (!jobById.has(key)) jobById.set(key, job); };
+      if (typeof overlay.forEach === "function") overlay.forEach((job, id) => addOverlayJob(id, job));
+      else for (const [id, job] of Object.entries(overlay)) addOverlayJob(id, job);
+    }
+    const byId = new Map();
+    const rows = [];
+    for (const m of markets) {
+      for (const e of m.index || []) {
+        const have = m.installed?.[e.id] || "";
+        const newer = !!have && marketUpgradable(m, e);
+        const actionable = !m.disabled && !m.error;
+        const row = { m, e, have, target: e.version || "", newer, actionable };
+        if (!byId.has(e.id)) byId.set(e.id, row);
+        if (newer && actionable) rows.push(row);
+      }
+    }
+    return { markets, auto, jobs, logs, jobById, byId, rows, count: rows.length };
+  }
+
+  // A rolled-back/failed row is current only while its versions still match
+  // the installed version and the market target; a later success changes
+  // installed and stops the match.
+  function failureFor(logs, id, have, target) {
+    for (const r of logs || []) {
+      if (r?.id !== id) continue;
+      if ((r.status === "rolled_back" || r.status === "failed")
+        && String(r.from ?? "") === String(have ?? "")
+        && String(r.to ?? "") === String(target ?? "")) return r;
+    }
+    return null;
+  }
+
+  function jobPhaseLabel(job) {
+    const key = {
+      downloading: ["ext.upPhaseDownloading", "下载校验中"],
+      restarting: ["ext.upPhaseRestarting", "平滑重启中"],
+      checking: ["ext.upPhaseChecking", "健康验证中"],
+      deferred: ["ext.upPhaseDeferred", "等待空闲窗口"],
+    }[job?.phase] || ["ext.marketUpdating", "更新中"];
+    return tx(key[0], null, key[1]) + "…";
+  }
+
+  function autoOffIds(extBundle) {
+    const off = new Set();
+    for (const v of extBundle?.extensions || []) {
+      if (v?.setting?.auto_update === "off" && v.manifest?.id) off.add(v.manifest.id);
+    }
+    return off;
+  }
+
+  function entryDisplayName(e) {
+    return locManifest(e)?.name || e?.name || e?.id || "";
+  }
+
+  function extUpdateInfo(id, state) {
+    const model = marketModel(state?.markets, state?.phaseOverlay);
+    const row = model.byId.get(id);
+    if (!row) return null;
+    const job = model.jobById.get(String(id)) || null;
+    const failure = job ? null : failureFor(model.logs, id, row.have, row.target);
+    return { ...row, model, job, failure };
+  }
+
+  // Shared update strip for ordinary extension pages and the lark-bot page.
+  function updateBarHTML(id, state) {
+    const info = extUpdateInfo(id, state);
+    if (!info) return "";
+    const { target, job, failure } = info;
+    if (job) {
+      return `<div class="ext-update-bar" data-update-bar="${esc(id)}">
+        <div class="ext-update-bar-t"><span class="pill info busy">${esc(jobPhaseLabel(job))}</span><span>${esc(tx("ext.upDetailJob", { ver: target }, "正在升级到 " + target + "，配置与登录态会保留"))}</span>${job.reason ? `<span class="muted ext-update-reason">${esc(job.reason)}</span>` : ""}</div>
+        <button type="button" class="btn small" aria-busy="true" disabled>${esc(tx("ext.marketUpdating", null, "更新中…"))}</button></div>`;
+    }
+    if (failure) {
+      const rolledBack = failure.status === "rolled_back";
+      const pill = rolledBack
+        ? tx("ext.upPillRolledBack", { ver: info.have }, "已回滚 " + info.have)
+        : tx("ext.upPillFailed", null, "更新失败");
+      const reason = failure.reason || failure.error || "";
+      return `<div class="ext-update-bar is-bad" data-update-bar="${esc(id)}">
+        <div class="ext-update-bar-t"><span class="pill bad">${esc(pill)}</span>${reason ? `<span class="ext-update-err">${esc(reason)}</span>` : ""}</div>
+        <button type="button" class="btn small" data-market-retry="${esc(id)}">${esc(tx("common.retry", null, "重试"))}</button></div>`;
+    }
+    if (info.newer) {
+      return `<div class="ext-update-bar" data-update-bar="${esc(id)}">
+        <div class="ext-update-bar-t"><span class="pill info">${esc(tx("ext.upPillUpdatable", null, "可更新"))}</span><b>${esc(tx("ext.upDetailNew", { ver: target }, "发现新版本 " + target))}</b><span class="muted mono">${esc(tx("ext.upDetailCurrent", { ver: info.have }, "当前 " + info.have))}</span></div>
+        <button type="button" class="btn small primary" data-market-install="${esc(id)}">${esc(tx("ext.marketUpdateTo", { ver: target }, "更新到 " + target))}</button></div>`;
+    }
+    return "";
+  }
+
+  // Per-extension auto-update exception switch (marketplace extensions only).
+  function autoPrefHTML(id, v, state) {
+    if (!v?.manifest?.market) return "";
+    const globalOn = marketModel(state?.markets).auto.enabled !== false;
+    const paused = v.setting?.auto_update === "off";
+    const hint = paused
+      ? tx("ext.upAutoThisHintOff", null, "已对此扩展单独暂停自动更新，仍可手动点击更新。")
+      : globalOn
+        ? tx("ext.upAutoThisHintOn", null, "跟随全局设置：检测到新版本并在空闲时自动平滑升级。")
+        : tx("ext.upAutoGlobalOff", null, "全局自动更新当前已关闭，可在扩展市场页重新开启。");
+    const label = tx("ext.upAutoThisTitle", null, "此扩展自动更新");
+    return `<label class="pref ext-auto-pref"><span class="pl"><b>${esc(label)}</b><small>${esc(hint)}</small></span>
+      <input type="checkbox" class="switch" role="switch" aria-label="${esc(label)}" data-ext-auto="${esc(id)}"${paused ? "" : " checked"}></label>`;
+  }
+
 
   const declarative = (m) => !!m.runtime?.feature || (!m.runtime?.command && !m.runtime?.builtin && !m.contributes?.connector?.id);
   const needsLogin = (m) => !!m.contributes?.connector?.login;
@@ -169,23 +320,27 @@
   function hooksList(r, inbox, markets, state = {}) {
     const list = [...(r?.extensions || [])].sort((a, b) => extRank(a.manifest) - extRank(b.manifest) || String(a.manifest?.id || "").localeCompare(String(b.manifest?.id || "")));
     const ms = r?.machines || [], convs = inbox?.convs || [];
+    const updateModel = marketModel(markets);
+    const updateVer = new Map(updateModel.rows.map((row) => [row.e.id, row.target]));
     const row = (v) => {
       const m = locManifest(v.manifest), st = stateOf(v);
       const n = convs.filter((c) => c.ext === m.id), on = n.filter((c) => c.on).length;
       const sub = [sourceLabel(m), n.length ? convCountText(n.length, on) : "",
         (m.contributes?.connector?.capabilities || []).includes("header_status") ? tx("ext.headerStatus", null, "标题栏状态") : "",
-        (m.contributes?.connector?.actions || []).length ? tx("ext.actionsCount", { n: m.contributes.connector.actions.length }, `${m.contributes.connector.actions.length} 个动作`) : ""].filter(Boolean).join(" · ");
+        (m.contributes?.connector?.actions || []).length ? tx("ext.actionsCount", { n: m.contributes.connector.actions.length }, `${m.contributes.connector.actions.length} 个动作`) : "",
+        updateVer.has(m.id) ? tx("ext.upAvailableTo", { ver: updateVer.get(m.id) }, "可更新至 " + updateVer.get(m.id)) : ""].filter(Boolean).join(" · ");
       return `<a class="row ext-row" href="#/auto/hooks/ext/${encodeURIComponent(m.id)}">${extIcon(m, st)}
         <div><div class="meta"><b>${esc(m.name)}</b></div><div class="text">${esc(sub)}</div></div>
         <span class="right ext-row-state"><span class="ext-st">${statePill(st)}${v.setting.enabled && !declarative(m) ? `<span class="ext-st-on">${esc(machineName(ms, v.setting.machine))}</span>` : ""}</span><span class="chev" aria-hidden="true">›</span></span></a>`;
     };
     const nav = (href, title, sub, icon) => `<a class="row ext-row" href="${href}">${symTile(icon)}<div><div class="meta"><b>${esc(title)}</b></div><div class="text">${esc(sub)}</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a>`;
-    const updates = (markets?.markets || []).filter((mk) => !mk.disabled).reduce((n, mk) => n + (mk.index || []).filter((e) => mk.installed?.[e.id] && mk.installed[e.id] !== e.version).length, 0);
+    const updates = updateModel.count;
     const extBody = r
       ? (list.map(row).join("") || `<div class="empty-row with-ico">${ico("package")}<div>${esc(tx("ext.emptyList", null, "没有可用的扩展"))}</div></div>`)
       : state.extErr ? errBox(tx("ext.loadListFail", { err: state.extErr }, "读取扩展列表失败：" + state.extErr), "ext") : skelRow() + skelRow() + skelRow() + loadStatus(tx("ext.loadingList", null, "正在读取扩展…"));
     const marketsSub = markets
-      ? (updates ? tx("ext.marketsCountUp", { n: (markets.markets || []).length, u: updates }, `${(markets.markets || []).length} 个市场 · ${updates} 个可更新`) : tx("ext.marketsCount", { n: (markets.markets || []).length }, `${(markets.markets || []).length} 个市场`))
+      ? (updates ? tx("ext.marketsCountUp", { n: (markets.markets || []).length, u: updates }, `${(markets.markets || []).length} 个市场 · ${updates} 个可更新`)
+        : tx("ext.marketsCountLatest", { n: (markets.markets || []).length }, `${(markets.markets || []).length} 个市场 · 均为最新`))
       : state.marketsErr ? tx("ext.marketsLoadFail", null, "读取市场失败，点进去重试") : tx("ext.marketsLoading", null, "正在读取市场…");
     return `<p class="panel-intro">${esc(tx("ext.hooksIntro", null, "接上飞书、微信，就能在那边和 Collie 对话；有的扩展还能让 agent 多做些事。扩展默认都关着，点进去开启、登录后才生效。"))}</p>
       ${githubHookCleanup(r?.webhook_cleanup)}
@@ -230,17 +385,29 @@
     return { machine, machineNote, proxy };
   }
 
-  function extPageSections(v, st) {
+  function marketRefOf(mk) {
+    if (!mk) return "";
+    if (mk.package) return mk.package.replace(/^release:/, "Release ");
+    return (mk.commit || "").slice(0, 7);
+  }
+
+  function extPageSections(v, st, autoPref = "") {
     const m = locManifest(v.manifest), on = v.setting.enabled;
     const danger = (attr, label, note) => `<button type="button" class="btn small danger" ${attr}>${esc(label)}</button><small class="muted">${esc(note)}</small>`;
     const hostSep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
+    const marketRef = marketRefOf(m.market);
+    const marketSource = m.market
+      ? (marketRef
+        ? tx("ext.fromMarket", { repo: m.market.repo, ref: marketRef }, `从市场 ${m.market.repo}（${marketRef}）安装`)
+        : tx("ext.fromMarketPlain", { repo: m.market.repo }, `从市场 ${m.market.repo} 安装`))
+      : "";
     const notes = `<div class="card"><div class="card-h">${cardTitle("info", tx("ext.notesTitle", null, "说明"))}</div><div class="form">
         <p class="ext-desc">${esc(m.description)}</p>
         ${m.warning ? `<p class="ext-warn">${esc(m.warning)}</p>` : ""}
-        ${m.market ? `<p class="ext-desc">${esc(tx("ext.fromMarket", { repo: m.market.repo, ref: m.market.package ? m.market.package.replace(/^release:/, "Release ") : (m.market.commit || "").slice(0, 7) }, `从市场 ${m.market.repo}（${m.market.package ? m.market.package.replace(/^release:/, "Release ") : (m.market.commit || "").slice(0, 7)}）安装`))}</p>` : ""}
+        ${m.market ? `<p class="ext-desc">${esc(marketSource)}</p>` : ""}
         ${m.local ? `<p class="ext-warn">${esc(tx("ext.fromLocal", { id: m.id, ver: m.version }, `从本地目录（${m.id}/pkg/${m.version}）加载，Duomu 不检查它的内容，请确认来源可信。`))}</p>` : ""}
         ${(m.permissions?.network || []).length ? `<p class="ext-desc">${esc(tx("ext.networkHosts", { hosts: m.permissions.network.join(hostSep) }, `会连接这些网站：${m.permissions.network.join("、")}`))}</p>` : ""}
-      </div></div>`;
+      </div>${autoPref}</div>`;
     const logs = v.proc?.logs?.length ? `<div class="card"><details class="ext-logs"><summary class="card-h">${cardTitle("scroll-text", tx("ext.recentLogs", null, "最近日志"))}</summary><pre>${esc(v.proc.logs.join("\n"))}</pre></details></div>` : "";
     const management = `<div class="card" data-ext="${esc(m.id)}"><div class="form ext-danger">
         ${on ? danger("data-ext-disable", tx("ext.disableExt", null, "关闭扩展"), m.runtime?.feature ? tx("ext.disableFeatureNote", null, "关闭后立即停用该功能，配置会保留。") : tx("ext.disableConnectorNote", null, "只是暂停收发，数据和登录都还在。")) : `<button type="button" class="btn small" data-ext-enable>${esc(tx("ext.enable", null, "开启"))}</button><small class="muted">${esc(m.runtime?.feature ? tx("ext.enableFeatureNote", null, "开启后立即生效。") : tx("ext.enableConnectorNote", null, "开启后开始收发。"))}</small>`}
@@ -263,13 +430,17 @@
     const convs = (inbox?.convs || []).filter((c) => c.ext === m.id);
     const multiBot = m.id === "lark-bot" && m.contributes?.connector?.capabilities?.includes("multi_bot");
     const { machine, machineNote, proxy } = extRuntime(v, r, multiBot);
-    const { notes, logs, management } = extPageSections(v, multiBot ? {} : st);
+    const autoPref = autoPrefHTML(m.id, v, state);
+    const updateBar = updateBarHTML(m.id, state);
+    // The per-ext switch is embedded once, at the bottom of the shared notes
+    // section; the multi-bot page injects that same notes block into its fold.
+    const { notes, logs, management } = extPageSections(v, st, autoPref);
     if (multiBot) return collieLarkBotSettings.page(v, r?.machines || [], qr, convs, state, {
-      esc, ico, cardTitle, pageHead, extIcon, st, machineName, machine, machineNote, proxy, notes, logs, management, botProfile, actionsHTML, loginPanel, detailLine,
+      esc, ico, cardTitle, pageHead, extIcon, st, machineName, machine, machineNote, proxy, notes, logs, management, botProfile, actionsHTML, loginPanel, detailLine, updateBarHTML,
     });
     const convCount = convCountText(convs.length, convs.filter((c) => c.on).length);
     return `${pageHead(esc(m.name), `<span class="muted">${esc(m.version)} · ${esc(sourceLabel(m))}</span>`, extIcon(m, st, true))}
-      <div class="card ext-card" data-ext="${esc(m.id)}"><div class="form">
+      <div class="card ext-card" data-ext="${esc(m.id)}">${updateBar}<div class="form">
         <div class="ext-status">${statePill(st)}<div><b${st.title ? ` title="${esc(st.title)}"` : ""}>${esc(st.text)}</b>${st.busy ? `<span class="spinner small" aria-hidden="true"></span>` : ""}${detailLine(v.status)}</div>${machine}${primary}</div>
         ${machineNote}${proxy}${loginPanel(v, qr)}
       </div></div>
@@ -300,17 +471,88 @@
       </form></div>`;
   }
 
+  function logStatusText(r) {
+    if (r.status === "ok") return tx("ext.upStatusOk", null, "成功");
+    if (r.status === "rolled_back") return tx("ext.upStatusRolledBack", null, "已回滚");
+    if (r.status === "failed") return tx("ext.upStatusFailed", null, "失败");
+    if (r.status === "deferred") return tx("ext.upStatusDeferred", null, "已延后");
+    return String(r.status || "");
+  }
+
+  function updateLogCard(model) {
+    const logs = model.logs.slice(0, 20);
+    const latest = logs[0];
+    let summary;
+    if (!latest) {
+      summary = tx("ext.upLogNone", null, "暂无更新记录");
+    } else {
+      const name = latest.name || entryDisplayName({ id: latest.id }) || latest.id || "";
+      const from = latest.from || tx("ext.upFromNew", null, "新装");
+      const when = ago(latest.at);
+      if (latest.status === "rolled_back" || latest.status === "failed") {
+        summary = tx("ext.upLogLastRollback", { name, from, to: latest.to || "", time: when }, `上次记录：${name} ${from} → ${latest.to || ""} 失败已回滚（${when}）`);
+      } else {
+        const trigger = latest.trigger === "manual" ? tx("ext.upTriggerManual", null, "手动") : tx("ext.upTriggerAuto", null, "自动");
+        summary = tx("ext.upLogLastOk", { trigger, name, from, to: latest.to || "", time: when }, `上次${trigger}更新：${name} ${from} → ${latest.to || ""}（${when}）`);
+      }
+    }
+    const defaultOpen = !!latest && (latest.status === "rolled_back" || latest.status === "failed");
+    const rows = logs.map((r) => {
+      const trigger = r.trigger === "manual" ? tx("ext.upTriggerManual", null, "手动") : tx("ext.upTriggerAuto", null, "自动");
+      const statusCls = r.status === "ok" ? "ok" : (r.status === "rolled_back" || r.status === "failed") ? "bad" : "attn";
+      const name = r.name || entryDisplayName({ id: r.id }) || r.id || "";
+      const from = r.from || tx("ext.upFromNew", null, "新装");
+      return `<li class="update-log-item"><div class="update-log-item-l"><b>${esc(name)}</b><span class="mono">${esc(from)} → ${esc(r.to || "")}</span><span class="status-txt ${statusCls}">${esc(trigger)} · ${esc(logStatusText(r))}</span>${r.reason ? `<span class="muted">${esc(r.reason)}</span>` : ""}</div><time datetime="${esc(r.at || "")}" title="${esc(fullTime ? fullTime(r.at) : (r.at || ""))}">${esc(ago(r.at))}</time></li>`;
+    }).join("");
+    const autoOn = model.auto.enabled !== false;
+    return `<div class="card market-auto-card"><label class="pref"><span class="pl"><b>${esc(tx("ext.upAutoTitle", null, "自动更新已装扩展"))}</b><small>${esc(autoOn
+      ? tx("ext.upAutoHintOn", { n: model.auto.interval_minutes || 30 }, `已开启：每 ${model.auto.interval_minutes || 30} 分钟检查公开与私有市场，空闲时自动升级并验证，异常自动回滚且保留全部配置。`)
+      : tx("ext.upAutoHintOff", null, "已关闭：仍会提示可用新版本，由你手动点击更新。"))}</small></span>
+      <input type="checkbox" class="switch" role="switch" aria-label="${esc(tx("ext.upAutoTitle", null, "自动更新已装扩展"))}" data-market-auto${autoOn ? " checked" : ""}></label>
+      <details class="update-log-fold" data-update-log-fold${defaultOpen ? " open" : ""}>
+        <summary><span class="update-log-summary-l">${ico("clock")}<span>${esc(summary)}</span></span>
+        <span class="update-log-summary-r"><span>${esc(tx("ext.upLogCount", { n: logs.length }, `最近 ${logs.length} 条`))}</span>${ico("chevron-down")}</span></summary>
+        <ul class="update-log-list">${rows || `<li class="update-log-item"><span class="muted">${esc(tx("ext.upLogNone", null, "暂无更新记录"))}</span></li>`}</ul>
+      </details></div>`;
+  }
+
   function marketsHTML(mr, state = {}) {
     const ms = mr?.markets || [];
+    const model = marketModel(mr, state.phaseOverlay);
+    const offIds = autoOffIds(state.ext);
+    const hasBatch = model.count >= 2;
     const entryTile = (e, have) => { const u = have && icons[e.id]; return u ? `<span class="ext-icon logo" aria-hidden="true"><img src="${esc(u)}" alt=""></span>` : symTile("package"); };
     const entry = (m, e) => {
       const loc = locManifest(e);
-      const have = m.installed?.[e.id], newer = have && have !== e.version;
-      const st = !have ? "" : newer ? `<span class="pill info">${esc(tx("ext.marketUpdatePill", { ver: have }, `可更新 · 已装 ${have}`))}</span>` : `<span class="pill ok">${esc(tx("ext.marketInstalled", null, "已安装"))}</span>`;
+      const have = m.installed?.[e.id] || "";
+      const newer = !!have && marketUpgradable(m, e);
+      const job = model.jobById.get(e.id) || null;
+      const failure = job ? null : failureFor(model.logs, e.id, have, e.version);
       const dis = m.disabled || m.error ? " disabled" : "";
-      const act = !have ? `<button class="btn small" data-market-install="${esc(e.id)}"${dis}>${esc(tx("ext.marketInstall", null, "安装"))}</button>`
-        : newer ? `<button class="btn small primary" data-market-install="${esc(e.id)}"${dis}>${esc(tx("ext.marketUpdateTo", { ver: e.version }, `更新到 ${e.version}`))}</button>` : "";
-      return `<li class="row market-entry">${entryTile(e, have)}<div><div class="meta"><b>${esc(loc.name || e.id)}</b><span class="mono">${esc(e.id)} ${esc(e.version)}</span></div><div class="text">${esc(loc.description || "")}</div></div><span class="right market-act">${st}${act}</span></li>`;
+      const paused = !!have && offIds.has(e.id);
+      let verMeta = `<span class="mono">${esc(e.id)} ${esc(e.version)}</span>`;
+      if (have && newer) verMeta = `<span class="mono">${esc(e.id)}</span><span class="ver-diff">${esc(have)} → <span class="ver-new">${esc(e.version)}</span></span>`;
+      else if (have) verMeta = `<span class="mono">${esc(e.id)} ${esc(have)}</span>`;
+      let pill = "";
+      let act = "";
+      if (job) {
+        pill = `<span class="pill info busy"${job.reason ? ` title="${esc(job.reason)}"` : ""}>${esc(jobPhaseLabel(job))}</span>`;
+        act = `<button type="button" class="btn small" aria-busy="true" disabled>${esc(tx("ext.marketUpdating", null, "更新中…"))}</button>`;
+      } else if (failure) {
+        const rolledBack = failure.status === "rolled_back";
+        pill = `<span class="pill bad">${esc(rolledBack ? tx("ext.upPillRolledBack", { ver: have }, `已回滚 ${have}`) : tx("ext.upPillFailed", null, "更新失败"))}</span>`;
+        act = `<button type="button" class="btn small" data-market-retry="${esc(e.id)}"${dis}>${esc(tx("common.retry", null, "重试"))}</button>`;
+      } else if (!have) {
+        act = `<button type="button" class="btn small" data-market-install="${esc(e.id)}"${dis}>${esc(tx("ext.marketInstall", null, "安装"))}</button>`;
+      } else if (newer) {
+        pill = `<span class="pill info">${esc(tx("ext.upPillUpdatable", null, "可更新"))}</span>`;
+        const btnCls = hasBatch ? "btn small" : "btn small primary";
+        act = `<button type="button" class="${btnCls}" data-market-install="${esc(e.id)}"${dis}>${esc(tx("ext.marketUpdateTo", { ver: e.version }, `更新到 ${e.version}`))}</button>`;
+      } else {
+        pill = `<span class="pill ok">${esc(tx("ext.marketInstalled", null, "已安装"))}</span>`;
+      }
+      const errLine = failure ? `<div class="entry-err" role="alert">${esc(failure.reason || failure.error || "")}</div>` : "";
+      return `<li class="row market-entry">${entryTile(e, have)}<div><div class="meta"><b>${esc(loc.name || e.id)}</b>${verMeta}${paused ? `<span class="entry-auto-off">· ${esc(tx("ext.upPausedHint", null, "已暂停自动更新"))}</span>` : ""}</div><div class="text">${esc(loc.description || "")}</div>${errLine}</div><span class="right market-act">${pill}${act}</span></li>`;
     };
     const market = (m) => `<div class="card market" data-market="${esc(m.repo)}">
         <div class="card-h market-h">${symTile("folder-git-2")}<div class="market-t"><b>${esc(m.name || m.repo)}</b><span class="muted mono">${esc(m.repo)}${m.ref ? "@" + esc(m.ref) : ""}${m.commit ? " · " + esc(m.commit.slice(0, 7)) : ""}</span></div>
@@ -319,13 +561,23 @@
           <button class="btn small danger" data-market-remove>${esc(tx("common.remove", null, "移除"))}</button></div>
         ${!m.disabled && m.error ? `<p class="ext-warn bad market-err">${esc(m.error)}</p>` : ""}
         <ul class="rows">${(m.index || []).map((e) => entry(m, e)).join("") || (m.disabled || m.error ? "" : `<li class="empty-row">${esc(tx("ext.marketEmpty", null, "这个市场里还没有扩展"))}</li>`)}</ul></div>`;
+    const checkAt = model.auto.last_check_at || ms.map((m) => m.checked).filter(Boolean).sort().pop() || "";
+    const checkWhen = checkAt ? (ago(checkAt) || String(checkAt).slice(0, 16)) : tx("ext.upNever", null, "尚未检查");
+    const checkedLine = tx("ext.upLastCheck", { time: checkWhen }, "上次检查：" + checkWhen)
+      + " · " + (model.count ? tx("ext.upFound", { n: model.count }, `发现 ${model.count} 个可更新`) : tx("ext.upAllLatest", null, "已装扩展均为最新"));
+    const bar = mr && ms.length ? `<div class="market-bar">
+        <div class="market-bar-text"><p class="ext-desc">${esc(tx("ext.marketIntro", null, "订阅用量、飞书、微信和工作台是自带的，其他扩展从市场安装。扩展升级会自动校验安装包并保留原有配置与登录状态。"))}</p>
+        <div class="market-checked">${esc(checkedLine)}</div>
+        ${model.auto.last_check_error ? `<p class="ext-warn bad market-check-err">${esc(tx("ext.upCheckError", { err: model.auto.last_check_error }, "自动检查失败：" + model.auto.last_check_error))}</p>` : ""}</div>
+        <div class="market-bar-acts">
+          <button type="button" class="btn small" data-market-check${state.checking ? ' aria-busy="true" disabled' : ""}>${state.checking ? "" : ico("refresh-cw")}${esc(state.checking ? tx("ext.upChecking", null, "检查中…") : tx("ext.upCheck", null, "检查更新"))}</button>
+          ${hasBatch ? `<button type="button" class="btn small primary" data-market-update-all${state.updatingAll ? ' aria-busy="true" disabled' : ""}>${esc(state.updatingAll ? tx("ext.upUpdatingAll", null, "更新中…") : tx("ext.upUpdateAll", { n: model.count }, `全部更新（${model.count}）`))}</button>` : ""}
+        </div></div>` : "";
     const body = mr
-      ? `${state.error ? `<div class="card">${errBox(tx("ext.marketRefreshFail", { err: state.error }, "刷新扩展市场失败：" + state.error), "markets")}</div>` : ""}${ms.map(market).join("") || `<div class="card"><div class="empty-row with-ico">${ico("store")}<div>${esc(tx("ext.marketNone", null, "还没有市场，在下面添加一个"))}</div></div></div>`}`
+      ? `${state.error ? `<div class="card">${errBox(tx("ext.marketRefreshFail", { err: state.error }, "刷新扩展市场失败：" + state.error), "markets")}</div>` : ""}${bar}${updateLogCard(model)}${ms.map(market).join("") || `<div class="card"><div class="empty-row with-ico">${ico("store")}<div>${esc(tx("ext.marketNone", null, "还没有市场，在下面添加一个"))}</div></div></div>`}`
       : state.error ? `<div class="card">${errBox(tx("ext.marketReadFail", { err: state.error }, "读取扩展市场失败：" + state.error), "markets")}</div>`
       : `<div class="card market" aria-busy="true"><div class="card-h market-h"><span class="skel-box sm" aria-hidden="true"></span><div class="market-t skel-lines"><span class="skel-line"></span><span class="skel-line short"></span></div></div><div class="rows">${skelRow(true)}${skelRow(true)}</div>${loadStatus(tx("ext.marketLoading", null, "正在读取扩展市场…"))}</div>`;
     return `${pageHead(esc(tx("ext.marketsNav", null, "扩展市场")))}
-      <div class="market-bar"><p class="ext-desc">${esc(tx("ext.marketIntro", null, "订阅用量、飞书、微信和工作台是自带的，其他扩展从市场安装。市场就是一个 GitHub 仓库，根目录放 collie-marketplace.json（格式见 extensions/README.md）。"))}</p>
-        ${mr && ms.length ? `<button class="btn small" data-market-refresh>${ico("refresh-cw")}${esc(tx("common.refresh", null, "刷新"))}</button>` : ""}</div>
       ${body}
       <div class="card"><div class="card-h">${cardTitle("plus", tx("ext.marketAddTitle", null, "添加市场"))}</div>
         <form class="form" id="market-form"><div class="set-grid">
@@ -358,6 +610,8 @@
     usesSecretLogin, signupAvatarField, init,
     hooksList, extPage, replyPage, marketsHTML, pageHead,
     wechatAvatarField, label, logo, learn, stateOf,
+    versionLess, marketModel, marketUpgradable, failureFor, jobPhaseLabel,
+    updateBarHTML, autoPrefHTML, extUpdateInfo, entryDisplayName, autoOffIds,
     ...inboxApi,
   };
 })();
