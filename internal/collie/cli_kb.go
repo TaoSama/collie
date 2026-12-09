@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -47,18 +48,35 @@ func cliKBStatus(_ []string) error {
 	return nil
 }
 
-func cliKBList(args []string) error {
+// kbListParams is the parsed form of `collie kb list` arguments.
+type kbListParams struct {
+	Kind  string
+	Limit int
+}
+
+func parseKBListArgs(args []string) (kbListParams, error) {
 	fs := flag.NewFlagSet("kb list", flag.ContinueOnError)
 	kind := fs.String("kind", "", "filter by object kind")
 	limit := fs.Int("limit", kbSearchDefaultLimit, "maximum entries")
 	if err := parseArgs(fs, args); err != nil {
+		return kbListParams{}, err
+	}
+	return kbListParams{Kind: strings.TrimSpace(*kind), Limit: *limit}, nil
+}
+
+func cliKBList(args []string) error {
+	p, err := parseKBListArgs(args)
+	if err != nil {
 		return err
 	}
-	path := "/api/super/kb/list?limit=" + fmt.Sprint(*limit)
-	if *kind != "" {
-		path += "&kind=" + *kind
+	q := url.Values{}
+	if p.Kind != "" {
+		q.Set("kind", p.Kind)
 	}
-	b, err := cliCall("GET", path, nil)
+	if p.Limit > 0 {
+		q.Set("limit", fmt.Sprint(p.Limit))
+	}
+	b, err := cliCall("GET", "/api/super/kb/list?"+q.Encode(), nil)
 	if err != nil {
 		return err
 	}
@@ -78,26 +96,41 @@ func cliKBList(args []string) error {
 	return nil
 }
 
-func cliKBSearch(args []string) error {
+// kbSearchParams is the parsed form of `collie kb search` arguments.
+type kbSearchParams struct {
+	Kind  string
+	JSON  bool
+	Query string
+}
+
+func parseKBSearchArgs(args []string) (kbSearchParams, error) {
 	fs := flag.NewFlagSet("kb search", flag.ContinueOnError)
 	kind := fs.String("kind", "", "optional kind filter")
 	asJSON := fs.Bool("json", false, "print raw JSON")
 	if err := parseArgs(fs, args); err != nil {
-		return err
+		return kbSearchParams{}, err
 	}
 	if fs.NArg() == 0 {
-		return fmt.Errorf("collie kb search needs a query")
+		return kbSearchParams{}, fmt.Errorf("collie kb search needs a query")
 	}
-	query := strings.Join(fs.Args(), " ")
-	path := "/api/super/kb/search?q=" + query
-	if *kind != "" {
-		path += "&kind=" + *kind
-	}
-	b, err := cliCall("GET", path, nil)
+	return kbSearchParams{Kind: strings.TrimSpace(*kind), JSON: *asJSON, Query: strings.Join(fs.Args(), " ")}, nil
+}
+
+func cliKBSearch(args []string) error {
+	p, err := parseKBSearchArgs(args)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	q := url.Values{}
+	q.Set("q", p.Query)
+	if p.Kind != "" {
+		q.Set("kind", p.Kind)
+	}
+	b, err := cliCall("GET", "/api/super/kb/search?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	if p.JSON {
 		fmt.Println(string(b))
 		return nil
 	}
@@ -125,7 +158,7 @@ func cliKBShow(args []string) error {
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: collie kb show <id>")
 	}
-	b, err := cliCall("GET", "/api/super/kb/show/"+fs.Arg(0), nil)
+	b, err := cliCall("GET", "/api/super/kb/show/"+url.PathEscape(fs.Arg(0)), nil)
 	if err != nil {
 		return err
 	}
@@ -138,17 +171,31 @@ func cliKBShow(args []string) error {
 	return nil
 }
 
-func cliKBNote(args []string) error {
+// kbNoteParams is the parsed form of `collie kb note` arguments.
+type kbNoteParams struct {
+	ObjectID string
+	Text     string
+}
+
+func parseKBNoteArgs(args []string) (kbNoteParams, error) {
 	fs := flag.NewFlagSet("kb note", flag.ContinueOnError)
 	id := fs.String("id", "", "target object id")
 	if err := parseArgs(fs, args); err != nil {
+		return kbNoteParams{}, err
+	}
+	if strings.TrimSpace(*id) == "" || fs.NArg() == 0 {
+		return kbNoteParams{}, fmt.Errorf("usage: collie kb note -id <object-id> <text>")
+	}
+	return kbNoteParams{ObjectID: strings.TrimSpace(*id), Text: strings.Join(fs.Args(), " ")}, nil
+}
+
+func cliKBNote(args []string) error {
+	p, err := parseKBNoteArgs(args)
+	if err != nil {
 		return err
 	}
-	if *id == "" || fs.NArg() == 0 {
-		return fmt.Errorf("usage: collie kb note -id <object-id> <text>")
-	}
-	_, err := cliCall("POST", "/api/super/kb/note", map[string]string{
-		"object_id": *id, "text": strings.Join(fs.Args(), " "), "writer": kbWriterExtension,
+	_, err = cliCall("POST", "/api/super/kb/note", map[string]string{
+		"object_id": p.ObjectID, "text": p.Text, "writer": kbWriterExtension,
 	})
 	return err
 }

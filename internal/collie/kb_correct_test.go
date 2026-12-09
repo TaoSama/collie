@@ -142,6 +142,19 @@ func TestKBMergeAndUnmergeLedger(t *testing.T) {
 	startKBEngine(t, sp)
 	kbSeedObject(t, sp, "keep", kbKindProject)
 	kbSeedObject(t, sp, "fold", kbKindProject)
+	// Seed associations on the object that is about to be merged away.
+	if _, err := sp.db.Exec(`INSERT INTO kb_receipts(source,ref,object_id,path,line_hash,body_hash,rule_set,ts)
+		VALUES('s','r','fold','p','lh','bh','rule',?)`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`INSERT INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at)
+		VALUES('fold','s','r','loc',?,?)`, time.Now().Unix(), time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	c := &kbCorrect{db: sp.db}
+	if err := c.upsertLink("fold", "other", "related", kbLinkActive, kbWriterPipeline, ""); err != nil {
+		t.Fatal(err)
+	}
 	mergeID, err := sp.mergeObjects("keep", "fold", kbKindProject)
 	if err != nil || mergeID == "" {
 		t.Fatalf("merge: id=%q err=%v", mergeID, err)
@@ -150,6 +163,12 @@ func TestKBMergeAndUnmergeLedger(t *testing.T) {
 	if folded.Status != kbObjectTrashed || folded.ParentID != "keep" {
 		t.Fatalf("merged object not rehomed: %+v", folded)
 	}
+	var movedReceipts int
+	sp.db.QueryRow(`SELECT count(*) FROM kb_receipts WHERE object_id='keep'`).Scan(&movedReceipts)
+	if movedReceipts != 1 {
+		t.Fatalf("receipts should follow the merge, got %d on primary", movedReceipts)
+	}
+
 	if err := sp.unmerge(mergeID); err != nil {
 		t.Fatal(err)
 	}
@@ -157,5 +176,20 @@ func TestKBMergeAndUnmergeLedger(t *testing.T) {
 	sp.db.QueryRow(`SELECT split FROM kb_merges WHERE merge_id=?`, mergeID).Scan(&split)
 	if split != 1 {
 		t.Fatal("unmerge must record the split flag")
+	}
+	// Idempotent: a second unmerge changes nothing and does not error.
+	if err := sp.unmerge(mergeID); err != nil {
+		t.Fatalf("repeated unmerge must be idempotent, got %v", err)
+	}
+	restored, err := (&kbObjectStore{db: sp.db}).get("fold")
+	if err != nil || restored.Status != kbObjectActive || restored.ParentID != "" {
+		t.Fatalf("unmerge must restore the object: %+v err=%v", restored, err)
+	}
+	var backReceipts, backProv, backLinks int
+	sp.db.QueryRow(`SELECT count(*) FROM kb_receipts WHERE object_id='fold'`).Scan(&backReceipts)
+	sp.db.QueryRow(`SELECT count(*) FROM kb_provenance WHERE object_id='fold'`).Scan(&backProv)
+	sp.db.QueryRow(`SELECT count(*) FROM kb_links WHERE from_id='fold'`).Scan(&backLinks)
+	if backReceipts != 1 || backProv != 1 || backLinks != 1 {
+		t.Fatalf("associations not reversed: receipts=%d provenance=%d links=%d", backReceipts, backProv, backLinks)
 	}
 }

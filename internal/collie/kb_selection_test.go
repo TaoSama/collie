@@ -60,3 +60,42 @@ func TestKBSelectionAttachmentCapped(t *testing.T) {
 		t.Fatalf("attachment days must cap at text days, got %d", got)
 	}
 }
+
+// TestKBSelectionDocDisabledLayerBlocks locks P1-13: signals are collected as
+// facts first, so a matching layer whose rules are all switched off must block
+// the document instead of falling through to a lower layer.
+func TestKBSelectionDocDisabledLayerBlocks(t *testing.T) {
+	rules := defaultKBRules()
+	rules.DocRules[kbRuleMentions] = kbDocRule{Enabled: false}
+	rules.DocRules[kbRuleCommentMentions] = kbDocRule{Enabled: false}
+	sel := newKBSelection(rules)
+	got := sel.EvaluateDoc(kbEvent{
+		Source: "x", Ref: "d2", IsDoc: true,
+		DocSignals: map[string]bool{kbRuleMentions: true, kbRuleAuthored: true},
+	})
+	if got.Store {
+		t.Fatalf("an all-off first doc layer must block without falling through, got %+v", got)
+	}
+}
+
+func TestKBSelectionCollapsedFactReachesRule(t *testing.T) {
+	rules := defaultKBRules()
+	rules.ChatRules[kbRuleCollapsed] = kbChatRule{Enabled: true}
+	sel := newKBSelection(rules)
+	got := sel.Evaluate(kbEvent{ChatKind: "group", Collapsed: true})
+	if !got.Store || got.Rule != "collapsed" {
+		t.Fatalf("collapsed fact must drive its collection rule, got %+v", got)
+	}
+}
+
+// TestKBSelectionNearMineDrivesMineRule locks the context-window fact: no
+// production adapter currently computes a sliding window, so NearMine stays
+// false on the hot path, but an adapter that does provide it must be treated
+// exactly like an own message by the mine layer.
+func TestKBSelectionNearMineDrivesMineRule(t *testing.T) {
+	sel := newKBSelection(defaultKBRules())
+	got := sel.Evaluate(kbEvent{ChatKind: "group", NearMine: true})
+	if !got.Store || got.Rule != "mine" {
+		t.Fatalf("a message inside the mine window must match the mine rule, got %+v", got)
+	}
+}

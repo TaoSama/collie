@@ -25,7 +25,7 @@ func TestKBJobWithoutExecutorStaysPendingAndMakesNoCalls(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
 	obj := kbJobObject(t, sp)
-	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, obj.Hash); err != nil {
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, obj.InputHash); err != nil {
 		t.Fatal(err)
 	}
 	if err := sp.kb.ingest.runDueJobs(context.Background(), 10); err != nil {
@@ -42,10 +42,10 @@ func TestKBJobFakeExecutorUpdatesObjectAndWritesSummary(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
 	obj := kbJobObject(t, sp)
-	fake := &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"短摘要","importance":40,"tags":["a"]}`)}}
+	fake := &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"短摘要","one_line":"一句话","importance":"P2","relevance":40,"tags":["a"]}`)}}
 	sp.kb.executor = fake
 
-	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, obj.Hash); err != nil {
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, obj.InputHash); err != nil {
 		t.Fatal(err)
 	}
 	if err := sp.kb.ingest.runDueJobs(context.Background(), 10); err != nil {
@@ -60,11 +60,15 @@ func TestKBJobFakeExecutorUpdatesObjectAndWritesSummary(t *testing.T) {
 		t.Fatalf("job should be done, got %q", status)
 	}
 	updated, err := (&kbObjectStore{db: sp.db}).get(obj.ID)
-	if err != nil || updated.Revision != obj.Revision+1 || updated.Hash == "" {
-		t.Fatalf("object not committed: %+v err=%v", updated, err)
+	if err != nil || updated.Revision != obj.Revision+1 || updated.OutputHash == "" {
+		t.Fatalf("object output not committed: %+v err=%v", updated, err)
 	}
-	if !sp.kb.store.exists("projects/" + kbSafeID(obj.ID) + "/summary.md") {
-		t.Fatal("summary file was not written")
+	if updated.InputHash != obj.InputHash {
+		t.Fatal("the frozen input hash must be preserved")
+	}
+	wantPath := summaryPathFor(updated)
+	if !sp.kb.store.exists(wantPath) {
+		t.Fatalf("summary file was not written at %s", wantPath)
 	}
 }
 
@@ -73,7 +77,7 @@ func TestKBJobRejectBacksOffThenFailsAtCap(t *testing.T) {
 	startKBEngine(t, sp)
 	obj := kbJobObject(t, sp)
 	sp.kb.executor = &kbFakeExecutor{err: errKBModelUnbound}
-	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, obj.Hash); err != nil {
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, obj.InputHash); err != nil {
 		t.Fatal(err)
 	}
 	// Unbound is not a rejection: the job stays pending without consuming attempts.
@@ -91,7 +95,7 @@ func TestKBJobRejectBacksOffThenFailsAtCap(t *testing.T) {
 	var id string
 	sp.db.QueryRow(`SELECT job_id FROM kb_jobs`).Scan(&id)
 	for i := 0; i < kbJobMaxAttempts; i++ {
-		j := kbJob{ID: id, Lane: kbLaneCompress, ObjectID: obj.ID, Attempt: attempt, InputHash: obj.Hash}
+		j := kbJob{ID: id, Lane: kbLaneCompress, ObjectID: obj.ID, Attempt: attempt, InputHash: obj.InputHash}
 		sp.kb.ingest.processJob(context.Background(), j)
 		var a int
 		sp.db.QueryRow(`SELECT attempt FROM kb_jobs WHERE job_id=?`, id).Scan(&a)
@@ -109,16 +113,16 @@ func TestKBJobFrozenCommitRejectsStaleInput(t *testing.T) {
 	startKBEngine(t, sp)
 	obj := kbJobObject(t, sp)
 	// Freeze the job against hash A, then move the object to hash B.
-	obj.Hash = "hash-A"
+	obj.InputHash = "hash-A"
 	if err := (&kbObjectStore{db: sp.db}).upsert(obj); err != nil {
 		t.Fatal(err)
 	}
 	moved := *obj
-	moved.Hash = "hash-B"
+	moved.InputHash = "hash-B"
 	if err := (&kbObjectStore{db: sp.db}).upsert(&moved); err != nil {
 		t.Fatal(err)
 	}
-	sp.kb.executor = &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"x","importance":10}`)}}
+	sp.kb.executor = &kbFakeExecutor{replies: []json.RawMessage{json.RawMessage(`{"summary":"x","importance":"P3","relevance":10}`)}}
 	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, "hash-A"); err != nil {
 		t.Fatal(err)
 	}
@@ -126,8 +130,47 @@ func TestKBJobFrozenCommitRejectsStaleInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	var status, lastErr string
-	sp.db.QueryRow(`SELECT status,last_error FROM kb_jobs`).Scan(&status, &lastErr)
+	sp.db.QueryRow(`SELECT status,last_error FROM kb_jobs WHERE input_hash='hash-A'`).Scan(&status, &lastErr)
 	if status != kbJobFailed || lastErr != "stale input" {
 		t.Fatalf("stale job must be dropped, got status=%q err=%q", status, lastErr)
+	}
+}
+
+// TestKBJobDedupeKeysOnInputHash locks P1-12: a finished job must not block a
+// new job for the same object once its input hash changes, while identical
+// live work still collapses.
+func TestKBJobDedupeKeysOnInputHash(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	obj := kbJobObject(t, sp)
+	// Remove the job the ingest pipeline scheduled automatically so this test
+	// controls every row it counts.
+	if _, err := sp.db.Exec(`DELETE FROM kb_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, "hash-A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, "hash-A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, "hash-B"); err != nil {
+		t.Fatal(err)
+	}
+	var live int
+	sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE status='pending'`).Scan(&live)
+	if live != 2 {
+		t.Fatalf("two distinct input hashes should give two live jobs, got %d", live)
+	}
+	if _, err := sp.db.Exec(`UPDATE kb_jobs SET status='done' WHERE input_hash='hash-A'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, "hash-A"); err != nil {
+		t.Fatal(err)
+	}
+	var total int
+	sp.db.QueryRow(`SELECT count(*) FROM kb_jobs`).Scan(&total)
+	if total != 3 {
+		t.Fatalf("a terminal job must not block re-queueing the same input, got %d rows", total)
 	}
 }

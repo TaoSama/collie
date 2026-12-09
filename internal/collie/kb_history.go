@@ -7,6 +7,13 @@ import (
 	"fmt"
 )
 
+// This whole backfill surface is an approval-only ledger: plan/resume/stop
+// record the human-authorized scope and its state, but no execution engine
+// consumes those plans yet. A "running" state therefore means "approved and
+// awaiting a future executor", never an in-progress data copy, and stop only
+// moves the ledger to the resting/stopping state.
+const kbHistoryApprovalOnly = true
+
 const kbHistoryKey = "kb_history_state"
 
 // History backfill states.

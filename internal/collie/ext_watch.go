@@ -122,6 +122,7 @@ type IngressEvent struct {
 	ChatName       string
 	ChatKind       string
 	ChatMuted      bool
+	ChatFolded     bool
 	ChatTags       []string
 	Topic          string
 	Thread       string
@@ -735,6 +736,7 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		ChatName:       c.Name,
 		ChatKind:       c.Kind,
 		ChatMuted:      c.Muted,
+		ChatFolded:     c.Folded,
 		ChatTags:       slices.Clone(c.Tags),
 		Topic:          topic,
 		Thread:         c.threadOf(topic),

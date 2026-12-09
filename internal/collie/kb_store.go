@@ -44,7 +44,10 @@ func (s *kbStore) path(rel string) string {
 }
 
 // kbSafeID reduces an arbitrary identifier to a stable, filesystem-safe token.
-// Callers that already hold a random ID may pass it through unchanged.
+// Callers that already hold a random ID may pass it through unchanged. When
+// the input contains no safe character at all (e.g. a fully non-ASCII name),
+// a domain-separated content hash keeps the mapping stable instead of drawing
+// a fresh random value on every call.
 func kbSafeID(raw string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(raw) {
@@ -57,12 +60,18 @@ func kbSafeID(raw string) string {
 	}
 	out := strings.Trim(b.String(), "-_")
 	if out == "" {
-		return randomToken()[:16]
+		return "h" + kbHash("kb-safe-id", raw)[:16]
 	}
 	if len(out) > 80 {
 		out = out[:80]
 	}
 	return out
+}
+
+// tmpPath gives each write a process-unique temp name so concurrent writers
+// of the same destination can never overwrite each other's temp file.
+func (s *kbStore) tmpPath(full string) string {
+	return full + ".tmp-" + randomToken()[:12]
 }
 
 // writeText atomically replaces a UTF-8 file with 0600 permissions.
@@ -71,7 +80,7 @@ func (s *kbStore) writeText(rel, content string) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 		return err
 	}
-	tmp := full + ".tmp"
+	tmp := s.tmpPath(full)
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		return err
 	}
@@ -100,6 +109,7 @@ func (s *kbStore) exists(rel string) bool {
 }
 
 // appendText adds a line to an existing file (or creates it) atomically.
+// Only a missing file is treated as empty; every other read error surfaces.
 func (s *kbStore) appendText(rel, line string) error {
 	full := s.path(rel)
 	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
@@ -108,8 +118,10 @@ func (s *kbStore) appendText(rel, line string) error {
 	var existing []byte
 	if b, err := os.ReadFile(full); err == nil {
 		existing = b
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-	tmp := full + ".tmp"
+	tmp := s.tmpPath(full)
 	if err := os.WriteFile(tmp, append(existing, []byte(line)...), 0o600); err != nil {
 		return err
 	}
@@ -125,7 +137,7 @@ func (s *kbStore) remove(rel string) error {
 func (s *kbStore) ensureRoot(zone string, revision uint64) error {
 	for _, dir := range []string{
 		".", "chats", "projects", "topics", "people", "docs",
-		"recaps", "digests", "attachments", "history", "merges", ".ops", ".trash",
+		"attachments", "history", "merges", ".ops", ".trash",
 	} {
 		if _, err := s.mkdir(dir); err != nil {
 			return err

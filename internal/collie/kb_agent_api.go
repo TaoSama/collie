@@ -19,12 +19,19 @@ func (s *Server) kbAgentRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/super/kb/history/stop", s.auth(http.HandlerFunc(s.kbHistoryStop)))
 }
 
+// kbCallerExternal classifies the caller's isolation boundary. A machine
+// token that presents no pane, or a pane that is not registered to any live
+// router/worker, fails closed as external: an unrecognized pane must never be
+// trusted as internal, matching the historical-search guard in super_search.
 func (s *Server) kbCallerExternal(r *http.Request) bool {
 	pane := strings.TrimSpace(r.URL.Query().Get("pane"))
 	if pane == "" {
 		pane = strings.TrimSpace(r.Header.Get("X-Collie-Pane"))
 	}
-	_, external := s.paneCaller(r, pane, false)
+	who, external, _ := s.classifyPaneCaller(r, pane, false)
+	if who == "" {
+		return true
+	}
 	return external
 }
 
@@ -53,10 +60,11 @@ func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
 	external := s.kbCallerExternal(r)
 	store := &kbObjectStore{db: s.sup.db}
 	var kinds []string
-	if k := r.URL.Query().Get("kind"); k != "" {
+	if k := strings.TrimSpace(r.URL.Query().Get("kind")); k != "" {
 		kinds = []string{k}
 	}
-	objs, err := store.list(kinds, kbSearchDefaultLimit)
+	limit := kbQueryLimit(r, kbSearchDefaultLimit)
+	objs, err := store.list(kinds, limit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -146,10 +154,10 @@ func (s *Server) kbHistoryStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	// External callers see state but never the detailed per-source plan.
 	if s.kbCallerExternal(r) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": state.Status})
+		writeJSON(w, http.StatusOK, map[string]any{"status": state.Status, "approval_only": kbHistoryApprovalOnly})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": state.Status, "plans": state.Plans})
+	writeJSON(w, http.StatusOK, map[string]any{"status": state.Status, "approval_only": kbHistoryApprovalOnly, "plans": state.Plans})
 }
 
 func (s *Server) kbHistoryPlan(w http.ResponseWriter, r *http.Request) {

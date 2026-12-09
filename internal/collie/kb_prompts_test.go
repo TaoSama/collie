@@ -376,11 +376,8 @@ func TestKBEmptyDigestHasNoHeaders(t *testing.T) {
 }
 
 func TestKBRouterSeamIsClosedByDefault(t *testing.T) {
-	if routerKBSection(false) != "" {
+	if routerKBSection(false, "collie") != "" {
 		t.Fatal("closed KB seam must inject nothing so router manuals stay byte-identical")
-	}
-	if routerKBSection(true) != routerKBDoc {
-		t.Fatal("open seam must return the embedded KB section verbatim")
 	}
 	if !strings.Contains(routerDoc, "{{KB}}") {
 		t.Fatal("router template must keep the documented KB insertion point")
@@ -396,6 +393,44 @@ func TestKBRouterSeamIsClosedByDefault(t *testing.T) {
 	doc := string(data)
 	if strings.Contains(doc, "{{") || strings.Contains(doc, "kb search") {
 		t.Fatal("default router manual must resolve {{KB}} to nothing")
+	}
+}
+
+// TestKBRouterManualMatchesTheRealCLI locks the on-state contract: every
+// placeholder is expanded and every documented subcommand/flag is one the
+// CLI actually implements, so an agent following the manual cannot fail.
+func TestKBRouterManualMatchesTheRealCLI(t *testing.T) {
+	section := routerKBSection(true, "/opt/bin/collie")
+	if section == "" {
+		t.Fatal("enabled seam must render the KB section")
+	}
+	if strings.Contains(section, "{{") {
+		t.Fatalf("manual still contains an unresolved placeholder: %s", section)
+	}
+	if !strings.Contains(section, "/opt/bin/collie kb status") {
+		t.Fatal("the real binary path must replace every {{BIN}}")
+	}
+	for _, sub := range []string{"status", "list", "search", "show", "note"} {
+		if !strings.Contains(section, "kb "+sub) {
+			t.Errorf("manual must document the implemented subcommand %q", sub)
+		}
+	}
+	// Subcommands or flags the CLI does not implement must never be promised.
+	for _, banned := range []string{"kb update", "kb history", "kb folder", "--scope", "--tag", "--text", "--private"} {
+		if strings.Contains(section, banned) {
+			t.Errorf("manual promises unsupported surface %q", banned)
+		}
+	}
+	// Every documented flag is accepted by the corresponding flag set.
+	flagCases := map[string][]string{
+		"list":   {"--kind", "chat", "--limit", "5"},
+		"search": {"--kind", "chat", "--json", "needle"},
+		"note":   {"-id", "obj-1", "hello"},
+	}
+	for sub, argv := range flagCases {
+		if err := parseKBCLIArgsForTest(sub, argv); err != nil {
+			t.Errorf("documented %s flags must parse: %v", sub, err)
+		}
 	}
 }
 

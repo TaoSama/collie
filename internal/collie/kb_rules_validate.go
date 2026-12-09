@@ -84,6 +84,9 @@ func validateKBRules(r kbRules) error {
 		if !slices.Contains(kbKnownDocRules, name) {
 			return fmt.Errorf("未知文档规则配置 %q", name)
 		}
+		if rule := r.DocRules[name]; rule.Days < 0 || rule.Days > kbRetentionDaysMax {
+			return fmt.Errorf("文档规则天数须为 0 至 %d", kbRetentionDaysMax)
+		}
 	}
 	if r.Retention.TextDays < 1 || r.Retention.TextDays > kbRetentionDaysMax {
 		return fmt.Errorf("文本保留天数须为 1 至 %d", kbRetentionDaysMax)
@@ -97,6 +100,9 @@ func validateKBRules(r kbRules) error {
 		}
 		if !slices.Contains(kbKnownOverrideModes, ov.Mode) {
 			return fmt.Errorf("第 %d 条单项覆盖模式不合法", i+1)
+		}
+		if ov.Days < 0 || ov.Days > kbRetentionDaysMax {
+			return fmt.Errorf("第 %d 条单项覆盖天数须为 0 至 %d", i+1, kbRetentionDaysMax)
 		}
 	}
 	return nil

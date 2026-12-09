@@ -20,14 +20,12 @@ const (
 // kbSettings is the persisted experiment configuration. A missing row, empty
 // JSON or an absent enabled field all mean "off".
 type kbSettings struct {
-	Enabled                 bool   `json:"enabled"`
-	Version                 int64  `json:"version"`
-	AutoTopics              bool   `json:"auto_topics"`
-	AutoFade                bool   `json:"auto_fade"`
-	ProviderID              string `json:"provider_id"`
-	Model                   string `json:"model"`
-	TranscriptionProviderID string `json:"transcription_provider_id"`
-	TranscriptionModel      string `json:"transcription_model"`
+	Enabled    bool   `json:"enabled"`
+	Version    int64  `json:"version"`
+	AutoTopics bool   `json:"auto_topics"`
+	AutoFade   bool   `json:"auto_fade"`
+	ProviderID string `json:"provider_id"`
+	Model      string `json:"model"`
 }
 
 func defaultKBSettings() kbSettings {
@@ -183,4 +181,56 @@ func kbPutKV(db *sql.DB, key string, value any) error {
 	}
 	_, err = db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, key, string(b))
 	return err
+}
+
+// saveSettings validates and publishes one settings document under the
+// engine lock, persisting first so a crash cannot leave memory ahead of the
+// database. The model selection is owned by the dedicated model card and is
+// not part of the experiment card payload, so unpresented fields are merged
+// from the current document instead of being silently cleared.
+func (e *kbEngine) saveSettings(in kbSettings) (saved kbSettings, turningOn, turningOff bool, err error) {
+	e.mu.Lock()
+	current := e.settings
+	if in.Version != current.Version {
+		e.mu.Unlock()
+		return current, false, false, errKBSettingsConflict
+	}
+	next := in
+	next.Version = current.Version + 1
+	next.ProviderID = current.ProviderID
+	next.Model = current.Model
+	e.mu.Unlock()
+
+	if err = kbPutKV(e.sp.db, kbSettingsKey, next); err != nil {
+		return current, false, false, err
+	}
+
+	e.mu.Lock()
+	turningOn = next.Enabled && !e.settings.Enabled
+	turningOff = !next.Enabled && e.settings.Enabled
+	e.settings = next
+	saved = next
+	e.mu.Unlock()
+	return saved, turningOn, turningOff, nil
+}
+
+// saveRules validates and publishes one rules document under the engine lock.
+func (e *kbEngine) saveRules(next kbRules) (kbRules, error) {
+	e.mu.Lock()
+	if next.Version != e.rules.Version {
+		current := e.rules
+		e.mu.Unlock()
+		return current, errKBRulesConflict
+	}
+	next.Version = e.rules.Version + 1
+	e.mu.Unlock()
+
+	if err := kbPutKV(e.sp.db, kbRulesKey, next); err != nil {
+		return kbRules{}, err
+	}
+
+	e.mu.Lock()
+	e.rules = next
+	e.mu.Unlock()
+	return next, nil
 }
