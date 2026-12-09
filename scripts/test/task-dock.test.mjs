@@ -112,3 +112,28 @@ test("the task dock restores the pin and width after navigation and reload, unti
   dock.activate("pin");
   assert.equal(handle.attrs.get("aria-valuenow"), "415");
 });
+
+test("task dock pin button uses neutral gray when unpinned and pin-accent when active", () => {
+  const css = readFileSync(new URL("../../web/app-task-panel.css", import.meta.url), "utf8");
+  const baseRule = css.match(/\.btn\.tp-pin\s*\{([^}]*)\}/);
+  const activeRule = css.match(/\.btn\.tp-pin\[aria-pressed="true"\]\s*\{([^}]*)\}/);
+  const baseHover = css.match(/\.btn\.tp-pin:not\(\[aria-disabled="true"\]\):hover\s*\{([^}]*)\}/);
+  const activeHover = css.match(/\.btn\.tp-pin\[aria-pressed="true"\]:not\(\[aria-disabled="true"\]\):hover\s*\{([^}]*)\}/);
+
+  assert.ok(baseRule, "base .btn.tp-pin rule exists");
+  assert.ok(activeRule, "active .btn.tp-pin[aria-pressed=\"true\"] rule exists");
+  assert.ok(baseHover, "unpinned hover rule exists");
+  assert.ok(activeHover, "pinned hover rule exists");
+
+  assert.match(baseRule[1], /background:\s*var\(--bg-3\)/, "unpinned pin button uses neutral gray --bg-3 background");
+  assert.match(baseRule[1], /border-color:\s*var\(--line-2\)/, "unpinned pin button uses neutral --line-2 border");
+  assert.match(baseRule[1], /color:\s*var\(--t-secondary\)/, "unpinned pin button uses neutral --t-secondary ink");
+  assert.doesNotMatch(baseRule[1], /--pin-accent/, "unpinned pin button does not reuse active --pin-accent tint");
+
+  assert.match(activeRule[1], /color:\s*var\(--pin-accent\)/, "active pin button uses --pin-accent ink");
+  assert.match(activeRule[1], /background:\s*color-mix\(in srgb,\s*var\(--pin-accent\)/, "active pin button uses --pin-accent background tint");
+  assert.match(activeRule[1], /border-color:\s*color-mix\(in srgb,\s*var\(--pin-accent\)/, "active pin button uses --pin-accent border tint");
+
+  assert.match(baseHover[1], /background:\s*color-mix\(/, "unpinned hover shifts neutral gray surface");
+  assert.match(activeHover[1], /background:\s*color-mix\(in srgb,\s*var\(--pin-accent\)/, "active hover deepens --pin-accent surface");
+});

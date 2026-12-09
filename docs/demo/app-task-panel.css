@@ -109,8 +109,20 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .tp-controls > .icon-btn > svg { position: relative; z-index: 1; }
 .btn.tp-pin {
   position: relative; gap: 4px; padding-inline: 8px; white-space: nowrap;
+  color: var(--t-secondary); border-color: var(--line-2);
+  background: var(--bg-3);
+}
+.btn.tp-pin:not([aria-disabled="true"]):hover {
+  color: var(--fg); border-color: var(--fg-4);
+  background: color-mix(in srgb, var(--fg) 8%, var(--bg-3));
+}
+.btn.tp-pin[aria-pressed="true"] {
   color: var(--pin-accent); border-color: color-mix(in srgb, var(--pin-accent) 35%, var(--line));
   background: color-mix(in srgb, var(--pin-accent) 10%, var(--bg));
+}
+.btn.tp-pin[aria-pressed="true"]:not([aria-disabled="true"]):hover {
+  color: var(--pin-accent); border-color: color-mix(in srgb, var(--pin-accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--pin-accent) 16%, var(--bg));
 }
 .btn.tp-pin::after { content: ""; position: absolute; inset: 50% 0 auto; min-width: 44px; height: 44px; transform: translateY(-50%); }
 .tp-pin svg, #task-dock-restore svg { width: 14px; height: 14px; }
