@@ -133,8 +133,16 @@ func (h *extHost) larkBindingForThread(thread string) *extproto.ChannelBinding {
 }
 
 func (h *extHost) larkBotRequestAllowed(c InboxConv, in incomingMsg, set ExtSetting, route larkBotRoute) bool {
-	if !in.Owner || in.Sender == "" || !c.On || in.ChatKind != c.Kind {
+	if in.Sender == "" || !c.On || in.ChatKind != c.Kind {
 		return false
+	}
+	if !in.Owner {
+		// Only a group explicitly opened to anyone accepts other members, and
+		// only when the message really mentions this bot. Direct chats stay
+		// owner-only.
+		if c.Kind != chatGroup || !c.Anyone || !in.Addressed {
+			return false
+		}
 	}
 	return set.Enabled && in.BindingEpoch == set.BindingEpoch &&
 		!in.At.Before(set.EnabledAt) && !in.At.Before(c.BotOpenedAt) &&
@@ -153,7 +161,9 @@ func (sp *Super) larkBotDeliveryForThreadLocked(t *Trigger, thread string) (lark
 	d := larkDelivery{actor: larkOwner, mode: larkRestricted}
 	ext, id, ok := channelOf(thread)
 	req := t.LarkRequest
-	if !ok || ext != larkBotID || req == nil || req.Actor != larkOwner || req.Sender == "" || sp.s == nil || sp.s.ext == nil {
+	if !ok || ext != larkBotID || req == nil ||
+		(req.Actor != larkOwner && req.Actor != larkMember) ||
+		req.Sender == "" || sp.s == nil || sp.s.ext == nil {
 		return d, false
 	}
 	h := sp.s.ext
@@ -165,13 +175,29 @@ func (sp *Super) larkBotDeliveryForThreadLocked(t *Trigger, thread string) (lark
 	}
 	st := h.larkBotStatus()
 	bot := botStatusForChat(st, c.Chat)
-	if (bot != nil && bot.Binding.Owner != "" && bot.Binding.Owner != req.Sender) ||
-		(bot == nil && botBindingsKnown(st)) {
-		return d, false
-	}
 	if c.Kind == "dm" {
+		// A direct chat belongs to the bound owner alone.
+		if req.Actor != larkOwner {
+			return d, false
+		}
+		if (bot != nil && bot.Binding.Owner != "" && bot.Binding.Owner != req.Sender) ||
+			(bot == nil && botBindingsKnown(st)) {
+			return d, false
+		}
 		d.mode = larkOwner
 		return d, true
+	}
+	if req.Actor == larkOwner {
+		if (bot != nil && bot.Binding.Owner != "" && bot.Binding.Owner != req.Sender) ||
+			(bot == nil && botBindingsKnown(st)) {
+			return d, false
+		}
+	} else if !c.Anyone {
+		// A member request is valid only while the group stays open to anyone.
+		// The epoch compare above already drops requests queued before a toggle.
+		return d, false
+	} else {
+		d.actor = larkMember
 	}
 	if verifiedBotBinding(bot) == nil && !botBindingsKnown(st) {
 		return d, t.WaitForConvWorker // a group request waits for the connector to restore its binding
@@ -247,9 +273,11 @@ func (h *extHost) currentLarkReply(o *OutboxItem, binding extproto.ChannelBindin
 	if t.Source == "timer" && t.WatchOriginSource == "" {
 		return o.Kind == extproto.KindResult || o.Kind == extproto.KindProgress
 	}
-	if t.effectiveExtSource() != larkBotSource || t.LarkRequest == nil || t.LarkRequest.Sender != binding.Owner {
+	if t.effectiveExtSource() != larkBotSource || t.LarkRequest == nil || t.LarkRequest.Sender == "" {
 		return false
 	}
+	// Delivery rechecks the current binding, epoch and Anyone switch, so a
+	// reply queued by a group member is aborted the moment access is revoked.
 	_, allowed := sp.larkDeliveryLocked(t)
 	return allowed
 }
