@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,69 @@ func TestExtractDuomuFeedbackCapsFieldsAndNoBlock(t *testing.T) {
 	}
 	if clean, parsed, malformed := extractDuomuFeedback("普通回复，没有标记"); clean != "普通回复，没有标记" || parsed != nil || malformed != nil {
 		t.Fatal("plain replies must pass through untouched")
+	}
+}
+
+func TestExtractDuomuFeedbackStripsUnclosedAndOrphanMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		text          string
+		wantClean     string
+		wantMalformed int
+		wantParsed    int
+	}{
+		{
+			name:          "truncated start only",
+			text:          "公开回答\n" + duomuFeedbackMarkerStart + `{"title":"半截建议"`,
+			wantClean:     "公开回答",
+			wantMalformed: 1,
+		},
+		{
+			name:          "bare start marker",
+			text:          "answer " + duomuFeedbackMarkerStart,
+			wantClean:     "answer",
+			wantMalformed: 0,
+		},
+		{
+			name:          "orphan end marker",
+			text:          "answer " + duomuFeedbackMarkerEnd,
+			wantClean:     "answer",
+			wantMalformed: 0,
+		},
+		{
+			name:          "two unclosed starts",
+			text:          duomuFeedbackMarkerStart + "first" + duomuFeedbackMarkerStart + "second",
+			wantClean:     "",
+			wantMalformed: 2,
+		},
+		{
+			name: "valid block followed by truncated tail",
+			text: "ok\n" + duomuFeedbackMarkerStart + `{"title":"完整"}` + duomuFeedbackMarkerEnd +
+				"\n余文 " + duomuFeedbackMarkerStart + `{"title":"截断"`,
+			wantClean:     "ok\n\n余文",
+			wantMalformed: 1,
+			wantParsed:    1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clean, parsed, malformed := extractDuomuFeedback(tc.text)
+			if clean != tc.wantClean {
+				t.Errorf("clean = %q, want %q", clean, tc.wantClean)
+			}
+			if strings.Contains(clean, duomuFeedbackMarkerStart) || strings.Contains(clean, duomuFeedbackMarkerEnd) {
+				t.Errorf("markers leaked into clean reply: %q", clean)
+			}
+			if len(malformed) != tc.wantMalformed || len(parsed) != tc.wantParsed {
+				t.Errorf("malformed=%v parsed=%v, want %d malformed and %d parsed", malformed, parsed, tc.wantMalformed, tc.wantParsed)
+			}
+		})
+	}
+	// The mixed case also keeps its valid parsed block.
+	clean, parsed, malformed := extractDuomuFeedback(
+		"ok\n" + duomuFeedbackMarkerStart + `{"title":"完整"}` + duomuFeedbackMarkerEnd +
+			"\n余文 " + duomuFeedbackMarkerStart + `{"title":"截断"`)
+	if len(parsed) != 1 || parsed[0].Title != "完整" || len(malformed) != 1 {
+		t.Fatalf("mixed handling wrong: parsed=%+v malformed=%v clean=%q", parsed, malformed, clean)
 	}
 }
 
@@ -129,6 +193,71 @@ func TestLarkXOutboxKeepsFeedbackMarkers(t *testing.T) {
 	if !strings.Contains(o.Text, duomuFeedbackMarkerStart) {
 		t.Fatal("stripping is scoped to lark-bot and must not touch other extensions")
 	}
+}
+
+func TestLarkBotFeedbackDroppedAfterAnyoneRevoked(t *testing.T) {
+	f := newBotTestFixture(t)
+	f.openGroup(t)
+	cid := convID(larkBotID, botGroup)
+	if code := setBotConv(t, f.sp, cid, `"anyone":true`); code != http.StatusOK {
+		t.Fatalf("enable anyone = %d", code)
+	}
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "ask",
+		Sender: "ou_member", SenderName: "小王", Text: "hello", Addressed: true})
+	tg := f.sp.st.Triggers[0]
+	payload := duomuFeedbackMarkerStart + `{"title":"撤权后建议","proposer":"小王"}` + duomuFeedbackMarkerEnd
+	reply := "答复正文\n" + payload
+
+	// Positive control while the group stays open: both the group reply and
+	// the chat:main feedback event are allowed.
+	o, err := f.h.sendOut(tg.Thread, reply, extproto.KindAnswer, runInfo{}, tg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "open-group send", func() bool {
+		return f.h.store.out(o.Ref) != nil && f.h.store.out(o.Ref).State == extproto.DeliverySent
+	})
+	if !containsFeedbackTrigger(f.sp, "撤权后建议") {
+		t.Fatal("feedback was not forwarded while the group was open")
+	}
+
+	// A second member request, then revocation before its reply is enqueued.
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "ask2",
+		Sender: "ou_member", SenderName: "小王", Text: "again", Addressed: true})
+	tg2 := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
+	if code := setBotConv(t, f.sp, cid, `"anyone":false`); code != http.StatusOK {
+		t.Fatalf("disable anyone = %d", code)
+	}
+	before := len(f.sp.st.Triggers)
+	o2, err := f.h.sendOut(tg2.Thread, reply, extproto.KindAnswer, runInfo{}, tg2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsFeedbackTrigger(f.sp, "撤权后建议") && len(f.sp.st.Triggers) > before {
+		t.Fatal("a revoked member request still produced a chat:main feedback event")
+	}
+	if len(f.sp.st.Triggers) != before {
+		t.Fatalf("revocation must not add any trigger: got %d new", len(f.sp.st.Triggers)-before)
+	}
+	waitFor(t, "revoked send fails", func() bool {
+		return f.h.store.out(o2.Ref) != nil && f.h.store.out(o2.Ref).State == extproto.DeliveryFailed
+	})
+	if got := f.h.store.out(o2.Ref); got == nil || got.State != extproto.DeliveryFailed {
+		t.Fatalf("revoked group reply should be refused, got %+v", got)
+	}
+	// The stripped text itself still never carries markers into storage.
+	if strings.Contains(o2.Text, duomuFeedbackMarkerStart) {
+		t.Fatal("markers must still be stripped from the stored reply")
+	}
+}
+
+func containsFeedbackTrigger(sp *Super, title string) bool {
+	for _, tg := range sp.st.Triggers {
+		if tg.Source == extFeedbackSource && tg.Thread == mainThread && strings.Contains(tg.Text, title) {
+			return true
+		}
+	}
+	return false
 }
 
 func mustConv(t *testing.T, h *extHost, id string) InboxConv {
