@@ -47,13 +47,20 @@ type Super struct {
 	receiptReconcileAfter string
 	receiptEventMarks     map[string]promptEventCursor
 	brokenLogBaselines    map[string]bool
-	receiptReconciling    bool
+
+	baselineMu              sync.Mutex
+	baselineInFlight        map[string]bool
+	baselineWarnAt          map[string]time.Time
+	deliveryBaselineTimeout time.Duration // optional test override; zero uses the default
+	deliveryPromptTimeout   time.Duration // optional test override; zero uses the default
+
+	receiptReconciling        bool
 	unknownReceiptReconciling bool
-	lateReceipts          []*Trigger
-	routerSendFails       routerSendFailBook
-	leaders               leaderBook
-	semanticSem           chan struct{}
-	semanticWg            sync.WaitGroup
+	lateReceipts              []*Trigger
+	routerSendFails           routerSendFailBook
+	leaders                   leaderBook
+	semanticSem               chan struct{}
+	semanticWg                sync.WaitGroup
 
 	searchBackfillFirstDone chan struct{}                // first attempt finished; retries may still be running
 	searchBackfillRetryBase time.Duration                // test override; zero uses the production default

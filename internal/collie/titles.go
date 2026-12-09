@@ -328,61 +328,6 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 	return out
 }
 
-// sessionLogs remembers where each session's log is, so the titles refresh
-// doesn't search for it again every few seconds.
-var sessionLogs sync.Map
-
-// sessionLog is where a session's log is ("" when it can't be found).
-func (s *Server) sessionLog(kind, root, session string) string {
-	key := kind + "\x00" + root + "\x00" + session
-	known, _ := sessionLogs.Load(key)
-	path, _ := known.(string)
-	if compressedCodex(path, kind) {
-		path = codexRollout(strings.TrimSuffix(path, codexZstSuffix))
-	}
-	if !isFile(path) {
-		switch kind {
-		case "claude":
-			path = claudeSessionLog(root, session)
-		case "codex":
-			path = codexSessionLog(root, session)
-		case "agy":
-			path = s.agyLog(session)
-		}
-		if path == "" {
-			return ""
-		}
-		sessionLogs.Store(key, path)
-	}
-	return path
-}
-
-func claudeSessionLog(root, session string) string {
-	if session != "" && !strings.ContainsAny(session, "/*?[") {
-		if paths, _ := filepath.Glob(filepath.Join(root, "projects", "*", session+".jsonl")); len(paths) > 0 {
-			return paths[0]
-		}
-	}
-	return ""
-}
-
-func codexSessionLog(root, session string) string {
-	if session == "" || strings.ContainsAny(session, "/*?[") {
-		return ""
-	}
-	for _, ext := range []string{".jsonl", ".jsonl" + codexZstSuffix} {
-		for _, dir := range []string{filepath.Join(root, "sessions", "*", "*", "*"), filepath.Join(root, "archived_sessions")} {
-			pattern := filepath.Join(dir, "rollout-*-"+session+ext)
-			if paths, _ := filepath.Glob(pattern); len(paths) > 0 {
-				if path := codexRollout(strings.TrimSuffix(paths[len(paths)-1], codexZstSuffix)); path != "" {
-					return path
-				}
-			}
-		}
-	}
-	return ""
-}
-
 func (s *Server) sessionUsage(kind, session string) *ctxUsage {
 	_, u := s.paneContext(context.Background(), kind, session, "", "", 0)
 	if u.Used == 0 && u.Model == "" && u.Effort == "" {

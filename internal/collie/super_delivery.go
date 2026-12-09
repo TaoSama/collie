@@ -422,16 +422,18 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	}
 	var evidence deliveryReceipt
 	var err error
+	promptCtx, cancelPrompt := sp.deliveryPromptContext(ctx)
+	defer cancelPrompt()
 	switch {
 	case rejectedRetry:
 		evidence.Baseline = baseline
-		err = h.promptWithLog(ctx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
+		err = h.promptWithLog(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
 	case tracked, workerRetry:
-		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
+		err = h.prompt(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence)
 	case !private:
-		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", nil)
+		err = h.prompt(promptCtx, pane, text, "#"+list[0].ID+" · ", nil)
 	default:
-		err = h.Prompt(ctx, pane, text)
+		err = h.Prompt(promptCtx, pane, text)
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
