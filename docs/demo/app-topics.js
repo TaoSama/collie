@@ -5,6 +5,8 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get taskGoals() { return taskGoals; },
+    get taskTopics() { return taskTopics; },
+    get selectTopicFilter() { return setFilter; },
     get paintTopics() { return paintTopics; },
     get goalsChanged() { return goalsChanged; },
     get topicFilter() { return filter; },
@@ -104,6 +106,17 @@ collieApp.register(function* (shared) {
     refreshTopics();
     return { count: okr.loaded && !okr.error ? okr.open : null, html: T.goalsHTML(okr, topics, esc) };
   }
+  // The 话题 tab's count and content (returns null if topics_goals is explicitly off).
+  function taskTopics() {
+    if (shared.sup?.topics_goals === false) return null;
+    ensureReady();
+    refreshTopics();
+    const activeFilter = filter && topics.has(filter) ? filter : "";
+    return {
+      count: topics.size,
+      html: T.topicsTabHTML(topics, { filter: activeFilter, formatTime: shared.sepTime }, esc),
+    };
+  }
 
   // ───────── the chat: a run of one topic's messages, washed in its color
   const entryOf = (el) => el.dataset.id || el.querySelector(".msg[data-id]")?.dataset.id || "";
@@ -114,6 +127,7 @@ collieApp.register(function* (shared) {
     refreshTopics();
     if (filter && !topics.has(filter)) filter = "";
     renderBar();
+    if (shared.taskPanel && !shared.taskPanel.hidden && typeof shared.renderTaskPanel === "function") shared.renderTaskPanel();
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     if (typeof shared.renderTopicReader === "function") shared.renderTopicReader();
     const box = $("#super-thread");
@@ -345,6 +359,7 @@ collieApp.register(function* (shared) {
     shared.readPlacement = (shared.readPlacement || 0) + 1;
     const prev = filter; filter = name;
     renderBar({ reveal: !!filter && filter !== prev, prevFilter: prev, skipFocus: !!pendId });
+    if (shared.taskPanel && !shared.taskPanel.hidden && typeof shared.renderTaskPanel === "function") shared.renderTaskPanel();
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     if (filter !== prev && typeof shared.renderSuper === "function") shared.renderSuper({ force: true, scrollBottom: !pendId });
     applyFilter();
@@ -386,6 +401,7 @@ collieApp.register(function* (shared) {
     filter = "";
     barOpen = false;
     renderBar({ prevFilter: prev, skipFocus: true });
+    if (shared.taskPanel && !shared.taskPanel.hidden && typeof shared.renderTaskPanel === "function") shared.renderTaskPanel();
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     applyFilter();
     if (render && typeof shared.renderSuper === "function") shared.renderSuper({ force: true, preserve: !scrollBottom, scrollBottom });
