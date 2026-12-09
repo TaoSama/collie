@@ -13,8 +13,11 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 const pureCtx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "topics.js"]) vm.runInNewContext(readWeb(file), pureCtx);
 const T = pureCtx.window.collieTopics;
+// With collieTime present, buildTopics' worker busy/busy_since branch becomes active.
+const timedCtx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
+for (const file of ["icons.js", "time.js", "topics.js"]) vm.runInNewContext(readWeb(file), timedCtx);
 
-function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 800, boxHeight = 900, withReplyThread = false } = {}) {
+function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 800, boxHeight = 900, withReplyThread = false, withTime = false, liveWorkerStatus = null } = {}) {
   const stats = { washCreated: 0, washRemoved: 0, washStyleSet: 0 };
   const listeners = new Map(), roInstances = [], moInstances = [], mqListeners = [];
   let openDialog = null, narrowReader = false;
@@ -171,10 +174,20 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     },
     drawn: null, api: async () => ({ files: [], entries: [] }), renderTaskPanel() {}, markProgrammaticScroll() {},
   };
+  if (withTime) {
+    // Mirrors the production state-only channel: workerStatus reads live pane
+    // state while supFreshness and the super payload never change.
+    shared.supFreshness = 1;
+    shared.state = { agents: [] };
+    shared.sup.workers = [
+      { name: "w1", pane_id: "p1", topic: "话题甲", status: "done", ended: false, busy_since: "2026-12-09T08:00:00Z" },
+    ];
+    shared.workerStatus = (w) => (liveWorkerStatus?.has(w.name) ? liveWorkerStatus.get(w.name) : w.status);
+  }
 
   const modules = [];
   const win = {
-    collieTopics: T, collieIcons: pureCtx.window.collieIcons,
+    collieTopics: withTime ? timedCtx.window.collieTopics : T, collieIcons: pureCtx.window.collieIcons,
     collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
     collieApp: { register: (fn) => { modules.push(fn); } },
     ResizeObserver: FakeResizeObserver, MutationObserver: FakeMutationObserver, document: doc,
@@ -192,6 +205,7 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {}, setTimeout, clearTimeout, AbortSignal,
   };
   win.window = win;
+  if (withTime) win.collieTime = timedCtx.window.collieTime;
 
   if (withReplyThread) vm.runInNewContext(readWeb("app-reply-thread.js"), win);
   else shared.lendRunPane = () => ({ yieldRun() {} });
@@ -495,4 +509,27 @@ test("one paint cycle reuses the built topics map until state inputs actually ch
   f.shared.sup.entries.push({ id: "e-fresh", role: "collie", text: "新进展", topic: "登录改版", at: "2026-12-09T02:00:00Z" });
   f.shared.paintTopics();
   assert.notEqual(f.shared.topicRuntime.topics, first);
+});
+
+test("state-only worker working -> done refreshes topic busy state without a new super snapshot", () => {
+  const live = new Map([["w1", "working"]]);
+  const f = topicsRuntimeFixture({ withTime: true, liveWorkerStatus: live });
+  const freshnessBefore = f.shared.supFreshness;
+  f.shared.paintTopics();
+  const first = f.shared.topicRuntime.topics.get("话题甲");
+  assert.equal(first.hasBusyWorker, true);
+  assert.equal(first.busy_since, "2026-12-09T08:00:00Z");
+
+  // The live pane flips to done while supFreshness, workers, entries and pending stay identical.
+  live.set("w1", "done");
+  f.shared.paintTopics();
+  assert.equal(f.shared.supFreshness, freshnessBefore, "no super snapshot arrived");
+  const updated = f.shared.topicRuntime.topics.get("话题甲");
+  assert.notEqual(updated, first, "the live workerStatus channel must invalidate the memo");
+  assert.equal(updated.hasBusyWorker, false);
+  assert.equal(updated.busy_since, "");
+
+  // Unchanged inputs still reuse the rebuilt map.
+  f.shared.paintTopics();
+  assert.equal(f.shared.topicRuntime.topics.get("话题甲"), updated);
 });
