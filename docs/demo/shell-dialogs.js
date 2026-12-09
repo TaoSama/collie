@@ -47,7 +47,7 @@
         </div>
       </search>`);
   if (collieView) collieView.insertAdjacentHTML("beforeend", `      <form class="composer" id="super-composer">
-        <button type="button" class="super-jump" id="super-jump" data-i18n-title="collie.jumpLatest" data-i18n-aria="collie.jumpLatest" title="跳到最新消息" aria-label="跳到最新消息" hidden><span id="super-unread-count" aria-hidden="true" hidden></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg></button>
+        <button type="button" class="super-jump" id="super-jump" data-i18n-title="collie.jumpLatest" data-i18n-aria="collie.jumpLatest" title="跳到最新消息" aria-label="跳到最新消息" hidden><span id="super-unread-count" aria-hidden="true" hidden></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg><span id="super-jump-label" aria-hidden="true" hidden></span></button>
         <div class="pending-wrap" id="pending-wrap" hidden>
           <div class="pending-list" id="pending-list" hidden></div>
           <div class="pending-bar" id="pending-bar"></div>

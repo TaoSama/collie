@@ -326,6 +326,7 @@ collieApp.register(function* (shared) {
         sc.scrollTop = target;
       }
     }
+    if (current()) shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
     (0, shared.captureViewScroll)("collie", null, shared.navCur);
     (0, shared.updateSuperJump)();
     shared.flashEntry = { id, until: Date.now() + 1550 };

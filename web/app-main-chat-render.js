@@ -191,6 +191,30 @@ collieApp.register(function* (shared) {
     }
   });
   syncCrewStripVisibility();
+  function tailCollieId(entries) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.role === "collie" && !e.removed && e.id) return e.id;
+    }
+    return "";
+  }
+  // A freshly arrived reply taller than the viewport stops at its start instead
+  // of snapping to its end, so the reader does not lose the opening lines.
+  function revealNewCollieTop(sc, box, newTailId) {
+    if (!newTailId || !sc?.clientHeight || document.hidden) return false;
+    const el = box.querySelector(`.msg[data-id="${CSS.escape(newTailId)}"]`);
+    if (!el) return false;
+    const sr = sc.getBoundingClientRect(), er = el.getBoundingClientRect();
+    const topPad = 20;
+    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    const wantTop = Math.max(0, Math.min(maxTop, Math.round(sc.scrollTop + (er.top - sr.top) - topPad)));
+    const overflows = er.height > 0 &&
+      (er.height > sc.clientHeight - topPad - 16 || maxTop - wantTop > 24);
+    if (!overflows || maxTop <= wantTop + 16) return false;
+    (0, shared.markProgrammaticScroll)(380);
+    sc.scrollTop = wantTop;
+    return true;
+  }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) {
       if (shared.taskPanel && !shared.taskPanel.hidden) (0, shared.renderTaskPanel)();
@@ -204,10 +228,18 @@ collieApp.register(function* (shared) {
     const scroller = box.parentElement;
     const holdRestore = !forceBottom && (restore || (shared.activeCollieRestore && performance.now() < shared.activeCollieRestore.until ? shared.activeCollieRestore : null));
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    const unread = shared.superRead.unread;
+    const allEntries = (0, shared.chatEntries)();
+    const water = shared.superRead.waterline(allEntries);
+    const unread = water.unread;
     const atBottom = forceBottom || (holdRestore ? !!holdRestore.atBottom :
       !opts?.preserve && !shared.readingHistory && !shared.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX);
     const jumping = shared.flashEntry.until > Date.now();
+    // A freshly arrived reply taller than the viewport reveals its start even
+    // while the reader is following the bottom; explicit latest-jumps carry no
+    // new tail id, so they keep the normal bottom snap.
+    const revealTailId = atBottom && !jumping
+      && tailCollieId(allEntries) !== tailCollieId(shared.drawn.allEntries)
+      ? tailCollieId(allEntries) : "";
     const prevScTop = scroller.getBoundingClientRect().top;
     const rawPin = shared.jumpPinned && shared.jumpPinId && scroller.clientHeight > 0 ? (0, shared.$)("#super-thread")?.querySelector((0, shared.chatEntrySelector)(shared.jumpPinId)) : null;
     const pinEl = rawPin && !rawPin.classList?.contains("pt-hide") ? rawPin : null;
@@ -282,7 +314,6 @@ collieApp.register(function* (shared) {
     let html = "", prevRole = "", recoveryShown = false;
     const read = shared.superRead.read;
     let unreadDivider = false;
-    const allEntries = (0, shared.chatEntries)();
     const emptyChat = !allEntries.length;
     if (emptyChat) {
       const i1 = globalThis.CollieI18n?.t("chat.idea1Prompt") ?? "看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。";
@@ -365,7 +396,7 @@ collieApp.register(function* (shared) {
         }
         if (at) lastAt = at;
         if (!unreadDivider && talk && e.id && unread &&
-            collieChatUnread.atOrAfter(e.id, read.first_unread)) {
+            collieChatUnread.atOrAfter(e.id, water.firstUnread)) {
           unreadDivider = true;
           html += `<div class="super-unread-separator" id="super-unread-separator">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.unreadSep") ?? "未读消息")} <b>${unread}</b></div>`;
         }
@@ -482,19 +513,24 @@ collieApp.register(function* (shared) {
     }
     if (!emptyChat && ((atBottom && !jumping) || forceBottom)) {
       shared.activeCollieRestore = null;
-      (0, shared.markProgrammaticScroll)();
-      scroller.scrollTop = scroller.scrollHeight;
-      const set = scroller.scrollTop;
-      if (typeof requestAnimationFrame === "function") {
-        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
-        shared.superScrollRAF = requestAnimationFrame(() => {
-          if (scroller.scrollTop === set) {
-            (0, shared.markProgrammaticScroll)();
-            scroller.scrollTop = scroller.scrollHeight;
-          }
-          (0, shared.captureViewScroll)("collie", null, shared.navCur);
-          (0, shared.updateSuperJump)();
-        });
+      if (revealTailId && revealNewCollieTop(scroller, box, revealTailId)) {
+        (0, shared.captureViewScroll)("collie", null, shared.navCur);
+        (0, shared.updateSuperJump)();
+      } else {
+        (0, shared.markProgrammaticScroll)();
+        scroller.scrollTop = scroller.scrollHeight;
+        const set = scroller.scrollTop;
+        if (typeof requestAnimationFrame === "function") {
+          if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
+          shared.superScrollRAF = requestAnimationFrame(() => {
+            if (scroller.scrollTop === set) {
+              (0, shared.markProgrammaticScroll)();
+              scroller.scrollTop = scroller.scrollHeight;
+            }
+            (0, shared.captureViewScroll)("collie", null, shared.navCur);
+            (0, shared.updateSuperJump)();
+          });
+        }
       }
     } else {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
@@ -526,7 +562,11 @@ collieApp.register(function* (shared) {
       if (!shared.superJumping && shared.readingHistory && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40) (0, shared.loadNewer)();
       if (now >= userScrollUntil) return;
       if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) (0, shared.prefetchOlder)();
-      (0, shared.markSuperRead)();
+      if (shared.superRead.skippedUnread) {
+        if ((0, shared.reachedSkippedAnchor)(sc)) shared.superRead.clearSkipped();
+        return;
+      }
+      (0, shared.advanceReadByScroll)(sc);
     }, { passive: true });
     sc?.addEventListener("wheel", manualScroll, { passive: true });
     sc?.addEventListener("touchmove", manualScroll, { passive: true });
@@ -551,8 +591,12 @@ collieApp.register(function* (shared) {
       const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
       shared.superJumping = { stage, pointsUp: (0, shared.superJumpPointsUp)(sc, stage) };
       try {
-        if (stage === "unread") {
-          const id = shared.superRead.read.first_unread;
+        if (stage === "unread-return" || stage === "unread") {
+          const held = shared.superRead.skippedUnread;
+          const id = stage === "unread-return"
+            ? (held?.unreadFirstId || shared.superRead.read.first_unread)
+            : shared.superRead.read.first_unread;
+          if (stage === "unread-return") shared.superRead.clearSkipped();
           await (0, shared.loadSuperReadAnchor)(id, current);
           const divider = (0, shared.$)("#super-unread-separator");
           if (divider && current() && (!shared.olderFailedBefore || (0, shared.superMessage)(id))) {
@@ -562,9 +606,13 @@ collieApp.register(function* (shared) {
             await (0, shared.scrollToAsync)(sc, top, smooth ? "smooth" : "auto");
             const latestDivider = (0, shared.$)("#super-unread-separator");
             if (current() && latestDivider) (0, shared.replayClass)(latestDivider, "pulse");
+            if (current()) shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
           }
         } else if (stage === "return") {
           await (0, shared.returnToSuperRead)(sc, backTop, current, smooth);
+          if (current() && !(0, shared.superAtBottom)(sc)) {
+            shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
+          }
         } else {
           if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
           if (shared.readingHistory) (0, shared.renderSuper)({ scrollBottom: true });
@@ -578,7 +626,9 @@ collieApp.register(function* (shared) {
           }
         }
         if (current()) {
-          if (stage !== "return") (0, shared.markSuperRead)();
+          // An unread jump that clamps to the end lands on the latest row, so
+          // it can mark everything read; an unread-return jump heads back up.
+          if (stage === "bottom" || stage === "unread") (0, shared.markSuperRead)();
           (0, shared.captureViewScroll)("collie", null, shared.navCur);
         }
       } finally {

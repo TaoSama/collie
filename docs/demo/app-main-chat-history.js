@@ -35,6 +35,8 @@ collieApp.register(function* (shared) {
     get updateSuperJump() { return updateSuperJump; },
     get superAtBottom() { return superAtBottom; },
     get markSuperRead() { return markSuperRead; },
+    get advanceReadByScroll() { return advanceReadByScroll; },
+    get reachedSkippedAnchor() { return reachedSkippedAnchor; },
     get saveSuperRead() { return saveSuperRead; },
     get superMessage() { return superMessage; },
     get loadSuperReadAnchor() { return loadSuperReadAnchor; },
@@ -271,12 +273,14 @@ collieApp.register(function* (shared) {
     }
   }
   function superJumpStage(sc, backTop) {
-    if (shared.superRead.stage() === "unread") return "unread";
+    const readStage = shared.superRead.stage();
+    if (readStage === "unread-return") return "unread-return";
+    if (readStage === "unread") return "unread";
     if (superAtBottom(sc) && (superJumpBack?.history || backTop !== null && backTop < sc.scrollTop - 4)) return "return";
     return "bottom";
   }
   function superJumpPointsUp(sc, stage) {
-    if (stage === "return") return true;
+    if (stage === "return" || stage === "unread-return") return true;
     if (stage !== "unread") return false;
     const divider = (0, shared.$)("#super-unread-separator");
     return !divider || divider.getBoundingClientRect().top < sc.getBoundingClientRect().top + 16;
@@ -288,18 +292,28 @@ collieApp.register(function* (shared) {
     const dist = (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight;
     const backTop = superJumpBackTop(sc);
     const stage = superJumping?.stage || superJumpStage(sc, backTop);
-    const unread = shared.superRead.unread;
-    const label = stage === "unread" ? (globalThis.CollieI18n?.t("collie.jumpUnread") ?? "跳到未读起点") : stage === "return" ? (globalThis.CollieI18n?.t("collie.jumpReturn") ?? "返回上次阅读位置") : (globalThis.CollieI18n?.t("collie.jumpLatest") ?? "跳到最新消息");
+    const unread = shared.superRead.waterline((0, shared.chatEntries)()).unread;
+    const capped = unread > 99 ? "99+" : String(unread);
+    const label = stage === "unread-return"
+      ? (globalThis.CollieI18n?.t("collie.jumpUnreadReturn", { n: capped }) ?? `回到未读（${capped} 条）`)
+      : stage === "unread" ? (globalThis.CollieI18n?.t("collie.jumpUnread") ?? "跳到未读起点")
+        : stage === "return" ? (globalThis.CollieI18n?.t("collie.jumpReturn") ?? "返回上次阅读位置")
+          : (globalThis.CollieI18n?.t("collie.jumpLatest") ?? "跳到最新消息");
     btn.dataset.stage = stage;
     btn.classList.toggle("points-up", superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
     btn.title = label;
     btn.setAttribute("aria-label", unread ? (globalThis.CollieI18n?.t("collie.jumpUnreadAria", { label, n: unread }) ?? `${label}，${unread} 条未读`) : label);
     const badge = (0, shared.$)("#super-unread-count");
-    badge.hidden = !unread;
-    badge.textContent = unread > 99 ? "99+" : String(unread);
+    badge.hidden = !unread || stage === "unread-return";
+    badge.textContent = capped;
+    const text = (0, shared.$)("#super-jump-label");
+    if (text) {
+      text.hidden = stage !== "unread-return";
+      if (!text.hidden) text.textContent = label;
+    }
     const linked = typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
     const show = shared.view === "collie" && !pendingOpen && !linked &&
-      (superJumping || unread > 0 || stage === "return" || shared.readingHistory || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
+      (superJumping || unread > 0 || stage === "return" || stage === "unread-return" || shared.readingHistory || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
     if (btn.hidden === !show) return;
     const hadFocus = !show && document.activeElement === btn;
     btn.hidden = !show;
@@ -316,6 +330,33 @@ collieApp.register(function* (shared) {
         !shared.sup.entries.some((entry) => entry.id === latest)) return;
     if (shared.superRead.seeLatest()) (0, shared.renderSuper)({ scrollBottom: true });
     saveSuperRead();
+  }
+  // Progressive read: rows scrolled past the top edge advance the single local
+  // cursor one entry at a time; reaching the bottom still marks everything read.
+  function advanceReadByScroll(sc = (0, shared.viewScroller)("collie")) {
+    if (shared.view !== "collie" || document.hidden || shared.readingHistory ||
+        shared.chatSelectionActive() || shared.entryScrolling || !sc?.clientHeight) return;
+    if (shared.superRead.skippedUnread) return;
+    if (superAtBottom(sc)) { markSuperRead(); return; }
+    const box = (0, shared.$)("#super-thread");
+    const cutoff = sc.getBoundingClientRect().top + 24;
+    let pick = null;
+    for (const row of box.querySelectorAll(".msg[data-id]")) {
+      if (row.getBoundingClientRect().bottom <= cutoff) pick = row;
+      else break;
+    }
+    if (pick && shared.superRead.advanceTo(pick.dataset.id)) saveSuperRead();
+  }
+  // The held "back to unread" anchor is considered reached once it enters the
+  // upper part of the viewport, so a manual scroll releases the held unread.
+  function reachedSkippedAnchor(sc = (0, shared.viewScroller)("collie")) {
+    const held = shared.superRead.skippedUnread;
+    if (!held || !sc?.clientHeight) return false;
+    const box = (0, shared.$)("#super-thread");
+    const el = box.querySelector(`.msg[data-id="${CSS.escape(held.unreadFirstId)}"]`)
+      || box.querySelector(".super-unread-separator");
+    if (!el) return false;
+    return el.getBoundingClientRect().top - sc.getBoundingClientRect().top >= -48;
   }
   async function saveSuperRead() {
     const id = shared.superRead.pending;
@@ -382,6 +423,7 @@ collieApp.register(function* (shared) {
     sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
     markSuperRead();
     updateSuperJump();
+    shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
   }
 
   function answersPending(message, id, options) {

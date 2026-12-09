@@ -86,7 +86,9 @@ function makeJumpEnv({ scTop = 68, clientHeight = 600, totalHeight = 3600, targe
     pendingOpen: false,
     quietChatReveal: "",
     superScrollRAF: 0,
-    superRead: { unread: 0 },
+    superRead: { unread: 0, waterline: () => ({ firstUnread: "", unread: 0 }) },
+    chatEntries: () => [],
+    drawn: { allEntries: [] },
     sup: { entries: [{ id: "e125" }], quiet_chat: false },
     runs: { folded: new Set(), member: new Map() },
     runOpen: null,
@@ -121,6 +123,7 @@ function makeJumpEnv({ scTop = 68, clientHeight = 600, totalHeight = 3600, targe
     cancelAnimationFrame() {},
     performance: { now: () => 1000 },
     collieApp: { register: (fn) => modules.push(fn) },
+    tailCollieId: () => "",
   };
   win.window = win;
 
@@ -150,7 +153,7 @@ function makeJumpEnv({ scTop = 68, clientHeight = 600, totalHeight = 3600, targe
       )}
       return { atBottom, jumping, liveAnchor };
     })
-  `, { Date, Math });
+  `, { Date, Math, tailCollieId: () => "" });
 
   return {
     shared, sc, targetEl, box,

@@ -24,6 +24,13 @@
 }
 .super-jump svg { width: 16px; height: 16px; stroke-width: calc(1.75 * var(--stroke)); }
 .super-jump.points-up > svg { transform: rotate(180deg); }
+#super-jump-label { display: none; font: var(--fw-medium) var(--fs-small)/1 var(--sans); white-space: nowrap; }
+.super-jump[data-stage="unread-return"] {
+  width: auto; padding: 0 14px; border-radius: 999px; gap: 7px;
+  color: var(--info);
+}
+.super-jump[data-stage="unread-return"] #super-jump-label { display: inline; }
+.super-jump[data-stage="unread-return"] #super-unread-count { display: none; }
 .super-jump:hover { background: var(--bg); border-color: var(--fg-4); color: var(--fg); }
 .super-jump:active { transform: translateX(-50%) scale(.94); }
 .super-jump:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 14%, transparent), var(--shadow-sm); }

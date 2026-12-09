@@ -77,7 +77,14 @@ collieApp.register(function* (shared) {
     const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), ...(crossCleared ? { _flashOnAck: true } : {}), body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
-      if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
+      const offBottom = !(0, shared.superAtBottom)(sc);
+      if (offBottom) (0, shared.rememberSuperJumpBack)(sc);
+      // Sending while unread rows stay above the fold: scroll down to confirm
+      // delivery but keep the waterline, with a jump back to the first unread.
+      if (offBottom && !shared.superRead.skippedUnread) {
+        const water = shared.superRead.waterline((0, shared.chatEntries)());
+        if (water.unread > 0) shared.superRead.holdSkipped(water.firstUnread, water.firstUnread);
+      }
       shared.jumpSeq++;
       shared.readPlacement++;
       shared.flashEntry = { id: "", until: 0 };

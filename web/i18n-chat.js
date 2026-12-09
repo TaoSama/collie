@@ -30,6 +30,7 @@
     "collie.menuAuto": ["自动化与设置", "Automation & settings"],
     "collie.jumpLatest": ["跳到最新消息", "Jump to latest"],
     "collie.jumpUnread": ["跳到未读起点", "Jump to first unread"],
+    "collie.jumpUnreadReturn": ["回到未读（{n} 条）", "Back to unread ({n})"],
     "collie.jumpReturn": ["返回上次阅读位置", "Return to previous position"],
     "collie.jumpUnreadAria": ["{label}，{n} 条未读", "{label}, {n} unread"],
     "collie.composerPlaceholder": ["告诉 Collie 你要做什么…", "Tell Collie what you want to do…"],

@@ -60,6 +60,7 @@ test("unread jump goes to the divider, then to latest and back after marking rea
     superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "e2", superJumpBack: null, superJumping: null,
     activeCollieRestore: null, viewScroller: () => sc, performance, cancelAnimationFrame() {}, addEventListener() {},
     updateSuperJump() {}, markProgrammaticScroll() {}, captureViewScroll() {}, replayClass() {},
+    chatEntries: () => [], collieAnchorGuard: { arm() {} },
     captureCollieAnchor: () => ({ anchorId: "e15", anchorOffset: 16 }),
     collieAnchorElement: () => true,
     collieAnchorTop: () => 436 + movedBy,
@@ -110,7 +111,9 @@ test("main chat rejects stale returns and keeps the arrow direction until the an
     $: (selector) => ({ "#super-jump": button, "#super-thread": { parentElement: sc },
       "#super-unread-count": badge, "#super-unread-separator": divider })[selector],
     view: "collie", pendingOpen: false, SUPER_JUMP_DIST: 160, document: {},
-    superRead: { stage: () => unreadCount ? "unread" : "bottom", get unread() { return unreadCount; } },
+    superRead: { stage: () => unreadCount ? "unread" : "bottom", get unread() { return unreadCount; },
+      waterline: () => ({ firstUnread: "", unread: unreadCount }) },
+    chatEntries: () => [],
     collieAnchorElement: () => anchor, collieAnchorTop: () => top,
     superJumpBack: { anchorId: "e15", scrollTop: 200 }, superJumping: null,
   });
@@ -216,7 +219,9 @@ async function checkHistoricalSend(re, expectedReply, highlighted = false) {
   const msg = { dataset: { id: "e8" }, getBoundingClientRect: () => ({ top: 280 - sc.scrollTop, bottom: 400 - sc.scrollTop }) };
   const ctx = context({
     $: () => ({ querySelectorAll: () => [msg], querySelector: (sel) => sel === ".super-unread-separator" ? null : msg }),
-    CSS: { escape: String }, view: "collie", viewScroller: () => sc, superRead: { unread: 0, stage: () => "bottom" },
+    CSS: { escape: String }, view: "collie", viewScroller: () => sc, superRead: { unread: 0, stage: () => "bottom", skippedUnread: null, waterline: () => ({ firstUnread: "", unread: 0 }) },
+    chatEntries: () => [{ id: "e8", text: "选择处理方式" }],
+    tailCollieId: () => "", drawn: { allEntries: [] },
     AT_BOTTOM_PX: 36, jumpSeq: 4, flashEntry: { id: "e8", until: highlighted ? Date.now() + 1550 : 0 },
     superJumpBack: null, activeCollieRestore: null, targetNow: () => ({}), modelNow: () => ({}), target: null,
     pendingSays: [], renderSide() {}, markSuperRead() {}, markProgrammaticScroll() {}, updateSuperJump() {},
