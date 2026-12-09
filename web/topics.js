@@ -90,10 +90,39 @@
 
   const CHAIN_MAX_HOPS = 12;
   const isTalk = (e) => e && (e.role === "user" || e.role === "collie");
+  const FILE_QUOTE_HEADER_RE = /^\[引用 \d+\] [^\r\n]+ · (?:第 \d+(?:–\d+)? 行|「[^\r\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\r\n]+ 读取）\r?\n/;
+  const CHAT_QUOTE_HEADER_RE = /^\[引用 \d+\] 聊天消息 ([a-zA-Z0-9_-]+) · [^\r\n]+ · [^\r\n]+\r?\n/;
+  const QUOTE_BODY_RE = /^(?:> [^\r\n]*(?:\r?\n|$))+/;
+  const QUOTE_NOTE_RE = /^意见：[^\r\n]*(?:\r?\n|$)/;
+
+  // Extract deduplicated chat entry IDs from leading quote blocks formatted by
+  // file-quotes.js (matching renderSent).
+  function chatQuoteEntryIDs(text) {
+    let rest = String(text || "");
+    if (!rest.startsWith("[引用 ")) return [];
+    const ids = [], seen = new Set();
+    while (rest) {
+      const chat = CHAT_QUOTE_HEADER_RE.exec(rest);
+      const h = chat || FILE_QUOTE_HEADER_RE.exec(rest);
+      if (!h) break;
+      const raw = QUOTE_BODY_RE.exec(rest.slice(h[0].length));
+      if (!raw) break;
+      if (chat && !seen.has(chat[1])) {
+        seen.add(chat[1]);
+        ids.push(chat[1]);
+      }
+      rest = rest.slice(h[0].length + raw[0].length);
+      const note = QUOTE_NOTE_RE.exec(rest);
+      if (note) rest = rest.slice(note[0].length);
+      rest = rest.replace(/^\r?\n/, "");
+    }
+    return ids;
+  }
 
   // Resolve each loaded entry's effective topic: explicit topic wins; an
-  // untagged talk entry inherits along unambiguous re.entry quote chains so
-  // option picks and quoted replies stay joined with their topic.
+  // untagged talk entry inherits along unambiguous re.entry quote chains or
+  // leading chat fragment quotes so option picks and quoted replies stay
+  // joined with their topic.
   function effectiveTopics(entries) {
     const list = entries || [];
     const byId = new Map(), eff = new Map();
@@ -103,18 +132,38 @@
       eff.set(e, e.topic || "");
     }
     const inheritUp = () => {
-      for (const e of list) {
-        if (!isTalk(e) || e.removed || eff.get(e)) continue;
-        const seen = new Set(e.id ? [e.id] : []);
-        let cur = e.re?.entry || "";
-        for (let hop = 0; hop < CHAIN_MAX_HOPS && cur && !seen.has(cur); hop++) {
-          seen.add(cur);
-          const p = byId.get(cur);
-          if (!p || p.removed) break;
-          const t = eff.get(p);
-          if (t) { eff.set(e, t); break; }
-          cur = p.re?.entry || "";
+      for (let pass = 0; pass < CHAIN_MAX_HOPS; pass++) {
+        let changed = false;
+        for (const e of list) {
+          if (!isTalk(e) || e.removed || eff.get(e)) continue;
+          const seen = new Set(e.id ? [e.id] : []);
+          let cur = e.re?.entry || "";
+          let resolved = "";
+          for (let hop = 0; hop < CHAIN_MAX_HOPS && cur && !seen.has(cur); hop++) {
+            seen.add(cur);
+            const p = byId.get(cur);
+            if (!p || p.removed) break;
+            const t = eff.get(p);
+            if (t) { resolved = t; break; }
+            cur = p.re?.entry || "";
+          }
+          if (!resolved && e.role === "user") {
+            const qIds = chatQuoteEntryIDs(e.text);
+            if (qIds.length) {
+              let found = "";
+              for (const qid of qIds) {
+                const p = byId.get(qid);
+                const t = p && !p.removed ? eff.get(p) : "";
+                if (!t) continue;
+                if (!found) found = t;
+                else if (found !== t) { found = ""; break; }
+              }
+              resolved = found;
+            }
+          }
+          if (resolved) { eff.set(e, resolved); changed = true; }
         }
+        if (!changed) break;
       }
     };
     inheritUp();
@@ -424,5 +473,5 @@
     return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;
   }
 
-  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, topicsTabHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
+  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, chatQuoteEntryIDs, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, topicsTabHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
 })();

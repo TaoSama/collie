@@ -311,7 +311,11 @@ collieApp.register(function* (shared) {
     const quoteBox = shared.fileQuotes.bindDraft(form, input, activeDraft, {
       narrowMQ: shared.narrowMQ,
       name: () => (0, shared.describeFeedback)((0, shared.feedbackContext)(form))?.name || (globalThis.CollieI18n?.t("pane.currentSession") ?? "当前会话"),
-      changed: shared.drawFeedback, save: saveAny, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
+      changed: () => {
+        (0, shared.drawFeedback)();
+        if (form.id === "super-composer") shared.syncComposerTopic?.(activeDraft());
+      },
+      save: saveAny, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
     });
     const pasteBox = globalThis.colliePasteCards?.bindDraft(form, input, selectDraft, {
       save,
@@ -325,6 +329,7 @@ collieApp.register(function* (shared) {
       const current = form._optDraft?.() || active;
       if (draft !== current) return false;
       quoteBox.draw(current);
+      if (form.id === "super-composer") shared.syncComposerTopic?.(current);
       if (focus) quoteBox.focus(focus);
       return true;
     };
@@ -333,6 +338,7 @@ collieApp.register(function* (shared) {
       if (!opt) return;
       fileBox?.draw();
       quoteBox.draw(opt);
+      if (form.id === "super-composer") shared.syncComposerTopic?.();
     };
     form._releaseOptFiles = (files) => {
       if (!fileBox || !Array.isArray(files)) return;

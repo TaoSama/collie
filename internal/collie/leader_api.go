@@ -101,7 +101,7 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 		}
 	}
 	now := time.Now()
-	mineTopic := sp.sayTopicLocked(topic, re)
+	mineTopic := sp.sayTopicLocked(topic, re, text)
 	mine := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: sp.sayQuoteLocked(re), ClientID: clientID, Topic: mineTopic}
 	card := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, At: now, Topic: mineTopic}
 	var err error

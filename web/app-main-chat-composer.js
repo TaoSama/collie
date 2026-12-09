@@ -59,10 +59,26 @@ collieApp.register(function* (shared) {
     const t = (0, shared.targetNow)(), p = shared.target || {};
     const { model, effort } = (0, shared.modelNow)(t);
     const asAnswer = !!(answer && re?.entry);
-    const entries = re?.entry && !re?.topic && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
-    const reEntry = re?.entry ? entries.find((x) => x.id === re.entry) : null;
-    const reTopic = re?.topic || (reEntry ? (reEntry.topic || globalThis.collieTopics?.effectiveTopics?.(entries).get(reEntry) || "") : "");
-    const topic = reTopic || explicitTopic || "";
+    const chatQuoteIds = !re?.topic ? (globalThis.collieTopics?.chatQuoteEntryIDs?.(text) || []) : [];
+    const needEntries = (re?.entry && !re?.topic) || chatQuoteIds.length > 0;
+    const entries = needEntries && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
+    const effTopics = entries.length ? globalThis.collieTopics?.effectiveTopics?.(entries) : null;
+    const entryTopic = (id) => {
+      if (!id) return "";
+      const hit = entries.find((x) => x.id === id);
+      return hit ? (hit.topic || effTopics?.get(hit) || "") : "";
+    };
+    const reTopic = re?.topic || (re?.entry ? entryTopic(re.entry) : "");
+    let quoteTopic = "";
+    if (!reTopic && chatQuoteIds.length) {
+      for (const qid of chatQuoteIds) {
+        const qt = entryTopic(qid);
+        if (!qt) continue;
+        if (!quoteTopic) quoteTopic = qt;
+        else if (quoteTopic !== qt) { quoteTopic = ""; break; }
+      }
+    }
+    const topic = reTopic || quoteTopic || explicitTopic || "";
     const body = { re: re?.entry || "",
       ...(topic ? { topic } : {}),
       ...(asAnswer ? { answer: true } : {}),

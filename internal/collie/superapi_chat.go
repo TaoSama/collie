@@ -165,7 +165,7 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 		sp.clearWebTypingClientLocked(tabID, now)
 	}
 	re := sp.sayQuoteLocked(reID)
-	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil, Topic: sp.sayTopicLocked(topic, reID)}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil, Topic: sp.sayTopicLocked(topic, reID, text)}
 	prompt := text
 	if re != nil { // which message they mean: Collie need not guess
 		said := "you said"

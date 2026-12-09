@@ -40,6 +40,13 @@ CREATE INDEX IF NOT EXISTS entries_reply_at ON entries(at)
     WHERE data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_re_entry ON entries(data->>'$.re.entry', n)
     WHERE data->>'$.re.entry' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_untagged_quote ON entries(n)
+    WHERE json_valid(data)
+      AND data->>'role' = 'user'
+      AND COALESCE(data->>'topic', '') = ''
+      AND COALESCE(json_extract(data, '$.removed'), 0) = 0
+      AND thread != 'workbench:asks'
+      AND substr(COALESCE(data->>'text', ''), 1, 4) = '[引用 ';
 CREATE INDEX IF NOT EXISTS entries_decision_done_at ON entries(unixepoch(data->>'$.ask.done.at'))
     WHERE unixepoch(data->>'$.ask.done.at') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_conv_n ON entries(n)

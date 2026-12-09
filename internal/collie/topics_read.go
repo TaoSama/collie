@@ -2,6 +2,7 @@ package collie
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 )
 
@@ -208,6 +209,30 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry, 
 		}
 		frontier = next
 	}
+	type untaggedChatQuote struct {
+		entry *Entry
+		ids   []string
+	}
+	var dbChatQuotes []untaggedChatQuote
+	if sp.db != nil {
+		_ = loadRows(sp.db, `SELECT data FROM entries
+			WHERE json_valid(data)
+			  AND data->>'role' = 'user'
+			  AND COALESCE(data->>'topic', '') = ''
+			  AND COALESCE(json_extract(data, '$.removed'), 0) = 0
+			  AND thread != 'workbench:asks'
+			  AND substr(COALESCE(data->>'text', ''), 1, 4) = '[引用 '
+			ORDER BY n DESC LIMIT ?`, func(e *Entry) {
+			e = resolve(e)
+			if !isTopicTalkEntry(e) || e.Topic != "" {
+				return
+			}
+			if qIDs := chatQuoteEntryIDs(e.Text); len(qIDs) > 0 {
+				cache[e.ID] = e
+				dbChatQuotes = append(dbChatQuotes, untaggedChatQuote{entry: e, ids: qIDs})
+			}
+		}, topicReadLimit*2)
+	}
 	childFrontier := make([]string, 0, len(byID))
 	for id := range byID {
 		childFrontier = append(childFrontier, id)
@@ -219,10 +244,12 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry, 
 		}
 		var next []string
 		for _, m := range mem {
-			if byID[m.ID] != nil || !isTopicTalkEntry(m) || m.Topic != "" || m.Re == nil || !parentSet[m.Re.Entry] {
+			if byID[m.ID] != nil || !isTopicTalkEntry(m) || m.Topic != "" {
 				continue
 			}
-			if !canAdopt(m) {
+			matchesParent := (m.Re != nil && parentSet[m.Re.Entry]) ||
+				(m.Role == "user" && slices.ContainsFunc(chatQuoteEntryIDs(m.Text), func(id string) bool { return parentSet[id] }))
+			if !matchesParent || !canAdopt(m) {
 				continue
 			}
 			byID[m.ID] = m
@@ -230,6 +257,23 @@ func expandTopicQuoteChain(sp *Super, name string, byID, mem map[string]*Entry, 
 			extra++
 			if extra >= topicReadLimit {
 				break
+			}
+		}
+		if extra < topicReadLimit {
+			for _, cq := range dbChatQuotes {
+				e := cq.entry
+				if byID[e.ID] != nil || !slices.ContainsFunc(cq.ids, func(id string) bool { return parentSet[id] }) {
+					continue
+				}
+				if !canAdopt(e) {
+					continue
+				}
+				byID[e.ID] = e
+				next = append(next, e.ID)
+				extra++
+				if extra >= topicReadLimit {
+					break
+				}
 			}
 		}
 		if extra < topicReadLimit {

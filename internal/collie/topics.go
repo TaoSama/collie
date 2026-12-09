@@ -77,13 +77,37 @@ func (sp *Super) replyTopicLocked(topic, reID string) string {
 	return sp.topicOfLocked(reID)
 }
 
-// sayTopicLocked is the topic of the human's message: the quoted message's
-// topic wins over an explicit topic so cross-topic quotes stay on their chain.
-func (sp *Super) sayTopicLocked(topic, reID string) string {
+// sayTopicLocked is the topic of the human's message: an explicit whole-message
+// quote's topic wins first, else an unambiguous topic from leading chat fragment
+// quotes in text, else an explicit topic.
+func (sp *Super) sayTopicLocked(topic, reID, text string) string {
 	if reTopic := sp.topicOfLocked(reID); reTopic != "" {
 		return reTopic
 	}
+	if qTopic := sp.chatQuotesTopicLocked(text); qTopic != "" {
+		return qTopic
+	}
 	return cleanTopic(topic)
+}
+
+func (sp *Super) chatQuotesTopicLocked(text string) string {
+	ids := chatQuoteEntryIDs(text)
+	if len(ids) == 0 {
+		return ""
+	}
+	found := ""
+	for _, id := range ids {
+		t := sp.topicOfLocked(id)
+		if t == "" {
+			continue
+		}
+		if found == "" {
+			found = t
+		} else if found != t {
+			return ""
+		}
+	}
+	return found
 }
 
 // recentTopicsLocked lists the topics used since `since`, newest first.

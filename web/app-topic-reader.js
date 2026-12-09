@@ -24,21 +24,38 @@ collieApp.register(function* (shared) {
   let readerIdx = -1, readerShut = -1, readerTimer = 0, readerBackFocus = null;
 
   // ───────── Plan A composer destination preview (#super-topic-draft + #re-draft-topic)
+  function chatQuotesTopic(quotes, r) {
+    let found = "";
+    for (const q of quotes || []) {
+      if (q?.kind !== "chat" || !q.entry) continue;
+      const t = q.topic || r.effectiveTopicForEntry(q.entry).topic || "";
+      if (!t) continue;
+      if (!found) found = t;
+      else if (found !== t) return "";
+    }
+    return found;
+  }
   function mainSendTarget(draft) {
     const r = rt(), filter = shared.topicFilter || "";
+    const form = $("#super-composer");
     const opt = typeof shared.optWrite !== "undefined" && shared.optWrite?.scope === "main" ? shared.optWrite : null;
     if (opt) {
-      const optTopic = opt.topic || r.effectiveTopicForEntry(opt.entry).topic || "";
-      return { topic: optTopic, source: "opt", crossFilter: !!filter && optTopic !== filter, reply: null, reTopic: "" };
+      const optQuotes = form?._optDraft?.()?.quotes || [];
+      const optTopic = opt.topic || r.effectiveTopicForEntry(opt.entry).topic || chatQuotesTopic(optQuotes, r) || "";
+      return { topic: optTopic, source: "opt", crossFilter: !!filter && optTopic !== filter, reply: null, reTopic: "", hasQuotes: optQuotes.length > 0 };
     }
-    const form = $("#super-composer");
-    const reply = draft !== undefined
-      ? draft?.reply || null
-      : (typeof shared.superDraft === "function" && form?._selectDraft ? shared.superDraft()?.reply : null);
+    const curDraft = draft !== undefined
+      ? draft
+      : (typeof shared.superDraft === "function" && form?._selectDraft ? shared.superDraft() : null);
+    const reply = curDraft?.reply || null;
+    const quotes = curDraft?.quotes || [];
+    const hasQuotes = quotes.length > 0;
     const reTopic = reply ? (reply.topic || r.effectiveTopicForEntry(reply.entry).topic || "") : "";
-    if (reTopic) return { topic: reTopic, source: "quote", crossFilter: !!filter && reTopic !== filter, reply, reTopic };
-    if (filter) return { topic: filter, source: "filter", crossFilter: false, reply, reTopic: "" };
-    return { topic: "", source: "none", crossFilter: false, reply, reTopic: "" };
+    if (reTopic) return { topic: reTopic, source: "quote", crossFilter: !!filter && reTopic !== filter, reply, reTopic, hasQuotes };
+    const qTopic = chatQuotesTopic(quotes, r);
+    if (qTopic) return { topic: qTopic, source: "quote", crossFilter: !!filter && qTopic !== filter, reply, reTopic: "", hasQuotes };
+    if (filter) return { topic: filter, source: "filter", crossFilter: false, reply, reTopic: "", hasQuotes };
+    return { topic: "", source: "none", crossFilter: false, reply, reTopic: "", hasQuotes };
   }
   function syncComposerTopic(draft) {
     const r = rt();
@@ -77,7 +94,7 @@ collieApp.register(function* (shared) {
         strip.innerHTML = "";
       }
     }
-    if (input && dest.source !== "opt") {
+    if (input && dest.source !== "opt" && !dest.hasQuotes) {
       input.placeholder = destT
         ? (quoteOverrides
           ? r.tx("topic.placeholderQuote", "随引用发到「{name}」…", { name: destT.name })

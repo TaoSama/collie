@@ -1,6 +1,57 @@
 package collie
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+var (
+	chatQuoteHeaderRe = regexp.MustCompile("^\\[引用 \\d+\\] 聊天消息 ([a-zA-Z0-9_-]+) · [^\\r\\n]+ · [^\\r\\n]+\\r?\\n")
+	fileQuoteHeaderRe = regexp.MustCompile("^\\[引用 \\d+\\] [^\\r\\n]+ · (?:第 \\d+(?:–\\d+)? 行|「[^\\r\\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\\r\\n]+ 读取）\\r?\\n")
+	quoteBlockBodyRe  = regexp.MustCompile("^(?:> [^\\r\\n]*(?:\\r?\\n|$))+")
+	quoteBlockNoteRe  = regexp.MustCompile("^意见：[^\\r\\n]*(?:\\r?\\n|$)")
+)
+
+// chatQuoteEntryIDs extracts deduplicated chat message entry IDs from leading
+// quote blocks formatted by web/file-quotes.js (matching renderSent).
+func chatQuoteEntryIDs(text string) []string {
+	if !strings.HasPrefix(text, "[引用 ") {
+		return nil
+	}
+	var ids []string
+	seen := map[string]bool{}
+	rest := text
+	for rest != "" {
+		var hdrLen int
+		var chatID string
+		if m := chatQuoteHeaderRe.FindStringSubmatchIndex(rest); m != nil {
+			hdrLen = m[1]
+			chatID = rest[m[2]:m[3]]
+		} else if m := fileQuoteHeaderRe.FindStringIndex(rest); m != nil {
+			hdrLen = m[1]
+		} else {
+			break
+		}
+		body := quoteBlockBodyRe.FindStringIndex(rest[hdrLen:])
+		if body == nil {
+			break
+		}
+		if chatID != "" && !seen[chatID] {
+			seen[chatID] = true
+			ids = append(ids, chatID)
+		}
+		rest = rest[hdrLen+body[1]:]
+		if note := quoteBlockNoteRe.FindStringIndex(rest); note != nil {
+			rest = rest[note[1]:]
+		}
+		if strings.HasPrefix(rest, "\r\n") {
+			rest = rest[2:]
+		} else if strings.HasPrefix(rest, "\n") {
+			rest = rest[1:]
+		}
+	}
+	return ids
+}
 
 // topicChainMaxHops bounds quote-chain walks (in edges) for topic inheritance,
 // backfill, and topic-reader expansion so read and write share one exact budget.
@@ -69,10 +120,17 @@ type topicAncestorWalk struct {
 // untagged main-chat talk entries visited along the path. Read and write paths
 // share this exact edge budget and undetermined check.
 func walkTopicAncestors(start *Entry, lookup func(id string) *Entry, workerTopic func(name string) string) topicAncestorWalk {
+	return walkTopicAncestorsWithBudget(start, topicChainMaxHops, nil, lookup, workerTopic)
+}
+
+func walkTopicAncestorsWithBudget(start *Entry, maxEdges int, visited map[string]bool, lookup func(id string) *Entry, workerTopic func(name string) string) topicAncestorWalk {
 	if start == nil {
 		return topicAncestorWalk{resolved: true}
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(visited)+4)
+	for id := range visited {
+		seen[id] = true
+	}
 	res := topicAncestorWalk{resolved: true}
 	for cur, edges := start, 0; cur != nil; edges++ {
 		if cur.Topic != "" {
@@ -90,7 +148,7 @@ func walkTopicAncestors(start *Entry, lookup func(id string) *Entry, workerTopic
 		}
 		if cur.Re != nil {
 			if cur.Re.Entry != "" {
-				if edges == topicChainMaxHops {
+				if edges == maxEdges {
 					res.resolved = false
 					break
 				}
@@ -100,6 +158,48 @@ func walkTopicAncestors(start *Entry, lookup func(id string) *Entry, workerTopic
 			if cur.Re.Worker != "" && workerTopic != nil {
 				if topic := workerTopic(cur.Re.Worker); topic != "" {
 					res.topic = topic
+					return res
+				}
+			}
+		}
+		if cur.Role == "user" {
+			if qIDs := chatQuoteEntryIDs(cur.Text); len(qIDs) > 0 {
+				if edges == maxEdges {
+					res.resolved = false
+					break
+				}
+				found := ""
+				conflict := false
+				unresolved := false
+				for _, qid := range qIDs {
+					if seen[qid] {
+						continue
+					}
+					qEntry := lookup(qid)
+					if qEntry == nil {
+						continue
+					}
+					sub := walkTopicAncestorsWithBudget(qEntry, maxEdges-edges-1, seen, lookup, workerTopic)
+					if !sub.resolved {
+						unresolved = true
+						break
+					}
+					if sub.topic == "" {
+						continue
+					}
+					if found == "" {
+						found = sub.topic
+					} else if found != sub.topic {
+						conflict = true
+						break
+					}
+				}
+				if unresolved {
+					res.resolved = false
+					break
+				}
+				if !conflict && found != "" {
+					res.topic = found
 					return res
 				}
 			}

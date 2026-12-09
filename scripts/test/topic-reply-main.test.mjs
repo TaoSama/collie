@@ -152,6 +152,40 @@ test("r1 P1-1: optCompose linked state in main chat previews actual option topic
   assert.equal(shared.topicFilter, "");
 });
 
+test("chat fragment quotes preview destination topic, preserve quote placeholder, send topic, and clear mismatched filter", async () => {
+  const h = createTopicReplyHarness();
+  const { shared, ids, apiCalls, composerBindings } = h;
+  const strip = ids["#super-topic-draft"];
+  const input = ids["#super-input"];
+  const mainBind = composerBindings.get("super-composer");
+  const mainOwner = mainBind.selectDraft();
+
+  // Unfiltered view + chat fragment quote from e1 ("登录改版"): strip shows quote-priority destination without clobbering quote placeholder.
+  input.placeholder = "整体还想说的（可不填），Enter 发送";
+  mainOwner.quotes = [{ kind: "chat", entry: "e1", who: "Collie", at: "2026-12-08T01:00:00Z", text: "登录改版方案确认？", note: "" }];
+  shared.syncComposerTopic(mainOwner);
+  assert.equal(strip.hidden, false);
+  assert.match(strip.innerHTML, /随引用发到「登录改版」/);
+  assert.match(strip.innerHTML, /引用优先/);
+  assert.equal(input.placeholder, "整体还想说的（可不填），Enter 发送");
+
+  // Conflicting fragment quotes from two topics (e1 + e3) fall back to active swatch (or hidden when unfiltered).
+  mainOwner.quotes.push({ kind: "chat", entry: "e3", who: "Collie", at: "2026-12-08T01:02:00Z", text: "数据迁移需要确认表名", note: "" });
+  shared.syncComposerTopic(mainOwner);
+  assert.equal(strip.hidden, true);
+
+  // Active swatch "数据迁移" + single-topic fragment quote from e1 ("登录改版") -> sends topic="登录改版" and clears mismatched filter.
+  h.selectChip("数据迁移");
+  assert.equal(shared.topicFilter, "数据迁移");
+  mainOwner.quotes = [];
+  const quoteText = "[引用 1] 聊天消息 e1 · Collie · 01:00\n> 登录改版方案确认？\n\n就按这个来";
+  await mainBind.send(quoteText, Promise.resolve(quoteText), mainOwner, false);
+  const sentSay = apiCalls.filter((c) => c.url === "/api/super/say").at(-1);
+  assert.equal(sentSay.body.re, "");
+  assert.equal(sentSay.body.topic, "登录改版");
+  assert.equal(shared.topicFilter, "");
+});
+
 test("r1 P1-3 & P1-4 CSS contracts: no double --vtop offset on mobile reader and truncatable .re-topic", () => {
   const readerCSS = readWeb("app-reader.css");
   const mobileBlock = readerCSS.slice(readerCSS.indexOf("@media (max-width: 1000px)"));

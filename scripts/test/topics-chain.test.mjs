@@ -41,6 +41,37 @@ test("effectiveTopics fills untagged option picks and ancestors without crossing
   assert.equal(T.effectiveTopics([c0, c1, c2]).get(c0), "");
 });
 
+test("chatQuoteEntryIDs and effectiveTopics inherit topic for untagged chat fragment quotes", () => {
+  const quoteText = [
+    "[引用 1] 聊天消息 e37946 · Collie · 17:47",
+    "> 合规策略（入网检测）｜状态、服务端技术评审",
+    "",
+    "[引用 2] 聊天消息 e37946 · Collie · 17:47",
+    "> 条件任务 / 自动任务",
+    "> ",
+    "",
+    "就上面的这些加一下，其他的不动",
+  ].join("\n");
+  assert.deepEqual([...T.chatQuoteEntryIDs(quoteText)], ["e37946"]);
+
+  const mixedFileChat = "[引用 1] devbox:~/notes.md · 第 1–2 行 · 版本 3f9a1c2（17:47 读取）\n> 文本\n意见：改一下\n\n[引用 2] 聊天消息 e37946 · Collie · 17:47\n> 片段\n\n整体意见";
+  assert.deepEqual([...T.chatQuoteEntryIDs(mixedFileChat)], ["e37946"]);
+  assert.deepEqual([...T.chatQuoteEntryIDs("正文里提到\n[引用 1] 聊天消息 e37946 · Collie · 17:47\n> 非首部引用")], []);
+
+  const root = { id: "e37946", role: "collie", text: "巡检提案", topic: "六方分工表巡检" };
+  const other = { id: "e37950", role: "collie", text: "别的话题", topic: "别的话题" };
+  const legacyUser = { id: "e38001", role: "user", text: quoteText };
+  const followUp = { id: "e38002", role: "collie", text: "收到", re: { entry: "e38001" } };
+  const conflictUser = {
+    id: "e38003", role: "user",
+    text: "[引用 1] 聊天消息 e37946 · Collie · 17:47\n> A\n\n[引用 2] 聊天消息 e37950 · Collie · 17:48\n> B\n\n对比",
+  };
+  const eff = T.effectiveTopics([root, other, legacyUser, followUp, conflictUser]);
+  assert.equal(eff.get(legacyUser), "六方分工表巡检", "untagged historical chat fragment quote inherits source entry topic");
+  assert.equal(eff.get(followUp), "六方分工表巡检", "follow-up quoting untagged chat fragment quote inherits transitively");
+  assert.equal(eff.get(conflictUser), "", "conflicting multi-topic chat fragment quotes stay untagged");
+});
+
 test("sendSuper preserves topic from draft.reply.topic even for historical entries outside chatEntries", async () => {
   const pendingSays = [];
   let sup = {};
