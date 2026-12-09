@@ -409,3 +409,129 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 		})
 	}
 }
+
+func TestLarkOtherWakeIsolatesFromOwnerDedicatedWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		kind      string
+		otherText string
+		mention   bool
+	}{
+		{name: "group closed owner then other /aiq", kind: chatGroup, otherText: "@我 /aiq fast 受限请求", mention: true},
+		{name: "dm closed owner then other /aiq", kind: "dm", otherText: "/aiq fast 受限请求"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			node := docTurnNode(t, sp, h)
+			node.aliases["fast"] = "claude"
+			sp.s.aliases.put("fixture-node", aliasReport{Aliases: []LauncherAlias{{Name: "fast", Kind: "claude"}}}, nil)
+
+			m := fakeManifest(larkxID, "receive")
+			m.Defaults.Handler = handlerAgent
+			m.Defaults.Conversations = "off"
+			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
+			h.mu.Lock()
+			h.cat[larkxID] = m
+			h.sets[larkxID] = ExtSetting{ID: larkxID, Machine: "fixture-node"}
+			h.mu.Unlock()
+
+			sp.mu.Lock()
+			sp.st.Settings.ExtOtherTriggerEnabled = true
+			sp.mu.Unlock()
+
+			route := func(tg *Trigger) *Worker {
+				t.Helper()
+				waitFor(t, "conversation worker routing", func() bool {
+					sp.mu.Lock()
+					defer sp.mu.Unlock()
+					return sp.routeExtensionLocked(tg, node.liveMap(), nil, false)
+				})
+				sp.mu.Lock()
+				defer sp.mu.Unlock()
+				if len(tg.Targets) != 1 {
+					t.Fatalf("targets = %v", tg.Targets)
+				}
+				return sp.st.Workers[tg.Targets[0]]
+			}
+
+			// 1. Owner starts an un-sandboxed dedicated worker in the closed conversation.
+			c, first, err := h.fileIncoming(m, incomingMsg{
+				Chat: "closed-chat", ChatName: "未开权限会话", ChatKind: tc.kind,
+				ID: "m1", Sender: "ou_owner", SenderName: "本人", Owner: true,
+				Text: "/ai fast 本人请求", At: time.Now(), Live: true,
+			})
+			if err != nil || first == nil || c.On || c.Anyone {
+				t.Fatalf("owner ingest = %+v %+v %v", c, first, err)
+			}
+			owner := route(first)
+			if owner.Restricted || owner.hasRestrictedLaunch() || workerAlias(owner) != "fast" {
+				t.Fatalf("owner worker unexpectedly restricted or missing alias: %+v", owner)
+			}
+			sp.mu.Lock()
+			owner.Session = "owner-session"
+			sp.mu.Unlock()
+			d1, _, _, ok := sp.prepareDelivery(owner.Name, owner.PaneID, []*Trigger{first})
+			if !ok || d1.mode != larkOwner {
+				t.Fatalf("owner prepareDelivery = %+v, %t", d1, ok)
+			}
+			sp.workerSettled(t.Context(), owner, false)
+
+			// 2. Another person wakes the same closed conversation with /aiq.
+			otherMsg := incomingMsg{
+				Chat: "closed-chat", ChatName: "未开权限会话", ChatKind: tc.kind,
+				ID: "m2", Sender: "ou_other", SenderName: "同事",
+				Text: tc.otherText, At: time.Now(), Live: true,
+			}
+			if tc.mention {
+				otherMsg.Mentions = []extproto.MessageMention{directedTestMention(t, tc.otherText, mentionTargetSelf, "@我")}
+			}
+			_, second, err := h.fileIncoming(m, otherMsg)
+			if err != nil || second == nil {
+				t.Fatalf("other ingest = %+v %v", second, err)
+			}
+			if second.Alias != "" || second.LarkText != "fast 受限请求" {
+				t.Fatalf("other wake must not consume launcher alias: alias=%q text=%q", second.Alias, second.LarkText)
+			}
+
+			// Final submission boundary must reject a stale route pointing to the owner's worker.
+			second.Targets = []string{owner.Name}
+			if _, _, _, ok := sp.prepareDelivery(owner.Name, owner.PaneID, []*Trigger{second}); ok {
+				t.Fatal("other /aiq request entered the owner's un-sandboxed worker")
+			}
+
+			// Routing must rotate to a fresh restricted sandbox worker without resuming owner's session.
+			member := route(second)
+			if member == owner || member.Name == owner.Name || member.Session != "" ||
+				!member.hasRestrictedLaunch() || workerAlias(member) != "" || !owner.BotAgentRetiring {
+				t.Fatalf("restricted turn reused unsafe worker: member=%+v owner=%+v", member, owner)
+			}
+			sp.mu.Lock()
+			member.Session = "member-session"
+			sp.mu.Unlock()
+			d2, _, _, ok := sp.prepareDelivery(member.Name, member.PaneID, []*Trigger{second})
+			if !ok || d2.actor != larkMember || d2.mode != larkRestricted || d2.grant != 0 {
+				t.Fatalf("restricted prepareDelivery = %+v, %t", d2, ok)
+			}
+			sp.workerSettled(t.Context(), member, false)
+			sp.finishBotAgentRetirements(t.Context(), map[string]bool{"fixture-node": true})
+
+			// 3. Owner's next /ai turn must not reuse the restricted worker or inherit its session.
+			_, third, err := h.fileIncoming(m, incomingMsg{
+				Chat: "closed-chat", ChatName: "未开权限会话", ChatKind: tc.kind,
+				ID: "m3", Sender: "ou_owner", SenderName: "本人", Owner: true,
+				Text: "/ai fast 本人继续", At: time.Now(), Live: true,
+			})
+			if err != nil || third == nil {
+				t.Fatalf("owner follow-up ingest = %+v %v", third, err)
+			}
+			third.Targets = []string{member.Name}
+			if _, _, _, ok := sp.prepareDelivery(member.Name, member.PaneID, []*Trigger{third}); ok {
+				t.Fatal("owner turn entered the restricted worker")
+			}
+			again := route(third)
+			if again == member || again.Restricted || again.Session != "owner-session" {
+				t.Fatalf("owner follow-up did not rotate back to owner session: %+v", again)
+			}
+		})
+	}
+}

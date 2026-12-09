@@ -151,59 +151,79 @@ func (st *extStore) docSourceCurrent(id string, route *larkDocReplyRoute) bool {
 	return ok && c.Kind == "doc" && c.Doc != nil && c.Doc.Account == route.Source.Account
 }
 
+type docSchedule struct {
+	last, due time.Time
+	since     time.Time
+	failures  int
+}
+
 func (h *extHost) runDocAI(ctx context.Context) {
 	started := time.Now()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	type schedule struct {
-		last, due time.Time
-		since     time.Time
-		failures  int
-	}
-	schedules := map[string]schedule{}
+	schedules := map[string]docSchedule{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			account := h.docAIAccount()
-			if account == "" || h.s == nil {
-				continue
-			}
-			c, hint := h.store.nextDocWatch(account, now, func(c InboxConv, wake bool) (time.Time, bool) {
-				s := schedules[c.ID]
-				if c.DocAI != nil && !s.since.Equal(c.DocAI.Since) {
-					return time.Time{}, wake
-				}
-				urgent := wake && s.failures == 0 && s.last.Add(docPushInterval).Before(now)
-				return s.due, urgent
-			})
-			if c.ID == "" || (c.DocAI == nil && !h.otherTriggerActive()) {
-				continue
-			}
-			s := schedules[c.ID]
-			var since time.Time
-			if c.DocAI != nil {
-				since = c.DocAI.Since
-			}
-			if !s.since.Equal(since) {
-				s = schedule{since: since}
-			}
-			result, err := h.s.callLarkDoc(ctx, c, extproto.LarkDocRequest{Action: "snapshot"})
-			if err == nil {
-				err = h.fileDocSnapshot(c, result, started, hint, false)
-			}
-			s.last = time.Now()
-			if err != nil {
-				s.failures = min(s.failures+1, 4)
-				s.due = s.last.Add(docPollInterval * time.Duration(1<<s.failures))
-				log.Printf("larkx: refresh followed document %s: %v", c.ID, err)
-			} else {
-				s.failures = 0
-				s.due = s.last.Add(docPollInterval)
-			}
-			schedules[c.ID] = s
+			h.stepDocAI(ctx, now, started, schedules)
 		}
+	}
+}
+
+func (h *extHost) stepDocAI(ctx context.Context, now, started time.Time, schedules map[string]docSchedule) bool {
+	account := h.docAIAccount()
+	if account == "" || h.s == nil {
+		return false
+	}
+	c, hint := h.store.nextDocWatch(account, now, func(c InboxConv, wake bool) (time.Time, bool) {
+		s := schedules[c.ID]
+		if c.DocAI != nil && !s.since.Equal(c.DocAI.Since) {
+			return time.Time{}, wake
+		}
+		urgent := wake && s.failures == 0 && s.last.Add(docPushInterval).Before(now)
+		return s.due, urgent
+	})
+	if c.ID == "" || (c.DocAI == nil && !h.otherTriggerActive()) {
+		return false
+	}
+	s := schedules[c.ID]
+	var since time.Time
+	if c.DocAI != nil {
+		since = c.DocAI.Since
+	}
+	if !s.since.Equal(since) {
+		s = docSchedule{since: since}
+	}
+	result, err := h.s.callLarkDoc(ctx, c, extproto.LarkDocRequest{Action: "snapshot"})
+	if err == nil {
+		err = h.fileDocSnapshot(c, result, started, hint, false)
+	}
+	s.last = maxTime(now, time.Now())
+	if err != nil {
+		s.failures = min(s.failures+1, 4)
+		s.due = s.last.Add(docPollInterval * time.Duration(1<<s.failures))
+		if c.DocAI == nil && s.failures < 4 {
+			h.store.restoreDocWake(c.ID, hint)
+		}
+		log.Printf("larkx: refresh followed document %s: %v", c.ID, err)
+	} else {
+		s.failures = 0
+		s.due = s.last.Add(docPollInterval)
+	}
+	schedules[c.ID] = s
+	return true
+}
+
+func (st *extStore) restoreDocWake(id, hint string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.docWake == nil {
+		st.docWake = make(map[string]string)
+	}
+	if current, exists := st.docWake[id]; !exists || (current == "" && hint != "") {
+		st.docWake[id] = hint
 	}
 }
 

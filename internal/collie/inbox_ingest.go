@@ -90,7 +90,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			triggered = false
 		}
 	}
-	if c.Handler == handlerAgent && triggered && reqAlias != "" {
+	if c.Handler == handlerAgent && triggered && reqAlias != "" && (!otherWake || c.AllowDangerous) {
 		if w, _ := splitFirstWord(request); w == aliasWord {
 			request = aliasRest
 		} else {
