@@ -417,7 +417,7 @@ function createParityHarness({
   form._selectDraft();
 
   return {
-    shared, form, cbox, topicDraft, optBar, qdEl, filesBox, input, attachBtn, sendBtn, picker,
+    shared, form, cbox, topicDraft, optBar, qdEl, filesBox, input, attachBtn, sendBtn, picker, document,
     createdInputs, quoteBarEl, sends, normalSends, uploads, toasts, revokedUrls, storageMap,
     getLastAttachMenu: () => lastAttachMenu,
     async pickFile(fileObj) {
@@ -717,4 +717,55 @@ test("chat-quotes and file-reader-feedback route quotes to active optDraft inste
   assert.doesNotMatch(chatQuotesSrc, /optCompose\?\.isLinked\?\.\("main"\)\)\s*shared\.optCompose\.unlink\("quote"\)/);
   assert.match(chatQuotesSrc, /const optDraft = form\._optDraft\?\.\(\);/);
   assert.match(fileFeedbackSrc, /const feedbackDraft = \(t\) => t\?\.form\?\._optDraft\?\.\(\) \|\| t\?\.form\._draftFor\(t\.scope, t\.node\);/);
+});
+
+test("clicking a chat a.fpath while linked keeps the option reply draft and routes file quotes into it", async () => {
+  const h = createParityHarness();
+  await h.form._selectDraft().loading;
+
+  h.shared.optCompose.link("e1", "main");
+  assert.equal(h.shared.optCompose.isLinked("main"), true);
+
+  // The chat file link lives in the message flow: outside the composer and outside #file-view
+  // until the reader panel opens. A real browser resolves the IGNORE_OUTSIDE selector list.
+  const fileLink = makeEl("a", "", {
+    className: "fpath",
+    dataset: { chatFile: "list.go" },
+    closest(sel) { return String(sel).includes("a.fpath") ? fileLink : null; },
+  });
+  h.document.dispatch("pointerdown", { target: fileLink, clientX: 120, clientY: 220 });
+  h.document.dispatch("click", { target: fileLink, clientX: 120, clientY: 220 });
+  assert.equal(h.shared.optCompose.isLinked("main"), true);
+
+  // The file reader's "引用到输入框" routes through feedbackDraft() -> form._optDraft() while linked.
+  const fileQuote = {
+    id: "q-file-1",
+    kind: "file",
+    machine: "",
+    node: "local",
+    path: "list.go",
+    a: 1,
+    b: 1,
+    text: "package orders",
+    at: "2026-12-09T08:30:00Z",
+    version: "abc1234",
+    note: "",
+  };
+  const optDraft = h.form._optDraft();
+  optDraft.quotes.push(fileQuote);
+  h.form._refreshQuotes(optDraft);
+  h.form._revealQuote(fileQuote.id);
+
+  assert.equal(h.form._optDraft().quotes.length, 1);
+  assert.equal(h.form._selectDraft().quotes.length, 0);
+  assert.match(h.qdEl.innerHTML, /list\.go/);
+  assert.match(h.qdEl.innerHTML, /package orders/);
+
+  // Control: an unrelated blank click outside still unlinks, proving the exemption stays scoped.
+  const blank = makeEl("div", "blank-elsewhere");
+  h.document.dispatch("pointerdown", { target: blank, clientX: 10, clientY: 10 });
+  h.document.dispatch("click", { target: blank, clientX: 10, clientY: 10 });
+  assert.equal(h.shared.optCompose.isLinked("main"), false);
+  assert.equal(h.shared.optCompose.draftOf("e1"), "1 段引用");
+  assert.equal(h.form._selectDraft().quotes.length, 0);
 });
