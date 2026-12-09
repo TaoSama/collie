@@ -224,7 +224,7 @@ collieApp.register(function* (shared) {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable)}</div>${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
     }
     const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -336,14 +336,18 @@ collieApp.register(function* (shared) {
     table: ".rich-table",
     code: ".md-code",
   };
+  // Nested rich blocks belong to their parent in the export parser.
+  const shareBlockNestedSelector = ".rich-details, .rich-callout";
   function resolveShareBlock(button) {
     const msgEl = button.closest(".msg[data-id]");
     const kind = button.dataset.shareBlock;
     const selector = shareBlockSelectors[kind];
     if (!msgEl || !selector) return null;
     const container = button.closest(selector);
-    if (!container) return null;
-    const index = Array.from(msgEl.querySelectorAll(selector)).indexOf(container);
+    if (!container || container.closest(shareBlockNestedSelector)) return null;
+    const index = Array.from(msgEl.querySelectorAll(selector))
+      .filter((el) => !el.closest(shareBlockNestedSelector))
+      .indexOf(container);
     if (index < 0) return null;
     const frame = kind === "mermaid" ? container.querySelector("iframe.rich-diagram") : null;
     const title = kind === "mermaid" ? container.querySelector("figcaption > span")?.textContent.trim()

@@ -2658,8 +2658,9 @@
     for (const msg of model.messages) {
       const msgEl = (state.bundle?.msgEl?.dataset?.id === msg.id ? state.bundle.msgEl : null)
         || (typeof document !== "undefined" ? document.querySelector(`.msg[data-id="${CSS.escape ? CSS.escape(msg.id) : msg.id}"]`) : null);
-      const mermaidFrames = msgEl ? $$('figure.rich-card[data-rich-card="mermaid"] .rich-canvas > iframe.rich-diagram', msgEl) : [];
-      const inlineSvgs = msgEl ? $$('figure.rich-card[data-rich-card="svg"] .rich-canvas > svg', msgEl) : [];
+      const topLevelOnly = (el) => !el.closest(".rich-details, .rich-callout");
+      const mermaidFrames = msgEl ? $$('figure.rich-card[data-rich-card="mermaid"] .rich-canvas > iframe.rich-diagram', msgEl).filter(topLevelOnly) : [];
+      const inlineSvgs = msgEl ? $$('figure.rich-card[data-rich-card="svg"] .rich-canvas > svg', msgEl).filter(topLevelOnly) : [];
 
       for (const blk of msg.blocks) {
         if (blk.type === "media") {
@@ -3075,20 +3076,21 @@
     if (!rid) return;
     if (state.deletedIds.has(rid)) {
       state.deletedIds.delete(rid);
-    } else {
-      if (visibleContentCount(state.bundle, state) <= 1) {
-        notify(tx("shareCard.minOneToast", "至少保留 1 个内容块"), "attn");
-        return;
-      }
-      state.deletedIds.add(rid);
+      renderPreview();
+      return;
     }
+    if (rid !== "eyebrow" && visibleContentCount(state.bundle, state) <= 1) {
+      notify(tx("shareCard.minOneToast", "至少保留 1 个内容块"), "attn");
+      return;
+    }
+    state.deletedIds.add(rid);
     renderPreview({ skipMediaCapture: true });
   }
 
   function resetTrim() {
     if (!state.deletedIds.size) return;
     state.deletedIds.clear();
-    renderPreview({ skipMediaCapture: true });
+    renderPreview();
     notify(tx("shareCard.trimResetToast", "已还原全部删减段落"));
   }
 

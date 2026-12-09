@@ -59,10 +59,11 @@ test("renders a callout only once after collecting continuation lines", () => {
   rich.callout = (...args) => { renders++; return render(...args); };
   try {
     const html = md(["> [!TIP] *Before shipping*", "> - First line", "> + [x] Ready", ">",
-      "> | Check | Count |", "> | --- | --- |", "> | Linux | 12 |"].join("\n"), { rich: true });
+      "> | Check | Count |", "> | --- | --- |", "> | Linux | 12 |"].join("\n"), { rich: true, shareBlocks: true });
     assert.match(html, /<span><em>Before shipping<\/em><\/span><\/strong>/);
     assert.match(html, /<li>First line<\/li>.*checkbox" disabled checked/);
     assert.match(html, /<table>.*Linux.*text-align:right">12<\/td>/);
+    assert.doesNotMatch(html, /data-share-block=/, "nested callout content cannot be indexed as a top-level share block");
     assert.equal(renders, 1);
   } finally {
     rich.callout = render;
