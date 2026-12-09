@@ -182,6 +182,11 @@ collieApp.register(function* (shared) {
     syncCrewStripVisibility();
   }
   crewStrip.addEventListener("scroll", syncCrewOverflow, { passive: true });
+  crewStrip.addEventListener("click", (ev) => {
+    if (!ev.target?.closest?.("[data-crew-external-toggle]")) return;
+    (0, shared.toggleCrewExternal)();
+    renderSuper();
+  });
   if (typeof ResizeObserver === "function") new ResizeObserver(syncCrewOverflow).observe(crewStrip);
   document.fonts?.ready.then(syncCrewOverflow);
   shared.touchMQ?.addEventListener?.("change", syncCrewStripVisibility);

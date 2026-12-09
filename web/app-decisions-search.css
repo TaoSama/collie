@@ -240,6 +240,9 @@
   color: var(--t-secondary);
 }
 .crew .chip.tier-rest[href]:hover { border-color: var(--fg-4); color: var(--fg); }
+.crew .chip.crew-external,
+.crew .chip.crew-external:hover { background: var(--bg-2); border-color: var(--line); color: var(--t-secondary); cursor: pointer; }
+.crew .chip.crew-external svg { width: 12px; height: 12px; color: var(--t-icon); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .crew { padding: 8px 12px; }
   .crew .chip { min-height: 44px; padding: 6px 12px 6px 10px; }

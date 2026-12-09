@@ -98,6 +98,7 @@ type workerSummary struct {
 	Alias        *string    `json:"alias,omitempty"`
 	Run          *[2]string `json:"run,omitempty"`
 	Topic        string     `json:"topic,omitempty"`
+	Thread       string     `json:"thread,omitempty"`
 }
 
 func summarizeWorkers(list []*Worker) []workerSummary {
@@ -105,7 +106,7 @@ func summarizeWorkers(list []*Worker) []workerSummary {
 	for _, w := range list {
 		workers = append(workers, workerSummary{
 			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
-			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
+			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
 		})
 	}
 	return workers
