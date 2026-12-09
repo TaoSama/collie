@@ -28,7 +28,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
       const mobile = name === "mobile";
       const hashIs = (hash) => (url) => url.hash === hash;
       const context = await browser.newContext({
-        viewport: { width, height: 844 }, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce",
+        viewport: { width, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce",
         locale: "zh-CN", permissions: ["clipboard-read", "clipboard-write"],
       });
       let page;
@@ -78,6 +78,19 @@ test("worker recovery is visible and chat search opens live and historical tasks
           if (!await input.isVisible()) await page.locator("#super-search-btn").click();
         };
         await open();
+        const recent = page.locator("#super-search-list").getByRole("option").filter({ hasText: "任务 · 已归档" });
+        await recent.waitFor();
+        assert.equal(await recent.count(), 1);
+        assert.match(await recent.innerText(), /补齐订单分页回归用例/);
+        await capture("recent-tasks");
+        await input.press("Enter");
+        await page.waitForURL(hashIs("#/h/h1"));
+        await page.goBack();
+        await page.waitForURL(hashIs("#/collie"));
+        await open();
+        await input.focus();
+        await recent.waitFor();
+        await page.evaluate(() => window.__collieHideSearchPanel());
         await input.evaluate((el) => {
           el.value = "订单分";
           el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
@@ -110,6 +123,25 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await page.goBack();
         await page.waitForURL(hashIs("#/collie"));
         await open();
+        await input.fill("等我");
+        await options.filter({ hasText: "修复 /orders 分页的边界问题" }).waitFor();
+        assert.equal(await options.count(), 1);
+        await input.fill("进行中");
+        await options.filter({ hasText: "修复订单分页" }).waitFor();
+        await options.filter({ hasText: "整理 v1.4 发布说明" }).waitFor();
+        assert.equal(await options.count(), 2);
+        await input.fill("已结束");
+        await options.filter({ hasText: "任务 · 已结束" }).waitFor();
+        assert.equal(await options.count(), 1);
+        await input.fill("已归档");
+        await options.filter({ hasText: "任务 · 已归档" }).waitFor();
+        assert.equal(await options.count(), 1);
+        await input.fill("已结束 VERIFY-PAGINATION");
+        await options.locator("mark").filter({ hasText: "verify-pagination" }).waitFor();
+        assert.equal(await options.count(), 1);
+        await input.fill("");
+        await recent.waitFor();
+        assert.equal(await recent.count(), 1);
         await input.fill("分页");
         await page.locator("#super-search-list [data-hit-id]").first().waitFor();
         assert.match(await options.first().innerText(), /任务 ·/);

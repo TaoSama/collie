@@ -15,6 +15,8 @@ collieApp.register(function* (shared) {
     const clearBtn = (0, shared.$)("#super-search-clear"), closeBtn = (0, shared.$)("#super-search-close");
     const metaEl = (0, shared.$)("#super-search-meta"), panel = (0, shared.$)("#super-search-panel");
     const headEl = (0, shared.$)("#super-search-head"), listEl = (0, shared.$)("#super-search-list");
+    const taskQuery = globalThis.collieSearchTaskQuery;
+    const recentTaskLimit = 10;
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
     const syncSearchBtnTitle = () => {
       if (btn && matchMedia("(pointer: fine)").matches) {
@@ -76,28 +78,40 @@ collieApp.register(function* (shared) {
           : [];
       });
     };
-    const taskHits = (workers) => {
+    const taskHits = (workers, parsed) => {
+      const filter = parsed.status;
+      const recent = !filter && !parsed.textQuery;
       const panes = new Map(shared.state.agents.filter((a) => !a.hub).map((a) => [a.pane_id, a]));
       const active = new Map(shared.sup.workers.filter((w) => !w.ended).map((w) => [w.name, w]));
       const seen = new Set();
-      return workers.flatMap((w) => {
+      const hits = workers.flatMap((w) => {
         const live = panes.get(w.pane_id);
         if (!w.history_id && (!live || live.name !== w.name || (w.session && live.session && w.session !== live.session))) return [];
         const href = w.history_id ? "#/h/" + encodeURIComponent(w.history_id) : "#/p/" + encodeURIComponent(w.pane_id);
         if (seen.has(href)) return [];
         seen.add(href);
         const worker = active.get(w.name), status = worker && (0, shared.workerStatus)(worker, live);
-        return [{ ...w, href, status: w.history_id ? (globalThis.CollieI18n?.t("chat.wstate.ended") ?? "已结束") : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : (globalThis.CollieI18n?.t("search.taskOpen") ?? "会话打开中") }];
-      });
+        const ended = w.history_id || worker?.ended;
+        const state = w.history_id
+          ? ((recent || filter === "history") ? (globalThis.CollieI18n?.t("search.taskStatusArchived") ?? "已归档") : (globalThis.CollieI18n?.t("chat.wstate.ended") ?? "已结束"))
+          : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : (globalThis.CollieI18n?.t("search.taskOpen") ?? "会话打开中");
+        return [{ ...w, href, status: state, bucket: taskQuery.bucket(status, ended) }];
+      }).filter((task) => taskQuery.matches(filter, task));
+      if (recent) {
+        return hits.sort((a, b) => (+new Date(b.at) || 0) - (+new Date(a.at) || 0)).slice(0, recentTaskLimit);
+      }
+      return hits;
     };
     const renderSearchResults = (q, messages, total, hasMore, { workers = [], loading = false, failed = false } = {}) => {
-      const tasks = taskHits(q ? [...workers, ...localTaskMatches(q)] : []);
+      const parsed = taskQuery.parse(q);
+      const localTasks = q ? localTaskMatches(parsed.textQuery) : [];
+      const tasks = taskHits([...workers, ...localTasks], parsed);
       const hits = [...tasks, ...messages];
       const prior = q === searchQuery ? searchHits[searchIdx] : null;
       searchQuery = q;
       searchHits = hits;
       searchSettled = !loading && !failed;
-      if (!q) {
+      if (!q && !hits.length) {
         metaEl.hidden = true;
         metaEl.textContent = "";
         headEl.hidden = true;
@@ -106,7 +120,7 @@ collieApp.register(function* (shared) {
         window.__collieHideSearchPanel();
         return;
       }
-      metaEl.hidden = loading || failed;
+      metaEl.hidden = !q || loading || failed;
       const count = tasks.length + total;
       metaEl.textContent = hasMore ? (globalThis.CollieI18n?.t("search.countMore", { shown: hits.length, total: count }) ?? `${hits.length}/${count} 条`) : (globalThis.CollieI18n?.t("search.count", { n: count }) ?? `${count} 条`);
       if (!hits.length) {
@@ -118,7 +132,9 @@ collieApp.register(function* (shared) {
         return;
       }
       headEl.hidden = false;
-      const headText = tasks.length
+      const headText = !q
+        ? (globalThis.CollieI18n?.t("search.recentTasks") ?? "最近已结束 / 已归档任务")
+        : tasks.length
         ? (globalThis.CollieI18n?.t("search.headTasks", {
             tasks: tasks.length,
             rest: loading ? "" : failed ? (globalThis.CollieI18n?.t("search.headTasksFail") ?? " · 消息搜索失败") : (globalThis.CollieI18n?.t("search.headTasksMsgs", { n: total }) ?? ` · ${total} 条消息`),
@@ -131,8 +147,8 @@ collieApp.register(function* (shared) {
         const who = h.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie";
         if (h.href) {
           return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
-            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, q)}</span><span class="ss-when">${(0, shared.esc)(globalThis.CollieI18n?.t("search.taskPrefix", { status: h.status }) ?? `任务 · ${h.status}`)}</span></div>
-            <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
+            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span><span class="ss-when">${(0, shared.esc)(globalThis.CollieI18n?.t("search.taskPrefix", { status: h.status }) ?? `任务 · ${h.status}`)}</span></div>
+            <div class="ss-snip">${highlightSnippet(h.snippet, parsed.textQuery)}</div>
           </button>`;
         }
         const at = +new Date(h.at) || 0;
@@ -154,15 +170,14 @@ collieApp.register(function* (shared) {
     const runSuperSearch = async (raw) => {
       const q = String(raw || "").trim();
       const seq = cancelSearch();
-      if (!q) {
-        renderSearchResults("", [], 0, false);
-        return;
-      }
-      renderSearchResults(q, [], 0, false, { loading: true });
+      renderSearchResults(q, [], 0, false, { loading: !!q });
       const ctrl = new AbortController();
       searchAbort = ctrl;
       try {
-        const res = await fetch(`/api/super/search?q=${encodeURIComponent(q)}&limit=30&workers=1`, {
+        const parsed = taskQuery.parse(q);
+        const params = new URLSearchParams({ q, limit: "30", workers: "1" });
+        if (parsed.status) params.set("task_q", parsed.textQuery);
+        const res = await fetch(`/api/super/search?${params}`, {
           credentials: "same-origin",
           signal: ctrl.signal,
         });
@@ -181,7 +196,18 @@ collieApp.register(function* (shared) {
     };
     const restoreSearch = () => {
       const q = input.value.trim();
-      if (!q || wrap.hidden) return;
+      if (wrap.hidden) return;
+      if (!q) {
+        if (searchQuery === "" && (searchAbort || (searchSettled && searchHits.length))) {
+          if (searchHits.length) {
+            showSearchPanel();
+            syncSearchActive(false);
+          }
+        } else {
+          runSuperSearch("");
+        }
+        return;
+      }
       if (q === searchQuery && (searchSettled || searchAbort)) {
         showSearchPanel();
         syncSearchActive(false);
@@ -217,7 +243,7 @@ collieApp.register(function* (shared) {
       wrap.hidden = false;
       btn.classList.add("on");
       btn.setAttribute("aria-expanded", "true");
-      if (snap.panelWasOpen && input?.value?.trim()) restoreSearch();
+      if (snap.panelWasOpen) restoreSearch();
     };
     const closeSuperSearch = (refocus = false) => {
       if (!wrap || !input || !btn) return;
@@ -253,7 +279,7 @@ collieApp.register(function* (shared) {
       cancelSearch();
       input.value = "";
       clearBtn.hidden = true;
-      renderSearchResults("", [], 0, false);
+      runSuperSearch("");
       input.focus({ preventScroll: true });
     });
     closeBtn?.addEventListener("click", () => closeSuperSearch(true));
@@ -264,7 +290,7 @@ collieApp.register(function* (shared) {
       cancelSearch();
       if (raw.trim() !== searchQuery) window.__collieHideSearchPanel();
       if (!raw.trim()) {
-        renderSearchResults("", [], 0, false);
+        runSuperSearch("");
         return;
       }
       searchTimer = setTimeout(() => { searchTimer = 0; runSuperSearch(raw); }, 180);
@@ -288,7 +314,6 @@ collieApp.register(function* (shared) {
       } else if (e.key === "Enter") {
         e.preventDefault();
         const q = input.value.trim();
-        if (!q) return;
         if (q === searchQuery && searchSettled && searchHits.length) {
           const hit = searchHits[Math.max(0, searchIdx)];
           selectSearchHit(hit);

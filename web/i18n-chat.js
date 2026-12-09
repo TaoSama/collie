@@ -186,6 +186,8 @@
 
     // Search
     "search.taskOpen": ["会话打开中", "Session open"],
+    "search.taskStatusArchived": ["已归档", "Archived"],
+    "search.recentTasks": ["最近已结束 / 已归档任务", "Recently ended / archived tasks"],
     "search.count": ["{n} 条", "{n}"],
     "search.countMore": ["{shown}/{total} 条", "{shown}/{total}"],
     "search.loading": ["正在搜索…", "Searching…"],

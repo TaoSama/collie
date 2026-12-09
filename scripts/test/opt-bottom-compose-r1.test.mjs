@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 const optComposeSrc = readFileSync(new URL("../../web/app-opt-compose.js", import.meta.url), "utf8");
 const searchSrc = readFileSync(new URL("../../web/app-main-chat-search.js", import.meta.url), "utf8");
+const taskQuerySrc = readFileSync(new URL("../../web/search-task-query.js", import.meta.url), "utf8");
 const historySrc = readFileSync(new URL("../../web/app-main-chat-history.js", import.meta.url), "utf8");
 const paneInputSrc = readFileSync(new URL("../../web/app-pane-input.js", import.meta.url), "utf8");
 
@@ -260,6 +261,7 @@ test("P1-1: real mousedown -> click on #super-thread [data-opt-write] preserves 
       },
     },
   });
+  vm.runInContext(taskQuerySrc, ctx);
   vm.runInContext(searchSrc, ctx);
 
   const writeBtnTarget = { closest: (sel) => (sel === "#super-thread [data-opt-write]" ? {} : null) };

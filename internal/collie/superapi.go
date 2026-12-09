@@ -213,7 +213,8 @@ func (s *Server) superSearchAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 // superSearch searches the unified FTS5 index and preserves legacy workers=1
-// task matching for main-chat search.
+// task matching for main-chat search. task_q separates task terms from a status
+// prefix in q; an empty q without task_q lists recent openable ended tasks.
 func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeSuperSearch(w, r) {
 		return
@@ -235,8 +236,14 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "搜索失败，请稍后重试"})
 		return
 	}
-	if query.Get("workers") == "1" && normalizeSearchScope(scope) == searchScopeChat && (thread == "" || thread == mainThread) && result.Query != "" {
-		result.Workers = s.searchWorkerTasks(result.Query)
+	if query.Get("workers") == "1" && normalizeSearchScope(scope) == searchScopeChat && (thread == "" || thread == mainThread) {
+		taskQuery, recentOnly := result.Query, false
+		if query.Has("task_q") {
+			taskQuery = query.Get("task_q")
+		} else {
+			recentOnly = result.Query == ""
+		}
+		result.Workers = s.searchWorkerTasks(taskQuery, recentOnly)
 	}
 	writeJSON(w, 200, result)
 }

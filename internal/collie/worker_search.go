@@ -25,7 +25,7 @@ func (w *Worker) searchableTask() bool {
 	return w.Conv == "" && (w.Thread == mainThread || w.Thread == "")
 }
 
-func (s *Server) searchWorkerTasks(q string) []WorkerSearchHit {
+func (s *Server) searchWorkerTasks(q string, recentOnly bool) []WorkerSearchHit {
 	s.sup.mu.Lock()
 	var candidates []Worker
 	for _, worker := range s.sup.st.Workers {
@@ -52,6 +52,9 @@ func (s *Server) searchWorkerTasks(q string) []WorkerSearchHit {
 	}
 	hits := make([]WorkerSearchHit, 0)
 	for _, w := range candidates {
+		if recentOnly && !w.Ended {
+			continue
+		}
 		hit := WorkerSearchHit{Name: w.Name, Title: w.Name, At: w.CreatedAt, Session: w.Session}
 		switch {
 		case w.Ended:
@@ -60,6 +63,9 @@ func (s *Server) searchWorkerTasks(q string) []WorkerSearchHit {
 				continue
 			}
 			hit.Title, hit.HistoryID = cmp.Or(h.Title, w.Name), h.ID
+			if recentOnly && !h.Ended.IsZero() {
+				hit.At = h.Ended
+			}
 		case w.PaneID != "":
 			hit.Title, hit.PaneID = cmp.Or(workerSearchTitle(w), w.Name), w.PaneID
 		default:
@@ -81,12 +87,14 @@ func (s *Server) searchWorkerTasks(q string) []WorkerSearchHit {
 
 func workerSearchSnippet(title, name, task string, terms [][]rune) (string, bool) {
 	brief := oneLine(task)
-	if title != name {
-		if brief == "" {
-			brief = name
-		} else {
-			brief = name + " · " + brief
-		}
+	if title != name && brief != "" {
+		brief = name + " · " + brief
+	}
+	if brief == "" {
+		brief = name
+	}
+	if len(terms) == 0 {
+		return clip(brief, searchSnippetRunes), true
 	}
 	if snippet, ok := matchTermsSnippet(brief, terms); ok {
 		return snippet, true

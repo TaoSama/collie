@@ -81,6 +81,17 @@ func TestSuperSearchWorkerTasks(t *testing.T) {
 		!strings.Contains(hits[0].Snippet, "极限页码") {
 		t.Fatalf("title and late task match: %+v", hits)
 	}
+	if recent := read("", "&workers=1"); recent.Total != 0 || len(recent.Results) != 0 || len(recent.Workers) != 1 ||
+		recent.Workers[0].HistoryID != "correct-history" {
+		t.Fatalf("empty query should return only recent openable ended tasks: %+v", recent)
+	}
+	if all := read("进行中", "&workers=1&task_q="); len(all.Workers) != 2 ||
+		len([]rune(all.Workers[0].Snippet)) > searchSnippetRunes || all.Workers[0].PaneID != "pane" {
+		t.Fatalf("status-only query should search all tasks with bounded snippets: %+v", all.Workers)
+	}
+	if hits := read("已结束 分页验收", "&workers=1&task_q="+url.QueryEscape("分页验收")).Workers; len(hits) != 1 || hits[0].HistoryID != "correct-history" {
+		t.Fatalf("task_q should be independent from the raw message query: %+v", hits)
+	}
 	for _, more := range []string{"", "&workers=1&thread=ext:test"} {
 		if hits := read("订单分页", more).Workers; len(hits) != 0 {
 			t.Fatalf("workers requested outside main chat search: %+v", hits)

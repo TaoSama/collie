@@ -137,8 +137,9 @@
   workers[0].report_at = ago(2);
   const workerPreview = new URLSearchParams(location.search).has("worker-preview");
   const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23) };
+  const blockedWorker = { name: "codex-1", kind: "codex", task: "确认订单页码越界时的处理方案", thread: "chat:main", pane_id: "w3:p1", workspace_id: "w3", machine: "", created_at: ago(30), status: "blocked" };
   if (workerPreview) {
-    workers.push(endedWorker);
+    workers.push(endedWorker, blockedWorker);
     const pagination = agents.find((a) => a.name === "fix-flaky-test");
     const release = agents.find((a) => a.name === "release-notes");
     pagination.status = release.status = "idle";
@@ -1133,9 +1134,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/search") {
       const rawQ = (q.get("q") || "").trim();
+      const withWorkers = q.get("workers") === "1";
+      const taskQ = (q.has("task_q") ? q.get("task_q") : rawQ).trim();
+      const recentOnly = !rawQ && !q.has("task_q");
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));
-      if (!rawQ) return json({ query: "", results: [], total: 0, has_more: false });
+      if (!rawQ && !withWorkers) return json({ query: "", results: [], total: 0, has_more: false });
       const terms = [...new Set(rawQ.toLowerCase().split(/\s+/).filter(Boolean))];
+      const taskTerms = [...new Set(taskQ.toLowerCase().split(/\s+/).filter(Boolean))];
       const all = [...earlierEntries, ...entries].filter((e) => e.role === "user" || e.role === "collie");
       const cleanOne = (e, withLinks) => {
         let t = String(e.text || "").replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, " $1 ");
@@ -1153,20 +1158,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         return (s > 0 ? "…" : "") + text.slice(s, end).trim() + (end < text.length ? "…" : "");
       };
       const hits = [];
-      for (const e of all) {
+      if (rawQ) for (const e of all) {
         const sn = snipOf(cleanOne(e, false)) ?? snipOf(cleanOne(e, true));
         if (sn !== null) hits.push({ id: e.id, role: e.role, at: e.at, snippet: sn });
       }
       hits.sort((a, b) => new Date(b.at) - new Date(a.at));
-      const tasks = q.get("workers") !== "1" ? [] : workers.flatMap((w) => {
+      const tasks = !withWorkers ? [] : workers.flatMap((w) => {
         const live = !w.ended && agents.find((a) => a.pane_id === w.pane_id);
         const ended = w.ended && history.find((h) => h.name === w.name && h.session === w.session);
-        if (!live && !ended) return [];
+        if ((recentOnly && !w.ended) || (!live && !ended)) return [];
         const title = live?.topic || ended?.title || w.name;
         const brief = [w.name !== title ? w.name : "", w.task].filter(Boolean).join(" · ");
-        if (!snipOf([title, brief].join(" · "))) return [];
-        const snippet = snipOf(brief, terms.filter((term) => brief.toLowerCase().includes(term))) || brief.slice(0, 140);
-        return [{ name: w.name, title, snippet, at: w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
+        if (snipOf([title, brief].join(" · "), taskTerms) === null) return [];
+        const snippet = snipOf(brief, taskTerms.filter((term) => brief.toLowerCase().includes(term))) || brief.slice(0, 140);
+        return [{ name: w.name, title, snippet, at: recentOnly ? ended.ended : w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
       });
       return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim, workers: tasks });
     }
