@@ -51,6 +51,41 @@ xcodebuild -project Duomu.xcodeproj \
   archive
 ```
 
+## Hosted TestFlight releases
+
+`.github/workflows/ios.yml` keeps verification and publication independent:
+
+| Trigger | Result |
+| --- | --- |
+| Branch push or PR changing `ios/**` or the iOS workflow | Full `verify`: tests, simulator/device builds, and screenshots |
+| `ios-vX.Y.Z` tag | Signed TestFlight release on `macos-15`; no simulator wait |
+| Manual run with `upload_testflight=false` | Full `verify` |
+| Manual run with `upload_testflight=true` and `version=X.Y.Z` | Signed TestFlight release; optional `build_number` override |
+
+Configure an `ios-release` environment. Common required Secrets are `APPLE_TEAM_ID`, `IOS_BUNDLE_ID`, `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`, `APPLE_PROVISIONING_PROFILE_APP_BASE64`, and `APPLE_PROVISIONING_PROFILE_WIDGET_BASE64`. Missing or partial credentials fail the release; the workflow never reports a skipped upload as success.
+
+Choose exactly one upload authentication mode:
+
+| Mode | Configuration |
+| --- | --- |
+| Individual ASC API Key | `ASC_KEY_ID` + `ASC_PRIVATE_KEY_P8_BASE64`; leave `ASC_ISSUER_ID` empty |
+| Team ASC API Key | The same key pair plus `ASC_ISSUER_ID` |
+| Apple ID fallback | `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD`; used only when no `.p8` key pair is configured |
+
+The API mode queries both Builds and Build Uploads, including failed and paginated records, then selects the maximum integer build number plus one. A manual override must exceed the observed maximum. The current known cloud build floor is 2, so a new build is never numbered below 3. Without API access, the default is the current Unix timestamp; a manual number must be greater than 2 but cannot detect uploads made outside this workflow. Releases are serialized to prevent in-repository number races.
+
+Optional Variables:
+
+- `IOS_XCODE_VERSION`: exact installed Xcode to select. The job always prints and enforces Xcode and iOS SDK 26+.
+- `IOS_MIN_XCODE_VERSION` and `IOS_MIN_SDK_VERSION`: override the default `26.0` floors.
+- `ASC_BETA_GROUPS`: comma-separated external TestFlight group names. Only ASC API Key mode uses this setting.
+- `ASC_BETA_WHAT_TO_TEST`: optional TestFlight release notes.
+- `ASC_BETA_LOCALE`: release-note locale, default `en-US`.
+
+With external groups configured, the uploader waits for the build to become `VALID`, resolves every group before making changes, synchronizes release notes, enables automatic tester notifications, and associates the build idempotently. It creates only a **Beta App Review** submission when required; it never submits the build for formal App Store review. A build awaiting Beta review is reported as pending, not as installable. App-specific password mode only uploads and retains internal-group automatic distribution.
+
+The release job verifies both app and widget signatures, bundle metadata, production entitlements, embedded profiles, and arm64 dSYM UUIDs before upload. IPA, dSYMs, hashes, and non-secret result metadata are retained for seven days. Temporary keys, profiles, and the keychain are destroyed both on script exit and by an `if: always()` workflow step.
+
 ## Regenerating Assets & Project Files
 
 - Regenerate 1024×1024 opaque sRGB B1 Paw App Icons (no alpha channel):
