@@ -20,6 +20,8 @@ test('verification stays comprehensive while hosted release is independent and f
   assert.match(testflight, /if: always\(\)/);
   assert.doesNotMatch(release, /\$\(install_profile/);
   assert.match(release, /printf -v "\$name_var" '%s' "\$profile_name"/);
+  assert.doesNotMatch(release, /application-groups\.0|keychain-access-groups\.0/);
+  assert.match(release, /widget-entitlements\.plist" keychain-access-groups:0 "\$APPLE_TEAM_ID\.\$IOS_BUNDLE_ID"/);
 });
 
 test('manual releases require explicit version and support build override', () => {

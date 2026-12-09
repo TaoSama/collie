@@ -206,17 +206,17 @@ codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 codesign --verify --strict --verbose=2 "$WIDGET_PATH"
 SIGNATURE_INFO=$(codesign -dvvv "$APP_PATH" 2>&1)
 grep -q '^Authority=Apple Distribution' <<< "$SIGNATURE_INFO" || fail "app is not signed with Apple Distribution"
-codesign -d --entitlements :- "$APP_PATH" > "$VERIFY_DIR/app-entitlements.plist"
-codesign -d --entitlements :- "$WIDGET_PATH" > "$VERIFY_DIR/widget-entitlements.plist"
+codesign -d --entitlements - --xml "$APP_PATH" > "$VERIFY_DIR/app-entitlements.plist"
+codesign -d --entitlements - --xml "$WIDGET_PATH" > "$VERIFY_DIR/widget-entitlements.plist"
 assert_plist "$VERIFY_DIR/app-entitlements.plist" application-identifier "$APPLE_TEAM_ID.$IOS_BUNDLE_ID"
 assert_plist "$VERIFY_DIR/app-entitlements.plist" aps-environment production
 assert_plist "$VERIFY_DIR/app-entitlements.plist" get-task-allow false
-assert_plist "$VERIFY_DIR/app-entitlements.plist" com.apple.security.application-groups.0 "$APP_GROUP_ID"
-assert_plist "$VERIFY_DIR/app-entitlements.plist" keychain-access-groups.0 "$APPLE_TEAM_ID.$IOS_BUNDLE_ID"
+assert_plist "$VERIFY_DIR/app-entitlements.plist" com.apple.security.application-groups:0 "$APP_GROUP_ID"
+assert_plist "$VERIFY_DIR/app-entitlements.plist" keychain-access-groups:0 "$APPLE_TEAM_ID.$IOS_BUNDLE_ID"
 assert_plist "$VERIFY_DIR/widget-entitlements.plist" application-identifier "$APPLE_TEAM_ID.$WIDGET_BUNDLE_ID"
 assert_plist "$VERIFY_DIR/widget-entitlements.plist" get-task-allow false
-assert_plist "$VERIFY_DIR/widget-entitlements.plist" com.apple.security.application-groups.0 "$APP_GROUP_ID"
-assert_plist "$VERIFY_DIR/widget-entitlements.plist" keychain-access-groups.0 "$APPLE_TEAM_ID.$WIDGET_BUNDLE_ID"
+assert_plist "$VERIFY_DIR/widget-entitlements.plist" com.apple.security.application-groups:0 "$APP_GROUP_ID"
+assert_plist "$VERIFY_DIR/widget-entitlements.plist" keychain-access-groups:0 "$APPLE_TEAM_ID.$IOS_BUNDLE_ID"
 
 security cms -D -i "$APP_PATH/embedded.mobileprovision" -o "$VERIFY_DIR/app-embedded.plist"
 security cms -D -i "$WIDGET_PATH/embedded.mobileprovision" -o "$VERIFY_DIR/widget-embedded.plist"
