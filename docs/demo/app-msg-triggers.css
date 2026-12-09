@@ -283,7 +283,7 @@
   background: var(--bg);
   border: var(--bw) solid var(--line-2);
   border-radius: calc(10px * var(--round));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .1);
+  box-shadow: var(--shadow-pop);
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -356,4 +356,26 @@
   font-size: var(--fs-small);
   color: var(--t-meta);
   text-align: center;
+}
+
+.mt-opt-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mt-opt-check-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.mt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--t-secondary);
+  cursor: pointer;
+  user-select: none;
+  line-height: 1.4;
 }

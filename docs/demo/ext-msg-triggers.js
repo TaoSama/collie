@@ -48,9 +48,13 @@
       const nameEl = hostEl.querySelector('[data-mt-field="name"]');
       const filterEl = hostEl.querySelector('[data-mt-field="filter_prompt"]');
       const llmEl = hostEl.querySelector('[data-mt-field="llm_prompt"]');
+      const incBotEl = hostEl.querySelector('[data-mt-opt="include_bot"]');
+      const incMutedEl = hostEl.querySelector('[data-mt-opt="include_muted"]');
       if (nameEl) state.draft.name = nameEl.value;
       if (filterEl) state.draft.filter_prompt = filterEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
+      if (incBotEl) state.draft.include_bot = !!incBotEl.checked;
+      if (incMutedEl) state.draft.include_muted = !!incMutedEl.checked;
     }
 
     function ensureSlots(el) {
@@ -203,6 +207,17 @@
           if (e.target.closest("[data-mt-field]") && state.draft) state.draftDirty = true;
         });
         el.addEventListener("change", (e) => {
+          const opt = e.target.closest("[data-mt-opt]");
+          if (opt && state.draft) {
+            syncDraftFromDOM();
+            const k = opt.dataset.mtOpt;
+            if (k === "include_bot" || k === "include_muted") {
+              state.draft[k] = !!opt.checked;
+              state.draftDirty = true;
+              draw(["rules"]);
+            }
+            return;
+          }
           const field = e.target.closest("[data-mt-field]");
           if (!field || !state.draft) return;
           const k = field.dataset.mtField;

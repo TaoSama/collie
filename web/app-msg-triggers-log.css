@@ -292,6 +292,7 @@
   .mt-msel-trigger,
   .mt-msel-search { height: 44px; }
   .mt-msel-opt { min-height: 44px; }
+  .mt-check { min-height: 44px; }
   .mt-pick-chip { height: 44px; min-width: 44px; }
   .mt-model-chip { height: 44px; }
   .mt-model-chip .mt-model-pick { height: 42px; }
