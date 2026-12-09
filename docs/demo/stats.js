@@ -6,6 +6,7 @@
 
   const MODEL_COLORS = ["var(--tu-m1)", "var(--tu-m2)", "var(--tu-m3)", "var(--tu-m4)", "var(--tu-m5)"];
   const AGENT_LABELS = { codex: "Codex", antigravity: "Antigravity", claude: "Claude", gemini: "Gemini" };
+  const PROJECT_TOP_LIMIT = 5;
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -164,8 +165,8 @@
     const projected = Number(pace.projected) || 0;
 
     const W = narrow ? 336 : 680;
-    const H = narrow ? 132 : 168;
-    const padL = 6, padR = 6, padT = 24, padB = 22;
+    const H = narrow ? 148 : 168;
+    const padL = 6, padR = 6, padT = narrow ? 28 : 24, padB = 22;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const fsLbl = narrow ? 11.5 : 12;
     const fsAxis = narrow ? 11 : 12;
@@ -229,22 +230,32 @@
       let projTextY, usualTextY;
       if (projected >= usualDay) {
         projTextY = Math.max(15, projEndY - 10);
-        usualTextY = Math.min(padT + plotH - 4, Math.max(usualEndY + 17, projTextY + 18));
+        usualTextY = Math.min(padT + plotH - 4, Math.max(usualEndY + (narrow ? 19 : 17), projTextY + (narrow ? 21 : 18)));
       } else {
         usualTextY = Math.max(15, usualEndY - 10);
-        projTextY = Math.min(padT + plotH - 4, Math.max(projEndY + 17, usualTextY + 18));
+        projTextY = Math.min(padT + plotH - 4, Math.max(projEndY + (narrow ? 19 : 17), usualTextY + (narrow ? 21 : 18)));
       }
       endLabels = `
         <polyline points="${usualLine}" fill="none" stroke="var(--fg-4)" stroke-width="1.4" stroke-dasharray="2.5 3.5"/>
         <polyline points="${projLine}" fill="none" stroke="var(--c-cpu)" stroke-width="1.8" stroke-dasharray="4 4" stroke-opacity="0.88"/>
         <circle cx="${sx(24).toFixed(1)}" cy="${projEndY.toFixed(1)}" r="3.8" fill="var(--bg)" stroke="var(--c-cpu)" stroke-width="2"/>
-        <text x="${(W - padR).toFixed(1)}" y="${projTextY.toFixed(1)}" text-anchor="end" fill="var(--fg)" font-size="${fsLbl}" font-weight="600">预计 ${fmtTok(projected)}</text>
-        <text x="${(W - padR).toFixed(1)}" y="${usualTextY.toFixed(1)}" text-anchor="end" fill="var(--t-meta)" font-size="${fsAxis}">平时 ${fmtTok(usualDay)}</text>`;
+        <text class="tu-chart-lbl" x="${(W - padR).toFixed(1)}" y="${projTextY.toFixed(1)}" text-anchor="end" fill="var(--fg)" font-size="${fsLbl}" font-weight="600">预计 ${fmtTok(projected)}</text>
+        <text class="tu-chart-lbl" x="${(W - padR).toFixed(1)}" y="${usualTextY.toFixed(1)}" text-anchor="end" fill="var(--t-meta)" font-size="${fsAxis}">平时 ${fmtTok(usualDay)}</text>`;
     }
 
-    const rightReserve = showCompare ? (narrow ? 124 : 148) : 44;
-    const nowLabelX = Math.min(W - padR - rightReserve, Math.max(46, nowX));
-    const nowLabelY = Math.max(15, nowY - 10);
+    const rightReserve = showCompare ? (narrow ? 108 : 148) : 44;
+    let nowLabelAnchor = "middle";
+    let nowLabelX = Math.min(W - padR - rightReserve, Math.max(46, nowX));
+    if (narrow) {
+      if (nowX >= W * 0.42) {
+        nowLabelAnchor = "end";
+        nowLabelX = Math.min(W - padR - rightReserve + 28, Math.max(92, nowX - 4));
+      } else {
+        nowLabelAnchor = "start";
+        nowLabelX = Math.max(padL, nowX - 6);
+      }
+    }
+    const nowLabelY = Math.max(15, nowY - (narrow ? 12 : 10));
 
     const hitRects = coarse ? "" : Array.from({ length: 24 }, (_, h) => {
       const x1 = sx(h), w = sx(h + 1) - x1;
@@ -276,7 +287,7 @@
       <polyline points="${todayLine}" fill="none" stroke="var(--c-cpu)" stroke-width="2.2"/>
       ${endLabels}
       <circle cx="${nowX.toFixed(1)}" cy="${nowY.toFixed(1)}" r="4" fill="var(--c-cpu)" stroke="var(--bg)" stroke-width="2"/>
-      <text x="${nowLabelX.toFixed(1)}" y="${nowLabelY.toFixed(1)}" text-anchor="middle" fill="var(--fg)" font-size="${fsLbl}" font-weight="600">现在 ${fmtTok(todayVal)}</text>
+      <text class="tu-chart-lbl" x="${nowLabelX.toFixed(1)}" y="${nowLabelY.toFixed(1)}" text-anchor="${nowLabelAnchor}" fill="var(--fg)" font-size="${fsLbl}" font-weight="600">现在 ${fmtTok(todayVal)}</text>
       ${ticks}
       ${hitRects}
     </svg>${mobileTapOverlay}<div class="tu-chart-tip${coarse && ui.chartTipOpen ? " show" : ""}" id="tu-chart-tip" aria-live="polite">${coarse && ui.chartTipOpen ? esc(nowSummaryText) : ""}</div>`;
@@ -320,9 +331,10 @@
       return icon("folder", icoFn);
     };
 
-    const drawGroup = (title, color, sum, list, collapsible) => {
+    const drawGroup = (groupKey, title, color, sum, list) => {
       if (!list.length) return "";
-      const limit = collapsible && !ui.showAllOther ? 6 : list.length;
+      const expanded = !!(ui.expandedGroups?.[groupKey] ?? (groupKey === "other" && ui.showAllOther));
+      const limit = expanded ? list.length : PROJECT_TOP_LIMIT;
       const shown = list.slice(0, limit);
       const hiddenCount = list.length - shown.length;
       const rowsHtml = shown.map((p) => {
@@ -338,8 +350,10 @@
         </button>${sel ? renderRowDetail(p) : ""}`;
       }).join("");
       const moreBtn = hiddenCount > 0
-        ? `<button type="button" class="tu-more-btn" data-tu-more="1" data-fk="more">显示其余 ${hiddenCount} 项</button>`
-        : (collapsible && ui.showAllOther && list.length > 6 ? `<button type="button" class="tu-more-btn" data-tu-more="0" data-fk="more">收起其余项</button>` : "");
+        ? `<button type="button" class="tu-more-btn" data-tu-more="1" data-tu-group="${groupKey}" data-fk="more:${groupKey}" aria-expanded="false">显示其余 ${hiddenCount} 项</button>`
+        : (expanded && list.length > PROJECT_TOP_LIMIT
+          ? `<button type="button" class="tu-more-btn" data-tu-more="0" data-tu-group="${groupKey}" data-fk="more:${groupKey}" aria-expanded="true">收起其余项</button>`
+          : "");
       return `<div class="tu-group-h">
           <span class="g-l"><span class="g-dot" style="background:${color}"></span>${title}</span>
           <span class="g-r"><span>${fmtTok(sum)}</span><span class="g-pct">${fmtPct(sum / total * 100)}</span></span>
@@ -354,9 +368,9 @@
     </div>`;
 
     return barHtml
-      + drawGroup("开发", "var(--tu-dev)", devSum, devList, false)
-      + drawGroup("非开发", "var(--tu-other)", othSum, othList, true)
-      + (unkSum > 0 ? drawGroup("未归属", "var(--fg-4)", unkSum, unkList, false) : "");
+      + drawGroup("dev", "开发", "var(--tu-dev)", devSum, devList)
+      + drawGroup("other", "非开发", "var(--tu-other)", othSum, othList)
+      + (unkSum > 0 ? drawGroup("unknown", "未归属", "var(--fg-4)", unkSum, unkList) : "");
   }
 
   function renderModelsTab(summaryData, rg, ui, opts) {
@@ -828,13 +842,19 @@
   }
 
   function renderPage(data, ui = {}, opts = {}) {
+    const expandedGroups = {
+      dev: !!(ui.expandedGroups?.dev ?? ui.showAllDev),
+      other: !!(ui.expandedGroups?.other ?? ui.showAllOther),
+      unknown: !!(ui.expandedGroups?.unknown ?? ui.showAllUnknown),
+    };
     const state = {
       dim: ui.dim === "models" ? "models" : "projects",
       range: ["1d", "3d", "7d"].includes(ui.range) ? ui.range : "7d",
       attDays: ui.attDays === 30 ? 30 : 7,
       formulaOpen: !!ui.formulaOpen,
       attFormulaOpen: !!ui.attFormulaOpen,
-      showAllOther: !!ui.showAllOther,
+      showAllOther: expandedGroups.other,
+      expandedGroups,
       selectedRow: ui.selectedRow || null,
       selectedCell: ui.selectedCell || null,
       hmFocus: ui.hmFocus || null,

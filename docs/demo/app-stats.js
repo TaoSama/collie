@@ -33,6 +33,7 @@ collieApp.register(function* (shared) {
     formulaOpen: false,
     attFormulaOpen: false,
     showAllOther: false,
+    expandedGroups: { dev: false, other: false, unknown: false },
     selectedRow: null,
     selectedCell: null,
     hmFocus: null,
@@ -305,7 +306,13 @@ collieApp.register(function* (shared) {
       };
     });
     body.querySelectorAll("[data-tu-more]").forEach((b) => {
-      b.onclick = () => { statsUI.showAllOther = b.dataset.tuMore === "1"; redrawStats("more"); };
+      b.onclick = () => {
+        const grp = b.dataset.tuGroup || "other";
+        const expand = b.dataset.tuMore === "1";
+        statsUI.expandedGroups = { ...statsUI.expandedGroups, [grp]: expand };
+        if (grp === "other") statsUI.showAllOther = expand;
+        redrawStats("more:" + grp);
+      };
     });
 
     const days = statsData.summary?.heatmap_7d || [];

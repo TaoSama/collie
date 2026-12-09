@@ -295,3 +295,216 @@ test("bindStatsContainer is idempotent across repeated polls so desktop heatmap 
   assert.equal(cells[0].getAttribute("aria-selected"), "false");
   assert.equal(readout.textContent, "点击或用方向键查看具体时段");
 });
+
+function makeProjects(prefix, place, count) {
+  return Array.from({ length: count }, (_, i) => ({
+    key: `${prefix}-${i + 1}`,
+    name: `${prefix}-${i + 1}`,
+    place,
+    total: (count - i) * 10_000_000,
+    in_tok: 1_000_000,
+    out_tok: 500_000,
+    cache_read: 8_000_000,
+    cache_write: 500_000,
+    req: 20,
+  }));
+}
+
+test("renderPage does not render collapse buttons when each project group has 5 or fewer items", () => {
+  const projects = [
+    ...makeProjects("dev-repo", "dev", 5),
+    ...makeProjects("other-dir", "other", 5),
+    ...makeProjects("unk-dir", "unknown", 3),
+  ];
+  const total = projects.reduce((sum, p) => sum + p.total, 0);
+  const summary = sampleSummary({
+    ranges: {
+      "1d": { total, projects, models: [], agents: {}, machines: {} },
+      "3d": { total, projects, models: [], agents: {}, machines: {} },
+      "7d": { total, projects, models: [], agents: {}, machines: {} },
+    },
+  });
+  const html = stats.renderPage(
+    { today: sampleToday(), summary, attention: { 7: sampleAttention() } },
+    { dim: "projects", range: "7d", attDays: 7 },
+  );
+
+  assert.doesNotMatch(html, /tu-more-btn/);
+  assert.doesNotMatch(html, /显示其余/);
+  assert.doesNotMatch(html, /收起其余项/);
+  for (let i = 1; i <= 5; i++) {
+    assert.match(html, new RegExp(`data-tu-row="p:dev-repo-${i}"`));
+    assert.match(html, new RegExp(`data-tu-row="p:other-dir-${i}"`));
+  }
+  for (let i = 1; i <= 3; i++) {
+    assert.match(html, new RegExp(`data-tu-row="p:unk-dir-${i}"`));
+  }
+});
+
+test("renderPage defaults each project group to Top 5 and expands/collapses groups independently", () => {
+  const projects = [
+    ...makeProjects("dev-repo", "dev", 8),
+    ...makeProjects("other-dir", "other", 7),
+    ...makeProjects("unk-dir", "unknown", 6),
+  ];
+  const total = projects.reduce((sum, p) => sum + p.total, 0);
+  const summary = sampleSummary({
+    ranges: {
+      "1d": { total, projects, models: [], agents: {}, machines: {} },
+      "3d": { total, projects, models: [], agents: {}, machines: {} },
+      "7d": { total, projects, models: [], agents: {}, machines: {} },
+    },
+  });
+
+  // Default collapsed state: Top 5 per group
+  const collapsed = stats.renderPage(
+    { today: sampleToday(), summary, attention: { 7: sampleAttention() } },
+    { dim: "projects", range: "7d", attDays: 7 },
+  );
+  assert.match(collapsed, /data-tu-row="p:dev-repo-5"/);
+  assert.doesNotMatch(collapsed, /data-tu-row="p:dev-repo-6"/);
+  assert.match(collapsed, /data-tu-more="1" data-tu-group="dev" data-fk="more:dev" aria-expanded="false">显示其余 3 项</);
+
+  assert.match(collapsed, /data-tu-row="p:other-dir-5"/);
+  assert.doesNotMatch(collapsed, /data-tu-row="p:other-dir-6"/);
+  assert.match(collapsed, /data-tu-more="1" data-tu-group="other" data-fk="more:other" aria-expanded="false">显示其余 2 项</);
+
+  assert.match(collapsed, /data-tu-row="p:unk-dir-5"/);
+  assert.doesNotMatch(collapsed, /data-tu-row="p:unk-dir-6"/);
+  assert.match(collapsed, /data-tu-more="1" data-tu-group="unknown" data-fk="more:unknown" aria-expanded="false">显示其余 1 项</);
+
+  // Expanding dev only keeps other and unknown collapsed
+  const devExpanded = stats.renderPage(
+    { today: sampleToday(), summary, attention: { 7: sampleAttention() } },
+    { dim: "projects", range: "7d", attDays: 7, expandedGroups: { dev: true } },
+  );
+  assert.match(devExpanded, /data-tu-row="p:dev-repo-8"/);
+  assert.match(devExpanded, /data-tu-more="0" data-tu-group="dev" data-fk="more:dev" aria-expanded="true">收起其余项</);
+  assert.doesNotMatch(devExpanded, /data-tu-row="p:other-dir-6"/);
+  assert.match(devExpanded, /data-tu-more="1" data-tu-group="other" data-fk="more:other" aria-expanded="false">显示其余 2 项</);
+
+  // Legacy showAllOther flag continues to expand only the non-dev group
+  const legacyOtherExpanded = stats.renderPage(
+    { today: sampleToday(), summary, attention: { 7: sampleAttention() } },
+    { dim: "projects", range: "7d", attDays: 7, showAllOther: true },
+  );
+  assert.doesNotMatch(legacyOtherExpanded, /data-tu-row="p:dev-repo-6"/);
+  assert.match(legacyOtherExpanded, /data-tu-row="p:other-dir-7"/);
+  assert.match(legacyOtherExpanded, /data-tu-more="0" data-tu-group="other" data-fk="more:other" aria-expanded="true">收起其余项</);
+});
+
+test("bindStatsContainer toggles Top 5 expand/collapse independently per project group", async () => {
+  const appStatsSrc = readFileSync(new URL("../../web/app-stats.js", import.meta.url), "utf8");
+  const projects = [
+    ...makeProjects("dev-repo", "dev", 8),
+    ...makeProjects("other-dir", "other", 7),
+  ];
+  const total = projects.reduce((sum, p) => sum + p.total, 0);
+  const summary = sampleSummary({
+    ranges: {
+      "1d": { total, projects, models: [], agents: {}, machines: {} },
+      "3d": { total, projects, models: [], agents: {}, machines: {} },
+      "7d": { total, projects, models: [], agents: {}, machines: {} },
+    },
+  });
+
+  let moreBtns = [];
+  const parseMoreButtons = (html) => {
+    const out = [];
+    const re = /data-tu-more="([01])" data-tu-group="([^"]+)"/g;
+    let m;
+    while ((m = re.exec(html))) {
+      out.push({ dataset: { tuMore: m[1], tuGroup: m[2] }, onclick: null });
+    }
+    return out;
+  };
+
+  let pageNode = {};
+  const body = {
+    _html: "",
+    _inner: "",
+    scrollTop: 0,
+    get innerHTML() { return this._inner; },
+    set innerHTML(v) {
+      this._inner = v;
+      pageNode = {};
+      moreBtns = parseMoreButtons(v);
+    },
+    querySelector(sel) {
+      if (sel === ".st-page") return pageNode;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-tu-more]") return moreBtns;
+      return [];
+    },
+  };
+
+  let api;
+  const shared = {
+    $: (sel) => (sel === "#devices-body" ? body : null),
+    store: { get: (_k, d) => d, set() {} },
+    touchMQ: { matches: false },
+    narrowMQ: { addEventListener() {} },
+    narrow: () => false,
+    ico: () => "",
+    sysm: new Map(),
+    view: "devices",
+    devTab: "stats",
+    api: async (url) => {
+      if (url === "/api/usage/today") return sampleToday();
+      if (url === "/api/usage/summary") return summary;
+      if (url.startsWith("/api/super/attention-summary")) return sampleAttention();
+      return {};
+    },
+  };
+  const appCtx = {
+    window: { collieStats: stats },
+    collieApp: {
+      register(gen) {
+        const it = gen(shared);
+        api = it.next().value;
+        it.next();
+      },
+    },
+    document: { activeElement: null },
+    history: { state: {} },
+    location: { hash: "#/devices/stats" },
+    CSS: { escape: (s) => s },
+    Date,
+    Number,
+    Array,
+    String,
+    Math,
+    Promise,
+    Set,
+    Map,
+  };
+  vm.runInNewContext(appStatsSrc, appCtx);
+  await api.loadStats(true);
+
+  assert.equal(moreBtns.length, 2);
+  assert.doesNotMatch(body.innerHTML, /data-tu-row="p:dev-repo-6"/);
+  assert.doesNotMatch(body.innerHTML, /data-tu-row="p:other-dir-6"/);
+
+  // Expand dev group
+  const devExpandBtn = moreBtns.find((b) => b.dataset.tuGroup === "dev");
+  devExpandBtn.onclick();
+  assert.match(body.innerHTML, /data-tu-row="p:dev-repo-8"/);
+  assert.match(body.innerHTML, /data-tu-more="0" data-tu-group="dev"/);
+  assert.doesNotMatch(body.innerHTML, /data-tu-row="p:other-dir-6"/);
+
+  // Collapse dev group back to Top 5
+  const devCollapseBtn = moreBtns.find((b) => b.dataset.tuGroup === "dev");
+  devCollapseBtn.onclick();
+  assert.doesNotMatch(body.innerHTML, /data-tu-row="p:dev-repo-6"/);
+  assert.match(body.innerHTML, /data-tu-more="1" data-tu-group="dev"[^>]*>显示其余 3 项</);
+});
+
+test("stats.css keeps 44px touch height strictly inside mobile/coarse @media blocks", () => {
+  const css = readFileSync(new URL("../../web/stats.css", import.meta.url), "utf8");
+  const mediaStart = css.indexOf("@media ");
+  assert.ok(mediaStart > 0, "expected @media breakpoints in web/stats.css");
+  const desktopSection = css.slice(0, mediaStart);
+  assert.doesNotMatch(desktopSection, /(?:min-)?height\s*:\s*44px\b/, "desktop global CSS in web/stats.css must not use 44px touch heights");
+});
