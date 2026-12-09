@@ -1,0 +1,7 @@
+# Project A: 导航重构
+Aliases: nav-rewrite
+One-line summary: 侧栏导航改折叠树
+Goal: 降低首屏导航占用
+Seen in: 导航重构群、前端周会 (5 people)
+
+已完成方案评审，进入开发。
