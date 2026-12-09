@@ -172,12 +172,12 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	canUseWorker := true
 	var restricted bool
 	alias := t.Alias
-	if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+	if req := t.LarkRequest; c.Ext == larkxID && req != nil && (req.Doc != nil || req.OtherTrigger || (w != nil && w.Restricted)) {
 		policy, allowed := sp.larkDeliveryLocked(t)
 		if !allowed || (w != nil && !w.Ended && w.ConvTrigger != "") {
 			return false
 		}
-		restricted = policy.mode == larkRestricted
+		restricted = (req.Doc != nil || req.OtherTrigger) && policy.mode == larkRestricted
 		canUseWorker = w != nil && w.matchesDocAccess(restricted)
 		if restricted {
 			alias = "" // restricted launches never use account launcher aliases
@@ -225,7 +225,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		Restricted: restricted,
 	}
 	resume := old
-	if conv.Kind == "doc" && old.Name != "" && !old.matchesDocAccess(restricted) {
+	if conv.Ext == larkxID && old.Name != "" && !old.matchesDocAccess(restricted) {
 		// A permission change rotates the worker, keeping each permission
 		// mode's transcript available only to subsequent turns in that mode.
 		resume = h.docWorkerToResume(key, restricted)
@@ -285,7 +285,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	spec.Task = task
-	if (conv.Anyone || (t.LarkRequest != nil && t.LarkRequest.OtherTrigger)) && !spec.Restricted && spec.BotAgentLaunch == "" {
+	if conv.Anyone && !spec.Restricted && spec.BotAgentLaunch == "" {
 		dir := filepath.Join(h.home, "ext-sandbox", safeDirName(conv.ID))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			log.Printf("ext: sandbox: %v", err)
@@ -317,7 +317,8 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		if th := h.sp.st.Threads[spec.Thread]; th != nil {
 			th.Subscribers = remove(th.Subscribers, old.Name)
 		}
-		if previous := h.sp.st.Workers[old.Name]; (conv.Ext == larkBotID || conv.Kind == "doc") && previous != nil && previous.Conv == key {
+		if previous := h.sp.st.Workers[old.Name]; previous != nil && previous.Conv == key &&
+			(conv.Ext == larkBotID || conv.Kind == "doc" || (conv.Ext == larkxID && !previous.matchesDocAccess(spec.Restricted))) {
 			h.sp.retireBotAgentLocked(previous)
 		}
 		h.sp.changed()
