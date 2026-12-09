@@ -68,28 +68,22 @@ func (h *extHost) larkBotRoute(c InboxConv, set ExtSetting) larkBotRoute {
 	return route
 }
 
-func (route larkBotRoute) launchKey(group bool) string {
+// launchKey identifies the worker launch implied by the configured profile.
+// Group chats reuse the same launch as every other worker, including the
+// configured working directory.
+func (route larkBotRoute) launchKey() string {
 	if !route.profile.Enabled {
 		return ""
 	}
-	p := route.profile.WorkerAgentSettings
-	if group {
-		// Group workers always run in the restricted sandbox, but the
-		// configured alias survives: its gateway and model are extracted
-		// through the safe restricted launch path instead of being dropped.
-		p.WorkerCwd = ""
-	}
-	raw, err := json.Marshal(p)
+	raw, err := json.Marshal(route.profile.WorkerAgentSettings)
 	if err != nil {
 		log.Printf("lark-bot: encode launch settings: %v", err)
 	}
 	return sha256Hex(raw)
 }
 
-func (route larkBotRoute) matches(w *Worker, c InboxConv) bool {
-	group := c.Kind == chatGroup
-	return w.Machine == route.machine && w.BotAgentLaunch == route.launchKey(group) &&
-		(!group || w.hasRestrictedLaunch())
+func (route larkBotRoute) matches(w *Worker) bool {
+	return w.Machine == route.machine && w.BotAgentLaunch == route.launchKey()
 }
 
 // syncLarkBotRouteLocked updates only unsent requests. The delivery journal

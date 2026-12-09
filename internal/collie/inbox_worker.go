@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -185,7 +183,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	if c.Ext == larkBotID {
 		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
-		canUseWorker = w != nil && botRoute.machine != "" && botRoute.matches(w, c) &&
+		canUseWorker = w != nil && botRoute.machine != "" && botRoute.matches(w) &&
 			(!botRoute.profile.Enabled || h.s.auths.hasMachine(botRoute.machine))
 	}
 	if w != nil && !w.Ended && !w.BotAgentRetiring && workerMatchesAlias(w, alias) && canUseWorker {
@@ -236,10 +234,9 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	sameAlias := resume.Name != "" && (restricted || workerMatchesAlias(&resume, t.Alias))
 	if conv.Ext == larkBotID {
 		spec.Machine = botRoute.machine
-		spec.Restricted = conv.Kind == chatGroup
-		sameAlias = sameAlias && botRoute.matches(&old, conv)
+		sameAlias = sameAlias && botRoute.matches(&old)
 		if p := botRoute.profile; p.Enabled {
-			spec.BotAgentLaunch = botRoute.launchKey(spec.Restricted)
+			spec.BotAgentLaunch = botRoute.launchKey()
 			spec.Kind, spec.Cwd = p.WorkerKind, p.WorkerCwd
 			spec.Model, spec.Effort = p.WorkerModel, p.WorkerEffort
 			spec.Alias = &p.WorkerAlias
@@ -285,13 +282,6 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	spec.Task = task
-	if conv.Anyone && !spec.Restricted && spec.BotAgentLaunch == "" {
-		dir := filepath.Join(h.home, "ext-sandbox", safeDirName(conv.ID))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			log.Printf("ext: sandbox: %v", err)
-		}
-		spec.Cwd = dir
-	}
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {
 		err = <-started
@@ -308,7 +298,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	defer h.sp.mu.Unlock()
 	if conv.Ext == larkBotID && spec.BotAgentLaunch != "" {
 		route := h.larkBotRoute(conv, h.setting(larkBotID))
-		if !route.agent || !route.matches(w, conv) {
+		if !route.agent || !route.matches(w) {
 			h.sp.retireBotAgentLocked(w)
 			return
 		}
@@ -417,8 +407,6 @@ func convWorkerName(c InboxConv, topic string) string {
 	}
 	return c.Ext + "-" + n
 }
-
-func safeDirName(s string) string { return strings.Trim(unsafeName.ReplaceAllString(s, "-"), "-.") }
 
 const convBriefStart = "你是"
 

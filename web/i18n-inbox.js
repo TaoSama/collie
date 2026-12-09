@@ -177,7 +177,7 @@
     "inbox.anyone": ["任何人", "Anyone"],
     "inbox.allowDanger": ["允许危险操作", "Allow risky actions"],
     "inbox.dangerDesc": ["关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。", "When off, agents triggered by others avoid private data and risky actions (model-level guardrail). When on, any member in this chat may request them."],
-    "inbox.anyoneWarn": ["任何人都能唤起时，专属 agent 在隔离目录里工作，但那不是沙箱：只对信任的群打开。", "When open to anyone, the dedicated agent runs in an isolated directory (not a sandbox)—only enable for trusted groups."],
+    "inbox.anyoneWarn": ["任何人都能唤起时，专属 agent 按普通权限在配置的工作目录里工作，安全约束由提示词承担：只对信任的群打开。", "When open to anyone, the dedicated agent runs with normal permissions in its configured working directory; prompt-level rules are the safety boundary—only enable for trusted groups."],
     "inbox.routeTo": ["交给", "Route to"],
     "inbox.botDedicated": ["机器人专属 Agent", "Bot dedicated agent"],
     "inbox.startOnFirst": ["第一次唤起时启动", "Starts on first trigger"],

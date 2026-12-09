@@ -438,14 +438,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if def {
 		aliasName = sp.st.Settings.WorkerAlias
 	}
-	if spec.Restricted {
-		// A dedicated bot profile's alias survives restriction: its gateway
-		// and model are extracted through the safe restricted launch path.
-		// Other restricted workers (larkx, doc turns) still start plain.
-		if spec.BotAgentLaunch != "" && spec.Alias != nil && *spec.Alias != "" {
-			aliasName = *spec.Alias
-		}
-	} else if spec.Alias != nil {
+	// Restricted external turns (larkx document/other-trigger) always start
+	// plain without a launcher alias; ordinary workers keep theirs.
+	if !spec.Restricted && spec.Alias != nil {
 		aliasName = *spec.Alias
 	}
 	if spec.BotAgentLaunch == "" && def && aliasName == sp.st.Settings.WorkerAlias {
@@ -475,12 +470,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	wargs := withBypass(modelArgs(kind, model, effort), kind, ask)
 	if spec.Restricted {
 		wargs = append(wargs, restrictedWorkerArgs(kinds[kind])...)
-		if spec.BotAgentLaunch != "" && kinds[kind] == "claude" {
-			// Group bot workers answer public questions from a read-only
-			// sandbox: take the write tools away in addition to the
-			// permission-mode lockdown.
-			wargs = append(wargs, "--disallowedTools", restrictedReadOnlyTools)
-		}
 	}
 
 	// started answers whoever is still waiting on the spawn (superSpawn waits
@@ -546,25 +535,13 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		var alias *LauncherAlias
 		var pane, ws string
 		var err error
-		restrictedBotAlias := spec.Restricted && spec.BotAgentLaunch != "" && aliasName != ""
 		if spec.BotAgentLaunch != "" && aliasName != "" {
 			alias, err = sp.s.aliasOn(ctx, m.ID, aliasName, kinds[kind])
 		} else {
 			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
 		}
 		if err == nil {
-			if restrictedBotAlias {
-				// Never type the raw alias: its bypass switches would reach
-				// the shell. Build the allowlisted line on the target machine
-				// and launch through it instead.
-				var line string
-				line, err = sp.s.restrictedAliasLineOn(ctx, m, alias, args)
-				if err == nil {
-					pane, ws, err = sp.s.startRestrictedBotAgent(ctx, m, kinds[kind], name, dir, name, alias, line)
-				}
-			} else {
-				pane, ws, err = sp.s.startAgentAs(ctx, m.ID, kinds[kind], name, dir, name, alias, args)
-			}
+			pane, ws, err = sp.s.startAgentAs(ctx, m.ID, kinds[kind], name, dir, name, alias, args)
 		}
 		if pane == "" {
 			pane = createdPane

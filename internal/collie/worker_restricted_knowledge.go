@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Read-only public knowledge mirrors for restricted group sandboxes.
+// Read-only public knowledge mirrors for restricted external-turn sandboxes.
 //
 // A machine may place clean public checkouts under
 // <collie data>/knowledge-mirrors/<mount>/. When a restricted sandbox is
