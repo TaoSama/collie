@@ -183,11 +183,11 @@ for (const locale of ["en-US", "en-GB"]) {
     const format = vm.runInContext(section("  const HHMM", "  // ───────────────────────────── icons") + "({ hhmm, calendarDate, sepTime, fullTime });", ctx);
     const ext = ctx.window.collieExt;
     ext.init({ ...format, esc: String, md: String, workerHref: () => "" });
-    const clock = locale === "en-US" ? "06:15 PM" : "18:15";
+    const clock = "18:15";
     assert.equal(format.sepTime(now), clock);
     assert.equal(ext.shortTime(now), clock);
     assert.equal(ext.shortTime(lastYear), "2026年12月31日");
-    assert.equal(format.sepTime(lastYear), "2026年12月31日 " + (locale === "en-US" ? "06:05 PM" : "18:05"));
+    assert.equal(format.sepTime(lastYear), "2026年12月31日 18:05");
     const conv = { id: "wechat:demo", ext: "wechat", chat: "demo", kind: "dm", send_as: "self" };
     const html = ext.convHTML({ conv, msgs: [{ at: lastYear.toISOString(), text: "reply", sender: "Alex" }] }, "/ai", { sendShortcut: "Ctrl Enter" });
     assert.ok(html.includes(`<time title="${format.fullTime(lastYear)}">${format.hhmm(lastYear)}</time>`));

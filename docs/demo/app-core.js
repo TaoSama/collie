@@ -116,8 +116,8 @@ collieApp.register(function* (shared) {
   const replayClass = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
   const tilde = (p) => (p || "").replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~");
   // Built once: toLocale*String with options makes a formatter per call.
-  const HHMM = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
-  const FULL_TIME = new Intl.DateTimeFormat([], { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const HHMM = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const FULL_TIME = new Intl.DateTimeFormat([], { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const MONTH_DAY = new Intl.DateTimeFormat([], { month: "numeric", day: "numeric" });
   const EN_SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
   const EN_SHORT_DATE_YEAR = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });

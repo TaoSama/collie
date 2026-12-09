@@ -61,7 +61,7 @@
       if (view?.updated_at) {
         const at = new Date(view.updated_at);
         if (Number.isFinite(at.getTime())) {
-          const full = at.toLocaleString(loc());
+          const full = at.toLocaleString(loc(), { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
           const display = at.toDateString() === new Date().toDateString()
             ? at.toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
             : full;
