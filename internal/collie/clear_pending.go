@@ -29,92 +29,6 @@ const (
 
 var errInboxUndoSkipped = errors.New("inbox undo skipped")
 
-// InboxPendingItem summarizes an unread, unmuted external conversation that
-// still needs the user's attention in the pending bar and clear-all sheet.
-type InboxPendingItem struct {
-	ID      string    `json:"id"`
-	Ext     string    `json:"ext"`
-	Source  string    `json:"source"`
-	Kind    string    `json:"kind"`
-	Name    string    `json:"name"`
-	Preview string    `json:"preview,omitempty"`
-	At      time.Time `json:"at"`
-	Unread  int       `json:"unread"`
-	AtMe    bool      `json:"at_me,omitempty"`
-}
-
-// inboxPending returns unread, unmuted, non-hidden extension conversations from
-// the in-memory store without issuing any extension RPCs.
-func (s *Server) inboxPending() []InboxPendingItem {
-	if s == nil || s.ext == nil || s.ext.store == nil {
-		return nil
-	}
-	convs := s.ext.store.list("")
-	if len(convs) == 0 {
-		return nil
-	}
-	hides := map[string][]string{}
-	labels := map[string]string{}
-	var out []InboxPendingItem
-	for _, c := range convs {
-		if c.Unread <= 0 || c.Muted || c.DocAlias != "" || !s.ext.showLarkDoc(c) {
-			continue
-		}
-		if _, ok := hides[c.Ext]; !ok {
-			if m := s.ext.manifest(c.Ext); m != nil {
-				hides[c.Ext] = m.hides(s.ext.setting(c.Ext).Config)
-				labels[c.Ext] = extLabel(m)
-			} else {
-				hides[c.Ext] = nil
-				labels[c.Ext] = c.Ext
-			}
-		}
-		if hiddenInInbox(c, hides[c.Ext]) {
-			continue
-		}
-		src := labels[c.Ext]
-		if src == "" {
-			src = c.Ext
-		}
-		out = append(out, InboxPendingItem{
-			ID:      c.ID,
-			Ext:     c.Ext,
-			Source:  src,
-			Kind:    c.Kind,
-			Name:    c.Name,
-			Preview: c.Preview,
-			At:      c.LastAt,
-			Unread:  c.Unread,
-			AtMe:    c.AtMe,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].At.Equal(out[j].At) {
-			return out[i].At.After(out[j].At)
-		}
-		return out[i].ID < out[j].ID
-	})
-	return out
-}
-
-// inboxPendingDiffers reports whether a conversation change could affect the
-// inbox_pending summary exposed in /api/super snapshots.
-func inboxPendingDiffers(before, after *InboxConv) bool {
-	wasPending := before != nil && before.Unread > 0 && !before.Muted && !before.Folded && before.DocAlias == ""
-	nowPending := after != nil && after.Unread > 0 && !after.Muted && !after.Folded && after.DocAlias == ""
-	if wasPending != nowPending {
-		return true
-	}
-	if !nowPending {
-		return false
-	}
-	return before.Unread != after.Unread ||
-		before.AtMe != after.AtMe ||
-		before.Name != after.Name ||
-		before.Preview != after.Preview ||
-		!before.LastAt.Equal(after.LastAt)
-}
-
 func cloneReadBoundary(b *extproto.InboxReadBoundary) *extproto.InboxReadBoundary {
 	if b == nil {
 		return nil
@@ -307,9 +221,18 @@ type clearPendingResult struct {
 	InboxRead       int                `json:"inbox_read"`
 	SkippedGone     int                `json:"skipped_gone"`
 	SkippedRequired int                `json:"skipped_required"`
+	// FailedCount: requested items that errored instead of being cleared or
+	// marked read. SyncWarnings: local marks that succeeded while the chat
+	// app's read-back could not be confirmed. Neither is ever folded into
+	// skipped_gone, so failures can never be misreported as "already handled".
+	FailedCount     int                `json:"failed_count"`
+	SyncWarnings    []string           `json:"sync_warnings,omitempty"`
 	DismissedIDs    []string           `json:"dismissed_ids,omitempty"`
 	MutedPanes      []string           `json:"muted_panes,omitempty"`
 	InboxRestorable []inboxRestoreItem `json:"inbox_restorable,omitempty"`
+	// InboxClearedIDs names the conversations actually marked read, which is
+	// the only set the UI may optimistically hide.
+	InboxClearedIDs []string `json:"inbox_cleared_ids,omitempty"`
 }
 
 // superClearPending clears only the user-selected subset of pending reminders:
@@ -470,9 +393,12 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Unlock()
 
 	// Process inbox_ids strictly as read-only marking (never sends replies).
+	// Only Feishu conversations the two hub-only switches currently expose are
+	// admissible; every other external channel or switched-off category is
+	// refused and counted, never silently dropped or misreported as gone.
 	seenInbox := map[string]bool{}
 	var chatsToRead []string
-	var restorable []inboxRestoreItem
+	restorableByID := map[string]inboxRestoreItem{}
 	for _, rawID := range req.InboxIDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" || seenInbox[id] {
@@ -480,31 +406,35 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 		}
 		seenInbox[id] = true
 		if s.ext == nil || s.ext.store == nil {
-			res.SkippedGone++
+			res.FailedCount++
 			continue
 		}
 		c, ok := s.ext.store.conv(id)
-		if !ok || c.Unread <= 0 || c.Muted {
-			res.SkippedGone++
+		if !ok || !s.ext.larkPendingClearable(c) {
+			res.FailedCount++
 			continue
 		}
 		if c.Kind == "doc" {
-			if !s.ext.showLarkDoc(c) {
-				res.SkippedGone++
-				continue
-			}
 			if err := s.markLarkDocRead(r.Context(), c, nil); err != nil {
 				log.Printf("clear-pending: mark document %s read: %v", id, err)
-				if !errors.Is(err, errLarkDocReadSync) {
-					res.SkippedGone++
+				if errors.Is(err, errLarkDocReadSync) {
+					// The local mark landed; only the chat app's read-back
+					// confirmation is still pending, so surface a warning
+					// while counting the local clear.
+					res.InboxRead++
+					res.InboxClearedIDs = append(res.InboxClearedIDs, id)
+					res.SyncWarnings = append(res.SyncWarnings, id)
 					continue
 				}
+				res.FailedCount++
+				continue
 			}
 			res.InboxRead++
+			res.InboxClearedIDs = append(res.InboxClearedIDs, id)
 			continue
 		}
 		chatsToRead = append(chatsToRead, id)
-		restorable = append(restorable, inboxRestoreItem{
+		restorableByID[id] = inboxRestoreItem{
 			ID:          c.ID,
 			Unread:      c.Unread,
 			AppUnread:   c.AppUnread,
@@ -512,26 +442,28 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 			ReadBase:    c.ReadBase,
 			ReadSource:  cloneReadBoundary(c.ReadSource),
 			ReadThrough: cloneInboxPosition(c.ReadThrough),
-		})
-	}
-	if len(chatsToRead) > 0 && s.ext != nil {
-		marked := s.ext.readConvs(chatsToRead)
-		res.InboxRead += marked
-		if marked < len(chatsToRead) {
-			res.SkippedGone += len(chatsToRead) - marked
 		}
-		if marked > 0 {
-			res.InboxRestorable = restorable
+	}
+	if len(chatsToRead) > 0 {
+		marked, failed := s.ext.readConvs(chatsToRead)
+		res.InboxRead += len(marked)
+		res.FailedCount += len(failed)
+		for _, id := range marked {
+			res.InboxClearedIDs = append(res.InboxClearedIDs, id)
+			if item, ok := restorableByID[id]; ok {
+				res.InboxRestorable = append(res.InboxRestorable, item)
+			}
 		}
 	}
 	if res.InboxRead > 0 {
-		sp.mu.Lock()
-		sp.notifySubscribersLocked()
-		sp.mu.Unlock()
+		s.ext.store.notifyPending()
 	}
 
 	res.OK = true
 	res.Cleared = res.Dismissed + res.Muted + res.InboxRead
+	if len(res.SyncWarnings) > 0 {
+		sort.Strings(res.SyncWarnings)
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

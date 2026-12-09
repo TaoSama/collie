@@ -87,9 +87,12 @@ function makeSheetHarness({ pending = [], pinned = [], agents = [], inboxPending
         inbox_read: opts?.body?.inbox_ids?.length || 0,
         skipped_gone: 0,
         skipped_required: 0,
+        failed_count: 0,
+        sync_warnings: [],
         dismissed_ids: opts?.body?.pending_ids || [],
         muted_panes: (opts?.body?.mute_asks || []).map((m) => m.pane),
         inbox_restorable: (opts?.body?.inbox_ids || []).map((id) => ({ id, unread: 1, read_base: 0 })),
+        inbox_cleared_ids: opts?.body?.inbox_ids || [],
       };
     },
   };
@@ -325,6 +328,86 @@ test("reconcileClearPendingLocal clears optimistic local mute when server report
     { pane_id: "w1:p1", name: "ext-a", kind: "claude", status: "blocked", ask_muted: false, ask_sig: "sig-B" },
   ]);
   assert.equal(h.shared.mutedAsksLocal.has("w1:p1"), false);
+});
+
+test("failed inbox items stay visible and only hub-confirmed ids are optimistically hidden", async () => {
+  const h = makeSheetHarness({
+    inboxPending: [
+      { id: "larkx:ok1", ext: "larkx", source: "飞书", kind: "dm", name: "同事甲", preview: "看一下", unread: 1, at_me: false, at: "10:01" },
+      { id: "larkx:fail1", ext: "larkx", source: "飞书", kind: "group", name: "值班群", preview: "@你", unread: 2, at_me: true, at: "10:02" },
+    ],
+    apiHandler: async (url) => {
+      if (url === "/api/super/clear-pending") {
+        return {
+          ok: true, cleared: 1, dismissed: 0, muted: 0, inbox_read: 1,
+          skipped_gone: 0, skipped_required: 0, failed_count: 1, sync_warnings: [],
+          dismissed_ids: [], muted_panes: [], inbox_restorable: [],
+          inbox_cleared_ids: ["larkx:ok1"],
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  h.shared.openClearPendingSheet();
+  await h.shared.confirmClearPending();
+
+  // Only the confirmed id enters the optimistic hide set; the failed one stays in the bar.
+  assert.equal(h.shared.inboxClearedLocal.has("larkx:ok1"), true);
+  assert.equal(h.shared.inboxClearedLocal.has("larkx:fail1"), false);
+  assert.equal(h.shared.inboxPendingItems().some((c) => c.inboxId === "larkx:fail1"), true);
+  assert.equal(h.shared.inboxPendingItems().some((c) => c.inboxId === "larkx:ok1"), false);
+  assert.match(h.toasts.at(-1).msg, /已清除 1 项，1 项失败请重试/);
+  assert.equal(h.toasts.at(-1).kind, "attn");
+});
+
+test("sync warnings surface read-back uncertainty while keeping the local clear", async () => {
+  const h = makeSheetHarness({
+    inboxPending: [
+      { id: "larkx:doc1", ext: "larkx", source: "飞书", kind: "doc", name: "评审文档", preview: "新评论", unread: 1, at_me: false, at: "10:03" },
+    ],
+    apiHandler: async (url) => {
+      if (url === "/api/super/clear-pending") {
+        return {
+          ok: true, cleared: 1, dismissed: 0, muted: 0, inbox_read: 1,
+          skipped_gone: 0, skipped_required: 0, failed_count: 0,
+          sync_warnings: ["larkx:doc1"],
+          dismissed_ids: [], muted_panes: [], inbox_restorable: [],
+          inbox_cleared_ids: ["larkx:doc1"],
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  h.shared.openClearPendingSheet();
+  await h.shared.confirmClearPending();
+  assert.equal(h.shared.inboxClearedLocal.has("larkx:doc1"), true);
+  assert.match(h.toasts.at(-1).msg, /1 项本地已标读、飞书已读尚未确认/);
+});
+
+test("all-failed response reports failure without a success toast", async () => {
+  const h = makeSheetHarness({
+    inboxPending: [
+      { id: "larkx:g1", ext: "larkx", source: "飞书", kind: "group", name: "普通群", preview: "消息", unread: 1, at_me: false, at: "10:04" },
+    ],
+    apiHandler: async (url) => {
+      if (url === "/api/super/clear-pending") {
+        return {
+          ok: true, cleared: 0, dismissed: 0, muted: 0, inbox_read: 0,
+          skipped_gone: 0, skipped_required: 0, failed_count: 1, sync_warnings: [],
+          dismissed_ids: [], muted_panes: [], inbox_restorable: [], inbox_cleared_ids: [],
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  h.shared.openClearPendingSheet();
+  await h.shared.confirmClearPending();
+  assert.equal(h.shared.inboxClearedLocal.size, 0);
+  assert.match(h.toasts.at(-1).msg, /1 项处理失败，请重试/);
+  assert.equal(h.toasts.at(-1).kind, "attn");
 });
 
 test("clear-pending CSS uses design tokens without hardcoded colors and follows mobile breakpoint rule", () => {

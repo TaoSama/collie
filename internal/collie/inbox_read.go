@@ -51,14 +51,14 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 				chats = append(chats, id)
 			}
 		}
-		n += s.ext.readConvs(chats)
-		if n > 0 && s.sup != nil {
-			s.sup.mu.Lock()
-			s.sup.notifySubscribersLocked()
-			s.sup.mu.Unlock()
+		markedChats, failedChats := s.ext.readConvs(chats)
+		n += len(markedChats)
+		failed += len(failedChats)
+		if n > 0 {
+			s.ext.store.notifyPending()
 		}
 		if failed > 0 {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"read": n, "error": "部分文档未能完成已读同步。重新打开文档可重试。"})
+			writeJSON(w, http.StatusBadGateway, map[string]any{"read": n, "error": "部分会话未能完成已读同步。重新打开会话可重试。"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]int{"read": n})
@@ -96,11 +96,7 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "没有这个会话"})
 	default:
 		s.ext.readBack(c.Ext, []string{c.Chat}, map[string]int{c.Chat: position.AppUnread})
-		if s.sup != nil {
-			s.sup.mu.Lock()
-			s.sup.notifySubscribersLocked()
-			s.sup.mu.Unlock()
-		}
+		s.ext.store.notifyPending()
 		writeJSON(w, 200, map[string]any{"read": 1})
 	}
 }
@@ -180,7 +176,7 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 		}
 		if changed {
 			st.putConvLocked(c)
-			if inboxPendingDiffers(&before, c) {
+			if larkPendingMaybeDiffers(&before, c) {
 				notify = true
 			}
 		}
@@ -188,17 +184,18 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 }
 
 // readConvs marks conversations read in Collie, and in their apps where
-// read-back is on. It answers how many it marked.
-func (h *extHost) readConvs(ids []string) int {
+// read-back is on. It returns the IDs marked locally and the IDs whose local
+// mark failed (missing conversation or storage error).
+func (h *extHost) readConvs(ids []string) (marked []string, failed []string) {
 	byExt := map[string][]string{}
-	n := 0
 	for _, id := range ids {
 		var had bool
 		c, ok := h.store.update(id, func(c *InboxConv) { had = c.Unread > 0 || c.AppUnread > 0; c.markRead() })
 		if !ok {
+			failed = append(failed, id)
 			continue
 		}
-		n++
+		marked = append(marked, id)
 		if had {
 			byExt[c.Ext] = append(byExt[c.Ext], c.Chat)
 		}
@@ -206,7 +203,7 @@ func (h *extHost) readConvs(ids []string) int {
 	for ext, chats := range byExt {
 		h.readBack(ext, chats, nil)
 	}
-	return n
+	return marked, failed
 }
 
 func (h *extHost) readBackRun(ext string) *extRun {

@@ -164,7 +164,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 	if alias != nil {
 		st.convs[alias.ID] = alias
 	}
-	notify = inboxPendingDiffers(before, &c)
+	notify = larkPendingMaybeDiffers(before, &c)
 	return nil
 }
 
@@ -256,6 +256,6 @@ func (st *extStore) changeLarkDocRead(id, notice string, ifCurrent *inboxReadPos
 		return err
 	}
 	st.convs[id] = &c
-	notify = inboxPendingDiffers(&before, &c)
+	notify = larkPendingMaybeDiffers(&before, &c)
 	return nil
 }

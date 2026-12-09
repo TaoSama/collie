@@ -201,7 +201,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if t != nil {
 		sp.st.Triggers = append(sp.st.Triggers, t)
 		sp.changed()
-	} else if inboxPendingDiffers(prevSnapshot, &c) {
+	} else if larkPendingMaybeDiffers(prevSnapshot, &c) && h.larkPendingCandidate(c) {
 		sp.notifySubscribersLocked()
 	}
 	watchWake, watchNotify, watchHook, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)

@@ -581,7 +581,8 @@ func TestLarkxFake(t *testing.T) {
 		t.Fatalf("Feishu's counts: dm %+v, group %+v", dm, grp)
 	}
 	readLog := filepath.Join(dir, "ext", "larkx", "data", "fake-read.jsonl")
-	if h.readConvs([]string{"larkx:c_dm"}) != 1 {
+	readMarked, readFailed := h.readConvs([]string{"larkx:c_dm"})
+	if len(readMarked) != 1 || len(readFailed) != 0 {
 		t.Fatal("read in Collie")
 	}
 	r.syncRead(ctx)

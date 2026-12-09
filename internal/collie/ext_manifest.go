@@ -195,10 +195,13 @@ type ExtConfigProp struct {
 	// ReadBack: a switch (a boolean) that, on, has chats you read in Collie
 	// marked read in the chat app too (capability read). Collie's, like Hide.
 	ReadBack bool `json:"x-read-back,omitempty"`
+	// CollieOnly: a switch the hub applies itself; the extension program never
+	// receives it and changing it never restarts the program.
+	CollieOnly bool `json:"x-collie-only,omitempty"`
 }
 
 // collies: the switch is Collie's own, not the program's.
-func (p ExtConfigProp) collies() bool { return len(p.Hide) > 0 || p.ReadBack }
+func (p ExtConfigProp) collies() bool { return len(p.Hide) > 0 || p.ReadBack || p.CollieOnly }
 
 // hideRules is x-hide: a rule, or a list of them.
 type hideRules []string

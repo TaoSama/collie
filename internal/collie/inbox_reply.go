@@ -219,7 +219,7 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 		preview = inboxPreview(previewText, "", true)
 	}
 	h.store.noteLatest(c.ID, o.At, preview)
-	h.readConvs([]string{c.ID})
+	h.readConvs([]string{c.ID}) // best-effort: sending a reply clears the unread badge
 	h.trySend(r, o)
 	if cur, err := h.store.readOut(o.Ref); err == nil && cur != nil {
 		o = cur

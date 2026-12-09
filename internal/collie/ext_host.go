@@ -10,6 +10,7 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
@@ -75,6 +76,15 @@ type extHost struct {
 	avatarBytes []byte
 	avatarType  string
 	avatarURL   string
+
+	// Cached hub-only larkx pending switches (refreshed under h.mu in
+	// configure / startup); read lock-free from SSE and snapshot paths.
+	pendingChatOn atomic.Bool
+	pendingDocOn  atomic.Bool
+	// lastPendingSig deduplicates SSE pushes: store changes that cannot move
+	// the Feishu pending summary (other channels, muted chats, switched-off
+	// categories) never reach main chat subscribers.
+	lastPendingSig atomic.Value // string
 }
 
 // extRun is one enabled extension's connection.
@@ -99,16 +109,13 @@ type extRun struct {
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {
 	store := newExtStore(sp.db)
-	if sp != nil {
-		store.onPending = func() {
-			sp.mu.Lock()
-			sp.notifySubscribersLocked()
-			sp.mu.Unlock()
-		}
-	}
 	h := &extHost{s: s, sp: sp, home: home, store: store,
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
 		drafts: map[string]*inboxDraft{}}
+	h.lastPendingSig.Store("")
+	if sp != nil {
+		store.onPending = h.notifyPendingChanged
+	}
 	cat, err := extCatalog()
 	if err != nil {
 		log.Printf("ext: catalog: %v", err)
@@ -134,6 +141,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	for _, x := range sets {
 		h.sets[x.ID] = x
 	}
+	h.refreshLarkPendingLocked()
 	h.loadLarkBotViews()
 	h.loadBotAgents()
 	h.loadGitHubWebhook()
@@ -276,6 +284,7 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 	}
 	h.sets[id] = x
 	h.saveSetsLocked()
+	pendingSwitched := id == larkxID && h.refreshLarkPendingLocked()
 	old := h.runs[id]
 	if old != nil && (!x.Enabled || x.Machine != before.Machine || x.Proxy != before.Proxy || x.MemoryLimitMB != before.MemoryLimitMB || restart || !sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
 		delete(h.runs, id)
@@ -287,6 +296,9 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 	// steal each other's messages.
 	if old != nil {
 		old.stop(x.Machine != before.Machine || !x.Enabled)
+	}
+	if pendingSwitched {
+		h.notifyPending(true)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
