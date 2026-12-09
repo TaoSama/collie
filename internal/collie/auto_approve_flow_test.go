@@ -243,3 +243,41 @@ func TestAutoApproveOtherPanesAndConcurrentRace(t *testing.T) {
 		t.Fatalf("worker pane must be left to the worker loop, got %v", workerKeys)
 	}
 }
+
+// Anyone-group lark-bot workers are ordinary workers now: the auto-approve
+// chain must answer their permission dialogs exactly like a dispatched worker.
+func TestAutoApproveCoversLarkBotGroupWorker(t *testing.T) {
+	sp, f, w, _ := decisionTestSuper(t)
+	w.Conv = convID(larkBotID, botGroup)
+	w.Thread = extThreadPrefix + w.Conv
+	w.Restricted = false
+	f.panes[w.PaneID].screen = agyCommandDialog
+
+	if !sp.workerBypassesLocked(w) {
+		t.Fatal("lark-bot group worker must be treated as a bypass worker")
+	}
+
+	// Automation off: dialogs are left for a human, nothing is sent.
+	sp.workerDialog(context.Background(), w)
+	f.mu.Lock()
+	if keys := slices.Clone(f.panes[w.PaneID].sentKeys); len(keys) != 0 {
+		f.mu.Unlock()
+		t.Fatalf("dialog auto-approved with automation off: %v", keys)
+	}
+	f.mu.Unlock()
+
+	// Automation on: the always-allow choice is submitted through the same
+	// chain every other worker uses.
+	sp.st.Settings.AutoApproveCommand = true
+	sp.workerDialog(context.Background(), w)
+	f.mu.Lock()
+	keys := slices.Clone(f.panes[w.PaneID].sentKeys)
+	f.mu.Unlock()
+	if len(keys) == 0 {
+		t.Fatal("lark-bot group worker dialog was not auto-approved")
+	}
+	attempt, ok := sp.lastAutoApprove[w.PaneID]
+	if !ok || !attempt.approved {
+		t.Fatalf("auto-approve record missing for group worker: %+v", sp.lastAutoApprove)
+	}
+}

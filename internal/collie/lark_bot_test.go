@@ -186,7 +186,7 @@ func TestLarkBotGroupCoexistence(t *testing.T) {
 						t.Fatalf("expected one %s trigger, got %+v", tc.want, got)
 					} else if tc.want == larkBotSource {
 						if d, ok := f.sp.larkDeliveryLocked(got[0]); !ok || d.mode != larkRestricted || f.sp.larkBotTargetLocked(got[0], routerName) {
-							t.Fatalf("bot group must be restricted to its worker: %+v, %v", d, ok)
+							t.Fatalf("bot group delivery must stay on its worker: %+v, %v", d, ok)
 						}
 					}
 					c, _ := f.h.store.conv(convID(larkBotID, botGroup))
@@ -419,7 +419,7 @@ func TestLarkBotDecisionRPC(t *testing.T) {
 	}
 }
 
-func TestLarkBotGroupDeliveryStaysOnRestrictedWorker(t *testing.T) {
+func TestLarkBotGroupDeliveryStaysOnItsWorker(t *testing.T) {
 	f := newBotTestFixture(t)
 	f.openGroup(t)
 	message := extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "request", Sender: botOwner, Text: "hello", Addressed: true}
@@ -430,21 +430,16 @@ func TestLarkBotGroupDeliveryStaysOnRestrictedWorker(t *testing.T) {
 	}
 	tg := f.sp.st.Triggers[0]
 	worker := &Worker{Name: "bot", Machine: f.run.set.Machine, Thread: tg.Thread, Conv: convID(larkBotID, botGroup),
-		PaneID: "pane@" + f.run.set.Machine, Restricted: true}
-	worker.Cwd = "/node/ext-sandbox/" + restrictedWorkerKey(worker.Conv)
+		PaneID: "pane@" + f.run.set.Machine, Cwd: "/work/group"}
 	f.sp.st.Workers[worker.Name] = worker
 	for _, target := range []struct{ name, pane string }{{routerName, "any"}, {worker.Name, "pane@another-node"}} {
 		if _, _, _, ok := f.sp.prepareDelivery(target.name, target.pane, []*Trigger{tg}); ok {
 			t.Fatalf("group delivered to %s at %s", target.name, target.pane)
 		}
 	}
-	if _, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg}); ok {
-		t.Fatal("group delivered to a worker started before explicit restrictions")
-	}
-	worker.RestrictedLaunch = true
 	d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg})
 	if !ok || d.mode != larkRestricted || worker.ConvTrigger != tg.ID {
-		t.Fatalf("restricted delivery failed: %+v %t trigger=%s", d, ok, worker.ConvTrigger)
+		t.Fatalf("group delivery failed: %+v %t trigger=%s", d, ok, worker.ConvTrigger)
 	}
 	persisted, err := loadState(f.sp.db)
 	if err != nil {

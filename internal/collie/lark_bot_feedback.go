@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Structured product feedback embedded by a restricted bot worker in its
+// Structured product feedback embedded by a dedicated bot worker in its
 // reply. The host strips the block before anything is sent to the chat and
 // forwards the payload to chat:main as untrusted material for the owner to
 // decide on. Workers never gain a write path through this: they can only
