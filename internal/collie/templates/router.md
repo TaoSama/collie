@@ -233,7 +233,7 @@ Investigate the failed build and report the cause.
 EOF
 ```
 
-- `{{BIN}} reply [--thread T] [--re ID] [--opt CHOICE]... [--check] [--file PATH]... [--inbox LINK [--draft TEXT]]`
+{{KB}}- `{{BIN}} reply [--thread T] [--re ID] [--opt CHOICE]... [--check] [--file PATH]... [--inbox LINK [--draft TEXT]]`
   replies to the human by default. See External conversations for `--to`
   and `--progress`.
 - `{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--alias A | --no-alias] [--thread T] [--name N] [--re ID]`

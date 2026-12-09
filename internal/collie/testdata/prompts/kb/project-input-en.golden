@@ -1,0 +1,33 @@
+Project: 导航重构 (short)
+Aliases: nav-rewrite
+Existing tags: 前端、导航
+
+# Existing record
+## 目标
+把侧栏导航改成可折叠树。
+
+# Confirmed facts (read-only, authoritative, do not rewrite)
+折叠树最多两级。
+
+# Recent timeline
+2026-12-07 建仓
+2026-12-08 评审通过折叠树方案
+
+# Direction memory (newest first; source records)
+## Outcomes
+- [o-1] 折叠树组件落地，支持两级展开 projects/nav · 2026-12-08 · 评审记录 M202
+## Effective decisions and reasons (distinct IDs stay separate)
+- [d-1] 三级节点怎么放 → 进抽屉; reason: 避免侧栏过深; result: 写进交互说明; source time: 2026-12-08 · 评审记录 M202
+- [d-2] 是否保留旧版平铺导航 → 保留一个版本周期; reason: not recorded; result: not recorded; source time: 2026-12-08 · 评审记录 M202
+## Pitfalls
+- [pit-1] 折叠动画在低端设备上掉帧，需要降级为即时展开 · 2026-12-08 · 真机测试 · not supervisor-accepted
+
+# Related conversations
+
+## pull/482
+Source state (recorded by the origin): merged (2026-12-08)
+折叠树基础组件合并，评审意见全部解决。
+
+## 导航重构群
+Source state (recorded by the origin): open
+动效细节今天继续对齐。

@@ -1,0 +1,7 @@
+Known projects:
+- 导航重构 (nav-rewrite、导航二期): 把侧栏导航改成可折叠树; confirmed facts (read-only, authoritative): 导航树的默认展开节点由人工锁定
+- 告警降噪: 收敛重复的线上告警通知
+Existing tags: 设计、告警
+
+d-101 | Document | 折叠树交互说明 | 2026-12-08 10:30 | 飞书文档 D101 | confirmed facts (read-only, authoritative): 交互稿以林晓确认的版本为准
+m-202 | Meeting | 导航重构评审会议记录 | 2026-12-08 16:00 | 会议 M202
