@@ -955,7 +955,10 @@
           ? (opts.hideUser ? tx("shareCard.anonUser", "提问者") : bundle.userLabel)
           : bundle.assistantName,
         time: opts.hideUser ? "" : formatTimestamp(e.at),
-        blocks: parseMessageBlocks(e, `m${idx}`),
+        // Block redaction ids must stay bound to the same entry across context
+        // modes: a positional prefix shifts when the message list changes and
+        // silently moves a mask onto another message.
+        blocks: parseMessageBlocks(e, entryIdOf(e) || `m${idx}`),
       });
     }
     const latest = bundle.byId.get(ids[ids.length - 1]) || bundle.target;
