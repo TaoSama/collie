@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get validTimestamp() { return validTimestamp; },
     get statusIsBlocked() { return statusIsBlocked; },
+    get statusIsIdle() { return statusIsIdle; },
     get statusSubKind() { return statusSubKind; },
     get statusBucket() { return statusBucket; },
     get statusLeaderState() { return statusLeaderState; },
@@ -13,6 +14,7 @@ collieApp.register(function* (shared) {
   };
 
   const RUNNING_STATES = new Set(["working", "compacting", "waiting", "starting"]);
+  const SUB_ORDER = { unread: 0, running: 1, idle: 2 };
   const SRC_ORDER = { pane: 0, ext: 1, hist: 2 };
   const cmpLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -28,7 +30,7 @@ collieApp.register(function* (shared) {
   }
 
   // Priority in the status view:
-  //   blocked > running (strictly beats manual unread) > unread > idle/recent/term.
+  //   blocked > running (strictly beats manual unread) > unread > idle > recent/term.
   function statusIsBlocked(r) {
     if (!r || r.bucket === "term") return false;
     if (r.src === "ext") return !!(r.live && rawStateOf(r) === "blocked");
@@ -53,10 +55,16 @@ collieApp.register(function* (shared) {
     return !raw && r.bucket === "done";
   }
 
+  function statusIsIdle(r) {
+    if (!r || r.bucket === "term" || statusIsBlocked(r) || statusIsRunning(r) || statusIsUnread(r)) return false;
+    return r.bucket === "idle";
+  }
+
   function statusSubKind(r) {
     if (statusIsBlocked(r)) return "blocked";
     if (statusIsRunning(r)) return "running";
     if (statusIsUnread(r)) return "unread";
+    if (statusIsIdle(r)) return "idle";
     return "";
   }
 
@@ -64,7 +72,7 @@ collieApp.register(function* (shared) {
     if (!r) return "recent";
     if (r.bucket === "term") return "term";
     if (statusIsBlocked(r)) return "attn";
-    if (statusIsRunning(r) || statusIsUnread(r)) return "going";
+    if (statusIsRunning(r) || statusIsUnread(r) || statusIsIdle(r)) return "going";
     return r.bucket === "going" || r.bucket === "done" ? "recent" : (r.bucket || "recent");
   }
 
@@ -72,7 +80,7 @@ collieApp.register(function* (shared) {
     if (statusIsBlocked(r)) return "attn";
     if (r.pinned) return "pinned";
     const sub = statusSubKind(r);
-    if (sub === "running" || sub === "unread") return "going:" + sub;
+    if (sub === "running" || sub === "unread" || sub === "idle") return "going:" + sub;
     return statusBucket(r);
   }
 
@@ -140,8 +148,8 @@ collieApp.register(function* (shared) {
   }
 
   function compareStatusRows(a, b) {
-    const ra = statusSubKind(a) === "unread" ? 0 : 1;
-    const rb = statusSubKind(b) === "unread" ? 0 : 1;
+    const ra = SUB_ORDER[statusSubKind(a)] ?? 3;
+    const rb = SUB_ORDER[statusSubKind(b)] ?? 3;
     if (ra !== rb) return ra - rb;
     const tc = compareStatusTimeDesc(a, b);
     if (tc !== 0) return tc;
@@ -157,11 +165,12 @@ collieApp.register(function* (shared) {
   }
 
   function mergedCountHTML(rows) {
-    let unread = 0, running = 0;
+    let unread = 0, running = 0, idle = 0;
     for (const r of rows) {
       const sub = statusSubKind(r);
       if (sub === "unread") unread++;
       else if (sub === "running") running++;
+      else if (sub === "idle") idle++;
     }
     const parts = [];
     if (unread) {
@@ -171,6 +180,10 @@ collieApp.register(function* (shared) {
     if (running) {
       const label = globalThis.CollieI18n?.t("side.dualRunning", { n: running }) ?? `${running} 在跑`;
       parts.push(`<span class="cd-run">${(0, shared.esc)(label)}</span>`);
+    }
+    if (idle) {
+      const label = globalThis.CollieI18n?.t("side.dualIdle", { n: idle }) ?? `${idle} 空闲`;
+      parts.push(`<span class="cd-idle">${(0, shared.esc)(label)}</span>`);
     }
     if (!parts.length) return "";
     return `<span class="count count-dual">${parts.join('<span class="cd-sep" aria-hidden="true">·</span>')}</span>`;

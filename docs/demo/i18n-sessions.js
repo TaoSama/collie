@@ -46,6 +46,7 @@
     "side.busyCount": ["{n} 个在跑", "{n} running"],
     "side.dualUnread": ["{n} 未看", "{n} unread"],
     "side.dualRunning": ["{n} 在跑", "{n} running"],
+    "side.dualIdle": ["{n} 空闲", "{n} idle"],
     "side.deleteAllArchived": ["删除全部归档", "Delete all archived"],
     "side.emptyGoing": ["没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。", "No running sessions. Click + to start one, or ask Collie to dispatch."],
     "side.emptyArchived": ["暂无已归档的会话", "No archived sessions"],
