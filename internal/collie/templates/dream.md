@@ -25,6 +25,6 @@ Your work is the files alone: when they are written, stop. Collie tells the huma
 <!-- workbench-step -->
 7. Workbench. For each module in wb/index.md with snapshots newer than its note (the note named there), write into that note only what later work will use: what changed, trends, open items, anomalies, each fact dated "（截至 MM-DD）", citing the snapshot path. Never copy a snapshot; drop facts newer snapshots contradict. Give each note one line in notes/index.md. A module marked 敏感 keeps its note name (wb-private-…).
 <!-- okr-step -->
-{{N}}. Goals. If memory/okr.md exists, check it against tasks/done/ and the logs: mark key results that are finished `[x]`; move those done for over 3 days, and objectives whose key results are all done, to memory/okr-done.md (newest first, keeping their headings). Never delete or rewrite a goal the human has not confirmed. Name items stalled for over 7 days, or whose `触发：` condition is now met, in the journal.
+{{N}}. Goals. If memory/okr.md exists, check it against tasks/done/ and the logs: mark key results that are finished `[x]`; move key results done for over 3 days, and objectives only when all their key results have been done for over 3 days, to memory/okr-done.md (newest first, keeping their headings). Never delete or rewrite a goal the human has not confirmed. Name items stalled for over 7 days, or whose `触发：` condition is now met, in the journal.
 <!-- migrate-first -->
 First: {{MIGRATE}}
