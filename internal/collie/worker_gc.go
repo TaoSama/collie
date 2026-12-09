@@ -354,8 +354,31 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 			backoff()
 			return false
 		}
+		// Capture the tail before the pane is destroyed. A failed read or
+		// persist keeps the pane so the on-screen evidence cannot evaporate.
+		tailText, tailLines, tailErr := sp.s.captureTerminalTail(closeCtx, snapshot.PaneID)
+		if tailErr != nil {
+			log.Printf("worker gc: capture terminal tail %s: %v", snapshot.Name, tailErr)
+			backoff()
+			return false
+		}
+		tailKey := ""
+		if tailText != "" {
+			key, ok := terminalTailKey(snapshot.Machine, snapshot.Kind, snapshot.Session)
+			if ok {
+				if err := sp.s.saveTerminalTail(key, tailText, terminalTailReasonHibernated, tailLines, now); err != nil {
+					log.Printf("worker gc: save terminal tail %s: %v", snapshot.Name, err)
+					backoff()
+					return false
+				}
+				tailKey = key
+			}
+		}
 		if err := sp.s.herdr.closeWorkerPane(closeCtx, snapshot.PaneID, snapshot.Name); err != nil {
 			log.Printf("worker gc: close pane %s for %s: %v", snapshot.PaneID, snapshot.Name, err)
+			if tailKey != "" {
+				sp.s.deleteTerminalTail(tailKey)
+			}
 			backoff()
 			return false
 		}

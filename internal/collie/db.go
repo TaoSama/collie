@@ -128,6 +128,13 @@ CREATE TABLE IF NOT EXISTS search_files (
     hash     TEXT NOT NULL DEFAULT '',
     doc_id   TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS terminal_tails (
+    session_key TEXT PRIMARY KEY,
+    text        TEXT NOT NULL,
+    captured_at INTEGER NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    lines       INTEGER NOT NULL DEFAULT 0
+);
 `
 
 func openDB(path string) (*sql.DB, error) {

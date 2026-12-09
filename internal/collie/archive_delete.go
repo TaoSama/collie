@@ -324,6 +324,9 @@ func (s *Server) removeArchiveMetadata(ctx context.Context, entry sessionLifecyc
 	if _, err := tx.ExecContext(ctx, "DELETE FROM session_auto_archive WHERE key=?", key); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM terminal_tails WHERE session_key=?", key); err != nil {
+		return err
+	}
 	marks := maps.Clone(s.marks.m)
 	if _, ok := marks[key]; ok {
 		delete(marks, key)

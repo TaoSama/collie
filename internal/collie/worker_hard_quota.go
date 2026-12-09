@@ -208,6 +208,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		return
 	}
 	createdAt, pane, kind, name, thread := w.CreatedAt, w.PaneID, w.Kind, w.Name, w.Thread
+	machine, session := w.Machine, w.Session
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
 	errMsg := "额度已耗尽：" + clip(msg, 200)
@@ -231,6 +232,13 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	if !sp.workerMatchesGeneration(name, w, createdAt) {
 		return
 	}
+	// The quota retry loop is the diagnostic worth keeping: capture it before
+	// the pane goes away. Best effort, the abort must still go through.
+	tailText, tailLines, tailErr := sp.s.captureTerminalTail(closeCtx, pane)
+	if tailErr != nil {
+		log.Printf("worker %s: capture terminal tail after hard quota: %v", name, tailErr)
+		tailText, tailLines = "", 0
+	}
 	// Interrupt the CLI's own retry loop before tearing the pane down.
 	_ = sp.s.herdr.Call(closeCtx, herdrPaneSendKeys, map[string]any{"pane_id": pane, "keys": []string{"esc"}}, nil)
 	if !sp.workerMatchesGeneration(name, w, createdAt) {
@@ -238,5 +246,13 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	}
 	if err := sp.s.herdr.closeWorkerPane(closeCtx, pane, name); err != nil {
 		log.Printf("worker %s: close pane after hard quota: %v", name, err)
+		return
+	}
+	if tailText != "" {
+		if key, ok := terminalTailKey(machine, kind, session); ok {
+			if err := sp.s.saveTerminalTail(key, tailText, terminalTailReasonStopped, tailLines, sp.now()); err != nil {
+				log.Printf("worker %s: save terminal tail after hard quota: %v", name, err)
+			}
+		}
 	}
 }
