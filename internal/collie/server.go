@@ -51,32 +51,33 @@ type Server struct {
 	taskProjectScan     sync.Mutex
 	worktreeMu          sync.Mutex
 
-	models           modelCache
-	aliases          aliasBook   // hub only: launcher aliases each computer has
-	sysmon           *sysMonitor // this computer's load and tokens; nil in tests
-	metrics          *metricsHub // hub only: persisted metrics.db collector; nil in tests
-	usage            *usageHub   // hub only: persisted token usage collector in metrics.db; nil in tests
-	wakes            paneWake    // streams to nudge when input reaches a pane
-	screens          screenMetaCache
-	resizer          paneResizer  // temporary PTY resizes for narrow screen-mode viewers
-	direct           directTokens // node only: tokens for a browser on this computer
-	previews         previewStore
-	readerFiles      readerCache
-	directories      directoryStore
-	marks            sessionMarks
-	lifecycleVersion atomic.Uint64
-	tasksVersion     atomic.Uint64
-	tasksDigestMu    sync.Mutex
-	tasksDigestVer   uint64
-	tasksDigestAt    time.Time
-	tasksDigestVal   string
-	nativeInventory  nativeArchiveInventory
-	nativeIndex      nativeArchiveIndex
-	archiveChangeMu  sync.Mutex // hub archive changes during deletion
-	archiveNodeMu    sync.Mutex // on-disk archive changes on this computer
-	archivePlans     archivePlanStore
-	archiveEndingsMu sync.Mutex
-	archiveEndings   map[string]time.Time
+	models              modelCache
+	aliases             aliasBook   // hub only: launcher aliases each computer has
+	sysmon              *sysMonitor // this computer's load and tokens; nil in tests
+	metrics             *metricsHub // hub only: persisted metrics.db collector; nil in tests
+	usage               *usageHub   // hub only: persisted token usage collector in metrics.db; nil in tests
+	wakes               paneWake    // streams to nudge when input reaches a pane
+	screens             screenMetaCache
+	resizer             paneResizer  // temporary PTY resizes for narrow screen-mode viewers
+	direct              directTokens // node only: tokens for a browser on this computer
+	previews            previewStore
+	readerFiles         readerCache
+	directories         directoryStore
+	marks               sessionMarks
+	lifecycleVersion    atomic.Uint64
+	activityLogsVersion atomic.Uint64
+	tasksVersion        atomic.Uint64
+	tasksDigestMu       sync.Mutex
+	tasksDigestVer      uint64
+	tasksDigestAt       time.Time
+	tasksDigestVal      string
+	nativeInventory     nativeArchiveInventory
+	nativeIndex         nativeArchiveIndex
+	archiveChangeMu     sync.Mutex // hub archive changes during deletion
+	archiveNodeMu       sync.Mutex // on-disk archive changes on this computer
+	archivePlans        archivePlanStore
+	archiveEndingsMu    sync.Mutex
+	archiveEndings      map[string]time.Time
 
 	signupAvatars signupAvatarStore
 

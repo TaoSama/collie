@@ -51,7 +51,15 @@ collieApp.register(function* (shared) {
       });
       return;
     }
-    if (b.dataset.eventsSub) { shared.eventsSub = b.dataset.eventsSub; shared.store.set("eventsSub", shared.eventsSub); (0, shared.drawAuto)(shared.autoData.triggers); return; }
+    if (b.dataset.eventsSub) {
+      shared.eventsSub = b.dataset.eventsSub;
+      shared.store.set("eventsSub", shared.eventsSub);
+      const hash = "#/auto/events/" + shared.eventsSub;
+      if (location.hash !== hash) location.hash = hash;
+      else if (shared.eventsSub === "logs") (0, shared.activityLogsOpen)();
+      else (0, shared.drawAuto)(shared.autoData.triggers);
+      return;
+    }
     if ((0, shared.handleInboxToolbar)(b)) return;
     if (b.dataset.inboxSub != null) {
       let channel = (0, shared.selectedInboxChannel)();

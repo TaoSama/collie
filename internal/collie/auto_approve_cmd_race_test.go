@@ -180,7 +180,8 @@ func TestAutoApproveOtherPanesDoesNotUnfoldCodexQueuedQuestion(t *testing.T) {
 }
 
 // TestAutoApproveCommandSlowRedrawNoCardOrExtraTrigger verifies P1 #4 under concurrency:
-// repeated blocked ticks after a confirmed success must keep 0 chat entries and 1 trigger.
+// repeated blocked ticks after a confirmed success must keep 0 chat entries,
+// 0 Router triggers and exactly one activity record.
 func TestAutoApproveCommandSlowRedrawNoCardOrExtraTrigger(t *testing.T) {
 	sp, f, w, _ := decisionTestSuper(t)
 	f.panes[w.PaneID].screen = agyCommandDialog
@@ -211,8 +212,11 @@ func TestAutoApproveCommandSlowRedrawNoCardOrExtraTrigger(t *testing.T) {
 	sp.mu.Lock()
 	entries, triggers := len(sp.st.Entries), len(sp.st.Triggers)
 	sp.mu.Unlock()
-	if entries != 0 || triggers != 1 {
+	if entries != 0 || triggers != 0 {
 		t.Fatalf("slow redraw created extra records: entries=%d triggers=%d", entries, triggers)
+	}
+	if got := countActivityKind(t, sp.db, "auto_approve"); got != 1 {
+		t.Fatalf("concurrent slow redraw created %d auto_approve rows, want 1", got)
 	}
 }
 

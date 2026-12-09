@@ -1,0 +1,77 @@
+// Shared CDP/Playwright harness for the activity-log tab browser regressions.
+// Browser cases are opt-in: set COLLIE_TEST_CDP (e.g. http://127.0.0.1:10006)
+// and optionally COLLIE_TEST_PLAYWRIGHT to the playwright package path.
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const cdpEndpoint = process.env.COLLIE_TEST_CDP || "";
+export const demoDir = fileURLToPath(new URL("../../docs/demo", import.meta.url));
+const require = createRequire(import.meta.url);
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".json": "application/json",
+};
+
+export async function connectBrowser() {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  return chromium.connectOverCDP(cdpEndpoint, { noDefaults: true });
+}
+
+// Serve the generated demo tree over a stable host so route/hash handling
+// behaves like a real static deploy; the demo's own fake fetch/SSE stays in
+// charge of /api and /api/events.
+export function installDemoRoute(context) {
+  return context.route("http://collie-test.local/**", (route) => {
+    const url = new URL(route.request().url());
+    const rel = url.pathname === "/" ? "/index.html" : url.pathname;
+    const full = path.join(demoDir, rel);
+    if (!full.startsWith(demoDir) || !existsSync(full) || statSync(full).isDirectory()) {
+      return route.fulfill({ status: 404, body: "not found" });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: MIME[path.extname(full)] || "application/octet-stream",
+      body: readFileSync(full),
+    });
+  });
+}
+
+export async function openDemoPage(browser, options = {}) {
+  const {
+    width = 1280, height = 900, mobile = false, locale = "zh-CN",
+    query = "", hash = "#/collie",
+  } = options;
+  const context = await browser.newContext({
+    viewport: { width, height },
+    isMobile: mobile,
+    hasTouch: mobile,
+    deviceScaleFactor: mobile ? 2 : 1,
+    serviceWorkers: "block",
+    locale,
+    reducedMotion: "reduce",
+  });
+  await installDemoRoute(context);
+  const page = await context.newPage();
+  const suffix = query ? `?${query}` : "";
+  await page.goto(`http://collie-test.local/${suffix}${hash}`, { waitUntil: "networkidle" });
+  return { context, page };
+}
+
+export async function openLogs(browser, options = {}) {
+  const { query = "", hash = "#/auto/events/logs", ...rest } = options;
+  const opened = await openDemoPage(browser, { ...rest, query, hash });
+  await opened.page.waitForSelector("[data-log-search]", { timeout: 20000 });
+  await opened.page.waitForTimeout(500);
+  return opened;
+}
+
+export const flush = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms));

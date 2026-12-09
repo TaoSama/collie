@@ -15,7 +15,7 @@ function section(first, last) {
   return app.slice(start, end);
 }
 function context(values = {}) {
-  const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto, AbortSignal, ...values });
+  const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto, AbortSignal, renderResourceAlerts() {}, ...values });
   vm.runInContext(unread, ctx);
   ctx.readingHistory ??= false;
   ctx.entryScrolling ??= false;

@@ -217,6 +217,7 @@ collieApp.register(function* (shared) {
     s.hasPending = Array.isArray(s.pending);
     s.livePending = live && s.hasPending;
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
+    s.resource_alerts = live && Array.isArray(s.resource_alerts) ? s.resource_alerts : [];
     // Preserve entries sliding off the front of the hub's 200-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
     // anchored historical message never vanishes from the DOM on SSE updates.

@@ -158,8 +158,19 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 				fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), "info")
 			return
 		}
-		sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
-			w.Name, clip(display, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait)), w.Name, "info")
+		text := fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
+			w.Name, clip(display, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait))
+		if err := sp.recordActivityLog(ActivityLogInput{
+			Category: "auto", Kind: "worker_resume", Severity: "info", Machine: orStr(w.Machine, "hub"),
+			Session: w.Name, Summary: text, Surfaced: "仅留痕（无需 Collie 处理）",
+			RefID: fmt.Sprintf("worker-resume:%s:%d:%d", w.Name, w.CreatedAt.Unix(), w.Resumed),
+			Detail: map[string]string{
+				"source": "瞬时错误自动续跑", "action": "按退避计划自动继续",
+				"basis": "发生时记录的错误摘要与重试序号", "raw": display,
+			},
+		}); err != nil {
+			log.Printf("record worker resume: %v", err)
+		}
 		return
 	}
 	again := ""

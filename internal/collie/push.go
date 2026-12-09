@@ -381,7 +381,7 @@ func noticeNote(n notice) *pushNote {
 		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: "#/d/" + url.PathEscape(n.remind), Tag: toneRemind}
 	}
 	if n.alertTag != "" {
-		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: "#/devices", Tag: n.alertTag}
+		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: "#/auto/events/logs?cat=alert", Tag: n.alertTag}
 	}
 	if n.decision == "" {
 		return nil

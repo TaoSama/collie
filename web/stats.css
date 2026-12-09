@@ -364,6 +364,8 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   font-size: var(--fs-small); color: var(--t-secondary);
 }
 .att-foot-l { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.att-foot-link { display: inline-flex; align-items: center; min-height: 28px; color: var(--info); text-decoration: none; white-space: nowrap; }
+.att-foot-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 .st-empty-box {
   padding: 20px 18px; text-align: left; font-size: var(--fs-meta); color: var(--t-meta); line-height: 1.6;
@@ -506,7 +508,7 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 }
 
 @media (pointer: coarse) {
-  .tu-info-btn, .tu-row-btn, .tu-more-btn, .d-return-btn, .mc-tok-summary { min-height: 44px; }
+  .tu-info-btn, .tu-row-btn, .tu-more-btn, .d-return-btn, .mc-tok-summary, .att-foot-link { min-height: 44px; }
   .st-page .seg button { position: relative; }
   .st-page .seg button::after { content: ""; position: absolute; inset: -5px 0; }
   .tu-chart-tap { min-height: 44px; }

@@ -123,6 +123,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     ctxHTML: () => "",
     renderRouterModel() {},
     renderTarget() {},
+    renderResourceAlerts() {},
     renderTaskPanel() {},
     chatEntries: () => [],
     drawn: { allEntries: [] },

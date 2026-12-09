@@ -116,37 +116,16 @@ func (sp *Super) attentionSummaryAt(ctx context.Context, days int, now time.Time
 	from := now.Add(-time.Duration(days) * 24 * time.Hour)
 	to := now
 
-	byID := map[string]*Entry{}
-	if sp.db != nil {
-		if err := sp.loadAttentionWindowDB(ctx, from, to, byID); err != nil {
-			return AttentionSummary{}, err
-		}
+	window, err := sp.attentionEntriesAt(ctx, from, to)
+	if err != nil {
+		return AttentionSummary{}, err
 	}
+	byID := window.byID
 
-	// Snapshot in-memory state under sp.mu so DB reads never hold the lock and
-	// unflushed edits / removals in memory always override stale DB rows.
-	memByID := map[string]*Entry{}
-	memRepliesByOrig := map[string][]*Entry{}
-	closedTasks := 0
 	pendingTotal := 0
 	pendingOver24h := 0
 
 	sp.mu.Lock()
-	for _, e := range sp.st.Entries {
-		c := cloneEntrySnapshot(e)
-		memByID[c.ID] = c
-		if _, exists := byID[c.ID]; exists || attentionEntryRelevant(c, from, to) {
-			byID[c.ID] = c
-		}
-		if ref := chatQuote(c); ref != "" {
-			memRepliesByOrig[ref] = append(memRepliesByOrig[ref], c)
-		}
-	}
-	for _, task := range sp.st.TaskFollowups {
-		if task.Outcome == taskOutcomeDone && inAttentionWindow(task.ClosedAt, from, to) {
-			closedTasks++
-		}
-	}
 	pendingItems := sp.pendingLocked(now)
 	pendingTotal = len(pendingItems)
 	pendingIDs := make(map[string]bool, len(pendingItems))
@@ -188,16 +167,14 @@ func (sp *Super) attentionSummaryAt(ctx context.Context, days int, now time.Time
 			continue
 		}
 		if e.Ask != nil && e.Ask.Done != nil && inAttentionWindow(e.Ask.Done.At, from, to) {
-			switch e.Ask.Done.By {
-			case byCollie:
+			if isCollieDialogAt(e, from, to) {
 				collieDialogs++
-			case byYou:
-				if !e.At.IsZero() && !e.Ask.Done.At.Before(e.At) {
-					samples = append(samples, e.Ask.Done.At.Sub(e.At))
-				}
+			}
+			if e.Ask.Done.By == byYou && !e.At.IsZero() && !e.Ask.Done.At.Before(e.At) {
+				samples = append(samples, e.Ask.Done.At.Sub(e.At))
 			}
 		}
-		if e.SilentAck && e.Role == "user" && (e.Thread == "" || e.Thread == mainThread) && inAttentionWindow(e.At, from, to) {
+		if isSilentAckAt(e, from, to) {
 			silentAcks++
 		}
 		if inAttentionWindow(e.At, from, to) {
@@ -213,7 +190,7 @@ func (sp *Super) attentionSummaryAt(ctx context.Context, days int, now time.Time
 	}
 
 	if len(replyTargets) > 0 {
-		origMap, allReplies, err := sp.loadReplyContext(ctx, replyTargets, memByID, memRepliesByOrig)
+		origMap, allReplies, err := sp.loadReplyContext(ctx, replyTargets, window.memByID, window.memRepliesByOrig)
 		if err != nil {
 			return AttentionSummary{}, err
 		}
@@ -247,7 +224,7 @@ func (sp *Super) attentionSummaryAt(ctx context.Context, days int, now time.Time
 		CollieDialogs:   collieDialogs,
 		SilentAcks:      silentAcks,
 		HumanDecisions:  humanDecisions,
-		ClosedTasks:     closedTasks,
+		ClosedTasks:     len(window.closedTasks),
 		ResponseSamples: len(samples),
 		PendingTotal:    pendingTotal,
 		PendingOver24h:  pendingOver24h,
@@ -258,6 +235,51 @@ func (sp *Super) attentionSummaryAt(ctx context.Context, days int, now time.Time
 		res.ResponseMedianSec = &med
 	}
 	return res, nil
+}
+
+type attentionWindowEntries struct {
+	from, to         time.Time
+	byID             map[string]*Entry
+	memByID          map[string]*Entry
+	memRepliesByOrig map[string][]*Entry
+	closedTasks      []TaskFollowup
+}
+
+func isCollieDialogAt(e *Entry, from, to time.Time) bool {
+	return e != nil && e.Ask != nil && e.Ask.Done != nil && e.Ask.Done.By == byCollie && inAttentionWindow(e.Ask.Done.At, from, to)
+}
+
+func isSilentAckAt(e *Entry, from, to time.Time) bool {
+	return e != nil && e.SilentAck && e.Role == "user" && (e.Thread == "" || e.Thread == mainThread) && inAttentionWindow(e.At, from, to)
+}
+
+func (sp *Super) attentionEntriesAt(ctx context.Context, from, to time.Time) (*attentionWindowEntries, error) {
+	window := &attentionWindowEntries{
+		from: from, to: to, byID: map[string]*Entry{}, memByID: map[string]*Entry{}, memRepliesByOrig: map[string][]*Entry{},
+	}
+	if sp.db != nil {
+		if err := sp.loadAttentionWindowDB(ctx, from, to, window.byID); err != nil {
+			return nil, err
+		}
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, e := range sp.st.Entries {
+		c := cloneEntrySnapshot(e)
+		window.memByID[c.ID] = c
+		if _, exists := window.byID[c.ID]; exists || attentionEntryRelevant(c, from, to) {
+			window.byID[c.ID] = c
+		}
+		if ref := chatQuote(c); ref != "" {
+			window.memRepliesByOrig[ref] = append(window.memRepliesByOrig[ref], c)
+		}
+	}
+	for _, task := range sp.st.TaskFollowups {
+		if task.Outcome == taskOutcomeDone && inAttentionWindow(task.ClosedAt, from, to) {
+			window.closedTasks = append(window.closedTasks, *task)
+		}
+	}
+	return window, nil
 }
 
 func (sp *Super) loadAttentionWindowDB(ctx context.Context, from, to time.Time, out map[string]*Entry) error {

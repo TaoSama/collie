@@ -364,6 +364,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		m.ui = u
 	}
 	s.herdr.attach(m)
+	s.sup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())
 	s.ext.wakeMachine(m.ID)
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go s.herdr.watch(watchCtx, m)
@@ -371,6 +372,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	<-sess.CloseChan()
 	stopWatch()
 	s.herdr.detach(m.ID, m)
+	s.sup.nodeDisconnected(m.ID, m.epoch, time.Now())
 	log.Printf("node %s disconnected", m.ID)
 }
 

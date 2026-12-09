@@ -181,6 +181,7 @@ function createRenderHarness({ mobile = false, touch = false, stored = {}, worke
     ctxHTML: () => "",
     renderRouterModel() {},
     renderTarget() {},
+    renderResourceAlerts() {},
     liveWorkerPane: (w) => (w.pane_id ? { pane_id: w.pane_id } : null),
     workerStatus: (w) => w.status || "working",
     workerLabel: (w) => w.title || w.name,

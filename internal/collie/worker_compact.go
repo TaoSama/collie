@@ -749,9 +749,11 @@ func (sp *Super) executeWorkerAutoCompact(job *workerCompactJob, probedKind, pro
 					if after.Window > 0 && after.Used > 0 {
 						log.Printf("worker %s: pre-send auto-compact completed in %s (kind=%s usage=%d%%->%d%%)",
 							job.target, elapsed, liveKind, pct, after.Pct())
+						sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 上下文自动压缩完成（%d%% → %d%%）", job.target, pct, after.Pct()))
 					} else {
 						log.Printf("worker %s: pre-send auto-compact completed in %s (kind=%s usage=%d%%)",
 							job.target, elapsed, liveKind, pct)
+						sp.recordWorkerCompactEvent(job, fmt.Sprintf("%s 上下文自动压缩完成", job.target))
 					}
 					return compactOutcomeCompleted, finalStatus, finalCompSeq
 				}
@@ -776,8 +778,21 @@ func (sp *Super) recordWorkerCompactEvent(job *workerCompactJob, text string) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if w, ok := sp.workerMatchesGenerationLocked(job.target, job.worker, job.createdAt); ok && !w.Ended && !w.Stopped {
-		e := sp.addEntryLocked("event", job.thread, text, job.target, "info")
-		e.Topic = job.topic
+		started := job.createdAt
+		if job.state != nil && !job.state.startedAt.IsZero() {
+			started = job.state.startedAt
+		}
+		if err := sp.recordActivityLog(ActivityLogInput{
+			Category: "auto", Kind: "worker_compact", Severity: "info", Machine: orStr(w.Machine, "hub"),
+			Session: job.target, Summary: text, Surfaced: "仅留痕（无需 Collie 处理）",
+			RefID: fmt.Sprintf("worker-compact:%s:%d", job.target, started.UnixNano()),
+			Detail: map[string]string{
+				"source": "上下文自动压缩", "action": "自动执行 /compact 并记录处理结果",
+				"basis": "发生时记录的阈值与处理结果", "raw": text, "topic": job.topic,
+			},
+		}); err != nil {
+			log.Printf("record worker compact: %v", err)
+		}
 	}
 }
 

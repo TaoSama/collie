@@ -22,8 +22,9 @@ function fixture(tab, { workbench = false } = {}) {
   const source = workbench || tab === "inbox" ? "inbox" : "triggers";
   const runtime = {
     window: {},
-    $: () => body, view: workbench ? "wb" : "auto", autoTab: tab, autoData, autoErr, current: null,
+    $: () => body, view: workbench ? "wb" : "auto", autoTab: tab, eventsSub: "events", autoData, autoErr, current: null,
     inboxLink: () => null, hooksSub: () => "", memEditing: false, botWizard: null,
+    activityLogsOpen() {}, activityLogsLoad() {},
     shownAutoTab: () => workbench ? "inbox" : runtime.autoTab,
     workbenchInbox: () => workbench,
     inboxOpen: () => workbench || (runtime.view === "auto" && runtime.autoTab === "inbox"),

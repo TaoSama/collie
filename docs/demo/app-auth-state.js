@@ -265,12 +265,18 @@ collieApp.register(function* (shared) {
       if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) shared.tasksVersionChanged?.();
       lastTasksVersion = e.data;
     });
+    ev.addEventListener("activity-logs", (e) => {
+      if (!current()) return;
+      ev._activityAt = Date.now();
+      shared.activityLogsVersionChanged?.();
+    });
     ev.addEventListener("super", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
       const previous = superRead.read;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
+      (0, shared.renderResourceAlerts)();
       if (typeof markSupFresh === "function") markSupFresh();
       superRead.receive(sup.read);
       (0, shared.applyWorkbench)();
@@ -321,6 +327,8 @@ collieApp.register(function* (shared) {
       shared.missingSince.clear();
       shared.nextDraftPrune = Infinity;
       (0, shared.$)("#conn").className = "conn off";
+      sup = (0, shared.normSup)(sup, { live: false });
+      (0, shared.renderResourceAlerts)();
       try { await (0, shared.api)("/api/session"); } catch {}
       // A restart can answer with an error status, which closes the stream
       // for good; open a new one or the page silently goes stale.
