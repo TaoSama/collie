@@ -100,7 +100,6 @@
 .log-chip .chip-n { font-weight: var(--fw-normal); font-variant-numeric: tabular-nums; }
 .log-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 260px; min-width: 0; }
 .log-machine-wrap { position: relative; flex: none; min-width: 112px; max-width: 150px; }
-.log-machine-wrap > svg { position: absolute; right: 8px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%); color: var(--t-icon); pointer-events: none; }
 .log-machine { width: 100%; appearance: none; padding-right: 28px; }
 .log-search-wrap { position: relative; flex: 1 1 160px; min-width: 120px; max-width: 240px; }
 .log-search-wrap > svg { position: absolute; left: 9px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%); color: var(--t-hint); pointer-events: none; }

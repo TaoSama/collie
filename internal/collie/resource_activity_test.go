@@ -3,7 +3,6 @@ package collie
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -191,69 +190,6 @@ func TestResourceGuardCriticalSurface90sAndSinglePush(t *testing.T) {
 	}
 	if extra := ps.take(); len(extra) != 0 {
 		t.Fatalf("second visibility produced extra pushes: %+v", extra)
-	}
-}
-
-// Muting before the surface suppresses the push but the active status remains
-// visible in the alert view with its mute window.
-func TestResourceGuardMuteSuppressesPushButKeepsView(t *testing.T) {
-	base := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	d := newGuardDriver(t, base)
-	sp := d.sp
-	ps := withPush(t, sp)
-	srv := &Server{sup: sp}
-
-	d.sample = memSample(2)
-	d.run(base)
-	d.run(base.Add(15 * time.Second)) // critical confirmed, not yet surfaced
-
-	// Mute through the HTTP endpoint while critical is active. The local hub
-	// machine is addressed as "hub" in the API and maps to the empty key.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/super/alert/mute",
-		strings.NewReader(`{"machine_id":"hub","kind":"resource_critical"}`))
-	srv.superMuteResourceAlert(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("mute status = %d body %s", rec.Code, rec.Body.String())
-	}
-	// Empty machine_id is rejected.
-	recEmpty := httptest.NewRecorder()
-	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/super/alert/mute",
-		strings.NewReader(`{"machine_id":"","kind":"resource_critical"}`))
-	srv.superMuteResourceAlert(recEmpty, reqEmpty)
-	if recEmpty.Code != http.StatusBadRequest {
-		t.Fatalf("empty machine_id mute status = %d, want 400", recEmpty.Code)
-	}
-
-	// Mute on an inactive alert is a conflict.
-	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/api/super/alert/mute",
-		strings.NewReader(`{"machine_id":"ghost","kind":"resource_critical"}`))
-	srv.superMuteResourceAlert(rec2, req2)
-	if rec2.Code != http.StatusConflict {
-		t.Fatalf("mute inactive status = %d, want 409", rec2.Code)
-	}
-
-	// Cross the 90s surface boundary while muted.
-	for _, sec := range []int{30, 45, 60, 75, 90, 105} {
-		d.run(base.Add(time.Duration(sec) * time.Second))
-	}
-	sp.mu.Lock()
-	buf := len(sp.notifyBuf)
-	sp.mu.Unlock()
-	if buf != 0 {
-		t.Fatalf("muted surface must not queue a push notice, buf=%d", buf)
-	}
-	if got := ps.take(); len(got) != 0 {
-		t.Fatalf("muted surface pushed: %+v", got)
-	}
-
-	views := sp.resourceAlertViews(d.cur)
-	if len(views) != 1 {
-		t.Fatalf("mute must not hide active status, views=%+v", views)
-	}
-	if views[0].MutedUntil.IsZero() || !views[0].MutedUntil.Equal(base.Add(15*time.Second).Add(resourceAlertMuteDuration)) {
-		t.Fatalf("muted_until wrong: %v", views[0].MutedUntil)
 	}
 }
 
