@@ -16,6 +16,7 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.kbOnly(h))) }
 	api("GET /api/kb/overview", s.kbOverview)
 	s.kbAgentRoutes(mux)
+	s.kbCorrectRoutes(mux)
 }
 
 const kbOffText = "知识库未开启：在「自动化 → 设置 → 实验性功能」里打开它"
@@ -90,6 +91,15 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (sp *Super) refreshKBRouterFiles() {
+	// With no router machine known yet, writeRouterFiles would only run an
+	// ensureMemory writer that races a test home's teardown; the manuals are
+	// regenerated on the next handover once a router target exists.
+	sp.mu.Lock()
+	machine := sp.routerOnLocked()
+	sp.mu.Unlock()
+	if machine == "" {
+		return
+	}
 	if err := sp.writeRouterFiles(); err != nil {
 		// Router manuals are regenerated on the next handover; record only.
 		_ = err
