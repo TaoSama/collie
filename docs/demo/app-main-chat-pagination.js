@@ -112,7 +112,7 @@ collieApp.register(function* (shared) {
           const items = e.failed_items.map((it) => {
             const lr = (it.entry_id && late[it.entry_id]) || lateValues.find((r) => r?.trigger_id && r.trigger_id === it.trigger_id);
             if (!lr || lr === it.receipt || (lr.trigger_id !== it.trigger_id && !receiptAttemptIsNewer(lr, it))) return it;
-            if (lr.trigger_id === it.receipt?.trigger_id && lr.state === it.receipt?.state && !!lr.retry === !!it.receipt && lr.confirmed === it.receipt?.confirmed) return it;
+            if (lr.trigger_id === it.receipt?.trigger_id && lr.state === it.receipt?.state && !!lr.retry === !!it.receipt?.retry && lr.confirmed === it.receipt?.confirmed) return it;
             changed = true;
             return { ...it, receipt: lr };
           });

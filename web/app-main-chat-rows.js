@@ -30,6 +30,8 @@ collieApp.register(function* (shared) {
 
   // Pure topic assignment over the visible entries: which topic each entry
   // belongs to, where a topic header starts a new run and where a run ends.
+  // Keyed by entry object so pending messages without a server id still get
+  // their topic attributes.
   function computeTopicDecorations(entries) {
     const T = window.collieTopics;
     const byTopic = T?.effectiveTopics ? T.effectiveTopics(entries) : new Map();
@@ -37,7 +39,6 @@ collieApp.register(function* (shared) {
     let prev = "";
     let prevRec = null;
     for (const e of entries) {
-      if (!e?.id) continue;
       const name = byTopic.get(e) || "";
       if (!name) {
         if (prevRec) prevRec.end = true;
@@ -48,7 +49,7 @@ collieApp.register(function* (shared) {
       const start = name !== prev;
       if (start && prevRec) prevRec.end = true;
       const rec = { topic: name, start, end: false };
-      meta.set(e.id, rec);
+      meta.set(e, rec);
       prev = name;
       prevRec = rec;
     }
@@ -66,8 +67,24 @@ collieApp.register(function* (shared) {
     else el.removeAttribute("data-pt-end");
   }
 
+  // Carry the open state of rich-detail trays onto a replacement row.
+  function migrateRichDetails(previous, fresh) {
+    const oldTrays = previous.querySelectorAll(".rich-details");
+    if (!oldTrays.length) return;
+    fresh.querySelectorAll(".rich-details").forEach((detail, i) => {
+      const old = oldTrays[i];
+      if (old?.firstElementChild && detail.firstElementChild &&
+        old.firstElementChild.innerHTML === detail.firstElementChild.innerHTML) {
+        detail.open = old.open;
+      }
+    });
+  }
+
   // Apply the new row list with node reuse wherever key + signature match.
-  // Returns the keys whose nodes were freshly created or replaced.
+  // Unchanged nodes stay connected inside the same parent the whole time:
+  // detaching a row through a DocumentFragment would reload its sandboxed
+  // iframes and clear the active text selection. Returns the keys whose nodes
+  // were freshly created or replaced.
   function patchThreadRows(box, rows) {
     const previous = new Map();
     for (const el of box.children) {
@@ -83,20 +100,35 @@ collieApp.register(function* (shared) {
       box.replaceChildren(...template.content.childNodes);
       return new Set(rows.map((r) => r.key));
     }
-    const out = document.createDocumentFragment();
     const changed = new Set();
+    const wanted = new Set();
+    let cursor = box.firstChild;
     rows.forEach((row, i) => {
+      const fresh = freshNodes[i];
       const existing = previous.get(row.key);
+      wanted.add(row.key);
       if (existing && existing.dataset.rowSig === row.sig &&
-          existing.tagName === freshNodes[i].tagName) {
-        out.append(existing);
+          existing.tagName === fresh.tagName) {
+        // Refresh topic attributes in place (data-pt-topic / pt-end can
+        // change without the row HTML itself changing).
+        decorateRow(existing, row);
+        if (existing !== cursor) box.insertBefore(existing, cursor);
+        cursor = existing.nextSibling;
       } else {
-        decorateRow(freshNodes[i], row);
-        out.append(freshNodes[i]);
-        changed.add(row.key);
+        if (existing) {
+          migrateRichDetails(existing, fresh);
+          changed.add(row.key);
+        } else {
+          changed.add(row.key);
+        }
+        decorateRow(fresh, row);
+        box.insertBefore(fresh, cursor);
       }
     });
-    box.replaceChildren(out);
+    for (const el of [...box.children]) {
+      const k = el.dataset?.rowKey;
+      if (k && !wanted.has(k)) el.remove();
+    }
     return changed;
   }
 });

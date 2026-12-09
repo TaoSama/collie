@@ -225,6 +225,87 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         assert.equal(await page.evaluate(() => document.querySelectorAll('#super-thread .msg[data-id^="h"]').length), 8);
         const oa = await page.evaluate((id) => window.__e2e.dom.metrics(id), oWatch);
         assert.ok(Math.abs(oa.top - ob.top) <= 1, "prepended history keeps the card in place");
+
+        // 9. A real iframe inside a managed row must never reload on SSE frames.
+        const pIds = await page.evaluate(() => window.__e2e.dom.seedConversation(24));
+        await nf(page);
+        await page.evaluate((id) => window.__e2e.dom.injectProbeIframe(id), pIds[10]);
+        await page.waitForFunction(() => {
+          const f = document.querySelector("iframe.e2e-probe-frame");
+          if (!f) return false;
+          if (!window.__e2eProbe) {
+            window.__e2eProbe = { loads: 0, frame: f };
+            f.addEventListener("load", () => { window.__e2eProbe.loads++; });
+          }
+          return window.__e2eProbe.loads >= 1;
+        }, { timeout: 4000 });
+        const loadsBefore = await page.evaluate(() => window.__e2eProbe.loads);
+        const frameRef = await page.evaluateHandle(() => document.querySelector("iframe.e2e-probe-frame"));
+        await page.evaluate(() => window.__e2e.push());
+        await nf(page); await page.waitForTimeout(200);
+        await page.evaluate(() => window.__e2e.push());
+        await nf(page); await page.waitForTimeout(200);
+        assert.equal(await page.evaluate(() => window.__e2eProbe.loads), loadsBefore,
+          "iframe does not reload across keyed patches");
+        assert.ok(await page.evaluate((f) => f.isConnected &&
+          f === document.querySelector("iframe.e2e-probe-frame"), frameRef),
+          "iframe node is the same connected instance");
+
+        // 10. Topic headers and washes render on the first paint of one push.
+        await page.reload({ waitUntil: "load" });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await nf(page);
+        await page.evaluate(() => {
+          const e = window.__e2e; const list = [];
+          for (let i = 1; i <= 10; i++) {
+            const entry = e.talkEntry(i % 2 ? "user" : "collie", "单推话题消息 " + i, { ago: i });
+            entry.topic = i <= 5 ? "话题子" : "话题丑"; list.push(entry);
+          }
+          e.raw.topics = [{ name: "话题子", color: 3, ids: list.slice(0, 5).map((x) => x.id) },
+            { name: "话题丑", color: 4, ids: list.slice(5).map((x) => x.id) }];
+          // A single SSE push carries entries, topics and read state together.
+          e.setEntries(list);
+        });
+        await nf(page); await page.waitForTimeout(250);
+        assert.equal(await page.evaluate(() => document.querySelectorAll("#super-thread .pt-seg").length), 2,
+          "topic headers present after a single cold-load push");
+        assert.ok((await page.evaluate(() => document.querySelectorAll(".pt-wash").length)) >= 2,
+          "topic color washes placed on first paint");
+
+        // 11. A read echo that still reports unread must not flip the jump button.
+        const u2 = await page.evaluate(() => window.__e2e.dom.seedConversation(30, 22));
+        await nf(page); await page.waitForTimeout(200);
+        // Park well below the unread divider so geometry cannot flip the arrow:
+        // any state change after this point is caused by the read echo alone.
+        await page.evaluate(() => {
+          const s = window.__e2e.dom.scroller();
+          s.scrollTop = Math.max(0, s.scrollHeight - s.clientHeight - 160);
+          s.dispatchEvent(new Event("scroll"));
+        });
+        await nf(page); await page.waitForTimeout(300);
+        const beforeJump = await page.evaluate(() => {
+          const btn = document.querySelector("#super-jump");
+          return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up"), hidden: btn.hidden };
+        });
+        assert.equal(beforeJump.stage, "unread");
+        assert.equal(beforeJump.pointsUp, true, "divider is above the parked viewport");
+        await page.evaluate((anchorId) => window.__e2e.setReadEcho({ first_unread: anchorId, unread: 6 }), u2[25]);
+        // A small real-user scroll crosses a row boundary and fires the read POST,
+        // without changing where the divider sits relative to the viewport.
+        await page.evaluate(() => {
+          const s = window.__e2e.dom.scroller();
+          s.scrollTop = Math.min(s.scrollHeight - s.clientHeight - 40, s.scrollTop + 60);
+          s.dispatchEvent(new Event("scroll"));
+        });
+        await nf(page); await page.waitForTimeout(450);
+        const afterJump = await page.evaluate(() => {
+          const btn = document.querySelector("#super-jump");
+          const badge = document.querySelector("#super-unread-count");
+          return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up"), badgeHidden: badge.hidden };
+        });
+        assert.equal(afterJump.stage, "unread", "remaining-unread echo keeps the unread stage");
+        assert.equal(afterJump.pointsUp, beforeJump.pointsUp, "the echo does not flip the arrow direction");
+        assert.equal(afterJump.badgeHidden, false, "unread badge stays visible");
       } finally {
         await h.close();
       }

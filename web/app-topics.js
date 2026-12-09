@@ -11,6 +11,7 @@ collieApp.register(function* (shared) {
     // renderer; this only refreshes the bar, filter visibility and washes.
     get paintTopics() { return syncTopicDecor; },
     get syncTopicDecor() { return syncTopicDecor; },
+    get refreshTopics() { return refreshTopics; },
     get topicByName() { return (name) => topics.get(name) || null; },
     get goalsChanged() { return goalsChanged; },
     get topicFilter() { return filter; },

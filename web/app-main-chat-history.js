@@ -255,26 +255,28 @@ collieApp.register(function* (shared) {
     if (backTop === null) {
       const bookmark = superJumpBack;
       const found = await (0, shared.loadAround)(bookmark.anchorId, current);
-      if (!current() || superJumpBack !== bookmark) return;
+      if (!current() || superJumpBack !== bookmark) return false;
       if (found === null || (found && !(0, shared.collieAnchorElement)(bookmark))) {
         superJumpBack = null;
         if (found) {
           (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
           (0, shared.renderSuper)({ scrollBottom: true });
         }
-        return;
+        return false;
       }
-      if (!found) return;
+      if (!found) return false;
     }
     const target = backTop ?? superJumpBackTop(sc);
-    if (!current() || target === null) return;
+    if (!current() || target === null) return false;
     const res = await shared.mainChatScroll.scrollToTarget(token, {
       top: target,
       behavior: smooth ? "smooth" : "auto",
+      resolveTop: () => superJumpBackTop(sc),
     });
-    if (res.cancelled || !current()) return;
+    if (res.cancelled || !current()) return false;
     const top = superJumpBackTop(sc);
-    if (top !== null) shared.mainChatScroll.land(token, {
+    if (top === null) return false;
+    return shared.mainChatScroll.land(token, {
       mode: "anchor",
       id: superJumpBack?.anchorId || "",
       viewportY: (0, shared.collieAnchorElement)(superJumpBack)?.getBoundingClientRect().top,
@@ -427,11 +429,10 @@ collieApp.register(function* (shared) {
       }
       if (!current()) return;
       (0, shared.renderSuper)({ force: true });
-      if (saved.anchorId) {
-        shared.mainChatScroll.land(token, { mode: "anchor", id: saved.anchorId });
-      } else {
-        shared.mainChatScroll.land(token, { mode: "bottom" });
-      }
+      // Restore the saved viewport-absolute position (anchor offset or raw
+      // scrollTop) and close the navigation without marking the position as a
+      // jump pin.
+      shared.mainChatScroll.landSnapshot(token, saved);
       return;
     }
     if (!shared.superRead.unread) {
@@ -447,7 +448,14 @@ collieApp.register(function* (shared) {
     if (!target) { shared.mainChatScroll.cancelNavigation(token); return; }
     const sc = (0, shared.viewScroller)("collie");
     const top = sc.scrollTop + target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
-    const res = await shared.mainChatScroll.scrollToTarget(token, { top });
+    // Instant positioning with the target element attached so the landing
+    // recheck runs against the real card rather than a stale numeric top.
+    const res = await shared.mainChatScroll.scrollToTarget(token, {
+      top,
+      behavior: "auto",
+      el: target,
+      align: "top",
+    });
     if (res.cancelled || !current()) return;
     // Re-entering the chat at the saved boundary supersedes any held unread.
     shared.superRead.clearSkipped();

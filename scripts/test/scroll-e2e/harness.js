@@ -17,6 +17,9 @@
     olderMore: false,
   };
   const seq = { n: 0 };
+  // Tests can force the next /api/super/read echo to keep an unread count,
+  // proving a local-progress echo must not flip the jump button state.
+  let readEcho = null;
   const iso = (min = 0) => new Date(Date.now() - min * 60000).toISOString();
 
   function talkEntry(role, text, extra = {}) {
@@ -96,7 +99,8 @@
       // Echo an authoritative snapshot for the persisted cursor.
       const id = body.id || state.read?.id;
       const latest = state.read?.latest || id;
-      state.read = { id, latest, first_unread: "", unread: 0 };
+      if (readEcho) state.read = { id, latest, ...readEcho };
+      else state.read = { id, latest, first_unread: "", unread: 0 };
       return json(state.read);
     }
     if (p === "/api/super/earlier") {
@@ -194,12 +198,26 @@
       canvas.style.height = px + "px";
       return true;
     },
+    // A real sandboxed iframe inside a managed row: detaching the row through
+    // a fragment (the r1 regression) would reload it and bump the counter.
+    injectProbeIframe(entryId) {
+      const host = dom.msgEl(entryId);
+      if (!host) return false;
+      let frame = host.querySelector("iframe.e2e-probe-frame");
+      if (frame) return true;
+      frame = document.createElement("iframe");
+      frame.className = "e2e-probe-frame";
+      frame.srcdoc = "<body>probe</body>";
+      host.append(frame);
+      return true;
+    },
   };
 
   window.__e2e = {
     iso, talkEntry, buildRead, sup,
     setEntries(list) { state.entries = list; pushSuper(); },
     setRead(read) { state.read = read; pushSuper(); },
+    setReadEcho(echo) { readEcho = echo; },
     setWorkers(workers) { state.workers = workers; state.agents = workers.map((w) => ({
       pane_id: w.pane_id, name: w.name, status: w.ended ? "idle" : (w.status || "working"), kind: w.kind || "claude", cwd: w.cwd || "", quiet_ask: false, ask_muted: false,
     })); pushSuper(); },
