@@ -53,24 +53,6 @@ func (h *extHost) refreshLarkPendingLocked() bool {
 	return changed
 }
 
-// larkPendingCandidate reports whether a conversation may appear in the main
-// chat pending surface under the current switches. Only Feishu direct chats,
-// @me mentions and (with its own switch) document comment notices qualify;
-// WeChat, GitHub, ordinary group unread, muted and folded chats never do.
-func (h *extHost) larkPendingCandidate(c InboxConv) bool {
-	chatOn, docOn := h.larkPendingEnabled()
-	if !chatOn && !docOn {
-		return false
-	}
-	if c.Ext != larkxID || c.Unread <= 0 || c.Muted || c.Folded || c.DocAlias != "" {
-		return false
-	}
-	if c.Kind == "doc" {
-		return docOn && h.showLarkDoc(c)
-	}
-	return chatOn && (c.Kind == "dm" || c.AtMe)
-}
-
 // notifyPendingChanged is the store callback fired after the store lock
 // releases. It recomputes the Feishu pending summary and only wakes main chat
 // SSE subscribers when the summary actually changed, so traffic on other
@@ -78,8 +60,9 @@ func (h *extHost) larkPendingCandidate(c InboxConv) bool {
 func (h *extHost) notifyPendingChanged() { h.notifyPending(false) }
 
 // notifyPending recomputes the summary and pushes only when its signature
-// changed. force (used when a switch itself flips) skips the "both switches
-// off" early return so turning an opt-in off can still clear the UI.
+// changed. force (used when a switch itself flips, or a trigger already pushed
+// and invalidated the cache) skips both the switches-off early return and the
+// signature equality check, so the frame that clears the UI always goes out.
 func (h *extHost) notifyPending(force bool) {
 	if h == nil || h.sp == nil || h.s == nil {
 		return
@@ -92,8 +75,10 @@ func (h *extHost) notifyPending(force bool) {
 		return
 	}
 	sig := string(raw)
-	if prev, _ := h.lastPendingSig.Load().(string); prev == sig {
-		return
+	if !force {
+		if prev, _ := h.lastPendingSig.Load().(string); prev == sig {
+			return
+		}
 	}
 	h.lastPendingSig.Store(sig)
 	h.sp.mu.Lock()
@@ -123,7 +108,7 @@ func (s *Server) inboxPending() []InboxPendingItem {
 			label = l
 		}
 	}
-	out := make([]InboxPendingItem, 0)
+	var out []InboxPendingItem
 	for _, c := range convs {
 		if c.Ext != larkxID || c.Unread <= 0 || c.Muted || hiddenInInbox(c, hides) {
 			continue
@@ -146,6 +131,11 @@ func (s *Server) inboxPending() []InboxPendingItem {
 			Unread:  c.Unread,
 			AtMe:    c.AtMe,
 		})
+	}
+	// Always return nil for an empty summary so its JSON signature is the same
+	// "null" regardless of whether the store held any ineligible conversations.
+	if len(out) == 0 {
+		return nil
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].At.Equal(out[j].At) {
