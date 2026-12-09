@@ -3,7 +3,6 @@ package collie
 import (
 	"database/sql"
 	"strconv"
-	"strings"
 )
 
 // kbSchema is created lazily, only when the experiment is switched on, so a
@@ -167,31 +166,24 @@ func migrateKBObjectsColumns(db *sql.DB) error {
 
 // migrateKBJobsDedupe replaces the permanent lane:object unique constraint with
 // a partial unique index covering only live (pending/running) jobs, so a
-// finished job no longer blocks fresh work on the same object.
+// finished job no longer blocks fresh work on the same object. Detection looks
+// at the actual indexed columns, not the mere presence of an autoindex: every
+// PRIMARY KEY also creates an autoindex that must stay untouched.
 func migrateKBJobsDedupe(db *sql.DB) error {
-	rows, err := db.Query(`SELECT name FROM pragma_index_list('kb_jobs')`)
+	// A half-finished previous attempt must not block the rebuild.
+	if _, err := db.Exec(`DROP TABLE IF EXISTS kb_jobs_new`); err != nil {
+		return err
+	}
+	legacy, err := hasLegacyJobsDedupeIndex(db)
 	if err != nil {
 		return err
 	}
-	legacy := false
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return err
-		}
-		if strings.HasPrefix(name, "sqlite_autoindex") {
-			legacy = true
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
+		ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running')`); err != nil {
 		return err
 	}
 	if !legacy {
-		_, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
-			ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running')`)
-		return err
+		return nil
 	}
 	if _, err := db.Exec(`CREATE TABLE kb_jobs_new (
 		job_id TEXT PRIMARY KEY,
@@ -222,6 +214,52 @@ func migrateKBJobsDedupe(db *sql.DB) error {
 	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
 		ON kb_jobs(lane,object_id,input_hash) WHERE status IN ('pending','running')`)
 	return err
+}
+
+// hasLegacyJobsDedupeIndex reports whether kb_jobs still carries the original
+// UNIQUE(dedupe_key) constraint. It inspects each unique index's columns so
+// the job_id PRIMARY KEY autoindex cannot be mistaken for that constraint.
+func hasLegacyJobsDedupeIndex(db *sql.DB) (bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_index_list('kb_jobs') WHERE origin='u'`)
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return false, err
+		}
+		names = append(names, name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		colRows, err := db.Query(`SELECT name FROM pragma_index_info('` + name + `')`)
+		if err != nil {
+			return false, err
+		}
+		var cols []string
+		for colRows.Next() {
+			var col string
+			if err := colRows.Scan(&col); err != nil {
+				colRows.Close()
+				return false, err
+			}
+			cols = append(cols, col)
+		}
+		colRows.Close()
+		if err := colRows.Err(); err != nil {
+			return false, err
+		}
+		if len(cols) == 1 && cols[0] == "dedupe_key" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // kbTablesCreated reports whether the lazy schema has ever been initialized,

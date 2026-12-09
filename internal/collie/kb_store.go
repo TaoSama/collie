@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // kbStore owns the authoritative file tree under COLLIE_HOME/kb. This tree is
@@ -16,10 +17,20 @@ import (
 // and files 0600; every write is a temp file plus an atomic rename.
 type kbStore struct {
 	root string
+	// fileLocks serializes read-modify-write append operations per absolute
+	// path, so concurrent notes on the same file cannot interleave and let the
+	// later rename clobber the earlier write.
+	fileLocks sync.Map // map[string]*sync.Mutex
 }
 
 func newKBStore(home string) *kbStore {
 	return &kbStore{root: filepath.Join(home, "kb")}
+}
+
+// lockFor returns the dedicated mutex for one materialized file.
+func (s *kbStore) lockFor(full string) *sync.Mutex {
+	m, _ := s.fileLocks.LoadOrStore(full, &sync.Mutex{})
+	return m.(*sync.Mutex)
 }
 
 // kbManifest is the small header written once at the tree root.
@@ -47,7 +58,9 @@ func (s *kbStore) path(rel string) string {
 // Callers that already hold a random ID may pass it through unchanged. When
 // the input contains no safe character at all (e.g. a fully non-ASCII name),
 // a domain-separated content hash keeps the mapping stable instead of drawing
-// a fresh random value on every call.
+// a fresh random value on every call. When the sanitized name exceeds the
+// length budget it is truncated and suffixed with a content hash, so two long
+// identifiers sharing a prefix cannot collapse onto the same path or object.
 func kbSafeID(raw string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(raw) {
@@ -63,7 +76,7 @@ func kbSafeID(raw string) string {
 		return "h" + kbHash("kb-safe-id", raw)[:16]
 	}
 	if len(out) > 80 {
-		out = out[:80]
+		return out[:64] + "-" + kbHash("kb-safe-id", raw)[:15]
 	}
 	return out
 }
@@ -110,11 +123,16 @@ func (s *kbStore) exists(rel string) bool {
 
 // appendText adds a line to an existing file (or creates it) atomically.
 // Only a missing file is treated as empty; every other read error surfaces.
+// The whole read-modify-write is serialized per destination so concurrent
+// appenders never lose each other's lines.
 func (s *kbStore) appendText(rel, line string) error {
 	full := s.path(rel)
 	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 		return err
 	}
+	mu := s.lockFor(full)
+	mu.Lock()
+	defer mu.Unlock()
 	var existing []byte
 	if b, err := os.ReadFile(full); err == nil {
 		existing = b
@@ -130,6 +148,51 @@ func (s *kbStore) appendText(rel, line string) error {
 
 func (s *kbStore) remove(rel string) error {
 	return os.RemoveAll(s.path(rel))
+}
+
+// objectProductRelPaths enumerates every on-disk artifact one object owns.
+// Chat/doc objects own a source/ref-keyed directory exclusively (raw material
+// plus its generated summary), so the whole directory is removable. Derived
+// objects only own individual files under shared projects/ folders, which
+// must never be removed wholesale. Every path stays relative to the KB root,
+// so inbox/task/workbench files are unreachable.
+func objectProductRelPaths(obj *kbObject) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = filepath.ToSlash(filepath.Clean(p))
+		if p == "." || p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if obj.Kind == kbKindChat || obj.Kind == kbKindDoc {
+		add(filepath.Dir(obj.Path))
+		return out
+	}
+	add(obj.Path)
+	add(summaryPathFor(obj))
+	add("projects/" + kbSafeID(obj.ID) + "/notes.md")
+	return out
+}
+
+// removeObjectProducts deletes every materialized artifact of one object and
+// reports how many existing paths were removed.
+func (s *kbStore) removeObjectProducts(obj *kbObject) (int, error) {
+	removed := 0
+	var firstErr error
+	for _, rel := range objectProductRelPaths(obj) {
+		if !s.exists(rel) {
+			continue
+		}
+		if err := s.remove(rel); err != nil && firstErr == nil {
+			firstErr = err
+			continue
+		}
+		removed++
+	}
+	return removed, firstErr
 }
 
 // ensureRoot creates the directory skeleton, manifest and README. It is only

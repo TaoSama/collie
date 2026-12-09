@@ -256,6 +256,9 @@
   .kb-row {
     min-height: 44px;
   }
+  .kb-trash-row .btn {
+    min-height: 44px;
+  }
   .kb-rule-row {
     min-height: 44px;
   }

@@ -84,7 +84,7 @@ func TestKBDefaultsAreOffAndInert(t *testing.T) {
 func TestKBSettingsVersionConflict(t *testing.T) {
 	_, call := newKBTestEnv(t)
 	const path = "/api/super/kb/settings"
-	first := call("POST", path, kbSettings{Enabled: true, AutoTopics: true, AutoFade: true, Version: 0})
+	first := call("POST", path, kbSettings{Enabled: true, AutoFade: true, Version: 0})
 	if first.Code != http.StatusOK {
 		t.Fatalf("enable: %d %s", first.Code, first.Body)
 	}
@@ -104,7 +104,7 @@ func TestKBHotStartStopLifecycleAndRetention(t *testing.T) {
 	sp, call := newKBTestEnv(t)
 	const path = "/api/super/kb/settings"
 
-	enable := call("POST", path, kbSettings{Enabled: true, AutoTopics: true, AutoFade: true, Version: 0})
+	enable := call("POST", path, kbSettings{Enabled: true, AutoFade: true, Version: 0})
 	if enable.Code != http.StatusOK {
 		t.Fatalf("enable: %d %s", enable.Code, enable.Body)
 	}
@@ -123,7 +123,7 @@ func TestKBHotStartStopLifecycleAndRetention(t *testing.T) {
 	}
 
 	// Switching off stops the worker but keeps every file and table.
-	disable := call("POST", path, kbSettings{Enabled: false, AutoTopics: true, AutoFade: true, Version: 1})
+	disable := call("POST", path, kbSettings{Enabled: false, AutoFade: true, Version: 1})
 	if disable.Code != http.StatusOK {
 		t.Fatalf("disable: %d %s", disable.Code, disable.Body)
 	}
@@ -141,7 +141,7 @@ func TestKBHotStartStopLifecycleAndRetention(t *testing.T) {
 	}
 
 	// Re-enabling resumes from the retained tree without a fresh migration error.
-	again := call("POST", path, kbSettings{Enabled: true, AutoTopics: true, AutoFade: true, Version: 2})
+	again := call("POST", path, kbSettings{Enabled: true, AutoFade: true, Version: 2})
 	if again.Code != http.StatusOK || !sp.kbOn() {
 		t.Fatalf("re-enable failed: %d %s on=%v", again.Code, again.Body, sp.kbOn())
 	}

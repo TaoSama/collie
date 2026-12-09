@@ -136,7 +136,7 @@ collieApp.register(function* (shared) {
     </button>`).join("");
     const overviewNote = overviewError
       ? `<button type="button" class="btn small" data-kb-retry-view>${esc(tt("kb.retry", "重试"))}</button>`
-      : `<span class="muted">${esc(tt("kb.lastRun", "上次整理"))}：—</span>`;
+      : `<span class="muted">${esc(tt("kb.lastRun", "上次整理"))}${esc(tt("kb.colon", ": "))}—</span>`;
     return `<div class="kb-library">
       <div class="kb-stats">${stats}<span class="spacer"></span>${overviewNote}</div>
       <div class="kb-split"><div class="kb-list">${rows}</div><div class="kb-detail" id="kb-entry-detail">
@@ -182,7 +182,12 @@ collieApp.register(function* (shared) {
         ${children.map((c) => renderNode(c, depth + 1)).join("")}</div>`;
     };
     const childIDs = new Set(Object.values(tree).flat());
-    const roots = nodes.filter((o) => !o.parent_id || !childIDs.has(o.id)).map((o) => o.id);
+    // A node is a root when nothing points at it, or when its parent lives
+    // outside this visible snapshot (e.g. the parent was trashed). Hiding the
+    // latter would silently swallow whole subtrees.
+    const roots = nodes
+      .filter((o) => !o.parent_id || !childIDs.has(o.id) || !byID.has(o.parent_id))
+      .map((o) => o.id);
     return `<div class="kb-map">${roots.map((id) => renderNode(id, 0)).join("")}</div>`;
   }
 
@@ -261,7 +266,6 @@ collieApp.register(function* (shared) {
         ${data?.status === "error" ? `<button type="button" class="btn small" id="kb-retry">${esc(tt("kb.retry", "重试"))}</button>` : ""}
         ${data?.status_error ? `<small class="kb-set-err">${esc(data.status_error)}</small>` : ""}</div>
       <div class="kb-set-toggles" ${enabled ? "" : "hidden"}>
-        <label class="check"><input type="checkbox" id="kb-auto-topics" ${settings.auto_topics !== false ? "checked" : ""}> ${esc(tt("kb.autoTopics", "自动提炼知识主题"))}</label>
         <label class="check"><input type="checkbox" id="kb-auto-fade" ${settings.auto_fade !== false ? "checked" : ""}> ${esc(tt("kb.autoFade", "自动淡出久未用条目"))}</label>
       </div></section>`;
   }
@@ -293,7 +297,6 @@ collieApp.register(function* (shared) {
     const payload = {
       enabled,
       version: Number(button.dataset.version) || 0,
-      auto_topics: section.querySelector("#kb-auto-topics")?.checked !== false,
       auto_fade: section.querySelector("#kb-auto-fade")?.checked !== false,
     };
     const data = await (0, shared.api)("/api/super/kb/settings", { body: payload });
@@ -355,7 +358,10 @@ collieApp.register(function* (shared) {
     } else if (button.dataset.kbRestore) {
       event.preventDefault();
       const id = button.dataset.kbRestore;
-      if (!window.confirm(tt("kb.restoreConfirm", "确认恢复这个档案？"))) return;
+      const confirmed = shared.ask
+        ? await shared.ask({ title: tt("kb.restoreConfirm", "确认恢复这个档案？"), ok: tt("kb.restore", "恢复") })
+        : window.confirm(tt("kb.restoreConfirm", "确认恢复这个档案？"));
+      if (!confirmed) return;
       button.disabled = true;
       try {
         await restoreEntry(id);
@@ -372,7 +378,7 @@ collieApp.register(function* (shared) {
   // The sub-toggles save immediately so a preference changed while the engine
   // is already on is persisted without touching the main switch.
   document.addEventListener("change", async (event) => {
-    const input = event.target.closest?.("#kb-auto-topics, #kb-auto-fade");
+    const input = event.target.closest?.("#kb-auto-fade");
     if (!input) return;
     const section = input.closest("section");
     const original = !input.checked;

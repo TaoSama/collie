@@ -85,7 +85,7 @@ func TestKBSettingsAndRulesAreGuardedByOneLock(t *testing.T) {
 	e.settings.Model = "model-1"
 	version := e.settings.Version
 	e.mu.Unlock()
-	next := kbSettings{Enabled: true, Version: version, AutoTopics: true, AutoFade: false}
+	next := kbSettings{Enabled: true, Version: version, AutoFade: false}
 	saved, _, _, err := e.saveSettings(next)
 	if err != nil {
 		t.Fatalf("matched-version save failed: %v", err)

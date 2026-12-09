@@ -178,9 +178,10 @@ func (c *kbCorrect) trash() ([]kbObject, error) {
 }
 
 // setPrivate controls the opt-in "only me" flag on derived objects. Raw
-// material is always private and cannot be exposed here. Toggling the flag
-// also commits or removes the sanitized public index row, so kb_public only
-// ever contains objects a human explicitly exposed through this real path.
+// material is always private and cannot be exposed here. The object update and
+// the sanitized public index change commit in one transaction, so a private
+// object can never briefly keep an externally searchable public row (or vice
+// versa) after a crash or a failed index write.
 func (c *kbCorrect) setPrivate(objectID string, private bool) error {
 	store := &kbObjectStore{db: c.db}
 	obj, err := store.get(objectID)
@@ -192,20 +193,15 @@ func (c *kbCorrect) setPrivate(objectID string, private bool) error {
 	}
 	obj.Private = private
 	obj.UpdatedAt = time.Now().Unix()
-	if err := store.upsert(obj); err != nil {
-		return err
-	}
-	return c.reindexPublicVisibility(obj)
-}
 
-// reindexPublicVisibility writes a title-only sanitized doc for an exposed
-// derived object and removes it again when the object goes private.
-func (c *kbCorrect) reindexPublicVisibility(obj *kbObject) error {
 	tx, err := c.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := store.upsertTx(tx, obj); err != nil {
+		return err
+	}
 	docID := "kbpub:" + obj.Kind + ":" + obj.ID
 	if obj.forcedPrivate() {
 		if _, err := deleteSearchDoc(tx, docID); err != nil {
@@ -248,10 +244,15 @@ func (sp *Super) runKBMaintenance() {
 	if err := sp.purgeExpiredKBObjects(time.Now()); err != nil {
 		log.Printf("knowledge-base: retention purge: %v", err)
 	}
+	if err := sp.kb.ingest.reconcileMaterializedFiles(); err != nil {
+		log.Printf("knowledge-base: file reconciliation: %v", err)
+	}
 }
 
 // purgeExpiredKBObjects deletes objects whose retention deadline elapsed,
-// including their receipts, provenance, search docs and materialized files.
+// including their receipts, provenance, search docs, materialized files and
+// generated summaries. The corresponding outbox payloads are marked expired
+// so a later message cannot rebuild the purged text into a fresh aggregate.
 // Inbox, task and workbench data are outside the KB root and never touched.
 func (sp *Super) purgeExpiredKBObjects(now time.Time) error {
 	db := sp.db
@@ -259,19 +260,43 @@ func (sp *Super) purgeExpiredKBObjects(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	type target struct{ id, path string }
+	type target struct {
+		id, path string
+		obj      *kbObject
+		sources  [][2]string
+	}
 	var due []target
 	for rows.Next() {
-		var t target
-		if err := rows.Scan(&t.id, &t.path); err != nil {
+		var id, path string
+		if err := rows.Scan(&id, &path); err != nil {
 			rows.Close()
 			return err
 		}
-		due = append(due, t)
+		due = append(due, target{id: id, path: path})
 	}
 	rows.Close()
 	if len(due) == 0 {
 		return nil
+	}
+	for i := range due {
+		obj, err := (&kbObjectStore{db: db}).get(due[i].id)
+		if err != nil {
+			return err
+		}
+		due[i].obj = obj
+		pairs, err := db.Query(`SELECT DISTINCT source, ref FROM kb_receipts WHERE object_id=?`, due[i].id)
+		if err != nil {
+			return err
+		}
+		for pairs.Next() {
+			var source, ref string
+			if err := pairs.Scan(&source, &ref); err != nil {
+				pairs.Close()
+				return err
+			}
+			due[i].sources = append(due[i].sources, [2]string{source, ref})
+		}
+		pairs.Close()
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -279,11 +304,12 @@ func (sp *Super) purgeExpiredKBObjects(now time.Time) error {
 	}
 	defer tx.Rollback()
 	for _, t := range due {
-		if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? OR doc_id LIKE ?)`,
-			"%:"+t.id, "%:"+t.id+":m:%"); err != nil {
+		if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\' OR doc_id LIKE ? ESCAPE '\')`,
+			kbSuffixPattern(t.id), kbMessagePattern(t.id)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? OR doc_id LIKE ?`, "%:"+t.id, "%:"+t.id+":m:%"); err != nil {
+		if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? ESCAPE '\' OR doc_id LIKE ? ESCAPE '\'`,
+			kbSuffixPattern(t.id), kbMessagePattern(t.id)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM kb_receipts WHERE object_id=?`, t.id); err != nil {
@@ -291,6 +317,14 @@ func (sp *Super) purgeExpiredKBObjects(now time.Time) error {
 		}
 		if _, err := tx.Exec(`DELETE FROM kb_provenance WHERE object_id=?`, t.id); err != nil {
 			return err
+		}
+		// Expire every outbox generation that fed this object; expired rows
+		// are excluded from aggregate/file rebuilds forever.
+		for _, pair := range t.sources {
+			if _, err := tx.Exec(`UPDATE kb_outbox SET status=?, next_at=0 WHERE source=? AND ref=? AND status IN (?,?)`,
+				kbOutboxExpired, pair[0], pair[1], kbOutboxPending, kbOutboxStored); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, t.id); err != nil {
 			return err
@@ -303,8 +337,8 @@ func (sp *Super) purgeExpiredKBObjects(now time.Time) error {
 		return err
 	}
 	for _, t := range due {
-		if err := sp.kb.store.remove(t.path); err != nil {
-			log.Printf("knowledge-base: remove expired file %s: %v", t.path, err)
+		if _, err := sp.kb.store.removeObjectProducts(t.obj); err != nil {
+			log.Printf("knowledge-base: remove expired products for %s: %v", t.id, err)
 		}
 	}
 	return nil

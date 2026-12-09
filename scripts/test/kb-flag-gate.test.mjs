@@ -59,7 +59,7 @@ test("the experiment card defaults to an off switch carrying the persisted versi
   assert.match(off, /aria-checked="false"/);
   assert.match(off, /data-version="0"/);
   const on = shared.kbSettingsCardHTML({
-    settings: { enabled: true, version: 3, auto_topics: true, auto_fade: false },
+    settings: { enabled: true, version: 3, auto_fade: false },
     status: "on",
   });
   assert.match(on, /aria-checked="true"/);

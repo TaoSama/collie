@@ -51,10 +51,10 @@
       return kbJSON(data);
     }
     if (p === "/api/super/kb/settings") {
-      return kbJSON({ settings: { enabled: true, version: 1, auto_topics: true, auto_fade: true }, status: "on", rev: 1 });
+      return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "on", rev: 1 });
     }
     if (p === "/api/super/kb/retry") {
-      return kbJSON({ settings: { enabled: true, version: 1, auto_topics: true, auto_fade: true }, status: "starting", rev: 2 });
+      return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "starting", rev: 2 });
     }
     if (p === "/api/super/kb/rules") {
       return kbJSON({ kb_rules: {
@@ -71,6 +71,11 @@
       } });
     }
     if (p === "/api/kb/overview") {
+      // Test hook: a fault query parameter simulates a server failure so the
+      // browser error-state UI can be exercised without network interception.
+      if (url.searchParams.get("fault") === "1") {
+        return new Response(JSON.stringify({ error: "boom" }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
       return kbJSON({ status: "on", rev: 1, projects: 2, topics: 1, fading: 1, last_run_at: null });
     }
     if (p === "/api/kb/entries") {

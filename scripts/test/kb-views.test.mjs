@@ -133,6 +133,35 @@ test("the map view consumes the full node snapshot from the tree endpoint", asyn
   assert.match(html, /Child/);
 });
 
+test("a node whose parent is outside the snapshot is still rendered as a root", async () => {
+  const { shared, hosts } = harness();
+  shared.api = async (path) => {
+    if (path === "/api/kb/tree") {
+      // The parent was trashed and is absent from nodes; the child must not vanish.
+      return { tree: { "trashed-parent": ["orphan"] }, nodes: [
+        { id: "orphan", kind: "topic", title: "Orphan", parent_id: "trashed-parent" },
+      ] };
+    }
+    return {};
+  };
+  await shared.openKB("map");
+  assert.match(hosts["kb-body"].innerHTML, /Orphan/);
+});
+
+test("the library uses a localized colon rather than a hard-coded full-width one", async () => {
+  const { shared, hosts } = harness();
+  shared.api = async (path) => {
+    if (path === "/api/kb/overview") return { projects: 1, topics: 0, fading: 0 };
+    if (path === "/api/kb/entries") {
+      return { entries: [{ object_id: "o1", kind: "project", title: "T", status: "active" }] };
+    }
+    return {};
+  };
+  await shared.openKB("");
+  assert.doesNotMatch(hosts["kb-body"].innerHTML, /：/);
+  assert.match(hosts["kb-body"].innerHTML, /Last organized/);
+});
+
 test("the trash view lists trashed entries and restores through the API", async () => {
   const { shared, hosts, calls, click } = harness();
   shared.api = async (path, opts) => {
