@@ -1,4 +1,4 @@
-/* Small-model integration & minimal message trigger rules — chips, switches, activity log & responsive */
+/* Message trigger rules — chips, switches, mode cards, ledger rows & responsive. */
 .mt-chip-list {
   display: flex;
   flex-wrap: wrap;
@@ -159,7 +159,7 @@
   line-height: 1.5;
 }
 
-/* Actions & buttons (inherit shared .btn / .btn.small sizing) */
+/* Actions & buttons (inherit shared .btn / .btn.small sizing). */
 .mt-actions {
   display: flex;
   gap: 8px;
@@ -190,14 +190,45 @@
   color: var(--danger);
 }
 
-/* Per-rule hit detail list */
+/* Per-rule filter-records ledger inside the sheet (scrolls with .sheet-body). */
+.mt-hits-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.mt-log-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-bottom: var(--bw) solid var(--line);
+  background: var(--bg);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.mt-log-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+}
+.mt-log-summary b {
+  color: var(--fg);
+  font-weight: var(--fw-strong);
+  margin-left: 2px;
+}
 .mt-log-list { display: flex; flex-direction: column; }
 .mt-log-row {
   display: grid;
   grid-template-columns: 76px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: start;
-  padding: 9px var(--card-px);
+  padding: 9px 18px;
   border-top: var(--bw) solid var(--line);
 }
 .mt-log-row:first-child { border-top: 0; }
@@ -235,6 +266,14 @@
   align-items: flex-end;
   gap: 4px;
   flex: none;
+}
+.mt-log-foot-note {
+  padding: 10px 18px 14px;
+  border-top: var(--bw) solid var(--line);
+  font-size: var(--fs-tiny);
+  color: var(--t-meta);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .mt-empty {
@@ -280,7 +319,7 @@
   background: color-mix(in srgb, var(--danger) 7%, var(--bg));
 }
 
-/* Mobile single-column & touch targets (strictly scoped inside @media) */
+/* Mobile single-column & touch targets (strictly scoped inside @media). */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mt-root .btn { min-height: 44px; min-width: 44px; }
   .mt-field input,
@@ -297,14 +336,28 @@
   .mt-model-chip { height: 44px; }
   .mt-model-chip .mt-model-pick { height: 42px; }
   .mt-model-chip .mt-model-rm { width: 44px; height: 44px; }
-  .mt-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .mt-kpi:nth-child(odd) { border-left: 0; }
-  .mt-kpi:nth-child(n + 3) { border-top: var(--bw) solid var(--line); }
-  .mt-split-grid { grid-template-columns: minmax(0, 1fr); }
-  .mt-split-list {
+  .mt-stats-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mt-stat-cell:nth-child(odd) { border-left: 0; }
+  .mt-stat-cell:nth-child(n + 3) { border-top: var(--bw) solid var(--line); }
+  .mt-head-tools { width: 100%; justify-content: space-between; }
+  .mt-rule-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .mt-row-metrics { flex-wrap: wrap; gap: 6px 12px; }
+  .mt-row-ops { justify-content: space-between; width: 100%; }
+  .mt-sheet {
+    position: fixed;
+    inset: auto 0 0 0;
+    margin: 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: min(92dvh, calc(var(--vh) * .92));
+    border-radius: calc(16px * var(--round)) calc(16px * var(--round)) 0 0;
+    border-bottom: 0;
+    border-left: 0;
     border-right: 0;
-    border-bottom: var(--bw) solid var(--line);
   }
+  .mt-sheet .sheet-handle { display: block; }
+  .mt-sheet-head .icon-btn { width: 44px; height: 44px; }
+  .mt-sheet-foot .btn { min-height: 44px; }
   .mt-grid-2,
   .mt-mode-grid { grid-template-columns: minmax(0, 1fr); }
   .mt-log-row {
