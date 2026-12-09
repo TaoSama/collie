@@ -75,10 +75,30 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
     }
 }
 
+private struct SendableJSONBox: @unchecked Sendable {
+    let object: [String: Any]
+}
+
+private enum OptionalDetailResult: Sendable {
+    case ask(String, SendableJSONBox)
+    case delivery(String, SendableJSONBox)
+}
+
 public final class HubClient: HubTransportProtocol, @unchecked Sendable {
     private let redirectDelegate = SameOriginRedirectDelegate()
     private let restSession: URLSession
     private let streamSession: URLSession
+
+    public static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
 
     public init(configuration: URLSessionConfiguration? = nil) {
         let restConfig = (configuration?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
@@ -172,23 +192,57 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
             now: fetchedAt
         )
 
-        // Fetch ask details for top 4 active blocked panes and delivery details for top 6 active tasks.
+        // Fetch ask details for top 4 active blocked panes and delivery details for top 6 active tasks concurrently.
+        try Task.checkCancellation()
+        let blockedPanes = Array(baseDashboard.activeBlocked.prefix(4))
+        let recentTasks = Array(
+            baseDashboard.tasks
+                .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+                .prefix(6)
+        )
+
         var asks: [String: [String: Any]] = [:]
-        for pane in baseDashboard.activeBlocked.prefix(4) {
-            if let encoded = pane.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-               let ask = try await optionalGetJSON(credentials: credentials, path: "/api/panes/\(encoded)/ask") {
-                asks[pane.id] = ask
-            }
-        }
         var deliveries: [String: [String: Any]] = [:]
-        let recentTasks = baseDashboard.tasks.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }.prefix(6)
-        for task in recentTasks {
-            if let delivery = try await optionalGetJSON(
-                credentials: credentials,
-                path: "/api/super/task/delivery",
-                query: ["path": task.path]
-            ) {
-                deliveries[task.path] = delivery
+        if !blockedPanes.isEmpty || !recentTasks.isEmpty {
+            try await withThrowingTaskGroup(of: OptionalDetailResult?.self) { group in
+                for pane in blockedPanes {
+                    guard let encoded = pane.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+                        continue
+                    }
+                    let paneID = pane.id
+                    group.addTask {
+                        guard let ask = try await self.optionalGetJSON(
+                            credentials: credentials,
+                            path: "/api/panes/\(encoded)/ask"
+                        ) else {
+                            return nil
+                        }
+                        return .ask(paneID, SendableJSONBox(object: ask))
+                    }
+                }
+                for task in recentTasks {
+                    let taskPath = task.path
+                    group.addTask {
+                        guard let delivery = try await self.optionalGetJSON(
+                            credentials: credentials,
+                            path: "/api/super/task/delivery",
+                            query: ["path": taskPath]
+                        ) else {
+                            return nil
+                        }
+                        return .delivery(taskPath, SendableJSONBox(object: delivery))
+                    }
+                }
+                for try await result in group {
+                    switch result {
+                    case .ask(let paneID, let box):
+                        asks[paneID] = box.object
+                    case .delivery(let taskPath, let box):
+                        deliveries[taskPath] = box.object
+                    case nil:
+                        break
+                    }
+                }
             }
         }
 
@@ -309,7 +363,7 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
     // MARK: - Foreground SSE Event Stream
 
     public func eventStream(_ credentials: HubCredentials) -> AsyncThrowingStream<HubSSEEvent, Error> {
-        AsyncThrowingStream { continuation in
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(32)) { continuation in
             let task = Task {
                 do {
                     let req = try buildRequest(
@@ -342,7 +396,7 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
                     }
                     continuation.finish()
                 } catch {
-                    if !Task.isCancelled {
+                    if !Task.isCancelled && !Self.isCancellationError(error) {
                         continuation.finish(throwing: error)
                     } else {
                         continuation.finish()
@@ -368,6 +422,9 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
             if error.isUnauthorized { throw error }
             return nil
         } catch {
+            if Self.isCancellationError(error) || Task.isCancelled {
+                throw CancellationError()
+            }
             return nil
         }
     }
@@ -409,7 +466,7 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         return try await executeJSON(req)
     }
 
-    private func buildRequest(
+    internal func buildRequest(
         origin: String,
         path: String,
         token: String?,
@@ -425,6 +482,11 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         }
         if !query.isEmpty {
             components.queryItems = query.keys.sorted().map { URLQueryItem(name: $0, value: query[$0]) }
+            // Foundation's URLComponents leaves '+' unescaped in query items, which
+            // application/x-www-form-urlencoded servers decode as space (breaking RFC3339 +08:00).
+            if let encoded = components.percentEncodedQuery {
+                components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+            }
         }
         guard let url = components.url else {
             throw HubOriginError.invalidOrigin
@@ -442,6 +504,9 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         do {
             (data, response) = try await restSession.data(for: request)
         } catch {
+            if Self.isCancellationError(error) || Task.isCancelled {
+                throw CancellationError()
+            }
             throw HubClientError.network(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {

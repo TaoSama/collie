@@ -46,4 +46,6 @@ public enum SyncPolicy {
     public static let idleResyncIntervalSeconds: TimeInterval = 25
     public static let sseReconnectBaseDelaySeconds: TimeInterval = 2
     public static let sseReconnectMaxDelaySeconds: TimeInterval = 30
+    public static let sseSyncDebounceSeconds: TimeInterval = 0.25
+    public static let sseSyncMinCooldownSeconds: TimeInterval = 1.5
 }

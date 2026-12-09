@@ -86,7 +86,7 @@ struct DashboardView: View {
                     .padding(.vertical, 14)
                 }
                 .refreshable {
-                    await appState.syncNow(allowStartingLiveActivity: true)
+                    await appState.syncNow(allowStartingLiveActivity: true, showSyncingIndicator: true)
                 }
             }
             .background(palette.bg2.ignoresSafeArea())
@@ -204,7 +204,7 @@ struct DashboardView: View {
                     .font(.headline.weight(.bold))
                     .foregroundStyle(palette.fg)
                 Button {
-                    Task { await appState.syncNow(allowStartingLiveActivity: true) }
+                    Task { await appState.syncNow(allowStartingLiveActivity: true, showSyncingIndicator: true) }
                 } label: {
                     StatusPill(label: pillLabel, tone: pillTone, pulsing: syncing)
                 }

@@ -37,13 +37,17 @@ final class AppState: ObservableObject {
     private let stateEnteredStore = StateEnteredStore()
     private let hubClient = HubClient()
     private let demoClient = DemoHubClient()
+    private let syncRunner = SingleFlightSyncRunner()
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "site.taoai.duomu.network")
 
     private var sseTask: Task<Void, Never>?
+    private var sseSyncTask: Task<Void, Never>?
     private var resyncTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var sessionGeneration: Int = 0
+    private var syncingIndicatorCount: Int = 0
+    private var hasPendingSSESync: Bool = false
     private var isInForeground: Bool = true
     private var suppressPrivacyStoreWriteInDidSet: Bool = false
     private var notificationObservers: [NSObjectProtocol] = []
@@ -126,6 +130,7 @@ final class AppState: ObservableObject {
 
     deinit {
         sseTask?.cancel()
+        sseSyncTask?.cancel()
         resyncTask?.cancel()
         pathMonitor.cancel()
         for token in notificationObservers {
@@ -203,7 +208,10 @@ final class AppState: ObservableObject {
                 await refreshNotificationPermissions()
                 liveActivityManager.refreshAuthorizationStatus()
                 if isAuthenticated {
-                    await syncNow(allowStartingLiveActivity: true)
+                    await syncNow(
+                        allowStartingLiveActivity: true,
+                        showSyncingIndicator: lastSyncAt == nil || syncStatus != .synced
+                    )
                     restartForegroundSyncLoops()
                     await syncAPNsTokens()
                 }
@@ -229,6 +237,8 @@ final class AppState: ObservableObject {
     func pair(origin: String, code: String, deviceName: String) async throws {
         let creds = try await hubClient.pair(origin: origin, code: code, deviceName: deviceName)
         try keychainStore.save(creds)
+        stopForegroundSyncLoops()
+        syncRunner.cancelInFlight()
         sessionGeneration += 1
         isDemoMode = false
         credentials = creds
@@ -241,7 +251,7 @@ final class AppState: ObservableObject {
 
         await apnsSyncManager.activateSession(sessionGeneration)
         await requestNotificationsIfNeededAfterPairing()
-        await syncNow(allowStartingLiveActivity: true)
+        await syncNow(allowStartingLiveActivity: true, showSyncingIndicator: true)
         restartForegroundSyncLoops()
         await syncAPNsTokens(force: true)
         showToast(String(localized: "toast.paired", defaultValue: "已完成 Hub 配对"))
@@ -249,6 +259,7 @@ final class AppState: ObservableObject {
 
     func enterDemoMode() async {
         stopForegroundSyncLoops()
+        syncRunner.cancelInFlight()
         sessionGeneration += 1
         isDemoMode = true
         demoClient.reset()
@@ -266,6 +277,7 @@ final class AppState: ObservableObject {
 
     func exitDemoMode() async {
         stopForegroundSyncLoops()
+        syncRunner.cancelInFlight()
         sessionGeneration += 1
         isDemoMode = false
         highlightedDecisionId = nil
@@ -274,7 +286,7 @@ final class AppState: ObservableObject {
         if let stored = keychainStore.load() {
             credentials = stored
             syncStatus = .connecting
-            await syncNow(allowStartingLiveActivity: true)
+            await syncNow(allowStartingLiveActivity: true, showSyncingIndicator: true)
             restartForegroundSyncLoops()
         } else {
             credentials = nil
@@ -321,6 +333,7 @@ final class AppState: ObservableObject {
 
     func unpair() async {
         stopForegroundSyncLoops()
+        syncRunner.cancelInFlight()
         // Capture old session metadata AND existing activity IDs synchronously BEFORE the
         // first `await` so late APNs/ActivityKit callbacks, in-flight quick-ack intents, or
         // a newly paired Hub B's Live Activity can never be interfered with by old Hub A teardown.
@@ -382,27 +395,44 @@ final class AppState: ObservableObject {
 
     // MARK: - Sync & SSE
 
-    func syncNow(allowStartingLiveActivity: Bool = true) async {
+    func syncNow(allowStartingLiveActivity: Bool = true, showSyncingIndicator: Bool = false) async {
         guard let creds = activeCredentials else { return }
-        if isSyncing { return }
-        isSyncing = true
         let gen = sessionGeneration
-        defer { isSyncing = false }
-
-        do {
-            let next = try await activeTransport.fetchDashboard(creds)
-            guard gen == sessionGeneration else { return }
-            dashboard = next
-            syncStatus = .synced
-            lastSyncAt = Date()
-            await persistAndPublishSurfaces(allowStartingLiveActivity: allowStartingLiveActivity)
-        } catch let error as HubClientError where error.isUnauthorized {
-            await handlePossibleUnauthorized(credentials: creds, generation: gen)
-        } catch {
-            guard gen == sessionGeneration else { return }
-            syncStatus = .offline
-            await persistAndPublishSurfaces(allowStartingLiveActivity: false)
+        let transport = activeTransport
+        if showSyncingIndicator {
+            syncingIndicatorCount += 1
+            isSyncing = true
         }
+        defer {
+            if showSyncingIndicator {
+                syncingIndicatorCount = max(0, syncingIndicatorCount - 1)
+                isSyncing = syncingIndicatorCount > 0
+            }
+        }
+
+        await syncRunner.run(
+            generation: gen,
+            operation: {
+                try await transport.fetchDashboard(creds)
+            },
+            onComplete: { [weak self] outcome in
+                guard let self, gen == self.sessionGeneration else { return }
+                switch outcome {
+                case .synced(let next):
+                    self.dashboard = next
+                    self.syncStatus = .synced
+                    self.lastSyncAt = Date()
+                    await self.persistAndPublishSurfaces(allowStartingLiveActivity: allowStartingLiveActivity)
+                case .unauthorized:
+                    await self.handlePossibleUnauthorized(credentials: creds, generation: gen)
+                case .offline:
+                    self.syncStatus = .offline
+                    await self.persistAndPublishSurfaces(allowStartingLiveActivity: false)
+                case .cancelled:
+                    break
+                }
+            }
+        )
     }
 
     private func handlePossibleUnauthorized(credentials: HubCredentials, generation: Int) async {
@@ -421,7 +451,30 @@ final class AppState: ObservableObject {
                 defaultValue: "原设备会话已失效或已被撤销，请重新扫码或输入配对链接。"
             )
         } catch {
-            syncStatus = .offline
+            if !Task.isCancelled && !HubClient.isCancellationError(error) && generation == sessionGeneration {
+                syncStatus = .offline
+            }
+        }
+    }
+
+    private func scheduleSSESync(generation: Int) {
+        guard sessionGeneration == generation, isInForeground, !isDemoMode, credentials != nil else { return }
+        hasPendingSSESync = true
+        guard sseSyncTask == nil else { return }
+
+        sseSyncTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.sseSyncTask = nil }
+            while !Task.isCancelled && self.sessionGeneration == generation && self.hasPendingSSESync {
+                try? await Task.sleep(nanoseconds: UInt64(SyncPolicy.sseSyncDebounceSeconds * 1_000_000_000))
+                if Task.isCancelled || self.sessionGeneration != generation { break }
+                self.hasPendingSSESync = false
+                await self.syncNow(allowStartingLiveActivity: true, showSyncingIndicator: false)
+                if Task.isCancelled || self.sessionGeneration != generation { break }
+                if self.hasPendingSSESync {
+                    try? await Task.sleep(nanoseconds: UInt64(SyncPolicy.sseSyncMinCooldownSeconds * 1_000_000_000))
+                }
+            }
         }
     }
 
@@ -439,14 +492,14 @@ final class AppState: ObservableObject {
                         if Task.isCancelled || self.sessionGeneration != gen { break }
                         backoff = SyncPolicy.sseReconnectBaseDelaySeconds
                         if event.type != "ping" {
-                            await self.syncNow(allowStartingLiveActivity: true)
+                            self.scheduleSSESync(generation: gen)
                         }
                     }
                 } catch let error as HubClientError where error.isUnauthorized {
                     await self.handlePossibleUnauthorized(credentials: creds, generation: gen)
                     break
                 } catch {
-                    if self.sessionGeneration == gen {
+                    if !Task.isCancelled && !HubClient.isCancellationError(error) && self.sessionGeneration == gen {
                         self.syncStatus = .offline
                     }
                 }
@@ -464,7 +517,7 @@ final class AppState: ObservableObject {
                     : SyncPolicy.idleResyncIntervalSeconds
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 if Task.isCancelled || self.sessionGeneration != gen { break }
-                await self.syncNow(allowStartingLiveActivity: true)
+                await self.syncNow(allowStartingLiveActivity: true, showSyncingIndicator: false)
             }
         }
     }
@@ -472,6 +525,9 @@ final class AppState: ObservableObject {
     private func stopForegroundSyncLoops() {
         sseTask?.cancel()
         sseTask = nil
+        sseSyncTask?.cancel()
+        sseSyncTask = nil
+        hasPendingSSESync = false
         resyncTask?.cancel()
         resyncTask = nil
     }
