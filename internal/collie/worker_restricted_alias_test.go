@@ -116,11 +116,125 @@ func TestRestrictedAliasLineRejectsUnsafeInputs(t *testing.T) {
 	if _, err := restrictedAliasLine(&noRaw, restrictedTestArgs()); err == nil {
 		t.Fatal("an alias without local environment must fail")
 	}
-	bad := a
-	bad.rawEnv = map[string]string{"ANTHROPIC_BASE_URL": "http://x`whoami`"}
-	bad.Env = []string{"ANTHROPIC_BASE_URL"}
-	if line, err := restrictedAliasLine(&bad, restrictedTestArgs()); err != nil || strings.Contains(line, "whoami") {
-		t.Fatalf("unsafe env value must be dropped, line=%q err=%v", line, err)
+	// An allowlisted variable with an unsafe value fails the whole launch:
+	// silently dropping the gateway would route the agent somewhere unintended.
+	for _, bad := range []string{
+		"http://x`whoami`",
+		"http://x;rm -rf /",
+		"$(cat /etc/passwd)",
+	} {
+		badAlias := a
+		badAlias.rawEnv = map[string]string{"ANTHROPIC_BASE_URL": bad}
+		badAlias.Env = []string{"ANTHROPIC_BASE_URL"}
+		if _, err := restrictedAliasLine(&badAlias, restrictedTestArgs()); err == nil {
+			t.Fatalf("unsafe allowlisted value %q must fail closed, not launch without it", bad)
+		}
+	}
+	missing := a
+	missing.Env = append(slices.Clone(a.Env), "ANTHROPIC_DEFAULT_OPUS_MODEL")
+	if _, err := restrictedAliasLine(&missing, restrictedTestArgs()); err == nil {
+		t.Fatal("an allowlisted variable without a local value must fail closed")
+	}
+}
+
+func TestRestrictedAliasLineAcceptsAgyFalseBypass(t *testing.T) {
+	agy, ok := parseLauncher("agyn",
+		`ANTHROPIC_BASE_URL="http://10.0.0.1:8317" agy --sandbox --dangerously-skip-permissions=false`)
+	if !ok {
+		t.Fatal("test agy alias failed to parse")
+	}
+	line, err := restrictedAliasLine(&agy, []string{"--sandbox", "--dangerously-skip-permissions=false"})
+	if err != nil {
+		t.Fatalf("an explicit =false safety switch must be allowed: %v", err)
+	}
+	if !strings.Contains(line, "--dangerously-skip-permissions=false") {
+		t.Fatalf("agy safety switch missing from line: %s", line)
+	}
+	for _, positive := range []string{
+		"--dangerously-skip-permissions=true",
+		"--dangerously-skip-permissions",
+		"--dangerously-bypass-approvals-and-sandbox",
+	} {
+		if restrictedFlagDenied(positive) != true {
+			t.Errorf("positive bypass form %q was not denied", positive)
+		}
+	}
+	if restrictedFlagDenied("--dangerously-skip-permissions=false") {
+		t.Fatal("the explicit =false form must not be denied")
+	}
+}
+
+// TestRestrictedAliasLineExecutesInRealShell guards against double quoting:
+// the generated line must run under a real shell with $VAR expansion and
+// reach the agent binary (no exit 127).
+func TestRestrictedAliasLineExecutesInRealShell(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash on this machine")
+	}
+	fakeBin := t.TempDir()
+	probe := filepath.Join(t.TempDir(), "env-probe.txt")
+	script := "#!/bin/sh\n" +
+		"printf 'args:%s\\n' \"$*\" > " + shellQuote(probe) + "\n" +
+		"env | grep -E '^ANTHROPIC_|^CLAUDE_' | sort >> " + shellQuote(probe) + "\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := ccsTestAlias()
+	line, err := restrictedAliasLine(&a, restrictedTestArgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, "-c", line)
+	cmd.Env = append(os.Environ(),
+		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"OPENAI_API_KEY=secret-token-123",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("real shell rejected the restricted line (exit %v):\nline=%s\noutput=%s", err, line, out)
+	}
+	b, err := os.ReadFile(probe)
+	if err != nil {
+		t.Fatalf("the fake agent never ran: %v\noutput=%s", err, out)
+	}
+	got := string(b)
+	for _, want := range []string{
+		"args:--model seed-code[1m]",
+		"ANTHROPIC_BASE_URL=http://10.0.0.1:8317",
+		"ANTHROPIC_AUTH_TOKEN=secret-token-123",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL=seed-code",
+		"CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+		"--disallowedTools Edit,Write,NotebookEdit",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("fake agent probe missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, restrictedBypassEnv) || strings.Contains(got, "--dangerously-skip-permissions\n") {
+		t.Fatalf("a bypass switch reached the agent environment/args:\n%s", got)
+	}
+
+	// The Via wrapper must survive a real shell too.
+	wrapped := a
+	wrapped.Via = bash
+	line, err = restrictedAliasLine(&wrapped, restrictedTestArgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(probe); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(bash, "-c", line)
+	cmd.Env = append(os.Environ(),
+		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"OPENAI_API_KEY=secret-token-123",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("wrapped restricted line failed (exit %v):\nline=%s\noutput=%s", err, line, out)
+	}
+	if b, err := os.ReadFile(probe); err != nil || !strings.Contains(string(b), "ANTHROPIC_AUTH_TOKEN=secret-token-123") {
+		t.Fatalf("via wrapper lost the expanded token: %v %s", err, b)
 	}
 }
 
