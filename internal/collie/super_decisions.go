@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // choicesText lists a dialog's choices for the router, numbered as `collie
@@ -212,29 +213,63 @@ func trustDialogDir(a Approval) string {
 			}
 			return root
 		}
-		var dirParts []string
+		var dirLines []string
 		dirDone := false
 		for j := i + 1; j < len(lines); j++ {
 			t := strings.TrimSpace(lines[j])
 			if t == "" {
-				if len(dirParts) > 0 {
+				if len(dirLines) > 0 {
 					dirDone = true
 				}
 				continue
 			}
 			if strings.HasPrefix(t, "Quick safety check:") ||
 				strings.HasPrefix(t, "Do you trust the contents of this project?") {
-				if len(dirParts) == 0 {
-					return ""
-				}
-				return strings.Join(dirParts, "")
+				return joinWrappedDir(dirLines, lines[i:], a.width)
 			}
-			if dirDone || len(dirParts) >= 3 {
+			if dirDone {
 				return ""
 			}
-			dirParts = append(dirParts, t)
+			dirLines = append(dirLines, lines[j])
 		}
 		return ""
 	}
 	return ""
+}
+
+// joinWrappedDir reassembles a workspace path wrapped across terminal lines.
+// Word-wrapping at a space stops before the wrap margin when the next word
+// would not fit while its first rune still would; mid-token hard wraps fill
+// the line so the first rune of the next line could not fit.
+func joinWrappedDir(rawLines, dialogLines []string, screenWidth int) string {
+	if len(rawLines) == 0 {
+		return ""
+	}
+	if len(rawLines) == 1 {
+		return strings.TrimSpace(rawLines[0])
+	}
+	indent := len(rawLines[0]) - len(strings.TrimLeft(rawLines[0], " "))
+	wrapWidth := screenWidth - indent
+	for _, l := range dialogLines {
+		if w := cells(strings.TrimRight(l, " ")); w > wrapWidth {
+			wrapWidth = w
+		}
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(rawLines[0]))
+	for k := 1; k < len(rawLines); k++ {
+		prevRaw := rawLines[k-1]
+		next := strings.TrimSpace(rawLines[k])
+		firstRune, _ := utf8.DecodeRuneInString(next)
+		firstWord := strings.Fields(next)[0]
+		prevCells := cells(strings.TrimRight(prevRaw, " "))
+		if strings.HasSuffix(prevRaw, " ") ||
+			(wrapWidth > 0 &&
+				prevCells+cells(string(firstRune)) <= wrapWidth &&
+				prevCells+1+cells(firstWord) > wrapWidth) {
+			b.WriteByte(' ')
+		}
+		b.WriteString(next)
+	}
+	return b.String()
 }
