@@ -215,10 +215,16 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	id := workerAgentSession(agent)
 	agentName := deref(agent.Name)
 	nameOK := agentName == w.Name || (w.Status == "starting" && agentName == "")
+	stopSession := w.StopSession
+	if stopSession == "" {
+		stopSession = w.Session
+		if !w.needsSessionConfirmation() && w.FirstSession != "" {
+			stopSession = w.FirstSession
+		}
+	}
 	if agent.PaneID != pane || agent.WorkspaceID != w.WorkspaceID || !nameOK ||
 		deref(agent.Agent) != kinds[w.Kind] ||
-		(id != "" && ((w.Session != "" && id != w.Session) ||
-			(!w.needsSessionConfirmation() && w.FirstSession != "" && id != w.FirstSession))) {
+		(id != "" && stopSession != "" && id != stopSession) {
 		return Agent{}, "", workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
 	return agent, screen.Text, nil

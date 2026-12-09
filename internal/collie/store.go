@@ -64,6 +64,7 @@ type Worker struct {
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
 	Session          string `json:"session,omitempty"`
+	StopSession      string `json:"stop_session,omitempty"`      // conversation this worker may interrupt or close
 	FirstSession     string `json:"first_session,omitempty"`     // first session observed for a fresh launch
 	SessionConfirmed bool   `json:"session_confirmed,omitempty"` // Codex session was observed at runtime
 	CompletionSeq    uint64 `json:"completion_seq,omitempty"`

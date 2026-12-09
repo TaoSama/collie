@@ -38,6 +38,9 @@ func (w *Worker) needsSessionConfirmation() bool {
 
 func (w *Worker) setSession(session string) {
 	confirm := w.needsSessionConfirmation()
+	if w.StopSession == "" {
+		w.StopSession = session
+	}
 	// Older Codex workers may have saved a title guess as their first session.
 	// An explicit resume has no FirstSession and keeps that distinction.
 	if w.Session == "" || (confirm && w.FirstSession != "") {

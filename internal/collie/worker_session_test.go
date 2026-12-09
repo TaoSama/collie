@@ -35,6 +35,32 @@ func TestStopWorkerKeepsCodexPaneAfterSessionChanges(t *testing.T) {
 	}
 }
 
+func TestStopWorkerKeepsResumedPaneAfterSessionChanges(t *testing.T) {
+	f, sp, pane := simAgent(t)
+	pane.status, pane.screen, pane.log = "idle", workerIdleScreen("claude"), "resumed-session.jsonl"
+	w := &Worker{Name: pane.name, Kind: "claude", PaneID: "wA:p1", WorkspaceID: pane.ws,
+		Thread: mainThread, Status: "idle", Session: "resumed-session", StopSession: "resumed-session"}
+	sp.st.Workers[w.Name] = w
+	sp.tick(t.Context())
+
+	pane.log = "replacement-session.jsonl"
+	sp.tick(t.Context())
+	if w.Session != "replacement-session" || w.StopSession != "resumed-session" {
+		t.Fatalf("tick changed the stop ownership: %+v", w)
+	}
+	if _, _, err := sp.s.workerStopView(t.Context(), *w, w.PaneID); err == nil {
+		t.Fatal("stop validation accepted a replacement session after an explicit resume")
+	}
+	err := sp.s.stopWorker(t.Context(), w.Name)
+	if err == nil || !strings.Contains(err.Error(), "窗格身份或会话不匹配") {
+		t.Fatalf("stop did not report the changed session: %v", err)
+	}
+	if w.Stopped || f.count("pane.close") != 0 || len(pane.sentKeys) != 0 {
+		t.Fatalf("stop touched the replacement session: stopped=%v, closes=%d, keys=%v",
+			w.Stopped, f.count("pane.close"), pane.sentKeys)
+	}
+}
+
 func TestTickConfirmsLegacyCodexSession(t *testing.T) {
 	const actual = "runtime-session"
 	for _, tc := range []struct {

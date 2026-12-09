@@ -273,7 +273,7 @@ func TestStoppedWorkerCanExplicitlyResume(t *testing.T) {
 		t.Fatalf("resume status = %d: %s", rec.Code, rec.Body.String())
 	}
 	w := sp.st.Workers[old.Name]
-	if w == old || w.Stopped || w.Ended || w.Status != "idle" || w.Session != old.Session ||
+	if w == old || w.Stopped || w.Ended || w.Status != "idle" || w.Session != old.Session || w.StopSession != old.Session ||
 		w.Machine != old.Machine || w.Cwd != old.Cwd || workerAlias(w) != alias || w.PaneID == "" {
 		t.Fatalf("resumed worker: %+v", w)
 	}
