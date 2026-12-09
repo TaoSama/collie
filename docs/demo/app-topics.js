@@ -42,20 +42,35 @@ collieApp.register(function* (shared) {
     }
   };
   const chatEntries = () => shared.drawn?.allEntries?.length ? shared.drawn.allEntries : shared.sup.entries || [];
+  let topicsSig = "";
+  // One chat redraw calls this from paintTopics, taskGoals and taskTopics with
+  // the same inputs; skip rebuilds until the state or its entries actually change.
   const refreshTopics = () => {
     for (const v of shared.sup.topics || []) {
       const c = T.validColor ? T.validColor(v?.color) : 0;
       if (v?.name && c) savedColors.set(v.name, c);
     }
     rememberTopicColors(shared.sup.topic_colors);
+    const entries = chatEntries();
+    const active = typeof shared.activePending === "function" ? shared.activePending() : null;
+    const sig = [
+      shared.supFreshness || 0,
+      shared.sup.topics?.length ?? 0,
+      entries.length, entries[0]?.id ?? "", entries.at(-1)?.id ?? "",
+      (shared.sup.pending || []).map((p) => p.id).join(","),
+      active ? active.map((p) => p.id).join(",") : "",
+      shared.sup.workers?.length ?? 0,
+    ].join("|");
+    if (sig === topicsSig) return;
+    topicsSig = sig;
     const opts = typeof shared.activePending === "function"
-      ? { pending: shared.sup.pending, activePending: shared.activePending(), savedColors }
+      ? { pending: shared.sup.pending, activePending: active, savedColors }
       : { savedColors };
     if (Array.isArray(shared.sup?.workers)) {
       opts.workers = shared.sup.workers;
       opts.workerStatus = shared.workerStatus;
     }
-    topics = T.buildTopics(shared.sup.topics, chatEntries(), opts);
+    topics = T.buildTopics(shared.sup.topics, entries, opts);
   };
 
   // ───────── one-time setup for the topic bar, wash layer and goals

@@ -303,3 +303,61 @@ test("empty topic list renders restrained empty state in 「话题」 tab", () =
   ]);
   assert.match(taskPanel.innerHTML, /tp-empty[^>]*>还没有话题/);
 });
+
+test("pinned CSS tightens tab spacing so four tabs fit the 314px dock without new touch sizes", () => {
+  const css = readWeb("app-task-panel.css");
+  assert.match(css, /\.task-panel\[data-pinned\] \.tp-tabs\s*\{[^}]*padding-inline:\s*10px/);
+  assert.match(css, /\.task-panel\[data-pinned\] \.tp-tabs \.seg button\s*\{[^}]*padding-inline:\s*5px/);
+  // The desktop 32px segmented-control token stays untouched.
+  assert.doesNotMatch(css, /--seg-h\s*:\s*44px/);
+});
+
+test("redraw keeps focus on the pinned topic row activated by Enter and preserves tab scrollLeft", () => {
+  const { panel, taskPanel } = makePanelEnv({ pinned: true });
+  panel.toggleTaskPanel(true);
+
+  const seg = { scrollLeft: 14, scrollToCalls: [], scrollTo(opts) { this.scrollToCalls.push(opts); } };
+  const redrawnRow = { dataset: { ptxFilter: "发布验收" }, focusCalls: [], focus(opts) { this.focusCalls.push(opts); } };
+  const baseQuery = taskPanel.querySelector.bind(taskPanel);
+  taskPanel.querySelector = (sel) => {
+    if (sel === ".tp-tabs .seg") return seg;
+    if (sel === '[data-ptx-filter="发布验收"]') return redrawnRow;
+    return baseQuery(sel);
+  };
+  // Enter on the row changes the filter, which changes the panel HTML and forces a redraw.
+  panel.document.activeElement = { dataset: { ptxFilter: "发布验收" } };
+  panel.selectTopicFilter("发布验收", true);
+
+  assert.equal(seg.scrollToCalls.length, 1, "seg horizontal scroll survives the redraw");
+  assert.equal(seg.scrollToCalls[0].left, 14);
+  assert.equal(redrawnRow.focusCalls.length, 1, "focus returns to the same topic row");
+  assert.equal(redrawnRow.focusCalls[0].preventScroll, true);
+});
+
+test("when the 全部对话 row disappears on redraw, focus falls back to a topic row instead of body", () => {
+  const { panel, taskPanel } = makePanelEnv({ pinned: true, filter: "发布验收" });
+  panel.toggleTaskPanel(true);
+
+  const fallbackRow = { dataset: { ptxFilter: "发布验收" }, focusCalls: [], focus(opts) { this.focusCalls.push(opts); } };
+  taskPanel.querySelector = (sel) => {
+    if (sel === ".pt-row") return fallbackRow;
+    return null;
+  };
+  // Activating 全部对话 clears the filter; that row no longer exists in the redrawn HTML.
+  panel.document.activeElement = { dataset: { ptxFilter: "" } };
+  panel.selectTopicFilter("发布验收", true);
+
+  assert.equal(fallbackRow.focusCalls.length, 1);
+  assert.equal(fallbackRow.focusCalls[0].preventScroll, true);
+});
+
+test("selectTaskTab scrolls the chosen tab back into view alongside focusing it", () => {
+  const { panel } = makePanelEnv();
+  panel.toggleTaskPanel(true);
+
+  let intoView = null;
+  panel.$ = (sel) => ({ id: sel, focus() {}, scrollIntoView(opts) { intoView = opts; } });
+  panel.selectTaskTab("done");
+  assert.equal(intoView?.block, "nearest");
+  assert.equal(intoView?.inline, "nearest");
+});

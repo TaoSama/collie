@@ -207,11 +207,20 @@ collieApp.register(function* (shared) {
     if (taskPanel._html !== html) {
       const focused = document.activeElement;
       const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
+      const topicFilter = focused?.dataset?.ptxFilter;
+      const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
       taskPanel.innerHTML = taskPanel._html = html;
       if (typeof window !== "undefined") window.collieTime?.syncTimers?.(taskPanel);
       shared.taskDock.syncControls();
-      const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]` : control ? `[data-task-control="${control}"]` : "";
-      if (selector) taskPanel.querySelector(selector)?.focus({ preventScroll: true });
+      if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
+      const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]`
+        : control ? `[data-task-control="${control}"]`
+        : topicFilter !== undefined ? `[data-ptx-filter="${CSS.escape(topicFilter)}"]` : "";
+      const refocus = selector ? taskPanel.querySelector(selector) : null;
+      if (refocus) refocus.focus({ preventScroll: true });
+      // The 全部对话 row disappears once its filter clears; keep keyboard place on the list or tab.
+      else if (topicFilter !== undefined)
+        (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
     } else if (typeof window !== "undefined") {
       window.collieTime?.syncTimers?.();
     }
@@ -426,7 +435,10 @@ collieApp.register(function* (shared) {
     taskScrollRestore = 0;
     taskPanel.scrollTop = 0;
     renderTaskPanel();
-    (0, shared.$)("#tp-tab-" + taskTab)?.focus({ preventScroll: true });
+    const selected = (0, shared.$)("#tp-tab-" + taskTab);
+    selected?.focus({ preventScroll: true });
+    // Narrow pinned docks can clip a tab; bring it back without vertical scrolling.
+    selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
   taskPanel.addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;

@@ -477,3 +477,22 @@ test("ResizeObserver releases all targets when leaving chat or when zero washes 
   assert.equal(washLayer.children.length, 0);
   assert.equal(ro.targets.size, 0);
 });
+
+test("one paint cycle reuses the built topics map until state inputs actually change", () => {
+  const f = topicsRuntimeFixture();
+  f.shared.paintTopics();
+  const first = f.shared.topicRuntime.topics;
+  assert.ok(first && typeof first.get === "function" && typeof first.size === "number");
+
+  // paintTopics, taskGoals and taskTopics all refresh within the same SSE tick:
+  // unchanged inputs must reuse the same built map instead of rebuilding.
+  f.shared.paintTopics();
+  f.shared.taskGoals();
+  f.shared.taskTopics();
+  assert.equal(f.shared.topicRuntime.topics, first);
+
+  // A new chat entry changes the signature, forcing a rebuild.
+  f.shared.sup.entries.push({ id: "e-fresh", role: "collie", text: "新进展", topic: "登录改版", at: "2026-12-09T02:00:00Z" });
+  f.shared.paintTopics();
+  assert.notEqual(f.shared.topicRuntime.topics, first);
+});
