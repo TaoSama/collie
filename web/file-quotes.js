@@ -266,7 +266,10 @@
     const box = document.createElement("div");
     box.className = "qd";
     box.hidden = true;
-    form.querySelector(".cbox").prepend(box);
+    const cbox = form.querySelector(".cbox");
+    const anchor = cbox?.querySelector?.(".opt-link-bar") || cbox?.querySelector?.(".topic-draft");
+    if (anchor?.after) anchor.after(box);
+    else cbox.prepend(box);
     const mainChat = form.id === "super-composer";
     const quotePlaceholder = () => mainChat && narrowMQ.matches ? tx("qt.placeholderMobile", "整体还想说的（可不填）") : tx("qt.placeholderDesktop", "整体还想说的（可不填），Enter 发送");
     let placeholder = input.placeholder;

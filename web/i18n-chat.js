@@ -50,6 +50,7 @@
     "chat.writePlaceholder": ["回复这条…", "Reply to this…"],
     "chat.optLinkLabel": ["回复选项", "Option reply"],
     "chat.optLinkJumpTitle": ["定位到正在回复的选项卡片", "Scroll to linked option card"],
+    "chat.optDraftFiles": ["{n} 个附件", "{n} attachment(s)"],
     "chat.ack": ["已看", "Got it"],
     "chat.settledShowOpts": ["查看全部选项", "View all options"],
     "chat.settledHideOpts": ["收起备选", "Hide options"],

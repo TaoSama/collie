@@ -5,8 +5,13 @@ collieApp.register(function* (shared) {
   };
 
   const STORAGE_KEY = "collie.optComposeDrafts.v1";
+  const QUOTES_STORAGE_KEY = "collie.optComposeQuotes.v1";
   const tx = (key, zh) => globalThis.CollieI18n?.t(key) ?? zh;
+  const txf = (key, zh, vars) => globalThis.CollieI18n
+    ? globalThis.CollieI18n.t(key, vars, zh)
+    : String(zh).replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? "");
   const drafts = new Map();
+  const optDrafts = new Map();
   const cursors = new Map();
   let suspendedSearch = null;
   let collapsePadPx = 0;
@@ -15,14 +20,38 @@ collieApp.register(function* (shared) {
   let downInfo = null;
   const scopeEpoch = { main: 0, run: 0 };
 
+  function ensureOptDraft(entryId) {
+    if (!entryId) return null;
+    let d = optDrafts.get(entryId);
+    if (!d) {
+      d = { entry: entryId, _isOpt: true, files: [], quotes: [], machine: "", hub: null };
+      optDrafts.set(entryId, d);
+    }
+    return d;
+  }
+
   function loadDrafts() {
     try {
       const raw = window.sessionStorage?.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const obj = JSON.parse(raw);
-      if (!obj || typeof obj !== "object") return;
-      for (const [k, v] of Object.entries(obj)) {
-        if (typeof v === "string" && v.trim()) drafts.set(k, v);
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === "object") {
+          for (const [k, v] of Object.entries(obj)) {
+            if (typeof v === "string" && v.trim()) drafts.set(k, v);
+          }
+        }
+      }
+      const rawQuotes = window.sessionStorage?.getItem(QUOTES_STORAGE_KEY);
+      if (rawQuotes) {
+        const qObj = JSON.parse(rawQuotes);
+        if (qObj && typeof qObj === "object") {
+          for (const [k, list] of Object.entries(qObj)) {
+            if (Array.isArray(list) && list.length) {
+              const valid = list.filter((q) => q && typeof q === "object" && typeof q.text === "string");
+              if (valid.length) ensureOptDraft(k).quotes = valid;
+            }
+          }
+        }
       }
     } catch {}
   }
@@ -36,6 +65,60 @@ collieApp.register(function* (shared) {
       if (Object.keys(obj).length) window.sessionStorage?.setItem(STORAGE_KEY, JSON.stringify(obj));
       else window.sessionStorage?.removeItem(STORAGE_KEY);
     } catch {}
+  }
+
+  function persistQuotes() {
+    try {
+      const obj = {};
+      for (const [k, d] of optDrafts) {
+        if (d.quotes?.length) obj[k] = d.quotes.map((q) => ({ ...q }));
+      }
+      if (Object.keys(obj).length) window.sessionStorage?.setItem(QUOTES_STORAGE_KEY, JSON.stringify(obj));
+      else window.sessionStorage?.removeItem(QUOTES_STORAGE_KEY);
+    } catch {}
+  }
+
+  function releaseFilesList(files) {
+    if (!Array.isArray(files) || !files.length) return;
+    const fn = scopeEls("main").form?._releaseOptFiles || scopeEls("run").form?._releaseOptFiles;
+    if (fn) fn(files);
+  }
+
+  function deleteOptDraft(entryId, { releaseFiles = true } = {}) {
+    if (!entryId) return false;
+    const hadText = drafts.delete(entryId);
+    const d = optDrafts.get(entryId);
+    const hadQuotes = !!d?.quotes?.length;
+    const hadFiles = !!d?.files?.length;
+    if (d) {
+      if (releaseFiles && hadFiles) releaseFilesList(d.files);
+      optDrafts.delete(entryId);
+    }
+    const hadCursor = cursors.delete(entryId);
+    if (hadText) persistDrafts();
+    if (hadQuotes) {
+      persistQuotes();
+      (0, shared.drawFeedback)?.();
+    }
+    return hadText || hadQuotes || hadFiles || hadCursor;
+  }
+
+  function hasDraftContent(entryId, rawText) {
+    if (String(rawText || "").trim()) return true;
+    const d = optDrafts.get(entryId);
+    return !!(d && (d.files.length || d.quotes.length));
+  }
+
+  function draftSummaryOf(id) {
+    if (!id) return "";
+    const text = drafts.get(id);
+    if (typeof text === "string" && text.trim()) return text;
+    const d = optDrafts.get(id);
+    if (!d) return "";
+    const parts = [];
+    if (d.quotes.length) parts.push(txf("qt.count", "{n} 段引用", { n: d.quotes.length }));
+    if (d.files.length) parts.push(txf("chat.optDraftFiles", "{n} 个附件", { n: d.files.length }));
+    return parts.join(" · ");
   }
 
   loadDrafts();
@@ -91,9 +174,10 @@ collieApp.register(function* (shared) {
     if (els.bar) els.bar.hidden = !cur;
     if (cur) {
       if (els.text) els.text.textContent = cur.summary || cur.text || "";
-      els.input.placeholder = tx("chat.writePlaceholder", "回复这条…");
+      const hasQuotes = !!optDrafts.get(cur.entry)?.quotes?.length;
+      if (!hasQuotes) els.input.placeholder = tx("chat.writePlaceholder", "回复这条…");
       els.input.setAttribute("aria-label", tx("chat.writeOwn", "自己写"));
-      if (els.send) els.send.disabled = !!cur.sending || !els.input.value.trim();
+      if (els.send) els.send.disabled = !!cur.sending || !hasDraftContent(cur.entry, els.input.value);
     } else {
       if (scope !== "run" || !(typeof shared.syncTopicReaderPlaceholder === "function" && shared.syncTopicReaderPlaceholder())) {
         els.input.placeholder = scope === "run" ? tx("collie.replyPlaceholder", "回复…") : tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
@@ -181,9 +265,12 @@ collieApp.register(function* (shared) {
     }
     scopeEpoch[scope]++;
     const quote = entryQuote(entryId, scope);
+    ensureOptDraft(entryId);
     shared.optWrite = { ...quote, scope, sending: false };
     els.input.value = drafts.get(entryId) || "";
     syncComposerUI(scope);
+    els.form._syncOptDraft?.();
+    (0, shared.drawFeedback)?.();
     (0, shared.grow)?.(els.input);
     els.input._slashPrefetch?.();
     (0, shared.renderSuper)?.({ force: true, preserve: true });
@@ -205,10 +292,12 @@ collieApp.register(function* (shared) {
     const prevTop = hasSc ? sc.scrollTop : 0;
     const prevScTop = hasSc ? sc.getBoundingClientRect().top : 0;
 
+    (0, shared.closeAttach)?.();
     shared.optWrite = null;
     syncComposerUI(prev.scope);
     if (els.form?._redrawNormalDraft) els.form._redrawNormalDraft();
     else if (els.input) { els.input.value = ""; (0, shared.grow)?.(els.input); }
+    (0, shared.drawFeedback)?.();
 
     let restoredSearch = false;
     if (prev.scope === "main") {
@@ -268,17 +357,26 @@ collieApp.register(function* (shared) {
     const els = scopeEls(scope);
     const rawVal = els.input?.value || "";
     const text = rawVal.trim();
-    if (!text) return true;
+    const savedId = cur.entry;
+    if (!hasDraftContent(savedId, rawVal)) return true;
 
     cur.sending = true;
     syncComposerUI(scope);
-    const grp = els.thread?.querySelector(`.reply-opts[data-entry="${CSS.escape(cur.entry)}"]`);
+    const grp = els.thread?.querySelector(`.reply-opts[data-entry="${CSS.escape(savedId)}"]`);
     if (grp) {
       grp.dataset.busy = "1";
       grp.querySelectorAll("button").forEach((b) => { b.disabled = true; });
     }
 
-    const savedId = cur.entry;
+    const optDraft = ensureOptDraft(savedId);
+    const files = [...(optDraft?.files || [])];
+    const quotes = (optDraft?.quotes || []).map((q) => ({ ...q }));
+    if (optDraft) {
+      optDraft.files = [];
+      optDraft.quotes = [];
+    }
+    if (quotes.length) persistQuotes();
+
     const runCtx = () => (typeof shared.topicReaderName !== "undefined" && shared.topicReaderName ? "topic:" + shared.topicReaderName : (shared.runOpen?.root ? "run:" + shared.runOpen.root : ""));
     const replyKey = (r) => (r ? `${r.entry || ""}\0${r.text || ""}` : "");
     const draftRev = () => {
@@ -286,19 +384,39 @@ collieApp.register(function* (shared) {
       return d ? `${d.submits ?? 0}\0${d.version ?? 0}\0${replyKey(d.reply)}\0${d.files?.length ?? 0}\0${d.quotes?.length ?? 0}` : "";
     };
     const originCtx = scope === "run" ? runCtx() : "main";
-    const quote = { entry: cur.entry, who: "Collie", text: cur.text, ...(cur.topic ? { topic: cur.topic } : {}) };
+    const quote = { entry: savedId, who: "Collie", text: cur.text, ...(cur.topic ? { topic: cur.topic } : {}) };
     setCollapsePad(0);
-    drafts.set(savedId, rawVal);
+    if (text) drafts.set(savedId, rawVal);
+    else drafts.delete(savedId);
     persistDrafts();
     if (scope === "main" && (0, shared.superDraft)?.().reply?.entry === savedId) (0, shared.setReply)?.(null);
+
+    const payload = els.form?._prepareOptSend
+      ? els.form._prepareOptSend(rawVal, files, quotes, optDraft)
+      : (() => {
+          const msg = quotes.length && shared.fileQuotes?.format ? shared.fileQuotes.format(quotes, text) : text;
+          return { shownText: msg, ready: msg, hasFiles: false, machine: undefined, finish() {} };
+        })();
 
     unlink("send", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
     const originEpoch = scopeEpoch[scope];
     const originVal = els.input?.value ?? "";
     const originDraft = draftRev();
-    const restoreFailed = () => {
-      drafts.set(savedId, rawVal);
+    const restoreOptDraft = () => {
+      if (text) drafts.set(savedId, rawVal);
+      else drafts.delete(savedId);
       persistDrafts();
+      if (files.length || quotes.length) {
+        const d = ensureOptDraft(savedId);
+        d.files = files.concat(d.files);
+        d.quotes = quotes.concat(d.quotes);
+        persistQuotes();
+      }
+      if (quotes.length) (0, shared.drawFeedback)?.();
+    };
+    const restoreFailed = () => {
+      payload.finish(true);
+      restoreOptDraft();
       const sameCtx = scopeEpoch[scope] === originEpoch
         && (scope === "run" ? !!originCtx && runCtx() === originCtx && !els.form?.hidden : shared.view === undefined || shared.view === "collie")
         && (els.input?.value ?? "") === originVal
@@ -309,20 +427,25 @@ collieApp.register(function* (shared) {
     const prevUnsettled = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed" || m.receipt?.state === "unknown"));
     if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(savedId);
     try {
-      const sent = await (0, shared.sendSuper)(text, quote, text, undefined, null, { answer: true, pick: true, clearCrossTopic: scope === "main" });
-      const tracked = sent || (shared.pendingSays || []).find((m) => !prevUnsettled.has(m) && m.re?.entry === savedId && m.answer && m.text === text);
+      const sent = await (0, shared.sendSuper)(payload.shownText, quote, payload.ready, payload.machine, null, { answer: true, pick: true, clearCrossTopic: scope === "main" });
+      const tracked = sent || (shared.pendingSays || []).find((m) => !prevUnsettled.has(m) && m.re?.entry === savedId && m.answer && (m.text === payload.shownText || m.text === text));
       const state = tracked?.receipt?.state;
       if (state === "failed") {
         restoreFailed();
       } else if (state === "unknown") {
         const live = livePendingList();
         const settled = !!live && !live.some((p) => p?.id === savedId);
-        if (settled) { drafts.delete(savedId); cursors.delete(savedId); persistDrafts(); }
-        else { drafts.set(savedId, rawVal); persistDrafts(); (0, shared.renderSuper)?.({ force: true, preserve: true }); }
+        if (settled) {
+          payload.finish(false);
+          deleteOptDraft(savedId, { releaseFiles: false });
+        } else {
+          payload.finish(true);
+          restoreOptDraft();
+          (0, shared.renderSuper)?.({ force: true, preserve: true });
+        }
       } else {
-        drafts.delete(savedId);
-        cursors.delete(savedId);
-        persistDrafts();
+        payload.finish(false);
+        deleteOptDraft(savedId, { releaseFiles: false });
       }
     } catch (err) {
       if (grp?.isConnected) {
@@ -339,12 +462,25 @@ collieApp.register(function* (shared) {
 
   function reconcileServerPending(list) {
     const pending = Array.isArray(list) ? list : livePendingList();
-    if (!Array.isArray(pending) || (!drafts.size && !cursors.size)) return;
+    if (!Array.isArray(pending) || (!drafts.size && !optDrafts.size && !cursors.size)) return;
     const live = new Set(pending.map((p) => p?.id).filter(Boolean));
     let changed = false;
+    let quotesChanged = false;
     for (const id of [...drafts.keys()]) if (!live.has(id)) { drafts.delete(id); cursors.delete(id); changed = true; }
+    for (const [id, d] of [...optDrafts.entries()]) {
+      if (!live.has(id)) {
+        if (d.files?.length) releaseFilesList(d.files);
+        if (d.quotes?.length) quotesChanged = true;
+        optDrafts.delete(id);
+        cursors.delete(id);
+      }
+    }
     for (const id of [...cursors.keys()]) if (!live.has(id)) cursors.delete(id);
     if (changed) persistDrafts();
+    if (quotesChanged) {
+      persistQuotes();
+      (0, shared.drawFeedback)?.();
+    }
     if (shared.optWrite && !shared.optWrite.sending && !live.has(shared.optWrite.entry)) {
       unlink("settled", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
     }
@@ -362,9 +498,7 @@ collieApp.register(function* (shared) {
         ? live.some((p) => p?.id === cur.entry)
         : (shared.sup?.hasPending ? true : (typeof shared.activePending === "function" && shared.activePending().some((p) => p.id === cur.entry)));
       if (!stillPending) {
-        drafts.delete(cur.entry);
-        cursors.delete(cur.entry);
-        persistDrafts();
+        deleteOptDraft(cur.entry);
         unlink("settled", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
         return;
       }
@@ -380,9 +514,7 @@ collieApp.register(function* (shared) {
 
   function onCardSettled(entryId) {
     if (!entryId) return;
-    drafts.delete(entryId);
-    cursors.delete(entryId);
-    persistDrafts();
+    deleteOptDraft(entryId);
     if (shared.optWrite?.entry === entryId) {
       unlink("settled", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
     }
@@ -393,6 +525,15 @@ collieApp.register(function* (shared) {
     if (!els.form || !els.input) return;
     let lastOptSubmitEv = null;
     els.form._isOptLinked = () => shared.optWrite?.scope === scope;
+    els.form._optDraft = () => (shared.optWrite?.scope === scope ? ensureOptDraft(shared.optWrite.entry) : null);
+    els.form._optQuoteDrafts = () => [...optDrafts.values()].filter((d) => d.quotes.length);
+    els.form._optHasDraft = () => [...optDrafts.values()].some((d) => d.files.length || d.quotes.length);
+    els.form._onOptDraftChanged = () => {
+      persistQuotes();
+      if (shared.optWrite?.scope === scope && els.send) {
+        els.send.disabled = !!shared.optWrite.sending || !hasDraftContent(shared.optWrite.entry, els.input.value);
+      }
+    };
     els.form._onOptSubmit = (ev) => {
       if (shared.optWrite?.scope !== scope) return false;
       ev.preventDefault();
@@ -411,7 +552,7 @@ collieApp.register(function* (shared) {
     els.input.addEventListener("input", () => {
       if (shared.optWrite?.scope !== scope) { scopeEpoch[scope]++; return; }
       saveLinkedDraft();
-      if (els.send) els.send.disabled = !!shared.optWrite.sending || !els.input.value.trim();
+      if (els.send) els.send.disabled = !!shared.optWrite.sending || !hasDraftContent(shared.optWrite.entry, els.input.value);
     });
     els.form.addEventListener("keydown", (ev) => {
       if (shared.optWrite?.scope !== scope || composingIME || (0, shared.composing)?.(ev)) return;
@@ -434,7 +575,7 @@ collieApp.register(function* (shared) {
     if (mainScroller.scrollTop <= naturalMax) setCollapsePad(0);
   }, { passive: true });
 
-  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #collie-menu, #ptx-bar, dialog";
+  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .qbar, #file-view, .qt-menu, .toasts, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #collie-menu, #ptx-bar, dialog";
 
   document.addEventListener("pointerdown", (ev) => {
     if (!shared.optWrite) { downInfo = null; return; }
@@ -453,6 +594,7 @@ collieApp.register(function* (shared) {
     const { form } = scopeEls(cur.scope);
     if (form?.contains(ev.target)) return;
     if (ev.target?.closest?.(IGNORE_OUTSIDE)) return;
+    if (ev.composedPath?.().some((n) => n === form || n?.matches?.(IGNORE_OUTSIDE))) return;
     if (window.getSelection?.()?.toString().trim()) return;
     if (downInfo) {
       if (downInfo.insideComposer || downInfo.insideControl) return;
@@ -475,9 +617,12 @@ collieApp.register(function* (shared) {
     if (key != null) return;
     scopeEpoch.main++;
     scopeEpoch.run++;
+    for (const d of optDrafts.values()) if (d.files?.length) releaseFilesList(d.files);
     drafts.clear();
+    optDrafts.clear();
     cursors.clear();
     persistDrafts();
+    persistQuotes();
     suspendedSearch = null;
     setCollapsePad(0);
     if (shared.optWrite) unlink("signout", { restoreSearch: false, rerender: false, preserveScroll: false, skipSave: true });
@@ -489,7 +634,7 @@ collieApp.register(function* (shared) {
 
   const optCompose = {
     isLinked: (scope) => (scope ? shared.optWrite?.scope === scope : !!shared.optWrite),
-    draftOf: (id) => (id ? (drafts.get(id) || "") : ""),
+    draftOf: draftSummaryOf,
     link,
     unlink,
     submit,

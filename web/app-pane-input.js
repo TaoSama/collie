@@ -409,7 +409,6 @@ collieApp.register(function* (shared) {
     };
     bindPicker(picker);
     (0, shared.$)(".attach", form).addEventListener("click", (e) => {
-      if (form._isOptLinked?.()) return;
       const draft = selectDraft();
       openAttach(e.currentTarget, {
         // The native file input opens a phone camera, the page handles desktops.
@@ -466,16 +465,27 @@ collieApp.register(function* (shared) {
       draw();
     });
     const ta = (0, shared.$)("textarea", form);
+    const clipboardFiles = (cd) => {
+      const direct = [...(cd?.files || [])];
+      if (direct.length) return direct;
+      const out = [];
+      for (const item of cd?.items || []) {
+        if (item?.kind === "file") {
+          const f = item.getAsFile?.();
+          if (f) out.push(f);
+        }
+      }
+      return out;
+    };
     ta.addEventListener("paste", (e) => {
-      const files = [...(e.clipboardData?.files || [])];
+      const files = clipboardFiles(e.clipboardData);
       if (!files.length) return;
       e.preventDefault();
-      if (!form._isOptLinked?.()) add(files, selectDraft());
+      add(files, selectDraft());
     });
     form.addEventListener("dragover", (e) => {
       if (!e.dataTransfer?.types?.includes("Files")) return;
       e.preventDefault();
-      if (form._isOptLinked?.()) { e.dataTransfer.dropEffect = "none"; form.classList.remove("drop"); return; }
       form.classList.add("drop");
     });
     form.addEventListener("dragleave", () => form.classList.remove("drop"));
@@ -483,7 +493,7 @@ collieApp.register(function* (shared) {
       form.classList.remove("drop");
       if (!e.dataTransfer?.files?.length) return;
       e.preventDefault();
-      if (!form._isOptLinked?.()) add([...e.dataTransfer.files], selectDraft());
+      add([...e.dataTransfer.files], selectDraft());
     });
     return { add, draw, ready, release, restore };
   }

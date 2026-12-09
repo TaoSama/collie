@@ -132,7 +132,8 @@ test("CSS and HTML include bottom-composer link bar, draft echo, 44px mobile sen
   assert.match(msgCss, /@media \(forced-colors: active\)[\s\S]*outline-color:\s*Highlight/);
   assert.match(msgCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*transform:\s*none/);
   assert.match(compCss, /\.opt-link-bar\b/);
-  assert.match(compCss, /\.cbox\.linked\s*>\s*:is\(\.re-draft,\s*\.files,\s*\.qd\),[\s\S]*display:\s*none;/);
+  assert.match(compCss, /\.cbox\.linked\s*>\s*\.re-draft,\s*\n\.cbox\.linked\s+\.cbar\s*>\s*\.chips\s*\{\s*display:\s*none;\s*\}/);
+  assert.doesNotMatch(compCss, /\.cbox\.linked[^>]*:is\([^)]*\.(?:files|qd|attach)/);
   assert.match(compCss, /\.send\.has-circle\b[\s\S]*\.send-circle\b/);
   assert.match(compCss, /\.send\.has-circle::after\s*\{\s*content:\s*none;\s*\}/);
   assert.match(html, /<div class="thread-collapse-pad" id="thread-collapse-pad"/);

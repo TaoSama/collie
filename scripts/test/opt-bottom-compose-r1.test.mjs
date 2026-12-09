@@ -303,12 +303,14 @@ test("P1-1: real mousedown -> click on #super-thread [data-opt-write] preserves 
   assert.equal(input.value, "Failure");
 });
 
-test("P1-2: linked composer blocks file drop and file paste while preserving text paste and normal-mode file uploads", () => {
+test("P1-2: linked composer supports file drop and file paste via active draft while preserving text paste and normal-mode uploads", () => {
   const start = paneInputSrc.indexOf('    const ta = (0, shared.$)("textarea", form);');
   const end = paneInputSrc.indexOf("    return { add, draw, ready, release, restore };", start);
   assert.ok(start >= 0 && end > start);
 
   let linked = true;
+  const optDraft = { _isOpt: true, files: [] };
+  const normalDraft = { files: [] };
   const added = [];
   const ta = makeEl("super-input");
   const form = makeEl("super-composer", { _isOptLinked: () => linked });
@@ -316,40 +318,59 @@ test("P1-2: linked composer blocks file drop and file paste while preserving tex
   vm.runInNewContext(paneInputSrc.slice(start, end), {
     shared,
     form,
-    add: (files) => added.push(files),
-    selectDraft: () => ({ files: [] }),
+    add: (files, draft) => added.push({ files, draft }),
+    selectDraft: () => (linked ? optDraft : normalDraft),
   });
 
-  // Linked: dragover with Files prevents default, sets dropEffect=none, does not add .drop class.
+  // Linked: dragover with Files prevents default and shows .drop indicator.
   const dgEv = { dataTransfer: { types: ["Files"], dropEffect: "" } };
   form.dispatch("dragover", dgEv);
   assert.equal(dgEv.defaultPrevented, true);
-  assert.equal(dgEv.dataTransfer.dropEffect, "none");
-  assert.equal(form.classList.contains("drop"), false);
+  assert.equal(form.classList.contains("drop"), true);
 
-  // Linked: drop with Files prevents default and does NOT invoke add().
+  // Linked: drop with Files prevents default and routes to optDraft.
   const dropEv = { dataTransfer: { files: [{ name: "linked-drop.txt" }] } };
   form.dispatch("drop", dropEv);
   assert.equal(dropEv.defaultPrevented, true);
-  assert.equal(added.length, 0);
+  assert.equal(form.classList.contains("drop"), false);
+  assert.equal(added.length, 1);
+  assert.equal(added[0].draft, optDraft);
+  assert.equal(added[0].files[0].name, "linked-drop.txt");
 
-  // Linked: paste with Files prevents default and does NOT invoke add().
+  // Linked: paste with Files prevents default and routes to optDraft.
   const pasteFileEv = { clipboardData: { files: [{ name: "clip.png" }] } };
   ta.dispatch("paste", pasteFileEv);
   assert.equal(pasteFileEv.defaultPrevented, true);
-  assert.equal(added.length, 0);
+  assert.equal(added.length, 2);
+  assert.equal(added[1].draft, optDraft);
+  assert.equal(added[1].files[0].name, "clip.png");
+
+  // Linked: paste with clipboardData.items (when files is empty) falls back to getAsFile().
+  const pasteItemEv = {
+    clipboardData: {
+      files: [],
+      items: [{ kind: "file", type: "image/png", getAsFile: () => ({ name: "item-shot.png", type: "image/png" }) }],
+    },
+  };
+  ta.dispatch("paste", pasteItemEv);
+  assert.equal(pasteItemEv.defaultPrevented, true);
+  assert.equal(added.length, 3);
+  assert.equal(added[2].draft, optDraft);
+  assert.equal(added[2].files[0].name, "item-shot.png");
 
   // Linked: plain-text paste (no files) is NOT prevented.
-  const pasteTextEv = { clipboardData: { files: [] } };
+  const pasteTextEv = { clipboardData: { files: [], items: [{ kind: "string", type: "text/plain" }] } };
   ta.dispatch("paste", pasteTextEv);
   assert.equal(pasteTextEv.defaultPrevented, undefined);
 
-  // Normal mode (unlinked): dragover adds .drop, drop & file paste invoke add().
+  // Normal mode (unlinked): dragover adds .drop, drop & file paste route to normalDraft.
   linked = false;
   const dgNorm = { dataTransfer: { types: ["Files"], dropEffect: "" } };
   form.dispatch("dragover", dgNorm);
   assert.equal(form.classList.contains("drop"), true);
   form.dispatch("drop", { dataTransfer: { files: [{ name: "ok.txt" }] } });
   ta.dispatch("paste", { clipboardData: { files: [{ name: "ok.png" }] } });
-  assert.equal(added.length, 2);
+  assert.equal(added.length, 5);
+  assert.equal(added[3].draft, normalDraft);
+  assert.equal(added[4].draft, normalDraft);
 });

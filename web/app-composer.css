@@ -208,8 +208,8 @@ a.pending-jump { padding-right: 10px; }
 .cbox:focus-within { border-color: var(--composer-focus); }
 .cbox.linked { border-color: color-mix(in srgb, var(--attn) 55%, var(--composer-line)); }
 .cbox.linked:focus-within { border-color: var(--attn); }
-.cbox.linked > :is(.re-draft, .files, .qd),
-.cbox.linked .cbar > :is(.attach, .chips) { display: none; }
+.cbox.linked > .re-draft,
+.cbox.linked .cbar > .chips { display: none; }
 .opt-link-bar {
   display: flex; align-items: center; gap: 4px;
   margin: 8px 10px 0; padding: 2px 2px 2px 0;
