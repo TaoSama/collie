@@ -62,8 +62,8 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	c := inboxConversation(m, in, prev)
 	// The switch is about other people's messages: your own trigger word
-	// works in any conversation.
-	request, triggered := in.requestWithSettings(m.ID, sp.st.Settings)
+	// works in any conversation, as does a directed other-trigger word.
+	request, triggered, otherWake := in.requestWithSettings(m.ID, sp.st.Settings)
 	deferToBot := false
 	if c.Ext == larkxID && c.Kind == chatGroup {
 		bot := h.setting(larkBotID)
@@ -75,6 +75,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	if deferToBot {
 		triggered = false
+		otherWake = false
 	}
 	dedicated := c.Handler == handlerAgent
 	botAllowed := true
@@ -103,7 +104,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		topic = in.Topic // a group topic with its own agent; a direct chat is one conversation
 	}
 	now := sp.now()
-	keep := c.On || (in.fromYou() && triggered)
+	keep := c.On || ((in.fromYou() || otherWake) && triggered)
 	ours := false
 	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
 		var err error
@@ -118,7 +119,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 
 	var text, larkText string
 	if keep && !deferToBot && (c.Ext != larkBotID || triggered) {
-		if request, ok := in.triggerRequest(m, c, request, triggered); ok {
+		if request, ok := in.triggerRequest(m, c, request, triggered, otherWake); ok {
 			var err error
 			text, err = h.requestText(m, c, in, request)
 			if err != nil {
@@ -131,6 +132,9 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	var larkReq *larkRequest
 	if isLarkExtension(c.Ext) {
 		larkReq = newLarkRequest(c, in)
+		if c.Ext == larkxID {
+			larkReq.OtherTrigger = otherWake
+		}
 		if c.Ext == larkBotID {
 			larkReq.Sender = in.Sender
 			larkReq.BindingEpoch = in.BindingEpoch

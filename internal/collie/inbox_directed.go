@@ -21,6 +21,12 @@ func (h *extHost) triggerSettings() Settings {
 	return h.sp.st.Settings
 }
 
+func (h *extHost) otherTriggerActive() bool {
+	set := h.triggerSettings()
+	_, other := set.triggerWords()
+	return set.ExtOtherTriggerEnabled && other != ""
+}
+
 func (s Settings) triggerWords() (main, other string) {
 	main = triggerWord(s.ExtTrigger)
 	return main, otherTriggerWord(s.ExtOtherTrigger, main)
@@ -43,31 +49,34 @@ func otherTriggerWord(raw, main string) string {
 }
 
 // requestWithSettings applies directed Feishu triggers without changing the
-// legacy path for other extensions or for the switch being off.
-func (in incomingMsg) requestWithSettings(ext string, set Settings) (string, bool) {
+// legacy path for other extensions or for the switch being off. byOther
+// reports that another sender matched the dedicated other-person trigger word.
+func (in incomingMsg) requestWithSettings(ext string, set Settings) (request string, triggered, byOther bool) {
 	main, other := set.triggerWords()
 	if ext != larkxID || !set.ExtOtherTriggerEnabled {
-		return in.addressedRequest(ext, main)
+		req, ok := in.addressedRequest(ext, main)
+		return req, ok, false
 	}
 	if in.fromYou() {
-		request, triggered := in.addressedRequest(ext, main)
-		if triggered && mentionAfterTrigger(in.Text, in.Mentions, main, mentionTargetOther) {
-			return "", false
+		req, ok := in.addressedRequest(ext, main)
+		if ok && mentionAfterTrigger(in.Text, in.Mentions, main, mentionTargetOther) {
+			return "", false, false
 		}
-		return request, triggered
+		return req, ok, false
 	}
 	if in.ChatKind != chatGroup {
 		if other == "" {
-			return "", false
+			return "", false, false
 		}
-		return afterTrigger(in.Text, other)
+		req, ok := afterTrigger(in.Text, other)
+		return req, ok, ok
 	}
 	return directedMentionRequest(in.Text, in.Mentions, main, other)
 }
 
 // directedMentionRequest accepts @me+trigger and trigger+@me in either order.
 // The two parts may touch or be separated by whitespace and either colon.
-func directedMentionRequest(text string, mentions []extproto.MessageMention, main, other string) (string, bool) {
+func directedMentionRequest(text string, mentions []extproto.MessageMention, main, other string) (request string, triggered, byOther bool) {
 	for _, mention := range mentions {
 		if mention.Target != mentionTargetSelf {
 			continue
@@ -76,21 +85,32 @@ func directedMentionRequest(text string, mentions []extproto.MessageMention, mai
 		if !ok {
 			continue
 		}
-		for _, word := range []string{main, other} {
-			if word == "" {
+		for _, entry := range []struct {
+			word  string
+			other bool
+		}{
+			{word: main, other: false},
+			{word: other, other: true},
+		} {
+			if entry.word == "" {
 				continue
 			}
-			if onlyDirectedSeparators(before) {
-				if request, triggered := afterTrigger(strings.TrimLeftFunc(after, isTriggerSeparator), word); triggered {
-					return request, true
+			if entry.other && main != "" {
+				if _, swallowed := afterTrigger(entry.word, main); swallowed {
+					continue
 				}
 			}
-			if triggerBeforeMention(before, word) {
-				return strings.TrimSpace(strings.TrimLeftFunc(after, isTriggerSeparator)), true
+			if onlyDirectedSeparators(before) {
+				if req, ok := afterTrigger(strings.TrimLeftFunc(after, isTriggerSeparator), entry.word); ok {
+					return req, true, entry.other
+				}
+			}
+			if triggerBeforeMention(before, entry.word) {
+				return strings.TrimSpace(strings.TrimLeftFunc(after, isTriggerSeparator)), true, entry.other
 			}
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // mentionAfterTrigger reports a real, immediately following mention. A mention

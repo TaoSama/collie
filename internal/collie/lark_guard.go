@@ -78,6 +78,7 @@ type larkRequest struct {
 	Actor        string             `json:"actor"`
 	Grant        uint64             `json:"grant,omitempty"`
 	PublicEpoch  uint64             `json:"public_epoch,omitempty"`
+	OtherTrigger bool               `json:"other_trigger,omitempty"`
 }
 
 // A restricted document turn never resumes a session that had broader access.
@@ -153,9 +154,14 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	if req == nil {
 		req = &larkRequest{Actor: larkUnknown}
 	}
+	_, otherWord := sp.st.Settings.triggerWords()
+	otherWake := req.OtherTrigger && sp.st.Settings.ExtOtherTriggerEnabled && otherWord != ""
 	if req.Doc != nil {
 		_, id, _ := channelOf(t.Thread)
-		if sp.s == nil || sp.s.ext == nil || !sp.s.ext.store.docAIGranted(id, req.Doc) {
+		if sp.s == nil || sp.s.ext == nil {
+			return larkDelivery{}, false
+		}
+		if !sp.s.ext.store.docAIGranted(id, req.Doc) && (!otherWake || !sp.s.ext.store.docSourceCurrent(id, req.Doc)) {
 			return larkDelivery{}, false
 		}
 	}
@@ -171,13 +177,19 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 		return d, false
 	}
 	c, ok := sp.s.ext.store.conv(id)
-	if !ok || !c.larkPublic() || c.LarkPublicEpoch != req.PublicEpoch {
+	if !ok {
 		return d, false
 	}
-	if d.actor == larkMember && c.AllowDangerous && req.Grant != 0 && req.Grant == c.LarkGrant {
-		d.mode, d.grant = larkAllowed, req.Grant
+	if c.larkPublic() && c.LarkPublicEpoch == req.PublicEpoch {
+		if d.actor == larkMember && c.AllowDangerous && req.Grant != 0 && req.Grant == c.LarkGrant {
+			d.mode, d.grant = larkAllowed, req.Grant
+		}
+		return d, true
 	}
-	return d, true
+	if otherWake {
+		return d, true
+	}
+	return d, false
 }
 
 // Recheck a queued reply after changes to the original public conversation.
@@ -190,6 +202,9 @@ func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 		return false, err
 	}
 	if t == nil {
+		return false, nil
+	}
+	if o.DocReply != nil && (t.LarkRequest == nil || t.LarkRequest.Doc == nil) {
 		return false, nil
 	}
 	if (t.Source == larkSource || (t.WatchOriginSource == larkSource && t.WatchReplyMode != "")) && t.LarkRequest != nil {

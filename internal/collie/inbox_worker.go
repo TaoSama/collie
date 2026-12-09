@@ -39,7 +39,7 @@ func (h *extHost) resolveConvAlias(m *ExtManifest, in incomingMsg) (alias, word,
 	if m.ID == larkBotID {
 		return "", "", ""
 	}
-	req, triggered := in.requestWithSettings(m.ID, h.triggerSettings())
+	req, triggered, _ := in.requestWithSettings(m.ID, h.triggerSettings())
 	return h.resolveConvAliasRequest(m, in, req, triggered)
 }
 
@@ -285,7 +285,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	spec.Task = task
-	if conv.Anyone && !spec.Restricted && spec.BotAgentLaunch == "" {
+	if (conv.Anyone || (t.LarkRequest != nil && t.LarkRequest.OtherTrigger)) && !spec.Restricted && spec.BotAgentLaunch == "" {
 		dir := filepath.Join(h.home, "ext-sandbox", safeDirName(conv.ID))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			log.Printf("ext: sandbox: %v", err)
