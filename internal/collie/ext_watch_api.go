@@ -242,6 +242,19 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 	if err := validateV7SemanticRule(kind, spec.Name, action, &spec.Filter, &spec.Semantic); err != nil {
 		return nil, nil, err
 	}
+	if action == watchActionSemantic && kind == watchKindRule && isV7SemanticPayload(spec.Filter, spec.Semantic) &&
+		sp.s != nil && sp.s.ext != nil && sp.s.ext.smallModel != nil {
+		cfg := parseWatchSemanticConfig(spec.Semantic)
+		if cfg.ProviderID != "" {
+			resolved, err := sp.s.ext.smallModel.validateModelSelection(cfg.ProviderID, cfg.Model)
+			if err != nil {
+				return nil, nil, err
+			}
+			if resolved != cfg.Model {
+				spec.Semantic["model"] = resolved
+			}
+		}
+	}
 	filter, re, err := normalizeWatchFilter(spec.Filter)
 	if err != nil {
 		return nil, nil, err
@@ -549,6 +562,20 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 	}
 	if err := validateV7SemanticRule(cp.Kind, cp.Name, cp.Action, &cp.Filter, &cp.Semantic); err != nil {
 		return nil, true, err
+	}
+	if cp.Action == watchActionSemantic && cp.Kind == watchKindRule && isV7SemanticPayload(cp.Filter, cp.Semantic) &&
+		(spec.Semantic != nil || (spec.Enabled != nil && *spec.Enabled)) &&
+		sp.s != nil && sp.s.ext != nil && sp.s.ext.smallModel != nil {
+		cfg := parseWatchSemanticConfig(cp.Semantic)
+		if cfg.ProviderID != "" {
+			resolved, err := sp.s.ext.smallModel.validateModelSelection(cfg.ProviderID, cfg.Model)
+			if err != nil {
+				return nil, true, err
+			}
+			if resolved != cfg.Model {
+				cp.Semantic["model"] = resolved
+			}
+		}
 	}
 	fb, err := semanticFallback(cp.Semantic)
 	if err != nil {

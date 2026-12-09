@@ -324,7 +324,7 @@
     "small-model": {
       label: "Small Model",
       name: "Small Model Integration",
-      description: "Manage lightweight small-model providers with explicit protocol selection (no implicit cross-protocol conversion) for low-cost noise filtering on Feishu and other channels. API keys stay in hub-local 0600 files.",
+      description: "Manage lightweight small-model providers with explicit protocol selection (no implicit cross-protocol conversion) for low-cost noise filtering on Feishu and other channels. API keys stay on this host.",
     },
     "lark-bot": {
       label: "Feishu Bot",

@@ -103,9 +103,14 @@ test("minimal v7 editor renders 4 steps, excludes doc scope, and validates empty
       { id: 1, verdict: "hit", reply_kind: "approved", latency_ms: 145, source_label: "值班群 · Alice", msg_preview: "请看告警", summary: "命中", created_at: Date.now() },
     ],
   });
-  for (const step of ["1", "2", "3", "4"]) {
-    assert.ok(html.includes(`<span class="mt-step-num">${step}</span>`), `missing step ${step}`);
+  for (const step of ["scope", "filter", "llm", "reply"]) {
+    assert.ok(html.includes(`data-mt-step="${step}"`), `missing step ${step}`);
   }
+  assert.ok(!html.includes("mt-step-num"), "decorative step pseudo-numbers must be removed per DESIGN_SYSTEM");
+  assert.ok(!html.includes("mt-seg"), "must reuse shared .seg instead of custom .mt-seg");
+  assert.ok(!html.includes("mt-switch-hit"), "must reuse shared .switch instead of custom .mt-switch-hit");
+  assert.ok(html.includes('class="seg"'));
+  assert.ok(html.includes('class="switch"'));
   assert.ok(html.includes('data-mt-mode="approval"'));
   assert.ok(html.includes('data-mt-mode="auto"'));
   assert.ok(!html.includes('data-mt-scope="doc"'), "P1-2: doc scope must not be offered in semantic rule editor");
@@ -225,6 +230,156 @@ test("small-model panel supports 3 explicit protocols and never echoes API key",
   assert.ok(html.includes('value="anthropic_messages"'));
   assert.ok(html.includes("gpt-luna-mini"));
   assert.ok(html.includes("Connected · 112ms · OK"));
+  assert.ok(html.includes('class="btn small danger" data-sm-clear-key'), "clear API key must use danger button style per DESIGN_SYSTEM");
+  assert.ok(html.includes("data-sm-model-picker"), "must render /v1/models multi-select dropdown");
+  assert.doesNotMatch(html, /sparkles|0600|GET \/v1\/models/, "must follow DESIGN_SYSTEM restraint (no sparkles/ops jargon)");
+});
+
+test("small-model /v1/models multi-select dropdown checks multiple models on save and surfaces fetch errors", async () => {
+  const { collieSmallModel } = loadEnv("zh");
+  const savedBodies = [];
+  const toasts = [];
+  let fetchMode = "ok";
+  const initialProvider = {
+    id: "sm_1",
+    name: "网关 A",
+    protocol: "openai_chat",
+    base_url: "https://api.example.invalid/v1",
+    models: [],
+    default_model: "",
+    has_api_key: true,
+  };
+  const deps = {
+    api(url, opts) {
+      if (url === "/api/ext/small-model/providers" && !opts?.body) {
+        return Promise.resolve({ enabled: true, providers: [initialProvider], ref_counts: { sm_1: 0 } });
+      }
+      if (url === "/api/ext/small-model/fetch-models") {
+        if (fetchMode === "err") return Promise.reject(new Error("upstream 502"));
+        if (fetchMode === "empty") return Promise.resolve({ models: [] });
+        return Promise.resolve({ models: ["model-fast-a", "model-lite-b", "model-other-c"] });
+      }
+      if (url === "/api/ext/small-model/providers" && opts?.body) {
+        savedBodies.push(opts.body);
+        const saved = { ...initialProvider, models: [...opts.body.models], default_model: opts.body.default_model };
+        return Promise.resolve({ provider: saved, providers: [saved], ref_counts: { sm_1: 0 } });
+      }
+      return Promise.resolve({});
+    },
+    toast(msg, kind) { toasts.push({ msg, kind }); },
+    busy() {},
+    ask: async () => true,
+  };
+
+  const listeners = {};
+  let manualInputVal = "";
+  const host = {
+    isConnected: true,
+    innerHTML: "",
+    addEventListener(type, fn) { listeners[type] = fn; },
+    querySelector(sel) {
+      if (sel === "[data-sm-add-model-input]") return { get value() { return manualInputVal; }, set value(v) { manualInputVal = v; } };
+      return null;
+    },
+  };
+
+  const ctrl = collieSmallModel.createController(deps);
+  ctrl.bind(host, { skipFetch: true });
+  await ctrl.refresh(true);
+
+  // 1. Fetch models -> populates multi-select checklist and opens it without blindly adding all to draft.models.
+  const fetchBtn = { hasAttribute: (a) => a === "data-sm-fetch-models", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? fetchBtn : null) } });
+  assert.equal(ctrl.state.modelPickerOpen, true);
+  assert.ok(host.innerHTML.includes('data-sm-model-opt="model-fast-a"'));
+  assert.ok(host.innerHTML.includes('data-sm-model-opt="model-lite-b"'));
+  assert.ok(host.innerHTML.includes('data-sm-model-opt="model-other-c"'));
+  assert.deepEqual([...ctrl.state.draft.models], []);
+
+  // 2. Check TWO models in multi-select dropdown -> keeps popover open, saves exact 2 checked models + default.
+  const optA = { hasAttribute: () => false, dataset: { smModelOpt: "model-fast-a" } };
+  const optB = { hasAttribute: () => false, dataset: { smModelOpt: "model-lite-b" } };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? optA : null) } });
+  await listeners.click({ target: { closest: (s) => (s === "button" ? optB : null) } });
+  assert.equal(ctrl.state.modelPickerOpen, true);
+  assert.deepEqual([...ctrl.state.draft.models], ["model-fast-a", "model-lite-b"]);
+  assert.equal(ctrl.state.draft.default_model, "model-fast-a");
+
+  const saveBtn = { hasAttribute: (a) => a === "data-sm-save", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
+  assert.equal(savedBodies.length, 1);
+  assert.deepEqual([...savedBodies[0].models], ["model-fast-a", "model-lite-b"]);
+  assert.equal(savedBodies[0].default_model, "model-fast-a");
+  assert.equal(ctrl.state.modelPickerOpen, false);
+
+  // 3. Fetch failure -> surfaces explicit inline alert + toast, never swallows error; manual fallback still works.
+  fetchMode = "err";
+  await listeners.click({ target: { closest: (s) => (s === "button" ? fetchBtn : null) } });
+  assert.ok(host.innerHTML.includes("data-sm-fetch-error"));
+  assert.ok(host.innerHTML.includes("upstream 502"));
+  assert.ok(toasts.some((t) => t.kind === "attn" && t.msg.includes("upstream 502")));
+
+  manualInputVal = "manual-fallback-model";
+  const addBtn = { hasAttribute: (a) => a === "data-sm-add-model", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? addBtn : null) } });
+  assert.ok(ctrl.state.draft.models.includes("manual-fallback-model"));
+  assert.ok(!host.innerHTML.includes("data-sm-fetch-error"), "manual add should clear stale fetch error");
+
+  // 4. Empty list -> also surfaces explicit fallback hint.
+  fetchMode = "empty";
+  await listeners.click({ target: { closest: (s) => (s === "button" ? fetchBtn : null) } });
+  assert.ok(host.innerHTML.includes("data-sm-fetch-error"));
+  assert.ok(host.innerHTML.includes("空模型列表"));
+});
+
+test("message trigger rule editor restricts model selector strictly to provider checked models", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const providers = [{
+    id: "sm_1",
+    name: "网关 A",
+    protocol: "openai_chat",
+    models: ["checked-a", "checked-b"],
+    default_model: "checked-a",
+    has_api_key: true,
+  }];
+  const validRule = {
+    id: "w_1",
+    name: "规则 A",
+    enabled: true,
+    filter: { channel: "larkx", scopes: ["dm"] },
+    semantic: { provider_id: "sm_1", model: "checked-a", filter_prompt: "hi", llm_prompt: "reply", reply_mode: "approval" },
+  };
+  const validDraft = collieMsgTriggers.ruleToDraft(validRule, providers);
+  const validHtml = collieMsgTriggers.renderRulesCard({
+    rules: [validRule], stats: {}, providers, smEnabled: true, feishuNoWrites: false, groups: [], draft: validDraft,
+  });
+  assert.ok(validHtml.includes('value="checked-a"'));
+  assert.ok(validHtml.includes('value="checked-b"'));
+  assert.ok(!validHtml.includes("__manual"), "must not allow arbitrary manual model override in rule editor");
+  assert.ok(!validHtml.includes("data-mt-manual-model"));
+  assert.equal(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(validDraft, "larkx"), providers), "");
+
+  // Stale rule whose model was unchecked from provider: surfaces explicit warning & blocks save until reselected.
+  const staleDraft = collieMsgTriggers.ruleToDraft({
+    ...validRule,
+    semantic: { ...validRule.semantic, model: "removed-model" },
+  }, providers);
+  const staleHtml = collieMsgTriggers.renderRulesCard({
+    rules: [validRule], stats: {}, providers, smEnabled: true, feishuNoWrites: false, groups: [], draft: staleDraft,
+  });
+  assert.ok(staleHtml.includes("data-mt-model-warn"));
+  assert.ok(staleHtml.includes("removed-model（未勾选，需重选）"));
+  assert.ok(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(staleDraft, "larkx"), providers).length > 0);
+
+  // Provider with 0 checked models: disables model selector, warns explicitly, and blocks save.
+  const emptyProviders = [{ ...providers[0], models: [], default_model: "" }];
+  const emptyDraft = collieMsgTriggers.ruleToDraft({ ...validRule, semantic: { ...validRule.semantic, model: "" } }, emptyProviders);
+  const emptyHtml = collieMsgTriggers.renderRulesCard({
+    rules: [validRule], stats: {}, providers: emptyProviders, smEnabled: true, feishuNoWrites: false, groups: [], draft: emptyDraft,
+  });
+  assert.ok(emptyHtml.includes('data-mt-field="model" disabled'));
+  assert.ok(emptyHtml.includes("data-mt-model-warn"));
+  assert.ok(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(emptyDraft, "larkx"), emptyProviders).length > 0);
 });
 
 test("larkx extension page places message trigger panels below settings card", () => {

@@ -237,6 +237,33 @@ func (sm *smallModelHost) hasProvider(id string) bool {
 	return false
 }
 
+// validateModelSelection ensures that when a provider has checked models,
+// callers can only pick from that checked list (or default to the provider's
+// default/first checked model when model is omitted).
+func (sm *smallModelHost) validateModelSelection(providerID, model string) (string, error) {
+	if providerID == "" {
+		return strings.TrimSpace(model), nil
+	}
+	prov, _, ok := sm.providerWithSecret(providerID)
+	if !ok {
+		return strings.TrimSpace(model), nil
+	}
+	m := strings.TrimSpace(model)
+	if len(prov.Models) == 0 {
+		return m, nil
+	}
+	if m == "" {
+		if prov.DefaultModel != "" && slices.Contains(prov.Models, prov.DefaultModel) {
+			return prov.DefaultModel, nil
+		}
+		return prov.Models[0], nil
+	}
+	if !slices.Contains(prov.Models, m) {
+		return "", fmt.Errorf("模型 %q 不在提供方「%s」已勾选的模型列表中，请只选择已勾选模型", m, prov.Name)
+	}
+	return m, nil
+}
+
 func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvider, error) {
 	name := strings.TrimSpace(clip(in.Name, 80))
 	if name == "" {

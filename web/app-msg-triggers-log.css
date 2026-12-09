@@ -41,12 +41,16 @@
   height: 28px;
   padding: 0 2px 0 9px;
   border-radius: calc(7px * var(--round));
-  border: var(--bw) solid color-mix(in srgb, var(--info) 35%, transparent);
-  background: color-mix(in srgb, var(--info) 8%, var(--bg));
-  color: var(--info);
+  border: var(--bw) solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--fg);
   font-family: var(--mono);
   font-size: var(--fs-small);
   max-width: 100%;
+}
+.mt-model-chip.is-default {
+  border-color: var(--fg-4);
+  background: var(--bg);
 }
 .mt-model-chip .mt-model-pick {
   border: 0;
@@ -73,8 +77,8 @@
   flex: none;
 }
 .mt-model-chip .mt-model-rm:hover {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--fg);
+  background: var(--bg-3);
 }
 
 .mt-prompt-tip {
@@ -153,46 +157,6 @@
   color: var(--attn);
   font-size: var(--fs-small);
   line-height: 1.5;
-}
-
-/* Switch aligned with shared .switch (38x22); mobile expands hit area via ::before */
-.mt-switch-hit {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  width: 38px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  flex: none;
-  border-radius: 999px;
-}
-.mt-switch-track {
-  position: relative;
-  width: 38px;
-  height: 22px;
-  border-radius: 999px;
-  background: var(--line-2);
-  transition: background .15s;
-  pointer-events: none;
-}
-.mt-switch-track::after {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 3px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--bg);
-  box-shadow: var(--shadow-sm);
-  transition: transform .15s;
-}
-.mt-switch-hit[aria-checked="true"] .mt-switch-track { background: var(--accent); }
-.mt-switch-hit[aria-checked="true"] .mt-switch-track::after {
-  transform: translateX(16px);
-  background: var(--on-accent);
 }
 
 /* Actions & buttons (inherit shared .btn / .btn.small sizing) */
@@ -316,20 +280,25 @@
   background: color-mix(in srgb, var(--danger) 7%, var(--bg));
 }
 
-/* Mobile single-column breakpoint (exact repo media query) */
+/* Mobile single-column & touch targets (strictly scoped inside @media) */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .mt-seg { height: 36px; }
-  .mt-seg button { height: 32px; padding: 0 9px; }
+  .mt-root .btn { min-height: 44px; min-width: 44px; }
   .mt-field input,
   .mt-field select,
   .mt-field .pick,
-  .mt-inline-row input { height: 36px; }
-  .mt-pick-chip { height: 36px; }
-  .mt-model-chip { height: 32px; }
-  .mt-model-chip .mt-model-pick { height: 30px; }
-  .mt-model-chip .mt-model-rm { width: 28px; height: 28px; }
-  .mt-switch-hit::before { content: ""; position: absolute; inset: -11px -3px; }
+  .mt-inline-row input,
+  .mt-inline-row select,
+  .mt-inline-row .pick,
+  .mt-msel-trigger,
+  .mt-msel-search { height: 44px; }
+  .mt-msel-opt { min-height: 44px; }
+  .mt-pick-chip { height: 44px; min-width: 44px; }
+  .mt-model-chip { height: 44px; }
+  .mt-model-chip .mt-model-pick { height: 42px; }
+  .mt-model-chip .mt-model-rm { width: 44px; height: 44px; }
   .mt-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mt-kpi:nth-child(odd) { border-left: 0; }
+  .mt-kpi:nth-child(n + 3) { border-top: var(--bw) solid var(--line); }
   .mt-split-grid { grid-template-columns: minmax(0, 1fr); }
   .mt-split-list {
     border-right: 0;
@@ -347,5 +316,8 @@
     flex-wrap: wrap;
   }
   .mt-inline-row { flex-wrap: wrap; }
-  .mt-inline-row > input { flex: 1 1 160px; }
+  .mt-inline-row > input,
+  .mt-inline-row > select,
+  .mt-inline-row > .pick,
+  .mt-inline-row > .mt-msel { flex: 1 1 160px; }
 }

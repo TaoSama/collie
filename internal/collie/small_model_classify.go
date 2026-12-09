@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,13 +31,17 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = prov.DefaultModel
-	}
-	if model == "" && len(prov.Models) > 0 {
-		model = prov.Models[0]
+		if prov.DefaultModel != "" && (len(prov.Models) == 0 || slices.Contains(prov.Models, prov.DefaultModel)) {
+			model = prov.DefaultModel
+		} else if len(prov.Models) > 0 {
+			model = prov.Models[0]
+		}
 	}
 	if model == "" {
 		return IngressSemanticResult{}, errors.New("规则未指定判别模型")
+	}
+	if len(prov.Models) > 0 && !slices.Contains(prov.Models, model) {
+		return IngressSemanticResult{}, fmt.Errorf("规则所选模型 %q 已不在提供方「%s」已勾选的模型列表中，请在规则中重新选择", model, prov.Name)
 	}
 	filterPrompt := strings.TrimSpace(cfg.FilterPrompt)
 	if filterPrompt == "" {
