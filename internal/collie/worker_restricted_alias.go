@@ -2,7 +2,6 @@ package collie
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -44,17 +43,15 @@ const restrictedReadOnlyTools = "Edit,Write,NotebookEdit"
 var (
 	restrictedEnvRefRe     = regexp.MustCompile(`^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?`)
 	restrictedEnvLiteralRe = regexp.MustCompile(`^[A-Za-z0-9 _./:?&=%@,+\[\]-]*$`)
-	restrictedAliasNameRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	errRestrictedAliasValue = errors.New("restricted alias carries an unsafe environment value")
+	restrictedAliasNameRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
 
-// restrictedEnvAssignment rebuilds one NAME=value word for a shell line.
+// restrictedEnvAssignment rebuilds one shell-ready NAME=value prefix word.
 // Literal segments are single-quoted; $VAR and ${VAR} references stay bare so
 // the interactive shell expands them and token values never leave the machine.
+// The returned word is already quoted for the shell and must not be passed
+// through shellLine again.
 func restrictedEnvAssignment(name, value string) (string, bool) {
-	if name == restrictedBypassEnv {
-		return "", false
-	}
 	if _, ok := restrictedAliasEnvAllowlist[name]; !ok || value == "" {
 		return "", false
 	}
@@ -92,9 +89,26 @@ func restrictedAliasFlags(a *LauncherAlias) []string {
 	return modelArgs(a.Kind, a.Model, a.Effort)
 }
 
+// restrictedFlagDenied rejects every positive bypass form while accepting an
+// explicit =false, which itself locks bypasses off (used by agy).
+func restrictedFlagDenied(w string) bool {
+	for _, flag := range restrictedDeniedFlags {
+		if w == flag {
+			return true
+		}
+		if strings.HasPrefix(w, flag+"=") {
+			return w[len(flag)+1:] != "false"
+		}
+	}
+	return false
+}
+
 // restrictedAliasLine builds the shell line that starts the agent inside a
 // restricted bot worker. The alias name is never typed: its command word is
 // replaced by the agent binary, with only allowlisted environment and flags.
+// Environment assignments are shell-quoted on their own and prepended to the
+// separately quoted command line, so $VAR references survive to be expanded
+// by the interactive shell instead of becoming a quoted command name.
 func restrictedAliasLine(a *LauncherAlias, extraArgs []string) (string, error) {
 	if a == nil || !aliasNameRe.MatchString(a.Name) || !slices.Contains(agentKinds, a.Kind) {
 		return "", fmt.Errorf("invalid launcher alias for restricted launch")
@@ -102,32 +116,37 @@ func restrictedAliasLine(a *LauncherAlias, extraArgs []string) (string, error) {
 	if len(a.rawEnv) == 0 {
 		return "", fmt.Errorf("alias %q is missing its local environment; resolve it on the machine that defines it", a.Name)
 	}
-	words := make([]string, 0, len(a.Env)+len(extraArgs)+3)
+	var envPrefix []string
 	for _, name := range a.Env {
-		value, ok := a.rawEnv[name]
-		if !ok {
-			continue
+		if _, allowlisted := restrictedAliasEnvAllowlist[name]; !allowlisted || name == restrictedBypassEnv {
+			continue // non-allowlisted switches are stripped, not promoted
+		}
+		value, present := a.rawEnv[name]
+		if !present {
+			return "", fmt.Errorf("restricted alias %q references %s without a local value", a.Name, name)
 		}
 		assignment, ok := restrictedEnvAssignment(name, value)
 		if !ok {
-			continue // not on the allowlist or an unsafe value: fail shut for this variable
+			return "", fmt.Errorf("restricted alias %q carries an unsafe value for %s", a.Name, name)
 		}
-		words = append(words, assignment)
+		envPrefix = append(envPrefix, assignment)
 	}
-	words = append(words, a.Kind)
-	words = append(words, restrictedAliasFlags(a)...)
-	words = append(words, extraArgs...)
-	for _, w := range words {
-		if slices.Contains(restrictedDeniedFlags, w) || strings.HasPrefix(w, "--dangerously") {
+	commandWords := slices.Concat([]string{a.Kind}, restrictedAliasFlags(a), extraArgs)
+	for _, w := range commandWords {
+		if restrictedFlagDenied(w) {
 			return "", fmt.Errorf("restricted launch line contains a bypass flag: %s", w)
 		}
-		if assign, _, ok := strings.Cut(w, "="); ok && assign == restrictedBypassEnv {
+		if name, _, ok := strings.Cut(w, "="); ok && name == restrictedBypassEnv {
 			return "", fmt.Errorf("restricted launch line contains the bypass environment switch")
 		}
 	}
-	line, err := shellLine(words)
+	commandLine, err := shellLine(commandWords)
 	if err != nil {
 		return "", err
+	}
+	line := commandLine
+	if len(envPrefix) > 0 {
+		line = strings.Join(envPrefix, " ") + " " + line
 	}
 	if a.Via != "" {
 		line, err = shellLine([]string{a.Via, "-ic", line})
