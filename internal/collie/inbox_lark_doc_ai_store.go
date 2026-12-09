@@ -13,10 +13,14 @@ import (
 // fileDocSnapshot establishes the baseline or commits new floors and their
 // triggers together. A failed snapshot leaves the previously observed IDs intact.
 func (h *extHost) fileDocSnapshot(c InboxConv, result extproto.LarkDocResult, started time.Time, hint string, baseline bool) error {
-	return h.fileDocSnapshotWithSettings(c, result, started, hint, baseline, nil)
+	return h.fileDocSnapshotAt(c, result, started, time.Time{}, hint, baseline, nil)
 }
 
 func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkDocResult, started time.Time, hint string, baseline bool, settings *docAISettings) error {
+	return h.fileDocSnapshotAt(c, result, started, time.Time{}, hint, baseline, settings)
+}
+
+func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, started, freshAt time.Time, hint string, baseline bool, settings *docAISettings) error {
 	if result.Status != "ok" || result.Next != "" || result.Target == nil || !larkInboxID.MatchString(result.Target.Token) {
 		return extproto.Errorf("partial", "尚未读取完整评论，请稍后再试")
 	}
@@ -40,7 +44,10 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 		if c.DocAI != nil {
 			cutoff = maxTime(cutoff, c.DocAI.Since)
 		} else {
-			cutoff = maxTime(cutoff, time.Now().Add(-extFresh))
+			if freshAt.IsZero() {
+				freshAt = h.sp.now()
+			}
+			cutoff = maxTime(cutoff, freshAt.Add(-extFresh))
 		}
 		candidates, err = h.docCandidates(c, result, unseen, cutoff, hint)
 		if err != nil {
