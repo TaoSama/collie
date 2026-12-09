@@ -143,3 +143,58 @@ func TestSessionLogCacheMissKeepsConcurrentUpdate(t *testing.T) {
 		t.Fatalf("cache after concurrent update = %v, want %q", got, fresh)
 	}
 }
+
+func TestCodexSessionLogRequiresIDBoundary(t *testing.T) {
+	root := t.TempDir()
+	const id = "abc123"
+	writeSessionLookupFixture(t, root, "2026-12-09", "rollout-partial-xxabc123.jsonl")
+	if got := codexSessionLog(root, id); got != "" {
+		t.Fatalf("partial ID suffix matched %q", got)
+	}
+	want := writeSessionLookupFixture(t, root, "2026-12-09", "rollout-exact-"+id+".jsonl")
+	if got := codexSessionLog(root, id); got != want {
+		t.Fatalf("exact ID lookup = %q, want %q", got, want)
+	}
+}
+
+func TestCodexSessionLogPlainAndCompressedPriority(t *testing.T) {
+	t.Run("plain wins over compressed fallback", func(t *testing.T) {
+		root := t.TempDir()
+		const id = "plain-before-compressed"
+		plain := writeSessionLookupFixture(t, root, "2026-12-08", "rollout-old-"+id+".jsonl")
+		writeSessionLookupFixture(t, root, "2026-12-09", "rollout-new-"+id+".jsonl"+codexZstSuffix)
+		if got := codexSessionLog(root, id); got != plain {
+			t.Fatalf("mixed lookup = %q, want plain %q", got, plain)
+		}
+	})
+	t.Run("compressed fallback is returned", func(t *testing.T) {
+		root := t.TempDir()
+		const id = "compressed-only"
+		compressed := writeSessionLookupFixture(t, root, "2026-12-09", "rollout-new-"+id+".jsonl"+codexZstSuffix)
+		if got := codexSessionLog(root, id); got != compressed {
+			t.Fatalf("compressed lookup = %q, want %q", got, compressed)
+		}
+	})
+}
+
+func TestSessionLogRejectsInvalidIDBeforeCache(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "cached.jsonl")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"claude", "codex"} {
+		for _, id := range []string{"", "bad*id", "bad/id", `bad\id`} {
+			sessionLogs.Store(sessionLogCacheKey(kind, root, id), path)
+			var got string
+			if kind == "claude" {
+				got = claudeSessionLog(root, id)
+			} else {
+				got = codexSessionLog(root, id)
+			}
+			if got != "" {
+				t.Fatalf("%s invalid ID %q returned cached path %q", kind, id, got)
+			}
+		}
+	}
+}

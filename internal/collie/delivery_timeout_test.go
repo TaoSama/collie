@@ -3,9 +3,24 @@ package collie
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+type cancelOnNthErrContext struct {
+	context.Context
+	cancel   context.CancelFunc
+	cancelAt int32
+	calls    atomic.Int32
+}
+
+func (c *cancelOnNthErrContext) Err() error {
+	if c.calls.Add(1) == c.cancelAt {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
 
 func TestRetryBaselineCaptureTimeoutUsesEmptyBaseline(t *testing.T) {
 	sp := &Super{deliveryBaselineTimeout: 20 * time.Millisecond}
@@ -90,6 +105,59 @@ func TestDeliveryPromptContextHonorsExplicitCancellation(t *testing.T) {
 	defer pcancel()
 	if !errors.Is(pctx.Err(), context.Canceled) {
 		t.Fatalf("prompt context error = %v, want canceled", pctx.Err())
+	}
+}
+
+func TestDeliveryPromptContextPreservesLongerParentDeadline(t *testing.T) {
+	sp := &Super{deliveryPromptTimeout: 10 * time.Millisecond}
+	parent, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	pctx, pcancel := sp.deliveryPromptContext(parent)
+	if pctx != parent {
+		t.Fatal("longer parent deadline was replaced by the shorter fallback budget")
+	}
+	pcancel()
+	if parent.Err() != nil {
+		t.Fatalf("prompt cleanup canceled the parent: %v", parent.Err())
+	}
+}
+
+func TestDeliveryPromptContextDoesNotSwallowCancellationRace(t *testing.T) {
+	sp := &Super{deliveryPromptTimeout: time.Second}
+	parent, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	raceCtx := &cancelOnNthErrContext{Context: parent, cancel: cancel, cancelAt: 2}
+	pctx, pcancel := sp.deliveryPromptContext(raceCtx)
+	defer pcancel()
+	if !errors.Is(pctx.Err(), context.Canceled) {
+		t.Fatalf("prompt context error = %v, want cancellation observed during setup", pctx.Err())
+	}
+}
+
+func TestDeliveryPromptTimeoutKeepsDeliveryJournal(t *testing.T) {
+	f, sp, _ := simAgent(t)
+	const target = "worker-1"
+	const pane = "wA:p1"
+	sp.st.Workers[target] = &Worker{Name: target, Kind: "claude", Thread: mainThread, Status: "idle", PaneID: pane}
+	trigger := sp.Ingest("timer", mainThread, "timer", "wait for timeout", "", target, "")
+	sp.deliveryPromptTimeout = 20 * time.Millisecond
+	gate := make(chan struct{})
+	f.readGate = gate
+	sp.deliverWithoutCompact(context.Background(), target, []*Trigger{trigger})
+	close(gate)
+	attempt, ok := trigger.Deliveries[target]
+	if !ok || attempt.Pane != pane || trigger.Status != "queued" {
+		t.Fatalf("in-memory delivery journal after prompt timeout = %+v status=%q", trigger.Deliveries, trigger.Status)
+	}
+	saved, err := triggerByID(sp.db, trigger.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved == nil {
+		t.Fatal("persisted trigger disappeared after prompt timeout")
+	}
+	if attempt, ok := saved.Deliveries[target]; !ok || attempt.Pane != pane || saved.Status != "queued" {
+		t.Fatalf("persisted delivery journal after prompt timeout = %+v status=%q", saved.Deliveries, saved.Status)
 	}
 }
 

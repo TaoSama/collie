@@ -51,28 +51,28 @@ func (s *Server) sessionLog(kind, root, session string) string {
 	}
 }
 
+func validSessionLogID(session string) bool {
+	return session != "" && !strings.ContainsAny(session, "/*?[\\")
+}
+
 func claudeSessionLog(root, session string) string {
+	if !validSessionLogID(session) {
+		return ""
+	}
 	return cachedSessionLog("claude", root, session, func() string {
-		if session != "" && !strings.ContainsAny(session, "/*?[\\") {
-			if paths, _ := filepath.Glob(filepath.Join(root, "projects", "*", session+".jsonl")); len(paths) > 0 {
-				return paths[0]
-			}
+		if paths, _ := filepath.Glob(filepath.Join(root, "projects", "*", session+".jsonl")); len(paths) > 0 {
+			return paths[0]
 		}
 		return ""
 	})
 }
 
 func codexSessionLog(root, session string) string {
-	return cachedSessionLog("codex", root, session, func() string {
-		if session == "" || strings.ContainsAny(session, "/*?[\\") {
-			return ""
-		}
-		for _, ext := range []string{".jsonl", ".jsonl" + codexZstSuffix} {
-			if path := findCodexSessionLog(root, session, ext, time.Time{}); path != "" {
-				return path
-			}
-		}
+	if !validSessionLogID(session) {
 		return ""
+	}
+	return cachedSessionLog("codex", root, session, func() string {
+		return findCodexSessionLog(root, session, time.Time{})
 	})
 }
 
@@ -156,29 +156,48 @@ func walkCodexDatedLogs(sessionsRoot string, since time.Time, visit func(string,
 	}
 }
 
-func findCodexSessionLog(root, session, ext string, since time.Time) string {
-	suffix := session + ext
-	found := ""
+func findCodexSessionLog(root, session string, since time.Time) string {
+	plainSuffix := "-" + session + ".jsonl"
+	compressedSuffix := plainSuffix + codexZstSuffix
+	plain, compressed := "", ""
 	visit := func(path string, entry os.DirEntry) bool {
-		if !strings.HasSuffix(entry.Name(), suffix) {
-			return true
+		name := entry.Name()
+		switch {
+		case strings.HasSuffix(name, compressedSuffix):
+			if compressed == "" {
+				compressed = codexRollout(strings.TrimSuffix(path, codexZstSuffix))
+			}
+		case strings.HasSuffix(name, plainSuffix):
+			plain = codexRollout(path)
+			return plain == ""
 		}
-		found = codexRollout(strings.TrimSuffix(path, codexZstSuffix))
-		return found == ""
+		return true
 	}
 	walkCodexDatedLogs(filepath.Join(root, "sessions"), since, visit)
-	if found != "" {
-		return found
+	if plain != "" {
+		return plain
 	}
+
 	files, err := os.ReadDir(filepath.Join(root, "archived_sessions"))
-	if err != nil {
-		return ""
-	}
-	reverseDirNames(files)
-	for _, file := range files {
-		if !file.IsDir() && strings.HasPrefix(file.Name(), "rollout-") && strings.HasSuffix(file.Name(), suffix) {
-			return codexRollout(strings.TrimSuffix(filepath.Join(root, "archived_sessions", file.Name()), codexZstSuffix))
+	if err == nil {
+		reverseDirNames(files)
+		for _, file := range files {
+			if file.IsDir() || !strings.HasPrefix(file.Name(), "rollout-") {
+				continue
+			}
+			path := filepath.Join(root, "archived_sessions", file.Name())
+			switch {
+			case strings.HasSuffix(file.Name(), compressedSuffix):
+				if compressed == "" {
+					compressed = codexRollout(strings.TrimSuffix(path, codexZstSuffix))
+				}
+			case strings.HasSuffix(file.Name(), plainSuffix):
+				if plain = codexRollout(path); plain != "" {
+					return plain
+				}
+			}
 		}
 	}
-	return ""
+	// One scan retains the first compressed hit while preferring any plain log.
+	return compressed
 }
