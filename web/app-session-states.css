@@ -38,12 +38,18 @@
 .rich-table { margin: 14px 0; }
 .rich-table .md-table { margin-block: 4px 0; }
 .md-table-tools { display: flex; justify-content: flex-end; gap: 4px; }
-.md-table-copy {
+:is(.md-table-copy, .md-table-share) {
   min-width: 26px; height: 22px; padding-inline: 5px;
   border: var(--bw) solid var(--line); border-radius: var(--btn-radius); background: var(--bg);
   font: var(--fw-medium) var(--fs-micro)/var(--lh-ui) var(--sans); color: var(--t-secondary); cursor: pointer;
 }
-.md-table-copy:hover { background: var(--bg-2); color: var(--fg); }
+:is(.md-table-copy, .md-table-share):hover { background: var(--bg-2); color: var(--fg); }
+.md-table-share { display: inline-flex; align-items: center; gap: 4px; }
+.md-table-share svg { width: 12px; height: 12px; }
+@media (pointer: coarse) {
+  .md-table-share { position: relative; }
+  .md-table-share::after { content: ""; position: absolute; inset: -11px -4px; }
+}
 .rich-table .md-number { font-variant-numeric: tabular-nums; }
 .md-table-scroll-hint { display: none; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {

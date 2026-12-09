@@ -184,9 +184,8 @@ test("C9-07 headless: manual redaction stays pinned to the reply block after swi
       });
       assert.equal(await harness.page.evaluate(() => document.querySelector("#share-card-modal")?.open), true);
 
-      // The card opens in PNG preview mode; enter the interactive DOM mode so
-      // individual blocks expose their data-rid toggle targets.
-      await harness.page.click("#sc-preview-toggle");
+      // Enter the interactive redaction mode to expose data-rid toggle targets.
+      await harness.page.click('[data-sc-mode="redact"]');
       await harness.page.waitForSelector("#sc-live-card:not([hidden]) [data-rid]");
 
       // Start from reply-only and mask the first reply block.

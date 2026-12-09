@@ -57,10 +57,12 @@
       const heading = title || defaultTitle;
       const srcLabel = esc(tx("rich.source", "源码"));
       const sourceButton = card !== "mermaid" ? `<button type="button" data-rich-source aria-label="${srcLabel}" title="${srcLabel}" aria-pressed="false" disabled>${icon("file-code")}</button>` : "";
+      const shareLabel = esc(tx("shareCard.diagramModalTitle", "导出图表为图片"));
+      const shareButton = card === "mermaid" ? `<button type="button" data-share-block="mermaid" aria-label="${shareLabel}" title="${shareLabel}" disabled>${icon("image")}</button>` : "";
       const expandLabel = esc(card === "mermaid" ? tx("rich.expandDiagram", "放大图表") : tx("rich.expandSvg", "放大矢量图"));
       const expandButton = card !== "html" ? `<button type="button" data-rich-expand aria-label="${expandLabel}" title="${expandLabel}" disabled>${icon("maximize-2")}</button>` : "";
       return `<figure class="rich-card" data-rich-card="${card}">
-        <figcaption><span>${esc(heading)}</span><span class="rich-actions">${sourceButton}${expandButton}</span></figcaption>
+        <figcaption><span>${esc(heading)}</span><span class="rich-actions">${sourceButton}${shareButton}${expandButton}</span></figcaption>
         <div class="rich-canvas"></div><pre class="rich-source" hidden>${esc(source)}</pre>
       </figure>`;
     }
@@ -183,7 +185,9 @@
   function table(markup, columns, source) {
     const size = columns <= 3 ? "small" : "wide";
     const button = (format, label) => `<button type="button" class="md-table-copy" data-table-format="${format}" aria-label="${esc(label)}" title="${esc(label)}">${format}</button>`;
-    return `<div class="rich-table" data-table-source="${esc(source)}"><div class="md-table-tools">${button("TSV", tx("rich.copyTsv", "复制为 Excel（TSV）"))}${button("MD", tx("rich.copyMd", "复制为 Markdown"))}</div><div class="md-table md-table-${size}" tabindex="0" role="region" aria-label="${esc(tx("md.dataTable", "数据表格"))}">${markup}</div>${size === "wide" ? `<span class="md-table-scroll-hint">${tx("rich.scrollHint", "↔ 左右滑动")}</span>` : ""}</div>`;
+    const shareLabel = tx("shareCard.tableModalTitle", "导出表格为图片");
+    const share = `<button type="button" class="md-table-share" data-share-block="table" aria-label="${esc(shareLabel)}" title="${esc(shareLabel)}">${icon("image")}<span>${tx("shareCard.blockExport", "出图")}</span></button>`;
+    return `<div class="rich-table" data-table-source="${esc(source)}"><div class="md-table-tools">${button("TSV", tx("rich.copyTsv", "复制为 Excel（TSV）"))}${button("MD", tx("rich.copyMd", "复制为 Markdown"))}${share}</div><div class="md-table md-table-${size}" tabindex="0" role="region" aria-label="${esc(tx("md.dataTable", "数据表格"))}">${markup}</div>${size === "wide" ? `<span class="md-table-scroll-hint">${tx("rich.scrollHint", "↔ 左右滑动")}</span>` : ""}</div>`;
   }
 
   function listItem(text, inlineText, indent) {
