@@ -182,7 +182,7 @@ collieApp.register(function* (shared) {
 
   async function openDirectoryImage(view, name, row) {
     const { signal } = request;
-    if (pendingImage?.row === row && pendingImage.signal === signal) return;
+    if (pendingImage?.row === row && pendingImage.signal === signal && (0, shared.isLightboxOpen)(pendingImage.items)) return;
     const seq = ++imageSeq;
     pendingImage = { row, signal };
     const isCurrent = () => seq === imageSeq && active === view && !signal.aborted;
@@ -198,6 +198,7 @@ collieApp.register(function* (shared) {
       }
       const initialItems = slides(loaded);
       (0, shared.openLightbox)(initialItems, index);
+      pendingImage.items = initialItems;
       if (complete || (!view.next && !view.galleryLoad)) return;
       const images = await loadDirectoryImages(view, signal);
       if (isCurrent()) (0, shared.updateLightbox)(initialItems, slides(images));

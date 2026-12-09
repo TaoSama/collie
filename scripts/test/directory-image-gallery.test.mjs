@@ -25,7 +25,7 @@ function directory(fetchDirectory) {
   }
   const nodes = new Map();
   const galleries = [], updates = [], links = [], toasts = [], cachedCursors = [];
-  let currentLightbox = null;
+  let currentLightbox = null, lightboxOpen = false;
   class TrackedMap extends Map {
     set(key, value) {
       if (typeof key === "string" && value?.items) cachedCursors.push(key);
@@ -43,9 +43,11 @@ function directory(fetchDirectory) {
     fetchDirectory,
     openLightbox: (items, index) => {
       currentLightbox = items;
+      lightboxOpen = true;
       galleries.push({ items: structuredClone(items), index });
       document.activeElement = null;
     },
+    isLightboxOpen: (items) => lightboxOpen && currentLightbox === items,
     updateLightbox: (current, items) => {
       if (currentLightbox !== current) return;
       currentLightbox = items;
@@ -82,7 +84,8 @@ function directory(fetchDirectory) {
       return feet.at(-1).children[0].textContent;
     },
     status: () => nodes.get("#fv-body").children[0].children,
-    close: () => { currentLightbox = null; shared.clearDirectoryView(); },
+    closeLightbox: () => { lightboxOpen = false; currentLightbox = null; },
+    close: () => { lightboxOpen = false; currentLightbox = null; shared.clearDirectoryView(); },
     galleries, updates, links, toasts, cachedCursors,
   };
 }
@@ -158,6 +161,26 @@ test("reopening a directory does not reuse an aborted partial gallery", async ()
   assert.deepEqual(cursors, ["", "next"]);
   assert.equal(finish.length, 1);
   await second;
+  assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png")]]);
+});
+
+test("closing during pagination allows immediate same-image reopen with a shared request", async () => {
+  const cursors = [], finish = [];
+  const dir = directory(async (_path, _machine, cursor) => {
+    cursors.push(cursor);
+    return cursor ? new Promise((resolve) => finish.push(resolve)) : page([file("one.png")], "next");
+  });
+  await dir.open();
+  const first = dir.click("one.png");
+  dir.closeLightbox();
+  const second = dir.click("one.png");
+  try {
+    assert.equal(dir.galleries.length, 2);
+    assert.deepEqual(cursors, ["", "next"]);
+  } finally {
+    finish[0](page([file("two.png")]));
+  }
+  await Promise.all([first, second]);
   assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png")]]);
 });
 
