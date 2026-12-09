@@ -356,6 +356,36 @@ test("blank-area click, Esc, close, and toggle unlink with 0px scroll jump, coll
   assert.equal(h.optCompose.isLinked("main"), false);
 });
 
+test("unlink compensates scrollTop shifts caused by the forced re-render (dScTop)", () => {
+  const h = createHarness();
+  h.optCompose.link("e2", "main");
+  h.input.value = "草稿内容";
+  h.input.dispatch("input");
+  h.scroller.scrollTop = 300;
+  h.scroller.scrollHeight = 1100;
+  h.scroller.clientHeight = 620;
+
+  // Simulate the composer collapsing during the forced render: content
+  // shrinks and the browser clamps scrollTop upward before unlink resumes.
+  const origRender = h.shared.renderSuper;
+  h.shared.renderSuper = (o) => {
+    h.scroller.scrollTop = 240;
+    h.scroller.scrollHeight = 900;
+    origRender(o);
+  };
+  // No anchor snapshot available: the dScTop fallback must repair position.
+  h.shared.mainChatScroll.captureSnapshot = () => null;
+  const blank = makeEl("blank");
+  h.document.dispatch("pointerdown", { target: blank, clientX: 100, clientY: 100 });
+  h.document.dispatch("click", { target: blank, clientX: 102, clientY: 101 });
+
+  assert.equal(h.optCompose.isLinked("main"), false);
+  assert.deepEqual(h.shared.mainChatScroll.calls.find((c) => c[0] === "adjustBy"),
+    ["adjustBy", 60], "the -60px render shift is rolled back by +60");
+  // Pad makes the pre-render position reachable: 300 - naturalMax 280 = 20.
+  assert.equal(h.optCompose.collapsePad(), 20);
+});
+
 test("r3 P1 search mutual exclusion: linking suspends and restores search, and opening search unlinks cleanly", () => {
   // Direction 1: Search open -> link card -> search suspended -> unlink -> search & query restored with dTop scroll lock.
   const h = createHarness({ searchOpen: true, searchQuery: "rollback-v1" });

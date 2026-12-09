@@ -31,6 +31,8 @@ export function mainChatScrollStub(scroller) {
     settle() { mode = "reading-anchored"; calls.push(["settle"]); },
     requestReveal() { calls.push(["requestReveal"]); },
     adjustBy(delta) { calls.push(["adjustBy", delta]); },
+    landSnapshot(snap) { calls.push(["landSnapshot", snap]); },
+    adjustBy(delta) { calls.push(["adjustBy", delta]); },
     captureSnapshot() {
       calls.push(["captureSnapshot"]);
       const s = scroller;

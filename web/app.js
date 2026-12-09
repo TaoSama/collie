@@ -51,10 +51,6 @@ collieApp.register(function* (shared) {
       const isCollie = isCollieViewer(el);
       if (isCollie) continue; // mainChatScroll owns every main-chat scroll write
       if (selectingIn(el) || !(was > 0 && r.height > 0)) continue;
-      if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
-        if (r.height < was) shared.optCompose.ensureLinkedVisible("main");
-        continue;
-      }
       if (typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
       // Several shrinks can land in one frame, before the pin's scroll event:
       // judge "was at the bottom" against the old height too.

@@ -36,6 +36,11 @@ collieApp.register(function* (shared) {
   let ro = null;
   let roRAF = 0;
   let started = false;
+  // Writes issued by the controller itself: scroll events produced by those
+  // writes must not drive progressive-read, paging or skip-anchor release,
+  // which only react to real user scrolling.
+  let programmaticPending = 0;
+  let programmaticRAF = 0;
   const frameListeners = new Set();
 
   const sc = () => shared.$?.("#super-thread")?.parentElement || null;
@@ -52,6 +57,17 @@ collieApp.register(function* (shared) {
       el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX;
   };
 
+  // Scroll events are dispatched as a separate task before the next animation
+  // frame, so a rAF sweep clears the flag if a write produced no scroll event.
+  function armProgrammatic() {
+    programmaticPending++;
+    if (programmaticRAF || typeof requestAnimationFrame !== "function") return;
+    programmaticRAF = requestAnimationFrame(() => {
+      programmaticRAF = 0;
+      programmaticPending = 0;
+    });
+  }
+
   function writeTop(top) {
     const el = sc();
     if (!el) return;
@@ -60,6 +76,7 @@ collieApp.register(function* (shared) {
     // Keep the generic view-level scroll capture and the cross-view
     // _loadMore gate aware that this write is programmatic.
     shared.markProgrammaticScroll?.();
+    armProgrammatic();
     el.scrollTop = clamped;
   }
 
@@ -138,8 +155,25 @@ collieApp.register(function* (shared) {
   function reconcile() {
     const el = sc();
     if (!el || !inCollie() || el.clientHeight <= 0) return;
+    // Never fight a user who is scrolling or selecting text.
+    if (userActive || shared.chatSelectionActive?.()) return;
+    // The linked option composer owns visibility of its reply card while the
+    // scroller shrinks; the manual collapse pad also blocks re-pinning.
+    const opt = shared.optCompose;
+    if (opt?.isLinked?.("main")) {
+      opt.ensureLinkedVisible("main");
+      return;
+    }
+    if (opt?.suppressesPin?.()) return;
     if (mode === "following-bottom") {
-      if (!nav) writeTop(el.scrollHeight);
+      if (nav) return;
+      // A history window or an unread waterline means the reader is not at
+      // the live tail: drop the bottom pin instead of yanking them down.
+      if (shared.readingHistory || (shared.superRead?.unread || 0) > 0) {
+        settleFromCurrent();
+        return;
+      }
+      writeTop(el.scrollHeight);
       return;
     }
     if (mode !== "reading-anchored" || !anchor) return;
@@ -154,7 +188,8 @@ collieApp.register(function* (shared) {
   }
 
   function scheduleReconcile() {
-    if (roRAF || typeof requestAnimationFrame !== "function") { reconcile(); return; }
+    if (typeof requestAnimationFrame !== "function") { reconcile(); return; }
+    if (roRAF) return;
     roRAF = requestAnimationFrame(() => { roRAF = 0; reconcile(); });
   }
 
@@ -194,10 +229,12 @@ collieApp.register(function* (shared) {
 
   // Resolve when the smooth scroll truly settles: scrollend, or two stable
   // frames with no scrollTop change for STABLE_MS. A busy main thread no
-  // longer ends the wait early (the old 110ms idle misfire).
-  function settleScroll() {
+  // longer ends the wait early (the old 110ms idle misfire). A cancelled
+  // navigation or an instant/zero-distance write resolves immediately.
+  function settleScroll(token = null) {
     const el = sc();
     if (!el) return Promise.resolve();
+    if (token?.cancelled) return Promise.resolve();
     return new Promise((resolve) => {
       let timer = 0, stableSince = 0, lastTop = el.scrollTop;
       const cleanup = () => {
@@ -209,6 +246,7 @@ collieApp.register(function* (shared) {
       };
       const onEnd = () => cleanup();
       const onScroll = () => {
+        if (token?.cancelled) { cleanup(); return; }
         stableSince = 0;
         clearTimeout(timer);
         timer = setTimeout(cleanup, STABLE_MS);
@@ -216,6 +254,7 @@ collieApp.register(function* (shared) {
       let raf = 0;
       const frame = () => {
         raf = requestAnimationFrame(frame);
+        if (token?.cancelled) { cleanup(); return; }
         if (el.scrollTop === lastTop) {
           if (!stableSince) stableSince = performance.now();
           else if (performance.now() - stableSince >= STABLE_MS) cleanup();
@@ -231,26 +270,47 @@ collieApp.register(function* (shared) {
     });
   }
 
+  function resolveWant(spec) {
+    if (typeof spec.top === "number") return spec.top;
+    if (typeof spec.resolveTop === "function") {
+      const resolved = spec.resolveTop();
+      if (typeof resolved === "number") return resolved;
+    }
+    return targetTopFor(spec.el, spec.align || "center");
+  }
+
+  // Recompute the desired position after the scroll settles: a live callback
+  // sees late layout shifts; a connected element is re-measured directly.
+  function resolveLanded(spec) {
+    if (typeof spec.resolveTop === "function") return spec.resolveTop();
+    if (spec.el?.isConnected) return targetTopFor(spec.el, spec.align || "center");
+    return null;
+  }
+
   async function scrollToTarget(token, spec) {
     const el = sc();
     if (!el || !valid(token)) return { cancelled: true };
-    const want = typeof spec.top === "number" ? spec.top : targetTopFor(spec.el, spec.align || "center");
+    const want = resolveWant(spec);
     const smooth = spec.behavior !== "auto" &&
       !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // Long jumps teleport most of the distance first, all under navigation
-    // protection, so no SSE frame can cut the animation in half.
-    if (smooth && Math.abs(want - el.scrollTop) > el.clientHeight * 2.2) {
-      writeTop(want - Math.sign(want - el.scrollTop) * el.clientHeight * 0.9);
+    if (!smooth || Math.abs(want - el.scrollTop) < 1) {
+      if (Math.abs(want - el.scrollTop) >= 0.5) writeTop(want);
+      if (!valid(token)) return { cancelled: true };
+    } else {
+      // Long jumps teleport most of the distance first, all under navigation
+      // protection, so no SSE frame can cut the animation in half.
+      if (Math.abs(want - el.scrollTop) > el.clientHeight * 2.2) {
+        writeTop(want - Math.sign(want - el.scrollTop) * el.clientHeight * 0.9);
+      }
+      shared.markProgrammaticScroll?.(200);
+      armProgrammatic();
+      el.scrollTo({ top: want, behavior: "smooth" });
+      await settleScroll(token);
+      if (!valid(token)) return { cancelled: true };
     }
-    shared.markProgrammaticScroll?.(200);
-    el.scrollTo({ top: want, behavior: smooth ? "smooth" : "auto" });
-    await settleScroll();
-    if (!valid(token)) return { cancelled: true };
     // Landing recheck: late images or SSE layout may have shifted the target.
-    if (spec.el?.isConnected) {
-      const landed = targetTopFor(spec.el, spec.align || "center");
-      if (Math.abs(el.scrollTop - landed) > 2) writeTop(landed);
-    }
+    const landed = resolveLanded(spec);
+    if (landed !== null && Math.abs(el.scrollTop - landed) > 2) writeTop(landed);
     return { cancelled: false, top: el.scrollTop };
   }
 
@@ -264,8 +324,18 @@ collieApp.register(function* (shared) {
       : el?.getBoundingClientRect().top;
     if (!el || typeof viewportY !== "number") { followBottom(); return false; }
     mode = "reading-anchored";
-    anchor = { id: landing.id, viewportY, pinnedByJump: true };
+    anchor = { id: landing.id, viewportY, pinnedByJump: landing.pinnedByJump !== false };
     reconcile();
+    return true;
+  }
+
+  // Close a navigation while restoring a captured reading snapshot (route
+  // re-entry): the snapshot carries viewport-relative offsets, so the restore
+  // is never marked as a jump pin.
+  function landSnapshot(token, snap) {
+    if (!valid(token) || !snap) return false;
+    nav = null;
+    restoreSnapshot(snap);
     return true;
   }
 
@@ -292,6 +362,13 @@ collieApp.register(function* (shared) {
         }
       }
       followBottom();
+      return;
+    }
+    // The renderer judged this frame as non-live (unread waterline, history
+    // window or explicit preserve): a bottom pin here would yank the reader
+    // on the next layout change, so settle into an anchored position instead.
+    if (mode === "following-bottom") {
+      settleFromCurrent();
       return;
     }
     if (mode === "reading-anchored") reconcile();
@@ -373,10 +450,14 @@ collieApp.register(function* (shared) {
     el.addEventListener("wheel", markUserIntent, { passive: true });
     el.addEventListener("touchstart", markUserIntent, { passive: true });
     el.addEventListener("touchmove", markUserIntent, { passive: true });
+    // Only a press directly on the scroller (scrollbar drag / empty track)
+    // marks intent: clicks on message buttons, links or cards must not latch
+    // userActive, since a plain click fires no scroll event to release it.
     el.addEventListener("pointerdown", (ev) => {
-      // Scrollbar drags and touches on the scroller itself.
-      if (ev.target === el || ev.pointerType === "mouse") markUserIntent();
+      if (ev.target === el) markUserIntent();
     }, { passive: true });
+    el.addEventListener("pointerup", scheduleIdle, { passive: true });
+    el.addEventListener("pointercancel", scheduleIdle, { passive: true });
     el.addEventListener("keydown", (ev) => {
       if (ev.target === el && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(ev.key)) {
         markUserIntent();
@@ -384,9 +465,13 @@ collieApp.register(function* (shared) {
     });
     el.addEventListener("scroll", () => {
       if (userActive && !nav) scheduleIdle();
+      // Smooth navigation scrolls are programmatic too; instant writes arm
+      // the flag directly in writeTop.
+      const programmatic = programmaticPending > 0 || !!nav;
       for (const fn of frameListeners) {
-        try { fn(); } catch (err) { console.warn("main chat scroll listener:", err); }
+        try { fn(programmatic); } catch (err) { console.warn("main chat scroll listener:", err); }
       }
+      programmaticPending = 0;
     }, { passive: true });
     if (typeof ResizeObserver === "function") {
       ro = new ResizeObserver(scheduleReconcile);
@@ -419,6 +504,7 @@ collieApp.register(function* (shared) {
     valid,
     scrollToTarget,
     land,
+    landSnapshot,
     handleRender,
     followBottom,
     settle: settleFromCurrent,

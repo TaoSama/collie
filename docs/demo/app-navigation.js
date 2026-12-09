@@ -323,6 +323,8 @@ collieApp.register(function* (shared) {
       shared.readPlacement++;
       shared.readOpenPending = false;
       shared.pendingOpen = false;
+      // A jump in flight must not keep firing or settle against a hidden view.
+      if (typeof shared.mainChatScroll !== "undefined") shared.mainChatScroll?.cancelNavigation?.();
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.onLeaveCollie?.();
       (0, shared.hideSearchPanel)();
       (0, shared.closeRun)();
@@ -368,6 +370,11 @@ collieApp.register(function* (shared) {
       shared.superJumpBack = null;
       if (id) {
         shared.readOpenPending = false;
+        // Open the navigation before the forced render so the frame cannot
+        // flash the live tail; jumpToEntry replaces this token with its own.
+        if (typeof shared.mainChatScroll !== "undefined") {
+          shared.mainChatScroll?.beginNavigation?.("route-entry", id);
+        }
         (0, shared.renderSuper)({ force: true });
       } else if (shared.superRead.read) (0, shared.openSuperRead)(saved);
       else {

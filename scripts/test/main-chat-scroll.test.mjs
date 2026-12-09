@@ -43,11 +43,21 @@ function loadController() {
     querySelectorAll: () => [...msgs.values()],
   };
   const roObservations = [];
+  const roInstances = [];
+  // Browser-shaped rAF: an id is handed back before the callback ever runs.
+  // Tests flush queued frames explicitly via flushRAF().
+  const rafQueue = [];
+  let rafSeq = 0;
+  const flushRAF = () => {
+    const queued = rafQueue.splice(0);
+    for (const fn of queued) fn();
+  };
   const shared = {
     view: "collie",
     AT_BOTTOM_PX: 36,
     readingHistory: false,
     superRead: { unread: 0 },
+    chatSelectionActive: () => false,
     markProgrammaticScroll() {},
     $: (sel) => (sel === "#super-thread" ? thread : null),
     $$: () => [],
@@ -57,13 +67,16 @@ function loadController() {
     document: { documentElement: {} },
     window: { visualViewport: { addEventListener() {} } },
     addEventListener() {},
-    requestAnimationFrame: (fn) => { fn(); return 1; },
-    cancelAnimationFrame() {},
+    requestAnimationFrame: (fn) => { rafQueue.push(fn); return ++rafSeq; },
+    cancelAnimationFrame: (id) => {
+      const i = rafQueue.findIndex((fn) => fn._rafId === id);
+      if (i >= 0) rafQueue.splice(i, 1);
+    },
     setTimeout: (fn) => { fn(); return 1; },
     clearTimeout() {},
     performance: { now: () => 0 },
     ResizeObserver: class {
-      constructor(fn) { this.cb = fn; }
+      constructor(fn) { this.cb = fn; roInstances.push(this); }
       observe(el) { roObservations.push(el); }
       unobserve() {} disconnect() {}
       trigger() { this.cb(); }
@@ -76,7 +89,7 @@ function loadController() {
   const collieApp = { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } };
   ctx.collieApp = collieApp;
   vm.runInContext(source, ctx);
-  return { ctrl: exportsObj.mainChatScroll, sc, thread, msgs, shared, roObservations, makeMsg };
+  return { ctrl: exportsObj.mainChatScroll, sc, thread, msgs, shared, roObservations, roInstances, flushRAF, makeMsg };
 }
 
 test("fresh controller follows bottom and re-pins on render", () => {
@@ -169,4 +182,100 @@ test("frame listeners receive scroll events and can be unsubscribed", () => {
   off();
   sc.dispatch("scroll");
   assert.equal(hits, 1);
+});
+
+test("reconcile never fights an active user or an active text selection", () => {
+  const { ctrl, sc, roInstances, flushRAF } = loadController();
+  ctrl.start();
+  sc.scrollTop = 120;
+  // Wheel marks user intent; no scroll event follows, so the idle sweep has
+  // not released it yet.
+  sc.dispatch("wheel");
+  assert.equal(ctrl.userInteracting, true);
+  roInstances[0].trigger();
+  flushRAF();
+  assert.equal(sc.scrollTop, 120, "RO while userActive does not write");
+});
+
+test("text selection blocks reconcile even when the user is not scrolling", () => {
+  const loaded = loadController();
+  const { ctrl, sc, roInstances, flushRAF, shared } = loaded;
+  ctrl.start();
+  sc.scrollTop = 300;
+  shared.chatSelectionActive = () => true;
+  roInstances[0].trigger();
+  flushRAF();
+  assert.equal(sc.scrollTop, 300, "selection-active blocks the bottom pin");
+});
+
+test("a mouse press on an inner button never latches userActive; only the scroller itself does", () => {
+  const { ctrl, sc } = loadController();
+  ctrl.start();
+  sc.dispatch("pointerdown", { target: { id: "inner-button" }, pointerType: "mouse" });
+  assert.equal(ctrl.userInteracting, false, "inner clicks do not mark intent");
+  sc.dispatch("pointerdown", { target: sc, pointerType: "mouse" });
+  assert.equal(ctrl.userInteracting, true, "scrollbar/track press marks intent");
+  sc.dispatch("pointerup");
+  assert.equal(ctrl.userInteracting, false, "pointerup releases the idle latch");
+});
+
+test("following-bottom drops the pin instead of yanking a reader with unread or history", () => {
+  const { ctrl, sc, roInstances, flushRAF, shared } = loadController();
+  ctrl.start();
+  sc.scrollTop = 150;
+  shared.superRead.unread = 4;
+  roInstances[0].trigger();
+  flushRAF();
+  assert.equal(sc.scrollTop, 150, "unread reader is not dragged to the bottom");
+  assert.equal(ctrl.mode, "reading-anchored");
+
+  shared.superRead.unread = 0;
+  shared.readingHistory = true;
+  ctrl.followBottom();
+  flushRAF();
+  sc.scrollTop = 260;
+  roInstances[0].trigger();
+  flushRAF();
+  assert.equal(sc.scrollTop, 260, "history reader is not dragged to the bottom");
+  assert.equal(ctrl.mode, "reading-anchored");
+});
+
+test("a non-live render exits following-bottom into an anchored mode", () => {
+  const { ctrl } = loadController();
+  assert.equal(ctrl.mode, "following-bottom");
+  ctrl.handleRender({ followBottom: false });
+  assert.equal(ctrl.mode, "reading-anchored");
+});
+
+test("frame listeners learn whether a scroll event was programmatic", () => {
+  const { ctrl, sc, flushRAF } = loadController();
+  ctrl.start();
+  const seen = [];
+  ctrl.addFrameListener((programmatic) => seen.push(programmatic));
+  ctrl.followBottom(); // arms the programmatic flag while writing
+  sc.dispatch("scroll");
+  assert.equal(seen.at(-1), true, "controller write is reported programmatic");
+  flushRAF(); // sweep releases the stale marker
+  sc.dispatch("scroll");
+  assert.equal(seen.at(-1), false, "a bare scroll is a real user scroll");
+});
+
+test("instant scrollToTarget skips the settle wait and still lands on the wanted top", async () => {
+  const { ctrl, sc } = loadController();
+  const token = ctrl.beginNavigation("entry", "e1");
+  const res = await ctrl.scrollToTarget(token, { top: 320, behavior: "auto" });
+  assert.equal(res.cancelled, false);
+  assert.equal(res.top, 320);
+  assert.equal(sc.scrollTop, 320);
+  assert.equal(ctrl.valid(token), true);
+});
+
+test("landSnapshot closes the navigation and restores a captured snapshot", () => {
+  const { ctrl, sc } = loadController();
+  const token = ctrl.beginNavigation("open-read");
+  assert.equal(ctrl.navigating, true);
+  ctrl.landSnapshot(token, { atBottom: true, anchorId: "", anchorOffset: 0 });
+  assert.equal(ctrl.navigating, false);
+  assert.equal(ctrl.mode, "following-bottom");
+  assert.equal(sc.scrollTop, sc.maxTop());
 });

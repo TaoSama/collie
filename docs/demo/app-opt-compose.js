@@ -309,9 +309,16 @@ collieApp.register(function* (shared) {
     if (rerender) (0, shared.renderSuper)?.({ force: true, preserve: true });
 
     if (lockScroll) {
-      const neededPad = prevTop - Math.max(0, (sc.scrollHeight - collapsePadPx) - sc.clientHeight);
-      setCollapsePad(neededPad > 0 ? neededPad : 0);
+      // The forced render above may already have moved scrollTop (composer
+      // collapse, search-bar restore). The pad must make the pre-render
+      // position reachable again, and the snapshot restore cancels the
+      // in-between movement instead of anchoring against the new top.
+      const dScTop = sc.scrollTop - prevTop;
+      const naturalMax = Math.max(0, (sc.scrollHeight - collapsePadPx) - sc.clientHeight);
+      const neededPad = Math.max(0, prevTop - naturalMax);
+      setCollapsePad(neededPad);
       if (prevSnap) shared.mainChatScroll?.restoreSnapshot(prevSnap);
+      else if (dScTop) shared.mainChatScroll?.adjustBy?.(-dScTop);
       const cs = typeof getComputedStyle === "function" ? getComputedStyle(sc) : null;
       const vPad = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 0;
       sc._pinH = Math.max(0, sc.clientHeight - vPad);
