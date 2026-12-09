@@ -188,7 +188,8 @@ collieApp.register(function* (shared) {
     const isCurrent = () => seq === imageSeq && active === view && !signal.aborted;
     const slides = (images) => images.map((image) => ({ path: join(view.location, image.name), machine: view.machine, name: image.name }));
     try {
-      const complete = view.galleryLoad?.images;
+      const galleryLoad = view.galleryLoad;
+      const complete = galleryLoad?.signal === signal ? galleryLoad.images : undefined;
       const loaded = complete ?? view.items.filter(isDirectoryImage);
       const index = loaded.findIndex((image) => image.name === name);
       if (index < 0) {

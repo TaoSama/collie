@@ -62,8 +62,9 @@ function directory(fetchDirectory) {
   } };
   vm.runInNewContext(source, { AbortController, document, collieApp, Map: TrackedMap });
   return {
-    open: async () => {
-      shared.openFileDirectory("/shots", "node", "/shots", false);
+    open: async (fromHistory = false) => {
+      if (fromHistory) shared.fileHistory.set(1, 0);
+      shared.openFileDirectory("/shots", "node", "/shots", fromHistory);
       await new Promise(setImmediate);
     },
     click: (name) => {
@@ -139,6 +140,25 @@ test("directory gallery ignores a page that finishes after leaving the directory
   assert.deepEqual(dir.galleries, [{ items: [slide("one.png")], index: 0 }]);
   assert.deepEqual(dir.updates, []);
   assert.deepEqual(dir.toasts, []);
+});
+
+test("reopening a directory does not reuse an aborted partial gallery", async () => {
+  const cursors = [], finish = [];
+  const dir = directory(async (_path, _machine, cursor) => {
+    cursors.push(cursor);
+    return cursor ? new Promise((resolve) => finish.push(resolve)) : page([file("one.png")], "next");
+  });
+  await dir.open();
+  const first = dir.click("one.png");
+  dir.close();
+  finish[0](page([file("two.png")]));
+  await first;
+  await dir.open(true);
+  const second = dir.click("one.png");
+  assert.deepEqual(cursors, ["", "next"]);
+  assert.equal(finish.length, 1);
+  await second;
+  assert.deepEqual(dir.updates, [[slide("one.png"), slide("two.png")]]);
 });
 
 test("rapid clicks on the same image share a single in-flight directory page request", async () => {
