@@ -346,7 +346,7 @@ collieApp.register(function* (shared) {
       ${head}
       <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>${(globalThis.CollieI18n?.t("bot.agentEnable") ?? "为此机器人配置专属 Agent")}</label>
       ${(0, shared.workerAgentFields)(data, { showMachine: true, machineTitle: (globalThis.CollieI18n?.t("bot.agentMachineTitle") ?? "Agent 在哪台电脑上运行") })}
-      <p class="ext-desc">${(globalThis.CollieI18n?.t("bot.agentDirNote") ?? "目录和 Alias 用于本人私聊。群聊用独立目录和受限模式启动。")}</p>
+      <p class="ext-desc">${(globalThis.CollieI18n?.t("bot.agentDirNote") ?? "目录用于本人私聊。群聊在独立沙箱目录以受限模式启动，Alias 仅保留安全的网关与模型配置，不会携带绕过权限的开关。")}</p>
       <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>${(globalThis.CollieI18n?.t("bot.agentLimitCwd") ?? "提示 Agent 只访问工作目录")}
         <small>${(globalThis.CollieI18n?.t("bot.agentLimitCwdHint") ?? "这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。")}</small></span></label>
       <label>${(globalThis.CollieI18n?.t("bot.agentExtraInstr") ?? "附加指令")}<textarea name="instructions" rows="2" maxlength="2000">${(0, shared.esc)(data.instructions || "")}</textarea></label>

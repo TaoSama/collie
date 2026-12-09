@@ -259,7 +259,7 @@
     "bot.agentLoading": ["正在读取配置…", "Loading configuration…"],
     "bot.agentEnable": ["为此机器人配置专属 Agent", "Enable dedicated agent for this bot"],
     "bot.agentMachineTitle": ["Agent 在哪台电脑上运行", "Computer running this agent"],
-    "bot.agentDirNote": ["目录和 Alias 用于本人私聊。群聊用独立目录和受限模式启动。", "Directory and alias apply to your DMs. Group chats use an isolated directory and restricted mode."],
+    "bot.agentDirNote": ["目录用于本人私聊。群聊在独立沙箱目录以受限模式启动，Alias 仅保留安全的网关与模型配置，不会携带绕过权限的开关。", "The directory applies to your DMs. Group chats start in an isolated sandbox under restricted mode; the alias only keeps the safe gateway and model settings, without permission bypass switches."],
     "bot.agentLimitCwd": ["提示 Agent 只访问工作目录", "Prompt agent to stay within working directory"],
     "bot.agentLimitCwdHint": ["这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。", "Advisory prompt only; actual file permissions depend on the runtime environment."],
     "bot.agentExtraInstr": ["附加指令", "Additional instructions"],

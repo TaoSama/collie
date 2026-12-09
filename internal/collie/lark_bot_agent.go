@@ -74,7 +74,10 @@ func (route larkBotRoute) launchKey(group bool) string {
 	}
 	p := route.profile.WorkerAgentSettings
 	if group {
-		p.WorkerCwd, p.WorkerAlias = "", ""
+		// Group workers always run in the restricted sandbox, but the
+		// configured alias survives: its gateway and model are extracted
+		// through the safe restricted launch path instead of being dropped.
+		p.WorkerCwd = ""
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {
