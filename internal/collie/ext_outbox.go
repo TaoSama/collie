@@ -347,7 +347,19 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	// our own send from Collie, so nothing else would move the preview on.
 	h.store.noteLatest(convID, o.At, inboxPreview(text, aiSender, false))
 	if len(feedbackItems) > 0 || len(malformedFeedback) > 0 {
-		h.deliverDuomuFeedback(conv, trig, feedbackItems, malformedFeedback)
+		// Feedback is a side effect of a group reply and must obey the same
+		// authorization: when Anyone was revoked after the request arrived,
+		// the queued reply is refused at send time, and its feedback must not
+		// reach chat:main either. The send path rechecks the same condition.
+		var binding extproto.ChannelBinding
+		if b := h.larkBindingForThread(thread); b != nil {
+			binding = *b
+		}
+		if h.currentLarkReply(o, binding) {
+			h.deliverDuomuFeedback(conv, trig, feedbackItems, malformedFeedback)
+		} else {
+			log.Printf("lark-bot: drop feedback for %s after access was revoked", o.Ref)
+		}
 	}
 	if r := h.run(conv.Ext); r != nil {
 		go h.trySend(r, o)

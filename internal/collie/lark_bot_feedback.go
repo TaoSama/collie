@@ -38,31 +38,59 @@ type duomuFeedback struct {
 
 // extractDuomuFeedback removes every feedback block from text and parses the
 // payloads. Malformed blocks are still removed (markers must never leak) and
-// their raw content is returned for an untrusted-material notice.
+// their raw content is returned for an untrusted-material notice. Unclosed
+// START markers and orphan END markers are stripped as well: a truncated
+// reply must never expose the internal protocol.
 func extractDuomuFeedback(text string) (clean string, parsed []duomuFeedback, malformed []string) {
 	matches := duomuFeedbackBlockRe.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
-		return text, nil, nil
-	}
-	var b strings.Builder
-	last := 0
-	for _, m := range matches {
-		b.WriteString(text[last:m[0]])
-		last = m[1]
-		payload := strings.TrimSpace(text[m[2]:m[3]])
-		var item duomuFeedback
-		if err := json.Unmarshal([]byte(payload), &item); err != nil {
-			malformed = append(malformed, clip(larkPromptData(payload), duomuFeedbackRawCap))
-			continue
+		clean = text
+	} else {
+		var b strings.Builder
+		last := 0
+		for _, m := range matches {
+			b.WriteString(text[last:m[0]])
+			last = m[1]
+			payload := strings.TrimSpace(text[m[2]:m[3]])
+			var item duomuFeedback
+			if err := json.Unmarshal([]byte(payload), &item); err != nil {
+				malformed = append(malformed, clip(larkPromptData(payload), duomuFeedbackRawCap))
+				continue
+			}
+			item.sanitize()
+			if item.empty() {
+				continue
+			}
+			parsed = append(parsed, item)
 		}
-		item.sanitize()
-		if item.empty() {
-			continue
-		}
-		parsed = append(parsed, item)
+		b.WriteString(text[last:])
+		clean = b.String()
 	}
-	b.WriteString(text[last:])
-	clean = strings.TrimSpace(b.String())
+	// Paired blocks are gone; every marker left is a truncated or orphaned
+	// fragment and must be stripped rather than sent to the chat.
+	if strings.Contains(clean, duomuFeedbackMarkerEnd) {
+		clean = strings.ReplaceAll(clean, duomuFeedbackMarkerEnd, "")
+	}
+	for {
+		idx := strings.Index(clean, duomuFeedbackMarkerStart)
+		if idx < 0 {
+			break
+		}
+		after := idx + len(duomuFeedbackMarkerStart)
+		next := strings.Index(clean[after:], duomuFeedbackMarkerStart)
+		var fragment string
+		if next < 0 {
+			fragment = clean[after:]
+			clean = clean[:idx]
+		} else {
+			fragment = clean[after : after+next]
+			clean = clean[:idx] + clean[after+next:]
+		}
+		if raw := strings.TrimSpace(fragment); raw != "" {
+			malformed = append(malformed, clip(larkPromptData(raw), duomuFeedbackRawCap))
+		}
+	}
+	clean = strings.TrimSpace(clean)
 	for strings.Contains(clean, "\n\n\n") {
 		clean = strings.ReplaceAll(clean, "\n\n\n", "\n\n")
 	}
