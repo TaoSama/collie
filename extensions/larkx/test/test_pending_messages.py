@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
 
 from main import Extension
-from peer import Error
+from peer import Error, Peer
 import pending_messages
 
 
@@ -23,6 +23,19 @@ def read_pending(data):
     with closing(sqlite3.connect(Path(data) / "pending.sqlite3")) as db:
         rows = db.execute("SELECT id, at, message FROM pending ORDER BY position")
         return {mid: {"at": at, "message": json.loads(message)} for mid, at, message in rows}
+
+
+class BrokenPipeWriter:
+    """A stdout buffer whose write fails like a pipe whose host end is gone."""
+
+    def __init__(self, exc=None):
+        self.exc = exc or BrokenPipeError(32, "Broken pipe")
+
+    def write(self, data):
+        raise self.exc
+
+    def flush(self):
+        raise self.exc
 
 
 class PendingQueue(unittest.TestCase):
@@ -83,6 +96,59 @@ class PendingQueue(unittest.TestCase):
             self.assertFalse(ext._received({"id": "new"}))
         self.assertEqual(list(read_pending(self.data)), ["old"])
         self.assertEqual(list(ext.pending), ["old"])
+
+    def test_flush_keeps_disk_record_when_receive_reports_closed(self):
+        ext = self.extension()
+        self.assertTrue(ext._queue_pending({"id": "queued", "text": "keep me"}))
+
+        def host_gone(method, params):
+            raise Error("closed", "the host went away")
+
+        ext.peer.call = host_gone
+        with self.assertLogs("larkx", level="WARNING") as logs:
+            self.assertFalse(ext._flush_pending())
+        self.assertTrue(any("retrying message queued" in line for line in logs.output), logs.output)
+        self.assertEqual(read_pending(self.data)["queued"]["message"]["text"], "keep me")
+        self.assertIn("queued", ext.pending)
+        self.assertEqual(self.delivered, [])
+
+    def test_received_persists_new_message_when_receive_reports_closed(self):
+        # New pushes arriving while the host pipe is gone must be queued to
+        # disk instead of being handed over-and-dropped.
+        ext = self.extension()
+
+        def host_gone(method, params):
+            raise Error("closed", "the host went away")
+
+        ext.peer.call = host_gone
+        with self.assertLogs("larkx", level="WARNING") as logs:
+            self.assertTrue(ext._received({"id": "fresh", "text": "new push"}))
+        self.assertTrue(any("queued for retry" in line for line in logs.output), logs.output)
+        self.assertEqual(read_pending(self.data)["fresh"]["message"]["text"], "new push")
+        self.assertIn("fresh", ext.pending)
+
+    def test_broken_pipe_write_during_received_is_persisted(self):
+        # Raw BrokenPipeError from the stdout write must be mapped to
+        # Error("closed") by Peer.call and then persisted by _received.
+        ext = self.extension()
+        ext.peer = Peer(handle=lambda method, params: {}, wr=BrokenPipeWriter())
+        self.addCleanup(ext.peer._pool.shutdown, False)
+        with self.assertLogs("larkx", level="WARNING"):
+            self.assertTrue(ext._received({"id": "pipe-new", "text": "via broken pipe"}))
+        self.assertEqual(read_pending(self.data)["pipe-new"]["message"]["text"], "via broken pipe")
+        self.assertIn("pipe-new", ext.pending)
+
+    def test_broken_pipe_write_during_flush_keeps_persisted_record(self):
+        # The same raw OSError on the flush path must stop the flush without
+        # deleting the already-durable row.
+        ext = self.extension()
+        self.assertTrue(ext._queue_pending({"id": "pipe-queued", "text": "durable"}))
+        ext.peer = Peer(handle=lambda method, params: {}, wr=BrokenPipeWriter())
+        self.addCleanup(ext.peer._pool.shutdown, False)
+        with self.assertLogs("larkx", level="WARNING"):
+            self.assertFalse(ext._flush_pending())
+        self.assertEqual(read_pending(self.data)["pipe-queued"]["message"]["text"], "durable")
+        self.assertIn("pipe-queued", ext.pending)
 
     def test_legacy_migration_is_durable_and_not_replayed_after_cleanup_failure(self):
         now = 100 + pending_messages.PENDING_KEEP

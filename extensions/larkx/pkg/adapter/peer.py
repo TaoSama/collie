@@ -53,6 +53,11 @@ class Peer:
             return fut.result(timeout=wait)
         except FutureTimeout:
             raise Error("timeout", "the host did not answer %s" % method)
+        except OSError as e:
+            # A broken/closed pipe while writing (host restart or self-update)
+            # must look like the "closed" error serve() injects, so receive
+            # paths persist the message instead of letting a raw OSError escape.
+            raise Error("closed", "the host went away") from e
         finally:
             with self._wmu:
                 self._waiting.pop(fid, None)

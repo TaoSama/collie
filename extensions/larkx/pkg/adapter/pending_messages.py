@@ -12,7 +12,11 @@ log = logging.getLogger("larkx")
 PENDING_KEEP = 86400
 PENDING_MOST = 500
 PENDING_WAITS = (2, 5, 10, 30)  # seconds between flush retries while the hub is away
-RETRYABLE_RECEIVE = ("hub_unavailable", "timeout")
+# "closed" is the host tearing down the extension pipe (node restart or
+# self-update): the call did not reach the hub, so the message stays on disk
+# and is replayed by the next extension process; channel.receive is idempotent
+# by Feishu message id on the hub side.
+RETRYABLE_RECEIVE = ("hub_unavailable", "timeout", "closed")
 
 
 class PendingMessages:
