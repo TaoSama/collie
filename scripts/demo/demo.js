@@ -1327,7 +1327,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         v.setting.config = { conversation_name: name };
         for (const c of inboxConvs) if (c.ext === "wechat") c.name = name;
       }
-      if (v?.manifest.id === "larkx" && body.config) Object.assign(v.setting.config, body.config);
+      if (v?.manifest.id === "larkx" && body.config) {
+        Object.assign(v.setting.config, body.config);
+        pushAll(); // mirror the real hub's SSE push so the pending bar refreshes immediately
+      }
       if (v?.manifest.id === "github" && body.config) {
         Object.assign(gh.settings, body.config);
         v.setting.config = { ...v.setting.config, ...body.config };

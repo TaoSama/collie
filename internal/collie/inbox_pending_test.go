@@ -305,3 +305,128 @@ func newTestLarkManifest(t *testing.T) *ExtManifest {
 	t.Fatal("larkx manifest missing from catalog")
 	return nil
 }
+
+// pendingSigHarness wires one fresh server plus a subscriber for one subtest.
+func pendingSigHarness(t *testing.T) (*Super, func(), func(string), func()) {
+	t.Helper()
+	sp, _, _ := setupClearPendingServer(t)
+	sub, unsub := sp.subscribe()
+	drain := func() {
+		for {
+			select {
+			case <-sub:
+			default:
+				return
+			}
+		}
+	}
+	expect := func(label string) {
+		t.Helper()
+		select {
+		case <-sub:
+		case <-time.After(200 * time.Millisecond):
+			t.Fatalf("%s: expected super subscriber notification", label)
+		}
+	}
+	return sp, drain, expect, func() { unsub() }
+}
+
+// TestPendingSignatureStaysInSyncAfterFileIncoming guards the r1 P1: a
+// fileIncoming push must update the dedup signature, otherwise the next
+// appRead/clear/switch transition is silently dropped as a duplicate frame.
+func TestPendingSignatureStaysInSyncAfterFileIncoming(t *testing.T) {
+	// Case A: after a normal clear primes the empty signature, a later
+	// fileIncoming/appRead cycle must not be deduplicated against that signature.
+	t.Run("appRead after fileIncoming is not deduplicated away", func(t *testing.T) {
+		sp, drain, expect, unsub := pendingSigHarness(t)
+		defer unsub()
+		now := time.Now().UTC().Truncate(time.Second)
+		setLarkPendingSwitches(t, sp, true, false)
+		drain() // the switch flip itself pushes one frame
+		man := &ExtManifest{ID: "larkx", Name: "飞书"}
+		fileDM := func(id string, at time.Time, muted *bool) {
+			t.Helper()
+			if _, trig, err := sp.s.ext.fileIncoming(man, incomingMsg{
+				Chat: "c-a", ChatKind: "dm", ChatName: "同事",
+				Sender: "u1", SenderName: "同事", ID: id,
+				Text: "核对一下", At: at, Live: true, Muted: muted,
+			}); err != nil {
+				t.Fatalf("fileIncoming: %v", err)
+			} else if trig != nil {
+				t.Fatalf("closed dm must not produce a trigger, got %+v", trig)
+			}
+		}
+		// Prime round: a full admit/clear cycle writes the empty "null" signature.
+		fileDM("msg-a-1", now, nil)
+		expect("prime fileIncoming admits dm")
+		drain()
+		sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{"c-a": {Unread: 0}})
+		expect("prime appRead(0) pushes and caches the empty signature")
+		if pend := sp.s.inboxPending(); pend != nil {
+			t.Fatalf("prime clear: inboxPending = %+v, want nil", pend)
+		}
+		// Failing round: another incoming then read must push again, not match the cached empty signature.
+		drain()
+		fileDM("msg-a-2", now.Add(time.Second), nil)
+		expect("second fileIncoming re-admits dm")
+		drain()
+		sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{"c-a": {Unread: 0}})
+		expect("second appRead(0) must not be deduplicated against the cached empty signature")
+		if pend := sp.s.inboxPending(); pend != nil {
+			t.Fatalf("after second appRead(0) inboxPending = %+v, want nil", pend)
+		}
+	})
+
+	// Case B: empty store -> enable -> incoming -> disable must always emit the clearing frame.
+	t.Run("switching opt-in off after fileIncoming force-pushes clear", func(t *testing.T) {
+		sp, drain, expect, unsub := pendingSigHarness(t)
+		defer unsub()
+		now := time.Now().UTC().Truncate(time.Second)
+		setLarkPendingSwitches(t, sp, true, false)
+		drain()
+		man := &ExtManifest{ID: "larkx", Name: "飞书"}
+		if _, _, err := sp.s.ext.fileIncoming(man, incomingMsg{
+			Chat: "c-b", ChatKind: "dm", ChatName: "同事",
+			Sender: "u1", SenderName: "同事", ID: "msg-b-1",
+			Text: "核对一下", At: now, Live: true,
+		}); err != nil {
+			t.Fatalf("fileIncoming: %v", err)
+		}
+		expect("fileIncoming admits dm")
+		drain()
+		setLarkPendingSwitches(t, sp, false, false)
+		expect("switching opt-in off force-pushes the clearing frame")
+		if pend := sp.s.inboxPending(); len(pend) != 0 {
+			t.Fatalf("switch off: inboxPending = %+v, want empty", pend)
+		}
+	})
+
+	// Case C: a candidate dm turning muted via fileIncoming must push to leave the bar.
+	t.Run("candidate turning muted pushes to leave pending", func(t *testing.T) {
+		sp, drain, expect, unsub := pendingSigHarness(t)
+		defer unsub()
+		now := time.Now().UTC().Truncate(time.Second)
+		setLarkPendingSwitches(t, sp, true, false)
+		drain()
+		man := &ExtManifest{ID: "larkx", Name: "飞书"}
+		in := func(id string, at time.Time, muted *bool) {
+			if _, trig, err := sp.s.ext.fileIncoming(man, incomingMsg{
+				Chat: "c-c", ChatKind: "dm", ChatName: "同事",
+				Sender: "u1", SenderName: "同事", ID: id,
+				Text: "核对一下", At: at, Live: true, Muted: muted,
+			}); err != nil {
+				t.Fatalf("fileIncoming: %v", err)
+			} else if trig != nil {
+				t.Fatalf("closed dm must not produce a trigger, got %+v", trig)
+			}
+		}
+		in("msg-c-1", now, nil)
+		expect("fileIncoming admits dm")
+		drain()
+		in("msg-c-2", now.Add(time.Second), boolPtr(true))
+		expect("muted transition pushes to remove the conversation from pending")
+		if pend := sp.s.inboxPending(); len(pend) != 0 {
+			t.Fatalf("muted dm must leave inboxPending, got %+v", pend)
+		}
+	})
+}

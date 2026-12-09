@@ -18,9 +18,24 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		watchWake, watchNotify bool
 		watchHook              IngressSemanticHook
 		watchSem               []watchSemanticDispatch
+		// pendingMaybe / withTrigger route the Feishu pending SSE update through
+		// the signature-aware notifyPending path after the locks release, so a
+		// fileIncoming change can never leave lastPendingSig stale.
+		pendingMaybe bool
+		withTrigger  bool
 	)
 	defer func() {
 		sp.dispatchIngressPostUnlock(watchWake, watchNotify, watchHook, watchSem)
+		if !pendingMaybe {
+			return
+		}
+		if withTrigger {
+			// sp.changed() already pushed this frame; invalidate the cached
+			// signature so the next pending transition is not deduplicated away.
+			h.lastPendingSig.Store("")
+		} else {
+			h.notifyPendingChanged()
+		}
 	}()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -198,11 +213,13 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	committed = true
 	store.convs[id] = &c
+	// differs alone decides the SSE update: a candidate turning muted/folded
+	// (candidate now false) still needs a frame to leave the pending bar.
+	pendingMaybe = larkPendingMaybeDiffers(prevSnapshot, &c)
 	if t != nil {
 		sp.st.Triggers = append(sp.st.Triggers, t)
 		sp.changed()
-	} else if larkPendingMaybeDiffers(prevSnapshot, &c) && h.larkPendingCandidate(c) {
-		sp.notifySubscribersLocked()
+		withTrigger = true
 	}
 	watchWake, watchNotify, watchHook, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
 	return c, t, nil
