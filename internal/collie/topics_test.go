@@ -135,6 +135,30 @@ func TestTopicsPromptsAlwaysIncludeTopicsAndGoals(t *testing.T) {
 	}
 }
 
+func TestSuperTopicReadsMemoryWithoutFlushing(t *testing.T) {
+	sp := topicsTestSuper(t)
+	sp.mu.Lock()
+	entry := sp.addEntryLocked("collie", mainThread, "尚未落库", "", "")
+	entry.Topic = "pending"
+	entryID := entry.ID
+	sp.mu.Unlock()
+
+	res := topicsAPI(t, sp)("GET", "/api/super/topic?name=pending", nil)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "尚未落库") {
+		t.Fatalf("memory overlay missing from topic response: %d %s", res.Code, res.Body)
+	}
+	var persisted int
+	if err := sp.db.QueryRow(`SELECT COUNT(*) FROM entries WHERE id = ?`, entryID).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	dirty := sp.dirty
+	sp.mu.Unlock()
+	if persisted != 0 || !dirty {
+		t.Fatalf("read flushed dirty state: persisted=%d dirty=%v", persisted, dirty)
+	}
+}
+
 func topicsAPI(t *testing.T, sp *Super) func(method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	sp.s.token = "test-tok"
