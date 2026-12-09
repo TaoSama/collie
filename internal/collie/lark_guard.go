@@ -31,8 +31,14 @@ func (c *InboxConv) setLarkAccess(previous InboxConv, allow *bool) error {
 		if allow != nil && *allow {
 			return errLarkAccess
 		}
-		c.Anyone, c.AllowDangerous = false, false
-		if c.On != previous.On || c.Handler != previous.Handler {
+		// Group conversations may let any member wake the bot, but only in
+		// restricted mode. Direct chats stay bound to the owner and dangerous
+		// operations are never available.
+		if c.Kind != chatGroup {
+			c.Anyone = false
+		}
+		c.AllowDangerous = false
+		if c.On != previous.On || c.Handler != previous.Handler || c.Anyone != previous.Anyone {
 			c.LarkPublicEpoch++
 			c.BotOpenedAt = time.Now()
 		}
