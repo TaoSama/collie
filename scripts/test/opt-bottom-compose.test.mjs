@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const optComposeSrc = readFileSync(new URL("../../web/app-opt-compose.js", import.meta.url), "utf8");
 const searchSrc = readFileSync(new URL("../../web/app-main-chat-search.js", import.meta.url), "utf8");
@@ -179,6 +180,8 @@ function createHarness(opts = {}) {
   const activeIds = new Set(["e1", "e2"]);
 
   const shared = {
+
+    ...withMainChatStubs(),
     $: (sel) => bySel[sel] || null,
     optWrite: null,
     pendingOpen: false,
@@ -368,8 +371,12 @@ test("r3 P1 search mutual exclusion: linking suspends and restores search, and o
   assert.equal(h.isSearchOpen(), true);
   assert.equal(h.getSearchQuery(), "rollback-v1");
   assert.deepEqual(h.searchEvents, [["suspend", "rollback-v1"], ["restore", "rollback-v1"]]);
-  // Scroller moved down by +44px when search bar returned -> targetTop = 400 + 44 = 444 (0px message jump).
-  assert.equal(h.scroller.scrollTop, 444);
+  // The dTop compensation when the search bar returns is now the controller's
+  // job (viewport-absolute anchor, pixel-asserted in the browser regression
+  // suite); the VM layer verifies the lock-and-restore flow is delegated to it.
+  const scrollCalls = h.shared.mainChatScroll.calls.map((c) => c[0]);
+  assert.ok(scrollCalls.includes("captureSnapshot"),
+    "unlink captures an anchored snapshot through the controller");
 
   // Direction 2: Linked -> search opened (real app-main-chat-search.js check).
   assert.match(searchSrc, /if \(typeof shared\.optCompose !== "undefined" && shared\.optCompose\?\.isLinked\?\.\("main"\)\)\s*\{\s*shared\.optCompose\.unlink\("search",\s*\{\s*restoreSearch:\s*false\s*\}\);/);

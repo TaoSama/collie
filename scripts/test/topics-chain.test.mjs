@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -78,6 +79,7 @@ test("sendSuper preserves topic from draft.reply.topic even for historical entri
   const e1 = { id: "e1", role: "collie", text: "选哪项？", topic: "开关方案" };
   const e2 = { id: "e2", role: "user", text: "选A", re: { entry: "e1" } };
   const shared = {
+    ...withMainChatStubs(),
     $: () => ({ addEventListener() {}, querySelector() { return null; } }),
     $$: () => [],
     sup,
@@ -220,6 +222,7 @@ test("topic reader quote button persists topic across close, dismisses on narrow
   const talkCalls = [];
   const mods = [];
   const shared = {
+    ...withMainChatStubs(),
     $: (s, el) => (el ? el.querySelector(s) : s.includes(" ") ? ids[s.split(" ")[0]]?.querySelector(s.split(" ")[1]) : ids[s]) || null,
     $$: (s, el) => {
       const sc = el || body;
@@ -270,12 +273,15 @@ test("topic reader quote button persists topic across close, dismisses on narrow
       for (const e of entries) if (eff.get(e) === shared.topicFilter) runs.folded.delete(keyOf(e));
     }
     thread.replaceChildren();
+    const eff = T.effectiveTopics(entries);
     for (const e of entries) {
       if (runs.folded.has(keyOf(e))) continue;
       const row = new El("div");
       row.className = e.role === "user" ? "mine" : e.role === "collie" ? "say" : "event";
       if (e.role === "event") row.dataset.id = e.id;
       else row._msg = { dataset: { id: e.id } };
+      // The unified renderer stamps topic attributes while producing keyed rows.
+      if (eff.get(e)) row.dataset.ptTopic = eff.get(e);
       thread.append(row);
     }
   }

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -167,6 +168,7 @@ test("out-of-window pending row jumps to historical decision instead of opening 
   let activePendingList = [{ id: "e-old-1", summary: "窗外旧决策1" }, { id: "e-old-2", summary: "窗外旧决策2" }];
   let foldTarget = "", runOpt = null;
   const shared = {
+    ...withMainChatStubs(),
     $: (s) => byId[s] || null,
     $$: (s) => s === "#super-thread > [data-pt-topic]" ? thread.children.filter((c) => c.dataset.ptTopic)
       : s === ":scope > .pt-seg" ? thread.children.filter((c) => c.classList.contains("pt-seg")) : [],
@@ -190,6 +192,7 @@ test("out-of-window pending row jumps to historical decision instead of opening 
         return;
       }
       const row = new El("div"); row.dataset.id = id;
+      row.dataset.ptTopic = "窗外待拍板";
       histLoadedOpt = new El("button");
       row._q = (sel) => sel.includes(".reply-opt") ? histLoadedOpt : null;
       shared.sup.entries.unshift({ id, role: "collie", topic: "窗外待拍板", text: "请拍板", at: "2026-12-08T01:00:00Z" });

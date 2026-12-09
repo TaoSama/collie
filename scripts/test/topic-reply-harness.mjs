@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { mainChatScrollStub } from "./main-chat-stubs.mjs";
 
 export const ROOT = path.resolve(import.meta.dirname, "../..");
 export const readWeb = (name) => fs.readFileSync(path.join(ROOT, "web", name), "utf8");
@@ -244,6 +245,8 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
 
   const mods = [];
   const shared = {
+    mainChatScroll: mainChatScrollStub(),
+    olderPagerHTML: () => "", newerPagerHTML: () => "", syncTopicDecor() {},
     $: (s, el) => (el ? el.querySelector(s) : s.includes(" ") ? ids[s.split(" ")[0]]?.querySelector(s.split(" ")[1]) : ids[s]) || null,
     $$: (s, el) => {
       const sc = el || body;
@@ -316,12 +319,15 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
 
   function drawThread() {
     const entries = shared.chatEntries();
+    const eff = win.collieTopics.effectiveTopics(entries);
     thread.replaceChildren();
     let y = 0;
     for (const e of entries) {
       const row = new FakeEl("div");
       row.className = e.role === "user" ? "mine" : "say";
       row.offsetTop = (y += 40);
+      // The unified renderer stamps topic attributes while producing keyed rows.
+      if (eff.get(e)) row.dataset.ptTopic = eff.get(e);
       const msg = new FakeEl("div");
       msg.className = "msg"; msg.dataset.id = e.id || "";
       msg.parentElement = row; msg.offsetTop = row.offsetTop;

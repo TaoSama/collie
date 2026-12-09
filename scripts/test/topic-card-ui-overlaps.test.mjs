@@ -8,6 +8,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { readAppSource } from "./app-source.cjs";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const demoDir = fileURLToPath(new URL("../../docs/demo", import.meta.url));
@@ -77,6 +78,7 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
   const layout = nodes["#v-collie"].style;
   layout.setProperty = (k, v) => layout.set(k, v);
   const shared = {
+    ...withMainChatStubs(),
     $: (s) => s === "#ptx-bar" ? ptxBar : s === "#pending-wrap" ? pendingWrap : nodes[s],
     ico: () => "", narrow: () => false, narrowMQ: { addEventListener() {} },
     view: "collie", taskAuthenticated: true,
@@ -176,8 +178,9 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
   assert.match(foldableBlock, /body:has\(#v-collie:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--collie-head-h,\s*64px\)\s*\+\s*8px/);
   assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#v-collie:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--update-bar-h,\s*48px\)\s*\+\s*16px/);
   assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*16px\)/);
-  assert.match(decCSS, /\.main:has\(>\s*#decided:not\(\[hidden\]\)\)\s*>\s*#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--decided-h,\s*48px\)\s*\+\s*16px\)/);
-  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#decided:not\(\[hidden\]\)\)\s*>\s*#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*var\(--decided-h,\s*48px\)\s*\+\s*24px\)/);
+  // The decided banner floats (position: absolute): showing/hiding it must
+  // never reserve .d-head flow space and shift the conversation.
+  assert.doesNotMatch(decCSS, /#decided:not\(\[hidden\]\)[^]*?\.d-head\s*\{[^}]*--decided-h/);
 
   // #6 & #9 topic panel expands in-flow with dynamic --composer-overlay-max; pending-list lifts over #ptx-bar.
   assert.match(topicsCSS, /\.ptx-bar\s*\{[^}]*position:\s*relative/);

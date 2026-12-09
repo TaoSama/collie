@@ -138,14 +138,14 @@ collieApp.register(function* (shared) {
   function renderSuper(opts) {
     renderSuperMain(opts);
     (0, shared.renderRun)();
-    (0, shared.paintTopics)();
+    (0, shared.syncTopicDecor)?.();
     (0, shared.renderResourceAlerts)();
   }
   function routerRecoveryActions(problem = false) {
     return `<div class="router-recovery-actions">
-      ${problem ? `<button type="button" class="btn small ghost" data-act="router-restart">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.retryStart") ?? "重试启动")}</button>
+      ${problem ? `<button type="button" class="btn small ghost" data-router-picker="recovery">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.retryStart") ?? "重试启动")}</button>
       <button type="button" class="btn small ghost" data-router-picker="recovery">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.switchRetry") ?? "换 Agent 重试")}</button>
-      <button type="button" class="btn small ghost" data-act="router-open">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.viewTerm") ?? "查看终端")}</button>` : ""}
+      <button type="button" class="btn small ghost" data-router-picker="recovery">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.viewTerm") ?? "查看终端")}</button>` : ""}
       <button type="button" class="btn small ghost" data-router-devices>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.checkDevices") ?? "检查设备")}</button>
       <button type="button" class="btn small ghost" data-router-settings>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.agentSettings") ?? "Agent 设置")}</button>
     </div>`;
@@ -211,23 +211,6 @@ collieApp.register(function* (shared) {
     }
     return "";
   }
-  // A freshly arrived reply taller than the viewport stops at its start instead
-  // of snapping to its end, so the reader does not lose the opening lines.
-  function revealNewCollieTop(sc, box, newTailId) {
-    if (!newTailId || !sc?.clientHeight || document.hidden) return false;
-    const el = box.querySelector(`.msg[data-id="${CSS.escape(newTailId)}"]`);
-    if (!el) return false;
-    const sr = sc.getBoundingClientRect(), er = el.getBoundingClientRect();
-    const topPad = 20;
-    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
-    const wantTop = Math.max(0, Math.min(maxTop, Math.round(sc.scrollTop + (er.top - sr.top) - topPad)));
-    const overflows = er.height > 0 &&
-      (er.height > sc.clientHeight - topPad - 16 || maxTop - wantTop > 24);
-    if (!overflows || maxTop <= wantTop + 16) return false;
-    (0, shared.markProgrammaticScroll)(380);
-    sc.scrollTop = wantTop;
-    return true;
-  }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) {
       if (shared.taskPanel && !shared.taskPanel.hidden) (0, shared.renderTaskPanel)();
@@ -240,13 +223,14 @@ collieApp.register(function* (shared) {
     const restore = opts?.restore || null;
     const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
-    const holdRestore = !forceBottom && (restore || (shared.activeCollieRestore && performance.now() < shared.activeCollieRestore.until ? shared.activeCollieRestore : null));
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     const allEntries = (0, shared.chatEntries)();
+    const read = shared.superRead.read;
     const water = shared.superRead.waterline(allEntries);
     const unread = water.unread;
-    const atBottom = forceBottom || (holdRestore ? !!holdRestore.atBottom :
-      !opts?.preserve && !shared.readingHistory && !shared.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX);
+    const controller = shared.mainChatScroll;
+    const stickBottom = forceBottom ||
+      !opts?.preserve && !wasReadingHistory && !controller.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX;
     const jumping = shared.flashEntry.until > Date.now();
     // Only a genuinely new tail collie message on an already-live, caught-up
     // view reveals its start. Cold loads (empty drawn set), history-window
@@ -254,17 +238,9 @@ collieApp.register(function* (shared) {
     const prevTail = tailCollieId(shared.drawn.allEntries);
     const nextTail = tailCollieId(allEntries);
     const wasLive = shared.drawn.allEntries.length > 0 && !wasReadingHistory;
-    const revealTailId = atBottom && !jumping && wasLive && (!forceBottom || !!opts?.background)
+    const revealTailId = stickBottom && !jumping && wasLive && (!forceBottom || !!opts?.background)
       && lastTalkId(allEntries) === nextTail && nextTail && nextTail !== prevTail
       ? nextTail : "";
-    const prevScTop = scroller.getBoundingClientRect().top;
-    const rawPin = shared.jumpPinned && shared.jumpPinId && scroller.clientHeight > 0 ? (0, shared.$)("#super-thread")?.querySelector((0, shared.chatEntrySelector)(shared.jumpPinId)) : null;
-    const pinEl = rawPin && !rawPin.classList?.contains("pt-hide") ? rawPin : null;
-    const liveAnchor = !atBottom && !holdRestore && !shared.entryScrolling && !shared.olderBusy
-      ? (pinEl ? { anchorId: shared.jumpPinId, anchorOffset: pinEl.getBoundingClientRect().top - prevScTop }
-        : (0, shared.captureCollieAnchor)(scroller, opts?.preserve))
-      : null;
-    const prevScrollTop = scroller.scrollTop;
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew._html || "";
     const r = shared.sup.router || {};
     (0, shared.$)("#router-kind").textContent = shared.KIND_LABEL[r.kind] || r.kind || "";
@@ -277,8 +253,7 @@ collieApp.register(function* (shared) {
       where._key = whereKey;
       where.hidden = !whereText;
       where.innerHTML = tags.map((t) => `<span class="kind">${(0, shared.esc)(t)}</span>`).join("");
-      const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "，";
-      const detail = [on && (globalThis.CollieI18n?.t("chat.whereOn", { name: on }) ?? ("跑在 " + on + " 上")), r.alias && (globalThis.CollieI18n?.t("chat.whereAlias", { alias: r.alias }) ?? ("用 alias " + r.alias + " 启动"))].filter(Boolean).join(sep);
+      const detail = [on && (globalThis.CollieI18n?.t("chat.whereOn", { name: on }) ?? ("跑在 " + on + " 上")), r.alias && (globalThis.CollieI18n?.t("chat.whereAlias", { alias: r.alias }) ?? ("用 alias " + r.alias + " 启动"))].filter(Boolean).join(globalThis.CollieI18n?.isEn?.() ? ", " : "，");
       where.title = whereText ? (globalThis.CollieI18n?.t("chat.whereTitle", { detail }) ?? `Collie 自己${detail}（自动化 → 设置 → Collie 自己）`) : "";
     }
     const st = (0, shared.$)("#router-status");
@@ -296,7 +271,7 @@ collieApp.register(function* (shared) {
     }[r.status];
     st.hidden = !!busy;
     if (busy) {
-      // In Collie's own column, where its next message will appear.
+      // In Collie's own column, where its next message will be.
       wk.className = "working-row say " + (r.status === "working" ? "working" : (0, shared.collieDot)(r.status));
       const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
       if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="${iconSrc}" alt=""></span><span class="wk-t">${(0, shared.esc)(busy)}</span>`;
@@ -308,7 +283,7 @@ collieApp.register(function* (shared) {
     const cxHTML = r.handover ? (0, shared.esc)(globalThis.CollieI18n?.t("chat.handoverCtx") ?? "正在交接记忆…") : r.alive && r.used && r.window ? (0, shared.ctxHTML)(r.context || 0, r.used, r.window) : "";
     if (cx._html !== cxHTML) cx.innerHTML = cx._html = cxHTML;
     cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.context >= r.rotate_at - 10));
-    cx.title = r.rotate_at > 0 ? (globalThis.CollieI18n?.t("chat.ctxTitleRotate", { pct: r.rotate_at }) ?? `用到 ${r.rotate_at}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.CollieI18n?.t("chat.ctxTitleOff") ?? "自动换会话已关闭（自动化 → 设置）");
+    cx.title = r.rotate_at > 0 ? (globalThis.CollieI18n?.t("chat.ctxTitleRotate", { pct: r.rotate_at }) ?? `用到 ${r.rotate_at}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.CollieI18n?.t("chat.ctxTitleOff") ?? "自动换话已关闭（自动化 → 设置）");
     (0, shared.renderRouterModel)(r);
     (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.CollieI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.CollieI18n?.t("collie.menuPause") ?? "暂停投递"));
 
@@ -328,23 +303,26 @@ collieApp.register(function* (shared) {
     const bannerHTML = collieDeliveryReceipts.banner(shared.sup.offline_receipts || [], shared.esc);
     if (banner._html !== bannerHTML) banner.innerHTML = banner._html = bannerHTML;
     banner.hidden = !bannerHTML;
-    let html = "", prevRole = "", recoveryShown = false;
-    const read = shared.superRead.read;
-    let unreadDivider = false;
+
+    const KEYS = shared.chatRowKeys;
+    const rows = [];
+    const push = (html, key, flags = {}) => rows.push({ key, sig: html, html, ...flags });
     const emptyChat = !allEntries.length;
+    let unreadDivider = false;
+    let recoveryShown = false;
     if (emptyChat) {
       const i1 = globalThis.CollieI18n?.t("chat.idea1Prompt") ?? "看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。";
       const i2 = globalThis.CollieI18n?.t("chat.idea2Prompt") ?? "每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。";
-      const i3 = globalThis.CollieI18n?.t("chat.idea3Prompt") ?? "以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后再告诉我。";
+      const i3 = globalThis.CollieI18n?.t("chat.idea3Prompt") ?? "以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后告诉我。";
       const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
-      html = `<div class="hello"><img src="${iconSrc}" alt="">
+      push(`<div class="hello"><img src="${iconSrc}" alt="">
         <h3>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.helloTitle") ?? "一个入口，管一群 agent")}</h3>
         <p>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.helloDesc") ?? "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。")}</p>
         ${renderRouterOnboarding(r)}<div class="ideas">
           <button data-idea="${(0, shared.esc)(i1)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.idea1Label") ?? "并行检查三个项目的测试")}</button>
           <button data-idea="${(0, shared.esc)(i2)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.idea2Label") ?? "每天 9 点汇报进展")}</button>
-          <button data-idea="${(0, shared.esc)(i3)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.idea3Label") ?? "把 GitHub 评论变成任务")}</button>
-        </div></div>`;
+          <button data-idea="${(0, shared.esc)(i3)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.idea3Label") ?? "GitHub 评论变成任务")}</button>
+        </div></div>`, KEYS.hello);
     } else {
       let prev = "", lastAt = 0;
       // What a reply is about shows as a quoted line, unless it is plain
@@ -366,9 +344,9 @@ collieApp.register(function* (shared) {
         shared.runs.folded.delete(read.first_unread);
         shared.runs.folded.delete(water.firstUnread);
       }
-      if (holdRestore?.anchorId) shared.runs.folded.delete(holdRestore.anchorId);
+      if (restore?.anchorId) shared.runs.folded.delete(restore.anchorId);
       if (shared.superJumpBack?.anchorId) shared.runs.folded.delete(shared.superJumpBack.anchorId);
-      if (shared.jumpPinId) shared.runs.folded.delete(shared.jumpPinId);
+      if (controller.jumpPinId) shared.runs.folded.delete(controller.jumpPinId);
       const pinIds = new Set((0, shared.activePinned)().map((p) => p.id));
       const replyOpts = replyOptsIn(
         allEntries,
@@ -378,6 +356,15 @@ collieApp.register(function* (shared) {
       );
       const workerLinks = (0, shared.chatWorkerLinks)();
       shared.drawn = { allEntries, pinIds, replyOpts, workerLinks };
+      const visibleEntries = allEntries.filter((e) => {
+        if (e.removed || e.receipt?.state === "removed") return false;
+        if (e.ref === shared.ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") return false;
+        if (e.role === "event" && (0, shared.workerChatter)(e)) return false;
+        if (shared.runs.folded.has((0, shared.talkKey)(e))) return false;
+        return true;
+      });
+      const visibleSet = new Set(visibleEntries);
+      const topicDecor = (0, shared.computeTopicDecorations)(visibleEntries);
       const quote = (e) => {
         const q = e.re;
         if (!q) return "";
@@ -390,12 +377,14 @@ collieApp.register(function* (shared) {
         const attr = q.entry ? `href="#" data-goto="${(0, shared.esc)(q.entry)}"` : pane ? `href="#/p/${encodeURIComponent(pane)}"` : past ? `href="#/h/${encodeURIComponent(past.id)}"` : "";
         return (0, shared.quoteLine)(q, attr);
       };
+      const rowKeyOf = (e, fallbackIdx) => {
+        if (e.id) return e.role === "event" ? KEYS.evt(e.id) : KEYS.msg(e.id);
+        return KEYS.pending(e.client_id || e._k || ("p" + fallbackIdx));
+      };
+      let pendingIdx = 0;
       for (let ei = 0; ei < allEntries.length; ei++) {
         const e = allEntries[ei];
-        if (e.removed || e.receipt?.state === "removed") continue;
-        if (e.ref === shared.ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") continue;
-        if (e.role === "event" && (0, shared.workerChatter)(e)) continue;
-        if (shared.runs.folded.has((0, shared.talkKey)(e))) continue;
+        if (!visibleSet.has(e)) continue;
         // Keep links to archived Router sessions, including older rows that
         // use a timestamp instead of an explicit h:<id> reference.
         const talk = e.role === "user" || e.role === "collie";
@@ -409,29 +398,43 @@ collieApp.register(function* (shared) {
         // time has no date); talk after a pause gets one too.
         const newDay = at && lastAt && new Date(at).toDateString() !== new Date(lastAt).toDateString();
         if (at && (newDay || (talk && (!lastAt || at - lastAt > 10 * 60e3)))) {
-          html += `<div class="time-sep">${(0, shared.esc)((0, shared.sepTime)(at))}</div>`;
+          push(`<div class="time-sep">${(0, shared.esc)((0, shared.sepTime)(at))}</div>`,
+            KEYS.sepBefore(rowKeyOf(e, pendingIdx)));
           prev = "";
         }
         if (at) lastAt = at;
         if (!unreadDivider && talk && e.id && unread &&
             collieChatUnread.atOrAfter(e.id, water.firstUnread)) {
           unreadDivider = true;
-          html += `<div class="super-unread-separator" id="super-unread-separator">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.unreadSep") ?? "未读消息")} <b>${unread}</b></div>`;
+          push(`<div class="super-unread-separator" id="super-unread-separator">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.unreadSep") ?? "未读消息")} <b>${unread}</b></div>`,
+            KEYS.unread);
+        }
+        const decor = e.id ? topicDecor.get(e.id) : null;
+        if (decor?.start) {
+          const t = shared.topicRuntime?.topics?.get(decor.topic);
+          if (t) {
+            const tc = `var(--topic-${t.color})`;
+            push(`<div class="pt-seg" style="--tc:${tc}"><button type="button" class="pt-badge" data-pt-open="${(0, shared.esc)(decor.topic)}"><span>${(0, shared.esc)(decor.topic)}</span></button></div>`,
+              KEYS.ptSeg(decor.topic, e.id), { ptSeg: decor.topic });
+          }
         }
         const pinned = !!(e.id && pinIds.has(e.id));
         const leaderCard = shared.leaderCardHTML(e);
         if (leaderCard) {
-          html += leaderCard;
+          push(leaderCard, "leader:" + (e.id || rowKeyOf(e, pendingIdx++)),
+            decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
           prev = "";
           continue;
         }
         const cont = e.role === "collie" && prev === "collie";
-        prev = prevRole = e.role;
+        prev = e.role;
         if (e.role === "user") {
-          html += (0, shared.talkHTML)(e, { selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) });
+          push((0, shared.talkHTML)(e, { selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) }),
+            rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
         } else if (e.role === "collie") {
-          html += (0, shared.talkHTML)(e, { selectable: true, quote: quote(e), cont, pinned, opts: replyOpts(e, ei), workers: workerLinks(e), more: (0, shared.runMore)(e) });
+          push((0, shared.talkHTML)(e, { selectable: true, quote: quote(e), cont, pinned, opts: replyOpts(e, ei), workers: workerLinks(e), more: (0, shared.runMore)(e) }),
+            rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
           sinceUser++; lastEvent = ""; lastCollie = e.id; sinceCollie = 0;
         } else {
           lastEvent = e.ref || "";
@@ -460,17 +463,20 @@ collieApp.register(function* (shared) {
             const topic = tag.startsWith("a ") ? `<${tag} class="event-link">${text}</a>` : text;
             if (e === routerError) {
               recoveryShown = true;
-              html += `<div class="event error" ${anchor}>${contents}<div>${topic}${workerState}${receipt}${routerRecoveryActions(true)}</div></div>`;
+              push(`<div class="event error" ${anchor}>${contents}<div>${topic}${workerState}${receipt}${routerRecoveryActions(true)}</div></div>`,
+                KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             } else {
-              html += `<div class="event has-receipt" ${anchor}>${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
+              push(`<div class="event has-receipt" ${anchor}>${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`,
+                KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             }
           } else {
-            html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`;
+            push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
+              KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
           }
         }
       }
     }
-    if (r.problem && !recoveryShown) html += renderRouterError(r.problem);
+    if (r.problem && !recoveryShown) push(renderRouterError(r.problem), KEYS.routerError);
     // Everything waiting on the human, in one place, answerable right here.
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(shared.state.agents);
     const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !(typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id)));
@@ -489,19 +495,26 @@ collieApp.register(function* (shared) {
     const mutedText = globalThis.CollieI18n?.t("chat.askMutedText") ?? "权限审批仍在终端等待 · 已收起提醒（未自动批准）";
     const mutedExpand = globalThis.CollieI18n?.t("chat.askMutedExpand") ?? "展开处理";
     const mutedItems = mutedNeeds.map((a) => `<div class="ask-muted-bar" data-muted-pane="${(0, shared.esc)(a.pane_id)}">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-9.3-5M6 8c0 7-3 9-3 9h14M13.73 21a2 2 0 0 1-3.46 0M2 2l20 20"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 0 0 0-9.3-5M6 8c0 7-3 9-3 9h14M13.73 21a2 2 0 0 1-3.46 0M2 2l20 20"/></svg>
       <span class="muted-text"><b>${(0, shared.esc)((0, shared.title)(a))}</b> ${(0, shared.esc)(mutedText)}</span>
       <button type="button" class="btn small" data-unmute-ask="${(0, shared.esc)(a.pane_id)}">${(0, shared.esc)(mutedExpand)}</button>
     </div>`).join("");
-    if (needItems || mutedItems) html += `<div class="needs">${needItems}${mutedItems}</div>`;
+    if (needItems || mutedItems) {
+      push(`<div class="needs">${needItems}${mutedItems}</div>`, KEYS.needs);
+    }
     (0, shared.renderPendingBar)();
-    html = (0, shared.historyPagingHTML)(html);
+    const olderHTML = (0, shared.olderPagerHTML)(), newerHTML = (0, shared.newerPagerHTML)();
+    if (newerHTML) rows.push({ key: KEYS.pagerNewer, sig: newerHTML, html: newerHTML });
+    if (olderHTML) rows.unshift({ key: KEYS.pagerOlder, sig: olderHTML, html: olderHTML });
     const busyChanged = (busy || "") !== prevBusy, crewChanged = !crewStripBox?.hidden && crewHTML !== prevCrew;
-    if (html !== shared.superSig || force) {
-      shared.superSig = html;
+    const sig = JSON.stringify(rows.map((row) => row.key + " " + row.sig));
+    let changed = true;
+    if (sig !== shared.superSig || force) {
+      shared.superSig = sig;
       // Decision cards already on screen should not rise again on a redraw.
       const had = new Set([...box.querySelectorAll(".ask[data-pane]")].map((x) => x.dataset.pane));
-      (0, shared.replaceThreadPreservingOptWrite)(box, html, "main");
+      changed = (0, shared.patchThreadRows)(box, rows);
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.("main");
       for (const x of box.querySelectorAll(".ask[data-pane]")) if (had.has(x.dataset.pane)) x.classList.add("still");
       const flashing = shared.flashEntry.until > Date.now() ? shared.flashEntry.id : "";
       for (const msg of box.querySelectorAll(":is(.msg, .event).flash")) {
@@ -509,76 +522,25 @@ collieApp.register(function* (shared) {
       }
       if (flashing) box.querySelector((0, shared.chatEntrySelector)(flashing))?.classList.add("flash");
     } else if (!busyChanged && !crewChanged) {
-      return;
+      changed = false;
     }
-    if (holdRestore && !holdRestore.atBottom) {
-      shared.activeCollieRestore = { ...holdRestore, until: performance.now() + 340 };
-      if (typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(shared.superScrollRAF);
-        cancelAnimationFrame(shared.collieRestoreRAF);
-      }
-      (0, shared.applyCollieAnchor)(scroller, holdRestore);
-      (0, shared.updateSuperJump)();
-      if (typeof requestAnimationFrame === "function") {
-        shared.collieRestoreRAF = requestAnimationFrame(() => {
-          if (shared.view !== "collie" || !shared.activeCollieRestore) return;
-          (0, shared.applyCollieAnchor)(scroller, shared.activeCollieRestore);
-          (0, shared.captureViewScroll)("collie", null, shared.navCur);
-          (0, shared.updateSuperJump)();
-        });
-      }
-      return;
-    }
-    if (!emptyChat && ((atBottom && !jumping) || forceBottom)) {
-      shared.activeCollieRestore = null;
-      if (revealTailId && revealNewCollieTop(scroller, box, revealTailId)) {
-        (0, shared.captureViewScroll)("collie", null, shared.navCur);
-        (0, shared.updateSuperJump)();
-      } else {
-        (0, shared.markProgrammaticScroll)();
-        scroller.scrollTop = scroller.scrollHeight;
-        const set = scroller.scrollTop;
-        if (typeof requestAnimationFrame === "function") {
-          if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
-          shared.superScrollRAF = requestAnimationFrame(() => {
-            if (scroller.scrollTop === set) {
-              (0, shared.markProgrammaticScroll)();
-              scroller.scrollTop = scroller.scrollHeight;
-            }
-            (0, shared.captureViewScroll)("collie", null, shared.navCur);
-            (0, shared.updateSuperJump)();
-          });
-        }
-      }
-    } else {
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
-      if (!shared.entryScrolling && !shared.olderBusy && liveAnchor) {
-        const scTop = scroller.getBoundingClientRect().top;
-        const dScTop = scTop - prevScTop;
-        (0, shared.applyCollieAnchor)(scroller, { anchorId: liveAnchor.anchorId, anchorOffset: liveAnchor.anchorOffset - dScTop, scrollTop: prevScrollTop + dScTop });
-        scroller._pinTop = scTop;
-      }
+    if (changed) {
+      if (restore) controller.restoreSnapshot(restore);
+      else controller.handleRender({ followBottom: stickBottom, revealTopId: revealTailId });
     }
     (0, shared.updateSuperJump)();
   }
-  (0, shared.$)("#super-thread")._loadMore = () => !shared.entryScrolling && !shared.olderFailedBefore && (0, shared.canLoadOlder)() && (0, shared.loadOlder)();
+  (0, shared.$)("#super-thread")._loadMore = () => !shared.mainChatScroll.navigating && !shared.olderFailedBefore && (0, shared.canLoadOlder)() && (0, shared.loadOlder)();
   {
     const sc = (0, shared.$)("#super-thread")?.parentElement;
-    let userScrollUntil = 0;
-    const manualScroll = () => {
-      if (shared.chatSelectionActive()) return;
-      shared.programmaticScrollUntil = 0;
-      shared.activeCollieRestore = null;
-      shared.readPlacement++;
-      userScrollUntil = performance.now() + 1200;
-    };
-    sc?.addEventListener("scroll", () => {
+    shared.mainChatScroll?.start();
+    // Scroll-driven paging, progressive read and jump state live behind the
+    // controller: while a deterministic navigation runs, none of them fire.
+    shared.mainChatScroll?.addFrameListener(() => {
       (0, shared.updateSuperJump)();
       if (shared.chatSelectionActive()) return;
-      const now = performance.now();
-      if (shared.entryScrolling || now < shared.programmaticScrollUntil) return;
+      if (shared.mainChatScroll.navigating) return;
       if (!shared.superJumping && shared.readingHistory && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40) (0, shared.loadNewer)();
-      if (now >= userScrollUntil) return;
       if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) (0, shared.prefetchOlder)();
       if (shared.superRead.skippedUnread) {
         if ((0, shared.reachedSkippedAnchor)(sc)) {
@@ -588,30 +550,15 @@ collieApp.register(function* (shared) {
         return;
       }
       (0, shared.advanceReadByScroll)(sc);
-    }, { passive: true });
-    sc?.addEventListener("wheel", manualScroll, { passive: true });
-    sc?.addEventListener("touchmove", manualScroll, { passive: true });
-    sc?.addEventListener("pointerdown", (e) => {
-      shared.activeCollieRestore = null;
-      if (e.target === sc) manualScroll();
-    }, { passive: true });
-    sc?.addEventListener("keydown", (e) => {
-      if (e.target === sc && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(e.key)) manualScroll();
     });
     addEventListener("resize", shared.updateSuperJump);
     (0, shared.$)("#super-jump")?.addEventListener("click", async () => {
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
-      if (!sc || shared.superJumping) return;
-      // A jump starts a new scroll generation; release any guard from an
-      // earlier jump before navigating away.
-      shared.collieAnchorGuard?.disarm();
+      if (!sc || shared.mainChatScroll.navigating) return;
       const backTop = (0, shared.superJumpBackTop)(sc);
       const stage = (0, shared.superJumpStage)(sc, backTop);
-      const seq = ++shared.jumpSeq, placement = ++shared.readPlacement;
-      userScrollUntil = 0;
-      shared.activeCollieRestore = null;
-      cancelAnimationFrame(shared.superScrollRAF);
-      const current = () => shared.view === "collie" && seq === shared.jumpSeq && placement === shared.readPlacement;
+      const token = shared.mainChatScroll.beginNavigation("jump:" + stage);
+      const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
       const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
       shared.superJumping = { stage, pointsUp: (0, shared.superJumpPointsUp)(sc, stage) };
       try {
@@ -628,28 +575,31 @@ collieApp.register(function* (shared) {
             if (stage === "unread-return") shared.superRead.clearSkipped();
             shared.superRead.jump();
             const top = sc.scrollTop + divider.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16;
-            (0, shared.markProgrammaticScroll)();
-            await (0, shared.scrollToAsync)(sc, top, smooth ? "smooth" : "auto");
+            const res = await shared.mainChatScroll.scrollToTarget(token, { top, behavior: smooth ? "smooth" : "auto" });
+            if (res.cancelled || !current()) return;
             const latestDivider = (0, shared.$)("#super-unread-separator");
             if (current() && latestDivider) (0, shared.replayClass)(latestDivider, "pulse");
-            if (current()) shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
+            const anchorMsg = (0, shared.superMessage)(id);
+            shared.mainChatScroll.land(token, {
+              mode: "anchor",
+              id,
+              viewportY: anchorMsg ? anchorMsg.getBoundingClientRect().top : undefined,
+            });
+          } else {
+            shared.mainChatScroll.cancelNavigation(token);
           }
         } else if (stage === "return") {
-          await (0, shared.returnToSuperRead)(sc, backTop, current, smooth);
-          if (current() && !(0, shared.superAtBottom)(sc)) {
-            shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
+          await (0, shared.returnToSuperRead)(sc, backTop, current, smooth, token);
+          if (current()) {
+            shared.mainChatScroll.land(token, shared.superAtBottom(sc)
+              ? { mode: "bottom" }
+              : { mode: "anchor", id: shared.superJumpBack?.anchorId || "" });
           }
         } else {
           if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
           if (shared.readingHistory) (0, shared.renderSuper)({ scrollBottom: true });
-          if (smooth && sc.scrollHeight - sc.scrollTop > sc.clientHeight * 2.5) {
-            sc.scrollTop = sc.scrollHeight - sc.clientHeight * 1.8;
-          }
-          await (0, shared.scrollToAsync)(sc, sc.scrollHeight, smooth ? "smooth" : "auto");
-          if (current()) {
-            (0, shared.markProgrammaticScroll)();
-            sc.scrollTop = sc.scrollHeight;
-          }
+          const res = await shared.mainChatScroll.scrollToTarget(token, { top: sc.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+          if (!res.cancelled && current()) shared.mainChatScroll.land(token, { mode: "bottom" });
         }
         if (current()) {
           // An unread jump that clamps to the end lands on the latest row, so
@@ -658,6 +608,7 @@ collieApp.register(function* (shared) {
           (0, shared.captureViewScroll)("collie", null, shared.navCur);
         }
       } finally {
+        shared.mainChatScroll.cancelNavigation(token);
         shared.superJumping = null;
         (0, shared.updateSuperJump)();
       }

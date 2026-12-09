@@ -316,13 +316,13 @@ collieApp.register(function* (shared) {
       if (!current()) return;
       ev._activityAt = Date.now();
       machineVersions = undefined;
-      if (ev._opened) readPlacement++;
+      // Reconnecting the stream is a background event: it must never cancel a
+      // deterministic scroll navigation in progress.
       ev._opened = true;
       (0, shared.$)("#conn").className = "conn on";
     };
     ev.onerror = async () => {
       if (!current()) return;
-      if (ev._opened) readPlacement++;
       shared.localShareStateReady = false;
       shared.missingSince.clear();
       shared.nextDraftPrune = Infinity;

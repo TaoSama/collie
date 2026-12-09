@@ -4,7 +4,6 @@ collieApp.register(function* (shared) {
     get older() { return older; }, set older(value) { older = value; },
     get olderBusy() { return olderBusy; }, set olderBusy(value) { olderBusy = value; },
     get olderFailedBefore() { return olderFailedBefore; }, set olderFailedBefore(value) { olderFailedBefore = value; },
-    get superScrollRAF() { return superScrollRAF; }, set superScrollRAF(value) { superScrollRAF = value; },
     get olderPrefetch() { return olderPrefetch; },
     get inboxOlderPrefetch() { return inboxOlderPrefetch; },
     get prefetchOlder() { return prefetchOlder; },
@@ -15,21 +14,18 @@ collieApp.register(function* (shared) {
     get loadAround() { return loadAround; },
     get loadNewer() { return loadNewer; },
     get historyPagingHTML() { return historyPagingHTML; },
+    get olderPagerHTML() { return olderPagerHTML; },
+    get newerPagerHTML() { return newerPagerHTML; },
     get readingHistory() { return !!historyWindow; },
     get leaveHistory() { return leaveHistory; },
     get updateHistoricalEntries() { return updateHistoricalEntries; },
     get centerTop() { return centerTop; },
     get chatEntrySelector() { return chatEntrySelector; },
     get jumpToEntry() { return jumpToEntry; },
-    get entryScrolling() { return entryScrolling(); },
-    get jumpPinned() { return isJumpPinned(); },
-    get jumpPinId() { return isJumpPinned() ? jumpPin.id : ""; },
   };
 
-  let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
-  let historyWindow = null, entryScroll = null, jumpPin = null;
-  const entryScrolling = () => entryScroll !== null && entryScroll.placement === shared.readPlacement;
-  const isJumpPinned = () => jumpPin !== null && jumpPin.placement === shared.readPlacement;
+  let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "";
+  let historyWindow = null;
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -116,7 +112,7 @@ collieApp.register(function* (shared) {
           const items = e.failed_items.map((it) => {
             const lr = (it.entry_id && late[it.entry_id]) || lateValues.find((r) => r?.trigger_id && r.trigger_id === it.trigger_id);
             if (!lr || lr === it.receipt || (lr.trigger_id !== it.trigger_id && !receiptAttemptIsNewer(lr, it))) return it;
-            if (lr.trigger_id === it.receipt?.trigger_id && lr.state === it.receipt?.state && !!lr.retry === !!it.receipt?.retry && lr.confirmed === it.receipt?.confirmed) return it;
+            if (lr.trigger_id === it.receipt?.trigger_id && lr.state === it.receipt?.state && !!lr.retry === !!it.receipt && lr.confirmed === it.receipt?.confirmed) return it;
             changed = true;
             return { ...it, receipt: lr };
           });
@@ -180,7 +176,6 @@ collieApp.register(function* (shared) {
       historyWindow = r;
       joinLive();
     }
-    (0, shared.markProgrammaticScroll)();
     (0, shared.renderSuper)({ preserve: true });
     return true;
   }
@@ -190,7 +185,6 @@ collieApp.register(function* (shared) {
     if (olderBusy || history?.newerBusy || !before) return false;
     olderBusy = true;
     (0, shared.renderSuper)({ preserve: true });
-    const scroller = (0, shared.$)("#super-thread").parentElement;
     let anchor;
     try {
       const url = historyURL("before", before);
@@ -198,7 +192,7 @@ collieApp.register(function* (shared) {
       const r = (primed && await primed) || await (0, shared.api)(url);
       if (history !== historyWindow || before !== (olderFailedBefore || olderCursor())) return false;
       mergeTopicColors(r.topic_colors);
-      anchor = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
+      anchor = shared.mainChatScroll?.captureSnapshot?.() || null;
       if (history) {
         history.entries = [...r.entries, ...history.entries];
         history.before = r.before || before;
@@ -228,8 +222,7 @@ collieApp.register(function* (shared) {
       const r = await (0, shared.api)(historyURL("after", history.after));
       if (history !== historyWindow) return;
       mergeTopicColors(r.topic_colors);
-      const scroller = (0, shared.$)("#super-thread").parentElement;
-      restore = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
+      restore = shared.mainChatScroll?.captureSnapshot?.() || null;
       history.entries = [...history.entries, ...r.entries];
       history.after = r.after || history.after;
       history.newer = r.newer;
@@ -240,21 +233,27 @@ collieApp.register(function* (shared) {
       history.newerBusy = false;
       if (history === historyWindow) {
         if (restore) joinLive();
-        (0, shared.renderSuper)({ preserve: true, restore });
+        (0, shared.renderSuper)({ preserve: true, restore: restore });
       }
     }
   }
+  function olderPagerHTML() {
+    const rowClass = "earlier-row";
+    if (olderBusy) return `<div class="${rowClass}" role="status">${globalThis.CollieI18n?.t("common.loading") ?? "加载中…"}</div>`;
+    if (olderFailedBefore) return `<div class="${rowClass}"><button type="button" class="btn" data-load-older>${globalThis.CollieI18n?.t("chat.loadOlderFail") ?? "加载历史失败，重试"}</button></div>`;
+    if (historyWindow?.more) return `<div class="${rowClass}"><button type="button" class="btn" data-load-older>${globalThis.CollieI18n?.t("chat.loadOlder") ?? "加载更早消息"}</button></div>`;
+    return "";
+  }
+  function newerPagerHTML() {
+    if (historyWindow?.newerBusy) return `<div class="earlier-row newer-row" role="status">${globalThis.CollieI18n?.t("common.loading") ?? "加载中…"}</div>`;
+    if (historyWindow?.newer) return `<div class="earlier-row newer-row"><button type="button" class="btn" data-load-newer>${historyWindow.newerFailed ? (globalThis.CollieI18n?.t("chat.loadNewerFail") ?? "加载更新消息失败，重试") : (globalThis.CollieI18n?.t("chat.loadNewer") ?? "加载更新消息")}</button></div>`;
+    return "";
+  }
   // An edge can be reached without any scroll event when most rows are folded.
   function historyPagingHTML(html) {
-    const rowClass = (direction) => direction === "newer" ? "earlier-row newer-row" : "earlier-row";
-    const loading = (direction) => `<div class="${rowClass(direction)}" role="status">${globalThis.CollieI18n?.t("common.loading") ?? "加载中…"}</div>`;
-    const button = (direction, label) => `<div class="${rowClass(direction)}"><button type="button" class="btn" data-load-${direction}>${label}</button></div>`;
-    if (olderBusy) html = loading("older") + html;
-    else if (olderFailedBefore) html = button("older", globalThis.CollieI18n?.t("chat.loadOlderFail") ?? "加载历史失败，重试") + html;
-    else if (historyWindow?.more) html = button("older", globalThis.CollieI18n?.t("chat.loadOlder") ?? "加载更早消息") + html;
-    if (historyWindow?.newerBusy) return html + loading("newer");
-    if (historyWindow?.newer) return html + button("newer", historyWindow.newerFailed ? (globalThis.CollieI18n?.t("chat.loadNewerFail") ?? "加载更新消息失败，重试") : (globalThis.CollieI18n?.t("chat.loadNewer") ?? "加载更新消息"));
-    return html;
+    const older = olderPagerHTML();
+    const newer = newerPagerHTML();
+    return (older ? older : "") + html + (newer ? newer : "");
   }
   // Where scroller sc puts element m in its middle.
   function centerTop(sc, m) {
@@ -264,10 +263,8 @@ collieApp.register(function* (shared) {
   const chatEntrySelector = (id) => `:is(.msg, .event)[data-id="${CSS.escape(id)}"]`;
   async function jumpToEntry(id) {
     if (!id) return;
-    const seq = ++shared.jumpSeq, placement = shared.readPlacement;
-    const current = () => seq === shared.jumpSeq && placement === shared.readPlacement && shared.view === "collie";
-    jumpPin = null;
-    shared.activeCollieRestore = null;
+    const token = shared.mainChatScroll.beginNavigation("entry", id);
+    const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
     shared.readOpenPending = false;
     shared.pendingOpen = false;
     (0, shared.renderPendingBar)();
@@ -275,7 +272,7 @@ collieApp.register(function* (shared) {
     if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id, { onlyIfKnown: true });
     // Folded into a run, or in the run open beside: show it there.
     const inRun = () => shared.runs.folded.has(id) || (!!shared.runOpen && shared.runs.member.get(id) === shared.runOpen.root);
-    if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
+    if (inRun()) { shared.mainChatScroll.cancelNavigation(token); (0, shared.openRun)(shared.runs.member.get(id), id); return; }
     if (shared.sup.quiet_chat && shared.quietChatReveal !== id) {
       shared.quietChatReveal = id;
       (0, shared.renderSuper)();
@@ -284,9 +281,10 @@ collieApp.register(function* (shared) {
     if (!m) {
       if (!await loadAround(id, current) || !current()) return;
       if (typeof shared.clearTopicFilterForEntry === "function") shared.clearTopicFilterForEntry(id);
-      if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
+      if (inRun()) { shared.mainChatScroll.cancelNavigation(token); (0, shared.openRun)(shared.runs.member.get(id), id); return; }
       m = document.querySelector(sel);
       if (!m) {
+        shared.mainChatScroll.cancelNavigation(token);
         (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return;
       }
@@ -294,45 +292,22 @@ collieApp.register(function* (shared) {
     if (m.closest?.(".pt-hide") || m.classList?.contains?.("pt-hide")) {
       if (typeof shared.clearTopicFilter === "function") shared.clearTopicFilter();
       m = document.querySelector(sel);
-      if (!m) return;
+      if (!m) { shared.mainChatScroll.cancelNavigation(token); return; }
     }
     if (!current()) return;
-    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-    const sc = (0, shared.$)("#super-thread").parentElement;
-    const want = centerTop(sc, m);
-    const dist = want - sc.scrollTop;
-    const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    (0, shared.markProgrammaticScroll)();
-    if (smooth && Math.abs(dist) > sc.clientHeight * 2.2) {
-      sc.scrollTop = want - Math.sign(dist) * sc.clientHeight * 0.9;
-    }
     shared.flashEntry = { id, until: Date.now() + 2200 };
-    jumpPin = { id, placement };
-    const scroll = entryScroll = { placement };
-    try {
-      await (0, shared.scrollToAsync)(sc, want, smooth ? "smooth" : "auto");
-    } finally {
-      if (entryScroll === scroll) {
-        if (entryScrolling()) (0, shared.markProgrammaticScroll)();
-        entryScroll = null;
-      }
-    }
-    if (!current()) return;
+    const result = await shared.mainChatScroll.scrollToTarget(token, { el: m, align: "center" });
+    if (result.cancelled || !current()) return;
     const hit = document.querySelector(sel);
-    if (hit && isJumpPinned()) {
-      const target = centerTop(sc, hit);
-      if (Math.abs(sc.scrollTop - target) > 2) {
-        (0, shared.markProgrammaticScroll)();
-        sc.scrollTop = target;
-      }
-    }
-    if (current()) shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
+    shared.mainChatScroll.land(token, {
+      mode: "anchor",
+      id,
+      viewportY: hit ? hit.getBoundingClientRect().top : undefined,
+    });
     (0, shared.captureViewScroll)("collie", null, shared.navCur);
     (0, shared.updateSuperJump)();
     shared.flashEntry = { id, until: Date.now() + 1550 };
-    if (hit) {
-      (0, shared.replayClass)(hit, "flash");
-    }
+    if (hit) (0, shared.replayClass)(hit, "flash");
     setTimeout(() => {
       if (shared.flashEntry.id === id && Date.now() >= shared.flashEntry.until) {
         document.querySelector(sel)?.classList.remove("flash");

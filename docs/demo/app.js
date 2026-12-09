@@ -13,12 +13,14 @@ collieApp.register(function* (shared) {
   // The app fills the visible area: its height shrinks above the keyboard, and
   // it follows the visible area when the browser scrolls the page for it.
   const selectingIn = (el) => el.matches("#v-collie > .viewer") && shared.chatSelectionActive();
+  const isCollieViewer = (el) => el.matches("#v-collie > .viewer");
   function setVH() {
     const v = window.visualViewport;
     const root = document.documentElement.style;
     // Chats and terminals that were showing their latest lines keep showing them as the keyboard takes space.
+    // The main Collie conversation is owned by mainChatScroll, not this generic pin.
     const optLinked = (el) => el.matches("#v-collie > .viewer") && typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
-    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
+    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !isCollieViewer(el) && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
     root.setProperty("--vh", (v ? v.height : innerHeight) + "px");
     pinned.forEach((el) => { el.scrollTop = el.scrollHeight; });
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.onViewportResize?.();
@@ -46,22 +48,23 @@ collieApp.register(function* (shared) {
       const top = r.height > 0 ? el.getBoundingClientRect().top : null;
       el._pinH = r.height;
       el._pinTop = top;
-      const isCollie = el.matches("#v-collie > .viewer");
+      const isCollie = isCollieViewer(el);
+      if (isCollie) continue; // mainChatScroll owns every main-chat scroll write
       if (selectingIn(el) || !(was > 0 && r.height > 0)) continue;
-      if (isCollie && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
+      if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
         if (r.height < was) shared.optCompose.ensureLinkedVisible("main");
         continue;
       }
-      if (isCollie && typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
+      if (typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
       // Several shrinks can land in one frame, before the pin's scroll event:
       // judge "was at the bottom" against the old height too.
-      const atBottom = !(isCollie && shared.jumpPinned) && (el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX);
+      const atBottom = el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX;
       if (atBottom) {
         if (r.height < was) el.scrollTop = el.scrollHeight;
-      } else if (wasTop != null && !(isCollie && shared.entryScrolling)) {
+      } else if (wasTop != null) {
         const dTop = top - wasTop;
         if (dTop) {
-          if (isCollie) (0, shared.markProgrammaticScroll)();
+          (0, shared.markProgrammaticScroll)();
           el.scrollTop = Math.max(0, el.scrollTop + dTop);
         }
       }
