@@ -38,6 +38,11 @@ type fakeHerdr struct {
 	// onStart runs inside agent.start (while f.mu is held), letting a test
 	// deterministically interleave work before the launching caller resumes.
 	onStart func()
+	// readEntered is signaled once per pane.read call before the optional
+	// readGate wait, letting a test wait until a reconcile reaches its read.
+	readEntered chan struct{}
+	// readGate, when non-nil, blocks every pane.read until the channel closes.
+	readGate chan struct{}
 }
 
 type fakePane struct {
@@ -304,6 +309,15 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 	case "pane.read":
 		if f.readError != nil {
 			return nil, f.readError
+		}
+		if f.readEntered != nil {
+			select {
+			case f.readEntered <- struct{}{}:
+			default:
+			}
+		}
+		if f.readGate != nil {
+			<-f.readGate
 		}
 		p := f.panes[str("pane_id")]
 		if p == nil {

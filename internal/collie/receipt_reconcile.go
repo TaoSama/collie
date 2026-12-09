@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -194,7 +195,10 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		pane, id := c.receipt.PaneID, c.trigger.ID
 		evidence, read := byPane[pane]
 		if !read {
-			evidence = sp.readReceiptEvidence(ctx, pane, c.kind, idsByPane[pane], marks, baselinesByPane[pane])
+			// A detached snapshot: the goroutine keeps mutating its working
+			// marks map under sp.mu, while evidence reads happen without the
+			// lock. Handing over the same map would race on those writes.
+			evidence = sp.readReceiptEvidence(ctx, pane, c.kind, idsByPane[pane], maps.Clone(marks), baselinesByPane[pane])
 			byPane[pane] = evidence
 		}
 		found := sp.receiptFound(ctx, pane, id, evidence, c.receipt.Baseline)
@@ -279,12 +283,18 @@ func (sp *Super) routerBusySendingLocked() bool {
 func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live map[string]liveAgent, away map[string]bool) {
 	sp.mu.Lock()
 	sp.pruneBrokenLogBaselinesLocked(now)
-	if !now.Before(sp.receiptReconcileAt) && slices.ContainsFunc(sp.st.Triggers, func(t *Trigger) bool {
+	if !sp.unknownReceiptReconciling && !now.Before(sp.receiptReconcileAt) && slices.ContainsFunc(sp.st.Triggers, func(t *Trigger) bool {
 		r := t.Receipt
 		return t.Status == "failed" && r != nil && r.State == "unknown" && r.Finished != nil &&
 			!r.Finished.Before(now.Add(-receiptReconcileFor)) && r.PaneID != "" && live[r.Target].Pane == r.PaneID
 	}) {
-		go sp.reconcileUnknownReceipts(ctx, now, live)
+		sp.unknownReceiptReconciling = true
+		go func() {
+			sp.reconcileUnknownReceipts(ctx, now, live)
+			sp.mu.Lock()
+			sp.unknownReceiptReconciling = false
+			sp.mu.Unlock()
+		}()
 	}
 	if !sp.receiptReconciling && sp.deliveryAwaitingReadBackLocked("", "") {
 		sp.receiptReconciling = true

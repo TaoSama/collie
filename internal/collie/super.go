@@ -48,6 +48,7 @@ type Super struct {
 	receiptEventMarks     map[string]promptEventCursor
 	brokenLogBaselines    map[string]bool
 	receiptReconciling    bool
+	unknownReceiptReconciling bool
 	lateReceipts          []*Trigger
 	routerSendFails       routerSendFailBook
 	leaders               leaderBook
