@@ -1,0 +1,23 @@
+Conversation: 导航重构群 (group chat)
+
+Known projects:
+- 导航重构 (nav-rewrite、导航二期): 把侧栏导航改成可折叠树; confirmed facts (read-only, authoritative): 导航树的默认展开节点由人工锁定
+- 告警降噪: 收敛重复的线上告警通知
+Existing tags: 前端、导航、评审
+
+# Existing compressed context
+## 这是什么
+导航重构的协作群，参与者有前端、设计和测试。
+## 进展
+- 2026-12-01 确定折叠树方案。
+
+# Confirmed facts (read-only, authoritative, do not rewrite)
+折叠树最多两级，三级以上进抽屉。
+
+# Confirmed facts about people (read-only, authoritative)
+- 林晓: 林晓是设计负责人，对交互稿有最终确认权。
+
+# New messages
+林晓：折叠动效今天过一下
+陈默：好，我把评审后的改动一起带上
+系统：合并请求 #482 已通过全部检查

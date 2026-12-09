@@ -234,7 +234,10 @@ func (sp *Super) writeRouterFiles() error {
 	if sp.s.workbenchOn() {
 		wbDoc = routerWBDoc
 	}
-	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode).Replace(strings.ReplaceAll(routerDoc, "{{WB}}", wbDoc))
+	// Stage 0 ships the knowledge-base manual template behind a closed seam:
+	// routerKBSection(false) resolves {{KB}} to nothing, so generated router
+	// manuals stay byte-identical until the experiment switch lands.
+	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode, "{{KB}}", routerKBSection(false)).Replace(strings.ReplaceAll(routerDoc, "{{WB}}", wbDoc))
 	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err
