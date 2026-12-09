@@ -690,13 +690,153 @@ var (
 	// A numbered option can be as long as the line: Codex's update prompt
 	// spells out the install command. The numbering rules in parseApproval
 	// and screenAsks tell a menu from a printed list, not the length.
-	numberedRe = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.+?)\s*$`)
-	cursorRe   = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,90}?)\s*$`)
-	hintRe     = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
-	idleRe     = regexp.MustCompile(`(?i)^\s*[❯›>]\s*$|\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b`)
-	frameRe    = regexp.MustCompile(`^[\s│┃|╭╮╰╯─━═┌┐└┘╌┄┈]*$`)
-	ruleRe     = regexp.MustCompile(`[─━═]{12,}`)
+	numberedRe            = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.+?)\s*$`)
+	cursorRe              = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,90}?)\s*$`)
+	hintRe                = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
+	idleRe                = regexp.MustCompile(`(?i)^\s*[❯›>]\s*$|\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b`)
+	frameRe               = regexp.MustCompile(`^[\s│┃|╭╮╰╯─━═┌┐└┘╌┄┈]*$`)
+	ruleRe                = regexp.MustCompile(`[─━═]{12,}`)
+	titledRuleEdgeRe      = regexp.MustCompile(`^\s*[╭┌├]?[─━═]+\s*(.+?)\s*[─━═]+[╮┐┤]?\s*$`)
+	titledRuleLeftRe      = regexp.MustCompile(`^\s*[╭┌├]?[─━═]{12,}\s+(\S.*)$`)
+	titledRuleRightRe     = regexp.MustCompile(`^\s*([^\s●⏺•○⎿❯›>$#/*\-][^(\[="'{}\n]{0,48}?)\s+[─━═]{12,}[╮┐┤]?\s*$`)
+	approvalTabLineRe     = regexp.MustCompile(`^\s*(?:(?:←\s*)?[☐☒]\s|←\s*✔\s|✔\s+Submit(?:\s|$)|✔\s+.*[☐☒✔]\s)`)
+	approvalToolLeadRe    = regexp.MustCompile(`^\s*[●⏺]\s+(?:[A-Z][A-Za-z0-9 _.-]{0,40}\(|(?:Stop\s+Task|Monitor|Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Called|Fetched|Checked|Bash|Task|Agent|Skill|Grep|Glob|Edit|Write|WebFetch|WebSearch|NotebookEdit|TodoWrite|Subagent)\b)`)
+	approvalToolSummaryRe = regexp.MustCompile(`(?i)^\s*(?:[●⏺•]\s+)?(?:Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Checked|Fetched)\s+\d+\s+(?:files?|commands?|matches?|patterns?|lines?|tools?|tasks?|searches?)\b`)
+	approvalToolExpandRe  = regexp.MustCompile(`(?i)\(ctrl\+o\s+to\s+expand\)\s*$`)
+	approvalToolResultRe  = regexp.MustCompile(`^\s*⎿`)
 )
+
+type approvalRule struct {
+	idx   int
+	title string
+}
+
+func approvalRuleTitle(line string) (string, bool) {
+	count := 0
+	for _, r := range line {
+		if r == '─' || r == '━' || r == '═' {
+			count++
+		}
+	}
+	if count < 12 {
+		return "", false
+	}
+	for _, re := range []*regexp.Regexp{titledRuleEdgeRe, titledRuleLeftRe, titledRuleRightRe} {
+		m := re.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		title := strings.TrimSpace(strings.Trim(m[1], "─━═╭╮╰╯┌┐└┘├┤│┃ "))
+		if title != "" && cells(title) <= 80 {
+			return title, true
+		}
+	}
+	return "", false
+}
+
+func approvalIndent(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " "))
+}
+
+func isApprovalToolOutputLine(line string) bool {
+	return approvalToolResultRe.MatchString(line) ||
+		approvalToolLeadRe.MatchString(line) ||
+		approvalToolSummaryRe.MatchString(line) ||
+		approvalToolExpandRe.MatchString(line)
+}
+
+// approvalQuestion keeps the current dialog bounded by its nearest upper rule.
+// Rules inside or below the options are never candidates for that boundary.
+func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
+	limit = max(0, min(limit, len(lines)))
+	from := max(0, limit-18)
+	ruleTitle := ""
+	for i := len(rules) - 1; i >= 0; i-- {
+		rule := rules[i]
+		if rule.idx > limit {
+			continue
+		}
+		if rule.idx >= from {
+			from = rule.idx
+			ruleTitle = rule.title
+		}
+		break
+	}
+
+	foundBoundary := false
+	for i := limit - 1; i >= from; i-- {
+		if strings.TrimSpace(lines[i]) == "• Queued follow-up inputs" {
+			from = i + 1
+			ruleTitle = ""
+			foundBoundary = true
+			break
+		}
+	}
+	if !foundBoundary {
+		for i := limit - 1; i >= from; i-- {
+			if !approvalTabLineRe.MatchString(lines[i]) {
+				continue
+			}
+			tabStart := i
+			for tabStart > from && approvalTabLineRe.MatchString(lines[tabStart-1]) {
+				tabStart--
+			}
+			if tabStart > from {
+				from = tabStart
+				ruleTitle = ""
+			}
+			foundBoundary = true
+			break
+		}
+	}
+	if !foundBoundary {
+		for i := limit - 1; i >= from; i-- {
+			if !isApprovalToolOutputLine(lines[i]) {
+				continue
+			}
+			cut := i + 1
+			if approvalToolResultRe.MatchString(lines[i]) {
+				resultIndent := approvalIndent(lines[i])
+				for cut < limit && strings.TrimSpace(lines[cut]) != "" &&
+					!approvalTabLineRe.MatchString(lines[cut]) &&
+					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "?") &&
+					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "？") &&
+					approvalIndent(lines[cut]) > resultIndent &&
+					len(trimBlank(lines[cut+1:limit])) > 0 {
+					cut++
+				}
+			}
+			if len(trimBlank(lines[cut:limit])) > 0 {
+				from = cut
+				ruleTitle = ""
+			}
+			break
+		}
+	}
+
+	body := trimBlank(lines[from:limit])
+	if ruleTitle == "" {
+		return strings.Join(body, "\n")
+	}
+	if len(body) == 0 {
+		return ruleTitle
+	}
+	if strings.EqualFold(strings.TrimSpace(body[0]), ruleTitle) || approvalTabLineRe.MatchString(body[0]) {
+		return strings.Join(body, "\n")
+	}
+	minIndent := -1
+	for _, line := range body {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		indent := approvalIndent(line)
+		if minIndent < 0 || indent < minIndent {
+			minIndent = indent
+		}
+	}
+	body = append([]string{strings.Repeat(" ", max(0, minIndent)) + ruleTitle, ""}, body...)
+	return strings.Join(body, "\n")
+}
 
 // moveKeys builds the arrow+Enter keystrokes from cur to target idx.
 func moveKeys(cur, idx int) []string {
@@ -719,15 +859,22 @@ func parseApproval(screen string) Approval {
 	// Blank and frame lines become paragraph breaks (""), so the card can
 	// reflow the dialog's text; a long rule marks where the dialog begins.
 	var lines []string
-	var rules []int
+	var rules []approvalRule
 	width := 0
 	for _, l := range strings.Split(screen, "\n") {
 		width = max(width, cells(strings.TrimRight(l, " ")))
 		l = strings.TrimRight(strings.Trim(strings.TrimRight(l, " "), "│┃"), " ")
 		if frameRe.MatchString(l) {
 			if ruleRe.MatchString(l) {
-				rules = append(rules, len(lines))
+				rules = append(rules, approvalRule{idx: len(lines)})
 			}
+			if len(lines) > 0 && lines[len(lines)-1] != "" {
+				lines = append(lines, "")
+			}
+			continue
+		}
+		if title, ok := approvalRuleTitle(l); ok {
+			rules = append(rules, approvalRule{idx: len(lines), title: title})
 			if len(lines) > 0 && lines[len(lines)-1] != "" {
 				lines = append(lines, "")
 			}
@@ -762,7 +909,7 @@ func parseApproval(screen string) Approval {
 		}
 		// Some terminals wrap options flush left. A word that would not
 		// have fit on the preceding line can continue the option there.
-		return len(line)-len(strings.TrimLeft(line, " ")) >= 4 ||
+		return approvalIndent(line) >= 4 ||
 			i > 0 && lines[i-1] != "" && cells(lines[i-1])+1+cells(words[0]) > width
 	}
 	digit := func(l string) int {
@@ -892,28 +1039,7 @@ func parseApproval(screen string) Approval {
 	if len(a.Choices) < 2 || len(a.Choices) > 9 {
 		a.Choices = nil
 	}
-	from := start - 18
-	top := -1
-	for i := len(rules) - 1; i >= 0; i-- {
-		if rules[i] < start {
-			top = rules[i]
-			break
-		}
-	}
-	if top >= 0 && start-top <= 48 {
-		from = top
-	}
-	if from < 0 {
-		from = 0
-	}
-	// Codex's opened question: what is above it is the conversation.
-	for i := start - 1; i >= from; i-- {
-		if strings.TrimSpace(lines[i]) == "• Queued follow-up inputs" {
-			from = i + 1
-			break
-		}
-	}
-	a.Question = strings.Join(trimBlank(lines[from:start]), "\n")
+	a.Question = approvalQuestion(lines, rules, start)
 	return a
 }
 
