@@ -518,9 +518,15 @@
       </div>
       <span class="mt-step-hint">${esc(metaTagsText(d))}</span>
     </div>`;
+    const notice = state.sheetNotice?.text
+      ? `<div class="mt-sheet-notice ${state.sheetNotice.kind === "ok" ? "ok" : "attn"}" role="alert" data-mt-notice>
+          <span>${esc(state.sheetNotice.text)}</span>
+        </div>`
+      : "";
+    const dirtyNote = `<span class="mt-dirty-note" data-mt-dirty-note${state.draftDirty ? "" : " hidden"}>${esc(tx("mt.dirtyNote", null, "有未保存修改"))}</span>`;
     const foot = tab === "logs"
       ? `<div class="mt-sheet-foot">
-          <span class="mt-step-hint"></span>
+          <div class="mt-sheet-foot-group">${dirtyNote}</div>
           <div class="mt-sheet-foot-group">
             <button type="button" class="btn small" data-mt-tab="config">${esc(tx("mt.editThisRule", null, "编辑此规则"))}</button>
             <button type="button" class="btn small primary" data-mt-sheet-close>${esc(tx("mt.done", null, "完成"))}</button>
@@ -529,7 +535,7 @@
       : `<div class="mt-sheet-foot">
           <div class="mt-sheet-foot-group">
             ${!d.isNew && d.id ? `<button type="button" class="btn small danger" data-mt-del>${esc(tx("mt.delRuleBtn", null, "删除规则"))}</button>` : ""}
-            <span class="mt-dirty-note" data-mt-dirty-note${state.draftDirty ? "" : " hidden"}>${esc(tx("mt.dirtyNote", null, "有未保存修改"))}</span>
+            ${dirtyNote}
           </div>
           <div class="mt-sheet-foot-group">
             <button type="button" class="btn small" data-mt-sheet-close>${esc(tx("mt.cancel", null, "取消"))}</button>
@@ -552,6 +558,7 @@
       </div>
       ${tabBar}
       <div class="sheet-body mt-sheet-body">${tab === "logs" ? renderHitsPane(state) : renderConfigBody(d, state)}</div>
+      ${notice}
       ${foot}`;
   }
 
