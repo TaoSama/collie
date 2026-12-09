@@ -35,6 +35,8 @@ PWA 没有浏览器的返回按钮，靠系统返回手势走 `history`。从通
 
 ## 测量
 
+44px 主要控件点击区域只适用于上述手机单栏断点或 `(pointer: coarse)` 粗指针环境，严禁作为桌面全局控件高度。桌面控件必须使用 `docs/design/DESIGN_SYSTEM.md`「控件尺寸与触控热区」列出的 32–34px 尺寸体系；原型稿或评审要求与该文件冲突时，一律以该文件为准。自动几何检查必须分别报告手机触控热区和桌面控件高度，不能用「全端至少 44px」作为通过条件。
+
 演示站（`sh scripts/demo.sh`，`python3 -m http.server -d docs/demo`）就是真实前端，可以用 Playwright 的手机模拟（`isMobile`、`hasTouch`、iOS/Android UA）和 CDP `Emulation.setSafeAreaInsetsOverride` 模拟刘海。量的是点击区域（主要控件不小于 44px，视觉小的圆按钮用 `::after` 扩大热区）、小于 12px 的字、超出视口的元素和横向滚动。iOS 键盘只能把 `--vh` 改小来模拟，Playwright 缩小视口相当于 Android 的行为。
 
 本地构建演示站后，用 `COLLIE_TEST_CDP=http://127.0.0.1:9222 node --test scripts/test/foldable-layout.test.mjs` 跑折叠屏回归，端口使用实际的 Chrome CDP 端口。Playwright 安装在其他目录时，可用 `COLLIE_TEST_PLAYWRIGHT` 指定模块路径。回归覆盖 709/768/820 触屏、1024 平板和 900/1440 桌面，以及切页、键盘开关、侧栏标题和模拟安全区。

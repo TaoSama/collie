@@ -10,4 +10,5 @@ go test ./... -count=1
 for source in web/*.js; do
   node --check "$source"
 done
+node scripts/check-design-system.mjs
 node --test scripts/test/*.test.mjs

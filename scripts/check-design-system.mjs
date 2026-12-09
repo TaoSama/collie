@@ -1,0 +1,247 @@
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+const SIZE_PROPERTIES = new Set([
+  "height",
+  "min-height",
+  "width",
+  "min-width",
+  "block-size",
+  "min-block-size",
+  "inline-size",
+  "min-inline-size",
+]);
+const TOUCH_SIZE = /\b44px\b/i;
+const MOBILE_MAX_WIDTH_PX = 760;
+
+// Preserve offsets while hiding comments and strings from the block parser.
+export function maskCss(source) {
+  const chars = source.split("");
+  let state = "normal";
+  let quote = "";
+  for (let i = 0; i < chars.length; i++) {
+    const char = chars[i];
+    const next = chars[i + 1];
+    if (state === "comment") {
+      if (char === "*" && next === "/") {
+        chars[i] = chars[i + 1] = " ";
+        i++;
+        state = "normal";
+      } else if (char !== "\n") {
+        chars[i] = " ";
+      }
+      continue;
+    }
+    if (state === "string") {
+      if (char !== "\n") chars[i] = " ";
+      if (char === "\\" && next !== undefined) {
+        if (next !== "\n") chars[i + 1] = " ";
+        i++;
+      } else if (char === quote) {
+        state = "normal";
+      }
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      chars[i] = chars[i + 1] = " ";
+      i++;
+      state = "comment";
+    } else if (char === '"' || char === "'") {
+      chars[i] = " ";
+      quote = char;
+      state = "string";
+    }
+  }
+  return chars.join("");
+}
+
+function splitMediaQueries(query) {
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < query.length; i++) {
+    if (query[i] === "(") depth++;
+    if (query[i] === ")") depth--;
+    if (query[i] === "," && depth === 0) {
+      parts.push(query.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(query.slice(start));
+  return parts;
+}
+
+export function isTouchMediaQuery(query) {
+  return splitMediaQueries(query).every((part) => {
+    const branch = part.trim().toLowerCase();
+    if (!branch || /\b(?:not|or)\b/.test(branch)) return false;
+    if (/\(\s*pointer\s*:\s*coarse\s*\)/.test(branch)) return true;
+    const width = branch.match(/\(\s*max-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)/);
+    return width !== null && Number(width[1]) <= MOBILE_MAX_WIDTH_PX;
+  });
+}
+
+function lineIndex(source) {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\n") starts.push(i + 1);
+  }
+  return (offset) => {
+    let low = 0;
+    let high = starts.length;
+    while (low + 1 < high) {
+      const middle = (low + high) >> 1;
+      if (starts[middle] <= offset) low = middle;
+      else high = middle;
+    }
+    return low + 1;
+  };
+}
+
+export function findDesktopTouchSizes(source, file = "fixture.css") {
+  const masked = maskCss(source);
+  const lineAt = lineIndex(source);
+  const violations = [];
+
+  function inspectDeclaration(start, end, context, touchMedia) {
+    if (touchMedia) return;
+    const statement = masked.slice(start, end);
+    const leading = statement.match(/^\s*/)[0].length;
+    const match = statement.slice(leading).match(/^([a-zA-Z-]+)\s*:\s*([\s\S]*?)\s*$/);
+    if (!match) return;
+    const property = match[1].toLowerCase();
+    const value = match[2].trim().replace(/\s+/g, " ");
+    if (!SIZE_PROPERTIES.has(property) || !TOUCH_SIZE.test(value)) return;
+    violations.push({
+      file,
+      line: lineAt(start + leading),
+      context: context.join(" > ") || "<root>",
+      property,
+      value,
+    });
+  }
+
+  function scanBlock(start, context, touchMedia, expectsClose) {
+    let statementStart = start;
+    let parentheses = 0;
+    let brackets = 0;
+    for (let i = start; i < masked.length; i++) {
+      const char = masked[i];
+      if (char === "\\") {
+        i++;
+        continue;
+      }
+      if (char === "(") parentheses++;
+      else if (char === ")") {
+        parentheses--;
+        if (parentheses < 0) throw new Error(`${file}:${lineAt(i)}: unmatched closing parenthesis`);
+      } else if (char === "[") brackets++;
+      else if (char === "]") {
+        brackets--;
+        if (brackets < 0) throw new Error(`${file}:${lineAt(i)}: unmatched closing bracket`);
+      }
+      if (parentheses !== 0 || brackets !== 0) continue;
+
+      if (char === "{") {
+        const prelude = masked.slice(statementStart, i).trim().replace(/\s+/g, " ");
+        const media = prelude.match(/^@media(?=\s|\()([\s\S]+)$/i);
+        const childTouchMedia = touchMedia || (media !== null && isTouchMediaQuery(media[1]));
+        const close = scanBlock(i + 1, [...context, prelude], childTouchMedia, true);
+        i = close;
+        statementStart = close + 1;
+        parentheses = 0;
+        brackets = 0;
+      } else if (char === ";") {
+        inspectDeclaration(statementStart, i, context, touchMedia);
+        statementStart = i + 1;
+      } else if (char === "}") {
+        if (!expectsClose) throw new Error(`${file}:${lineAt(i)}: unexpected closing brace`);
+        inspectDeclaration(statementStart, i, context, touchMedia);
+        return i;
+      }
+    }
+    if (parentheses !== 0 || brackets !== 0) {
+      throw new Error(`${file}: unclosed parenthesis or bracket in ${context.at(-1) || "<root>"}`);
+    }
+    if (expectsClose) throw new Error(`${file}: unclosed block: ${context.at(-1) || "<root>"}`);
+    inspectDeclaration(statementStart, masked.length, context, touchMedia);
+    return masked.length;
+  }
+
+  scanBlock(0, [], false, false);
+  return violations;
+}
+
+function baselineKey(item) {
+  return JSON.stringify([item.file, item.context, item.property, item.value]);
+}
+
+export function withoutBaseline(violations, baseline) {
+  const remaining = new Map();
+  for (const [file, entries] of Object.entries(baseline)) {
+    if (!Array.isArray(entries)) throw new Error(`Invalid baseline entries for ${file}`);
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || entry.length !== 4 || !Number.isInteger(entry[3]) || entry[3] < 1) {
+        throw new Error(`Invalid baseline entry for ${file}`);
+      }
+      const [context, property, value, count] = entry;
+      const key = baselineKey({ file, context, property, value });
+      remaining.set(key, (remaining.get(key) || 0) + count);
+    }
+  }
+  return violations.filter((item) => {
+    const key = baselineKey(item);
+    const count = remaining.get(key) || 0;
+    if (count === 0) return true;
+    if (count === 1) remaining.delete(key);
+    else remaining.set(key, count - 1);
+    return false;
+  });
+}
+
+export async function scanWebCss(root) {
+  const directory = path.join(root, "web");
+  const entries = await readdir(directory, { withFileTypes: true });
+  const violations = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile() || !entry.name.endsWith(".css")) continue;
+    const file = `web/${entry.name}`;
+    const source = await readFile(path.join(directory, entry.name), "utf8");
+    violations.push(...findDesktopTouchSizes(source, file));
+  }
+  return violations;
+}
+
+async function main() {
+  const { values } = parseArgs({
+    args: process.argv.slice(2),
+    options: { help: { type: "boolean", short: "h" } },
+    allowPositionals: false,
+  });
+  if (values.help) {
+    process.stdout.write("Usage: node scripts/check-design-system.mjs\n\nReject new desktop 44px control sizes in web/*.css.\n");
+    return;
+  }
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const violations = await scanWebCss(root);
+  const baseline = JSON.parse(await readFile(path.join(root, "scripts/design-system-44px-baseline.json"), "utf8"));
+  const additions = withoutBaseline(violations, baseline);
+  if (additions.length > 0) {
+    for (const item of additions) {
+      process.stderr.write(`${item.file}:${item.line}: ${item.property}: ${item.value} must be inside a mobile/coarse @media block (${item.context})\n`);
+    }
+    throw new Error(`design-system: ${additions.length} new desktop 44px size declaration(s)`);
+  }
+  process.stdout.write(`design-system: no new desktop 44px sizes (${violations.length} existing declarations checked against baseline)\n`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
+}
