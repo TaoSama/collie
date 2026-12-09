@@ -171,3 +171,20 @@ func fallbackText(s, fallback string) string {
 	}
 	return s
 }
+
+// deliverOutboxFeedback forwards the structured feedback carried by a
+// lark-bot reply once the reply itself has been delivered. It is only called
+// from the send/confirmation paths, so a reply that loses its authorization
+// while sitting offline as pending can never produce a chat:main side effect.
+// The stable dedup keys in deliverDuomuFeedback make repeated confirmations
+// (immediate send plus a later deferred confirmation) idempotent.
+func (h *extHost) deliverOutboxFeedback(o *OutboxItem) {
+	if len(o.Feedback) == 0 && len(o.MalformedFeedback) == 0 {
+		return
+	}
+	conv, ok := h.store.conv(o.Conv)
+	if !ok {
+		return
+	}
+	h.deliverDuomuFeedback(conv, o.Trigger, o.Feedback, o.MalformedFeedback)
+}

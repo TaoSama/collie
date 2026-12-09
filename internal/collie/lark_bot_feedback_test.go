@@ -127,7 +127,9 @@ func TestLarkBotOutboxStripsFeedbackAndForwardsToMain(t *testing.T) {
 	f.openGroup(t)
 	message := extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "ask", Sender: botOwner, Text: "hello", Addressed: true}
 	botReceive(t, f.bot, message)
+	f.sp.mu.Lock()
 	tg := f.sp.st.Triggers[0]
+	f.sp.mu.Unlock()
 	payload := `{"title":"希望导出聊天记录","proposer":"小王","scenario":"归档需要","proposal":"设置页加导出按钮"}`
 	reply := "已记录给文韬评估。\n" + duomuFeedbackMarkerStart + payload + duomuFeedbackMarkerEnd
 	o, err := f.h.sendOut(tg.Thread, reply, extproto.KindAnswer, runInfo{}, tg.ID)
@@ -146,13 +148,12 @@ func TestLarkBotOutboxStripsFeedbackAndForwardsToMain(t *testing.T) {
 	if strings.Contains(sent.Text, duomuFeedbackMarkerStart) || strings.Contains(sent.Text, duomuFeedbackMarkerEnd) {
 		t.Fatalf("the extension received internal markers: %q", sent.Text)
 	}
-	var feedback *Trigger
-	for _, candidate := range f.sp.st.Triggers {
-		if candidate.Source == extFeedbackSource && candidate.Thread == mainThread {
-			feedback = candidate
-			break
-		}
-	}
+	// Feedback is delivered from the asynchronous send path after the reply
+	// reaches the extension, so wait for it rather than reading immediately.
+	waitFor(t, "feedback trigger", func() bool {
+		return containsFeedbackTrigger(f.sp, "希望导出聊天记录")
+	})
+	feedback := firstFeedbackTrigger(f.sp)
 	if feedback == nil {
 		t.Fatal("no chat:main feedback trigger created")
 	}
@@ -172,10 +173,10 @@ func TestLarkBotOutboxStripsFeedbackAndForwardsToMain(t *testing.T) {
 		}
 	}
 	// A redelivery with the same anchor and payload is deduplicated.
-	before := len(f.sp.st.Triggers)
+	before := triggerCount(f.sp)
 	f.h.deliverDuomuFeedback(mustConv(t, f.h, o.Conv), tg.ID,
 		[]duomuFeedback{{Title: "希望导出聊天记录", Proposer: "小王", Scenario: "归档需要", Proposal: "设置页加导出按钮"}}, nil)
-	if len(f.sp.st.Triggers) != before {
+	if triggerCount(f.sp) != before {
 		t.Fatal("identical feedback was forwarded twice")
 	}
 }
@@ -204,7 +205,9 @@ func TestLarkBotFeedbackDroppedAfterAnyoneRevoked(t *testing.T) {
 	}
 	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "ask",
 		Sender: "ou_member", SenderName: "小王", Text: "hello", Addressed: true})
+	f.sp.mu.Lock()
 	tg := f.sp.st.Triggers[0]
+	f.sp.mu.Unlock()
 	payload := duomuFeedbackMarkerStart + `{"title":"撤权后建议","proposer":"小王"}` + duomuFeedbackMarkerEnd
 	reply := "答复正文\n" + payload
 
@@ -224,20 +227,19 @@ func TestLarkBotFeedbackDroppedAfterAnyoneRevoked(t *testing.T) {
 	// A second member request, then revocation before its reply is enqueued.
 	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "ask2",
 		Sender: "ou_member", SenderName: "小王", Text: "again", Addressed: true})
+	f.sp.mu.Lock()
 	tg2 := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
+	f.sp.mu.Unlock()
 	if code := setBotConv(t, f.sp, cid, `"anyone":false`); code != http.StatusOK {
 		t.Fatalf("disable anyone = %d", code)
 	}
-	before := len(f.sp.st.Triggers)
+	before := triggerCount(f.sp)
 	o2, err := f.h.sendOut(tg2.Thread, reply, extproto.KindAnswer, runInfo{}, tg2.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if containsFeedbackTrigger(f.sp, "撤权后建议") && len(f.sp.st.Triggers) > before {
-		t.Fatal("a revoked member request still produced a chat:main feedback event")
-	}
-	if len(f.sp.st.Triggers) != before {
-		t.Fatalf("revocation must not add any trigger: got %d new", len(f.sp.st.Triggers)-before)
+	if triggerCount(f.sp) != before {
+		t.Fatalf("revocation must not add any trigger: got %d new", triggerCount(f.sp)-before)
 	}
 	waitFor(t, "revoked send fails", func() bool {
 		return f.h.store.out(o2.Ref) != nil && f.h.store.out(o2.Ref).State == extproto.DeliveryFailed
@@ -252,12 +254,122 @@ func TestLarkBotFeedbackDroppedAfterAnyoneRevoked(t *testing.T) {
 }
 
 func containsFeedbackTrigger(sp *Super, title string) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
 	for _, tg := range sp.st.Triggers {
 		if tg.Source == extFeedbackSource && tg.Thread == mainThread && strings.Contains(tg.Text, title) {
 			return true
 		}
 	}
 	return false
+}
+
+func countFeedbackTriggers(sp *Super) int {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	n := 0
+	for _, tg := range sp.st.Triggers {
+		if tg.Source == extFeedbackSource && tg.Thread == mainThread {
+			n++
+		}
+	}
+	return n
+}
+
+func triggerCount(sp *Super) int {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return len(sp.st.Triggers)
+}
+
+func firstFeedbackTrigger(sp *Super) *Trigger {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, candidate := range sp.st.Triggers {
+		if candidate.Source == extFeedbackSource && candidate.Thread == mainThread {
+			return candidate
+		}
+	}
+	return nil
+}
+
+// offlineFeedbackFixture opens the bot group to anyone and returns a reply
+// carrying one feedback block, with the extension process stopped so sends
+// stay in outPending until the caller restarts the run.
+func offlineFeedbackFixture(t *testing.T, askID, title string) (*botTestFixture, *Trigger, string, *OutboxItem) {
+	t.Helper()
+	f := newBotTestFixture(t)
+	f.openGroup(t)
+	cid := convID(larkBotID, botGroup)
+	if code := setBotConv(t, f.sp, cid, `"anyone":true`); code != http.StatusOK {
+		t.Fatalf("enable anyone = %d", code)
+	}
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: askID,
+		Sender: "ou_member", SenderName: "小王", Text: "hello", Addressed: true})
+	f.sp.mu.Lock()
+	tg := f.sp.st.Triggers[0]
+	f.sp.mu.Unlock()
+	reply := "答复正文\n" + duomuFeedbackMarkerStart +
+		`{"title":"` + title + `","proposer":"小王"}` + duomuFeedbackMarkerEnd
+	f.run.mu.Lock()
+	f.run.proc.State = extStopped
+	f.run.mu.Unlock()
+	o, err := f.h.sendOut(tg.Thread, reply, extproto.KindAnswer, runInfo{}, tg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.h.store.out(o.Ref); got == nil || got.State != outPending {
+		t.Fatalf("offline send should stay pending, got %+v", got)
+	}
+	if len(o.Feedback) != 1 || len(o.MalformedFeedback) != 0 {
+		t.Fatalf("feedback must be persisted on the outbox item: %+v", o)
+	}
+	return f, tg, cid, o
+}
+
+func TestLarkBotFeedbackBlockedWhenPendingReplyRevoked(t *testing.T) {
+	f, _, cid, o := offlineFeedbackFixture(t, "ask-offline", "offline then revoked")
+	if countFeedbackTriggers(f.sp) != 0 {
+		t.Fatal("feedback must not be forwarded while the reply is still pending")
+	}
+	// Revocation happens while the extension is offline and the reply waits.
+	if code := setBotConv(t, f.sp, cid, `"anyone":false`); code != http.StatusOK {
+		t.Fatalf("disable anyone = %d", code)
+	}
+	f.run.mu.Lock()
+	f.run.proc.State = extRunning
+	f.run.mu.Unlock()
+	f.h.retrySends(f.run)
+	waitFor(t, "revoked retry fails", func() bool {
+		return f.h.store.out(o.Ref) != nil && f.h.store.out(o.Ref).State == extproto.DeliveryFailed
+	})
+	if countFeedbackTriggers(f.sp) != 0 {
+		t.Fatal("a reply rejected after revocation must not leave a chat:main feedback event")
+	}
+}
+
+func TestLarkBotFeedbackDeliveredOnceWhenPendingReplyGoesOut(t *testing.T) {
+	f, _, _, o := offlineFeedbackFixture(t, "ask-online", "offline then delivered")
+	if countFeedbackTriggers(f.sp) != 0 {
+		t.Fatal("feedback must wait for the actual delivery")
+	}
+	// Still authorized when the extension comes back: the retry sends and the
+	// feedback follows exactly once.
+	f.run.mu.Lock()
+	f.run.proc.State = extRunning
+	f.run.mu.Unlock()
+	f.h.retrySends(f.run)
+	waitFor(t, "pending retry delivers", func() bool {
+		return f.h.store.out(o.Ref) != nil && f.h.store.out(o.Ref).State == extproto.DeliverySent
+	})
+	if countFeedbackTriggers(f.sp) != 1 || !containsFeedbackTrigger(f.sp, "offline then delivered") {
+		t.Fatalf("exactly one feedback event expected, got %d", countFeedbackTriggers(f.sp))
+	}
+	// A duplicate confirmation (e.g. a second delivery callback) is deduplicated.
+	f.h.deliverOutboxFeedback(f.h.store.out(o.Ref))
+	if countFeedbackTriggers(f.sp) != 1 {
+		t.Fatal("repeated delivery confirmation duplicated the feedback")
+	}
 }
 
 func mustConv(t *testing.T, h *extHost, id string) InboxConv {

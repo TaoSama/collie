@@ -32,6 +32,10 @@ type OutboxItem struct {
 	WatchRuleID    string                `json:"watch_rule_id,omitempty"`
 	WatchMsgKey    string                `json:"watch_msg_key,omitempty"`
 	WatchReplyKind string                `json:"watch_reply_kind,omitempty"`
+	// Feedback stripped from a lark-bot reply, kept with the send so it is
+	// forwarded to chat:main only after the group reply is actually delivered.
+	Feedback          []duomuFeedback `json:"feedback,omitempty"`
+	MalformedFeedback []string        `json:"malformed_feedback,omitempty"`
 }
 
 // OutFile is a picture or file a send carries, kept on the hub's disk.
