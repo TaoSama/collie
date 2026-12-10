@@ -58,7 +58,7 @@ function bindFixture(initial = {}) {
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "auto_approve_command", "paused", "auto_archive", "quiet_chat"]) {
+  for (const field of ["notify_lark", "bypass", "auto_approve_command", "paused", "auto_archive", "quiet_chat", "notify_stash"]) {
     form[field] = {
       checked: field === "bypass" ? !saved.ask_permissions : !!saved[field],
       addEventListener() {},
@@ -111,6 +111,19 @@ test("auto-approve uses native checkbox rows in Other and defaults on for old sn
   assert.match(card, /自动同意权限申请（Yes and always allow）/);
   assert.match(card, /普通提问选择题和登录弹窗仍留给你确认/);
   assert.match(card, /id="auto-cmd-hint" hidden><\/small>/);
+});
+
+test("notify stash reuses the existing native checkbox rows and defaults off", () => {
+  const html = renderSettings({ notify_stash: false }, "zh");
+  const otherIdx = html.indexOf("其他</h4>");
+  const card = html.slice(otherIdx, html.indexOf("</section>", otherIdx));
+  const quietIdx = card.indexOf('name="quiet_chat"');
+  const stashIdx = card.indexOf('name="notify_stash"');
+  const pausedIdx = card.indexOf('name="paused"');
+  assert.ok(quietIdx > 0 && stashIdx > quietIdx && pausedIdx > stashIdx, "native checkbox order");
+  assert.match(card, /<label class="check"><input type="checkbox" name="notify_stash" > 后台通知暂存：/);
+  assert.doesNotMatch(card, /notify-stash-switch|class="switch"/);
+  assert.match(renderSettings({ notify_stash: true }, "zh"), /<input type="checkbox" name="notify_stash" checked>/);
 });
 
 test("explicitly disabled auto-approve renders unchecked with an inline hint", () => {

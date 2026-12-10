@@ -711,6 +711,8 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		tone = "blocked"
 	}
 	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: tone}
+	t.Entry = e.ID
+	sp.markNotifyStashLocked(t, e)
 	if err := sp.commitTriggerLocked(t, th, e, &updated); err != nil {
 		return err
 	}

@@ -156,6 +156,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
 			return
 		}
+		t.HoldForHuman = false
 		t.Targets = remove(t.Targets, target)
 		if len(t.Targets) == 0 {
 			t.Status = "failed"

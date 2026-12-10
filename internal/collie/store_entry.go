@@ -28,11 +28,14 @@ type Entry struct {
 	Cwd           string         `json:"cwd,omitempty"`     // working directory on the originating machine
 	Files         []replyFile    `json:"files,omitempty"`
 	// The dialog a "等你确认" event is about (decisions.go).
-	Ask        *DialogAsk       `json:"ask,omitempty"`
-	TriggerID  string           `json:"trigger_id,omitempty"`
-	ClientID   string           `json:"client_id,omitempty"`
-	SilentAck  bool             `json:"silent_ack,omitempty"`
-	ClearedAck string           `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
+	Ask        *DialogAsk `json:"ask,omitempty"`
+	TriggerID  string     `json:"trigger_id,omitempty"`
+	ClientID   string     `json:"client_id,omitempty"`
+	SilentAck  bool       `json:"silent_ack,omitempty"`
+	ClearedAck string     `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
+	// StashedWith is the human message this background entry was delivered with.
+	// It stays out of the standalone timeline and renders as attached context.
+	StashedWith string               `json:"stashed_with,omitempty"`
 	Removed     bool                 `json:"removed,omitempty"`
 	Receipt     *deliveryReceipt     `json:"receipt,omitempty"`      // populated only in the chat view
 	FailedItems []failedDeliveryItem `json:"failed_items,omitempty"` // per-message details & resend targets for coalesced send failures

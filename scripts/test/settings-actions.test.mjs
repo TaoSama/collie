@@ -24,7 +24,7 @@ function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat"]) {
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash"]) {
     form[field] = { checked: field === "bypass", addEventListener() {} };
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };
@@ -226,6 +226,18 @@ test("quiet chat defaults off and can be saved both ways without restarting", as
   assert.deepEqual(f.calls, ["save", "save"]);
 });
 
+test("notify stash defaults off and saves both ways without restarting", async () => {
+  const f = fixture();
+  assert.equal(f.form.notify_stash.checked, false);
+  for (const checked of [true, false]) {
+    f.form.notify_stash.checked = checked;
+    await f.submit();
+    assert.equal(f.saved.notify_stash, checked);
+    assert.deepEqual(f.labels(), ordinary);
+  }
+  assert.deepEqual(f.calls, ["save", "save"]);
+});
+
 test("experimental settings save through the main settings form actions", async () => {
   const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~" };
   const handlers = {}, actions = [{}, {}], calls = [], messages = [];
@@ -245,7 +257,7 @@ test("experimental settings save through the main settings form actions", async 
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat"]) {
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash"]) {
     form[field] = { checked: field === "bypass", addEventListener() {} };
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };

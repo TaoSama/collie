@@ -240,6 +240,8 @@ type Settings struct {
 	// How long a chat reply should usually be, in characters (an English word counts as one).
 	ReplyChars int  `json:"reply_chars"`
 	QuietChat  bool `json:"quiet_chat,omitempty"`
+	// NotifyStash holds ordinary background progress until the next human message (default off).
+	NotifyStash bool `json:"notify_stash,omitempty"`
 	// The old limit in words (a Chinese character counted as half a word); read once to migrate.
 	ReplyWords int  `json:"reply_words,omitempty"`
 	Paused     bool `json:"paused,omitempty"`

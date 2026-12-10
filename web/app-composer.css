@@ -58,7 +58,9 @@
 @media (pointer: coarse) { .super-jump { width: 44px; height: 44px; } }
 #super-composer:has(.pending-wrap.open) .super-jump,
 #super-composer:has(.cbox.linked) .super-jump,
-#super-composer:has(.cbox.linked) .pending-wrap { display: none; }
+#super-composer:has(.cbox.linked) #pending-wrap { display: none; }
+.notify-stash-wrap { --attn: var(--info); }
+.notify-stash-row { cursor: default; }
 .thread-collapse-pad { flex: none; height: 0; pointer-events: none; }
 @keyframes super-jump-in { from { opacity: 0; transform: translate(-50%, 5px) scale(.94); } }
 @media (prefers-reduced-motion: reduce) { .super-jump { animation: none; transition: none; } }
@@ -152,8 +154,8 @@
   box-shadow: var(--shadow-lg); padding: 4px; animation: pending-up .14s ease-out;
 }
 .pending-list:has(.pending-group) { max-height: min(304px, calc(var(--vh) * .38), var(--composer-overlay-max, calc(var(--vh) * .38))); }
-#super-composer:has(#ptx-bar:not([hidden])) .pending-list { bottom: calc(100% + var(--pending-list-lift, 36px) + 6px); }
-#super-composer:has(#ptx-bar:not([hidden]) .ptx-bar-note) .pending-list { bottom: calc(100% + var(--pending-list-lift, 62px) + 6px); }
+#super-composer:has(#ptx-bar:not([hidden])) #pending-list { bottom: calc(100% + var(--pending-list-lift, 36px) + 6px); }
+#super-composer:has(#ptx-bar:not([hidden]) .ptx-bar-note) #pending-list { bottom: calc(100% + var(--pending-list-lift, 62px) + 6px); }
 .pending-group + .pending-group, .pending-group + .is-pin { border-top: var(--bw) solid var(--line); }
 .pending-group-title {
   display: flex; gap: 6px; align-items: center; padding: 3px 10px 1px;
@@ -196,6 +198,8 @@ a.pending-jump { padding-right: 10px; }
 @media (max-width: 440px) {
   .pending-wrap.multi-bucket :is(.pending-sep, .pending-sum) { display: none; }
   .pending-wrap.multi-bucket .pending-label { flex: 1 1 auto; }
+  .notify-stash-wrap .pending-main :is(.pending-sep, .pending-sum) { display: none; }
+  .notify-stash-wrap .pending-main .pending-label { flex: 1 1 auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pending-chev { transition: none; }
