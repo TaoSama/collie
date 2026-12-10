@@ -79,15 +79,17 @@ collieApp.register(function* (shared) {
     return selectionWithin(document.querySelector("#super-thread"));
   }
 
-  // Hit the actual line boxes, not the message or paragraph box: the gutter,
-  // bubble padding and line ends still use the existing whole-message hold.
+  // Hit the actual text line boxes, not the message or paragraph box: the
+  // gutter, bubble padding and line ends still use the whole-message hold.
+  // The main chat wraps text in .chat-quote-body; other surfaces' .msg is the
+  // selectable container itself, so fall back to it there.
   function chatTextAt(message, x, y) {
-    const body = message.querySelector(".chat-quote-body");
+    const body = message.querySelector(".chat-quote-body") || message;
     const caret = document.caretPositionFromPoint
       ? document.caretPositionFromPoint(x, y)
       : document.caretRangeFromPoint?.(x, y);
     const node = caret?.offsetNode ?? caret?.startContainer;
-    if (!body || !node || !body.contains(node)) return false;
+    if (!node || !body.contains(node)) return false;
     const offset = caret.offset ?? caret.startOffset;
     const nodes = node.nodeType === Node.TEXT_NODE ? [node] : [node.childNodes[offset - 1], node.childNodes[offset]];
     const range = new Range();

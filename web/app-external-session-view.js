@@ -60,8 +60,13 @@ collieApp.register(function* (shared) {
       es.addEventListener("messages", (ev) => { // an older computer
         if (!active()) return;
         const data = JSON.parse(ev.data);
-        el._msgs = null; (0, shared.resetEarlier)(el, el._earlier?.url);
-        show(Array.isArray(data) ? data : data.msgs || [], data.source_updated || "");
+        const msgs = Array.isArray(data) ? data : data.msgs || [];
+        (0, shared.resetEarlier)(el, el._earlier?.url);
+        // Persist the full snapshot before drawing: an active selection can make
+        // drawThread defer, and the redraw after it ends must rebuild from this
+        // snapshot rather than a nulled _msgs that would blank the transcript.
+        el._msgs = msgs;
+        show(msgs, data.source_updated || "");
       });
       es.addEventListener("run-error", (ev) => {
         if (!active()) return;
