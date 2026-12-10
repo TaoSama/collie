@@ -92,6 +92,7 @@ collieApp.register(function* (shared) {
   const NAV_BADGE_CAP = 99;
   const NAV_LONGPRESS_MS = 450;
   const NAV_LONGPRESS_MOVE_PX = 10;
+  const NAV_CLICK_SUPPRESS_FALLBACK_MS = 900;
   const formatNavBadgeCount = (n) => {
     const count = Math.max(0, Math.floor(Number(n) || 0));
     if (count <= 0) return "";
@@ -99,12 +100,17 @@ collieApp.register(function* (shared) {
   };
   const pendingBadgeTitle = (n) => globalThis.CollieI18n?.t("side.pendingTitle", { n }) ?? `${n} 条待你确认`;
   const queuedBadgeTitle = (n) => globalThis.CollieI18n?.t("side.queuedTitle", { n }) ?? `${n} 条事件排队中`;
+  const pendingTipSubText = () => globalThis.CollieI18n?.t("side.pendingTipSub") ?? "点行进入对话";
+  const queuedTipSubText = () => globalThis.CollieI18n?.t("side.queuedTipSub") ?? "等待 Collie 处理";
   const badgeTipFootText = () => globalThis.CollieI18n?.t("side.badgeTipFoot") ?? "长按查看徽标含义 · 轻点整行进入对话";
 
   const navBadgeState = { pending: 0, queued: 0, mode: "", focus: "" };
-  let navLpTimer = 0;
-  let navLpSuppressClick = false;
-  let navLpSuppressTimer = 0;
+  // One touch gesture at a time. `fired` flips true once the 450ms timer elapses;
+  // the click synthesized on pointerup is then suppressed no matter how long the
+  // finger stayed down, and consumed by that single click (or the fallback timer).
+  let navLp = null;
+  let navClickSuppressed = false;
+  let navSuppressFallback = 0;
 
   function renderNavCollieTip() {
     const row = (0, shared.$)("#nav-collie");
@@ -120,10 +126,17 @@ collieApp.register(function* (shared) {
     }
     const rows = [];
     if (mode === "hover") {
-      if (focus === "pending" && pending > 0) {
-        rows.push(`<div class="nav-badge-tip-row"><span class="count-pill attn">${formatNavBadgeCount(pending)}</span><span>${(0, shared.esc)(pendingBadgeTitle(pending))}</span></div>`);
+      // Desktop hover matches the approved mockup: bold exact sentence plus a
+      // grey hint, no repeated badge pill, rendered above the row.
+      const hoverLine = (n, title, sub) =>
+        `<span class="nav-badge-tip-hover"><strong>${(0, shared.esc)(title)}</strong><span class="tip-sub">${(0, shared.esc)(sub)}</span></span>`;
+      if (focus === "row") {
+        if (pending > 0) rows.push(hoverLine(pending, pendingBadgeTitle(pending), pendingTipSubText()));
+        if (queued > 0) rows.push(hoverLine(queued, queuedBadgeTitle(queued), queuedTipSubText()));
+      } else if (focus === "pending" && pending > 0) {
+        rows.push(hoverLine(pending, pendingBadgeTitle(pending), pendingTipSubText()));
       } else if (focus === "queued" && queued > 0) {
-        rows.push(`<div class="nav-badge-tip-row"><span class="count-pill">${formatNavBadgeCount(queued)}</span><span>${(0, shared.esc)(queuedBadgeTitle(queued))}</span></div>`);
+        rows.push(hoverLine(queued, queuedBadgeTitle(queued), queuedTipSubText()));
       }
     } else if (mode === "longpress") {
       if (pending > 0) {
@@ -164,10 +177,11 @@ collieApp.register(function* (shared) {
     const nq = (0, shared.$)("#nav-queue");
     const tip = (0, shared.$)("#nav-collie-tip");
     if (!row || !tip) return;
+    const isTouch = (e) => shared.touchMQ?.matches || e.pointerType === "touch";
     const bindHover = (el, kind) => {
       if (!el) return;
       el.addEventListener("pointerenter", (e) => {
-        if (shared.touchMQ?.matches || e.pointerType === "touch") return;
+        if (isTouch(e)) return;
         navBadgeState.mode = "hover";
         navBadgeState.focus = kind;
         renderNavCollieTip();
@@ -176,38 +190,66 @@ collieApp.register(function* (shared) {
     };
     bindHover(np, "pending");
     bindHover(nq, "queued");
+    // Keyboard focus gets both meanings at once; touch devices use long-press instead.
+    row.addEventListener("focus", () => {
+      if (shared.touchMQ?.matches) return;
+      navBadgeState.mode = "hover";
+      navBadgeState.focus = "row";
+      renderNavCollieTip();
+    });
+    row.addEventListener("blur", () => hideNavCollieTip("hover"));
 
-    let startX = 0, startY = 0;
-    const cancelLongPress = () => { clearTimeout(navLpTimer); navLpTimer = 0; };
+    const clearLpTimer = () => {
+      if (navLp?.timer) {
+        clearTimeout(navLp.timer);
+        navLp.timer = 0;
+      }
+    };
+    const cancelLongPress = () => {
+      clearLpTimer();
+      navLp = null;
+    };
     row.addEventListener("pointerdown", (e) => {
-      if (e.pointerType !== "touch" && !shared.touchMQ?.matches) return;
+      if (!isTouch(e)) return;
+      navClickSuppressed = false;
+      clearTimeout(navSuppressFallback);
       if (navBadgeState.pending <= 0 && navBadgeState.queued <= 0) return;
-      startX = e.clientX;
-      startY = e.clientY;
       cancelLongPress();
-      navLpTimer = setTimeout(() => {
-        navLpTimer = 0;
-        navLpSuppressClick = true;
-        clearTimeout(navLpSuppressTimer);
-        navLpSuppressTimer = setTimeout(() => { navLpSuppressClick = false; }, 800);
+      const gesture = { fired: false, startX: e.clientX, startY: e.clientY, timer: 0 };
+      navLp = gesture;
+      gesture.timer = setTimeout(() => {
+        gesture.timer = 0;
+        gesture.fired = true;
         navBadgeState.mode = "longpress";
         navBadgeState.focus = "";
         renderNavCollieTip();
       }, NAV_LONGPRESS_MS);
     });
     row.addEventListener("pointermove", (e) => {
-      if (!navLpTimer) return;
-      if (Math.hypot(e.clientX - startX, e.clientY - startY) > NAV_LONGPRESS_MOVE_PX) cancelLongPress();
+      if (!navLp || navLp.fired || !navLp.timer) return;
+      if (Math.hypot(e.clientX - navLp.startX, e.clientY - navLp.startY) > NAV_LONGPRESS_MOVE_PX) cancelLongPress();
     });
-    row.addEventListener("pointerup", cancelLongPress);
+    row.addEventListener("pointerup", (e) => {
+      if (!navLp) return;
+      const fired = navLp.fired;
+      cancelLongPress();
+      if (!fired) return;
+      // Stop synthesized compatibility mouse events; the click that still
+      // follows is consumed by the suppression flag below.
+      e.preventDefault();
+      navClickSuppressed = true;
+      clearTimeout(navSuppressFallback);
+      // Safety net only: real browsers always deliver the click after pointerup.
+      navSuppressFallback = setTimeout(() => { navClickSuppressed = false; }, NAV_CLICK_SUPPRESS_FALLBACK_MS);
+    });
     row.addEventListener("pointercancel", cancelLongPress);
     row.addEventListener("contextmenu", (e) => {
-      if (navLpSuppressClick || navBadgeState.mode === "longpress") e.preventDefault();
+      if (navLp?.fired || navBadgeState.mode === "longpress") e.preventDefault();
     });
     row.addEventListener("click", (e) => {
-      if (navLpSuppressClick) {
-        navLpSuppressClick = false;
-        clearTimeout(navLpSuppressTimer);
+      if (navClickSuppressed) {
+        navClickSuppressed = false;
+        clearTimeout(navSuppressFallback);
         e.preventDefault();
         return;
       }
@@ -216,7 +258,10 @@ collieApp.register(function* (shared) {
     tip.addEventListener("click", () => hideNavCollieTip("longpress"));
     document.addEventListener("pointerdown", (e) => {
       if (navBadgeState.mode !== "longpress") return;
-      if (!e.target?.closest?.(".nav-collie-wrap")) hideNavCollieTip("longpress");
+      if (!e.target?.closest?.(".nav-collie-wrap")) {
+        cancelLongPress();
+        hideNavCollieTip("longpress");
+      }
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") hideNavCollieTip();
@@ -256,12 +301,16 @@ collieApp.register(function* (shared) {
       np.hidden = pendCount === 0;
       np.textContent = formatNavBadgeCount(pendCount);
       np.title = pendCount ? pendingBadgeTitle(pendCount) : "";
+      if (pendCount) np.setAttribute("aria-label", pendingBadgeTitle(pendCount));
+      else np.removeAttribute("aria-label");
     }
     const nq = (0, shared.$)("#nav-queue");
     if (nq) {
       nq.hidden = queuedCount === 0;
       nq.textContent = formatNavBadgeCount(queuedCount);
       nq.title = queuedCount ? queuedBadgeTitle(queuedCount) : "";
+      if (queuedCount) nq.setAttribute("aria-label", queuedBadgeTitle(queuedCount));
+      else nq.removeAttribute("aria-label");
     }
     navBadgeState.pending = pendCount;
     navBadgeState.queued = queuedCount;
