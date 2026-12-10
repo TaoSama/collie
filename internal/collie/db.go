@@ -23,6 +23,7 @@ import (
 const schema = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA journal_size_limit=16777216;
 CREATE TABLE IF NOT EXISTS kv       (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS triggers (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL,
                                      status TEXT NOT NULL, source TEXT NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
@@ -145,6 +146,13 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	// Brand-new databases opt into incremental auto_vacuum before any table is
+	// created, so later pruning can reclaim dead pages without a full VACUUM.
+	// Existing databases switch mode during low-peak maintenance.
+	var initPages int64
+	if err := db.QueryRow(`PRAGMA page_count`).Scan(&initPages); err == nil && initPages == 0 {
+		_, _ = db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`)
+	}
 	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema); err != nil {
 		db.Close()
 		return nil, err
@@ -428,10 +436,12 @@ func (sp *Super) maybeCheckpointWAL(now time.Time) (string, walCheckpointResult,
 }
 
 func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentTruncateBytes int64) (string, walCheckpointResult, bool) {
-	if sp == nil || sp.db == nil {
+	if sp == nil || sp.db == nil || sp.dbMaintRunning.Load() {
 		return "", walCheckpointResult{}, false
 	}
-	sp.walCheckpointMu.Lock()
+	if !sp.walCheckpointMu.TryLock() {
+		return "", walCheckpointResult{}, false
+	}
 	defer sp.walCheckpointMu.Unlock()
 
 	dbPath := ""

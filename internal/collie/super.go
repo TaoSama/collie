@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +31,11 @@ type Super struct {
 	walCheckpointMu       sync.Mutex
 	lastWALPassive        time.Time
 	lastWALTruncate       time.Time
+	dbMaintMu             sync.Mutex
+	dbMaintRunning        atomic.Bool
+	dbMaintWG             sync.WaitGroup
+	lastDBMaint           time.Time
+	lastDBMaintLoaded     bool
 	searchBackfillOnce    sync.Once
 	searchBackfillDone    chan struct{}
 	searchStop            chan struct{}
@@ -240,6 +246,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
 	}
+	sp.loadLastDBMaint()
 	if sp.mainRead, err = loadMainChatRead(db); err != nil {
 		return nil, fmt.Errorf("load main chat read cursor: %w", err)
 	}
@@ -573,6 +580,7 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.stopRouterDebounceTimer()
 			sp.stopSearchBackfill()
 			sp.flush()
+			sp.waitDBMaintenance()
 			if sp.db != nil {
 				_, _ = walCheckpoint(sp.db, "TRUNCATE")
 			}
@@ -583,7 +591,9 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.sendNotifications()
 			sp.syncAPNSLiveActivity()
 		case <-walTick.C:
-			sp.maybeCheckpointWAL(sp.now())
+			now := sp.now()
+			sp.maybeCheckpointWAL(now)
+			sp.maybeRunScheduledDBMaintenance(now)
 		case <-activityPrune.C:
 			if err := sp.pruneActivityLogs(sp.now()); err != nil {
 				log.Printf("activity log retention: %v", err)

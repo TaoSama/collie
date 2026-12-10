@@ -1,0 +1,496 @@
+package collie
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	// dbJournalSizeLimitBytes caps the retained WAL file after checkpoints.
+	dbJournalSizeLimitBytes int64 = 16 << 20
+
+	// Retention windows for ephemeral process data. Core user data
+	// (entries, threads, kv, workers) is never pruned here.
+	dbMaintTriggerRetention       = 14 * 24 * time.Hour
+	dbMaintDisabledTimerRetention = 30 * 24 * time.Hour
+
+	// Small per-transaction batches keep write locks brief.
+	dbMaintDeleteBatchSize      = 500
+	dbMaintIncrementalPages     = 2000 // ~8 MiB at 4 KiB page size
+	dbMaintIncrementalMaxPasses = 16
+	dbMaintFullVacuumFragPct    = 20.0
+	dbMaintMinInterval          = 20 * time.Hour
+	dbMaintLastRunKVKey         = "last_db_maint"
+
+	// Low-peak local-time window for fallback maintenance when the nightly
+	// memory整理 run is disabled or skipped.
+	dbMaintLowPeakStartHour = 2
+	dbMaintLowPeakEndHour   = 5
+)
+
+// DBHealthStats is a read-only storage snapshot used by maintenance logs.
+type DBHealthStats struct {
+	DBBytes          int64            `json:"db_bytes"`
+	WALBytes         int64            `json:"wal_bytes"`
+	SHMBytes         int64            `json:"shm_bytes,omitempty"`
+	PageSize         int64            `json:"page_size"`
+	PageCount        int64            `json:"page_count"`
+	FreelistCount    int64            `json:"freelist_count"`
+	FragPct          float64          `json:"frag_pct"`
+	AutoVacuum       int              `json:"auto_vacuum"`
+	JournalSizeLimit int64            `json:"journal_size_limit"`
+	RowCounts        map[string]int64 `json:"row_counts"`
+}
+
+var dbHealthTables = []string{
+	"entries",
+	"triggers",
+	"workers",
+	"threads",
+	"timers",
+	"kv",
+	"search_docs",
+	"ext_outbox",
+	"ext_audit",
+	"pane_seen",
+	"terminal_tails",
+}
+
+func dbFragPct(pageCount, freelistCount int64) float64 {
+	if pageCount <= 0 || freelistCount <= 0 {
+		return 0
+	}
+	pct := float64(freelistCount) * 100.0 / float64(pageCount)
+	return math.Round(pct*100) / 100
+}
+
+// decideDBVacuumAction picks the safest reclamation strategy for the current
+// auto_vacuum mode and fragmentation ratio.
+func decideDBVacuumAction(autoVacuum int, pageCount, freelistCount int64, allowFullVacuum bool) string {
+	if pageCount <= 0 {
+		return "none"
+	}
+	fragPct := dbFragPct(pageCount, freelistCount)
+	if allowFullVacuum {
+		if autoVacuum != 2 {
+			return "vacuum"
+		}
+		if freelistCount > 0 && fragPct > dbMaintFullVacuumFragPct {
+			return "vacuum"
+		}
+	}
+	if autoVacuum == 2 && freelistCount > 0 {
+		return "incremental"
+	}
+	return "none"
+}
+
+func isDBLowPeakHour(now time.Time) bool {
+	h := now.Hour()
+	return h >= dbMaintLowPeakStartHour && h < dbMaintLowPeakEndHour
+}
+
+func fileSizeOrZero(path string) int64 {
+	if path == "" {
+		return 0
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+// readDBHealth collects read-only storage and fragmentation metrics.
+func readDBHealth(db *sql.DB, dbPath string) (DBHealthStats, error) {
+	stats := DBHealthStats{RowCounts: make(map[string]int64, len(dbHealthTables))}
+	if db == nil {
+		return stats, nil
+	}
+	stats.DBBytes = fileSizeOrZero(dbPath)
+	stats.WALBytes = fileSizeOrZero(dbPath + "-wal")
+	stats.SHMBytes = fileSizeOrZero(dbPath + "-shm")
+
+	if err := db.QueryRow(`PRAGMA page_size`).Scan(&stats.PageSize); err != nil {
+		return stats, fmt.Errorf("pragma page_size: %w", err)
+	}
+	if err := db.QueryRow(`PRAGMA page_count`).Scan(&stats.PageCount); err != nil {
+		return stats, fmt.Errorf("pragma page_count: %w", err)
+	}
+	if err := db.QueryRow(`PRAGMA freelist_count`).Scan(&stats.FreelistCount); err != nil {
+		return stats, fmt.Errorf("pragma freelist_count: %w", err)
+	}
+	if err := db.QueryRow(`PRAGMA auto_vacuum`).Scan(&stats.AutoVacuum); err != nil {
+		return stats, fmt.Errorf("pragma auto_vacuum: %w", err)
+	}
+	if err := db.QueryRow(`PRAGMA journal_size_limit`).Scan(&stats.JournalSizeLimit); err != nil {
+		return stats, fmt.Errorf("pragma journal_size_limit: %w", err)
+	}
+	stats.FragPct = dbFragPct(stats.PageCount, stats.FreelistCount)
+
+	for _, tbl := range dbHealthTables {
+		var n int64
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + tbl).Scan(&n); err == nil {
+			stats.RowCounts[tbl] = n
+		}
+	}
+	return stats, nil
+}
+
+// DBHealth returns a read-only health snapshot of herd.db.
+func (sp *Super) DBHealth() (DBHealthStats, error) {
+	if sp == nil || sp.db == nil {
+		return DBHealthStats{RowCounts: map[string]int64{}}, nil
+	}
+	dbPath := ""
+	if sp.dir != "" {
+		dbPath = filepath.Join(sp.dir, "herd.db")
+	}
+	return readDBHealth(sp.db, dbPath)
+}
+
+func loadLastDBMaintFromDB(db *sql.DB) time.Time {
+	if db == nil {
+		return time.Time{}
+	}
+	var raw string
+	if err := db.QueryRow(`SELECT v FROM kv WHERE k = ?`, dbMaintLastRunKVKey).Scan(&raw); err != nil {
+		return time.Time{}
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return ts
+	}
+	if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+		return ts
+	}
+	return time.Time{}
+}
+
+func persistLastDBMaintOnDB(db *sql.DB, at time.Time) error {
+	if db == nil || at.IsZero() {
+		return nil
+	}
+	_, err := db.Exec(
+		`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+		dbMaintLastRunKVKey, at.UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+func (sp *Super) loadLastDBMaint() time.Time {
+	if sp == nil || sp.db == nil {
+		return time.Time{}
+	}
+	ts := loadLastDBMaintFromDB(sp.db)
+	sp.mu.Lock()
+	if !ts.IsZero() && ts.After(sp.lastDBMaint) {
+		sp.lastDBMaint = ts
+	}
+	sp.lastDBMaintLoaded = true
+	out := sp.lastDBMaint
+	sp.mu.Unlock()
+	return out
+}
+
+func (sp *Super) lastDBMaintTime() time.Time {
+	if sp == nil {
+		return time.Time{}
+	}
+	sp.mu.Lock()
+	last := sp.lastDBMaint
+	loaded := sp.lastDBMaintLoaded
+	sp.mu.Unlock()
+	if !loaded && last.IsZero() && sp.db != nil {
+		return sp.loadLastDBMaint()
+	}
+	return last
+}
+
+type dbMaintenanceOpts struct {
+	TriggerRetention       time.Duration
+	DisabledTimerRetention time.Duration
+	BatchSize              int
+	AllowFullVacuum        bool
+	IncrementalPages       int
+	IncrementalMaxPasses   int
+}
+
+func defaultDBMaintenanceOpts() dbMaintenanceOpts {
+	return dbMaintenanceOpts{
+		TriggerRetention:       dbMaintTriggerRetention,
+		DisabledTimerRetention: dbMaintDisabledTimerRetention,
+		BatchSize:              dbMaintDeleteBatchSize,
+		AllowFullVacuum:        true,
+		IncrementalPages:       dbMaintIncrementalPages,
+		IncrementalMaxPasses:   dbMaintIncrementalMaxPasses,
+	}
+}
+
+type dbMaintenanceReport struct {
+	Before            DBHealthStats       `json:"before"`
+	After             DBHealthStats       `json:"after"`
+	DeletedTriggers   int                 `json:"deleted_triggers"`
+	DeletedTimers     int                 `json:"deleted_timers"`
+	DeletedTriggerIDs []string            `json:"-"`
+	DeletedTimerIDs   []string            `json:"-"`
+	FTSOptimized      bool                `json:"fts_optimized"`
+	VacuumAction      string              `json:"vacuum_action"`
+	IncrementalPasses int                 `json:"incremental_passes"`
+	WALCheckpointed   bool                `json:"wal_checkpointed"`
+	WALResult         walCheckpointResult `json:"wal_result"`
+	Duration          time.Duration       `json:"duration"`
+}
+
+// runDBMaintenanceOnDB performs database governance directly on db:
+//  1. Batched pruning of terminal triggers older than the retention window
+//     and stale completed one-shot timers. Core tables are never deleted.
+//  2. FTS5 segment merge.
+//  3. Dead-page reclamation via incremental_vacuum, or one VACUUM when
+//     migrating legacy databases or when fragmentation exceeds the threshold.
+//  4. WAL truncation.
+func runDBMaintenanceOnDB(db *sql.DB, dbPath string, now time.Time, opts dbMaintenanceOpts) (dbMaintenanceReport, error) {
+	return runDBMaintenanceWithHook(db, dbPath, now, opts, nil)
+}
+
+func runDBMaintenanceWithHook(db *sql.DB, dbPath string, now time.Time, opts dbMaintenanceOpts, onPruned func(delTrigs, delTimers []string)) (dbMaintenanceReport, error) {
+	start := time.Now()
+	var rep dbMaintenanceReport
+	if db == nil {
+		return rep, nil
+	}
+	if opts.TriggerRetention <= 0 {
+		opts.TriggerRetention = dbMaintTriggerRetention
+	}
+	if opts.DisabledTimerRetention <= 0 {
+		opts.DisabledTimerRetention = dbMaintDisabledTimerRetention
+	}
+	if opts.BatchSize <= 0 {
+		opts.BatchSize = dbMaintDeleteBatchSize
+	}
+	if opts.IncrementalPages <= 0 {
+		opts.IncrementalPages = dbMaintIncrementalPages
+	}
+	if opts.IncrementalMaxPasses <= 0 {
+		opts.IncrementalMaxPasses = dbMaintIncrementalMaxPasses
+	}
+
+	var err error
+	rep.Before, err = readDBHealth(db, dbPath)
+	if err != nil {
+		return rep, err
+	}
+
+	_, _ = db.Exec(fmt.Sprintf(`PRAGMA journal_size_limit=%d`, dbJournalSizeLimitBytes))
+
+	delTrigs, err := pruneTerminalTriggersBatched(db, now.Add(-opts.TriggerRetention), opts.BatchSize)
+	if err != nil {
+		return rep, fmt.Errorf("prune triggers: %w", err)
+	}
+	rep.DeletedTriggerIDs = delTrigs
+	rep.DeletedTriggers = len(delTrigs)
+
+	delTimers, err := pruneStaleDisabledTimersBatched(db, now.Add(-opts.DisabledTimerRetention), opts.BatchSize)
+	if err != nil {
+		return rep, fmt.Errorf("prune timers: %w", err)
+	}
+	rep.DeletedTimerIDs = delTimers
+	rep.DeletedTimers = len(delTimers)
+
+	if onPruned != nil {
+		onPruned(delTrigs, delTimers)
+	}
+
+	ftsOpt, err := optimizeSearchFTS(db)
+	if err != nil {
+		return rep, fmt.Errorf("fts optimize: %w", err)
+	}
+	rep.FTSOptimized = ftsOpt
+
+	mid, err := readDBHealth(db, dbPath)
+	if err != nil {
+		return rep, err
+	}
+	action := decideDBVacuumAction(mid.AutoVacuum, mid.PageCount, mid.FreelistCount, opts.AllowFullVacuum)
+	rep.VacuumAction = action
+	switch action {
+	case "vacuum":
+		if mid.AutoVacuum != 2 {
+			if _, err := db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`); err != nil {
+				return rep, fmt.Errorf("pragma auto_vacuum=INCREMENTAL: %w", err)
+			}
+		}
+		if _, err := db.Exec(`VACUUM`); err != nil {
+			return rep, fmt.Errorf("vacuum: %w", err)
+		}
+	case "incremental":
+		prevFree := mid.FreelistCount
+		for pass := 0; pass < opts.IncrementalMaxPasses && prevFree > 0; pass++ {
+			if _, err := db.Exec(fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, opts.IncrementalPages)); err != nil {
+				return rep, fmt.Errorf("incremental_vacuum: %w", err)
+			}
+			rep.IncrementalPasses++
+			var curFree int64
+			if err := db.QueryRow(`PRAGMA freelist_count`).Scan(&curFree); err != nil || curFree >= prevFree {
+				break
+			}
+			prevFree = curFree
+		}
+	}
+
+	// Persist before the WAL truncate so restarts inside the low-peak window
+	// do not repeat a full VACUUM.
+	if err := persistLastDBMaintOnDB(db, now); err != nil {
+		log.Printf("db maintenance: persist %s: %v", dbMaintLastRunKVKey, err)
+	}
+
+	walRes, err := walCheckpoint(db, "TRUNCATE")
+	if err != nil {
+		return rep, fmt.Errorf("wal_checkpoint(TRUNCATE): %w", err)
+	}
+	rep.WALCheckpointed = true
+	rep.WALResult = walRes
+
+	rep.After, err = readDBHealth(db, dbPath)
+	if err != nil {
+		return rep, err
+	}
+	rep.Duration = time.Since(start)
+	return rep, nil
+}
+
+// runDBMaintenance executes governance against sp.db, flushing pending state
+// first and synchronizing pruned IDs with the in-memory working set.
+func (sp *Super) runDBMaintenance(now time.Time, opts dbMaintenanceOpts) (dbMaintenanceReport, error) {
+	if sp == nil || sp.db == nil {
+		return dbMaintenanceReport{}, nil
+	}
+	sp.dbMaintMu.Lock()
+	defer sp.dbMaintMu.Unlock()
+
+	sp.walCheckpointMu.Lock()
+	defer sp.walCheckpointMu.Unlock()
+
+	sp.flush()
+
+	dbPath := ""
+	if sp.dir != "" {
+		dbPath = filepath.Join(sp.dir, "herd.db")
+	}
+
+	if opts.AllowFullVacuum && !sp.searchBackfillIdle() {
+		opts.AllowFullVacuum = false
+	}
+
+	rep, err := runDBMaintenanceWithHook(sp.db, dbPath, now, opts, sp.reconcilePrunedState)
+	if err != nil {
+		return rep, err
+	}
+
+	sp.mu.Lock()
+	sp.lastDBMaint = now
+	sp.lastDBMaintLoaded = true
+	sp.lastWALPassive = now
+	if rep.WALResult.Busy == 0 {
+		sp.lastWALTruncate = now
+	}
+	sp.mu.Unlock()
+
+	log.Printf("db maintenance: deleted(triggers=%d timers=%d) fts_opt=%v vacuum=%s(passes=%d) db=%dB->%dB wal=%dB->%dB frag=%.1f%%->%.1f%% dur=%s",
+		rep.DeletedTriggers, rep.DeletedTimers,
+		rep.FTSOptimized, rep.VacuumAction, rep.IncrementalPasses,
+		rep.Before.DBBytes, rep.After.DBBytes,
+		rep.Before.WALBytes, rep.After.WALBytes,
+		rep.Before.FragPct, rep.After.FragPct,
+		rep.Duration.Round(time.Millisecond),
+	)
+	return rep, nil
+}
+
+// startDBMaintenanceAsync runs maintenance in a background goroutine with an
+// atomic re-entrancy guard so callers never block on pruning or VACUUM.
+func (sp *Super) startDBMaintenanceAsync(reason string, now time.Time, opts dbMaintenanceOpts) bool {
+	if sp == nil || sp.db == nil {
+		return false
+	}
+	if !sp.dbMaintRunning.CompareAndSwap(false, true) {
+		return false
+	}
+	sp.dbMaintWG.Add(1)
+	go func() {
+		defer sp.dbMaintWG.Done()
+		defer sp.dbMaintRunning.Store(false)
+		if _, err := sp.runDBMaintenance(now, opts); err != nil &&
+			!errors.Is(err, sql.ErrConnDone) && !strings.Contains(err.Error(), "database is closed") {
+			log.Printf("db maintenance (%s): %v", reason, err)
+		}
+	}()
+	return true
+}
+
+func (sp *Super) waitDBMaintenance() {
+	if sp != nil {
+		sp.dbMaintWG.Wait()
+	}
+}
+
+// maybeRunNightlyDBMaintenance triggers async maintenance after the nightly
+// memory run, throttled by the minimum interval and persisted across restarts.
+func (sp *Super) maybeRunNightlyDBMaintenance(now time.Time) bool {
+	if sp == nil || sp.db == nil {
+		return false
+	}
+	last := sp.lastDBMaintTime()
+	if !last.IsZero() && now.Sub(last) < dbMaintMinInterval {
+		return false
+	}
+	return sp.startDBMaintenanceAsync("nightly", now, defaultDBMaintenanceOpts())
+}
+
+// maybeRunScheduledDBMaintenance triggers async low-peak idle maintenance for
+// hubs where the nightly memory run is disabled or skipped.
+func (sp *Super) maybeRunScheduledDBMaintenance(now time.Time) bool {
+	if sp == nil || sp.db == nil || !isDBLowPeakHour(now) {
+		return false
+	}
+	sp.mu.Lock()
+	idle := !sp.dirty && !sp.routerLaunching && sp.handover == nil && sp.dream == nil && sp.searchBackfillIdle()
+	sp.mu.Unlock()
+	if !idle {
+		return false
+	}
+	last := sp.lastDBMaintTime()
+	if !last.IsZero() && now.Sub(last) < dbMaintMinInterval {
+		return false
+	}
+	return sp.startDBMaintenanceAsync("low-peak", now, defaultDBMaintenanceOpts())
+}
+
+func formatDBHealthSummary(h DBHealthStats) string {
+	parts := []string{fmt.Sprintf(
+		"db=%dB wal=%dB pages=%d free=%d frag=%.1f%% auto_vacuum=%d journal_limit=%d",
+		h.DBBytes, h.WALBytes, h.PageCount, h.FreelistCount, h.FragPct, h.AutoVacuum, h.JournalSizeLimit,
+	)}
+	if len(h.RowCounts) > 0 {
+		var tbls []string
+		for _, k := range dbHealthTables {
+			if v, ok := h.RowCounts[k]; ok {
+				tbls = append(tbls, fmt.Sprintf("%s=%d", k, v))
+			}
+		}
+		if len(tbls) > 0 {
+			parts = append(parts, "rows("+strings.Join(tbls, " ")+")")
+		}
+	}
+	return strings.Join(parts, " ")
+}

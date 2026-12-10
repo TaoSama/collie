@@ -343,6 +343,9 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 			"", "", nil, []string{"派人去修", "先不用"}, false)
 	}
 	sp.mu.Unlock()
+	if d != nil && d.reason == "nightly" {
+		sp.maybeRunNightlyDBMaintenance(sp.now())
+	}
 	sp.ensureRouter(ctx)
 }
 
