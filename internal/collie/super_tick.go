@@ -353,6 +353,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.workerDead(ctx, w)
 	}
 	sp.finishBotAgentRetirements(ctx, answered)
+	sp.sendConvProgress()
 	// Self-heal workers whose live process lost its permission bypass flags
 	// in a herdr restart, before deliveries can hit their unapproved prompts.
 	sp.reconcileWorkerBypassFlags(ctx, live)

@@ -37,11 +37,17 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 			return false
 		}
 	}
+	baseAttempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
-		// A document answer is read and queued using the current trigger ID.
-		// Another prompt must not replace that ID before the turn is settled.
-		if w.BotAgentRetiring || (w.ConvTrigger != "" && isDocWorker(w)) {
+		// A Feishu answer is read and queued using the current trigger ID.
+		// Keep that anchor until settlement so a newer request cannot replace it
+		// or suppress an automatic retry. Other extensions retain their usual
+		// batching until they enter the same retry lifecycle.
+		ext := strings.SplitN(w.Conv, ":", 2)[0]
+		anchorBusy := w.ConvTrigger != "" && (isDocWorker(w) || isLarkExtension(ext) || w.Resumed > 0) &&
+			!(len(list) == 1 && list[0].ID == w.ConvTrigger)
+		if w.BotAgentRetiring || anchorBusy {
 			return false
 		}
 		if w.DraftTrigger != "" {
@@ -64,16 +70,21 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 			draft = list[0].ID
 		}
 		convTrigger := ""
-		if draft == "" && list[0].effectiveExtThread() == w.Thread && list[0].effectiveExtSource() == extThreadPrefix+strings.SplitN(w.Conv, ":", 2)[0] {
+		if draft == "" && list[0].effectiveExtThread() == w.Thread && list[0].effectiveExtSource() == extThreadPrefix+ext {
 			convTrigger = list[0].ID
 		}
 		if w.DraftTrigger != draft || w.ConvTrigger != convTrigger {
 			next := *w
 			next.DraftTrigger, next.ConvTrigger = draft, convTrigger
+			if next.ConvTrigger != w.ConvTrigger {
+				next.ConvStartedAt, next.ConvProgressAt = time.Time{}, time.Time{}
+				if next.ConvTrigger != "" {
+					next.ConvStartedAt = baseAttempt.At
+				}
+			}
 			worker = &next
 		}
 	}
-	baseAttempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
 	// Router→worker retries journal their attempt before checkBeforeRetry.
 	// Preserve that evidence check's original hold deadline until it settles or
 	// schedules a new retry; all other submissions start a fresh retry round.
@@ -154,6 +165,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
 			next.ConvTrigger = ""
+			next.ConvStartedAt, next.ConvProgressAt = time.Time{}, time.Time{}
 		}
 		if !retry && failure == "" {
 			next.clearResume()

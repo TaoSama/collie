@@ -17,7 +17,7 @@ var (
 func (sp *Super) notifyConvError(w *Worker, text string) {
 	log.Printf("worker %s: %s", w.Name, text)
 	sp.mu.Lock()
-	sp.addEntryLocked("event", mainThread, text, w.Name, "error")
+	sp.addEntryReplyLocked("collie", mainThread, text, w.Name, "error", nil, nil, true)
 	sp.mu.Unlock()
 }
 
