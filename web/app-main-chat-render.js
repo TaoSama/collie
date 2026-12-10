@@ -158,15 +158,6 @@ collieApp.register(function* (shared) {
       ${routerRecoveryActions()}
     </section>`;
   }
-  // Hub-side router failure notices all end with this hint (see
-  // formatRouterErrorNotice); the rows stay in history after the router
-  // recovers, so the hint gets its own button instead of the live recovery block.
-  const SWITCH_RETRY_MARKER = "换 Agent 重试";
-  function routerEventSwitchAction(e, evText) {
-    if (e.tone !== "error" || !evText || !evText.includes(SWITCH_RETRY_MARKER)) return "";
-    const label = globalThis.CollieI18n?.t("chat.switchRetry") ?? SWITCH_RETRY_MARKER;
-    return `<div class="router-recovery-actions"><button type="button" class="btn small ghost" data-router-picker="recovery">${(0, shared.esc)(label)}</button></div>`;
-  }
   function renderRouterError(problem) {
     return `<div class="event error"><span class="dot failed"></span><span></span>
       <div>${(0, shared.esc)(problem)}${routerRecoveryActions(true)}</div></div>`;
@@ -484,12 +475,13 @@ collieApp.register(function* (shared) {
                 KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             }
           } else {
-            // Rows with a recovery action become plain divs: a button cannot
-            // live inside the pane anchor (mirrors the live router error card).
-            const switchAction = routerEventSwitchAction(e, evText);
-            if (switchAction) {
-              push(`<div class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}<div>${text}${switchAction}</div></div>`,
-                KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+            // Recoverable router failures keep their original terminal/history
+            // anchor on the text; the shared helper places the recovery button
+            // outside the link and falls back to "" for ordinary events.
+            const recoveryRow = globalThis.collieRouterRecovery?.recoveryEventRow(
+              { event: e, tag, contents, anchor, text, esc: shared.esc }) ?? "";
+            if (recoveryRow) {
+              push(recoveryRow, KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             } else {
               push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
                 KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
