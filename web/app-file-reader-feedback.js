@@ -360,7 +360,12 @@ collieApp.register(function* (shared) {
   function bindQuoteRoot(cur, prefix) {
     cur.root = (0, shared.$)("#" + prefix + "-code-src");
     cur.code = cur.body.classList.contains("is-code");
-    if (cur.code) cur.lines = cur.root.textContent.split("\n");
+    if (cur.code) {
+      const rows = (0, shared.$$)(".fv-line[data-source-line]", cur.root);
+      cur.lines = rows.length
+        ? rows.map((row) => row.querySelector(".fv-code-text")?.textContent ?? "")
+        : cur.root.textContent.split("\n");
+    }
     drawFeedback();
   }
   const quoteDrafts = function* () {

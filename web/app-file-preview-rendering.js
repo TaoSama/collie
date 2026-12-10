@@ -220,9 +220,16 @@ collieApp.register(function* (shared) {
     for (let i = 0; i < norm.length && lines <= shared.HL_MAX_LINES + 1; i++) if (norm.charCodeAt(i) === 10) lines++;
     let inner = "";
     if (lang && norm.length <= shared.HL_MAX_BYTES && lines <= shared.HL_MAX_LINES) {
-      const nums = Array.from({ length: lines }, (_, i) => `<button type="button" tabindex="${i ? "-1" : "0"}" aria-label="${globalThis.CollieI18n?.t("reader.lineAria", { n: i + 1 }) ?? `第 ${i + 1} 行`}">${i + 1}</button>`).join("");
+      const groupAria = globalThis.CollieI18n?.t("reader.selectLinesAria") ?? "选择代码行";
+      const lineRows = shared.splitHighlightedLines(shared.highlightCode(norm, lang.id))
+        .map((lineHtml, i) => {
+          const n = i + 1;
+          const lineLabel = globalThis.CollieI18n?.t("reader.lineAria", { n }) ?? `第 ${n} 行`;
+          const tabIndex = i === 0 ? "0" : "-1";
+          return `<span class="fv-line" data-source-line="${n}"><span class="fv-ln"><button type="button" tabindex="${tabIndex}" aria-label="${lineLabel}">${n}</button></span><span class="fv-code-text">${lineHtml}</span></span>`;
+        }).join("");
       body.classList.add("is-code");
-      inner = `<div class="fv-code"><div class="fv-ln" role="group" aria-label="${globalThis.CollieI18n?.t("reader.selectLinesAria") ?? "选择代码行"}">${nums}</div><pre class="fv-pre"><code id="${srcId}">${(0, shared.highlightCode)(norm, lang.id)}</code></pre></div>`;
+      inner = `<div class="fv-code"><pre class="fv-pre"><code id="${srcId}" role="group" aria-label="${groupAria}">${lineRows}</code></pre></div>`;
     } else if (lang) {
       body.classList.add("is-code");
       inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(norm)}</pre>`;
@@ -327,8 +334,9 @@ collieApp.register(function* (shared) {
     }
   }
   function locateFileLine(body, line) {
-    const mapped = body.querySelector(".fv-ln")?.children[line - 1] ||
-      [...body.querySelectorAll("[data-source-line]")].find((el) => +(el.dataset.sourceEnd || el.dataset.sourceLine) >= line);
+    const lineNo = Number(line) || 0;
+    const mapped = body.querySelector(`.fv-code .fv-line[data-source-line="${lineNo}"]`) ||
+      [...body.querySelectorAll("[data-source-line]")].find((el) => +(el.dataset.sourceEnd || el.dataset.sourceLine) >= lineNo);
     let top;
     if (mapped) {
       mapped.setAttribute("data-located-line", "");

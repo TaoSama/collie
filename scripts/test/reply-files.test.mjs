@@ -268,9 +268,8 @@ test("reader reveals the line selected in a relative file reference", () => {
     setAttribute: (name) => highlighted.push(name),
     getBoundingClientRect: () => ({ top: 540 }),
   };
-  const gutter = { children: [null, line] };
   const body = {
-    querySelector: (selector) => selector === ".fv-ln" ? gutter : null,
+    querySelector: (selector) => selector === '.fv-code .fv-line[data-source-line="2"]' ? line : null,
     scrollTop: 0,
     clientHeight: 300,
     getBoundingClientRect: () => ({ top: 40 }),
