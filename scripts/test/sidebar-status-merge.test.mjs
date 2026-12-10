@@ -635,3 +635,50 @@ test("idle leader child breaks out of running parent while idle-under-idle stays
   const treeHtml = goingHtml.match(/<ul class="list leader-tree"[\s\S]*?<\/ul>/)?.[0] || "";
   assert.deepEqual(rt.extractRowIds(treeHtml), ["p-idle-kid"]);
 });
+
+test("a new pane and its live external session with the same key collapse to the pane row only", () => {
+  const rt = createRuntime({
+    sideView: "all",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "new-pane", kind: "codex", status: "working", human_at: iso(40), cwd: "/repo/a", is_agent: true, machine: "", session: "dup-session" },
+    ],
+    ext: [
+      // Same machine|kind|session as the pane: the scan-window duplicate.
+      { id: "x-dup", kind: "codex", live: true, status: "working", can_send: true, human_at: iso(39), started: iso(30), updated: iso(39), cwd: "/repo/a", machine: "", session: "dup-session" },
+      // Different session stays.
+      { id: "x-other", kind: "codex", live: true, status: "working", can_send: true, human_at: iso(38), started: iso(20), updated: iso(38), cwd: "/repo/a", machine: "", session: "other-session" },
+      // No session key can collide.
+      { id: "x-no-session", kind: "codex", live: true, status: "idle", can_send: true, started: iso(5), updated: iso(10), cwd: "/repo/a", machine: "", session: "" },
+      // Same session id on another machine is a different key.
+      { id: "x-remote", kind: "codex", live: true, status: "working", can_send: true, human_at: iso(37), cwd: "/repo/a", machine: "host-a", session: "dup-session" },
+    ],
+  });
+  const html = rt.render();
+  const ids = rt.extractRowIds(html);
+  assert.ok(ids.includes("w1:p1"));
+  assert.ok(!ids.includes("x-dup"), "the duplicate live ext row must be filtered");
+  assert.ok(ids.includes("x-other"));
+  assert.ok(ids.includes("x-no-session"));
+  assert.ok(ids.includes("x-remote"));
+  assert.equal(ids.filter((id) => id === "w1:p1").length, 1);
+  // The pane row, not the ext row, carries the navigation target.
+  assert.match(html, /href="#\/p\/w1%3Ap1"/);
+  assert.doesNotMatch(html, /href="#\/x\/x-dup"/);
+});
+
+test("the pane dedupe does not drop an ended external row sharing a key", () => {
+  const rt = createRuntime({
+    sideView: "all",
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", workspace_number: 1, name: "new-pane", kind: "codex", status: "working", human_at: iso(40), cwd: "/repo/a", is_agent: true, machine: "", session: "dup-session" },
+    ],
+    ext: [
+      { id: "x-ended-dup", kind: "codex", live: false, status: "idle", can_send: true, started: iso(5), updated: iso(20), cwd: "/repo/a", machine: "", session: "dup-session" },
+    ],
+  });
+  const html = rt.render();
+  // Ended ext rows keep the existing hist/ext mutual-exclusion path; this
+  // fix only removes live duplicates of authoritative pane rows.
+  assert.match(html, /data-row="w1:p1"/);
+  assert.match(html, /data-row="x-ended-dup"/);
+});

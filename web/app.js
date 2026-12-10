@@ -71,6 +71,70 @@ collieApp.register(function* (shared) {
     el.addEventListener("scroll", () => { el._atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX; }, { passive: true });
     pinObs.observe(el);
   });
+  // iOS only shrinks visualViewport when the keyboard opens. Dragging past a
+  // scroller's edge then pans that viewport and shakes the fixed chrome. While
+  // kb-open, cancel the over-edge move only once every scrollable ancestor on
+  // the gesture chain is at its edge; an ancestor that can still scroll keeps
+  // the normal chaining. The main Collie viewer is owned by mainChatScroll and
+  // is excluded.
+  const KB_EDGE_LOCK_PX = 8;
+  const KB_EDGE_AT_PX = 1;
+  function kbEdgeIsScrollable(el) {
+    if (!el || typeof getComputedStyle !== "function") return false;
+    const overflowY = getComputedStyle(el).overflowY;
+    return overflowY === "auto" || overflowY === "scroll";
+  }
+  function kbEdgeCanMove(el, direction) {
+    if (!kbEdgeIsScrollable(el)) return false;
+    if (direction < 0) return el.scrollTop > KB_EDGE_AT_PX;
+    return el.scrollHeight - el.scrollTop - el.clientHeight > KB_EDGE_AT_PX;
+  }
+  // Whether no scrollable element between the touch target and root can still
+  // consume the gesture in `direction` (-1 toward top, +1 toward bottom).
+  function kbEdgeChainExhausted(target, root, direction) {
+    let node = target;
+    let sawScroller = false;
+    while (node && node !== root) {
+      if (kbEdgeIsScrollable(node)) {
+        sawScroller = true;
+        if (kbEdgeCanMove(node, direction)) return false;
+      }
+      node = node.parentElement;
+    }
+    if (root && kbEdgeIsScrollable(root)) {
+      sawScroller = true;
+      if (kbEdgeCanMove(root, direction)) return false;
+    }
+    return sawScroller;
+  }
+  function installKeyboardEdgeGuard() {
+    const keyboardOpen = () => document.documentElement.classList.contains("kb-open");
+    const roots = (0, shared.$$)(".viewer, #log, #screen")
+      .filter((el) => !(el.closest && el.closest("#v-collie")));
+    for (const root of roots) {
+      let x0 = 0, y0 = 0, axis = null;
+      root.addEventListener("touchstart", (e) => {
+        if (e.touches.length !== 1) { axis = "x"; return; }
+        ({ clientX: x0, clientY: y0 } = e.touches[0]);
+        axis = null;
+      }, { passive: true });
+      root.addEventListener("touchmove", (e) => {
+        if (!keyboardOpen() || e.touches.length !== 1 || axis === "x") return;
+        const touch = e.touches[0];
+        if (!axis) {
+          if (Math.hypot(touch.clientX - x0, touch.clientY - y0) < KB_EDGE_LOCK_PX) return;
+          axis = Math.abs(touch.clientY - y0) > Math.abs(touch.clientX - x0) ? "y" : "x";
+          if (axis === "x") return;
+        }
+        const dy = y0 - touch.clientY;
+        y0 = touch.clientY;
+        if (!dy) return;
+        const direction = dy > 0 ? 1 : -1;
+        if (kbEdgeChainExhausted(e.target, root, direction) && e.cancelable) e.preventDefault();
+      }, { passive: false });
+    }
+  }
+  installKeyboardEdgeGuard();
   const toastObs = new ResizeObserver(() => {
     if ((0, shared.$)("#toasts")?.childElementCount) (0, shared.syncToastPos)();
   });
@@ -183,6 +247,7 @@ collieApp.register(function* (shared) {
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) (0, shared.offerReload)(); });
     navigator.serviceWorker.register("/sw.js").then((registration) => {
+      (0, shared.setSWRegistration)?.(registration);
       // An existing registration can be reused without checking the network.
       if (registration.active) return registration.update();
     }).catch((err) => console.warn("service worker:", err));
