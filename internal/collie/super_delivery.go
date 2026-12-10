@@ -430,8 +430,10 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		err = h.promptWithLog(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
 	case tracked, workerRetry:
 		err = h.prompt(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence)
+	case !private && target == routerName:
+		err = h.promptEvent(promptCtx, pane, text, receiptProbe(list[0].ID))
 	case !private:
-		err = h.prompt(promptCtx, pane, text, "#"+list[0].ID+" · ", nil)
+		err = h.prompt(promptCtx, pane, text, receiptProbe(list[0].ID), nil)
 	default:
 		err = h.Prompt(promptCtx, pane, text)
 	}

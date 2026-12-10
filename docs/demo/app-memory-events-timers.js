@@ -38,7 +38,7 @@ collieApp.register(function* (shared) {
     return [...latest.values()];
   }
   // A worker's session: live, or the one it ended with.
-  function workerHref(w, pane = !w.ended && (0, shared.paneOf)(w.name)) {
+  function workerHref(w, pane = (0, shared.liveWorkerPane)(w)?.pane_id || "") {
     const past = !pane && (0, shared.workerHist)(w.name, w.created_at);
     return pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
   }
@@ -385,7 +385,7 @@ collieApp.register(function* (shared) {
       ${group(globalThis.CollieI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.CollieI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
       ${r.dreams.length ? `<h4 class="mem-h">${globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((d, i) => `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`).join("")}</div>` : ""}
       ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
-        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, ""), crew: true })).join("")}</div></details>` : ""}`;
+        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : ""}`;
   }
 
   function inboxHTML(ts) {

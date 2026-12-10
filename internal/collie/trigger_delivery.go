@@ -439,11 +439,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				continue // the pane is still present, so try reading it again next tick
 			}
 			probe := "#" + t.ID + " · "
-			logProbe := probe
-			if tracksDelivery(t, dest.target) || routerHandoffDelivery(t, dest.target) {
-				logProbe = "\n" + probe
-			}
-			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, logProbe) {
+			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, "\n"+probe) {
 				confirmed = append(confirmed, t)
 			} else {
 				uncertain = append(uncertain, t)

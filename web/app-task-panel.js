@@ -69,21 +69,20 @@ collieApp.register(function* (shared) {
     const pendingAuthoritative = supFresh > 0 && (!tasksFresh || supFresh >= tasksFresh);
     const allWorkers = typeof shared.sup !== "undefined" ? shared.sup?.workers : null;
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
-      const t = taskParseCache.get(f.name, f.text), ws = (0, shared.taskWorkers)(f.text).filter((w) => !w.ended);
+      const t = taskParseCache.get(f.name, f.text), textWorkers = (0, shared.taskWorkers)(f.text).filter((w) => !w.ended);
       const followup = taskFollowup[f.name];
       const rawDecision = followup?.decision || "";
       const activeDecision = window.collieTasks.activeTaskDecision(followup, pendingIds, pendingAuthoritative);
       const hasSettledDecision = Boolean((followup?.waiting && followup.last_decision) || (rawDecision && !activeDecision));
-      const sortWorkers = window.collieTasks.boundTaskWorkers(followup, allWorkers ?? ws, ws);
-      const needsHuman = Boolean(activeDecision || sortWorkers.some((w) => (0, shared.workerStatus)(w) === "blocked"));
+      const ws = window.collieTasks.boundTaskWorkers(followup, allWorkers ?? textWorkers, textWorkers);
+      const needsHuman = Boolean(activeDecision || ws.some((w) => (0, shared.workerStatus)(w) === "blocked"));
       const state = needsHuman || ws.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(shared.workerBusy) ? "work"
         : t.phase === "ask" && !hasSettledDecision ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
-      const liveWorkers = sortWorkers.length ? [...ws, ...sortWorkers.filter((w) => !ws.includes(w))] : ws;
-      const busyInfo = window.collieTime?.earliestBusyInfo?.(liveWorkers, shared.workerStatus) || { since: "", fallback: false };
-      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(liveWorkers, shared.workerStatus));
+      const busyInfo = window.collieTime?.earliestBusyInfo?.(ws, shared.workerStatus) || { since: "", fallback: false };
+      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(ws, shared.workerStatus));
       let pendingAt = activeDecision ? (pendingById.get(activeDecision)?.at || "") : "";
       if (!pendingAt) {
-        for (const w of liveWorkers) {
+        for (const w of ws) {
           const at = pendingByTask.get(w.name) || "";
           if (at && (!pendingAt || (window.collieTime ? window.collieTime.compareExact(at, pendingAt) < 0 : at < pendingAt))) pendingAt = at;
         }
