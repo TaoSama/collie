@@ -72,7 +72,11 @@ func (k kbLinkKey) linkHolder() string {
 // up, the primaries whose materialized files must be re-rendered, and the
 // merge records (id + manifest path) that become meaningless afterwards.
 func (sp *Super) mergeGenerationsForSource(source string) (shells []*kbObject, primaries, mergeIDs, manifestPaths []string, err error) {
-	rows, err := sp.db.Query(`SELECT merge_id, manifest_path FROM kb_merges`)
+	// Only live (never reversed) merges keep their shells folded into a
+	// primary. A split=1 row is retained history: its merged object was
+	// restored to active and owns its own receipts again, so treating it as a
+	// shell here would delete a live multi-source object.
+	rows, err := sp.db.Query(`SELECT merge_id, manifest_path FROM kb_merges WHERE split=0`)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}

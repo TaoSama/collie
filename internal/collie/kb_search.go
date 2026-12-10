@@ -49,28 +49,38 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 	if match == "" {
 		return []kbSearchHit{}, nil
 	}
-	// Object-level dedup happens inside SQL: the correlated max-ts predicate
-	// keeps only the newest document per route object id, so the LIMIT counts
-	// objects rather than per-message rows. A single FTS MATCH drives the query
-	// and bm25 stays in its owning statement; the Go-side map remains as
-	// defense in depth.
-	sqlQ := `SELECT d.doc_id, d.kind, d.title, d.body, d.meta, d.ts, d.route_json
-		FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-		WHERE search_fts MATCH ? AND d.kind = ?
-		AND COALESCE(json_extract(d.route_json, '$.id'), '') NOT IN (
-			SELECT object_id FROM kb_objects WHERE status=?
-		)
-		AND d.ts = (
-			SELECT COALESCE(MAX(d2.ts), 0) FROM search_docs d2
-			WHERE d2.kind = d.kind
-			AND json_extract(d2.route_json, '$.id') = json_extract(d.route_json, '$.id')
-		)`
+	// Object-level dedup happens inside SQL. Two CTEs split the FTS work from
+	// the window work: the first CTE owns the single MATCH and computes bm25
+	// there (FTS5 only accepts bm25() in the statement that directly reads the
+	// FTS table), the second CTE ranks the matched documents per route object.
+	// Keeping every matched document (rather than filtering by the object's
+	// global max ts) preserves older per-message hits past the 64KiB aggregate
+	// cap and stops one same-second batch from consuming the whole LIMIT.
+	sqlQ := `WITH matched AS (
+			SELECT d.doc_id AS doc_id, d.kind AS kind, d.title AS title, d.body AS body,
+				d.meta AS meta, d.ts AS ts, d.route_json AS route_json,
+				COALESCE(json_extract(d.route_json, '$.id'), '') AS obj_id,
+				bm25(search_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS score
+			FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
+			WHERE search_fts MATCH ? AND d.kind = ?
+			AND COALESCE(json_extract(d.route_json, '$.id'), '') NOT IN (
+				SELECT object_id FROM kb_objects WHERE status=?
+			)`
 	args := []any{match, wantKind, kbObjectTrashed}
 	if kind != "" {
 		sqlQ += ` AND json_extract(d.route_json, '$.kind') = ?`
 		args = append(args, kind)
 	}
-	sqlQ += ` ORDER BY (-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) DESC, d.ts DESC LIMIT ?`
+	sqlQ += `), ranked AS (
+			SELECT doc_id, kind, title, body, meta, ts, route_json, obj_id, score,
+				row_number() OVER (
+					PARTITION BY obj_id ORDER BY score ASC, ts DESC, doc_id DESC
+				) AS rn
+			FROM matched
+		)
+		SELECT doc_id, kind, title, body, meta, ts, route_json
+		FROM ranked WHERE rn = 1
+		ORDER BY score ASC, ts DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := sp.db.Query(sqlQ, args...)
 	if err != nil {

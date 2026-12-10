@@ -31,10 +31,10 @@ func kbDetectMentionAll(text string) bool {
 	return false
 }
 
-// kbMentionMarkerAtBoundary reports whether marker appears in lower and is
-// immediately followed by the end of text or a byte that cannot continue a
-// mention token (whitespace, punctuation or a multibyte UTF-8 continuation
-// byte). Both inputs are already lower-cased ASCII.
+// kbMentionMarkerAtBoundary reports whether marker appears in lower with a
+// token boundary on both sides. The leading boundary rejects substrings of an
+// identifier or address such as the "foo@all.com" email case; the trailing
+// boundary rejects rendered user names such as "@allison".
 func kbMentionMarkerAtBoundary(lower, marker string) bool {
 	for start := 0; ; {
 		rel := strings.Index(lower[start:], marker)
@@ -43,7 +43,9 @@ func kbMentionMarkerAtBoundary(lower, marker string) bool {
 		}
 		pos := start + rel
 		after := pos + len(marker)
-		if after == len(lower) || !kbMentionTokenByte(lower[after]) {
+		leadingOK := pos == 0 || !kbMentionTokenByte(lower[pos-1])
+		trailingOK := after == len(lower) || !kbMentionTokenByte(lower[after])
+		if leadingOK && trailingOK {
 			return true
 		}
 		start = after
