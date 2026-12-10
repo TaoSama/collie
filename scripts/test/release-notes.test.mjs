@@ -240,6 +240,12 @@ test("release.sh statically resolves previous tag before tagging and feeds gh no
   assert.match(src, /node "\$copy_generator" --from "\$previous_tag" --to "\$revision"/);
   // The previous-tag resolution must precede creation of the current tag.
   assert.ok(src.indexOf("previous_tag=$(node") < src.indexOf("git tag -a"));
+  const summaryAt = src.indexOf("summary=$(node");
+  const finalCleanAt = src.indexOf("\nrequire_clean_tree\n", summaryAt);
+  const verifyAt = src.indexOf('\nverify_assets "$@"', summaryAt);
+  assert.ok(finalCleanAt > summaryAt, "clean/HEAD checks must follow slow copy generation");
+  assert.ok(verifyAt > summaryAt, "asset verification must follow slow copy generation");
+  assert.ok(verifyAt < src.indexOf("git tag -a"), "the exact upload set is verified before tagging");
   assert.ok(src.indexOf("notes_generator=") > src.indexOf('[ "$mode" = dry ] && exit 0'));
   // gh still receives the composed notes through --notes and keeps the install line.
   assert.match(src, /--notes "\$release_notes"/);

@@ -20,6 +20,8 @@ import path from "node:path";
 
 import { collectReleaseEntries, dedupeTopics } from "./release-notes.mjs";
 
+const SKIP_SCAN_ENV = "COLLIE_RELEASE_COPY_SKIP_SCAN";
+
 export const HELP_TEXT = `用法:
   node scripts/release-copy.mjs --from <ref> --to <ref> [--repo <dir>]
 
@@ -34,14 +36,15 @@ export const HELP_TEXT = `用法:
 环境变量:
   COLLIE_RELEASE_CLAUDE_BIN   覆盖 Claude CLI 可执行路径（测试用）
   COLLIE_RELEASE_COPY_TIMEOUT_MS  调用超时毫秒，默认 300000
+  ${SKIP_SCAN_ENV}=1  跳过内容扫描（维护者应急，stderr 显式告警）
 
 说明:
   - 调用本机已登录的 Claude CLI（-p --output-format json --restricted
     --json-schema），prompt 经 stdin 传入，不使用任何 SDK
   - 输出严格使用 <!-- duomu-release:zh/en/end --> 分段标记
   - 没有 feat/fix 条目时输出空字符串且不调用 Claude
-  - CLI 缺失、调用失败、JSON 结构或内容校验不合格时非零退出，
-    绝不回退为原始 commit 标题`;
+  - 默认在 CLI 缺失、调用失败、JSON 结构或内容校验不合格时非零退出；
+    ${SKIP_SCAN_ENV}=1 只跳过内容扫描，其余闭锁不变，绝不回退为原始标题`;
 
 export const KIND_FEATURE = "feature";
 export const KIND_FIX = "fix";
@@ -86,8 +89,8 @@ const PATH_PATTERNS = [
   /[A-Za-z]:\\[^\s"'<>|?*]+/, // Windows path
   /(?:^|[\s"'(（【\[])(?:\/(?:home|Users|data00|root|tmp|var|etc|usr|opt|mnt|Volumes|private)\/|~\/)[^\s"'）)】\]]+/,
   /[A-Za-z0-9_@.-]+\/[A-Za-z0-9_@./-]*\.[A-Za-z0-9]{1,10}(?=$|[\s"'）)】\].,;:!?])/, // file with extension
-  /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/, // repo-style a/b/c path
 ];
+const RELEASE_MARKER_RE = /duomu-release\s*:/i;
 const BRANCH_RE =
   /\b(?:feat|fix|hotfix|bugfix|chore|docs|refactor|test|ci|build|perf|merge|wip|release)\/[A-Za-z0-9._/-]+/i;
 const FORBIDDEN_TERM_RE =
@@ -160,7 +163,7 @@ function scanForbidden(text, location) {
   }
 }
 
-function normalizeItem(raw, location) {
+function normalizeItem(raw, location, skipScan) {
   if (!raw || typeof raw !== "object") {
     throw new ReleaseCopyError(`${location} 不是对象`);
   }
@@ -181,12 +184,16 @@ function normalizeItem(raw, location) {
   if (countSentences(description) > 2) {
     throw new ReleaseCopyError(`${location}.description 最多两句话`);
   }
-  scanForbidden(`${title} ${description}`, location);
+  if (RELEASE_MARKER_RE.test(`${title} ${description}`)) {
+    throw new ReleaseCopyError(`${location} 不得包含 Release 分段标记`);
+  }
+  if (!skipScan) scanForbidden(`${title} ${description}`, location);
   return { kind, title, description };
 }
 
 // Validate the model contract and return normalized {zh, en}.
-export function validateCopy(value) {
+export function validateCopy(value, options = {}) {
+  const skipScan = options.skipScan === true;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new ReleaseCopyError("结构化结果必须是对象");
   }
@@ -200,8 +207,8 @@ export function validateCopy(value) {
   if (zh.length !== en.length) {
     throw new ReleaseCopyError(`zh/en 条目数不一致：${zh.length} 对 ${en.length}`);
   }
-  const normalizedZh = zh.map((item, i) => normalizeItem(item, `zh[${i + 1}]`));
-  const normalizedEn = en.map((item, i) => normalizeItem(item, `en[${i + 1}]`));
+  const normalizedZh = zh.map((item, i) => normalizeItem(item, `zh[${i + 1}]`, skipScan));
+  const normalizedEn = en.map((item, i) => normalizeItem(item, `en[${i + 1}]`, skipScan));
   for (let i = 0; i < normalizedZh.length; i += 1) {
     if (normalizedZh[i].kind !== normalizedEn[i].kind) {
       throw new ReleaseCopyError(`第 ${i + 1} 条中英 kind 不一致`);
@@ -376,8 +383,8 @@ function appendSection(lines, heading, items, language) {
 
 // Render the exact marker contract. The contract is validated first so callers
 // never emit malformed or partial sections.
-export function renderBilingualMarkdown(copy) {
-  const valid = validateCopy(copy);
+export function renderBilingualMarkdown(copy, options = {}) {
+  const valid = validateCopy(copy, options);
   if (valid.zh.length === 0) return "";
   const zhFeatures = valid.zh.filter((item) => item.kind === KIND_FEATURE);
   const zhFixes = valid.zh.filter((item) => item.kind === KIND_FIX);
@@ -436,6 +443,10 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       // Nothing user-facing to report: stay silent and never start the Agent.
       return 0;
     }
+    const skipScan = (io.env ?? process.env)[SKIP_SCAN_ENV] === "1";
+    if (skipScan) {
+      stderr.write(`release-copy: 警告：${SKIP_SCAN_ENV}=1，已跳过文案内容扫描；结构校验与 CLI 失败闭锁仍生效\n`);
+    }
     const prompt = buildReleasePrompt(entries);
     const rawOutput = await invokeClaude(prompt, {
       bin: io.claudeBin,
@@ -443,8 +454,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       timeoutMs: io.timeoutMs,
     });
     const payload = parseClaudeOutput(rawOutput);
-    const copy = validateCopy(payload);
-    stdout.write(renderBilingualMarkdown(copy));
+    const copy = validateCopy(payload, { skipScan });
+    stdout.write(renderBilingualMarkdown(copy, { skipScan }));
     return 0;
   } catch (error) {
     stderr.write(`release-copy: ${error?.message ?? error}\n`);

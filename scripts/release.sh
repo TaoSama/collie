@@ -470,9 +470,6 @@ if [ "$mode" != publish ]; then
 fi
 [ "$mode" = dry ] && exit 0
 
-require_clean_tree
-[ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
-verify_assets "$@"
 # Resolve the previous date tag BEFORE creating $version: a re-run must not pick
 # the current tag and empty previous..HEAD. The bilingual, user-facing copy is
 # generated from that range and placed before the install notes; its duomu-release
@@ -488,6 +485,12 @@ git fetch origin --tags --quiet || fail 'failed to synchronize release tags from
 previous_tag=$(node "$notes_generator" --resolve-previous --current "$version") || fail "failed to resolve the previous date release tag before tagging $version"
 summary=$(node "$copy_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate bilingual release copy for $previous_tag..$revision"
 if [ -n "$summary" ]; then release_notes=$(printf '%s\n\n%s' "$summary" "$install_notes"); fi
+
+# Copy generation can take minutes. Recheck the source and the exact upload set
+# after it so a concurrent build cannot replace verified assets before tagging.
+require_clean_tree
+[ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
+verify_assets "$@"
 
 if git show-ref --verify --quiet "$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || fail "tag $version points to a different commit"

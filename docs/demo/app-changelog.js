@@ -210,11 +210,11 @@ collieApp.register(function* (shared) {
         const ownVersionController = new AbortController();
         versionController = ownVersionController;
         void (0, shared.api)("/api/version", { signal: ownVersionController.signal }).then((data) => {
-          if (request !== requestSeq) return;
+          if (versionController !== ownVersionController) return;
           currentVersion = String(data?.version || "");
           syncVersionLabel();
         }).catch((error) => {
-          if (request !== requestSeq) return;
+          if (versionController !== ownVersionController) return;
           console.warn("loading current version:", error);
         }).finally(() => {
           if (versionController === ownVersionController) versionController = null;
@@ -227,7 +227,7 @@ collieApp.register(function* (shared) {
       page = nextPage;
       hasMore = !!data.has_more;
       loaded = true;
-      continueLatest = completeLatest && hasMore && items.length > 0 && localDateKey(items[0].published_at) === localDateKey(items.at(-1).published_at);
+      continueLatest = completeLatest && hasMore && (items.length === 0 || localDateKey(items[0].published_at) === localDateKey(items.at(-1).published_at));
     } catch (error) {
       if (request !== requestSeq) return;
       failed = true;
@@ -244,13 +244,9 @@ collieApp.register(function* (shared) {
       if (!failed && append && button) announceAdded(previousItems);
       if (button) {
         const action = failed ? "retry" : "more";
-        const releases = body.querySelectorAll(".changelog-release");
         let target = body.querySelector(`[data-changelog-act="${action}"]`);
-        if (!target && !failed) {
-          const article = releases[append ? previousItems.length : 0];
-          // New articles can be inside a collapsed day; never focus hidden content.
-          target = article?.closest("details")?.open === false ? body.querySelector(".changelog-end") : article;
-        }
+        // Completion always lands on the end marker, never inside a day group.
+        if (!failed && !hasMore) target = body.querySelector(".changelog-end");
         target ||= body.querySelector(".changelog-state");
         target?.focus({ preventScroll: true });
       }
