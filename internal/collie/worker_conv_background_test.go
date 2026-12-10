@@ -33,6 +33,29 @@ func appendCodexAssistant(t *testing.T, path, text string) {
 	}
 }
 
+// appendCodexUserPrompt appends a delivered user prompt to the rollout. A text
+// carrying the single-event marker binds the following assistant reply to that
+// trigger id in the parsed transcript, mirroring what a real Herdr.Prompt writes.
+func appendCodexUserPrompt(t *testing.T, path, text string) {
+	t.Helper()
+	line, err := json.Marshal(map[string]any{
+		"type": "response_item",
+		"payload": map[string]any{"type": "message", "role": "user",
+			"content": []map[string]string{{"type": "input_text", "text": text}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // newConvBackgroundWorker builds a larkx dedicated worker whose pane reports
 // a live codex transcript, the same shape as the fast-turn reply fixture.
 func newConvBackgroundWorker(t *testing.T) (*draftWorkerTest, string) {

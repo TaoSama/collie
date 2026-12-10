@@ -11,12 +11,6 @@ import (
 const (
 	backgroundFooterGrace = 5 * time.Second // the input hint can cover the footer after a turn
 	backgroundStall       = 20 * time.Minute
-	// backgroundMaxWait bounds a wait from the last visible progress so a
-	// residual footer line that never clears cannot hold a turn forever.
-	backgroundMaxWait = 30 * time.Minute
-	// backgroundReadFailLimit releases a wait after this many consecutive
-	// failed footer reads, when a node is too degraded to report its screen.
-	backgroundReadFailLimit = 3
 )
 
 // workerWaiting rechecks a pending completion. Read the live footer here so
@@ -32,20 +26,10 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 	defer cancel()
 	r, err := sp.s.herdr.Read(readCtx, pane, "detection", "text", 0)
 	if err != nil {
-		// A failed read normally retries next tick, but repeated failures on a
-		// degraded node must not park the answer forever: after the limit, let
-		// settlement produce an explicit failure receipt instead.
-		sp.mu.Lock()
-		defer sp.mu.Unlock()
-		cur, ok := sp.workerMatchesGenerationLocked(name, w, createdAt)
-		if !ok || cur.Ended || w.Background == nil {
-			return true
-		}
-		m := *w.Background
-		m.ReadFails++
-		w.Background = &m
-		sp.dirty = true
-		return m.ReadFails < backgroundReadFailLimit
+		// Keep waiting: a transiently degraded node must never settle an
+		// active turn, which would publish its interim line as the answer and
+		// strand the real final reply. The next tick retries the read.
+		return true
 	}
 	footer := backgroundFooter(r.Text)
 	now := time.Now()
@@ -55,7 +39,6 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		return true
 	}
 	m := *w.Background
-	m.ReadFails = 0 // a successful read resets the failure streak
 	if footer == "" {
 		if m.clearAt.IsZero() {
 			m.clearAt = now
@@ -86,9 +69,7 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		w.Background = &m
 		sp.dirty = true
 	}
-	// Hard ceiling from the last visible progress: release even if the footer
-	// keeps matching (e.g. a final answer quoted the running-line shape).
-	return now.Sub(m.Since) <= backgroundMaxWait
+	return true
 }
 
 // clearDraftTurnLocked commits the worker transition before another request can

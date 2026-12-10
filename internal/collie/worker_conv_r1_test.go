@@ -256,63 +256,6 @@ func TestR1CompactionRefreshDoesNotSupersedeTurn(t *testing.T) {
 	}
 }
 
-// Repeated footer read failures on a degraded node must release the wait after
-// the limit instead of parking the extension answer forever; a successful read
-// then resets the failure streak.
-func TestR1BackgroundReadFailureLimitReleasesWait(t *testing.T) {
-	f, _ := newConvBackgroundWorker(t)
-	ctx := t.Context()
-	f.sp.tick(ctx)
-	f.pane.status = "done"
-	f.pane.detection = "● Shell started\n❯\n" + agyTaskFooter
-	f.sp.tick(ctx) // arm the background wait
-	if f.worker.Background == nil {
-		t.Fatal("fixture must arm a background wait")
-	}
-
-	f.herdr.readError = &HerdrError{Code: "io_error"}
-	for i := 1; i < backgroundReadFailLimit; i++ {
-		if !f.sp.workerWaiting(ctx, f.worker) {
-			t.Fatalf("read failure %d must keep waiting until the limit", i)
-		}
-	}
-	if f.worker.Background.ReadFails != backgroundReadFailLimit-1 {
-		t.Fatalf("ReadFails = %d, want %d", f.worker.Background.ReadFails, backgroundReadFailLimit-1)
-	}
-	if f.sp.workerWaiting(ctx, f.worker) {
-		t.Fatal("the wait must release once consecutive read failures reach the limit")
-	}
-
-	// A recovered read resets the streak so a later wait starts clean.
-	f.herdr.readError = nil
-	f.sp.tick(ctx)
-	if f.worker.Background != nil && f.worker.Background.ReadFails != 0 {
-		t.Fatalf("a successful read must reset ReadFails, got %d", f.worker.Background.ReadFails)
-	}
-}
-
-// A footer that keeps matching past the hard ceiling (e.g. a final answer that
-// quoted the running-line shape) must still release the wait.
-func TestR1BackgroundMaxWaitReleasesStuckFooter(t *testing.T) {
-	f, _ := newConvBackgroundWorker(t)
-	ctx := t.Context()
-	f.sp.tick(ctx)
-	f.pane.status = "done"
-	f.pane.detection = "● Shell started\n❯\n" + agyTaskFooter
-	f.sp.tick(ctx) // arm the wait and record the footer hash
-	f.sp.tick(ctx) // workerWaiting records progress at time.Now
-
-	f.sp.mu.Lock()
-	f.worker.Background.Since = time.Now().Add(-backgroundMaxWait - time.Minute)
-	f.sp.mu.Unlock()
-	if f.sp.workerWaiting(ctx, f.worker) {
-		t.Fatal("the wait must release once it exceeds the hard ceiling from the last progress")
-	}
-	if !f.worker.Background.Stalled {
-		t.Fatal("breaching the stall threshold on the way to the ceiling must have raised the stall warning")
-	}
-}
-
 // A non-Lark dedicated worker (e.g. WeChat) is not covered by the Lark anchor
 // rule, so the background-wait gate alone must hold a new delivery while its
 // turn is parked, then release it once the wait clears.
