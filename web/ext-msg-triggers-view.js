@@ -44,7 +44,9 @@
         provider_id: first ? first.id : "",
         model: first ? (first.default_model || first.models?.[0] || "") : "",
         filter_prompt: "",
+        exec_mode: "llm",
         llm_prompt: "",
+        fixed_reply: "",
         reply_mode: "approval",
         include_ai_footer: true,
       };
@@ -70,7 +72,9 @@
       provider_id: sem.provider_id || "",
       model: sem.model || "",
       filter_prompt: sem.filter_prompt || "",
+      exec_mode: sem.exec_mode === "fixed" ? "fixed" : "llm",
       llm_prompt: sem.llm_prompt || "",
+      fixed_reply: sem.fixed_reply || "",
       reply_mode: sem.reply_mode === "auto" ? "auto" : "approval",
       include_ai_footer: sem.include_ai_footer !== false,
     };
@@ -97,7 +101,9 @@
         provider_id: String(draft.provider_id || "").trim(),
         model: String(draft.model || "").trim(),
         filter_prompt: String(draft.filter_prompt || "").trim(),
+        exec_mode: draft.exec_mode === "fixed" ? "fixed" : "llm",
         llm_prompt: String(draft.llm_prompt || "").trim(),
+        fixed_reply: String(draft.fixed_reply || "").trim(),
         reply_mode: draft.reply_mode === "auto" ? "auto" : "approval",
         include_ai_footer: draft.include_ai_footer !== false,
       },
@@ -112,6 +118,9 @@
       return tx("mt.errGroupsRequired", null, "选择「指定群聊」时请至少勾选一个群聊");
     }
     if (!payload.semantic?.filter_prompt) return tx("mt.errFilterPromptRequired", null, "请填写小模型判别提示词");
+    if (payload.semantic?.exec_mode === "fixed" && !payload.semantic?.fixed_reply) {
+      return tx("mt.errFixedReplyRequired", null, "请填写固定回复内容");
+    }
     if (Array.isArray(providers) && payload.semantic?.provider_id) {
       const prov = providers.find((p) => p.id === payload.semantic.provider_id);
       if (prov) {
@@ -181,15 +190,19 @@
   function metaTagsHTML(ruleLike) {
     const sem = ruleLike.semantic || ruleLike;
     const modeTag = `<span class="mt-tag">${esc(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span>`;
+    const fixedTag = sem.exec_mode === "fixed"
+      ? `<span class="mt-tag">${esc(tx("mt.execModeFixed", null, "固定回复"))}</span>`
+      : "";
     const footerTag = sem.include_ai_footer === false
       ? `<span class="mt-tag">${esc(tx("mt.noFooterTag", null, "无 AI 尾标"))}</span>`
       : "";
-    return `${modeTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
+    return `${modeTag}${fixedTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
   }
 
   function metaTagsText(ruleLike) {
     const sem = ruleLike.semantic || ruleLike;
     const parts = [sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批")];
+    if (sem.exec_mode === "fixed") parts.push(tx("mt.execModeFixed", null, "固定回复"));
     if (sem.include_ai_footer === false) parts.push(tx("mt.noFooterTag", null, "无 AI 尾标"));
     const scope = draftScopeText(ruleLike);
     if (scope) parts.push(scope);
@@ -405,16 +418,27 @@
 
       <div class="mt-step" data-mt-step="llm">
         <div class="mt-step-title">
-          <span>${esc(tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Collie 执行）"))}</span>
+          <span>${esc(d.exec_mode === "fixed"
+            ? tx("mt.step3TitleFixed", null, "固定回复内容（不调用大模型）")
+            : tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Collie 执行）"))}</span>
+          <div class="seg" role="tablist" aria-label="${esc(tx("mt.execModeAria", null, "命中后的执行方式"))}">
+            <button type="button" role="tab" aria-selected="${d.exec_mode !== "fixed"}" class="${d.exec_mode !== "fixed" ? "on" : ""}" data-mt-exec-mode="llm">${esc(tx("mt.execModeLlm", null, "大模型执行"))}</button>
+            <button type="button" role="tab" aria-selected="${d.exec_mode === "fixed"}" class="${d.exec_mode === "fixed" ? "on" : ""}" data-mt-exec-mode="fixed">${esc(tx("mt.execModeFixed", null, "固定回复"))}</button>
+          </div>
         </div>
-        <div class="mt-prompt-tip">
-          <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
-          <span class="mt-code-pill">memory/notes/guide.md</span>
-          <span>${esc(tx("mt.step3TipAfter", null, "— 命中后连同消息上下文一起交给 Collie 执行"))}</span>
-        </div>
-        <label class="mt-field">
-          <textarea class="mt-prompt-llm" data-mt-field="llm_prompt" rows="5" placeholder="${esc(tx("mt.llmPromptPh", null, "例如：先读取 memory/notes/guide.md，按最新规则整理答复并核对注意事项…"))}">${esc(d.llm_prompt)}</textarea>
-        </label>
+        ${d.exec_mode === "fixed"
+          ? `<div class="mt-step-hint">${esc(tx("mt.fixedReplyHint", null, "小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。"))}</div>
+             <label class="mt-field">
+               <textarea data-mt-field="fixed_reply" rows="4" placeholder="${esc(tx("mt.fixedReplyPh", null, "输入小模型命中后要发送或起草的固定回复内容…"))}">${esc(d.fixed_reply)}</textarea>
+             </label>`
+          : `<div class="mt-prompt-tip">
+               <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
+               <span class="mt-code-pill">memory/notes/guide.md</span>
+               <span>${esc(tx("mt.step3TipAfter", null, "— 命中后连同消息上下文一起交给 Collie 执行"))}</span>
+             </div>
+             <label class="mt-field">
+               <textarea class="mt-prompt-llm" data-mt-field="llm_prompt" rows="5" placeholder="${esc(tx("mt.llmPromptPh", null, "例如：先读取 memory/notes/guide.md，按最新规则整理答复并核对注意事项…"))}">${esc(d.llm_prompt)}</textarea>
+             </label>`}
       </div>
 
       <div class="mt-step" data-mt-step="reply">
@@ -425,11 +449,15 @@
         <div class="mt-mode-grid">
           <button type="button" class="mt-mode-card${d.reply_mode === "approval" ? " on" : ""}" data-mt-mode="approval">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
-            <span class="mt-mode-desc">${esc(tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
+            <span class="mt-mode-desc">${esc(d.exec_mode === "fixed"
+              ? tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。")
+              : tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
           </button>
           <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
-            <span class="mt-mode-desc">${esc(tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
+            <span class="mt-mode-desc">${esc(d.exec_mode === "fixed"
+              ? tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。")
+              : tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
           </button>
         </div>
         <div class="mt-safety-note" data-mt-footer-row>

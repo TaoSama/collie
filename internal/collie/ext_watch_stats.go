@@ -3,6 +3,7 @@ package collie
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"strconv"
@@ -229,6 +230,26 @@ func (sp *Super) recordWatchReplySent(ruleID, msgKey, replyKind string) (bool, e
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// recordWatchReplyFailed makes a terminal fixed-reply delivery failure visible
+// in the same hit ledger without overwriting an already-recorded success.
+func (sp *Super) recordWatchReplyFailed(ruleID, msgKey, reason string) {
+	if ruleID == "" || msgKey == "" {
+		return
+	}
+	summary := clip(oneLine(watchFixedReplyFailurePrefix+strings.TrimSpace(reason)), 200)
+	if _, err := sp.db.Exec(`UPDATE ext_watch_hits SET verdict = ?, summary = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind = ''`,
+		watchVerdictError, summary, ruleID, msgKey); err != nil {
+		log.Printf("watch %s: record fixed reply failure: %v", ruleID, err)
+	}
+}
+
+func updateWatchHitMetadataTx(tx *sql.Tx, ruleID, msgKey string, latencyMs int64, summary string, ev IngressEvent, now time.Time) error {
+	srcLabel, preview := watchHitPresentation(ev)
+	_, err := tx.Exec(`UPDATE ext_watch_hits SET verdict = ?, latency_ms = ?, summary = ?, source_label = ?, msg_preview = ?, created_at = ? WHERE rule_id = ? AND msg_key = ?`,
+		watchVerdictHit, latencyMs, clip(oneLine(summary), 200), srcLabel, clip(oneLine(preview), 240), now.UnixMilli(), ruleID, msgKey)
+	return err
 }
 
 func (s *Server) superWatchHits(w http.ResponseWriter, r *http.Request) {

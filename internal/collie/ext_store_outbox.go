@@ -11,31 +11,37 @@ import (
 
 // OutboxItem is one send to a conversation.
 type OutboxItem struct {
-	Ref       string                `json:"ref"`
-	Conv      string                `json:"conv"`
-	Kind      string                `json:"kind"`
-	Text      string                `json:"text"`
-	Footer    string                `json:"footer,omitempty"` // the end of Text
-	ReplyTo   string                `json:"reply_to,omitempty"`
-	ReplyMode string                `json:"reply_mode,omitempty"`
-	Trigger   string                `json:"trigger,omitempty"`
-	State     string                `json:"state"` // pending | sent | deferred | uncertain | failed | expired
-	MessageID string                `json:"message_id,omitempty"`
-	Reason    string                `json:"reason,omitempty"`
-	Tries     int                   `json:"tries,omitempty"`
-	At        time.Time             `json:"at"`
-	DoneAt    time.Time             `json:"done_at,omitempty"`
-	Files     []OutFile             `json:"files,omitempty"`
-	Decision  *larkBotDecision      `json:"decision,omitempty"`
-	DocReply  *larkDocReplyRoute    `json:"doc_reply,omitempty"`
-	Personal       *larkBotPersonalRoute `json:"personal,omitempty"`
-	WatchRuleID    string                `json:"watch_rule_id,omitempty"`
-	WatchMsgKey    string                `json:"watch_msg_key,omitempty"`
-	WatchReplyKind string                `json:"watch_reply_kind,omitempty"`
+	Ref               string                `json:"ref"`
+	Conv              string                `json:"conv"`
+	Kind              string                `json:"kind"`
+	Text              string                `json:"text"`
+	Footer            string                `json:"footer,omitempty"` // the end of Text
+	ReplyTo           string                `json:"reply_to,omitempty"`
+	ReplyMode         string                `json:"reply_mode,omitempty"`
+	Trigger           string                `json:"trigger,omitempty"`
+	State             string                `json:"state"` // pending | sent | deferred | uncertain | failed | expired
+	MessageID         string                `json:"message_id,omitempty"`
+	Reason            string                `json:"reason,omitempty"`
+	Tries             int                   `json:"tries,omitempty"`
+	At                time.Time             `json:"at"`
+	DoneAt            time.Time             `json:"done_at,omitempty"`
+	Files             []OutFile             `json:"files,omitempty"`
+	Decision          *larkBotDecision      `json:"decision,omitempty"`
+	DocReply          *larkDocReplyRoute    `json:"doc_reply,omitempty"`
+	Personal          *larkBotPersonalRoute `json:"personal,omitempty"`
+	WatchRuleID       string                `json:"watch_rule_id,omitempty"`
+	WatchMsgKey       string                `json:"watch_msg_key,omitempty"`
+	WatchReplyKind    string                `json:"watch_reply_kind,omitempty"`
+	WatchLarkRequest  *larkRequest          `json:"watch_lark_request,omitempty"`
+	WatchBotDedicated bool                  `json:"watch_bot_dedicated,omitempty"`
 	// Feedback stripped from a lark-bot reply, kept with the send so it is
 	// forwarded to chat:main only after the group reply is actually delivered.
 	Feedback          []duomuFeedback `json:"feedback,omitempty"`
 	MalformedFeedback []string        `json:"malformed_feedback,omitempty"`
+}
+
+func (o *OutboxItem) isWatchAutoReply() bool {
+	return o != nil && o.WatchRuleID != "" && o.WatchReplyKind == watchReplyKindAuto
 }
 
 // OutFile is a picture or file a send carries, kept on the hub's disk.
@@ -53,13 +59,28 @@ const outPending = "pending"
 // putOutIf saves o only while the stored send is still in one of the
 // states given: an answer that came late never undoes a newer one.
 func (st *extStore) putOutIf(o *OutboxItem, from ...string) error {
-	b, _ := json.Marshal(o)
-	_, err := st.db.Exec(`UPDATE ext_outbox SET state = ?, data = ? WHERE ref = ? AND state IN (?`+strings.Repeat(",?", len(from)-1)+`)`,
+	_, err := st.putOutIfChanged(o, from...)
+	return err
+}
+
+func (st *extStore) putOutIfChanged(o *OutboxItem, from ...string) (bool, error) {
+	b, err := json.Marshal(o)
+	if err != nil {
+		log.Printf("ext: save send: %v", err)
+		return false, err
+	}
+	res, err := st.db.Exec(`UPDATE ext_outbox SET state = ?, data = ? WHERE ref = ? AND state IN (?`+strings.Repeat(",?", len(from)-1)+`)`,
 		append([]any{o.State, string(b), o.Ref}, toAny(from)...)...)
 	if err != nil {
 		log.Printf("ext: save send: %v", err)
+		return false, err
 	}
-	return err
+	n, err := res.RowsAffected()
+	if err != nil {
+		log.Printf("ext: save send rows: %v", err)
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func toAny(ss []string) []any {
