@@ -159,8 +159,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			request, err = sp.deliveryTriggerLocked(trigger)
 		}
 		sp.mu.Unlock()
+		keepTrigger := false
 		if trigger != "" {
-			defer sp.clearConvTrigger(w, trigger)
+			defer func() {
+				if !keepTrigger {
+					sp.clearConvTrigger(w, trigger)
+				}
+			}()
 		}
 		if err != nil {
 			sp.notifyConvError(w, fmt.Sprintf("无法读取专属助手 %s 的回复请求：%v", w.Name, err))
@@ -181,6 +186,32 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		text := sp.convLastReply(ctx, &snapshot, replyTrigger)
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
+			if classifyStop(msg).retryable() {
+				sp.mu.Lock()
+				_, generation := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
+				current := generation && !w.Ended && !w.Stopped && !w.stopping &&
+					w.PaneID == snapshot.PaneID && w.Session == snapshot.Session && w.Status == snapshot.Status &&
+					w.CompletionSeq == snapshot.CompletionSeq && w.Background == snapshot.Background &&
+					w.ConvTrigger == trigger && w.Resumed == snapshot.Resumed && w.ResumeAt.Equal(snapshot.ResumeAt)
+				if !current {
+					keepTrigger = true // a newer observation owns the live turn
+					sp.mu.Unlock()
+					return
+				}
+				if !w.ResumeAt.IsZero() {
+					keepTrigger = true // this diagnostic already has a retry plan
+					sp.mu.Unlock()
+					return
+				}
+				w.planStop(msg, sp.now())
+				if !w.ResumeAt.IsZero() {
+					keepTrigger = true
+					sp.changed()
+					sp.mu.Unlock()
+					return
+				}
+				sp.mu.Unlock()
+			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Collie 查看会话")
 			sp.markWorkerRuntimeError(w)
 			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
@@ -258,18 +289,27 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 
 const docWorkerExited = "专属助手已退出，请在 Collie 查看会话"
 
-func (sp *Super) failWorkerDocTurnLocked(w *Worker, reason string) {
-	if w.ConvTrigger == "" || !isDocWorker(w) {
+func (sp *Super) failWorkerConvTurnLocked(w *Worker, reason string) {
+	if w.ConvTrigger == "" {
 		return
 	}
-	request, err := sp.deliveryTriggerLocked(w.ConvTrigger)
-	if err != nil {
-		log.Printf("worker %s: read interrupted document turn: %v", w.Name, err)
-	} else if sp.s.ext != nil {
-		sp.s.ext.failDocTurn(request, reason)
+	if isDocWorker(w) {
+		request, err := sp.deliveryTriggerLocked(w.ConvTrigger)
+		if err != nil {
+			log.Printf("worker %s: read interrupted document turn: %v", w.Name, err)
+		} else if sp.s.ext != nil {
+			sp.s.ext.failDocTurn(request, reason)
+		}
 	}
 	w.ConvTrigger = ""
+	w.ConvStartedAt, w.ConvProgressAt = time.Time{}, time.Time{}
 	sp.changed()
+}
+
+func (sp *Super) failWorkerDocTurnLocked(w *Worker, reason string) {
+	if isDocWorker(w) {
+		sp.failWorkerConvTurnLocked(w, reason)
+	}
 }
 
 func isDocWorker(w *Worker) bool {
@@ -399,7 +439,7 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		sp.surfaceWorkerAskLocked(w, entry, time.Now())
 		return // a redraw reopened the existing decision
 	}
-	if strings.HasPrefix(w.Thread, larkBotSource+":") {
+	if sp.larkBotDMWorkerLocked(w) {
 		if sp.s.ext != nil && w.ConvTrigger != "" {
 			go func(thread, trigger string) {
 				if err := sp.s.ext.queueLarkDecision(thread, trigger, decision); err != nil {
@@ -430,6 +470,7 @@ func (sp *Super) clearConvTrigger(w *Worker, trigger string) {
 		return
 	}
 	w.ConvTrigger = ""
+	w.ConvStartedAt, w.ConvProgressAt = time.Time{}, time.Time{}
 	sp.changed()
 	if err := sp.flushLocked(); err != nil {
 		log.Printf("worker %s: save completed conversation turn: %v", w.Name, err)

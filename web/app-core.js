@@ -241,6 +241,17 @@ collieApp.register(function* (shared) {
   addEventListener("pointerdown", () => { touched = true; }, true);
   addEventListener("keydown", () => { touched = true; }, true);
   document.addEventListener("visibilitychange", () => { if (document.hidden) touched = false; });
+  // A release must never reload hidden windows: an installed app keeps several
+  // background windows alive, and a simultaneous reload of all of them floods
+  // the hub with discovery requests. Remember that an offer was suppressed and
+  // replay it when the window comes back to the front (once per suppression).
+  let reloadDeferredWhileHidden = false;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && reloadDeferredWhileHidden) {
+      reloadDeferredWhileHidden = false;
+      offerReload();
+    }
+  });
   function noteBuild(v) {
     if (!v) return;
     if (webBuild === null) { webBuild = v; return; }
@@ -269,6 +280,7 @@ collieApp.register(function* (shared) {
   function markSWControllerChange() { swControllerChanged = true; swUpdatePending = false; }
   function offerReload() {
     if (reloading) return;
+    if (document.hidden) { reloadDeferredWhileHidden = true; return; }
     const hasDraft = $$("form.composer").some((form) => form._hasDraft?.());
     if (!touched && !shared.fleetUp && !hasDraft && !$$("textarea").some((t) => t.value.trim())) { reloadToLatest(); return; }
     if (document.getElementById("update-bar")) return;
@@ -308,6 +320,14 @@ collieApp.register(function* (shared) {
       settled = true;
       clearTimeout(timer);
       sw.removeEventListener?.("controllerchange", finish);
+      // The window can be hidden while waiting for the takeover or the timeout.
+      // Hand the reload to the visibility replay instead of refreshing a
+      // background window: release the lock and arm the same deferred offer.
+      if (document.hidden) {
+        reloading = false;
+        reloadDeferredWhileHidden = true;
+        return;
+      }
       location.reload();
     };
     timer = setTimeout(finish, RELOAD_CONTROLLER_TIMEOUT_MS);

@@ -475,8 +475,17 @@ collieApp.register(function* (shared) {
                 KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             }
           } else {
-            push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
-              KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+            // Recoverable router failures keep their original terminal/history
+            // anchor on the text; the shared helper places the recovery button
+            // outside the link and falls back to "" for ordinary events.
+            const recoveryRow = globalThis.collieRouterRecovery?.recoveryEventRow(
+              { event: e, tag, contents, anchor, text, esc: shared.esc }) ?? "";
+            if (recoveryRow) {
+              push(recoveryRow, KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+            } else {
+              push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
+                KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+            }
           }
         }
       }

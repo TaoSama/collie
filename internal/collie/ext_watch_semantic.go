@@ -141,7 +141,7 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	f.Scope = strings.ToLower(strings.TrimSpace(f.Scope))
 	f.Scopes = normalizeWatchScopes(f.Scopes)
 	if slices.Contains(f.Scopes, watchScopeDoc) || f.Scope == watchScopeDoc {
-		return errors.New("消息触发规则暂不支持文档评论范围，请选择私聊或指定群聊")
+		return errors.New("消息回复规则暂不支持文档评论范围，请选择私聊或指定群聊")
 	}
 	if !isV7SemanticPayload(*f, *sem) {
 		return nil
@@ -303,7 +303,7 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 	if effectiveMode == watchReplyModeAuto {
 		modeLabel = "允许自动回复"
 	}
-	fmt.Fprintf(&b, "[消息触发规则命中 · %s] (rule=%s · 回复策略=%s)\n", name, rule.ID, modeLabel)
+	fmt.Fprintf(&b, "[消息回复规则命中 · %s] (rule=%s · 回复策略=%s)\n", name, rule.ID, modeLabel)
 	if summary != "" {
 		fmt.Fprintf(&b, "小模型判别摘要：%s\n", summary)
 	}

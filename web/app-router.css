@@ -5,4 +5,4 @@
 .router-onboarding { display: grid; justify-items: center; gap: 4px; margin: 0 0 8px; }
 .router-recovery-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .router-onboarding .router-recovery-actions { justify-content: center; }
-.event.error .router-recovery-actions { margin-block-start: 4px; }
+.event .router-recovery-actions { margin-block-start: 4px; }

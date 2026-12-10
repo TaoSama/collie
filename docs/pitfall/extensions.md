@@ -23,9 +23,9 @@ codeload 的 tar 包是整个仓库（几十 MB），代理出口吞吐低时下
 
 代理变量也是继承来的，node 为了连 hub 配的代理和 `NO_PROXY` 会原样落到扩展上。例如，飞书域名在 node 的 `NO_PROXY` 中时，larkx 也会直连，直连出口不稳就可能频繁出现 `Read timed out`。某个扩展需要别的出口时，在「接入」里给它单独设「网络代理」（`ext_proxy.go`），不要为它去改 node 的代理。这项设置由 hub 下发，扩展所在的 node 也要升级到支持它的版本，旧 node 会忽略它。
 
-## 会话的专属 agent 不能落到 hub
+## 会话的专属 agent 跟随扩展设置（包括 hub）
 
-`Spawn` 的 `Machine` 留空就是 hub 本机（`fleet.go` 的 `machine("")`），而 hub 不装 agent，于是回「has no codex installed」。Router 的 `collie spawn` 走 API，会填设置里的默认电脑；扩展会话自己起 agent 时要自己填：`convMachine` 读扩展自己的「运行在」设置（扩展的专属设置优先于 `worker_machine`），不推断、不兜底；扩展在 hub 上就回一句说明，不落 hub。启动失败的说明用 progress 发，不带尾标，免得出现「默认 · 默认 · 0秒」。
+`Spawn` 的 `Machine` 留空就是 hub 本机（`fleet.go` 的 `machine("")`）。Router 的 `collie spawn` 走 API，会填设置里的默认电脑；扩展会话自己起 agent 时，`convMachine` 读扩展自己的「运行在」设置（扩展的专属设置优先于 `worker_machine`），不推断、不兜底——扩展在 hub 上就在 hub 本机启动（若 hub 未安装对应 agent CLI，由 `Spawn` 返回缺 CLI 错误）。续接已有会话时也要保留原会话所在电脑（包括 `""` 即 hub），不要被后续改动的扩展电脑覆盖。启动失败的说明用 progress 发，不带尾标，免得出现「默认 · 默认 · 0秒」。
 
 ## 同一个扩展只能跑一份
 

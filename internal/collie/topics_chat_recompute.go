@@ -138,39 +138,67 @@ func marshalTopicChatRecompute(recompute map[string]bool) (string, error) {
 }
 
 func (sp *Super) saveTopicChatAtLocked() error {
-	if sp.db == nil || !sp.topicChatDirty {
+	if sp.db == nil || (!sp.topicChatDirty && !sp.topicManualDirty) {
 		return nil
-	}
-	sp.pruneTopicChatAtLocked()
-	b, err := json.Marshal(sp.topicChatAt)
-	if err != nil {
-		return err
-	}
-	pendingJSON, err := sp.topicChatRecomputeJSONLocked()
-	if err != nil {
-		return err
 	}
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatAtKVKey, string(b)); err != nil {
-		return err
+	// Remember what this transaction writes, but only clear the in-memory dirty
+	// flags after Commit succeeds: a failed Exec/Commit rolls SQLite back, so
+	// clearing beforehand would silently strand the pending KV forever.
+	savedChat := false
+	if sp.topicChatDirty {
+		sp.pruneTopicChatAtLocked()
+		b, err := json.Marshal(sp.topicChatAt)
+		if err != nil {
+			return err
+		}
+		pendingJSON, err := sp.topicChatRecomputeJSONLocked()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatAtKVKey, string(b)); err != nil {
+			return err
+		}
+		if pendingJSON == "" {
+			if _, err := tx.Exec(`DELETE FROM kv WHERE k = ?`, topicChatRecomputeKVKey); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatRecomputeKVKey, pendingJSON); err != nil {
+				return err
+			}
+		}
+		savedChat = true
 	}
-	if pendingJSON == "" {
-		if _, err := tx.Exec(`DELETE FROM kv WHERE k = ?`, topicChatRecomputeKVKey); err != nil {
+	savedManual := false
+	var prunedManual map[string]manualCloseRecord
+	if sp.topicManualDirty {
+		manualJSON, hasManual, err := sp.manualCloseKVLocked()
+		if err != nil {
 			return err
 		}
-	} else {
-		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicChatRecomputeKVKey, pendingJSON); err != nil {
-			return err
+		if hasManual {
+			if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicManualCloseKVKey, manualJSON); err != nil {
+				return err
+			}
 		}
+		savedManual = true
+		prunedManual = pruneManualCloseMap(sp.topicManualClosed, keepTopicChatAt)
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	sp.topicChatDirty = false
+	if savedChat {
+		sp.topicChatDirty = false
+	}
+	if savedManual {
+		sp.topicManualClosed = prunedManual
+		sp.topicManualDirty = false
+	}
 	return nil
 }
 
@@ -254,7 +282,7 @@ func (sp *Super) recomputeTopicChatAtBatchLocked(topics []string) error {
 }
 
 func (sp *Super) topicChatNeedsFlushLocked() bool {
-	return sp.topicChatDirty || len(sp.topicChatRecompute) > 0
+	return sp.topicChatDirty || len(sp.topicChatRecompute) > 0 || sp.topicManualDirty
 }
 
 func (sp *Super) flushTopicChatIfNeededLocked() error {
@@ -386,6 +414,16 @@ func (sp *Super) stageTopicChatForCommitLocked() (stagedTopicChat, map[string]st
 			extra = map[string]string{}
 		}
 		extra[topicDoneAtKVKey] = string(b)
+	}
+	// A reopen only sets topicManualDirty; carry it through dismiss/clear-pending
+	// commits so an unrelated state save never strands the marker in SQLite.
+	if manualJSON, hasManual, err := sp.manualCloseKVLocked(); err != nil {
+		return stagedTopicChat{}, nil, err
+	} else if hasManual {
+		if extra == nil {
+			extra = map[string]string{}
+		}
+		extra[topicManualCloseKVKey] = manualJSON
 	}
 	return st, extra, nil
 }

@@ -153,8 +153,11 @@ collieApp.register(function* (shared) {
     const seq = ++inboxDraftSeq;
     const current = () => inboxDraftSeq === seq && shared.inboxCur === id;
     const curConv = shared.inboxDetail?.conv;
-    const keepFooter = curConv?.no_footer || curConv?.owner ? false : (shared.inboxDraft?.conv === id ? !!shared.inboxDraft.footer : true);
-    const currentDraft = tone && shared.inboxDraft?.conv === id ? (shared.inboxDraft.text || "") : "";
+    const previous = shared.inboxDraft?.conv === id ? shared.inboxDraft : null;
+    const keepFooter = curConv?.no_footer || curConv?.owner ? false : (previous ? !!previous.footer : true);
+    const previousText = previous?.text || "";
+    const currentDraft = tone && tone !== "regenerate" ? previousText : "";
+    const reminderMeta = { source: previous?.source, reminderId: previous?.reminderId };
     const draftFiles = (0, shared.selectInboxFiles)().files;
     let filePaths = [];
     if (draftFiles.length && shared.inboxFileBox) {
@@ -166,11 +169,11 @@ collieApp.register(function* (shared) {
       } catch (err) { if (current()) (0, shared.toast)(err.message, "attn"); return; }
     }
     const startedAt = performance.now();
-    const draft = { conv: id, text: currentDraft, loading: true, footer: keepFooter, startedAt, deliveryStatus: "submitting" };
+    const draft = { conv: id, text: tone ? previousText : "", loading: true, footer: keepFooter, startedAt, deliveryStatus: "submitting", ...reminderMeta };
     const active = () => current() && shared.inboxDraft === draft;
     const restoreDraft = (via) => {
-      const text = draft.text || currentDraft;
-      shared.inboxDraft = text ? { conv: id, text, loading: false, footer: draft.footer, via } : null;
+      const text = draft.text || previousText;
+      shared.inboxDraft = text ? { conv: id, text, loading: false, footer: draft.footer, via: via || previous?.via, ...reminderMeta } : null;
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     };
     shared.inboxDraft = draft;
@@ -195,7 +198,7 @@ collieApp.register(function* (shared) {
         (0, shared.toast)(res.error || (globalThis.CollieI18n?.t("inbox.draftFail") ?? "起草失败"), "attn");
         return;
       }
-      shared.inboxDraft = { conv: id, id: res.id || "", text: res.draft || "", loading: false, footer: draft.footer, via: res.via || "" };
+      shared.inboxDraft = { conv: id, id: res.id || "", text: res.draft || "", loading: false, footer: draft.footer, via: res.via || "", ...reminderMeta };
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     } catch (err) {
       if (!active()) return;
@@ -304,14 +307,14 @@ collieApp.register(function* (shared) {
     shared.inboxSubs = { ...shared.inboxSubs, [link.channel]: "" };
     const github = link.channel === "github", conv = `${link.channel}:${link.id}`;
     const active = () => activeInboxLink === link;
-    let linkedDoc = false;
+    let linkedDoc = false, loaded = null;
     if (github) {
       closeInboxConv(true);
       shared.githubInbox.openLink(link.id);
     } else {
       if (link.topic) closeInboxConv(true);
       shared.inboxMode = "reply";
-      const loaded = openInboxConv(conv, false);
+      loaded = openInboxConv(conv, false);
       if (link.topic) {
         try {
           await loaded;
@@ -339,12 +342,25 @@ collieApp.register(function* (shared) {
       const res = await (0, shared.api)("/api/inbox/reminder?id=" + link.draft, { hub: false });
       if (!active() || usedInboxReminders().includes(link.draft)) return;
       if (res.href !== link.href || !res.draft) throw new Error((globalThis.CollieI18n?.t("inbox.reminderNotFound") ?? "找不到这个收件箱链接对应的草稿"));
+      if (loaded) {
+        await loaded;
+        if (!active() || shared.inboxCur !== conv || inboxDraftSeq !== seq) return;
+      }
       if (github) shared.githubInbox.prefillLink(res.draft, link.draft);
       else if (linkedDoc && shared.inboxCur === conv && inboxDraftSeq === seq &&
           window.collieInboxDocs.prefill(shared.inboxDetail, res.draft, link.draft)) link.prefilled = true;
       else if (!linkedDoc && shared.inboxCur === conv && shared.inboxTopicContext === (link.topicThread || "") &&
-          inboxDraftSeq === seq && shared.inboxMode === "reply" && !shared.inboxInput && !link.edited) {
-        shared.inboxInput = res.draft;
+          inboxDraftSeq === seq && shared.inboxMode !== "collie" && !shared.inboxInput && !link.edited &&
+          (!shared.inboxDraft || (shared.inboxDraft.source === "reminder" && shared.inboxDraft.reminderId === link.draft))) {
+        const targetConv = shared.inboxDetail?.conv?.id === conv ? shared.inboxDetail.conv : shared.inboxList.present(autoData.inbox)?.convs?.find((c) => c.id === conv);
+        const hasAI = targetConv && window.collieExtConv.sendProfile(targetConv).hasAI;
+        if (hasAI) {
+          shared.inboxMode = "ai";
+          shared.inboxDraft = { conv, text: res.draft, loading: false, footer: !!(res.watch_rule_id && !res.watch_no_ai_footer), via: "Collie", source: "reminder", reminderId: link.draft };
+        } else {
+          shared.inboxMode = "reply";
+          shared.inboxInput = res.draft;
+        }
         link.prefilled = true;
         link.watchRuleID = res.watch_rule_id || "";
         link.watchNoAIFooter = !!res.watch_no_ai_footer;

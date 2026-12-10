@@ -159,6 +159,8 @@ type Super struct {
 	topicChatDirty          bool
 	topicDoneAt             map[string]time.Time // authoritative completion time per topic when explicitly closed
 	topicDoneDirty          bool
+	topicManualClosed       map[string]manualCloseRecord // topics the human manually closed, with their dismissed decisions
+	topicManualDirty        bool
 	topicColors             map[string]int // topic -> persisted palette slot (1..topicColors)
 	topicColorsPending      map[string]int // topic -> color awaiting retry after transient SQLite error
 	taskIndexAt             time.Time      // last refresh of the generated task index
@@ -251,6 +253,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if err := sp.loadTopicChatAt(); err != nil {
 		return nil, fmt.Errorf("load topic chat times: %w", err)
 	}
+	sp.topicManualClosed = loadTopicManualCloseLocked(sp.db)
 	if err := sp.loadTopicColors(); err != nil {
 		return nil, fmt.Errorf("load topic colors: %w", err)
 	}
@@ -356,6 +359,11 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	sp.tagEntryLocked(e)
 	if e != nil && e.Topic != "" && !e.Removed && isMainThread(e.Thread) {
+		// Any fresh main-thread activity on a manually closed topic reopens it;
+		// the next view derives state from the live signals instead of the marker.
+		if entryReopensManualClose(e) {
+			sp.reopenManualCloseLocked(e.Topic)
+		}
 		active := len(cleanOptions(e.Options)) > 0 || e.Check || sp.topicHasRunningWorkerLocked(e.Topic)
 		sp.ensureTopicColorLocked(e.Topic, active)
 	}

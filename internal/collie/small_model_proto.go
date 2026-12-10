@@ -102,8 +102,89 @@ func scrubSecret(text, secret string) string {
 	return strings.ReplaceAll(text, secret, "[REDACTED]")
 }
 
-func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, apiKey, model, sysPrompt, userPrompt string, maxTokens int) (string, error) {
+func normalizeSmallModelProxyURL(raw string) (string, error) {
+	norm, err := normalizeExtProxy(raw)
+	if err != nil || norm == "" || norm == extProxyDirect {
+		return norm, err
+	}
+	u, err := url.Parse(norm)
+	if err != nil || u.Hostname() == "" {
+		return "", fmt.Errorf("网络代理写成 http://主机:端口（也支持 https、socks5），填 direct 直连，留空跟随这台电脑")
+	}
+	return norm, nil
+}
+
+func scrubSmallModelSecrets(text, apiKey, proxyURL string) string {
+	text = scrubSecret(text, apiKey)
+	if proxyURL != "" && proxyURL != extProxyDirect {
+		if u, err := url.Parse(proxyURL); err == nil && u.User != nil {
+			if pw, ok := u.User.Password(); ok && pw != "" {
+				text = scrubSecret(text, pw)
+			}
+		}
+	}
+	return text
+}
+
+func (sm *smallModelHost) httpClientForProxy(proxyURL string) (*http.Client, error) {
+	norm, err := normalizeSmallModelProxyURL(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	if norm == "" {
+		return sm.httpClient, nil
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.proxyClients == nil {
+		sm.proxyClients = map[string]*http.Client{}
+	}
+	if cli, ok := sm.proxyClients[norm]; ok {
+		return cli, nil
+	}
+	var tr *http.Transport
+	if sm.httpClient != nil {
+		if baseTr, ok := sm.httpClient.Transport.(*http.Transport); ok && baseTr != nil {
+			tr = baseTr.Clone()
+		}
+	}
+	if tr == nil {
+		if defTr, ok := http.DefaultTransport.(*http.Transport); ok && defTr != nil {
+			tr = defTr.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
+	}
+	if norm == extProxyDirect {
+		tr.Proxy = nil
+	} else {
+		u, err := url.Parse(norm)
+		if err != nil {
+			return nil, err
+		}
+		tr.Proxy = http.ProxyURL(u)
+	}
+	cli := &http.Client{Transport: tr}
+	if sm.httpClient != nil {
+		cli.Timeout = sm.httpClient.Timeout
+		cli.CheckRedirect = sm.httpClient.CheckRedirect
+	}
+	if len(sm.proxyClients) >= 16 {
+		for _, old := range sm.proxyClients {
+			old.CloseIdleConnections()
+		}
+		clear(sm.proxyClients)
+	}
+	sm.proxyClients[norm] = cli
+	return cli, nil
+}
+
+func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, proxyURL, apiKey, model, sysPrompt, userPrompt string, maxTokens int) (string, error) {
 	endpoint, err := smallModelEndpointURL(baseURL, proto)
+	if err != nil {
+		return "", err
+	}
+	client, err := sm.httpClientForProxy(proxyURL)
 	if err != nil {
 		return "", err
 	}
@@ -123,24 +204,21 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, apiK
 				{"role": "system", "content": sysPrompt},
 				{"role": "user", "content": userPrompt},
 			},
-			"temperature": 0,
-			"max_tokens":  maxTokens,
+			"max_tokens": maxTokens,
 		}
 	case smallModelProtoOpenAIResponses:
 		payload = map[string]any{
 			"model":             model,
 			"instructions":      sysPrompt,
 			"input":             userPrompt,
-			"temperature":       0,
 			"max_output_tokens": maxTokens,
 		}
 	case smallModelProtoAnthropicMessages:
 		payload = map[string]any{
-			"model":       model,
-			"system":      sysPrompt,
-			"messages":    []map[string]string{{"role": "user", "content": userPrompt}},
-			"temperature": 0,
-			"max_tokens":  maxTokens,
+			"model":      model,
+			"system":     sysPrompt,
+			"messages":   []map[string]string{{"role": "user", "content": userPrompt}},
+			"max_tokens": maxTokens,
 		}
 	default:
 		return "", fmt.Errorf("不支持的协议类型 %q", proto)
@@ -152,7 +230,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, apiK
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", errors.New(scrubSecret(err.Error(), apiKey))
+		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -165,17 +243,17 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, apiK
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
-	resp, err := sm.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", errors.New(scrubSecret(err.Error(), apiKey))
+		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 	if err != nil {
-		return "", errors.New(scrubSecret(err.Error(), apiKey))
+		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := strings.TrimSpace(clip(scrubSecret(string(raw), apiKey), 240))
+		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
 		if snippet == "" {
 			return "", fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
 		}
@@ -183,7 +261,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, apiK
 	}
 	text, err := parseSmallModelReply(proto, raw)
 	if err != nil {
-		return "", errors.New(scrubSecret(err.Error(), apiKey))
+		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
 	return text, nil
 }
@@ -286,6 +364,11 @@ func parseSmallModelReply(proto string, raw []byte) (string, error) {
 
 func (sm *smallModelHost) fetchModels(ctx context.Context, spec SmallModelTestSpec) ([]string, error) {
 	proto, baseURL, apiKey := strings.TrimSpace(spec.Protocol), strings.TrimSpace(spec.BaseURL), strings.TrimSpace(spec.APIKey)
+	var proxyURL string
+	hasProxyOverride := spec.ProxyURL != nil
+	if hasProxyOverride {
+		proxyURL = strings.TrimSpace(*spec.ProxyURL)
+	}
 	if spec.ProviderID != "" {
 		if p, savedKey, ok := sm.providerWithSecret(spec.ProviderID); ok {
 			if proto == "" {
@@ -296,6 +379,9 @@ func (sm *smallModelHost) fetchModels(ctx context.Context, spec SmallModelTestSp
 			}
 			if apiKey == "" {
 				apiKey = savedKey
+			}
+			if !hasProxyOverride {
+				proxyURL = p.ProxyURL
 			}
 		}
 	}
@@ -309,11 +395,15 @@ func (sm *smallModelHost) fetchModels(ctx context.Context, spec SmallModelTestSp
 	if err != nil {
 		return nil, err
 	}
+	client, err := sm.httpClientForProxy(proxyURL)
+	if err != nil {
+		return nil, err
+	}
 	fctx, cancel := context.WithTimeout(ctx, smallModelFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fctx, http.MethodGet, modelsURL, nil)
 	if err != nil {
-		return nil, errors.New(scrubSecret(err.Error(), apiKey))
+		return nil, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
 	req.Header.Set("Accept", "application/json")
 	if proto == smallModelProtoAnthropicMessages {
@@ -325,17 +415,17 @@ func (sm *smallModelHost) fetchModels(ctx context.Context, spec SmallModelTestSp
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
-	resp, err := sm.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New(scrubSecret(err.Error(), apiKey))
+		return nil, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 	if err != nil {
-		return nil, errors.New(scrubSecret(err.Error(), apiKey))
+		return nil, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := strings.TrimSpace(clip(scrubSecret(string(raw), apiKey), 240))
+		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
 		return nil, fmt.Errorf("拉取模型列表失败（HTTP %d）: %s", resp.StatusCode, snippet)
 	}
 	var payload struct {
@@ -372,6 +462,11 @@ func (sm *smallModelHost) fetchModels(ctx context.Context, spec SmallModelTestSp
 
 func (sm *smallModelHost) testConnection(ctx context.Context, spec SmallModelTestSpec) SmallModelTestResult {
 	proto, baseURL, model, apiKey := strings.TrimSpace(spec.Protocol), strings.TrimSpace(spec.BaseURL), strings.TrimSpace(spec.Model), strings.TrimSpace(spec.APIKey)
+	var proxyURL string
+	hasProxyOverride := spec.ProxyURL != nil
+	if hasProxyOverride {
+		proxyURL = strings.TrimSpace(*spec.ProxyURL)
+	}
 	if spec.ProviderID != "" {
 		if p, savedKey, ok := sm.providerWithSecret(spec.ProviderID); ok {
 			if proto == "" {
@@ -389,6 +484,9 @@ func (sm *smallModelHost) testConnection(ctx context.Context, spec SmallModelTes
 			if apiKey == "" {
 				apiKey = savedKey
 			}
+			if !hasProxyOverride {
+				proxyURL = p.ProxyURL
+			}
 		}
 	}
 	res := SmallModelTestResult{Protocol: proto, Model: model}
@@ -403,12 +501,12 @@ func (sm *smallModelHost) testConnection(ctx context.Context, spec SmallModelTes
 	tctx, cancel := context.WithTimeout(ctx, smallModelTestTimeout)
 	defer cancel()
 	start := time.Now()
-	reply, err := sm.callProtocol(tctx, proto, baseURL, apiKey, model,
+	reply, err := sm.callProtocol(tctx, proto, baseURL, proxyURL, apiKey, model,
 		"You are a connectivity check endpoint. Reply with exactly: OK",
 		"ping", 24)
 	res.LatencyMs = time.Since(start).Milliseconds()
 	if err != nil {
-		res.Error = scrubSecret(err.Error(), apiKey)
+		res.Error = scrubSmallModelSecrets(err.Error(), apiKey, proxyURL)
 		return res
 	}
 	res.OK = true

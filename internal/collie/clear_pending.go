@@ -888,11 +888,8 @@ func (sp *Super) commitRestorePendingLocked(nextDismissed map[string]bool, nextH
 			}
 		}
 		if len(restoreCache) > 0 {
-			if sp.heldCache == nil {
-				sp.heldCache = map[string]*Entry{}
-			}
 			for id, e := range restoreCache {
-				sp.heldCache[id] = e
+				sp.cacheHeldEntryLocked(id, e)
 				delete(sp.clearedHeld, id)
 			}
 		}
@@ -945,11 +942,8 @@ func (sp *Super) commitRestorePendingLocked(nextDismissed map[string]bool, nextH
 		}
 	}
 	if len(restoreCache) > 0 {
-		if sp.heldCache == nil {
-			sp.heldCache = map[string]*Entry{}
-		}
 		for id, e := range restoreCache {
-			sp.heldCache[id] = e
+			sp.cacheHeldEntryLocked(id, e)
 			delete(sp.clearedHeld, id)
 		}
 	}

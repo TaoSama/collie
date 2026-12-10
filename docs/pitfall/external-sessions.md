@@ -52,6 +52,12 @@ App 的 `~/.gemini/antigravity/conversation_summaries.db` 也列出 CLI 起的�
 
 新建失败的会话会在 `conversation_summaries` 里留一行：标题空、`step_count = 0`、`last_modified_time` 是零值 `0001-01-01`、`killed = 0`。App 自己加载不到它（日志报 `conversation … not found`），所以从 Collie 改名时 `UpdateConversation` 也会失败。`agyDesktopRows` 只列 `step_count > 0`（旧索引没有这一列就不看）且有修改时间的会话；`UpdateConversation` 的 `not_found` 也可能出现在有对话记录的会话上。Collie 可以从 CLI 或 App 目录直接读记录，App 能否打开会话由它自己的服务决定。Codex 的线程表里没见到这种空行（App 的线程都带第一条消息），没有加同样的过滤。
 
+## 外部会话完成状态与结论版本
+
+CLI 进程和桌面索引可能指向同一个会话。合并去重时要保留索引算出的 `running` / `waiting`，不能只保留进程记录：Codex 和 Antigravity 的 CLI 运行态主要来自索引，丢掉后前端会永远看不到 `working → idle`。Codex 桌面会话一轮结束后 `live` 也可能是 `false`，不能用 `live` 判断它是否仍可查看结果。桌面索引的 Codex 回合还有 20 分钟静默年龄闸，用于识别已经死亡的 App；对仍存活的 CLI 进程不能直接用该闸降级为 idle，长工具调用可能一直不写 rollout。此时重新读取回合标记，最后一个 turn 仍 open 就保持 working，闭合后才允许 idle。
+
+外部列表的 `source_updated` 和 transcript patch 的同名字段必须来自同一份转录源文件的修改时间。前端据此等待完成快照对应的消息流，不能把列表 `updated`（还可能包含索引时间）当成消息版本。压缩 Codex 必须使用原始 `.zst` 正本的 mtime，不能使用解压缓存的 mtime。读取 tail 或替换文件时会发生 `reset()`，源时间要在这些重置之后写入，否则首个 patch 会丢掉它。
+
 ## 一轮做完折成「已工作 Xm Ys」
 
 Codex 和 Antigravity 每几步就插一句过程消息，连续的工具调用很少超过 3 个。按轮折叠时，解析器给一轮的最后一条消息标上 `turn_ms`，前端把这一轮的过程消息和工具调用收成一行（`drawThread`）。最终回复和轮末交互卡片留在折叠外。

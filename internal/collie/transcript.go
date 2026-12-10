@@ -24,6 +24,7 @@ type transcript struct {
 	path           string
 	format         string // claude | codex | agy
 	offset         int64
+	sourceUpdated  time.Time
 	msgs           []*Message
 	tools          map[string]*Message
 	pending        []*Message // agy: tool calls waiting for their output, in order
@@ -165,6 +166,7 @@ func (t *transcript) update() bool {
 		t.reset()
 	}
 	t.generation = generation
+	t.sourceUpdated = fi.ModTime()
 	if !replaced && fi.Size() == t.offset {
 		return false
 	}
@@ -408,6 +410,14 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 		}
 	} else {
 		t.updateFile(f, fi.Size())
+	}
+	t.sourceUpdated = fi.ModTime()
+	if compressed {
+		sourceFi, err := os.Stat(t.path)
+		if err != nil {
+			return err
+		}
+		t.sourceUpdated = sourceFi.ModTime()
 	}
 	t.generation = generation
 	return nil
