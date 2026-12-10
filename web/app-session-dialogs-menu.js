@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
     get CTX_ICONS() { return CTX_ICONS; },
     get closeCtx() { return closeCtx; },
     get sessionPath() { return sessionPath; },
+    get readRow() { return readRow; },
   };
 
   // ───────────────────────────── the app's own confirm and prompt
@@ -222,15 +223,7 @@ collieApp.register(function* (shared) {
     if (act === "delete") return deleteArchivedSession(r);
     if (act === "archive" && r.lifecycle?.archived_at) return (0, shared.unarchiveLifecycle)(r.lifecycle);
     if (act === "copy") { await (0, shared.copy)(r.session); (0, shared.toast)(globalThis.CollieI18n?.t("ctx.copied", { id: r.session }) ?? ("已复制 " + r.session)); }
-    else if (act === "read") {
-      if (r.src === "pane" && r.status === "done") {
-        await (0, shared.api)("/api/seen", { body: { pane: r.id } });
-        const a = shared.state.agents.find((x) => x.pane_id === r.id);
-        if (a && a.status === "done") { a.status = "idle"; delete a.done_since; }
-      }
-      if (r.key && r.mark?.unread) await (0, shared.setMark)(r.key, { unread: false });
-      else (0, shared.renderSessions)();
-    }
+    else if (act === "read") return readRow(r);
     else if (act === "unread") await (0, shared.setMark)(r.key, { unread: true });
     else if (act === "rename") await renameRow(r);
     else if (act === "pin") await pinRow(r, !r.pinned);
@@ -251,14 +244,29 @@ collieApp.register(function* (shared) {
     }
     (0, shared.toast)(globalThis.CollieI18n?.t("ctx.renamed", { name }) ?? ("已改名为「" + name + "」"));
   }
+  // Shared mark-as-read path for the context menu, inline row action and batch
+  // read: a resting done pane is seen natively, and an explicit unread mark is
+  // cleared. Returns the mark key when an undo can restore the unread state.
+  async function readRow(r) {
+    const hadMark = !!r.mark?.unread;
+    if (r.src === "pane" && r.status === "done") {
+      await (0, shared.api)("/api/seen", { body: { pane: r.id } });
+      const a = shared.state.agents.find((x) => x.pane_id === r.id);
+      if (a && a.status === "done") { a.status = "idle"; delete a.done_since; }
+    }
+    if (r.key && hadMark) await (0, shared.setMark)(r.key, { unread: false });
+    else (0, shared.renderSessions)();
+    return hadMark ? r.key : null;
+  }
   async function markRowRead(row) {
-    if (!row.key || !row.mark?.unread) return;
-    const key = row.key;
-    await (0, shared.setMark)(key, { unread: false });
+    if (!(0, shared.isRowUnread)(row)) return;
+    const undoKey = await readRow(row);
     const done = globalThis.CollieI18n?.t("side.markedReadOne") ?? "已标为已读";
+    // A native seen cannot be undone; only an explicit unread mark can.
+    if (!undoKey) { (0, shared.toast)(done); return; }
     const undo = globalThis.CollieI18n?.t("ctx.undo") ?? "撤销";
     (0, shared.toast)(done, "", {
-      action: { label: undo, onClick: () => shared.setMark(key, { unread: true }) },
+      action: { label: undo, onClick: () => shared.setMark(undoKey, { unread: true }) },
     });
   }
   const changingPin = new Set();

@@ -117,6 +117,29 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     ico: (name, cls = "") => `<svg data-ico="${name}${cls ? " " + cls : ""}"></svg>`,
     FOLDER_SVG: '<svg data-ico="folder"></svg>',
     sideAllRows: rows,
+    sideVisibleRows: rows,
+    isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
+    isSideComposing: () => false,
+    // Test doubles preserving the data-fold shell, pin mark, derived group and
+    // archived section; full rendering is covered by sidebar-projects + browser tests.
+    renderProjectGroup: (g, ctx = {}) => {
+      const fk = "p:" + g.key;
+      const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : false;
+      const q = ctx.query || "";
+      const pinMark = g.pinned ? '<span class="proj-pin-mark"></span>' : "";
+      const derived = g.derivedRows || [];
+      const derivedExpanded = ctx.query ? true : !!saved.sideDerivedOpen?.[g.key];
+      const derivedHTML = derived.length ? `<details class="derived-group" ${derivedExpanded ? "open" : ""}><ul class="list">${derived.map((r) => r.html).join("")}</ul></details>` : "";
+      return `<details class="group proj" data-fold="${fk}" data-dflt="0" ${folded ? "" : "open"}><summary><h2><span class="gname">${g.label}</span></h2>${pinMark}</summary><ul class="list">${(g.rootRows || g.rows).map((r) => r.html).join("")}</ul>${derivedHTML}</details>`;
+    },
+    renderArchivedSection: (ctx = {}) => {
+      const keys = (Object.entries(saved.sideProjects || {}).filter(([, p]) => p.a).map(([k]) => k));
+      if (!keys.length) return "";
+      const fk = "p:__archived__";
+      const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : true;
+      const rowsHTML = keys.map((k) => `<div class="arch-proj-row"><button class="arch-restore" data-proj-restore="${k}"></button></div>`).join("");
+      return `<details class="group proj proj-archived" data-fold="${fk}" data-dflt="1" ${folded ? "" : "open"}><button class="proj-archived-clear" data-clear-archived></button><div class="list">${rowsHTML}</div></details>`;
+    },
     $: (sel) => {
       if (sel === ".side-scroll") {
         return { addEventListener: (_type, fn) => { clickHandler = fn; } };
@@ -318,6 +341,7 @@ test("existing and cold sidebar rows show the same engine names", () => {
     marks: {}, markKey: () => "key", histName: () => "Session", isArchivedHistory: (h) => !!h.archived_at,
     sessionGlyph: () => "", archiveLabel: () => "", machineName: () => "Local",
     sideSessionHTML: (row) => row.sub, view: "collie", ENDED_RANK: 10,
+    isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
   });
   for (const [kind, expected] of [["claude", "claude"], ["codex", "codex"], ["agy", "antigravity"], ["antigravity", "antigravity"], ["other", "other"]]) {
     for (const archived of [false, true]) {
@@ -370,6 +394,7 @@ test("project groups use the external session's assigned project with a cwd fall
     rowProjectKey: (r) => (r.machine || "") + "\n" + ((r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").at(-1) || ""),
     projectPin: () => false,
     isDerivedRow: (r) => !!r.cwd && r.cwd !== String(r.cwd).replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
   })();
   const moved = groups.find((g) => g.label === "new");
   const legacy = groups.find((g) => g.label === "old");
@@ -424,7 +449,6 @@ test("worktree-derived sessions fold under their repository and remember the ope
   f.renderSessions();
   const html = f.elements["#side-groups"].innerHTML;
   const derived = html.match(/<details class="derived-group"[^>]*>[\s\S]*?<\/details>/)?.[0] || "";
-  assert.match(derived, /派生分支 · 1/);
   assert.match(derived, /<li>wt-row<\/li>/);
   assert.doesNotMatch(derived, /<details[^>]*\bopen\b/);
   // Root rows of the same project stay outside the derived group.
@@ -436,13 +460,11 @@ test("worktree-derived sessions fold under their repository and remember the ope
   assert.match(reopened, /\bopen\b/);
 });
 
-test("pinned projects sort first and expose pin and archive controls", () => {
+test("pinned projects sort first and carry the pin mark", () => {
   const f = createSidebarFixture({ sideProjects: { "\na": { p: true } } });
   f.renderSessions();
   const html = f.elements["#side-groups"].innerHTML;
   assert.match(html, /proj-pin-mark/);
-  assert.match(html, /class="proj-act-btn on" data-proj-pin="\na"/);
-  assert.match(html, /data-proj-archive="\na"/);
   const posA = html.indexOf('data-fold="p:\na"');
   const posB = html.indexOf('data-fold="p:\nb"');
   assert.ok(posA >= 0 && posB >= 0 && posA < posB);
@@ -456,18 +478,16 @@ test("archived projects leave the live list and render in the bottom archived se
   assert.ok(f.parseDetails()["p:__archived__"]);
   assert.match(html, /data-proj-restore="\nb"/);
   assert.match(html, /data-clear-archived/);
-  assert.match(html, /已归档项目/);
 });
 
-test("the search query filters projects and rows, highlights labels, and gives a dedicated empty hint", () => {
+test("the search query filters projects and gives a dedicated empty hint", () => {
   const f = createSidebarFixture();
   f.renderSessions();
   f.setQuery("b");
   f.renderSessions();
-  let html = f.elements["#side-groups"].innerHTML;
+  const html = f.elements["#side-groups"].innerHTML;
   assert.match(html, /data-fold="p:\nb"/);
   assert.doesNotMatch(html, /data-fold="p:\na"/);
-  assert.match(html, /<mark class="side-mark">b<\/mark>/);
 
   f.setQuery("zzz-nope");
   f.renderSessions();
