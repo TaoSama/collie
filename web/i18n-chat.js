@@ -391,6 +391,16 @@
     "topic.replyPlaceholder": ["回复「{name}」…", "Reply in \"{name}\"…"],
     "topic.sourceNote": ["memory/{name} · Collie 维护，人可以直接改{extra}", "memory/{name} · Maintained by Collie; editable directly{extra}"],
     "topic.sourceNoteOkr": [" · 完成超过 3 天的条目由 Dream 归档", " · Items completed >3 days ago are archived by Dream"],
+    "topic.markDone": ["标记已完成", "Mark done"],
+    "topic.markDoneAria": ["标记已完成 {name}", "Mark {name} done"],
+    "topic.reopen": ["重新打开", "Reopen"],
+    "topic.reopenAria": ["重新打开 {name}", "Reopen {name}"],
+    "topic.undo": ["撤销", "Undo"],
+    "topic.closeToast": ["已将「{name}」标记为已完成", "Marked \"{name}\" as done"],
+    "topic.reopenToast": ["已重新打开「{name}」", "Reopened \"{name}\""],
+    "topic.closeBlockerTitle": ["标记「{name}」为已完成？", "Mark \"{name}\" as done?"],
+    "topic.closeBlockerPending": ["该话题还有待拍板事项，完结后会一并收起；话题内任务和定时提醒照常运行，有新进展时会自动重新打开。", "This topic still has a pending decision. Closing it dismisses the decision, while tasks and timers keep running and new activity reopens the topic."],
+    "topic.closeBlockerWorker": ["该话题有正在运行的任务，完结不会停止它；话题会移入已完成，任务有新进展时自动重新打开。", "A task is still running on this topic. Closing it does not stop the task; the topic moves to done and reopens automatically when the task reports progress."],
 
     // Leader panel
     "leader.st.creating": ["正在启动", "Starting"],

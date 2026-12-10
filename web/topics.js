@@ -404,12 +404,17 @@
       return label ? `<time class="tp-time pt-row-time" datetime="${esc(at)}">${esc(label)}</time>` : "";
     };
     // A finished topic is mostly out of the chat window: read it in the panel.
+    // The row stays one button; the manual close action is its sibling inside
+    // the wrap so the markup never nests interactive elements.
     const row = (t) => {
       const isCur = filter === t.name;
       const check = isCur ? `<span class="pt-row-check" aria-hidden="true">${icon("check")}</span>` : "";
       const tailBody = `${statusPill(t)}${check}`;
       const tail = tailBody ? `<span class="pt-row-tail">${tailBody}</span>` : "";
-      return `<button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span></span>${tail}</button>`;
+      const act = t.state === "done"
+        ? `<button type="button" class="pt-row-act" data-pt-reopen="${esc(t.name)}" title="${esc(tx("topic.reopen", "重新打开"))}" aria-label="${esc(tx("topic.reopenAria", "重新打开 {name}", { name: t.name }))}"><span class="ico" aria-hidden="true">${icon("undo-2")}</span></button>`
+        : `<button type="button" class="pt-row-act" data-pt-close="${esc(t.name)}" title="${esc(tx("topic.markDone", "标记已完成"))}" aria-label="${esc(tx("topic.markDoneAria", "标记已完成 {name}", { name: t.name }))}"><span class="ico" aria-hidden="true">${icon("circle-check")}</span></button>`;
+      return `<div class="pt-row-wrap"><button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span></span>${tail}</button>${act}</div>`;
     };
     const waitCount = act.filter((x) => x.state === "pending").length;
     const workCount = act.filter((x) => x.state === "doing").length;
@@ -440,7 +445,10 @@
       return `<button type="button" class="ptx-chip${doneOnly ? " is-done" : ""}${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span class="pt-dot" aria-hidden="true"></span><span>${esc(t.name)}</span>${xMark}</span></button>`;
     };
     const t = filter && topics.get(filter);
-    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button></span></div>` : "";
+    const noteClose = t ? (t.state === "done"
+      ? `<button type="button" class="pt-link pt-close-link" data-pt-reopen="${esc(t.name)}"><span class="ico" aria-hidden="true">${icon("undo-2")}</span><span>${esc(tx("topic.reopen", "重新打开"))}</span></button>`
+      : `<button type="button" class="pt-link pt-close-link" data-pt-close="${esc(t.name)}"><span class="ico" aria-hidden="true">${icon("circle-check")}</span><span>${esc(tx("topic.markDone", "标记已完成"))}</span></button>`) : "";
+    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button>${noteClose}</span></div>` : "";
     const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${topicListHTML(topics, { filter, formatTime, nowMs }, esc)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
     const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));
