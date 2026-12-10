@@ -190,6 +190,7 @@ test("Leader sidebar tree leaves row actions and the toggle inside the parent ro
   const render = vm.runInNewContext(source.slice(start, end) + "\nsideSessionHTML", {
     rowActsHTML: () => '<span class="row-acts">actions</span>',
     sessionRowHTML: () => '<a class="item">title</a>',
+    shared: { sideQuery: "", highlightSide: (s) => String(s ?? "") },
   });
   const html = render({}, { id: "root", tree: {
     toggle: '<button class="leader-tree-toggle">toggle</button>',

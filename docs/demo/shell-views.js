@@ -33,6 +33,19 @@
 
     <div class="side-scroll">
       <div class="side-tools">
+        <div class="side-search-row">
+          <div class="side-search-field" id="side-search-field">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="side-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索项目或会话…" data-i18n-placeholder="side.searchPlaceholder" aria-label="搜索项目或会话" data-i18n-aria="side.searchPlaceholder">
+            <button type="button" class="side-search-clear" id="side-search-clear" title="清空搜索" data-i18n-title="side.searchClear" data-i18n-aria="side.searchClear" aria-label="清空搜索" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </div>
+          <button type="button" class="icon-btn side-batch-read" id="side-batch-read" title="全部标为已读" data-i18n-title="side.markAllRead" data-i18n-aria="side.markAllRead" aria-label="全部标为已读">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
+            <span class="unread-dot" id="side-batch-unread-dot" hidden></span>
+          </button>
+        </div>
         <div class="side-views" id="side-view"></div>
         <div class="side-chips" id="side-only" hidden></div>
       </div>

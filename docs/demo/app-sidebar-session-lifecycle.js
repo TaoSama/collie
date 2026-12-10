@@ -18,6 +18,8 @@ collieApp.register(function* (shared) {
     get sideGroups() { return sideGroups; },
     get sessionGroupTitle() { return sessionGroupTitle; },
     get renderSessions() { return renderSessions; },
+    get repoOf() { return repoOf; },
+    get sideAllRows() { return lastRows; },
   };
 
   let extAll = shared.store.get("extAll", false);
@@ -42,7 +44,7 @@ collieApp.register(function* (shared) {
   // What the hub keeps about a session for you (marked unread, hidden, the
   // name you gave it), by computer, agent and session. A remote hub's tag is
   // spelled differently in the key so the request stays on this hub.
-  let marks = {}, marksVersion = 0, sideByRow = new Map();
+  let marks = {}, marksVersion = 0, sideByRow = new Map(), lastRows = [];
   // Ids from another hub may carry its tag more than once; the key keeps one.
   const machineParts = (machine) => String(machine || "").split("!");
   const markKey = (machine, kind, session) => {
@@ -80,7 +82,7 @@ collieApp.register(function* (shared) {
     const t = h.ended;
     const row = { name, glyph: (0, shared.sessionGlyph)(h.kind, h.surface || "cli"), ended: true,
       sub: [shared.KIND_LABEL[h.kind] || h.kind, (0, shared.archiveLabel)(h), (0, shared.machineName)(h.machine), t ? (0, shared.ago)(t) : ""].filter(Boolean).join(" · ") };
-    const html = (0, shared.sideSessionHTML)(row, { id, key: archived && !h.archived_at ? "" : key, archived, canPin: false,
+    const html = (0, shared.sideSessionHTML)(row, { id, key: archived && !h.archived_at ? "" : key, archived, canPin: false, unread: !!mark?.unread,
       href: "#/h/" + encodeURIComponent(h.id), attrs: ` data-row="${(0, shared.esc)(id)}"`, active: shared.view === "ext" && shared.extCur === id });
     return { id, html, key, mark, machine: h.machine || "", kind: h.kind, src: "hist", session: h.session,
       name, cwd: h.cwd, surface: h.surface || "cli", rank: ENDED_RANK, t: Date.parse(t), lifecycle: h };
@@ -116,7 +118,7 @@ collieApp.register(function* (shared) {
       const presentation = (0, shared.panePresentation)(v);
       const active = (shared.view === "pane" && v.pane_id === shared.current) || (!shared.view && shared.lastSideRow === v.pane_id);
       const href = "#/p/" + encodeURIComponent(a.pane_id), attrs = rowAttrs(a.pane_id, m);
-      const html = (0, shared.sideSessionHTML)(presentation, { id: a.pane_id, key, pinned, archived, active, attrs, href });
+      const html = (0, shared.sideSessionHTML)(presentation, { id: a.pane_id, key, pinned, archived, active, attrs, href, unread: !!m?.unread });
       const wsNum = typeof a.workspace_number === "number" && Number.isFinite(a.workspace_number) ? a.workspace_number : undefined;
       return { id: a.pane_id, src: "pane", html, presentation, href, attrs, active, collieArchived: archived, bucket, kind, rank, t: 0,
         human: +new Date(a.human_at || 0), humanAt: a.human_at || 0, startedAt: a.started_at || 0, doneSince: a.status === "done" ? (a.done_since || 0) : 0, endedAt: 0,
@@ -144,7 +146,7 @@ collieApp.register(function* (shared) {
       const presentation = extPresentation(e, m);
       const active = (shared.view === "ext" && shared.extCur === e.id) || (!shared.view && shared.lastSideRow === e.id);
       const href = "#/x/" + encodeURIComponent(e.id), attrs = rowAttrs(e.id, m);
-      const html = (0, shared.sideSessionHTML)(presentation, { id: e.id, key, pinned, archived, active, attrs, href });
+      const html = (0, shared.sideSessionHTML)(presentation, { id: e.id, key, pinned, archived, active, attrs, href, unread: !!m?.unread });
       return rest({ id: e.id, src: "ext", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
         t: tsMs(e.updated) || tsMs(e.started) || 0, human: tsMs(e.human_at) || tsMs(e.started) || 0, humanAt: e.human_at || 0, startedAt: e.started || e.started_at || 0, doneSince: 0, endedAt: e.ended_at || 0,
         rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, projectDir: e.project_dir, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
@@ -158,7 +160,7 @@ collieApp.register(function* (shared) {
       const presentation = { name: m?.title || (0, shared.histName)(h), sub, glyph: (0, shared.sessionGlyph)(h.kind, "cli"), dot: m?.unread ? unreadDot : "", scheduled: h.scheduled, ended: true };
       const active = (shared.view === "ext" && shared.extCur === id) || (!shared.view && shared.lastSideRow === id);
       const href = "#/h/" + encodeURIComponent(h.id), attrs = rowAttrs(id, m);
-      const html = (0, shared.sideSessionHTML)(presentation, { id, key, pinned, archived, active, attrs, href });
+      const html = (0, shared.sideSessionHTML)(presentation, { id, key, pinned, archived, active, attrs, href, unread: !!m?.unread });
       return rest({ id, src: "hist", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: "recent", rank: ENDED_RANK, t: new Date(h.ended),
         human: +new Date(h.human_at || h.ended), humanAt: h.human_at || 0, startedAt: h.started_at || h.worker_created_at || 0, doneSince: 0, endedAt: h.ended || h.ended_at || 0,
         rawStatus: "ended", quietAsk: false, machine, cwd: h.cwd,
@@ -210,20 +212,22 @@ collieApp.register(function* (shared) {
     const by = new Map();
     for (const r of rows) {
       if (r.bucket === "attn" || r.pinned) continue;
-      const path = repoOf(r.projectDir || r.cwd), label = path ? (0, shared.base)(path) : groupLabel("other", "其他"), key = r.machine + "\n" + label;
-      if (!by.has(key)) by.set(key, { key, machine: r.machine, label, paths: new Set(), project: true, rows: [], last: 0 });
+      const path = repoOf(r.projectDir || r.cwd), label = (0, shared.projectLabelOf)(r), key = (0, shared.rowProjectKey)(r);
+      if (!by.has(key)) by.set(key, { key, machine: r.machine, label, paths: new Set(), project: true, rows: [], rootRows: [], derivedRows: [], last: 0 });
       const g = by.get(key);
       if (path) g.paths.add((0, shared.tilde)(path));
       g.rows.push(r); g.last = Math.max(g.last, r.human || 0);
     }
-    // The one the human last wrote in first: agents working on their own
-    // don't move them.
-    const groups = [...by.values()].sort((x, y) => y.last - x.last || x.label.localeCompare(y.label));
+    // Pinned projects stay on top; the rest keeps its recent-activity order.
+    const groups = [...by.values()].sort((x, y) => Number((0, shared.projectPin)(y.key)) - Number((0, shared.projectPin)(x.key))
+      || y.last - x.last || x.label.localeCompare(y.label));
     for (const g of groups) {
       g.title = [...g.paths].join("\n");
       // The same project on another computer says which.
       if (groups.some((o) => o !== g && o.label === g.label)) g.on = (0, shared.machineName)(g.machine);
       sortRows(g.rows);
+      g.pinned = (0, shared.projectPin)(g.key);
+      for (const r of g.rows) ((0, shared.isDerivedRow)(r) ? g.derivedRows : g.rootRows).push(r);
     }
     return [
       { key: "attn", label: groupLabel("attn", "需要你"), rows: sortRows(rows.filter((r) => r.bucket === "attn")) },
@@ -256,7 +260,7 @@ collieApp.register(function* (shared) {
       href: row.href || "#/p/" + encodeURIComponent(row.id),
       attrs: row.attrs || ` data-row="${(0, shared.esc)(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
       active: row.active ?? (shared.view === "pane" && shared.current === row.id),
-      statusUnread,
+      statusUnread, unread: !!row.mark?.unread,
     });
   }
   function labelLeaderSessions(groups, rows, grouping = sideView) {
@@ -315,6 +319,7 @@ collieApp.register(function* (shared) {
   });
   function renderSessions() {
     const all = sideRows().filter((r) => !isCollieArchived(r));
+    lastRows = all;
     readOnOpen(all);
     sideByRow = new Map(all.filter((r) => r.kind || r.term).map((r) => [r.id, r]));
     (0, shared.rememberShareTargets)(all);
@@ -338,8 +343,18 @@ collieApp.register(function* (shared) {
     const inView = (r) => on === null || r.machine === on;
     // A filter never hides what needs you.
     const isAttn = (r) => sideView === "status" ? (0, shared.statusIsBlocked)(r) : r.bucket === "attn";
-    const viewRows = all.filter((r) => inView(r) || isAttn(r));
-    const rows = sideKind ? viewRows.filter((r) => kindOf(r) === sideKind || isAttn(r)) : viewRows;
+    const query = shared.sideQuery.trim();
+    const archivedProjectSet = new Set(shared.archivedProjectKeys());
+    // Archived projects sink to the bottom section; a blocked session still surfaces.
+    const viewRows = all.filter((r) => (inView(r) || isAttn(r)) && (isAttn(r) || !archivedProjectSet.has((0, shared.rowProjectKey)(r))));
+    let rows = sideKind ? viewRows.filter((r) => kindOf(r) === sideKind || isAttn(r)) : viewRows;
+    if (query) {
+      const hitProjects = new Set();
+      for (const r of all) {
+        if ((0, shared.projectLabelMatches)((0, shared.projectLabelOf)(r))) hitProjects.add((0, shared.rowProjectKey)(r));
+      }
+      rows = rows.filter((r) => hitProjects.has((0, shared.rowProjectKey)(r)) || (0, shared.rowMatchesQuery)(r));
+    }
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
     const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, (0, shared.machineName)(id), online(id)]) : [])];
@@ -351,7 +366,70 @@ collieApp.register(function* (shared) {
       return `<button type="button" data-kind="${v}" class="${v === sideKind ? "on" : ""}">${(0, shared.esc)(text)} <span class="k">${nKind[v] || 0}</span></button>`;
     }).join("");
 
+    const tSide = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
+    const projectGroupHTML = (g) => {
+      const fk = "p:" + g.key;
+      const folded = fk in sideFold ? sideFold[fk] : false;
+      // labelLeaderSessions moves tree children out of g.rows; keep the same
+      // membership when splitting root and derived sections for rendering.
+      const live = new Set(g.rows);
+      const root = g.rootRows.filter((r) => live.has(r));
+      const derived = g.derivedRows.filter((r) => live.has(r));
+      const open = root.filter((r) => r.rank < ENDED_RANK), ended = root.filter((r) => r.rank >= ENDED_RANK);
+      let shown = extAll ? ended : ended.slice(0, shared.RECENT_N);
+      const cur = shared.view === "ext" && shared.extCur && ended.find((r) => r.id === shared.extCur && !shown.includes(r));
+      if (cur) shown = [...shown, cur];
+      const visibleRows = [...open, ...shown];
+      const derivedExpanded = query ? true : (0, shared.derivedOpen)(g.key);
+      const pinLabel = tSide(g.pinned ? "side.unpinProject" : "side.pinProject", g.pinned ? "取消置顶项目" : "置顶项目");
+      const archLabel = tSide("side.archiveProject", "归档项目");
+      const pinMark = g.pinned
+        ? `<span class="proj-pin-mark" title="${(0, shared.esc)(tSide("side.pinnedProjectMark", "已置顶项目"))}">${shared.ico("pin")}</span>` : "";
+      const acts = `<span class="proj-acts">
+        <button type="button" class="proj-act-btn${g.pinned ? " on" : ""}" data-proj-pin="${(0, shared.esc)(g.key)}" title="${(0, shared.esc)(pinLabel)}" aria-label="${(0, shared.esc)(pinLabel)}" aria-pressed="${g.pinned ? "true" : "false"}">${shared.ico("pin")}</button>
+        <button type="button" class="proj-act-btn danger-hover" data-proj-archive="${(0, shared.esc)(g.key)}" title="${(0, shared.esc)(archLabel)}" aria-label="${(0, shared.esc)(archLabel)}">${shared.ico("archive")}</button>
+      </span>`;
+      const more = !extAll && ended.length > shared.RECENT_N
+        ? `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(tSide("side.moreCount", `还有 ${ended.length - shared.RECENT_N} 个`, { n: ended.length - shared.RECENT_N }))}</button></li>` : "";
+      const derivedHTML = derived.length ? `<details class="derived-group" data-derived="${(0, shared.esc)(g.key)}" ${derivedExpanded ? "open" : ""}>
+        <summary>${shared.ico("git-branch")}<span>${(0, shared.esc)(tSide("side.derivedBranches", `派生分支 · ${derived.length}`, { n: derived.length }))}</span>${shared.ico("chevron-right", "dg-chev")}</summary>
+        <ul class="list">${derived.map((r) => r.html).join("")}</ul>
+      </details>` : "";
+      return `<details class="group proj" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
+        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}><h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${pinMark}${g.rows.length ? `<span class="count">${(0, shared.esc)(g.rows.length)}</span>` : ""}</h2>${acts}</summary>
+        <ul class="list">${visibleRows.map((r) => r.html).join("")}${more}</ul>
+        ${derivedHTML}
+      </details>`;
+    };
+    const archivedSectionHTML = () => {
+      const keys = new Set(shared.archivedProjectKeys());
+      if (!keys.size) return "";
+      const byKey = new Map();
+      for (const r of all) {
+        const key = (0, shared.rowProjectKey)(r);
+        if (!keys.has(key)) continue;
+        if (query && !(0, shared.projectLabelMatches)((0, shared.projectLabelOf)(r)) && !(0, shared.rowMatchesQuery)(r)) continue;
+        if (!byKey.has(key)) byKey.set(key, { key, label: (0, shared.projectLabelOf)(r), machine: r.machine, count: 0 });
+        byKey.get(key).count++;
+      }
+      if (!byKey.size) return "";
+      const fk = "p:__archived__";
+      const folded = fk in sideFold ? sideFold[fk] : true;
+      const entries = [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label));
+      const repeated = new Set(entries.map((e) => e.label).filter((label, i) => entries.findIndex((e) => e.label === label) !== i));
+      const rowsHTML = entries.map((e) => `<div class="arch-proj-row">
+        ${shared.ico("archive")}
+        <span class="arch-name">${query ? (0, shared.highlightSide)(e.label) : (0, shared.esc)(e.label)}${repeated.has(e.label) ? ` <span class="gon">${(0, shared.esc)(shared.machineName(e.machine))}</span>` : ""} <span class="muted">· ${(0, shared.esc)(tSide("side.archivedSessionCount", `${e.count} 会话`, { n: e.count }))}</span></span>
+        <button type="button" class="arch-restore" data-proj-restore="${(0, shared.esc)(e.key)}">${(0, shared.esc)(tSide("side.restoreProject", "恢复"))}</button>
+      </div>`).join("");
+      return `<details class="group proj proj-archived" data-fold="${fk}" data-dflt="1" ${folded ? "" : "open"}>
+        <summary><h2><span class="gname">${(0, shared.esc)(tSide("side.archivedProjects", "已归档项目"))}</span><span class="count">${entries.length}</span></h2></summary>
+        <button type="button" class="proj-archived-clear" data-clear-archived>${(0, shared.esc)(tSide("side.clearArchived", "清空归档"))}</button>
+        <div class="list">${rowsHTML}</div>
+      </details>`;
+    };
     const groupHTML = (g) => {
+      if (g.project) return projectGroupHTML(g);
       const mergedStatus = sideView === "status" && g.key === "going";
       const open = g.rows.filter((r) => r.rank < ENDED_RANK), ended = g.rows.filter((r) => r.rank >= ENDED_RANK);
       let shown = extAll || g.key === "pinned" ? ended : ended.slice(0, shared.RECENT_N);
@@ -422,9 +500,29 @@ collieApp.register(function* (shared) {
         groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label: groupLabel(key, label), rows: cold, count, total: shared.lifecycleCounts.counts.archived_total });
       }
     }
-    const html = labelLeaderSessions(groups, rows, sideView).map(groupHTML).join("") || `<p class="empty-hint">${(0, shared.esc)(sideKind === "term" ? (globalThis.CollieI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
-      : sideKind ? (globalThis.CollieI18n?.t("side.emptyKind") ?? "没有这个 agent 的会话。") : on !== null ? (globalThis.CollieI18n?.t("side.emptyMachine") ?? "这台电脑上没有会话。") : (globalThis.CollieI18n?.t("side.emptyAll") ?? "没有会话。点右上角 + 新建，或让 Collie 派一个。"))}</p>`;
+    const groupsHTML = labelLeaderSessions(groups, rows, sideView).map(groupHTML).join("");
+    const sectionHTML = archivedSectionHTML();
+    const emptyText = query
+      ? tSide("side.searchEmpty", `未找到匹配「${query}」的项目或会话。`, { q: query })
+      : sideKind === "term" ? (globalThis.CollieI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
+      : sideKind ? (globalThis.CollieI18n?.t("side.emptyKind") ?? "没有这个 agent 的会话。")
+      : on !== null ? (globalThis.CollieI18n?.t("side.emptyMachine") ?? "这台电脑上没有会话。")
+      : (globalThis.CollieI18n?.t("side.emptyAll") ?? "没有会话。点右上角 + 新建，或让 Collie 派一个。");
+    const html = (groupsHTML + sectionHTML) || `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>`;
     const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
+    const searchInput = (0, shared.$)("#side-search-input"), searchClear = (0, shared.$)("#side-search-clear");
+    if (searchInput && searchInput.value !== shared.sideQuery) searchInput.value = shared.sideQuery;
+    if (searchClear) searchClear.hidden = !shared.sideQuery;
+    const unreadRows = all.filter((r) => r.mark?.unread && r.key);
+    const batchBtn = (0, shared.$)("#side-batch-read"), batchDot = (0, shared.$)("#side-batch-unread-dot");
+    if (batchBtn) {
+      const n = unreadRows.length;
+      batchBtn.title = n
+        ? tSide("side.markAllReadCount", `全部标为已读（${n} 未读）`, { n })
+        : tSide("side.noUnread", "当前无未读会话");
+      batchBtn.setAttribute("aria-label", batchBtn.title);
+    }
+    if (batchDot) batchDot.hidden = !unreadRows.length;
     const side = box.closest?.(".side") || (0, shared.$)("#session-sidebar");
     if (side?.dataset) {
       if (sideView === "status") side.dataset.sideView = "status";

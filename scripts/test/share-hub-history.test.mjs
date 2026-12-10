@@ -112,6 +112,11 @@ test("share picker groups a remembered session by its assigned project", () => {
     mainChatTarget: () => ({ form: { _draftInfo() {} } }),
     $: () => ({ hidden: false, _draftInfo() {} }),
     machineName: () => "", KIND_LABEL: {}, base: (path) => path.split("/").at(-1), tilde: (path) => path,
+    repoOf: (p) => String(p || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    projectLabelOf: (r) => (r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").at(-1),
+    rowProjectKey: (r) => (r.machine || "") + "\n" + (r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").at(-1),
+    isDerivedRow: (r) => !!r.cwd && r.cwd !== String(r.cwd).replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    projectPin: () => false,
   });
   rememberShareTargets(rows);
   const groups = shareGroups();
