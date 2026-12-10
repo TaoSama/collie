@@ -34,6 +34,8 @@ func TestClassifyStop(t *testing.T) {
 		{"API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use", stopHandOff},
 		{"API Error: 404 model not found", stopHandOff},
 		{"API Error: 407 Proxy Authentication Required", stopHandOff},
+		{"⚠ Verification Required", stopHandOff},
+		{"Verify your account to continue.", stopHandOff},
 		{"API Error: 422 Unprocessable Entity", stopHandOff},
 		{"API Error: 505 HTTP Version Not Supported", stopHandOff},
 		{"API Error: 408 Request Timeout", stopBlip},
