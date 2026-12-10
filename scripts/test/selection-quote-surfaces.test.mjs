@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../../web/app-chat-quotes.js", import.meta.url), "utf8");
+
+function makeEl({ id = "", hidden = false, parent = null } = {}) {
+  const el = {
+    id, hidden, parentElement: parent, isConnected: true, nodeType: 1,
+    children: [],
+    style: {},
+    dataset: {},
+    _cls: new Set(),
+    _html: "",
+    _listeners: new Map(),
+  };
+  el.classList = {
+    contains: (c) => el._cls.has(c),
+    toggle(c, on) { if (on === undefined) on = !el._cls.has(c); on ? el._cls.add(c) : el._cls.delete(c); },
+    add: (c) => el._cls.add(c),
+    remove: (c) => el._cls.delete(c),
+  };
+  el.contains = (node) => node === el || el._allDescendants.has(node);
+  el._allDescendants = new Set();
+  el.closest = (sel) => (sel === ".msg" ? el._msgParent : el.closestSelf?.(sel) ? el : null);
+  el.querySelector = (s) => el._queries?.[s] ?? null;
+  el.querySelectorAll = (s) => el._queryAll?.[s] ?? [];
+  el.getBoundingClientRect = () => el._rect || { top: 100, bottom: 700, left: 300, right: 1400, width: 1100, height: 600, x: 300, y: 100, toJSON() { return this; } };
+  el.addEventListener = (type, cb) => el._listeners.set(type, [...(el._listeners.get(type) || []), cb]);
+  el.emit = (type, ev) => (el._listeners.get(type) || []).forEach((cb) => cb(ev));
+  el.setAttribute = () => {};
+  el.append = (c) => { el.children.push(c); };
+  Object.defineProperty(el, "innerHTML", { get: () => el._html, set: (v) => { el._html = v; } });
+  return el;
+}
+
+// A node representing a text node's element wrapper inside a selectable message.
+function makeMessage(thread, { selectableClass = ".msg" } = {}) {
+  const msg = makeEl({});
+  msg.className = "msg assistant";
+  msg.matches = () => false;
+  const body = makeEl({ parent: msg });
+  body.className = "chat-quote-body";
+  body._msgParent = msg;
+  msg.closest = (sel) => (sel === ".msg" ? msg : null);
+  body.closest = (sel) => (sel === selectableClass || sel === ".msg" ? (sel === ".msg" ? msg : body) : null);
+  thread._allDescendants.add(msg);
+  thread._allDescendants.add(body);
+  msg._allDescendants.add(body);
+  return { msg, body };
+}
+
+function surfacesHarness() {
+  const events = {};
+  const timers = new Map();
+  const noop = () => {};
+  const scroller = makeEl({ id: "scroller" });
+  scroller.getBoundingClientRect = () => ({ top: 67, bottom: 852, left: 300, right: 1440, width: 1140, height: 785, x: 300, y: 67, toJSON() { return this; } });
+  scroller.addEventListener = noop;
+  const superThread = makeEl({ id: "super-thread", parent: scroller });
+  const xThread = makeEl({ id: "x-thread", parent: scroller });
+  const paneThread = makeEl({ id: "thread", parent: scroller });
+  // Hidden-ancestor checks: only the active view reports no hidden ancestor.
+  let active = "super";
+  const activeThreadId = { super: "super-thread", x: "x-thread", pane: "thread" };
+  for (const t of [superThread, xThread, paneThread]) {
+    t.closestSelf = (sel) => sel === "[hidden]" && t.id !== activeThreadId[active];
+  }
+  let cboxHidden = false;
+  const cbox = makeEl({ id: "cbox" });
+  const zeroRect = () => ({ height: 0, left: 0, right: 0, width: 0, top: 0, bottom: 0, x: 0, y: 0, toJSON() { return this; } });
+  const liveRect = () => ({ height: 120, left: 300, right: 1400, width: 1100, top: 760, bottom: 880, toJSON() { return this; } });
+  cbox.getBoundingClientRect = () => (cboxHidden ? zeroRect() : liveRect());
+  const forms = {};
+  for (const id of ["super-composer", "x-composer", "composer"]) {
+    const form = makeEl({ id });
+    form.querySelector = (s) => (s === ".cbox" ? cbox : form._qs?.[s] ?? null);
+    forms[id] = form;
+  }
+  const nodes = {
+    "#super-thread": superThread, "#x-thread": xThread, "#thread": paneThread,
+    "#super-composer": forms["super-composer"], "#x-composer": forms["x-composer"], "#composer": forms["composer"],
+    "#app": makeEl({ id: "app" }),
+  };
+  const bar = makeEl({ id: "bar" });
+  bar.offsetWidth = 200;
+  const barButton = { hasAttribute: (a) => a === "data-main", contains: () => true };
+  bar.closest = (sel) => (sel === ".chat-quote-bar button" ? barButton : null);
+  bar.getBoundingClientRect = () => ({ height: 36, width: 200, left: 500, right: 700, top: 0, bottom: 36, toJSON() { return this; } });
+  const selection = {
+    isCollapsed: true, rangeCount: 0, anchorNode: null, _range: null,
+    removeAllRanges() { this.isCollapsed = true; this.rangeCount = 0; this.anchorNode = null; },
+    getRangeAt() { return this._range; },
+    toString() { return this._range?.text || ""; },
+  };
+  const calls = { toCollie: [], threadQuote: [], threadApply: [], copy: [], toast: [] };
+  const shared = {
+    ico: () => "", narrow: () => false, view: "collie",
+    renderSuper: noop,
+    scroller: (el) => el,
+    chatEntries: () => [{ id: "e1", role: "collie", at: "2026-12-11T00:00:00Z" }],
+    copyText: async (t) => { calls.copy.push(t); return true; },
+    toast: (...a) => calls.toast.push(a),
+    // Returns a reply closure for writable surfaces, null for read-only ones.
+    threadQuoteInfo: (msgEl, text) => {
+      calls.threadQuote.push(text);
+      if (active === "pane") return { apply: () => calls.threadApply.push(text) };
+      if (active === "x") return forms["x-composer"].hidden ? null : { apply: () => calls.threadApply.push(text) };
+      return null;
+    },
+    quoteSelectionToCollie: (text) => calls.toCollie.push(text),
+  };
+  let bindings;
+  const context = {
+    collieApp: { register(init) { const module = init(shared); bindings = module.next().value; module.next(); } },
+    document: {
+      addEventListener: (e, h) => { events[e] = h; },
+      body: { append: noop },
+      createElement: () => bar,
+      querySelector: (sel) => nodes[sel] || null,
+      elementFromPoint: () => barButton,
+    },
+    getSelection: () => selection,
+    window: { addEventListener: noop, visualViewport: undefined },
+    MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} },
+    addEventListener: (e, h) => { events[e] = h; },
+    requestAnimationFrame: (h) => h(),
+    setTimeout: (h) => { const id = Symbol(); timers.set(id, h); return id; },
+    clearTimeout: (id) => timers.delete(id),
+    innerHeight: 900,
+    collieShareStorage: { newID: () => "q1" },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  };
+  vm.runInNewContext(source, context);
+
+  const threadByKey = { super: superThread, x: xThread, pane: paneThread };
+  function selectIn(key, body, text) {
+    active = key;
+    const thread = threadByKey[key];
+    const range = {
+      startContainer: body, endContainer: body, text,
+      cloneRange() { return this; },
+      getBoundingClientRect: () => ({ top: 200, bottom: 220, left: 400, right: 600, height: 20, width: 200, toJSON() { return this; } }),
+      intersectsNode: () => false,
+    };
+    selection.isCollapsed = false;
+    selection.rangeCount = 1;
+    selection.anchorNode = body;
+    selection._range = range;
+    events.selectionchange();
+    for (const fn of [...timers.values()]) fn();
+    timers.clear();
+    return range;
+  }
+  async function clickMain() {
+    events.pointerdown({ target: bar, isPrimary: true, button: 0, pointerType: "mouse", pointerId: 1, preventDefault: noop });
+    events.pointerup({ pointerId: 1, clientX: 10, clientY: 10, preventDefault: noop });
+  }
+  const superMsg = makeMessage(superThread, { selectableClass: ".chat-quote-body" });
+  superMsg.msg.dataset.id = "e1";
+  return {
+    bindings, events, selection, bar, forms, calls, shared,
+    superMsg,
+    xMsg: makeMessage(xThread),
+    paneMsg: makeMessage(paneThread),
+    selectIn, clickMain,
+    setExtWritable(writable) { forms["x-composer"].hidden = !writable; cboxHidden = !writable; },
+  };
+}
+
+
+test("a selection in an external read-only session routes the quote to the Collie composer", async () => {
+  const h = surfacesHarness();
+  h.setExtWritable(false);
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  assert.equal(h.bar.hidden, false);
+  await h.clickMain();
+  // The writability probe reports null; the quote falls back to the Collie composer.
+  assert.deepEqual(h.calls.threadQuote, ["连接池片段"]);
+  assert.equal(h.calls.threadApply.length, 0);
+  assert.deepEqual(h.calls.toCollie, ["连接池片段"]);
+});
+
+test("a selection in a writable external session lands in its own reply composer", async () => {
+  const h = surfacesHarness();
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "无障碍片段");
+  assert.equal(h.bar.hidden, false);
+  await h.clickMain();
+  assert.deepEqual(h.calls.threadApply, ["无障碍片段"]);
+  assert.equal(h.calls.toCollie.length, 0);
+  // clear() must strip the mobile dock/above classes even though pending is gone.
+  assert.equal(h.forms["x-composer"]._cls.has("chat-quote-dock"), false);
+  assert.equal(h.forms["x-composer"]._cls.has("chat-quote-above"), false);
+});
+
+test("a managed pane selection routes to the pane reply composer", async () => {
+  const h = surfacesHarness();
+  h.selectIn("pane", h.paneMsg.body, "pane 片段");
+  assert.equal(h.bar.hidden, false);
+  await h.clickMain();
+  assert.deepEqual(h.calls.threadApply, ["pane 片段"]);
+  assert.equal(h.calls.toCollie.length, 0);
+});
+
+test("a hidden composer with zero box geometry pins the bar to the top instead of (0,0)", () => {
+  const h = surfacesHarness();
+  h.setExtWritable(false); // cbox reports a zero rect, like a hidden read-only composer
+  h.shared.narrow = () => true; // force the mobile placement branch during selectIn
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  assert.equal(h.bar.hidden, false);
+  assert.notEqual(h.bar.style.width, "0px");
+  assert.equal(h.bar.style.left, "308px"); // clip.left(300) + gap(8)
+});
+
+test("navigation away clears a selection left in a now-hidden surface", () => {
+  const h = surfacesHarness();
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  assert.equal(h.selection.isCollapsed, false);
+  h.events.blur();
+  assert.equal(h.selection.isCollapsed, true);
+});
+
+test("the main chat still builds a chat quote chip and never uses thread routing", async () => {
+  const h = surfacesHarness();
+  h.selectIn("super", h.superMsg.body, "并行");
+  assert.equal(h.bar.hidden, false);
+  // The main path needs a draft; provide the minimal composer contract.
+  const form = h.forms["super-composer"];
+  const draft = { quotes: [], loading: null };
+  form._optDraft = null;
+  form._selectDraft = () => draft;
+  form._refreshQuotes = () => {};
+  form._revealQuote = () => {};
+  form.closest = () => null;
+  form.querySelector = () => ({ focus: () => {} });
+  await h.clickMain();
+  assert.equal(h.calls.threadQuote.length, 0);
+  assert.equal(h.calls.toCollie.length, 0);
+  assert.equal(draft.quotes.length, 1);
+  assert.equal(draft.quotes[0].kind, "chat");
+  assert.equal(draft.quotes[0].entry, "e1");
+  assert.equal(draft.quotes[0].text, "并行");
+});
+

@@ -56,6 +56,13 @@ collieApp.register(function* (shared) {
   }
 
   function drawThread(msgs, el = (0, shared.$)("#thread"), empty = globalThis.CollieI18n?.t("pane.emptyThread") ?? "还没有对话。发一条消息开始吧。") {
+    // Keep a live transcript redraw from replacing the DOM under an active
+    // selection; the quote module flushes it once the selection ends.
+    if (shared.selectionWithin?.(el)) {
+      el._deferredThreadDraw = true;
+      return;
+    }
+    el._deferredThreadDraw = false;
     el._anchored = false;
     const rest = el._restore;
     // Just opened: start at the latest message, unless restoring a scroll position.

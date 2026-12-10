@@ -11,6 +11,7 @@ assert.ok(drawThreadAt >= 0 && drawFallbackAt > drawThreadAt);
 function render(messages) {
   const ctx = {
     $$: () => [], nearBottom: () => false, stick: () => {},
+    selectionWithin: () => false,
     esc: (value) => value ?? "", prefs: { fold: () => true },
     userText: (text) => text, md: (text) => text, took: () => "7m 0s",
     ICON_STEPS: "", ICON_MORE: "",

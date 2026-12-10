@@ -246,6 +246,7 @@ function createParityHarness({
     touchMQ: { matches: false, addEventListener() {} },
     narrowMQ: { matches: false, addEventListener() {} },
     narrow: () => false,
+    scroller: (el) => el,
     ico: (n) => `<i data-ico="${n}"></i>`,
     chatEntries: () => [
       { id: "e0", role: "collie", at: "2026-12-09T08:15:00Z", text: "之前讨论过先走灰度和验包流程。" },
