@@ -189,3 +189,98 @@ test("promotion posts kind and title and returns the derived entry", async () =>
   assert.equal(calls[0][1].body.kind, "topic");
   assert.equal(calls[0][1].body.title, "New topic");
 });
+
+test("collapsing a parent keeps its children in the per-mode id set so the toggle can return", () => {
+  const { shared } = harness();
+  const nodes = [
+    { id: "a", kind: "project", title: "A", parent_id: "" },
+    { id: "c", kind: "project", title: "C", parent_id: "a" },
+    { id: "d", kind: "project", title: "D", parent_id: "c" },
+  ];
+  const adjacency = { a: ["c"], c: ["d"] };
+  const layout = shared.kbComputeLayout(nodes, adjacency, new Set(["a"]), "tree");
+  assert.equal(layout.nodes.size, 1, "the collapsed subtree leaves the placed set");
+  assert.ok(layout.ids.has("c"), "the direct child stays in the un-collapsed per-mode id set");
+  const toggleKids = (adjacency.a || []).filter((c) => layout.ids.has(c)).length;
+  assert.equal(toggleKids, 1, "the +N toggle still has a child to render after collapsing");
+});
+
+test("refreshing entries and patching the list removes trashed rows", async () => {
+  const { shared, hosts, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/proj-1"] = () => ({ entry: sampleEntries[0], provenance: [], links: [] });
+  routes["/api/kb/entries/proj-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  assert.match(hosts.get("kb-list-scroll").innerHTML, /data-kb-open="proj-1"/);
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries.slice(1) });
+  shared.kbState.entriesLoaded = false;
+  await shared.refreshKBEntries();
+  shared.patchKBListBody();
+  assert.doesNotMatch(hosts.get("kb-list-scroll").innerHTML, /data-kb-open="proj-1"/);
+});
+
+test("an explicit map jump keeps the chosen id and mobile drill-in even outside the entry pool", async () => {
+  const { shared, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/ghost-1"] = () => ({ entry: { object_id: "ghost-1", kind: "topic", title: "Ghost" }, provenance: [], links: [] });
+  routes["/api/kb/entries/ghost-1/summary"] = () => ({ summary: "" });
+  shared.kbState.explicitSelect = "ghost-1";
+  shared.kbState.selectedId = "ghost-1";
+  shared.kbState.mobileDetail = true;
+  await shared.renderKBLibrary();
+  assert.equal(shared.kbState.selectedId, "ghost-1");
+  assert.equal(shared.kbState.mobileDetail, true, "the phone drill-in survives the library redraw");
+  assert.equal(shared.kbState.explicitSelect, "", "the marker is consumed after one render");
+});
+
+test("detail sources map ext channel ids to readable names without leaking protocol strings", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv-1", locator: "" }], links: [] });
+  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("doc-1");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /Lark/);
+  assert.doesNotMatch(html, /ext:larkx/);
+});
+
+test("a provenance ref resolves to the ingested entry title when it is in the loaded window", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
+  const chat = { object_id: "ext-larkx-conv-1", kind: "chat", title: "Weekly sync", status: "active", private: true, updated_at: 2 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw, chat] });
+  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv-1", locator: "" }], links: [] });
+  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("doc-1");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /Weekly sync/);
+  assert.doesNotMatch(html, /conv-1/);
+  assert.equal(shared.kbHelpers.sourceObjectID("ext:larkx", "conv-1"), "ext-larkx-conv-1");
+});
+
+test("ask Collie routes to the main chat and prefills the archive summary", async () => {
+  const { shared } = harness();
+  const appended = [];
+  let routed = false;
+  let hashed = "";
+  const toasts = [];
+  shared.route = () => { routed = true; };
+  shared.loadTargetDefault = async () => {};
+  shared.replaceHash = (hash) => { hashed = hash; };
+  shared.toast = (msg) => toasts.push(msg);
+  shared.mainChatTarget = () => ({
+    node: "",
+    form: { _appendShare: async (text) => { appended.push(text); return { undo: async () => true }; } },
+  });
+  shared.kbState.detail.set("proj-1", { entry: sampleEntries[0], summary: "archive body", provenance: [], links: [] });
+  shared.kbState.selectedId = "proj-1";
+  await shared.kbAskCollie(shared.kbState.detail.get("proj-1"));
+  assert.equal(hashed, "#/collie");
+  assert.ok(routed);
+  assert.match(appended[0], /Atlas/);
+  assert.match(appended[0], /archive body/);
+  assert.match(toasts[0], /Atlas/);
+});

@@ -227,11 +227,15 @@ collieApp.register(function* (shared) {
       // top-level KB link to its new home, bouncing back when it is switched off.
       if (typeof shared.kbOn === "function" && (0, shared.kbOn)()) {
         const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
-        const dest = sub === "map" ? "#/auto/kb/map" : "#/auto/kb";
+        const dest = sub === "map" ? "#/auto/kb/map"
+          : sub === "rules" || sub === "review" ? "#/auto/settings"
+          : "#/auto/kb";
         replaceHash(dest);
+        route();
         return;
       }
       replaceHash("#/collie");
+      route();
       return;
     }
     else if (!(0, shared.narrow)()) {
@@ -256,11 +260,19 @@ collieApp.register(function* (shared) {
       ? (id?.startsWith("memory?") ? "memory"
         : h === shared.legacyInboxPath ? "inbox"
         : activityRoute ? "events"
+        : id?.startsWith("kb") ? ((typeof shared.kbOn === "function" && (0, shared.kbOn)()) ? "kb" : "inbox")
         : id && autoTabs.has(id) ? id
-        : id?.startsWith("kb") ? "kb"
         : id?.startsWith("hooks/") ? "hooks"
         : "")
       : "";
+    // Canonical KB deep links bypassed the legacy #/kb gate: while the engine
+    // is off, land on the inbox and normalize the URL instead of rendering an
+    // empty edge-to-edge body with the KB tab hidden.
+    if (next === "auto" && typeof id === "string" && id.startsWith("kb") &&
+      !(typeof shared.kbOn === "function" && (0, shared.kbOn)())) {
+      id = "inbox";
+      replaceHash("#/auto");
+    }
     const requestedDevTab = next === "devices" && id && devTabs.has(id) ? id : "";
     if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? "#/collie" : h);
     if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) shared.store.set("share-recent", h);

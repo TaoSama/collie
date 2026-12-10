@@ -39,7 +39,7 @@
 }
 .kb-list-acts { display: flex; align-items: center; gap: 4px; flex: none; }
 
-.inbox-search.kb-search { height: var(--btn-h); }
+.inbox-search.kb-search { height: var(--input-h); }
 .kb-search .search-clr {
   width: 20px; height: 20px; border: 0; border-radius: 50%;
   background: transparent; color: var(--t-meta);
@@ -53,7 +53,7 @@
 .kb-chips::-webkit-scrollbar { display: none; }
 .kb-chip {
   flex: none;
-  height: 27px;
+  height: 32px;
   padding: 0 10px;
   border-radius: 999px;
   border: var(--bw) solid var(--line);
@@ -84,7 +84,7 @@
 .kb-scope-seg button {
   border: 0;
   background: transparent;
-  height: 22px;
+  height: var(--seg-h);
   padding: 0 8px;
   border-radius: calc(5px * var(--round));
   font-size: var(--fs-tiny);
@@ -208,7 +208,7 @@
 .kb-src-row:last-child { border-bottom: 0; }
 .kb-src-body { min-width: 0; flex: 1; }
 .kb-src-name { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--fg); overflow-wrap: anywhere; }
-.kb-src-ref { font-size: var(--fs-small); color: var(--t-meta); font-family: var(--mono); overflow-wrap: anywhere; }
+.kb-src-ref { font-size: var(--fs-small); color: var(--t-meta); overflow-wrap: anywhere; }
 
 /* markdown summary */
 .kb-prose { padding: 14px 16px; font-size: var(--fs-meta); line-height: 1.65; color: var(--fg); }
@@ -257,7 +257,7 @@
 .kb-rule-item:last-child { border-bottom: 0; }
 .kb-rule-name { display: inline-flex; align-items: center; gap: 8px; min-width: 156px; font-weight: var(--fw-medium); }
 .kb-rule-param { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--t-secondary); }
-.kb-rule-param input[type="number"] { width: 72px; height: 28px; padding: 0 7px; font-size: var(--fs-small); }
+.kb-rule-param input[type="number"] { width: 72px; height: var(--input-h); padding: 0 7px; font-size: var(--fs-small); }
 .kb-override-item {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 8px 14px; padding: 10px 12px;

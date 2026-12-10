@@ -16,8 +16,12 @@ collieApp.register(function* (shared) {
   const DOC_RULES = ["mentions", "comment_mentions", "authored", "viewed"];
   const MODES = [["skip", "kb.overrideModeSkip", "跳过"], ["personal", "kb.overrideModePersonal", "仅自己保存"], ["keep", "kb.overrideModeKeep", "全部保存"]];
 
+  // Rule ids are snake_case protocol keys; i18n keys are camelCase, so
+  // comment_mentions must resolve to kb.ruleCommentMentions rather than
+  // falling back to the raw internal name.
   function ruleLabel(name) {
-    return h().tt("kb.rule" + name[0].toUpperCase() + name.slice(1), name);
+    const camel = name.replace(/[_-]([a-z])/g, (_, ch) => ch.toUpperCase());
+    return h().tt("kb.rule" + camel[0].toUpperCase() + camel.slice(1), name);
   }
 
   function layerBlock(layers, rules, kind) {
@@ -25,8 +29,8 @@ collieApp.register(function* (shared) {
       <div class="kb-rule-layer">
         <div class="kb-rule-layer-h"><span>${esc(h().tt("kb.priority", "优先级 {n}", { n: li + 1 }))}</span>
           <div style="display:flex;gap:4px">
-            <button type="button" class="btn ghost small" style="height:24px;padding:0 8px;font-size:var(--fs-small)" data-kb-layer="${kind}:${li}:-1" ${li === 0 ? "disabled" : ""}>${esc(h().tt("kb.moveUp", "上移"))}</button>
-            <button type="button" class="btn ghost small" style="height:24px;padding:0 8px;font-size:var(--fs-small)" data-kb-layer="${kind}:${li}:1" ${li === layers.length - 1 ? "disabled" : ""}>${esc(h().tt("kb.moveDown", "下移"))}</button>
+            <button type="button" class="btn ghost small" data-kb-layer="${kind}:${li}:-1" ${li === 0 ? "disabled" : ""}>${esc(h().tt("kb.moveUp", "上移"))}</button>
+            <button type="button" class="btn ghost small" data-kb-layer="${kind}:${li}:1" ${li === layers.length - 1 ? "disabled" : ""}>${esc(h().tt("kb.moveDown", "下移"))}</button>
           </div></div>
         ${layer.map((name) => ruleRow(rules[name] || {}, kind, name)).join("")}
       </div>`).join("");
@@ -273,6 +277,15 @@ collieApp.register(function* (shared) {
         draft.overrides[Number(el.dataset.kbOverrideDays)].days = Number(el.value) || 0;
       }
       markDirty();
+    });
+    // The mount lives inside the settings form; an Enter in a number input
+    // would otherwise submit the whole form and fire an unrelated save/restart.
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter") return;
+      const root = shared.$("#kb-rules-mount");
+      if (root && root.contains(ev.target) && ev.target.matches?.("input[type='number']")) {
+        ev.preventDefault();
+      }
     });
   }
 });
