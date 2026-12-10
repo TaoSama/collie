@@ -308,7 +308,7 @@
       { kind: "user", text: "/orders?page=N 在最后一页会多返回一条重复记录，修一下并补测试。" },
       tool("Read", "internal/orders/list.go", "112 lines"),
       tool("Read", "internal/orders/list_test.go", "86 lines"),
-      { kind: "assistant", text: "找到了：`offset` 用的是 `page * size`，但 `page` 从 1 开始，最后一页会和前一页重叠一条。改成 `(page-1) * size`，再加一个跨页不重复的测试。" },
+      { kind: "assistant", text: "找到了：`offset` 用的是 `page * size`，但 `page` 从 1 开始，最后一页会和前一页重叠一条。改成 `(page-1) * size`，再加一个跨页不重复的测试。\n\n```go\nfunc ListOrders(page, size int) []Order {\n\treturn db.Order(\"created_at DESC\").Offset((page - 1) * size).Limit(size).FindAll()\n}\n```\n\n| 场景 | page | size | offset |\n| --- | --- | --- | --- |\n| 首页 | 1 | 20 | 0 |\n| 第二页 | 2 | 20 | 20 |\n| 末页 | 5 | 20 | 80 |" },
       tool("Edit", "internal/orders/list.go", "+3 −1"),
       tool("Edit", "internal/orders/list_test.go", "+24"),
       { kind: "assistant", text: "改好了，跑一下测试确认。" },
@@ -401,7 +401,7 @@
   if (workerPreview) Object.assign(history[0], { name: endedWorker.name, title: "补齐订单分页回归用例" });
   const extChats = {
     "h:h1": [{ kind: "user", text: endedWorker.task }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。" }],
-    x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
+    x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n关键修复：\n\n```go\nquery.Offset((page - 1) * size)\n```\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
     x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。" }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。" }],
     "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
     "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],
