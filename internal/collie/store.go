@@ -141,7 +141,10 @@ type workerBackgroundWait struct {
 	Since   time.Time `json:"since"`
 	StopAt  time.Time `json:"stop_at,omitempty"` // turn-stop time when live working was seen recently
 	Stalled bool      `json:"stalled,omitempty"`
-	clearAt time.Time // require a fresh confirmation after a restart
+	// ReadFails counts consecutive failed footer reads; once it reaches the
+	// limit the wait releases instead of parking the turn on a degraded node.
+	ReadFails int       `json:"read_fails,omitempty"`
+	clearAt   time.Time // require a fresh confirmation after a restart
 }
 
 // SearchHit is one matched item across chat, worker, topic, memory, or file search.
