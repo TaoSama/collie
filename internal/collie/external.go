@@ -220,12 +220,21 @@ func cwdOfContext(ctx context.Context, pids []int) map[int]string {
 	return m
 }
 
-// externalCache keeps discovery cheap when several viewers poll.
+// externalCache keeps discovery cheap when several viewers poll. A non-nil
+// ready channel marks a refresh in flight: concurrent callers wait for it
+// instead of each running their own process scan, so a burst of requests can
+// never pile up blocked discoveries.
 var externalCache struct {
 	sync.Mutex
-	at   time.Time
-	list []*External
+	at    time.Time
+	list  []*External
+	ready chan struct{}
 }
+
+const externalCacheTTL = 4 * time.Second
+
+// listExternalProcs is the process-scan seam for externalSessions tests.
+var listExternalProcs = listProcs
 
 func forgetExternal() {
 	externalCache.Lock()
@@ -246,15 +255,47 @@ func claudeProcessRegistrations(ps map[int]*proc, regs map[int]*claudeReg) map[i
 }
 
 // externalSessions finds interactive agents on this machine outside herdr.
+// Cache reads and the singleflight decision take the lock only briefly; the
+// process scan and all its I/O run in discoverExternalSessions without it.
 func (s *Server) externalSessions() []*External {
 	externalCache.Lock()
-	defer externalCache.Unlock()
-	if time.Since(externalCache.at) < 4*time.Second && externalCache.list != nil {
-		return externalCache.list
+	if time.Since(externalCache.at) < externalCacheTTL && externalCache.list != nil {
+		list := externalCache.list
+		externalCache.Unlock()
+		return list
 	}
-	ps, err := listProcs()
+	ready := externalCache.ready
+	if ready == nil {
+		ready = make(chan struct{})
+		externalCache.ready = ready
+		externalCache.Unlock()
+		list, ok := s.discoverExternalSessions()
+		externalCache.Lock()
+		if ok {
+			externalCache.at = time.Now()
+			externalCache.list = list
+		}
+		externalCache.ready = nil
+		close(ready)
+		externalCache.Unlock()
+		if !ok {
+			return []*External{}
+		}
+		return list
+	}
+	externalCache.Unlock()
+	<-ready
+	// The leader may have failed or its snapshot may already have aged out;
+	// re-entering either takes the fresh snapshot or starts the next refresh.
+	return s.externalSessions()
+}
+
+// discoverExternalSessions scans the machine's processes and sessions. It does
+// no cache locking: callers coordinate through externalSessions.
+func (s *Server) discoverExternalSessions() ([]*External, bool) {
+	ps, err := listExternalProcs()
 	if err != nil {
-		return []*External{}
+		return nil, false
 	}
 	var cands []*proc
 	children := map[int][]int{}
@@ -402,8 +443,7 @@ func (s *Server) externalSessions() []*External {
 	}
 	list = kept
 	sortSessions(list)
-	externalCache.at, externalCache.list = now, list
-	return list
+	return list, true
 }
 
 // reachable works out whether a message can reach e where it runs.
