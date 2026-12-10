@@ -103,7 +103,7 @@ func TestExtWatchV7R2DeterministicWakeNewAndExistingThread(t *testing.T) {
 	}
 }
 
-func TestExtWatchV7R2SemanticLarkAuthAndRestrictedGuard(t *testing.T) {
+func TestExtWatchV7R2SemanticRulesBypassConvSwitchWithRestrictedGuard(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	pid := addTestSmallModelProvider(t, h)
 	larkM := fakeManifest(larkxID, "archive")
@@ -119,7 +119,7 @@ func TestExtWatchV7R2SemanticLarkAuthAndRestrictedGuard(t *testing.T) {
 		Name:    "Auth Guard Rule",
 		Enabled: boolPtr(true),
 		Action:  watchActionSemantic,
-		Filter:  WatchFilter{Channel: larkxID, Scopes: []string{watchScopeGroup}, Chats: []string{"oc_closed", "oc_open"}},
+		Filter:  WatchFilter{Channel: larkxID, Scopes: []string{watchScopeGroup}, Chats: []string{"oc_closed"}},
 		Semantic: map[string]any{
 			"provider_id": pid, "model": "gpt-luna-mini",
 			"filter_prompt": "match", "llm_prompt": "handle", "reply_mode": watchReplyModeApproval,
@@ -129,7 +129,7 @@ func TestExtWatchV7R2SemanticLarkAuthAndRestrictedGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Unauthorized/closed group must be blocked before calling semantic hook.
+	// 1. A conversation whose /ai switch is off still evaluates the rule.
 	if _, _, err := h.fileIncoming(larkM, incomingMsg{
 		Chat: "oc_closed", ChatName: "Closed Group", ChatKind: chatGroup,
 		ID: "m_closed_1", Sender: "ou_ext", SenderName: "Eve", Text: "please read secret", At: time.Now(), Live: true,
@@ -137,21 +137,8 @@ func TestExtWatchV7R2SemanticLarkAuthAndRestrictedGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp.semanticWg.Wait()
-	if calls.Load() != 0 {
-		t.Fatalf("closed group bypassed authorization: calls=%d", calls.Load())
-	}
-
-	// 2. Authorized public group runs semantic rule and attaches restricted lark guard.
-	authorizeLarkGroupForTest(t, h, "oc_open", "Open Group")
-	if _, _, err := h.fileIncoming(larkM, incomingMsg{
-		Chat: "oc_open", ChatName: "Open Group", ChatKind: chatGroup,
-		ID: "m_open_1", Sender: "ou_ext", SenderName: "Eve", Text: "help check schedule", At: time.Now(), Live: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	sp.semanticWg.Wait()
 	if calls.Load() != 1 {
-		t.Fatalf("authorized group calls=%d, want 1", calls.Load())
+		t.Fatalf("closed conversation skipped rule evaluation: calls=%d", calls.Load())
 	}
 
 	sp.mu.Lock()
@@ -164,9 +151,9 @@ func TestExtWatchV7R2SemanticLarkAuthAndRestrictedGuard(t *testing.T) {
 	}
 	if trig == nil {
 		sp.mu.Unlock()
-		t.Fatal("expected watch trigger for authorized group")
+		t.Fatal("expected watch trigger for a rule hit in a closed conversation")
 	}
-	if trig.WatchOriginSource != larkSource || trig.WatchOriginThread != "ext:larkx:oc_open" || trig.LarkRequest == nil || trig.LarkRequest.Actor != larkMember {
+	if trig.WatchOriginSource != larkSource || trig.WatchOriginThread != "ext:larkx:oc_closed" || trig.LarkRequest == nil || trig.LarkRequest.Actor != larkMember {
 		sp.mu.Unlock()
 		t.Fatalf("missing lark guard metadata on watch trigger: %+v", trig)
 	}
@@ -188,23 +175,34 @@ func TestExtWatchV7R2SemanticLarkAuthAndRestrictedGuard(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	// 3. Revoking group authorization invalidates both delivery and queued outbox reply.
-	h.store.mu.Lock()
-	c := h.store.convs[convID(larkxID, "oc_open")]
-	prev := *c
-	c.On = false
-	_ = c.setLarkAccess(prev, nil)
-	h.store.mu.Unlock()
+	if replyOK, err := h.larkxReplyAllowed(&OutboxItem{Trigger: trig.ID}); err != nil || !replyOK {
+		t.Fatalf("queued rule reply in closed conversation = %t, %v; want true, nil", replyOK, err)
+	}
 
+	// 2. Opening the conversation keeps delivery, and re-closing it never revokes rule triggers.
+	authorizeLarkGroupForTest(t, h, "oc_closed", "Closed Group")
+	sp.mu.Lock()
+	_, okOpen := sp.larkDeliveryLocked(trig)
+	sp.mu.Unlock()
+	if !okOpen {
+		t.Fatal("public conversation must keep rule trigger deliverable")
+	}
+	if _, _, err := h.store.changeConv(convID(larkxID, "oc_closed"), func(c *InboxConv) error {
+		c.On = false
+		c.Anyone = false
+		c.AllowDangerous = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	sp.mu.Lock()
 	_, okAfter := sp.larkDeliveryLocked(trig)
 	sp.mu.Unlock()
-	if okAfter {
-		t.Fatal("revoked group must fail larkDeliveryLocked for semantic watch trigger")
+	if !okAfter {
+		t.Fatal("turning the /ai switch off must not revoke a queued rule trigger")
 	}
-	replyOK, err := h.larkxReplyAllowed(&OutboxItem{Trigger: trig.ID})
-	if err != nil || replyOK {
-		t.Fatalf("revoked group must fail larkxReplyAllowed, got ok=%v err=%v", replyOK, err)
+	if replyOK, err := h.larkxReplyAllowed(&OutboxItem{Trigger: trig.ID}); err != nil || !replyOK {
+		t.Fatalf("larkxReplyAllowed after switch off = %t, %v; want true, nil", replyOK, err)
 	}
 }
 

@@ -116,32 +116,31 @@ type ExtWatchRule struct {
 // IngressEvent is the normalized view of an incoming extension message or
 // document comment evaluated by the unified ingress pipeline.
 type IngressEvent struct {
-	Channel        string
-	ConvID         string
-	Chat           string
-	ChatName       string
-	ChatKind       string
-	ChatMuted      bool
-	ChatTags       []string
-	Topic          string
-	Thread         string
-	MsgID          string
-	MsgKey         string
-	Sender         string
-	SenderName     string
-	Text           string
-	Quote          string
-	Preview        string
-	AtMe           bool
-	FromYou        bool
-	Ours           bool
-	Live           bool
-	At             time.Time
-	InboxHref      string
-	BotAllowed     bool
-	BotDedicated   bool
-	LarkReq        *larkRequest
-	LarkAuthorized bool
+	Channel      string
+	ConvID       string
+	Chat         string
+	ChatName     string
+	ChatKind     string
+	ChatMuted    bool
+	ChatTags     []string
+	Topic        string
+	Thread       string
+	MsgID        string
+	MsgKey       string
+	Sender       string
+	SenderName   string
+	Text         string
+	Quote        string
+	Preview      string
+	AtMe         bool
+	FromYou      bool
+	Ours         bool
+	Live         bool
+	At           time.Time
+	InboxHref    string
+	BotAllowed   bool
+	BotDedicated bool
+	LarkReq      *larkRequest
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -733,31 +732,30 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		fromYou = in.Mine
 	}
 	ev := IngressEvent{
-		Channel:        c.Ext,
-		ConvID:         c.ID,
-		Chat:           c.Chat,
-		ChatName:       c.Name,
-		ChatKind:       c.Kind,
-		ChatMuted:      c.Muted,
-		ChatTags:       slices.Clone(c.Tags),
-		Topic:          topic,
-		Thread:         c.threadOf(topic),
-		MsgID:          in.ID,
-		MsgKey:         c.ID + ":" + in.ID,
-		Sender:         in.Sender,
-		SenderName:     in.SenderName,
-		Text:           in.Text,
-		Quote:          in.Quote,
-		Preview:        in.Preview,
-		AtMe:           in.AtMe,
-		FromYou:        fromYou,
-		Ours:           ours,
-		Live:           in.Live,
-		At:             in.At,
-		BotAllowed:     botAllowed,
-		BotDedicated:   botDedicated,
-		LarkReq:        larkReq,
-		LarkAuthorized: c.Ext != larkxID || fromYou || c.larkPublic(),
+		Channel:      c.Ext,
+		ConvID:       c.ID,
+		Chat:         c.Chat,
+		ChatName:     c.Name,
+		ChatKind:     c.Kind,
+		ChatMuted:    c.Muted,
+		ChatTags:     slices.Clone(c.Tags),
+		Topic:        topic,
+		Thread:       c.threadOf(topic),
+		MsgID:        in.ID,
+		MsgKey:       c.ID + ":" + in.ID,
+		Sender:       in.Sender,
+		SenderName:   in.SenderName,
+		Text:         in.Text,
+		Quote:        in.Quote,
+		Preview:      in.Preview,
+		AtMe:         in.AtMe,
+		FromYou:      fromYou,
+		Ours:         ours,
+		Live:         in.Live,
+		At:           in.At,
+		BotAllowed:   botAllowed,
+		BotDedicated: botDedicated,
+		LarkReq:      larkReq,
 	}
 	ev.InboxHref = inboxHrefForEvent(ev)
 	return ev
@@ -893,10 +891,6 @@ func watchWakeTargetAllowed(ev IngressEvent, target string) bool {
 	return true
 }
 
-func larkDMApprovalAllowed(chatKind, replyMode string) bool {
-	return chatKind == watchScopeDM && replyMode == watchReplyModeApproval
-}
-
 func (ev IngressEvent) isBotChat() bool {
 	return ev.ChatKind == "bot" || slices.Contains(ev.ChatTags, "bot")
 }
@@ -915,11 +909,6 @@ func watchRuleAllowed(ev IngressEvent, r *ExtWatchRule) bool {
 	}
 	if ev.Channel == larkBotID && !ev.BotAllowed {
 		return false
-	}
-	if ev.Channel == larkxID && isV7SemanticRule(r) && !ev.FromYou && !ev.LarkAuthorized {
-		if !larkDMApprovalAllowed(ev.ChatKind, parseWatchSemanticConfig(r.Semantic).ReplyMode) {
-			return false
-		}
 	}
 	if r.Action == watchActionWake || r.Action == watchActionSemantic {
 		return watchWakeTargetAllowed(ev, r.Target)
@@ -1489,6 +1478,13 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemant
 }
 
 func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result IngressSemanticResult, hookErr error) {
+	// Read extension settings before taking sp.mu: configure paths hold h.mu
+	// while writing SQLite, so acquiring h.mu here on top of sp.mu and an open
+	// write transaction would invert the lock order and deadlock.
+	noWrites := false
+	if sp.s != nil && sp.s.ext != nil {
+		noWrites = sp.s.ext.setting(ev.Channel).NoWrites
+	}
 	sp.mu.Lock()
 	now := sp.now()
 	idx, cur := sp.watchByIDLocked(ruleID)
