@@ -91,7 +91,13 @@ collieApp.register(function* (shared) {
     const curFilter = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
     const crossCleared = !!(clearCrossTopic && curFilter && topic !== curFilter);
     if (crossCleared && typeof shared.clearTopicFilter === "function") shared.clearTopicFilter({ render: false });
-    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), ...(crossCleared ? { _flashOnAck: true } : {}), body, receipt: { state: "sending" } };
+    const quoteWithoutEntry = !!(re?.text && !re.entry);
+    if (quoteWithoutEntry) {
+      const addQuote = (value) => (0, shared.withQuotePrefix)(value, re);
+      text = addQuote(text);
+      ready = Promise.resolve(ready).then(addQuote);
+    }
+    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re: quoteWithoutEntry ? null : re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), ...(crossCleared ? { _flashOnAck: true } : {}), body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
       const offBottom = !(0, shared.superAtBottom)(sc);

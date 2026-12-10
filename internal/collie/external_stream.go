@@ -103,6 +103,7 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 		}
 		if tr != nil && (ms.sent == nil || tr.update()) {
 			if p := ms.patch(tr); p != nil {
+				p.SourceUpdated = tr.sourceUpdated
 				if !send("patch", p) {
 					return
 				}

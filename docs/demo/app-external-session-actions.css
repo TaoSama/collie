@@ -1,0 +1,32 @@
+/* External conversation references and result reveal. */
+#x-thread .ext-msg-wrap { display: flex; flex-direction: column; align-self: stretch; min-width: 0; }
+#x-thread .ext-msg-wrap.is-user { align-items: flex-end; }
+#x-thread .ext-msg-wrap .msg { position: relative; }
+#x-thread .msg-acts { height: 24px; margin: 2px 0 -26px -6px; }
+#x-thread .ext-msg-wrap.is-user .msg-acts { justify-content: flex-end; margin: 2px -6px -26px 0; }
+#x-thread .ext-msg-wrap:is(:hover, :focus-within, .acts-show) .msg-acts { opacity: 1; pointer-events: auto; }
+#x-thread .msg-acts .msg-act-pill {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  width: auto; height: 24px; padding: 0 8px;
+  border: var(--bw) solid var(--line-2); border-radius: calc(6px * var(--round));
+  background: var(--bg); color: var(--t-secondary);
+  font-size: var(--fs-tiny); font-weight: var(--fw-medium); white-space: nowrap;
+}
+#x-thread .msg-acts .msg-act-pill:hover { background: var(--bg-2); border-color: var(--fg-4); color: var(--fg); }
+#x-thread .msg-acts .msg-act-pill:focus-visible { outline: 2px solid var(--fg-3); outline-offset: 1px; }
+#x-thread .msg-acts .msg-act-pill.copied { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line-2)); }
+#x-thread .msg-acts .msg-act-pill svg { width: 13px; height: 13px; }
+#x-thread .msg.flash { border-radius: calc(8px * var(--round)); animation: flash-collie 1.6s ease-out; }
+@media (hover: none) {
+  #x-thread .msg-acts, #x-thread .ext-msg-wrap.is-user .msg-acts {
+    display: flex; margin: 4px 0 0;
+    opacity: 1; pointer-events: auto;
+  }
+}
+@media (pointer: coarse) {
+  #x-thread .msg-acts, #x-thread .ext-msg-wrap.is-user .msg-acts { height: 44px; }
+  #x-thread .msg-acts .msg-act-pill { min-height: 44px; padding: 0 12px; font-size: var(--fs-small); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #x-thread .msg.flash { animation-duration: .8s; }
+}

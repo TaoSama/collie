@@ -6,7 +6,7 @@ import vm from "node:vm";
 const source = readAppFiles().find(({ name }) => name === "app-external-session-view.js").source;
 
 async function fixture(previous = []) {
-  const events = new Map();
+  const events = new Map(), reveals = [];
   const thread = { messages: previous, querySelector: () => thread.messages.length };
   const stream = { addEventListener: (name, fn) => events.set(name, fn) };
   const shared = {
@@ -16,6 +16,7 @@ async function fixture(previous = []) {
     resetEarlier: () => (thread._earlier = {}), primeThread() {}, renderExtHead() {}, loadExternal() {},
     openES: () => stream, keepThread() {}, withSending: (_, msgs) => msgs, extWorking() {},
     drawThread: (msgs) => { thread.messages = Array.from(msgs); },
+    revealExternalResultInThread: (id) => { reveals.push([id, Array.from(thread.messages)]); },
     threadLoadError: (el, ev) => { el.innerHTML = JSON.parse(ev.data).error; },
     applyPatch: (_, patch) => patch.msgs,
   };
@@ -26,7 +27,7 @@ async function fixture(previous = []) {
   } } });
   await shared.openExt("cc-test");
   return {
-    thread, stream, shared,
+    thread, stream, shared, reveals,
     emit: (name, data) => events.get(name)({ data: JSON.stringify(data) }),
   };
 }
@@ -64,4 +65,21 @@ test("a terminal read error closes the stream but preserves cached messages", as
   empty.emit("load-error", { error: "read failed", retrying: false });
   assert.equal(empty.shared.extStream, null);
   assert.equal(empty.thread.innerHTML, "read failed");
+});
+
+test("a pending result reveal is attempted after each live transcript render", async () => {
+  const f = await fixture(["cached"]);
+  assert.deepEqual(f.reveals, [], "cached content does not consume the live result target");
+  f.emit("patch", { msgs: ["working"] });
+  assert.deepEqual(f.reveals, [["cc-test", ["working"]]]);
+  f.emit("patch", { msgs: ["working", "conclusion"], source_updated: "2026-12-10T10:00:02Z" });
+  assert.deepEqual(f.reveals.at(-1), ["cc-test", ["working", "conclusion"]]);
+  assert.equal(f.thread._sourceUpdated, "2026-12-10T10:00:02Z");
+});
+
+test("a legacy messages event preserves messages and any source version", async () => {
+  const f = await fixture();
+  f.emit("messages", { msgs: ["legacy"], source_updated: "2026-12-10T10:00:03Z" });
+  assert.deepEqual(f.thread.messages, ["legacy"]);
+  assert.equal(f.thread._sourceUpdated, "2026-12-10T10:00:03Z");
 });

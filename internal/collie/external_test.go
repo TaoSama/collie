@@ -116,6 +116,9 @@ func TestExternalTranscriptRecovers(t *testing.T) {
 				if patch < 0 || patch <= strings.Index(body, waiting) || !strings.Contains(body[patch:], "recovered transcript") {
 					t.Fatalf("external transcript events = %q, want waiting followed by recovered patch", body)
 				}
+				if !strings.Contains(body[patch:], `"source_updated":`) {
+					t.Fatalf("external transcript patch = %q, want source_updated for result alignment", body[patch:])
+				}
 				if missingPath {
 					ready := strings.Index(body, `data: {"structured":true}`)
 					if ready <= strings.Index(body, waiting) || ready > patch {
