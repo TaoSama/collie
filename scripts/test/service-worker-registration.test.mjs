@@ -97,7 +97,7 @@ function loadCore({ controller = null, timers = false, registration = undefined 
     clearTimeout: timers ? () => { timerFn = null; } : clearTimeout,
   };
   const api = vm.runInNewContext(
-    coreSlice + "\n;({ noteBuild, offerReload, reloadToLatest, setSWRegistration, markSWControllerChange, get reloading(){ return reloading; } });",
+    coreSlice + "\n;({ noteBuild, offerReload, reloadToLatest, setSWRegistration, markSWControllerChange, get reloading(){ return reloading; }, get swUpdatePending(){ return swUpdatePending; } });",
     sandbox,
   );
   if (registration !== undefined) api.setSWRegistration(registration);
@@ -219,4 +219,77 @@ test("noteBuild kicks registration.update once per new build only when an active
   core.api.setSWRegistration(noActive);
   assert.doesNotThrow(() => core.api.noteBuild("build-4"));
   assert.equal(updates, 2);
+});
+
+// update() is asynchronous: when noteBuild triggers it, the installing/waiting
+// worker does not exist within the same synchronous tick. The pending flag must
+// keep the automatic reload waiting for takeover instead of reloading the old
+// cached shell (regression found in review).
+test("noteBuild's pending update waits for takeover while installing/waiting are still null", async () => {
+  let resolveUpdate;
+  const registration = {
+    active: {}, installing: null, waiting: null,
+    update: () => new Promise((resolve) => { resolveUpdate = resolve; }),
+  };
+  const core = loadCore({ controller: {}, timers: true, registration });
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2"); // update() and the automatic reload run in this tick
+  assert.equal(core.api.swUpdatePending, true, "the update is in flight before its promise settles");
+  assert.deepEqual(core.reloads, [], "the old cached shell must not be reloaded before takeover");
+  assert.equal((core.swListeners.controllerchange || []).length, 1, "it waits for the takeover event");
+  assert.equal(core.timerPending, true, "the 2.5s fallback timer is armed");
+  resolveUpdate();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(core.api.swUpdatePending, false, "the flag clears once update() settles");
+});
+
+test("after update() settles without a new worker, a later reload runs immediately", async () => {
+  let resolveUpdate;
+  const registration = {
+    active: {}, installing: null, waiting: null,
+    update: () => new Promise((resolve) => { resolveUpdate = resolve; }),
+  };
+  const core = loadCore({ controller: {}, registration });
+  core.api.noteBuild("build-1");
+  core.globalListeners.pointerdown(); // touched page: noteBuild shows the bar instead of auto-reloading
+  core.api.noteBuild("build-2");
+  resolveUpdate();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(core.api.swUpdatePending, false);
+  assert.deepEqual(core.reloads, []);
+  core.api.reloadToLatest(); // no waiting/installing worker remains: nothing to wait for
+  assert.deepEqual(core.reloads, ["reload"]);
+  assert.equal((core.swListeners.controllerchange || []).length, 0);
+});
+
+test("a controllerchange during a pending update clears the flag before the takeover reload", async () => {
+  let resolveUpdate;
+  const registration = {
+    active: {}, installing: null, waiting: null,
+    update: () => new Promise((resolve) => { resolveUpdate = resolve; }),
+  };
+  const core = loadCore({ controller: {}, timers: true, registration });
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2");
+  assert.equal(core.api.swUpdatePending, true);
+  // app.js marks the takeover (then calls offerReload, which the reload lock blocks).
+  core.api.markSWControllerChange();
+  assert.equal(core.api.swUpdatePending, false);
+  core.fireControllerChange(); // the waiting listener finishes the reload
+  assert.deepEqual(core.reloads, ["reload"]);
+  resolveUpdate();
+  await new Promise((r) => setTimeout(r, 0));
+});
+
+test("a rejected update() clears the pending flag without surfacing an unhandled rejection", async () => {
+  const registration = {
+    active: {}, installing: null, waiting: null,
+    update: () => Promise.reject(new Error("offline")),
+  };
+  const core = loadCore({ controller: {}, timers: true, registration });
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2");
+  assert.equal(core.api.swUpdatePending, true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(core.api.swUpdatePending, false, "the flag clears on rejection too");
 });

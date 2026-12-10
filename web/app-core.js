@@ -233,6 +233,11 @@ collieApp.register(function* (shared) {
   // A controllerchange has already been observed for this page, so the new
   // worker has taken over. reloadToLatest must not wait for a second event.
   let swControllerChanged = false;
+  // registration.update() is asynchronous: its installing/waiting worker does
+  // not exist in the same synchronous tick. This flag covers that gap, so a
+  // reload triggered right after noteBuild waits for the takeover instead of
+  // reloading the old cached shell before the new worker finishes installing.
+  let swUpdatePending = false;
   addEventListener("pointerdown", () => { touched = true; }, true);
   addEventListener("keydown", () => { touched = true; }, true);
   document.addEventListener("visibilitychange", () => { if (document.hidden) touched = false; });
@@ -241,16 +246,27 @@ collieApp.register(function* (shared) {
     if (webBuild === null) { webBuild = v; return; }
     if (v !== webBuild) {
       // Install the waiting worker first so the reload below is served by the
-      // new shell instead of the worker that still controls this page.
+      // new shell instead of the worker that still controls this page. Mark
+      // the update in flight synchronously: update() only starts its network
+      // fetch on the next microtask, so installing/waiting are still null when
+      // offerReload() runs in this same tick.
       if (swRegistration?.active) {
         const pending = swRegistration.update();
-        if (pending && typeof pending.catch === "function") pending.catch((err) => console.warn("service worker:", err));
+        swUpdatePending = true;
+        if (pending && typeof pending.then === "function") {
+          pending.then(
+            () => { swUpdatePending = false; },
+            (err) => { swUpdatePending = false; console.warn("service worker:", err); },
+          );
+        } else {
+          swUpdatePending = false;
+        }
       }
       offerReload();
     }
   }
   function setSWRegistration(registration) { swRegistration = registration || null; }
-  function markSWControllerChange() { swControllerChanged = true; }
+  function markSWControllerChange() { swControllerChanged = true; swUpdatePending = false; }
   function offerReload() {
     if (reloading) return;
     const hasDraft = $$("form.composer").some((form) => form._hasDraft?.());
@@ -278,7 +294,12 @@ collieApp.register(function* (shared) {
     reloading = true;
     const sw = navigator.serviceWorker;
     if (!sw?.controller) { location.reload(); return; }
-    const updateInFlight = !!swRegistration && !!(swRegistration.installing || swRegistration.waiting);
+    // A pending update() counts as in flight even before its worker reaches
+    // installing/waiting; once it settles with a waiting worker that worker
+    // keeps the wait, while a settled update with no new worker falls through
+    // to an immediate reload.
+    const updateInFlight = swUpdatePending ||
+      (!!swRegistration && !!(swRegistration.installing || swRegistration.waiting));
     if (swControllerChanged || !updateInFlight) { location.reload(); return; }
     let settled = false;
     let timer = 0;
