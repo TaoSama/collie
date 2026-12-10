@@ -60,21 +60,7 @@ func (h *extHost) resolveConvAliasRequest(m *ExtManifest, in incomingMsg, req st
 	if !aliasNameRe.MatchString(word) {
 		return "", "", ""
 	}
-	topic := ""
-	if c.Kind == chatGroup || (!ok && in.ChatKind == chatGroup) {
-		topic = in.Topic
-	}
 	machine := h.convMachine(m.ID)
-	if machine == "" && ok {
-		h.sp.mu.Lock()
-		if w := h.sp.convWorkerLocked(c, topic); w != nil {
-			machine = w.Machine
-		}
-		h.sp.mu.Unlock()
-	}
-	if machine == "" {
-		return "", "", ""
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), aliasAskTimeout)
 	defer cancel()
 	a := h.s.findAliasOn(ctx, machine, word)
@@ -183,8 +169,8 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	if c.Ext == larkBotID {
 		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
-		canUseWorker = w != nil && botRoute.machine != "" && botRoute.matches(w) &&
-			(!botRoute.profile.Enabled || h.s.auths.hasMachine(botRoute.machine))
+		canUseWorker = w != nil && botRoute.matches(w) &&
+			(!botRoute.profile.Enabled || h.s.validBotAgentMachine(botRoute.machine))
 	}
 	if w != nil && !w.Ended && !w.BotAgentRetiring && workerMatchesAlias(w, alias) && canUseWorker {
 		if _, present := live[w.Name]; present {
@@ -232,8 +218,9 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		}
 	}
 	sameAlias := resume.Name != "" && (restricted || workerMatchesAlias(&resume, t.Alias))
+	machineSet := false
 	if conv.Ext == larkBotID {
-		spec.Machine = botRoute.machine
+		spec.Machine, machineSet = botRoute.machine, true
 		sameAlias = sameAlias && botRoute.matches(&old)
 		if p := botRoute.profile; p.Enabled {
 			spec.BotAgentLaunch = botRoute.launchKey()
@@ -246,19 +233,13 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		spec.Resume = resume.Session
 		if spec.BotAgentLaunch == "" {
 			spec.Machine, spec.Kind, spec.Alias = resume.Machine, resume.Kind, resume.Alias
+			machineSet = true
 		}
 	}
-	if spec.Machine == "" && conv.Ext != larkBotID {
+	if !machineSet {
 		spec.Machine = h.convMachine(conv.Ext)
 	}
-	if spec.Machine == "" && old.Machine != "" && conv.Ext != larkBotID {
-		spec.Machine = old.Machine
-	}
-	if spec.Machine == "" {
-		h.failConvStart(conv, t, "这个扩展运行在 hub 上，hub 不跑 agent。请在「接入」里把扩展改到一台电脑上")
-		return
-	}
-	if botRoute.profile.Enabled && !h.s.auths.hasMachine(spec.Machine) {
+	if botRoute.profile.Enabled && !h.s.validBotAgentMachine(spec.Machine) {
 		h.failConvStart(conv, t, fmt.Sprintf("machine %q is not connected", spec.Machine))
 		return
 	}
@@ -386,8 +367,7 @@ func (h *extHost) failConvStart(conv InboxConv, t *Trigger, reason string) {
 
 // convMachine is where a conversation's agent runs: the computer the
 // extension is set to run on (an extension's own setting beats 设置's
-// worker_machine). "" is the hub, which runs no agents: an error the human
-// fixes by moving the extension.
+// worker_machine). "" is the hub.
 func (h *extHost) convMachine(ext string) string {
 	return h.setting(ext).Machine
 }

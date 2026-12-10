@@ -376,29 +376,206 @@ func TestLarkBotAgentMissingDirectoryDoesNotStartInHome(t *testing.T) {
 	}
 }
 
-func TestLarkBotAgentRejectsHub(t *testing.T) {
+func stubHubAgent(t *testing.T, kind string) {
+	t.Helper()
+	binDir := t.TempDir()
+	binPath := filepath.Join(binDir, kind)
+	if err := os.WriteFile(binPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prevBin, hadBin := binCache.Load(kind)
+	binCache.Store(kind, binPath)
+	localAgentList.Lock()
+	prevList, prevAt := slices.Clone(localAgentList.list), localAgentList.at
+	localAgentList.list = []string{kind}
+	localAgentList.at = time.Now()
+	localAgentList.Unlock()
+	t.Cleanup(func() {
+		if hadBin {
+			binCache.Store(kind, prevBin)
+		} else {
+			binCache.Delete(kind)
+		}
+		localAgentList.Lock()
+		localAgentList.list, localAgentList.at = prevList, prevAt
+		localAgentList.Unlock()
+	})
+}
+
+func TestLarkBotAgentRejectsUnpairedMachine(t *testing.T) {
 	f := newBotTestFixture(t)
 	multiBotAgents(t, f)
 	f.openGroup(t)
-	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude"}}
-	for _, id := range []string{"", "unpaired"} {
-		profile.WorkerMachine = id
-		if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusBadRequest {
-			t.Fatalf("invalid machine %q: %d", id, code)
-		}
+	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude", WorkerMachine: "unpaired"}}
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusBadRequest {
+		t.Fatalf("invalid machine %q: %d", profile.WorkerMachine, code)
 	}
-	profile.WorkerMachine = ""
-	f.h.botAgents[botAgentKey("first", f.binding.Load())] = profile // pre-existing invalid profile
-	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "hub", Sender: botOwner, Text: "hello", Addressed: true})
+	f.h.botAgents[botAgentKey("first", f.binding.Load())] = profile // pre-existing unpaired profile
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "unpaired", Sender: botOwner, Text: "hello", Addressed: true})
 	if len(f.sp.st.Triggers) != 0 {
-		t.Fatal("group routed to hub")
+		t.Fatal("group routed to unpaired machine")
 	}
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm", Sender: botOwner, Text: "hello"})
 	request := f.sp.st.Triggers[0]
 	c, _ := f.h.store.conv(convID(larkBotID, botDM))
 	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set), false)
 	if request.Status != "failed" || f.terminal.count("workspace.create") != 0 {
-		t.Fatalf("hub accepted private worker: %s", request.Status)
+		t.Fatalf("unpaired machine accepted private worker: %s", request.Status)
+	}
+}
+
+func TestLarkBotAgentAllowsHub(t *testing.T) {
+	stubHubAgent(t, "claude")
+	f := newBotTestFixture(t)
+	multiBotAgents(t, f)
+	f.openGroup(t)
+	hubHome := f.sp.s.home
+	f.sp.s.herdr.local.Home = hubHome
+	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{
+		WorkerKind: "claude", WorkerMachine: "", WorkerCwd: hubHome, WorkerModel: "sonnet", WorkerEffort: "high",
+	}}
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
+		t.Fatalf("save hub profile = %d, want 200", code)
+	}
+
+	// Group chat with configured hub profile triggers and starts on hub.
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "grp-hub", Sender: botOwner, Text: "hello", Addressed: true})
+	if len(f.sp.st.Triggers) != 1 {
+		t.Fatalf("group triggers = %d, want 1", len(f.sp.st.Triggers))
+	}
+	grpReq := f.sp.st.Triggers[0]
+	gc, _ := f.h.store.conv(convID(larkBotID, botGroup))
+	f.h.startConvWorker(gc, "", Worker{}, grpReq, f.h.larkBotRoute(gc, f.run.set), false)
+	if grpReq.Status == "failed" {
+		t.Fatalf("group worker failed on hub: %+v", grpReq)
+	}
+	gc, _ = f.h.store.conv(convID(larkBotID, botGroup))
+	gw := f.sp.st.Workers[gc.Worker]
+	if gw == nil || gw.Machine != "" || gw.Cwd != hubHome {
+		t.Fatalf("group hub worker = %+v", gw)
+	}
+	if !f.sp.larkBotTargetLocked(grpReq, gw.Name) {
+		t.Fatal("group hub worker must be accepted as target")
+	}
+
+	// DM with configured hub profile starts on hub and allows decision cards.
+	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm-hub", Sender: botOwner, Text: "hello"})
+	if len(f.sp.st.Triggers) != 2 {
+		t.Fatalf("triggers = %d, want 2", len(f.sp.st.Triggers))
+	}
+	dmReq := f.sp.st.Triggers[1]
+	dc, _ := f.h.store.conv(convID(larkBotID, botDM))
+	f.h.startConvWorker(dc, "", Worker{}, dmReq, f.h.larkBotRoute(dc, f.run.set), false)
+	if dmReq.Status == "failed" {
+		t.Fatalf("dm worker failed on hub: %+v", dmReq)
+	}
+	dc, _ = f.h.store.conv(convID(larkBotID, botDM))
+	dw := f.sp.st.Workers[dc.Worker]
+	if dw == nil || dw.Machine != "" || dw.Cwd != hubHome {
+		t.Fatalf("dm hub worker = %+v", dw)
+	}
+	if !f.sp.larkBotTargetLocked(dmReq, dw.Name) {
+		t.Fatal("dm hub worker must be accepted as target")
+	}
+	f.sp.mu.Lock()
+	dmReq.Status = "delivered"
+	dw.ConvTrigger = dmReq.ID
+	askEntry := f.sp.addAskLocked(dw, &Approval{Question: "继续？", Choices: []Choice{{Label: "允许"}, {Label: "拒绝"}}}, 0)
+	okDecision := f.sp.currentLarkDecisionLocked(f.sp.decisionLocked(askEntry.ID), dmReq, dw.Thread)
+	f.sp.mu.Unlock()
+	if !okDecision {
+		t.Fatal("dm hub worker must allow decision cards")
+	}
+
+	// Default lark-bot on hub without custom profile (Chosen=false) also allows group dedicated agents.
+	f.h.mu.Lock()
+	delete(f.h.botAgents, botAgentKey("first", f.binding.Load()))
+	set := f.h.sets[larkBotID]
+	set.Machine, set.Chosen = "", false
+	f.h.sets[larkBotID] = set
+	f.run.set = set
+	f.h.mu.Unlock()
+	f.sp.mu.Lock()
+	f.sp.st.Settings.WorkerKind = "claude"
+	f.sp.mu.Unlock()
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "grp-default-hub", Sender: botOwner, Text: "again", Addressed: true})
+	if len(f.sp.st.Triggers) != 3 {
+		t.Fatalf("default hub group triggers = %d, want 3", len(f.sp.st.Triggers))
+	}
+	defReq := f.sp.st.Triggers[2]
+	gc, _ = f.h.store.conv(convID(larkBotID, botGroup))
+	f.h.startConvWorker(gc, "", *gw, defReq, f.h.larkBotRoute(gc, f.run.set), false)
+	if defReq.Status == "failed" {
+		t.Fatalf("default hub group worker failed: %+v", defReq)
+	}
+	gc, _ = f.h.store.conv(convID(larkBotID, botGroup))
+	dw2 := f.sp.st.Workers[gc.Worker]
+	if dw2 == nil || dw2.Machine != "" {
+		t.Fatalf("default hub group worker = %+v", dw2)
+	}
+}
+
+func TestLarkxDedicatedAgentAllowsHub(t *testing.T) {
+	stubHubAgent(t, "claude")
+	f := newBotTestFixture(t)
+	hubHome := f.sp.s.home
+	f.sp.s.herdr.local.Home = hubHome
+	f.h.mu.Lock()
+	f.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Machine: ""}
+	f.h.cat[larkxID].Defaults.Handler = handlerAgent
+	f.h.mu.Unlock()
+	f.sp.mu.Lock()
+	f.sp.st.Settings.WorkerKind = "claude"
+	f.sp.mu.Unlock()
+	f.sp.s.aliases.put("", aliasReport{RC: "~/.bashrc", Aliases: []LauncherAlias{{Name: "cc", Kind: "claude"}}}, nil)
+	f.terminal.onCreate = func(p *fakePane) {
+		p.screen = "% "
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "enter" {
+				p.kind, p.status = "claude", "idle"
+			}
+		}
+	}
+
+	mine := true
+	botReceive(t, f.account, extproto.Message{ChatID: "oc_dm", ChatKind: "dm", ID: "m-hub", Sender: "you", Owner: &mine, Text: "/ai cc 看看"})
+	if len(f.sp.st.Triggers) != 1 {
+		t.Fatalf("larkx hub triggers = %d, want 1", len(f.sp.st.Triggers))
+	}
+	req := f.sp.st.Triggers[0]
+	if req.Alias != "cc" {
+		t.Fatalf("resolved hub alias = %q, want cc", req.Alias)
+	}
+	c, _ := f.h.store.conv(convID(larkxID, "oc_dm"))
+	f.h.startConvWorker(c, "", Worker{}, req, larkBotRoute{}, false)
+	if req.Status == "failed" {
+		t.Fatalf("larkx hub worker failed: %+v", req)
+	}
+	c, _ = f.h.store.conv(convID(larkxID, "oc_dm"))
+	w := f.sp.st.Workers[c.Worker]
+	if w == nil || w.Machine != "" || workerAlias(w) != "cc" {
+		t.Fatalf("larkx hub worker = %+v", w)
+	}
+
+	// Resuming an existing hub session stays on hub even after larkx moves to another machine.
+	w.Ended, w.Status, w.Session = true, "gone", "sess-hub"
+	f.h.mu.Lock()
+	f.h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Machine: "other-node"}
+	f.h.mu.Unlock()
+	botReceive(t, f.account, extproto.Message{ChatID: "oc_dm", ChatKind: "dm", ID: "m-resume", Sender: "you", Owner: &mine, Text: "/ai 继续"})
+	if len(f.sp.st.Triggers) != 2 {
+		t.Fatalf("larkx resume triggers = %d, want 2", len(f.sp.st.Triggers))
+	}
+	resumeReq := f.sp.st.Triggers[1]
+	f.h.startConvWorker(c, "", *w, resumeReq, larkBotRoute{}, false)
+	if resumeReq.Status == "failed" {
+		t.Fatalf("larkx hub resume failed: %+v", resumeReq)
+	}
+	c, _ = f.h.store.conv(convID(larkxID, "oc_dm"))
+	resumed := f.sp.st.Workers[c.Worker]
+	if resumed == nil || resumed.Machine != "" || resumed.Session != "sess-hub" {
+		t.Fatalf("resumed hub worker = %+v", resumed)
 	}
 }
 
