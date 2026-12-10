@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -77,7 +76,7 @@ func (s *Server) agyDesktopRows() []desktopRow {
 		json.Unmarshal([]byte(uris), &ws)
 		cwd := ""
 		if len(ws) > 0 {
-			cwd = strings.TrimSuffix(strings.TrimPrefix(ws[0], "file://"), "/")
+			cwd = decodeWorkspaceURI(ws[0])
 		}
 		app, surface := appAgy, agySurface(src)
 		if cliOnly {

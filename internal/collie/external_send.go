@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -297,11 +298,90 @@ func jsonInner(s string) string {
 
 func (s *Server) codexHome() string { return codexRoot(s.home) }
 
+// codexVariantPrefix marks sibling config homes Codex variants use next to
+// the primary one, e.g. ~/.codex-openai.
+const codexVariantPrefix = ".codex-"
+
+// codexRootsCache memoizes the variant-home scan. Entries under home change
+// rarely, so home's own mtime (bumped on entry add/remove/rename) is the
+// invalidation key; the CODEX_HOME override is resolved on every call.
+var codexRootsCache struct {
+	sync.Mutex
+	home     string
+	mod      time.Time
+	variants []string
+}
+
 // claudeRoot and codexRoot: where Claude Code and Codex keep their files.
 func claudeRoot(home string) string {
 	return envOr("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 }
 func codexRoot(home string) string { return envOr("CODEX_HOME", filepath.Join(home, ".codex")) }
+
+// codexRoots returns the Codex config roots searched for sessions and thread
+// indexes, in priority order. The primary codexRoot(home) is always first.
+// It is followed by every real .codex-* directory directly under home, sorted
+// by name; duplicates of the primary (e.g. CODEX_HOME pointing at one of
+// them) are removed. Home is read non-recursively: variant homes are
+// discovered by name only, and their own bounded scans happen elsewhere.
+// Missing, non-directory or unreadable entries are skipped.
+func codexRoots(home string) []string {
+	primary := filepath.Clean(codexRoot(home))
+	roots := []string{primary}
+	for _, root := range codexVariantRoots(home) {
+		if root != primary {
+			roots = append(roots, root)
+		}
+	}
+	return roots
+}
+
+// codexVariantRoots lists the sorted .codex-* directories under home, reusing
+// the previous scan while the home directory's mtime is unchanged.
+func codexVariantRoots(home string) []string {
+	fi, err := os.Stat(home)
+	if err != nil {
+		return nil
+	}
+	mod := fi.ModTime()
+	codexRootsCache.Lock()
+	if codexRootsCache.home == home && codexRootsCache.mod.Equal(mod) {
+		out := append([]string(nil), codexRootsCache.variants...)
+		codexRootsCache.Unlock()
+		return out
+	}
+	codexRootsCache.Unlock()
+
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), codexVariantPrefix) {
+			continue
+		}
+		full := filepath.Join(home, entry.Name())
+		info, err := os.Stat(full) // follow symlinks to variant directories
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	variants := make([]string, 0, len(names))
+	for _, name := range names {
+		variants = append(variants, filepath.Clean(filepath.Join(home, name)))
+	}
+	codexRootsCache.Lock()
+	codexRootsCache.home = home
+	codexRootsCache.mod = mod
+	codexRootsCache.variants = append([]string(nil), variants...)
+	codexRootsCache.Unlock()
+	return variants
+}
+
+func (s *Server) codexRoots() []string { return codexRoots(s.home) }
 
 func (s *Server) codexDaemonSock() string {
 	p := filepath.Join(s.codexHome(), "app-server-control", "app-server-control.sock")

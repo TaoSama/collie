@@ -299,7 +299,7 @@ func lsofWritableSessionFiles(pid int) []string {
 		case l == "aw" || l == "au":
 			writable = true
 		case writable && strings.HasPrefix(l, "n") && isSessionFile(l[1:]):
-			files = append(files, l[1:])
+			files = append(files, decodeLsofPath(l[1:]))
 		}
 	}
 	return files

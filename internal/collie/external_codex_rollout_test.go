@@ -60,3 +60,19 @@ printf '%s\n' f1 aw n/writable.jsonl f2 ar n/readonly.jsonl f3 au n/presence/a.l
 		t.Fatalf("lsof with name resolution disabled returned %q, want %q", got, want)
 	}
 }
+
+func TestLsofWritableSessionFilesDecodesEscapedNames(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	const fakeLsof = `#!/bin/sh
+[ "$*" = "-nP -p 4321 -Ffan" ] || exit 1
+printf '%s\n' f1 aw 'n/tmp/\xe9\xa1\xb9\xe7\x9b\xae/rollout.jsonl'
+`
+	if err := os.WriteFile(filepath.Join(dir, "lsof"), []byte(fakeLsof), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/tmp/项目/rollout.jsonl"}
+	if got := lsofWritableSessionFiles(4321); !slices.Equal(got, want) {
+		t.Fatalf("escaped lsof name returned %q, want %q", got, want)
+	}
+}

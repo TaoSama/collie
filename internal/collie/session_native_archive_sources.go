@@ -145,35 +145,46 @@ func (s *Server) readCodexArchives(ctx context.Context) ([]nativeArchive, error)
 var archivedRolloutName = regexp.MustCompile(`^rollout-.*-([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\.jsonl(?:\.zst)?$`)
 
 func (s *Server) legacyCodexArchives(ctx context.Context) ([]nativeArchive, error) {
-	root := filepath.Join(s.codexHome(), "archived_sessions")
 	var list []nativeArchive
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if d.IsDir() {
+	seen := map[string]bool{}
+	var errs []error
+	for _, root := range s.codexRoots() {
+		archiveRoot := filepath.Join(root, "archived_sessions")
+		err := filepath.WalkDir(archiveRoot, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			id := archivedRolloutName.FindStringSubmatch(d.Name())
+			if len(id) == 0 {
+				return nil
+			}
+			if seen[id[1]] {
+				return nil // same archived thread in a later home: primary wins
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if info.Mode().IsRegular() {
+				seen[id[1]] = true
+				list = append(list, nativeArchive{Kind: "codex", ID: id[1], At: info.ModTime().UnixMilli(), Surface: surfaceCLI})
+			}
 			return nil
-		}
-		id := archivedRolloutName.FindStringSubmatch(d.Name())
-		if len(id) == 0 {
-			return nil
-		}
-		info, err := d.Info()
+		})
 		if err != nil {
-			return err
+			if errors.Is(err, os.ErrNotExist) {
+				continue // this home has no archived_sessions directory
+			}
+			errs = append(errs, err)
 		}
-		if info.Mode().IsRegular() {
-			list = append(list, nativeArchive{Kind: "codex", ID: id[1], At: info.ModTime().UnixMilli(), Surface: surfaceCLI})
-		}
-		return nil
-	})
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
 	}
-	return list, err
+	return list, errors.Join(errs...)
 }
 
 func (s *Server) readAgyArchives(ctx context.Context, root string, cli bool) ([]nativeArchive, error) {
@@ -224,7 +235,7 @@ func (s *Server) readAgyArchives(ctx context.Context, root string, cli bool) ([]
 			continue // archived rows without a known workspace cannot be classified
 		}
 		for i, uri := range workspaces {
-			workspaces[i] = strings.TrimSuffix(strings.TrimPrefix(uri, "file://"), "/")
+			workspaces[i] = decodeWorkspaceURI(uri)
 		}
 		a.Cwd = workspaces[0]
 		if title == "" {
