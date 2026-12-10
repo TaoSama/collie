@@ -1724,7 +1724,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const w = {
           id: "w_" + (++seq), kind: body.kind || "rule", name, enabled: body.enabled !== false, action: body.action || "semantic",
           filter: body.filter || { channel: "larkx", scopes: ["dm"], chats: [] },
-          semantic: body.semantic || { provider_id: "", model: "", filter_prompt: "", llm_prompt: "", reply_mode: "approval" },
+          semantic: body.semantic || { provider_id: "", model: "", filter_prompt: "", exec_mode: "llm", llm_prompt: "", fixed_reply: "", reply_mode: "approval" },
           created_at: Date.now(), updated_at: Date.now(),
         };
         demoWatches.unshift(w);

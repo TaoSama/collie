@@ -189,6 +189,16 @@ func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 	sp := h.sp
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if o.Trigger == "" && o.isWatchAutoReply() {
+		probe := &Trigger{
+			WatchOriginSource: larkSource,
+			WatchOriginThread: extThreadPrefix + o.Conv,
+			WatchReplyMode:    watchReplyModeAuto,
+			LarkRequest:       o.WatchLarkRequest,
+		}
+		_, ok := sp.larkDeliveryLocked(probe)
+		return ok, nil
+	}
 	t, err := sp.deliveryTriggerLocked(o.Trigger)
 	if err != nil {
 		return false, err

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -357,6 +358,110 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	return o, wakeTimer, nil
 }
 
+// prepareFixedWatchReply builds and security-checks a fixed reply without
+// publishing it. The caller holds sp.mu and persists the item with putOut in
+// the same transaction as the watch hit, so a restart can recover the send.
+func (h *extHost) prepareFixedWatchReply(rule ExtWatchRule, ev IngressEvent, cfg WatchSemanticConfig) (*OutboxItem, error) {
+	if h == nil || h.store == nil {
+		return nil, fmt.Errorf("extension host is unavailable")
+	}
+	conv, ok := h.store.conv(ev.ConvID)
+	if !ok {
+		return nil, fmt.Errorf("no conversation %s", ev.ConvID)
+	}
+	if h.setting(conv.Ext).NoWrites {
+		return nil, errFixedReplyNeedsApproval
+	}
+	text := strings.TrimSpace(cfg.FixedReply)
+	if text == "" {
+		return nil, fmt.Errorf("固定回复内容为空")
+	}
+	noAIFooter := !cfg.includeAIFooter()
+	m := h.manifest(conv.Ext)
+	withFooter := (m == nil || !m.Contributes.Channel.NoFooter) && !noAIFooter
+	footer := ""
+	if withFooter {
+		modelName := modelLabel(cfg.Model)
+		if modelName == "" {
+			modelName = "小模型"
+		}
+		who := strings.TrimSpace(ev.SenderName)
+		if who == "" {
+			who = strings.TrimSpace(ev.Sender)
+		}
+		if who == "" {
+			who = "—"
+		}
+		elapsed := "—"
+		if !ev.At.IsZero() {
+			elapsed = elapsedText(time.Since(ev.At))
+		}
+		vars := map[string]string{
+			"agent": "固定回复", "model": modelName, "effort": "默认",
+			"machine": "—", "worker": "—", "ctx": "—",
+			"time": time.Now().Format("15:04"), "by": who, "elapsed": elapsed,
+		}
+		footer = renderFooter(h.footerLocked(), vars)
+	}
+	ref, err := newRef()
+	if err != nil {
+		return nil, err
+	}
+	o := &OutboxItem{
+		Ref: ref, Conv: ev.ConvID, Kind: extproto.KindAnswer, State: outPending, At: time.Now(),
+		WatchRuleID: rule.ID, WatchMsgKey: ev.MsgKey, WatchReplyKind: watchReplyKindAuto,
+		WatchBotDedicated: ev.BotDedicated,
+	}
+	if ev.LarkReq != nil {
+		req := *ev.LarkReq
+		o.WatchLarkRequest = &req
+	}
+	// The caller holds sp.mu; defer the optional notification to
+	// notifyFixedReplyCredential after that lock has been released.
+	if err := h.checkLarkSend(conv, o, false, text, footer); err != nil {
+		return o, err
+	}
+	full := text
+	if footer != "" {
+		full += "\n\n" + footer
+	}
+	o.Text, o.Footer = full, footer
+	if ev.MsgID != "" {
+		o.ReplyTo = ev.MsgID
+	}
+	if conv.Ext == larkxID && o.ReplyTo != "" && conv.Kind != chatGroup {
+		o.ReplyMode = "quote"
+	}
+	return o, nil
+}
+
+// publishFixedWatchReply starts delivery only after the outbox row is durable.
+func (h *extHost) publishFixedWatchReply(o *OutboxItem, text string) {
+	conv, ok := h.store.conv(o.Conv)
+	if !ok {
+		log.Printf("ext: fixed reply conversation %s is unavailable", o.Conv)
+		return
+	}
+	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: o.Conv, At: o.At, Mine: true, Text: o.Text, Ref: o.Ref})
+	h.store.noteLatest(o.Conv, o.At, inboxPreview(text, aiSender, false))
+	if r := h.run(conv.Ext); r != nil {
+		go h.trySend(r, o)
+	}
+}
+
+// notifyFixedReplyCredential preserves the existing visible credential-block
+// event for callers that validated while holding sp.mu.
+func (h *extHost) notifyFixedReplyCredential(ev IngressEvent, o *OutboxItem, err error) {
+	if !errors.Is(err, errLarkCredential) {
+		return
+	}
+	ref := ""
+	if o != nil {
+		ref = o.Ref
+	}
+	h.notifyCredentialBlocked(ev.ConvID, ref)
+}
+
 func (h *extHost) dropUnsentOutboxFiles(ref string) {
 	if err := os.RemoveAll(filepath.Join(h.home, "ext-outbox", ref)); err != nil {
 		log.Printf("ext: drop the files of an unsent %s: %v", ref, err)
@@ -421,14 +526,19 @@ func (h *extHost) delivered(r *extRun, d extproto.Delivery) error {
 	if d.State != extproto.DeliveryDeferred {
 		o.DoneAt = time.Now()
 	}
-	if err := h.store.putOutIf(o, outPending, extproto.DeliveryDeferred); err != nil {
+	changed, err := h.store.putOutIfChanged(o, outPending, extproto.DeliveryDeferred)
+	if err != nil || !changed {
 		return err
 	}
-	if d.State == extproto.DeliverySent {
+	switch d.State {
+	case extproto.DeliverySent:
 		// A deferred send is now confirmed delivered, so its feedback may
 		// enter chat:main; dedup keys keep this idempotent with the
 		// immediate-send path.
 		h.deliverOutboxFeedback(o)
+		h.recordWatchReplySentIfNeeded(o)
+	case extproto.DeliveryFailed, extproto.DeliveryExpired:
+		h.recordWatchReplyFailedIfNeeded(o)
 	}
 	return nil
 }

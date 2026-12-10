@@ -33,6 +33,15 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		return true
 	}
 	defer h.sending.Delete(o.Ref)
+	persistedSent := false
+	defer func() {
+		if o.Trigger != "" || !o.isWatchAutoReply() || o.WatchMsgKey == "" || h.sp == nil || persistedSent {
+			return
+		}
+		if cur := h.store.out(o.Ref); cur != nil && (cur.State == extproto.DeliveryFailed || cur.State == extproto.DeliveryExpired) {
+			h.recordWatchReplyFailedIfNeeded(cur)
+		}
+	}()
 	conv, ok := h.store.conv(o.Conv)
 	if !ok {
 		return true
@@ -44,7 +53,11 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
 		return h.store.putOutIf(o, outPending) == nil
 	}
-	if conv.Ext == larkxID && o.Trigger != "" {
+	if o.isWatchAutoReply() && h.setting(conv.Ext).NoWrites {
+		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, errFixedReplyNeedsApproval.Error(), time.Now()
+		return h.store.putOutIf(o, outPending) == nil
+	}
+	if conv.Ext == larkxID && (o.Trigger != "" || o.isWatchAutoReply()) {
 		if allowed, err := h.larkxReplyAllowed(o); err != nil {
 			log.Printf("larkx: check reply %s: %v", o.Ref, err)
 			return false
@@ -167,18 +180,31 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		log.Printf("ext %s: send %s failed: %v", r.man.ID, o.Ref, err)
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
 	}
-	h.store.putOutIf(o, outPending)
-	if o.State == extproto.DeliverySent {
+	changed, saveErr := h.store.putOutIfChanged(o, outPending)
+	if saveErr == nil && changed && o.State == extproto.DeliverySent {
+		persistedSent = true
 		// The reply passed the current authorization check and reached the
 		// chat; only now may its feedback side effect enter chat:main.
 		h.deliverOutboxFeedback(o)
-	}
-	if o.State == extproto.DeliverySent && o.WatchRuleID != "" && o.WatchMsgKey != "" && o.WatchReplyKind != "" && h.sp != nil {
-		if _, err := h.sp.recordWatchReplySent(o.WatchRuleID, o.WatchMsgKey, o.WatchReplyKind); err != nil {
-			log.Printf("watch %s: record reply %s: %v", o.WatchRuleID, o.WatchReplyKind, err)
-		}
+		h.recordWatchReplySentIfNeeded(o)
 	}
 	return true
+}
+
+func (h *extHost) recordWatchReplyFailedIfNeeded(o *OutboxItem) {
+	if o.Trigger != "" || !o.isWatchAutoReply() || o.WatchMsgKey == "" || h.sp == nil {
+		return
+	}
+	h.sp.recordWatchReplyFailed(o.WatchRuleID, o.WatchMsgKey, o.Reason)
+}
+
+func (h *extHost) recordWatchReplySentIfNeeded(o *OutboxItem) {
+	if o.WatchRuleID == "" || o.WatchMsgKey == "" || o.WatchReplyKind == "" || h.sp == nil {
+		return
+	}
+	if _, err := h.sp.recordWatchReplySent(o.WatchRuleID, o.WatchMsgKey, o.WatchReplyKind); err != nil {
+		log.Printf("watch %s: record reply %s: %v", o.WatchRuleID, o.WatchReplyKind, err)
+	}
 }
 
 func unreachable(err error) bool {

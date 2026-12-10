@@ -55,11 +55,13 @@
       const nameEl = root.querySelector('[data-mt-field="name"]');
       const filterEl = root.querySelector('[data-mt-field="filter_prompt"]');
       const llmEl = root.querySelector('[data-mt-field="llm_prompt"]');
+      const fixedEl = root.querySelector('[data-mt-field="fixed_reply"]');
       const incBotEl = root.querySelector('[data-mt-opt="include_bot"]');
       const incMutedEl = root.querySelector('[data-mt-opt="include_muted"]');
       if (nameEl) state.draft.name = nameEl.value;
       if (filterEl) state.draft.filter_prompt = filterEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
+      if (fixedEl) state.draft.fixed_reply = fixedEl.value;
       if (incBotEl) state.draft.include_bot = !!incBotEl.checked;
       if (incMutedEl) state.draft.include_muted = !!incMutedEl.checked;
     }
@@ -443,6 +445,18 @@
             state.draftDirty = true;
             clearNotice();
             draw(["sheet"]);
+            return;
+          }
+          if (btn.dataset.mtExecMode && state.draft) {
+            syncDraftFromDOM();
+            const next = btn.dataset.mtExecMode === "fixed" ? "fixed" : "llm";
+            if (state.draft.exec_mode !== next) {
+              state.draft.exec_mode = next;
+              state.draftDirty = true;
+              clearNotice();
+              draw(["sheet"]);
+              sheetEl?.querySelector(`[data-mt-exec-mode="${next}"]`)?.focus({ preventScroll: true });
+            }
             return;
           }
           if (btn.dataset.mtMode && state.draft) {

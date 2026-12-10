@@ -74,12 +74,12 @@ CREATE INDEX IF NOT EXISTS ext_watch_hits_at ON ext_watch_hits(at);
 // WatchFilter defines deterministic, zero-token matching criteria for an
 // incoming external message. Shared by ExtWatchRule and Timer.WakeOn.
 type WatchFilter struct {
-	Channel  string   `json:"channel,omitempty"`
-	Scope    string   `json:"scope,omitempty"`  // "" / all | dm | group | doc
-	Scopes   []string `json:"scopes,omitempty"` // multi-select: dm | group
-	Thread   string   `json:"thread,omitempty"` // optional ext:<ext>:<chat>[#<topic>]
-	Chats    []string `json:"chats,omitempty"`  // chat IDs, conv IDs (<ext>:<chat>), or exact chat names
-	Topic    string   `json:"topic,omitempty"`  // optional group topic / root message id
+	Channel      string   `json:"channel,omitempty"`
+	Scope        string   `json:"scope,omitempty"`  // "" / all | dm | group | doc
+	Scopes       []string `json:"scopes,omitempty"` // multi-select: dm | group
+	Thread       string   `json:"thread,omitempty"` // optional ext:<ext>:<chat>[#<topic>]
+	Chats        []string `json:"chats,omitempty"`  // chat IDs, conv IDs (<ext>:<chat>), or exact chat names
+	Topic        string   `json:"topic,omitempty"`  // optional group topic / root message id
 	Senders      []string `json:"senders,omitempty"`
 	AtMe         bool     `json:"at_me,omitempty"`
 	IncludeBot   bool     `json:"include_bot,omitempty"`
@@ -116,28 +116,28 @@ type ExtWatchRule struct {
 // IngressEvent is the normalized view of an incoming extension message or
 // document comment evaluated by the unified ingress pipeline.
 type IngressEvent struct {
-	Channel      string
-	ConvID       string
-	Chat         string
+	Channel        string
+	ConvID         string
+	Chat           string
 	ChatName       string
 	ChatKind       string
 	ChatMuted      bool
 	ChatTags       []string
 	Topic          string
-	Thread       string
-	MsgID        string
-	MsgKey       string
-	Sender       string
-	SenderName   string
-	Text         string
-	Quote        string
-	Preview      string
-	AtMe         bool
-	FromYou      bool
-	Ours         bool
-	Live         bool
-	At           time.Time
-	InboxHref    string
+	Thread         string
+	MsgID          string
+	MsgKey         string
+	Sender         string
+	SenderName     string
+	Text           string
+	Quote          string
+	Preview        string
+	AtMe           bool
+	FromYou        bool
+	Ours           bool
+	Live           bool
+	At             time.Time
+	InboxHref      string
 	BotAllowed     bool
 	BotDedicated   bool
 	LarkReq        *larkRequest
@@ -1540,6 +1540,73 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		return
 	}
 
+	extraNote := strings.TrimSpace(result.Summary)
+	if extra := strings.TrimSpace(result.Note); extra != "" {
+		if extraNote != "" {
+			extraNote += " · " + extra
+		} else {
+			extraNote = extra
+		}
+	}
+	summaryNote := extraNote
+	var cfg WatchSemanticConfig
+	effectiveMode := ""
+	var fixedAutoSend *OutboxItem
+	if verdict == watchActionWake && v7Rule {
+		cfg = parseWatchSemanticConfig(cur.Semantic)
+		effectiveMode = cfg.ReplyMode
+		if effectiveMode == watchReplyModeAuto && sp.s != nil && sp.s.ext != nil && sp.s.ext.setting(ev.Channel).NoWrites {
+			effectiveMode = watchReplyModeApproval
+			if summaryNote != "" {
+				summaryNote += "（飞书允许写入已关闭，自动降级为人工审批）"
+			} else {
+				summaryNote = "飞书允许写入已关闭，自动降级为人工审批"
+			}
+		}
+		// Read extension/store state before opening the SQLite transaction. A
+		// concurrent outbox publisher may hold those locks while waiting for a
+		// previous transaction to finish; taking them inside this transaction
+		// would invert that order and deadlock both goroutines.
+		if !sp.watchDeliveryAllowedLocked(ev, effectiveMode) {
+			log.Printf("watch %s: drop semantic wake for %s: lark access revoked", ruleID, ev.MsgKey)
+			sp.mu.Unlock()
+			sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictSkip, "会话外部处理授权已关闭，已拦截投递", result.LatencyMs, ev, now)
+			return
+		}
+		if cfg.isFixedReply() {
+			if cfg.FixedReply == "" {
+				sp.mu.Unlock()
+				sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictError, "固定回复内容为空", result.LatencyMs, ev, now)
+				return
+			}
+			if effectiveMode == watchReplyModeAuto {
+				if sp.s == nil || sp.s.ext == nil {
+					sp.mu.Unlock()
+					sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictError, "固定回复发送失败：扩展不可用", result.LatencyMs, ev, now)
+					return
+				}
+				out, err := sp.s.ext.prepareFixedWatchReply(*cur, ev, cfg)
+				switch {
+				case errors.Is(err, errFixedReplyNeedsApproval):
+					effectiveMode = watchReplyModeApproval
+					if summaryNote != "" {
+						summaryNote += "（飞书允许写入已关闭，自动降级为人工审批）"
+					} else {
+						summaryNote = "飞书允许写入已关闭，自动降级为人工审批"
+					}
+				case err != nil:
+					log.Printf("watch %s: fixed auto reply failed for %s: %v", cur.ID, ev.MsgKey, err)
+					sp.mu.Unlock()
+					sp.s.ext.notifyFixedReplyCredential(ev, out, err)
+					sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictError, watchFixedReplyFailurePrefix+err.Error(), result.LatencyMs, ev, now)
+					return
+				default:
+					fixedAutoSend = out
+				}
+			}
+		}
+	}
+
 	prevSeq := sp.st.Seq
 	tx, err := sp.db.Begin()
 	if err != nil {
@@ -1578,14 +1645,6 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	}
 
 	viewRule := *cp
-	extraNote := strings.TrimSpace(result.Summary)
-	if extra := strings.TrimSpace(result.Note); extra != "" {
-		if extraNote != "" {
-			extraNote += " · " + extra
-		} else {
-			extraNote = extra
-		}
-	}
 	if extraNote != "" {
 		if viewRule.Note != "" {
 			viewRule.Note += " | 语义判定：" + extraNote
@@ -1619,20 +1678,42 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 			targetThread = mainThread
 		}
 		var text string
-		effectiveMode := ""
 		noAIFooter := false
-		summaryNote := extraNote
 		if v7Rule {
-			cfg := parseWatchSemanticConfig(cp.Semantic)
-			effectiveMode = cfg.ReplyMode
 			noAIFooter = !cfg.includeAIFooter()
-			if effectiveMode == watchReplyModeAuto && sp.s != nil && sp.s.ext != nil && sp.s.ext.setting(ev.Channel).NoWrites {
-				effectiveMode = watchReplyModeApproval
-				if summaryNote != "" {
-					summaryNote += "（飞书允许写入已关闭，自动降级为人工审批）"
+			if cfg.isFixedReply() {
+				if effectiveMode == watchReplyModeAuto {
+					if err := putOut(tx, fixedAutoSend); err != nil {
+						log.Printf("watch %s: persist fixed auto reply for %s: %v", cp.ID, ev.MsgKey, err)
+						rollback()
+						sp.recordWatchSemanticOutcome(cp.ID, ev.MsgKey, watchVerdictError, watchFixedReplyFailurePrefix+err.Error(), result.LatencyMs, ev, now)
+						return
+					}
 				} else {
-					summaryNote = "飞书允许写入已关闭，自动降级为人工审批"
+					entry := sp.buildFixedReplyDraftEntryLocked(*cp, ev, cfg, summaryNote, now)
+					if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+						log.Printf("watch %s fixed draft seq: %v", ruleID, err)
+						rollback()
+						return
+					}
+					if err := writeEntry(tx, entry); err != nil {
+						log.Printf("watch %s fixed draft entry: %v", ruleID, err)
+						rollback()
+						return
+					}
+					res.entries = append(res.entries, entry)
+					res.notices = append(res.notices, buildFixedReplyDraftNotice(*cp, ev, entry, cfg))
 				}
+				hitSummary := summaryNote
+				if hitSummary == "" {
+					hitSummary = "固定回复命中（0 大模型消耗）"
+				}
+				if err := updateWatchHitMetadataTx(tx, cp.ID, ev.MsgKey, result.LatencyMs, hitSummary, ev, now); err != nil {
+					log.Printf("watch %s fixed hit metadata: %v", ruleID, err)
+					rollback()
+					return
+				}
+				break
 			}
 			text = formatSemanticWakePrompt(*cp, ev, effectiveMode, summaryNote)
 		} else {
@@ -1647,12 +1728,6 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 				trig.WatchMsgKey = ev.MsgKey
 				trig.WatchReplyMode = effectiveMode
 				trig.WatchNoAIFooter = noAIFooter
-				if _, ok := sp.larkDeliveryLocked(trig); !ok {
-					log.Printf("watch %s: drop semantic wake for %s: lark access revoked", ruleID, ev.MsgKey)
-					rollback()
-					sp.recordWatchSemanticOutcome(cp.ID, ev.MsgKey, watchVerdictSkip, "会话外部处理授权已关闭，已拦截投递", result.LatencyMs, ev, now)
-					return
-				}
 			}
 			sp.stageTriggerThreadLocked(stagedThreads, trig, th)
 			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
@@ -1671,13 +1746,7 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 				return
 			}
 			if v7Rule {
-				srcLabel := clip(oneLine(formatIngressSourceLabel(ev)), 120)
-				preview := strings.TrimSpace(ev.Text)
-				if preview == "" {
-					preview = strings.TrimSpace(ev.Preview)
-				}
-				if _, err := tx.Exec(`UPDATE ext_watch_hits SET verdict = ?, latency_ms = ?, summary = ?, source_label = ?, msg_preview = ?, created_at = ? WHERE rule_id = ? AND msg_key = ?`,
-					watchVerdictHit, result.LatencyMs, clip(oneLine(summaryNote), 200), srcLabel, clip(oneLine(preview), 240), now.UnixMilli(), cp.ID, ev.MsgKey); err != nil {
+				if err := updateWatchHitMetadataTx(tx, cp.ID, ev.MsgKey, result.LatencyMs, summaryNote, ev, now); err != nil {
 					log.Printf("watch %s semantic hit metadata: %v", ruleID, err)
 					rollback()
 					return
@@ -1699,6 +1768,9 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	}
 	wake, notify, _, _ := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
+	if fixedAutoSend != nil && sp.s != nil && sp.s.ext != nil {
+		sp.s.ext.publishFixedWatchReply(fixedAutoSend, cfg.FixedReply)
+	}
 	sp.dispatchIngressPostUnlock(wake, notify, nil, nil)
 }
 
