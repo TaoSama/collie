@@ -16,16 +16,20 @@ import (
 // fakeHerdr is a herdr server with workspaces and agents in memory. The
 // first `hidden` list calls answer empty, like a computer still reconnecting.
 type fakeHerdr struct {
-	mu               sync.Mutex
-	ws               map[string]string // id → label
-	panes            map[string]*fakePane
-	next             int
-	hidden           int
-	paneGetError     *HerdrError
-	agentGetError    *HerdrError
+	mu            sync.Mutex
+	ws            map[string]string // id → label
+	panes         map[string]*fakePane
+	next          int
+	hidden        int
+	paneGetError  *HerdrError
+	agentGetError *HerdrError
+	// onAgentGet runs with f.mu held, so a test can change fakePane state for
+	// the next authoritative read without re-entering the fake lock.
+	onAgentGet       func()
 	processInfoError *HerdrError
 	readError        *HerdrError
 	promptError      *HerdrError
+	promptWorking    int // fail this many first prompts with the transient working state
 	createError      *HerdrError
 	startError       *HerdrError
 	closeError       *HerdrError
@@ -285,6 +289,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p == nil || p.kind == "" {
 			return nil, &HerdrError{Code: "agent_not_found"}
 		}
+		if f.onAgentGet != nil {
+			f.onAgentGet()
+		}
 		return map[string]any{"type": "agent_info", "agent": agentView(str("target"), p)}, nil
 	case "pane.process_info":
 		if f.processInfoError != nil {
@@ -358,6 +365,10 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		p.box += strings.TrimSuffix(strings.TrimPrefix(str("text"), "\x1b[200~"), "\x1b[201~")
 		return map[string]any{}, nil
 	case "agent.prompt":
+		if f.promptWorking > 0 {
+			f.promptWorking--
+			return nil, &HerdrError{Code: "agent_blocked", Message: "agent is working"}
+		}
 		if f.promptError != nil {
 			return nil, f.promptError
 		}

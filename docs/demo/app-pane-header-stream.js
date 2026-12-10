@@ -94,6 +94,7 @@ collieApp.register(function* (shared) {
     if (dcx._html !== dcxHTML) { dcx.innerHTML = dcx._html = dcxHTML; dcx.title = dcx.textContent; }
     dcx.classList.toggle("warn", pct >= CTX_WARN_PCT);
     renderSessionChips(v);
+    (0, shared.syncPaneHandoverEntry)?.();
     if (shared.view === "pane") (0, shared.maybeRefreshHeaderStatus)();
     // The pane may have shown up before the page knew what it is (a fresh
     // terminal): once it does, switch to the view that fits.

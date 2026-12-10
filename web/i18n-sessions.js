@@ -146,6 +146,18 @@
     "menu.restarting": ["Collie 正在重启", "Restarting Collie"],
     "menu.resumedDelivery": ["已恢复投递", "Delivery resumed"],
 
+    // Generic session handover switch (herdr panes, external, history)
+    "handover.note": ["当前会话先整理首轮目标与近期上下文，再按所选选项开启新会话。旧对话仍可翻看。", "The current session organizes the first-round goal and recent context, then starts a new session with these options. Past chats remain readable."],
+    "handover.machineHint": ["在所选电脑上沿用当前工作目录。", "Keep the current working directory on the selected computer."],
+    "handover.noteLabel": ["补充说明", "Additional notes"],
+    "handover.notePlaceholder": ["例如：优先保留现有实现，先补失败用例", "e.g. Keep the current implementation and add tests for the failures first"],
+    "handover.confirmTitle": ["中断当前轮次并切换？", "Interrupt the current turn and switch?"],
+    "handover.confirmText": ["原会话正在运行。切换会中断当前这轮，随后关闭原会话并启动新 Agent。旧对话仍可翻看。", "The original session is still running. Switching interrupts this turn, then closes the original session and starts a new Agent. The old conversation stays readable."],
+    "handover.confirmOk": ["中断并切换", "Interrupt & switch"],
+    "handover.done": ["已交接，正在新 Agent 中继续", "Handed over — continuing in the new Agent"],
+    "handover.sourceMissing": ["找不到这个会话，请刷新列表后重试", "This session is no longer available — refresh the list and try again"],
+    "handover.navigateFailed": ["交接已提交，但打开新会话失败，请从列表进入", "Handover submitted, but opening the new session failed — open it from the list"],
+
     // Machines picker
     "mach.appleSilicon": ["Apple 芯片", "Apple Silicon"],
     "mach.offline": ["离线", "Offline"],

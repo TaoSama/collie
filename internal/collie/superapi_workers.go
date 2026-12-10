@@ -153,15 +153,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	// Most failures (the computer's herdr down, a bad directory) show in the
 	// first seconds: say them now, so nobody hears "started" first.
-	status := "starting"
-	var startErr error
-	select {
-	case startErr = <-started:
-		if startErr == nil {
-			status = "started"
-		}
-	case <-time.After(8 * time.Second):
-	}
+	status, startErr := s.sup.waitWorkerStart(wk, started, workerStartResultWait)
 	s.sup.mu.Lock()
 	snap := cloneWorker(wk)
 	s.sup.mu.Unlock()

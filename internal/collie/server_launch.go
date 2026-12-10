@@ -41,22 +41,27 @@ const maxNameLen = 32
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 const nodeLaunchAgentPath = "/api/agents/launch"
+const launchPromptRetryWindow = 45 * time.Second
+
+// agentLaunchRequest is the body of POST /api/agents and the internal
+// handover launch path.
+type agentLaunchRequest struct {
+	Kind       string   `json:"kind"`
+	Name       string   `json:"name"`
+	Cwd        string   `json:"cwd"`
+	Prompt     string   `json:"prompt"`
+	Label      string   `json:"label"`
+	Args       []string `json:"args"`
+	Model      string   `json:"model"`  // "" = the agent's own default
+	Effort     string   `json:"effort"` // likewise
+	RequireCwd bool     `json:"require_cwd"`
+	Alias      string   `json:"alias"` // a launcher alias in this computer's shell to start through
+}
 
 // launchAgent opens a fresh herdr workspace in cwd and starts an agent in its
 // shell pane, optionally handing it a first task.
 func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Kind       string   `json:"kind"`
-		Name       string   `json:"name"`
-		Cwd        string   `json:"cwd"`
-		Prompt     string   `json:"prompt"`
-		Label      string   `json:"label"`
-		Args       []string `json:"args"`
-		Model      string   `json:"model"`  // "" = the agent's own default
-		Effort     string   `json:"effort"` // likewise
-		RequireCwd bool     `json:"require_cwd"`
-		Alias      string   `json:"alias"` // a launcher alias in this computer's shell to start through
-	}
+	var body agentLaunchRequest
 	if !decode(w, r, &body) {
 		return
 	}
@@ -64,35 +69,52 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "invalid model or effort"})
 		return
 	}
-	kind, ok := kinds[body.Kind]
-	if body.Kind != "shell" && !ok {
-		writeJSON(w, 400, map[string]any{"error": "unsupported agent kind"})
-		return
-	}
-	var cwd, fallback string
-	if checkedLaunchDir(body.RequireCwd || r.URL.Path == nodeLaunchAgentPath, body.Cwd) {
-		dir, err := launchDir(s.home, body.Cwd)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	if body.Kind != "shell" {
+		if _, ok := kinds[body.Kind]; !ok {
+			writeJSON(w, 400, map[string]any{"error": "unsupported agent kind"})
 			return
 		}
-		cwd = dir
-	} else {
-		dir, err := resolveDir(s.home, body.Cwd)
-		cwd, fallback = orHome(s.home, dir, err)
+	}
+	cwd, fallback, err := s.resolveLaunchCwd(body, body.RequireCwd || r.URL.Path == nodeLaunchAgentPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
 	if body.Kind == "shell" {
 		s.openShell(w, r, cwd, body.Label, fallback)
 		return
 	}
+	status, payload := s.runAgentLaunch(r.Context(), body, cwd, fallback)
+	writeJSON(w, status, payload)
+}
+
+// resolveLaunchCwd applies the checked vs permissive directory resolution of
+// /api/agents. A checked launch rejects missing directories; the permissive
+// path falls back to home and records why.
+func (s *Server) resolveLaunchCwd(body agentLaunchRequest, checked bool) (cwd, fallback string, err error) {
+	if checkedLaunchDir(checked, body.Cwd) {
+		dir, err := launchDir(s.home, body.Cwd)
+		if err != nil {
+			return "", "", err
+		}
+		return dir, "", nil
+	}
+	dir, err := resolveDir(s.home, body.Cwd)
+	cwd, fallback = orHome(s.home, dir, err)
+	return cwd, fallback, nil
+}
+
+// runAgentLaunch starts a non-shell agent in an already resolved cwd and
+// returns the HTTP status and JSON payload the handler would write.
+func (s *Server) runAgentLaunch(ctx context.Context, body agentLaunchRequest, cwd, fallback string) (int, map[string]any) {
+	kind, _ := kinds[body.Kind]
 	if body.Name == "" {
-		body.Name = s.freeName(r.Context(), body.Kind)
+		body.Name = s.freeName(ctx, body.Kind)
 	}
 	if !nameRe.MatchString(body.Name) || (body.Name == routerName && !s.node) {
-		writeJSON(w, 400, map[string]any{"error": "name must be lowercase letters, digits, - or _ (max 32), starting with a letter; 'collie' is reserved"})
-		return
+		return 400, map[string]any{"error": "name must be lowercase letters, digits, - or _ (max 32), starting with a letter; 'collie' is reserved"}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	label := body.Label
 	if label == "" {
@@ -102,8 +124,7 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 	if body.Alias != "" {
 		a, err := s.aliasOn(ctx, "", body.Alias, kind)
 		if err != nil {
-			writeJSON(w, 400, map[string]any{"error": err.Error()})
-			return
+			return 400, map[string]any{"error": err.Error()}
 		}
 		alias = a // it runs its own model: aliasArgs drops --model
 	}
@@ -117,29 +138,37 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var he *HerdrError
 		if errors.As(err, &he) && he.Code == "agent_not_ready" {
-			writeJSON(w, 202, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID, "warning": "agent 启动时停在了一个对话框上，请在页面里处理"}, cwd, fallback))
-			return
+			return 202, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID, "warning": "agent 启动时停在了一个对话框上，请在页面里处理"}, cwd, fallback)
 		}
-		writeJSON(w, 502, map[string]any{"error": err.Error(), "pane_id": paneID, "workspace_id": wsID})
-		return
+		return 502, map[string]any{"error": err.Error(), "pane_id": paneID, "workspace_id": wsID}
 	}
 	if p := strings.TrimSpace(body.Prompt); p != "" {
 		// A fresh agent takes a few seconds before it takes input.
 		var err error
-		for wait := time.Now().Add(20 * time.Second); ; {
+		for wait := time.Now().Add(launchPromptRetryWindow); ; {
 			err = s.herdr.Prompt(ctx, paneID, p)
-			var he *HerdrError
-			if err == nil || !errors.As(err, &he) || (he.Code != "agent_not_ready" && he.Code != "agent_not_found") || time.Now().After(wait) || ctx.Err() != nil {
+			if err == nil || !retryableLaunchPrompt(err) || time.Now().After(wait) || ctx.Err() != nil {
 				break
 			}
 			time.Sleep(1500 * time.Millisecond)
 		}
 		if err != nil {
-			writeJSON(w, 202, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID, "warning": "已启动，但第一个任务发送失败：" + err.Error()}, cwd, fallback))
-			return
+			return 202, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID, "warning": "已启动，但第一个任务发送失败：" + err.Error()}, cwd, fallback)
 		}
 	}
-	writeJSON(w, 200, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID}, cwd, fallback))
+	return 200, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID}, cwd, fallback)
+}
+
+// retryableLaunchPrompt covers startup states where the same first prompt can
+// be submitted safely. A genuinely blocked agent may be showing a question or
+// permission dialog, so only herdr's transient working state is retried.
+func retryableLaunchPrompt(err error) bool {
+	var he *HerdrError
+	if !errors.As(err, &he) {
+		return false
+	}
+	return he.Code == "agent_not_ready" || he.Code == "agent_not_found" ||
+		(he.Code == "agent_blocked" && he.Message == "agent is working")
 }
 
 // openShell opens a plain terminal: a herdr workspace in cwd, no agent.

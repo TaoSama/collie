@@ -456,11 +456,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 
 	// started answers whoever is still waiting on the spawn (superSpawn waits
 	// a few seconds): a failure it hears it can say at once, as the spawn's
-	// own error, instead of as an event after it already said "started".
-	started := make(chan error)
-	if spec.Conv != "" {
-		started = make(chan error, 1)
-	}
+	// own error, instead of as an event after it already said "started". It is
+	// buffered so the single terminal signal is never dropped when the waiter
+	// has not reached its receive yet.
+	started := make(chan error, 1)
 	tell := func(err error) bool {
 		select {
 		case started <- err:
@@ -523,7 +522,13 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
 		}
 		if err == nil {
-			pane, ws, err = sp.s.startAgentAs(ctx, m.ID, kinds[kind], name, dir, name, alias, args)
+			var env map[string]string
+			if m.Local {
+				// A custom COLLIE_HOME must reach the worker's report CLI; otherwise
+				// an isolated hub's worker reports to the user's default hub.
+				env = map[string]string{"COLLIE_HOME": sp.dir}
+			}
+			pane, ws, err = sp.s.startAgentWithEnv(ctx, m.ID, kinds[kind], name, dir, name, alias, args, env)
 		}
 		if pane == "" {
 			pane = createdPane
