@@ -16,6 +16,7 @@ collieApp.register(function* (shared) {
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
+    const canDelegate = (opts) => opts.length >= 2 && !opts.some((o) => DELEGATE_OPT_DUP_RE.test(normalizeOpt(o)));
     const clipDraft = (s, max = 16) => {
       const clean = String(s || "").replace(/\s+/g, " ").trim();
       return clean.length > max ? clean.slice(0, max) + "…" : clean;
@@ -38,15 +39,25 @@ collieApp.register(function* (shared) {
     const SETTLED_CHECK_PLAIN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
     const SETTLED_PENCIL_SVG = '<svg class="settled-pill-ico" viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 0.5)"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></g></svg>';
     const SETTLED_CHEV_SVG = '<svg class="settled-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+    const DISMISS_SVG = '<svg class="settled-pill-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
     const trayOpen = settledState?.trayOpen;
     const dismissedAtMap = settledState?.dismissedAt;
     const justSettledMap = settledState?.justSettled;
     const fmtTime = (at) => (at && typeof shared.hhmm === "function" ? (0, shared.hhmm)(at) : "");
+    const replyDismissRecord = (id) => {
+      const record = dismissedAtMap?.get(id);
+      return record?.kind === "reply" ? record : null;
+    };
+    const dismissButtonHTML = (id) => {
+      const label = globalThis.CollieI18n?.t("chat.clearHintOpt") ?? "忽略提醒（不代做选择）";
+      const aria = globalThis.CollieI18n?.t("chat.replyDismissAria") ?? "忽略这条回复提醒，不代做选择";
+      return `<button type="button" class="reply-dismiss" data-reply-dismiss="${(0, shared.esc)(id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(aria)}">${DISMISS_SVG}</button>`;
+    };
     const pendById = new Map((0, shared.activePending)().map((p) => [p.id, p]));
     const entryPending = (idx, id, options) => {
       if (!id) return false;
       if (shared.sup.hasPending) return pendById.has(id);
-      if (shared.dismissedLocal.has(id)) return false;
+      if (shared.dismissedLocal.has(id) || replyDismissRecord(id)) return false;
       return !allEntries.slice(idx + 1).some((next) => next.receipt?.state !== "failed" && shared.answersPending(next, id, options));
     };
     const findSettledReply = (idx, id, options) => {
@@ -54,15 +65,15 @@ collieApp.register(function* (shared) {
       const start = idx >= 0 ? idx + 1 : 0;
       return allEntries.slice(start).find((next) => next.receipt?.state !== "failed" && shared.answersPending(next, id, options)) || null;
     };
-    const renderSettledOpt = (e, opts, ans, scope) => {
-      const fullText = settledHumanText(ans.text);
+    const renderSettledOpt = (e, opts, ans, scope, dismissed = false) => {
+      const fullText = dismissed ? (globalThis.CollieI18n?.t("chat.dismissed") ?? "已忽略") : settledHumanText(ans.text);
       if (!fullText) return "";
-      const rawTrim = String(ans.text || "").trim();
-      const pickedOpt = opts.find((o) => o.trim() === rawTrim || settledHumanText(o) === fullText) || "";
-      const isCustom = !pickedOpt;
+      const rawTrim = dismissed ? "" : String(ans.text || "").trim();
+      const pickedOpt = dismissed ? "" : opts.find((o) => o.trim() === rawTrim || settledHumanText(o) === fullText) || "";
+      const isCustom = !dismissed && !pickedOpt;
       const displayFull = pickedOpt || fullText;
       const clipped = clipSettled(displayFull, 60);
-      const titleAttr = isCustom || clipped !== displayFull ? ` title="${(0, shared.esc)(displayFull)}"` : "";
+      const titleAttr = !dismissed && (isCustom || clipped !== displayFull) ? ` title="${(0, shared.esc)(displayFull)}"` : "";
       const isOpen = !!trayOpen?.has(`${scope}:${e.id}`);
       const pulseCls = justSettledMap?.has(e.id) ? " just-settled" : "";
       const timeText = fmtTime(ans.at);
@@ -70,16 +81,21 @@ collieApp.register(function* (shared) {
       const hideOptsLabel = globalThis.CollieI18n?.t("chat.settledHideOpts") ?? "收起备选";
       const trayAria = globalThis.CollieI18n?.t("chat.settledTrayAria") ?? "原全部备选项（只读）";
       const customNote = globalThis.CollieI18n?.t("chat.settledCustomNote") ?? "未点预设按钮，已按上方自由回复处理";
-      const trayChipsHTML = opts.map((o) => {
-        const picked = !isCustom && o === pickedOpt;
+      const trayOpts = dismissed ? [...opts, globalThis.CollieI18n?.t("chat.writeOwn") ?? "自己写",
+        ...(canDelegate(opts) ? [DELEGATE_LABEL] : [])] : opts;
+      const trayChipsHTML = trayOpts.map((o) => {
+        const picked = !dismissed && !isCustom && o === pickedOpt;
         return `<span class="ro-opt${picked ? " is-picked" : ""}">${picked ? SETTLED_CHECK_PLAIN_SVG : ""}${(0, shared.esc)(o)}</span>`;
       }).join("");
       const timeHTML = timeText
         ? `<span class="settled-time">${(0, shared.esc)(timeText)}</span><span class="settled-dot" aria-hidden="true">·</span>`
         : "";
-      return `<div class="settled-block${isOpen ? " is-open" : ""}" data-settled-record="${(0, shared.esc)(e.id)}" data-settled-kind="${isCustom ? "custom" : "opt"}">`
+      const kind = dismissed ? "dismissed" : isCustom ? "custom" : "opt";
+      const pillClass = dismissed ? "is-dismissed" : isCustom ? "is-custom" : "is-opt";
+      const pillIcon = dismissed ? DISMISS_SVG : isCustom ? SETTLED_PENCIL_SVG : SETTLED_CHECK_SVG;
+      return `<div class="settled-block${isOpen ? " is-open" : ""}"${dismissed ? ' tabindex="-1"' : ""} data-settled-record="${(0, shared.esc)(e.id)}" data-settled-kind="${kind}">`
         + `<div class="settled-line">`
-        + `<span class="settled-pill ${isCustom ? "is-custom" : "is-opt"}${pulseCls}"${titleAttr}>${isCustom ? SETTLED_PENCIL_SVG : SETTLED_CHECK_SVG}<span class="settled-pill-txt">${(0, shared.esc)(clipped)}</span></span>`
+        + `<span class="settled-pill ${pillClass}${pulseCls}"${titleAttr}>${pillIcon}<span class="settled-pill-txt">${(0, shared.esc)(clipped)}</span></span>`
         + `<span class="settled-meta">${timeHTML}<button type="button" class="settled-opts-toggle" data-settled-toggle="${(0, shared.esc)(e.id)}" aria-expanded="${isOpen}"><span>${(0, shared.esc)(isOpen ? hideOptsLabel : showOptsLabel)}</span>${SETTLED_CHEV_SVG}</button></span>`
         + `</div>`
         + `<div class="settled-tray-wrap" aria-hidden="${!isOpen}"><div class="settled-tray-inner"><div class="settled-tray" aria-label="${(0, shared.esc)(trayAria)}"><div class="settled-tray-chips">${trayChipsHTML}</div>${isCustom ? `<div class="settled-tray-note">${(0, shared.esc)(customNote)}</div>` : ""}</div></div></div>`
@@ -97,11 +113,17 @@ collieApp.register(function* (shared) {
           + (timeText ? `<span class="settled-meta"><span class="settled-time">${(0, shared.esc)(timeText)}</span></span>` : "")
           + `</div></div>`;
       }
-      const ackLabel = globalThis.CollieI18n?.t("chat.ack") ?? "已看";
-      const timeText = fmtTime(ans?.at || dismissedAtMap?.get(e.id));
-      return `<div class="settled-block" data-settled-record="${(0, shared.esc)(e.id)}" data-settled-kind="check">`
-        + `<div class="settled-line is-check">`
-        + `<span class="settled-pill is-check${pulseCls}">${SETTLED_CHECK_SVG}<span class="settled-pill-txt">${(0, shared.esc)(ackLabel)}</span></span>`
+      const dismissedRecord = dismissedAtMap?.get(e.id);
+      const dismissedReplyAt = replyDismissRecord(e.id)?.at || "";
+      const isDismissed = !!dismissedReplyAt;
+      const dismissedAckAt = typeof dismissedRecord === "string" ? dismissedRecord : "";
+      const ackLabel = isDismissed
+        ? (globalThis.CollieI18n?.t("chat.dismissed") ?? "已忽略")
+        : (globalThis.CollieI18n?.t("chat.ack") ?? "已看");
+      const timeText = fmtTime(ans?.at || dismissedReplyAt || dismissedAckAt);
+      return `<div class="settled-block"${isDismissed ? ' tabindex="-1"' : ""} data-settled-record="${(0, shared.esc)(e.id)}" data-settled-kind="${isDismissed ? "dismissed" : "check"}">`
+        + `<div class="settled-line${isDismissed ? "" : " is-check"}">`
+        + `<span class="settled-pill ${isDismissed ? "is-dismissed" : "is-check"}${pulseCls}">${isDismissed ? DISMISS_SVG : SETTLED_CHECK_SVG}<span class="settled-pill-txt">${(0, shared.esc)(ackLabel)}</span></span>`
         + (timeText ? `<span class="settled-meta"><span class="settled-time">${(0, shared.esc)(timeText)}</span></span>` : "")
         + `</div></div>`;
     };
@@ -110,7 +132,9 @@ collieApp.register(function* (shared) {
       if (opts.length) {
         if (!entryPending(idx, e.id, opts)) {
           const ans = findSettledReply(idx, e.id, opts);
-          return ans ? renderSettledOpt(e, opts, ans, scope) : "";
+          if (ans) return renderSettledOpt(e, opts, ans, scope);
+          const dismissedAt = replyDismissRecord(e.id)?.at || "";
+          return dismissedAt ? renderSettledOpt(e, opts, { at: dismissedAt }, scope, true) : "";
         }
         const requireChoice = e.tone === "leader-decision" || !!pendById.get(e.id)?.require_choice;
         const open = !requireChoice && optWrite?.entry === e.id && optWrite?.scope === scope;
@@ -120,14 +144,15 @@ collieApp.register(function* (shared) {
           ? `<span class="draft-dot" aria-hidden="true"></span><span>${writeOwn}</span><span class="draft-preview">· ${(0, shared.esc)(clipDraft(savedDraft))}</span>`
           : `<span>${writeOwn}</span>`;
         const writeBtn = requireChoice ? "" : `<button type="button" class="reply-opt-write${savedDraft ? " has-draft" : ""}" data-opt-write="${(0, shared.esc)(e.id)}" aria-expanded="${open}">${PEN_SVG}${writeBody}</button>`;
-        const delegateBtn = requireChoice || opts.length < 2 || opts.some((o) => DELEGATE_OPT_DUP_RE.test(normalizeOpt(o))) ? ""
+        const delegateBtn = requireChoice || !canDelegate(opts) ? ""
           : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1">${PAW_SVG}<span>${(0, shared.esc)(DELEGATE_LABEL)}</span></button>`;
+        const dismissBtn = requireChoice ? "" : dismissButtonHTML(e.id);
         return `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}</div>`;
+          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}${dismissBtn}</div>`;
       }
       if (e.check && e.id) {
         if (entryPending(idx, e.id, opts)) {
-          return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.ack") ?? "已看")}</button></div>`;
+          return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.ack") ?? "已看")}</button>${dismissButtonHTML(e.id)}</div>`;
         }
         return renderSettledCheck(e, findSettledReply(idx, e.id, opts));
       }

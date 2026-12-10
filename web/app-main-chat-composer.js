@@ -169,6 +169,8 @@ collieApp.register(function* (shared) {
       }
       return;
     }
+    const dismiss = ev.target.closest(".reply-dismiss[data-reply-dismiss]");
+    if (dismiss) { ev.preventDefault(); await (0, shared.dismissReplyReminder)(dismiss.dataset.replyDismiss, scope); return; }
     const ack = ev.target.closest(".reply-ack[data-ack]");
     if (ack) { ev.preventDefault(); (0, shared.dismissPending)(ack.dataset.ack); return; }
     const writeBtn = ev.target.closest("[data-opt-write]");
