@@ -4,12 +4,9 @@ collieApp.register(function* (shared) {
     get holdChatQuoteRender() { return holdRender; },
     get chatSelectionActive() { return chatSelectionActive; },
     get chatTextAt() { return chatTextAt; },
+    get selectionWithin() { return selectionWithin; },
   };
 
-  const thread = document.querySelector("#super-thread");
-  const scroller = thread.parentElement;
-  const form = document.querySelector("#super-composer");
-  const cbox = form.querySelector(".cbox");
   const app = document.querySelector("#app");
   const excluded = "button, summary, input, textarea, select, .reply-write, .settled-block, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
   const selectionGap = 108;
@@ -26,6 +23,7 @@ collieApp.register(function* (shared) {
   globalThis.CollieI18n?.onChange?.(syncQuoteBarText);
   document.body.append(bar);
   let pending = null;
+  let lastSurface = null;
   let timer;
   let touch;
   let press;
@@ -34,28 +32,64 @@ collieApp.register(function* (shared) {
   let skippedRender;
   const element = (node) => node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
 
+  // One bar for every readable conversation surface. The main chat keeps its
+  // own selectable wrapper and chip composer; external and managed sessions
+  // quote at the message boundary and reuse their reply composer.
+  const SURFACES = [
+    { kind: "super", threadSel: "#super-thread", formSel: "#super-composer", selectable: ".chat-quote-body" },
+    { kind: "ext", threadSel: "#x-thread", formSel: "#x-composer", selectable: ".msg" },
+    { kind: "pane", threadSel: "#thread", formSel: "#composer", selectable: ".msg" },
+  ];
+  // Visibility rule lives here once; the pane thread scrolls itself while the
+  // other two scroll their .viewer.chatbg, so resolve the scroller per surface.
+  function* visibleSurfaces() {
+    for (const item of SURFACES) {
+      const thread = document.querySelector(item.threadSel);
+      if (thread && !thread.closest("[hidden]")) {
+        yield { ...item, thread, form: document.querySelector(item.formSel), scroller: shared.scroller(thread) };
+      }
+    }
+  }
+  const activeSurface = () => visibleSurfaces().next().value ?? null;
+  const surfaceOf = (node) => {
+    for (const surface of visibleSurfaces()) if (surface.thread.contains(node)) return surface;
+    return null;
+  };
+
+  // Whether a non-collapsed selection currently lives inside el. drawThread
+  // uses the same predicate so the redraw-suspension rule stays in one place.
+  function selectionWithin(el) {
+    const selection = getSelection();
+    return !!el && !!selection && !selection.isCollapsed && el.contains(selection.anchorNode);
+  }
+
   function selectionRange() {
     const selection = getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return null;
+    const surface = activeSurface();
+    if (!surface) return null;
     const range = selection.getRangeAt(0);
-    const body = element(range.startContainer)?.closest(".chat-quote-body");
-    return body && thread.contains(body) && body.contains(range.endContainer) ? { selection, range, body } : null;
+    const body = element(range.startContainer)?.closest(surface.selectable);
+    return body && surface.thread.contains(body) && body.contains(range.endContainer)
+      ? { selection, range, body, surface } : null;
   }
 
+  // Main-chat semantics stay exact: other modules ask about #super-thread only.
   function chatSelectionActive() {
-    const selection = getSelection();
-    return selection && !selection.isCollapsed && thread.contains(selection.anchorNode);
+    return selectionWithin(document.querySelector("#super-thread"));
   }
 
-  // Hit the actual line boxes, not the message or paragraph box: the gutter,
-  // bubble padding and line ends still use the existing whole-message hold.
+  // Hit the actual text line boxes, not the message or paragraph box: the
+  // gutter, bubble padding and line ends still use the whole-message hold.
+  // The main chat wraps text in .chat-quote-body; other surfaces' .msg is the
+  // selectable container itself, so fall back to it there.
   function chatTextAt(message, x, y) {
-    const body = message.querySelector(".chat-quote-body");
+    const body = message.querySelector(".chat-quote-body") || message;
     const caret = document.caretPositionFromPoint
       ? document.caretPositionFromPoint(x, y)
       : document.caretRangeFromPoint?.(x, y);
     const node = caret?.offsetNode ?? caret?.startContainer;
-    if (!body || !node || !body.contains(node)) return false;
+    if (!node || !body.contains(node)) return false;
     const offset = caret.offset ?? caret.startOffset;
     const nodes = node.nodeType === Node.TEXT_NODE ? [node] : [node.childNodes[offset - 1], node.childNodes[offset]];
     const range = new Range();
@@ -69,11 +103,18 @@ collieApp.register(function* (shared) {
   }
 
   function activeView() {
-    return !thread.closest("[hidden]") && !(shared.narrow() && app.classList.contains("has-file"));
+    const surface = activeSurface();
+    if (!surface) return false;
+    return !(surface.kind === "super" && shared.narrow() && app.classList.contains("has-file"));
   }
 
+  // Render suspension only ever guarded the main chat's renderSuper; keep that
+  // scope exact. Other surfaces protect their DOM via the drawThread gate.
   function holdingSelection() {
-    return activeView() && (touch != null || press || chatSelectionActive());
+    const surface = activeSurface();
+    if (!surface || surface.kind !== "super") return false;
+    if (shared.narrow() && app.classList.contains("has-file")) return false;
+    return touch != null || press || chatSelectionActive();
   }
 
   function holdRender(opts) {
@@ -109,21 +150,43 @@ collieApp.register(function* (shared) {
   function abandonSelection() {
     resetGesture();
     dismissClick = false;
-    if (chatSelectionActive()) getSelection().removeAllRanges();
+    // A hidden view keeps its DOM selection until it is removed explicitly;
+    // check every surface, not just the one currently visible.
+    const selection = getSelection();
+    if (selection && !selection.isCollapsed && selection.anchorNode) {
+      const anchor = selection.anchorNode;
+      if (SURFACES.some((item) => document.querySelector(item.threadSel)?.contains(anchor))) {
+        selection.removeAllRanges();
+      }
+    }
     clear();
     flushRender();
   }
 
   function showMode(mode) {
     bar.hidden = !mode;
+    // clear() nulls pending first; lastSurface keeps the reset reachable so the
+    // dock/above/clearance classes never linger after a selection ends.
+    const surface = pending?.surface || lastSurface;
+    if (!surface) return;
+    const { form, thread } = surface;
     form.classList.toggle("chat-quote-dock", mode === "dock");
     form.classList.toggle("chat-quote-above", mode === "above");
     thread.classList.toggle("chat-quote-clearance", mode === "dock");
   }
 
+  function flushDeferredThreadDraw(thread) {
+    if (thread?._deferredThreadDraw) {
+      thread._deferredThreadDraw = false;
+      thread._redraw?.();
+    }
+  }
+
   function clear() {
+    const thread = pending?.surface.thread;
     pending = null;
     showMode("");
+    flushDeferredThreadDraw(thread);
     requestAnimationFrame(flushRender);
   }
 
@@ -133,6 +196,8 @@ collieApp.register(function* (shared) {
       clear();
       return;
     }
+    const surface = pending.surface;
+    const scroller = surface.scroller;
     const r = pending.range.getBoundingClientRect();
     const clip = scroller.getBoundingClientRect();
     const viewport = window.visualViewport;
@@ -148,22 +213,26 @@ collieApp.register(function* (shared) {
     if (shared.narrow()) {
       // Keep the native handles and menu clear around a bottom-edge selection.
       // The other side of the reading area is the fallback when it has room.
-      const dock = cbox.getBoundingClientRect();
+      const cbox = surface.form.querySelector(".cbox");
+      const cboxRect = cbox.getBoundingClientRect();
+      // Read-only and history sessions keep the composer hidden: its box has
+      // zero geometry, so dock/above would collapse the bar to the top-left.
+      const formHidden = cboxRect.width === 0 && cboxRect.height === 0;
       if (!pending.mobileMode) {
-        const draftSpace = form.classList.contains("chat-quote-above")
-          ? parseFloat(getComputedStyle(form, "::before").height) : 0;
+        const draftSpace = surface.form.classList.contains("chat-quote-above")
+          ? parseFloat(getComputedStyle(surface.form, "::before").height) : 0;
         const low = r.bottom > visibleBottom + draftSpace - selectionGap && r.top - visibleTop >= selectionGap;
-        pending.mobileMode = low ? "top" : dock.height > 140 ? "above" : "dock";
+        pending.mobileMode = (low || formHidden) ? "top" : cboxRect.height > 140 ? "above" : "dock";
       }
       const mode = pending.mobileMode;
       showMode(mode);
-      bar.style.left = (mode === "top" ? clip.left + gap : dock.left) + "px";
-      bar.style.width = (mode === "top" ? clip.width - 2 * gap : dock.width) + "px";
+      bar.style.left = (mode === "top" ? clip.left + gap : cboxRect.left) + "px";
+      bar.style.width = (mode === "top" ? clip.width - 2 * gap : cboxRect.width) + "px";
       if (mode === "top") bar.style.top = visibleTop + gap + "px";
-      else if (mode === "above") bar.style.top = scroller.getBoundingClientRect().bottom + "px";
+      else if (mode === "above") bar.style.top = clip.bottom + "px";
       else {
-        bar.style.top = dock.top + "px";
-        bar.style.height = dock.height + "px";
+        bar.style.top = cboxRect.top + "px";
+        bar.style.height = cboxRect.height + "px";
       }
       return;
     }
@@ -181,26 +250,52 @@ collieApp.register(function* (shared) {
     if (press) return;
     const picked = selectionRange();
     if (!picked || !activeView()) return clear();
-    const { selection, range, body } = picked;
+    const { selection, range, body, surface } = picked;
     const text = selection.toString();
     if (!text.trim() || [...body.querySelectorAll(excluded)].some((node) => range.intersectsNode(node))) return clear();
-    const entry = shared.chatEntries().find((item) => item.id === body.closest(".msg")?.dataset.id);
-    if (!entry) return clear();
-    pending = {
-      body, range: range.cloneRange(),
-      quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie", at: entry.at, text, note: "" },
-    };
+    if (surface.kind === "super") {
+      const entry = shared.chatEntries().find((item) => item.id === body.closest(".msg")?.dataset.id);
+      if (!entry) return clear();
+      pending = {
+        surface, body, range: range.cloneRange(), mobileMode: "",
+        quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie", at: entry.at, text, note: "" },
+      };
+    } else {
+      pending = { surface, body, range: range.cloneRange(), mobileMode: "", quote: { text } };
+    }
+    lastSurface = surface;
     if (reposition) position();
   }
 
-  async function apply(button, quote) {
-    getSelection().removeAllRanges();
-    clear();
+  // External and managed surfaces carry only the message element; super is null.
+  function pressMsgEl() {
+    return pending && pending.surface.kind !== "super" ? pending.body.closest(".msg") : null;
+  }
+
+  async function apply(button, quote, msgEl) {
     if (button.hasAttribute("data-copy-fragment")) {
+      getSelection().removeAllRanges();
+      clear();
       const ok = await shared.copyText(quote.text);
       shared.toast(ok ? (globalThis.CollieI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.CollieI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
       return;
     }
+    if (msgEl) {
+      // Capture the reply closure before clear() flushes a deferred transcript
+      // redraw (which detaches the message), but only run it after clear() drops
+      // the mobile dock class so the composer is visible when it focuses input.
+      const info = shared.threadQuoteInfo?.(msgEl, quote.text) || null;
+      getSelection().removeAllRanges();
+      clear();
+      // Read-only external and history sessions cannot receive input: carry the
+      // selection into the Collie main composer instead.
+      if (info) info.apply();
+      else shared.quoteSelectionToCollie?.(quote.text);
+      return;
+    }
+    getSelection().removeAllRanges();
+    clear();
+    const form = document.querySelector("#super-composer");
     const optDraft = form._optDraft?.();
     if (optDraft) {
       if (form.closest("[hidden]")) return;
@@ -221,9 +316,19 @@ collieApp.register(function* (shared) {
     if (!shared.narrow()) form.querySelector(`[data-id="${quote.id}"]`)?.focus({ preventScroll: true });
   }
 
+  function snapshotPress(event, button) {
+    return { id: event.pointerId, button, quote: pending.quote, msgEl: pressMsgEl() };
+  }
+
   document.addEventListener("selectionchange", () => {
     clearTimeout(timer);
     timer = setTimeout(read, 90);
+    const selection = getSelection();
+    if (!selection || selection.isCollapsed) {
+      for (const item of SURFACES) {
+        flushDeferredThreadDraw(document.querySelector(item.threadSel));
+      }
+    }
     if (!chatSelectionActive()) requestAnimationFrame(flushRender);
   });
   document.addEventListener("pointerdown", (event) => {
@@ -236,16 +341,17 @@ collieApp.register(function* (shared) {
       // button in place for the full press, including a long hold.
       if (selectionRange()) read(false);
       if (pending && !bar.hidden) {
-        press = { id: event.pointerId, button, quote: pending.quote };
+        press = snapshotPress(event, button);
         gestureTimer = setTimeout(expireGesture, pointerTimeout);
         event.preventDefault();
         return;
       }
     }
-    if (thread.contains(event.target)) {
+    const surface = surfaceOf(event.target);
+    if (surface) {
       if (!event.target.closest(excluded)) {
         const selection = getSelection();
-        dismissClick = !!(selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(thread));
+        dismissClick = !!(selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(surface.thread));
       }
       if (event.pointerType === "touch") {
         touch = event.pointerId;
@@ -256,11 +362,11 @@ collieApp.register(function* (shared) {
   }, true);
   document.addEventListener("pointerup", (event) => {
     if (press?.id === event.pointerId) {
-      const { button, quote } = press;
+      const { button, quote, msgEl } = press;
       resetGesture();
       if (button.contains(document.elementFromPoint(event.clientX, event.clientY))) {
         event.preventDefault();
-        void apply(button, quote);
+        void apply(button, quote, msgEl);
       } else expireGesture();
     }
     if (touch === event.pointerId) {
@@ -277,8 +383,10 @@ collieApp.register(function* (shared) {
   }, true);
   // Capture above the document listeners for links and show-time.
   window.addEventListener("click", (event) => {
-    if (!thread.contains(event.target) || event.target.closest(excluded)) return;
-    if (!dismissClick && !(selectionRange() && event.target.closest(".chat-quote-body a"))) return;
+    const surface = surfaceOf(event.target);
+    if (!surface || event.target.closest(excluded)) return;
+    const picked = selectionRange();
+    if (!dismissClick && !(picked && event.target.closest(`${picked.surface.selectable} a`))) return;
     dismissClick = false;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -288,24 +396,32 @@ collieApp.register(function* (shared) {
     // Native pointer activation is handled once on release. Keyboard and
     // assistive activation still use the button's synthesized click.
     const button = event.target.closest("button");
-    if (event.detail === 0 && !event.pointerType && button && pending) void apply(button, pending.quote);
+    if (event.detail === 0 && !event.pointerType && button && pending) {
+      void apply(button, pending.quote, pressMsgEl());
+    }
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !pending) return;
     getSelection().removeAllRanges();
     clear();
   });
-  scroller.addEventListener("scroll", position, { passive: true });
+  for (const item of SURFACES) {
+    const thread = document.querySelector(item.threadSel);
+    if (!thread) continue;
+    shared.scroller(thread).addEventListener("scroll", position, { passive: true });
+    new MutationObserver(position).observe(thread, { childList: true });
+    const cbox = document.querySelector(item.formSel)?.querySelector(".cbox");
+    if (cbox) new ResizeObserver(position).observe(cbox);
+  }
   window.visualViewport?.addEventListener("resize", () => requestAnimationFrame(position));
   window.visualViewport?.addEventListener("scroll", position);
-  new ResizeObserver(position).observe(cbox);
+  new MutationObserver(position).observe(app, { attributeFilter: ["class"] });
+
   addEventListener("blur", abandonSelection);
   addEventListener("hashchange", abandonSelection);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) abandonSelection();
   });
-  new MutationObserver(position).observe(thread, { childList: true });
-  new MutationObserver(position).observe(app, { attributeFilter: ["class"] });
 
   document.addEventListener("click", (event) => {
     const link = event.target.closest("[data-chat-source]");

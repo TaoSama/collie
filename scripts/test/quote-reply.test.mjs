@@ -95,6 +95,45 @@ test("long-pressing an agent session message quotes into pane composer, and read
   assert.equal(extUI.input.focused, 1);
 });
 
+test("touch on body text yields to native selection on every surface; gaps still quote the row", () => {
+  const h = createHarness();
+  const { doc, advance, extUI, paneUI, supUI } = h;
+  h.extUI.form.hidden = false;
+
+  // Writable external: a touch landing on real text never starts the whole-row hold.
+  const xThread = makeEl("x-thread");
+  const xMsg = makeEl("", { classes: ["msg", "assistant"], text: "无障碍问题", parent: xThread });
+  h.setTextHit(true);
+  doc.emit("pointerdown", { target: xMsg, pointerType: "touch", clientX: 80, clientY: 140 });
+  advance(480);
+  assert.equal(extUI.box.hidden, true);
+  assert.equal(extUI.input.focused, 0);
+
+  // A touch in the gap (no text hit) keeps the whole-message long-press quote.
+  h.setTextHit(false);
+  doc.emit("pointerdown", { target: xMsg, pointerType: "touch", clientX: 80, clientY: 140 });
+  advance(480);
+  assert.equal(extUI.box.hidden, false);
+  assert.equal(extUI.input.focused, 1);
+
+  // Managed pane body text yields too, instead of filling the pane reply.
+  const pThread = makeEl("thread", { classes: ["thread"] });
+  const pMsg = makeEl("", { classes: ["msg", "assistant"], text: "跨页不重复", parent: pThread });
+  h.setTextHit(true);
+  doc.emit("pointerdown", { target: pMsg, pointerType: "touch", clientX: 80, clientY: 140 });
+  advance(480);
+  assert.equal(paneUI.box.hidden, true);
+  assert.equal(paneUI.input.focused, 0);
+
+  // Main chat body text keeps its existing yield-to-selection contract.
+  const mThread = makeEl("super-thread");
+  const mRow = makeEl("", { classes: ["say"], parent: mThread });
+  const mMsg = makeEl("", { classes: ["msg", "assistant"], dataset: { id: "e1" }, parent: mRow });
+  doc.emit("pointerdown", { target: mMsg, pointerType: "touch", clientX: 80, clientY: 140 });
+  advance(480);
+  assert.equal(supUI.draft.reply, null);
+});
+
 test("touch quote uses the full chat row and the point between controls", () => {
   const { doc, advance, supUI } = createHarness();
   const thread = makeEl("super-thread");

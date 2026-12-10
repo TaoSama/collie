@@ -8,6 +8,7 @@ collieApp.register(function* (shared) {
     get drawExtReply() { return drawExtReply; },
     get drawRunReply() { return drawRunReply; },
     get setReply() { return setReply; },
+    get threadQuoteInfo() { return threadQuoteInfo; },
     get chatRowMessage() { return chatRowMessage; },
     get MSG_ACTION_IGNORE() { return MSG_ACTION_IGNORE; },
     get receiptHTML() { return receiptHTML; },
@@ -109,7 +110,7 @@ collieApp.register(function* (shared) {
     clone.querySelectorAll(".re, .msg-acts, .reply-opts, .settled-block, .reply-write, .run-more, .pin-ind, .thumbs, .att, .md-code-bar, [data-code-preview], .md-code-fold, .md-table-tools, .md-table-scroll-hint").forEach((n) => n.remove());
     return (clone.innerText || clone.textContent || "").trim();
   }
-  function quoteInfoFor(msgEl) {
+  function quoteInfoFor(msgEl, textOverride = null) {
     const th = msgEl.closest("#super-thread, #run-thread, #thread, #x-thread");
     if (!th) return null;
     if (th.id === "super-thread" || th.id === "run-thread") {
@@ -118,7 +119,7 @@ collieApp.register(function* (shared) {
       const e = id && entries.find((x) => x.id === id);
       const you = globalThis.CollieI18n?.t("chat.you") ?? "你";
       const who = e ? (e.role === "user" ? you : "Collie") : (msgEl.classList.contains("user") ? you : "Collie");
-      const text = e ? e.text : extractMsgText(msgEl);
+      const text = textOverride || (e ? e.text : extractMsgText(msgEl));
       if (!text.trim()) return null;
       if (th.id === "run-thread") {
         const readerList = typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : [];
@@ -146,7 +147,7 @@ collieApp.register(function* (shared) {
       const extItem = shared.ext.find((x) => x.id === shared.extCur);
       const agentWho = extItem ? (QUOTE_AGENT_NAME[extItem.kind] || extItem.name || "Agent") : "Agent";
       const who = msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho;
-      const text = extractMsgText(msgEl);
+      const text = textOverride || extractMsgText(msgEl);
       if (!text.trim()) return null;
       return { input: (0, shared.$)("#x-input"), apply: () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", { who, text }) };
     }
@@ -154,11 +155,17 @@ collieApp.register(function* (shared) {
       const v = (0, shared.find)(shared.current);
       const agentWho = v ? (QUOTE_AGENT_NAME[v.kind] || (0, shared.title)(v) || "Agent") : "Agent";
       const who = msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho;
-      const text = extractMsgText(msgEl);
+      const text = textOverride || extractMsgText(msgEl);
       if (!text.trim()) return null;
       return { input: (0, shared.$)("#input"), apply: () => setComposerReply("#composer", "#pane-re-draft", "#input", { who, text }) };
     }
     return null;
+  }
+  // Selection quotes from external and managed sessions resolve to that view's
+  // own reply-composer closure. Null means the view is not writable, so the
+  // caller carries the fragment to the Collie main composer.
+  function threadQuoteInfo(msgEl, text) {
+    return quoteInfoFor(msgEl, text);
   }
   const chatRowMessage = (target) => target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg");
   const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-opt-write, .reply-write, .reply-ack, .settled-block, .settled-opts-toggle, .re, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";
@@ -175,8 +182,13 @@ collieApp.register(function* (shared) {
     const msgEl = target?.closest(":is(#super-thread, #run-thread, #thread, #x-thread) .msg")
       || (isTouch && chatRowMessage(target));
     if (!msgEl || target.closest(MSG_ACTION_IGNORE)) return;
-    const inMainChat = !!msgEl.closest("#super-thread");
-    if (inMainChat && (isTouch ? shared.chatTextAt(msgEl, ev.clientX, ev.clientY) : target.closest(".chat-quote-body"))) return;
+    // On touch, yield to native text selection on actual text lines in every
+    // surface; only gaps and line spacing keep the whole-message long-press.
+    // Mouse keeps the main-chat wrapper rule it always had.
+    const onText = isTouch
+      ? shared.chatTextAt(msgEl, ev.clientX, ev.clientY)
+      : target.closest(".chat-quote-body");
+    if (onText) return;
     if (window.getSelection?.()?.toString().trim()) return;
     const info = quoteInfoFor(msgEl);
     if (!info) return;
@@ -186,7 +198,8 @@ collieApp.register(function* (shared) {
     holdState.t = setTimeout(() => {
       if (msgHold !== holdState) return;
       // A browser may select a nearby word after a hold that began in a gap.
-      if ((!isTouch || inMainChat) && window.getSelection?.()?.toString().trim()) { msgHold = null; return; }
+      // Any surface with an active selection now owns the gesture.
+      if (window.getSelection?.()?.toString().trim()) { msgHold = null; return; }
       holdState.fired = true;
       holdState.focusInput = info.input;
       if (isTouch) window.getSelection?.()?.removeAllRanges?.();

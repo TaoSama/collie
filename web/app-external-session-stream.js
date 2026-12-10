@@ -92,7 +92,14 @@ collieApp.register(function* (shared) {
   function renderExtHead(gone) {
     (0, shared.$)("#x-composer")._selectDraft();
     extWorking(gone);
-    if (shared.extCur?.startsWith("h:")) { (0, shared.$)("#x-stop").hidden = true; renderExtChips(null); return (0, shared.renderHistHead)(shared.extCur.slice(2)); }
+    if (shared.extCur?.startsWith("h:")) {
+      (0, shared.$)("#x-stop").hidden = true;
+      // History transcripts are read-only; never keep a writable composer left
+      // over from a previously opened live external session.
+      (0, shared.$)("#x-composer").hidden = true;
+      renderExtChips(null);
+      return (0, shared.renderHistHead)(shared.extCur.slice(2));
+    }
     (0, shared.$)("#x-tag").textContent = globalThis.CollieI18n?.t("ext.readOnly") ?? "只读";
     (0, shared.$)("#x-forget").hidden = true;
     (0, shared.$)("#x-stop").hidden = true;
