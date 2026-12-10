@@ -261,6 +261,37 @@ test("a provenance ref resolves to the ingested entry title when it is in the lo
   assert.equal(shared.kbHelpers.sourceObjectID("ext:larkx", "conv-1"), "ext-larkx-conv-1");
 });
 
+test("search hits map bare protocol titles and meta to readable labels", () => {
+  const { shared } = harness();
+  const h = shared.kbHelpers;
+  // Legacy shape: the indexed title is still the protocol ref and meta is
+  // the raw "source · ref" string.
+  const legacy = h.searchHitDisplay({
+    id: "ext-larkx-mock-conv", kind: "chat", title: "mock-conv",
+    source: "ext:larkx · mock-conv", snippet: "x", updated_at: 1,
+  });
+  assert.doesNotMatch(legacy.title, /mock-conv/);
+  assert.match(legacy.title, /Lark/);
+  assert.match(legacy.title, /Chats|聊天/);
+  assert.equal(legacy.source, "Lark", "the source line keeps only the channel");
+  assert.doesNotMatch(legacy.source, /ext:|mock-conv/);
+
+  // Fresh shape: ChatName healed the title, but the indexed meta still carries
+  // the protocol pair — the title passes through and the ref is dropped.
+  const fresh = h.searchHitDisplay({
+    id: "ext-larkx-mock-conv", kind: "chat", title: "前端平台周会",
+    source: "ext:larkx · mock-conv", snippet: "x", updated_at: 1,
+  });
+  assert.equal(fresh.title, "前端平台周会");
+  assert.equal(fresh.source, "Lark");
+  assert.doesNotMatch(fresh.source, /mock-conv/);
+
+  // Derived archives have no channel meta and keep their title/kind fallback.
+  const derived = h.searchHitDisplay({ id: "t1", kind: "topic", title: "T", source: "", snippet: "" });
+  assert.equal(derived.title, "T");
+  assert.equal(derived.source, h.kindLabel("topic"));
+});
+
 test("refreshEntries keeps a filter-outside selection only when preservation is requested", async () => {
   const { shared, routes } = harness();
   routes["/api/kb/entries"] = () => ({ entries: sampleEntries });

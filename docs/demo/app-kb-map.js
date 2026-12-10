@@ -186,7 +186,9 @@ collieApp.register(function* (shared) {
       <circle class="mm-root" r="52" stroke="${hubSelected ? "var(--info)" : "none"}" stroke-width="3"/>
       <text class="mm-root-text" y="-4" text-anchor="middle" font-size="15" font-weight="600">${esc(h().tt(st.map.mode === "topics" ? "kb.mapViewTopics" : "kb.mapViewTree", ""))}</text>
       <text class="mm-root-text" y="17" text-anchor="middle" font-size="11" fill-opacity=".78">${layout.visible.length}</text></g>`;
-    inner.innerHTML = `<svg viewBox="0 0 ${layout.width} ${layout.height}" style="width:${Math.round(layout.width * st.map.zoom)}px;height:${Math.round(layout.height * st.map.zoom)}px">${edges}${boxes}</svg>`;
+    // --mm-zoom lets the touch hit circle compensate for the whole-SVG scale
+    // so its on-screen diameter stays at the 44px minimum after zooming/fit.
+    inner.innerHTML = `<svg viewBox="0 0 ${layout.width} ${layout.height}" style="--mm-zoom:${st.map.zoom};width:${Math.round(layout.width * st.map.zoom)}px;height:${Math.round(layout.height * st.map.zoom)}px">${edges}${boxes}</svg>`;
   }
 
   async function drawInspector() {

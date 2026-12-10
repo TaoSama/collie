@@ -109,16 +109,18 @@ collieApp.register(function* (shared) {
     return [...groups.entries()].map(([kind, hits]) => `
       <div class="kb-sec">
         <div class="kb-sec-head"><span>${esc(h().kindLabel(kind))}</span><span>${hits.length}</span></div>
-        <div class="kb-sec-card">${hits.map((hit) => `<button type="button" class="kb-entry ${hit.id === selectedID ? "sel" : ""}" data-kb-open="${esc(hit.id)}">
-          ${tileHTML({ kind, title: hit.title }, "sm")}
+        <div class="kb-sec-card">${hits.map((hit) => {
+          const display = h().searchHitDisplay(hit);
+          return `<button type="button" class="kb-entry ${hit.id === selectedID ? "sel" : ""}" data-kb-open="${esc(hit.id)}">
+          ${tileHTML({ kind, title: display.title }, "sm")}
           <span class="kb-entry-body">
             <span class="kb-entry-top">
-              <span class="kb-entry-title">${h().highlight(hit.title, q)}</span>
+              <span class="kb-entry-title">${h().highlight(display.title, q)}</span>
               <span class="kb-entry-time">${esc(t("kb.hitCount", "{n} 处", { n: 1 }))}</span>
             </span>
-            ${hit.snippet ? `<span class="hit-src">${esc(hit.source || h().kindLabel(kind))}</span><span class="hit-line">${h().highlight(hit.snippet, q)}</span>` : ""}
+            ${hit.snippet ? `<span class="hit-src">${esc(display.source)}</span><span class="hit-line">${h().highlight(hit.snippet, q)}</span>` : ""}
           </span>
-        </button>`).join("")}</div>
+        </button>`; }).join("")}</div>
       </div>`).join("");
   }
 

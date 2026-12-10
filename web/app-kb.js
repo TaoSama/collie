@@ -155,6 +155,25 @@ collieApp.register(function* (shared) {
     return entry.title || entry.object_id || "";
   }
 
+  // Search hits carry the indexed meta ("ext:channel · ref") in `source`
+  // instead of an object path, so adapt them through the same readable-name
+  // rules: a raw hit whose title still equals its protocol ref is replaced by
+  // "channel · kind", and the source line keeps the channel name only.
+  function searchHitDisplay(hit) {
+    if (!hit) return { title: "", source: "" };
+    const meta = String(hit.source || "");
+    const sep = meta.indexOf(" · ");
+    const rawSource = sep >= 0 ? meta.slice(0, sep) : "";
+    const ref = sep >= 0 ? meta.slice(sep + 3) : "";
+    const channel = rawSource ? sourceLabel(rawSource) : "";
+    const kind = kindLabel(hit.kind);
+    let title = hit.title || hit.id || "";
+    const bare = isRawKind(hit.kind) && ref &&
+      (title === ref || safeIDLite(title) === safeIDLite(ref));
+    if (bare) title = channel ? channel + " · " + kind : kind;
+    return { title, source: channel || kind };
+  }
+
   function highlight(text, q) {
     const safe = esc(text ?? "");
     const words = q?.trim().split(/\s+/).filter(Boolean).map((w) =>
@@ -437,6 +456,6 @@ collieApp.register(function* (shared) {
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
     renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta,
-    sourceLabel, sourceObjectID, isBareProtocolTitle, entryDisplayTitle,
+    sourceLabel, sourceObjectID, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
   };
 });

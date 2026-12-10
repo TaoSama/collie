@@ -80,5 +80,5 @@
   .kb-map-zoom .icon-btn { width: 44px; height: 44px; }
   .kb-map-bar .btn, .kb-map-bar .seg { min-height: 44px; }
   .kb-map-inspector .btn, .kb-map-list-btn { min-height: 44px; }
-  .mm-toggle-hit { r: 22px; }
+  .mm-toggle-hit { r: calc(22px / var(--mm-zoom, 1)); }
 }
