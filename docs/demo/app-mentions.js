@@ -2,19 +2,19 @@ collieApp.register(function* (shared) {
   "use strict";
   yield { bindMention, mentionWord };
 
-  const WORD_STOP = /[\s，。、；：！？（）()【】\[\]<>,;!?]/, MAX_WORD = 64, FILE_LOAD_DELAY = 200;
+  const MAX_WORD = 64, FILE_LOAD_DELAY = 200;
 
   function mentionWord(input) {
+    if (typeof input?.value !== "string") return null;
     const value = input.value, pos = input.selectionStart;
-    if (pos !== input.selectionEnd) return null;
-    let start = pos;
-    while (start > 0 && pos - start <= MAX_WORD && !WORD_STOP.test(value[start - 1])) start--;
-    if (start > 0 && !WORD_STOP.test(value[start - 1])) return null;
-    if (value[start] !== "@") return null;
-    const raw = value.slice(start + 1, pos), token = "@" + raw;
-    if (raw && !raw.endsWith("/") && shared.mentionCommittedToken?.(token)) return null;
+    if (!Number.isInteger(pos) || pos !== input.selectionEnd) return null;
+    const hit = typeof shared.mentionTokenAt === "function" ? (0, shared.mentionTokenAt)(value, pos) : null;
+    if (!hit) return null;
+    const raw = value.slice(hit.start + 1, pos), token = "@" + raw;
+    if (raw.length > MAX_WORD) return null;
+    if (raw && pos === hit.end && !raw.endsWith("/") && shared.mentionCommittedToken?.(token)) return null;
     const slash = raw.lastIndexOf("/");
-    return { start, end: pos, raw, dir: slash >= 0 ? raw.slice(0, slash) : "", q: slash >= 0 ? raw.slice(slash + 1) : raw };
+    return { start: hit.start, end: hit.end, raw, dir: slash >= 0 ? raw.slice(0, slash) : "", q: slash >= 0 ? raw.slice(slash + 1) : raw };
   }
   const keyOf = (item) => item.kind === "file" ? "f:" + item.path : "s:" + (item.external || item.pane_id || item.session || item.name);
   const highlight = (text, ranges) => {
@@ -60,26 +60,12 @@ collieApp.register(function* (shared) {
         const data = await (0, shared.mentionQueryFiles)(current.dir, current.q);
         if (id !== request || state !== current) return;
         current.fileData = data;
-        current.files = (data.items || []).map((item) => itemRef(item, data));
-        current.fileState = "ready";
+        current.files = data.legacy && current.q ? [] : (data.items || []).map((item) => itemRef(item, data));
+        current.fileState = data.legacy ? "legacy" : "ready";
       } catch (err) {
         if (id !== request || state !== current) return;
-        if (err.status !== 404 && err.status !== 405) {
-          current.fileState = "error";
-          current.error = err.message;
-        } else {
-          try {
-            const data = await (0, shared.mentionLegacyFiles)(current.dir);
-            if (id !== request || state !== current) return;
-            current.fileData = data;
-            current.files = current.q ? [] : (data.items || []).map((item) => itemRef(item, data));
-            current.fileState = "legacy";
-          } catch (legacyErr) {
-            if (id !== request || state !== current) return;
-            current.fileState = "error";
-            current.error = legacyErr.message;
-          }
-        }
+        current.fileState = "error";
+        current.error = err.message;
       }
       if (id === request && state === current) {
         current.items = [];
@@ -168,9 +154,7 @@ collieApp.register(function* (shared) {
     function replaceToken(text) {
       if (!state) return;
       const value = input.value;
-      let end = state.end;
-      while (end < value.length && !WORD_STOP.test(value[end])) end++;
-      const rest = value.slice(end).replace(/^ /, "");
+      const rest = value.slice(state.end).replace(/^ /, "");
       input.value = value.slice(0, state.start) + text + rest;
       const caret = state.start + text.length;
       input.focus();
@@ -214,8 +198,8 @@ collieApp.register(function* (shared) {
       if ((0, shared.composing)(event)) return;
       if (state) {
         const count = state.items.length;
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          if (count) state.active = (state.active + (event.key === "ArrowDown" ? 1 : -1) + count) % count;
+        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && count) {
+          state.active = (state.active + (event.key === "ArrowDown" ? 1 : -1) + count) % count;
           render();
         } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !state.raw) {
           const tabs = ["all", "files", "sessions"], at = tabs.indexOf(state.tab);

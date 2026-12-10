@@ -116,9 +116,12 @@ func (sp *Super) expandMentionRefsLocked(text string, refs []mentionRef) string 
 		case hasRef:
 			line = sp.sessionMentionLine(token, ref)
 		default:
-			// Old clients (or a bare typed name): resolve against live workers.
-			if w := sp.st.Workers[token]; w != nil {
-				line = sp.workerMentionLine(token, w)
+			// Payload-free legacy messages may still refer to a live worker by name.
+			// An explicit payload never turns an unresolved token into another identity.
+			if len(refs) == 0 {
+				if w := sp.st.Workers[token]; w != nil {
+					line = sp.workerMentionLine(token, w)
+				}
 			}
 		}
 		if line != "" {
@@ -218,6 +221,7 @@ func (sp *Super) resolveMentionWorker(token string, ref mentionRef) *Worker {
 	}
 	if pane := strings.TrimSpace(ref.PaneID); pane != "" {
 		local, machine := split(pane)
+		machine = firstNonEmpty(machine, ref.Machine)
 		for _, w := range workers {
 			if w.PaneID == pane {
 				return w
@@ -259,48 +263,46 @@ func hasMentionControl(s string) bool {
 	return strings.IndexFunc(s, unicode.IsControl) >= 0
 }
 
-// isMentionCJKPunct reports Chinese (and fullwidth) punctuation that may
-// delimit an @token.
-func isMentionCJKPunct(r rune) bool {
+// Mention tokens end at whitespace or sentence punctuation. Brackets and
+// corner quotes are token characters while paired; an unmatched closing
+// bracket ends the token, so both "@foo「bar」" and "「@worker」" work.
+var mentionBrackets = map[rune]rune{
+	'(': ')', '[': ']', '<': '>',
+	'（': '）', '【': '】', '「': '」', '『': '』',
+	'《': '》', '〈': '〉', '“': '”', '‘': '’',
+}
+
+func isMentionSentencePunct(r rune) bool {
 	switch r {
-	case '，', '。', '、', '；', '：', '？', '！',
-		'“', '”', '‘', '’', '「', '」', '『', '』',
-		'（', '）', '【', '】', '《', '》', '〈', '〉',
-		'…', '—', '－', '·', '～', '￥':
+	case '，', '。', '、', '；', '：', '？', '！', ',', ';', '!', '?':
 		return true
-	}
-	if r >= 0x3000 && r <= 0x303F { // CJK Symbols and Punctuation
-		return true
-	}
-	if r >= 0xFF00 && r <= 0xFFEF { // Halfwidth/Fullwidth Forms
-		return unicode.IsPunct(r)
 	}
 	return false
+}
+
+var mentionClosingBrackets = func() map[rune]bool {
+	closing := make(map[rune]bool, len(mentionBrackets))
+	for _, r := range mentionBrackets {
+		closing[r] = true
+	}
+	return closing
+}()
+
+func isMentionClosingBracket(r rune) bool {
+	return mentionClosingBrackets[r]
 }
 
 // mentionStartRune reports whether a rune immediately before '@' can begin a
-// mention. The set is the union of the textual rule (whitespace/CJK
-// punctuation) and the composer tokenizer's ASCII opening brackets.
+// mention. Letters and digits are excluded so email addresses stay plain text.
 func mentionStartRune(r rune) bool {
-	if unicode.IsSpace(r) || isMentionCJKPunct(r) {
+	if unicode.IsSpace(r) || isMentionSentencePunct(r) || isMentionClosingBracket(r) {
+		return true
+	}
+	if _, ok := mentionBrackets[r]; ok {
 		return true
 	}
 	switch r {
-	case '(', '[', '<':
-		return true
-	}
-	return false
-}
-
-// mentionEndRune reports whether a rune terminates an @token. ASCII common
-// closing punctuation is included to match the composer tokenizer; '.' and
-// '/' stay token characters so file tokens such as @src/foo.go survive.
-func mentionEndRune(r rune) bool {
-	if unicode.IsSpace(r) || isMentionCJKPunct(r) {
-		return true
-	}
-	switch r {
-	case ',', ';', '!', '?', ')', ']', '>', '<':
+	case '…', '—', '－', '·', '～', '￥':
 		return true
 	}
 	return false
@@ -317,8 +319,8 @@ func mentionStartBoundary(text string, at int) bool {
 	return prev != utf8.RuneError && mentionStartRune(prev)
 }
 
-// scanMentionTokens returns the distinct valid @tokens in first-occurrence
-// order. A token runs until whitespace or CJK punctuation.
+// scanMentionTokens returns distinct valid @tokens in first-occurrence order.
+// Its bracket stack is the server-side form of the composer tokenizer rule.
 func scanMentionTokens(text string) []string {
 	tokens := make([]string, 0)
 	seen := make(map[string]bool)
@@ -327,14 +329,23 @@ func scanMentionTokens(text string) []string {
 		if r == '@' && mentionStartBoundary(text, i) {
 			j := i + size
 			start := j
+			brackets := make([]rune, 0, 2)
 			for j < len(text) {
 				rr, sz := utf8.DecodeRuneInString(text[j:])
 				if rr == utf8.RuneError && sz == 1 {
 					j++
 					continue
 				}
-				if mentionEndRune(rr) {
+				if unicode.IsSpace(rr) || unicode.IsControl(rr) || isMentionSentencePunct(rr) {
 					break
+				}
+				if closing, ok := mentionBrackets[rr]; ok {
+					brackets = append(brackets, closing)
+				} else if isMentionClosingBracket(rr) {
+					if len(brackets) == 0 || brackets[len(brackets)-1] != rr {
+						break
+					}
+					brackets = brackets[:len(brackets)-1]
 				}
 				j += sz
 			}

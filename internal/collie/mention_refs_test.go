@@ -163,6 +163,46 @@ func TestMentionNonWorkerMetadataFallback(t *testing.T) {
 	}
 }
 
+func TestMentionPairedBracketsPreserveExplicitIdentity(t *testing.T) {
+	sp := mentionTestSuper(&Worker{Name: "foo", Status: "idle", LastReport: "live-worker-report"})
+	refs := []mentionRef{
+		{Token: "foo「bar」", Kind: "session", Name: "foo「bar」", Machine: "node-b", External: "external-1", Status: "idle", Summary: "external-report"},
+		{Token: "docs/a(b).go", Kind: "file", Root: "/repo", Path: "docs/a(b).go"},
+		{Token: "docs/需求《最终》.md", Kind: "file", Root: "/repo", Path: "docs/需求《最终》.md"},
+	}
+	got := sp.expandMentionRefsLocked("看 @foo「bar」、（@docs/a(b).go）和 @docs/需求《最终》.md", refs)
+	for _, want := range []string{
+		"会话 @foo「bar」 = foo「bar」 | node-b | 空闲 | 最近汇报：external-report | 看全文请打开对应会话",
+		"文件 @docs/a(b).go = hub:/repo/docs/a(b).go",
+		"文件 @docs/需求《最终》.md = hub:/repo/docs/需求《最终》.md",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expanded mention missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "live-worker-report") || strings.Contains(got, "collie show foo") {
+		t.Fatalf("explicit external identity fell back to a same-name worker:\n%s", got)
+	}
+
+	// Even an unmatched bracket in a supplied name must not authorize a shorter
+	// live-worker fallback when the exact explicit token does not match.
+	got = sp.expandMentionRefsLocked("看 @foo」bar", refs[:1])
+	if strings.Contains(got, "live-worker-report") || strings.Contains(got, "collie show foo") {
+		t.Fatalf("unresolved explicit payload bypassed external identity guard:\n%s", got)
+	}
+}
+
+func TestMentionPaneFallbackUsesCandidateMachine(t *testing.T) {
+	sp := mentionTestSuper(
+		&Worker{Name: "worker-a", Machine: "node-a", PaneID: "p1@node-a", Status: "idle"},
+		&Worker{Name: "worker-b", Machine: "node-b", PaneID: "p1@node-b", Status: "idle"},
+	)
+	got := sp.expandMentionRefsLocked("看 @candidate", []mentionRef{{Token: "candidate", Kind: "session", PaneID: "p1", Machine: "node-b"}})
+	if !strings.Contains(got, "会话 @candidate = worker-b | node-b |") {
+		t.Fatalf("pane fallback ignored candidate machine:\n%s", got)
+	}
+}
+
 func TestMentionEmailNotTriggered(t *testing.T) {
 	sp := mentionTestSuper(&Worker{Name: "bar.com"}) // even if a worker weirdly matches
 	text := "联系 foo@bar.com 即可，也可发 a.b@c.d"

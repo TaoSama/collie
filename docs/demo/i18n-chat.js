@@ -48,7 +48,6 @@
     "collie.deliveryTitle": ["交付", "Delivery"],
     "mention.choices": ["@ 引用候选", "@ reference suggestions"],
     "mention.oldRoot": ["节点版本较旧，且未读到主会话目录", "This computer runs an older version, and the main session directory is unavailable"],
-    "mention.missing": ["找不到引用文件", "Referenced file not found"],
 
     // Main chat rendering & opt-reply
     "chat.delegate": ["交给 Collie", "Leave to Collie"],

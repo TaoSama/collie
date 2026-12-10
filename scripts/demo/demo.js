@@ -1955,6 +1955,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         ["ROUTER.md", 3200], ["CLAUDE.md", 1800], ["memory/decisions.md", 640], ["memory/progress.md", 920],
         ["memory/reviews/input.md", 740], ["memory/reviews/2026/composer/inline-reference-layout-with-a-long-name.css", 1560],
         ["notes/architecture.md", 2800], ["notes/release-checklist.md", 1100],
+        ["notes/report(final).go", 860], ["notes/需求《最终》.md", 730],
       ];
       const entries = new Map();
       for (const [file, size] of files) {

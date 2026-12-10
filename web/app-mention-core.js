@@ -4,7 +4,7 @@ collieApp.register(function* (shared) {
   yield {
     mentionStatusCategory: statusCategory, mentionStatusText: statusText, mentionName, mentionFileIcon: fileIcon,
     mentionSessionCandidates: sessionCandidates, mentionFuzzy: fuzzy, mentionTokens: findTokens,
-    mentionPreview: preview, mentionRenderText: renderText, mentionParseSent: parseSent,
+    mentionTokenAt: tokenAt, mentionPreview: preview, mentionRenderText: renderText, mentionParseSent: parseSent,
     prepareMentionRefs: prepareRefs, mentionQueryFiles: queryFiles, mentionLegacyFiles: legacyFiles,
     mentionStatusRank: STATUS_RANK,
     mentionCommittedToken(token) { return sessionCandidates().find((s) => s.token === token) || fileRefs.get(token) || null; },
@@ -15,11 +15,57 @@ collieApp.register(function* (shared) {
   const FILE_QUERY_TTL = 10_000, FILE_QUERY_MAX = 64, MAX_REFS = 8;
   const STATUS_ZH = { blocked: "待确认", working: "进行中", idle: "空闲", ended: "已结束" };
   const WORKING = new Set(["working", "compacting", "waiting", "starting", "retrying", "error"]);
+  const SENTENCE_PUNCT = new Set(Array.from("，。、；：！？,;!?"));
+  const EXTRA_START = new Set(Array.from("…—－·～￥"));
+  const BRACKETS = new Map([
+    ["(", ")"], ["[", "]"], ["<", ">"],
+    ["（", "）"], ["【", "】"], ["「", "」"], ["『", "』"],
+    ["《", "》"], ["〈", "〉"], ["“", "”"], ["‘", "’"],
+  ]);
+  const CLOSING_BRACKETS = new Set(BRACKETS.values());
+  const WHITESPACE = /\s/u, CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/u;
+
+  function tokenStartChar(ch) {
+    return !ch || WHITESPACE.test(ch) || SENTENCE_PUNCT.has(ch) || EXTRA_START.has(ch) || BRACKETS.has(ch) || CLOSING_BRACKETS.has(ch);
+  }
+  function tokenEndChar(ch) {
+    return WHITESPACE.test(ch) || CONTROL_CHARS.test(ch) || SENTENCE_PUNCT.has(ch);
+  }
+  function scanTokenSpans(text) {
+    const raw = String(text || ""), tokens = [];
+    let offset = 0, previous = "", start = -1, brackets = [];
+    const finish = (end) => {
+      tokens.push({ start, end, token: raw.slice(start, end) });
+      start = -1;
+      brackets = [];
+    };
+    for (const ch of raw) {
+      const at = offset;
+      offset += ch.length;
+      if (start >= 0) {
+        if (tokenEndChar(ch)) finish(at);
+        else if (BRACKETS.has(ch)) brackets.push(BRACKETS.get(ch));
+        else if (CLOSING_BRACKETS.has(ch)) {
+          if (brackets.at(-1) !== ch) finish(at);
+          else brackets.pop();
+        }
+      }
+      if (start < 0 && ch === "@" && tokenStartChar(previous)) start = at;
+      previous = ch;
+    }
+    if (start >= 0) finish(offset);
+    return tokens;
+  }
+  function tokenAt(text, pos) {
+    const raw = String(text || "");
+    if (!raw.includes("@")) return null;
+    return scanTokenSpans(raw).find((token) => pos > token.start && pos <= token.end) || null;
+  }
 
   function statusCategory(status, ended = false) {
-    if (ended || ["done", "gone", "failed", "ended", "已完成", "已退出", "启动失败", "已结束"].includes(status)) return "ended";
+    if (ended || ["done", "gone", "failed", "ended", "已完成", "已退出", "启动失败", "已结束", "失败", "已离开", "已停止"].includes(status)) return "ended";
     if (["blocked", "待确认", "等你确认"].includes(status)) return "blocked";
-    if (WORKING.has(status) || ["进行中", "工作中", "正在压缩上下文", "在等后台任务", "启动中", "重试中", "运行出错"].includes(status)) return "working";
+    if (WORKING.has(status) || ["进行中", "工作中", "正在压缩上下文", "在等后台任务", "启动中", "重试中", "运行出错", "运行中", "等待中"].includes(status)) return "working";
     return "idle";
   }
   function statusText(category) { return STATUS_ZH[category] || STATUS_ZH.idle; }
@@ -104,10 +150,26 @@ collieApp.register(function* (shared) {
     const params = new URLSearchParams({ path: cleanDir, q, limit: "30" });
     if (scope.machine) params.set("machine", scope.machine);
     const entry = { at: now, promise: null };
-    entry.promise = (0, shared.api)("/api/fs/complete?" + params).then((data) => {
-      entry.at = Date.now();
-      return { ...data, legacy: false };
-    }).catch((err) => { fileQueries.delete(key); throw err; });
+    entry.promise = (async () => {
+      try {
+        const data = await (0, shared.api)("/api/fs/complete?" + params);
+        entry.at = Date.now();
+        return { ...data, legacy: false };
+      } catch (err) {
+        if (err.status !== 404 && err.status !== 405) {
+          fileQueries.delete(key);
+          throw err;
+        }
+        try {
+          const data = await legacyFiles(cleanDir);
+          entry.at = Date.now();
+          return data;
+        } catch (legacyErr) {
+          fileQueries.delete(key);
+          throw legacyErr;
+        }
+      }
+    })();
     fileQueries.delete(key);
     fileQueries.set(key, entry);
     if (fileQueries.size > FILE_QUERY_MAX) fileQueries.delete(fileQueries.keys().next().value);
@@ -132,12 +194,11 @@ collieApp.register(function* (shared) {
     const raw = String(text || "");
     if (!raw.includes("@")) return [];
     const sessions = sessionCandidates(), byToken = new Map(sessions.map((s) => [s.token, s])), scope = routerScope();
-    const re = /(^|[\s，。、；：！？（(\[【<])(@[^\s，。、；：！？）)\]】<>,;!?]+)/g;
     const tokens = [];
-    for (let m; (m = re.exec(raw));) {
-      const start = m.index + m[1].length, token = m[2], end = start + token.length;
-      const ref = byToken.get(token) || extras?.get(token) || fileRefs.get(token) || (fileShape(token) ? { kind: "file", token, path: token.slice(1), machine: scope.machine } : null);
-      if (ref) tokens.push({ start, end, token, ref: { ...ref, token } });
+    for (const tok of scanTokenSpans(raw)) {
+      const token = tok.token;
+      const ref = extras?.get(token) || fileRefs.get(token) || byToken.get(token) || (fileShape(token) ? { kind: "file", token, path: token.slice(1), machine: scope.machine } : null);
+      if (ref) tokens.push({ ...tok, ref: { ...ref, token } });
     }
     return tokens;
   }
@@ -203,25 +264,34 @@ collieApp.register(function* (shared) {
     }
     return { text: text.slice(0, match.index).trimEnd(), refs };
   }
+  async function resolveFile(tok) {
+    const rel = tok.token.slice(1), directory = rel.endsWith("/"), lookup = directory ? rel.slice(0, -1) : rel, slash = lookup.lastIndexOf("/"), dir = slash >= 0 ? lookup.slice(0, slash) : "", q = directory ? "" : slash >= 0 ? lookup.slice(slash + 1) : lookup;
+    let data;
+    try { data = await queryFiles(dir, q); } catch { return null; }
+    const hit = (data.items || []).find((item) => item.path === rel);
+    if (!hit) return null;
+    const ref = { ...tok.ref, ...hit, kind: "file", root: data.root };
+    fileRefs.set(tok.token, ref);
+    return ref;
+  }
   async function prepareRefs(text) {
-    const tokens = findTokens(text), refs = [], seen = new Set();
+    const tokens = findTokens(text), chosen = [], seen = new Set();
     for (const tok of tokens) {
       if (seen.has(tok.token) || seen.size >= MAX_REFS) continue;
       seen.add(tok.token);
+      chosen.push(tok);
+    }
+    const refs = await Promise.all(chosen.map(async (tok) => {
       let ref = tok.ref;
       if (ref.kind === "file" && !ref.root) {
-        const rel = tok.token.slice(1), directory = rel.endsWith("/"), lookup = directory ? rel.slice(0, -1) : rel, slash = lookup.lastIndexOf("/"), dir = slash >= 0 ? lookup.slice(0, slash) : "", q = directory ? "" : slash >= 0 ? lookup.slice(slash + 1) : lookup;
-        const data = await queryFiles(dir, q);
-        const hit = (data.items || []).find((item) => item.path === rel);
-        if (!hit) throw new Error((globalThis.CollieI18n?.t("mention.missing") ?? "找不到引用文件") + " " + tok.token);
-        ref = { ...ref, ...hit, kind: "file", root: data.root };
-        fileRefs.set(tok.token, ref);
+        ref = await resolveFile(tok);
+        if (!ref) return null; // Plain @path prose and stale drafts still send verbatim.
       }
       const out = { token: tok.token, kind: ref.kind, machine: ref.machine || "" };
       if (ref.kind === "file") Object.assign(out, { root: ref.root, path: ref.path });
       else Object.assign(out, { name: ref.name || tok.token.slice(1), pane_id: ref.pane_id || "", session: ref.session || "", external: ref.external || "", status: ref.status || "", summary: ref.summary || "" });
-      refs.push(out);
-    }
-    return refs;
+      return out;
+    }));
+    return refs.filter(Boolean);
   }
 });
