@@ -41,6 +41,30 @@ func (e *workerLaunchError) Error() string {
 
 func (e *workerLaunchError) Unwrap() error { return e.cause }
 
+// Restart-recovery outcomes are reconciliation results rather than CLI launch
+// failures. They carry sentinels so classifyLaunch can report retry instead of
+// the generic unknown bucket, while Error() keeps the concrete reason text.
+var (
+	errWorkerRestartLost     = errors.New("worker pane lost across hub restart")
+	errWorkerRestartConflict = errors.New("worker pane conflict across hub restart")
+)
+
+type restartRecoveryError struct {
+	sentinel error
+	reason   string
+}
+
+func (e *restartRecoveryError) Error() string { return e.reason }
+func (e *restartRecoveryError) Unwrap() error { return e.sentinel }
+
+func restartLostError(reason string) error {
+	return &restartRecoveryError{sentinel: errWorkerRestartLost, reason: reason}
+}
+
+func restartConflictError(reason string) error {
+	return &restartRecoveryError{sentinel: errWorkerRestartConflict, reason: reason}
+}
+
 var (
 	loginLaunchLine   = regexp.MustCompile(`(?i)^(?:(?:not logged in|invalid api key) · please run /login|you are not logged into antigravity\.?|(?:error: )?(?:your refresh token (?:was already used|has expired)|your access token could not be refreshed(?: because (?:your refresh token (?:was already used|has expired|was revoked)|you have since logged out)|\. please log out and sign in again))\b)`)
 	configLaunchLine  = regexp.MustCompile(`(?i)^(?:error: (?:unknown option |unexpected argument |(?:failed to load|error loading) (?:the )?config(?:uration)?\b|model provider .+ not found|account/\S+/read failed: this chat uses model provider .+ no longer configured)|flags provided but not defined: |no conversation found with session ID: )`)
@@ -55,6 +79,16 @@ func classifyLaunch(err error, pane, tail string) *workerLaunchError {
 	switch {
 	case errors.As(err, &known):
 		return known
+	case errors.Is(err, errWorkerRestartConflict):
+		e.Category = "retry"
+		e.Title = "Hub 重启后窗格归属冲突，可以重试"
+		e.Next = "该窗格疑似属于其他会话或重启前的旧任务；确认目标电脑上没有其他任务占用同一窗格后重新派发，仍冲突时先在终端核对窗格内容。"
+		return e
+	case errors.Is(err, errWorkerRestartLost):
+		e.Category = "retry"
+		e.Title = "Hub 重启后启动窗格丢失，可以重试"
+		e.Next = "目标电脑或 herdr 可能在重启期间断开；确认节点在线、herdr 正常后重新派发，Collie 会重新创建窗格。"
+		return e
 	case errors.As(err, &herdr) && herdr.Code == "machine_offline":
 		e.Category = "retry"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET),

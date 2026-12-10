@@ -341,7 +341,8 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	httpDial := streamDialer(open, nodeStreamHTTP)
 	cores, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Collie-Cores")))
 	m := &Machine{
-		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"), Cores: cores,
+		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
+		RealHome: r.Header.Get(nodeRealHomeHeader), Cores: cores,
 		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"), Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), Online: true, Since: time.Now(),
 		conn:             &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
 		ext:              streamDialer(open, nodeStreamExt),
