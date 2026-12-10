@@ -391,6 +391,16 @@
     "topic.replyPlaceholder": ["回复「{name}」…", "Reply in \"{name}\"…"],
     "topic.sourceNote": ["memory/{name} · Collie 维护，人可以直接改{extra}", "memory/{name} · Maintained by Collie; editable directly{extra}"],
     "topic.sourceNoteOkr": [" · 完成超过 3 天的条目由 Dream 归档", " · Items completed >3 days ago are archived by Dream"],
+    "rail.nav": ["对话导航", "Conversation navigation"],
+    "rail.search": ["搜索话题", "Search topics"],
+    "rail.searchPlaceholder": ["搜索话题或提问…", "Search topics or questions…"],
+    "rail.searchEmpty": ["没有匹配的话题", "No matching topics"],
+    "rail.onlyTopic": ["只看此话题", "Show this topic"],
+    "rail.only": ["只看", "Show only"],
+    "rail.other": ["其他提问", "Other questions"],
+    "rail.historyTopics": ["历史话题", "Past topics"],
+    "rail.expandEarlier": ["展开更早的 {n} 条", "Show {n} earlier"],
+    "rail.noQuestions": ["还没有提问", "No questions yet"],
 
     // Leader panel
     "leader.st.creating": ["正在启动", "Starting"],

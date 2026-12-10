@@ -44,8 +44,9 @@ type transcript struct {
 
 const (
 	maxMessages         = 60 // what a viewer gets first; older ones load on demand
-	maxTailTurnMessages = 240
+	maxTailTurnMessages = 400
 	maxTailTurnBytes    = 4 << 20
+	minInitialUserTurns = 5
 	maxOutput           = 1600
 	maxInput            = 400
 )
@@ -231,7 +232,7 @@ func (t *transcript) openTailFile(f *os.File, size int64) {
 		}
 		t.offset, t.partial = size-win, true
 		t.updateFile(f, size)
-		if len(t.msgs) >= maxMessages/2 && (t.wbBoundary || len(t.msgs) >= maxTailTurnMessages || win >= maxTailTurnBytes) {
+		if len(t.msgs) >= maxMessages/2 && (hasInitialUserTurns(t.msgs) || len(t.msgs) >= maxTailTurnMessages || win >= maxTailTurnBytes) {
 			return
 		}
 	}
@@ -295,10 +296,14 @@ func (t *transcript) publicPage() (transcriptPage, int) {
 	skip := max(0, len(view)-maxMessages)
 	if skip > 0 && !t.wbTurn {
 		floor := max(0, len(view)-maxTailTurnMessages)
+		users := 0
 		for i := len(view) - 1; i >= floor; i-- {
 			if view[i].Kind == "user" && !view[i].compact {
+				users++
 				skip = min(skip, i)
-				break
+				if users == minInitialUserTurns {
+					break
+				}
 			}
 		}
 	}

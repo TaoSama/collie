@@ -189,6 +189,20 @@
     entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
     entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。<oai-mem-citation>[memory:notes/release-checklist.md#L42-L56]</oai-mem-citation>\n\n<oai-mem-citation>\n<citation_entries>\nnotes/shop-api.md:2-3|note=[订单接口沿用稳定排序约定；回归时使用既有测试数据库流程。]\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>", { at: ago(1) }),
   ];
+  const topicMeta = {
+    "订单分页与发布": { color: 1, state: "pending", ids: ["e101", "e102", "e103", "e104", "e107", "e108", "e109", "e110", "e111"] },
+    "首页性能优化": { color: 2, state: "doing", ids: ["e74", "e75", "e105", "e106"] },
+    "优惠券校验": { color: 3, state: "done", ids: ["e62", "e63", "e64"] },
+    "缓存配置与压测": { color: 4, state: "done", ids: ["e68", "e69"] },
+  };
+  const allDemoEntries = [...earlierEntries, ...entries];
+  for (const [name, meta] of Object.entries(topicMeta)) {
+    for (const e of allDemoEntries) if (meta.ids.includes(e.id)) e.topic = name;
+  }
+  const demoTopics = Object.entries(topicMeta).map(([name, meta]) => {
+    const rows = allDemoEntries.filter((e) => e.topic === name);
+    return { name, color: meta.color, state: meta.state, count: rows.length, latest: rows.at(-1)?.at };
+  });
   for (const e of entries) {
     if (e.role === "user") e.receipt = delivered(e.at, "macbook", "w1:p1");
     if (e.tone === "spawn") {
@@ -269,7 +283,7 @@
   }
   const sup = () => ({
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5" },
-    entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
+    entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, topics: demoTopics, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
@@ -390,6 +404,21 @@
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
     "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
     "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],
+  };
+  const railCurrent = (id) => Array.from({ length: 4 }, (_, i) => [
+    { kind: "user", text: `${id} 当前提问 ${i + 1}：核对分页、筛选和滚动定位是否保持一致。` },
+    { kind: "assistant", text: `第 ${i + 1} 轮已核对。保留了当前阅读位置，并检查了消息正文、工具结果与后续回复的布局。\n\n这一段演示内容用于撑开真实滚动区，不会发送给任何服务。` },
+  ]).flat();
+  chats["w3:p1"] = [...railCurrent("w3:p1"), ...chats["w3:p1"]];
+  extChats.x1 = [...railCurrent("x1"), ...extChats.x1];
+  const railHistory = Object.fromEntries(["w3:p1", "x1"].map((id) => [id, Array.from({ length: 34 }, (_, i) => [
+    { kind: "user", text: `${id} 历史提问 ${i + 1}：检查第 ${i + 1} 轮需求与验收结果。` },
+    { kind: "assistant", text: `历史提问 ${i + 1} 的回答与测试均已记录。` },
+  ]).flat()]));
+  const railEarlier = (id, q) => {
+    const messages = railHistory[id] || [], generation = `demo-rail-${id}`;
+    if (q.get("queries") === "1") return { generation, queries: messages.filter((m) => m.kind === "user").map((m, i) => ({ at: i * 1024, text: m.text })) };
+    return { messages, earlier: 0, generation };
   };
 
   const triggers = [
@@ -577,8 +606,9 @@
       if (p === "/api/events") { this.emit("state", state()); this.emit("super", sup()); return; }
       if (!m) return;
       const id = decodeURIComponent(m[2]);
-      if (m[1] === "external") { this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [] }); return; }
-      if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); this.emit("live", liveOf(id)); return; }
+      const prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {};
+      if (m[1] === "external") { this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], ...prior }); return; }
+      if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [], ...prior }); this.emit("live", liveOf(id)); return; }
       const text = screenOf(id); // the cursor marked (ESC 7) as the hub does
       this.emit("frame", { cols: 96, rows: 30, text, cursor: text.includes("\x1b7") });
     }
@@ -594,7 +624,7 @@
     for (const s of streams) {
       if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); }
       const m = /^\/api\/panes\/([^/]+)\/chat$/.exec(s.path);
-      if (m) { const id = decodeURIComponent(m[1]); s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); s.emit("live", liveOf(id)); }
+      if (m) { const id = decodeURIComponent(m[1]), prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {}; s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [], ...prior }); s.emit("live", liveOf(id)); }
     }
   };
   const setStatus = (id, st) => { const a = agents.find((x) => x.pane_id === id); if (a) a.status = st; const w = workers.find((x) => x.pane_id === id); if (w) { w.status = st; delete w.recovery; } };
@@ -1234,6 +1264,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json(readPosition());
     }
+    if (p === "/api/super/topic") {
+      const name = q.get("name") || "", meta = topicMeta[name];
+      return json({ name, color: meta?.color, entries: allDemoEntries.filter((e) => e.topic === name) });
+    }
     if (p === "/api/super/earlier") {
       const idN = (id) => Number(id?.slice(1)) || 0;
       const before = idN(q.get("before")), after = idN(q.get("after")), around = idN(q.get("around"));
@@ -1844,6 +1878,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const text = m?.extension === wbFixture.key ? summary : `# 工作台 · ${m?.title}\n\n${summary}`;
       return json({ id: m?.id, title: m?.title, text, summary, read_at: new Date().toISOString() });
     }
+    if ((m = /^\/api\/external\/([^/]+)\/earlier$/.exec(p))) return json(railEarlier(decodeURIComponent(m[1]), q));
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });
     if (p === "/api/transcript" && workerPreview && q.get("session") === endedWorker.session) {
@@ -2117,7 +2152,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (i >= 0) shells.splice(i, 1);
       pushAll(); return json({ ok: true });
     }
-    if ((m = /^\/api\/panes\/([^/]+)\/(earlier|last)$/.exec(p))) return json({ messages: [], earlier: 0, text: "" });
+    if ((m = /^\/api\/panes\/([^/]+)\/(earlier|last)$/.exec(p))) {
+      if (m[2] === "earlier") return json(railEarlier(decodeURIComponent(m[1]), q));
+      return json({ messages: [], earlier: 0, text: "" });
+    }
     if (p === "/api/agents" && method === "POST") {
       const n = agents.length + 10, pane = `w${n}:p1${body.machine ? "@" + body.machine : ""}`;
       const kind = body.kind === "antigravity" ? "agy" : body.kind;
