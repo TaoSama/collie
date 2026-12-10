@@ -3,34 +3,32 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const context = vm.createContext({
-  window: {
-    collieMarkdown: { esc: (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;") },
-  },
-});
+const esc = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" }[m]));
+const context = vm.createContext({ window: { collieMarkdown: { esc, unesc } } });
 vm.runInContext(readFileSync(new URL("../../web/heartbeat-card.js", import.meta.url), "utf8"), context);
 const { parse, html } = context.window.collieHeartbeat;
 
-const NOTIFY = `<heartbeat>
-  <automation_id>cliproxyapi</automation_id>
-  <decision>NOTIFY</decision>
-  <message>三台 Manager Plus 已升级，建议尽快轮换凭证。</message>
-</heartbeat>`;
+const envelope = (message, decision = "NOTIFY", id = "cliproxyapi") =>
+  `<heartbeat>\n  <automation_id>${id}</automation_id>\n  <decision>${decision}</decision>\n  <message>${message}</message>\n</heartbeat>`;
+
+const NOTIFY = envelope("三台 Manager Plus 已升级，建议尽快轮换凭证。");
 
 test("parses a strict NOTIFY envelope with indentation and newlines", () => {
   const got = parse(NOTIFY);
-  assert.equal(JSON.stringify(got), JSON.stringify({
-    automationId: "cliproxyapi",
-    decision: "NOTIFY",
-    message: "三台 Manager Plus 已升级，建议尽快轮换凭证。",
-    source: NOTIFY,
-  }));
+  assert.equal(got.automationId, "cliproxyapi");
+  assert.equal(got.decision, "NOTIFY");
+  assert.equal(got.message, "三台 Manager Plus 已升级，建议尽快轮换凭证。");
+  // The source is the untouched input, not the normalized matching copy.
+  assert.equal(got.source, NOTIFY);
 });
 
-test("parses DONT_NOTIFY and normalizes CRLF", () => {
-  const got = parse(NOTIFY.replaceAll("\n", "\r\n").replace("NOTIFY", "DONT_NOTIFY"));
+test("parses DONT_NOTIFY and normalizes CRLF only for matching, not for source", () => {
+  const crlf = NOTIFY.replaceAll("\n", "\r\n").replace("NOTIFY", "DONT_NOTIFY");
+  const got = parse(crlf);
   assert.equal(got.decision, "DONT_NOTIFY");
-  assert.equal(got.source.includes("\r"), false);
+  assert.equal(got.source, crlf);
+  assert.equal(got.source.includes("\r"), true);
 });
 
 test("rejects envelopes that are not exactly the three known fields in order", () => {
@@ -39,6 +37,13 @@ test("rejects envelopes that are not exactly the three known fields in order", (
   assert.equal(parse(NOTIFY.replace("NOTIFY", "MAYBE")), null);
   assert.equal(parse("<heartbeat><automation_id>x</automation_id><decision>NOTIFY</decision><message></message></heartbeat>"), null);
   assert.equal(parse(NOTIFY.replace("</heartbeat>", "<extra>nope</extra></heartbeat>")), null);
+});
+
+test("rejects two concatenated envelopes instead of merging them (P1-1)", () => {
+  const first = envelope("first message");
+  const second = envelope("second message", "DONT_NOTIFY", "second-id");
+  assert.equal(parse(first + "\n" + second), null);
+  assert.equal(parse("\n" + first + second), null);
 });
 
 test("rejects text that merely mentions the tags instead of being the envelope", () => {
@@ -50,10 +55,34 @@ test("rejects text that merely mentions the tags instead of being the envelope",
 });
 
 test("keeps angle brackets and markdown inside the message", () => {
-  const raw = NOTIFY.replace("三台 Manager Plus 已升级，建议尽快轮换凭证。", "if a < b then see [docs](https://example.com) and `code`");
+  const raw = envelope("if a < b then see [docs](https://example.com) and `code`");
   const got = parse(raw);
   assert.match(got.message, /a < b/);
   assert.match(got.message, /`code`/);
+});
+
+test("decodes the five predefined XML entities before markdown (P1-2)", () => {
+  const got = parse(envelope("literal &lt;tag&gt; &amp; &quot;q&quot; &apos;s&apos;"));
+  assert.equal(got.message, 'literal <tag> & "q" \'s\'');
+  // Link query parameters survive intact instead of becoming literal &amp;.
+  const link = parse(envelope("[buy](https://shop.example/cart?a=1&amp;b=2)"));
+  assert.equal(link.message, "[buy](https://shop.example/cart?a=1&b=2)");
+});
+
+test("never trims the message body, preserving markdown code-block semantics (P1-3)", () => {
+  const indented = "    # literal heading\n    second line";
+  assert.equal(parse(envelope(indented)).message, indented);
+  const leadingBlank = "\n\n# heading\nbody";
+  assert.equal(parse(envelope(leadingBlank)).message, "\n# heading\nbody");
+  const trailingSpace = "line one   \nline two";
+  assert.equal(parse(envelope(trailingSpace)).message, trailingSpace);
+});
+
+test("keeps the raw input verbatim as source, including CRLF and outer whitespace (P2-1)", () => {
+  const crlf = NOTIFY.replaceAll("\n", "\r\n");
+  assert.equal(parse(crlf).source, crlf);
+  const padded = "\n  " + NOTIFY + "\n";
+  assert.equal(parse(padded).source, padded);
 });
 
 test("html renders state, escaped id, markdown body and collapsible raw source", () => {
@@ -72,16 +101,20 @@ test("html renders state, escaped id, markdown body and collapsible raw source",
 });
 
 test("html marks DONT_NOTIFY with the silent label and honors the open state", () => {
-  const card = parse(NOTIFY.replace("NOTIFY", "DONT_NOTIFY"));
+  const card = parse(envelope("quiet", "DONT_NOTIFY"));
   const rendered = html(card, "hb8", true);
   assert.match(rendered, /data-decision="DONT_NOTIFY"/);
   assert.match(rendered, />静默</);
   assert.match(rendered, /<details[^>]* open/);
 });
 
+test("rejects automation ids that contain tags", () => {
+  assert.equal(parse(envelope("body", "NOTIFY", 'a"><img src=x>')), null);
+});
+
 test("escapes html-active automation ids", () => {
-  const card = parse(NOTIFY.replace("cliproxyapi", 'a"><img src=x>'));
+  const card = parse(envelope("body", "NOTIFY", 'a" onmouseover="x'));
   const rendered = html(card, "hb9", false, (text) => text);
-  assert.match(rendered, /title="a&quot;&gt;&lt;img src=x&gt;"/);
-  assert.doesNotMatch(rendered, /<img/);
+  assert.match(rendered, /title="a&quot; onmouseover=&quot;x"/);
+  assert.doesNotMatch(rendered, /onmouseover="x"/);
 });
