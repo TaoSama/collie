@@ -1,11 +1,16 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 func TestOtherTriggerWord(t *testing.T) {
@@ -84,5 +89,49 @@ func TestExtOtherTriggerSettingsValidateAndPersist(t *testing.T) {
 	}
 	if code, _ := post(`{"trigger":"/aiq","other_trigger":""}`); code != http.StatusBadRequest {
 		t.Fatalf("default other word conflicting with the main word = %d, want 400", code)
+	}
+}
+
+func TestLarkxOtherTriggerWordSentToAdapter(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	sp.mu.Lock()
+	sp.st.Settings.ExtTrigger = "/ai"
+	sp.st.Settings.ExtOtherTriggerEnabled = true
+	sp.st.Settings.ExtOtherTrigger = "/wt"
+	sp.mu.Unlock()
+
+	man := fakeManifest(larkxID, "receive")
+	man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capWorking)
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	local := extproto.NewPeer(left, left, "hub", nil, nil)
+	type call struct {
+		method string
+		args   extproto.ChannelSettings
+	}
+	calls := make(chan call, 1)
+	remote := extproto.NewPeer(right, right, "larkx", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		var args extproto.ChannelSettings
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		calls <- call{method: method, args: args}
+		return map[string]any{}, nil
+	}, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go local.Serve(ctx)
+	go remote.Serve(ctx)
+	r := &extRun{h: h, man: man, peer: local, proc: extProcState{State: extRunning}}
+	r.sendSettings(ctx)
+	select {
+	case got := <-calls:
+		if got.method != extproto.MChannelSettings || got.args.Trigger != "/ai" ||
+			!got.args.OtherTriggerEnabled || got.args.OtherTrigger != "/wt" {
+			t.Fatalf("adapter settings = %+v %+v", got.method, got.args)
+		}
+	case <-ctx.Done():
+		t.Fatal("adapter did not receive channel.settings")
 	}
 }

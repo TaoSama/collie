@@ -264,6 +264,7 @@ type Message struct {
 	Quote       string           `json:"quote,omitempty"`
 	Forward     string           `json:"forward,omitempty"`
 	Thread      string           `json:"thread,omitempty"`
+	Context     []ContextMessage `json:"context,omitempty"`
 	Images      []Blob           `json:"images,omitempty"`
 	Files       []Blob           `json:"files,omitempty"`
 	Unsupported []string         `json:"unsupported,omitempty"`
@@ -564,7 +565,8 @@ type ChannelSettings struct {
 	Trigger      string `json:"trigger"`
 	// OtherTriggerEnabled also suppresses the local working marker when the
 	// owner addresses another person immediately after the main trigger.
-	OtherTriggerEnabled bool `json:"other_trigger_enabled,omitempty"`
+	OtherTriggerEnabled bool   `json:"other_trigger_enabled,omitempty"`
+	OtherTrigger        string `json:"other_trigger,omitempty"`
 	// Ignored: 来源策略 ignores this extension's requests, so none is taken
 	// and none may be marked as being worked on.
 	Ignored bool `json:"ignored,omitempty"`
