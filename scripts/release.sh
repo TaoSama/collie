@@ -473,6 +473,17 @@ fi
 require_clean_tree
 [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
 verify_assets "$@"
+# Resolve the previous date tag BEFORE creating $version: a re-run must not pick
+# the current tag and empty previous..HEAD. Summary is placed before install notes.
+install_notes='安装：`curl -fsSL https://collie.taoai.site/install.sh | sh`（做 hub 加 `-s -- hub`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。'
+release_notes=$install_notes
+notes_generator=$(dirname -- "$0")/release-notes.mjs
+[ -f "$notes_generator" ] || fail "release notes generator is missing: $notes_generator"
+git fetch origin --tags --quiet || fail 'failed to synchronize release tags from origin'
+previous_tag=$(node "$notes_generator" --resolve-previous --current "$version") || fail "failed to resolve the previous date release tag before tagging $version"
+summary=$(node "$notes_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate release notes for $previous_tag..$revision"
+if [ -n "$summary" ]; then release_notes=$(printf '%s\n\n%s' "$summary" "$install_notes"); fi
+
 if git show-ref --verify --quiet "$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || fail "tag $version points to a different commit"
 else
@@ -482,4 +493,4 @@ git push origin "$tag"
 release_repo=${COLLIE_RELEASE_REPO:-TaoSama/duomu}
 (cd dist && gh release create "$version" "$@" LICENSE checksums.txt --repo "$release_repo" \
   --title "Duomu $version" \
-  --notes "安装：\`curl -fsSL https://collie.taoai.site/install.sh | sh\`（做 hub 加 \`-s -- hub\`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。")
+  --notes "$release_notes")

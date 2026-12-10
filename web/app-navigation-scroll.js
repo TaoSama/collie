@@ -28,6 +28,7 @@ collieApp.register(function* (shared) {
     if (v === "auto") return "auto:" + shared.autoTab;
     if (v === "devices") return "devices:" + shared.devTab;
     if (v === "prefs") return "prefs";
+    if (v === "changelog") return "changelog";
     if (v === "wb") return "wb:" + (id || "");
     if (v === "file") return "file:" + (id || "");
     if (v === "ext") return "ext:" + (id || "");
@@ -39,6 +40,7 @@ collieApp.register(function* (shared) {
     if (v === "auto") return (0, shared.$)("#auto-body");
     if (v === "devices") return (0, shared.$)("#devices-body");
     if (v === "prefs") return (0, shared.$)("#prefs-body");
+    if (v === "changelog") return (0, shared.$)("#changelog-body");
     if (v === "wb") return (0, shared.workbenchInbox)() ? (0, shared.$)("#auto-body") : (0, shared.$)("#wb-main");
     if (v === "file") return (0, shared.$)("#rv-scroller");
     if (v === "ext") return (0, shared.$)("#x-thread")?.parentElement || null;

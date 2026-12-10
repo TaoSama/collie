@@ -255,6 +255,8 @@ Useful scripts:
 - `sh scripts/demo.sh` — rebuild `docs/demo/` from the real frontend and mock data
 - `sh scripts/release.sh v2026.1124.1 --dry` — cross-compile 4-platform release artifacts and checksums into `dist/`
 
+`--publish` first synchronizes tags from `origin`, then generates **新功能 / 修复** sections from non-merge Conventional Commits between the previous `vYYYY.MMDD.N` tag and the release revision, before the install instructions. Use clear `feat` / `fix` subjects; a tag synchronization failure, missing generator, missing previous tag, or invalid git range stops the release.
+
 ```text
 main.go              Entrypoint: version string + collie.Main
 internal/collie/     Hub, node, fleet routing, super-agent, CLI, extensions host, Workbench, Web Push
