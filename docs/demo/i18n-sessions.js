@@ -66,6 +66,7 @@
     "side.derivedBranches": ["派生分支 · {n}", "Derived · {n}"],
     "side.archivedProjects": ["已归档项目", "Archived projects"],
     "side.archivedSessionCount": ["{n} 会话", "{n} sessions"],
+    "side.archivedSessionCountOne": ["{n} 会话", "{n} session"],
     "side.restoreProject": ["恢复", "Restore"],
     "side.clearArchived": ["清空归档", "Clear archived"],
     "side.clearArchivedTitle": ["清空已归档项目？", "Clear archived projects?"],
@@ -77,6 +78,7 @@
     "side.markAllReadCount": ["全部标为已读（{n} 未读）", "Mark all as read ({n} unread)"],
     "side.noUnread": ["当前无未读会话", "No unread sessions"],
     "side.markedReadAll": ["已将 {n} 个未读会话标为已读", "Marked {n} sessions as read"],
+    "side.markedReadAllOne": ["已将 {n} 个未读会话标为已读", "Marked {n} session as read"],
     "side.markedReadOne": ["已标为已读", "Marked as read"],
     "side.emptyAll": ["没有会话。点右上角 + 新建，或让 Collie 派一个。", "No sessions yet. Click + to start one, or ask Collie."],
 

@@ -104,6 +104,17 @@ function createRuntime({
     archivedProjectKeys: () => [],
     derivedOpen: () => false,
     sideAllRows: [],
+    sideVisibleRows: [],
+    isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
+    isSideComposing: () => false,
+    // Test doubles: the real renderers live in app-sidebar-projects.js and are
+    // covered by sidebar-projects tests; keep the data-fold shell and row HTML.
+    renderProjectGroup: (g, ctx = {}) => {
+      const fk = "p:" + g.key;
+      const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : false;
+      return `<details class="group proj" data-fold="${fk}" data-dflt="0" ${folded ? "" : "open"}><summary><h2>${g.label}</h2></summary><ul class="list">${g.rows.map((r) => r.html).join("")}</ul></details>`;
+    },
+    renderArchivedSection: () => "",
     ago: (t) => (t ? "1m" : ""),
     isArchivedHistory: (h) => !!h?.archived_at,
     archiveLabel: () => "",

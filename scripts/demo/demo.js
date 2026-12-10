@@ -1135,6 +1135,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/aliases") return json(aliases());
     if (p === "/api/super/seen") return json({ ok: true });
+    if (p === "/api/seen" && method === "POST") {
+      const target = agents.find((x) => x.pane_id === body.pane);
+      if (target && target.status === "done") { target.status = "idle"; delete target.done_since; }
+      pushAll();
+      return json({ ok: true });
+    }
     if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
     if (p === "/api/super/clear-pending") {

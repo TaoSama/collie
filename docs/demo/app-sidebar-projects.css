@@ -1,6 +1,6 @@
 /* Sidebar project search, pin/archive actions, derived branch fold and the
-   archived-projects section. Tokens only; mobile sizes live in the real
-   media query at the bottom. */
+   archived-projects section. Tokens only; touch sizes live in real pointer
+   and width media queries at the bottom. */
 
 .side-search-row { display: flex; align-items: center; gap: 6px; }
 .side-search-row .side-search-field { flex: 1; min-width: 0; }
@@ -51,6 +51,9 @@
   color: var(--fg);
 }
 .side-search-field input::placeholder { color: var(--fg-4); }
+/* The field carries its own clear button; never show the WebKit native one. */
+.side-search-field input::-webkit-search-cancel-button,
+.side-search-field input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 .side-search-clear {
   flex: none;
   display: grid;
@@ -74,8 +77,9 @@
   padding: 0 1px;
 }
 
-/* Project summary: pin mark and hover-revealed pin/archive controls. */
-.group.proj > summary { position: relative; }
+/* Project summary keeps the title and its pin/archive actions on one line. */
+.group.proj > summary { position: relative; display: flex; align-items: center; }
+.group.proj > summary h2 { flex: 1; min-width: 0; }
 .proj-pin-mark {
   display: inline-flex;
   align-items: center;
@@ -146,6 +150,8 @@
   cursor: pointer;
   font-size: var(--fs-small);
   font-weight: var(--fw-medium);
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--t-meta);
   transition: background .12s, color .12s;
 }
@@ -215,11 +221,21 @@
 }
 .arch-restore:hover { color: var(--fg); border-color: var(--fg-4); }
 
+/* Touch pointers have no hover: project actions stay reachable on every width,
+   including wide touch layouts that miss the narrow-width media query. */
+@media (pointer: coarse) {
+  .proj-acts { opacity: 1; pointer-events: auto; }
+  .proj-act-btn { width: 44px; height: 44px; }
+  .proj-archived-clear { min-height: 44px; }
+  .arch-restore { min-height: 44px; }
+  .arch-proj-row { min-height: 44px; }
+}
+
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .side-search-field { height: 44px; }
   .side-search-clear { width: 44px; height: 44px; }
   .side-batch-read { width: 44px; height: 44px; }
-  .proj-acts { opacity: 1; pointer-events: auto; }
+  /* Match the global 16px mobile input rule so focusing never zooms iOS. */
+  .side-search-field input { font-size: var(--fs-lead); }
   .derived-group > summary { min-height: 44px; }
-  .arch-proj-row { min-height: 44px; }
 }
