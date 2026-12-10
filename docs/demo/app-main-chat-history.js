@@ -988,9 +988,9 @@ collieApp.register(function* (shared) {
       } else if (warn > 0) {
         msg = globalThis.CollieI18n?.t("chat.clearDoneWarn", { n: cleared, warn }) ?? `已清除 ${cleared} 项，${warn} 项本地已标读、飞书已读尚未确认`;
       } else if (gone > 0) {
-        msg = globalThis.CollieI18n?.t("chat.clearDonePartial", { n: cleared, gone }) ?? `已清除 ${cleared} 项（${gone} 项已先行处理，未批准审批、未发送回复）`;
+        msg = globalThis.CollieI18n?.t("chat.clearDonePartial", { n: cleared, gone }) ?? `已清除 ${cleared} 项（${gone} 项已先行处理）`;
       } else {
-        msg = globalThis.CollieI18n?.t("chat.clearDone", { n: cleared }) ?? `已清除 ${cleared} 项（未批准审批、未发送回复）`;
+        msg = globalThis.CollieI18n?.t("chat.clearDone", { n: cleared }) ?? `已清除 ${cleared} 项`;
       }
       (0, shared.toast)(msg, kind, canUndo ? {
         ms: 5000,

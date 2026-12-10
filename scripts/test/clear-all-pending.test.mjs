@@ -220,7 +220,7 @@ test("selective clear-pending sheet groups items, defaults all checked, tracks e
 
   // Toast shows accurate count + undo action.
   assert.equal(h.toasts.length, 1);
-  assert.match(h.toasts[0].msg, /已清除 3 项（未批准审批、未发送回复）/);
+  assert.match(h.toasts[0].msg, /^已清除 3 项$/);
   assert.equal(h.toasts[0].opts.action.label, "撤销");
 
   // Trigger undo -> calls /api/super/restore-pending and restores items.
@@ -248,7 +248,7 @@ test("confirmClearPending handles concurrent gone items gracefully and unmuteAsk
 
   h.shared.openClearPendingSheet();
   await h.shared.confirmClearPending();
-  assert.match(h.toasts[0].msg, /已清除 1 项（1 项已先行处理/);
+  assert.match(h.toasts[0].msg, /^已清除 1 项（1 项已先行处理）$/);
   assert.equal(h.shared.state.agents[0].ask_muted, true);
 
   await h.shared.unmuteAsk("w2:p1");
