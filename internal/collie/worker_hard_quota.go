@@ -27,8 +27,26 @@ var (
 
 	// workerCLIRetryLoopRe matches an explicit CLI retry banner ("Retrying…",
 	// "attempt 2/10", "retry in 30s", "正在重试"), not the bare word "retry"
-	// that appears in code, diffs, docs, and task output.
-	workerCLIRetryLoopRe = regexp.MustCompile(`(?i)(?:\bretrying\b|\bretry(?:ing)?\s+(?:in|after|attempt)\b|\bretry\s+\d+\s*(?:/|of)\s*\d+\b|\battempt\s+\d+\s*(?:/|of)\s*\d+\b|\bretry\s+in\s+\d+\s*(?:s|sec|seconds?|m|min|minutes?)\b|重试\s*\d+\s*(?:/|of)?\s*\d*|正在重试|自动重试|重试中)`)
+	// that appears in code, diffs, docs, and task output. The Chinese branch
+	// only accepts CLI status shapes: an explicit fraction, an ordinal banner,
+	// or a status word. Bare past-tense narration such as "重试 12 次后转
+	// dead" (a report describing another system's history) must not match.
+	workerCLIRetryLoopRe = regexp.MustCompile(`(?i)(?:\bretrying\b|\bretry(?:ing)?\s+(?:in|after|attempt)\b|\bretry\s+\d+\s*(?:/|of)\s*\d+\b|\battempt\s+\d+\s*(?:/|of)\s*\d+\b|\bretry\s+in\s+\d+\s*(?:s|sec|seconds?|m|min|minutes?)\b|重试\s*\d+\s*[/／]\s*\d+|重试\s*\d+\s*次\s*[（(]\s*共\s*\d+\s*次\s*[）)]|第\s*\d+\s*次重试|正在重试|自动重试|重试中)`)
+
+	// hardQuotaMarkdownProseRe flags Markdown authoring syntax a raw CLI
+	// diagnostic never carries. A quota phrase inside such a line is the
+	// worker's own report prose rather than its terminal error.
+	hardQuotaMarkdownProseRe = regexp.MustCompile(`\*\*|^#{1,6}[ \t]`)
+
+	// hardQuotaErrorPrefixRe matches the leading wording of a genuine CLI
+	// diagnostic row. Seeing one closes the current assistant reply block, so
+	// the rows after it are scanned as terminal output instead of report prose.
+	hardQuotaErrorPrefixRe = regexp.MustCompile(`(?i)^(?:api\s*error\b|error\s*[:：]|错误\s*[:：]|请求失败|request\s+failed\b|send\s+message\s+error|too\s+many\s+requests\b|rate\s*limit(?:ed)?\b|429\b)`)
+
+	// hardQuotaDecorationCutset strips terminal glyphs and the emoji
+	// variation selector before testing whether a row starts with an error
+	// prefix.
+	hardQuotaDecorationCutset = " \t\r\n⎿⏺●•✗✘⚠■│∷>❯️"
 
 	// workerHardQuotaContextRe requires explicit error context near the
 	// hard-quota phrase so ordinary prose about quotas is not read as a CLI
@@ -87,10 +105,27 @@ func isHardQuotaDetectorLine(line string) bool {
 		strings.Contains(line, "workerHardQuota")
 }
 
+// isHardQuotaStatusBoundary reports whether a row is a genuine CLI diagnostic
+// or TUI status line rather than a continuation of the assistant's Markdown
+// reply. Such a row closes the current reply block. A warning glyph followed by
+// Markdown authoring (for example "⚠️ **巡检报告**") is report prose, not a
+// boundary.
+func isHardQuotaStatusBoundary(line string) bool {
+	t := strings.TrimLeft(line, hardQuotaDecorationCutset)
+	if t == "" {
+		return false
+	}
+	if brailleSpinnerRe.MatchString(t) {
+		return true // braille spinner frames used by the Antigravity/Codex TUI
+	}
+	return hardQuotaErrorPrefixRe.MatchString(t)
+}
+
 type hardQuotaLine struct {
-	raw    string
-	line   string
-	isTool bool
+	raw     string
+	line    string
+	isTool  bool
+	isReply bool
 }
 
 // detectWorkerHardQuotaScreen scans the bottom active tail of a terminal screen
@@ -106,6 +141,7 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	rawLines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
 	infos := make([]hardQuotaLine, 0, len(rawLines))
 	inTool := false
+	inReply := false
 	lastReply := 0
 	for _, raw := range rawLines {
 		trimmedRight := strings.TrimRight(raw, " \t\r")
@@ -114,14 +150,30 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 		if topLevel && line != "" {
 			if routerToolStart.MatchString(line) {
 				inTool = true
+				inReply = false
 			} else {
 				inTool = false
 			}
 		}
-		if line != "" && !inTool && isAssistantOutputLine(line) && !workerStopRe.MatchString(line) {
+		// Only the first row of an assistant reply carries the bullet glyph;
+		// wrapped rows and later Markdown paragraphs are continuation prose.
+		marker := line != "" && !inTool && isAssistantOutputLine(line) && !workerStopRe.MatchString(line)
+		if marker {
 			lastReply = len(infos) + 1
+			inReply = true
 		}
-		infos = append(infos, hardQuotaLine{raw: trimmedRight, line: line, isTool: inTool})
+		isReplyContinuation := false
+		if line != "" && !inTool && !marker && inReply {
+			// An explicit retry/status banner is itself terminal state, even
+			// when it is rendered before the error block; never swallow it as
+			// assistant prose.
+			if isHardQuotaStatusBoundary(line) || workerCLIRetryLoopRe.MatchString(line) {
+				inReply = false
+			} else {
+				isReplyContinuation = true
+			}
+		}
+		infos = append(infos, hardQuotaLine{raw: trimmedRight, line: line, isTool: inTool, isReply: isReplyContinuation})
 	}
 	// Keep only non-empty lines after the last reply: counting blank rows and
 	// status-bar decoration toward the tail window could push the quota line
@@ -145,7 +197,7 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 		if t == "" {
 			continue
 		}
-		if info.isTool || isHardQuotaCodeLine(t) || isHardQuotaDetectorLine(t) ||
+		if info.isTool || info.isReply || isHardQuotaCodeLine(t) || isHardQuotaDetectorLine(t) ||
 			workerTaskEchoLine(t, task) {
 			continue
 		}
@@ -155,6 +207,11 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	for i, info := range filtered {
 		line := info.line
 		if !hardQuotaLineMatches(line) {
+			continue
+		}
+		// Markdown authoring syntax marks the worker's own report; a raw CLI
+		// diagnostic line never contains bold/heading markup.
+		if hardQuotaMarkdownProseRe.MatchString(line) {
 			continue
 		}
 		lo, hi := i-2, i+2
