@@ -35,7 +35,7 @@ func TestManualCloseKeepsBusyTopicInDoneGroupAndPersists(t *testing.T) {
 	sp.st.Workers = map[string]*Worker{
 		"w1": {Name: "w1", Topic: "改版", Status: "working", CreatedAt: base},
 	}
-	if err := sp.closeTopicLocked("改版"); err != nil {
+	if _, err := sp.closeTopicLocked("改版"); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	view := sp.topicViewsLocked(nil)
@@ -70,7 +70,7 @@ func TestManualCloseDismissesDecisionsAndUndoRestores(t *testing.T) {
 	if len(before) != 1 || before[0].ID != "e1" {
 		t.Fatalf("setup pending = %+v", before)
 	}
-	if err := sp.closeTopicLocked("评审"); err != nil {
+	if _, err := sp.closeTopicLocked("评审"); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	if pending := sp.pendingLocked(base.Add(time.Minute)); len(pending) != 0 {
@@ -122,7 +122,7 @@ func TestManualCloseReopenDropsMarkerButKeepsDecisionsDismissed(t *testing.T) {
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "评审", Text: "选个方案", At: base, Options: []string{"A"}},
 	}
-	if err := sp.closeTopicLocked("评审"); err != nil {
+	if _, err := sp.closeTopicLocked("评审"); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	changed, err := sp.reopenTopicLocked("评审")
@@ -167,7 +167,7 @@ func TestManualCloseAutoReopensOnFreshActivity(t *testing.T) {
 			sp := manualCloseTestSuper(t)
 			sp.mu.Lock()
 			sp.st.Entries = []*Entry{{ID: "e1", Role: "collie", Thread: mainThread, Topic: "改版", Text: "开工", At: base}}
-			if err := sp.closeTopicLocked("改版"); err != nil {
+			if _, err := sp.closeTopicLocked("改版"); err != nil {
 				t.Fatalf("close: %v", err)
 			}
 			if _, ok := sp.topicManualClosed["改版"]; !ok {
@@ -198,7 +198,7 @@ func TestManualCloseReopenDerivesDoingWhileWorkerRuns(t *testing.T) {
 	sp.st.Workers = map[string]*Worker{
 		"w1": {Name: "w1", Topic: "改版", Status: "working", CreatedAt: base},
 	}
-	if err := sp.closeTopicLocked("改版"); err != nil {
+	if _, err := sp.closeTopicLocked("改版"); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	// New human message reopens; the worker is still running, so derivation
@@ -220,7 +220,7 @@ func TestManualCloseReopenDerivesDoingWhileWorkerRuns(t *testing.T) {
 func TestManualCloseRejectsUnknownTopic(t *testing.T) {
 	sp := manualCloseTestSuper(t)
 	sp.mu.Lock()
-	err := sp.closeTopicLocked("不存在的话题")
+	_, err := sp.closeTopicLocked("不存在的话题")
 	sp.mu.Unlock()
 	if err == nil {
 		t.Fatal("close of an unknown topic must fail")
@@ -237,7 +237,7 @@ func TestManualCloseAutoReopensWhenTimerFires(t *testing.T) {
 	sp.st.Timers = []*Timer{
 		{ID: "m1", Spec: "in 30m", Thread: mainThread, Topic: "提醒线", Text: "到点提醒", NextRun: base, Enabled: true, CreatedAt: base},
 	}
-	if err := sp.closeTopicLocked("提醒线"); err != nil {
+	if _, err := sp.closeTopicLocked("提醒线"); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	sp.mu.Unlock()

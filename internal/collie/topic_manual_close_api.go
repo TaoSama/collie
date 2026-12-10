@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -9,6 +10,10 @@ import (
 // synchronously, so the browser's five-second undo is a real persisted
 // rollback rather than a front-end-only state flip.
 
+// errManualCloseValidation marks a bad request (unknown/empty topic); any other
+// error from the transaction layer is a storage failure and must surface as 503.
+var errManualCloseValidation = errors.New("manual close validation failed")
+
 func (s *Server) superTopicClose(w http.ResponseWriter, r *http.Request) {
 	name, ok := topicNameFromBody(w, r)
 	if !ok {
@@ -16,16 +21,16 @@ func (s *Server) superTopicClose(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
-	err := sp.closeTopicLocked(name)
-	if err == nil {
+	changed, err := sp.closeTopicLocked(name)
+	if err == nil && changed {
 		sp.notifySubscribersLocked()
 	}
 	sp.mu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeManualCloseError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": changed})
 }
 
 func (s *Server) superTopicReopen(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +46,7 @@ func (s *Server) superTopicReopen(w http.ResponseWriter, r *http.Request) {
 	}
 	sp.mu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeManualCloseError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": changed})
@@ -60,10 +65,18 @@ func (s *Server) superTopicUndoClose(w http.ResponseWriter, r *http.Request) {
 	}
 	sp.mu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeManualCloseError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": changed})
+}
+
+func writeManualCloseError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errManualCloseValidation) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	queuedWriteError(w, err)
 }
 
 func topicNameFromBody(w http.ResponseWriter, r *http.Request) (string, bool) {

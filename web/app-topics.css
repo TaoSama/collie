@@ -104,23 +104,27 @@
 
 /* Manual topic close: a sibling action beside the row button (no nested
    interactive elements). Quiet until hover/focus on desktop, always visible
-   on touch. */
+   on touch. The wrap owns the hover/active tint so moving onto the action
+   never drops the row background. */
 .pt-row-wrap { display: flex; align-items: center; width: 100%; border-radius: calc(8px * var(--round)); }
 .pt-row-wrap > .pt-row { flex: 1; min-width: 0; }
-.pt-row-act { flex: none; align-self: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 7px;
+.pt-row-wrap:hover > .pt-row, .pt-row-wrap:focus-within > .pt-row { background: var(--bg-2); }
+.pt-row-act { flex: none; align-self: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: calc(7px * var(--round));
   background: transparent; color: var(--t-icon); display: inline-flex; align-items: center; justify-content: center;
   opacity: 0; cursor: pointer; transition: opacity .12s, background .12s, color .12s; }
 .pt-row-wrap:hover .pt-row-act, .pt-row-wrap:focus-within .pt-row-act, .pt-row-act.always-show { opacity: 1; }
 .pt-row-act:hover { background: var(--bg-3); color: var(--fg); }
 .pt-row-act .ico { width: 16px; height: 16px; }
-.ptx-bar-note .pt-close-link { flex: none; gap: 4px; height: 32px; min-height: 32px; padding: 0 9px;
-  border: var(--bw) solid var(--line-2); border-radius: 7px; background: var(--bg);
+/* Three-class specificity beats the later .ptx-bar-note .pt-link 44px rule on
+   desktop: this bordered pill stays a strict 32px visual control. */
+.ptx-bar-note-acts { gap: 6px; }
+.ptx-bar-note .pt-link.pt-close-link { flex: none; gap: 4px; height: 32px; min-height: 32px; padding: 0 9px;
+  border: var(--bw) solid var(--line-2); border-radius: calc(7px * var(--round)); background: var(--bg);
   font-weight: var(--fw-medium); white-space: nowrap; text-decoration: none; }
-.ptx-bar-note .pt-close-link:hover { background: var(--bg-2); border-color: var(--fg-4); color: var(--fg); }
+.ptx-bar-note .pt-link.pt-close-link:hover { background: var(--bg-2); border-color: var(--fg-4); color: var(--fg); }
 .pt-close-link .ico { width: 14px; height: 14px; }
 #run-view .fv-actions .pt-topic-state { flex: none; }
 #run-view .fv-actions .pt-topic-state .ico { width: 14px; height: 14px; }
-.pt-row-check .ico { width: 15px; height: 15px; }
 .ptx-bar .mono, .ptg .mono, .ptt .mono, #run-view .mono { font-family: var(--mono); font-size: .92em; }
 .ptx-bar .spacer { flex: 1; }
 .ptt { padding: 4px 8px 6px; }
@@ -258,8 +262,11 @@ body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; 
   .ptx-bar-panel { max-height: min(334px, calc(var(--vh, 100dvh) * .42), var(--composer-overlay-max, 42vh)); }
   .pt-row { min-height: 48px; padding: 8px 10px; }
   .pt-row-act { opacity: 1; width: 44px; height: 44px; }
-  .ptx-bar-note .pt-close-link { height: 44px; min-height: 44px; }
-  #run-view .fv-actions .pt-topic-state { min-height: 44px; }
+  /* 30px visual pill, with a transparent ::before hit area expanded to 44px. */
+  .ptx-bar-note .pt-link.pt-close-link { height: 30px; min-height: 30px; min-width: 0; position: relative; }
+  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px; }
+  #run-view .fv-actions .pt-topic-state { height: 32px; min-height: 0; position: relative; }
+  #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px; }
 }
 /* Real 44x44px non-overlapping touch targets without negative vertical margins. */
 @media (pointer: coarse) {
@@ -270,6 +277,8 @@ body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; 
   .ptx-bar-note .pt-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; margin: 0; }
   .pt-row { min-height: 48px; padding: 8px 10px; }
   .pt-row-act { opacity: 1; width: 44px; height: 44px; }
-  .ptx-bar-note .pt-close-link { height: 44px; min-height: 44px; }
-  #run-view .fv-actions .pt-topic-state { min-height: 44px; }
+  .ptx-bar-note .pt-link.pt-close-link { height: 30px; min-height: 30px; min-width: 0; position: relative; }
+  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px; }
+  #run-view .fv-actions .pt-topic-state { height: 32px; min-height: 0; position: relative; }
+  #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px; }
 }

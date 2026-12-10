@@ -11,6 +11,8 @@ collieApp.register(function* (shared) {
   };
   const icon = (name) => window.collieIcons.svg(name);
   const UNDO_MS = 5000;
+  // One in-flight request per topic prevents double taps from racing.
+  const inFlight = new Set();
 
   const topicOf = (name) => (shared.topicByName ? shared.topicByName(name) : null);
 
@@ -30,7 +32,7 @@ collieApp.register(function* (shared) {
   }
 
   async function requestClose(name) {
-    if (!name) return;
+    if (!name || inFlight.has(name)) return;
     const reason = blockerReason(topicOf(name));
     if (reason) {
       const ok = await shared.ask({
@@ -40,27 +42,46 @@ collieApp.register(function* (shared) {
       });
       if (!ok) return;
     }
+    inFlight.add(name);
     try {
       await post("/api/super/topic/close", name);
+      // Closing the topic currently filtered to: return to the all-messages view
+      // so the closed chip does not stay pinned in the active row; undo restores it.
+      const wasFiltered = shared.topicFilter === name;
+      if (wasFiltered) shared.clearTopicFilter?.();
       shared.toast(tx("topic.closeToast", "已将「{name}」标记为已完成", { name }), "", {
         ms: UNDO_MS,
-        action: { label: tx("topic.undo", "撤销"), onClick: () => post("/api/super/topic/undo-close", name) },
+        action: {
+          label: tx("topic.undo", "撤销"),
+          onClick: async () => {
+            const res = await post("/api/super/topic/undo-close", name);
+            if (res?.changed && wasFiltered) shared.selectTopicFilter?.(name);
+          },
+        },
       });
     } catch (err) {
       shared.toast(err.message || String(err), "attn");
+    } finally {
+      inFlight.delete(name);
     }
   }
 
   async function requestReopen(name) {
-    if (!name) return;
+    if (!name || inFlight.has(name)) return;
+    inFlight.add(name);
     try {
-      await post("/api/super/topic/reopen", name);
+      const res = await post("/api/super/topic/reopen", name);
+      // A naturally completed topic carries no manual marker: changed=false and
+      // must not show a fake success toast.
+      if (!res?.changed) return;
       shared.toast(tx("topic.reopenToast", "已重新打开「{name}」", { name }), "", {
         ms: UNDO_MS,
         action: { label: tx("topic.undo", "撤销"), onClick: () => post("/api/super/topic/close", name) },
       });
     } catch (err) {
       shared.toast(err.message || String(err), "attn");
+    } finally {
+      inFlight.delete(name);
     }
   }
 
@@ -97,7 +118,15 @@ collieApp.register(function* (shared) {
       return;
     }
     const t = topicOf(name);
-    const done = !!t && t.state === "done";
+    // Only a human-closed topic offers reopen; an active topic offers close.
+    // A naturally completed topic shows no state action here.
+    const manualDone = !!t && t.state === "done" && t.manual_closed;
+    const active = !!t && t.state !== "done";
+    if (!manualDone && !active) {
+      existing?.remove();
+      return;
+    }
+    const done = manualDone;
     const attr = done ? "data-pt-reopen" : "data-pt-close";
     if (existing && existing.dataset[done ? "ptReopen" : "ptClose"] === name) return;
     existing?.remove();

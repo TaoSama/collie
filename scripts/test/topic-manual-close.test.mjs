@@ -18,10 +18,15 @@ function pureTopics() {
 const sampleTopics = (T) => T.buildTopics([
   { name: "评审", color: 1, state: "pending", count: 3, latest: "2026-12-10T09:00:00Z" },
   { name: "改版", color: 2, state: "doing", count: 5, latest: "2026-12-10T08:00:00Z" },
-  { name: "旧案", color: 3, state: "done", count: 2, latest: "2026-12-08T08:00:00Z", done_at: "2026-12-08T09:00:00Z" },
+  { name: "旧案", color: 3, state: "done", manual_closed: true, count: 2, latest: "2026-12-08T08:00:00Z", done_at: "2026-12-08T09:00:00Z" },
 ], []);
 
-test("topic rows expose close on active topics and reopen on done ones, without nested buttons", () => {
+// A topic that reached done on its own (no manual marker) gets no action button.
+const naturalDoneTopics = (T) => T.buildTopics([
+  { name: "自然完", color: 4, state: "done", count: 2, latest: "2026-12-08T08:00:00Z", done_at: "2026-12-08T09:00:00Z" },
+], []);
+
+test("topic rows expose close on active topics and reopen only on manually closed ones", () => {
   const T = pureTopics();
   const html = T.topicsTabHTML(sampleTopics(T), {}, esc);
   const wraps = html.split('<div class="pt-row-wrap">').slice(1);
@@ -35,14 +40,22 @@ test("topic rows expose close on active topics and reopen on done ones, without 
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="评审"[^>]*aria-label="标记已完成 评审">[\s\S]*<circle cx="12" cy="12" r="10"\/>/);
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="改版"[^>]*aria-label="标记已完成 改版">/);
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-reopen="旧案"[^>]*aria-label="重新打开 旧案">[\s\S]*M9 14 4 9l5-5/);
+
+  // Naturally completed topics expose neither close nor reopen.
+  const naturalHtml = T.topicsTabHTML(naturalDoneTopics(T), {}, esc);
+  assert.doesNotMatch(naturalHtml, /data-pt-close|data-pt-reopen/);
+  const naturalWrap = naturalHtml.split('<div class="pt-row-wrap">').slice(1)[0];
+  assert.equal([...naturalWrap.matchAll(/<button[\s\S]*?<\/button>/g)].length, 1, "natural-done row keeps only its reader button");
 });
 
-test("selected topic note shows the explicit light close button, and reopen when the topic is done", () => {
+test("selected topic note shows the close button while active and reopen only when manually closed", () => {
   const T = pureTopics();
   const active = T.barHTML(sampleTopics(T), { filter: "改版", open: false, shown: 5 }, esc);
   assert.match(active, /<button type="button" class="pt-link pt-close-link" data-pt-close="改版">[\s\S]*?<span>标记已完成<\/span>/);
   const done = T.barHTML(sampleTopics(T), { filter: "旧案", open: false, shown: 2 }, esc);
   assert.match(done, /<button type="button" class="pt-link pt-close-link" data-pt-reopen="旧案">[\s\S]*?<span>重新打开<\/span>/);
+  const natural = T.barHTML(naturalDoneTopics(T), { filter: "自然完", open: false, shown: 2 }, esc);
+  assert.doesNotMatch(natural, /pt-close-link/);
 });
 
 test("manual_closed flag from the hub survives buildTopics onto the topic view", () => {
@@ -88,7 +101,7 @@ function miniEl(tag = "div") {
   };
 }
 
-function controllerHarness({ topic = null, askResult = true, readerName = "" } = {}) {
+function controllerHarness({ topic = null, askResult = true, readerName = "", apiChanged = true } = {}) {
   const calls = { api: [], toasts: [], asks: [] };
   const clickHandlers = [];
   let observerCb = null;
@@ -118,10 +131,16 @@ function controllerHarness({ topic = null, askResult = true, readerName = "" } =
   vm.runInContext(readWeb("app-topic-close.js"), ctx);
 
   // Mirrors the real module: topicReaderName is a live getter (a string).
+  const filterCalls = [];
+  let currentFilter = "";
   const shared = {
     topicByName: (name) => (topic && topic.name === name ? topic : null),
     get topicReaderName() { return readerName; },
-    api: async (path, opts) => { calls.api.push([path, opts]); return { ok: true }; },
+    get topicFilter() { return currentFilter; },
+    selectTopicFilter: (n) => { filterCalls.push("set:" + n); currentFilter = n; },
+    clearTopicFilter: () => { filterCalls.push("clear"); currentFilter = ""; },
+    // Reopen/undo report changed=true by default; individual tests override.
+    api: async (path, opts) => { calls.api.push([path, opts]); return { ok: true, changed: apiChanged }; },
     ask: async (payload) => { calls.asks.push(payload); return askResult; },
     toast: (msg, kind, opts) => { calls.toasts.push([msg, kind, opts]); return () => {}; },
   };
@@ -135,26 +154,40 @@ function controllerHarness({ topic = null, askResult = true, readerName = "" } =
     }
   };
   return {
-    calls, click, fvActions,
+    calls, click, fvActions, filterCalls,
+    setFilter: (f) => { currentFilter = f; },
     pulseReader: () => observerCb?.(),
     closeBtn: (name) => Object.assign(miniEl("button"), { dataset: { ptClose: name } }),
     reopenBtn: (name) => Object.assign(miniEl("button"), { dataset: { ptReopen: name } }),
   };
 }
 
-test("closing a clean topic posts immediately and offers a real undo endpoint", async () => {
+test("closing a clean topic posts immediately, clears a matching filter, and offers a real undo", async () => {
   const h = controllerHarness({ topic: { name: "改版", state: "doing" } });
+  h.setFilter("改版");
   h.click(h.closeBtn("改版"));
   await flushAsync();
   assert.equal(h.calls.asks.length, 0, "no blocker, no confirmation");
   assert.equal(h.calls.api[0][0], "/api/super/topic/close");
   assert.equal(h.calls.api[0][1].body.name, "改版");
   assert.equal(h.calls.toasts[0][0], "已将「改版」标记为已完成");
+  // P1-8: closing the filtered topic returns to the all-messages view.
+  assert.ok(h.filterCalls.includes("clear"), "filter cleared on close");
   const undo = h.calls.toasts[0][2].action;
   assert.equal(undo.label, "撤销");
   await undo.onClick();
   assert.equal(h.calls.api[1][0], "/api/super/topic/undo-close");
   assert.equal(h.calls.api[1][1].body.name, "改版");
+  // Undo restores the previous filter.
+  assert.ok(h.filterCalls.includes("set:改版"), "filter restored on undo");
+});
+
+test("closing a topic that is not filtered leaves the filter untouched", async () => {
+  const h = controllerHarness({ topic: { name: "改版", state: "doing" } });
+  h.setFilter("别的话题");
+  h.click(h.closeBtn("改版"));
+  await flushAsync();
+  assert.ok(!h.filterCalls.includes("clear"), "unrelated filter must stay");
 });
 
 test("a pending topic requires confirmation; cancelling skips the API, confirming closes", async () => {
@@ -180,12 +213,21 @@ test("a running worker also blocks the one-tap close behind confirmation", async
 });
 
 test("reopen posts the reopen endpoint and its undo closes the topic again", async () => {
-  const h = controllerHarness({ topic: { name: "旧案", state: "done" } });
+  const h = controllerHarness({ topic: { name: "旧案", state: "done", manual_closed: true } });
   h.click(h.reopenBtn("旧案"));
   await flushAsync();
   assert.equal(h.calls.api[0][0], "/api/super/topic/reopen");
+  assert.equal(h.calls.toasts.length, 1, "changed=true shows the success toast");
   await h.calls.toasts[0][2].action.onClick();
   assert.equal(h.calls.api[1][0], "/api/super/topic/close");
+});
+
+test("reopen on a naturally completed topic (changed=false) shows no fake success", async () => {
+  const h = controllerHarness({ topic: { name: "自然完", state: "done" }, apiChanged: false });
+  h.click(h.reopenBtn("自然完"));
+  await flushAsync();
+  assert.equal(h.calls.api[0][0], "/api/super/topic/reopen");
+  assert.equal(h.calls.toasts.length, 0, "changed=false must not toast a fake reopen");
 });
 
 test("the topic reader header gets a state action that flips with the topic state", async () => {
@@ -197,11 +239,16 @@ test("the topic reader header gets a state action that flips with the topic stat
   assert.match(btn.innerHTML, /data-icon="circle-check"/);
   assert.match(btn.innerHTML, /标记已完成/);
 
-  const done = controllerHarness({ topic: { name: "改版", state: "done" }, readerName: "改版" });
+  const done = controllerHarness({ topic: { name: "改版", state: "done", manual_closed: true }, readerName: "改版" });
   done.pulseReader();
   btn = done.fvActions.children[0];
   assert.ok(btn.className.includes("ghost"));
   assert.equal(btn.dataset.ptReopen, "改版");
   assert.match(btn.innerHTML, /data-icon="undo-2"/);
   assert.match(btn.innerHTML, /重新打开/);
+
+  // A naturally completed topic shows no state action in the reader.
+  const natural = controllerHarness({ topic: { name: "自然完", state: "done" }, readerName: "自然完" });
+  natural.pulseReader();
+  assert.equal(natural.fvActions.children.length, 0, "natural-done topic gets no reader state button");
 });

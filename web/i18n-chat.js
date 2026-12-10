@@ -384,6 +384,7 @@
     "topic.placeholderSend": ["发到「{name}」…", "Message \"{name}\"…"],
     "topic.placeholderQuote": ["随引用发到「{name}」…", "Message \"{name}\" via quote…"],
     "topic.replyPlaceholder": ["回复「{name}」…", "Reply in \"{name}\"…"],
+    "topic.closedReplyPlaceholder": ["发送消息将重新打开此话题…", "Send a message to reopen this topic…"],
     "topic.sourceNote": ["memory/{name} · Collie 维护，人可以直接改{extra}", "memory/{name} · Maintained by Collie; editable directly{extra}"],
     "topic.sourceNoteOkr": [" · 完成超过 3 天的条目由 Dream 归档", " · Items completed >3 days ago are archived by Dream"],
     "topic.markDone": ["标记已完成", "Mark done"],

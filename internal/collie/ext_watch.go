@@ -1716,6 +1716,17 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 	if targetThread == "" {
 		targetThread = mainThread
 	}
+	// Reopen a manually closed topic when its main-thread watch timer fires,
+	// persisting the marker removal in the same transaction as the trigger.
+	manualReopenTopic, manualReopenJSON := "", ""
+	if isMainThread(targetThread) {
+		if j, ok, err := sp.manualReopenKVLocked(cleanTopic(tmCopy.Topic)); err != nil {
+			log.Printf("watch timer %s manual reopen kv: %v", t.ID, err)
+			return
+		} else if ok {
+			manualReopenTopic, manualReopenJSON = cleanTopic(tmCopy.Topic), j
+		}
+	}
 	text := formatTimerTimeoutText(&tmCopy)
 	trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, timerTriggerKey("timer-timeout", tmCopy.ID, tmCopy.WakeGen), tmCopy.Target, tmCopy.ID)
 	if trig != nil {
@@ -1727,6 +1738,13 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 		if err := setWatchHitTrigger(tx, consumedKey, "once", trig.ID); err != nil {
 			sp.st.Seq = prevSeq
 			log.Printf("watch timer %s hit trigger: %v", t.ID, err)
+			return
+		}
+	}
+	if manualReopenJSON != "" {
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicManualCloseKVKey, manualReopenJSON); err != nil {
+			sp.st.Seq = prevSeq
+			log.Printf("watch timer %s manual reopen persist: %v", t.ID, err)
 			return
 		}
 	}
@@ -1743,6 +1761,7 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 			sp.watches[idx] = linkedWatchCopy
 		}
 	}
+	sp.applyCommittedManualReopenLocked(manualReopenTopic)
 	sp.publishTriggerLocked(trig, th)
 	sp.changed()
 }

@@ -352,7 +352,11 @@ func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	if e != nil && e.Topic != "" && !e.Removed && isMainThread(e.Thread) {
 		// Any fresh main-thread activity on a manually closed topic reopens it;
 		// the next view derives state from the live signals instead of the marker.
-		sp.reopenManualCloseLocked(e.Topic)
+		// Purely informational events (e.g. "worker 已停止") carry no new progress,
+		// so they must not reopen the topic the worker was closed under.
+		if !(e.Role == "event" && e.Tone == "info") {
+			sp.reopenManualCloseLocked(e.Topic)
+		}
 		active := len(cleanOptions(e.Options)) > 0 || e.Check || sp.topicHasRunningWorkerLocked(e.Topic)
 		sp.ensureTopicColorLocked(e.Topic, active)
 	}

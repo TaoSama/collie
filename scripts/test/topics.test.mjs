@@ -75,7 +75,7 @@ test("topic chips show color dots and no permanent 全部 pill; the expanded lis
   const topics = T.buildTopics([
     { name: "任务浮层", color: 2, state: "pending", count: 3, latest: "2026-12-06T10:00:00Z" },
     { name: "真机验收", color: 4, state: "doing", count: 2, latest: "2026-12-06T09:00:00Z" },
-    { name: "方向评审", color: 1, state: "done", count: 5, latest: "2026-12-06T08:00:00Z", done_at: "2026-12-06T08:00:00Z" },
+    { name: "方向评审", color: 1, state: "done", manual_closed: true, count: 5, latest: "2026-12-06T08:00:00Z", done_at: "2026-12-06T08:00:00Z" },
   ], [{ id: "e1", topic: "任务浮层", text: "第一条", at: "2026-12-06T10:00:00Z" }]);
   const closed = T.barHTML(topics, {}, esc);
   const chips = [...closed.matchAll(/<button type="button" class="ptx-chip[^"]*"[\s\S]*?<\/button>/g)].map((m) => m[0]);
