@@ -91,6 +91,28 @@ test("main chat opts into block sharing without leaking entries to session threa
   assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers \}\)/);
 });
 
+test("block share buttons carry data-i18n so the lazy dictionary can re-translate them", () => {
+  const src = "```go\npackage main\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\n| H1 | H2 |\n| -- | -- |\n| a | b |";
+  const html = md(src, { rich: true, copyCode: true, shareBlocks: true });
+
+  // Code block: title/aria re-translated, visible label re-translated.
+  const codeBtn = html.match(/<button[^>]*md-code-share[\s\S]*?<\/button>/)[0];
+  assert.match(codeBtn, /data-i18n-title="shareCard.codeModalTitle"/);
+  assert.match(codeBtn, /data-i18n-aria="shareCard.codeModalTitle"/);
+  assert.match(codeBtn, /<span data-i18n="shareCard.blockExport">/);
+
+  // Mermaid block (icon-only): title/aria re-translated.
+  const mermaidBtn = html.match(/<button[^>]*data-share-block="mermaid"[\s\S]*?<\/button>/)[0];
+  assert.match(mermaidBtn, /data-i18n-title="shareCard.diagramModalTitle"/);
+  assert.match(mermaidBtn, /data-i18n-aria="shareCard.diagramModalTitle"/);
+
+  // Table block: title/aria plus the visible export label.
+  const tableBtn = html.match(/<button[^>]*md-table-share[\s\S]*?<\/button>/)[0];
+  assert.match(tableBtn, /data-i18n-title="shareCard.tableModalTitle"/);
+  assert.match(tableBtn, /data-i18n-aria="shareCard.tableModalTitle"/);
+  assert.match(tableBtn, /<span data-i18n="shareCard.blockExport">/);
+});
+
 test("rich chat links decorate forge objects and keep custom inline labels", () => {
   const html = md([
     "https://github.com/org/repo/pull/17?plain=1",

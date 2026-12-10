@@ -217,6 +217,15 @@
 :is(#v-collie, #run-view) .mine:is(:hover, :focus-within) .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time ~ .msg-acts { opacity: 1; pointer-events: auto; }
 .msg-acts button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: calc(6px * var(--round)); background: none; color: inherit; cursor: pointer; }
 .msg-acts button:hover { background: var(--bg-2); color: var(--fg); }
+/* Loading feedback for an action button awaiting lazy assets; keeps the 26px
+   footprint and swaps its icon for a scoped spinner rather than resizing. */
+.msg-acts button[aria-busy="true"] { position: relative; pointer-events: none; opacity: .7; cursor: default; }
+.msg-acts button[aria-busy="true"] svg { visibility: hidden; }
+.msg-acts button[aria-busy="true"]::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px;
+  border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .msg-acts button[aria-busy="true"]::before { animation: none; } }
 .msg-acts button.pin-btn.on { color: var(--pin); }
 .msg-acts button.pin-btn.on .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
 .msg-acts svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: calc(1.8 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round; }

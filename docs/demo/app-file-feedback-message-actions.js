@@ -344,13 +344,17 @@ collieApp.register(function* (shared) {
   // Resolve asset URLs against the current document base so the same code works
   // when served from a sub-path (the static demo lives under /demo/).
   const shareAssetURL = (name) => new URL(name, document.baseURI).href;
+  // Assets that already loaded successfully, so a retry after a later failure
+  // does not inject a duplicate <link>/<script>.
+  const loadedShareAssets = new Set();
   function loadShareAsset(tagName, name) {
     const url = shareAssetURL(name);
+    if (loadedShareAssets.has(url)) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const el = document.createElement(tagName);
       if (tagName === "link") el.rel = "stylesheet";
       el[tagName === "link" ? "href" : "src"] = url;
-      el.onload = () => resolve(el);
+      el.onload = () => { loadedShareAssets.add(url); resolve(el); };
       el.onerror = () => { el.remove(); reject(new Error("failed to load " + url)); };
       document.head.appendChild(el);
     });
