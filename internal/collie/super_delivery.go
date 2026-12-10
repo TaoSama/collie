@@ -292,12 +292,14 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 		sp.cancelLarkDeliveryLocked(list[0])
 		return larkDelivery{}, false, 0, false
 	}
-	if req := list[0].LarkRequest; list[0].Source == larkSource && req != nil && target != routerName {
+	if list[0].Source == larkSource && target != routerName {
 		w := sp.st.Workers[target]
-		if req.Doc != nil || req.OtherTrigger || (w != nil && w.Restricted) {
-			restricted := (req.Doc != nil || req.OtherTrigger) && lark.mode == larkRestricted
+		if w != nil && w.Restricted {
+			return larkDelivery{}, false, 0, false
+		}
+		if req := list[0].LarkRequest; req != nil && (req.Doc != nil || req.OtherTrigger) {
 			if w == nil || w.Ended || w.Conv != strings.TrimPrefix(list[0].Thread, extThreadPrefix) ||
-				w.PaneID != pane || !w.matchesDocAccess(restricted) {
+				w.PaneID != pane {
 				return larkDelivery{}, false, 0, false
 			}
 		}

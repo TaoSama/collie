@@ -168,17 +168,18 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	var botRoute larkBotRoute
 	canUseWorker := true
-	var restricted bool
 	alias := t.Alias
-	if req := t.LarkRequest; c.Ext == larkxID && req != nil && (req.Doc != nil || req.OtherTrigger || (w != nil && w.Restricted)) {
-		policy, allowed := sp.larkDeliveryLocked(t)
-		if !allowed || (w != nil && !w.Ended && w.ConvTrigger != "") {
+	if c.Ext == larkxID {
+		if req := t.LarkRequest; req != nil && (req.Doc != nil || req.OtherTrigger || (w != nil && w.Restricted)) {
+			if _, allowed := sp.larkDeliveryLocked(t); !allowed {
+				return false
+			}
+		}
+		if w != nil && !w.Ended && w.ConvTrigger != "" && (w.Restricted || (t.LarkRequest != nil && t.LarkRequest.Doc != nil)) {
 			return false
 		}
-		restricted = (req.Doc != nil || req.OtherTrigger) && policy.mode == larkRestricted
-		canUseWorker = w != nil && w.matchesDocAccess(restricted)
-		if restricted {
-			alias = "" // restricted launches never use account launcher aliases
+		if w != nil && w.Restricted {
+			canUseWorker = false
 		}
 	}
 	if c.Ext == larkBotID {
@@ -205,33 +206,23 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 			if w != nil {
 				previous = *w
 			}
-			go h.startConvWorker(c, topic, previous, t, botRoute, restricted)
+			go h.startConvWorker(c, topic, previous, t, botRoute)
 		}
 	}
 	return false
 }
 
-func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *Trigger, botRoute larkBotRoute, restricted bool) {
+func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *Trigger, botRoute larkBotRoute) {
 	key := conv.convKey(topic)
 	defer h.starting.Delete(key)
 	spec := SpawnSpec{
-		Thread:     conv.threadOf(topic),
-		Name:       convWorkerName(conv, topic),
-		By:         "collie",
-		Subscribe:  true,
-		Conv:       key,
-		Restricted: restricted,
+		Thread:    conv.threadOf(topic),
+		Name:      convWorkerName(conv, topic),
+		By:        "collie",
+		Subscribe: true,
+		Conv:      key,
 	}
-	resume := old
-	if conv.Ext == larkxID && old.Name != "" && !old.matchesDocAccess(restricted) {
-		// A permission change rotates the worker, keeping each permission
-		// mode's transcript available only to subsequent turns in that mode.
-		resume = h.docWorkerToResume(key, restricted)
-		if resume.BotAgentRetiring {
-			return // wait for the previous pane to release this session
-		}
-	}
-	sameAlias := resume.Name != "" && (restricted || workerMatchesAlias(&resume, t.Alias))
+	sameAlias := old.Name != "" && !old.Restricted && workerMatchesAlias(&old, t.Alias)
 	if conv.Ext == larkBotID {
 		spec.Machine = botRoute.machine
 		sameAlias = sameAlias && botRoute.matches(&old)
@@ -242,10 +233,10 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 			spec.Alias = &p.WorkerAlias
 		}
 	}
-	if sameAlias && resume.Session != "" {
-		spec.Resume = resume.Session
+	if sameAlias && old.Session != "" {
+		spec.Resume = old.Session
 		if spec.BotAgentLaunch == "" {
-			spec.Machine, spec.Kind, spec.Alias = resume.Machine, resume.Kind, resume.Alias
+			spec.Machine, spec.Kind, spec.Alias = old.Machine, old.Kind, old.Alias
 		}
 	}
 	if spec.Machine == "" && conv.Ext != larkBotID {
@@ -265,7 +256,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	if _, err := h.s.herdr.machine(spec.Machine); err != nil {
 		return // a dedicated request waits while its paired computer is disconnected
 	}
-	if !spec.Restricted && t.Alias != "" && spec.Resume == "" {
+	if t.Alias != "" && spec.Resume == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), aliasAskTimeout)
 		a := h.s.findAliasOn(ctx, spec.Machine, t.Alias)
 		cancel()
@@ -308,25 +299,12 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 			th.Subscribers = remove(th.Subscribers, old.Name)
 		}
 		if previous := h.sp.st.Workers[old.Name]; previous != nil && previous.Conv == key &&
-			(conv.Ext == larkBotID || conv.Kind == "doc" || (conv.Ext == larkxID && !previous.matchesDocAccess(spec.Restricted))) {
+			(conv.Ext == larkBotID || conv.Kind == "doc" || previous.Restricted) {
 			h.sp.retireBotAgentLocked(previous)
 		}
 		h.sp.changed()
 	}
 	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk(topic, func(a *ConvAsk) { a.Worker = w.Name }) })
-}
-
-func (h *extHost) docWorkerToResume(conv string, restricted bool) Worker {
-	h.sp.mu.Lock()
-	defer h.sp.mu.Unlock()
-	var newest Worker
-	for _, w := range h.sp.st.Workers {
-		if w.Conv == conv && (w.Ended || w.BotAgentRetiring) && !w.Stopped &&
-			w.Session != "" && w.matchesDocAccess(restricted) && w.CreatedAt.After(newest.CreatedAt) {
-			newest = *w
-		}
-	}
-	return newest
 }
 
 // The first queued request also carries the worker's instructions. Saving

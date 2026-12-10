@@ -269,9 +269,9 @@ func (sp *Super) tick(parent context.Context) {
 				continue // reconnect first so queued requests can be rechecked against the owner
 			}
 		}
-		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && (req.Doc != nil || req.OtherTrigger) {
+		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && req.Doc != nil {
 			if docTurns[t.Thread] {
-				continue // an alias or permission change applies in request order
+				continue // an alias change applies in request order
 			}
 			docTurns[t.Thread] = true
 		}

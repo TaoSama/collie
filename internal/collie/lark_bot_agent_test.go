@@ -222,7 +222,7 @@ func TestLarkBotAgentGroupReusesOrdinaryLaunch(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "group", Sender: "ou_other", Text: "hello", Addressed: true})
 	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
 	c, _ := f.h.store.conv(cid)
-	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set), false)
+	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set))
 
 	worker := f.sp.convWorkerLocked(c, "")
 	if worker == nil {
@@ -237,7 +237,7 @@ func TestLarkBotAgentGroupReusesOrdinaryLaunch(t *testing.T) {
 	if !f.sp.workerBypassesLocked(worker) {
 		t.Fatal("auto-approve/bypass chain does not cover the anyone group worker")
 	}
-	for _, dir := range []string{filepath.Join(f.sp.dir, restrictedWorkerRoot), filepath.Join(nodeData, restrictedWorkerRoot)} {
+	for _, dir := range []string{filepath.Join(f.sp.dir, "ext-sandbox"), filepath.Join(nodeData, "ext-sandbox")} {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Fatalf("restricted sandbox directory was created at %s", dir)
 		}
@@ -313,7 +313,7 @@ func TestLarkBotAgentGroupLaunchesThroughConfiguredAlias(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "group", Sender: "ou_other", Text: "hello", Addressed: true})
 	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
 	c, _ := f.h.store.conv(cid)
-	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set), false)
+	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set))
 
 	worker := f.sp.convWorkerLocked(c, "")
 	if worker == nil {
@@ -396,7 +396,7 @@ func TestLarkBotAgentRejectsHub(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm", Sender: botOwner, Text: "hello"})
 	request := f.sp.st.Triggers[0]
 	c, _ := f.h.store.conv(convID(larkBotID, botDM))
-	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set), false)
+	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set))
 	if request.Status != "failed" || f.terminal.count("workspace.create") != 0 {
 		t.Fatalf("hub accepted private worker: %s", request.Status)
 	}
@@ -429,7 +429,7 @@ func TestLarkBotAgentReplacementClosesPreviousWorkspaceAfterTurn(t *testing.T) {
 
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "old", Sender: botOwner, Text: "old request"})
 	c, _ := f.h.store.conv(convID(larkBotID, botDM))
-	f.h.startConvWorker(c, "", Worker{}, f.sp.st.Triggers[0], f.h.larkBotRoute(c, f.run.set), false)
+	f.h.startConvWorker(c, "", Worker{}, f.sp.st.Triggers[0], f.h.larkBotRoute(c, f.run.set))
 	old := f.sp.convWorkerLocked(c, "")
 	if old == nil || old.Cwd != nodeHome || old.Kind != "claude" || old.Machine != "mac" {
 		t.Fatalf("unexpected launch: %+v", old)
@@ -451,7 +451,7 @@ func TestLarkBotAgentReplacementClosesPreviousWorkspaceAfterTurn(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "new", Sender: botOwner, Text: "new request"})
 	c, _ = f.h.store.conv(c.ID)
 	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
-	f.h.startConvWorker(c, "", *old, request, f.h.larkBotRoute(c, f.run.set), false)
+	f.h.startConvWorker(c, "", *old, request, f.h.larkBotRoute(c, f.run.set))
 	c, _ = f.h.store.conv(c.ID)
 	current := f.sp.convWorkerLocked(c, "")
 	if current == nil || current == old || !old.BotAgentRetiring || current.Model != "opus" || current.Session != "" {
@@ -504,7 +504,7 @@ func TestLarkBotAgentAliasFailsClosed(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "alias", Sender: botOwner, Text: "hello"})
 	dm, _ := f.h.store.conv(convID(larkBotID, botDM))
 	dmRequest := f.sp.st.Triggers[0]
-	f.h.startConvWorker(dm, "", Worker{}, dmRequest, f.h.larkBotRoute(dm, f.run.set), false)
+	f.h.startConvWorker(dm, "", Worker{}, dmRequest, f.h.larkBotRoute(dm, f.run.set))
 	if dmRequest.Status != "failed" || f.terminal.count("workspace.create") != 0 {
 		t.Fatal("invalid alias silently fell back to direct launch")
 	}
@@ -517,7 +517,7 @@ func TestLarkBotAgentAliasFailsClosed(t *testing.T) {
 	}
 	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
 	request := f.sp.st.Triggers[1]
-	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set), false)
+	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set))
 	// Group workers resolve the configured alias through the ordinary launch
 	// path: an alias that cannot be resolved must fail closed instead of
 	// silently dropping to a plain agent.
@@ -527,4 +527,23 @@ func TestLarkBotAgentAliasFailsClosed(t *testing.T) {
 	if request.Status != "failed" || f.terminal.count("workspace.create") != 0 {
 		t.Fatalf("group launch should fail closed without a workspace: status=%s", request.Status)
 	}
+}
+
+type startCapture struct {
+	net.Conn
+	commands chan<- []string
+}
+
+func (c startCapture) Write(data []byte) (int, error) {
+	var req struct {
+		Method string
+		Params struct{ Args []string }
+	}
+	if err := json.Unmarshal(data, &req); err != nil {
+		return 0, err
+	}
+	if req.Method == "agent.start" {
+		c.commands <- req.Params.Args
+	}
+	return c.Conn.Write(data)
 }

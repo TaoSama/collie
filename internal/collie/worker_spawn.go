@@ -51,7 +51,6 @@ type SpawnSpec struct {
 	Resume             string
 	LarkRequestTrigger string
 	Conv               string // extension conversation whose first request is already queued
-	Restricted         bool
 	BotAgentLaunch     string
 	Topic              string
 	Worktree           bool
@@ -73,8 +72,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		if resume != "" {
 			return nil, nil, launchError("configuration", errors.New("--worktree cannot be combined with --resume"))
 		}
-		if spec.Restricted || spec.BotAgentLaunch != "" {
-			return nil, nil, launchError("configuration", errors.New("--worktree is not supported for restricted or bot-agent launches"))
+		if spec.BotAgentLaunch != "" {
+			return nil, nil, launchError("configuration", errors.New("--worktree is not supported for bot-agent launches"))
 		}
 	}
 	if err := sp.checkMachineResourcesForSpawn(m); err != nil {
@@ -130,19 +129,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 	}
 	var dir string
-	if spec.Restricted {
-		dir, err = sp.s.restrictedWorkerDir(m, spec.Conv)
-		if err != nil {
-			releaseSession()
-			if _, offline := sp.s.herdr.machine(machine); offline != nil {
-				return nil, nil, offline
-			}
-			if failure := classifyLaunch(err, "", ""); failure.Category == "retry" {
-				return nil, nil, failure
-			}
-			return nil, nil, launchError("configuration", fmt.Errorf("prepare restricted worker directory: %w", err))
-		}
-	} else if spec.BotAgentLaunch != "" {
+	if spec.BotAgentLaunch != "" {
 		if m.Local {
 			dir, err = launchDir(m.Home, cwd)
 		} else {
@@ -277,7 +264,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		defer releaseWTReserve()
 	}
 	var project *taskProject
-	if !spec.Restricted && spec.Conv == "" {
+	if spec.Conv == "" {
 		project = sp.s.workerTaskProject(m.ID, dir)
 	}
 	liveNames := sp.spawnLiveTakenNames(m)
@@ -360,8 +347,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
-	w.Conv, w.Restricted = spec.Conv, spec.Restricted
-	w.AskPermissions = sp.st.Settings.AskPermissions || spec.Restricted
+	w.Conv = spec.Conv
+	w.AskPermissions = sp.st.Settings.AskPermissions
 	where := ""
 	if !m.Local {
 		where = " @ " + m.Name
@@ -438,12 +425,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if def {
 		aliasName = sp.st.Settings.WorkerAlias
 	}
-	// Restricted external turns (larkx document/other-trigger) always start
-	// plain without a launcher alias; ordinary workers keep theirs. The
-	// account default alias assigned above must be dropped explicitly.
-	if spec.Restricted {
-		aliasName = ""
-	} else if spec.Alias != nil {
+	if spec.Alias != nil {
 		aliasName = *spec.Alias
 	}
 	if spec.BotAgentLaunch == "" && def && aliasName == sp.st.Settings.WorkerAlias {
@@ -471,9 +453,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	sp.registerWorkerSpawnLocked(w, spawnCancel)
 	sp.mu.Unlock()
 	wargs := withBypass(modelArgs(kind, model, effort), kind, ask)
-	if spec.Restricted {
-		wargs = append(wargs, restrictedWorkerArgs(kinds[kind])...)
-	}
 
 	// started answers whoever is still waiting on the spawn (superSpawn waits
 	// a few seconds): a failure it hears it can say at once, as the spawn's
@@ -531,7 +510,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		})
 		// codex's resume is a subcommand: it goes first, the flags after it.
 		args := append(resumeArgs(kinds[kind], resume), wargs...)
-		if kinds[kind] == "claude" && !spec.Restricted {
+		if kinds[kind] == "claude" {
 			// Reporting back is part of the job; don't make it a permission prompt.
 			args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
 		}
@@ -660,7 +639,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			}
 			return
 		}
-		w.RestrictedLaunch = spec.Restricted
 		w.Status = "idle"
 		w.BusySince = time.Time{}
 		if blocked {

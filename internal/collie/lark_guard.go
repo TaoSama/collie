@@ -81,14 +81,6 @@ type larkRequest struct {
 	OtherTrigger bool               `json:"other_trigger,omitempty"`
 }
 
-// A restricted document turn never resumes a session that had broader access.
-func (w *Worker) matchesDocAccess(restricted bool) bool {
-	if restricted {
-		return w.hasRestrictedLaunch()
-	}
-	return !w.Restricted
-}
-
 func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
 	r := &larkRequest{Actor: larkUnknown, PublicEpoch: c.LarkPublicEpoch}
 	switch {
