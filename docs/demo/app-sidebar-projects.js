@@ -124,15 +124,18 @@ collieApp.register(function* (shared) {
       if (undoKey) undoKeys.push(undoKey);
     }
     const n = unread.length;
-    (0, shared.toast)(t(n === 1 ? "side.markedReadAllOne" : "side.markedReadAll",
-      n === 1 ? "已将 1 个未读会话标为已读" : `已将 ${n} 个未读会话标为已读`, { n }), "", {
+    // Native pane seen cannot be reversed, so only offer Undo when at least one
+    // explicit mark can actually be restored; a native-only batch gets no dead action.
+    const opts = undoKeys.length ? {
       action: {
         label: t("ctx.undo", "撤销"),
         onClick: async () => {
           for (const key of undoKeys) await shared.setMark(key, { unread: true });
         },
       },
-    });
+    } : undefined;
+    (0, shared.toast)(t(n === 1 ? "side.markedReadAllOne" : "side.markedReadAll",
+      n === 1 ? "已将 1 个未读会话标为已读" : `已将 ${n} 个未读会话标为已读`, { n }), "", opts);
   }
 
   // Derived groups default to collapsed; only explicit opens are stored.
