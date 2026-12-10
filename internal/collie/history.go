@@ -441,6 +441,10 @@ func writeEarlier(w http.ResponseWriter, r *http.Request, path, format string, b
 		changed()
 		return
 	}
+	if r.URL.Query().Get("queries") == "1" {
+		writeQueryEarlier(w, r, path, format, before, ordinary, generation, cwd...)
+		return
+	}
 	msgs, cursor, err := readEarlier(r.Context(), path, format, before, earlierPage, ordinary, cwd...)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "读取更早的消息失败"})

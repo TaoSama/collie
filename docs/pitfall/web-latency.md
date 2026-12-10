@@ -46,6 +46,12 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 
 测量方法：用 Playwright 打开线上页面，用 Event Timing 和 CDP `Performance.getMetrics` 看每次按键的处理时间、排版次数和长任务。
 
+## 新界面模块也要进轻量测试
+
+`readAppFiles` 和 Go 的 `runAppJS` 只装配 `index.html` 里的 `app-*.js`。纯数据模块若使用其他文件名，真实页面能跑，轻量 harness 却会在初始化时缺依赖。新模块统一用 `app-*.js` 和 `collieApp.register(function* ...)`，模型经 shared binding 暴露；不要为了让测试通过而跳过新模块。
+
+高频 SSE 下，导航点、展开面板这类有焦点的 DOM 不应每次整片重写。按条目内容、目标节点、当前筛选和语言做签名；输入没变时只同步几何状态，展开面板的滚动位置也要保留。
+
 ## 自动化页切 tab 不等网络
 
 自动化页的 tab 以前点了才请求 `/api/super/{triggers,timers,memory,settings}`，内容等接口回来才换。2026-11 用无头 Chrome 测量（单次接口请求 1.4–8.5 秒）每次切换 0.4–3 秒，旧请求晚到时还会把别的 tab 的内容画进当前 tab。现在：

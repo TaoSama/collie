@@ -15,6 +15,8 @@ collieApp.register(function* (shared) {
     get topicByName() { return (name) => topics.get(name) || null; },
     get goalsChanged() { return goalsChanged; },
     get topicFilter() { return filter; },
+    get topicWashes() { return washes; },
+    get toggleTopicWashes() { return toggleWashes; },
     get clearTopicFilter() { return clearTopicFilter; },
     get clearTopicFilterForEntry() { return clearTopicFilterForEntry; },
     get clearTopicFilterForPane() { return clearTopicFilterForPane; },
@@ -158,8 +160,9 @@ collieApp.register(function* (shared) {
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     if (typeof shared.renderTopicReader === "function") shared.renderTopicReader();
     const box = $("#super-thread");
-    if (!box || shared.view !== "collie") { clearWashObserver(); return; }
+    if (!box || shared.view !== "collie") { clearWashObserver(); shared.refreshMainRail?.(); return; }
     applyFilter();
+    shared.refreshMainRail?.();
   }
   const washObserved = new Set();
   let washRO = null, vCollieMO = null;
@@ -411,14 +414,19 @@ collieApp.register(function* (shared) {
     renderBar();
     if (restoreFocus && !runCoversBar()) bar?.querySelector("[data-ptx-bar-toggle]")?.focus();
   }
+  function toggleWashes() {
+    washes = !washes;
+    shared.store.set("topicWashes", washes);
+    document.body.classList.toggle("ptx-nowash", !washes);
+    renderBar();
+    placeWashes();
+    shared.refreshMainRail?.();
+  }
   document.addEventListener("click", (ev) => {
     if (!ev.target.closest?.("#ptx-bar")) return;
     const f = ev.target.closest("[data-ptx-filter]");
     if (f) { setFilter(f.dataset.ptxFilter, !!f.closest(".ptx-bar-panel")); return; }
-    if (ev.target.closest("[data-ptx-eye]")) {
-      washes = !washes; shared.store.set("topicWashes", washes);
-      document.body.classList.toggle("ptx-nowash", !washes); renderBar(); placeWashes(); return;
-    }
+    if (ev.target.closest("[data-ptx-eye]")) { toggleWashes(); return; }
     if (ev.target.closest("[data-ptx-bar-toggle]")) { if (runCoversBar()) return; barOpen = !barOpen; if (barOpen) closePending(); renderBar(); }
   });
   document.addEventListener("click", (ev) => {
