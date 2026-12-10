@@ -7,12 +7,21 @@
   const { esc } = window.collieMarkdown;
   const tx = (key, zh) => (globalThis.CollieI18n ? globalThis.CollieI18n.t(key, undefined, zh) : zh);
 
-  // Single-pass decode of XML's five predefined entities. A global replace
-  // scans left to right without re-matching its own output, so an encoded
-  // entity such as &amp;apos; becomes the literal text &apos; rather than
-  // being decoded a second time into a quote.
+  // Single-pass decode of XML entities: the five predefined named entities
+  // plus decimal (&#39;) and hex (&#x27;) numeric character references. The
+  // global replace scans left to right without re-matching its own output, so
+  // an encoded entity such as &amp;apos; or &amp;#39; becomes the literal text
+  // (&apos; / &#39;) rather than being decoded a second time into a quote.
   const XML_ENTITY = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&amp;": "&" };
-  const decodeXML = (s) => s.replace(/&(?:lt|gt|quot|apos|amp);/g, (entity) => XML_ENTITY[entity]);
+  const decodeXML = (s) => s.replace(/&(?:lt|gt|quot|apos|amp|#(?:\d+|[xX][0-9a-fA-F]+));/g, (entity) => {
+    const named = XML_ENTITY[entity];
+    if (named !== undefined) return named;
+    const hex = entity[2] === "x" || entity[2] === "X";
+    const codePoint = parseInt(entity.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
+    return Number.isFinite(codePoint) && codePoint <= 0x10ffff
+      ? String.fromCodePoint(codePoint)
+      : entity;
+  });
 
   // Fixed field order, one block per envelope. Whitespace between the tags
   // covers the two-space indentation the automation writer uses. The

@@ -76,6 +76,24 @@ test("decodes each entity exactly once, never twice (r2 regression)", () => {
   assert.equal(parse(envelope("&amp;lt;")).message, "&lt;");
   assert.equal(parse(envelope("&amp;amp;")).message, "&amp;");
   assert.equal(parse(envelope("&amp;quot;")).message, "&quot;");
+  assert.equal(parse(envelope("&amp;#39;")).message, "&#39;");
+  assert.equal(parse(envelope("&amp;#x27;")).message, "&#x27;");
+});
+
+test("decodes both apostrophe encodings and numeric/common entities (r3)", () => {
+  // The two apostrophe references the writer may emit for one character.
+  assert.equal(parse(envelope("it&apos;s")).message, "it's");
+  assert.equal(parse(envelope("it&#39;s")).message, "it's");
+  assert.equal(parse(envelope("it&#x27;s")).message, "it's");
+  assert.equal(parse(envelope("it&#X27;s")).message, "it's");
+  // Other named entities and a decimal reference keep working.
+  assert.equal(parse(envelope("a &lt; b &gt; c &quot;q&quot; &amp; d")).message, 'a < b > c "q" & d');
+  assert.equal(parse(envelope("&#65;B")).message, "AB");
+  assert.equal(parse(envelope("&#x41;B")).message, "AB");
+});
+
+test("leaves out-of-range numeric entities intact instead of throwing", () => {
+  assert.equal(parse(envelope("&#999999999;")).message, "&#999999999;");
 });
 
 test("rejects whitespace-only bodies while keeping non-empty whitespace (r2 regression)", () => {
