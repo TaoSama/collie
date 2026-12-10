@@ -11,6 +11,7 @@ collieApp.register(function* (shared) {
     get FILE_RE() { return FILE_RE; },
     get detectCodeLang() { return detectCodeLang; },
     get highlightCode() { return highlightCode; },
+    get splitHighlightedLines() { return splitHighlightedLines; },
     get HL_MAX_BYTES() { return HL_MAX_BYTES; },
     get HL_MAX_LINES() { return HL_MAX_LINES; },
   };
@@ -552,6 +553,6 @@ collieApp.register(function* (shared) {
   // It runs on escaped text, so it never meets a raw quote or tag.
   const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8}(?![\w\/])|(?:~\/|\/(?!\/)(?=[\w.\-+@%~]))(?:[\w.\-+@%~]+\/)*(?![\w.\-+@%~\/]))/g;
 
-  const { detectCodeLang, highlightCode, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(shared.esc);
+  const { detectCodeLang, highlightCode, splitHighlightedLines, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(shared.esc);
 
 });
