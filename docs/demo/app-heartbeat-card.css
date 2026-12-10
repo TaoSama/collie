@@ -1,0 +1,89 @@
+/* Codex heartbeat envelopes rendered as a quiet surface card: a character
+   dot for state (mirroring the TUI's ●/○ markers), neutral chrome, colour
+   only on the state dot. Tokens only — no literal colours. */
+.hb-card {
+  margin: 10px 0;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(12px * var(--round));
+  background: var(--bg-2);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.hb-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.hb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--fg-4);
+}
+.hb-id {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-card-h);
+  color: var(--fg);
+}
+.hb-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  color: var(--fg-4);
+}
+.hb-state .hb-dot { width: 6px; height: 6px; }
+.hb-card[data-decision="NOTIFY"] .hb-dot,
+.hb-card[data-decision="NOTIFY"] .hb-state { color: var(--info); }
+.hb-card[data-decision="NOTIFY"] .hb-dot { background: var(--info); }
+.hb-body {
+  margin-top: 10px;
+  padding-left: 15px;
+  font-size: var(--fs-msg);
+  line-height: var(--lh-msg);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.hb-body > :first-child { margin-top: 0; }
+.hb-body > :last-child { margin-bottom: 0; }
+.hb-source {
+  margin-top: 10px;
+  border-top: var(--bw) solid var(--line);
+  padding-top: 8px;
+}
+.hb-source > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+}
+.hb-source > summary::-webkit-details-marker { display: none; }
+.hb-gtr { display: inline-block; transition: transform .15s; }
+.hb-source[open] .hb-gtr { transform: rotate(90deg); }
+.hb-source pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: calc(8px * var(--round));
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  line-height: var(--lh-code);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) { .hb-gtr { transition: none; } }
