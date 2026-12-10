@@ -18,6 +18,14 @@ var bgFooter = regexp.MustCompile(`(?i)·\s*[1-9]\d*\s+` +
 	`|^[1-9]\d*\s+background\s+terminals?\s+running\b` +
 	`|^◯\s+\S.*\s{2,}\d+[hms]\b`)
 
+// bgRunningLine matches Antigravity's live task row, e.g.
+// "● [20:15:03] go test ./... running". The same shape also appears in older
+// transcript lines, so callers only treat the bottom couple of lines as live.
+var bgRunningLine = regexp.MustCompile(`^●\s+\[\d{2}:\d{2}:\d{2}\]\s+.*\brunning$`)
+
+// backgroundFooterScanLines bounds how far up a wrapped footer can sit.
+const backgroundFooterScanLines = 8
+
 func hasBackground(screen string) bool {
 	return backgroundFooter(screen) != ""
 }
@@ -25,20 +33,23 @@ func hasBackground(screen string) bool {
 // backgroundFooter returns the active work shown at the bottom of a screen.
 func backgroundFooter(screen string) string {
 	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	var recent []string
+	for i := len(lines) - 1; i >= 0 && len(recent) < backgroundFooterScanLines; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			recent = append(recent, l)
+		}
+	}
 	var footer string
-	seen := 0
-	for i := len(lines) - 1; i >= 0 && seen < 4; i-- {
-		l := strings.TrimSpace(lines[i])
-		if l == "" {
+	for i, l := range recent {
+		// A running task row counts only in the live bottom region; higher up
+		// it is just transcript history.
+		if !bgFooter.MatchString(l) && !(i < 2 && bgRunningLine.MatchString(l)) {
 			continue
 		}
-		seen++
-		if bgFooter.MatchString(l) {
-			if footer != "" {
-				l += "\n" + footer
-			}
-			footer = l
+		if footer != "" {
+			l += "\n" + footer
 		}
+		footer = l
 	}
 	return footer
 }

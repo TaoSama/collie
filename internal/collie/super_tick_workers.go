@@ -312,10 +312,20 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				}
 			}
 			switch {
-			case draft != "" && (completed || prev == "blocked" || a.CompletionSeq > prevComp):
-				if !sp.clearDraftTurnLocked(w, *w) {
-					w.Status, w.CompletionSeq = prev, prevComp
-					continue
+			case draft != "" && (completed || prev == "blocked" || a.CompletionSeq > prevComp || w.Background != nil):
+				if completed && w.Background == nil && w.RetryBrief == "" {
+					// Park until background work clears. The draft trigger
+					// stays attached so the agent's interim "waiting" line
+					// can never be captured as the draft; finishDraftTurn
+					// re-checks the wait on every tick until it settles.
+					w.Background = newWorkerBackgroundWait(w, now)
+					sp.dirty = true
+				}
+				if w.Background == nil {
+					if !sp.clearDraftTurnLocked(w, *w) {
+						w.Status, w.CompletionSeq = prev, prevComp
+						continue
+					}
 				}
 				fin = append(fin, workerTickResult{w: w, draft: draft, interrupted: interrupted})
 			case docTurn && interrupted:
@@ -326,13 +336,11 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				}
 				fin = append(fin, workerTickResult{w: w})
 			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError):
-				if w.Conv == "" || sp.s.ext == nil {
-					// herdr can report completion before the agent paints its footer.
-					w.Background = newWorkerBackgroundWait(w, now)
-					sp.dirty = true
-				} else {
-					fin = append(fin, workerTickResult{w: w})
-				}
+				// herdr can report completion before the agent paints its
+				// footer, and an extension agent deliberately ends its turn
+				// while a timer or background command is still running.
+				w.Background = newWorkerBackgroundWait(w, now)
+				sp.dirty = true
 			}
 		}
 		if !paused && sp.resumeDueLocked(w, a.Status, now) {

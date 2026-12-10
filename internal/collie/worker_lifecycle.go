@@ -158,6 +158,12 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if trigger != "" {
 			request, err = sp.deliveryTriggerLocked(trigger)
 		}
+		if w.Background != nil {
+			// workerWaiting let this completion through: the background wait
+			// is over, so drop it before the turn settles and persists.
+			w.Background = nil
+			sp.changed()
+		}
 		sp.mu.Unlock()
 		keepTrigger := false
 		if trigger != "" {
@@ -220,6 +226,22 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if text == "" {
 			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Collie 查看会话")
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
+			return
+		}
+		sp.mu.Lock()
+		// Re-check the live generation after the transcript IO: when this
+		// worker is registered, any pane/session/status/seq movement means a
+		// newer turn owns the pane and this transcript read would answer the
+		// wrong request. An unregistered worker (transient harness call) keeps
+		// the branch's historical trust-the-caller behavior.
+		cur := sp.st.Workers[snapshot.Name]
+		staleness := cur != nil && (cur != w || !cur.CreatedAt.Equal(snapshot.CreatedAt) || cur.Ended ||
+			cur.PaneID != snapshot.PaneID || cur.Session != snapshot.Session ||
+			cur.Status != snapshot.Status || cur.CompletionSeq != snapshot.CompletionSeq)
+		sp.mu.Unlock()
+		if staleness {
+			// A newer turn already owns the pane: publishing this transcript
+			// read would answer the wrong request. The new turn settles itself.
 			return
 		}
 		if out, err := sp.s.ext.sendOutMessage(snapshot.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
@@ -519,8 +541,17 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		m.Hash, m.Since = h, now
 	} else if !m.Stalled && now.Sub(m.Since) > backgroundStall {
 		m.Stalled = true
-		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
-			"worker %s has been waiting for background work with no visible progress for %d minutes. Its terminal shows:\n%s", w.Name, int(backgroundStall.Minutes()), footer), "", "", w.Name)
+		msg := fmt.Sprintf(
+			"worker %s has been waiting for background work with no visible progress for %d minutes. Its terminal shows:\n%s", w.Name, int(backgroundStall.Minutes()), footer)
+		if w.Conv != "" {
+			// The extension thread is subscribed by this worker itself;
+			// ingesting there loops the event back to it. Surface on the main
+			// thread like other dedicated-agent failures.
+			log.Printf("worker %s: %s", w.Name, msg)
+			sp.addEntryLocked("event", mainThread, msg, w.Name, "error")
+		} else {
+			sp.ingestLocked("worker", w.Thread, w.Name, msg, "", "", w.Name)
+		}
 	}
 	if m != *w.Background {
 		w.Background = &m
@@ -578,6 +609,33 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 	if d, ok := h.getDraft(t.Ref); !ok || d.Status != "pending" {
 		return
 	}
+	if !interrupted && sp.workerWaiting(ctx, w) {
+		return // background work still running; the draft stays attached
+	}
+	sp.mu.Lock()
+	if sp.st.Workers[w.Name] != w {
+		sp.mu.Unlock()
+		return
+	}
+	next := *w
+	next.DraftTrigger = ""
+	// Keep the wait when a conversation turn is still attached: its own
+	// settlement path clears it once the footer grace expires.
+	if next.ConvTrigger != "" {
+		next.Background = w.Background
+	} else {
+		next.Background = nil
+	}
+	if w.DraftTrigger != "" {
+		if err := sp.saveDeliveryStateLocked(nil, nil, &next); err != nil {
+			log.Printf("worker %s: clear draft turn: %v", w.Name, err)
+			sp.mu.Unlock()
+			return
+		}
+	}
+	*w = next
+	sp.changed()
+	sp.mu.Unlock()
 	if interrupted {
 		h.completeDraft(t.Ref, "", "AI 起草已中断")
 		return

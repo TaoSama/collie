@@ -147,8 +147,17 @@ func TestLarkDocAIWorkerSerializesCommentTurns(t *testing.T) {
 	sp.mu.Lock()
 	finished, _, _, _ := sp.tickWorkersLocked(time.Now(), false, map[string]*Worker{w.Name: w}, live, nil, nil, nil)
 	sp.mu.Unlock()
+	if len(finished) != 0 || w.Background == nil {
+		t.Fatalf("fast completion must arm the background wait first: finished=%d background=%+v", len(finished), w.Background)
+	}
+	// No background task paints a footer: once the grace expires the next tick
+	// schedules the anchored reply, matching a normal worker completion.
+	sp.mu.Lock()
+	w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+	finished, _, _, _ = sp.tickWorkersLocked(time.Now(), false, map[string]*Worker{w.Name: w}, live, nil, nil, nil)
+	sp.mu.Unlock()
 	if len(finished) != 1 || finished[0].w != w {
-		t.Fatal("fast completion did not schedule the anchored reply")
+		t.Fatal("fast completion did not schedule the anchored reply after the wait")
 	}
 	sp.workerSettled(t.Context(), finished[0].w, false)
 	expectDocTurn(t, sent, first, "答复 "+first.ID)
