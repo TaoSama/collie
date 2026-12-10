@@ -117,7 +117,7 @@
 
   // ───────────────────────────── the scene
   const machines = [
-    { id: "", name: "devbox", os: "linux/amd64", home: "/home/alex", local: true, online: true, agents: ["claude", "codex", "agy"] },
+    { id: "", name: "devbox", os: "linux/amd64", home: "/home/alex", local: true, online: true, version: "v0.2.41", agents: ["claude", "codex", "agy"] },
     { id: "macbook", name: "macbook", os: "darwin/arm64", home: "/Users/alex", online: true, version: "v0.2.41", agents: ["claude", "codex"] },
   ];
   const agent = (o) => ({ workspace_label: o.name, title: "", is_agent: true, machine: o.pane_id.includes("@") ? o.pane_id.split("@")[1] : "", session: "0193a1c2-" + o.workspace_id.replace(/\W/g, "") + "-demo", ...o });
@@ -1501,7 +1501,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const name = (q.get("name") || "file").replace(/[^\w.\u4e00-\u9fff-]/g, "_");
       const size = init.body?.size ?? init.body?.byteLength ?? 1024;
       const tag = (++seq).toString(16).padStart(6, "0");
-      return json({ path: `/home/alex/.collie/uploads/20261127/${tag}-${name}`, name, size });
+      const root = q.get("machine") === "macbook" ? "/Users/alex" : "/home/alex";
+      return json({ path: `${root}/.collie/uploads/20261127/${tag}-${name}`, name, size });
     }
     if (p === "/api/inbox") {
       const channelSync = Object.fromEntries(extData.extensions.filter(({ manifest }) => ["larkx", "wechat"].includes(manifest.id))
@@ -1775,6 +1776,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const totalFiles = files.length + dreams.length;
       const totalHits = [...files, ...dreams].reduce((s, f) => s + f.hits, 0);
       return json({ query: q.get("q") || "", files, dreams, total_files: totalFiles, total_hits: totalHits, truncated: false });
+    }
+    if (p === "/api/super/feedback" && method === "POST") {
+      const linked = body.entry && entries.find((e) => e.id === body.entry);
+      const mine = entry("user", `[反馈] ${body.description}`, { client_id: body.client_id,
+        ...(linked ? { re: { entry: linked.id, who: "Collie", text: linked.text } } : {}) });
+      entries.push(mine);
+      window.__collieDemoFeedback = body;
+      const trigger = "t-demo-feedback-" + seq;
+      pushAll();
+      setTimeout(() => {
+        entries.push(entry("collie", "排查完成（演示）：已定位消息操作栏的显隐竞争，并给出 3 步最小复现。Issue 草稿包含根因、复现步骤和去敏环境信息。", { options: ["提交 issue", "修改后提交", "不提交"] }));
+        pushAll();
+      }, 650);
+      return json({ entry: mine.id, trigger });
     }
     if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });
     if (p === "/api/wb/asks" && method === "POST") {

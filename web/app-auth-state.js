@@ -61,6 +61,7 @@ collieApp.register(function* (shared) {
     try {
       const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
       if (!res.ok) throw new Error("bad token");
+      globalThis.collieFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
@@ -79,6 +80,7 @@ collieApp.register(function* (shared) {
       const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
+      globalThis.collieFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
