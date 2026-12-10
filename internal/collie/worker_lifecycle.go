@@ -195,9 +195,14 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			if classifyStop(msg).retryable() {
 				sp.mu.Lock()
 				_, generation := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
+				// Only a real generation change suppresses the retry plan. A
+				// same-turn Status/CompletionSeq refresh (compaction, done ->
+				// idle) is not a new turn, and Background is cleared above by
+				// this very settlement once workerWaiting passes; comparing
+				// either here would make current always false and silently drop
+				// the retry (and its alert) for a parked turn's transient error.
 				current := generation && !w.Ended && !w.Stopped && !w.stopping &&
-					w.PaneID == snapshot.PaneID && w.Session == snapshot.Session && w.Status == snapshot.Status &&
-					w.CompletionSeq == snapshot.CompletionSeq && w.Background == snapshot.Background &&
+					w.PaneID == snapshot.PaneID && w.Session == snapshot.Session &&
 					w.ConvTrigger == trigger && w.Resumed == snapshot.Resumed && w.ResumeAt.Equal(snapshot.ResumeAt)
 				if !current {
 					keepTrigger = true // a newer observation owns the live turn
