@@ -14,48 +14,56 @@ import (
 	"github.com/TaoSama/collie/internal/extproto"
 )
 
-func TestWatchRuleLarkDMApprovalBoundaries(t *testing.T) {
+func TestWatchRuleSemanticMatchIgnoresConversationSwitch(t *testing.T) {
 	tests := []struct {
-		name       string
-		chatKind   string
-		replyMode  string
-		scopes     []string
-		fromYou    bool
-		authorized bool
-		want       bool
+		name      string
+		chatKind  string
+		replyMode string
+		scopes    []string
+		fromYou   bool
+		want      bool
 	}{
 		{
-			name:      "unauthorized dm approval",
+			name:      "dm approval matches in a closed conversation",
 			chatKind:  watchScopeDM,
 			replyMode: watchReplyModeApproval,
 			scopes:    []string{watchScopeDM},
 			want:      true,
 		},
 		{
-			name:      "unauthorized dm auto remains closed",
+			name:      "dm auto matches in a closed conversation",
 			chatKind:  watchScopeDM,
 			replyMode: watchReplyModeAuto,
 			scopes:    []string{watchScopeDM},
+			want:      true,
 		},
 		{
-			name:      "unauthorized group approval remains closed",
+			name:      "group approval matches without per-conversation handling",
 			chatKind:  chatGroup,
 			replyMode: watchReplyModeApproval,
 			scopes:    []string{watchScopeDM, watchScopeGroup},
+			want:      true,
 		},
 		{
-			name:      "unauthorized doc approval remains closed",
+			name:      "group auto matches without per-conversation handling",
+			chatKind:  chatGroup,
+			replyMode: watchReplyModeAuto,
+			scopes:    []string{watchScopeDM, watchScopeGroup},
+			want:      true,
+		},
+		{
+			name:      "doc approval matches at the rule layer",
 			chatKind:  watchScopeDoc,
 			replyMode: watchReplyModeApproval,
 			scopes:    []string{watchScopeDoc},
+			want:      true,
 		},
 		{
-			name:       "self chat remains excluded",
-			chatKind:   chatSelf,
-			replyMode:  watchReplyModeApproval,
-			scopes:     []string{watchScopeDM},
-			fromYou:    true,
-			authorized: true,
+			name:      "self chat remains excluded",
+			chatKind:  chatSelf,
+			replyMode: watchReplyModeApproval,
+			scopes:    []string{watchScopeDM},
+			fromYou:   true,
 		},
 		{
 			name:      "dm event must match dm rule scope",
@@ -80,15 +88,14 @@ func TestWatchRuleLarkDMApprovalBoundaries(t *testing.T) {
 				},
 			}
 			ev := IngressEvent{
-				Channel:        larkxID,
-				Chat:           "chat",
-				ChatKind:       tc.chatKind,
-				FromYou:        tc.fromYou,
-				LarkAuthorized: tc.authorized,
+				Channel:  larkxID,
+				Chat:     "chat",
+				ChatKind: tc.chatKind,
+				FromYou:  tc.fromYou,
 			}
 			got := watchRuleAllowed(ev, rule) && rule.Filter.matches(ev, nil)
 			if got != tc.want {
-				t.Fatalf("authorized semantic match = %v, want %v", got, tc.want)
+				t.Fatalf("semantic match = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -287,13 +294,13 @@ func TestWatchRuleSemanticExcludesBotAndMutedByDefault(t *testing.T) {
 			want:         true,
 		},
 		{
-			name:      "semantic excludes bot+muted unless both opted in",
-			action:    watchActionSemantic,
-			chatKind:  watchScopeDM,
-			chatTags:  []string{"bot"},
-			chatMuted: true,
+			name:       "semantic excludes bot+muted unless both opted in",
+			action:     watchActionSemantic,
+			chatKind:   watchScopeDM,
+			chatTags:   []string{"bot"},
+			chatMuted:  true,
 			includeBot: true,
-			want:      false,
+			want:       false,
 		},
 		{
 			name:     "semantic allows normal human dm",
@@ -329,12 +336,11 @@ func TestWatchRuleSemanticExcludesBotAndMutedByDefault(t *testing.T) {
 				},
 			}
 			ev := IngressEvent{
-				Channel:        larkxID,
-				Chat:           "chat-1",
-				ChatKind:       tc.chatKind,
-				ChatMuted:      tc.chatMuted,
-				ChatTags:       tc.chatTags,
-				LarkAuthorized: true,
+				Channel:   larkxID,
+				Chat:      "chat-1",
+				ChatKind:  tc.chatKind,
+				ChatMuted: tc.chatMuted,
+				ChatTags:  tc.chatTags,
 			}
 			got := watchRuleAllowed(ev, rule) && rule.Filter.matches(ev, nil)
 			if got != tc.want {

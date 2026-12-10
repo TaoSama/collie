@@ -125,15 +125,14 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 		}
 		d := larkDelivery{actor: actor, mode: larkRestricted}
 		if t.WatchReplyMode != "" {
+			// Message rules authorize through their own configuration and reply
+			// mode: the per-conversation /ai switch and public-access grant are
+			// not consulted, only that the inbox conversation still exists.
 			ext, id, ok := channelOf(t.WatchOriginThread)
 			if !ok || ext != larkxID || sp.s == nil || sp.s.ext == nil {
 				return d, false
 			}
-			c, ok := sp.s.ext.store.conv(id)
-			if !ok || c.LarkPublicEpoch != req.PublicEpoch {
-				return d, false
-			}
-			if !c.larkPublic() && !larkDMApprovalAllowed(c.Kind, t.WatchReplyMode) {
+			if _, ok := sp.s.ext.store.conv(id); !ok {
 				return d, false
 			}
 		}
@@ -184,7 +183,10 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	return d, false
 }
 
-// Recheck a queued reply after changes to the original public conversation.
+// larkxReplyAllowed rechecks a queued reply against the trigger's current
+// delivery policy: legacy requests depend on conversation access and directed
+// other-trigger state, while message-rule replies only need their inbox
+// conversation to still exist.
 func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 	sp := h.sp
 	sp.mu.Lock()
