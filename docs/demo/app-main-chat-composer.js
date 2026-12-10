@@ -248,7 +248,7 @@ collieApp.register(function* (shared) {
   }
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
-  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes) => {
+  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes, rawText) => {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
     const re = owner.reply;
     owner.reply = null;
@@ -256,6 +256,9 @@ collieApp.register(function* (shared) {
     try {
       const activeTopic = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
       const sent = await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: activeTopic, clearCrossTopic: true });
+      // Only prompts the hub actually accepted enter the history; a rejected
+      // send restores the draft instead.
+      if (sent?.receipt?.state === "queued") shared.promptHistory?.record(rawText);
       if (hasPastes && sent?.receipt?.state === "failed" && re) {
         owner.reply ||= re;
         if ((0, shared.superDraft)() === owner) shared.drawReply(owner);
