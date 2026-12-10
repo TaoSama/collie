@@ -2,6 +2,7 @@ import { readAppSource } from "./app-source.cjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
+import { readFileSync } from "node:fs";
 
 const app = readAppSource();
 const start = app.indexOf("  const DEVICE_PREVIEW_MS");
@@ -67,4 +68,12 @@ test("a failed QR request keeps the device list visible and can be retried", asy
   await next;
   assert.equal(f.pairError(), false);
   assert.deepEqual(f.draws.at(-1), [1, "retry"]);
+});
+
+test("device polling pauses in hidden tabs and refreshes immediately on return", () => {
+  const upgrades = readFileSync(new URL("../../web/app-devices-upgrades.js", import.meta.url), "utf8");
+  assert.match(upgrades, /setInterval\(\(\) => \{\s*if \(document\.hidden\) return;/);
+  const visibility = upgrades.slice(upgrades.indexOf('"visibilitychange"'));
+  assert.match(visibility, /document\.hidden \|\| shared\.view !== "devices" \|\| !shared\.devTimer/);
+  assert.match(visibility, /shared\.loadDevices\)\(\)/);
 });

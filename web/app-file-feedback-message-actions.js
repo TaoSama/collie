@@ -331,11 +331,45 @@ collieApp.register(function* (shared) {
       msgEl: msgEl || null,
     };
   }
-  globalThis.collieShareCard?.init?.({
+  const shareCardBridge = {
     getContext: resolveShareCardContext,
     getThumbUrl: (path) => thumbs.get(thumbKey(path)) || "",
     toast: (msg, kind) => (0, shared.toast)(msg, kind),
-  });
+  };
+
+  // Share-card assets stay out of the first-paint payload and load on first
+  // use. The cached promise dedupes concurrent clicks; a failed attempt resets
+  // so the next click can retry.
+  let shareCardReady;
+  function loadShareAsset(tagName, url) {
+    return new Promise((resolve, reject) => {
+      const el = document.createElement(tagName);
+      if (tagName === "link") el.rel = "stylesheet";
+      el[tagName === "link" ? "href" : "src"] = url;
+      el.onload = () => resolve(el);
+      el.onerror = () => { el.remove(); reject(new Error("failed to load " + url)); };
+      document.head.appendChild(el);
+    });
+  }
+  function ensureShareCardLoaded() {
+    if (globalThis.collieShareCard) return Promise.resolve(globalThis.collieShareCard);
+    if (!shareCardReady) {
+      shareCardReady = loadShareAsset("link", "/share-card.css")
+        .then(() => loadShareAsset("script", "/i18n-share-card.js"))
+        .then(() => loadShareAsset("script", "/share-card.js"))
+        .then(() => {
+          const api = globalThis.collieShareCard;
+          if (!api) throw new Error("share card api missing");
+          api.init(shareCardBridge);
+          return api;
+        })
+        .catch((err) => { shareCardReady = null; throw err; });
+    }
+    return shareCardReady;
+  }
+  function shareCardLoadFailed() {
+    (0, shared.toast)(globalThis.CollieI18n?.t("shareCard.loadFail", null, "分享组件加载失败，请重试"), "attn");
+  }
   const shareBlockSelectors = {
     mermaid: 'figure[data-rich-card="mermaid"]',
     table: ".rich-table",
@@ -373,13 +407,23 @@ collieApp.register(function* (shared) {
       const target = resolveShareBlock(blockButton);
       if (!target || blockButton.disabled) return;
       ev.preventDefault();
-      globalThis.collieShareCard?.open?.(target.entryId, target.msgEl, { block: target.block });
+      try {
+        const api = await ensureShareCardLoaded();
+        api.open(target.entryId, target.msgEl, { block: target.block });
+      } catch {
+        shareCardLoadFailed();
+      }
       return;
     }
     const sc = ev.target.closest(".share-card-btn[data-share-card]");
     if (sc) {
       ev.preventDefault();
-      globalThis.collieShareCard?.open?.(sc.dataset.shareCard, sc.closest(".msg"));
+      try {
+        const api = await ensureShareCardLoaded();
+        api.open(sc.dataset.shareCard, sc.closest(".msg"));
+      } catch {
+        shareCardLoadFailed();
+      }
       return;
     }
     const pb = ev.target.closest(".pin-btn[data-pin]");
