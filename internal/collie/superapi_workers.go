@@ -16,6 +16,21 @@ import (
 
 // ---------------------------------------------------------------- workers
 
+// superWorkerDetail returns one worker's full record. Default snapshots cap
+// ended workers, so clients hydrate the omitted ones on demand here.
+func (s *Server) superWorkerDetail(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	sp := s.sup
+	sp.mu.Lock()
+	wk, ok := sp.st.Workers[name]
+	sp.mu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown worker " + name})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"worker": cloneWorker(wk)})
+}
+
 // spawnBody is what `collie spawn` sends.
 type spawnBody struct {
 	Parent         string  `json:"parent"`

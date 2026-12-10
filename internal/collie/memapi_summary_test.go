@@ -1,0 +1,245 @@
+package collie
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type memSummaryResponse struct {
+	SummaryMode bool      `json:"summary_mode"`
+	MetaMode    bool      `json:"meta_mode"`
+	DoneCount   int       `json:"done_count"`
+	Files       []memFile `json:"files"`
+	Dreams      []memFile `json:"dreams"`
+}
+
+func newSummaryTestSuper(t *testing.T) *Super {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	st, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Super{dir: dir, db: db, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}}
+}
+
+func writeMemFixture(t *testing.T, sp *Super) {
+	t.Helper()
+	mem := sp.memDir()
+	heavy := strings.Repeat("这是一段用于模拟真实记忆正文的较长内容，包含多个句子与细节描述。", 20)
+	files := map[string]string{
+		"instructions.md":            "# 长期指令\n保持简洁优先。\n" + heavy,
+		"tasks/active.md":            "# 进行中任务\n推进首屏瘦身。\n" + heavy,
+		"notes/meeting.md":           "# 会议笔记\n第一条实质性内容用于预览。\n" + heavy,
+		"tasks/done/archived-a.md":   "# 已完成 A\n旧任务正文甲。\n" + heavy,
+		"tasks/done/archived-b.md":   "# 已完成 B\n旧任务正文乙。\n" + heavy,
+	}
+	for name, body := range files {
+		p := filepath.Join(mem, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dreams := filepath.Join(sp.routerDir(), "dreams")
+	if err := os.MkdirAll(dreams, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"2026-12-10-0200.md": "# 凌晨做梦\n整理了旧任务。\n",
+		"2026-12-09-0200.md": "# 前夜做梦\n更早的日记。\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dreams, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func memSummaryReq(t *testing.T, sp *Super, target string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	(&Server{sup: sp}).superMemory(rec, req)
+	return rec
+}
+
+func findMemFile(files []memFile, name string) *memFile {
+	for i := range files {
+		if files[i].Name == name {
+			return &files[i]
+		}
+	}
+	return nil
+}
+
+func TestSuperMemorySummaryModeAnd304(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+
+	rec := memSummaryReq(t, sp, "/api/super/memory", nil)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("summary response must carry an ETag")
+	}
+	if rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("cache-control = %q, want no-cache", rec.Header().Get("Cache-Control"))
+	}
+	var out memSummaryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.SummaryMode {
+		t.Fatal("default response must be summary mode")
+	}
+	if out.DoneCount != 2 {
+		t.Fatalf("done_count = %d, want 2", out.DoneCount)
+	}
+	// Up-front files keep full bodies.
+	if f := findMemFile(out.Files, "instructions.md"); f == nil || f.Text == "" || f.SummaryOnly {
+		t.Fatalf("instructions must carry full text: %+v", f)
+	}
+	if f := findMemFile(out.Files, "tasks/active.md"); f == nil || f.Text == "" {
+		t.Fatalf("active task must carry full text: %+v", f)
+	}
+	// Ordinary notes are metadata-only.
+	note := findMemFile(out.Files, "notes/meeting.md")
+	if note == nil || !note.SummaryOnly || note.Text != "" {
+		t.Fatalf("note should be summary-only without body: %+v", note)
+	}
+	if note.Title != "会议笔记" || note.Preview == "" {
+		t.Fatalf("note title/preview not derived: %+v", note)
+	}
+	// Done files are omitted from the listing but counted.
+	if f := findMemFile(out.Files, "tasks/done/archived-a.md"); f != nil {
+		t.Fatalf("done file must be omitted in summary mode: %+v", f)
+	}
+	// Newest dream keeps its body; older journals are metadata-only.
+	if len(out.Dreams) != 2 {
+		t.Fatalf("dreams = %d, want 2", len(out.Dreams))
+	}
+	if out.Dreams[0].Text == "" || out.Dreams[0].SummaryOnly {
+		t.Fatalf("newest dream must keep its body: %+v", out.Dreams[0])
+	}
+	if !out.Dreams[1].SummaryOnly || out.Dreams[1].Text != "" {
+		t.Fatalf("older dream must be metadata-only: %+v", out.Dreams[1])
+	}
+
+	// Identical request answers 304 with no body.
+	notModified := memSummaryReq(t, sp, "/api/super/memory", map[string]string{"If-None-Match": etag})
+	if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 {
+		t.Fatalf("conditional request = %d body=%dB, want 304 empty", notModified.Code, notModified.Body.Len())
+	}
+}
+
+func TestSuperMemoryFullAndMetaModes(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+
+	var full memSummaryResponse
+	fullRec := memSummaryReq(t, sp, "/api/super/memory?full=1", nil)
+	if err := json.Unmarshal(fullRec.Body.Bytes(), &full); err != nil {
+		t.Fatal(err)
+	}
+	if full.SummaryMode {
+		t.Fatal("full=1 must disable summary mode")
+	}
+	if f := findMemFile(full.Files, "tasks/done/archived-a.md"); f == nil || f.Text == "" {
+		t.Fatalf("full mode must inline done file bodies: %+v", f)
+	}
+
+	metaRec := memSummaryReq(t, sp, "/api/super/memory?meta=1", nil)
+	var meta memSummaryResponse
+	if err := json.Unmarshal(metaRec.Body.Bytes(), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if !meta.MetaMode {
+		t.Fatal("meta=1 must set meta mode")
+	}
+	for _, f := range meta.Files {
+		if f.Text != "" {
+			t.Fatalf("meta mode must not inline bodies, %s has text", f.Name)
+		}
+	}
+	for _, d := range meta.Dreams {
+		if d.Text != "" {
+			t.Fatalf("meta mode must not inline dream bodies, %s has text", d.Name)
+		}
+	}
+
+	// Summary payload must be visibly smaller than the full one.
+	summaryRec := memSummaryReq(t, sp, "/api/super/memory", nil)
+	if summaryRec.Body.Len() >= fullRec.Body.Len() {
+		t.Fatalf("summary %dB should be smaller than full %dB", summaryRec.Body.Len(), fullRec.Body.Len())
+	}
+	t.Logf("memory listing payload: full=%dB summary=%dB meta=%dB (summary %.1f%% of full)",
+		fullRec.Body.Len(), summaryRec.Body.Len(), metaRec.Body.Len(),
+		100*float64(summaryRec.Body.Len())/float64(fullRec.Body.Len()))
+}
+
+func TestSuperMemorySingleFileETagAndTraversal(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+
+	rec := memSummaryReq(t, sp, "/api/super/memory?file=notes/meeting.md", nil)
+	if rec.Code != 200 {
+		t.Fatalf("single file status = %d", rec.Code)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("single file response must carry an ETag")
+	}
+	var out struct {
+		File memFile `json:"file"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.File.Name != "notes/meeting.md" || out.File.Text == "" {
+		t.Fatalf("unexpected file payload: %+v", out.File)
+	}
+
+	cached := memSummaryReq(t, sp, "/api/super/memory?file=notes/meeting.md", map[string]string{"If-None-Match": etag})
+	if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
+		t.Fatalf("conditional file request = %d, want 304", cached.Code)
+	}
+
+	// Dream journals are reachable through the same endpoint.
+	dream := memSummaryReq(t, sp, "/api/super/memory?file=dreams/2026-12-09-0200.md", nil)
+	if dream.Code != 200 {
+		t.Fatalf("dream file status = %d", dream.Code)
+	}
+
+	// Path traversal and non-markdown names are rejected.
+	for _, evil := range []string{
+		"/api/super/memory?file=../herd.db",
+		"/api/super/memory?file=/etc/passwd",
+		"/api/super/memory?file=notes",
+		"/api/super/memory?file=../../etc/hosts",
+	} {
+		if got := memSummaryReq(t, sp, evil, nil).Code; got != http.StatusNotFound && got != http.StatusBadRequest {
+			t.Fatalf("%s -> %d, want 404/400", evil, got)
+		}
+	}
+	// Cleaned paths that stay inside the memory root are allowed.
+	if got := memSummaryReq(t, sp, "/api/super/memory?file=notes/../instructions.md", nil).Code; got != 200 {
+		t.Fatalf("in-root normalized path -> %d, want 200", got)
+	}
+}

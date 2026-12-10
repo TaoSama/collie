@@ -42,6 +42,8 @@ type Super struct {
 	searchStopOnce        sync.Once
 	searchHashes          map[string]string
 	searchHashesInit      bool
+	memMetaMu             sync.Mutex
+	memMeta               map[string]memMetaEntry
 	searchDeleteGen       uint64
 	searchSyncBeforeWrite func() // test hook invoked between snapshot and DB write
 	st                    *State

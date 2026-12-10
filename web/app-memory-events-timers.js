@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
     get memEditing() { return memEditing; }, set memEditing(value) { memEditing = value; },
     get memSig() { return memSig; },
     get memParked() { return memParked; }, set memParked(value) { memParked = value; },
+    get ensureMemPath() { return ensureMemPath; },
     get memHTML() { return memHTML; },
     get memSearchInputFocused() { return memSearchInputFocused; },
     get inboxHTML() { return inboxHTML; },
@@ -106,6 +107,42 @@ collieApp.register(function* (shared) {
   // made while idle when the data arrives, so opening the tab only draws it.
   let memDrawn = { sig: "", html: "" };
   let memParked = null;
+  // Summary responses omit heavy bodies; full texts are fetched on first
+  // expand and cached here so 5-second polling redraws keep them available.
+  const memFullTexts = new Map();
+  const memInflight = new Map();
+  let memDoneFiles = [];
+  let memDoneLoaded = false;
+  const memDreamKey = (name) => "dreams/" + name;
+  const hydrateMemFile = (f) => {
+    if (!f?.summary_only) return f;
+    const key = f.name.startsWith("dreams/") ? f.name : f.name;
+    const text = memFullTexts.get(key);
+    if (text === undefined) return f;
+    return { ...f, text, summary_only: false };
+  };
+  const fetchMemFile = (path) => {
+    if (memFullTexts.has(path)) return Promise.resolve(memFullTexts.get(path));
+    if (!memInflight.has(path)) {
+      memInflight.set(path, (0, shared.api)("/api/super/memory?file=" + encodeURIComponent(path))
+        .then((r) => {
+          const text = r.file?.text ?? "";
+          memFullTexts.set(path, text);
+          return text;
+        })
+        .finally(() => memInflight.delete(path)));
+    }
+    return memInflight.get(path);
+  };
+  const redrawMemBody = () => {
+    const body = (0, shared.$)("#auto-body");
+    const r = shared.autoData.memory;
+    if (!body || !r) return;
+    memDrawn = { sig: "", html: "" };
+    const sig = memSig(r);
+    body._memSig = sig;
+    body.innerHTML = (0, shared.memHTML)(r, sig);
+  };
 
   // Memory full-text search served from the hub's FTS5 index. Remote hits are
   // snippet-only by default, so the payload stays light.
@@ -284,6 +321,71 @@ collieApp.register(function* (shared) {
     const hit = e.target.closest?.(".mem-search-hit");
     if (hit) openMemHit(hit.dataset.path);
   });
+  // Summary-mode cards and dream journals fetch their body on first expand.
+  (0, shared.$)("#auto-body").addEventListener("toggle", (e) => {
+    const lazyCard = e.target.closest?.("details[data-lazy]");
+    if (lazyCard?.open) void ensureLazyMemCard(lazyCard);
+    const doneBox = e.target.closest?.("details[data-done-lazy]");
+    if (doneBox?.open) void ensureDoneFiles(doneBox);
+  });
+  // Deep links (#/auto/memory?file=) land before the lazy body exists; load the
+  // done group or the single file first, then let the normal reveal focus it.
+  async function ensureMemPath(path) {
+    if (!path) return;
+    const body = (0, shared.$)("#auto-body");
+    if (path.startsWith("tasks/done/") && !memDoneLoaded) {
+      const doneEl = body.querySelector("details[data-done-lazy]") || body.querySelector("details.mem-done");
+      if (doneEl) {
+        doneEl.open = true;
+        await ensureDoneFiles(doneEl);
+      }
+    }
+    const card = body.querySelector(`.mem-fold[data-path="${CSS.escape(path)}"]`);
+    if (card?.dataset.lazy) {
+      card.open = true;
+      await ensureLazyMemCard(card);
+    } else if (card) {
+      card.open = true;
+    }
+  }
+  async function ensureLazyMemCard(cardEl) {
+    const path = cardEl.dataset.path;
+    const hint = cardEl.querySelector(".mem-lazy-hint");
+    if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingBody") ?? "正在读取正文…";
+    try {
+      await fetchMemFile(path);
+      redrawMemBody();
+      const reopened = (0, shared.$)(`#auto-body .mem-fold[data-path="${CSS.escape(path)}"]`);
+      if (reopened) {
+        reopened.open = true;
+        reopened.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    } catch (err) {
+      cardEl.open = false;
+      if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+  async function ensureDoneFiles(doneEl) {
+    if (memDoneLoaded) return;
+    const hint = doneEl.querySelector(".mem-lazy-hint");
+    if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingDone") ?? "正在读取已完成任务…";
+    try {
+      const full = await (0, shared.api)("/api/super/memory?full=1");
+      shared.autoData.memory = { ...shared.autoData.memory, ...full };
+      memDoneFiles = (full.files || []).filter((f) => f.name.startsWith("tasks/done/"));
+      for (const f of full.files || []) if (f.text) memFullTexts.set(f.name, f.text);
+      for (const d of full.dreams || []) if (d.text) memFullTexts.set(memDreamKey(d.name), d.text);
+      memDoneLoaded = true;
+      redrawMemBody();
+      const reopened = (0, shared.$)("#auto-body details.mem-done");
+      if (reopened) reopened.open = true;
+    } catch (err) {
+      doneEl.open = false;
+      if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
   // Clear the search, restore the normal grouped view, then expand and scroll
   // to the file the snippet came from.
   function openMemHit(path) {
@@ -295,15 +397,17 @@ collieApp.register(function* (shared) {
       if (target) {
         target.closest(".mem-done") && (target.closest(".mem-done").open = true);
         target.open = true;
+        if (target.dataset.lazy) void ensureLazyMemCard(target);
         target.scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       }
       // Dream journals render as plain details without a data-path.
       const base = path.replace(/\.md$/, "");
-      for (const d of body.querySelectorAll(".mem-view-body details")) {
-        if (d.textContent.includes(base)) {
-          d.open = true;
-          d.scrollIntoView({ behavior: "smooth", block: "start" });
+      for (const dEl of body.querySelectorAll(".mem-view-body details")) {
+        if (dEl.textContent.includes(base)) {
+          dEl.open = true;
+          if (dEl.dataset.lazy) void ensureLazyMemCard(dEl);
+          dEl.scrollIntoView({ behavior: "smooth", block: "start" });
           break;
         }
       }
@@ -333,7 +437,8 @@ collieApp.register(function* (shared) {
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   };
   function memoryHTML(r) {
-    const files = r.files || [];
+    const files = (r.files || []).map(hydrateMemFile);
+    if (memDoneLoaded) files.push(...memDoneFiles.map(hydrateMemFile));
     const by = (f) => files.filter(f);
     const dream = r.dreaming
       ? (globalThis.CollieI18n?.t("mem.dreamingBanner") ?? "<b>Collie 正在做梦</b>：回顾最近的对话，整理记忆。整理完会自己醒来，期间的消息会先攒着。")
@@ -345,6 +450,13 @@ collieApp.register(function* (shared) {
     const crew = (f) => taskCrewHTML(taskWorkers(f.text));
     const card = (f, o = {}) => {
       const edit = !f.legacy && o.edit !== false;
+      if (f.summary_only) {
+        const label = o.label || f.name;
+        const sub = f.preview || f.title || "";
+        return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(f.name)}" data-lazy="1"><summary>
+          <span class="mono mem-name">${(0, shared.esc)(label)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
+        <div class="mem-body muted mem-lazy-hint" data-view>${globalThis.CollieI18n?.t("mem.expandToLoad", { name: (0, shared.esc)(label) }) ?? "展开时读取正文…"}</div></details>`;
+      }
       const sub = o.sub ?? firstLine(f.text, "");
       return `<details class="mem-fold" ${o.open ? "open" : ""} data-path="${(0, shared.esc)(f.name)}"><summary>
           <span class="mono mem-name">${(0, shared.esc)(o.label || f.name)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
@@ -383,9 +495,15 @@ collieApp.register(function* (shared) {
       ${group(globalThis.CollieI18n?.t("mem.grpIns") ?? "指令", globalThis.CollieI18n?.t("mem.grpInsNote") ?? "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: globalThis.CollieI18n?.t("mem.notYet") ?? "还没有" })}
       ${group(globalThis.CollieI18n?.t("mem.grpNotes") ?? "笔记", globalThis.CollieI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) })}
       ${group(globalThis.CollieI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.CollieI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
-      ${r.dreams.length ? `<h4 class="mem-h">${globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((d, i) => `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`).join("")}</div>` : ""}
+      ${(r.dreams || []).length ? `<h4 class="mem-h">${globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((rawDream, i) => {
+        const d = hydrateMemFile({ ...rawDream, name: memDreamKey(rawDream.name) });
+        if (d.summary_only) {
+          return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(memDreamKey(rawDream.name))}" data-lazy="1"><summary><span class="muted mono mem-name">${(0, shared.esc)(rawDream.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(rawDream.preview || rawDream.title || rawDream.name)}</span></summary><div class="mem-body muted mem-lazy-hint" data-view>${globalThis.CollieI18n?.t("mem.expandToLoad", { name: "" }) ?? "展开时读取正文…"}</div></details>`;
+        }
+        return `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/^dreams\//, "").replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`;
+      }).join("")}</div>` : ""}
       ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
-        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : ""}`;
+        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-done-lazy="1"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.CollieI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
   }
 
   function inboxHTML(ts) {
