@@ -63,6 +63,14 @@
     return { text, html: quotes.length ? `<div class="qs">${quotes.join("")}</div>` : "" };
   }
 
+  // Text of every source row in rendered code order; the row-number gutter is
+  // a sibling cell and never enters .fv-code-text.
+  function codeLineTexts(root) {
+    const rows = root?.querySelectorAll?.(".fv-line[data-source-line]");
+    if (rows && rows.length) return Array.from(rows, (row) => row.querySelector(".fv-code-text")?.textContent ?? "");
+    return (root?.textContent ?? "").split("\n");
+  }
+
   function selectionIn(root, selection) {
     if (!root || !selection?.rangeCount || selection.isCollapsed) return null;
     const range = selection.getRangeAt(0);
@@ -71,7 +79,25 @@
       const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
       const marked = el.closest("[data-source-line]");
       if (marked && root.contains(marked)) {
-        return +(end ? marked.dataset.sourceEnd || marked.dataset.sourceLine : marked.dataset.sourceLine);
+        const lineNo = +(end ? marked.dataset.sourceEnd || marked.dataset.sourceLine : marked.dataset.sourceLine);
+        // Ending exactly at the start of a code row selects nothing on that
+        // row (the boundary sits at the previous row's line break), so the
+        // closing line is the row before it. Markdown rows keep sourceEnd.
+        if (end && marked.classList?.contains?.("fv-line")) {
+          const codeText = marked.querySelector?.(".fv-code-text");
+          if (codeText && codeText.contains(node)) {
+            // Validate the boundary against this container before probing: an
+            // element endpoint can carry an offset past its child count.
+            const maxOffset = node.nodeType === Node.TEXT_NODE ? node.data.length : node.childNodes.length;
+            if (Number.isInteger(offset) && offset >= 0 && offset <= maxOffset) {
+              const probe = document.createRange();
+              probe.selectNodeContents(codeText);
+              probe.setEnd(node, offset);
+              if (probe.toString().length === 0) return Math.max(1, lineNo - 1);
+            }
+          }
+        }
+        return lineNo;
       }
       if (root.matches("pre, code")) {
         const prefix = document.createRange();
@@ -409,5 +435,5 @@
     };
   }
 
-  window.collieFileQuotes = { bindDraft, bindSelection, fileKey, format, mark, relay, renderSent, validQuote, version, versionLabel, where };
+  window.collieFileQuotes = { bindDraft, bindSelection, codeLineTexts, fileKey, format, mark, relay, renderSent, selectionIn, validQuote, version, versionLabel, where };
 })();
