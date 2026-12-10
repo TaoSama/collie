@@ -11,6 +11,7 @@ collieApp.register(function* (shared) {
     get FILE_RE() { return FILE_RE; },
     get detectCodeLang() { return detectCodeLang; },
     get highlightCode() { return highlightCode; },
+    get splitHighlightedLines() { return splitHighlightedLines; },
     get HL_MAX_BYTES() { return HL_MAX_BYTES; },
     get HL_MAX_LINES() { return HL_MAX_LINES; },
   };
@@ -250,11 +251,14 @@ collieApp.register(function* (shared) {
         const className = m.kind === "user"
           ? `msg user${m.sending ? " sending" : ""}`
           : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
-        const virtualId = m.kind === "assistant" ? (0, shared.nonMainShare.virtualId)(m) : "";
+        const share = m.kind === "assistant" && typeof shared.nonMainShare === "object" && shared.nonMainShare !== null;
+        const virtualId = share ? (0, shared.nonMainShare.virtualId)(m) : "";
         const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
         const body = m.kind === "user"
           ? (0, shared.userText)(m.text)
-          : (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true }) + (0, shared.nonMainShare.shareActHTML)(m);
+          : share
+            ? (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true }) + (0, shared.nonMainShare.shareActHTML)(m)
+            : (0, shared.md)(m.text, { session: top, rich: true });
         html += el.id === "x-thread" && !String(shared.extCur || "").startsWith("h:") && typeof shared.extMessageRow === "function"
           ? (0, shared.extMessageRow)(m, i, className, body, virtualId)
           : `<div class="${className}"${dataId}>${body}</div>`;
@@ -552,6 +556,6 @@ collieApp.register(function* (shared) {
   // It runs on escaped text, so it never meets a raw quote or tag.
   const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8}(?![\w\/])|(?:~\/|\/(?!\/)(?=[\w.\-+@%~]))(?:[\w.\-+@%~]+\/)*(?![\w.\-+@%~\/]))/g;
 
-  const { detectCodeLang, highlightCode, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(shared.esc);
+  const { detectCodeLang, highlightCode, splitHighlightedLines, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(shared.esc);
 
 });

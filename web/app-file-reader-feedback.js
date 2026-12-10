@@ -109,7 +109,7 @@ collieApp.register(function* (shared) {
       body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${(0, shared.renderFileMarkdown)(text, cur)}</article>${cut}`;
     } else {
       const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true);
-      (0, shared.syncFileBar)("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl });
+      (0, shared.syncFileBar)("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wrapable: true });
     }
     bindQuoteRoot(cur, "rv");
     if (restore) (0, shared.restoreSimpleScroll)(sc, restore);
@@ -360,7 +360,7 @@ collieApp.register(function* (shared) {
   function bindQuoteRoot(cur, prefix) {
     cur.root = (0, shared.$)("#" + prefix + "-code-src");
     cur.code = cur.body.classList.contains("is-code");
-    if (cur.code) cur.lines = cur.root.textContent.split("\n");
+    if (cur.code) cur.lines = shared.fileQuotes.codeLineTexts(cur.root);
     drawFeedback();
   }
   const quoteDrafts = function* () {

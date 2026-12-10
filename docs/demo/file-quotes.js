@@ -63,6 +63,14 @@
     return { text, html: quotes.length ? `<div class="qs">${quotes.join("")}</div>` : "" };
   }
 
+  // Text of every source row in rendered code order; the row-number gutter is
+  // a sibling cell and never enters .fv-code-text.
+  function codeLineTexts(root) {
+    const rows = root?.querySelectorAll?.(".fv-line[data-source-line]");
+    if (rows && rows.length) return Array.from(rows, (row) => row.querySelector(".fv-code-text")?.textContent ?? "");
+    return (root?.textContent ?? "").split("\n");
+  }
+
   function selectionIn(root, selection) {
     if (!root || !selection?.rangeCount || selection.isCollapsed) return null;
     const range = selection.getRangeAt(0);
@@ -71,7 +79,25 @@
       const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
       const marked = el.closest("[data-source-line]");
       if (marked && root.contains(marked)) {
-        return +(end ? marked.dataset.sourceEnd || marked.dataset.sourceLine : marked.dataset.sourceLine);
+        const lineNo = +(end ? marked.dataset.sourceEnd || marked.dataset.sourceLine : marked.dataset.sourceLine);
+        // Ending exactly at the start of a code row selects nothing on that
+        // row (the boundary sits at the previous row's line break), so the
+        // closing line is the row before it. Markdown rows keep sourceEnd.
+        if (end && marked.classList?.contains?.("fv-line")) {
+          const codeText = marked.querySelector?.(".fv-code-text");
+          if (codeText && codeText.contains(node)) {
+            // Validate the boundary against this container before probing: an
+            // element endpoint can carry an offset past its child count.
+            const maxOffset = node.nodeType === Node.TEXT_NODE ? node.data.length : node.childNodes.length;
+            if (Number.isInteger(offset) && offset >= 0 && offset <= maxOffset) {
+              const probe = document.createRange();
+              probe.selectNodeContents(codeText);
+              probe.setEnd(node, offset);
+              if (probe.toString().length === 0) return Math.max(1, lineNo - 1);
+            }
+          }
+        }
+        return lineNo;
       }
       if (root.matches("pre, code")) {
         const prefix = document.createRange();
@@ -171,7 +197,7 @@
       const button = e.target.closest(".fv-ln button");
       const cur = current();
       if (!cur?.version || !button || !cur.body.contains(button)) return;
-      const previous = button.parentElement.querySelector('[tabindex="0"]');
+      const previous = button.closest(".fv-code")?.querySelector('[tabindex="0"]');
       if (previous) previous.tabIndex = -1;
       button.tabIndex = 0;
       const n = +button.textContent;
@@ -184,7 +210,9 @@
     document.addEventListener("keydown", (e) => {
       const button = e.target.closest(".fv-ln button");
       if (!button || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
-      const next = e.key === "ArrowDown" ? button.nextElementSibling : button.previousElementSibling;
+      const row = button.closest(".fv-line");
+      const nextRow = e.key === "ArrowDown" ? row?.nextElementSibling : row?.previousElementSibling;
+      const next = nextRow?.querySelector("button");
       if (!next) return;
       e.preventDefault();
       button.tabIndex = -1;
@@ -230,15 +258,16 @@
   }
 
   function lineBand(cur, a, b, done = false) {
-    const gutter = cur.body.querySelector(".fv-ln");
-    const first = gutter?.children[a - 1], last = gutter?.children[b - 1];
+    const rows = cur.body.querySelectorAll(".fv-line");
+    const first = rows[a - 1], last = rows[b - 1];
     if (!first || !last) return null;
+    const host = first.closest(".fv-code") || first.parentElement;
     const el = document.createElement("div");
     el.className = "q-band" + (done ? " done" : "");
     const start = first.getBoundingClientRect().top;
-    el.style.top = start - gutter.parentElement.getBoundingClientRect().top + "px";
+    el.style.top = start - host.getBoundingClientRect().top + "px";
     el.style.height = last.getBoundingClientRect().bottom - start + "px";
-    gutter.parentElement.append(el);
+    host.append(el);
     return el;
   }
 
@@ -406,5 +435,5 @@
     };
   }
 
-  window.collieFileQuotes = { bindDraft, bindSelection, fileKey, format, mark, relay, renderSent, validQuote, version, versionLabel, where };
+  window.collieFileQuotes = { bindDraft, bindSelection, codeLineTexts, fileKey, format, mark, relay, renderSent, selectionIn, validQuote, version, versionLabel, where };
 })();

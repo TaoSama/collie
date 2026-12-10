@@ -331,8 +331,57 @@
       const g = getGrammar(langId);
       return g ? scanCompiled(code, g) : esc(code);
     }
-    return { detectCodeLang, highlightCode, HL_MAX_BYTES, HL_MAX_LINES };
+    return { detectCodeLang, highlightCode, splitHighlightedLines, HL_MAX_BYTES, HL_MAX_LINES };
   }
 
-  window.collieHighlight = { createHighlighter };
+  // Split highlighted HTML on real newlines while keeping every line's tags
+  // balanced. A span that spans several source lines is closed at the end of
+  // each line and reopened at the start of the next with its original open tag.
+  // Input is expected to be the highlighter's well-formed output (escaped text
+  // and balanced tags); CRLF is normalized to LF.
+  function splitHighlightedLines(html) {
+    const input = String(html ?? "").replace(/\r\n/g, "\n");
+    if (input === "") return [""];
+    const lines = [];
+    const stack = [];
+    let line = "";
+    const tagRe = /<\/?([a-zA-Z][\w-]*)[^>]*>/g;
+    const closeOpenTags = () => {
+      for (let i = stack.length - 1; i >= 0; i--) line += `</${stack[i].name}>`;
+    };
+    const reopenOpenTags = () => {
+      for (const open of stack) line += open.raw;
+    };
+    const feedText = (text) => {
+      const parts = text.split("\n");
+      for (let i = 0; i < parts.length; i++) {
+        line += parts[i];
+        if (i === parts.length - 1) break;
+        closeOpenTags();
+        lines.push(line);
+        line = "";
+        reopenOpenTags();
+      }
+    };
+    let pos = 0;
+    let m;
+    while ((m = tagRe.exec(input))) {
+      if (m.index > pos) feedText(input.slice(pos, m.index));
+      const tag = m[0], name = m[1];
+      if (tag[1] === "/") {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i].name === name) { stack.length = i; break; }
+        }
+      } else {
+        stack.push({ name, raw: tag });
+      }
+      line += tag;
+      pos = tagRe.lastIndex;
+    }
+    if (pos < input.length) feedText(input.slice(pos));
+    lines.push(line);
+    return lines;
+  }
+
+  window.collieHighlight = { createHighlighter, splitHighlightedLines };
 })();
