@@ -11,6 +11,7 @@ function loadModule(name, shared) {
   const iterator = register(shared);
   const bindings = iterator.next().value;
   iterator.next();
+  Object.assign(shared, bindings);
   return bindings;
 }
 function fixture(overrides = {}) {
@@ -55,6 +56,9 @@ test("status mapping includes live and ended states and Chinese labels", () => {
   assert.equal(api.mentionStatusCategory("compacting"), "working");
   assert.equal(api.mentionStatusCategory("工作中"), "working");
   assert.equal(api.mentionStatusCategory("done"), "ended");
+  assert.equal(api.mentionStatusCategory("失败"), "ended");
+  assert.equal(api.mentionStatusCategory("运行中"), "working");
+  assert.equal(api.mentionStatusCategory("等待中"), "working");
   assert.equal(api.mentionStatusCategory("idle"), "idle");
   assert.equal(api.mentionStatusText("ended"), "已结束");
 });
@@ -79,6 +83,7 @@ test("plain text without @ skips session candidate construction", () => {
   Object.defineProperty(f.shared.sup, "workers", { get() { reads++; return []; } });
   const api = loadModule("app-mention-core", f.shared);
   assert.equal(api.mentionTokens("普通文本，没有引用").length, 0);
+  assert.equal(api.mentionTokenAt("普通文本，没有引用", 2), null);
   assert.equal(reads, 0);
 });
 
@@ -88,6 +93,32 @@ test("token boundaries accept Chinese prose and reject emails and absolute paths
   assert.deepEqual([...tokens].map((t) => t.token), ["@web/app.go", "@worker-a"]);
   assert.equal(tokens[0].start, 3);
   assert.equal(tokens[0].end, 3 + "@web/app.go".length);
+});
+
+test("paired brackets stay inside explicit file and external session tokens", async () => {
+  const f = fixture();
+  f.shared.sideByRow.set("ext-brackets", { id: "ext-brackets", src: "ext", name: "foo「bar」", machine: "node-b", status: "idle", live: true, href: "#/x/ext-brackets" });
+  const { api, calls } = core({ sideByRow: f.shared.sideByRow });
+  for (const path of ["docs/a(b).go", "docs/需求《最终》.md"]) {
+    api.mentionRegisterFile("@" + path, { kind: "file", path, root: "/workspace/router", machine: "node-a" });
+  }
+  const text = "看 @foo「bar」、（@docs/a(b).go）和 @docs/需求《最终》.md";
+  assert.deepEqual([...api.mentionTokens(text)].map((tok) => tok.token), ["@foo「bar」", "@docs/a(b).go", "@docs/需求《最终》.md"]);
+  assert.deepEqual([...api.mentionTokens("“@worker-a”")].map((tok) => tok.token), ["@worker-a"]);
+  const refs = await api.prepareMentionRefs(text);
+  assert.equal(refs.length, 3);
+  assert.equal(refs[0].external, "ext-brackets");
+  assert.equal(refs[1].path, "docs/a(b).go");
+  assert.equal(refs[2].path, "docs/需求《最终》.md");
+  assert.equal(calls.length, 0);
+});
+
+test("a registered file wins over a same-name session candidate", () => {
+  const { api } = core();
+  api.mentionRegisterFile("@worker-a", { kind: "file", path: "worker-a", root: "/workspace/router", machine: "node-a" });
+  const hit = api.mentionTokens("@worker-a")[0];
+  assert.equal(hit.ref.kind, "file");
+  assert.equal(hit.ref.path, "worker-a");
 });
 
 test("mirror preview escapes prose and renders file and session sigils", () => {
@@ -142,6 +173,20 @@ test("prepare resolves restored file drafts and dedupes repeated references", as
   assert.equal(u.searchParams.get("machine"), "node-a");
 });
 
+test("prepare resolves independent restored files concurrently and preserves order", async () => {
+  let active = 0, maxActive = 0;
+  const { api } = core({ api: async () => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    active--;
+    return { root: "/workspace/router", items: [{ path: "a.go", kind: "file" }, { path: "b.go", kind: "file" }] };
+  } });
+  const refs = await api.prepareMentionRefs("@a.go @b.go");
+  assert.equal(maxActive, 2);
+  assert.deepEqual([...refs].map((ref) => ref.token), ["@a.go", "@b.go"]);
+});
+
 test("prepare resolves a restored directory from its parent listing", async () => {
   const calls = [];
   const { api } = core({ api: async (url) => { calls.push(url); return { root: "/workspace/router", items: [{ name: "memory", path: "memory/", kind: "directory" }] }; } });
@@ -152,9 +197,16 @@ test("prepare resolves a restored directory from its parent listing", async () =
   assert.equal(u.searchParams.get("q"), "", calls[0]);
 });
 
-test("prepare rejects a file token that no longer resolves", async () => {
+test("prepare skips unresolved file-shaped prose instead of blocking the message", async () => {
   const { api } = core({ api: async () => ({ root: "/workspace/router", items: [] }) });
-  await assert.rejects(() => api.prepareMentionRefs("@missing/file.go"), /找不到引用文件 @missing\/file.go/);
+  const refs = await api.prepareMentionRefs("用 @scope/pkg 的实现，对照 @types/node");
+  assert.equal(refs.length, 0);
+});
+
+test("prepare degrades to plain text when file resolution fails", async () => {
+  const { api } = core({ api: async () => { throw new Error("offline"); } });
+  const refs = await api.prepareMentionRefs("看 @missing/file.go");
+  assert.equal(refs.length, 0);
 });
 
 test("file query cache evicts the oldest entry beyond its bound", async () => {
@@ -182,12 +234,35 @@ test("legacy fallback stays rooted at the router cwd and returns directories onl
   assert.equal(u.searchParams.get("path"), "/workspace/router/web");
 });
 
+test("prepare restores a directory through the legacy endpoint on old nodes", async () => {
+  const calls = [];
+  const { api } = core({ api: async (url) => {
+    calls.push(url);
+    const u = new URL(url, "https://unit.invalid");
+    if (u.pathname === "/api/fs/complete") {
+      const err = new Error("old node");
+      err.status = 404;
+      throw err;
+    }
+    if (u.pathname === "/api/dirs") return { display: "~/router", dirs: ["memory"] };
+    throw new Error("unexpected API " + u.pathname);
+  } });
+  const refs = await api.prepareMentionRefs("参考 @memory/ ");
+  assert.equal(refs.length, 1);
+  assert.equal(refs[0].path, "memory/");
+  assert.equal(refs[0].root, "/workspace/router");
+  assert.ok(calls.some((url) => url.startsWith("/api/dirs?")));
+});
+
 test("mention trigger enforces boundaries, length, and committed-token suppression", () => {
   const { shared, api } = core();
   const { mentionWord } = loadModule("app-mentions", shared);
   const input = (value) => ({ value, selectionStart: value.length, selectionEnd: value.length });
+  assert.equal(mentionWord(input("看 @")).raw, "");
   assert.equal(mentionWord(input("看 @web")).raw, "web");
   assert.equal(mentionWord(input("看（@web")).raw, "web");
+  assert.equal(mentionWord(input("看 @docs/a(b)")).raw, "docs/a(b)");
+  assert.equal(mentionWord({}), null);
   assert.equal(mentionWord(input("a@b.com")), null);
   assert.equal(mentionWord(input("@" + "a".repeat(64))).raw.length, 64);
   assert.equal(mentionWord(input("@" + "a".repeat(65))), null);
