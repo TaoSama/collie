@@ -141,7 +141,10 @@ func TestSilent1210ExtRollbackFailureDoesNotBlock(t *testing.T) {
 	next.Version = "1.1.0"
 	job := ExtUpdateJob{ID: "tool", Name: "工具", Repo: "owner/repo", From: "1.0.0", To: "1.1.0", Trigger: extUpdateTriggerAuto}
 	dir := t.TempDir()
-	confirmedFault := extProcFailedHealthError(extProcState{State: extFailed, Error: "exit status 1"})
+	confirmedFault := extProcFailedHealthError(extProcState{State: extFailed, Error: "exit status 1", LastCrash: &extCrashRef{}})
+	if !errors.Is(confirmedFault, errExtVersionFault) {
+		t.Fatalf("fixture must represent a confirmed new-version fault: %v", confirmedFault)
+	}
 	rec, _, err := f.h.rollbackExtension(context.Background(), job, &prevBad, &next, dir, "", confirmedFault)
 	if err == nil {
 		t.Fatal("rollbackExtension should report the failed update")

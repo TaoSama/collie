@@ -261,3 +261,39 @@ func TestSilent1210QuotaCountedRetryWithTotalDetected(t *testing.T) {
 		t.Fatal("a past-tense retry narrative must remain excluded")
 	}
 }
+
+func TestSilent1210QuotaRealCodexErrorHeadersDetected(t *testing.T) {
+	t.Parallel()
+
+	for _, header := range []string{
+		"■ stream error: unexpected status 429 Too Many Requests",
+		"■ unexpected status 429 Too Many Requests",
+	} {
+		screen := strings.Join([]string{
+			"⏺ I finished reading the files",
+			header,
+			"You have exceeded your quota. Please upgrade your plan.",
+			"Retrying in 20s (attempt 2/10)",
+		}, "\n")
+		msg, ok := detectWorkerHardQuotaScreen(screen, "continue the task")
+		if !ok {
+			t.Fatalf("real Codex error header %q must close assistant prose and detect quota", header)
+		}
+		if !strings.Contains(msg, "exceeded your quota") {
+			t.Fatalf("real Codex header %q selected %q, want the CLI quota line", header, msg)
+		}
+	}
+}
+
+func TestSilent1210QuotaMarkdownRetryLineStaysReplyProse(t *testing.T) {
+	t.Parallel()
+
+	screen := strings.Join([]string{
+		"⏺ 定时巡检报告已生成",
+		"⚠️ **巡检分身**｜通道正在重试，上游",
+		"配额耗尽（HTTP 429）持续阻断自动回复。",
+	}, "\n")
+	if msg, ok := detectWorkerHardQuotaScreen(screen, "整理巡检报告"); ok {
+		t.Fatalf("Markdown retry prose followed by a wrapped quota line must not trigger, got %q", msg)
+	}
+}

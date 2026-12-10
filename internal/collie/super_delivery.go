@@ -397,7 +397,10 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		baselines = sp.captureRetryBaselines(ctx, pane, list)
 		baseline = baselines[0]
 		if !retryBaselineUsable(baseline) {
-			sp.deferRetryBaseline(target, pane, list)
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return
+			}
+			sp.deferRetryBaseline(ctx, target, pane, list)
 			return
 		}
 	}

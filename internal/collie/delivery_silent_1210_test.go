@@ -312,7 +312,7 @@ func TestSilent1210DeliveryInvalidBaselineHoldExpires(t *testing.T) {
 	tr := sp.Ingest("timer", mainThread, "timer", "nightly check", "", routerName, "")
 	sp.routerTurn = &routerTurn{Pane: pane, Rejected: []string{tr.ID}, RetryAt: now.Add(-time.Second)}
 
-	sp.deferRetryBaseline(routerName, pane, []*Trigger{tr})
+	sp.deferRetryBaseline(context.Background(), routerName, pane, []*Trigger{tr})
 	if got, want := tr.RetryHoldUntil, now.Add(routerRetryHoldGrace); !got.Equal(want) {
 		t.Fatalf("first baseline hold deadline=%v, want %v", got, want)
 	}
@@ -321,7 +321,7 @@ func TestSilent1210DeliveryInvalidBaselineHoldExpires(t *testing.T) {
 	}
 
 	now = now.Add(routerRetryHoldGrace + time.Second)
-	sp.deferRetryBaseline(routerName, pane, []*Trigger{tr})
+	sp.deferRetryBaseline(context.Background(), routerName, pane, []*Trigger{tr})
 	if tr.Status != "failed" {
 		t.Fatalf("expired baseline hold status=%q, want failed", tr.Status)
 	}

@@ -41,7 +41,7 @@ var (
 	// hardQuotaErrorPrefixRe matches the leading wording of a genuine CLI
 	// diagnostic row. Seeing one closes the current assistant reply block, so
 	// the rows after it are scanned as terminal output instead of report prose.
-	hardQuotaErrorPrefixRe = regexp.MustCompile(`(?i)^(?:api\s*error\b|error\s*[:：]|错误\s*[:：]|请求失败|request\s+failed\b|send\s+message\s+error|too\s+many\s+requests\b|rate\s*limit(?:ed)?\b|429\b)`)
+	hardQuotaErrorPrefixRe = regexp.MustCompile(`(?i)^(?:api\s*error\b|error\s*[:：]|错误\s*[:：]|请求失败|request\s+failed\b|send\s+message\s+error|stream\s+error\s*[:：]|unexpected\s+status\b|too\s+many\s+requests\b|rate\s*limit(?:ed)?\b|429\b)`)
 
 	// hardQuotaDecorationCutset strips terminal glyphs and the emoji
 	// variation selector before testing whether a row starts with an error
@@ -165,9 +165,9 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 		isReplyContinuation := false
 		if line != "" && !inTool && !marker && inReply {
 			// An explicit retry/status banner is itself terminal state, even
-			// when it is rendered before the error block; never swallow it as
-			// assistant prose.
-			if isHardQuotaStatusBoundary(line) || workerCLIRetryLoopRe.MatchString(line) {
+			// when it is rendered before the error block. Markdown authoring
+			// syntax is the exception: bold/heading rows remain report prose.
+			if !hardQuotaMarkdownProseRe.MatchString(line) && (isHardQuotaStatusBoundary(line) || workerCLIRetryLoopRe.MatchString(line)) {
 				inReply = false
 			} else {
 				isReplyContinuation = true
@@ -198,7 +198,7 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 			continue
 		}
 		if info.isTool || info.isReply || isHardQuotaCodeLine(t) || isHardQuotaDetectorLine(t) ||
-			workerTaskEchoLine(t, task) {
+			hardQuotaMarkdownProseRe.MatchString(t) || workerTaskEchoLine(t, task) {
 			continue
 		}
 		info.line = t
@@ -207,11 +207,6 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	for i, info := range filtered {
 		line := info.line
 		if !hardQuotaLineMatches(line) {
-			continue
-		}
-		// Markdown authoring syntax marks the worker's own report; a raw CLI
-		// diagnostic line never contains bold/heading markup.
-		if hardQuotaMarkdownProseRe.MatchString(line) {
 			continue
 		}
 		lo, hi := i-2, i+2

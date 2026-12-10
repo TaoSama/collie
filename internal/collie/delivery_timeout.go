@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"time"
 )
 
@@ -118,10 +119,40 @@ func emptyRetryBaselines(list []*Trigger) []*deliveryBaseline {
 // deferRetryBaseline holds a rejected retry without submitting it blind. The
 // durable hold deadline bounds this wait: on expiry the ordinary unknown
 // settlement releases the Router turn or worker brief and lets later work run.
-func (sp *Super) deferRetryBaseline(target, pane string, list []*Trigger) {
-	sp.warnRetryBaselineDeferred(retryBaselineReadKey(pane), pane)
+// The capture runs without sp.mu, so cancellation and delivery ownership must
+// be checked again before changing persistent state.
+func (sp *Super) deferRetryBaseline(ctx context.Context, target, pane string, list []*Trigger) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+
+	var currentWorker *Worker
+	var currentTurn *routerTurn
+	if target == routerName {
+		currentTurn = sp.routerTurn
+		if currentTurn == nil || currentTurn.Pane != pane {
+			return
+		}
+	} else {
+		currentWorker = sp.st.Workers[target]
+		if currentWorker == nil || currentWorker.Stopped || currentWorker.stopping || currentWorker.Ended ||
+			(currentWorker.PaneID != "" && currentWorker.PaneID != pane) {
+			return
+		}
+	}
+	active := make([]*Trigger, 0, len(list))
+	for _, t := range list {
+		if t == nil || t.Status != "queued" || !slices.Contains(t.Targets, target) || t.Deliveries[target].Pane != "" {
+			continue
+		}
+		if !sp.retryingDeliveryLocked(target, t) {
+			continue
+		}
+		active = append(active, t)
+	}
+	list = active
 	if len(list) == 0 {
 		return
 	}
@@ -131,14 +162,15 @@ func (sp *Super) deferRetryBaseline(target, pane string, list []*Trigger) {
 		sp.finishDeliveryLocked(target, list, false, "重试前无法读取终端屏幕和会话日志基线，未自动重发，请核对会话")
 		return
 	}
+	sp.warnRetryBaselineDeferred(retryBaselineReadKey(pane), pane)
 	var worker *Worker
 	var progress *routerProgress
-	if target == routerName && sp.routerTurn != nil {
-		next := *sp.routerTurn
+	if target == routerName {
+		next := *currentTurn
 		next.RetryAt = nextAt
 		progress = &routerProgress{turn: &next, fresh: sp.routerFresh}
-	} else if w := sp.st.Workers[target]; w != nil && w.RetryBrief == list[0].ID {
-		next := *w
+	} else {
+		next := *currentWorker
 		next.ResumeAt = nextAt
 		worker = &next
 	}
