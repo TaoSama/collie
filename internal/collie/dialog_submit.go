@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,6 +18,8 @@ type dialogSelection struct {
 	NoUnfold     bool   `json:"no_unfold,omitempty"`
 	decisionID   string
 	reportWorker *Worker
+	By           string `json:"by,omitempty"`
+	forceHub     bool
 	beforeSend   func() error
 }
 
@@ -96,23 +99,45 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	if last.sig == sig || !matches {
 		return dialogPick{}, errNotAsking
 	}
+	if s.sup != nil {
+		a = s.presentApproval(a, pane)
+	}
 	c, ok := selection.pick(a)
 	if !ok {
 		return dialogPick{}, noChoiceError{choiceLabels(a)}
 	}
+	label := oneLine(c.Label)
+	createdFamily := ""
+	if s.sup != nil {
+		createdFamily, err = s.sup.authorizeDialogPick(selection.By, a, &c)
+		if err != nil {
+			return dialogPick{}, err
+		}
+	} else if err := authorizeNodeDialogPick(selection.By, a, &c); err != nil {
+		return dialogPick{}, err
+	}
+	rollbackFamily := func(cause error) error {
+		if createdFamily == "" {
+			return cause
+		}
+		if rollbackErr := s.sup.revokeCommandFamily(createdFamily); rollbackErr != nil {
+			return fmt.Errorf("%w; rolling back command family %s: %v", cause, createdFamily, rollbackErr)
+		}
+		return cause
+	}
 	if selection.beforeSend != nil {
 		if err := selection.beforeSend(); err != nil {
-			return dialogPick{}, err
+			return dialogPick{}, rollbackFamily(err)
 		}
 	}
 	// If the response is lost after writing, the same screen may still be visible.
 	err = s.herdr.chooseDialog(ctx, pane, c)
 	last = dialogSubmission{sig: sig, at: time.Now()}
 	if err != nil {
-		return dialogPick{}, err
+		return dialogPick{}, rollbackFamily(err)
 	}
 	s.wakes.wake(pane)
-	return dialogPick{Label: oneLine(c.Label), Sig: sig}, nil
+	return dialogPick{Label: label, Sig: sig}, nil
 }
 
 func (d dialogSelection) pick(a Approval) (Choice, bool) {
@@ -135,13 +160,12 @@ func (d dialogSelection) pick(a Approval) (Choice, bool) {
 	return picked, found
 }
 
-// submitPaneDialog keeps the read and write on the pane's machine unless the
-// caller supplies a hub-side beforeSend gate that must run after the re-read
-// and right before sending keys (auto-approve). An older node's missing route
-// also falls back to routed herdr calls.
+// submitPaneDialog keeps ordinary human reads and writes on the pane's node.
+// Auto-approve beforeSend gates and Collie-family grant creation force the
+// hub's final re-read. An older node's missing route falls back to routed calls.
 func (s *Server) submitPaneDialog(ctx context.Context, pane string, selection dialogSelection) (dialogPick, error) {
 	local, machine := split(pane)
-	if machine != "" && selection.beforeSend == nil {
+	if machine != "" && selection.beforeSend == nil && !selection.forceHub {
 		client, err := s.herdr.Client(machine)
 		if err != nil {
 			return dialogPick{}, err
@@ -151,14 +175,18 @@ func (s *Server) submitPaneDialog(ctx context.Context, pane string, selection di
 		err = nodeJSONWithStatusError(ctx, client, http.MethodPost, path, selection, &out, func(resp *http.Response) error {
 			if resp.StatusCode == http.StatusConflict {
 				var body struct {
-					Choices  []string
-					Applying bool
+					Choices    []string
+					Applying   bool
+					NeedsHuman bool `json:"needs_human"`
 				}
 				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 					return err
 				}
 				if body.Applying {
 					return errDialogApplying
+				}
+				if body.NeedsHuman {
+					return errDialogNeedsHuman
 				}
 				if len(body.Choices) != 0 {
 					return noChoiceError{body.Choices}
@@ -193,6 +221,8 @@ func writeDialogPick(w http.ResponseWriter, picked dialogPick, err error) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "choices": none.choices})
 	case errors.Is(err, errDialogApplying):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "applying": true})
+	case errors.Is(err, errDialogNeedsHuman):
+		writeDialogNeedsHuman(w)
 	case errors.Is(err, errNotAsking):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case err != nil:

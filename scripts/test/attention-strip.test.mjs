@@ -136,7 +136,26 @@ test("the demo returns an open dialog decision for its blocked pane", async () =
   });
   const open = await window.fetch("/api/super/decision?pane=w3%3Ap1");
   assert.equal(open.status, 200);
-  assert.deepEqual(await open.json(), { kind: "dialog", pane: "w3:p1", status: "open" });
+  assert.deepEqual(await open.json(), { kind: "dialog", pane: "w3:p1", status: "open", origin: { entry: "e101", who: "你", text: "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。" } });
   const missing = await window.fetch("/api/super/decision?pane=w4%3Ap1");
   assert.equal(missing.status, 404);
+});
+
+test("the demo serves family and outbound approval projections", async () => {
+  const demo = readFileSync(new URL("../demo/demo.js", import.meta.url), "utf8");
+  const docs = readFileSync(new URL("../demo/inbox-docs-demo.js", import.meta.url), "utf8");
+  for (const [mode, count] of [["family", 4], ["outbound", 2]]) {
+    const window = { fetch: () => assert.fail("demo request left the browser") };
+    vm.runInNewContext(docs + "\n" + demo, {
+      window, location: new URL("https://demo.example/?clean&approval=" + mode), URL, URLSearchParams,
+      Response, setTimeout,
+    });
+    const response = await window.fetch("/api/panes/w3%3Ap1/ask");
+    const body = await response.json();
+    assert.equal(body.asking, true);
+    assert.equal(body.approval.origin.entry, "e101");
+    assert.equal(body.approval.choices.length, count);
+    if (mode === "family") assert.equal(body.approval.choices[2].family, "lark-cli:base");
+    else assert.equal(body.approval.command_boundary, "outbound");
+  }
 });

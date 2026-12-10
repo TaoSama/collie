@@ -401,6 +401,7 @@ func cloneTrigger(t *Trigger) *Trigger {
 
 func cloneSettings(st Settings) Settings {
 	st.RouterArgs = slices.Clone(st.RouterArgs)
+	st.CommandFamilies = slices.Clone(st.CommandFamilies)
 	st.MachineMaxWorkers = maps.Clone(st.MachineMaxWorkers)
 	return st
 }

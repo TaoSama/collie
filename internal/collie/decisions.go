@@ -25,6 +25,9 @@ type DialogAsk struct {
 	Pane       string    `json:"pane"`
 	Choices    []string  `json:"choices,omitempty"`
 	Sig        string    `json:"sig,omitempty"` // same question and choices: the same decision
+	Origin     *Quote    `json:"origin,omitempty"`
+	Family     string    `json:"family,omitempty"`
+	Boundary   string    `json:"command_boundary,omitempty"`
 	Done       *Answer   `json:"done,omitempty"`
 	GraceUntil time.Time `json:"grace_until,omitzero"`
 }
@@ -51,6 +54,7 @@ type Decision struct {
 	Sig           string   `json:"sig,omitempty"` // a dialog's fingerprint, to answer only that dialog
 	Status        string   `json:"status"`        // decisionOpen …
 	Answer        *Answer  `json:"answer,omitempty"`
+	Origin        *Quote   `json:"origin,omitempty"`
 }
 
 const (
@@ -135,9 +139,9 @@ func (sp *Super) lastAskLocked(pane string) *Entry {
 // read) and notifies you, once per decision: the same dialog showing again
 // reopens the one already announced, without a second line or notification.
 func (sp *Super) addAskLocked(w *Worker, a *Approval, grace time.Duration) *Entry {
-	ask := &DialogAsk{Pane: w.PaneID}
+	ask := &DialogAsk{Pane: w.PaneID, Origin: sp.dialogOriginLocked(w)}
 	if a != nil {
-		ask.Choices, ask.Sig = choiceLabels(*a), askSig(*a)
+		configureDialogAsk(ask, *a)
 	}
 	delete(sp.picked, w.PaneID) // a click on an earlier dialog isn't this one's answer
 	if last := sp.lastAskLocked(w.PaneID); last != nil && ask.Sig != "" && last.Ask.Sig == ask.Sig &&
@@ -225,6 +229,7 @@ func (sp *Super) decisionLocked(id string) *Decision {
 	d := &Decision{ID: e.ID, Task: entryTask(e)}
 	if e.Ask != nil {
 		d.Kind, d.Pane, d.Options, d.Sig, d.Status, d.Answer = kindDialog, e.Ask.Pane, e.Ask.Choices, e.Ask.Sig, decisionOpen, e.Ask.Done
+		d.Origin = e.Ask.Origin
 		if d.Answer != nil {
 			d.Status = decisionDone
 		} else if w := sp.st.Workers[e.Ref]; w == nil || w.Ended {
@@ -327,8 +332,8 @@ func (noChoiceError) Error() string { return "no such choice" }
 // answerPane picks a choice at the pane and records which dialog was answered.
 func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dialogSelection) (string, error) {
 	sp.mu.Lock()
+	current := sp.lastAskLocked(pane)
 	if selection.decisionID != "" {
-		current := sp.lastAskLocked(pane)
 		if current == nil || current.ID != selection.decisionID || current.Ask.Done != nil {
 			sp.mu.Unlock()
 			return "", errNotAsking
@@ -342,12 +347,15 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 		sp.answering = make(map[string]bool)
 	}
 	sp.answering[pane] = true
+	collieGuard := by == byCollie && current != nil && current.Ask != nil && (current.Ask.Family != "" || current.Ask.Boundary != "")
 	sp.mu.Unlock()
 	defer func() {
 		sp.mu.Lock()
 		delete(sp.answering, pane)
 		sp.mu.Unlock()
 	}()
+	selection.By = by
+	selection.forceHub = commandFamilyLabelKey(selection.Choice) != "" || collieGuard
 	picked, err := sp.s.submitPaneDialog(ctx, pane, selection)
 	if err != nil {
 		return "", err

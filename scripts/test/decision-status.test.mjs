@@ -186,6 +186,16 @@ test("following a worker dialog from chat still adds its session as a separate h
   assert.deepEqual(status.replacements, []);
 });
 
+test("a dialog deep link routes with the origin-bearing live payload in one probe", async () => {
+  const live = { asking: true, sig: "raw-sig", approval: { origin: { entry: "e9", text: "original request" } } };
+  let probes = 0;
+  const status = decisionStatus({ pane: "w1:p1", ask: async () => { probes++; return live; } });
+  await status.follow("e21");
+  assert.equal(probes, 1);
+  assert.deepEqual(status.pushes, ["#/p/w1%3Ap1"]);
+  assert.equal(live.approval.origin.entry, "e9");
+});
+
 const unavailable = "暂时无法核对这个决策，请稍后重试";
 const httpError = (status) => Object.assign(new Error(String(status)), { status });
 

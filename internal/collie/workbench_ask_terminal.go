@@ -38,6 +38,7 @@ func (s *Server) filterNodeChatScrollback(ctx context.Context, body io.ReadClose
 		ReadCloser: body, input: bufio.NewReader(body),
 		private:    func() bool { return s.privateWorkbenchPane(id) },
 		scrollback: func() bool { return s.privateWorkbenchScrollback(ctx, id) },
+		present:    func(data []byte) ([]byte, error) { return s.attachApprovalOrigin(data, id, "approval_sig") },
 	}
 }
 
@@ -46,6 +47,7 @@ type nodeChatScrollback struct {
 	input      *bufio.Reader
 	private    func() bool
 	scrollback func() bool
+	present    func([]byte) ([]byte, error)
 	output     []byte
 }
 
@@ -83,6 +85,12 @@ func (r *nodeChatScrollback) Read(p []byte) (int, error) {
 					return 0, err
 				}
 				data = append(append([]byte("data: "), body...), '\n')
+			} else if r.present != nil {
+				data, err = r.present(bytes.TrimSuffix(bytes.TrimPrefix(data, []byte("data: ")), []byte("\n")))
+				if err != nil {
+					return 0, err
+				}
+				data = append(append([]byte("data: "), data...), '\n')
 			}
 			line = append(append(line, data...), end...)
 		}
