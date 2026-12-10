@@ -5,8 +5,8 @@
   margin: 10px 0;
   border: var(--bw) solid var(--line);
   border-radius: calc(12px * var(--round));
-  background: var(--bg-2);
-  padding: 12px 14px;
+  background: var(--bg);
+  padding: 14px 16px;
   min-width: 0;
 }
 .hb-head {
@@ -37,7 +37,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--fs-small);
+  font-size: var(--fs-meta);
   font-weight: var(--fw-medium);
   color: var(--fg-4);
 }
@@ -45,10 +45,11 @@
 .hb-card[data-decision="NOTIFY"] .hb-dot,
 .hb-card[data-decision="NOTIFY"] .hb-state { color: var(--info); }
 .hb-card[data-decision="NOTIFY"] .hb-dot { background: var(--info); }
+/* Inherit the message font size (--msg-fs / mobile --msg-fs-m and the
+   "conversation text" preference) instead of pinning --fs-msg. */
 .hb-body {
   margin-top: 10px;
   padding-left: 15px;
-  font-size: var(--fs-msg);
   line-height: var(--lh-msg);
   color: var(--fg);
   overflow-wrap: anywhere;
@@ -67,7 +68,7 @@
   list-style: none;
   cursor: pointer;
   user-select: none;
-  font-size: var(--fs-small);
+  font-size: var(--fs-meta);
   color: var(--t-meta);
 }
 .hb-source > summary::-webkit-details-marker { display: none; }
@@ -85,5 +86,8 @@
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .hb-source > summary { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .hb-gtr { transition: none; } }
