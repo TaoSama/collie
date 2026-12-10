@@ -462,6 +462,11 @@ test("topic bar CSS: matches target tokens, restores droplet fill, caps panel he
   assert.doesNotMatch(css, /\.ptx-bar-note-acts\s*\{[^}]*gap:/, "single-button note actions omit dead gap");
   assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip:not\(\.on\) \.ptx-pill\s*\{[^}]*--topic-pill-bg-dim[^}]*color:\s*var\(--t-meta\)/);
   assert.match(css, /\.ptx-chip\.on \.ptx-pill\s*\{[^}]*padding-right:\s*8px[^}]*--topic-pill-bg-on[^}]*1\.5px/);
+  assert.match(css, /\.ptx-chip\.is-done \.ptx-pill\s*\{[^}]*border:\s*var\(--bw\) dashed[^}]*--topic-pill-border[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.ptx-chip\.is-done\.on \.ptx-pill\s*\{[^}]*--topic-pill-border-on[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip\.is-done:not\(\.on\):hover \.ptx-pill\s*\{[^}]*--topic-pill-border[^}]*box-shadow:\s*none/);
+  assert.match(css, /@media \(min-width:\s*761px\) and \(pointer:\s*fine\)\s*\{[\s\S]*?\.ptx-bar-row\.done-only, \.ptx-bar-row\.done-only \.ptx-chips\s*\{\s*min-height:\s*var\(--btn-h\)/);
+  assert.match(css, /\.ptx-bar-row\.done-only :is\(\.ptx-chip, \.ptx-eye, \.ptx-more\)\s*\{\s*min-height:\s*var\(--btn-h\);\s*min-width:\s*var\(--btn-h\)/);
   assert.match(css, /\.ptx-chip-x\s*\{[^}]*width:\s*15px[^}]*height:\s*15px[^}]*border-radius:\s*50%/);
   assert.match(css, /\.ptx-chips\.at-end\s*\{[^}]*mask-image:\s*none/);
   assert.match(css, /@media \(pointer: coarse\)\s*\{[\s\S]*\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);

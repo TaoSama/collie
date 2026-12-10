@@ -518,6 +518,9 @@ test("ResizeObserver releases all targets when leaving chat or when zero washes 
   f.shared.sup.topics = [];
   f.shared.sup.entries = [{ id: "e1", role: "collie", text: "无话题", at: "2026-12-07T10:00:00Z" }];
   f.shared.paintTopics();
+  const emptyBar = f.composer.children.find((c) => c.id === "ptx-bar");
+  assert.equal(emptyBar.hidden, true);
+  assert.equal(emptyBar.innerHTML, "", "zero topics leaves no empty bar controls or panel");
   assert.equal(washLayer.children.length, 0);
   assert.equal(ro.targets.size, 0);
 });

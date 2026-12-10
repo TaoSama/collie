@@ -127,8 +127,8 @@
 .ptg-foot button { border: 0; background: none; padding: 0; font: inherit; color: var(--t-meta); cursor: pointer; }
 .ptg-foot button:hover { color: var(--fg); }
 
-/* The bar above the composer: active topic chips (click selected again to clear),
-   color toggle, and the full list. */
+/* The bar above the composer: active chips, or dashed completed chips when
+   nothing is active, plus the color toggle and full list. */
 .ptx-bar { position: relative; margin: 0 0 2px; min-width: 0; max-width: 100%; }
 .ptx-bar[hidden] { display: none; }
 .ptx-bar-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 44px; }
@@ -147,7 +147,7 @@
   background: color-mix(in srgb, var(--tc) var(--topic-pill-bg), var(--bg));
   color: color-mix(in srgb, var(--tc) var(--topic-pill-fg), var(--fg));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc) var(--topic-pill-border), transparent);
-  font-size: var(--fs-small); font-weight: var(--fw-medium); transition: background .12s, color .12s, box-shadow .12s; }
+  font-size: var(--fs-small); font-weight: var(--fw-medium); transition: background .12s, color .12s, box-shadow .12s, border-color .12s; }
 .ptx-pill .pt-dot { width: 6px; height: 6px; transition: opacity .12s; }
 .ptx-chip:hover .ptx-pill {
   background: color-mix(in srgb, var(--tc) var(--topic-pill-bg-hover), var(--bg));
@@ -175,6 +175,27 @@
 .ptx-chip-x { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; margin-left: 1px;
   background: color-mix(in srgb, var(--tc) 18%, transparent); color: color-mix(in srgb, var(--tc) 82%, var(--fg)); }
 .ptx-chip-x .ico { width: 10px; height: 10px; stroke-width: 2.2; }
+.ptx-chip.is-done .ptx-pill {
+  border: var(--bw) dashed color-mix(in srgb, var(--tc) var(--topic-pill-border), transparent);
+  box-shadow: none;
+}
+.ptx-chip.is-done:hover .ptx-pill {
+  border-color: color-mix(in srgb, var(--tc) var(--topic-pill-border-hover), transparent);
+  box-shadow: none;
+}
+.ptx-bar-row.has-filter .ptx-chip.is-done:not(.on) .ptx-pill {
+  border-color: color-mix(in srgb, var(--tc) var(--topic-pill-border-dim), transparent);
+  box-shadow: none;
+}
+.ptx-bar-row.has-filter .ptx-chip.is-done:not(.on):hover .ptx-pill {
+  border-color: color-mix(in srgb, var(--tc) var(--topic-pill-border), transparent);
+  box-shadow: none;
+}
+.ptx-chip.is-done.on .ptx-pill {
+  border-width: 1.5px;
+  border-color: color-mix(in srgb, var(--tc) var(--topic-pill-border-on), transparent);
+  box-shadow: none;
+}
 .ptx-ico-pill { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 28px; padding: 0 5px; border-radius: 8px;
   font-size: var(--fs-small); color: var(--t-secondary); transition: background .12s, color .12s; }
 .ptx-eye .ico, .ptx-more .ico { width: 15px; height: 15px; }
@@ -201,6 +222,10 @@
 /* The full list over the chat, or one topic shown alone: the jump to the
    whole chat's unread or bottom would cover it or point elsewhere. */
 body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; }
+@media (min-width: 761px) and (pointer: fine) {
+  .ptx-bar-row.done-only, .ptx-bar-row.done-only .ptx-chips { min-height: var(--btn-h); }
+  .ptx-bar-row.done-only :is(.ptx-chip, .ptx-eye, .ptx-more) { min-height: var(--btn-h); min-width: var(--btn-h); }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   #super-thread > .pt-seg { margin-top: 24px; }
   #super-thread > .pt-seg:first-child { margin-top: 0; }
