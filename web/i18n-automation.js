@@ -114,6 +114,7 @@
     "set.autoApproveOffHint": [" · 已关闭，命令与权限申请将停下来等你确认", " · Off; command and permission prompts will wait for you"],
     "set.autoApprovePausedHint": [" · 「暂停投递」开启时会一并暂停", " · Paused while \"Pause delivery\" is on"],
     "set.quietChat": ["安静回执：显示「已记下」，减少聊天里的后台状态和回报", "Quiet receipts: show \"Noted\" and reduce background status chatter in chat"],
+    "set.notifyStash": ["后台通知暂存：普通后台进度先放在输入框上方，下次发消息时一起带入（默认关闭）", "Hold background notices: keep routine progress above the composer and include it with your next message (default off)"],
     "set.paused": ["暂停投递：事件照收，先不交给 agent", "Pause delivery: keep receiving events without delivering to agents"],
     "set.aliasTitle": ["启动 alias", "Launch Aliases"],
     "set.aliasDesc": ["每台电脑 shell 配置里启动 claude、codex、agy 的 alias。上面选了 alias，就在那台电脑的 shell 里用它启动，带上它设的地址、密钥和模型。", "Aliases in each computer's shell config that launch claude, codex, or agy. Selecting one runs it in that shell with its endpoint, key, and model."],

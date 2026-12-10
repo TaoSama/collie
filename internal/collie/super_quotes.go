@@ -11,6 +11,7 @@ func (sp *Super) ingestWorkerEventLocked(thread, name, text, entryText, tone str
 	e := sp.addEntryLocked("event", thread, entryText, name, tone)
 	if t != nil && e != nil {
 		t.Entry = e.ID
+		sp.markNotifyStashLocked(t, e)
 	}
 	return t
 }

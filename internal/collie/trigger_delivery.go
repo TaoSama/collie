@@ -213,6 +213,8 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	if summaryUpdate != nil {
 		rows = append(rows, summaryUpdate)
 	}
+	stashRows, commitStash := sp.notifyStashDeliveryRowsLocked(target, list, retry, failure)
+	rows = append(rows, stashRows...)
 	if !sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, rows, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
@@ -245,6 +247,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			return
 		}
 		t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
+		t.HoldForHuman = false
 		t.Targets = remove(t.Targets, target)
 		if len(t.Targets) == 0 {
 			t.Status = "delivered"
@@ -260,6 +263,9 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}
 	if commitSummary != nil {
 		commitSummary()
+	}
+	if commitStash != nil {
+		commitStash()
 	}
 	if failure == "" {
 		sp.clearRouterSendFailSummaryLocked(target)
@@ -342,6 +348,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
 		t.RetryCount, t.RetryAt, t.RetryHoldUntil = updated[i].RetryCount, updated[i].RetryAt, updated[i].RetryHoldUntil
+		t.HoldForHuman = updated[i].HoldForHuman
 	}
 	if progress != nil {
 		progress.publish(sp)

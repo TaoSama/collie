@@ -24,11 +24,10 @@ func (sp *Super) targetMachine(target string) string {
 	return ""
 }
 
-// fromHuman keeps what the human said in the chat.
-func fromHuman(list []*Trigger) []*Trigger {
+func fromHumanDelivery(list []*Trigger, includeStash bool) []*Trigger {
 	var out []*Trigger
 	for _, t := range list {
-		if t.Source == "chat" || t.Source == inboxDraftSource {
+		if t.Source == "chat" || t.Source == inboxDraftSource || includeStash && t.HoldForHuman {
 			out = append(out, t)
 		}
 	}
@@ -110,22 +109,45 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 			return []*Trigger{t}, true
 		}
 	}
-	if target == routerName && slices.ContainsFunc(list, func(t *Trigger) bool {
+	hasHuman := target == routerName && slices.ContainsFunc(list, func(t *Trigger) bool {
 		return t.Source == "chat" && tracksDelivery(t, target)
-	}) {
-		// Send human chat in this tick even if earlier events use a different
-		// retry policy. Keep chat in arrival order, including older entries.
-		var chat []*Trigger
-		tracked := false
+	})
+	if target == routerName && !hasHuman {
+		// A held notice may only travel with a human chat batch, even if a
+		// future caller accidentally hands this helper a held-only list.
+		list = slices.DeleteFunc(list, func(t *Trigger) bool { return t.HoldForHuman })
+	}
+	if hasHuman {
+		// Keep human chat and held notices in arrival order. When notices are
+		// present, one human turn reserves a slot and releases at most one full
+		// batch; other human turns and overflow remain queued for the next tick.
+		hasHeld := slices.ContainsFunc(list, func(t *Trigger) bool { return t.HoldForHuman })
+		chatLimit := maxDeliveryBatch
+		if hasHeld {
+			chatLimit = 1
+		}
+		chats := map[*Trigger]bool{}
 		for _, t := range list {
-			if t.Source != "chat" {
+			if t.Source != "chat" || hasHeld && !tracksDelivery(t, target) {
 				continue
 			}
-			chat = append(chat, t)
-			tracked = tracked || tracksDelivery(t, target)
-			if len(chat) == maxDeliveryBatch {
-				break
+			if len(chats) < chatLimit {
+				chats[t] = true
 			}
+		}
+		heldLimit := maxDeliveryBatch - len(chats)
+		chat, held := make([]*Trigger, 0, maxDeliveryBatch), 0
+		tracked := false
+		for _, t := range list {
+			if chats[t] {
+				chat = append(chat, t)
+			} else if t.HoldForHuman && held < heldLimit {
+				chat = append(chat, t)
+				held++
+			} else {
+				continue
+			}
+			tracked = tracked || tracksDelivery(t, target)
 		}
 		return chat, tracked
 	}

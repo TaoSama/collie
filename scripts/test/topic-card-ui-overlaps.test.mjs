@@ -187,7 +187,7 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
   assert.match(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*margin-bottom:\s*8px;[^}]*max-height:\s*min\(300px,\s*calc\(var\(--vh,\s*100vh\)\s*\*\s*\.46\),\s*var\(--composer-overlay-max,\s*46vh\)\)/);
   assert.doesNotMatch(topicsCSS, /\.ptx-bar-panel\s*\{[^}]*position:\s*absolute/);
   assert.match(composerCSS, /\.pending-list\s*\{[^}]*max-height:\s*min\(172px,\s*36vh,\s*var\(--composer-overlay-max,\s*36vh\)\)/);
-  assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\)\s+\.pending-list\s*\{[^}]*var\(--pending-list-lift,\s*36px\)\s*\+\s*6px/);
+  assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\)\s+#pending-list\s*\{[^}]*var\(--pending-list-lift,\s*36px\)\s*\+\s*6px/);
 
   // #7 narrow #v-collie .d-meta wraps without truncation.
   const sharedBlock = compactCSS.slice(compactCSS.indexOf("@media (max-width: 760px)"));

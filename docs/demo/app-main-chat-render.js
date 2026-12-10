@@ -381,8 +381,17 @@ collieApp.register(function* (shared) {
       );
       const workerLinks = (0, shared.chatWorkerLinks)();
       shared.drawn = { allEntries, pinIds, replyOpts, workerLinks };
+      const stashedEntryIDs = typeof shared.notifyStashEntryIDs === "function" ? (0, shared.notifyStashEntryIDs)() : new Set();
+      const stashedByMessage = new Map();
+      for (const entry of allEntries) {
+        if (!entry.stashed_with || !entry.text) continue;
+        const attached = stashedByMessage.get(entry.stashed_with) || [];
+        attached.push(entry);
+        stashedByMessage.set(entry.stashed_with, attached);
+      }
       const visibleEntries = allEntries.filter((e) => {
         if (e.removed || e.receipt?.state === "removed") return false;
+        if (e.stashed_with || stashedEntryIDs.has(e.id)) return false;
         if (e.ref === shared.ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") return false;
         if (e.role === "event" && (0, shared.workerChatter)(e)) return false;
         if (shared.runs.folded.has((0, shared.talkKey)(e))) return false;
@@ -459,7 +468,7 @@ collieApp.register(function* (shared) {
         const cont = e.role === "collie" && prev === "collie";
         prev = e.role;
         if (e.role === "user") {
-          push((0, shared.talkHTML)(e, { mentionEcho: true, selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) }),
+          push((0, shared.talkHTML)(e, { mentionEcho: true, selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e), attached: typeof shared.notifyStashContextHTML === "function" ? (0, shared.notifyStashContextHTML)(e, stashedByMessage.get(e.id)) : "" }),
             rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
         } else if (e.role === "collie") {
@@ -541,6 +550,7 @@ collieApp.register(function* (shared) {
     if (needItems || mutedItems) {
       push(`<div class="needs">${needItems}${mutedItems}</div>`, KEYS.needs);
     }
+    if (typeof shared.renderNotifyStash === "function") (0, shared.renderNotifyStash)();
     (0, shared.renderPendingBar)();
     const olderHTML = (0, shared.olderPagerHTML)(), newerHTML = (0, shared.newerPagerHTML)();
     if (newerHTML) rows.push({ key: KEYS.pagerNewer, sig: newerHTML, html: newerHTML });
