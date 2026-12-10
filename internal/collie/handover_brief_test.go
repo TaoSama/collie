@@ -60,6 +60,10 @@ func TestBuildHandoverBriefNotePriorityAndEmpty(t *testing.T) {
 	if !strings.Contains(p, "优先级最高") || !strings.Contains(p, "只做 B") {
 		t.Fatal("note must be presented as highest priority")
 	}
+	goalOnly, _ := renderHandoverPrompt(buildHandoverBrief("旧转录目标", nil, ""))
+	if !strings.Contains(goalOnly, "不可信") {
+		t.Fatal("a goal-only transcript must also be marked untrusted")
+	}
 }
 
 func TestFirstHandoverGoalFromClaudeJSONL(t *testing.T) {

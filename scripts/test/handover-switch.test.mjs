@@ -13,12 +13,11 @@ function classList() {
 function fixture(overrides = {}) {
   const listeners = new Map();
   const paneBtn = { hidden: false, classList: classList() };
-  const calls = { api: [], asks: [], toasts: [], hashes: [] };
+  const calls = { api: [], asks: [], toasts: [] };
   const shared = {
     current: "w2:p1@macbook",
     extCur: null,
     ext: [],
-    history: [],
     find: () => null,
     workerAtPane: () => null,
     isLocalRouter: () => false,
@@ -27,10 +26,8 @@ function fixture(overrides = {}) {
     aliasKind: (k) => k,
     historyEntry: () => null,
     api: async (path, opts) => { calls.api.push({ path, opts }); return { pane_id: "w9:p1@macbook" }; },
-    ask: async () => true,
+    ask: async (opts) => { calls.asks.push(opts); return true; },
     toast: (msg, kind) => calls.toasts.push({ msg, kind }),
-    replaceHash: (h) => calls.hashes.push(h),
-    route: () => calls.routed = true,
     openHandoverPicker: async () => {},
     ...overrides,
   };
