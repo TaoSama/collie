@@ -10,6 +10,55 @@
   // otherwise non-ASCII text can be decoded with the wrong legacy charset.
   const HTML_PREFIX = '<meta charset="utf-8">';
 
+  // Interactive controls and duplicate preview copies are rendering chrome for
+  // the page, not message content. Removing them keeps the pasted fragment a
+  // single clean copy of the message.
+  const CLIPBOARD_STRIP_SELECTORS = [
+    ".md-code-acts",
+    ".md-code-fold",
+    ".md-table-tools",
+    ".rich-actions",
+    ".rich-source",
+    ".md-table-scroll-hint",
+    "[data-code-preview]",
+  ];
+  const CODE_FULL_SELECTOR = "[data-code-full]";
+
+  // Post-process a parsed fragment root in place. A long code block renders
+  // the full code inside a hidden until-found <pre> next to a short preview;
+  // the preview is stripped above and the full copy is unlocked here so the
+  // clipboard carries exactly one complete code block.
+  function stripForClipboard(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return rootEl;
+    const stripSelector = CLIPBOARD_STRIP_SELECTORS.join(",");
+    for (const el of rootEl.querySelectorAll(stripSelector)) {
+      el.remove?.();
+    }
+    for (const el of rootEl.querySelectorAll(CODE_FULL_SELECTOR)) {
+      el.removeAttribute?.("hidden");
+    }
+    return rootEl;
+  }
+
+  // Parse the rendered HTML into a detached document and strip it there, so the
+  // live page DOM is never touched. Anything unexpected (missing DOMParser,
+  // parse failure) falls back to the original fragment instead of breaking copy.
+  function cleanRichHtml(html) {
+    const source = String(html ?? "");
+    const ParserCtor = globalThis.DOMParser;
+    if (typeof ParserCtor !== "function") return source;
+    try {
+      const parsed = new ParserCtor().parseFromString(source, "text/html");
+      const body = parsed?.body;
+      if (!body) return source;
+      stripForClipboard(body);
+      return body.innerHTML;
+    } catch (err) {
+      globalThis.console?.warn?.("clean rich html failed:", err);
+      return source;
+    }
+  }
+
   // The mime -> string map is DOM-free so it can be asserted directly.
   function richMimeMap(text, html) {
     return {
@@ -95,11 +144,14 @@
 
   async function copyRich(text, html) {
     const g = globalThis;
+    // Clean once before any payload is built so every fallback tier shares the
+    // same single, control-free fragment. Plain text stays the raw Markdown.
+    const clean = cleanRichHtml(html);
     const nav = g.navigator;
     const win = g.window;
     if (nav?.clipboard?.write && win?.isSecureContext && g.ClipboardItem && g.Blob) {
       try {
-        const payload = buildClipboardPayload(text, html);
+        const payload = buildClipboardPayload(text, clean);
         await nav.clipboard.write([new g.ClipboardItem(payload)]);
         return true;
       } catch (err) {
@@ -107,7 +159,7 @@
       }
     }
     try {
-      if (copyHtmlViaSelection(text, html)) return true;
+      if (copyHtmlViaSelection(text, clean)) return true;
     } catch (err) {
       g.console?.warn?.("rich selection copy failed:", err);
     }
@@ -119,7 +171,14 @@
     }
   }
 
-  const api = { richMimeMap, buildClipboardPayload, copyRich };
+  const api = {
+    richMimeMap,
+    buildClipboardPayload,
+    copyRich,
+    CLIPBOARD_STRIP_SELECTORS,
+    stripForClipboard,
+    cleanRichHtml,
+  };
   globalThis.collieClipboard = api;
   if (globalThis.window && globalThis.window !== globalThis) {
     globalThis.window.collieClipboard = api;
