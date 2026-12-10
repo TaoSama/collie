@@ -1121,6 +1121,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }), { headers: { "Content-Type": "application/x-ndjson" } });
   }
 
+  const demoReleases = [
+    ["v0.2.41", 12, "## 新功能\n\n- 新增站内更新日志页，可直接阅读各版本说明\n- 侧边栏底栏集中常用操作\n\n## 修复\n\n- 修复手机端返回和滚动位置恢复"],
+    ["v0.2.40", 96, "## 新功能\n\n- 支持在收件箱直接发送预填草稿\n\n## 修复\n\n- 修复扩展会话的重复状态提醒"],
+    ["v0.2.39", 260, "## 修复\n\n- 修复长代码块在窄屏下撑出视口的问题"],
+    ["v0.2.38", 620, ""],
+    ["v0.2.37", 1440, "## 新功能\n\n- 工作台支持保存模块快照"],
+    ["v0.2.36", 2880, ""],
+  ].map(([tag, minutes, summary]) => ({
+    tag,
+    name: `Duomu ${tag}`,
+    body: `${summary ? summary + "\n\n" : ""}安装：\`curl -fsSL https://collie.taoai.site/install.sh | sh\`（做 hub 加 \`-s -- hub\`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。`,
+    published_at: ago(minutes),
+    url: `https://github.com/TaoSama/duomu/releases/tag/${tag}`,
+  }));
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, init = {}) => {
@@ -1890,6 +1904,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (/^\/api\/sessions\/[^/]+\/(rename|archive|unarchive)$/.test(p)) return json({ ok: true });
     if (p === "/api/hubs") return json({ hubs: [] });
+    if (p === "/api/releases") {
+      const page = Math.max(1, Number(q.get("page")) || 1), size = 4;
+      const start = (page - 1) * size;
+      return json({ items: demoReleases.slice(start, start + size), has_more: start + size < demoReleases.length });
+    }
     if (p === "/api/version") return json({ version: "v0.2.41", latest: "v0.2.41", outdated: [] });
     if (p === "/api/local-app") return json({ url: "" });
     if (p === "/api/models") return json(models[q.get("kind")] || { models: [], efforts: [] });

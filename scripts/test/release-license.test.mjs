@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const releaseScriptSrc = path.join(repoRoot, 'scripts/release.sh');
+const releaseNotesSrc = path.join(repoRoot, 'scripts/release-notes.mjs');
 const rootLicenseSrc = path.join(repoRoot, 'LICENSE');
 
 const DEFAULT_CODESIGN_ID = 'io.github.taosama.collie';
@@ -29,6 +30,7 @@ test('release.sh stages MIT LICENSE in --dry and verifies/uploads it on --publis
   fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
   fs.copyFileSync(releaseScriptSrc, path.join(repo, 'scripts/release.sh'));
+  fs.copyFileSync(releaseNotesSrc, path.join(repo, 'scripts/release-notes.mjs'));
   fs.chmodSync(path.join(repo, 'scripts/release.sh'), 0o755);
   fs.copyFileSync(rootLicenseSrc, path.join(repo, 'LICENSE'));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'dist/\n');
@@ -38,8 +40,9 @@ test('release.sh stages MIT LICENSE in --dry and verifies/uploads it on --publis
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
   execFileSync('git', ['remote', 'add', 'origin', originBare], { cwd: repo });
-  execFileSync('git', ['add', '.gitignore', 'LICENSE', 'scripts/release.sh'], { cwd: repo });
+  execFileSync('git', ['add', '.gitignore', 'LICENSE', 'scripts/release.sh', 'scripts/release-notes.mjs'], { cwd: repo });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
+  execFileSync('git', ['tag', 'v2026.1208.14'], { cwd: repo });
   const rev = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
 
   // Stub macOS uname + codesign so --publish passes verify_darwin_codesign and

@@ -221,13 +221,14 @@ collieApp.register(function* (shared) {
     else if (h === "#/devices") next = "devices";
     else if (h.startsWith("#/devices/")) { next = "devices"; id = h.slice(10); }
     else if (h === "#/prefs") next = "prefs";
+    else if (h === "#/changelog") next = "changelog";
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
     else if (!(0, shared.narrow)()) {
       // Desktop has no empty home: reopen where you were on fresh launch, else Collie.
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -316,6 +317,7 @@ collieApp.register(function* (shared) {
       shared.machineDisk.detach();
       shared.machineMonitor?.detach?.();
     }
+    if (shared.view === "changelog" && next !== "changelog") (0, shared.closeChangelog)();
     if ((0, shared.workbenchInbox)() && (next !== "wb" || id !== shared.wbMessagesPage)) (0, shared.closeWorkbenchInbox)();
     if (shared.view === "wb" && next !== "wb") shared.workbench.close();
     if (next !== "collie") {
@@ -348,7 +350,7 @@ collieApp.register(function* (shared) {
     const nextKey = shared.routeKeyFor?.(next, id, next === "pane" ? (0, shared.curMode)() : undefined);
     const byIdx = wasExistingIdx ? shared.scrollByIdx?.get(navCur) : null;
     const saved = (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
-      || (next === "collie" || next === "auto" || next === "devices" || next === "prefs" || next === "file" ? shared.scrollByRoute?.get(nextKey) : null);
+      || (next === "collie" || next === "auto" || next === "devices" || next === "prefs" || next === "changelog" || next === "file" ? shared.scrollByRoute?.get(nextKey) : null);
 
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
@@ -357,6 +359,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#v-auto").hidden = next !== "auto";
     (0, shared.$)("#v-devices").hidden = next !== "devices";
     (0, shared.$)("#v-prefs").hidden = next !== "prefs";
+    (0, shared.$)("#v-changelog").hidden = next !== "changelog";
     (0, shared.$)("#v-wb").hidden = next !== "wb";
     (0, shared.$)("#v-ext").hidden = next !== "ext";
     (0, shared.$)("#detail").hidden = next !== "pane";
@@ -392,6 +395,7 @@ collieApp.register(function* (shared) {
     if (next === "devices") (0, shared.openDevices)(saved);
     if (next === "devices") (0, shared.syncMachineDetail)(history.state?.machine);
     if (next === "prefs") (0, shared.renderPrefs)(saved);
+    if (next === "changelog") (0, shared.renderChangelog)(saved);
     if (next === "wb") {
       shared.workbench.open(id);
       if ((0, shared.workbenchInbox)()) (0, shared.openWorkbenchInbox)(saved);

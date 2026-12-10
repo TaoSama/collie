@@ -115,6 +115,18 @@
     "side.expandSub": ["展开子会话", "Expand child sessions"],
     "side.collapseSub": ["收起子会话", "Collapse child sessions"],
 
+    // Changelog
+    "changelog.current": ["当前版本 {version}", "Current version {version}"],
+    "changelog.listLabel": ["发布记录", "Release history"],
+    "changelog.loading": ["正在读取发布记录…", "Loading releases…"],
+    "changelog.loadMore": ["加载更早版本", "Load older releases"],
+    "changelog.errorTitle": ["暂时无法读取发布记录", "Couldn't load releases"],
+    "changelog.errorBody": ["请检查网络后重试。", "Check your connection and try again."],
+    "changelog.emptyTitle": ["还没有发布记录", "No releases yet"],
+    "changelog.emptyBody": ["发布第一个版本后，这里会显示更新说明。", "Release notes will appear here after the first release."],
+    "changelog.noNotes": ["这个版本没有补充说明。", "No notes were provided for this release."],
+    "changelog.open": ["在 GitHub 查看 {version}", "View {version} on GitHub"],
+
     // Status labels & buckets
     "status.idle": ["空闲", "Idle"],
     "status.working": ["工作中", "Working"],

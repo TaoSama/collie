@@ -28,6 +28,7 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET /api/qr", s.qr)
 	api("GET /api/devices", s.listDevices)
 	api("GET /api/version", s.getVersion)
+	api("GET /api/releases", s.getReleases)
 	api("GET "+diagnosticsPath, s.getDiagnostics)
 	api("POST "+diagnosticsPath, s.runDiagnostics)
 	api("GET "+diskScanPath, s.getDiskScan)
