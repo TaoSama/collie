@@ -2087,12 +2087,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/devices") return json({
       devices: [
-        { id: "macbook", kind: "machine", diagnostics: true, disk_scan: true, name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], cores: 8, workers_running: 2, workers_limit: 8, guard: "ok", created_at: ago(60 * 24 * 3), last_seen: ago(0) },
-        { id: "studio", kind: "machine", diagnostics: true, disk_scan: true, name: "studio", os: "darwin/arm64", online: false, home: "/Users/alex", version: "v0.2.41", agents: ["claude"], cores: 16, workers_running: 0, workers_limit: 16, guard: "ok", created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
+        { id: "macbook", kind: "machine", diagnostics: true, disk_scan: true, name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], cores: 8, workers_running: 2, workers_limit: 16, guard: "ok", created_at: ago(60 * 24 * 3), last_seen: ago(0) },
+        { id: "studio", kind: "machine", diagnostics: true, disk_scan: true, name: "studio", os: "darwin/arm64", online: false, home: "/Users/alex", version: "v0.2.41", agents: ["claude"], cores: 16, workers_running: 0, workers_limit: 32, guard: "ok", created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
         { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
         { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],
-      hub: { name: "devbox", home: "/home/alex", herdr: true, version: "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 16, guard: "ok" }, addresses: ["http://192.168.1.20:7788"], latest: "v0.2.41",
+      hub: { name: "devbox", home: "/home/alex", herdr: true, version: "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 32, guard: "ok" }, addresses: ["http://192.168.1.20:7788"], latest: "v0.2.41",
     });
     if (p === "/api/pair/new") return json({ code: "DEMO2026", expires: new Date(Date.now() + 600000).toISOString(), kind: body.kind });
     if ((m = /^\/api\/panes\/([^/]+)\/ask$/.exec(p))) {
