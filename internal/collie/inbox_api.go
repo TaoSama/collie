@@ -27,6 +27,10 @@ type convView struct {
 	NoFooter     bool   `json:"no_footer,omitempty"`
 	PersonalSend bool   `json:"personal_send,omitempty"`
 	BotAgent     bool   `json:"bot_agent,omitempty"`
+	// BotName is the real name of the lark-bot application bound to this chat,
+	// resolved from its status by binding. It is distinct from the conversation
+	// name (a group's real name) and from the internal worker name.
+	BotName string `json:"bot_name,omitempty"`
 }
 
 func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
@@ -267,6 +271,9 @@ func (s *Server) convView(c InboxConv) convView {
 	v.Doc = nil // source token and account stay on the hub and connector
 	if c.Ext == larkBotID {
 		v.BotAgent = s.ext.larkBotRoute(c, s.ext.setting(larkBotID)).profile.Enabled
+		if bot := botStatusForChat(s.ext.larkBotStatus(), c.Chat); bot != nil {
+			v.BotName = bot.Name
+		}
 	}
 	if m := s.ext.manifest(c.Ext); m != nil {
 		v.Label = extLabel(m)

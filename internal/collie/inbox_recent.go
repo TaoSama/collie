@@ -85,7 +85,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	defer cancel()
 	var recent extproto.InboxRecentResult
 	started := time.Now()
-	err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}, &recent)
+	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}
+	if c.Ext == larkBotID {
+		req.Known = inboxRecentKnown(stored, outs)
+	}
+	err := run.call(ctx, extproto.MInboxRecent, req, &recent)
 	result.connector = time.Since(started)
 	if err != nil {
 		var connectorErr *extproto.Error
@@ -101,7 +105,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
 		result.extension = time.Duration(recent.ProcessingMS * float64(time.Millisecond))
 	}
-	if c.On {
+	if c.Ext == larkBotID {
+		s.applyRecentChat(c, recent.Chat)
+		s.backfillInboxIdentities(*c, stored, outs, recent.Messages)
+	}
+	if c.On && c.Ext != larkBotID {
 		for _, m := range recent.Messages {
 			if m.ID != "" && m.ChatID == c.Chat && m.View != nil && m.View.Kind == "recalled" {
 				s.ext.store.updateMsgView(c.ID, m.ID, cmp.Or(m.Text, "撤回了一条消息"), m.View)
@@ -114,6 +122,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			result.history = recent.History
 			result.msgs = mergeInboxRecent(*c, nil, recent.Messages, nil, s.ext.footer())
 		}
+		return result
+	}
+	if c.Ext == larkBotID {
+		result.history = recent.History
+		result.msgs = mergeInboxIdentityPatches(*c, stored, outs, recent.Messages)
 		return result
 	}
 	result.history = recent.History
