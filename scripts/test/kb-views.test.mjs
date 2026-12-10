@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+
+const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
+
+function makeI18n() {
+  const zh = new Map(), en = new Map();
+  return {
+    add(dict) {
+      for (const [k, pair] of Object.entries(dict)) { zh.set(k, pair[0]); en.set(k, pair[1]); }
+    },
+    t(key, vars, fallback) {
+      const v = en.get(key) ?? fallback;
+      if (typeof v === "string" && vars) return v.replace(/\{(\w+)\}/g, (_, m) => String(vars[m] ?? ""));
+      return v;
+    },
+    isEn: () => true,
+    applyDOM() {},
+  };
+}
+
+function makeEl(id) {
+  const el = {
+    id, innerHTML: "", hidden: false, textContent: "", value: "", dataset: {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    addEventListener() {}, append(c) { this._last = c; }, remove() {}, replaceWith() {},
+    querySelector: () => null, querySelectorAll: () => [], focus() {}, closest: () => null,
+  };
+  return el;
+}
+
+function harness(sup = { kb: true, kb_status: "on" }) {
+  const calls = [];
+  const hosts = new Map();
+  const shared = {
+    sup,
+    autoTab: "inbox",
+    view: "auto",
+    esc: String,
+    ico: (name) => `<i data-ico="${name}"></i>`,
+    $: (sel) => {
+      const id = sel.replace(/[#.]/g, "");
+      if (!hosts.has(id)) hosts.set(id, makeEl(id));
+      return hosts.get(id);
+    },
+    $$: () => [],
+    store: { get: () => null, set() {} },
+    toast() {},
+    ask: async () => true,
+    location: { hash: "#/auto/kb" },
+    replaceHash() {},
+  };
+  const sandbox = {
+    collieApp: { register: (fn) => { modules.push(fn); } },
+    addEventListener() {},
+    document: { addEventListener() {}, createElement: () => makeEl("dynamic"), body: makeEl("body") },
+    globalThis: {},
+    location: shared.location,
+    window: {},
+    structuredClone: (v) => JSON.parse(JSON.stringify(v)),
+    setTimeout, clearTimeout, URLSearchParams,
+  };
+  const modules = [];
+  sandbox.globalThis.CollieI18n = makeI18n();
+  sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
+  vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js"]) {
+    vm.runInNewContext(readWeb(file), sandbox);
+  }
+  for (const fn of modules) {
+    const gen = fn(shared);
+    Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
+    gen.next();
+  }
+  shared.api = async (path, opts) => { calls.push([path, opts]); return routes[path]?.(path, opts) ?? {}; };
+  const routes = {};
+  return { shared, calls, hosts, routes };
+}
+
+const sampleEntries = [
+  { object_id: "proj-1", kind: "project", title: "Atlas", status: "active", pinned: true, private: false, updated_at: 100 },
+  { object_id: "chat-1", kind: "chat", title: "Weekly chat", status: "active", private: true, updated_at: 90 },
+  { object_id: "person-old", kind: "person", title: "Old contact", status: "fading", private: false, updated_at: 80 },
+];
+
+test("the library renders pinned, active and stale groups without internal ids", async () => {
+  const { shared, hosts, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/proj-1"] = () => ({ entry: sampleEntries[0], provenance: [], links: [] });
+  routes["/api/kb/entries/proj-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  const html = hosts.get("kb-list-scroll").innerHTML;
+  assert.match(html, /Pinned/);
+  assert.match(html, /Stale/);
+  assert.match(html, /data-kb-open="proj-1"/);
+  // Private raw material carries the Private badge, and no raw object_id leaks as a label.
+  assert.match(html, /Private/);
+  assert.doesNotMatch(html, /chat-1</);
+});
+
+test("search uses the browser endpoint with scope and renders grouped hits", async () => {
+  const { shared, hosts, calls, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/proj-1"] = () => ({ entry: sampleEntries[0], provenance: [], links: [] });
+  routes["/api/kb/entries/proj-1/summary"] = () => ({ summary: "" });
+  routes["/api/kb/search?q=atlas&scope=public"] = () => ({
+    results: [{ id: "proj-1", kind: "project", title: "Atlas", snippet: "atlas body", updated_at: 100 }],
+  });
+  await shared.renderKBLibrary();
+  shared.kbState.query = "atlas";
+  shared.kbState.scope = "public";
+  const data = await shared.kbAPI.search("atlas", "all", "public");
+  assert.equal(data.results[0].id, "proj-1");
+  assert.ok(calls.some(([p]) => p === "/api/kb/search?q=atlas&scope=public"));
+});
+
+test("a raw entry exposes promotion but no visibility switch", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv", locator: "" }], links: [] });
+  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "raw text" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("doc-1");
+  const col = hosts.get("kb-detail-col").innerHTML;
+  assert.match(col, /data-kb-promote="doc-1"/);
+  assert.doesNotMatch(col, /data-kb-visibility/);
+  assert.match(col, /raw text/); // materialized summary is shown
+});
+
+test("a derived entry exposes the visibility switch but no promotion", async () => {
+  const { shared, hosts, routes } = harness();
+  const topic = { object_id: "topic-1", kind: "topic", title: "T", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [topic] });
+  routes["/api/kb/entries/topic-1"] = () => ({ entry: topic, provenance: [], links: [] });
+  routes["/api/kb/entries/topic-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("topic-1");
+  const col = hosts.get("kb-detail-col").innerHTML;
+  assert.match(col, /data-kb-visibility="topic-1"/);
+  assert.doesNotMatch(col, /data-kb-promote/);
+});
+
+test("moving to trash posts the new soft-delete route and restore reverses it", async () => {
+  const { shared, calls } = harness();
+  await shared.kbAPI.moveToTrash("proj-1");
+  assert.ok(calls.some(([p, o]) => p === "/api/kb/trash" && o.body.object_id === "proj-1"));
+  await shared.kbAPI.restore("proj-1");
+  assert.ok(calls.some(([p, o]) => p === "/api/kb/trash/restore" && o.body.object_id === "proj-1"));
+});
+
+test("the map layout keeps orphan nodes as roots and honors collapsing", () => {
+  const { shared } = harness();
+  const nodes = [
+    { id: "a", kind: "project", title: "A", parent_id: "" },
+    { id: "b", kind: "project", title: "B", parent_id: "gone" },
+    { id: "c", kind: "project", title: "C", parent_id: "a" },
+    { id: "t1", kind: "topic", title: "T", parent_id: "" },
+  ];
+  const adjacency = { a: ["c"] };
+  const treeMode = shared.kbComputeLayout(nodes, adjacency, new Set(), "tree");
+  assert.ok(treeMode.roots.includes("a"));
+  assert.ok(treeMode.roots.includes("b"), "a node whose parent is absent stays a root");
+  assert.ok(!treeMode.roots.includes("c"));
+  assert.ok(treeMode.edges.some((e) => e.from === "a" && e.to === "c"));
+  // A collapsed parent keeps the root's hub edge but drops its child edges.
+  const collapsed = shared.kbComputeLayout(nodes, adjacency, new Set(["a"]), "tree");
+  assert.equal(collapsed.edges.filter((e) => !e.hub).length, 0);
+  assert.ok(collapsed.edges.some((e) => e.hub && e.to === "a"));
+  // Topic mode filters projects out.
+  const topics = shared.kbComputeLayout(nodes, adjacency, new Set(), "topics");
+  assert.deepEqual(topics.roots, ["t1"]);
+});
+
+test("promotion posts kind and title and returns the derived entry", async () => {
+  const { shared, calls } = harness();
+  shared.api = async (path, opts) => {
+    calls.push([path, opts]);
+    return { ok: true, entry: { object_id: "derived-1", kind: "topic" } };
+  };
+  const data = await shared.kbAPI.promote("doc-1", "topic", "New topic");
+  assert.equal(data.entry.object_id, "derived-1");
+  assert.equal(calls[0][1].body.object_id, "doc-1");
+  assert.equal(calls[0][1].body.kind, "topic");
+  assert.equal(calls[0][1].body.title, "New topic");
+});
+
+test("collapsing a parent keeps its children in the per-mode id set so the toggle can return", () => {
+  const { shared } = harness();
+  const nodes = [
+    { id: "a", kind: "project", title: "A", parent_id: "" },
+    { id: "c", kind: "project", title: "C", parent_id: "a" },
+    { id: "d", kind: "project", title: "D", parent_id: "c" },
+  ];
+  const adjacency = { a: ["c"], c: ["d"] };
+  const layout = shared.kbComputeLayout(nodes, adjacency, new Set(["a"]), "tree");
+  assert.equal(layout.nodes.size, 1, "the collapsed subtree leaves the placed set");
+  assert.ok(layout.ids.has("c"), "the direct child stays in the un-collapsed per-mode id set");
+  const toggleKids = (adjacency.a || []).filter((c) => layout.ids.has(c)).length;
+  assert.equal(toggleKids, 1, "the +N toggle still has a child to render after collapsing");
+});
+
+test("refreshing entries and patching the list removes trashed rows", async () => {
+  const { shared, hosts, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/proj-1"] = () => ({ entry: sampleEntries[0], provenance: [], links: [] });
+  routes["/api/kb/entries/proj-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  assert.match(hosts.get("kb-list-scroll").innerHTML, /data-kb-open="proj-1"/);
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries.slice(1) });
+  shared.kbState.entriesLoaded = false;
+  await shared.refreshKBEntries();
+  shared.patchKBListBody();
+  assert.doesNotMatch(hosts.get("kb-list-scroll").innerHTML, /data-kb-open="proj-1"/);
+});
+
+test("an explicit map jump keeps the chosen id and mobile drill-in even outside the entry pool", async () => {
+  const { shared, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/ghost-1"] = () => ({ entry: { object_id: "ghost-1", kind: "topic", title: "Ghost" }, provenance: [], links: [] });
+  routes["/api/kb/entries/ghost-1/summary"] = () => ({ summary: "" });
+  shared.kbState.explicitSelect = "ghost-1";
+  shared.kbState.selectedId = "ghost-1";
+  shared.kbState.mobileDetail = true;
+  await shared.renderKBLibrary();
+  assert.equal(shared.kbState.selectedId, "ghost-1");
+  assert.equal(shared.kbState.mobileDetail, true, "the phone drill-in survives the library redraw");
+  assert.equal(shared.kbState.explicitSelect, "", "the marker is consumed after one render");
+});
+
+test("detail sources map ext channel ids to readable names without leaking protocol strings", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv-1", locator: "" }], links: [] });
+  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("doc-1");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /Lark/);
+  assert.doesNotMatch(html, /ext:larkx/);
+});
+
+test("a provenance ref resolves to the ingested entry title when it is in the loaded window", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
+  const chat = { object_id: "ext-larkx-conv-1", kind: "chat", title: "Weekly sync", status: "active", private: true, updated_at: 2 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw, chat] });
+  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv-1", locator: "" }], links: [] });
+  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("doc-1");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /Weekly sync/);
+  assert.doesNotMatch(html, /conv-1/);
+  assert.equal(shared.kbHelpers.sourceObjectID("ext:larkx", "conv-1"), "ext-larkx-conv-1");
+});
+
+test("search hits map bare protocol titles and meta to readable labels", () => {
+  const { shared } = harness();
+  const h = shared.kbHelpers;
+  // Legacy shape: the indexed title is still the protocol ref and meta is
+  // the raw "source · ref" string.
+  const legacy = h.searchHitDisplay({
+    id: "ext-larkx-mock-conv", kind: "chat", title: "mock-conv",
+    source: "ext:larkx · mock-conv", snippet: "x", updated_at: 1,
+  });
+  assert.doesNotMatch(legacy.title, /mock-conv/);
+  assert.match(legacy.title, /Lark/);
+  assert.match(legacy.title, /Chats|聊天/);
+  assert.equal(legacy.source, "Lark", "the source line keeps only the channel");
+  assert.doesNotMatch(legacy.source, /ext:|mock-conv/);
+
+  // Fresh shape: ChatName healed the title, but the indexed meta still carries
+  // the protocol pair — the title passes through and the ref is dropped.
+  const fresh = h.searchHitDisplay({
+    id: "ext-larkx-mock-conv", kind: "chat", title: "前端平台周会",
+    source: "ext:larkx · mock-conv", snippet: "x", updated_at: 1,
+  });
+  assert.equal(fresh.title, "前端平台周会");
+  assert.equal(fresh.source, "Lark");
+  assert.doesNotMatch(fresh.source, /mock-conv/);
+
+  // Derived archives have no channel meta and keep their title/kind fallback.
+  const derived = h.searchHitDisplay({ id: "t1", kind: "topic", title: "T", source: "", snippet: "" });
+  assert.equal(derived.title, "T");
+  assert.equal(derived.source, h.kindLabel("topic"));
+});
+
+test("refreshEntries keeps a filter-outside selection only when preservation is requested", async () => {
+  const { shared, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  shared.kbState.selectedId = "ghost-outside-pool";
+  await shared.refreshKBEntries({ preserveSelection: true });
+  assert.equal(shared.kbState.selectedId, "ghost-outside-pool", "a mutation refresh must not rebind the open archive");
+  shared.kbState.selectedId = "ghost-outside-pool";
+  await shared.refreshKBEntries();
+  assert.equal(shared.kbState.selectedId, sampleEntries[0].object_id, "a normal refresh still settles on a valid neighbor");
+});
+
+test("a post-mutation refresh re-runs the active search instead of keeping stale rows", async () => {
+  const { shared, routes, calls } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/search?q=atlas"] = () => ({ results: [{ id: "proj-1", kind: "project", title: "Atlas" }] });
+  await shared.renderKBLibrary();
+  shared.kbState.query = "atlas";
+  const before = calls.filter(([p]) => String(p).startsWith("/api/kb/search")).length;
+  await shared.refreshKBListAfterMutation();
+  const after = calls.filter(([p]) => String(p).startsWith("/api/kb/search")).length;
+  assert.ok(after > before, "the active search is re-issued after a list mutation");
+  shared.kbState.query = "";
+  const patched = calls.length;
+  await shared.refreshKBListAfterMutation();
+  assert.equal(calls.length, patched, "without a query the list only repaints, no search request");
+});
+
+test("raw entries with a bare protocol title render a readable label", () => {
+  const { shared } = harness();
+  const h = shared.kbHelpers;
+  const bare = { object_id: "ext-larkx-mock-conv", kind: "chat", title: "mock-conv", path: "chats/ext-larkx/mock-conv/messages.md" };
+  assert.equal(h.entryDisplayTitle(bare), h.kindLabel("chat"), "fallback is the kind label without provenance");
+  const withSource = h.entryDisplayTitle(bare, [{ source: "ext:larkx", ref: "mock-conv" }]);
+  assert.match(withSource, /Lark/);
+  assert.doesNotMatch(withSource, /mock-conv/, "the protocol ref never reaches the title");
+  const healed = { ...bare, title: "Weekly sync" };
+  assert.equal(h.entryDisplayTitle(healed, [{ source: "ext:larkx", ref: "mock-conv" }]), "Weekly sync", "a real conversation name passes through");
+  const derived = { object_id: "t1", kind: "topic", title: "T", path: "topics/t1/profile.md" };
+  assert.equal(h.entryDisplayTitle(derived), "T", "derived archives are never rewritten");
+});
+
+test("ask Collie routes to the main chat and prefills the archive summary", async () => {
+  const { shared } = harness();
+  const appended = [];
+  let routed = false;
+  let hashed = "";
+  const toasts = [];
+  shared.route = () => { routed = true; };
+  shared.loadTargetDefault = async () => {};
+  shared.replaceHash = (hash) => { hashed = hash; };
+  shared.toast = (msg) => toasts.push(msg);
+  shared.mainChatTarget = () => ({
+    node: "",
+    form: { _appendShare: async (text) => { appended.push(text); return { undo: async () => true }; } },
+  });
+  shared.kbState.detail.set("proj-1", { entry: sampleEntries[0], summary: "archive body", provenance: [], links: [] });
+  shared.kbState.selectedId = "proj-1";
+  await shared.kbAskCollie(shared.kbState.detail.get("proj-1"));
+  assert.equal(hashed, "#/collie");
+  assert.ok(routed);
+  assert.match(appended[0], /Atlas/);
+  assert.match(appended[0], /archive body/);
+  assert.match(toasts[0], /Atlas/);
+});

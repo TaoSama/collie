@@ -169,6 +169,9 @@ collieApp.register(function* (shared) {
     const link = (0, shared.inboxLink)(shared.current || "", { extension: true }), embedded = (0, shared.workbenchInbox)();
     if (link && !shared.activeInboxLink) (0, shared.openInboxLink)(link);
     const tab = (0, shared.shownAutoTab)();
+    // The KB tab opts the shared body into edge-to-edge layout; every other
+    // tab restores the standard centered reading column.
+    body.classList?.toggle?.("kb-full", tab === "kb");
     if (shared.botWizard && !(0, shared.botSettingsOpen)()) (0, shared.closeBotWizard)();
     // The memory tab's nodes are kept while another tab is open: parsing
     // them again is the slowest part of a switch.
@@ -181,6 +184,11 @@ collieApp.register(function* (shared) {
     if (tab === "events" && shared.eventsSub === "logs") {
       (0, shared.activityLogsOpen)(restore);
       shared.autoTimer = setInterval(() => (0, shared.activityLogsLoad)(), 4000);
+      return;
+    }
+    if (tab === "kb") {
+      // The KB tab owns its data loading; skip the generic auto cache flow.
+      drawAuto(null, restore);
       return;
     }
     const sources = (0, shared.autoSources)(tab, (0, shared.hooksSub)()), cached = shared.autoData[sources[0]];
@@ -218,6 +226,7 @@ collieApp.register(function* (shared) {
   async function loadAuto(restore = null) {
     const tab = (0, shared.shownAutoTab)(), sub = (0, shared.hooksSub)(), embedded = (0, shared.workbenchInbox)();
     if (tab === "events" && shared.eventsSub === "logs") return (0, shared.activityLogsLoad)();
+    if (tab === "kb") return (0, shared.openKB)?.();
     const sources = (0, shared.autoSources)(tab, sub);
     // A sign-in can still be waiting for its extension even on another 接入 page.
     if (tab === "hooks" && shared.extLogin?.waiting && !sources.includes("ext")) sources.push("ext");
@@ -291,6 +300,11 @@ collieApp.register(function* (shared) {
   function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false, keepInboxAnchor = false) {
     const body = (0, shared.$)("#auto-body"), tab = (0, shared.shownAutoTab)();
     if (tab === "inbox" && !(0, shared.inboxOpen)()) return;
+    if (tab === "kb") {
+      body._sig = body._dsig = body._memSig = "";
+      (0, shared.openKB)?.();
+      return;
+    }
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
     const applyAfter = () => {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
@@ -458,6 +472,7 @@ collieApp.register(function* (shared) {
         body.innerHTML = (0, shared.settingsHTML)(r);
         const form = (0, shared.$)("#settings-form", body);
         setTimeout(() => { if (form.isConnected) (0, shared.bindSettings)(form, r.settings); });
+        (0, shared.hydrateKBSettings)?.();
         showLarkWho();
       }
       applyAfter();

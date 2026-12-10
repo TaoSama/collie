@@ -118,6 +118,7 @@
         <button data-tab="events" data-i18n="auto.tabEvents">事件</button>
         <button data-tab="timers" data-i18n="auto.tabTimers">定时</button>
         <button data-tab="memory" data-i18n="auto.tabMemory">记忆</button>
+        <button data-tab="kb" id="auto-tab-kb" hidden data-i18n="kb.tabName">知识库</button>
         <button data-tab="hooks" data-i18n="auto.tabHooks">接入</button>
         <button data-tab="settings" data-i18n="auto.tabSettings">设置</button>
       </div>

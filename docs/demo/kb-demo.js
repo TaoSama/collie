@@ -1,0 +1,120 @@
+/* Demo-only fixture for the knowledge-base experiment.
+   It wraps the fake EventSource and fetch so the browser-only demo can show
+   populated KB views without a hub. Every record here is made-up mock data
+   and mirrors a state the real API can legally produce. */
+(() => {
+  "use strict";
+  const BaseES = window.EventSource;
+  if (BaseES?.prototype?.emit) {
+    const origEmit = BaseES.prototype.emit;
+    BaseES.prototype.emit = function (type, data) {
+      if (type === "super" && data && typeof data === "object") {
+        data.kb = true;
+        data.kb_status = "on";
+        data.kb_rev = 1;
+      }
+      return origEmit.call(this, type, data);
+    };
+  }
+
+  const mockEntries = [
+    { object_id: "proj-atlas", kind: "project", path: "projects/proj-atlas", title: "Atlas 导航重构", parent_id: "", status: "active", revision: 4, private: false, pinned: true, updated_at: 1733700000, last_seen_at: 1733700000 },
+    { object_id: "proj-borealis", kind: "project", path: "projects/proj-borealis", title: "Borealis 数据看板", parent_id: "", status: "active", revision: 2, private: false, updated_at: 1733600000, last_seen_at: 1733600000 },
+    { object_id: "topic-fade-rule", kind: "topic", path: "topics/topic-fade-rule", title: "60 天淡出规则", parent_id: "proj-atlas", status: "active", revision: 1, private: false, updated_at: 1733500000, last_seen_at: 1733500000 },
+    { object_id: "chat-weekly", kind: "chat", path: "chats/chat-weekly", title: "周会纪要会话", parent_id: "proj-borealis", status: "active", revision: 1, private: true, updated_at: 1733400000, last_seen_at: 1733400000 },
+    { object_id: "person-lin", kind: "person", path: "people/person-lin", title: "林·项目对接人", parent_id: "", status: "fading", revision: 3, private: false, updated_at: 1730000000, last_seen_at: 1730000000 },
+    { object_id: "doc-spec", kind: "doc", path: "docs/doc-spec", title: "采集规则设计文档", parent_id: "proj-atlas", status: "active", revision: 1, private: true, updated_at: 1733300000, last_seen_at: 1733300000 },
+  ];
+
+  const mockTrash = [
+    { object_id: "topic-archived", kind: "topic", path: "topics/topic-archived", title: "已归档的旧主题", parent_id: "", status: "trashed", revision: 2, private: false, updated_at: 1729000000, last_seen_at: 1729000000, deleted_at: 1729100000 },
+  ];
+
+  const mockTree = {
+    "proj-atlas": ["topic-fade-rule", "doc-spec"],
+    "proj-borealis": ["chat-weekly"],
+  };
+  const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
+
+  const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
+  const demoFetch = window.fetch.bind(window);
+
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    const p = url.pathname;
+    if (p === "/api/super") {
+      const res = await demoFetch(input, init);
+      const data = await res.clone().json();
+      data.kb = true;
+      data.kb_status = "on";
+      data.kb_rev = 1;
+      return kbJSON(data);
+    }
+    if (p === "/api/super/kb/settings") {
+      return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" }, status: "on", status_error: "", rev: 1 });
+    }
+    if (p === "/api/super/kb/retry") {
+      return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "starting", rev: 2 });
+    }
+    if (p === "/api/super/kb/rules") {
+      return kbJSON({ kb_rules: {
+        version: 0,
+        chat_layers: [["mentions", "mine"], ["dm"], ["group"], ["bot"], ["official"], ["muted"], ["collapsed"], ["done"]],
+        doc_layers: [["mentions", "comment_mentions"], ["authored"], ["viewed"]],
+        chat_rules: {
+          mentions: { enabled: true, include_all: true }, mine: { enabled: true, context: 50 },
+          dm: { enabled: true }, group: { enabled: false }, bot: { enabled: false },
+          official: { enabled: false }, muted: { enabled: false }, collapsed: { enabled: false }, done: { enabled: false },
+        },
+        doc_rules: { mentions: { enabled: true }, comment_mentions: { enabled: true }, authored: { enabled: true }, viewed: { enabled: true } },
+        overrides: [],
+        retention: { text_days: 365, attachment_days: 30 },
+      } });
+    }
+    if (p === "/api/kb/overview") {
+      if (url.searchParams.get("fault") === "1") {
+        return new Response(JSON.stringify({ error: "boom" }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
+      return kbJSON({ status: "on", rev: 1, projects: 2, topics: 1, fading: 1, last_run_at: null });
+    }
+    if (p === "/api/kb/entries") {
+      const kind = url.searchParams.get("kind");
+      const entries = kind ? mockEntries.filter((e) => e.kind === kind) : mockEntries;
+      return kbJSON({ entries });
+    }
+    if (p === "/api/kb/search") {
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      const results = mockEntries
+        .filter((e) => !q || e.title.toLowerCase().includes(q))
+        .map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, snippet: `mock snippet mentioning ${q || e.title}`, source: "demo", updated_at: e.updated_at }));
+      return kbJSON({ query: q, results, scope: url.searchParams.get("scope") === "public" ? "public" : "all" });
+    }
+    if (p === "/api/kb/tree") return kbJSON({ tree: mockTree, nodes: mockNodes });
+    if (p === "/api/kb/trash" && init?.method === "POST") return kbJSON({ ok: true });
+    if (p === "/api/kb/trash") return kbJSON({ entries: mockTrash });
+    if (p === "/api/kb/trash/restore") return kbJSON({ ok: true });
+    if (p === "/api/kb/entries/private") return kbJSON({ ok: true });
+    if (p === "/api/kb/projects/parent") return kbJSON({ ok: true });
+    if (p === "/api/kb/links/exclude" || p === "/api/kb/links/reallow") return kbJSON({ ok: true });
+    if (p === "/api/kb/entries/promote") {
+      const promoted = {
+        object_id: "topic-derived-demo", kind: "topic", path: "topics/topic-derived-demo.md",
+        title: "派生知识主题", parent_id: "", status: "active", revision: 1, private: true,
+        updated_at: Math.floor(Date.now() / 1000), last_seen_at: Math.floor(Date.now() / 1000),
+      };
+      if (!mockEntries.some((e) => e.object_id === promoted.object_id)) mockEntries.push(promoted);
+      return kbJSON({ ok: true, entry: promoted });
+    }
+    if (p.startsWith("/api/kb/entries/") && p.endsWith("/summary")) {
+      return kbJSON({ object_id: p.split("/")[4], summary: "# 摘要\n\n这是演示用的物化摘要正文。\n" });
+    }
+    if (p.startsWith("/api/kb/entries/")) {
+      const id = decodeURIComponent(p.split("/").pop());
+      const entry = mockEntries.find((e) => e.object_id === id);
+      return entry
+        ? kbJSON({ entry, provenance: [{ source: "ext:larkx", ref: "mock-conv", locator: id }], links: [] })
+        : new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } });
+    }
+    return demoFetch(input, init);
+  };
+})();

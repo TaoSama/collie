@@ -1,0 +1,84 @@
+/* Knowledge-base mind map: canvas + inspector, token-only values. */
+
+.kb-map-shell { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.kb-map-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px; border-bottom: var(--bw) solid var(--line); flex: none;
+}
+.kb-map-bar h2 { margin: 0; font-size: var(--fs-page); font-weight: var(--fw-strong); }
+.kb-map-sub { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kb-map-main { display: flex; flex: 1; min-height: 0; position: relative; }
+.kb-map-canvas-wrap {
+  position: relative; flex: 1; min-width: 0; overflow: auto;
+  background-color: var(--bg-2);
+  background-image: radial-gradient(var(--line-2) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.kb-map-canvas-inner { display: flex; align-items: center; justify-content: center; min-width: 100%; min-height: 100%; padding: 24px 24px 64px; }
+.kb-map-canvas-inner svg { display: block; width: auto; height: auto; flex: none; }
+.kb-map-zoom {
+  position: absolute; left: 14px; bottom: 14px; z-index: 4;
+  display: inline-flex; align-items: center; gap: 2px; padding: 4px;
+  border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round));
+  background: var(--bg); box-shadow: var(--shadow-pop);
+  font-size: var(--fs-small); font-variant-numeric: tabular-nums;
+}
+.kb-map-zoom span { min-width: 42px; text-align: center; color: var(--t-meta); }
+.kb-map-inspector {
+  width: 340px; flex: none;
+  border-left: var(--bw) solid var(--line);
+  background: var(--bg); overflow-y: auto;
+  padding: 18px 18px 32px;
+}
+.kb-map-inspector h3 { margin: 0 0 8px; font-size: var(--fs-lead); font-weight: var(--fw-strong); }
+.kb-kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 14px; }
+.kb-kpi-box { padding: 10px; border-radius: calc(10px * var(--round)); background: var(--bg-2); border: var(--bw) solid var(--line); }
+.kb-kpi-box b { display: block; font-size: var(--fs-lead); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }
+.kb-kpi-box span { font-size: var(--fs-tiny); color: var(--t-meta); }
+.kb-map-callout {
+  padding: 10px 12px; border-radius: calc(10px * var(--round));
+  background: var(--bg-2); border: var(--bw) solid var(--line);
+  font-size: var(--fs-small); line-height: 1.55; color: var(--t-secondary);
+  margin-bottom: 14px;
+}
+.kb-map-callout b { display: block; color: var(--fg); margin-bottom: 3px; font-size: var(--fs-small); }
+.kb-map-list-btn {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 8px 4px; border: 0; border-top: var(--bw) solid var(--line);
+  background: transparent; text-align: left; font-size: var(--fs-meta); color: var(--fg);
+}
+.kb-map-list-btn:hover { color: var(--info); }
+.kb-map-list-btn .cnt { margin-left: auto; font-size: var(--fs-tiny); color: var(--t-meta); }
+.kb-map-sheet-close { display: none; }
+
+.mm-node { cursor: pointer; }
+.mm-node:hover .mm-box { filter: brightness(.97); }
+.mm-toggle { cursor: pointer; }
+/* The visible disc stays 18px; the transparent hit circle only grows on
+   coarse pointers so touch targets reach 44px without changing desktop look. */
+.mm-toggle-hit { r: 16px; }
+.mm-box { fill: var(--bg); stroke: var(--line-2); }
+.mm-root { fill: var(--accent); stroke: none; }
+.mm-root-text { fill: var(--on-accent); }
+.mm-edge { fill: none; stroke-opacity: .55; }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .kb-map-bar { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+  .kb-map-sub { display: none; }
+  .kb-map-canvas-inner { align-items: flex-start; padding: 14px 10px 64px; }
+  .kb-map-inspector {
+    display: none;
+    position: fixed; inset: auto 0 0 0;
+    width: 100%; max-height: 52dvh; z-index: 30;
+    border-left: 0; border-top: var(--bw) solid var(--line);
+    border-radius: calc(16px * var(--round)) calc(16px * var(--round)) 0 0;
+    box-shadow: var(--shadow-lg);
+    padding: 16px 16px 28px;
+  }
+  .kb-map-inspector.mobile-open { display: block; }
+  .kb-map-sheet-close { display: inline-grid; width: 44px; height: 44px; }
+  .kb-map-zoom .icon-btn { width: 44px; height: 44px; }
+  .kb-map-bar .btn, .kb-map-bar .seg { min-height: 44px; }
+  .kb-map-inspector .btn, .kb-map-list-btn { min-height: 44px; }
+  .mm-toggle-hit { r: calc(22px / var(--mm-zoom, 1)); }
+}

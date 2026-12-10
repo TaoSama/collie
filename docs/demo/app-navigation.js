@@ -207,7 +207,7 @@ collieApp.register(function* (shared) {
     syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
     if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
-    const autoTabs = new Set(["inbox", "events", "timers", "memory", "hooks", "settings"]);
+    const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks", "settings"]);
     const devTabs = new Set(["connect", "machines", "stats"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
@@ -222,12 +222,28 @@ collieApp.register(function* (shared) {
     else if (h.startsWith("#/devices/")) { next = "devices"; id = h.slice(10); }
     else if (h === "#/prefs") next = "prefs";
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
+    else if (h === "#/kb" || h.startsWith("#/kb/")) {
+      // The KB lives inside Automation as a conditional tab; send every legacy
+      // top-level KB link to its new home, bouncing back when it is switched off.
+      if (typeof shared.kbOn === "function" && (0, shared.kbOn)()) {
+        const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
+        const dest = sub === "map" ? "#/auto/kb/map"
+          : sub === "rules" || sub === "review" ? "#/auto/settings"
+          : "#/auto/kb";
+        replaceHash(dest);
+        route();
+        return;
+      }
+      replaceHash("#/collie");
+      route();
+      return;
+    }
     else if (!(0, shared.narrow)()) {
       // Desktop has no empty home: reopen where you were on fresh launch, else Collie.
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/auto/kb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -244,10 +260,19 @@ collieApp.register(function* (shared) {
       ? (id?.startsWith("memory?") ? "memory"
         : h === shared.legacyInboxPath ? "inbox"
         : activityRoute ? "events"
+        : id?.startsWith("kb") ? ((typeof shared.kbOn === "function" && (0, shared.kbOn)()) ? "kb" : "inbox")
         : id && autoTabs.has(id) ? id
         : id?.startsWith("hooks/") ? "hooks"
         : "")
       : "";
+    // Canonical KB deep links bypassed the legacy #/kb gate: while the engine
+    // is off, land on the inbox and normalize the URL instead of rendering an
+    // empty edge-to-edge body with the KB tab hidden.
+    if (next === "auto" && typeof id === "string" && id.startsWith("kb") &&
+      !(typeof shared.kbOn === "function" && (0, shared.kbOn)())) {
+      id = "inbox";
+      replaceHash("#/auto");
+    }
     const requestedDevTab = next === "devices" && id && devTabs.has(id) ? id : "";
     if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? "#/collie" : h);
     if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) shared.store.set("share-recent", h);

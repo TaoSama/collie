@@ -1,0 +1,297 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"log"
+	"sync"
+	"time"
+)
+
+// kbEngine runs the knowledge-base experiment behind its default-off switch.
+// It is always constructed (so the settings endpoint has somewhere to write)
+// but its schema, file tree and worker only exist while enabled.
+type kbEngine struct {
+	sp    *Super
+	store *kbStore
+
+	// mu protects the in-memory settings/rules documents and the status
+	// fields. Every read and write of those documents goes through this one
+	// lock, so HTTP writers and the worker share a happens-before edge.
+	mu       sync.Mutex
+	settings kbSettings
+	rules    kbRules
+	status   string
+	lastErr  string
+	rev      uint64
+
+	// lifeMu serializes enable/disable/retry transitions. A generation
+	// counter identifies each transition so a slow bring-up cannot publish
+	// an "on" state after a newer disable, and a draining stop cannot clear
+	// a newer generation's cancel.
+	lifeMu sync.Mutex
+	gen    uint64
+
+	// Worker lifecycle; cancel is nil while the engine is off.
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	ingest *kbIngest
+
+	// executor is nil until wired to a small-model provider; a nil executor
+	// means generation lanes stay pending while deterministic work continues.
+	executor kbModelExecutor
+
+	clock func() time.Time
+}
+
+func newKBEngine(sp *Super) (*kbEngine, error) {
+	settings, err := loadKBSettings(sp.db)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := loadKBRules(sp.db)
+	if err != nil {
+		return nil, err
+	}
+	clock := sp.now
+	if clock == nil {
+		clock = time.Now
+	}
+	e := &kbEngine{
+		sp: sp, store: newKBStore(sp.dir), settings: settings, rules: rules,
+		status: kbStatusOff, clock: clock, ingest: &kbIngest{},
+	}
+	e.ingest.engine = e
+	return e, nil
+}
+
+// kbOn reports whether the experiment accepts work. The "starting" phase is
+// not ready, so callers gate API and ingestion on the explicit on state.
+func (sp *Super) kbOn() bool {
+	sp.mu.Lock()
+	kb := sp.kb
+	sp.mu.Unlock()
+	return kb != nil && kb.isOn()
+}
+
+func (e *kbEngine) snapshot() (status, lastErr string, rev uint64, enabled bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status, e.lastErr, e.rev, e.settings.Enabled
+}
+
+func (e *kbEngine) isOn() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status == kbStatusOn
+}
+
+func (e *kbEngine) currentSettings() kbSettings {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.settings
+}
+
+func (e *kbEngine) currentRules() kbRules {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.rules
+}
+
+// kbRouterEnabled gates the {{KB}} section of the generated router manuals.
+func (sp *Super) kbRouterEnabled() bool {
+	sp.mu.Lock()
+	kb := sp.kb
+	sp.mu.Unlock()
+	return kb != nil && kb.isOn()
+}
+
+// kbStateView is the nil-safe snapshot used by the super view and settings.
+func (sp *Super) kbStateView() (enabled bool, status, lastErr string, rev uint64) {
+	sp.mu.Lock()
+	kb := sp.kb
+	sp.mu.Unlock()
+	if kb == nil {
+		return false, kbStatusOff, "", 0
+	}
+	status, lastErr, rev, enabled = kb.snapshot()
+	return enabled, status, lastErr, rev
+}
+
+// kbViewLocked renders the snapshot fields while sp.mu is already held. The
+// engine's own mutex is taken only in the sp.mu -> e.mu order, never reverse.
+func (sp *Super) kbViewLocked() (bool, uint64, string) {
+	kb := sp.kb
+	if kb == nil {
+		return false, 0, kbStatusOff
+	}
+	status, _, rev, _ := kb.snapshot()
+	return status == kbStatusOn, rev, status
+}
+
+func (e *kbEngine) bumpRev() {
+	e.rev++
+}
+
+func (e *kbEngine) notifyChanged() {
+	e.sp.mu.Lock()
+	e.sp.changed()
+	e.sp.mu.Unlock()
+}
+
+// start performs the lazy, crash-safe bring-up: schema, file tree, then the
+// worker. Transitions are serialized and generation-tagged.
+func (e *kbEngine) start() {
+	e.lifeMu.Lock()
+	defer e.lifeMu.Unlock()
+	e.startLocked()
+}
+
+func (e *kbEngine) startLocked() {
+	e.mu.Lock()
+	if e.status == kbStatusOn || e.status == kbStatusStarting {
+		e.mu.Unlock()
+		return
+	}
+	gen := e.gen + 1
+	e.gen = gen
+	e.status = kbStatusStarting
+	e.lastErr = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	e.ctx, e.cancel = ctx, cancel
+	e.mu.Unlock()
+	e.notifyChanged()
+
+	if err := e.bringUp(ctx); err != nil {
+		cancel()
+		e.failGeneration(gen, err)
+		return
+	}
+
+	e.mu.Lock()
+	// A newer disable/enable cycle may have superseded this bring-up.
+	if e.gen != gen || e.status != kbStatusStarting {
+		e.mu.Unlock()
+		cancel()
+		return
+	}
+	e.status = kbStatusOn
+	e.bumpRev()
+	e.wg.Add(1)
+	go e.run(ctx, &e.wg)
+	e.mu.Unlock()
+
+	e.notifyChanged()
+}
+
+// bringUp creates the schema and authoritative file tree. Both are inert on a
+// closed install and are only reached on an explicit enable.
+func (e *kbEngine) bringUp(ctx context.Context) error {
+	if err := ensureKBSchema(e.sp.db); err != nil {
+		return err
+	}
+	// Wire the production model executor unless a test injected a fake. When
+	// no small-model provider is configured the executor reports unbound and
+	// generation lanes simply stay pending.
+	if e.executor == nil && e.sp.s != nil && e.sp.s.ext != nil && e.sp.s.ext.smallModel != nil {
+		host := e.sp.s.ext.smallModel
+		e.executor = &kbSmallModelExecutor{host: host, settingsFn: e.currentSettings}
+	}
+	return e.store.ensureRoot("", 0)
+}
+
+func (e *kbEngine) failGeneration(gen uint64, err error) {
+	log.Printf("knowledge-base: start failed: %v", err)
+	e.mu.Lock()
+	if e.gen == gen {
+		e.status = kbStatusError
+		e.lastErr = err.Error()
+		e.bumpRev()
+		e.cancel = nil
+	}
+	e.mu.Unlock()
+	e.notifyChanged()
+}
+
+// stop rejects new work, cancels the worker and waits for in-flight work to
+// drain before reporting off, so a settings save only confirms once stopped.
+// It holds lifeMu for the whole transition, blocking any concurrent start
+// from observing the intermediate "stopping" state.
+func (e *kbEngine) stop() {
+	e.lifeMu.Lock()
+	defer e.lifeMu.Unlock()
+
+	e.mu.Lock()
+	if e.status == kbStatusOff {
+		e.mu.Unlock()
+		return
+	}
+	gen := e.gen
+	e.status = kbStatusStopping
+	cancel := e.cancel
+	e.mu.Unlock()
+
+	e.notifyChanged() // browsers hide the entry immediately
+
+	if cancel != nil {
+		cancel()
+	}
+	e.wg.Wait()
+
+	e.mu.Lock()
+	// A newer generation that started while the worker drained owns the
+	// current context; this stop only finalizes its own generation.
+	if e.gen == gen {
+		e.status = kbStatusOff
+		e.cancel = nil
+		e.bumpRev()
+	}
+	e.mu.Unlock()
+
+	e.notifyChanged()
+}
+
+// run is the background worker. It drains the deterministic ingestion
+// outbox on a short cadence; later stages attach model-driven lanes here
+// without changing the lifecycle contract.
+func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
+	defer wg.Done()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := e.ingest.drainWorkbenchDocs(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("knowledge-base: workbench doc scan: %v", err)
+			}
+			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
+				log.Printf("knowledge-base: ingest drain: %v", err)
+			}
+			if err := e.ingest.runDueJobs(ctx, 10); err != nil && ctx.Err() == nil {
+				log.Printf("knowledge-base: job run: %v", err)
+			}
+		}
+	}
+}
+
+// errKBNotInErrorState is returned when a human retries an engine that is
+// already running or switched off.
+var errKBNotInErrorState = errors.New("知识库不在出错状态，无需重试")
+
+// retry re-enters the on state from an error after a human asks to retry.
+func (e *kbEngine) retry() error {
+	e.lifeMu.Lock()
+	defer e.lifeMu.Unlock()
+	e.mu.Lock()
+	inError := e.status == kbStatusError
+	e.mu.Unlock()
+	if !inError {
+		return errKBNotInErrorState
+	}
+	e.startLocked()
+	return nil
+}
