@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -110,6 +111,36 @@ func TestSnapshotEndedWorkerCapAndIndex(t *testing.T) {
 	t.Logf("snapshot payload with 20 ended workers: default=%dB workers=all=%dB (default %.1f%% of full)",
 		defaultRecSize(t, sp), allRecSize(t, sp),
 		100*float64(defaultRecSize(t, sp))/float64(allRecSize(t, sp)))
+}
+
+// TestEndedWorkerIndexCarriesPaneID locks the pane link needed by topic/pane
+// resolution: a worker pushed into the compact index must still expose pane_id,
+// otherwise ended-pane topic lookups miss it.
+func TestEndedWorkerIndexCarriesPaneID(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	now := time.Now()
+	sp.mu.Lock()
+	for i := 0; i < endedWorkerSnapshotCap+1; i++ {
+		w := &Worker{
+			Name: endedWorkerName(i), Kind: "claude",
+			CreatedAt: now.Add(-time.Duration(i+2) * time.Hour),
+			PaneID:   "w9:p" + strconv.Itoa(i), Thread: mainThread,
+		}
+		w.markEnded(now.Add(-time.Duration(i+1) * time.Minute))
+		sp.st.Workers[w.Name] = w
+	}
+	sp.changed()
+	sp.mu.Unlock()
+
+	out := snapshotJSON(t, sp, "/api/super")
+	index := out["ended_worker_index"].([]any)
+	if len(index) != 1 {
+		t.Fatalf("index entries = %d, want 1", len(index))
+	}
+	entry := index[0].(map[string]any)
+	if entry["pane_id"] != "w9:p"+strconv.Itoa(endedWorkerSnapshotCap) {
+		t.Fatalf("index pane_id = %v, want the oldest worker's pane", entry["pane_id"])
+	}
 }
 
 func defaultRecSize(t *testing.T, sp *Super) int {

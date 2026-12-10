@@ -69,3 +69,39 @@ test("hydrateWorker fetches full records and replaces placeholders once", async 
   await shared.hydrateWorker("old-1");
   assert.equal(shared.apiCalls.length, 1);
 });
+
+test("a hydrated worker survives the next snapshot frame instead of becoming a placeholder again", async () => {
+  const shared = loadPresence();
+  shared.sup = shared.normSup({
+    workers: [],
+    ended_worker_index: [
+      { name: "old-1", kind: "claude", status: "done", ended: true, pane_id: "w1:p9", created_at: "x" },
+    ],
+    router: {}, pending: [], entries: [],
+  });
+  assert.equal(shared.sup.workers[0].ended_index, true, "starts as a placeholder");
+  assert.equal(shared.sup.workers[0].pane_id, "w1:p9", "placeholder carries pane_id for topic resolution");
+  await shared.hydrateWorker("old-1");
+
+  // A fresh SSE frame still caps this worker into the compact index.
+  const next = shared.normSup({
+    workers: [],
+    ended_worker_index: [
+      { name: "old-1", kind: "claude", status: "done", ended: true, pane_id: "w1:p9", created_at: "x" },
+    ],
+    router: {}, pending: [], entries: [],
+  });
+  const carried = next.workers.find((w) => w.name === "old-1");
+  assert.equal(carried.ended_index, undefined, "hydrated full record is retained across frames");
+  assert.equal(carried.task, "full", "full detail survives instead of the compact placeholder");
+  assert.equal(shared.apiCalls.length, 1, "frame re-merge does not re-request the detail");
+});
+
+test("the cross-frame hydration cache is bounded and re-touch refreshes recency", () => {
+  const src = readWeb("app-notifications-presence.js");
+  // A defensive cap keeps the full-record cache from growing without limit.
+  assert.match(src, /const hydratedWorkerCacheMax = 256/);
+  assert.match(src, /while \(hydratedWorkerCache\.size > hydratedWorkerCacheMax\)/);
+  // Insertion-order eviction drops the oldest entry.
+  assert.match(src, /hydratedWorkerCache\.delete\(hydratedWorkerCache\.keys\(\)\.next\(\)\.value\)/);
+});

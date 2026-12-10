@@ -226,7 +226,9 @@ collieApp.register(function* (shared) {
       const known = new Set(s.workers.map((w) => w?.name));
       for (const idx of s.ended_worker_index) {
         if (!idx?.name || known.has(idx.name)) continue;
-        s.workers.push({ ...idx, ended_index: true });
+        // Keep a record hydrated on an earlier frame instead of downgrading it.
+        const hydrated = hydratedWorkerCache.get(idx.name);
+        s.workers.push(hydrated ? { ...hydrated } : { ...idx, ended_index: true });
         known.add(idx.name);
       }
     }
@@ -254,10 +256,24 @@ collieApp.register(function* (shared) {
     return s;
   }
   const workerHydrateInflight = new Map();
+  // Full records already hydrated, kept across snapshot frames so the next
+  // normSup does not swap a hydrated worker back to its compact placeholder.
+  // Bounded by insertion order so a long session cannot grow it without limit.
+  const hydratedWorkerCache = new Map();
+  const hydratedWorkerCacheMax = 256;
+  function rememberHydratedWorker(name, full) {
+    if (hydratedWorkerCache.has(name)) hydratedWorkerCache.delete(name);
+    hydratedWorkerCache.set(name, full);
+    while (hydratedWorkerCache.size > hydratedWorkerCacheMax) {
+      hydratedWorkerCache.delete(hydratedWorkerCache.keys().next().value);
+    }
+  }
   // hydrateWorker fetches the full record for an ended worker that only
   // exists as a compact-index placeholder, then replaces the placeholder.
   // Concurrent callers share one request.
   function hydrateWorker(name) {
+    const cached = hydratedWorkerCache.get(name);
+    if (cached) return Promise.resolve(cached);
     const existing = shared.sup.workers.find((w) => w?.name === name);
     if (existing && !existing.ended_index) return Promise.resolve(existing);
     if (!workerHydrateInflight.has(name)) {
@@ -265,6 +281,7 @@ collieApp.register(function* (shared) {
         .then((r) => {
           const full = r.worker;
           if (!full) throw new Error("missing worker " + name);
+          rememberHydratedWorker(name, full);
           const idx = shared.sup.workers.findIndex((w) => w?.name === name);
           if (idx >= 0) shared.sup.workers[idx] = full;
           return full;

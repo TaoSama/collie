@@ -100,6 +100,7 @@ type endedWorkerIndexEntry struct {
 	Machine   string    `json:"machine,omitempty"`
 	Status    string    `json:"status"`
 	Ended     bool      `json:"ended"`
+	PaneID    string    `json:"pane_id,omitempty"`
 	Session   string    `json:"session,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	EndedAt   time.Time `json:"ended_at,omitempty"`
@@ -139,7 +140,7 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 		for _, w := range rest {
 			index = append(index, endedWorkerIndexEntry{
 				Name: w.Name, Kind: w.Kind, Machine: w.Machine, Status: w.Status,
-				Ended: w.Ended, Session: w.Session, CreatedAt: w.CreatedAt,
+				Ended: w.Ended, PaneID: w.PaneID, Session: w.Session, CreatedAt: w.CreatedAt,
 				EndedAt: w.EndedAt, Topic: w.Topic, Thread: w.Thread,
 			})
 		}
