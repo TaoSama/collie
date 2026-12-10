@@ -216,12 +216,13 @@ func TestR3_WakeOnTimerEarlyHitReopensManualCloseInTx(t *testing.T) {
 		Text: "peer replied early", At: now, Live: true,
 	}
 	sp.mu.Lock()
+	semanticGates := sp.semanticGatesLocked()
 	tx, err := sp.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	stagedThreads := map[string]*Thread{}
-	res, err := sp.evalIngressInTxLocked(tx, ev, now, false, stagedThreads)
+	res, err := sp.evalIngressInTxLocked(tx, ev, now, false, stagedThreads, semanticGates)
 	if err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("eval ingress: %v", err)
@@ -278,12 +279,13 @@ func TestR3_WakeOnTimerReopensEvenWhenLegacyTriggerSuppressed(t *testing.T) {
 		Text: "peer replied with a real message", At: now, Live: true,
 	}
 	sp.mu.Lock()
+	semanticGates := sp.semanticGatesLocked()
 	tx, err := sp.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	stagedThreads := map[string]*Thread{}
-	res, err := sp.evalIngressInTxLocked(tx, ev, now, true, stagedThreads)
+	res, err := sp.evalIngressInTxLocked(tx, ev, now, true, stagedThreads, semanticGates)
 	if err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("eval ingress: %v", err)
