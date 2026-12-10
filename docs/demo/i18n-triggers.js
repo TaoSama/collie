@@ -24,6 +24,8 @@
     "sm.protoShortAnthropicMessages": ["Anthropic Messages", "Anthropic Messages"],
     "sm.urlLabel": ["Base URL", "Base URL"],
     "sm.urlPh": ["https://api.example.invalid/v1", "https://api.example.invalid/v1"],
+    "sm.proxyLabel": ["网络代理（可选）", "Network proxy (optional)"],
+    "sm.proxyPh": ["留空跟随系统代理，填 direct 直连，或 http://127.0.0.1:7890", "Leave blank for system proxy, direct, or http://127.0.0.1:7890"],
     "sm.keyLabel": ["API Key", "API Key"],
     "sm.keySavedPh": ["已保存 · 留空保持不变", "Saved — leave blank to keep"],
     "sm.keyUnsetPh": ["输入 API Key（保存后不回显）", "Enter API Key (never echoed back)"],

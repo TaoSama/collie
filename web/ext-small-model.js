@@ -24,6 +24,7 @@
         name: base.name || "",
         protocol: base.protocol || "openai_chat",
         base_url: base.base_url || "",
+        proxy_url: base.proxy_url || "",
         models: [...(base.models || [])],
         default_model: base.default_model || (base.models?.[0] || ""),
         has_api_key: !!base.has_api_key,
@@ -37,6 +38,7 @@
       name: tx("sm.newProviderDefault", null, "自定义提供方"),
       protocol: "openai_chat",
       base_url: "",
+      proxy_url: "",
       models: [],
       default_model: "",
       has_api_key: false,
@@ -160,6 +162,10 @@
               </div>
             </label>
           </div>
+          <label class="mt-field">
+            <span>${esc(tx("sm.proxyLabel", null, "网络代理（可选）"))}</span>
+            <input class="mono" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" data-sm-field="proxy_url" value="${esc(d.proxy_url || "")}" placeholder="${esc(tx("sm.proxyPh", null, "留空跟随系统代理，填 direct 直连，或 http://127.0.0.1:7890"))}">
+          </label>
           <div class="mt-step">
             <div class="mt-step-title">
               <span>${esc(tx("sm.modelsTitle", null, "模型"))}</span>
@@ -218,10 +224,12 @@
       const nameEl = hostEl.querySelector('[data-sm-field="name"]');
       const protoEl = hostEl.querySelector('[data-sm-field="protocol"]');
       const urlEl = hostEl.querySelector('[data-sm-field="base_url"]');
+      const proxyEl = hostEl.querySelector('[data-sm-field="proxy_url"]');
       const keyEl = hostEl.querySelector('[data-sm-field="api_key"]');
       if (nameEl) state.draft.name = nameEl.value;
       if (protoEl) state.draft.protocol = protoEl.value;
       if (urlEl) state.draft.base_url = urlEl.value;
+      if (proxyEl) state.draft.proxy_url = proxyEl.value;
       if (keyEl) state.draft.api_key = keyEl.value;
     }
 
@@ -423,6 +431,7 @@
                   provider_id: state.draft.isNew ? "" : state.draft.id,
                   protocol: state.draft.protocol,
                   base_url: state.draft.base_url,
+                  proxy_url: state.draft.proxy_url,
                   api_key: state.draft.api_key,
                 },
               });
@@ -460,6 +469,7 @@
                   provider_id: state.draft.isNew ? "" : state.draft.id,
                   protocol: state.draft.protocol,
                   base_url: state.draft.base_url,
+                  proxy_url: state.draft.proxy_url,
                   model,
                   api_key: state.draft.api_key,
                 },
@@ -489,6 +499,7 @@
                   name: state.draft.name,
                   protocol: state.draft.protocol,
                   base_url: state.draft.base_url,
+                  proxy_url: state.draft.proxy_url,
                   models: state.draft.models,
                   default_model: state.draft.default_model,
                   api_key: state.draft.api_key,

@@ -261,13 +261,14 @@ test("unbound provider and disabled small-model surface explicit warnings in ZH 
   }
 });
 
-test("small-model panel supports 3 explicit protocols and never echoes API key", () => {
+test("small-model panel supports 3 explicit protocols, proxy option, and never echoes API key", () => {
   const { collieSmallModel } = loadEnv("en");
   const draft = collieSmallModel.makeDraftProvider({
     id: "sm_1",
     name: "Fast Gateway",
     protocol: "openai_responses",
     base_url: "https://api.example.invalid/v1",
+    proxy_url: "http://127.0.0.1:7890",
     models: ["gpt-luna-mini"],
     default_model: "gpt-luna-mini",
     has_api_key: true,
@@ -281,6 +282,9 @@ test("small-model panel supports 3 explicit protocols and never echoes API key",
   assert.ok(html.includes('value="openai_chat"'));
   assert.ok(html.includes('value="openai_responses"'));
   assert.ok(html.includes('value="anthropic_messages"'));
+  assert.ok(html.includes('data-sm-field="proxy_url"'));
+  assert.ok(html.includes('value="http://127.0.0.1:7890"'));
+  assert.ok(html.includes("Network proxy (optional)"));
   assert.ok(html.includes("gpt-luna-mini"));
   assert.ok(html.includes("Connected · 112ms · OK"));
   assert.ok(html.includes('class="btn small danger" data-sm-clear-key'), "clear API key must use danger button style per DESIGN_SYSTEM");
@@ -379,6 +383,75 @@ test("small-model /v1/models multi-select dropdown checks multiple models on sav
   await listeners.click({ target: { closest: (s) => (s === "button" ? fetchBtn : null) } });
   assert.ok(host.innerHTML.includes("data-sm-fetch-error"));
   assert.ok(host.innerHTML.includes("空模型列表"));
+});
+
+test("small-model controller forwards proxy_url on fetch-models, test, and save", async () => {
+  const { collieSmallModel } = loadEnv("zh");
+  const calls = [];
+  const initialProvider = {
+    id: "sm_1",
+    name: "网关 A",
+    protocol: "openai_chat",
+    base_url: "https://api.example.invalid/v1",
+    proxy_url: "",
+    models: ["gpt-luna-mini"],
+    default_model: "gpt-luna-mini",
+    has_api_key: true,
+  };
+  const deps = {
+    api(url, opts) {
+      if (url === "/api/ext/small-model/providers" && !opts?.body) {
+        return Promise.resolve({ enabled: true, providers: [initialProvider], ref_counts: { sm_1: 0 } });
+      }
+      calls.push({ url, body: opts?.body });
+      if (url === "/api/ext/small-model/fetch-models") {
+        return Promise.resolve({ models: ["gpt-luna-mini"] });
+      }
+      if (url === "/api/ext/small-model/test") {
+        return Promise.resolve({ ok: true, latency_ms: 42, reply: "OK" });
+      }
+      if (url === "/api/ext/small-model/providers" && opts?.body) {
+        const saved = { ...initialProvider, proxy_url: opts.body.proxy_url };
+        return Promise.resolve({ provider: saved, providers: [saved], ref_counts: { sm_1: 0 } });
+      }
+      return Promise.resolve({});
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+  };
+
+  const listeners = {};
+  let proxyInputVal = "http://127.0.0.1:7890";
+  const host = {
+    isConnected: true,
+    innerHTML: "",
+    addEventListener(type, fn) { listeners[type] = fn; },
+    querySelector(sel) {
+      if (sel === '[data-sm-field="proxy_url"]') return { get value() { return proxyInputVal; } };
+      return null;
+    },
+  };
+
+  const ctrl = collieSmallModel.createController(deps);
+  ctrl.bind(host, { skipFetch: true });
+  await ctrl.refresh(true);
+
+  const fetchBtn = { hasAttribute: (a) => a === "data-sm-fetch-models", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? fetchBtn : null) } });
+  const testBtn = { hasAttribute: (a) => a === "data-sm-test", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? testBtn : null) } });
+  const saveBtn = { hasAttribute: (a) => a === "data-sm-save", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, "/api/ext/small-model/fetch-models");
+  assert.equal(calls[0].body.proxy_url, "http://127.0.0.1:7890");
+  assert.equal(calls[1].url, "/api/ext/small-model/test");
+  assert.equal(calls[1].body.proxy_url, "http://127.0.0.1:7890");
+  assert.equal(calls[2].url, "/api/ext/small-model/providers");
+  assert.equal(calls[2].body.proxy_url, "http://127.0.0.1:7890");
+  assert.equal(ctrl.state.draft.proxy_url, "http://127.0.0.1:7890");
 });
 
 test("message trigger rule editor restricts model selector strictly to provider checked models", () => {
