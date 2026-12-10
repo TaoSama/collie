@@ -68,6 +68,7 @@
   .chat-quotes-draft .qd-note:focus { outline: 1px solid var(--composer-focus); outline-offset: -1px; }
 }
 @media (max-height: 500px) and (pointer: coarse) {
-  #v-collie:has(.qd-note:focus) :is(.d-head, .qd-head) { display: none; }
+  #v-collie > .d-head:has(~ #super-composer .qd-note:focus) { display: none; }
+  .chat-quotes-draft:has(.qd-note:focus) .qd-head { display: none; }
   .chat-quotes-draft:has(.qd-note:focus) { max-height: min(calc(var(--vh) * .30), 90px); }
 }

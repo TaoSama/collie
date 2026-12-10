@@ -103,7 +103,7 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .qt-menu { max-height: min(420px, 60vh); overflow: auto; }
 .qt-menu img { width: 20px; height: 20px; border-radius: calc(5px * var(--round)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  body:has(#app.has-file) .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
+  #app.has-file ~ .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
   .qbar button { height: 44px; }
   .qt-menu { bottom: calc(8px + env(safe-area-inset-bottom)); }
 }
