@@ -27,6 +27,10 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     "#side-groups": { _html: "", innerHTML: "" },
     "#side-view": { _html: "", innerHTML: "" },
     "#side-only": { _html: "", innerHTML: "", hidden: false },
+    "#side-search-input": { value: "" },
+    "#side-search-clear": { hidden: true },
+    "#side-batch-read": { title: "", setAttribute() {} },
+    "#side-batch-unread-dot": { hidden: true },
   };
   let clickHandler = null;
   const rows = [
@@ -39,6 +43,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
   rows.push(...(cold.recent || []));
   const loads = [];
   let poll;
+  const queryHolder = { sideQuery: "" };
   const runtime = vm.runInNewContext([
     groupsCode,
     sideGroupsCode,
@@ -49,7 +54,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     leaderCode,
     renderCode,
     clickCode,
-    "({ renderSessions, getState: () => ({ sideView, sideKind, sideFold: { ...sideFold } }) })",
+    "({ renderSessions, setSideQuery: (q) => { sideQuery = q; }, getState: () => ({ sideView, sideKind, sideFold: { ...sideFold } }) })",
   ].join("\n"), {
     mockRows: rows,
     lifecycle: cold.pages || {},
@@ -84,6 +89,34 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     base: (p) => p.split("/").filter(Boolean).pop() || "",
     tilde: (p) => p,
     esc: (s) => String(s ?? ""),
+    sideQuery: "",
+    highlightSide: (s) => {
+      const text = String(s ?? "");
+      const q = queryHolder.sideQuery.trim();
+      if (!q) return text;
+      return text.replace(new RegExp("(" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "i"), '<mark class="side-mark">$1</mark>');
+    },
+    rowMatchesQuery: (r) => {
+      const q = queryHolder.sideQuery.trim().toLowerCase();
+      if (!q) return true;
+      const hay = [r.name, r.term, r.cwd, r.projectDir, r.session].filter((v) => v != null).join(" ").toLowerCase();
+      return q.split(/\s+/).every((word) => hay.includes(word));
+    },
+    projectLabelMatches: (label) => {
+      const q = queryHolder.sideQuery.trim().toLowerCase();
+      return !!q && String(label || "").toLowerCase().includes(q);
+    },
+    projectLabelOf: (r) => (r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").filter(Boolean).pop() || "",
+    rowProjectKey: (r) => (r.machine || "") + "\n" + (r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").filter(Boolean).pop(),
+    isDerivedRow: (r) => !!r.cwd && r.cwd !== String(r.cwd).replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    projectPin: (key) => !!saved.sideProjects?.[key]?.p,
+    projectArchived: (key) => !!saved.sideProjects?.[key]?.a,
+    archivedProjectKeys: () => Object.entries(saved.sideProjects || {}).filter(([, pref]) => pref.a).map(([key]) => key),
+    derivedOpen: (key) => !!saved.sideDerivedOpen?.[key],
+    repoOf: (p) => String(p || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    ico: (name, cls = "") => `<svg data-ico="${name}${cls ? " " + cls : ""}"></svg>`,
+    FOLDER_SVG: '<svg data-ico="folder"></svg>',
+    sideAllRows: rows,
     $: (sel) => {
       if (sel === ".side-scroll") {
         return { addEventListener: (_type, fn) => { clickHandler = fn; } };
@@ -128,7 +161,9 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     assert.equal(prevented, true);
   }
 
-  return { ...runtime, parseDetails, clickView, clickKind, clickGroupSummary, saved, elements, loads, poll: () => poll() };
+  return { ...runtime, parseDetails, clickView, clickKind, clickGroupSummary, saved, elements, loads, poll: () => poll(),
+    setQuery: (q) => { queryHolder.sideQuery = q; runtime.setSideQuery(q); },
+  };
 }
 
 test("status groups stay collapsible when a CLI kind filter is active", () => {
@@ -330,6 +365,11 @@ test("project groups use the external session's assigned project with a cwd fall
     ago: () => "", extName: (e) => e.id, sessionGlyph: () => "",
     sideSessionHTML: () => "", esc: String, shortKind: (kind) => kind,
     view: "", lastSideRow: "", base: (p) => p.split("/").at(-1), tilde: (p) => p,
+    repoOf: (p) => String(p || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    projectLabelOf: (r) => (r.projectDir || r.cwd || "").split("/").at(-1) === "" ? "" : (r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").at(-1),
+    rowProjectKey: (r) => (r.machine || "") + "\n" + ((r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").at(-1) || ""),
+    projectPin: () => false,
+    isDerivedRow: (r) => !!r.cwd && r.cwd !== String(r.cwd).replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
   })();
   const moved = groups.find((g) => g.label === "new");
   const legacy = groups.find((g) => g.label === "old");
@@ -373,4 +413,79 @@ test("merged idle sessions fold with status:going, drop stale status:idle fold s
   assert.match(f.elements["#side-groups"].innerHTML, /<span class="cd-idle">1 空闲<\/span>/);
   assert.doesNotMatch(f.elements["#side-groups"].innerHTML, /status-sublabel/);
   assert.match(f.elements["#side-groups"].innerHTML, /<li>agy-idle<\/li>/);
+});
+
+test("worktree-derived sessions fold under their repository and remember the open state", () => {
+  const f = createSidebarFixture({}, {
+    recent: [
+      { id: "w1", kind: "codex", bucket: "idle", rank: 4, t: 1, machine: "", cwd: "/repo/a/.claude/worktrees/feat-x", html: "<li>wt-row</li>" },
+    ],
+  });
+  f.renderSessions();
+  const html = f.elements["#side-groups"].innerHTML;
+  const derived = html.match(/<details class="derived-group"[^>]*>[\s\S]*?<\/details>/)?.[0] || "";
+  assert.match(derived, /派生分支 · 1/);
+  assert.match(derived, /<li>wt-row<\/li>/);
+  assert.doesNotMatch(derived, /<details[^>]*\bopen\b/);
+  // Root rows of the same project stay outside the derived group.
+  assert.match(html, /<li>cx-going<\/li>/);
+
+  f.saved.sideDerivedOpen = { "\na": true };
+  f.renderSessions();
+  const reopened = f.elements["#side-groups"].innerHTML.match(/<details class="derived-group"[^>]*>[\s\S]*?<\/details>/)?.[0] || "";
+  assert.match(reopened, /\bopen\b/);
+});
+
+test("pinned projects sort first and expose pin and archive controls", () => {
+  const f = createSidebarFixture({ sideProjects: { "\na": { p: true } } });
+  f.renderSessions();
+  const html = f.elements["#side-groups"].innerHTML;
+  assert.match(html, /proj-pin-mark/);
+  assert.match(html, /class="proj-act-btn on" data-proj-pin="\na"/);
+  assert.match(html, /data-proj-archive="\na"/);
+  const posA = html.indexOf('data-fold="p:\na"');
+  const posB = html.indexOf('data-fold="p:\nb"');
+  assert.ok(posA >= 0 && posB >= 0 && posA < posB);
+});
+
+test("archived projects leave the live list and render in the bottom archived section", () => {
+  const f = createSidebarFixture({ sideProjects: { "\nb": { a: true } } });
+  f.renderSessions();
+  const html = f.elements["#side-groups"].innerHTML;
+  assert.equal(f.parseDetails()["p:\nb"], undefined);
+  assert.ok(f.parseDetails()["p:__archived__"]);
+  assert.match(html, /data-proj-restore="\nb"/);
+  assert.match(html, /data-clear-archived/);
+  assert.match(html, /已归档项目/);
+});
+
+test("the search query filters projects and rows, highlights labels, and gives a dedicated empty hint", () => {
+  const f = createSidebarFixture();
+  f.renderSessions();
+  f.setQuery("b");
+  f.renderSessions();
+  let html = f.elements["#side-groups"].innerHTML;
+  assert.match(html, /data-fold="p:\nb"/);
+  assert.doesNotMatch(html, /data-fold="p:\na"/);
+  assert.match(html, /<mark class="side-mark">b<\/mark>/);
+
+  f.setQuery("zzz-nope");
+  f.renderSessions();
+  assert.match(f.elements["#side-groups"].innerHTML, /未找到匹配/);
+});
+
+test("the mark-all-read control shows an info dot only while unread rows exist", () => {
+  const f = createSidebarFixture({}, {
+    recent: [
+      { id: "u1", key: "codex|u1", mark: { unread: true }, kind: "codex", bucket: "done", rank: 3, t: 2, machine: "", cwd: "/repo/a", html: "<li>unread-row</li>" },
+    ],
+  });
+  f.renderSessions();
+  assert.equal(f.elements["#side-batch-unread-dot"].hidden, false);
+  assert.match(f.elements["#side-batch-read"].title, /1 未读/);
+
+  const g = createSidebarFixture();
+  g.renderSessions();
+  assert.equal(g.elements["#side-batch-unread-dot"].hidden, true);
+  assert.match(g.elements["#side-batch-read"].title, /当前无未读会话/);
 });

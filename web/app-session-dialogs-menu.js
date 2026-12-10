@@ -188,9 +188,13 @@ collieApp.register(function* (shared) {
       e.stopPropagation();
       const row = shared.sideByRow.get(actBtn.dataset.row);
       if (row) {
-        const p = actBtn.dataset.rowAct === "pin" ? pinRow(row, !row.pinned)
-          : row.lifecycle?.archived_at ? (0, shared.unarchiveLifecycle)(row.lifecycle) : archiveRow(row, !(0, shared.isCollieArchived)(row));
-        p.catch((err) => (0, shared.toast)(err.message, "attn"));
+        if (actBtn.dataset.rowAct === "read") {
+          markRowRead(row).catch((err) => (0, shared.toast)(err.message, "attn"));
+        } else {
+          const p = actBtn.dataset.rowAct === "pin" ? pinRow(row, !row.pinned)
+            : row.lifecycle?.archived_at ? (0, shared.unarchiveLifecycle)(row.lifecycle) : archiveRow(row, !(0, shared.isCollieArchived)(row));
+          p.catch((err) => (0, shared.toast)(err.message, "attn"));
+        }
       }
       hold = null;
       return;
@@ -246,6 +250,16 @@ collieApp.register(function* (shared) {
       if (r.src === "ext") (0, shared.loadExternal)();
     }
     (0, shared.toast)(globalThis.CollieI18n?.t("ctx.renamed", { name }) ?? ("已改名为「" + name + "」"));
+  }
+  async function markRowRead(row) {
+    if (!row.key || !row.mark?.unread) return;
+    const key = row.key;
+    await (0, shared.setMark)(key, { unread: false });
+    const done = globalThis.CollieI18n?.t("side.markedReadOne") ?? "已标为已读";
+    const undo = globalThis.CollieI18n?.t("ctx.undo") ?? "撤销";
+    (0, shared.toast)(done, "", {
+      action: { label: undo, onClick: () => shared.setMark(key, { unread: true }) },
+    });
   }
   const changingPin = new Set();
   async function pinRow(r, pinned) {
