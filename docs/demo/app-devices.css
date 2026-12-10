@@ -93,6 +93,8 @@
   .side-chips button { height: 32px; line-height: 30px; }
   .group :is(summary, .group-label) { padding-block: 8px; }
   .group h2, .group :is(summary, .group-label), .count-pill, .side-chips .k, .item .name .by-collie { font-size: var(--fs-small); }
+  /* Long-press on the Collie nav row must not trigger the system callout or text selection. */
+  #nav-collie { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   .sheet-head .icon-btn { width: 44px; height: 44px; margin-right: -8px; }
   .sheet-foot .btn { height: 44px; padding: 0 20px; }
   .dirs li { padding: 11px 10px; }

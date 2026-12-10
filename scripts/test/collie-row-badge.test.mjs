@@ -8,6 +8,7 @@ import vm from "node:vm";
 const ROOT = join(import.meta.dirname, "../..");
 const shellSrc = readFileSync(join(ROOT, "web/shell-views.js"), "utf8");
 const layoutCss = readFileSync(join(ROOT, "web/app-layout.css"), "utf8");
+const devicesCss = readFileSync(join(ROOT, "web/app-devices.css"), "utf8");
 const appSrc = readAppSource();
 
 const sidebarBadgeSlice = (() => {
@@ -126,6 +127,11 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
   };
 }
 
+const preventSpy = () => {
+  const calls = { count: 0 };
+  return { calls, ev: { preventDefault() { calls.count++; } } };
+};
+
 test("shell-views places #nav-queue between #nav-pending and #nav-collie-dot and removes it from #nav-auto", () => {
   const collieNav = shellSrc.match(/<a class="nav-item" id="nav-collie"[\s\S]*?<\/a>/)?.[0] || "";
   const autoNav = shellSrc.match(/<a class="nav-item" id="nav-auto"[\s\S]*?<\/a>/)?.[0] || "";
@@ -142,16 +148,29 @@ test("shell-views places #nav-queue between #nav-pending and #nav-collie-dot and
   assert.match(layoutCss, /\.nav-right > \.dot\s*\{\s*margin-inline:\s*4px;/);
 });
 
-test("renderSide handles state matrix, preserves sup.queued semantics, and caps counts above 99 at 99+", () => {
+test("CSS renders the hover card above the row, aligns long-press margins, and suppresses the touch callout", () => {
+  assert.match(layoutCss, /\.nav-badge-tip\s*\{[^}]*bottom:\s*calc\(100% \+ 8px\)/,
+    "hover tooltip must anchor above the row");
+  assert.match(layoutCss, /\.nav-badge-tip\.longpress\s*\{[^}]*margin:\s*4px 10px 6px/,
+    "long-press card uses the mockup 10px side margins");
+  assert.match(layoutCss, /@media \(hover: none\) and \(pointer: coarse\)[\s\S]*?\.nav-badge-tip:not\(\.longpress\)\s*\{\s*display:\s*none;/,
+    "hover card hidden on touch-only devices");
+  assert.match(devicesCss, /#nav-collie\s*\{[^}]*-webkit-touch-callout:\s*none[^}]*user-select:\s*none/,
+    "coarse pointers suppress the system callout and text selection");
+});
+
+test("renderSide handles state matrix, preserves sup.queued semantics, caps counts above 99 and labels pills for screen readers", () => {
   const f = createFixture({ pending: [{ id: "p1" }, { id: "p2" }], queued: 5, queuedRouter: 2 });
   f.render();
   assert.equal(f.pendingEl.hidden, false);
   assert.equal(f.pendingEl.textContent, "2");
   assert.equal(f.pendingEl.title, "2 条待你确认");
+  assert.equal(f.pendingEl.getAttribute("aria-label"), "2 条待你确认");
   assert.equal(f.queueEl.hidden, false);
   // Keeps all queued events (sup.queued = 5), not queued_router (2).
   assert.equal(f.queueEl.textContent, "5");
   assert.equal(f.queueEl.title, "5 条事件排队中");
+  assert.equal(f.queueEl.getAttribute("aria-label"), "5 条事件排队中");
 
   // Only pending
   f.sup.queued = 0;
@@ -160,6 +179,7 @@ test("renderSide handles state matrix, preserves sup.queued semantics, and caps 
   assert.equal(f.queueEl.hidden, true);
   assert.equal(f.queueEl.textContent, "");
   assert.equal(f.queueEl.title, "");
+  assert.equal(f.queueEl.getAttribute("aria-label"), null);
 
   // Only queued
   f.setPending([]);
@@ -167,18 +187,21 @@ test("renderSide handles state matrix, preserves sup.queued semantics, and caps 
   f.render();
   assert.equal(f.pendingEl.hidden, true);
   assert.equal(f.pendingEl.title, "");
+  assert.equal(f.pendingEl.getAttribute("aria-label"), null);
   assert.equal(f.queueEl.hidden, false);
   assert.equal(f.queueEl.textContent, "99");
   assert.equal(f.queueEl.title, "99 条事件排队中");
 
-  // Both > 99 -> 99+ with exact numbers in title
+  // Both > 99 -> 99+ with exact numbers in title and aria-label
   f.setPending(Array.from({ length: 128 }, (_, i) => ({ id: "p" + i })));
   f.sup.queued = 142;
   f.render();
   assert.equal(f.pendingEl.textContent, "99+");
   assert.equal(f.pendingEl.title, "128 条待你确认");
+  assert.equal(f.pendingEl.getAttribute("aria-label"), "128 条待你确认");
   assert.equal(f.queueEl.textContent, "99+");
   assert.equal(f.queueEl.title, "142 条事件排队中");
+  assert.equal(f.queueEl.getAttribute("aria-label"), "142 条事件排队中");
 
   // Neither
   f.setPending([]);
@@ -188,7 +211,7 @@ test("renderSide handles state matrix, preserves sup.queued semantics, and caps 
   assert.equal(f.queueEl.hidden, true);
 });
 
-test("desktop hover shows exact badge meaning and auto-hides when badge leaves or drops to zero", () => {
+test("desktop hover shows the mockup-style sentence card (no repeated pill), keyboard focus shows both, and zero counts auto-hide", () => {
   const f = createFixture({
     touch: false,
     pending: Array.from({ length: 128 }, (_, i) => ({ id: "p" + i })),
@@ -199,54 +222,113 @@ test("desktop hover shows exact badge meaning and auto-hides when badge leaves o
   f.pendingEl.emit("pointerenter", { pointerType: "mouse" });
   assert.equal(f.tipEl.hidden, false);
   assert.equal(f.tipEl.classList.contains("longpress"), false);
-  assert.match(f.tipEl.innerHTML, /128 条待你确认/);
+  assert.equal(f.tipEl.innerHTML.includes("count-pill"), false,
+    "hover card must not repeat the badge pill");
+  assert.match(f.tipEl.innerHTML, /<strong>128 条待你确认<\/strong>/);
+  assert.match(f.tipEl.innerHTML, /<span class="tip-sub">点行进入对话<\/span>/);
   assert.equal(f.rowEl.getAttribute("aria-describedby"), "nav-collie-tip");
 
   f.queueEl.emit("pointerenter", { pointerType: "mouse" });
-  assert.equal(f.tipEl.hidden, false);
-  assert.match(f.tipEl.innerHTML, /142 条事件排队中/);
+  assert.equal(f.tipEl.innerHTML.includes("count-pill"), false);
+  assert.match(f.tipEl.innerHTML, /<strong>142 条事件排队中<\/strong>/);
+  assert.match(f.tipEl.innerHTML, /<span class="tip-sub">等待 Collie 处理<\/span>/);
 
-  // Auto-hide if queued drops to 0 while hovering #nav-queue
+  // Keyboard focus on the row exposes both meanings in one card.
+  f.rowEl.emit("focus");
+  assert.equal(f.tipEl.hidden, false);
+  assert.match(f.tipEl.innerHTML, /128 条待你确认/);
+  assert.match(f.tipEl.innerHTML, /142 条事件排队中/);
+  f.rowEl.emit("blur");
+  assert.equal(f.tipEl.hidden, true);
+  assert.equal(f.rowEl.getAttribute("aria-describedby"), null);
+
+  // Re-hover queue, then the count drops to zero: card hides itself.
+  f.queueEl.emit("pointerenter", { pointerType: "mouse" });
   f.sup.queued = 0;
   f.render();
   assert.equal(f.tipEl.hidden, true);
   assert.equal(f.rowEl.getAttribute("aria-describedby"), null);
 
-  // Touch pointerenter should not open desktop hover tooltip
+  // Touch pointerenter must never open the desktop hover card.
+  f.sup.queued = 142;
+  f.render();
   f.pendingEl.emit("pointerenter", { pointerType: "touch" });
   assert.equal(f.tipEl.hidden, true);
 });
 
-test("mobile long-press opens combined badge tip, suppresses navigation click, and cancels on move/escape", () => {
-  const f = createFixture({
-    touch: true,
-    pending: [{ id: "p1" }],
-    queued: 32,
-  });
+test("long-press timing: 450ms opens, release after 550ms or 1500ms both suppress navigation and keep the card, tap and move-cancel navigate", () => {
+  const f = createFixture({ touch: true, pending: [{ id: "p1" }], queued: 32 });
   f.render();
+  const row = f.rowEl;
 
-  // Pointer move beyond threshold cancels long-press
-  f.rowEl.emit("pointerdown", { pointerType: "touch", clientX: 100, clientY: 100 });
+  // ── Move beyond threshold cancels the gesture; the following click navigates.
+  row.emit("pointerdown", { pointerType: "touch", clientX: 100, clientY: 100 });
   assert.equal(f.pendingTimers(), 1);
-  f.rowEl.emit("pointermove", { pointerType: "touch", clientX: 120, clientY: 100 });
+  row.emit("pointermove", { pointerType: "touch", clientX: 120, clientY: 100 });
   assert.equal(f.pendingTimers(), 0);
+  row.emit("pointerup", { pointerType: "touch" });
+  const tapAfterCancel = preventSpy();
+  row.emit("click", tapAfterCancel.ev);
+  assert.equal(tapAfterCancel.calls.count, 0);
   assert.equal(f.tipEl.hidden, true);
 
-  // Holding opens combined long-press tip
-  f.rowEl.emit("pointerdown", { pointerType: "touch", clientX: 100, clientY: 100 });
+  // ── Normal tap (released before 450ms) navigates, no tip, no suppression.
+  row.emit("pointerdown", { pointerType: "touch", clientX: 10, clientY: 10 });
+  assert.equal(f.pendingTimers(), 1);
+  row.emit("pointerup", { pointerType: "touch" });
+  assert.equal(f.pendingTimers(), 0);
+  const quickTap = preventSpy();
+  row.emit("click", quickTap.ev);
+  assert.equal(quickTap.calls.count, 0);
+
+  // ── Hold 450ms: long-press card opens. No auto-reset timer exists after firing.
+  row.emit("pointerdown", { pointerType: "touch", clientX: 100, clientY: 100 });
   f.fireTimers();
   assert.equal(f.tipEl.hidden, false);
   assert.equal(f.tipEl.classList.contains("longpress"), true);
   assert.match(f.tipEl.innerHTML, /1 条待你确认/);
   assert.match(f.tipEl.innerHTML, /32 条事件排队中/);
+  assert.equal(f.pendingTimers(), 0, "no 800ms auto-reset may arm while the finger is down");
 
-  // Immediate click after long-press is suppressed so it does not navigate away
-  let prevented = false;
-  f.rowEl.emit("click", { preventDefault() { prevented = true; } });
-  assert.equal(prevented, true);
+  // ── Release at ~550ms: the synthesized click is consumed, card stays open.
+  const up550 = preventSpy();
+  row.emit("pointerup", { pointerType: "touch", ...up550.ev });
+  assert.equal(up550.calls.count, 1, "pointerup preventDefault stops compatibility mouse events");
+  assert.equal(f.pendingTimers(), 1, "only the fallback safety timer is pending");
+  const click550 = preventSpy();
+  row.emit("click", click550.ev);
+  assert.equal(click550.calls.count, 1);
+  assert.equal(f.tipEl.hidden, false, "long-press card remains visible after release");
+  assert.equal(f.pendingTimers(), 0, "the real click consumes suppression immediately");
+
+  // Suppression is one-shot: the next click is a normal navigation click.
+  const nextClick = preventSpy();
+  row.emit("click", nextClick.ev);
+  assert.equal(nextClick.calls.count, 0);
+
+  // ── A fresh long hold well beyond 1.25s still suppresses the release click.
+  row.emit("pointerdown", { pointerType: "touch", clientX: 100, clientY: 100 });
+  f.fireTimers();
+  assert.equal(f.tipEl.hidden, false);
+  row.emit("pointerup", { pointerType: "touch", ...preventSpy().ev });
+  const click1500 = preventSpy();
+  row.emit("click", click1500.ev);
+  assert.equal(click1500.calls.count, 1, "release after 1500ms must not navigate to #/collie");
   assert.equal(f.tipEl.hidden, false);
 
-  // Escape dismisses it
+  // ── contextmenu while the card is open is suppressed (Android browsers).
+  const menu = preventSpy();
+  row.emit("contextmenu", menu.ev);
+  assert.equal(menu.calls.count, 1);
+
+  // ── Outside touch dismisses the card; a new long-press works afterwards.
+  f.doc.emit("pointerdown", { target: { closest: () => null } });
+  assert.equal(f.tipEl.hidden, true);
+  row.emit("pointerdown", { pointerType: "touch", clientX: 100, clientY: 100 });
+  f.fireTimers();
+  assert.equal(f.tipEl.hidden, false);
+
+  // ── Escape always dismisses.
   f.doc.emit("keydown", { key: "Escape" });
   assert.equal(f.tipEl.hidden, true);
 });
