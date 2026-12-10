@@ -176,7 +176,7 @@ collieApp.register(function* (shared) {
         const tx = p.x + layout.offsetX + (p.side === 1 ? p.w + 10 : -10);
         const ty = p.y + layout.offsetY + p.h / 2;
         boxes += `<g class="mm-toggle" data-kb-map-toggle="${esc(p.id)}" transform="translate(${tx},${ty})">
-          <circle r="${TOGGLE_HIT_R}" fill="transparent" stroke="none"/>
+          <circle class="mm-toggle-hit" r="${TOGGLE_HIT_R}" fill="transparent" stroke="none"/>
           <circle r="9" fill="${isCollapsed ? "var(--info)" : "var(--bg)"}" stroke="var(--info)" stroke-width="1.4"/>
           <text y="3.5" text-anchor="middle" font-size="10" font-weight="600" fill="${isCollapsed ? "var(--on-info)" : "var(--info)"}">${isCollapsed ? "+" + kids.length : "−"}</text></g>`;
       }
@@ -303,9 +303,14 @@ collieApp.register(function* (shared) {
       } else if (b.id === "kb-map-open") {
         const node = st.map.snapshot?.nodes.find((n) => n.id === st.map.selected);
         if (!node) return;
+        // Clear any leftover search so the library list matches the archive
+        // opened here instead of showing a stale query with zero matching rows.
         st.selectedId = node.id;
         st.explicitSelect = node.id;
         st.mobileDetail = true;
+        st.query = "";
+        st.search.results = null;
+        st.search.loading = false;
         void shared.kbNavigate?.("#/auto/kb");
       }
     });
