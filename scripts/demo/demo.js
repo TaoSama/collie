@@ -388,6 +388,7 @@
   const extChats = {
     "h:h1": [{ kind: "user", text: endedWorker.task }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。" }],
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
+    x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。" }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。" }],
     "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
     "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],
   };
@@ -577,7 +578,7 @@
       if (p === "/api/events") { this.emit("state", state()); this.emit("super", sup()); return; }
       if (!m) return;
       const id = decodeURIComponent(m[2]);
-      if (m[1] === "external") { this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [] }); return; }
+      if (m[1] === "external") { const item = external.find((row) => row.id === id); this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "" }); return; }
       if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); this.emit("live", liveOf(id)); return; }
       const text = screenOf(id); // the cursor marked (ESC 7) as the hub does
       this.emit("frame", { cols: 96, rows: 30, text, cursor: text.includes("\x1b7") });
@@ -595,7 +596,25 @@
       if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); }
       const m = /^\/api\/panes\/([^/]+)\/chat$/.exec(s.path);
       if (m) { const id = decodeURIComponent(m[1]); s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); s.emit("live", liveOf(id)); }
+      const x = /^\/api\/external\/([^/]+)\/chat$/.exec(s.path);
+      if (x) { const id = decodeURIComponent(x[1]), item = external.find((row) => row.id === id); s.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "" }); }
     }
+  };
+  window.demoExternalComplete = (resultDelay = 0) => {
+    const item = external.find((row) => row.id === "x3");
+    if (!item || item.status !== "working") return false;
+    item.status = "idle";
+    item.live = false;
+    item.updated = new Date().toISOString();
+    const conclusion = { kind: "assistant", text: "连接泄漏来自失败请求未归还连接。已补齐释放路径，200 轮并发回归通过，连接池占用恢复稳定。", turn_ms: 96000 };
+    if (resultDelay > 0) {
+      pushAll();
+      setTimeout(() => { extChats.x3.push(conclusion); pushAll(); }, resultDelay);
+    } else {
+      extChats.x3.push(conclusion);
+      pushAll();
+    }
+    return true;
   };
   const setStatus = (id, st) => { const a = agents.find((x) => x.pane_id === id); if (a) a.status = st; const w = workers.find((x) => x.pane_id === id); if (w) { w.status = st; delete w.recovery; } };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -38,9 +38,11 @@ type External struct {
 	Session string    `json:"session,omitempty"`
 	Title   string    `json:"title,omitempty"`
 	Updated time.Time `json:"updated,omitempty"`
-	HumanAt time.Time `json:"human_at,omitzero"` // the human's last message in it, else its start
-	Machine string    `json:"machine,omitempty"`
-	Status  string    `json:"status,omitempty"` // working | idle | blocked, when the agent says
+	// SourceUpdated is the transcript file's mtime, shared with transcript patches.
+	SourceUpdated time.Time `json:"source_updated,omitzero"`
+	HumanAt       time.Time `json:"human_at,omitzero"` // the human's last message in it, else its start
+	Machine       string    `json:"machine,omitempty"`
+	Status        string    `json:"status,omitempty"` // working | idle | blocked, when the agent says
 	// CanSend: a message can go to it natively where it runs (Claude's peer
 	// inbox, Codex's shared daemon, a desktop app) or via a native headless
 	// turn for exited CLI sessions; otherwise ReadOnly says why.
@@ -220,6 +222,17 @@ func cwdOfContext(ctx context.Context, pids []int) map[int]string {
 	return m
 }
 
+func transcriptSourceModTime(path, format string) time.Time {
+	if path == "" {
+		return time.Time{}
+	}
+	fi, err := os.Stat(resolveTranscriptPath(path, format))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
 // externalCache keeps discovery cheap when several viewers poll. A non-nil
 // ready channel marks a refresh in flight: concurrent callers wait for it
 // instead of each running their own process scan, so a burst of requests can
@@ -365,6 +378,7 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 		s.locateExternal(e, p, children[p.pid]...)
 		s.reachable(e)
 		if e.path != "" {
+			e.SourceUpdated = transcriptSourceModTime(e.path, e.format)
 			if fi, err := os.Stat(e.path); err == nil {
 				e.Updated = fi.ModTime()
 			}
@@ -375,11 +389,11 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 	// The desktop apps' conversations, running or resting (desktop.go),
 	// less those listed already: here, or running in a herdr pane (a Codex
 	// in herdr on the shared daemon shows in the App too).
-	listed := map[string]bool{}
+	listed := map[string]*External{}
 	if s.herdr != nil {
 		for _, pane := range s.titlesFor("", context.Background()) {
 			if pane.Session != "" {
-				listed[pane.Session] = true
+				listed[pane.Session] = nil
 			}
 		}
 	}
@@ -393,7 +407,7 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 			e.CanTakeOver = !e.agyStarted.IsZero()
 		}
 		if e.Session != "" {
-			listed[e.Session] = true
+			listed[e.Session] = e
 		}
 		if m := launchMemos[e.PID]; m != nil && e.Session != "" {
 			if !m.aliasesAt.Equal(aliasesAt) {
