@@ -55,6 +55,7 @@ collieApp.register(function* (shared) {
     get replyHref() { return replyHref; },
     get renderPendingBar() { return renderPendingBar; },
     get dismissPending() { return dismissPending; },
+    get dismissReplyReminder() { return dismissReplyReminder; },
     get openClearPendingSheet() { return openClearPendingSheet; },
     get closeClearPendingSheet() { return closeClearPendingSheet; },
     get renderClearPendingSheet() { return renderClearPendingSheet; },
@@ -170,18 +171,22 @@ collieApp.register(function* (shared) {
   }
   const DISMISSED_AT_KEY = "collie.settledAckAt.v1";
   const DISMISSED_AT_MAX = 200;
-  const dismissedAt = new Map();
-  try {
-    const raw = globalThis.localStorage?.getItem(DISMISSED_AT_KEY);
-    if (raw) {
-      const obj = JSON.parse(raw);
-      if (obj && typeof obj === "object") {
-        for (const [k, v] of Object.entries(obj)) {
-          if (typeof v === "string" && v) dismissedAt.set(k, v);
+  function readDismissedTimes() {
+    const records = new Map();
+    try {
+      const raw = globalThis.localStorage?.getItem(DISMISSED_AT_KEY);
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === "object") {
+          for (const [id, value] of Object.entries(obj)) {
+            if (typeof value === "string" && value) records.set(id, value);
+            else if (value?.kind === "reply" && typeof value.at === "string" && value.at) records.set(id, value);
+          }
         }
       }
-    }
-  } catch {}
+    } catch {}
+    return records;
+  }
   function persistDismissedAt() {
     try {
       while (dismissedAt.size > DISMISSED_AT_MAX) {
@@ -193,6 +198,7 @@ collieApp.register(function* (shared) {
       else globalThis.localStorage?.removeItem(DISMISSED_AT_KEY);
     } catch {}
   }
+  const dismissedAt = readDismissedTimes();
   const settledTrayOpen = new Set();
   function toggleSettledTray(id, scope = "main") {
     if (!id) return false;
@@ -686,13 +692,14 @@ collieApp.register(function* (shared) {
     if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
     updateSuperJump();
   }
-  async function dismissPending(id) {
-    if (!id || dismissedLocal.has(id)) return;
+  async function dismissPending(id, reply = false) {
+    if (!id || dismissedLocal.has(id)) return false;
     const hasAckAt = typeof dismissedAt !== "undefined";
     const prevAt = hasAckAt ? dismissedAt.get(id) : undefined;
     dismissedLocal.add(id);
     if (hasAckAt) {
-      dismissedAt.set(id, new Date().toISOString());
+      const at = new Date().toISOString();
+      dismissedAt.set(id, reply ? { at, kind: "reply" } : at);
       if (typeof persistDismissedAt === "function") persistDismissedAt();
     }
     if (typeof markJustSettled === "function") markJustSettled(id);
@@ -703,6 +710,7 @@ collieApp.register(function* (shared) {
     try {
       await (0, shared.api)("/api/super/dismiss", { body: { id } });
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
+      return true;
     } catch (err) {
       dismissedLocal.delete(id);
       if (hasAckAt) {
@@ -718,7 +726,46 @@ collieApp.register(function* (shared) {
       (0, shared.renderSide)();
       if (shared.view === "collie") (0, shared.renderSuper)();
       (0, shared.toast)(err.message, "attn");
+      return false;
     }
+  }
+
+  async function dismissReplyReminder(id, scope = "main") {
+    if (!id) return false;
+    const root = scope === "run" ? "#run-thread" : "#super-thread";
+    const focusControl = (settled) => {
+      if (typeof shared.$ !== "function") return false;
+      const block = (0, shared.$)(`${root} [data-settled-record="${CSS.escape(id)}"]`);
+      const target = settled ? block?.querySelector("[data-settled-toggle]") || block : (0, shared.$)(`${root} [data-reply-dismiss="${CSS.escape(id)}"]`);
+      if (!target) return false;
+      target.focus({ preventScroll: true });
+      return true;
+    };
+    const focusAfterRestore = async () => {
+      if (typeof shared.$ !== "function") return;
+      // The restored option row appears with the next snapshot, after the HTTP response.
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (focusControl(false)) return;
+        await (0, shared.sleep)(100);
+      }
+      if (!focusControl(false)) focusControl(true);
+    };
+    if (await dismissPending(id, true)) {
+      focusControl(true);
+      (0, shared.toast)(globalThis.CollieI18n?.t("chat.replyDismissed") ?? "已忽略这条回复 · 未代做选择", "", {
+        ms: 5000,
+        action: {
+          label: globalThis.CollieI18n?.t("chat.clearUndo") ?? "撤销",
+          onClick: async () => {
+            const res = await restoreClearedPending({ pending_ids: [id], unmute_panes: [], inbox: [] }, true);
+            if (res?.restored > 0) await focusAfterRestore();
+            else focusControl(true);
+          },
+        },
+      });
+      return true;
+    }
+    return false;
   }
 
   // ───────────────────────────── Selective Clear-Pending Sheet
@@ -891,7 +938,7 @@ collieApp.register(function* (shared) {
     renderClearPendingSheet();
   }
 
-  async function restoreClearedPending(undoData) {
+  async function restoreClearedPending(undoData, reply = false) {
     if (!undoData) return;
     const res = await (0, shared.api)("/api/super/restore-pending", {
       body: {
@@ -900,7 +947,16 @@ collieApp.register(function* (shared) {
         inbox: undoData.inbox || [],
       },
     });
-    for (const id of undoData.pending_ids || []) dismissedLocal.delete(id);
+    const clearReplyRecords = reply && res?.restored > 0;
+    let replyRecordsChanged = false;
+    for (const id of undoData.pending_ids || []) {
+      dismissedLocal.delete(id);
+      if (clearReplyRecords && dismissedAt.get(id)?.kind === "reply") {
+        dismissedAt.delete(id);
+        replyRecordsChanged = true;
+      }
+    }
+    if (replyRecordsChanged) persistDismissedAt();
     for (const pane of undoData.unmute_panes || []) {
       mutedAsksLocal.delete(pane);
       const a = shared.state.agents.find((x) => x.pane_id === pane);
@@ -917,6 +973,7 @@ collieApp.register(function* (shared) {
     } else if (res?.skipped > 0) {
       (0, shared.toast)(globalThis.CollieI18n?.t("chat.clearUndoSkipped") ?? "外部状态已同步，无法撤销");
     }
+    return res;
   }
 
   async function confirmClearPending() {
