@@ -212,6 +212,8 @@
 }
 
 .msg .rich-details { margin: 10px 0; }
+.mine .notify-stash-context { align-self: stretch; margin: 6px 4px; font-size: var(--fs-meta); }
+.notify-stash-context > summary { color: var(--t-secondary); font-weight: var(--fw-normal); }
 .rich-details > summary {
   display: flex;
   align-items: center;
@@ -249,6 +251,7 @@
 .rich-details-body > :first-child { margin-top: 0; }
 .rich-details-body > :last-child,
 .msg .rich-details-body > :last-child { margin-bottom: 0; }
+@media (pointer: coarse) { .mine .notify-stash-context > summary { min-height: 44px; } }
 
 .msg ul.reply-files {
   display: flex;

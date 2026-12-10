@@ -274,6 +274,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	wasPaused := sp.st.Settings.Paused
 	wasAutoApprove := sp.st.Settings.AutoApproveCommand
+	wasNotifyStash := sp.st.Settings.NotifyStash
 	if body.Settings != nil {
 		ns := Settings{}
 		if err := json.Unmarshal(*body.Settings, &ns); err != nil {
@@ -376,6 +377,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sp.st.Settings = ns
+		sp.syncNotifyStashSettingsLocked(ns.NotifyStash)
 	}
 	if body.Policies != nil {
 		valid := []Policy{}
@@ -390,8 +392,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	settings, policies := cloneSettings(sp.st.Settings), clonePolicies(sp.st.Policies)
 	unpaused := wasPaused && !settings.Paused
 	autoApproveOn := !wasAutoApprove && settings.AutoApproveCommand && !settings.Paused
+	releaseStash := wasNotifyStash && !settings.NotifyStash
 	sp.mu.Unlock()
-	if unpaused || autoApproveOn {
+	if unpaused || autoApproveOn || releaseStash {
 		sp.wakeRouterLoop()
 	}
 

@@ -72,9 +72,9 @@ func TestInboxDraftViaRouterNeverAutoSends(t *testing.T) {
 	if !strings.Contains(trig.Text, "更简短") || !strings.Contains(trig.Text, "今晚 20:00 灰度") || !strings.Contains(prompt, "/opt/bin/collie reply --thread "+draftThreadPrefix+started.ID+" <<'EOF'\n<草稿正文>\nEOF") || !strings.Contains(trig.Text, "ref.png") {
 		t.Fatalf("draft prompt missing context, attachment, or reply command:\n%s", trig.Text)
 	}
-	// Verify fromHuman prioritizes inbox-draft triggers.
-	if got := fromHuman([]*Trigger{trig}); len(got) != 1 {
-		t.Fatalf("fromHuman should include inbox-draft triggers")
+	// Verify busy-Router filtering prioritizes inbox-draft triggers.
+	if got := fromHumanDelivery([]*Trigger{trig}, false); len(got) != 1 {
+		t.Fatalf("fromHumanDelivery should include inbox-draft triggers")
 	}
 
 	// Simulate Router answering via `collie reply --thread draft:<id>`.

@@ -224,6 +224,7 @@ func (sp *Super) tick(parent context.Context) {
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
 	docTurns := map[string]bool{}
+	releaseStash := sp.notifyStashReleaseLocked()
 	for _, t := range sp.st.Triggers {
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
 			continue
@@ -306,6 +307,9 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		}
 		for _, target := range t.Targets {
+			if target == routerName && t.HoldForHuman && !releaseStash {
+				continue
+			}
 			if target != routerName && sp.isPendingStartingRecoveryLocked(sp.st.Workers[target]) {
 				continue
 			}
@@ -429,7 +433,7 @@ func (sp *Super) tick(parent context.Context) {
 				if private {
 					continue // finish the isolated Workbench turn first
 				}
-				list = fromHuman(list)
+				list = fromHumanDelivery(list, releaseStash)
 			} else {
 				list = withoutLarkRequests(list)
 			}

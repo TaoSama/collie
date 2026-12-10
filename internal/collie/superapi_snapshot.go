@@ -63,10 +63,11 @@ type superView struct {
 	LateSummaries   map[string]*Entry           `json:"late_summaries,omitempty"`
 	Queued          int                         `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
-	QueuedRouter int    `json:"queued_router"`
-	QuietChat    bool   `json:"quiet_chat,omitempty"`
-	Paused       bool   `json:"paused"`
-	WorkerTitle  string `json:"worker_title,omitempty"`
+	QueuedRouter int           `json:"queued_router"`
+	QuietChat    bool          `json:"quiet_chat,omitempty"`
+	Stashed      []StashedItem `json:"stashed"`
+	Paused       bool          `json:"paused"`
+	WorkerTitle  string        `json:"worker_title,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
 	Workbench bool `json:"workbench"`
 	// TopicsGoals is always true in snapshots so already-open pre-upgrade
@@ -271,6 +272,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
 	}
+	v.Stashed = sp.notifyStashItemsLocked()
 	v.InboxPending = inboxPend
 	v.TopicsGoals, v.Topics = true, sp.topicViewsLocked(v.Pending)
 	v.Pinned = sp.pinnedLocked()
@@ -280,7 +282,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	v.Workers = sp.snapshotWorkersLocked(now)
 	v.Follow = sp.followLocked()
 	for _, t := range sp.st.Triggers {
-		if t.Status == "queued" {
+		if t.Status == "queued" && !t.HoldForHuman {
 			v.Queued++
 			if len(t.Targets) == 0 || slices.Contains(t.Targets, routerName) {
 				v.QueuedRouter++
