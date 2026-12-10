@@ -419,8 +419,9 @@ test("stripForClipboard removes listed nodes and unlocks data-code-full", () => 
   groups["[data-code-full]"] = full;
   const root = fakeRoot(groups);
   assert.equal(clipboard.stripForClipboard(root), root);
-  assert.equal(root.calls[0], clipboard.CLIPBOARD_STRIP_SELECTORS.join(","));
-  assert.equal(root.calls[1], "[data-code-full]");
+  assert.equal(root.calls[0], ".rich-card");
+  assert.equal(root.calls[1], clipboard.CLIPBOARD_STRIP_SELECTORS.join(","));
+  assert.equal(root.calls[2], "[data-code-full]");
   assert.ok(stripped.every((n) => n.removed));
   assert.ok(full.every((n) => !n.removed && n.hidden === false && n.attrs.join() === "hidden"));
   assert.equal(clipboard.stripForClipboard(null), null);
@@ -496,3 +497,83 @@ test("renderer emits every selector the clipboard cleaner removes or unlocks", (
   }
 });
 
+// ---- Rich-card source fallback ---------------------------------------------
+function makeRichCard({ sourceText = "flowchart LR; A[Start] --> B[Done]", graphic = false, canvasText = "" } = {}) {
+  const appended = [];
+  const canvas = {
+    textContent: canvasText,
+    querySelector(selector) {
+      return selector === "svg,img,iframe,canvas" && graphic ? { tagName: "svg" } : null;
+    },
+    appendChild(node) { appended.push(node); return node; },
+  };
+  const source = { textContent: sourceText };
+  const card = {
+    appended,
+    querySelector(selector) {
+      if (selector === ".rich-canvas") return canvas;
+      if (selector === ".rich-source") return source;
+      return null;
+    },
+  };
+  return card;
+}
+
+function makeCardRoot(card, ownerDocument) {
+  return {
+    ownerDocument,
+    querySelectorAll(selector) {
+      if (selector === ".rich-card") return [card];
+      return [];
+    },
+  };
+}
+
+test("stripForClipboard inserts an escaped plain pre with the source of an unhydrated card", () => {
+  const dom = makeDocument();
+  const card = makeRichCard();
+  const root = makeCardRoot(card, dom.doc);
+  assert.equal(clipboard.stripForClipboard(root), root);
+  assert.equal(dom.created.length, 1);
+  assert.equal(dom.created[0].tagName, "PRE");
+  assert.equal(dom.created[0].textContent, "flowchart LR; A[Start] --> B[Done]");
+  assert.equal(dom.created[0].className, undefined, "the fallback pre must not carry stripped chrome classes");
+  assert.equal(card.appended.length, 1);
+  assert.equal(card.appended[0], dom.created[0]);
+});
+
+test("stripForClipboard skips the fallback when the canvas already holds a graphic or text", () => {
+  const ownerDocument = { createElement() { throw new Error("hydrated card must not create a pre"); } };
+  const svgCard = makeRichCard({ graphic: true });
+  clipboard.stripForClipboard(makeCardRoot(svgCard, ownerDocument));
+  assert.equal(svgCard.appended.length, 0);
+
+  const textCard = makeRichCard({ canvasText: "Diagram rendered as text" });
+  clipboard.stripForClipboard(makeCardRoot(textCard, ownerDocument));
+  assert.equal(textCard.appended.length, 0);
+});
+
+test("stripForClipboard skips the fallback for a card without source text", () => {
+  const ownerDocument = { createElement() { throw new Error("empty source must not create a pre"); } };
+  const card = makeRichCard({ sourceText: "   " });
+  clipboard.stripForClipboard(makeCardRoot(card, ownerDocument));
+  assert.equal(card.appended.length, 0);
+});
+
+test("stripForClipboard does not throw when no document is reachable", () => {
+  const card = makeRichCard();
+  const root = makeCardRoot(card, undefined);
+  assert.doesNotThrow(() => clipboard.stripForClipboard(root));
+  assert.equal(card.appended.length, 0);
+});
+
+test("stripForClipboard falls back to the global document when ownerDocument is absent", () => {
+  const dom = makeDocument();
+  const context = loadCopyRich({ document: dom.doc });
+  const card = makeRichCard({ sourceText: "sequenceDiagram\nA->>B: hi" });
+  const root = makeCardRoot(card, null);
+  context.collieClipboard.stripForClipboard(root);
+  assert.equal(dom.created.length, 1);
+  assert.equal(dom.created[0].textContent, "sequenceDiagram\nA->>B: hi");
+  assert.equal(card.appended[0], dom.created[0]);
+});

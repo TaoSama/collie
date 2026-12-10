@@ -24,12 +24,41 @@
   ];
   const CODE_FULL_SELECTOR = "[data-code-full]";
 
+  // The copied fragment is a fresh re-render rather than the hydrated page DOM,
+  // so a rich card's canvas is still empty and its diagram definition only
+  // lives in .rich-source. Before that source node is removed, leave a visible
+  // plain <pre> with the definition inside the canvas for unhydrated cards.
+  // Cards that already carry a rendered graphic keep it and lose only chrome.
+  function preserveRichCardSources(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return;
+    const cards = rootEl.querySelectorAll(".rich-card");
+    for (const card of cards) {
+      if (!card || typeof card.querySelector !== "function") continue;
+      const canvas = card.querySelector(".rich-canvas");
+      const source = card.querySelector(".rich-source");
+      if (!canvas || !source) continue;
+      const graphic = canvas.querySelector?.("svg,img,iframe,canvas");
+      const hasRenderedContent = Boolean(graphic) || String(canvas.textContent ?? "").trim() !== "";
+      if (hasRenderedContent) continue;
+      const sourceText = String(source.textContent ?? "");
+      if (!sourceText.trim()) continue;
+      const doc = rootEl.ownerDocument || globalThis.document;
+      if (!doc || typeof doc.createElement !== "function") continue;
+      const pre = doc.createElement("pre");
+      // textContent assignment escapes the diagram source; never concatenate HTML.
+      pre.textContent = sourceText;
+      canvas.appendChild?.(pre);
+    }
+  }
+
   // Post-process a parsed fragment root in place. A long code block renders
   // the full code inside a hidden until-found <pre> next to a short preview;
   // the preview is stripped above and the full copy is unlocked here so the
   // clipboard carries exactly one complete code block.
   function stripForClipboard(rootEl) {
     if (!rootEl || typeof rootEl.querySelectorAll !== "function") return rootEl;
+    // Must run before any removal: the source fallback reads .rich-source.
+    preserveRichCardSources(rootEl);
     const stripSelector = CLIPBOARD_STRIP_SELECTORS.join(",");
     for (const el of rootEl.querySelectorAll(stripSelector)) {
       el.remove?.();
