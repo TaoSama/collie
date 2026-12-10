@@ -77,12 +77,12 @@ test("machine cards render worker quota and warning/critical guard status in zh"
     latest: "v2026.1208.1",
     hub: {
       name: "hub-box", os: "linux/amd64", version: "v2026.1208.1", cores: 32,
-      workers_running: 5, workers_limit: 32, guard: "ok",
+      workers_running: 5, workers_limit: 64, guard: "ok",
     },
     devices: [
       {
         kind: "machine", id: "node-warn", name: "warn-box", os: "linux/amd64", online: true,
-        cores: 32, workers_running: 12, workers_limit: 32,
+        cores: 32, workers_running: 12, workers_limit: 64,
         guard: "warning", guard_reason: "可用内存 8.0 GiB / 64.0 GiB (12.5%)",
       },
       {
@@ -103,13 +103,14 @@ test("machine cards render worker quota and warning/critical guard status in zh"
   const html = mod.machineCards(resp);
 
   assert.match(html, /2 个 Agent，1 个在工作/);
-  assert.match(html, /class="mc-quota">运行中 5\/32</);
-  assert.match(html, /class="mc-quota">运行中 12\/32</);
+  assert.match(html, /class="mc-quota">运行中 5\/64</);
+  assert.match(html, /class="mc-quota">运行中 12\/64</);
   assert.match(html, /class="mc-quota">运行中 10\/10</);
   assert.match(html, /tag attn[^>]*>资源预警</);
   assert.match(html, /tag bad[^>]*>已熔断</);
   assert.match(html, /并发上限/);
-  assert.match(html, /运行中 12\/32（默认按 CPU 核心数）/);
+  assert.match(html, /运行中 12\/64（默认按 2× CPU 核心数）/);
+  assert.doesNotMatch(html, /默认按 CPU 核心数/);
   assert.match(html, /运行中 10\/10（已自定义上限）/);
   assert.match(html, /资源防护/);
   assert.match(html, /1m 负载 55\.00 \/ 16 核/);
@@ -121,16 +122,16 @@ test("machine cards render English quota and guard labels when lang=en", () => {
     latest: "v2026.1208.1",
     hub: {
       name: "hub-box", os: "linux/amd64", version: "v2026.1208.1", cores: 8,
-      workers_running: 3, workers_limit: 8, guard: "warning", guard_reason: "low mem",
+      workers_running: 3, workers_limit: 16, guard: "warning", guard_reason: "low mem",
     },
     devices: [],
   };
   mod.mcOpen.add("");
   const html = mod.machineCards(resp);
   assert.match(html, /2 agents, 1 active/);
-  assert.match(html, /class="mc-quota">Running 3\/8</);
+  assert.match(html, /class="mc-quota">Running 3\/16</);
   assert.match(html, /Resource warning/);
   assert.match(html, />Workers</);
   assert.match(html, />Guard</);
-  assert.match(html, /Running 3\/8 \(default: CPU cores\)/);
+  assert.match(html, /Running 3\/16 \(default: 2× CPU cores\)/);
 });
