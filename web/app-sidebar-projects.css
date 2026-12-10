@@ -157,6 +157,10 @@
 }
 .derived-group > summary::-webkit-details-marker { display: none; }
 .derived-group > summary:hover { background: var(--bg-3); color: var(--fg); }
+/* The global `.group :is(summary, .group-label)` caps rule (specificity 0,2,0)
+   otherwise re-applies uppercase + cap letter-spacing to this nested summary;
+   raise specificity so the derived branch keeps normal body casing. */
+.group.proj .derived-group > summary { text-transform: none; letter-spacing: 0; }
 .derived-group > summary svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
 .derived-group .dg-chev {
   margin-left: auto;
@@ -172,6 +176,9 @@
   position: relative;
   margin-top: 16px;
   padding-top: 10px;
+  /* Reserve toast clearance as real trailing scroll space: this section is the
+     last child and otherwise can't scroll above the fixed bottom snackbar. */
+  padding-bottom: 96px;
   border-top: var(--bw) solid var(--line);
 }
 .proj-archived-clear {
@@ -226,6 +233,9 @@
 @media (pointer: coarse) {
   .proj-acts { opacity: 1; pointer-events: auto; }
   .proj-act-btn { width: 44px; height: 44px; }
+  /* The absolutely-positioned Clear grows to 44px; reserve that height in the
+     summary so the expanded list (and its Restore buttons) start below it. */
+  .proj-archived > summary { min-height: 44px; }
   .proj-archived-clear { min-height: 44px; }
   .arch-restore { min-height: 44px; }
   .arch-proj-row { min-height: 44px; }
