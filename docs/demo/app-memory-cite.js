@@ -17,7 +17,12 @@ collieApp.register(function* (shared) {
   }
   const MAX_PATH_LENGTH = 240, MAX_NOTE_LENGTH = 600, MAX_DETAIL_CACHE = 100, HOVER_CLOSE_DELAY = 140;
   const SIMPLE = /&lt;oai-mem-citation&gt;[ \t]*\[memory:([^\]\n]+?)\][ \t]*&lt;\/oai-mem-citation&gt;/gi;
-  const NOTED = /&lt;oai-mem-citation&gt;\[memory-cite:([^\]\n]*)\|([^\]\n]*)\|([^\]\n]*)\|([^\]\n]*)\]&lt;\/oai-mem-citation&gt;/gi;
+  const NOTED = /&lt;oai-mem-citation&gt;\[memory-cite:([^\]\n]*)\]&lt;\/oai-mem-citation&gt;/gi;
+  function isEscaped(text, index) {
+    let slashes = 0;
+    for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) slashes++;
+    return slashes % 2 === 1;
+  }
   function clip(text) {
     const chars = [...String(text || "").trim()];
     return chars.length > MAX_NOTE_LENGTH ? chars.slice(0, MAX_NOTE_LENGTH - 1).join("") + "…" : chars.join("");
@@ -80,12 +85,14 @@ collieApp.register(function* (shared) {
   }
   function inline(text, keep) {
     if (!/oai-mem-citation/i.test(text)) return text;
-    return text.replace(NOTED, (match, path, start, end, note) => {
+    return text.replace(NOTED, (match, payload) => {
       try {
-        const citation = makeCitation(decodeURIComponent(path), start, end, decodeURIComponent(note));
+        const fields = JSON.parse(decodeURIComponent(payload));
+        if (!Array.isArray(fields) || fields.length !== 4) return match;
+        const citation = makeCitation(...fields);
         return citation ? keep(html(citation)) : match;
       } catch (error) {
-        if (error instanceof URIError) return match;
+        if (error instanceof URIError || error instanceof SyntaxError) return match;
         throw error;
       }
     }).replace(SIMPLE, (match, raw) => {
@@ -94,42 +101,50 @@ collieApp.register(function* (shared) {
     });
   }
   function realEntries(payload) {
+    if (/\n[ \t]+\S/.test(payload)) return null;
     const entriesAt = find(payload, ENTRIES_OPEN_RE);
     const tracked = TRACKING_RE.test(payload);
     if (entriesAt < 0) return tracked ? [] : null;
     const entriesEnd = find(payload, ENTRIES_CLOSE_RE, entriesAt + ENTRIES_OPEN.length);
     if (entriesEnd < 0) return null;
     const body = unesc(payload.slice(entriesAt + ENTRIES_OPEN.length, entriesEnd));
-    return body.split("\n").map(parseEntry).filter(Boolean);
+    const lines = body.split("\n").filter((line) => line.trim());
+    if (!lines.length) return null;
+    const citations = lines.map(parseEntry);
+    return citations.every(Boolean) ? citations : null;
   }
   function notedMarker(citation) {
-    return `${OPEN}[memory-cite:${encodeURIComponent(citation.path)}|${citation.start}|${citation.end}|${encodeURIComponent(citation.note)}]${CLOSE}`;
+    return `${OPEN}[memory-cite:${encodeURIComponent(JSON.stringify([citation.path, citation.start, citation.end, citation.note]))}]${CLOSE}`;
   }
   function rewrite(text) {
-    if (find(text, OPEN_RE) < 0) return text;
+    let openAt = find(text, OPEN_RE, 0);
+    if (openAt < 0) return text;
     let out = "", i = 0;
     while (i < text.length) {
-      const openAt = find(text, OPEN_RE, i), tick = text.indexOf("`", i);
+      if (openAt < i) openAt = find(text, OPEN_RE, i);
       if (openAt < 0) { out += text.slice(i); break; }
+      const tick = text.indexOf("`", i);
       if (tick >= 0 && tick < openAt) {
         let ticks = 1;
         while (text[tick + ticks] === "`") ticks++;
         let close = -1;
         const lineEnd = text.indexOf("\n", tick + ticks);
         const searchEnd = lineEnd < 0 ? text.length : lineEnd;
-        for (let j = tick + ticks; j < searchEnd; j++) {
-          if (text[j] !== "`") continue;
-          let count = 1;
-          while (text[j + count] === "`") count++;
-          if (count === ticks) { close = j; break; }
-          j += count - 1;
+        if (!isEscaped(text, tick)) {
+          for (let j = tick + ticks; j < searchEnd; j++) {
+            if (text[j] !== "`") continue;
+            let count = 1;
+            while (text[j + count] === "`") count++;
+            if (count === ticks) { close = j; break; }
+            j += count - 1;
+          }
         }
         if (close >= 0) {
           out += text.slice(i, close + ticks);
           i = close + ticks;
         } else {
-          out += text.slice(i, tick + 1);
-          i = tick + 1;
+          out += text.slice(i, tick + ticks);
+          i = tick + ticks;
         }
         continue;
       }
@@ -183,6 +198,13 @@ collieApp.register(function* (shared) {
   pop.setAttribute("aria-label", tx("memCite.detailAria", "记忆引用详情"));
   pop.tabIndex = -1;
   pop.hidden = true;
+  const scroll = document.createElement("div");
+  scroll.id = "mem-cite-pop-scroll";
+  scroll.className = "mem-cite-pop-scroll";
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-label", tx("memCite.detailAria", "记忆引用详情"));
+  pop.append(scroll);
   const sheet = document.createElement("dialog");
   sheet.id = "mem-cite-sheet";
   sheet.className = "sheet mem-cite-sheet";
@@ -220,7 +242,7 @@ collieApp.register(function* (shared) {
   const currentDetail = (citation) => ({ ...detail(citation), ...detailCache.get(key(citation)) });
   function renderPop(citation) {
     const d = currentDetail(citation);
-    pop.innerHTML = `${header(d)}${source(d)}${excerpt(d)}<div class="mem-cite-pop-foot"><span>${esc(tx("memCite.fragment", "Codex 记忆片段"))}</span><button type="button" class="mem-cite-pop-link" data-mem-cite-open><span>${esc(tx("memCite.openFull", "查看完整记忆"))}</span>${icon("arrow-up-right")}</button></div>`;
+    scroll.innerHTML = `${header(d)}${source(d)}${excerpt(d)}<div class="mem-cite-pop-foot"><span>${esc(tx("memCite.fragment", "Codex 记忆片段"))}</span><button type="button" class="mem-cite-pop-link" data-mem-cite-open><span>${esc(tx("memCite.openFull", "查看完整记忆"))}</span>${icon("arrow-up-right")}</button></div>`;
   }
   function fillSheet(d) {
     sheet.querySelector("h3").textContent = d.title;
@@ -258,9 +280,9 @@ collieApp.register(function* (shared) {
     if (!active.isConnected) { closePop(); return; }
     const rect = active.getBoundingClientRect();
     if (rect.bottom < 0 || rect.top > innerHeight) { closePop(); return; }
-    pop.style.maxHeight = "";
+    scroll.style.maxHeight = "";
     const point = place(rect, pop.offsetWidth || 320, pop.offsetHeight || 150, innerWidth, innerHeight);
-    pop.style.maxHeight = point.maxHeight + "px";
+    scroll.style.maxHeight = point.maxHeight + "px";
     pop.style.left = point.left + "px";
     pop.style.top = point.top + "px";
   }
@@ -374,6 +396,6 @@ collieApp.register(function* (shared) {
     if (mode === "pop" && !pop.contains(event.target)) schedulePosition();
   }, { capture: true, passive: true });
   new MutationObserver(() => {
-    if (active && !active.isConnected) mode === "sheet" ? closeSheet() : closePop();
-  }).observe(document.body, { childList: true, subtree: true });
+    if (active && (!active.isConnected || active.closest("[hidden]"))) mode === "sheet" ? closeSheet() : closePop();
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
 });

@@ -33,6 +33,14 @@
   position: fixed;
   z-index: 65;
   width: min(332px, calc(100vw - 24px));
+  color: var(--fg);
+  font-size: var(--fs-small);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+  animation: ss-panel-in .12s ease-out;
+}
+.mem-cite-pop-scroll {
+  box-sizing: border-box;
   max-height: calc(100vh - 24px);
   padding: 10px 12px;
   overflow-y: auto;
@@ -41,14 +49,15 @@
   border-radius: calc(12px * var(--round));
   background: var(--bg);
   box-shadow: var(--shadow-lg);
-  color: var(--fg);
-  font-size: var(--fs-small);
-  line-height: var(--lh-ui);
-  overflow-wrap: anywhere;
-  animation: ss-panel-in .12s ease-out;
 }
 .mem-cite-pop[hidden] { display: none; }
-.mem-cite-pop:focus { outline: none; }
+.mem-cite-pop::before,
+.mem-cite-pop::after { content: ""; position: absolute; left: 0; right: 0; height: 8px; }
+.mem-cite-pop::before { top: -8px; }
+.mem-cite-pop::after { bottom: -8px; }
+.mem-cite-pop:focus,
+.mem-cite-pop-scroll:focus { outline: none; }
+.mem-cite-pop-scroll:focus-visible { box-shadow: var(--shadow-lg), 0 0 0 2.5px color-mix(in srgb, var(--fg) 10%, transparent); }
 .mem-cite-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .mem-cite-pop-src {
   display: inline-flex;
@@ -126,7 +135,8 @@
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mem-cite { min-height: 28px; padding: 2px 9px; font-size: var(--fs-small); }
-  .mem-cite::after { content: ""; position: absolute; inset: -8px 0; }
+  /* Inset starts inside the 1px border, leaving 8px outward on each side. */
+  .mem-cite::after { content: ""; position: absolute; inset: -9px 0; }
   .mem-cite-sheet .sheet-handle { display: block; }
   .mem-cite-sheet .sheet-head .icon-btn { width: 44px; height: 44px; }
 }

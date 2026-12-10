@@ -18,6 +18,7 @@ const rendererOptions = {
   ...context.window.collieHighlight.createHighlighter(esc),
 };
 const md = createRenderer(rendererOptions);
+const baselineMd = createRenderer(rendererOptions);
 const external = createRenderer({ ...rendererOptions, externalContent: true });
 const cite = context.window.collieMemoryCite;
 const rich = (src) => md(src, { rich: true });
@@ -164,6 +165,57 @@ test("does not pair backticks across physical lines around a citation", () => {
   assert.match(html, /data-mem-cite-note="运行 `make test`"/);
   assert.match(html, /之后 <code data-chip>test<\/code> 收尾/);
   assert.doesNotMatch(html, /oai-mem-citation/);
+});
+
+test("does not invent code spans from mismatched or escaped backtick runs", () => {
+  for (const src of ["`` " + compact("mismatched") + " `", "\\` " + compact("escaped") + " \\`"]) {
+    const html = rich(src);
+    assert.equal([...html.matchAll(/class="mem-cite"/g)].length, 1);
+    assert.doesNotMatch(html, /&lt;oai-mem-citation&gt;/);
+  }
+});
+
+test("keeps real citations inside GFM table cells", () => {
+  const html = rich(`| 项 | 引用 |\n| --- | --- |\n| 1 | ${compact("table")} |`);
+  assert.equal([...html.matchAll(/class="mem-cite"/g)].length, 1);
+  assert.equal([...html.matchAll(/<td(?:\s[^>]*)?>/g)].length, 2, html);
+  assert.match(html, /data-mem-cite-note="table"/);
+  const bodyMatch = html.match(/<tbody>[\s\S]*?<\/tbody>/);
+  assert.ok(bodyMatch, html);
+  assert.doesNotMatch(bodyMatch[0], /oai-mem-citation/);
+});
+
+test("returns malformed internal payloads unchanged", () => {
+  const payloads = ["not-json", "%E0%A4%A", encodeURIComponent(JSON.stringify(["a.md", 1, 2])), encodeURIComponent(JSON.stringify({}))];
+  for (const payload of payloads) {
+    const raw = `&lt;oai-mem-citation&gt;[memory-cite:${payload}]&lt;/oai-mem-citation&gt;`;
+    assert.equal(cite.inline(raw, (value) => value), raw);
+  }
+});
+
+test("does not abort rendering on lone UTF-16 surrogates", () => {
+  for (const src of [block("MEMORY.md:1-2|note=[x\uD800]"), block("M\uD800.md:1-2|note=[safe]")]) {
+    let html;
+    assert.doesNotThrow(() => { html = rich(src); });
+    assert.equal([...html.matchAll(/class="mem-cite"/g)].length, 1);
+  }
+});
+
+test("falls back to baseline rendering for malformed or indented blocks", () => {
+  const quoted = "> <oai-mem-citation>\n> <citation_entries>\n> a.md:1-2|note=[q]\n> </citation_entries>\n> </oai-mem-citation>";
+  const indented = "- before\n- <oai-mem-citation>\n  <citation_entries>\n  a.md:1-2|note=[nested]\n  </citation_entries>\n  </oai-mem-citation>\n- after";
+  const malformed = "<oai-mem-citation>\n<citation_entries>\nM.md:1-2|note=[line1\nline2]\n</citation_entries>\n</oai-mem-citation>";
+  const escapedClose = "` " + compact("code") + " \\`";
+  for (const src of [quoted, indented, malformed, escapedClose]) {
+    const actual = rich(src);
+    delete context.window.collieMemoryCite;
+    try {
+      assert.equal(actual, baselineMd(src, { rich: true }));
+    } finally {
+      context.window.collieMemoryCite = cite;
+    }
+    assert.match(actual, /oai-mem-citation/);
+  }
 });
 
 test("derives legacy-marker summaries from the exact memory line range", () => {
