@@ -18,7 +18,9 @@ function loadLoader() {
 
   const created = [];
   const appended = [];
+  const baseURI = "https://host/demo/index.html";
   const document = {
+    baseURI,
     head: { appendChild(el) { appended.push(el); } },
     createElement(tag) {
       const el = { tag, rel: "", remove() { el.removed = true; } };
@@ -27,52 +29,57 @@ function loadLoader() {
     },
   };
   const toasts = [];
+  let applyDOMCalls = 0;
   const ctx = {
     console,
     Promise,
     Error,
+    URL,
+    setTimeout,
     document,
     shareCardBridge: {},
     shared: { toast: (msg, kind) => toasts.push([msg, kind]) },
-    CollieI18n: { t: (key, vars, fallback) => fallback },
+    CollieI18n: { t: (key, vars, fallback) => fallback, applyDOM: () => { applyDOMCalls += 1; } },
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   const slice = src.slice(start, end) + "\n({ ensure: ensureShareCardLoaded, failed: shareCardLoadFailed });";
   const api = vm.runInContext(slice, ctx);
-  return { api, created, appended, toasts, ctx };
+  return { api, created, appended, toasts, ctx, applyDOM: () => applyDOMCalls };
 }
 
 test("lazy loader injects css then dictionaries then script, dedupes callers, and inits once", async () => {
-  const { api, created, appended, ctx } = loadLoader();
+  const { api, created, appended, ctx, applyDOM } = loadLoader();
 
   const first = api.ensure();
   const second = api.ensure();
   assert.equal(first, second, "concurrent callers share one loading promise");
 
-  // Elements are created lazily and in dependency order.
+  // Elements are created lazily and in dependency order. Relative names
+  // resolve against the document base so sub-path hosting works.
   assert.equal(created.length, 1);
   assert.equal(created[0].tag, "link");
   assert.equal(created[0].rel, "stylesheet");
-  assert.equal(created[0].href, "/share-card.css");
+  assert.equal(created[0].href, "https://host/demo/share-card.css");
   created[0].onload();
   await flush();
 
   assert.equal(created[1].tag, "script");
-  assert.equal(created[1].src, "/i18n-share-card.js");
+  assert.equal(created[1].src, "https://host/demo/i18n-share-card.js");
   created[1].onload();
   await flush();
 
   let initCalls = 0;
   ctx.collieShareCard = { init: () => { initCalls += 1; } };
   assert.equal(created[2].tag, "script");
-  assert.equal(created[2].src, "/share-card.js");
+  assert.equal(created[2].src, "https://host/demo/share-card.js");
   created[2].onload();
 
   const resolved = await first;
   await second;
   assert.equal(resolved, ctx.collieShareCard);
   assert.equal(initCalls, 1, "bridge init runs once after the script lands");
+  assert.equal(applyDOM(), 1, "the lazy dictionary triggers a DOM re-translation");
   assert.equal(created.length, 3);
   assert.deepEqual(appended.map((el) => el.tag), ["link", "script", "script"]);
 });
@@ -89,7 +96,7 @@ test("a failed load resets the cached promise so the next click retries", async 
   // Retry rebuilds the whole asset chain and can then succeed.
   const retry = api.ensure();
   assert.equal(created.length, afterFailure + 1);
-  assert.equal(created.at(-1).href, "/share-card.css");
+  assert.equal(created.at(-1).href, "https://host/demo/share-card.css");
   created.at(-1).onload();
   await flush();
   created.at(-1).onload();

@@ -565,10 +565,14 @@ test("entry button renders only on Collie replies, avoids PWA share collisions, 
   // The click entry point awaits the lazy loader instead of touching a global directly.
   const feedbackSrc = readWeb("app-file-feedback-message-actions.js");
   assert.match(feedbackSrc, /function ensureShareCardLoaded\(\)/);
-  assert.match(feedbackSrc, /loadShareAsset\("link", "\/share-card\.css"\)/);
-  assert.match(feedbackSrc, /loadShareAsset\("script", "\/i18n-share-card\.js"\)/);
-  assert.match(feedbackSrc, /loadShareAsset\("script", "\/share-card\.js"\)/);
+  assert.match(feedbackSrc, /loadShareAsset\("link", "share-card\.css"\)/);
+  assert.match(feedbackSrc, /loadShareAsset\("script", "i18n-share-card\.js"\)/);
+  assert.match(feedbackSrc, /loadShareAsset\("script", "share-card\.js"\)/);
   assert.match(feedbackSrc, /await ensureShareCardLoaded\(\)/);
+  // Relative names resolve against document.baseURI so sub-path demos work.
+  assert.match(feedbackSrc, /new URL\(name, document\.baseURI\)/);
+  // The lazy dictionary re-translates the DOM once its keys arrive.
+  assert.match(feedbackSrc, /CollieI18n\?\.applyDOM/);
 
   // Lazy assets stay in the service-worker precache via the deferred shell list.
   const serverWeb = readFileSync(path.join(ROOT, "internal/collie/server_web.go"), "utf8");
