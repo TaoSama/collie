@@ -215,6 +215,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeOOMAdjPath, s.nodeOOMAdj)
 	mux.HandleFunc("GET "+nodeSessionLivePath, s.nodeSessionLive)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
+	smallModelHTTP := &smallModelHost{httpClient: &http.Client{}}
+	mux.HandleFunc("POST "+smallModelNodeHTTPPath, smallModelHTTP.serveNodeHTTP)
 	return mux
 }
 

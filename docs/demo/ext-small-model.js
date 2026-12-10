@@ -17,6 +17,43 @@
     return tx(p.shortKey, null, p.shortZh);
   }
 
+  // Every computer picker draws through web/machines.js (order, online dot,
+  // OS/arch subtitle, offline/default marks). The local fallback only keeps
+  // standalone unit tests and older hosts without machines.js working.
+  const HUB_FALLBACK = [{ id: "", name: "hub", local: true, online: true, agents: [] }];
+
+  function machineList(machines) {
+    return Array.isArray(machines) && machines.length ? machines : HUB_FALLBACK;
+  }
+
+  function machineOptionsHTML(machines, cur, def) {
+    const list = machineList(machines);
+    const id = cur || "";
+    const M = window.collieMachines;
+    if (M && typeof M.choices === "function" && typeof M.options === "function") {
+      const choices = M.choices(list, { keep: id });
+      return M.options(choices, { cur: id, def });
+    }
+    return list.map((m) => {
+      const mid = m.id || "";
+      const name = m.local ? "hub" : (m.name || mid || "hub");
+      return `<option value="${esc(mid)}"${mid === id ? " selected" : ""}>${esc(name)}</option>`;
+    }).join("");
+  }
+
+  function machineKnown(machines, id) {
+    return (machines || []).some((m) => (m.id || "") === id);
+  }
+
+  // First load follows the backend default; later refreshes keep the user's
+  // choice when that machine is still offered. A vanished choice falls back.
+  function resolveMachineOnLoad(current, defaultId, machines, initialized) {
+    const fallback = typeof defaultId === "string" && machineKnown(machines, defaultId) ? defaultId : "";
+    if (!initialized) return fallback;
+    if (!current || machineKnown(machines, current)) return current || "";
+    return fallback;
+  }
+
   function makeDraftProvider(base) {
     if (base) {
       return {
@@ -127,6 +164,14 @@
       ? tx("sm.keySavedPh", null, "已保存 · 留空保持不变")
       : tx("sm.keyUnsetPh", null, "输入 API Key（保存后不回显）");
 
+    const machineOpts = machineOptionsHTML(state.machines, state.machine, state.defaultMachine);
+    const machineLabel = tx("sm.machineLabel", null, "拉取 / 测试机器");
+    const machineBlock = `<label class="mt-field">
+              <span>${esc(machineLabel)}</span>
+              <select data-sm-machine data-pick data-title="${esc(tx("sm.machinePickerTitle", null, "选择拉取与测试使用的电脑"))}" aria-label="${esc(machineLabel)}">${machineOpts}</select>
+              <small class="mt-step-hint">${esc(tx("sm.machineHint", null, "只决定「拉取模型」和「连通测试」从哪台电脑发起；消息规则真正调用小模型时，跟随来源扩展已选的运行机器。"))}</small>
+            </label>`;
+
     return `<section class="card mt-root" data-sm-root>
       <div class="card-h">
         ${cardTitle}
@@ -166,6 +211,7 @@
             <span>${esc(tx("sm.proxyLabel", null, "网络代理（可选）"))}</span>
             <input class="mono" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" data-sm-field="proxy_url" value="${esc(d.proxy_url || "")}" placeholder="${esc(tx("sm.proxyPh", null, "留空跟随系统代理，填 direct 直连，或 http://127.0.0.1:7890"))}">
           </label>
+          ${machineBlock}
           <div class="mt-step">
             <div class="mt-step-title">
               <span>${esc(tx("sm.modelsTitle", null, "模型"))}</span>
@@ -216,6 +262,10 @@
       modelSearch: "",
       fetchError: "",
       testResult: null,
+      machines: [],
+      defaultMachine: undefined,
+      machine: "",
+      machineInitialized: false,
     };
     let hostEl = null;
 
@@ -252,6 +302,10 @@
         const res = await deps.api("/api/ext/small-model/providers");
         state.providers = res.providers || [];
         state.refCounts = res.ref_counts || {};
+        state.machines = Array.isArray(res.machines) ? res.machines : [];
+        state.defaultMachine = typeof res.default_machine === "string" ? res.default_machine : "";
+        state.machine = resolveMachineOnLoad(state.machine, state.defaultMachine, state.machines, state.machineInitialized);
+        state.machineInitialized = true;
         state.loaded = true;
         if (state.draft && !state.draft.isNew) {
           const found = state.providers.find((p) => p.id === state.draft.id);
@@ -324,6 +378,12 @@
           }
         });
         el.addEventListener("change", (e) => {
+          const machineEl = e.target.closest?.("[data-sm-machine]");
+          if (machineEl) {
+            state.machine = machineEl.value || "";
+            draw();
+            return;
+          }
           const field = e.target.closest("[data-sm-field]");
           if (field && state.draft) {
             state.draft[field.dataset.smField] = field.value;
@@ -429,6 +489,7 @@
               const res = await deps.api("/api/ext/small-model/fetch-models", {
                 body: {
                   provider_id: state.draft.isNew ? "" : state.draft.id,
+                  machine: state.machine || "",
                   protocol: state.draft.protocol,
                   base_url: state.draft.base_url,
                   proxy_url: state.draft.proxy_url,
@@ -467,6 +528,7 @@
               const res = await deps.api("/api/ext/small-model/test", {
                 body: {
                   provider_id: state.draft.isNew ? "" : state.draft.id,
+                  machine: state.machine || "",
                   protocol: state.draft.protocol,
                   base_url: state.draft.base_url,
                   proxy_url: state.draft.proxy_url,
@@ -561,5 +623,5 @@
     return { bind, refresh, draw, syncDraft: syncDraftFromDOM, state };
   }
 
-  window.collieSmallModel = { PROTOCOLS, protoShort, makeDraftProvider, renderPanel, createController };
+  window.collieSmallModel = { PROTOCOLS, protoShort, makeDraftProvider, renderPanel, createController, machineOptionsHTML, resolveMachineOnLoad };
 })();

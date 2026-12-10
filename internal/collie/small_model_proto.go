@@ -126,65 +126,16 @@ func scrubSmallModelSecrets(text, apiKey, proxyURL string) string {
 	return text
 }
 
-func (sm *smallModelHost) httpClientForProxy(proxyURL string) (*http.Client, error) {
-	norm, err := normalizeSmallModelProxyURL(proxyURL)
-	if err != nil {
-		return nil, err
-	}
-	if norm == "" {
-		return sm.httpClient, nil
-	}
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	if sm.proxyClients == nil {
-		sm.proxyClients = map[string]*http.Client{}
-	}
-	if cli, ok := sm.proxyClients[norm]; ok {
-		return cli, nil
-	}
-	var tr *http.Transport
-	if sm.httpClient != nil {
-		if baseTr, ok := sm.httpClient.Transport.(*http.Transport); ok && baseTr != nil {
-			tr = baseTr.Clone()
-		}
-	}
-	if tr == nil {
-		if defTr, ok := http.DefaultTransport.(*http.Transport); ok && defTr != nil {
-			tr = defTr.Clone()
-		} else {
-			tr = &http.Transport{}
-		}
-	}
-	if norm == extProxyDirect {
-		tr.Proxy = nil
-	} else {
-		u, err := url.Parse(norm)
-		if err != nil {
-			return nil, err
-		}
-		tr.Proxy = http.ProxyURL(u)
-	}
-	cli := &http.Client{Transport: tr}
-	if sm.httpClient != nil {
-		cli.Timeout = sm.httpClient.Timeout
-		cli.CheckRedirect = sm.httpClient.CheckRedirect
-	}
-	if len(sm.proxyClients) >= 16 {
-		for _, old := range sm.proxyClients {
-			old.CloseIdleConnections()
-		}
-		clear(sm.proxyClients)
-	}
-	sm.proxyClients[norm] = cli
-	return cli, nil
+type smallModelCall struct {
+	proto, baseURL, proxyURL, machine    string
+	apiKey, model, sysPrompt, userPrompt string
+	maxTokens                            int
 }
 
-func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, proxyURL, apiKey, model, sysPrompt, userPrompt string, maxTokens int) (string, error) {
+func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall) (string, error) {
+	proto, baseURL, proxyURL, machine := call.proto, call.baseURL, call.proxyURL, call.machine
+	apiKey, model, sysPrompt, userPrompt, maxTokens := call.apiKey, call.model, call.sysPrompt, call.userPrompt, call.maxTokens
 	endpoint, err := smallModelEndpointURL(baseURL, proto)
-	if err != nil {
-		return "", err
-	}
-	client, err := sm.httpClientForProxy(proxyURL)
 	if err != nil {
 		return "", err
 	}
@@ -243,7 +194,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, proto, baseURL, prox
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := sm.doHTTP(req, proxyURL, machine)
 	if err != nil {
 		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
@@ -395,10 +346,7 @@ func (sm *smallModelHost) fetchModels(ctx context.Context, spec SmallModelTestSp
 	if err != nil {
 		return nil, err
 	}
-	client, err := sm.httpClientForProxy(proxyURL)
-	if err != nil {
-		return nil, err
-	}
+	machine := sm.specMachine(spec)
 	fctx, cancel := context.WithTimeout(ctx, smallModelFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fctx, http.MethodGet, modelsURL, nil)
@@ -415,7 +363,7 @@ func (sm *smallModelHost) fetchModels(ctx context.Context, spec SmallModelTestSp
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := sm.doHTTP(req, proxyURL, machine)
 	if err != nil {
 		return nil, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 	}
@@ -498,12 +446,15 @@ func (sm *smallModelHost) testConnection(ctx context.Context, spec SmallModelTes
 		res.Error = "请先填写或选择一个模型名再测试连通性"
 		return res
 	}
+	machine := sm.specMachine(spec)
 	tctx, cancel := context.WithTimeout(ctx, smallModelTestTimeout)
 	defer cancel()
 	start := time.Now()
-	reply, err := sm.callProtocol(tctx, proto, baseURL, proxyURL, apiKey, model,
-		"You are a connectivity check endpoint. Reply with exactly: OK",
-		"ping", 24)
+	reply, err := sm.callProtocol(tctx, smallModelCall{
+		proto: proto, baseURL: baseURL, proxyURL: proxyURL, machine: machine,
+		apiKey: apiKey, model: model, sysPrompt: "You are a connectivity check endpoint. Reply with exactly: OK",
+		userPrompt: "ping", maxTokens: 24,
+	})
 	res.LatencyMs = time.Since(start).Milliseconds()
 	if err != nil {
 		res.Error = scrubSmallModelSecrets(err.Error(), apiKey, proxyURL)

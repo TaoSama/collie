@@ -28,9 +28,11 @@ func (s *Server) smallModelList(w http.ResponseWriter, r *http.Request) {
 		providers = []SmallModelProvider{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":    s.ext.setting(featureSmallModel).Enabled,
-		"providers":  providers,
-		"ref_counts": s.smallModelRefCounts(),
+		"enabled":         s.ext.setting(featureSmallModel).Enabled,
+		"providers":       providers,
+		"ref_counts":      s.smallModelRefCounts(),
+		"machines":        s.extMachineViews(),
+		"default_machine": s.ext.smallModel.defaultMachine(),
 	})
 }
 
