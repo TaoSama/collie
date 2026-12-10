@@ -356,6 +356,12 @@
     <footer class="sheet-foot"><button class="btn" value="cancel" data-i18n="common.cancel">取消</button><button class="btn primary" value="save" data-i18n="common.save">保存</button></footer>
   </form>
 </dialog>
+<div class="hard-reload-overlay" id="hard-reload-overlay" role="status" aria-live="polite" hidden>
+  <div class="hard-reload-card">
+    <div class="hard-reload-row"><span class="spinner" aria-hidden="true"></span><span data-i18n="side.hardReloading">正在刷新到最新版本…</span></div>
+    <div class="hard-reload-sub" data-i18n="side.hardReloadNote">正在清理静态缓存并检查更新</div>
+  </div>
+</div>
 <div class="toasts" id="toasts"></div>
 
 <script src="i18n.js"></script>

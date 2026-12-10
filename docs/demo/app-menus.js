@@ -6,12 +6,39 @@ collieApp.register(function* (shared) {
   function setMenu(menu, open) {
     if (menu.hidden !== open) return;
     menu.hidden = !open;
+    const opener = (0, shared.$)(`[data-menu="${menu.id}"]`);
+    opener?.setAttribute("aria-expanded", String(open));
     if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
     else (0, shared.untrackOverlay)(menu);
   }
   document.addEventListener("click", (e) => {
     const opener = e.target.closest("[data-menu]");
     (0, shared.$$)(".menu").forEach((m) => setMenu(m, opener?.dataset.menu === m.id && m.hidden));
+  });
+  const footMenu = (0, shared.$)("#foot-menu");
+  const footMore = (0, shared.$)("#foot-more");
+  document.addEventListener("keydown", (e) => {
+    if (footMenu.hidden) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setMenu(footMenu, false);
+      footMore.focus({ preventScroll: true });
+      return;
+    }
+    const items = [...footMenu.querySelectorAll('[role="menuitem"]')];
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement);
+    let next;
+    if (e.key === "ArrowDown") next = (current + 1) % items.length;
+    else if (e.key === "ArrowUp") next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else return;
+    e.preventDefault();
+    items[next].focus({ preventScroll: true });
+  });
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("#menu-hard-reload")) void (0, shared.hardReload)();
   });
 
   const routerPicker = (0, shared.$)("#router-picker");
