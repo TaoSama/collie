@@ -264,9 +264,9 @@ body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; 
   .pt-row-act { opacity: 1; width: 44px; height: 44px; }
   /* 30px visual pill, with a transparent ::before hit area expanded to 44px. */
   .ptx-bar-note .pt-link.pt-close-link { height: 30px; min-height: 30px; min-width: 0; position: relative; }
-  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px; }
+  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px 0; }
   #run-view .fv-actions .pt-topic-state { height: 32px; min-height: 0; position: relative; }
-  #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px; }
+  #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px 0; }
 }
 /* Real 44x44px non-overlapping touch targets without negative vertical margins. */
 @media (pointer: coarse) {
@@ -278,7 +278,7 @@ body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; 
   .pt-row { min-height: 48px; padding: 8px 10px; }
   .pt-row-act { opacity: 1; width: 44px; height: 44px; }
   .ptx-bar-note .pt-link.pt-close-link { height: 30px; min-height: 30px; min-width: 0; position: relative; }
-  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px; }
+  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px 0; }
   #run-view .fv-actions .pt-topic-state { height: 32px; min-height: 0; position: relative; }
-  #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px; }
+  #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px 0; }
 }

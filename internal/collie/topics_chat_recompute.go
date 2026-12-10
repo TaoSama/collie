@@ -146,6 +146,10 @@ func (sp *Super) saveTopicChatAtLocked() error {
 		return err
 	}
 	defer tx.Rollback()
+	// Remember what this transaction writes, but only clear the in-memory dirty
+	// flags after Commit succeeds: a failed Exec/Commit rolls SQLite back, so
+	// clearing beforehand would silently strand the pending KV forever.
+	savedChat := false
 	if sp.topicChatDirty {
 		sp.pruneTopicChatAtLocked()
 		b, err := json.Marshal(sp.topicChatAt)
@@ -168,8 +172,10 @@ func (sp *Super) saveTopicChatAtLocked() error {
 				return err
 			}
 		}
-		sp.topicChatDirty = false
+		savedChat = true
 	}
+	savedManual := false
+	var prunedManual map[string]manualCloseRecord
 	if sp.topicManualDirty {
 		manualJSON, hasManual, err := sp.manualCloseKVLocked()
 		if err != nil {
@@ -180,10 +186,20 @@ func (sp *Super) saveTopicChatAtLocked() error {
 				return err
 			}
 		}
-		sp.topicManualClosed = pruneManualCloseMap(sp.topicManualClosed, keepTopicChatAt)
+		savedManual = true
+		prunedManual = pruneManualCloseMap(sp.topicManualClosed, keepTopicChatAt)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if savedChat {
+		sp.topicChatDirty = false
+	}
+	if savedManual {
+		sp.topicManualClosed = prunedManual
 		sp.topicManualDirty = false
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (sp *Super) invalidateTopicChatAtLocked(topic string) {

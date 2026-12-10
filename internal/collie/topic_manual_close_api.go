@@ -20,12 +20,14 @@ func (s *Server) superTopicClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp := s.sup
+	// Deferred unlock keeps sp.mu released even if the locked section panics:
+	// the net/http recovery would otherwise leave the hub mutex held forever.
 	sp.mu.Lock()
+	defer sp.mu.Unlock()
 	changed, err := sp.closeTopicLocked(name)
 	if err == nil && changed {
 		sp.notifySubscribersLocked()
 	}
-	sp.mu.Unlock()
 	if err != nil {
 		writeManualCloseError(w, err)
 		return
@@ -40,11 +42,11 @@ func (s *Server) superTopicReopen(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
+	defer sp.mu.Unlock()
 	changed, err := sp.reopenTopicLocked(name)
 	if err == nil && changed {
 		sp.notifySubscribersLocked()
 	}
-	sp.mu.Unlock()
 	if err != nil {
 		writeManualCloseError(w, err)
 		return
@@ -59,11 +61,11 @@ func (s *Server) superTopicUndoClose(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
+	defer sp.mu.Unlock()
 	changed, err := sp.undoCloseTopicLocked(name)
 	if err == nil && changed {
 		sp.notifySubscribersLocked()
 	}
-	sp.mu.Unlock()
 	if err != nil {
 		writeManualCloseError(w, err)
 		return

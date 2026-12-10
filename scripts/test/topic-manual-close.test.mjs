@@ -252,3 +252,71 @@ test("the topic reader header gets a state action that flips with the topic stat
   natural.pulseReader();
   assert.equal(natural.fvActions.children.length, 0, "natural-done topic gets no reader state button");
 });
+
+// The placeholder helper is the single decision used by openReader,
+// renderTopicReader and syncTopicReaderPlaceholder, so unlinking an opt draft
+// can never fall back to the ordinary reply placeholder on a closed topic.
+function readerHelperHarness() {
+  const mods = [];
+  const ctx = { console, setTimeout: () => 0, clearTimeout() {} };
+  ctx.window = ctx;
+  ctx.collieTopics = {};
+  ctx.collieIcons = { svg: () => "" };
+  ctx.collieRichText = { replaceThread() {} };
+  ctx.collieApp = { register: (gen) => mods.push(gen) };
+  ctx.document = { addEventListener() {}, querySelector: () => null };
+  vm.createContext(ctx);
+  vm.runInContext(readWeb("app-topic-reader.js"), ctx);
+  const shared = {
+    esc: (s) => s,
+    $: () => null,
+    lendRunPane: () => ({ yieldRun() {} }),
+  };
+  const gen = mods[0](shared);
+  Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value || {}));
+  gen.next();
+  return shared;
+}
+
+test("topic reader placeholder warns about reopening only on manually closed topics", () => {
+  const shared = readerHelperHarness();
+  const r = {
+    topics: new Map([
+      ["手动", { name: "手动", state: "done", manual_closed: true }],
+      ["自然", { name: "自然", state: "done" }],
+      ["活跃", { name: "活跃", state: "doing" }],
+    ]),
+    tx: (key, fallback, vars) => fallback.replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? ""),
+  };
+  assert.equal(shared.topicReaderPlaceholder(r, "手动"), "发送消息将重新打开此话题…");
+  assert.match(shared.topicReaderPlaceholder(r, "自然"), /回复「自然」/);
+  assert.match(shared.topicReaderPlaceholder(r, "活跃"), /回复「活跃」/);
+  assert.match(shared.topicReaderPlaceholder(r, "未知话题"), /回复「未知话题」/);
+
+  // Structural lock: the closed-topic decision exists once, and openReader,
+  // renderTopicReader and syncTopicReaderPlaceholder all delegate to the helper
+  // (sync used to inline the ordinary reply placeholder and miss manual closes).
+  const readerSrc = readWeb("app-topic-reader.js");
+  assert.equal((readerSrc.match(/topic\.closedReplyPlaceholder/g) || []).length, 1);
+  const syncBody = readerSrc.match(/function syncTopicReaderPlaceholder\(\)\s*\{[\s\S]*?\n  \}/)[0];
+  assert.match(syncBody, /topicReaderPlaceholder\(r, reading\.name\)/);
+  assert.equal((readerSrc.match(/= topicReaderPlaceholder\(r,/g) || []).length, 3);
+});
+
+// Transparent touch hit areas extend vertically only, so they never reach into
+// the horizontal gap or overshoot neighbouring controls.
+test("mobile close-link touch areas use vertical-only inset", () => {
+  const css = readWeb("app-topics.css");
+  const closeHitAreas = css.match(/\.ptx-bar-note \.pt-link\.pt-close-link::before\s*\{[^}]*\}/g) || [];
+  assert.equal(closeHitAreas.length, 2, "one rule per responsive block");
+  for (const rule of closeHitAreas) {
+    assert.match(rule, /inset:\s*-7px 0/);
+    assert.doesNotMatch(rule, /inset:\s*-7px;/);
+  }
+  const readerHitAreas = css.match(/#run-view \.fv-actions \.pt-topic-state::before\s*\{[^}]*\}/g) || [];
+  assert.equal(readerHitAreas.length, 2, "one rule per responsive block");
+  for (const rule of readerHitAreas) {
+    assert.match(rule, /inset:\s*-6px 0/);
+    assert.doesNotMatch(rule, /inset:\s*-6px;/);
+  }
+});
