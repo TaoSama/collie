@@ -54,7 +54,10 @@
       const seg = (name, val, optsList) => `<div class="seg">${optsList.map(([v, l]) => `<button type="button" data-conv-set="${name}" data-v="${v}" class="${String(val) === String(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
       const href = c.worker ? workerHref(c.worker) : "";
       const worker = c.worker ? (href ? `<a href="${esc(href)}">${esc(c.worker)} →</a>` : esc(c.worker)) : "";
-      const handling = c.on ? (c.bot_agent || c.handler === "agent" ? (c.worker || tx("inbox.dedicatedAgent", null, "专属 agent")) : tx("inbox.collieHandling", null, "Collie 处理")) : "";
+      // The header shows the product label only; the internal worker technical
+      // name stays in the settings panel below where it can be followed.
+      const dedicatedLabel = tx("bot.agentTitle", null, "专属 Agent");
+      const handling = c.on ? (c.bot_agent || c.handler === "agent" ? dedicatedLabel : tx("inbox.collieHandling", null, "Collie 处理")) : "";
       const subParts = [chName, workbench && c.kind === "group" && !topicRoot && !topicFeed ? tx("inbox.kindGroupFull", null, "群聊") : kindName, workbench ? "" : handling].filter(Boolean);
 
       const RUN_GAP = 5 * 60e3;
@@ -150,9 +153,13 @@
         const pub = `<button type="button" class="btn primary small" data-lark-publish>${ico("plus")}${esc(tx("inbox.postTopic", null, "发布话题"))}</button>`;
         dockBody = workbench ? assistBar(pub) : `<div class="lark-publish-row"><button type="button" class="btn primary" data-lark-publish>${ico("plus")}${esc(tx("inbox.postTopic", null, "发布话题"))}</button></div>`;
       } else if (mode === "reply") {
+        // The hint names the sending bot, never the group conversation. A DM's
+        // conv name is the bot itself, so keep the old fallback there; a group
+        // without bot_name falls back to the channel label instead of the group name.
+        const larkBotName = c.bot_name || (c.kind === "dm" ? (c.name || chName) : chName);
         const replyHint = personalSend ? tx("inbox.hintPersonal", null, "以你的飞书账号发文字给机器人。图片和文件可用机器人身份发送。")
           : botSend ? (c.ext === "lark-bot"
-            ? (sendMedia === "all" ? tx("inbox.hintLarkBotAll", { name: c.name || chName }, `以机器人「${c.name || chName}」身份发送到飞书，支持文字、图片和文件`) : tx("inbox.hintLarkBotText", { name: c.name || chName }, `以机器人「${c.name || chName}」身份发送到飞书，支持文字`))
+            ? (sendMedia === "all" ? tx("inbox.hintLarkBotAll", { name: larkBotName }, `以机器人「${larkBotName}」身份发送到飞书，支持文字、图片和文件`) : tx("inbox.hintLarkBotText", { name: larkBotName }, `以机器人「${larkBotName}」身份发送到飞书，支持文字`))
             : tx("inbox.hintWechatBot", { ch: chName, name: c.name || chName }, `${chName}仅支持以机器人「${c.name || chName}」身份发到你的${chName}（不能以你本人身份发送，支持文字/图片/文件）`))
           : (sendMedia === "images" ? tx("inbox.hintSelfImg", { ch: chName }, `以你本人身份直接发送到${chName}，支持文字和图片，不带 AI 尾标`) : tx("inbox.hintSelfText", { ch: chName }, `以你本人身份直接发送到${chName}，不带 AI 尾标`));
         const topicCancel = topicFeed && larkPublish ? `<button type="button" class="btn small ghost" data-lark-cancel-reply>${esc(tx("common.cancel", null, "取消"))}</button>` : "";

@@ -393,3 +393,57 @@ test("conversation banner distinguishes connecting from history failure", () => 
   const ok = ext.convHTML({ conv, msgs: [], history_unavailable: false }, "/ai");
   assert.doesNotMatch(ok, /正在连接飞书|暂时无法从飞书读取最近消息/);
 });
+
+test("lark-bot group header shows the dedicated Agent label without the worker technical name", () => {
+  const conv = {
+    id: "lark-bot:demo-team/oc_1", ext: "lark-bot", chat: "demo-team/oc_1", label: "飞书机器人",
+    name: "开发协作", kind: "group", on: true, bot_agent: true,
+    worker: "lark-bot-demo", bot_name: "Duomu 助手", send_as: "bot", send_media: "all",
+  };
+  const detail = { conv, msgs: [], outbox: {} };
+  const html = ext.convHTML(detail, "/ai", { composerMode: "reply" });
+  const sub = html.match(/<div class="conv-title-sub">([\s\S]*?)<\/div>/)[1];
+  assert.match(sub, /飞书机器人 · 群 · 专属 Agent/);
+  assert.doesNotMatch(sub, /lark-bot-demo/);
+
+  // The settings panel still exposes the worker entry.
+  const settings = ext.convHTML(detail, "/ai", { composerMode: "reply", settingsOpen: true });
+  assert.match(settings, /class="form conv-settings"/);
+  assert.match(settings, /lark-bot-demo/);
+});
+
+test("the worker name stays a followable link inside conversation settings", () => {
+  const convApi = ctx.window.collieExtConv.create({
+    esc, hhmm: String, fullTime: String, md: (s) => String(s ?? ""),
+    workerHref: (w) => `#/workers/${w}`,
+    ico: () => "", logo: () => "", extLabel: (e, l) => l || e, kindLabel: () => "群",
+    outLine: () => "", dayLabel: () => "今天", avatar: () => "", workbenchAvatar: () => "", SQUARE: new Set(),
+  });
+  const conv = {
+    id: "lark-bot:app1/g1", ext: "lark-bot", chat: "app1/g1", label: "飞书机器人",
+    name: "开发协作", kind: "group", on: true, handler: "agent",
+    worker: "lark-bot-demo", send_as: "bot",
+  };
+  const html = convApi.convHTML({ conv, msgs: [], outbox: {} }, "/ai", { settingsOpen: true });
+  assert.match(html, /<a href="#\/workers\/lark-bot-demo">lark-bot-demo →<\/a>/);
+  const sub = html.match(/<div class="conv-title-sub">([\s\S]*?)<\/div>/)[1];
+  assert.doesNotMatch(sub, /lark-bot-demo/);
+});
+
+test("lark-bot send hint names the bot, never the group name", () => {
+  const base = { id: "lark-bot:app1/g1", ext: "lark-bot", chat: "app1/g1", label: "飞书机器人", send_as: "bot" };
+  const render = (conv) => ext.convHTML({ conv, msgs: [], outbox: {} }, "/ai", { composerMode: "reply" });
+
+  const named = render({ ...base, kind: "group", name: "开发协作", bot_name: "Duomu 助手", send_media: "all" });
+  assert.match(named, /以机器人「Duomu 助手」身份发送到飞书，支持文字、图片和文件/);
+  assert.doesNotMatch(named, /以机器人「开发协作」/);
+
+  // A group without bot_name falls back to the channel label, not the group name.
+  const groupFallback = render({ ...base, kind: "group", name: "开发协作", send_media: "text" });
+  assert.match(groupFallback, /以机器人「飞书机器人」身份发送到飞书，支持文字/);
+  assert.doesNotMatch(groupFallback, /以机器人「开发协作」/);
+
+  // A DM without bot_name keeps the old conv-name fallback (the DM name is the bot).
+  const dmFallback = render({ ...base, kind: "dm", name: "飞书私聊", send_media: "all" });
+  assert.match(dmFallback, /以机器人「飞书私聊」身份发送到飞书，支持文字、图片和文件/);
+});

@@ -1055,6 +1055,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const face = (bg, ch) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="${bg}"/><text x="20" y="26" font-size="17" text-anchor="middle" fill="#fff" font-family="sans-serif">${ch}</text></svg>`);
   const demoBotDM = inboxConvs[0];
   demoBotDM.avatar = face("#3158b5", "私");
+  // The lark-bot group that owns a dedicated agent: real group profile, the
+  // bound bot's name, and the internal worker name kept for the settings link.
+  const demoBotGroup = inboxConvs.find((c) => c.id === "lark-bot:demo-team/oc_1");
+  if (demoBotGroup) {
+    Object.assign(demoBotGroup, {
+      avatar: face("#3158b5", "开"),
+      bot_name: "Duomu 助手",
+      worker: "lark-bot-demo",
+      bot_agent: true,
+      on: true,
+      send_media: "all",
+      preview: "陈敏: 这版信息展示清楚多了",
+    });
+  }
   const canDemoPersonalSend = () => botExt.setting.enabled && botPersonal.get("default")?.enabled
     && extData.extensions.find((v) => v.manifest.id === "larkx").setting.enabled;
   const demoConv = (c) => c && ({
@@ -1069,6 +1083,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "m2", conv: "larkx:oc_1", at: ago(4), sender_name: "张三", mine: true, text: "/ai 帮我总结今天的讨论" },
     { id: "out:o1", conv: "larkx:oc_1", at: ago(3), mine: true, ref: "o1", text: "今天定了三件事：\n\n1. 周五评审\n2. 接口先冻结\n3. 张三负责发布说明\n\n🤖 AI 代答，仅供参考 · Claude Code · Opus 5.5 · 58秒" },
   ] };
+  if (demoBotGroup) {
+    inboxMsgs[demoBotGroup.id] = [
+      { id: "bot-group-1", conv: demoBotGroup.id, at: ago(12), sender: "ou_demo_chen", sender_name: "陈敏", avatar: face("#0f766e", "陈"), text: "群名和群头像终于对得上了。" },
+      { id: "bot-group-2", conv: demoBotGroup.id, at: ago(8), sender: "ou_demo_lin", sender_name: "林悦", avatar: face("#be123c", "林"), text: "发言人头像也出来了，不用再看「?」。" },
+      { id: "bot-group-3", conv: demoBotGroup.id, at: ago(2), sender: "ou_demo_chen", sender_name: "陈敏", avatar: face("#0f766e", "陈"), text: "这版信息展示清楚多了" },
+      { id: "bot-group-4", conv: demoBotGroup.id, at: ago(1), mine: true, bot: true, text: "谢谢认可 😁\n\n有任何 Duomu 使用问题、Bug 现象或功能想法，随时在群里发出来。" },
+    ];
+  }
   inboxMsgs["larkx:oc_5"] = [
     { id: "r1", conv: "larkx:oc_5", at: ago(60 * 25), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "昨天 v1.3.9 回归通过，今天准备切 v1.4.0-rc2 灰度。" },
     { id: "r2", conv: "larkx:oc_5", at: ago(60 * 24.8), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "收到，shop-api 订单分页的索引已经提前建好了。" },

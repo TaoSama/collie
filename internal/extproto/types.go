@@ -331,9 +331,29 @@ type MessageOption struct {
 	Disabled bool   `json:"disabled,omitempty"`
 }
 
+// InboxRecentKnown identifies one locally saved message whose sender display
+// identity the Hub could not fully save. The extension answers with the same
+// id and sender plus non-empty sender_name/sender_avatar; it must not return
+// history bodies or messages the Hub did not know.
+type InboxRecentKnown struct {
+	ID     string `json:"id"`
+	Sender string `json:"sender,omitempty"` // the source open id already saved locally
+}
+
+// InboxRecentChat carries optional session-level profile metadata learned from
+// the chat app (the real group name and picture).
+type InboxRecentChat struct {
+	Name   string `json:"name,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
+}
+
 type InboxRecentRequest struct {
 	ChatID string `json:"chat_id"`
 	Before string `json:"before,omitempty"` // opaque cursor from history.next
+	// Known lists saved messages missing a name or avatar. Newer extensions
+	// fill their identities without reading group history; older extensions
+	// ignore the field.
+	Known []InboxRecentKnown `json:"known,omitempty"`
 }
 
 type InboxHistory struct {
@@ -357,10 +377,11 @@ type InboxReadBoundary struct {
 }
 
 type InboxRecentResult struct {
-	Messages     []Message     `json:"messages"`
-	History      *InboxHistory `json:"history,omitempty"`
-	Lark         *LarkInbox    `json:"lark,omitempty"`
-	ProcessingMS float64       `json:"processing_ms,omitempty"`
+	Messages     []Message        `json:"messages"`
+	Chat         *InboxRecentChat `json:"chat,omitempty"`
+	History      *InboxHistory    `json:"history,omitempty"`
+	Lark         *LarkInbox       `json:"lark,omitempty"`
+	ProcessingMS float64          `json:"processing_ms,omitempty"`
 }
 
 type InboxMediaRequest struct {
