@@ -360,3 +360,53 @@ test("a hidden touched window shows no bar and reloads once it returns to front"
   core.fireVisibility();
   assert.deepEqual(core.reloads, ["reload"]);
 });
+
+// A reload waiting for the SW takeover can still be overtaken by the window
+// going hidden. Neither completion channel may refresh a background window:
+// the in-flight lock is released and the same visibility replay reloads once.
+function waitingWorkerCore(timers = false) {
+  const core = loadCore({
+    controller: {}, timers,
+    registration: { active: {}, waiting: {}, update: async () => {} },
+  });
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2"); // visible: arms the controllerchange/timeout wait
+  assert.deepEqual(core.reloads, [], "the visible window waits for takeover");
+  return core;
+}
+
+test("a takeover landing while the window is hidden defers the reload until visible", () => {
+  const core = waitingWorkerCore();
+  core.setHidden(true);
+  core.fireVisibility();
+  // app.js marks the takeover before its controllerchange offerReload runs.
+  core.api.markSWControllerChange();
+  core.fireControllerChange(); // the takeover arrives in the background
+  assert.deepEqual(core.reloads, [], "hidden windows never reload on takeover");
+  assert.equal(core.api.reloading, false, "the in-flight lock is released for the replay");
+
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, ["reload"], "the deferred reload replays once on return");
+});
+
+test("the takeover timeout firing while hidden also defers the reload until visible", () => {
+  const core = waitingWorkerCore(true);
+  core.setHidden(true);
+  core.fireVisibility();
+  core.fireTimer(); // the 2.5s fallback fires in the background
+  assert.deepEqual(core.reloads, [], "hidden windows never reload on timeout either");
+  assert.equal(core.api.reloading, false);
+
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, [], "the visible replay re-arms the wait rather than reloading in place");
+  core.fireTimer(); // the fresh wait now completes in the foreground
+  assert.deepEqual(core.reloads, ["reload"]);
+});
+
+test("a takeover completing while still visible reloads immediately as before", () => {
+  const core = waitingWorkerCore();
+  core.fireControllerChange();
+  assert.deepEqual(core.reloads, ["reload"]);
+});

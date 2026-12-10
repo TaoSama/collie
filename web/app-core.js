@@ -320,6 +320,14 @@ collieApp.register(function* (shared) {
       settled = true;
       clearTimeout(timer);
       sw.removeEventListener?.("controllerchange", finish);
+      // The window can be hidden while waiting for the takeover or the timeout.
+      // Hand the reload to the visibility replay instead of refreshing a
+      // background window: release the lock and arm the same deferred offer.
+      if (document.hidden) {
+        reloading = false;
+        reloadDeferredWhileHidden = true;
+        return;
+      }
       location.reload();
     };
     timer = setTimeout(finish, RELOAD_CONTROLLER_TIMEOUT_MS);
