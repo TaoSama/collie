@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
     get topicReaderName() { return reading?.kind === "topic" ? reading.name : ""; },
     get syncComposerTopic() { return syncComposerTopic; },
     get syncTopicReaderPlaceholder() { return syncTopicReaderPlaceholder; },
+    get topicReaderPlaceholder() { return topicReaderPlaceholder; },
     get renderTopicReader() { return renderTopicReader; },
     get openTopic() { return openTopic; },
     get openGoalFile() { return openGoalFile; },
@@ -102,10 +103,19 @@ collieApp.register(function* (shared) {
         : r.tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
     }
   }
+  // Single source of truth for the topic reader input placeholder: a manually
+  // closed topic warns that sending reopens it; every other state gets the
+  // ordinary reply placeholder.
+  function topicReaderPlaceholder(r, name) {
+    const liveTopic = r?.topics?.get?.(name);
+    return liveTopic?.state === "done" && liveTopic?.manual_closed
+      ? r.tx("topic.closedReplyPlaceholder", "发送消息将重新打开此话题…")
+      : r.tx("topic.replyPlaceholder", "回复「{name}」…", { name });
+  }
   function syncTopicReaderPlaceholder() {
     if (reading?.kind !== "topic") return false;
     const runInput = $("#run-input"), r = rt();
-    if (runInput && r) runInput.placeholder = r.tx("topic.replyPlaceholder", "回复「{name}」…", { name: reading.name });
+    if (runInput && r) runInput.placeholder = topicReaderPlaceholder(r, reading.name);
     return true;
   }
 
@@ -148,9 +158,11 @@ collieApp.register(function* (shared) {
     }
     const runInput = $("#run-input");
     if (runInput) {
-      runInput.placeholder = isTopic
-        ? r.tx("topic.replyPlaceholder", "回复「{name}」…", { name: req.name })
-        : r.tx("collie.replyPlaceholder", "回复…");
+      if (!isTopic) {
+        runInput.placeholder = r.tx("collie.replyPlaceholder", "回复…");
+      } else {
+        runInput.placeholder = topicReaderPlaceholder(r, req.name);
+      }
     }
     (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
     pane.hidden = false; pane.classList.toggle("is-topic", isTopic);
@@ -225,6 +237,13 @@ collieApp.register(function* (shared) {
     readerEntries = merged;
     const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: merged.length };
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    const runComposer = $("#run-composer");
+    const runInput = $("#run-input");
+    // Don't fight the option-compose flow: while a decision draft is linked,
+    // app-opt-compose owns the "回复这条…" placeholder.
+    if (runInput && !runComposer?._isOptLinked?.()) {
+      runInput.placeholder = topicReaderPlaceholder(r, name);
+    }
     const drawn = shared.drawn || {};
     const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + T.topicEntriesHTML(merged, {
       esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,

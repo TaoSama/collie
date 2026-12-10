@@ -303,6 +303,18 @@ func (sp *Super) triggerTopicLocked(t *Trigger) string {
 		if w := sp.st.Workers[id]; w != nil && w.Topic != "" {
 			return w.Topic
 		}
+		// A timer trigger carries the timer ID in Ref/From; without an explicit
+		// --topic on the later reply, the timer's own topic must still resolve so
+		// its scheduled firing can reopen a manually closed topic.
+		if t.Source == "timer" {
+			for _, tm := range sp.st.Timers {
+				if tm.ID == id {
+					if topic := cleanTopic(tm.Topic); topic != "" {
+						return topic
+					}
+				}
+			}
+		}
 	}
 	return ""
 }

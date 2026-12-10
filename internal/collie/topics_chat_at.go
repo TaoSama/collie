@@ -87,7 +87,7 @@ func (sp *Super) prepareEntryTopicDoneLocked(e *Entry) func() {
 }
 
 func (sp *Super) topicMetaKVLocked() (map[string]string, error) {
-	if !sp.topicChatDirty && !sp.topicDoneDirty {
+	if !sp.topicChatDirty && !sp.topicDoneDirty && !sp.topicManualDirty {
 		return nil, nil
 	}
 	extra := map[string]string{}
@@ -112,6 +112,11 @@ func (sp *Super) topicMetaKVLocked() (map[string]string, error) {
 		}
 		extra[topicDoneAtKVKey] = string(b)
 	}
+	if manualJSON, hasManual, err := sp.manualCloseKVLocked(); err != nil {
+		return nil, err
+	} else if hasManual {
+		extra[topicManualCloseKVKey] = manualJSON
+	}
 	return extra, nil
 }
 
@@ -123,6 +128,7 @@ func (sp *Super) markTopicMetaSavedLocked(written map[string]string) {
 		sp.topicDoneAt = pruneTopicTimeMap(sp.topicDoneAt, keepTopicChatAt)
 		sp.topicDoneDirty = false
 	}
+	sp.markManualCloseSavedLocked(written)
 }
 
 func pruneTopicTimeMap(src map[string]time.Time, limit int) map[string]time.Time {
