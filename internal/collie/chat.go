@@ -858,6 +858,10 @@ var (
 	approvalToolSummaryRe = regexp.MustCompile(`(?i)^\s*(?:[●⏺•]\s+)?(?:Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Checked|Fetched)\s+\d+\s+(?:files?|commands?|matches?|patterns?|lines?|tools?|tasks?|searches?)\b`)
 	approvalToolExpandRe  = regexp.MustCompile(`(?i)\(ctrl\+o\s+to\s+expand\)\s*$`)
 	approvalToolResultRe  = regexp.MustCompile(`^\s*⎿`)
+	// approvalRunningBarRe matches Antigravity's live run footer. It combines
+	// "esc to cancel" with the running subagent count; a real dialog hint never
+	// reports subagents, so the bar must not populate Approval.Hint.
+	approvalRunningBarRe = regexp.MustCompile(`(?i)subagent\(s\)|\d+\s+subagents?\b`)
 )
 
 type approvalRule struct {
@@ -951,7 +955,7 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
 			break
 		}
 	}
-	if !foundBoundary {
+	if !foundBoundary && ruleTitle == "" {
 		for i := limit - 1; i >= from; i-- {
 			if !isApprovalToolOutputLine(lines[i]) {
 				continue
@@ -1047,13 +1051,16 @@ func parseApproval(screen string) Approval {
 	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width}
 
 	// Find the menu block: the last run of numbered or cursor-style options.
+	// Tool/subagent status rows (e.g. Antigravity's "● Agent(...)" lines) can
+	// carry the same ● cursor glyph and must never anchor a menu.
 	end := -1
 	for i := len(lines) - 1; i >= 0; i-- {
-		if numberedRe.MatchString(lines[i]) || cursorRe.MatchString(lines[i]) {
+		if (numberedRe.MatchString(lines[i]) || cursorRe.MatchString(lines[i])) &&
+			!isApprovalToolOutputLine(lines[i]) {
 			end = i
 			break
 		}
-		if hintRe.MatchString(lines[i]) && a.Hint == "" {
+		if hintRe.MatchString(lines[i]) && a.Hint == "" && !approvalRunningBarRe.MatchString(lines[i]) {
 			a.Hint = strings.TrimSpace(lines[i])
 		}
 	}
@@ -1110,8 +1117,10 @@ func parseApproval(screen string) Approval {
 				continue
 			}
 		}
-		// cursor menus: siblings are indented plain lines next to the ❯ line
-		if !numbered && strings.TrimSpace(prev) != "" && (cursorRe.MatchString(prev) || strings.HasPrefix(prev, "  ")) &&
+		// cursor menus: siblings are indented plain lines next to the ❯ line.
+		// Tool/subagent rows are status output, not sibling options.
+		if !numbered && strings.TrimSpace(prev) != "" && !isApprovalToolOutputLine(prev) &&
+			(cursorRe.MatchString(prev) || strings.HasPrefix(prev, "  ")) &&
 			len(strings.TrimSpace(prev)) <= 90 && !strings.HasSuffix(strings.TrimSpace(prev), "?") && !strings.HasSuffix(strings.TrimSpace(prev), "？") {
 			start--
 			continue
@@ -1121,9 +1130,11 @@ func parseApproval(screen string) Approval {
 	for numbered && start < end && !numberedRe.MatchString(lines[start]) {
 		start++
 	}
-	// Cursor menus may continue below the ❯ line.
+	// Cursor menus may continue below the ❯ line. Tool/subagent status rows
+	// terminate the menu instead of becoming extra choices.
 	for !numbered && end+1 < len(lines) && strings.HasPrefix(lines[end+1], "  ") && strings.TrimSpace(lines[end+1]) != "" &&
-		!hintRe.MatchString(lines[end+1]) && !idleRe.MatchString(lines[end+1]) {
+		!hintRe.MatchString(lines[end+1]) && !idleRe.MatchString(lines[end+1]) &&
+		!isApprovalToolOutputLine(lines[end+1]) {
 		end++
 	}
 	multiSelect := false

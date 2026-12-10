@@ -3,7 +3,6 @@ package collie
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log"
 	"slices"
 	"sync"
@@ -144,11 +143,18 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 		session:  cur.Session,
 		cwd:      cur.Cwd,
 	}
-	if target.machine == "" {
-		target.home = sp.s.home
-	}
 	wCreatedAt := cur.CreatedAt
 	sp.mu.Unlock()
+
+	// Resolve the machine's cached home aliases outside sp.mu: machine lookup
+	// takes the herdr lock. The local Machine resolves RealHome at construction.
+	if m, err := sp.s.herdr.machine(target.machine); err == nil && m != nil {
+		target.home = m.Home
+		target.realHome = m.RealHome
+	}
+	if target.machine == "" && target.home == "" {
+		target.home = sp.s.home
+	}
 
 	// Confirm every required list answered on this candidate's machine; an
 	// aggregate list call can succeed solely because another machine replied.
@@ -168,7 +174,7 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 
 	match := matchStartingWorker(snap, target, claimedPane, claimedWS)
 	if match.conflictReason != "" {
-		if sp.failStartingOrphan(w, wCreatedAt, match.conflictReason, now, true) {
+		if sp.failStartingOrphan(w, wCreatedAt, restartConflictError(match.conflictReason), now, true) {
 			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(""))
 		}
 		return true
@@ -184,7 +190,7 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 			_ = sp.s.herdr.closeWorkspace(closeCtx, match.emptyWS)
 			closeCancel()
 		}
-		if sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false) {
+		if sp.failStartingOrphan(w, wCreatedAt, restartLostError("worker pane was lost across hub restart during startup"), now, false) {
 			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(""))
 		}
 		return true
@@ -199,13 +205,13 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 		return false
 	}
 	if conflict != "" {
-		if sp.failStartingOrphan(w, wCreatedAt, conflict, now, true) {
+		if sp.failStartingOrphan(w, wCreatedAt, restartConflictError(conflict), now, true) {
 			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(match.paneID))
 		}
 		return true
 	}
 	if lost {
-		if sp.failStartingOrphan(w, wCreatedAt, "worker pane was lost across hub restart during startup", now, false) {
+		if sp.failStartingOrphan(w, wCreatedAt, restartLostError("worker pane was lost across hub restart during startup"), now, false) {
 			sp.s.herdr.forgetRememberedNameOnMachine(target.machine, target.name, rawNamed(match.paneID))
 		}
 		return true
@@ -381,7 +387,7 @@ func (sp *Super) clearLaunchingReceiptLocked(name string) {
 	}
 }
 
-func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason string, now time.Time, clearBinding bool) bool {
+func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, cause error, now time.Time, clearBinding bool) bool {
 	sp.mu.Lock()
 	cur, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt)
 	if !ok || cur.Ended || cur.Stopped || cur.Status != "starting" {
@@ -395,7 +401,7 @@ func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, reason strin
 	}
 	delete(sp.noAgent, name)
 	sp.failWorkerDocTurnLocked(cur, "专属助手启动失败，请在 Collie 查看会话")
-	failure := classifyLaunch(errors.New(reason), paneID, "")
+	failure := classifyLaunch(cause, paneID, "")
 	msg := sp.recordLaunchFailureLocked(cur, failure, true)
 	var receipts []*Trigger
 	for _, t := range sp.st.Triggers {

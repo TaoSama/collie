@@ -2,9 +2,34 @@ package collie
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// routerRetryClock keeps the test's time advances synchronized with the
+// asynchronous resource guard started by tick.
+type routerRetryClock struct {
+	mu  sync.RWMutex
+	now time.Time
+}
+
+func newRouterRetryClock() *routerRetryClock {
+	return &routerRetryClock{now: time.Now().UTC().Add(time.Minute)}
+}
+
+func (c *routerRetryClock) Now() time.Time {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.now
+}
+
+func (c *routerRetryClock) Add(d time.Duration) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	return c.now
+}
 
 func TestRouterScreenErrorWarningsAndExplicitStops(t *testing.T) {
 	// Non-fatal warnings (including warnings quoting an earlier recovered API
@@ -158,8 +183,9 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 	t.Run("quick transient retries silently at 2s and 5s then surfaces once", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		cur := time.Now().UTC().Add(time.Minute)
-		sp.nowFn = func() time.Time { return cur }
+		clock := newRouterRetryClock()
+		cur := clock.Now()
+		sp.nowFn = clock.Now
 
 		pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
 		p := f.panes[pane]
@@ -171,7 +197,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		entriesBefore := len(sp.st.Entries)
 
 		p.sim, p.status, p.screen = false, "idle", "■ Agent executor error: CORTEX_STEP_STATUS_CANCELLED\n❯"
-		cur = cur.Add(5 * time.Second)
+		cur = clock.Add(5 * time.Second)
 		sp.routerSettled(t.Context(), pane)
 
 		if sp.routerTurn == nil || !sp.routerTurn.RetryAt.Equal(cur.Add(2*time.Second)) || sp.routerTurn.Alerted {
@@ -181,10 +207,10 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			t.Fatalf("silent retry spammed chat: %+v", sp.st.Entries[entriesBefore:])
 		}
 
-		cur = cur.Add(2 * time.Second)
+		cur = clock.Add(2 * time.Second)
 		p.onPrompt = func(s string) { p.said = append(p.said, s); p.seq++ }
 		sp.routerSettled(t.Context(), pane)
-		cur = cur.Add(5 * time.Second)
+		cur = clock.Add(5 * time.Second)
 		sp.routerSettled(t.Context(), pane)
 		if sp.routerTurn.Retries != 1 || !sp.routerTurn.RetryAt.Equal(cur.Add(5*time.Second)) || sp.routerTurn.Alerted {
 			t.Fatalf("expected 5s silent retry: %+v", sp.routerTurn)
@@ -193,9 +219,9 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			t.Fatalf("second silent retry spammed chat: %+v", sp.st.Entries[entriesBefore:])
 		}
 
-		cur = cur.Add(5 * time.Second)
+		cur = clock.Add(5 * time.Second)
 		sp.routerSettled(t.Context(), pane)
-		cur = cur.Add(5 * time.Second)
+		cur = clock.Add(5 * time.Second)
 		sp.routerSettled(t.Context(), pane)
 		if !sp.routerTurn.Alerted || !sp.routerTurn.RetryAt.IsZero() {
 			t.Fatalf("expected terminal alert after 2 retries: %+v", sp.routerTurn)
@@ -212,8 +238,8 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 	t.Run("region 400 fails immediately with zero retries and keeps proxy hint across reload", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		cur := time.Now().UTC().Add(time.Minute)
-		sp.nowFn = func() time.Time { return cur }
+		clock := newRouterRetryClock()
+		sp.nowFn = clock.Now
 
 		pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 		p := f.panes[pane]
@@ -225,7 +251,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		entriesBefore := len(sp.st.Entries)
 
 		p.sim, p.status, p.screen = false, "idle", "■ API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use\n❯"
-		cur = cur.Add(5 * time.Second)
+		clock.Add(5 * time.Second)
 		sp.routerSettled(t.Context(), pane)
 
 		if sp.routerTurn == nil || !sp.routerTurn.Alerted || !sp.routerTurn.RetryAt.IsZero() || sp.routerTurn.FailClass != "region" {
@@ -250,8 +276,9 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 	t.Run("generic 429 retries silently and private turn redacts notices", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		cur := time.Now().UTC().Add(time.Minute)
-		sp.nowFn = func() time.Time { return cur }
+		clock := newRouterRetryClock()
+		cur := clock.Now()
+		sp.nowFn = clock.Now
 
 		pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 		p := f.panes[pane]
@@ -263,7 +290,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		entriesBefore := len(sp.st.Entries)
 
 		p.sim, p.status, p.screen = false, "idle", "API Error: 429 Too Many Requests\n❯"
-		cur = cur.Add(5 * time.Second)
+		cur = clock.Add(5 * time.Second)
 		sp.routerSettled(t.Context(), pane)
 		if sp.routerTurn == nil || !sp.routerTurn.RetryAt.Equal(cur.Add(20*time.Second)) || sp.routerTurn.Alerted || len(sp.st.Entries) != entriesBefore {
 			t.Fatalf("generic 429 should schedule 20s silent retry: turn=%+v entries=%d", sp.routerTurn, len(sp.st.Entries)-entriesBefore)
@@ -272,14 +299,14 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		// Private turn redacts region errors immediately with zero retries and no secret leak.
 		f2 := newFakeHerdr(t)
 		sp2 := newRouterTestSuper(t, f2)
-		sp2.nowFn = func() time.Time { return cur }
+		sp2.nowFn = clock.Now
 		pane2 := f2.add("router", routerLabel, routerName, "claude", sp2.routerDir())
 		p2 := f2.panes[pane2]
 		p2.sim = true
 		sp2.Ingest("system", "ext:private:room", "fixture", "private work", "", routerName, "")
 		sp2.tick(t.Context())
 		p2.sim, p2.status, p2.screen = false, "idle", "■ API Error: 400 FAILED_PRECONDITION: User location is not supported (secret-proxy-token)\n❯"
-		cur = cur.Add(5 * time.Second)
+		cur = clock.Add(5 * time.Second)
 		sp2.routerSettled(t.Context(), pane2)
 		if !sp2.routerTurn.Alerted || !sp2.routerTurn.RetryAt.IsZero() || sp2.routerTurn.FailReason != "Agent API error" || sp2.routerTurn.FailClass != "redacted" {
 			t.Fatalf("private region turn = %+v", sp2.routerTurn)
@@ -322,8 +349,9 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			t.Run("settled/"+tc.name, func(t *testing.T) {
 				f := newFakeHerdr(t)
 				sp := newRouterTestSuper(t, f)
-				cur := time.Now().UTC().Add(time.Minute)
-				sp.nowFn = func() time.Time { return cur }
+				clock := newRouterRetryClock()
+				cur := clock.Now()
+				sp.nowFn = clock.Now
 				pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 				p := f.panes[pane]
 				p.sim = true
@@ -332,7 +360,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 				}
 				sp.tick(t.Context())
 				p.sim, p.status, p.screen = false, "idle", "■ "+tc.errLine+"\n❯"
-				cur = cur.Add(5 * time.Second)
+				cur = clock.Add(5 * time.Second)
 				sp.routerSettled(t.Context(), pane)
 				if tc.wantPayload {
 					if sp.routerTurn == nil || !sp.routerTurn.Alerted || !sp.routerTurn.RetryAt.IsZero() {
@@ -365,8 +393,9 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			t.Run("rejected/"+tc.name, func(t *testing.T) {
 				f := newFakeHerdr(t)
 				sp := newRouterTestSuper(t, f)
-				cur := time.Now().UTC().Add(time.Minute)
-				sp.nowFn = func() time.Time { return cur }
+				clock := newRouterRetryClock()
+				cur := clock.Now()
+				sp.nowFn = clock.Now
 				pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
 				_, tr, err := sp.sayLocked("work", "", "", "")
 				if err != nil {
@@ -413,8 +442,8 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 				wait := promptConfirmWait
 				promptConfirmWait = 800 * time.Millisecond
 				t.Cleanup(func() { promptConfirmWait = wait })
-				cur := time.Now().UTC().Add(time.Minute)
-				sp.nowFn = func() time.Time { return cur }
+				clock := newRouterRetryClock()
+				sp.nowFn = clock.Now
 				pane := f.add("router", routerLabel, routerName, "agy", sp.routerDir())
 				p := f.panes[pane]
 				p.sim, p.status, p.screen = false, "idle", "╭────╮\n│ > \n╰────╯"
@@ -432,7 +461,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 					t.Fatalf("status=%s prompts=%d events=%q", tr.Status, f.count("agent.prompt"), ev)
 				}
 				reopened := reopenRouterHub(t, sp)
-				reopened.nowFn = func() time.Time { return cur.Add(time.Minute) }
+				reopened.nowFn = func() time.Time { return clock.Now().Add(time.Minute) }
 				reopened.tick(t.Context())
 				if f.count("agent.prompt") != 1 {
 					t.Fatalf("reopened hub resent zero-retry error: prompts=%d", f.count("agent.prompt"))
@@ -444,8 +473,8 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 		t.Run("long 413 FailClass persists across hub restart", func(t *testing.T) {
 			f := newFakeHerdr(t)
 			sp := newRouterTestSuper(t, f)
-			cur := time.Now().UTC().Add(time.Minute)
-			sp.nowFn = func() time.Time { return cur }
+			clock := newRouterRetryClock()
+			sp.nowFn = clock.Now
 			pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
 			p := f.panes[pane]
 			p.sim = true
@@ -455,7 +484,7 @@ func TestRouterFourTierSilentRetryAndTerminalNotices(t *testing.T) {
 			sp.tick(t.Context())
 			long413 := "■ API Error: upload staging " + strings.Repeat("detail ", 40) + "; HTTP 413 Content Too Large\n❯"
 			p.sim, p.status, p.screen = false, "idle", long413
-			cur = cur.Add(5 * time.Second)
+			clock.Add(5 * time.Second)
 			sp.routerSettled(t.Context(), pane)
 			if sp.routerProblem != routerPayloadStopNotice || sp.routerTurn.FailClass != "payload" {
 				t.Fatalf("before reload: problem=%q failClass=%q", sp.routerProblem, sp.routerTurn.FailClass)
