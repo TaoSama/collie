@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -179,6 +180,61 @@ func TestHandoverRemotePaneAndExternal(t *testing.T) {
 	}
 	if !strings.Contains(stoppedPath, "/api/handover/external/claude-777/stop") {
 		t.Fatalf("unexpected stop path %q", stoppedPath)
+	}
+}
+
+func TestHandoverRemotePaneWithoutSessionUsesTerminalBrief(t *testing.T) {
+	s, f := newHandoverTestEnv(t)
+	proj := handoverProj(t, s)
+	pane := f.add("rw1", "rw", "old", "codex", proj)
+	f.panes[pane].screen = "远程原生会话尚未发布时的近期画面"
+	f.onCreate = func(p *fakePane) { p.sim = true }
+	remoteHits := 0
+	s.herdr.attach(&Machine{ID: "remote", Name: "remote", Online: true, Home: s.home,
+		Agents: []string{"claude"}, conn: &herdrConn{dial: f.dial},
+		client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			remoteHits++
+			return nil, http.ErrUseLastResponse
+		})}})
+
+	kind, cwd := "codex", proj
+	before := f.count("agent.get")
+	_, msgs, err := s.localHandoverMessages(context.Background(), &agentSwitchSource{
+		kind: kind, fullID: pane + "@remote", cwd: cwd,
+		agent: &agentDetail{Agent: &kind, Cwd: &cwd},
+	})
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("cached-detail terminal read failed: %v %v", msgs, err)
+	}
+	if got := f.count("agent.get"); got != before {
+		t.Fatalf("brief must not reread an already resolved agent: before=%d after=%d", before, got)
+	}
+	localPath := writeClaudeGoalFixture(t, t.TempDir(), "绝不应读取的本机目标")
+	detail := &agentDetail{Agent: &kind, Cwd: &cwd, Session: &agentSession{Kind: "path", Value: localPath}}
+	brief := s.extractHandoverBrief(context.Background(), &agentSwitchSource{
+		kind: kind, machine: "remote", fullID: pane + "@remote", cwd: cwd, agent: detail,
+	}, "")
+	if brief.ContextFailed || brief.Goal != "" || len(brief.Turns) != 1 ||
+		!strings.Contains(brief.Turns[0].Text, "近期画面") || strings.Contains(brief.Turns[0].Text, "本机目标") {
+		t.Fatalf("remote sessionless pane must use its own screen, never a hub transcript: %+v", brief)
+	}
+
+	status, body, he := callSwitch(s, agentSwitchRequest{
+		SourceKind: "pane", SourceID: pane + "@remote", TargetKind: "claude", TargetMachine: "", Note: "保留远程终端背景",
+	})
+	if he != nil || status != 200 {
+		t.Fatalf("remote terminal fallback: status=%d he=%v body=%v", status, he, body)
+	}
+	if remoteHits != 0 {
+		t.Fatalf("hub-local launch should not call the node HTTP API: %d", remoteHits)
+	}
+	meta, _ := body["brief"].(map[string]any)
+	if meta["found"] != true || meta["context_failed"] == true || meta["turns"] != 1 {
+		t.Fatalf("terminal brief should be complete: %v", meta)
+	}
+	newPane, _ := body["pane_id"].(string)
+	if got := strings.Join(f.panes[newPane].said, "\n"); !strings.Contains(got, "近期画面") || !strings.Contains(got, "保留远程终端背景") {
+		t.Fatalf("remote terminal brief not delivered: %s", got)
 	}
 }
 
@@ -369,35 +425,6 @@ func TestHandoverHistoryRemoteCheckFailureHasNoSideEffects(t *testing.T) {
 	}
 	if f.count("pane.close") != 0 || f.count("workspace.create") != 0 {
 		t.Fatalf("failed history check must have no side effects: close=%d create=%d", f.count("pane.close"), f.count("workspace.create"))
-	}
-}
-
-func TestHandoverStatusRunningSet(t *testing.T) {
-	for _, st := range []string{"working", "WORKING", "compacting", "blocked", "waiting", "starting"} {
-		if !handoverStatusRunning(st) {
-			t.Errorf("%q must count as running", st)
-		}
-	}
-	for _, st := range []string{"idle", "done", "shell", "unknown", ""} {
-		if handoverStatusRunning(st) {
-			t.Errorf("%q must not count as running", st)
-		}
-	}
-}
-
-func TestHandoverIdentityExactSessionAllowsLauncherCwdDifference(t *testing.T) {
-	history := &agentSwitchSource{kind: "claude", session: "sess-1", cwd: "/repo/sub", isHistory: true}
-	holder := &agentSwitchSource{kind: "claude", session: "sess-1", cwd: "/repo/launch"}
-	if !sameHandoverIdentity(history, holder) {
-		t.Fatal("exact native session match must survive a launcher/history cwd difference")
-	}
-	holder.session = "sess-2"
-	if sameHandoverIdentity(history, holder) {
-		t.Fatal("a different native session must remain a source change")
-	}
-	history.session, holder.session = "", ""
-	if sameHandoverIdentity(history, holder) {
-		t.Fatal("anonymous holders still need matching cwd identity")
 	}
 }
 

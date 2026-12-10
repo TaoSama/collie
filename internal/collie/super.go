@@ -461,6 +461,12 @@ func (sp *Super) threadLocked(id string) *Thread {
 	return th
 }
 
+func addSubscriberLocked(th *Thread, name string) {
+	if !slices.Contains(th.Subscribers, name) {
+		th.Subscribers = append(th.Subscribers, name)
+	}
+}
+
 // Ingest puts one trigger in the inbox after the fast-path policy check.
 // It returns the trigger (nil when it was a duplicate).
 func (sp *Super) Ingest(source, thread, from, text, key, target, ref string) *Trigger {

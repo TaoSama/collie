@@ -255,6 +255,8 @@ func TestHandoverWorkerPreservesThread(t *testing.T) {
 	sp := s.sup
 	sp.mu.Lock()
 	sp.st.Threads["t-job"] = &Thread{ID: "t-job", Subscribers: []string{"job"}}
+	sp.st.Threads["t-ops"] = &Thread{ID: "t-ops", Subscribers: []string{"job"}}
+	sp.st.Threads["t-other"] = &Thread{ID: "t-other", Subscribers: []string{"another"}}
 	sp.st.Workers["job"] = &Worker{
 		Name: "job", Kind: "claude", Machine: "", Cwd: proj, Thread: "t-job",
 		PaneID: pane, WorkspaceID: "w1", Status: "idle", CreatedBy: "router",
@@ -276,6 +278,10 @@ func TestHandoverWorkerPreservesThread(t *testing.T) {
 	sp.mu.Lock()
 	th := sp.st.Threads["t-job"]
 	subscribed := th != nil && containsString(th.Subscribers, "job")
+	ops := sp.st.Threads["t-ops"]
+	extraSubscribed := ops != nil && containsString(ops.Subscribers, "job")
+	other := sp.st.Threads["t-other"]
+	unrelatedUntouched := other != nil && containsString(other.Subscribers, "another") && !containsString(other.Subscribers, "job")
 	var newPane string
 	if nw := sp.st.Workers["job"]; nw != nil {
 		newPane = nw.PaneID
@@ -283,6 +289,9 @@ func TestHandoverWorkerPreservesThread(t *testing.T) {
 	sp.mu.Unlock()
 	if !subscribed {
 		t.Fatal("new worker must stay subscribed to the same thread")
+	}
+	if !extraSubscribed || !unrelatedUntouched {
+		t.Fatal("handover must restore every original subscription and no others")
 	}
 	if newPane == "" {
 		t.Fatal("new worker should have a pane")

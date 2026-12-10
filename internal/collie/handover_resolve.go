@@ -53,7 +53,7 @@ func (s *Server) resolvePaneSwitchSource(ctx context.Context, id, explicitMachin
 	src := &agentSwitchSource{
 		kind: kind, machine: machine, localID: local, fullID: fullID,
 		cwd: deref(info.Agent.Cwd), status: info.Agent.Status,
-		running: handoverStatusRunning(info.Agent.Status),
+		running: handoverStatusRunning(info.Agent.Status), agent: &info.Agent,
 	}
 	if info.Agent.Session != nil {
 		src.session = info.Agent.Session.Value

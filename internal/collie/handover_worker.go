@@ -21,17 +21,17 @@ func (s *Server) switchHandoverWorker(ctx context.Context, src *agentSwitchSourc
 	sp.mu.Lock()
 	old := sp.st.Workers[name]
 	thread, topic, by, larkTrigger := mainThread, "", "", ""
-	subscribed := false
+	var subscriptions []string
 	if old != nil {
 		thread = old.Thread
 		topic, by, larkTrigger = old.Topic, old.CreatedBy, old.LarkRequestTrigger
 		for _, th := range sp.st.Threads {
-			if th.ID == thread && slices.Contains(th.Subscribers, name) {
-				subscribed = true
-				break
+			if slices.Contains(th.Subscribers, name) {
+				subscriptions = append(subscriptions, th.ID)
 			}
 		}
 	}
+	slices.Sort(subscriptions)
 	sp.mu.Unlock()
 
 	if old != nil && !old.Stopped {
@@ -55,7 +55,7 @@ func (s *Server) switchHandoverWorker(ctx context.Context, src *agentSwitchSourc
 	nw, started, err := sp.Spawn(SpawnSpec{
 		Kind: req.TargetKind, Cwd: targetCwd, Task: prompt, Thread: thread, Name: name,
 		By: by, Machine: targetMachine, Model: req.Model, Effort: req.Effort,
-		Alias: aliasPtr, Subscribe: subscribed, Topic: topic, LarkRequestTrigger: larkTrigger,
+		Alias: aliasPtr, SubscribeThreads: subscriptions, Topic: topic, LarkRequestTrigger: larkTrigger,
 	})
 	if err != nil {
 		status := spawnErrorStatus(err)
@@ -79,7 +79,7 @@ func (s *Server) switchHandoverWorker(ctx context.Context, src *agentSwitchSourc
 				"worker_state": "start_failed",
 				"pane_id":      snap.PaneID,
 				"machine":      targetMachine,
-				"source_kind":  "pane",
+				"source_kind":  req.SourceKind,
 				"warning":      "新 worker 已创建，但启动未确认完成：" + startErr.Error(),
 				"brief":        handoverBriefMeta(brief),
 			}, nil
@@ -90,7 +90,7 @@ func (s *Server) switchHandoverWorker(ctx context.Context, src *agentSwitchSourc
 			"error_code":  "worker_start_failed",
 			"worker":      snap.Name,
 			"machine":     targetMachine,
-			"source_kind": "pane",
+			"source_kind": req.SourceKind,
 			"brief":       handoverBriefMeta(brief),
 		}, nil
 	}
@@ -104,7 +104,7 @@ func (s *Server) switchHandoverWorker(ctx context.Context, src *agentSwitchSourc
 		"machine":      targetMachine,
 		"thread":       snap.Thread,
 		"cwd":          snap.Cwd,
-		"source_kind":  "pane",
+		"source_kind":  req.SourceKind,
 		"brief":        handoverBriefMeta(brief),
 	}
 	if snap.PaneID == "" {

@@ -117,6 +117,7 @@ type agentSwitchSource struct {
 	status    string
 	running   bool
 	worker    *Worker
+	agent     *agentDetail
 	external  *External
 	ended     *Ended
 	isHistory bool
@@ -351,10 +352,12 @@ func (s *Server) extractHandoverBrief(ctx context.Context, src *agentSwitchSourc
 	remote := src.machine != ""
 	switch {
 	case remote && strings.TrimSpace(src.session) != "":
-		// Remote transcript reads need a session id; without one there is no
-		// authoritative log to fetch (the note/title still carry context).
 		goal, msgs, err = s.fetchRemoteHandoverMessages(ctx, src.machine, src.kind, src.session, src.cwd)
-	case !remote:
+	case remote:
+		// Without a native session id, never infer a remote transcript from the
+		// hub's local filesystem; only this remote pane's own screen is authoritative.
+		goal, msgs, err = s.terminalHandoverMessages(ctx, src)
+	default:
 		goal, msgs, err = s.localHandoverMessages(ctx, src)
 	}
 	if err != nil {
@@ -365,9 +368,6 @@ func (s *Server) extractHandoverBrief(ctx context.Context, src *agentSwitchSourc
 		return brief
 	}
 	brief := buildHandoverBrief(goal, msgs, note)
-	if remote && strings.TrimSpace(src.session) == "" {
-		brief.ContextFailed = true
-	}
 	if src.ended != nil && brief.Goal == "" {
 		brief.Goal = clipRunes(src.ended.Title, handoverGoalMaxRunes)
 	}
@@ -390,13 +390,17 @@ func (s *Server) localHandoverMessages(ctx context.Context, src *agentSwitchSour
 			}
 		}
 	default:
-		var info struct {
-			Agent agentDetail `json:"agent"`
+		detail := src.agent
+		if detail == nil {
+			var info struct {
+				Agent agentDetail `json:"agent"`
+			}
+			if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": src.fullID}, &info); err != nil {
+				return "", nil, err
+			}
+			detail = &info.Agent
 		}
-		if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": src.fullID}, &info); err != nil {
-			return "", nil, err
-		}
-		tr := s.transcriptFor(src.fullID, src.fullID, info.Agent, map[string]*transcript{})
+		tr := s.transcriptFor(src.fullID, src.fullID, *detail, map[string]*transcript{})
 		if tr == nil || tr.path == "" {
 			return s.terminalHandoverMessages(ctx, src)
 		}

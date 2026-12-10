@@ -281,8 +281,8 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 	th := sp.threadLocked(body.Thread)
 	if body.Off {
 		th.Subscribers = remove(th.Subscribers, body.Worker)
-	} else if !slices.Contains(th.Subscribers, body.Worker) {
-		th.Subscribers = append(th.Subscribers, body.Worker)
+	} else {
+		addSubscriberLocked(th, body.Worker)
 	}
 	sp.changed()
 	writeJSON(w, 200, map[string]any{"thread": th.ID, "subscribers": th.Subscribers})
