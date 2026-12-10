@@ -146,7 +146,7 @@ test("one expired mute among alerts keeps the action enabled", () => {
 });
 
 test("mute fans out one POST per alert, applies the server muted_until, and re-renders disabled", async () => {
-  const mutedUntil = "2026-12-10T00:00:00.000Z";
+  const mutedUntil = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
   const h = loadAlerts({
     mutedUntil,
     alerts: [alert({ machine_id: "hub", kind: "resource_critical" }), alert({ id: "ra-2", machine_id: "mac", kind: "disk_full" })],
