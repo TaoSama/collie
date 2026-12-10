@@ -102,6 +102,7 @@ func (s *Server) smallModelFetchModels(w http.ResponseWriter, r *http.Request) {
 				Name:         existing.Name,
 				Protocol:     existing.Protocol,
 				BaseURL:      existing.BaseURL,
+				ProxyURL:     existing.ProxyURL,
 				Models:       merged,
 				DefaultModel: existing.DefaultModel,
 			}); uerr == nil {

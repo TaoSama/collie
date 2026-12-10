@@ -11,7 +11,7 @@ const end = app.indexOf("  // On a computer", begin);
 assert.ok(begin >= 0 && end > begin);
 
 function startup(hash, fromSnap = false, authorized = true, offline = false) {
-  const requests = [], paints = [];
+  const requests = [], paints = [], historyLoads = [];
   let receiveState;
   const state = new Promise((resolve) => { receiveState = resolve; });
   const waitForPaint = new Promise((resolve) => setImmediate(resolve));
@@ -22,6 +22,9 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
     view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
     draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
     readOpenPending: false,
+    // Authenticated boots reload the shared prompt history; unauthorized ones
+    // must never touch it (P1-2: a pre-auth request would 401 and fight login).
+    promptHistory: { load() { historyLoads.push(1); }, clear() { historyLoads.push("clear"); } },
     loadSnap() {
       if (fromSnap) context.sup = { entries: ["cached"] };
       return fromSnap;
@@ -59,7 +62,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
   context.collieTaskDelivery = context.window.collieTaskDelivery;
   vm.runInContext(link + "\n" + app.slice(begin, end), context);
   const result = context.boot();
-  return { appNode, requests, paints, receiveState, result, waitForPaint, context, signIn() { authorized = true; return context.boot(); } };
+  return { appNode, requests, paints, receiveState, result, waitForPaint, context, historyLoads, signIn() { authorized = true; return context.boot(); } };
 }
 
 test("cold main chat is available while device state is still loading", async () => {
@@ -68,6 +71,7 @@ test("cold main chat is available while device state is still loading", async ()
   assert.equal(run.appNode.hidden, false);
   assert.ok(run.requests.includes("/api/super?workers=summary&startup=1"));
   assert.equal(run.context.connected, true);
+  assert.deepEqual(run.historyLoads, [1], "an authenticated boot loads prompt history once");
   const live = { source: "event stream" };
   run.context.localState = live;
   run.receiveState({ source: "startup request" });
@@ -159,6 +163,7 @@ test("an unauthorized decision entry keeps its cached chat hidden", async () => 
   await run.result;
   assert.deepEqual(run.paints, []);
   assert.equal(run.context.connected, undefined);
+  assert.deepEqual(run.historyLoads, [], "an unauthorized boot must not load prompt history");
 });
 
 test("delivery link keeps its hash through an unauthorized boot and routes after login", async () => {
@@ -177,6 +182,7 @@ test("delivery link keeps its hash through an unauthorized boot and routes after
   run.receiveState({});
   await run.signIn();
   assert.equal(routed, hash);
+  assert.ok(run.historyLoads.includes(1), "history loads after the sign-in boot");
 });
 
 test("the terminal script is shared across callers and can be retried after failure", async () => {

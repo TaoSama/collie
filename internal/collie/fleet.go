@@ -31,12 +31,15 @@ type Machine struct {
 	autoArchiveCheck bool
 	wbPrivate        bool // node can filter private Router questions from its structured transcript responses
 	// Agents it has installed (herdr kinds); nil when not known.
-	Agents []string  `json:"agents"`
-	Home   string    `json:"home,omitempty"`
-	Bin    string    `json:"-"`
-	Local  bool      `json:"local"`
-	Online bool      `json:"online"`
-	Since  time.Time `json:"since,omitempty"`
+	Agents []string `json:"agents"`
+	Home   string   `json:"home,omitempty"`
+	// RealHome is the symlink-resolved Home reported by the node ("" for
+	// older nodes); recovery folds physical cwds back onto Home with it.
+	RealHome string    `json:"real_home,omitempty"`
+	Bin      string    `json:"-"`
+	Local    bool      `json:"local"`
+	Online   bool      `json:"online"`
+	Since    time.Time `json:"since,omitempty"`
 
 	conn   *herdrConn
 	socket string                                      // local only: herdr API socket path
@@ -105,7 +108,7 @@ func (h *Herdr) now() time.Time {
 
 func newHerdr(socket, hostname, home string) *Herdr {
 	h := &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, Local: true, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
+		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, RealHome: resolveRealHome(home), Local: true, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
 		remote:   map[string]*Machine{},
 		names:    map[string]string{},
 		named:    map[string]string{},

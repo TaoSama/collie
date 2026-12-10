@@ -387,7 +387,7 @@
           </button>
           <span class="fv-copy-tip" role="status"></span>
         </span>
-        <a class="icon-btn fv-act-btn" id="fv-wide" href="#/file" target="_blank" rel="noopener noreferrer" data-i18n-aria="reader.openWide" data-i18n-title="reader.openWide" aria-label="新标签宽屏阅读" title="新标签宽屏阅读" hidden>
+        <a class="icon-btn fv-act-btn" id="fv-wide" href="#/file" target="_blank" rel="noopener noreferrer" data-i18n-aria="reader.openWide" data-i18n-title="reader.openWide" aria-label="宽屏阅读" title="宽屏阅读" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M10 14L19 5M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/></svg>
         </a>
         <button type="button" class="icon-btn fv-act-btn fv-x" data-fv-close data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>

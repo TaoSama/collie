@@ -112,7 +112,7 @@ func TestExtWatchLarkBotAndLarkxRestrictedIsolation(t *testing.T) {
 			t.Fatal("lark-bot watch trigger was allowed to deliver to ordinary Router")
 		}
 		d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg})
-		if !ok || d.mode != larkRestricted {
+		if !ok || d.mode != larkOwner {
 			t.Fatalf("group worker delivery failed: d=%+v ok=%v", d, ok)
 		}
 	})
@@ -477,11 +477,11 @@ func TestExtWatchUnifiedLayer0NoDoubleTriggerWithLegacyLark(t *testing.T) {
 // under both lock orders (fileIncoming first vs tick first) for both Timer.WakeOn and linked watch.
 func TestExtWatchStrictDeadlineBoundaryBothLockOrders(t *testing.T) {
 	type boundaryCase struct {
-		name           string
-		offset         time.Duration
-		incomingFirst  bool
-		wantEarlyWake  bool
-		wantTimeout    bool
+		name          string
+		offset        time.Duration
+		incomingFirst bool
+		wantEarlyWake bool
+		wantTimeout   bool
 	}
 	cases := []boundaryCase{
 		{"before_deadline_incoming_first", -time.Millisecond, true, true, false},
@@ -1088,7 +1088,7 @@ func TestExtWatchDedicatedWorkerAutoReplyLarkBotAndLarkx(t *testing.T) {
 		f.sp.mu.Unlock()
 
 		d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg})
-		if !ok || d.mode != larkRestricted {
+		if !ok || d.mode != larkOwner {
 			t.Fatalf("prepareDelivery failed: d=%+v ok=%v", d, ok)
 		}
 		f.sp.mu.Lock()
@@ -1115,6 +1115,10 @@ func TestExtWatchDedicatedWorkerAutoReplyLarkBotAndLarkx(t *testing.T) {
 		if sentOut.ReplyTo != "om_watch_req_1" {
 			t.Fatalf("sent outbox ReplyTo = %q, want om_watch_req_1", sentOut.ReplyTo)
 		}
+
+		// This test sends directly through the outbox, so perform the anchor
+		// cleanup that workerSettled would do before the next request.
+		f.sp.clearConvTrigger(worker, convTrig)
 
 		// 2. Wake-on timer targeting the same group worker also sets ConvTrigger and replies cleanly.
 		wf, re, err := normalizeWatchFilter(WatchFilter{Thread: botThread, Keywords: []string{"confirm"}})

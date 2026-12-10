@@ -83,7 +83,7 @@
   }
 
   function inline(text, keep) {
-    return text
+    return (window.collieMemoryCite?.inline(text, keep) ?? text)
       .replace(/&lt;kbd&gt;([^\u0001\n]+?)&lt;\/kbd&gt;/gi, (_, value) => keep(`<kbd>${value}</kbd>`))
       .replace(/\[\[([^|\]\u0001\n]+)\|([^\]\u0001\n]+)\]\]/g,
         (_, label, detail) => keep(`<button class="rich-entity" type="button" data-rich-entity="${detail}">${icon("file-text")}<span>${label}</span></button>`));

@@ -159,6 +159,9 @@ func TestSmallModelExplicitProtocols(t *testing.T) {
 			if last.path != tc.wantPath {
 				t.Fatalf("request path=%q, want %q", last.path, tc.wantPath)
 			}
+			if _, hasTemp := last.body["temperature"]; hasTemp {
+				t.Fatalf("protocol %s must not send temperature parameter, got body=%v", tc.proto, last.body)
+			}
 			if tc.proto == smallModelProtoAnthropicMessages {
 				if last.xKey != "sk-proto-"+tc.name || last.anthV == "" || last.auth != "" {
 					t.Fatalf("anthropic headers mismatch: xKey=%q anthV=%q auth=%q", last.xKey, last.anthV, last.auth)
@@ -468,5 +471,173 @@ func TestSmallModelCheckedModelsAllowlist(t *testing.T) {
 	}
 	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Enabled: &en}); err == nil || !strings.Contains(err.Error(), "checked-b") {
 		t.Fatalf("re-enabling stale rule with unchecked model should fail, got err=%v", err)
+	}
+}
+
+func TestSmallModelProxyRoutingAndValidation(t *testing.T) {
+	// 1. Validation & normalization
+	for in, want := range map[string]string{
+		"":                                   "",
+		"direct":                             extProxyDirect,
+		" DIRECT ":                           extProxyDirect,
+		"直连":                                 extProxyDirect,
+		"http://127.0.0.1:7890":              "http://127.0.0.1:7890",
+		"https://proxy.example.invalid:8443": "https://proxy.example.invalid:8443",
+		"socks5://127.0.0.1:1080":            "socks5://127.0.0.1:1080",
+		"socks5h://127.0.0.1:1080":           "socks5h://127.0.0.1:1080",
+	} {
+		got, err := normalizeSmallModelProxyURL(in)
+		if err != nil || got != want {
+			t.Fatalf("normalizeSmallModelProxyURL(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"127.0.0.1:7890", "ftp://proxy.example.invalid:21", "http://", "http://:8080"} {
+		if got, err := normalizeSmallModelProxyURL(bad); err == nil {
+			t.Fatalf("normalizeSmallModelProxyURL(%q) = %q, want error", bad, got)
+		}
+	}
+
+	// 2. Proxy server intercepts fetchModels, testConnection, and classify for an unreachable upstream host
+	var mu sync.Mutex
+	var proxyPaths []string
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxyPaths = append(proxyPaths, r.Method+" "+r.URL.String())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/models"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"id": "proxied-mini"}},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			if _, hasTemp := payload["temperature"]; hasTemp {
+				http.Error(w, "temperature not supported", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": `{"match":true,"reason":"via proxy"}`}},
+				},
+			})
+		default:
+			http.Error(w, "unexpected "+r.URL.String(), http.StatusNotFound)
+		}
+	}))
+	defer proxySrv.Close()
+
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+
+	// Invalid proxy_url is rejected on upsert
+	if _, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "Bad Proxy", Protocol: smallModelProtoOpenAIChat,
+		BaseURL: "http://small-model-upstream.invalid/v1", ProxyURL: "127.0.0.1:7890",
+	}); err == nil {
+		t.Fatalf("expected invalid proxy_url to be rejected")
+	}
+
+	// Upsert with proxy_url persists and returns it
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name:         "Proxied Gateway",
+		Protocol:     smallModelProtoOpenAIChat,
+		BaseURL:      "http://small-model-upstream.invalid/v1",
+		ProxyURL:     proxySrv.URL,
+		Models:       []string{"proxied-mini"},
+		DefaultModel: "proxied-mini",
+		APIKey:       "sk-proxy-test",
+	})
+	if err != nil {
+		t.Fatalf("upsertProvider: %v", err)
+	}
+	if p.ProxyURL != proxySrv.URL {
+		t.Fatalf("persisted proxy_url=%q, want %q", p.ProxyURL, proxySrv.URL)
+	}
+
+	// fetchModels with omitted ProxyURL inherits saved provider proxy
+	models, err := h.smallModel.fetchModels(context.Background(), SmallModelTestSpec{ProviderID: p.ID})
+	if err != nil || len(models) != 1 || models[0] != "proxied-mini" {
+		t.Fatalf("fetchModels via saved proxy: models=%v err=%v", models, err)
+	}
+
+	// HTTP fetch-models with save=true preserves proxy_url
+	s := sp.s
+	s.web = web.FS
+	s.auths = newAuth(sp.db, "master")
+	mux := http.NewServeMux()
+	s.extRoutes(mux)
+	req := httptest.NewRequest(http.MethodPost, "/api/ext/small-model/fetch-models",
+		strings.NewReader(`{"provider_id":"`+p.ID+`","save":true}`))
+	req.Header.Set("Authorization", "Bearer master")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fetch-models save status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got, _, ok := h.smallModel.providerWithSecret(p.ID); !ok || got.ProxyURL != proxySrv.URL {
+		t.Fatalf("fetch-models save lost proxy_url: got=%q want=%q", got.ProxyURL, proxySrv.URL)
+	}
+
+	// testConnection via saved proxy succeeds (and omits temperature)
+	tr := h.smallModel.testConnection(context.Background(), SmallModelTestSpec{ProviderID: p.ID})
+	if !tr.OK {
+		t.Fatalf("testConnection via saved proxy failed: %+v", tr)
+	}
+
+	// classify routes through provider's proxy_url
+	res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+		ID: "w_proxy", Name: "Proxy Rule",
+		Semantic: map[string]any{"provider_id": p.ID, "model": "proxied-mini", "filter_prompt": "match"},
+	}, IngressEvent{Channel: "larkx", SenderName: "Alice", Text: "hello"})
+	if err != nil || res.Verdict != watchActionWake {
+		t.Fatalf("classify via proxy: res=%+v err=%v", res, err)
+	}
+
+	mu.Lock()
+	gotPaths := append([]string(nil), proxyPaths...)
+	mu.Unlock()
+	if len(gotPaths) < 4 {
+		t.Fatalf("expected >=4 requests through proxy (fetch, fetch+save, test, classify), got %v", gotPaths)
+	}
+
+	// 3. "direct" bypasses HTTP_PROXY environment variable and explicit ProxyURL override takes precedence
+	directUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+		})
+	}))
+	defer directUpstream.Close()
+
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	directVal := extProxyDirect
+	trDirect := h.smallModel.testConnection(context.Background(), SmallModelTestSpec{
+		ProviderID: p.ID,
+		Protocol:   smallModelProtoOpenAIChat,
+		BaseURL:    directUpstream.URL + "/v1",
+		ProxyURL:   &directVal,
+		Model:      "proxied-mini",
+	})
+	if !trDirect.OK {
+		t.Fatalf("testConnection with direct override should bypass HTTP_PROXY, got: %+v", trDirect)
+	}
+
+	// 4. Proxy password is scrubbed from error messages
+	proxySecret := "proxy-pass-998877"
+	badAuthProxy := "http://user:" + proxySecret + "@127.0.0.1:1"
+	trErr := h.smallModel.testConnection(context.Background(), SmallModelTestSpec{
+		Protocol: smallModelProtoOpenAIChat,
+		BaseURL:  "http://small-model-upstream.invalid/v1",
+		ProxyURL: &badAuthProxy,
+		Model:    "proxied-mini",
+	})
+	if trErr.OK {
+		t.Fatalf("expected connection failure for closed proxy port")
+	}
+	if strings.Contains(trErr.Error, proxySecret) {
+		t.Fatalf("error message leaked proxy password: %s", trErr.Error)
 	}
 }

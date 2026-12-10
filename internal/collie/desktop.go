@@ -114,9 +114,19 @@ func claudeRegStarted(r *claudeReg) time.Time {
 	return time.Unix(meta.StartedAt, 0)
 }
 
+func desktopTurnStatus(running, waiting bool) string {
+	if running {
+		return "working"
+	}
+	if waiting {
+		return "waiting"
+	}
+	return ""
+}
+
 // desktopSessions turns the apps' rows into sessions, joined with what runs
 // now: Claude desktop processes (regs) and terminal agents already listed.
-func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool, _ time.Time) []*External {
+func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]*External, _ time.Time) []*External {
 	rows, appUp := s.desktopRows()
 	bySession := map[string]*claudeReg{}
 	for _, r := range regs {
@@ -124,11 +134,24 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool
 	}
 	var out []*External
 	for _, d := range rows {
-		if listed[d.session] {
+		if current, ok := listed[d.session]; ok {
+			// The process and desktop index describe the same CLI session. Keep
+			// the index's turn state instead of losing it during de-duplication.
+			if current != nil {
+				if current.Live && d.kind == "codex" && !d.running && d.path != "" {
+					d.running = codexLiveTurnRunning(d.path)
+				}
+				if status := desktopTurnStatus(d.running, d.waiting); status != "" {
+					current.Status = status
+				} else if current.Status == "" {
+					current.Status = "idle"
+				}
+			}
 			continue
 		}
 		e := &External{ID: d.id, Kind: d.kind, Cwd: d.cwd, ProjectDir: d.projectDir, App: d.app, Surface: d.surface, Alias: d.alias, Started: d.created, Session: d.session, Title: d.title, Updated: d.updated, Scheduled: d.scheduled, Pinned: d.pinned, path: d.path, format: d.format, desktop: true}
 		if e.path != "" {
+			e.SourceUpdated = transcriptSourceModTime(e.path, e.format)
 			if fi, err := os.Stat(e.path); err == nil && fi.ModTime().After(e.Updated) {
 				e.Updated = fi.ModTime()
 			}
@@ -151,8 +174,8 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool
 			}
 		case "codex":
 			e.Live = d.running
-			if d.running {
-				e.Status = "working"
+			if status := desktopTurnStatus(d.running, d.waiting); status != "" {
+				e.Status = status
 			}
 			switch {
 			case s.codexDaemonHas(d.session):
@@ -192,10 +215,8 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool
 		case "agy":
 			locked := d.surface == surfaceCLI && s.agyPresenceLocked(d.session)
 			e.Live = d.running || d.waiting || locked
-			if d.running {
-				e.Status = "working"
-			} else if d.waiting {
-				e.Status = "waiting"
+			if status := desktopTurnStatus(d.running, d.waiting); status != "" {
+				e.Status = status
 			}
 			// `agy --conversation` resumes the CLI's own conversations, which
 			// the App lists too; the App's it can't find. Not while a turn
@@ -220,22 +241,29 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool
 				e.ReadOnly = "Antigravity 没有打开：打开它之后就能从这里发消息"
 			}
 		}
+		if e.Status == "" {
+			e.Status = "idle"
+		}
 		out = append(out, e)
 	}
 	// Desktop processes the index does not know yet (just created) still show.
 	for pid, r := range regs {
-		if !strings.HasPrefix(r.Entrypoint, "claude-desktop") || listed[r.SessionID] || rowsHave(rows, r.SessionID) {
+		if _, found := listed[r.SessionID]; !strings.HasPrefix(r.Entrypoint, "claude-desktop") || found || rowsHave(rows, r.SessionID) {
 			continue
 		}
 		e := &External{ID: fmt.Sprintf("claude-%d", pid), Kind: "claude", PID: pid, Cwd: r.Cwd, App: appClaude, Surface: surfaceDesktop, Session: r.SessionID, reg: r, Live: true, desktop: true, Started: claudeRegStarted(r)}
 		if path, format := s.findTranscript("claude", "id", r.SessionID, "", ""); path != "" {
 			e.path, e.format = path, format
+			e.SourceUpdated = transcriptSourceModTime(path, format)
 			if fi, err := os.Stat(path); err == nil {
 				e.Updated = fi.ModTime()
 			}
 			e.Title = firstUserLine(path, format)
 		}
 		s.reachable(e)
+		if e.Status == "" {
+			e.Status = "idle"
+		}
 		out = append(out, e)
 	}
 	return out

@@ -79,10 +79,10 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	reply, err := sm.callProtocol(cctx, prov.Protocol, prov.BaseURL, apiKey, model, smallModelClassifierSystemPrompt, user.String(), 160)
+	reply, err := sm.callProtocol(cctx, prov.Protocol, prov.BaseURL, prov.ProxyURL, apiKey, model, smallModelClassifierSystemPrompt, user.String(), 160)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
-		return IngressSemanticResult{LatencyMs: latency}, errors.New(scrubSecret(err.Error(), apiKey))
+		return IngressSemanticResult{LatencyMs: latency}, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, prov.ProxyURL))
 	}
 	matched, reason, err := parseBinaryClassifierVerdict(reply)
 	if err != nil {

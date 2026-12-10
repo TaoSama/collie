@@ -311,6 +311,33 @@ func TestC1002CanceledRollbackDoesNotBlockVersion(t *testing.T) {
 	}
 }
 
+func TestC1002CanceledVersionFaultRollbackDoesNotBlock(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	prev := fakeManifest("tool", "actions")
+	prev.Version = "1.0.0"
+	prev.Runtime.Feature = "workbench"
+	next := fakeManifest("tool", "actions")
+	next.Version = "1.1.0"
+	job := ExtUpdateJob{ID: "tool", To: "1.1.0"}
+	dir := filepath.Join(t.TempDir(), "1.1.0")
+	// Cancellation stays authoritative if a future producer combines error classes.
+	healthErr := errors.Join(context.Canceled, errExtVersionFault)
+
+	rec, _, err := h.rollbackExtension(context.Background(), job, prev, next, dir, "", healthErr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want Canceled, got %v", err)
+	}
+	if h.updateBlocked("tool", "1.1.0") {
+		t.Fatal("cancellation must win even when the error also marks a version fault")
+	}
+	if len(h.recentUpdateRecords()) != 0 {
+		t.Fatalf("cancellation recorded: %+v", h.recentUpdateRecords())
+	}
+	if rec.Status != "" {
+		t.Fatalf("cancellation produced a status record %+v", rec)
+	}
+}
+
 // uninstall shares updateLock(id) with updateExtension.
 func TestC1002UninstallMutuallyExclusiveWithUpdate(t *testing.T) {
 	_, h, dir := newExtTestHub(t)

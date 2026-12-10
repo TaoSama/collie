@@ -151,7 +151,7 @@ collieApp.register(function* (shared) {
     cur.truncated = false;
     return full;
   }
-  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable = false, wideHref = "", wideTitle = globalThis.CollieI18n?.t("reader.openWide") ?? "新标签宽屏阅读" }) {
+  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable = false, wideHref = "", wideTitle = globalThis.CollieI18n?.t("reader.openWide") ?? "宽屏阅读" }) {
     const lEl = (0, shared.$)("#" + prefix + "-lang"), cWrap = (0, shared.$)("#" + prefix + "-copy-wrap"), cBtn = (0, shared.$)("#" + prefix + "-copy");
     const dlBtn = (0, shared.$)("#" + prefix + "-dl"), wideBtn = prefix === "fv" ? (0, shared.$)("#fv-wide") : null;
     if (lEl) { lEl.hidden = !langLabel; lEl.textContent = langLabel; }

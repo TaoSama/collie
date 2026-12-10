@@ -462,7 +462,9 @@ collieApp.register(function* (shared) {
       const ready = owner.last.then(() => withFiles(fileBox, files, message, owner, hasPastes));
       const shown = withLocalFiles(message, files, hasPastes);
       const deliver = async () => {
-        const sent = send(shown.text, ready, owner, files.length > 0, hasPastes);
+        // The last arg is the raw textarea text: envelopes (quotes, paste
+        // cards, local attachment paths) must not enter prompt history.
+        const sent = send(shown.text, ready, owner, files.length > 0, hasPastes, text);
         if (!hasPastes) save(owner);
         return sent;
       };

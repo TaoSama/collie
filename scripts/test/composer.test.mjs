@@ -205,6 +205,28 @@ test("an attachment retry goes to the originally selected computer", async () =>
   assert.ok(paths.every((path) => path.startsWith("https://other.example/")));
 });
 
+test("the send callback receives raw textarea text as its last arg, without the attachment envelope", async () => {
+  const sent = [];
+  const { input, form, add, loaded } = composer({
+    send: async (shown, ready, owner, hasFiles, hasPastes, raw) => {
+      sent.push({ shown, final: await ready, hasFiles, hasPastes, raw });
+    },
+  });
+  await loaded;
+  input.value = "帮我看下这个文件";
+  input.emit("input");
+  add(file("report.pdf"));
+  await flush();
+  form.requestSubmit();
+  await flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].raw, "帮我看下这个文件");
+  assert.equal(sent[0].hasFiles, true);
+  assert.match(sent[0].shown, /附件：\n\/uploads\/report\.pdf/);
+  assert.match(sent[0].final, /附件：\n\/uploads\/report\.pdf/);
+  assert.doesNotMatch(sent[0].raw, /附件/);
+});
+
 test("a delayed camera result belongs to the composer that opened it", async () => {
   const paths = [];
   const { box, open, camera } = composer({ upload: async (url, { body }) => { paths.push(url); return uploaded(body.name); } });

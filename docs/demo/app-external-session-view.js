@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
     el._historyWorker = false;
     const opening = (0, shared.resetEarlier)(el, (c) => `/api/external/${encodeURIComponent(id)}/earlier?before=${c}`);
     el._msgs = null;
+    el._sourceUpdated = "";
     el._restore = restore && !restore.atBottom ? restore : null;
     (0, shared.primeThread)(el, "x:" + id, shared.ext.find((e) => e.id === id)?.machine || (0, shared.paneMachine)(id) || (0, shared.hubOf)(id)?.name);
     shared.extSoonN = 0;
@@ -35,7 +36,14 @@ collieApp.register(function* (shared) {
         missing = !structured;
         if (missing && !el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.CollieI18n?.t("ext.noTranscript") ?? "还没有找到这个会话的记录。"}</div>`;
       });
-      const show = (msgs) => { (0, shared.keepThread)("x:" + id, msgs); if (active()) { (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, globalThis.CollieI18n?.t("ext.noMessages") ?? "这个会话还没有消息。"); (0, shared.extWorking)(); } };
+      const show = (msgs, sourceUpdated = "") => {
+        (0, shared.keepThread)("x:" + id, msgs);
+        if (!active()) return;
+        if (sourceUpdated) el._sourceUpdated = sourceUpdated;
+        (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, globalThis.CollieI18n?.t("ext.noMessages") ?? "这个会话还没有消息。");
+        (0, shared.extWorking)();
+        if (typeof shared.revealExternalResultInThread === "function") (0, shared.revealExternalResultInThread)(id, el);
+      };
       el._redraw = () => show((0, shared.threadMsgs)(el));
       es.addEventListener("replay-progress", (ev) => active() && (0, shared.setThreadProgress)(el, JSON.parse(ev.data)));
       es.addEventListener("load-error", (ev) => {
@@ -45,13 +53,15 @@ collieApp.register(function* (shared) {
       });
       es.addEventListener("patch", (ev) => {
         if (!active()) return;
-        show((0, shared.applyPatch)(el, JSON.parse(ev.data), reconnecting));
+        const patch = JSON.parse(ev.data);
+        show((0, shared.applyPatch)(el, patch, reconnecting), patch.source_updated || "");
         reconnecting = false;
       });
       es.addEventListener("messages", (ev) => { // an older computer
         if (!active()) return;
+        const data = JSON.parse(ev.data);
         el._msgs = null; (0, shared.resetEarlier)(el, el._earlier?.url);
-        show(JSON.parse(ev.data));
+        show(Array.isArray(data) ? data : data.msgs || [], data.source_updated || "");
       });
       es.addEventListener("run-error", (ev) => {
         if (!active()) return;

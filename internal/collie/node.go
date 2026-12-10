@@ -255,6 +255,9 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("X-Collie-Name", name)
 	req.Header.Set("X-Collie-Home", home)
+	if realHome := resolveRealHome(home); realHome != "" {
+		req.Header.Set(nodeRealHomeHeader, realHome)
+	}
 	req.Header.Set("X-Collie-OS", runtime.GOOS+"/"+runtime.GOARCH)
 	req.Header.Set("X-Collie-Cores", strconv.Itoa(runtime.NumCPU()))
 	req.Header.Set("X-Collie-Bin", bin)

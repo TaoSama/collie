@@ -51,6 +51,7 @@ collieApp.register(function* (shared) {
     }
     const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"));
     if (version !== sessionListsVersion) return;
+    if (typeof shared.notifyExternalCompletions === "function") (0, shared.notifyExternalCompletions)(ext, rows);
     ext = rows;
     localExtReady = true;
     (0, shared.renderExt)();

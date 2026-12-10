@@ -66,6 +66,7 @@ func TestAgentStopLine(t *testing.T) {
 	cases := []struct{ screen, summary, want string }{
 		{"⏺ 正在读文件\n\n  ⎿  You've hit your usage limit · resets 5am\n\n> ", "正在读文件", "You've hit your usage limit · resets 5am"},
 		{"■ stream error: unexpected status 429 Too Many Requests\n", "", "stream error: unexpected status 429 Too Many Requests"},
+		{"● Edited 4 files\n⚠ Verification Required\nError ID: test-error-121\n> ", "", "Verification Required"},
 		{"⏺ 加了 rate limit 中间件，测试通过\n> ", "加了 rate limit 中间件，测试通过", ""}, // the work talking
 		{"  ⎿  Error: ENOENT no such file\n⏺ 改好了\n> ", "改好了", ""},      // a tool's error, not the agent's
 	}

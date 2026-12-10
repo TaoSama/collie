@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -115,6 +116,23 @@ func TestExternalTranscriptRecovers(t *testing.T) {
 				patch := strings.Index(body, "event: patch")
 				if patch < 0 || patch <= strings.Index(body, waiting) || !strings.Contains(body[patch:], "recovered transcript") {
 					t.Fatalf("external transcript events = %q, want waiting followed by recovered patch", body)
+				}
+				var gotSource time.Time
+				for _, line := range strings.Split(body[patch:], "\n") {
+					if !strings.HasPrefix(line, "data: ") {
+						continue
+					}
+					var payload struct {
+						SourceUpdated time.Time `json:"source_updated"`
+					}
+					if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &payload); err != nil {
+						t.Fatal(err)
+					}
+					gotSource = payload.SourceUpdated
+					break
+				}
+				if want := transcriptSourceModTime(next.path, next.format); !gotSource.Equal(want) {
+					t.Fatalf("external patch source_updated = %v, want list source %v", gotSource, want)
 				}
 				if missingPath {
 					ready := strings.Index(body, `data: {"structured":true}`)

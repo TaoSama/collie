@@ -55,16 +55,12 @@ func nativeBypassKind(kind string) bool {
 }
 
 // workerEligibleForBypassHeal mirrors the dialog bypass rules and adds the
-// launch-shape constraints: alias-owned launches keep their own flags, and
-// Feishu bot workers are never silently relaunched.
+// launch-shape constraint that alias-owned launches keep their own flags.
 func (sp *Super) workerEligibleForBypassHealLocked(w *Worker) bool {
 	if w == nil || !nativeBypassKind(w.Kind) {
 		return false
 	}
 	if !sp.workerBypassesLocked(w) {
-		return false
-	}
-	if strings.HasPrefix(w.Thread, larkBotSource+":") {
 		return false
 	}
 	if w.Alias != nil && *w.Alias != "" {

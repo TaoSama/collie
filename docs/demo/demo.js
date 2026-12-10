@@ -4,6 +4,14 @@
 (() => {
   "use strict";
   window.__collieDemo = true;
+  window.__collieDemoCitations = {
+    "notes/release-checklist.md#L42-L56": {
+      label: "记忆 · 灰度放量清单",
+      title: "支付通道灰度放量核对清单",
+      updated: "3 天前",
+      excerpt: "网关核心策略变更先切 10% 非峰值渠道观察 30 分钟；错误率超过 0.2% 或 P99 抬升超过 120ms 自动回退到旧退避参数。",
+    },
+  };
   const now = Date.now();
   const ago = (min) => new Date(now - min * 60000).toISOString();
   const later = (min) => new Date(Date.now() + min * 60000).toISOString();
@@ -151,6 +159,7 @@
   let seq = 100;
   const dismissed = new Set();
   const mutedAsks = new Set();
+  const promptHistory = [];
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
   const delivered = (at, machine_name, pane_id, dispatched = false) => ({
     state: dispatched ? "in_session" : "delivered", machine_name, pane_id,
@@ -178,7 +187,7 @@
     entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) }),
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "根据 v1.3..main 的提交写 v1.4 发布说明" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
     entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
-    entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。", { at: ago(1) }),
+    entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。<oai-mem-citation>[memory:notes/release-checklist.md#L42-L56]</oai-mem-citation>\n\n<oai-mem-citation>\n<citation_entries>\nnotes/shop-api.md:2-3|note=[订单接口沿用稳定排序约定；回归时使用既有测试数据库流程。]\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>", { at: ago(1) }),
   ];
   for (const e of entries) {
     if (e.role === "user") e.receipt = delivered(e.at, "macbook", "w1:p1");
@@ -379,6 +388,7 @@
   const extChats = {
     "h:h1": [{ kind: "user", text: endedWorker.task }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。" }],
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
+    x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。" }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。" }],
     "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
     "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],
   };
@@ -486,6 +496,7 @@
     ],
     files: [
       memFile("instructions.md", "# 指令\n- 发布说明用中文，每条一句话\n- 跑测试优先用 devbox，界面相关的活放 macbook\n- 动生产数据库前先问我", 60 * 24, 1843),
+      memFile("notes/release-checklist.md", "# 支付通道灰度放量核对清单\n- 核心策略变更先切 10% 非峰值渠道观察 30 分钟\n- 错误率超过 0.2% 或 P99 抬升超过 120ms 自动回退到旧退避参数", 60 * 24 * 3),
       memFile("tasks/v1.4-release.md", "# v1.4 发布\n目标：整理 v1.3 以来的 27 个提交写发布说明（重点提醒配置项改名与 Node 22 起步），定位并修复 /orders 分页同一秒内记录重复的偶发失败（fix-flaky-test），回归通过后一起开 PR。\n- [x] 发布说明（release-notes）\n- [ ] 分页测试修复（fix-flaky-test）\n- [ ] 开 PR", 6, 2253),
       memFile("tasks/e2e-linux.md", "# e2e-linux · 在 Linux 上跑一遍 e2e 回归（t298）\n目标：在 devbox 上跑完 shop-web 的 e2e，失败的逐条看原因。\n- 下一步：3 条失败给你看，问要不要先跳过。\n- 11:05 跑完，41 条过、3 条失败（都是截图对比），已问人要不要先跳过。", 25),
       memFile("tasks/orders-index.md", "# orders-index\n目标：订单列表按 user_id + created_at 加复合索引，慢查询从 1.2s 降到 40ms 以内（t312）。\n- 下一步：随下个版本上线后看慢查询日志。\n- 10:20 合 main 4f2c9a1，迁移脚本可回滚，随 v1.4 上线。", 40),
@@ -567,7 +578,7 @@
       if (p === "/api/events") { this.emit("state", state()); this.emit("super", sup()); return; }
       if (!m) return;
       const id = decodeURIComponent(m[2]);
-      if (m[1] === "external") { this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [] }); return; }
+      if (m[1] === "external") { const item = external.find((row) => row.id === id); this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "" }); return; }
       if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); this.emit("live", liveOf(id)); return; }
       const text = screenOf(id); // the cursor marked (ESC 7) as the hub does
       this.emit("frame", { cols: 96, rows: 30, text, cursor: text.includes("\x1b7") });
@@ -585,7 +596,25 @@
       if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); }
       const m = /^\/api\/panes\/([^/]+)\/chat$/.exec(s.path);
       if (m) { const id = decodeURIComponent(m[1]); s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); s.emit("live", liveOf(id)); }
+      const x = /^\/api\/external\/([^/]+)\/chat$/.exec(s.path);
+      if (x) { const id = decodeURIComponent(x[1]), item = external.find((row) => row.id === id); s.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "" }); }
     }
+  };
+  window.demoExternalComplete = (resultDelay = 0) => {
+    const item = external.find((row) => row.id === "x3");
+    if (!item || item.status !== "working") return false;
+    item.status = "idle";
+    item.live = false;
+    item.updated = new Date().toISOString();
+    const conclusion = { kind: "assistant", text: "连接泄漏来自失败请求未归还连接。已补齐释放路径，200 轮并发回归通过，连接池占用恢复稳定。", turn_ms: 96000 };
+    if (resultDelay > 0) {
+      pushAll();
+      setTimeout(() => { extChats.x3.push(conclusion); pushAll(); }, resultDelay);
+    } else {
+      extChats.x3.push(conclusion);
+      pushAll();
+    }
+    return true;
   };
   const setStatus = (id, st) => { const a = agents.find((x) => x.pane_id === id); if (a) a.status = st; const w = workers.find((x) => x.pane_id === id); if (w) { w.status = st; delete w.recovery; } };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1134,6 +1163,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json(settings);
     }
     if (p === "/api/super/aliases") return json(aliases());
+    if (p === "/api/super/prompt-history") {
+      if (method === "POST") {
+        const text = String(body.text || "").trim();
+        if (!text) return json({ error: "empty prompt" }, 400);
+        if (promptHistory[0] !== text) {
+          promptHistory.unshift(text);
+          if (promptHistory.length > 100) promptHistory.length = 100;
+        }
+      }
+      return json({ items: [...promptHistory] });
+    }
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/seen" && method === "POST") {
       const target = agents.find((x) => x.pane_id === body.pane);
@@ -1432,6 +1472,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           name,
           protocol: ["openai_chat", "openai_responses", "anthropic_messages"].includes(body.protocol) ? body.protocol : "openai_chat",
           base_url: baseUrl,
+          proxy_url: String(body.proxy_url || "").trim(),
           models,
           default_model: String(body.default_model || "").trim() || models[0] || "",
           has_api_key: body.clear_api_key ? false : (String(body.api_key || "").trim() ? true : !!existing?.has_api_key),

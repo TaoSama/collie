@@ -38,9 +38,11 @@ type External struct {
 	Session string    `json:"session,omitempty"`
 	Title   string    `json:"title,omitempty"`
 	Updated time.Time `json:"updated,omitempty"`
-	HumanAt time.Time `json:"human_at,omitzero"` // the human's last message in it, else its start
-	Machine string    `json:"machine,omitempty"`
-	Status  string    `json:"status,omitempty"` // working | idle | blocked, when the agent says
+	// SourceUpdated is the transcript file's mtime, shared with transcript patches.
+	SourceUpdated time.Time `json:"source_updated,omitzero"`
+	HumanAt       time.Time `json:"human_at,omitzero"` // the human's last message in it, else its start
+	Machine       string    `json:"machine,omitempty"`
+	Status        string    `json:"status,omitempty"` // working | idle | blocked, when the agent says
 	// CanSend: a message can go to it natively where it runs (Claude's peer
 	// inbox, Codex's shared daemon, a desktop app) or via a native headless
 	// turn for exited CLI sessions; otherwise ReadOnly says why.
@@ -220,16 +222,40 @@ func cwdOfContext(ctx context.Context, pids []int) map[int]string {
 	return m
 }
 
-// externalCache keeps discovery cheap when several viewers poll.
+func transcriptSourceModTime(path, format string) time.Time {
+	if path == "" {
+		return time.Time{}
+	}
+	fi, err := os.Stat(resolveTranscriptPath(path, format))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
+// externalCache keeps discovery cheap when several viewers poll. A non-nil
+// ready channel marks a refresh in flight: concurrent callers wait for it
+// instead of each running their own process scan, so a burst of requests can
+// never pile up blocked discoveries. gen is the invalidation generation: a
+// refresh that lost a forgetExternal() while scanning must not publish its
+// stale snapshot over the invalidation.
 var externalCache struct {
 	sync.Mutex
-	at   time.Time
-	list []*External
+	at    time.Time
+	list  []*External
+	gen   uint64
+	ready chan struct{}
 }
+
+const externalCacheTTL = 4 * time.Second
+
+// listExternalProcs is the process-scan seam for externalSessions tests.
+var listExternalProcs = listProcs
 
 func forgetExternal() {
 	externalCache.Lock()
 	externalCache.at = time.Time{}
+	externalCache.gen++
 	externalCache.Unlock()
 }
 
@@ -246,15 +272,59 @@ func claudeProcessRegistrations(ps map[int]*proc, regs map[int]*claudeReg) map[i
 }
 
 // externalSessions finds interactive agents on this machine outside herdr.
+// Cache reads and the singleflight decision take the lock only briefly; the
+// process scan and all its I/O run in discoverExternalSessions without it.
 func (s *Server) externalSessions() []*External {
 	externalCache.Lock()
-	defer externalCache.Unlock()
-	if time.Since(externalCache.at) < 4*time.Second && externalCache.list != nil {
-		return externalCache.list
+	if time.Since(externalCache.at) < externalCacheTTL && externalCache.list != nil {
+		list := externalCache.list
+		externalCache.Unlock()
+		return list
 	}
-	ps, err := listProcs()
+	ready := externalCache.ready
+	if ready == nil {
+		ready = make(chan struct{})
+		externalCache.ready = ready
+		gen := externalCache.gen
+		externalCache.Unlock()
+
+		var list []*External
+		ok := false
+		// Publication and waiter release run in a defer so a panicking
+		// discovery still clears ready: a dead leader must not park every
+		// later caller on a channel that never closes.
+		defer func() {
+			externalCache.Lock()
+			if ok && externalCache.gen == gen {
+				externalCache.at = time.Now()
+				externalCache.list = list
+			}
+			if externalCache.ready == ready {
+				externalCache.ready = nil
+			}
+			close(ready)
+			externalCache.Unlock()
+		}()
+		list, ok = s.discoverExternalSessions()
+		if !ok {
+			return []*External{}
+		}
+		return list
+	}
+	externalCache.Unlock()
+	<-ready
+	// The leader may have failed, been fenced by an invalidation, or its
+	// snapshot may already have aged out; re-entering either takes the fresh
+	// snapshot or starts the next refresh.
+	return s.externalSessions()
+}
+
+// discoverExternalSessions scans the machine's processes and sessions. It does
+// no cache locking: callers coordinate through externalSessions.
+func (s *Server) discoverExternalSessions() ([]*External, bool) {
+	ps, err := listExternalProcs()
 	if err != nil {
-		return []*External{}
+		return nil, false
 	}
 	var cands []*proc
 	children := map[int][]int{}
@@ -308,6 +378,7 @@ func (s *Server) externalSessions() []*External {
 		s.locateExternal(e, p, children[p.pid]...)
 		s.reachable(e)
 		if e.path != "" {
+			e.SourceUpdated = transcriptSourceModTime(e.path, e.format)
 			if fi, err := os.Stat(e.path); err == nil {
 				e.Updated = fi.ModTime()
 			}
@@ -318,11 +389,11 @@ func (s *Server) externalSessions() []*External {
 	// The desktop apps' conversations, running or resting (desktop.go),
 	// less those listed already: here, or running in a herdr pane (a Codex
 	// in herdr on the shared daemon shows in the App too).
-	listed := map[string]bool{}
+	listed := map[string]*External{}
 	if s.herdr != nil {
 		for _, pane := range s.titlesFor("", context.Background()) {
 			if pane.Session != "" {
-				listed[pane.Session] = true
+				listed[pane.Session] = nil
 			}
 		}
 	}
@@ -336,7 +407,7 @@ func (s *Server) externalSessions() []*External {
 			e.CanTakeOver = !e.agyStarted.IsZero()
 		}
 		if e.Session != "" {
-			listed[e.Session] = true
+			listed[e.Session] = e
 		}
 		if m := launchMemos[e.PID]; m != nil && e.Session != "" {
 			if !m.aliasesAt.Equal(aliasesAt) {
@@ -402,8 +473,7 @@ func (s *Server) externalSessions() []*External {
 	}
 	list = kept
 	sortSessions(list)
-	externalCache.at, externalCache.list = now, list
-	return list
+	return list, true
 }
 
 // reachable works out whether a message can reach e where it runs.

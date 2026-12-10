@@ -15,6 +15,7 @@ type recoveryWorkerTarget struct {
 	session  string
 	cwd      string
 	home     string
+	realHome string
 }
 
 type recoveryCandidate struct {
@@ -132,7 +133,39 @@ func (c recoveryCandidate) observedSession() string {
 	return ""
 }
 
-func normalizeRecoveryCwd(home, dir string) string {
+// resolveRealHome returns the symlink-resolved absolute path of home. It
+// returns "" when home is empty or cannot be resolved, so older nodes and
+// unresolvable homes keep the exact logical-path comparison.
+func resolveRealHome(home string) string {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(real)
+}
+
+// foldRealHome maps a physical path under realHome back onto the logical home
+// alias, e.g. /data00/home/u/x -> /home/u/x when home=/home/u and
+// realHome=/data00/home/u. The prefix match is path-boundary aware so a
+// sibling such as /data00/home/u2 stays a distinct directory.
+func foldRealHome(home, realHome, dir string) string {
+	if home == "" || realHome == "" || home == realHome || dir == "" {
+		return dir
+	}
+	if dir == realHome {
+		return home
+	}
+	if strings.HasPrefix(dir, realHome+string(filepath.Separator)) {
+		return filepath.Join(home, strings.TrimPrefix(dir, realHome))
+	}
+	return dir
+}
+
+func normalizeRecoveryCwd(home, realHome, dir string) string {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return ""
@@ -140,17 +173,18 @@ func normalizeRecoveryCwd(home, dir string) string {
 	if home != "" {
 		dir = expandTilde(dir, home)
 	}
-	return filepath.Clean(dir)
+	dir = filepath.Clean(dir)
+	return foldRealHome(home, realHome, dir)
 }
 
-func recoveryCwdComparable(home, a, b string) (string, string, bool) {
+func recoveryCwdComparable(home, realHome, a, b string) (string, string, bool) {
 	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
 		return "", "", false
 	}
 	if home == "" && (strings.HasPrefix(a, "~") != strings.HasPrefix(b, "~")) {
 		return "", "", false
 	}
-	return normalizeRecoveryCwd(home, a), normalizeRecoveryCwd(home, b), true
+	return normalizeRecoveryCwd(home, realHome, a), normalizeRecoveryCwd(home, realHome, b), true
 }
 
 func checkRecoveryCandidate(c recoveryCandidate, w recoveryWorkerTarget, claimedPane, claimedWS map[string]string) (valid bool, conflict bool) {
@@ -178,7 +212,7 @@ func checkRecoveryCandidate(c recoveryCandidate, w recoveryWorkerTarget, claimed
 		if (agKind != "" && paneKind != "" && agKind != paneKind) || (agKind != "" && paneKind == "") {
 			return false, true
 		}
-		if ca, cb, ok := recoveryCwdComparable(w.home, deref(c.agent.Cwd), deref(c.pane.Cwd)); ok && ca != cb {
+		if ca, cb, ok := recoveryCwdComparable(w.home, w.realHome, deref(c.agent.Cwd), deref(c.pane.Cwd)); ok && ca != cb {
 			return false, true
 		}
 	}
@@ -214,12 +248,12 @@ func checkRecoveryCandidate(c recoveryCandidate, w recoveryWorkerTarget, claimed
 		}
 	}
 	if c.agent != nil {
-		if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, deref(c.agent.Cwd)); ok && ca != cb {
+		if ca, cb, ok := recoveryCwdComparable(w.home, w.realHome, w.cwd, deref(c.agent.Cwd)); ok && ca != cb {
 			return false, true
 		}
 	}
 	if c.pane != nil {
-		if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, deref(c.pane.Cwd)); ok && ca != cb {
+		if ca, cb, ok := recoveryCwdComparable(w.home, w.realHome, w.cwd, deref(c.pane.Cwd)); ok && ca != cb {
 			return false, true
 		}
 	}
@@ -233,7 +267,7 @@ func hasPositiveOwnership(c recoveryCandidate, w recoveryWorkerTarget) bool {
 	if w.session != "" && c.observedSession() == w.session {
 		return true
 	}
-	if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, c.observedCwd()); ok && ca == cb {
+	if ca, cb, ok := recoveryCwdComparable(w.home, w.realHome, w.cwd, c.observedCwd()); ok && ca == cb {
 		return true
 	}
 	return false
@@ -259,7 +293,7 @@ func hasLabelOwnershipEvidence(c recoveryCandidate, w recoveryWorkerTarget) bool
 	if w.session != "" && c.observedSession() == w.session {
 		return w.wantKind == "" || obsKind == w.wantKind
 	}
-	if ca, cb, ok := recoveryCwdComparable(w.home, w.cwd, c.observedCwd()); ok && ca == cb {
+	if ca, cb, ok := recoveryCwdComparable(w.home, w.realHome, w.cwd, c.observedCwd()); ok && ca == cb {
 		return obsKind == "" || w.wantKind == "" || obsKind == w.wantKind
 	}
 	return false

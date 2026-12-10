@@ -153,6 +153,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
 		delete(t.Deliveries, target)
 		if retry {
+			t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
 			return
 		}
 		t.Targets = remove(t.Targets, target)

@@ -146,11 +146,11 @@ func (h *extHost) larkBotRequestAllowed(c InboxConv, in incomingMsg, set ExtSett
 	}
 	return set.Enabled && in.BindingEpoch == set.BindingEpoch &&
 		!in.At.Before(set.EnabledAt) && !in.At.Before(c.BotOpenedAt) &&
-		(c.Kind == "dm" || larkBotGroupWorkerAllowed(c, set, route))
+		(c.Kind == "dm" || h.larkBotGroupWorkerAllowed(c, route))
 }
 
-func larkBotGroupWorkerAllowed(c InboxConv, set ExtSetting, route larkBotRoute) bool {
-	return c.Kind == chatGroup && route.agent && route.machine != "" && (route.profile.Enabled || set.Chosen)
+func (h *extHost) larkBotGroupWorkerAllowed(c InboxConv, route larkBotRoute) bool {
+	return c.Kind == chatGroup && route.agent && (!route.profile.Enabled || h.s.validBotAgentMachine(route.machine))
 }
 
 func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
@@ -192,6 +192,7 @@ func (sp *Super) larkBotDeliveryForThreadLocked(t *Trigger, thread string) (lark
 			(bot == nil && botBindingsKnown(st)) {
 			return d, false
 		}
+		d.mode = larkOwner
 	} else if !c.Anyone {
 		// A member request is valid only while the group stays open to anyone.
 		// The epoch compare above already drops requests queued before a toggle.
@@ -202,7 +203,7 @@ func (sp *Super) larkBotDeliveryForThreadLocked(t *Trigger, thread string) (lark
 	if verifiedBotBinding(bot) == nil && !botBindingsKnown(st) {
 		return d, t.WaitForConvWorker // a group request waits for the connector to restore its binding
 	}
-	return d, larkBotGroupWorkerAllowed(c, set, h.larkBotRoute(c, set)) && t.WaitForConvWorker
+	return d, h.larkBotGroupWorkerAllowed(c, h.larkBotRoute(c, set)) && t.WaitForConvWorker
 }
 
 func (sp *Super) larkBotTargetLocked(t *Trigger, target string) bool {
@@ -229,7 +230,9 @@ func (sp *Super) larkBotTargetProfileForThreadLocked(t *Trigger, thread, target 
 		return larkBotAgentSettings{}, target == routerName
 	}
 	w := sp.st.Workers[target]
-	return route.profile, w != nil && !w.Ended && !w.BotAgentRetiring && route.machine != "" && w.Conv == c.convKey(topicOf(thread)) &&
+	return route.profile, w != nil && !w.Ended && !w.BotAgentRetiring &&
+		(!route.profile.Enabled || sp.s.validBotAgentMachine(route.machine)) &&
+		w.Conv == c.convKey(topicOf(thread)) &&
 		w.Thread == thread && route.matches(w)
 }
 

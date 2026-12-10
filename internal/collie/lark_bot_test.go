@@ -185,7 +185,7 @@ func TestLarkBotGroupCoexistence(t *testing.T) {
 					} else if len(got) != 1 || got[0].Source != tc.want || !strings.HasSuffix(got[0].Thread, "#topic") {
 						t.Fatalf("expected one %s trigger, got %+v", tc.want, got)
 					} else if tc.want == larkBotSource {
-						if d, ok := f.sp.larkDeliveryLocked(got[0]); !ok || d.mode != larkRestricted || f.sp.larkBotTargetLocked(got[0], routerName) {
+						if d, ok := f.sp.larkDeliveryLocked(got[0]); !ok || d.mode != larkOwner || f.sp.larkBotTargetLocked(got[0], routerName) {
 							t.Fatalf("bot group delivery must stay on its worker: %+v, %v", d, ok)
 						}
 					}
@@ -438,7 +438,7 @@ func TestLarkBotGroupDeliveryStaysOnItsWorker(t *testing.T) {
 		}
 	}
 	d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg})
-	if !ok || d.mode != larkRestricted || worker.ConvTrigger != tg.ID {
+	if !ok || d.mode != larkOwner || worker.ConvTrigger != tg.ID {
 		t.Fatalf("group delivery failed: %+v %t trigger=%s", d, ok, worker.ConvTrigger)
 	}
 	persisted, err := loadState(f.sp.db)

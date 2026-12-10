@@ -169,6 +169,7 @@
         });
       text = extractMathBlocks(text, blocks, spans);
       text = esc(text);
+      if (rich) text = window.collieMemoryCite?.rewrite(text) ?? text;
       function remoteImage(url, alt, size = "") {
         const eu = esc(url);
         return `<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || esc(tx("reader.viewImagePlain", "查看大图"))}"><img class="md-img" src="${eu}" alt="${alt}"${size} loading="lazy"></button>`;

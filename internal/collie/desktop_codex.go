@@ -183,9 +183,22 @@ func (s *Server) codexAutomationThreads() []string {
 const codexRunningAge = 20 * time.Minute
 
 func codexTurnRunning(path string) bool {
+	return codexTurnRunningWithAge(path, codexRunningAge)
+}
+
+// A live CLI process keeps an open turn authoritative even when a long tool
+// call leaves the rollout untouched past the desktop dead-app age gate.
+func codexLiveTurnRunning(path string) bool {
+	return codexTurnRunningWithAge(path, 0)
+}
+
+func codexTurnRunningWithAge(path string, maxSilent time.Duration) bool {
 	if compressedCodex(path, "codex") {
+		if maxSilent == 0 {
+			return codexSummary(path).turnOpen
+		}
 		fi, err := os.Stat(path)
-		return err == nil && time.Since(fi.ModTime()) <= codexRunningAge && codexSummary(path).running
+		return err == nil && time.Since(fi.ModTime()) <= maxSilent && codexSummary(path).running
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -193,7 +206,7 @@ func codexTurnRunning(path string) bool {
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil || time.Since(fi.ModTime()) > codexRunningAge {
+	if err != nil || maxSilent > 0 && time.Since(fi.ModTime()) > maxSilent {
 		return false
 	}
 	return lastTurnOpen(f, fi.Size())

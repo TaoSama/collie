@@ -204,6 +204,13 @@ func (sp *Super) tick(parent context.Context) {
 			at := now
 			t.LastRun = &at
 			t.advance(now)
+			// A firing main-thread timer is scheduled activity on its topic:
+			// reopen a manually closed topic before the trigger is queued. The
+			// marker is flushed with the state save; trigger delivery also writes
+			// the removal inside its own transaction (commitTriggerProgressLocked).
+			if isMainThread(t.Thread) {
+				sp.reopenManualCloseLocked(cleanTopic(t.Topic))
+			}
 			sp.ingestLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
 		}
 	}
@@ -269,9 +276,9 @@ func (sp *Super) tick(parent context.Context) {
 				continue // reconnect first so queued requests can be rechecked against the owner
 			}
 		}
-		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && (req.Doc != nil || req.OtherTrigger) {
+		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && req.Doc != nil {
 			if docTurns[t.Thread] {
-				continue // an alias or permission change applies in request order
+				continue // an alias change applies in request order
 			}
 			docTurns[t.Thread] = true
 		}
@@ -346,6 +353,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.workerDead(ctx, w)
 	}
 	sp.finishBotAgentRetirements(ctx, answered)
+	sp.sendConvProgress()
 	// Self-heal workers whose live process lost its permission bypass flags
 	// in a herdr restart, before deliveries can hit their unapproved prompts.
 	sp.reconcileWorkerBypassFlags(ctx, live)

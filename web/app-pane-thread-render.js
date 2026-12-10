@@ -236,9 +236,13 @@ collieApp.register(function* (shared) {
           i++;
           continue;
         }
-        html += m.kind === "user"
-          ? `<div class="msg user${m.sending ? " sending" : ""}">${(0, shared.userText)(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}">${(0, shared.md)(m.text, { session: top, rich: true })}</div>`;
+        const className = m.kind === "user"
+          ? `msg user${m.sending ? " sending" : ""}`
+          : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
+        const body = m.kind === "user" ? (0, shared.userText)(m.text) : (0, shared.md)(m.text, { session: top, rich: true });
+        html += el.id === "x-thread" && !String(shared.extCur || "").startsWith("h:") && typeof shared.extMessageRow === "function"
+          ? (0, shared.extMessageRow)(m, i, className, body)
+          : `<div class="${className}">${body}</div>`;
         cut();
         appendReceipt(i);
         i++;
