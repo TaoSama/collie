@@ -152,13 +152,12 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	rel := in.relPath(ev)
 	if seen {
 		// Replay keeps the pipeline idempotent, but a previous attempt may have
-		// crashed between the DB commit and the file write. Reconcile the
-		// materialized file here instead of letting the receipt short-circuit
-		// the only rebuild path.
-		if !in.engine.store.exists(rel) {
-			if err := in.rebuildObjectFile(ev.Source, ev.Ref, rel); err != nil {
-				return kbOutcomeRetry, err
-			}
+		// crashed between the DB commit and the file write, or a later write
+		// failed against an older generation still on disk. Compare the actual
+		// materialized content with the stored generation and rebuild instead
+		// of trusting mere file existence.
+		if err := in.ensureObjectFileCurrent(kbObjectIDFor(ev)); err != nil {
+			return kbOutcomeRetry, err
 		}
 		return kbOutcomeStored, nil
 	}
@@ -216,8 +215,14 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 
 	// The file tree is a derived, rebuildable materialization. A write
 	// failure is retryable: the database is already the source of truth and
-	// the next pass rebuilds the same content idempotently.
-	if err := in.rebuildObjectFile(ev.Source, ev.Ref, rel); err != nil {
+	// the next pass rebuilds the same content idempotently. The row was
+	// marked stored inside the committed transaction, so it must be moved
+	// back to pending explicitly — otherwise the backoff would update a row
+	// the drain never selects again and the stale file would live forever.
+	if err := in.rebuildObjectFileForObject(objectID); err != nil {
+		if resetErr := in.rollbackOutboxToPending(ev, lineHash); resetErr != nil {
+			log.Printf("knowledge-base: requeue %s after file fault: %v", eventID, resetErr)
+		}
 		return kbOutcomeRetry, err
 	}
 
@@ -302,65 +307,6 @@ func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (search
 		RouteJSON: kbRouteJSON(obj, ev),
 		TS:    obj.UpdatedAt,
 	}.withHash(), nil
-}
-
-// rebuildObjectFile materializes the authoritative messages/materials file
-// for one conversation from the archived outbox payloads only. It is
-// idempotent: the same stored payload set always renders the same file, so
-// retries after a crash cannot duplicate lines or resurrect blocked text.
-func (in *kbIngest) rebuildObjectFile(source, ref, rel string) error {
-	rows, err := in.engine.sp.db.Query(`SELECT payload_json FROM kb_outbox
-		WHERE source=? AND ref=? AND `+storedOutboxClause+` ORDER BY created_at`, source, ref)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var b strings.Builder
-	for rows.Next() {
-		var payload string
-		if err := rows.Scan(&payload); err != nil {
-			return err
-		}
-		var stored kbEvent
-		if err := json.Unmarshal([]byte(payload), &stored); err != nil {
-			continue
-		}
-		b.WriteString(kbLine(stored))
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return in.engine.store.writeText(rel, b.String())
-}
-
-// reconcileMaterializedFiles is the nightly safety net for the file tree:
-// every object whose materialized file went missing is rebuilt from its
-// stored outbox rows.
-func (in *kbIngest) reconcileMaterializedFiles() error {
-	rows, err := in.engine.sp.db.Query(`SELECT DISTINCT source, ref, path FROM kb_receipts`)
-	if err != nil {
-		return err
-	}
-	type target struct{ source, ref, path string }
-	var due []target
-	for rows.Next() {
-		var t target
-		if err := rows.Scan(&t.source, &t.ref, &t.path); err != nil {
-			rows.Close()
-			return err
-		}
-		due = append(due, t)
-	}
-	rows.Close()
-	for _, t := range due {
-		if in.engine.store.exists(t.path) {
-			continue
-		}
-		if err := in.rebuildObjectFile(t.source, t.ref, t.path); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (in *kbIngest) expireAt(decision kbDecision, now int64) int64 {

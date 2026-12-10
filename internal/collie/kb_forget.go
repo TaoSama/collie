@@ -3,6 +3,8 @@ package collie
 import (
 	"database/sql"
 	"errors"
+	"log"
+	"slices"
 	"time"
 )
 
@@ -41,6 +43,83 @@ type kbLinkKey struct {
 	FromID   string `json:"from_id"`
 	ToID     string `json:"to_id"`
 	Relation string `json:"relation"`
+	// Exact link state so unmerge restores excluded/holder/evidence instead
+	// of resetting every association to an active user link.
+	State    string `json:"state,omitempty"`
+	Holder   string `json:"holder,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+}
+
+// kbLinkDefaults fills fields absent from manifests written by older builds.
+func (k kbLinkKey) linkState() string {
+	if k.State == "" {
+		return kbLinkActive
+	}
+	return k.State
+}
+
+func (k kbLinkKey) linkHolder() string {
+	if k.Holder == "" {
+		return kbWriterPipeline
+	}
+	return k.Holder
+}
+
+// mergeGenerationsForSource finds recorded merges whose folded receipts or
+// provenance include source. A merge moves those rows onto the primary, so
+// the orphan query can no longer see the merged shell even though its raw
+// files still hold the source's text. It returns the shell objects to clean
+// up, the primaries whose materialized files must be re-rendered, and the
+// merge records (id + manifest path) that become meaningless afterwards.
+func (sp *Super) mergeGenerationsForSource(source string) (shells []*kbObject, primaries, mergeIDs, manifestPaths []string, err error) {
+	rows, err := sp.db.Query(`SELECT merge_id, manifest_path FROM kb_merges`)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	type mergeRow struct{ id, manifestPath string }
+	var mergeRows []mergeRow
+	for rows.Next() {
+		var m mergeRow
+		if err := rows.Scan(&m.id, &m.manifestPath); err != nil {
+			rows.Close()
+			return nil, nil, nil, nil, err
+		}
+		mergeRows = append(mergeRows, m)
+	}
+	rows.Close()
+	seenShell := map[string]bool{}
+	seenPrimary := map[string]bool{}
+	store := &kbObjectStore{db: sp.db}
+	for _, m := range mergeRows {
+		var manifest kbMergeManifest
+		if err := sp.kb.store.readJSON(m.manifestPath, &manifest); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		touches := slices.ContainsFunc(manifest.Receipts, func(k kbReceiptKey) bool { return k.Source == source }) ||
+			slices.ContainsFunc(manifest.Provenance, func(k kbProvenanceKey) bool { return k.Source == source })
+		if !touches {
+			continue
+		}
+		mergeIDs = append(mergeIDs, m.id)
+		manifestPaths = append(manifestPaths, m.manifestPath)
+		if !seenPrimary[manifest.Primary] {
+			seenPrimary[manifest.Primary] = true
+			primaries = append(primaries, manifest.Primary)
+		}
+		if seenShell[manifest.Merged] {
+			continue
+		}
+		seenShell[manifest.Merged] = true
+		obj, getErr := store.get(manifest.Merged)
+		if errors.Is(getErr, sql.ErrNoRows) {
+			continue // already purged in an earlier forget/purge pass
+		}
+		if getErr != nil {
+			return nil, nil, nil, nil, getErr
+		}
+		shells = append(shells, obj)
+	}
+	return shells, primaries, mergeIDs, manifestPaths, nil
 }
 
 // forgetSource removes everything the knowledge-base derived from one source.
@@ -83,6 +162,13 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		}
 		orphanObjs = append(orphanObjs, obj)
 	}
+	// Merged shells keep their raw files after a merge even though their
+	// receipts and provenance moved to the primary. Find the generations that
+	// include this source so their files are forgotten as well.
+	shells, primaries, mergeIDs, manifestPaths, err := sp.mergeGenerationsForSource(source)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -106,6 +192,28 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		}
 		report["objects"]++
 	}
+	// Merge shells are trashed objects whose supporting rows were folded into
+	// a primary; their own search docs and object row are removed together
+	// with the source generation they still represent on disk.
+	for _, shell := range shells {
+		if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\' OR doc_id LIKE ? ESCAPE '\')`,
+			kbSuffixPattern(shell.ID), kbMessagePattern(shell.ID)); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? ESCAPE '\' OR doc_id LIKE ? ESCAPE '\'`,
+			kbSuffixPattern(shell.ID), kbMessagePattern(shell.ID)); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, shell.ID); err != nil {
+			return nil, err
+		}
+		report["objects"]++
+	}
+	for _, mergeID := range mergeIDs {
+		if _, err := tx.Exec(`DELETE FROM kb_merges WHERE merge_id=?`, mergeID); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM kb_receipts WHERE source=?`, source); err != nil {
 		return nil, err
 	}
@@ -125,14 +233,35 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	// File cleanup outside the DB transaction. This covers the raw material
 	// and every derived artifact (summaries, notes); the paths live strictly
 	// under the KB root, so inbox/task/workbench files are unreachable here.
+	// Failed paths land in the durable GC log and retry on every maintenance
+	// pass, since the orphan rows can no longer be queried for a second try.
 	var fileErrs []string
-	for _, obj := range orphanObjs {
+	cleanup := func(obj *kbObject) {
 		n, err := sp.kb.store.removeObjectProducts(obj)
 		if err != nil {
 			fileErrs = append(fileErrs, obj.ID+": "+err.Error())
-			continue
+			return
 		}
 		report["files"] += n
+	}
+	for _, obj := range orphanObjs {
+		cleanup(obj)
+	}
+	for _, obj := range shells {
+		cleanup(obj)
+	}
+	for _, manifestPath := range manifestPaths {
+		if err := sp.kb.store.remove(manifestPath); err != nil {
+			fileErrs = append(fileErrs, manifestPath+": "+err.Error())
+		}
+	}
+	// Re-render the surviving primaries from their remaining stored
+	// generations so forgotten lines cannot linger in a merged materialized
+	// file.
+	for _, primaryID := range primaries {
+		if err := sp.kb.ingest.rebuildObjectFileForObject(primaryID); err != nil {
+			fileErrs = append(fileErrs, primaryID+": "+err.Error())
+		}
 	}
 	op := map[string]any{
 		"at": time.Now().Unix(), "action": "forget_source", "source": source,
@@ -213,13 +342,14 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 		manifest.Provenance = append(manifest.Provenance, k)
 	}
 	provRows.Close()
-	linkRows, err := db.Query(`SELECT from_id,to_id,relation FROM kb_links WHERE from_id=? OR to_id=?`, mergedID, mergedID)
+	linkRows, err := db.Query(`SELECT from_id,to_id,relation,state,holder,evidence FROM kb_links
+		WHERE from_id=? OR to_id=? ORDER BY relation, from_id, to_id`, mergedID, mergedID)
 	if err != nil {
 		return "", err
 	}
 	for linkRows.Next() {
 		var k kbLinkKey
-		if err := linkRows.Scan(&k.FromID, &k.ToID, &k.Relation); err != nil {
+		if err := linkRows.Scan(&k.FromID, &k.ToID, &k.Relation, &k.State, &k.Holder, &k.Evidence); err != nil {
 			linkRows.Close()
 			return "", err
 		}
@@ -236,7 +366,11 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 		return "", err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE kb_receipts SET object_id=? WHERE object_id=?`, primaryID, mergedID); err != nil {
+	// Receipts move to the primary wholesale and take its materialization
+	// path. Keeping the merged object's old path on a live receipt would let
+	// nightly reconcile rebuild the purged/merged generation back onto disk;
+	// after the rewrite every live receipt points at the primary's own path.
+	if _, err := tx.Exec(`UPDATE kb_receipts SET object_id=?, path=? WHERE object_id=?`, primaryID, primary.Path, mergedID); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`UPDATE kb_provenance SET object_id=? WHERE object_id=?`, primaryID, mergedID); err != nil {
@@ -264,7 +398,13 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
-	_ = primary
+	// Re-materialize the primary file from the folded generation set, so the
+	// merged conversation's stored lines become part of its file. A failure
+	// here is derived-state drift, not a failed merge: nightly reconcile
+	// rebuilds the same content from receipts idempotently.
+	if err := sp.kb.ingest.rebuildObjectFileForObject(primaryID); err != nil {
+		log.Printf("knowledge-base: rebuild primary %s after merge: %v", primaryID, err)
+	}
 	return mergeID, nil
 }
 
@@ -299,8 +439,11 @@ func (sp *Super) unmerge(mergeID string) error {
 		return tx.Rollback()
 	}
 	for _, k := range manifest.Receipts {
-		if _, err := tx.Exec(`UPDATE kb_receipts SET object_id=? WHERE source=? AND ref=? AND line_hash=?`,
-			manifest.Merged, k.Source, k.Ref, k.LineHash); err != nil {
+		// Restore both ownership and the merged object's original
+		// materialization path, otherwise the receipt would keep pointing at
+		// the primary's file after the split.
+		if _, err := tx.Exec(`UPDATE kb_receipts SET object_id=?, path=? WHERE source=? AND ref=? AND line_hash=?`,
+			manifest.Merged, manifest.MergedPath, k.Source, k.Ref, k.LineHash); err != nil {
 			return err
 		}
 	}
@@ -310,17 +453,27 @@ func (sp *Super) unmerge(mergeID string) error {
 			return err
 		}
 	}
+	// Phase 1: restore every self-referential link first. Its merged form is
+	// primary→merged, which can share its full primary key with an incoming
+	// link that merged into primary→primary. Doing the directional updates
+	// first would try to re-create that primary→merged row and collide on the
+	// (from_id,to_id,relation) primary key, failing the whole split.
+	for _, k := range manifest.Links {
+		if k.FromID != manifest.Merged || k.ToID != manifest.Merged {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`, primaryID, manifest.Merged, k.Relation); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+			VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, k.linkState(), k.linkHolder(), k.Evidence, time.Now().Unix()); err != nil {
+			return err
+		}
+	}
+	// Phase 2: the directional in/out edges, now that no self-link still
+	// occupies a potentially colliding key.
 	for _, k := range manifest.Links {
 		if k.FromID == manifest.Merged && k.ToID == manifest.Merged {
-			// Restore the self link directly: its merged form is primary→merged
-			// and does not match the directional reverse updates below.
-			if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`, primaryID, manifest.Merged, k.Relation); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-				VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, kbLinkActive, kbWriterUser, "", time.Now().Unix()); err != nil {
-				return err
-			}
 			continue
 		}
 		if k.FromID == manifest.Merged {
@@ -342,5 +495,16 @@ func (sp *Super) unmerge(mergeID string) error {
 		return err
 	}
 	_ = kind
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Re-derive both materialized files from the restored receipt sets so the
+	// split generations converge immediately instead of waiting for nightly
+	// reconcile.
+	for _, id := range []string{manifest.Primary, manifest.Merged} {
+		if err := sp.kb.ingest.rebuildObjectFileForObject(id); err != nil {
+			log.Printf("knowledge-base: rebuild %s after unmerge: %v", id, err)
+		}
+	}
+	return nil
 }

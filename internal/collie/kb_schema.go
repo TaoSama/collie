@@ -168,24 +168,56 @@ func migrateKBObjectsColumns(db *sql.DB) error {
 // a partial unique index covering only live (pending/running) jobs, so a
 // finished job no longer blocks fresh work on the same object. Detection looks
 // at the actual indexed columns, not the mere presence of an autoindex: every
-// PRIMARY KEY also creates an autoindex that must stay untouched.
+// PRIMARY KEY also creates an autoindex that must stay untouched. The swap is
+// crash-aware: if a previous attempt died between DROP TABLE and RENAME, the
+// surviving kb_jobs_new holds the only job copy and is completed instead of
+// being deleted; the DROP/CREATE/RENAME sequence itself runs in one
+// transaction.
 func migrateKBJobsDedupe(db *sql.DB) error {
-	// A half-finished previous attempt must not block the rebuild.
-	if _, err := db.Exec(`DROP TABLE IF EXISTS kb_jobs_new`); err != nil {
+	mainExists, err := kbTableExists(db, "kb_jobs")
+	if err != nil {
+		return err
+	}
+	newExists, err := kbTableExists(db, "kb_jobs_new")
+	if err != nil {
+		return err
+	}
+	if !mainExists {
+		if !newExists {
+			// Fresh install: the lazy schema creates kb_jobs directly.
+			return nil
+		}
+		if _, err := db.Exec(`ALTER TABLE kb_jobs_new RENAME TO kb_jobs`); err != nil {
+			return err
+		}
+		_, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
+			ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running')`)
+		return err
+	}
+	// The main table survived any earlier crash, so a leftover _new is a
+	// stale partial copy and safe to remove.
+	if newExists {
+		if _, err := db.Exec(`DROP TABLE kb_jobs_new`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
+		ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running')`); err != nil {
 		return err
 	}
 	legacy, err := hasLegacyJobsDedupeIndex(db)
 	if err != nil {
 		return err
 	}
-	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
-		ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running')`); err != nil {
-		return err
-	}
 	if !legacy {
 		return nil
 	}
-	if _, err := db.Exec(`CREATE TABLE kb_jobs_new (
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE kb_jobs_new (
 		job_id TEXT PRIMARY KEY,
 		lane TEXT NOT NULL,
 		object_id TEXT NOT NULL,
@@ -201,19 +233,31 @@ func migrateKBJobsDedupe(db *sql.DB) error {
 	)`); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`INSERT INTO kb_jobs_new
+	if _, err := tx.Exec(`INSERT INTO kb_jobs_new
 		SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at FROM kb_jobs`); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`DROP TABLE kb_jobs`); err != nil {
+	if _, err := tx.Exec(`DROP TABLE kb_jobs`); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`ALTER TABLE kb_jobs_new RENAME TO kb_jobs`); err != nil {
+	if _, err := tx.Exec(`ALTER TABLE kb_jobs_new RENAME TO kb_jobs`); err != nil {
 		return err
 	}
-	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
-		ON kb_jobs(lane,object_id,input_hash) WHERE status IN ('pending','running')`)
-	return err
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
+		ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running')`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// kbTableExists reports whether a table is present in the main schema.
+func kbTableExists(db *sql.DB, name string) (bool, error) {
+	var found string
+	err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&found)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // hasLegacyJobsDedupeIndex reports whether kb_jobs still carries the original

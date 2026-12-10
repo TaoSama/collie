@@ -244,6 +244,13 @@ func (sp *Super) runKBMaintenance() {
 	if err := sp.purgeExpiredKBObjects(time.Now()); err != nil {
 		log.Printf("knowledge-base: retention purge: %v", err)
 	}
+	// Finish file removals whose database rows were already committed but
+	// whose first on-disk delete failed, before verifying any materialization.
+	if n, err := sp.kb.store.runPendingDeletes(); err != nil {
+		log.Printf("knowledge-base: pending file deletes: %v", err)
+	} else if n > 0 {
+		log.Printf("knowledge-base: completed %d pending file deletions", n)
+	}
 	if err := sp.kb.ingest.reconcileMaterializedFiles(); err != nil {
 		log.Printf("knowledge-base: file reconciliation: %v", err)
 	}

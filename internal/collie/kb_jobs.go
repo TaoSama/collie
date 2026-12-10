@@ -243,9 +243,6 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if fresh.InputHash != "" && j.InputHash != "" && fresh.InputHash != j.InputHash {
 		return errors.New("stale input at commit")
 	}
-	fresh.OutputHash = kbHash(string(raw))
-	fresh.Revision++
-	fresh.UpdatedAt = time.Now().Unix()
 	// Write the summary file first: if it fails the object is untouched and
 	// the job backs off to retry. A crash between the file write and the DB
 	// commit leaves a rewriteable file, which the next successful run replaces
@@ -255,7 +252,22 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err := in.engine.store.writeText(summaryPath, result.Summary); err != nil {
 		return err
 	}
-	return (&kbObjectStore{db: in.engine.sp.db}).upsert(fresh)
+	// Guarded, field-targeted commit: only the generation fields advance, and
+	// only while the input hash still matches and the object was not trashed
+	// concurrently. A zero-row update means a human edit (trash/private/
+	// parent/pin) won the race, so the job backs off instead of overwriting
+	// that edit with the stale full-row snapshot.
+	res, err := in.engine.sp.db.Exec(`UPDATE kb_objects
+		SET output_hash=?, revision=revision+1, updated_at=?
+		WHERE object_id=? AND input_hash=? AND status<>?`,
+		kbHash(string(raw)), time.Now().Unix(), obj.ID, j.InputHash, kbObjectTrashed)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("object changed before lane commit; backing off")
+	}
+	return nil
 }
 
 // summaryPathFor keeps the generation output next to its source material

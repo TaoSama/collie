@@ -135,6 +135,14 @@
 
 .kb-prov { margin: 8px 0 0; padding-left: 18px; color: var(--fg-2); font-size: var(--fs-item, 13px); }
 
+.kb-detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .kb-tree-node { padding: 2px 0; }
 
 .kb-tree-label {
