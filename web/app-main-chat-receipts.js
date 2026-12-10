@@ -182,8 +182,13 @@ collieApp.register(function* (shared) {
     const msgEl = target?.closest(":is(#super-thread, #run-thread, #thread, #x-thread) .msg")
       || (isTouch && chatRowMessage(target));
     if (!msgEl || target.closest(MSG_ACTION_IGNORE)) return;
-    const inMainChat = !!msgEl.closest("#super-thread");
-    if (inMainChat && (isTouch ? shared.chatTextAt(msgEl, ev.clientX, ev.clientY) : target.closest(".chat-quote-body"))) return;
+    // On touch, yield to native text selection on actual text lines in every
+    // surface; only gaps and line spacing keep the whole-message long-press.
+    // Mouse keeps the main-chat wrapper rule it always had.
+    const onText = isTouch
+      ? shared.chatTextAt(msgEl, ev.clientX, ev.clientY)
+      : target.closest(".chat-quote-body");
+    if (onText) return;
     if (window.getSelection?.()?.toString().trim()) return;
     const info = quoteInfoFor(msgEl);
     if (!info) return;
