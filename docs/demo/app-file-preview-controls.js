@@ -24,10 +24,16 @@ collieApp.register(function* (shared) {
     (typeof matchMedia === "function" && !!matchMedia("(display-mode: standalone)")?.matches);
   document.addEventListener("click", (e) => {
     const wide = e.target.closest("#fv-wide");
-    if (wide && e.button === 0 && !e.defaultPrevented && standaloneAppWindow()) {
-      e.preventDefault();
-      location.hash = wide.getAttribute("href");
-      return;
+    if (wide && e.button === 0 && !e.defaultPrevented &&
+        !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && standaloneAppWindow()) {
+      const href = wide.getAttribute("href");
+      // Only same-origin hash routes navigate in place. Absolute links such as
+      // a delivery PR's GitHub URL keep their target="_blank" behavior.
+      if (href?.startsWith("#")) {
+        e.preventDefault();
+        location.hash = href;
+        return;
+      }
     }
     const copy = e.target.closest(".md-code-copy");
     if (copy) {
