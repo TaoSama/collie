@@ -434,7 +434,7 @@ collieApp.register(function* (shared) {
         const cont = e.role === "collie" && prev === "collie";
         prev = e.role;
         if (e.role === "user") {
-          push((0, shared.talkHTML)(e, { selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) }),
+          push((0, shared.talkHTML)(e, { mentionEcho: true, selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) }),
             rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
         } else if (e.role === "collie") {

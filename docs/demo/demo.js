@@ -602,6 +602,25 @@
 
   // ───────────────────────────── scripted replies
   let demoN = 0;
+  function demoExpandMentions(text, refs) {
+    const lines = [], seen = new Set();
+    for (const ref of (refs || []).slice(0, 8)) {
+      if (!ref.token || seen.has(ref.token) || !text.includes(ref.token)) continue;
+      seen.add(ref.token);
+      if (ref.kind === "file") {
+        const full = String(ref.root || "").replace(/\/+$/, "") + "/" + String(ref.path || "").replace(/^\/+/, "");
+        lines.push(`文件 ${ref.token} = ${ref.machine || "hub"}:${full}`);
+        continue;
+      }
+      const worker = workers.find((w) => w.name === ref.name || w.pane_id === ref.pane_id || (ref.session && w.session === ref.session));
+      const name = worker?.name || ref.name || ref.token.slice(1), machine = worker?.machine ?? ref.machine ?? "";
+      const status = worker?.status || ref.status || "unknown", summary = worker?.last_report || ref.summary || "";
+      const statusLabel = { working: "进行中", blocked: "待确认", idle: "空闲", done: "已完成", gone: "已离开" }[status] || status;
+      const show = worker ? `看全文用 collie show ${worker.name}` : "看全文请打开对应会话";
+      lines.push(`会话 ${ref.token} = ${name} | ${machine || "hub"} | ${statusLabel} | 最近汇报：${summary} | ${show}`);
+    }
+    return lines.length ? `${text}\n\n[引用上下文]\n${lines.join("\n")}\n[/引用上下文]` : text;
+  }
   function collieSay(text, re, client_id, answer) {
     const q = re && entries.find((e) => e.id === re);
     const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Collie", text: q.text }, ...(answer ? { answer: true } : {}) } : {}) });
@@ -1776,7 +1795,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const totalHits = [...files, ...dreams].reduce((s, f) => s + f.hits, 0);
       return json({ query: q.get("q") || "", files, dreams, total_files: totalFiles, total_hits: totalHits, truncated: false });
     }
-    if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });
+    if (p === "/api/super/say") {
+      const text = demoExpandMentions(body.text || "", body.mentions);
+      return json({ ok: true, entry: collieSay(text, body.re, body.client_id, !!body.answer), trigger: "t-demo-say", text });
+    }
     if (p === "/api/wb/asks" && method === "POST") {
       let ask = [...wbAsks.values()].find((item) => item.clientID === body.client_id);
       if (!ask) {
@@ -1927,7 +1949,48 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json({ error: "找不到这个文件" }, 404);
     }
-    if (p === "/api/dirs") return json({ dirs: ["~/code/shop-api", "~/code/shop-web", "~/code/notes"] });
+    if (p === "/api/fs/complete") {
+      const root = q.get("machine") === "macbook" ? "/Users/alex/.collie/router" : "/home/alex/.collie/router";
+      const files = [
+        ["ROUTER.md", 3200], ["CLAUDE.md", 1800], ["memory/decisions.md", 640], ["memory/progress.md", 920],
+        ["memory/reviews/input.md", 740], ["memory/reviews/2026/composer/inline-reference-layout-with-a-long-name.css", 1560],
+        ["notes/architecture.md", 2800], ["notes/release-checklist.md", 1100],
+      ];
+      const entries = new Map();
+      for (const [file, size] of files) {
+        entries.set(file, { name: file.split("/").pop(), path: file, kind: "file", size });
+        const parts = file.split("/");
+        for (let i = 1; i < parts.length; i++) {
+          const dir = parts.slice(0, i).join("/") + "/";
+          entries.set(dir, { name: parts[i - 1], path: dir, kind: "directory" });
+        }
+      }
+      const prefix = (q.get("path") || "").replace(/^\/+|\/+$/g, ""), query = (q.get("q") || "").toLowerCase();
+      let items = [...entries.values()].filter((item) => !prefix || item.path.startsWith(prefix + "/"));
+      if (query) {
+        const match = (value) => {
+          const text = value.toLowerCase();
+          if (text.includes(query)) return true;
+          let at = 0;
+          for (const ch of text) if (ch === query[at]) at++;
+          return at === query.length;
+        };
+        items = items.filter((item) => match(item.path)).sort((a, b) => a.path.indexOf(query) - b.path.indexOf(query) || a.path.localeCompare(b.path));
+      } else {
+        items = items.filter((item) => {
+          const rest = item.path.slice(prefix ? prefix.length + 1 : 0);
+          return rest && !rest.replace(/\/$/, "").includes("/");
+        }).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "directory" ? -1 : 1));
+      }
+      return json({ root, display: "~/.collie/router", mode: query ? "fuzzy" : "browse", items: items.slice(0, 30), truncated: false });
+    }
+    if (p === "/api/dirs") {
+      if (q.has("path")) {
+        const target = q.get("path");
+        return json({ path: target, display: "~/.collie/router", parent: target.split("/").slice(0, -1).join("/"), dirs: target.endsWith("/memory") ? ["reviews"] : ["memory", "notes"] });
+      }
+      return json({ dirs: ["~/code/shop-api", "~/code/shop-web", "~/code/notes"] });
+    }
     if (p === "/api/diagnostics") {
       const machine = q.get("machine");
       if (method === "GET") return json(diagnosticReports.get(machine) || null);

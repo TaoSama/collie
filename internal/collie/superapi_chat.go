@@ -17,19 +17,20 @@ import (
 
 func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text      string  `json:"text"`
-		ClientID  string  `json:"client_id"`
-		TabID     string  `json:"tab_id"`    // browser tab/client scope for typing/upload heartbeat
-		Uploading bool    `json:"uploading"` // sender tab still has another attachment uploading
-		Machine   string  `json:"machine"`   // where to dispatch this time, "" = the default
-		Kind      string  `json:"kind"`
-		Model     string  `json:"model"`
-		Effort    string  `json:"effort"`
-		Alias     *string `json:"alias"` // absent: the default; "": none
-		Re        string  `json:"re"`    // a message of Collie's (or the human's own) this answers
-		Topic     string  `json:"topic"` // explicit topic from selected swatch or topic reader
-		Answer    bool    `json:"answer"`
-		Pick      bool    `json:"pick"` // option-button pick: dispatch immediately without coalescing delay
+		Text      string       `json:"text"`
+		ClientID  string       `json:"client_id"`
+		TabID     string       `json:"tab_id"`    // browser tab/client scope for typing/upload heartbeat
+		Uploading bool         `json:"uploading"` // sender tab still has another attachment uploading
+		Machine   string       `json:"machine"`   // where to dispatch this time, "" = the default
+		Kind      string       `json:"kind"`
+		Model     string       `json:"model"`
+		Effort    string       `json:"effort"`
+		Alias     *string      `json:"alias"` // absent: the default; "": none
+		Re        string       `json:"re"`    // a message of Collie's (or the human's own) this answers
+		Topic     string       `json:"topic"` // explicit topic from selected swatch or topic reader
+		Answer    bool         `json:"answer"`
+		Pick      bool         `json:"pick"` // option-button pick: dispatch immediately without coalescing delay
+		Mentions  []mentionRef `json:"mentions"`
 	}
 	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
 		if strings.TrimSpace(body.Text) == "" {
@@ -50,20 +51,26 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	clientID := clip(body.ClientID, 80)
 	if clientID != "" {
-		var entry, trigger, topic string
-		err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', ''), COALESCE(data->>'topic', '') FROM entries
+		var entry, trigger, topic, storedText string
+		err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', ''), COALESCE(data->>'topic', ''), COALESCE(data->>'text', '') FROM entries
             WHERE data->>'client_id' = ? AND thread = ? AND data->>'role' = 'user'
-            ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger, &topic)
+            ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger, &topic, &storedText)
 		if err != sql.ErrNoRows {
 			sp.mu.Unlock()
 			if err != nil {
 				queuedWriteError(w, err)
 			} else {
-				writeJSON(w, 200, sayAckJSON(entry, trigger, topic))
+				// Same shape as the first response so a lost-response retry is
+				// byte-identical; text is the stored (mention-expanded) body.
+				writeJSON(w, 200, sayAckJSON(entry, trigger, topic, storedText))
 			}
 			return
 		}
 	}
+	// Expand @mentions into model-readable context before the text becomes both
+	// the Entry body and the Trigger prompt. The client_id replay above returns
+	// early, so retries never append a second block.
+	body.Text = sp.expandMentionRefsLocked(body.Text, body.Mentions)
 	// The composer's "派到" chip: a one-off choice the router should honour.
 	st := sp.st.Settings
 	var hint []string
@@ -116,11 +123,12 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	writeJSON(w, 200, sayAckJSON(e.ID, t.ID, e.Topic))
+	resp := sayAckJSON(e.ID, t.ID, e.Topic, e.Text)
+	writeJSON(w, 200, resp)
 }
 
-func sayAckJSON(entry, trigger, topic string) map[string]any {
-	resp := map[string]any{"entry": entry, "trigger": trigger}
+func sayAckJSON(entry, trigger, topic, text string) map[string]any {
+	resp := map[string]any{"entry": entry, "trigger": trigger, "text": text}
 	if topic != "" {
 		resp["topic"] = topic
 	}
