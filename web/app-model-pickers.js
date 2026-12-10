@@ -307,7 +307,9 @@ collieApp.register(function* (shared) {
       if (c) slashList(c);
     };
     input.addEventListener("focus", prefetch);
-    input.addEventListener("input", () => slashUpdate(input, ctx));
+    // Programmatic writes (e.g. recalling a prompt-history entry) are not a
+    // freshly typed "/", so they must not open the completion menu.
+    input.addEventListener("input", (event) => { if (!event.promptHistoryRecall) slashUpdate(input, ctx); });
     input.addEventListener("click", () => slashUpdate(input, ctx));
     input.addEventListener("keyup", (e) => { if (/^(Arrow(Left|Right)|Home|End)$/.test(e.key)) slashUpdate(input, ctx); });
     input.addEventListener("blur", () => setTimeout(() => { if (slash?.input === input && document.activeElement !== input) slashClose(); }, 150));

@@ -11,23 +11,34 @@ collieApp.register(function* (shared) {
   const MAX_ENTRIES = 100;
 
   let items = [];
-  // Responses carry the full list, so a late GET or an out-of-order POST must
-  // never overwrite a fresher snapshot: only the newest in-flight request
-  // applies its result.
+  // Loading is explicit (driven by boot() after authentication): a request
+  // fired before login would 401 and race the login form back onto the
+  // screen. Responses carry the full list, so a late GET or an out-of-order
+  // POST must never overwrite a fresher snapshot either.
+  let loadPromise = Promise.resolve();
   let requestGeneration = 0;
 
-  async function load() {
+  function load() {
     const generation = ++requestGeneration;
-    try {
-      const data = await (0, shared.api)(PATH);
-      if (generation === requestGeneration && Array.isArray(data.items)) {
-        items = data.items.slice(0, MAX_ENTRIES);
+    loadPromise = (async () => {
+      try {
+        // hub:false keeps free text containing a !hubKey on this hub.
+        const data = await (0, shared.api)(PATH, { hub: false });
+        if (generation === requestGeneration && Array.isArray(data.items)) {
+          items = data.items.slice(0, MAX_ENTRIES);
+        }
+      } catch (err) {
+        console.warn("loading prompt history:", err);
       }
-    } catch (err) {
-      console.warn("loading prompt history:", err);
-    }
+    })();
+    return loadPromise;
   }
-  const loadPromise = load();
+
+  function clear() {
+    requestGeneration++;
+    items = [];
+    loadPromise = Promise.resolve();
+  }
 
   // Record a prompt the human just sent. Edge whitespace matches the hub's
   // normalization. The hub owns consecutive-dedup and cross-device ordering,
@@ -39,7 +50,7 @@ collieApp.register(function* (shared) {
     if (items[0] !== value) items = [value, ...items].slice(0, MAX_ENTRIES);
     const generation = ++requestGeneration;
     try {
-      const data = await (0, shared.api)(PATH, { body: { text: value } });
+      const data = await (0, shared.api)(PATH, { body: { text: value }, hub: false });
       if (generation === requestGeneration && Array.isArray(data.items)) {
         items = data.items.slice(0, MAX_ENTRIES);
       }
@@ -57,6 +68,9 @@ collieApp.register(function* (shared) {
   function createRecall(input, getItems) {
     let index = null;
     let savedDraft = "";
+    // publish() dispatches a synthetic input for the draft/grow machinery;
+    // real keystrokes end the navigation session instead.
+    let publishing = false;
 
     const caretOnFirstLine = () =>
       input.selectionStart == null ||
@@ -69,8 +83,26 @@ collieApp.register(function* (shared) {
       input.value = value;
       input.setSelectionRange?.(value.length, value.length);
       shared.grow?.(input);
-      input.dispatchEvent?.(new Event("input", { bubbles: true }));
+      // Flagged so slash completion treats it as a programmatic write, not a
+      // freshly typed "/" command (otherwise recalling "/ship" opens the menu
+      // and traps the arrow keys).
+      const event = new Event("input", { bubbles: true });
+      event.promptHistoryRecall = true;
+      publishing = true;
+      try {
+        input.dispatchEvent?.(event);
+      } finally {
+        publishing = false;
+      }
     };
+
+    function reset() {
+      index = null;
+    }
+
+    input.addEventListener("input", () => {
+      if (!publishing) reset();
+    });
 
     function onKeyDown(event) {
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
@@ -100,6 +132,12 @@ collieApp.register(function* (shared) {
       // Down outside a navigation session, or away from the last line of a
       // multi-line entry, is native cursor movement.
       if (index === null || !caretOnLastLine()) return;
+      // The recalled entry was edited (a draft switch, a programmatic write,
+      // anything that did not go through publish): never overwrite it.
+      if (input.value !== list[index]) {
+        reset();
+        return;
+      }
       event.preventDefault();
       index--;
       if (index < 0) {
@@ -108,10 +146,6 @@ collieApp.register(function* (shared) {
       } else {
         publish(list[index]);
       }
-    }
-
-    function reset() {
-      index = null;
     }
 
     input.addEventListener("keydown", onKeyDown);
@@ -124,6 +158,8 @@ collieApp.register(function* (shared) {
     maxEntries: MAX_ENTRIES,
     get items() { return items; },
     ready: () => loadPromise,
+    load,
+    clear,
     record,
     createRecall,
   };

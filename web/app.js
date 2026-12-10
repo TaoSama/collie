@@ -339,6 +339,10 @@ collieApp.register(function* (shared) {
     const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();
     if (ses.status === "rejected" && !fromSnap && !offlineSnap) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
+    // Authenticated now: the history module deliberately skipped its request
+    // at module load (an unauthenticated GET would 401 and fight the login
+    // flow), so this is the first safe moment to fetch the shared history.
+    if (ses.status === "fulfilled") (0, shared.promptHistory)?.load?.();
     if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); if (typeof shared.markSupFresh === "function") shared.markSupFresh(); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); }
     if (ses.status === "fulfilled" && shared.draftsSignedOut) {
       shared.draftSession = (0, shared.openDraftSession)();
