@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get extMessageRow() { return extMessageRow; },
     get quoteExternalText() { return quoteExternalText; },
+    get quoteSelectionToCollie() { return quoteSelectionToCollie; },
     get completedExternalSessions() { return completedExternalSessions; },
     get notifyExternalCompletions() { return notifyExternalCompletions; },
     get showExternalResult() { return showExternalResult; },
@@ -86,12 +87,29 @@ collieApp.register(function* (shared) {
     }, 2600);
   }
 
-  function quoteInCollie(item, msg) {
+  function gotoCollie() {
     if (shared.view !== "collie") {
       location.hash = "#/collie";
       (0, shared.route)();
     }
+  }
+  function quoteInCollie(item, msg) {
+    gotoCollie();
     (0, shared.setReply)({ who: externalQuoteWho(item), text: String(msg.text || "") });
+  }
+  // The open external session, or the history record behind an h: route.
+  function currentExtItem() {
+    const cur = shared.extCur || "";
+    if (cur.startsWith("h:")) {
+      const hist = shared.historyEntry?.(cur.slice(2));
+      if (hist) return hist;
+    }
+    return shared.ext.find((row) => row.id === cur) || { id: cur };
+  }
+  // Read-only external and history sessions: carry the selection to the main
+  // Collie composer, naming the session it came from.
+  function quoteSelectionToCollie(text) {
+    quoteInCollie(currentExtItem(), { text });
   }
 
   document.addEventListener("click", async (ev) => {
@@ -101,7 +119,7 @@ collieApp.register(function* (shared) {
     const thread = button.closest("#x-thread");
     const index = Number(button.dataset.xCopyQuote);
     const msg = Number.isInteger(index) && thread?._renderedMsgs?.[index];
-    const item = shared.ext.find((row) => row.id === shared.extCur) || { id: shared.extCur };
+    const item = currentExtItem();
     if (!msg || !String(msg.text || "").trim()) {
       (0, shared.toast)(tx("dev.copyFail", null, "复制失败"), "attn");
       return;

@@ -106,6 +106,7 @@ function threadRenderer(id, worker = false, en = false) {
   const shared = {
     $: (selector) => selector.endsWith("-plan") ? el.panel : registration, $$: () => el.openDetails,
     find: () => ({ name: "sample" }), workerAtPane: () => worker, nearBottom: () => true, stick() {},
+    selectionWithin: () => false,
     userText: (text) => text, md: (text) => text, esc: (text) => window.collieMarkdown.esc(text),
     prefs: { fold: () => el.fold }, took: () => "1s",
     nonMainShare: { virtualId, shareActHTML: () => "" },

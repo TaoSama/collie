@@ -20,6 +20,7 @@ function chatSelectionHarness() {
   };
   const thread = {
     parentElement: { addEventListener: noop },
+    addEventListener: noop,
     contains: (node) => node === inside,
     closest: () => null,
     classList: { toggle: noop },
@@ -39,7 +40,7 @@ function chatSelectionHarness() {
   let bindings;
   vm.runInNewContext(source, {
     collieApp: { register(init) {
-      const module = init({ ico: () => "", narrow: () => false, view: "collie", renderSuper: (opts) => renders.push(opts) });
+      const module = init({ ico: () => "", narrow: () => false, view: "collie", renderSuper: (opts) => renders.push(opts), scroller: (el) => el });
       bindings = module.next().value;
       module.next();
     } },

@@ -1,10 +1,20 @@
-#super-thread .chat-quote-body { -webkit-user-select: text; user-select: text; }
+#super-thread .chat-quote-body,
+#x-thread .msg,
+#thread .msg { -webkit-user-select: text; user-select: text; }
 #super-thread .chat-quote-body > :first-child { margin-top: 0; }
 #super-thread .chat-quote-body > :last-child { margin-bottom: 0; }
 #super-thread .chat-quote-body::selection,
-#super-thread .chat-quote-body *::selection { background: color-mix(in srgb, var(--info) 27%, transparent); }
+#super-thread .chat-quote-body *::selection,
+#x-thread .msg::selection,
+#x-thread .msg *::selection,
+#thread .msg::selection,
+#thread .msg *::selection { background: color-mix(in srgb, var(--info) 27%, transparent); }
 #super-thread .msg.user .chat-quote-body::selection,
-#super-thread .msg.user .chat-quote-body *::selection {
+#super-thread .msg.user .chat-quote-body *::selection,
+#x-thread .msg.user::selection,
+#x-thread .msg.user *::selection,
+#thread .msg.user::selection,
+#thread .msg.user *::selection {
   background: color-mix(in srgb, var(--user-fg) 28%, transparent);
   color: var(--user-fg);
 }
@@ -47,7 +57,7 @@
   }
   .chat-quote-dock .cbox { visibility: hidden; }
   .chat-quote-above::before { content: ""; display: block; height: 56px; }
-  #super-thread.chat-quote-clearance::after { content: ""; display: block; height: 96px; }
+  .thread.chat-quote-clearance::after { content: ""; display: block; height: 96px; }
   .chat-quotes-draft { max-height: min(calc(var(--vh) * .38), 250px); overflow: hidden; }
   .chat-quotes-draft .qd-head { flex: none; }
   .chat-quotes-draft .qd-rows { display: block; min-height: 0; overflow: auto; scrollbar-width: thin; }

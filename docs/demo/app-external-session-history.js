@@ -259,6 +259,9 @@ collieApp.register(function* (shared) {
   }
   async function openHist(hid, restore = null) {
     (0, shared.resetTailView)();
+    // History transcripts are read-only; never keep a composer left visible by
+    // a previously opened live external session.
+    (0, shared.$)("#x-composer").hidden = true;
     const el = (0, shared.$)("#x-thread");
     const opening = (0, shared.resetEarlier)(el, null);
     const isWorkerHistory = (h) => h && (h.owned || shared.sup.workers.some((w) =>
