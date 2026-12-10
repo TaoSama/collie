@@ -240,6 +240,8 @@ type Settings struct {
 	// How long a chat reply should usually be, in characters (an English word counts as one).
 	ReplyChars int  `json:"reply_chars"`
 	QuietChat  bool `json:"quiet_chat,omitempty"`
+	// PromiseCheck checks main-chat replies for unrecorded follow-up promises; nil is on.
+	PromiseCheck *bool `json:"promise_check,omitempty"`
 	// The old limit in words (a Chinese character counted as half a word); read once to migrate.
 	ReplyWords int  `json:"reply_words,omitempty"`
 	Paused     bool `json:"paused,omitempty"`

@@ -199,6 +199,15 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	if fullMsg == "" {
 		if sp.finishRouterTurnLocked(turn) {
 			sp.routerProblem = ""
+			sample, err := sp.promiseSnapshotLocked(turn)
+			if err != nil {
+				log.Printf("capture Router follow-up promise: %v", err)
+			}
+			if sample != nil {
+				sp.mu.Unlock()
+				sp.startPromiseCheck(sample)
+				sp.mu.Lock()
+			}
 		}
 		return
 	}
