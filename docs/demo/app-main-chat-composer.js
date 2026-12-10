@@ -25,6 +25,7 @@ collieApp.register(function* (shared) {
         signal: AbortSignal.timeout(60_000),
       });
       mine.id = r.entry;
+      if (typeof r.text === "string") mine.text = r.text;
       if (r.topic) mine.topic = r.topic;
       mine.receipt = { state: "queued", received: new Date().toISOString() };
       if (mine._flashOnAck && mine.id) {
@@ -50,6 +51,7 @@ collieApp.register(function* (shared) {
 
   async function sendSuper(text, re, ready = text, attachmentMachine, restore = null, opts = {}) {
     const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
+    const mentionReady = text.includes("@") && typeof shared.prepareMentionRefs === "function" ? (0, shared.prepareMentionRefs)(text) : null;
     const isPick = typeof opts === "boolean" ? opts : !!opts?.pick;
     const answer = typeof opts === "object" && opts !== null ? !!opts.answer : false;
     const explicitTopic = typeof opts === "object" && opts !== null ? (opts.topic || "") : "";
@@ -117,7 +119,13 @@ collieApp.register(function* (shared) {
     (0, shared.renderSuper)(restore ? { force: true, restore } : { force: true, scrollBottom: true });
     if (!restore) (0, shared.markSuperRead)();
     try {
-      mine.text = await ready;
+      if (mentionReady) {
+        const [message, mentions] = await Promise.all([ready, mentionReady]);
+        mine.text = message;
+        if (mentions.length) mine.body.mentions = mentions;
+      } else {
+        mine.text = await ready;
+      }
     } catch (err) {
       shared.pendingSays.splice(shared.pendingSays.indexOf(mine), 1);
       (0, shared.renderSide)();
@@ -254,6 +262,7 @@ collieApp.register(function* (shared) {
   }
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
+  if (typeof shared.bindMention === "function") (0, shared.bindMention)((0, shared.$)("#super-input"));
   (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes, rawText) => {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
     const re = owner.reply;

@@ -100,13 +100,21 @@ collieApp.register(function* (shared) {
       if (composing) return;
       if (input.value !== previous) {
         previous = input.value;
-        let hasLink = false;
-        const html = previous.length <= maxPreviewLength ? (0, shared.replaceBareURLs)((0, shared.esc)(previous), (url) => {
+        let hasLink = false, hasMention = false;
+        const plain = (value) => (0, shared.replaceBareURLs)((0, shared.esc)(value), (url) => {
           hasLink = true;
           return `<span>${(0, shared.esc)(url)}</span>`;
-        }) : "";
-        preview.hidden = !hasLink;
-        preview.innerHTML = hasLink ? html + (previous.endsWith("\n") ? "\u200b" : "") : "";
+        });
+        let html = "";
+        if (previous.length <= maxPreviewLength) {
+          const rendered = input.id === "super-input" ? shared.mentionPreview?.(previous, plain) : null;
+          if (rendered) {
+            html = rendered.html;
+            hasMention = rendered.found;
+          } else html = plain(previous);
+        }
+        preview.hidden = !hasLink && !hasMention;
+        preview.innerHTML = preview.hidden ? "" : html + (previous.endsWith("\n") ? "\u200b" : "");
       }
       editor.classList.remove("is-composing");
       if (preview.hidden) return;

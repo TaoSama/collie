@@ -83,13 +83,8 @@ func newTaskEditCollector(s *Server, cwd string) *taskEditCollector {
 	return c
 }
 
-func taskEditWithin(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func (c *taskEditCollector) privatePath(path string) bool {
-	if slices.ContainsFunc(c.private, func(root string) bool { return taskEditWithin(root, path) }) {
+	if slices.ContainsFunc(c.private, func(root string) bool { return pathWithin(root, path) }) {
 		return true
 	}
 	for path != filepath.Dir(path) {
@@ -125,8 +120,8 @@ func (c *taskEditCollector) add(cwd, path string, writtenAfter time.Time) {
 		return
 	}
 	checkout, err := filepath.EvalSymlinks(cwd)
-	insideCheckout := err == nil && filepath.IsAbs(checkout) && checkout != filepath.Dir(checkout) && taskEditWithin(checkout, path)
-	if !insideCheckout && (relative || !slices.ContainsFunc(c.roots, func(root string) bool { return taskEditWithin(root, path) })) {
+	insideCheckout := err == nil && filepath.IsAbs(checkout) && checkout != filepath.Dir(checkout) && pathWithin(checkout, path)
+	if !insideCheckout && (relative || !slices.ContainsFunc(c.roots, func(root string) bool { return pathWithin(root, path) })) {
 		return
 	}
 	info, err := os.Stat(path)

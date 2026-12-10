@@ -98,18 +98,13 @@ func newDeliveryArtifacts(s *Server) *deliveryArtifacts {
 	return a
 }
 
-func deliveryPathWithin(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 func (a *deliveryArtifacts) privatePath(path string) bool {
 	for _, dir := range a.data {
-		if deliveryPathWithin(dir, path) && !deliveryPathWithin(filepath.Join(dir, "uploads"), path) {
+		if pathWithin(dir, path) && !pathWithin(filepath.Join(dir, "uploads"), path) {
 			return true
 		}
 	}
-	if slices.ContainsFunc(a.secret, func(root string) bool { return deliveryPathWithin(root, path) }) {
+	if slices.ContainsFunc(a.secret, func(root string) bool { return pathWithin(root, path) }) {
 		return true
 	}
 	for part := range strings.SplitSeq(path, string(filepath.Separator)) {
@@ -161,7 +156,7 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 	relative := !filepath.IsAbs(path)
 	if relative {
 		path = cwd + string(filepath.Separator) + path
-		if !deliveryPathWithin(cwd, path) {
+		if !pathWithin(cwd, path) {
 			return
 		}
 	}
@@ -173,8 +168,8 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 		return
 	}
 	checkout, err := filepath.EvalSymlinks(cwd)
-	insideCheckout := err == nil && filepath.IsAbs(checkout) && checkout != filepath.Dir(checkout) && deliveryPathWithin(checkout, path)
-	if !insideCheckout && (relative || !slices.ContainsFunc(a.roots, func(root string) bool { return deliveryPathWithin(root, path) })) {
+	insideCheckout := err == nil && filepath.IsAbs(checkout) && checkout != filepath.Dir(checkout) && pathWithin(checkout, path)
+	if !insideCheckout && (relative || !slices.ContainsFunc(a.roots, func(root string) bool { return pathWithin(root, path) })) {
 		return
 	}
 	info, err := os.Stat(path)

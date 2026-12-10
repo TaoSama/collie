@@ -58,28 +58,34 @@ collieApp.register(function* (shared) {
   const plainLine = (t) => (t || "").split("\n").map((l) => l.replace(/^\s*(?:[-*+]|\d+\.|#+|>)\s+/, "").trim()).filter(Boolean).join(" ")
     .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
     .replace(/\*\*|__|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
-  function userBody(text) {
-    // Keep generated anchors out of file and image matching. Escaped text cannot contain HTML comments.
-    const links = [];
-    const escaped = (0, shared.replaceBareLinks)((0, shared.esc)(text), (html) => `<!--${links.push(html) - 1}-->`, true);
+  function userBody(text, mentionRefs = null) {
+    const plain = (value) => {
+      // Keep generated anchors out of file and image matching. Escaped text cannot contain HTML comments.
+      const links = [];
+      const escaped = (0, shared.replaceBareLinks)((0, shared.esc)(value), (html) => `<!--${links.push(html) - 1}-->`, true);
     const files = escaped.replace(shared.FILE_RE, (_, pre, p) => `${pre}<a ${(0, shared.fileLinkAttrs)((0, shared.unesc)(p), p, globalThis.CollieI18n?.t("pane.openFileTitle") ?? "打开这个文件")}>${p}</a>`);
-    return (0, shared.withImages)(files).replace(/<!--(\d+)-->/g, (_, i) => links[i]);
+      return (0, shared.withImages)(files).replace(/<!--(\d+)-->/g, (_, i) => links[i]);
+    };
+    return mentionRefs !== null && typeof shared.mentionRenderText === "function" ? (0, shared.mentionRenderText)(text, plain, mentionRefs) : plain(text);
   }
   // A user message's attachments: images as thumbnails, other files by name
   // (not server paths).
   const QUOTE_PREFIX_RE = /^> (?:引用 ([^：\n]{1,40})：|Quoting ([^:\n]{1,40}): )([^\n]+)(?:\n\n|\n|$)/;
-  function userText(t, selectable = false) {
+  function userText(t, selectable = false, mentionEcho = false) {
     let quote = "";
     const qm = QUOTE_PREFIX_RE.exec(t);
     if (qm) {
       quote = (0, shared.quoteLine)({ who: qm[1] || qm[2], text: qm[3] });
       t = t.slice(qm[0].length);
     }
+    const mentions = typeof shared.mentionParseSent === "function" ? (0, shared.mentionParseSent)(t) : { text: t, refs: null };
+    t = mentions.text;
     const file = shared.fileQuotes.renderSent(t);
     t = file.text;
     quote += file.html;
     const i = t.lastIndexOf("附件：\n");
-    const body = (s) => selectable ? `<div class="chat-quote-body">${userBody(s)}</div>` : userBody(s);
+    const refs = mentionEcho ? mentions.refs : null;
+    const body = (s) => selectable ? `<div class="chat-quote-body">${userBody(s, refs)}</div>` : userBody(s, refs);
     if (i < 0) return quote + body(t);
     const paths = t.slice(i + 4).split("\n").map((p) => p.trim()).filter(Boolean);
     const imgs = paths.filter((p) => shared.IMG_EXT.test(p)), rest = paths.filter((p) => !shared.IMG_EXT.test(p));

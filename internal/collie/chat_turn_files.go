@@ -87,7 +87,7 @@ func (s turnFileScope) path(path string) string {
 	if filepath.IsAbs(path) {
 		rel := ""
 		for _, root := range s.roots {
-			if root != "" && root != filepath.Dir(root) && taskEditWithin(root, path) {
+			if root != "" && root != filepath.Dir(root) && pathWithin(root, path) {
 				rel, _ = filepath.Rel(root, path)
 				break
 			}
