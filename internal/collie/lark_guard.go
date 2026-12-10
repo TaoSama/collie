@@ -256,8 +256,9 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 		} else {
 			b.WriteString("你是本会话的专属助手，最后一条消息会由 Collie 发回此会话。最后一条只写给对方的答复，可用 Markdown。\n")
 		}
+		fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
 		if d.mode != larkOwner {
-			b.WriteString("请勿自行发消息或调用 report 命令。\n")
+			b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
 		}
 	}
 	if d.cwd != "" {
