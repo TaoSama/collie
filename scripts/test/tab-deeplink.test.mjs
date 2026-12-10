@@ -119,6 +119,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     shared,
     calls,
     storeData,
+    location,
     navigate(nextHash) {
       location.hash = nextHash;
       api.route();
@@ -226,6 +227,47 @@ test("#/devices/stats deep link selects stats, and drawer jump preserves saved d
   navigate("#/devices/stats");
   assert.equal(shared.devTab, "stats");
   assert.equal(storeData.get("devTab"), "stats");
+});
+
+test("canonical KB deep links bounce to the inbox while the KB engine is off", () => {
+  const off = navigationFixture({ autoTab: "inbox" });
+  off.shared.kbOn = () => false;
+  off.navigate("#/auto/kb");
+  assert.equal(off.shared.view, "auto");
+  assert.equal(off.shared.autoTab, "inbox");
+  assert.equal(off.location.hash, "#/auto");
+
+  const offMap = navigationFixture({ autoTab: "inbox" });
+  offMap.shared.kbOn = () => false;
+  offMap.navigate("#/auto/kb/map");
+  assert.equal(offMap.shared.autoTab, "inbox");
+  assert.equal(offMap.location.hash, "#/auto");
+});
+
+test("canonical KB deep links open the KB tab while the engine is on", () => {
+  const on = navigationFixture({ autoTab: "inbox" });
+  on.shared.kbOn = () => true;
+  on.navigate("#/auto/kb/map");
+  assert.equal(on.shared.view, "auto");
+  assert.equal(on.shared.autoTab, "kb");
+  assert.equal(on.location.hash, "#/auto/kb/map");
+});
+
+test("legacy KB links route through the gate and rules land on settings", () => {
+  const on = navigationFixture({ autoTab: "inbox" });
+  on.shared.kbOn = () => true;
+  on.navigate("#/kb/rules");
+  assert.equal(on.shared.autoTab, "settings");
+  assert.equal(on.location.hash, "#/auto/settings");
+  on.navigate("#/kb/map");
+  assert.equal(on.shared.autoTab, "kb");
+  assert.equal(on.location.hash, "#/auto/kb/map");
+
+  const off = navigationFixture({ autoTab: "inbox" });
+  off.shared.kbOn = () => false;
+  off.navigate("#/kb");
+  assert.equal(off.shared.view, "collie");
+  assert.equal(off.location.hash, "#/collie");
 });
 
 test("sidebar footer devices icon button always targets #/devices/machines and forces computers tab", () => {

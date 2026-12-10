@@ -7,12 +7,15 @@ collieApp.register(function* (shared) {
 
   const { esc, ico } = shared;
   const h = () => shared.kbHelpers;
+  let delegated = false;
   const COL_STEP = 220;
   const ROW_H = 64;
   const HUB_R = 52;
   const ROOT_W = 176;
   const NODE_W = 160;
   const BOX_H = 40;
+  const NODE_HIT_H = 44;
+  const TOGGLE_HIT_R = 16;
 
   // computeLayout builds two tidy trees growing right and left from a virtual
   // hub at the origin. Post-order DFS hands each leaf the next slot, a parent
@@ -68,6 +71,10 @@ collieApp.register(function* (shared) {
       nodes: placed,
       edges,
       roots: roots.map((r) => r.id),
+      // Full per-mode node set, independent of collapse state: toggle markers
+      // and callers use it to decide whether a parent still has children after
+      // its subtree leaves the placed set.
+      ids,
       width: maxX - minX + pad * 2,
       height: maxY - minY + pad * 2,
       offsetX: -minX + pad,
@@ -115,13 +122,13 @@ collieApp.register(function* (shared) {
         st.map.snapshot = { nodes: data.nodes || [], tree: data.tree || {} };
       } catch (err) {
         shared.$("#kb-map-inner").innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
-        bindStatic();
+        bindDelegated();
         return;
       }
     }
     drawCanvas();
     await drawInspector();
-    bindStatic();
+    bindDelegated();
   }
 
   function drawCanvas() {
@@ -156,15 +163,20 @@ collieApp.register(function* (shared) {
       const selected = st.map.selected === p.id;
       const tone = n.kind === "topic" ? "--info" : "--ok";
       boxes += `<g class="mm-node" data-kb-map-select="${esc(p.id)}" transform="translate(${p.x + layout.offsetX},${p.y + layout.offsetY})">
+        <rect x="0" y="${(BOX_H - NODE_HIT_H) / 2}" width="${p.w}" height="${NODE_HIT_H}" fill="transparent" stroke="none"/>
         <rect class="mm-box" width="${p.w}" height="${p.h}" rx="11" stroke-width="${selected ? 2 : 1}" stroke="${selected ? "var(--fg)" : `var(${tone})`}"/>
         <text x="13" y="24" font-size="13" font-weight="600" fill="var(--fg)">${esc(n.title || p.id)}</text>
       </g>`;
-      const kids = (tree[p.id] || []).filter((c) => layout.nodes.has(c));
+      // Decide on the un-collapsed per-mode node set: once a parent is
+      // collapsed its children leave layout.nodes, which would remove the
+      // toggle itself and make the subtree impossible to expand again.
+      const kids = (tree[p.id] || []).filter((c) => layout.ids.has(c));
       if (kids.length) {
         const isCollapsed = st.map.collapsed.has(p.id);
         const tx = p.x + layout.offsetX + (p.side === 1 ? p.w + 10 : -10);
         const ty = p.y + layout.offsetY + p.h / 2;
         boxes += `<g class="mm-toggle" data-kb-map-toggle="${esc(p.id)}" transform="translate(${tx},${ty})">
+          <circle r="${TOGGLE_HIT_R}" fill="transparent" stroke="none"/>
           <circle r="9" fill="${isCollapsed ? "var(--info)" : "var(--bg)"}" stroke="var(--info)" stroke-width="1.4"/>
           <text y="3.5" text-anchor="middle" font-size="10" font-weight="600" fill="${isCollapsed ? "var(--on-info)" : "var(--info)"}">${isCollapsed ? "+" + kids.length : "−"}</text></g>`;
       }
@@ -220,70 +232,112 @@ collieApp.register(function* (shared) {
       ${children.length ? `<div class="kb-mem-h"><span>${esc(t("kb.childrenTitle", "子项目"))}<span class="muted">${children.length}</span></span></div>
         <div>${children.map((c) => `<button type="button" class="kb-map-list-btn" data-kb-map-select="${esc(c.id)}">${ico(c.kind === "topic" ? "lightbulb" : "folder")}<span>${esc(c.title || c.id)}</span></button>`).join("")}</div>` : ""}
       <div style="margin-top:14px"><button type="button" class="btn small primary" id="kb-map-open">${ico("arrow-up-right")}<span>${esc(t("kb.openArchive", "在知识库中打开"))}</span></button></div>`;
-    const reparent = host.querySelector("#kb-reparent");
-    reparent?.addEventListener("change", async () => {
-      const prev = node.parent_id || "";
-      try {
-        await h().api.setParent(node.id, reparent.value);
-        node.parent_id = reparent.value;
-        st.map.snapshot = null;
-        shared.toast?.(t("kb.parentChanged", "已调整父项目", { title: node.title || node.id }), "", {
-          action: { label: t("kb.undo", "撤销"), onClick: async () => {
-            await h().api.setParent(node.id, prev);
-            st.map.snapshot = null;
-            await renderKBMap();
-          } },
-        });
-        const data = await h().api.tree();
-        st.map.snapshot = { nodes: data.nodes || [], tree: data.tree || {} };
-        drawCanvas();
-      } catch (err) {
-        shared.toast?.(err.message, "attn");
-        reparent.value = prev;
-      }
-    });
-    host.querySelector("#kb-map-open")?.addEventListener("click", () => {
-      st.selectedId = node.id;
-      st.mobileDetail = true;
-      void shared.kbNavigate?.("#/auto/kb");
-    });
   }
 
-  function bindStatic() {
+  function fitZoom() {
     const st = h().state;
-    shared.$("#kb-map-back")?.addEventListener("click", () => {
-      st.map.sheet = false;
-      void shared.kbNavigate?.("#/auto/kb");
+    const wrap = shared.$("#kb-map-canvas");
+    const layout = st.map._layout;
+    if (!wrap || !layout) { st.map.zoom = 1; return; }
+    const availW = Math.max(120, wrap.clientWidth - 48);
+    const availH = Math.max(120, wrap.clientHeight - 48);
+    st.map.zoom = Math.min(1.6, Math.max(0.6, Math.min(availW / layout.width, availH / layout.height)));
+  }
+
+  // The canvas and inspector rebuild their innerHTML on every selection, so
+  // listeners live once on document and dispatch through data attributes.
+  function bindDelegated() {
+    if (delegated) return;
+    delegated = true;
+    document.addEventListener("click", (ev) => {
+      if (!shared.$("#kb-map-canvas")) return;
+      const st = h().state;
+      const toggle = ev.target.closest?.("[data-kb-map-toggle]");
+      if (toggle && toggle.closest("#kb-map-inner")) {
+        ev.stopPropagation();
+        const id = toggle.dataset.kbMapToggle;
+        if (st.map.collapsed.has(id)) st.map.collapsed.delete(id);
+        else st.map.collapsed.add(id);
+        drawCanvas();
+        return;
+      }
+      const canvasPick = ev.target.closest?.("#kb-map-inner [data-kb-map-select]");
+      if (canvasPick) {
+        st.map.selected = canvasPick.dataset.kbMapSelect;
+        // On phones the inspector is a bottom sheet that must rise for any node.
+        st.map.sheet = true;
+        drawCanvas();
+        void drawInspector();
+        return;
+      }
+      const inspectorPick = ev.target.closest?.("#kb-map-inspector [data-kb-map-select]");
+      if (inspectorPick) {
+        st.map.selected = inspectorPick.dataset.kbMapSelect;
+        st.map.sheet = true;
+        drawCanvas();
+        void drawInspector();
+        return;
+      }
+      const b = ev.target.closest("button");
+      if (!b) return;
+      if (b.id === "kb-sheet-close") {
+        st.map.sheet = false;
+        void renderKBMap();
+      } else if (b.id === "kb-map-back") {
+        st.map.sheet = false;
+        void shared.kbNavigate?.("#/auto/kb");
+      } else if (b.dataset.kbMapMode) {
+        st.map.mode = b.dataset.kbMapMode;
+        st.map.selected = "root";
+        st.map.collapsed = new Set();
+        void renderKBMap();
+      } else if (b.id === "kb-z-in") {
+        st.map.zoom = Math.min(1.6, +(st.map.zoom + 0.15).toFixed(2));
+        void renderKBMap();
+      } else if (b.id === "kb-z-out") {
+        st.map.zoom = Math.max(0.6, +(st.map.zoom - 0.15).toFixed(2));
+        void renderKBMap();
+      } else if (b.id === "kb-z-fit") {
+        fitZoom();
+        void renderKBMap();
+      } else if (b.id === "kb-map-open") {
+        const node = st.map.snapshot?.nodes.find((n) => n.id === st.map.selected);
+        if (!node) return;
+        st.selectedId = node.id;
+        st.explicitSelect = node.id;
+        st.mobileDetail = true;
+        void shared.kbNavigate?.("#/auto/kb");
+      }
     });
-    shared.$$("[data-kb-map-mode]").forEach((b) => b.addEventListener("click", () => {
-      st.map.mode = b.dataset.kbMapMode;
-      st.map.selected = "root";
-      st.map.collapsed = new Set();
-      void renderKBMap();
-    }));
-    shared.$("#kb-z-in")?.addEventListener("click", () => { st.map.zoom = Math.min(1.6, +(st.map.zoom + 0.15).toFixed(2)); void renderKBMap(); });
-    shared.$("#kb-z-out")?.addEventListener("click", () => { st.map.zoom = Math.max(0.6, +(st.map.zoom - 0.15).toFixed(2)); void renderKBMap(); });
-    shared.$("#kb-z-fit")?.addEventListener("click", () => { st.map.zoom = 1; void renderKBMap(); });
-    shared.$("#kb-sheet-close")?.addEventListener("click", () => { st.map.sheet = false; void renderKBMap(); });
-    shared.$("#kb-map-inner")?.querySelectorAll("[data-kb-map-select]").forEach((g) => g.addEventListener("click", () => {
-      st.map.selected = g.dataset.kbMapSelect;
-      // On phones the inspector is a bottom sheet that must rise for any node.
-      st.map.sheet = true;
-      drawCanvas();
-      void drawInspector();
-    }));
-    shared.$("#kb-map-inner")?.querySelectorAll("[data-kb-map-toggle]").forEach((g) => g.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const id = g.dataset.kbMapToggle;
-      if (st.map.collapsed.has(id)) st.map.collapsed.delete(id);
-      else st.map.collapsed.add(id);
-      drawCanvas();
-    }));
-    shared.$("#kb-map-inspector")?.querySelectorAll("[data-kb-map-select]").forEach((b) => b.addEventListener("click", () => {
-      st.map.selected = b.dataset.kbMapSelect;
-      st.map.sheet = true;
-      drawCanvas();
-      void drawInspector();
-    }));
+    document.addEventListener("change", (ev) => {
+      if (!shared.$("#kb-map-canvas")) return;
+      const reparent = ev.target.closest?.("#kb-reparent");
+      if (!reparent) return;
+      const st = h().state;
+      const t = h().tt;
+      const node = st.map.snapshot?.nodes.find((n) => n.id === st.map.selected);
+      if (!node) return;
+      const prev = node.parent_id || "";
+      void (async () => {
+        try {
+          await h().api.setParent(node.id, reparent.value);
+          node.parent_id = reparent.value;
+          st.map.snapshot = null;
+          shared.toast?.(t("kb.parentChanged", "已调整父项目", { title: node.title || node.id }), "", {
+            action: { label: t("kb.undo", "撤销"), onClick: async () => {
+              await h().api.setParent(node.id, prev);
+              st.map.snapshot = null;
+              await renderKBMap();
+            } },
+          });
+          const data = await h().api.tree();
+          st.map.snapshot = { nodes: data.nodes || [], tree: data.tree || {} };
+          drawCanvas();
+        } catch (err) {
+          shared.toast?.(err.message, "attn");
+          reparent.value = prev;
+        }
+      })();
+    });
   }
 });

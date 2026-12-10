@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get renderKBLibrary() { return renderKBLibrary; },
     get refreshKBEntries() { return refreshEntries; },
+    get patchKBListBody() { return patchListBody; },
     get kbTileHTML() { return tileHTML; },
     get kbEntryBadges() { return entryBadges; },
   };
@@ -22,7 +23,7 @@ collieApp.register(function* (shared) {
     const t = h().tt;
     const parts = [];
     if (showKind) parts.push(`<span class="kb-badge">${esc(h().kindLabel(e.kind))}</span>`);
-    if (e.pinned) parts.push(`<span class="kb-badge info">${esc(t("kb.pinnedFlag", "重点"))}</span>`);
+    if (e.pinned) parts.push(`<span class="kb-badge">${esc(t("kb.pinnedFlag", "重点"))}</span>`);
     if (e.private || h().isRawKind(e.kind)) parts.push(`<span class="kb-badge">${esc(t("kb.privateOnly", "仅自己"))}</span>`);
     if (e.status === "fading") parts.push(`<span class="kb-badge">${esc(t("kb.staleFlag", "久未用"))}</span>`);
     return parts.join("");
@@ -173,6 +174,13 @@ collieApp.register(function* (shared) {
 
   async function ensureSelection() {
     const st = h().state;
+    // An explicit cross-surface choice (knowledge map jump) is authoritative
+    // even when the id is outside the loaded window or current kind filter;
+    // the detail endpoint can always load it by id.
+    if (st.explicitSelect) {
+      st.selectedId = st.explicitSelect;
+      return st.selectedId;
+    }
     const pool = st.entries || [];
     if (!pool.some((e) => e.object_id === st.selectedId)) st.selectedId = pool[0]?.object_id || "";
     return st.selectedId;
@@ -183,7 +191,8 @@ collieApp.register(function* (shared) {
     const t = h().tt;
     const body = shared.$("#auto-body");
     body.classList.add("kb-full");
-    st.mobileDetail = false;
+    const keepDrill = !!st.explicitSelect;
+    if (!keepDrill) st.mobileDetail = false;
     if (!st.entriesLoaded) {
       try {
         await refreshEntries();
@@ -202,7 +211,9 @@ collieApp.register(function* (shared) {
       </section>
       <section class="kb-detail-col" aria-label="${esc(t("kb.detailEmpty", "档案详情"))}" id="kb-detail-col"></section>
     </div>`;
+    shared.$("#kb-shell")?.classList.toggle("mobile-detail", keepDrill);
     patchListBody();
+    st.explicitSelect = "";
     void (0, shared.renderKBDetail)(selectedID, st.query.trim());
     bindDelegated();
   }
@@ -211,6 +222,8 @@ collieApp.register(function* (shared) {
     shared.autoTab = "settings";
     shared.store?.set("autoTab", "settings");
     shared.replaceHash?.("#/auto/settings");
+    // replaceHash alone does not fire hashchange; redraw explicitly.
+    shared.openAuto?.();
   }
 
   // Delegated once: rows and the filter bar are re-created on every keystroke.
@@ -248,6 +261,7 @@ collieApp.register(function* (shared) {
       } else if (b.dataset.kbKind) {
         st.kindFilter = b.dataset.kbKind;
         st.entriesLoaded = false;
+        st.explicitSelect = "";
         renderTop();
         refreshEntries().then(() => { patchListBody(); return ensureSelection(); }).then((id) => (0, shared.renderKBDetail)(id, "")).catch((err) => shared.toast?.(err.message, "attn"));
       } else if (b.id === "kb-open-map") {

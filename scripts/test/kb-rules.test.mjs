@@ -113,6 +113,16 @@ test("the rules mount renders every layered rule, retention inputs and the model
   assert.match(html, /No organization model selected/);
 });
 
+test("snake_case rule ids render translated labels instead of bare internal keys", async () => {
+  const { shared } = rulesFixture();
+  const mount = makeEl("kb-rules-mount");
+  await shared.hydrateKBRules(mount);
+  const html = mount.innerHTML;
+  assert.match(html, /Comment mentions/);
+  assert.doesNotMatch(html, />\s*comment_mentions\s*</);
+  assert.match(html, /Mentions of you/);
+});
+
 test("saving posts the full rules document with its optimistic version", async () => {
   const { shared, calls } = rulesFixture();
   // Access the internal draft through a render cycle, then call the API shape

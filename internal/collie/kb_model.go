@@ -31,14 +31,14 @@ var errKBModelUnbound = errors.New("knowledge-base model is not bound")
 type smallModelCaller interface {
 	validateModelSelection(providerID, model string) (string, error)
 	providerWithSecret(id string) (SmallModelProvider, string, bool)
-	callProtocol(ctx context.Context, proto, baseURL, apiKey, model, sysPrompt, userPrompt string, maxTokens int) (string, error)
+	callProtocol(ctx context.Context, proto, baseURL, proxyURL, apiKey, model, sysPrompt, userPrompt string, maxTokens int) (string, error)
 }
 
 // kbSmallModelExecutor calls the hub's small-model provider over its existing
 // three protocols, reusing validation, secret scrubbing and timeout handling.
 type kbSmallModelExecutor struct {
-	host        smallModelCaller
-	settingsFn  func() kbSettings
+	host       smallModelCaller
+	settingsFn func() kbSettings
 }
 
 func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequest) (json.RawMessage, error) {
@@ -56,7 +56,7 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 	if err != nil {
 		return nil, err
 	}
-	text, err := e.host.callProtocol(ctx, prov.Protocol, prov.BaseURL, apiKey, model, req.System, req.User, req.MaxTokens)
+	text, err := e.host.callProtocol(ctx, prov.Protocol, prov.BaseURL, prov.ProxyURL, apiKey, model, req.System, req.User, req.MaxTokens)
 	if err != nil {
 		return nil, err
 	}

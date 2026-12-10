@@ -32,6 +32,9 @@ collieApp.register(function* (shared) {
     entriesLoaded: false,
     detail: new Map(),
     selectedId: "",
+    // Set by cross-surface jumps (map → library): the id must survive even
+    // when it is outside the currently loaded entry window or kind filter.
+    explicitSelect: "",
     mobileDetail: false,
     view: "list", // list | map
     query: "",
@@ -95,6 +98,27 @@ collieApp.register(function* (shared) {
 
   function isRawKind(kind) {
     return !!KIND_META[kind]?.raw;
+  }
+
+  // Human-readable channel names for internal ext:<channel> source ids.
+  const SOURCE_CHANNELS = {
+    "ext:larkx": ["kb.sourceLarkx", "飞书"],
+    "ext:wechat": ["kb.sourceWechat", "微信"],
+  };
+  function sourceLabel(source) {
+    const hit = SOURCE_CHANNELS[source];
+    if (hit) return tt(hit[0], hit[1]);
+    if (source?.startsWith("ext:")) return tt("kb.sourceExt", "扩展");
+    return source || "";
+  }
+  // Mirror of the backend kbSafeID over source/ref so a provenance row can be
+  // matched to the ingested raw entry when it is inside the loaded window.
+  // Best effort: long/non-ASCII ids may hash on the server and stay unmatched.
+  function sourceObjectID(source, ref) {
+    if (!source || !ref) return "";
+    const out = (source + "-" + ref).replace(/[^a-zA-Z0-9-_]/g, (ch) =>
+      ch === " " || ch === "/" || ch === ":" || ch === "." ? "-" : "").replace(/^[-_]+|[-_]+$/g, "");
+    return out;
   }
 
   function highlight(text, q) {
@@ -379,5 +403,6 @@ collieApp.register(function* (shared) {
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
     renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta,
+    sourceLabel, sourceObjectID,
   };
 });

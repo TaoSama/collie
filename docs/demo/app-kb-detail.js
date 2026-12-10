@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get renderKBDetail() { return renderKBDetail; },
     get openKBTrash() { return openTrash; },
+    get kbAskCollie() { return askCollie; },
   };
 
   const { esc, ico } = shared;
@@ -42,6 +43,49 @@ collieApp.register(function* (shared) {
     }
   }
 
+  // Turn internal ext:<channel> protocol ids into human-readable source rows.
+  // ref resolves to the ingested conversation/doc title when the raw entry is
+  // reachable; the raw protocol string never reaches the reading surface.
+  async function resolveSources(provenance) {
+    return Promise.all((provenance || []).map(async (p) => {
+      const channel = h().sourceLabel(p.source);
+      const guessID = h().sourceObjectID?.(p.source, p.ref) || "";
+      let name = guessID ? await resolveTitle(guessID) : "";
+      // Only show the secondary line when it resolves to a human title; an
+      // unresolved protocol ref stays hidden instead of leaking raw ids.
+      if (!name || name === guessID || name === p.ref) name = "";
+      return { channel, name };
+    }));
+  }
+
+  function askDraftText(title, summary) {
+    const t = h().tt;
+    const head = t("kb.askDraftTitle", "请参考知识库档案「{title}」：", { title });
+    if (summary) return head + "\n\n" + summary.slice(0, 800);
+    return head + "\n" + t("kb.askDraftTail", "结合它回答我接下来的问题。");
+  }
+
+  // Leave the archive with its summary prefilled into the main chat draft.
+  async function askCollie(bundle) {
+    const st = h().state;
+    const t = h().tt;
+    const entry = bundle?.entry || {};
+    const title = entry.title || st.selectedId || "";
+    shared.replaceHash?.("#/collie");
+    shared.route?.();
+    if (shared.loadTargetDefault) {
+      try { await shared.loadTargetDefault(); } catch { /* the composer can still be opened lazily */ }
+    }
+    const target = shared.mainChatTarget?.();
+    try {
+      if (target?.form?._appendShare) await target.form._appendShare(askDraftText(title, bundle?.summary || ""), [], target.node);
+    } catch (err) {
+      shared.toast?.(err.message, "attn");
+      return;
+    }
+    shared.toast?.(t("kb.askCarried", "已带上「{title}」摘要转到「和 Collie 对话」", { title }));
+  }
+
   function renderOffline(q) {
     const col = shared.$("#kb-detail-col");
     if (!col) return;
@@ -70,6 +114,7 @@ collieApp.register(function* (shared) {
     const excludedLinks = bundle.links.filter((l) => l.state === "excluded");
     const linksHTML = await renderLinks(activeLinks, false, id, q);
     const excludedHTML = await renderLinks(excludedLinks, true, id, q);
+    const sourceRows = await resolveSources(bundle.provenance);
 
     col.innerHTML = `
       <div class="kb-detail-bar">
@@ -83,10 +128,10 @@ collieApp.register(function* (shared) {
           <div style="flex:1;min-width:0">
             <h1 class="kb-d-title">${esc(e.title || e.object_id)}</h1>
             <div class="kb-d-pills">
-              ${e.pinned ? `<span class="kb-badge info">${esc(t("kb.pinnedFlag", "重点"))}</span>` : ""}
+              ${e.pinned ? `<span class="kb-badge">${esc(t("kb.pinnedFlag", "重点"))}</span>` : ""}
               ${isRaw
                 ? `<span class="pill plain">${ico("lock")} ${esc(t("kb.privateOnly", "仅自己"))} · ${esc(h().kindLabel(e.kind))}</span>`
-                : `<span class="pill ${e.private ? "off" : "ok"}">${e.private ? esc(t("kb.privateOnly", "仅自己")) : esc(t("kb.makePublic", "公开到索引"))}</span>`}
+                : `<span class="pill plain">${e.private ? ico("lock") + " " + esc(t("kb.privateOnly", "仅自己")) : ico("globe") + " " + esc(t("kb.makePublic", "公开到索引"))}</span>`}
               ${e.status === "fading" ? `<span class="pill attn">${esc(t("kb.staleFlag", "久未用"))}</span>` : ""}
               <span class="pill plain">${esc(h().kbAgo(e.updated_at))}</span>
             </div>
@@ -101,11 +146,11 @@ collieApp.register(function* (shared) {
         ${isRaw ? `<div class="kb-notice">${ico("lock")}<span>${esc(t("kb.rawNotice", "原始材料默认仅自己可见。"))}</span></div>` : ""}
         ${bundle.summary ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSummary", "档案摘要"))}</span></div>
           <div class="card"><div class="kb-prose">${h().renderMarkdown(bundle.summary)}</div></div>` : ""}
-        ${bundle.provenance.length ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSources", "来源"))}<span class="muted">${bundle.provenance.length}</span></span></div>
-          <div class="card">${bundle.provenance.map((p) => `<div class="kb-src-row">
+        ${sourceRows.length ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSources", "来源"))}<span class="muted">${sourceRows.length}</span></span></div>
+          <div class="card">${sourceRows.map((s) => `<div class="kb-src-row">
             ${ico("link")}
-            <div class="kb-src-body"><div class="kb-src-name">${h().highlight(p.source || "—", q)}</div>
-            ${p.ref ? `<div class="kb-src-ref">${h().highlight(p.ref, q)}</div>` : ""}</div></div>`).join("")}</div>` : ""}
+            <div class="kb-src-body"><div class="kb-src-name">${esc(s.channel || "—")}</div>
+            ${s.name ? `<div class="kb-src-ref">${h().highlight(s.name, q)}</div>` : ""}</div></div>`).join("")}</div>` : ""}
         ${linksHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionLinks", "来源与关联"))}<span class="muted">${activeLinks.length}</span></span></div><div class="card">${linksHTML}</div>` : ""}
         ${excludedHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionExcluded", "已移除的关联"))}<span class="muted">${excludedLinks.length}</span></span></div><div class="card">${excludedHTML}</div>` : ""}
       </div></div>`;
@@ -195,6 +240,7 @@ collieApp.register(function* (shared) {
         dlg.close();
         shared.toast?.(t("kb.promoted", "已生成派生档案，默认仅自己可见"));
         await shared.refreshKBEntries();
+        shared.patchKBListBody?.();
         if (data?.entry?.object_id) {
           h().state.selectedId = data.entry.object_id;
           h().state.mobileDetail = true;
@@ -220,11 +266,13 @@ collieApp.register(function* (shared) {
       h().state.detail.delete(entry.object_id);
       h().state.entriesLoaded = false;
       await shared.refreshKBEntries();
+      shared.patchKBListBody?.();
       shared.toast?.(t("kb.trashedToast", "已移入回收站", { title: entry.title || entry.object_id }), "", {
         action: { label: t("kb.undo", "撤销"), onClick: async () => {
           await h().api.restore(entry.object_id);
           h().state.entriesLoaded = false;
           await shared.refreshKBEntries();
+          shared.patchKBListBody?.();
           shared.toast?.(t("kb.undone", "已恢复", { title: entry.title || entry.object_id }));
         } },
       });
@@ -294,6 +342,7 @@ collieApp.register(function* (shared) {
           h().state.entriesLoaded = false;
           h().closeSheet();
           await shared.refreshKBEntries();
+          shared.patchKBListBody?.();
           shared.toast?.(h().tt("kb.saved", "已恢复"));
         } catch (err) {
           shared.toast?.(err.message, "attn");
@@ -325,6 +374,7 @@ collieApp.register(function* (shared) {
           st.detail.delete(b.dataset.kbVisibility);
           st.entriesLoaded = false;
           await shared.refreshKBEntries();
+          shared.patchKBListBody?.();
           await renderKBDetail(b.dataset.kbVisibility, st.query.trim());
           shared.toast?.(h().tt("kb.saved", "已保存"));
         } catch (err) {
@@ -339,7 +389,7 @@ collieApp.register(function* (shared) {
         return;
       }
       if (b.dataset.kbAsk !== undefined) {
-        shared.replaceHash?.("#/collie");
+        await askCollie(st.detail.get(st.selectedId));
         return;
       }
       if (b.dataset.kbMore !== undefined) {

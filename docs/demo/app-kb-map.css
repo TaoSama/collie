@@ -24,7 +24,6 @@
   font-size: var(--fs-small); font-variant-numeric: tabular-nums;
 }
 .kb-map-zoom span { min-width: 42px; text-align: center; color: var(--t-meta); }
-.kb-map-zoom .icon-btn { width: 26px; height: 26px; }
 .kb-map-inspector {
   width: 340px; flex: none;
   border-left: var(--bw) solid var(--line);
@@ -74,7 +73,8 @@
     padding: 16px 16px 28px;
   }
   .kb-map-inspector.mobile-open { display: block; }
-  .kb-map-sheet-close { display: inline-grid; }
+  .kb-map-sheet-close { display: inline-grid; width: 44px; height: 44px; }
   .kb-map-zoom .icon-btn { width: 44px; height: 44px; }
-  .kb-map-bar .btn { min-height: 44px; }
+  .kb-map-bar .btn, .kb-map-bar .seg { min-height: 44px; }
+  .kb-map-inspector .btn, .kb-map-list-btn { min-height: 44px; }
 }
