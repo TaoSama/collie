@@ -38,6 +38,12 @@ func rehome(p, home string) string {
 
 var errDirectoryNotFound = errors.New("directory not found")
 
+// pathWithin reports whether target equals root or lies inside it.
+func pathWithin(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	return err == nil && rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // resolveDir expands p against home and checks it is a directory here. A
 // missing one under another computer's home is looked for under this home.
 func resolveDir(home, p string) (string, error) {

@@ -46,6 +46,8 @@
     "collie.pickEffort": ["思考强度", "Reasoning effort"],
     "collie.replyPlaceholder": ["回复…", "Reply…"],
     "collie.deliveryTitle": ["交付", "Delivery"],
+    "mention.choices": ["@ 引用候选", "@ reference suggestions"],
+    "mention.oldRoot": ["节点版本较旧，且未读到主会话目录", "This computer runs an older version, and the main session directory is unavailable"],
 
     // Main chat rendering & opt-reply
     "chat.delegate": ["交给 Collie", "Leave to Collie"],

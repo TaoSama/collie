@@ -170,5 +170,5 @@ func (s *Server) superFeedback(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	writeJSON(w, 200, sayAckJSON(e.ID, t.ID, e.Topic))
+	writeJSON(w, 200, sayAckJSON(e.ID, t.ID, e.Topic, e.Text))
 }

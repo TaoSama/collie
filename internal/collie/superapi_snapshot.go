@@ -92,6 +92,7 @@ type workerSummary struct {
 	LastError    string     `json:"last_error,omitempty"`
 	Searchable   bool       `json:"searchable,omitempty"`
 	PaneID       string     `json:"pane_id,omitempty"`
+	Machine      string     `json:"machine,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	BusySince    time.Time  `json:"busy_since,omitzero"`
 	Ended        bool       `json:"ended,omitempty"`
@@ -106,7 +107,7 @@ func summarizeWorkers(list []*Worker) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
 			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
 		})
 	}

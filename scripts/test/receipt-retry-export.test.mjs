@@ -43,10 +43,43 @@ function baseShared(api) {
   };
 }
 
+function sendFixture(prepareMentionRefs) {
+  const requests = [];
+  const shared = baseShared(async (path, opts) => {
+    requests.push([path, opts]);
+    return { entry: "e-mention", text: opts.body.text };
+  });
+  Object.assign(shared, {
+    view: "run",
+    target: {},
+    targetNow: () => ({ machine: "", kind: "" }),
+    modelNow: () => ({ model: "", effort: "" }),
+    markSuperRead() {},
+    prepareMentionRefs,
+  });
+  return { ctx: registerComposer(shared), requests };
+}
+
 test("composer exposes submitSuperSay through the shared module yield", () => {
   const ctx = registerComposer(baseShared(async () => ({ entry: "e9" })));
   assert.equal(typeof ctx.yielded.submitSuperSay, "function");
   assert.equal(typeof ctx.yielded.sendSuper, "function");
+});
+
+test("sendSuper prepares mentions only for the explicit main-composer opt-in", async () => {
+  let prepares = 0;
+  const { ctx, requests } = sendFixture(async () => {
+    prepares++;
+    return [{ token: "@worker-a", kind: "session", name: "worker-a" }];
+  });
+  await ctx.yielded.sendSuper("用 @scope/pkg 的实现", { entry: "e1" }, "用 @scope/pkg 的实现", undefined, null, { pick: true });
+  assert.equal(prepares, 0);
+  assert.equal("mentions" in requests[0][1].body, false);
+
+  await ctx.yielded.sendSuper("看 @worker-a", null, "看 @worker-a", undefined, null, { mentions: true });
+  assert.equal(prepares, 1);
+  assert.equal(requests[1][1].body.mentions[0].name, "worker-a");
+  assert.match(composerSrc, /clearCrossTopic: true, mentions: true/);
 });
 
 test("shared submitSuperSay posts the pending entry and marks it queued", async () => {
