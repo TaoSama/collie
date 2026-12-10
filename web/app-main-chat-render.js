@@ -36,7 +36,15 @@ collieApp.register(function* (shared) {
     const PAW_SVG = '<svg class="reply-delegate-paw" viewBox="0 0 24 24" aria-hidden="true"><g transform="rotate(-16 12 12)"><ellipse cx="4.1" cy="11.5" rx="2.1" ry="2.55" transform="rotate(-16 4.1 11.5)"/><ellipse cx="8.7" cy="6.2" rx="2.1" ry="2.65" transform="rotate(-6 8.7 6.2)"/><ellipse cx="15.3" cy="6.2" rx="2.1" ry="2.65" transform="rotate(6 15.3 6.2)"/><ellipse cx="19.9" cy="11.5" rx="2.1" ry="2.55" transform="rotate(16 19.9 11.5)"/><path d="M12 11.5c2.6 0 5.3 2.4 5.6 5.1.25 2.1-1.25 3.6-3.4 3.6h-4.4c-2.15 0-3.65-1.5-3.4-3.6.3-2.7 3-5.1 5.6-5.1Z"/></g></svg>';
     const PEN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>';
     const SETTLED_CHECK_SVG = '<svg class="settled-pill-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-    const SETTLED_CHECK_PLAIN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    // Brand paw for a chosen option: ink pads in currentColor, one coral toe via .settled-paw-coral.
+    // Geometry is the 64-unit Duomu mark used by the app icon and share cards.
+    const SETTLED_PAW_SVG = '<svg class="settled-paw-ico" viewBox="0 0 64 64" aria-hidden="true">'
+      + '<path d="M 11.28 21.24 C 13.78 20.23 16.89 22.08 18.23 25.38 C 19.56 28.69 18.61 32.18 16.11 33.19 C 13.61 34.21 10.50 32.35 9.16 29.05 C 7.83 25.75 8.78 22.25 11.28 21.24 Z" fill="currentColor"/>'
+      + '<path d="M 24.40 10.54 C 27.19 10.15 29.87 12.83 30.39 16.52 C 30.91 20.22 29.07 23.53 26.28 23.93 C 23.50 24.32 20.82 21.64 20.30 17.94 C 19.78 14.24 21.62 10.93 24.40 10.54 Z" fill="currentColor"/>'
+      + '<path d="M 52.72 21.24 C 55.22 22.25 56.17 25.75 54.84 29.05 C 53.50 32.35 50.39 34.21 47.89 33.19 C 45.39 32.18 44.44 28.69 45.77 25.38 C 47.11 22.08 50.22 20.23 52.72 21.24 Z" fill="currentColor"/>'
+      + '<path d="M 32.00 30.75 C 39.70 30.75 46.98 36.99 46.98 44.27 C 46.98 49.26 43.23 52.38 38.66 52.38 C 35.95 52.38 34.08 50.93 32.00 50.93 C 29.92 50.93 28.05 52.38 25.34 52.38 C 20.77 52.38 17.02 49.26 17.02 44.27 C 17.02 36.99 24.30 30.75 32.00 30.75 Z" fill="currentColor"/>'
+      + '<path class="settled-paw-coral" d="M 39.60 10.54 C 42.38 10.93 44.22 14.24 43.70 17.94 C 43.18 21.64 40.50 24.32 37.72 23.93 C 34.93 23.53 33.09 20.22 33.61 16.52 C 34.13 12.83 36.81 10.15 39.60 10.54 Z"/>'
+      + '</svg>';
     const SETTLED_PENCIL_SVG = '<svg class="settled-pill-ico" viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(0 0.5)"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></g></svg>';
     const SETTLED_CHEV_SVG = '<svg class="settled-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
     const DISMISS_SVG = '<svg class="settled-pill-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
@@ -85,14 +93,14 @@ collieApp.register(function* (shared) {
         ...(canDelegate(opts) ? [DELEGATE_LABEL] : [])] : opts;
       const trayChipsHTML = trayOpts.map((o) => {
         const picked = !dismissed && !isCustom && o === pickedOpt;
-        return `<span class="ro-opt${picked ? " is-picked" : ""}">${picked ? SETTLED_CHECK_PLAIN_SVG : ""}${(0, shared.esc)(o)}</span>`;
+        return `<span class="ro-opt${picked ? " is-picked" : ""}">${picked ? SETTLED_PAW_SVG : ""}${(0, shared.esc)(o)}</span>`;
       }).join("");
       const timeHTML = timeText
         ? `<span class="settled-time">${(0, shared.esc)(timeText)}</span><span class="settled-dot" aria-hidden="true">·</span>`
         : "";
       const kind = dismissed ? "dismissed" : isCustom ? "custom" : "opt";
       const pillClass = dismissed ? "is-dismissed" : isCustom ? "is-custom" : "is-opt";
-      const pillIcon = dismissed ? DISMISS_SVG : isCustom ? SETTLED_PENCIL_SVG : SETTLED_CHECK_SVG;
+      const pillIcon = dismissed ? DISMISS_SVG : isCustom ? SETTLED_PENCIL_SVG : SETTLED_PAW_SVG;
       return `<div class="settled-block${isOpen ? " is-open" : ""}"${dismissed ? ' tabindex="-1"' : ""} data-settled-record="${(0, shared.esc)(e.id)}" data-settled-kind="${kind}">`
         + `<div class="settled-line">`
         + `<span class="settled-pill ${pillClass}${pulseCls}"${titleAttr}>${pillIcon}<span class="settled-pill-txt">${(0, shared.esc)(clipped)}</span></span>`
