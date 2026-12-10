@@ -148,9 +148,14 @@ collieApp.register(function* (shared) {
     }
     const runInput = $("#run-input");
     if (runInput) {
-      runInput.placeholder = isTopic
-        ? r.tx("topic.replyPlaceholder", "回复「{name}」…", { name: req.name })
-        : r.tx("collie.replyPlaceholder", "回复…");
+      if (!isTopic) {
+        runInput.placeholder = r.tx("collie.replyPlaceholder", "回复…");
+      } else {
+        const liveTopic = r.topics.get(req.name);
+        runInput.placeholder = liveTopic?.state === "done" && liveTopic?.manual_closed
+          ? r.tx("topic.closedReplyPlaceholder", "发送消息将重新打开此话题…")
+          : r.tx("topic.replyPlaceholder", "回复「{name}」…", { name: req.name });
+      }
     }
     (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
     pane.hidden = false; pane.classList.toggle("is-topic", isTopic);
@@ -225,6 +230,15 @@ collieApp.register(function* (shared) {
     readerEntries = merged;
     const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: merged.length };
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    const runComposer = $("#run-composer");
+    const runInput = $("#run-input");
+    // Don't fight the option-compose flow: while a decision draft is linked,
+    // app-opt-compose owns the "回复这条…" placeholder.
+    if (runInput && !runComposer?._isOptLinked?.()) {
+      runInput.placeholder = t.state === "done" && t.manual_closed
+        ? r.tx("topic.closedReplyPlaceholder", "发送消息将重新打开此话题…")
+        : r.tx("topic.replyPlaceholder", "回复「{name}」…", { name });
+    }
     const drawn = shared.drawn || {};
     const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + T.topicEntriesHTML(merged, {
       esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,

@@ -97,6 +97,37 @@ func (sp *Super) markManualCloseSavedLocked(written map[string]string) {
 	}
 }
 
+// manualReopenKVLocked prepares the KV payload after dropping one topic's
+// marker, for callers that must persist the reopen inside their own transaction
+// (a trigger commit whose entry only reaches appendEntryLocked post-commit).
+func (sp *Super) manualReopenKVLocked(topic string) (string, bool, error) {
+	if topic == "" {
+		return "", false, nil
+	}
+	if _, ok := sp.topicManualClosed[topic]; !ok {
+		return "", false, nil
+	}
+	next := cloneManualCloseMap(sp.topicManualClosed)
+	delete(next, topic)
+	b, err := json.Marshal(pruneManualCloseMap(next, keepTopicChatAt))
+	if err != nil {
+		return "", false, err
+	}
+	return string(b), true, nil
+}
+
+// applyCommittedManualReopenLocked mirrors a reopen already written to SQLite.
+func (sp *Super) applyCommittedManualReopenLocked(topic string) {
+	if topic == "" {
+		return
+	}
+	if _, ok := sp.topicManualClosed[topic]; ok {
+		delete(sp.topicManualClosed, topic)
+		sp.topicManualClosed = pruneManualCloseMap(sp.topicManualClosed, keepTopicChatAt)
+		sp.topicManualDirty = false
+	}
+}
+
 // applyManualCloseLocked forces a manually closed topic into the done view.
 func (sp *Super) applyManualCloseLocked(out []topicView) {
 	if len(sp.topicManualClosed) == 0 {
@@ -174,18 +205,24 @@ func (sp *Super) topicExistsLocked(topic string) bool {
 			return true
 		}
 	}
-	return false
+	// A topic visible only through a held decision (its entries left the memory
+	// window) must still be closeable: topicViewsLocked surfaces it the same way.
+	return len(sp.topicPendingIDsLocked(topic, sp.now())) > 0
 }
 
 // closeTopicLocked manually closes a topic and dismisses its live decisions in
-// one transaction.
-func (sp *Super) closeTopicLocked(name string) error {
+// one transaction. It is idempotent: closing an already-closed topic keeps the
+// original record (so its undo stays valid) and reports changed=false.
+func (sp *Super) closeTopicLocked(name string) (bool, error) {
 	name = cleanTopic(name)
 	if name == "" {
-		return errors.New("话题名称不能为空")
+		return false, errors.Join(errManualCloseValidation, errors.New("话题名称不能为空"))
+	}
+	if _, already := sp.topicManualClosed[name]; already {
+		return false, nil
 	}
 	if !sp.topicExistsLocked(name) {
-		return errors.New("话题不存在")
+		return false, errors.Join(errManualCloseValidation, errors.New("话题不存在"))
 	}
 	now := sp.now()
 	pendingIDs := sp.topicPendingIDsLocked(name, now)
@@ -198,18 +235,18 @@ func (sp *Super) closeTopicLocked(name string) error {
 		}
 		sp.setManualCloseLocked(name, manualCloseRecord{ClosedAt: now, PendingIDs: pendingIDs})
 		sp.changed()
-		return nil
+		return true, nil
 	}
 
 	stagedChat, extraKV, err := sp.stageTopicChatForCommitLocked()
 	if err != nil {
-		return err
+		return false, err
 	}
 	nextClosed := cloneManualCloseMap(sp.topicManualClosed)
 	nextClosed[name] = manualCloseRecord{ClosedAt: now, PendingIDs: slices.Clone(pendingIDs)}
 	manualJSON, err := json.Marshal(pruneManualCloseMap(nextClosed, keepTopicChatAt))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if extraKV == nil {
 		extraKV = map[string]string{}
@@ -230,7 +267,7 @@ func (sp *Super) closeTopicLocked(name string) error {
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
 	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
-		return err
+		return false, err
 	}
 	sp.st.Dismissed = nextDismissed
 	sp.st.Held = nextHeld
@@ -244,7 +281,7 @@ func (sp *Super) closeTopicLocked(name string) error {
 	sp.st.trim()
 	sp.pruneSearchHashesLocked()
 	sp.dirty, sp.deletedTimers = false, nil
-	return nil
+	return true, nil
 }
 
 // reopenTopicLocked drops the manual marker without restoring decisions: the
@@ -252,7 +289,7 @@ func (sp *Super) closeTopicLocked(name string) error {
 func (sp *Super) reopenTopicLocked(name string) (bool, error) {
 	name = cleanTopic(name)
 	if name == "" {
-		return false, errors.New("话题名称不能为空")
+		return false, errors.Join(errManualCloseValidation, errors.New("话题名称不能为空"))
 	}
 	if _, ok := sp.topicManualClosed[name]; !ok {
 		return false, nil
@@ -269,11 +306,12 @@ func (sp *Super) reopenTopicLocked(name string) (bool, error) {
 }
 
 // undoCloseTopicLocked drops the marker and restores the decisions that were
-// dismissed together with the close, so a five-second undo is a real rollback.
+// dismissed together with the close, so a five-second undo is a real rollback —
+// including held decisions whose entries have left the in-memory window.
 func (sp *Super) undoCloseTopicLocked(name string) (bool, error) {
 	name = cleanTopic(name)
 	if name == "" {
-		return false, errors.New("话题名称不能为空")
+		return false, errors.Join(errManualCloseValidation, errors.New("话题名称不能为空"))
 	}
 	rec, ok := sp.topicManualClosed[name]
 	if !ok {
@@ -283,8 +321,14 @@ func (sp *Super) undoCloseTopicLocked(name string) (bool, error) {
 	if sp.db == nil {
 		delete(sp.topicManualClosed, name)
 		sp.topicManualDirty = true
+		quoted := sp.quotesLocked()
 		for _, id := range rec.PendingIDs {
 			delete(sp.st.Dismissed, id)
+			if e, idx := sp.entryLocked(id); idx < 0 && askEntry(e) &&
+				sp.heldWaitsWithDismissedLocked(e, now, quoted, sp.st.Dismissed) && !slices.Contains(sp.st.Held, id) {
+				sp.st.Held = append(sp.st.Held, id)
+				sp.heldCache[id] = e
+			}
 		}
 		sp.changed()
 		return true, nil
@@ -318,7 +362,26 @@ func (sp *Super) undoCloseTopicLocked(name string) (bool, error) {
 			restore[id] = true
 		}
 	}
+	quoted := sp.quotesLocked()
 	nextHeld, dropHeld := sp.nextHeldLocked(now, nextDismissed, sp.peekHeldEntryLocked)
+	// nextHeldLocked only rescans the current Held slice and live entries; bring
+	// back held-only decisions (outside the memory window) explicitly, mirroring
+	// restore-pending, and respect the maxHeld ceiling.
+	restoreHeld := []string{}
+	for _, id := range rec.PendingIDs {
+		e, idx := sp.entryLocked(id)
+		if idx < 0 && askEntry(e) && sp.heldWaitsWithDismissedLocked(e, now, quoted, nextDismissed) &&
+			!slices.Contains(nextHeld, id) {
+			restoreHeld = append(restoreHeld, id)
+		}
+	}
+	nextHeld = append(nextHeld, restoreHeld...)
+	var extraDropped []string
+	if n := len(nextHeld); n > maxHeld {
+		extraDropped = append(extraDropped, nextHeld[:n-maxHeld]...)
+		nextHeld = nextHeld[n-maxHeld:]
+	}
+	dropHeld = append(dropHeld, extraDropped...)
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
@@ -327,9 +390,20 @@ func (sp *Super) undoCloseTopicLocked(name string) (bool, error) {
 	}
 	sp.st.Dismissed = nextDismissed
 	sp.st.Held = nextHeld
+	dropSet := map[string]bool{}
+	for _, dropID := range dropHeld {
+		dropSet[dropID] = true
+	}
 	for _, dropID := range dropHeld {
 		if !restore[dropID] {
 			delete(sp.heldCache, dropID)
+		}
+	}
+	for _, id := range restoreHeld {
+		if !dropSet[id] {
+			if e, idx := sp.entryLocked(id); idx < 0 && e != nil {
+				sp.heldCache[id] = e
+			}
 		}
 	}
 	sp.applyCommittedTopicChatLocked(stagedChat)
