@@ -223,11 +223,14 @@ func cwdOfContext(ctx context.Context, pids []int) map[int]string {
 // externalCache keeps discovery cheap when several viewers poll. A non-nil
 // ready channel marks a refresh in flight: concurrent callers wait for it
 // instead of each running their own process scan, so a burst of requests can
-// never pile up blocked discoveries.
+// never pile up blocked discoveries. gen is the invalidation generation: a
+// refresh that lost a forgetExternal() while scanning must not publish its
+// stale snapshot over the invalidation.
 var externalCache struct {
 	sync.Mutex
 	at    time.Time
 	list  []*External
+	gen   uint64
 	ready chan struct{}
 }
 
@@ -239,6 +242,7 @@ var listExternalProcs = listProcs
 func forgetExternal() {
 	externalCache.Lock()
 	externalCache.at = time.Time{}
+	externalCache.gen++
 	externalCache.Unlock()
 }
 
@@ -268,16 +272,27 @@ func (s *Server) externalSessions() []*External {
 	if ready == nil {
 		ready = make(chan struct{})
 		externalCache.ready = ready
+		gen := externalCache.gen
 		externalCache.Unlock()
-		list, ok := s.discoverExternalSessions()
-		externalCache.Lock()
-		if ok {
-			externalCache.at = time.Now()
-			externalCache.list = list
-		}
-		externalCache.ready = nil
-		close(ready)
-		externalCache.Unlock()
+
+		var list []*External
+		ok := false
+		// Publication and waiter release run in a defer so a panicking
+		// discovery still clears ready: a dead leader must not park every
+		// later caller on a channel that never closes.
+		defer func() {
+			externalCache.Lock()
+			if ok && externalCache.gen == gen {
+				externalCache.at = time.Now()
+				externalCache.list = list
+			}
+			if externalCache.ready == ready {
+				externalCache.ready = nil
+			}
+			close(ready)
+			externalCache.Unlock()
+		}()
+		list, ok = s.discoverExternalSessions()
 		if !ok {
 			return []*External{}
 		}
@@ -285,8 +300,9 @@ func (s *Server) externalSessions() []*External {
 	}
 	externalCache.Unlock()
 	<-ready
-	// The leader may have failed or its snapshot may already have aged out;
-	// re-entering either takes the fresh snapshot or starts the next refresh.
+	// The leader may have failed, been fenced by an invalidation, or its
+	// snapshot may already have aged out; re-entering either takes the fresh
+	// snapshot or starts the next refresh.
 	return s.externalSessions()
 }
 

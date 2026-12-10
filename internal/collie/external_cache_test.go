@@ -117,3 +117,95 @@ func TestExternalSessionsRetriesAfterScanFailure(t *testing.T) {
 		t.Fatalf("retry after failure: list=%d scans=%d, want 0/2", len(list), scans.Load())
 	}
 }
+
+// A forgetExternal() landing while the leader is scanning must fence the
+// publication: publishing the stale snapshot on top of the invalidation would
+// hide stops, deletions and pin changes until the next TTL expired.
+func TestExternalSessionsDropsSnapshotInvalidatedDuringScan(t *testing.T) {
+	var scans atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	stubExternalProcs(t, func() (map[int]*proc, error) {
+		if scans.Add(1) == 2 {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+		return map[int]*proc{}, nil
+	})
+	s := &Server{home: t.TempDir()}
+
+	s.externalSessions() // scan 1 publishes the first snapshot
+	forgetExternal()     // gen 1: the cached snapshot is stale
+
+	leaderDone := make(chan struct{})
+	go func() {
+		s.externalSessions() // scan 2 blocks before returning
+		close(leaderDone)
+	}()
+	<-entered
+	forgetExternal() // gen 2: invalidation during the scan
+	close(release)
+	<-leaderDone
+
+	// Scan 2 was fenced, so nothing fresh is cached and this call must rescan.
+	s.externalSessions()
+	if got := scans.Load(); got != 3 {
+		t.Fatalf("scans = %d, want 3: a snapshot invalidated during scan must not be published", got)
+	}
+}
+
+// A panicking discovery still has to close its ready channel, or every later
+// caller parks forever and the goroutine pile-up returns through another door.
+func TestExternalSessionsReleasesWaitersAfterDiscoverPanic(t *testing.T) {
+	var scans atomic.Int32
+	leaderEntered := make(chan struct{})
+	releaseLeader := make(chan struct{})
+	var once sync.Once
+	stubExternalProcs(t, func() (map[int]*proc, error) {
+		if scans.Add(1) == 1 {
+			once.Do(func() { close(leaderEntered) })
+			<-releaseLeader
+			panic("boom")
+		}
+		return map[int]*proc{}, nil
+	})
+	s := &Server{home: t.TempDir()}
+
+	leaderDone := make(chan struct{})
+	go func() {
+		defer func() {
+			recover()
+			close(leaderDone)
+		}()
+		s.externalSessions()
+	}()
+	<-leaderEntered
+
+	const waiterCount = 6
+	var waiters sync.WaitGroup
+	waiters.Add(waiterCount)
+	for i := 0; i < waiterCount; i++ {
+		go func() {
+			defer waiters.Done()
+			s.externalSessions() // parks on ready, then re-enters after the panic
+		}()
+	}
+	// Let every waiter park on the leader's ready channel.
+	time.Sleep(100 * time.Millisecond)
+	close(releaseLeader)
+	<-leaderDone
+
+	done := make(chan struct{})
+	go func() { waiters.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiters stayed blocked after the panicking leader released ready")
+	}
+	// Scan 1 panicked; exactly one of the re-entering callers leads scan 2 and
+	// the rest take its fresh snapshot.
+	if got := scans.Load(); got != 2 {
+		t.Fatalf("scans after panic recovery = %d, want 2", got)
+	}
+}
