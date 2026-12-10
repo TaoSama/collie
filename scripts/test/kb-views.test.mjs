@@ -198,10 +198,13 @@ test("the empty library state uses the localized colon", async () => {
 test("a raw entry exposes promotion actions that post to the promote endpoint", async () => {
   const { shared, hosts, calls, click } = harness();
   shared.api = async (path, opts) => {
-    if (path === "/api/kb/entries/raw-1") {
-      return { entry: { object_id: "raw-1", kind: "doc", title: "Raw", revision: 1, private: true }, provenance: [] };
-    }
     calls.push([path, opts]);
+    if (path === "/api/kb/entries/raw-1" || path === "/api/kb/entries/topic-derived") {
+      const id = path.endsWith("topic-derived") ? "topic-derived" : "raw-1";
+      return { entry: { object_id: id, kind: "doc", title: "Raw", revision: 1, private: true }, provenance: [] };
+    }
+    if (path === "/api/kb/overview") return { projects: 1, topics: 1, fading: 0 };
+    if (path === "/api/kb/entries") return { entries: [] };
     return { ok: true, entry: { object_id: "topic-derived", kind: "topic" } };
   };
   await shared.openEntryDetail("raw-1");
@@ -219,15 +222,23 @@ test("a raw entry exposes promotion actions that post to the promote endpoint", 
   await click({ target: promote, preventDefault() {} });
   assert.ok(calls.some(([p, o]) => p === "/api/kb/entries/promote"
     && o.body.object_id === "raw-1" && o.body.kind === "topic"));
+  // The library list and overview counts must be re-fetched, and the freshly
+  // created derived entry's detail must be opened rather than the raw source.
+  assert.ok(calls.some(([p]) => p === "/api/kb/entries" && calls.indexOf(calls.find(([x]) => x === "/api/kb/entries/promote")) < calls.lastIndexOf(calls.find(([x]) => x === "/api/kb/entries"))),
+    "promotion must refresh the library list after the POST");
+  assert.ok(calls.some(([p]) => p === "/api/kb/overview"), "promotion must refresh overview counts");
+  assert.ok(calls.some(([p]) => p === "/api/kb/entries/topic-derived"), "promotion must open the new derived entry detail");
 });
 
 test("a derived entry exposes the visibility switch but no promotion actions", async () => {
   const { shared, hosts, calls, click } = harness();
   shared.api = async (path, opts) => {
+    calls.push([path, opts]);
     if (path === "/api/kb/entries/topic-1") {
       return { entry: { object_id: "topic-1", kind: "topic", title: "T", revision: 2, private: true }, provenance: [] };
     }
-    calls.push([path, opts]);
+    if (path === "/api/kb/overview") return { projects: 1, topics: 0, fading: 0 };
+    if (path === "/api/kb/entries") return { entries: [] };
     return { ok: true };
   };
   await shared.openEntryDetail("topic-1");
@@ -240,6 +251,13 @@ test("a derived entry exposes the visibility switch but no promotion actions", a
     closest: (sel) => (sel === "button" ? toggle : null),
   };
   await click({ target: toggle, preventDefault() {} });
-  assert.ok(calls.some(([p, o]) => p === "/api/kb/entries/private"
+  const privateCall = calls.findIndex(([p]) => p === "/api/kb/entries/private");
+  assert.ok(privateCall >= 0 && calls.some(([p, o]) => p === "/api/kb/entries/private"
     && o.body.object_id === "topic-1" && o.body.private === false));
+  // The list (with its Private flag) must be re-fetched after the toggle and
+  // the same entry's detail reopened.
+  assert.ok(calls.some(([p], i) => p === "/api/kb/entries" && i > privateCall),
+    "visibility change must refresh the library list");
+  assert.ok(calls.some(([p], i) => p === "/api/kb/entries/topic-1" && i > privateCall),
+    "visibility change must reopen the entry detail");
 });

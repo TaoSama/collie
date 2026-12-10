@@ -397,7 +397,11 @@ collieApp.register(function* (shared) {
           body: { object_id: sourceID, kind: button.dataset.kbPromoteKind, title: "" },
         });
         shared.toast?.(tt("kb.promoted", "已生成派生档案"));
-        if (data?.entry?.object_id) await openEntryDetail(sourceID);
+        // Re-render the library so the new entry and the overview counts
+        // update immediately, then open the freshly created derived object
+        // instead of staying on the raw source detail.
+        await openKB("");
+        if (data?.entry?.object_id) await openEntryDetail(data.entry.object_id);
       } catch (err) {
         shared.toast?.(err.message, "attn");
         button.disabled = false;
@@ -411,6 +415,9 @@ collieApp.register(function* (shared) {
           body: { object_id: objectID, private: button.dataset.kbPrivate === "true" },
         });
         shared.toast?.(tt("kb.saved", "已保存"));
+        // The list row's Private flag must track the visibility change, then
+        // the detail reopens with the new toggle state.
+        await openKB("");
         await openEntryDetail(objectID);
       } catch (err) {
         shared.toast?.(err.message, "attn");

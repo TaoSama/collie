@@ -93,6 +93,9 @@
         title: "派生知识主题", parent_id: "", status: "active", revision: 1, private: true,
         updated_at: Math.floor(Date.now() / 1000), last_seen_at: Math.floor(Date.now() / 1000),
       };
+      // Keep the promoted entry resolvable through the detail endpoint so the
+      // UI can reopen it and render the visibility switch.
+      if (!mockEntries.some((e) => e.object_id === promoted.object_id)) mockEntries.push(promoted);
       return kbJSON({ ok: true, entry: promoted });
     }
     if (p.startsWith("/api/kb/entries/")) {
