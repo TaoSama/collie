@@ -1,0 +1,405 @@
+package collie
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// linuxContainerView is the resource perspective of the process's cgroup.
+// The zero value means no limiting cgroup was detected: callers keep the
+// host /proc readings untouched.
+type linuxContainerView struct {
+	// memLimited is true when a finite quota strictly below host MemTotal applies.
+	memLimited   bool
+	memTotal     uint64
+	memAvailable uint64
+
+	// psiCgroup carries the container directory's PSI readings (cgroup v2).
+	psiCgroup bool
+	psiSome   float64
+	psiFull   float64
+	// psiZero means a limiting cgroup without container PSI (cgroup v1): host
+	// PSI must not be attributed to the container.
+	psiZero bool
+
+	// hideLoad is true when CPU quota is constrained and /proc/loadavg is not
+	// virtualized by lxcfs, so the host-wide load average is meaningless here.
+	hideLoad bool
+}
+
+type cgroupSelfPaths struct {
+	v2Path     string // "0::<path>"
+	memoryPath string // v1 memory controller relative path
+	cpuPath    string // v1 cpu,cpuacct controller relative path
+}
+
+type mountInfoEntry struct {
+	MountPoint string // mount point in this namespace
+	FSType     string
+	SuperOpts  string
+}
+
+// parseCgroupSelf parses /proc/self/cgroup. The unified line is "0::/path";
+// v1 lines are "id:controller[,controller]:/path", e.g.
+// "11:memory:/docker/abc" or "6:cpu,cpuacct:/".
+func parseCgroupSelf(raw string) cgroupSelfPaths {
+	var c cgroupSelfPaths
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.SplitN(line, ":", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		controllers, path := fields[1], fields[2]
+		if fields[0] == "0" && controllers == "" {
+			c.v2Path = path
+			continue
+		}
+		for _, ctrl := range strings.Split(controllers, ",") {
+			switch ctrl {
+			case "memory":
+				c.memoryPath = path
+			case "cpu":
+				c.cpuPath = path
+			}
+		}
+	}
+	return c
+}
+
+// parseMountInfoEntries parses /proc/self/mountinfo lines.
+func parseMountInfoEntries(raw string) []mountInfoEntry {
+	var out []mountInfoEntry
+	for _, line := range strings.Split(raw, "\n") {
+		pre, post, ok := strings.Cut(line, " - ")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(pre)
+		g := strings.Fields(post)
+		if len(f) < 5 || len(g) < 3 {
+			continue
+		}
+		out = append(out, mountInfoEntry{
+			MountPoint: unescapeMount(f[4]),
+			FSType:     g[0],
+			SuperOpts:  g[2],
+		})
+	}
+	return out
+}
+
+func mountHasOpt(m mountInfoEntry, opt string) bool {
+	for _, tok := range strings.Split(m.SuperOpts, ",") {
+		if tok == opt {
+			return true
+		}
+	}
+	return false
+}
+
+func findCgroup2Mount(mounts []mountInfoEntry) (mountInfoEntry, bool) {
+	for _, m := range mounts {
+		if m.FSType == "cgroup2" {
+			return m, true
+		}
+	}
+	return mountInfoEntry{}, false
+}
+
+func findCgroupV1Mount(mounts []mountInfoEntry, controller string) (mountInfoEntry, bool) {
+	for _, m := range mounts {
+		if m.FSType == "cgroup" && mountHasOpt(m, controller) {
+			return m, true
+		}
+	}
+	return mountInfoEntry{}, false
+}
+
+// hasLoadavgMount reports whether /proc/loadavg has its own mount, which is
+// how lxcfs presents a virtualized load average.
+func hasLoadavgMount(mounts []mountInfoEntry) bool {
+	for _, m := range mounts {
+		if m.MountPoint == "/proc/loadavg" {
+			return true
+		}
+	}
+	return false
+}
+
+// cgroupDirCandidates lists the directories to try for a controller: the
+// mount point joined with the /proc/self/cgroup relative path first, then the
+// mount root itself. The latter covers runtimes that bind-mount the container
+// cgroup directly onto the controller mount point.
+func cgroupDirCandidates(fsRoot, mountPoint, relPath string) []string {
+	base := filepath.Join(fsRoot, mountPoint)
+	if relPath == "" || relPath == "/" || relPath == "." {
+		return []string{base}
+	}
+	return []string{filepath.Join(base, relPath), base}
+}
+
+// resolveCgroupDir returns the first existing candidate directory.
+func resolveCgroupDir(fsRoot, mountPoint, relPath string) string {
+	candidates := cgroupDirCandidates(fsRoot, mountPoint, relPath)
+	for _, dir := range candidates {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			return dir
+		}
+	}
+	return candidates[len(candidates)-1]
+}
+
+// cgroupUnlimitedFloor is the kernel's sentinel range for an unlimited v1
+// memory limit (typically 9223372036854771712 = 2^63-4096 or MaxInt64).
+const cgroupUnlimitedFloor = uint64(1 << 62)
+
+// parseCgroupLimit parses a cgroup byte limit. The literal "max" (v2) and
+// the near-Int64 sentinel (v1) both mean unlimited.
+func parseCgroupLimit(raw string) (limit uint64, unlimited bool) {
+	s := strings.TrimSpace(raw)
+	if s == "max" {
+		return 0, true
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, true
+	}
+	if v >= cgroupUnlimitedFloor {
+		return 0, true
+	}
+	return v, false
+}
+
+func parseCgroupUint(raw string) uint64 {
+	v, _ := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	return v
+}
+
+// cgroupMemoryView derives quota total and available from limit, current usage
+// and reclaimable file cache. workingSet = max(current - reclaimable, 0).
+func cgroupMemoryView(limit, current, reclaimable uint64, limited bool) (total, available uint64) {
+	if !limited || limit == 0 {
+		return 0, 0
+	}
+	working := current
+	if reclaimable < working {
+		working -= reclaimable
+	} else {
+		working = 0
+	}
+	if working < limit {
+		available = limit - working
+	}
+	return limit, available
+}
+
+// parseCgroupV2Reclaimable prefers inactive_file + active_file and falls back
+// to the aggregated file field.
+func parseCgroupV2Reclaimable(statRaw string) uint64 {
+	kv := keyValues(statRaw, " ")
+	if _, ok := kv["inactive_file"]; ok {
+		return parseCgroupUint(kv["inactive_file"]) + parseCgroupUint(kv["active_file"])
+	}
+	if _, ok := kv["active_file"]; ok {
+		return parseCgroupUint(kv["active_file"])
+	}
+	return parseCgroupUint(kv["file"])
+}
+
+// parseCgroupV1Reclaimable prefers total_inactive_file + total_active_file and
+// falls back to cache - shmem - unevictable.
+func parseCgroupV1Reclaimable(statRaw string) uint64 {
+	kv := keyValues(statRaw, " ")
+	if _, ok := kv["total_inactive_file"]; ok {
+		return parseCgroupUint(kv["total_inactive_file"]) + parseCgroupUint(kv["total_active_file"])
+	}
+	if _, ok := kv["total_active_file"]; ok {
+		return parseCgroupUint(kv["total_active_file"])
+	}
+	cache := parseCgroupUint(kv["cache"])
+	shmem := parseCgroupUint(kv["shmem"])
+	unevictable := parseCgroupUint(kv["unevictable"])
+	if shmem+unevictable >= cache {
+		return 0
+	}
+	return cache - shmem - unevictable
+}
+
+// parseCPUQuotaV2 parses cpu.max ("max $period" or "$quota $period").
+func parseCPUQuotaV2(raw string) (quota int64, constrained bool) {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 || fields[0] == "max" {
+		return 0, false
+	}
+	q, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil || q <= 0 {
+		return 0, false
+	}
+	return q, true
+}
+
+// parseCPUQuotaV1 parses cpu.cfs_quota_us / cpu.cfs_period_us. A negative
+// quota (normally -1) means unlimited.
+func parseCPUQuotaV1(quotaRaw, periodRaw string) (quota, period int64, constrained bool) {
+	q, err := strconv.ParseInt(strings.TrimSpace(quotaRaw), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	p, _ := strconv.ParseInt(strings.TrimSpace(periodRaw), 10, 64)
+	return q, p, q > 0
+}
+
+// parseCPUInfoPhysicalCores counts distinct physical cores from
+// physical id/core id pairs; falls back to logical processor count when the
+// topology fields are absent.
+func parseCPUInfoPhysicalCores(raw string) int {
+	type coreKey struct{ phys, core string }
+	seen := map[coreKey]bool{}
+	processors := 0
+	var phys, core string
+	havePhys, haveCore := false, false
+	flush := func() {
+		if havePhys && haveCore {
+			seen[coreKey{phys, core}] = true
+		}
+		phys, core = "", ""
+		havePhys, haveCore = false, false
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "processor":
+			flush()
+			processors++
+		case "physical id":
+			phys, havePhys = strings.TrimSpace(v), true
+		case "core id":
+			core, haveCore = strings.TrimSpace(v), true
+		}
+	}
+	flush()
+	if len(seen) > 0 {
+		return len(seen)
+	}
+	return processors
+}
+
+func readCgroupFile(dir, name string) string {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// readLinuxContainerView inspects the cgroup hierarchy under procRoot (the
+// /proc directory) and fsRoot (the filesystem root hosting mount points such
+// as /sys/fs/cgroup). Host MemTotal is read from procRoot/meminfo.
+func readLinuxContainerView(fsRoot, procRoot string, numCPU int) linuxContainerView {
+	var v linuxContainerView
+	selfRaw, err := os.ReadFile(filepath.Join(procRoot, "self", "cgroup"))
+	if err != nil {
+		return v
+	}
+	self := parseCgroupSelf(string(selfRaw))
+	mounts := parseMountInfoEntries(readCgroupFile(procRoot, filepath.Join("self", "mountinfo")))
+	loadavgVirtualized := hasLoadavgMount(mounts)
+	cpuLimited := linuxCPUConstrained(fsRoot, procRoot, self, mounts, numCPU)
+	v.hideLoad = cpuLimited && !loadavgVirtualized
+
+	var hostMemTotal uint64
+	if host, ok := parseLinuxMemInfo(readCgroupFile(procRoot, "meminfo")); ok {
+		hostMemTotal = host.TotalBytes
+	}
+
+	// cgroup v2: the unified hierarchy carries memory and cpu files together.
+	if m, ok := findCgroup2Mount(mounts); ok && self.v2Path != "" {
+		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.v2Path)
+		if maxRaw := readCgroupFile(dir, "memory.max"); maxRaw != "" {
+			limit, unlimited := parseCgroupLimit(maxRaw)
+			current := parseCgroupUint(readCgroupFile(dir, "memory.current"))
+			reclaim := parseCgroupV2Reclaimable(readCgroupFile(dir, "memory.stat"))
+			total, avail := cgroupMemoryView(limit, current, reclaim, !unlimited)
+			if total > 0 && (hostMemTotal == 0 || total < hostMemTotal) {
+				v.memLimited, v.memTotal, v.memAvailable = true, total, avail
+			}
+		}
+		if v.memLimited || cpuLimited {
+			// A limiting v2 cgroup exposes its own PSI; never use host PSI.
+			v.psiCgroup = true
+			if psi := readCgroupFile(dir, "memory.pressure"); psi != "" {
+				v.psiSome, v.psiFull = parseLinuxPSIMemory(psi)
+			}
+		}
+		return v
+	}
+
+	// cgroup v1: memory and cpu live in separate controller mounts.
+	if m, ok := findCgroupV1Mount(mounts, "memory"); ok && self.memoryPath != "" {
+		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.memoryPath)
+		if limitRaw := readCgroupFile(dir, "memory.limit_in_bytes"); limitRaw != "" {
+			limit, unlimited := parseCgroupLimit(limitRaw)
+			usage := parseCgroupUint(readCgroupFile(dir, "memory.usage_in_bytes"))
+			reclaim := parseCgroupV1Reclaimable(readCgroupFile(dir, "memory.stat"))
+			total, avail := cgroupMemoryView(limit, usage, reclaim, !unlimited)
+			if total > 0 && (hostMemTotal == 0 || total < hostMemTotal) {
+				v.memLimited, v.memTotal, v.memAvailable = true, total, avail
+			}
+		}
+		if v.memLimited || cpuLimited {
+			// cgroup v1 has no container-level PSI; host PSI is not attributable.
+			v.psiZero = true
+		}
+	}
+	return v
+}
+
+func linuxCPUConstrained(fsRoot, procRoot string, self cgroupSelfPaths, mounts []mountInfoEntry, numCPU int) bool {
+	if m, ok := findCgroup2Mount(mounts); ok && self.v2Path != "" {
+		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.v2Path)
+		if _, constrained := parseCPUQuotaV2(readCgroupFile(dir, "cpu.max")); constrained {
+			return true
+		}
+	}
+	if m, ok := findCgroupV1Mount(mounts, "cpu"); ok && self.cpuPath != "" {
+		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.cpuPath)
+		if _, _, constrained := parseCPUQuotaV1(
+			readCgroupFile(dir, "cpu.cfs_quota_us"),
+			readCgroupFile(dir, "cpu.cfs_period_us"),
+		); constrained {
+			return true
+		}
+	}
+	if cores := parseCPUInfoPhysicalCores(readCgroupFile(procRoot, "cpuinfo")); cores > numCPU && numCPU > 0 {
+		return true
+	}
+	return false
+}
+
+// applyLinuxContainerView overlays the cgroup perspective onto a sample that
+// already carries host /proc readings. Host fields are untouched unless the
+// process is inside a limiting cgroup.
+func applyLinuxContainerView(fsRoot, procRoot string, numCPU int, s *HostResourceSample) {
+	if s == nil {
+		return
+	}
+	v := readLinuxContainerView(fsRoot, procRoot, numCPU)
+	if v.memLimited {
+		s.TotalBytes = v.memTotal
+		s.AvailableBytes = v.memAvailable
+	}
+	switch {
+	case v.psiCgroup:
+		s.PSISomeAvg10, s.PSIFullAvg10 = v.psiSome, v.psiFull
+	case v.psiZero:
+		s.PSISomeAvg10, s.PSIFullAvg10 = 0, 0
+	}
+	if v.hideLoad {
+		s.Load1, s.HasLoad = 0, false
+	}
+}

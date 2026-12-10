@@ -68,6 +68,7 @@ func (p *linuxProbe) sample(s *sysSample) []sysDisk {
 		}
 	}
 	p.sampleMem(s)
+	p.applyContainerView(s)
 	p.sampleNet(s, now)
 	if now.Sub(p.disksAt) >= diskEvery {
 		p.disksAt, p.diskList = now, p.disks()
@@ -119,6 +120,20 @@ func (p *linuxProbe) sampleMem(s *sysSample) {
 	}
 	if total > 0 && avail <= total {
 		s.MemTotal, s.MemUsed = total, total-avail
+	}
+}
+
+// applyContainerView restates the sample in the process's cgroup perspective so
+// the device curves match the resource guard: quota total/working-set memory
+// and a suppressed host-wide load average when CPU is capped without lxcfs.
+func (p *linuxProbe) applyContainerView(s *sysSample) {
+	view := readLinuxContainerView(p.root, filepath.Join(p.root, "proc"), runtime.NumCPU())
+	if view.memLimited {
+		s.MemTotal = view.memTotal
+		s.MemUsed = view.memTotal - view.memAvailable
+	}
+	if view.hideLoad {
+		s.Load = nil
 	}
 }
 
