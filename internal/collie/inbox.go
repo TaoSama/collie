@@ -41,6 +41,7 @@ type incomingMsg struct {
 	Tags                      []string // what the chat is besides its kind (nil: not known)
 	AtMe                      bool     // someone else @-mentioned you, or everyone
 	Avatar                    string   // the chat's picture ("" not known)
+	SenderAvatar              string   // the sender's picture ("" not known), separate from the chat picture
 	Owner                     bool     // sent by the person the bot is bound to
 	Mention                   bool     // you @-mentioned yourself: a request like the trigger word
 	Mentions                  []extproto.MessageMention
@@ -172,7 +173,7 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 	} else if at.IsZero() {
 		at = time.Now()
 	}
-	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, ID: m.ID, Sender: m.Sender,
+	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
 		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, Text: m.Text, Quote: m.Quote, Context: m.Context, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
