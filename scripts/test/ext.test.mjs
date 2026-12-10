@@ -311,7 +311,9 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
   assert.match(aiHtml, /data-conv-draft-refine="shorter"/);
   assert.match(aiHtml, /data-conv-draft-refine="formal"/);
   assert.match(aiHtml, /data-conv-draft-footer/);
-  assert.match(aiHtml, /确认发送到飞书/);
+  assert.match(aiHtml, /data-conv-draft-send[^>]*title="直接发送到飞书"/);
+  assert.match(aiHtml, />直接发送<\/span><\/button>/);
+  assert.match(aiHtml, /data-conv-draft-refine="regenerate"/);
   assert.match(aiHtml, /class="cbox conv-cbox"/);
   assert.match(aiHtml, /class="icon-btn attach"/);
   assert.match(aiHtml, /data-conv-mode="ai"/);
@@ -358,4 +360,28 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
   const wxFallback = ext.convHTML(wxDetail, "/ai", { composerMode: "ai" });
   assert.match(wxFallback, /data-mode="reply"/);
   assert.doesNotMatch(wxFallback, /AI 帮回/);
+});
+
+test("composer distinguishes reminder drafts and reveals AI direct send only with text", () => {
+  const detail = { conv: { id: "larkx:g1", ext: "larkx", chat: "g1", label: "飞书", name: "发布值班群", kind: "group", send_as: "self" }, msgs: [] };
+  const reminder = ext.convHTML(detail, "/ai", {
+    composerMode: "ai",
+    draft: { text: "预填正文", footer: false, source: "reminder", reminderId: "e41" },
+  });
+  assert.match(reminder, /预填草稿/);
+  assert.match(reminder, /来自主对话 · 将以你本人身份发往飞书，尚未发出/);
+  assert.match(reminder, /data-conv-draft-refine="regenerate"/);
+  assert.match(reminder, /data-conv-draft-refine="regenerate"[^>]*title="让 AI 按最近消息重新生成"/);
+  assert.match(reminder, /class="btn small ghost conv-draft-discard-foot"/);
+
+  const empty = ext.convHTML(detail, "/ai", { composerMode: "ai", inputText: "  " });
+  assert.match(empty, /data-conv-send-reply data-conv-ai-direct[^>]*hidden/);
+  const filled = ext.convHTML(detail, "/ai", { composerMode: "ai", inputText: "直接发这条" });
+  assert.match(filled, /data-conv-send-reply data-conv-ai-direct(?! hidden)[^>]*>/);
+  assert.match(filled, /class="btn small conv-act-btn" data-conv-send-reply data-conv-ai-direct/);
+  assert.equal(filled.match(/class="btn primary small conv-act-btn"/g)?.length, 1);
+
+  ctx.window.collieWorkbenchMessages = { alert: () => false };
+  const workbench = ext.convHTML(detail, "/ai", { workbench: true, composerMode: "ai", inputText: "工作台直发" });
+  assert.match(workbench, /data-conv-send-reply data-conv-ai-direct/);
 });

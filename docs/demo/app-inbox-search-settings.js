@@ -85,10 +85,13 @@ collieApp.register(function* (shared) {
     if (e.target.matches("[data-conv-input]")) {
       if (shared.activeInboxLink) shared.activeInboxLink.edited = true;
       shared.inboxInput = e.target.value;
+      const direct = e.target.closest(".conv-cbox")?.querySelector("[data-conv-ai-direct]");
+      if (direct) direct.hidden = !e.target.value.trim();
       e.target.style.height = "auto";
       e.target.style.height = Math.min(112, e.target.scrollHeight) + "px";
     }
     if (e.target.matches("[data-conv-draft-text]") && shared.inboxDraft) {
+      if (shared.activeInboxLink) shared.activeInboxLink.edited = true;
       shared.inboxDraft.text = e.target.value;
     }
   });
@@ -106,6 +109,8 @@ collieApp.register(function* (shared) {
   (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
     if (e.target.matches("[data-conv-draft-footer]") && shared.inboxDraft) {
       shared.inboxDraft.footer = e.target.checked;
+      const context = e.target.closest(".conv-draft")?.querySelector("[data-conv-draft-context]");
+      if (context) context.textContent = e.target.checked ? context.dataset.footerContext : context.dataset.selfContext;
       return;
     }
     const cfgChanged = e.target.closest("[data-ext-config]");
