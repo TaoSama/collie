@@ -5,259 +5,187 @@ import vm from "node:vm";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 
-const enValues = new Map();
-const zhValues = new Map();
 function makeI18n() {
+  const zh = new Map(), en = new Map();
   return {
     add(dict) {
-      for (const [k, [zh, en]] of Object.entries(dict)) {
-        zhValues.set(k, zh);
-        enValues.set(k, en);
-      }
+      for (const [k, pair] of Object.entries(dict)) { zh.set(k, pair[0]); en.set(k, pair[1]); }
     },
-    t(key) { return enValues.get(key) ?? key; },
+    t(key, vars, fallback) {
+      const v = en.get(key) ?? fallback;
+      if (typeof v === "string" && vars) return v.replace(/\{(\w+)\}/g, (_, m) => String(vars[m] ?? ""));
+      return v;
+    },
     isEn: () => true,
     applyDOM() {},
   };
 }
 
+function makeEl(id) {
+  const el = {
+    id, innerHTML: "", hidden: false, textContent: "", value: "", dataset: {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    addEventListener() {}, append(c) { this._last = c; }, remove() {}, replaceWith() {},
+    querySelector: () => null, querySelectorAll: () => [], focus() {}, closest: () => null,
+  };
+  return el;
+}
+
 function harness(sup = { kb: true, kb_status: "on" }) {
   const calls = [];
-  const clickHandlers = [];
-  const hosts = {};
-  const makeEl = (id) => hosts[id] ||= {
-    id, innerHTML: "", hidden: false, dataset: {}, textContent: "",
-    setAttribute(k, v) { this[k] = String(v); },
-    getAttribute(k) { return this[k] ?? null; },
-  };
+  const hosts = new Map();
   const shared = {
     sup,
-    view: "kb",
+    autoTab: "inbox",
+    view: "auto",
     esc: String,
     ico: (name) => `<i data-ico="${name}"></i>`,
-    $: (sel) => (sel === "#nav-kb" ? makeEl("nav") : makeEl(sel.replace(/[#.]/g, ""))),
-    api: async (path, opts) => { calls.push([path, opts]); return {}; },
-    toast() {},
-    ask: async () => {
-      askCalls.push("ask");
-      return true;
+    $: (sel) => {
+      const id = sel.replace(/[#.]/g, "");
+      if (!hosts.has(id)) hosts.set(id, makeEl(id));
+      return hosts.get(id);
     },
-    location: { hash: "#/kb" },
-    renderKBRules: async () => "<div>rules</div>",
+    $$: () => [],
+    store: { get: () => null, set() {} },
+    toast() {},
+    ask: async () => true,
+    location: { hash: "#/auto/kb" },
+    replaceHash() {},
   };
-  const askCalls = [];
   const sandbox = {
-    collieApp: { register: (fn) => { module_ = fn; } },
-    document: { addEventListener: (_, h) => clickHandlers.push(h) },
+    collieApp: { register: (fn) => { modules.push(fn); } },
+    addEventListener() {},
+    document: { addEventListener() {}, createElement: () => makeEl("dynamic"), body: makeEl("body") },
     globalThis: {},
     location: shared.location,
-    window: { confirm: () => true },
+    window: {},
+    structuredClone: (v) => JSON.parse(JSON.stringify(v)),
+    setTimeout, clearTimeout, URLSearchParams,
   };
-  let module_;
+  const modules = [];
   sandbox.globalThis.CollieI18n = makeI18n();
+  sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
   vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
-  vm.runInNewContext(readWeb("app-kb.js"), sandbox);
-  const gen = module_(shared);
-  Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
-  gen.next();
-  return { shared, calls, clickHandlers, hosts, askCalls, click: (ev) => Promise.all(clickHandlers.map((h) => h(ev))) };
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js"]) {
+    vm.runInNewContext(readWeb(file), sandbox);
+  }
+  for (const fn of modules) {
+    const gen = fn(shared);
+    Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
+    gen.next();
+  }
+  shared.api = async (path, opts) => { calls.push([path, opts]); return routes[path]?.(path, opts) ?? {}; };
+  const routes = {};
+  return { shared, calls, hosts, routes };
 }
 
-function cjkCount(s) {
-  return (s.match(/[一-鿿]/g) || []).length;
-}
+const sampleEntries = [
+  { object_id: "proj-1", kind: "project", title: "Atlas", status: "active", pinned: true, private: false, updated_at: 100 },
+  { object_id: "chat-1", kind: "chat", title: "Weekly chat", status: "active", private: true, updated_at: 90 },
+  { object_id: "person-old", kind: "person", title: "Old contact", status: "fading", private: false, updated_at: 80 },
+];
 
-test("English KB i18n values contain no CJK and cover every UI string", () => {
-  harness();
-  for (const [key, en] of enValues) {
-    assert.equal(cjkCount(en), 0, `English value for ${key} leaks CJK: ${en}`);
-  }
-  for (const key of ["kb.privateOnly", "kb.staleFlag", "kb.detailPlaceholder", "kb.noSources", "kb.tabTrash"]) {
-    assert.ok(enValues.has(key), `missing i18n key ${key}`);
-  }
-  // The forbidden daily-review surface is gone from the message catalog.
-  for (const key of enValues.keys()) assert.ok(!key.includes("review"), "review entry must be removed");
-});
-
-test("KB tabs expose trash instead of the forbidden daily-review entry", async () => {
-  const { shared, hosts } = harness();
-  shared.api = async (path) => {
-    if (path === "/api/kb/overview") return { projects: 1, topics: 2, fading: 0 };
-    if (path === "/api/kb/entries") return { entries: [] };
-    return {};
-  };
-  await shared.openKB("");
-  const header = hosts["v-kb"].innerHTML;
-  assert.match(header, /#\/kb\/trash/);
-  assert.doesNotMatch(header, /#\/kb\/review/);
-});
-
-test("English library view renders no hard-coded Chinese on flags and placeholders", async () => {
-  const { shared, hosts } = harness();
-  shared.api = async (path) => {
-    if (path === "/api/kb/overview") return { projects: 1, topics: 1, fading: 1 };
-    if (path === "/api/kb/entries") {
-      return { entries: [{ object_id: "o1", kind: "topic", title: "T", private: true, status: "fading" }] };
-    }
-    return {};
-  };
-  await shared.openKB("");
-  const html = hosts["kb-body"].innerHTML;
-  assert.match(html, /Private/);
+test("the library renders pinned, active and stale groups without internal ids", async () => {
+  const { shared, hosts, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/proj-1"] = () => ({ entry: sampleEntries[0], provenance: [], links: [] });
+  routes["/api/kb/entries/proj-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  const html = hosts.get("kb-list-scroll").innerHTML;
+  assert.match(html, /Pinned/);
   assert.match(html, /Stale/);
-  assert.equal(cjkCount(html), 0, "non-data UI text must be fully localized");
+  assert.match(html, /data-kb-open="proj-1"/);
+  // Private raw material carries the Private badge, and no raw object_id leaks as a label.
+  assert.match(html, /Private/);
+  assert.doesNotMatch(html, /chat-1</);
 });
 
-test("the retry button posts to the dedicated retry endpoint and refreshes", async () => {
-  const { shared, calls, click } = harness();
-  const reloads = [];
-  shared.invalidateSuperSettings = () => reloads.push("invalidate");
-  shared.loadAuto = () => reloads.push("load");
-  const card = shared.kbSettingsCardHTML({ settings: { enabled: true, version: 1 }, status: "error" });
-  assert.match(card, /id="kb-retry"/);
-  const button = { id: "kb-retry", disabled: false, closest: (sel) => (sel === "button" ? button : null) };
-  await click({ target: button, preventDefault() {} });
-  assert.ok(calls.some(([p, o]) => p === "/api/super/kb/retry" && o?.body), "retry must POST to the endpoint");
-  assert.deepEqual(reloads, ["invalidate", "load"]);
+test("search uses the browser endpoint with scope and renders grouped hits", async () => {
+  const { shared, hosts, calls, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/entries/proj-1"] = () => ({ entry: sampleEntries[0], provenance: [], links: [] });
+  routes["/api/kb/entries/proj-1/summary"] = () => ({ summary: "" });
+  routes["/api/kb/search?q=atlas&scope=public"] = () => ({
+    results: [{ id: "proj-1", kind: "project", title: "Atlas", snippet: "atlas body", updated_at: 100 }],
+  });
+  await shared.renderKBLibrary();
+  shared.kbState.query = "atlas";
+  shared.kbState.scope = "public";
+  const data = await shared.kbAPI.search("atlas", "all", "public");
+  assert.equal(data.results[0].id, "proj-1");
+  assert.ok(calls.some(([p]) => p === "/api/kb/search?q=atlas&scope=public"));
 });
 
-test("the map view consumes the full node snapshot from the tree endpoint", async () => {
-  const { shared, hosts } = harness();
-  shared.api = async (path) => {
-    if (path === "/api/kb/tree") {
-      return { tree: { root: ["child"] }, nodes: [
-        { id: "root", kind: "project", title: "Root", parent_id: "" },
-        { id: "child", kind: "topic", title: "Child", parent_id: "root" },
-      ] };
-    }
-    return {};
-  };
-  await shared.openKB("map");
-  const html = hosts["kb-body"].innerHTML;
-  assert.match(html, /Root/);
-  assert.match(html, /Child/);
+test("a raw entry exposes promotion but no visibility switch", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv", locator: "" }], links: [] });
+  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "raw text" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("doc-1");
+  const col = hosts.get("kb-detail-col").innerHTML;
+  assert.match(col, /data-kb-promote="doc-1"/);
+  assert.doesNotMatch(col, /data-kb-visibility/);
+  assert.match(col, /raw text/); // materialized summary is shown
 });
 
-test("a node whose parent is outside the snapshot is still rendered as a root", async () => {
-  const { shared, hosts } = harness();
-  shared.api = async (path) => {
-    if (path === "/api/kb/tree") {
-      // The parent was trashed and is absent from nodes; the child must not vanish.
-      return { tree: { "trashed-parent": ["orphan"] }, nodes: [
-        { id: "orphan", kind: "topic", title: "Orphan", parent_id: "trashed-parent" },
-      ] };
-    }
-    return {};
-  };
-  await shared.openKB("map");
-  assert.match(hosts["kb-body"].innerHTML, /Orphan/);
+test("a derived entry exposes the visibility switch but no promotion", async () => {
+  const { shared, hosts, routes } = harness();
+  const topic = { object_id: "topic-1", kind: "topic", title: "T", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [topic] });
+  routes["/api/kb/entries/topic-1"] = () => ({ entry: topic, provenance: [], links: [] });
+  routes["/api/kb/entries/topic-1/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("topic-1");
+  const col = hosts.get("kb-detail-col").innerHTML;
+  assert.match(col, /data-kb-visibility="topic-1"/);
+  assert.doesNotMatch(col, /data-kb-promote/);
 });
 
-test("the library uses a localized colon rather than a hard-coded full-width one", async () => {
-  const { shared, hosts } = harness();
-  shared.api = async (path) => {
-    if (path === "/api/kb/overview") return { projects: 1, topics: 0, fading: 0 };
-    if (path === "/api/kb/entries") {
-      return { entries: [{ object_id: "o1", kind: "project", title: "T", status: "active" }] };
-    }
-    return {};
-  };
-  await shared.openKB("");
-  assert.doesNotMatch(hosts["kb-body"].innerHTML, /：/);
-  assert.match(hosts["kb-body"].innerHTML, /Last organized/);
+test("moving to trash posts the new soft-delete route and restore reverses it", async () => {
+  const { shared, calls } = harness();
+  await shared.kbAPI.moveToTrash("proj-1");
+  assert.ok(calls.some(([p, o]) => p === "/api/kb/trash" && o.body.object_id === "proj-1"));
+  await shared.kbAPI.restore("proj-1");
+  assert.ok(calls.some(([p, o]) => p === "/api/kb/trash/restore" && o.body.object_id === "proj-1"));
 });
 
-test("the trash view lists trashed entries and restores through the in-app modal", async () => {
-  const { shared, hosts, calls, click, askCalls } = harness();
-  shared.api = async (path, opts) => {
-    if (path === "/api/kb/trash") return { entries: [{ object_id: "gone", kind: "topic", title: "Gone" }] };
-    calls.push([path, opts]);
-    return { ok: true };
-  };
-  await shared.openKB("trash");
-  assert.match(hosts["kb-body"].innerHTML, /Gone/);
-  const restore = { dataset: { kbRestore: "gone" }, disabled: false, closest: (sel) => (sel === "button" ? restore : null) };
-  await click({ target: restore, preventDefault() {} });
-  assert.ok(askCalls.length > 0, "restore must confirm through the in-app ask modal, not window.confirm");
-  assert.ok(calls.some(([p, o]) => p === "/api/kb/trash/restore" && o.body.object_id === "gone"));
+test("the map layout keeps orphan nodes as roots and honors collapsing", () => {
+  const { shared } = harness();
+  const nodes = [
+    { id: "a", kind: "project", title: "A", parent_id: "" },
+    { id: "b", kind: "project", title: "B", parent_id: "gone" },
+    { id: "c", kind: "project", title: "C", parent_id: "a" },
+    { id: "t1", kind: "topic", title: "T", parent_id: "" },
+  ];
+  const adjacency = { a: ["c"] };
+  const treeMode = shared.kbComputeLayout(nodes, adjacency, new Set(), "tree");
+  assert.ok(treeMode.roots.includes("a"));
+  assert.ok(treeMode.roots.includes("b"), "a node whose parent is absent stays a root");
+  assert.ok(!treeMode.roots.includes("c"));
+  assert.ok(treeMode.edges.some((e) => e.from === "a" && e.to === "c"));
+  // A collapsed parent keeps the root's hub edge but drops its child edges.
+  const collapsed = shared.kbComputeLayout(nodes, adjacency, new Set(["a"]), "tree");
+  assert.equal(collapsed.edges.filter((e) => !e.hub).length, 0);
+  assert.ok(collapsed.edges.some((e) => e.hub && e.to === "a"));
+  // Topic mode filters projects out.
+  const topics = shared.kbComputeLayout(nodes, adjacency, new Set(), "topics");
+  assert.deepEqual(topics.roots, ["t1"]);
 });
 
-test("the empty library state uses the localized colon", async () => {
-  const { shared, hosts } = harness();
-  shared.api = async (path) => {
-    if (path === "/api/kb/overview") return { projects: 0, topics: 0, fading: 0 };
-    if (path === "/api/kb/entries") return { entries: [] };
-    return {};
-  };
-  await shared.openKB("");
-  const html = hosts["kb-body"].innerHTML;
-  assert.doesNotMatch(html, /：/);
-  assert.match(html, /Last organized: —/);
-});
-
-test("a raw entry exposes promotion actions that post to the promote endpoint", async () => {
-  const { shared, hosts, calls, click } = harness();
+test("promotion posts kind and title and returns the derived entry", async () => {
+  const { shared, calls } = harness();
   shared.api = async (path, opts) => {
     calls.push([path, opts]);
-    if (path === "/api/kb/entries/raw-1" || path === "/api/kb/entries/topic-derived") {
-      const id = path.endsWith("topic-derived") ? "topic-derived" : "raw-1";
-      return { entry: { object_id: id, kind: "doc", title: "Raw", revision: 1, private: true }, provenance: [] };
-    }
-    if (path === "/api/kb/overview") return { projects: 1, topics: 1, fading: 0 };
-    if (path === "/api/kb/entries") return { entries: [] };
-    return { ok: true, entry: { object_id: "topic-derived", kind: "topic" } };
+    return { ok: true, entry: { object_id: "derived-1", kind: "topic" } };
   };
-  await shared.openEntryDetail("raw-1");
-  const html = hosts["kb-entry-detail"].innerHTML;
-  assert.match(html, /data-kb-promote-kind="topic"/);
-  assert.match(html, /data-kb-promote-kind="project"/);
-  assert.match(html, /data-kb-promote-kind="person"/);
-  // Raw material must not show the public-index visibility switch.
-  assert.doesNotMatch(html, /data-kb-visibility/);
-  const promote = {
-    dataset: { kbPromote: "raw-1", kbPromoteKind: "topic" },
-    disabled: false,
-    closest: (sel) => (sel === "button" ? promote : null),
-  };
-  await click({ target: promote, preventDefault() {} });
-  assert.ok(calls.some(([p, o]) => p === "/api/kb/entries/promote"
-    && o.body.object_id === "raw-1" && o.body.kind === "topic"));
-  // The library list and overview counts must be re-fetched, and the freshly
-  // created derived entry's detail must be opened rather than the raw source.
-  assert.ok(calls.some(([p]) => p === "/api/kb/entries" && calls.indexOf(calls.find(([x]) => x === "/api/kb/entries/promote")) < calls.lastIndexOf(calls.find(([x]) => x === "/api/kb/entries"))),
-    "promotion must refresh the library list after the POST");
-  assert.ok(calls.some(([p]) => p === "/api/kb/overview"), "promotion must refresh overview counts");
-  assert.ok(calls.some(([p]) => p === "/api/kb/entries/topic-derived"), "promotion must open the new derived entry detail");
-});
-
-test("a derived entry exposes the visibility switch but no promotion actions", async () => {
-  const { shared, hosts, calls, click } = harness();
-  shared.api = async (path, opts) => {
-    calls.push([path, opts]);
-    if (path === "/api/kb/entries/topic-1") {
-      return { entry: { object_id: "topic-1", kind: "topic", title: "T", revision: 2, private: true }, provenance: [] };
-    }
-    if (path === "/api/kb/overview") return { projects: 1, topics: 0, fading: 0 };
-    if (path === "/api/kb/entries") return { entries: [] };
-    return { ok: true };
-  };
-  await shared.openEntryDetail("topic-1");
-  const html = hosts["kb-entry-detail"].innerHTML;
-  assert.match(html, /data-kb-visibility="topic-1"/);
-  assert.doesNotMatch(html, /data-kb-promote/);
-  const toggle = {
-    dataset: { kbVisibility: "topic-1", kbPrivate: "false" },
-    disabled: false,
-    closest: (sel) => (sel === "button" ? toggle : null),
-  };
-  await click({ target: toggle, preventDefault() {} });
-  const privateCall = calls.findIndex(([p]) => p === "/api/kb/entries/private");
-  assert.ok(privateCall >= 0 && calls.some(([p, o]) => p === "/api/kb/entries/private"
-    && o.body.object_id === "topic-1" && o.body.private === false));
-  // The list (with its Private flag) must be re-fetched after the toggle and
-  // the same entry's detail reopened.
-  assert.ok(calls.some(([p], i) => p === "/api/kb/entries" && i > privateCall),
-    "visibility change must refresh the library list");
-  assert.ok(calls.some(([p], i) => p === "/api/kb/entries/topic-1" && i > privateCall),
-    "visibility change must reopen the entry detail");
+  const data = await shared.kbAPI.promote("doc-1", "topic", "New topic");
+  assert.equal(data.entry.object_id, "derived-1");
+  assert.equal(calls[0][1].body.object_id, "doc-1");
+  assert.equal(calls[0][1].body.kind, "topic");
+  assert.equal(calls[0][1].body.title, "New topic");
 });

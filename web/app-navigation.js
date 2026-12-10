@@ -207,7 +207,7 @@ collieApp.register(function* (shared) {
     syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
     if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
-    const autoTabs = new Set(["inbox", "events", "timers", "memory", "hooks", "settings"]);
+    const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks", "settings"]);
     const devTabs = new Set(["connect", "machines", "stats"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
@@ -223,21 +223,23 @@ collieApp.register(function* (shared) {
     else if (h === "#/prefs") next = "prefs";
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
     else if (h === "#/kb" || h.startsWith("#/kb/")) {
+      // The KB lives inside Automation as a conditional tab; send every legacy
+      // top-level KB link to its new home, bouncing back when it is switched off.
       if (typeof shared.kbOn === "function" && (0, shared.kbOn)()) {
-        next = "kb";
-        id = h === "#/kb" ? "" : decodeURIComponent(h.slice(5));
-      } else {
-        // Direct access while the experiment is off bounces to the main chat.
-        replaceHash("#/collie");
+        const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
+        const dest = sub === "map" ? "#/auto/kb/map" : "#/auto/kb";
+        replaceHash(dest);
         return;
       }
+      replaceHash("#/collie");
+      return;
     }
     else if (!(0, shared.narrow)()) {
       // Desktop has no empty home: reopen where you were on fresh launch, else Collie.
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?|kb(\/(?:map|review|rules))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/kb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/auto/kb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -255,6 +257,7 @@ collieApp.register(function* (shared) {
         : h === shared.legacyInboxPath ? "inbox"
         : activityRoute ? "events"
         : id && autoTabs.has(id) ? id
+        : id?.startsWith("kb") ? "kb"
         : id?.startsWith("hooks/") ? "hooks"
         : "")
       : "";
@@ -368,7 +371,6 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#v-devices").hidden = next !== "devices";
     (0, shared.$)("#v-prefs").hidden = next !== "prefs";
     (0, shared.$)("#v-wb").hidden = next !== "wb";
-    (0, shared.$)("#v-kb").hidden = next !== "kb";
     (0, shared.$)("#v-ext").hidden = next !== "ext";
     (0, shared.$)("#detail").hidden = next !== "pane";
     (0, shared.$)("#v-file").hidden = next !== "file";
@@ -407,7 +409,6 @@ collieApp.register(function* (shared) {
       shared.workbench.open(id);
       if ((0, shared.workbenchInbox)()) (0, shared.openWorkbenchInbox)(saved);
     }
-    if (next === "kb" && typeof shared.openKB === "function") (0, shared.openKB)(id).catch((err) => shared.toast?.(err.message, "attn"));
     if (next === "file") (0, shared.openWideFile)(id, saved);
     if (next === "ext") (0, shared.openExt)(id, saved);
     if (next === "pane") {

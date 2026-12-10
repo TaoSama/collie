@@ -237,6 +237,7 @@ collieApp.register(function* (shared) {
   let inboxDocAccount;
   function autoSources(tab, sub) {
     if (tab === "events") return ["triggers", "inbox"];
+    if (tab === "kb") return [];
     if (tab !== "hooks") return [AUTO_API[tab]];
     if (sub.startsWith("ext/")) return ["ext", "inbox", "markets"];
     if (sub === "reply") return ["ext"];

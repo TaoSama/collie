@@ -24,6 +24,7 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 	api("GET /api/kb/overview", s.kbOverview)
 	api("GET /api/kb/entries", s.kbEntries)
 	api("GET /api/kb/entries/{id}", s.kbEntryDetail)
+	s.kbBrowserRoutes(mux)
 	s.kbAgentRoutes(mux)
 	s.kbCorrectRoutes(mux)
 }
