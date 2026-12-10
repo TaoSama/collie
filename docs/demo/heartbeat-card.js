@@ -4,12 +4,15 @@
 (() => {
   "use strict";
 
-  const { esc, unesc } = window.collieMarkdown;
+  const { esc } = window.collieMarkdown;
   const tx = (key, zh) => (globalThis.CollieI18n ? globalThis.CollieI18n.t(key, undefined, zh) : zh);
 
-  // The markdown renderer's unesc covers four named entities plus &#39;;
-  // XML's fifth predefined entity &apos; needs its own decode here.
-  const decodeXML = (s) => unesc(s).replace(/&apos;/g, "'");
+  // Single-pass decode of XML's five predefined entities. A global replace
+  // scans left to right without re-matching its own output, so an encoded
+  // entity such as &amp;apos; becomes the literal text &apos; rather than
+  // being decoded a second time into a quote.
+  const XML_ENTITY = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&amp;": "&" };
+  const decodeXML = (s) => s.replace(/&(?:lt|gt|quot|apos|amp);/g, (entity) => XML_ENTITY[entity]);
 
   // Fixed field order, one block per envelope. Whitespace between the tags
   // covers the two-space indentation the automation writer uses. The
@@ -26,11 +29,13 @@
     if (!match) return null;
     const automationId = decodeXML(match[1].trim());
     const decision = match[2].trim();
-    if (!automationId || !match[3] || !DECISIONS.has(decision)) return null;
+    if (!automationId || !DECISIONS.has(decision)) return null;
     // The message body keeps its own whitespace: only the envelope's wrapping
     // newlines/indentation are removed, never leading indentation inside the
-    // body (four leading spaces is a Markdown code block, not packing).
+    // body (four leading spaces is a Markdown code block, not packing). A body
+    // that is only whitespace is no real content, so it falls back to markdown.
     const message = decodeXML(match[3].replace(/^\n/, "").replace(/\n$/, ""));
+    if (!message.trim()) return null;
     return { automationId, decision, message, source: original };
   }
 

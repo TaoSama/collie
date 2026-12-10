@@ -69,6 +69,23 @@ test("decodes the five predefined XML entities before markdown (P1-2)", () => {
   assert.equal(link.message, "[buy](https://shop.example/cart?a=1&b=2)");
 });
 
+test("decodes each entity exactly once, never twice (r2 regression)", () => {
+  // An encoded entity reference must surface as its literal text, not be
+  // decoded a second time after the leading &amp; has been resolved.
+  assert.equal(parse(envelope("&amp;apos;")).message, "&apos;");
+  assert.equal(parse(envelope("&amp;lt;")).message, "&lt;");
+  assert.equal(parse(envelope("&amp;amp;")).message, "&amp;");
+  assert.equal(parse(envelope("&amp;quot;")).message, "&quot;");
+});
+
+test("rejects whitespace-only bodies while keeping non-empty whitespace (r2 regression)", () => {
+  for (const blank of ["", "\n", "\n\n", "   ", "\n  \n", "\t "]) {
+    assert.equal(parse(envelope(blank)), null, `expected reject for ${JSON.stringify(blank)}`);
+  }
+  // A non-empty body still keeps its leading/trailing whitespace.
+  assert.equal(parse(envelope("  x  ")).message, "  x  ");
+});
+
 test("never trims the message body, preserving markdown code-block semantics (P1-3)", () => {
   const indented = "    # literal heading\n    second line";
   assert.equal(parse(envelope(indented)).message, indented);
