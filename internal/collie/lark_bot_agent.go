@@ -108,6 +108,10 @@ func (sp *Super) syncLarkBotRouteLocked(t *Trigger) {
 	}
 }
 
+func (s *Server) validBotAgentMachine(id string) bool {
+	return id == "" || s != nil && s.auths != nil && s.auths.hasMachine(id)
+}
+
 func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := r.URL.Query().Get("bot_id")
@@ -158,7 +162,7 @@ func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 			!modelNameRe.MatchString(profile.WorkerEffort) ||
 			profile.WorkerAlias != "" && !aliasNameRe.MatchString(profile.WorkerAlias) ||
 			len([]rune(profile.Instructions)) > 2000 || strings.ContainsAny(profile.WorkerCwd, "\x00\r\n") ||
-			profile.Enabled && (profile.WorkerMachine == "" || !s.auths.hasMachine(profile.WorkerMachine) ||
+			profile.Enabled && (!s.validBotAgentMachine(profile.WorkerMachine) ||
 				profile.LimitToCwd && profile.WorkerCwd == "") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请检查 Agent 选项、工作目录和附加指令"})
 			return

@@ -275,8 +275,7 @@ func TestExtOwnTriggerSwitchOff(t *testing.T) {
 }
 
 // A conversation's agent runs where its extension is set to run, whatever
-// 设置 says for workers; an extension on the hub gives none (the hub runs no
-// agents).
+// 设置 says for workers; "" is the hub.
 func TestConvMachine(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	sp.mu.Lock()
@@ -290,7 +289,7 @@ func TestConvMachine(t *testing.T) {
 		t.Errorf("the extension's computer: %q", got)
 	}
 	if got := h.convMachine("fakew"); got != "" {
-		t.Errorf("an extension on the hub: %q, want none", got)
+		t.Errorf("an extension on the hub: %q, want hub (empty)", got)
 	}
 }
 
