@@ -275,7 +275,7 @@
     const rules = state.rules || [];
     return `<section class="card mt-root" data-mt-rules>
       <div class="card-h">
-        ${cardTitle("filter", tx("mt.rulesTitleCompact", null, "消息过滤规则"))}
+        ${cardTitle("filter", tx("mt.rulesTitleCompact", null, "消息回复规则"))}
         <div class="mt-head-tools">
           ${renderWindowSeg(state)}
           <a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("mt.manageSm", null, "管理小模型"))}</a>
@@ -287,7 +287,7 @@
       ${rules.length
         ? `<div class="mt-rule-list">${rules.map((r) => renderRuleRow(r, state)).join("")}</div>`
         : `<div class="mt-empty">
-            <div>${esc(tx("mt.emptyRules", null, "尚未配置消息过滤规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Collie。"))}</div>
+            <div>${esc(tx("mt.emptyRules", null, "尚未配置消息回复规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Collie。"))}</div>
             <button type="button" class="btn small primary" data-mt-new>${esc(tx("mt.newRule", null, "+ 新建规则"))}</button>
           </div>`}
     </section>`;
@@ -508,7 +508,7 @@
     const modal = state.modal;
     if (!d || !modal) return "";
     const tab = modal.tab === "logs" && !d.isNew ? "logs" : "config";
-    const title = d.isNew ? tx("mt.newRuleSheetTitle", null, "新建消息过滤规则") : (d.name || tx("mt.unnamedRule", null, "未命名规则"));
+    const title = d.isNew ? tx("mt.newRuleSheetTitle", null, "新建消息回复规则") : (d.name || tx("mt.unnamedRule", null, "未命名规则"));
     const tabBar = d.isNew ? "" : `<div class="mt-sheet-subbar">
       <div class="seg" role="tablist" aria-label="${esc(tx("mt.tabConfig", null, "规则配置"))}">
         <button type="button" role="tab" aria-selected="${tab === "config"}" class="${tab === "config" ? "on" : ""}" data-mt-tab="config">${esc(tx("mt.tabConfig", null, "规则配置"))}</button>

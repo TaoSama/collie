@@ -121,6 +121,11 @@ test("compact card renders one-line rows with inline switch, records and edit en
   const { collieMsgTriggers } = loadEnv("zh");
   const state = sheetState();
   const html = collieMsgTriggers.renderCompactCard(state);
+  assert.ok(html.includes("消息回复规则"));
+  assert.ok(!html.includes("消息过滤规则"));
+  assert.ok(!html.includes("消息触发规则"));
+  const englishHtml = loadEnv("en").collieMsgTriggers.renderCompactCard(state);
+  assert.ok(englishHtml.includes("Message Reply Rules"));
   assert.ok(html.includes('data-mt-inline="w_1"'), "row needs an inline enable switch");
   assert.ok(html.includes('data-mt-logs="w_1"'), "row needs a one-tap filter-records button");
   assert.ok(html.includes('data-mt-open="w_1" data-mt-tab="config"'), "row and edit button open the config tab");
@@ -176,7 +181,7 @@ test("sheet shows config and records tabs for saved rules and config-only for ne
   const newHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: newDraft, modal: { tab: "config" } }));
   assert.ok(!newHtml.includes('data-mt-tab='), "unsaved rules only show the config tab");
   assert.ok(!newHtml.includes("data-mt-del"), "new rules cannot be deleted before first save");
-  assert.ok(newHtml.includes("新建消息过滤规则"));
+  assert.ok(newHtml.includes("新建消息回复规则"));
 });
 
 test("records pane keeps verdict filters, ledger rows and the 50-row retention note", () => {

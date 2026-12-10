@@ -518,7 +518,7 @@
             const ok = await deps.ask({
               title: tx("sm.delAskTitle", { name: p.name || p.id }, `删除提供方「${p.name || p.id}」？`),
               text: refs > 0
-                ? tx("sm.delAskTextRefs", { n: refs }, `当前有 ${refs} 条消息触发规则引用此提供方。删除后这些规则将显式标为「未绑定」并暂停判别，不会静默切换其他网关。`)
+                ? tx("sm.delAskTextRefs", { n: refs }, `当前有 ${refs} 条消息回复规则引用此提供方。删除后这些规则将显式标为「未绑定」并暂停判别，不会静默切换其他网关。`)
                 : tx("sm.delAskText", null, "将删除该提供方及其本地密钥。"),
               ok: tx("sm.delBtn", null, "删除提供方"),
               warn: true,
