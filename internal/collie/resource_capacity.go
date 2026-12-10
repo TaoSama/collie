@@ -3,6 +3,7 @@ package collie
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -54,9 +55,16 @@ func (sp *Super) cachedAllMachineCores() map[string]int {
 	return out
 }
 
+func automaticWorkerLimit(cores int) int {
+	if cores > math.MaxInt/2 {
+		return math.MaxInt
+	}
+	return 2 * cores
+}
+
 // machineWorkerLimitLocked resolves the max active workers for m.
 // Priority: Settings.MachineMaxWorkers[id|"hub"] > Settings.MaxWorkersPerNode >
-// COLLIE_MAX_WORKERS_PER_NODE > node CPU cores.
+// COLLIE_MAX_WORKERS_PER_NODE > 2 × node CPU cores.
 func (sp *Super) machineWorkerLimitLocked(m Machine, cachedCores int) (limit int, custom bool) {
 	if sp != nil && sp.st != nil {
 		if overrides := sp.st.Settings.MachineMaxWorkers; len(overrides) > 0 {
@@ -77,14 +85,14 @@ func (sp *Super) machineWorkerLimitLocked(m Machine, cachedCores int) (limit int
 		}
 	}
 	if m.Cores > 0 {
-		return m.Cores, false
+		return automaticWorkerLimit(m.Cores), false
 	}
 	if cachedCores > 0 {
-		return cachedCores, false
+		return automaticWorkerLimit(cachedCores), false
 	}
 	if m.Local {
 		if n := sp.resGuard.numCPU(); n > 0 {
-			return n, false
+			return automaticWorkerLimit(n), false
 		}
 	}
 	return 0, false

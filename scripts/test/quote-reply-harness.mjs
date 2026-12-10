@@ -231,6 +231,8 @@ export function createHarness() {
     current: "w1:p1",
     find: () => ({ pane_id: "w1:p1", kind: "claude", name: "worker-a" }),
     title: (v) => v.name,
+    mentionParseSent: (text) => ({ text, refs: new Map() }),
+    mentionRenderText: (text, plain) => `<span class="mention-echo">${plain(text)}</span>`,
   });
 
   for (const file of ["markdown", "html-selection", "file-quotes"]) {

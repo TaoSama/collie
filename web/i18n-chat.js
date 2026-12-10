@@ -46,6 +46,8 @@
     "collie.pickEffort": ["思考强度", "Reasoning effort"],
     "collie.replyPlaceholder": ["回复…", "Reply…"],
     "collie.deliveryTitle": ["交付", "Delivery"],
+    "mention.choices": ["@ 引用候选", "@ reference suggestions"],
+    "mention.oldRoot": ["节点版本较旧，且未读到主会话目录", "This computer runs an older version, and the main session directory is unavailable"],
 
     // Main chat rendering & opt-reply
     "chat.delegate": ["交给 Collie", "Leave to Collie"],
@@ -403,6 +405,16 @@
     "topic.closeBlockerTitle": ["标记「{name}」为已完成？", "Mark \"{name}\" as done?"],
     "topic.closeBlockerPending": ["该话题还有待拍板事项，完结后会一并收起；话题内任务和定时提醒照常运行，有新进展时会自动重新打开。", "This topic still has a pending decision. Closing it dismisses the decision, while tasks and timers keep running and new activity reopens the topic."],
     "topic.closeBlockerWorker": ["该话题有正在运行的任务，完结不会停止它；话题会移入已完成，任务有新进展时自动重新打开。", "A task is still running on this topic. Closing it does not stop the task; the topic moves to done and reopens automatically when the task reports progress."],
+    "rail.nav": ["对话导航", "Conversation navigation"],
+    "rail.search": ["搜索话题", "Search topics"],
+    "rail.searchPlaceholder": ["搜索话题或提问…", "Search topics or questions…"],
+    "rail.searchEmpty": ["没有匹配的话题", "No matching topics"],
+    "rail.onlyTopic": ["只看此话题", "Show this topic"],
+    "rail.only": ["只看", "Show only"],
+    "rail.other": ["其他提问", "Other questions"],
+    "rail.historyTopics": ["历史话题", "Past topics"],
+    "rail.expandEarlier": ["展开更早的 {n} 条", "Show {n} earlier"],
+    "rail.noQuestions": ["还没有提问", "No questions yet"],
 
     // Leader panel
     "leader.st.creating": ["正在启动", "Starting"],

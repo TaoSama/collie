@@ -19,15 +19,17 @@
     </header>
 
     <nav class="side-nav">
-      <a class="nav-item" id="nav-collie" href="#/collie">
-        <span class="nav-ico"><img src="${brandIcon}" alt=""></span>
-        <span class="body"><div class="name" data-i18n="side.chatCollie">和 Collie 对话</div><div class="sub" id="nav-collie-sub" data-i18n="collie.asleep">休眠中</div></span>
-        <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="dot" id="nav-collie-dot"></span></span>
-      </a>
+      <div class="nav-collie-wrap">
+        <a class="nav-item" id="nav-collie" href="#/collie">
+          <span class="nav-ico"><img src="${brandIcon}" alt=""></span>
+          <span class="body"><div class="name" data-i18n="side.chatCollie">和 Collie 对话</div><div class="sub" id="nav-collie-sub" data-i18n="collie.asleep">休眠中</div></span>
+          <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="count-pill" id="nav-queue" hidden></span><span class="dot" id="nav-collie-dot"></span></span>
+        </a>
+        <div class="nav-badge-tip" id="nav-collie-tip" role="tooltip" hidden></div>
+      </div>
       <a class="nav-item" id="nav-auto" href="#/auto">
         <span class="nav-ico"><svg viewBox="0 0 24 24"><path d="M4 7h10M4 17h6M18 7h2M14 17h6"/><circle cx="16" cy="7" r="2"/><circle cx="12" cy="17" r="2"/></svg></span>
         <span class="body"><div class="name" data-i18n="side.automation">自动化</div><div class="sub" id="nav-auto-sub" data-i18n="side.autoSub">收件箱 · 定时 · 接入</div></span>
-        <span class="count-pill" id="nav-queue" hidden></span>
       </a>
     </nav>
 
@@ -46,22 +48,49 @@
     <footer class="side-foot">
       <div class="foot-devices">
         <a class="foot-status" href="#/devices" id="nav-devices">
-          <span class="conn" id="conn"></span><span class="update-note" id="update-note" data-i18n="side.updateNote" hidden>有新版</span><span id="herdr-status" class="muted">connecting…</span>
+          <span class="conn" id="conn"></span><span class="update-note" id="update-note" data-i18n="side.updateNote" hidden>有新版</span><span id="herdr-status" class="muted status-text status-text-full">connecting…</span><span id="herdr-status-short" class="muted status-text status-text-short">connecting…</span>
         </a>
         <div class="version-tip" id="version-tip" role="tooltip" hidden></div>
       </div>
-      <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
-        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
-      </a>
-      <a class="icon-btn" href="#/devices/machines" data-i18n-title="side.devices" data-i18n-aria="side.devices" title="设备与连接">
-        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="1.5"/><path d="M7 18h5M9.5 14v4"/><rect x="17" y="9" width="5" height="11" rx="1.2"/></svg>
-      </a>
-      <a class="icon-btn" href="#/prefs" id="nav-prefs" data-i18n-title="side.prefs" data-i18n-aria="side.prefs" title="偏好设置">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-      </a>
-      <button class="icon-btn" id="logout" data-i18n-title="side.logout" data-i18n-aria="side.logout" title="退出">
-        <svg viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg>
-      </button>
+      <div class="foot-actions">
+        <button class="icon-btn feedback-entry" id="feedback-side" type="button" data-feedback-open data-i18n-title="feedback.title" data-i18n-aria="feedback.title" title="反馈问题" aria-label="反馈问题"></button>
+        <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
+          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+        </a>
+        <a class="icon-btn" href="https://github.com/TaoSama/duomu/releases" target="_blank" rel="noopener noreferrer" id="nav-changelog" data-i18n-title="side.changelog" data-i18n-aria="side.changelog" title="更新日志" aria-label="更新日志">
+          <svg viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+        </a>
+        <a class="icon-btn" href="#/devices/machines" id="nav-machines" data-i18n-title="dev.tabMachines" data-i18n-aria="dev.tabMachines" title="电脑" aria-label="电脑">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="1.5"/><path d="M7 18h5M9.5 14v4"/><rect x="17" y="9" width="5" height="11" rx="1.2"/></svg>
+        </a>
+        <a class="icon-btn" href="#/prefs" id="nav-prefs" data-i18n-title="side.prefs" data-i18n-aria="side.prefs" title="偏好设置">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </a>
+        <div class="menu-wrap foot-more-wrap">
+          <button type="button" class="icon-btn" id="foot-more" data-menu="foot-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="foot-menu" data-i18n-title="common.more" data-i18n-aria="common.more" title="更多" aria-label="更多">
+            <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <div class="menu foot-menu" id="foot-menu" role="menu" data-i18n-aria="common.more" aria-label="更多" hidden>
+            <a class="foot-menu-item" role="menuitem" href="#/devices/connect" id="menu-connect">
+              <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span data-i18n="dev.tabConnect">连接</span>
+            </a>
+            <a class="foot-menu-item" role="menuitem" href="#/devices/stats" id="menu-stats">
+              <svg viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16V4"/></svg>
+              <span data-i18n="dev.tabStats">统计</span>
+            </a>
+            <button type="button" class="foot-menu-item" role="menuitem" id="menu-hard-reload">
+              <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+              <span data-i18n="side.hardReload">强制刷新</span>
+            </button>
+            <hr>
+            <button type="button" class="foot-menu-item danger" role="menuitem" id="logout">
+              <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+              <span data-i18n="side.logout">退出</span>
+            </button>
+          </div>
+        </div>
+      </div>
     </footer>
     <div class="side-grip" id="side-grip" data-i18n-title="common.dragResizeDbl" title="拖动调整宽度，双击还原"></div>
   </aside>`);

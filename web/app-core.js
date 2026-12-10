@@ -52,8 +52,10 @@ collieApp.register(function* (shared) {
     get glyph() { return glyph; },
     get sleep() { return sleep; },
     get noteBuild() { return noteBuild; },
+    get webBuild() { return webBuild; },
     get offerReload() { return offerReload; },
     get reloadToLatest() { return reloadToLatest; },
+    get hardReload() { return hardReload; },
     get setSWRegistration() { return setSWRegistration; },
     get markSWControllerChange() { return markSWControllerChange; },
   };
@@ -332,6 +334,25 @@ collieApp.register(function* (shared) {
     };
     timer = setTimeout(finish, RELOAD_CONTROLLER_TIMEOUT_MS);
     sw.addEventListener("controllerchange", finish);
+  }
+
+  async function hardReload() {
+    if (reloading) return;
+    reloading = true;
+    const overlay = document.getElementById("hard-reload-overlay");
+    if (overlay) overlay.hidden = false;
+    try {
+      if (globalThis.caches) {
+        const keys = await globalThis.caches.keys();
+        await Promise.all(keys.filter((key) => key.startsWith("collie-shell-")).map((key) => globalThis.caches.delete(key)));
+      }
+    } catch (err) { console.warn("clearing static caches:", err); }
+    try {
+      if (swRegistration?.active) {
+        await Promise.race([swRegistration.update(), sleep(RELOAD_CONTROLLER_TIMEOUT_MS)]);
+      }
+    } catch (err) { console.warn("checking for a service worker update:", err); }
+    location.reload();
   }
 
   function refreshAllForLang() {

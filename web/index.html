@@ -25,7 +25,9 @@
   <link rel="stylesheet" href="/app-composer.css">
   <link rel="stylesheet" href="/app-automation.css">
   <link rel="stylesheet" href="/app-dialogs.css">
+  <link rel="stylesheet" href="/app-feedback.css">
   <link rel="stylesheet" href="/app-reader.css">
+  <link rel="stylesheet" href="/app-mentions.css">
   <link rel="stylesheet" href="/app-responsive.css">
   <link rel="stylesheet" href="/app-mobile-sheet.css">
   <link rel="stylesheet" href="/app-pickers.css">
@@ -48,6 +50,7 @@
   <link rel="stylesheet" href="/app-inbox-filter.css">
   <link rel="stylesheet" href="/app-router.css">
   <link rel="stylesheet" href="/app-topics.css">
+  <link rel="stylesheet" href="/app-thread-rail.css">
   <link rel="stylesheet" href="/archive-delete.css">
   <link rel="stylesheet" href="/diagnostics.css">
   <link rel="stylesheet" href="/machine-disk.css"><link rel="stylesheet" href="/machine-monitor.css">
@@ -165,6 +168,7 @@
             <button data-act="pause" data-i18n="collie.menuPause">暂停投递</button>
             <hr>
             <button data-act="auto" data-i18n="collie.menuAuto">自动化与设置</button>
+            <button type="button" id="feedback-menu" data-feedback-open><span data-feedback-icon></span><span data-i18n="feedback.title">反馈问题</span></button>
           </div>
         </div>
       </header>
@@ -357,12 +361,64 @@
     <footer class="sheet-foot"><button class="btn" value="cancel" data-i18n="common.cancel">取消</button><button class="btn primary" value="save" data-i18n="common.save">保存</button></footer>
   </form>
 </dialog>
+<div class="hard-reload-overlay" id="hard-reload-overlay" role="status" aria-live="polite" hidden>
+  <div class="hard-reload-card">
+    <div class="hard-reload-row"><span class="spinner" aria-hidden="true"></span><span data-i18n="side.hardReloading">正在刷新到最新版本…</span></div>
+    <div class="hard-reload-sub" data-i18n="side.hardReloadNote">正在清理静态缓存并检查更新</div>
+  </div>
+</div>
 <div class="toasts" id="toasts"></div>
+
+<dialog class="sheet feedback-sheet" id="feedback-dialog" aria-labelledby="feedback-title">
+  <form id="feedback-form">
+    <header class="sheet-head">
+      <div class="feedback-title"><span data-feedback-icon></span><h3 id="feedback-title" data-i18n="feedback.title">反馈问题</h3><span class="pill plain off mono">TaoSama/duomu</span></div>
+      <button type="button" class="icon-btn" id="feedback-close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"></button>
+    </header>
+    <div class="sheet-body feedback-body">
+      <div class="re-draft" id="feedback-anchor" hidden>
+        <span class="re-who" id="feedback-anchor-id"></span><span class="re-t" id="feedback-anchor-text"></span>
+        <button type="button" id="feedback-detach" data-i18n-title="feedback.detach" data-i18n-aria="feedback.detach" title="取消关联" aria-label="取消关联">×</button>
+      </div>
+      <div class="feedback-field">
+        <label for="feedback-description"><span data-i18n="feedback.description">问题描述</span><span class="hint" data-i18n="feedback.required">必填 · ⌘/Ctrl + Enter 提交</span></label>
+        <textarea id="feedback-description" maxlength="4000" required data-i18n-placeholder="feedback.placeholder" placeholder="哪里不对劲？你做了什么、实际发生了什么、预期是什么…"></textarea>
+      </div>
+      <div class="feedback-field">
+        <label><span data-i18n="feedback.screenshot">补充截图</span><span class="hint" data-i18n="feedback.screenshotHint">可选 · 支持粘贴、拖入或选择（≤25 MB）</span></label>
+        <input type="file" id="feedback-file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" hidden>
+        <div class="feedback-attach-row">
+          <span class="feedback-attachment" id="feedback-attachment" hidden><img id="feedback-thumb" alt=""><span id="feedback-file-name"></span><button type="button" id="feedback-remove" data-i18n-title="feedback.removeScreenshot" data-i18n-aria="feedback.removeScreenshot" title="移除截图" aria-label="移除截图">×</button></span>
+          <button type="button" class="btn small" id="feedback-add" data-i18n="feedback.addScreenshot">添加 / 粘贴截图</button>
+        </div>
+      </div>
+      <div class="feedback-context">
+        <div class="feedback-context-top">
+          <label class="feedback-check"><input type="checkbox" id="feedback-include" checked><span data-i18n="feedback.include">自动附带排查上下文（已脱敏）</span></label>
+          <button type="button" class="feedback-context-toggle" id="feedback-context-toggle" aria-expanded="false" aria-controls="feedback-context-detail" data-i18n="feedback.expand">展开明细</button>
+        </div>
+        <div class="feedback-context-detail" id="feedback-context-detail" hidden>
+          <dl><dt data-i18n="feedback.page">当前页面</dt><dd id="feedback-page"></dd></dl>
+          <dl><dt data-i18n="feedback.environment">版本与终端</dt><dd id="feedback-environment"></dd></dl>
+          <dl><dt data-i18n="feedback.session">会话状态</dt><dd id="feedback-session"></dd></dl>
+          <dl><dt data-i18n="feedback.recentErrors">最近报错</dt><dd><pre id="feedback-errors"></pre></dd></dl>
+          <div class="feedback-guard"><span data-feedback-guard-icon></span><span data-i18n="feedback.guard">仅含路由、版本号、状态摘要与去参接口状态码；不附带 Token、Cookie、环境变量、未关联聊天正文或本地文件内容。</span></div>
+        </div>
+      </div>
+      <p class="form-error" id="feedback-error" role="alert" hidden></p>
+    </div>
+    <footer class="sheet-foot feedback-foot">
+      <span class="feedback-foot-note" data-i18n="feedback.footerNote">派只读排查 Agent · 确认前不会自动提 Issue</span>
+      <div class="feedback-foot-btns"><button type="button" class="btn" id="feedback-cancel" data-i18n="common.cancel">取消</button><button type="submit" class="btn primary" id="feedback-submit" data-i18n="feedback.start">开始排查</button></div>
+    </footer>
+  </form>
+</dialog>
 
 <script src="/i18n.js"></script>
 <script src="/i18n-core.js"></script>
 <script src="/i18n-chat.js"></script>
 <script src="/i18n-share-card.js"></script>
+<script src="/i18n-feedback.js"></script>
 <script src="/i18n-sessions.js"></script>
 <script src="/i18n-settings.js"></script>
 <script src="/i18n-automation.js"></script>
@@ -372,6 +428,7 @@
 <script src="/i18n-inbox.js"></script>
 <script src="/i18n-inbox-ext.js"></script>
 <script src="/i18n-workbench.js"></script>
+<script src="/feedback-diagnostics.js"></script>
 <script src="/shell-views.js"></script>
 <script src="/shell-dialogs.js"></script>
 <script src="/i18n-server.js"></script>
@@ -467,6 +524,8 @@
 <script src="/app-main-chat-render.js"></script>
 <script src="/app-main-chat-asks.js"></script>
 <script src="/app-model-pickers.js"></script>
+<script src="/app-mention-core.js"></script>
+<script src="/app-mentions.js"></script>
 <script src="/app-main-chat-receipts.js"></script>
 <script src="/app-main-chat-composer.js"></script>
 <script src="/app-opt-compose.js"></script>
@@ -519,12 +578,16 @@
 <script src="/app-topics.js"></script>
 <script src="/app-topic-reader.js"></script>
 <script src="/app-topic-close.js"></script>
+<script src="/app-thread-rail-model.js"></script>
+<script src="/app-thread-rail.js"></script>
+<script src="/app-query-rail.js"></script>
 <script src="/app-pane-input.js"></script>
 <script src="/app-composer-drafts.js"></script>
 <script src="/app-menus.js"></script>
 <script src="/app-prompt-history.js"></script>
 <script src="/app-launcher.js"></script>
 <script src="/app-chat-quotes.js"></script>
+<script src="/app-feedback.js"></script>
 <script src="/app-stats.js"></script>
 <script src="/app.js"></script>
 </body>

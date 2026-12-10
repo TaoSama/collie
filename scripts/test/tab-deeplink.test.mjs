@@ -229,7 +229,7 @@ test("#/devices/stats deep link selects stats, and drawer jump preserves saved d
 });
 
 test("sidebar footer devices icon button always targets #/devices/machines and forces computers tab", () => {
-  const m = shellViewsSource.match(/<a\b[^>]*class="icon-btn"[^>]*href="([^"]+)"[^>]*data-i18n-title="side\.devices"/);
+  const m = shellViewsSource.match(/<a\b[^>]*class="icon-btn"[^>]*href="([^"]+)"[^>]*id="nav-machines"/);
   assert.ok(m, "sidebar footer devices icon button should exist in web/shell-views.js");
   const href = m[1];
   assert.equal(href, "#/devices/machines");
