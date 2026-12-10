@@ -255,7 +255,15 @@ Useful scripts:
 - `sh scripts/demo.sh` — rebuild `docs/demo/` from the real frontend and mock data
 - `sh scripts/release.sh v2026.1124.1 --dry` — cross-compile 4-platform release artifacts and checksums into `dist/`
 
-`--publish` first synchronizes tags from `origin`, then generates **新功能 / 修复** sections from non-merge Conventional Commits between the previous `vYYYY.MMDD.N` tag and the release revision, before the install instructions. Use clear `feat` / `fix` subjects; a tag synchronization failure, missing generator, missing previous tag, or invalid git range stops the release.
+`--publish` first synchronizes tags from `origin`, resolves the previous `vYYYY.MMDD.N` tag with `scripts/release-notes.mjs`, and then runs `scripts/release-copy.mjs` over the non-merge `feat`/`fix` commits in that range. The generator calls the **locally installed Claude CLI** (`claude`, already authenticated; tested with Claude Code 2.1.337) with a strict JSON schema and rewrites the subjects into aligned Chinese and English, user-facing bullets; override the executable with `COLLIE_RELEASE_CLAUDE_BIN`. The result is wrapped in `<!-- duomu-release:zh -->`, `<!-- duomu-release:en -->`, and `<!-- duomu-release:end -->` markers and placed before the install instructions. That bilingual marker block is the sole structured Release data source parsed by the changelog page; raw Conventional Commit subjects are input material only, never an output fallback.
+
+The chain is fail-closed: a missing Claude CLI, a CLI failure, bad JSON, missing or unequal `zh`/`en` arrays, kind mismatches, over-long copy, descriptions over two sentences, or internal content (commit SHA, file paths, branch names, explicit machine references) aborts the release instead of falling back to raw commit titles. An empty `feat`/`fix` range emits no marker block and keeps only the install instructions. A tag synchronization failure, a missing `release-notes.mjs` or `release-copy.mjs`, a missing previous tag, or an invalid git range also stops the release. Use clear `feat` / `fix` subjects so the rewrite covers every user-visible change.
+
+Preview the generated copy without publishing (this invokes the local Claude CLI but touches no release or network endpoint of this repository):
+
+```bash
+node scripts/release-copy.mjs --from v2026.1210.10 --to HEAD
+```
 
 ```text
 main.go              Entrypoint: version string + collie.Main

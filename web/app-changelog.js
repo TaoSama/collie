@@ -8,9 +8,15 @@ collieApp.register(function* (shared) {
   const body = (0, shared.$)("#changelog-body");
   const versionLabel = (0, shared.$)("#changelog-version");
   const markdown = (0, shared.createRenderer)({ externalContent: true, hideComments: true, detectCodeLang: () => null });
+  const RELEASE_SECTION_RE = {
+    zh: /<!--\s*duomu-release:zh\s*-->([\s\S]*?)<!--\s*duomu-release:(?:en|end)\s*-->/,
+    en: /<!--\s*duomu-release:en\s*-->([\s\S]*?)<!--\s*duomu-release:end\s*-->/,
+  };
+  const DATE_FORMATTERS = new Map();
   let items = [], page = 0, currentVersion = "";
   let loaded = false, hasMore = false, loading = false, failed = false;
   let requestSeq = 0, controller = null, versionController = null, pendingRestore = null;
+  const openDays = new Map();
 
   function releaseURL(raw) {
     try {
@@ -21,17 +27,102 @@ collieApp.register(function* (shared) {
     }
   }
 
+  function currentLang() {
+    return globalThis.CollieI18n?.getLang?.() === "en" ? "en" : "zh";
+  }
+
+  function markedSection(source, lang) {
+    const match = RELEASE_SECTION_RE[lang].exec(source);
+    return match ? match[1].trim() : "";
+  }
+
+  function localizedBody(raw) {
+    const source = String(raw || "");
+    const zh = markedSection(source, "zh"), en = markedSection(source, "en");
+    if (!zh && !en) return source;
+    return (currentLang() === "en" ? en || zh : zh || en).trim();
+  }
+
+  function localDateKey(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "unknown";
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+
+  function todayKey() {
+    return localDateKey(Date.now());
+  }
+
+  function dayOffset(dateKey) {
+    if (dateKey === "unknown") return -1;
+    const [year, month, day] = dateKey.split("-").map(Number);
+    const today = new Date();
+    return Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(year, month - 1, day)) / 86400000);
+  }
+
+  function dateLabel(dateKey, latestDate) {
+    if (dateKey === "unknown") return (0, shared.tx)("changelog.unknownDate", "日期未知");
+    const [year, month, day] = dateKey.split("-").map(Number);
+    const now = new Date();
+    const locale = globalThis.CollieI18n?.locale?.() || "zh-CN";
+    const includeYear = year !== now.getFullYear();
+    const key = `${locale}:${includeYear}`;
+    let formatter = DATE_FORMATTERS.get(key);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(locale, {
+        month: "long", day: "numeric", ...(includeYear ? { year: "numeric" } : {}),
+      });
+      DATE_FORMATTERS.set(key, formatter);
+    }
+    const formatted = formatter.format(new Date(year, month - 1, day));
+    const offset = dayOffset(dateKey);
+    const relative = offset === 0 ? (0, shared.tx)("common.today", "今天")
+      : dateKey === latestDate ? (0, shared.tx)("changelog.recent", "最近发布")
+        : offset === 1 ? (0, shared.tx)("common.yesterday", "昨天") : "";
+    return relative ? `${relative} · ${formatted}` : formatted;
+  }
+
+  function previewText(releases) {
+    const topics = [];
+    for (const release of releases) {
+      const source = localizedBody(release.body);
+      for (const match of source.matchAll(/^- (?:\*\*([^*\n]+)\*\*[：:]\s*)?(.+)$/gm)) {
+        const topic = (match[1] || match[2]).trim();
+        if (topic && !topics.includes(topic)) topics.push(topic);
+      }
+    }
+    if (!topics.length) return (0, shared.tx)("changelog.expandDay", "展开查看这一天的发布记录");
+    const english = currentLang() === "en";
+    const more = topics.length > 2 ? `${english ? " " : ""}${(0, shared.tx)("changelog.moreTopics", "等")}` : "";
+    return `${topics.slice(0, 2).join(english ? "; " : "；")}${more}`;
+  }
+
   function releaseHTML(release) {
     const tag = String(release.tag || "");
     const url = releaseURL(release.url);
     const title = (0, shared.esc)(tag);
+    const external = (0, shared.ico)("external-link");
     const link = url
-      ? `<a href="${(0, shared.esc)(url)}" target="_blank" rel="noopener noreferrer" title="${(0, shared.esc)((0, shared.tx)("changelog.open", "在 GitHub 查看 {version}", { version: tag }))}">${title}</a>`
+      ? `<a class="release-link" href="${(0, shared.esc)(url)}" target="_blank" rel="noopener noreferrer" title="${(0, shared.esc)((0, shared.tx)("changelog.open", "在 GitHub 查看 {version}", { version: tag }))}">${title}${external}</a>`
       : title;
-    const fullTime = (0, shared.fullTime)(release.published_at);
-    const time = fullTime ? `<time datetime="${(0, shared.esc)(release.published_at)}">${(0, shared.esc)(fullTime)}</time>` : "";
-    const source = String(release.body || "").trim() || (0, shared.tx)("changelog.noNotes", "这个版本没有补充说明。");
-    return `<article class="changelog-release" data-version="${title}" tabindex="-1"><header><h2>${link}</h2>${time}</header><div class="changelog-notes rich">${markdown(source, { copyCode: false })}</div></article>`;
+    const time = (0, shared.hhmm)(release.published_at);
+    const timeHTML = time ? `<time class="release-time" datetime="${(0, shared.esc)(release.published_at)}">${(0, shared.esc)(time)}</time>` : "";
+    const localized = localizedBody(release.body).trim();
+    const source = localized || (0, shared.tx)("changelog.noNotes", "这个版本没有补充说明。");
+    return `<article class="changelog-release" id="version-${title}" data-version="${title}" tabindex="-1"><header class="release-header"><h3>${link}</h3>${timeHTML}</header><div class="changelog-notes rich">${markdown(source, { copyCode: false })}</div></article>`;
+  }
+
+  function groupHTML(date, releases, latestDate, oldestDate) {
+    const title = (0, shared.esc)(dateLabel(date, latestDate));
+    const isOldest = date === oldestDate && hasMore;
+    const count = (0, shared.tx)(isOldest ? "changelog.loadedCount" : "changelog.versionCount", "{count} 个版本", { count: releases.length });
+    const articles = `<div class="day-releases">${releases.map(releaseHTML).join("")}</div>`;
+    if (date === todayKey()) {
+      return `<section class="changelog-day" data-date="${date}"><div class="day-heading"><h2>${title}</h2><span class="day-count">${(0, shared.esc)(count)}</span></div>${articles}</section>`;
+    }
+    const open = openDays.has(date) ? openDays.get(date) : date === latestDate;
+    const preview = (0, shared.esc)(previewText(releases));
+    return `<details class="changelog-day" data-date="${date}"${open ? " open" : ""}><summary class="day-summary"><span class="day-chevron">${(0, shared.ico)("chevron-right")}</span><span class="day-title">${title}</span><span class="day-count">${(0, shared.esc)(count)}</span><span class="day-preview" title="${preview}">${preview}</span></summary>${articles}</details>`;
   }
 
   function stateHTML(title, text, retry = false) {
@@ -45,6 +136,7 @@ collieApp.register(function* (shared) {
   }
 
   function drawChangelog() {
+    body.querySelectorAll("details.changelog-day").forEach((group) => openDays.set(group.dataset.date, group.open));
     const oldTop = body.scrollTop;
     syncVersionLabel();
     let html = "";
@@ -55,15 +147,24 @@ collieApp.register(function* (shared) {
     } else if (loaded && !items.length) {
       html = stateHTML((0, shared.tx)("changelog.emptyTitle", "还没有发布记录"), (0, shared.tx)("changelog.emptyBody", "发布第一个版本后，这里会显示更新说明。"));
     } else if (items.length) {
-      html = `<section class="changelog-list" aria-label="${(0, shared.tx)("changelog.listLabel", "发布记录")}">${items.map(releaseHTML).join("")}`;
+      const groups = new Map();
+      for (const release of items) {
+        const date = localDateKey(release.published_at);
+        if (!groups.has(date)) groups.set(date, []);
+        groups.get(date).push(release);
+      }
+      const dates = [...groups.keys()], latestDate = dates[0], oldestDate = dates.at(-1);
+      html = `<section class="changelog-list" aria-label="${(0, shared.tx)("changelog.listLabel", "发布记录")}">${dates.map((date) => groupHTML(date, groups.get(date), latestDate, oldestDate)).join("")}`;
       if (failed) {
         html += `<div class="changelog-inline-error" role="alert"><span>${(0, shared.tx)("changelog.errorBody", "请检查网络后重试。")}</span><button type="button" class="btn small" data-changelog-act="retry">${(0, shared.tx)("common.retry", "重试")}</button></div>`;
       } else if (hasMore) {
         html += `<button type="button" class="btn small changelog-more" data-changelog-act="more">${(0, shared.tx)("changelog.loadMore", "加载更早版本")}</button>`;
+      } else {
+        html += `<p class="changelog-end" tabindex="-1">${(0, shared.tx)("changelog.end", "已加载全部发布记录")}</p>`;
       }
       html += "</section>";
     }
-    body.innerHTML = html;
+    body.innerHTML = `${html}<div id="changelog-live" class="visually-hidden" aria-live="polite"></div>`;
     if (pendingRestore && items.length) {
       (0, shared.restoreSimpleScroll)(body, pendingRestore);
       pendingRestore = null;
@@ -72,11 +173,28 @@ collieApp.register(function* (shared) {
     }
   }
 
-  async function loadChangelog(append, button) {
+  function announceAdded(previous) {
+    const before = new Set(previous.map((release) => localDateKey(release.published_at)));
+    const counts = new Map();
+    for (const release of items.slice(previous.length)) {
+      const date = localDateKey(release.published_at);
+      counts.set(date, (counts.get(date) || 0) + 1);
+    }
+    const messages = [];
+    for (const [date, count] of counts) {
+      messages.push(before.has(date)
+        ? (0, shared.tx)("changelog.dateAdded", "{date} 新增 {count} 个", { date: dateLabel(date, ""), count })
+        : (0, shared.tx)("changelog.dateGroup", "新增 {date} 分组", { date: dateLabel(date, "") }));
+    }
+    body.querySelector("#changelog-live").textContent = messages.join(currentLang() === "en" ? "; " : "；");
+  }
+
+  async function loadChangelog(append, button, completeLatest = false) {
     if (loading || (append && !hasMore)) return;
     const nextPage = append ? page + 1 : 1;
-    const previousCount = items.length;
+    const previousItems = items;
     const request = ++requestSeq;
+    let continueLatest = false;
     controller = new AbortController();
     loading = true;
     failed = false;
@@ -109,6 +227,7 @@ collieApp.register(function* (shared) {
       page = nextPage;
       hasMore = !!data.has_more;
       loaded = true;
+      continueLatest = completeLatest && hasMore && items.length > 0 && localDateKey(items[0].published_at) === localDateKey(items.at(-1).published_at);
     } catch (error) {
       if (request !== requestSeq) return;
       failed = true;
@@ -118,13 +237,21 @@ collieApp.register(function* (shared) {
       controller = null;
       loading = false;
       drawChangelog();
+      if (continueLatest) {
+        void loadChangelog(true, null, true);
+        return;
+      }
+      if (!failed && append && button) announceAdded(previousItems);
       if (button) {
-        // Re-rendering removes the pressed button. Keep keyboard and screen
-        // reader users at the replacement action or the first newly read item.
         const action = failed ? "retry" : "more";
         const releases = body.querySelectorAll(".changelog-release");
-        const target = body.querySelector(`[data-changelog-act="${action}"]`) ||
-          releases[append ? previousCount : 0] || body.querySelector(".changelog-state");
+        let target = body.querySelector(`[data-changelog-act="${action}"]`);
+        if (!target && !failed) {
+          const article = releases[append ? previousItems.length : 0];
+          // New articles can be inside a collapsed day; never focus hidden content.
+          target = article?.closest("details")?.open === false ? body.querySelector(".changelog-end") : article;
+        }
+        target ||= body.querySelector(".changelog-state");
         target?.focus({ preventScroll: true });
       }
     }
@@ -133,7 +260,7 @@ collieApp.register(function* (shared) {
   function renderChangelog(restore = null) {
     if (restore) pendingRestore = restore;
     drawChangelog();
-    if (!loaded && !loading && !failed) void loadChangelog(false);
+    if (!loaded && !loading && !failed) void loadChangelog(false, null, true);
   }
 
   function closeChangelog() {
@@ -152,6 +279,6 @@ collieApp.register(function* (shared) {
     if (!button || !body.contains(button)) return;
     const action = button.dataset.changelogAct;
     if (action === "more") await loadChangelog(true, button);
-    else if (action === "retry") await loadChangelog(items.length > 0, button);
+    else if (action === "retry") await loadChangelog(items.length > 0, button, true);
   });
 });
