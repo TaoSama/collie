@@ -19,6 +19,7 @@ collieApp.register(function* (shared) {
   let devTab = shared.store.get("devTab", "machines");
   (0, shared.bindTabs)("#dev-tabs", "devices", "#devices-body", () => devTab, (t) => {
     devTab = t; shared.store.set("devTab", t);
+    (0, shared.$)("#nav-machines").classList.toggle("on", t === "machines");
     shared.statsFromDrawer = false;
     if (history.state?.fromDrawer) history.replaceState({ ...history.state, fromDrawer: undefined }, "");
     if (shared.current) { shared.current = null; (0, shared.replaceHash)("#/devices"); shared.store.set("last", "#/devices"); }
