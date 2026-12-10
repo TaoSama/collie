@@ -89,6 +89,143 @@ collieApp.register(function* (shared) {
     if (globalThis.CollieI18n?.isEn?.()) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " + hm;
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
+  const NAV_BADGE_CAP = 99;
+  const NAV_LONGPRESS_MS = 450;
+  const NAV_LONGPRESS_MOVE_PX = 10;
+  const formatNavBadgeCount = (n) => {
+    const count = Math.max(0, Math.floor(Number(n) || 0));
+    if (count <= 0) return "";
+    return count > NAV_BADGE_CAP ? `${NAV_BADGE_CAP}+` : String(count);
+  };
+  const pendingBadgeTitle = (n) => globalThis.CollieI18n?.t("side.pendingTitle", { n }) ?? `${n} 条待你确认`;
+  const queuedBadgeTitle = (n) => globalThis.CollieI18n?.t("side.queuedTitle", { n }) ?? `${n} 条事件排队中`;
+  const badgeTipFootText = () => globalThis.CollieI18n?.t("side.badgeTipFoot") ?? "长按查看徽标含义 · 轻点整行进入对话";
+
+  const navBadgeState = { pending: 0, queued: 0, mode: "", focus: "" };
+  let navLpTimer = 0;
+  let navLpSuppressClick = false;
+  let navLpSuppressTimer = 0;
+
+  function renderNavCollieTip() {
+    const row = (0, shared.$)("#nav-collie");
+    const tip = (0, shared.$)("#nav-collie-tip");
+    if (!tip) return;
+    const { pending, queued, mode, focus } = navBadgeState;
+    if (!mode) {
+      tip.hidden = true;
+      tip.classList.remove("longpress");
+      tip.innerHTML = "";
+      row?.removeAttribute("aria-describedby");
+      return;
+    }
+    const rows = [];
+    if (mode === "hover") {
+      if (focus === "pending" && pending > 0) {
+        rows.push(`<div class="nav-badge-tip-row"><span class="count-pill attn">${formatNavBadgeCount(pending)}</span><span>${(0, shared.esc)(pendingBadgeTitle(pending))}</span></div>`);
+      } else if (focus === "queued" && queued > 0) {
+        rows.push(`<div class="nav-badge-tip-row"><span class="count-pill">${formatNavBadgeCount(queued)}</span><span>${(0, shared.esc)(queuedBadgeTitle(queued))}</span></div>`);
+      }
+    } else if (mode === "longpress") {
+      if (pending > 0) {
+        rows.push(`<div class="nav-badge-tip-row"><span class="count-pill attn">${formatNavBadgeCount(pending)}</span><span>${(0, shared.esc)(pendingBadgeTitle(pending))}</span></div>`);
+      }
+      if (queued > 0) {
+        rows.push(`<div class="nav-badge-tip-row"><span class="count-pill">${formatNavBadgeCount(queued)}</span><span>${(0, shared.esc)(queuedBadgeTitle(queued))}</span></div>`);
+      }
+      if (rows.length) {
+        rows.push(`<div class="nav-badge-tip-foot">${(0, shared.esc)(badgeTipFootText())}</div>`);
+      }
+    }
+    if (!rows.length) {
+      navBadgeState.mode = "";
+      navBadgeState.focus = "";
+      tip.hidden = true;
+      tip.classList.remove("longpress");
+      tip.innerHTML = "";
+      row?.removeAttribute("aria-describedby");
+      return;
+    }
+    tip.classList.toggle("longpress", mode === "longpress");
+    tip.innerHTML = rows.join("");
+    tip.hidden = false;
+    if (tip.id) row?.setAttribute("aria-describedby", tip.id);
+  }
+
+  function hideNavCollieTip(onlyMode = "") {
+    if (onlyMode && navBadgeState.mode !== onlyMode) return;
+    navBadgeState.mode = "";
+    navBadgeState.focus = "";
+    renderNavCollieTip();
+  }
+
+  function bindNavCollieBadges() {
+    const row = (0, shared.$)("#nav-collie");
+    const np = (0, shared.$)("#nav-pending");
+    const nq = (0, shared.$)("#nav-queue");
+    const tip = (0, shared.$)("#nav-collie-tip");
+    if (!row || !tip) return;
+    const bindHover = (el, kind) => {
+      if (!el) return;
+      el.addEventListener("pointerenter", (e) => {
+        if (shared.touchMQ?.matches || e.pointerType === "touch") return;
+        navBadgeState.mode = "hover";
+        navBadgeState.focus = kind;
+        renderNavCollieTip();
+      });
+      el.addEventListener("pointerleave", () => hideNavCollieTip("hover"));
+    };
+    bindHover(np, "pending");
+    bindHover(nq, "queued");
+
+    let startX = 0, startY = 0;
+    const cancelLongPress = () => { clearTimeout(navLpTimer); navLpTimer = 0; };
+    row.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "touch" && !shared.touchMQ?.matches) return;
+      if (navBadgeState.pending <= 0 && navBadgeState.queued <= 0) return;
+      startX = e.clientX;
+      startY = e.clientY;
+      cancelLongPress();
+      navLpTimer = setTimeout(() => {
+        navLpTimer = 0;
+        navLpSuppressClick = true;
+        clearTimeout(navLpSuppressTimer);
+        navLpSuppressTimer = setTimeout(() => { navLpSuppressClick = false; }, 800);
+        navBadgeState.mode = "longpress";
+        navBadgeState.focus = "";
+        renderNavCollieTip();
+      }, NAV_LONGPRESS_MS);
+    });
+    row.addEventListener("pointermove", (e) => {
+      if (!navLpTimer) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > NAV_LONGPRESS_MOVE_PX) cancelLongPress();
+    });
+    row.addEventListener("pointerup", cancelLongPress);
+    row.addEventListener("pointercancel", cancelLongPress);
+    row.addEventListener("contextmenu", (e) => {
+      if (navLpSuppressClick || navBadgeState.mode === "longpress") e.preventDefault();
+    });
+    row.addEventListener("click", (e) => {
+      if (navLpSuppressClick) {
+        navLpSuppressClick = false;
+        clearTimeout(navLpSuppressTimer);
+        e.preventDefault();
+        return;
+      }
+      hideNavCollieTip();
+    });
+    tip.addEventListener("click", () => hideNavCollieTip("longpress"));
+    document.addEventListener("pointerdown", (e) => {
+      if (navBadgeState.mode !== "longpress") return;
+      if (!e.target?.closest?.(".nav-collie-wrap")) hideNavCollieTip("longpress");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hideNavCollieTip();
+    });
+    globalThis.addEventListener?.("hashchange", () => hideNavCollieTip());
+    globalThis.CollieI18n?.onChange?.(() => renderNavCollieTip());
+  }
+  bindNavCollieBadges();
+
   function renderSide() {
     const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !shared.mutedAsksLocal?.has(a.pane_id));
     const machines = (shared.state.machines || [{ id: "", name: localMachineLabel(), local: true, online: shared.state.ok }]);
@@ -112,14 +249,23 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#nav-auto-sub").classList.toggle("follow", !!f?.next);
     (0, shared.$)("#nav-collie-dot").className = "dot " + (0, shared.collieDot)(r.status);
     const pend = (0, shared.activePending)();
+    const pendCount = pend.length;
+    const queuedCount = Math.max(0, Math.floor(Number(shared.sup.queued) || 0));
     const np = (0, shared.$)("#nav-pending");
     if (np) {
-      np.hidden = pend.length === 0;
-      np.textContent = pend.length || "";
-      np.title = pend.length ? (globalThis.CollieI18n?.t("side.pendingTitle", { n: pend.length }) ?? `${pend.length} 条待你确认`) : "";
+      np.hidden = pendCount === 0;
+      np.textContent = formatNavBadgeCount(pendCount);
+      np.title = pendCount ? pendingBadgeTitle(pendCount) : "";
     }
-    (0, shared.$)("#nav-queue").hidden = !shared.sup.queued;
-    (0, shared.$)("#nav-queue").textContent = shared.sup.queued;
+    const nq = (0, shared.$)("#nav-queue");
+    if (nq) {
+      nq.hidden = queuedCount === 0;
+      nq.textContent = formatNavBadgeCount(queuedCount);
+      nq.title = queuedCount ? queuedBadgeTitle(queuedCount) : "";
+    }
+    navBadgeState.pending = pendCount;
+    navBadgeState.queued = queuedCount;
+    renderNavCollieTip();
     (0, shared.$)("#nav-collie").classList.toggle("active", shared.view === "collie");
     (0, shared.$)("#nav-auto").classList.toggle("active", shared.view === "auto");
     (0, shared.$)("#nav-devices").classList.toggle("active", shared.view === "devices");
