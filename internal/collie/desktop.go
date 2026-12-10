@@ -138,6 +138,9 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]*Ext
 			// The process and desktop index describe the same CLI session. Keep
 			// the index's turn state instead of losing it during de-duplication.
 			if current != nil {
+				if current.Live && d.kind == "codex" && !d.running && d.path != "" {
+					d.running = codexLiveTurnRunning(d.path)
+				}
 				if status := desktopTurnStatus(d.running, d.waiting); status != "" {
 					current.Status = status
 				} else if current.Status == "" {
@@ -171,7 +174,7 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]*Ext
 			}
 		case "codex":
 			e.Live = d.running
-			if status := desktopTurnStatus(d.running, false); status != "" {
+			if status := desktopTurnStatus(d.running, d.waiting); status != "" {
 				e.Status = status
 			}
 			switch {

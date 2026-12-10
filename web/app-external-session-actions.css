@@ -1,6 +1,7 @@
 /* External conversation references and result reveal. */
 #x-thread .ext-msg-wrap { display: flex; flex-direction: column; align-self: stretch; min-width: 0; }
 #x-thread .ext-msg-wrap.is-user { align-items: flex-end; }
+#x-thread > .tools + .ext-msg-wrap, #x-thread .turn-body > .tools + .ext-msg-wrap { margin-top: 22px; }
 #x-thread .ext-msg-wrap .msg { position: relative; }
 #x-thread .msg-acts { height: 24px; margin: 2px 0 -26px -6px; }
 #x-thread .ext-msg-wrap.is-user .msg-acts { justify-content: flex-end; margin: 2px -6px -26px 0; }
@@ -19,7 +20,7 @@
 #x-thread .msg.flash { border-radius: calc(8px * var(--round)); animation: flash-collie 1.6s ease-out; }
 @media (hover: none) {
   #x-thread .msg-acts, #x-thread .ext-msg-wrap.is-user .msg-acts {
-    display: flex; margin: 4px 0 0;
+    display: flex; margin: 4px 0 -18px;
     opacity: 1; pointer-events: auto;
   }
 }

@@ -412,6 +412,13 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 		t.updateFile(f, fi.Size())
 	}
 	t.sourceUpdated = fi.ModTime()
+	if compressed {
+		sourceFi, err := os.Stat(t.path)
+		if err != nil {
+			return err
+		}
+		t.sourceUpdated = sourceFi.ModTime()
+	}
 	t.generation = generation
 	return nil
 }

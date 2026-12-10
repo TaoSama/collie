@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -45,6 +46,64 @@ func TestDesktopSessionsPreserveListedTurnState(t *testing.T) {
 		if tc.got.Status != tc.want {
 			t.Errorf("%s status = %q, want %q", name, tc.got.Status, tc.want)
 		}
+	}
+}
+
+func TestDesktopSessionsKeepLiveOpenCodexTurnWorking(t *testing.T) {
+	for _, tc := range []struct {
+		name, lastMarker, want string
+		liveRunning            bool
+	}{
+		{name: "open turn survives the silence age gate", want: "working", liveRunning: true},
+		{name: "closed turn can become idle", lastMarker: `{"type":"task_complete"}`, want: "idle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout.jsonl")
+			content := `{"type":"task_started"}` + "\n" + tc.lastMarker
+			if tc.lastMarker != "" {
+				content += "\n"
+			}
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-codexRunningAge - time.Minute)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			if codexTurnRunning(path) {
+				t.Fatal("desktop-only Codex row must retain its silence age gate")
+			}
+			if got := codexLiveTurnRunning(path); got != tc.liveRunning {
+				t.Fatalf("live Codex turn running = %v, want %v", got, tc.liveRunning)
+			}
+
+			desktopCache.Lock()
+			desktopCache.at, desktopCache.app = time.Now(), false
+			desktopCache.rows = []desktopRow{{id: "cx-long", kind: "codex", surface: surfaceCLI, session: "codex-long", path: path}}
+			desktopCache.Unlock()
+			t.Cleanup(forgetDesktopRows)
+			current := &External{Session: "codex-long", Kind: "codex", Live: true}
+			out := (&Server{home: t.TempDir()}).desktopSessions(nil, map[string]*External{"codex-long": current}, time.Now())
+			if len(out) != 0 {
+				t.Fatalf("desktopSessions returned duplicate rows: %+v", out)
+			}
+			if current.Status != tc.want {
+				t.Fatalf("live Codex status = %q, want %q", current.Status, tc.want)
+			}
+		})
+	}
+}
+
+func TestCodexLiveTurnRunningReadsOldCompressedOpenTurn(t *testing.T) {
+	codexCacheFixture(t)
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	compressRollout(t, path, `{"type":"task_started"}`+"\n")
+	path += codexZstSuffix
+	if codexTurnRunning(path) {
+		t.Fatal("compressed desktop-only row must retain its silence age gate")
+	}
+	if !codexLiveTurnRunning(path) {
+		t.Fatal("compressed live Codex turn must remain running while its last turn is open")
 	}
 }
 
@@ -97,5 +156,18 @@ func TestTranscriptSourceVersionReachesPatchJSON(t *testing.T) {
 	}
 	if _, present := fields["source_updated"]; present {
 		t.Fatalf("zero source_updated must be omitted, got %s", zero)
+	}
+}
+
+func TestCompressedTranscriptSourceVersionUsesZstdSource(t *testing.T) {
+	codexCacheFixture(t)
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	sourceMod := compressRollout(t, path, zstRollout)
+	tr := newTranscript(path+codexZstSuffix, "codex")
+	if err := tr.load(context.Background(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if !tr.sourceUpdated.Equal(sourceMod) {
+		t.Fatalf("compressed transcript source mtime = %v, want original source %v", tr.sourceUpdated, sourceMod)
 	}
 }

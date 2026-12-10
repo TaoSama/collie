@@ -10,7 +10,10 @@ collieApp.register(function* (shared) {
   };
 
   const tx = (key, params, fallback) => globalThis.CollieI18n?.t(key, params) ?? fallback;
-  const externalName = (item) => item ? (0, shared.extName)(item) : "";
+  const externalName = (item, fallback = "") => {
+    const name = item ? (0, shared.extName)(item) : "";
+    return name || item?.id || item?.session || fallback;
+  };
   const externalKey = (item) => item.session
     ? (0, shared.markKey)(item.machine || "", item.kind || "", item.session)
     : [item.hub || "", item.machine || "", item.kind || "", item.id].join("|");
@@ -19,8 +22,10 @@ collieApp.register(function* (shared) {
   function extMessageRow(msg, index, className, body) {
     const user = msg.kind === "user";
     const label = tx("ext.copyQuote", null, "复制引用");
-    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}" data-x-msg="${index}">${body}</div>`
-      + `<div class="msg-acts"><button type="button" class="msg-act-pill" data-x-copy-quote="${index}" aria-label="${(0, shared.esc)(label)}" title="${(0, shared.esc)(label)}">${copyLabel(label)}</button></div></div>`;
+    const actions = String(msg.text || "").trim()
+      ? `<div class="msg-acts"><button type="button" class="msg-act-pill" data-x-copy-quote="${index}" aria-label="${(0, shared.esc)(label)}" title="${(0, shared.esc)(label)}">${copyLabel(label)}</button></div>`
+      : "";
+    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}" data-x-msg="${index}">${body}</div>${actions}</div>`;
   }
 
   function quoteExternalText(item, msg) {
@@ -95,8 +100,8 @@ collieApp.register(function* (shared) {
     const thread = button.closest("#x-thread");
     const index = Number(button.dataset.xCopyQuote);
     const msg = Number.isInteger(index) && thread?._renderedMsgs?.[index];
-    const item = shared.ext.find((row) => row.id === shared.extCur);
-    if (!item || !msg || !String(msg.text || "").trim()) {
+    const item = shared.ext.find((row) => row.id === shared.extCur) || { id: shared.extCur };
+    if (!msg || !String(msg.text || "").trim()) {
       (0, shared.toast)(tx("dev.copyFail", null, "复制失败"), "attn");
       return;
     }
@@ -122,7 +127,7 @@ collieApp.register(function* (shared) {
   const resultHash = (id) => "#/x/" + encodeURIComponent(id);
 
   function resultMissing(id) {
-    const item = shared.ext.find((row) => row.id === id), name = externalName(item);
+    const item = shared.ext.find((row) => row.id === id), name = externalName(item, id);
     (0, shared.toast)(tx("ext.noResult", { name }, `外部会话「${name}」没有找到结论消息`), "attn");
   }
 

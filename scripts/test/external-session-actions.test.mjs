@@ -54,12 +54,19 @@ function classList() {
 
 test("external rows contain only the reference action bound to the source message", () => {
   const f = fixture();
-  const html = f.shared.extMessageRow({ kind: "user" }, 3, "msg user", "正文");
+  const html = f.shared.extMessageRow({ kind: "user", text: "正文" }, 3, "msg user", "正文");
   assert.match(html, /ext-msg-wrap is-user/);
   assert.match(html, /data-x-msg="3"/);
   assert.match(html, /data-x-copy-quote="3"/);
   assert.match(html, /复制引用/);
   assert.doesNotMatch(html, /data-copy=|data-re=|pin-btn/);
+});
+
+test("external rows omit the reference action when assistant text is empty", () => {
+  const f = fixture();
+  const html = f.shared.extMessageRow({ kind: "assistant", text: " \n" }, 4, "msg assistant", "");
+  assert.match(html, /ext-msg-wrap/);
+  assert.doesNotMatch(html, /msg-acts|data-x-copy-quote/);
 });
 
 test("completion detection requires a live working or waiting to idle transition and survives id changes", () => {
@@ -74,6 +81,8 @@ test("completion detection requires a live working or waiting to idle transition
   }
   f.shared.notifyExternalCompletions([], [working]);
   assert.equal(f.toasts.length, 0, "the first snapshot is only a baseline");
+  f.shared.notifyExternalCompletions([working], [working]);
+  assert.equal(f.toasts.length, 0, "an open long turn does not emit a completion");
   f.shared.notifyExternalCompletions([working], [idle]);
   assert.equal(f.toasts.length, 1);
   assert.equal(f.toasts[0].options.action.label, "查看结果 →");
@@ -111,6 +120,28 @@ test("copy writes the structured source and its toast fills only the Collie repl
   assert.equal(who.length, 40);
   assert.match(who, /…$/);
   assert.doesNotMatch(who, /[：:\n]/);
+});
+
+test("copy and result timeout fall back to the current external id", async () => {
+  const copying = fixture();
+  copying.shared.ext = [];
+  const msg = { kind: "assistant", text: "正文" };
+  const thread = { _renderedMsgs: [msg] };
+  const button = {
+    dataset: { xCopyQuote: "0" }, disabled: false, isConnected: true,
+    classList: classList(), innerHTML: "",
+    closest: (selector) => selector === "#x-thread" ? thread : null,
+  };
+  await copying.listeners.get("click")({ target: { closest: () => button }, preventDefault() {} });
+  assert.match(copying.copied(), /外部会话「x1」/);
+  assert.equal(copying.toasts.at(-1).msg, "已复制外部会话引用");
+
+  const waiting = fixture();
+  waiting.shared.showExternalResult("x1");
+  waiting.shared.ext = [];
+  waiting.runTimers();
+  assert.match(waiting.toasts.at(-1).msg, /外部会话「x1」/);
+  assert.doesNotMatch(waiting.toasts.at(-1).msg, /「」/);
 });
 
 function revealTarget() {
