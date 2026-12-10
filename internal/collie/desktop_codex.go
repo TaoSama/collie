@@ -195,8 +195,7 @@ func codexLiveTurnRunning(path string) bool {
 func codexTurnRunningWithAge(path string, maxSilent time.Duration) bool {
 	if compressedCodex(path, "codex") {
 		if maxSilent == 0 {
-			summary, err := scanCodexSummary(path, true)
-			return err == nil && summary.running
+			return codexSummary(path).turnOpen
 		}
 		fi, err := os.Stat(path)
 		return err == nil && time.Since(fi.ModTime()) <= maxSilent && codexSummary(path).running

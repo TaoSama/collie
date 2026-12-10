@@ -102,6 +102,9 @@ func TestCodexLiveTurnRunningReadsOldCompressedOpenTurn(t *testing.T) {
 	if codexTurnRunning(path) {
 		t.Fatal("compressed desktop-only row must retain its silence age gate")
 	}
+	if summary := codexSummary(path); summary.running || !summary.turnOpen {
+		t.Fatalf("compressed summary = running %v turnOpen %v, want false/true from the cached scan", summary.running, summary.turnOpen)
+	}
 	if !codexLiveTurnRunning(path) {
 		t.Fatal("compressed live Codex turn must remain running while its last turn is open")
 	}
