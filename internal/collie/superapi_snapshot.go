@@ -87,6 +87,11 @@ type superView struct {
 // full records in a default snapshot. Older ones survive as a compact index.
 const endedWorkerSnapshotCap = 15
 
+// endedWorkerIndexCap bounds the compact index itself so an extreme burst of
+// worker endings cannot turn the snapshot into an unbounded payload; workers
+// beyond it remain available through workers=all and the detail endpoint.
+const endedWorkerIndexCap = 200
+
 // endedWorkerIndexEntry carries identity and scheduling metadata without the
 // heavy task/report/note texts of a full worker.
 type endedWorkerIndexEntry struct {
@@ -127,6 +132,9 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 	if !(all || len(ended) <= endedWorkerSnapshotCap) {
 		headEnded = ended[:endedWorkerSnapshotCap]
 		rest := ended[endedWorkerSnapshotCap:]
+		if len(rest) > endedWorkerIndexCap {
+			rest = rest[:endedWorkerIndexCap]
+		}
 		index = make([]endedWorkerIndexEntry, 0, len(rest))
 		for _, w := range rest {
 			index = append(index, endedWorkerIndexEntry{
@@ -135,7 +143,7 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 				EndedAt: w.EndedAt, Topic: w.Topic, Thread: w.Thread,
 			})
 		}
-		omitted = len(rest)
+		omitted = len(ended) - endedWorkerSnapshotCap
 	}
 	kept = make([]*Worker, 0, len(active)+len(headEnded))
 	kept = append(kept, active...)
@@ -345,7 +353,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}
 	}
-	workers, endedIndex, endedTotal, endedOmitted := splitSnapshotWorkers(sp.snapshotWorkersLocked(now), allWorkers)
+	workers, endedIndex, endedTotal, endedOmitted := splitSnapshotWorkers(sp.snapshotWorkersLocked(now, allWorkers), allWorkers)
 	v.Workers = workers
 	v.EndedWorkerIndex = endedIndex
 	v.EndedWorkersTotal = endedTotal
@@ -379,21 +387,24 @@ func (sp *Super) workerActiveBusyLocked(w *Worker) bool {
 	}
 }
 
-func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
+func (sp *Super) snapshotWorkersLocked(now time.Time, allWorkers bool) []*Worker {
 	workers := []*Worker{}
 	for _, w := range sp.st.Workers {
-		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
-			cp := cloneWorker(w)
-			if !w.Ended && w.compacting {
-				cp.Status = compacting
-			}
-			cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
-			cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
-			if !sp.workerActiveBusyLocked(w) {
-				cp.BusySince = time.Time{}
-			}
-			workers = append(workers, cp)
+		// The 12-hour retention window only applies to default snapshots;
+		// workers=all callers need the complete history.
+		if !allWorkers && w.Ended && now.Sub(w.retentionStart()) >= 12*time.Hour {
+			continue
 		}
+		cp := cloneWorker(w)
+		if !w.Ended && w.compacting {
+			cp.Status = compacting
+		}
+		cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
+		cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
+		if !sp.workerActiveBusyLocked(w) {
+			cp.BusySince = time.Time{}
+		}
+		workers = append(workers, cp)
 	}
 	sort.Slice(workers, func(i, j int) bool {
 		if !workers[i].CreatedAt.Equal(workers[j].CreatedAt) {
@@ -454,7 +465,7 @@ func (s *Server) superCompactState(workerSummary, allWorkers bool) superCompactV
 	if pending == nil {
 		pending = []PendingItem{}
 	}
-	workers, endedIndex, endedTotal, endedOmitted := splitSnapshotWorkers(sp.snapshotWorkersLocked(now), allWorkers)
+	workers, endedIndex, endedTotal, endedOmitted := splitSnapshotWorkers(sp.snapshotWorkersLocked(now, allWorkers), allWorkers)
 	var wireWorkers any = workers
 	if workerSummary {
 		wireWorkers = summarizeWorkers(workers)

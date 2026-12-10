@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -194,5 +195,124 @@ func TestWorkerDetailEndpointHydratesOmittedWorker(t *testing.T) {
 	}
 	if routed.Worker.Name != oldest {
 		t.Fatalf("mux returned worker %q, want %q", routed.Worker.Name, oldest)
+	}
+}
+
+// TestWorkerDetailEndpointRaceFree exercises the detail endpoint under
+// concurrent writers so cloneWorker cannot read a mutating worker outside
+// the state lock. Run with -race to validate.
+func TestWorkerDetailEndpointRaceFree(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	seedEndedWorkers(t, sp, 20, 0)
+	name := endedWorkerName(19)
+	sp.s.token = "race-token"
+	ts := httptest.NewServer(sp.s.Routes())
+	defer ts.Close()
+
+	const readers, writers = 16, 4
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					sp.mu.Lock()
+					if wk, ok := sp.st.Workers[name]; ok {
+						wk.Task = wk.Task + "x"
+						wk.Note = wk.Note + "y"
+						wk.LastReport = wk.LastReport + "z"
+					}
+					sp.mu.Unlock()
+				}
+			}
+		}()
+	}
+	for r := 0; r < readers; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			client := &http.Client{Timeout: 5 * time.Second}
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/super/worker/"+name, nil)
+					req.Header.Set("Authorization", "Bearer "+sp.s.token)
+					res, err := client.Do(req)
+					if err != nil {
+						t.Errorf("detail request: %v", err)
+						return
+					}
+					res.Body.Close()
+					if res.StatusCode != 200 {
+						t.Errorf("status = %d", res.StatusCode)
+						return
+					}
+				}
+			}
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+}
+
+// TestSnapshotWorkersAllIgnoresRetentionWindow covers P1-9: workers=all must
+// return ended workers older than the default 12-hour retention window.
+func TestSnapshotWorkersAllIgnoresRetentionWindow(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	now := time.Now()
+	old := &Worker{Name: "old-ended", Kind: "claude", CreatedAt: now.Add(-30 * time.Hour), Task: "ancient", Thread: mainThread}
+	old.markEnded(now.Add(-24 * time.Hour))
+	fresh := &Worker{Name: "fresh-ended", Kind: "claude", CreatedAt: now.Add(-2 * time.Hour), Task: "recent", Thread: mainThread}
+	fresh.markEnded(now.Add(-time.Hour))
+	active := &Worker{Name: "live", Kind: "claude", Status: "working", CreatedAt: now, Task: "now", Thread: mainThread}
+	sp.mu.Lock()
+	sp.st.Workers[old.Name] = old
+	sp.st.Workers[fresh.Name] = fresh
+	sp.st.Workers[active.Name] = active
+	sp.mu.Unlock()
+
+	sp.mu.Lock()
+	defaultList := sp.snapshotWorkersLocked(now, false)
+	allList := sp.snapshotWorkersLocked(now, true)
+	sp.mu.Unlock()
+
+	has := func(list []*Worker, name string) bool {
+		for _, w := range list {
+			if w.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if has(defaultList, old.Name) {
+		t.Fatal("default snapshot must hide workers beyond the 12h window")
+	}
+	if !has(defaultList, fresh.Name) || !has(defaultList, active.Name) {
+		t.Fatal("default snapshot must keep fresh ended and active workers")
+	}
+	if !has(allList, old.Name) {
+		t.Fatal("workers=all must include workers beyond the 12h window")
+	}
+	if !has(allList, fresh.Name) || !has(allList, active.Name) {
+		t.Fatal("workers=all must keep fresh and active workers")
+	}
+
+	for _, target := range []string{"/api/super?workers=all", "/api/super?workers=all&entries=0"} {
+		rec := httptest.NewRecorder()
+		sp.s.superSnapshot(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != 200 {
+			t.Fatalf("%s status = %d", target, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "old-ended") {
+			t.Fatalf("%s body missing old-ended worker", target)
+		}
 	}
 }
