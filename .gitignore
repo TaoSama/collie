@@ -3,6 +3,7 @@ bin/
 /collie
 /collie-*
 dist/
+/.collie*/
 
 # Claude Code - track settings.json, commands, rules, skills, agents
 .claude/*

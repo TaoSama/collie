@@ -35,7 +35,10 @@ func uploadName(name string) string {
 
 // newUpload makes a fresh file in today's uploads folder for name.
 func newUpload(name string) (*os.File, error) {
-	dir := filepath.Join(collieDir(), "uploads", time.Now().Format("20060102"))
+	dir, err := filepath.Abs(filepath.Join(collieDir(), "uploads", time.Now().Format("20060102")))
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}

@@ -52,6 +52,7 @@ collieApp.register(function* (shared) {
     get glyph() { return glyph; },
     get sleep() { return sleep; },
     get noteBuild() { return noteBuild; },
+    get webBuild() { return webBuild; },
     get offerReload() { return offerReload; },
     get reloadToLatest() { return reloadToLatest; },
     get setSWRegistration() { return setSWRegistration; },

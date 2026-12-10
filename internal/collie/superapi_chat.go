@@ -49,20 +49,15 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	clientID := clip(body.ClientID, 80)
-	if clientID != "" {
-		var entry, trigger, topic string
-		err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', ''), COALESCE(data->>'topic', '') FROM entries
-            WHERE data->>'client_id' = ? AND thread = ? AND data->>'role' = 'user'
-            ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger, &topic)
-		if err != sql.ErrNoRows {
-			sp.mu.Unlock()
-			if err != nil {
-				queuedWriteError(w, err)
-			} else {
-				writeJSON(w, 200, sayAckJSON(entry, trigger, topic))
-			}
-			return
+	ack, err := sp.clientAckLocked(clientID)
+	if err != nil || ack != nil {
+		sp.mu.Unlock()
+		if err != nil {
+			queuedWriteError(w, err)
+		} else {
+			writeJSON(w, 200, ack)
 		}
+		return
 	}
 	// The composer's "派到" chip: a one-off choice the router should honour.
 	st := sp.st.Settings
@@ -117,6 +112,23 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, sayAckJSON(e.ID, t.ID, e.Topic))
+}
+
+func (sp *Super) clientAckLocked(clientID string) (map[string]any, error) {
+	if clientID == "" {
+		return nil, nil
+	}
+	var entry, trigger, topic string
+	err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', ''), COALESCE(data->>'topic', '') FROM entries
+		WHERE data->>'client_id' = ? AND thread = ? AND data->>'role' = 'user'
+		ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger, &topic)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sayAckJSON(entry, trigger, topic), nil
 }
 
 func sayAckJSON(entry, trigger, topic string) map[string]any {

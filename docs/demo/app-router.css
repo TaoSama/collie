@@ -22,3 +22,6 @@ body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-in
   body:has(.doc-card) .demo-badge { display: none; }
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }
+@media (max-width: 360px) {
+  .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
+}
