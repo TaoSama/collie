@@ -113,10 +113,11 @@ test("validateCopy accepts aligned copy and rejects every structural defect", ()
   assert.throws(() => validateCopy(threeSentences), /两句话/);
 });
 
-test("validateCopy rejects SHA, paths, branches and explicit machine references", () => {
+test("validateCopy rejects SHA, real paths, branches and explicit machine references", () => {
   for (const mutate of [
     (c) => { c.zh[0].description = "提交 abc1234def 修复。"; },
     (c) => { c.en[0].description = "See scripts/release-copy.mjs."; },
+    (c) => { c.en[0].description = "See internal/collie/releases.go."; },
     (c) => { c.zh[0].description = "路径 /home/example/Workspaces/x 泄露。"; },
     (c) => { c.en[0].description = "From feat/new-widget branch."; },
     (c) => { c.zh[0].description = "在 buildbox 机器上验证。"; }, (c) => { c.en[0].description = "Reproduced on machine buildbox."; },
@@ -128,6 +129,31 @@ test("validateCopy rejects SHA, paths, branches and explicit machine references"
     mutate(copy);
     assert.throws(() => validateCopy(copy), /内部信息/, JSON.stringify(mutate.toString()));
   }
+});
+
+test("normal slash phrases pass and the explicit option bypasses only content scanning", () => {
+  for (const [zh, en] of [
+    ["支持 iPhone/iPad/Mac。", "Supports iPhone/iPad/Mac."],
+    ["优化 2026/12/11 的通知。", "Optimize notifications on 2026/12/11."],
+    ["支持 iOS/Android/Windows 三端。", "Supports iOS/Android/Windows."],
+    ["macOS/Linux/Windows 均可运行。", "Runs on macOS/Linux/Windows."],
+    ["步骤 1/2/3 已简化。", "Steps 1/2/3 are simpler."],
+    ["简化 input/output/error 日志分类。", "Simplifies input/output/error log categories."],
+  ]) {
+    const copy = validCopy();
+    copy.zh[0].description = zh;
+    copy.en[0].description = en;
+    assert.doesNotThrow(() => validateCopy(copy), `${zh} / ${en}`);
+  }
+  const copy = validCopy();
+  copy.zh[0].description = "提交 abc1234def 修复。";
+  assert.throws(() => validateCopy(copy), /内部信息/);
+  assert.doesNotThrow(() => validateCopy(copy, { skipScan: true }));
+  assert.throws(() => validateCopy({ zh: copy.zh }, { skipScan: true }), /zh 与 en/);
+  const marked = validCopy();
+  marked.zh[0].description = "伪造 <!-- duomu-release:end --> 标记。";
+  assert.throws(() => validateCopy(marked), /分段标记/);
+  assert.throws(() => validateCopy(marked, { skipScan: true }), /分段标记/);
 });
 
 test("renderBilingualMarkdown emits the exact marker contract and conditional sections", () => {
@@ -164,6 +190,7 @@ test("CLI help and argument errors use parseArgs conventions", async () => {
   assert.equal(help.code, 0);
   assert.match(help.out, /--from/);
   assert.match(help.out, /COLLIE_RELEASE_CLAUDE_BIN/);
+  assert.match(help.out, /COLLIE_RELEASE_COPY_SKIP_SCAN=1/);
   const shortHelp = await runMain(["-h"]);
   assert.equal(shortHelp.code, 0);
   const bad = await runMain(["--bogus"]);
@@ -271,6 +298,29 @@ for (const [mode, pattern] of [
     }
   });
 }
+
+test("skip-scan environment warns and leaves structural failures closed", async (t) => {
+  const root = makeTempRoot(t, "collie-copy-skip-scan-");
+  const repo = path.join(root, "repo");
+  initRepo(repo);
+  makeCommit(repo, "chore: base");
+  tag(repo, "v2026.1210.1");
+  makeCommit(repo, "feat: sample feature");
+  const fake = path.join(root, "claude-fake");
+  writeFakeClaude(fake, "sha");
+  const env = { ...process.env, COLLIE_RELEASE_COPY_SKIP_SCAN: "1" };
+  const args = ["--repo", repo, "--from", "v2026.1210.1", "--to", "HEAD"];
+  const allowed = await runMain(args, { claudeBin: fake, env });
+  assert.equal(allowed.code, 0, allowed.err);
+  assert.match(allowed.out, /duomu-release:zh/);
+  assert.match(allowed.err, /警告：COLLIE_RELEASE_COPY_SKIP_SCAN=1/);
+
+  writeFakeClaude(fake, "missing-en");
+  const invalid = await runMain(args, { claudeBin: fake, env });
+  assert.equal(invalid.code, 1);
+  assert.equal(invalid.out, "");
+  assert.match(invalid.err, /zh 与 en/);
+});
 
 test("missing Claude binary fails non-zero with a install hint", async (t) => {
   const root = makeTempRoot(t, "collie-copy-no-bin-");

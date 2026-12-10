@@ -220,6 +220,37 @@ test("initial load completes every release from the newest local day", async () 
   assert.doesNotMatch(app.body.innerHTML, /data-changelog-act="more"/);
 });
 
+test("version response survives automatic latest-day pagination", async () => {
+  const version = deferred();
+  const app = fixture(async (path) => {
+    if (path === "/api/version") return version.promise;
+    return path.endsWith("page=2")
+      ? { items: [release("v1", { published_at: dayAgo(1) })], has_more: false }
+      : { items: [release("v3"), release("v2")], has_more: true };
+  });
+  app.renderChangelog();
+  await flush();
+  assert.equal(app.calls.filter((call) => call.path.endsWith("page=2")).length, 1);
+  version.resolve({ version: "v3" });
+  await flush();
+  assert.equal(app.version.textContent, "当前版本 v3");
+  assert.equal(app.version.hidden, false);
+});
+
+test("empty filtered pages continue until a visible release is found", async () => {
+  const app = fixture(async (path) => {
+    if (path === "/api/version") return { version: "v1" };
+    return path.endsWith("page=2")
+      ? { items: [release("v1")], has_more: false }
+      : { items: [], has_more: true };
+  });
+  app.renderChangelog();
+  await flush();
+  assert.equal(app.calls.filter((call) => call.path.endsWith("page=2")).length, 1);
+  assert.match(app.body.innerHTML, /class="changelog-release"/);
+  assert.doesNotMatch(app.body.innerHTML, /还没有发布记录/);
+});
+
 test("pagination merges date groups and announces added releases", async () => {
   const app = fixture(async (path) => {
     if (path === "/api/version") return { version: "v4" };
@@ -237,6 +268,22 @@ test("pagination merges date groups and announces added releases", async () => {
   assert.doesNotMatch(app.body.innerHTML, /data-changelog-act="more"/);
   assert.match(app.body.innerHTML, /已加载全部发布记录/);
   assert.equal(app.body.innerHTML.split('class="changelog-release"').length - 1, 4);
+  assert.equal(app.focused.at(-1).selector, ".changelog-end");
+});
+
+test("last page focuses the end marker when merging into an expanded day", async () => {
+  const app = fixture(async (path) => {
+    if (path === "/api/version") return { version: "v3" };
+    if (path.endsWith("page=2")) return { items: [release("v1", { published_at: dayAgo(1) })], has_more: false };
+    return {
+      items: [release("v3", { published_at: dayAgo(1) }), release("v2", { published_at: dayAgo(2) })],
+      has_more: true,
+    };
+  });
+  app.renderChangelog();
+  await flush();
+  await app.click("more");
+  assert.equal(app.focused.at(-1).selector, ".changelog-end");
 });
 
 test("initial failure offers retry and an empty response has an empty state", async () => {
