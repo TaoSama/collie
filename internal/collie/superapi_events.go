@@ -185,11 +185,13 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		}
 		wakeOn, wakeRe = &norm, re
 	}
+	actionScope := s.promiseActionScope(r)
 	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
+	s.sup.recordPromiseAction(actionScope, promiseActionTimer)
 	writeJSON(w, 200, out)
 }
 

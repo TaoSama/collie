@@ -68,6 +68,8 @@ type Super struct {
 
 	routerLaunching  bool
 	routerFilesWG    sync.WaitGroup
+	promiseMu        sync.Mutex
+	promiseCheckFn   func(*promiseTurn) // optional synchronous test hook
 	routerRestarting bool
 	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt   time.Time

@@ -346,10 +346,14 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if path.IsAbs(body.Cwd) && len(body.Cwd) <= 4096 && strings.IndexFunc(body.Cwd, unicode.IsControl) < 0 {
 		cwd = path.Clean(body.Cwd)
 	}
+	actionScope := s.promiseActionScope(r)
 	e, warn, err := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic)
 	if err != nil {
 		queuedWriteError(w, err)
 		return
+	}
+	if len(e.Options) > 0 || e.Check {
+		s.sup.recordPromiseAction(actionScope, promiseActionAsk)
 	}
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {

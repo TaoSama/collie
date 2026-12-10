@@ -289,6 +289,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if _, ok := fields["auto_approve_command"]; !ok {
 			ns.AutoApproveCommand = sp.st.Settings.AutoApproveCommand
 		}
+		if _, ok := fields["promise_check"]; !ok {
+			ns.PromiseCheck = sp.st.Settings.PromiseCheck
+		}
 		if _, ok := kinds[ns.RouterKind]; !ok {
 			ns.RouterKind = sp.st.Settings.RouterKind
 		}

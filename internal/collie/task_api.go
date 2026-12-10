@@ -43,11 +43,15 @@ func (s *Server) superTaskRemind(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeTaskUpdate(w http.ResponseWriter, r *http.Request, update TaskUpdate) {
+	actionScope := s.promiseActionScope(r)
 	s.captureTaskDelivery(r.Context(), &update)
 	s.captureClosingTaskProjects(r.Context(), &update)
 	task, err := s.sup.updateTask(update)
 	switch {
 	case err == nil:
+		if promiseTaskCommitted(update.Action, task) {
+			s.sup.recordPromiseAction(actionScope, promiseActionTask)
+		}
 		s.sup.triggerRouterSync()
 		writeJSON(w, http.StatusOK, task)
 	case errors.Is(err, errTaskConflict):

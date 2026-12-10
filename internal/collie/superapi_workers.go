@@ -143,6 +143,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	} else if body.Machine != nil {
 		machine = s.machineByName(*body.Machine)
 	}
+	actionScope := s.promiseActionScope(r)
 	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
 		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic,
 		Worktree: body.Worktree, WorktreeBranch: body.WorktreeBranch})
@@ -168,6 +169,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, launchErrorResponse("worker "+snap.Name+" failed to start: "+startErr.Error(), startErr, snap.PaneID))
 		return
 	}
+	s.sup.recordPromiseAction(actionScope, promiseActionSpawn)
 	res := map[string]any{"worker": snap.Name, "kind": snap.Kind, "status": status, "thread": snap.Thread, "cwd": snap.Cwd,
 		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
 	if snap.CwdFallback != "" {
