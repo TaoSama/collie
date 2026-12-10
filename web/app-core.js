@@ -269,7 +269,7 @@ collieApp.register(function* (shared) {
     clearCache("#crew", ["_html"]);
     clearCache("#d-ctx", ["_html"]);
     clearCache("#receipt-banner", ["_html"]);
-    clearCache("#topic-bar", ["_html"]);
+    clearCache("#ptx-bar", ["_html"]);
     clearCache("#wb-messages-overview", ["_markup"]);
     clearCache("#wb-main", ["_key"]);
     $$("[data-hdr-slots]").forEach((el) => { el._html = ""; });
@@ -293,12 +293,13 @@ collieApp.register(function* (shared) {
     else if (shared.view === "collie") {
       shared.renderSuper?.({ force: true });
       shared.renderTarget?.(true);
-      shared.renderTopicBar?.();
+      shared.syncTopicDecor?.();
     } else if (shared.view === "pane") {
       shared.renderHead?.();
-      shared.renderChat?.();
+      $("#thread")?._redraw?.();
     } else if (shared.view === "ext") {
-      shared.refreshExtView?.();
+      shared.renderExtHead?.();
+      $("#x-thread")?._redraw?.();
     } else if (shared.view === "wb") {
       shared.workbench?.refreshForLang?.();
       if (shared.workbenchInbox?.()) {

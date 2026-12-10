@@ -460,7 +460,7 @@ func (sp *Super) tick(parent context.Context) {
 	sending.Wait()
 
 	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)
-	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0)
+	sp.checkDream(ctx, live, answered, len(deliveries[routerName]) > 0)
 	sp.tickManagedWorktrees(parent, answered, now)
 
 	// 5. Watchdog, resource guard and idle worker GC.

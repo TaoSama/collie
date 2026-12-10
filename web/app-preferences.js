@@ -67,9 +67,23 @@ collieApp.register(function* (shared) {
   });
   applyLook();
 
+  const cssEsc = (s) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
   function renderPrefs(restore = null) {
     // Warm the skins' web font so picking one doesn't swap fonts mid-view.
     document.fonts?.load('400 14px "Inter Variable"').catch(() => { /* falls back to the system stack */ });
+    const body = (0, shared.$)("#prefs-body");
+    const active = document.activeElement;
+    let focusSel = "";
+    if (active && body.contains?.(active)) {
+      const pref = active.closest?.("[data-pref]")?.dataset.pref;
+      const val = active.dataset?.v;
+      const act = active.dataset?.act;
+      if (pref && val !== undefined) focusSel = `[data-pref="${cssEsc(pref)}"] button[data-v="${cssEsc(val)}"]`;
+      else if (pref && active.classList?.contains("switch")) focusSel = `button.switch[data-pref="${cssEsc(pref)}"]`;
+      else if (act) focusSel = `button[data-act="${cssEsc(act)}"]`;
+      else if (active.dataset?.autoTab) focusSel = `a[data-auto-tab="${cssEsc(active.dataset.autoTab)}"]`;
+      else if (active.getAttribute?.("href")) focusSel = `a[href="${cssEsc(active.getAttribute("href"))}"]`;
+    }
     const L = (k, zh, v) => globalThis.CollieI18n?.t(k, v) ?? zh;
     const seg = (key, cur, opts) => `<div class="seg" data-pref="${key}">${opts.map(([v, label]) =>
       `<button type="button" data-v="${v}" class="${v === cur ? "on" : ""}">${label}</button>`).join("")}</div>`;
@@ -87,7 +101,7 @@ collieApp.register(function* (shared) {
     const perm = !("Notification" in window) ? L("prefs.notifyUnsupported", "这个浏览器不支持通知（手机上通常要先添加到主屏幕）")
       : Notification.permission === "denied" ? L("prefs.notifyDenied", "浏览器已拒绝通知，需要在浏览器的网站设置里打开")
       : L("prefs.notifyDesc", "页面在后台时，agent 需要你确认或完成任务会弹通知");
-    (0, shared.$)("#prefs-body").innerHTML = `<div class="prefs">
+    body.innerHTML = `<div class="prefs">
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("palette", L("prefs.appearance", "外观"))}</div>
         ${row(L("prefs.lang", "语言"), L("prefs.langDesc", "默认跟随浏览器或系统语言，切换后立即生效"), langSeg)}
         ${row(L("prefs.theme", "主题"), L("prefs.themeDesc", "跟随系统时，设备切到深色模式这里也跟着变"), seg("theme", prefs.theme(), [["system", `<span class="theme-swatch system"></span>${L("prefs.themeSystem", "跟随系统")}`], ["light", `<span class="theme-swatch light"></span>${L("prefs.themeLight", "浅色")}`], ["dark", `<span class="theme-swatch dark"></span>${L("prefs.themeDark", "深色")}`]]))}
@@ -110,7 +124,8 @@ collieApp.register(function* (shared) {
       </div>
       <p class="panel-intro">${L("prefs.footer", 'Collie 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。')}</p>
     </div>`;
-    if (restore) (0, shared.restoreSimpleScroll)((0, shared.$)("#prefs-body"), restore);
+    if (restore) (0, shared.restoreSimpleScroll)(body, restore);
+    if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
   }
   (0, shared.$)("#prefs-body").addEventListener("keydown", (e) => {
     const group = e.target.closest?.('.seg[data-pref="lang"][role="radiogroup"]');
@@ -158,9 +173,11 @@ collieApp.register(function* (shared) {
     } else {
       const key = b.closest("[data-pref]").dataset.pref, v = b.dataset.v;
       if (key === "lang") {
+        const hadFocus = document.activeElement === b;
         if (globalThis.CollieI18n) globalThis.CollieI18n.setLang(v);
         else shared.store.set("lang", v);
         renderPrefs();
+        if (hadFocus) (0, shared.$)(`.seg[data-pref="lang"] button[data-v="${cssEsc(v)}"]`)?.focus({ preventScroll: true });
         return;
       }
       shared.store.set(key, v);

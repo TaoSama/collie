@@ -105,12 +105,12 @@ func (sp *Super) somethingHappenedLocked(t time.Time) bool {
 }
 
 // checkDream runs every tick: drives a dream in progress, or starts the nightly one.
-func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queued bool) {
+func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, answered map[string]bool, queued bool) {
 	sp.mu.Lock()
 	d := sp.dream
 	sp.mu.Unlock()
 	if d != nil {
-		sp.driveDream(ctx, d, live)
+		sp.driveDream(ctx, d, live, answered)
 		return
 	}
 	now := time.Now()
@@ -121,6 +121,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 	a, alive := live[routerName]
 	sp.mu.Lock()
 	busy := sp.handover != nil || sp.st.Settings.Paused || now.Sub(sp.dreamFailAt) < dreamRetryAfter || queued || sp.hasActiveRouterTurnLocked() ||
+		!answered[sp.routerOnLocked()] || !answered[sp.routerMachineLocked()] ||
 		(alive && a.Status != "idle" && a.Status != "done")
 	last := sp.lastDream()
 	happened := sp.somethingHappenedLocked(last)
@@ -253,12 +254,19 @@ func (sp *Super) promptDream(ctx context.Context, pane, prompt string, retryWait
 	}
 }
 
-func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]liveAgent) {
+func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]liveAgent, answered map[string]bool) {
 	sp.mu.Lock()
 	started := d.started
 	sp.mu.Unlock()
 	if !started {
 		if time.Since(d.at) > dreamStartTimeout+2*time.Minute { // the launcher goroutine is stuck
+			sp.finishDream(ctx, d, false)
+		}
+		return
+	}
+	wait := time.Since(d.at)
+	if !answered[d.machine] {
+		if wait > 25*time.Minute {
 			sp.finishDream(ctx, d, false)
 		}
 		return
@@ -288,12 +296,13 @@ func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]li
 	}
 	worked, idleAt := d.worked, d.idleAt
 	sp.mu.Unlock()
-	wait := time.Since(d.at)
 	switch {
 	case worked && !idleAt.IsZero() && time.Since(idleAt) > 6*time.Second:
 		sp.finishDream(ctx, d, true)
-	case !alive && worked, wait > 25*time.Minute, !worked && !idleAt.IsZero() && time.Since(idleAt) > 2*time.Minute:
-		sp.finishDream(ctx, d, worked)
+	case !alive && worked:
+		sp.finishDream(ctx, d, true)
+	case wait > 25*time.Minute, !worked && !idleAt.IsZero() && time.Since(idleAt) > 2*time.Minute:
+		sp.finishDream(ctx, d, false)
 	}
 }
 
@@ -302,6 +311,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	summary, skills, fixes := "", "", ""
 	if err := sp.syncRouter(ctx); err != nil {
 		log.Printf("dream: %v", err)
+		ok = false
 	}
 	log.Printf("dream memory audit (ok=%t): %s", ok, sp.memoryBudgetAudit())
 	if ok {

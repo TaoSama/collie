@@ -25,7 +25,15 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 	return h.promptWithLog(ctx, target, text, eventProbe, receipt, nil)
 }
 
+func (h *Herdr) promptEvent(ctx context.Context, target, text, eventProbe string) error {
+	return h.promptWithMode(ctx, target, text, eventProbe, nil, nil, true)
+}
+
 func (h *Herdr) promptWithLog(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt, checkLog func(context.Context) bool) error {
+	return h.promptWithMode(ctx, target, text, eventProbe, receipt, checkLog, false)
+}
+
+func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt, checkLog func(context.Context) bool, strictEvent bool) error {
 	pane := target
 	if !strings.Contains(pane, ":") {
 		pane = h.paneOfName(ctx, target)
@@ -51,21 +59,31 @@ func (h *Herdr) promptWithLog(ctx context.Context, target, text, eventProbe stri
 	if receipt != nil && err == nil {
 		receipt.Submitted = receiptTime()
 	}
-	if errors.As(err, &he) || (!seen && receipt == nil) {
+	if errors.As(err, &he) || (!seen && receipt == nil && !strictEvent) {
 		return err // refused, so nothing was typed; or nothing to read back
 	}
 	if receipt != nil {
 		return h.awaitReceiptWithLog(ctx, pane, probe, before, mark, seen, receipt, checkLog)
 	}
+	if !seen {
+		v, _ := h.awaitPromptFor(ctx, pane, probe, before, &mark, false, true)
+		if v == promptIn {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
+	}
 	// A transport error may still have typed the text. Read back before retrying.
 	resent := false
 	for tries := 1; ; tries++ {
-		v, now := h.awaitPrompt(ctx, pane, probe, before, mark)
+		v, now := h.awaitPromptFor(ctx, pane, probe, before, &mark, true, strictEvent)
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
 		case v == promptRejected:
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
-		case v == promptIn, v == promptUnknown && err == nil:
+		case v == promptIn, !strictEvent && v == promptUnknown && err == nil:
 			return nil
 		case more && v == promptTyped && now.probeTyped && !before.probeTyped &&
 			(eventProbe != "" || !strings.HasPrefix(probe, "[collie] ")):
@@ -73,7 +91,7 @@ func (h *Herdr) promptWithLog(ctx context.Context, target, text, eventProbe stri
 			if !ok || fresh.status == "blocked" || screenAsks(freshScreen) {
 				return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 			}
-			switch judgePrompt(before, fresh) {
+			switch judgePromptFor(before, fresh, strictEvent) {
 			case promptRejected:
 				return &HerdrError{Code: promptRejectedCode, Message: fresh.sendError}
 			case promptIn:
@@ -315,15 +333,30 @@ func (h *Herdr) inLog(ctx context.Context, pane, probe string, mark *promptMark)
 // awaitPrompt polls the pane for promptConfirmWait, returning as soon as its
 // log or its screen shows the message taken.
 func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before promptLook, mark promptMark) (promptVerdict, promptLook) {
+	return h.awaitPromptFor(ctx, pane, probe, before, &mark, true, eventLogProbe("\n"+probe))
+}
+
+func (h *Herdr) awaitPromptFor(ctx context.Context, pane, probe string, before promptLook, mark *promptMark, baseline, strict bool) (promptVerdict, promptLook) {
 	v, last := promptUnknown, promptLook{}
 	accepted := false
+	logProbe := probe
+	if eventLogProbe("\n" + probe) {
+		logProbe = "\n" + probe
+	}
+	var nextLog time.Time
+	pollLog := h.logged != nil && (mark.ok || strict)
+	if pollLog && !mark.ok {
+		mark.size = -promptLogTail
+		nextLog = time.Now().Add(promptMissingLogPoll)
+	}
 	for until := time.Now().Add(promptConfirmWait); ; {
 		if sleepCtx(ctx, promptPoll) != nil {
 			break
 		}
-		if mark.ok {
-			if found, _ := h.inLog(ctx, pane, probe, &mark); found {
-				if len(queueSendKeys(before.kind)) > 0 && (before.status == "working" || before.queuedTotal > 0) {
+		if pollLog && !time.Now().Before(nextLog) {
+			found, ok := h.inLog(ctx, pane, logProbe, mark)
+			if found {
+				if baseline && len(queueSendKeys(before.kind)) > 0 && (before.status == "working" || before.queuedTotal > 0) {
 					if err := h.flushQueuedPrompt(ctx, pane, probe, before); err != nil {
 						var he *HerdrError
 						if errors.As(err, &he) && he.Code == promptRejectedCode {
@@ -334,9 +367,20 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 				}
 				return promptIn, last
 			}
+			if ok {
+				mark.ok = true
+			} else {
+				nextLog = time.Now().Add(promptMissingLogPoll)
+			}
+		}
+		if !baseline {
+			if time.Now().After(until) {
+				break
+			}
+			continue
 		}
 		if now, _, ok := h.lookPrompt(ctx, pane, probe); ok {
-			v, last = judgePrompt(before, now), now
+			v, last = judgePromptFor(before, now, strict), now
 			accepted = accepted || v == promptIn
 			if v == promptRejected {
 				return v, last
@@ -381,6 +425,11 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 // the state says nothing and a queued message may be drawn anywhere, so
 // missing words there are not taken as a lost message.
 func judgePrompt(before, now promptLook) promptVerdict {
+	return judgePromptFor(before, now, false)
+}
+
+func judgePromptFor(before, now promptLook, strict bool) promptVerdict {
+	busyBefore := before.status == "working" || before.queuedTotal > 0
 	switch {
 	case now.rejectedAfter(before):
 		return promptRejected
@@ -388,11 +437,13 @@ func judgePrompt(before, now promptLook) promptVerdict {
 		return promptMissing
 	case now.typed > before.typed || (now.probeTyped && !before.probeTyped):
 		return promptTyped
-	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
+	case (!strict || !busyBefore) && (now.seq != before.seq || (now.status != before.status && now.status != "unknown")):
 		return promptIn
 	case now.seen > before.seen || (now.typed == 0 && now.queued > before.queued):
 		return promptIn
 	case before.status == "working" || now.status == "working":
+		return promptUnknown
+	case strict && busyBefore && (now.seq != before.seq || (now.status != before.status && now.status != "unknown")):
 		return promptUnknown
 	}
 	return promptMissing
