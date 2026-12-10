@@ -227,16 +227,25 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 		f.sp.mu.Unlock()
 		id := f.start(t)
 		f.pane.status = "done"
+		f.pane.detection = "● Previous final answer\n❯" // no background footer
 		f.sp.tick(t.Context())
-		// The completed turn parks on the background wait instead of sending
-		// its interim transcript line out while a draft is in flight.
-		if f.worker.Background == nil {
-			t.Fatal("the overlapping completion must park in a background wait")
+		// The completed turn parks in the background wait and the delivery gate
+		// keeps the draft out of the pane while the conversation trigger is live.
+		if f.worker.Background == nil || f.worker.ConvTrigger == "" {
+			t.Fatalf("the overlapping completion must park and keep its trigger: bg=%+v conv=%q", f.worker.Background, f.worker.ConvTrigger)
 		}
 		f.check(t, id, "pending", "", 0)
-		f.finish(t, "Draft for review.")
-		// Only the reviewed draft exists; no interim answer leaked to the chat.
-		f.check(t, id, "done", "Draft for review.", 0)
+
+		f.sp.mu.Lock()
+		f.worker.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+		f.sp.mu.Unlock()
+		f.sp.tick(t.Context()) // settle the conversation turn first
+		outs := f.h.store.outs("conv = ?", f.worker.Conv)
+		if len(outs) != 1 || !strings.Contains(outs[0].Text, "Two files.") {
+			t.Fatalf("the previous turn's final answer must survive the draft overlap: %+v", outs)
+		}
+		// The draft is still pending review; only the conversation answer went out.
+		f.check(t, id, "pending", "", 1)
 	})
 	t.Run("draft finishes after timeout and restart", func(t *testing.T) {
 		f := newDraftWorkerTest(t)
