@@ -111,3 +111,53 @@ test("the lazy loader wires the single-file and full-listing endpoints", () => {
   assert.match(src, /memFullTexts/, "fetched bodies must be cached across polling redraws");
   assert.match(src, /addEventListener\("toggle"/, "lazy expansion must listen to toggle events");
 });
+
+test("cached bodies are version-gated and invalidated on save/delete", () => {
+  const shared = loadModule();
+  const src = readWeb("app-memory-events-timers.js");
+  // Cache entries carry a mod+size version and hydration checks it.
+  assert.match(src, /memVersion/);
+  assert.match(src, /cached\.version !== memVersion/);
+  // Explicit invalidation API exists and is exported.
+  assert.equal(typeof shared.invalidateMemText, "function");
+  // Save/delete call sites invalidate the affected path.
+  assert.match(readWeb("app-automation-settings.js"), /invalidateMemText\?\.\(path\)/);
+  assert.match(readWeb("app-inbox-search-settings.js"), /invalidateMemText\?\.\(path\)/);
+});
+
+test("done files are deduplicated across listing and the lazy full load", () => {
+  const shared = loadModule();
+  // Same name present in both the summary listing and the done group.
+  const html = shared.memHTML({
+    dir: "/router",
+    done_count: 1,
+    dreams: [],
+    files: [
+      { name: "tasks/done/archived.md", text: "body", size: 10, mod: "2026-12-09T00:00:00Z" },
+    ],
+  });
+  const matches = html.match(/data-path="tasks\/done\/archived\.md"/g) || [];
+  assert.equal(matches.length, 1, "done card must render once even if both sources contain it");
+  // Source-level dedupe logic is present.
+  assert.match(readWeb("app-memory-events-timers.js"), /seenNames/);
+});
+
+test("done search hits route through the lazy full-load entry point", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // openMemHit must invoke ensureMemPath for tasks/done targets missing a card.
+  assert.match(src, /if \(!target && path\.startsWith\("tasks\/done\/"\)\)/);
+  assert.match(src, /await ensureMemPath\(path\)/);
+  // The done loader is single-flight.
+  assert.match(src, /memDoneInflight/);
+});
+
+test("cache pruning keeps dream and done bodies that live outside r.files", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // The live set fed to pruneMemTextCache must cover all three sources; a
+  // listing built only from r.files would evict every dreams/* and done body
+  // on each redraw, making expanded journals collapse back to lazy cards.
+  assert.match(src, /\.\.\.\(r\.dreams \|\| \[\]\)\.map\(\(d\) => \(\{ name: memDreamKey\(d\.name\), mod: d\.mod, size: d\.size \}\)\)/);
+  assert.match(src, /\.\.\.memDoneFiles/);
+  // A missing listing entry (no mod) must reuse the cached body, not force a refetch.
+  assert.match(src, /const wanted = versionInfo\?\.mod \? memVersion\(versionInfo\) : ""/);
+});

@@ -243,3 +243,66 @@ func TestSuperMemorySingleFileETagAndTraversal(t *testing.T) {
 		t.Fatalf("in-root normalized path -> %d, want 200", got)
 	}
 }
+
+// TestMemoryETagMatchesWeakValidatorThroughGzip covers P1-4: the gzip layer
+// rewrites strong ETags to W/"…", and a browser echoes that weak tag back.
+// The conditional request must still answer 304 rather than re-sending bytes.
+func TestMemoryETagMatchesWeakValidatorThroughGzip(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	srv := &Server{sup: sp}
+	handler := compress(http.HandlerFunc(srv.superMemory))
+
+	// First response goes through gzip and carries a weak ETag.
+	first := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/super/memory", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	handler.ServeHTTP(first, req)
+	if first.Code != 200 {
+		t.Fatalf("first status = %d", first.Code)
+	}
+	if got := first.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("content-encoding = %q, want gzip", got)
+	}
+	weak := first.Header().Get("ETag")
+	if !strings.HasPrefix(weak, "W/\"") {
+		t.Fatalf("gzipped ETag = %q, want weak W/ prefix", weak)
+	}
+
+	// Echoing the exact weak validator returns 304 with no body.
+	cond := httptest.NewRecorder()
+	condReq := httptest.NewRequest(http.MethodGet, "/api/super/memory", nil)
+	condReq.Header.Set("Accept-Encoding", "gzip")
+	condReq.Header.Set("If-None-Match", weak)
+	handler.ServeHTTP(cond, condReq)
+	if cond.Code != http.StatusNotModified || cond.Body.Len() != 0 {
+		t.Fatalf("weak conditional = %d body=%dB, want 304 empty", cond.Code, cond.Body.Len())
+	}
+
+	// The same applies to single-file responses.
+	fileFirst := httptest.NewRecorder()
+	fileReq := httptest.NewRequest(http.MethodGet, "/api/super/memory?file=notes/meeting.md", nil)
+	fileReq.Header.Set("Accept-Encoding", "gzip")
+	handler.ServeHTTP(fileFirst, fileReq)
+	fileWeak := fileFirst.Header().Get("ETag")
+	if !strings.HasPrefix(fileWeak, "W/\"") {
+		t.Fatalf("file gzipped ETag = %q, want weak", fileWeak)
+	}
+	fileCond := httptest.NewRecorder()
+	fileCondReq := httptest.NewRequest(http.MethodGet, "/api/super/memory?file=notes/meeting.md", nil)
+	fileCondReq.Header.Set("Accept-Encoding", "gzip")
+	fileCondReq.Header.Set("If-None-Match", fileWeak)
+	handler.ServeHTTP(fileCond, fileCondReq)
+	if fileCond.Code != http.StatusNotModified {
+		t.Fatalf("file weak conditional = %d, want 304", fileCond.Code)
+	}
+
+	// A stale validator must not match.
+	miss := httptest.NewRecorder()
+	missReq := httptest.NewRequest(http.MethodGet, "/api/super/memory", nil)
+	missReq.Header.Set("If-None-Match", `"00000000000000000000000000000000"`)
+	srv.superMemory(miss, missReq)
+	if miss.Code != 200 {
+		t.Fatalf("stale validator = %d, want 200", miss.Code)
+	}
+}

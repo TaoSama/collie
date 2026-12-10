@@ -183,6 +183,7 @@ collieApp.register(function* (shared) {
       }))) return;
       try {
         await (0, shared.api)("/api/super/memory/delete", { body: { path } });
+        shared.invalidateMemText?.(path);
         (0, shared.taskMemoryChanged)(path);
         (0, shared.toast)(globalThis.CollieI18n?.t("mem.deleted") ?? "已删除");
         (0, shared.loadAuto)();

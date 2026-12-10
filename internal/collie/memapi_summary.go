@@ -235,6 +235,14 @@ func etagOf(b []byte) string {
 	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
+// weakETagValue strips a weak-validator prefix (W/) and surrounding whitespace
+// so tags can be compared per RFC 9110's If-None-Match weak comparison rules.
+func weakETagValue(tag string) string {
+	t := strings.TrimSpace(tag)
+	t = strings.TrimPrefix(t, "W/")
+	return strings.TrimSpace(t)
+}
+
 func etagMatches(r *http.Request, etag string) bool {
 	if r == nil || etag == "" {
 		return false
@@ -243,9 +251,13 @@ func etagMatches(r *http.Request, etag string) bool {
 	if inm == "" {
 		return false
 	}
-	// Support both a single tag and comma-separated lists.
+	want := weakETagValue(etag)
+	// Support both a single tag and comma-separated lists. The gzip layer
+	// downgrades strong tags to W/"…", so comparisons must ignore the weak
+	// prefix on both the stored and the client-provided validator.
 	for _, part := range strings.Split(inm, ",") {
-		if strings.TrimSpace(part) == etag || strings.TrimSpace(part) == "*" {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" || weakETagValue(candidate) == want {
 			return true
 		}
 	}
