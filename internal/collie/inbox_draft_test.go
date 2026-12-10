@@ -183,6 +183,15 @@ func (f *draftWorkerTest) finish(t *testing.T, reply string) {
 	writeFiles(t, f.dir, map[string]string{draftWorkerLog: f.log})
 	f.pane.status = "done"
 	f.sp.tick(t.Context())
+	// A completed draft turn now parks through the same background wait as an
+	// ordinary turn; expire the footer grace so the next tick settles it.
+	f.sp.mu.Lock()
+	if f.worker.Background != nil {
+		f.worker.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+	}
+	f.sp.mu.Unlock()
+	f.sp.tick(t.Context())
+	f.sp.tick(t.Context()) // let a coexisting conversation turn settle too
 }
 
 func (f *draftWorkerTest) restoreState(t *testing.T) {
@@ -219,9 +228,15 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 		id := f.start(t)
 		f.pane.status = "done"
 		f.sp.tick(t.Context())
-		f.check(t, id, "pending", "", 1)
+		// The completed turn parks on the background wait instead of sending
+		// its interim transcript line out while a draft is in flight.
+		if f.worker.Background == nil {
+			t.Fatal("the overlapping completion must park in a background wait")
+		}
+		f.check(t, id, "pending", "", 0)
 		f.finish(t, "Draft for review.")
-		f.check(t, id, "done", "Draft for review.", 1)
+		// Only the reviewed draft exists; no interim answer leaked to the chat.
+		f.check(t, id, "done", "Draft for review.", 0)
 	})
 	t.Run("draft finishes after timeout and restart", func(t *testing.T) {
 		f := newDraftWorkerTest(t)

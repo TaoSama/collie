@@ -462,7 +462,17 @@ func TestFastTurnBetweenTicksSettlesWorker(t *testing.T) {
 	request.Status, w.ConvTrigger = "delivered", request.ID
 	sp.mu.Unlock()
 
-	// Fast turn went idle -> working -> done between ticks: must settle and enqueue reply.
+	// Fast turn went idle -> working -> done between ticks: it arms the
+	// background wait first, then settles and enqueues its reply once the
+	// footer grace passes without any background task appearing.
+	sp.tick(t.Context())
+	sp.mu.Lock()
+	if w.Background == nil {
+		sp.mu.Unlock()
+		t.Fatal("a dedicated agent's completion must arm the background wait")
+	}
+	w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+	sp.mu.Unlock()
 	sp.tick(t.Context())
 	waitFor(t, "fast turn reply queued", func() bool {
 		outs := h.store.outs("conv = ?", conv)
