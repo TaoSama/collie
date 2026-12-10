@@ -378,7 +378,23 @@ func TestConvWorkerInternalErrorsStayInCollie(t *testing.T) {
 		t.Fatalf("expected error notice in chat:main, got %+v", entries)
 	}
 
-	// 2. Startup failure (failConvStart) must notify Collie (chat:main) and never send to the external chat.
+	// 2. An account verification failure must name the agent error, not a missing transcript.
+	w.ConvTrigger = sp.Ingest(larkSource, thread, "owner", "verification request", "", w.Name, "verify").ID
+	f.panes[pane].screen = "⚠ Verification Required\nError ID: test-error-121\n❯"
+	sp.workerSettled(t.Context(), w, false)
+	if outs := h.store.outs("conv = ?", conv); len(outs) != 0 {
+		t.Fatalf("verification failure leaked %d message(s) to external chat: %+v", len(outs), outs)
+	}
+	sp.mu.Lock()
+	entries = append([]*Entry(nil), sp.st.Entries...)
+	sp.mu.Unlock()
+	if len(entries) != 2 || entries[1].Thread != mainThread || entries[1].Tone != "error" ||
+		!strings.Contains(entries[1].Text, "出错") || !strings.Contains(entries[1].Text, "Verification Required") ||
+		strings.Contains(entries[1].Text, "找不到会话记录") {
+		t.Fatalf("expected verification error notice in chat:main, got %+v", entries)
+	}
+
+	// 3. Startup failure (failConvStart) must notify Collie (chat:main) and never send to the external chat.
 	trig := sp.Ingest(larkSource, thread, "owner", "next request", "", w.Name, "next")
 	h.failConvStart(InboxConv{ID: conv, Ext: larkxID, Chat: "c_dm", Name: "示例乙"}, trig, "hub 不跑 agent")
 	if outs := h.store.outs("conv = ?", conv); len(outs) != 0 {
@@ -387,7 +403,7 @@ func TestConvWorkerInternalErrorsStayInCollie(t *testing.T) {
 	sp.mu.Lock()
 	entries = append([]*Entry(nil), sp.st.Entries...)
 	sp.mu.Unlock()
-	if len(entries) != 2 || entries[1].Thread != mainThread || entries[1].Tone != "error" || !strings.Contains(entries[1].Text, "hub 不跑 agent") {
+	if len(entries) != 3 || entries[2].Thread != mainThread || entries[2].Tone != "error" || !strings.Contains(entries[2].Text, "hub 不跑 agent") {
 		t.Fatalf("expected startup failure notice in chat:main, got %+v", entries)
 	}
 }
