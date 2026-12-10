@@ -194,6 +194,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 	checkOwnerPrompt(worker.said[1])
 	bot := sp.deliveryPrompt("feishu-bot-worker", "collie", []*Trigger{{Source: larkBotSource, WaitForConvWorker: true}},
 		larkDelivery{actor: larkMember, mode: larkRestricted}, false, 300)
+	mustInclude(t, bot, "推送代码分支后，必须用 `collie report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。")
 	for _, prompt := range slices.Concat(router.said, worker.said, []string{bot}) {
 		if !strings.Contains(prompt, "查不到或无法核实答案时，直接告诉提问人") ||
 			!strings.Contains(prompt, "不要替提问人向其他群友追问或 @ 他们，包括在最终答复里") {
