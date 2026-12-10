@@ -19,15 +19,17 @@
     </header>
 
     <nav class="side-nav">
-      <a class="nav-item" id="nav-collie" href="#/collie">
-        <span class="nav-ico"><img src="${brandIcon}" alt=""></span>
-        <span class="body"><div class="name" data-i18n="side.chatCollie">和 Collie 对话</div><div class="sub" id="nav-collie-sub" data-i18n="collie.asleep">休眠中</div></span>
-        <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="dot" id="nav-collie-dot"></span></span>
-      </a>
+      <div class="nav-collie-wrap">
+        <a class="nav-item" id="nav-collie" href="#/collie">
+          <span class="nav-ico"><img src="${brandIcon}" alt=""></span>
+          <span class="body"><div class="name" data-i18n="side.chatCollie">和 Collie 对话</div><div class="sub" id="nav-collie-sub" data-i18n="collie.asleep">休眠中</div></span>
+          <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="count-pill" id="nav-queue" hidden></span><span class="dot" id="nav-collie-dot"></span></span>
+        </a>
+        <div class="nav-badge-tip" id="nav-collie-tip" role="tooltip" hidden></div>
+      </div>
       <a class="nav-item" id="nav-auto" href="#/auto">
         <span class="nav-ico"><svg viewBox="0 0 24 24"><path d="M4 7h10M4 17h6M18 7h2M14 17h6"/><circle cx="16" cy="7" r="2"/><circle cx="12" cy="17" r="2"/></svg></span>
         <span class="body"><div class="name" data-i18n="side.automation">自动化</div><div class="sub" id="nav-auto-sub" data-i18n="side.autoSub">收件箱 · 定时 · 接入</div></span>
-        <span class="count-pill" id="nav-queue" hidden></span>
       </a>
     </nav>
 
