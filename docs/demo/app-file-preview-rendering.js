@@ -23,6 +23,7 @@ collieApp.register(function* (shared) {
     get syncWrapToggle() { return syncWrapToggle; },
     get toggleWrap() { return toggleWrap; },
     get renderCodeBody() { return renderCodeBody; },
+    get gutterDigits() { return gutterDigits; },
     get renderHTMLFile() { return renderHTMLFile; },
     get openDeliveryPR() { return openDeliveryPR; },
     get openDeliveryDiff() { return openDeliveryDiff; },
@@ -213,6 +214,11 @@ collieApp.register(function* (shared) {
     }
     syncWrapToggle();
   }
+  // All rows share one gutter width driven by the total line count, so the
+  // code column never steps when the row number gains a digit.
+  function gutterDigits(lineCount) {
+    return String(Math.max(1, lineCount)).length;
+  }
   function renderCodeBody(body, path, text, cut, srcId, wrapCard = false) {
     const lang = (0, shared.detectCodeLang)(path, true);
     const norm = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
@@ -229,7 +235,7 @@ collieApp.register(function* (shared) {
           return `<span class="fv-line" data-source-line="${n}"><span class="fv-ln"><button type="button" tabindex="${tabIndex}" aria-label="${lineLabel}">${n}</button></span><span class="fv-code-text">${lineHtml}</span></span>`;
         }).join("");
       body.classList.add("is-code");
-      inner = `<div class="fv-code"><pre class="fv-pre"><code id="${srcId}" role="group" aria-label="${groupAria}">${lineRows}</code></pre></div>`;
+      inner = `<div class="fv-code" style="--fv-ln-digits:${gutterDigits(lines)}"><pre class="fv-pre"><code id="${srcId}" role="group" aria-label="${groupAria}">${lineRows}</code></pre></div>`;
     } else if (lang) {
       body.classList.add("is-code");
       inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(norm)}</pre>`;
