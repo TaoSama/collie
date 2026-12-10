@@ -116,6 +116,12 @@ collieApp.register(function* (shared) {
   let memDoneFiles = [];
   let memDoneLoaded = false;
   let memDoneInflight = null;
+  // done_count reconciled by the last successful full load, and the generation
+  // of that load. A summary whose done_count no longer matches re-arms the
+  // latch so externally archived/deleted tasks are fetched again; the
+  // generation makes a stale in-flight response discard itself.
+  let memDoneSig = null;
+  let memDoneGen = 0;
   const memDreamKey = (name) => "dreams/" + name;
   const memVersion = (f) => String(f?.mod ?? "") + "|" + String(f?.size ?? 0);
   const hydrateMemFile = (f) => {
@@ -161,23 +167,40 @@ collieApp.register(function* (shared) {
   };
   // Drop cached bodies after an explicit save/delete so the next render
   // refetches the authoritative content instead of showing stale text.
+  // Clear the one-shot done-loading state and invalidate any in-flight load.
+  function resetDoneLatch() {
+    memDoneLoaded = false;
+    memDoneSig = null;
+    memDoneGen++;
+    memDoneInflight = null;
+  }
   function invalidateMemText(path) {
     if (!path) {
       memFullTexts.clear();
-      memDoneLoaded = false;
+      resetDoneLatch();
       memDoneFiles = [];
       return;
     }
     memFullTexts.delete(path);
     if (path.startsWith("tasks/done/")) {
-      memDoneLoaded = false;
+      resetDoneLatch();
       memDoneFiles = memDoneFiles.filter((f) => f.name !== path);
     }
   }
+  // Re-arm the done latch when the summary's done_count no longer matches the
+  // last full load, so external archives/deletes are picked up. Bumping the
+  // generation invalidates any in-flight stale full=1 response.
+  const rearmDoneIfChanged = (r) => {
+    if (!memDoneLoaded || r.done_count == null || r.done_count === memDoneSig) return false;
+    resetDoneLatch();
+    return true;
+  };
   const redrawMemBody = () => {
     const body = (0, shared.$)("#auto-body");
     const r = shared.autoData.memory;
     if (!body || !r) return;
+    const doneWasOpen = !!body.querySelector("details.mem-done")?.open;
+    rearmDoneIfChanged(r);
     const liveFiles = [
       ...(r.files || []),
       ...(r.dreams || []).map((d) => ({ name: memDreamKey(d.name), mod: d.mod, size: d.size })),
@@ -188,6 +211,9 @@ collieApp.register(function* (shared) {
     const sig = memSig(r);
     body._memSig = sig;
     body.innerHTML = (0, shared.memHTML)(r, sig);
+    // Keep an expanded done group live: after re-arm the placeholder renders,
+    // so re-fetch through the single-flight loader and let it re-open.
+    if (doneWasOpen && !memDoneLoaded && r.done_count) void ensureDoneFiles();
   };
 
   // Memory full-text search served from the hub's FTS5 index. Remote hits are
@@ -416,39 +442,47 @@ collieApp.register(function* (shared) {
     }
   }
   // Single-flight loader for the completed-task group; concurrent toggles and
-  // deep links share one full=1 request.
+  // deep links share one full=1 request. The generation guard makes a response
+  // that lost the race to a newer load discard itself instead of overwriting
+  // fresher state. Failures toast and resolve (callers fire-and-forget) rather
+  // than producing an unhandled rejection.
   function ensureDoneFiles(doneEl) {
-    if (memDoneLoaded) return Promise.resolve();
-    if (!memDoneInflight) {
-      const hint = doneEl?.querySelector(".mem-lazy-hint");
-      if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingDone") ?? "正在读取已完成任务…";
-      memDoneInflight = (async () => {
-        try {
-          const full = await (0, shared.api)("/api/super/memory?full=1");
-          shared.autoData.memory = { ...shared.autoData.memory, ...full };
-          // Keep only the done group as an extra data source; the normal
-          // summary files stay owned by autoData.memory to avoid duplicates.
-          memDoneFiles = (full.files || []).filter((f) => f.name.startsWith("tasks/done/"));
-          for (const f of full.files || []) {
-            if (f.text) memFullTexts.set(f.name, { text: f.text, version: memVersion(f) });
-          }
-          for (const d of full.dreams || []) {
-            if (d.text) memFullTexts.set(memDreamKey(d.name), { text: d.text, version: memVersion(d) });
-          }
-          memDoneLoaded = true;
-          redrawMemBody();
-          const reopened = (0, shared.$)("#auto-body details.mem-done");
-          if (reopened) reopened.open = true;
-        } catch (err) {
-          if (doneEl) doneEl.open = false;
-          if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
-          (0, shared.toast)(err.message, "attn");
-          throw err;
-        } finally {
-          memDoneInflight = null;
-        }
-      })();
+    const currentCount = shared.autoData.memory?.done_count;
+    if (memDoneLoaded && (currentCount == null || currentCount === memDoneSig)) {
+      return Promise.resolve();
     }
+    if (memDoneInflight) return memDoneInflight;
+    const gen = ++memDoneGen;
+    const hint = doneEl?.querySelector(".mem-lazy-hint");
+    if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingDone") ?? "正在读取已完成任务…";
+    memDoneInflight = (async () => {
+      try {
+        const full = await (0, shared.api)("/api/super/memory?full=1");
+        if (gen !== memDoneGen) return; // superseded; a newer load owns the state
+        shared.autoData.memory = { ...shared.autoData.memory, ...full };
+        // Keep only the done group as an extra data source; the normal
+        // summary files stay owned by autoData.memory to avoid duplicates.
+        memDoneFiles = (full.files || []).filter((f) => f.name.startsWith("tasks/done/"));
+        for (const f of full.files || []) {
+          if (f.text) memFullTexts.set(f.name, { text: f.text, version: memVersion(f) });
+        }
+        for (const d of full.dreams || []) {
+          if (d.text) memFullTexts.set(memDreamKey(d.name), { text: d.text, version: memVersion(d) });
+        }
+        memDoneSig = full.done_count ?? currentCount;
+        memDoneLoaded = true;
+        redrawMemBody();
+        const reopened = (0, shared.$)("#auto-body details.mem-done");
+        if (reopened) reopened.open = true;
+      } catch (err) {
+        if (gen !== memDoneGen) return;
+        if (doneEl) doneEl.open = false;
+        if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
+        (0, shared.toast)(err.message, "attn");
+      } finally {
+        if (gen === memDoneGen) memDoneInflight = null;
+      }
+    })();
     return memDoneInflight;
   }
   // Clear the search, restore the normal grouped view, then expand and scroll

@@ -151,6 +151,40 @@ test("done search hits route through the lazy full-load entry point", () => {
   assert.match(src, /memDoneInflight/);
 });
 
+test("the done group re-arms and reloads when the summary done_count changes", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // A signature (done_count at last full load) and generation are tracked.
+  assert.match(src, /let memDoneSig = null/);
+  assert.match(src, /let memDoneGen = 0/);
+  // Re-arm compares the latest summary count against the reconciled signature
+  // and resets the latch, generation and in-flight slot when they diverge.
+  assert.match(src, /const rearmDoneIfChanged = \(r\) => \{/);
+  assert.match(src, /r\.done_count === memDoneSig/);
+  // The four-field reset is shared by re-arm, save/delete and full invalidation.
+  assert.match(src, /function resetDoneLatch\(\) \{/);
+  assert.match(src, /memDoneLoaded = false;\s*memDoneSig = null;\s*memDoneGen\+\+;\s*memDoneInflight = null;/);
+  assert.match(src, /rearmDoneIfChanged[\s\S]*?resetDoneLatch\(\)/);
+  // redrawMemBody re-fetches an expanded done group after a re-arm instead of
+  // leaving it frozen on the first full=1 snapshot.
+  assert.match(src, /const doneWasOpen = !!body\.querySelector\("details\.mem-done"\)\?\.open/);
+  assert.match(src, /if \(doneWasOpen && !memDoneLoaded && r\.done_count\) void ensureDoneFiles\(\)/);
+  // A successful load records the signature so the next identical summary
+  // does not reload.
+  assert.match(src, /memDoneSig = full\.done_count \?\? currentCount/);
+});
+
+test("a stale in-flight done load is discarded by generation, and failures do not reject", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // Each load takes a generation; responses that lost the race bail out before
+  // touching shared state or the done file list.
+  assert.match(src, /const gen = \+\+memDoneGen/);
+  assert.match(src, /if \(gen !== memDoneGen\) return; \/\/ superseded; a newer load owns the state/);
+  assert.match(src, /if \(gen === memDoneGen\) memDoneInflight = null/);
+  // The async loader no longer rethrows: fire-and-forget callers must not get
+  // an unhandled rejection after the error has already been toasted.
+  assert.doesNotMatch(src, /throw err;/);
+});
+
 test("cache pruning keeps dream and done bodies that live outside r.files", () => {
   const src = readWeb("app-memory-events-timers.js");
   // The live set fed to pruneMemTextCache must cover all three sources; a
