@@ -390,7 +390,25 @@ collieApp.register(function* (shared) {
     const b = ev.target.closest("[data-copy]");
     if (!b) return;
     const e = (0, shared.chatEntries)().find((x) => x.id === b.dataset.copy);
-    if (e) (0, shared.toast)(await copyText(e.text) ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "");
+    if (!e) return;
+    const richClipboard = globalThis.collieClipboard;
+    if (!richClipboard?.copyRich) {
+      (0, shared.toast)(await copyText(e.text) ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "");
+      return;
+    }
+    let ok = false;
+    try {
+      // Resolve worker mentions the same way the message row does, so the
+      // copied HTML carries the same session links as the visible message.
+      const resolveWorkerLinks = (0, shared.chatWorkerLinks)?.();
+      const workers = resolveWorkerLinks ? resolveWorkerLinks(e) : [];
+      const html = (0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers });
+      ok = await richClipboard.copyRich(e.text, html);
+    } catch (err) {
+      console.warn("rich message copy failed, falling back to plain text:", err);
+      ok = await copyText(e.text);
+    }
+    (0, shared.toast)(ok ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "");
   });
   // A reply's quote of your message: take you to it.
   document.addEventListener("click", (e) => {
