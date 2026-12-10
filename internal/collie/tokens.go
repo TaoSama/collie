@@ -274,7 +274,7 @@ func agyWorkspacesSince(root string, since time.Time) map[string]string {
 		}
 		var uris []string
 		if json.Unmarshal([]byte(raw), &uris) == nil && len(uris) > 0 {
-			dir := strings.TrimSuffix(strings.TrimPrefix(uris[0], "file://"), "/")
+			dir := decodeWorkspaceURI(uris[0])
 			if dir != "" {
 				out[id] = dir
 			}

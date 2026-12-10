@@ -1,20 +1,17 @@
 package collie
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 // Each agent names its own session: claude puts the topic in the terminal
@@ -27,8 +24,6 @@ var genericTitles = map[string]bool{"": true, "claude": true, "claude code": tru
 
 // titleRunes caps a title by characters, not bytes, so a Chinese one isn't cut at a third.
 const titleRunes = 60
-
-const codexTitlePrefixRunes = 16
 
 // spinnerGlyph is what an agent puts before the topic in its terminal title to
 // show it's busy or idle: braille spinner frames and claude's "✳"-style stars.
@@ -47,122 +42,6 @@ func cleanTitle(t string) string {
 		t = strings.TrimSpace(string(r[:titleRunes])) + " …"
 	}
 	return t
-}
-
-var codexNames struct {
-	sync.Mutex
-	path   string
-	mod    time.Time
-	size   int64
-	m      map[string]string
-	byName map[string]string
-}
-
-func (s *Server) codexThreadName(id string) string {
-	if !s.loadCodexNames() {
-		return ""
-	}
-	codexNames.Lock()
-	defer codexNames.Unlock()
-	return codexNames.m[id]
-}
-
-func (s *Server) codexIDByTitle(title, cwd string) string {
-	if i := strings.LastIndex(title, " | "); i > 0 {
-		title = title[:i]
-	}
-	title = strings.TrimSpace(title)
-	cleaned := strings.TrimSpace(strings.TrimLeftFunc(title, spinnerGlyph))
-	if cwd == "" || genericTitles[strings.ToLower(cleaned)] || !s.loadCodexNames() {
-		return ""
-	}
-	codexNames.Lock()
-	id := codexNames.byName[title]
-	if id == "" && cleaned != title {
-		id = codexNames.byName[cleaned]
-	}
-	var truncated []string
-	if id == "" {
-		prefix := strings.TrimSuffix(strings.TrimSuffix(cleaned, "..."), "…")
-		if prefix != cleaned && utf8.RuneCountInString(strings.TrimRight(prefix, ".… ")) >= codexTitlePrefixRunes {
-			for candidate, name := range codexNames.m {
-				if strings.HasPrefix(name, prefix) {
-					truncated = append(truncated, candidate)
-				}
-			}
-		}
-	}
-	codexNames.Unlock()
-	if id != "" {
-		if s.codexTitleInDir(id, cwd) {
-			return id
-		}
-		return ""
-	}
-	for _, candidate := range truncated {
-		if s.codexTitleInDir(candidate, cwd) {
-			if id != "" {
-				return "" // more than one session in this directory
-			}
-			id = candidate
-		}
-	}
-	return id
-}
-
-func (s *Server) codexTitleInDir(id, cwd string) bool {
-	path := s.sessionLog("codex", s.codexHome(), id)
-	root := codexRolloutCwd(path)
-	if root == "" {
-		return false
-	}
-	if filepath.Clean(root) == filepath.Clean(cwd) {
-		return true
-	}
-	real := realDir(root)
-	return real != "" && real == realDir(cwd)
-}
-
-func (s *Server) loadCodexNames() bool {
-	path := filepath.Join(s.codexHome(), "session_index.jsonl")
-	fi, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	codexNames.Lock()
-	defer codexNames.Unlock()
-	if path == codexNames.path && fi.ModTime().Equal(codexNames.mod) && fi.Size() == codexNames.size {
-		return true
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	m, byName := map[string]string{}, map[string]string{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		var e struct {
-			ID   string `json:"id"`
-			Name string `json:"thread_name"`
-		}
-		if json.Unmarshal(sc.Bytes(), &e) == nil && e.ID != "" {
-			m[e.ID] = e.Name // later lines are renames
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return false
-	}
-	for id, name := range m {
-		if _, exists := byName[name]; exists {
-			byName[name] = "" // duplicate title
-		} else {
-			byName[name] = id
-		}
-	}
-	codexNames.path, codexNames.mod, codexNames.size, codexNames.m, codexNames.byName = path, fi.ModTime(), fi.Size(), m, byName
-	return true
 }
 
 var agyTitles struct {

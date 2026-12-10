@@ -799,7 +799,7 @@ func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, 
 	case "claude":
 		return claudeSessionLog(claudeRoot(s.home), value), format
 	case "codex":
-		return codexSessionLog(s.codexHome(), value), format
+		return codexSessionLogInRoots(s.codexRoots(), value), format
 	case "agy":
 		if value != "" {
 			return s.agyLog(value), "agy"

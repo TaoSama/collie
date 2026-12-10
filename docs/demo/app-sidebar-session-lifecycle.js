@@ -168,10 +168,17 @@ collieApp.register(function* (shared) {
     // one row each, the app's while it runs there, herdr's otherwise.
     const liveKeys = new Set(extRows.filter((r) => r.live && r.key).map((r) => r.key));
     const histKeys = new Set(histRows.map((r) => r.key).filter(Boolean));
-    return [
+    const paneRows = [
       ...shared.state.agents.filter((a) => !(0, shared.isLocalRouter)(a) || a.status === "blocked").map((a) => pane(a, false)),
       ...shared.state.shells.map((a) => pane(a, true)),
-      ...extRows.filter((r) => r.live || !histKeys.has(r.key)),
+    ];
+    // A pane herdr just started can still show up as a live external session
+    // inside the scan window, producing two rows for one session. Pane rows
+    // are authoritative; drop only the live ext row with the same key.
+    const paneKeys = new Set(paneRows.map((r) => r.key).filter(Boolean));
+    return [
+      ...paneRows,
+      ...extRows.filter((r) => (r.live || !histKeys.has(r.key)) && !(r.live && paneKeys.has(r.key))),
       ...histRows.filter((r) => !liveKeys.has(r.key)),
     ].filter((r) => !(r.archived && r.rank >= RANK.done));
   }

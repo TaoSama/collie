@@ -214,7 +214,7 @@ func cwdOfContext(ctx context.Context, pids []int) map[int]string {
 		case strings.HasPrefix(l, "p"):
 			pid, _ = strconv.Atoi(l[1:])
 		case strings.HasPrefix(l, "n") && pid != 0:
-			m[pid] = l[1:]
+			m[pid] = decodeLsofPath(l[1:])
 		}
 	}
 	return m

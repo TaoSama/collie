@@ -76,6 +76,22 @@ func codexSessionLog(root, session string) string {
 	})
 }
 
+// codexSessionLogInRoots searches Codex roots in priority order and returns
+// the first transcript found. Each root goes through codexSessionLog with a
+// cache key containing that root, so a hit in a later home can never collide
+// with the primary home's entry; the primary is always scanned first.
+func codexSessionLogInRoots(roots []string, session string) string {
+	if !validSessionLogID(session) {
+		return ""
+	}
+	for _, root := range roots {
+		if path := codexSessionLog(root, session); path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
 func fixedDatePart(s string, length int) bool {
 	if len(s) != length {
 		return false

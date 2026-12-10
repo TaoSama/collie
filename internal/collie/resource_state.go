@@ -290,7 +290,13 @@ func calcMemThresholds(totalBytes uint64, warnPctEnv string) (memThresholds, boo
 }
 
 func classifyMemCandidate(cur guardLevel, avail uint64, psiFull float64, th memThresholds) guardLevel {
-	psiCrit := psiFull >= guardPSICritEnter || (cur == guardLevelCritical && psiFull >= guardPSICritExit)
+	// A PSI spike is corroborating evidence, not an independent trigger: host
+	// pressure noise must not escalate while the cgroup still has room below
+	// the warning exit line. Once Critical, the lower PSI exit threshold keeps
+	// the hysteresis until pressure eases.
+	psiEnter := psiFull >= guardPSICritEnter && avail < th.WarnExit
+	psiHold := cur == guardLevelCritical && psiFull >= guardPSICritExit
+	psiCrit := psiEnter || psiHold
 	switch {
 	case avail < th.CritEnter || psiCrit || (cur == guardLevelCritical && avail < th.CritExit):
 		return guardLevelCritical

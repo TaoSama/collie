@@ -53,6 +53,9 @@ collieApp.register(function* (shared) {
     get sleep() { return sleep; },
     get noteBuild() { return noteBuild; },
     get offerReload() { return offerReload; },
+    get reloadToLatest() { return reloadToLatest; },
+    get setSWRegistration() { return setSWRegistration; },
+    get markSWControllerChange() { return markSWControllerChange; },
   };
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -226,24 +229,89 @@ collieApp.register(function* (shared) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let webBuild = null;
   let touched = false;
+  let swRegistration = null;
+  // A controllerchange has already been observed for this page, so the new
+  // worker has taken over. reloadToLatest must not wait for a second event.
+  let swControllerChanged = false;
+  // registration.update() is asynchronous: its installing/waiting worker does
+  // not exist in the same synchronous tick. This flag covers that gap, so a
+  // reload triggered right after noteBuild waits for the takeover instead of
+  // reloading the old cached shell before the new worker finishes installing.
+  let swUpdatePending = false;
   addEventListener("pointerdown", () => { touched = true; }, true);
   addEventListener("keydown", () => { touched = true; }, true);
   document.addEventListener("visibilitychange", () => { if (document.hidden) touched = false; });
   function noteBuild(v) {
     if (!v) return;
     if (webBuild === null) { webBuild = v; return; }
-    if (v !== webBuild) offerReload();
+    if (v !== webBuild) {
+      // Install the waiting worker first so the reload below is served by the
+      // new shell instead of the worker that still controls this page. Mark
+      // the update in flight synchronously: update() only starts its network
+      // fetch on the next microtask, so installing/waiting are still null when
+      // offerReload() runs in this same tick.
+      if (swRegistration?.active) {
+        const pending = swRegistration.update();
+        swUpdatePending = true;
+        if (pending && typeof pending.then === "function") {
+          pending.then(
+            () => { swUpdatePending = false; },
+            (err) => { swUpdatePending = false; console.warn("service worker:", err); },
+          );
+        } else {
+          swUpdatePending = false;
+        }
+      }
+      offerReload();
+    }
   }
+  function setSWRegistration(registration) { swRegistration = registration || null; }
+  function markSWControllerChange() { swControllerChanged = true; swUpdatePending = false; }
   function offerReload() {
+    if (reloading) return;
     const hasDraft = $$("form.composer").some((form) => form._hasDraft?.());
-    if (!touched && !shared.fleetUp && !hasDraft && !$$("textarea").some((t) => t.value.trim())) { location.reload(); return; }
+    if (!touched && !shared.fleetUp && !hasDraft && !$$("textarea").some((t) => t.value.trim())) { reloadToLatest(); return; }
     if (document.getElementById("update-bar")) return;
     const bar = document.createElement("button");
     bar.id = "update-bar"; bar.type = "button";
     bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
-    bar.onclick = () => location.reload();
+    bar.onclick = () => reloadToLatest();
     document.body.append(bar);
     document.body.classList.add("has-update");
+  }
+  // One reload in flight: later build notes, bar clicks and controllerchange
+  // events cannot stack a second update bar or reload.
+  let reloading = false;
+  const RELOAD_CONTROLLER_TIMEOUT_MS = 2500;
+  // Single reload entry for the automatic branch and the update bar. The
+  // three cases: no controller reloads at once; an already observed takeover
+  // or a registration with no installing/waiting worker also reloads at once
+  // (a controllerchange may have fired before this call, or there is no
+  // takeover to await); only a genuinely in-flight update waits for
+  // controllerchange, with the timeout keeping a missing event from stalling.
+  function reloadToLatest() {
+    if (reloading) return;
+    reloading = true;
+    const sw = navigator.serviceWorker;
+    if (!sw?.controller) { location.reload(); return; }
+    // A pending update() counts as in flight even before its worker reaches
+    // installing/waiting; once it settles with a waiting worker that worker
+    // keeps the wait, while a settled update with no new worker falls through
+    // to an immediate reload.
+    const updateInFlight = swUpdatePending ||
+      (!!swRegistration && !!(swRegistration.installing || swRegistration.waiting));
+    if (swControllerChanged || !updateInFlight) { location.reload(); return; }
+    let settled = false;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sw.removeEventListener?.("controllerchange", finish);
+      location.reload();
+    };
+    timer = setTimeout(finish, RELOAD_CONTROLLER_TIMEOUT_MS);
+    sw.addEventListener("controllerchange", finish);
   }
 
   function refreshAllForLang() {

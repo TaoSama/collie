@@ -87,7 +87,7 @@
 }
 
 .event.has-receipt { position: relative; }
-.event-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.event.has-receipt .event-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .event.has-receipt:has(.event-link:hover) { background: var(--bg-2); }
 .event-delivery .delivery-receipt { position: relative; width: fit-content; }
 .receipt-banner[hidden] { display: none; }
