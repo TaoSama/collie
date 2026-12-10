@@ -65,7 +65,8 @@ Codex 和 Antigravity 每几步就插一句过程消息，连续的工具调用�
 Claude 的压缩续接摘要和 Codex 显式标记的压缩文本显示为默认折叠的「上下文已压缩」。长摘要在展开区内滚动，向上加载更早历史时保留展开状态。Codex 的 `compacted.replacement_history` 和 Antigravity 的 `CHECKPOINT` 由引擎内部使用，解析器跳过这两种记录。
 
 - Codex 用日志里 `event_msg` 的 `task_complete.duration_ms`。被中断的轮没有 `task_complete`，过程保持展开。
-- Antigravity 把有内容且未调用工具的 `PLANNER_RESPONSE` 当作结束，从 `USER_INPUT` 的 `created_at` 算起。
+- Antigravity 把有内容且未调用工具的 `PLANNER_RESPONSE` 当作结束，从 `USER_INPUT` 的 `created_at` 算起。`ERROR_MESSAGE` 可能只有 `error` 字段、`content: null`：显示为错误消息，但不进入 `turnReply` / `latestAssistant`，不能外发成助手答复。明确 `quota reached` 是终止本轮的错误；`API error (attempt N)` 等其他错误保留原回合边界，后续成功答复仍从原 `USER_INPUT` 计算耗时，不能被拆成两轮。工具步骤里的 `GENERIC ERROR` 仍按工具失败处理，不能只因正文提到 quota 就升级成引擎故障。
+- 有些 `ERROR_MESSAGE` 只写同会话 SQLite 的 `steps`（`step_type = 17`），JSONL 完全缺失。外部只读 SSE 用独立 DB 游标，从当前 JSONL 窗口的首个 `step_index` 起只读解码 `step_payload` 的错误字段和时间：窗口内错误按步骤插入，尾部错误复用 JSONL 的 pending 工具结算；每 5 秒最多补查一次，失败退避 1 分钟。DB 与 JSONL 按错误步骤双向去重，重载不重复，消息条数仍受原尾部裁剪约束。没有步骤索引时不猜历史位置，也不扫描普通正文或工具输出。
 - Claude 用主会话日志中 `type: "system"`、`subtype: "turn_duration"` 的 `durationMs`。带 `isSidechain: true` 的子代理记录会被跳过。进行中、中断或缺少这条记录的旧轮次保持展开。
 
 Worker 正在执行工具时显示当前步骤，完成后在最终回复下列出本轮已记录的文件编辑。清单按相对路径归并，行数累计每次工具编辑。同一文件的多个补丁按步骤列出，旧日志缺少完整补丁或行数时会标记。工具报错可从过程外的提示跳到原步骤。回合清单来自工具转录，工作区后来继续修改、切分支或删除时，已有补丁仍可查阅。

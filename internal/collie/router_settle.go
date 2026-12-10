@@ -34,7 +34,7 @@ func isWarnContinuation(s string) bool {
 // earlier recovered error in prose are still filtered while standalone API
 // error continuations (such as "⎿ API Error: connection reset") are kept.
 func isExplicitStopLine(line string) bool {
-	body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●⏺∷└├│╰┃"))
+	body := strings.TrimSpace(strings.TrimLeft(line, explicitStopMarkerCutset+"●⏺└├│╰┃"))
 	if strings.HasPrefix(strings.ToLower(body), "api error:") {
 		return true
 	}
@@ -119,12 +119,12 @@ func routerScreenErrorFull(screen string, replied bool) (string, routerErrorClas
 			continue
 		}
 		last++
-		body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●⏺∷"))
+		body := strings.TrimSpace(strings.TrimLeft(line, explicitStopMarkerCutset+"●⏺"))
 		api := strings.HasPrefix(strings.ToLower(body), "api error:")
 		// An unindented CLI stop can follow an indented tool result.
 		topLevel := raw == line
 		switch {
-		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠"):
+		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠") || strings.HasPrefix(line, "✗") || strings.HasPrefix(line, "✘"):
 			if (!output || topLevel) && isRouterStopBody(body) {
 				msg = line
 				last = 0
@@ -211,7 +211,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 		return
 	}
-	locked429 := isLockedAccount429(fullMsg)
+	visibleQuota := isLockedAccount429(fullMsg) || (kind == stopQuota && quotaReachedRe.MatchString(fullMsg))
 	waits := routerRetrySchedule(class)
 	retryable := len(waits) > 0
 
@@ -237,15 +237,16 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	}
 	next := *turn
 	next.Failed, next.FailReason, next.FailClass = true, msg, failClass
-	next.Alerted = !canRetry
+	next.Alerted = turn.Alerted || !canRetry
 	var notice *Entry
 	if canRetry {
 		wait := waits[turn.Retries]
 		next.RetryAt = now.Add(wait)
 		log.Printf("router %s error (%d/%d), retrying in %s: %s", class.logLabel(), turn.Retries+1, len(waits), wait, msg)
-		// Preserve immediate visibility for session-bound/locked account 429;
-		// keep ordinary transient retries silent so main chat is not spammed.
-		if locked429 && turn.Retries == 0 {
+		// Preserve immediate visibility for session-bound/locked account 429 and
+		// deterministic quota exhaustion; keep ordinary transient retries silent.
+		if visibleQuota && !turn.Alerted {
+			next.Alerted = true
 			notice = &Entry{
 				ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "error",
 				Text: fmt.Sprintf("Collie 处理消息时遇到 API 错误（%s），%s后自动重试", msg, waitText(wait)),

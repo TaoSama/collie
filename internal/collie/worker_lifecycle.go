@@ -192,7 +192,12 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		text := sp.convLastReply(ctx, &snapshot, replyTrigger)
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
-			if classifyStop(msg).retryable() {
+			// A dedicated conversation turn is synchronous: its external chat is
+			// waiting on this answer. Only a transient blip is retried in place.
+			// A deterministic quota reset is hours away, so carrying on then would
+			// reply to a conversation long after the requester moved on. Fail it
+			// visibly once in Collie and let the owner or Router re-dispatch.
+			if classifyStop(msg) == stopBlip {
 				sp.mu.Lock()
 				_, generation := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
 				// Only a real generation change suppresses the retry plan. A
