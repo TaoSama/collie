@@ -238,7 +238,7 @@ collieApp.register(function* (shared) {
         }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${(0, shared.userText)(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}">${(0, shared.md)(m.text, { session: top, rich: true })}</div>`;
+          : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}" data-id="${(0, shared.esc)((0, shared.nonMainShare.virtualId)(m))}">${(0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true })}${(0, shared.nonMainShare.shareActHTML)(m)}</div>`;
         cut();
         appendReceipt(i);
         i++;

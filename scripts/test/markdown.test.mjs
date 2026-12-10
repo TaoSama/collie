@@ -91,6 +91,18 @@ test("main chat opts into block sharing without leaking entries to session threa
   assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers \}\)/);
 });
 
+test("block sharing works without copy controls in pane and external threads", () => {
+  const src = "```go\npackage main\n```";
+  const shareOnly = md(src, { rich: true, shareBlocks: true });
+  assert.match(shareOnly, /class="md-code"/);
+  assert.match(shareOnly, /data-share-block="code"/);
+  assert.doesNotMatch(shareOnly, /md-code-copy/);
+  const copyOnly = md(src, { rich: true, copyCode: true });
+  assert.match(copyOnly, /md-code-copy/);
+  assert.doesNotMatch(copyOnly, /data-share-block=/);
+  assert.notEqual(shareOnly, copyOnly);
+});
+
 test("rich chat links decorate forge objects and keep custom inline labels", () => {
   const html = md([
     "https://github.com/org/repo/pull/17?plain=1",

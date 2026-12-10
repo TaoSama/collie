@@ -15,6 +15,15 @@ const edit = (path, added, removed) => ({
   kind: "tool", name: "Edit", input: path, tool_done: true, tool_files: [{ path, added, removed, lines: ["@@ -3 +3 @@", "-old", "+new"] }],
 });
 
+// Mirrors app-share-nonmain.js: stable virtual ids keyed on message objects.
+const nonMainIds = new WeakMap();
+let nonMainSeq = 0;
+const virtualId = (msg) => {
+  let id = nonMainIds.get(msg);
+  if (!id) { id = "nm:" + (++nonMainSeq); nonMainIds.set(msg, id); }
+  return id;
+};
+
 test("files are grouped by completed turn and merge changes to the same path", () => {
   const msgs = [user, edit("src/a.js", 1, 1), edit("src/a.js", 3, 4), answer, user, answer];
   const plan = turns.plan(msgs, "idle");
@@ -99,6 +108,7 @@ function threadRenderer(id, worker = false, en = false) {
     find: () => ({ name: "sample" }), workerAtPane: () => worker, nearBottom: () => true, stick() {},
     userText: (text) => text, md: (text) => text, esc: (text) => window.collieMarkdown.esc(text),
     prefs: { fold: () => el.fold }, took: () => "1s",
+    nonMainShare: { virtualId, shareActHTML: () => "" },
   };
   const renderContext = vm.createContext({
     window: {
