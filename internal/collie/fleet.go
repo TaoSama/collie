@@ -108,7 +108,7 @@ func (h *Herdr) now() time.Time {
 
 func newHerdr(socket, hostname, home string) *Herdr {
 	h := &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, RealHome: resolveRealHome(home), Local: true, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
+		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, RealHome: resolveRealHome(home), Local: true, Version: version, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
 		remote:   map[string]*Machine{},
 		names:    map[string]string{},
 		named:    map[string]string{},
