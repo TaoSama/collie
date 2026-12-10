@@ -302,6 +302,9 @@
               </button>
               <span class="fv-copy-tip" role="status"></span>
             </span>
+            <button type="button" class="icon-btn fv-act-btn" id="rv-wrap" aria-pressed="false" data-i18n-aria="reader.wrapToggle" data-i18n-title="reader.wrapToggle" aria-label="软换行" title="软换行" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 16-3 3 3 3"/><path d="M3 12h14.5a1 1 0 0 1 0 7H13"/><path d="M3 19h6"/><path d="M3 5h18"/></svg>
+            </button>
             <a class="btn small rv-home-btn" id="rv-home" href="#/collie" data-i18n-title="reader.backHomeTitle" title="返回 Duomu 主界面">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
               <span data-i18n="reader.backHome">返回主界面</span>
@@ -374,6 +377,9 @@
           </button>
           <span class="fv-copy-tip" role="status"></span>
         </span>
+        <button type="button" class="icon-btn fv-act-btn" id="fv-wrap" aria-pressed="false" data-i18n-aria="reader.wrapToggle" data-i18n-title="reader.wrapToggle" aria-label="软换行" title="软换行" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 16-3 3 3 3"/><path d="M3 12h14.5a1 1 0 0 1 0 7H13"/><path d="M3 19h6"/><path d="M3 5h18"/></svg>
+        </button>
         <a class="icon-btn fv-act-btn" id="fv-wide" href="#/file" target="_blank" rel="noopener noreferrer" data-i18n-aria="reader.openWide" data-i18n-title="reader.openWide" aria-label="宽屏阅读" title="宽屏阅读" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M10 14L19 5M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/></svg>
         </a>

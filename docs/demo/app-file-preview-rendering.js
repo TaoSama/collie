@@ -17,6 +17,11 @@ collieApp.register(function* (shared) {
     get downloadCurFile() { return downloadCurFile; },
     get fetchFullTextForCopy() { return fetchFullTextForCopy; },
     get syncFileBar() { return syncFileBar; },
+    get wrapPreference() { return wrapPreference; },
+    get paintWrapClass() { return paintWrapClass; },
+    get paintWrapButton() { return paintWrapButton; },
+    get syncWrapToggle() { return syncWrapToggle; },
+    get toggleWrap() { return toggleWrap; },
     get renderCodeBody() { return renderCodeBody; },
     get renderHTMLFile() { return renderHTMLFile; },
     get openDeliveryPR() { return openDeliveryPR; },
@@ -151,9 +156,43 @@ collieApp.register(function* (shared) {
     cur.truncated = false;
     return full;
   }
-  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable = false, wideHref = "", wideTitle = globalThis.CollieI18n?.t("reader.openWide") ?? "宽屏阅读" }) {
+  // Soft wrap is a per-browser preference, off by default: code keeps its
+  // horizontal scroll and grid gutter until the reader asks for wrapping.
+  const WRAP_STORE_KEY = "code-wrap";
+  function wrapPreference(prefStore) {
+    const s = prefStore ?? shared.store;
+    return s.get(WRAP_STORE_KEY, false) === true;
+  }
+  function persistWrapPreference(on, prefStore) {
+    const s = prefStore ?? shared.store;
+    s.set(WRAP_STORE_KEY, !!on);
+  }
+  function paintWrapClass(bodies, on) {
+    for (const body of bodies || []) body?.classList?.toggle?.("wrap-on", on);
+  }
+  function paintWrapButton(btn, { on, available }) {
+    if (!btn) return;
+    btn.hidden = !available;
+    btn.setAttribute?.("aria-pressed", on ? "true" : "false");
+  }
+  // Which surfaces currently show raw code; Markdown, images and HTML hide it.
+  const wrapAvailable = { fv: false, rv: false };
+  function syncWrapToggle() {
+    const on = wrapPreference();
+    paintWrapClass([(0, shared.$)("#fv-body"), (0, shared.$)("#rv-body")], on);
+    paintWrapButton((0, shared.$)("#fv-wrap"), { on, available: wrapAvailable.fv });
+    paintWrapButton((0, shared.$)("#rv-wrap"), { on, available: wrapAvailable.rv });
+  }
+  function toggleWrap() {
+    const on = !wrapPreference();
+    persistWrapPreference(on);
+    syncWrapToggle();
+    return on;
+  }
+  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable = false, wideHref = "", wideTitle = globalThis.CollieI18n?.t("reader.openWide") ?? "宽屏阅读", wrapable = false } = {}) {
     const lEl = (0, shared.$)("#" + prefix + "-lang"), cWrap = (0, shared.$)("#" + prefix + "-copy-wrap"), cBtn = (0, shared.$)("#" + prefix + "-copy");
     const dlBtn = (0, shared.$)("#" + prefix + "-dl"), wideBtn = prefix === "fv" ? (0, shared.$)("#fv-wide") : null;
+    wrapAvailable[prefix] = !!wrapable;
     if (lEl) { lEl.hidden = !langLabel; lEl.textContent = langLabel; }
     if (dlBtn) dlBtn.hidden = !downloadable;
     if (cWrap) cWrap.hidden = !copyable;
@@ -172,6 +211,7 @@ collieApp.register(function* (shared) {
         wideBtn.setAttribute("aria-label", wideTitle);
       }
     }
+    syncWrapToggle();
   }
   function renderCodeBody(body, path, text, cut, srcId, wrapCard = false) {
     const lang = (0, shared.detectCodeLang)(path, true);
@@ -269,7 +309,7 @@ collieApp.register(function* (shared) {
       if (seq !== fileSeq) return;
       (0, shared.$)("#fv-name").textContent = actual.title || (globalThis.CollieI18n?.t("reader.codeChanges") ?? "代码改动");
       (0, shared.$)("#fv-path").textContent = `${actual.base.slice(0, 7)} → ${actual.head.slice(0, 7)}`;
-      syncFileBar("fv", { langLabel: "Diff", copyable: !!patch, copyTitle: globalThis.CollieI18n?.t("reader.copyDiff") ?? "复制改动" });
+      syncFileBar("fv", { langLabel: "Diff", copyable: !!patch, copyTitle: globalThis.CollieI18n?.t("reader.copyDiff") ?? "复制改动", wrapable: true });
       if (!patch) {
         body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.noDiffChanges") ?? "当前提交范围没有文件改动。"}</p>`;
         return;
@@ -423,11 +463,15 @@ collieApp.register(function* (shared) {
       body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${renderFileMarkdown(text, cur)}</div>${cut}`;
     } else {
       const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
-      syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wideHref: wHref });
+      syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wideHref: wHref, wrapable: true });
     }
     (0, shared.bindQuoteRoot)(cur, "fv");
     body.scrollTop = scrollTop ?? 0;
     body.scrollLeft = 0;
     if (line && scrollTop === undefined) locateFileLine(body, line);
   }
+
+  (0, shared.$)("#fv-wrap")?.addEventListener("click", toggleWrap);
+  (0, shared.$)("#rv-wrap")?.addEventListener("click", toggleWrap);
+  syncWrapToggle();
 });
