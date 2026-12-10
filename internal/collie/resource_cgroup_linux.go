@@ -151,6 +151,48 @@ func resolveCgroupDir(fsRoot, mountPoint, relPath string) string {
 	return candidates[len(candidates)-1]
 }
 
+// cgroupDirWithinMountRoot reports whether dir is mountRoot itself or a
+// descendant of it. A Relative path starting with ".." means the walk would
+// escape the controller mount (for example a malformed or symlinked path).
+func cgroupDirWithinMountRoot(mountRoot, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(mountRoot), filepath.Clean(dir))
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// findFiniteMemoryCgroupDir walks start and its ancestors up to mountRoot
+// (inclusive) and returns the first directory whose limitFile holds a finite
+// memory quota. A leaf with "max" or the v1 unlimited sentinel is skipped so
+// the nearest limiting ancestor (typically a systemd slice) is found. The
+// walk never leaves mountRoot.
+func findFiniteMemoryCgroupDir(mountRoot, startDir, limitFile string) (dir string, limit uint64, found bool) {
+	root := filepath.Clean(mountRoot)
+	dir = filepath.Clean(startDir)
+	for {
+		if !cgroupDirWithinMountRoot(root, dir) {
+			return "", 0, false
+		}
+		if raw := readCgroupFile(dir, limitFile); raw != "" {
+			if lim, unlimited := parseCgroupLimit(raw); !unlimited && lim > 0 {
+				return dir, lim, true
+			}
+		}
+		if dir == root {
+			return "", 0, false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir || !cgroupDirWithinMountRoot(root, parent) {
+			return "", 0, false
+		}
+		dir = parent
+	}
+}
+
 // cgroupUnlimitedFloor is the kernel's sentinel range for an unlimited v1
 // memory limit (typically 9223372036854771712 = 2^63-4096 or MaxInt64).
 const cgroupUnlimitedFloor = uint64(1 << 62)
@@ -318,35 +360,55 @@ func readLinuxContainerView(fsRoot, procRoot string, numCPU int) linuxContainerV
 	}
 
 	// cgroup v2: the unified hierarchy carries memory and cpu files together.
+	// In hybrid mode the cgroup2 mount (often at /sys/fs/cgroup/unified) has
+	// no memory controller: memory.max/memory.pressure are absent and the real
+	// quota lives in the v1 memory hierarchy. Such a v2 block must fall through
+	// instead of returning a host-memory view.
 	if m, ok := findCgroup2Mount(mounts); ok && self.v2Path != "" {
-		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.v2Path)
-		if maxRaw := readCgroupFile(dir, "memory.max"); maxRaw != "" {
-			limit, unlimited := parseCgroupLimit(maxRaw)
-			current := parseCgroupUint(readCgroupFile(dir, "memory.current"))
-			reclaim := parseCgroupV2Reclaimable(readCgroupFile(dir, "memory.stat"))
-			total, avail := cgroupMemoryView(limit, current, reclaim, !unlimited)
+		mountRoot := filepath.Join(fsRoot, m.MountPoint)
+		leaf := resolveCgroupDir(fsRoot, m.MountPoint, self.v2Path)
+		memDir, limit, found := findFiniteMemoryCgroupDir(mountRoot, leaf, "memory.max")
+		if found {
+			current := parseCgroupUint(readCgroupFile(memDir, "memory.current"))
+			reclaim := parseCgroupV2Reclaimable(readCgroupFile(memDir, "memory.stat"))
+			total, avail := cgroupMemoryView(limit, current, reclaim, true)
 			if total > 0 && (hostMemTotal == 0 || total < hostMemTotal) {
 				v.memLimited, v.memTotal, v.memAvailable = true, total, avail
 			}
+		} else {
+			memDir = leaf
 		}
-		if v.memLimited || cpuLimited {
-			// A limiting v2 cgroup exposes its own PSI; never use host PSI.
+		// PSI is only attributable to v2 when the unified hierarchy actually
+		// owns the memory controller for this cgroup. A hybrid cgroup2 mount
+		// without memory.max has no memory.pressure either; the v1 branch
+		// zeroes PSI there.
+		if readCgroupFile(leaf, "memory.max") != "" && (v.memLimited || cpuLimited) {
 			v.psiCgroup = true
-			if psi := readCgroupFile(dir, "memory.pressure"); psi != "" {
+			if psi := readCgroupFile(memDir, "memory.pressure"); psi != "" {
 				v.psiSome, v.psiFull = parseLinuxPSIMemory(psi)
 			}
 		}
-		return v
+		if v.memLimited {
+			return v
+		}
+		if _, hasV1Memory := findCgroupV1Mount(mounts, "memory"); !hasV1Memory || self.memoryPath == "" {
+			return v
+		}
+		// Hybrid: v2 has no usable memory quota; the v1 memory controller is
+		// authoritative below.
+		v.psiCgroup = false
+		v.psiSome, v.psiFull = 0, 0
 	}
 
 	// cgroup v1: memory and cpu live in separate controller mounts.
 	if m, ok := findCgroupV1Mount(mounts, "memory"); ok && self.memoryPath != "" {
-		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.memoryPath)
-		if limitRaw := readCgroupFile(dir, "memory.limit_in_bytes"); limitRaw != "" {
-			limit, unlimited := parseCgroupLimit(limitRaw)
+		mountRoot := filepath.Join(fsRoot, m.MountPoint)
+		leaf := resolveCgroupDir(fsRoot, m.MountPoint, self.memoryPath)
+		dir, limit, found := findFiniteMemoryCgroupDir(mountRoot, leaf, "memory.limit_in_bytes")
+		if found {
 			usage := parseCgroupUint(readCgroupFile(dir, "memory.usage_in_bytes"))
 			reclaim := parseCgroupV1Reclaimable(readCgroupFile(dir, "memory.stat"))
-			total, avail := cgroupMemoryView(limit, usage, reclaim, !unlimited)
+			total, avail := cgroupMemoryView(limit, usage, reclaim, true)
 			if total > 0 && (hostMemTotal == 0 || total < hostMemTotal) {
 				v.memLimited, v.memTotal, v.memAvailable = true, total, avail
 			}

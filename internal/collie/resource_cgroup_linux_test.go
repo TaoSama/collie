@@ -394,3 +394,251 @@ func TestSysmonLinuxProbeAppliesCgroupView(t *testing.T) {
 		t.Fatalf("load must be suppressed on device curve, got %v", *s.Load)
 	}
 }
+
+// Hybrid mount layout: cgroup2 is mounted at /sys/fs/cgroup/unified without
+// the memory controller, while memory lives in the v1 hierarchy.
+const cgroupHybridMountInfo = "30 29 0:26 / /sys/fs/cgroup/unified rw,nosuid,nodev,noexec - cgroup2 cgroup2 rw\n" +
+	"110 1 0:31 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n" +
+	"111 1 0:32 / /sys/fs/cgroup/cpu,cpuacct rw - cgroup cgroup rw,cpu,cpuacct\n"
+
+const cgroupHybridSelf = "0::/user.slice/user-1000.slice/user@1000.service\n" +
+	"11:memory:/user.slice/user-1000.slice/user@1000.service\n" +
+	"6:cpu,cpuacct:/user.slice/user-1000.slice/user@1000.service\n"
+
+func TestCgroupHybridV2WithoutMemoryControllerFallsBackToV1(t *testing.T) {
+	root := t.TempDir()
+	// The unified hierarchy exists for the service but carries no memory
+	// controller files at any level.
+	files := map[string]string{
+		"meminfo":         cgroupTestHostMemInfo,
+		"loadavg":         "12.0 11.0 10.0 1/999 1\n",
+		"pressure/memory": "some avg10=88.0 avg60=80.0 total=1\nfull avg10=77.0 avg60=70.0 total=1\n",
+		"self/cgroup":     cgroupHybridSelf,
+		"self/mountinfo":  cgroupHybridMountInfo,
+		"sys/fs/cgroup/unified/user.slice/user-1000.slice/user@1000.service/cgroup.procs":         "1\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.limit_in_bytes": "8589934592\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.usage_in_bytes": "6442450944\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.stat": "total_inactive_file 1073741824\n" +
+			"total_active_file 1073741824\ncache 5368709120\nshmem 0\nunevictable 0\n",
+		"sys/fs/cgroup/cpu,cpuacct/user.slice/user-1000.slice/user@1000.service/cpu.cfs_quota_us":  "200000\n",
+		"sys/fs/cgroup/cpu,cpuacct/user.slice/user-1000.slice/user@1000.service/cpu.cfs_period_us": "100000\n",
+	}
+	writeCgroupFiles(t, root, files)
+
+	v := readLinuxContainerView(root, root, 32)
+	if !v.memLimited || v.memTotal != 8*guardGiB || v.memAvailable != 4*guardGiB {
+		t.Fatalf("hybrid must take the v1 quota, view=%+v", v)
+	}
+	if v.psiCgroup {
+		t.Fatalf("hybrid v2 without memory controller must not set psiCgroup: %+v", v)
+	}
+	if !v.psiZero {
+		t.Fatalf("hybrid must zero PSI through the v1 path: %+v", v)
+	}
+	if !v.hideLoad {
+		t.Fatal("hybrid v1 cpu quota must suppress host loadavg")
+	}
+
+	sample, ok := readHostResourcesAt("linux", root, 32, nil)
+	if !ok {
+		t.Fatal("readHostResourcesAt failed")
+	}
+	if sample.TotalBytes != 8*guardGiB || sample.AvailableBytes != 4*guardGiB {
+		t.Fatalf("hybrid sample mem = %d/%d", sample.AvailableBytes, sample.TotalBytes)
+	}
+	if sample.PSISomeAvg10 != 0 || sample.PSIFullAvg10 != 0 {
+		t.Fatalf("hybrid PSI must be zeroed, got some=%v full=%v", sample.PSISomeAvg10, sample.PSIFullAvg10)
+	}
+	if sample.HasLoad {
+		t.Fatalf("hybrid load must be suppressed, got %+v", sample)
+	}
+
+	// Same memory layout without a CPU quota: load stays visible while the v1
+	// memory quota and PSI zeroing still apply.
+	noCPU := t.TempDir()
+	writeCgroupFiles(t, noCPU, map[string]string{
+		"meminfo":         cgroupTestHostMemInfo,
+		"loadavg":         "4.0 3.0 2.0 1/999 1\n",
+		"pressure/memory": "some avg10=88 full avg10=77\n",
+		"self/cgroup":     cgroupHybridSelf,
+		"self/mountinfo":  cgroupHybridMountInfo,
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.limit_in_bytes": "8589934592\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.usage_in_bytes": "1073741824\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.stat":           "cache 100\n",
+	})
+	v2 := readLinuxContainerView(noCPU, noCPU, 32)
+	if !v2.memLimited || v2.hideLoad || !v2.psiZero || v2.psiCgroup {
+		t.Fatalf("hybrid without cpu quota view wrong: %+v", v2)
+	}
+	s2, ok := readHostResourcesAt("linux", noCPU, 32, nil)
+	if !ok || !s2.HasLoad || s2.Load1 != 4.0 {
+		t.Fatalf("host load must be kept without cpu quota: ok=%v sample=%+v", ok, s2)
+	}
+}
+
+func TestCgroupPureV2WithV1CPUMountOnlyKeepsV2Path(t *testing.T) {
+	// cgroup2 carries memory; a v1 cpu,cpuacct mount exists but there is no
+	// v1 memory controller mount. The v2 verdict must stand and no v1 fallthrough
+	// must happen.
+	root := t.TempDir()
+	mountInfo := cgroupV2MountInfo +
+		"111 1 0:32 / /sys/fs/cgroup/cpu,cpuacct rw - cgroup cgroup rw,cpu,cpuacct\n"
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":         cgroupTestHostMemInfo,
+		"loadavg":         "1.0 1.0 1.0 1/999 1\n",
+		"pressure/memory": "some avg10=1.0 full avg10=1.0\n",
+		"self/cgroup": "0::/kubepods/podabc/containerxyz\n" +
+			"6:cpu,cpuacct:/kubepods/podabc/containerxyz\n",
+		"self/mountinfo": mountInfo,
+		"sys/fs/cgroup/kubepods/podabc/containerxyz/memory.max":      "8589934592\n",
+		"sys/fs/cgroup/kubepods/podabc/containerxyz/memory.current":  "6442450944\n",
+		"sys/fs/cgroup/kubepods/podabc/containerxyz/memory.stat":     "inactive_file 1073741824\nactive_file 1073741824\n",
+		"sys/fs/cgroup/kubepods/podabc/containerxyz/memory.pressure": "some avg10=11.50 avg60=1.00 total=100\nfull avg10=7.25 avg60=0.50 total=50\n",
+	})
+	v := readLinuxContainerView(root, root, 32)
+	if !v.memLimited || v.memTotal != 8*guardGiB || v.memAvailable != 4*guardGiB {
+		t.Fatalf("pure v2 quota must be authoritative: %+v", v)
+	}
+	if !v.psiCgroup || v.psiZero || v.psiSome != 11.5 || v.psiFull != 7.25 {
+		t.Fatalf("pure v2 PSI must stay cgroup-attributed: %+v", v)
+	}
+}
+
+func TestCgroupV2AncestorLimitUsedWhenLeafUnlimited(t *testing.T) {
+	root := t.TempDir()
+	leafRel := "user.slice/user-1000.slice/user@1000.service"
+	parentRel := "user.slice/user-1000.slice"
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":        cgroupTestHostMemInfo,
+		"self/cgroup":    "0::/" + leafRel + "\n",
+		"self/mountinfo": cgroupV2MountInfo,
+		// Leaf is unlimited; a bogus leaf current must be ignored.
+		"sys/fs/cgroup/" + leafRel + "/memory.max":     "max\n",
+		"sys/fs/cgroup/" + leafRel + "/memory.current": "1\n",
+		// The finite quota lives one level up; usage/stat/PSI are read there.
+		"sys/fs/cgroup/" + parentRel + "/memory.max":      "17179869184\n",
+		"sys/fs/cgroup/" + parentRel + "/memory.current":  "10737418240\n",
+		"sys/fs/cgroup/" + parentRel + "/memory.stat":     "inactive_file 1073741824\nactive_file 1073741824\n",
+		"sys/fs/cgroup/" + parentRel + "/memory.pressure": "some avg10=12.5 avg60=1 total=1\nfull avg10=6.25 avg60=0 total=1\n",
+	})
+	v := readLinuxContainerView(root, root, 32)
+	// 16G limit, 10G current - 2G reclaimable = 8G working -> 8G available.
+	if !v.memLimited || v.memTotal != 16*guardGiB || v.memAvailable != 8*guardGiB {
+		t.Fatalf("ancestor quota view = %+v", v)
+	}
+	if !v.psiCgroup || v.psiSome != 12.5 || v.psiFull != 6.25 {
+		t.Fatalf("ancestor PSI view = %+v", v)
+	}
+}
+
+func TestCgroupV2AllAncestorsUnlimitedStaysHostView(t *testing.T) {
+	root := t.TempDir()
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":                             cgroupTestHostMemInfo,
+		"loadavg":                             "3.5 2.5 1.5 1/999 1\n",
+		"pressure/memory":                     "some avg10=1.0 avg60=0 total=0\nfull avg10=2.0 avg60=0 total=0\n",
+		"self/cgroup":                         "0::/user.slice/user-1000.slice/user@1000.service\n",
+		"self/mountinfo":                      cgroupV2MountInfo,
+		"sys/fs/cgroup/memory.max":            "max\n",
+		"sys/fs/cgroup/user.slice/memory.max": "max\n",
+		"sys/fs/cgroup/user.slice/user-1000.slice/memory.max":                   "max\n",
+		"sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/memory.max": "max\n",
+	})
+	v := readLinuxContainerView(root, root, 32)
+	if v.memLimited || v.psiZero || v.psiCgroup || v.hideLoad {
+		t.Fatalf("fully unlimited chain must be a zero host view: %+v", v)
+	}
+	sample, ok := readHostResourcesAt("linux", root, 32, nil)
+	if !ok {
+		t.Fatal("readHostResourcesAt failed")
+	}
+	if sample.TotalBytes != 64*guardGiB || sample.AvailableBytes != 10*guardGiB {
+		t.Fatalf("host meminfo must be untouched: %+v", sample)
+	}
+	if sample.PSIFullAvg10 != 2.0 || sample.PSISomeAvg10 != 1.0 {
+		t.Fatalf("host PSI must be kept: %+v", sample)
+	}
+	if !sample.HasLoad || sample.Load1 != 3.5 {
+		t.Fatalf("host load must be kept: %+v", sample)
+	}
+}
+
+func TestCgroupV1AncestorLimitUsedWhenLeafSentinel(t *testing.T) {
+	root := t.TempDir()
+	leafRel := "user.slice/user-1000.slice/user@1000.service"
+	parentRel := "user.slice/user-1000.slice"
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":        cgroupTestHostMemInfo,
+		"self/cgroup":    "11:memory:/" + leafRel + "\n",
+		"self/mountinfo": cgroupV1MountInfo,
+		"sys/fs/cgroup/memory/" + leafRel + "/memory.limit_in_bytes":   "9223372036854771712\n",
+		"sys/fs/cgroup/memory/" + parentRel + "/memory.limit_in_bytes": "8589934592\n",
+		"sys/fs/cgroup/memory/" + parentRel + "/memory.usage_in_bytes": "6442450944\n",
+		"sys/fs/cgroup/memory/" + parentRel + "/memory.stat": "total_inactive_file 1073741824\n" +
+			"total_active_file 1073741824\ncache 5368709120\nshmem 0\nunevictable 0\n",
+	})
+	v := readLinuxContainerView(root, root, 32)
+	if !v.memLimited || v.memTotal != 8*guardGiB || v.memAvailable != 4*guardGiB {
+		t.Fatalf("v1 ancestor quota view = %+v", v)
+	}
+	if !v.psiZero || v.psiCgroup {
+		t.Fatalf("v1 ancestor view must zero PSI: %+v", v)
+	}
+}
+
+func TestFindFiniteMemoryCgroupDirBoundary(t *testing.T) {
+	root := t.TempDir()
+	mountRoot := filepath.Join(root, "sys/fs/cgroup")
+	leaf := filepath.Join(mountRoot, "user.slice/a.service")
+	writeCgroupFiles(t, root, map[string]string{
+		"sys/fs/cgroup/user.slice/a.service/memory.max": "max\n",
+		"sys/fs/cgroup/user.slice/memory.max":           "4294967296\n",
+	})
+	dir, limit, ok := findFiniteMemoryCgroupDir(mountRoot, leaf, "memory.max")
+	if !ok || limit != 4*guardGiB || dir != filepath.Join(mountRoot, "user.slice") {
+		t.Fatalf("ancestor search = %q limit=%d ok=%v", dir, limit, ok)
+	}
+
+	// A finite quota at the mount root is the last station.
+	rootOnly := t.TempDir()
+	rootMount := filepath.Join(rootOnly, "sys/fs/cgroup")
+	writeCgroupFiles(t, rootOnly, map[string]string{
+		"sys/fs/cgroup/memory.max": "2147483648\n",
+	})
+	if dir, _, ok := findFiniteMemoryCgroupDir(rootMount, filepath.Join(rootMount, "a/b"), "memory.max"); !ok || dir != rootMount {
+		t.Fatalf("mount-root quota not found: dir=%q ok=%v", dir, ok)
+	}
+
+	// No finite quota anywhere -> not found.
+	unlimited := t.TempDir()
+	unlimRoot := filepath.Join(unlimited, "sys/fs/cgroup")
+	writeCgroupFiles(t, unlimited, map[string]string{
+		"sys/fs/cgroup/memory.max":     "max\n",
+		"sys/fs/cgroup/a/memory.max":   "max\n",
+		"sys/fs/cgroup/a/b/memory.max": "9223372036854771712\n",
+	})
+	if _, _, ok := findFiniteMemoryCgroupDir(unlimRoot, filepath.Join(unlimRoot, "a/b"), "memory.max"); ok {
+		t.Fatal("all-unlimited chain must report no finite quota")
+	}
+}
+
+func TestCgroupDirWithinMountRoot(t *testing.T) {
+	root := filepath.Clean("/sys/fs/cgroup")
+	cases := []struct {
+		dir  string
+		want bool
+	}{
+		{"/sys/fs/cgroup", true},
+		{"/sys/fs/cgroup/unified", true},
+		{"/sys/fs/cgroup/unified/a/b", true},
+		{"/sys/fs/cgroup2", false},
+		{"/sys/fs/cgroup-evil", false},
+		{"/etc/passwd", false},
+		{"../outside", false},
+	}
+	for _, c := range cases {
+		if got := cgroupDirWithinMountRoot(root, c.dir); got != c.want {
+			t.Errorf("cgroupDirWithinMountRoot(%q) = %v, want %v", c.dir, got, c.want)
+		}
+	}
+}
