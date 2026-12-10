@@ -172,6 +172,32 @@ test("P1-1: batch read reaches a done-only pane and a marked row, scoped to visi
   assert.match(toasts[0].msg, /2/);
 });
 
+test("r3 P1: a native-only batch exposes no undo action because seen cannot be reversed", async () => {
+  const rows = [
+    { id: "done-1", src: "pane", status: "done", mark: {} },
+    { id: "done-2", src: "pane", status: "done", mark: {} },
+  ];
+  const { api, readRows, toasts } = loadModule({}, rows);
+  await api.markAllRead();
+  assert.deepEqual(readRows, ["done-1", "done-2"]);
+  assert.equal(toasts[0].opts, undefined, "native seen has no restorable mark, so no Undo may be offered");
+});
+
+test("r3 P1: a mixed batch still offers undo that restores only the explicit marks", async () => {
+  const rows = [
+    { id: "done-pane", src: "pane", status: "done", mark: {} },
+    { id: "marked", key: "k2", mark: { unread: true } },
+  ];
+  const { api, markCalls, toasts } = loadModule({}, rows);
+  await api.markAllRead();
+  assert.ok(toasts[0].opts?.action, "an undo must exist when at least one mark is restorable");
+  const before = markCalls.length;
+  await toasts[0].opts.action.onClick();
+  // Only the explicit mark is restored; the native pane has nothing to restore.
+  assert.equal(markCalls.length, before + 1);
+  assert.equal(JSON.stringify(markCalls.at(-1)), JSON.stringify(["k2", { unread: true }]));
+});
+
 test("P1-2: the derived-group toggle listener is registered in the capture phase", () => {
   const { boxListeners } = loadModule();
   const toggle = boxListeners.find((l) => l.type === "toggle");
