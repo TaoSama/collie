@@ -30,6 +30,16 @@ func testAgyErrorPayload(text string, at time.Time) []byte {
 	return append(payload, short...)
 }
 
+// testAgyField2ErrorPayload encodes the diagnostic only in 24.3.3.2, the
+// variant real Antigravity attempt errors use when 24.3.3.1 is absent.
+func testAgyField2ErrorPayload(text string, at time.Time) []byte {
+	short := testAgyPBBytes(24, testAgyPBBytes(3, testAgyPBBytes(2, []byte(text))))
+	stamp := append(testAgyPBVarint(1, uint64(at.Unix())), testAgyPBVarint(2, uint64(at.Nanosecond()))...)
+	payload := testAgyPBVarint(1, agyStepTypeErrorMessage)
+	payload = append(payload, testAgyPBBytes(5, testAgyPBBytes(1, stamp))...)
+	return append(payload, short...)
+}
+
 func newAgyExternalErrorFixture(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	root := t.TempDir()
@@ -322,6 +332,38 @@ func TestAgyExternalErrorSettlesPendingToolInOrder(t *testing.T) {
 	}
 }
 
+// A SQLite-only terminal quota error that drains the last pending tool must
+// close the turn: the tool message is TurnDone, asked is cleared and the turn
+// duration is measured from the original user input.
+func TestAgyExternalQuotaErrorEndsTurnAfterPendingDrains(t *testing.T) {
+	logPath, db := newAgyExternalErrorFixture(t)
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := `{"step_index":1,"type":"PLANNER_RESPONSE","content":"","tool_calls":[{"name":"run_command","args":{"command":"review"}}],"created_at":"2026-12-10T13:12:49Z"}` + "\n"
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 10, 13, 12, 50, 0, time.UTC)
+	addAgyExternalError(t, db, 2, agyIndividualQuotaMessage, at)
+	tr := loadAgyExternalErrorFixture(t, logPath)
+	if len(tr.pending) != 0 || len(tr.msgs) != 2 {
+		t.Fatalf("pending quota fixture did not settle: pending=%d messages=%+v", len(tr.pending), tr.msgs)
+	}
+	last := tr.msgs[len(tr.msgs)-1]
+	if !last.Error || !last.ToolDone || !last.TurnDone || !tr.asked.IsZero() {
+		t.Fatalf("terminal quota left the tool turn open: last=%+v asked=%v", last, tr.asked)
+	}
+	if last.TurnMS != 2000 {
+		t.Fatalf("terminal quota turn duration = %dms, want 2000ms", last.TurnMS)
+	}
+}
+
 func TestAgyStructuredRetryErrorKeepsOriginalTurn(t *testing.T) {
 	tr := &transcript{}
 	tr.agyLine([]byte(`{"type":"USER_INPUT","content":"request","created_at":"2026-12-10T13:12:48Z"}`))
@@ -352,6 +394,47 @@ func TestAgyStepErrorUsesFirstTextAndTimestamp(t *testing.T) {
 	if got != agyIndividualQuotaMessage || !at.Equal(firstAt) {
 		t.Fatalf("parseAgyStepError = %q at %v, want first text and timestamp", got, at)
 	}
+}
+
+func TestAgyStepErrorField2Fallback(t *testing.T) {
+	at := time.Date(2026, 12, 10, 13, 12, 50, 0, time.UTC)
+	// A body whose diagnostic lives only in 24.3.3.2 must still be read.
+	got, gotAt := parseAgyStepError(testAgyField2ErrorPayload(agyIndividualQuotaMessage, at))
+	if got != agyIndividualQuotaMessage || !gotAt.Equal(at) {
+		t.Fatalf("field2-only payload parsed as %q at %v, want the diagnostic", got, gotAt)
+	}
+
+	// When both fields are present, field 1 stays authoritative.
+	body := append(testAgyPBBytes(1, []byte("field one text")), testAgyPBBytes(2, []byte("field two text"))...)
+	payload := testAgyPBVarint(1, agyStepTypeErrorMessage)
+	payload = append(payload, testAgyPBBytes(24, testAgyPBBytes(3, body))...)
+	if got, _ := parseAgyStepError(payload); got != "field one text" {
+		t.Fatalf("field1 should win over field2, got %q", got)
+	}
+}
+
+// A SQLite-only ERROR_MESSAGE encoded in the 24.3.3.2 variant must surface in
+// the read-only transcript instead of being parsed empty and skipped past.
+func TestAgyExternalStreamReadsField2OnlyDBError(t *testing.T) {
+	logPath, db := newAgyExternalErrorFixture(t)
+	at := time.Date(2026, 12, 10, 13, 12, 49, 0, time.UTC)
+	if _, err := db.Exec(`INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)`,
+		1, agyStepTypeErrorMessage, testAgyField2ErrorPayload(agyIndividualQuotaMessage, at)); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := loadAgyExternalErrorFixture(t, logPath)
+	requireAgyExternalErrors(t, tr, 1)
+	if tr.agyDBNextStep != 2 {
+		t.Fatalf("field2 row did not advance the DB cursor: next=%d", tr.agyDBNextStep)
+	}
+	if _, ok := tr.agyErrorSteps[1]; !ok {
+		t.Fatalf("field2 row was not recorded as read: %+v", tr.agyErrorSteps)
+	}
+
+	// Reloading must not duplicate the same step.
+	reloaded := loadAgyExternalErrorFixture(t, logPath)
+	requireAgyExternalErrors(t, reloaded, 1)
 }
 
 func TestAgyExternalErrorsRemainBounded(t *testing.T) {

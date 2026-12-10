@@ -50,6 +50,8 @@ func readAgyStepErrors(dbPath string, from int) ([]agyExternalError, error) {
 // parseAgyStepError reads step_payload 24.3.1 (short diagnostic) and 5.1 (time).
 // Field 1 value 17 is ERROR_MESSAGE; other step types can contain the same words
 // in user input, tool output, or assistant prose and must not become errors.
+// Real attempt errors often carry the text only in 24.3.2, so field 1 is
+// preferred and a non-empty field 2 is the fallback within the same body.
 func parseAgyStepError(payload []byte) (string, time.Time) {
 	if pbVarint(payload, 1) != agyStepTypeErrorMessage {
 		return "", time.Time{}
@@ -57,9 +59,14 @@ func parseAgyStepError(payload []byte) (string, time.Time) {
 	var text string
 	for _, details := range pbBytes(payload, 24) {
 		for _, body := range pbBytes(details, 3) {
-			for _, candidate := range pbBytes(body, 1) {
-				if utf8.Valid(candidate) && strings.TrimSpace(string(candidate)) != "" {
-					text = strings.TrimSpace(string(candidate))
+			for _, field := range []int{1, 2} {
+				for _, candidate := range pbBytes(body, field) {
+					if utf8.Valid(candidate) && strings.TrimSpace(string(candidate)) != "" {
+						text = strings.TrimSpace(string(candidate))
+						break
+					}
+				}
+				if text != "" {
 					break
 				}
 			}

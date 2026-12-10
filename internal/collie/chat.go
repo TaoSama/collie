@@ -627,6 +627,11 @@ func (t *transcript) addAgyError(content string, at time.Time) bool {
 			m.ToolEndAt = at.UnixMilli()
 		}
 		m.finishTurnTool(agyOutput(content), true, "")
+		// A terminal quota error closes the turn once every in-flight tool has
+		// settled; other attempt errors keep the turn open for a retry.
+		if quotaReachedRe.MatchString(content) && len(t.pending) == 0 {
+			t.finishAgyTurn(at)
+		}
 		return true
 	}
 	t.add(&Message{Kind: "assistant", Text: "⚠ " + content, Error: true})
