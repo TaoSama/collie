@@ -4,6 +4,14 @@
 (() => {
   "use strict";
   window.__collieDemo = true;
+  window.__collieDemoCitations = {
+    "notes/release-checklist.md#L42-L56": {
+      label: "记忆 · 灰度放量清单",
+      title: "支付通道灰度放量核对清单",
+      updated: "3 天前",
+      excerpt: "网关核心策略变更先切 10% 非峰值渠道观察 30 分钟；错误率超过 0.2% 或 P99 抬升超过 120ms 自动回退到旧退避参数。",
+    },
+  };
   const now = Date.now();
   const ago = (min) => new Date(now - min * 60000).toISOString();
   const later = (min) => new Date(Date.now() + min * 60000).toISOString();
@@ -178,7 +186,7 @@
     entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) }),
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "根据 v1.3..main 的提交写 v1.4 发布说明" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
     entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
-    entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。", { at: ago(1) }),
+    entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。<oai-mem-citation>[memory:notes/release-checklist.md#L42-L56]</oai-mem-citation>\n\n<oai-mem-citation>\n<citation_entries>\nnotes/shop-api.md:2-3|note=[订单接口沿用稳定排序约定；回归时使用既有测试数据库流程。]\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>", { at: ago(1) }),
   ];
   for (const e of entries) {
     if (e.role === "user") e.receipt = delivered(e.at, "macbook", "w1:p1");
@@ -486,6 +494,7 @@
     ],
     files: [
       memFile("instructions.md", "# 指令\n- 发布说明用中文，每条一句话\n- 跑测试优先用 devbox，界面相关的活放 macbook\n- 动生产数据库前先问我", 60 * 24, 1843),
+      memFile("notes/release-checklist.md", "# 支付通道灰度放量核对清单\n- 核心策略变更先切 10% 非峰值渠道观察 30 分钟\n- 错误率超过 0.2% 或 P99 抬升超过 120ms 自动回退到旧退避参数", 60 * 24 * 3),
       memFile("tasks/v1.4-release.md", "# v1.4 发布\n目标：整理 v1.3 以来的 27 个提交写发布说明（重点提醒配置项改名与 Node 22 起步），定位并修复 /orders 分页同一秒内记录重复的偶发失败（fix-flaky-test），回归通过后一起开 PR。\n- [x] 发布说明（release-notes）\n- [ ] 分页测试修复（fix-flaky-test）\n- [ ] 开 PR", 6, 2253),
       memFile("tasks/e2e-linux.md", "# e2e-linux · 在 Linux 上跑一遍 e2e 回归（t298）\n目标：在 devbox 上跑完 shop-web 的 e2e，失败的逐条看原因。\n- 下一步：3 条失败给你看，问要不要先跳过。\n- 11:05 跑完，41 条过、3 条失败（都是截图对比），已问人要不要先跳过。", 25),
       memFile("tasks/orders-index.md", "# orders-index\n目标：订单列表按 user_id + created_at 加复合索引，慢查询从 1.2s 降到 40ms 以内（t312）。\n- 下一步：随下个版本上线后看慢查询日志。\n- 10:20 合 main 4f2c9a1，迁移脚本可回滚，随 v1.4 上线。", 40),
