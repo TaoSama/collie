@@ -121,6 +121,7 @@ func (s *Server) loadCodexNames() bool {
 		return true
 	}
 	m, byName := map[string]string{}, map[string]string{}
+	loaded := 0
 	for _, file := range files {
 		// Within one index later lines rename the same id, so build that
 		// file's map first; across homes the primary home wins and a later
@@ -128,8 +129,10 @@ func (s *Server) loadCodexNames() bool {
 		home := map[string]string{}
 		f, err := os.Open(file.path)
 		if err != nil {
+			// One unreadable variant index must not discard names already
+			// loaded from other homes; skip it and keep the partial merge.
 			log.Printf("load codex thread names from %s: %v", file.path, err)
-			return false
+			continue
 		}
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -142,17 +145,21 @@ func (s *Server) loadCodexNames() bool {
 				home[e.ID] = e.Name
 			}
 		}
-		if scanErr := sc.Err(); scanErr != nil {
-			f.Close()
-			log.Printf("load codex thread names from %s: %v", file.path, scanErr)
-			return false
-		}
+		scanErr := sc.Err()
 		f.Close()
+		if scanErr != nil {
+			log.Printf("load codex thread names from %s: %v", file.path, scanErr)
+			continue
+		}
+		loaded++
 		for id, name := range home {
 			if _, exists := m[id]; !exists {
 				m[id] = name
 			}
 		}
+	}
+	if loaded == 0 {
+		return false
 	}
 	for id, name := range m {
 		if _, exists := byName[name]; exists {

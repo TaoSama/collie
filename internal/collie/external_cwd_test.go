@@ -45,8 +45,8 @@ func TestDecodeLsofPath(t *testing.T) {
 		},
 		{
 			name: "chinese with ascii prefix",
-			in:   `/Users/luwentao/Workspaces/\xe9\xa1\xb9\xe7\x9b\xae`,
-			want: "/Users/luwentao/Workspaces/项目",
+			in:   `/Users/dev/Workspaces/\xe9\xa1\xb9\xe7\x9b\xae`,
+			want: "/Users/dev/Workspaces/项目",
 		},
 		{
 			name: "plain ascii unchanged",

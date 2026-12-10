@@ -307,3 +307,156 @@ func TestLegacyCodexArchivesAcrossHomesDedupPrimary(t *testing.T) {
 		t.Errorf("variant-only archive missing: %+v", list)
 	}
 }
+
+func TestCodexRootsSymlinkedHomeResolvedCodexHomeDedup(t *testing.T) {
+	// HOME is a symlink to the physical home while CODEX_HOME spells a
+	// variant through that physical target: the two spellings are one
+	// directory and must be listed once, with the primary first.
+	base := t.TempDir()
+	realHome := filepath.Join(base, "realhome")
+	if err := os.MkdirAll(realHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkHome := filepath.Join(base, "homelink")
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Skipf("symlink creation unsupported: %v", err)
+	}
+	resolvedVariant := filepath.Join(realHome, ".codex-openai")
+	if err := os.MkdirAll(resolvedVariant, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	otherVariant := filepath.Join(realHome, ".codex-zeta")
+	if err := os.MkdirAll(otherVariant, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", resolvedVariant)
+
+	got := codexRoots(linkHome)
+	if len(got) == 0 || got[0] != filepath.Clean(resolvedVariant) {
+		t.Fatalf("primary must stay first and equal CODEX_HOME, got %v", got)
+	}
+	physical := map[string]int{}
+	for _, root := range got {
+		real := realDir(root)
+		if real == "" {
+			t.Fatalf("realDir(%q) failed for an existing root", root)
+		}
+		physical[real]++
+	}
+	if physical[realDir(resolvedVariant)] != 1 {
+		t.Fatalf("resolved CODEX_HOME appears more than once physically: %v", got)
+	}
+	if physical[realDir(otherVariant)] != 1 {
+		t.Fatalf("unrelated variant missing or duplicated physically: %v", got)
+	}
+	for _, root := range got {
+		if root == filepath.Join(linkHome, ".codex-openai") {
+			t.Fatalf("symlink-prefixed spelling of the primary must be removed: %v", got)
+		}
+	}
+
+	// An unresolvable primary falls back to the clean string comparison and
+	// is kept as the first root instead of being collapsed or dropped.
+	missing := filepath.Join(realHome, ".codex-missing")
+	t.Setenv("CODEX_HOME", missing)
+	got = codexRoots(linkHome)
+	if got[0] != filepath.Clean(missing) {
+		t.Fatalf("missing CODEX_HOME must remain primary first, got %v", got)
+	}
+	for _, root := range got[1:] {
+		if sameCodexRoot(root, filepath.Clean(missing)) {
+			t.Fatalf("distinct existing root wrongly merged with missing primary: %v", got)
+		}
+	}
+}
+
+func TestCodexRootsPlainLayoutUnaffectedByPhysicalDedup(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
+	home := t.TempDir()
+	for _, name := range []string{".codex", ".codex-alpha", ".codex-beta"} {
+		if err := os.Mkdir(filepath.Join(home, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := codexRoots(home)
+	want := []string{
+		filepath.Join(home, ".codex"),
+		filepath.Join(home, ".codex-alpha"),
+		filepath.Join(home, ".codex-beta"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("codexRoots = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("codexRoots[%d] = %q, want %q (full: %v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+func TestLoadCodexNamesSkipsUnreadableVariantKeepsPrimary(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission bits")
+	}
+	t.Setenv("CODEX_HOME", "")
+	home := t.TempDir()
+	primary := filepath.Join(home, ".codex")
+	badVariant := filepath.Join(home, ".codex-bad")
+	if err := os.MkdirAll(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(badVariant, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCodexHomeFixture(t, primary, "p1", t.TempDir(),
+		`{"id":"primary-ok","thread_name":"Primary Title"}`)
+	badIndex := filepath.Join(badVariant, "session_index.jsonl")
+	if err := os.WriteFile(badIndex,
+		[]byte(`{"id":"variant-id","thread_name":"Variant Title"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(badIndex, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(badIndex, 0o600) })
+
+	s := &Server{home: home}
+	if !s.loadCodexNames() {
+		t.Fatal("one unreadable variant index must not fail the whole merge")
+	}
+	if got := s.codexThreadName("primary-ok"); got != "Primary Title" {
+		t.Fatalf("primary title = %q, want Primary Title", got)
+	}
+	if got := s.codexThreadName("variant-id"); got != "" {
+		t.Fatalf("unreadable variant title must be absent from the merge, got %q", got)
+	}
+}
+
+func TestLoadCodexNamesFailsWhenEveryIndexUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission bits")
+	}
+	t.Setenv("CODEX_HOME", "")
+	home := t.TempDir()
+	primary := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(primary, "session_index.jsonl")
+	if err := os.WriteFile(index,
+		[]byte(`{"id":"p1","thread_name":"Hidden Title"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(index, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(index, 0o600) })
+
+	s := &Server{home: home}
+	if s.loadCodexNames() {
+		t.Fatal("loadCodexNames must fail when every candidate index cannot be read")
+	}
+	if got := s.codexThreadName("p1"); got != "" {
+		t.Fatalf("no names should be served after total load failure, got %q", got)
+	}
+}

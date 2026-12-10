@@ -322,18 +322,37 @@ func codexRoot(home string) string { return envOr("CODEX_HOME", filepath.Join(ho
 // indexes, in priority order. The primary codexRoot(home) is always first.
 // It is followed by every real .codex-* directory directly under home, sorted
 // by name; duplicates of the primary (e.g. CODEX_HOME pointing at one of
-// them) are removed. Home is read non-recursively: variant homes are
-// discovered by name only, and their own bounded scans happen elsewhere.
-// Missing, non-directory or unreadable entries are skipped.
+// them, or HOME being a symlink while CODEX_HOME uses the resolved target)
+// are removed by physical identity. Home is read non-recursively: variant
+// homes are discovered by name only, and their own bounded scans happen
+// elsewhere. Missing, non-directory or unreadable entries are skipped.
 func codexRoots(home string) []string {
 	primary := filepath.Clean(codexRoot(home))
 	roots := []string{primary}
 	for _, root := range codexVariantRoots(home) {
-		if root != primary {
-			roots = append(roots, root)
+		if sameCodexRoot(primary, root) {
+			continue
 		}
+		roots = append(roots, root)
 	}
 	return roots
+}
+
+// sameCodexRoot reports whether two paths denote the same directory. The
+// clean string comparison handles identical spellings; when they differ the
+// paths are resolved through symlinks so a linked HOME and its physical
+// target compare equal. If either path cannot be resolved, the clean string
+// comparison result is kept, leaving missing or unreadable paths untouched.
+func sameCodexRoot(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	realA, realB := realDir(a), realDir(b)
+	if realA == "" || realB == "" {
+		return false
+	}
+	return realA == realB
 }
 
 // codexVariantRoots lists the sorted .codex-* directories under home, reusing
