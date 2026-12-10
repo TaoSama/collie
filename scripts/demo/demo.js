@@ -787,7 +787,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       main_pending_doc: { type: "boolean", title: "文档评论未读纳入主对话待回复", description: "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。", default: false, "x-collie-only": true } } } };
   const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", default_trigger: "/ai", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
-    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
+    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
       description: "在微信里和 Collie 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Collie，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
@@ -803,6 +803,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "sm_demo_fast", name: "轻量网关", protocol: "openai_chat", base_url: "https://api.example.invalid/v1", models: ["gpt-luna-mini", "gpt-fast-nano"], default_model: "gpt-luna-mini", has_api_key: true, updated_at: now - 3600e3 },
     { id: "sm_demo_alt", name: "备用推理网关", protocol: "anthropic_messages", base_url: "https://messages.example.invalid/v1", models: ["claude-haiku-fast"], default_model: "claude-haiku-fast", has_api_key: true, updated_at: now - 7200e3 },
   ];
+  const demoSmallModelDefaultMachine = () => {
+    for (const id of ["larkx", "lark-bot"]) {
+      const setting = extData.extensions.find((x) => x.manifest.id === id)?.setting;
+      if (setting?.enabled && setting.chosen) return setting.machine || "";
+    }
+    return "";
+  };
   const demoWatches = [
     {
       id: "w_demo_duty", kind: "rule", name: "值班告警与故障筛选", enabled: true, action: "semantic",
@@ -1477,7 +1484,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (smExt) smExt.status = { state: "ok", account: `${demoSmallModelProviders.length} 个提供方` };
         return json({ provider: prov, providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled });
       }
-      return json({ providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled });
+      return json({ providers: demoSmallModelProviders, ref_counts: demoWatchRefCounts(), enabled: !!smExt?.setting.enabled, machines: extData.machines, default_machine: demoSmallModelDefaultMachine() });
     }
     if ((m = p.match(/^\/api\/ext\/small-model\/providers\/([^/]+)\/delete$/)) && method === "POST") {
       const pid = decodeURIComponent(m[1]);

@@ -78,6 +78,7 @@ type SmallModelTestSpec struct {
 	Protocol   string  `json:"protocol,omitempty"`
 	BaseURL    string  `json:"base_url,omitempty"`
 	ProxyURL   *string `json:"proxy_url,omitempty"`
+	Machine    *string `json:"machine,omitempty"` // operation-level override; never stored on a provider
 	Model      string  `json:"model,omitempty"`
 	APIKey     string  `json:"api_key,omitempty"`
 }

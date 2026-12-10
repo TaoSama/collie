@@ -88,29 +88,34 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	s.smallModelRoutes(api)
 }
 
-func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
-	// What the 运行在 picker shows, as every computer picker does.
-	type machine struct {
-		ID     string   `json:"id"`
-		Name   string   `json:"name"`
-		OS     string   `json:"os,omitempty"`
-		Agents []string `json:"agents"`
-		Local  bool     `json:"local"`
-		Online bool     `json:"online"`
-	}
-	var ms []machine
+type extMachineView struct {
+	ID     string   `json:"id"`
+	Name   string   `json:"name"`
+	OS     string   `json:"os,omitempty"`
+	Agents []string `json:"agents"`
+	Local  bool     `json:"local"`
+	Online bool     `json:"online"`
+}
+
+// extMachineViews is the shared, non-sensitive shape for every computer picker.
+func (s *Server) extMachineViews() []extMachineView {
+	var out []extMachineView
 	for _, m := range s.herdr.Machines() {
 		id := m.ID
 		if m.Local {
 			id = ""
 		}
-		ms = append(ms, machine{ID: id, Name: m.Name, OS: m.OS, Agents: m.Agents, Local: m.Local, Online: m.Online || m.Local})
+		out = append(out, extMachineView{ID: id, Name: m.Name, OS: m.OS, Agents: m.Agents, Local: m.Local, Online: m.Online || m.Local})
 	}
+	return out
+}
+
+func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 	s.sup.mu.Lock()
 	set := s.sup.st.Settings
 	s.sup.mu.Unlock()
 	writeExtView(w, r, map[string]any{
-		"extensions": s.ext.views(), "machines": ms,
+		"extensions": s.ext.views(), "machines": s.extMachineViews(),
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
 		"trigger":         set.ExtTrigger, "footer": set.ExtFooter,
 		"other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger,
