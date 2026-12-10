@@ -67,6 +67,8 @@ function loadCore({ controller = null, timers = false, registration = undefined 
   const appended = [];
   const globalListeners = {};
   const swListeners = {};
+  const docListeners = {};
+  let documentHidden = false;
   let bar = null;
   let timerFn = null;
   let timerMs = 0;
@@ -81,7 +83,8 @@ function loadCore({ controller = null, timers = false, registration = undefined 
     console,
     addEventListener(type, fn) { globalListeners[type] = fn; },
     document: {
-      addEventListener() {},
+      addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+      get hidden() { return documentHidden; },
       getElementById: () => bar,
       createElement: () => {
         bar = { id: "", type: "", textContent: "", onclick: null };
@@ -104,6 +107,8 @@ function loadCore({ controller = null, timers = false, registration = undefined 
   return {
     api, reloads, appended, globalListeners, swListeners,
     fireControllerChange: () => (swListeners.controllerchange || []).forEach((fn) => fn()),
+    fireVisibility: () => (docListeners.visibilitychange || []).forEach((fn) => fn()),
+    setHidden: (hidden) => { documentHidden = hidden; },
     fireTimer: () => { timerFn?.(); },
     get timerMs() { return timerMs; },
     get timerPending() { return timerFn != null; },
@@ -292,4 +297,116 @@ test("a rejected update() clears the pending flag without surfacing an unhandled
   assert.equal(core.api.swUpdatePending, true);
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(core.api.swUpdatePending, false, "the flag clears on rejection too");
+});
+
+// Hidden installed-app windows must not reload on a release: several of them
+// reloading together is what floods the hub. The offer waits until the window
+// comes back to the front, and repeated offers while hidden collapse to one.
+test("a hidden window defers the automatic reload until it becomes visible again", () => {
+  const core = loadCore();
+  core.api.noteBuild("build-1");
+  core.setHidden(true);
+  core.api.noteBuild("build-2");
+  assert.deepEqual(core.reloads, [], "hidden windows never reload on noteBuild");
+  assert.equal(core.appended.length, 0, "and do not show the update bar either");
+
+  core.api.offerReload();
+  core.api.offerReload(); // repeated offers collapse to a single deferred one
+  assert.deepEqual(core.reloads, []);
+
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, ["reload"], "the deferred offer replays once on return");
+});
+
+test("a hidden controllerchange defers its reload and replays on visibility", () => {
+  const core = loadCore({ controller: {} });
+  core.setHidden(true);
+  core.api.offerReload(); // app.js's controllerchange handler calls offerReload
+  assert.deepEqual(core.reloads, []);
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, ["reload"]);
+});
+
+test("a visible window still reloads immediately after a build change", () => {
+  const core = loadCore();
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2");
+  assert.deepEqual(core.reloads, ["reload"]);
+});
+
+test("a reload already in flight is not deferred again while hidden", () => {
+  const core = loadCore();
+  core.api.reloadToLatest(); // no SW controller: reloads at once and takes the lock
+  assert.deepEqual(core.reloads, ["reload"]);
+  core.setHidden(true);
+  core.api.offerReload(); // the reloading lock returns before arming deferral
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, ["reload"], "no second reload after becoming visible");
+});
+
+test("a hidden touched window shows no bar and reloads once it returns to front", () => {
+  const core = loadCore();
+  core.globalListeners.pointerdown();
+  core.setHidden(true); // the page's own visibilitychange listener resets touched
+  core.fireVisibility();
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2");
+  assert.deepEqual(core.reloads, []);
+  assert.equal(core.appended.length, 0, "no update bar in a hidden window");
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, ["reload"]);
+});
+
+// A reload waiting for the SW takeover can still be overtaken by the window
+// going hidden. Neither completion channel may refresh a background window:
+// the in-flight lock is released and the same visibility replay reloads once.
+function waitingWorkerCore(timers = false) {
+  const core = loadCore({
+    controller: {}, timers,
+    registration: { active: {}, waiting: {}, update: async () => {} },
+  });
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2"); // visible: arms the controllerchange/timeout wait
+  assert.deepEqual(core.reloads, [], "the visible window waits for takeover");
+  return core;
+}
+
+test("a takeover landing while the window is hidden defers the reload until visible", () => {
+  const core = waitingWorkerCore();
+  core.setHidden(true);
+  core.fireVisibility();
+  // app.js marks the takeover before its controllerchange offerReload runs.
+  core.api.markSWControllerChange();
+  core.fireControllerChange(); // the takeover arrives in the background
+  assert.deepEqual(core.reloads, [], "hidden windows never reload on takeover");
+  assert.equal(core.api.reloading, false, "the in-flight lock is released for the replay");
+
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, ["reload"], "the deferred reload replays once on return");
+});
+
+test("the takeover timeout firing while hidden also defers the reload until visible", () => {
+  const core = waitingWorkerCore(true);
+  core.setHidden(true);
+  core.fireVisibility();
+  core.fireTimer(); // the 2.5s fallback fires in the background
+  assert.deepEqual(core.reloads, [], "hidden windows never reload on timeout either");
+  assert.equal(core.api.reloading, false);
+
+  core.setHidden(false);
+  core.fireVisibility();
+  assert.deepEqual(core.reloads, [], "the visible replay re-arms the wait rather than reloading in place");
+  core.fireTimer(); // the fresh wait now completes in the foreground
+  assert.deepEqual(core.reloads, ["reload"]);
+});
+
+test("a takeover completing while still visible reloads immediately as before", () => {
+  const core = waitingWorkerCore();
+  core.fireControllerChange();
+  assert.deepEqual(core.reloads, ["reload"]);
 });

@@ -220,16 +220,29 @@ func cwdOfContext(ctx context.Context, pids []int) map[int]string {
 	return m
 }
 
-// externalCache keeps discovery cheap when several viewers poll.
+// externalCache keeps discovery cheap when several viewers poll. A non-nil
+// ready channel marks a refresh in flight: concurrent callers wait for it
+// instead of each running their own process scan, so a burst of requests can
+// never pile up blocked discoveries. gen is the invalidation generation: a
+// refresh that lost a forgetExternal() while scanning must not publish its
+// stale snapshot over the invalidation.
 var externalCache struct {
 	sync.Mutex
-	at   time.Time
-	list []*External
+	at    time.Time
+	list  []*External
+	gen   uint64
+	ready chan struct{}
 }
+
+const externalCacheTTL = 4 * time.Second
+
+// listExternalProcs is the process-scan seam for externalSessions tests.
+var listExternalProcs = listProcs
 
 func forgetExternal() {
 	externalCache.Lock()
 	externalCache.at = time.Time{}
+	externalCache.gen++
 	externalCache.Unlock()
 }
 
@@ -246,15 +259,59 @@ func claudeProcessRegistrations(ps map[int]*proc, regs map[int]*claudeReg) map[i
 }
 
 // externalSessions finds interactive agents on this machine outside herdr.
+// Cache reads and the singleflight decision take the lock only briefly; the
+// process scan and all its I/O run in discoverExternalSessions without it.
 func (s *Server) externalSessions() []*External {
 	externalCache.Lock()
-	defer externalCache.Unlock()
-	if time.Since(externalCache.at) < 4*time.Second && externalCache.list != nil {
-		return externalCache.list
+	if time.Since(externalCache.at) < externalCacheTTL && externalCache.list != nil {
+		list := externalCache.list
+		externalCache.Unlock()
+		return list
 	}
-	ps, err := listProcs()
+	ready := externalCache.ready
+	if ready == nil {
+		ready = make(chan struct{})
+		externalCache.ready = ready
+		gen := externalCache.gen
+		externalCache.Unlock()
+
+		var list []*External
+		ok := false
+		// Publication and waiter release run in a defer so a panicking
+		// discovery still clears ready: a dead leader must not park every
+		// later caller on a channel that never closes.
+		defer func() {
+			externalCache.Lock()
+			if ok && externalCache.gen == gen {
+				externalCache.at = time.Now()
+				externalCache.list = list
+			}
+			if externalCache.ready == ready {
+				externalCache.ready = nil
+			}
+			close(ready)
+			externalCache.Unlock()
+		}()
+		list, ok = s.discoverExternalSessions()
+		if !ok {
+			return []*External{}
+		}
+		return list
+	}
+	externalCache.Unlock()
+	<-ready
+	// The leader may have failed, been fenced by an invalidation, or its
+	// snapshot may already have aged out; re-entering either takes the fresh
+	// snapshot or starts the next refresh.
+	return s.externalSessions()
+}
+
+// discoverExternalSessions scans the machine's processes and sessions. It does
+// no cache locking: callers coordinate through externalSessions.
+func (s *Server) discoverExternalSessions() ([]*External, bool) {
+	ps, err := listExternalProcs()
 	if err != nil {
-		return []*External{}
+		return nil, false
 	}
 	var cands []*proc
 	children := map[int][]int{}
@@ -402,8 +459,7 @@ func (s *Server) externalSessions() []*External {
 	}
 	list = kept
 	sortSessions(list)
-	externalCache.at, externalCache.list = now, list
-	return list
+	return list, true
 }
 
 // reachable works out whether a message can reach e where it runs.
