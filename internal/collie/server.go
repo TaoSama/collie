@@ -190,7 +190,6 @@ func (s *Server) NodeRoutes() http.Handler {
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return h })
 	mux.Handle("GET /api/file", compress(http.HandlerFunc(s.routeFile)))
 	mux.HandleFunc("POST /api/direct/token", s.mintDirect)
-	mux.HandleFunc("POST "+restrictedWorkerPath, s.nodeRestrictedWorkerDir)
 	mux.HandleFunc("POST "+workerDirPath, s.nodeEnsureWorkerDir)
 	mux.HandleFunc("POST "+nodeWorktreeCreatePath, s.nodeWorktreeCreate)
 	mux.HandleFunc("POST "+nodeWorktreeReclaimPath, s.nodeWorktreeReclaim)

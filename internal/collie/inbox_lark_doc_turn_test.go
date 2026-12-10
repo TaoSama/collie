@@ -57,7 +57,6 @@ func docTurnNode(t *testing.T, sp *Super, h *extHost) *fakeAliasNode {
 	node := &fakeAliasNode{panes: map[string]*fakeAliasPane{}, aliases: map[string]string{"fast": "codex"}}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/dirs", (&Server{home: h.home}).listDirs)
-	api.HandleFunc("POST "+restrictedWorkerPath, sp.s.nodeRestrictedWorkerDir)
 	api.HandleFunc("GET "+nodeSessionLivePath, (&Server{home: h.home}).nodeSessionLive)
 	api.HandleFunc("GET /api/panes/{id}/last", func(w http.ResponseWriter, r *http.Request) {
 		trigger := r.URL.Query().Get("trigger")
@@ -174,7 +173,7 @@ func TestLarkDocAIWorkerSerializesCommentTurns(t *testing.T) {
 	expectDocTurn(t, sent, followup, "答复 "+followup.ID)
 }
 
-func TestLarkDocAIWorkerIsolatesRestrictedTurns(t *testing.T) {
+func TestLarkDocAIWorkerReusesOrdinaryLaunch(t *testing.T) {
 	anyone := true
 	sp, h, c, sent := docTurnFixture(t, docAISettings{Anyone: &anyone})
 	node := docTurnNode(t, sp, h)
@@ -190,22 +189,42 @@ func TestLarkDocAIWorkerIsolatesRestrictedTurns(t *testing.T) {
 	sp.workerSettled(t.Context(), owner, false)
 	expectDocTurn(t, sent, first, "答复 "+first.ID)
 
-	second.Targets = []string{owner.Name} // a stale route must fail at the submission boundary too
-	if _, _, _, ok := sp.prepareDelivery(owner.Name, owner.PaneID, []*Trigger{second}); ok {
-		t.Fatal("public request entered the owner's worker")
+	// Non-owner document turn reuses the ordinary document worker (without
+	// consuming alias from message text or entering an ext-sandbox) while
+	// preserving prompt-level restricted mode.
+	if second.Alias != "" {
+		t.Fatalf("non-owner doc turn consumed alias: %q", second.Alias)
 	}
 	member := docTurnWorker(t, sp, h, node, c, second)
-	if member == owner || member.Session != "" || !member.hasRestrictedLaunch() || workerAlias(member) != "" || second.Alias != "" {
-		t.Fatalf("restricted turn reused an unsafe worker or alias: %+v", member)
+	if member != owner || member.Restricted || member.RestrictedLaunch || member.AskPermissions {
+		t.Fatalf("non-owner doc turn did not reuse ordinary worker: member=%+v owner=%+v", member, owner)
 	}
-	member.Session = "member-session"
-	deliverDocTurn(t, sp, member, second)
+	if strings.Contains(member.Cwd, "ext-sandbox") {
+		t.Fatalf("doc worker unexpectedly used ext-sandbox cwd: %q", member.Cwd)
+	}
+	d, _, _, ok := sp.prepareDelivery(member.Name, member.PaneID, []*Trigger{second})
+	if !ok || d.actor != larkMember || d.mode != larkRestricted {
+		t.Fatalf("non-owner doc prepareDelivery = %+v, %t", d, ok)
+	}
+	sp.mu.Lock()
+	sp.finishDeliveryLocked(member.Name, []*Trigger{second}, false, "")
+	sp.mu.Unlock()
 	sp.workerSettled(t.Context(), member, false)
 	expectDocTurn(t, sent, second, "答复 "+second.ID)
-	sp.finishBotAgentRetirements(t.Context(), map[string]bool{"fixture-node": true})
+
+	// A pre-upgrade legacy restricted worker must be rejected and replaced.
+	sp.mu.Lock()
+	member.Restricted = true
+	member.RestrictedLaunch = true
+	member.Session = "legacy-restricted-doc-session"
+	sp.mu.Unlock()
+	third.Targets = []string{member.Name}
+	if _, _, _, ok := sp.prepareDelivery(member.Name, member.PaneID, []*Trigger{third}); ok {
+		t.Fatal("legacy restricted doc worker was accepted by prepareDelivery")
+	}
 	again := docTurnWorker(t, sp, h, node, c, third)
-	if again.Restricted || again.Session != "owner-session" || again == member {
-		t.Fatalf("owner inherited restricted session: %+v", again)
+	if again == member || again.Restricted || again.Session != "" || !member.BotAgentRetiring {
+		t.Fatalf("legacy restricted doc worker was not replaced cleanly: again=%+v old=%+v", again, member)
 	}
 }
 
