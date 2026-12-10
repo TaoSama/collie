@@ -70,7 +70,7 @@
         <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
           <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
         </a>
-        <a class="icon-btn" href="https://github.com/TaoSama/duomu/releases" target="_blank" rel="noopener noreferrer" id="nav-changelog" data-i18n-title="side.changelog" data-i18n-aria="side.changelog" title="更新日志" aria-label="更新日志">
+        <a class="icon-btn" href="#/changelog" id="nav-changelog" data-i18n-title="side.changelog" data-i18n-aria="side.changelog" title="更新日志" aria-label="更新日志">
           <svg viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
         </a>
         <a class="icon-btn" href="#/devices/machines" id="nav-machines" data-i18n-title="dev.tabMachines" data-i18n-aria="dev.tabMachines" title="电脑" aria-label="电脑">
@@ -235,6 +235,15 @@
         <div class="d-title"><div class="d-name" data-i18n="prefs.title">偏好设置</div><div class="d-meta muted" data-i18n="prefs.subtitle">只影响这台设备上的这个浏览器</div></div>
       </header>
       <div class="auto-body" id="prefs-body"></div>
+    </section>
+
+    <!-- ── release history ── -->
+    <section class="view" id="v-changelog" hidden>
+      <header class="d-head">
+        <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="d-title"><div class="d-name" data-i18n="side.changelog">更新日志</div><div class="d-meta muted" id="changelog-version" hidden></div></div>
+      </header>
+      <div class="auto-body changelog-body" id="changelog-body"></div>
     </section>
 
     <!-- ── one agent terminal, wrapped ── -->

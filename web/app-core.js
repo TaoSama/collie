@@ -397,6 +397,7 @@ collieApp.register(function* (shared) {
     shared.renderTaskPanel?.();
     shared.renderHeaderStatus?.();
     if (shared.view === "prefs") shared.renderPrefs?.();
+    else if (shared.view === "changelog") shared.renderChangelog?.();
     else if (shared.view === "devices") shared.openDevices?.();
     else if (shared.view === "auto") (shared.refreshAutoForLang || shared.openAuto)?.(null, true);
     else if (shared.view === "collie") {

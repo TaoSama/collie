@@ -24,9 +24,9 @@ test("footer keeps the four approved shortcuts followed by More", () => {
   const positions = ids.map((id) => footer.indexOf(`id="${id}"`));
   assert.ok(positions.every((pos) => pos >= 0), `missing footer action in ${ids.filter((_, i) => positions[i] < 0).join(", ")}`);
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
-  assert.equal(attr(footer, "nav-changelog", "href"), "https://github.com/TaoSama/duomu/releases");
-  assert.equal(attr(footer, "nav-changelog", "target"), "_blank");
-  assert.equal(attr(footer, "nav-changelog", "rel"), "noopener noreferrer");
+  assert.equal(attr(footer, "nav-changelog", "href"), "#/changelog");
+  assert.equal(attr(footer, "nav-changelog", "target"), "");
+  assert.equal(attr(footer, "nav-changelog", "rel"), "");
   assert.equal(attr(footer, "nav-machines", "href"), "#/devices/machines");
   assert.equal(attr(footer, "nav-prefs", "href"), "#/prefs");
   assert.equal(attr(footer, "foot-more", "aria-haspopup"), "menu");
@@ -68,6 +68,10 @@ test("footer layout stays compact on desktop, shortens status in a narrow contai
 test("computer highlight follows both route changes and in-page tab clicks", () => {
   assert.match(sidebar, /#nav-machines"\)\.classList\.toggle\("on", shared\.view === "devices" && shared\.devTab === "machines"\)/);
   assert.match(workbench, /devTab = t;[\s\S]*?#nav-machines"\)\.classList\.toggle\("on", t === "machines"\)/);
+});
+
+test("changelog entry highlights its internal route", () => {
+  assert.match(sidebar, /#nav-changelog"\)\.classList\.toggle\("on", shared\.view === "changelog"\)/);
 });
 
 test("More uses the shared overlay lifecycle and exposes its expanded state", () => {

@@ -115,6 +115,27 @@
     "side.expandSub": ["展开子会话", "Expand child sessions"],
     "side.collapseSub": ["收起子会话", "Collapse child sessions"],
 
+    // Changelog
+    "changelog.current": ["当前版本 {version}", "Current version {version}"],
+    "changelog.recent": ["最近发布", "Latest release day"],
+    "changelog.unknownDate": ["日期未知", "Unknown date"],
+    "changelog.versionCount": ["{count} 个版本", "{count} releases"],
+    "changelog.loadedCount": ["{count} 个已加载", "{count} loaded"],
+    "changelog.expandDay": ["展开查看这一天的发布记录", "Expand to read this day's releases"],
+    "changelog.moreTopics": ["等", "and more"],
+    "changelog.end": ["已加载全部发布记录", "All releases loaded"],
+    "changelog.dateAdded": ["{date} 新增 {count} 个", "{count} added to {date}"],
+    "changelog.dateGroup": ["新增 {date} 分组", "Added the {date} group"],
+    "changelog.listLabel": ["发布记录", "Release history"],
+    "changelog.loading": ["正在读取发布记录…", "Loading releases…"],
+    "changelog.loadMore": ["加载更早版本", "Load older releases"],
+    "changelog.errorTitle": ["暂时无法读取发布记录", "Couldn't load releases"],
+    "changelog.errorBody": ["请检查网络后重试。", "Check your connection and try again."],
+    "changelog.emptyTitle": ["还没有发布记录", "No releases yet"],
+    "changelog.emptyBody": ["发布第一个版本后，这里会显示更新说明。", "Release notes will appear here after the first release."],
+    "changelog.noNotes": ["这个版本没有补充说明。", "No notes were provided for this release."],
+    "changelog.open": ["在 GitHub 查看 {version}", "View {version} on GitHub"],
+
     // Status labels & buckets
     "status.idle": ["空闲", "Idle"],
     "status.working": ["工作中", "Working"],

@@ -35,7 +35,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     if (!els.has(sel)) els.set(sel, makeEl());
     return els.get(sel);
   };
-  const calls = { openAuto: [], openDevices: [] };
+  const calls = { openAuto: [], openDevices: [], changelog: [], closeChangelog: 0 };
   const shared = {
     $,
     store: {
@@ -74,6 +74,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     closeRun() {},
     hooksSub: () => (shared.current && shared.current.startsWith("hooks/") ? shared.current.slice(6) : ""),
     renderSide() {},
+    renderPrefs() {},
     syncFile() {},
     syncRun() {},
     skipClosedPane: () => false,
@@ -85,6 +86,8 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     maybeRefreshHeaderStatus() {},
     openAuto() { calls.openAuto.push(shared.autoTab); },
     openDevices() { calls.openDevices.push(shared.devTab); },
+    renderChangelog(restore) { calls.changelog.push(restore || null); },
+    closeChangelog() { calls.closeChangelog++; },
     activityLogsParseRoute: () => null,
     activityLogsApplyRoute: () => false,
     activityLogsOpen() {},
@@ -319,4 +322,23 @@ test("sidebar footer devices icon button always targets #/devices/machines and f
   assert.equal(shared.statsFromDrawer, false);
   assert.equal(storeData.get("devTab"), "machines");
   assert.deepEqual(calls.openDevices, ["connect", "machines", "stats", "machines"]);
+});
+
+test("changelog deep link renders on desktop and mobile, restores on desktop, and closes cleanly", () => {
+  for (const narrow of [false, true]) {
+    const { shared, calls, storeData, navigate } = navigationFixture({ narrow });
+    navigate(narrow ? "#/" : "#/collie");
+    navigate("#/changelog");
+    assert.equal(shared.view, "changelog");
+    assert.equal(storeData.get("last"), "#/changelog");
+    assert.deepEqual(calls.changelog, [null]);
+    navigate("#/prefs");
+    assert.equal(shared.view, "prefs");
+    assert.equal(calls.closeChangelog, 1);
+  }
+
+  const { shared, storeData, navigate } = navigationFixture({ narrow: false, hash: "" });
+  storeData.set("last", "#/changelog");
+  navigate("");
+  assert.equal(shared.view, "changelog");
 });

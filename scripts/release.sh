@@ -470,9 +470,28 @@ if [ "$mode" != publish ]; then
 fi
 [ "$mode" = dry ] && exit 0
 
+# Resolve the previous date tag BEFORE creating $version: a re-run must not pick
+# the current tag and empty previous..HEAD. The bilingual, user-facing copy is
+# generated from that range and placed before the install notes; its duomu-release
+# marker block is the only structured Release data source for the changelog page.
+install_notes='安装：`curl -fsSL https://collie.taoai.site/install.sh | sh`（做 hub 加 `-s -- hub`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。'
+release_notes=$install_notes
+notes_dir=$(dirname -- "$0")
+notes_generator=$notes_dir/release-notes.mjs
+copy_generator=$notes_dir/release-copy.mjs
+[ -f "$notes_generator" ] || fail "release notes generator is missing: $notes_generator"
+[ -f "$copy_generator" ] || fail "release copy generator is missing: $copy_generator"
+git fetch origin --tags --quiet || fail 'failed to synchronize release tags from origin'
+previous_tag=$(node "$notes_generator" --resolve-previous --current "$version") || fail "failed to resolve the previous date release tag before tagging $version"
+summary=$(node "$copy_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate bilingual release copy for $previous_tag..$revision"
+if [ -n "$summary" ]; then release_notes=$(printf '%s\n\n%s' "$summary" "$install_notes"); fi
+
+# Copy generation can take minutes. Recheck the source and the exact upload set
+# after it so a concurrent build cannot replace verified assets before tagging.
 require_clean_tree
 [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
 verify_assets "$@"
+
 if git show-ref --verify --quiet "$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || fail "tag $version points to a different commit"
 else
@@ -482,4 +501,4 @@ git push origin "$tag"
 release_repo=${COLLIE_RELEASE_REPO:-TaoSama/duomu}
 (cd dist && gh release create "$version" "$@" LICENSE checksums.txt --repo "$release_repo" \
   --title "Duomu $version" \
-  --notes "安装：\`curl -fsSL https://collie.taoai.site/install.sh | sh\`（做 hub 加 \`-s -- hub\`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。")
+  --notes "$release_notes")
