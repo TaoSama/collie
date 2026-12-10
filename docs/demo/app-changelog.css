@@ -1,19 +1,35 @@
-/* Release history: a quiet reading column, not a grid of cards. */
+/* Release history: one quiet reading column grouped by local publication day. */
 #v-changelog .changelog-body { padding-top: 8px; }
 #v-changelog .changelog-list { max-width: 680px; margin: 0 auto; }
-#v-changelog .changelog-release { padding: 22px 0 24px; border-bottom: var(--bw) solid var(--line); }
-#v-changelog .changelog-release:first-child { padding-top: 14px; }
-#v-changelog .changelog-release > header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
-#v-changelog .changelog-release > header h2 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-page); line-height: var(--lh-ui); }
-#v-changelog .changelog-release > header a { color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
-#v-changelog .changelog-release > header a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-#v-changelog .changelog-release time { flex: none; color: var(--t-meta); font-size: var(--fs-meta); }
-#v-changelog .changelog-notes { margin-top: 10px; color: var(--fg); font-size: var(--fs-msg); line-height: var(--lh-msg); overflow-wrap: anywhere; }
+#v-changelog .changelog-day { border-bottom: var(--bw) solid var(--line); }
+#v-changelog .day-heading, #v-changelog .day-summary { min-height: 38px; align-items: center; gap: 12px; }
+#v-changelog .day-heading { display: flex; padding: 12px 0 10px; }
+#v-changelog .day-heading h2 { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-strong); }
+#v-changelog .day-heading .day-count { margin-left: auto; }
+#v-changelog .day-summary { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; padding: 10px 0; cursor: pointer; color: var(--fg); list-style: none; }
+#v-changelog .day-summary::-webkit-details-marker { display: none; }
+#v-changelog .day-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: calc(4px * var(--round)); }
+#v-changelog .day-chevron { display: flex; color: var(--t-icon); }
+#v-changelog .day-chevron svg { width: 16px; height: 16px; transition: transform 160ms ease; }
+#v-changelog details[open] > .day-summary .day-chevron svg { transform: rotate(90deg); }
+#v-changelog .day-title { font-size: var(--fs-body); font-weight: var(--fw-strong); }
+#v-changelog .day-count { color: var(--t-meta); font-size: var(--fs-meta); white-space: nowrap; }
+#v-changelog .day-preview { grid-column: 2 / 4; color: var(--t-meta); font-size: var(--fs-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-bottom: 2px; }
+#v-changelog .day-releases { padding-bottom: 4px; }
+#v-changelog .changelog-release { padding: 17px 0 19px; border-top: var(--bw) solid var(--line); }
+#v-changelog .day-heading + .day-releases .changelog-release:first-child { border-top: 0; }
+#v-changelog .release-header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+#v-changelog .release-header h3 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-page); line-height: var(--lh-ui); }
+#v-changelog .release-link { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
+#v-changelog .release-link:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+#v-changelog .release-link svg { width: 13px; height: 13px; flex: none; color: var(--t-icon); }
+#v-changelog .release-time { flex: none; color: var(--t-meta); font-size: var(--fs-meta); white-space: nowrap; }
+#v-changelog .changelog-notes { margin-top: 9px; color: var(--fg); font-size: var(--fs-msg); line-height: var(--lh-msg); overflow-wrap: anywhere; }
 #v-changelog .changelog-notes p { margin: 8px 0 0; }
-#v-changelog .changelog-notes h2, #v-changelog .changelog-notes h3 { margin: 16px 0 8px; font-size: var(--fs-body); font-weight: var(--fw-strong); line-height: var(--lh-ui); }
+#v-changelog .changelog-notes h2, #v-changelog .changelog-notes h3, #v-changelog .changelog-notes h4 { margin: 14px 0 6px; font-size: var(--fs-body); font-weight: var(--fw-strong); line-height: var(--lh-ui); }
 #v-changelog .changelog-notes > :first-child { margin-top: 0; }
 #v-changelog .changelog-notes ul, #v-changelog .changelog-notes ol { margin: 8px 0 0; padding-inline-start: 1.5em; }
-#v-changelog .changelog-notes li + li { margin-top: 5px; }
+#v-changelog .changelog-notes li + li { margin-top: 4px; }
 #v-changelog .changelog-notes code { font: var(--fs-small) var(--mono); background: var(--bg-2); border: var(--bw) solid var(--line); border-radius: calc(4px * var(--round)); padding: 1px 4px; overflow-wrap: anywhere; }
 #v-changelog .changelog-notes pre { overflow: auto; }
 #v-changelog .changelog-notes pre code { padding: 0; border: 0; background: transparent; }
@@ -22,13 +38,18 @@
 #v-changelog .changelog-state h2 { margin: 0 0 8px; color: var(--fg); font-size: var(--fs-title); }
 #v-changelog .changelog-state p { margin: 0 0 16px; font-size: var(--fs-meta); }
 #v-changelog .changelog-state p:empty { display: none; }
+#v-changelog .changelog-end { padding: 24px 0; margin: 0; color: var(--t-empty); text-align: center; font-size: var(--fs-meta); }
 #v-changelog .changelog-inline-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; color: var(--attn); font-size: var(--fs-meta); }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   #v-changelog .changelog-body { padding-top: 4px; }
-  #v-changelog .changelog-release { padding: 18px 0 20px; }
-  #v-changelog .changelog-release > header { align-items: flex-start; flex-direction: column; gap: 5px; }
-  #v-changelog .changelog-release > header h2 { font-size: var(--fs-body); }
+  #v-changelog .day-summary { min-height: 44px; }
+  #v-changelog .release-header { align-items: flex-start; flex-direction: column; gap: 4px; }
+  #v-changelog .release-header h3 { font-size: var(--fs-body); }
   #v-changelog .changelog-notes { font-size: var(--fs-msg-m); }
   #v-changelog .changelog-more, #v-changelog .changelog-state .btn, #v-changelog .changelog-inline-error .btn { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #v-changelog .day-chevron svg { transition: none; }
 }

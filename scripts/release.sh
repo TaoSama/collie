@@ -474,14 +474,19 @@ require_clean_tree
 [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
 verify_assets "$@"
 # Resolve the previous date tag BEFORE creating $version: a re-run must not pick
-# the current tag and empty previous..HEAD. Summary is placed before install notes.
+# the current tag and empty previous..HEAD. The bilingual, user-facing copy is
+# generated from that range and placed before the install notes; its duomu-release
+# marker block is the only structured Release data source for the changelog page.
 install_notes='安装：`curl -fsSL https://collie.taoai.site/install.sh | sh`（做 hub 加 `-s -- hub`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。'
 release_notes=$install_notes
-notes_generator=$(dirname -- "$0")/release-notes.mjs
+notes_dir=$(dirname -- "$0")
+notes_generator=$notes_dir/release-notes.mjs
+copy_generator=$notes_dir/release-copy.mjs
 [ -f "$notes_generator" ] || fail "release notes generator is missing: $notes_generator"
+[ -f "$copy_generator" ] || fail "release copy generator is missing: $copy_generator"
 git fetch origin --tags --quiet || fail 'failed to synchronize release tags from origin'
 previous_tag=$(node "$notes_generator" --resolve-previous --current "$version") || fail "failed to resolve the previous date release tag before tagging $version"
-summary=$(node "$notes_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate release notes for $previous_tag..$revision"
+summary=$(node "$copy_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate bilingual release copy for $previous_tag..$revision"
 if [ -n "$summary" ]; then release_notes=$(printf '%s\n\n%s' "$summary" "$install_notes"); fi
 
 if git show-ref --verify --quiet "$tag"; then

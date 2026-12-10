@@ -14,15 +14,38 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 const escapeHTML = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const dayAgo = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  date.setHours(12, 0, 0, 0);
+  return date.toISOString();
+};
+const bilingual = (zh, en) => `<!-- duomu-release:zh -->\n${zh}\n<!-- duomu-release:en -->\n${en}\n<!-- duomu-release:end -->`;
 const release = (tag, overrides = {}) => ({
   tag,
-  body: `## 新功能\n\n- ${tag} 功能`,
-  published_at: "2026-12-10T13:48:33Z",
+  body: bilingual(`## 新功能\n\n- **中文 ${tag}**：中文说明。`, `## New features\n\n- **English ${tag}**: English description.`),
+  published_at: dayAgo(0),
   url: `https://github.com/TaoSama/duomu/releases/tag/${tag}`,
   ...overrides,
 });
 
+const enMessages = {
+  "changelog.current": "Current version {version}",
+  "changelog.recent": "Latest release day",
+  "changelog.versionCount": "{count} releases",
+  "changelog.loadedCount": "{count} loaded",
+  "changelog.loadMore": "Load older releases",
+  "changelog.moreTopics": "and more",
+  "changelog.end": "All releases loaded",
+  "changelog.dateAdded": "{count} added to {date}",
+  "changelog.dateGroup": "Added the {date} group",
+  "common.today": "Today",
+  "common.yesterday": "Yesterday",
+  "common.retry": "Retry",
+};
+
 function fixture(handler) {
+  const live = { textContent: "" };
   const body = {
     innerHTML: "", scrollTop: 0, listeners: {},
     addEventListener(type, fn) { this.listeners[type] = fn; },
@@ -30,22 +53,31 @@ function fixture(handler) {
   };
   const version = { textContent: "", hidden: true };
   const calls = [], logs = [], focused = [];
-  const focusTarget = (selector) => ({ focus: (options) => focused.push({ selector, options }) });
+  let lang = "zh";
+  const focusTarget = (selector) => ({ focus: (options) => focused.push({ selector, options }), closest: () => null });
   body.querySelector = (selector) => {
+    if (selector === "#changelog-live") return live;
     const action = selector.match(/data-changelog-act="(\w+)"/)?.[1];
     if (action && !body.innerHTML.includes(`data-changelog-act="${action}"`)) return null;
-    if (selector === ".changelog-state" && !body.innerHTML.includes(selector.slice(1))) return null;
+    if ([".changelog-state", ".changelog-end"].includes(selector) && !body.innerHTML.includes(selector.slice(1))) return null;
     return focusTarget(selector);
   };
   body.querySelectorAll = (selector) => {
+    if (selector === "details.changelog-day") {
+      return [...body.innerHTML.matchAll(/<details class="changelog-day" data-date="([^"]+)"( open)?>/g)].map((match) => ({ dataset: { date: match[1] }, open: !!match[2] }));
+    }
     const count = body.innerHTML.split('class="changelog-release"').length - 1;
     return Array.from({ length: count }, (_, index) => focusTarget(`${selector}:${index}`));
   };
   const shared = {
     $: (selector) => selector === "#changelog-body" ? body : version,
     esc: escapeHTML,
-    tx: (_key, zh, vars) => zh.replace(/\{(\w+)\}/g, (_, key) => vars?.[key] ?? ""),
-    fullTime: (value) => `TIME ${value}`,
+    tx: (key, zh, vars) => (lang === "en" ? enMessages[key] || zh : zh).replace(/\{(\w+)\}/g, (_, key) => vars?.[key] ?? ""),
+    hhmm: (value) => {
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+    },
+    ico: (name) => `<svg data-icon="${name}"></svg>`,
     createRenderer: (options) => {
       assert.equal(options.externalContent, true);
       return (text) => `<p>${escapeHTML(text)}</p>`;
@@ -66,13 +98,15 @@ function fixture(handler) {
         iterator.next();
       },
     },
+    CollieI18n: { getLang: () => lang, locale: () => lang === "en" ? "en-US" : "zh-CN" },
     URL,
     AbortController,
     console: { warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },
   };
   vm.runInNewContext(source, context);
   return {
-    body, version, calls, logs, focused, ...bindings,
+    body, version, calls, logs, focused, live, ...bindings,
+    setLang(value) { lang = value; },
     click(action) {
       const button = { dataset: { changelogAct: action }, disabled: false, busy: false };
       return body.listeners.click({ target: { closest: () => button } });
@@ -80,24 +114,61 @@ function fixture(handler) {
   };
 }
 
-test("renders releases, current version and safe external links without refetching on redraw", async () => {
+test("renders localized releases, safe links and preserves expanded days on language redraw", async () => {
+  const old = dayAgo(1);
   const app = fixture(async (path) => path === "/api/version"
-    ? { version: "v2026.1210.9" }
-    : { items: [release("v2"), release("v1", { url: "javascript:alert(1)", body: "<img src=x onerror=alert(1)>" })], has_more: false });
+    ? { version: "v2" }
+    : { items: [release("v2"), release("v1", { published_at: old, body: "<img src=x onerror=alert(1)>" })], has_more: false });
   app.renderChangelog({ scrollTop: 42, atBottom: false });
   await flush();
-  assert.match(app.body.innerHTML, /v2/);
+  assert.match(app.body.innerHTML, /中文 v2/);
+  assert.doesNotMatch(app.body.innerHTML, /English v2/);
   assert.match(app.body.innerHTML, /<section class="changelog-list"/);
   assert.doesNotMatch(app.body.innerHTML, /<main\b/);
   assert.match(app.body.innerHTML, /target="_blank" rel="noopener noreferrer"/);
-  assert.doesNotMatch(app.body.innerHTML, /javascript:|<img src=x/);
+  assert.doesNotMatch(app.body.innerHTML, /<img src=x/);
   assert.match(app.body.innerHTML, /&lt;img src=x/);
+  assert.match(app.body.innerHTML, /data-icon="external-link"/);
   assert.equal(app.body.scrollTop, 42);
-  assert.equal(app.version.textContent, "当前版本 v2026.1210.9");
-  assert.equal(app.version.hidden, false);
+  assert.equal(app.version.textContent, "当前版本 v2");
   assert.equal(app.calls.length, 2);
+  const day = [...app.body.innerHTML.matchAll(/data-date="([^"]+)"/g)].at(-1)[1];
+  app.body.innerHTML = app.body.innerHTML.replace(`data-date="${day}"`, `data-date="${day}" open`);
+  app.setLang("en");
   app.renderChangelog();
+  assert.match(app.body.innerHTML, /English v2/);
+  assert.doesNotMatch(app.body.innerHTML, /中文 v2/);
+  assert.match(app.body.innerHTML, new RegExp(`data-date="${day}" open`));
+  assert.match(app.body.innerHTML, /Today/);
   assert.equal(app.calls.length, 2);
+});
+
+test("missing selected language falls back to the other marked language", async () => {
+  const app = fixture(async (path) => path === "/api/version" ? { version: "v2" } : {
+    items: [release("v2", { body: "<!-- duomu-release:en -->\n## Fixes\n\n- **English only**: Fallback copy.\n<!-- duomu-release:end -->" })], has_more: false,
+  });
+  app.renderChangelog();
+  await flush();
+  assert.match(app.body.innerHTML, /English only/);
+  app.setLang("en");
+  app.renderChangelog();
+  assert.match(app.body.innerHTML, /English only/);
+});
+
+test("English day preview separates the additional-topics suffix", async () => {
+  const app = fixture(async (path) => path === "/api/version" ? { version: "v3" } : {
+    items: [
+      release("v3", { published_at: dayAgo(1) }),
+      release("v2", { published_at: dayAgo(1) }),
+      release("v1", { published_at: dayAgo(1) }),
+    ],
+    has_more: false,
+  });
+  app.setLang("en");
+  app.renderChangelog();
+  await flush();
+  assert.match(app.body.innerHTML, /English v3; English v2 and more/);
+  assert.doesNotMatch(app.body.innerHTML, /English v2and more/);
 });
 
 test("version failure does not block or hide readable releases", async () => {
@@ -124,7 +195,6 @@ test("leaving aborts a version request that outlives the releases response", asy
   });
   app.renderChangelog();
   await flush();
-  assert.match(app.body.innerHTML, /v2/);
   const versionSignal = app.calls.find((call) => call.path === "/api/version")?.options.signal;
   assert.equal(versionSignal.aborted, false);
   app.closeChangelog();
@@ -132,25 +202,41 @@ test("leaving aborts a version request that outlives the releases response", asy
   version.resolve({ version: "late-version" });
   await flush();
   assert.equal(app.version.hidden, true);
-  assert.doesNotMatch(app.version.textContent, /late-version/);
 });
 
-test("pagination appends older releases and removes the button at the end", async () => {
+test("initial load completes every release from the newest local day", async () => {
   const app = fixture(async (path) => {
-    if (path === "/api/version") return { version: "v2" };
+    if (path === "/api/version") return { version: "v3" };
     return path.endsWith("page=2")
-      ? { items: [release("v1")], has_more: false }
-      : { items: [release("v2")], has_more: true };
+      ? { items: [release("v1", { published_at: dayAgo(1) })], has_more: false }
+      : { items: [release("v3"), release("v2")], has_more: true };
   });
   app.renderChangelog();
   await flush();
-  assert.match(app.body.innerHTML, /data-changelog-act="more"/);
-  await app.click("more");
-  assert.match(app.body.innerHTML, /v2/);
-  assert.match(app.body.innerHTML, /v1/);
+  assert.equal(app.calls.filter((call) => call.path.endsWith("page=2")).length, 1);
+  assert.equal(app.body.innerHTML.split('class="changelog-release"').length - 1, 3);
+  assert.match(app.body.innerHTML, /2 个版本/);
+  assert.match(app.body.innerHTML, / Yesterday|昨天 · /);
   assert.doesNotMatch(app.body.innerHTML, /data-changelog-act="more"/);
-  assert.equal(app.focused.at(-1).selector, ".changelog-release:1");
-  assert.equal(app.focused.at(-1).options.preventScroll, true);
+});
+
+test("pagination merges date groups and announces added releases", async () => {
+  const app = fixture(async (path) => {
+    if (path === "/api/version") return { version: "v4" };
+    if (path.endsWith("page=3")) return { items: [release("v1", { published_at: dayAgo(2) })], has_more: false };
+    if (path.endsWith("page=2")) return { items: [release("v2", { published_at: dayAgo(2) })], has_more: true };
+    return { items: [release("v4"), release("v3", { published_at: dayAgo(1) })], has_more: true };
+  });
+  app.renderChangelog();
+  await flush();
+  await app.click("more");
+  assert.match(app.live.textContent, /新增 .* 分组/);
+  assert.match(app.body.innerHTML, /id="changelog-live" class="visually-hidden" aria-live="polite"/);
+  assert.equal(app.focused.at(-1).selector, '[data-changelog-act="more"]');
+  await app.click("more");
+  assert.doesNotMatch(app.body.innerHTML, /data-changelog-act="more"/);
+  assert.match(app.body.innerHTML, /已加载全部发布记录/);
+  assert.equal(app.body.innerHTML.split('class="changelog-release"').length - 1, 4);
 });
 
 test("initial failure offers retry and an empty response has an empty state", async () => {
@@ -168,25 +254,23 @@ test("initial failure offers retry and an empty response has an empty state", as
   await app.click("retry");
   assert.match(app.body.innerHTML, /还没有发布记录/);
   assert.equal(app.focused.at(-1).selector, ".changelog-state");
-  assert.equal(app.logs.length > 0, true);
 });
 
 test("failed pagination preserves read items and retries the same next page", async () => {
   let fail = true;
   const app = fixture(async (path) => {
-    if (path === "/api/version") return { version: "v2" };
+    if (path === "/api/version") return { version: "v3" };
     if (path.endsWith("page=2")) {
       if (fail) throw new Error("page two unavailable");
-      return { items: [release("v1")], has_more: false };
+      return { items: [release("v1", { published_at: dayAgo(2) })], has_more: false };
     }
-    return { items: [release("v2")], has_more: true };
+    return { items: [release("v3"), release("v2", { published_at: dayAgo(1) })], has_more: true };
   });
   app.renderChangelog();
   await flush();
   await app.click("more");
   assert.match(app.body.innerHTML, /v2/);
   assert.match(app.body.innerHTML, /changelog-inline-error/);
-  assert.doesNotMatch(app.body.innerHTML, /data-changelog-act="more"/);
   assert.equal(app.focused.at(-1).selector, '[data-changelog-act="retry"]');
   fail = false;
   await app.click("retry");

@@ -1121,18 +1121,53 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }), { headers: { "Content-Type": "application/x-ndjson" } });
   }
 
+  const demoDay = (daysAgo, hour, minute) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() - daysAgo);
+    date.setHours(hour, minute, 0, 0);
+    return date.toISOString();
+  };
+  const bilingualRelease = (zh, en) => `<!-- duomu-release:zh -->\n${zh}\n<!-- duomu-release:en -->\n${en}\n<!-- duomu-release:end -->`;
   const demoReleases = [
-    ["v0.2.41", 12, "## 新功能\n\n- 新增站内更新日志页，可直接阅读各版本说明\n- 侧边栏底栏集中常用操作\n\n## 修复\n\n- 修复手机端返回和滚动位置恢复"],
-    ["v0.2.40", 96, "## 新功能\n\n- 支持在收件箱直接发送预填草稿\n\n## 修复\n\n- 修复扩展会话的重复状态提醒"],
-    ["v0.2.39", 260, "## 修复\n\n- 修复长代码块在窄屏下撑出视口的问题"],
-    ["v0.2.38", 620, ""],
-    ["v0.2.37", 1440, "## 新功能\n\n- 工作台支持保存模块快照"],
-    ["v0.2.36", 2880, ""],
-  ].map(([tag, minutes, summary]) => ({
+    ["v0.2.49", demoDay(0, 1, 20), bilingualRelease(
+      "## 新功能\n\n- **对话里提到文件和会话**：输入 @ 就能插入文件或会话，不用再手动粘贴路径。\n- **按日期阅读更新**：今天的更新直接展开，往日内容按天收起。\n\n## 修复\n\n- **侧栏状态更准确**：切换页面后，当前入口和未读标记会保持同步。",
+      "## New features\n\n- **Mention files and sessions in chat**: Type @ to insert a file or conversation without pasting paths by hand.\n- **Read updates by day**: Today's changes are expanded, while earlier days stay collapsed.\n\n## Fixes\n\n- **More accurate sidebar status**: The current destination and unread markers stay in sync as you navigate.",
+    )],
+    ["v0.2.48", demoDay(0, 1, 5), bilingualRelease(
+      "本次只重新打包了相同内容，没有额外功能变化。",
+      "This release repackages the same content without additional changes.",
+    )],
+    ["v0.2.47", demoDay(1, 23, 30), bilingualRelease(
+      "## 新功能\n\n- **预填内容直接发送**：从分享链接打开的对话会自动带入内容，检查后即可发送。",
+      "## New features\n\n- **Send prefilled messages directly**: Shared links open a conversation with the content ready for your review.",
+    )],
+    ["v0.2.46", demoDay(1, 22, 10), bilingualRelease(
+      "## 修复\n\n- **减少重复提醒**：同一条需要你处理的消息不再反复出现。",
+      "## Fixes\n\n- **Fewer duplicate reminders**: The same request for your attention no longer appears repeatedly.",
+    )],
+    ["v0.2.45", demoDay(1, 18, 40), "<!-- duomu-release:en -->\n## Fixes\n\n- **Long code blocks stay inside the screen**: Narrow screens now wrap long content without horizontal scrolling.\n<!-- duomu-release:end -->"],
+    ["v0.2.44", demoDay(1, 16, 20), "本次仅包含安装包更新，没有单独的功能说明。"],
+    ["v0.2.43", demoDay(2, 23, 10), bilingualRelease(
+      "## 新功能\n\n- **图表和代码单独导出图片**：点内容块右上角的出图按钮，即可生成清晰图片。",
+      "## New features\n\n- **Export charts and code as images**: Use the image action on a content block to create a crisp picture.",
+    )],
+    ["v0.2.42", demoDay(2, 20, 0), bilingualRelease(
+      "## 修复\n\n- **手机返回后保留阅读位置**：回到更新日志时，会继续停留在刚才的位置。",
+      "## Fixes\n\n- **Keep your place on mobile**: Returning to the release notes restores your previous reading position.",
+    )],
+    ["v0.2.41", demoDay(2, 18, 0), bilingualRelease(
+      "## 新功能\n\n- **工作台保存每日快照**：开启保存后，可回看模块前一天的内容。",
+      "## New features\n\n- **Daily workbench snapshots**: Save a module's content each day for later review.",
+    )],
+    ["v0.2.40", demoDay(2, 10, 0), bilingualRelease(
+      "## 修复\n\n- **图片导出更完整**：修复宽表格边缘被裁掉的问题。",
+      "## Fixes\n\n- **More complete image exports**: Wide tables no longer lose content at the edges.",
+    )],
+  ].map(([tag, published_at, body]) => ({
     tag,
     name: `Duomu ${tag}`,
-    body: `${summary ? summary + "\n\n" : ""}安装：\`curl -fsSL https://collie.taoai.site/install.sh | sh\`（做 hub 加 \`-s -- hub\`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。`,
-    published_at: ago(minutes),
+    body,
+    published_at,
     url: `https://github.com/TaoSama/duomu/releases/tag/${tag}`,
   }));
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });

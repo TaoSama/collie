@@ -1,9 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -16,40 +15,18 @@ import {
   renderReleaseNotes,
   resolvePreviousTag,
 } from "../release-notes.mjs";
+import {
+  git,
+  initRepo,
+  makeCommit,
+  makeTempRoot,
+  setupReleasePublish,
+  tag,
+} from "./release-publish-harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const notesCli = path.join(repoRoot, "scripts/release-notes.mjs");
 const releaseSh = path.join(repoRoot, "scripts/release.sh");
-
-function makeTempRoot(t, prefix = "collie-release-notes-") {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return root;
-}
-
-function git(args, cwd) {
-  return execFileSync("git", args, { cwd, encoding: "utf8" });
-}
-
-function initRepo(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  git(["init", "-q"], dir);
-  git(["config", "user.email", "test@example.com"], dir);
-  git(["config", "user.name", "Test"], dir);
-  return git(["symbolic-ref", "--short", "HEAD"], dir).trim();
-}
-
-function makeCommit(repo, message, nextSeq) {
-  const seq = nextSeq();
-  // A distinct file per commit keeps branch merges conflict-free.
-  fs.writeFileSync(path.join(repo, `change-${seq}.txt`), `change ${seq}\n`);
-  git(["add", "."], repo);
-  git(["commit", "-q", "-m", message], repo);
-}
-
-function tag(repo, name) {
-  git(["tag", name], repo);
-}
 
 function runCli(args, cwd) {
   return spawnSync(process.execPath, [notesCli, ...args], {
@@ -254,10 +231,13 @@ test("main() returns usage code 2 for unknown flags and 0 for help", async () =>
 test("release.sh statically resolves previous tag before tagging and feeds gh notes", () => {
   const src = fs.readFileSync(releaseSh, "utf8");
   assert.match(src, /release-notes\.mjs/);
+  assert.match(src, /release-copy\.mjs/);
   assert.match(src, /--resolve-previous --current "\$version"/);
   assert.match(src, /git fetch origin --tags --quiet \|\| fail/);
   assert.ok(src.indexOf("git fetch origin --tags") < src.indexOf("previous_tag=$(node"));
-  assert.match(src, /--from "\$previous_tag" --to "\$revision"/);
+  // The bilingual copy generator receives the same real git range.
+  assert.match(src, /copy_generator=\$notes_dir\/release-copy\.mjs/);
+  assert.match(src, /node "\$copy_generator" --from "\$previous_tag" --to "\$revision"/);
   // The previous-tag resolution must precede creation of the current tag.
   assert.ok(src.indexOf("previous_tag=$(node") < src.indexOf("git tag -a"));
   assert.ok(src.indexOf("notes_generator=") > src.indexOf('[ "$mode" = dry ] && exit 0'));
@@ -266,108 +246,15 @@ test("release.sh statically resolves previous tag before tagging and feeds gh no
   assert.match(src, /https:\/\/collie\.taoai\.site\/install\.sh/);
   // Generator failures must abort the release, not degrade into an empty summary.
   assert.match(src, /\|\| fail "failed to resolve the previous date release tag/);
-  assert.match(src, /\|\| fail "failed to generate release notes/);
+  assert.match(src, /\|\| fail "failed to generate bilingual release copy/);
+  assert.match(src, /fail "release copy generator is missing/);
 
   const syntax = spawnSync("sh", ["-n", releaseSh], { encoding: "utf8" });
   assert.equal(syntax.status, 0, syntax.stderr);
 });
 
-function writeExecutable(filePath, content) {
-  fs.writeFileSync(filePath, content, { mode: 0o755 });
-}
-
-// Build a --publish fixture with stubbed go/codesign/gh so the real release.sh
-// notes wiring runs end to end without building binaries or touching network.
-function setupPublishFixture(t, { withDateTags = true, withGenerator = true } = {}) {
-  const root = makeTempRoot(t, "collie-rn-sh-");
-  const repo = path.join(root, "repo");
-  const bin = path.join(root, "bin");
-  const origin = path.join(root, "origin.git");
-  const ghLog = path.join(root, "gh-args.log");
-  fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
-  fs.mkdirSync(bin, { recursive: true });
-  fs.copyFileSync(releaseSh, path.join(repo, "scripts/release.sh"));
-  if (withGenerator) fs.copyFileSync(notesCli, path.join(repo, "scripts/release-notes.mjs"));
-  fs.writeFileSync(path.join(repo, ".gitignore"), "dist/\n");
-  fs.writeFileSync(path.join(repo, "LICENSE"), "Test License\n");
-
-  const base = initRepo(repo);
-  let n = 0;
-  const next = () => ++n;
-  git(["add", ".gitignore", "LICENSE", "scripts"], repo);
-  git(["commit", "-q", "-m", "init release fixture"], repo);
-
-  if (withDateTags) {
-    makeCommit(repo, "feat(web): shell feature one", next);
-    makeCommit(repo, "fix(server): shell fix one", next);
-    tag(repo, "v2026.1210.10");
-    makeCommit(repo, "feat(web): shell feature two", next);
-    makeCommit(repo, "fix(ui): shell fix two", next);
-  }
-
-  execFileSync("git", ["init", "--bare", "-q", origin]);
-  git(["remote", "add", "origin", origin], repo);
-
-  const version = "v2026.1210.11";
-  const revision = git(["rev-parse", "HEAD"], repo).trim();
-  const assets = [
-    "collie-darwin-amd64",
-    "collie-darwin-arm64",
-    "collie-linux-amd64",
-    "collie-linux-arm64",
-  ];
-  fs.mkdirSync(path.join(repo, "dist"), { recursive: true });
-  for (const asset of assets) {
-    const [, target] = asset.split("collie-");
-    const os = target.split("-")[0];
-    const arch = target.split("-")[1];
-    fs.writeFileSync(path.join(repo, "dist", asset), `bin:${os}/${arch}\n`);
-  }
-  fs.copyFileSync(path.join(repo, "LICENSE"), path.join(repo, "dist/LICENSE"));
-  fs.writeFileSync(path.join(repo, "dist/release.txt"), `${version}\n${revision}\n`);
-  execFileSync("sh", ["-c", `cd dist && shasum -a 256 ${assets.join(" ")} > checksums.txt`], {
-    cwd: repo,
-  });
-
-  writeExecutable(path.join(bin, "uname"), `#!/bin/sh
-if [ "$1" = "-s" ]; then echo Darwin; exit 0; fi
-exec /usr/bin/uname "$@"
-`);
-  writeExecutable(path.join(bin, "codesign"), `#!/bin/sh
-case "$1" in
-  --verify) exit 0 ;;
-  -dvv)
-    printf 'Identifier=%s\\nAuthority=%s\\n' "io.github.taosama.collie" "Collie Code Signing" >&2
-    exit 0 ;;
-  -dr)
-    printf 'designated => identifier "%s" and certificate leaf = H"%s"\\n' \
-      "io.github.taosama.collie" "32e2de5b44691296a57169e4e94f319cc616c9cc"
-    exit 0 ;;
-esac
-exit 1
-`);
-  writeExecutable(path.join(bin, "go"), `#!/bin/sh
-if [ "$1" = version ] && [ "$2" = -m ]; then
-  line=$(cat "$3")
-  target=\${line#bin:}
-  printf '\\tbuild\\tvcs.revision=%s\\n\\tbuild\\tvcs.modified=false\\n\\tbuild\\tGOOS=%s\\n\\tbuild\\tGOARCH=%s\\n' \
-    ${JSON.stringify(revision)} "\${target%/*}" "\${target#*/}"
-  exit 0
-fi
-exec /usr/bin/go "$@"
-`);
-  writeExecutable(path.join(bin, "gh"), `#!/bin/sh
-log=${JSON.stringify(ghLog)}
-: > "$log"
-for arg in "$@"; do printf '%s\\0' "$arg" >> "$log"; done
-`);
-
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
-  return { root, repo, env, ghLog, version, revision, base };
-}
-
 test("release.sh --publish composes summary before install notes via the real generator", (t) => {
-  const fx = setupPublishFixture(t);
+  const fx = setupReleasePublish(t);
   const result = spawnSync("sh", ["scripts/release.sh", fx.version, "--publish"], {
     cwd: fx.repo,
     env: fx.env,
@@ -395,7 +282,7 @@ test("release.sh --publish composes summary before install notes via the real ge
 });
 
 test("release.sh --publish resolves a previous tag that only exists on origin", (t) => {
-  const fx = setupPublishFixture(t);
+  const fx = setupReleasePublish(t);
   git(["push", "-q", "origin", "HEAD~1:refs/tags/v2026.1210.10"], fx.repo);
   git(["tag", "-d", "v2026.1210.10"], fx.repo);
   const result = spawnSync("sh", ["scripts/release.sh", fx.version, "--publish"], {
@@ -412,7 +299,7 @@ test("release.sh --publish resolves a previous tag that only exists on origin", 
 });
 
 test("release.sh --publish fails instead of publishing when no previous tag exists", (t) => {
-  const fx = setupPublishFixture(t, { withDateTags: false });
+  const fx = setupReleasePublish(t, { withDateTags: false });
   const result = spawnSync("sh", ["scripts/release.sh", fx.version, "--publish"], {
     cwd: fx.repo,
     env: fx.env,
@@ -424,7 +311,7 @@ test("release.sh --publish fails instead of publishing when no previous tag exis
 });
 
 test("release.sh --publish fails instead of publishing when the generator is missing", (t) => {
-  const fx = setupPublishFixture(t, { withGenerator: false });
+  const fx = setupReleasePublish(t, { withGenerator: false });
   const result = spawnSync("sh", ["scripts/release.sh", fx.version, "--publish"], {
     cwd: fx.repo,
     env: fx.env,
