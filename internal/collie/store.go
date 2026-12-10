@@ -74,13 +74,15 @@ type Worker struct {
 	Topic string `json:"topic,omitempty"`
 	// Conv is the extension conversation it answers ("" for other workers):
 	// each turn's last message goes back there instead of to the Router.
-	Conv             string `json:"conv,omitempty"`
-	BotAgentLaunch   string `json:"bot_agent_launch,omitempty"`
-	BotAgentRetiring bool   `json:"bot_agent_retiring,omitempty"`
-	ConvTrigger      string `json:"conv_trigger,omitempty"`
-	Restricted       bool   `json:"restricted,omitempty"`
-	AskPermissions   bool   `json:"ask_permissions,omitempty"`
-	RestrictedLaunch bool   `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
+	Conv             string    `json:"conv,omitempty"`
+	BotAgentLaunch   string    `json:"bot_agent_launch,omitempty"`
+	BotAgentRetiring bool      `json:"bot_agent_retiring,omitempty"`
+	ConvTrigger      string    `json:"conv_trigger,omitempty"`
+	ConvStartedAt    time.Time `json:"conv_started_at,omitzero"`
+	ConvProgressAt   time.Time `json:"conv_progress_at,omitzero"`
+	Restricted       bool      `json:"restricted,omitempty"`
+	AskPermissions   bool      `json:"ask_permissions,omitempty"`
+	RestrictedLaunch bool      `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
 	// DraftTrigger identifies a dedicated draft turn independently of the in-memory draft's lifetime.
 	DraftTrigger string `json:"draft_trigger,omitempty"`
 	// CwdFallback records why the worker started in home, including after a restart.

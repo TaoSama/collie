@@ -64,9 +64,9 @@ func TestWorkerEligibleForBypassHeal(t *testing.T) {
 	}
 
 	lark := base()
-	lark.Thread = larkBotSource + ":doc:1"
-	if sp.workerEligibleForBypassHealLocked(lark) {
-		t.Fatal("Feishu bot workers are excluded")
+	lark.Thread = larkBotSource + ":group:1"
+	if !sp.workerEligibleForBypassHealLocked(lark) {
+		t.Fatal("Feishu bot workers use the same bypass healing")
 	}
 
 	aliased := base()
