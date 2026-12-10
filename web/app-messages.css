@@ -464,6 +464,18 @@
   width: 13px;
   height: 13px;
 }
+/* Brand paw marks a chosen option; ink pads inherit the pill's on-accent color. */
+.settled-paw-ico {
+  display: block;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: currentColor;
+  stroke: none;
+}
+.settled-paw-coral {
+  fill: var(--brand-coral);
+}
 .settled-pill-txt {
   display: inline-block;
   min-width: 0;
@@ -616,6 +628,10 @@
   height: 12px;
   stroke-width: calc(2.3 * var(--stroke));
 }
+.ro-opt.is-picked .settled-paw-ico {
+  width: 13px;
+  height: 13px;
+}
 .settled-tray-note {
   font-size: var(--fs-tiny);
   color: var(--t-meta);
@@ -623,6 +639,7 @@
 }
 @media (forced-colors: active) {
   .settled-pill, .ro-opt.is-picked { border-color: ButtonText; }
+  .settled-paw-coral { fill: ButtonText; }
   .settled-opts-toggle:focus-visible { outline: 2px solid Highlight; box-shadow: none; }
 }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
@@ -639,6 +656,10 @@
     padding: 6px 12px 6px 10px;
     border-radius: 999px;
     line-height: 18px;
+  }
+  .settled-pill .settled-paw-ico {
+    width: 16px;
+    height: 16px;
   }
   .settled-opts-toggle {
     min-block-size: 44px;

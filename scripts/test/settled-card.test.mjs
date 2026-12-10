@@ -97,6 +97,58 @@ test("settled --opt card renders solid button-black option pill, time, and read-
   assert.match(otherScope, /aria-expanded="false"><span>查看全部选项<\/span>/);
 });
 
+test("settled --opt selected mark is the brand paw (coral toe) in the pill and read-only tray, while check/pencil marks stay scoped", () => {
+  const card = {
+    id: "p1",
+    role: "collie",
+    options: ["先合入上线，剩余问题单开", "修完 macOS 采样再合入"],
+  };
+  const reply = {
+    id: "p2",
+    role: "user",
+    text: "先合入上线，剩余问题单开",
+    at: "2026-12-11T02:30:00+08:00",
+    re: { entry: "p1" },
+  };
+  const { replyOptsIn } = loadSettledHelpers({ sup: { hasPending: true, pending: [] } });
+  const html = replyOptsIn([card, reply])(card, 0, "main");
+
+  // Option pill carries the brand paw with the coral toe, not the line check.
+  assert.match(html, /<span class="settled-pill is-opt"><svg class="settled-paw-ico" viewBox="0 0 64 64"/);
+  assert.match(html, /<path class="settled-paw-coral" d="M 39\.60 10\.54/);
+  assert.doesNotMatch(html, /settled-pill is-opt[\s\S]*?settled-pill-ico/);
+
+  // Read-only tray marks the picked chip with the same paw.
+  assert.match(html, /<span class="ro-opt is-picked"><svg class="settled-paw-ico"[^>]*>[\s\S]*?settled-paw-coral[\s\S]*?<\/svg>先合入上线，剩余问题单开<\/span>/);
+  assert.match(html, /<span class="ro-opt">修完 macOS 采样再合入<\/span>/);
+
+  // The --check acknowledgement keeps the line check glyph (brand paw is option-only).
+  const checkCard = { id: "p3", role: "collie", check: true };
+  const checkHtml = replyOptsIn([checkCard], null, null, { dismissedAt: new Map([["p3", "2026-12-11T02:31:00+08:00"]]) })(checkCard, 0);
+  assert.match(checkHtml, /settled-pill is-check[\s\S]*?<svg class="settled-pill-ico" viewBox="0 0 24 24"/);
+  assert.doesNotMatch(checkHtml, /settled-paw-ico/);
+
+  // Free-text custom replies keep the pencil.
+  const customCard = { id: "p4", role: "collie", options: ["A", "B"] };
+  const customReply = { id: "p5", role: "user", text: "自己写的回复", at: "2026-12-11T02:32:00+08:00", re: { entry: "p4" }, answer: true };
+  const customHtml = replyOptsIn([customCard, customReply])(customCard, 0);
+  assert.match(customHtml, /settled-pill is-custom[\s\S]*?settled-pill-ico/);
+  assert.doesNotMatch(customHtml, /settled-paw-ico/);
+});
+
+test("brand paw styles use the coral token and degrade the toe in forced-colors", () => {
+  const msgCss = readFileSync(new URL("../../web/app-messages.css", import.meta.url), "utf8");
+  const appCss = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
+
+  assert.match(appCss, /--brand-coral:\s*#e35d42;/gi);
+  assert.match(msgCss, /\.settled-paw-ico\s*\{[\s\S]*?fill:\s*currentColor;[\s\S]*?stroke:\s*none;/);
+  assert.match(msgCss, /\.settled-paw-coral\s*\{\s*fill:\s*var\(--brand-coral\);\s*\}/);
+  assert.match(msgCss, /@media \(forced-colors: active\) \{[\s\S]*?\.settled-paw-coral\s*\{\s*fill:\s*ButtonText;\s*\}/);
+  // Compact display geometry and the real 44px touch target are untouched.
+  assert.match(msgCss, /\.settled-pill\s*\{[\s\S]*?min-block-size:\s*32px;/);
+  assert.match(msgCss, /min-block-size:\s*36px;[\s\S]*?\.settled-pill \.settled-paw-ico\s*\{\s*width:\s*16px;/);
+});
+
 test("settled free-text reply renders pencil icon + text directly with zero '自定义'/'Custom' prefix and truncates long replies with full title", () => {
   const card = {
     id: "e10",
