@@ -8,10 +8,12 @@
 }
 .tp-header { position: sticky; top: 0; z-index: 1; padding: 4px 0 6px; background: var(--bg); border-bottom: var(--bw) solid var(--line); }
 .tp-h { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 8px 2px 16px; font-size: var(--fs-meta); color: var(--t-secondary); }
-.tp-tally { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; margin-left: auto; font-size: var(--fs-small); color: var(--t-meta); }
+.tp-tally { display: flex; flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; margin-left: auto; font-size: var(--fs-small); color: var(--t-meta); }
 .tp-tally > span { white-space: nowrap; }
-.tp-tally > span + span::before { content: "·"; margin-inline-end: 7px; color: var(--t-meta); }
+.tp-tally > span::after { content: "·"; margin-inline-start: 7px; color: var(--t-meta); }
+.tp-tally > span:last-child::after { content: none; }
 .tp-tally .wait { color: var(--attn); font-weight: var(--fw-medium); }
+.tp-tally .done { color: var(--ok); }
 .tp-tabs { padding: 3px 16px; }
 .tp-tabs .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; background: var(--bg-2); }
 .tp-tabs .seg::-webkit-scrollbar { display: none; }

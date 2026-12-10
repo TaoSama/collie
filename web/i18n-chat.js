@@ -273,6 +273,7 @@
     "task.st.work": ["在做", "Working"],
     "task.st.ship": ["待上线", "Ready to ship"],
     "task.st.idle": ["空闲", "Idle"],
+    "task.st.done": ["已完成", "Done"],
     "task.timerWaited": ["已等 {dur}", "Waited {dur}"],
     "task.timerStart": ["开始于 {at}", "Started at {at}"],
     "task.timerStartFallback": ["存续始于 {at}（Worker 建于此时）", "Alive since {at} (worker created)"],

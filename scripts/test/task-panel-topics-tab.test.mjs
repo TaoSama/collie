@@ -361,3 +361,39 @@ test("selectTaskTab scrolls the chosen tab back into view alongside focusing it"
   assert.equal(intoView?.block, "nearest");
   assert.equal(intoView?.inline, "nearest");
 });
+
+test("header tally shows today's completed count next to the open-task counts", () => {
+  const { panel, taskPanel } = makePanelEnv();
+  panel.taskFiles = [
+    { name: "tasks/wait.md", text: "# wait · 等待的任务\n目标：验证等待", projects: [] },
+    { name: "tasks/work.md", text: "# work · 在做的任务\n目标：验证在做", projects: [] },
+  ];
+  panel.taskWorkers = (text) => (text.includes("wait")
+    ? [{ name: "w-blocked", status: "blocked" }]
+    : [{ name: "w-working", status: "working" }]);
+  panel.workerBusy = (w) => w.status === "working";
+  panel.toggleTaskPanel(true);
+
+  const tallyStart = taskPanel.innerHTML.indexOf('class="tp-tally"');
+  assert.ok(tallyStart >= 0, "tally row renders with counts");
+  const tallyBox = taskPanel.innerHTML.slice(tallyStart, taskPanel.innerHTML.indexOf("</div>", tallyStart));
+  const items = [...tallyBox.matchAll(/<span class="(\w+)">(\d+) ([^<]+)<\/span>/g)]
+    .map((m) => [m[1], Number(m[2]), m[3]]);
+  assert.deepEqual(items, [
+    ["wait", 1, "等你"],
+    ["work", 1, "在做"],
+    ["done", 1, "已完成"],
+  ]);
+});
+
+test("header tally omits the completed item without today's completions", () => {
+  const { panel, taskPanel } = makePanelEnv();
+  panel.taskFiles = [];
+  for (const snapshot of [{ tasks: [] }, null]) {
+    panel.taskCompletions.snapshot = () => snapshot;
+    panel.toggleTaskPanel(true);
+    assert.equal(taskPanel.innerHTML.includes("tp-tally"), false,
+      "no tally row without open-state counts or completed tasks");
+    assert.equal(taskPanel.innerHTML.includes('class="done"'), false);
+  }
+});
