@@ -53,9 +53,6 @@
       <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
         <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
       </a>
-      <a class="icon-btn" href="#/kb" id="nav-kb" hidden data-i18n-title="kb.navTitle" data-i18n-aria="kb.navTitle" title="知识库" aria-label="知识库">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>
-      </a>
       <a class="icon-btn" href="#/devices/machines" data-i18n-title="side.devices" data-i18n-aria="side.devices" title="设备与连接">
         <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="1.5"/><path d="M7 18h5M9.5 14v4"/><rect x="17" y="9" width="5" height="11" rx="1.2"/></svg>
       </a>
@@ -79,6 +76,7 @@
         <button data-tab="events" data-i18n="auto.tabEvents">事件</button>
         <button data-tab="timers" data-i18n="auto.tabTimers">定时</button>
         <button data-tab="memory" data-i18n="auto.tabMemory">记忆</button>
+        <button data-tab="kb" id="auto-tab-kb" hidden data-i18n="kb.tabName">知识库</button>
         <button data-tab="hooks" data-i18n="auto.tabHooks">接入</button>
         <button data-tab="settings" data-i18n="auto.tabSettings">设置</button>
       </div>
@@ -188,9 +186,6 @@
       </header>
       <div class="auto-body" id="prefs-body"></div>
     </section>
-
-    <!-- ── knowledge-base experiment: content is rendered by app-kb.js ── -->
-    <section class="view" id="v-kb" hidden></section>
 
     <!-- ── one agent terminal, wrapped ── -->
     <section class="view detail" id="detail" hidden>

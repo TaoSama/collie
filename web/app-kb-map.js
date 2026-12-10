@@ -1,0 +1,289 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get renderKBMap() { return renderKBMap; },
+    get kbComputeLayout() { return computeLayout; },
+  };
+
+  const { esc, ico } = shared;
+  const h = () => shared.kbHelpers;
+  const COL_STEP = 220;
+  const ROW_H = 64;
+  const HUB_R = 52;
+  const ROOT_W = 176;
+  const NODE_W = 160;
+  const BOX_H = 40;
+
+  // computeLayout builds two tidy trees growing right and left from a virtual
+  // hub at the origin. Post-order DFS hands each leaf the next slot, a parent
+  // centers on its children, then each side is shifted so its block is
+  // vertically centered on the hub. Collapsed parents keep their edge but hide
+  // the subtree.
+  function computeLayout(allNodes, adjacency, collapsed, mode) {
+    const kind = mode === "topics" ? "topic" : "project";
+    const nodes = allNodes.filter((n) => n.kind === kind);
+    const ids = new Set(nodes.map((n) => n.id));
+    const kidsOf = (id) => (adjacency[id] || []).filter((c) => ids.has(c) && !collapsed.has(id));
+    const roots = nodes.filter((n) => !n.parent_id || !ids.has(n.parent_id));
+    const placed = new Map();
+
+    const placeSide = (sideRoots, side) => {
+      let slot = 0;
+      const dfs = (id, depth) => {
+        const kids = kidsOf(id);
+        const childYs = [];
+        for (const kid of kids) childYs.push(dfs(kid, depth + 1));
+        const y = childYs.length ? childYs.reduce((a, b) => a + b, 0) / childYs.length : slot++ * ROW_H;
+        const w = depth === 0 ? ROOT_W : NODE_W;
+        const x = side === 1
+          ? HUB_R + 40 + depth * COL_STEP
+          : -(HUB_R + 40 + depth * COL_STEP) - w;
+        placed.set(id, { id, x, y, w, h: BOX_H, depth, side });
+        return y;
+      };
+      for (const r of sideRoots) dfs(r.id, 0);
+      const ys = [...placed.values()].filter((p) => p.side === side).map((p) => p.y);
+      if (!ys.length) return;
+      const shift = -(Math.min(...ys) + Math.max(...ys)) / 2;
+      for (const p of placed.values()) if (p.side === side) p.y += shift;
+    };
+
+    const rightRoots = roots.filter((_, i) => i % 2 === 0);
+    const leftRoots = roots.filter((_, i) => i % 2 === 1);
+    placeSide(rightRoots, 1);
+    placeSide(leftRoots, -1);
+
+    const edges = [];
+    for (const r of roots) edges.push({ hub: true, to: r.id });
+    for (const n of nodes) {
+      for (const c of kidsOf(n.id)) edges.push({ from: n.id, to: c });
+    }
+    const rects = [...placed.values()];
+    const minX = Math.min(-HUB_R, ...rects.map((p) => p.x));
+    const maxX = Math.max(HUB_R, ...rects.map((p) => p.x + p.w));
+    const minY = Math.min(-HUB_R, ...rects.map((p) => p.y));
+    const maxY = Math.max(HUB_R, ...rects.map((p) => p.y + p.h));
+    const pad = 60;
+    return {
+      nodes: placed,
+      edges,
+      roots: roots.map((r) => r.id),
+      width: maxX - minX + pad * 2,
+      height: maxY - minY + pad * 2,
+      offsetX: -minX + pad,
+      offsetY: -minY + pad,
+      hub: { x: -minX + pad, y: -minY + pad },
+      visible: nodes,
+    };
+  }
+
+  function curve(x1, y1, x2, y2, tone, width = 2) {
+    const mx = (x1 + x2) / 2;
+    return `<path class="mm-edge" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="var(${tone})" stroke-width="${width}"/>`;
+  }
+
+  async function renderKBMap() {
+    const st = h().state;
+    const body = shared.$("#auto-body");
+    body.classList.add("kb-full");
+    body.innerHTML = `<div class="kb-map-shell">
+      <div class="kb-map-bar">
+        <button type="button" class="btn small ghost" id="kb-map-back">${ico("chevron-left")}<span>${esc(h().tt("kb.backToLibrary", "返回档案库"))}</span></button>
+        <h2>${esc(h().tt("kb.mapTitle", "知识导图"))}</h2>
+        <span class="kb-map-sub">${esc(h().tt(st.map.mode === "topics" ? "kb.mapTopicsSub" : "kb.mapTreeSub", ""))}</span>
+        <span style="flex:1"></span>
+        <div class="seg" role="radiogroup" aria-label="${esc(h().tt("kb.mapTitle", "知识导图"))}">
+          <button type="button" class="${st.map.mode === "topics" ? "on" : ""}" data-kb-map-mode="topics">${esc(h().tt("kb.mapViewTopics", "知识主题"))}</button>
+          <button type="button" class="${st.map.mode === "tree" ? "on" : ""}" data-kb-map-mode="tree">${esc(h().tt("kb.mapViewTree", "项目树"))}</button>
+        </div>
+      </div>
+      <div class="kb-map-main">
+        <div class="kb-map-canvas-wrap" id="kb-map-canvas"><div class="kb-map-canvas-inner" id="kb-map-inner"></div>
+          <div class="kb-map-zoom">
+            <button type="button" class="icon-btn" id="kb-z-out" aria-label="${esc(h().tt("kb.zoomOut", "缩小"))}">${ico("minus")}</button>
+            <span id="kb-zoom-label">${Math.round(st.map.zoom * 100)}%</span>
+            <button type="button" class="icon-btn" id="kb-z-in" aria-label="${esc(h().tt("kb.zoomIn", "放大"))}">${ico("plus")}</button>
+            <button type="button" class="icon-btn" id="kb-z-fit" aria-label="${esc(h().tt("kb.zoomFit", "适配全屏"))}">${ico("maximize-2")}</button>
+          </div>
+        </div>
+        <aside class="kb-map-inspector ${st.map.sheet ? "mobile-open" : ""}" id="kb-map-inspector"></aside>
+      </div></div>`;
+
+    if (!st.map.snapshot) {
+      try {
+        const data = await h().api.tree();
+        st.map.snapshot = { nodes: data.nodes || [], tree: data.tree || {} };
+      } catch (err) {
+        shared.$("#kb-map-inner").innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
+        bindStatic();
+        return;
+      }
+    }
+    drawCanvas();
+    await drawInspector();
+    bindStatic();
+  }
+
+  function drawCanvas() {
+    const st = h().state;
+    const { nodes, tree } = st.map.snapshot;
+    const layout = computeLayout(nodes, tree, st.map.collapsed, st.map.mode);
+    st.map._layout = layout;
+    const inner = shared.$("#kb-map-inner");
+    if (!layout.visible.length) {
+      inner.innerHTML = `<div class="kb-empty">${ico("network")}<h3>${esc(h().tt("kb.mapEmpty", "还没有可展开的项目或知识主题。"))}</h3></div>`;
+      return;
+    }
+    const byID = new Map(nodes.map((n) => [n.id, n]));
+    let edges = "";
+    for (const e of layout.edges) {
+      if (e.hub) {
+        const b = layout.nodes.get(e.to);
+        if (!b) continue;
+        const x2 = b.x + (b.side === 1 ? 0 : b.w);
+        edges += curve(layout.hub.x + (b.side === 1 ? HUB_R : -HUB_R), layout.hub.y,
+          x2 + layout.offsetX, b.y + layout.offsetY + b.h / 2, "--info", 2);
+        continue;
+      }
+      const a = layout.nodes.get(e.from), b = layout.nodes.get(e.to);
+      if (!a || !b) continue;
+      const x1 = a.x + (b.x > a.x ? a.w : 0), x2 = b.x + (b.x > a.x ? 0 : b.w);
+      edges += curve(x1 + layout.offsetX, a.y + layout.offsetY + a.h / 2, x2 + layout.offsetX, b.y + layout.offsetY + b.h / 2, "--info", 2);
+    }
+    let boxes = "";
+    for (const p of layout.nodes.values()) {
+      const n = byID.get(p.id);
+      const selected = st.map.selected === p.id;
+      const tone = n.kind === "topic" ? "--info" : "--ok";
+      boxes += `<g class="mm-node" data-kb-map-select="${esc(p.id)}" transform="translate(${p.x + layout.offsetX},${p.y + layout.offsetY})">
+        <rect class="mm-box" width="${p.w}" height="${p.h}" rx="11" stroke-width="${selected ? 2 : 1}" stroke="${selected ? "var(--fg)" : `var(${tone})`}"/>
+        <text x="13" y="24" font-size="13" font-weight="600" fill="var(--fg)">${esc(n.title || p.id)}</text>
+      </g>`;
+      const kids = (tree[p.id] || []).filter((c) => layout.nodes.has(c));
+      if (kids.length) {
+        const isCollapsed = st.map.collapsed.has(p.id);
+        const tx = p.x + layout.offsetX + (p.side === 1 ? p.w + 10 : -10);
+        const ty = p.y + layout.offsetY + p.h / 2;
+        boxes += `<g class="mm-toggle" data-kb-map-toggle="${esc(p.id)}" transform="translate(${tx},${ty})">
+          <circle r="9" fill="${isCollapsed ? "var(--info)" : "var(--bg)"}" stroke="var(--info)" stroke-width="1.4"/>
+          <text y="3.5" text-anchor="middle" font-size="10" font-weight="600" fill="${isCollapsed ? "var(--on-info)" : "var(--info)"}">${isCollapsed ? "+" + kids.length : "−"}</text></g>`;
+      }
+    }
+    const hubSelected = st.map.selected === "root";
+    boxes += `<g class="mm-node" data-kb-map-select="root" transform="translate(${layout.hub.x - 52},${layout.hub.y - 52})">
+      <circle class="mm-root" r="52" stroke="${hubSelected ? "var(--info)" : "none"}" stroke-width="3"/>
+      <text class="mm-root-text" y="-4" text-anchor="middle" font-size="15" font-weight="600">${esc(h().tt(st.map.mode === "topics" ? "kb.mapViewTopics" : "kb.mapViewTree", ""))}</text>
+      <text class="mm-root-text" y="17" text-anchor="middle" font-size="11" fill-opacity=".78">${layout.visible.length}</text></g>`;
+    inner.innerHTML = `<svg viewBox="0 0 ${layout.width} ${layout.height}" style="width:${Math.round(layout.width * st.map.zoom)}px;height:${Math.round(layout.height * st.map.zoom)}px">${edges}${boxes}</svg>`;
+  }
+
+  async function drawInspector() {
+    const st = h().state;
+    const host = shared.$("#kb-map-inspector");
+    if (!host) return;
+    // The inspector is a bottom sheet on phones; keep its open class in sync
+    // with the selection even when only the inner HTML is re-rendered.
+    const sheetOpen = st.map.sheet && st.map.selected !== "root" && !!st.map.selected;
+    host.classList?.[sheetOpen ? "add" : "remove"]?.("mobile-open");
+    const { nodes, tree } = st.map.snapshot;
+    const t = h().tt;
+    if (st.map.selected === "root" || !st.map.selected) {
+      const kind = st.map.mode === "topics" ? "topic" : "project";
+      const count = nodes.filter((n) => n.kind === kind).length;
+      host.innerHTML = `<div style="display:flex;justify-content:flex-end">
+          <button type="button" class="icon-btn kb-map-sheet-close" id="kb-sheet-close" aria-label="${esc(t("kb.close", "关闭"))}">${ico("x")}</button></div>
+        <h3>${esc(t(st.map.mode === "topics" ? "kb.mapViewTopics" : "kb.mapViewTree", ""))}</h3>
+        <div class="kb-kpi-grid"><div class="kb-kpi-box"><b>${count}</b><span>${esc(t(st.map.mode === "topics" ? "kb.mapKpiTopics" : "kb.mapKpiProjects", ""))}</span></div>
+          <div class="kb-kpi-box"><b>${st.map._layout?.edges.length ?? 0}</b><span>${esc(t("kb.mapKpiEdges", "连线"))}</span></div></div>
+        <div class="kb-map-callout"><b>${esc(t("kb.mapTitle", "知识导图"))}</b>${esc(t(st.map.mode === "topics" ? "kb.mapTopicsHint" : "kb.mapTreeHint", ""))}</div>
+        ${nodes.filter((n) => n.kind === kind).slice(0, 12).map((n) => `<button type="button" class="kb-map-list-btn" data-kb-map-select="${esc(n.id)}">${ico(n.kind === "topic" ? "lightbulb" : "folder")}<span>${esc(n.title || n.id)}</span></button>`).join("")}`;
+      return;
+    }
+    const node = nodes.find((n) => n.id === st.map.selected);
+    if (!node) return;
+    const projects = nodes.filter((n) => n.kind === "project");
+    const children = (tree[node.id] || []).map((c) => nodes.find((n) => n.id === c)).filter(Boolean);
+    const parent = projects.find((p) => p.id === node.parent_id);
+    host.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span class="muted" style="font-size:var(--fs-small)">${parent ? esc(parent.title) + " › " : ""}${esc(h().kindLabel(node.kind))}</span>
+        <button type="button" class="icon-btn kb-map-sheet-close" id="kb-sheet-close" aria-label="${esc(t("kb.close", "关闭"))}">${ico("x")}</button>
+      </div>
+      <h3>${esc(node.title || node.id)}</h3>
+      <p style="margin:0 0 14px;font-size:var(--fs-meta);line-height:1.6;color:var(--t-secondary)">${esc(h().kbAgo(node.updated_at))}</p>
+      ${st.map.mode === "tree" ? `<div class="kb-field" style="margin-bottom:14px">
+        <label for="kb-reparent">${esc(t("kb.parentLabel", "父项目（调整层级）"))}</label>
+        <select id="kb-reparent">
+          <option value="">${esc(t("kb.parentRoot", "顶层项目（无父节点）"))}</option>
+          ${projects.filter((p) => p.id !== node.id).map((p) => `<option value="${esc(p.id)}" ${p.id === node.parent_id ? "selected" : ""}>${esc(p.title || p.id)}</option>`).join("")}
+        </select></div>` : ""}
+      ${children.length ? `<div class="kb-mem-h"><span>${esc(t("kb.childrenTitle", "子项目"))}<span class="muted">${children.length}</span></span></div>
+        <div>${children.map((c) => `<button type="button" class="kb-map-list-btn" data-kb-map-select="${esc(c.id)}">${ico(c.kind === "topic" ? "lightbulb" : "folder")}<span>${esc(c.title || c.id)}</span></button>`).join("")}</div>` : ""}
+      <div style="margin-top:14px"><button type="button" class="btn small primary" id="kb-map-open">${ico("arrow-up-right")}<span>${esc(t("kb.openArchive", "在知识库中打开"))}</span></button></div>`;
+    const reparent = host.querySelector("#kb-reparent");
+    reparent?.addEventListener("change", async () => {
+      const prev = node.parent_id || "";
+      try {
+        await h().api.setParent(node.id, reparent.value);
+        node.parent_id = reparent.value;
+        st.map.snapshot = null;
+        shared.toast?.(t("kb.parentChanged", "已调整父项目", { title: node.title || node.id }), "", {
+          action: { label: t("kb.undo", "撤销"), onClick: async () => {
+            await h().api.setParent(node.id, prev);
+            st.map.snapshot = null;
+            await renderKBMap();
+          } },
+        });
+        const data = await h().api.tree();
+        st.map.snapshot = { nodes: data.nodes || [], tree: data.tree || {} };
+        drawCanvas();
+      } catch (err) {
+        shared.toast?.(err.message, "attn");
+        reparent.value = prev;
+      }
+    });
+    host.querySelector("#kb-map-open")?.addEventListener("click", () => {
+      st.selectedId = node.id;
+      st.mobileDetail = true;
+      void shared.kbNavigate?.("#/auto/kb");
+    });
+  }
+
+  function bindStatic() {
+    const st = h().state;
+    shared.$("#kb-map-back")?.addEventListener("click", () => {
+      st.map.sheet = false;
+      void shared.kbNavigate?.("#/auto/kb");
+    });
+    shared.$$("[data-kb-map-mode]").forEach((b) => b.addEventListener("click", () => {
+      st.map.mode = b.dataset.kbMapMode;
+      st.map.selected = "root";
+      st.map.collapsed = new Set();
+      void renderKBMap();
+    }));
+    shared.$("#kb-z-in")?.addEventListener("click", () => { st.map.zoom = Math.min(1.6, +(st.map.zoom + 0.15).toFixed(2)); void renderKBMap(); });
+    shared.$("#kb-z-out")?.addEventListener("click", () => { st.map.zoom = Math.max(0.6, +(st.map.zoom - 0.15).toFixed(2)); void renderKBMap(); });
+    shared.$("#kb-z-fit")?.addEventListener("click", () => { st.map.zoom = 1; void renderKBMap(); });
+    shared.$("#kb-sheet-close")?.addEventListener("click", () => { st.map.sheet = false; void renderKBMap(); });
+    shared.$("#kb-map-inner")?.querySelectorAll("[data-kb-map-select]").forEach((g) => g.addEventListener("click", () => {
+      st.map.selected = g.dataset.kbMapSelect;
+      // On phones the inspector is a bottom sheet that must rise for any node.
+      st.map.sheet = true;
+      drawCanvas();
+      void drawInspector();
+    }));
+    shared.$("#kb-map-inner")?.querySelectorAll("[data-kb-map-toggle]").forEach((g) => g.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = g.dataset.kbMapToggle;
+      if (st.map.collapsed.has(id)) st.map.collapsed.delete(id);
+      else st.map.collapsed.add(id);
+      drawCanvas();
+    }));
+    shared.$("#kb-map-inspector")?.querySelectorAll("[data-kb-map-select]").forEach((b) => b.addEventListener("click", () => {
+      st.map.selected = b.dataset.kbMapSelect;
+      st.map.sheet = true;
+      drawCanvas();
+      void drawInspector();
+    }));
+  }
+});

@@ -125,7 +125,6 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#nav-devices").classList.toggle("active", shared.view === "devices");
     (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "prefs");
     (0, shared.$)("#nav-wb").classList.toggle("active", shared.view === "wb");
-    (0, shared.$)("#nav-kb")?.classList.toggle("active", shared.view === "kb");
     (0, shared.renderSessions)();
   }
 

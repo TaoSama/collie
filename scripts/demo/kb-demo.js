@@ -51,7 +51,7 @@
       return kbJSON(data);
     }
     if (p === "/api/super/kb/settings") {
-      return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "on", rev: 1 });
+      return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" }, status: "on", status_error: "", rev: 1 });
     }
     if (p === "/api/super/kb/retry") {
       return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "starting", rev: 2 });
@@ -67,12 +67,11 @@
           official: { enabled: false }, muted: { enabled: false }, collapsed: { enabled: false }, done: { enabled: false },
         },
         doc_rules: { mentions: { enabled: true }, comment_mentions: { enabled: true }, authored: { enabled: true }, viewed: { enabled: true } },
+        overrides: [],
         retention: { text_days: 365, attachment_days: 30 },
       } });
     }
     if (p === "/api/kb/overview") {
-      // Test hook: a fault query parameter simulates a server failure so the
-      // browser error-state UI can be exercised without network interception.
       if (url.searchParams.get("fault") === "1") {
         return new Response(JSON.stringify({ error: "boom" }), { status: 500, headers: { "Content-Type": "application/json" } });
       }
@@ -83,20 +82,31 @@
       const entries = kind ? mockEntries.filter((e) => e.kind === kind) : mockEntries;
       return kbJSON({ entries });
     }
+    if (p === "/api/kb/search") {
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      const results = mockEntries
+        .filter((e) => !q || e.title.toLowerCase().includes(q))
+        .map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, snippet: `mock snippet mentioning ${q || e.title}`, source: "demo", updated_at: e.updated_at }));
+      return kbJSON({ query: q, results, scope: url.searchParams.get("scope") === "public" ? "public" : "all" });
+    }
     if (p === "/api/kb/tree") return kbJSON({ tree: mockTree, nodes: mockNodes });
+    if (p === "/api/kb/trash" && init?.method === "POST") return kbJSON({ ok: true });
     if (p === "/api/kb/trash") return kbJSON({ entries: mockTrash });
     if (p === "/api/kb/trash/restore") return kbJSON({ ok: true });
     if (p === "/api/kb/entries/private") return kbJSON({ ok: true });
+    if (p === "/api/kb/projects/parent") return kbJSON({ ok: true });
+    if (p === "/api/kb/links/exclude" || p === "/api/kb/links/reallow") return kbJSON({ ok: true });
     if (p === "/api/kb/entries/promote") {
       const promoted = {
         object_id: "topic-derived-demo", kind: "topic", path: "topics/topic-derived-demo.md",
         title: "派生知识主题", parent_id: "", status: "active", revision: 1, private: true,
         updated_at: Math.floor(Date.now() / 1000), last_seen_at: Math.floor(Date.now() / 1000),
       };
-      // Keep the promoted entry resolvable through the detail endpoint so the
-      // UI can reopen it and render the visibility switch.
       if (!mockEntries.some((e) => e.object_id === promoted.object_id)) mockEntries.push(promoted);
       return kbJSON({ ok: true, entry: promoted });
+    }
+    if (p.startsWith("/api/kb/entries/") && p.endsWith("/summary")) {
+      return kbJSON({ object_id: p.split("/")[4], summary: "# 摘要\n\n这是演示用的物化摘要正文。\n" });
     }
     if (p.startsWith("/api/kb/entries/")) {
       const id = decodeURIComponent(p.split("/").pop());
