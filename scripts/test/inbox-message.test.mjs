@@ -289,6 +289,81 @@ test("renders Card 2.0 panels and fallbacks without trusting style or action met
   assert.doesNotMatch(html, /onclick=/);
 });
 
+test("interactive panels act as native links and action regions without extra controls", () => {
+  const html = render({
+    kind: "card",
+    nodes: [
+      { kind: "panel", url: "https://applink.feishu.cn/client/todo/view?tab=assign_to_me", children: [
+        { kind: "columns", children: [
+          { kind: "group", children: [{ kind: "text", text: "View More in Tasks" }] },
+          { kind: "group", children: [{ kind: "image", url: "/api/inbox/media?id=a&key=b" }] },
+        ] },
+      ] },
+      { kind: "panel", action: "complete", sig: "signed", children: [
+        { kind: "image", url: "/api/inbox/media?id=a&key=b" },
+      ] },
+      { kind: "panel", url: "https://applink.feishu.cn/client/todo/detail?guid=deleted", disabled: true, children: [
+        { kind: "text", text: "This task is deleted" },
+      ] },
+    ],
+  }, { convId: "larkx:tasks", msgId: "task-1" });
+  assert.match(html, /<div class="im-panel-content" aria-hidden="true">/);
+  assert.match(html, /<a class="im-panel-target" href="https:\/\/applink\.feishu\.cn\/client\/todo\/view\?tab=assign_to_me" target="_blank" rel="noopener noreferrer" aria-label="View More in Tasks"><\/a>/);
+  assert.doesNotMatch(html, /im-panel-link|>打开链接<\/a>/);
+  assert.match(html, /<button type="button" class="im-panel-target" data-im-act="card" data-im-id="complete" data-im-sig="signed" aria-label="执行操作"><\/button>/);
+  assert.doesNotMatch(html, />执行操作<\/button>/);
+  assert.doesNotMatch(html, /href="https:\/\/applink\.feishu\.cn\/client\/todo\/detail\?guid=deleted"/);
+});
+
+test("a panel with nested controls keeps separate actions instead of nesting interactive elements", () => {
+  const html = render({ kind: "card", nodes: [{ kind: "panel", url: "https://example.com/panel", children: [
+    { kind: "paragraph", children: [{ kind: "link", text: "Inner", url: "https://example.com/inner" }] },
+  ] }] });
+  assert.match(html, /<div class="im-panel">/);
+  assert.match(html, /class="im-panel-link" href="https:\/\/example\.com\/panel"/);
+  assert.match(html, /class="" href="https:\/\/example\.com\/inner"/);
+  assert.doesNotMatch(html, /im-panel-target/);
+});
+
+test("panel labels are bounded and actions without message context stay read-only", () => {
+  const action = { kind: "panel", action: "complete", sig: "signed", children: [{ kind: "text", text: "Complete" }] };
+  const forwarded = render({ kind: "card", nodes: [action] });
+  assert.doesNotMatch(forwarded, /im-panel-target|data-im-id|执行操作/);
+
+  const html = render({ kind: "card", nodes: [{ kind: "panel", url: "https://example.com/task", children: [
+    { kind: "markdown", text: "**重点** " + "长".repeat(260) },
+  ] }] });
+  const label = /aria-label="([^"]*)"/.exec(html)[1];
+  assert.ok([...label].length <= 200);
+  assert.ok(label.startsWith("重点"));
+  assert.ok(label.endsWith("…"));
+  assert.doesNotMatch(label, /\*\*/);
+
+  const labelFor = (text) => /aria-label="([^"]*)"/.exec(render({ kind: "card", nodes: [
+    { kind: "panel", url: "https://example.com/task", children: [{ kind: "text", text }] },
+  ] }))[1];
+  assert.equal(labelFor("界".repeat(200)), "界".repeat(200));
+  assert.equal(labelFor("🙂".repeat(201)), "🙂".repeat(199) + "…");
+  assert.equal(labelFor("界".repeat(200) + "   "), "界".repeat(200));
+  assert.equal(labelFor("界".repeat(199) + " 尾"), "界".repeat(199) + "…");
+
+  let deep = { kind: "text", text: "leaf" };
+  for (let i = 0; i < 25; i++) deep = { kind: "group", children: [deep] };
+  assert.doesNotMatch(render({ kind: "card", nodes: [{ kind: "panel", url: "https://example.com/deep", children: [deep] }] }), /im-panel-target/);
+});
+
+test("post panels with automatically linked text keep the inner link separate", () => {
+  const html = render({ kind: "post", nodes: [
+    { kind: "panel", url: "https://example.com/panel", children: [
+      { kind: "text", text: "See https://example.com/inner" },
+    ] },
+    { kind: "panel", action: "post_action", sig: "signed", children: [{ kind: "text", text: "Action" }] },
+  ] }, { convId: "larkx:tasks", msgId: "post-1" });
+  assert.match(html, /class="im-panel-link" href="https:\/\/example\.com\/panel"/);
+  assert.match(html, /class="url" href="https:\/\/example\.com\/inner"/);
+  assert.doesNotMatch(html, /im-panel-target|data-im-id/);
+});
+
 test("maps bracket labels outside code and escapes the label, URL and remaining text", () => {
   const url = "/api/inbox/avatar?id=x&image=frown";
   const lark = { emoji: [{ key: "FROWN", label: "皱眉", url },

@@ -307,7 +307,7 @@
       { kind: "assistant", text: "整理完了：\n\n- 合并了 6 个只加索引的小脚本，删掉 3 个从没在生产跑过的回滚脚本\n- 从空库升级到最新验证通过（41 → 33 个文件）\n- `migrations/README.md` 写了命名规则和怎么加新脚本" },
     ],
     "w5:p1": [
-      { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 collie report。" },
+      { kind: "user", text: "[collie] 1 new events\n#t42442 · chat:main · system · from collie\n  You are worker \"fix-flaky-test\" managed by Collie (thread chat:main). Your task:\n  找出 TestOrdersPagination 偶发失败的原因并修好。完成后 collie report。\n\nHow this works:\nReport to Collie on stdin with a single-quoted heredoc." },
       { ...tool("Bash", "go test -run TestOrdersPagination -count=50 ./internal/orders", "--- FAIL: 3 of 50"), error: true, tool_failure: "退出码 1" },
       tool("Read", "internal/orders/list.go", "112 lines"),
       { kind: "assistant", text: "50 次里挂 3 次。测试在同一秒内插入多条订单，而查询只按 `created_at` 排序，同一秒的顺序数据库不保证。加上 `id` 作为第二排序键。" },
@@ -388,8 +388,17 @@
   const extChats = {
     "h:h1": [{ kind: "user", text: endedWorker.task }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。" }],
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n关键修复：\n\n```go\nquery.Offset((page - 1) * size)\n```\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
+    x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。" }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。" }],
     "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
     "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],
+    "s-demo-orders": [
+      { kind: "user", text: "整理这段历史会话并导出关键结论。" },
+      { kind: "assistant", text: "订单接口分页已收口：统一用 `(page-1)*size`，并补齐首页与末页边界。\n\n| 场景 | page | offset |\n| --- | --- | --- |\n| 首页 | 1 | 0 |\n| 末页 | 5 | 80 |" },
+    ],
+    "s-demo-assets": [
+      { kind: "user", text: "把素材索引的重复项清掉。" },
+      { kind: "assistant", text: "已按内容哈希去重，保留每个素材的最新版本。" },
+    ],
   };
 
   const triggers = [
@@ -577,7 +586,7 @@
       if (p === "/api/events") { this.emit("state", state()); this.emit("super", sup()); return; }
       if (!m) return;
       const id = decodeURIComponent(m[2]);
-      if (m[1] === "external") { this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [] }); return; }
+      if (m[1] === "external") { const item = external.find((row) => row.id === id); this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "" }); return; }
       if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); this.emit("live", liveOf(id)); return; }
       const text = screenOf(id); // the cursor marked (ESC 7) as the hub does
       this.emit("frame", { cols: 96, rows: 30, text, cursor: text.includes("\x1b7") });
@@ -595,7 +604,25 @@
       if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); }
       const m = /^\/api\/panes\/([^/]+)\/chat$/.exec(s.path);
       if (m) { const id = decodeURIComponent(m[1]); s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); s.emit("live", liveOf(id)); }
+      const x = /^\/api\/external\/([^/]+)\/chat$/.exec(s.path);
+      if (x) { const id = decodeURIComponent(x[1]), item = external.find((row) => row.id === id); s.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "" }); }
     }
+  };
+  window.demoExternalComplete = (resultDelay = 0) => {
+    const item = external.find((row) => row.id === "x3");
+    if (!item || item.status !== "working") return false;
+    item.status = "idle";
+    item.live = false;
+    item.updated = new Date().toISOString();
+    const conclusion = { kind: "assistant", text: "连接泄漏来自失败请求未归还连接。已补齐释放路径，200 轮并发回归通过，连接池占用恢复稳定。", turn_ms: 96000 };
+    if (resultDelay > 0) {
+      pushAll();
+      setTimeout(() => { extChats.x3.push(conclusion); pushAll(); }, resultDelay);
+    } else {
+      extChats.x3.push(conclusion);
+      pushAll();
+    }
+    return true;
   };
   const setStatus = (id, st) => { const a = agents.find((x) => x.pane_id === id); if (a) a.status = st; const w = workers.find((x) => x.pane_id === id); if (w) { w.status = st; delete w.recovery; } };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1848,6 +1875,16 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/history") return json({ sessions: history });
     if (p === "/api/transcript" && workerPreview && q.get("session") === endedWorker.session) {
       return json({ messages: extChats["h:h1"], earlier: 0 });
+    }
+    if (p === "/api/transcript" && extChats[q.get("session")]) {
+      return json({ messages: extChats[q.get("session")], earlier: 0 });
+    }
+    if (p === "/api/transcript") {
+      // Ordinary history is queried by its native session id, while the mock
+      // keys transcripts by the route id; resolve through the history fixture.
+      const histRow = history.find((h) => h.session === q.get("session"));
+      const histChat = histRow && extChats["h:" + histRow.id];
+      if (histChat) return json({ messages: histChat, earlier: 0 });
     }
     if (p === "/api/marks") {
       if (method === "POST") {

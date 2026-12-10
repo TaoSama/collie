@@ -13,10 +13,11 @@ import (
 )
 
 type codexReplaySummary struct {
-	humanAt time.Time
-	title   string
-	usage   ctxUsage
-	running bool
+	humanAt  time.Time
+	title    string
+	usage    ctxUsage
+	running  bool
+	turnOpen bool
 }
 
 type codexSummaryEntry struct {
@@ -87,9 +88,10 @@ func scanCodexSummary(path string, checkTurn bool) (codexReplaySummary, error) {
 		if i < 50 && started.IsZero() {
 			started = lineTime(line)
 		}
-		if checkTurn {
-			if start, end := codexTurnMarkers(line); start >= 0 || end >= 0 {
-				summary.running = start > end
+		if start, end := codexTurnMarkers(line); start >= 0 || end >= 0 {
+			summary.turnOpen = start > end
+			if checkTurn {
+				summary.running = summary.turnOpen
 			}
 		}
 		var usage ctxUsage

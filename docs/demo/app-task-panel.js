@@ -44,6 +44,7 @@ collieApp.register(function* (shared) {
     work: ["task.st.work", "在做", "working"],
     ship: ["task.st.ship", "待上线", "online"],
     idle: ["task.st.idle", "空闲", "idle"],
+    done: ["task.st.done", "已完成", "done"],
   };
   const taskStateLabel = (k) => {
     const s = TASK_STATE[k];
@@ -105,13 +106,17 @@ collieApp.register(function* (shared) {
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}</div>
         <div class="tp-follow">${taskFollowupHTML(followup, f.name, activeDecision)}</div></div>`;
     };
-    const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
+    const done = taskCompletions.snapshot(), isDone = taskTab === "done";
+    const doneCount = done?.tasks?.length ?? 0;
+    const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle")
+      .map((k) => [k, tasks.filter((x) => x.state === k).length])
+      .filter(([, n]) => n);
+    if (doneCount) tally.push(["done", doneCount]);
     const goals = (0, shared.taskGoals)();
     const topicsEnabled = typeof shared.sup === "undefined" || shared.sup?.topics_goals !== false;
     const topics = topicsEnabled && typeof shared.taskTopics === "function" ? (0, shared.taskTopics)() : null;
     const hasTopics = topics !== null && topics !== false;
     if (taskTab === "topics" && !hasTopics) taskTab = "active";
-    const done = taskCompletions.snapshot(), isDone = taskTab === "done";
     const header = `<div class="tp-header">
       <div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.CollieI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
       ${pinHintHTML}

@@ -30,7 +30,7 @@ collieApp.register(function* (shared) {
       older: shared.inboxOlder && { next: shared.inboxOlder.next, loading: shared.inboxOlder.loading, error: shared.inboxOlder.error },
       composerMode: shared.inboxMode,
       sendShortcut: (0, shared.sendShortcut)(),
-      draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via },
+      draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via, source: dr.source },
       inputText: shared.inboxInput,
       linkedTopicStatus: shared.activeInboxLink?.topic && !shared.inboxTopicContext
         ? shared.activeInboxLink.topicError || (globalThis.CollieI18n?.t("inbox.openingTopic") ?? "正在打开飞书话题…") : "",

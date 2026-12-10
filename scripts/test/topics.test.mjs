@@ -75,7 +75,7 @@ test("topic chips show color dots and no permanent 全部 pill; the expanded lis
   const topics = T.buildTopics([
     { name: "任务浮层", color: 2, state: "pending", count: 3, latest: "2026-12-06T10:00:00Z" },
     { name: "真机验收", color: 4, state: "doing", count: 2, latest: "2026-12-06T09:00:00Z" },
-    { name: "方向评审", color: 1, state: "done", count: 5, latest: "2026-12-06T08:00:00Z", done_at: "2026-12-06T08:00:00Z" },
+    { name: "方向评审", color: 1, state: "done", manual_closed: true, count: 5, latest: "2026-12-06T08:00:00Z", done_at: "2026-12-06T08:00:00Z" },
   ], [{ id: "e1", topic: "任务浮层", text: "第一条", at: "2026-12-06T10:00:00Z" }]);
   const closed = T.barHTML(topics, {}, esc);
   const chips = [...closed.matchAll(/<button type="button" class="ptx-chip[^"]*"[\s\S]*?<\/button>/g)].map((m) => m[0]);
@@ -94,7 +94,9 @@ test("topic chips show color dots and no permanent 全部 pill; the expanded lis
   assert.doesNotMatch(doneRow, />已完成</, "done row omits redundant 已完成 status label");
   assert.match(open, /只看「任务浮层」· 1 条/);
   assert.match(open, /ptx-bar-note[^>]*><span class="ptx-bar-note-main"><span class="pt-dot"/);
-  assert.match(open, /ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="任务浮层">在面板里读<\/button><\/span>/);
+  assert.match(open, /ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="任务浮层">在面板里读<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="任务浮层">[\s\S]*?标记已完成[\s\S]*?<\/button><\/span>/);
+  assert.match(open, /<button type="button" class="pt-row-act" data-pt-close="任务浮层"[^>]*aria-label="标记已完成 任务浮层">/);
+  assert.match(open, /<button type="button" class="pt-row-act" data-pt-reopen="方向评审"[^>]*aria-label="重新打开 方向评审">/);
   assert.doesNotMatch(open, /看全部/);
 
   const tabHtml = T.topicsTabHTML(topics, { filter: "任务浮层" }, esc);

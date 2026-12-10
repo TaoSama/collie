@@ -228,14 +228,15 @@
 :is(#v-collie, #run-view) .mine > .pin-ind { margin: 0 4px 3px 0; }
 .pin-ind svg { width: 12.5px; height: 12.5px; stroke-width: calc(1.85 * var(--stroke)); }
 .pin-ind .pin-body { fill: color-mix(in srgb, currentColor 18%, transparent); }
-/* Pane, external and run threads reuse the same hover action row. */
-.thread .msg:is(:hover, :focus-within) .msg-acts,
-.thread .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
+/* Pane and history threads reuse the hover action row. Live external rows
+   (.ext-msg-wrap) keep their own reveal rules in app-external-session-actions.css. */
+.thread .msg:not(.ext-msg-wrap .msg):is(:hover, :focus-within) .msg-acts,
+.thread .msg:not(.ext-msg-wrap .msg).show-time .msg-acts { opacity: 1; pointer-events: auto; }
 @media (hover: none) {
   .msg-acts, :is(#v-collie, #run-view) .mine .msg-acts { display: none; margin-bottom: 0; }
   :is(#v-collie, #run-view) .msg.show-time .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time ~ .msg-acts { display: flex; }
-  .thread .msg-acts { display: none; margin-bottom: 0; }
-  .thread .msg.show-time .msg-acts { display: flex; }
+  .thread .msg:not(.ext-msg-wrap .msg) .msg-acts { display: none; margin-bottom: 0; }
+  .thread .msg:not(.ext-msg-wrap .msg).show-time .msg-acts { display: flex; }
 }
 .re-draft {
   display: flex; align-items: center; gap: 6px;

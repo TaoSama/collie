@@ -377,7 +377,10 @@ collieApp.register(function* (shared) {
     const sc = ev.target.closest(".share-card-btn[data-share-card]");
     if (sc) {
       ev.preventDefault();
-      globalThis.collieShareCard?.open?.(sc.dataset.shareCard, sc.closest(".msg"));
+      // Live external rows keep the action row as a sibling of .msg, so fall
+      // back to the wrap's message element when the button is not inside .msg.
+      const msgEl = sc.closest(".msg") || sc.closest(".ext-msg-wrap")?.querySelector(".msg[data-id]");
+      globalThis.collieShareCard?.open?.(sc.dataset.shareCard, msgEl);
       return;
     }
     const pb = ev.target.closest(".pin-btn[data-pin]");

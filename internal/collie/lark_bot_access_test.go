@@ -113,6 +113,13 @@ func TestLarkBotGroupMembersTriggerOnlyWhenAnyoneOpen(t *testing.T) {
 func TestLarkBotOwnerStillWorksAndDMStaysOwnerOnly(t *testing.T) {
 	f := newBotTestFixture(t)
 	f.openGroup(t)
+	setBinding := func(owner string) {
+		f.binding.Store(&extproto.ChannelBinding{ID: "app-1", Owner: owner})
+		f.run.mu.Lock()
+		f.run.status = extproto.Status{State: extproto.StateOK, Binding: &extproto.ChannelBinding{ID: "app-1", Owner: owner}}
+		f.run.mu.Unlock()
+	}
+	setBinding(botOwner)
 	cid := convID(larkBotID, botGroup)
 	if code := setBotConv(t, f.sp, cid, `"anyone":true`); code != http.StatusOK {
 		t.Fatalf("enable anyone = %d", code)
@@ -122,9 +129,14 @@ func TestLarkBotOwnerStillWorksAndDMStaysOwnerOnly(t *testing.T) {
 	if len(f.sp.st.Triggers) != 1 {
 		t.Fatal("the owner must keep working in an open group")
 	}
-	if d, ok := f.sp.larkDeliveryLocked(f.sp.st.Triggers[0]); !ok || d.actor != larkOwner || d.mode != larkRestricted {
+	if d, ok := f.sp.larkDeliveryLocked(f.sp.st.Triggers[0]); !ok || d.actor != larkOwner || d.mode != larkOwner {
 		t.Fatalf("owner group delivery = %+v %t", d, ok)
 	}
+	setBinding("ou_new_owner")
+	if _, ok := f.sp.larkDeliveryLocked(f.sp.st.Triggers[0]); ok {
+		t.Fatal("a group request from the previous binding owner regained owner mode")
+	}
+	setBinding(botOwner)
 
 	// A stranger in the direct chat is rejected regardless of group settings.
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm-stranger",

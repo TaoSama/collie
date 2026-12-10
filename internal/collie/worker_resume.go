@@ -252,9 +252,17 @@ func (sp *Super) resumeDueLocked(w *Worker, status string, now time.Time) bool {
 		return false
 	}
 	for _, t := range sp.st.Triggers {
-		if t.Status == "queued" && slices.Contains(t.Targets, w.Name) {
+		if t.Status != "queued" || !slices.Contains(t.Targets, w.Name) {
+			continue
+		}
+		if t.ID == w.ConvTrigger {
+			return false // redeliver the anchored request before auto-continuing
+		}
+		if w.ConvTrigger == "" || w.Resumed == 0 {
 			return false // a new message for it: that carries it on
 		}
+		// New requests for a dedicated worker wait for its anchored turn; they
+		// must not starve the retry that will settle that turn.
 	}
 	return true
 }
@@ -293,9 +301,13 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	err := sp.sendWorkerResume(ctx, pane, probe, recovering)
 	sp.mu.Lock()
 	var stopActivity *ActivityLogInput
+	var convFailure string
 	defer func() {
 		sp.mu.Unlock()
 		sp.recordWorkerStopActivity(stopActivity)
+		if convFailure != "" {
+			sp.notifyConvError(w, convFailure)
+		}
 	}()
 	w.resumeSending = false
 	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Ended || w.ResumeProbe != probe || !w.ResumeAt.Equal(at) || ctx.Err() != nil {
@@ -321,6 +333,11 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 			w.ResumeProbe = ""
 		}
 		sp.changed()
+	} else if w.Conv != "" {
+		msg := "Collie could not tell it to carry on: " + err.Error()
+		w.planStop(msg, time.Now())
+		sp.failWorkerConvTurnLocked(w, "专属助手自动续跑失败，请在 Collie 查看会话")
+		convFailure = fmt.Sprintf("专属助手 %s 自动续跑失败，未发回外部会话：%s", w.Name, clip(msg, 200))
 	} else {
 		stopActivity = sp.workerStoppedLocked(w, "Collie could not tell it to carry on: "+err.Error(), "", time.Now())
 	}

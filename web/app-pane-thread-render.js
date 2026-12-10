@@ -236,9 +236,18 @@ collieApp.register(function* (shared) {
           i++;
           continue;
         }
-        html += m.kind === "user"
-          ? `<div class="msg user${m.sending ? " sending" : ""}">${(0, shared.userText)(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}" data-id="${(0, shared.esc)((0, shared.nonMainShare.virtualId)(m))}">${(0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true })}${(0, shared.nonMainShare.shareActHTML)(m)}</div>`;
+        const isUserMsg = m.kind === "user";
+        const className = isUserMsg
+          ? `msg user${m.sending ? " sending" : ""}`
+          : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
+        const body = isUserMsg
+          ? (0, shared.userText)(m.text)
+          : (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true });
+        html += el.id === "x-thread" && !String(shared.extCur || "").startsWith("h:") && typeof shared.extMessageRow === "function"
+          ? (0, shared.extMessageRow)(m, i, className, body)
+          : isUserMsg
+            ? `<div class="${className}">${body}</div>`
+            : `<div class="${className}" data-id="${(0, shared.esc)((0, shared.nonMainShare.virtualId)(m))}">${body}${(0, shared.nonMainShare.shareActHTML)(m)}</div>`;
         cut();
         appendReceipt(i);
         i++;

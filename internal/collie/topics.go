@@ -141,6 +141,7 @@ type topicView struct {
 	Worker              string     `json:"worker,omitempty"` // the latest worker on it
 	HasWaitingTimer     bool       `json:"has_waiting_timer,omitempty"`
 	WaitingTimerNextRun *time.Time `json:"waiting_timer_next_run,omitempty"`
+	ManualClosed        bool       `json:"manual_closed,omitempty"` // the human marked it done; fresh activity clears the marker
 }
 
 func isTopicChatEntry(e *Entry) bool {
@@ -293,6 +294,10 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			sp.clearTopicDoneAtLocked(out[i].Name)
 		}
 	}
+	// A persisted manual close wins over the live signals above: the topic
+	// stays in the done group (and shows the close time) until new activity
+	// clears the marker, at which point ordinary derivation takes over.
+	sp.applyManualCloseLocked(out)
 	slices.SortFunc(out, func(a, b topicView) int {
 		if c := cmp.Compare(topicStateRank(a.State), topicStateRank(b.State)); c != 0 {
 			return c

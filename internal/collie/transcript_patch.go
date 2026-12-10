@@ -5,6 +5,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 )
 
 // msgSync sends a transcript to one viewer as patches: the first carries the
@@ -21,13 +22,14 @@ type msgSync struct {
 }
 
 type msgPatch struct {
-	Generation string     `json:"generation,omitempty"`
-	AppendText string     `json:"append_text,omitempty"` // extends the message immediately before From
-	Base       int        `json:"base"`                  // position of the first message in the view
-	From       int        `json:"from"`                  // position of msgs[0]
-	Msgs       []*Message `json:"msgs"`
-	Earlier    int64      `json:"earlier,omitempty"` // cursor for older messages (see earlier)
-	Plan       []planStep `json:"plan"`
+	Generation    string     `json:"generation,omitempty"`
+	SourceUpdated time.Time  `json:"source_updated,omitzero"`
+	AppendText    string     `json:"append_text,omitempty"` // extends the message immediately before From
+	Base          int        `json:"base"`                  // position of the first message in the view
+	From          int        `json:"from"`                  // position of msgs[0]
+	Msgs          []*Message `json:"msgs"`
+	Earlier       int64      `json:"earlier,omitempty"` // cursor for older messages (see earlier)
+	Plan          []planStep `json:"plan"`
 }
 
 type messageSnapshot struct {

@@ -162,11 +162,12 @@ collieApp.register(function* (shared) {
     const id = shared.inboxCur, conv = shared.inboxDetail?.conv;
     const personal = !confirmDraft && button.hasAttribute("data-conv-send-personal");
     if (inboxReplies.has(id)) return;
-    const draft = shared.inboxDraft, input = shared.inboxInput, seq = shared.inboxDraftSeq, topicContext = shared.inboxTopicContext;
+    const draft = shared.inboxDraft, input = shared.inboxInput, seq = shared.inboxDraftSeq, topicContext = shared.inboxTopicContext, mode = shared.inboxMode;
     const larkReply = shared.inboxLark.sendOpts();
     const linked = shared.activeInboxLink;
     if (linked?.topic && !linked.topicThread) return;
-    const reminder = !confirmDraft && linked?.prefilled && topicContext === (linked.topicThread || "") ? linked.draft : "";
+    const linkedReminder = linked?.prefilled && topicContext === (linked.topicThread || "") ? linked.draft : "";
+    const reminder = confirmDraft ? draft?.reminderId || linkedReminder : linkedReminder;
     const ta = (0, shared.$)(confirmDraft ? "#inbox-detail [data-conv-draft-text]" : "#inbox-detail [data-conv-input]");
     const raw = ta?.value ?? (confirmDraft ? draft?.text || "" : input);
     const text = raw.trim();
@@ -189,8 +190,13 @@ collieApp.register(function* (shared) {
     const withFooter = confirmDraft
       ? !!(0, shared.$)("#inbox-detail [data-conv-draft-footer]")?.checked
       : !!(reminder && linked?.watchRuleID && !linked.watchNoAIFooter && !personal);
+    const buttonHTML = button.innerHTML;
+    const composerPanel = typeof button.closest === "function" ? (confirmDraft ? button.closest(".conv-draft") : button.hasAttribute("data-conv-ai-direct") ? button.closest(".conv-dock") : null) : null;
+    const composerControls = composerPanel ? [...composerPanel.querySelectorAll("textarea, button, input")] : [];
     inboxReplies.add(id);
-    (0, shared.busy)(button);
+    (0, shared.busy)(button, true, globalThis.CollieI18n?.t("inbox.sending") ?? "发送中…");
+    for (const control of composerControls) control.disabled = true;
+    button.disabled = true;
     try {
       if (sendFiles.length) {
         await fileBox.ready(sendFiles);
@@ -210,7 +216,8 @@ collieApp.register(function* (shared) {
       if (id === shared.inboxCur) {
         if (seq === shared.inboxDraftSeq) {
           if (confirmDraft && shared.inboxDraft === draft && draft?.text === raw) shared.inboxDraft = null;
-          if (shared.inboxInput === input && (confirmDraft ? !shared.inboxDraft : shared.inboxMode === "reply")) shared.inboxInput = "";
+          if (shared.inboxInput === input && (confirmDraft ? !shared.inboxDraft : mode === "reply" || mode === "ai")) shared.inboxInput = "";
+          if (confirmDraft && reminder && !shared.inboxDraft) shared.inboxMode = "reply";
         }
         if (topicContext === shared.inboxTopicContext) {
           shared.inboxLark.sent(larkReply);
@@ -234,6 +241,9 @@ collieApp.register(function* (shared) {
     } finally {
       inboxReplies.delete(id);
       (0, shared.busy)(button, false);
+      if (typeof buttonHTML === "string") button.innerHTML = buttonHTML;
+      for (const control of composerControls) control.disabled = false;
+      button.disabled = false;
     }
   }
   const inboxCardActions = new Set();

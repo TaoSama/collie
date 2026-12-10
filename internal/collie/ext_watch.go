@@ -171,6 +171,10 @@ type ingressEvalResult struct {
 	entries        []*Entry
 	notices        []notice
 	semantic       []watchSemanticDispatch
+	// manualReopenTopics lists manually closed topics whose markers an early
+	// timer-wake removed inside the transaction; applyIngressEvalLocked mirrors
+	// the committed KV deletion into memory after Commit.
+	manualReopenTopics []string
 }
 
 func (f WatchFilter) isEmpty() bool {
@@ -1204,6 +1208,10 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 
 	// Step 3: One-shot Timer --wake-on conditions (always skip self/echo).
 	if !ev.FromYou && !ev.Ours {
+		// Timer hits on one event are collected first, then their marker
+		// removals are written in one combined KV payload after the loop, so
+		// several hits never re-introduce each other's manual-close marker.
+		var wakeReopenTopics map[string]bool
 		for _, tm := range sp.st.Timers {
 			if !tm.Enabled || tm.WakeOn == nil {
 				continue
@@ -1253,14 +1261,29 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			}
 			res.timerUpdates[tmCopy.ID] = &tmCopy
 
-			if legacyCandidate {
-				continue
-			}
-
 			targetThread := tmCopy.Thread
 			if targetThread == "" {
 				targetThread = mainThread
 			}
+			// The timer firing is itself fresh activity, mirroring
+			// fireWatchTimerTimeoutLocked, so reopen the marker even when a legacy
+			// trigger is also emitted for this message; the continue below only
+			// suppresses the duplicate wake trigger, not the reopen.
+			if isMainThread(targetThread) {
+				if topic := cleanTopic(tmCopy.Topic); topic != "" {
+					if _, ok := sp.topicManualClosed[topic]; ok {
+						if wakeReopenTopics == nil {
+							wakeReopenTopics = map[string]bool{}
+						}
+						wakeReopenTopics[topic] = true
+					}
+				}
+			}
+
+			if legacyCandidate {
+				continue
+			}
+
 			text := formatTimerEarlyWakeText(&tmCopy, ev)
 			trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, timerTriggerKey("timer-wake", tmCopy.ID, tmCopy.WakeGen), tmCopy.Target, tmCopy.ID)
 			if trig != nil {
@@ -1281,6 +1304,23 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 				}
 				res.triggers = append(res.triggers, trig)
 			}
+		}
+		if len(wakeReopenTopics) > 0 {
+			topics := make([]string, 0, len(wakeReopenTopics))
+			for topic := range wakeReopenTopics {
+				topics = append(topics, topic)
+			}
+			slices.Sort(topics)
+			manualJSON, hasManual, err := sp.manualReopenKVLocked(topics...)
+			if err != nil {
+				return ingressEvalResult{}, err
+			}
+			if hasManual {
+				if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicManualCloseKVKey, manualJSON); err != nil {
+					return ingressEvalResult{}, err
+				}
+			}
+			res.manualReopenTopics = topics
 		}
 	}
 
@@ -1392,6 +1432,13 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 	for id, th := range stagedThreads {
 		*sp.threadLocked(id) = *th
 		changed = true
+	}
+	// Early timer-wake reopen markers were removed inside the transaction; mirror
+	// each deletion before appending entries so a later append can never leave a
+	// stale manualDirty that this global clear would otherwise wipe (same order
+	// as commitTriggerProgressLocked).
+	for _, topic := range res.manualReopenTopics {
+		sp.applyCommittedManualReopenLocked(topic)
 	}
 	for _, entry := range res.entries {
 		sp.appendEntryLocked(entry)
@@ -1716,6 +1763,17 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 	if targetThread == "" {
 		targetThread = mainThread
 	}
+	// Reopen a manually closed topic when its main-thread watch timer fires,
+	// persisting the marker removal in the same transaction as the trigger.
+	manualReopenTopic, manualReopenJSON := "", ""
+	if isMainThread(targetThread) {
+		if j, ok, err := sp.manualReopenKVLocked(cleanTopic(tmCopy.Topic)); err != nil {
+			log.Printf("watch timer %s manual reopen kv: %v", t.ID, err)
+			return
+		} else if ok {
+			manualReopenTopic, manualReopenJSON = cleanTopic(tmCopy.Topic), j
+		}
+	}
 	text := formatTimerTimeoutText(&tmCopy)
 	trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, timerTriggerKey("timer-timeout", tmCopy.ID, tmCopy.WakeGen), tmCopy.Target, tmCopy.ID)
 	if trig != nil {
@@ -1727,6 +1785,13 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 		if err := setWatchHitTrigger(tx, consumedKey, "once", trig.ID); err != nil {
 			sp.st.Seq = prevSeq
 			log.Printf("watch timer %s hit trigger: %v", t.ID, err)
+			return
+		}
+	}
+	if manualReopenJSON != "" {
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicManualCloseKVKey, manualReopenJSON); err != nil {
+			sp.st.Seq = prevSeq
+			log.Printf("watch timer %s manual reopen persist: %v", t.ID, err)
 			return
 		}
 	}
@@ -1743,6 +1808,7 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 			sp.watches[idx] = linkedWatchCopy
 		}
 	}
+	sp.applyCommittedManualReopenLocked(manualReopenTopic)
 	sp.publishTriggerLocked(trig, th)
 	sp.changed()
 }

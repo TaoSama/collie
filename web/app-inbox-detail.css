@@ -85,7 +85,7 @@
 .conv-quick-row { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .conv-quick-row::-webkit-scrollbar { display: none; }
 .conv-chip-btn {
-  flex: none; height: 26px; padding: 0 9px; border-radius: 999px;
+  flex: none; position: relative; height: 26px; padding: 0 9px; border-radius: 999px;
   border: var(--bw) solid var(--line-2); background: var(--bg-2); color: var(--t-secondary);
   font-size: var(--fs-tiny); font-weight: var(--fw-medium); cursor: pointer; white-space: nowrap;
 }
@@ -129,7 +129,9 @@
 .conv-draft-status .conv-draft-title { flex-wrap: wrap; row-gap: 2px; }
 .conv-draft-context { font-size: var(--fs-tiny); }
 .conv-draft-elapsed { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.conv-draft-tools { display: inline-flex; align-items: center; gap: 5px; }
+.conv-draft-tools { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.conv-draft-tools .conv-chip-btn { display: inline-flex; align-items: center; gap: 4px; }
+.conv-draft-tools .conv-chip-btn > svg { width: 12px; height: 12px; }
 .conv-draft-tools .icon-btn { width: 26px; height: 26px; }
 .conv-draft-tools .icon-btn > svg { width: 14px; height: 14px; }
 .conv-draft-text {
@@ -177,6 +179,13 @@
   .conv-back { display: inline-grid; }
   .conv-close { display: inline-flex; }
   .conv-mode { font-size: var(--fs-small); height: 32px; }
+  .conv-shortcut, .conv-draft-discard-foot { display: none; }
+  .conv-draft { padding: 9px 10px; gap: 7px; }
+  .conv-draft-tools { width: 100%; }
+  .conv-draft-tools .conv-chip-btn::after { content: ""; position: absolute; inset: -9px 0; }
+  .conv-draft-tools > [data-conv-draft-cancel] { margin-left: auto; }
+  .conv-draft .btn, .conv-act-btn { min-height: 44px; }
+  .conv-cbox .conv-draft-text { min-height: 70px; }
   .conv-act-btn > span { display: inline; }
   .ext-qr { flex-direction: column; align-items: flex-start; }
 }

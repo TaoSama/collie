@@ -34,7 +34,7 @@ function loadTopicsWithI18n(lang = "zh") {
 const sampleTopics = (T) => T.buildTopics([
   { name: "新版话题排查", color: 1, state: "pending", count: 4, latest: "2026-12-07T18:55:00+08:00" },
   { name: "上游合入投递重试", color: 2, state: "doing", count: 6, latest: "2026-12-07T18:52:00+08:00" },
-  { name: "决策选项交互", color: 5, state: "done", count: 8, latest: "2026-12-07T18:40:00+08:00", done_at: "2026-12-07T18:23:00+08:00" },
+  { name: "决策选项交互", color: 5, state: "done", manual_closed: true, count: 8, latest: "2026-12-07T18:40:00+08:00", done_at: "2026-12-07T18:23:00+08:00" },
 ], [
   { id: "e1", topic: "新版话题排查", text: "收到，立刻派工定位。", at: "2026-12-07T18:55:00+08:00" },
   { id: "e2", topic: "上游合入投递重试", text: "已补齐投递重试单测。", at: "2026-12-07T18:52:00+08:00" },
@@ -74,7 +74,9 @@ test("topic bar filtered state adds has-filter, trailing ×, clear aria-label, a
   const doneRow = html.match(/<button type="button" class="pt-row" data-pt-open="决策选项交互"[\s\S]*?<\/button>/)?.[0] || "";
   assert.match(doneRow, /<span class="pt-row-tail"><time class="tp-time pt-row-time" datetime="2026-12-07T18:23:00\+08:00">[^<]+<\/time><\/span>/);
   assert.doesNotMatch(doneRow, /pt-cue|已完成/, "done row shows completion time instead of redundant 已完成 label");
-  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="新版话题排查">在面板里读<\/button><\/span>/);
+  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="新版话题排查">在面板里读<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="新版话题排查">[\s\S]*?标记已完成[\s\S]*?<\/button><\/span>/);
+  assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="新版话题排查"[^>]*aria-label="标记已完成 新版话题排查">/);
+  assert.match(html, /<button type="button" class="pt-row-act" data-pt-reopen="决策选项交互"[^>]*aria-label="重新打开 决策选项交互">/);
   assert.doesNotMatch(html, /看全部/);
 
   // Done topic without authoritative done_at omits empty tail (never falls back to latest/latestEntry.at); selected done topic keeps time + check.
@@ -100,7 +102,7 @@ test("topic bar English locale renders complete bilingual copy with zero CJK res
   const topics = T.buildTopics([
     { name: "Alpha", color: 1, state: "pending", count: 2, latest: "2026-12-07T18:55:00Z" },
     { name: "Beta", color: 2, state: "doing", count: 3, latest: "2026-12-07T18:50:00Z" },
-    { name: "Gamma", color: 3, state: "done", count: 1, latest: "2026-12-07T18:59:00Z", done_at: "2026-12-07T18:10:00Z" },
+    { name: "Gamma", color: 3, state: "done", manual_closed: true, count: 1, latest: "2026-12-07T18:59:00Z", done_at: "2026-12-07T18:10:00Z" },
   ], [{ id: "e1", topic: "Alpha", text: "Ready to review", at: "2026-12-07T18:55:00Z" }]);
 
   const html = T.barHTML(topics, { filter: "Alpha", open: true, washes: true, shown: 2 }, esc);
@@ -115,7 +117,8 @@ test("topic bar English locale renders complete bilingual copy with zero CJK res
   const doneRowEn = html.match(/<button type="button" class="pt-row" data-pt-open="Gamma"[\s\S]*?<\/button>/)?.[0] || "";
   assert.match(doneRowEn, /<time class="tp-time pt-row-time" datetime="2026-12-07T18:10:00Z">[^<]+<\/time>/);
   assert.doesNotMatch(doneRowEn, />Done</, "English done row omits redundant Done status label");
-  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="Alpha">Read in panel<\/button><\/span>/);
+  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="Alpha">Read in panel<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="Alpha">[\s\S]*?Mark done[\s\S]*?<\/button><\/span>/);
+  assert.match(html, /<button type="button" class="pt-row-act" data-pt-reopen="Gamma"[^>]*aria-label="Reopen Gamma">/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/, "English barHTML must contain zero CJK characters");
 });
 
@@ -459,7 +462,7 @@ test("topic bar CSS: matches target tokens, restores droplet fill, caps panel he
   assert.match(css, /\.ptx-bar-panel\s*\{[^}]*margin-bottom:\s*8px;[^}]*max-height:\s*min\(300px,\s*calc\(var\(--vh,\s*100vh\) \* \.46\)(?:,\s*var\(--composer-overlay-max,\s*46vh\))?\)/);
   assert.match(css, /@media \(max-width:\s*760px\)[\s\S]*?\.ptx-bar-panel\s*\{\s*max-height:\s*min\(334px,\s*calc\(var\(--vh,\s*100dvh\) \* \.42\),\s*var\(--composer-overlay-max,\s*42vh\)\)/);
   assert.doesNotMatch(css, /\.ptx-bar-panel\s*\{[^}]*position:\s*absolute/, "expanded panel stays in normal document flow");
-  assert.doesNotMatch(css, /\.ptx-bar-note-acts\s*\{[^}]*gap:/, "single-button note actions omit dead gap");
+  assert.match(css, /\.ptx-bar-note-acts\s*\{[^}]*gap:\s*6px/, "the read-in-panel and close buttons keep a 6px gap");
   assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip:not\(\.on\) \.ptx-pill\s*\{[^}]*--topic-pill-bg-dim[^}]*color:\s*var\(--t-meta\)/);
   assert.match(css, /\.ptx-chip\.on \.ptx-pill\s*\{[^}]*padding-right:\s*8px[^}]*--topic-pill-bg-on[^}]*1\.5px/);
   assert.match(css, /\.ptx-chip\.is-done \.ptx-pill\s*\{[^}]*border:\s*var\(--bw\) dashed[^}]*--topic-pill-border[^}]*box-shadow:\s*none/);

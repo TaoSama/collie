@@ -226,14 +226,58 @@
     return `<span class="im-mention"${self ? ' data-self' : ""}>${body}</span>`;
   }
 
-  function nodes(values, depth = 0, linkify = false, lark) {
+  function hasNestedControls(values, depth = 0, linkify = false) {
+    if (depth > 20) return true;
+    return (Array.isArray(values) ? values : []).slice(0, 400).some((n) => n && (
+      ["link", "link-card", "button", "select", "overflow", "date", "time", "datetime", "input", "form", "disclosure", "panel", "file"].includes(n.kind) ||
+      (n.kind === "markdown" && (/https?:\/\//i.test(n.text || "") || /\]\([^)]+\)/.test(n.text || ""))) ||
+      (linkify && n.kind === "text" && /https?:\/\//i.test(n.text || "")) ||
+      hasNestedControls(n.children, depth + 1, linkify)
+    ));
+  }
+
+  const MAX_PANEL_LABEL_LENGTH = 200;
+
+  function* visibleTextChunks(values, depth = 0) {
+    if (depth > 20) return;
+    for (const n of (Array.isArray(values) ? values : []).slice(0, 400)) {
+      if (!n || ["image", "file"].includes(n.kind)) continue;
+      const own = n.kind === "markdown" ? String(n.text || "")
+        .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`~]+/g, "") : n.text || "";
+      yield `${own} `;
+      yield* visibleTextChunks(n.children, depth + 1);
+      yield " ";
+    }
+  }
+
+  function panelLabel(values, depth) {
+    const label = [];
+    let pendingSpace = false;
+    for (const chunk of visibleTextChunks(values, depth)) {
+      for (const char of chunk) {
+        if (/\s/.test(char)) {
+          pendingSpace = label.length > 0;
+          continue;
+        }
+        if (label.length + (pendingSpace ? 2 : 1) > MAX_PANEL_LABEL_LENGTH) {
+          return label.slice(0, MAX_PANEL_LABEL_LENGTH - 1).join("") + "…";
+        }
+        if (pendingSpace) label.push(" ");
+        label.push(char);
+        pendingSpace = false;
+      }
+    }
+    return label.join("");
+  }
+
+  function nodes(values, depth = 0, linkify = false, lark, allowPanelActions = false) {
     if (!Array.isArray(values) || depth > 20) return "";
     return values.slice(0, 400).map((n) => {
       if (!n || typeof n.kind !== "string") return "";
       const value = n.text;
       const text = esc(value);
       const linkChildren = linkify && !["link", "code", "button"].includes(n.kind);
-      const children = nodes(n.children, depth + 1, linkChildren, ["link", "code", "button"].includes(n.kind) ? undefined : lark);
+      const children = nodes(n.children, depth + 1, linkChildren, ["link", "code", "button"].includes(n.kind) ? undefined : lark, allowPanelActions);
       const inner = (n.kind === "text" ? window.collieInboxEmoji.text(value, lark, linkify ? plainText : esc) : text) + children;
       if (Object.hasOwn(containers, n.kind)) {
         const [tag, cls] = containers[n.kind];
@@ -263,7 +307,14 @@
             <summary>${labels}${icon}</summary><div class="im-disclosure-body">${children}</div></details>`;
         }
         case "panel": {
-          const url = httpURL(n.url), act = actionAttrs(n);
+          const url = httpURL(n.url), act = allowPanelActions ? actionAttrs(n) : "";
+          if ((url || act) && !n.disabled && !hasNestedControls(n.children, depth + 1, linkify)) {
+            const label = panelLabel(n.children, depth + 1) || tx(url ? "im.openLink" : "im.runAction", url ? "打开链接" : "执行操作");
+            const target = url
+              ? `<a class="im-panel-target" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(label)}"></a>`
+              : `<button type="button" class="im-panel-target"${act} aria-label="${esc(label)}"></button>`;
+            return `<div class="im-panel"${panelAttrs(n)}><div class="im-panel-content" aria-hidden="true">${inner}</div>${target}</div>`;
+          }
           const link = url && !n.disabled ? external(url, tx("im.openLink", "打开链接"), "im-panel-link") : "";
           const button = act ? `<button type="button" class="btn small im-action"${act}>${tx("im.runAction", "执行操作")}</button>` : "";
           return `<div class="im-panel"${panelAttrs(n)}>${inner}${link || button}</div>`;
@@ -396,7 +447,7 @@
 
   function render(view, ctx = {}) {
     if (view.kind === "forward" && view.forward) return forwardView(view, false, ctx.lark);
-    const body = nodes(view.nodes, 0, view.kind === "post", ctx.lark);
+    const body = nodes(view.nodes, 0, view.kind === "post", ctx.lark, view.kind === "card" && !!(ctx.convId && ctx.msgId));
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
     const isCard = view.kind === "card", isEvent = view.kind === "calendar";
