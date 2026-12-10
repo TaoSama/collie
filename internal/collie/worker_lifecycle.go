@@ -178,7 +178,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			return
 		}
 		ext, _, _ := channelOf(snapshot.Thread)
-		if trigger == "" && isLarkExtension(ext) {
+		// No anchored turn means a repeated observation: Lark conversations park
+		// here by design, and any channel whose last turn already failed has nothing
+		// new to settle, so neither re-reads the screen nor re-notifies the owner.
+		if trigger == "" && (isLarkExtension(ext) || snapshot.RuntimeError) {
 			return
 		}
 		// An extension conversation's agent: its turn's last message is the
@@ -192,7 +195,16 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		text := sp.convLastReply(ctx, &snapshot, replyTrigger)
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
-			if classifyStop(msg).retryable() {
+			// A dedicated conversation turn is synchronous: its external chat is
+			// waiting on this answer. Retry in place only what can clear by itself:
+			// transient blips and a generic 429/rate bump carrying no deterministic
+			// exhaustion marker. A hard quota (explicit exhaustion or known long
+			// reset, excluding a short per-second/minute burst the watchdog also
+			// treats as transient) is hours away, so carrying on then would answer a
+			// stale chat; fail it visibly once and let the owner or Router re-dispatch.
+			kind := classifyStop(msg)
+			hardQuota := hardQuotaLineMatches(msg) && !transientRateBurstRe.MatchString(msg)
+			if kind == stopBlip || (kind == stopQuota && !hardQuota) {
 				sp.mu.Lock()
 				_, generation := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
 				// Only a real generation change suppresses the retry plan. A

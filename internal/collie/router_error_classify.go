@@ -129,7 +129,7 @@ var (
 
 	routerServerBackoffErrRe = regexp.MustCompile(`(?i)(` +
 		`rate.?limit(?:ed|_error|\s+exceeded|\s+reached)?\b|too\s+many\s+requests|retry-after|resource.?exhausted|` +
-		`usage\s+limit|limit\s+reached|quota\s+exceeded|exceeded\s+your(?:\s+current)?\s+quota|daily\s+limit|` +
+		`usage\s+limit|limit\s+reached|quota\s+exceeded|` + quotaReachedPat + `|exceeded\s+your(?:\s+current)?\s+quota|daily\s+limit|` +
 		`(?:hit|reached)\s+your(?:\s+\w+)?\s+limit|try\s+again\s+(?:at|in)\s+|` +
 		`overloaded(?:_error)?\b|service[\s_-]+unavailable|\btemporarily\s+unavailable\b|bad[\s_-]+gateway|gateway[\s_-]+timeout|internal\s+server\s+error|` +
 		`connection\s+(?:dropped|reset|refused|closed|error)(?:\s+by\s+peer)?|\beconnreset\b|\beconnrefused\b|\betimedout\b|socket\s+hang\s+up|fetch\s+failed|` +
@@ -155,7 +155,7 @@ var (
 	routerModelErrRe         = regexp.MustCompile(`(?i)(invalid model|unsupported model|unknown model|model not found|no models?\s+(?:available|configured)|模型不可用|不支持的模型)`)
 	routerContextErrRe       = regexp.MustCompile(`(?i)(context\s+length\s+exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|request\s+too\s+large|上下文超限)`)
 	routerNotInstalledErrRe  = regexp.MustCompile(`(?i)(executable\s+file\s+not\s+found|command\s+not\s+found)`)
-	routerRateErrRe          = regexp.MustCompile(`(?i)(rate.?limit|too\s+many\s+requests|retry-after|resource.?exhausted|usage\s+limit|limit\s+reached|quota\s+exceeded|exceeded\s+your(?:\s+current)?\s+quota|daily\s+limit|(?:hit|reached)\s+your(?:\s+\w+)?\s+limit|try\s+again\s+(?:at|in)\s+|请求频率过高|触发限流|频率限制)`)
+	routerRateErrRe          = regexp.MustCompile(`(?i)(rate.?limit|too\s+many\s+requests|retry-after|resource.?exhausted|usage\s+limit|limit\s+reached|quota\s+exceeded|` + quotaReachedPat + `|exceeded\s+your(?:\s+current)?\s+quota|daily\s+limit|(?:hit|reached)\s+your(?:\s+\w+)?\s+limit|try\s+again\s+(?:at|in)\s+|请求频率过高|触发限流|频率限制)`)
 	routerNetworkErrRe       = regexp.MustCompile(`(?i)(connection\s+(?:dropped|reset|refused|closed|error)|econnreset|econnrefused|etimedout|socket\s+hang\s+up|fetch\s+failed|dial\s+tcp|no\s+such\s+host|network\s+is\s+unreachable|broken\s+pipe|unexpected\s+eof|tls\s+handshake\s+timeout|deadline[_\s]+exceeded|timed?\s*out|网络连接|连接超时)`)
 )
 
