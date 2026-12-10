@@ -5,8 +5,17 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 )
+
+// retryBaselineUsable reports whether a captured retry baseline anchors at
+// least one receipt channel. A baseline with neither a readable screen nor a
+// verifiable log cursor blinds both confirmation paths; persisting one turns
+// an actually delivered retry into a permanent false failed/unknown.
+func retryBaselineUsable(b *deliveryBaseline) bool {
+	return b != nil && (b.ScreenOK || b.canCheckLog())
+}
 
 type receiptEvidence struct {
 	screen   string
@@ -107,24 +116,39 @@ func (sp *Super) effectiveDeliveryBaselineLocked(target string, t *Trigger, atte
 }
 
 func (sp *Super) captureRetryBaselinesSync(ctx context.Context, pane string, list []*Trigger) []*deliveryBaseline {
-	readCtx, cancel := context.WithTimeout(ctx, time.Second)
-	var info struct {
-		Agent Agent `json:"agent"`
-	}
-	screenOK := false
-	screenText := ""
-	if pane != "" && sp.s.herdr.Call(readCtx, "agent.get", map[string]any{"target": pane}, &info) == nil {
-		if res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines); err == nil {
-			screenOK = true
-			screenText = res.Text
+	// Screen and transcript reads are independent: capture them together so a
+	// slow terminal read cannot consume the whole budget before the log cursor
+	// is read. The screen branch keeps its own 1s cap; the outer baseline budget
+	// bounds the whole join.
+	var (
+		screenOK   bool
+		screenText string
+		kind       string
+		screenWG   sync.WaitGroup
+	)
+	screenWG.Add(1)
+	go func() {
+		defer screenWG.Done()
+		readCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var info struct {
+			Agent Agent `json:"agent"`
 		}
-	}
-	cancel()
+		if pane != "" && sp.s.herdr.Call(readCtx, "agent.get", map[string]any{"target": pane}, &info) == nil {
+			kind = deref(info.Agent.Agent)
+			if res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines); err == nil {
+				screenOK = true
+				screenText = res.Text
+			}
+		}
+	}()
+
 	logCursor, logOK := sp.s.promptEventBaseline(ctx, pane, list[0].ID)
 	if logCursor.Generation == "" || logCursor.Anchor == "" {
 		logOK = false
 	}
-	kind := deref(info.Agent.Agent)
+	screenWG.Wait()
+
 	nonce := retryNonce()
 	out := make([]*deliveryBaseline, len(list))
 	for i, t := range list {

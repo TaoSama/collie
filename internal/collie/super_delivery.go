@@ -396,6 +396,10 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	if rejectedRetry && !private {
 		baselines = sp.captureRetryBaselines(ctx, pane, list)
 		baseline = baselines[0]
+		if !retryBaselineUsable(baseline) {
+			sp.deferRetryBaseline(target, pane, list)
+			return
+		}
 	}
 	var text string
 	var ok bool

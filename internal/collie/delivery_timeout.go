@@ -8,10 +8,15 @@ import (
 )
 
 const (
-	defaultDeliveryBaselineTimeout      = 750 * time.Millisecond
+	// defaultDeliveryBaselineTimeout bounds the parallel screen and transcript
+	// baseline reads. The two branches run concurrently, so the budget covers
+	// the slower branch rather than their sum; 2s aligns with promptLogWait.
+	defaultDeliveryBaselineTimeout      = 2 * time.Second
 	defaultDeliveryPromptTimeout        = 10 * time.Second
 	defaultDeliveryBaselineWarnInterval = 30 * time.Second
 )
+
+func retryBaselineReadKey(pane string) string { return "retry:" + pane }
 
 func (sp *Super) deliveryBaselineBudget() time.Duration {
 	if sp != nil && sp.deliveryBaselineTimeout > 0 {
@@ -52,28 +57,52 @@ func (sp *Super) finishBaselineRead(key string) {
 	sp.baselineMu.Unlock()
 }
 
+// baselineWarnAllowedLocked applies the per-pane warning throttle and records
+// the emission time. Caller holds baselineMu.
+func (sp *Super) baselineWarnAllowedLocked(key string, now time.Time) bool {
+	if sp.baselineWarnAt == nil {
+		sp.baselineWarnAt = map[string]time.Time{}
+	}
+	for k, at := range sp.baselineWarnAt {
+		if at.After(now) || !at.Add(defaultDeliveryBaselineWarnInterval).After(now) {
+			delete(sp.baselineWarnAt, k)
+		}
+	}
+	last := sp.baselineWarnAt[key]
+	if !last.IsZero() && now.Sub(last) < defaultDeliveryBaselineWarnInterval {
+		return false
+	}
+	sp.baselineWarnAt[key] = now
+	return true
+}
+
 func (sp *Super) warnDeliveryBaselineTimeout(key, pane string, budget time.Duration, reason string) {
 	if sp == nil {
 		return
 	}
 	now := sp.now()
 	sp.baselineMu.Lock()
-	if sp.baselineWarnAt == nil {
-		sp.baselineWarnAt = map[string]time.Time{}
-	}
-	for key, at := range sp.baselineWarnAt {
-		if at.After(now) || !at.Add(defaultDeliveryBaselineWarnInterval).After(now) {
-			delete(sp.baselineWarnAt, key)
-		}
-	}
-	last := sp.baselineWarnAt[key]
-	emit := last.IsZero() || now.Sub(last) >= defaultDeliveryBaselineWarnInterval
-	if emit {
-		sp.baselineWarnAt[key] = now
-	}
+	emit := sp.baselineWarnAllowedLocked(key, now)
 	sp.baselineMu.Unlock()
 	if emit {
 		log.Printf("retry baseline for %s skipped (%s, budget=%v); using an empty baseline", pane, reason, budget)
+	}
+}
+
+// warnRetryBaselineDeferred reports a retry that cannot be anchored by either
+// receipt channel and is held for the next tick. It has its own throttle slot
+// so the defer decision stays visible even when the capture timeout warning
+// already consumed the shared read-key throttle.
+func (sp *Super) warnRetryBaselineDeferred(key, pane string) {
+	if sp == nil {
+		return
+	}
+	now := sp.now()
+	sp.baselineMu.Lock()
+	emit := sp.baselineWarnAllowedLocked(key+":defer", now)
+	sp.baselineMu.Unlock()
+	if emit {
+		log.Printf("retry baseline for %s has neither screen nor log anchor; deferring the retry to the next tick", pane)
 	}
 }
 
@@ -84,6 +113,41 @@ func emptyRetryBaselines(list []*Trigger) []*deliveryBaseline {
 		out[i] = &deliveryBaseline{Nonce: nonce}
 	}
 	return out
+}
+
+// deferRetryBaseline holds a rejected retry without submitting it blind. The
+// durable hold deadline bounds this wait: on expiry the ordinary unknown
+// settlement releases the Router turn or worker brief and lets later work run.
+func (sp *Super) deferRetryBaseline(target, pane string, list []*Trigger) {
+	sp.warnRetryBaselineDeferred(retryBaselineReadKey(pane), pane)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if len(list) == 0 {
+		return
+	}
+	now := sp.now()
+	holdUntil, nextAt, expired := retryHoldSchedule(list, now)
+	if expired {
+		sp.finishDeliveryLocked(target, list, false, "重试前无法读取终端屏幕和会话日志基线，未自动重发，请核对会话")
+		return
+	}
+	var worker *Worker
+	var progress *routerProgress
+	if target == routerName && sp.routerTurn != nil {
+		next := *sp.routerTurn
+		next.RetryAt = nextAt
+		progress = &routerProgress{turn: &next, fresh: sp.routerFresh}
+	} else if w := sp.st.Workers[target]; w != nil && w.RetryBrief == list[0].ID {
+		next := *w
+		next.ResumeAt = nextAt
+		worker = &next
+	}
+	if sp.updateDeliveryStateLocked(list, nil, worker, progress, func(t *Trigger) {
+		delete(t.Deliveries, target)
+		t.RetryAt, t.RetryHoldUntil = nextAt, holdUntil
+	}) {
+		sp.changed()
+	}
 }
 
 // captureRetryBaselines bounds all screen and transcript reads together. Disk
@@ -100,7 +164,7 @@ func (sp *Super) captureRetryBaselinesWith(ctx context.Context, pane string, lis
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	key := "retry:" + pane
+	key := retryBaselineReadKey(pane)
 	if !sp.tryStartBaselineRead(key) {
 		sp.warnDeliveryBaselineTimeout(key, pane, sp.deliveryBaselineBudget(), "previous read still in flight")
 		return emptyRetryBaselines(list)

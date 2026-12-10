@@ -20,6 +20,31 @@ var routerSendRetryWaits = []time.Duration{
 // unknown so subsequent messages for the same worker are never starved.
 var routerRetryHoldGrace = time.Minute
 
+// retryHoldSchedule computes the durable hold deadline and the next check.
+// An expired hold has no next check; the caller settles it with its own reason.
+func retryHoldSchedule(list []*Trigger, now time.Time) (holdUntil, nextAt time.Time, expired bool) {
+	for _, t := range list {
+		if !t.RetryHoldUntil.IsZero() && (holdUntil.IsZero() || t.RetryHoldUntil.Before(holdUntil)) {
+			holdUntil = t.RetryHoldUntil
+		}
+	}
+	if !holdUntil.IsZero() && !now.Before(holdUntil) {
+		return holdUntil, time.Time{}, true
+	}
+	if holdUntil.IsZero() {
+		holdUntil = now.Add(routerRetryHoldGrace)
+	}
+	wait := 5 * time.Second
+	if len(routerSendRetryWaits) > 0 && routerSendRetryWaits[0] > 0 {
+		wait = routerSendRetryWaits[0]
+	}
+	nextAt = now.Add(wait)
+	if nextAt.After(holdUntil) {
+		nextAt = holdUntil
+	}
+	return holdUntil, nextAt, false
+}
+
 func isRouterWorkerDelivery(t *Trigger, target string) bool {
 	return t != nil && t.Source == "router" && target != routerName
 }
@@ -100,29 +125,13 @@ func (sp *Super) holdRouterWorkerRetryLocked(target string, list []*Trigger, rea
 		return
 	}
 	now := sp.now()
-	var holdUntil time.Time
-	for _, t := range list {
-		if !t.RetryHoldUntil.IsZero() && (holdUntil.IsZero() || t.RetryHoldUntil.Before(holdUntil)) {
-			holdUntil = t.RetryHoldUntil
-		}
-	}
-	if !holdUntil.IsZero() && !now.Before(holdUntil) {
+	holdUntil, nextAt, expired := retryHoldSchedule(list, now)
+	if expired {
 		if reason == "" {
 			reason = promptUnknown.why()
 		}
 		sp.finishDeliveryLocked(target, list, false, reason)
 		return
-	}
-	if holdUntil.IsZero() {
-		holdUntil = now.Add(routerRetryHoldGrace)
-	}
-	wait := 5 * time.Second
-	if len(routerSendRetryWaits) > 0 && routerSendRetryWaits[0] > 0 {
-		wait = routerSendRetryWaits[0]
-	}
-	nextAt := now.Add(wait)
-	if nextAt.After(holdUntil) {
-		nextAt = holdUntil
 	}
 	if !sp.updateDeliveryStateLocked(list, nil, nil, nil, func(t *Trigger) {
 		delete(t.Deliveries, target)
