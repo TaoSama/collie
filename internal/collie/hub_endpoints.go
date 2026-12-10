@@ -40,6 +40,7 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET "+usageSummaryPath, s.getUsageSummary)
 	api("GET /api/history", s.listHistory)
 	api("GET /api/history/{id}/tail", s.getHistoryTail)
+	api("POST /api/handover/switch", s.handoverSwitch)
 	api("GET "+sessionLifecyclePath, s.listLifecycle)
 	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
 	api("GET "+sessionLifecyclePath+"/deletion-plan", s.planArchiveDeletion)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -48,6 +49,7 @@ type SpawnSpec struct {
 	// the default worker alias (which goes with the default kind), "" for none.
 	Alias              *string
 	Subscribe          bool
+	SubscribeThreads   []string
 	Resume             string
 	LarkRequestTrigger string
 	Conv               string // extension conversation whose first request is already queued
@@ -59,7 +61,11 @@ type SpawnSpec struct {
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	kind, cwd, task, thread, name, by, machine, model, effort := spec.Kind, spec.Cwd, spec.Task, spec.Thread, spec.Name, normalizeWorkerCreatedBy(spec.By), spec.Machine, spec.Model, spec.Effort
-	subscribe, resume := spec.Subscribe, spec.Resume
+	resume := spec.Resume
+	subscribeThreads := slices.Clone(spec.SubscribeThreads)
+	if spec.Subscribe && !slices.Contains(subscribeThreads, thread) {
+		subscribeThreads = append(subscribeThreads, thread)
+	}
 	m, err := sp.s.herdr.machine(machine)
 	if err != nil {
 		if spec.Conv != "" {
@@ -363,8 +369,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if thread == mainThread && spec.Conv == "" {
 		e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: thread, Text: label, At: w.CreatedAt, Ref: name, Tone: "spawn", Topic: w.Topic}
 		t, th := sp.prepareTriggerLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
-		if subscribe && !slices.Contains(th.Subscribers, name) {
-			th.Subscribers = append(th.Subscribers, name)
+		if slices.Contains(subscribeThreads, thread) {
+			addSubscriberLocked(th, name)
 		}
 		trackReceipt(e, t, name, m.ID)
 		t.Receipt.State = "launching"
@@ -375,13 +381,14 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		initial = t
 	} else {
-		if subscribe {
-			th := sp.threadLocked(thread)
-			if !slices.Contains(th.Subscribers, name) {
-				th.Subscribers = append(th.Subscribers, name)
-			}
-		}
 		sp.addEntryLocked("event", thread, label, name, "spawn").Topic = w.Topic
+	}
+	for _, subscribedThread := range subscribeThreads {
+		if subscribedThread == "" {
+			continue
+		}
+		th := sp.threadLocked(subscribedThread)
+		addSubscriberLocked(th, name)
 	}
 	// A same-name re-dispatch replaces the previous generation: drop its bypass
 	// stamp before the new worker (with an empty pane) overwrites the map entry.
@@ -456,11 +463,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 
 	// started answers whoever is still waiting on the spawn (superSpawn waits
 	// a few seconds): a failure it hears it can say at once, as the spawn's
-	// own error, instead of as an event after it already said "started".
-	started := make(chan error)
-	if spec.Conv != "" {
-		started = make(chan error, 1)
-	}
+	// own error, instead of as an event after it already said "started". It is
+	// buffered so the single terminal signal is never dropped when the waiter
+	// has not reached its receive yet.
+	started := make(chan error, 1)
 	tell := func(err error) bool {
 		select {
 		case started <- err:
@@ -523,7 +529,20 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
 		}
 		if err == nil {
-			pane, ws, err = sp.s.startAgentAs(ctx, m.ID, kinds[kind], name, dir, name, alias, args)
+			var env map[string]string
+			if m.Local {
+				// A custom COLLIE_HOME must reach the worker's report CLI as an
+				// absolute path; the worker shell starts in the project directory.
+				home, absErr := filepath.Abs(sp.dir)
+				if absErr != nil {
+					err = fmt.Errorf("resolve Collie home: %w", absErr)
+				} else {
+					env = map[string]string{"COLLIE_HOME": home}
+				}
+			}
+			if err == nil {
+				pane, ws, err = sp.s.startAgentWithEnv(ctx, m.ID, kinds[kind], name, dir, name, alias, args, env)
+			}
 		}
 		if pane == "" {
 			pane = createdPane

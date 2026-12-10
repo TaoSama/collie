@@ -768,6 +768,7 @@ type agentSession struct {
 
 type agentDetail struct {
 	Agent                 *string       `json:"agent"`
+	Name                  string        `json:"name"`
 	Status                string        `json:"agent_status"`
 	Cwd                   *string       `json:"cwd"`
 	Session               *agentSession `json:"agent_session"`
