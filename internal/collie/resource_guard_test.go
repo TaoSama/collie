@@ -26,20 +26,24 @@ func TestMachineWorkerLimitResolution(t *testing.T) {
 	remote32 := Machine{ID: "worker-box", Name: "worker-box", Cores: 32, Online: true}
 	localHub := Machine{ID: "", Name: "hub", Local: true, Cores: 0, Online: true}
 
-	// Default = node CPU cores (e.g. 32C node -> 32; local hub falls back to runtime.NumCPU()).
+	// Default = 2 × node CPU cores (e.g. 32C node -> 64; local hub falls back to runtime.NumCPU()).
 	sp.mu.Lock()
 	lim, custom := sp.machineWorkerLimitLocked(remote32, 0)
-	if lim != 32 || custom {
-		t.Fatalf("remote default limit = (%d, %v), want (32, false)", lim, custom)
+	if lim != 64 || custom {
+		t.Fatalf("remote default limit = (%d, %v), want (64, false)", lim, custom)
 	}
 	lim, custom = sp.machineWorkerLimitLocked(localHub, 0)
-	if lim != 16 || custom {
-		t.Fatalf("local default limit = (%d, %v), want (16, false)", lim, custom)
+	if lim != 32 || custom {
+		t.Fatalf("local default limit = (%d, %v), want (32, false)", lim, custom)
 	}
 	// Cached sample cores used when Machine.Cores is 0.
 	lim, custom = sp.machineWorkerLimitLocked(Machine{ID: "node-a"}, 24)
-	if lim != 24 || custom {
-		t.Fatalf("cached cores limit = (%d, %v), want (24, false)", lim, custom)
+	if lim != 48 || custom {
+		t.Fatalf("cached cores limit = (%d, %v), want (48, false)", lim, custom)
+	}
+	lim, custom = sp.machineWorkerLimitLocked(Machine{ID: "node-unknown"}, 0)
+	if lim != 0 || custom {
+		t.Fatalf("unknown cores limit = (%d, %v), want (0, false)", lim, custom)
 	}
 
 	// Env override beats cores.
@@ -49,11 +53,11 @@ func TestMachineWorkerLimitResolution(t *testing.T) {
 		t.Fatalf("env override limit = (%d, %v), want (12, true)", lim, custom)
 	}
 
-	// Settings.MaxWorkersPerNode beats env.
-	sp.st.Settings.MaxWorkersPerNode = 10
+	// Settings.MaxWorkersPerNode beats env and may exceed the automatic limit.
+	sp.st.Settings.MaxWorkersPerNode = 100
 	lim, custom = sp.machineWorkerLimitLocked(remote32, 0)
-	if lim != 10 || !custom {
-		t.Fatalf("global setting limit = (%d, %v), want (10, true)", lim, custom)
+	if lim != 100 || !custom {
+		t.Fatalf("global setting limit = (%d, %v), want (100, true)", lim, custom)
 	}
 
 	// Per-machine override beats global setting (and "hub" alias works for local hub).
@@ -107,7 +111,7 @@ func TestConcurrencyLimitRejectsSpawnWithHintsAnd429(t *testing.T) {
 		t.Fatalf("category = %v, want capacity (err=%v)", le, err)
 	}
 	msg := err.Error()
-	for _, want := range []string{"2/2", "w-old", "spare-node: 0/16"} {
+	for _, want := range []string{"2/2", "w-old", "spare-node: 0/32"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error %q missing %q", msg, want)
 		}
