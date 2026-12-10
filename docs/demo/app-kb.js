@@ -121,6 +121,40 @@ collieApp.register(function* (shared) {
     return out;
   }
 
+  // Lightweight mirror of kbSafeID's common case (no length/hash branch): raw
+  // protocol ids are normally short safe tokens, so equality is enough to tell
+  // a bare ref title apart from a human display name.
+  function safeIDLite(raw) {
+    return String(raw ?? "").trim().replace(/[^a-zA-Z0-9-_]/g, (ch) =>
+      ch === " " || ch === "/" || ch === ":" || ch === "." ? "-" : "").replace(/^[-_]+|[-_]+$/g, "");
+  }
+  function pathRefSegment(entry) {
+    const m = /^(?:chats|docs)\/[^/]+\/([^/]+)\//.exec(entry?.path || "");
+    return m ? m[1] : "";
+  }
+  // Raw chat/doc objects historically used the protocol ref as their title.
+  // Detect that shape from the materialized path so the UI can substitute a
+  // readable label instead of echoing the internal id.
+  function isBareProtocolTitle(entry) {
+    if (!entry || !isRawKind(entry.kind) || !entry.title) return false;
+    const seg = pathRefSegment(entry);
+    if (!seg) return false;
+    return entry.title === seg || safeIDLite(entry.title) === seg;
+  }
+  // Human-readable title for any surface. A bare protocol id on a raw entry is
+  // replaced by the channel (when provenance is available) plus its kind; new
+  // ingest writes the real conversation name, which passes through unchanged.
+  function entryDisplayTitle(entry, provenance = []) {
+    if (!entry) return "";
+    if (isBareProtocolTitle(entry)) {
+      const src = provenance.find((p) => p.source);
+      const channel = src ? sourceLabel(src.source) : "";
+      const kind = kindLabel(entry.kind);
+      return channel ? channel + " · " + kind : kind;
+    }
+    return entry.title || entry.object_id || "";
+  }
+
   function highlight(text, q) {
     const safe = esc(text ?? "");
     const words = q?.trim().split(/\s+/).filter(Boolean).map((w) =>
@@ -403,6 +437,6 @@ collieApp.register(function* (shared) {
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
     renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta,
-    sourceLabel, sourceObjectID,
+    sourceLabel, sourceObjectID, isBareProtocolTitle, entryDisplayTitle,
   };
 });

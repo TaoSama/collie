@@ -105,6 +105,7 @@ func (sp *Super) kbEnqueueFromIngress(ev IngressEvent) {
 	kbEv := kbEvent{
 		Source:    "ext:" + ev.Channel,
 		Ref:       ev.ConvID,
+		ChatName:  ev.ChatName,
 		MsgID:     ev.MsgID,
 		Sender:    ev.SenderName,
 		Mine:      ev.FromYou,

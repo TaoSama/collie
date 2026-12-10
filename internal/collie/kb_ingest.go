@@ -247,13 +247,13 @@ type kbQuerier interface {
 // Raw material is private and never reaches the sanitized public index.
 func (in *kbIngest) indexObjectTx(tx *sql.Tx, obj *kbObject, ev kbEvent) error {
 	messageDoc := searchDoc{
-		DocID: "kb:" + obj.Kind + ":" + obj.ID + ":m:" + kbHash(ev.MsgID, ev.Text)[:16],
-		Kind:  searchKindKB,
-		Title: obj.Title,
-		Body:  ev.Text,
-		Meta:  ev.Source + " · " + ev.Ref,
+		DocID:     "kb:" + obj.Kind + ":" + obj.ID + ":m:" + kbHash(ev.MsgID, ev.Text)[:16],
+		Kind:      searchKindKB,
+		Title:     obj.Title,
+		Body:      ev.Text,
+		Meta:      ev.Source + " · " + ev.Ref,
 		RouteJSON: kbRouteJSON(obj, ev),
-		TS:    obj.UpdatedAt,
+		TS:        obj.UpdatedAt,
 	}.withHash()
 	if err := upsertSearchDoc(tx, messageDoc); err != nil {
 		return err
@@ -299,13 +299,13 @@ func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (search
 	}
 	body := truncateUTF8Bytes(strings.Join(lines, "\n"), kbAggregateMaxBytes)
 	return searchDoc{
-		DocID: "kb:" + obj.Kind + ":" + obj.ID,
-		Kind:  searchKindKB,
-		Title: obj.Title,
-		Body:  body,
-		Meta:  ev.Source + " · " + ev.Ref,
+		DocID:     "kb:" + obj.Kind + ":" + obj.ID,
+		Kind:      searchKindKB,
+		Title:     obj.Title,
+		Body:      body,
+		Meta:      ev.Source + " · " + ev.Ref,
 		RouteJSON: kbRouteJSON(obj, ev),
-		TS:    obj.UpdatedAt,
+		TS:        obj.UpdatedAt,
 	}.withHash(), nil
 }
 
@@ -368,6 +368,12 @@ func kbObjectIDFor(ev kbEvent) string {
 }
 
 func kbTitle(ev kbEvent) string {
+	// Prefer the origin's human-readable conversation/document name so raw
+	// archives never surface the internal protocol ref as their title.
+	// Existing rows self-heal on the next ingest because upsert rewrites title.
+	if name := strings.TrimSpace(ev.ChatName); name != "" {
+		return clip(name, 80)
+	}
 	if ev.Ref != "" {
 		return ev.Ref
 	}

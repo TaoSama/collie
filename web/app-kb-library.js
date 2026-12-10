@@ -4,6 +4,7 @@ collieApp.register(function* (shared) {
     get renderKBLibrary() { return renderKBLibrary; },
     get refreshKBEntries() { return refreshEntries; },
     get patchKBListBody() { return patchListBody; },
+    get refreshKBListAfterMutation() { return refreshListAfterMutation; },
     get kbTileHTML() { return tileHTML; },
     get kbEntryBadges() { return entryBadges; },
   };
@@ -33,15 +34,30 @@ collieApp.register(function* (shared) {
     return `<div class="kb-empty"><div class="kb-empty-ico">${ico(icon)}</div><h3>${esc(title)}</h3><p>${esc(desc)}</p>${action}</div>`;
   }
 
-  async function refreshEntries() {
+  // Background mutations (visibility/restore) must keep the open archive
+  // selected even when it sits outside the current kind filter or entry
+  // window; only an explicit filter switch or a delete lets the selection move.
+  async function refreshEntries({ preserveSelection = false } = {}) {
     const st = h().state;
     const data = await h().api.entries(st.kindFilter);
     st.entries = data.entries || [];
     st.entriesLoaded = true;
-    if (!st.entries.some((e) => e.object_id === st.selectedId)) {
+    if (!preserveSelection && !st.entries.some((e) => e.object_id === st.selectedId)) {
       st.selectedId = st.entries[0]?.object_id || "";
     }
     return st.entries;
+  }
+
+  // Single post-mutation list refresh: re-run an active search so a trashed or
+  // hidden id leaves the result rows, otherwise redraw the grouped list.
+  async function refreshListAfterMutation() {
+    const st = h().state;
+    if (st.query.trim()) {
+      st.search.seq++;
+      await runSearch(st.search.seq);
+    } else {
+      patchListBody();
+    }
   }
 
   function renderEntryRow(e, selected) {
@@ -49,7 +65,7 @@ collieApp.register(function* (shared) {
       ${tileHTML(e)}
       <span class="kb-entry-body">
         <span class="kb-entry-top">
-          <span class="kb-entry-title">${esc(e.title || e.object_id)}</span>
+          <span class="kb-entry-title">${esc(h().entryDisplayTitle(e))}</span>
           <span class="kb-entry-time">${esc(h().kbAgo(e.updated_at))}</span>
         </span>
         <span class="kb-entry-meta">${entryBadges(e, h().state.kindFilter === "all")}</span>

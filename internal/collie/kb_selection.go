@@ -9,30 +9,31 @@ import (
 // It is built after an origin event has already committed, so a KB decision
 // can never block or roll back that commit.
 type kbEvent struct {
-	Source      string
-	Ref         string // conversation or document id
-	MsgID       string
-	Sender      string
-	Mine        bool
-	Muted       bool
-	ChatKind    string // dm | group | bot | official | ...
-	Collapsed   bool
-	Done        bool
-	Mentioned   bool
-	MentionAll  bool
-	NearMine    bool // inside the mine-rule context window
-	IsDoc       bool
-	DocSignals  map[string]bool
-	Text        string
-	Attachment  bool
+	Source     string
+	Ref        string // conversation or document id
+	ChatName   string // human-readable conversation/document title when the origin provides one
+	MsgID      string
+	Sender     string
+	Mine       bool
+	Muted      bool
+	ChatKind   string // dm | group | bot | official | ...
+	Collapsed  bool
+	Done       bool
+	Mentioned  bool
+	MentionAll bool
+	NearMine   bool // inside the mine-rule context window
+	IsDoc      bool
+	DocSignals map[string]bool
+	Text       string
+	Attachment bool
 }
 
 // kbDecision is the outcome of evaluating one event.
 type kbDecision struct {
 	Read  bool
 	Store bool
-	Days int  // 0 = fall back to the global retention default
-	Rule string
+	Days  int // 0 = fall back to the global retention default
+	Rule  string
 }
 
 // kbSelection evaluates collection rules. It is deterministic and never calls

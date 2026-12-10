@@ -70,7 +70,7 @@ collieApp.register(function* (shared) {
     const st = h().state;
     const t = h().tt;
     const entry = bundle?.entry || {};
-    const title = entry.title || st.selectedId || "";
+    const title = h().entryDisplayTitle(entry, bundle?.provenance) || st.selectedId || "";
     shared.replaceHash?.("#/collie");
     shared.route?.();
     if (shared.loadTargetDefault) {
@@ -126,7 +126,7 @@ collieApp.register(function* (shared) {
         <div class="kb-d-head">
           ${shared.kbTileHTML({ ...e, kind: e.kind }, "lg")}
           <div style="flex:1;min-width:0">
-            <h1 class="kb-d-title">${esc(e.title || e.object_id)}</h1>
+            <h1 class="kb-d-title">${esc(h().entryDisplayTitle(e, bundle.provenance))}</h1>
             <div class="kb-d-pills">
               ${e.pinned ? `<span class="kb-badge">${esc(t("kb.pinnedFlag", "重点"))}</span>` : ""}
               ${isRaw
@@ -240,7 +240,7 @@ collieApp.register(function* (shared) {
         dlg.close();
         shared.toast?.(t("kb.promoted", "已生成派生档案，默认仅自己可见"));
         await shared.refreshKBEntries();
-        shared.patchKBListBody?.();
+        await shared.refreshKBListAfterMutation?.();
         if (data?.entry?.object_id) {
           h().state.selectedId = data.entry.object_id;
           h().state.mobileDetail = true;
@@ -265,14 +265,16 @@ collieApp.register(function* (shared) {
       await h().api.moveToTrash(entry.object_id);
       h().state.detail.delete(entry.object_id);
       h().state.entriesLoaded = false;
+      // The selected archive is gone: allow refresh to settle on a neighbor,
+      // then re-run an active search so the trashed row leaves the result list.
       await shared.refreshKBEntries();
-      shared.patchKBListBody?.();
+      await shared.refreshKBListAfterMutation?.();
       shared.toast?.(t("kb.trashedToast", "已移入回收站", { title: entry.title || entry.object_id }), "", {
         action: { label: t("kb.undo", "撤销"), onClick: async () => {
           await h().api.restore(entry.object_id);
           h().state.entriesLoaded = false;
-          await shared.refreshKBEntries();
-          shared.patchKBListBody?.();
+          await shared.refreshKBEntries({ preserveSelection: true });
+          await shared.refreshKBListAfterMutation?.();
           shared.toast?.(t("kb.undone", "已恢复", { title: entry.title || entry.object_id }));
         } },
       });
@@ -341,8 +343,8 @@ collieApp.register(function* (shared) {
           await h().api.restore(b.dataset.kbRestore);
           h().state.entriesLoaded = false;
           h().closeSheet();
-          await shared.refreshKBEntries();
-          shared.patchKBListBody?.();
+          await shared.refreshKBEntries({ preserveSelection: true });
+          await shared.refreshKBListAfterMutation?.();
           shared.toast?.(h().tt("kb.saved", "已恢复"));
         } catch (err) {
           shared.toast?.(err.message, "attn");
@@ -373,8 +375,9 @@ collieApp.register(function* (shared) {
           await h().api.setPrivate(b.dataset.kbVisibility, b.dataset.private === "true");
           st.detail.delete(b.dataset.kbVisibility);
           st.entriesLoaded = false;
-          await shared.refreshKBEntries();
-          shared.patchKBListBody?.();
+          // Keep the archive being edited selected even outside the filter/window.
+          await shared.refreshKBEntries({ preserveSelection: true });
+          await shared.refreshKBListAfterMutation?.();
           await renderKBDetail(b.dataset.kbVisibility, st.query.trim());
           shared.toast?.(h().tt("kb.saved", "已保存"));
         } catch (err) {

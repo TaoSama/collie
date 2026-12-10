@@ -261,6 +261,47 @@ test("a provenance ref resolves to the ingested entry title when it is in the lo
   assert.equal(shared.kbHelpers.sourceObjectID("ext:larkx", "conv-1"), "ext-larkx-conv-1");
 });
 
+test("refreshEntries keeps a filter-outside selection only when preservation is requested", async () => {
+  const { shared, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  shared.kbState.selectedId = "ghost-outside-pool";
+  await shared.refreshKBEntries({ preserveSelection: true });
+  assert.equal(shared.kbState.selectedId, "ghost-outside-pool", "a mutation refresh must not rebind the open archive");
+  shared.kbState.selectedId = "ghost-outside-pool";
+  await shared.refreshKBEntries();
+  assert.equal(shared.kbState.selectedId, sampleEntries[0].object_id, "a normal refresh still settles on a valid neighbor");
+});
+
+test("a post-mutation refresh re-runs the active search instead of keeping stale rows", async () => {
+  const { shared, routes, calls } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  routes["/api/kb/search?q=atlas"] = () => ({ results: [{ id: "proj-1", kind: "project", title: "Atlas" }] });
+  await shared.renderKBLibrary();
+  shared.kbState.query = "atlas";
+  const before = calls.filter(([p]) => String(p).startsWith("/api/kb/search")).length;
+  await shared.refreshKBListAfterMutation();
+  const after = calls.filter(([p]) => String(p).startsWith("/api/kb/search")).length;
+  assert.ok(after > before, "the active search is re-issued after a list mutation");
+  shared.kbState.query = "";
+  const patched = calls.length;
+  await shared.refreshKBListAfterMutation();
+  assert.equal(calls.length, patched, "without a query the list only repaints, no search request");
+});
+
+test("raw entries with a bare protocol title render a readable label", () => {
+  const { shared } = harness();
+  const h = shared.kbHelpers;
+  const bare = { object_id: "ext-larkx-mock-conv", kind: "chat", title: "mock-conv", path: "chats/ext-larkx/mock-conv/messages.md" };
+  assert.equal(h.entryDisplayTitle(bare), h.kindLabel("chat"), "fallback is the kind label without provenance");
+  const withSource = h.entryDisplayTitle(bare, [{ source: "ext:larkx", ref: "mock-conv" }]);
+  assert.match(withSource, /Lark/);
+  assert.doesNotMatch(withSource, /mock-conv/, "the protocol ref never reaches the title");
+  const healed = { ...bare, title: "Weekly sync" };
+  assert.equal(h.entryDisplayTitle(healed, [{ source: "ext:larkx", ref: "mock-conv" }]), "Weekly sync", "a real conversation name passes through");
+  const derived = { object_id: "t1", kind: "topic", title: "T", path: "topics/t1/profile.md" };
+  assert.equal(h.entryDisplayTitle(derived), "T", "derived archives are never rewritten");
+});
+
 test("ask Collie routes to the main chat and prefills the archive summary", async () => {
   const { shared } = harness();
   const appended = [];

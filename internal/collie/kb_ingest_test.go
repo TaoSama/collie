@@ -82,6 +82,56 @@ func TestKBIngestStoresPrivateChatAndReplayIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestKBIngestChatNameBecomesRawObjectTitle(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	ingest := sp.kb.ingest
+
+	// First arrival without a human name: the protocol ref is the title.
+	ev := kbEvent{
+		Source: "ext:larkx", Ref: "conv-42", MsgID: "m1", Sender: "Alex",
+		ChatKind: "dm", Text: "first line",
+	}
+	if err := ingest.enqueue(ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := ingest.drainDue(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	id := kbObjectIDFor(ev)
+	store := &kbObjectStore{db: sp.db}
+	if obj, err := store.get(id); err != nil || obj.Title != "conv-42" {
+		t.Fatalf("without ChatName title=%q err=%v, want the ref", objTitle(obj), err)
+	}
+
+	// A later event carries the conversation display name: upsert self-heals
+	// the stored title instead of leaving the internal ref on show.
+	named := ev
+	named.MsgID = "m2"
+	named.Text = "second line"
+	named.ChatName = "前端平台周会"
+	if err := ingest.enqueue(named); err != nil {
+		t.Fatal(err)
+	}
+	if err := ingest.drainDue(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := store.get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obj.Title != "前端平台周会" {
+		t.Fatalf("title=%q, want the human ChatName", obj.Title)
+	}
+}
+
+func objTitle(o *kbObject) string {
+	if o == nil {
+		return ""
+	}
+	return o.Title
+}
+
 func TestKBIngestBlockedEventCreatesNothing(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
