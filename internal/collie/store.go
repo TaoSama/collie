@@ -278,6 +278,11 @@ type Settings struct {
 	MachineMaxWorkers map[string]int `json:"machine_max_workers,omitempty"`
 	// WorkerIdleGCMinutes sets idle hibernation timeout in minutes (0 = default 120, -1 = disabled).
 	WorkerIdleGCMinutes int `json:"worker_idle_gc_minutes,omitempty"`
+	// CommandFamilies holds the lark-cli command families the human has
+	// granted in advance, as sorted unique keys ("lark-cli:<family>"). Managed
+	// only through the command-family API/CLI; generic settings POSTs preserve
+	// the stored list instead of replacing it.
+	CommandFamilies []string `json:"command_families,omitempty"`
 }
 
 const (

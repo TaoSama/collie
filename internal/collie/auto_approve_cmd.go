@@ -26,11 +26,13 @@ const (
 	autoDialogNone autoDialogAction = iota
 	autoDialogApproveCommand
 	autoDialogSkipUpdate
+	autoDialogCommandFamily
 )
 
 type autoDialogMatch struct {
 	Action autoDialogAction
 	Choice Choice
+	Family string
 }
 
 func matchAutoDialog(a Approval) (autoDialogMatch, bool) {
@@ -206,7 +208,7 @@ func isAlwaysAllowChoice(c Choice) bool {
 		"always allow", "always grant", "don't ask again", "do not ask again",
 		"keep allowing", "allow all edits", "auto-approve",
 		"allow for this session", "allow in this session", "allow in this conversation",
-		"始终允许", "不再询问",
+		"始终允许", "不再询问", "不再问",
 	} {
 		if idx := strings.Index(framing, good); idx >= 0 && (firstGood < 0 || idx < firstGood) {
 			firstGood = idx
@@ -297,6 +299,12 @@ func (sp *Super) autoDialogSendGuard(w *Worker, pane string) error {
 	if !sp.canAutoApproveLocked() {
 		return errAutoApproveStopped
 	}
+	return sp.autoDialogTargetGuardLocked(w, pane)
+}
+
+// autoDialogTargetGuardLocked is shared by generic and command-family sends.
+// The caller holds sp.mu and has already checked the applicable permission.
+func (sp *Super) autoDialogTargetGuardLocked(w *Worker, pane string) error {
 	if w != nil {
 		if sp.st.Workers[w.Name] != w || w.Ended || w.PaneID != pane {
 			return errAutoApproveStopped
@@ -316,7 +324,7 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 	if isTrustDialog(a) {
 		return sp.autoApproveTrust(ctx, pane, w, a)
 	}
-	match, ok := matchAutoDialog(a)
+	match, ok := sp.matchDialogWithGrants(a)
 	if !ok {
 		return false
 	}
@@ -329,7 +337,7 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 		sp.mu.Unlock()
 		return prev.approved || prev.inFlight
 	}
-	if !sp.canAutoApproveLocked() {
+	if !sp.canAutoDialogLocked(match) {
 		sp.mu.Unlock()
 		return false
 	}
@@ -340,7 +348,7 @@ func (sp *Super) handleWorkerAutoApprove(ctx context.Context, w *Worker, pane st
 }
 
 func (sp *Super) tryAutoApproveCommand(ctx context.Context, pane, label string, w *Worker, a Approval) bool {
-	match, ok := matchAutoDialog(a)
+	match, ok := sp.matchDialogWithGrants(a)
 	if !ok {
 		return false
 	}
@@ -357,7 +365,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 		sp.mu.Unlock()
 		return prev.approved || prev.inFlight
 	}
-	if !sp.canAutoApproveLocked() {
+	if !sp.canAutoDialogLocked(match) {
 		sp.mu.Unlock()
 		return false
 	}
@@ -370,7 +378,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 	sp.mu.Unlock()
 
 	beforeSend := func() error {
-		return sp.autoDialogSendGuard(w, pane)
+		return sp.autoDialogSendGuardForMatch(w, pane, match)
 	}
 
 	picked, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{
@@ -401,7 +409,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 		if errors.Is(err, errNotAsking) {
 			return true
 		}
-		if !errors.Is(err, errAutoApproveStopped) {
+		if !errors.Is(err, errAutoApproveStopped) && !errors.Is(err, errDialogNeedsHuman) {
 			if match.Action == autoDialogSkipUpdate {
 				log.Printf("auto-skip CLI update in pane %s (%s): %v", pane, label, err)
 			} else {
@@ -496,7 +504,7 @@ func (sp *Super) startAutoApproveOtherPanes(ctx context.Context, list []Agent, r
 	var wg sync.WaitGroup
 	now := sp.now()
 	sp.mu.Lock()
-	if !sp.canAutoApproveLocked() {
+	if !sp.canScanAutoDialogsLocked() {
 		sp.mu.Unlock()
 		return &wg
 	}

@@ -11,7 +11,16 @@ vm.runInNewContext(markdown, { window });
 const { esc } = window.collieMarkdown;
 
 function loadMarkRenderer(globals = {}) {
-  const ctx = vm.createContext({ esc, ...globals });
+  const ctx = vm.createContext({
+    esc,
+    approvalBlocksHTML: () => "",
+    approvalContextHTML: () => "",
+    approvalBoundaryHTML: () => "",
+    approvalChoiceHTML: () => "",
+    current: "w1:p1",
+    hubSuffix: (id) => id?.includes("!") ? id.slice(id.lastIndexOf("!")) : "",
+    ...globals,
+  });
   vm.runInContext(fragment("  function approvalMarkHTML(", "\n  }\n") + "\n  }", ctx);
   return ctx;
 }
@@ -42,6 +51,77 @@ test("approval mark uses status tones and escapes its content", () => {
   assert.match(approvalMarkHTML({ label: "<rm> & sudo", tone: "danger" }), /class="pill approval-mark bad">&lt;rm&gt; &amp; sudo</);
   assert.match(approvalMarkHTML({ label: "Hooks · 全局", tone: "ok" }), /class="pill approval-mark ok">Hooks · 全局</);
   assert.match(approvalMarkHTML({ label: "未知", tone: 'attn" title="extra' }), /attn&quot; title=&quot;extra/);
+});
+
+function loadApprovalRenderers() {
+  const ctx = loadMarkRenderer({
+    readDialog: () => ({ q: "Allow?", blocks: [{ code: false, text: "Run the checked command" }, { code: true, text: "lark-cli base +record-list" }] }),
+    showRaw: false,
+    current: "w1:p1",
+    title: () => "agent",
+  });
+  for (const name of ["approvalBlocksHTML", "approvalChoiceHTML", "approvalChoicesHTML", "approvalContextHTML", "approvalBoundaryHTML", "askHTML", "superAskHTML"]) {
+    vm.runInContext(fragment(`  function ${name}(`, "\n  }\n") + "\n  }", ctx);
+  }
+  return ctx;
+}
+
+test("both approval cards render escaped origin, source, family and boundary", () => {
+  const ctx = loadApprovalRenderers();
+  const approval = {
+    origin: { entry: "e9", who: "你", text: "<source> & why" },
+    command_boundary: "outbound",
+    choices: [{ label: "允许，以后 lark-cli base 命令不再问", desc: "server desc", family: "lark-cli:base" }],
+  };
+  for (const name of ["askHTML", "superAskHTML"]) {
+    const where = name === "askHTML" ? "agent" : { pane_id: "w1:p1" };
+    const html = ctx[name](approval, where, "sig");
+    assert.match(html, /触发背景/);
+    assert.match(html, /&lt;source&gt; &amp; why/);
+    assert.match(html, /href="#\/collie\?entry=e9"/);
+    assert.match(html, /允许，以后 lark-cli base 命令不再问/);
+    assert.match(html, /可识别的非外发命令跨会话有效/);
+    assert.match(html, /这是外发操作，每次都需要确认/);
+    assert.ok(html.indexOf("approval-context") < html.indexOf("ctx-code"), "context precedes the command");
+    assert.doesNotMatch(html, /<source>/);
+  }
+  const plain = ctx.askHTML({ choices: [] }, "agent", "sig");
+  assert.doesNotMatch(plain, /approval-context/);
+  const remote = ctx.superAskHTML(approval, { pane_id: "w1:p1!other" }, "sig");
+  assert.doesNotMatch(remote, /href="#\/collie\?entry=e9"/);
+});
+
+test("modified command cards renumber choices without rewriting raw text", () => {
+  const ctx = loadApprovalRenderers();
+  const outbound = ctx.askHTML({ command_boundary: "outbound", choices: [{ label: "允许", text: "2" }, { label: "不允许", text: "3" }] }, "agent", "sig");
+  assert.deepEqual([...outbound.matchAll(/<span class="n">([^<]+)/g)].map((m) => m[1]), ["1", "2"]);
+  const plain = ctx.askHTML({ choices: [{ label: "Custom", text: "4" }] }, "agent", "sig");
+  assert.match(plain, /<span class="n">4<\/span>/);
+});
+
+test("context expansion controls appear only for overflowing or expanded text", () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(fragment("  function syncApprovalContexts(", "\n  }\n") + "\n  }", ctx);
+  const body = { scrollHeight: 40, clientHeight: 40 }, toggle = { hidden: false }, actions = { hidden: false };
+  const block = {
+    classList: { contains: () => false },
+    querySelector(selector) {
+      return selector === ".approval-context-text" ? body : selector === "[data-context-toggle]" ? toggle : selector === ".approval-context-actions" ? actions : null;
+    },
+  };
+  const root = { querySelectorAll: () => [block] };
+  ctx.syncApprovalContexts(root);
+  assert.equal(toggle.hidden, true);
+  assert.equal(actions.hidden, true);
+  body.scrollHeight = 100;
+  ctx.syncApprovalContexts(root);
+  assert.equal(toggle.hidden, false);
+  assert.equal(actions.hidden, false);
+  block.matches = (selector) => selector === ".approval-context";
+  block.querySelectorAll = () => [];
+  body.scrollHeight = 40;
+  ctx.syncApprovalContexts(block);
+  assert.equal(toggle.hidden, true, "a context passed as the root still syncs after collapse");
 });
 
 test("Router shows the unknown mark on the existing unreadable-dialog card", () => {

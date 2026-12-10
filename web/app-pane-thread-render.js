@@ -360,7 +360,8 @@ collieApp.register(function* (shared) {
     // Live updates arrive every second (the agent's clock ticks); redrawing
     // an unchanged card would make it jump. One that changes (the cursor
     // moved, the next question) is redrawn "still", without a second entrance.
-    if (html !== box._html) {
+    const htmlChanged = html !== box._html;
+    if (htmlChanged) {
       box._html = html;
       const had = !!box.querySelector(".ask");
       box.innerHTML = html;
@@ -370,6 +371,7 @@ collieApp.register(function* (shared) {
     const meta = box.querySelector(".live-working .meta");
     if (meta && meta.textContent !== (l.meta || "")) meta.textContent = l.meta || "";
     box.hidden = !html;
+    if (htmlChanged && typeof shared.syncApprovalContexts === "function") (0, shared.syncApprovalContexts)(box);
     (0, shared.stick)(th, was);
     (0, shared.flashAsk)();
   }
@@ -481,14 +483,14 @@ collieApp.register(function* (shared) {
     const { q, blocks } = readDialog(a.question);
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
-    const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${(0, shared.esc)(b.text)}</pre>` : `<p>${(0, shared.esc)(b.text)}</p>`).join("");
+    const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, shared.current));
     return `<div class="ask" data-sig="${(0, shared.esc)(sig || "")}">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
         <button data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.CollieI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.CollieI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${(0, shared.approvalMarkHTML)(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
+      ${(0, shared.approvalBoundaryHTML)(a)}
       ${shared.showRaw ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
-      ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${(0, shared.esc)(c.label)}">
-          <span class="n">${(0, shared.esc)(c.text || i + 1)}</span><span class="l">${(0, shared.esc)(c.label)}${c.desc ? `<span class="d">${(0, shared.esc)(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
+      ${choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
         <div class="ask-keys"><button data-k="esc">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
       : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
       : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}

@@ -226,6 +226,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			if r.Pattern == paneAskRoute && s.privateWorkbenchPane(pane) {
 				b = []byte(`{"asking":false}`)
 			}
+			if r.Pattern == paneAskRoute {
+				b, err = s.attachApprovalOrigin(b, pane, "sig")
+				if err != nil {
+					return err
+				}
+			}
 			b = suffixIDs(b, machine)
 			if (r.URL.Path == "/api/agents" || r.URL.Path == nodeLaunchAgentPath) && r.Method == http.MethodPost &&
 				(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted) {

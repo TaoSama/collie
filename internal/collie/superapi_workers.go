@@ -572,6 +572,9 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	label, err := sp.answerPane(r.Context(), pane, byCollie, dialogSelection{Choice: body.Choice, reportWorker: wk})
 	var none noChoiceError
 	switch {
+	case errors.Is(err, errDialogNeedsHuman):
+		writeDialogNeedsHuman(w)
+		return
 	case errors.Is(err, errNotAsking):
 		writeJSON(w, 409, map[string]any{"error": body.Worker + " isn't showing a dialog now"})
 		return

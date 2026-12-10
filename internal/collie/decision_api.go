@@ -121,7 +121,9 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 	picked, err := sp.answerPane(r.Context(), pane, byYou, dialogSelection{Sig: sig, Choice: choice, decisionID: body.ID})
 	if err != nil {
 		var none noChoiceError
-		if errors.Is(err, errNotAsking) || errors.As(err, &none) {
+		if errors.Is(err, errDialogNeedsHuman) {
+			writeDialogNeedsHuman(w)
+		} else if errors.Is(err, errNotAsking) || errors.As(err, &none) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "对话框已经变化，请重新查看后再选"})
 		} else {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "选择结果未确认，请查看终端（" + err.Error() + "）"})

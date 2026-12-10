@@ -67,6 +67,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/watches/{id}/delete", s.superDeleteWatch)
 	api("GET /api/super/settings", s.superSettings)
 	api("POST /api/super/settings", s.superSaveSettings)
+	api("GET /api/super/command-families", s.superCommandFamilies)
+	api("POST /api/super/command-families/delete", s.superCommandFamilyDelete)
 	api("GET /api/super/prompt-history", s.superPromptHistoryGet)
 	api("POST /api/super/prompt-history", s.superPromptHistorySave)
 	api("GET /api/super/aliases", s.superAliases)
@@ -364,6 +366,10 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			ns.WorkerIdleGCMinutes = -1
 		}
 		prev := sp.st.Settings
+		// Grants are owned by the dedicated command-family API/CLI and the
+		// human approval flow. A generic settings POST — even one carrying a
+		// command_families field — can neither add nor remove grants.
+		ns.CommandFamilies = slices.Clone(prev.CommandFamilies)
 		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || prev.AskPermissions != ns.AskPermissions {
 			// Older launch records lack these options. Use the saved values
 			// before the first edit until the next launch records fresh ones.
