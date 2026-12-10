@@ -824,18 +824,21 @@ type Choice struct {
 	Text    string   `json:"text,omitempty"`
 	Desc    string   `json:"desc,omitempty"` // a line under the option that explains it
 	Current bool     `json:"current,omitempty"`
+	Family  string   `json:"family,omitempty"` // Collie-managed grant; submit this choice as allow-once
 }
 
 type Approval struct {
-	Title    string        `json:"title"`
-	Question string        `json:"question"`
-	Choices  []Choice      `json:"choices"`
-	Hint     string        `json:"hint,omitempty"`
-	Screen   string        `json:"screen"`
-	Mark     *approvalMark `json:"mark,omitempty"`
-	after    int           // lines of other text below the menu
-	cursors  int           // options marked with a selection cursor
-	width    int           // widest line on the captured screen, in terminal cells
+	Title           string        `json:"title"`
+	Question        string        `json:"question"`
+	Choices         []Choice      `json:"choices"`
+	Hint            string        `json:"hint,omitempty"`
+	Screen          string        `json:"screen"`
+	Mark            *approvalMark `json:"mark,omitempty"`
+	Origin          *Quote        `json:"origin,omitempty"`
+	CommandBoundary string        `json:"command_boundary,omitempty"`
+	after           int           // lines of other text below the menu
+	cursors         int           // options marked with a selection cursor
+	width           int           // widest line on the captured screen, in terminal cells
 	// idleBelow: the input box is under the menu, so the agent printed it.
 	idleBelow bool
 }
@@ -1485,8 +1488,9 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				}
 				a, asking := visibleApproval(text)
 				if asking {
-					a.Mark = classifyApproval(a)
-					lastAsk, lastAskSig, askMisses = &a, askSig(a), 0
+					sig := askSig(a)
+					a = s.presentApproval(a, id)
+					lastAsk, lastAskSig, askMisses = &a, sig, 0
 				} else if _, left := screenLeftDialog(kind, text); left {
 					askMisses++
 					if lastAsk == nil || askMisses >= blockedClearSamples {
@@ -1658,8 +1662,9 @@ func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"asking": false})
 		return
 	}
-	a.Mark = classifyApproval(a)
-	writeJSON(w, 200, map[string]any{"asking": true, "approval": a, "sig": askSig(a)})
+	sig := askSig(a)
+	a = s.presentApproval(a, id)
+	writeJSON(w, 200, map[string]any{"asking": true, "approval": a, "sig": sig})
 }
 
 // askOf turns a question to the human into an ask item: Claude's

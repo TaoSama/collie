@@ -1,7 +1,9 @@
 package collie
 
 import (
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -99,5 +101,35 @@ func TestPaneDecisionDoesNotRetryOnUncertainNodeAnswer(t *testing.T) {
 	}
 	if writes := f.count("pane.send_keys"); writes != 0 {
 		t.Errorf("retried an uncertain node answer: %d writes", writes)
+	}
+}
+
+func TestDialogNeedsHumanHTTPMapping(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeDialogPick(rec, dialogPick{}, errDialogNeedsHuman)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"needs_human":true`) {
+		t.Fatalf("policy response = %d %s", rec.Code, rec.Body.String())
+	}
+
+	sp, f, w, _ := decisionTestSuper(t)
+	api := http.HandlerFunc(func(resp http.ResponseWriter, _ *http.Request) {
+		writeDialogPick(resp, dialogPick{}, errDialogNeedsHuman)
+	})
+	hub, machine := remoteNode(t, f, api, false)
+	sp.s.herdr = hub
+	_, err := sp.s.submitPaneDialog(t.Context(), join(w.PaneID, machine.ID), dialogSelection{By: byCollie})
+	if !errors.Is(err, errDialogNeedsHuman) {
+		t.Fatalf("node policy error = %v", err)
+	}
+}
+
+func TestSuperAnswerNeedsHumanMapping(t *testing.T) {
+	sp, f, w, _ := decisionTestSuper(t)
+	setLarkCommandDialog(f, w, `lark-cli im +messages-send --chat-id oc_1 --text "hello"`)
+	rec := httptest.NewRecorder()
+	body := `{"worker":"` + w.Name + `","choice":"Yes, allow once"}`
+	sp.s.superAnswer(rec, httptest.NewRequest(http.MethodPost, "/api/super/answer", strings.NewReader(body)))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"needs_human":true`) {
+		t.Fatalf("Router policy response = %d %s", rec.Code, rec.Body.String())
 	}
 }

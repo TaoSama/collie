@@ -357,16 +357,38 @@
     "w2:p1@macbook": { status: "working", tail: "Editing src/components/Header.tsx…", meta: "42s · ↓ 1.8k tokens" },
     "w5:p1": { status: "working", tail: "Running go test -run TestOrdersPagination -count=200 ./internal/orders", meta: "18s" },
   };
-  const approvals = {
-    "w3:p1": {
-      sig: "demo-run-orders-tests",
-      title: "codex 想运行一条命令",
-      question: "Codex 想在 shop-api 里跑一遍测试。\n\n    go test ./internal/orders/...\n\n允许运行这条命令吗？",
-      choices: [{ label: "允许", keys: ["1"] }, { label: "允许，这个会话里不再问", keys: ["2"] }, { label: "不允许，告诉它怎么做", keys: ["3"] }],
-      hint: "",
-      screen: "  Would you like to run the following command?\n\n  $ go test ./internal/orders/...\n\n› 1. Yes, proceed\n  2. Yes, and don't ask again for this command\n  3. No, and tell Codex what to do differently",
-    },
+  const approvalOrigin = { entry: "e101", who: "你", text: "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。" };
+  const approvalMode = new URLSearchParams(location.search).get("approval") || "context";
+  const demoApproval = {
+    sig: "demo-run-orders-tests",
+    title: "codex 想运行一条命令",
+    question: "Codex 想在 shop-api 里跑一遍测试。\n\n    go test ./internal/orders/...\n\n允许运行这条命令吗？",
+    choices: [{ label: "允许", keys: ["1"] }, { label: "允许，这个会话里不再问", keys: ["2"] }, { label: "不允许，告诉它怎么做", keys: ["3"] }],
+    hint: "",
+    origin: approvalOrigin,
+    screen: "  Would you like to run the following command?\n\n  $ go test ./internal/orders/...\n\n› 1. Yes, proceed\n  2. Yes, and don't ask again for this command\n  3. No, and tell Codex what to do differently",
   };
+  if (approvalMode === "family") {
+    Object.assign(demoApproval, {
+      sig: "demo-lark-family",
+      origin: { ...approvalOrigin, text: "请整理本周订单进展，先读取多维表格里的订单记录，生成一份可核对的表格；字段和统计口径保留原样，发现缺数据或重复记录时先列出来，不要自行补值。整理结果先回到当前任务，不要替我对外发送。" },
+      question: "Collie 需要读取多维表格中的订单记录，核对分页测试失败时的数据。\n\n    lark-cli base +record-list --base-token demo --table-id tbl_orders --limit 50\n\n允许运行这条命令吗？",
+      choices: [{ label: "允许", keys: ["1"] }, { label: "允许，这个会话里不再问", keys: ["2"] },
+        { label: "允许，以后 lark-cli base 命令不再问", desc: "可识别的非外发命令跨会话有效；其余仍会询问", family: "lark-cli:base" },
+        { label: "不允许，告诉它怎么做", keys: ["3"] }],
+      screen: "  Would you like to run the following command?\n\n  $ lark-cli base +record-list --base-token demo --table-id tbl_orders --limit 50\n\n› 1. Yes, proceed\n  2. Yes, and don't ask again for this command\n  3. No, and tell Codex what to do differently",
+    });
+  }
+  if (approvalMode === "outbound") {
+    Object.assign(demoApproval, {
+      sig: "demo-lark-outbound",
+      question: "Collie 准备把已核对的订单测试结论回复到原飞书话题。\n\n    lark-cli im +messages-send --chat-id oc_demo --text \"订单测试结论\"\n\n允许运行这条命令吗？",
+      choices: [{ label: "允许", keys: ["1"] }, { label: "不允许，告诉它怎么做", keys: ["3"] }],
+      command_boundary: "outbound",
+      screen: "  Would you like to run the following command?\n\n  $ lark-cli im +messages-send --chat-id oc_demo --text \"订单测试结论\"\n\n› 1. Yes, proceed\n  2. Yes, and don't ask again for this command\n  3. No, and tell Codex what to do differently",
+    });
+  }
+  const approvals = { "w3:p1": demoApproval };
   const demoLogLines = Array.from({ length: 58 }, (_, i) => {
     const mm = String(Math.floor(i / 4)).padStart(2, "0"), ss = String((i * 13) % 60).padStart(2, "0");
     if (i % 9 === 0) return `12:${mm}:${ss} \x1b[33mWARN\x1b[0m  slow query orders_by_created_at (${110 + i}ms)`;
@@ -1819,7 +1841,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const open = computePending().some((e) => e.id === id);
         return json({ id, kind: "options", status: open ? "open" : "done", options: taskDecision.options });
       }
-      if (!id && pane && liveOf(pane).approval) return json({ kind: "dialog", pane, status: "open" });
+      if (!id && pane && liveOf(pane).approval) return json({ kind: "dialog", pane, status: "open", origin: liveOf(pane).approval.origin });
       return json({ error: "没有这个决策" }, 404);
     }
     if (p === "/api/super/task/remind" && method === "POST") {

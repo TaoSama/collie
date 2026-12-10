@@ -25,8 +25,8 @@ var cliCommands = map[string]func([]string) error{
 	"subscribe": cliSubscribe, "stop": cliStop, "answer": cliAnswer, "show": cliShow, "list": cliList,
 	"search": cliSearch,
 	"task":   cliTask, "timer": cliTimer, "watch": cliWatch, "thread": cliThread, "say": cliSay, "hook": cliHook, "pair": cliPair, "wb": cliWB,
-	"kb": cliKB,
-	"worktree": cliWorktree,
+	"kb":       cliKB,
+	"worktree": cliWorktree, "command-family": cliCommandFamily,
 }
 
 func collieDir() string {

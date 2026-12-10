@@ -332,16 +332,16 @@ func cliUpdateSkipTier(c Choice) int {
 }
 
 // autoSkipRouterUpdate probes a blocked Router pane (read-only, no unfold) and
-// auto-skips recognized CLI update prompts when AutoApproveCommand is enabled
-// and delivery is not paused. Non-update dialogs (including command approvals,
-// folder trust, and login) are ignored.
+// auto-skips recognized CLI update prompts when AutoApproveCommand is enabled.
+// A lark-cli command is automated only by its own explicit Collie family grant;
+// other command approvals, folder trust, and login remain manual.
 func (sp *Super) autoSkipRouterUpdate(ctx context.Context, pane string) {
 	if pane == "" {
 		return
 	}
 	now := sp.now()
 	sp.mu.Lock()
-	if !sp.canAutoApproveLocked() || pane == sp.privateAskPane || sp.answering[pane] || now.Sub(sp.lastAnswer[pane]) < dialogRedraw {
+	if !sp.canScanAutoDialogsLocked() || pane == sp.privateAskPane || sp.answering[pane] || now.Sub(sp.lastAnswer[pane]) < dialogRedraw {
 		sp.mu.Unlock()
 		return
 	}
@@ -381,11 +381,16 @@ func (sp *Super) autoSkipRouterUpdate(ctx context.Context, pane string) {
 		return
 	}
 	choice, ok := matchAutoSkipCLIUpdate(dlg)
-	if !ok {
+	if ok {
+		sp.tryAutoDialog(pctx, pane, routerName, nil, dlg, autoDialogMatch{
+			Action: autoDialogSkipUpdate,
+			Choice: choice,
+		})
 		return
 	}
-	sp.tryAutoDialog(pctx, pane, routerName, nil, dlg, autoDialogMatch{
-		Action: autoDialogSkipUpdate,
-		Choice: choice,
-	})
+	match, ok := sp.matchDialogWithGrants(dlg)
+	if !ok || match.Action != autoDialogCommandFamily {
+		return
+	}
+	sp.tryAutoDialog(pctx, pane, routerName, nil, dlg, match)
 }
