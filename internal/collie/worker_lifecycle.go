@@ -158,6 +158,12 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if trigger != "" {
 			request, err = sp.deliveryTriggerLocked(trigger)
 		}
+		if w.Background != nil {
+			// workerWaiting let this completion through: the background wait
+			// is over, so drop it before the turn settles and persists.
+			w.Background = nil
+			sp.changed()
+		}
 		sp.mu.Unlock()
 		keepTrigger := false
 		if trigger != "" {
@@ -189,9 +195,14 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			if classifyStop(msg).retryable() {
 				sp.mu.Lock()
 				_, generation := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
+				// Only a real generation change suppresses the retry plan. A
+				// same-turn Status/CompletionSeq refresh (compaction, done ->
+				// idle) is not a new turn, and Background is cleared above by
+				// this very settlement once workerWaiting passes; comparing
+				// either here would make current always false and silently drop
+				// the retry (and its alert) for a parked turn's transient error.
 				current := generation && !w.Ended && !w.Stopped && !w.stopping &&
-					w.PaneID == snapshot.PaneID && w.Session == snapshot.Session && w.Status == snapshot.Status &&
-					w.CompletionSeq == snapshot.CompletionSeq && w.Background == snapshot.Background &&
+					w.PaneID == snapshot.PaneID && w.Session == snapshot.Session &&
 					w.ConvTrigger == trigger && w.Resumed == snapshot.Resumed && w.ResumeAt.Equal(snapshot.ResumeAt)
 				if !current {
 					keepTrigger = true // a newer observation owns the live turn
@@ -220,6 +231,23 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if text == "" {
 			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Collie 查看会话")
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
+			return
+		}
+		sp.mu.Lock()
+		// Re-check the live generation after the transcript IO. Only a real
+		// generation change (the worker was replaced, its pane/session moved)
+		// means a newer turn owns the pane and this transcript read would
+		// answer the wrong request. A same-turn settled refresh (done -> idle)
+		// or a CompletionSeq advance does not supersede the read, so Status and
+		// CompletionSeq are deliberately excluded. An unregistered worker
+		// (transient harness call) keeps the branch's trust-the-caller behavior.
+		cur := sp.st.Workers[snapshot.Name]
+		staleness := cur != nil && (cur != w || !cur.CreatedAt.Equal(snapshot.CreatedAt) || cur.Ended ||
+			cur.PaneID != snapshot.PaneID || cur.Session != snapshot.Session)
+		sp.mu.Unlock()
+		if staleness {
+			// A newer turn already owns the pane: publishing this transcript
+			// read would answer the wrong request. The new turn settles itself.
 			return
 		}
 		if out, err := sp.s.ext.sendOutMessage(snapshot.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
@@ -477,58 +505,6 @@ func (sp *Super) clearConvTrigger(w *Worker, trigger string) {
 	}
 }
 
-const (
-	backgroundFooterGrace = 5 * time.Second // the input hint can cover the footer after a turn
-	backgroundStall       = 20 * time.Minute
-)
-
-// workerWaiting rechecks a pending completion. Read the live footer here so
-// a stale UI cache can't let a just-finished turn through.
-func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
-	sp.mu.Lock()
-	name, createdAt, pending, pane := w.Name, w.CreatedAt, w.Background != nil, w.PaneID
-	sp.mu.Unlock()
-	if !pending {
-		return false
-	}
-	readCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	r, err := sp.s.herdr.Read(readCtx, pane, "detection", "text", 0)
-	if err != nil {
-		return true // the next tick can still check this completion
-	}
-	footer := backgroundFooter(r.Text)
-	now := time.Now()
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Ended || w.Background == nil {
-		return true
-	}
-	m := *w.Background
-	if footer == "" {
-		if m.clearAt.IsZero() {
-			m.clearAt = now
-			w.Background = &m
-		}
-		return now.Sub(m.clearAt) < backgroundFooterGrace
-	}
-	sp.markWorkerPostReportWorkLocked(name)
-	m.clearAt = time.Time{}
-	m.StopAt = time.Time{} // active background progress invalidates the earlier turn-stop anchor
-	if h := progressHash(r.Text); h != m.Hash {
-		m.Hash, m.Since = h, now
-	} else if !m.Stalled && now.Sub(m.Since) > backgroundStall {
-		m.Stalled = true
-		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
-			"worker %s has been waiting for background work with no visible progress for %d minutes. Its terminal shows:\n%s", w.Name, int(backgroundStall.Minutes()), footer), "", "", w.Name)
-	}
-	if m != *w.Background {
-		w.Background = &m
-		sp.dirty = true
-	}
-	return true
-}
-
 // workerAgentError reads the bottom of a worker's terminal after a turn:
 // what its agent printed when it gave up, or "". A line that is also in its
 // last message is the work talking about such things, not the agent.
@@ -546,49 +522,4 @@ func (sp *Super) workerAgentErrorAndScreen(ctx context.Context, w *Worker, summa
 		return "", "", false
 	}
 	return agentStopLine(rr.Text, summary), rr.Text, true
-}
-
-// clearDraftTurnLocked commits the worker transition before another request can
-// enter the pane. A restart must not see the old draft attached to a new turn.
-func (sp *Super) clearDraftTurnLocked(w *Worker, next Worker) bool {
-	next.DraftTrigger = ""
-	if w.DraftTrigger != "" {
-		if err := sp.saveDeliveryStateLocked(nil, nil, &next); err != nil {
-			log.Printf("worker %s: clear draft turn: %v", w.Name, err)
-			return false
-		}
-	}
-	*w = next
-	return true
-}
-
-func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID string, interrupted bool) {
-	sp.mu.Lock()
-	t, err := sp.deliveryTriggerLocked(triggerID)
-	snapshot := *w
-	sp.mu.Unlock()
-	if err != nil {
-		log.Printf("worker %s: read draft trigger %s: %v", w.Name, triggerID, err)
-		return
-	}
-	if t == nil {
-		return
-	}
-	h := sp.s.ext
-	if d, ok := h.getDraft(t.Ref); !ok || d.Status != "pending" {
-		return
-	}
-	if interrupted {
-		h.completeDraft(t.Ref, "", "AI 起草已中断")
-		return
-	}
-	text := sp.convLastReply(ctx, &snapshot, "")
-	if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
-		sp.markWorkerRuntimeError(w)
-		h.completeDraft(t.Ref, "", "agent 出错："+clip(msg, 200))
-	} else if strings.TrimSpace(text) == "" {
-		h.completeDraft(t.Ref, "", "没取到 agent 生成的草稿")
-	} else if h.completeDraft(t.Ref, text, "") {
-		sp.clearWorkerRecovery(w)
-	}
 }
