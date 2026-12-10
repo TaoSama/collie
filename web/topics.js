@@ -367,8 +367,8 @@
     return `${day} ${hm}`;
   }
 
-  // The bar above the composer: a chip per active topic (click selected again
-  // to clear), the color toggle, and the full list folded under 话题 N.
+  // The bar above the composer: active topic chips, or completed chips with
+  // dashed borders when nothing is active; the full list folds under 话题 N.
   const icon = (name) => window.collieIcons.svg(name);
   function topicListHTML(topics, { filter = "", formatTime = null, nowMs = null } = {}, esc) {
     const act = activeTopics(topics), hist = doneTopics(topics);
@@ -429,19 +429,22 @@
     return `<div class="ptt">${body}</div>`;
   }
   function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null, nowMs = null }, esc) {
-    const chips = activeTopics(topics, filter);
+    if (!topics.size) return "";
+    const current = activeTopics(topics, filter);
+    const doneOnly = !current.some((t) => t.state !== "done");
+    const chips = doneOnly ? doneTopics(topics) : current;
     const chip = (t) => {
       const on = filter === t.name;
       const xMark = on ? `<span class="ptx-chip-x" aria-hidden="true">${icon("x")}</span>` : "";
       const aria = on ? tx("topic.chipClear", "{name}，再次点击返回全部", { name: t.name }) : t.name;
-      return `<button type="button" class="ptx-chip${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span class="pt-dot" aria-hidden="true"></span><span>${esc(t.name)}</span>${xMark}</span></button>`;
+      return `<button type="button" class="ptx-chip${doneOnly ? " is-done" : ""}${on ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${on}" aria-label="${esc(aria)}"><span class="ptx-pill"><span class="pt-dot" aria-hidden="true"></span><span>${esc(t.name)}</span>${xMark}</span></button>`;
     };
     const t = filter && topics.get(filter);
     const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button></span></div>` : "";
     const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${topicListHTML(topics, { filter, formatTime, nowMs }, esc)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
     const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));
-    return `${panel}${note}<div class="ptx-bar-row${filter ? " has-filter" : ""}"><div class="ptx-chips">${chips.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "droplet" : "droplet-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
+    return `${panel}${note}<div class="ptx-bar-row${doneOnly ? " done-only" : ""}${filter ? " has-filter" : ""}"><div class="ptx-chips">${chips.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${eyeLbl}" aria-label="${eyeLbl}"><span class="ptx-ico-pill">${icon(washes ? "droplet" : "droplet-off")}</span></button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}" aria-label="${moreAria}"><span class="ptx-ico-pill"><span>${esc(tx("topic.topicsCount", "话题 {n}", { n: topics.size }))}</span>${icon(open ? "chevron-down" : "chevron-up")}</span></button></div>`;
   }
 
   // A file in memory as read-only source lines, the given one marked.
