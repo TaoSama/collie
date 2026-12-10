@@ -54,7 +54,7 @@ func TestFeishuCallerPermissions(t *testing.T) {
 		{name: "legacy request without identity", source: larkSource, external: true},
 		{name: "unrelated source with owner metadata", source: "webhook:example", request: &larkRequest{Actor: larkOwner}, external: true},
 		{name: "bot DM owner", source: larkBotSource, request: &larkRequest{Actor: larkOwner, Sender: "owner"}, botConv: &dm, botMode: larkOwner},
-		{name: "bot group restricted", source: larkBotSource, request: &larkRequest{Actor: larkOwner, Sender: "owner"}, botConv: &group, botMode: larkRestricted, external: true},
+		{name: "bot group owner", source: larkBotSource, request: &larkRequest{Actor: larkOwner, Sender: "owner"}, botConv: &group, botMode: larkOwner},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conv := &conversation

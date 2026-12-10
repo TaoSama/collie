@@ -192,6 +192,7 @@ func (sp *Super) larkBotDeliveryForThreadLocked(t *Trigger, thread string) (lark
 			(bot == nil && botBindingsKnown(st)) {
 			return d, false
 		}
+		d.mode = larkOwner
 	} else if !c.Anyone {
 		// A member request is valid only while the group stays open to anyone.
 		// The epoch compare above already drops requests queued before a toggle.

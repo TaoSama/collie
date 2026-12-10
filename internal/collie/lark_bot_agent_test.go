@@ -171,7 +171,7 @@ func TestLarkBotAgentGroupUsesConfiguredLaunch(t *testing.T) {
 		t.Fatal("a worker with a stale launch key matched the current route")
 	}
 	d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tr})
-	if !ok || d.mode != larkRestricted || d.cwd != "/private" {
+	if !ok || d.mode != larkOwner || d.cwd != "/private" {
 		t.Fatalf("group policy: %+v allowed=%t", d, ok)
 	}
 }

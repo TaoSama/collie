@@ -17,8 +17,22 @@ func (sp *Super) workerBypassesLocked(w *Worker) bool {
 	return !sp.st.Settings.AskPermissions && !w.AskPermissions && !w.Restricted && w.CwdFallback == ""
 }
 
+// larkBotDMWorkerLocked reports whether w serves a lark-bot direct chat,
+// which receives interactive decision cards in Feishu instead of Router fallback.
+func (sp *Super) larkBotDMWorkerLocked(w *Worker) bool {
+	if w == nil || sp.s == nil || sp.s.ext == nil {
+		return false
+	}
+	ext, id, ok := channelOf(w.Thread)
+	if !ok || ext != larkBotID {
+		return false
+	}
+	c, exists := sp.s.ext.store.conv(id)
+	return exists && c.Kind == "dm"
+}
+
 func (sp *Super) workerCanDeferAskLocked(w *Worker) bool {
-	return sp.workerBypassesLocked(w) && !strings.HasPrefix(w.Thread, larkBotSource+":")
+	return sp.workerBypassesLocked(w) && !sp.larkBotDMWorkerLocked(w)
 }
 
 // Only recognized trust and routine continuation prompts get Router priority.
