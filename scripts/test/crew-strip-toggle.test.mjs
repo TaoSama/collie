@@ -404,12 +404,13 @@ test("clicking the menu toggle closes #collie-menu and invokes toggleCrewStrip",
   const docListeners = [];
   let toggleCalls = 0;
   const menu = { id: "collie-menu", hidden: false };
+  const opener = { setAttribute(name, value) { this[name] = value; } };
   const btn = {
     dataset: { act: "crew-strip" },
     closest: (sel) => (sel === "[data-act]" ? btn : null),
   };
   const shared = {
-    $: () => ({ addEventListener() {} }),
+    $: (sel) => sel === '[data-menu="collie-menu"]' ? opener : { addEventListener() {} },
     $$: (sel) => (sel === ".menu" ? [menu] : []),
     trackOverlay() {},
     untrackOverlay() {},
@@ -437,5 +438,6 @@ test("clicking the menu toggle closes #collie-menu and invokes toggleCrewStrip",
 
   for (const fn of docListeners) await fn({ target: btn });
   assert.equal(menu.hidden, true, "clicking toggle must close #collie-menu");
+  assert.equal(opener["aria-expanded"], "false");
   assert.equal(toggleCalls, 1, "clicking toggle must invoke toggleCrewStrip once");
 });

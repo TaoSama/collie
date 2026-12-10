@@ -49,11 +49,19 @@ collieApp.register(function* (shared) {
     const r = routeReq(path, opts.body, opts.hub);
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
-    const res = await fetch(r.url, {
-      method: opts.body ? "POST" : (opts.method || "GET"),
-      headers, body: opts.upload ?? r.body, signal: opts.signal, keepalive: !!opts.keepalive,
-      credentials: r.hub ? "omit" : "same-origin",
-    });
+    const method = opts.body ? "POST" : (opts.method || "GET"), now = () => globalThis.performance?.now?.() ?? Date.now(), started = now();
+    let res;
+    try {
+      res = await fetch(r.url, {
+        method, headers, body: opts.upload ?? r.body, signal: opts.signal, keepalive: !!opts.keepalive,
+        credentials: r.hub ? "omit" : "same-origin",
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      globalThis.collieFeedbackDiagnostics?.recordAPI(path, method, 0, now() - started);
+      throw err;
+    }
+    if (!res.ok) globalThis.collieFeedbackDiagnostics?.recordAPI(path, method, res.status, now() - started);
     if (!r.hub) (0, shared.noteBuild)(res.headers.get("X-Collie-Web"));
     let data = {};
     let badJSON = false;

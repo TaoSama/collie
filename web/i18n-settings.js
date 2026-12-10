@@ -172,7 +172,7 @@
     "mc.noAgents": ["没有 Agent", "No agents"],
     "mc.workersQuota": ["运行中 {running}/{limit}", "Running {running}/{limit}"],
     "mc.concurrency": ["并发上限", "Workers"],
-    "mc.concurrencyAuto": ["运行中 {running}/{limit}（默认按 CPU 核心数）", "Running {running}/{limit} (default: CPU cores)"],
+    "mc.concurrencyAuto": ["运行中 {running}/{limit}（默认按 2× CPU 核心数）", "Running {running}/{limit} (default: 2× CPU cores)"],
     "mc.concurrencyCustom": ["运行中 {running}/{limit}（已自定义上限）", "Running {running}/{limit} (custom limit)"],
     "mc.guard": ["资源防护", "Guard"],
     "mc.guardWarn": ["资源预警", "Resource warning"],

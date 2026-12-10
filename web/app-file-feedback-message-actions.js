@@ -155,7 +155,7 @@ collieApp.register(function* (shared) {
     showThumb(p, f);
     keepImage(p, f);
   }
-  // Under each Collie message, on hover: copy, quote, pin, export image, and when it was said.
+  // Under each Collie message, on hover: copy, quote, pin, export image, feedback, and when it was said.
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
   const ICON_SHARE_CARD = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`;
@@ -171,6 +171,10 @@ collieApp.register(function* (shared) {
     const label = globalThis.CollieI18n?.t("shareCard.btnTitle") ?? "生成分享图";
     return `<button type="button" class="share-card-btn" data-share-card="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_SHARE_CARD}</button>`;
   };
+  const feedbackAct = (e) => {
+    const label = globalThis.CollieI18n?.t("feedback.title") ?? "反馈问题";
+    return `<button type="button" class="feedback-btn" data-feedback-entry="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${shared.ico("message-square-warning")}</button>`;
+  };
   const msgActs = (e, at, pinned = false) => {
     const copyLabel = globalThis.CollieI18n?.t("common.copy") ?? "复制";
     return e.id ? `<div class="msg-acts">
@@ -178,6 +182,7 @@ collieApp.register(function* (shared) {
       ${replyAct(e)}
       ${pinActBtn(e.id, pinned)}
       ${shareCardAct(e)}
+      ${feedbackAct(e)}
       ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "";
   };
   // Under your own message, at its right edge.
@@ -215,13 +220,13 @@ collieApp.register(function* (shared) {
       </a></li>`;
     }).join("")}</ul>`;
   }
-  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "", workers = [], selectable = false }) {
+  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "", workers = [], selectable = false, mentionEcho = false }) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : "";
     const fileCwd = e.cwd ? ` data-file-cwd="${(0, shared.esc)(e.cwd)}"` : "";
     const fileOrigin = e.machine ? ` data-file-origin="${(0, shared.esc)(e.machine)}"` : "";
     const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>${globalThis.CollieI18n?.t("msg.pinned") ?? "已钉住"}</span></div>` : "";
     if (e.role === "user") {
-      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable)}</div>${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
+      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable, mentionEcho)}</div>${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
     }
     const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "/icon-dark.svg" : "/icon.svg";
     return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;

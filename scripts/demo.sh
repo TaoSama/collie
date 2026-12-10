@@ -11,7 +11,7 @@ cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/time.j
 cp web/i18n.js web/i18n-*.js "$out/"
 cp web/app.css web/app-*.css "$out/"
 cp web/share.css web/share-storage.js web/share.js web/share-card.css web/share-card.js "$out/"
-cp web/diagnostics.js web/diagnostics.css web/stats.js web/stats.css web/machine-disk.js web/machine-disk.css web/machine-monitor-charts.js web/machine-monitor-blackbox.js web/machine-monitor.js web/machine-monitor.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/image-zoom.js web/file-quotes.js web/file-quotes.css web/paste-cards.js web/html-viewer.html web/media.css web/inbox-message.css web/inbox-emoji.js web/inbox-message.js web/inbox-lark-render.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github-read.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-today-status.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
+cp web/feedback-diagnostics.js web/diagnostics.js web/diagnostics.css web/stats.js web/stats.css web/machine-disk.js web/machine-disk.css web/machine-monitor-charts.js web/machine-monitor-blackbox.js web/machine-monitor.js web/machine-monitor.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/image-zoom.js web/file-quotes.js web/file-quotes.css web/paste-cards.js web/html-viewer.html web/media.css web/inbox-message.css web/inbox-emoji.js web/inbox-message.js web/inbox-lark-render.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github-read.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-today-status.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
 cp web/inbox-docs.js web/lark-doc-icons.js "$out/"
 cp web/inbox-group-receipts.js web/inbox-group-receipts.css web/workbench-messages.js web/workbench-messages.css "$out/"
 cp web/worker-turn-files.js web/worker-instructions.js web/pane-startup.js web/worker-turn-files.css web/archive-delete.js web/archive-delete.css "$out/"
@@ -48,6 +48,9 @@ body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-in
   body:has(#v-wb.wb-messages-open.inbox-detail-open:not([hidden])) .demo-badge { top: calc(52px + env(safe-area-inset-top)); bottom: auto; }
   body:has(.doc-card) .demo-badge { display: none; }
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
+}
+@media (max-width: 360px) {
+  .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }
 CSS
 echo "built $out"

@@ -304,6 +304,13 @@ test("agent quote prefix formats cleanly and userText renders it as a quote bloc
   assert.doesNotMatch(html, /&gt; 引用/);
 });
 
+test("mention echo is limited to the explicit main-chat scope", () => {
+  const { ctx } = createHarness();
+  const raw = "普通消息里的 @worker-a";
+  assert.doesNotMatch(ctx.exports.userText(raw), /mention-echo/);
+  assert.match(ctx.exports.userText(raw, false, true), /mention-echo/);
+});
+
 test("user messages link bare web URLs while retaining plain text and file links", () => {
   const { ctx } = createHarness();
   const url = "https://example.test/docs/a.md?x=1&amp;y=2";

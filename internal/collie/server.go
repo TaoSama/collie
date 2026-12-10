@@ -137,6 +137,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/state", wrap(s.getState))
 	mux.Handle("GET /api/ext-local", wrap(s.localExts))
 	mux.Handle("GET /api/dirs", wrap(s.listDirs))
+	mux.Handle("GET "+fsCompletePath, wrap(s.fsComplete))
 	mux.Handle("GET "+fileDirectoryPath, wrap(s.listFileDirectory))
 	mux.Handle("POST /api/agents", wrap(s.launchAgent))
 	mux.Handle("POST "+nodeLaunchAgentPath, wrap(s.launchAgent))
