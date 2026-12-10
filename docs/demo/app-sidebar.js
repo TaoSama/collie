@@ -97,8 +97,12 @@ collieApp.register(function* (shared) {
     const online = machines.filter((m) => m.local ? shared.state.ok : m.online).length;
     const waiting = shared.localState === shared.initialPaneState;
     (0, shared.$)("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
-    (0, shared.$)("#herdr-status").textContent = waiting ? (globalThis.CollieI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.CollieI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.CollieI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.CollieI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
-    (0, shared.$)("#herdr-status").title = !shared.state.ok && shared.state.error ? shared.state.error : "";
+    const statusText = waiting ? (globalThis.CollieI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.CollieI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.CollieI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.CollieI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
+    const status = (0, shared.$)("#herdr-status"), statusShort = (0, shared.$)("#herdr-status-short");
+    const devicesLink = (0, shared.$)("#nav-devices");
+    status.textContent = statusText;
+    statusShort.textContent = multi && online ? (globalThis.CollieI18n?.t("side.onlineShort", { online, total: machines.length }) ?? `${online}/${machines.length} 在线`) : statusText;
+    devicesLink.title = !shared.state.ok && shared.state.error ? shared.state.error : "";
     if (shared.view !== "file") document.title = blocked.length ? `(${blocked.length}) Duomu` : "Duomu";
 
     const r = shared.sup.router || {};
@@ -122,7 +126,8 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#nav-queue").textContent = shared.sup.queued;
     (0, shared.$)("#nav-collie").classList.toggle("active", shared.view === "collie");
     (0, shared.$)("#nav-auto").classList.toggle("active", shared.view === "auto");
-    (0, shared.$)("#nav-devices").classList.toggle("active", shared.view === "devices");
+    devicesLink.classList.toggle("active", shared.view === "devices");
+    (0, shared.$)("#nav-machines").classList.toggle("on", shared.view === "devices" && shared.devTab === "machines");
     (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "prefs");
     (0, shared.$)("#nav-wb").classList.toggle("active", shared.view === "wb");
     (0, shared.renderSessions)();

@@ -57,14 +57,17 @@ test("fresh installs and the demo keep their existing registration behavior", as
 
 // ───────────────────────────── reload state machine (app-core)
 const coreSource = readFileSync(new URL("../../web/app-core.js", import.meta.url), "utf8");
-const coreStart = coreSource.indexOf("  let webBuild = null;");
+const coreStart = coreSource.indexOf("  const sleep = (ms)");
 const coreEnd = coreSource.indexOf("  function refreshAllForLang()", coreStart);
 assert.ok(coreStart >= 0 && coreEnd > coreStart, "reload state section must exist");
 const coreSlice = coreSource.slice(coreStart, coreEnd);
 
-function loadCore({ controller = null, timers = false, registration = undefined } = {}) {
+function loadCore({ controller = null, timers = false, registration = undefined, cacheNames = null } = {}) {
   const reloads = [];
   const appended = [];
+  const deletedCaches = [];
+  const warnings = [];
+  const overlay = { hidden: true };
   const globalListeners = {};
   const swListeners = {};
   const docListeners = {};
@@ -80,12 +83,16 @@ function loadCore({ controller = null, timers = false, registration = undefined 
     },
   };
   const sandbox = {
-    console,
+    console: { warn(...args) { warnings.push(args); } },
+    caches: cacheNames ? {
+      keys: async () => cacheNames,
+      async delete(key) { deletedCaches.push(key); return true; },
+    } : undefined,
     addEventListener(type, fn) { globalListeners[type] = fn; },
     document: {
       addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
       get hidden() { return documentHidden; },
-      getElementById: () => bar,
+      getElementById: (id) => id === "hard-reload-overlay" ? overlay : bar,
       createElement: () => {
         bar = { id: "", type: "", textContent: "", onclick: null };
         return bar;
@@ -100,12 +107,12 @@ function loadCore({ controller = null, timers = false, registration = undefined 
     clearTimeout: timers ? () => { timerFn = null; } : clearTimeout,
   };
   const api = vm.runInNewContext(
-    coreSlice + "\n;({ noteBuild, offerReload, reloadToLatest, setSWRegistration, markSWControllerChange, get reloading(){ return reloading; }, get swUpdatePending(){ return swUpdatePending; } });",
+    coreSlice + "\n;({ noteBuild, offerReload, reloadToLatest, hardReload, setSWRegistration, markSWControllerChange, get reloading(){ return reloading; }, get swUpdatePending(){ return swUpdatePending; } });",
     sandbox,
   );
   if (registration !== undefined) api.setSWRegistration(registration);
   return {
-    api, reloads, appended, globalListeners, swListeners,
+    api, reloads, appended, globalListeners, swListeners, deletedCaches, warnings, overlay,
     fireControllerChange: () => (swListeners.controllerchange || []).forEach((fn) => fn()),
     fireVisibility: () => (docListeners.visibilitychange || []).forEach((fn) => fn()),
     setHidden: (hidden) => { documentHidden = hidden; },
@@ -408,5 +415,42 @@ test("the takeover timeout firing while hidden also defers the reload until visi
 test("a takeover completing while still visible reloads immediately as before", () => {
   const core = waitingWorkerCore();
   core.fireControllerChange();
+  assert.deepEqual(core.reloads, ["reload"]);
+});
+
+test("hard reload shows progress, clears only shell caches, checks for an update, and reloads once", async () => {
+  let updates = 0;
+  const registration = { active: {}, async update() { updates += 1; } };
+  const core = loadCore({
+    controller: {}, registration,
+    cacheNames: ["collie-shell-old", "collie-shell-new", "collie-images", "unrelated"],
+  });
+  await Promise.all([core.api.hardReload(), core.api.hardReload()]);
+  assert.equal(core.overlay.hidden, false);
+  assert.deepEqual(core.deletedCaches, ["collie-shell-old", "collie-shell-new"]);
+  assert.equal(updates, 1);
+  assert.deepEqual(core.reloads, ["reload"]);
+  assert.deepEqual(core.warnings, []);
+});
+
+test("hard reload still reloads when the service worker update check fails", async () => {
+  const registration = { active: {}, update: async () => { throw new Error("offline"); } };
+  const core = loadCore({ controller: {}, registration, cacheNames: [] });
+  await core.api.hardReload();
+  assert.deepEqual(core.reloads, ["reload"]);
+  assert.equal(core.warnings.length, 1);
+  assert.match(core.warnings[0][1].message, /offline/);
+});
+
+test("hard reload does not wait forever for a stalled service worker update", async () => {
+  const registration = { active: {}, update: () => new Promise(() => {}) };
+  const core = loadCore({ controller: {}, timers: true, registration, cacheNames: [] });
+  const pending = core.api.hardReload();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.timerPending, true);
+  assert.equal(core.timerMs, 2500);
+  assert.deepEqual(core.reloads, []);
+  core.fireTimer();
+  await pending;
   assert.deepEqual(core.reloads, ["reload"]);
 });
