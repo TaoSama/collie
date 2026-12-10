@@ -224,7 +224,7 @@ collieApp.register(function* (shared) {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable)}</div>${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
     }
     const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "/icon-dark.svg" : "/icon.svg";
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -331,7 +331,46 @@ collieApp.register(function* (shared) {
     getThumbUrl: (path) => thumbs.get(thumbKey(path)) || "",
     toast: (msg, kind) => (0, shared.toast)(msg, kind),
   });
+  const shareBlockSelectors = {
+    mermaid: 'figure[data-rich-card="mermaid"]',
+    table: ".rich-table",
+    code: ".md-code",
+  };
+  // Nested rich blocks belong to their parent in the export parser.
+  const shareBlockNestedSelector = ".rich-details, .rich-callout";
+  function resolveShareBlock(button) {
+    const msgEl = button.closest(".msg[data-id]");
+    const kind = button.dataset.shareBlock;
+    const selector = shareBlockSelectors[kind];
+    if (!msgEl || !selector) return null;
+    const container = button.closest(selector);
+    if (!container || container.closest(shareBlockNestedSelector)) return null;
+    const index = Array.from(msgEl.querySelectorAll(selector))
+      .filter((el) => !el.closest(shareBlockNestedSelector))
+      .indexOf(container);
+    if (index < 0) return null;
+    const frame = kind === "mermaid" ? container.querySelector("iframe.rich-diagram") : null;
+    const title = kind === "mermaid" ? container.querySelector("figcaption > span")?.textContent.trim()
+      : kind === "code" ? container.querySelector(".md-code-lang")?.textContent.trim() : "";
+    return {
+      entryId: msgEl.dataset.id,
+      msgEl,
+      block: {
+        kind, index, title: title || "",
+        width: Number(frame?.diagramWidth) || 0,
+        height: Number(frame?.diagramHeight) || 0,
+      },
+    };
+  }
   document.addEventListener("click", async (ev) => {
+    const blockButton = ev.target.closest("[data-share-block]");
+    if (blockButton) {
+      const target = resolveShareBlock(blockButton);
+      if (!target || blockButton.disabled) return;
+      ev.preventDefault();
+      globalThis.collieShareCard?.open?.(target.entryId, target.msgEl, { block: target.block });
+      return;
+    }
     const sc = ev.target.closest(".share-card-btn[data-share-card]");
     if (sc) {
       ev.preventDefault();

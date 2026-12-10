@@ -149,11 +149,11 @@ func TestExtWatchSemanticHitSkipAndTimeoutFailClosed(t *testing.T) {
 		t.Fatalf("trigger text missing LLM prompt: %s", watchTriggers[0].Text)
 	}
 
-	allHits, err := sp.listWatchHits(rule.ID, "all", 20)
+	allHits, err := sp.listWatchHits(rule.ID, "all", "all", 20)
 	if err != nil || len(allHits) != 3 {
 		t.Fatalf("allHits len=%d err=%v", len(allHits), err)
 	}
-	hitOnly, err := sp.listWatchHits(rule.ID, "hit", 20)
+	hitOnly, err := sp.listWatchHits(rule.ID, "hit", "all", 20)
 	if err != nil || len(hitOnly) != 1 || hitOnly[0].MsgKey != "larkx:oc_duty:m_hit" {
 		t.Fatalf("hitOnly unexpected: %+v err=%v", hitOnly, err)
 	}

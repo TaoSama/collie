@@ -13,15 +13,25 @@ import (
 // fileDocSnapshot establishes the baseline or commits new floors and their
 // triggers together. A failed snapshot leaves the previously observed IDs intact.
 func (h *extHost) fileDocSnapshot(c InboxConv, result extproto.LarkDocResult, started time.Time, hint string, baseline bool) error {
-	return h.fileDocSnapshotWithSettings(c, result, started, hint, baseline, nil)
+	return h.fileDocSnapshotAt(c, result, started, time.Time{}, hint, baseline, nil)
 }
 
 func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkDocResult, started time.Time, hint string, baseline bool, settings *docAISettings) error {
+	return h.fileDocSnapshotAt(c, result, started, time.Time{}, hint, baseline, settings)
+}
+
+func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, started, freshAt time.Time, hint string, baseline bool, settings *docAISettings) error {
 	if result.Status != "ok" || result.Next != "" || result.Target == nil || !larkInboxID.MatchString(result.Target.Token) {
 		return extproto.Errorf("partial", "尚未读取完整评论，请稍后再试")
 	}
-	if !baseline && (result.Target.Type != c.DocAI.Target.Type || result.Target.Token != c.DocAI.Target.Token) {
-		return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
+	if !baseline {
+		if c.DocAI != nil {
+			if result.Target.Type != c.DocAI.Target.Type || result.Target.Token != c.DocAI.Target.Token {
+				return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
+			}
+		} else if !h.otherTriggerActive() {
+			return nil
+		}
 	}
 	key := (larkDocWatch{Target: *result.Target}).key(c.Doc.Account)
 	unseen, err := h.store.unseenDocFloors(key, result.Comments)
@@ -30,7 +40,16 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 	}
 	var candidates []docCandidate
 	if !baseline && len(unseen) != 0 {
-		candidates, err = h.docCandidates(c, result, unseen, maxTime(started, c.DocAI.Since), hint)
+		cutoff := started
+		if c.DocAI != nil {
+			cutoff = maxTime(cutoff, c.DocAI.Since)
+		} else {
+			if freshAt.IsZero() {
+				freshAt = h.sp.now()
+			}
+			cutoff = maxTime(cutoff, freshAt.Add(-extFresh))
+		}
+		candidates, err = h.docCandidates(c, result, unseen, cutoff, hint)
 		if err != nil {
 			return err
 		}
@@ -60,8 +79,17 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 			return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
 		}
 	}
-	if !baseline && (current.DocAIEpoch != c.DocAIEpoch || current.DocAI == nil || !current.DocAI.matches(*c.DocAI)) {
-		return nil
+	if !baseline {
+		if current.DocAIEpoch != c.DocAIEpoch {
+			return nil
+		}
+		if c.DocAI != nil {
+			if current.DocAI == nil || !current.DocAI.matches(*c.DocAI) {
+				return nil
+			}
+		} else if current.DocAI != nil {
+			return nil
+		}
 	}
 	c = *current
 	if baseline {
@@ -118,9 +146,14 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 		if dedicated {
 			target = ""
 		}
+		watch := larkDocWatch{Target: *result.Target}
+		if c.DocAI != nil {
+			watch = *c.DocAI
+		}
 		t, th := sp.prepareTriggerLocked(larkSource, c.thread(), from, x.prompt, "", target, reply)
 		t.LarkRequest = newLarkRequest(c, incomingMsg{Sender: x.reply.AuthorID, Owner: x.owner})
-		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: *c.DocAI, Comment: comment, Reply: reply}
+		t.LarkRequest.OtherTrigger = x.otherTrigger
+		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: watch, Comment: comment, Reply: reply}
 		t.LarkText, t.Alias = x.request, x.alias
 		h.prepareConvDeliveryLocked(c, "", t, dedicated)
 		// The most recent staged thread also includes earlier floors in this batch.

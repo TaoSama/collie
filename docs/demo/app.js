@@ -13,12 +13,14 @@ collieApp.register(function* (shared) {
   // The app fills the visible area: its height shrinks above the keyboard, and
   // it follows the visible area when the browser scrolls the page for it.
   const selectingIn = (el) => el.matches("#v-collie > .viewer") && shared.chatSelectionActive();
+  const isCollieViewer = (el) => el.matches("#v-collie > .viewer");
   function setVH() {
     const v = window.visualViewport;
     const root = document.documentElement.style;
     // Chats and terminals that were showing their latest lines keep showing them as the keyboard takes space.
+    // The main Collie conversation is owned by mainChatScroll, not this generic pin.
     const optLinked = (el) => el.matches("#v-collie > .viewer") && typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
-    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
+    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !isCollieViewer(el) && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
     root.setProperty("--vh", (v ? v.height : innerHeight) + "px");
     pinned.forEach((el) => { el.scrollTop = el.scrollHeight; });
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.onViewportResize?.();
@@ -46,22 +48,19 @@ collieApp.register(function* (shared) {
       const top = r.height > 0 ? el.getBoundingClientRect().top : null;
       el._pinH = r.height;
       el._pinTop = top;
-      const isCollie = el.matches("#v-collie > .viewer");
+      const isCollie = isCollieViewer(el);
+      if (isCollie) continue; // mainChatScroll owns every main-chat scroll write
       if (selectingIn(el) || !(was > 0 && r.height > 0)) continue;
-      if (isCollie && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) {
-        if (r.height < was) shared.optCompose.ensureLinkedVisible("main");
-        continue;
-      }
-      if (isCollie && typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
+      if (typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
       // Several shrinks can land in one frame, before the pin's scroll event:
       // judge "was at the bottom" against the old height too.
-      const atBottom = !(isCollie && shared.jumpPinned) && (el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX);
+      const atBottom = el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX;
       if (atBottom) {
         if (r.height < was) el.scrollTop = el.scrollHeight;
-      } else if (wasTop != null && !(isCollie && shared.entryScrolling)) {
+      } else if (wasTop != null) {
         const dTop = top - wasTop;
         if (dTop) {
-          if (isCollie) (0, shared.markProgrammaticScroll)();
+          (0, shared.markProgrammaticScroll)();
           el.scrollTop = Math.max(0, el.scrollTop + dTop);
         }
       }
@@ -72,6 +71,81 @@ collieApp.register(function* (shared) {
     el.addEventListener("scroll", () => { el._atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX; }, { passive: true });
     pinObs.observe(el);
   });
+  // iOS only shrinks visualViewport when the keyboard opens. Dragging past a
+  // scroller's edge then pans that viewport and shakes the fixed chrome. While
+  // kb-open, cancel the over-edge move only once every scrollable ancestor on
+  // the gesture chain is at its edge; an ancestor that can still scroll keeps
+  // the normal chaining. The main Collie viewer is owned by mainChatScroll and
+  // is excluded.
+  const KB_EDGE_LOCK_PX = 8;
+  const KB_EDGE_AT_PX = 1;
+  function kbEdgeIsScrollable(el) {
+    if (!el) return false;
+    // Older WebKit can report a Text node (nodeType 3) as the event target;
+    // getComputedStyle on it throws, so skip non-elements. The chain walk
+    // continues through parentElement, which Text nodes also have.
+    if (typeof el.nodeType === "number" && el.nodeType !== 1) return false;
+    if (typeof getComputedStyle !== "function") return false;
+    const overflowY = getComputedStyle(el).overflowY;
+    return overflowY === "auto" || overflowY === "scroll";
+  }
+  function kbEdgeCanMove(el, direction) {
+    if (!kbEdgeIsScrollable(el)) return false;
+    if (direction < 0) return el.scrollTop > KB_EDGE_AT_PX;
+    return el.scrollHeight - el.scrollTop - el.clientHeight > KB_EDGE_AT_PX;
+  }
+  // Whether no scrollable element between the touch target and root can still
+  // consume the gesture in `direction` (-1 toward top, +1 toward bottom).
+  function kbEdgeChainExhausted(target, root, direction) {
+    let node = target;
+    let sawScroller = false;
+    while (node && node !== root) {
+      if (kbEdgeIsScrollable(node)) {
+        sawScroller = true;
+        if (kbEdgeCanMove(node, direction)) return false;
+      }
+      node = node.parentElement;
+    }
+    if (root && kbEdgeIsScrollable(root)) {
+      sawScroller = true;
+      if (kbEdgeCanMove(root, direction)) return false;
+    }
+    return sawScroller;
+  }
+  function installKeyboardEdgeGuard() {
+    const keyboardOpen = () => document.documentElement.classList.contains("kb-open");
+    // #screen stays a root even though, once xterm mounts, ensureTerm installs a
+    // capture-phase touchmove stopper on it: that stopPropagation truncates this
+    // bubble-phase guard for terminal gestures, which are then owned by the
+    // terminal's own capture scroll handler and native scrolling plus
+    // overscroll-behavior. Before xterm mounts (lazy vendor script or a failed
+    // load) the stopper is absent and #screen is still a possible edge surface.
+    const roots = (0, shared.$$)(".viewer, #log, #screen")
+      .filter((el) => !(el.closest && el.closest("#v-collie")));
+    for (const root of roots) {
+      let x0 = 0, y0 = 0, axis = null;
+      root.addEventListener("touchstart", (e) => {
+        if (e.touches.length !== 1) { axis = "x"; return; }
+        ({ clientX: x0, clientY: y0 } = e.touches[0]);
+        axis = null;
+      }, { passive: true });
+      root.addEventListener("touchmove", (e) => {
+        if (!keyboardOpen() || e.touches.length !== 1 || axis === "x") return;
+        const touch = e.touches[0];
+        if (!axis) {
+          if (Math.hypot(touch.clientX - x0, touch.clientY - y0) < KB_EDGE_LOCK_PX) return;
+          axis = Math.abs(touch.clientY - y0) > Math.abs(touch.clientX - x0) ? "y" : "x";
+          if (axis === "x") return;
+        }
+        const dy = y0 - touch.clientY;
+        y0 = touch.clientY;
+        if (!dy) return;
+        const direction = dy > 0 ? 1 : -1;
+        if (kbEdgeChainExhausted(e.target, root, direction) && e.cancelable) e.preventDefault();
+      }, { passive: false });
+    }
+  }
+  installKeyboardEdgeGuard();
   const toastObs = new ResizeObserver(() => {
     if ((0, shared.$)("#toasts")?.childElementCount) (0, shared.syncToastPos)();
   });
@@ -182,8 +256,14 @@ collieApp.register(function* (shared) {
     swRegistered = true;
     // This page came from the old copy when a new release takes over.
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) (0, shared.offerReload)(); });
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      // Let app-core know the takeover already happened, so a reload triggered
+      // from this event does not wait for a second controllerchange.
+      (0, shared.markSWControllerChange)?.();
+      if (had) (0, shared.offerReload)();
+    });
     navigator.serviceWorker.register("/sw.js").then((registration) => {
+      (0, shared.setSWRegistration)?.(registration);
       // An existing registration can be reused without checking the network.
       if (registration.active) return registration.update();
     }).catch((err) => console.warn("service worker:", err));
@@ -340,6 +420,10 @@ collieApp.register(function* (shared) {
     const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();
     if (ses.status === "rejected" && !fromSnap && !offlineSnap) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
+    // Authenticated now: the history module deliberately skipped its request
+    // at module load (an unauthenticated GET would 401 and fight the login
+    // flow), so this is the first safe moment to fetch the shared history.
+    if (ses.status === "fulfilled") (0, shared.promptHistory)?.load?.();
     if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); if (typeof shared.markSupFresh === "function") shared.markSupFresh(); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); }
     if (ses.status === "fulfilled" && shared.draftsSignedOut) {
       shared.draftSession = (0, shared.openDraftSession)();

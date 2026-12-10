@@ -32,6 +32,7 @@
   <link rel="stylesheet" href="/app-memory.css">
   <link rel="stylesheet" href="/app-settings.css">
   <link rel="stylesheet" href="/app-session-states.css">
+  <link rel="stylesheet" href="/app-external-tail.css">
   <link rel="stylesheet" href="/app-devices.css">
   <link rel="stylesheet" href="/app-kb.css">
   <link rel="stylesheet" href="/stats.css">
@@ -166,6 +167,8 @@
           </div>
         </div>
       </header>
+
+      <div id="resource-alert-bar" class="resource-alert-bar" role="status" aria-atomic="true" hidden></div>
 
       <div class="crew-strip"><div class="crew" id="crew"></div></div>
 
@@ -358,6 +361,7 @@
 <script src="/i18n.js"></script>
 <script src="/i18n-core.js"></script>
 <script src="/i18n-chat.js"></script>
+<script src="/i18n-share-card.js"></script>
 <script src="/i18n-sessions.js"></script>
 <script src="/i18n-settings.js"></script>
 <script src="/i18n-automation.js"></script>
@@ -444,7 +448,8 @@
 <script src="/app-notifications-presence.js"></script>
 <script src="/app-sidebar.js"></script>
 <script src="/app-navigation-scroll.js"></script>
-<script src="/app-main-chat-anchor-guard.js"></script>
+<script src="/app-main-chat-scroll.js"></script>
+<script src="/app-main-chat-rows.js"></script>
 <script src="/app-navigation.js"></script>
 <script src="/app-overlay-navigation.js"></script>
 <script src="/app-decisions.js"></script>
@@ -459,6 +464,7 @@
 <script src="/app-kb-settings.js"></script>
 <script src="/app-header-status-cache.js"></script>
 <script src="/app-header-status.js"></script>
+<script src="/app-resource-alerts.js"></script>
 <script src="/app-main-chat-render.js"></script>
 <script src="/app-main-chat-asks.js"></script>
 <script src="/app-model-pickers.js"></script>
@@ -472,6 +478,7 @@
 <script src="/app-automation-views.js"></script>
 <script src="/app-automation-hooks.js"></script>
 <script src="/app-memory-events-timers.js"></script>
+<script src="/app-activity-logs.js"></script>
 <script src="/app-timers.js"></script>
 <script src="/app-automation-settings.js"></script>
 <script src="/app-inbox-history.js"></script>
@@ -485,6 +492,7 @@
 <script src="/app-external-session-stream.js"></script>
 <script src="/app-session-dialogs-menu.js"></script>
 <script src="/app-external-session-view.js"></script>
+<script src="/app-external-session-tail.js"></script>
 <script src="/app-preferences.js"></script>
 <script src="/app-workbench.js"></script>
 <script src="/app-devices-upgrades.js"></script>
@@ -511,6 +519,7 @@
 <script src="/app-pane-input.js"></script>
 <script src="/app-composer-drafts.js"></script>
 <script src="/app-menus.js"></script>
+<script src="/app-prompt-history.js"></script>
 <script src="/app-launcher.js"></script>
 <script src="/app-chat-quotes.js"></script>
 <script src="/app-stats.js"></script>

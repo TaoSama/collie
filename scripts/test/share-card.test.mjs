@@ -69,6 +69,8 @@ function loadShareCard({ lang = "zh", skin = "default", theme = "light", isSecur
     Blob,
     Uint8Array,
     atob,
+    AbortSignal,
+    AbortController,
     isSecureContext,
     setTimeout,
     clearTimeout,
@@ -80,7 +82,7 @@ function loadShareCard({ lang = "zh", skin = "default", theme = "light", isSecur
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-settings.js", "i18n-reader.js", "share-card.js"]) {
+  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-share-card.js", "i18n-settings.js", "i18n-reader.js", "share-card.js"]) {
     vm.runInContext(readWeb(f), ctx, { filename: f });
   }
   ctx.CollieI18n.setLang(lang, { persist: false, notify: false });
@@ -557,6 +559,7 @@ test("entry button renders only on Collie replies, avoids PWA share collisions, 
   // Index includes assets (auto-picked by server_web.go shellFiles into sw.js SHELL)
   const indexHtml = readWeb("index.html");
   assert.match(indexHtml, /<link rel="stylesheet" href="\/share-card\.css">/);
+  assert.match(indexHtml, /<script src="\/i18n-share-card\.js"><\/script>/);
   assert.match(indexHtml, /<script src="\/share-card\.js"><\/script>/);
 
   // Demo assets synced
@@ -637,4 +640,265 @@ test("redaction block ids stay bound to the same entry when switching context mo
     redactedIds,
   });
   assert.ok(multiModel.messages.flatMap((m) => m.blocks).some((b) => b.rid === paraBlock.rid && redactedIds.has(b.rid)));
+});
+
+test("single-block models select exact rich blocks, read full code, and choose smart widths", () => {
+  const { T } = loadShareCard();
+  const code = Array.from({ length: 130 }, (_, i) => i === 0
+    ? "const deliberatelyLongLine = \"" + "x".repeat(80) + "\";"
+    : `line ${i + 1}`).join("\n");
+  const entry = {
+    id: "e-blocks", role: "collie", at: "2026-12-09T12:00:00Z",
+    text: [
+      "Opening paragraph", "",
+      "```mermaid Release flow", "flowchart LR", "A --> B", "```", "",
+      "| A | B | C | D | E |", "| --- | --- | --- | --- | --- |",
+      "| 1 | 2 | 3 | 4 | 5 |", "| 6 | 7 | 8 | 9 | 10 |", "",
+      "```go retry.go", code, "```", "",
+      "Closing paragraph",
+    ].join("\n"),
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "发布产物" });
+  const mermaid = T.findSingleBlock(bundle, { kind: "mermaid", index: 0 });
+  const table = T.findSingleBlock(bundle, { kind: "table", index: 0 });
+  const codeBlock = T.findSingleBlock(bundle, { kind: "code", index: 0 });
+  assert.equal(mermaid.title, "Release flow");
+  assert.equal(table.rows.length, 2);
+  assert.equal(codeBlock.lines.length, T.MAX_BLOCK_CODE_LINES);
+  assert.equal(codeBlock.omittedLines, 10);
+  assert.equal(T.defaultBlockWidth(mermaid, { width: 640, height: 200 }), 760);
+  assert.equal(T.defaultBlockWidth(mermaid, { width: 500, height: 800 }), 600);
+  assert.equal(T.defaultBlockWidth(table, {}), 760);
+  assert.equal(T.defaultBlockWidth({ type: "table", headers: Array(6).fill("x") }, {}), 920);
+  assert.equal(T.defaultBlockWidth({ type: "table", headers: Array(3).fill("x") }, {}), 600);
+  assert.equal(T.defaultBlockWidth(codeBlock, {}), 760);
+
+  const model = T.buildRenderModel(bundle, {
+    scopeMode: "block", block: { kind: "table", index: 0, title: "发布产物" },
+    cardWidth: T.defaultBlockWidth(table, {}), redactedIds: new Set(), deletedIds: new Set(),
+  });
+  assert.equal(model.scopeMode, "block");
+  assert.equal(model.cardWidth, 760);
+  assert.equal(model.messages.length, 1);
+  assert.equal(model.messages[0].blocks.length, 1);
+  assert.equal(model.messages[0].blocks[0].type, "table");
+
+  const canvas = createMockCanvas();
+  const layout = T.layoutCardCanvas(canvas.getContext("2d"), model, T.resolvePalette());
+  assert.equal(layout.totalW, 808);
+  assert.equal(layout.ops.some((op) => op.kind === "collie-head"), false);
+  const rendered = T.renderShareCanvas(model, T.resolvePalette(), { createCanvas: () => canvas });
+  assert.equal(rendered.width, 1616);
+});
+
+test("trim and redact stay independent, restore in place, and compact canvas layout", () => {
+  const { T } = loadShareCard();
+  const entry = {
+    id: "e-trim", role: "collie", at: "2026-12-09T12:00:00Z",
+    text: [
+      "First paragraph", "", "Second paragraph", "",
+      "| Name | Value |", "| --- | --- |", "| one | 1 |", "| two | 2 |", "",
+      "```go", "first()", "second()", "third()", "```",
+    ].join("\n"),
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "删减" });
+  const full = T.buildRenderModel(bundle, { contextMode: "reply-only", redactedIds: new Set(), deletedIds: new Set() });
+  const blocks = full.messages[0].blocks;
+  const paragraph = blocks.find((b) => b.type === "paragraph");
+  const table = blocks.find((b) => b.type === "table");
+  const code = blocks.find((b) => b.type === "code");
+  const pal = T.resolvePalette();
+  const measure = createMockCanvas();
+  const before = T.layoutCardCanvas(measure.getContext("2d"), full, pal).cardH;
+
+  const deletedIds = new Set([paragraph.rid, table.rows[0].rid, code.lines[1].rid]);
+  const redactedIds = new Set([table.rows[1].rid]);
+  const model = T.buildRenderModel(bundle, { contextMode: "reply-only", deletedIds, redactedIds });
+  const filtered = model.messages[0].blocks;
+  assert.equal(filtered.some((b) => b.rid === paragraph.rid), false);
+  assert.equal(filtered.find((b) => b.type === "table").rows.length, 1);
+  assert.equal(filtered.find((b) => b.type === "code").lines.length, 2);
+  const after = T.layoutCardCanvas(measure.getContext("2d"), model, pal).cardH;
+  assert.ok(after < before, `deleted content must compact ${before} -> ${after}`);
+
+  const trimModel = T.buildRenderModel(bundle, { contextMode: "reply-only", deletedIds, redactedIds, includeDeleted: true, editMode: "trim" });
+  const trimHtml = T.buildDomCardHtml(trimModel, pal);
+  assert.match(trimHtml, new RegExp(`data-restore-id="${paragraph.rid}"`));
+  assert.match(trimHtml, new RegExp(`data-restore-id="${table.rows[0].rid}"`));
+  assert.match(trimHtml, new RegExp(`data-restore-id="${code.lines[1].rid}"`));
+  assert.match(trimHtml, new RegExp(`data-rid="${table.rows[1].rid}"[^>]*aria-pressed="true"`));
+
+  const allRowsGone = T.buildRenderModel(bundle, {
+    contextMode: "reply-only", redactedIds: new Set(),
+    deletedIds: new Set(table.rows.map((row) => row.rid)),
+  });
+  assert.equal(allRowsGone.messages[0].blocks.some((b) => b.type === "table"), false);
+
+  T.state.bundle = bundle;
+  T.state.scopeMode = "block";
+  T.state.block = { kind: "table", index: 0 };
+  T.state.contextMode = "reply-only";
+  T.state.deletedIds = new Set();
+  T.state.redactedIds = new Set();
+  T.toggleTrimBlock(table.rows[0].rid);
+  assert.equal(T.state.deletedIds.size, 1);
+  T.toggleTrimBlock(table.rows[1].rid);
+  assert.equal(T.state.deletedIds.size, 1, "last visible row must be protected");
+  T.toggleTrimBlock(table.rows[0].rid);
+  assert.equal(T.state.deletedIds.size, 0, "clicking a removed item restores it");
+});
+
+test("trim removes the eyebrow while protecting the only remaining content block", () => {
+  const { sc, T } = loadShareCard();
+  const entry = {
+    id: "e-one-media", role: "collie", at: "2026-12-09T12:00:00Z",
+    text: ["```mermaid Solo", "flowchart LR", "A --> B", "```"].join("\n"),
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "单块" });
+  const media = T.findSingleBlock(bundle, { kind: "mermaid", index: 0 });
+  const notices = [];
+  sc.init({ toast: (msg) => notices.push(msg) });
+  T.state.bundle = bundle;
+  T.state.scopeMode = "block";
+  T.state.block = { kind: "mermaid", index: 0 };
+  T.state.contextMode = "reply-only";
+  T.state.deletedIds = new Set();
+  T.state.redactedIds = new Set();
+  T.toggleTrimBlock("eyebrow");
+  assert.equal(T.state.deletedIds.has("eyebrow"), true);
+  assert.equal(notices.length, 0, "eyebrow is not the last content block");
+  T.toggleTrimBlock(media.rid);
+  assert.equal(T.state.deletedIds.has(media.rid), false, "the actual last content block stays protected");
+  assert.equal(notices.length, 1);
+});
+
+test("dynamic width presets and fine slider values drive real 2x export pixels", () => {
+  const { T } = loadShareCard();
+  const entry = { id: "e-width", role: "collie", at: "2026-12-09T12:00:00Z", text: "short reply" };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry] });
+  for (const width of [420, 600, 680, 760, 920]) {
+    const model = T.buildRenderModel(bundle, { contextMode: "reply-only", cardWidth: width, redactedIds: new Set(), deletedIds: new Set() });
+    const canvas = createMockCanvas();
+    const rendered = T.renderShareCanvas(model, T.resolvePalette(), { createCanvas: () => canvas });
+    assert.equal(model.cardWidth, width);
+    assert.equal(rendered.width, (width + T.STAGE_PAD * 2) * 2);
+    assert.equal(rendered.scale, 2);
+  }
+  assert.equal(T.normalizeCardWidth(200), 380);
+  assert.equal(T.normalizeCardWidth(1200), 960);
+});
+
+test("Mermaid capture filters nested frames and invalidates stale bitmap tasks", async () => {
+  const { T, ctx } = loadShareCard();
+  const entry = {
+    id: "e-frame", role: "collie", at: "2026-12-09T12:00:00Z",
+    text: ["```mermaid Demo", "flowchart LR", "A --> B", "```"].join("\n"),
+  };
+  const nestedFrame = { contentWindow: {}, closest: () => ({}) };
+  const frame = { contentWindow: {}, closest: () => null };
+  const msgEl = {
+    dataset: { id: entry.id },
+    querySelectorAll(selector) { return selector.includes("iframe.rich-diagram") ? [nestedFrame, frame] : []; },
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], msgEl });
+  T.state.bundle = bundle;
+  T.state.mediaCache.clear();
+  let calls = 0;
+  ctx.collieRichViewer = {
+    async frameSVG(actual, signal) {
+      calls++;
+      assert.equal(actual, frame);
+      assert.equal(signal.aborted, false);
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200" viewBox="0 0 640 200"><text>safe diagram</text></svg>';
+    },
+  };
+  ctx.Image = class {
+    set src(value) {
+      this._src = value;
+      this.naturalWidth = 640;
+      this.naturalHeight = 200;
+      setTimeout(() => this.onload?.(), 0);
+    }
+    get src() { return this._src; }
+  };
+  const model = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: true, redactedIds: new Set(), deletedIds: new Set() });
+  await T.captureMediaForModel(model);
+  assert.equal(calls, 1);
+  const captured = T.state.mediaCache.get("e-frame:mermaid:0:san=1");
+  assert.ok(captured, "safe SVG bitmap must be cached");
+  assert.equal(captured.width, 640);
+  assert.match(decodeURIComponent(captured.src), /safe diagram/);
+
+  T.state.mediaCache.clear();
+  let release;
+  ctx.collieRichViewer.frameSVG = () => new Promise((resolve) => { release = resolve; });
+  const stale = T.captureMediaForModel(model);
+  const withoutMedia = T.buildRenderModel(bundle, {
+    contextMode: "reply-only", sanitize: true, redactedIds: new Set(),
+    deletedIds: new Set([model.messages[0].blocks[0].rid]),
+  });
+  await T.captureMediaForModel(withoutMedia);
+  release('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200"><text>stale</text></svg>');
+  await stale;
+  assert.equal(T.state.mediaCache.size, 0, "an older capture must not overwrite a newer theme or message");
+});
+
+test("restoring trimmed media recaptures bitmaps after cache eviction", async () => {
+  const { T, ctx } = loadShareCard();
+  const fakeModal = { open: true, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, close() {} };
+  ctx.document.querySelector = (selector) => selector === "#share-card-modal" ? fakeModal : null;
+  const entry = {
+    id: "e-restore-media", role: "collie", at: "2026-12-09T12:00:00Z",
+    text: ["```mermaid Restore", "flowchart LR", "A --> B", "```"].join("\n"),
+  };
+  const nestedFrame = { contentWindow: {}, closest: () => ({}) };
+  const frame = { contentWindow: {}, closest: () => null };
+  const msgEl = {
+    dataset: { id: entry.id },
+    querySelectorAll(selector) { return selector.includes("iframe.rich-diagram") ? [nestedFrame, frame] : []; },
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], msgEl });
+  const media = T.findSingleBlock(bundle, { kind: "mermaid", index: 0 });
+  let calls = 0;
+  ctx.collieRichViewer = {
+    async frameSVG(actual) {
+      assert.equal(actual, frame);
+      calls++;
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200"><text>restored</text></svg>';
+    },
+  };
+  ctx.Image = class {
+    set src(value) {
+      this._src = value;
+      this.naturalWidth = 640;
+      this.naturalHeight = 200;
+      setTimeout(() => this.onload?.(), 0);
+    }
+    get src() { return this._src; }
+  };
+  T.state.bundle = bundle;
+  T.state.contextMode = "reply-only";
+  T.state.scopeMode = "reply";
+  T.state.block = null;
+  T.state.editMode = "trim";
+  T.state.redactedIds = new Set();
+  T.state.mediaCache.clear();
+  const cacheKey = "e-restore-media:mermaid:0:san=1";
+  const waitForCapture = async (expected) => {
+    for (let i = 0; i < 30; i++) {
+      if (calls === expected && T.state.mediaCache.has(cacheKey)) return;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.fail(`capture ${expected} did not rebuild the media cache (calls=${calls})`);
+  };
+
+  T.state.deletedIds = new Set([media.rid]);
+  T.toggleTrimBlock(media.rid);
+  await waitForCapture(1);
+
+  T.state.mediaCache.clear();
+  T.state.deletedIds = new Set([media.rid]);
+  T.resetTrim();
+  await waitForCapture(2);
+  assert.match(decodeURIComponent(T.state.mediaCache.get(cacheKey).src), /restored/);
 });

@@ -354,8 +354,31 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 			backoff()
 			return false
 		}
+		// Capture the tail before the pane is destroyed. A failed read or
+		// persist keeps the pane so the on-screen evidence cannot evaporate.
+		tailText, tailLines, tailErr := sp.s.captureTerminalTail(closeCtx, snapshot.PaneID)
+		if tailErr != nil {
+			log.Printf("worker gc: capture terminal tail %s: %v", snapshot.Name, tailErr)
+			backoff()
+			return false
+		}
+		tailKey := ""
+		if tailText != "" {
+			key, ok := terminalTailKey(snapshot.Machine, snapshot.Kind, snapshot.Session)
+			if ok {
+				if err := sp.s.saveTerminalTail(key, tailText, terminalTailReasonHibernated, tailLines, now); err != nil {
+					log.Printf("worker gc: save terminal tail %s: %v", snapshot.Name, err)
+					backoff()
+					return false
+				}
+				tailKey = key
+			}
+		}
 		if err := sp.s.herdr.closeWorkerPane(closeCtx, snapshot.PaneID, snapshot.Name); err != nil {
 			log.Printf("worker gc: close pane %s for %s: %v", snapshot.PaneID, snapshot.Name, err)
+			if tailKey != "" {
+				sp.s.deleteTerminalTail(tailKey)
+			}
 			backoff()
 			return false
 		}
@@ -401,6 +424,18 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 	sp.mu.Unlock()
 
 	sp.rememberHibernatedWorker(&finalCopy, "hibernated", now)
+	if err := sp.recordActivityLog(ActivityLogInput{
+		At: now, Category: "auto", Kind: "worker_gc", Severity: "info", Machine: orStr(finalCopy.Machine, "hub"),
+		Session: finalCopy.Name, Summary: "空闲会话 " + finalCopy.Name + " 已无损休眠（下次可原会话续跑）",
+		Surfaced: "仅留痕（无需 Collie 处理）",
+		RefID:    "worker-gc:" + finalCopy.Name + ":" + strconv.FormatInt(finalCopy.CreatedAt.Unix(), 10) + ":" + finalCopy.Session,
+		Detail: map[string]string{
+			"source": "空闲休眠回收", "action": "关闭终端并保留原会话续跑信息",
+			"basis": "休眠成功后记录", "raw": c.reason, "session_id": finalCopy.Session,
+		},
+	}); err != nil {
+		log.Printf("record worker hibernation: %v", err)
+	}
 	log.Printf("worker gc: hibernated %s (reason=%s, machine=%s, session=%s)", finalCopy.Name, c.reason, machineLimitKey(Machine{ID: finalCopy.Machine}), finalCopy.Session)
 	if hasDB {
 		sp.flush()

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -24,7 +25,7 @@ function loadTopicsWithI18n(lang = "zh") {
   };
   ctx.window = ctx; ctx.globalThis = ctx;
   vm.createContext(ctx);
-  for (const file of ["i18n.js", "i18n-chat.js", "icons.js", "topics.js"]) {
+  for (const file of ["i18n.js", "i18n-core.js", "i18n-chat.js", "icons.js", "topics.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   return ctx.collieTopics;
@@ -244,6 +245,7 @@ function barRuntimeFixture() {
   };
   let jumpedId = "", activePendingList = [{ id: "e1", summary: "待拍板" }];
   const shared = {
+    ...withMainChatStubs(),
     $: (s) => idMap[s] || null,
     $$: (s) => s === "#super-thread > [data-pt-topic]" ? thread.children.filter((c) => c.dataset.ptTopic)
       : s === ":scope > .pt-seg" ? thread.children.filter((c) => c.classList.contains("pt-seg")) : [],
@@ -289,8 +291,10 @@ function barRuntimeFixture() {
   for (const g of gens) g.next();
 
   const row1 = new El("div"), opt1 = new El("button"); row1.dataset.id = "e1";
+  row1.dataset.ptTopic = "话题甲";
   row1._q = (sel) => sel.includes(".reply-opt") ? opt1 : null;
   const row2 = new El("div"); row2.dataset.id = "e2";
+  row2.dataset.ptTopic = "话题乙";
   thread.replaceChildren(row1, row2);
   shared.paintTopics();
 
@@ -458,6 +462,11 @@ test("topic bar CSS: matches target tokens, restores droplet fill, caps panel he
   assert.doesNotMatch(css, /\.ptx-bar-note-acts\s*\{[^}]*gap:/, "single-button note actions omit dead gap");
   assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip:not\(\.on\) \.ptx-pill\s*\{[^}]*--topic-pill-bg-dim[^}]*color:\s*var\(--t-meta\)/);
   assert.match(css, /\.ptx-chip\.on \.ptx-pill\s*\{[^}]*padding-right:\s*8px[^}]*--topic-pill-bg-on[^}]*1\.5px/);
+  assert.match(css, /\.ptx-chip\.is-done \.ptx-pill\s*\{[^}]*border:\s*var\(--bw\) dashed[^}]*--topic-pill-border[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.ptx-chip\.is-done\.on \.ptx-pill\s*\{[^}]*--topic-pill-border-on[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.ptx-bar-row\.has-filter \.ptx-chip\.is-done:not\(\.on\):hover \.ptx-pill\s*\{[^}]*--topic-pill-border[^}]*box-shadow:\s*none/);
+  assert.match(css, /@media \(min-width:\s*761px\) and \(pointer:\s*fine\)\s*\{[\s\S]*?\.ptx-bar-row\.done-only, \.ptx-bar-row\.done-only \.ptx-chips\s*\{\s*min-height:\s*var\(--btn-h\)/);
+  assert.match(css, /\.ptx-bar-row\.done-only :is\(\.ptx-chip, \.ptx-eye, \.ptx-more\)\s*\{\s*min-height:\s*var\(--btn-h\);\s*min-width:\s*var\(--btn-h\)/);
   assert.match(css, /\.ptx-chip-x\s*\{[^}]*width:\s*15px[^}]*height:\s*15px[^}]*border-radius:\s*50%/);
   assert.match(css, /\.ptx-chips\.at-end\s*\{[^}]*mask-image:\s*none/);
   assert.match(css, /@media \(pointer: coarse\)\s*\{[\s\S]*\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);

@@ -125,6 +125,57 @@ func TestRestrictedWorkerLaunchOverridesAccountDefaults(t *testing.T) {
 	}
 }
 
+// A restricted external turn must start plain even when the account's default
+// worker kind carries a launcher alias: the default alias is dropped instead
+// of launching the restricted turn through it.
+func TestRestrictedWorkerDropsAccountDefaultAlias(t *testing.T) {
+	nodeData, nodeHome := t.TempDir(), t.TempDir()
+	t.Setenv("COLLIE_HOME", nodeData)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	node := (&Server{home: nodeHome, node: true}).NodeRoutes()
+	h, m := remoteNode(t, f, node, true)
+	sp.s.herdr = h
+	m.Home, m.Agents = nodeHome, []string{"claude"}
+	// The account default a normal same-kind worker would launch through.
+	sp.st.Settings.WorkerKind = "claude"
+	sp.st.Settings.WorkerAlias = "cc-default"
+	// Register it as resolvable on the machine so an alias launch really
+	// happens instead of falling back to a plain agent after a lookup miss.
+	sp.s.aliases.put(m.ID, aliasReport{RC: "~/.bashrc", Aliases: []LauncherAlias{{Name: "cc-default", Kind: "claude"}}}, nil)
+	commands := make(chan []string, 1)
+	m.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		conn, err := f.dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return startCapture{conn, commands}, nil
+	}
+	w, ready, err := sp.Spawn(SpawnSpec{Conv: "larkx:oc_doc", Machine: m.ID, Kind: "claude", Restricted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not start")
+	}
+	select {
+	case args := <-commands:
+		if !slices.Equal(args, restrictedWorkerArgs("claude")) {
+			t.Fatalf("restricted launch inherited the account alias, args=%q", args)
+		}
+	default:
+		t.Fatal("restricted worker did not use the direct launch path")
+	}
+	if workerAlias(w) != "" || !w.hasRestrictedLaunch() {
+		t.Fatalf("restricted worker must keep no alias: %+v", w)
+	}
+}
+
 type startCapture struct {
 	net.Conn
 	commands chan<- []string

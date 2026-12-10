@@ -96,9 +96,6 @@ collieApp.register(function* (shared) {
       const sc = (0, shared.viewScroller)("collie");
       const offBottom = !(0, shared.superAtBottom)(sc);
       if (offBottom) (0, shared.rememberSuperJumpBack)(sc);
-      // A send starts a new scroll generation: any anchor guard from a previous
-      // jump must release immediately, or late layout would yank the view back.
-      shared.collieAnchorGuard?.disarm();
       // Sending while unread rows stay above the fold: scroll down to confirm
       // delivery but keep the waterline, with a jump back to the first unread.
       if (offBottom && !shared.superRead.skippedUnread) {
@@ -110,7 +107,6 @@ collieApp.register(function* (shared) {
       shared.flashEntry = { id: "", until: 0 };
     }
     shared.pendingSays.push(mine);
-    shared.activeCollieRestore = null;
     (0, shared.renderSide)();
     (0, shared.renderSuper)(restore ? { force: true, restore } : { force: true, scrollBottom: true });
     if (!restore) (0, shared.markSuperRead)();
@@ -252,7 +248,7 @@ collieApp.register(function* (shared) {
   }
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
-  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes) => {
+  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes, rawText) => {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
     const re = owner.reply;
     owner.reply = null;
@@ -260,6 +256,9 @@ collieApp.register(function* (shared) {
     try {
       const activeTopic = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
       const sent = await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: activeTopic, clearCrossTopic: true });
+      // Only prompts the hub actually accepted enter the history; a rejected
+      // send restores the draft instead.
+      if (sent?.receipt?.state === "queued") shared.promptHistory?.record(rawText);
       if (hasPastes && sent?.receipt?.state === "failed" && re) {
         owner.reply ||= re;
         if ((0, shared.superDraft)() === owner) shared.drawReply(owner);

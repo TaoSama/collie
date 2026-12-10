@@ -23,6 +23,9 @@ const (
 	nodeStreamHerdr      = "herdr"
 	nodeStreamHTTP       = "http"
 	nodeStreamExt        = "ext"
+	// nodeRealHomeHeader carries filepath.EvalSymlinks(HOME) so the hub can
+	// compare persisted logical cwds with kernel-reported physical cwds.
+	nodeRealHomeHeader = "X-Collie-Real-Home"
 )
 
 func nodeWebSocketAccept(key string) string {

@@ -373,9 +373,47 @@ collieApp.register(function* (shared) {
   // Terminal dialogs arrive hard-wrapped at the terminal's width. Rebuild the
   // paragraphs so the card can use its own width, and find the real question.
   const CJK = /[　-鿿＀-￯]/;
+  const DIALOG_TAB_LINE_RE = /^\s*(?:(?:←\s*)?[☐☒]\s|←\s*✔\s|✔\s+Submit(?:\s|$)|✔\s+.*[☐☒✔]\s)/;
+  const DIALOG_TOOL_LEAD_RE = /^\s*[●⏺]\s+(?:[A-Z][A-Za-z0-9 _.-]{0,40}\(|(?:Stop\s+Task|Monitor|Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Called|Fetched|Checked|Bash|Task|Agent|Skill|Grep|Glob|Edit|Write|WebFetch|WebSearch|NotebookEdit|TodoWrite|Subagent)\b)/;
+  const DIALOG_TOOL_SUMMARY_RE = /^\s*(?:[●⏺•]\s+)?(?:Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Checked|Fetched)\s+\d+\s+(?:files?|commands?|matches?|patterns?|lines?|tools?|tasks?|searches?)\b/i;
+  const DIALOG_TOOL_EXPAND_RE = /\(ctrl\+o\s+to\s+expand\)\s*$/i;
+  const DIALOG_TOOL_RESULT_RE = /^\s*⎿/;
+  const DIALOG_TOOL_GLYPH_RE = /^\s*[●⏺⎿]\s/;
+  function isDialogToolOutputLine(line) {
+    return DIALOG_TOOL_RESULT_RE.test(line) || DIALOG_TOOL_LEAD_RE.test(line) || DIALOG_TOOL_SUMMARY_RE.test(line) || DIALOG_TOOL_EXPAND_RE.test(line);
+  }
+  function isDialogToolOutputBlock(block) {
+    const text = String(block?.text || "").trim();
+    return !!text && (DIALOG_TOOL_GLYPH_RE.test(text) || isDialogToolOutputLine(text));
+  }
   function readDialog(text) {
-    const raw = (text || "").split("\n");
+    let raw = (text || "").split("\n");
     const ind = (l) => l.match(/^ */)[0].length;
+    // Remove prior terminal activity before deriving the dialog's indentation
+    // or headline; either can otherwise turn ordinary prose into a code block.
+    let tabIdx = -1;
+    for (let i = raw.length - 1; i >= 0; i--) {
+      if (DIALOG_TAB_LINE_RE.test(raw[i])) { tabIdx = i; break; }
+    }
+    if (tabIdx >= 0) {
+      raw = raw.slice(tabIdx + 1).some((l) => l.trim()) ? raw.slice(tabIdx + 1) : raw.slice(tabIdx);
+    } else {
+      let lastTool = -1;
+      for (let i = raw.length - 1; i >= 0; i--) {
+        if (isDialogToolOutputLine(raw[i])) { lastTool = i; break; }
+      }
+      if (lastTool >= 0) {
+        let cut = lastTool + 1;
+        if (DIALOG_TOOL_RESULT_RE.test(raw[lastTool])) {
+          const resultIndent = ind(raw[lastTool]);
+          while (cut < raw.length && raw[cut].trim() && !DIALOG_TAB_LINE_RE.test(raw[cut]) &&
+            !/[?？]\s*$/.test(raw[cut]) && ind(raw[cut]) > resultIndent && raw.slice(cut + 1).some((l) => l.trim())) {
+            cut++;
+          }
+        }
+        if (raw.slice(cut).some((l) => l.trim())) raw = raw.slice(cut);
+      }
+    }
     const filled = raw.filter((l) => l.trim());
     const base = filled.length ? Math.min(...filled.map(ind)) : 0;
     const paras = [];
@@ -416,7 +454,7 @@ collieApp.register(function* (shared) {
     // The question is the last sentence ending in "?"; it becomes the title.
     for (let i = blocks.length - 1; i >= 0; i--) {
       const b = blocks[i];
-      if (b.code) continue;
+      if (b.code || isDialogToolOutputBlock(b)) continue;
       const ms = [...b.text.matchAll(/[^.!?。！？]*[?？]/g)];
       if (!ms.length) continue;
       const m = ms[ms.length - 1];
@@ -428,7 +466,7 @@ collieApp.register(function* (shared) {
       return { q, blocks: out };
     }
     // No question: a dialog heads itself with its title ("Update available").
-    const head = blocks.findIndex((b) => !b.code);
+    const head = blocks.findIndex((b) => !b.code && !isDialogToolOutputBlock(b));
     if (head < 0) return { q: globalThis.CollieI18n?.t("pane.askDefaultQ") ?? "要继续吗？", blocks };
     return { q: blocks[head].text, blocks: blocks.filter((_, k) => k !== head) };
   }

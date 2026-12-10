@@ -424,7 +424,7 @@ collieApp.register(function* (shared) {
     // picker open, is left alone.
     const sub = (0, shared.hooksSub)();
     const newPage = body._sub !== sub;
-    if (!newPage && !forceLang && (body.querySelector("input:focus, textarea:focus, select:focus, [data-bot-agent].dirty") || shared.botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
+    if (!newPage && !forceLang && (body.querySelector("input:not(.switch):focus, textarea:focus, select:focus, [data-bot-agent].dirty") || shared.botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
     const ext = shared.autoData.ext, match = /^ext\/lark-bot(?:\/([\w-]+))?$/.exec(sub);
     const id = match ? "lark-bot" : sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
     const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);
@@ -442,6 +442,10 @@ collieApp.register(function* (shared) {
       marketsLoading: !shared.autoData.markets && !shared.autoErr.markets,
       marketsErr: shared.autoErr.markets || "",
       settingsErr: shared.autoErr.settings || "",
+      markets: shared.autoData.markets || null,
+      marketChecking: !!shared.marketChecking,
+      marketUpdatingAll: !!shared.marketUpdateAll,
+      phaseOverlay: shared.marketPhaseOverlay || null,
     };
     if (!sub) {
       // The list redraws as extensions change; the webhook forms only
@@ -482,9 +486,14 @@ collieApp.register(function* (shared) {
       const extViewSig = v && !logsOpen && v.proc?.logs
         ? { ...v, proc: { ...v.proc, logs: v.proc.logs.length > 0 } }
         : (v || null);
-      const data = id ? [extViewSig, extMachinesSig, extCleanupSig, extInboxSig, extLoginSig, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data]
+      const marketsSig = shared.autoData.markets || null;
+      const phaseOverlay = hState.phaseOverlay;
+      const phaseSig = phaseOverlay && typeof phaseOverlay.forEach === "function"
+        ? [...phaseOverlay.entries()].map(([pid, job]) => [pid, job?.phase || "", job?.to || ""])
+        : null;
+      const data = id ? [extViewSig, extMachinesSig, extCleanupSig, extInboxSig, extLoginSig, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data, marketsSig, phaseSig]
         : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
-        : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
+        : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url, v.setting?.auto_update || ""]), hState.marketChecking ? 1 : 0, hState.marketUpdatingAll ? 1 : 0, phaseSig]
         : sub === "webhooks" ? [r || null, hState.settingsErr]
         : [ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr];
       const lang = globalThis.CollieI18n?.getLang?.() || "zh";
@@ -503,12 +512,18 @@ collieApp.register(function* (shared) {
       if (body.querySelector("#sm-panel-mount")) getSmCtrl()?.syncDraft();
       if (body.querySelector("#mt-panel-mount")) getMtCtrl()?.syncDraft();
       const folds = match && !newPage ? new Set([...body.querySelectorAll("[data-bot-section][open]")].map((d) => d.dataset.botSection)) : null;
+      // A skeleton/loading predecessor has no folds; keep the new template's
+      // declared defaults (e.g. the notes section hosting the auto switch).
+      const reconcileFolds = !!folds && !!body.querySelector("[data-bot-section]");
+      const logFoldOpen = !newPage && !!body.querySelector("details[data-update-log-fold]")?.open;
       body.innerHTML = id ? collieExt.extPage(v, ext, shared.extLogin, shared.autoData.inbox, hState)
         : sub === "reply" ? collieExt.replyPage(ext, hState)
-        : sub === "markets" ? collieExt.marketsHTML(shared.autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr })
+        : sub === "markets" ? collieExt.marketsHTML(shared.autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr, ext, checking: hState.marketChecking, updatingAll: hState.marketUpdatingAll, phaseOverlay: hState.phaseOverlay })
         : sub === "webhooks" ? collieExt.pageHead(globalThis.CollieI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.CollieI18n?.t("auto.retry") ?? "重试"}</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.CollieI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`)
         : collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
-      if (folds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
+      if (reconcileFolds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
+      const logFold = body.querySelector("details[data-update-log-fold]");
+      if (logFold && logFoldOpen) logFold.open = true;
       if (logsOpen) { const d = body.querySelector("details.ext-logs"); if (d) d.open = true; }
       const smMount = body.querySelector("#sm-panel-mount");
       if (smMount) {

@@ -201,6 +201,16 @@ func parseDarwinLoad1(raw string) (float64, bool) {
 }
 
 func readHostResourcesAt(goos, procRoot string, numCPU int, sysmon *sysMonitor) (HostResourceSample, bool) {
+	fsRoot := "/"
+	if procRoot != defaultProcRoot {
+		// Test fixtures point procRoot at a temp directory that also hosts the
+		// simulated /sys hierarchy, so it serves as the filesystem root too.
+		fsRoot = procRoot
+	}
+	return readHostResourcesAtRoots(goos, procRoot, fsRoot, numCPU, sysmon)
+}
+
+func readHostResourcesAtRoots(goos, procRoot, fsRoot string, numCPU int, sysmon *sysMonitor) (HostResourceSample, bool) {
 	now := time.Now().UTC()
 	// Reuse existing sysmon 10s sample when fresh (avoids extra vm_stat/sysctl forks on macOS).
 	if sysmon != nil && procRoot == defaultProcRoot {
@@ -229,6 +239,7 @@ func readHostResourcesAt(goos, procRoot string, numCPU int, sysmon *sysMonitor) 
 				if psi, err := os.ReadFile(filepath.Join(procRoot, "pressure", "memory")); err == nil {
 					s.PSISomeAvg10, s.PSIFullAvg10 = parseLinuxPSIMemory(string(psi))
 				}
+				applyLinuxContainerView(fsRoot, procRoot, numCPU, &s)
 			}
 			return s, true
 		}
@@ -251,6 +262,7 @@ func readHostResourcesAt(goos, procRoot string, numCPU int, sysmon *sysMonitor) 
 		if psi, err := os.ReadFile(filepath.Join(procRoot, "pressure", "memory")); err == nil {
 			s.PSISomeAvg10, s.PSIFullAvg10 = parseLinuxPSIMemory(string(psi))
 		}
+		applyLinuxContainerView(fsRoot, procRoot, numCPU, &s)
 		s.Cores, s.OS, s.SampledAt = numCPU, "linux", now
 		return s, true
 	case "darwin":

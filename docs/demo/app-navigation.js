@@ -237,7 +237,7 @@ collieApp.register(function* (shared) {
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?|kb(\/(?:map|review|rules))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/kb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?|kb(\/(?:map|review|rules))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/kb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -249,9 +249,11 @@ collieApp.register(function* (shared) {
       else if (h.startsWith("#/wb")) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
       else next = h.slice(2);
     }
+    const activityRoute = next === "auto" ? (0, shared.activityLogsParseRoute)(id) : null;
     const requestedAutoTab = next === "auto"
       ? (id?.startsWith("memory?") ? "memory"
         : h === shared.legacyInboxPath ? "inbox"
+        : activityRoute ? "events"
         : id && autoTabs.has(id) ? id
         : id?.startsWith("hooks/") ? "hooks"
         : "")
@@ -274,9 +276,13 @@ collieApp.register(function* (shared) {
       }
     } else shared.statsFromDrawer = false;
     if (next === shared.view && id === (next === "ext" ? shared.extCur : shared.current)) {
-      if (next === "auto" && requestedAutoTab && shared.autoTab !== requestedAutoTab) {
-        shared.store.set("autoTab", shared.autoTab = requestedAutoTab);
-        (0, shared.openAuto)(null, true);
+      if (next === "auto" && (requestedAutoTab || activityRoute)) {
+        const tabChanged = requestedAutoTab && shared.autoTab !== requestedAutoTab;
+        if (tabChanged) shared.store.set("autoTab", shared.autoTab = requestedAutoTab);
+        const subChanged = activityRoute ? (0, shared.activityLogsApplyRoute)(activityRoute) : false;
+        if (tabChanged) (0, shared.openAuto)(null, true);
+        else if (subChanged && activityRoute.sub === "logs") (0, shared.activityLogsOpen)();
+        else if (subChanged) (0, shared.drawAuto)(shared.autoData.triggers);
       }
       if (next === "devices" && requestedDevTab && shared.devTab !== requestedDevTab) {
         shared.devTab = requestedDevTab;
@@ -327,6 +333,8 @@ collieApp.register(function* (shared) {
       shared.readPlacement++;
       shared.readOpenPending = false;
       shared.pendingOpen = false;
+      // A jump in flight must not keep firing or settle against a hidden view.
+      if (typeof shared.mainChatScroll !== "undefined") shared.mainChatScroll?.cancelNavigation?.();
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.onLeaveCollie?.();
       (0, shared.hideSearchPanel)();
       (0, shared.closeRun)();
@@ -338,6 +346,7 @@ collieApp.register(function* (shared) {
       shared.memReveal = new URLSearchParams(id.slice("memory?".length)).get("file") || "";
     }
     if (next === "auto" && requestedAutoTab && shared.autoTab !== requestedAutoTab) shared.store.set("autoTab", shared.autoTab = requestedAutoTab);
+    if (next === "auto" && activityRoute) (0, shared.activityLogsApplyRoute)(activityRoute);
     if (next === "auto" && (0, shared.hooksSub)() && shared.autoTab !== "hooks") { shared.autoTab = "hooks"; shared.store.set("autoTab", shared.autoTab); }
     if (next === "devices" && requestedDevTab) {
       shared.devTab = requestedDevTab;
@@ -372,6 +381,11 @@ collieApp.register(function* (shared) {
       shared.superJumpBack = null;
       if (id) {
         shared.readOpenPending = false;
+        // Open the navigation before the forced render so the frame cannot
+        // flash the live tail; jumpToEntry replaces this token with its own.
+        if (typeof shared.mainChatScroll !== "undefined") {
+          shared.mainChatScroll?.beginNavigation?.("route-entry", id);
+        }
         (0, shared.renderSuper)({ force: true });
       } else if (shared.superRead.read) (0, shared.openSuperRead)(saved);
       else {

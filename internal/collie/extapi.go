@@ -54,9 +54,12 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("GET /api/super/ext-actions", s.extActions)
 	api("GET /api/ext-markets", s.extMarkets)
 	api("POST /api/ext-markets", s.extAddMarket)
+	api("POST /api/ext-markets/check", s.extCheckMarkets)
 	api("POST /api/ext-markets/remove", s.extRemoveMarket)
 	api("POST /api/ext-markets/state", s.extMarketState)
 	api("POST /api/ext-markets/install", s.extInstall)
+	api("POST /api/ext-markets/update-all", s.extUpdateAll)
+	api("POST /api/ext-markets/auto-update", s.extAutoUpdate)
 	api("POST /api/ext/{id}/uninstall", s.extUninstall)
 	// Under /api/super/ so a node's own device token may fetch packages.
 	api("GET /api/super/ext-pkg/{id}/{version}/{path...}", s.extPackageFile)
@@ -188,6 +191,7 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		NoWrites      *bool          `json:"no_writes"`
 		Proxy         *string        `json:"proxy"`
 		MemoryLimitMB *int           `json:"memory_limit_mb"`
+		AutoUpdate    *string        `json:"auto_update"`
 		// ClearSecrets: x-secret fields to forget (an empty value keeps one).
 		ClearSecrets []string `json:"clear_secrets"`
 	}
@@ -196,6 +200,10 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.MemoryLimitMB != nil && (*body.MemoryLimitMB < -1 || *body.MemoryLimitMB > extMaxMemLimitMB) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "memory_limit_mb must be between -1 and 65536"})
+		return
+	}
+	if body.AutoUpdate != nil && *body.AutoUpdate != "" && *body.AutoUpdate != "off" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "auto_update must be empty or off"})
 		return
 	}
 	if body.Proxy != nil {
@@ -217,6 +225,12 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	lock := s.ext.updateLock(id)
+	if !lock.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": id + " 已有更新正在进行，请完成后再配置"})
+		return
+	}
+	defer lock.Unlock()
 	secretsChanged := false
 	if m := s.ext.manifest(id); m != nil && (body.Config != nil || body.ClearSecrets != nil) {
 		var err error
@@ -241,6 +255,9 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.MemoryLimitMB != nil {
 			x.MemoryLimitMB = *body.MemoryLimitMB
+		}
+		if body.AutoUpdate != nil {
+			x.AutoUpdate = *body.AutoUpdate
 		}
 		if body.Config != nil {
 			if body.MergeConfig && x.Config != nil {
@@ -298,6 +315,8 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, input extL
 		return
 	}
 	scope := signupAvatarScope(id, input.BotID)
+	s.ext.logins.Store(scope, struct{}{})
+	defer s.ext.logins.Delete(scope)
 	ctx, cancel := context.WithTimeout(r.Context(), extLoginWait)
 	defer cancel()
 	var step extproto.LoginStep

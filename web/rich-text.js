@@ -247,12 +247,18 @@
     frame.title = title;
     frame.setAttribute("sandbox", "allow-scripts");
     frame.diagramSource = source;
+    const cachedHeight = diagramHeights.get(diagramKey(source));
+    if (cachedHeight) frame.style.height = `${cachedHeight}px`;
     frame.addEventListener("load", () => syncDiagram(frame), { once: true });
     frame.srcdoc = frameHead(bareCSP + "; script-src data:") +
       `<style>${diagramStyle}</style></head><body><div id="diagram"></div><div id="note" role="status"></div>${scripts.map((url) => `<script src="${url}"></script>`).join("")}</body></html>`;
     canvas.append(frame);
   }
 
+  // Remember the rendered height per diagram source so a revisited card mounts
+  // at its final height immediately instead of 112px -> final in two jumps.
+  const diagramHeights = new Map();
+  const diagramKey = (source) => source + "|" + (narrowDiagram.matches ? "n" : "w");
   window.addEventListener("message", (event) => {
     if (event.origin !== "null" || !["collie-diagram-size", "collie-diagram-error"].includes(event.data?.type)) return;
     const frame = [...document.querySelectorAll("iframe.rich-diagram")].find((element) => element.contentWindow === event.source);
@@ -260,9 +266,13 @@
     if (event.data.type === "collie-diagram-error") showDiagramError(frame.parentNode, frame.diagramSource);
     else if (Number.isFinite(event.data.height)) {
       const maxHeight = narrowDiagram.matches ? 1200 : 390;
-      frame.style.height = `${Math.min(maxHeight, Math.max(24, event.data.height))}px`;
-      const expand = frame.closest(".rich-card")?.querySelector("[data-rich-expand]");
-      if (expand) expand.disabled = false;
+      const height = Math.min(maxHeight, Math.max(24, event.data.height));
+      frame.style.height = `${height}px`;
+      if (frame.diagramSource) diagramHeights.set(diagramKey(frame.diagramSource), height);
+      frame.diagramWidth = Number(event.data.width) || 0;
+      frame.diagramHeight = Number(event.data.diagramHeight) || 0;
+      const actions = frame.closest(".rich-card")?.querySelectorAll("[data-rich-expand], [data-share-block=\"mermaid\"]");
+      actions?.forEach((button) => { button.disabled = false; });
     }
   });
 

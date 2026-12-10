@@ -88,7 +88,7 @@ func agyWorkspaces(root string) map[string][]string {
 		var uris []string
 		json.Unmarshal([]byte(raw), &uris)
 		for _, u := range uris {
-			m[id] = append(m[id], strings.TrimSuffix(strings.TrimPrefix(u, "file://"), "/"))
+			m[id] = append(m[id], decodeWorkspaceURI(u))
 		}
 	}
 	agyIndex.ws = m

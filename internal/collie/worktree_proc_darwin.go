@@ -42,7 +42,7 @@ func findProcessesInDir(dir string) ([]int, error) {
 			if curPID <= 0 || curPID == self {
 				continue
 			}
-			target := line[1:]
+			target := decodeLsofPath(line[1:])
 			if resolved, err := filepath.EvalSymlinks(target); err == nil {
 				target = resolved
 			}

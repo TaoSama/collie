@@ -230,7 +230,7 @@ func (sp *Super) larkBotTargetProfileForThreadLocked(t *Trigger, thread, target 
 	}
 	w := sp.st.Workers[target]
 	return route.profile, w != nil && !w.Ended && !w.BotAgentRetiring && route.machine != "" && w.Conv == c.convKey(topicOf(thread)) &&
-		w.Thread == thread && route.matches(w, c)
+		w.Thread == thread && route.matches(w)
 }
 
 func (m *ExtManifest) hostCapabilities() []string {

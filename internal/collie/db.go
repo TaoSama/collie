@@ -28,10 +28,12 @@ CREATE TABLE IF NOT EXISTS triggers (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at
                                      status TEXT NOT NULL, source TEXT NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS triggers_status ON triggers(status);
 CREATE INDEX IF NOT EXISTS triggers_thread ON triggers(thread, n);
+CREATE INDEX IF NOT EXISTS idx_triggers_status_source_at ON triggers(status, source, at);
 CREATE TABLE IF NOT EXISTS threads  (id TEXT PRIMARY KEY, last_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workers  (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
+CREATE INDEX IF NOT EXISTS idx_entries_at ON entries(at);
 CREATE INDEX IF NOT EXISTS entries_client_id ON entries(data->>'client_id')
     WHERE data->>'client_id' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_topic ON entries(data->>'topic', n)
@@ -128,6 +130,13 @@ CREATE TABLE IF NOT EXISTS search_files (
     hash     TEXT NOT NULL DEFAULT '',
     doc_id   TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS terminal_tails (
+    session_key TEXT PRIMARY KEY,
+    text        TEXT NOT NULL,
+    captured_at INTEGER NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    lines       INTEGER NOT NULL DEFAULT 0
+);
 `
 
 func openDB(path string) (*sql.DB, error) {
@@ -136,7 +145,11 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateActivityOnlyTriggers(db); err != nil {
 		db.Close()
 		return nil, err
 	}

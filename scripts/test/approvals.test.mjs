@@ -50,9 +50,16 @@ test("Router shows the unknown mark on the existing unreadable-dialog card", () 
     state: { agents: [{ pane_id: pane, status: "blocked", kind: "claude", cwd: "/project" }] },
     superAsks: new Map([[pane, { a: null, at: Date.now() }]]),
     title: () => "worker", isLocalRouter: () => false, KIND_LABEL: { claude: "Claude" }, tilde: (cwd) => cwd,
+    mutedAsksLocal: new Map(),
+    loadSuperAsk() {}, approvalMarkHTML: () => "",
     html: "",
   });
-  vm.runInContext(fragment("    const needs = state.agents.filter", "    renderPendingBar();"), ctx);
+  vm.runInContext(`
+    const KEYS = { needs: "needs" };
+    function push(markup) { html += markup; }
+    function renderPendingBar() {}
+    ${fragment("    const needs = state.agents.filter", "    renderPendingBar();")}
+  `, ctx);
   assert.match(ctx.html, /href="#\/p\/w1%3Ap1"/);
   assert.match(ctx.html, /class="pill approval-mark attn">需要确认 · 类型不明</);
 });

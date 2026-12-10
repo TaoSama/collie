@@ -26,8 +26,10 @@ const (
 	stopPayload                  // an oversized request: needs a fresh session
 )
 
+const accountVerificationPat = `verification required|verify your account`
+
 const (
-	handOffPat = `please run /login|not logged in|log ?in again|invalid api key|unauthori[sz]ed|authentication|\b40[13]\b|forbidden|token (has )?expired|credit balance|out of credits`
+	handOffPat = `please run /login|not logged in|log ?in again|invalid api key|unauthori[sz]ed|authentication|\b40[13]\b|forbidden|token (has )?expired|credit balance|out of credits|` + accountVerificationPat
 	payloadPat = `\b(?:(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|api error)[: ]+413\b|(?:payload|request entity|request body|413 content) too large\b|request body .*exceeds?.*limit\b)`
 	quotaPat   = `usage limit|limit reached|hit your( \w+)? limit|reached your( \w+)? limit|quota exceeded|exceeded your( current)? quota|resource.?exhausted|daily limit|rate.?limit(ed)?\b|\b429\b|too many requests|try again (at|in) `
 	blipPat    = `api error|overloaded|unexpected status \d{3}|econnreset|econnrefused|etimedout|socket hang up|connection (dropped|reset|refused|closed|error)|stream (error|disconnected)|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout`
@@ -83,13 +85,13 @@ const (
 // workerStoppedLocked handles a worker whose turn ended on msg, its agent's
 // error: plan a "carry on" when it passes by itself, otherwise hand the job
 // to the Router as before.
-func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Time) {
-	sp.workerStoppedAtLocked(w, msg, summary, time.Time{}, now)
+func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Time) *ActivityLogInput {
+	return sp.workerStoppedAtLocked(w, msg, summary, time.Time{}, now)
 }
 
-func (sp *Super) workerStoppedAtLocked(w *Worker, msg, summary string, occurredAt, now time.Time) {
+func (sp *Super) workerStoppedAtLocked(w *Worker, msg, summary string, occurredAt, now time.Time) *ActivityLogInput {
 	n, quota := w.planStopAt(msg, occurredAt, now)
-	sp.announceWorkerStopLocked(w, msg, summary, n, quota)
+	return sp.announceWorkerStopLocked(w, msg, summary, n, quota)
 }
 
 // planStop can update a copy so rejected delivery state is saved before publishing it.
@@ -145,7 +147,7 @@ func (w *Worker) planStopAt(msg string, occurredAt, now time.Time) (n int, quota
 	return n, false
 }
 
-func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int, quota bool) {
+func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int, quota bool) *ActivityLogInput {
 	display := clip(msg, 200)
 	if !w.ResumeAt.IsZero() {
 		sp.changed()
@@ -156,11 +158,19 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 				"worker %s hit a usage limit: %s\nCollie will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
 				w.Name, display, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name),
 				fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), "info")
-			return
+			return nil
 		}
-		sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
-			w.Name, clip(display, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait)), w.Name, "info")
-		return
+		text := fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
+			w.Name, clip(display, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait))
+		return &ActivityLogInput{
+			Category: "auto", Kind: "worker_resume", Severity: "info", Machine: orStr(w.Machine, "hub"),
+			Session: w.Name, Summary: text, Surfaced: "仅留痕（无需 Collie 处理）",
+			RefID: fmt.Sprintf("worker-resume:%s:%d:%d", w.Name, w.CreatedAt.Unix(), w.Resumed),
+			Detail: map[string]string{
+				"source": "瞬时错误自动续跑", "action": "按退避计划自动继续",
+				"basis": "发生时记录的错误摘要与重试序号", "raw": display,
+			},
+		}
 	}
 	again := ""
 	if n > 0 {
@@ -175,6 +185,17 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 		fmt.Sprintf("worker %s stopped on an error from its agent, not because it was done:\n%s\n%sLast message before it:\n%s\n%s",
 			w.Name, display, again, summary, advice), "", "", w.Name)
 	log.Printf("worker %s stopped on an agent error: %s", w.Name, display)
+	return nil
+}
+
+// recordWorkerStopActivity runs after the caller releases Super.mu.
+func (sp *Super) recordWorkerStopActivity(in *ActivityLogInput) {
+	if in == nil {
+		return
+	}
+	if err := sp.recordActivityLog(*in); err != nil {
+		log.Printf("record worker stop activity: %v", err)
+	}
 }
 
 func (w *Worker) clearResume() {
@@ -271,7 +292,11 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	}
 	err := sp.sendWorkerResume(ctx, pane, probe, recovering)
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	var stopActivity *ActivityLogInput
+	defer func() {
+		sp.mu.Unlock()
+		sp.recordWorkerStopActivity(stopActivity)
+	}()
 	w.resumeSending = false
 	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Ended || w.ResumeProbe != probe || !w.ResumeAt.Equal(at) || ctx.Err() != nil {
 		return
@@ -297,7 +322,7 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		}
 		sp.changed()
 	} else {
-		sp.workerStoppedLocked(w, "Collie could not tell it to carry on: "+err.Error(), "", time.Now())
+		stopActivity = sp.workerStoppedLocked(w, "Collie could not tell it to carry on: "+err.Error(), "", time.Now())
 	}
 }
 

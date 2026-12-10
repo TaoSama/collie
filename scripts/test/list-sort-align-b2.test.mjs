@@ -13,6 +13,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -80,6 +81,8 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
   };
 
   const shared = {
+
+    ...withMainChatStubs(),
     $: (sel) => nodes[sel] || null,
     $$: () => [],
     esc,
@@ -123,6 +126,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     ctxHTML: () => "",
     renderRouterModel() {},
     renderTarget() {},
+    renderResourceAlerts() {},
     renderTaskPanel() {},
     chatEntries: () => [],
     drawn: { allEntries: [] },

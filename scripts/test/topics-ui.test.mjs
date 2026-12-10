@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -59,6 +60,7 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     get innerHTML() { return this._innerHTML; }
     setAttribute(k, v) { if (k === "style" && this.classList.contains("pt-wash")) stats.washStyleSet++; this.attrs.set(k, String(v)); }
     getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
     removeAttribute(k) { if (k === "data-pt-topic") delete this.dataset.ptTopic; this.attrs.delete(k); }
     append(...nodes) { for (const n of nodes) { if (n.parentElement) n.remove(); n.parentElement = this; this.children.push(n); } }
     insertBefore(node, ref) {
@@ -152,6 +154,8 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
   };
 
   const shared = {
+
+    ...withMainChatStubs(),
     $: (s) => idMap[s] || null, $$: allSel, esc, view: "collie", AT_BOTTOM_PX: 40, navCur: 1,
     runOpen: null, pendingOpen: false, taskPanel, taskDock: { pinned: false }, hdrStatus: { openId: "" },
     composing: (e) => !!(e.isComposing || e.keyCode === 229),
@@ -216,18 +220,44 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
   for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
   for (const g of gens) g.next();
 
-  const populateThread = (rows) => thread.replaceChildren(...rows.map((r) => {
-    const el = new El("div");
-    el.dataset.id = r.id; el.offsetTop = r.top; el.offsetHeight = r.h;
-    el._rect = { top: r.top, bottom: r.top + r.h, left: 0, right: boxWidth, width: boxWidth, height: r.h };
-    if (r.actsOverflow) {
-      const acts = new El("div");
-      acts.className = "msg-acts";
-      acts._rect = { top: r.top + r.h + 2, bottom: r.top + r.h + r.actsOverflow, left: 0, right: boxWidth, width: boxWidth, height: 24 };
-      el.append(acts);
+  // In the unified architecture topic header rows are produced by the main
+  // renderer as ordinary keyed rows; the fixture mirrors that output here so
+  // placeWashes can collect lanes straight from the rendered DOM.
+  const populateThread = (rows) => {
+    const topicById = new Map((shared.sup.entries || []).filter((e) => e.topic).map((e) => [e.id, e.topic]));
+    const out = [];
+    let prevTopic = "";
+    let lastTopicEl = null;
+    for (const r of rows) {
+      const topic = topicById.get(r.id) || "";
+      if (topic && topic !== prevTopic) {
+        const seg = new El("div");
+        seg.className = "pt-seg";
+        seg.dataset.ptSeg = topic;
+        out.push(seg);
+      }
+      const el = new El("div");
+      el.dataset.id = r.id; el.offsetTop = r.top; el.offsetHeight = r.h;
+      el._rect = { top: r.top, bottom: r.top + r.h, left: 0, right: boxWidth, width: boxWidth, height: r.h };
+      if (topic) {
+        el.dataset.ptTopic = topic;
+        if (lastTopicEl && prevTopic && lastTopicEl.dataset.ptTopic !== topic) {
+          lastTopicEl.setAttribute("data-pt-end", "");
+        }
+        lastTopicEl = el;
+      }
+      if (r.actsOverflow) {
+        const acts = new El("div");
+        acts.className = "msg-acts";
+        acts._rect = { top: r.top + r.h + 2, bottom: r.top + r.h + r.actsOverflow, left: 0, right: boxWidth, width: boxWidth, height: 24 };
+        el.append(acts);
+      }
+      out.push(el);
+      if (topic) prevTopic = topic;
     }
-    return el;
-  }));
+    if (lastTopicEl) lastTopicEl.setAttribute("data-pt-end", "");
+    thread.replaceChildren(...out);
+  };
   const syncBadgePositions = () => {
     for (const c of thread.children) {
       if (!c.classList.contains("pt-seg")) continue;
@@ -488,6 +518,9 @@ test("ResizeObserver releases all targets when leaving chat or when zero washes 
   f.shared.sup.topics = [];
   f.shared.sup.entries = [{ id: "e1", role: "collie", text: "无话题", at: "2026-12-07T10:00:00Z" }];
   f.shared.paintTopics();
+  const emptyBar = f.composer.children.find((c) => c.id === "ptx-bar");
+  assert.equal(emptyBar.hidden, true);
+  assert.equal(emptyBar.innerHTML, "", "zero topics leaves no empty bar controls or panel");
   assert.equal(washLayer.children.length, 0);
   assert.equal(ro.targets.size, 0);
 });

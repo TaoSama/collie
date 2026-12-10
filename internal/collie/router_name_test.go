@@ -466,6 +466,8 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		t.Fatal(err)
 	}
 	st.Settings.RouterKind, st.Settings.RouterMachine, st.Settings.RouterAlias = "claude", "", ""
+	// Scheduled dreams depend on the wall clock; dream tests start them explicitly.
+	st.Settings.DreamAt = "off"
 	// Most fixtures exercise manual dialogs; automation tests opt in explicitly.
 	st.Settings.AutoApproveCommand = false
 	binCache.Store("claude", "/usr/bin/true") // the agent is "installed"

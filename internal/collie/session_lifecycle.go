@@ -184,6 +184,9 @@ func (s *Server) recordSessionRunning(kind, machine, session string) {
 		return
 	}
 	if n, err := result.RowsAffected(); err == nil && n > 0 {
+		// The session is live again: drop the tail from its previous stop so a
+		// later non-managed exit cannot leave a stale tail behind.
+		s.deleteTerminalTail(sessionKey(machine, kind, session))
 		s.lifecycleVersion.Add(1)
 	}
 }
@@ -197,17 +200,22 @@ func lifecycleTime(ms int64) time.Time {
 
 const lifecycleColumns = `id,machine,kind,session,name,title,cwd,surface,stopped,archived,native,owned,version,stop_reason,
 	COALESCE((SELECT a.reason FROM session_auto_archive a WHERE a.key=session_lifecycle.key
-		AND a.version=session_lifecycle.version AND session_lifecycle.archived>0), '')`
+		AND a.version=session_lifecycle.version AND session_lifecycle.archived>0), ''),
+	COALESCE((SELECT t.captured_at FROM terminal_tails t WHERE t.session_key=session_lifecycle.key), 0),
+	COALESCE((SELECT t.reason FROM terminal_tails t WHERE t.session_key=session_lifecycle.key), ''),
+	COALESCE((SELECT t.lines FROM terminal_tails t WHERE t.session_key=session_lifecycle.key), 0)`
 
 type lifecycleScanner interface{ Scan(...any) error }
 
 func scanLifecycle(row lifecycleScanner) (sessionLifecycle, error) {
 	var entry sessionLifecycle
-	var stopped, archived, native int64
+	var stopped, archived, native, tailCaptured int64
 	err := row.Scan(&entry.ID, &entry.Machine, &entry.Kind, &entry.Session, &entry.Name, &entry.Title,
-		&entry.Cwd, &entry.Surface, &stopped, &archived, &native, &entry.Owned, &entry.Version, &entry.StopReason, &entry.AutoReason)
+		&entry.Cwd, &entry.Surface, &stopped, &archived, &native, &entry.Owned, &entry.Version, &entry.StopReason, &entry.AutoReason,
+		&tailCaptured, &entry.TailReason, &entry.TailLines)
 	entry.StoppedAt, entry.ArchivedAt, entry.NativeAt = lifecycleTime(stopped), lifecycleTime(archived), lifecycleTime(native)
 	entry.Ended.Ended = lifecycleTime(max(stopped, archived, native))
+	entry.TailCapturedAt = lifecycleTime(tailCaptured)
 	if machine, hub, found := strings.Cut(entry.Machine, "~"); found {
 		entry.Machine = machine + "!" + hub
 	}

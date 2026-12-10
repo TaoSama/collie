@@ -69,6 +69,159 @@ func noise(s string) bool {
 		strings.HasPrefix(s, "Caveat: ")
 }
 
+const (
+	pastedOpenPrefix  = "<pasted_content"
+	pastedClosePrefix = "</pasted_content"
+)
+
+// parsePastedTag checks whether s[i:] starts with prefix ("<pasted_content" or
+// "</pasted_content") followed by ">" or whitespace and a closing ">" on the
+// same line without an intervening "<".
+func parsePastedTag(s string, i int, prefix string) (attrs string, end int, ok bool) {
+	if !strings.HasPrefix(s[i:], prefix) {
+		return "", 0, false
+	}
+	after := i + len(prefix)
+	if after >= len(s) {
+		return "", 0, false
+	}
+	c := s[after]
+	if c != '>' && c != ' ' && c != '\t' {
+		return "", 0, false
+	}
+	rel := strings.IndexAny(s[after:], "><\r\n")
+	if rel < 0 || s[after+rel] != '>' {
+		return "", 0, false
+	}
+	return strings.TrimSpace(s[after : after+rel]), after + rel + 1, true
+}
+
+func findPastedClose(s string, start int, openAttrs string) (closeStart, closeEnd int, ok bool) {
+	if openAttrs != "" {
+		depth := 0
+		for i := start; i < len(s); {
+			rel := strings.IndexByte(s[i:], '<')
+			if rel < 0 {
+				break
+			}
+			i += rel
+			if attrs, end, matched := parsePastedTag(s, i, pastedOpenPrefix); matched {
+				if attrs == openAttrs {
+					depth++
+				}
+				i = end
+				continue
+			}
+			if attrs, end, matched := parsePastedTag(s, i, pastedClosePrefix); matched {
+				if attrs == openAttrs {
+					if depth == 0 {
+						return i, end, true
+					}
+					depth--
+				}
+				i = end
+				continue
+			}
+			i++
+		}
+	}
+	depth := 0
+	for i := start; i < len(s); {
+		rel := strings.IndexByte(s[i:], '<')
+		if rel < 0 {
+			break
+		}
+		i += rel
+		if _, end, matched := parsePastedTag(s, i, pastedOpenPrefix); matched {
+			depth++
+			i = end
+			continue
+		}
+		if attrs, end, matched := parsePastedTag(s, i, pastedClosePrefix); matched {
+			if depth == 0 {
+				if attrs == "" {
+					return i, end, true
+				}
+			} else {
+				depth--
+			}
+			i = end
+			continue
+		}
+		i++
+	}
+	return 0, 0, false
+}
+
+func stripOneOuterNewline(s string) string {
+	if strings.HasPrefix(s, "\r\n") {
+		s = s[2:]
+	} else if strings.HasPrefix(s, "\n") {
+		s = s[1:]
+	}
+	if strings.HasSuffix(s, "\r\n") {
+		s = s[:len(s)-2]
+	} else if strings.HasSuffix(s, "\n") {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// unwrapPastedContent strips Claude Code's <pasted_content ...>...</pasted_content ...>
+// wrappers while leaving unrelated XML/system tags intact for noise().
+func unwrapPastedContent(s string) string {
+	return unwrapPastedContentDepth(s, 0)
+}
+
+func unwrapPastedContentDepth(s string, depth int) string {
+	if depth >= 16 || !strings.Contains(s, pastedOpenPrefix) {
+		return s
+	}
+	var b strings.Builder
+	pos := 0
+	changed := false
+	for pos < len(s) {
+		rel := strings.Index(s[pos:], pastedOpenPrefix)
+		if rel < 0 {
+			if changed {
+				b.WriteString(s[pos:])
+			}
+			break
+		}
+		tagStart := pos + rel
+		attrs, openEnd, ok := parsePastedTag(s, tagStart, pastedOpenPrefix)
+		if !ok {
+			if changed {
+				b.WriteString(s[pos : tagStart+len(pastedOpenPrefix)])
+			}
+			pos = tagStart + len(pastedOpenPrefix)
+			continue
+		}
+		closeStart, closeEnd, ok := findPastedClose(s, openEnd, attrs)
+		if !ok {
+			if changed {
+				b.WriteString(s[pos:openEnd])
+			}
+			pos = openEnd
+			continue
+		}
+		if !changed {
+			b.Grow(len(s))
+			b.WriteString(s[:tagStart])
+			changed = true
+		} else {
+			b.WriteString(s[pos:tagStart])
+		}
+		inner := stripOneOuterNewline(s[openEnd:closeStart])
+		b.WriteString(unwrapPastedContentDepth(inner, depth+1))
+		pos = closeEnd
+	}
+	if !changed {
+		return s
+	}
+	return strings.Trim(b.String(), "\r\n")
+}
+
 // Claude Code can log a continuation summary without isCompactSummary.
 func isClaudeCompactContinuation(s string) bool {
 	const prefix = "this session is being continued from a previous conversation that ran out of context"
@@ -197,7 +350,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return false
 	}
 	if e.Type == "user" && e.IsCompactSummary {
-		if text := textOf(e.Message.Content); !noise(text) {
+		if text := unwrapPastedContent(textOf(e.Message.Content)); !noise(text) {
 			return t.addClaudeUser(text, true)
 		}
 		return false
@@ -219,6 +372,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 	case "user":
 		var s string
 		if json.Unmarshal(e.Message.Content, &s) == nil {
+			s = unwrapPastedContent(s)
 			if body, ok := collieBody(s); ok {
 				s = body // a message Collie delivered through the peer inbox
 			}
@@ -247,8 +401,8 @@ func (t *transcript) claudeLine(line []byte) bool {
 					changed = true
 				}
 			case "text":
-				if !noise(b.Text) {
-					text = append(text, b.Text)
+				if bt := unwrapPastedContent(b.Text); !noise(bt) {
+					text = append(text, bt)
 				}
 			case "image":
 				text = append(text, imageToken(b.Source))
@@ -645,7 +799,7 @@ func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, 
 	case "claude":
 		return claudeSessionLog(claudeRoot(s.home), value), format
 	case "codex":
-		return codexSessionLog(s.codexHome(), value), format
+		return codexSessionLogInRoots(s.codexRoots(), value), format
 	case "agy":
 		if value != "" {
 			return s.agyLog(value), "agy"
@@ -690,13 +844,165 @@ var (
 	// A numbered option can be as long as the line: Codex's update prompt
 	// spells out the install command. The numbering rules in parseApproval
 	// and screenAsks tell a menu from a printed list, not the length.
-	numberedRe = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.+?)\s*$`)
-	cursorRe   = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,90}?)\s*$`)
-	hintRe     = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
-	idleRe     = regexp.MustCompile(`(?i)^\s*[❯›>]\s*$|\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b`)
-	frameRe    = regexp.MustCompile(`^[\s│┃|╭╮╰╯─━═┌┐└┘╌┄┈]*$`)
-	ruleRe     = regexp.MustCompile(`[─━═]{12,}`)
+	numberedRe            = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.+?)\s*$`)
+	cursorRe              = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,90}?)\s*$`)
+	hintRe                = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
+	idleRe                = regexp.MustCompile(`(?i)^\s*[❯›>]\s*$|\?\s*for shortcuts\b|\bshift\+tab to cycle\b|⏎\s*send\b`)
+	frameRe               = regexp.MustCompile(`^[\s│┃|╭╮╰╯─━═┌┐└┘╌┄┈]*$`)
+	ruleRe                = regexp.MustCompile(`[─━═]{12,}`)
+	titledRuleEdgeRe      = regexp.MustCompile(`^\s*[╭┌├]?[─━═]+\s*(.+?)\s*[─━═]+[╮┐┤]?\s*$`)
+	titledRuleLeftRe      = regexp.MustCompile(`^\s*[╭┌├]?[─━═]{12,}\s+(\S.*)$`)
+	titledRuleRightRe     = regexp.MustCompile(`^\s*([^\s●⏺•○⎿❯›>$#/*\-][^(\[="'{}\n]{0,48}?)\s+[─━═]{12,}[╮┐┤]?\s*$`)
+	approvalTabLineRe     = regexp.MustCompile(`^\s*(?:(?:←\s*)?[☐☒]\s|←\s*✔\s|✔\s+Submit(?:\s|$)|✔\s+.*[☐☒✔]\s)`)
+	approvalToolLeadRe    = regexp.MustCompile(`^\s*[●⏺]\s+(?:[A-Z][A-Za-z0-9 _.-]{0,40}\(|(?:Stop\s+Task|Monitor|Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Called|Fetched|Checked|Bash|Task|Agent|Skill|Grep|Glob|Edit|Write|WebFetch|WebSearch|NotebookEdit|TodoWrite|Subagent)\b)`)
+	approvalToolSummaryRe = regexp.MustCompile(`(?i)^\s*(?:[●⏺•]\s+)?(?:Read|Explored|Edited|Wrote|Created|Deleted|Ran|Searched|Listed|Updated|Checked|Fetched)\s+\d+\s+(?:files?|commands?|matches?|patterns?|lines?|tools?|tasks?|searches?)\b`)
+	approvalToolExpandRe  = regexp.MustCompile(`(?i)\(ctrl\+o\s+to\s+expand\)\s*$`)
+	approvalToolResultRe  = regexp.MustCompile(`^\s*⎿`)
+	// approvalRunningBarRe matches Antigravity's live run footer. It combines
+	// "esc to cancel" with the running subagent count; a real dialog hint never
+	// reports subagents, so the bar must not populate Approval.Hint.
+	approvalRunningBarRe = regexp.MustCompile(`(?i)subagent\(s\)|\d+\s+subagents?\b`)
 )
+
+type approvalRule struct {
+	idx   int
+	title string
+}
+
+func approvalRuleTitle(line string) (string, bool) {
+	count := 0
+	for _, r := range line {
+		if r == '─' || r == '━' || r == '═' {
+			count++
+		}
+	}
+	if count < 12 {
+		return "", false
+	}
+	for _, re := range []*regexp.Regexp{titledRuleEdgeRe, titledRuleLeftRe, titledRuleRightRe} {
+		m := re.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		title := strings.TrimSpace(strings.Trim(m[1], "─━═╭╮╰╯┌┐└┘├┤│┃ "))
+		if title != "" && cells(title) <= 80 {
+			return title, true
+		}
+	}
+	return "", false
+}
+
+func approvalIndent(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " "))
+}
+
+func isApprovalToolOutputLine(line string) bool {
+	return approvalToolResultRe.MatchString(line) ||
+		approvalToolLeadRe.MatchString(line) ||
+		approvalToolSummaryRe.MatchString(line) ||
+		approvalToolExpandRe.MatchString(line)
+}
+
+// approvalQuestion keeps the current dialog bounded by its nearest upper rule.
+// Rules inside or below the options are never candidates for that boundary.
+func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
+	limit = max(0, min(limit, len(lines)))
+	from := max(0, limit-18)
+	ruleTitle := ""
+	for i := len(rules) - 1; i >= 0; i-- {
+		rule := rules[i]
+		if rule.idx > limit {
+			continue
+		}
+		if limit-rule.idx > 48 {
+			break
+		}
+		// A titleless separator or box edge with no text between it and the
+		// options is the dialog's lower edge: the question lies above it. Skip
+		// it and keep looking for the real upper boundary instead of returning
+		// an empty question.
+		if rule.title == "" && len(trimBlank(lines[rule.idx:limit])) == 0 {
+			continue
+		}
+		from = rule.idx
+		ruleTitle = rule.title
+		break
+	}
+
+	foundBoundary := false
+	for i := limit - 1; i >= from; i-- {
+		if strings.TrimSpace(lines[i]) == "• Queued follow-up inputs" {
+			from = i + 1
+			ruleTitle = ""
+			foundBoundary = true
+			break
+		}
+	}
+	if !foundBoundary {
+		for i := limit - 1; i >= from; i-- {
+			if !approvalTabLineRe.MatchString(lines[i]) {
+				continue
+			}
+			tabStart := i
+			for tabStart > from && approvalTabLineRe.MatchString(lines[tabStart-1]) {
+				tabStart--
+			}
+			if tabStart > from {
+				from = tabStart
+				ruleTitle = ""
+			}
+			foundBoundary = true
+			break
+		}
+	}
+	if !foundBoundary && ruleTitle == "" {
+		for i := limit - 1; i >= from; i-- {
+			if !isApprovalToolOutputLine(lines[i]) {
+				continue
+			}
+			cut := i + 1
+			if approvalToolResultRe.MatchString(lines[i]) {
+				resultIndent := approvalIndent(lines[i])
+				for cut < limit && strings.TrimSpace(lines[cut]) != "" &&
+					!approvalTabLineRe.MatchString(lines[cut]) &&
+					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "?") &&
+					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "？") &&
+					approvalIndent(lines[cut]) > resultIndent &&
+					len(trimBlank(lines[cut+1:limit])) > 0 {
+					cut++
+				}
+			}
+			if len(trimBlank(lines[cut:limit])) > 0 {
+				from = cut
+				ruleTitle = ""
+			}
+			break
+		}
+	}
+
+	body := trimBlank(lines[from:limit])
+	if ruleTitle == "" {
+		return strings.Join(body, "\n")
+	}
+	if len(body) == 0 {
+		return ruleTitle
+	}
+	if strings.EqualFold(strings.TrimSpace(body[0]), ruleTitle) || approvalTabLineRe.MatchString(body[0]) {
+		return strings.Join(body, "\n")
+	}
+	minIndent := -1
+	for _, line := range body {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		indent := approvalIndent(line)
+		if minIndent < 0 || indent < minIndent {
+			minIndent = indent
+		}
+	}
+	body = append([]string{strings.Repeat(" ", max(0, minIndent)) + ruleTitle, ""}, body...)
+	return strings.Join(body, "\n")
+}
 
 // moveKeys builds the arrow+Enter keystrokes from cur to target idx.
 func moveKeys(cur, idx int) []string {
@@ -719,15 +1025,22 @@ func parseApproval(screen string) Approval {
 	// Blank and frame lines become paragraph breaks (""), so the card can
 	// reflow the dialog's text; a long rule marks where the dialog begins.
 	var lines []string
-	var rules []int
+	var rules []approvalRule
 	width := 0
 	for _, l := range strings.Split(screen, "\n") {
 		width = max(width, cells(strings.TrimRight(l, " ")))
 		l = strings.TrimRight(strings.Trim(strings.TrimRight(l, " "), "│┃"), " ")
 		if frameRe.MatchString(l) {
 			if ruleRe.MatchString(l) {
-				rules = append(rules, len(lines))
+				rules = append(rules, approvalRule{idx: len(lines)})
 			}
+			if len(lines) > 0 && lines[len(lines)-1] != "" {
+				lines = append(lines, "")
+			}
+			continue
+		}
+		if title, ok := approvalRuleTitle(l); ok {
+			rules = append(rules, approvalRule{idx: len(lines), title: title})
 			if len(lines) > 0 && lines[len(lines)-1] != "" {
 				lines = append(lines, "")
 			}
@@ -738,13 +1051,16 @@ func parseApproval(screen string) Approval {
 	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width}
 
 	// Find the menu block: the last run of numbered or cursor-style options.
+	// Tool/subagent status rows (e.g. Antigravity's "● Agent(...)" lines) can
+	// carry the same ● cursor glyph and must never anchor a menu.
 	end := -1
 	for i := len(lines) - 1; i >= 0; i-- {
-		if numberedRe.MatchString(lines[i]) || cursorRe.MatchString(lines[i]) {
+		if (numberedRe.MatchString(lines[i]) || cursorRe.MatchString(lines[i])) &&
+			!isApprovalToolOutputLine(lines[i]) {
 			end = i
 			break
 		}
-		if hintRe.MatchString(lines[i]) && a.Hint == "" {
+		if hintRe.MatchString(lines[i]) && a.Hint == "" && !approvalRunningBarRe.MatchString(lines[i]) {
 			a.Hint = strings.TrimSpace(lines[i])
 		}
 	}
@@ -762,7 +1078,7 @@ func parseApproval(screen string) Approval {
 		}
 		// Some terminals wrap options flush left. A word that would not
 		// have fit on the preceding line can continue the option there.
-		return len(line)-len(strings.TrimLeft(line, " ")) >= 4 ||
+		return approvalIndent(line) >= 4 ||
 			i > 0 && lines[i-1] != "" && cells(lines[i-1])+1+cells(words[0]) > width
 	}
 	digit := func(l string) int {
@@ -801,8 +1117,10 @@ func parseApproval(screen string) Approval {
 				continue
 			}
 		}
-		// cursor menus: siblings are indented plain lines next to the ❯ line
-		if !numbered && strings.TrimSpace(prev) != "" && (cursorRe.MatchString(prev) || strings.HasPrefix(prev, "  ")) &&
+		// cursor menus: siblings are indented plain lines next to the ❯ line.
+		// Tool/subagent rows are status output, not sibling options.
+		if !numbered && strings.TrimSpace(prev) != "" && !isApprovalToolOutputLine(prev) &&
+			(cursorRe.MatchString(prev) || strings.HasPrefix(prev, "  ")) &&
 			len(strings.TrimSpace(prev)) <= 90 && !strings.HasSuffix(strings.TrimSpace(prev), "?") && !strings.HasSuffix(strings.TrimSpace(prev), "？") {
 			start--
 			continue
@@ -812,9 +1130,11 @@ func parseApproval(screen string) Approval {
 	for numbered && start < end && !numberedRe.MatchString(lines[start]) {
 		start++
 	}
-	// Cursor menus may continue below the ❯ line.
+	// Cursor menus may continue below the ❯ line. Tool/subagent status rows
+	// terminate the menu instead of becoming extra choices.
 	for !numbered && end+1 < len(lines) && strings.HasPrefix(lines[end+1], "  ") && strings.TrimSpace(lines[end+1]) != "" &&
-		!hintRe.MatchString(lines[end+1]) && !idleRe.MatchString(lines[end+1]) {
+		!hintRe.MatchString(lines[end+1]) && !idleRe.MatchString(lines[end+1]) &&
+		!isApprovalToolOutputLine(lines[end+1]) {
 		end++
 	}
 	multiSelect := false
@@ -892,28 +1212,7 @@ func parseApproval(screen string) Approval {
 	if len(a.Choices) < 2 || len(a.Choices) > 9 {
 		a.Choices = nil
 	}
-	from := start - 18
-	top := -1
-	for i := len(rules) - 1; i >= 0; i-- {
-		if rules[i] < start {
-			top = rules[i]
-			break
-		}
-	}
-	if top >= 0 && start-top <= 48 {
-		from = top
-	}
-	if from < 0 {
-		from = 0
-	}
-	// Codex's opened question: what is above it is the conversation.
-	for i := start - 1; i >= from; i-- {
-		if strings.TrimSpace(lines[i]) == "• Queued follow-up inputs" {
-			from = i + 1
-			break
-		}
-	}
-	a.Question = strings.Join(trimBlank(lines[from:start]), "\n")
+	a.Question = approvalQuestion(lines, rules, start)
 	return a
 }
 
@@ -1423,7 +1722,7 @@ func askOf(name string, raw json.RawMessage) *Message {
 func promptText(raw json.RawMessage) string {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s
+		return unwrapPastedContent(s)
 	}
 	var blocks []struct {
 		Type   string      `json:"type"`
@@ -1435,8 +1734,8 @@ func promptText(raw json.RawMessage) string {
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
-			if !noise(b.Text) {
-				out = append(out, b.Text)
+			if text := unwrapPastedContent(b.Text); !noise(text) {
+				out = append(out, text)
 			}
 		case "image":
 			out = append(out, imageToken(b.Source))

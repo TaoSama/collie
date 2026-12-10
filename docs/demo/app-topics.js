@@ -7,7 +7,12 @@ collieApp.register(function* (shared) {
     get taskGoals() { return taskGoals; },
     get taskTopics() { return taskTopics; },
     get selectTopicFilter() { return setFilter; },
-    get paintTopics() { return paintTopics; },
+    // Topic headers are now produced as ordinary keyed rows by the main
+    // renderer; this only refreshes the bar, filter visibility and washes.
+    get paintTopics() { return syncTopicDecor; },
+    get syncTopicDecor() { return syncTopicDecor; },
+    get refreshTopics() { return refreshTopics; },
+    get topicByName() { return (name) => topics.get(name) || null; },
     get goalsChanged() { return goalsChanged; },
     get topicFilter() { return filter; },
     get clearTopicFilter() { return clearTopicFilter; },
@@ -32,7 +37,7 @@ collieApp.register(function* (shared) {
   const savedColors = new Map();
   let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
   let okr = { loaded: false }, okrAt = 0, okrLoad = null, okrGen = 0;
-  let laneSig = "", laneSegs = [], bar = null, washLayer = null, washRAF = 0;
+  let bar = null, washLayer = null, washRAF = 0;
 
   const rememberTopicColors = (map) => {
     if (!map || typeof map !== "object") return;
@@ -142,9 +147,9 @@ collieApp.register(function* (shared) {
 
   // ───────── the chat: a run of one topic's messages, washed in its color
   const entryOf = (el) => el.dataset.id || el.querySelector(".msg[data-id]")?.dataset.id || "";
-  const own = (el) => el.classList.contains("pt-seg");
-  // Called after the chat is drawn.
-  function paintTopics() {
+  // Called after the chat is drawn. Topic header rows already exist in the
+  // DOM as keyed rows, so this only refreshes filter state and washes.
+  function syncTopicDecor() {
     ensureReady();
     refreshTopics();
     if (filter && !topics.has(filter)) filter = "";
@@ -154,68 +159,7 @@ collieApp.register(function* (shared) {
     if (typeof shared.renderTopicReader === "function") shared.renderTopicReader();
     const box = $("#super-thread");
     if (!box || shared.view !== "collie") { clearWashObserver(); return; }
-    const kids = [...box.children].filter((el) => !own(el));
-    const entries = chatEntries(), eff = T.effectiveTopics(entries);
-    const byId = new Map(entries.filter((e) => e?.id).map((e) => [e.id, e]));
-    const pending = entries.filter((e) => e && !e.id && !e.removed && e.role === "user");
-    let pi = 0;
-    const resolved = kids.map((el) => {
-      const id = entryOf(el), e = id ? byId.get(id) : (el.classList?.contains("mine") && pi < pending.length ? pending[pi++] : null);
-      return { el, id: id || (e ? (e._k || "p" + pi) : ""), e };
-    });
-    const sig = resolved.map(({ id, e }) => id + ":" + (e ? eff.get(e) || "" : "")).join("|");
-    if (sig === laneSig && laneSegs.every((g) => g.badge.isConnected && g.end.isConnected)) { applyFilter(); return; }
-    const keep = scrollKeeper(box.parentElement, kids), keepSegs = new Set();
-    laneSig = sig; laneSegs = [];
-    let prev = "";
-    for (const { el, id, e } of resolved) {
-      const name = e && eff.get(e), t = name && topics.get(name);
-      if (!t) {
-        el.removeAttribute("data-pt-topic");
-        // Untagged messages end a run; dates and paging between two of its messages do not.
-        if (id) prev = "";
-        continue;
-      }
-      el.dataset.ptTopic = t.name;
-      if (prev === t.name) { laneSegs.at(-1).end = el; continue; }
-      let badge = el.previousElementSibling;
-      if (!badge?.classList.contains("pt-seg") || badge.dataset.ptSeg !== t.name) {
-        badge = Object.assign(document.createElement("div"), { className: "pt-seg" });
-        badge.dataset.ptSeg = t.name;
-        badge.innerHTML = `<button type="button" class="pt-badge" data-pt-open="${esc(t.name)}"><span>${esc(t.name)}</span></button>`;
-        el.before(badge);
-      }
-      const tc = `var(--topic-${t.color})`;
-      if (badge.style.getPropertyValue("--tc") !== tc) badge.style.setProperty("--tc", tc);
-      keepSegs.add(badge);
-      laneSegs.push({ t, badge, end: el });
-      prev = t.name;
-    }
-    const ends = new Set(laneSegs.map((g) => g.end));
-    for (const el of kids) {
-      if (ends.has(el)) { if (el.getAttribute("data-pt-end") === null) el.setAttribute("data-pt-end", ""); }
-      else if (el.getAttribute("data-pt-end") !== null) el.removeAttribute("data-pt-end");
-    }
-    for (const el of $$(":scope > .pt-seg", box)) if (!keepSegs.has(el)) el.remove();
     applyFilter();
-    keep();
-  }
-  // Drawing the topic names above the runs adds height: keep the reader where
-  // they were, at the bottom or on the same message.
-  function scrollKeeper(scroller, kids) {
-    const atBottom = !shared.jumpPinned && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
-    const top = scroller.getBoundingClientRect().top;
-    const pin = shared.jumpPinned && shared.jumpPinId && kids.find((el) => entryOf(el) === shared.jumpPinId && !el.classList?.contains("pt-hide"));
-    const anchor = atBottom ? null : pin || kids.find((el) => !el.classList?.contains("pt-hide") && el.getBoundingClientRect().bottom > top);
-    const before = anchor?.getBoundingClientRect().top;
-    return () => {
-      if (shared.entryScrolling) return;
-      if (atBottom) { shared.markProgrammaticScroll?.(); scroller.scrollTop = scroller.scrollHeight; }
-      else if (anchor?.isConnected) {
-        const delta = anchor.getBoundingClientRect().top - before;
-        if (delta) { shared.markProgrammaticScroll?.(); scroller.scrollTop += delta; }
-      }
-    };
   }
   const washObserved = new Set();
   let washRO = null, vCollieMO = null;
@@ -242,11 +186,29 @@ collieApp.register(function* (shared) {
     if (washRAF || !ready) return;
     washRAF = requestAnimationFrame(() => { washRAF = 0; placeWashes(); });
   }
+  function collectLaneSegs(box) {
+    const kids = [...box.children];
+    const segs = [];
+    for (let i = 0; i < kids.length; i++) {
+      const badge = kids[i];
+      if (!badge.classList?.contains("pt-seg") || !badge.dataset.ptSeg) continue;
+      const t = topics.get(badge.dataset.ptSeg);
+      if (!t) continue;
+      let end = badge;
+      for (let j = i + 1; j < kids.length; j++) {
+        if (kids[j].classList?.contains("pt-seg")) break;
+        if (kids[j].hasAttribute("data-pt-end")) end = kids[j];
+      }
+      segs.push({ t, badge, end });
+    }
+    return segs;
+  }
   function placeWashes() {
     if (washRAF) { cancelAnimationFrame(washRAF); washRAF = 0; }
     const box = $("#super-thread");
     if (!box || !washLayer || shared.view !== "collie" || box.offsetParent === null) { clearWashObserver(); return; }
-    const segs = washes ? laneSegs.filter((g) => g.badge.isConnected && g.end.isConnected && g.badge.offsetParent && g.end.offsetParent) : [];
+    const laneSegs = washes ? collectLaneSegs(box) : [];
+    const segs = laneSegs.filter((g) => g.badge.isConnected && g.end.isConnected && g.badge.offsetParent && g.end.offsetParent);
     syncWashObserver(box, segs.length > 0);
     const cs = getComputedStyle(box);
     const insetL = Math.max(0, Math.round(parseFloat(cs.paddingLeft) - WASH_INSET));
@@ -386,8 +348,7 @@ collieApp.register(function* (shared) {
     if (filter !== prev && typeof shared.renderSuper === "function") shared.renderSuper({ force: true, scrollBottom: !pendId });
     applyFilter();
     if (pendId) { focusDecision(pendId, prev); return; }
-    const scroller = $("#super-thread").parentElement;
-    shared.markProgrammaticScroll?.(); scroller.scrollTop = scroller.scrollHeight;
+    shared.mainChatScroll?.followBottom();
   }
   function effectiveTopicForEntry(id) {
     if (!id) return { known: false, topic: "" };

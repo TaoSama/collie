@@ -57,6 +57,7 @@ type superView struct {
 	// Pinned: messages in chat:main manually pinned by the human until unpinned.
 	Pinned          []PinnedItem                `json:"pinned"`
 	Workers         []*Worker                   `json:"workers"`
+	ResourceAlerts  []resourceAlertView         `json:"resource_alerts,omitempty"`
 	OfflineReceipts []deliveryReceipt           `json:"offline_receipts,omitempty"`
 	LateReceipts    map[string]*deliveryReceipt `json:"late_receipts,omitempty"`
 	LateSummaries   map[string]*Entry           `json:"late_summaries,omitempty"`
@@ -145,15 +146,16 @@ type superActivity struct {
 // chat entries and browser-only fields while preserving the fields and entry
 // activity timestamps consumed by mobile clients.
 type superCompactView struct {
-	Leaders      []leaderView       `json:"leaders,omitempty"`
-	Pending      []PendingItem      `json:"pending"`
-	InboxPending []InboxPendingItem `json:"inbox_pending,omitempty"`
-	Workers      any                `json:"workers"`
-	Workbench    bool               `json:"workbench"`
-	KB           bool               `json:"kb"`
-	KBRev        uint64             `json:"kb_rev,omitempty"`
-	KBStatus     string             `json:"kb_status,omitempty"`
-	Activity     superActivity      `json:"activity"`
+	Leaders        []leaderView        `json:"leaders,omitempty"`
+	Pending        []PendingItem       `json:"pending"`
+	InboxPending   []InboxPendingItem  `json:"inbox_pending,omitempty"`
+	Workers        any                 `json:"workers"`
+	ResourceAlerts []resourceAlertView `json:"resource_alerts,omitempty"`
+	Workbench      bool                `json:"workbench"`
+	KB             bool                `json:"kb"`
+	KBRev          uint64              `json:"kb_rev,omitempty"`
+	KBStatus       string              `json:"kb_status,omitempty"`
+	Activity       superActivity       `json:"activity"`
 }
 
 type followView struct {
@@ -178,6 +180,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	inboxPend := s.inboxPending()
+	resourceAlerts := sp.resourceAlertViews(time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
@@ -198,7 +201,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	} else if !res.ok && targetTimedOut {
 		routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 	}
-	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb}
+	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, ResourceAlerts: resourceAlerts}
 	if routerAlive {
 		v.Router = routerView{Alive: true, Status: routerLive.Status, PaneID: routerLive.Pane, Kind: routerLive.Kind}
 		if s.paneActivity(routerLive.Pane, routerLive.Kind, routerLive.Status) == compacting {
@@ -379,6 +382,7 @@ func (s *Server) superCompactState(workerSummary bool) superCompactView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	inboxPend := s.inboxPending()
+	resourceAlerts := sp.resourceAlertViews(time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
@@ -394,15 +398,16 @@ func (s *Server) superCompactState(workerSummary bool) superCompactView {
 	}
 	kbOn, kbRev, kbStatus := sp.kbViewLocked()
 	return superCompactView{
-		Leaders:      leaders,
-		Pending:      pending,
-		InboxPending: inboxPend,
-		Workers:      wireWorkers,
-		Workbench:    wb,
-		KB:           kbOn,
-		KBRev:        kbRev,
-		KBStatus:     kbStatus,
-		Activity:     buildSuperActivity(sp.st.Entries, leaders),
+		Leaders:        leaders,
+		Pending:        pending,
+		InboxPending:   inboxPend,
+		Workers:        wireWorkers,
+		ResourceAlerts: resourceAlerts,
+		Workbench:      wb,
+		KB:             kbOn,
+		KBRev:          kbRev,
+		KBStatus:       kbStatus,
+		Activity:       buildSuperActivity(sp.st.Entries, leaders),
 	}
 }
 

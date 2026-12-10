@@ -16,6 +16,7 @@ import (
 type superGuard struct {
 	resGuard resourceGuardState // per-machine memory/load watermarks and RSS guard
 	gc       workerGCState      // idle managed-worker lossless hibernation GC
+	nodes    nodeActivityState  // real node tunnel disconnect/reconnect incidents
 }
 
 const (
@@ -27,26 +28,27 @@ const (
 	guardMiB uint64 = 1024 * guardKiB
 	guardGiB uint64 = 1024 * guardMiB
 
-	guardCacheTTL          = 15 * time.Second
-	guardStaleTTL          = 60 * time.Second
-	guardRemoteTimeout     = 2 * time.Second
-	guardAlertCooldown     = 15 * time.Minute
-	guardRSSNormalInterval = 30 * time.Second
-	guardConfirmSamples    = 2
-	guardWarnIdleLimit     = 2 * time.Minute
-	guardCritIdleLimit     = 30 * time.Second
-	guardWarnFloorLarge    = 4 * guardGiB
-	guardWarnFloorSmall    = 2 * guardGiB
-	guardWarnSmallHostMax  = 32 * guardGiB
-	guardCritFloor         = 2 * guardGiB
-	guardHysteresisMinGap  = 512 * guardMiB
-	guardWorkerRSSWarnCap  = 24 * guardGiB
-	guardPSICritEnter      = 15.0
-	guardPSICritExit       = 10.0
-	guardLoadWarnEnterMult = 1.5
-	guardLoadWarnExitMult  = 1.0
-	guardLoadCritEnterMult = 3.0
-	guardLoadCritExitMult  = 2.0
+	guardCacheTTL             = 15 * time.Second
+	guardStaleTTL             = 60 * time.Second
+	guardRemoteTimeout        = 2 * time.Second
+	guardAlertCooldown        = 15 * time.Minute
+	guardRSSNormalInterval    = 30 * time.Second
+	guardConfirmSamples       = 2
+	guardCriticalSurfaceDelay = 90 * time.Second
+	guardWarnIdleLimit        = 2 * time.Minute
+	guardCritIdleLimit        = 30 * time.Second
+	guardWarnFloorLarge       = 4 * guardGiB
+	guardWarnFloorSmall       = 2 * guardGiB
+	guardWarnSmallHostMax     = 32 * guardGiB
+	guardCritFloor            = 2 * guardGiB
+	guardHysteresisMinGap     = 512 * guardMiB
+	guardWorkerRSSWarnCap     = 24 * guardGiB
+	guardPSICritEnter         = 15.0
+	guardPSICritExit          = 10.0
+	guardLoadWarnEnterMult    = 1.5
+	guardLoadWarnExitMult     = 1.0
+	guardLoadCritEnterMult    = 3.0
+	guardLoadCritExitMult     = 2.0
 )
 
 type guardLevel uint8
@@ -123,19 +125,24 @@ type workerRSSStat struct {
 }
 
 type machineResourceState struct {
-	sample                                   HostResourceSample
-	valid, refreshing                        bool
-	fetchedAt, lastAttemptAt, lastSampledAt  time.Time
-	lastRSSCheck                             time.Time
-	memDim, loadDim                          guardDimension
-	level                                    guardLevel
-	transitionSeq                            uint64
-	reason                                   string
-	lastWarnAlert, lastCritAt                time.Time
-	lastRSSWarn                              map[string]time.Time
-	rssCursor                                int
-	oomAdjSynced                             map[string]bool
-	oomAdjLogged                             bool
+	sample                                  HostResourceSample
+	valid, refreshing                       bool
+	fetchedAt, lastAttemptAt, lastSampledAt time.Time
+	lastRSSCheck                            time.Time
+	memDim, loadDim                         guardDimension
+	level                                   guardLevel
+	reason                                  string
+	lastWarnAlert, lastCritAt               time.Time
+	lastFreshLevel                          guardLevel
+	incidentID                              string
+	machineLabel                            string
+	abnormalSince, criticalSince            time.Time
+	alertVisible                            bool
+	mutedUntil                              time.Time
+	lastRSSWarn                             map[string]time.Time
+	rssCursor                               int
+	oomAdjSynced                            map[string]bool
+	oomAdjLogged                            bool
 }
 
 // resourceGuardState tracks per-machine memory/load samples, independent
@@ -283,7 +290,13 @@ func calcMemThresholds(totalBytes uint64, warnPctEnv string) (memThresholds, boo
 }
 
 func classifyMemCandidate(cur guardLevel, avail uint64, psiFull float64, th memThresholds) guardLevel {
-	psiCrit := psiFull >= guardPSICritEnter || (cur == guardLevelCritical && psiFull >= guardPSICritExit)
+	// A PSI spike is corroborating evidence, not an independent trigger: host
+	// pressure noise must not escalate while the cgroup still has room below
+	// the warning exit line. Once Critical, the lower PSI exit threshold keeps
+	// the hysteresis until pressure eases.
+	psiEnter := psiFull >= guardPSICritEnter && avail < th.WarnExit
+	psiHold := cur == guardLevelCritical && psiFull >= guardPSICritExit
+	psiCrit := psiEnter || psiHold
 	switch {
 	case avail < th.CritEnter || psiCrit || (cur == guardLevelCritical && avail < th.CritExit):
 		return guardLevelCritical
@@ -334,6 +347,11 @@ func (m *machineResourceState) resetExpired() {
 	m.reason = ""
 }
 
+func (m *machineResourceState) reentryPending() bool {
+	return m.level == guardLevelNormal && m.lastFreshLevel >= guardLevelWarning &&
+		(m.memDim.pending > guardLevelNormal || m.loadDim.pending > guardLevelNormal)
+}
+
 func (m *machineResourceState) recordSample(sample HostResourceSample, now time.Time, warnPctEnv string, staleTTL time.Duration) (prevLevel, newLevel guardLevel, changed bool) {
 	m.lastAttemptAt = now
 	if !m.fetchedAt.IsZero() && now.Sub(m.fetchedAt) > staleTTL {
@@ -367,8 +385,34 @@ func (m *machineResourceState) recordSample(sample HostResourceSample, now time.
 	m.loadDim.advance(loadCand)
 	m.level = max(m.memDim.level, m.loadDim.level)
 	m.reason = formatGuardReason(sample, m.memDim.level, m.loadDim.level)
+	// Expiry resets confirmation so the breaker fails open, but it is not a
+	// recovery. Keep the incident and last confirmed level while fresh danger
+	// is being confirmed again; only a fresh normal sample can close it.
+	reentryPending := m.reentryPending()
+	if m.level == guardLevelNormal && !reentryPending {
+		m.abnormalSince = time.Time{}
+		m.criticalSince = time.Time{}
+		m.incidentID = ""
+		m.alertVisible = false
+	} else if m.level != guardLevelNormal {
+		if m.lastFreshLevel == guardLevelNormal || m.abnormalSince.IsZero() {
+			m.abnormalSince = now
+			m.incidentID = uuid4()
+		}
+		if m.level == guardLevelCritical {
+			if m.lastFreshLevel != guardLevelCritical || m.criticalSince.IsZero() {
+				m.criticalSince = now
+				m.alertVisible = false
+			}
+		} else {
+			m.criticalSince = time.Time{}
+			m.alertVisible = false
+		}
+	}
+	if !reentryPending {
+		m.lastFreshLevel = m.level
+	}
 	if m.level != prevLevel {
-		m.transitionSeq++
 		return prevLevel, m.level, true
 	}
 	return prevLevel, m.level, false
@@ -475,4 +519,3 @@ func formatTopWorkerRSS(stats []workerRSSStat, limit int) string {
 	}
 	return strings.Join(parts, ", ")
 }
-

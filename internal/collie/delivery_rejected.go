@@ -69,7 +69,7 @@ func (turn *routerTurn) acceptsDelivery(pane string, idle bool) bool {
 	return turn.Pane != pane || (!idle && !turn.Failed)
 }
 
-func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, reason string) {
+func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, reason string) *ActivityLogInput {
 	now := sp.now()
 	var worker *Worker
 	var progress *routerProgress
@@ -138,14 +138,14 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 		}
 	case isRouterWorkerDelivery(list[0], target):
 		if sp.retryRouterWorkerDeliveryLocked(target, list, reason, classifyStop(reason).retryable()) {
-			return
+			return nil
 		}
 		sp.finishDeliveryLocked(target, list, false, reason)
-		return
+		return nil
 	default:
 		// Preserve the existing recovery path for other prompts.
 		sp.finishDeliveryLocked(target, list, false, reason)
-		return
+		return nil
 	}
 	if notice != nil {
 		notice.ID = sp.st.nextID("e")
@@ -153,6 +153,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
 		delete(t.Deliveries, target)
 		if retry {
+			t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
 			return
 		}
 		t.Targets = remove(t.Targets, target)
@@ -165,7 +166,7 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			t.Receipt = &r
 		}
 	}) {
-		return
+		return nil
 	}
 	if progress != nil {
 		sp.routerProblem = ""
@@ -173,8 +174,9 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 			sp.routerProblem = progress.turn.problem()
 		}
 	}
+	var activity *ActivityLogInput
 	if worker != nil {
-		sp.announceWorkerStopLocked(worker, reason, "", workerAttempts, workerQuota)
+		activity = sp.announceWorkerStopLocked(worker, reason, "", workerAttempts, workerQuota)
 	}
 	if notice != nil {
 		sp.appendEntryLocked(notice)
@@ -183,4 +185,5 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 		sp.scheduleRouterDebounceWakeLocked(retryWait, now)
 	}
 	sp.changed()
+	return activity
 }

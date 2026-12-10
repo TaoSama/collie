@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,6 +34,8 @@ func TestClassifyStop(t *testing.T) {
 		{"API Error: 400 FAILED_PRECONDITION: User location is not supported for the API use", stopHandOff},
 		{"API Error: 404 model not found", stopHandOff},
 		{"API Error: 407 Proxy Authentication Required", stopHandOff},
+		{"⚠ Verification Required", stopHandOff},
+		{"Verify your account to continue.", stopHandOff},
 		{"API Error: 422 Unprocessable Entity", stopHandOff},
 		{"API Error: 505 HTTP Version Not Supported", stopHandOff},
 		{"API Error: 408 Request Timeout", stopBlip},
@@ -136,9 +139,15 @@ func routerHeard(sp *Super) []string {
 
 func TestWorkerStoppedBacksOff(t *testing.T) {
 	sp, w := resumeTestSuper()
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sp.db = db
 	now := time.Now()
 	for i, wait := range routerRetryWait {
-		sp.workerStoppedLocked(w, "API Error: Connection dropped", "", now)
+		sp.recordWorkerStopActivity(sp.workerStoppedLocked(w, "API Error: Connection dropped", "", now))
 		if w.recovery() != "retrying" || w.Status != "idle" {
 			t.Fatalf("retry %d: recovery=%q, raw status=%q", i, w.recovery(), w.Status)
 		}
@@ -149,10 +158,17 @@ func TestWorkerStoppedBacksOff(t *testing.T) {
 	if got := routerHeard(sp); len(got) != 0 {
 		t.Fatalf("the Router is bothered while Collie retries: %q", got)
 	}
-	if ev := chatEvents(sp); !strings.Contains(ev, "20 秒后自动继续（第 1/3 次）") || !strings.Contains(ev, "3 分钟后自动继续（第 3/3 次）") {
-		t.Errorf("chat events: %s", ev)
+	if !activityContains(t, db, "20 秒后自动继续（第 1/3 次）") ||
+		!activityContains(t, db, "3 分钟后自动继续（第 3/3 次）") {
+		t.Fatalf("auto-resume should be recorded in activity log: %v", activityRows(t, db))
 	}
-	sp.workerStoppedLocked(w, "API Error: Connection dropped", "half done", now) // a fourth time
+	sp.mu.Lock()
+	chatEntries := len(sp.st.Entries)
+	sp.mu.Unlock()
+	if chatEntries != 0 {
+		t.Fatalf("auto-resume must not add chat entries, got %d", chatEntries)
+	}
+	sp.recordWorkerStopActivity(sp.workerStoppedLocked(w, "API Error: Connection dropped", "half done", now)) // a fourth time
 	if w.recovery() != "error" || w.Status != "idle" {
 		t.Fatalf("after retries: recovery=%q, raw status=%q", w.recovery(), w.Status)
 	}

@@ -212,6 +212,10 @@ collieApp.register(function* (shared) {
   }
 
   function ensureCardVisible(entryId, scope) {
+    if (scope === "main") {
+      shared.mainChatScroll?.requestReveal(entryId);
+      return !!shared.mainChatScroll;
+    }
     const { thread, scroller } = scopeEls(scope);
     if (!thread || !scroller || scroller.clientHeight <= 0) return false;
     const msg = thread.querySelector(`.msg[data-id="${CSS.escape(entryId)}"]`);
@@ -229,10 +233,7 @@ collieApp.register(function* (shared) {
       const maxDown = Math.max(0, mRect.top - (vRect.top + pad));
       delta = Math.min(wantDown, maxDown);
     }
-    if (Math.abs(delta) > 0.5) {
-      if (scope === "main") (0, shared.markProgrammaticScroll)?.();
-      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-    }
+    if (Math.abs(delta) > 0.5) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
     return true;
   }
 
@@ -274,7 +275,6 @@ collieApp.register(function* (shared) {
     (0, shared.grow)?.(els.input);
     els.input._slashPrefetch?.();
     (0, shared.renderSuper)?.({ force: true, preserve: true });
-    if (scope === "main" && typeof cancelAnimationFrame === "function") cancelAnimationFrame(shared.superScrollRAF);
     focusInput(els.input, entryId);
     ensureCardVisible(entryId, scope);
     (0, shared.updateSuperJump)?.();
@@ -290,7 +290,11 @@ collieApp.register(function* (shared) {
     const hasSc = !!(sc && sc.clientHeight > 0);
     const lockScroll = !!(preserveScroll && hasSc);
     const prevTop = hasSc ? sc.scrollTop : 0;
+    // Container top edge before any mutation: restoring the suspended search
+    // bar pushes the viewer downward, which is a geometric shift distinct
+    // from a scrollTop change.
     const prevScTop = hasSc ? sc.getBoundingClientRect().top : 0;
+    const prevSnap = lockScroll ? shared.mainChatScroll?.captureSnapshot?.() : null;
 
     (0, shared.closeAttach)?.();
     shared.optWrite = null;
@@ -309,22 +313,32 @@ collieApp.register(function* (shared) {
     if (rerender) (0, shared.renderSuper)?.({ force: true, preserve: true });
 
     if (lockScroll) {
-      if (typeof cancelAnimationFrame === "function") { cancelAnimationFrame(shared.superScrollRAF); cancelAnimationFrame(shared.collieRestoreRAF); }
-      shared.activeCollieRestore = null;
-      const newScTop = sc.getBoundingClientRect().top;
-      const targetTop = Math.max(0, prevTop + (newScTop - prevScTop));
-      const neededPad = targetTop - Math.max(0, (sc.scrollHeight - collapsePadPx) - sc.clientHeight);
-      setCollapsePad(neededPad > 0 ? neededPad : 0);
-      (0, shared.markProgrammaticScroll)?.();
-      sc.scrollTop = targetTop;
+      // dTop is the container top-edge shift (search-bar restore), not the
+      // scrollTop delta: the same scrollTop now renders dTop pixels lower.
+      const dTop = sc.getBoundingClientRect().top - prevScTop;
+      const targetTop = Math.max(0, prevTop + dTop);
+      const naturalMax = Math.max(0, (sc.scrollHeight - collapsePadPx) - sc.clientHeight);
+      const neededPad = Math.max(0, targetTop - naturalMax);
+      setCollapsePad(neededPad);
+      if (prevSnap) {
+        // The snapshot offset was measured against the old container top;
+        // shift it by dTop so the anchored card lands on the same viewport Y.
+        if (dTop && prevSnap.anchorId) prevSnap.anchorOffset -= dTop;
+        shared.mainChatScroll?.restoreSnapshot(prevSnap);
+      } else if (targetTop !== sc.scrollTop) {
+        shared.mainChatScroll?.adjustBy?.(targetTop - sc.scrollTop);
+      }
       const cs = typeof getComputedStyle === "function" ? getComputedStyle(sc) : null;
       const vPad = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 0;
       sc._pinH = Math.max(0, sc.clientHeight - vPad);
-      sc._pinTop = newScTop;
+      sc._pinTop = sc.getBoundingClientRect().top;
       suppressPinUntil = (typeof performance !== "undefined" ? performance.now() : Date.now()) + 150;
     } else if (hasSc && restoredSearch) {
+      // Without a scroll lock the search-bar restore still moves the edge:
+      // compensate directly instead of merely re-settling the mode.
       const dTop = sc.getBoundingClientRect().top - prevScTop;
-      if (dTop) { (0, shared.markProgrammaticScroll)?.(); sc.scrollTop = Math.max(0, prevTop + dTop); }
+      if (dTop) shared.mainChatScroll?.adjustBy?.(dTop);
+      shared.mainChatScroll?.settle?.();
     }
 
     (0, shared.updateSuperJump)?.();

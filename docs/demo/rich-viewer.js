@@ -53,6 +53,7 @@
 
   function open({ title, source, canvas, palette }) {
     const dialog = document.createElement("dialog");
+    dialog.id = "rich-viewer-modal";
     dialog.className = "rich-dialog rich-viewer";
     dialog.setAttribute("aria-label", title);
     const zoomOut = esc(tx("rich.zoomOut", "缩小")), zoomIn = esc(tx("rich.zoomIn", "放大"));
@@ -159,5 +160,5 @@
     void load();
   }
 
-  window.collieRichViewer = { open, updateSourceButton };
+  window.collieRichViewer = { open, updateSourceButton, frameSVG };
 })();

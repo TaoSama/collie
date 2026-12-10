@@ -47,26 +47,38 @@ type Super struct {
 	receiptReconcileAfter string
 	receiptEventMarks     map[string]promptEventCursor
 	brokenLogBaselines    map[string]bool
-	receiptReconciling    bool
+
+	baselineMu              sync.Mutex
+	baselineInFlight        map[string]bool
+	baselineWarnAt          map[string]time.Time
+	deliveryBaselineTimeout time.Duration // optional test override; zero uses the default
+	deliveryPromptTimeout   time.Duration // optional test override; zero uses the default
+
+	receiptReconciling        bool
 	unknownReceiptReconciling bool
-	lateReceipts          []*Trigger
-	routerSendFails       routerSendFailBook
-	leaders               leaderBook
-	semanticSem           chan struct{}
-	semanticWg            sync.WaitGroup
+	lateReceipts              []*Trigger
+	routerSendFails           routerSendFailBook
+	leaders                   leaderBook
+	semanticSem               chan struct{}
+	semanticWg                sync.WaitGroup
 
 	searchBackfillFirstDone chan struct{}                // first attempt finished; retries may still be running
 	searchBackfillRetryBase time.Duration                // test override; zero uses the production default
 	searchBackfillRetryHook func(attempt int, err error) // test hook for repairing an injected failure
 
-	routerLaunching        bool
-	routerFilesWG          sync.WaitGroup
-	routerRestarting       bool
-	rereadTrig             *Trigger // the pending "re-read ROUTER.md", if any
-	routerLaunchAt         time.Time
-	routerFresh            bool
-	routerTurn             *routerTurn
-	routerSending          bool
+	routerLaunching  bool
+	routerFilesWG    sync.WaitGroup
+	routerRestarting bool
+	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
+	routerLaunchAt   time.Time
+	routerFresh      bool
+	routerTurn       *routerTurn
+	routerSending    bool
+	// delivering counts prompt dispatches currently in flight per target,
+	// including sends spawned outside tick's sending.Wait (detached worker
+	// auto-compact handoffs). recoverDeliveries leaves their ReadBack-less
+	// journal attempts alone until the dispatch settles.
+	delivering             map[string]int
 	routerWakeCh           chan struct{}
 	routerDebounceTimer    *time.Timer
 	routerDebounceDueAt    time.Time
@@ -537,12 +549,22 @@ func (sp *Super) Run(ctx context.Context) {
 	defer save.Stop()
 	walTick := time.NewTicker(walPassiveInterval)
 	defer walTick.Stop()
+	activityPrune := time.NewTicker(5 * time.Minute)
+	defer activityPrune.Stop()
+	if err := sp.pruneActivityLogs(sp.now()); err != nil {
+		log.Printf("activity log retention: %v", err)
+	}
 	runTick := func() {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("super tick panic: %v", r)
 			}
 		}()
+		now := sp.now()
+		if sp.expireResourceAlerts(now) {
+			sp.resourceAlertChanged()
+		}
+		sp.maybeSurfaceOfflineAlerts(now)
 		sp.tick(ctx)
 		sp.syncRouterDue()
 	}
@@ -566,6 +588,10 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.syncAPNSLiveActivity()
 		case <-walTick.C:
 			sp.maybeCheckpointWAL(sp.now())
+		case <-activityPrune.C:
+			if err := sp.pruneActivityLogs(sp.now()); err != nil {
+				log.Printf("activity log retention: %v", err)
+			}
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:

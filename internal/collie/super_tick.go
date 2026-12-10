@@ -269,7 +269,7 @@ func (sp *Super) tick(parent context.Context) {
 				continue // reconnect first so queued requests can be rechecked against the owner
 			}
 		}
-		if req := t.LarkRequest; t.WaitForConvWorker && req != nil && req.Doc != nil {
+		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && (req.Doc != nil || req.OtherTrigger) {
 			if docTurns[t.Thread] {
 				continue // an alias or permission change applies in request order
 			}
@@ -460,7 +460,7 @@ func (sp *Super) tick(parent context.Context) {
 	sending.Wait()
 
 	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)
-	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0)
+	sp.checkDream(ctx, live, answered, len(deliveries[routerName]) > 0)
 	sp.tickManagedWorktrees(parent, answered, now)
 
 	// 5. Watchdog, resource guard and idle worker GC.

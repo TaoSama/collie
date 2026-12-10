@@ -84,8 +84,8 @@ func (sp *Super) currentLarkDecisionLocked(d *Decision, t *Trigger, thread strin
 		w.Ended || w.Thread != thread || w.Conv != strings.TrimPrefix(thread, extThreadPrefix) || w.ConvTrigger != t.ID {
 		return false
 	}
-	policy, allowed := sp.larkDeliveryLocked(t)
-	return allowed && w.Machine != "" && (policy.mode != larkRestricted || w.hasRestrictedLaunch())
+	_, allowed := sp.larkDeliveryLocked(t)
+	return allowed && w.Machine != ""
 }
 
 func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any, error) {

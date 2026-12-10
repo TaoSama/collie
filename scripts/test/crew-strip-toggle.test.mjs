@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const WEB_DIR = path.join(ROOT, "web");
@@ -155,6 +156,7 @@ function createRenderHarness({ mobile = false, touch = false, stored = {}, worke
   };
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const shared = {
+    ...withMainChatStubs(),
     $: (sel) => nodes[sel] || null,
     $$: () => [],
     store,
@@ -181,6 +183,7 @@ function createRenderHarness({ mobile = false, touch = false, stored = {}, worke
     ctxHTML: () => "",
     renderRouterModel() {},
     renderTarget() {},
+    renderResourceAlerts() {},
     liveWorkerPane: (w) => (w.pane_id ? { pane_id: w.pane_id } : null),
     workerStatus: (w) => w.status || "working",
     workerLabel: (w) => w.title || w.name,

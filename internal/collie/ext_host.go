@@ -45,6 +45,7 @@ type ExtSetting struct {
 	MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
 	// NoWrites refuses its actions that change something (readonly false).
 	NoWrites     bool      `json:"no_writes,omitempty"`
+	AutoUpdate   string    `json:"auto_update,omitempty"` // "" follows the market setting; "off" pauses automatic updates
 	BindingEpoch uint64    `json:"binding_epoch,omitempty"`
 	EnabledAt    time.Time `json:"enabled_at,omitzero"`
 }
@@ -56,22 +57,33 @@ type extHost struct {
 	store      *extStore
 	smallModel *smallModelHost
 
-	cfgMu         sync.Mutex // one configure at a time: an old program stops before a new one starts
-	marketMu      sync.Mutex // the marketplaces' list and tokens
-	draftMu       sync.Mutex // in-flight AI reply drafts (never auto-sent)
-	drafts        map[string]*inboxDraft
-	deciding      sync.Map // cards whose terminal submission is in progress
-	sending       sync.Map // refs being sent right now
-	starting      sync.Map // conversation IDs with a dedicated worker launch in flight
-	mu            sync.Mutex
-	cat           map[string]*ExtManifest
-	sets          map[string]ExtSetting
-	runs          map[string]*extRun
-	ctx           context.Context
-	githubWebhook githubWebhookState
-	botAgents     map[string]larkBotAgentSettings
-	larkBotViews  map[string][]extproto.BotStatus // last list per runtime computer, only for display
-	inboxOutages  map[string]*channelOutage
+	cfgMu            sync.Mutex // one configure at a time: an old program stops before a new one starts
+	marketMu         sync.Mutex // the marketplaces' list and tokens
+	marketRefresh    atomic.Bool
+	autoWake         chan struct{}
+	updateLocks      sync.Map
+	updateMu         sync.Mutex
+	updateJobs       map[string]ExtUpdateJob
+	deferredUpdates  map[string]extDeferredUpdate
+	updateStartWait  time.Duration
+	updateStableWait time.Duration
+	updatePollWait   time.Duration
+	lastActivity     sync.Map
+	logins           sync.Map
+	draftMu          sync.Mutex // in-flight AI reply drafts (never auto-sent)
+	drafts           map[string]*inboxDraft
+	deciding         sync.Map // cards whose terminal submission is in progress
+	sending          sync.Map // refs being sent right now
+	starting         sync.Map // conversation IDs with a dedicated worker launch in flight
+	mu               sync.Mutex
+	cat              map[string]*ExtManifest
+	sets             map[string]ExtSetting
+	runs             map[string]*extRun
+	ctx              context.Context
+	githubWebhook    githubWebhookState
+	botAgents        map[string]larkBotAgentSettings
+	larkBotViews     map[string][]extproto.BotStatus // last list per runtime computer, only for display
+	inboxOutages     map[string]*channelOutage
 
 	avatarBytes []byte
 	avatarType  string
@@ -111,7 +123,9 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	store := newExtStore(sp.db)
 	h := &extHost{s: s, sp: sp, home: home, store: store,
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
-		drafts: map[string]*inboxDraft{}}
+		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1),
+		updateJobs: map[string]ExtUpdateJob{}, deferredUpdates: map[string]extDeferredUpdate{},
+		updateStartWait: extUpdateStartWait, updateStableWait: extUpdateStableWait, updatePollWait: extUpdatePollWait}
 	h.lastPendingSig.Store("")
 	if sp != nil {
 		store.onPending = h.notifyPendingChanged
@@ -152,6 +166,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 
 // Run starts the enabled extensions and keeps their housekeeping going.
 func (h *extHost) Run(ctx context.Context) {
+	h.resetUpdateJobs() // live jobs never survive a hub restart; the next sweep reconciles from installed packages
 	h.mu.Lock()
 	h.ctx = ctx
 	for id, set := range h.sets {
@@ -161,6 +176,7 @@ func (h *extHost) Run(ctx context.Context) {
 	}
 	h.mu.Unlock()
 	go h.watchInboxChannels(ctx)
+	go h.runAutoUpdates(ctx)
 	h.refreshLocal(ctx)
 	t := time.NewTicker(extLocalEvery)
 	defer t.Stop()
@@ -235,24 +251,54 @@ func (h *extHost) configure(id string, change func(*ExtSetting)) (ExtSetting, er
 }
 
 func (h *extHost) configureWithRestart(id string, restart bool, change func(*ExtSetting)) (ExtSetting, error) {
+	return h.configureWithOptions(id, restart, false, nil, change)
+}
+
+// configureForUpgrade swaps only the program manifest. Settings, secrets and
+// binding generations belong to the user session, not to the code version.
+func (h *extHost) configureForUpgrade(id string, m *ExtManifest) (ExtSetting, error) {
+	return h.configureWithOptions(id, true, true, m, func(*ExtSetting) {})
+}
+
+func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newManifest *ExtManifest, change func(*ExtSetting)) (ExtSetting, error) {
 	h.cfgMu.Lock()
 	defer h.cfgMu.Unlock()
 	h.mu.Lock()
-	m := h.cat[id]
+	beforeManifest := h.cat[id]
+	m := beforeManifest
+	before, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	if routerDefault {
+		h.mu.Unlock()
+		before.Machine = h.sp.routerOn()
+		h.mu.Lock()
+	}
+	x := before
+	if newManifest != nil {
+		m = newManifest
+		h.cat[id] = m
+		x, routerDefault = h.settingLocked(id), h.routerDefaultLocked(id)
+		if routerDefault {
+			h.mu.Unlock()
+			x.Machine = h.sp.routerOn()
+			h.mu.Lock()
+		}
+	}
 	if m == nil {
 		h.mu.Unlock()
 		return ExtSetting{}, fmt.Errorf("no extension %q", id)
 	}
-	x, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
-	if routerDefault {
-		h.mu.Unlock()
-		x.Machine = h.sp.routerOn()
-		h.mu.Lock()
+	restoreManifest := func() {
+		if newManifest != nil {
+			h.cat[id] = beforeManifest
+		}
 	}
-	before := x
 	change(&x)
 	x = h.pinLocked(x)
+	if upgrade {
+		x.Machine, x.Chosen = before.Machine, before.Chosen
+	}
 	if x.Enabled && !before.Enabled && m.Defaults.Machine == machineAsk && !x.Chosen {
+		restoreManifest()
 		h.mu.Unlock()
 		return before, fmt.Errorf("先选它运行在哪台电脑：它只能在一台电脑上运行")
 	}
@@ -264,18 +310,21 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 		state.Revoked = false
 		if err := h.saveGitHubWebhookLocked(state); err != nil {
 			h.githubWebhook.Revoked = true
+			restoreManifest()
 			h.mu.Unlock()
 			return before, fmt.Errorf("启用 GitHub Webhook：%w", err)
 		}
 	}
-	x.Config = m.configWithDefaults(x.Config)
+	if !upgrade {
+		x.Config = m.configWithDefaults(x.Config)
+	}
 	if m.Runtime.Builtin == "wechat" {
 		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
 	}
 	if m.ID == larkxID {
 		x.Config[larkPersonalToneKey] = normalizeLarkPersonalTone(x.Config[larkPersonalToneKey])
 	}
-	if id == larkBotID && (x.Enabled != before.Enabled || x.Machine != before.Machine || restart ||
+	if id == larkBotID && !upgrade && (x.Enabled != before.Enabled || x.Machine != before.Machine || restart ||
 		!sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
 		x.BindingEpoch++
 		if x.Enabled || before.Enabled {
@@ -344,6 +393,14 @@ func (h *extHost) wakeMachine(machine string) {
 			case r.wake <- struct{}{}:
 			default:
 			}
+		}
+	}
+	// A node that reconnects during an update also reconciles deferred work
+	// against the manifest committed (or rolled back) by the hub.
+	if h.hasDeferredUpdates() {
+		select {
+		case h.autoWake <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -578,10 +635,14 @@ func (r *extRun) sendSettings(ctx context.Context) {
 		return
 	}
 	set := r.h.triggerSettings()
-	args := extproto.ChannelSettings{Contribution: r.man.Contributes.Connector.ID, Trigger: triggerWord(set.ExtTrigger), Ignored: r.h.requestsIgnored(r.man.ID),
+	mainWord, otherWord := set.triggerWords()
+	args := extproto.ChannelSettings{Contribution: r.man.Contributes.Connector.ID, Trigger: mainWord, Ignored: r.h.requestsIgnored(r.man.ID),
 		DeferGroup: r.man.ID == larkxID && r.h.setting(larkBotID).Enabled}
 	if r.man.ID == larkxID {
 		args.OtherTriggerEnabled = set.ExtOtherTriggerEnabled
+		if args.OtherTriggerEnabled {
+			args.OtherTrigger = otherWord
+		}
 	}
 	if err := r.call(ctx, extproto.MChannelSettings, args, nil); err != nil {
 		log.Printf("ext %s: settings: %v", r.man.ID, err)
@@ -668,10 +729,12 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 		}
 		return struct{}{}, r.h.delivered(r, d)
 	case extproto.MDecisionRespond:
+		r.h.rememberActivity(r.man.ID)
 		return r.respondDecision(ctx, params)
 	case extproto.MWebhookEndpoint:
 		return r.webhookEndpoint(params)
 	case extproto.MChannelReceive:
+		r.h.rememberActivity(r.man.ID)
 		if !r.man.has(capReceive) {
 			return struct{}{}, nil // it said it doesn't: Collie reads its archive instead
 		}

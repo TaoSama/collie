@@ -1,4 +1,4 @@
-/* Small-model integration & minimal message trigger rules — layout, KPIs, and editor */
+/* Message trigger rules — compact card, single-rule sheet and editor form. */
 .mt-root .card-h {
   flex-wrap: wrap;
   gap: 8px 10px;
@@ -9,10 +9,10 @@
   white-space: normal;
 }
 .mt-root .card-h > .btn,
-.mt-card-head-tools {
+.mt-head-tools {
   flex: 0 0 auto;
 }
-.mt-card-head-tools {
+.mt-head-tools {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -20,39 +20,13 @@
   max-width: 100%;
 }
 .mt-num { font-variant-numeric: tabular-nums; }
-
-/* 4-metric KPI strip (flat hairline-divided strip inside .card, no nested cards) */
-.mt-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.mt-kpi {
-  padding: var(--card-py) var(--card-px);
-  border-left: var(--bw) solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.mt-kpi:first-child { border-left: 0; }
-.mt-kpi-label {
-  font-size: var(--fs-small);
-  color: var(--t-secondary);
-}
-.mt-kpi-val {
-  font-size: var(--fs-title);
-  font-weight: var(--fw-strong);
-  line-height: 1.2;
-  letter-spacing: var(--ls-title);
-  color: var(--fg);
-}
-.mt-kpi-sub {
-  font-size: var(--fs-tiny);
-  color: var(--t-meta);
-  line-height: 1.4;
+.mt-ico {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 
-/* Split list + editor (flat hairline-divided list rows, no nested cards) */
+/* Shared split list + editor layout (small-model panel and legacy rule list). */
 .mt-split-grid {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
@@ -133,7 +107,6 @@
   font-size: var(--fs-tiny);
   color: var(--t-meta);
 }
-
 .mt-split-editor {
   padding: var(--card-py) var(--card-px);
   display: flex;
@@ -163,7 +136,218 @@
   flex: none;
 }
 
-/* Section blocks separated by subtle hairlines (no decorative pseudo-numbers) */
+/* Warning banners aggregated across all rules. */
+.mt-banner-warn {
+  padding: 9px var(--card-px);
+  border-top: var(--bw) solid var(--line);
+  background: var(--attn-soft);
+  color: var(--attn);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Compact 4-metric stats strip (flat hairline-divided cells inside .card). */
+.mt-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: var(--bw) solid var(--line);
+}
+.mt-stat-cell {
+  padding: 9px var(--card-px);
+  border-left: var(--bw) solid var(--line);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.mt-stat-cell:first-child { border-left: 0; }
+.mt-stat-label {
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+}
+.mt-stat-val-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.mt-stat-val {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--fg);
+}
+.mt-stat-note {
+  font-size: var(--fs-tiny);
+  color: var(--t-meta);
+}
+
+/* Compact single-line rule rows. */
+.mt-rule-list { display: flex; flex-direction: column; }
+.mt-rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) auto auto;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px var(--card-px);
+  border-top: var(--bw) solid var(--line);
+}
+.mt-rule-row:first-child { border-top: 0; }
+.mt-rule-row:hover { background: var(--bg-2); }
+.mt-rule-row.paused .mt-rule-name { color: var(--t-secondary); }
+.mt-rule-row-main {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mt-rule-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mt-rule-name {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mt-rule-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  min-width: 0;
+}
+.mt-row-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  white-space: nowrap;
+}
+.mt-row-metrics b {
+  color: var(--fg);
+  font-weight: var(--fw-strong);
+  margin-left: 3px;
+}
+.mt-row-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.mt-row-ops .btn { gap: 5px; }
+
+/* Single-rule sheet dialog (reuses the shared .sheet system). */
+.mt-sheet {
+  width: min(760px, calc(100vw - 32px));
+}
+.mt-sheet .sheet-handle { display: none; }
+.mt-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px 18px 10px;
+  border-bottom: var(--bw) solid var(--line);
+  flex: none;
+}
+.mt-sheet-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mt-sheet-title h3 {
+  margin: 0;
+  font-size: calc(var(--fs-lead) + 1px);
+  font-weight: var(--fw-strong);
+  letter-spacing: var(--ls-title);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mt-sheet-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.mt-sheet-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 18px;
+  border-bottom: var(--bw) solid var(--line);
+  background: var(--bg-2);
+  flex: none;
+}
+.mt-sheet-body { padding: 0; }
+.mt-sheet-config {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.mt-sheet-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 18px;
+  border-top: var(--bw) solid var(--line);
+  background: var(--bg);
+  flex: none;
+}
+.mt-sheet-foot-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mt-dirty-note {
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+}
+
+/* In-sheet feedback: native modal dialogs paint in the top layer above the
+   global toasts, so validation/API/save feedback must live inside the sheet. */
+.mt-sheet-notice {
+  margin: 0 18px 4px;
+  padding: 8px 12px;
+  border-radius: calc(8px * var(--round));
+  border: var(--bw) solid color-mix(in srgb, var(--attn) 35%, transparent);
+  background: var(--attn-soft);
+  color: var(--attn);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  flex: none;
+}
+.mt-sheet-notice.ok {
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  background: color-mix(in srgb, var(--ok) 8%, var(--bg));
+  color: var(--ok);
+}
+
+/* Section blocks separated by subtle hairlines (no decorative pseudo-numbers). */
 .mt-step {
   display: flex;
   flex-direction: column;
@@ -264,7 +448,7 @@
 }
 .mt-inline-row > input { flex: 1; min-width: 0; }
 
-/* Multi-select /v1/models dropdown (inherits .pick / --input-h desktop sizing) */
+/* Multi-select /v1/models dropdown (inherits .pick / --input-h desktop sizing). */
 .mt-msel {
   position: relative;
   flex: 1;

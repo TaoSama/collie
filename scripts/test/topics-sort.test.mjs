@@ -99,6 +99,26 @@ test("topic colors honor backend persisted color and fall back deterministically
   assert.equal(fallback.get("越界色号").color, T.colorOf("越界色号"));
 });
 
+test("empty topic bar emits no container, controls, or expanded panel markup", () => {
+  assert.equal(T.barHTML(new Map(), { open: true, washes: true }, esc), "");
+});
+
+test("done-only topic bar shows every completed topic with the dashed style hook", () => {
+  const topics = T.buildTopics([
+    { name: "旧话题甲", state: "done", count: 1, last_chat_at: "2026-12-08T08:00:00Z" },
+    { name: "旧话题乙", state: "done", count: 2, last_chat_at: "2026-12-08T09:00:00Z" },
+  ], []);
+  const html = T.barHTML(topics, { filter: "旧话题乙", open: true, shown: 2 }, esc);
+  const chips = html.match(/<div class="ptx-chips">([\s\S]*?)<\/div>/)?.[1] || "";
+  const names = [...chips.matchAll(/data-ptx-filter="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(names, ["旧话题乙", "旧话题甲"]);
+  assert.equal((chips.match(/class="ptx-chip is-done/g) || []).length, 2);
+  assert.match(chips, /class="ptx-chip is-done on" data-ptx-filter="旧话题乙"/);
+  assert.match(html, /class="ptx-bar-row done-only has-filter"/);
+  assert.match(html, /class="ptx-bar-panel"/);
+  assert.doesNotMatch(html, /class="ptx-bar-sh"><span>进行中/);
+});
+
 test("selected filter topic stays in bottom chips when its worker finishes, without moving into doing in the panel", () => {
   const topics = T.buildTopics([
     { name: "待拍板话题", state: "pending", count: 1, last_chat_at: "2026-12-08T10:00:00Z" },

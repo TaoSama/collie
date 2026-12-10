@@ -2,8 +2,10 @@ import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { mainChatScrollStub } from "./main-chat-stubs.mjs";
 
 const app = readAppSource();
+const historyScrollStub = () => mainChatScrollStub({ scrollHeight: 200, clientHeight: 600, scrollTop: 0 });
 const start = app.indexOf("  let older = ");
 const end = app.indexOf("  // Where scroller", start);
 const normStart = app.indexOf("  function normSup(");
@@ -24,6 +26,7 @@ test("main conversation can retry the same history page after an error", async (
       initial, pendingSays: [], $: () => ({ parentElement: scroller }),
       view: "pane", scrollByRoute: new Map(), pinnedLocal: new Map(),
       renderSuper() {}, captureCollieAnchor() {}, toast() {},
+      mainChatScroll: historyScrollStub(),
       api(path) {
         requests.push(path);
         if (requests.length === 1) throw new Error("503 Service Unavailable");
@@ -58,6 +61,7 @@ test("approaching older history reuses one request when the reader reaches the t
     setTimeout(fn) { return timer = fn; },
     clearTimeout(id) { if (id === timer) timer = null; },
     $: () => ({ parentElement: scroller }), renderSuper() {}, captureCollieAnchor() {}, console,
+    mainChatScroll: historyScrollStub(),
     api(path) { requests.push(path); return response; },
   });
   run.prefetchOlder();
@@ -188,6 +192,9 @@ test("a short history window exposes both page controls and can retry a failed f
     pendingSays: [], collieChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
     $: () => ({ parentElement: { scrollHeight: 200, clientHeight: 600, scrollTop: 0 } }),
     renderSuper: (options) => renders.push(options), captureCollieAnchor: () => ({ anchorId: "e20" }), markProgrammaticScroll() {},
+    mainChatScroll: Object.assign(historyScrollStub(), {
+      captureSnapshot: () => ({ atBottom: false, anchorId: "e20", anchorOffset: 16 }),
+    }),
     api(path) {
       calls.push(path);
       if (path.includes("around=")) return { entries: [{ id: "e20" }], before: "e10", after: "e30", more: true, newer: true };

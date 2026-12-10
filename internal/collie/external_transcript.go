@@ -99,8 +99,8 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 			if reg.SessionID != "" || e.reg != nil {
 				e.Session = id
 			}
-			if files, err := filepath.Glob(filepath.Join(root, "projects", "*", id+".jsonl")); err == nil && len(files) == 1 && isFile(files[0]) {
-				e.Session, e.path, e.format = id, files[0], "claude"
+			if path := claudeSessionLog(root, id); path != "" {
+				e.Session, e.path, e.format = id, path, "claude"
 			}
 		}
 	case "codex":
@@ -126,10 +126,9 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 			return
 		}
 		if id != "" {
-			files, err := filepath.Glob(filepath.Join(sessions, "*", "*", "*", "rollout-*-"+id+".jsonl"))
-			if err == nil && len(files) == 1 {
-				if fileID, _ := codexLogIdentity(files[0]); fileID == id {
-					e.Session, e.path, e.format = id, files[0], "codex"
+			if path := codexSessionLog(root, id); path != "" {
+				if fileID, _ := codexLogIdentity(path); fileID == id {
+					e.Session, e.path, e.format = id, path, "codex"
 				}
 			}
 		}
@@ -300,7 +299,7 @@ func lsofWritableSessionFiles(pid int) []string {
 		case l == "aw" || l == "au":
 			writable = true
 		case writable && strings.HasPrefix(l, "n") && isSessionFile(l[1:]):
-			files = append(files, l[1:])
+			files = append(files, decodeLsofPath(l[1:]))
 		}
 	}
 	return files

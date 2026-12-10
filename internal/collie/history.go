@@ -33,6 +33,12 @@ type Ended struct {
 	StopReason  string    `json:"stop_reason,omitempty"`
 
 	WorkerCreatedAt time.Time `json:"worker_created_at,omitzero"`
+
+	// Terminal tail metadata. The tail text itself is fetched on demand from
+	// /api/history/{id}/tail; old records without a tail leave these zero.
+	TailCapturedAt time.Time `json:"tail_captured_at,omitzero"`
+	TailReason     string    `json:"tail_reason,omitempty"`
+	TailLines      int       `json:"tail_lines,omitempty"`
 }
 
 const maxEnded = 40
@@ -92,6 +98,7 @@ func (s *Server) remember(e *Ended) {
 		history.list = history.list[:maxEnded]
 	}
 	s.saveHistory()
+	s.pruneTerminalTails(history.list)
 }
 
 func (e *Ended) isRouter() bool {
@@ -152,6 +159,9 @@ func (s *Server) forgetSession(kind, machine, session string) {
 	if len(kept) != len(history.list) {
 		history.list = kept
 		s.saveHistory()
+		if key, ok := terminalTailKey(machine, kind, session); ok {
+			s.deleteTerminalTail(key)
+		}
 	}
 }
 
@@ -251,6 +261,15 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 	history.Unlock()
 	list = s.withoutArchived(list)
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Ended.After(list[j].Ended) })
+	keys := make([]string, 0, len(list))
+	seen := map[string]bool{}
+	for _, e := range list {
+		if k, ok := terminalTailKey(e.Machine, e.Kind, e.Session); ok && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	tails := s.terminalTailMetas(keys)
 	pins := map[string]map[string]bool{}
 	scheds := map[string]map[string]bool{}
 	localClaude := map[string]map[string]bool{}
@@ -290,6 +309,13 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if k, ok := terminalTailKey(cp.Machine, cp.Kind, cp.Session); ok {
+			if meta, ok := tails[k]; ok {
+				cp.TailCapturedAt = meta.CapturedAt
+				cp.TailReason = meta.Reason
+				cp.TailLines = meta.Lines
+			}
+		}
 		out[i] = &cp
 	}
 	writeJSON(w, 200, map[string]any{"sessions": out})
@@ -300,14 +326,22 @@ func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
 	history.Lock()
 	s.loadHistory()
 	kept := history.list[:0]
+	var removed *Ended
 	for _, x := range history.list {
 		if x.ID != id {
 			kept = append(kept, x)
+		} else {
+			removed = x
 		}
 	}
 	history.list = kept
 	s.saveHistory()
 	history.Unlock()
+	if removed != nil {
+		if key, ok := terminalTailKey(removed.Machine, removed.Kind, removed.Session); ok {
+			s.deleteTerminalTail(key)
+		}
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

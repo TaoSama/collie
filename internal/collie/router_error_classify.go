@@ -105,6 +105,7 @@ var (
 		`invalid api key|no api key|missing api key|api key is invalid|credentials or api key are invalid|` +
 		`(?:please\s+)?(?:run|type|use)\s+/login\b|log ?in again\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|` +
 		`not logged in|not signed in|not authenticated|authentication(?:_error| (?:required|failed|timed?\s*out))|` +
+		accountVerificationPat + `|` +
 		`\bunauthori[sz]ed\b|\bunauthenticated\b|\bforbidden\b|\bpermission[_\s]+denied\b|` +
 		`token(?:\s+has)?\s+expired|auth_unavailable|\breauth\b|` +
 		`credit\s+balance|out\s+of\s+credits?|insufficient\s+(?:balance|credits?)|` +
@@ -115,6 +116,7 @@ var (
 		`invalid api key|no api key|missing api key|api key is invalid|credentials or api key are invalid|` +
 		`(?:please\s+)?(?:run|type|use)\s+/login\b|log ?in again\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired|failed|required)\b|` +
 		`not logged in|not signed in|not authenticated|authentication(?:_error| (?:required|failed|timed?\s*out))|` +
+		accountVerificationPat + `|` +
 		`\bunauthori[sz]ed\b|\bunauthenticated\b|\bforbidden\b|\bpermission[_\s]+denied\b|` +
 		`token(?:\s+has)?\s+expired|auth_unavailable|\breauth\b|` +
 		`credit\s+balance|out\s+of\s+credits?|insufficient\s+(?:balance|credits?)|` +

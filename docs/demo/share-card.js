@@ -14,7 +14,11 @@
   const MAX_MULTI_SELECT = 8;
   const MAX_MULTI_CANDIDATES = 12;
   const MAX_CODE_LINES = 44;
+  const MAX_BLOCK_CODE_LINES = 120;
+  const MIN_CARD_WIDTH = 380;
+  const MAX_CARD_WIDTH = 960;
   const MAX_CANVAS_AREA = 16000000;
+  const LEAF_BLOCK_KEYS = ["items", "rows", "lines"];
 
   const $ = (sel, root = document) => (root && typeof root.querySelector === "function" ? root.querySelector(sel) : null);
   const $$ = (sel, root = document) => (root && typeof root.querySelectorAll === "function" ? Array.from(root.querySelectorAll(sel)) : []);
@@ -518,7 +522,8 @@
     return /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{2,}:?\s*\|\s*$/.test(line);
   }
 
-  function parseMessageBlocks(entry, msgPrefix) {
+  function parseMessageBlocks(entry, msgPrefix, opts = {}) {
+    const maxCodeLines = opts.maxCodeLines || MAX_CODE_LINES;
     const role = entry?.role === "user" ? "user" : "collie";
     const fileList = Array.isArray(entry?.files) ? entry.files : [];
 
@@ -616,7 +621,7 @@
           });
           continue;
         }
-        const capped = codeLines.slice(0, MAX_CODE_LINES);
+        const capped = codeLines.slice(0, maxCodeLines);
         blocks.push({
           type: "code",
           rid,
@@ -928,9 +933,82 @@
     };
   }
 
+  function normalizeCardWidth(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return CARD_W;
+    return Math.max(MIN_CARD_WIDTH, Math.min(MAX_CARD_WIDTH, Math.round(n / 20) * 20));
+  }
+
+  function selectBlockFromParsed(blocks, block) {
+    if (!block) return null;
+    const candidates = blocks.filter((blk) => block.kind === "mermaid"
+      ? blk.type === "media" && blk.mediaKind === "mermaid"
+      : blk.type === block.kind);
+    return candidates[Number(block.index) || 0] || null;
+  }
+
+  function findSingleBlock(bundle, block) {
+    if (!bundle?.target || !block) return null;
+    return selectBlockFromParsed(parseMessageBlocks(bundle.target, bundle.targetId, { maxCodeLines: MAX_BLOCK_CODE_LINES }), block);
+  }
+
+  function defaultBlockWidth(blk, block) {
+    if (!blk) return CARD_W;
+    if (blk.type === "table") {
+      if (blk.headers.length >= 6) return 920;
+      if (blk.headers.length >= 4) return 760;
+      return CARD_W;
+    }
+    if (blk.type === "code") {
+      return blk.lines.some((line) => Array.from(line.text).length > 62) ? 760 : CARD_W;
+    }
+    if (blk.type === "media" && blk.mediaKind === "mermaid") {
+      const w = Number(block?.width) || 0, h = Number(block?.height) || 0;
+      return w > 560 || (w > 0 && h > 0 && w / h >= 1.35) ? 760 : CARD_W;
+    }
+    return CARD_W;
+  }
+
+  function filterDeletedBlocks(blocks, deletedIds) {
+    const out = [];
+    for (const blk of blocks) {
+      if (blk.rid && deletedIds.has(blk.rid)) continue;
+      let next = blk;
+      let empty = false;
+      for (const key of LEAF_BLOCK_KEYS) {
+        if (!Array.isArray(next[key])) continue;
+        const filtered = next[key].filter((item) => !item.rid || !deletedIds.has(item.rid));
+        if (next[key].length > 0 && filtered.length === 0) { empty = true; break; }
+        if (filtered.length !== next[key].length) next = { ...next, [key]: filtered };
+      }
+      if (!empty) out.push(next);
+    }
+    return out;
+  }
+
+  function editableLeafRids(model) {
+    const ids = [];
+    for (const msg of model?.messages || []) {
+      for (const blk of msg.blocks) {
+        const key = LEAF_BLOCK_KEYS.find((name) => Array.isArray(blk[name]));
+        if (key) {
+          for (const item of blk[key]) if (item.rid) ids.push(item.rid);
+        } else if (blk.rid) ids.push(blk.rid);
+      }
+    }
+    return ids;
+  }
+
+  function visibleContentCount(bundle, opts) {
+    const full = buildRenderModel(bundle, { ...opts, includeDeleted: true });
+    const deleted = opts.deletedIds || new Set();
+    return editableLeafRids(full).filter((rid) => !deleted.has(rid)).length;
+  }
+
   function buildRenderModel(bundle, opts) {
     if (!bundle) return null;
-    const mode = opts.contextMode || "with-q";
+    const scopeMode = opts.scopeMode === "block" && opts.block ? "block" : "reply";
+    const mode = scopeMode === "block" ? "reply-only" : (opts.contextMode || "with-q");
     let ids;
     if (mode === "reply-only") {
       ids = bundle.replyOnlyIds;
@@ -943,11 +1021,24 @@
       ids = bundle.withQIds;
     }
 
+    const deletedIds = opts.deletedIds && typeof opts.deletedIds.has === "function" ? opts.deletedIds : new Set();
     const messages = [];
+    let selectedBlock = null;
     for (let idx = 0; idx < ids.length; idx++) {
       const e = bundle.byId.get(ids[idx]);
       if (!e) continue;
       const role = e.role === "user" ? "user" : "collie";
+      const parsed = parseMessageBlocks(e, entryIdOf(e) || `m${idx}`, {
+        maxCodeLines: scopeMode === "block" ? MAX_BLOCK_CODE_LINES : MAX_CODE_LINES,
+      });
+      let blocks = parsed;
+      if (scopeMode === "block") {
+        selectedBlock = selectBlockFromParsed(parsed, opts.block);
+        blocks = selectedBlock ? [selectedBlock] : [];
+      }
+      if (!opts.includeDeleted) blocks = filterDeletedBlocks(blocks, deletedIds);
+      const hadContent = parsed.some((blk) => blk.type !== "hr");
+      if (!opts.includeDeleted && hadContent && !blocks.some((blk) => blk.type !== "hr")) continue;
       messages.push({
         id: entryIdOf(e),
         role,
@@ -955,21 +1046,23 @@
           ? (opts.hideUser ? tx("shareCard.anonUser", "提问者") : bundle.userLabel)
           : bundle.assistantName,
         time: opts.hideUser ? "" : formatTimestamp(e.at),
-        // Block redaction ids must stay bound to the same entry across context
-        // modes: a positional prefix shifts when the message list changes and
-        // silently moves a mask onto another message.
-        blocks: parseMessageBlocks(e, entryIdOf(e) || `m${idx}`),
+        // Stable entry-derived ids keep edits attached across context switches.
+        blocks,
       });
     }
     const latest = bundle.byId.get(ids[ids.length - 1]) || bundle.target;
     return {
       topic: bundle.topic,
       dateText: opts.hideUser ? "" : formatTimestamp(latest?.at),
-      showEyebrow: opts.showEyebrow !== false,
+      showEyebrow: opts.showEyebrow !== false && (opts.includeDeleted || !deletedIds.has("eyebrow")),
       hideUser: !!opts.hideUser,
       sanitize: !!opts.sanitize,
       showStamp: opts.showStamp !== false,
       redactedIds: opts.redactedIds && typeof opts.redactedIds.has === "function" ? opts.redactedIds : new Set(),
+      deletedIds,
+      editMode: opts.editMode || "preview",
+      scopeMode,
+      cardWidth: normalizeCardWidth(opts.cardWidth),
       messages,
     };
   }
@@ -1012,7 +1105,7 @@
       .replace(/'/g, "&apos;");
   }
 
-  function sanitizeSvgMarkup(svgText) {
+  function sanitizeSvgMarkup(svgText, sanitize = true) {
     const raw = String(svgText || "").trim();
     if (!isSafeSvgMarkup(raw)) return "";
     // Embedded raster <image> inside SVG cannot be text-sanitized safely; fall back to clean placeholder
@@ -1031,7 +1124,7 @@
           for (const attr of sanitizeAttrs) {
             if (el.hasAttribute(attr)) {
               const v = el.getAttribute(attr);
-              const next = sanitizePlainText(v, true);
+              const next = sanitizePlainText(v, sanitize);
               if (next !== v) el.setAttribute(attr, next);
             }
           }
@@ -1040,7 +1133,7 @@
         // Sanitize all text-bearing containers; collapse cross-<tspan> split secrets safely
         for (const container of root.querySelectorAll("text, title, desc")) {
           const fullBefore = container.textContent || "";
-          const fullSanitized = sanitizePlainText(fullBefore, true);
+          const fullSanitized = sanitizePlainText(fullBefore, sanitize);
           if (fullSanitized === fullBefore) continue;
 
           // First try per-text-node sanitization to preserve <tspan> styling when intact
@@ -1048,12 +1141,12 @@
           let tn;
           while ((tn = walker.nextNode())) {
             const v = tn.nodeValue || "";
-            const next = sanitizePlainText(v, true);
+            const next = sanitizePlainText(v, sanitize);
             if (next !== v) tn.nodeValue = next;
           }
           // If secret spanned across sibling <tspan> nodes, sanitize combined text directly
           const afterNodes = container.textContent || "";
-          if (afterNodes !== sanitizePlainText(afterNodes, true) || afterNodes === fullBefore) {
+          if (afterNodes !== sanitizePlainText(afterNodes, sanitize) || afterNodes === fullBefore) {
             container.textContent = fullSanitized;
           }
         }
@@ -1070,18 +1163,18 @@
       /\b(aria-label|title|xlink:title|alt|data-label|data-title)\s*=\s*("([^"]*)"|'([^']*)')/gi,
       (_, name, _q, dq, sq) => {
         const val = decodeXmlEntities(dq ?? sq ?? "");
-        return `${name}="${escapeXmlAttr(sanitizePlainText(val, true))}"`;
+        return `${name}="${escapeXmlAttr(sanitizePlainText(val, sanitize))}"`;
       },
     );
     out = out.replace(/(<(?:text|title|desc)\b[^>]*>)([\s\S]*?)(<\/(?:text|title|desc)>)/gi, (_, open, inner, close) => {
       const plain = decodeXmlEntities(inner.replace(/<[^>]+>/g, ""));
-      const sanPlain = sanitizePlainText(plain, true);
+      const sanPlain = sanitizePlainText(plain, sanitize);
       if (sanPlain === plain) return `${open}${inner}${close}`;
       const nodeSan = inner.replace(/(^|>)([^<]+)(?=<|$)/g, (__, lead, chunk) => (
-        `${lead}${escapeXmlAttr(sanitizePlainText(decodeXmlEntities(chunk), true))}`
+        `${lead}${escapeXmlAttr(sanitizePlainText(decodeXmlEntities(chunk), sanitize))}`
       ));
       const afterPlain = decodeXmlEntities(nodeSan.replace(/<[^>]+>/g, ""));
-      if (afterPlain !== sanitizePlainText(afterPlain, true) || afterPlain === plain) {
+      if (afterPlain !== sanitizePlainText(afterPlain, sanitize) || afterPlain === plain) {
         return `${open}${escapeXmlAttr(sanPlain)}${close}`;
       }
       return `${open}${nodeSan}${close}`;
@@ -1210,12 +1303,36 @@
     return tx("shareCard.mediaFallbackHtml", "交互 HTML 卡片（静态分享图以摘要占位）");
   }
 
+  function blockSummary(blk) {
+    if (blk.text) return blk.text;
+    if (blk.title) return blk.title;
+    if (blk.lang) return blk.lang;
+    if (blk.cells) return blk.cells.join(" · ");
+    if (blk.label) return blk.label;
+    if (blk.value) return blk.value;
+    if (blk.names) return blk.names.join(" · ");
+    return mediaTypeTitle(blk.mediaKind || blk.type, "");
+  }
+
+  function removedStubHtml(rid, summary, san) {
+    const plain = sanitizePlainText(String(summary || ""), san).replace(/\s+/g, " ").trim();
+    const chars = Array.from(plain);
+    const short = chars.length > 18 ? chars.slice(0, 18).join("") + "…" : plain;
+    return `<div class="sc-removed-stub" data-restore-id="${esc(rid)}" tabindex="0" role="button">
+      <span class="sc-removed-stub-txt">${esc(tx("shareCard.removedPrefix", "已移除："))}${esc(short)}</span>
+      <span class="sc-removed-stub-act">${esc(tx("shareCard.restoreOne", "恢复"))}</span>
+    </div>`;
+  }
+
   function buildDomBlockHtml(blk, model, mediaMap) {
     const san = model.sanitize;
     const red = model.redactedIds;
+    const del = model.deletedIds || new Set();
+    const trim = model.editMode === "trim";
+    if (blk.rid && del.has(blk.rid)) return trim ? removedStubHtml(blk.rid, blockSummary(blk), san) : "";
     const rAttr = (rid) => {
       const isR = red.has(rid);
-      return `data-rid="${esc(rid)}" tabindex="0" role="button" aria-pressed="${isR}"${isR ? ` data-redact-label="${esc(redactLabel())}"` : ""}`;
+      return `data-rid="${esc(rid)}" tabindex="0" role="button" aria-pressed="${isR}" data-trim-tip="${esc(tx("shareCard.trimHoverTip", "点击移除"))}"${isR ? ` data-redact-label="${esc(redactLabel())}"` : ""}`;
     };
     const rCls = (rid, extra = "") => `sc-blk${extra ? " " + extra : ""}${red.has(rid) ? " is-redacted" : ""}`;
 
@@ -1229,6 +1346,7 @@
     }
     if (blk.type === "kpi") {
       return `<div class="sc-kpi-grid">${blk.items.map((it) => {
+        if (del.has(it.rid)) return trim ? `<div class="sc-removed-cell">${removedStubHtml(it.rid, blockSummary(it), san)}</div>` : "";
         const maskVal = san && isSensitiveKeyLabel(it.label);
         return `
         <div class="${rCls(it.rid, "sc-kpi-card")}" ${rAttr(it.rid)}>
@@ -1240,6 +1358,7 @@
     }
     if (blk.type === "timeline") {
       return `<ol class="sc-timeline">${blk.items.map((st) => {
+        if (del.has(st.rid)) return trim ? `<li class="sc-removed-cell">${removedStubHtml(st.rid, blockSummary(st), san)}</li>` : "";
         const [k, zh] = TIMELINE_STATES[st.state] || TIMELINE_STATES.pending;
         const glyph = st.state === "done" ? "✓" : st.state === "failed" ? "!" : st.state === "running" ? "●" : "○";
         return `<li class="${rCls(st.rid, "sc-step-row")}" data-step="${esc(st.state)}" ${rAttr(st.rid)}>
@@ -1263,17 +1382,20 @@
     if (blk.type === "list") {
       const hasTask = blk.items.some((it) => it.task);
       const tag = blk.ordered ? "ol" : "ul";
-      return `<${tag} class="sc-list${hasTask ? " is-task" : ""}">${blk.items.map((it) => (
-        it.task
+      return `<${tag} class="sc-list${hasTask ? " is-task" : ""}">${blk.items.map((it) => {
+        if (del.has(it.rid)) return trim ? `<li class="sc-removed-cell">${removedStubHtml(it.rid, blockSummary(it), san)}</li>` : "";
+        return it.task
           ? `<li class="${rCls(it.rid, "sc-task-row")}" ${rAttr(it.rid)}><span class="sc-task-box${it.task === "done" ? " is-done" : ""}" aria-hidden="true">${it.task === "done" ? "✓" : ""}</span><span>${renderInlineHtml(it.text, san)}</span></li>`
-          : `<li class="${rCls(it.rid)}" ${rAttr(it.rid)}>${renderInlineHtml(it.text, san)}</li>`
-      )).join("")}</${tag}>`;
+          : `<li class="${rCls(it.rid)}" ${rAttr(it.rid)}>${renderInlineHtml(it.text, san)}</li>`;
+      }).join("")}</${tag}>`;
     }
     if (blk.type === "table") {
       return `<div class="sc-table-wrap"><table class="sc-table">
         <thead><tr>${blk.headers.map((h) => `<th>${renderInlineHtml(h, san)}</th>`).join("")}</tr></thead>
-        <tbody>${blk.rows.map((r) => `
-          <tr class="${rCls(r.rid)}" ${rAttr(r.rid)}>${r.cells.map((c, ci) => `<td>${shouldMaskTableCell(blk, r, ci, san) ? `<span class="sc-sens-mask" aria-label="masked">•••</span>` : renderInlineHtml(c, san)}</td>`).join("")}</tr>`).join("")}
+        <tbody>${blk.rows.map((r) => {
+          if (del.has(r.rid)) return trim ? `<tr class="sc-removed-cell"><td colspan="${Math.max(1, blk.headers.length)}">${removedStubHtml(r.rid, blockSummary(r), san)}</td></tr>` : "";
+          return `<tr class="${rCls(r.rid)}" ${rAttr(r.rid)}>${r.cells.map((c, ci) => `<td>${shouldMaskTableCell(blk, r, ci, san) ? `<span class="sc-sens-mask" aria-label="masked">•••</span>` : renderInlineHtml(c, san)}</td>`).join("")}</tr>`;
+        }).join("")}
         </tbody>
       </table></div>`;
     }
@@ -1283,11 +1405,13 @@
         : "";
       return `<div class="sc-code">
         <div class="sc-code-head"><span>${esc(sanitizePlainText(blk.lang, san))}</span>${diffHtml}</div>
-        <div class="sc-code-body">${blk.lines.map((ln, idx) => `
-          <div class="${rCls(ln.rid, "sc-code-line")}" ${rAttr(ln.rid)}>
+        <div class="sc-code-body">${blk.lines.map((ln, idx) => {
+          if (del.has(ln.rid)) return trim ? `<div class="sc-code-removed">${removedStubHtml(ln.rid, `L${idx + 1}: ${blockSummary(ln)}`, san)}</div>` : "";
+          return `<div class="${rCls(ln.rid, "sc-code-line")}" ${rAttr(ln.rid)}>
             <span class="sc-code-ln">${idx + 1}</span>
             <span>${renderCodeLineHtml(ln.text, san) || " "}</span>
-          </div>`).join("")}</div>
+          </div>`;
+        }).join("")}</div>
         ${blk.omittedLines > 0 ? `<div class="sc-code-more">${esc(tx("shareCard.codeOmitted", "其余 {n} 行已省略", { n: blk.omittedLines }))}</div>` : ""}
       </div>`;
     }
@@ -1332,24 +1456,29 @@
   function buildDomCardHtml(model, pal, mediaMap = null) {
     if (!model) return "";
     const red = model.redactedIds;
+    const del = model.deletedIds || new Set();
+    const trim = model.editMode === "trim";
     const headHtml = (model.showEyebrow || model.dateText) ? `<header class="sc-card-head">
       ${model.showEyebrow
-        ? `<div class="sc-blk sc-eyebrow${red.has("eyebrow") ? " is-redacted" : ""}" data-rid="eyebrow" tabindex="0" role="button" aria-pressed="${red.has("eyebrow")}"${red.has("eyebrow") ? ` data-redact-label="${esc(redactLabel())}"` : ""}><span class="sc-eyebrow-dot" aria-hidden="true"></span><span>${renderInlineHtml(model.topic, model.sanitize)}</span></div>`
+        ? (del.has("eyebrow") && trim
+          ? removedStubHtml("eyebrow", model.topic, model.sanitize)
+          : `<div class="sc-blk sc-eyebrow${red.has("eyebrow") ? " is-redacted" : ""}" data-rid="eyebrow" tabindex="0" role="button" aria-pressed="${red.has("eyebrow")}" data-trim-tip="${esc(tx("shareCard.trimHoverTip", "点击移除"))}"${red.has("eyebrow") ? ` data-redact-label="${esc(redactLabel())}"` : ""}><span class="sc-eyebrow-dot" aria-hidden="true"></span><span>${renderInlineHtml(model.topic, model.sanitize)}</span></div>`)
         : "<span></span>"}
       ${model.dateText ? `<span class="sc-card-date">${esc(model.dateText)}</span>` : ""}
     </header>` : "";
 
     const bodyHtml = model.messages.map((msg) => {
+      if (!msg.blocks.length && !trim) return "";
       if (msg.role === "user") {
         const meta = !model.hideUser ? `<div class="sc-msg-meta"><span class="sc-msg-meta-who">${esc(msg.author)}</span>${msg.time ? `<span>${esc(msg.time)}</span>` : ""}</div>` : "";
         return `<section class="sc-msg-user">${meta}<div class="sc-user-bubble">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div></section>`;
       }
       return `<section class="sc-msg-collie">
-        <div class="sc-collie-head">
+        ${model.scopeMode === "block" ? "" : `<div class="sc-collie-head">
           <span class="sc-avatar">${duomuMarkSvg(pal.fg)}</span>
           <span class="sc-msg-meta-who">${esc(msg.author)}</span>
           ${msg.time ? `<span class="sc-card-date">${esc(msg.time)}</span>` : ""}
-        </div>
+        </div>`}
         <div class="sc-blocks">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div>
       </section>`;
     }).join("");
@@ -1606,7 +1735,8 @@
   }
 
   function layoutCardCanvas(ctx, model, pal, mediaMap = null) {
-    const innerW = CARD_W - CARD_PAD_X * 2;
+    const cardW = normalizeCardWidth(model.cardWidth);
+    const innerW = cardW - CARD_PAD_X * 2;
     const ops = [];
     let y = CARD_PAD_TOP;
     const san = model.sanitize;
@@ -1684,9 +1814,11 @@
         continue;
       }
 
-      // Collie reply header
-      ops.push({ kind: "collie-head", y, author: msg.author, time: msg.time });
-      y += 32;
+      // Single-block exports keep the content and topic, but omit the reply author row.
+      if (model.scopeMode !== "block") {
+        ops.push({ kind: "collie-head", y, author: msg.author, time: msg.time });
+        y += 32;
+      }
 
       for (let bi = 0; bi < msg.blocks.length; bi++) {
         const blk = msg.blocks[bi];
@@ -1882,7 +2014,7 @@
           let drawW = 0, drawH = 0;
           if (captured?.img && captured.width > 0 && captured.height > 0) {
             const maxImgW = innerW - 24;
-            const maxImgH = 260;
+            const maxImgH = model.scopeMode === "block" && blk.mediaKind === "mermaid" ? 720 : 260;
             const ratio = Math.min(maxImgW / captured.width, maxImgH / captured.height, 1);
             drawW = Math.max(40, Math.round(captured.width * ratio));
             drawH = Math.max(32, Math.round(captured.height * ratio));
@@ -1921,9 +2053,9 @@
     }
 
     const cardH = Math.ceil(y + CARD_PAD_BOT);
-    const totalW = CARD_W + STAGE_PAD * 2;
+    const totalW = cardW + STAGE_PAD * 2;
     const totalH = cardH + STAGE_PAD * 2;
-    return { ops, cardH, totalW, totalH };
+    return { ops, cardW, cardH, totalW, totalH };
   }
 
   function pickSafeScale(totalW, totalH, desired = 2) {
@@ -1934,13 +2066,17 @@
     return scale;
   }
 
+  function measureShareCanvas(model, pal, opts = {}) {
+    const createCanvas = opts.createCanvas || (() => document.createElement("canvas"));
+    const measureCanvas = createCanvas();
+    const layout = layoutCardCanvas(measureCanvas.getContext("2d"), model, pal, opts.mediaMap || null);
+    const scale = pickSafeScale(layout.totalW, layout.totalH, opts.scale || 2);
+    return { layout, scale };
+  }
+
   function renderShareCanvas(model, pal, opts = {}) {
     const createCanvas = opts.createCanvas || (() => document.createElement("canvas"));
-    const mediaMap = opts.mediaMap || null;
-    const measureCanvas = createCanvas();
-    const mctx = measureCanvas.getContext("2d");
-    const layout = layoutCardCanvas(mctx, model, pal, mediaMap);
-    const scale = pickSafeScale(layout.totalW, layout.totalH, opts.scale || 2);
+    const { layout, scale } = measureShareCanvas(model, pal, opts);
 
     const canvas = createCanvas();
     canvas.width = Math.round(layout.totalW * scale);
@@ -1956,14 +2092,14 @@
     ctx.save();
     ctx.translate(STAGE_PAD, STAGE_PAD);
     const cardRadius = Math.round(16 * pal.round);
-    roundRectPath(ctx, 0, 0, CARD_W, layout.cardH, cardRadius);
+    roundRectPath(ctx, 0, 0, layout.cardW, layout.cardH, cardRadius);
     ctx.fillStyle = pal.cardBg;
     ctx.fill();
     ctx.strokeStyle = pal.line;
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    const innerW = CARD_W - CARD_PAD_X * 2;
+    const innerW = layout.cardW - CARD_PAD_X * 2;
 
     for (const op of layout.ops) {
       if (op.kind === "divider") {
@@ -2424,7 +2560,12 @@
     sanitize: true,
     showStamp: true,
     redactedIds: new Set(),
-    pngMode: true,
+    deletedIds: new Set(),
+    scopeMode: "reply",
+    block: null,
+    cardWidth: CARD_W,
+    editMode: "preview",
+    widthFrame: 0,
     pngNotice: "",
     pngNoticeKind: "",
     pngRenderSeq: 0,
@@ -2433,6 +2574,7 @@
     lastUrl: "",
     lastCanvasMeta: null,
     copyTimer: 0,
+    liveCardObserver: null,
     wired: false,
   };
 
@@ -2442,6 +2584,26 @@
 
   function getModal() {
     return $("#share-card-modal");
+  }
+
+  const raf = (fn) => typeof requestAnimationFrame === "function" ? requestAnimationFrame(fn) : setTimeout(fn, 0);
+  const caf = (id) => {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    else clearTimeout(id);
+  };
+
+  function setEditMode(mode) {
+    state.editMode = ["preview", "trim", "redact"].includes(mode) ? mode : "preview";
+    if (state.editMode !== "preview") {
+      state.pngNotice = "";
+      state.pngNoticeKind = "";
+    }
+  }
+
+  function blockKindLabel(kind) {
+    if (kind === "mermaid") return tx("shareCard.singleMermaid", "单块直出 · Mermaid 图表");
+    if (kind === "table") return tx("shareCard.singleTable", "单块直出 · Markdown 表格");
+    return tx("shareCard.singleCode", "单块直出 · 代码块");
   }
 
   function buildFilename(appOpt = null) {
@@ -2496,8 +2658,9 @@
     for (const msg of model.messages) {
       const msgEl = (state.bundle?.msgEl?.dataset?.id === msg.id ? state.bundle.msgEl : null)
         || (typeof document !== "undefined" ? document.querySelector(`.msg[data-id="${CSS.escape ? CSS.escape(msg.id) : msg.id}"]`) : null);
-      const mermaidSvgs = msgEl ? $$('figure.rich-card[data-rich-card="mermaid"] .rich-canvas > svg', msgEl) : [];
-      const inlineSvgs = msgEl ? $$('figure.rich-card[data-rich-card="svg"] .rich-canvas > svg', msgEl) : [];
+      const topLevelOnly = (el) => !el.closest(".rich-details, .rich-callout");
+      const mermaidFrames = msgEl ? $$('figure.rich-card[data-rich-card="mermaid"] .rich-canvas > iframe.rich-diagram', msgEl).filter(topLevelOnly) : [];
+      const inlineSvgs = msgEl ? $$('figure.rich-card[data-rich-card="svg"] .rich-canvas > svg', msgEl).filter(topLevelOnly) : [];
 
       for (const blk of msg.blocks) {
         if (blk.type === "media") {
@@ -2505,15 +2668,31 @@
           if (seen.has(cacheKey)) continue;
           seen.add(cacheKey);
           if (state.mediaCache.has(cacheKey)) continue;
-          let src = "";
           if (blk.mediaKind === "mermaid") {
-            src = svgElementToDataUrl(mermaidSvgs[blk.mediaIndex], san);
-          } else if (blk.mediaKind === "svg") {
+            const frame = mermaidFrames[blk.mediaIndex];
+            const exporter = globalThis.collieRichViewer?.frameSVG;
+            if (frame && typeof exporter === "function") {
+              tasks.push((async () => {
+                try {
+                  const markup = await exporter(frame, AbortSignal.timeout(5000));
+                  const clean = sanitizeSvgMarkup(markup, san);
+                  const src = clean ? svgSourceToDataUrl(clean, false) : "";
+                  const cap = await loadSafeImage(src);
+                  if (cap && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
+                } catch (error) {
+                  console.warn("share-card Mermaid capture:", error);
+                }
+              })());
+            }
+            continue;
+          }
+          let src = "";
+          if (blk.mediaKind === "svg") {
             src = svgElementToDataUrl(inlineSvgs[blk.mediaIndex], san) || svgSourceToDataUrl(blk.source, san);
           }
           if (src) {
             tasks.push(loadSafeImage(src).then((cap) => {
-              if (cap) state.mediaCache.set(cacheKey, cap);
+              if (cap && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
             }));
           }
         } else if (!san && blk.type === "image" && blk.paths?.[0]) {
@@ -2524,7 +2703,7 @@
           const url = typeof bridge.getThumbUrl === "function" ? bridge.getThumbUrl(p) : "";
           if (url) {
             tasks.push(loadSafeImage(url).then((cap) => {
-              if (cap) state.mediaCache.set(cacheKey, cap);
+              if (cap && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
             }));
           }
         }
@@ -2575,6 +2754,25 @@
     const themePill = $("#sc-theme-pill", modal);
     if (themePill) themePill.textContent = formatAppearanceBadge(app);
 
+    const isBlock = state.scopeMode === "block" && state.block;
+    const titleKey = !isBlock ? "shareCard.modalTitle"
+      : state.block.kind === "mermaid" ? "shareCard.diagramModalTitle"
+      : state.block.kind === "table" ? "shareCard.tableModalTitle" : "shareCard.codeModalTitle";
+    const title = $("#sc-modal-title", modal);
+    if (title) title.textContent = tx(titleKey, "生成回复分享图");
+    const contextSeg = $("#sc-context-seg", modal);
+    if (contextSeg) contextSeg.hidden = !!isBlock;
+    const blockScope = $("#sc-block-scope", modal);
+    if (blockScope) blockScope.hidden = !isBlock;
+    const hideUserRow = $("#sc-hide-user-row", modal);
+    if (hideUserRow) hideUserRow.hidden = !!isBlock;
+    if (isBlock) {
+      const kind = $("#sc-block-kind", modal);
+      const blockTitle = $("#sc-block-title", modal);
+      if (kind) kind.textContent = blockKindLabel(state.block.kind);
+      if (blockTitle) blockTitle.textContent = state.block.title || state.bundle?.topic || "";
+    }
+
     for (const btn of $$("[data-sc-ctx]", modal)) {
       const active = btn.dataset.scCtx === state.contextMode;
       btn.classList.toggle("is-active", active);
@@ -2586,24 +2784,41 @@
       }
     }
 
-    const previewToggle = $("#sc-preview-toggle", modal);
-    if (previewToggle) {
-      previewToggle.textContent = state.pngMode
-        ? tx("shareCard.redactModeBtn", "局部打码")
-        : tx("shareCard.previewPng", "返回成图");
+    const widthVal = $("#sc-width-val", modal);
+    if (widthVal) widthVal.textContent = `${state.cardWidth} px`;
+    const widthSlider = $("#sc-width-slider", modal);
+    if (widthSlider) widthSlider.value = String(state.cardWidth);
+    for (const btn of $$("[data-card-width]", modal)) {
+      const active = Number(btn.dataset.cardWidth) === state.cardWidth;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
     }
-    const barRedactBtn = $("#sc-redact-enter", modal);
-    if (barRedactBtn) {
-      barRedactBtn.textContent = state.pngMode
-        ? tx("shareCard.redactEnterBtn", "点击涂遮")
-        : tx("shareCard.redactDoneBtn", "完成");
-    }
+    const pngView = $("#sc-png-view", modal);
+    if (pngView) pngView.style.maxWidth = `${state.cardWidth + STAGE_PAD * 2}px`;
 
+    for (const btn of $$("[data-sc-mode]", modal)) {
+      const active = btn.dataset.scMode === state.editMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
     const stageTip = $("#sc-stage-tip-text", modal);
     if (stageTip) {
-      stageTip.textContent = state.pngMode
-        ? tx("shareCard.pngPreviewHint", "右键可拷贝、长按可保存 · 纯前端本地绘制 2× PNG")
-        : tx("shareCard.redactStageHint", "点击下方任意区块即可局部涂遮或恢复，导出时真实像素覆盖");
+      const key = state.editMode === "trim" ? "shareCard.trimStageHint"
+        : state.editMode === "redact" ? "shareCard.redactStageHint" : "shareCard.previewStageHint";
+      stageTip.textContent = tx(key, "纯本地绘制 2× 高清 PNG，已删减内容已紧致重排");
+    }
+
+    const trimN = state.deletedIds.size;
+    const trimCounter = $("#sc-trim-counter", modal);
+    if (trimCounter) trimCounter.textContent = trimN
+      ? tx("shareCard.trimCount", "已移除 {n} 处段落/区块", { n: trimN })
+      : tx("shareCard.trimIdle", "未删减段落，点「删减段落」可移除多余内容");
+    const trimReset = $("#sc-trim-reset", modal);
+    if (trimReset) trimReset.disabled = trimN === 0;
+    const stageTrimReset = $("#sc-stage-trim-reset", modal);
+    if (stageTrimReset) {
+      stageTrimReset.hidden = trimN === 0 || state.editMode !== "trim";
+      stageTrimReset.textContent = `${tx("shareCard.trimReset", "还原全部")} (${trimN})`;
     }
 
     const n = state.redactedIds.size;
@@ -2611,12 +2826,15 @@
     if (counter) {
       counter.textContent = n > 0
         ? tx("shareCard.redactCount", "已局部打码 {n} 处", { n })
-        : (state.pngMode
-          ? tx("shareCard.redactIdlePng", "切换局部打码可点击涂遮任意区块")
-          : tx("shareCard.redactIdle", "点击预览卡片任意区块可切换打码"));
+        : tx("shareCard.redactIdle", "未局部打码，点「局部打码」可涂遮区块");
     }
     const resetBtn = $("#sc-redact-reset", modal);
     if (resetBtn) resetBtn.disabled = n === 0;
+    const stageRedactReset = $("#sc-stage-redact-reset", modal);
+    if (stageRedactReset) {
+      stageRedactReset.hidden = n === 0 || state.editMode !== "redact";
+      stageRedactReset.textContent = `${tx("shareCard.redactReset", "重置")} (${n})`;
+    }
 
     const notice = $("#sc-png-notice", modal);
     if (notice) {
@@ -2633,18 +2851,9 @@
     }
   }
 
-  function refreshPngPreview(outOpt = null) {
-    const modal = getModal();
-    if (!modal || !state.bundle) return null;
-    const out = outOpt || renderCurrentPng();
-    if (!out) return null;
-    const { rendered, blobPromise } = out;
-    const seq = ++state.pngRenderSeq;
+  function updateExportMeta(rendered) {
     state.lastCanvasMeta = { width: rendered.width, height: rendered.height, scale: rendered.scale };
-
-    const img = $("#sc-png-img", modal);
-    const meta = $("#sc-png-meta", modal);
-    if (img) img.alt = tx("shareCard.pngAlt", "Duomu 对话分享图预览");
+    const meta = $("#sc-png-meta", getModal());
     if (meta) {
       meta.textContent = tx("shareCard.pngMeta", "{w} × {h} px · {scale}× PNG · 仅本地绘制", {
         w: rendered.width,
@@ -2652,9 +2861,40 @@
         scale: rendered.scale,
       });
     }
+  }
+
+  function syncLiveCardScale() {
+    const modal = getModal();
+    const viewport = $("#sc-card-viewport", modal);
+    const scaler = $("#sc-card-scaler", modal);
+    const card = $("#sc-live-card", modal);
+    if (!viewport || !scaler || !card || viewport.hidden || card.hidden) return;
+    card.style.setProperty("--sc-card-w", `${state.cardWidth}px`);
+    scaler.style.width = `${state.cardWidth}px`;
+    scaler.style.transform = "none";
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(viewport) : null;
+    const padX = (parseFloat(style?.paddingLeft) || 0) + (parseFloat(style?.paddingRight) || 0);
+    const available = Math.max(1, viewport.clientWidth - padX - 2);
+    const scale = Math.min(1, available / state.cardWidth);
+    const naturalH = Math.ceil(card.getBoundingClientRect().height);
+    scaler.style.transform = scale < 1 ? `scale(${scale})` : "none";
+    viewport.style.height = scale < 1 ? `${Math.ceil(naturalH * scale)}px` : "auto";
+  }
+
+  function refreshPngPreview(outOpt = null) {
+    const modal = getModal();
+    if (!modal || !state.bundle) return null;
+    const out = outOpt || renderCurrentPng();
+    if (!out) return null;
+    const { rendered, blobPromise } = out;
+    const seq = ++state.pngRenderSeq;
+    updateExportMeta(rendered);
+
+    const img = $("#sc-png-img", modal);
+    if (img) img.alt = tx("shareCard.pngAlt", "Duomu 对话分享图预览");
 
     blobPromise.then((blob) => {
-      if (!blob || seq !== state.pngRenderSeq) return;
+      if (!blob || seq !== state.pngRenderSeq || !modal.open) return;
       let url = "";
       if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
         url = URL.createObjectURL(blob);
@@ -2676,30 +2916,46 @@
   function renderPreview(opts = {}) {
     const modal = getModal();
     if (!modal || !state.bundle) return;
-    const model = buildRenderModel(state.bundle, state);
+    const exportModel = buildRenderModel(state.bundle, state);
     const pal = resolvePalette();
 
     renderMultiChecklist(modal);
     syncModalTexts(modal);
 
     const pngView = $("#sc-png-view", modal);
+    const viewport = $("#sc-card-viewport", modal);
     const liveCard = $("#sc-live-card", modal);
-    if (pngView) pngView.hidden = !state.pngMode;
+    const preview = state.editMode === "preview";
+    if (pngView) pngView.hidden = !preview;
+    if (viewport) viewport.hidden = preview;
     if (liveCard) {
-      liveCard.hidden = state.pngMode;
-      if (!state.pngMode) {
-        liveCard.innerHTML = buildDomCardHtml(model, pal, state.mediaCache);
+      liveCard.hidden = preview;
+      if (!preview) {
+        const domModel = state.editMode === "trim"
+          ? buildRenderModel(state.bundle, { ...state, includeDeleted: true })
+          : exportModel;
+        liveCard.dataset.mode = state.editMode;
+        liveCard.style.setProperty("--sc-card-w", `${state.cardWidth}px`);
+        liveCard.innerHTML = buildDomCardHtml(domModel, pal, state.mediaCache);
       }
     }
 
-    if (state.pngMode) {
-      const rendered = renderShareCanvas(model, pal, { mediaMap: state.mediaCache });
-      const blobPromise = canvasToPngBlob(rendered.canvas);
-      refreshPngPreview({ model, pal, rendered, blobPromise });
+    if (preview) {
+      const exportRendered = renderShareCanvas(exportModel, pal, { mediaMap: state.mediaCache });
+      const blobPromise = canvasToPngBlob(exportRendered.canvas);
+      refreshPngPreview({ model: exportModel, pal, rendered: exportRendered, blobPromise });
+    } else {
+      const { layout, scale } = measureShareCanvas(exportModel, pal, { mediaMap: state.mediaCache });
+      updateExportMeta({
+        width: Math.round(layout.totalW * scale),
+        height: Math.round(layout.totalH * scale),
+        scale,
+      });
+      raf(syncLiveCardScale);
     }
 
     if (!opts.skipMediaCapture) {
-      void captureMediaForModel(model);
+      void captureMediaForModel(exportModel);
     }
   }
 
@@ -2719,7 +2975,7 @@
       && typeof ClipboardItem === "function";
 
     if (!canClipboard) {
-      state.pngMode = true;
+      setEditMode("preview");
       state.pngNoticeKind = secure ? "copy-fail" : "http";
       state.pngNotice = resolvePngNotice(state.pngNoticeKind, "");
       renderPreview({ skipMediaCapture: true });
@@ -2738,7 +2994,7 @@
         notify(tx("shareCard.copiedToast", "已复制 2× 高清分享图到剪贴板"));
         return true;
       }).catch(() => {
-        state.pngMode = true;
+        setEditMode("preview");
         state.pngNoticeKind = "copy-fail";
         state.pngNotice = resolvePngNotice("copy-fail", "");
         renderPreview({ skipMediaCapture: true });
@@ -2746,7 +3002,7 @@
         return false;
       });
     } catch {
-      state.pngMode = true;
+      setEditMode("preview");
       state.pngNoticeKind = "copy-fail";
       state.pngNotice = resolvePngNotice("copy-fail", "");
       renderPreview({ skipMediaCapture: true });
@@ -2762,7 +3018,7 @@
     if (!out) return false;
 
     if (isIOSStandalone()) {
-      state.pngMode = true;
+      setEditMode("preview");
       state.pngNoticeKind = "ios-save";
       state.pngNotice = resolvePngNotice("ios-save", "");
       renderPreview({ skipMediaCapture: true });
@@ -2790,14 +3046,23 @@
     }
   }
 
-  function closeModal() {
-    const modal = getModal();
+  function cleanupModal(modal) {
     clearCopyFeedback(modal);
-    if (modal?.open) modal.close();
+    if (state.widthFrame) {
+      caf(state.widthFrame);
+      state.widthFrame = 0;
+    }
+    state.pngRenderSeq++;
     if (state.lastUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
       URL.revokeObjectURL(state.lastUrl);
       state.lastUrl = "";
     }
+  }
+
+  function closeModal() {
+    const modal = getModal();
+    if (modal?.open) modal.close();
+    cleanupModal(modal);
   }
 
   function toggleRedactBlock(rid) {
@@ -2807,34 +3072,101 @@
     renderPreview({ skipMediaCapture: true });
   }
 
+  function toggleTrimBlock(rid) {
+    if (!rid) return;
+    if (state.deletedIds.has(rid)) {
+      state.deletedIds.delete(rid);
+      renderPreview();
+      return;
+    }
+    if (rid !== "eyebrow" && visibleContentCount(state.bundle, state) <= 1) {
+      notify(tx("shareCard.minOneToast", "至少保留 1 个内容块"), "attn");
+      return;
+    }
+    state.deletedIds.add(rid);
+    renderPreview({ skipMediaCapture: true });
+  }
+
+  function resetTrim() {
+    if (!state.deletedIds.size) return;
+    state.deletedIds.clear();
+    renderPreview();
+    notify(tx("shareCard.trimResetToast", "已还原全部删减段落"));
+  }
+
   function wireModalEvents(modal) {
     if (!modal || state.wired) return;
     state.wired = true;
 
+    const setWidth = (value, immediate) => {
+      state.cardWidth = normalizeCardWidth(value);
+      if (state.widthFrame) { caf(state.widthFrame); state.widthFrame = 0; }
+      syncModalTexts(modal);
+      if (immediate) renderPreview({ skipMediaCapture: true });
+      else state.widthFrame = raf(() => {
+        state.widthFrame = 0;
+        renderPreview({ skipMediaCapture: true });
+      });
+    };
+
     $("#sc-modal-close", modal)?.addEventListener("click", closeModal);
-    modal.addEventListener("close", () => clearCopyFeedback(modal));
+    modal.addEventListener("close", () => {
+      if (!modal.open) cleanupModal(modal);
+    });
 
     modal.addEventListener("click", (ev) => {
+      const modeBtn = ev.target?.closest?.("[data-sc-mode]");
+      if (modeBtn) {
+        setEditMode(modeBtn.dataset.scMode);
+        renderPreview({ skipMediaCapture: true });
+        return;
+      }
+      const widthBtn = ev.target?.closest?.("[data-card-width]");
+      if (widthBtn) {
+        setWidth(Number(widthBtn.dataset.cardWidth), true);
+        return;
+      }
+      if (ev.target?.closest?.("#sc-to-full-reply")) {
+        state.scopeMode = "reply";
+        state.block = null;
+        state.cardWidth = CARD_W;
+        renderPreview();
+        return;
+      }
+      const restore = ev.target?.closest?.("#sc-live-card [data-restore-id]");
+      if (restore) {
+        ev.preventDefault();
+        toggleTrimBlock(restore.dataset.restoreId);
+        return;
+      }
+      const editEl = ev.target?.closest?.("#sc-live-card [data-rid]");
+      if (editEl) {
+        ev.preventDefault();
+        if (state.editMode === "trim") toggleTrimBlock(editEl.dataset.rid);
+        else if (state.editMode === "redact") toggleRedactBlock(editEl.dataset.rid);
+        return;
+      }
       const ctxBtn = ev.target?.closest?.("[data-sc-ctx]");
       if (ctxBtn) {
         if (ctxBtn.disabled) return;
         state.contextMode = ctxBtn.dataset.scCtx || "with-q";
         renderPreview();
-        return;
-      }
-      const redactEl = ev.target?.closest?.("#sc-live-card [data-rid]");
-      if (redactEl) {
-        ev.preventDefault();
-        toggleRedactBlock(redactEl.dataset.rid);
       }
     });
 
     modal.addEventListener("keydown", (ev) => {
       if (ev.key !== "Enter" && ev.key !== " ") return;
-      const redactEl = ev.target?.closest?.("#sc-live-card [data-rid]");
-      if (!redactEl) return;
+      const restore = ev.target?.closest?.("#sc-live-card [data-restore-id]");
+      if (restore) {
+        ev.preventDefault();
+        toggleTrimBlock(restore.dataset.restoreId);
+        return;
+      }
+      const editEl = ev.target?.closest?.("#sc-live-card [data-rid]");
+      if (!editEl) return;
       ev.preventDefault();
-      toggleRedactBlock(redactEl.dataset.rid);
+      if (state.editMode === "trim") toggleTrimBlock(editEl.dataset.rid);
+      else if (state.editMode === "redact") toggleRedactBlock(editEl.dataset.rid);
     });
 
     modal.addEventListener("change", (ev) => {
@@ -2866,29 +3198,42 @@
       else if (id === "sc-opt-stamp") { state.showStamp = !!ev.target.checked; renderPreview({ skipMediaCapture: true }); }
     });
 
-    $("#sc-redact-reset", modal)?.addEventListener("click", () => {
+    for (const id of ["#sc-trim-reset", "#sc-stage-trim-reset"]) {
+      $(id, modal)?.addEventListener("click", resetTrim);
+    }
+
+    const resetRedact = () => {
       if (!state.redactedIds.size) return;
       state.redactedIds.clear();
       renderPreview({ skipMediaCapture: true });
       notify(tx("shareCard.redactResetToast", "已恢复全部手动打码区块"));
-    });
-
-    const toggleMode = () => {
-      state.pngMode = !state.pngMode;
-      if (!state.pngMode) {
-        state.pngNotice = "";
-        state.pngNoticeKind = "";
-      }
-      renderPreview({ skipMediaCapture: true });
     };
-    $("#sc-preview-toggle", modal)?.addEventListener("click", toggleMode);
-    $("#sc-redact-enter", modal)?.addEventListener("click", toggleMode);
+    for (const id of ["#sc-redact-reset", "#sc-stage-redact-reset"]) {
+      $(id, modal)?.addEventListener("click", resetRedact);
+    }
+
+    $("#sc-width-slider", modal)?.addEventListener("input", (ev) => setWidth(Number(ev.target.value), false));
     $("#sc-copy-btn", modal)?.addEventListener("click", () => { void copyShareImage(); });
     $("#sc-download-btn", modal)?.addEventListener("click", () => { void downloadShareImage(); });
 
+    const liveCard = $("#sc-live-card", modal);
+    if (liveCard && typeof ResizeObserver === "function" && !state.liveCardObserver) {
+      state.liveCardObserver = new ResizeObserver(() => {
+        if (modal.open && state.editMode !== "preview") syncLiveCardScale();
+      });
+      state.liveCardObserver.observe(liveCard);
+    }
+
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("resize", () => {
+        if (modal.open && state.editMode !== "preview") raf(syncLiveCardScale);
+      });
       window.addEventListener("collie:theme", () => {
-        if (modal.open) renderPreview({ skipMediaCapture: true });
+        if (!modal.open) return;
+        state.mediaCache.clear();
+        raf(() => {
+          if (modal.open) renderPreview();
+        });
       });
     }
     globalThis.CollieI18n?.onChange?.(() => {
@@ -2896,11 +3241,13 @@
     });
   }
 
-  function openShareCard(entryId, msgEl = null) {
+  function openShareCard(entryId, msgEl = null, options = {}) {
     if (!entryId || typeof bridge.getContext !== "function") return false;
     const rawCtx = bridge.getContext(entryId, msgEl);
     const bundle = resolveContextBundle(rawCtx);
     if (!bundle) return false;
+    const selected = options.block ? findSingleBlock(bundle, options.block) : null;
+    if (options.block && !selected) return false;
 
     const modal = getModal();
     if (!modal) return false;
@@ -2910,8 +3257,16 @@
     state.contextMode = bundle.withQIds.length >= 2 ? "with-q" : "reply-only";
     state.multiSelectedIds = new Set(bundle.defaultMultiIds);
     state.redactedIds = new Set();
+    state.deletedIds = new Set();
+    state.scopeMode = options.block ? "block" : "reply";
+    state.block = options.block ? {
+      ...options.block,
+      title: options.block.title || selected.title || selected.lang || "",
+    } : null;
+    state.cardWidth = options.block ? defaultBlockWidth(selected, options.block) : CARD_W;
+    if (state.widthFrame) { caf(state.widthFrame); state.widthFrame = 0; }
     state.mediaCache.clear();
-    state.pngMode = true;
+    setEditMode("preview");
     state.pngNotice = "";
     state.pngNoticeKind = "";
     clearCopyFeedback(modal);
@@ -2948,6 +3303,9 @@
       STAGE_PAD,
       MAX_MULTI_SELECT,
       MAX_CODE_LINES,
+      MAX_BLOCK_CODE_LINES,
+      MIN_CARD_WIDTH,
+      MAX_CARD_WIDTH,
       MAX_CANVAS_AREA,
       SKIN_PRESETS,
       SENSITIVE_PATTERNS,
@@ -2962,6 +3320,13 @@
       parseTimelineBlock,
       parseMessageBlocks,
       resolveContextBundle,
+      normalizeCardWidth,
+      selectBlockFromParsed,
+      findSingleBlock,
+      defaultBlockWidth,
+      filterDeletedBlocks,
+      editableLeafRids,
+      visibleContentCount,
       buildRenderModel,
       buildDomCardHtml,
       layoutCardCanvas,
@@ -2974,7 +3339,11 @@
       svgSourceToDataUrl,
       isSensitiveKeyLabel,
       shouldMaskTableCell,
+      captureMediaForModel,
       toggleRedactBlock,
+      toggleTrimBlock,
+      resetTrim,
+      setEditMode,
       state,
     },
   };

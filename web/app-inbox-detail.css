@@ -200,6 +200,75 @@
   .market-entry { grid-template-columns: auto minmax(0, 1fr); }
   .market-entry .market-act { grid-column: 2 / -1; justify-self: start; flex-wrap: wrap; }
 }
+
+/* Auto-update bar, history fold, and version diffs. */
+.market-bar { justify-content: space-between; gap: 12px 16px; }
+.market-bar-text { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.market-checked { font-size: var(--fs-small); color: var(--t-meta); }
+.market-bar-acts { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.market-check-err { margin: 2px 0 0; }
+.ver-diff { font-family: var(--mono); color: var(--t-secondary); white-space: nowrap; }
+.ver-diff .ver-new { color: var(--fg); font-weight: var(--fw-medium); }
+.entry-auto-off { font-size: var(--fs-tiny); color: var(--t-meta); white-space: nowrap; }
+.entry-err {
+  margin-top: 6px; padding: 6px 10px; border-radius: calc(7px * var(--round));
+  background: color-mix(in srgb, var(--danger) 9%, var(--bg));
+  color: var(--danger); font-size: var(--fs-small); line-height: var(--lh-ui);
+}
+.update-log-fold { border-top: var(--bw) solid var(--line); }
+.update-log-fold > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px var(--card-px); cursor: pointer; list-style: none;
+  font-size: var(--fs-small); color: var(--t-secondary);
+}
+.update-log-fold > summary::-webkit-details-marker { display: none; }
+.update-log-fold > summary:hover { background: var(--bg-2); }
+.update-log-summary-l { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+.update-log-summary-l > svg { width: 14px; height: 14px; color: var(--t-icon); flex: none; }
+.update-log-summary-l > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-log-summary-r { display: inline-flex; align-items: center; gap: 4px; color: var(--t-meta); flex: none; }
+.update-log-summary-r > svg { width: 14px; height: 14px; transition: transform .15s; }
+.update-log-fold[open] .update-log-summary-r > svg { transform: rotate(180deg); }
+.update-log-list { list-style: none; margin: 0; padding: 0; border-top: var(--bw) solid var(--line); }
+.update-log-item {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  padding: 9px var(--card-px); border-bottom: var(--bw) solid var(--line);
+  font-size: var(--fs-small); color: var(--t-secondary);
+}
+.update-log-item:last-child { border-bottom: 0; }
+.update-log-item-l { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.update-log-item-l b { color: var(--fg); font-weight: var(--fw-medium); }
+.update-log-item .status-txt.ok { color: var(--ok); }
+.update-log-item .status-txt.bad { color: var(--danger); }
+.update-log-item .status-txt.attn { color: var(--attn); }
+.update-log-item time { color: var(--t-meta); white-space: nowrap; flex: none; }
+.ext-update-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 11px var(--card-px);
+  background: color-mix(in srgb, var(--info) 7%, var(--bg));
+  border-bottom: var(--bw) solid var(--line);
+}
+.ext-update-bar.is-bad { background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
+.ext-update-bar-t { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--fs-meta); min-width: 0; }
+.ext-update-bar-t b { font-weight: var(--fw-medium); color: var(--fg); }
+.ext-update-reason { font-size: var(--fs-small); }
+.ext-update-err { color: var(--danger); font-size: var(--fs-small); }
+.ext-update-card .ext-update-bar { border-bottom: 0; }
+.market-auto-card .pref, .ext-auto-pref { cursor: pointer; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .market-bar { flex-direction: column; align-items: stretch; }
+  .market-bar-acts { width: 100%; flex-wrap: wrap; }
+  .market-bar-acts .btn { flex: 1 1 auto; min-height: 44px; }
+  .market-h .btn, .market-entry .btn, .ext-update-bar .btn { min-height: 44px; }
+  .ext-update-bar { flex-direction: column; align-items: stretch; }
+  .update-log-item { flex-direction: column; gap: 2px; }
+  /* The global mobile .pref rule stacks settings rows; these auto-update rows
+     keep the draft's label-left / switch-right layout and a 44px touch band. */
+  .market-auto-card .pref,
+  .pref.ext-auto-pref { flex-direction: row; align-items: flex-start; gap: 12px; min-height: 44px; }
+  .market-auto-card .pref .switch,
+  .pref.ext-auto-pref .switch { flex: none; align-self: flex-start; }
+}
 .skel-row { pointer-events: none; align-items: center; }
 .skel-box, .skel-line, .skel-pill { background: var(--bg-3); animation: skel-pulse 1.5s ease-in-out infinite; }
 .skel-box { width: 36px; height: 36px; border-radius: calc(10px * var(--round)); flex: none; }
@@ -213,4 +282,7 @@
 .skel-err { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: var(--card-py) var(--card-px); }
 .skel-err .ext-warn { flex: 1 1 220px; }
 @keyframes skel-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .skel-box, .skel-line, .skel-pill { animation: none; opacity: .7; } }
+@media (prefers-reduced-motion: reduce) {
+  .skel-box, .skel-line, .skel-pill { animation: none; opacity: .7; }
+  .update-log-summary-r > svg { transition: none; }
+}

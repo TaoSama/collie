@@ -206,6 +206,7 @@ collieApp.register(function* (shared) {
   function closeExt() {
     shared.extStream?.close(); shared.extStream = null;
     (0, shared.resetEarlier)((0, shared.$)("#x-thread"), null);
+    (0, shared.resetTailView)();
   }
   (0, shared.$)(".side-scroll").addEventListener("click", (ev) => {
     const v = ev.target.closest("[data-view]"), k = ev.target.closest("[data-kind]");

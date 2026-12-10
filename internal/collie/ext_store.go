@@ -202,7 +202,7 @@ type extStore struct {
 	mu          sync.Mutex
 	convs       map[string]*InboxConv
 	botPersonal larkBotPersonalState
-	docWake     map[string]string
+	docWake     map[string]docWakeEntry
 	onPending   func() // invoked after st.mu unlocks when inbox_pending may have changed
 }
 

@@ -1,12 +1,15 @@
 // Rendering & data-shaping view layer for minimal message trigger rules (接入 → 飞书).
+// Plan A: one compact card on the settings page, single-rule sheet dialog for
+// editing and the bound filter-records ledger.
 (() => {
   "use strict";
   const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh)
     ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const icon = (name, cls = "") => window.collieIcons?.svg ? window.collieIcons.svg(name, cls) : "";
 
-  function cardTitle(icon, text) {
-    return window.collieIcons?.title ? window.collieIcons.title(icon, esc(text)) : `<span class="h-t">${esc(text)}</span>`;
+  function cardTitle(iconName, text) {
+    return window.collieIcons?.title ? window.collieIcons.title(iconName, esc(text)) : `<span class="h-t">${esc(text)}</span>`;
   }
 
   function protoShort(proto) {
@@ -136,113 +139,167 @@
     return parts.join(" · ") || tx("mt.scopeNone", null, "未选范围");
   }
 
-  function renderStatsCard(state) {
+  // Drafts flatten filter.scopes into a boolean object, so the sheet subbar
+  // cannot reuse scopeSummary (which reads rule.filter).
+  function draftScopeText(d) {
+    const parts = [];
+    if (d.scopes?.dm) parts.push(tx("mt.scopeDm", null, "私聊"));
+    if (d.scopes?.group) parts.push(tx("mt.scopeGroupsCount", { n: (d.chats || []).length }, `${(d.chats || []).length}个群`));
+    if (d.scopes?.at_me) parts.push(tx("mt.scopeAtOnly", null, "仅 @我"));
+    return parts.join(" · ") || tx("mt.scopeNone", null, "未选范围");
+  }
+
+  // Drafts carry semantic settings directly, so the same helper serves rows and sheets.
+  function ruleModelState(ruleLike, providers) {
+    const sem = ruleLike?.semantic || {
+      provider_id: ruleLike?.provider_id,
+      model: ruleLike?.model,
+    };
+    const prov = providers.find((p) => p.id === sem.provider_id) || null;
+    const checked = prov ? [...(prov.models || [])] : [];
+    return {
+      prov,
+      checked,
+      unbound: !prov,
+      noCheckedModels: !!prov && checked.length === 0,
+      modelNotChecked: !!(prov && checked.length > 0 && sem.model && !checked.includes(sem.model)),
+    };
+  }
+
+  function renderStatusPill(ruleLike, providers, smEnabled) {
+    const ms = ruleModelState(ruleLike, providers);
+    if (ms.unbound) return `<span class="pill bad">${esc(tx("mt.pillUnbound", null, "未绑定"))}</span>`;
+    if (!smEnabled) return `<span class="pill attn">${esc(tx("mt.pillSmOff", null, "模型关闭"))}</span>`;
+    if (ms.noCheckedModels) return `<span class="pill attn">${esc(tx("mt.pillNoModel", null, "模型未勾选"))}</span>`;
+    if (ms.modelNotChecked) return `<span class="pill attn">${esc(tx("mt.pillModelInvalid", null, "模型失效"))}</span>`;
+    if (ruleLike.enabled === false) {
+      return `<span class="pill off">${esc(tx("mt.pillPaused", null, "暂停"))}</span>`;
+    }
+    return "";
+  }
+
+  function metaTagsHTML(ruleLike) {
+    const sem = ruleLike.semantic || ruleLike;
+    const modeTag = `<span class="mt-tag">${esc(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span>`;
+    const footerTag = sem.include_ai_footer === false
+      ? `<span class="mt-tag">${esc(tx("mt.noFooterTag", null, "无 AI 尾标"))}</span>`
+      : "";
+    return `${modeTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
+  }
+
+  function metaTagsText(ruleLike) {
+    const sem = ruleLike.semantic || ruleLike;
+    const parts = [sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批")];
+    if (sem.include_ai_footer === false) parts.push(tx("mt.noFooterTag", null, "无 AI 尾标"));
+    const scope = draftScopeText(ruleLike);
+    if (scope) parts.push(scope);
+    return parts.join(" · ");
+  }
+
+  function renderWarningBanners(state) {
+    const rules = state.rules || [];
+    const providers = state.providers || [];
+    const banners = [];
+    if (!state.smEnabled) {
+      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。"))}</div>`);
+    }
+    const nameOf = (r) => r.name || tx("mt.unnamedRule", null, "未命名规则");
+    const unbound = rules.filter((r) => ruleModelState(r, providers).unbound);
+    if (unbound.length) {
+      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerUnbound", { n: unbound.length, names: unbound.map(nameOf).join("、") }, `有 ${unbound.length} 条规则未绑定有效小模型提供方（${unbound.map(nameOf).join("、")}），Collie 不会静默切换其他网关，请进入编辑重新绑定。`))}</div>`);
+    }
+    const modelIssue = rules.filter((r) => {
+      const ms = ruleModelState(r, providers);
+      return !ms.unbound && (ms.noCheckedModels || ms.modelNotChecked);
+    });
+    if (modelIssue.length) {
+      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerModelIssue", { n: modelIssue.length, names: modelIssue.map(nameOf).join("、") }, `有 ${modelIssue.length} 条规则的判别模型未勾选或已失效（${modelIssue.map(nameOf).join("、")}），请重新选择已勾选模型后再保存。`))}</div>`);
+    }
+    return banners.join("");
+  }
+
+  function renderStatsStrip(state) {
     const tot = state.totalStats || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 };
     const consumed = Number(tot.consumed || 0);
     const matched = Number(tot.matched || 0);
-    const autoReplied = Number(tot.auto_replied || 0);
-    const manualReplied = Number(tot.manual_replied || 0);
-    const skipped = Math.max(0, consumed - matched);
     const savedPct = consumed > 0 ? Number(tot.saved_pct ?? ((1 - matched / consumed) * 100)) : 0;
-    const savedStr = consumed > 0 ? savedPct.toFixed(1) : "0";
-    const win = state.window || "7d";
+    const savedStr = savedPct.toFixed(1);
+    const cell = (label, key, val, note = "") => `<div class="mt-stat-cell">
+      <span class="mt-stat-label">${esc(label)}</span>
+      <span class="mt-stat-val-wrap"><span class="mt-stat-val mt-num" data-mt-kpi="${key}">${val}</span>${note}</span>
+    </div>`;
+    return `<div class="mt-stats-strip">
+      ${cell(tx("mt.kpiConsumed", null, "消费消息数"), "consumed", consumed)}
+      ${cell(tx("mt.kpiHit", null, "命中数"), "matched", matched,
+        `<span class="mt-stat-note mt-num">${esc(consumed > 0 ? tx("mt.savedPct", { pct: savedStr }, `省 ${savedStr}%`) : tx("mt.noMessages", null, "暂无消息"))}</span>`)}
+      ${cell(tx("mt.kpiAuto", null, "自动回复数"), "auto_replied", Number(tot.auto_replied || 0))}
+      ${cell(tx("mt.kpiManual", null, "人工审批回复数"), "manual_replied", Number(tot.manual_replied || 0))}
+    </div>`;
+  }
 
-    return `<section class="card mt-root" data-mt-stats>
+  function renderWindowSeg(state) {
+    const win = state.window || "7d";
+    return `<div class="seg" role="tablist" aria-label="${esc(tx("mt.winAria", null, "统计时间范围"))}">
+      <button type="button" role="tab" aria-selected="${win === "today"}" class="${win === "today" ? "on" : ""}" data-mt-win="today">${esc(tx("mt.winToday", null, "今日"))}</button>
+      <button type="button" role="tab" aria-selected="${win === "7d"}" class="${win === "7d" ? "on" : ""}" data-mt-win="7d">${esc(tx("mt.win7d", null, "近 7 天"))}</button>
+      <button type="button" role="tab" aria-selected="${win === "all"}" class="${win === "all" ? "on" : ""}" data-mt-win="all">${esc(tx("mt.winAll", null, "累计"))}</button>
+    </div>`;
+  }
+
+  function renderRuleRow(rule, state) {
+    const st = state.stats?.[rule.id] || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0 };
+    const metric = (label, key, val) => `<span class="mt-num">${esc(label)}<b data-mt-row-metric="${key}">${Number(val || 0)}</b></span>`;
+    return `<div class="mt-rule-row${rule.enabled === false ? " paused" : ""}">
+      <button type="button" class="mt-rule-row-main" data-mt-open="${esc(rule.id)}" data-mt-tab="config">
+        <span class="mt-rule-top">
+          <span class="mt-rule-name">${esc(rule.name || tx("mt.unnamedRule", null, "未命名规则"))}</span>
+          ${renderStatusPill(rule, state.providers || [], !!state.smEnabled)}
+        </span>
+        <span class="mt-rule-sub">${metaTagsHTML(rule)}</span>
+      </button>
+      <span class="mt-row-metrics">
+        ${metric(tx("mt.miniConsumed", null, "消费"), "consumed", st.consumed)}
+        ${metric(tx("mt.miniHit", null, "命中"), "matched", st.matched)}
+        ${metric(tx("mt.miniAuto", null, "自动"), "auto_replied", st.auto_replied)}
+        ${metric(tx("mt.miniManual", null, "审批"), "manual_replied", st.manual_replied)}
+      </span>
+      <span class="mt-row-ops">
+        <button type="button" class="btn small ghost" data-mt-logs="${esc(rule.id)}">${icon("file-text", "mt-ico")}<span>${esc(tx("mt.filterRecords", null, "过滤记录"))}</span></button>
+        <button type="button" class="btn small" data-mt-open="${esc(rule.id)}" data-mt-tab="config">${esc(tx("mt.edit", null, "编辑"))}</button>
+        <button type="button" class="switch" data-mt-inline="${esc(rule.id)}" role="switch" aria-checked="${rule.enabled !== false}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"></button>
+      </span>
+    </div>`;
+  }
+
+  function renderCompactCard(state) {
+    const rules = state.rules || [];
+    return `<section class="card mt-root" data-mt-rules>
       <div class="card-h">
-        ${cardTitle("trending-up", tx("mt.statsTitle", null, "消息过滤与回复统计"))}
-        <div class="mt-card-head-tools">
-          <div class="seg" role="tablist" aria-label="${esc(tx("mt.winAria", null, "统计时间范围"))}">
-            <button type="button" role="tab" aria-selected="${win === "today"}" class="${win === "today" ? "on" : ""}" data-mt-win="today">${esc(tx("mt.winToday", null, "今日"))}</button>
-            <button type="button" role="tab" aria-selected="${win === "7d"}" class="${win === "7d" ? "on" : ""}" data-mt-win="7d">${esc(tx("mt.win7d", null, "近 7 天"))}</button>
-            <button type="button" role="tab" aria-selected="${win === "all"}" class="${win === "all" ? "on" : ""}" data-mt-win="all">${esc(tx("mt.winAll", null, "累计"))}</button>
-          </div>
+        ${cardTitle("filter", tx("mt.rulesTitleCompact", null, "消息过滤规则"))}
+        <div class="mt-head-tools">
+          ${renderWindowSeg(state)}
+          <a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("mt.manageSm", null, "管理小模型"))}</a>
+          <button type="button" class="btn small primary" data-mt-new>${esc(tx("mt.newRule", null, "+ 新建规则"))}</button>
         </div>
       </div>
-      <div class="mt-kpi-grid">
-        <div class="mt-kpi">
-          <div class="mt-kpi-label">${esc(tx("mt.kpiConsumed", null, "消费消息数"))}</div>
-          <div class="mt-kpi-val mt-num" data-mt-kpi="consumed">${consumed}</div>
-          <div class="mt-kpi-sub">${esc(tx("mt.kpiConsumedSub", null, "进入规则范围的实时消息总条数"))}</div>
-        </div>
-        <div class="mt-kpi">
-          <div class="mt-kpi-label">${esc(tx("mt.kpiHit", null, "命中数"))}</div>
-          <div class="mt-kpi-val mt-num" data-mt-kpi="matched">${matched}</div>
-          <div class="mt-kpi-sub mt-num" data-mt-kpi="saved">${esc(consumed > 0
-            ? tx("mt.kpiHitSub", { skip: skipped, pct: savedStr, hit: matched }, `拦截 ${skipped} 条（省 ${savedStr}%）· 唤醒 ${matched} 条`)
-            : tx("mt.kpiHitSubZero", null, "尚无消息进入规则范围"))}</div>
-        </div>
-        <div class="mt-kpi">
-          <div class="mt-kpi-label">${esc(tx("mt.kpiAuto", null, "自动回复数"))}</div>
-          <div class="mt-kpi-val mt-num" data-mt-kpi="auto_replied">${autoReplied}</div>
-          <div class="mt-kpi-sub">${esc(tx("mt.kpiAutoSub", null, "允许自动回复规则直接发出的条数"))}</div>
-        </div>
-        <div class="mt-kpi">
-          <div class="mt-kpi-label">${esc(tx("mt.kpiManual", null, "人工审批回复数"))}</div>
-          <div class="mt-kpi-val mt-num" data-mt-kpi="manual_replied">${manualReplied}</div>
-          <div class="mt-kpi-sub">${esc(tx("mt.kpiManualSub", null, "Collie 起草并经本人确认发出的条数"))}</div>
-        </div>
-      </div>
+      ${renderWarningBanners(state)}
+      ${renderStatsStrip(state)}
+      ${rules.length
+        ? `<div class="mt-rule-list">${rules.map((r) => renderRuleRow(r, state)).join("")}</div>`
+        : `<div class="mt-empty">
+            <div>${esc(tx("mt.emptyRules", null, "尚未配置消息过滤规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Collie。"))}</div>
+            <button type="button" class="btn small primary" data-mt-new>${esc(tx("mt.newRule", null, "+ 新建规则"))}</button>
+          </div>`}
     </section>`;
   }
 
-  function renderRulesCard(state) {
-    const rules = state.rules || [];
-    const stats = state.stats || {};
+  function renderConfigBody(d, state) {
     const providers = state.providers || [];
-    const smEnabled = !!state.smEnabled;
-    const allowWrite = !state.feishuNoWrites;
-    const draft = state.draft;
     const groups = state.groups || [];
+    const allowWrite = !state.feishuNoWrites;
     const findProv = (id) => providers.find((p) => p.id === id) || null;
-
-    if (!rules.length && !draft) {
-      return `<section class="card mt-root" data-mt-rules>
-        <div class="card-h">
-          ${cardTitle("filter", tx("mt.rulesTitle", null, "消息过滤规则（小模型判别 + 大模型提示词）"))}
-          <div class="mt-card-head-tools">
-            <a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("mt.manageSm", null, "管理小模型"))}</a>
-            <button type="button" class="btn small primary" data-mt-new>${esc(tx("mt.newRule", null, "+ 新建规则"))}</button>
-          </div>
-        </div>
-        <div class="mt-empty">
-          <div>${esc(tx("mt.emptyRules", null, "尚未配置消息过滤规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Collie。"))}</div>
-          <button type="button" class="btn small primary" data-mt-new>${esc(tx("mt.newRule", null, "+ 新建规则"))}</button>
-        </div>
-      </section>`;
-    }
-
-    const listHTML = rules.map((r) => {
-      const sel = draft && !draft.isNew && draft.id === r.id;
-      const sem = r.semantic || {};
-      const prov = findProv(sem.provider_id);
-      const st = stats[r.id] || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0 };
-      const pill = !prov
-        ? `<span class="pill bad">${esc(tx("mt.pillUnbound", null, "未绑定"))}</span>`
-        : (!smEnabled
-          ? `<span class="pill attn">${esc(tx("mt.pillSmOff", null, "模型关闭"))}</span>`
-          : `<span class="pill ${r.enabled ? "ok" : "off"}">${esc(r.enabled ? tx("mt.pillEnabled", null, "启用") : tx("mt.pillPaused", null, "暂停"))}</span>`);
-      const modeTag = `<span class="mt-tag">${esc(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span>`;
-      const footerTag = sem.include_ai_footer === false
-        ? `<span class="mt-tag">${esc(tx("mt.noFooterTag", null, "无 AI 尾标"))}</span>`
-        : "";
-      return `<button type="button" class="mt-split-item${sel ? " sel" : ""}" data-mt-pick="${esc(r.id)}">
-        <span class="mt-si-top"><span class="mt-si-title">${esc(r.name || tx("mt.unnamedRule", null, "未命名规则"))}</span>${pill}</span>
-        <span class="mt-si-sub">${modeTag}${footerTag}<span>${esc(scopeSummary(r))}</span></span>
-        <span class="mt-si-metrics mt-num">
-          <span class="mt-si-m"><b>${Number(st.consumed || 0)}</b><span>${esc(tx("mt.miniConsumed", null, "消费"))}</span></span>
-          <span class="mt-si-m"><b>${Number(st.matched || 0)}</b><span>${esc(tx("mt.miniHit", null, "命中"))}</span></span>
-          <span class="mt-si-m"><b>${Number(st.auto_replied || 0)}</b><span>${esc(tx("mt.miniAuto", null, "自动"))}</span></span>
-          <span class="mt-si-m"><b>${Number(st.manual_replied || 0)}</b><span>${esc(tx("mt.miniManual", null, "审批"))}</span></span>
-        </span>
-      </button>`;
-    }).join("") + (draft?.isNew ? `<button type="button" class="mt-split-item sel" data-mt-pick="__new">
-      <span class="mt-si-top"><span class="mt-si-title">${esc(draft.name || tx("mt.unnamedRule", null, "未命名规则"))}</span><span class="pill info">${esc(tx("mt.badgeNew", null, "新建"))}</span></span>
-      <span class="mt-si-sub"><span class="mt-tag">${esc(draft.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span></span>
-    </button>` : "");
-
-    const d = draft || ruleToDraft(rules[0], providers);
     const prov = findProv(d.provider_id);
-    const warnText = !smEnabled
+    const warnText = !state.smEnabled
       ? tx("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。")
       : (!prov ? tx("mt.warnUnbound", null, "该规则绑定的小模型提供方已被删除或未选择（未绑定），Collie 不会静默切换其他网关，请重新选择提供方。") : "");
 
@@ -296,133 +353,107 @@
     }
     const modelSelectDisabled = !prov || !checkedModels.length;
 
-    return `<section class="card mt-root" data-mt-rules>
-      <div class="card-h">
-        ${cardTitle("filter", tx("mt.rulesTitle", null, "消息过滤规则（小模型判别 + 大模型提示词）"))}
-        <div class="mt-card-head-tools">
-          <a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("mt.manageSm", null, "管理小模型"))}</a>
-          <button type="button" class="btn small primary" data-mt-new>${esc(tx("mt.newRule", null, "+ 新建规则"))}</button>
+    return `<div class="mt-sheet-config">
+      ${warnText ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
+
+      <div class="mt-step" data-mt-step="scope">
+        <div class="mt-step-title">
+          <span>${esc(tx("mt.step1Title", null, "规则名称与作用会话范围"))}</span>
+          <span class="mt-step-hint">${esc(tx("mt.step1Hint", null, "未选中的群与会话零扫描、零调用"))}</span>
         </div>
-      </div>
-      <div class="mt-split-grid">
-        <div class="mt-split-list">${listHTML}</div>
-        <div class="mt-split-editor">
-          <div class="mt-ed-head">
-            <div class="mt-ed-title">${esc(d.name || tx("mt.unnamedRule", null, "未命名规则"))}</div>
-            <div class="mt-ed-head-right">
-              <span class="pill ${d.enabled ? "ok" : "off"}">${esc(d.enabled ? tx("mt.pillEnabledFull", null, "已启用") : tx("mt.pillPausedFull", null, "已暂停"))}</span>
-              <button type="button" class="switch" data-mt-toggle-enabled role="switch" aria-checked="${d.enabled}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"></button>
-            </div>
+        <label class="mt-field">
+          <span>${esc(tx("mt.ruleNameLabel", null, "规则名称"))}</span>
+          <input data-mt-field="name" value="${esc(d.name)}" placeholder="${esc(tx("mt.ruleNamePh", null, "例如：群聊咨询过滤"))}">
+        </label>
+        <div class="mt-chip-list">
+          <button type="button" class="mt-pick-chip${d.scopes.dm ? " on" : ""}" data-mt-scope="dm">${esc(tx("mt.scopeDm", null, "私聊"))}</button>
+          <button type="button" class="mt-pick-chip${d.scopes.group ? " on" : ""}" data-mt-scope="group">${esc(tx("mt.scopeGroups", null, "指定群聊"))}</button>
+          <button type="button" class="mt-pick-chip${d.scopes.at_me ? " on" : ""}" data-mt-scope="at_me">${esc(tx("mt.scopeAtOnly", null, "仅 @我"))}</button>
+        </div>
+        <div class="mt-opt-checks">
+          <span class="mt-step-hint">${esc(tx("mt.defaultExcludeHint", null, "默认跳过机器人会话与免打扰会话"))}</span>
+          <div class="mt-opt-check-row">
+            <label class="mt-check"><input type="checkbox" data-mt-opt="include_bot"${d.include_bot ? " checked" : ""}><span>${esc(tx("mt.includeBotLabel", null, "包含机器人会话"))}</span></label>
+            <label class="mt-check"><input type="checkbox" data-mt-opt="include_muted"${d.include_muted ? " checked" : ""}><span>${esc(tx("mt.includeMutedLabel", null, "包含免打扰会话"))}</span></label>
           </div>
-
-          ${warnText ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
-
-          <div class="mt-step" data-mt-step="scope">
-            <div class="mt-step-title">
-              <span>${esc(tx("mt.step1Title", null, "规则名称与作用会话范围"))}</span>
-              <span class="mt-step-hint">${esc(tx("mt.step1Hint", null, "未选中的群与会话零扫描、零调用"))}</span>
-            </div>
-            <label class="mt-field">
-              <span>${esc(tx("mt.ruleNameLabel", null, "规则名称"))}</span>
-              <input data-mt-field="name" value="${esc(d.name)}" placeholder="${esc(tx("mt.ruleNamePh", null, "例如：群聊咨询过滤"))}">
-            </label>
-            <div class="mt-chip-list">
-              <button type="button" class="mt-pick-chip${d.scopes.dm ? " on" : ""}" data-mt-scope="dm">${esc(tx("mt.scopeDm", null, "私聊"))}</button>
-              <button type="button" class="mt-pick-chip${d.scopes.group ? " on" : ""}" data-mt-scope="group">${esc(tx("mt.scopeGroups", null, "指定群聊"))}</button>
-              <button type="button" class="mt-pick-chip${d.scopes.at_me ? " on" : ""}" data-mt-scope="at_me">${esc(tx("mt.scopeAtOnly", null, "仅 @我"))}</button>
-            </div>
-            <div class="mt-opt-checks">
-              <span class="mt-step-hint">${esc(tx("mt.defaultExcludeHint", null, "默认跳过机器人会话与免打扰会话"))}</span>
-              <div class="mt-opt-check-row">
-                <label class="mt-check"><input type="checkbox" data-mt-opt="include_bot"${d.include_bot ? " checked" : ""}><span>${esc(tx("mt.includeBotLabel", null, "包含机器人会话"))}</span></label>
-                <label class="mt-check"><input type="checkbox" data-mt-opt="include_muted"${d.include_muted ? " checked" : ""}><span>${esc(tx("mt.includeMutedLabel", null, "包含免打扰会话"))}</span></label>
-              </div>
-            </div>
-            <div ${d.scopes.group ? "" : "hidden"}>
-              <div class="mt-step-hint" style="margin-bottom:6px">${esc(tx("mt.groupsPickHint", null, "选择监听的群聊（仅选中的群进入判别）："))}</div>
-              <div class="mt-chip-list">${groupChipsHTML}</div>
-              <div class="mt-inline-row" style="margin-top:8px">
-                <input data-mt-custom-chat placeholder="${esc(tx("mt.customGroupPh", null, "手动添加群 ID 或群名"))}">
-                <button type="button" class="btn small" data-mt-add-chat>${esc(tx("mt.customGroupAdd", null, "添加"))}</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="mt-step" data-mt-step="filter">
-            <div class="mt-step-title">
-              <span>${esc(tx("mt.step2Title", null, "小模型判别提示词"))}</span>
-              <span class="mt-step-hint">${esc(tx("mt.step2Hint", null, "只做轻量过滤，未命中直接跳过，省去大模型调用"))}</span>
-            </div>
-            <div class="mt-grid-2">
-              <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
-              <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
-            </div>
-            ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
-            <label class="mt-field">
-              <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
-              <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
-            </label>
-          </div>
-
-          <div class="mt-step" data-mt-step="llm">
-            <div class="mt-step-title">
-              <span>${esc(tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Collie 执行）"))}</span>
-            </div>
-            <div class="mt-prompt-tip">
-              <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
-              <span class="mt-code-pill">memory/notes/guide.md</span>
-              <span>${esc(tx("mt.step3TipAfter", null, "— 命中后连同消息上下文一起交给 Collie 执行"))}</span>
-            </div>
-            <label class="mt-field">
-              <textarea class="mt-prompt-llm" data-mt-field="llm_prompt" rows="5" placeholder="${esc(tx("mt.llmPromptPh", null, "例如：先读取 memory/notes/guide.md，按最新规则整理答复并核对注意事项…"))}">${esc(d.llm_prompt)}</textarea>
-            </label>
-          </div>
-
-          <div class="mt-step" data-mt-step="reply">
-            <div class="mt-step-title">
-              <span>${esc(tx("mt.step4Title", null, "回复策略"))}</span>
-              <span class="mt-step-hint">${esc(tx("mt.step4Hint", null, "二选一，受飞书安全边界约束"))}</span>
-            </div>
-            <div class="mt-mode-grid">
-              <button type="button" class="mt-mode-card${d.reply_mode === "approval" ? " on" : ""}" data-mt-mode="approval">
-                <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
-                <span class="mt-mode-desc">${esc(tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
-              </button>
-              <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
-                <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
-                <span class="mt-mode-desc">${esc(tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
-              </button>
-            </div>
-            <div class="mt-safety-note" data-mt-footer-row>
-              <span><b>${esc(tx("mt.footerToggleTitle", null, "附带 AI 尾标"))}</b> · ${esc(d.include_ai_footer !== false
-                ? tx("mt.footerToggleOn", null, "开启：经本规则发出的自动回复与人工审批回复，均附带默认 AI 代答尾标。")
-                : tx("mt.footerToggleOff", null, "关闭：经本规则发出的自动回复与人工审批回复，均不附加 AI / Collie 尾标。"))}</span>
-              <button type="button" class="switch" data-mt-toggle-footer role="switch" aria-checked="${d.include_ai_footer !== false}" aria-label="${esc(tx("mt.footerSwitchAria", null, "是否带 AI 尾标"))}"></button>
-            </div>
-            <div class="mt-safety-note">
-              <span>${esc(allowWrite
-                ? tx("mt.safetyWritesOn", null, "飞书安全边界：当前「允许写入」已开启，允许自动回复策略生效；外发内容仍受凭证防泄露校验保护。")
-                : tx("mt.safetyWritesOff", null, "飞书安全边界：「允许写入」已关闭 — 自动回复规则将自动降级为人工审批草稿，不会未经确认对外发送。"))}</span>
-              <button type="button" class="switch" data-mt-toggle-writes role="switch" aria-checked="${allowWrite}" aria-label="${esc(tx("mt.safetySwitchAria", null, "允许飞书写入操作"))}"></button>
-            </div>
-          </div>
-
-          <div class="mt-actions">
-            <button type="button" class="btn primary small" data-mt-save>${esc(tx("mt.saveRuleBtn", null, "保存规则"))}</button>
-            ${!d.isNew && d.id ? `<button type="button" class="btn small danger" data-mt-del>${esc(tx("mt.delRuleBtn", null, "删除规则"))}</button>` : ""}
+        </div>
+        <div ${d.scopes.group ? "" : "hidden"}>
+          <div class="mt-step-hint" style="margin-bottom:6px">${esc(tx("mt.groupsPickHint", null, "选择监听的群聊（仅选中的群进入判别）："))}</div>
+          <div class="mt-chip-list">${groupChipsHTML}</div>
+          <div class="mt-inline-row" style="margin-top:8px">
+            <input data-mt-custom-chat placeholder="${esc(tx("mt.customGroupPh", null, "手动添加群 ID 或群名"))}">
+            <button type="button" class="btn small" data-mt-add-chat>${esc(tx("mt.customGroupAdd", null, "添加"))}</button>
           </div>
         </div>
       </div>
-    </section>`;
+
+      <div class="mt-step" data-mt-step="filter">
+        <div class="mt-step-title">
+          <span>${esc(tx("mt.step2Title", null, "小模型判别提示词"))}</span>
+          <span class="mt-step-hint">${esc(tx("mt.step2Hint", null, "只做轻量过滤，未命中直接跳过，省去大模型调用"))}</span>
+        </div>
+        <div class="mt-grid-2">
+          <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
+          <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
+        </div>
+        ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
+        <label class="mt-field">
+          <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
+          <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
+        </label>
+      </div>
+
+      <div class="mt-step" data-mt-step="llm">
+        <div class="mt-step-title">
+          <span>${esc(tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Collie 执行）"))}</span>
+        </div>
+        <div class="mt-prompt-tip">
+          <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
+          <span class="mt-code-pill">memory/notes/guide.md</span>
+          <span>${esc(tx("mt.step3TipAfter", null, "— 命中后连同消息上下文一起交给 Collie 执行"))}</span>
+        </div>
+        <label class="mt-field">
+          <textarea class="mt-prompt-llm" data-mt-field="llm_prompt" rows="5" placeholder="${esc(tx("mt.llmPromptPh", null, "例如：先读取 memory/notes/guide.md，按最新规则整理答复并核对注意事项…"))}">${esc(d.llm_prompt)}</textarea>
+        </label>
+      </div>
+
+      <div class="mt-step" data-mt-step="reply">
+        <div class="mt-step-title">
+          <span>${esc(tx("mt.step4Title", null, "回复策略"))}</span>
+          <span class="mt-step-hint">${esc(tx("mt.step4Hint", null, "二选一，受飞书安全边界约束"))}</span>
+        </div>
+        <div class="mt-mode-grid">
+          <button type="button" class="mt-mode-card${d.reply_mode === "approval" ? " on" : ""}" data-mt-mode="approval">
+            <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
+            <span class="mt-mode-desc">${esc(tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
+          </button>
+          <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
+            <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
+            <span class="mt-mode-desc">${esc(tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
+          </button>
+        </div>
+        <div class="mt-safety-note" data-mt-footer-row>
+          <span><b>${esc(tx("mt.footerToggleTitle", null, "附带 AI 尾标"))}</b> · ${esc(d.include_ai_footer !== false
+            ? tx("mt.footerToggleOn", null, "开启：经本规则发出的自动回复与人工审批回复，均附带默认 AI 代答尾标。")
+            : tx("mt.footerToggleOff", null, "关闭：经本规则发出的自动回复和人工审批回复，均不附加 AI / Collie 尾标。"))}</span>
+          <button type="button" class="switch" data-mt-toggle-footer role="switch" aria-checked="${d.include_ai_footer !== false}" aria-label="${esc(tx("mt.footerSwitchAria", null, "是否带 AI 尾标"))}"></button>
+        </div>
+        <div class="mt-safety-note">
+          <span>${esc(allowWrite
+            ? tx("mt.safetyWritesOn", null, "飞书安全边界：当前「允许写入」已开启，允许自动回复策略生效；外发内容仍受凭证防泄露校验保护。")
+            : tx("mt.safetyWritesOff", null, "飞书安全边界：「允许写入」已关闭 — 自动回复规则将自动降级为人工审批草稿，不会未经确认对外发送。"))}</span>
+          <button type="button" class="switch" data-mt-toggle-writes role="switch" aria-checked="${allowWrite}" aria-label="${esc(tx("mt.safetySwitchAria", null, "允许飞书写入操作"))}"></button>
+        </div>
+      </div>
+    </div>`;
   }
 
-  function renderLogsCard(state) {
-    const draft = state.draft;
-    if (!draft || draft.isNew || !draft.id) return "";
+  function renderHitsPane(state) {
+    const d = state.draft;
     const filter = state.logFilter || "all";
     const hits = state.hits || [];
-    const title = tx("mt.logsTitle", { name: draft.name || tx("mt.unnamedRule", null, "未命名规则") }, `规则明细：${draft.name || "未命名规则"}`);
-
+    const st = state.stats?.[d.id] || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0 };
+    const metric = (label, val) => `<span class="mt-num">${esc(label)}<b>${Number(val || 0)}</b></span>`;
     const rowsHTML = state.hitsLoading
       ? `<div class="mt-empty">${esc(tx("mt.logsLoading", null, "正在读取明细…"))}</div>`
       : (!hits.length
@@ -452,21 +483,88 @@
           </div>`;
         }).join(""));
 
-    return `<section class="card mt-root" data-mt-logs>
-      <div class="card-h">
-        ${cardTitle("file-text", title)}
-        <div class="seg" role="tablist">
+    return `<div class="mt-hits-pane">
+      <div class="mt-log-toolbar">
+        <div class="mt-log-summary">
+          <span>${esc(tx("mt.ruleStats", null, "本规则统计："))}</span>
+          ${metric(tx("mt.miniConsumed", null, "消费"), st.consumed)}
+          ${metric(tx("mt.miniHit", null, "命中"), st.matched)}
+          ${metric(tx("mt.miniAuto", null, "自动"), st.auto_replied)}
+          ${metric(tx("mt.miniManual", null, "审批"), st.manual_replied)}
+        </div>
+        <div class="seg" role="tablist" aria-label="${esc(tx("mt.logFilterAria", null, "过滤记录筛选"))}">
           <button type="button" role="tab" aria-selected="${filter === "all"}" class="${filter === "all" ? "on" : ""}" data-mt-lf="all">${esc(tx("mt.logFilterAll", null, "全部"))}</button>
           <button type="button" role="tab" aria-selected="${filter === "hit"}" class="${filter === "hit" ? "on" : ""}" data-mt-lf="hit">${esc(tx("mt.logFilterHit", null, "仅命中"))}</button>
           <button type="button" role="tab" aria-selected="${filter === "skip"}" class="${filter === "skip" ? "on" : ""}" data-mt-lf="skip">${esc(tx("mt.logFilterSkip", null, "噪音跳过"))}</button>
         </div>
       </div>
       <div class="mt-log-list">${rowsHTML}</div>
-    </section>`;
+      <div class="mt-log-foot-note">${esc(tx("mt.logsFoot", { name: d.name || tx("mt.unnamedRule", null, "未命名规则") }, `仅展示绑定到「${d.name || "未命名规则"}」的最近 50 条过滤记录（保留 14 天）`))}</div>
+    </div>`;
+  }
+
+  function renderRuleSheet(state) {
+    const d = state.draft;
+    const modal = state.modal;
+    if (!d || !modal) return "";
+    const tab = modal.tab === "logs" && !d.isNew ? "logs" : "config";
+    const title = d.isNew ? tx("mt.newRuleSheetTitle", null, "新建消息过滤规则") : (d.name || tx("mt.unnamedRule", null, "未命名规则"));
+    const tabBar = d.isNew ? "" : `<div class="mt-sheet-subbar">
+      <div class="seg" role="tablist" aria-label="${esc(tx("mt.tabConfig", null, "规则配置"))}">
+        <button type="button" role="tab" aria-selected="${tab === "config"}" class="${tab === "config" ? "on" : ""}" data-mt-tab="config">${esc(tx("mt.tabConfig", null, "规则配置"))}</button>
+        <button type="button" role="tab" aria-selected="${tab === "logs"}" class="${tab === "logs" ? "on" : ""}" data-mt-tab="logs">${state.hitsLoaded
+          ? esc(tx("mt.tabLogs", { n: state.hits.length }, `过滤记录（${state.hits.length}）`))
+          : esc(tx("mt.tabLogsPlain", null, "过滤记录"))}</button>
+      </div>
+      <span class="mt-step-hint">${esc(metaTagsText(d))}</span>
+    </div>`;
+    const notice = state.sheetNotice?.text
+      ? `<div class="mt-sheet-notice ${state.sheetNotice.kind === "ok" ? "ok" : "attn"}" role="alert" data-mt-notice>
+          <span>${esc(state.sheetNotice.text)}</span>
+        </div>`
+      : "";
+    const dirtyNote = `<span class="mt-dirty-note" data-mt-dirty-note${state.draftDirty ? "" : " hidden"}>${esc(tx("mt.dirtyNote", null, "有未保存修改"))}</span>`;
+    const foot = tab === "logs"
+      ? `<div class="mt-sheet-foot">
+          <div class="mt-sheet-foot-group">${dirtyNote}</div>
+          <div class="mt-sheet-foot-group">
+            <button type="button" class="btn small" data-mt-tab="config">${esc(tx("mt.editThisRule", null, "编辑此规则"))}</button>
+            <button type="button" class="btn small primary" data-mt-sheet-close>${esc(tx("mt.done", null, "完成"))}</button>
+          </div>
+        </div>`
+      : `<div class="mt-sheet-foot">
+          <div class="mt-sheet-foot-group">
+            ${!d.isNew && d.id ? `<button type="button" class="btn small danger" data-mt-del>${esc(tx("mt.delRuleBtn", null, "删除规则"))}</button>` : ""}
+            ${dirtyNote}
+          </div>
+          <div class="mt-sheet-foot-group">
+            <button type="button" class="btn small" data-mt-sheet-close>${esc(tx("mt.cancel", null, "取消"))}</button>
+            <button type="button" class="btn small primary" data-mt-save>${esc(tx("mt.saveRuleBtn", null, "保存规则"))}</button>
+          </div>
+        </div>`;
+
+    return `<div class="sheet-handle" aria-hidden="true"></div>
+      <div class="mt-sheet-head">
+        <div class="mt-sheet-title">
+          ${icon("filter", "mt-ico")}
+          <h3 id="mt-sheet-title">${esc(title)}</h3>
+          ${d.isNew ? "" : renderStatusPill(d, state.providers || [], !!state.smEnabled)}
+        </div>
+        <div class="mt-sheet-head-right">
+          <span class="mt-step-hint">${esc(d.enabled ? tx("mt.pillEnabledFull", null, "已启用") : tx("mt.pillPausedFull", null, "已暂停"))}</span>
+          <button type="button" class="switch" data-mt-toggle-enabled role="switch" aria-checked="${d.enabled}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"></button>
+          <button type="button" class="icon-btn" data-mt-sheet-close aria-label="${esc(tx("mt.closeSheet", null, "关闭弹窗"))}">${icon("x", "mt-ico")}</button>
+        </div>
+      </div>
+      ${tabBar}
+      <div class="sheet-body mt-sheet-body">${tab === "logs" ? renderHitsPane(state) : renderConfigBody(d, state)}</div>
+      ${notice}
+      ${foot}`;
   }
 
   function renderAll(state) {
-    return renderStatsCard(state) + renderRulesCard(state) + renderLogsCard(state);
+    return `<div data-mt-slot="card">${renderCompactCard(state)}</div>
+      <dialog class="sheet mt-sheet" data-mt-sheet aria-modal="true" aria-labelledby="mt-sheet-title">${renderRuleSheet(state)}</dialog>`;
   }
 
   window.collieMsgTriggersView = {
@@ -474,9 +572,11 @@
     draftToPayload,
     validatePayload,
     scopeSummary,
-    renderStatsCard,
-    renderRulesCard,
-    renderLogsCard,
+    ruleModelState,
+    renderCompactCard,
+    renderConfigBody,
+    renderHitsPane,
+    renderRuleSheet,
     renderAll,
   };
 })();

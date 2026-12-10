@@ -151,6 +151,7 @@
   let seq = 100;
   const dismissed = new Set();
   const mutedAsks = new Set();
+  const promptHistory = [];
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
   const delivered = (at, machine_name, pane_id, dispatched = false) => ({
     state: dispatched ? "in_session" : "delivered", machine_name, pane_id,
@@ -262,6 +263,7 @@
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5" },
     entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
+    resource_alerts: demoResourceAlerts,
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
   });
   let routerStatus = "idle";
@@ -388,6 +390,58 @@
     { id: "t33", source: "github", thread: "github:alex/shop-api#58", from: "octo-dev", action: "candidate", status: "delivered", text: "issue_comment: 分页最后一页有重复数据，能看一下吗？@collie", at: ago(40), targets: ["collie"] },
     { id: "t34", source: "timer", thread: "chat:main", from: "", action: "respond", status: "delivered", text: "每天 9 点：检查各个任务的进展，有卡住的告诉我", at: ago(60 * 3), targets: ["collie"] },
   ];
+  const activityLogFact = (id, minutes, category, kind, severity, machine, session, summary, extra = {}) => ({
+    id, at: ago(minutes), first_at: ago(minutes + 4), category, kind, severity, machine, session, summary,
+    merged_count: 1, surfaced: "仅留痕（未打断主会话）", ...extra,
+  });
+  const activityLogFacts = [
+    activityLogFact("al-demo-1", 2, "alert", "res_warn", "warn", "hub", "", "hub 资源预警：可用内存 4.2 GiB / 32.0 GiB (13.1%)，1m 负载 14.8 / 8 核", {
+      merged_count: 3,
+      detail: { source: "资源采样", action: "已记录并检查空闲会话，未唤醒 Collie", basis: "发生时采集的资源读数", raw: "可用内存 4.2 GiB / 32.0 GiB (13.1%)；1m 负载 14.80 / 8 核\n过去 45 分钟内同级波动已折叠 3 次" },
+    }),
+    activityLogFact("al-demo-2", 5, "saved", "auto_approve", "ok", "macbook", "release-notes", "自动同意权限申请（release-notes · go test ./...）：Yes and always allow", {
+      detail: { source: "权限自动同意", action: "已选择 Yes and always allow", basis: "发生时记录的会话、命令摘要与所选选项", raw: "go test ./internal/orders/... -count=1" },
+    }),
+    activityLogFact("al-demo-3", 10, "alert", "res_ok", "ok", "hub", "", "hub 资源恢复正常：可用内存 7.8 GiB / 32.0 GiB (24.4%)，已恢复新派活", {
+      surfaced: "主会话状态条已自动收起", detail: { source: "资源采样", action: "持续异常 7m0s 后由新鲜正常采样确认恢复", basis: "恢复时的资源读数与异常持续时间", raw: "可用内存 7.8 GiB / 32.0 GiB (24.4%)；1m 负载 4.10 / 8 核" },
+    }),
+    activityLogFact("al-demo-4", 12, "alert", "res_crit", "danger", "hub", "", "hub 资源危险（已自动暂停新派活）：可用内存 2.1 GiB / 32.0 GiB (6.6%)", {
+      surfaced: "已升级提示主会话状态条", detail: { source: "资源采样", action: "已暂停新派活并检查空闲会话", basis: "发生时采集的资源读数", raw: "可用内存 2.1 GiB / 32.0 GiB (6.6%)；PSI full=18.4" },
+    }),
+    activityLogFact("al-demo-5", 16, "saved", "quiet_ask", "ok", "macbook", "release-notes", "替 release-notes 完成终端确认：Yes, I trust this folder", {
+      surfaced: "计入「节省的注意力 → 静默代答」", detail: { source: "Collie 代答的终端确认", action: "自动选择 Yes, I trust this folder", basis: "对话记录中的窗格、选项、答案与作答时间", raw: "Yes, I trust this folder" },
+    }),
+    activityLogFact("al-demo-6", 24, "auto", "worker_gc", "info", "hub", "fix-flaky-test", "空闲会话 fix-flaky-test 已无损休眠（下次可原会话续跑）", {
+      detail: { source: "空闲休眠回收", action: "关闭终端并保留原会话续跑信息", basis: "休眠成功后记录", raw: "空闲达到回收时限，未发送中的草稿或后台任务" },
+    }),
+    activityLogFact("al-demo-7", 32, "saved", "silent_ack", "info", "hub", "chat:main", "安静消化你的消息「好的，这个晚点再合并」，未多发回复打扰", {
+      surfaced: "计入「节省的注意力 → 安静回执」", detail: { source: "安静模式", action: "保留上下文，不输出冗余确认", basis: "原消息与安静回执标记；追问撤回时同步消失", raw: "好的，这个晚点再合并" },
+    }),
+    activityLogFact("al-demo-8", 44, "saved", "auto_skip", "ok", "macbook", "release-notes", "自动跳过 CLI 升级（release-notes · Claude Code 2.1.x）：Skip until next version", {
+      detail: { source: "升级弹窗自动跳过", action: "已选择 Skip until next version", basis: "发生时记录的弹窗版本与所选选项", raw: "Update available (2.1.4 → 2.1.5)" },
+    }),
+    activityLogFact("al-demo-9", 58, "saved", "auto_trust", "ok", "hub", "fix-flaky-test", "自动信任工作目录并继续执行（fix-flaky-test）：Yes, I trust this folder", {
+      detail: { source: "目录自动信任", action: "已选择 Yes, I trust this folder", basis: "确认终端提交成功后记录", raw: "/home/alex/code/shop-api" },
+    }),
+    activityLogFact("al-demo-10", 76, "auto", "worker_resume", "info", "hub", "fix-flaky-test", "fix-flaky-test 遇到模型 API 错误（HTTP 529），30 秒后自动继续（第 1/3 次）", {
+      detail: { source: "瞬时错误自动续跑", action: "按退避计划自动继续", basis: "发生时记录的错误摘要与重试序号", raw: "HTTP 529 Overloaded (transient)" },
+    }),
+    activityLogFact("al-demo-11", 96, "saved", "task_done", "ok", "hub", "fix-flaky-test", "任务「统一订单分页边界处理」已完成并自动结案", {
+      surfaced: "计入「节省的注意力 → 已结案任务」", detail: { source: "任务跟进", action: "任务完成并结案", basis: "结案记录与任务文件标题", raw: "tasks/done/orders-pagination.md" },
+    }),
+    activityLogFact("al-demo-12", 130, "auto", "auto_archive", "info", "hub", "old-spike-probe", "闲置会话 old-spike-probe 已自动归档（可随时恢复）", {
+      detail: { source: "闲置会话自动归档", action: "移入归档，不删除会话", basis: "会话状态与同版本自动归档核查记录", raw: "闲置达到设置时限" },
+    }),
+  ];
+  let demoResourceAlerts = new URLSearchParams(location.search).has("resource-alert") ? [{
+    id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+    summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: ago(3),
+  }] : [];
+  window.demoResourceAlerts = (visible) => {
+    demoResourceAlerts = visible ? [{ id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger", summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString() }] : [];
+    pushAll();
+  };
+
   const larkThread = "ext:larkx:oc_1#m2";
   const larkThreadMessages = [
     { from: "你", at: ago(4), text: "帮我总结今天的讨论" },
@@ -825,11 +879,34 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     proc: { state: "running" }, status: { state: "ok", account: "you" } };
   extData.extensions.push(ghExt);
   const markets = [
-    { repo: ghManifest.market.repo, name: "Duomu 扩展市场", ref: "main", installed: { github: ghManifest.version },
-      index: [{ id: "github", version: ghManifest.version, name: "GitHub", description: ghManifest.description }] },
-    { repo: "owner/duomu-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true, installed: { notes: "1.0.0" },
-      index: [{ id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" }, { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" }] },
+    { repo: ghManifest.market.repo, name: "Duomu 扩展市场", ref: "main", commit: "8f3a1c2",
+      installed: { github: ghManifest.version, "lark-bot": "0.1.6" },
+      upgradable: { github: true, "lark-bot": true },
+      index: [
+        { id: "github", version: "0.1.1", name: "GitHub", description: ghManifest.description },
+        { id: "lark-bot", version: "0.1.7", name: "飞书机器人", description: "将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。" },
+      ] },
+    { repo: "owner/duomu-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true,
+      installed: { notes: "1.0.0", photos: "0.2.0" }, upgradable: { notes: true, photos: true },
+      index: [
+        { id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" },
+        { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" },
+      ] },
   ];
+  const marketAutoUpdate = { enabled: true, interval_minutes: 30, last_check_at: ago(4), last_check_error: "" };
+  const recentUpdates = [
+    { id: "photos", name: "相册", repo: "owner/duomu-extensions", from: "0.2.0", to: "0.3.0", trigger: "auto", status: "rolled_back", reason: "新版本启动健康检查超时，已自动恢复 0.2.0", at: ago(25) },
+    { id: "lark-bot", name: "飞书机器人", repo: ghManifest.market.repo, from: "0.1.5", to: "0.1.6", trigger: "auto", status: "ok", reason: "", at: ago(60 * 26) },
+    { id: "notes", name: "笔记搜索", repo: "owner/duomu-extensions", from: "1.0.0", to: "1.1.0", trigger: "manual", status: "deferred", reason: "检测到正在发送消息，延后 2 分钟完成切换", at: ago(60 * 50) },
+  ];
+  const marketBundle = () => ({ markets, auto_update: marketAutoUpdate, active_jobs: [], recent_updates: recentUpdates });
+  const markMarketUpdated = (repo, id, to) => {
+    const m = markets.find((x) => x.repo === repo);
+    if (!m) return;
+    m.installed = m.installed || {};
+    m.installed[id] = to;
+    if (m.upgradable) m.upgradable[id] = false;
+  };
   const gh = { login: "you", source: "gh", at: ago(5), settings: { repos: "example/shop-api, example/shop-web", review: true, assign: true, ci: true, mention: true, team: false, new_issues: true } };
   const ghItem = (repo, number, title, actor, kind, why, mins, type = "PullRequest") => ({
     id: `${repo}/${type === "PullRequest" ? "pulls" : "issues"}/${number}`, repo, number, type, title, actor, kind, why,
@@ -1058,6 +1135,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json(settings);
     }
     if (p === "/api/super/aliases") return json(aliases());
+    if (p === "/api/super/prompt-history") {
+      if (method === "POST") {
+        const text = String(body.text || "").trim();
+        if (!text) return json({ error: "empty prompt" }, 400);
+        if (promptHistory[0] !== text) {
+          promptHistory.unshift(text);
+          if (promptHistory.length > 100) promptHistory.length = 100;
+        }
+      }
+      return json({ items: [...promptHistory] });
+    }
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
@@ -1208,6 +1296,30 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json({ deleted, missing: ids.filter((id) => !deleted.includes(id)) });
     }
+    if (p === "/api/super/resource-alert/mute" && method === "POST") {
+      const until = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+      demoResourceAlerts = demoResourceAlerts.map((alert) => ({ ...alert, muted_until: until }));
+      pushAll();
+      return json({ ok: true, muted_until: until });
+    }
+    if (p === "/api/super/activity-logs") {
+      const cat = q.get("cat") || "all", machine = q.get("machine") || "", query = (q.get("q") || "").toLowerCase();
+      const days = Number(q.get("days") || 30), since = Date.now() - days * 24 * 60 * 60 * 1000;
+      const matches = (item, ignoreCat = false) => (ignoreCat || cat === "all" || item.category === cat) &&
+        (!machine || item.machine === machine) && Date.parse(item.at) >= since &&
+        (!query || JSON.stringify(item).toLowerCase().includes(query));
+      const counts = { all: 0, alert: 0, saved: 0, auto: 0 };
+      for (const item of activityLogFacts) if (matches(item, true)) { counts.all++; counts[item.category]++; }
+      let rows = activityLogFacts.filter((item) => matches(item)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id));
+      const before = q.get("before");
+      if (before) {
+        const [sec, id] = before.split(":");
+        rows = rows.filter((item) => Math.floor(Date.parse(item.at) / 1000) < Number(sec) || Math.floor(Date.parse(item.at) / 1000) === Number(sec) && item.id < id);
+      }
+      const limit = Math.min(200, Math.max(1, Number(q.get("limit") || 50)));
+      const page = rows.slice(0, limit), last = page.at(-1);
+      return json({ items: page, counts, machines: [...new Set(activityLogFacts.map((item) => item.machine).filter(Boolean))].sort(), next_before: rows.length > limit && last ? `${Math.floor(Date.parse(last.at) / 1000)}:${last.id}` : "" });
+    }
     if (p === "/api/super/triggers") return json({ triggers, threads, lark_threads: {
       [larkThread]: { name: "产品周会", topic: larkThreadMessages[0].text, is_topic: true, from: "你", at: larkThreadMessages[1].at },
     } });
@@ -1215,14 +1327,46 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/ext/header-status") return json({ slots: [] });
     if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, other_trigger_enabled: body.other_trigger_enabled ?? extData.other_trigger_enabled, other_trigger: body.other_trigger ?? extData.other_trigger, footer: body.footer ?? extData.footer }); return json({ trigger: extData.trigger, other_trigger_enabled: extData.other_trigger_enabled, other_trigger: extData.other_trigger, footer: extData.footer }); }
     if (p === "/api/ext") return json(extData);
-    if (p === "/api/ext-markets") return json({ markets });
+    if (p === "/api/ext-markets") return json(marketBundle());
+    if (p === "/api/ext-markets/check" && method === "POST") { marketAutoUpdate.last_check_at = new Date().toISOString(); return json(marketBundle()); }
+    if (p === "/api/ext-markets/auto-update" && method === "POST") { marketAutoUpdate.enabled = !!body.enabled; return json(marketBundle()); }
+    if (p === "/api/ext-markets/install" && method === "POST") {
+      const m = markets.find((x) => x.repo === body.repo);
+      const e = m?.index?.find((x) => x.id === body.id);
+      const prev = m?.installed?.[body.id] || "";
+      if (m && e) {
+        markMarketUpdated(m.repo, e.id, e.version);
+        recentUpdates.unshift({ id: e.id, name: e.name || body.id, repo: m.repo, from: prev, to: e.version, trigger: "manual", status: "ok", reason: "", at: new Date().toISOString() });
+      }
+      return json({ ...marketBundle(), view: {}, result: { id: body.id, name: e?.name || body.id, from: prev, to: e?.version || "", trigger: "manual", status: "ok" } });
+    }
+    if (p === "/api/ext-markets/update-all" && method === "POST") {
+      const results = [];
+      for (const m of markets) {
+        if (m.disabled) continue;
+        for (const e of m.index || []) {
+          const have = m.installed?.[e.id] || "";
+          if (!have || m.upgradable?.[e.id] === false) continue;
+          markMarketUpdated(m.repo, e.id, e.version);
+          results.push({ id: e.id, name: e.name || e.id, repo: m.repo, from: have, to: e.version, trigger: "manual", status: "ok", reason: "", at: new Date().toISOString() });
+          recentUpdates.unshift(results[results.length - 1]);
+        }
+      }
+      return json({ ...marketBundle(), results });
+    }
     if (p === "/api/ext-markets/state" || p === "/api/ext-markets/remove") {
       const i = markets.findIndex((market) => market.repo === body.repo);
       if (i >= 0) {
         if (p.endsWith("/remove")) markets.splice(i, 1);
         else markets[i].disabled = body.disabled;
       }
-      return json({ markets });
+      return json(marketBundle());
+    }
+    if (method === "POST" && /^\/api\/ext\/[^/]+$/.test(p)) {
+      const id = decodeURIComponent(p.slice("/api/ext/".length));
+      const extEntry = extData.extensions.find((x) => x.manifest.id === id);
+      if (extEntry && body.auto_update !== undefined) extEntry.setting.auto_update = body.auto_update;
+      return json({ view: extEntry || null });
     }
     if (p === "/api/ext/lark-bot/personal") {
       const id = body.bot_id || q.get("bot_id"), current = botPersonal.get(id) || {};

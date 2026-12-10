@@ -3,7 +3,6 @@ package collie
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -469,9 +468,11 @@ func TestAutoApproveCommandWorkerGuardsAndQuietRecord(t *testing.T) {
 		if len(sp.notifyBuf) != 0 {
 			t.Fatalf("expected no push/webhook notifications, got %d", len(sp.notifyBuf))
 		}
-		if len(sp.st.Triggers) != 1 || sp.st.Triggers[0].Source != "system" || sp.st.Triggers[0].Status != "delivered" ||
-			!strings.Contains(sp.st.Triggers[0].Text, "go test ./...") {
-			t.Fatalf("expected quiet system delivered trigger, got %+v", sp.st.Triggers)
+		if len(sp.st.Triggers) != 0 {
+			t.Fatalf("auto-approve must not enqueue a system trigger, got %+v", sp.st.Triggers)
+		}
+		if !activityContains(t, sp.db, "go test ./...") || countActivityKind(t, sp.db, "auto_approve") != 1 {
+			t.Fatalf("expected one auto_approve activity record with command summary, rows=%v", activityRows(t, sp.db))
 		}
 	})
 }

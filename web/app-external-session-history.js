@@ -257,6 +257,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#x-forget").hidden = !h || cold;
   }
   async function openHist(hid, restore = null) {
+    (0, shared.resetTailView)();
     const el = (0, shared.$)("#x-thread");
     const opening = (0, shared.resetEarlier)(el, null);
     const isWorkerHistory = (h) => h && (h.owned || shared.sup.workers.some((w) =>

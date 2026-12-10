@@ -108,12 +108,48 @@
           <div class="d-meta"><span class="status" id="x-status"></span><span class="muted mono session-cwd" id="x-cwd"></span></div>
         </div>
         <div class="hdr-slots" id="ext-hdr-slots" data-hdr-slots hidden></div>
+        <div class="seg" id="x-mode-seg" hidden role="tablist" aria-label="历史会话视图" data-i18n-aria="hist.viewSeg">
+          <button type="button" role="tab" data-x-mode="chat" class="on" data-i18n="pane.modeChat" aria-selected="true">对话</button>
+          <button type="button" role="tab" data-x-mode="screen" data-i18n="pane.modeScreen" aria-selected="false">屏幕</button>
+        </div>
         <div class="cwd-tip" id="x-cwd-tip" role="tooltip" hidden></div>
       </header>
       <details class="worker-plan" id="x-plan" hidden></details>
       <div class="viewer chatbg">
         <div class="thread" id="x-thread"></div>
         <div class="working-row" id="x-working" hidden></div>
+        <div class="tail-wrap" id="x-tail" hidden>
+          <div class="tail-meta-bar" id="x-tail-meta" hidden>
+            <div class="tail-meta-info">
+              <span class="tail-meta-group">
+                <span class="pill plain" data-i18n="hist.tailBadge">只读尾屏快照</span>
+                <span id="x-tail-reason"></span>
+              </span>
+              <span class="tail-meta-sep tail-meta-sep-hide" aria-hidden="true">·</span>
+              <span class="tail-meta-group">
+                <span class="mono" id="x-tail-time"></span>
+                <span class="tail-meta-sep" aria-hidden="true">·</span>
+                <span id="x-tail-lines"></span>
+              </span>
+            </div>
+            <span class="fv-copy">
+              <button type="button" class="btn small ghost" id="x-tail-copy" command="--copy" commandfor="x-tail-pre">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+                <span data-i18n="hist.copyTail">复制尾屏</span>
+              </button>
+              <span class="fv-copy-tip" role="status"></span>
+            </span>
+          </div>
+          <pre class="tail-pre" id="x-tail-pre" tabindex="0"></pre>
+          <div class="tail-empty" id="x-tail-empty" hidden>
+            <div class="tail-empty-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
+            </div>
+            <h4 data-i18n="hist.tailEmptyTitle">未留存回收前尾屏</h4>
+            <p data-i18n="hist.tailEmptyBody">该会话结束于旧版本或无终端画面，仍可在「对话」页查看记录或继续此会话。</p>
+            <button type="button" class="btn small" id="x-tail-back" data-i18n="hist.backToChat">回到对话</button>
+          </div>
+        </div>
       </div>
       <form class="composer" id="x-composer" hidden>
         <div class="cbox">

@@ -292,11 +292,14 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 		sp.cancelLarkDeliveryLocked(list[0])
 		return larkDelivery{}, false, 0, false
 	}
-	if req := list[0].LarkRequest; req != nil && req.Doc != nil && target != routerName {
+	if req := list[0].LarkRequest; list[0].Source == larkSource && req != nil && target != routerName {
 		w := sp.st.Workers[target]
-		if w == nil || w.Ended || w.Conv != strings.TrimPrefix(list[0].Thread, extThreadPrefix) ||
-			w.PaneID != pane || !w.matchesDocAccess(lark.mode == larkRestricted) {
-			return larkDelivery{}, false, 0, false
+		if req.Doc != nil || req.OtherTrigger || (w != nil && w.Restricted) {
+			restricted := (req.Doc != nil || req.OtherTrigger) && lark.mode == larkRestricted
+			if w == nil || w.Ended || w.Conv != strings.TrimPrefix(list[0].Thread, extThreadPrefix) ||
+				w.PaneID != pane || !w.matchesDocAccess(restricted) {
+				return larkDelivery{}, false, 0, false
+			}
 		}
 	}
 	if t := list[0]; t.Source == larkBotSource || t.WatchOriginSource == larkBotSource {
@@ -340,6 +343,11 @@ func (sp *Super) deliverWithoutCompact(ctx context.Context, target string, list 
 func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*Trigger, checkCompact bool) {
 	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
 	sp.mu.Lock()
+	// Hold the reservation across the whole dispatch, including the attempt
+	// journal write and the blocking prompt/read-back, so recoverDeliveries
+	// cannot touch this target while the send is in flight.
+	sp.beginDeliveryInFlightLocked(target)
+	defer sp.endDeliveryInFlight(target)
 	if sp.deliveryAwaitingReadBackLocked(target, "") {
 		sp.mu.Unlock()
 		return
@@ -393,6 +401,13 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	if rejectedRetry && !private {
 		baselines = sp.captureRetryBaselines(ctx, pane, list)
 		baseline = baselines[0]
+		if !retryBaselineUsable(baseline) {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return
+			}
+			sp.deferRetryBaseline(ctx, target, pane, list)
+			return
+		}
 	}
 	var text string
 	var ok bool
@@ -419,19 +434,27 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	}
 	var evidence deliveryReceipt
 	var err error
+	promptCtx, cancelPrompt := sp.deliveryPromptContext(ctx)
+	defer cancelPrompt()
 	switch {
 	case rejectedRetry:
 		evidence.Baseline = baseline
-		err = h.promptWithLog(ctx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
+		err = h.promptWithLog(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence, sp.retryLogCheck(target, pane, list, baseline))
 	case tracked, workerRetry:
-		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
+		err = h.prompt(promptCtx, pane, text, "#"+list[0].ID+" · ", &evidence)
+	case !private && target == routerName:
+		err = h.promptEvent(promptCtx, pane, text, receiptProbe(list[0].ID))
 	case !private:
-		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", nil)
+		err = h.prompt(promptCtx, pane, text, receiptProbe(list[0].ID), nil)
 	default:
-		err = h.Prompt(ctx, pane, text)
+		err = h.Prompt(promptCtx, pane, text)
 	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	var stopActivity *ActivityLogInput
+	defer func() {
+		sp.mu.Unlock()
+		sp.recordWorkerStopActivity(stopActivity)
+	}()
 	if err != nil {
 		var he *HerdrError
 		switch {
@@ -439,7 +462,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			if private {
 				sp.finishDeliveryLocked(target, list, false, "Collie 拒绝了问题")
 			} else {
-				sp.deliveryRejectedLocked(target, pane, list, he.Message)
+				stopActivity = sp.deliveryRejectedLocked(target, pane, list, he.Message)
 			}
 		case he != nil && he.Code == "prompt_unconfirmed":
 			reason := he.Message
@@ -462,7 +485,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				}
 				sp.finishDeliveryLocked(target, list, false, reason, evidence)
 			}
-		case ctx.Err() != nil && he == nil:
+		case (ctx.Err() != nil || promptCtx.Err() != nil) && he == nil:
 			// Shutdown or a deadline can interrupt the read-back after submission.
 			// Keep the journal intact so the next tick can check the terminal.
 			logDeliveryError(target, list[0], err)

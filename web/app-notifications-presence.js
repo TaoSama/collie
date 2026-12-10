@@ -217,6 +217,7 @@ collieApp.register(function* (shared) {
     s.hasPending = Array.isArray(s.pending);
     s.livePending = live && s.hasPending;
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
+    s.resource_alerts = live && Array.isArray(s.resource_alerts) ? s.resource_alerts : [];
     // Preserve entries sliding off the front of the hub's 200-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
     // anchored historical message never vanishes from the DOM on SSE updates.
@@ -249,7 +250,12 @@ collieApp.register(function* (shared) {
   const liveWorkerPane = (w) => !w.ended && shared.state.agents.find((a) => workerOwnsPane(w, a));
   const workerLabel = (w) => { const a = liveWorkerPane(w); return a ? title(a) : w.name; };
   const routerPane = () => shared.state.agents.find(shared.isLocalRouter)?.pane_id;
-  const paneOf = (name) => name === shared.ROUTER ? routerPane() : shared.state.agents.find((a) => a.name === name)?.pane_id;
+  const paneOf = (name) => {
+    if (name === shared.ROUTER) return routerPane();
+    const w = shared.sup?.workers?.find((x) => !x.ended && x.name === name);
+    if (w) return liveWorkerPane(w)?.pane_id;
+    return shared.state.agents.find((a) => !a.hub && a.name === name)?.pane_id;
+  };
   const recoveryStatus = (s) => s === "retrying" || s === "error";
   // Live work and dialogs take precedence when the two streams update separately.
   const workerStatus = (w, pane = liveWorkerPane(w)) => {

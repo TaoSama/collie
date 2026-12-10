@@ -15,7 +15,7 @@
   const chatsOf = (bot, convs) => bot.binding?.id ? convs.filter((c) => c.chat?.startsWith(bot.binding.id + "/")) : [];
 
   function page(v, machines, qr, convs, state, ui) {
-    const { esc, ico, pageHead, extIcon, st, machineName, machine, machineNote, proxy, notes, logs, management, actionsHTML } = ui;
+    const { esc, ico, pageHead, extIcon, st, machineName, machine, machineNote, proxy, notes, logs, management, actionsHTML, updateBarHTML } = ui;
     const m = globalThis.CollieI18n?.localizeExtManifest?.(v.manifest) || v.manifest;
     const bots = v.status?.bots || [], requested = state.botID;
     const selected = bots.find((b) => b.id === requested) || bots[0];
@@ -36,13 +36,15 @@
         <div class="form">${status ? `<p class="ext-warn">${esc(status)}</p>` : ""}${machine}${machineNote}${proxy}
           <div class="form-actions" data-ext-proxy-action hidden><button type="button" class="btn small primary" data-ext-proxy-apply>${tx("ext.proxyApply", "应用网络代理")}</button></div></div></details>
       <details class="lark-bot-settings-section" data-bot-section="personal"><summary>${tx("bot.personalSec", "飞书个人号")} <small>${state.personalAvailable ? tx("bot.stConnected", "已连接") : tx("bot.stOffline", "未连接")}</small></summary><div class="form"><p class="ext-desc">${tx("bot.personalDesc", "开启并登录飞书个人号后，可为各机器人绑定本人私聊。")}</p><a href="#/auto/hooks/ext/larkx">${tx("bot.personalLink", "前往飞书个人号设置")}</a></div></details>
-      <details class="lark-bot-settings-section" data-bot-section="notes"><summary>${tx("bot.notesSec", "说明与最近日志")}</summary>${notes}${logs}</details>
+      <details class="lark-bot-settings-section" data-bot-section="notes" open><summary>${tx("bot.notesSec", "说明与最近日志")}</summary>${notes}${logs}</details>
       <details class="lark-bot-settings-section" data-bot-section="management"><summary>${tx("bot.manageSec", "停用或卸载")}</summary>${management}</details>
     </section>`;
     const src = m.market ? tx("ext.srcMarket", "市场") : m.local ? tx("ext.srcLocal", "本地") : tx("ext.srcBuiltin", "内置");
     const title = pageHead(esc(m.name), `<span class="muted">${esc(m.version)} · ${src}</span>`, extIcon(m, st, true));
+    const updateBar = typeof updateBarHTML === "function" ? updateBarHTML("lark-bot", state) : "";
     return `<div class="lark-bot-page${openDetail ? " detail-open" : ""}" data-ext="lark-bot">
       <div class="lark-bot-head">${title}<button type="button" class="btn primary" data-bot-add>${ico("plus")} ${tx("bot.add", "新增机器人")}</button></div>
+      ${updateBar ? `<section class="card ext-update-card">${updateBar}</section>` : ""}
       <div class="lark-bot-layout">${menu}${selected ? detail(selected, v, chatsOf(selected, convs), state.personal?.[selected.id], { ...ui, avatar, pill, botAgentHTML: state.botAgentHTML }) : ""}</div>
       <div class="lark-bot-shared">${settings}${actionsHTML(v)}</div>${state.botWizard ? wizard(v, state.botWizard, qr, state, ui) : ""}</div>`;
   }

@@ -127,18 +127,20 @@ func (sp *Super) recentTopicsLocked(since time.Time, max int) []string {
 
 // topicView is one topic of the main chat, for the browser's topic bar.
 type topicView struct {
-	Name       string    `json:"name"`
-	Color      int       `json:"color"` // 1…topicColors
-	State      string    `json:"state"` // pending | doing | done
-	Count      int       `json:"count"`
-	Latest     time.Time `json:"latest,omitzero"`
-	LastChatAt        time.Time `json:"last_chat_at,omitzero"`
-	DoneAt            time.Time `json:"done_at,omitzero"`
-	BusySince         time.Time `json:"busy_since,omitzero"`
-	BusySinceFallback bool      `json:"busy_since_fallback,omitempty"`
-	PendingID         string    `json:"pending_id,omitempty"`
-	PendingIDs []string  `json:"pending_ids,omitempty"`
-	Worker     string    `json:"worker,omitempty"` // the latest worker on it
+	Name                string     `json:"name"`
+	Color               int        `json:"color"` // 1…topicColors
+	State               string     `json:"state"` // pending | doing | done
+	Count               int        `json:"count"`
+	Latest              time.Time  `json:"latest,omitzero"`
+	LastChatAt          time.Time  `json:"last_chat_at,omitzero"`
+	DoneAt              time.Time  `json:"done_at,omitzero"`
+	BusySince           time.Time  `json:"busy_since,omitzero"`
+	BusySinceFallback   bool       `json:"busy_since_fallback,omitempty"`
+	PendingID           string     `json:"pending_id,omitempty"`
+	PendingIDs          []string   `json:"pending_ids,omitempty"`
+	Worker              string     `json:"worker,omitempty"` // the latest worker on it
+	HasWaitingTimer     bool       `json:"has_waiting_timer,omitempty"`
+	WaitingTimerNextRun *time.Time `json:"waiting_timer_next_run,omitempty"`
 }
 
 func isTopicChatEntry(e *Entry) bool {
@@ -154,6 +156,10 @@ func topicStateRank(state string) int {
 	default:
 		return 2
 	}
+}
+
+func isWaitingTopicTimer(t *Timer) bool {
+	return t != nil && t.Enabled && !t.NextRun.IsZero() && isMainThread(t.Thread) && isOneShotTimerSpec(t.Spec)
 }
 
 // topicViewsLocked summarises the topics of the main chat entries in memory.
@@ -202,6 +208,24 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			out[i].PendingIDs = append(out[i].PendingIDs, p.ID)
 		}
 		out[i].PendingID = p.ID
+	}
+	for _, t := range sp.st.Timers {
+		if !isWaitingTopicTimer(t) {
+			continue
+		}
+		name := cleanTopic(t.Topic)
+		if name == "" {
+			continue
+		}
+		i := ensure(name)
+		out[i].HasWaitingTimer = true
+		if out[i].WaitingTimerNextRun == nil || t.NextRun.Before(*out[i].WaitingTimerNextRun) {
+			nextRun := t.NextRun
+			out[i].WaitingTimerNextRun = &nextRun
+		}
+		if out[i].State != topicPending {
+			out[i].State = topicDoing
+		}
 	}
 	latestWorker := map[string]*Worker{}
 	workerDoneAt := map[string]time.Time{}

@@ -198,27 +198,33 @@ func (ps *extProcs) serve(conn io.ReadWriteCloser, home string) {
 }
 
 // attach finds the running program for h, or starts it; a changed manifest
-// or config restarts it.
+// or config restarts it. After shutting a stale program down it re-checks
+// the map: another attachment may have installed a replacement while the
+// shutdown ran, and overwriting it here would orphan a second live process.
 func (ps *extProcs) attach(home string, h extStartHeader, hub *lineWriter) *extProc {
 	key := extKey(h)
-	ps.mu.Lock()
-	p := ps.byID[h.ID]
-	if p != nil && p.key != key {
+	var p *extProc
+	for {
+		ps.mu.Lock()
+		p = ps.byID[h.ID]
+		if p == nil {
+			p = &extProc{home: home, id: h.ID, key: key, hdr: h, inflight: map[string]struct{}{}, own: map[string]chan extproto.Frame{},
+				quit: make(chan struct{}), done: make(chan struct{})}
+			p.state = extProcState{State: extStarting, Since: time.Now().Format(time.RFC3339)}
+			ps.byID[h.ID] = p
+			ps.mu.Unlock()
+			go p.run(ps)
+			go p.leaseWatch(ps)
+			break
+		}
+		if p.key == key {
+			ps.mu.Unlock()
+			break
+		}
 		delete(ps.byID, h.ID)
 		ps.mu.Unlock()
 		p.shutdown()
-		ps.mu.Lock()
-		p = nil
 	}
-	if p == nil {
-		p = &extProc{home: home, id: h.ID, key: key, hdr: h, inflight: map[string]struct{}{}, own: map[string]chan extproto.Frame{},
-			quit: make(chan struct{}), done: make(chan struct{})}
-		p.state = extProcState{State: extStarting, Since: time.Now().Format(time.RFC3339)}
-		ps.byID[h.ID] = p
-		go p.run(ps)
-		go p.leaseWatch(ps)
-	}
-	ps.mu.Unlock()
 	p.mu.Lock()
 	var orphaned []string
 	var prog *lineWriter
@@ -405,6 +411,19 @@ func (p *extProc) control(hub *lineWriter, f extproto.Frame) {
 		p.mu.Unlock()
 		b, _ := json.Marshal(st)
 		hub.frame(extproto.Frame{ID: f.ID, Result: b})
+	case "$proc.keep":
+		var params struct {
+			Versions []string `json:"versions"`
+		}
+		if err := json.Unmarshal(f.Params, &params); err != nil {
+			hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrInvalidParams, "bad package versions")})
+			return
+		}
+		if err := cleanPackageVersions(filepath.Join(extDir(p.home, p.id), "pkg"), params.Versions); err != nil {
+			hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrInternal, "%s", err)})
+			return
+		}
+		hub.frame(extproto.Frame{ID: f.ID, Result: json.RawMessage("{}")})
 	default:
 		hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrUnknownMethod, "%s", f.Method)})
 	}

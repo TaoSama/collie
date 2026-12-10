@@ -77,7 +77,13 @@
   }
 
   function resize() {
-    parent.postMessage({ type: "collie-diagram-size", height: Math.ceil(document.body.getBoundingClientRect().height) }, "*");
+    const box = host.querySelector("svg")?.viewBox?.baseVal;
+    parent.postMessage({
+      type: "collie-diagram-size",
+      height: Math.ceil(document.body.getBoundingClientRect().height),
+      width: Math.ceil(box?.width || 0),
+      diagramHeight: Math.ceil(box?.height || 0),
+    }, "*");
   }
 
   function raiseNote(event, node, detail) {

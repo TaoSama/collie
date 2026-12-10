@@ -58,28 +58,37 @@ test("right-aligns numeric columns and honors explicit table alignment", () => {
 test("adds a code toolbar and only closes fences on a matching standalone line", () => {
   const src = ["````text", "echo ```", "```", "```` trailing", "<tag>", "`````  ", "after"].join("\n");
   const html = reply(src);
-  assert.match(html, /class="md-code-bar"><span>text<\/span><button[^>]+><svg[^]*?<span>复制<\/span><\/button>/);
+  assert.match(html, /class="md-code-lang">text<\/span>/);
+  assert.doesNotMatch(html, /data-share-block="code"/);
+  assert.match(html, /class="md-code-copy" aria-label="复制代码"><svg[^]*?<span>复制<\/span><\/button>/);
   assert.match(html, /<pre><code>echo ```\n```\n```` trailing\n&lt;tag&gt;<\/code><\/pre><\/div><p>after<\/p>/);
-  assert.match(reply("~~~go\r\npackage main\r\n~~~"), /<span>Go<\/span>.*data-lang="go"/);
-  assert.match(reply("``` <unsafe>\n partial"), /<span>&lt;unsafe&gt;<\/span>.*<pre><code> partial<\/code><\/pre>/);
-  assert.match(reply("```\n"), /<span>纯文本<\/span>/);
+  assert.match(reply("~~~go\r\npackage main\r\n~~~"), /<span class="md-code-lang">Go<\/span>.*data-lang="go"/);
+  assert.match(reply("``` <unsafe>\n partial"), /<span class="md-code-lang">&lt;unsafe&gt;<\/span>.*<pre><code> partial<\/code><\/pre>/);
+  assert.match(reply("```\n"), /<span class="md-code-lang">纯文本<\/span>/);
   assert.doesNotMatch(md("```go\npackage main\n```"), /md-code/);
 });
 
-test("main chat opts into code copy independently of rich Markdown formatting", () => {
+test("main chat opts into block sharing without leaking entries to session threads", () => {
   const src = "# Heading\n\n```go\npackage main\n```\n\n```\n<&>\n```\n\n`inline`\n\n```mermaid\ngraph TD; A-->B\n```";
   const plain = md(src, { rich: true });
-  const html = md(src, { rich: true, copyCode: true });
+  const copied = md(src, { rich: true, copyCode: true });
+  const html = md(src, { rich: true, copyCode: true, shareBlocks: true });
   assert.match(html, /^<h2>Heading<\/h2>/);
   assert.equal([...html.matchAll(/aria-label="复制代码"/g)].length, 2);
+  assert.equal([...html.matchAll(/data-share-block="code"/g)].length, 2);
+  assert.match(html, /data-share-block="mermaid"/);
+  assert.doesNotMatch(copied, /data-share-block=/);
+  assert.doesNotMatch(md(src, { session: true, rich: true }), /data-share-block=/);
+  assert.equal([...copied.matchAll(/aria-label="复制代码"/g)].length, 2, "copy remains enabled independently");
   assert.match(html, /data-lang="go"><span class="hl-k">package<\/span> main/);
   assert.match(html, /<pre><code>&lt;&amp;&gt;<\/code><\/pre>/);
   assert.match(html, /data-rich-card="mermaid"/);
-  assert.doesNotMatch(plain, /md-code-copy/);
+  assert.doesNotMatch(plain, /md-code-copy|data-share-block=/);
   assert.equal(md(src, { rich: true }), plain);
+  assert.equal(md(src, { rich: true, copyCode: true }), copied, "cache remains isolated from the share-enabled variant");
   assert.match(md("~~~~text\nfirst\n~~~\nlast\n~~~~", { copyCode: true }),
     /md-code-copy[^]*<pre><code>first\n~~~\nlast<\/code><\/pre>/);
-  assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true, cwd: e.cwd, workers \}\)/);
+  assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers \}\)/);
 });
 
 test("rich chat links decorate forge objects and keep custom inline labels", () => {
@@ -152,10 +161,13 @@ test("only links known workers in prose and matching inline code", () => {
 test("rich table controls carry exact Markdown and classify narrow and wide tables", () => {
   const short = "| List | Total |\n| --- | ---: |\n| A \\| B | 12 |";
   const wide = "| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |";
-  const html = md(short + "\n\n" + wide, { rich: true });
+  const html = md(short + "\n\n" + wide, { rich: true, shareBlocks: true });
   assert.ok(html.includes(`data-table-source="${esc(short)}"`));
   assert.match(html, /data-table-format="TSV"[^>]*>TSV<\/button>/);
   assert.match(html, /data-table-format="MD"[^>]*>MD<\/button>/);
+  assert.match(html, /class="md-table-share" data-share-block="table"/);
+  assert.doesNotMatch(html, /class="[^"]*md-table-copy[^"]*" data-share-block/);
+  assert.doesNotMatch(md(short, { rich: true }), /data-share-block=/);
   assert.match(html, /md-table-small.*<th scope="col">List<\/th>.*<td>A \| B<\/td>/);
   assert.match(html, /md-table-wide.*md-table-scroll-hint/);
   assert.doesNotMatch(md(short), /data-table-format/);

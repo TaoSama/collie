@@ -384,6 +384,8 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 			return nil
 		}
 	}
+	var tailText string
+	var tailLines int
 	if !wk.Stopped {
 		if wk.launching && wk.PaneID == "" && wk.WorkspaceID == "" {
 			// Nothing has been published yet: cancel launch and let the spawn
@@ -396,6 +398,17 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 				wk.stopping = true
 				old := *wk
 				sp.mu.Unlock()
+				// Capture the last screen without holding the global lock: this
+				// is a local socket or cross-node RPC that can take seconds. A
+				// failed capture never blocks an explicit stop (unlike idle GC).
+				if tailText == "" && old.PaneID != "" {
+					captured, capturedLines, captureErr := s.captureTerminalTail(ctx, old.PaneID)
+					if captureErr != nil {
+						log.Printf("stop worker %s: capture terminal tail: %v", name, captureErr)
+					} else {
+						tailText, tailLines = captured, capturedLines
+					}
+				}
 				session, err := s.stopWorkerSessionGuarded(ctx, old, func() bool {
 					return sp.workerMatchesGeneration(name, wk, createdAt)
 				})
@@ -448,6 +461,13 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
 	}
 	now := sp.now()
+	if tailText != "" {
+		if key, ok := terminalTailKey(wk.Machine, wk.Kind, wk.Session); ok {
+			if err := s.saveTerminalTail(key, tailText, terminalTailReasonStopped, tailLines, now); err != nil {
+				log.Printf("stop worker %s: save terminal tail: %v", name, err)
+			}
+		}
+	}
 	reclaimDue := sp.onWorkerEndedLocked(wk, now)
 	err := sp.flushLocked()
 	sp.mu.Unlock()
@@ -481,7 +501,12 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.flush() // thread counts come from the DB
 	sp.mu.Lock()
-	ts := sp.st.Triggers
+	ts := make([]*Trigger, 0, len(sp.st.Triggers))
+	for _, tr := range sp.st.Triggers {
+		if !tr.ActivityOnly {
+			ts = append(ts, tr)
+		}
+	}
 	if len(ts) > 120 {
 		ts = ts[len(ts)-120:]
 	}

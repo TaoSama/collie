@@ -49,7 +49,7 @@ func (sp *Super) trustOwnDir(ctx context.Context, pane string) {
 			return
 		}
 		if choice, ok := matchAutoSkipCLIUpdate(a); ok {
-			sp.tryAutoDialog(ctx, pane, routerName, mainThread, nil, a, autoDialogMatch{
+			sp.tryAutoDialog(ctx, pane, routerName, nil, a, autoDialogMatch{
 				Action: autoDialogSkipUpdate,
 				Choice: choice,
 			})
@@ -126,6 +126,24 @@ func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval
 			if errors.Is(err, errNotAsking) {
 				return true
 			}
+			if !errors.Is(err, errAutoApproveStopped) {
+				// The outcome is unknown (keys may already have been written),
+				// so pin this signature to stop the next tick from resending.
+				// Non-worker panes also advance the redraw gate; worker dialog
+				// timing stays owned by the worker state machine.
+				sp.mu.Lock()
+				if sp.lastTrust == nil {
+					sp.lastTrust = map[string]string{}
+				}
+				sp.lastTrust[pane] = sig
+				if sp.workerByPaneLocked(pane) == "" {
+					if sp.lastAnswer == nil {
+						sp.lastAnswer = map[string]time.Time{}
+					}
+					sp.lastAnswer[pane] = sp.now()
+				}
+				sp.mu.Unlock()
+			}
 			log.Printf("trust directory in pane %s: %v", pane, err)
 			return false
 		}
@@ -134,9 +152,26 @@ func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval
 			sp.lastTrust = map[string]string{}
 		}
 		sp.lastTrust[pane] = sig
+		worker := sp.workerByPaneLocked(pane)
 		sp.mu.Unlock()
 		if trustedDir == "" {
 			trustedDir = trustDialogDir(a)
+		}
+		if worker == "" {
+			worker = pane
+		}
+		_, machine := split(pane)
+		text := fmt.Sprintf("自动信任工作目录并继续执行（%s）：%s", worker, oneLine(c.Label))
+		if err := sp.recordActivityLog(ActivityLogInput{
+			Category: "saved", Kind: "auto_trust", Severity: "ok", Machine: orStr(machine, "hub"),
+			Session: worker, Summary: text, Surfaced: "仅留痕（未唤醒 Collie）",
+			RefID: "trust:" + pane + ":" + sig,
+			Detail: map[string]string{
+				"source": "目录自动信任", "action": "已选择「" + oneLine(c.Label) + "」",
+				"basis": "确认终端提交成功后记录", "raw": trustedDir, "directory": trustedDir,
+			},
+		}); err != nil {
+			log.Printf("record directory trust: %v", err)
 		}
 		log.Printf("pane %s: trusted folder %s", pane, trustedDir)
 		return true

@@ -1,4 +1,6 @@
 // Controller & event bindings for minimal message trigger rules (接入 → 飞书).
+// Compact rule list lives on the settings page; editing and the filter-records
+// ledger run inside a single-rule sheet dialog.
 (() => {
   "use strict";
   const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh)
@@ -22,14 +24,18 @@
       groups: [],
       draft: null,
       draftDirty: false,
+      modal: null,
+      sheetNotice: null,
       hits: [],
       hitsRuleID: "",
+      hitsWindow: "",
       hitsLoaded: false,
       hitsLoading: false,
       loaded: false,
       loading: false,
     };
     let hostEl = null;
+    let sheetEl = null;
     let refreshSeq = 0;
     let hitsSeq = 0;
     let ctxSig = "";
@@ -44,12 +50,13 @@
     }
 
     function syncDraftFromDOM() {
-      if (!hostEl || !state.draft) return;
-      const nameEl = hostEl.querySelector('[data-mt-field="name"]');
-      const filterEl = hostEl.querySelector('[data-mt-field="filter_prompt"]');
-      const llmEl = hostEl.querySelector('[data-mt-field="llm_prompt"]');
-      const incBotEl = hostEl.querySelector('[data-mt-opt="include_bot"]');
-      const incMutedEl = hostEl.querySelector('[data-mt-opt="include_muted"]');
+      const root = sheetEl || hostEl;
+      if (!root || !state.draft) return;
+      const nameEl = root.querySelector('[data-mt-field="name"]');
+      const filterEl = root.querySelector('[data-mt-field="filter_prompt"]');
+      const llmEl = root.querySelector('[data-mt-field="llm_prompt"]');
+      const incBotEl = root.querySelector('[data-mt-opt="include_bot"]');
+      const incMutedEl = root.querySelector('[data-mt-opt="include_muted"]');
       if (nameEl) state.draft.name = nameEl.value;
       if (filterEl) state.draft.filter_prompt = filterEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
@@ -57,88 +64,159 @@
       if (incMutedEl) state.draft.include_muted = !!incMutedEl.checked;
     }
 
+    function resetHits() {
+      state.hits = [];
+      state.hitsRuleID = "";
+      state.hitsWindow = "";
+      state.hitsLoaded = false;
+      state.hitsLoading = false;
+    }
+
+    function setNotice(text, kind = "attn") {
+      state.sheetNotice = text ? { text, kind } : null;
+      draw(["sheet"]);
+    }
+
+    function clearNotice() {
+      if (state.sheetNotice) {
+        state.sheetNotice = null;
+        draw(["sheet"]);
+      }
+    }
+
+    // A modal <dialog> closes silently when its node is moved out of the
+    // document (parent redraws replace the mount). Re-open it while state
+    // still says the sheet should be present.
+    function reopenSheetIfNeeded() {
+      if (state.modal && sheetEl && sheetEl.isConnected && !sheetEl.open) {
+        try { sheetEl.showModal(); } catch {}
+      }
+    }
+
     function ensureSlots(el) {
       if (!el || typeof document === "undefined" || typeof el.appendChild !== "function") return null;
-      let stats = el.querySelector('[data-mt-slot="stats"]');
-      let rules = el.querySelector('[data-mt-slot="rules"]');
-      let logs = el.querySelector('[data-mt-slot="logs"]');
-      if (!stats || !rules || !logs) {
-        el.innerHTML = `<div data-mt-slot="stats"></div><div data-mt-slot="rules"></div><div data-mt-slot="logs"></div>`;
-        stats = el.querySelector('[data-mt-slot="stats"]');
-        rules = el.querySelector('[data-mt-slot="rules"]');
-        logs = el.querySelector('[data-mt-slot="logs"]');
+      let card = el.querySelector('[data-mt-slot="card"]');
+      sheetEl = el.querySelector('[data-mt-sheet]');
+      if (!card || !sheetEl) {
+        el.innerHTML = `<div data-mt-slot="card"></div><dialog class="sheet mt-sheet" data-mt-sheet aria-modal="true" aria-labelledby="mt-sheet-title"></dialog>`;
+        card = el.querySelector('[data-mt-slot="card"]');
+        sheetEl = el.querySelector('[data-mt-sheet]');
       }
-      return { stats, rules, logs };
+      return { card, sheet: sheetEl };
     }
 
     function draw(parts = null) {
       if (!hostEl || !hostEl.isConnected) return;
       const slots = ensureSlots(hostEl);
       if (!slots) {
-        const html = view().renderAll(state);
-        if (hostEl.innerHTML !== html) hostEl.innerHTML = html;
+        hostEl.innerHTML = view().renderAll(state);
         return;
       }
       const want = (k) => !parts || parts.includes(k);
-      if (want("stats")) {
-        const h = view().renderStatsCard(state);
-        if (slots.stats._mtHtml !== h) {
-          slots.stats._mtHtml = h;
-          slots.stats.innerHTML = h;
+      if (want("card")) {
+        const h = view().renderCompactCard(state);
+        if (slots.card._mtHtml !== h) {
+          slots.card._mtHtml = h;
+          slots.card.innerHTML = h;
         }
       }
-      if (want("rules")) {
-        const h = view().renderRulesCard(state);
-        if (slots.rules._mtHtml !== h) {
-          slots.rules._mtHtml = h;
-          slots.rules.innerHTML = h;
+      if (want("sheet") && sheetEl) {
+        const h = view().renderRuleSheet(state);
+        if (sheetEl._mtHtml !== h) {
+          sheetEl._mtHtml = h;
+          sheetEl.innerHTML = h;
         }
       }
-      if (want("logs")) {
-        const h = view().renderLogsCard(state);
-        if (slots.logs._mtHtml !== h) {
-          slots.logs._mtHtml = h;
-          slots.logs.innerHTML = h;
-        }
+    }
+
+    // Runs onProceed immediately when the draft is clean; otherwise asks once.
+    function requestDiscard(onProceed) {
+      syncDraftFromDOM();
+      if (!state.draft || !state.draftDirty) {
+        onProceed();
+        return;
       }
+      Promise.resolve(deps.ask({
+        title: tx("mt.discardTitle", null, "放弃未保存修改？"),
+        text: tx("mt.discardText", null, "当前规则有未保存的配置修改，关闭后需要重新编辑。"),
+        ok: tx("mt.discardOk", null, "放弃修改"),
+        warn: true,
+      })).then((ok) => {
+        if (ok) {
+          state.draftDirty = false;
+          onProceed();
+        }
+      });
+    }
+
+    function actuallyCloseSheet() {
+      if (sheetEl && sheetEl.open) sheetEl.close();
+      state.modal = null;
+      state.draft = null;
+      state.draftDirty = false;
+      state.sheetNotice = null;
+      resetHits();
+      draw(["sheet"]);
+    }
+
+    function closeSheet() {
+      requestDiscard(actuallyCloseSheet);
     }
 
     async function loadHits(ruleID) {
       const seq = ++hitsSeq;
       if (!ruleID) {
-        state.hits = [];
-        state.hitsRuleID = "";
-        state.hitsLoaded = false;
-        state.hitsLoading = false;
-        draw(["logs"]);
+        resetHits();
+        draw(["sheet"]);
         return;
       }
       const verdict = state.logFilter;
-      const switchingRule = state.hitsRuleID !== ruleID || !state.hitsLoaded;
-      state.hitsLoading = switchingRule;
-      draw(["logs"]);
+      const win = state.window;
+      state.hitsLoading = true;
+      draw(["sheet"]);
       try {
-        const res = await deps.api(`/api/super/watches/${encodeURIComponent(ruleID)}/hits?verdict=${encodeURIComponent(verdict)}&limit=50`);
+        const res = await deps.api(`/api/super/watches/${encodeURIComponent(ruleID)}/hits?verdict=${encodeURIComponent(verdict)}&window=${encodeURIComponent(win)}&limit=50`);
         if (seq !== hitsSeq) return;
-        if (state.draft && !state.draft.isNew && state.draft.id === ruleID) {
-          state.hits = res.hits || [];
-          state.hitsRuleID = ruleID;
-          state.hitsLoaded = true;
-        }
+        state.hits = res.hits || [];
+        state.hitsRuleID = ruleID;
+        state.hitsWindow = win;
+        state.hitsLoaded = true;
       } catch (err) {
         if (seq !== hitsSeq) return;
-        if (switchingRule) state.hits = [];
-        deps.toast(err.message, "attn");
+        state.hits = [];
+        setNotice(err.message, "attn");
       } finally {
         if (seq === hitsSeq) {
           state.hitsLoading = false;
-          draw(["logs"]);
+          draw(["sheet"]);
         }
       }
     }
 
+    function openRule(ruleID, tab) {
+      const proceed = () => {
+        const rule = ruleID ? state.rules.find((r) => r.id === ruleID) : null;
+        if (ruleID && !rule) return;
+        syncDraftFromDOM();
+        state.draft = rule ? view().ruleToDraft(rule, state.providers) : view().ruleToDraft(null, state.providers);
+        state.draftDirty = false;
+        state.sheetNotice = null;
+        state.modal = { tab: rule ? tab : "config" };
+        state.logFilter = "all";
+        if (state.hitsRuleID !== state.draft.id) resetHits();
+        draw(["sheet"]);
+        if (sheetEl && !sheetEl.open) {
+          try { sheetEl.showModal(); } catch {}
+        }
+        if (!rule) sheetEl?.querySelector?.('[data-mt-field="name"]')?.focus?.();
+        if (state.modal.tab === "logs" && state.draft.id) loadHits(state.draft.id);
+      };
+      if (state.modal && state.draftDirty) requestDiscard(proceed);
+      else proceed();
+    }
+
     async function refresh(opts = {}) {
-      const { resetDraft = false, refreshHits = true } = opts;
+      const { refreshHits = true } = opts;
       const seq = ++refreshSeq;
       const win = state.window;
       state.loading = true;
@@ -154,26 +232,25 @@
         state.providers = smRes.providers || [];
         state.smEnabled = !!smRes.enabled;
         state.loaded = true;
-        if (resetDraft || !state.draft) {
-          const prevID = state.draft && !state.draft.isNew ? state.draft.id : "";
-          const found = prevID ? state.rules.find((r) => r.id === prevID) : null;
-          state.draft = found ? view().ruleToDraft(found, state.providers) : (state.rules[0] ? view().ruleToDraft(state.rules[0], state.providers) : null);
+        if (state.modal && state.draft) {
+          if (!state.draftDirty && !state.draft.isNew) {
+            const found = state.rules.find((r) => r.id === state.draft.id);
+            if (found) state.draft = view().ruleToDraft(found, state.providers);
+          }
+        } else {
+          state.draft = state.rules[0] ? view().ruleToDraft(state.rules[0], state.providers) : null;
           state.draftDirty = false;
-        } else if (!state.draft.isNew && !state.draftDirty) {
-          const found = state.rules.find((r) => r.id === state.draft.id);
-          state.draft = found ? view().ruleToDraft(found, state.providers) : (state.rules[0] ? view().ruleToDraft(state.rules[0], state.providers) : null);
         }
       } catch (err) {
         if (seq !== refreshSeq) return;
-        deps.toast(err.message, "attn");
+        if (state.modal) setNotice(err.message, "attn");
+        else deps.toast(err.message, "attn");
       } finally {
         if (seq === refreshSeq) {
           state.loading = false;
-          const parts = ["stats", "rules"];
-          if (!state.draft || state.draft.isNew || !state.draft.id) parts.push("logs");
-          draw(parts);
-          if (refreshHits && state.draft && !state.draft.isNew && state.draft.id) {
-            if (resetDraft || state.hitsRuleID !== state.draft.id || !state.hitsLoaded) {
+          draw(["card", "sheet"]);
+          if (refreshHits && state.modal?.tab === "logs" && state.draft && !state.draft.isNew && state.draft.id) {
+            if (state.hitsRuleID !== state.draft.id || state.hitsWindow !== state.window || !state.hitsLoaded) {
               loadHits(state.draft.id);
             }
           }
@@ -182,6 +259,7 @@
     }
 
     function updateContext(ctx = {}) {
+      reopenSheetIfNeeded();
       const nextNoWrites = !!ctx.noWrites;
       const nextGroups = normalizeGroups(ctx.groups);
       const nextSig = JSON.stringify([nextNoWrites, nextGroups]);
@@ -190,7 +268,21 @@
       syncDraftFromDOM();
       state.feishuNoWrites = nextNoWrites;
       state.groups = nextGroups;
-      draw(["rules"]);
+      draw(["card", "sheet"]);
+      reopenSheetIfNeeded();
+    }
+
+    function wireSheet() {
+      if (!sheetEl || sheetEl._mtSheetWired) return;
+      sheetEl._mtSheetWired = true;
+      // Native Esc triggers "cancel": intercept it so the dirty guard runs.
+      sheetEl.addEventListener("cancel", (e) => {
+        e.preventDefault();
+        closeSheet();
+      });
+      sheetEl.addEventListener("click", (e) => {
+        if (e.target === sheetEl) closeSheet();
+      });
     }
 
     function bind(el, ctx = {}, opts = {}) {
@@ -200,11 +292,20 @@
       state.feishuNoWrites = !!ctx.noWrites;
       state.groups = normalizeGroups(ctx.groups);
       ctxSig = JSON.stringify([state.feishuNoWrites, state.groups]);
+      ensureSlots(el);
+      wireSheet();
       draw();
       if (!el._mtWired) {
         el._mtWired = true;
         el.addEventListener("input", (e) => {
-          if (e.target.closest("[data-mt-field]") && state.draft) state.draftDirty = true;
+          if (e.target.closest("[data-mt-field]") && state.draft) {
+            state.draftDirty = true;
+            if (state.sheetNotice) state.sheetNotice = null;
+            const note = sheetEl?.querySelector?.("[data-mt-dirty-note]");
+            if (note) note.hidden = false;
+            const noticeEl = sheetEl?.querySelector?.("[data-mt-notice]");
+            if (noticeEl) noticeEl.remove();
+          }
         });
         el.addEventListener("change", (e) => {
           const opt = e.target.closest("[data-mt-opt]");
@@ -214,7 +315,8 @@
             if (k === "include_bot" || k === "include_muted") {
               state.draft[k] = !!opt.checked;
               state.draftDirty = true;
-              draw(["rules"]);
+              clearNotice();
+              draw(["sheet"]);
             }
             return;
           }
@@ -222,6 +324,7 @@
           if (!field || !state.draft) return;
           const k = field.dataset.mtField;
           state.draftDirty = true;
+          clearNotice();
           if (k === "provider_id") {
             syncDraftFromDOM();
             state.draft.provider_id = field.value;
@@ -230,11 +333,11 @@
             if (!p || !checked.includes(state.draft.model)) {
               state.draft.model = (p?.default_model && checked.includes(p.default_model)) ? p.default_model : (checked[0] || "");
             }
-            draw(["rules"]);
+            draw(["sheet"]);
           } else if (k === "model") {
             syncDraftFromDOM();
             state.draft.model = field.value;
-            draw(["rules"]);
+            draw(["sheet"]);
           }
         });
         el.addEventListener("click", async (e) => {
@@ -243,46 +346,70 @@
           if (btn.dataset.mtWin) {
             syncDraftFromDOM();
             state.window = btn.dataset.mtWin;
-            draw(["stats"]);
-            refresh({ refreshHits: false });
+            draw(["card"]);
+            await refresh();
+            return;
+          }
+          if (btn.hasAttribute("data-mt-new")) {
+            openRule(null, "config");
+            return;
+          }
+          if (btn.dataset.mtOpen) {
+            openRule(btn.dataset.mtOpen, btn.dataset.mtTab === "logs" ? "logs" : "config");
+            return;
+          }
+          if (btn.dataset.mtLogs) {
+            openRule(btn.dataset.mtLogs, "logs");
+            return;
+          }
+          if (btn.dataset.mtInline) {
+            const id = btn.dataset.mtInline;
+            const rule = state.rules.find((r) => r.id === id);
+            if (!rule) return;
+            const next = rule.enabled === false;
+            deps.busy(btn);
+            try {
+              await deps.api(`/api/super/watches/${encodeURIComponent(id)}`, { body: { enabled: next } });
+              rule.enabled = next;
+              if (state.draft && !state.draft.isNew && state.draft.id === id) state.draft.enabled = next;
+              draw(["card", "sheet"]);
+            } catch (err) {
+              deps.toast(err.message, "attn");
+              await refresh();
+            } finally {
+              deps.busy(btn, false);
+            }
+            return;
+          }
+          if (btn.dataset.mtTab && state.modal) {
+            syncDraftFromDOM();
+            clearNotice();
+            const tab = btn.dataset.mtTab === "logs" ? "logs" : "config";
+            state.modal.tab = tab;
+            draw(["sheet"]);
+            if (tab === "logs" && state.draft && !state.draft.isNew) {
+              if (state.hitsRuleID !== state.draft.id || state.hitsWindow !== state.window || !state.hitsLoaded) {
+                loadHits(state.draft.id);
+              }
+            }
+            return;
+          }
+          if (btn.hasAttribute("data-mt-sheet-close")) {
+            closeSheet();
             return;
           }
           if (btn.dataset.mtLf) {
             state.logFilter = btn.dataset.mtLf;
             if (state.draft && !state.draft.isNew && state.draft.id) loadHits(state.draft.id);
-            else draw(["logs"]);
-            return;
-          }
-          if (btn.hasAttribute("data-mt-new")) {
-            syncDraftFromDOM();
-            state.draft = view().ruleToDraft(null, state.providers);
-            state.draftDirty = false;
-            state.hits = [];
-            state.hitsRuleID = "";
-            state.hitsLoaded = false;
-            draw(["rules", "logs"]);
-            el.querySelector('[data-mt-field="name"]')?.focus();
-            return;
-          }
-          if (btn.dataset.mtPick) {
-            syncDraftFromDOM();
-            const rid = btn.dataset.mtPick;
-            if (rid !== "__new") {
-              const found = state.rules.find((r) => r.id === rid);
-              if (found) {
-                state.draft = view().ruleToDraft(found, state.providers);
-                state.draftDirty = false;
-                draw(["rules"]);
-                loadHits(found.id);
-              }
-            }
+            else draw(["sheet"]);
             return;
           }
           if (btn.hasAttribute("data-mt-toggle-enabled") && state.draft) {
             syncDraftFromDOM();
             state.draft.enabled = !state.draft.enabled;
             state.draftDirty = true;
-            draw(["rules"]);
+            clearNotice();
+            draw(["sheet"]);
             return;
           }
           if (btn.dataset.mtScope && state.draft) {
@@ -291,7 +418,8 @@
             if (k === "dm" || k === "group" || k === "at_me") {
               state.draft.scopes[k] = !state.draft.scopes[k];
               state.draftDirty = true;
-              draw(["rules"]);
+              clearNotice();
+              draw(["sheet"]);
             }
             return;
           }
@@ -301,32 +429,36 @@
             const exists = state.draft.chats.includes(cid);
             state.draft.chats = exists ? state.draft.chats.filter((x) => x !== cid) : [...state.draft.chats, cid];
             state.draftDirty = true;
-            draw(["rules"]);
+            clearNotice();
+            draw(["sheet"]);
             return;
           }
           if (btn.hasAttribute("data-mt-add-chat") && state.draft) {
             syncDraftFromDOM();
-            const inp = el.querySelector("[data-mt-custom-chat]");
+            const inp = (sheetEl || hostEl)?.querySelector?.("[data-mt-custom-chat]");
             const v = (inp?.value || "").trim();
             if (!v) return;
             if (!state.draft.chats.includes(v)) state.draft.chats.push(v);
             if (inp) inp.value = "";
             state.draftDirty = true;
-            draw(["rules"]);
+            clearNotice();
+            draw(["sheet"]);
             return;
           }
           if (btn.dataset.mtMode && state.draft) {
             syncDraftFromDOM();
             state.draft.reply_mode = btn.dataset.mtMode === "auto" ? "auto" : "approval";
             state.draftDirty = true;
-            draw(["rules"]);
+            clearNotice();
+            draw(["sheet"]);
             return;
           }
           if (btn.hasAttribute("data-mt-toggle-footer") && state.draft) {
             syncDraftFromDOM();
             state.draft.include_ai_footer = state.draft.include_ai_footer === false;
             state.draftDirty = true;
-            draw(["rules"]);
+            clearNotice();
+            draw(["sheet"]);
             return;
           }
           if (btn.hasAttribute("data-mt-toggle-writes")) {
@@ -337,7 +469,7 @@
               if (ok !== false) {
                 state.feishuNoWrites = nextNoWrites;
                 ctxSig = JSON.stringify([state.feishuNoWrites, state.groups]);
-                draw(["rules"]);
+                draw(["sheet"]);
               }
             } finally {
               deps.busy(btn, false);
@@ -349,7 +481,7 @@
             const payload = view().draftToPayload(state.draft, state.channel);
             const validationErr = view().validatePayload(payload, state.providers);
             if (validationErr) {
-              deps.toast(validationErr, "attn");
+              setNotice(validationErr, "attn");
               return;
             }
             deps.busy(btn);
@@ -360,10 +492,12 @@
               const res = await deps.api(path, { body: payload });
               state.draft = view().ruleToDraft(res.watch, state.providers);
               state.draftDirty = false;
-              deps.toast(tx("mt.ruleSaved", null, "规则已保存"));
-              await refresh({ resetDraft: true, refreshHits: true });
+              state.modal = { tab: "config" };
+              resetHits();
+              await refresh({ refreshHits: false });
+              setNotice(tx("mt.ruleSaved", null, "规则已保存"), "ok");
             } catch (err) {
-              deps.toast(err.message, "attn");
+              setNotice(err.message, "attn");
             } finally {
               deps.busy(btn, false);
             }
@@ -381,15 +515,11 @@
             deps.busy(btn);
             try {
               await deps.api(`/api/super/watches/${encodeURIComponent(r.id)}/delete`, { body: {} });
-              state.draft = null;
-              state.draftDirty = false;
-              state.hits = [];
-              state.hitsRuleID = "";
-              state.hitsLoaded = false;
               deps.toast(tx("mt.ruleDeleted", null, "已删除规则"));
-              await refresh({ resetDraft: true, refreshHits: true });
+              actuallyCloseSheet();
+              await refresh();
             } catch (err) {
-              deps.toast(err.message, "attn");
+              setNotice(err.message, "attn");
             } finally {
               deps.busy(btn, false);
             }
@@ -397,9 +527,20 @@
         });
       }
       if (!opts.skipFetch && (!sameHost || !state.loaded)) refresh();
+      reopenSheetIfNeeded();
     }
 
-    return { bind, updateContext, refresh, draw, syncDraft: syncDraftFromDOM, state };
+    return {
+      bind,
+      updateContext,
+      refresh,
+      draw,
+      syncDraft: syncDraftFromDOM,
+      openRule,
+      closeSheet,
+      loadHits,
+      state,
+    };
   }
 
   window.collieMsgTriggers = {
@@ -407,9 +548,11 @@
     draftToPayload: (...a) => view().draftToPayload(...a),
     validatePayload: (...a) => view().validatePayload(...a),
     scopeSummary: (...a) => view().scopeSummary(...a),
-    renderStatsCard: (...a) => view().renderStatsCard(...a),
-    renderRulesCard: (...a) => view().renderRulesCard(...a),
-    renderLogsCard: (...a) => view().renderLogsCard(...a),
+    ruleModelState: (...a) => view().ruleModelState(...a),
+    renderCompactCard: (...a) => view().renderCompactCard(...a),
+    renderConfigBody: (...a) => view().renderConfigBody(...a),
+    renderHitsPane: (...a) => view().renderHitsPane(...a),
+    renderRuleSheet: (...a) => view().renderRuleSheet(...a),
     renderAll: (...a) => view().renderAll(...a),
     createController,
   };

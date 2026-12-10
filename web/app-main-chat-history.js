@@ -233,7 +233,9 @@ collieApp.register(function* (shared) {
     });
   }
   function rememberSuperJumpBack(sc) {
-    const anchor = (0, shared.captureCollieAnchor)(sc, true);
+    const snap = shared.mainChatScroll?.captureSnapshot?.();
+    const anchor = snap?.anchorId ? { anchorId: snap.anchorId, anchorOffset: snap.anchorOffset }
+      : (0, shared.captureCollieAnchor)(sc, true);
     superJumpBack = anchor && { ...anchor, history: shared.readingHistory };
   }
   function superJumpBackTop(sc) {
@@ -249,32 +251,36 @@ collieApp.register(function* (shared) {
     if (shared.readingHistory) return Math.min(top, Math.max(0, bottom));
     return top < bottom - 4 ? top : null;
   }
-  async function returnToSuperRead(sc, backTop, current, smooth) {
+  async function returnToSuperRead(sc, backTop, current, smooth, token) {
     if (backTop === null) {
       const bookmark = superJumpBack;
       const found = await (0, shared.loadAround)(bookmark.anchorId, current);
-      if (!current() || superJumpBack !== bookmark) return;
+      if (!current() || superJumpBack !== bookmark) return false;
       if (found === null || (found && !(0, shared.collieAnchorElement)(bookmark))) {
         superJumpBack = null;
         if (found) {
           (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
           (0, shared.renderSuper)({ scrollBottom: true });
         }
-        return;
+        return false;
       }
-      if (!found) return;
+      if (!found) return false;
     }
     const target = backTop ?? superJumpBackTop(sc);
-    if (!current() || target === null) return;
-    (0, shared.markProgrammaticScroll)();
-    await (0, shared.scrollToAsync)(sc, target, smooth ? "smooth" : "auto");
-    if (current()) {
-      const top = superJumpBackTop(sc);
-      if (top !== null) {
-        (0, shared.markProgrammaticScroll)();
-        sc.scrollTop = top;
-      }
-    }
+    if (!current() || target === null) return false;
+    const res = await shared.mainChatScroll.scrollToTarget(token, {
+      top: target,
+      behavior: smooth ? "smooth" : "auto",
+      resolveTop: () => superJumpBackTop(sc),
+    });
+    if (res.cancelled || !current()) return false;
+    const top = superJumpBackTop(sc);
+    if (top === null) return false;
+    return shared.mainChatScroll.land(token, {
+      mode: "anchor",
+      id: superJumpBack?.anchorId || "",
+      viewportY: (0, shared.collieAnchorElement)(superJumpBack)?.getBoundingClientRect().top,
+    });
   }
   function superJumpStage(sc, backTop) {
     const readStage = shared.superRead.stage();
@@ -343,7 +349,7 @@ collieApp.register(function* (shared) {
   let scrollReadTimer = 0;
   function advanceReadByScroll(sc = (0, shared.viewScroller)("collie")) {
     if (shared.view !== "collie" || document.hidden || shared.readingHistory ||
-        shared.chatSelectionActive() || shared.entryScrolling || !sc?.clientHeight) return;
+        shared.chatSelectionActive() || shared.mainChatScroll?.navigating || !sc?.clientHeight) return;
     if (shared.superRead.skippedUnread) return;
     if (superAtBottom(sc)) {
       if (scrollReadTimer) { clearTimeout(scrollReadTimer); scrollReadTimer = 0; }
@@ -382,10 +388,10 @@ collieApp.register(function* (shared) {
     shared.readSending = true;
     try {
       const next = await (0, shared.api)("/api/super/read", { body: { id } });
-      if (shared.superRead.receive(next) && shared.view === "collie") {
-        const bottom = !shared.jumpPinned && superAtBottom();
-        (0, shared.renderSuper)({ scrollBottom: bottom, preserve: !bottom, background: true });
-      }
+      // The local cursor already reflects this position: persist the server
+      // snapshot without rebuilding the DOM or moving the unread separator.
+      shared.superRead.receive(next, { localProgress: true });
+      (0, shared.updateSuperJump)();
     } catch (err) {
       console.warn("saving chat read position:", err);
     } finally {
@@ -413,20 +419,25 @@ collieApp.register(function* (shared) {
     const read = shared.superRead.read;
     if (!read) return;
     shared.readOpenPending = false;
-    const seq = ++shared.readPlacement, jump = jumpSeq;
-    const current = () => shared.view === "collie" && seq === shared.readPlacement && jump === jumpSeq;
-    shared.activeCollieRestore = null;
+    const token = shared.mainChatScroll.beginNavigation("open-read");
+    const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
     if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
     if (saved && !saved.atBottom && (!shared.superRead.unread || sameWaterline)) {
       if (saved.history && saved.anchorId && !(0, shared.collieAnchorElement)(saved)) {
         await (0, shared.loadAround)(saved.anchorId, current, true);
       }
-      if (current()) (0, shared.renderSuper)({ force: true, restore: saved });
+      if (!current()) return;
+      (0, shared.renderSuper)({ force: true });
+      // Restore the saved viewport-absolute position (anchor offset or raw
+      // scrollTop) and close the navigation without marking the position as a
+      // jump pin.
+      shared.mainChatScroll.landSnapshot(token, saved);
       return;
     }
     if (!shared.superRead.unread) {
       (0, shared.renderSuper)({ force: true, scrollBottom: true });
+      shared.mainChatScroll.land(token, { mode: "bottom" });
       return;
     }
     (0, shared.renderSuper)({ force: true });
@@ -434,16 +445,27 @@ collieApp.register(function* (shared) {
     await loadSuperReadAnchor(id, current);
     if (!current()) return;
     const target = superReadAnchor(id);
-    if (!target) return;
+    if (!target) { shared.mainChatScroll.cancelNavigation(token); return; }
     const sc = (0, shared.viewScroller)("collie");
-    cancelAnimationFrame(shared.superScrollRAF);
-    (0, shared.markProgrammaticScroll)();
-    sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    const top = sc.scrollTop + target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    // Instant positioning with the target element attached so the landing
+    // recheck runs against the real card rather than a stale numeric top.
+    const res = await shared.mainChatScroll.scrollToTarget(token, {
+      top,
+      behavior: "auto",
+      el: target,
+      align: "top",
+    });
+    if (res.cancelled || !current()) return;
     // Re-entering the chat at the saved boundary supersedes any held unread.
     shared.superRead.clearSkipped();
+    shared.mainChatScroll.land(token, {
+      mode: "anchor",
+      id: target.dataset.id,
+      viewportY: target.getBoundingClientRect().top,
+    });
     markSuperRead();
     updateSuperJump();
-    shared.collieAnchorGuard?.arm((0, shared.captureCollieAnchor)(sc));
   }
 
   function answersPending(message, id, options) {
@@ -966,9 +988,9 @@ collieApp.register(function* (shared) {
       } else if (warn > 0) {
         msg = globalThis.CollieI18n?.t("chat.clearDoneWarn", { n: cleared, warn }) ?? `已清除 ${cleared} 项，${warn} 项本地已标读、飞书已读尚未确认`;
       } else if (gone > 0) {
-        msg = globalThis.CollieI18n?.t("chat.clearDonePartial", { n: cleared, gone }) ?? `已清除 ${cleared} 项（${gone} 项已先行处理，未批准审批、未发送回复）`;
+        msg = globalThis.CollieI18n?.t("chat.clearDonePartial", { n: cleared, gone }) ?? `已清除 ${cleared} 项（${gone} 项已先行处理）`;
       } else {
-        msg = globalThis.CollieI18n?.t("chat.clearDone", { n: cleared }) ?? `已清除 ${cleared} 项（未批准审批、未发送回复）`;
+        msg = globalThis.CollieI18n?.t("chat.clearDone", { n: cleared }) ?? `已清除 ${cleared} 项`;
       }
       (0, shared.toast)(msg, kind, canUndo ? {
         ms: 5000,

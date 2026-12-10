@@ -91,16 +91,16 @@
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
-    function md(src, { session = false, rich = false, copyCode = session, sourceLines = false, relativeFiles = false, fileImage = null, cwd = "", workers = [] } = {}) {
+    function md(src, { session = false, rich = false, copyCode = session, shareBlocks = false, sourceLines = false, relativeFiles = false, fileImage = null, cwd = "", workers = [] } = {}) {
       rich = rich && !externalContent ? window.collieRichContent : null;
       const text = String(src || "");
-      if ((sourceLines || fileImage) && !session) return mdRender(text, { rich, relativeFiles, sourceLines, fileImage, copyCode });
+      if ((sourceLines || fileImage) && !session) return mdRender(text, { rich, relativeFiles, sourceLines, fileImage, copyCode, shareBlocks });
       const mdCache = relativeFiles ? fileCache : (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
       const langTag = globalThis.CollieI18n?.getLang?.() || "zh";
-      const key = cwd || workers.length ? JSON.stringify([langTag, copyCode, cwd, workers, text]) : langTag + (copyCode ? "1" : "0") + text;
+      const key = cwd || workers.length ? JSON.stringify([langTag, copyCode, shareBlocks, cwd, workers, text]) : langTag + (copyCode ? "1" : "0") + (shareBlocks ? "1" : "0") + text;
       let out = mdCache.get(key);
       if (out === undefined) {
-        out = mdRender(text, { session, rich, relativeFiles, copyCode, cwd, workers });
+        out = mdRender(text, { session, rich, relativeFiles, copyCode, shareBlocks, cwd, workers });
         if (mdCache.size > 8000) mdCache.delete(mdCache.keys().next().value);
         mdCache.set(key, out);
       }
@@ -137,7 +137,7 @@
     // matched alongside the remaining 27 literal ASCII punctuation characters.
     const CM_ESC_ENTITY_RE = /^(?:&amp;|&lt;|&gt;|&quot;|&#39;)/;
     const CM_ESC_PUNCT_RE = /^[!#$%()*+,\-.\/:;=?@\[\\\]^_`{|}~]/;
-    function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode, quoteDepth = 0, cwd = "", workers = [] }) {
+    function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode, shareBlocks = false, quoteDepth = 0, cwd = "", workers = [] }) {
       const { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose } = window.collieMarkdownMath;
       const blocks = [];
       const spans = sourceLines ? new Map() : null;
@@ -145,15 +145,18 @@
         ? ` data-source-line="${a}"${a !== b ? ` data-source-end="${b}"` : ""}` : "";
       const storeCode = (info, code) => {
         const raw = code.replace(/\n$/, "");
-        const block = rich?.fence(info, raw);
+        const block = rich?.fence(info, raw, shareBlocks);
         if (block) return `\u0000${blocks.push(block) - 1}\u0000`;
         const lang = detectCodeLang(info, false);
         const codePre = (text, attrs = "") => `<pre${attrs}><code${lang ? ` data-lang="${lang.id}"` : ""}>${lang ? highlightCode(text, lang.id) : esc(text)}</code></pre>`;
         if (copyCode) {
           const label = lang?.label || info.trim().split(/\s+/, 1)[0] || tx("md.plainText", "纯文本");
           const icon = window.collieIcons?.svg("copy") || "";
+          const shareIcon = window.collieIcons?.svg("image") || "";
+          const shareLabel = tx("shareCard.codeModalTitle", "导出代码为图片");
+          const shareButton = shareBlocks ? `<button type="button" class="md-code-share" data-share-block="code" aria-label="${esc(shareLabel)}" title="${esc(shareLabel)}">${shareIcon}<span>${tx("shareCard.blockExport", "出图")}</span></button>` : "";
           const { stats, body } = rich ? rich.codeBlock(raw, lang?.id, codePre) : { stats: "", body: codePre(raw) };
-          blocks.push(`<div class="md-code"><div class="md-code-bar"><span>${esc(label)}</span>${stats}<button type="button" class="md-code-copy" aria-label="${esc(tx("md.copyCodeAria", "复制代码"))}">${icon}<span>${tx("common.copy", "复制")}</span></button></div>${body}</div>`);
+          blocks.push(`<div class="md-code"><div class="md-code-bar"><span class="md-code-lang">${esc(label)}</span>${stats}<span class="md-code-acts">${shareButton}<button type="button" class="md-code-copy" aria-label="${esc(tx("md.copyCodeAria", "复制代码"))}">${icon}<span>${tx("common.copy", "复制")}</span></button></span></div>${body}</div>`);
         } else blocks.push(codePre(raw));
         return `\u0000${blocks.length - 1}\u0000`;
       };
@@ -447,7 +450,7 @@
           };
           const body = rows.map((row, i) => `<tr${attrs(rowSources[i])}>${head.map((_, k) => td("td", row[k] || "", k)).join("")}</tr>`).join("");
           const table = `<table><thead><tr${attrs(n)}>${head.map((c, k) => td("th", c, k)).join("")}</tr></thead><tbody>${body}</tbody></table>`;
-          out.push(rich ? rich.table(table, head.length, lines.slice(start, li + 1).map(unesc).join("\n"))
+          out.push(rich ? rich.table(table, head.length, lines.slice(start, li + 1).map(unesc).join("\n"), shareBlocks)
             : `<div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.dataTable", "数据表格"))}">${table}</div>`);
           continue;
         }
@@ -472,7 +475,7 @@
             }
           }
           out.push(callout ? rich.callout(callout, inline, mdRender(quote.slice(1).map(unesc).join("\n"), {
-            session, rich, relativeFiles, fileImage, copyCode, cwd, workers, quoteDepth: quoteDepth + 1,
+            session, rich, relativeFiles, fileImage, copyCode, shareBlocks: false, cwd, workers, quoteDepth: quoteDepth + 1,
           })) : `<blockquote${attrs(n, source[li])}>${quote.map(inline).join("<br>")}</blockquote>`);
           continue;
         }
