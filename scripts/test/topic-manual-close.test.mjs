@@ -1,0 +1,207 @@
+// Manual topic close: pure markup (topics.js) and controller behavior
+// (app-topic-close.js): close/reopen actions, blocker confirmation, and the
+// five-second undo wired to a real rollback endpoint.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function pureTopics() {
+  const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
+  for (const file of ["icons.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
+  return ctx.window.collieTopics;
+}
+
+const sampleTopics = (T) => T.buildTopics([
+  { name: "评审", color: 1, state: "pending", count: 3, latest: "2026-12-10T09:00:00Z" },
+  { name: "改版", color: 2, state: "doing", count: 5, latest: "2026-12-10T08:00:00Z" },
+  { name: "旧案", color: 3, state: "done", count: 2, latest: "2026-12-08T08:00:00Z", done_at: "2026-12-08T09:00:00Z" },
+], []);
+
+test("topic rows expose close on active topics and reopen on done ones, without nested buttons", () => {
+  const T = pureTopics();
+  const html = T.topicsTabHTML(sampleTopics(T), {}, esc);
+  const wraps = html.split('<div class="pt-row-wrap">').slice(1);
+  assert.ok(wraps.length >= 3, "every row gets a wrap");
+  for (const wrap of wraps) {
+    const head = wrap.slice(0, wrap.indexOf("</div>") + 6);
+    const buttons = [...head.matchAll(/<button[\s\S]*?<\/button>/g)].map((m) => m[0]);
+    assert.equal(buttons.length, 2, "wrap holds the row button and one action button as siblings");
+    assert.ok(!/<button[^>]*>[\s\S]*<button/.test(buttons[0]), "the row button never nests another button");
+  }
+  assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="评审"[^>]*aria-label="标记已完成 评审">[\s\S]*<circle cx="12" cy="12" r="10"\/>/);
+  assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="改版"[^>]*aria-label="标记已完成 改版">/);
+  assert.match(html, /<button type="button" class="pt-row-act" data-pt-reopen="旧案"[^>]*aria-label="重新打开 旧案">[\s\S]*M9 14 4 9l5-5/);
+});
+
+test("selected topic note shows the explicit light close button, and reopen when the topic is done", () => {
+  const T = pureTopics();
+  const active = T.barHTML(sampleTopics(T), { filter: "改版", open: false, shown: 5 }, esc);
+  assert.match(active, /<button type="button" class="pt-link pt-close-link" data-pt-close="改版">[\s\S]*?<span>标记已完成<\/span>/);
+  const done = T.barHTML(sampleTopics(T), { filter: "旧案", open: false, shown: 2 }, esc);
+  assert.match(done, /<button type="button" class="pt-link pt-close-link" data-pt-reopen="旧案">[\s\S]*?<span>重新打开<\/span>/);
+});
+
+test("manual_closed flag from the hub survives buildTopics onto the topic view", () => {
+  const T = pureTopics();
+  const topics = T.buildTopics([
+    { name: "挂起", color: 1, state: "done", manual_closed: true, count: 4, latest: "2026-12-10T09:00:00Z" },
+  ], []);
+  assert.equal(topics.get("挂起").manual_closed, true);
+});
+
+// ───────── controller harness
+const camel = (k) => k.replace(/^data-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+// The controller crosses an async ask/api chain before the call lands.
+const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
+
+function miniEl(tag = "div") {
+  return {
+    tag, tagName: tag.toUpperCase(), children: [], className: "", attrs: new Map(),
+    dataset: {}, _html: "",
+    set innerHTML(v) { this._html = String(v); },
+    get innerHTML() { return this._html; },
+    setAttribute(k, v) { this.attrs.set(k, v); if (k.startsWith("data-")) this.dataset[camel(k)] = v; },
+    getAttribute(k) { return this.attrs.get(k); },
+    hasAttribute(k) { return this.attrs.has(k); },
+    matches(sel) {
+      const cls = sel.replace(/^\./, "");
+      return sel.startsWith(".") ? this.className.split(/\s+/).includes(cls) : false;
+    },
+    closest(sel) {
+      if (sel.startsWith("[")) {
+        const m = sel.match(/^\[([^\]=]+)(?:="([^"]*)")?\]$/);
+        if (!m) return null;
+        const key = camel(m[1]);
+        if (!(key in this.dataset)) return null;
+        if (m[2] !== undefined && this.dataset[key] !== m[2]) return null;
+        return this;
+      }
+      return this.matches(sel) ? this : null;
+    },
+    querySelector(sel) { return this.children.find((c) => c.matches?.(sel)) || null; },
+    prepend(el) { this.children.unshift(el); },
+    remove() { this.removed = true; },
+  };
+}
+
+function controllerHarness({ topic = null, askResult = true, readerName = "" } = {}) {
+  const calls = { api: [], toasts: [], asks: [] };
+  const clickHandlers = [];
+  let observerCb = null;
+  const fvActions = miniEl("div");
+  const readerPane = {
+    hidden: false,
+    querySelector: (sel) => (sel === ".fv-actions" ? fvActions : null),
+  };
+  const ctx = {
+    console,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    MutationObserver: class { constructor(cb) { observerCb = cb; } observe() {} disconnect() {} },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  ctx.collieIcons = { svg: (n) => `<svg data-icon="${n}"/>` };
+  ctx.CollieI18n = undefined;
+  let registered = null;
+  ctx.collieApp = { register: (gen) => { registered = gen; } };
+  ctx.document = {
+    addEventListener: (type, fn) => clickHandlers.push([type, fn]),
+    querySelector: (sel) => (sel === "#run-view" ? readerPane : null),
+    createElement: (tag) => miniEl(tag),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(readWeb("app-topic-close.js"), ctx);
+
+  // Mirrors the real module: topicReaderName is a live getter (a string).
+  const shared = {
+    topicByName: (name) => (topic && topic.name === name ? topic : null),
+    get topicReaderName() { return readerName; },
+    api: async (path, opts) => { calls.api.push([path, opts]); return { ok: true }; },
+    ask: async (payload) => { calls.asks.push(payload); return askResult; },
+    toast: (msg, kind, opts) => { calls.toasts.push([msg, kind, opts]); return () => {}; },
+  };
+  const gen = registered(shared);
+  gen.next(); // publish bindings (none)
+  gen.next(); // run the module body
+
+  const click = (el) => {
+    for (const [, fn] of clickHandlers) {
+      fn({ target: el, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+  return {
+    calls, click, fvActions,
+    pulseReader: () => observerCb?.(),
+    closeBtn: (name) => Object.assign(miniEl("button"), { dataset: { ptClose: name } }),
+    reopenBtn: (name) => Object.assign(miniEl("button"), { dataset: { ptReopen: name } }),
+  };
+}
+
+test("closing a clean topic posts immediately and offers a real undo endpoint", async () => {
+  const h = controllerHarness({ topic: { name: "改版", state: "doing" } });
+  h.click(h.closeBtn("改版"));
+  await flushAsync();
+  assert.equal(h.calls.asks.length, 0, "no blocker, no confirmation");
+  assert.equal(h.calls.api[0][0], "/api/super/topic/close");
+  assert.equal(h.calls.api[0][1].body.name, "改版");
+  assert.equal(h.calls.toasts[0][0], "已将「改版」标记为已完成");
+  const undo = h.calls.toasts[0][2].action;
+  assert.equal(undo.label, "撤销");
+  await undo.onClick();
+  assert.equal(h.calls.api[1][0], "/api/super/topic/undo-close");
+  assert.equal(h.calls.api[1][1].body.name, "改版");
+});
+
+test("a pending topic requires confirmation; cancelling skips the API, confirming closes", async () => {
+  const cancelled = controllerHarness({ topic: { name: "评审", state: "pending", pendingIds: ["e1"] }, askResult: false });
+  cancelled.click(cancelled.closeBtn("评审"));
+  await flushAsync();
+  assert.equal(cancelled.calls.asks.length, 1);
+  assert.equal(cancelled.calls.api.length, 0);
+
+  const confirmed = controllerHarness({ topic: { name: "评审", state: "pending", pendingIds: ["e1"] }, askResult: true });
+  confirmed.click(confirmed.closeBtn("评审"));
+  await flushAsync();
+  assert.equal(confirmed.calls.asks.length, 1);
+  assert.equal(confirmed.calls.api[0][0], "/api/super/topic/close");
+});
+
+test("a running worker also blocks the one-tap close behind confirmation", async () => {
+  const h = controllerHarness({ topic: { name: "构建", state: "doing", hasBusyWorker: true, busy_since: "2026-12-10T09:00:00Z" } });
+  h.click(h.closeBtn("构建"));
+  await flushAsync();
+  assert.equal(h.calls.asks.length, 1);
+  assert.match(h.calls.asks[0].text, /正在运行的任务/);
+});
+
+test("reopen posts the reopen endpoint and its undo closes the topic again", async () => {
+  const h = controllerHarness({ topic: { name: "旧案", state: "done" } });
+  h.click(h.reopenBtn("旧案"));
+  await flushAsync();
+  assert.equal(h.calls.api[0][0], "/api/super/topic/reopen");
+  await h.calls.toasts[0][2].action.onClick();
+  assert.equal(h.calls.api[1][0], "/api/super/topic/close");
+});
+
+test("the topic reader header gets a state action that flips with the topic state", async () => {
+  const active = controllerHarness({ topic: { name: "改版", state: "doing" }, readerName: "改版" });
+  active.pulseReader();
+  let btn = active.fvActions.children[0];
+  assert.ok(btn.className.includes("pt-topic-state"));
+  assert.equal(btn.dataset.ptClose, "改版");
+  assert.match(btn.innerHTML, /data-icon="circle-check"/);
+  assert.match(btn.innerHTML, /标记已完成/);
+
+  const done = controllerHarness({ topic: { name: "改版", state: "done" }, readerName: "改版" });
+  done.pulseReader();
+  btn = done.fvActions.children[0];
+  assert.ok(btn.className.includes("ghost"));
+  assert.equal(btn.dataset.ptReopen, "改版");
+  assert.match(btn.innerHTML, /data-icon="undo-2"/);
+  assert.match(btn.innerHTML, /重新打开/);
+});
