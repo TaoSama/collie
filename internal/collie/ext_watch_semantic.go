@@ -216,6 +216,31 @@ func (sp *Super) canRunSemanticRuleLocked(r *ExtWatchRule) bool {
 	return true
 }
 
+// semanticGate is the transaction-free readiness snapshot for one semantic
+// rule. It must be resolved before opening a write transaction: the hook
+// lookup reads extension settings (h.mu) and provider state (sm.mu), whose
+// holders can write to the single-connection SQLite pool. Reading those locks
+// while a transaction owns the only connection would invert the lock order
+// and deadlock against configure and provider writes.
+type semanticGate struct {
+	hook   IngressSemanticHook
+	canRun bool
+}
+
+// semanticGatesLocked snapshots the classifier gate of every semantic rule.
+// Callers must hold sp.mu but must not have opened a transaction.
+func (sp *Super) semanticGatesLocked() map[string]semanticGate {
+	gates := make(map[string]semanticGate, len(sp.watches))
+	for _, r := range sp.watches {
+		if r.Action != watchActionSemantic {
+			continue
+		}
+		hook := sp.resolveSemanticHookLocked(r)
+		gates[r.ID] = semanticGate{hook: hook, canRun: hook != nil && sp.canRunSemanticRuleLocked(r)}
+	}
+	return gates
+}
+
 func (sp *Super) watchRuleIncludeAIFooter(ruleID string) (include bool, found bool) {
 	if sp == nil || ruleID == "" {
 		return true, false

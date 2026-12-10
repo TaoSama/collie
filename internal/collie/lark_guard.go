@@ -102,6 +102,14 @@ type larkDelivery struct {
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
+	return sp.larkDeliveryLockedWithSnapshot(t, nil)
+}
+
+// larkDeliveryLockedWithSnapshot serves callers holding an open write
+// transaction. A non-nil convSnapshot replaces the live store.conv read so the
+// transaction never waits for store.mu: conversation writes hold store.mu
+// while writing to the single-connection pool that the transaction owns.
+func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[string]bool) (larkDelivery, bool) {
 	if t.Source == larkBotSource {
 		return sp.larkBotDeliveryLocked(t)
 	}
@@ -132,7 +140,11 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 			if !ok || ext != larkxID || sp.s == nil || sp.s.ext == nil {
 				return d, false
 			}
-			if _, ok := sp.s.ext.store.conv(id); !ok {
+			if convSnapshot != nil {
+				if !convSnapshot[id] {
+					return d, false
+				}
+			} else if _, ok := sp.s.ext.store.conv(id); !ok {
 				return d, false
 			}
 		}

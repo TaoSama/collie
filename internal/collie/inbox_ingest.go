@@ -142,6 +142,9 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 
 	prevSeq := sp.st.Seq
+	// Resolve classifier gates before opening the transaction: hook lookup
+	// takes extension/provider locks whose holders may need this DB connection.
+	semanticGates := sp.semanticGatesLocked()
 	committed := false
 	tx, err := store.db.Begin()
 	if err != nil {
@@ -171,7 +174,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	stagedThreads := map[string]*Thread{}
 	legacyCandidate := text != ""
 	ev := buildIngressEvent(c, in, topic, ours, botAllowed, botDedicated, larkReq)
-	watchRes, err := sp.evalIngressInTxLocked(tx, ev, now, legacyCandidate, stagedThreads)
+	watchRes, err := sp.evalIngressInTxLocked(tx, ev, now, legacyCandidate, stagedThreads, semanticGates)
 	if err != nil {
 		return InboxConv{}, nil, fmt.Errorf("evaluate ingress watches: %w", err)
 	}
