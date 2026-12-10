@@ -165,32 +165,53 @@ func cgroupDirWithinMountRoot(mountRoot, dir string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
+// findCgroupAncestorDir walks startDir and its ancestors up to mountRoot
+// (inclusive) and returns the first directory for which match reports true.
+// The walk never leaves mountRoot.
+func findCgroupAncestorDir(mountRoot, startDir string, match func(dir string) bool) (dir string, found bool) {
+	root := filepath.Clean(mountRoot)
+	dir = filepath.Clean(startDir)
+	for {
+		if !cgroupDirWithinMountRoot(root, dir) {
+			return "", false
+		}
+		if match(dir) {
+			return dir, true
+		}
+		if dir == root {
+			return "", false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir || !cgroupDirWithinMountRoot(root, parent) {
+			return "", false
+		}
+		dir = parent
+	}
+}
+
 // findFiniteMemoryCgroupDir walks start and its ancestors up to mountRoot
 // (inclusive) and returns the first directory whose limitFile holds a finite
 // memory quota. A leaf with "max" or the v1 unlimited sentinel is skipped so
 // the nearest limiting ancestor (typically a systemd slice) is found. The
 // walk never leaves mountRoot.
 func findFiniteMemoryCgroupDir(mountRoot, startDir, limitFile string) (dir string, limit uint64, found bool) {
-	root := filepath.Clean(mountRoot)
-	dir = filepath.Clean(startDir)
-	for {
-		if !cgroupDirWithinMountRoot(root, dir) {
-			return "", 0, false
+	var finite uint64
+	dir, found = findCgroupAncestorDir(mountRoot, startDir, func(d string) bool {
+		raw := readCgroupFile(d, limitFile)
+		if raw == "" {
+			return false
 		}
-		if raw := readCgroupFile(dir, limitFile); raw != "" {
-			if lim, unlimited := parseCgroupLimit(raw); !unlimited && lim > 0 {
-				return dir, lim, true
-			}
+		lim, unlimited := parseCgroupLimit(raw)
+		if unlimited || lim == 0 {
+			return false
 		}
-		if dir == root {
-			return "", 0, false
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir || !cgroupDirWithinMountRoot(root, parent) {
-			return "", 0, false
-		}
-		dir = parent
+		finite = lim
+		return true
+	})
+	if !found {
+		return "", 0, false
 	}
+	return dir, finite, true
 }
 
 // cgroupUnlimitedFloor is the kernel's sentinel range for an unlimited v1
@@ -269,68 +290,8 @@ func parseCgroupV1Reclaimable(statRaw string) uint64 {
 	return cache - shmem - unevictable
 }
 
-// parseCPUQuotaV2 parses cpu.max ("max $period" or "$quota $period").
-func parseCPUQuotaV2(raw string) (quota int64, constrained bool) {
-	fields := strings.Fields(raw)
-	if len(fields) == 0 || fields[0] == "max" {
-		return 0, false
-	}
-	q, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil || q <= 0 {
-		return 0, false
-	}
-	return q, true
-}
-
-// parseCPUQuotaV1 parses cpu.cfs_quota_us / cpu.cfs_period_us. A negative
-// quota (normally -1) means unlimited.
-func parseCPUQuotaV1(quotaRaw, periodRaw string) (quota, period int64, constrained bool) {
-	q, err := strconv.ParseInt(strings.TrimSpace(quotaRaw), 10, 64)
-	if err != nil {
-		return 0, 0, false
-	}
-	p, _ := strconv.ParseInt(strings.TrimSpace(periodRaw), 10, 64)
-	return q, p, q > 0
-}
-
-// parseCPUInfoPhysicalCores counts distinct physical cores from
-// physical id/core id pairs; falls back to logical processor count when the
-// topology fields are absent.
-func parseCPUInfoPhysicalCores(raw string) int {
-	type coreKey struct{ phys, core string }
-	seen := map[coreKey]bool{}
-	processors := 0
-	var phys, core string
-	havePhys, haveCore := false, false
-	flush := func() {
-		if havePhys && haveCore {
-			seen[coreKey{phys, core}] = true
-		}
-		phys, core = "", ""
-		havePhys, haveCore = false, false
-	}
-	for _, line := range strings.Split(raw, "\n") {
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(k) {
-		case "processor":
-			flush()
-			processors++
-		case "physical id":
-			phys, havePhys = strings.TrimSpace(v), true
-		case "core id":
-			core, haveCore = strings.TrimSpace(v), true
-		}
-	}
-	flush()
-	if len(seen) > 0 {
-		return len(seen)
-	}
-	return processors
-}
-
+// readCgroupFile reads a cgroup control file under dir; a missing or
+// unreadable file is an empty string so callers treat it as "not present".
 func readCgroupFile(dir, name string) string {
 	b, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
@@ -379,10 +340,13 @@ func readLinuxContainerView(fsRoot, procRoot string, numCPU int) linuxContainerV
 			memDir = leaf
 		}
 		// PSI is only attributable to v2 when the unified hierarchy actually
-		// owns the memory controller for this cgroup. A hybrid cgroup2 mount
-		// without memory.max has no memory.pressure either; the v1 branch
-		// zeroes PSI there.
-		if readCgroupFile(leaf, "memory.max") != "" && (v.memLimited || cpuLimited) {
+		// owns the memory controller for this cgroup. The finite limit may
+		// sit at a limiting ancestor (a systemd user slice whose leaf has no
+		// memory.max); probe the directory that supplied the quota so its
+		// pressure is read instead of the host /proc pressure. A hybrid
+		// cgroup2 mount without memory.max has no memory.pressure either;
+		// the v1 branch zeroes PSI there.
+		if readCgroupFile(memDir, "memory.max") != "" && (v.memLimited || cpuLimited) {
 			v.psiCgroup = true
 			if psi := readCgroupFile(memDir, "memory.pressure"); psi != "" {
 				v.psiSome, v.psiFull = parseLinuxPSIMemory(psi)
@@ -419,28 +383,6 @@ func readLinuxContainerView(fsRoot, procRoot string, numCPU int) linuxContainerV
 		}
 	}
 	return v
-}
-
-func linuxCPUConstrained(fsRoot, procRoot string, self cgroupSelfPaths, mounts []mountInfoEntry, numCPU int) bool {
-	if m, ok := findCgroup2Mount(mounts); ok && self.v2Path != "" {
-		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.v2Path)
-		if _, constrained := parseCPUQuotaV2(readCgroupFile(dir, "cpu.max")); constrained {
-			return true
-		}
-	}
-	if m, ok := findCgroupV1Mount(mounts, "cpu"); ok && self.cpuPath != "" {
-		dir := resolveCgroupDir(fsRoot, m.MountPoint, self.cpuPath)
-		if _, _, constrained := parseCPUQuotaV1(
-			readCgroupFile(dir, "cpu.cfs_quota_us"),
-			readCgroupFile(dir, "cpu.cfs_period_us"),
-		); constrained {
-			return true
-		}
-	}
-	if cores := parseCPUInfoPhysicalCores(readCgroupFile(procRoot, "cpuinfo")); cores > numCPU && numCPU > 0 {
-		return true
-	}
-	return false
 }
 
 // applyLinuxContainerView overlays the cgroup perspective onto a sample that

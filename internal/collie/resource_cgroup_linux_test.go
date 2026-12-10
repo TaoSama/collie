@@ -642,3 +642,178 @@ func TestCgroupDirWithinMountRoot(t *testing.T) {
 		}
 	}
 }
+
+// TestCgroupV2AncestorMemoryPSIUsesContainerPressure reproduces the systemd
+// user-slice layout: the leaf service cgroup has no memory controller files,
+// the finite quota and PSI live at an ancestor slice, while the host pressure
+// files carry noisy values. The container pressure must win end to end.
+func TestCgroupV2AncestorMemoryPSIUsesContainerPressure(t *testing.T) {
+	root := t.TempDir()
+	leafRel := "user.slice/user-1000.slice/user@1000.service"
+	ancestorRel := "user.slice"
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":         cgroupTestHostMemInfo,
+		"loadavg":         "50.00 40.00 30.00 1/999 1\n",
+		"pressure/memory": "some avg10=88.0 avg60=80.0 total=9\nfull avg10=77.0 avg60=70.0 total=8\n",
+		"self/cgroup":     "0::/" + leafRel + "\n",
+		"self/mountinfo":  cgroupV2MountInfo,
+		// Leaf exists but owns no memory files.
+		"sys/fs/cgroup/" + leafRel + "/cgroup.procs": "1\n",
+		// The finite quota, usage and PSI are all at the ancestor slice.
+		"sys/fs/cgroup/" + ancestorRel + "/memory.max":      "8589934592\n",
+		"sys/fs/cgroup/" + ancestorRel + "/memory.current":  "4294967296\n",
+		"sys/fs/cgroup/" + ancestorRel + "/memory.stat":     "inactive_file 1073741824\nactive_file 1073741824\nfile 3221225472\n",
+		"sys/fs/cgroup/" + ancestorRel + "/memory.pressure": "some avg10=1.25 avg60=1.00 total=100\nfull avg10=0.50 avg60=0.25 total=50\n",
+	})
+
+	v := readLinuxContainerView(root, root, 32)
+	if !v.memLimited {
+		t.Fatalf("ancestor quota must mark memory limited: %+v", v)
+	}
+	// 4G current - 2G reclaimable = 2G working -> 6G available under an 8G quota.
+	if v.memTotal != 8*guardGiB || v.memAvailable != 6*guardGiB {
+		t.Fatalf("ancestor mem view = total %d avail %d, want %d/%d", v.memTotal, v.memAvailable, 8*guardGiB, 6*guardGiB)
+	}
+	if !v.psiCgroup {
+		t.Fatalf("ancestor memory.max must attribute container PSI: %+v", v)
+	}
+	if v.psiSome != 1.25 || v.psiFull != 0.50 {
+		t.Fatalf("PSI must come from the ancestor cgroup, got some=%v full=%v", v.psiSome, v.psiFull)
+	}
+
+	sample, ok := readHostResourcesAt("linux", root, 32, nil)
+	if !ok {
+		t.Fatal("readHostResourcesAt failed")
+	}
+	if sample.TotalBytes != 8*guardGiB || sample.AvailableBytes != 6*guardGiB {
+		t.Fatalf("end-to-end mem = %d/%d", sample.AvailableBytes, sample.TotalBytes)
+	}
+	if sample.PSISomeAvg10 != 1.25 || sample.PSIFullAvg10 != 0.50 {
+		t.Fatalf("host PSI noise must not leak into the container sample: some=%v full=%v", sample.PSISomeAvg10, sample.PSIFullAvg10)
+	}
+}
+
+// TestCgroupHybridLeafWithoutMemoryMaxFallsBackToV1PSI guards the P1 condition
+// change: a hybrid cgroup2 leaf without any memory.max must not be treated as
+// a v2 PSI source; the v1 memory hierarchy stays authoritative and zeroes PSI.
+func TestCgroupHybridLeafWithoutMemoryMaxFallsBackToV1PSI(t *testing.T) {
+	root := t.TempDir()
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":         cgroupTestHostMemInfo,
+		"pressure/memory": "some avg10=88.0 avg60=80.0 total=1\nfull avg10=77.0 avg60=70.0 total=1\n",
+		"self/cgroup":     cgroupHybridSelf,
+		"self/mountinfo":  cgroupHybridMountInfo,
+		"sys/fs/cgroup/unified/user.slice/user-1000.slice/user@1000.service/cgroup.procs":         "1\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.limit_in_bytes": "8589934592\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.usage_in_bytes": "6442450944\n",
+		"sys/fs/cgroup/memory/user.slice/user-1000.slice/user@1000.service/memory.stat": "total_inactive_file 1073741824\n" +
+			"total_active_file 1073741824\ncache 5368709120\nshmem 0\nunevictable 0\n",
+	})
+
+	v := readLinuxContainerView(root, root, 32)
+	if !v.memLimited || v.memTotal != 8*guardGiB {
+		t.Fatalf("hybrid must take the v1 quota: %+v", v)
+	}
+	if v.psiCgroup {
+		t.Fatalf("leaf without memory.max must not set psiCgroup: %+v", v)
+	}
+	if !v.psiZero {
+		t.Fatalf("v1 path must zero PSI: %+v", v)
+	}
+	sample, ok := readHostResourcesAt("linux", root, 32, nil)
+	if !ok {
+		t.Fatal("readHostResourcesAt failed")
+	}
+	if sample.PSISomeAvg10 != 0 || sample.PSIFullAvg10 != 0 {
+		t.Fatalf("host PSI must be zeroed on the v1 path, got %+v", sample)
+	}
+}
+
+// TestCgroupV2CPUAncestorQuotaConstrains checks that a cpu.max quota only set
+// at an ancestor slice is found by the ancestor walk and suppresses loadavg.
+func TestCgroupV2CPUAncestorQuotaConstrains(t *testing.T) {
+	leafRel := "user.slice/user-1000.slice/user@1000.service"
+	root := t.TempDir()
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":                               cgroupTestHostMemInfo,
+		"loadavg":                               "12.0 11.0 10.0 1/999 1\n",
+		"self/cgroup":                           "0::/" + leafRel + "\n",
+		"self/mountinfo":                        cgroupV2MountInfo,
+		"sys/fs/cgroup/" + leafRel + "/cpu.max": "max 100000\n",
+		"sys/fs/cgroup/user.slice/cpu.max":      "200000 100000\n",
+	})
+	self := parseCgroupSelf(readCgroupFile(root, "self/cgroup"))
+	mounts := parseMountInfoEntries(readCgroupFile(root, "self/mountinfo"))
+	if !linuxCPUConstrained(root, root, self, mounts, 32) {
+		t.Fatal("ancestor v2 cpu.max quota must report constrained")
+	}
+	v := readLinuxContainerView(root, root, 32)
+	if !v.hideLoad {
+		t.Fatal("ancestor cpu quota without lxcfs must hide loadavg")
+	}
+	sample, ok := readHostResourcesAt("linux", root, 32, nil)
+	if !ok {
+		t.Fatal("readHostResourcesAt failed")
+	}
+	if sample.HasLoad || sample.Load1 != 0 {
+		t.Fatalf("ancestor cpu quota must suppress host load: %+v", sample)
+	}
+
+	// Every station reports max and cpuinfo agrees with numCPU: the walk must
+	// not derive a constraint from the quota files.
+	unlimited := t.TempDir()
+	writeCgroupFiles(t, unlimited, map[string]string{
+		"self/cgroup":                      "0::/" + leafRel + "\n",
+		"self/mountinfo":                   cgroupV2MountInfo,
+		"cpuinfo":                          "processor\t: 0\n\nprocessor\t: 1\n",
+		"sys/fs/cgroup/cpu.max":            "max 100000\n",
+		"sys/fs/cgroup/user.slice/cpu.max": "max 100000\n",
+		"sys/fs/cgroup/user.slice/user-1000.slice/cpu.max": "max 100000\n",
+		"sys/fs/cgroup/" + leafRel + "/cpu.max":            "max 100000\n",
+	})
+	selfU := parseCgroupSelf(readCgroupFile(unlimited, "self/cgroup"))
+	mountsU := parseMountInfoEntries(readCgroupFile(unlimited, "self/mountinfo"))
+	if linuxCPUConstrained(unlimited, unlimited, selfU, mountsU, 32) {
+		t.Fatal("all-max cpu chain with matching cpuinfo must not constrain")
+	}
+
+	// The cpuinfo physical-core fallback still works independently when the
+	// whole quota chain is unlimited and numCPU is below the core count.
+	fallback := t.TempDir()
+	writeCgroupFiles(t, fallback, map[string]string{
+		"self/cgroup":    "0::/" + leafRel + "\n",
+		"self/mountinfo": cgroupV2MountInfo,
+		"cpuinfo": "processor\t: 0\nphysical id\t: 0\ncore id\t\t: 0\n\n" +
+			"processor\t: 1\nphysical id\t: 1\ncore id\t\t: 1\n",
+		"sys/fs/cgroup/" + leafRel + "/cpu.max": "max 100000\n",
+	})
+	selfF := parseCgroupSelf(readCgroupFile(fallback, "self/cgroup"))
+	mountsF := parseMountInfoEntries(readCgroupFile(fallback, "self/mountinfo"))
+	if !linuxCPUConstrained(fallback, fallback, selfF, mountsF, 1) {
+		t.Fatal("cpuinfo physical-core fallback must still constrain with numCPU=1")
+	}
+}
+
+// TestCgroupV1CPUAncestorQuotaConstrains checks the v1 cpu controller walk:
+// an unlimited leaf quota is skipped and a positive ancestor quota constrains.
+func TestCgroupV1CPUAncestorQuotaConstrains(t *testing.T) {
+	leafRel := "user.slice/user-1000.slice/user@1000.service"
+	root := t.TempDir()
+	writeCgroupFiles(t, root, map[string]string{
+		"meminfo":        cgroupTestHostMemInfo,
+		"self/cgroup":    "6:cpu,cpuacct:/" + leafRel + "\n",
+		"self/mountinfo": cgroupV1MountInfo,
+		"sys/fs/cgroup/cpu,cpuacct/" + leafRel + "/cpu.cfs_quota_us":  "-1\n",
+		"sys/fs/cgroup/cpu,cpuacct/" + leafRel + "/cpu.cfs_period_us": "100000\n",
+		"sys/fs/cgroup/cpu,cpuacct/user.slice/cpu.cfs_quota_us":       "200000\n",
+		"sys/fs/cgroup/cpu,cpuacct/user.slice/cpu.cfs_period_us":      "100000\n",
+	})
+	self := parseCgroupSelf(readCgroupFile(root, "self/cgroup"))
+	mounts := parseMountInfoEntries(readCgroupFile(root, "self/mountinfo"))
+	if !linuxCPUConstrained(root, root, self, mounts, 32) {
+		t.Fatal("ancestor v1 cfs quota must report constrained")
+	}
+	if v := readLinuxContainerView(root, root, 32); !v.hideLoad {
+		t.Fatal("ancestor v1 cpu quota must hide loadavg")
+	}
+}
