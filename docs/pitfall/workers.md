@@ -38,7 +38,7 @@ worker 一轮结束时屏幕底部是 agent 的错误，就按类型处理（`cl
 - 额度并且读得出重置时间（`resets 3pm (Asia/Shanghai)`、`Resets in 56h34m16s`、`try again at …`、`try again in 2 hours`、`可于 11:02 UTC (in 3h15m)`、`可于 03:02 UTC 后重试`、`|<unix 秒>`）：等到重置时间后一分钟再续跑，同时告诉 Router 一次，等不及的话由 Router 先 `stop` 再换人。没写时区的按 hub 本地时间算。
 - 确定性非重试错误（登录/密钥/余额如 `/login`、401/403、credit balance；确定性 4xx/505 如 400/404/409/422、不允许切换账号；地区限制；413 请求体超限）：不自动续跑，直接交给 Router 处理。
 
-专属外部会话（飞书等）的 worker 在同步等本轮答复，只有临时故障（`stopBlip`）才在原会话静默续跑；确定性额度（`stopQuota`，重置常在数十小时后）不在原地续跑，而是在 Collie 内可见报错一次并结束本轮，保留 `ConvTrigger` 锚点清理，由人或 Router 在额度恢复后重新派发，避免给早已离开的外部聊天补发迟到答复（`workerSettled`，`internal/collie/worker_lifecycle.go`）。
+专属外部会话（飞书等）的 worker 在同步等本轮答复：瞬时故障（`stopBlip`）和没有确定性耗尽标记的通用 429（`stopQuota` 但不命中硬额度）仍在原会话静默短重试，保留 `ConvTrigger` 锚点；只有硬额度（明确 `quota reached/exhausted`、用量/计费上限或已知数十小时重置）不在原地续跑，而是在 Collie 内可见报错一次并结束本轮、清理 `ConvTrigger`，由人或 Router 在额度恢复后重新派发，避免给早已离开的外部聊天补发迟到答复。重复结算且本轮已失败时各渠道都只提示一次（`workerSettled`，`internal/collie/worker_lifecycle.go`）。
 
 `classifyStop` 复用 Router 的 `classifyRouterFailure` 优先级：显式 HTTP 状态码优先于正文关键词（如 `API Error: 503 ... authentication ...` 仍按临时故障重试），非重试分类与额度重置优先于通用 `api error`。
 

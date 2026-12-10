@@ -226,3 +226,111 @@ func TestAgyIndividualQuotaDoesNotMatchAssistantProseOrRecoveredOutput(t *testin
 		}
 	}
 }
+
+// A generic 429 without a deterministic exhaustion marker is a short rate
+// bump: a dedicated external worker keeps the in-place retry schedule and its
+// anchored ConvTrigger instead of ending the turn with a visible failure.
+func TestAgyExternalGeneric429KeepsShortRetry(t *testing.T) {
+	oldRetries, oldWait := convReplyRetries, convReplyWait
+	convReplyRetries, convReplyWait = 0, time.Millisecond
+	t.Cleanup(func() { convReplyRetries, convReplyWait = oldRetries, oldWait })
+
+	s, f, pane := chatServer(t, 0, "agy")
+	s.home = t.TempDir()
+	sp, h, _ := newExtTestHubOn(t, s)
+	sp.transcripts = map[string]*transcript{}
+	now := time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+	conv := larkxID + ":generic-429"
+	thread := "ext:" + conv
+	h.store.mu.Lock()
+	h.store.convs[conv] = &InboxConv{ID: conv, Ext: larkxID, Chat: "generic-429", Name: "429 review"}
+	h.store.mu.Unlock()
+	w := &Worker{Name: "agy-429", Kind: "agy", Thread: thread, PaneID: pane, Conv: conv, Status: "done"}
+	sp.st.Workers[w.Name] = w
+	request := sp.Ingest(larkSource, thread, "owner", "request", "", w.Name, "ask")
+	request.Status = "delivered"
+	w.ConvTrigger = request.ID
+	f.panes[pane].screen = "API Error: 429 Too Many Requests\n❯"
+
+	sp.workerSettled(t.Context(), w, false)
+	if w.Resumed != 1 || !w.ResumeAt.Equal(now.Add(routerRetryWait[0])) || w.ConvTrigger != request.ID {
+		t.Fatalf("generic 429 lost its pre-existing short retry: %+v", w)
+	}
+	if len(sp.st.Entries) != 0 || len(h.store.outs("conv = ?", conv)) != 0 {
+		t.Fatalf("first transient 429 should stay quiet and private: %+v", sp.st.Entries)
+	}
+}
+
+// A short rate burst can still carry a strong-limit noun. The watchdog's burst
+// veto applies here too: a "try again in 30s" reset is retried on the short
+// schedule rather than treated as a hours-long hard quota.
+func TestAgyExternalShortBurstWithLimitNounKeepsShortRetry(t *testing.T) {
+	oldRetries, oldWait := convReplyRetries, convReplyWait
+	convReplyRetries, convReplyWait = 0, time.Millisecond
+	t.Cleanup(func() { convReplyRetries, convReplyWait = oldRetries, oldWait })
+
+	s, f, pane := chatServer(t, 0, "agy")
+	s.home = t.TempDir()
+	sp, h, _ := newExtTestHubOn(t, s)
+	sp.transcripts = map[string]*transcript{}
+	now := time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+	conv := larkxID + ":burst-429"
+	thread := "ext:" + conv
+	h.store.mu.Lock()
+	h.store.convs[conv] = &InboxConv{ID: conv, Ext: larkxID, Chat: "burst-429", Name: "burst review"}
+	h.store.mu.Unlock()
+	w := &Worker{Name: "agy-burst", Kind: "agy", Thread: thread, PaneID: pane, Conv: conv, Status: "done"}
+	sp.st.Workers[w.Name] = w
+	request := sp.Ingest(larkSource, thread, "owner", "request", "", w.Name, "ask")
+	request.Status = "delivered"
+	w.ConvTrigger = request.ID
+	f.panes[pane].screen = "API Error: 429 usage limit reached, try again in 30s\n❯"
+
+	if !hardQuotaLineMatches(f.panes[pane].screen) || !transientRateBurstRe.MatchString(f.panes[pane].screen) {
+		t.Fatal("fixture must match both the strong-limit phrase and the burst veto to be meaningful")
+	}
+	sp.workerSettled(t.Context(), w, false)
+	// The burst veto keeps it on the retry path (its "try again in 30s" reset is
+	// honored by the existing reset scheduler), instead of a hard-quota failure.
+	if w.Resumed != 1 || w.ResumeAt.IsZero() || !w.ResumeAt.After(now) || w.RuntimeError || w.ConvTrigger != request.ID {
+		t.Fatalf("short burst did not keep an in-place retry plan: %+v", w)
+	}
+	if len(sp.st.Entries) != 0 {
+		t.Fatalf("short burst should stay quiet: %+v", sp.st.Entries)
+	}
+}
+
+// A terminal quota notice is settled once per turn on every external channel,
+// not just Lark: a repeated settlement with no new turn must not re-notify.
+func TestAgyNonLarkExternalQuotaVisibleOnce(t *testing.T) {
+	oldRetries, oldWait := convReplyRetries, convReplyWait
+	convReplyRetries, convReplyWait = 0, time.Millisecond
+	t.Cleanup(func() { convReplyRetries, convReplyWait = oldRetries, oldWait })
+
+	s, f, pane := chatServer(t, 0, "agy")
+	s.home = t.TempDir()
+	sp, h, _ := newExtTestHubOn(t, s)
+	sp.transcripts = map[string]*transcript{}
+	conv := wechatBuiltin + ":quota-once"
+	thread := "ext:" + conv
+	h.store.mu.Lock()
+	h.store.convs[conv] = &InboxConv{ID: conv, Ext: wechatBuiltin, Chat: "quota-once", Name: "dedup review"}
+	h.store.mu.Unlock()
+	w := &Worker{Name: "agy-wechat-once", Kind: "agy", Thread: thread, PaneID: pane, Conv: conv, Status: "done"}
+	sp.st.Workers[w.Name] = w
+	request := sp.Ingest("ext:"+wechatBuiltin, thread, "owner", "request", "", w.Name, "ask")
+	request.Status = "delivered"
+	w.ConvTrigger = request.ID
+	f.panes[pane].screen = agyIndividualQuotaScreen
+
+	sp.workerSettled(t.Context(), w, false)
+	sp.workerSettled(t.Context(), w, false)
+	if len(sp.st.Entries) != 1 {
+		t.Fatalf("same non-Lark quota event produced %d main-thread notices, want one: %+v", len(sp.st.Entries), sp.st.Entries)
+	}
+	if len(h.store.outs("conv = ?", conv)) != 0 {
+		t.Fatal("quota error leaked to the external conversation")
+	}
+}
