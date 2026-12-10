@@ -1447,6 +1447,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           name,
           protocol: ["openai_chat", "openai_responses", "anthropic_messages"].includes(body.protocol) ? body.protocol : "openai_chat",
           base_url: baseUrl,
+          proxy_url: String(body.proxy_url || "").trim(),
           models,
           default_model: String(body.default_model || "").trim() || models[0] || "",
           has_api_key: body.clear_api_key ? false : (String(body.api_key || "").trim() ? true : !!existing?.has_api_key),

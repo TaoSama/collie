@@ -52,6 +52,7 @@ type SmallModelProvider struct {
 	Name         string    `json:"name"`
 	Protocol     string    `json:"protocol"` // openai_chat | openai_responses | anthropic_messages
 	BaseURL      string    `json:"base_url"`
+	ProxyURL     string    `json:"proxy_url,omitempty"`
 	Models       []string  `json:"models"`
 	DefaultModel string    `json:"default_model,omitempty"`
 	HasAPIKey    bool      `json:"has_api_key,omitempty"`
@@ -64,6 +65,7 @@ type SmallModelUpsert struct {
 	Name         string   `json:"name"`
 	Protocol     string   `json:"protocol"`
 	BaseURL      string   `json:"base_url"`
+	ProxyURL     string   `json:"proxy_url,omitempty"`
 	Models       []string `json:"models,omitempty"`
 	DefaultModel string   `json:"default_model,omitempty"`
 	APIKey       string   `json:"api_key,omitempty"`
@@ -72,11 +74,12 @@ type SmallModelUpsert struct {
 
 // SmallModelTestSpec tests connectivity using a saved provider and/or overrides.
 type SmallModelTestSpec struct {
-	ProviderID string `json:"provider_id,omitempty"`
-	Protocol   string `json:"protocol,omitempty"`
-	BaseURL    string `json:"base_url,omitempty"`
-	Model      string `json:"model,omitempty"`
-	APIKey     string `json:"api_key,omitempty"`
+	ProviderID string  `json:"provider_id,omitempty"`
+	Protocol   string  `json:"protocol,omitempty"`
+	BaseURL    string  `json:"base_url,omitempty"`
+	ProxyURL   *string `json:"proxy_url,omitempty"`
+	Model      string  `json:"model,omitempty"`
+	APIKey     string  `json:"api_key,omitempty"`
 }
 
 // SmallModelTestResult is the non-secret outcome of a connectivity probe.
@@ -90,11 +93,12 @@ type SmallModelTestResult struct {
 }
 
 type smallModelHost struct {
-	h          *extHost
-	mu         sync.Mutex
-	providers  []SmallModelProvider
-	httpClient *http.Client
-	classifyTO time.Duration
+	h            *extHost
+	mu           sync.Mutex
+	providers    []SmallModelProvider
+	httpClient   *http.Client
+	proxyClients map[string]*http.Client
+	classifyTO   time.Duration
 }
 
 func newSmallModelHost(h *extHost) *smallModelHost {
@@ -277,6 +281,10 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 	if err != nil {
 		return SmallModelProvider{}, err
 	}
+	proxyURL, err := normalizeSmallModelProxyURL(in.ProxyURL)
+	if err != nil {
+		return SmallModelProvider{}, err
+	}
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
 		id, err = newSmallModelProviderID()
@@ -304,6 +312,7 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 		Name:         name,
 		Protocol:     proto,
 		BaseURL:      baseURL,
+		ProxyURL:     proxyURL,
 		Models:       models,
 		DefaultModel: defModel,
 		UpdatedAt:    time.Now(),
