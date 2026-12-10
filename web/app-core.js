@@ -55,6 +55,7 @@ collieApp.register(function* (shared) {
     get offerReload() { return offerReload; },
     get reloadToLatest() { return reloadToLatest; },
     get setSWRegistration() { return setSWRegistration; },
+    get markSWControllerChange() { return markSWControllerChange; },
   };
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -229,6 +230,9 @@ collieApp.register(function* (shared) {
   let webBuild = null;
   let touched = false;
   let swRegistration = null;
+  // A controllerchange has already been observed for this page, so the new
+  // worker has taken over. reloadToLatest must not wait for a second event.
+  let swControllerChanged = false;
   addEventListener("pointerdown", () => { touched = true; }, true);
   addEventListener("keydown", () => { touched = true; }, true);
   document.addEventListener("visibilitychange", () => { if (document.hidden) touched = false; });
@@ -246,6 +250,7 @@ collieApp.register(function* (shared) {
     }
   }
   function setSWRegistration(registration) { swRegistration = registration || null; }
+  function markSWControllerChange() { swControllerChanged = true; }
   function offerReload() {
     if (reloading) return;
     const hasDraft = $$("form.composer").some((form) => form._hasDraft?.());
@@ -262,14 +267,19 @@ collieApp.register(function* (shared) {
   // events cannot stack a second update bar or reload.
   let reloading = false;
   const RELOAD_CONTROLLER_TIMEOUT_MS = 2500;
-  // Single reload entry for the automatic branch and the update bar. When a
-  // worker controls the page, wait for its takeover so the reload starts from
-  // the new build; the timeout keeps a missing controllerchange from stalling.
+  // Single reload entry for the automatic branch and the update bar. The
+  // three cases: no controller reloads at once; an already observed takeover
+  // or a registration with no installing/waiting worker also reloads at once
+  // (a controllerchange may have fired before this call, or there is no
+  // takeover to await); only a genuinely in-flight update waits for
+  // controllerchange, with the timeout keeping a missing event from stalling.
   function reloadToLatest() {
     if (reloading) return;
     reloading = true;
     const sw = navigator.serviceWorker;
     if (!sw?.controller) { location.reload(); return; }
+    const updateInFlight = !!swRegistration && !!(swRegistration.installing || swRegistration.waiting);
+    if (swControllerChanged || !updateInFlight) { location.reload(); return; }
     let settled = false;
     let timer = 0;
     const finish = () => {

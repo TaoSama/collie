@@ -80,7 +80,12 @@ collieApp.register(function* (shared) {
   const KB_EDGE_LOCK_PX = 8;
   const KB_EDGE_AT_PX = 1;
   function kbEdgeIsScrollable(el) {
-    if (!el || typeof getComputedStyle !== "function") return false;
+    if (!el) return false;
+    // Older WebKit can report a Text node (nodeType 3) as the event target;
+    // getComputedStyle on it throws, so skip non-elements. The chain walk
+    // continues through parentElement, which Text nodes also have.
+    if (typeof el.nodeType === "number" && el.nodeType !== 1) return false;
+    if (typeof getComputedStyle !== "function") return false;
     const overflowY = getComputedStyle(el).overflowY;
     return overflowY === "auto" || overflowY === "scroll";
   }
@@ -109,6 +114,12 @@ collieApp.register(function* (shared) {
   }
   function installKeyboardEdgeGuard() {
     const keyboardOpen = () => document.documentElement.classList.contains("kb-open");
+    // #screen stays a root even though, once xterm mounts, ensureTerm installs a
+    // capture-phase touchmove stopper on it: that stopPropagation truncates this
+    // bubble-phase guard for terminal gestures, which are then owned by the
+    // terminal's own capture scroll handler and native scrolling plus
+    // overscroll-behavior. Before xterm mounts (lazy vendor script or a failed
+    // load) the stopper is absent and #screen is still a possible edge surface.
     const roots = (0, shared.$$)(".viewer, #log, #screen")
       .filter((el) => !(el.closest && el.closest("#v-collie")));
     for (const root of roots) {
@@ -245,7 +256,12 @@ collieApp.register(function* (shared) {
     swRegistered = true;
     // This page came from the old copy when a new release takes over.
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) (0, shared.offerReload)(); });
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      // Let app-core know the takeover already happened, so a reload triggered
+      // from this event does not wait for a second controllerchange.
+      (0, shared.markSWControllerChange)?.();
+      if (had) (0, shared.offerReload)();
+    });
     navigator.serviceWorker.register("/sw.js").then((registration) => {
       (0, shared.setSWRegistration)?.(registration);
       // An existing registration can be reused without checking the network.

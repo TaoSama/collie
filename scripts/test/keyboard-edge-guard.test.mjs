@@ -27,15 +27,17 @@ function makeEl({
 
 function loadGuard(roots, { kbOpen = false, styles = {} } = {}) {
   let open = kbOpen;
+  const selectors = [];
   const documentEl = { classList: { contains: (cls) => cls === "kb-open" && open } };
   const sandbox = {
     console,
     document: { documentElement: documentEl },
-    shared: { $$: () => roots },
+    shared: { $$: (selector) => { selectors.push(selector); return roots; } },
     getComputedStyle: (el) => ({ overflowY: styles[el] ?? el._overflowY }),
   };
   vm.runInNewContext(guardSlice, sandbox);
   return {
+    selectors,
     setKbOpen(value) { open = value; },
     touch(root, points, { cancelable = true } = {}) {
       const startPoint = points[0];
@@ -175,4 +177,56 @@ test("the main Collie viewer inside #v-collie is excluded from the guard", () =>
   loadGuard([collieViewer, other], { kbOpen: true });
   assert.equal(collieViewer.listeners.touchmove, undefined);
   assert.ok(other.listeners.touchmove);
+});
+
+test("the root selector keeps .viewer, #log and #screen", () => {
+  const guard = loadGuard([makeEl()]);
+  assert.equal(guard.selectors.length, 1);
+  assert.match(guard.selectors[0], /\.viewer/);
+  assert.match(guard.selectors[0], /#log/);
+  assert.match(guard.selectors[0], /#screen/);
+});
+
+test("a Text node target (nodeType 3) is skipped without throwing and the parent chain still blocks", () => {
+  const root = makeEl({ scrollTop: 0 });
+  const textTarget = { nodeType: 3, parentElement: root };
+  const guard = loadGuard([root], { kbOpen: true });
+  root.listeners.touchstart.fn({ touches: [{ clientX: 100, clientY: 500 }] });
+  let prevented = false;
+  assert.doesNotThrow(() => {
+    root.listeners.touchmove.fn({
+      target: textTarget, touches: [{ clientX: 100, clientY: 524 }],
+      cancelable: true, preventDefault() { prevented = true; },
+    });
+  });
+  assert.equal(prevented, true, "the walk continues from the Text node to its exhausted element parent");
+});
+
+test("a Text node target does not block when an ancestor scroller can still move", () => {
+  const inner = makeEl({ overflowY: "auto", scrollTop: 50, scrollHeight: 800, clientHeight: 300 });
+  const root = makeEl({ overflowY: "auto", scrollTop: 0 });
+  inner.parentElement = root;
+  const textTarget = { nodeType: 3, parentElement: inner };
+  const guard = loadGuard([root], { kbOpen: true });
+  root.listeners.touchstart.fn({ touches: [{ clientX: 100, clientY: 500 }] });
+  let prevented = false;
+  assert.doesNotThrow(() => {
+    root.listeners.touchmove.fn({
+      target: textTarget, touches: [{ clientX: 100, clientY: 524 }],
+      cancelable: true, preventDefault() { prevented = true; },
+    });
+  });
+  assert.equal(prevented, false, "the movable element parent keeps the gesture unblocked");
+});
+
+test("a non-element target without nodeType does not throw either", () => {
+  const root = makeEl({ scrollTop: 0 });
+  const guard = loadGuard([root], { kbOpen: true });
+  root.listeners.touchstart.fn({ touches: [{ clientX: 100, clientY: 500 }] });
+  assert.doesNotThrow(() => {
+    root.listeners.touchmove.fn({
+      target: null, touches: [{ clientX: 100, clientY: 524 }],
+      cancelable: true, preventDefault() {},
+    });
+  });
 });
