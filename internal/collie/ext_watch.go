@@ -116,32 +116,31 @@ type ExtWatchRule struct {
 // IngressEvent is the normalized view of an incoming extension message or
 // document comment evaluated by the unified ingress pipeline.
 type IngressEvent struct {
-	Channel        string
-	ConvID         string
-	Chat           string
-	ChatName       string
-	ChatKind       string
-	ChatMuted      bool
-	ChatTags       []string
-	Topic          string
-	Thread         string
-	MsgID          string
-	MsgKey         string
-	Sender         string
-	SenderName     string
-	Text           string
-	Quote          string
-	Preview        string
-	AtMe           bool
-	FromYou        bool
-	Ours           bool
-	Live           bool
-	At             time.Time
-	InboxHref      string
-	BotAllowed     bool
-	BotDedicated   bool
-	LarkReq        *larkRequest
-	LarkAuthorized bool
+	Channel      string
+	ConvID       string
+	Chat         string
+	ChatName     string
+	ChatKind     string
+	ChatMuted    bool
+	ChatTags     []string
+	Topic        string
+	Thread       string
+	MsgID        string
+	MsgKey       string
+	Sender       string
+	SenderName   string
+	Text         string
+	Quote        string
+	Preview      string
+	AtMe         bool
+	FromYou      bool
+	Ours         bool
+	Live         bool
+	At           time.Time
+	InboxHref    string
+	BotAllowed   bool
+	BotDedicated bool
+	LarkReq      *larkRequest
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -171,6 +170,9 @@ type ingressEvalResult struct {
 	entries        []*Entry
 	notices        []notice
 	semantic       []watchSemanticDispatch
+	// semanticHook is the classifier hook resolved before the transaction, so
+	// post-commit dispatch never reads extension locks inside a transaction.
+	semanticHook IngressSemanticHook
 	// manualReopenTopics lists manually closed topics whose markers an early
 	// timer-wake removed inside the transaction; applyIngressEvalLocked mirrors
 	// the committed KV deletion into memory after Commit.
@@ -733,31 +735,30 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		fromYou = in.Mine
 	}
 	ev := IngressEvent{
-		Channel:        c.Ext,
-		ConvID:         c.ID,
-		Chat:           c.Chat,
-		ChatName:       c.Name,
-		ChatKind:       c.Kind,
-		ChatMuted:      c.Muted,
-		ChatTags:       slices.Clone(c.Tags),
-		Topic:          topic,
-		Thread:         c.threadOf(topic),
-		MsgID:          in.ID,
-		MsgKey:         c.ID + ":" + in.ID,
-		Sender:         in.Sender,
-		SenderName:     in.SenderName,
-		Text:           in.Text,
-		Quote:          in.Quote,
-		Preview:        in.Preview,
-		AtMe:           in.AtMe,
-		FromYou:        fromYou,
-		Ours:           ours,
-		Live:           in.Live,
-		At:             in.At,
-		BotAllowed:     botAllowed,
-		BotDedicated:   botDedicated,
-		LarkReq:        larkReq,
-		LarkAuthorized: c.Ext != larkxID || fromYou || c.larkPublic(),
+		Channel:      c.Ext,
+		ConvID:       c.ID,
+		Chat:         c.Chat,
+		ChatName:     c.Name,
+		ChatKind:     c.Kind,
+		ChatMuted:    c.Muted,
+		ChatTags:     slices.Clone(c.Tags),
+		Topic:        topic,
+		Thread:       c.threadOf(topic),
+		MsgID:        in.ID,
+		MsgKey:       c.ID + ":" + in.ID,
+		Sender:       in.Sender,
+		SenderName:   in.SenderName,
+		Text:         in.Text,
+		Quote:        in.Quote,
+		Preview:      in.Preview,
+		AtMe:         in.AtMe,
+		FromYou:      fromYou,
+		Ours:         ours,
+		Live:         in.Live,
+		At:           in.At,
+		BotAllowed:   botAllowed,
+		BotDedicated: botDedicated,
+		LarkReq:      larkReq,
 	}
 	ev.InboxHref = inboxHrefForEvent(ev)
 	return ev
@@ -893,10 +894,6 @@ func watchWakeTargetAllowed(ev IngressEvent, target string) bool {
 	return true
 }
 
-func larkDMApprovalAllowed(chatKind, replyMode string) bool {
-	return chatKind == watchScopeDM && replyMode == watchReplyModeApproval
-}
-
 func (ev IngressEvent) isBotChat() bool {
 	return ev.ChatKind == "bot" || slices.Contains(ev.ChatTags, "bot")
 }
@@ -915,11 +912,6 @@ func watchRuleAllowed(ev IngressEvent, r *ExtWatchRule) bool {
 	}
 	if ev.Channel == larkBotID && !ev.BotAllowed {
 		return false
-	}
-	if ev.Channel == larkxID && isV7SemanticRule(r) && !ev.FromYou && !ev.LarkAuthorized {
-		if !larkDMApprovalAllowed(ev.ChatKind, parseWatchSemanticConfig(r.Semantic).ReplyMode) {
-			return false
-		}
 	}
 	if r.Action == watchActionWake || r.Action == watchActionSemantic {
 		return watchWakeTargetAllowed(ev, r.Target)
@@ -1002,9 +994,11 @@ func persistStagedThreads(tx *sql.Tx, staged map[string]*Thread) error {
 
 // evalIngressInTxLocked evaluates all active watch rules and wake-on timers
 // atomically inside the caller's SQLite transaction. Requires sp.mu held.
+// semanticGates is the transaction-free classifier snapshot built before
+// Begin; the transaction itself must never take h.mu or sm.mu.
 // Callers must persist stagedThreads before tx.Commit() and invoke
 // applyIngressEvalLocked only after tx.Commit() succeeds.
-func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Time, legacyCandidate bool, stagedThreads map[string]*Thread) (ingressEvalResult, error) {
+func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Time, legacyCandidate bool, stagedThreads map[string]*Thread, semanticGates map[string]semanticGate) (ingressEvalResult, error) {
 	var res ingressEvalResult
 	if !ev.Live || ev.MsgID == "" || now.Sub(ev.At) > extFresh {
 		return res, nil
@@ -1327,7 +1321,8 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 	// Step 4: Layer-1 semantic hook (skipped if a legacy or deterministic Layer-0 rule already handled the message).
 	if !deterministicHit && len(semMatches) > 0 {
 		for _, r := range semMatches {
-			if sp.resolveSemanticHookLocked(r) == nil {
+			gate := semanticGates[r.ID]
+			if gate.hook == nil {
 				fb, _ := semanticFallback(r.Semantic)
 				switch fb {
 				case watchActionNotify:
@@ -1389,7 +1384,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 				}
 				continue
 			}
-			if isV7SemanticRule(r) && !sp.canRunSemanticRuleLocked(r) {
+			if isV7SemanticRule(r) && !gate.canRun {
 				continue
 			}
 			// Candidate dedup only: do not increment HitCount or disable Once until
@@ -1400,6 +1395,9 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			}
 			if !fresh {
 				continue
+			}
+			if res.semanticHook == nil {
+				res.semanticHook = gate.hook
 			}
 			res.semantic = append(res.semantic, watchSemanticDispatch{rule: *r.clone(), event: ev})
 		}
@@ -1450,11 +1448,9 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 	if changed {
 		sp.changed()
 	}
-	if len(res.semantic) > 0 {
-		hook = sp.resolveSemanticHookLocked(&res.semantic[0].rule)
-		if hook != nil {
-			sem = res.semantic
-		}
+	if len(res.semantic) > 0 && res.semanticHook != nil {
+		hook = res.semanticHook
+		sem = res.semantic
 	}
 	return wake, notify, hook, sem
 }
@@ -1489,6 +1485,22 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemant
 }
 
 func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result IngressSemanticResult, hookErr error) {
+	// Read extension settings and conversation existence before taking sp.mu:
+	// configure paths hold h.mu while writing SQLite and conversation writes
+	// hold store.mu while writing SQLite. Acquiring either lock here on top of
+	// sp.mu and an open write transaction would invert the lock order against
+	// the single-connection pool and deadlock.
+	noWrites := false
+	convSnapshot := map[string]bool(nil)
+	if sp.s != nil && sp.s.ext != nil {
+		noWrites = sp.s.ext.setting(ev.Channel).NoWrites
+		if ev.Channel == larkxID {
+			// attachWatchOrigin derives the watch thread from ev.ConvID, so the
+			// snapshot key matches channelOf(t.WatchOriginThread) inside the tx.
+			_, exists := sp.s.ext.store.conv(ev.ConvID)
+			convSnapshot = map[string]bool{ev.ConvID: exists}
+		}
+	}
 	sp.mu.Lock()
 	now := sp.now()
 	idx, cur := sp.watchByIDLocked(ruleID)
@@ -1555,7 +1567,7 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	if verdict == watchActionWake && v7Rule {
 		cfg = parseWatchSemanticConfig(cur.Semantic)
 		effectiveMode = cfg.ReplyMode
-		if effectiveMode == watchReplyModeAuto && sp.s != nil && sp.s.ext != nil && sp.s.ext.setting(ev.Channel).NoWrites {
+		if effectiveMode == watchReplyModeAuto && noWrites {
 			effectiveMode = watchReplyModeApproval
 			if summaryNote != "" {
 				summaryNote += "（飞书允许写入已关闭，自动降级为人工审批）"
@@ -1728,6 +1740,14 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 				trig.WatchMsgKey = ev.MsgKey
 				trig.WatchReplyMode = effectiveMode
 				trig.WatchNoAIFooter = noAIFooter
+				if trig.WatchOriginSource == larkSource {
+					if _, ok := sp.larkDeliveryLockedWithSnapshot(trig, convSnapshot); !ok {
+						log.Printf("watch %s: drop semantic wake for %s: source conversation gone", ruleID, ev.MsgKey)
+						rollback()
+						sp.recordWatchSemanticOutcome(cp.ID, ev.MsgKey, watchVerdictSkip, "原会话已不存在或来源无效，已拦截投递", result.LatencyMs, ev, now)
+						return
+					}
+				}
 			}
 			sp.stageTriggerThreadLocked(stagedThreads, trig, th)
 			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
@@ -1943,6 +1963,7 @@ func (h *extHost) evalDocIngress(ev IngressEvent) {
 		return
 	}
 	prevSeq := sp.st.Seq
+	semanticGates := sp.semanticGatesLocked()
 	tx, err := sp.db.Begin()
 	if err != nil {
 		sp.mu.Unlock()
@@ -1950,7 +1971,7 @@ func (h *extHost) evalDocIngress(ev IngressEvent) {
 		return
 	}
 	stagedThreads := map[string]*Thread{}
-	res, err := sp.evalIngressInTxLocked(tx, ev, now, false, stagedThreads)
+	res, err := sp.evalIngressInTxLocked(tx, ev, now, false, stagedThreads, semanticGates)
 	if err != nil {
 		_ = tx.Rollback()
 		sp.st.Seq = prevSeq

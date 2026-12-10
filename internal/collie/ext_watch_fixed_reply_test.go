@@ -381,7 +381,8 @@ func TestExtWatchFixedReplySecurityBoundaries(t *testing.T) {
 		t.Fatal("credential block must keep the existing visible error event")
 	}
 
-	// 2. Queued fixed auto-reply is rejected on retry if group authorization is revoked while offline.
+	// 2. Turning off the per-conversation /ai switch does not revoke a queued
+	// fixed auto-reply: message rules authorize through their own configuration.
 	_, _, err = sp.updateWatch(credRule.ID, watchUpdateSpec{
 		Semantic: map[string]any{
 			"provider_id": pid, "model": "m1", "filter_prompt": "ask id",
@@ -406,7 +407,7 @@ func TestExtWatchFixedReplySecurityBoundaries(t *testing.T) {
 	}
 	allowedBefore, err := h.larkxReplyAllowed(outs[0])
 	if err != nil || !allowedBefore {
-		t.Fatalf("expected allowed before revoke, got ok=%v err=%v", allowedBefore, err)
+		t.Fatalf("expected allowed before switch-off, got ok=%v err=%v", allowedBefore, err)
 	}
 
 	h.store.mu.Lock()
@@ -417,22 +418,11 @@ func TestExtWatchFixedReplySecurityBoundaries(t *testing.T) {
 	h.store.mu.Unlock()
 
 	allowedAfter, err := h.larkxReplyAllowed(outs[0])
-	if err != nil || allowedAfter {
-		t.Fatalf("revoked group must reject queued fixed auto-reply, got ok=%v err=%v", allowedAfter, err)
+	if err != nil || !allowedAfter {
+		t.Fatalf("closed /ai switch must not revoke queued fixed auto-reply, got ok=%v err=%v", allowedAfter, err)
 	}
 
 	r := startExt(t, h, larkxID)
-	if !h.trySend(r, outs[0]) {
-		t.Fatal("revoked authorization must produce a terminal failed send, not a retry")
-	}
-	failed := h.store.out(outs[0].Ref)
-	if failed == nil || failed.State != extproto.DeliveryFailed || !strings.Contains(failed.Reason, "授权已变更") {
-		t.Fatalf("revoked retry must persist delivery failure: %+v", failed)
-	}
-	failedHits, err := sp.listWatchHits(credRule.ID, watchVerdictError, "all", 10)
-	if err != nil || len(failedHits) != 2 {
-		t.Fatalf("retry failure must be recorded alongside the credential error: %+v err=%v", failedHits, err)
-	}
 
 	h.configure(larkxID, func(x *ExtSetting) { x.NoWrites = true })
 	noWrites := &OutboxItem{
