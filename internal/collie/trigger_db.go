@@ -96,10 +96,12 @@ func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entr
 		return err
 	}
 	// If this entry reopens a manually closed topic, write the marker removal in
-	// the same transaction: appendEntryLocked only runs after commit.
+	// the same transaction: appendEntryLocked only runs after commit. The
+	// predicate matches appendEntryLocked so removed/informational entries never
+	// reopen a topic through this path either.
 	manualReopenTopic := ""
 	manualReopenJSON := ""
-	if entry != nil && isMainThread(entry.Thread) && entry.Topic != "" {
+	if entryReopensManualClose(entry) {
 		if json, ok, err := sp.manualReopenKVLocked(entry.Topic); err != nil {
 			return err
 		} else if ok {
@@ -155,8 +157,11 @@ func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entr
 	}
 	sp.publishTriggerLocked(t, th)
 	if entry != nil {
-		sp.appendEntryLocked(entry)
+		// Apply the persisted reopen before appending: otherwise appendEntryLocked
+		// deletes the marker and sets manualDirty, leaving the committed apply with
+		// nothing to clear and one pointless KV flush behind it.
 		sp.applyCommittedManualReopenLocked(manualReopenTopic)
+		sp.appendEntryLocked(entry)
 	}
 	return nil
 }

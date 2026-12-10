@@ -87,11 +87,19 @@ func (sp *Super) heldEntryLocked(id string) *Entry {
 	if !askEntry(e) {
 		e = nil
 	}
+	sp.cacheHeldEntryLocked(id, e)
+	return e
+}
+
+// cacheHeldEntryLocked is the single lazy-init write path for heldCache.
+// heldEntryLocked stores both resolved entries and nil misses through it;
+// decision-restore callers store entries they already resolved without paying
+// for another SQLite lookup.
+func (sp *Super) cacheHeldEntryLocked(id string, e *Entry) {
 	if sp.heldCache == nil {
 		sp.heldCache = map[string]*Entry{}
 	}
 	sp.heldCache[id] = e
-	return e
 }
 
 func (sp *Super) peekHeldEntryLocked(id string) *Entry {

@@ -97,18 +97,26 @@ func (sp *Super) markManualCloseSavedLocked(written map[string]string) {
 	}
 }
 
-// manualReopenKVLocked prepares the KV payload after dropping one topic's
-// marker, for callers that must persist the reopen inside their own transaction
-// (a trigger commit whose entry only reaches appendEntryLocked post-commit).
-func (sp *Super) manualReopenKVLocked(topic string) (string, bool, error) {
-	if topic == "" {
-		return "", false, nil
-	}
-	if _, ok := sp.topicManualClosed[topic]; !ok {
-		return "", false, nil
-	}
+// manualReopenKVLocked prepares the KV payload after dropping the given topics'
+// markers, for callers that must persist the reopen inside their own transaction
+// (a trigger or ingress commit whose entries only reach appendEntryLocked
+// post-commit). A single-topic call is the common case; ingress passes every
+// timer hit on one event so multiple markers are removed in one payload.
+func (sp *Super) manualReopenKVLocked(topics ...string) (string, bool, error) {
 	next := cloneManualCloseMap(sp.topicManualClosed)
-	delete(next, topic)
+	changed := false
+	for _, topic := range topics {
+		if topic == "" {
+			continue
+		}
+		if _, ok := next[topic]; ok {
+			delete(next, topic)
+			changed = true
+		}
+	}
+	if !changed {
+		return "", false, nil
+	}
 	b, err := json.Marshal(pruneManualCloseMap(next, keepTopicChatAt))
 	if err != nil {
 		return "", false, err
@@ -144,6 +152,15 @@ func (sp *Super) applyManualCloseLocked(out []topicView) {
 			out[i].DoneAt = rec.ClosedAt
 		}
 	}
+}
+
+// entryReopensManualClose is the single predicate for which entries clear a
+// manual-close marker: fresh main-thread activity, excluding removed entries
+// and purely informational events such as a worker stopping. Every reopen
+// path (appendEntryLocked and the trigger transaction) must use it.
+func entryReopensManualClose(e *Entry) bool {
+	return e != nil && !e.Removed && isMainThread(e.Thread) && e.Topic != "" &&
+		!(e.Role == "event" && e.Tone == "info")
 }
 
 // reopenManualCloseLocked clears the manual marker when the topic gets fresh
@@ -327,7 +344,7 @@ func (sp *Super) undoCloseTopicLocked(name string) (bool, error) {
 			if e, idx := sp.entryLocked(id); idx < 0 && askEntry(e) &&
 				sp.heldWaitsWithDismissedLocked(e, now, quoted, sp.st.Dismissed) && !slices.Contains(sp.st.Held, id) {
 				sp.st.Held = append(sp.st.Held, id)
-				sp.heldCache[id] = e
+				sp.cacheHeldEntryLocked(id, e)
 			}
 		}
 		sp.changed()
@@ -402,6 +419,10 @@ func (sp *Super) undoCloseTopicLocked(name string) (bool, error) {
 	for _, id := range restoreHeld {
 		if !dropSet[id] {
 			if e, idx := sp.entryLocked(id); idx < 0 && e != nil {
+				// Cold-start state may never have allocated heldCache.
+				if sp.heldCache == nil {
+					sp.heldCache = map[string]*Entry{}
+				}
 				sp.heldCache[id] = e
 			}
 		}
