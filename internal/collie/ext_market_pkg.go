@@ -52,7 +52,7 @@ func (p *MarketPackage) valid() bool {
 
 // validEntry: an id, a version, and exactly one of path and package.
 func validEntry(e MarketEntry) bool {
-	if !extIDRe.MatchString(e.ID) || e.Version == "" {
+	if !extIDRe.MatchString(e.ID) || !validExtVersion(e.Version) {
 		return false
 	}
 	if e.Package != nil {

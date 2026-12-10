@@ -126,6 +126,24 @@ func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval
 			if errors.Is(err, errNotAsking) {
 				return true
 			}
+			if !errors.Is(err, errAutoApproveStopped) {
+				// The outcome is unknown (keys may already have been written),
+				// so pin this signature to stop the next tick from resending.
+				// Non-worker panes also advance the redraw gate; worker dialog
+				// timing stays owned by the worker state machine.
+				sp.mu.Lock()
+				if sp.lastTrust == nil {
+					sp.lastTrust = map[string]string{}
+				}
+				sp.lastTrust[pane] = sig
+				if sp.workerByPaneLocked(pane) == "" {
+					if sp.lastAnswer == nil {
+						sp.lastAnswer = map[string]time.Time{}
+					}
+					sp.lastAnswer[pane] = sp.now()
+				}
+				sp.mu.Unlock()
+			}
 			log.Printf("trust directory in pane %s: %v", pane, err)
 			return false
 		}

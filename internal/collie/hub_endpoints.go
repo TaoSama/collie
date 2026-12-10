@@ -269,6 +269,9 @@ func (s *Server) revokeDevice(d *Device) {
 		if s.herdr != nil {
 			s.herdr.detach(d.ID, nil)
 		}
+		if s.sup != nil {
+			s.sup.forgetMachineAlerts(d.ID)
+		}
 		if s.auths != nil && s.auths.db != nil {
 			if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
 				log.Printf("computers: delete retired reports: %v", err)
@@ -284,6 +287,28 @@ func (s *Server) revokeDevice(d *Device) {
 	if s.sup != nil {
 		s.sup.push.dropDevice(d.ID)
 		s.sup.apns.dropDevice(d.ID)
+	}
+}
+
+// remoteMachineIsCurrent reports whether m is still the attached tunnel handle
+// for id. A replaced or unpaired session must not report a disconnect.
+func (h *Herdr) remoteMachineIsCurrent(id string, m *Machine) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.remote[id] == m
+}
+
+// nodeTunnelClosed is the CloseChan tail of one node connection. The disconnect
+// incident is recorded only when this handle is still the current attachment;
+// a replacement reconnect or an unpair has already superseded it.
+func (s *Server) nodeTunnelClosed(m *Machine, now time.Time) {
+	if s.herdr != nil {
+		s.herdr.detach(m.ID, m)
+	}
+	if s.sup != nil {
+		s.sup.nodeDisconnectedSession(m.ID, m.epoch, now, func() bool {
+			return s.herdr != nil && s.herdr.remoteMachineIsCurrent(m.ID, m)
+		})
 	}
 }
 
@@ -372,8 +397,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	log.Printf("node %s (%s) connected from %s", m.ID, m.Name, m.ip)
 	<-sess.CloseChan()
 	stopWatch()
-	s.herdr.detach(m.ID, m)
-	s.sup.nodeDisconnected(m.ID, m.epoch, time.Now())
+	s.nodeTunnelClosed(m, time.Now())
 	log.Printf("node %s disconnected", m.ID)
 }
 

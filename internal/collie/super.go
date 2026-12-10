@@ -66,14 +66,19 @@ type Super struct {
 	searchBackfillRetryBase time.Duration                // test override; zero uses the production default
 	searchBackfillRetryHook func(attempt int, err error) // test hook for repairing an injected failure
 
-	routerLaunching        bool
-	routerFilesWG          sync.WaitGroup
-	routerRestarting       bool
-	rereadTrig             *Trigger // the pending "re-read ROUTER.md", if any
-	routerLaunchAt         time.Time
-	routerFresh            bool
-	routerTurn             *routerTurn
-	routerSending          bool
+	routerLaunching  bool
+	routerFilesWG    sync.WaitGroup
+	routerRestarting bool
+	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
+	routerLaunchAt   time.Time
+	routerFresh      bool
+	routerTurn       *routerTurn
+	routerSending    bool
+	// delivering counts prompt dispatches currently in flight per target,
+	// including sends spawned outside tick's sending.Wait (detached worker
+	// auto-compact handoffs). recoverDeliveries leaves their ReadBack-less
+	// journal attempts alone until the dispatch settles.
+	delivering             map[string]int
 	routerWakeCh           chan struct{}
 	routerDebounceTimer    *time.Timer
 	routerDebounceDueAt    time.Time

@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
@@ -19,6 +18,10 @@ const (
 	extUpdatePollWait   = 100 * time.Millisecond
 	extUpdateStatusWait = 10 * time.Second
 )
+
+// extStatusNotReady is the connector.status state (and the not_ready error
+// code) a still-starting extension reports; it must be retried, not rolled back.
+const extStatusNotReady = extproto.ErrNotReady
 
 var errExtUpdateDeferred = errors.New("extension update deferred")
 
@@ -219,6 +222,9 @@ func (h *extHost) stageMarketPackage(ctx context.Context, mk ExtMarket, entry Ma
 	}
 
 	dir := filepath.Join(base, m.Version)
+	if !validExtVersion(m.Version) {
+		return nil, "", "", fmt.Errorf("清单版本 %q 不是合法的单路径段", m.Version)
+	}
 	backup := ""
 	if _, err := os.Stat(dir); err == nil {
 		if prev == nil || prev.Version != m.Version {
@@ -301,14 +307,22 @@ func (h *extHost) completeUpdate(job ExtUpdateJob, m, prev *ExtManifest, dir, ba
 }
 
 func (h *extHost) rollbackExtension(ctx context.Context, job ExtUpdateJob, prev, next *ExtManifest, dir, backup string, healthErr error) (ExtUpdateRecord, *ExtManifest, error) {
+	canceled := errors.Is(healthErr, context.Canceled)
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.updateStartWait+h.updateStableWait+extUpdateStatusWait)
 	defer cancel()
 	packageErr := h.restoreFailedPackage(dir, backup)
 	_, configureErr := h.configureForUpgrade(prev.ID, prev)
 	waitErr := h.waitExtensionHealth(rollbackCtx, prev.ID, prev)
 	rollbackErr := errors.Join(configureErr, waitErr, packageErr)
-	h.blockUpdate(prev.ID, next.Version, healthErr.Error())
 	h.finishUpdateJob(prev.ID)
+	if canceled {
+		// The restore above already put the previous package back; a
+		// cancellation (hub shutdown or a detached operation context going
+		// away) is not a verdict on the version, so do not blacklist it or
+		// append a failure record.
+		return ExtUpdateRecord{}, prev, healthErr
+	}
+	h.blockUpdate(prev.ID, next.Version, healthErr.Error())
 
 	rec := ExtUpdateRecord{ID: job.ID, Name: job.Name, Repo: job.Repo, From: job.From, To: job.To,
 		Trigger: job.Trigger, Status: extUpdateStatusRolledBack, RolledBack: true, At: time.Now(),
@@ -340,6 +354,9 @@ func (h *extHost) waitExtensionHealth(ctx context.Context, id string, want *ExtM
 	startCtx, cancel := context.WithTimeout(ctx, startWait)
 	defer cancel()
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		r := h.run(id)
 		if r == nil {
 			return errors.New("扩展没有启动")
@@ -355,18 +372,32 @@ func (h *extHost) waitExtensionHealth(ctx context.Context, id string, want *ExtM
 			var st extproto.Status
 			err := r.call(statusCtx, extproto.MStatus, r.contribution(), &st)
 			statusCancel()
-			if err == nil && st.State != extproto.StateOK && st.State != extproto.StateNotSignedIn {
-				err = fmt.Errorf("connector.status 返回 %s：%s", st.State, st.Error)
+			if startErr := startCtx.Err(); startErr != nil && err != nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return fmt.Errorf("新版本启动健康检查超时：%w", startErr)
 			}
-			if err != nil {
-				return fmt.Errorf("新版本状态检查失败：%v", err)
+			switch {
+			case err == nil && st.State == extStatusNotReady:
+				// The connector is still starting; keep polling until startCtx ends.
+			case err == nil && st.State != extproto.StateOK && st.State != extproto.StateNotSignedIn:
+				return fmt.Errorf("connector.status 返回 %s：%s", st.State, st.Error)
+			case err != nil && extproto.IsCode(err, extproto.ErrNotReady):
+				// Same startup state reported as a call error; retry.
+			case err != nil:
+				return fmt.Errorf("新版本状态检查失败：%w", err)
+			default:
+				r.rememberStatus(st, time.Now())
+				return h.observeExtensionStable(ctx, r, want, stableWait, pollWait)
 			}
-			r.rememberStatus(st, time.Now())
-			return h.observeExtensionStable(ctx, r, want, stableWait, pollWait)
 		}
 		select {
 		case <-startCtx.Done():
-			return errors.New("新版本启动健康检查超时")
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return fmt.Errorf("新版本启动健康检查超时：%w", startCtx.Err())
 		case <-time.After(pollWait):
 		}
 	}
@@ -407,7 +438,7 @@ func (h *extHost) extensionMachineOnline(machine string) bool {
 func cleanPackageVersions(dir string, keep []string) error {
 	allowed := map[string]bool{}
 	for _, version := range keep {
-		if version == "" || filepath.Base(version) != version || version == "." || version == ".." || strings.Contains(version, string(filepath.Separator)) {
+		if !validExtVersion(version) {
 			return fmt.Errorf("invalid package version %q", version)
 		}
 		allowed[version] = true

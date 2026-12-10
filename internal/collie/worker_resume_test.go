@@ -145,7 +145,7 @@ func TestWorkerStoppedBacksOff(t *testing.T) {
 	sp.db = db
 	now := time.Now()
 	for i, wait := range routerRetryWait {
-		sp.workerStoppedLocked(w, "API Error: Connection dropped", "", now)
+		sp.recordWorkerStopActivity(sp.workerStoppedLocked(w, "API Error: Connection dropped", "", now))
 		if w.recovery() != "retrying" || w.Status != "idle" {
 			t.Fatalf("retry %d: recovery=%q, raw status=%q", i, w.recovery(), w.Status)
 		}
@@ -166,7 +166,7 @@ func TestWorkerStoppedBacksOff(t *testing.T) {
 	if chatEntries != 0 {
 		t.Fatalf("auto-resume must not add chat entries, got %d", chatEntries)
 	}
-	sp.workerStoppedLocked(w, "API Error: Connection dropped", "half done", now) // a fourth time
+	sp.recordWorkerStopActivity(sp.workerStoppedLocked(w, "API Error: Connection dropped", "half done", now)) // a fourth time
 	if w.recovery() != "error" || w.Status != "idle" {
 		t.Fatalf("after retries: recovery=%q, raw status=%q", w.recovery(), w.Status)
 	}

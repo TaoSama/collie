@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -113,39 +114,90 @@ func (sp *Super) recordActivityLog(in ActivityLogInput) error {
 	}
 	ctx := context.Background()
 	if in.DedupKey != "" {
-		var id string
-		var firstAt int64
-		var count int
-		err := sp.db.QueryRowContext(ctx, `SELECT id,first_at,merged_count FROM activity_logs
-			WHERE dedup_key=? AND at>=? ORDER BY at DESC,id DESC LIMIT 1`,
-			in.DedupKey, in.At.Add(-activityLogFoldWindow).Unix()).Scan(&id, &firstAt, &count)
-		if err != nil && err != sql.ErrNoRows {
+		return sp.recordDedupActivityLog(ctx, in, detail)
+	}
+	return sp.insertActivityLog(ctx, in, detail)
+}
+
+// mergeActivitySurfaced keeps an already-upgraded routing marker when a folded
+// follow-up only carries a low-level trace wording, so a repeated raw event can
+// never downgrade a record that was promoted to the main status bar.
+func mergeActivitySurfaced(current, next string) string {
+	if strings.Contains(current, "已升级") && strings.HasPrefix(strings.TrimSpace(next), "仅留痕") {
+		return current
+	}
+	return next
+}
+
+func (sp *Super) recordDedupActivityLog(ctx context.Context, in ActivityLogInput, detail []byte) (retErr error) {
+	tx, err := sp.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+				retErr = errors.Join(retErr, err)
+			}
+		}
+	}()
+	var id string
+	var count int
+	var surfaced string
+	err = tx.QueryRowContext(ctx, `SELECT id,merged_count,surfaced FROM activity_logs
+		WHERE dedup_key=? AND at>=? ORDER BY at DESC,id DESC LIMIT 1`,
+		in.DedupKey, in.At.Add(-activityLogFoldWindow).Unix()).Scan(&id, &count, &surfaced)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `UPDATE activity_logs SET at=?,category=?,kind=?,severity=?,
+			machine=?,session=?,summary=?,detail_json=?,surfaced=?,merged_count=? WHERE id=?`,
+			in.At.Unix(), in.Category, in.Kind, in.Severity, in.Machine, in.Session,
+			in.Summary, string(detail), mergeActivitySurfaced(surfaced, in.Surfaced), count+1, id)
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			_, err = sp.db.ExecContext(ctx, `UPDATE activity_logs SET at=?,category=?,kind=?,severity=?,
-				machine=?,session=?,summary=?,detail_json=?,surfaced=?,merged_count=? WHERE id=?`,
-				in.At.Unix(), in.Category, in.Kind, in.Severity, in.Machine, in.Session,
-				in.Summary, string(detail), in.Surfaced, count+1, id)
-			if err == nil {
-				sp.activityLogChanged()
-			}
+	} else {
+		id = "al_" + uuid4()
+		if err := sp.insertActivityLogTx(ctx, tx, id, in, detail); err != nil {
 			return err
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	sp.activityLogChanged()
+	return nil
+}
+
+func (sp *Super) insertActivityLog(ctx context.Context, in ActivityLogInput, detail []byte) error {
 	id := "al_" + uuid4()
-	_, err = sp.db.ExecContext(ctx, `INSERT INTO activity_logs
-		(id,at,first_at,category,kind,severity,machine,session,summary,detail_json,surfaced,dedup_key,merged_count,ref_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)
-		ON CONFLICT(category,ref_id) WHERE ref_id!='' DO UPDATE SET
-		at=excluded.at,kind=excluded.kind,severity=excluded.severity,machine=excluded.machine,
-		session=excluded.session,summary=excluded.summary,detail_json=excluded.detail_json,
-		surfaced=excluded.surfaced,dedup_key=excluded.dedup_key`,
+	if _, err := sp.db.ExecContext(ctx, activityLogInsertSQL,
+		id, in.At.Unix(), in.At.Unix(), in.Category, in.Kind, in.Severity, in.Machine,
+		in.Session, in.Summary, string(detail), in.Surfaced, in.DedupKey, in.RefID); err != nil {
+		return err
+	}
+	sp.activityLogChanged()
+	return nil
+}
+
+const activityLogInsertSQL = `INSERT INTO activity_logs
+	(id,at,first_at,category,kind,severity,machine,session,summary,detail_json,surfaced,dedup_key,merged_count,ref_id)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)
+	ON CONFLICT(category,ref_id) WHERE ref_id!='' DO UPDATE SET
+	at=excluded.at,kind=excluded.kind,severity=excluded.severity,machine=excluded.machine,
+	session=excluded.session,summary=excluded.summary,detail_json=excluded.detail_json,
+	surfaced=CASE WHEN instr(activity_logs.surfaced,'已升级')>0 AND TRIM(excluded.surfaced) LIKE '仅留痕%'
+		THEN activity_logs.surfaced ELSE excluded.surfaced END,
+	dedup_key=excluded.dedup_key`
+
+func (sp *Super) insertActivityLogTx(ctx context.Context, tx *sql.Tx, id string, in ActivityLogInput, detail []byte) error {
+	_, err := tx.ExecContext(ctx, activityLogInsertSQL,
 		id, in.At.Unix(), in.At.Unix(), in.Category, in.Kind, in.Severity, in.Machine,
 		in.Session, in.Summary, string(detail), in.Surfaced, in.DedupKey, in.RefID)
-	if err == nil {
-		sp.activityLogChanged()
-	}
 	return err
 }
 
