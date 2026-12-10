@@ -47,5 +47,12 @@
     "kb.restored": ["已恢复", "Restored"],
     "kb.restoreConfirm": ["确认恢复这个档案？", "Restore this archive?"],
     "kb.colon": [": ", ": "],
+    "kb.promoteTitle": ["提炼为", "Promote as"],
+    "kb.promoteTopic": ["知识主题", "Topic"],
+    "kb.promoteProject": ["项目", "Project"],
+    "kb.promotePerson": ["人物", "Person"],
+    "kb.promoted": ["已生成派生档案", "Derived archive created"],
+    "kb.makePublic": ["公开到索引", "Make public in index"],
+    "kb.makePrivate": ["设为仅自己", "Make private"],
   });
 })();

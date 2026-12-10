@@ -26,6 +26,7 @@ func (s *Server) kbCorrectRoutes(mux *http.ServeMux) {
 	human("POST /api/kb/merges/unmerge", s.kbUnmerge)
 	human("POST /api/kb/sources/forget", s.kbForgetSource)
 	human("POST /api/kb/entries/private", s.kbSetPrivate)
+	human("POST /api/kb/entries/promote", s.kbPromote)
 }
 
 func (s *Server) kbCorrect() *kbCorrect { return &kbCorrect{db: s.sup.db} }
@@ -169,4 +170,19 @@ func (s *Server) kbSetPrivate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// kbPromote turns a raw chat/doc object into a human-curated derived object,
+// opening the production path from real ingestion to the public index.
+func (s *Server) kbPromote(w http.ResponseWriter, r *http.Request) {
+	var b kbPromoteInput
+	if !decode(w, r, &b) {
+		return
+	}
+	derived, err := s.kbCorrect().promoteObject(b.ObjectID, b.Kind, b.Title)
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entry": derived})
 }

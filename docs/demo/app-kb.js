@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get kbOn() { return kbOn; },
     get openKB() { return openKB; },
+    get openEntryDetail() { return openEntryDetail; },
     get applyKB() { return applyKB; },
     get kbSettingsCardHTML() { return kbSettingsCardHTML; },
     get saveKBSettingsCard() { return saveKBSettingsCard; },
@@ -124,7 +125,7 @@ collieApp.register(function* (shared) {
     }
     if (!entries.length) {
       return `<div class="kb-library">
-        <div class="kb-stats">${stats}<span class="spacer"></span><span class="muted">${esc(tt("kb.lastRun", "上次整理"))}：—</span></div>
+        <div class="kb-stats">${stats}<span class="spacer"></span><span class="muted">${esc(tt("kb.lastRun", "上次整理"))}${esc(tt("kb.colon", ": "))}—</span></div>
         ${emptyState("library", tt("kb.emptyTitle", "还没有档案"), tt("kb.emptyDesc", "开启后，符合规则的聊天和文档会在这里沉淀。"))}
       </div>`;
     }
@@ -151,9 +152,24 @@ collieApp.register(function* (shared) {
       const data = await (0, shared.api)("/api/kb/entries/" + encodeURIComponent(id));
       const e = data.entry || {};
       const prov = (data.provenance || []).map((p) => `<li>${esc(p.source)} · ${esc(p.ref)}</li>`).join("");
+      const rawKinds = e.kind === "chat" || e.kind === "doc";
+      const promote = rawKinds ? `<div class="kb-detail-actions">
+        <span class="muted">${esc(tt("kb.promoteTitle", "提炼为"))}</span>
+        <button type="button" class="btn small" data-kb-promote="${esc(e.object_id)}" data-kb-promote-kind="topic">${esc(tt("kb.promoteTopic", "知识主题"))}</button>
+        <button type="button" class="btn small" data-kb-promote="${esc(e.object_id)}" data-kb-promote-kind="project">${esc(tt("kb.promoteProject", "项目"))}</button>
+        <button type="button" class="btn small" data-kb-promote="${esc(e.object_id)}" data-kb-promote-kind="person">${esc(tt("kb.promotePerson", "人物"))}</button>
+      </div>` : "";
+      // Raw material is forced private and can never be exposed; only derived
+      // objects get the visibility switch that drives the sanitized index.
+      const visibility = !rawKinds ? `<div class="kb-detail-actions">
+        <button type="button" class="btn small" data-kb-visibility="${esc(e.object_id)}" data-kb-private="${e.private ? "false" : "true"}">
+          ${esc(e.private ? tt("kb.makePublic", "公开到索引") : tt("kb.makePrivate", "设为仅自己"))}
+        </button>
+      </div>` : "";
       host.innerHTML = `<h4>${esc(e.title || e.object_id)}</h4>
         <p class="muted">${esc(e.kind)} · rev ${esc(String(e.revision))}</p>
-        <ul class="kb-prov">${prov || `<li>${esc(tt("kb.noSources", "暂无来源"))}</li>`}</ul>`;
+        <ul class="kb-prov">${prov || `<li>${esc(tt("kb.noSources", "暂无来源"))}</li>`}</ul>
+        ${promote}${visibility}`;
     } catch (err) {
       host.textContent = err.message;
     }
@@ -372,6 +388,34 @@ collieApp.register(function* (shared) {
     } else if (button.dataset.kbRetryView) {
       event.preventDefault();
       if (shared.view === "kb") void openKB(location.hash.replace("#/kb/", "") || "");
+    } else if (button.dataset.kbPromote) {
+      event.preventDefault();
+      const sourceID = button.dataset.kbPromote;
+      button.disabled = true;
+      try {
+        const data = await (0, shared.api)("/api/kb/entries/promote", {
+          body: { object_id: sourceID, kind: button.dataset.kbPromoteKind, title: "" },
+        });
+        shared.toast?.(tt("kb.promoted", "已生成派生档案"));
+        if (data?.entry?.object_id) await openEntryDetail(sourceID);
+      } catch (err) {
+        shared.toast?.(err.message, "attn");
+        button.disabled = false;
+      }
+    } else if (button.dataset.kbVisibility) {
+      event.preventDefault();
+      const objectID = button.dataset.kbVisibility;
+      button.disabled = true;
+      try {
+        await (0, shared.api)("/api/kb/entries/private", {
+          body: { object_id: objectID, private: button.dataset.kbPrivate === "true" },
+        });
+        shared.toast?.(tt("kb.saved", "已保存"));
+        await openEntryDetail(objectID);
+      } catch (err) {
+        shared.toast?.(err.message, "attn");
+        button.disabled = false;
+      }
     }
   });
 

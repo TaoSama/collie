@@ -86,6 +86,15 @@
     if (p === "/api/kb/tree") return kbJSON({ tree: mockTree, nodes: mockNodes });
     if (p === "/api/kb/trash") return kbJSON({ entries: mockTrash });
     if (p === "/api/kb/trash/restore") return kbJSON({ ok: true });
+    if (p === "/api/kb/entries/private") return kbJSON({ ok: true });
+    if (p === "/api/kb/entries/promote") {
+      const promoted = {
+        object_id: "topic-derived-demo", kind: "topic", path: "topics/topic-derived-demo.md",
+        title: "派生知识主题", parent_id: "", status: "active", revision: 1, private: true,
+        updated_at: Math.floor(Date.now() / 1000), last_seen_at: Math.floor(Date.now() / 1000),
+      };
+      return kbJSON({ ok: true, entry: promoted });
+    }
     if (p.startsWith("/api/kb/entries/")) {
       const id = decodeURIComponent(p.split("/").pop());
       const entry = mockEntries.find((e) => e.object_id === id);

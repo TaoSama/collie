@@ -21,6 +21,8 @@ type kbStore struct {
 	// path, so concurrent notes on the same file cannot interleave and let the
 	// later rename clobber the earlier write.
 	fileLocks sync.Map // map[string]*sync.Mutex
+	// gcMu serializes the durable pending-delete log's read-modify-write.
+	gcMu sync.Mutex
 }
 
 func newKBStore(home string) *kbStore {
@@ -116,6 +118,12 @@ func (s *kbStore) readJSON(rel string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
+// readText loads a materialized text file. A missing file is reported through
+// the normal os error so callers can distinguish "absent" from "unreadable".
+func (s *kbStore) readText(rel string) ([]byte, error) {
+	return os.ReadFile(s.path(rel))
+}
+
 func (s *kbStore) exists(rel string) bool {
 	_, err := os.Stat(s.path(rel))
 	return err == nil
@@ -152,10 +160,13 @@ func (s *kbStore) remove(rel string) error {
 
 // objectProductRelPaths enumerates every on-disk artifact one object owns.
 // Chat/doc objects own a source/ref-keyed directory exclusively (raw material
-// plus its generated summary), so the whole directory is removable. Derived
-// objects only own individual files under shared projects/ folders, which
-// must never be removed wholesale. Every path stays relative to the KB root,
-// so inbox/task/workbench files are unreachable.
+// plus its generated summary), so the whole directory is removable. An agent
+// note may still be attached to raw material through the agent API, so the
+// object's own notes path is enumerated as well even though the source
+// directory removal normally subsumes it. Derived objects only own individual
+// files under shared projects/ folders, which must never be removed
+// wholesale. Every path stays relative to the KB root, so inbox/task/
+// workbench files are unreachable.
 func objectProductRelPaths(obj *kbObject) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -169,28 +180,122 @@ func objectProductRelPaths(obj *kbObject) []string {
 	}
 	if obj.Kind == kbKindChat || obj.Kind == kbKindDoc {
 		add(filepath.Dir(obj.Path))
-		return out
+	} else {
+		add(obj.Path)
+		add(summaryPathFor(obj))
 	}
-	add(obj.Path)
-	add(summaryPathFor(obj))
+	// Every kind can receive an agent note, so every kind must enumerate its
+	// own notes for forget/purge; the path never leaks outside the KB root.
 	add("projects/" + kbSafeID(obj.ID) + "/notes.md")
 	return out
 }
 
 // removeObjectProducts deletes every materialized artifact of one object and
-// reports how many existing paths were removed.
+// reports how many existing paths were removed. A failed path is recorded and
+// retried later through the durable GC log instead of inflating the success
+// count, so the report never overstates what actually disappeared.
 func (s *kbStore) removeObjectProducts(obj *kbObject) (int, error) {
 	removed := 0
+	var failed []string
 	var firstErr error
 	for _, rel := range objectProductRelPaths(obj) {
 		if !s.exists(rel) {
 			continue
 		}
-		if err := s.remove(rel); err != nil && firstErr == nil {
-			firstErr = err
+		if err := s.remove(rel); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			failed = append(failed, rel)
 			continue
 		}
 		removed++
+	}
+	if len(failed) > 0 {
+		// Persist the retry set independently of the DB transaction that
+		// already deleted the object: a later maintenance pass can finish the
+		// file cleanup even though the orphan row is no longer queryable.
+		if err := s.appendPendingDeletes(failed); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return removed, firstErr
+}
+
+// kbPendingDeletePath is the durable GC log of file removals that could not
+// finish in the same call that removed their database rows.
+const kbPendingDeletePath = ".ops/pending-deletes.json"
+
+type kbPendingDeletes struct {
+	Paths []string `json:"paths"`
+}
+
+// appendPendingDeletes records cleanup paths that still need removing. The
+// read-modify-write is serialized by the caller's per-path locks only for
+// materialized text files; this ops log has its own mutex here.
+func (s *kbStore) appendPendingDeletes(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	s.gcMu.Lock()
+	defer s.gcMu.Unlock()
+	var pending kbPendingDeletes
+	if err := s.readJSON(kbPendingDeletePath, &pending); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	have := map[string]bool{}
+	for _, p := range pending.Paths {
+		have[p] = true
+	}
+	for _, p := range paths {
+		if !have[p] {
+			pending.Paths = append(pending.Paths, p)
+		}
+	}
+	return s.writeJSON(kbPendingDeletePath, pending)
+}
+
+// runPendingDeletes retries every logged cleanup path and drops only the
+// entries that no longer exist or were removed successfully.
+func (s *kbStore) runPendingDeletes() (int, error) {
+	s.gcMu.Lock()
+	defer s.gcMu.Unlock()
+	var pending kbPendingDeletes
+	if err := s.readJSON(kbPendingDeletePath, &pending); err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if len(pending.Paths) == 0 {
+		return 0, nil
+	}
+	remaining := make([]string, 0, len(pending.Paths))
+	removed := 0
+	var firstErr error
+	for _, rel := range pending.Paths {
+		if !s.exists(rel) {
+			removed++
+			continue
+		}
+		if err := s.remove(rel); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			remaining = append(remaining, rel)
+			continue
+		}
+		removed++
+	}
+	if len(remaining) == 0 {
+		if err := os.Remove(s.path(kbPendingDeletePath)); err != nil && !os.IsNotExist(err) {
+			return removed, err
+		}
+		return removed, nil
+	}
+	pending.Paths = remaining
+	if err := s.writeJSON(kbPendingDeletePath, pending); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return removed, firstErr
 }

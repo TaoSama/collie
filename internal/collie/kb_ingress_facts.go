@@ -7,18 +7,53 @@ import (
 	"strings"
 )
 
-// kbMentionAllMarkers are the rendered @all mention markers the chat
-// adapters preserve in message text. The extension protocol only exposes a
+// kbEnglishMentionAllMarkers are the ASCII broadcast markers the chat
+// adapters preserve in message text. They require a trailing token boundary,
+// otherwise ordinary direct mentions such as "@allison" or "@allen_pm" would
+// be misclassified as broadcasts. The extension protocol only exposes a
 // conflated AtMe flag, so message content is the available source of truth
 // for distinguishing an @all broadcast from a direct @-mention.
-var kbMentionAllMarkers = []string{"@所有人", "@all", "@channel", "@everyone"}
+var kbEnglishMentionAllMarkers = []string{"@all", "@channel", "@everyone"}
 
 func kbDetectMentionAll(text string) bool {
 	lower := strings.ToLower(text)
-	for _, marker := range kbMentionAllMarkers {
-		if strings.Contains(lower, strings.ToLower(marker)) {
+	// The Chinese marker has no identifier alphabet of its own: every byte
+	// following it is either punctuation or a multibyte rune, so a plain
+	// substring match cannot collide with a rendered user name.
+	if strings.Contains(lower, strings.ToLower("@所有人")) {
+		return true
+	}
+	for _, marker := range kbEnglishMentionAllMarkers {
+		if kbMentionMarkerAtBoundary(lower, marker) {
 			return true
 		}
+	}
+	return false
+}
+
+// kbMentionMarkerAtBoundary reports whether marker appears in lower and is
+// immediately followed by the end of text or a byte that cannot continue a
+// mention token (whitespace, punctuation or a multibyte UTF-8 continuation
+// byte). Both inputs are already lower-cased ASCII.
+func kbMentionMarkerAtBoundary(lower, marker string) bool {
+	for start := 0; ; {
+		rel := strings.Index(lower[start:], marker)
+		if rel < 0 {
+			return false
+		}
+		pos := start + rel
+		after := pos + len(marker)
+		if after == len(lower) || !kbMentionTokenByte(lower[after]) {
+			return true
+		}
+		start = after
+	}
+}
+
+func kbMentionTokenByte(b byte) bool {
+	switch {
+	case b >= 'a' && b <= 'z', b >= '0' && b <= '9', b == '_':
+		return true
 	}
 	return false
 }
