@@ -2,6 +2,7 @@ package collie
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -243,5 +244,128 @@ func TestNormalizeDBMaintenanceOpts(t *testing.T) {
 	custom := normalizeDBMaintenanceOpts(dbMaintenanceOpts{BatchSize: 7, TriggerRetention: time.Hour, AllowFullVacuum: true})
 	if custom.BatchSize != 7 || custom.TriggerRetention != time.Hour || !custom.AllowFullVacuum {
 		t.Fatalf("explicit opts overwritten: %+v", custom)
+	}
+}
+
+// TestMaintenancePruneReleasesStateLockBetweenBatches locks the contract that
+// pruning holds sp.mu only for one batch at a time, never across the whole
+// cleanup. A competing goroutine therefore acquires the lock many times during
+// a single prune, and no single wait spans the bulk of the prune duration. A
+// whole-function lock would allow zero in-window acquisitions and a wait
+// roughly equal to the full prune time.
+func TestMaintenancePruneReleasesStateLockBetweenBatches(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	now := time.Now()
+	old20d := now.Add(-20 * 24 * time.Hour)
+
+	const (
+		batchSize = 250
+		seed      = 2000 // 8 batches
+	)
+	sp.mu.Lock()
+	for i := 0; i < seed; i++ {
+		id := fmt.Sprintf("t-lock-%04d", i)
+		at := old20d.Add(-time.Duration(i) * time.Minute)
+		sp.st.Triggers = append(sp.st.Triggers, &Trigger{
+			ID: id, At: at, Status: "delivered", Source: "worker",
+			Thread: mainThread, Text: "old",
+		})
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	if err := sp.flushLocked(); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		wg          sync.WaitGroup
+		stop        = make(chan struct{})
+		acquisitions int64
+		maxWait      time.Duration
+		waitMu       sync.Mutex
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				start := time.Now()
+				sp.mu.Lock()
+				waited := time.Since(start)
+				sp.mu.Unlock()
+				waitMu.Lock()
+				acquisitions++
+				if waited > maxWait {
+					maxWait = waited
+				}
+				waitMu.Unlock()
+				runtime.Gosched()
+			}
+		}
+	}()
+
+	opts := normalizeDBMaintenanceOpts(dbMaintenanceOpts{BatchSize: batchSize, AllowFullVacuum: false})
+	pruneStart := time.Now()
+	delTrigs, _, err := sp.pruneMaintenanceData(now, opts)
+	pruneDur := time.Since(pruneStart)
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if len(delTrigs) != seed {
+		t.Fatalf("deleted = %d, want %d", len(delTrigs), seed)
+	}
+
+	// Deterministic interleave: with the lock released between all 8 batches, a
+	// contender must enter well more than once. A whole-prune lock admits zero
+	// in-window acquisitions.
+	if acquisitions < 4 {
+		t.Fatalf("competitor acquired sp.mu %d times during prune, want >=4 (lock not released between batches)", acquisitions)
+	}
+	// Self-calibrating upper bound: on any machine, a single wait must stay well
+	// under the full prune wall time. A hold spanning the whole cleanup would
+	// make maxWait approximately equal pruneDur instead of a fraction of it.
+	if maxWait >= pruneDur/2 {
+		t.Fatalf("max lock wait %s >= half of prune duration %s; lock held across too many batches", maxWait, pruneDur)
+	}
+	t.Logf("prune=%s batches=%d competitor acquisitions=%d maxWait=%s (%.1f%% of prune)",
+		pruneDur, seed/batchSize, acquisitions, maxWait, 100*float64(maxWait)/float64(pruneDur))
+}
+
+// TestShutdownFlushHonorsDeadline locks the contract that the exit path never
+// waits without a bound: a normal flush completes, non-positive budgets
+// short-circuit, and an already-exhausted shutdown deadline skips the final
+// flush instead of blocking process termination.
+func TestShutdownFlushHonorsDeadline(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+
+	// A healthy flush completes well inside a generous timeout.
+	if !sp.flushWithTimeout(5 * time.Second) {
+		t.Fatal("flushWithTimeout returned false for a fast flush")
+	}
+	// Non-positive budgets must not wait at all.
+	if sp.flushWithTimeout(0) {
+		t.Fatal("flushWithTimeout(0) must return false without waiting")
+	}
+	if sp.flushWithTimeout(-time.Second) {
+		t.Fatal("flushWithTimeout(negative) must return false")
+	}
+
+	// Arming stores the deadline; an exhausted deadline makes the final flush skip.
+	deadline := sp.armShutdownDeadline(time.Now())
+	if deadline.IsZero() {
+		t.Fatal("armShutdownDeadline returned a zero deadline")
+	}
+	sp.mu.Lock()
+	sp.shutdownDeadline = time.Now().Add(-time.Second) // already past the budget
+	sp.mu.Unlock()
+	start := time.Now()
+	sp.FlushForShutdown()
+	if time.Since(start) > time.Second {
+		t.Fatal("FlushForShutdown blocked despite an exhausted shutdown deadline")
 	}
 }

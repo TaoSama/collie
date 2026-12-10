@@ -33,9 +33,15 @@ const (
 	dbMaintMinVacuumBytes int64 = 1 << 20
 	dbMaintMinInterval          = 20 * time.Hour
 	dbMaintLastRunKVKey         = "last_db_maint"
-	// Bounded wait during shutdown so a long VACUUM cannot stall process exit
-	// until the service manager force-kills it.
-	dbMaintShutdownWait = 30 * time.Second
+	// Total budget for the exit DB path: the final flush and maintenance drain
+	// give up once this elapses so neither can stall process exit until the
+	// service manager force-kills it.
+	dbShutdownBudget = 30 * time.Second
+	// Fallback cap for the post-Run flush in main when no deadline was armed.
+	dbShutdownFinalFlushCap = 5 * time.Second
+	// The final WAL checkpoint is skipped unless at least this much budget
+	// remains, so a nearly-exhausted deadline does not start a long statement.
+	dbShutdownCheckpointFloor = 250 * time.Millisecond
 
 	// Low-peak local-time window for fallback maintenance when the nightly
 	// memory整理 run is disabled or skipped.
@@ -461,16 +467,16 @@ func (sp *Super) waitDBMaintenance() {
 	}
 }
 
-// waitDBMaintenanceWithTimeout bounds shutdown waiting so a long VACUUM cannot
-// stall process exit until the service manager force-kills the process. It
-// returns true if maintenance completed, false if the wait timed out.
-func (sp *Super) waitDBMaintenanceWithTimeout(d time.Duration) bool {
-	if sp == nil {
-		return true
+// waitWithTimeout runs fn in a goroutine and waits at most d for it to finish.
+// It returns true if fn completed, false on timeout; an over-running fn keeps
+// going on its own goroutine, which keeps process exit inside its budget.
+func waitWithTimeout(d time.Duration, fn func()) bool {
+	if d <= 0 || fn == nil {
+		return false
 	}
 	done := make(chan struct{})
 	go func() {
-		sp.dbMaintWG.Wait()
+		fn()
 		close(done)
 	}()
 	select {
@@ -478,6 +484,59 @@ func (sp *Super) waitDBMaintenanceWithTimeout(d time.Duration) bool {
 		return true
 	case <-time.After(d):
 		return false
+	}
+}
+
+// waitDBMaintenanceWithTimeout bounds shutdown waiting so a long VACUUM cannot
+// stall process exit until the service manager force-kills the process. It
+// returns true if maintenance completed, false if the wait timed out.
+func (sp *Super) waitDBMaintenanceWithTimeout(d time.Duration) bool {
+	if sp == nil {
+		return true
+	}
+	return waitWithTimeout(d, sp.dbMaintWG.Wait)
+}
+
+// flushWithTimeout runs a state save but never blocks the caller longer than d.
+// A flush that overruns keeps running in its own goroutine; the caller simply
+// stops waiting, which keeps process exit inside the shutdown budget.
+func (sp *Super) flushWithTimeout(d time.Duration) bool {
+	if sp == nil {
+		return false
+	}
+	return waitWithTimeout(d, sp.flush)
+}
+
+// armShutdownDeadline starts the single deadline shared by every DB step on
+// the exit path. Subsequent steps subtract their own elapsed time from it.
+func (sp *Super) armShutdownDeadline(now time.Time) time.Time {
+	deadline := now.Add(dbShutdownBudget)
+	sp.mu.Lock()
+	sp.shutdownDeadline = deadline
+	sp.mu.Unlock()
+	return deadline
+}
+
+// FlushForShutdown is the final, bounded state save called from main after Run
+// returns. It honors the armed shutdown deadline and never waits without bound.
+func (sp *Super) FlushForShutdown() {
+	if sp == nil {
+		return
+	}
+	d := dbShutdownFinalFlushCap
+	sp.mu.Lock()
+	if !sp.shutdownDeadline.IsZero() {
+		if rem := time.Until(sp.shutdownDeadline); rem < d {
+			d = rem
+		}
+	}
+	sp.mu.Unlock()
+	if d <= 0 {
+		log.Printf("shutdown budget exhausted; skipping final flush")
+		return
+	}
+	if !sp.flushWithTimeout(d) {
+		log.Printf("final flush exceeded %s shutdown budget; exiting without waiting", d.Round(time.Millisecond))
 	}
 }
 

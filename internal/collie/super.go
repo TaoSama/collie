@@ -36,6 +36,7 @@ type Super struct {
 	dbMaintWG             sync.WaitGroup
 	lastDBMaint           time.Time
 	lastDBMaintLoaded     bool
+	shutdownDeadline      time.Time
 	searchBackfillOnce    sync.Once
 	searchBackfillDone    chan struct{}
 	searchStop            chan struct{}
@@ -581,11 +582,20 @@ func (sp *Super) Run(ctx context.Context) {
 		case <-ctx.Done():
 			sp.stopRouterDebounceTimer()
 			sp.stopSearchBackfill()
-			sp.flush()
-			if !sp.waitDBMaintenanceWithTimeout(dbMaintShutdownWait) {
-				log.Printf("db maintenance still running after %s shutdown wait; exiting without waiting", dbMaintShutdownWait)
+			// A single budget bounds the waits on this exit path. The flush and
+			// maintenance drain give up once it elapses; the final checkpoint is
+			// entered only while meaningful time remains (it cannot itself be
+			// cancelled mid-statement, but runs on an idle connection).
+			deadline := sp.armShutdownDeadline(sp.now())
+			if !sp.flushWithTimeout(time.Until(deadline)) {
+				log.Printf("shutdown flush exceeded budget; continuing without waiting")
 			}
-			if sp.db != nil {
+			if rem := time.Until(deadline); rem > 0 {
+				if !sp.waitDBMaintenanceWithTimeout(rem) {
+					log.Printf("db maintenance still running after %s shutdown wait; exiting without waiting", rem.Round(time.Millisecond))
+				}
+			}
+			if sp.db != nil && time.Until(deadline) > dbShutdownCheckpointFloor {
 				_, _ = walCheckpoint(sp.db, "TRUNCATE")
 			}
 			return

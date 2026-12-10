@@ -84,130 +84,172 @@ func isStaleDisabledTimer(t *Timer, cutoff time.Time) bool {
 	return ref.Before(cutoff)
 }
 
-// pruneMaintenanceData runs every pruning batch under sp.mu so that state
-// saves (flush) and timer edits cannot interleave with the DELETEs. Each
-// committed batch is reconciled into the in-memory working set inside the
-// same critical section, which makes pruned-row resurrection impossible and
-// guarantees that a crash after commit leaves memory and SQLite already
-// agreeing. Timers are revalidated against their current in-memory object
-// right before deletion, so a re-enabled or rescheduled timer survives even
-// if it matched the earlier disk scan.
+// pruneMaintenanceData keeps sp.mu hold time bounded to a single batch instead
+// of the whole cleanup. Candidate scans run without the state lock; every
+// DELETE is committed and reconciled into the in-memory working set inside one
+// short critical section, then the lock is released before the next batch.
+// That preserves crash safety (a committed batch is always already reconciled)
+// and rules out flush resurrection while letting normal state work interleave
+// between batches.
 //
-// Callers must not hold sp.mu. The maintenance mutexes are held by the
-// caller; the lock order is dbMaintMu -> walCheckpointMu -> sp.mu.
+// Callers must not hold sp.mu. The maintenance mutexes are held by the caller;
+// the lock order is dbMaintMu -> walCheckpointMu -> sp.mu. No SQL transaction
+// is kept open while waiting for sp.mu: with a single connection that would
+// deadlock against a flush holding sp.mu and waiting for that connection.
 func (sp *Super) pruneMaintenanceData(now time.Time, opts dbMaintenanceOpts) (delTrigs, delTimers []string, err error) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	delTrigs, err = sp.pruneTerminalTriggers(now, opts)
+	if err != nil {
+		return delTrigs, nil, err
+	}
+	delTimers, err = sp.pruneStaleTimers(now, opts)
+	return delTrigs, delTimers, err
+}
 
-	triggerCutoff := now.Add(-opts.TriggerRetention).Unix()
+// pruneTerminalTriggers deletes expired terminal triggers in bounded batches.
+// The candidate SELECT runs lock-free; each batch re-opens a transaction under
+// sp.mu so the status-predicated DELETE and the in-memory drop are atomic.
+func (sp *Super) pruneTerminalTriggers(now time.Time, opts dbMaintenanceOpts) ([]string, error) {
+	cutoff := now.Add(-opts.TriggerRetention).Unix()
+	var deleted []string
 	for {
-		tx, beginErr := sp.db.Begin()
-		if beginErr != nil {
-			return delTrigs, delTimers, beginErr
+		// Lock-free scan; the read tx is closed before acquiring sp.mu.
+		readTx, err := sp.db.Begin()
+		if err != nil {
+			return deleted, err
 		}
-		ids, queryErr := selectTerminalTriggerBatch(tx, triggerCutoff, opts.BatchSize)
+		ids, queryErr := selectTerminalTriggerBatch(readTx, cutoff, opts.BatchSize)
+		readTx.Rollback()
 		if queryErr != nil {
-			tx.Rollback()
-			return delTrigs, delTimers, queryErr
+			return deleted, queryErr
 		}
 		if len(ids) == 0 {
-			tx.Rollback()
-			break
+			return deleted, nil
 		}
-		if delErr := deleteTerminalTriggerBatch(tx, ids); delErr != nil {
-			tx.Rollback()
-			return delTrigs, delTimers, delErr
-		}
-		if commitErr := tx.Commit(); commitErr != nil {
-			return delTrigs, delTimers, commitErr
-		}
-		sp.dropTriggersLocked(ids)
-		delTrigs = append(delTrigs, ids...)
-		if len(ids) < opts.BatchSize {
-			break
-		}
-	}
 
-	timerCutoff := now.Add(-opts.DisabledTimerRetention)
-	liveTimers := make(map[string]*Timer, len(sp.st.Timers))
-	for _, tm := range sp.st.Timers {
-		liveTimers[tm.ID] = tm
-	}
-	// Timers are user-authored rows, not an event firehose: read the full id
-	// list once under the lock, then delete in bounded batches.
-	allTimerRows, listErr := sp.db.Query(`SELECT id, data FROM timers ORDER BY id`)
-	if listErr != nil {
-		return delTrigs, delTimers, listErr
-	}
-	type candidate struct {
-		id string
-		tm Timer
-	}
-	var pending []candidate
-	for allTimerRows.Next() {
-		var id, raw string
-		if scanErr := allTimerRows.Scan(&id, &raw); scanErr != nil {
-			allTimerRows.Close()
-			return delTrigs, delTimers, scanErr
+		sp.mu.Lock()
+		delErr := func() error {
+			delTx, err := sp.db.Begin()
+			if err != nil {
+				return err
+			}
+			if err := deleteTerminalTriggerBatch(delTx, ids); err != nil {
+				delTx.Rollback()
+				return err
+			}
+			if err := delTx.Commit(); err != nil {
+				return err
+			}
+			sp.dropTriggersLocked(ids)
+			return nil
+		}()
+		sp.mu.Unlock()
+		if delErr != nil {
+			return deleted, delErr
 		}
+		deleted = append(deleted, ids...)
+		if len(ids) < opts.BatchSize {
+			return deleted, nil
+		}
+	}
+}
+
+// pruneStaleTimers scans candidate rows lock-free, then revalidates every
+// batch against the current in-memory timers inside a short locked section.
+// A timer re-enabled or rescheduled after the scan is observed at delete time
+// and kept; rows without an authoritative in-memory object fail safe and are
+// never pruned.
+func (sp *Super) pruneStaleTimers(now time.Time, opts dbMaintenanceOpts) ([]string, error) {
+	cutoff := now.Add(-opts.DisabledTimerRetention)
+
+	// Lock-free full scan. Timers are user-authored rows, not an event
+	// firehose, so reading the whole table once is bounded and cheap.
+	rows, err := sp.db.Query(`SELECT id, data FROM timers ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	var pending []string
+	for rows.Next() {
+		var id, raw string
+		if scanErr := rows.Scan(&id, &raw); scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		// Parse only to detect corrupt rows; the live in-memory object, not this
+		// disk copy, is the authority used at delete time.
 		var tm Timer
 		if err := json.Unmarshal([]byte(raw), &tm); err != nil {
 			log.Printf("db maintenance: skip corrupt timer row id=%q: %v", id, err)
 			continue
 		}
-		pending = append(pending, candidate{id: id, tm: tm})
+		pending = append(pending, id)
 	}
-	if rowsErr := allTimerRows.Err(); rowsErr != nil {
-		allTimerRows.Close()
-		return delTrigs, delTimers, rowsErr
+	if rowsErr := rows.Err(); rowsErr != nil {
+		rows.Close()
+		return nil, rowsErr
 	}
-	allTimerRows.Close()
+	rows.Close()
 
+	var deleted []string
 	for start := 0; start < len(pending); start += opts.BatchSize {
 		end := min(start+opts.BatchSize, len(pending))
-		batch := pending[start:end]
-		staleIDs := make([]string, 0, len(batch))
-		for _, c := range batch {
-			// Revalidate against the authoritative live object: any edit since
-			// the disk snapshot (re-enable, reschedule, deletion) is visible here.
-			live, ok := liveTimers[c.id]
-			if !ok {
-				// No in-memory counterpart: the row cannot be correlated with an
-				// authoritative object, so it is never pruned. Fail safe.
-				continue
-			}
-			if !isStaleDisabledTimer(live, timerCutoff) {
-				continue
-			}
-			staleIDs = append(staleIDs, c.id)
+		sp.mu.Lock()
+		staleIDs, delErr := sp.deleteStaleTimerBatchLocked(pending[start:end], cutoff)
+		sp.mu.Unlock()
+		if delErr != nil {
+			return deleted, delErr
 		}
-		if len(staleIDs) == 0 {
+		deleted = append(deleted, staleIDs...)
+	}
+	return deleted, nil
+}
+
+// deleteStaleTimerBatchLocked revalidates candidate ids against the live
+// in-memory timers, deletes the still-stale ones, and reconciles memory.
+// Caller holds sp.mu. It returns the deleted ids (nil when the batch had
+// nothing to prune).
+func (sp *Super) deleteStaleTimerBatchLocked(batch []string, cutoff time.Time) ([]string, error) {
+	live := make(map[string]*Timer, len(sp.st.Timers))
+	for _, tm := range sp.st.Timers {
+		live[tm.ID] = tm
+	}
+	staleIDs := make([]string, 0, len(batch))
+	for _, id := range batch {
+		obj, ok := live[id]
+		if !ok {
+			// No in-memory counterpart: the row cannot be correlated with an
+			// authoritative object, so it is never pruned. Fail safe.
 			continue
 		}
-		tx, beginErr := sp.db.Begin()
-		if beginErr != nil {
-			return delTrigs, delTimers, beginErr
+		if !isStaleDisabledTimer(obj, cutoff) {
+			continue
 		}
-		stmt, prepErr := tx.Prepare(`DELETE FROM timers WHERE id = ?`)
-		if prepErr != nil {
-			tx.Rollback()
-			return delTrigs, delTimers, prepErr
-		}
-		for _, id := range staleIDs {
-			if _, execErr := stmt.Exec(id); execErr != nil {
-				stmt.Close()
-				tx.Rollback()
-				return delTrigs, delTimers, execErr
-			}
-		}
-		stmt.Close()
-		if commitErr := tx.Commit(); commitErr != nil {
-			return delTrigs, delTimers, commitErr
-		}
-		sp.dropTimersLocked(staleIDs)
-		delTimers = append(delTimers, staleIDs...)
+		staleIDs = append(staleIDs, id)
 	}
-	return delTrigs, delTimers, nil
+	if len(staleIDs) == 0 {
+		return nil, nil
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	stmt, err := tx.Prepare(`DELETE FROM timers WHERE id = ?`)
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	for _, id := range staleIDs {
+		if _, err := stmt.Exec(id); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			return nil, err
+		}
+	}
+	stmt.Close()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	sp.dropTimersLocked(staleIDs)
+	return staleIDs, nil
 }
 
 // dropTriggersLocked removes pruned terminal triggers from the in-memory

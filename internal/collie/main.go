@@ -162,7 +162,7 @@ func serve() {
 		srv.previews.close()
 		log.Fatal(err)
 	}
-	sup.flush()
+	sup.FlushForShutdown()
 	os.Remove(filepath.Join(dir, "addr"))
 }
 
