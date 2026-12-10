@@ -74,6 +74,9 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 		}
 	}
 	baseAttempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
+	// Router→worker retries journal their attempt before checkBeforeRetry.
+	// Preserve that evidence check's original hold deadline until it settles or
+	// schedules a new retry; all other submissions start a fresh retry round.
 	idx := 0
 	return sp.updateDeliveryStateLocked(list, nil, worker, nil, func(t *Trigger) {
 		attempt := baseAttempt
@@ -93,6 +96,9 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 			t.Deliveries = map[string]deliveryAttempt{}
 		}
 		t.Deliveries[target] = attempt
+		if !isRouterWorkerDelivery(t, target) || t.RetryCount == 0 {
+			t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
+		}
 	})
 }
 

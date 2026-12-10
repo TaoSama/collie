@@ -151,6 +151,7 @@
   let seq = 100;
   const dismissed = new Set();
   const mutedAsks = new Set();
+  const promptHistory = [];
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
   const delivered = (at, machine_name, pane_id, dispatched = false) => ({
     state: dispatched ? "in_session" : "delivered", machine_name, pane_id,
@@ -1153,6 +1154,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json(settings);
     }
     if (p === "/api/super/aliases") return json(aliases());
+    if (p === "/api/super/prompt-history") {
+      if (method === "POST") {
+        const text = String(body.text || "").trim();
+        if (!text) return json({ error: "empty prompt" }, 400);
+        if (promptHistory[0] !== text) {
+          promptHistory.unshift(text);
+          if (promptHistory.length > 100) promptHistory.length = 100;
+        }
+      }
+      return json({ items: [...promptHistory] });
+    }
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }

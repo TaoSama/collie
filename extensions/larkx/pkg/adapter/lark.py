@@ -17,6 +17,7 @@ import history
 import lark_inbox
 from lark_send import FeishuSending
 import message_view
+import request_context
 import richtext
 from lark_conversations import (
     CHAT_P2P, CHAT_TOPICS, CHATTER_USER, MSG_FILE, MSG_IMAGE, MSG_SYSTEM, MSG_TEXT, READ_BATCH, RECENT_MOST,
@@ -177,6 +178,7 @@ class Feishu(FeishuConversations, FeishuSending):
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self.trigger = ""  # Collie's trigger word (channel.settings): your own request is marked at once
         self.other_trigger_enabled = False
+        self.other_trigger = ""
         self.defer_group = False
         self.self_mention = True  # @自己唤起: @-mentioning yourself is a request
         self.ignored = False  # 来源策略 ignores this extension: nothing gets marked
@@ -345,6 +347,8 @@ class Feishu(FeishuConversations, FeishuSending):
         if self.group_topics and not p2p:
             # A group topic is a conversation of its own: the one it is in, or the one its answer opens under it.
             out["thread"] = root or mid
+        if mtype in (richtext.MSG_POST, MSG_TEXT):
+            request_context.enrich(self, msg, out)
         self._remember(mid, root, text, again=True)
         out["sender_name"] = self.user_name(sender, chat)
         if p2p:

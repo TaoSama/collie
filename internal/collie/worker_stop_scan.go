@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// Antigravity activity summaries can quote error text from the commands they
+// ran or the work they inspected. The summary itself is not a stop diagnostic.
+var agyActivityStart = regexp.MustCompile(`^[●○] (?:Ran|Explored|Edited|Called|Thought)\b`)
+
 // agentStopLine scans a worker's terminal output after the last carry-on mark
 // for an explicit CLI stop diagnostic, skipping indented tool output and
 // non-fatal CLI warnings.
@@ -39,7 +43,7 @@ func agentStopLine(screen, summary string) string {
 		topLevel := raw == line
 		if topLevel {
 			afterBlank = false
-			if routerToolStart.MatchString(line) {
+			if routerToolStart.MatchString(line) || agyActivityStart.MatchString(line) {
 				inTool, sawToolBody = true, false
 				cands = nil
 				continue

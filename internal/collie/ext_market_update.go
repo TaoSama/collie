@@ -322,7 +322,9 @@ func (h *extHost) rollbackExtension(ctx context.Context, job ExtUpdateJob, prev,
 		// append a failure record.
 		return ExtUpdateRecord{}, prev, healthErr
 	}
-	h.blockUpdate(prev.ID, next.Version, healthErr.Error())
+	if rollbackShouldBlockUpdate(healthErr, rollbackErr) {
+		h.blockUpdate(prev.ID, next.Version, healthErr.Error())
+	}
 
 	rec := ExtUpdateRecord{ID: job.ID, Name: job.Name, Repo: job.Repo, From: job.From, To: job.To,
 		Trigger: job.Trigger, Status: extUpdateStatusRolledBack, RolledBack: true, At: time.Now(),
@@ -365,7 +367,7 @@ func (h *extHost) waitExtensionHealth(ctx context.Context, id string, want *ExtM
 		proc, peer, man := r.proc, r.peer, r.man
 		r.mu.Unlock()
 		if man == want && proc.State == extFailed {
-			return fmt.Errorf("新版本启动失败：%s", proc.Error)
+			return extProcFailedHealthError(proc)
 		}
 		if man == want && proc.State == extRunning && peer != nil && !proc.Paused {
 			statusCtx, statusCancel := context.WithTimeout(startCtx, extUpdateStatusWait)
@@ -397,7 +399,7 @@ func (h *extHost) waitExtensionHealth(ctx context.Context, id string, want *ExtM
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return fmt.Errorf("新版本启动健康检查超时：%w", startCtx.Err())
+			return fmt.Errorf("%w：%w", errExtStartTimeout, startCtx.Err())
 		case <-time.After(pollWait):
 		}
 	}
@@ -416,6 +418,9 @@ func (h *extHost) observeExtensionStable(ctx context.Context, r *extRun, want *E
 			r.mu.Lock()
 			proc, peer, man := r.proc, r.peer, r.man
 			r.mu.Unlock()
+			if man == want && proc.State == extFailed {
+				return extProcFailedHealthError(proc)
+			}
 			if man != want || proc.State != extRunning || proc.Paused || peer == nil {
 				return errors.New("新版本在稳定观察期内退出或断连")
 			}

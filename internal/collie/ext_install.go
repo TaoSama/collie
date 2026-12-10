@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -54,6 +55,43 @@ func pinned(m *ExtManifest) (base string, files map[string]string) {
 	return m.Source.Base, m.Source.Files
 }
 
+// platformPinnedFiles keeps the files this computer needs from a pinned set.
+// When runtime.command is a {"GOOS-GOARCH": path} map, the other platforms'
+// command binaries are dropped while the current platform binary and every
+// common asset stay. A plain string command, an empty command or a map that
+// has no entry for this platform returns the whole map: without a definite
+// current-platform command there is nothing safe to exclude.
+func platformPinnedFiles(m *ExtManifest, files map[string]string, goos, goarch string) map[string]string {
+	current, err := m.command(goos, goarch)
+	if err != nil {
+		return files
+	}
+	var per map[string]string
+	if err := json.Unmarshal(m.Runtime.Command, &per); err != nil || len(per) == 0 {
+		return files
+	}
+	other := map[string]bool{}
+	for key, p := range per {
+		if key == goos+"-"+goarch {
+			continue
+		}
+		if cp := path.Clean(p); cp != current {
+			other[cp] = true
+		}
+	}
+	if len(other) == 0 {
+		return files
+	}
+	out := make(map[string]string, len(files))
+	for rel, sum := range files {
+		if other[path.Clean(filepath.ToSlash(rel))] {
+			continue
+		}
+		out[rel] = sum
+	}
+	return out
+}
+
 // bundledFiles is what Collie itself carries of a built-in package
 // (extensions/<id>/pkg/): its own code, next to the pinned files.
 func bundledFiles(m *ExtManifest) (map[string][]byte, error) {
@@ -80,6 +118,7 @@ func bundledFiles(m *ExtManifest) (map[string][]byte, error) {
 
 func sourceKey(m *ExtManifest, bundled map[string][]byte) string {
 	base, files := pinned(m)
+	files = platformPinnedFiles(m, files, runtime.GOOS, runtime.GOARCH)
 	names := make([]string, 0, len(files))
 	for p := range files {
 		names = append(names, p)
@@ -129,6 +168,7 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 	}
 	defer os.RemoveAll(tmp)
 	base, files := pinned(m)
+	files = platformPinnedFiles(m, files, runtime.GOOS, runtime.GOARCH)
 	for rel, want := range files {
 		if err := fetchPinned(ctx, home, base+rel, want, filepath.Join(tmp, filepath.FromSlash(rel))); err != nil {
 			return fmt.Errorf("%s: %v", rel, err)

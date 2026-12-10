@@ -486,7 +486,9 @@ func TestLarkxFake(t *testing.T) {
 	t.Setenv("COLLIE_LARKX_FAKE", "1")
 	sp, h, _ := newExtTestHub(t)
 	dir := t.TempDir()
+	h.mu.Lock()
 	h.cat["larkx"] = real
+	h.mu.Unlock()
 	nodeProcs := &extProcs{byID: map[string]*extProc{}}
 	sp.s.herdr.attach(&Machine{
 		ID: "lark-node", Name: "lark-node", Online: true,

@@ -454,15 +454,33 @@ func TestLarkOtherWakeIsolatesFromOwnerDedicatedWorker(t *testing.T) {
 				return sp.st.Workers[tg.Targets[0]]
 			}
 
+			topic := ""
+			var context []extproto.ContextMessage
+			if tc.kind == chatGroup {
+				topic = "77"
+				context = []extproto.ContextMessage{
+					{ID: "77", SenderName: "同事", Text: "公开根帖：权限轮换前后都应保留。"},
+					{ID: "91", Owner: true, Text: longContextQuote()},
+				}
+			}
+			assertContext := func(trig *Trigger) {
+				t.Helper()
+				if tc.kind == chatGroup && (!strings.Contains(trig.Text, "公开根帖：权限轮换前后都应保留。") || !strings.Contains(trig.Text, longContextQuote())) {
+					t.Fatalf("permission rotation lost supplied public topic context: %q", trig.Text)
+				}
+			}
+
 			// 1. Owner starts an un-sandboxed dedicated worker in the closed conversation.
 			c, first, err := h.fileIncoming(m, incomingMsg{
 				Chat: "closed-chat", ChatName: "未开权限会话", ChatKind: tc.kind,
+				Topic: topic, Context: context,
 				ID: "m1", Sender: "ou_owner", SenderName: "本人", Owner: true,
 				Text: "/ai fast 本人请求", At: time.Now(), Live: true,
 			})
 			if err != nil || first == nil || c.On || c.Anyone {
 				t.Fatalf("owner ingest = %+v %+v %v", c, first, err)
 			}
+			assertContext(first)
 			owner := route(first)
 			if owner.Restricted || owner.hasRestrictedLaunch() || workerAlias(owner) != "fast" {
 				t.Fatalf("owner worker unexpectedly restricted or missing alias: %+v", owner)
@@ -479,6 +497,7 @@ func TestLarkOtherWakeIsolatesFromOwnerDedicatedWorker(t *testing.T) {
 			// 2. Another person wakes the same closed conversation with /aiq.
 			otherMsg := incomingMsg{
 				Chat: "closed-chat", ChatName: "未开权限会话", ChatKind: tc.kind,
+				Topic: topic, Context: context,
 				ID: "m2", Sender: "ou_other", SenderName: "同事",
 				Text: tc.otherText, At: time.Now(), Live: true,
 			}
@@ -489,6 +508,7 @@ func TestLarkOtherWakeIsolatesFromOwnerDedicatedWorker(t *testing.T) {
 			if err != nil || second == nil {
 				t.Fatalf("other ingest = %+v %v", second, err)
 			}
+			assertContext(second)
 			if second.Alias != "" || second.LarkText != "fast 受限请求" {
 				t.Fatalf("other wake must not consume launcher alias: alias=%q text=%q", second.Alias, second.LarkText)
 			}
@@ -518,12 +538,14 @@ func TestLarkOtherWakeIsolatesFromOwnerDedicatedWorker(t *testing.T) {
 			// 3. Owner's next /ai turn must not reuse the restricted worker or inherit its session.
 			_, third, err := h.fileIncoming(m, incomingMsg{
 				Chat: "closed-chat", ChatName: "未开权限会话", ChatKind: tc.kind,
+				Topic: topic, Context: context,
 				ID: "m3", Sender: "ou_owner", SenderName: "本人", Owner: true,
 				Text: "/ai fast 本人继续", At: time.Now(), Live: true,
 			})
 			if err != nil || third == nil {
 				t.Fatalf("owner follow-up ingest = %+v %v", third, err)
 			}
+			assertContext(third)
 			third.Targets = []string{member.Name}
 			if _, _, _, ok := sp.prepareDelivery(member.Name, member.PaneID, []*Trigger{third}); ok {
 				t.Fatal("owner turn entered the restricted worker")

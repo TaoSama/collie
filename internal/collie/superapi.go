@@ -66,6 +66,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/watches/{id}/delete", s.superDeleteWatch)
 	api("GET /api/super/settings", s.superSettings)
 	api("POST /api/super/settings", s.superSaveSettings)
+	api("GET /api/super/prompt-history", s.superPromptHistoryGet)
+	api("POST /api/super/prompt-history", s.superPromptHistorySave)
 	api("GET /api/super/aliases", s.superAliases)
 	api("POST /api/super/seen", s.superSeen)
 	api("GET /api/super/lark", s.superLark)
