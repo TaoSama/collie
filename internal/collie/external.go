@@ -667,23 +667,39 @@ func (s *Server) refreshRemoteExternal(m Machine) []*External {
 }
 
 func (s *Server) fetchRemoteExternal(m Machine) []*External {
+	list, err := s.fetchRemoteExternalChecked(context.Background(), m)
+	if err != nil {
+		return nil
+	}
+	return list
+}
+
+// fetchRemoteExternalChecked is the safety-critical variant used when a history
+// handover must prove whether a restored session is still held by a process.
+func (s *Server) fetchRemoteExternalChecked(ctx context.Context, m Machine) ([]*External, error) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
 	client, err := s.herdr.Client(m.ID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://node/api/external", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://node/api/external", nil)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("node %s external sessions: HTTP %d", m.ID, resp.StatusCode)
+	}
 	var body struct {
 		Sessions []*External `json:"sessions"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&body) != nil {
-		return nil
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
 	}
 	for _, e := range body.Sessions {
 		e.ID, e.Machine = join(e.ID, m.ID), m.ID
@@ -691,7 +707,7 @@ func (s *Server) fetchRemoteExternal(m Machine) []*External {
 	if body.Sessions == nil {
 		body.Sessions = []*External{}
 	}
-	return body.Sessions
+	return body.Sessions, nil
 }
 
 // takeOverExternal stops an external agent and resumes its conversation in a
@@ -764,29 +780,13 @@ func (s *Server) resumeExternal(ctx context.Context, e *External, aliasName *str
 	args := resumeArgs(e.Kind, e.Session)
 	// Two processes writing one conversation would garble it: stop the
 	// original first, the way Ctrl-C would, and give it a moment to save.
-	sameAlive := func() bool {
-		return alive(e.PID) && (e.Kind != "agy" || agyProcessStart(ctx, e.PID).Equal(e.agyStarted))
-	}
-	if e.PID > 0 && sameAlive() {
-		if err := syscall.Kill(e.PID, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
-			return "", "", "", "", 0, err
+	if err := s.interruptExternalProcess(ctx, e); err != nil {
+		status := 0
+		var he *handoverError
+		if errors.As(err, &he) {
+			status = he.status
 		}
-		for i := 0; i < 30 && sameAlive(); i++ {
-			if i == 10 {
-				if err := syscall.Kill(e.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-					return "", "", "", "", 0, err
-				}
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		if sameAlive() {
-			return "", "", "", "", 409, errors.New("原来的进程没有退出（PID " + strconv.Itoa(e.PID) + "），请先在那个终端里退出它")
-		}
-	}
-	if live, reason, checkErr := s.checkSessionLive(ctx, "", herdrKind, e.Session); checkErr != nil {
-		return "", "", "", "", 503, errors.New("无法确认该会话是否已退出，请稍后重试：" + checkErr.Error())
-	} else if live {
-		return "", "", "", "", 409, errors.New(reason + "，不能重复启动")
+		return "", "", "", "", status, err
 	}
 	forgetExternal()
 	forgetDesktopRows()

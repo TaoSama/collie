@@ -1,6 +1,8 @@
 collieApp.register(function* (shared) {
   "use strict";
-  yield;
+  yield {
+    get openHandoverPicker() { return openHandoverPicker; },
+  };
 
   // ───────────────────────────── menus
   function setMenu(menu, open) {
@@ -46,6 +48,8 @@ collieApp.register(function* (shared) {
   const routerPickerGo = (0, shared.$)("#router-picker-go");
   let routerPickerSubmitting = false;
   let routerPickerOpener;
+  // Handover mode reuses the same sheet; pickerHandover carries the source.
+  let pickerHandover = null;
   routerPicker.addEventListener("close", () => {
     if (shared.pickOpen?.closest("#router-picker")) (0, shared.closePick)();
     if (routerPickerOpener?.isConnected) routerPickerOpener.focus({ preventScroll: true });
@@ -89,8 +93,16 @@ collieApp.register(function* (shared) {
     return !router.pending && mode === "switch" && routerPickerSame(router, selected) ? (globalThis.CollieI18n?.t("menu.handoverNew") ?? "交接并换新会话") : (globalThis.CollieI18n?.t("menu.handoverSwitch") ?? "交接并切换");
   }
 
+  function setPickerError(message) {
+    const error = (0, shared.$)("#router-picker-error");
+    error.textContent = message || "";
+    error.hidden = !message;
+  }
+
   async function openRouterPicker(opener) {
     if (routerPicker.open || routerPickerSubmitting) return;
+    pickerHandover = null;
+    routerPickerForm._handover = false;
     const mode = opener.dataset.routerPicker;
     routerPickerOpener = mode === "switch" ? (0, shared.$)('[data-menu="collie-menu"]') : opener;
     const router = shared.sup.router || {};
@@ -119,19 +131,65 @@ collieApp.register(function* (shared) {
     };
     routerPickerForm.onchange = selectionChanged;
     selectionChanged();
-    const error = (0, shared.$)("#router-picker-error");
-    const showError = (message) => { error.textContent = message; error.hidden = !message; };
-    showError("");
+    setPickerError("");
     routerPicker.showModal();
     await (0, shared.bindAgentSettings)(routerPickerForm, "router", {
       prepareKind: prepareRouterKind,
       selectionChanged,
       loading(active) {
-        if (active) showError("");
+        if (active) setPickerError("");
         loading = active;
         selectionChanged();
       },
-      onError: (err) => showError(err.message),
+      onError: (err) => setPickerError(err.message),
+    });
+  }
+
+  // Generic handover switch for herdr panes, external and history sessions:
+  // the same sheet and cascading pickers, plus an optional note. The Router
+  // keeps openRouterPicker above with its own copy and endpoint.
+  async function openHandoverPicker(source, opener) {
+    if (routerPicker.open || routerPickerSubmitting || !source) return;
+    pickerHandover = source;
+    routerPickerForm._handover = true;
+    routerPickerOpener = opener?.closest?.(".menu-wrap")?.querySelector?.("[data-menu]") || opener;
+    (0, shared.$)("#router-picker-title").textContent = globalThis.CollieI18n?.t("collie.menuSwitchAgent") ?? "切换 Agent";
+    (0, shared.$)("#router-picker-note").textContent = globalThis.CollieI18n?.t("handover.note")
+      ?? "当前会话先整理首轮目标与近期上下文，再按所选选项开启新会话。旧对话仍可翻看。";
+    const currentKind = (0, shared.aliasKind)((0, shared.shortKind)(source.kind || "claude"));
+    const currentMachine = source.machine || "";
+    const machineHint = globalThis.CollieI18n?.t("handover.machineHint") ?? "在所选电脑上沿用当前工作目录。";
+    (0, shared.$)("#router-picker-fields").innerHTML = `
+      ${(0, shared.agentKindHTML)("router", currentKind, globalThis.CollieI18n?.t("menu.collieAgent") ?? "Agent")}
+      ${(0, shared.modelPick)("router", source.model || "", source.effort || "", source.alias || "")}
+      ${(0, shared.many)(currentMachine)
+        ? (0, shared.routerMachineField)(currentMachine, machineHint)
+        : `<input type="hidden" name="router_machine" value="${(0, shared.esc)(currentMachine)}">`}
+      <label class="span2 handover-note-field">
+        <span>${(0, shared.esc)(globalThis.CollieI18n?.t("handover.noteLabel") ?? "补充说明")} <span class="muted">${(0, shared.esc)(globalThis.CollieI18n?.t("common.optional") ?? "可选")}</span></span>
+        <textarea name="handover_note" rows="3" maxlength="4000" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("handover.notePlaceholder") ?? "例如：优先保留现有实现，先补失败用例")}"></textarea>
+      </label>`;
+    (0, shared.$$)("#router-picker-fields select").forEach(shared.enhance);
+    const kind = routerPickerForm.elements.router_kind;
+    let loading = true;
+    const selectionChanged = () => {
+      if (!kind.isConnected) return;
+      routerPickerGo.textContent = globalThis.CollieI18n?.t("menu.handoverSwitch") ?? "交接并切换";
+      routerPickerGo.disabled = loading || routerPickerSubmitting || !!kind.selectedOptions[0]?.disabled;
+    };
+    routerPickerForm.onchange = selectionChanged;
+    selectionChanged();
+    setPickerError("");
+    routerPicker.showModal();
+    await (0, shared.bindAgentSettings)(routerPickerForm, "router", {
+      prepareKind: prepareRouterKind,
+      selectionChanged,
+      loading(active) {
+        if (active) setPickerError("");
+        loading = active;
+        selectionChanged();
+      },
+      onError: (err) => setPickerError(err.message),
     });
   }
 
@@ -139,7 +197,26 @@ collieApp.register(function* (shared) {
     if (e.submitter?.value === "cancel") return;
     e.preventDefault();
     if (routerPickerGo.disabled || routerPickerSubmitting) return;
-    const body = { ...routerPickerSelection(routerPickerForm), confirm: true };
+    const selection = routerPickerSelection(routerPickerForm);
+    if (routerPickerForm._handover === true) {
+      routerPickerSubmitting = true;
+      try {
+        await (0, shared.submitHandoverPicker)({
+          form: routerPickerForm,
+          selection,
+          source: pickerHandover,
+          errorEl: (0, shared.$)("#router-picker-error"),
+          setBusy(busy) { routerPickerGo.disabled = busy; },
+          close() { if (routerPicker.open) routerPicker.close(); },
+          reopen() { if (!routerPicker.open) routerPicker.showModal(); routerPickerGo.focus({ preventScroll: true }); },
+        });
+      } finally {
+        routerPickerSubmitting = false;
+        routerPickerForm.onchange?.();
+      }
+      return;
+    }
+    const body = { ...selection, confirm: true };
     routerPickerSubmitting = true;
     routerPickerGo.disabled = true;
     try {

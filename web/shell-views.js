@@ -138,6 +138,14 @@
           <button type="button" role="tab" data-x-mode="chat" class="on" data-i18n="pane.modeChat" aria-selected="true">对话</button>
           <button type="button" role="tab" data-x-mode="screen" data-i18n="pane.modeScreen" aria-selected="false">屏幕</button>
         </div>
+        <div class="menu-wrap" id="x-more-wrap">
+          <button type="button" class="icon-btn" data-menu="x-more-menu" data-i18n-title="common.more" data-i18n-aria="common.more" title="更多" aria-label="更多">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+          <div class="menu" id="x-more-menu" hidden>
+            <button type="button" data-handover-open="ext" data-i18n="collie.menuSwitchAgent">切换 Agent</button>
+          </div>
+        </div>
         <div class="cwd-tip" id="x-cwd-tip" role="tooltip" hidden></div>
       </header>
       <details class="worker-plan" id="x-plan" hidden></details>
@@ -234,6 +242,7 @@
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
           </button>
           <div class="menu" id="more-menu" hidden>
+            <button data-handover-open="pane" hidden data-i18n="collie.menuSwitchAgent">切换 Agent</button>
             <button data-act="interrupt" data-i18n="pane.menuInterrupt">中断 (Ctrl-C)</button>
             <button data-act="shell-here" data-i18n="pane.menuShellHere">在这个目录开个终端</button>
             <button data-act="copy" data-i18n="pane.menuCopyId">复制 pane ID</button>

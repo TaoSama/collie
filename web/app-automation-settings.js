@@ -302,7 +302,7 @@ collieApp.register(function* (shared) {
     };
   }
 
-  const routerMachineField = (machine) => `<label>${globalThis.CollieI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.CollieI18n?.t("set.routerMachineTitle") ?? "Collie 自己在哪台电脑上运行")}<small>${globalThis.CollieI18n?.t("set.routerMachineHint") ?? "hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去"}</small></label>`;
+  const routerMachineField = (machine, hint) => `<label>${globalThis.CollieI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.CollieI18n?.t("set.routerMachineTitle") ?? "Collie 自己在哪台电脑上运行")}<small>${(0, shared.esc)(hint || (globalThis.CollieI18n?.t("set.routerMachineHint") ?? "hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去"))}</small></label>`;
 
   function settingsHTML(r) {
     const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);

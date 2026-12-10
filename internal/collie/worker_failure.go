@@ -142,6 +142,11 @@ func launchError(category string, err error) *workerLaunchError {
 	return &workerLaunchError{launchFailure: launchAdvice(category, ""), cause: err}
 }
 
+func workerLaunchDetailText(name, pane string, failure *workerLaunchError) string {
+	return fmt.Sprintf("worker %s failed to start (category: %s; pane: %s; details: collie show %s)\n%s",
+		name, failure.Category, pane, name, failure.Error())
+}
+
 // recordLaunchFailureLocked pins the event to the original pane, even if a
 // later worker reuses the same name.
 func (sp *Super) recordLaunchFailureLocked(w *Worker, failure *workerLaunchError, announce bool) string {
@@ -158,8 +163,7 @@ func (sp *Super) recordLaunchFailureLocked(w *Worker, failure *workerLaunchError
 	} else {
 		sp.changed()
 	}
-	return fmt.Sprintf("worker %s failed to start (category: %s; pane: %s; details: collie show %s)\n%s",
-		w.Name, failure.Category, w.PaneID, w.Name, failure.Error())
+	return workerLaunchDetailText(w.Name, w.PaneID, failure)
 }
 
 func launchErrorResponse(message string, err error, pane string) map[string]any {

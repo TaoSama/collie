@@ -160,6 +160,13 @@
   const dismissed = new Set();
   const mutedAsks = new Set();
   const promptHistory = [];
+  // Records POST /api/handover/switch bodies and assembled prompts so the
+  // browser regression can assert the exact request and the demo flow.
+  const handoverCalls = [];
+  // Every attempt including a 409 interrupt gate (which creates nothing).
+  const handoverAttempts = [];
+  window.__collieHandoverCalls = handoverCalls;
+  window.__collieHandoverAttempts = handoverAttempts;
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
   const delivered = (at, machine_name, pane_id, dispatched = false) => ({
     state: dispatched ? "in_session" : "delivered", machine_name, pane_id,
@@ -2260,6 +2267,39 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if ((m = /^\/api\/panes\/([^/]+)\/(earlier|last)$/.exec(p))) {
       if (m[2] === "earlier") return json(railEarlier(decodeURIComponent(m[1]), q));
       return json({ messages: [], earlier: 0, text: "" });
+    }
+    if (p === "/api/handover/switch" && method === "POST") {
+      const sourceId = String(body.source_id || "");
+      const rawId = sourceId.replace(/![\w-]+$/, "");
+      let source = null;
+      if (body.source_kind === "pane") source = agents.find((a) => a.pane_id === rawId) || shells.find((a) => a.pane_id === rawId);
+      else if (body.source_kind === "external") source = external.find((e) => e.id === rawId);
+      else if (body.source_kind === "history") source = history.find((h) => h.id === rawId);
+      const sourceRunning = !!source && ["working", "compacting", "blocked", "waiting", "starting"].includes(source.status);
+      const force409 = typeof window !== "undefined" && window.__demoHandoverForce409 === true;
+      handoverAttempts.push({ at: new Date().toISOString(), ...body, source_found: !!source });
+      if ((force409 || sourceRunning) && !body.interrupt_confirmed) {
+        return json({ error: "原会话正在运行，确认后会中断当前这轮并切换到新 Agent", error_code: "interrupt_required", running: true }, 409);
+      }
+      const n = agents.length + handoverCalls.length + 10;
+      // An explicit empty target_machine means the hub's own computer.
+      const machine = body.target_machine ?? "";
+      const pane = `h${n}:p1${machine ? "@" + machine : ""}`;
+      const kind = body.target_kind === "antigravity" ? "agy" : (body.target_kind || source?.kind || "claude");
+      const goal = source?.topic || source?.title || source?.task || source?.name || "";
+      const prompt = [
+        "【交接继续】请整理首轮目标与近期上下文，接着原会话继续工作。",
+        goal ? `首轮目标：${goal}` : "",
+        body.note ? `补充说明：${String(body.note)}` : "",
+      ].filter(Boolean).join("\n");
+      handoverCalls.push({ at: new Date().toISOString(), ...body, prompt, resolved_source: rawId, pane_id: pane });
+      const cwd = source?.cwd || (machine ? "/Users/alex/code/shop-api" : "/home/alex/code/shop-api");
+      agents.push(agent({ pane_id: pane, workspace_id: pane.split(":")[0], name: `handover-${n}`, kind, status: "working", cwd, machine, run: [body.model || "", body.effort || ""] }));
+      chats[pane] = [];
+      promptPane(pane, prompt);
+      pushAll();
+      const warning = typeof window !== "undefined" && typeof window.__demoHandoverWarning === "string" ? window.__demoHandoverWarning : "";
+      return json({ pane_id: pane, workspace_id: pane.split(":")[0], ...(warning ? { warning } : {}) });
     }
     if (p === "/api/agents" && method === "POST") {
       const n = agents.length + 10, pane = `w${n}:p1${body.machine ? "@" + body.machine : ""}`;
