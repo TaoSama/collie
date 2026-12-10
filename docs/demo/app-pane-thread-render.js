@@ -236,6 +236,16 @@ collieApp.register(function* (shared) {
           i++;
           continue;
         }
+        const heartbeat = m.kind === "assistant" && typeof window !== "undefined" && window.collieHeartbeat?.parse(m.text);
+        if (heartbeat) {
+          const key = "hb" + i;
+          const renderMarkdown = (text) => (0, shared.md)(text, { session: top, rich: true });
+          html += `<div class="msg assistant${top ? " session-markdown" : ""}">${window.collieHeartbeat.html(heartbeat, key, open.has(key), renderMarkdown)}</div>`;
+          cut();
+          appendReceipt(i);
+          i++;
+          continue;
+        }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${(0, shared.userText)(m.text)}</div>`
           : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}">${(0, shared.md)(m.text, { session: top, rich: true })}</div>`;
