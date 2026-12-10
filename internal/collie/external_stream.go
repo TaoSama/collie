@@ -81,6 +81,7 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 			if misses == 0 && readPath != "" {
 				candidate := newTranscript(transcriptPath(e.path, e.format), e.format)
 				candidate.ordinary = s.ordinaryExternalTranscript(e)
+				candidate.includeAgyStepErrors = true
 				candidate.setTurnCwd(s.expand(e.Cwd))
 				if err := candidate.load(r.Context(), sse.replayProgress, true); err == nil {
 					tr = candidate

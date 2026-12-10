@@ -40,8 +40,10 @@ type Message struct {
 	toolEvent   bool
 	turnFiles   []*TurnFile
 	at          int64 // where in the log its line starts
-	wbHidden    bool  // private Workbench turn or unknown leading fragment of a log
-	compact     bool  // synthetic context summary, not a new user turn
+	agyStep     int
+	agyHasStep  bool
+	wbHidden    bool // private Workbench turn or unknown leading fragment of a log
+	compact     bool // synthetic context summary, not a new user turn
 }
 
 // line parses one complete log line.
@@ -585,6 +587,15 @@ func (t *transcript) endTurn(ms int64) bool {
 	return true
 }
 
+func (t *transcript) finishAgyTurn(at time.Time) {
+	var ms int64
+	if !t.asked.IsZero() && at.After(t.asked) {
+		ms = at.Sub(t.asked).Milliseconds()
+	}
+	t.endTurn(ms)
+	t.asked = time.Time{}
+}
+
 func timestampMillis(s string) int64 {
 	at := agyTime(s)
 	if at.IsZero() {
@@ -605,12 +616,34 @@ func agyTime(s string) time.Time {
 
 var agyRequestRe = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
 
+func (t *transcript) addAgyError(content string, at time.Time) bool {
+	if strings.TrimSpace(content) == "" {
+		return false
+	}
+	if len(t.pending) > 0 {
+		m := t.pending[0]
+		t.pending = t.pending[1:]
+		if !at.IsZero() {
+			m.ToolEndAt = at.UnixMilli()
+		}
+		m.finishTurnTool(agyOutput(content), true, "")
+		return true
+	}
+	t.add(&Message{Kind: "assistant", Text: "⚠ " + content, Error: true})
+	if quotaReachedRe.MatchString(content) {
+		t.finishAgyTurn(at)
+	}
+	return true
+}
+
 // agyLine parses Antigravity CLI's brain/<id>/.system_generated/logs/transcript.jsonl.
 func (t *transcript) agyLine(line []byte) bool {
 	var e struct {
 		Type      string `json:"type"`
 		Source    string `json:"source"`
+		StepIndex *int   `json:"step_index"`
 		Content   string `json:"content"`
+		Error     string `json:"error"`
 		CreatedAt string `json:"created_at"`
 		ToolCalls []struct {
 			Name string          `json:"name"`
@@ -619,6 +652,18 @@ func (t *transcript) agyLine(line []byte) bool {
 	}
 	if json.Unmarshal(line, &e) != nil {
 		return false
+	}
+	t.agyLineHasStep = false
+	if e.StepIndex != nil {
+		if _, mirrored := t.agyErrorSteps[*e.StepIndex]; mirrored && e.Type == "ERROR_MESSAGE" {
+			return false
+		}
+		if !t.agyHasStep {
+			t.agyDBNextStep = *e.StepIndex
+		}
+		t.agyHasStep = true
+		t.agyStep = max(t.agyStep, *e.StepIndex)
+		t.agyLineStep, t.agyLineHasStep = *e.StepIndex, true
 	}
 	switch e.Type {
 	case "USER_INPUT":
@@ -640,13 +685,8 @@ func (t *transcript) agyLine(line []byte) bool {
 			t.add(&Message{Kind: "assistant", Text: e.Content})
 			changed = true
 			// An answer that calls no tools ends the turn.
-			if at := agyTime(e.CreatedAt); len(e.ToolCalls) == 0 {
-				var ms int64
-				if !t.asked.IsZero() && at.After(t.asked) {
-					ms = at.Sub(t.asked).Milliseconds()
-				}
-				t.endTurn(ms)
-				t.asked = time.Time{}
+			if len(e.ToolCalls) == 0 {
+				t.finishAgyTurn(agyTime(e.CreatedAt))
 			}
 		}
 		for _, c := range e.ToolCalls {
@@ -668,18 +708,18 @@ func (t *transcript) agyLine(line []byte) bool {
 		m.finishTurnTool(output, false, agyTurnFailure(m.Name, output))
 		return true
 	case "ERROR_MESSAGE":
-		if strings.TrimSpace(e.Content) == "" {
-			return false
+		content := e.Content
+		if strings.TrimSpace(content) == "" {
+			content = e.Error
 		}
-		if len(t.pending) > 0 {
-			m := t.pending[0]
-			t.pending = t.pending[1:]
-			m.ToolEndAt = timestampMillis(e.CreatedAt)
-			m.finishTurnTool(agyOutput(e.Content), true, "")
-		} else {
-			t.add(&Message{Kind: "assistant", Text: "⚠ " + e.Content})
+		changed := t.addAgyError(content, agyTime(e.CreatedAt))
+		if changed && t.includeAgyStepErrors && e.StepIndex != nil {
+			if t.agyErrorSteps == nil {
+				t.agyErrorSteps = map[int]struct{}{}
+			}
+			t.agyErrorSteps[*e.StepIndex] = struct{}{}
 		}
-		return true
+		return changed
 	}
 	return false
 }
@@ -1557,7 +1597,7 @@ func boolStr(b bool) string {
 
 func latestAssistant(msgs []*Message) string {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if m := msgs[i]; m.Kind == "assistant" && m.Text != "" {
+		if m := msgs[i]; m.Kind == "assistant" && m.Text != "" && !m.Error {
 			return m.Text
 		}
 	}

@@ -41,6 +41,15 @@ type transcript struct {
 	ordinary       bool       // trusted pane, history or external session metadata excludes the Router
 	visibleOlder   []*Message // a private turn can push public messages out of the raw view
 	visibleDropped int        // public messages trimmed from visibleOlder
+
+	includeAgyStepErrors bool
+	agyHasStep           bool
+	agyStep              int // highest JSONL or DB step in this view
+	agyDBNextStep        int // independent SQLite read cursor
+	agyLineStep          int
+	agyLineHasStep       bool
+	agyErrorSteps        map[int]struct{}
+	agyErrorNext         time.Time
 }
 
 const (
@@ -119,9 +128,9 @@ func newTranscript(path, format string) *transcript {
 }
 
 func (t *transcript) reset() {
-	ordinary, scope := t.ordinary, t.turnScope
+	ordinary, scope, agyErrors := t.ordinary, t.turnScope, t.includeAgyStepErrors
 	*t = *newTranscript(t.path, t.format)
-	t.ordinary, t.turnScope = ordinary, scope
+	t.ordinary, t.turnScope, t.includeAgyStepErrors = ordinary, scope, agyErrors
 }
 
 func clip(s string, n int) string {
@@ -144,7 +153,8 @@ func (m *Message) setToolResult(output string, failed bool) {
 
 // update reads any complete lines appended since the last call. It reports
 // whether the conversation changed.
-func (t *transcript) update() bool {
+func (t *transcript) update() (changed bool) {
+	defer func() { changed = t.syncAgyStepErrors() || changed }()
 	if compressedCodex(t.path, t.format) {
 		plain := strings.TrimSuffix(t.path, codexZstSuffix)
 		if !isFile(plain) {
@@ -196,30 +206,35 @@ func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
 		t.offset += int64(len(line))
 		changed = t.line(line) || changed
 	}
-	if len(t.msgs) > maxTailTurnMessages*2 && t.limit == 0 { // a bounded read keeps all it reads
-		n := len(t.msgs) - maxTailTurnMessages
-		for _, m := range t.msgs[:n] {
-			if !m.wbHidden {
-				t.visibleOlder = append(t.visibleOlder, m)
-			}
-		}
-		if extra := len(t.visibleOlder) - maxTailTurnMessages; extra > 0 {
-			t.visibleDropped += extra
-			t.visibleOlder = append([]*Message(nil), t.visibleOlder[extra:]...)
-		}
-		t.dropped += n
-		t.msgs = append([]*Message(nil), t.msgs[n:]...)
-		oldest := t.msgs[0].at
-		if len(t.visibleOlder) != 0 {
-			oldest = t.visibleOlder[0].at
-		}
-		for id, m := range t.tools {
-			if m.at < oldest {
-				delete(t.tools, id)
-			}
+	t.trimTail()
+	return changed
+}
+
+func (t *transcript) trimTail() {
+	if len(t.msgs) <= maxTailTurnMessages*2 || t.limit != 0 { // a bounded read keeps all it reads
+		return
+	}
+	n := len(t.msgs) - maxTailTurnMessages
+	for _, m := range t.msgs[:n] {
+		if !m.wbHidden {
+			t.visibleOlder = append(t.visibleOlder, m)
 		}
 	}
-	return changed
+	if extra := len(t.visibleOlder) - maxTailTurnMessages; extra > 0 {
+		t.visibleDropped += extra
+		t.visibleOlder = append([]*Message(nil), t.visibleOlder[extra:]...)
+	}
+	t.dropped += n
+	t.msgs = append([]*Message(nil), t.msgs[n:]...)
+	oldest := t.msgs[0].at
+	if len(t.visibleOlder) != 0 {
+		oldest = t.visibleOlder[0].at
+	}
+	for id, m := range t.tools {
+		if m.at < oldest {
+			delete(t.tools, id)
+		}
+	}
 }
 
 // openTail reads only the end of a long log: enough of it to fill the view,
@@ -269,9 +284,12 @@ func (t *transcript) add(m *Message) {
 		t.wbTurn = true
 	}
 	m.at = t.lineAt
+	if t.format == "agy" && t.includeAgyStepErrors && t.agyLineHasStep {
+		m.agyStep, m.agyHasStep = t.agyLineStep, true
+	}
 	m.wbHidden = t.wbTurn || m.compact && (t.wbSeen || !t.ordinary)
 	t.msgs = append(t.msgs, m)
-	if t.replyTrigger != "" && !m.wbHidden && !m.compact && m.Kind == "assistant" && m.Text != "" {
+	if t.replyTrigger != "" && !m.wbHidden && !m.compact && m.Kind == "assistant" && m.Text != "" && !m.Error {
 		t.turnReply = m
 	}
 }
@@ -425,6 +443,7 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 		t.sourceUpdated = sourceFi.ModTime()
 	}
 	t.generation = generation
+	t.syncAgyStepErrors()
 	return nil
 }
 
