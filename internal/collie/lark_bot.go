@@ -256,6 +256,24 @@ func (m *ExtManifest) hostCapabilities() []string {
 // A queued automatic reply keeps the authorization of its original request.
 func (h *extHost) currentLarkReply(o *OutboxItem, binding extproto.ChannelBinding) bool {
 	if o.Trigger == "" {
+		if o.isWatchAutoReply() {
+			if o.WatchLarkRequest == nil || o.WatchLarkRequest.Sender == "" {
+				return false
+			}
+			sp := h.sp
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			probe := &Trigger{
+				At:                o.At,
+				WaitForConvWorker: o.WatchBotDedicated,
+				WatchOriginSource: larkBotSource,
+				WatchOriginThread: extThreadPrefix + o.Conv,
+				WatchReplyMode:    watchReplyModeAuto,
+				LarkRequest:       o.WatchLarkRequest,
+			}
+			_, allowed := sp.larkDeliveryLocked(probe)
+			return allowed
+		}
 		return true // an explicit inbox send
 	}
 	sp := h.sp

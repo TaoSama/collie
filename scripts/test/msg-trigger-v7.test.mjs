@@ -955,3 +955,114 @@ test("P1-1: small-model panel shared split/editor classes remain defined in the 
   assert.ok(mobile.includes(".mt-split-grid"), "mobile split collapse rule must be preserved");
   assert.ok(mobile.includes(".mt-split-list"), "mobile split list rule must be preserved");
 });
+
+test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, validates and preserves both inputs", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const savedBodies = [];
+  let persisted = {
+    ...rule1,
+    semantic: { ...rule1.semantic, exec_mode: "llm", fixed_reply: "" },
+  };
+  const deps = {
+    api(url, opts) {
+      if (url.startsWith("/api/super/watches?")) {
+        return Promise.resolve({ watches: [persisted], stats: {}, total_stats: { consumed: 0 } });
+      }
+      if (url === "/api/ext/small-model/providers") {
+        return Promise.resolve({ enabled: true, providers: providers1 });
+      }
+      if (url === "/api/super/watches/w_1" && opts?.body) {
+        savedBodies.push(opts.body);
+        persisted = { ...persisted, filter: opts.body.filter, semantic: opts.body.semantic };
+        return Promise.resolve({ watch: persisted });
+      }
+      return Promise.resolve({ hits: [] });
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+    setNoWrites: async () => true,
+  };
+
+  // Default LLM mode renders segmented toggle and LLM prompt editor.
+  const llmDraft = collieMsgTriggers.ruleToDraft(persisted, providers1);
+  assert.equal(llmDraft.exec_mode, "llm");
+  const llmHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: llmDraft }));
+  assert.ok(llmHtml.includes('data-mt-exec-mode="llm"'));
+  assert.ok(llmHtml.includes('data-mt-exec-mode="fixed"'));
+  assert.ok(llmHtml.includes("大模型执行"));
+  assert.ok(llmHtml.includes("固定回复"));
+  assert.ok(llmHtml.includes('data-mt-field="llm_prompt"'));
+  assert.ok(!llmHtml.includes('data-mt-field="fixed_reply"'));
+
+  // Fixed mode requires fixed_reply text and renders zero-LLM copy + tag.
+  const emptyFixed = collieMsgTriggers.draftToPayload({ ...llmDraft, exec_mode: "fixed", fixed_reply: "  " }, "larkx");
+  assert.ok(collieMsgTriggers.validatePayload(emptyFixed, providers1).includes("固定回复"));
+
+  const validFixedDraft = { ...llmDraft, exec_mode: "fixed", fixed_reply: "DeviceId: 100001" };
+  const validFixedPayload = collieMsgTriggers.draftToPayload(validFixedDraft, "larkx");
+  assert.equal(validFixedPayload.semantic.exec_mode, "fixed");
+  assert.equal(validFixedPayload.semantic.fixed_reply, "DeviceId: 100001");
+  assert.equal(collieMsgTriggers.validatePayload(validFixedPayload, providers1), "");
+
+  const fixedHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: validFixedDraft }));
+  assert.ok(fixedHtml.includes("固定回复内容（不调用大模型）"));
+  assert.ok(fixedHtml.includes("全程 0 次大模型调用"));
+  assert.ok(fixedHtml.includes('data-mt-field="fixed_reply"'));
+  assert.ok(!fixedHtml.includes('data-mt-field="llm_prompt"'));
+
+  const cardHtml = collieMsgTriggers.renderCompactCard(sheetState({
+    rules: [{ ...rule1, semantic: { ...rule1.semantic, exec_mode: "fixed", fixed_reply: "DeviceId: 100001" } }],
+  }));
+  assert.ok(cardHtml.includes('<span class="mt-tag">固定回复</span>'));
+
+  // English localization renders translated copy.
+  const enEnv = loadEnv("en");
+  const enFixedHtml = enEnv.collieMsgTriggers.renderRuleSheet(sheetState({ draft: validFixedDraft }));
+  assert.ok(enFixedHtml.includes("Fixed Reply Content (No Execution LLM Call)"));
+  assert.ok(enFixedHtml.includes("Fixed reply"));
+
+  // Controller toggling preserves both llm_prompt and fixed_reply values across switches and saves cleanly.
+  const { host, slots, listeners } = makeHost();
+  const fieldVals = {
+    name: "值班答疑过滤",
+    filter_prompt: "仅当询问值班或故障时命中",
+    llm_prompt: "原始大模型指令",
+    fixed_reply: "固定答复文本",
+  };
+  const ctrl = collieMsgTriggers.createController(deps);
+  let focusedExecMode = "";
+  const toFixedBtn = { dataset: { mtExecMode: "fixed" }, hasAttribute: () => false, focus: () => { focusedExecMode = "fixed"; } };
+  const toLlmBtn = { dataset: { mtExecMode: "llm" }, hasAttribute: () => false, focus: () => { focusedExecMode = "llm"; } };
+  ctrl.bind(host, {}, { skipFetch: true });
+  await ctrl.refresh();
+  ctrl.openRule("w_1", "config");
+  slots.sheet.querySelector = (sel) => {
+    const exec = sel.match(/data-mt-exec-mode="([^"]+)"/);
+    if (exec) return exec[1] === "fixed" ? toFixedBtn : toLlmBtn;
+    const m = sel.match(/data-mt-field="([^"]+)"/);
+    if (!m) return null;
+    if (m[1] === "llm_prompt" && ctrl.state.draft?.exec_mode === "fixed") return null;
+    if (m[1] === "fixed_reply" && ctrl.state.draft?.exec_mode !== "fixed") return null;
+    return { value: fieldVals[m[1]] };
+  };
+
+  await listeners.click({ target: { closest: (s) => (s === "button" ? toFixedBtn : null) } });
+  assert.equal(ctrl.state.draft.exec_mode, "fixed");
+  assert.equal(ctrl.state.draft.llm_prompt, "原始大模型指令");
+  assert.equal(ctrl.state.draftDirty, true);
+  assert.equal(focusedExecMode, "fixed");
+
+  await listeners.click({ target: { closest: (s) => (s === "button" ? toLlmBtn : null) } });
+  assert.equal(ctrl.state.draft.exec_mode, "llm");
+  assert.equal(ctrl.state.draft.fixed_reply, "固定答复文本");
+  assert.equal(focusedExecMode, "llm");
+
+  await listeners.click({ target: { closest: (s) => (s === "button" ? toFixedBtn : null) } });
+  const saveBtn = { dataset: {}, hasAttribute: (a) => a === "data-mt-save" };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
+  assert.equal(savedBodies.length, 1);
+  assert.equal(savedBodies[0].semantic.exec_mode, "fixed");
+  assert.equal(savedBodies[0].semantic.fixed_reply, "固定答复文本");
+  assert.equal(savedBodies[0].semantic.llm_prompt, "原始大模型指令");
+});
