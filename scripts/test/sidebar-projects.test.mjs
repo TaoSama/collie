@@ -1,0 +1,265 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(new URL("../../web/app-sidebar-projects.js", import.meta.url), "utf8");
+
+const WORKTREE_RE = /\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/;
+const repoOf = (p) => String(p || "").replace(WORKTREE_RE, "");
+
+function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
+  const saved = JSON.parse(JSON.stringify(storeSeed));
+  const listeners = {};
+  const boxListeners = [];
+  const els = {
+    "#side-search-input": { value: "", addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); }, focus() {} },
+    "#side-search-clear": { hidden: true, addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); } },
+    "#side-batch-read": { addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); } },
+    "#side-groups": { addEventListener: (type, fn, capture) => { boxListeners.push({ type, fn, capture: !!capture }); }, contains: () => true },
+  };
+  const toasts = [], markCalls = [], readRows = [];
+  const shared = {
+    store: {
+      get: (k, d) => (k in saved ? JSON.parse(JSON.stringify(saved[k])) : d),
+      set: (k, v) => { saved[k] = JSON.parse(JSON.stringify(v)); },
+    },
+    $: (sel) => els[sel],
+    esc: (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+    reEsc: (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    renderSessions() {},
+    toast: (msg, kind, opts) => toasts.push({ msg, kind, opts }),
+    ask: async () => true,
+    ico: (n) => `<svg data-ico="${n}"></svg>`,
+    repoOf,
+    base: (p) => String(p || "").split("/").filter(Boolean).pop() || "",
+    projectLabelOf: (r) => String(r.cwd || "").split("/").filter(Boolean).pop() || "",
+    rowProjectKey: (r) => (r.machine || "") + "\n" + String(r.cwd || "").split("/").filter(Boolean).pop(),
+    highlightSide: (s) => String(s ?? ""),
+    machineName: (id) => id || "local",
+    FOLDER_SVG: '<svg class="gico"></svg>',
+    archivedProjectKeys: () => Object.entries(saved.sideProjects || {}).filter(([, p]) => p.a).map(([k]) => k),
+    rowMatchesQuery: () => true,
+    projectLabelMatches: () => true,
+    sideAllRows: rowsSeed,
+    sideVisibleRows: visibleSeed ?? rowsSeed,
+    isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
+    // Mirrors the shared seen+mark path; returns the key when an undo exists.
+    readRow: async (r) => { readRows.push(r.id); const had = !!r.mark?.unread; if (had) markCalls.push([r.key, { unread: false }]); return had ? r.key : null; },
+    setMark: async (key, change) => { markCalls.push([key, change]); return { marks: {} }; },
+  };
+  let register;
+  const fakeI18n = { t: (key, vars, fallback) => {
+    if (key === "side.archivedSessionCountOne") return (vars?.n ?? 1) + " session";
+    if (key === "side.archivedSessionCount") return (vars?.n ?? 0) + " sessions";
+    return fallback;
+  } };
+  vm.runInNewContext(source, { collieApp: { register: (fn) => { register = fn; } }, globalThis: { CollieI18n: fakeI18n } });
+  const gen = register(shared);
+  const api = gen.next().value;
+  gen.next();
+  return { api, saved, toasts, markCalls, listeners, els, boxListeners, readRows };
+}
+
+test("highlightSide escapes HTML and wraps every matched slice", () => {
+  const { api } = loadModule();
+  assert.equal(api.highlightSide("<b>repo</b>"), "&lt;b&gt;repo&lt;/b&gt;");
+  api.sideQuery = "repo";
+  assert.equal(api.highlightSide("My Repo thing"), 'My <mark class="side-mark">Repo</mark> thing');
+  api.sideQuery = "repo <x>";
+  const html = api.highlightSide("repo <x> twice repo <x>");
+  assert.equal(html.match(/<mark class="side-mark">/g)?.length, 4);
+  assert.doesNotMatch(html, /<x>/);
+});
+
+test("rowMatchesQuery requires every term across name, sub and cwd", () => {
+  const { api } = loadModule();
+  const row = { name: "订单重试", presentation: { sub: "codex · shop-api" }, cwd: "/home/dev/shop-api" };
+  api.sideQuery = "订单 shop";
+  assert.equal(api.rowMatchesQuery(row), true);
+  api.sideQuery = "订单 billing";
+  assert.equal(api.rowMatchesQuery(row), false);
+  api.sideQuery = "  ";
+  assert.equal(api.rowMatchesQuery(row), true);
+});
+
+test("project keys, labels and derived detection follow the worktree repository", () => {
+  const { api } = loadModule();
+  const root = { machine: "host-a", cwd: "/work/repo" };
+  const derived = { machine: "host-a", cwd: "/work/repo/.claude/worktrees/task-1" };
+  assert.equal(api.isDerivedRow(root), false);
+  assert.equal(api.isDerivedRow(derived), true);
+  assert.equal(api.projectLabelOf(derived), "repo");
+  assert.equal(api.rowProjectKey(derived), "host-a\nrepo");
+  assert.equal(api.rowProjectKey(root), "host-a\nrepo");
+});
+
+test("project pin, archive, restore and clear persist as local view preferences", () => {
+  const key = "host-a\nrepo";
+  const { api, saved } = loadModule();
+  assert.equal(api.projectPin(key), false);
+  api.toggleProjectPin(key);
+  assert.equal(api.projectPin(key), true);
+  assert.equal(saved.sideProjects[key].p, true);
+  api.toggleProjectArchive(key);
+  assert.equal(JSON.stringify(api.archivedProjectKeys()), JSON.stringify([key]));
+  // Empty preference entries are pruned instead of leaving tombstones.
+  api.restoreProject(key);
+  assert.equal(api.projectArchived(key), false);
+  assert.equal(api.archivedProjectKeys().length, 0);
+  api.toggleProjectArchive(key);
+  const other = "host-b\nother";
+  api.toggleProjectArchive(other);
+  api.clearArchivedProjects();
+  assert.equal(api.archivedProjectKeys().length, 0);
+  assert.equal(saved.sideProjects[key].p, true);
+  api.toggleProjectPin(key);
+  assert.equal(saved.sideProjects[key], undefined);
+});
+
+test("derived groups stay collapsed until explicitly opened, per project key", () => {
+  const key = "host-a\nrepo";
+  const { api, saved } = loadModule();
+  assert.equal(api.derivedOpen(key), false);
+  api.setDerivedOpen(key, true);
+  assert.equal(api.derivedOpen(key), true);
+  assert.equal(saved.sideDerivedOpen[key], true);
+  api.setDerivedOpen(key, false);
+  assert.equal(saved.sideDerivedOpen[key], undefined);
+});
+
+test("markAllRead with no unread rows explains itself without calling the API", () => {
+  const { api, markCalls, toasts } = loadModule();
+  api.markAllRead();
+  assert.equal(markCalls.length, 0);
+  assert.equal(toasts[0].msg, "当前无未读会话");
+});
+
+test("markAllRead clears every unread mark and the toast action restores them", async () => {
+  const rows = [
+    { key: "k1", mark: { unread: true } },
+    { key: "k2", mark: { unread: true } },
+    { key: "k3", mark: { unread: false } },
+    { key: "", mark: { unread: true } },
+  ];
+  const { api, markCalls, toasts } = loadModule({}, rows);
+  await api.markAllRead();
+  assert.equal(JSON.stringify(markCalls), JSON.stringify([["k1", { unread: false }], ["k2", { unread: false }]]));
+  assert.match(toasts[0].msg, /已将 2 个未读会话标为已读/);
+  await toasts[0].opts.action.onClick();
+  assert.equal(JSON.stringify(markCalls.slice(2)), JSON.stringify([["k1", { unread: true }], ["k2", { unread: true }]]));
+});
+
+test("P1-1: a native done pane without an unread mark still counts as unread", () => {
+  const { api } = loadModule();
+  assert.equal(api.isRowUnread({ src: "pane", status: "done", mark: {} }), true);
+  assert.equal(api.isRowUnread({ src: "pane", status: "idle", mark: {} }), false);
+  assert.equal(api.isRowUnread({ src: "ext", mark: { unread: true } }), true);
+  assert.equal(api.isRowUnread({ src: "ext", mark: {} }), false);
+});
+
+test("P1-1: batch read reaches a done-only pane and a marked row, scoped to visible rows", async () => {
+  const rows = [
+    { id: "done-pane", src: "pane", status: "done", mark: {} },
+    { id: "marked", key: "k2", mark: { unread: true } },
+    { id: "hidden", key: "k3", mark: { unread: true } },
+  ];
+  const { api, readRows, markCalls, toasts } = loadModule({}, rows, rows.slice(0, 2));
+  await api.markAllRead();
+  assert.equal(JSON.stringify(readRows), JSON.stringify(["done-pane", "marked"]));
+  // The done-only pane offers no undo (native seen cannot be reversed); the marked row does.
+  assert.equal(markCalls.length, 1);
+  assert.match(toasts[0].msg, /2/);
+});
+
+test("r3 P1: a native-only batch exposes no undo action because seen cannot be reversed", async () => {
+  const rows = [
+    { id: "done-1", src: "pane", status: "done", mark: {} },
+    { id: "done-2", src: "pane", status: "done", mark: {} },
+  ];
+  const { api, readRows, toasts } = loadModule({}, rows);
+  await api.markAllRead();
+  assert.deepEqual(readRows, ["done-1", "done-2"]);
+  assert.equal(toasts[0].opts, undefined, "native seen has no restorable mark, so no Undo may be offered");
+});
+
+test("r3 P1: a mixed batch still offers undo that restores only the explicit marks", async () => {
+  const rows = [
+    { id: "done-pane", src: "pane", status: "done", mark: {} },
+    { id: "marked", key: "k2", mark: { unread: true } },
+  ];
+  const { api, markCalls, toasts } = loadModule({}, rows);
+  await api.markAllRead();
+  assert.ok(toasts[0].opts?.action, "an undo must exist when at least one mark is restorable");
+  const before = markCalls.length;
+  await toasts[0].opts.action.onClick();
+  // Only the explicit mark is restored; the native pane has nothing to restore.
+  assert.equal(markCalls.length, before + 1);
+  assert.equal(JSON.stringify(markCalls.at(-1)), JSON.stringify(["k2", { unread: true }]));
+});
+
+test("P1-2: the derived-group toggle listener is registered in the capture phase", () => {
+  const { boxListeners } = loadModule();
+  const toggle = boxListeners.find((l) => l.type === "toggle");
+  assert.ok(toggle, "no toggle listener registered");
+  assert.equal(toggle.capture, true, "toggle must use capture because the event does not bubble");
+});
+
+test("P1-2: a captured derived toggle persists the open state by project key", () => {
+  const { api, boxListeners, saved } = loadModule();
+  const toggle = boxListeners.find((l) => l.type === "toggle");
+  const det = { dataset: { derived: "host\nrepo" }, open: true };
+  toggle.fn({ target: { closest: () => det } });
+  assert.equal(saved.sideDerivedOpen["host\nrepo"], true);
+  assert.equal(api.derivedOpen("host\nrepo"), true);
+  det.open = false;
+  toggle.fn({ target: { closest: () => det } });
+  assert.equal(saved.sideDerivedOpen["host\nrepo"], undefined);
+});
+
+test("P1-5: composition state gates query commits until compositionend", () => {
+  const { api, listeners, els } = loadModule();
+  const input = els["#side-search-input"];
+  assert.equal(api.isSideComposing(), false);
+  listeners.compositionstart[0]();
+  assert.equal(api.isSideComposing(), true);
+  // Input events while composing must not change the committed query.
+  input.value = "nihao";
+  listeners.input[0]({ isComposing: true });
+  assert.equal(api.sideQuery, "");
+  listeners.compositionend[0]();
+  assert.equal(api.isSideComposing(), false);
+  assert.equal(api.sideQuery, "nihao");
+});
+
+test("P1-3: the renderer keeps a collapse/show-less entry whenever history overflows", () => {
+  const { api } = loadModule();
+  const g = { key: "\nrepo", label: "repo", rows: [], rootRows: [], derivedRows: [], pinned: false };
+  const many = Array.from({ length: 11 }, (_, i) => ({ id: "r" + i, html: "<a></a>", rank: 9 }));
+  g.rows = many; g.rootRows = many;
+  const ctx = { query: "", rows: many, sideFold: {}, endedRank: 9, extAll: false, recentN: 8 };
+  assert.match(api.renderProjectGroup(g, ctx), /data-act="ext-more"/);
+  // With everything expanded, the same overflow still renders a show-less action.
+  const ctxExpanded = { ...ctx, extAll: true };
+  const html = api.renderProjectGroup(g, ctxExpanded);
+  assert.match(html, /data-act="ext-more"/);
+  assert.match(html, /Show less|收起/);
+});
+
+test("P1-4: a folded project is forced open during a search when it still has matches", () => {
+  const { api } = loadModule();
+  const rows = [{ id: "r1", html: "<a></a>", machine: "", cwd: "/repo" }];
+  const g = { key: "\nrepo", label: "repo", rows, rootRows: rows, derivedRows: [], pinned: false };
+  const folded = { "p:\nrepo": true };
+  const closed = api.renderProjectGroup(g, { query: "", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });
+  assert.doesNotMatch(closed, /\bopen\b/);
+  const searched = api.renderProjectGroup(g, { query: "repo", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });
+  assert.match(searched, /\bopen\b/);
+});
+
+test("P2-3: archived session count uses the singular form for one item in English", () => {
+  const { api } = loadModule({ sideProjects: { "\nrepo": { a: true } } }, [{ machine: "", cwd: "/repo" }]);
+  const html = api.renderArchivedSection({ all: [{ machine: "", cwd: "/repo" }], query: "", sideFold: {} });
+  assert.match(html, /1 session/);
+  assert.doesNotMatch(html, /1 sessions/);
+});

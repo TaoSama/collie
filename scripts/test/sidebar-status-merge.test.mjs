@@ -49,6 +49,10 @@ function createRuntime({
     "#side-groups": { _html: "", innerHTML: "", addEventListener() {} },
     "#side-view": { _html: "", innerHTML: "" },
     "#side-only": { _html: "", innerHTML: "", hidden: false },
+    "#side-search-input": { value: "" },
+    "#side-search-clear": { hidden: true },
+    "#side-batch-read": { title: "", setAttribute() {} },
+    "#side-batch-unread-dot": { hidden: true },
   };
   const shared = {
     $: (sel) => elements[sel] || { addEventListener() {}, focus() {}, classList: { toggle() {}, add() {}, remove() {} }, style: {} },
@@ -88,6 +92,29 @@ function createRuntime({
     machineName: (id) => machines.find((m) => m.id === (id || ""))?.name || id || "hub",
     base: (p) => String(p || "").split("/").filter(Boolean).pop() || "",
     tilde: (p) => String(p || ""),
+    sideQuery: "",
+    highlightSide: (s) => String(s ?? ""),
+    rowMatchesQuery: () => true,
+    projectLabelMatches: () => false,
+    repoOf: (p) => String(p || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    projectLabelOf: (r) => String(r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").filter(Boolean).pop() || "",
+    rowProjectKey: (r) => (r.machine || "") + "\n" + String(r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").filter(Boolean).pop(),
+    isDerivedRow: (r) => !!r.cwd && r.cwd !== String(r.cwd).replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
+    projectPin: () => false,
+    archivedProjectKeys: () => [],
+    derivedOpen: () => false,
+    sideAllRows: [],
+    sideVisibleRows: [],
+    isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
+    isSideComposing: () => false,
+    // Test doubles: the real renderers live in app-sidebar-projects.js and are
+    // covered by sidebar-projects tests; keep the data-fold shell and row HTML.
+    renderProjectGroup: (g, ctx = {}) => {
+      const fk = "p:" + g.key;
+      const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : false;
+      return `<details class="group proj" data-fold="${fk}" data-dflt="0" ${folded ? "" : "open"}><summary><h2>${g.label}</h2></summary><ul class="list">${g.rows.map((r) => r.html).join("")}</ul></details>`;
+    },
+    renderArchivedSection: () => "",
     ago: (t) => (t ? "1m" : ""),
     isArchivedHistory: (h) => !!h?.archived_at,
     archiveLabel: () => "",

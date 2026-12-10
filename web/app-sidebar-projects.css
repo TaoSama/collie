@@ -1,0 +1,251 @@
+/* Sidebar project search, pin/archive actions, derived branch fold and the
+   archived-projects section. Tokens only; touch sizes live in real pointer
+   and width media queries at the bottom. */
+
+.side-search-row { display: flex; align-items: center; gap: 6px; }
+.side-search-row .side-search-field { flex: 1; min-width: 0; }
+.side-batch-read { position: relative; flex: none; }
+.side-batch-read .unread-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--info);
+  box-shadow: 0 0 0 1.5px var(--bg-2);
+}
+.side-batch-read .unread-dot[hidden] { display: none; }
+
+.side-search-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--input-h);
+  padding: 0 8px;
+  border: var(--bw) solid var(--line-2);
+  border-radius: var(--btn-radius);
+  background: var(--bg);
+  transition: border-color .12s, box-shadow .12s;
+}
+.side-search-field:focus-within {
+  border-color: var(--composer-focus);
+  box-shadow: var(--sel-ring);
+}
+.side-search-field > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--t-icon);
+  pointer-events: none;
+}
+.side-search-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: var(--fs-meta);
+  color: var(--fg);
+}
+.side-search-field input::placeholder { color: var(--fg-4); }
+/* The field carries its own clear button; never show the WebKit native one. */
+.side-search-field input::-webkit-search-cancel-button,
+.side-search-field input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.side-search-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(5px * var(--round));
+  background: transparent;
+  color: var(--t-icon);
+  cursor: pointer;
+}
+.side-search-clear:hover { background: var(--bg-3); color: var(--fg); }
+.side-search-clear svg { width: 12px; height: 12px; }
+.side-search-clear[hidden] { display: none; }
+.side-mark {
+  background: color-mix(in srgb, var(--attn) var(--mark-mix), transparent);
+  color: var(--fg);
+  border-radius: calc(3px * var(--round));
+  padding: 0 1px;
+}
+
+/* Project summary keeps the title and its pin/archive actions on one line. */
+.group.proj > summary { position: relative; display: flex; align-items: center; }
+.group.proj > summary h2 { flex: 1; min-width: 0; }
+.proj-pin-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: 5px;
+  color: var(--pin);
+}
+.proj-pin-mark svg { width: 12px; height: 12px; }
+.proj-pin-mark .pin-body { fill: color-mix(in srgb, currentColor 24%, transparent); }
+.proj-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s;
+}
+.group.proj > summary:hover .proj-acts,
+.group.proj > summary:focus-within .proj-acts { opacity: 1; pointer-events: auto; }
+.proj-act-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(6px * var(--round));
+  background: transparent;
+  color: var(--t-icon);
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.proj-act-btn svg { width: 14px; height: 14px; }
+.proj-act-btn:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
+.proj-act-btn.on { color: var(--pin); }
+.proj-act-btn.on .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
+.proj-act-btn.danger-hover:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+/* Inline mark-as-read on an unread row; touch screens keep the context menu. */
+.row-act.read-act { color: var(--t-icon); }
+.row-act.read-act:hover { color: var(--info); }
+.srow:has(.read-act) { --row-acts-n: 3; }
+.srow:has(.read-act):not(:has(.pin-act)) { --row-acts-n: 2; }
+@media (pointer: coarse) {
+  .row-act.read-act { display: none; }
+  .srow:has(.read-act) { --row-acts-n: 2; }
+  .srow:has(.read-act):not(:has(.pin-act)) { --row-acts-n: 1; }
+}
+
+/* Worktree-derived sessions fold under their repository. */
+.derived-group {
+  margin: 3px 0 4px 12px;
+  padding-left: 10px;
+  border-left: var(--bw) solid var(--line-2);
+}
+.derived-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: calc(7px * var(--round));
+  list-style: none;
+  cursor: pointer;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--t-meta);
+  transition: background .12s, color .12s;
+}
+.derived-group > summary::-webkit-details-marker { display: none; }
+.derived-group > summary:hover { background: var(--bg-3); color: var(--fg); }
+/* The global `.group :is(summary, .group-label)` caps rule (specificity 0,2,0)
+   otherwise re-applies uppercase + cap letter-spacing to this nested summary;
+   raise specificity so the derived branch keeps normal body casing. */
+.group.proj .derived-group > summary { text-transform: none; letter-spacing: 0; }
+.derived-group > summary svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
+.derived-group .dg-chev {
+  margin-left: auto;
+  width: 12px;
+  height: 12px;
+  transition: transform .14s;
+}
+.derived-group[open] > summary .dg-chev { transform: rotate(90deg); }
+.derived-group > .list { margin-top: 2px; }
+
+/* Archived projects collect at the bottom, separate from live groups. */
+.group.proj.proj-archived {
+  position: relative;
+  margin-top: 16px;
+  padding-top: 10px;
+  /* Reserve toast clearance as real trailing scroll space: this section is the
+     last child and otherwise can't scroll above the fixed bottom snackbar. */
+  padding-bottom: 96px;
+  border-top: var(--bw) solid var(--line);
+}
+.proj-archived-clear {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  height: 24px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: calc(6px * var(--round));
+  background: transparent;
+  color: var(--danger);
+  font-size: var(--fs-tiny);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.proj-archived-clear:hover { background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.arch-proj-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: calc(8px * var(--round));
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+}
+.arch-proj-row:hover { background: var(--bg-3); color: var(--fg); }
+.arch-proj-row > svg { flex: none; width: 14px; height: 14px; color: var(--t-icon); }
+.arch-proj-row .arch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.arch-proj-row .muted { color: var(--t-meta); }
+.arch-restore {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: var(--bw) solid var(--line-2);
+  border-radius: calc(6px * var(--round));
+  background: var(--bg);
+  color: var(--t-secondary);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+.arch-restore:hover { color: var(--fg); border-color: var(--fg-4); }
+
+/* Touch pointers have no hover: project actions stay reachable on every width,
+   including wide touch layouts that miss the narrow-width media query. */
+@media (pointer: coarse) {
+  .proj-acts { opacity: 1; pointer-events: auto; }
+  .proj-act-btn { width: 44px; height: 44px; }
+  /* The absolutely-positioned Clear grows to 44px; reserve that height in the
+     summary so the expanded list (and its Restore buttons) start below it. */
+  .proj-archived > summary { min-height: 44px; }
+  .proj-archived-clear { min-height: 44px; }
+  .arch-restore { min-height: 44px; }
+  .arch-proj-row { min-height: 44px; }
+}
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .side-search-field { height: 44px; }
+  .side-search-clear { width: 44px; height: 44px; }
+  .side-batch-read { width: 44px; height: 44px; }
+  /* Match the global 16px mobile input rule so focusing never zooms iOS. */
+  .side-search-field input { font-size: var(--fs-lead); }
+  .derived-group > summary { min-height: 44px; }
+}

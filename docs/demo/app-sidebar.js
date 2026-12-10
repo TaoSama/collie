@@ -26,30 +26,36 @@ collieApp.register(function* (shared) {
     const slots = (dot ? `<span class="row-slot">${dot}</span>` : "") + schedIco(scheduled);
     return slots ? `<span class="item-end">${slots}</span>` : "";
   };
-  const rowActsHTML = (id, key, pinned, archived, canPin = true) => {
+  const rowActsHTML = (id, key, pinned, archived, canPin = true, unread = false) => {
     if (!key) return "";
     const pinLbl = pinned ? (globalThis.CollieI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.CollieI18n?.t("side.pin") ?? "置顶");
     const archLbl = archived ? (globalThis.CollieI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.CollieI18n?.t("side.archive") ?? "归档");
+    const readLbl = globalThis.CollieI18n?.t("ctx.markRead") ?? "标记为已读";
+    const readBtn = unread ? `<button type="button" class="row-act read-act" data-row-act="read" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(readLbl)}" aria-label="${(0, shared.esc)(readLbl)}">${collieIcons.svg("check-check")}</button>` : "";
     const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(pinLbl)}" aria-label="${(0, shared.esc)(pinLbl)}" aria-pressed="${pinned ? "true" : "false"}">${shared.ICON_PIN}</button>`;
     const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(archLbl)}" aria-label="${(0, shared.esc)(archLbl)}">${shared.CTX_ICONS.archive}</button>`;
-    return `<span class="row-acts">${pinBtn}${archBtn}</span>`;
+    return `<span class="row-acts">${readBtn}${pinBtn}${archBtn}</span>`;
   };
-  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subAccessory = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false }) {
+  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subHTML = "", subAccessory = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false }) {
     const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
     const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">${(0, shared.esc)(byCollie)}</span>` : nameHTML;
     const tag = href ? "a" : "button";
     const classes = `${row.navIcon ? "nav-item" : "item"}${row.ended ? " ended" : ""}${active ? " active" : ""}${statusUnread ? " status-unread" : ""}`;
     return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name)}">
       ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
-      <span class="body"><div class="name">${name}</div><div class="sub">${(0, shared.esc)(sub)}${subAccessory}</div></span>
+      <span class="body"><div class="name">${name}</div><div class="sub">${subHTML || (0, shared.esc)(sub)}${subAccessory}</div></span>
       ${end}</${tag}>`;
   }
-  function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin, tree, statusUnread = false }) {
-    const acts = rowActsHTML(id, key, pinned, archived, canPin);
+  function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin, tree, statusUnread = false, nameHTML, subHTML, unread = false }) {
+    const acts = rowActsHTML(id, key, pinned, archived, canPin, unread);
     const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
+    // While searching, every row re-renders with its matched slices marked.
+    const query = shared.sideQuery?.trim();
+    const highlightedName = nameHTML ?? (query ? (0, shared.highlightSide)(row.name) : undefined);
+    const highlightedSub = subHTML ?? (query ? (0, shared.highlightSide)(row.sub) : undefined);
     const item = tree && row.owned
-      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, statusUnread, subAccessory: `<span class="leader-owner">${(0, shared.esc)(byCollie)}</span>` })
-      : sessionRowHTML(row, { href, attrs, active, statusUnread });
+      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, statusUnread, nameHTML: highlightedName, subHTML: highlightedSub, subAccessory: `<span class="leader-owner">${(0, shared.esc)(byCollie)}</span>` })
+      : sessionRowHTML(row, { href, attrs, active, statusUnread, nameHTML: highlightedName, subHTML: highlightedSub });
     const classes = `${acts ? "srow" : ""}${pinned ? " is-pinned" : ""}`;
     if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${acts}${tree.toggle}</div>${tree.list}</li>`;
     return `<li class="${classes}">${item}${acts}</li>`;
