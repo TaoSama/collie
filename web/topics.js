@@ -466,7 +466,10 @@
     for (const e of entries || []) {
       if (e.role === "event") {
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
-        html += `<div class="event" data-id="${esc(e.id)}"><span class="dot ${toneCls}"></span><span class="when">${hhmm(e.at)}</span><span>${esc(e.text)}</span></div>`;
+        const recovery = globalThis.collieRouterRecovery;
+        const switchAction = recovery?.hasSwitchRetryHint(e) ? recovery.switchRetryButton(esc) : "";
+        const body = switchAction ? `<div><span>${esc(e.text)}</span>${switchAction}</div>` : `<span>${esc(e.text)}</span>`;
+        html += `<div class="event" data-id="${esc(e.id)}"><span class="dot ${toneCls}"></span><span class="when">${hhmm(e.at)}</span>${body}</div>`;
         prevId = e.id || "";
         continue;
       }
