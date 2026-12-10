@@ -21,23 +21,30 @@ func TestDBMaintenancePureHelpers(t *testing.T) {
 		t.Fatalf("dbFragPct(0, 10) = %v, want 0", got)
 	}
 
-	if act := decideDBVacuumAction(0, 500, 10, true); act != "vacuum" {
+	// decideDBVacuumAction takes (autoVacuum, pageSize, pageCount, freelist, allowFull).
+	const pageSize int64 = 4096
+	if act := decideDBVacuumAction(0, pageSize, 500, 10, true); act != "vacuum" {
 		t.Fatalf("legacy auto_vacuum with full allowed -> %q, want vacuum", act)
 	}
-	if act := decideDBVacuumAction(0, 500, 10, false); act != "none" {
+	if act := decideDBVacuumAction(0, pageSize, 500, 10, false); act != "none" {
 		t.Fatalf("legacy auto_vacuum without full allowed -> %q, want none", act)
 	}
-	if act := decideDBVacuumAction(2, 1000, 150, true); act != "incremental" {
+	if act := decideDBVacuumAction(2, pageSize, 1000, 150, true); act != "incremental" {
 		t.Fatalf("incremental mode frag=15%% -> %q, want incremental", act)
 	}
-	if act := decideDBVacuumAction(2, 1000, 250, true); act != "vacuum" {
+	if act := decideDBVacuumAction(2, pageSize, 1000, 250, true); act != "vacuum" {
 		t.Fatalf("incremental mode frag=25%% full allowed -> %q, want vacuum", act)
 	}
-	if act := decideDBVacuumAction(2, 1000, 250, false); act != "incremental" {
+	if act := decideDBVacuumAction(2, pageSize, 1000, 250, false); act != "incremental" {
 		t.Fatalf("incremental mode frag=25%% full denied -> %q, want incremental", act)
 	}
-	if act := decideDBVacuumAction(2, 1000, 0, true); act != "none" {
+	if act := decideDBVacuumAction(2, pageSize, 1000, 0, true); act != "none" {
 		t.Fatalf("incremental mode no freelist -> %q, want none", act)
+	}
+	// Small incremental databases keep using incremental_vacuum even past the
+	// fragmentation threshold, avoiding a needless full rewrite.
+	if act := decideDBVacuumAction(2, pageSize, 100, 25, true); act != "incremental" {
+		t.Fatalf("small incremental DB -> %q, want incremental", act)
 	}
 
 	oldTime := now.Add(-45 * 24 * time.Hour)

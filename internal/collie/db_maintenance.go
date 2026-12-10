@@ -26,8 +26,16 @@ const (
 	dbMaintIncrementalPages     = 2000 // ~8 MiB at 4 KiB page size
 	dbMaintIncrementalMaxPasses = 16
 	dbMaintFullVacuumFragPct    = 20.0
+	// Full VACUUM on an already-incremental database only pays off once the
+	// file is large enough that rewriting it is worth the single-connection
+	// stall. Legacy auto_vacuum migrations ignore this gate (they must VACUUM
+	// once for the pragma to take effect).
+	dbMaintMinVacuumBytes int64 = 1 << 20
 	dbMaintMinInterval          = 20 * time.Hour
 	dbMaintLastRunKVKey         = "last_db_maint"
+	// Bounded wait during shutdown so a long VACUUM cannot stall process exit
+	// until the service manager force-kills it.
+	dbMaintShutdownWait = 30 * time.Second
 
 	// Low-peak local-time window for fallback maintenance when the nightly
 	// memory整理 run is disabled or skipped.
@@ -73,16 +81,19 @@ func dbFragPct(pageCount, freelistCount int64) float64 {
 
 // decideDBVacuumAction picks the safest reclamation strategy for the current
 // auto_vacuum mode and fragmentation ratio.
-func decideDBVacuumAction(autoVacuum int, pageCount, freelistCount int64, allowFullVacuum bool) string {
+func decideDBVacuumAction(autoVacuum int, pageSize, pageCount, freelistCount int64, allowFullVacuum bool) string {
 	if pageCount <= 0 {
 		return "none"
 	}
 	fragPct := dbFragPct(pageCount, freelistCount)
 	if allowFullVacuum {
 		if autoVacuum != 2 {
+			// One-time migration to incremental mode; required for the
+			// auto_vacuum pragma to take effect, regardless of file size.
 			return "vacuum"
 		}
-		if freelistCount > 0 && fragPct > dbMaintFullVacuumFragPct {
+		if freelistCount > 0 && fragPct > dbMaintFullVacuumFragPct &&
+			pageCount*pageSize >= dbMaintMinVacuumBytes {
 			return "vacuum"
 		}
 	}
@@ -237,38 +248,11 @@ func defaultDBMaintenanceOpts() dbMaintenanceOpts {
 	}
 }
 
-type dbMaintenanceReport struct {
-	Before            DBHealthStats       `json:"before"`
-	After             DBHealthStats       `json:"after"`
-	DeletedTriggers   int                 `json:"deleted_triggers"`
-	DeletedTimers     int                 `json:"deleted_timers"`
-	DeletedTriggerIDs []string            `json:"-"`
-	DeletedTimerIDs   []string            `json:"-"`
-	FTSOptimized      bool                `json:"fts_optimized"`
-	VacuumAction      string              `json:"vacuum_action"`
-	IncrementalPasses int                 `json:"incremental_passes"`
-	WALCheckpointed   bool                `json:"wal_checkpointed"`
-	WALResult         walCheckpointResult `json:"wal_result"`
-	Duration          time.Duration       `json:"duration"`
-}
-
-// runDBMaintenanceOnDB performs database governance directly on db:
-//  1. Batched pruning of terminal triggers older than the retention window
-//     and stale completed one-shot timers. Core tables are never deleted.
-//  2. FTS5 segment merge.
-//  3. Dead-page reclamation via incremental_vacuum, or one VACUUM when
-//     migrating legacy databases or when fragmentation exceeds the threshold.
-//  4. WAL truncation.
-func runDBMaintenanceOnDB(db *sql.DB, dbPath string, now time.Time, opts dbMaintenanceOpts) (dbMaintenanceReport, error) {
-	return runDBMaintenanceWithHook(db, dbPath, now, opts, nil)
-}
-
-func runDBMaintenanceWithHook(db *sql.DB, dbPath string, now time.Time, opts dbMaintenanceOpts, onPruned func(delTrigs, delTimers []string)) (dbMaintenanceReport, error) {
-	start := time.Now()
-	var rep dbMaintenanceReport
-	if db == nil {
-		return rep, nil
-	}
+// normalizeDBMaintenanceOpts fills zero-valued fields with production
+// defaults. It must run before every maintenance step, including pruning, so
+// callers that pass a partially populated opts (e.g. only AllowFullVacuum)
+// cannot make a batch size or retention window zero.
+func normalizeDBMaintenanceOpts(opts dbMaintenanceOpts) dbMaintenanceOpts {
 	if opts.TriggerRetention <= 0 {
 		opts.TriggerRetention = dbMaintTriggerRetention
 	}
@@ -284,6 +268,35 @@ func runDBMaintenanceWithHook(db *sql.DB, dbPath string, now time.Time, opts dbM
 	if opts.IncrementalMaxPasses <= 0 {
 		opts.IncrementalMaxPasses = dbMaintIncrementalMaxPasses
 	}
+	return opts
+}
+
+type dbMaintenanceReport struct {
+	Before            DBHealthStats       `json:"before"`
+	After             DBHealthStats       `json:"after"`
+	DeletedTriggers   int                 `json:"deleted_triggers"`
+	DeletedTimers     int                 `json:"deleted_timers"`
+	DeletedTriggerIDs []string            `json:"-"`
+	DeletedTimerIDs   []string            `json:"-"`
+	FTSOptimized      bool                `json:"fts_optimized"`
+	VacuumAction      string              `json:"vacuum_action"`
+	IncrementalPasses int                 `json:"incremental_passes"`
+	WALCheckpointed   bool                `json:"wal_checkpointed"`
+	WALResult         walCheckpointResult `json:"wal_result"`
+	Duration          time.Duration       `json:"duration"`
+}
+
+// runDBMaintenanceOnDB performs the connection-local governance steps
+// (health probes, FTS merge, dead-page reclamation, WAL truncation) without
+// touching tables that need in-memory reconciliation. Pruning is driven by
+// Super.runDBMaintenance so it stays serialized with state saves.
+func runDBMaintenanceOnDB(db *sql.DB, dbPath string, now time.Time, opts dbMaintenanceOpts) (dbMaintenanceReport, error) {
+	start := time.Now()
+	var rep dbMaintenanceReport
+	if db == nil {
+		return rep, nil
+	}
+	opts = normalizeDBMaintenanceOpts(opts)
 
 	var err error
 	rep.Before, err = readDBHealth(db, dbPath)
@@ -292,24 +305,6 @@ func runDBMaintenanceWithHook(db *sql.DB, dbPath string, now time.Time, opts dbM
 	}
 
 	_, _ = db.Exec(fmt.Sprintf(`PRAGMA journal_size_limit=%d`, dbJournalSizeLimitBytes))
-
-	delTrigs, err := pruneTerminalTriggersBatched(db, now.Add(-opts.TriggerRetention), opts.BatchSize)
-	if err != nil {
-		return rep, fmt.Errorf("prune triggers: %w", err)
-	}
-	rep.DeletedTriggerIDs = delTrigs
-	rep.DeletedTriggers = len(delTrigs)
-
-	delTimers, err := pruneStaleDisabledTimersBatched(db, now.Add(-opts.DisabledTimerRetention), opts.BatchSize)
-	if err != nil {
-		return rep, fmt.Errorf("prune timers: %w", err)
-	}
-	rep.DeletedTimerIDs = delTimers
-	rep.DeletedTimers = len(delTimers)
-
-	if onPruned != nil {
-		onPruned(delTrigs, delTimers)
-	}
 
 	ftsOpt, err := optimizeSearchFTS(db)
 	if err != nil {
@@ -321,7 +316,7 @@ func runDBMaintenanceWithHook(db *sql.DB, dbPath string, now time.Time, opts dbM
 	if err != nil {
 		return rep, err
 	}
-	action := decideDBVacuumAction(mid.AutoVacuum, mid.PageCount, mid.FreelistCount, opts.AllowFullVacuum)
+	action := decideDBVacuumAction(mid.AutoVacuum, mid.PageSize, mid.PageCount, mid.FreelistCount, opts.AllowFullVacuum)
 	rep.VacuumAction = action
 	switch action {
 	case "vacuum":
@@ -369,8 +364,10 @@ func runDBMaintenanceWithHook(db *sql.DB, dbPath string, now time.Time, opts dbM
 	return rep, nil
 }
 
-// runDBMaintenance executes governance against sp.db, flushing pending state
-// first and synchronizing pruned IDs with the in-memory working set.
+// runDBMaintenance executes governance against sp.db. Pruning runs under
+// sp.mu in per-batch critical sections covering both the SQL DELETE and the
+// in-memory reconcile, so concurrent state saves cannot resurrect pruned
+// rows and timer edits cannot be deleted from underneath their writer.
 func (sp *Super) runDBMaintenance(now time.Time, opts dbMaintenanceOpts) (dbMaintenanceReport, error) {
 	if sp == nil || sp.db == nil {
 		return dbMaintenanceReport{}, nil
@@ -381,6 +378,11 @@ func (sp *Super) runDBMaintenance(now time.Time, opts dbMaintenanceOpts) (dbMain
 	sp.walCheckpointMu.Lock()
 	defer sp.walCheckpointMu.Unlock()
 
+	// Normalize before pruning: a partial opts (zero BatchSize or retention)
+	// would otherwise spin the batch loops or disable the retention windows.
+	opts = normalizeDBMaintenanceOpts(opts)
+
+	// Persist pending state first; prune itself takes sp.mu.
 	sp.flush()
 
 	dbPath := ""
@@ -392,7 +394,21 @@ func (sp *Super) runDBMaintenance(now time.Time, opts dbMaintenanceOpts) (dbMain
 		opts.AllowFullVacuum = false
 	}
 
-	rep, err := runDBMaintenanceWithHook(sp.db, dbPath, now, opts, sp.reconcilePrunedState)
+	// Serialized prune + reconcile; each committed batch is reconciled before
+	// the lock is released, so a crash after commit leaves no memory/DB gap.
+	delTrigs, delTimers, err := sp.pruneMaintenanceData(now, opts)
+	if err != nil {
+		return dbMaintenanceReport{
+			DeletedTriggerIDs: delTrigs, DeletedTimerIDs: delTimers,
+			DeletedTriggers: len(delTrigs), DeletedTimers: len(delTimers),
+		}, err
+	}
+
+	rep, err := runDBMaintenanceOnDB(sp.db, dbPath, now, opts)
+	rep.DeletedTriggerIDs = delTrigs
+	rep.DeletedTimerIDs = delTimers
+	rep.DeletedTriggers = len(delTrigs)
+	rep.DeletedTimers = len(delTimers)
 	if err != nil {
 		return rep, err
 	}
@@ -438,9 +454,30 @@ func (sp *Super) startDBMaintenanceAsync(reason string, now time.Time, opts dbMa
 	return true
 }
 
+// waitDBMaintenance blocks until maintenance finishes.
 func (sp *Super) waitDBMaintenance() {
 	if sp != nil {
 		sp.dbMaintWG.Wait()
+	}
+}
+
+// waitDBMaintenanceWithTimeout bounds shutdown waiting so a long VACUUM cannot
+// stall process exit until the service manager force-kills the process. It
+// returns true if maintenance completed, false if the wait timed out.
+func (sp *Super) waitDBMaintenanceWithTimeout(d time.Duration) bool {
+	if sp == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		sp.dbMaintWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
 }
 

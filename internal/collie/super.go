@@ -582,7 +582,9 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.stopRouterDebounceTimer()
 			sp.stopSearchBackfill()
 			sp.flush()
-			sp.waitDBMaintenance()
+			if !sp.waitDBMaintenanceWithTimeout(dbMaintShutdownWait) {
+				log.Printf("db maintenance still running after %s shutdown wait; exiting without waiting", dbMaintShutdownWait)
+			}
 			if sp.db != nil {
 				_, _ = walCheckpoint(sp.db, "TRUNCATE")
 			}
