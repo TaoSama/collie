@@ -381,6 +381,8 @@
           const machineEl = e.target.closest?.("[data-sm-machine]");
           if (machineEl) {
             state.machine = machineEl.value || "";
+            state.fetchError = "";
+            state.testResult = null;
             draw();
             return;
           }
