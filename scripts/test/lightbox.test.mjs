@@ -6,7 +6,7 @@ import vm from "node:vm";
 
 const app = readAppSource();
 const start = app.indexOf("  // ───────────────────────────── fullscreen image lightbox");
-const end = app.indexOf('  document.addEventListener("click", (e) => {\n    const copy = e.target.closest(".md-code-copy");', start);
+const end = app.indexOf('  document.addEventListener("click", (e) => {\n    const wide = e.target.closest("#fv-wide");', start);
 assert.ok(start >= 0 && end > start, "lightbox section");
 const thumbKeySource = app.match(/^  const thumbKey = .*;$/m);
 assert.ok(thumbKeySource, "thumbnail cache key");

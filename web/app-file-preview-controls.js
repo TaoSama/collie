@@ -15,7 +15,20 @@ collieApp.register(function* (shared) {
   };
 
   const codeCopyTimers = new WeakMap();
+  // Installed apps own a single window with no tab strip: the wide reader's
+  // target="_blank" link would stack another full-screen window per click, and
+  // windows closed back to the main route linger as hidden resident SPAs. Open
+  // the hash route inside this window instead; ordinary browser tabs keep the
+  // new-tab behavior so two views can sit side by side.
+  const standaloneAppWindow = () => globalThis.navigator?.standalone === true ||
+    (typeof matchMedia === "function" && !!matchMedia("(display-mode: standalone)")?.matches);
   document.addEventListener("click", (e) => {
+    const wide = e.target.closest("#fv-wide");
+    if (wide && e.button === 0 && !e.defaultPrevented && standaloneAppWindow()) {
+      e.preventDefault();
+      location.hash = wide.getAttribute("href");
+      return;
+    }
     const copy = e.target.closest(".md-code-copy");
     if (copy) {
       const code = copy.closest(".md-code").querySelector("pre > code");
