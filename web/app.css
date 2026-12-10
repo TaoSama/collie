@@ -38,6 +38,7 @@
   --card-purple: #7945a4;
   --toast-act: #6ea8fe;
   --logo-bg: #ffffff;
+  --brand-coral: #e35d42; /* coral toe of the Duomu paw mark, constant across themes */
   --image-bg: #f6f6f4; /* stays light behind transparent images */
   --disk-personal: #a6dbb3;
   --disk-cache: #f6c78f;
@@ -208,6 +209,7 @@
   --card-purple: #c8a1ed;
   --toast-act: #1d4ed8;
   --logo-bg: #ececee;
+  --brand-coral: #e35d42;
   --c-cpu: #4ea1ff;
   --c-mem: #4ade80;
   --c-rx: #f0a24a;
