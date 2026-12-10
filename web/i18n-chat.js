@@ -418,7 +418,6 @@
     "rail.onlyTopic": ["只看此话题", "Show this topic"],
     "rail.only": ["只看", "Show only"],
     "rail.other": ["其他提问", "Other questions"],
-    "rail.historyTopics": ["历史话题", "Past topics"],
     "rail.expandEarlier": ["展开更早的 {n} 条", "Show {n} earlier"],
     "rail.noQuestions": ["还没有提问", "No questions yet"],
 

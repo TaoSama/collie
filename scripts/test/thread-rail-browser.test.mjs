@@ -118,31 +118,29 @@ test("conversation rails work on desktop, mobile, dark mode, and both session vi
     await finish(s);
   });
 
-  await t.test("mobile main pill, swipe, scrubber, and original topic bar remain usable", async () => {
+  await t.test("mobile drops the duplicate topic pill but keeps the scrubber and the original topic bar", async () => {
     const s = await openPage({ mobile: true }), { page } = s;
-    await visible(page, "#mobile-topic-pill"); await visible(page, "#mobile-topic-scrub");
-    await hidden(page, "#collie-rail"); await visible(page, "#ptx-bar .ptx-bar-row");
+    await visible(page, "#mobile-topic-scrub");
+    await hidden(page, "#collie-rail");
+    // The floating topic pill and its dropdown were removed as a duplicate entry.
+    assert.equal(await page.locator("#mobile-topic-pill").count(), 0);
+    assert.equal(await page.locator("#mobile-topic-panel").count(), 0);
+    assert.equal(await page.locator(".mobile-topic-sticky").count(), 0);
+    // The remaining topic entry points stay reachable on mobile.
+    await visible(page, "#ptx-bar .ptx-bar-row");
+    // The right-edge scrubber still indexes every conversation segment and jumps on drag.
+    const segs = page.locator("#mts-bar .mts-seg");
+    assert.ok(await segs.count() >= 2);
+    const box = await page.locator("#mobile-topic-scrub").boundingBox();
+    assert.ok(box && box.width >= 44);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.8);
+    await visible(page, "#mts-preview");
+    await page.mouse.up();
+    await page.locator("#mts-preview").waitFor({ state: "hidden" });
     await shot(page, "mobile-390.png");
-    await page.locator("#mobile-topic-pill").click(); await visible(page, "#mobile-topic-panel");
-    assert.ok(await page.locator("#mobile-topic-panel .mtp-jump").count() >= 2);
-    const heights = await page.locator("#mobile-topic-panel .mtp-filter, #mobile-topic-panel .mtp-eye").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
-    assert.ok(heights.every((h) => h >= 44));
-    await shot(page, "mobile-panel-390.png");
-    await page.locator("#mobile-topic-pill").click();
-    const before = await page.locator("#mobile-topic-pill").innerText();
-    const swipe = async (from, to) => page.locator("#mobile-topic-pill").evaluate((el, x) => {
-      const start = new Touch({ identifier: 7, target: el, clientX: x.from, clientY: 100 });
-      el.dispatchEvent(new TouchEvent("touchstart", { touches: [start], bubbles: true }));
-      const end = new Touch({ identifier: 7, target: el, clientX: x.to, clientY: 100 });
-      el.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [end], bubbles: true }));
-    }, { from, to });
-    await swipe(190, 120);
-    await page.waitForFunction((old) => document.querySelector("#mobile-topic-pill").innerText !== old, before);
-    const next = await page.locator("#mobile-topic-pill").innerText();
-    await shot(page, "mobile-swipe-390.png");
-    await swipe(120, 190);
-    await page.waitForFunction((old) => document.querySelector("#mobile-topic-pill").innerText !== old, next);
-    assert.equal(await page.locator("#mobile-topic-pill").innerText(), before);
+    // The bottom topic bar still filters the conversation.
     await page.locator('#ptx-bar [data-ptx-filter="首页性能优化"]').first().click();
     await visible(page, "#ptx-bar.has-filter .ptx-bar-note");
     await shot(page, "topic-bar-mobile-390.png");

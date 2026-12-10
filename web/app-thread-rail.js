@@ -5,31 +5,26 @@ collieApp.register(function* (shared) {
   };
 
   const model = shared.threadRailModel;
-  const $ = (s, el) => (0, shared.$)(s, el), $$ = (s, el) => (0, shared.$$)(s, el);
+  const $ = (s, el) => (0, shared.$)(s, el);
   const tx = (key, fallback, vars) => shared.tx(key, fallback, vars), esc = shared.esc, ico = shared.ico;
   const view = $("#v-collie"), viewer = $("#v-collie > .viewer"), thread = $("#super-thread");
   if (!view || !viewer || !thread) return;
   const make = (tag, className, id) => Object.assign(document.createElement(tag), { className, id });
   const state = {
     items: [], groups: [], active: 0, selected: -1, searchOpen: false,
-    mobileOpen: false, mobileLooseAll: false, lockUntil: 0,
+    lockUntil: 0,
     ready: false, washes: null, filter: null, wasVisible: null, topicSig: "", lang: "",
   };
   const rail = make("nav", "thread-rail", "collie-rail");
   rail.setAttribute("aria-label", tx("rail.nav", "对话导航"));
   rail.innerHTML = `<div class="tr-tools" id="collie-rail-tools"><button type="button" class="tr-tool" data-rail-search></button><button type="button" class="tr-tool" data-rail-eye></button></div><div class="tr-dots" id="collie-rail-dots"></div><div class="tr-tip" id="collie-rail-tip" hidden></div>`;
   const dots = rail.querySelector("#collie-rail-dots"), tip = rail.querySelector("#collie-rail-tip"), tools = rail.querySelector("#collie-rail-tools");
-  const sticky = make("div", "mobile-topic-sticky", "mobile-topic-sticky");
-  const pill = make("button", "mobile-topic-pill", "mobile-topic-pill");
-  pill.type = "button"; pill.setAttribute("aria-expanded", "false"); pill.setAttribute("aria-controls", "mobile-topic-panel");
-  sticky.append(pill); viewer.prepend(sticky);
-  const panel = make("div", "mobile-topic-panel", "mobile-topic-panel"); panel.hidden = true;
   const scrub = make("div", "mobile-topic-scrub", "mobile-topic-scrub");
   scrub.setAttribute("aria-hidden", "true"); scrub.hidden = true;
   scrub.innerHTML = `<div class="mts-bar" id="mts-bar"></div><div class="mts-preview" id="mts-preview" hidden></div>`;
-  view.append(rail, panel, scrub);
+  view.append(rail, scrub);
   const scrubBar = scrub.querySelector("#mts-bar"), scrubTip = scrub.querySelector("#mts-preview");
-  let tipTimer = 0, syncRAF = 0, pillStartX = null, pillSwiped = false, scrubbing = false, scrubIdx = -1;
+  let tipTimer = 0, syncRAF = 0, scrubbing = false, scrubIdx = -1;
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const visible = () => shared.view === "collie" && !view.hidden;
   const colorOf = (name) => {
@@ -95,12 +90,11 @@ collieApp.register(function* (shared) {
     }).join("") : state.items.map((it, i) => `<button type="button" class="tr-dot" data-rail-idx="${i}" aria-label="${esc(it.preview)}"><span class="tr-pip"></span></button>`).join("");
     scrubBar.innerHTML = state.items.map((it) => `<span class="mts-seg" style="--tc:${it.color || "var(--fg-3)"}"></span>`).join("");
     syncTools(); syncActive(true);
-    if (state.mobileOpen) renderMobilePanel();
     if (state.searchOpen) renderSearch(tip.querySelector(".tr-search-in")?.value || "");
   }
 
   function syncActive(force = false) {
-    if (!state.items.length) { syncPill(); return; }
+    if (!state.items.length) return;
     if (!force && Date.now() < state.lockUntil) return;
     const rect = viewer.getBoundingClientRect(), atBottom = viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight <= 24;
     const shown = model.visibleIndexes(state.items, { top: rect.top, bottom: rect.bottom, threadBottom: thread.getBoundingClientRect().bottom }, atBottom);
@@ -120,7 +114,6 @@ collieApp.register(function* (shared) {
       }
     });
     [...scrubBar.children].forEach((seg, i) => seg.classList.toggle("is-active", i === best));
-    syncPill();
   }
   const scheduleSync = () => { if (!syncRAF) syncRAF = requestAnimationFrame(() => { syncRAF = 0; syncActive(); }); };
 
@@ -183,7 +176,7 @@ collieApp.register(function* (shared) {
 
   async function jump(idx) {
     const it = state.items[idx]; if (!it?.target?.isConnected || !visible()) return;
-    closeMobile(); closeSearch(); tip.hidden = true;
+    closeSearch(); tip.hidden = true;
     state.lockUntil = Date.now() + (reduced() ? 60 : 450);
     const controller = shared.mainChatScroll, landingEl = it.flash?.dataset.id ? it.flash : it.target, id = landingEl.dataset.id || "";
     if (controller) {
@@ -198,50 +191,6 @@ collieApp.register(function* (shared) {
     shared.captureViewScroll?.("collie", null, shared.navCur);
   }
   function filterTopic(name) { shared.selectTopicFilter?.(name); }
-
-  function mobileTopics() {
-    const grouped = model.groupMain(state.items, tx("rail.other", "其他提问"));
-    const byName = new Map(grouped.map((g) => [g.topic, g])), all = [...(shared.topicRuntime?.topics.values() || [])];
-    const mounted = new Set($$("#super-thread > [data-pt-topic]").map((el) => el.dataset.ptTopic));
-    const inWin = [], hist = [];
-    for (const t of all) {
-      const g = byName.get(t.name), row = { topic: t.name, color: colorOf(t.name), idx: g?.entries.at(-1)?.idx ?? -1, preview: g?.entries.at(-1)?.preview || t.name };
-      (mounted.has(t.name) ? inWin : hist).push(row);
-    }
-    return { inWin, hist, loose: (byName.get("")?.entries || []).reverse(), total: all.length };
-  }
-  function syncPill() {
-    if (!shared.narrowMQ?.matches) return;
-    const { inWin, loose, total } = mobileTopics();
-    if (!visible() || (total === 0 && !shared.topicFilter && loose.length < 2)) { pill.hidden = true; return; }
-    const it = state.items[state.active], name = shared.topicFilter || it?.topic || "";
-    const pos = inWin.findIndex((t) => t.topic === name);
-    const label = name || (it && total === 0 ? tx("rail.other", "其他提问") : tx("topic.allTopicsLabel", "全部话题"));
-    const count = pos >= 0 ? `${pos + 1}/${total}` : String(total || loose.length);
-    pill.hidden = false;
-    const html = `<span class="pt-dot" style="--tc:${name ? colorOf(name) : "var(--fg-3)"}"></span><span class="mtp-name">${esc(label)}</span><span class="mtp-idx">${esc(count)}</span>${ico("chevron-down", "mtp-chev")}`;
-    if (pill._html !== html) pill.innerHTML = pill._html = html;
-  }
-  function renderMobilePanel() {
-    const { inWin, hist, loose, total } = mobileTopics();
-    const eyeLabel = tx(shared.topicWashes ? "topic.hideWash" : "topic.showWash", shared.topicWashes ? "隐藏话题底色" : "显示话题底色");
-    const head = `<div class="mtp-head"><span class="mtp-title">${esc(tx("topic.topicsCount", "话题 {n}", { n: total }))}</span>${shared.topicFilter ? `<button type="button" class="mtp-all" data-rail-filter="${esc(shared.topicFilter)}">${esc(tx("topic.backToAll", "返回全量"))}</button>` : ""}<button type="button" class="mtp-eye${shared.topicWashes ? "" : " off"}" data-rail-eye aria-label="${esc(eyeLabel)}" title="${esc(eyeLabel)}">${ico(shared.topicWashes ? "droplet" : "droplet-off")}</button></div>`;
-    const topicRows = inWin.map((it) => `<div class="mtp-row${shared.topicFilter === it.topic ? " is-filtered" : ""}"><button type="button" class="mtp-jump" ${it.idx >= 0 && !shared.topicFilter ? `data-rail-idx="${it.idx}"` : `data-rail-filter="${esc(it.topic)}"`}><span class="pt-dot" style="--tc:${it.color}"></span><span class="mtp-main"><span class="mtp-t">${esc(it.topic)}</span><span class="mtp-sub">${esc(it.preview)}</span></span></button><button type="button" class="mtp-filter${shared.topicFilter === it.topic ? " on" : ""}" data-rail-filter="${esc(it.topic)}" aria-label="${esc(tx("rail.onlyTopic", "只看此话题"))}" title="${esc(tx("rail.onlyTopic", "只看此话题"))}">${ico("filter")}</button></div>`).join("");
-    const shown = state.mobileLooseAll ? loose : loose.slice(0, 5), hidden = loose.length - shown.length;
-    const looseRows = loose.length ? `<div class="mtp-sec">${esc(tx("rail.other", "其他提问"))} (${loose.length})</div>${shown.map((it) => `<div class="mtp-row"><button type="button" class="mtp-jump" data-rail-idx="${it.idx}"><span class="pt-dot" style="--tc:var(--fg-3)"></span><span class="mtp-main"><span class="mtp-t">${esc(it.preview)}</span></span></button></div>`).join("")}${hidden ? `<button type="button" class="qj-more" data-rail-more>${esc(tx("rail.expandEarlier", "展开更早的 {n} 条", { n: hidden }))}</button>` : ""}` : "";
-    const histRows = hist.length ? `<div class="mtp-sec">${esc(tx("rail.historyTopics", "历史话题"))}</div>${hist.map((it) => `<div class="mtp-row"><button type="button" class="mtp-jump" data-rail-open="${esc(it.topic)}"><span class="pt-dot" style="--tc:${it.color}"></span><span class="mtp-main"><span class="mtp-t">${esc(it.topic)}</span></span></button></div>`).join("")}` : "";
-    const html = `${head}<div class="mtp-list">${topicRows}${looseRows}${histRows || (total ? "" : `<div class="qj-empty">${esc(tx("rail.noQuestions", "还没有提问"))}</div>`)}</div>`;
-    if (panel._html !== html) {
-      const scroll = panel.querySelector(".mtp-list")?.scrollTop || 0;
-      panel.innerHTML = panel._html = html;
-      const list = panel.querySelector(".mtp-list"); if (list) list.scrollTop = scroll;
-    }
-    const vr = view.getBoundingClientRect(), pr = pill.getBoundingClientRect();
-    view.style.setProperty("--mobile-topic-top", `${Math.round(pr.bottom - vr.top + 6)}px`);
-  }
-  function closeMobile() {
-    state.mobileOpen = false; panel.hidden = true; pill.setAttribute("aria-expanded", "false");
-  }
 
   dots.addEventListener("pointerover", (ev) => { if (ev.pointerType !== "touch") showTip(ev.target.closest("[data-rail-idx]") || {}); });
   dots.addEventListener("focusin", (ev) => showTip(ev.target.closest("[data-rail-idx]") || {}));
@@ -271,32 +220,6 @@ collieApp.register(function* (shared) {
     else if (open) { closeSearch(); shared.openTopic?.(open.dataset.railOpen); }
     else if (to) jump(Number(to.dataset.railIdx));
   });
-  pill.addEventListener("touchstart", (ev) => { if (ev.touches.length === 1) { pillStartX = ev.touches[0].clientX; pillSwiped = false; } }, { passive: true });
-  pill.addEventListener("touchend", (ev) => {
-    if (pillStartX == null || !ev.changedTouches.length) return;
-    const dx = ev.changedTouches[0].clientX - pillStartX; pillStartX = null;
-    if (Math.abs(dx) < 28) return;
-    const { inWin } = mobileTopics(); if (inWin.length < 2) return;
-    pillSwiped = true; closeMobile();
-    const current = shared.topicFilter || state.items[state.active]?.topic || "", pos = inWin.findIndex((t) => t.topic === current);
-    const base = pos >= 0 ? pos : inWin.length - 1, next = dx < 0 ? Math.min(inWin.length - 1, base + 1) : Math.max(0, base - 1), target = inWin[next];
-    if (shared.topicFilter || target.idx < 0) filterTopic(target.topic); else jump(target.idx);
-  }, { passive: true });
-  pill.addEventListener("click", (ev) => {
-    ev.stopPropagation(); if (pillSwiped) { pillSwiped = false; return; }
-    state.mobileOpen = !state.mobileOpen;
-    if (state.mobileOpen) renderMobilePanel();
-    panel.hidden = !state.mobileOpen; pill.setAttribute("aria-expanded", String(state.mobileOpen));
-  });
-  panel.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    if (ev.target.closest("[data-rail-more]")) { state.mobileLooseAll = true; renderMobilePanel(); return; }
-    if (ev.target.closest("[data-rail-eye]")) { shared.toggleTopicWashes?.(); renderMobilePanel(); return; }
-    const filter = ev.target.closest("[data-rail-filter]"), open = ev.target.closest("[data-rail-open]"), to = ev.target.closest("[data-rail-idx]");
-    if (filter) { closeMobile(); filterTopic(filter.dataset.railFilter); }
-    else if (open) { closeMobile(); shared.openTopic?.(open.dataset.railOpen); }
-    else if (to) jump(Number(to.dataset.railIdx));
-  });
   function scrubAt(clientY) {
     const rect = scrubBar.getBoundingClientRect(); if (!rect.height || !state.items.length) return;
     scrubIdx = Math.floor(Math.max(0, Math.min(.9999, (clientY - rect.top) / rect.height)) * state.items.length);
@@ -316,10 +239,8 @@ collieApp.register(function* (shared) {
   viewer.addEventListener("scroll", scheduleSync, { passive: true });
   document.addEventListener("click", (ev) => {
     if (state.searchOpen && !rail.contains(ev.target)) closeSearch();
-    if (state.mobileOpen && !panel.contains(ev.target) && !pill.contains(ev.target)) closeMobile();
   });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && state.mobileOpen && !shared.composing(ev)) { ev.preventDefault(); closeMobile(); pill.focus(); } });
-  shared.narrowMQ?.addEventListener?.("change", () => { closeMobile(); closeSearch(); refresh(); });
+  shared.narrowMQ?.addEventListener?.("change", () => { closeSearch(); refresh(); });
   addEventListener("resize", scheduleSync);
   refresh();
 });
