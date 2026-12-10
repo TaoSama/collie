@@ -442,7 +442,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 	}
 	sp.lastAnswer[pane] = now
 	_, machine := split(pane)
-	if err := sp.recordActivityLog(ActivityLogInput{
+	logInput := ActivityLogInput{
 		At: now, Category: "saved", Kind: kind, Severity: "ok", Machine: orStr(machine, "hub"),
 		Session: label, Summary: text, Surfaced: "仅留痕（未唤醒 Collie）",
 		RefID: "auto-action:" + pane + ":" + sig,
@@ -450,11 +450,12 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 			"source": source, "action": "已选择「" + picked + "」",
 			"basis": "发生时记录的会话、命令摘要与所选选项", "raw": text,
 		},
-	}); err != nil {
-		log.Printf("record automatic approval: %v", err)
 	}
 	sp.changed()
 	sp.mu.Unlock()
+	if err := sp.recordActivityLog(logInput); err != nil {
+		log.Printf("record automatic approval: %v", err)
+	}
 	if match.Action == autoDialogSkipUpdate {
 		log.Printf("pane %s (%s): auto-skipped CLI update: %s", pane, label, picked)
 	} else {

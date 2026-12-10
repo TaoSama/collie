@@ -775,25 +775,37 @@ func (sp *Super) executeWorkerAutoCompact(job *workerCompactJob, probedKind, pro
 }
 
 func (sp *Super) recordWorkerCompactEvent(job *workerCompactJob, text string) {
+	in, ok := sp.workerCompactActivityInput(job, text)
+	if !ok {
+		return
+	}
+	if err := sp.recordActivityLog(in); err != nil {
+		log.Printf("record worker compact: %v", err)
+	}
+}
+
+// workerCompactActivityInput gathers the log row under Super.mu; the SQLite
+// write itself must not run with the global lock held.
+func (sp *Super) workerCompactActivityInput(job *workerCompactJob, text string) (ActivityLogInput, bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w, ok := sp.workerMatchesGenerationLocked(job.target, job.worker, job.createdAt); ok && !w.Ended && !w.Stopped {
-		started := job.createdAt
-		if job.state != nil && !job.state.startedAt.IsZero() {
-			started = job.state.startedAt
-		}
-		if err := sp.recordActivityLog(ActivityLogInput{
-			Category: "auto", Kind: "worker_compact", Severity: "info", Machine: orStr(w.Machine, "hub"),
-			Session: job.target, Summary: text, Surfaced: "仅留痕（无需 Collie 处理）",
-			RefID: fmt.Sprintf("worker-compact:%s:%d", job.target, started.UnixNano()),
-			Detail: map[string]string{
-				"source": "上下文自动压缩", "action": "自动执行 /compact 并记录处理结果",
-				"basis": "发生时记录的阈值与处理结果", "raw": text, "topic": job.topic,
-			},
-		}); err != nil {
-			log.Printf("record worker compact: %v", err)
-		}
+	w, ok := sp.workerMatchesGenerationLocked(job.target, job.worker, job.createdAt)
+	if !ok || w.Ended || w.Stopped {
+		return ActivityLogInput{}, false
 	}
+	started := job.createdAt
+	if job.state != nil && !job.state.startedAt.IsZero() {
+		started = job.state.startedAt
+	}
+	return ActivityLogInput{
+		Category: "auto", Kind: "worker_compact", Severity: "info", Machine: orStr(w.Machine, "hub"),
+		Session: job.target, Summary: text, Surfaced: "仅留痕（无需 Collie 处理）",
+		RefID: fmt.Sprintf("worker-compact:%s:%d", job.target, started.UnixNano()),
+		Detail: map[string]string{
+			"source": "上下文自动压缩", "action": "自动执行 /compact 并记录处理结果",
+			"basis": "发生时记录的阈值与处理结果", "raw": text, "topic": job.topic,
+		},
+	}, true
 }
 
 func (sp *Super) readWorkerPaneSnapshot(ctx context.Context, pane string) (workerPaneSnapshot, bool) {

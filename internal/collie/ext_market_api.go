@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -127,6 +128,17 @@ func (s *Server) extMarketState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.currentMarketPayload())
 }
 
+// manualUpdateContext keeps a manual install/update alive after the HTTP
+// request that started it ends: a page refresh or a reverse-proxy timeout must
+// not cancel a minutes-long health check and trigger a rollback. It still
+// follows hub shutdown via h.ctx.
+func (h *extHost) manualUpdateContext() context.Context {
+	if h.ctx != nil {
+		return h.ctx
+	}
+	return context.Background()
+}
+
 func (s *Server) extInstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Repo  string `json:"repo"`
@@ -136,7 +148,7 @@ func (s *Server) extInstall(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, m, err := s.ext.updateExtension(r.Context(), body.Repo, body.ID, extUpdateOptions{trigger: extUpdateTriggerManual, retry: body.Retry, refresh: true})
+	result, m, err := s.ext.updateExtension(s.ext.manualUpdateContext(), body.Repo, body.ID, extUpdateOptions{trigger: extUpdateTriggerManual, retry: body.Retry, refresh: true})
 	payload := s.currentMarketPayload()
 	payload["result"] = result
 	if m != nil {
@@ -155,10 +167,11 @@ func (s *Server) extInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) extUpdateAll(w http.ResponseWriter, r *http.Request) {
+	ctx := s.ext.manualUpdateContext()
 	updates := s.ext.availableUpdates()
 	results := make([]ExtUpdateRecord, 0, len(updates))
 	for _, update := range updates {
-		result, _, err := s.ext.updateExtension(r.Context(), update.repo, update.id, extUpdateOptions{trigger: extUpdateTriggerManual})
+		result, _, err := s.ext.updateExtension(ctx, update.repo, update.id, extUpdateOptions{trigger: extUpdateTriggerManual})
 		if result.ID == "" {
 			result = ExtUpdateRecord{ID: update.id, Repo: update.repo, To: update.version, Trigger: extUpdateTriggerManual, Status: extUpdateStatusFailed, At: time.Now()}
 		}
@@ -172,7 +185,7 @@ func (s *Server) extUpdateAll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		results = append(results, result)
-		if r.Context().Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 	}

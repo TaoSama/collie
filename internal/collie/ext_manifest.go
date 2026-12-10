@@ -335,8 +335,8 @@ func (m *ExtManifest) validate() error {
 		return fmt.Errorf("manifest_version must be 1")
 	case !extIDRe.MatchString(m.ID):
 		return fmt.Errorf("bad id %q", m.ID)
-	case m.Name == "" || m.Version == "":
-		return fmt.Errorf("name and version are required")
+	case m.Name == "" || !validExtVersion(m.Version):
+		return fmt.Errorf("name and version are required and version must be a single path segment")
 	case m.Runtime.Feature != "":
 		if !extFeatures[m.Runtime.Feature] || m.ID != m.Runtime.Feature || m.Local || m.Market != nil || len(m.Runtime.Command) > 0 || m.Runtime.Builtin != "" {
 			return fmt.Errorf("feature %q: only Collie's own (%v), built in, under the same id", m.Runtime.Feature, extFeatures)
@@ -377,7 +377,7 @@ func (m *ExtManifest) validate() error {
 			return fmt.Errorf("source needs an https base ending in / and its files")
 		}
 		for p, sum := range m.Source.Files {
-			if c := path.Clean(p); c != p || path.IsAbs(p) || strings.HasPrefix(c, "../") || len(sum) != 64 {
+			if !cleanRel(p) || len(sum) != 64 {
 				return fmt.Errorf("source file %q needs a clean relative path and a sha256", p)
 			}
 		}

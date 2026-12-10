@@ -274,6 +274,7 @@ func TestResourceGuardCriticalCircuitBreakerAndPushAlert(t *testing.T) {
 	st := sp.resGuard.entryLocked("")
 	st.recordSample(sample, now.Add(-15*time.Second), "", guardStaleTTL)
 	st.recordSample(sample, now, "", guardStaleTTL)
+	st.alertVisible = true
 	sp.resGuard.mu.Unlock()
 
 	// Spawn is circuit-broken with 503 Service Unavailable.

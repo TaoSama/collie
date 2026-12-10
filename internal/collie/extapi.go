@@ -225,6 +225,12 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	lock := s.ext.updateLock(id)
+	if !lock.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": id + " 已有更新正在进行，请完成后再配置"})
+		return
+	}
+	defer lock.Unlock()
 	secretsChanged := false
 	if m := s.ext.manifest(id); m != nil && (body.Config != nil || body.ClearSecrets != nil) {
 		var err error

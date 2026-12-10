@@ -220,7 +220,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		run = &info
 	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	var stopActivity *ActivityLogInput
+	defer func() {
+		sp.mu.Unlock()
+		sp.recordWorkerStopActivity(stopActivity)
+	}()
 	if _, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt); !ok || w.Ended || w.PaneID != snapshot.PaneID ||
 		w.Session != snapshot.Session || w.Status != snapshot.Status ||
 		w.CompletionSeq != snapshot.CompletionSeq || w.Background != snapshot.Background {
@@ -238,7 +242,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	if stop != "" {
 		// Its agent stopped it (out of quota, logged out, the API down):
 		// the turn ended, the work did not.
-		sp.workerStoppedAtLocked(w, stop, summary, occurredAt, time.Now())
+		stopActivity = sp.workerStoppedAtLocked(w, stop, summary, occurredAt, time.Now())
 		return
 	}
 	if sp.shouldSuppressSettledByReportLocked(w, snapshot.ReportAt, reply, screenEvidence) {

@@ -910,10 +910,18 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
 		if rule.idx > limit {
 			continue
 		}
-		if limit-rule.idx <= 48 {
-			from = rule.idx
-			ruleTitle = rule.title
+		if limit-rule.idx > 48 {
+			break
 		}
+		// A titleless separator or box edge with no text between it and the
+		// options is the dialog's lower edge: the question lies above it. Skip
+		// it and keep looking for the real upper boundary instead of returning
+		// an empty question.
+		if rule.title == "" && len(trimBlank(lines[rule.idx:limit])) == 0 {
+			continue
+		}
+		from = rule.idx
+		ruleTitle = rule.title
 		break
 	}
 

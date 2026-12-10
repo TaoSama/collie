@@ -28,10 +28,12 @@ CREATE TABLE IF NOT EXISTS triggers (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at
                                      status TEXT NOT NULL, source TEXT NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS triggers_status ON triggers(status);
 CREATE INDEX IF NOT EXISTS triggers_thread ON triggers(thread, n);
+CREATE INDEX IF NOT EXISTS idx_triggers_status_source_at ON triggers(status, source, at);
 CREATE TABLE IF NOT EXISTS threads  (id TEXT PRIMARY KEY, last_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workers  (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
+CREATE INDEX IF NOT EXISTS idx_entries_at ON entries(at);
 CREATE INDEX IF NOT EXISTS entries_client_id ON entries(data->>'client_id')
     WHERE data->>'client_id' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_topic ON entries(data->>'topic', n)

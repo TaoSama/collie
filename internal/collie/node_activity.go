@@ -98,11 +98,21 @@ func (sp *Super) nodeConnected(machineID, label string, epoch uint64, now time.T
 }
 
 func (sp *Super) nodeDisconnected(machineID string, epoch uint64, now time.Time) {
+	sp.nodeDisconnectedSession(machineID, epoch, now, nil)
+}
+
+// nodeDisconnectedSession validates a tunnel handle while holding nodes.mu so
+// unpair cleanup and a stale CloseChan tail cannot recreate a forgotten alert.
+func (sp *Super) nodeDisconnectedSession(machineID string, epoch uint64, now time.Time, current func() bool) {
 	if sp == nil || machineID == "" {
 		return
 	}
 	hadWork := sp.machineHasActiveWork(machineID)
 	sp.nodes.mu.Lock()
+	if current != nil && !current() {
+		sp.nodes.mu.Unlock()
+		return
+	}
 	st := sp.nodeIncidentLocked(machineID)
 	if st.epoch != epoch || st.offline {
 		sp.nodes.mu.Unlock()
@@ -198,6 +208,64 @@ func (sp *Super) muteNodeAlert(machineID string, now time.Time) bool {
 	return true
 }
 
+// forgetMachineAlerts drops every incident/alert state for an unpaired machine.
+// Without this the deleted machine keeps a red offline/resource bar forever and
+// its delayed surface can still fire a notification.
+func (sp *Super) forgetMachineAlerts(machineID string) {
+	if sp == nil || machineID == "" {
+		return
+	}
+	sp.nodes.mu.Lock()
+	delete(sp.nodes.machines, machineID)
+	sp.nodes.mu.Unlock()
+	sp.resGuard.mu.Lock()
+	delete(sp.resGuard.machines, machineID)
+	sp.resGuard.mu.Unlock()
+	sp.resourceAlertChanged()
+}
+
+// alertTagStillLive reports whether a paced alert notice tagged with
+// "guard:<machineKey>" or "node-offline:<machineID>" still identifies a
+// visible, unmuted alert at now.
+func (sp *Super) alertTagStillLive(tag string, now time.Time) bool {
+	if tag == "" {
+		return true
+	}
+	switch {
+	case strings.HasPrefix(tag, "guard:"):
+		id := strings.TrimPrefix(tag, "guard:")
+		if id == "hub" {
+			id = ""
+		}
+		staleTTL := guardDur(sp.resGuard.staleTTL, guardStaleTTL)
+		sp.resGuard.mu.Lock()
+		st := sp.resGuard.machines[id]
+		live := st.criticalVisibleAt(now, staleTTL) && !now.Before(st.mutedUntil)
+		sp.resGuard.mu.Unlock()
+		return live
+	case strings.HasPrefix(tag, "node-offline:"):
+		id := strings.TrimPrefix(tag, "node-offline:")
+		sp.nodes.mu.Lock()
+		st := sp.nodes.machines[id]
+		live := st != nil && st.offline && st.alertVisible && !now.Before(st.mutedUntil)
+		sp.nodes.mu.Unlock()
+		return live
+	default:
+		return true
+	}
+}
+
 func sortResourceAlerts(items []resourceAlertView) {
-	slices.SortFunc(items, func(a, b resourceAlertView) int { return strings.Compare(a.Machine, b.Machine) })
+	slices.SortFunc(items, func(a, b resourceAlertView) int {
+		if c := strings.Compare(a.Machine, b.Machine); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Summary, b.Summary)
+	})
 }

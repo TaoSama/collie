@@ -256,7 +256,9 @@ func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 	commitResult, err := marketGETConditional(ctx, api+"/commits/"+url.PathEscape(refOrHead(m.Ref)), "application/vnd.github.sha", token, marketTarMost, m.ETag)
 	if err != nil {
 		m.Error = "读不到仓库：" + err.Error()
-		h.marketIndexFailed(m, commitResult)
+		if !errors.Is(err, context.Canceled) {
+			h.marketIndexFailed(m, commitResult)
+		}
 		return
 	}
 	if commitResult.notModified {
@@ -278,7 +280,9 @@ func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 	indexResult, err := marketGETConditional(ctx, indexURL, accept, token, marketTarMost, "")
 	if err != nil {
 		m.Error = "读不到 " + marketIndexFile + "：" + err.Error()
-		h.marketIndexFailed(m, indexResult)
+		if !errors.Is(err, context.Canceled) {
+			h.marketIndexFailed(m, indexResult)
+		}
 		return
 	}
 	var idx marketIndex
@@ -305,14 +309,31 @@ func refOrHead(ref string) string {
 	return ref
 }
 
+// validExtVersion reports whether v is a single safe path segment used as a
+// package directory name. Versions arrive from a remote index/manifest and
+// are joined into paths that are later removed recursively.
+func validExtVersion(v string) bool {
+	if v == "" || v == "." || v == ".." {
+		return false
+	}
+	return !strings.ContainsAny(v, `/\`)
+}
+
 func cleanRel(p string) bool {
 	c := path.Clean(p)
-	return p != "" && c == p && !path.IsAbs(p) && c != "." && !strings.HasPrefix(c, "../")
+	return p != "" && c == p && !path.IsAbs(p) && c != "." && c != ".." && !strings.HasPrefix(c, "../")
 }
 
 // uninstall stops it, forgets its settings and the hub's copy; with purge
-// its data and sign-in on the computer it ran on go too.
+// its data and sign-in on the computer it ran on go too. It takes the same
+// per-id lock as an update so the package directory is never removed while an
+// update is staging or rolling back.
 func (h *extHost) uninstall(ctx context.Context, id string, purge bool) error {
+	lock := h.updateLock(id)
+	if !lock.TryLock() {
+		return fmt.Errorf("%s 已有更新正在进行，请完成后再卸载", id)
+	}
+	defer lock.Unlock()
 	m := h.manifest(id)
 	if m == nil || m.Market == nil {
 		return fmt.Errorf("%s 不是从市场装的", id)

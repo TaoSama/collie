@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -183,6 +184,14 @@ func (sp *Super) sendNotificationsNow() {
 	sp.sendNotificationsForce(true)
 }
 
+// dropSettledAlertNotices removes alert notices whose tagged alert is no longer
+// visible or has been muted at send time.
+func (sp *Super) dropSettledAlertNotices(notices []notice, now time.Time) []notice {
+	return slices.DeleteFunc(notices, func(n notice) bool {
+		return n.alertTag != "" && !sp.alertTagStillLive(n.alertTag, now)
+	})
+}
+
 func (sp *Super) sendNotificationsForce(force bool) {
 	sp.mu.Lock()
 	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() && !sp.apns.hasPendingAlerts() || (!force && time.Since(sp.notifyAt) < notifyEvery) {
@@ -213,13 +222,22 @@ func (sp *Super) sendNotificationsForce(force bool) {
 		} else if n.watchHash != "" && base != "" {
 			n.link = strings.TrimRight(base, "/") + "/" + n.watchHash
 		}
-		if p := noticeNote(n); p != nil {
-			pushes = append(pushes, *p)
-		}
 		notices = append(notices, n)
 	}
 	sp.notifyBuf, sp.notifyAt = nil, time.Now()
 	sp.mu.Unlock()
+	// The 20s coalescing window may have outlived the alert: it could have
+	// self-cleared (recovery/reconnect) or been muted. Drop those notices so
+	// neither the webhook/lark text nor the push goes out.
+	if len(notices) > 0 {
+		kept := sp.dropSettledAlertNotices(notices, sp.now())
+		notices = kept
+		for _, n := range notices {
+			if p := noticeNote(n); p != nil {
+				pushes = append(pushes, *p)
+			}
+		}
+	}
 	for _, n := range channelNotices {
 		if sp.s != nil && sp.s.ext != nil && sp.s.ext.inboxChannelStillDown(n.channel, n.channelDetected) {
 			pushes = append(pushes, *noticeNote(n))

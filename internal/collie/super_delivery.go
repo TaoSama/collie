@@ -343,6 +343,11 @@ func (sp *Super) deliverWithoutCompact(ctx context.Context, target string, list 
 func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*Trigger, checkCompact bool) {
 	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
 	sp.mu.Lock()
+	// Hold the reservation across the whole dispatch, including the attempt
+	// journal write and the blocking prompt/read-back, so recoverDeliveries
+	// cannot touch this target while the send is in flight.
+	sp.beginDeliveryInFlightLocked(target)
+	defer sp.endDeliveryInFlight(target)
 	if sp.deliveryAwaitingReadBackLocked(target, "") {
 		sp.mu.Unlock()
 		return
@@ -438,7 +443,11 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		err = h.Prompt(promptCtx, pane, text)
 	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	var stopActivity *ActivityLogInput
+	defer func() {
+		sp.mu.Unlock()
+		sp.recordWorkerStopActivity(stopActivity)
+	}()
 	if err != nil {
 		var he *HerdrError
 		switch {
@@ -446,7 +455,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			if private {
 				sp.finishDeliveryLocked(target, list, false, "Collie 拒绝了问题")
 			} else {
-				sp.deliveryRejectedLocked(target, pane, list, he.Message)
+				stopActivity = sp.deliveryRejectedLocked(target, pane, list, he.Message)
 			}
 		case he != nil && he.Code == "prompt_unconfirmed":
 			reason := he.Message

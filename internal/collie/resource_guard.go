@@ -88,18 +88,29 @@ func (sp *Super) maybeRunResourceGuard(parent context.Context, live map[string]l
 	}
 }
 
+// Guard sampling and the serial per-pane RSS probes share one short budget;
+// emergency GC gets its own larger budget so slow RSS probes cannot starve the
+// reclamation that relieves memory pressure.
+var (
+	resourceGuardProbeTimeout       = 8 * time.Second
+	resourceGuardEmergencyGCTimeout = 30 * time.Second
+)
+
 func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live map[string]liveAgent, answered map[string]bool, now time.Time) {
 	defer func() {
 		sp.resGuard.mu.Lock()
-		sp.resGuard.entryLocked(m.ID).refreshing = false
+		if st := sp.resGuard.machines[m.ID]; st != nil {
+			st.refreshing = false
+		}
 		sp.resGuard.mu.Unlock()
 	}()
 	baseCtx := parent
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
-	defer cancel()
+	probeCtx, cancelProbe := context.WithTimeout(baseCtx, resourceGuardProbeTimeout)
+	defer cancelProbe()
+	ctx := probeCtx
 
 	warnPctEnv := sp.resGuard.getenv(memWarnPctEnv)
 	staleTTL := guardDur(sp.resGuard.staleTTL, guardStaleTTL)
@@ -223,14 +234,19 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 		}
 	}
 
-	if curLvl == guardLevelWarning {
-		sp.runWorkerGC(ctx, live, answered, now, workerGCOpts{
-			emergency: true, filterMachine: true, machine: m.ID, idleLimit: guardWarnIdleLimit, reason: "resource-warning",
-		})
-	} else if curLvl == guardLevelCritical {
-		sp.runWorkerGC(ctx, live, answered, now, workerGCOpts{
-			emergency: true, filterMachine: true, machine: m.ID, idleLimit: guardCritIdleLimit, reason: "resource-critical",
-		})
+	if curLvl >= guardLevelWarning {
+		// The probe/tick deadline may already be exhausted. Emergency cleanup
+		// gets one fresh, bounded budget after the serial RSS probes finish.
+		gcCtx, cancelGC := context.WithTimeout(context.WithoutCancel(baseCtx), resourceGuardEmergencyGCTimeout)
+		defer cancelGC()
+		opts := workerGCOpts{
+			emergency: true, filterMachine: true, machine: m.ID,
+			idleLimit: guardCritIdleLimit, reason: "resource-critical",
+		}
+		if curLvl == guardLevelWarning {
+			opts.idleLimit, opts.reason = guardWarnIdleLimit, "resource-warning"
+		}
+		sp.runWorkerGC(gcCtx, live, answered, now, opts)
 	}
 
 	if len(stats) > 0 {

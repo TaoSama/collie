@@ -394,26 +394,94 @@ func (sp *Super) inLog(ctx context.Context, pane, probe string) bool {
 	return found
 }
 
+// beginDeliveryInFlightLocked reserves one in-flight dispatch for target. The
+// count nests because several dispatches to the same target can overlap
+// (tick senders and a detached auto-compact handoff). Callers hold sp.mu.
+func (sp *Super) beginDeliveryInFlightLocked(target string) {
+	if sp.delivering == nil {
+		sp.delivering = map[string]int{}
+	}
+	sp.delivering[target]++
+}
+
+// endDeliveryInFlight releases one reservation. Every deliverWithCompact
+// exit path calls it, including panics unwinding through the deferred call.
+func (sp *Super) endDeliveryInFlight(target string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	n := sp.delivering[target] - 1
+	if n <= 0 {
+		delete(sp.delivering, target)
+	} else {
+		sp.delivering[target] = n
+	}
+}
+
+// deliveryInFlightLocked reports how many dispatches to target are still
+// submitting or reading back. Callers hold sp.mu.
+func (sp *Super) deliveryInFlightLocked(target string) int {
+	return sp.delivering[target]
+}
+
 func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, live map[string]liveAgent) {
 	type destination struct{ target, pane string }
-	pending := map[destination][]*Trigger{}
+	type recoveryItem struct {
+		trigger *Trigger
+		at      time.Time
+	}
+	pending := map[destination][]recoveryItem{}
 	sp.mu.Lock()
 	for _, t := range sp.st.Triggers {
 		for target, attempt := range t.Deliveries {
-			if attempt.ReadBack == nil {
-				dest := destination{target, attempt.Pane}
-				pending[dest] = append(pending[dest], t)
+			// A dispatch still owns this attempt (its prompt may be blocked in
+			// submission or read-back), often one detached from tick's
+			// sending.Wait. Recovery must not mark it failed or stage a
+			// competing ReadBack window.
+			if attempt.ReadBack != nil || sp.delivering[target] != 0 {
+				continue
 			}
+			dest := destination{target, attempt.Pane}
+			pending[dest] = append(pending[dest], recoveryItem{trigger: t, at: attempt.At})
 		}
 	}
 	sp.mu.Unlock()
 
 	const interrupted = "Hub 重启或写入中断后无法确认终端是否收到，请核对后再决定是否重发"
-	for dest, triggers := range pending {
+	for dest, candidates := range pending {
 		if ctx.Err() != nil {
 			return
 		}
 		sp.mu.Lock()
+		// The scan and the terminal read are both outside this lock. Keep only
+		// the original, still-unresolved attempts and never overwrite a dispatch
+		// that started or completed while recovery was running.
+		current := func(items []recoveryItem) []recoveryItem {
+			out := items[:0]
+			for _, item := range items {
+				attempt, ok := item.trigger.Deliveries[dest.target]
+				if ok && attempt.Pane == dest.pane && attempt.ReadBack == nil && attempt.At.Equal(item.at) {
+					out = append(out, item)
+				}
+			}
+			return out
+		}
+		asTriggers := func(items []recoveryItem) []*Trigger {
+			out := make([]*Trigger, 0, len(items))
+			for _, item := range items {
+				out = append(out, item.trigger)
+			}
+			return out
+		}
+		if sp.delivering[dest.target] != 0 {
+			sp.mu.Unlock()
+			continue
+		}
+		candidates = current(candidates)
+		triggers := asTriggers(candidates)
+		if len(triggers) == 0 {
+			sp.mu.Unlock()
+			continue
+		}
 		needsGrace := sp.needsDeliveryReadBackLocked(dest.target, triggers)
 		if needsGrace {
 			sp.deferDeliveryReadBackLocked(dest.target, triggers, interrupted, nil)
@@ -433,23 +501,27 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		if agent.Pane == dest.pane {
 			kind = agent.Kind
 		}
-		var confirmed, uncertain []*Trigger
-		for _, t := range triggers {
-			if err != nil && agent.Pane == dest.pane && time.Since(t.Deliveries[dest.target].At) < awayGrace {
+		var confirmed, uncertain []recoveryItem
+		for _, item := range candidates {
+			if err != nil && agent.Pane == dest.pane && time.Since(item.at) < awayGrace {
 				continue // the pane is still present, so try reading it again next tick
 			}
-			probe := "#" + t.ID + " · "
+			probe := "#" + item.trigger.ID + " · "
 			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, "\n"+probe) {
-				confirmed = append(confirmed, t)
+				confirmed = append(confirmed, item)
 			} else {
-				uncertain = append(uncertain, t)
+				uncertain = append(uncertain, item)
 			}
 		}
 		// A missing line could have scrolled off. Keep the uncertainty visible
 		// in the conversation and leave that target out of automatic delivery.
 		sp.mu.Lock()
-		sp.finishDeliveryLocked(dest.target, confirmed, false, "", deliveryReceipt{Confirmed: receiptTime()})
-		sp.finishDeliveryLocked(dest.target, uncertain, false, interrupted)
+		if sp.delivering[dest.target] != 0 {
+			sp.mu.Unlock()
+			continue
+		}
+		sp.finishDeliveryLocked(dest.target, asTriggers(current(confirmed)), false, "", deliveryReceipt{Confirmed: receiptTime()})
+		sp.finishDeliveryLocked(dest.target, asTriggers(current(uncertain)), false, interrupted)
 		sp.mu.Unlock()
 	}
 }
