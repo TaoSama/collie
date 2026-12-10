@@ -13,6 +13,7 @@
     "reader.backHome": ["返回主界面", "Back to Duomu"],
     "reader.backHomeTitle": ["返回 Duomu 主界面", "Back to Duomu"],
     "reader.openWide": ["宽屏阅读", "Open wide reader"],
+    "reader.wrapToggle": ["软换行", "Soft wrap"],
     "reader.openInBrowser": ["在浏览器中打开", "Open in browser"],
     "reader.openOnGitHub": ["在 GitHub 上打开", "Open on GitHub"],
     "reader.viewImage": ["查看大图 {name}", "View image {name}"],

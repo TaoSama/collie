@@ -31,6 +31,7 @@ function viewer(options = {}) {
     window: {}, location: { href: "https://local.example/" },
     findReport: () => Response.json({ url: previewPath, path, size: Buffer.byteLength(html) }), machineName: String, fmtSize: String,
     esc: String, startReaderFile: () => true, showFilePane() {}, directOfMachine: () => false, navigator: {},
+    store: { get: () => false, set: () => true, del() {} },
     async fetch(url, init) {
       requests.push({ url: new URL(url, "https://local.example"), init });
       return ctx.findReport(url, init);

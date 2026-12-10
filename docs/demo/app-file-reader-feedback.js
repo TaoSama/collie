@@ -109,7 +109,7 @@ collieApp.register(function* (shared) {
       body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${(0, shared.renderFileMarkdown)(text, cur)}</article>${cut}`;
     } else {
       const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true);
-      (0, shared.syncFileBar)("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl });
+      (0, shared.syncFileBar)("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wrapable: true });
     }
     bindQuoteRoot(cur, "rv");
     if (restore) (0, shared.restoreSimpleScroll)(sc, restore);
