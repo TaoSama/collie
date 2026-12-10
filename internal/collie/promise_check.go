@@ -79,8 +79,10 @@ func (sp *Super) recordPromiseAction(scope promiseActionScope, action string) {
 }
 
 // promiseSnapshotLocked captures only replies actually posted to the main chat.
+// Failed may describe an earlier retry; the caller has already verified that
+// the current attempt settled without a provider error.
 func (sp *Super) promiseSnapshotLocked(turn *routerTurn) (*promiseTurn, error) {
-	if turn == nil || turn.Failed || hasPromiseAction(turn.PromiseActions) || !promiseCheckEnabled(sp.st.Settings) {
+	if turn == nil || hasPromiseAction(turn.PromiseActions) || !promiseCheckEnabled(sp.st.Settings) {
 		return nil, nil
 	}
 	reminder := false
