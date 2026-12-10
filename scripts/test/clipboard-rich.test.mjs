@@ -387,3 +387,112 @@ test("a renderer exception falls back to copyText", async () => {
   await handler(copyEvent("e3"));
   assert.deepEqual(copied, ["boom"]);
 });
+
+// ---- Rich HTML cleaning -----------------------------------------------------
+const fakeNode = (name) => ({ name, removed: false, attrs: [], hidden: true,
+  remove() { this.removed = true; },
+  removeAttribute(a) { this.attrs.push(a); if (a === "hidden") this.hidden = false; } });
+
+// querySelectorAll understands a comma list and returns nodes grouped per selector.
+function fakeRoot(groups = {}) {
+  const calls = [];
+  return { calls, innerHTML: "", querySelectorAll(sel) {
+    calls.push(sel);
+    const out = [];
+    for (const part of String(sel).split(",")) for (const n of groups[part.trim()] || []) out.push(n);
+    return out;
+  } };
+}
+
+test("CLIPBOARD_STRIP_SELECTORS is the seven chrome selectors", () => {
+  assert.ok(Array.isArray(clipboard.CLIPBOARD_STRIP_SELECTORS));
+  assert.deepEqual(Array.from(clipboard.CLIPBOARD_STRIP_SELECTORS), [
+    ".md-code-acts", ".md-code-fold", ".md-table-tools", ".rich-actions",
+    ".rich-source", ".md-table-scroll-hint", "[data-code-preview]"]);
+});
+
+test("stripForClipboard removes listed nodes and unlocks data-code-full", () => {
+  const stripped = clipboard.CLIPBOARD_STRIP_SELECTORS.map(fakeNode);
+  const full = [fakeNode("full"), fakeNode("full")];
+  const groups = {};
+  clipboard.CLIPBOARD_STRIP_SELECTORS.forEach((sel, i) => { groups[sel] = [stripped[i]]; });
+  groups["[data-code-full]"] = full;
+  const root = fakeRoot(groups);
+  assert.equal(clipboard.stripForClipboard(root), root);
+  assert.equal(root.calls[0], clipboard.CLIPBOARD_STRIP_SELECTORS.join(","));
+  assert.equal(root.calls[1], "[data-code-full]");
+  assert.ok(stripped.every((n) => n.removed));
+  assert.ok(full.every((n) => !n.removed && n.hidden === false && n.attrs.join() === "hidden"));
+  assert.equal(clipboard.stripForClipboard(null), null);
+  const plain = {};
+  assert.equal(clipboard.stripForClipboard(plain), plain);
+});
+
+test("cleanRichHtml strips a fake DOMParser body and falls back on failure", () => {
+  const acts = fakeNode("acts");
+  const full = fakeNode("full");
+  const body = fakeRoot({ ".md-code-acts": [acts], "[data-code-full]": [full] });
+  body.innerHTML = "<pre data-code-full>full</pre>";
+  let received = null;
+  class FakeParser {
+    parseFromString(html, mime) { received = [html, mime]; return { body }; }
+  }
+  const ctx = vm.createContext({ console: quietConsole, DOMParser: FakeParser });
+  vm.runInContext(read("web/clipboard-rich.js"), ctx);
+  const raw = "<div><span class=md-code-acts>x</span><pre data-code-full hidden>f</pre></div>";
+  assert.equal(ctx.collieClipboard.cleanRichHtml(raw), "<pre data-code-full>full</pre>");
+  assert.deepEqual(received, [raw, "text/html"]);
+  assert.equal(acts.removed, true);
+  assert.deepEqual(full.attrs, ["hidden"]);
+
+  class BoomParser { parseFromString() { throw new Error("boom"); } }
+  const warn = [];
+  const failCtx = vm.createContext({ console: { ...quietConsole, warn: (...a) => warn.push(a) }, DOMParser: BoomParser });
+  vm.runInContext(read("web/clipboard-rich.js"), failCtx);
+  assert.equal(failCtx.collieClipboard.cleanRichHtml(raw), raw);
+  assert.equal(warn.length, 1);
+
+  const noParser = vm.createContext({ console: quietConsole });
+  vm.runInContext(read("web/clipboard-rich.js"), noParser);
+  assert.equal(noParser.collieClipboard.cleanRichHtml(raw), raw);
+});
+
+test("copyRich uses cleaned html in the ClipboardItem and selection tiers", async () => {
+  const received = [];
+  class Item { constructor(p) { received.push(p); } }
+  const preview = fakeNode("preview");
+  const body = fakeRoot({ "[data-code-preview]": [preview] });
+  body.innerHTML = "<pre data-code-full>full code</pre>";
+  const ctx = loadCopyRich({
+    Blob: BlobStub, ClipboardItem: Item, window: { isSecureContext: true },
+    navigator: { clipboard: { write: async () => {} } },
+    DOMParser: class { parseFromString() { return { body }; } },
+  });
+  assert.equal(await ctx.collieClipboard.copyRich("raw md", "<pre data-code-preview>p</pre>"), true);
+  assert.equal(preview.removed, true);
+  assert.equal(received[0]["text/html"].parts[0], '<meta charset="utf-8"><pre data-code-full>full code</pre>');
+  assert.equal(received[0]["text/plain"].parts[0], "raw md");
+
+  const dom = makeDocument();
+  const selBody = fakeRoot({ ".md-code-acts": [fakeNode("acts")] });
+  selBody.innerHTML = "<p>clean</p>";
+  const selCtx = loadCopyRich({ window: {}, document: dom.doc,
+    DOMParser: class { parseFromString() { return { body: selBody }; } } });
+  assert.equal(await selCtx.collieClipboard.copyRich("raw", "<p>dirty</p>"), true);
+  assert.equal(dom.created[0].innerHTML, "<p>clean</p>");
+  assert.equal(dom.doc.lastCopyData["text/html"], '<meta charset="utf-8"><p>clean</p>');
+});
+
+test("renderer emits every selector the clipboard cleaner removes or unlocks", () => {
+  const code = Array.from({ length: 20 }, (_, i) => `result${i} := value(${i})`).join("\n");
+  const html = md(["```go", code, "```", "", "| 名称 | 值 |", "| --- | --- |", "| a | 1 |", ""].join("\n"),
+    { rich: true, copyCode: true, shareBlocks: true });
+  for (const marker of ["data-code-full", "data-code-preview", "md-code-fold", "md-code-acts", "md-table-tools"]) {
+    assert.ok(html.includes(marker), `rendered html has ${marker}`);
+  }
+  const covered = [...clipboard.CLIPBOARD_STRIP_SELECTORS, "[data-code-full]"];
+  for (const sel of [".md-code-acts", ".md-code-fold", ".md-table-tools", "[data-code-preview]", "[data-code-full]"]) {
+    assert.ok(covered.includes(sel), `${sel} is handled by the cleaner`);
+  }
+});
+
