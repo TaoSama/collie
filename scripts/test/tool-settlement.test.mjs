@@ -8,12 +8,22 @@ const drawThreadAt = app.indexOf("  function drawThread(");
 const drawFallbackAt = app.indexOf("\n  function drawFallback(", drawThreadAt);
 assert.ok(drawThreadAt >= 0 && drawFallbackAt > drawThreadAt);
 
+// Mirrors app-share-nonmain.js: stable virtual ids keyed on message objects.
+const nonMainIds = new WeakMap();
+let nonMainSeq = 0;
+const virtualId = (msg) => {
+  let id = nonMainIds.get(msg);
+  if (!id) { id = "nm:" + (++nonMainSeq); nonMainIds.set(msg, id); }
+  return id;
+};
+
 function render(messages) {
   const ctx = {
     $$: () => [], nearBottom: () => false, stick: () => {},
     esc: (value) => value ?? "", prefs: { fold: () => true },
     userText: (text) => text, md: (text) => text, took: () => "7m 0s",
     ICON_STEPS: "", ICON_MORE: "",
+    nonMainShare: { virtualId, shareActHTML: () => "" },
     retryNoticeKind: (m) => m.kind === "retry" ? "model" : "",
     isRealUserTurn: (m) => m.kind === "user",
     isTurnBoundary: (m) => m.kind === "user" || m.kind === "compaction" || m.kind === "retry",
@@ -69,7 +79,7 @@ test("a finished turn keeps its final reply and end-of-turn card visible", () =>
       { kind: "assistant", text: "Review complete." },
       { kind: "ask", name, text: "Continue?", input: "Next steps", options: ["Continue"], turn_ms: 420000 },
     ]);
-    assert.match(html, /class="turn-body"><div class="msg assistant">Checking\.<\/div><div class="tools">/);
-    assert.match(html, /<\/details><div class="msg assistant session-markdown">Review complete\.<\/div><div class="(?:ask-card open|recap-note)">/, name);
+    assert.match(html, /class="turn-body"><div class="msg assistant" data-id="nm:\d+">Checking\.<\/div><div class="tools">/);
+    assert.match(html, /<\/details><div class="msg assistant session-markdown" data-id="nm:\d+">Review complete\.<\/div><div class="(?:ask-card open|recap-note)">/, name);
   }
 });

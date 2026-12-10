@@ -250,10 +250,14 @@ collieApp.register(function* (shared) {
         const className = m.kind === "user"
           ? `msg user${m.sending ? " sending" : ""}`
           : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
-        const body = m.kind === "user" ? (0, shared.userText)(m.text) : (0, shared.md)(m.text, { session: top, rich: true });
+        const virtualId = m.kind === "assistant" ? (0, shared.nonMainShare.virtualId)(m) : "";
+        const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
+        const body = m.kind === "user"
+          ? (0, shared.userText)(m.text)
+          : (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true }) + (0, shared.nonMainShare.shareActHTML)(m);
         html += el.id === "x-thread" && !String(shared.extCur || "").startsWith("h:") && typeof shared.extMessageRow === "function"
-          ? (0, shared.extMessageRow)(m, i, className, body)
-          : `<div class="${className}">${body}</div>`;
+          ? (0, shared.extMessageRow)(m, i, className, body, virtualId)
+          : `<div class="${className}"${dataId}>${body}</div>`;
         cut();
         appendReceipt(i);
         i++;

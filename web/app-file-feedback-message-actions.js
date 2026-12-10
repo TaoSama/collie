@@ -304,6 +304,9 @@ collieApp.register(function* (shared) {
     });
   }
   function resolveShareCardContext(entryId, msgEl) {
+    if (shared.nonMainShare?.isVirtualId?.(entryId)) {
+      return shared.nonMainShare.contextFor(entryId, msgEl);
+    }
     const entries = shared.drawn?.allEntries?.length
       ? shared.drawn.allEntries
       : (typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : []);

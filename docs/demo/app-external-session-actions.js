@@ -19,13 +19,14 @@ collieApp.register(function* (shared) {
     : [item.hub || "", item.machine || "", item.kind || "", item.id].join("|");
   const copyLabel = (label = tx("ext.copyQuote", null, "复制引用")) => `${(0, shared.ico)("quote")}<span>${(0, shared.esc)(label)}</span>`;
 
-  function extMessageRow(msg, index, className, body) {
+  function extMessageRow(msg, index, className, body, virtualId = "") {
     const user = msg.kind === "user";
     const label = tx("ext.copyQuote", null, "复制引用");
     const actions = String(msg.text || "").trim()
       ? `<div class="msg-acts"><button type="button" class="msg-act-pill" data-x-copy-quote="${index}" aria-label="${(0, shared.esc)(label)}" title="${(0, shared.esc)(label)}">${copyLabel(label)}</button></div>`
       : "";
-    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}" data-x-msg="${index}">${body}</div>${actions}</div>`;
+    const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
+    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}" data-x-msg="${index}"${dataId}>${body}</div>${actions}</div>`;
   }
 
   function quoteExternalText(item, msg) {
