@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TEST_NAME = re.compile(r"^(?:Test|Example|Fuzz)\S+$")
+TEST_NAME = re.compile(r"^(?:Test|Example|Fuzz)\S*$")
 PACKAGE_FAILURE = re.compile(
     r"^(?:panic:|fatal error:|test timed out|WARNING: DATA RACE|\[build failed\])"
 )
@@ -80,10 +80,7 @@ def list_tests(package):
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr)
         raise subprocess.CalledProcessError(result.returncode, command)
-    names = parse_test_list(result.stdout)
-    if not names:
-        raise RuntimeError(f"no Go tests, examples, or fuzz targets found in {package}")
-    return names
+    return parse_test_list(result.stdout)
 
 
 def run_go_test(package, names):
@@ -137,6 +134,7 @@ def main(argv=None):
     parser.add_argument("--package", default="./internal/collie")
     parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard index")
     parser.add_argument("--shard-count", type=positive_int, default=1)
+    parser.add_argument("--allow-empty", action="store_true", help="succeed when a package has no tests")
     args = parser.parse_args(argv)
     if not 0 <= args.shard_index < args.shard_count:
         parser.error("--shard-index must be in [0, --shard-count)")
@@ -144,6 +142,11 @@ def main(argv=None):
     started = time.monotonic()
     try:
         names = list_tests(args.package)
+        if not names:
+            if not args.allow_empty:
+                raise RuntimeError(f"no Go tests, examples, or fuzz targets found in {args.package}")
+            print(f"No tests found in {args.package}; nothing to run.")
+            return 0
         selected = [
             name
             for name in names

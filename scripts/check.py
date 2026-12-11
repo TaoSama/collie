@@ -177,20 +177,21 @@ def run_frontend():
     run(["node", "--test", *tests])
 
 
-def run_internal_shards():
-    started = time.monotonic()
-
-    def run_shard(index):
+def run_parallel_tests(jobs):
+    def run_job(job):
+        package, shard_index, shard_count, allow_empty, label = job
         command = [
             sys.executable,
             str(ROOT / "scripts" / "go_test_shards.py"),
             "--package",
-            "./internal/collie",
+            package,
             "--shard-index",
-            str(index),
+            str(shard_index),
             "--shard-count",
-            str(SHARD_COUNT),
+            str(shard_count),
         ]
+        if allow_empty:
+            command.append("--allow-empty")
         result = subprocess.run(
             command,
             cwd=ROOT,
@@ -198,20 +199,34 @@ def run_internal_shards():
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
-        return index, result
+        return label, result
 
     failures = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=SHARD_COUNT) as executor:
-        futures = [executor.submit(run_shard, index) for index in range(SHARD_COUNT)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(SHARD_COUNT, len(jobs))) as executor:
+        futures = [executor.submit(run_job, job) for job in jobs]
         for future in concurrent.futures.as_completed(futures):
-            index, result = future.result()
-            print(f"--- internal/collie shard {index + 1}/{SHARD_COUNT} ---")
+            label, result = future.result()
+            print(f"--- {label} ---")
             print(result.stdout, end="")
             if result.returncode:
-                failures.append(index + 1)
-    print(f"internal/collie sharded wall time: {time.monotonic() - started:.1f}s")
+                failures.append(label)
     if failures:
-        raise CheckError(f"Go test shard(s) failed: {failures}")
+        raise CheckError(f"Go test job(s) failed: {failures}")
+
+
+def run_internal_shards():
+    started = time.monotonic()
+    jobs = [
+        (INTERNAL_COLLIE, index, SHARD_COUNT, False, f"internal/collie shard {index + 1}/{SHARD_COUNT}")
+        for index in range(SHARD_COUNT)
+    ]
+    run_parallel_tests(jobs)
+    print(f"internal/collie sharded wall time: {time.monotonic() - started:.1f}s")
+
+
+def run_other_packages(packages):
+    jobs = [(package, 0, 1, True, package) for package in packages]
+    run_parallel_tests(jobs)
 
 
 def execute(plan, component):
@@ -222,7 +237,7 @@ def execute(plan, component):
     if component in ("all", "internal") and plan["internal_collie"]:
         run_internal_shards()
     if component in ("all", "other") and plan["go_packages"]:
-        run(["go", "test", *plan["go_packages"], "-count=1"])
+        run_other_packages(plan["go_packages"])
     if component in ("all", "frontend") and plan["frontend"]:
         run_frontend()
     if component == "all" and not any(

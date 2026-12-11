@@ -1,8 +1,11 @@
 import contextlib
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -108,8 +111,11 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
 
     def test_test_list_excludes_benchmarks_and_package_summary(self):
-        output = "TestOne\nExampleOne\nFuzzOne\nBenchmarkOne\nok\texample.com/mod\t0.1s\n"
-        self.assertEqual(shards.parse_test_list(output), ["TestOne", "ExampleOne", "FuzzOne"])
+        output = "Test\nExample\nFuzz\nTestOne\nExampleOne\nFuzzOne\nBenchmarkOne\nok\texample.com/mod\t0.1s\n"
+        self.assertEqual(
+            shards.parse_test_list(output),
+            ["Test", "Example", "Fuzz", "TestOne", "ExampleOne", "FuzzOne"],
+        )
 
     def test_only_failed_top_level_tests_are_retried(self):
         events = [
@@ -146,13 +152,24 @@ class ShardTests(unittest.TestCase):
         self.assertFalse(shards.has_package_failure(events, ["TestExtensionCrash"]))
 
 
+class ParallelTests(unittest.TestCase):
+    def test_other_packages_share_the_retry_runner_in_single_shard_mode(self):
+        with mock.patch.object(check, "run_parallel_tests") as run_jobs:
+            check.run_other_packages(["example.com/one", "example.com/two"])
+        run_jobs.assert_called_once_with([
+            ("example.com/one", 0, 1, True, "example.com/one"),
+            ("example.com/two", 0, 1, True, "example.com/two"),
+        ])
+
+
 class RetryIntegrationTests(unittest.TestCase):
-    def run_shards(self, root):
+    def run_shards(self, root, extra_args=None):
         output = io.StringIO()
+        args = ["--package", ".", *(extra_args or [])]
         with mock.patch.object(shards, "ROOT", root):
             with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-                    returncode = shards.main(["--package", "."])
+                    returncode = shards.main(args)
         return returncode, output.getvalue()
 
     def test_failed_test_recovers_without_rerunning_passing_test(self):
@@ -202,6 +219,60 @@ func TestStable(t *testing.T) {
             self.assertNotIn("::warning", output)
             self.assertEqual((root / "stable.log").read_text(), "ran\n")
 
+    def test_parallel_processes_keep_retry_state_and_output_isolated(self):
+        source = r'''package shardtest
+
+import (
+    "os"
+    "testing"
+)
+
+func TestFlaky__NAME__(t *testing.T) {
+    if _, err := os.Stat("attempt"); err == nil {
+        return
+    } else if !os.IsNotExist(err) {
+        t.Fatal(err)
+    }
+    if err := os.WriteFile("attempt", []byte("__NAME__"), 0o600); err != nil {
+        t.Fatal(err)
+    }
+    t.Fatal("first attempt fails")
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="go-shard-parallel-") as directory:
+            cases = []
+            for name in ("One", "Two"):
+                root = Path(directory) / name
+                scripts = root / "scripts"
+                scripts.mkdir(parents=True)
+                (scripts / "go_test_shards.py").write_text(Path(shards.__file__).read_text())
+                (root / "go.mod").write_text(f"module example.com/shard{name}\n\ngo 1.25.0\n")
+                (root / "shard_test.go").write_text(source.replace("__NAME__", name))
+                cases.append((name, root))
+
+            def invoke(case):
+                _, root = case
+                env = dict(os.environ, GITHUB_ACTIONS="false")
+                return subprocess.run(
+                    [sys.executable, str(root / "scripts" / "go_test_shards.py"), "--package", "."],
+                    cwd=root,
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=60,
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(invoke, cases))
+
+            for index, ((name, root), result) in enumerate(zip(cases, results)):
+                other = cases[1 - index][0]
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"Retrying 1 failed test(s) once: TestFlaky{name}", result.stdout)
+                self.assertNotIn(f"TestFlaky{other}", result.stdout)
+                self.assertEqual((root / "attempt").read_text(), name)
+
     def test_persistent_failure_still_fails_after_one_retry(self):
         source = '''package shardtest
 
@@ -219,6 +290,18 @@ func TestPersistent(t *testing.T) {
             self.assertNotEqual(returncode, 0)
             self.assertEqual(output.count("Retrying 1 failed test(s) once"), 1)
             self.assertIn("still fail after one retry", output)
+
+    def test_empty_package_requires_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory(prefix="go-shard-test-") as directory:
+            root = Path(directory)
+            (root / "go.mod").write_text("module example.com/shardtest\n\ngo 1.25.0\n")
+            (root / "doc.go").write_text("package shardtest\n")
+            returncode, output = self.run_shards(root)
+            self.assertEqual(returncode, 1)
+            self.assertIn("no Go tests", output)
+            returncode, output = self.run_shards(root, ["--allow-empty"])
+            self.assertEqual(returncode, 0, output)
+            self.assertIn("No tests found", output)
 
 
 if __name__ == "__main__":
