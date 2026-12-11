@@ -275,3 +275,7 @@ docs/                设计文档、工作台与排坑指南、安装脚本、De
 Duomu fork 并基于 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)（MIT License，Copyright (c) 2026 lihuanyu0w0）开发。
 
 本项目采用 [MIT License](LICENSE) 开源。
+
+## 致谢
+
+Collie 的知识库、机器监控与 token 用量展示功能借鉴了 [nwverse/persona](https://github.com/nwverse/persona)。

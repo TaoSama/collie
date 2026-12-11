@@ -287,3 +287,7 @@ For developer guidelines, architecture conventions, and pitfall notes, see [CLAU
 Duomu is forked from and built upon [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie) (MIT License, Copyright (c) 2026 lihuanyu0w0).
 
 Released under the [MIT License](LICENSE).
+
+## Acknowledgments
+
+Collie's knowledge base, machine monitoring, and token usage display features were inspired by [nwverse/persona](https://github.com/nwverse/persona).
