@@ -135,9 +135,11 @@ collieApp.register(function* (shared) {
     const kindLabel = (kind) => kind === "review"
       ? (globalThis.CollieI18n?.t("task.reviewNudge") ?? "核查")
       : (globalThis.CollieI18n?.t("task.nudge") ?? "催办");
-    // The timestamp follows the latest delivery milestone, not queue time:
-    // same precedence as the chat receipt line.
-    const stateAt = (r) => r.finished || r.confirmed || r.started || r.received || "";
+    // The timestamp follows the latest delivery milestone, not queue time.
+    // A late confirmation after an unknown receipt can land after finished,
+    // so the two settle timestamps compete on actual time before falling back.
+    const later = (a, b) => (!a || !b ? (a || b || "") : (Date.parse(a) > Date.parse(b) ? a : b));
+    const stateAt = (r) => later(r.finished, r.confirmed) || r.started || r.received || "";
     const items = rows.map((d) => {
       const r = d.receipt;
       if (!r?.state) return "";

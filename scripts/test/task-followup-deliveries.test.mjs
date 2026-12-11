@@ -147,3 +147,23 @@ test("shown time follows the latest milestone, not the queue time", () => {
   assert.match(row("t-settled"), /20:15/);
   assert.doesNotMatch(row("t-settled"), /20:10|20:12/);
 });
+
+test("a late confirmation after unknown beats the earlier finished time", () => {
+  const ctx = loadTasksEnv("zh");
+  // unknown flow: finished was recorded first, then a late confirmation
+  // arrives afterwards; the row must show the newer milestone.
+  const panel = makePanelCtx(ctx, {
+    taskFiles: [file],
+    taskFollowup: follow,
+    taskFollowupDeliveries: {
+      [taskPath]: [
+        { kind: "nudge", trigger_id: "t-late", target: "w1",
+          receipt: { state: "delivered", received: "2026-12-11T20:10:00+08:00", finished: "2026-12-11T20:14:00+08:00", confirmed: "2026-12-11T20:15:00+08:00" } },
+      ],
+    },
+  });
+  const html = panel.taskPanelHTML();
+  const row = html.match(/<div class="tp-delivery" data-delivery-trigger="t-late"[\s\S]*?<\/div>/)[0];
+  assert.match(row, /20:15/);
+  assert.doesNotMatch(row, /20:14/);
+});
