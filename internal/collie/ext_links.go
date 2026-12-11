@@ -174,6 +174,25 @@ func bigFileLinkText(links []string) string {
 	return "文件太大，发下载链接（24 小时内有效）：\n" + strings.Join(links, "\n")
 }
 
+// withBigFileLinks inserts the download block ahead of the trailing footer.
+// The larkx adapter only strips a footer that still ends the body, so appending
+// after it would leave the footer in the body and render it a second time as
+// the footer quote. The wire copy is mutated, never the stored outbox text.
+func withBigFileLinks(text, footer string, links []string) string {
+	block := bigFileLinkText(links)
+	if footer != "" && strings.HasSuffix(text, footer) {
+		head := strings.TrimRight(text[:len(text)-len(footer)], "\n ")
+		if head != "" {
+			return head + "\n\n" + block + "\n\n" + footer
+		}
+		return block + "\n\n" + footer
+	}
+	if text != "" {
+		return text + "\n\n" + block
+	}
+	return block
+}
+
 // trimStaged drops uploads no reply took.
 func (h *extHost) trimStaged(now time.Time) {
 	ents, err := os.ReadDir(h.stagedDir())

@@ -379,10 +379,11 @@ func TestR2AnswerOverflowLinkMustBeDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := h.sendOutFiles(c.thread(), "正文", extproto.KindAnswer, runInfo{}, "", []sendFile{
-		{Name: "first.bin", Mime: "application/octet-stream", ID: stage(1)},
-		{Name: "second.bin", Mime: "application/octet-stream", ID: stage(2)},
-	})
+	o, err := h.sendOutFiles(c.thread(), "正文", extproto.KindAnswer,
+		runInfo{Agent: "Claude Code", Model: "Opus 5.5"}, "", []sendFile{
+			{Name: "first.bin", Mime: "application/octet-stream", ID: stage(1)},
+			{Name: "second.bin", Mime: "application/octet-stream", ID: stage(2)},
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,9 +402,17 @@ func TestR2AnswerOverflowLinkMustBeDelivered(t *testing.T) {
 	if inline := len(send.Files) + len(send.Images); inline != 1 {
 		t.Fatalf("one inline blob, got %d", inline)
 	}
-	if !strings.Contains(send.Text, "正文") || !strings.Contains(send.Text, "文件太大，发下载链接") ||
+	footer := h.store.out(o.Ref).Footer
+	if footer == "" || !strings.HasSuffix(send.Text, footer) {
+		t.Fatalf("text must still end with the footer so the adapter can strip it: %q", send.Text)
+	}
+	if strings.Count(send.Text, footer) != 1 {
+		t.Fatalf("footer rendered %d times in text: %q", strings.Count(send.Text, footer), send.Text)
+	}
+	linkAt, footerAt := strings.Index(send.Text, "文件太大，发下载链接"), strings.Index(send.Text, footer)
+	if linkAt < 0 || linkAt >= footerAt ||
 		!strings.Contains(send.Text, "second.bin") || !strings.Contains(send.Text, "https://hub.example/dl/") {
-		t.Fatalf("overflow link missing from answer text: %q", send.Text)
+		t.Fatalf("overflow link missing or placed after the footer: %q", send.Text)
 	}
 	// The suffix lives on the wire copy only: the stored ref stays clean, so
 	// a retried ref renders the download block once instead of stacking it.
