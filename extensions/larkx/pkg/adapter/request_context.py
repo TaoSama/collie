@@ -13,6 +13,19 @@ REQUEST_IMAGES = 4
 
 def enrich(adapter, msg, out):
     """Recover a complete quote and same-topic history without losing the push on failure."""
+    try:
+        _enrich(adapter, msg, out)
+    except Exception as exc:
+        # The read succeeded but the rows are not the expected structure.
+        # Quick dedup already marked this message, so aborting normalize here
+        # would drop the push forever; deliver the original message instead.
+        # Log the stable error class only: structural accessors never embed
+        # tokens or raw payloads in the exception type name.
+        log.warning("request context enrich failed mid=%s: %s",
+                   str(msg.get("msg_id") or ""), type(exc).__name__)
+
+
+def _enrich(adapter, msg, out):
     deferred = adapter.defer_group and msg.get("chat_type") != CHAT_P2P
     if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
         return
