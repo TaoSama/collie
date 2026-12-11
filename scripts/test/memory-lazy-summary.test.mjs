@@ -10,11 +10,27 @@ function loadModule() {
   const modules = [];
   // A persistent #auto-body that retains the production delegated listeners, so
   // tests can drive real toggle events instead of reaching into private flags.
+  // Listeners are keyed with their phase: a native <details> toggle has
+  // bubbles=false, so descendant toggles only reach ancestor listeners that
+  // were registered in the capture phase (see nativeEvent below).
   const autoBodyListeners = new Map();
+  const listenerKey = (type, capture) => `${type}:${capture ? "capture" : "bubble"}`;
   const autoBody = {
     innerHTML: "", _memSig: "",
-    addEventListener(type, fn) { autoBodyListeners.set(type, fn); },
-    dispatch(type, event) { autoBodyListeners.get(type)?.(event); },
+    addEventListener(type, fn, options) {
+      const capture = options === true || (typeof options === "object" && options?.capture === true);
+      autoBodyListeners.set(listenerKey(type, capture), fn);
+    },
+    // Fire an event as if it originated on a descendant details node. The DOM
+    // delivers non-bubbling events to ancestor capture listeners only; bubble
+    // listeners must not run.
+    nativeEvent(type, event) { autoBodyListeners.get(listenerKey(type, true))?.(event); },
+    // Synthetic event targeted at #auto-body itself: both phases run, as on a
+    // real EventTarget listening to its own event.
+    dispatch(type, event) {
+      autoBodyListeners.get(listenerKey(type, true))?.(event);
+      autoBodyListeners.get(listenerKey(type, false))?.(event);
+    },
     querySelector() { return null; },
   };
   const shared = {
@@ -66,15 +82,18 @@ function loadModule() {
   return shared;
 }
 
-// Drive the production delegated toggle handler for a done-group details node,
-// the same path a real user expand takes, so memDoneKeepOpen is set by the
-// module rather than poked at directly. The closest stub is selector-aware:
-// the done box matches only the mem-done selector, not the lazy-card one.
+// Drive the production delegated toggle handler for a done-group details node
+// through the same delivery path a native user toggle takes: the <details>
+// toggle event does not bubble, so nativeEvent routes it to the ancestor
+// capture listener only. A bubble-only production listener would therefore
+// never run here, which is exactly the regression this guards. The closest
+// stub is selector-aware: the done box matches only the mem-done selector,
+// not the lazy-card one.
 function toggleDone(shared, box) {
   const target = typeof box.closest === "function"
     ? box
     : { ...box, closest: (sel) => (String(sel).includes("mem-done") ? box : null) };
-  shared._autoBody.dispatch("toggle", { target });
+  shared._autoBody.nativeEvent("toggle", { target });
 }
 
 test("summary-only memory files render slim lazy cards without bodies", () => {
@@ -493,6 +512,65 @@ test("the done group keeps its expanded intent across a tab switch", async () =>
   assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1, "reopening an loaded group issues no new request");
 });
 
+test("the delegated toggle listener is registered in the capture phase", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // <details> toggle never bubbles; a bubble listener on #auto-body would miss
+  // every native toggle and memDoneKeepOpen would drift from the user's real
+  // action, so the next poll redraw could reopen a just-collapsed group.
+  assert.match(src, /addEventListener\("toggle",[\s\S]*?\}, true\)/);
+});
+
+test("the harness itself models non-bubbling native toggle delivery", () => {
+  const shared = loadModule();
+  const phases = [];
+  shared._autoBody.addEventListener("toggle", () => phases.push("capture"), true);
+  shared._autoBody.addEventListener("toggle", () => phases.push("bubble"), false);
+  shared._autoBody.nativeEvent("toggle", { target: {} });
+  assert.deepEqual(phases, ["capture"], "a descendant native toggle reaches capture listeners only");
+  phases.length = 0;
+  shared._autoBody.dispatch("toggle", { target: {} });
+  assert.deepEqual(phases, ["capture", "bubble"], "a direct-target synthetic event runs both phases");
+});
+
+test("a native collapse of the done group stays collapsed through the next poll", async () => {
+  const shared = loadModule();
+  const fullCalls = [];
+  shared.api = (path) => {
+    fullCalls.push(path);
+    return Promise.resolve({
+      done_count: 1, done_sig: "digest-a",
+      files: [{ name: "tasks/done/old.md", text: "old body", mod: "2026-12-11T01:00:00Z", size: 8 }],
+      dreams: [],
+    });
+  };
+  const box = { open: true, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
+  shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
+
+  // A native user expand loads the group exactly once.
+  toggleDone(shared, box);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1);
+
+  // The user then collapses the details natively. The non-bubbling toggle must
+  // still reach the capture listener and clear the expand intent.
+  box.open = false;
+  toggleDone(shared, box);
+
+  // A poll redraw with an unchanged done_sig must not reopen or refetch.
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(box.open, false, "a native collapse survives the poll redraw");
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1, "collapse issues no full=1");
+
+  // A later native expand re-arms the intent; the already loaded group reopens
+  // locally without another network request.
+  box.open = true;
+  toggleDone(shared, box);
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(box.open, true, "a native expand is honored on the next redraw");
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1, "reopening a loaded group stays local");
+});
+
 test("a failed done load drops the expand intent so polls do not retry full=1", async () => {
   const shared = loadModule();
   const calls = [];
@@ -582,7 +660,7 @@ test("a timers Ended-group toggle never touches the memory done intent", async (
     closest: () => null,
   };
   shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
-  shared._autoBody.dispatch("toggle", { target: timersEnded });
+  shared._autoBody.nativeEvent("toggle", { target: timersEnded });
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(calls.filter((p) => p.includes("full=1")).length, 0, "timer toggles issue no memory full=1");
 

@@ -451,6 +451,9 @@ collieApp.register(function* (shared) {
     if (hit) openMemHit(hit.dataset.path);
   });
   // Summary-mode cards and dream journals fetch their body on first expand.
+  // The <details> toggle event never bubbles, so listen in the capture phase:
+  // a plain delegated listener on #auto-body would miss native toggles entirely,
+  // and the expand-intent flag below would drift from the user's real action.
   (0, shared.$)("#auto-body").addEventListener("toggle", (e) => {
     const lazyCard = e.target.closest?.("details[data-lazy]");
     if (lazyCard?.open) void ensureLazyMemCard(lazyCard);
@@ -465,7 +468,7 @@ collieApp.register(function* (shared) {
       memDoneKeepOpen = !!doneBox.open;
       if (doneBox.open && doneBox.hasAttribute("data-done-lazy")) void ensureDoneFiles(doneBox);
     }
-  });
+  }, true);
   // Deep links (#/auto/memory?file=) land before the lazy body exists; load the
   // done group or the single file first, then let the normal reveal focus it.
   async function ensureMemPath(path) {
