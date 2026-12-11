@@ -19,6 +19,7 @@
       stats: {},
       totalStats: { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 },
       providers: [],
+      readiness: {},
       smEnabled: false,
       feishuNoWrites: false,
       groups: [],
@@ -231,6 +232,7 @@
         state.rules = watchRes.watches || [];
         state.stats = watchRes.stats || {};
         state.totalStats = watchRes.total_stats || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 };
+        state.readiness = watchRes.semantic_readiness || {};
         state.providers = smRes.providers || [];
         state.smEnabled = !!smRes.enabled;
         state.loaded = true;
