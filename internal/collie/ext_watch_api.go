@@ -103,11 +103,12 @@ func (s *Server) superWatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"watches":     watches,
-		"wake_timers": wakeTimers,
-		"window":      win,
-		"stats":       perRule,
-		"total_stats": totalStats,
+		"watches":            watches,
+		"wake_timers":        wakeTimers,
+		"window":             win,
+		"stats":              perRule,
+		"total_stats":        totalStats,
+		"semantic_readiness": s.sup.semanticReadiness(),
 	})
 }
 

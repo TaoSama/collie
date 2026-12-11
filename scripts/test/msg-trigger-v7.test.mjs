@@ -266,6 +266,50 @@ test("unbound provider and disabled small-model surface explicit warnings in ZH 
   }
 });
 
+test("backend semantic readiness surfaces an unavailable-model pill and banner in ZH and EN", () => {
+  for (const [lang, wantPill, wantBanner] of [
+    ["zh", "缺少可用模型", "缺少可用模型"],
+    ["en", "No usable model", "no usable model"],
+  ]) {
+    const { collieMsgTriggers } = loadEnv(lang);
+    const rule = {
+      id: "w_no_model",
+      name: "Rule B",
+      enabled: true,
+      filter: { channel: "larkx", scopes: ["dm"] },
+      semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "a", llm_prompt: "b", reply_mode: "auto" },
+    };
+    const state = {
+      rules: [rule], stats: {}, providers: providers1, smEnabled: true, feishuNoWrites: true,
+      groups: [], totalStats: { consumed: 0 }, readiness: { w_no_model: "model_unavailable" },
+    };
+    const html = collieMsgTriggers.renderCompactCard(state);
+    assert.ok(html.includes(wantPill), `${lang}: expected readiness pill`);
+    assert.ok(html.includes(wantBanner), `${lang}: expected readiness banner`);
+  }
+});
+
+test("filter-prompt-missing readiness gets its own pill copy", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const state = {
+    rules: [rule1], stats: {}, providers: providers1, smEnabled: true, feishuNoWrites: false,
+    groups: [], totalStats: { consumed: 0 }, readiness: { w_1: "filter_prompt_missing" },
+  };
+  const html = collieMsgTriggers.renderCompactCard(state);
+  assert.ok(html.includes("判别词缺失"));
+});
+
+test("ready rules without a readiness entry render no unavailable banner", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const state = {
+    rules: [rule1], stats: {}, providers: providers1, smEnabled: true, feishuNoWrites: false,
+    groups: [], totalStats: { consumed: 0 }, readiness: {},
+  };
+  const html = collieMsgTriggers.renderCompactCard(state);
+  assert.ok(!html.includes("缺少可用模型"));
+  assert.ok(!html.includes("判别词缺失"));
+});
+
 test("small-model panel supports 3 explicit protocols, proxy option, and never echoes API key", () => {
   const { collieSmallModel } = loadEnv("en");
   const draft = collieSmallModel.makeDraftProvider({

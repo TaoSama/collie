@@ -175,7 +175,16 @@
     };
   }
 
-  function renderStatusPill(ruleLike, providers, smEnabled) {
+  function readinessPill(reason) {
+    if (!reason) return "";
+    const text = reason === "filter_prompt_missing"
+      ? tx("mt.pillNoFilter", null, "判别词缺失")
+      : tx("mt.pillModelUnavailable", null, "缺少可用模型");
+    return `<span class="pill attn">${esc(text)}</span>`;
+  }
+
+  function renderStatusPill(ruleLike, providers, smEnabled, readinessReason) {
+    if (readinessReason) return readinessPill(readinessReason);
     const ms = ruleModelState(ruleLike, providers);
     if (ms.unbound) return `<span class="pill bad">${esc(tx("mt.pillUnbound", null, "未绑定"))}</span>`;
     if (!smEnabled) return `<span class="pill attn">${esc(tx("mt.pillSmOff", null, "模型关闭"))}</span>`;
@@ -228,6 +237,10 @@
     if (modelIssue.length) {
       banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerModelIssue", { n: modelIssue.length, names: modelIssue.map(nameOf).join("、") }, `有 ${modelIssue.length} 条规则的判别模型未勾选或已失效（${modelIssue.map(nameOf).join("、")}），请重新选择已勾选模型后再保存。`))}</div>`);
     }
+    const unavailable = rules.filter((r) => state.readiness?.[r.id]);
+    if (unavailable.length) {
+      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerModelUnavailable", { n: unavailable.length, names: unavailable.map(nameOf).join("、") }, `有 ${unavailable.length} 条规则缺少可用模型（${unavailable.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请重新绑定后再启用。`))}</div>`);
+    }
     return banners.join("");
   }
 
@@ -266,7 +279,7 @@
       <button type="button" class="mt-rule-row-main" data-mt-open="${esc(rule.id)}" data-mt-tab="config">
         <span class="mt-rule-top">
           <span class="mt-rule-name">${esc(rule.name || tx("mt.unnamedRule", null, "未命名规则"))}</span>
-          ${renderStatusPill(rule, state.providers || [], !!state.smEnabled)}
+          ${renderStatusPill(rule, state.providers || [], !!state.smEnabled, state.readiness?.[rule.id])}
         </span>
         <span class="mt-rule-sub">${metaTagsHTML(rule)}</span>
       </button>
@@ -576,7 +589,7 @@
         <div class="mt-sheet-title">
           ${icon("filter", "mt-ico")}
           <h3 id="mt-sheet-title">${esc(title)}</h3>
-          ${d.isNew ? "" : renderStatusPill(d, state.providers || [], !!state.smEnabled)}
+          ${d.isNew ? "" : renderStatusPill(d, state.providers || [], !!state.smEnabled, state.readiness?.[d.id])}
         </div>
         <div class="mt-sheet-head-right">
           <span class="mt-step-hint">${esc(d.enabled ? tx("mt.pillEnabledFull", null, "已启用") : tx("mt.pillPausedFull", null, "已暂停"))}</span>
