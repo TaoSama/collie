@@ -27,6 +27,7 @@ final class AppState: ObservableObject {
     @Published var highlightedPaneId: String?
     @Published var showSettings: Bool = false
     @Published var openSettingsAtDiagnostics: Bool = false
+    @Published var autoPickCancelInFlight: Set<String> = []
 
     let liveActivityManager = LiveActivityManager()
     let apnsSyncManager = APNsSyncManager()
@@ -35,6 +36,8 @@ final class AppState: ObservableObject {
     private let snapshotStore = SharedSnapshotStore()
     private let privacyStore = SharedPrivacyStore()
     private let stateEnteredStore = StateEnteredStore()
+    private let autoPickCursorStore = UserDefaultsAutoPickCursorStore()
+    private lazy var autoPickPoller = AutoPickReceiptPoller(storage: autoPickCursorStore)
     private let hubClient = HubClient()
     private let demoClient = DemoHubClient()
     private let syncRunner = SingleFlightSyncRunner()
@@ -51,6 +54,8 @@ final class AppState: ObservableObject {
     private var isInForeground: Bool = true
     private var suppressPrivacyStoreWriteInDidSet: Bool = false
     private var notificationObservers: [NSObjectProtocol] = []
+    private var autoPickPollInFlight: Bool = false
+    private var lastAutoPickPollErrorToastAt: Date = .distantPast
 
     private static let prefsStorageKey = "duomu.app.preferences.v1"
 
@@ -358,6 +363,8 @@ final class AppState: ObservableObject {
         keychainStore.clear()
         snapshotStore.clear()
         stateEnteredStore.clear()
+        autoPickCursorStore.reset()
+        autoPickPoller.reset()
         dashboard = Dashboard()
         lastSyncAt = nil
         syncStatus = .unpaired
@@ -423,6 +430,7 @@ final class AppState: ObservableObject {
                     self.syncStatus = .synced
                     self.lastSyncAt = Date()
                     await self.persistAndPublishSurfaces(allowStartingLiveActivity: allowStartingLiveActivity)
+                    await self.pollAutoPickReceipts(credentials: creds, generation: gen)
                 case .unauthorized:
                     await self.handlePossibleUnauthorized(credentials: creds, generation: gen)
                 case .offline:
@@ -613,6 +621,92 @@ final class AppState: ObservableObject {
         case .sessionChanged, .inFlight: nil
         }
         if let message { showToast(message) }
+    }
+
+    // MARK: - Auto-pick countdown & receipts
+
+    /// Cancels only the Hub-side automatic execution; the decision stays open for manual choice.
+    /// The Hub transaction is authoritative: 200 confirms cancellation, 409 means it already settled
+    /// (we refresh and let the receipt toast report the outcome).
+    func cancelAutoPick(id: String, silentSuccess: Bool = false) async {
+        guard let creds = activeCredentials else { return }
+        guard !autoPickCancelInFlight.contains(id) else { return }
+        autoPickCancelInFlight.insert(id)
+        defer { autoPickCancelInFlight.remove(id) }
+
+        do {
+            try await activeTransport.cancelAutoPick(creds, id: id)
+            if let index = dashboard.pending.firstIndex(where: { $0.id == id }) {
+                dashboard.pending[index].autoPick = nil
+            }
+            await persistAndPublishSurfaces(allowStartingLiveActivity: isInForeground)
+            if !silentSuccess {
+                showToast(String(localized: "autopick.cancel.done", defaultValue: "已取消代选，仍会等你手动选择"))
+            }
+            await syncNow(allowStartingLiveActivity: isInForeground)
+        } catch let error as HubClientError where error.isConflict {
+            // The timer settled first: refresh the authoritative snapshot; receipt polling toasts it.
+            await syncNow(allowStartingLiveActivity: isInForeground)
+        } catch let error as HubClientError where error.isNotFoundOrUnsupported {
+            // Old Hub without the cancel route cannot schedule auto-pick either; just resync.
+            await syncNow(allowStartingLiveActivity: isInForeground)
+        } catch let error as HubClientError where error.isUnauthorized {
+            await handlePossibleUnauthorized(credentials: creds, generation: sessionGeneration)
+        } catch {
+            showToast(String(localized: "autopick.cancel.failed", defaultValue: "取消代选失败，请检查网络后重试"))
+        }
+    }
+
+    /// Best-effort immediate cancel when the user starts writing their own reply, per the
+    /// anti-race rule: opening the composer means the human is taking over.
+    func requestCancelAutoPickForDraft(id: String) {
+        guard dashboard.pending.first(where: { $0.id == id })?.autoPick != nil else { return }
+        Task { await cancelAutoPick(id: id, silentSuccess: true) }
+    }
+
+    private func pollAutoPickReceipts(credentials creds: HubCredentials, generation gen: Int) async {
+        guard !autoPickPollInFlight else { return }
+        autoPickPollInFlight = true
+        defer { autoPickPollInFlight = false }
+
+        do {
+            let receipts = try await autoPickPoller.poll(
+                scope: creds.scope,
+                credentials: creds,
+                source: activeTransport
+            )
+            guard gen == sessionGeneration else { return }
+            presentAutoPickReceipts(receipts)
+        } catch let error as HubClientError where error.isUnauthorized {
+            await handlePossibleUnauthorized(credentials: creds, generation: gen)
+        } catch is CancellationError {
+            return
+        } catch {
+            if HubClient.isCancellationError(error) || Task.isCancelled { return }
+            // Cursor is only advanced after a successful page, so the next sync retries.
+            // Throttle the user-visible error so a flaky endpoint cannot spam the toast.
+            let now = Date()
+            if now.timeIntervalSince(lastAutoPickPollErrorToastAt) > 30 {
+                lastAutoPickPollErrorToastAt = now
+                showToast(String(localized: "autopick.receipts.failed", defaultValue: "代选结果同步失败，将稍后重试"))
+            }
+        }
+    }
+
+    private func presentAutoPickReceipts(_ receipts: [AutoPickReceipt]) {
+        guard !receipts.isEmpty else { return }
+        if receipts.count == 1, let receipt = receipts.first {
+            let choice = AutoPickToastChoice.label(receipt.choice)
+            showToast(String(
+                format: String(localized: "autopick.receipt.toast", defaultValue: "Collie 已按推荐选择：%@"),
+                choice
+            ))
+        } else {
+            showToast(String(
+                format: String(localized: "autopick.receipt.batch_toast", defaultValue: "Collie 已按推荐完成 %d 项选择"),
+                receipts.count
+            ))
+        }
     }
 
     // MARK: - Notifications, APNs & Live Activities

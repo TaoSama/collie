@@ -101,6 +101,11 @@ final class APNsSyncCoordinatorTests: XCTestCase {
         func sendAPNsTest(_ credentials: HubCredentials, deviceToken: String?) async throws -> APNsTestResult {
             APNsTestResult(ok: true, detail: "ok")
         }
+
+        func cancelAutoPick(_ credentials: HubCredentials, id: String) async throws {}
+        func fetchAutoPickReceipts(_ credentials: HubCredentials, after cursor: Int?) async throws -> AutoPickReceiptPage? {
+            AutoPickReceiptPage()
+        }
     }
 
     private let creds = HubCredentials(

@@ -30,9 +30,14 @@ public enum HubClientError: Error, LocalizedError, Equatable, Sendable {
         }
         return false
     }
+
+    public var isConflict: Bool {
+        if case .httpStatus(409) = self { return true }
+        return false
+    }
 }
 
-public protocol HubTransportProtocol: Sendable {
+public protocol HubTransportProtocol: AutoPickReceiptSource, Sendable {
     func pair(origin: String, code: String, deviceName: String) async throws -> HubCredentials
     func verifySession(_ credentials: HubCredentials) async throws
     func fetchDashboard(_ credentials: HubCredentials) async throws -> Dashboard
@@ -43,6 +48,8 @@ public protocol HubTransportProtocol: Sendable {
     func registerAPNs(_ credentials: HubCredentials, payload: APNsRegistrationPayload) async throws
     func unregisterAPNs(_ credentials: HubCredentials, deviceToken: String?) async throws
     func sendAPNsTest(_ credentials: HubCredentials, deviceToken: String?) async throws -> APNsTestResult
+    /// Cancels a scheduled auto-pick. Throws `HubClientError.httpStatus(409)` when already settled.
+    func cancelAutoPick(_ credentials: HubCredentials, id: String) async throws
 }
 
 /// URLSession redirect guard ensuring Authorization tokens never leak across origins or non-`/api/` paths.
@@ -296,6 +303,40 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         )
         guard (result["ok"] as? Bool) == true else {
             throw HubClientError.invalidResponse("Hub did not confirm the decision.")
+        }
+    }
+
+    public func cancelAutoPick(_ credentials: HubCredentials, id: String) async throws {
+        let result = try await postJSON(
+            origin: credentials.origin,
+            path: "/api/super/auto-pick/cancel",
+            token: credentials.token,
+            body: ["id": id]
+        )
+        // HTTP 200 is success per contract; a 200 with explicit ok:false is still a rejection.
+        if let ok = result["ok"] as? Bool, !ok {
+            throw HubClientError.invalidResponse("Hub did not confirm the auto-pick cancellation.")
+        }
+    }
+
+    public func fetchAutoPickReceipts(
+        _ credentials: HubCredentials,
+        after cursor: Int?
+    ) async throws -> AutoPickReceiptPage? {
+        var query: [String: String] = [:]
+        if let cursor {
+            query["after"] = String(cursor)
+        }
+        do {
+            let json = try await getJSON(
+                credentials: credentials,
+                path: "/api/super/auto-picks",
+                query: query
+            )
+            return AutoPickReceiptPage.parse(json)
+        } catch let error as HubClientError where error.isNotFoundOrUnsupported {
+            // Old Hub without the receipt log: feature absent, callers degrade silently.
+            return nil
         }
     }
 
