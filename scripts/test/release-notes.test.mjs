@@ -372,6 +372,8 @@ test("release.sh --publish completes a shallow clone before generating notes", (
 
   const shallow = path.join(fx.root, "shallow-clone");
   git(["clone", "--depth=1", "-q", `file://${fx.origin}`, shallow]);
+  git(["config", "user.email", "test@example.com"], shallow);
+  git(["config", "user.name", "Test"], shallow);
   assert.equal(git(["rev-parse", "--is-shallow-repository"], shallow).trim(), "true");
   // dist/ is gitignored, so a fresh clone never carries the verified assets.
   fs.cpSync(path.join(fx.repo, "dist"), path.join(shallow, "dist"), { recursive: true });
