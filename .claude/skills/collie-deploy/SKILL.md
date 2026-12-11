@@ -38,10 +38,10 @@ node 的 `/api/update` 从 GitHub Release 下载二进制（`internal/collie/upd
 
 如果执行机用 SSH 访问 GitHub 超时，在隔离构建区按本地配置选用可用的 HTTPS 远端和网络出口。分别检查 Git 拉取、推标签和 GitHub CLI 的连通性。
 
-### 1.1 两条构建 lane（并行开工，全量门禁只跑一次）
+### 1.1 两条构建 lane（并行开工，Go 全量由 CI 承接）
 
-- **Lane A 验证 lane（devbox，`/tmp` 全新 clone）**：全量门禁**只在这里跑一次**，也是唯一允许跑 `go test` 的发布 lane。
-- **Lane B 签名 lane（macOS）**：只做 `go build ./...` 可编译确认、四平台构建与 codesign/DR 校验，**不跑 `go test`**。Mac 的 `/private/var` 符号链接、CJK 临时目录长度等环境差异与发布正确性无关，Go 逻辑覆盖以 Lane A 为准；darwin 专属回归交给第二步上线的 GitHub Actions `macos` runner 异步兜底。
+- **Lane A 验证 lane（devbox，`/tmp` 全新 clone）**：目标提交的 GitHub Go CI 成功是唯一 Go 全量门禁；本地只做可编译、vet 和需要的受影响包增量检查，不再重复跑全量 `go test`。
+- **Lane B 签名 lane（macOS）**：只做 `go build ./...` 可编译确认、四平台构建与 codesign/DR 校验，**不跑 `go test`**。Mac 的 `/private/var` 符号链接、CJK 临时目录长度等环境差异与发布正确性无关，Go 逻辑覆盖以 GitHub Go CI 为准；darwin 专属构建与签名在本 lane 校验。
 - 两条 lane 都禁止用 worktree 构建（下面的 vcs 记错教训不变），可以同时开工，互不等待。
 
 Lane A 在 `/tmp` 下用全新 clone：
@@ -53,25 +53,26 @@ git remote set-url origin "$(git -C "$OLDPWD" remote get-url origin)"   # releas
 git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main 可能落后于 TARGET
 ```
 
-- 全量门禁中的 `internal/collie` 测试约 9 分钟，放后台跑，等它结束再看结果，不要挂在前台等超时。
-- **发布 clone 必须保留完整历史**：更新说明由 `scripts/release-copy.mjs` 从上一个日期 tag 到当前提交的区间生成，浅克隆会把区间截断成只剩 tip 提交（通常是没有 feat/fix 条目的 merge 主题），发出只有安装命令的空说明。`release.sh --publish` 已内置 `git fetch --unshallow` 自愈和 `merge-base --is-ancestor` 区间守卫，失败会中止发布；不要用 `--depth` 克隆发布目录，若手工准备过浅克隆，先 `git fetch --unshallow` 再发布。
-- 在非交互或含自定义 alias 的环境里，用临时空 `ZDOTDIR` 隔离用户 zsh 初始化文件。先确认 `command -v claude` 能找到 CLI。缺失时从本地配置确认可信安装目录 `CLAUDE_BIN_DIR`，只在本次检查中加入 `PATH`。
+- **发布门禁改为「GitHub Go CI 通过即可」**：确认 Go workflow 对 `$TARGET` 的运行已完成且成功。`verify` 必须成功；被选中的分片测试、其他包、build/vet、前端检查必须 success，未选中的组件可 skipped。查询不到、仍在运行或失败时等待或修复，不用本地结果替代。
 
   ```bash
-  (
-    if ! command -v claude >/dev/null; then
-      export PATH="${CLAUDE_BIN_DIR:?需要配置 Claude CLI 目录}:$PATH"
-    fi
-    command -v claude >/dev/null || exit 1
-    tmp_zdot=$(mktemp -d) || exit 1
-    trap 'rm -rf -- "$tmp_zdot"' EXIT
-    ZDOTDIR="$tmp_zdot" sh scripts/check.sh
-  )
+  gh run list --repo TaoSama/duomu --workflow go.yml --branch main --commit "$TARGET" --limit 5 \
+    --json headSha,status,conclusion |
+    jq -e --arg target "$TARGET" \
+      'any(.[]; .headSha == $target and .status == "completed" and .conclusion == "success")'
   ```
 
-- `check.sh` 内的 Go 测试经 `scripts/go-test-flaky.sh` 运行：首轮失败时只对失败包自动重跑一次，两轮都失败才算门禁失败，重试记录带 `GO_TEST_FLAKY` 标记写入日志，不允许静默吞掉。已知 flaky 家族：TempDir `RemoveAll` 清理竞态、Router handover/super-state 时序。同一测试连续两个版本触发重跑，要在报告里挂账并安排修根因。
+- **发布 clone 必须保留完整历史**：更新说明由 `scripts/release-copy.mjs` 从上一个日期 tag 到当前提交的区间生成，浅克隆会把区间截断成只剩 tip 提交（通常是没有 feat/fix 条目的 merge 主题），发出只有安装命令的空说明。`release.sh --publish` 已内置 `git fetch --unshallow` 自愈和 `merge-base --is-ancestor` 区间守卫，失败会中止发布；不要用 `--depth` 克隆发布目录，若手工准备过浅克隆，先 `git fetch --unshallow` 再发布。
+- Lane A 本地只跑：
 
-> **【待第二步 Go CI 上线后启用，当前不生效】** 当 GitHub Actions Go workflow 对 `$TARGET` 给出全绿（分片测试、race、build/vet）后，Lane A 取消本地全量 `check.sh`，只保留 `go build ./... && go vet ./...` 与受影响包定向测试，全量结论以 CI 绿点为准。第二步 worker 落地前，本地全量门禁仍是唯一准入门，不得提前跳过。
+  ```bash
+  go build ./...
+  go vet ./...
+  ```
+
+  需要补跑受影响测试时，把 `PREV_TARGET` 设为上一发布提交，再运行 `sh scripts/check.sh --base "$PREV_TARGET"`。该入口按路径选择测试，并保留全量 build/vet；不再把本地全量门禁作为发布前置。
+
+- Go 测试统一由 `scripts/go_test_shards.py` 执行：`internal/collie` 分四片，其他包逐包单片并发；首轮失败时只对失败顶层用例自动重跑一次，两轮都失败才算失败，恢复时记录 GitHub warning 或本地 `WARNING`。panic、fatal error、超时、data race、build failure 及无可识别失败用例时不自动重试。同一测试连续两个版本触发重跑，要在报告里挂账并安排修根因。
 
 Lane B 在 macOS 上构建并签名（`release.sh` 会从 1Password 导入隔离临时钥匙串，给 `collie-darwin-*` 签上固定标识符和叶证书，校验 `-dvv` 与精确 DR 后删除临时钥匙串，再算 `checksums.txt`）。优先复用固定 warm builder 目录，避免每次全新 clone 踩网络波动：
 

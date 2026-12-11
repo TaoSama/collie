@@ -34,6 +34,8 @@ python3 scripts/go_test_shards.py --package ./internal/collie --shard-index 0 --
 
 `internal/collie` 通过 `go test -list .` 枚举顶层 Test、Example 和 Fuzz 用例，以测试名 SHA-256 的前 64 位对 4 取模。分片与测试枚举顺序无关，每个用例恰好属于一片；Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
 
+其他受影响 Go 包也通过同一 runner 逐包并发执行，每包为 1/1 单片；无测试包由 other 组件显式传 `--allow-empty` 跳过。`internal/collie` 不允许空枚举，避免分片器失效时静默漏测。
+
 每片运行 `go test -json -count=1`。首次失败时：
 
 - 只收集失败事件中的顶层测试名，失败的子测试随所属顶层测试重跑；已通过的顶层用例不重跑。
