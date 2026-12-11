@@ -251,11 +251,16 @@ class Fake:
             raise lark.NotSent("飞书本人账号已变更")
         return self.post(chat, text)
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=()):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=()):
         if chat == "c_refuse":
             raise lark.NotSent("飞书拒收（status 1）")
         if chat == "c_unsure":
             raise lark.Unsure("没收到飞书的答复，可能已经发出")
+        with self.lock:
+            for f in files:
+                self.posts.append({"file": f.name, "size": f.size})
+            if not (markdown or footer or images):
+                return "m_sent_%d" % len(self.posts)
         uploaded = [(f"img_example_{i}", image.width, image.height)
                     for i, image in enumerate(images, 1)]
         rt = richtext.build(self.U.L, markdown, footer, images=uploaded)

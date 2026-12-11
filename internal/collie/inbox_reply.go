@@ -33,6 +33,9 @@ func (h *extHost) convSendCaps(c InboxConv) (sendAs, sendMedia string, noFooter 
 	}
 	if c.Ext == larkxID && m.has(capSend) && m.has(capSendImages) {
 		sendMedia = "images"
+		if m.has(capSendFiles) {
+			sendMedia = "all"
+		}
 	}
 	if c.sendsAsBot() {
 		return "bot", sendMedia, noFooter
@@ -299,8 +302,8 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	if sendMedia == "images" {
-		if err := s.ext.validateLarkImages(files); err != nil {
+	if sendMedia == "images" || sendMedia == "all" {
+		if err := s.ext.validateLarkMedia(files, sendMedia == "all"); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

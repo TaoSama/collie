@@ -11,12 +11,13 @@ import (
 	"time"
 )
 
-// Allow the adapter's 60-second image upload batch plus request preparation and PutMessage.
-const larkImageSendWait = 2 * time.Minute
+// Allow the adapter's upload batch plus request preparation and PutMessage:
+// images take a 60-second batch window, chunked file uploads need room too.
+const larkMediaSendWait = 2 * time.Minute
 
 func extSendWait(id string, send extproto.Send) time.Duration {
-	if id == larkxID && len(send.Images) > 0 {
-		return larkImageSendWait
+	if id == larkxID && (len(send.Images) > 0 || len(send.Files) > 0) {
+		return larkMediaSendWait
 	}
 	return extCallWait
 }
@@ -111,8 +112,12 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		return h.store.putOutIf(o, outPending) == nil
 	}
 	if conv.Ext == larkxID && r.man.has(capSendImages) {
+		allowFiles := r.man.has(capSendFiles)
 		for _, f := range o.Files {
-			if f.Link != "" || !strings.HasPrefix(f.Mime, "image/") {
+			if f.Link != "" { // too big for an inline frame: it goes out as the hub download link
+				continue
+			}
+			if !strings.HasPrefix(f.Mime, "image/") && !allowFiles {
 				o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, errLarkOtherFiles.Error(), time.Now()
 				return h.store.putOutIf(o, outPending) == nil
 			}

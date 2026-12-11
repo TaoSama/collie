@@ -1,42 +1,56 @@
-"""Build and submit a Feishu chat post, including its optional images."""
+"""Build and submit Feishu chat posts, including optional images and files."""
+import logging
+
 import richtext
 from lark_conversations import DOC_CHAT, NotSent
+from lark_files import upload_files
 from lark_images import upload_images
 
 CMD_PUT_MESSAGE = 5
+MSG_FILE = 3  # entities.Message.Type.FILE
+
+log = logging.getLogger("larkx")
 
 
 class FeishuSending:
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=()):
-        """Sends a post with previously decoded images. Returns the message id."""
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=()):
+        """Sends the files as file messages and the text/images as one post.
+
+        Uploads finish before any message goes out. If a later send fails, the
+        file messages already accepted by Feishu are recalled so a failed ref
+        never leaves part of the reply behind. Returns the last message id.
+        """
         client = self.client
         if client is None:
             raise NotSent("没有登录")
         if str(chat).startswith(DOC_CHAT):
             raise NotSent("文档评论暂时只收不回")
         U = self.U
+        uploaded_files = upload_files(client.auth, U.L.pan, files) if files else ()
+        if self.client is not client:
+            raise NotSent("飞书登录会话已变更")
+        sent_ids = []
+        try:
+            for meta in uploaded_files:
+                sent_ids.append(self._post_file(client, U, chat, meta, reply_to, reply_mode))
+            if markdown or footer or images:
+                sent_ids.append(self._post_rich(client, U, chat, markdown, footer,
+                                                 reply_to, reply_mode, images))
+        except NotSent:
+            self._rollback(client, sent_ids)
+            raise
+        if not sent_ids:
+            raise NotSent("没有可发送的内容")
+        return sent_ids[-1]
+
+    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images):
         req = U.L.messages.PutMessageRequest()
         req.type = richtext.MSG_POST
         req.chatId = str(chat)
         req.cid = U.ids.generate_request_cid()
         req.isNotified = True
         req.version = 1
-        if reply_to or reply_mode:
-            try:
-                if reply_mode:
-                    self.native_inbox.prepare_reply(req, chat, reply_to, reply_mode)
-                else:
-                    with self._mu:
-                        cached = self.recent.get(reply_to)
-                    if cached is None:
-                        self.native_inbox.prepare_reply(req, chat, reply_to, "comment")
-                        req.parentId = req.rootId
-                    else:
-                        req.rootId = req.parentId = cached[0] or reply_to
-                        # A topic group takes the reply without isReplyInThread.
-                        req.isReplyInThread = not client.is_thread_chat(chat)
-            except Exception as e:
-                raise NotSent(str(e)) from e
+        self._apply_reply(req, chat, reply_to, reply_mode)
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
@@ -48,3 +62,50 @@ class FeishuSending:
             if reply_mode:
                 self.history.invalidate(chat)
                 self.native_inbox.invalidate(chat)
+
+    def _post_file(self, client, U, chat, meta, reply_to, reply_mode):
+        req = U.L.messages.PutMessageRequest()
+        req.type = MSG_FILE
+        req.chatId = str(chat)
+        req.cid = U.ids.generate_request_cid()
+        req.isNotified = True
+        req.version = 1
+        self._apply_reply(req, chat, reply_to, reply_mode)
+        req.content.fileKey = str(meta["key"])
+        req.content.fileName = str(meta["name"])
+        req.content.fileSize = int(meta["size"])
+        if meta.get("mime"):
+            req.content.fileMime = str(meta["mime"])
+        self._record_own_cid(req.cid)
+        try:
+            return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
+        finally:
+            if reply_mode:
+                self.history.invalidate(chat)
+                self.native_inbox.invalidate(chat)
+
+    def _apply_reply(self, req, chat, reply_to, reply_mode):
+        if not (reply_to or reply_mode):
+            return
+        try:
+            if reply_mode:
+                self.native_inbox.prepare_reply(req, chat, reply_to, reply_mode)
+            else:
+                with self._mu:
+                    cached = self.recent.get(reply_to)
+                if cached is None:
+                    self.native_inbox.prepare_reply(req, chat, reply_to, "comment")
+                    req.parentId = req.rootId
+                else:
+                    req.rootId = req.parentId = cached[0] or reply_to
+                    # A topic group takes the reply without isReplyInThread.
+                    req.isReplyInThread = not self.client.is_thread_chat(chat)
+        except Exception as e:
+            raise NotSent(str(e)) from e
+
+    def _rollback(self, client, sent_ids):
+        for mid in sent_ids:
+            try:
+                client.api("messages.DeleteMessageRequest", {"id": mid})
+            except Exception as e:
+                log.warning("could not recall partial file send %s: %s", mid, e)
