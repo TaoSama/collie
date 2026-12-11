@@ -101,7 +101,7 @@ func (sp *Super) retryRouterWorkerDeliveryLocked(target string, list []*Trigger,
 		t.RetryHoldUntil = time.Time{}
 		if tracksDelivery(t, target) {
 			r := *t.Receipt
-			r.State, r.Reason, r.SummaryEntryID, r.Finished = "", "", "", nil
+			r.State, r.Reason, r.SummaryEntryID, r.Finished, r.RejectClass = "", "", "", nil, ""
 			t.Receipt = &r
 		}
 	}) {

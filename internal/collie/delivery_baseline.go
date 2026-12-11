@@ -20,11 +20,15 @@ func retryBaselineUsable(b *deliveryBaseline) bool {
 type receiptEvidence struct {
 	screen   string
 	screenOK bool
-	found    map[string]bool
-	broken   map[string]bool
-	mark     promptEventCursor
-	idMarks  map[string]promptEventCursor
-	legacy   bool
+	// screenReject classifies a failed screen read: rejectClassPane when the
+	// pane died or was replaced, rejectClassNetwork when the node connection
+	// itself failed. Empty when the screen was readable or not attempted.
+	screenReject string
+	found        map[string]bool
+	broken       map[string]bool
+	mark         promptEventCursor
+	idMarks      map[string]promptEventCursor
+	legacy       bool
 }
 
 func (b *deliveryBaseline) canCheckLog() bool {
@@ -189,15 +193,22 @@ func receiptOnScreenWithBaseline(text, kind, id string, baseline *deliveryBaseli
 }
 
 // A pane which has closed can no longer give evidence for the receipt.
-func (sp *Super) receiptScreen(ctx context.Context, pane string) (text string, screenOK, logAllowed bool) {
+func (sp *Super) receiptScreen(ctx context.Context, pane string) (text string, screenOK, logAllowed bool, reject string) {
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines)
 	if err == nil {
-		return res.Text, true, true
+		return res.Text, true, true, ""
 	}
 	var he *HerdrError
-	return "", false, !errors.As(err, &he) || he.Code != "pane_not_found"
+	if errors.As(err, &he) && he.Code == "pane_not_found" {
+		// The pane died or was replaced: pane-id equality must not fall back
+		// to reading a different generation, and no log cursor exists either.
+		return "", false, false, rejectClassPane
+	}
+	// The pane is still known but its node cannot be reached: evidence could
+	// not be read back over the connection rather than being absent.
+	return "", false, true, rejectClassNetwork
 }
 
 func (sp *Super) checkBaselineLog(ctx context.Context, pane, id string, baseline *deliveryBaseline, prev promptEventCursor) (bool, promptEventCursor, bool) {
@@ -307,7 +318,7 @@ func (sp *Super) retryLogCheck(target, pane string, list []*Trigger, baseline *d
 }
 
 func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids []string, marks map[string]promptEventCursor, baselines map[string]*deliveryBaseline) receiptEvidence {
-	text, screenOK, logAllowed := sp.receiptScreen(ctx, pane)
+	text, screenOK, logAllowed, screenReject := sp.receiptScreen(ctx, pane)
 	found := make(map[string]bool, len(ids))
 	var plainMissing, anchoredMissing []string
 	for _, id := range ids {
@@ -323,12 +334,12 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 		}
 	}
 	if !logAllowed || (len(plainMissing) == 0 && len(anchoredMissing) == 0) {
-		return receiptEvidence{screen: text, screenOK: screenOK, found: found}
+		return receiptEvidence{screen: text, screenOK: screenOK, screenReject: screenReject, found: found}
 	}
 
 	logCtx, cancel := context.WithTimeout(ctx, promptLogWait)
 	defer cancel()
-	ev := receiptEvidence{screen: text, screenOK: screenOK, found: found}
+	ev := receiptEvidence{screen: text, screenOK: screenOK, screenReject: screenReject, found: found}
 	if len(plainMissing) > 0 {
 		// All requested IDs must have covered the prefix before the shared mark.
 		mark := marks[plainMissing[0]]

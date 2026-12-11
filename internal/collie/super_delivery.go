@@ -490,6 +490,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			}
 		case he != nil && he.Code == "prompt_unconfirmed":
 			reason := he.Message
+			evidence.RejectClass = rejectClassForPrompt(reason, baseline)
 			if private {
 				reason = "未能确认 Collie 收到了问题"
 			}

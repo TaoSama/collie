@@ -21,6 +21,32 @@ func (sp *Super) currentReceiptLocked(t *Trigger) bool {
 	return e != nil && !e.Removed && e.TriggerID == t.ID
 }
 
+// markGenerationRejectedLocked records that a failed/unknown attempt received
+// a real referenced reply, but the entry's current trigger is already a newer
+// attempt, so the generation gate refused confirmation. It never confirms the
+// receipt or touches the newer attempt; the target/pane equality binding keeps
+// the association to the same task and session. A harder read-failure class
+// (dead pane / lost node) already recorded on the receipt is preserved.
+func (sp *Super) markGenerationRejectedLocked(t *Trigger, target, pane string) {
+	r := t.Receipt
+	if t.Status != "failed" || r == nil || r.State != "unknown" || r.Confirmed != nil {
+		return
+	}
+	if target != routerName && r.PaneID != pane {
+		return
+	}
+	if r.RejectClass != "" {
+		return
+	}
+	if sp.updateDeliveryLocked([]*Trigger{t}, nil, func(next *Trigger) {
+		cp := *next.Receipt
+		cp.RejectClass = rejectClassGeneration
+		next.Receipt = &cp
+	}) {
+		log.Printf("receipt %s: referenced reply belongs to a superseded attempt, recorded %s", t.ID, rejectClassGeneration)
+	}
+}
+
 func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 	late := t.Receipt.State == "unknown"
 	oldBase := t.Receipt.Baseline
@@ -34,7 +60,7 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 		r := *next.Receipt
 		r.Confirmed = &now
 		if late {
-			r.State, r.Reason, r.SummaryEntryID, r.Retry, r.Baseline = "delivered", "", "", false, nil
+			r.State, r.Reason, r.SummaryEntryID, r.Retry, r.Baseline, r.RejectClass = "delivered", "", "", false, nil, ""
 			if next.Source != "chat" {
 				r.State = "in_session"
 			}
@@ -104,7 +130,16 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 		log.Printf("look up delivery reference %s: %v", id, err)
 		return
 	}
-	if t == nil || !tracksDelivery(t, target) || !sp.currentReceiptLocked(t) {
+	if t == nil || !tracksDelivery(t, target) {
+		return
+	}
+	if !sp.currentReceiptLocked(t) {
+		// The entry's current trigger is a newer attempt, so this referenced
+		// reply cannot confirm it. Record why the older attempt was refused
+		// instead of silently dropping the evidence; never confirm across
+		// generations. The same target/pane equality gate as below prevents
+		// associating a reply from a different task or session.
+		sp.markGenerationRejectedLocked(t, target, pane)
 		return
 	}
 	r := t.Receipt
@@ -343,7 +378,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 	}
 	sp.mu.Unlock()
 
-	settle := func(target string, items []item, found, waiting, canAutoRetry bool) {
+	settle := func(target string, items []item, found, waiting, canAutoRetry bool, screenReject string) {
 		readBack := items[0].readBack
 		evidence := deliveryReceipt{Submitted: readBack.Submitted}
 		var reason string
@@ -361,6 +396,11 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			until = now.Add(receiptReadBackWait)
 		case !now.Before(until) || !sp.now().Before(until):
 			reason = readBack.Reason
+			if reason == "" {
+				// A remote node can echo an empty prompt_unconfirmed message;
+				// without a fallback reason the readback would never settle.
+				reason = promptUnknown.why()
+			}
 		}
 		if evidence.Confirmed == nil && reason == "" && until.Equal(readBack.Until) {
 			return
@@ -378,6 +418,17 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				sp.retryRouterWorkerDeliveryLocked(target, list, reason, true) {
 				return
 			}
+			// Record which evidence gate refused this attempt. A hard read
+			// failure (dead pane / lost node / broken log) beats the softer
+			// busy inference; an unknown verdict with no signal stays empty.
+			reject := screenReject
+			if reject == "" && waiting {
+				reject = rejectClassBusy
+			}
+			if reject == "" {
+				reject = rejectClassForPrompt(reason, nil)
+			}
+			evidence.RejectClass = reject
 			sp.finishDeliveryLocked(target, list, false, reason, evidence)
 		} else if len(list) != 0 {
 			next := *readBack
@@ -451,7 +502,9 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				id := items[0].trigger.ID
 				a := live[key.target]
 				if a.Pane != pane {
-					settle(key.target, items, false, false, false)
+					// No live agent on this pane: there is no fresh screen to
+					// classify, so let the stored read-back reason decide.
+					settle(key.target, items, false, false, false, "")
 					continue
 				}
 				readBack := items[0].readBack
@@ -488,13 +541,19 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					}
 				}
 				canAutoRetry := readBack.Submitted != nil && !readBack.EnterSent && readBack.Reason != promptTyped.why() && !stillTyped
+				screenReject := ""
+				if evidence.broken[id] {
+					screenReject = rejectClassLog
+				} else if !evidence.screenOK {
+					screenReject = evidence.screenReject
+				}
 				if evidence.legacy && items[0].baseline == nil && !evidence.found[id] {
 					// Older nodes still look up each payload independently.
 					checks.Go(func() {
-						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence, items[0].baseline), waiting, canAutoRetry)
+						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence, items[0].baseline), waiting, canAutoRetry, screenReject)
 					})
 				} else {
-					settle(key.target, items, evidence.found[id], waiting, canAutoRetry)
+					settle(key.target, items, evidence.found[id], waiting, canAutoRetry, screenReject)
 				}
 			}
 		})

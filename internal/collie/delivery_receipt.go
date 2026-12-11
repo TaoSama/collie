@@ -20,6 +20,7 @@ type deliveryReceipt struct {
 	Name       string     `json:"machine_name,omitempty"`
 	PaneID         string     `json:"pane_id,omitempty"`
 	Reason         string     `json:"reason,omitempty"`
+	RejectClass    string     `json:"reject_class,omitempty"`
 	SummaryEntryID string     `json:"summary_entry_id,omitempty"`
 	Received       *time.Time `json:"received,omitempty"`
 	Started    *time.Time `json:"started,omitempty"`
@@ -31,9 +32,50 @@ type deliveryReceipt struct {
 	Baseline   *deliveryBaseline `json:"baseline,omitempty"`
 }
 
+// Machine-readable reasons a delivery could not be confirmed. Reason is the
+// human-readable sentence; RejectClass stays stable for filtering and tells
+// which evidence gate refused the attempt. An empty class means the cause
+// could not be determined from the available evidence.
+const (
+	// rejectClassNetwork: the node connection dropped, so screen/log evidence
+	// could not be read back even though the pane itself still exists.
+	rejectClassNetwork = "network"
+	// rejectClassPane: the target pane died or was replaced, so the pane-id
+	// equality gate refused a read from a stale generation.
+	rejectClassPane = "pane"
+	// rejectClassGeneration: a manual retry replaced the entry's current
+	// trigger, so a late reply referencing the old attempt cannot confirm the
+	// new one.
+	rejectClassGeneration = "generation"
+	// rejectClassScreen: the pane was readable but the probe never appeared on
+	// screen (agent not ready, input stuck in the box, or already cleared).
+	rejectClassScreen = "screen"
+	// rejectClassLog: the transcript/log anchor was missing or broken.
+	rejectClassLog = "log"
+	// rejectClassBusy: the pane was occupied by background work and the
+	// delivery queued until its read-back window expired.
+	rejectClassBusy = "busy"
+)
+
 func receiptTime() *time.Time {
 	now := time.Now()
 	return &now
+}
+
+// rejectClassForPrompt maps an immediate prompt_unconfirmed verdict to the
+// evidence gate that refused it. promptUnknown means the pane could not be
+// read at all, whose network/pane cause is decided later from the actual read
+// error, so it intentionally returns "" rather than guessing.
+func rejectClassForPrompt(reason string, baseline *deliveryBaseline) string {
+	if baseline != nil && !baseline.LogOK {
+		return rejectClassLog
+	}
+	switch reason {
+	case promptTyped.why(), promptMissing.why():
+		return rejectClassScreen
+	default:
+		return ""
+	}
 }
 
 func trackReceipt(e *Entry, t *Trigger, target, machine string) {

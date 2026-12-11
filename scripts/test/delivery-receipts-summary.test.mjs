@@ -365,3 +365,44 @@ test("historical summary also drops confirmed item from open detail when SSE car
   assert.doesNotMatch(h.dialog.body.innerHTML, /data-receipt-trigger="t902"/);
   assert.match(h.dialog.foot.innerHTML, /data-receipt-trigger="t901"/);
 });
+
+test("detail read-back step explains the rejection class", () => {
+  const receipts = loadDeliveryReceipts();
+  const entry = {
+    id: "e20",
+    role: "user",
+    at: "2026-12-11T03:40:00Z",
+    trigger_id: "t43577",
+    text: "看看这个为什么超时了",
+    receipt: {
+      trigger_id: "t43577",
+      entry_id: "e20",
+      state: "unknown",
+      target: "router",
+      machine_name: "macpro",
+      pane_id: "wCP:p1",
+      reason: "没能确认终端收到了这条消息",
+      reject_class: "generation",
+      retry: false,
+      started: "2026-12-11T03:40:00Z",
+      finished: "2026-12-11T03:40:15Z",
+    },
+    failed_items: [],
+  };
+  const dialog = makeDialog();
+  receipts.detail(dialog, entry, esc, () => "03:40:15", "#/p/wCP%3Ap1", false);
+  assert.match(dialog.body.innerHTML, /已有新的重试，旧尝试不再确认/, "reject class must be explained in the read-back step");
+  assert.match(dialog.body.innerHTML, /没能确认终端收到了这条消息/, "original reason must remain visible");
+
+  // A receipt without a rejection class renders no classification suffix.
+  const plain = { ...entry, receipt: { ...entry.receipt, reject_class: "" } };
+  const dialog2 = makeDialog();
+  receipts.detail(dialog2, plain, esc, () => "03:40:15", "#/p/wCP%3Ap1", false);
+  assert.doesNotMatch(dialog2.body.innerHTML, /旧尝试不再确认/);
+
+  // An unknown class is ignored rather than echoed raw.
+  const weird = { ...entry, receipt: { ...entry.receipt, reject_class: "mystery" } };
+  const dialog3 = makeDialog();
+  receipts.detail(dialog3, weird, esc, () => "03:40:15", "#/p/wCP%3Ap1", false);
+  assert.doesNotMatch(dialog3.body.innerHTML, /mystery/);
+});

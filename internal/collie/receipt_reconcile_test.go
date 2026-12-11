@@ -156,6 +156,100 @@ func expireTestReceipt(t *testing.T, sp *Super, tr *Trigger, target string) {
 	sp.reconcilePendingReceipts(t.Context(), a.ReadBack.Until, nil, nil)
 }
 
+// A remote node can echo an empty prompt_unconfirmed message. Once its read-back
+// window expires, the receipt must still settle instead of parking forever.
+func TestExpiredReadBackWithEmptyReasonSettles(t *testing.T) {
+	_, sp, _ := simAgent(t)
+	const paneID, worker = "wA:p1", "worker-1"
+	tr := queueBatchReceipt(t, sp, paneID)
+	submitted := receiptTime()
+	sp.mu.Lock()
+	if !sp.beginDeliveryLocked(worker, paneID, []*Trigger{tr}, false) {
+		sp.mu.Unlock()
+		t.Fatal("could not journal the delivery")
+	}
+	// Simulate a remote node acknowledging the submission with an empty reason.
+	if !sp.deferDeliveryReadBackLocked(worker, []*Trigger{tr}, "", submitted) {
+		sp.mu.Unlock()
+		t.Fatal("could not arm the read-back window")
+	}
+	sp.mu.Unlock()
+
+	expiredAt := submitted.Add(receiptReadBackWait + time.Second)
+	// No live agent: the expiry branch settles without reading a screen.
+	sp.reconcilePendingReceipts(t.Context(), expiredAt, nil, nil)
+	sp.mu.Lock()
+	view := sp.receiptViewLocked(tr, nil)
+	state := view.State
+	sp.mu.Unlock()
+	if state == "sending" || state == "queued" {
+		t.Fatalf("empty-reason read-back stayed parked after expiry: %+v", view)
+	}
+
+	// A second reconcile must be a no-op rather than re-settling the same row.
+	sp.reconcilePendingReceipts(t.Context(), expiredAt.Add(time.Minute), nil, nil)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if got := sp.receiptViewLocked(tr, nil).State; got != state {
+		t.Fatalf("reconcile re-settled the receipt: %q -> %q", state, got)
+	}
+}
+
+// A confirmed settlement must clear any rejection class recorded by an earlier
+// failed attempt, so a delivered receipt never carries stale failure metadata.
+func TestConfirmedSettlementClearsRejectClass(t *testing.T) {
+	_, sp, _ := simAgent(t)
+	const paneID, worker = "wA:p1", "worker-1"
+	tr := queueBatchReceipt(t, sp, paneID)
+	sp.mu.Lock()
+	if !sp.beginDeliveryLocked(worker, paneID, []*Trigger{tr}, false) {
+		sp.mu.Unlock()
+		t.Fatal("could not journal the delivery")
+	}
+	// Pretend an earlier attempt failed with a network rejection class.
+	r := *tr.Receipt
+	r.State, r.RejectClass = "unknown", rejectClassNetwork
+	tr.Receipt = &r
+	confirmed := receiptTime()
+	sp.finishDeliveryLocked(worker, []*Trigger{tr}, false, "", deliveryReceipt{Confirmed: confirmed})
+	got := tr.Receipt
+	sp.mu.Unlock()
+	if got.Confirmed == nil {
+		t.Fatalf("confirmed evidence was not applied: %+v", got)
+	}
+	if got.RejectClass != "" {
+		t.Fatalf("confirmed receipt kept a stale reject class %q: %+v", got.RejectClass, got)
+	}
+	if got.State != "delivered" && got.State != "in_session" {
+		t.Fatalf("unexpected settled state %q", got.State)
+	}
+}
+
+func TestRejectClassForPrompt(t *testing.T) {
+	brokenLog := &deliveryBaseline{LogOK: false}
+	goodLog := &deliveryBaseline{LogOK: true}
+	cases := []struct {
+		name     string
+		reason   string
+		baseline *deliveryBaseline
+		want     string
+	}{
+		{"typed verdict is a screen gate", promptTyped.why(), nil, rejectClassScreen},
+		{"missing verdict is a screen gate", promptMissing.why(), nil, rejectClassScreen},
+		{"unknown verdict stays unclassified", promptUnknown.why(), nil, ""},
+		{"empty reason stays unclassified", "", nil, ""},
+		{"broken log anchor wins over screen verdict", promptMissing.why(), brokenLog, rejectClassLog},
+		{"healthy baseline does not force log class", promptTyped.why(), goodLog, rejectClassScreen},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := rejectClassForPrompt(c.reason, c.baseline); got != c.want {
+				t.Fatalf("rejectClassForPrompt(%q, %+v) = %q, want %q", c.reason, c.baseline, got, c.want)
+			}
+		})
+	}
+}
+
 func TestUnknownReceiptReconcilesExactEvidence(t *testing.T) {
 	for _, from := range []string{"screen", "log"} {
 		t.Run(from, func(t *testing.T) {
@@ -294,6 +388,74 @@ func TestUnknownReceiptReconcilesReferencedWorkerReport(t *testing.T) {
 		t.Fatalf("report: %d %s", rec.Code, rec.Body)
 	}
 	assertReconciledReceipt(t, sp, tr, "in_session")
+}
+
+// A reply referencing an attempt whose entry has since moved to a newer retry
+// is recorded as a generation refusal: the old attempt is never confirmed, but
+// its receipt now explains why the evidence was rejected.
+func TestSupersededAttemptRecordsGenerationRejectClass(t *testing.T) {
+	_, sp, pane := simAgent(t)
+	promptConfirmWait = 120 * time.Millisecond
+	pane.dropPrompts = 1
+	old := queueWorkerReceipt(t, sp)
+	sp.deliver(t.Context(), "worker-1", []*Trigger{old})
+	expireTestReceipt(t, sp, old, "worker-1")
+	if old.Receipt.State != "unknown" || old.Receipt.PaneID == "" {
+		t.Fatalf("test setup wants an unknown receipt with a pane: %+v", old.Receipt)
+	}
+
+	// A manual resend moves the entry's current trigger to a new attempt.
+	rec := httptest.NewRecorder()
+	sp.s.superReceiptAction(rec, httptest.NewRequest("POST", "/api/super/receipts",
+		strings.NewReader(fmt.Sprintf(`{"action":"resend","ids":[%q]}`, old.Receipt.EntryID))))
+	if rec.Code != 200 {
+		t.Fatalf("resend: %d %s", rec.Code, rec.Body)
+	}
+	current := sp.st.trigger(sp.st.Entries[0].TriggerID)
+	if current.ID == old.ID {
+		t.Fatal("resend did not create a new generation")
+	}
+	old = sp.st.trigger(old.ID)
+
+	// The Router/worker replies referencing the original attempt.
+	if err := sp.report(t.Context(), "worker-1", "旧尝试其实已经处理了", old.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	old = sp.st.trigger(old.ID)
+	if old.Receipt.Confirmed != nil || old.Receipt.State != "unknown" {
+		t.Fatalf("the superseded attempt must not be confirmed: %+v", old.Receipt)
+	}
+	if old.Receipt.RejectClass != rejectClassGeneration {
+		t.Fatalf("RejectClass=%q, want %q", old.Receipt.RejectClass, rejectClassGeneration)
+	}
+	// The newer attempt is untouched and still owns the entry.
+	if cur := sp.st.trigger(current.ID); cur.ID != current.ID || cur.Receipt != nil && cur.Receipt.Confirmed != nil {
+		t.Fatalf("the current attempt was affected by an old-generation reply: %+v", cur)
+	}
+}
+
+// A referenced reply from a different pane must not tag a failed receipt: the
+// task/session binding prevents cross-association.
+func TestGenerationRejectClassRequiresSamePane(t *testing.T) {
+	_, sp, pane := simAgent(t)
+	promptConfirmWait = 120 * time.Millisecond
+	pane.dropPrompts = 1
+	old := queueWorkerReceipt(t, sp)
+	sp.deliver(t.Context(), "worker-1", []*Trigger{old})
+	expireTestReceipt(t, sp, old, "worker-1")
+	rec := httptest.NewRecorder()
+	sp.s.superReceiptAction(rec, httptest.NewRequest("POST", "/api/super/receipts",
+		strings.NewReader(fmt.Sprintf(`{"action":"resend","ids":[%q]}`, old.Receipt.EntryID))))
+	if rec.Code != 200 {
+		t.Fatalf("resend: %d %s", rec.Code, rec.Body)
+	}
+	old = sp.st.trigger(old.ID)
+	sp.confirmReferencedReceiptLocked(old.ID, "worker-1", "other-node:other-pane", time.Now())
+	old = sp.st.trigger(old.ID)
+	if old.Receipt.RejectClass != "" {
+		t.Fatalf("a foreign pane must not classify the receipt, got %q", old.Receipt.RejectClass)
+	}
 }
 
 func TestUnknownReceiptReconcileSkipsClosedExpiredAndResent(t *testing.T) {
