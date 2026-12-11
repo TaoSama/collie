@@ -692,6 +692,9 @@ func (r *extRun) event(name string, params json.RawMessage) {
 				r.h.retrySends(r)
 				r.sendInterest(context.Background())
 				r.sendSettings(context.Background())
+				// Deliver "working" hints deferred while the connector was down,
+				// including held wakes recovered during hub startup.
+				r.h.flushPendingWorking()
 			}()
 		} else if st.State == extRunning && reattached {
 			go r.refreshStatus(context.Background())

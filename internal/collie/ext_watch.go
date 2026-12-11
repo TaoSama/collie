@@ -1657,26 +1657,49 @@ func (sp *Super) resolveHeldSelfMentionLocked(triggerID string, takenOver bool) 
 	sp.changed()
 	if !takenOver {
 		sp.wakeRouterLoop()
-		sp.notifyWorkingForHeldReleaseLocked(trig) // restore the ordinary "working" hint
+		// Send the owed "working" hint through the single exactly-once flusher.
+		// It re-locks sp.mu, so run it after this method returns; when the
+		// connector is not ready the durable PendingWorking flag stays set.
+		if sp.s != nil && sp.s.ext != nil {
+			go sp.s.ext.flushPendingWorking()
+		}
 	}
 	return true
 }
 
-// revokeHeldSelfMentionTx revokes the held legacy wake inside the same
-// transaction as the rule's wake/notify takeover, so a committed takeover can
-// never be followed by a separately persisted release that would double-wake.
-// Callers must hold sp.mu and an open write transaction.
-func (sp *Super) revokeHeldSelfMentionTx(tx *sql.Tx, ev IngressEvent) error {
+// revokeHeldSelfMentionTx writes the held legacy wake as ignored inside the
+// same transaction as the rule's wake/notify takeover, so a committed takeover
+// can never be followed by a separately persisted release that would
+// double-wake. It persists a copy and leaves the in-memory trigger held: the
+// caller applies the ignored status only after the whole transaction commits,
+// so a later thread-write or commit failure rolls back cleanly with memory and
+// disk both still held and retryable. It returns the trigger ID to apply
+// post-commit ("" when there was no held wake). Callers hold sp.mu and the tx.
+func (sp *Super) revokeHeldSelfMentionTx(tx *sql.Tx, ev IngressEvent) (string, error) {
 	trig := sp.triggerInMemoryByKeyLocked(heldSelfMentionKey(ev))
 	if trig == nil || trig.Status != triggerStatusHeld {
-		return nil // no held wake: the ordinary path already routed it
+		return "", nil // no held wake: the ordinary path already routed it
 	}
-	trig.Status = "ignored"
-	if err := writeTrigger(tx, trig); err != nil {
-		trig.Status = triggerStatusHeld // caller rolls the tx back; keep memory consistent
-		return err
+	revoked := *trig
+	revoked.Status = "ignored"
+	revoked.PendingWorking = false // a taken-over wake never sends a legacy hint
+	if err := writeTrigger(tx, &revoked); err != nil {
+		return "", err
 	}
-	return nil
+	return trig.ID, nil
+}
+
+// applyCommittedHeldRevoke mirrors a durably committed held-wake revoke into
+// memory. Callers hold sp.mu and must only invoke it after the takeover
+// transaction committed successfully.
+func (sp *Super) applyCommittedHeldRevoke(triggerID string) {
+	if triggerID == "" {
+		return
+	}
+	if cur := sp.triggerInMemoryLocked(triggerID); cur != nil && cur.Status == triggerStatusHeld {
+		cur.Status = "ignored"
+		cur.PendingWorking = false
+	}
 }
 
 // watchTakeoverRecordedTx reports whether any rule durably recorded a wake/notify
@@ -1687,24 +1710,6 @@ func watchTakeoverRecordedTx(tx *sql.Tx, msgKey string) (bool, error) {
 		`SELECT COUNT(*) FROM ext_watch_hits WHERE msg_key = ? AND action IN (?, ?)`,
 		msgKey, watchActionWake, watchActionNotify).Scan(&n)
 	return n > 0, err
-}
-
-// notifyWorkingForHeldReleaseLocked fires the extension "working" hint exactly
-// once when a held wake resumes, mirroring the ordinary legacy path. It is a
-// no-op when the connector is not running, so it is also safe after a restart.
-func (sp *Super) notifyWorkingForHeldReleaseLocked(trig *Trigger) {
-	if sp.s == nil || sp.s.ext == nil || trig.Ref == "" {
-		return
-	}
-	_, convID, ok := channelOf(trig.Thread)
-	if !ok {
-		return
-	}
-	conv, ok := sp.s.ext.store.conv(convID)
-	if !ok {
-		return
-	}
-	go sp.s.ext.markWorking(conv, trig.Ref)
 }
 
 // recoverHeldSelfMentionTriggers settles legacy wakes still held when the hub
@@ -1733,6 +1738,7 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 		sp.st.Seq = prevSeq
 		for _, h := range held {
 			h.Status = triggerStatusHeld
+			h.PendingWorking = true // restore the original owed-hint state
 		}
 	}
 	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
@@ -1752,8 +1758,12 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 		}
 		if takeover {
 			trig.Status = "ignored"
+			trig.PendingWorking = false // a taken-over wake sends no legacy hint
 			revoked++
 		} else {
+			// Released wakes keep PendingWorking=true. The ext host is not built yet
+			// during Super construction, so the owed "working" hint is delivered
+			// later by the single flusher when the connector reaches running.
 			trig.Status = "queued"
 			released++
 		}
@@ -2078,7 +2088,8 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	// Revoke any held self @-mention legacy wake in the same transaction as the
 	// takeover, so the wake/notify commit and the legacy revoke are atomic and a
 	// later restart can never release both (which would double-wake).
-	if err := sp.revokeHeldSelfMentionTx(tx, ev); err != nil {
+	revokedHeldID, err := sp.revokeHeldSelfMentionTx(tx, ev)
+	if err != nil {
 		log.Printf("watch %s held revoke for %s: %v", ruleID, ev.MsgKey, err)
 		rollback()
 		return
@@ -2094,6 +2105,10 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		rollback()
 		return
 	}
+	// Commit succeeded: only now mirror the revoke into memory. A rollback above
+	// left the trigger held in both memory and disk, with the takeover absent, so
+	// the deferred coordination releases the legacy wake instead of dropping it.
+	sp.applyCommittedHeldRevoke(revokedHeldID)
 	takenOver = true
 	wake, notify, _ := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
