@@ -266,6 +266,11 @@ test("release.sh statically resolves previous tag before tagging and feeds gh no
   assert.match(src, /git merge-base --is-ancestor "\$previous_tag" "\$revision" \|\| fail/);
   assert.ok(src.indexOf("--unshallow") < src.indexOf("previous_tag=$(node"));
   assert.ok(src.indexOf("merge-base --is-ancestor") < src.indexOf('summary=$(node'));
+  // An empty range (previous tag already on HEAD) passes the ancestor check,
+  // so a peeled-tag equality gate must abort before any gh call.
+  assert.match(src, /empty release range/);
+  assert.match(src, /rev-parse "\$previous_tag\^\{commit\}"\)"/);
+  assert.ok(src.indexOf("empty release range") < src.indexOf('summary=$(node'));
   // The bilingual copy generator receives the same real git range.
   assert.match(src, /copy_generator=\$notes_dir\/release-copy\.mjs/);
   assert.match(src, /node "\$copy_generator" --from "\$previous_tag" --to "\$revision"/);
@@ -431,4 +436,28 @@ exec "${realGit}" "$@"
   assert.match(result.stderr, /shallow clone could not be completed/);
   assert.equal(git(["rev-parse", "--is-shallow-repository"], shallow).trim(), "true");
   assert.equal(fs.existsSync(fx.ghLog), false, "gh must not run while the range is truncated");
+});
+
+test("release.sh --publish aborts an empty range where the previous tag sits on HEAD", (t) => {
+  const fx = setupReleasePublish(t);
+  // Force the previous date tag onto the release revision: the ancestor gate
+  // passes (A==B), but the peeled-tag equality gate must catch the empty range.
+  git(["tag", "-f", "v2026.1210.10", fx.revision], fx.repo);
+  assert.equal(
+    git(["rev-parse", "v2026.1210.10^{commit}"], fx.repo).trim(),
+    fx.revision,
+  );
+
+  const result = spawnSync("sh", ["scripts/release.sh", fx.version, "--publish"], {
+    cwd: fx.repo,
+    env: fx.env,
+    encoding: "utf8",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /empty release range/);
+  assert.equal(fs.existsSync(fx.ghLog), false, "gh must not run for an empty range");
+  assert.throws(
+    () => git(["rev-parse", "--verify", `${fx.version}^{commit}`], fx.repo),
+    "the release tag must not be created for an empty range",
+  );
 });

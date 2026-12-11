@@ -491,6 +491,10 @@ if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
 fi
 previous_tag=$(node "$notes_generator" --resolve-previous --current "$version") || fail "failed to resolve the previous date release tag before tagging $version"
 git merge-base --is-ancestor "$previous_tag" "$revision" || fail "previous release tag $previous_tag is not an ancestor of $revision; complete the clone history before releasing"
+# merge-base treats A==B as an ancestor, so an empty range (the previous tag
+# already sits on HEAD) passes above. Refuse it: an empty range can only
+# produce install-only notes, never a real release.
+[ "$(git rev-parse "$previous_tag^{commit}")" != "$revision" ] || fail "empty release range: $previous_tag already points at $revision, nothing new to release"
 summary=$(node "$copy_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate bilingual release copy for $previous_tag..$revision"
 if [ -n "$summary" ]; then release_notes=$(printf '%s\n\n%s' "$summary" "$install_notes"); fi
 
