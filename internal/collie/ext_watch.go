@@ -383,14 +383,11 @@ func (f WatchFilter) matches(ev IngressEvent, compiled *regexp.Regexp) bool {
 		return false
 	}
 	if len(f.Scopes) > 0 {
-		if ev.ChatKind == chatSelf {
-			return false
-		}
 		scopeMatched := false
 		for _, sc := range f.Scopes {
 			switch sc {
 			case watchScopeDM:
-				if ev.ChatKind == "dm" {
+				if ev.ChatKind == watchScopeDM || ev.ChatKind == chatSelf {
 					scopeMatched = true
 				}
 			case watchScopeGroup:
@@ -413,7 +410,7 @@ func (f WatchFilter) matches(ev IngressEvent, compiled *regexp.Regexp) bool {
 		switch f.Scope {
 		case "", watchScopeAll:
 		case watchScopeDM:
-			if ev.ChatKind != "dm" && ev.ChatKind != "self" {
+			if ev.ChatKind != watchScopeDM && ev.ChatKind != chatSelf {
 				return false
 			}
 		case watchScopeGroup:
