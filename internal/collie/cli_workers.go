@@ -89,19 +89,20 @@ func by() string {
 func cliSend(args []string) error {
 	fs := flag.NewFlagSet("send", flag.ExitOnError)
 	thread := fs.String("thread", "", "thread (default: the worker's)")
+	task := fs.String("task", "", "open task file (tasks/<slug>.md) this nudge belongs to; its panel row shows the delivery state")
 	request := fs.String("request-id", "", "request ID for a retried Leader operation")
 	force := cliTextFlags(fs, "send WORKER")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return fmt.Errorf("usage: collie send <worker> [<text> | -]")
+		return fmt.Errorf("usage: collie send [--task tasks/<slug>.md] <worker> [<text> | -]")
 	}
 	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {
 		return err
 	}
-	return cliPostResult("/api/super/send", map[string]any{"to": fs.Arg(0), "text": t, "thread": *thread, "request_id": *request})
+	return cliPostResult("/api/super/send", map[string]any{"to": fs.Arg(0), "text": t, "thread": *thread, "task": *task, "request_id": *request})
 }
 
 func cliReport(args []string) error {

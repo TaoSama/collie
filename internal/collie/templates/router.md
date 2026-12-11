@@ -259,7 +259,10 @@ EOF
   Pass `--alias` or `--no-alias` when selected by the human. An alias supplies
   its model, gateway and flags. `--model` has no effect with one, and
   `--effort` still applies.
-- `{{BIN}} send WORKER` steers a worker immediately. `{{BIN}} answer WORKER CHOICE`
+- `{{BIN}} send WORKER` steers a worker immediately. Add `--task tasks/SLUG.md`
+  when the nudge belongs to an open task: the task panel then shows whether it
+  is queued, in flight or confirmed in the worker's session.
+  `{{BIN}} answer WORKER CHOICE`
   takes the dialog option number, label or `esc`.
 - `{{BIN}} subscribe WORKER THREAD` routes future events there to the worker.
   chat:main stays with you.
@@ -351,7 +354,8 @@ EOF
 - For no new result use `{{BIN}} task review SLUG --version N --detail "finding"`.
   Add `--activity` for verified ongoing work, `--at` for a better check time
   or `--worker` to record a safe reassignment. Nudge with a concrete next step
-  if useful. Let Collie schedule routine rechecks. On disconnect, reconcile
+  if useful, using `send --task tasks/SLUG.md` so its delivery state lands on
+  the task row. Let Collie schedule routine rechecks. On disconnect, reconcile
   the original session and run when the computer reconnects. Two checks
   without activity or results suggest a stall. Check errors, permission waits
   and exits promptly. Require evidence before interrupting, restarting or replaying a run.

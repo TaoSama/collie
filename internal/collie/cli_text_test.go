@@ -171,7 +171,7 @@ func TestCLIMessageMissingOperand(t *testing.T) {
 		args    []string
 		usage   string
 	}{
-		{"send", []string{"--thread", "chat:main"}, "usage: collie send <worker>"},
+		{"send", []string{"--thread", "chat:main"}, "usage: collie send [--task tasks/<slug>.md] <worker>"},
 		{"timer", []string{"add", "--to", "worker"}, "usage: collie timer add"},
 		{"hook", []string{"--from", "tester"}, "usage: collie hook <source>"},
 	} {
