@@ -169,12 +169,12 @@
 @media (prefers-reduced-motion: no-preference) { .dot.waiting, .dot.retrying { animation: spin 6s linear infinite; } }
 .dot.blocked { background: var(--attn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent); }
 @keyframes spin { to { transform: rotate(360deg); } }
-/* How much a dot moves says how alive it is: spinning = busy, breathing =
-   open and waiting (an agent at its prompt, an app session kept in the
-   background), still ring = not running. Amber is the only colour: you. */
-.dot.idle { background: var(--fg-3); animation: rest 3.2s ease-in-out infinite; }
+/* How much a dot moves says how alive it is: spinning = busy, a still
+   grey dot = open and waiting (an agent at its prompt, an app session
+   kept in the background), still ring = not running. Amber is the only
+   colour: you. */
+.dot.idle { background: var(--fg-3); }
 @keyframes rest { 0%, 100% { opacity: .3; } 50% { opacity: .9; } }
-@media (prefers-reduced-motion: reduce) { .dot.idle { animation: none; opacity: .6; } }
 .status { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--t-secondary); white-space: nowrap; flex: none; }
 .status.blocked { color: var(--attn); font-weight: var(--fw-medium); }
 
