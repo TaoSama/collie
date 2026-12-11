@@ -1962,6 +1962,16 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const totalHits = [...files, ...dreams].reduce((s, f) => s + f.hits, 0);
       return json({ query: q.get("q") || "", files, dreams, total_files: totalFiles, total_hits: totalHits, truncated: false });
     }
+    if (p === "/api/super/stop" && method === "POST") {
+      const worker = workers.find((w) => w.name === body.worker);
+      if (!worker) return json({ error: "会话已结束" }, 404);
+      if (worker.created_at !== body.created_at) return json({ error: "会话已变更，请刷新后重试" }, 409);
+      const index = agents.findIndex((a) => a.pane_id === worker.pane_id);
+      if (index >= 0) agents.splice(index, 1);
+      Object.assign(worker, { ended: true, ended_at: ago(0), status: "gone", pane_id: "", workspace_id: "" });
+      pushAll();
+      return json({ ok: true });
+    }
     if (p === "/api/super/feedback" && method === "POST") {
       const linked = body.entry && entries.find((e) => e.id === body.entry);
       const mine = entry("user", `[反馈] ${body.description}`, { client_id: body.client_id,

@@ -49,6 +49,7 @@ collieApp.register(function* (shared) {
   function renderHead() {
     const pane = (0, shared.find)(shared.current);
     const worker = (0, shared.workerAtPane)(shared.current, pane);
+    (0, shared.$)('#more-menu [data-act="stop-worker"]').hidden = !worker?.created_at;
     const v = pane || (worker && { ...worker, status: worker.status || "starting" });
     if (!v) return;
     (0, shared.markSeen)(v);

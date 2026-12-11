@@ -292,17 +292,18 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Worker string `json:"worker"`
-		Force  bool   `json:"force"`
+		Worker    string    `json:"worker"`
+		Force     bool      `json:"force"`
+		CreatedAt time.Time `json:"created_at"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if err := s.stopWorkerForce(r.Context(), body.Worker, body.Force); err != nil {
+	if err := s.stopWorkerGeneration(r.Context(), body.Worker, body.Force, body.CreatedAt); err != nil {
 		switch {
 		case errors.Is(err, errUnknownWorker):
 			writeJSON(w, 404, map[string]any{"error": err.Error()})
-		case errors.Is(err, errWorkerStopping):
+		case errors.Is(err, errWorkerStopping), errors.Is(err, errWorkerStopGeneration):
 			writeJSON(w, 409, map[string]any{"error": err.Error()})
 		case errors.Is(err, errSaveWorkerStop):
 			queuedWriteError(w, err)
@@ -316,9 +317,10 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	errUnknownWorker  = errors.New("unknown worker")
-	errWorkerStopping = errors.New("worker stop already in progress")
-	errSaveWorkerStop = errors.New("save worker stop")
+	errUnknownWorker        = errors.New("unknown worker")
+	errWorkerStopping       = errors.New("worker stop already in progress")
+	errWorkerStopGeneration = errors.New("会话已变更，请刷新后重试")
+	errSaveWorkerStop       = errors.New("save worker stop")
 )
 
 // stopWorker ends scheduling for a worker and reclaims its idle pane.
@@ -330,12 +332,20 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 // drain window; every other stop guard (drafts, foreground work, identity)
 // still applies.
 func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) error {
+	return s.stopWorkerGeneration(ctx, name, force, time.Time{})
+}
+
+func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bool, expectedCreatedAt time.Time) error {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[name]
 	if wk == nil {
 		sp.mu.Unlock()
 		return errUnknownWorker
+	}
+	if !expectedCreatedAt.IsZero() && !wk.CreatedAt.Equal(expectedCreatedAt) {
+		sp.mu.Unlock()
+		return errWorkerStopGeneration
 	}
 	if wk.stopping || (wk.Stopped && (wk.launching || wk.launchCleanupPending())) {
 		sp.mu.Unlock()

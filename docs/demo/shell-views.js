@@ -270,6 +270,7 @@
             <button data-act="shell-here" data-i18n="pane.menuShellHere">在这个目录开个终端</button>
             <button data-act="copy" data-i18n="pane.menuCopyId">复制 pane ID</button>
             <hr>
+            <button type="button" data-act="stop-worker" class="danger" hidden data-i18n="pane.stopSession">停止会话</button>
             <button data-act="close" class="danger" data-i18n="pane.menuCloseWs">关闭工作区</button>
           </div>
         </div>

@@ -245,11 +245,32 @@ collieApp.register(function* (shared) {
   });
 
   document.addEventListener("click", async (e) => {
-    const act = e.target.closest("[data-act]")?.dataset.act;
+    const action = e.target.closest("[data-act]");
+    const act = action?.dataset.act;
     if (!act) return;
     const v = (0, shared.find)(shared.current);
     try {
       if (act === "interrupt") (0, shared.sendKeys)(["ctrl+c"]);
+      if (act === "stop-worker") {
+        const pane = shared.current;
+        const worker = (0, shared.workerAtPane)(pane, v);
+        if (!worker?.created_at || action.disabled) return;
+        action.disabled = true;
+        try {
+          const label = globalThis.CollieI18n?.t("pane.stopSession") ?? "停止会话";
+          const i18n = globalThis.CollieI18n;
+          if (!(await (0, shared.ask)({
+            title: i18n?.t("pane.stopSessionTitle") ?? "停止这个会话？",
+            text: i18n?.t("pane.stopSessionText") ?? "当前任务和发给这个会话的排队消息将取消。",
+            ok: label, warn: true,
+          }))) return;
+          await (0, shared.api)("/api/super/stop", { body: { worker: worker.name, created_at: worker.created_at }, hub: false });
+          (0, shared.toast)(i18n?.t("ext.stopped") ?? "已停止");
+          if (shared.view === "pane" && shared.current === pane) (0, shared.goBack)(true);
+        } finally {
+          action.disabled = false;
+        }
+      }
       if (act === "copy" && v) { await (0, shared.copy)(v.pane_id); (0, shared.toast)(globalThis.CollieI18n?.t("ctx.copied", { id: v.pane_id }) ?? ("已复制 " + v.pane_id)); }
       if (act === "shell-here" && v) {
         const r = await (0, shared.api)("/api/agents", { body: { kind: "shell", cwd: v.cwd, machine: v.machine || "" } });
