@@ -716,29 +716,39 @@ test("the pane dedupe does not drop an ended external row sharing a key", () => 
   assert.match(html, /data-row="x-ended-dup"/);
 });
 
-test("machine filter row shows every known machine, including hubs with no sessions of their own", () => {
+test("machine filter row hides every computer without sessions, then names hub chips hub and pins them last", () => {
+  const machines = [
+    { id: "", name: "hub-host", local: true, online: true },
+    { id: "host-a", name: "host-a", online: true },
+    // Remote hub ids carry the "!<key>" tag: a node and the hub itself.
+    { id: "x!h2", name: "h2 · x", hub: "h2", online: true },
+    { id: "!h2", name: "remote-hub", hub: "h2", local: false, online: true },
+  ];
+  const agentOn = (pane, machine) => ({ pane_id: pane, workspace_id: pane, name: pane, kind: "claude", status: "working", human_at: iso(10), cwd: "/r", is_agent: true, machine, session: "s-" + pane });
+
+  // No sessions anywhere: the hub and every other computer stay hidden.
+  const idleRt = createRuntime({ machines, agents: [], shells: [] });
+  idleRt.render();
+  assert.doesNotMatch(idleRt.elements["#side-view"].innerHTML, /data-view="m:/);
+
   const rt = createRuntime({
-    machines: [
-      { id: "", name: "hub-host", local: true, online: true },
-      { id: "host-a", name: "host-a", online: true },
-      // Remote hub ids carry the "!<key>" tag: a node and the hub itself.
-      { id: "x!h2", name: "h2 · x", hub: "h2", online: true },
-      { id: "!h2", name: "remote-hub", hub: "h2", local: false, online: true },
-    ],
-    agents: [],
+    machines,
+    agents: [agentOn("w-local", ""), agentOn("w-a", "host-a"), agentOn("w-rh", "!h2")],
     shells: [],
   });
   rt.render();
-  const chips = rt.elements["#side-view"].innerHTML;
-  // The local hub (id "") and both of a remote hub's machines are offered
-  // like any other computer, even though no row currently runs on them.
-  assert.match(chips, /data-view="m:"/);
-  assert.match(chips, /data-view="m:host-a"/);
-  assert.match(chips, /data-view="m:x!h2"/);
-  assert.match(chips, /data-view="m:!h2"/);
-  assert.match(chips, />hub-host</);
+  const chips = [...rt.elements["#side-view"].innerHTML.matchAll(/<button type="button" data-view="(m:[^"]*)"[^>]*>([\s\S]*?)<\/button>/g)]
+    .map((m) => ({ view: m[1], label: m[2].replace(/<[^>]+>/g, ""), html: m[0] }));
+  // The node without a session never earns a chip.
+  assert.deepEqual(chips.map((c) => c.view), ["m:host-a", "m:", "m:!h2"]);
+  const byView = Object.fromEntries(chips.map((c) => [c.view, c]));
+  // Both hub computers carry the fixed "hub" name, never their host names.
+  assert.equal(byView["m:"].label, "hub");
+  assert.equal(byView["m:!h2"].label, "hub");
+  assert.doesNotMatch(rt.elements["#side-view"].innerHTML, /hub-host|remote-hub/);
   // The local hub chip carries the online dot from state.ok.
-  assert.match(chips, /data-view="m:"[^>]*>\s*<span class="dot online"><\/span>/);
+  assert.match(byView["m:"].html, /<span class="dot online"><\/span>hub/);
+  assert.match(byView["m:!h2"].html, /<span class="dot online"><\/span>hub/);
 });
 
 test("a single-machine deployment with no rows shows no machine filter chips", () => {
@@ -754,17 +764,28 @@ test("a single-machine deployment with no rows shows no machine filter chips", (
   assert.match(chips, /data-view="status"/);
 });
 
-test("a machine known only from a session row still appears alongside the hub", () => {
-  const rt = createRuntime({
-    machines: [{ id: "", name: "hub-host", local: true, online: true }],
-    agents: [
-      { pane_id: "w1:p1", workspace_id: "w1", name: "a1", kind: "claude", status: "working", human_at: iso(10), cwd: "/r", is_agent: true, machine: "host-row", session: "s1" },
-    ],
-  });
-  rt.render();
-  const chips = rt.elements["#side-view"].innerHTML;
-  assert.match(chips, /data-view="m:host-row"/);
-  assert.match(chips, /data-view="m:"/);
+test("a row-only machine appears while an idle hub stays hidden, and a busy hub joins last with the fixed hub name", () => {
+  const agentOn = (pane, machine) => ({ pane_id: pane, workspace_id: pane, name: pane, kind: "claude", status: "working", human_at: iso(10), cwd: "/r", is_agent: true, machine, session: "s-" + pane });
+  const machines = [
+    { id: "", name: "hub-host", local: true, online: true },
+    { id: "host-a", name: "host-a", online: true },
+  ];
+
+  // The hub has no session of its own: the known machine and the row-only
+  // machine show, and the hub chip is absent entirely.
+  const idleHub = createRuntime({ machines, agents: [agentOn("w1", "host-a"), agentOn("w2", "host-row")] });
+  idleHub.render();
+  const idleViews = [...idleHub.elements["#side-view"].innerHTML.matchAll(/data-view="(m:[^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(idleViews, ["m:host-a", "m:host-row"]);
+  assert.doesNotMatch(idleHub.elements["#side-view"].innerHTML, /hub-host/);
+
+  // Once the hub runs something it joins the row, named "hub" and last.
+  const busyHub = createRuntime({ machines, agents: [agentOn("w1", "host-a"), agentOn("w2", "host-row"), agentOn("w3", "")] });
+  busyHub.render();
+  const chips = [...busyHub.elements["#side-view"].innerHTML.matchAll(/data-view="(m:[^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(chips, ["m:host-a", "m:host-row", "m:"]);
+  assert.match(busyHub.elements["#side-view"].innerHTML, /data-view="m:"[^>]*>[\s\S]*?<\/span>hub<\/button>/);
+  assert.doesNotMatch(busyHub.elements["#side-view"].innerHTML, /hub-host/);
 });
 
 test("a saved filter on a machine absent from both the list and the rows falls back to all", () => {
