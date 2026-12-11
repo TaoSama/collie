@@ -134,7 +134,7 @@ class FilePost(unittest.TestCase):
     def _send(self, f, files, text="", **kwargs):
         replies = UploadResponses(files[0].content)
         with patch.object(lark_files.requests, "post", side_effect=replies):
-            mid = f.post("41", text, "", "", "", files=files, **kwargs)
+            mid = f.post("41", text, files=files, **kwargs)
         return mid
 
     def test_file_only_sends_a_type_3_message(self):
@@ -182,6 +182,87 @@ class FilePost(unittest.TestCase):
                 f.post("41", "", files=files)
         self.assertEqual(f.client.recalled, [("messages.DeleteMessageRequest", {"id": "m1"})])
 
+    def test_unsure_outcome_also_recalls_confirmed_messages(self):
+        class UnsureClient(FakeClient):
+            def __init__(self):
+                super().__init__(answer("m1"))
+                self.recalled = []
+
+            def _gateway_post(self, packet):
+                req = U.L.messages.PutMessageRequest.FromString(packet.payload)
+                if req.type == 3 and len(self.sent) == 1:
+                    raise requests.ReadTimeout("no answer")
+                return super()._gateway_post(packet)
+
+            def api(self, name, data):
+                self.recalled.append((name, data))
+                return {}
+
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.client = UnsureClient()
+        f.client.auth = SimpleNamespace(region=U.region.get_region("feishu"), cookies={"session": "t"})
+        files = lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw")])
+        with patch.object(lark_files.requests, "post", side_effect=UploadResponses(b"raw")):
+            with self.assertRaises(lark.Unsure):
+                f.post("41", "", files=files)
+        self.assertEqual(f.client.recalled, [("messages.DeleteMessageRequest", {"id": "m1"})])
+
+    def test_failed_recall_settles_as_unsure_and_keeps_the_ref(self):
+        class RecallFailClient(FakeClient):
+            def __init__(self):
+                super().__init__(answer("m1"))
+
+            def _gateway_post(self, packet):
+                req = U.L.messages.PutMessageRequest.FromString(packet.payload)
+                if req.type == 3 and len(self.sent) == 1:
+                    raise requests.HTTPError("400", response=SimpleNamespace(status_code=400))
+                return super()._gateway_post(packet)
+
+            def api(self, name, data):
+                raise RuntimeError("recall rejected")
+
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.client = RecallFailClient()
+        f.client.auth = SimpleNamespace(region=U.region.get_region("feishu"), cookies={"session": "t"})
+        files = lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw")])
+        with patch.object(lark_files.requests, "post", side_effect=UploadResponses(b"raw")):
+            with self.assertRaisesRegex(lark.Unsure, "撤回失败"):
+                f.post("41", "", files=files)
+
+    def test_publish_opens_one_topic_for_every_file(self):
+        f = backend()
+        f.client.thread = True
+        f.chats_now = lambda ids: {ids[0]: {"chatMode": lark.CHAT_TOPICS}}
+        files = lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw")])
+        self._send(f, files, reply_mode="publish")
+        reqs = [U.L.messages.PutMessageRequest.FromString(p.payload) for p in f.client.sent]
+        self.assertEqual([r.type for r in reqs], [3, 3])
+        first, second = reqs
+        self.assertTrue(first.isThreadGroupTopic)
+        self.assertFalse(first.rootId)
+        # The sibling comments into the topic opened by the first message.
+        self.assertEqual((second.rootId, second.parentId), ("123", "123"))
+        self.assertFalse(second.isThreadGroupTopic)
+
+    def test_download_link_reaches_the_rich_post(self):
+        f = backend()
+        files = lark_files.decode_files([blob()])
+        link = "https://hub.example/dl/o123/0?exp=1&sig=abc"
+        with patch.object(lark_files.requests, "post", side_effect=UploadResponses(files[0].content)):
+            f.post("41", "结果", files=files, link=link)
+        post_req = U.L.messages.PutMessageRequest.FromString(f.client.sent[-1].payload)
+        self.assertEqual(post_req.type, 2)
+        self.assertIn(link, post_req.content.richText.innerText)
+
+    def test_link_only_still_sends_a_post(self):
+        f = backend()
+        link = "https://hub.example/dl/o123/0?exp=1&sig=abc"
+        mid = f.post("41", "", link=link)
+        self.assertEqual(mid, "123")
+        req = U.L.messages.PutMessageRequest.FromString(f.client.sent[0].payload)
+        self.assertEqual((req.type, 2), (req.type, 2))
+        self.assertIn(link, req.content.richText.innerText)
+
 
 class FileDelivery(unittest.TestCase):
     def setUp(self):
@@ -208,3 +289,32 @@ class FileDelivery(unittest.TestCase):
                           "expected_account": "feishu:example"})
         post.assert_not_called()
         self.assertFalse(f.client.sent)
+
+    def test_result_link_is_forwarded_to_the_backend(self):
+        f = backend()
+        ext = extension(self.data, f)
+        link = "https://hub.example/dl/o123/0?exp=1&sig=abc"
+        with patch.object(lark_files.requests, "post") as post:
+            ext.send({"ref": "out-link", "chat": "41", "kind": "result", "link": link})
+        post.assert_not_called()  # links carry no upload of their own
+        req = U.L.messages.PutMessageRequest.FromString(f.client.sent[0].payload)
+        self.assertIn(link, req.content.richText.innerText)
+
+    def test_uncertain_settlement_keeps_the_ref_claim(self):
+        class UnsureClient(FakeClient):
+            def _gateway_post(self, packet):
+                raise requests.ReadTimeout("no answer")
+
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.client = UnsureClient(answer("123"))
+        f.client.auth = SimpleNamespace(region=U.region.get_region("feishu"), cookies={"session": "t"})
+        ext = extension(self.data, f)
+        files = lark_files.decode_files([blob()])
+        with patch.object(lark_files.requests, "post", side_effect=UploadResponses(files[0].content)):
+            with self.assertRaises(Error) as err:
+                ext.send({"ref": "out-uncertain", "chat": "41", "files": [blob()]})
+            self.assertEqual(err.exception.code, "uncertain")
+        # The claim stays (no message id), so a retry is told not to resend.
+        with self.assertRaises(Error) as again:
+            ext.send({"ref": "out-uncertain", "chat": "41", "files": [blob()]})
+        self.assertEqual(again.exception.code, "uncertain")

@@ -2,7 +2,7 @@
 import logging
 
 import richtext
-from lark_conversations import DOC_CHAT, NotSent
+from lark_conversations import DOC_CHAT, NotSent, Unsure
 from lark_files import upload_files
 from lark_images import upload_images
 
@@ -13,12 +13,13 @@ log = logging.getLogger("larkx")
 
 
 class FeishuSending:
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=()):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link=""):
         """Sends the files as file messages and the text/images as one post.
 
         Uploads finish before any message goes out. If a later send fails, the
         file messages already accepted by Feishu are recalled so a failed ref
-        never leaves part of the reply behind. Returns the last message id.
+        never leaves part of the reply behind. A download link (for a file too
+        big to inline) is appended to the rich post. Returns the last message id.
         """
         client = self.client
         if client is None:
@@ -29,28 +30,38 @@ class FeishuSending:
         uploaded_files = upload_files(client.auth, U.L.pan, files) if files else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
+        body = (markdown + "\n\n" + link).strip() if link else markdown
         sent_ids = []
+        # In a topic group, "publish" opens one topic: the first message is the
+        # topic root and every later message comments into that same topic.
+        topic_root = ""
         try:
-            for meta in uploaded_files:
-                sent_ids.append(self._post_file(client, U, chat, meta, reply_to, reply_mode))
-            if markdown or footer or images:
-                sent_ids.append(self._post_rich(client, U, chat, markdown, footer,
-                                                 reply_to, reply_mode, images))
-        except NotSent:
+            for index, meta in enumerate(uploaded_files):
+                mid = self._post_file(client, U, chat, meta, reply_to, reply_mode,
+                                      topic_root if index else "")
+                sent_ids.append(mid)
+                if reply_mode == "publish" and not topic_root:
+                    topic_root = mid
+            if body or footer or images:
+                sent_ids.append(self._post_rich(client, U, chat, body, footer,
+                                                 reply_to, reply_mode, images, topic_root))
+        except (NotSent, Unsure):
+            # Both outcomes need the confirmed messages recalled; the original
+            # exception type still decides the delivery state upstream.
             self._rollback(client, sent_ids)
             raise
         if not sent_ids:
             raise NotSent("没有可发送的内容")
         return sent_ids[-1]
 
-    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images):
+    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images, topic_root):
         req = U.L.messages.PutMessageRequest()
         req.type = richtext.MSG_POST
         req.chatId = str(chat)
         req.cid = U.ids.generate_request_cid()
         req.isNotified = True
         req.version = 1
-        self._apply_reply(req, chat, reply_to, reply_mode)
+        self._apply_reply(req, client, chat, reply_to, reply_mode, topic_root)
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
@@ -63,14 +74,14 @@ class FeishuSending:
                 self.history.invalidate(chat)
                 self.native_inbox.invalidate(chat)
 
-    def _post_file(self, client, U, chat, meta, reply_to, reply_mode):
+    def _post_file(self, client, U, chat, meta, reply_to, reply_mode, topic_root):
         req = U.L.messages.PutMessageRequest()
         req.type = MSG_FILE
         req.chatId = str(chat)
         req.cid = U.ids.generate_request_cid()
         req.isNotified = True
         req.version = 1
-        self._apply_reply(req, chat, reply_to, reply_mode)
+        self._apply_reply(req, client, chat, reply_to, reply_mode, topic_root)
         req.content.fileKey = str(meta["key"])
         req.content.fileName = str(meta["name"])
         req.content.fileSize = int(meta["size"])
@@ -84,7 +95,12 @@ class FeishuSending:
                 self.history.invalidate(chat)
                 self.native_inbox.invalidate(chat)
 
-    def _apply_reply(self, req, chat, reply_to, reply_mode):
+    def _apply_reply(self, req, client, chat, reply_to, reply_mode, topic_root):
+        if topic_root:
+            # A sibling of the just-published topic root: comment into that
+            # topic. Topic groups reject isReplyInThread on this path.
+            req.rootId = req.parentId = str(topic_root)
+            return
         if not (reply_to or reply_mode):
             return
         try:
@@ -99,13 +115,19 @@ class FeishuSending:
                 else:
                     req.rootId = req.parentId = cached[0] or reply_to
                     # A topic group takes the reply without isReplyInThread.
-                    req.isReplyInThread = not self.client.is_thread_chat(chat)
+                    req.isReplyInThread = not client.is_thread_chat(chat)
         except Exception as e:
             raise NotSent(str(e)) from e
 
     def _rollback(self, client, sent_ids):
+        """Recalls confirmed messages. Any failed recall means external side
+        effects may remain, so the caller must settle the ref as uncertain."""
+        failed = []
         for mid in sent_ids:
             try:
                 client.api("messages.DeleteMessageRequest", {"id": mid})
             except Exception as e:
+                failed.append(mid)
                 log.warning("could not recall partial file send %s: %s", mid, e)
+        if failed:
+            raise Unsure("部分文件消息已发出但撤回失败，请在飞书里核对后再处理：%s" % ", ".join(failed))

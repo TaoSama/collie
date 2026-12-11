@@ -251,11 +251,13 @@ class Fake:
             raise lark.NotSent("飞书本人账号已变更")
         return self.post(chat, text)
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=()):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link=""):
         if chat == "c_refuse":
             raise lark.NotSent("飞书拒收（status 1）")
         if chat == "c_unsure":
             raise lark.Unsure("没收到飞书的答复，可能已经发出")
+        if link:
+            markdown = (markdown + "\n\n" + link).strip() if markdown else link
         with self.lock:
             for f in files:
                 self.posts.append({"file": f.name, "size": f.size})

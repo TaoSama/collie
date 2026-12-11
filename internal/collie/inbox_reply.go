@@ -302,7 +302,9 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	if sendMedia == "images" || sendMedia == "all" {
+	if c.Ext == larkxID && (sendMedia == "images" || sendMedia == "all") {
+		// Feishu's image whitelist and empty-file rules only bind larkx;
+		// other extensions with sendMedia "all" keep their own validation.
 		if err := s.ext.validateLarkMedia(files, sendMedia == "all"); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
